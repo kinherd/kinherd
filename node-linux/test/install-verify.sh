@@ -113,9 +113,21 @@ out=$(AIGW_INSTALL_LIB=1 sh -c '. "$1"; trusted_keys "$2" "" "$3" "$4"' sh "$scr
 [ "$out" = "$OTHER" ] || fail "trusted_keys: --publisher-key is kept, the filter drops built-in keys not listed: $out"
 out=$(AIGW_INSTALL_LIB=1 sh -c '. "$1"; trusted_keys "" "$2" "$3" ""' sh "$script" "$PROD" "$DEV")
 [ "$out" = "$PROD" ] || fail "trusted_keys: the hub's keys replace the built-in ones: $out"
-grep -q "^BUILTIN_PUBLISHER_KEYS='9f5f41fe560113f7=$(tr -d '\n' <"$repo/server/seed/keys/dev-publisher.pub")'$" "$script" ||
-  fail "install.sh's built-in key is not server/seed/keys/dev-publisher.pub"
-pass "trusted keys: --publisher filter, --publisher-key always kept, hub keys over built-in, built-in = the DEV key"
+# the built-in keys: the DEV key, plus any release key added next to it during a rotation; each one is
+# KEYID=BASE64 with the right keyId and is a seed key (server/seed/keys/*.pub)
+builtin=$(sed -n "s/^BUILTIN_PUBLISHER_KEYS='\(.*\)'\$/\1/p" "$script")
+[ -n "$builtin" ] || fail "install.sh has no BUILTIN_PUBLISHER_KEYS line"
+case " $builtin " in
+  *" 9f5f41fe560113f7=$(tr -d '\n' <"$repo/server/seed/keys/dev-publisher.pub") "*) ;;
+  *) fail "install.sh's built-in keys lack the DEV key server/seed/keys/dev-publisher.pub" ;;
+esac
+for k in $builtin; do
+  b=${k#*=}
+  [ "$(kid "$k")" = "$(python3 -c 'import base64,hashlib,sys; print(hashlib.sha256(base64.b64decode(sys.argv[1])).hexdigest()[:16])' "$b")" ] ||
+    fail "built-in key $k: wrong keyId"
+  cat "$repo"/server/seed/keys/*.pub | tr -d ' ' | grep -qxF "$b" || fail "built-in key $(kid "$k") is not in server/seed/keys/*.pub"
+done
+pass "trusted keys: --publisher filter, --publisher-key always kept, hub keys over built-in, built-in keys = seed keys, DEV included"
 
 echo "== versions and downgrades"
 while read -r a b want; do

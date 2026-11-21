@@ -40,10 +40,24 @@ func devKeyring() *signing.Keyring {
 	return signing.NewKeyring(k)
 }
 
-// seedRecipes stores the embedded seed recipes (verified against the DEV seed key) that were never seeded before;
+// seedKeyring holds every embedded seed key (seed.SeedKeys: the DEV key and a release key added next to it).
+func seedKeyring() *signing.Keyring {
+	kr := signing.NewKeyring()
+	for _, b := range seed.SeedKeys() {
+		k, err := signing.ParsePublic(b)
+		if err != nil {
+			slog.Error("embedded seed publisher key is invalid", "err", err)
+			continue
+		}
+		kr.Add(k)
+	}
+	return kr
+}
+
+// seedRecipes stores the embedded seed recipes (verified against the seed keys) that were never seeded before;
 // a seeded recipe an admin deletes stays deleted.
 func (s *Server) seedRecipes() {
-	kr := devKeyring()
+	kr := seedKeyring()
 	files, _ := fs.Glob(seed.Recipes, "recipes/*.yaml")
 	for _, f := range files {
 		b, err := fs.ReadFile(seed.Recipes, f)

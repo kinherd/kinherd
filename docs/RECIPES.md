@@ -295,4 +295,7 @@ deleted):
 | `tcl-smart-tv-pro-mt9689` | TCL Smart TV Pro, MT9689 / mt5879, Android ≥ 14, armeabi-v7a | nnapi, `listen: false`, `memoryBudgetMB: 300` | efficientnet-lite4-int8 1.0.0, `nnapiAccelerator: mtk-mdla_shim`, `mmapModel` | p50 invoke < 40 ms |
 | `google-pixel-7-pro` | Google Pixel 7 Pro, Tensor G2 / GS201, arm64-v8a | litert2, `keepAwake: true` | clip-l14-336 1, gpu → cpu | p50 total < 2000 ms |
 
-After editing one, raise its `version` and run `server/scripts/sign-seeds.sh`.
+After editing one, raise its `version` and run `server/scripts/sign-seeds.sh`. The hub seeds a recipe signed by any key in
+`server/seed/keys/*.pub` (the DEV key, and a release key added there during a key rotation:
+`KINHERD_SEED_KEY=<release.key> server/scripts/sign-seeds.sh` signs with it and copies its public half next to the DEV
+key). A seed is stored once per `id@version`, so a re-signed seed reaches existing hubs only with a raised `version`.

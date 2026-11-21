@@ -11,13 +11,18 @@ import (
 	"kinherd.dev/hub/server/seed"
 )
 
-func devRing(t *testing.T) *signing.Keyring {
+// seedRing holds every embedded seed key (the hub seeds a recipe signed by any of them).
+func seedRing(t *testing.T) *signing.Keyring {
 	t.Helper()
-	k, err := signing.ParsePublic(seed.DevPublisherKey)
-	if err != nil {
-		t.Fatal(err)
+	kr := signing.NewKeyring()
+	for _, b := range seed.SeedKeys() {
+		k, err := signing.ParsePublic(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kr.Add(k)
 	}
-	return signing.NewKeyring(k)
+	return kr
 }
 
 func seedRecipes(t *testing.T) []*Recipe {
@@ -33,7 +38,7 @@ func seedRecipes(t *testing.T) []*Recipe {
 		if err != nil {
 			t.Fatalf("%s: %v", f, err)
 		}
-		if _, err := devRing(t).Verify(r.Doc); err != nil {
+		if _, err := seedRing(t).Verify(r.Doc); err != nil {
 			t.Fatalf("%s: seed signature: %v (run scripts/sign-seeds.sh)", f, err)
 		}
 		out = append(out, r)

@@ -1060,5 +1060,5 @@ and restore as above. Run a restore drill now and then into a scratch volume and
 | `internal/server` | HTTP: native API, OpenAI API, admin API, public API, dashboard, metrics |
 | `internal/fakenode` | protocol client with stub models (tests, `cmd/fakenode`) |
 | `seed/registry.json` | measured compatibility results and the model catalogue (memory, accelerators, compute) |
-| `seed/recipes/*.yaml`, `seed/keys/dev-publisher.pub` | seed recipes, signed with the DEV publisher key (`scripts/sign-seeds.sh`) |
+| `seed/recipes/*.yaml`, `seed/keys/*.pub` | seed recipes, signed with a seed key: the DEV publisher key (`keys/dev-publisher.pub`) or a release key added next to it (`scripts/sign-seeds.sh`) |
 | `Dockerfile`, `docker-compose.yml`, `ops/backup.sh`, `scripts/e2e.sh` | packaging, backup and the end-to-end test |

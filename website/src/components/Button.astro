@@ -1,0 +1,17 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+/** A link styled as a button. Use `primary` once per screen at most; `secondary` is a plain outlined link. */
+interface Props {
+  href: string;
+  variant?: 'primary' | 'secondary';
+  class?: string;
+}
+const { href, variant = 'primary', class: className = '' } = Astro.props;
+const base = 'inline-flex items-center justify-center gap-2 rounded-md px-4 py-2 text-[0.9375rem] font-medium whitespace-nowrap';
+const variants = {
+  primary: 'bg-accent text-on-accent hover:bg-accent-high',
+  secondary: 'border border-line-strong text-fg hover:bg-subtle',
+};
+---
+
+<a href={href} class:list={[base, variants[variant], className]}><slot /></a>

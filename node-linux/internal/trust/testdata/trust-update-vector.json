@@ -1,0 +1,57 @@
+{
+  "comment": "Throwaway test keys (seeds 1..32 and 100..131). A node trusting only `trusted` applies updates in order and ends at `expect`.",
+  "expect": {
+    "keys": [
+      "5540ee3de4e09522"
+    ],
+    "serial": 2
+  },
+  "now": "2026-11-19T12:00:00Z",
+  "trusted": [
+    {
+      "keyId": "65b60673d6ed884b",
+      "publicKey": "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ="
+    }
+  ],
+  "updates": [
+    {
+      "add": [
+        {
+          "keyId": "5540ee3de4e09522",
+          "name": "Produção key é 😀",
+          "publicKey": "C7w0aldmfDgBIL2cf9flHSxf3+o3zS9b9AWyxr9vLXg="
+        }
+      ],
+      "notAfter": "2036-01-01T00:00:00Z",
+      "notBefore": "2026-01-01T00:00:00Z",
+      "note": "Rotation \"dev\" → prod\n(test vector)",
+      "prev": 0,
+      "schema": 1,
+      "serial": 1,
+      "signatures": [
+        {
+          "keyId": "65b60673d6ed884b",
+          "sig": "SDnHYoBzOQrzxyMhtV5gUitZ+w9SNn5j6qUt3AHvV78AS8yXRq/V6O3uTim1YlQlLJIPMhp9Kcd4Wu4FACWWBA=="
+        }
+      ],
+      "type": "trustUpdate"
+    },
+    {
+      "notAfter": "2036-01-01T00:00:00Z",
+      "notBefore": "2026-01-01T00:00:00Z",
+      "prev": 1,
+      "remove": [
+        "65b60673d6ed884b"
+      ],
+      "schema": 1,
+      "serial": 2,
+      "signatures": [
+        {
+          "keyId": "5540ee3de4e09522",
+          "sig": "525MVrarSnvAeysMGCUzq432MNpVppuqO4HFO/iearsM8KlJqUX2zFOy6ty/PXQkq9cYzJMu8sby+8FTMQfhAw=="
+        }
+      ],
+      "type": "trustUpdate"
+    }
+  ]
+}

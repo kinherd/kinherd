@@ -1,0 +1,3 @@
+00:00.0 "Host bridge [0600]" "Intel Corporation [8086]" "Device [4621]" -r04 -p00 "Lenovo [17aa]" "Device [22e4]"
+00:02.0 "VGA compatible controller [0300]" "Intel Corporation [8086]" "Alder Lake-UP3 GT2 [Iris Xe Graphics] [46a6]" -r0c -p00 "Lenovo [17aa]" "Device [22e4]"
+00:0b.0 "System peripheral [0880]" "Intel Corporation [8086]" "Meteor Lake NPU [7d1d]" -r04 -p00 "Lenovo [17aa]" "Device [22e4]"

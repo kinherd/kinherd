@@ -1,0 +1,30 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Approve a device</h1>
+<p class="muted">A device without a screen or camera (a TV box, a Pi) shows or logs an 8-character code and polls the hub. Enter that code
+  here, check that the fingerprint is the device in front of you, then approve or deny it.</p>
+{{with .Error}}<p class="error">{{.}}</p>{{end}}
+{{with .Done}}<p class="badge works">{{.}}</p>{{end}}
+{{with .Request}}
+<section class="card secret">
+  <h2>Request {{$.UserCode}}{{with .Name}} from “{{.}}”{{end}}</h2>
+  <dl class="kv">
+    <dt>Device</dt><dd>{{.Fingerprint.Manufacturer}} {{.Fingerprint.Model}}</dd>
+    <dt>SoC</dt><dd>{{.Fingerprint.SoC}}</dd>
+    <dt>OS</dt><dd>{{.Fingerprint.OS}}{{with .Fingerprint.ABI}} · {{join . ", "}}{{end}}</dd>
+    <dt>RAM</dt><dd>{{if .Fingerprint.RAMMB}}{{.Fingerprint.RAMMB}} MB{{end}}</dd>
+    <dt>Requested from</dt><dd>{{.IP}} · {{date .CreatedAt}} (expires {{date .ExpiresAt}})</dd>
+  </dl>
+  <form method="post" action="/admin/pair/{{.ID}}/approve" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Approve</button></form>
+  <form method="post" action="/admin/pair/{{.ID}}/deny" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="danger">Deny</button></form>
+  <p class="muted small">Approving creates the node's key on its next poll; the node is approved at the same time (no second step on Nodes).</p>
+</section>
+{{end}}
+<section class="card">
+  <form method="post" action="/admin/pair" class="grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Code shown by the device <input name="code" required autocomplete="off" autocapitalize="characters" placeholder="ABCD-EFGH" value="{{.Prefill}}"></label>
+    <button type="submit">Look up</button>
+  </form>
+</section>
+{{end}}

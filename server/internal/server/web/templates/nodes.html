@@ -1,0 +1,52 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Nodes</h1>
+{{if .Approvals}}
+<section class="card pendingbox">
+  <h2>Waiting for approval</h2>
+  <p class="muted small">Paired nodes connect but get no jobs and no recipes until you approve them. Compare the fingerprint and address with the
+    device you just paired; reject anything you do not recognise (its key is revoked at once).</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Node</th><th>Fingerprint (as sent when pairing)</th><th>First seen from</th><th>Paired</th><th>Now</th><th></th></tr></thead>
+    <tbody>{{range .Approvals}}
+      <tr><td><strong>{{.NodeName}}</strong><br><span class="muted small">via {{.Source}}</span></td>
+      <td>{{with .Fp}}{{.Manufacturer}} {{.Model}}{{with .SoC}} · {{.}}{{end}}{{with .OS}} · {{.}}{{end}}{{with .ABI}} · {{join . ","}}{{end}}{{if .RAMMB}} · {{.RAMMB}} MB{{end}}{{else}}<span class="muted">none sent</span>{{end}}</td>
+      <td>{{.IP}}</td><td class="nowrap">{{date .CreatedAt}}</td>
+      <td>{{if .Online}}<span class="badge tweaks">connected (pending)</span>{{with .LiveIP}}<br><span class="muted small">{{.}}</span>{{end}}{{else}}<span class="badge neutral">not connected</span>{{end}}</td>
+      <td class="nowrap"><form method="post" action="/admin/approvals/{{.KeyID}}/approve" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="small">Approve</button></form>
+        <form method="post" action="/admin/approvals/{{.KeyID}}/reject" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="danger small">Reject</button></form></td></tr>
+    {{end}}</tbody>
+  </table></div>
+</section>
+{{end}}
+{{range .Nodes}}
+<section class="card">
+  <h2><a href="/admin/nodes/{{.Name}}">{{.Name}}</a> {{if .Pending}}<span class="badge tweaks">pending approval</span> {{end}}{{if .Online}}<span class="badge works">online</span>{{else}}<span class="badge fails">offline</span>{{end}}
+    <span class="muted small">{{.Source}}{{with .AppVersion}} · {{.}}{{end}}</span></h2>
+  <dl class="kv">
+    <dt>Label</dt><dd>{{.Label}}</dd>
+    <dt>Device</dt><dd>{{.Device.Manufacturer}} {{.Device.Model}}{{with .Device.SoC}} · {{.}}{{end}}{{with .Device.OS}} · {{.}}{{end}}{{if .Device.RAMMB}} · {{.Device.RAMMB}} MB RAM{{end}}</dd>
+    <dt>Accelerators</dt><dd>{{join .Device.Accelerators ", "}}</dd>
+    <dt>Address</dt><dd>{{.RemoteIP}}{{with .URL}} · <code>{{.}}</code>{{end}}</dd>
+    <dt>Hub link</dt><dd>{{if .LANLink}}<span class="badge works">LAN</span> <span class="muted small">relayed jobs from LAN clients are local</span>{{else}}<span class="badge tweaks">public URL</span> <span class="muted small">relayed jobs go via the cloud</span>{{end}}</dd>
+    <dt>Direct</dt><dd>{{with .Direct}}{{range .Endpoints}}<code>{{.}}</code> {{end}}{{with .Subnets}}<br><span class="muted small">subnets {{join . ", "}}</span>{{end}}
+      <br><span class="muted small">cert <code>{{.CertSha256}}</code></span>{{else}}<span class="muted">not advertised (relay only)</span>{{end}}</dd>
+    <dt>Owner protections</dt><dd>{{with .Protections}}{{if .Serving}}<span class="badge works">serving</span>{{else}}<span class="badge tweaks">paused</span>{{with .Reason}} <span class="muted small">{{.}}</span>{{end}}{{end}}
+      <br><span class="muted small">{{if .RequireCharging}}charging only · {{end}}{{if .RequireIdle}}idle {{.IdleMinutes}} min{{if .ScreenOff}} (screen off){{end}} · {{end}}{{with .MaxThermal}}pause at thermal {{.}} · {{end}}{{if .MaxTempC}}pause at {{.MaxTempC}} °C · {{end}}{{if .AllowMetered}}metered allowed{{else}}no metered data{{end}}</span>{{else}}<span class="muted">none reported (not offered on the market)</span>{{end}}</dd>
+    <dt>Connected</dt><dd>{{ago .ConnectedAt}} · last seen {{ago .LastSeen}}</dd>
+    <dt>Load</dt><dd>{{.InFlight}} in flight · queue {{.Queue}} · {{.Served}} served · {{.Failures}} failed</dd>
+    {{with .LastError}}<dt>Last error</dt><dd class="error">{{.}}</dd>{{end}}
+  </dl>
+  <div class="scroll"><table>
+    <thead><tr><th>Model</th><th>Version</th><th>Task</th><th>State</th><th>Backend</th><th>Latency (EWMA)</th></tr></thead>
+    <tbody>{{$lat := .LatencyMS}}{{range .Models}}
+      <tr><td><a href="/admin/registry?model={{.ID}}">{{.ID}}</a></td><td>{{.Version}}</td><td>{{.Task}}</td>
+      <td><span class="badge {{if eq .State "loaded"}}works{{else if eq .State "error"}}fails{{else}}neutral{{end}}">{{.State}}</span></td>
+      <td>{{.Backend}}</td><td class="num">{{latency $lat .ID}}</td></tr>
+    {{else}}<tr><td colspan="6" class="muted">No models.</td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+{{else}}
+<p class="muted">No node is connected.</p>
+{{end}}
+{{end}}

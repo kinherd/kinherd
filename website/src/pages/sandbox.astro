@@ -1,0 +1,58 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+import BaseLayout from '../layouts/BaseLayout.astro';
+import PageHeader from '../components/PageHeader.astro';
+import Sandbox from '../components/react/Sandbox.tsx';
+import { snapshot } from '../lib/snapshot';
+import { SKIP_MODEL } from '../lib/env';
+import model from '../data/sandbox-model.json';
+
+const samples = [
+  { src: '/samples/dog.jpg', alt: 'Sample: a golden retriever' },
+  { src: '/samples/cat.jpg', alt: 'Sample: a tabby cat' },
+  { src: '/samples/espresso.jpg', alt: 'Sample: an espresso' },
+  { src: '/samples/bananas.jpg', alt: 'Sample: bananas' },
+];
+---
+
+<BaseLayout
+  title="Live demo"
+  description="Watch a request travel from your browser through the hub to the best device, with real registry numbers. Then make your own browser a node and run an image classifier locally: the photo never leaves your browser."
+  ogImage="sandbox"
+>
+  <PageHeader
+    title="Live demo: how the hub routes a request"
+    lead="Pick a photo and see which node the hub would send it to: a phone GPU, a TV NPU or a Mac, using the latencies measured in the registry. Then let your own browser join as a node and classify the photo itself."
+  />
+  <section class="container-page py-10" aria-label="Interactive demo">
+    <Sandbox client:visible registry={snapshot} samples={samples} skipModel={SKIP_MODEL} />
+  </section>
+  <section class="container-page border-t border-line py-10" aria-labelledby="demo-how">
+    <div class="prose-page">
+      <h2 id="demo-how" class="!mt-0">What is simulated</h2>
+      <p>
+        The Pixel, TV and Mac nodes are simulated in this page. Their latencies are the measured numbers from the registry
+        (for example EfficientNet-Lite4 at 22 ms on the TV’s NPU). The routing rule is the hub’s: loaded first, then the
+        lowest measured latency, then the least busy; a model that fails on a device is never routed there.
+      </p>
+      <h2>What is real</h2>
+      <p>
+        “Join as a node” runs {model.name} with ONNX Runtime Web (WebAssembly) in this tab, on your CPU. The latency it shows
+        is your own device’s. Both the runtime and the model are served from this site; the model’s SHA-256 is checked before
+        it runs, as the gateway does.
+      </p>
+      <h2>What stays private</h2>
+      <p>
+        Everything. Your photo is read from a local file into a canvas and is never sent over the network, not to us and not
+        to a hub. This page sets no cookies and loads no third-party scripts.
+      </p>
+      <p class="text-sm text-muted">
+        Model: <a href="https://github.com/onnx/models/tree/main/validated/vision/classification/mobilenet"
+          >MobileNetV2 from the ONNX Model Zoo</a
+        >, {model.license}, {model.top1}. Sample photos: CC0, from Wikimedia Commons (<a href="/samples/ATTRIBUTION.txt"
+          >attribution</a
+        >).
+      </p>
+    </div>
+  </section>
+</BaseLayout>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Merged into the app that uses the client library. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Signature permission defined by the gateway app: granted only when this app is signed with the same key. -->
+    <uses-permission android:name="dev.kinherd.app.permission.USE_GATEWAY" />
+    <queries>
+        <package android:name="dev.kinherd.app" />
+    </queries>
+</manifest>

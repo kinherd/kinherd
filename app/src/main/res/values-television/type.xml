@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- 10-foot type scale: about 1.25x the phone scale, nothing below 16sp. -->
+<resources>
+    <style name="TextAppearance.Gateway.DisplayLarge" parent="TextAppearance.Material3.DisplayLarge"><item name="android:textSize">72sp</item><item name="android:lineHeight">80sp</item></style>
+    <style name="TextAppearance.Gateway.DisplaySmall" parent="TextAppearance.Material3.DisplaySmall"><item name="android:textSize">44sp</item><item name="android:lineHeight">52sp</item></style>
+    <style name="TextAppearance.Gateway.HeadlineLarge" parent="TextAppearance.Material3.HeadlineLarge"><item name="android:textSize">40sp</item><item name="android:lineHeight">48sp</item></style>
+    <style name="TextAppearance.Gateway.HeadlineMedium" parent="TextAppearance.Material3.HeadlineMedium"><item name="android:textSize">34sp</item><item name="android:lineHeight">42sp</item></style>
+    <style name="TextAppearance.Gateway.HeadlineSmall" parent="TextAppearance.Material3.HeadlineSmall"><item name="android:textSize">30sp</item><item name="android:lineHeight">38sp</item></style>
+    <style name="TextAppearance.Gateway.TitleLarge" parent="TextAppearance.Material3.TitleLarge"><item name="android:textSize">26sp</item><item name="android:lineHeight">34sp</item></style>
+    <style name="TextAppearance.Gateway.TitleMedium" parent="TextAppearance.Material3.TitleMedium"><item name="android:textSize">20sp</item><item name="android:lineHeight">28sp</item></style>
+    <style name="TextAppearance.Gateway.TitleSmall" parent="TextAppearance.Material3.TitleSmall"><item name="android:textSize">18sp</item><item name="android:lineHeight">24sp</item></style>
+    <style name="TextAppearance.Gateway.BodyLarge" parent="TextAppearance.Material3.BodyLarge"><item name="android:textSize">20sp</item><item name="android:lineHeight">28sp</item></style>
+    <style name="TextAppearance.Gateway.BodyMedium" parent="TextAppearance.Material3.BodyMedium"><item name="android:textSize">18sp</item><item name="android:lineHeight">26sp</item></style>
+    <style name="TextAppearance.Gateway.BodySmall" parent="TextAppearance.Material3.BodySmall"><item name="android:textSize">16sp</item><item name="android:lineHeight">22sp</item></style>
+    <style name="TextAppearance.Gateway.LabelLarge" parent="TextAppearance.Material3.LabelLarge"><item name="android:textSize">18sp</item></style>
+    <style name="TextAppearance.Gateway.LabelMedium" parent="TextAppearance.Material3.LabelMedium"><item name="android:textSize">16sp</item></style>
+    <style name="TextAppearance.Gateway.UserCode" parent="TextAppearance.Material3.DisplayLarge">
+        <item name="android:fontFamily">monospace</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textSize">64sp</item>
+        <item name="android:letterSpacing">0.1</item>
+        <item name="android:textColor">?attr/colorOnPrimaryContainer</item>
+    </style>
+</resources>

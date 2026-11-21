@@ -1,0 +1,124 @@
+Kinherd
+Copyright 2026 Kinherd contributors
+
+This product is licensed under the Apache License, Version 2.0 (the LICENSE file); the prose documentation
+in docs/ is licensed under CC-BY-4.0 (docs/LICENSE).
+
+Third-party attributions. This product includes or depends on the third-party software below. Each component
+stays under its own licence; all are compatible with Apache-2.0 (checked 2026-11-21 against the upstream licence
+files). Statically linked Go binaries, the TensorFlow Lite C library and the Android APK must ship the full licence
+texts of the components below with every release (generate them in the release job, for example with go-licenses
+for Go and a licence plugin for Android).
+
+== Go modules: hub (server/) ==
+github.com/coder/websocket                         ISC
+github.com/fxamacker/cbor/v2, github.com/x448/float16  MIT
+github.com/go-webauthn/webauthn, github.com/go-webauthn/x  BSD-3-Clause
+github.com/golang-jwt/jwt/v5                       MIT
+github.com/google/go-tpm                           Apache-2.0
+github.com/google/uuid                             BSD-3-Clause
+github.com/hashicorp/mdns                          MIT
+github.com/miekg/dns                               BSD-3-Clause
+github.com/skip2/go-qrcode                         MIT
+go.yaml.in/yaml/v3, gopkg.in/yaml.v3               MIT and Apache-2.0 (keep both notices)
+modernc.org/sqlite, libc, mathutil, memory         BSD-3-Clause (libc includes MIT code from musl; SQLite public domain)
+github.com/remyoudompheng/bigfft                   BSD-3-Clause
+github.com/dustin/go-humanize, go-viper/mapstructure/v2  MIT
+github.com/tinylib/msgp, philhofer/fwd             MIT
+golang.org/x/crypto, net, sys                      BSD-3-Clause
+
+== Go modules: node (node-linux/) and MQTT bridge (mqtt-bridge/) ==
+github.com/ebitengine/purego                       Apache-2.0
+github.com/google/flatbuffers                      Apache-2.0
+github.com/eclipse/paho.golang                     EPL-2.0 or EDL-1.0 (dual; taken under EDL-1.0)
+github.com/mochi-mqtt/server/v2 (tests only)      MIT
+github.com/gorilla/websocket                       BSD-2-Clause
+github.com/rs/xid (tests only)                     MIT
+
+== Android app (app/), client library (client/), bc-ed25519/ ==
+AndroidX, Material Components, Material Symbols    Apache-2.0
+LiteRT (com.google.ai.edge.litert, incl. GPU)      Apache-2.0 (bundled in the APK)
+OkHttp, Okio                                       Apache-2.0
+NanoHTTPD                                          BSD-3-Clause
+zxing-android-embedded, ZXing core                 Apache-2.0
+Bouncy Castle bcprov (Ed25519 subset repacked at build time by bc-ed25519/)  Bouncy Castle licence (MIT-style)
+Kotlin standard library                            Apache-2.0
+Gradle wrapper (gradle/wrapper/gradle-wrapper.jar) Apache-2.0
+
+== SDKs (sdk/js, sdk/python) ==
+openai (npm peer dependency, PyPI dependency; not bundled)  Apache-2.0
+
+== Website (website/) ==
+astro, @astrojs/*, starlight-tailwind, Pagefind, react, react-dom, tailwindcss, shiki themes  MIT
+@fontsource-variable/inter, jetbrains-mono         SIL OFL-1.1 (font files), MIT (packages)
+onnxruntime-web (copied to /ort/)                  MIT
+sharp (build only; prebuilt libvips LGPL-3.0)      Apache-2.0
+satori (build only)                                MPL-2.0
+Sample photos (website/public/samples/)            CC0-1.0, credited in ATTRIBUTION.txt
+
+== TensorFlow Lite C library (libtensorflowlite_c.so, built by node-linux/release/build-tflite.sh, shipped in node releases) ==
+TensorFlow Lite 2.18                               Apache-2.0
+bundled build deps per TensorFlow 2.18 CMake (XNNPACK, ruy, gemmlowp, pthreadpool, cpuinfo, FP16, FXdiv, abseil-cpp, flatbuffers, farmhash, neon2sse)  Apache-2.0, BSD-2/3-Clause, MIT
+Eigen (header-only, unmodified)                    MPL-2.0 (file-level copyleft; source at https://gitlab.com/libeigen/eigen)
+
+== Runtimes used but not bundled ==
+llama.cpp / ggml (llama-server, installed by the user, started by the node)  MIT
+NNAPI (part of Android)                                                       no obligation
+
+== Models ==
+No third-party model weights are included in this tree. The project's own generated reference models
+(app/src/main/assets/refmodels/aigw-ref-*.tflite) are Apache-2.0. The website build downloads MobileNetV2
+int8 (ONNX Model Zoo, Apache-2.0) for its live demo. Models named in docs and the seed registry
+(EfficientNet-Lite and MobileNetV2: Apache-2.0; CLIP: MIT; the Qwen2.5-1.5B-Instruct chat example: Apache-2.0)
+are downloaded by the user under their own licences; none is bundled.
+
+== Appendix: Go module requirements at export time (from go.mod) ==
+-- server
+   github.com/coder/websocket v1.8.14
+   github.com/fxamacker/cbor/v2 v2.9.4
+   github.com/go-webauthn/webauthn v0.18.2
+   github.com/hashicorp/mdns v1.0.7
+   github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
+   go.yaml.in/yaml/v3 v3.0.5
+   golang.org/x/net v0.61.0
+   modernc.org/sqlite v1.62.0
+   github.com/dustin/go-humanize v1.1.0
+   github.com/go-viper/mapstructure/v2 v2.5.0
+   github.com/go-webauthn/x v0.3.1
+   github.com/golang-jwt/jwt/v5 v5.3.1
+   github.com/google/go-tpm v0.9.8
+   github.com/google/uuid v1.6.0
+   github.com/mattn/go-isatty v0.0.24
+   github.com/miekg/dns v1.1.72
+   github.com/ncruces/go-strftime v1.1.0
+   github.com/philhofer/fwd v1.2.0
+   github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec
+   github.com/tinylib/msgp v1.6.4
+   github.com/x448/float16 v0.8.4
+   golang.org/x/crypto v0.58.0
+   golang.org/x/mod v0.42.0
+   golang.org/x/sync v0.24.0
+   golang.org/x/sys v0.49.0
+   golang.org/x/tools v0.52.0
+   modernc.org/libc v1.80.1
+   modernc.org/mathutil v1.7.1
+   modernc.org/memory v1.12.1
+-- node-linux
+   github.com/coder/websocket v1.8.14
+   github.com/ebitengine/purego v0.11.3
+   github.com/google/flatbuffers v25.12.19+incompatible
+   github.com/hashicorp/mdns v1.0.7
+   github.com/miekg/dns v1.1.72
+   golang.org/x/mod v0.31.0
+   golang.org/x/net v0.48.0
+   golang.org/x/sync v0.19.0
+   golang.org/x/sys v0.39.0
+   golang.org/x/tools v0.40.0
+-- mqtt-bridge
+   github.com/eclipse/paho.golang v0.23.0
+   github.com/mochi-mqtt/server/v2 v2.7.9
+   go.yaml.in/yaml/v3 v3.0.4
+   github.com/gorilla/websocket v1.5.3
+   github.com/rs/xid v1.4.0
+   golang.org/x/net v0.43.0
+   gopkg.in/yaml.v3 v3.0.1

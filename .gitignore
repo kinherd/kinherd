@@ -1,0 +1,12 @@
+build/
+app/build/
+.gradle/
+.kotlin/
+local.properties
+tools/secrets/
+__pycache__/
+*.pyc
+.idea/
+*.iml
+.DS_Store
+captures/

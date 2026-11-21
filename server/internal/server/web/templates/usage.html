@@ -1,0 +1,33 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Usage</h1>
+<form method="get" action="/admin/usage" class="filters">
+  <label>Days <select name="days">
+    <option value="1" {{if eq .Days 1}}selected{{end}}>1</option><option value="7" {{if eq .Days 7}}selected{{end}}>7</option>
+    <option value="30" {{if eq .Days 30}}selected{{end}}>30</option><option value="90" {{if eq .Days 90}}selected{{end}}>90</option></select></label>
+  <button type="submit">Show</button>
+</form>
+<section class="card">
+  <h2>Per key, last {{.Days}} days</h2>
+  <p class="muted small">Relay: requests the hub handled. Tickets: direct tickets issued by <code>/v1/route</code> (the route call
+    counts as one request; a ticket may be good for many uses). Direct: uses nodes served on the LAN for those tickets, as the nodes
+    reported them (each counts as one request against rate limits and quotas).</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Key</th><th>Relay</th><th>Errors</th><th>Tickets</th><th>Direct</th><th>Direct errors</th></tr></thead>
+    <tbody>{{range .Totals}}<tr><td>{{.Key}}</td><td class="num">{{.Relay}}</td><td class="num">{{.Errors}}</td><td class="num">{{.Tickets}}</td>
+      <td class="num">{{.Direct}}</td><td class="num">{{.DirectErrors}}</td></tr>
+    {{else}}<tr><td colspan="6" class="muted">No usage.</td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+<section class="card">
+  <h2>Per day, key and model</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Day</th><th>Key</th><th>Model</th><th>Requests</th><th>Errors</th><th>Avg ms</th><th>Bytes in</th>
+      <th>Tickets</th><th>Direct</th><th>Direct errors</th><th>Direct avg ms</th><th>Direct bytes in</th></tr></thead>
+    <tbody>{{range .Usage}}<tr><td class="nowrap">{{.Day}}</td><td>{{.Key}}</td><td>{{if .Model}}{{.Model}}{{else}}<span class="muted">–</span>{{end}}</td>
+      <td class="num">{{.Requests}}</td><td class="num">{{.Errors}}</td><td class="num">{{.AvgMS}}</td><td class="num">{{bytes .BytesIn}}</td>
+      <td class="num">{{.Tickets}}</td><td class="num">{{.Direct}}</td><td class="num">{{.DirectErrors}}</td><td class="num">{{.DirectAvgMS}}</td><td class="num">{{bytes .DirectBytesIn}}</td></tr>
+    {{else}}<tr><td colspan="12" class="muted">No usage.</td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+{{end}}

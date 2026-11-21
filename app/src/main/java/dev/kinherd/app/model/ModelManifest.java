@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package dev.kinherd.app.model;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
+
+/**
+ * Immutable, validated model package manifest ({@code manifest.json}, schema 1). See docs/MODEL_PACKAGE.md.
+ * Build one with {@link #parse(String)}; every problem is collected and reported in a single {@link ManifestException}.
+ */
+public final class ModelManifest {
+    public static final int SCHEMA = 1;
+    private static final Pattern ID = Pattern.compile("[a-z0-9][a-z0-9._-]{0,63}");
+    private static final Pattern FILE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
+    private static final Pattern NNAPI_NAME = Pattern.compile("[A-Za-z0-9._-]{1,64}");
+    private static final Pattern HEX64 = Pattern.compile("[0-9a-f]{64}");
+
+    /** What the model does; decides the output shape of the API response. */
+    public enum Task {
+        IMAGE_EMBEDDING("image-embedding"), IMAGE_CLASSIFICATION("image-classification");
+        public final String wire;
+        Task(String wire) { this.wire = wire; }
+    }
+
+    /** Hardware a runner may use, in the manifest's order of preference. */
+    public enum Accelerator {
+        GPU("gpu"), NPU("npu"), CPU("cpu");
+        public final String wire;
+        Accelerator(String wire) { this.wire = wire; }
+    }
+
+    /** How a photo is turned into the square model input. */
+    public enum Preprocess {
+        /** Letterbox (whole photo on the mean colour) + centre crop, two runs, embeddings averaged (CLIP / Example App). */
+        CLIP_TWO_VIEW("clip-two-view"),
+        /** Centre square crop, scaled to size. */
+        CENTER_CROP("center-crop"),
+        /** Whole photo stretched to size × size (aspect ratio not kept). */
+        RESIZE("resize");
+        public final String wire;
+        Preprocess(String wire) { this.wire = wire; }
+    }
+
+    public enum Layout { NCHW, NHWC }
+
+    public enum DType {
+        FLOAT32("float32"), UINT8("uint8");
+        public final String wire;
+        DType(String wire) { this.wire = wire; }
+    }
+
+    /** Input tensor description. {@code mean}/{@code std} are per RGB channel on the 0..1 scale (float only). */
+    public static final class Input {
+        public final int size;
+        public final Preprocess preprocess;
+        public final Layout layout;
+        public final DType dtype;
+        private final float[] mean, std;
+
+        Input(int size, Preprocess preprocess, Layout layout, DType dtype, float[] mean, float[] std) {
+            this.size = size; this.preprocess = preprocess; this.layout = layout; this.dtype = dtype;
+            this.mean = mean; this.std = std;
+        }
+
+        public float[] mean() { return mean == null ? null : mean.clone(); }
+        public float[] std() { return std == null ? null : std.clone(); }
+    }
+
+    /** Output description: either an embedding or a label list. */
+    public static final class Output {
+        public enum Kind { EMBEDDING, LABELS }
+        public final Kind kind;
+        /** Embedding only. */
+        public final int dim;
+        public final boolean normalize;
+        /** Labels only. */
+        public final String labels;
+        public final int topK;
+        public final boolean softmax;
+        /** Optional dequantisation for uint8 outputs when the runtime cannot report tensor quantisation. */
+        public final float quantScale;
+        public final int quantZeroPoint;
+
+        Output(Kind kind, int dim, boolean normalize, String labels, int topK, boolean softmax, float quantScale, int quantZeroPoint) {
+            this.kind = kind; this.dim = dim; this.normalize = normalize; this.labels = labels; this.topK = topK;
+            this.softmax = softmax; this.quantScale = quantScale; this.quantZeroPoint = quantZeroPoint;
+        }
+    }
+
+    public final String id, version, name, file, sha256, runtime;
+    public final Task task;
+    public final List<Accelerator> accelerators;
+    public final Input input;
+    public final Output output;
+    public final int memoryMB;
+    /** Optional legacy signature fields (both or neither). */
+    public final String publicKeyId, sig;
+    /** keyId of the {@code "signature": {"keyId","sig"}} object (the recipe-style signature), or null when unsigned. */
+    public final String signatureKeyId;
+    /** Optional NNAPI device name for "npu" in the nnapi flavor (e.g. "mtk-mdla_shim"); null = let NNAPI choose. */
+    public final String nnapiAccelerator;
+
+    private ModelManifest(Builder b) {
+        id = b.id; version = b.version; name = b.name; file = b.file; sha256 = b.sha256; runtime = b.runtime; task = b.task;
+        accelerators = Collections.unmodifiableList(b.accelerators); input = b.input; output = b.output;
+        memoryMB = b.memoryMB; publicKeyId = b.publicKeyId; sig = b.sig; signatureKeyId = b.signatureKeyId;
+        nnapiAccelerator = b.nnapiAccelerator;
+    }
+
+    /** Short human summary for /v1/models, e.g. {@code "image 336 clip-two-view NCHW float32"}. */
+    public String inputSummary() {
+        return "image " + input.size + " " + input.preprocess.wire + " " + input.layout + " " + input.dtype.wire;
+    }
+
+    /** Short human summary for /v1/models, e.g. {@code "embedding 768"} or {@code "labels top5"}. */
+    public String outputSummary() {
+        return output.kind == Output.Kind.EMBEDDING ? "embedding " + output.dim : "labels top" + output.topK;
+    }
+
+    /** Parses and strictly validates a manifest. Unknown top-level keys are rejected to catch typos. */
+    public static ModelManifest parse(String json) throws ManifestException {
+        JSONObject o;
+        try { o = new JSONObject(json); } catch (JSONException e) { throw new ManifestException("not valid JSON: " + e.getMessage()); }
+        return new Builder(o).build();
+    }
+
+    private static final class Builder {
+        private static final List<String> KEYS = List.of("schema", "id", "version", "name", "task", "file", "sha256", "runtime",
+                "accelerators", "input", "output", "memoryMB", "publicKeyId", "sig", "license", "description", "nnapiAccelerator", "signature",
+                "files", "compute");
+        private final JSONObject o;
+        private final List<String> errs = new ArrayList<>();
+        String id, version, name, file, sha256, runtime, publicKeyId, sig, nnapiAccelerator, signatureKeyId;
+        Task task;
+        List<Accelerator> accelerators = new ArrayList<>();
+        Input input;
+        Output output;
+        int memoryMB;
+
+        Builder(JSONObject o) { this.o = o; }
+
+        ModelManifest build() throws ManifestException {
+            for (Iterator<String> it = o.keys(); it.hasNext(); ) {
+                String k = it.next();
+                if (!KEYS.contains(k)) errs.add(k + ": unknown field");
+            }
+            if (o.optInt("schema", -1) != SCHEMA) errs.add("schema: must be " + SCHEMA);
+            id = str(o, "id", true);
+            if (id != null && !ID.matcher(id).matches()) errs.add("id: must match " + ID.pattern());
+            version = str(o, "version", true);
+            name = str(o, "name", false);
+            if (name == null) name = id;
+            task = enumOf(o, "task", Task.values(), t -> t.wire);
+            file = fileName(o, "file");
+            if (file != null && !file.endsWith(".tflite")) errs.add("file: must end in .tflite");
+            sha256 = str(o, "sha256", true);
+            if (sha256 != null && !HEX64.matcher(sha256).matches()) errs.add("sha256: must be 64 lowercase hex chars");
+            runtime = str(o, "runtime", true);
+            if (runtime != null && !"litert".equals(runtime)) errs.add("runtime: only \"litert\" is supported");
+            accelerators();
+            input = input(o.optJSONObject("input"));
+            output = output(o.optJSONObject("output"));
+            if (task != null && output != null) {
+                Output.Kind want = task == Task.IMAGE_EMBEDDING ? Output.Kind.EMBEDDING : Output.Kind.LABELS;
+                if (output.kind != want) errs.add("output.kind: task " + task.wire + " needs " + want.name().toLowerCase(Locale.ROOT));
+            }
+            memoryMB = o.optInt("memoryMB", 0);
+            if (memoryMB < 1 || memoryMB > 64_000) errs.add("memoryMB: must be 1..64000");
+            publicKeyId = str(o, "publicKeyId", false);
+            sig = str(o, "sig", false);
+            if ((publicKeyId == null) != (sig == null)) errs.add("publicKeyId/sig: give both or neither");
+            if (o.has("signature")) {
+                JSONObject so = o.optJSONObject("signature");
+                if (so == null || so.optString("keyId", "").isEmpty() || so.optString("sig", "").isEmpty())
+                    errs.add("signature: must be {\"keyId\", \"sig\"}");
+                else { signatureKeyId = so.optString("keyId"); }
+            }
+            if (o.has("files")) files(o.optJSONArray("files"));
+            // compute: estimator metadata for the hub (docs/MODEL_PACKAGE.md); the gateway only checks its shape.
+            if (o.has("compute") && o.optJSONObject("compute") == null) errs.add("compute: must be an object");
+            nnapiAccelerator = str(o, "nnapiAccelerator", false);
+            if (nnapiAccelerator != null && !NNAPI_NAME.matcher(nnapiAccelerator).matches())
+                errs.add("nnapiAccelerator: must match " + NNAPI_NAME.pattern());
+            if (!errs.isEmpty()) throw new ManifestException(errs);
+            return new ModelManifest(this);
+        }
+
+        /** {@code files: [{name, sha256}]}: every package file covered by the signature (see docs/MODEL_PACKAGE.md). */
+        private void files(org.json.JSONArray a) {
+            if (a == null) { errs.add("files: must be an array of {name, sha256}"); return; }
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject f = a.optJSONObject(i);
+                String n = f == null ? null : f.optString("name", null), s = f == null ? null : f.optString("sha256", null);
+                if (n == null || n.isEmpty() || n.contains("/") || n.contains("\\") || n.startsWith(".")) { errs.add("files[" + i + "].name: a plain file name"); continue; }
+                if (s == null || !HEX64.matcher(s).matches()) { errs.add("files[" + i + "].sha256: must be 64 lowercase hex chars"); continue; }
+                if (!seen.add(n)) errs.add("files[" + i + "].name: listed twice");
+                if (n.equals(o.optString("file")) && !s.equals(o.optString("sha256"))) errs.add("files[" + i + "]: hash differs from sha256");
+                JSONObject out = o.optJSONObject("output");
+                if (out != null && n.equals(out.optString("labels")) && out.has("labelsSha256") && !s.equals(out.optString("labelsSha256")))
+                    errs.add("files[" + i + "]: hash differs from output.labelsSha256");
+            }
+        }
+
+        private void accelerators() {
+            JSONArray a = o.optJSONArray("accelerators");
+            if (a == null || a.length() == 0) { errs.add("accelerators: non-empty list of gpu|npu|cpu required"); return; }
+            for (int i = 0; i < a.length(); i++) {
+                Accelerator acc = null;
+                for (Accelerator c : Accelerator.values()) if (c.wire.equals(a.optString(i))) acc = c;
+                if (acc == null) errs.add("accelerators[" + i + "]: must be gpu, npu or cpu");
+                else if (accelerators.contains(acc)) errs.add("accelerators[" + i + "]: duplicate " + acc.wire);
+                else accelerators.add(acc);
+            }
+        }
+
+        private Input input(JSONObject in) {
+            if (in == null) { errs.add("input: object required"); return null; }
+            if (!"image".equals(in.optString("kind"))) errs.add("input.kind: must be \"image\"");
+            int size = in.optInt("size", 0);
+            if (size < 1 || size > 4096) errs.add("input.size: must be 1..4096");
+            Preprocess pre = enumOf(in, "preprocess", Preprocess.values(), p -> p.wire, "input.");
+            Layout layout = enumOf(in, "layout", Layout.values(), Enum::name, "input.");
+            DType dtype = enumOf(in, "dtype", DType.values(), d -> d.wire, "input.");
+            float[] mean = floats3(in, "mean"), std = floats3(in, "std");
+            if (dtype == DType.FLOAT32) {
+                if (mean == null) errs.add("input.mean: 3 numbers required for float32");
+                if (std == null) errs.add("input.std: 3 numbers required for float32");
+                else for (float s : std) if (!(s > 0)) { errs.add("input.std: values must be > 0"); break; }
+            }
+            return new Input(size, pre, layout, dtype, mean, std);
+        }
+
+        private Output output(JSONObject out) {
+            if (out == null) { errs.add("output: object required"); return null; }
+            float qs = (float) out.optDouble("quantScale", 0);
+            int qz = out.optInt("quantZeroPoint", 0);
+            if (out.has("quantScale") && !(qs > 0)) errs.add("output.quantScale: must be > 0");
+            String kind = out.optString("kind");
+            if ("embedding".equals(kind)) {
+                int dim = out.optInt("dim", 0);
+                if (dim < 1 || dim > 65_536) errs.add("output.dim: must be 1..65536");
+                return new Output(Output.Kind.EMBEDDING, dim, out.optBoolean("normalize", true), null, 0, false, qs, qz);
+            }
+            if ("labels".equals(kind)) {
+                String labels = fileName(out, "labels", "output.");
+                int topK = out.optInt("topK", 5);
+                if (topK < 1 || topK > 1000) errs.add("output.topK: must be 1..1000");
+                return new Output(Output.Kind.LABELS, 0, false, labels, topK, out.optBoolean("softmax", false), qs, qz);
+            }
+            errs.add("output.kind: must be \"embedding\" or \"labels\"");
+            return null;
+        }
+
+        private float[] floats3(JSONObject in, String key) {
+            JSONArray a = in.optJSONArray(key);
+            if (a == null) return null;
+            if (a.length() != 3) { errs.add("input." + key + ": must have 3 values (R,G,B)"); return null; }
+            float[] f = new float[3];
+            for (int i = 0; i < 3; i++) {
+                double d = a.optDouble(i, Double.NaN);
+                if (Double.isNaN(d) || Double.isInfinite(d)) { errs.add("input." + key + "[" + i + "]: must be a number"); return null; }
+                f[i] = (float) d;
+            }
+            return f;
+        }
+
+        private String str(JSONObject j, String key, boolean required) {
+            Object v = j.opt(key);
+            if (v == null || JSONObject.NULL.equals(v)) {
+                if (required) errs.add(key + ": required");
+                return null;
+            }
+            if (!(v instanceof String) || ((String) v).trim().isEmpty()) { errs.add(key + ": must be a non-empty string"); return null; }
+            return (String) v;
+        }
+
+        private String fileName(JSONObject j, String key) { return fileName(j, key, ""); }
+
+        private String fileName(JSONObject j, String key, String prefix) {
+            String v = j.optString(key, null);
+            if (v == null || v.isEmpty()) { errs.add(prefix + key + ": file name required"); return null; }
+            if (!FILE.matcher(v).matches() || v.contains("..")) { errs.add(prefix + key + ": must be a plain file name (no paths)"); return null; }
+            return v;
+        }
+
+        private <E> E enumOf(JSONObject j, String key, E[] values, java.util.function.Function<E, String> wire) {
+            return enumOf(j, key, values, wire, "");
+        }
+
+        private <E> E enumOf(JSONObject j, String key, E[] values, java.util.function.Function<E, String> wire, String prefix) {
+            String v = j.optString(key, "");
+            List<String> allowed = new ArrayList<>();
+            for (E e : values) { if (wire.apply(e).equals(v)) return e; allowed.add(wire.apply(e)); }
+            errs.add(prefix + key + ": must be one of " + String.join(", ", allowed));
+            return null;
+        }
+    }
+}

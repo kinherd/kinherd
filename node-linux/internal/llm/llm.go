@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package llm runs chat (LLM) models for the node: llama.cpp's llama-server as a managed subprocess for a GGUF
+// model, health-checked and restarted when it crashes, reached over its OpenAI-compatible API on localhost
+// (docs/LLM.md). Answers and streamed chunks go back to the hub as described in docs/NODE_PROTOCOL.md, "Chat models
+// and streaming".
+package llm
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// modelID is the hub's model id syntax (docs/MODEL_PACKAGE.md).
+var modelID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+// Config is one chat model in config.json "llm".
+type Config struct {
+	// ID is the model id the hub and its clients use ("qwen2.5-1.5b-instruct").
+	ID string `json:"id"`
+	// Model is the path of the GGUF file.
+	Model string `json:"model,omitempty"`
+	// Binary is the llama-server executable (default "llama-server" on $PATH).
+	Binary string `json:"binary,omitempty"`
+	// MMProj is the multimodal projector GGUF of a vision model; with it the model takes image_url parts.
+	MMProj string `json:"mmproj,omitempty"`
+	// Vision marks a model that takes images without MMProj (an external URL server, or Args with -hf).
+	Vision bool `json:"vision,omitempty"`
+	// ContextSize is llama-server -c (default 4096); Parallel its -np slots (default 1), which is also how many
+	// requests this node runs at once on the model.
+	ContextSize int `json:"contextSize,omitempty"`
+	Parallel    int `json:"parallel,omitempty"`
+	// Threads is -t (0: llama.cpp's default); GPULayers -ngl (nil: llama.cpp's default, 0 = CPU only).
+	Threads   int  `json:"threads,omitempty"`
+	GPULayers *int `json:"gpuLayers,omitempty"`
+	// Tools turns on tool calling (OpenAI tools / tool_calls): llama-server gets --jinja, so it formats tools
+	// with the model's chat template and parses the model's tool calls (docs/LLM.md, "Tool calls").
+	Tools bool `json:"tools,omitempty"`
+	// Args are extra llama-server arguments, appended last.
+	Args []string `json:"args,omitempty"`
+	// Port is the localhost port (0: a free one at each start).
+	Port int `json:"port,omitempty"`
+	// URL uses an OpenAI-compatible server that is already running (http://127.0.0.1:8080) instead of starting
+	// llama-server; the node only health-checks it. Only loopback URLs are accepted.
+	URL string `json:"url,omitempty"`
+	// Name and Version are shown on the hub; MemoryMB is advertised (it is not part of memoryLimitMB: the model
+	// runs in its own process).
+	Name     string `json:"name,omitempty"`
+	Version  string `json:"version,omitempty"`
+	MemoryMB int    `json:"memoryMB,omitempty"`
+	// MaxTokens caps max_tokens of one request (default 4096; requests without one get it).
+	MaxTokens int `json:"maxTokens,omitempty"`
+	// StartTimeoutSec bounds loading the model (default 300); RequestTimeoutSec one chat request (default 600).
+	StartTimeoutSec   int `json:"startTimeoutSec,omitempty"`
+	RequestTimeoutSec int `json:"requestTimeoutSec,omitempty"`
+	// KeepLoadedWhenPaused keeps llama-server (and the model's memory) while the guest policy pauses the node.
+	// Default false: a paused node stops it, so the owner gets the RAM back, and starts it again on resume.
+	KeepLoadedWhenPaused bool `json:"keepLoadedWhenPaused,omitempty"`
+}
+
+// Check validates c.
+func (c Config) Check() error {
+	if !modelID.MatchString(c.ID) {
+		return fmt.Errorf("llm id %q: lower-case letters, digits, '.', '_', '-' (at most 64)", c.ID)
+	}
+	if c.MaxTokens < 0 {
+		return errors.New("llm " + c.ID + ": negative maxTokens")
+	}
+	if c.URL != "" {
+		if !loopbackURL(c.URL) {
+			return fmt.Errorf("llm %s: url must be http://127.0.0.1:<port>, http://[::1]:<port> or http://localhost:<port> (path empty or /v1)", c.ID)
+		}
+		return nil
+	}
+	for _, a := range c.Args {
+		name, _, _ := strings.Cut(a, "=")
+		switch name {
+		case "--host", "--port", "--alias", "-a", "--api-key", "--api-key-file", "--path", "--ssl-key-file", "--ssl-cert-file":
+			return fmt.Errorf("llm %s: args may not set %s (the node binds llama-server to 127.0.0.1 itself)", c.ID, name)
+		case "--no-jinja":
+			if c.Tools {
+				return fmt.Errorf("llm %s: tools needs llama-server's --jinja; remove --no-jinja from args", c.ID)
+			}
+		}
+	}
+	if c.Model == "" {
+		return fmt.Errorf("llm %s: model (the .gguf path) or url is required", c.ID)
+	}
+	if c.Parallel < 0 || c.ContextSize < 0 || c.Port < 0 || c.Port > 65535 {
+		return errors.New("llm " + c.ID + ": negative parallel, contextSize or port")
+	}
+	return nil
+}
+
+// loopbackURL accepts http://<loopback>:<port> with an empty or /v1 path and nothing else (no user info, query or
+// fragment), so the node never sends requests anywhere but this machine.
+func loopbackURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.Port() == "" {
+		return false
+	}
+	if p := strings.TrimSuffix(u.Path, "/"); p != "" && p != "/v1" {
+		return false
+	}
+	h := u.Hostname()
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (c Config) maxTokens() int64 {
+	if c.MaxTokens > 0 {
+		return int64(c.MaxTokens)
+	}
+	return 4096
+}
+
+func (c Config) parallel() int { return max(c.Parallel, 1) }
+
+func (c Config) vision() bool { return c.Vision || c.MMProj != "" }
+
+func (c Config) binary() string {
+	if c.Binary == "" {
+		return "llama-server"
+	}
+	return c.Binary
+}
+
+// args are llama-server's arguments for port.
+func (c Config) args(port int) []string {
+	ctx := c.ContextSize
+	if ctx == 0 {
+		ctx = 4096
+	}
+	a := []string{"--model", c.Model, "--host", "127.0.0.1", "--port", fmt.Sprint(port), "--alias", c.ID,
+		"--ctx-size", fmt.Sprint(ctx), "--parallel", fmt.Sprint(c.parallel())}
+	if c.Threads > 0 {
+		a = append(a, "--threads", fmt.Sprint(c.Threads))
+	}
+	if c.GPULayers != nil {
+		a = append(a, "--n-gpu-layers", fmt.Sprint(*c.GPULayers))
+	}
+	if c.MMProj != "" {
+		a = append(a, "--mmproj", c.MMProj)
+	}
+	if c.Tools && !slices.Contains(c.Args, "--jinja") {
+		a = append(a, "--jinja")
+	}
+	return append(a, c.Args...)
+}
+
+// BackendFromLog names the llama.cpp backend from llama-server's start-up output ("llama.cpp-metal",
+// "llama.cpp-cuda", …), "" when the output does not say.
+func BackendFromLog(line string) string {
+	l := strings.ToLower(line)
+	for _, b := range []struct{ key, name string }{
+		{"ggml_metal", "metal"}, {"metal_init", "metal"}, {"ggml_cuda", "cuda"}, {"cuda0", "cuda"}, {"ggml_vulkan", "vulkan"},
+		{"rocm", "rocm"}, {"ggml_hip", "rocm"}, {"ggml_sycl", "sycl"}, {"ggml_opencl", "opencl"},
+	} {
+		if strings.Contains(l, b.key) {
+			return "llama.cpp-" + b.name
+		}
+	}
+	return ""
+}

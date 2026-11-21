@@ -1,0 +1,20 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Earnings</h1>
+<form method="get" action="/admin/earnings" class="filters">
+  <label>Owner <select name="owner">{{range .Owners}}<option value="{{.ID}}" {{if eq .ID $.Owner}}selected{{end}}>{{.Name}} (#{{.ID}})</option>{{end}}</select></label>
+  <label>Days <select name="days"><option value="7" {{if eq .Days 7}}selected{{end}}>7</option><option value="30" {{if eq .Days 30}}selected{{end}}>30</option>
+    <option value="90" {{if eq .Days 90}}selected{{end}}>90</option></select></label>
+  <button type="submit">Show</button>
+</form>
+<section class="card">
+  <h2>{{.OwnerName}}: {{.Req}} paid requests, {{.Net}} credits net</h2>
+  <p class="muted small">Gross {{.Gross}} − platform fee {{.Fee}} = net {{.Net}} credits, last {{.Days}} days. Requests by the owner's own keys are free and not listed.</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Day</th><th>Node</th><th>Model</th><th>Requests</th><th>Gross</th><th>Fee</th><th>Net</th></tr></thead>
+    <tbody>{{range .Rows}}<tr><td class="nowrap">{{.Day}}</td><td>{{.Node}}</td><td>{{.Model}}</td><td class="num">{{.Requests}}</td>
+      <td class="num">{{.Gross}}</td><td class="num">{{.Fee}}</td><td class="num">{{.Net}}</td></tr>
+    {{else}}<tr><td colspan="7" class="muted">No sales yet.</td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+{{end}}

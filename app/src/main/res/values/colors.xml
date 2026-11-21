@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Theme color roles for the light scheme; the values live in values/brand.xml. Generated, keep in sync with values-night/colors.xml. -->
+<resources>
+    <color name="role_primary">@color/brand_light_primary</color>
+    <color name="role_on_primary">@color/brand_light_on_primary</color>
+    <color name="role_primary_container">@color/brand_light_primary_container</color>
+    <color name="role_on_primary_container">@color/brand_light_on_primary_container</color>
+    <color name="role_secondary">@color/brand_light_secondary</color>
+    <color name="role_on_secondary">@color/brand_light_on_secondary</color>
+    <color name="role_secondary_container">@color/brand_light_secondary_container</color>
+    <color name="role_on_secondary_container">@color/brand_light_on_secondary_container</color>
+    <color name="role_tertiary">@color/brand_light_tertiary</color>
+    <color name="role_on_tertiary">@color/brand_light_on_tertiary</color>
+    <color name="role_tertiary_container">@color/brand_light_tertiary_container</color>
+    <color name="role_on_tertiary_container">@color/brand_light_on_tertiary_container</color>
+    <color name="role_error">@color/brand_light_error</color>
+    <color name="role_on_error">@color/brand_light_on_error</color>
+    <color name="role_error_container">@color/brand_light_error_container</color>
+    <color name="role_on_error_container">@color/brand_light_on_error_container</color>
+    <color name="role_surface">@color/brand_light_surface</color>
+    <color name="role_on_surface">@color/brand_light_on_surface</color>
+    <color name="role_on_surface_variant">@color/brand_light_on_surface_variant</color>
+    <color name="role_surface_variant">@color/brand_light_surface_variant</color>
+    <color name="role_outline">@color/brand_light_outline</color>
+    <color name="role_outline_variant">@color/brand_light_outline_variant</color>
+    <color name="role_surface_container_lowest">@color/brand_light_surface_container_lowest</color>
+    <color name="role_surface_container_low">@color/brand_light_surface_container_low</color>
+    <color name="role_surface_container">@color/brand_light_surface_container</color>
+    <color name="role_surface_container_high">@color/brand_light_surface_container_high</color>
+    <color name="role_surface_container_highest">@color/brand_light_surface_container_highest</color>
+    <color name="role_inverse_surface">@color/brand_light_inverse_surface</color>
+    <color name="role_inverse_on_surface">@color/brand_light_inverse_on_surface</color>
+    <color name="role_inverse_primary">@color/brand_light_inverse_primary</color>
+    <color name="role_success">@color/brand_light_success</color>
+    <color name="role_success_container">@color/brand_light_success_container</color>
+    <color name="role_on_success_container">@color/brand_light_on_success_container</color>
+    <color name="role_warning">@color/brand_light_warning</color>
+    <color name="role_warning_container">@color/brand_light_warning_container</color>
+    <color name="role_on_warning_container">@color/brand_light_on_warning_container</color>
+</resources>

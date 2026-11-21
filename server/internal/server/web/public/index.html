@@ -1,0 +1,26 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>What can my device run?</h1>
+<form method="get" action="/public/registry" class="search">
+  <label>Find your device <input name="q" value="{{.Q}}" placeholder="Pixel 8, Raspberry Pi 5, Tensor G3" maxlength="64"></label>
+  <button type="submit">Search</button>
+</form>
+<section>
+<h2>Devices</h2>
+{{if .Classes}}
+<table>
+  <thead><tr><th>Device</th><th>SoC</th><th class="num">Models</th><th>Combinations</th></tr></thead>
+  <tbody>{{range .Classes}}
+    <tr><td><a href="/public/registry/devices/{{pathesc .Slug}}">{{.Name}}</a></td><td>{{.SoC}}</td><td class="num">{{.Models}}</td>
+    <td><span class="badge works">{{.Works}} works</span> <span class="badge tweaks">{{.Tweaks}} tweaks</span> <span class="badge fails">{{.Fails}} fails</span></td></tr>
+  {{end}}</tbody>
+</table>
+{{else}}<p class="muted">{{if .Q}}No device matches “{{.Q}}”.{{else}}No device has enough reports yet.{{end}}</p>{{end}}
+</section>
+<section>
+<h2>Models</h2>
+{{if .Models}}<ul class="models">{{range .Models}}<li><a href="/public/registry/models/{{pathesc .ID}}">{{.ID}}</a> <span class="muted">on {{.Classes}} device{{if ne .Classes 1}}s{{end}}</span></li>{{end}}</ul>
+{{else}}<p class="muted">No model has enough reports yet.</p>{{end}}
+</section>
+<p class="muted small">JSON: <a href="/public/v1/registry/index">/public/v1/registry/index</a></p>
+{{end}}

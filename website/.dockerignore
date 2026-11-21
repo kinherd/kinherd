@@ -1,0 +1,10 @@
+node_modules
+dist
+build
+.astro
+test-results
+playwright-report
+public/models/*.onnx
+public/ort
+ops/*.sh
+*.log

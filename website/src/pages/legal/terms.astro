@@ -1,0 +1,32 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+import LegalLayout from '../../layouts/LegalLayout.astro';
+import { site } from '../../site.config';
+---
+
+<LegalLayout title="Terms of use" description="The short version: a private beta, provided as it is." updated="20 November 2026">
+  <h2>What this is</h2>
+  <p>
+    This website, its documentation, the live demo and the downloads are part of {site.name}, {site.operator}. The
+    software is in private beta: it works for the people testing it, it may change or break, and it is provided as it is,
+    without any warranty.
+  </p>
+  <h2>Using the site and the hub</h2>
+  <ul>
+    <li>Please do not try to disrupt the site or the hub’s public endpoints, or to reach data that is not public.</li>
+    <li>Automated access to the public registry endpoint must respect its rate limits.</li>
+    <li>Install the downloads on devices you own or are allowed to use, and check them first (the <a href="/download/">download page</a> says how).</li>
+  </ul>
+  <h2>Registry data</h2>
+  <p>
+    Compatibility results are measurements and reports from test devices, shared as they are. A model may behave
+    differently on your device.
+  </p>
+  <h2>Names</h2>
+  <p>
+    {site.workingName && `${site.name} is a working name. `}Other product names (for example Home Assistant, Frigate,
+    Pixel, OpenAI) belong to their owners and are used only to describe compatibility. No endorsement is implied.
+  </p>
+  <h2>Questions</h2>
+  <p>Via the <a href={site.contactPath}>waitlist form</a>.</p>
+</LegalLayout>

@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package sealing
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Client runs sealed jobs through a hub's relay (docs/E2E.md §6): it fetches the model's job keys, trusts one
+// against its pins, seals, posts and opens the answer. Not part of the node-linux copy.
+type Client struct {
+	Hub  string // https://hub.example.com
+	Key  string // client API key
+	HTTP *http.Client
+	// Pins maps node name → device fingerprint (≥ 20 hex). A node without a pin is refused unless TrustOnFirstUse
+	// is set, which pins its fingerprint on first use (call Pinned to save them). A caller that holds pins should
+	// keep TrustOnFirstUse off: a hub that hides every pinned node would otherwise push it to a key it chose.
+	Pins            map[string]string
+	TrustOnFirstUse bool
+	Now             func() time.Time
+
+	mu sync.Mutex
+}
+
+// Answer is a sealed run's outcome: the HTTP status, the hub's clear metadata (servedBy, via, path, price,
+// charged, usage, error.code) and the node's opened JSON body.
+type Answer struct {
+	Status int
+	Meta   map[string]any
+	Body   []byte
+}
+
+// PlainErrorCodes are the error codes an answer to a sealed request may carry without a sealed body: the envelope
+// checks before opening (docs/E2E.md §7) and errors the hub produces itself. Any other unsealed answer is refused.
+var PlainErrorCodes = map[string]bool{
+	"sealed_invalid": true, "sealed_stale": true, "sealed_replay": true, "job_key_unknown": true,
+	"unauthorized": true, "forbidden": true, "model_forbidden": true, "model_not_found": true, "not_found": true,
+	"payload_too_large": true, "length_required": true, "unsupported_media_type": true, "rate_limited": true,
+	"quota_exceeded": true, "busy": true, "token_rate_limited": true, "insufficient_credits": true,
+	"max_price_exceeded": true, "budget_exceeded": true, "market_disabled": true, "not_local": true,
+	"peer_unavailable": true, "unavailable": true, "timeout": true, "client_closed_request": true,
+	"internal": true, "bad_request": true, "loop_detected": true, "node_pending": true,
+}
+
+// ErrNoTrustedKey: no node serving the model has a job key this client trusts.
+var ErrNoTrustedKey = errors.New("no node with a trusted job key serves this model")
+
+// KeyEntry is one element of GET /v1/sealing/keys.
+type KeyEntry struct {
+	Node        string `json:"node"`
+	JobKey      JobKey `json:"jobKey"`
+	Fingerprint string `json:"fingerprint"`
+	Short       string `json:"short"`
+}
+
+func (c *Client) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
+func (c *Client) http() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	return http.DefaultClient
+}
+
+func (c *Client) do(ctx context.Context, method, path, ct string, body []byte) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.Hub, "/")+path, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Key)
+	if ct != "" {
+		req.Header.Set("Content-Type", ct)
+	}
+	res, err := c.http().Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(res.Body, MaxEnvelope*2))
+	return res.StatusCode, b, err
+}
+
+// Keys fetches the job keys of the nodes this key may use for model.
+func (c *Client) Keys(ctx context.Context, model string) ([]KeyEntry, error) {
+	st, b, err := c.do(ctx, http.MethodGet, "/v1/sealing/keys?model="+url.QueryEscape(model), "", nil)
+	if err != nil {
+		return nil, err
+	}
+	if st != 200 {
+		return nil, fmt.Errorf("GET /v1/sealing/keys: %d %s", st, bytes.TrimSpace(b))
+	}
+	var out struct {
+		Keys []KeyEntry `json:"keys"`
+	}
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, fmt.Errorf("GET /v1/sealing/keys: %w", err)
+	}
+	return out.Keys, nil
+}
+
+// pinFor is the pin that applies to k: the one stored for its node name, or else any stored pin that names its
+// device key (a pinned device under a new name stays pinned). "" when k is not pinned.
+func (c *Client) pinFor(k *KeyEntry) string {
+	if p := c.Pins[k.Node]; p != "" {
+		return p
+	}
+	for _, p := range c.Pins {
+		if p != "" && k.JobKey.MatchesPin(p) {
+			return p
+		}
+	}
+	return ""
+}
+
+// trusted picks the key to seal to. A pin always wins: when any offered node is pinned, only pinned nodes whose
+// device key matches are eligible, and trust on first use is not used at all. Only when no offered node is pinned
+// may TrustOnFirstUse pick the first valid key, which is then pinned.
+func (c *Client) trusted(keys []KeyEntry) (*KeyEntry, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var last error
+	pinned := false
+	for i := range keys {
+		k := &keys[i]
+		pin := c.pinFor(k)
+		if pin == "" {
+			continue
+		}
+		pinned = true
+		if _, err := k.JobKey.Trust(c.now(), pin, false); err != nil {
+			last = err
+			continue
+		}
+		return k, nil
+	}
+	if pinned {
+		return nil, fmt.Errorf("%w (%v)", ErrNoTrustedKey, last)
+	}
+	for i := range keys {
+		k := &keys[i]
+		fp, err := k.JobKey.Trust(c.now(), "", c.TrustOnFirstUse)
+		if err != nil {
+			last = err
+			continue
+		}
+		if c.Pins == nil {
+			c.Pins = map[string]string{}
+		}
+		c.Pins[k.Node] = fp // explicit TOFU: from now on this device key is required
+		return k, nil
+	}
+	if last != nil {
+		return nil, fmt.Errorf("%w (%v)", ErrNoTrustedKey, last)
+	}
+	return nil, ErrNoTrustedKey
+}
+
+// Pinned returns a copy of the pins (including those learnt by trust on first use), to persist.
+func (c *Client) Pinned() map[string]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make(map[string]string, len(c.Pins))
+	for k, v := range c.Pins {
+		out[k] = v
+	}
+	return out
+}
+
+// Run seals body (of media type contentType) to a trusted node serving model and returns the opened answer.
+func (c *Client) Run(ctx context.Context, model, contentType string, body []byte) (*Answer, error) {
+	keys, err := c.Keys(ctx, model)
+	if err != nil {
+		return nil, err
+	}
+	k, err := c.trusted(keys)
+	if err != nil {
+		return nil, err
+	}
+	pub, err := k.JobKey.PublicKey()
+	if err != nil {
+		return nil, err
+	}
+	env, pending, err := SealRequest(pub, Binding{Node: k.Node, Model: model}, contentType, body, c.now())
+	if err != nil {
+		return nil, err
+	}
+	st, b, err := c.do(ctx, http.MethodPost, "/v1/models/"+url.PathEscape(model)+"/run", ContentType, env)
+	if err != nil {
+		return nil, err
+	}
+	a := &Answer{Status: st, Meta: map[string]any{}}
+	if err := json.Unmarshal(b, &a.Meta); err != nil {
+		return nil, fmt.Errorf("hub answered %d without JSON", st)
+	}
+	s, _ := a.Meta["sealed"].(string)
+	delete(a.Meta, "sealed")
+	if s == "" {
+		// Only an error before the node opened the request may be plain: never a success, and only with a code
+		// the hub or the envelope check produces (docs/E2E.md §6–7).
+		if st >= 200 && st < 300 {
+			return nil, fmt.Errorf("%w: a %d answer without a sealed body", ErrInvalid, st)
+		}
+		e, _ := a.Meta["error"].(map[string]any)
+		code, _ := e["code"].(string)
+		if !PlainErrorCodes[code] {
+			return nil, fmt.Errorf("%w: plain error %d %q, which only a sealed answer may carry", ErrInvalid, st, code)
+		}
+		return a, nil
+	}
+	renv, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		return nil, fmt.Errorf("%w: sealed is not base64", ErrInvalid)
+	}
+	if _, a.Body, err = pending.OpenResponse(renv); err != nil {
+		return nil, err
+	}
+	return a, nil
+}

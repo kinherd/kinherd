@@ -1,0 +1,111 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+import BaseLayout from '../layouts/BaseLayout.astro';
+import PageHeader from '../components/PageHeader.astro';
+import Section from '../components/Section.astro';
+import { site } from '../site.config';
+
+const parts = [
+  {
+    title: 'Data stays in your network',
+    items: [
+      'Inference runs on your own nodes; the hub runs no models and stores no request bodies.',
+      'In the self-hosted edition nothing about your requests reaches us.',
+      'Remote image URLs are refused: the hub never fetches on your behalf (no SSRF).',
+      'With end-to-end sealing a client encrypts the job for the node that runs it; the hub relays ciphertext but still sees who, when, which model and the sizes.',
+    ],
+  },
+  {
+    title: 'Nodes only dial out',
+    items: [
+      'Nodes connect outbound over TLS (system trust store, or a pinned certificate for self-hosted hubs).',
+      'With "listen": false a node opens no port at all; it serves only jobs from its hub.',
+      'Nodes never route onward; forwarded requests carry a hop counter and loops answer 508.',
+    ],
+  },
+  {
+    title: 'Keys and least privilege',
+    items: [
+      'Virtual keys are stored as HMAC-SHA256 with a server-side pepper; a copied database cannot test guessed keys.',
+      'Client keys see only the models in their scope (others answer 404); node keys can only connect and report benchmarks.',
+      'Per-key rate limits and daily quotas; revoking a node key disconnects it immediately.',
+    ],
+  },
+  {
+    title: 'Everything audited',
+    items: [
+      'Every request: time, key name, client IP, method, path, model, node, status, latency, bytes, request id.',
+      'Never logged: keys, tokens or image data.',
+      'Proxy headers are believed only from configured proxies; CF-Connecting-IP only behind a Cloudflare hop.',
+    ],
+  },
+  {
+    title: 'Signed packages and releases',
+    items: [
+      'Model packages and recipes are signed with Ed25519 by a publisher key the hub and the node trust; the SHA-256 is checked before a package is served, and unknown manifest fields are rejected.',
+      'Every release ships a signed SHA256SUMS. The hub checks the signature on upload, the installer checks it again on the device and refuses downgrades.',
+    ],
+  },
+  {
+    title: 'Hardened hub',
+    items: [
+      'Distroless, non-root image (uid 65532) with no shell; read-only root and dropped capabilities in Compose.',
+      'Bounded bodies (10 MB default), sniffed content types, timeouts kept under the proxy’s.',
+      'Dashboard: random session in a Secure, HttpOnly, SameSite=Strict cookie, CSRF tokens, login lock-out, strict CSP, no-store.',
+    ],
+  },
+];
+
+const siteItems = [
+  'No analytics, no tracking or advertising cookies, no third-party scripts or fonts.',
+  'A strict Content Security Policy; scripts only from this origin. The live demo needs WebAssembly, so the policy allows wasm-unsafe-eval and nothing broader.',
+  'The waitlist form is the only thing that sends data, and only what you type, to our own hub. The live demo sends nothing.',
+  'Theme preference is kept in your browser’s local storage; nothing is sent to us.',
+];
+---
+
+<BaseLayout title="Security & privacy" description="Data stays in your network, nodes only dial out, every call is audited. How the hub, the nodes and this website handle your data." ogImage="security">
+  <PageHeader
+    title="Security and privacy"
+    lead="We would rather not have your data than promise to protect it. Inference stays on your devices, connections go outbound, privileges are narrow and every call is on the record."
+  />
+
+  <Section title="The hub and the nodes">
+    <div class="grid max-w-5xl gap-x-12 gap-y-8 md:grid-cols-2">
+      {
+        parts.map((p) => (
+          <div>
+            <h3 class="font-semibold">{p.title}</h3>
+            <ul class="mt-2 list-disc space-y-1.5 pl-5 text-muted">
+              {p.items.map((i) => <li>{i}</li>)}
+            </ul>
+          </div>
+        ))
+      }
+    </div>
+    <p class="mt-8">Full details: <a class="link" href="/docs/reference/security-model/">the security model in the docs</a>.</p>
+  </Section>
+
+  <Section title="What this site does with your data" class="border-t border-line">
+    <ul class="max-w-2xl list-disc space-y-1.5 pl-5">
+      {siteItems.map((s) => <li>{s}</li>)}
+    </ul>
+  </Section>
+
+  <Section title="Not done" class="border-t border-line">
+    <ul class="max-w-2xl list-disc space-y-1.5 pl-5">
+      <li>No security certification (SOC 2, ISO 27001 or similar). None is claimed.</li>
+      <li>There is no hosted hub, so there is no relay we run for other people’s traffic.</li>
+    </ul>
+  </Section>
+
+  <Section title="Reporting a vulnerability" class="border-t border-line">
+    <p class="max-w-2xl">
+      Please tell us via the <a class="link" href={site.contactPath}>waitlist form</a>: start the
+      “What would you run on it?” field with “Security”, describe the issue briefly and leave an email address we can
+      reach you at; we will reply there for the details. Do not include anyone else’s data. This is a private beta run by
+      one person, so replies may take a few days.
+      See also <a class="link" href="/.well-known/security.txt">security.txt</a>.
+    </p>
+  </Section>
+</BaseLayout>

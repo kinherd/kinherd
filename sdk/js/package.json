@@ -1,0 +1,28 @@
+{
+  "name": "aigateway",
+  "version": "0.1.0",
+  "description": "Thin helpers for the AI gateway hub on top of the official openai package",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "files": ["index.js", "index.d.ts", "README.md"],
+  "engines": {
+    "node": ">=18"
+  },
+  "peerDependencies": {
+    "openai": ">=4"
+  },
+  "devDependencies": {
+    "openai": "^4 || ^5 || ^6 || ^7"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

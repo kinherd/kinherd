@@ -1,0 +1,66 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", ":pinDigests"],
+  "schedule": ["before 6am on monday"],
+  "automerge": false,
+  "dependencyDashboard": true,
+  "prConcurrentLimit": 10,
+  "postUpdateOptions": ["gomodTidy"],
+  "docker-compose": {
+    "managerFilePatterns": ["/(^|/)stack\\.ya?ml$/", "/(^|/)docker-compose\\.ya?ml$/"]
+  },
+  "packageRules": [
+    {
+      "description": "Go toolchain: keep the go.mod `toolchain` lines current (the `go` directive stays manual)",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["toolchain"],
+      "enabled": true
+    },
+    {
+      "description": "Hub Go modules: one PR for minor/patch",
+      "matchManagers": ["gomod"],
+      "matchFileNames": ["server/**"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "hub Go modules (minor/patch)"
+    },
+    {
+      "description": "Linux node Go modules: one PR for minor/patch",
+      "matchManagers": ["gomod"],
+      "matchFileNames": ["node-linux/**"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "node-linux Go modules (minor/patch)"
+    },
+    {
+      "description": "MQTT bridge Go modules: one PR for minor/patch",
+      "matchManagers": ["gomod"],
+      "matchFileNames": ["mqtt-bridge/**"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "mqtt-bridge Go modules (minor/patch)"
+    },
+    {
+      "description": "Android/Gradle (AGP, libraries, wrapper): one PR for minor/patch",
+      "matchManagers": ["gradle", "gradle-wrapper"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "Gradle (minor/patch)"
+    },
+    {
+      "description": "Website npm packages (pnpm): one PR for minor/patch",
+      "matchManagers": ["npm"],
+      "matchFileNames": ["website/**"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "website npm (minor/patch)"
+    },
+    {
+      "description": "GitHub Actions: one PR for minor/patch and digest bumps",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest"],
+      "groupName": "GitHub Actions (minor/patch)"
+    },
+    {
+      "description": "Container images (Dockerfiles, stack files): one PR for minor/patch and digest refreshes",
+      "matchManagers": ["dockerfile", "docker-compose"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest"],
+      "groupName": "container images (minor/patch/digest)"
+    }
+  ]
+}

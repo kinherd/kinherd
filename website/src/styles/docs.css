@@ -1,0 +1,45 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+@layer base, starlight, theme, components, utilities;
+
+@import '@astrojs/starlight-tailwind';
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities);
+@import './tokens.css';
+
+@theme {
+  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
+}
+
+/* Starlight's own accent variables are set from site.config.ts (see src/lib/brand-style.ts). */
+:root {
+  --sl-content-width: 48rem;
+}
+
+.sl-markdown-content table {
+  font-size: 0.875rem;
+}
+
+.header-links {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  font-size: 0.875rem;
+}
+.header-links a {
+  color: var(--sl-color-gray-2);
+  text-decoration: none;
+}
+.header-links a:hover {
+  color: var(--sl-color-white);
+}
+.header-links a.header-cta {
+  color: var(--sl-color-text-accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@media (max-width: 72rem) {
+  .header-links .hide-narrow {
+    display: none;
+  }
+}

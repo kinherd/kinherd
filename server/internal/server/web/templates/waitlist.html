@@ -1,0 +1,11 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Waitlist <span class="muted small">{{len .Waitlist}} shown (newest 1000)</span></h1>
+<p>Sign-ups from the product website (<code>POST /public/v1/waitlist</code>). <a href="/admin/waitlist.csv">Export all as CSV</a></p>
+<div class="scroll"><table>
+  <thead><tr><th>Date</th><th>Email</th><th>Name</th><th>Company</th><th>Use case</th></tr></thead>
+  <tbody>{{range .Waitlist}}
+    <tr><td class="nowrap">{{date .CreatedAt}}</td><td>{{.Email}}</td><td>{{.Name}}</td><td>{{.Company}}</td><td>{{.UseCase}}</td></tr>
+  {{else}}<tr><td colspan="5" class="muted">No sign-ups yet.</td></tr>{{end}}</tbody>
+</table></div>
+{{end}}

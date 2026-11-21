@@ -1,0 +1,27 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Recipes</h1>
+<p class="muted">Signed per-device recipes: which node build, config, model packages and tweaks work on a device. Matching recipes are pushed to
+  nodes after they connect; nodes report <code>recipeStatus</code> back. Trusted publisher keys: {{range .Keys}}<code>{{.}}</code> {{else}}<span class="error">none</span>{{end}}</p>
+{{with .Error}}<p class="error">{{.}}</p>{{end}}
+{{with .Stored}}<p class="badge works">Stored {{.}}, pushed to {{$.Pushed}} connected nodes.</p>{{end}}
+<div class="scroll"><table>
+  <thead><tr><th>Recipe</th><th>Version</th><th>Node</th><th>Verified on</th><th>Signed by</th><th>Source</th><th>Updated</th></tr></thead>
+  <tbody>{{range .Recipes}}
+    <tr><td><a href="/admin/recipes/{{.ID}}"><strong>{{.ID}}</strong></a><br><span class="muted small">{{.Title}}</span></td>
+    <td class="num">{{.Version}}</td><td>{{.Adapter}}{{with .Flavor}} · {{.}}{{end}}</td>
+    <td>{{if .Applied}}<span class="badge works">{{.Applied}} devices</span>{{else}}<span class="muted">–</span>{{end}}{{if .Failed}} <span class="badge fails">{{.Failed}} failed</span>{{end}}</td>
+    <td><code>{{.KeyID}}</code></td><td>{{.Source}}</td><td class="nowrap">{{date .CreatedAt}}</td></tr>
+  {{else}}<tr><td colspan="7" class="muted">No recipes yet.</td></tr>{{end}}</tbody>
+</table></div>
+<section class="card">
+  <h2>Upload a signed recipe</h2>
+  <form method="post" action="/admin/recipes" enctype="multipart/form-data" class="stack">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Recipe file (YAML or JSON, signed with <code>kinherd sign</code>) <input type="file" name="file" accept=".yaml,.yml,.json"></label>
+    <label>…or paste it <textarea name="yaml" rows="8" spellcheck="false"></textarea></label>
+    <label class="check"><input type="checkbox" name="replace" value="1"> replace an existing version</label>
+    <button type="submit">Upload</button>
+  </form>
+</section>
+{{end}}

@@ -1,0 +1,323 @@
+# End-to-end sealing (client → node app)
+
+A client can **seal** a job to the node that will run it, so the hub, any reverse proxy or CDN in front of it and anyone on a
+plain-HTTP hop relay only ciphertext. Only the node app opens it; its answer is sealed back to a one-time key
+that only this request's client holds. This is roadmap item 7 and the design of
+MARKETPLACE-PRIVACY.md §4, made concrete. It matters most for **trusted groups**
+([GROUPS.md](GROUPS.md)): a family member's job runs on someone else's device through a hub neither of them may
+want to trust with the content.
+
+What it does **not** change: the node sees the plaintext (it has to run the model); the hub still sees who, when,
+which model, which node, sizes, status and timing (it bills, rate-limits and audits); attestation of the node's
+device key is a later step (§10).
+
+Implementations: `server/sealing` (Go reference, used by the hub for header parsing and by Go clients),
+`node-linux/internal/sealing` (a copy, kept identical by a test), `client/…/client/Sealing.java` (Java: Android
+app and client library), `sdk/python/aigw_sealing.py` (Python). All four pass the vectors in §9.
+Client helpers for the relay: Go `sealing.Client` (`Run`: fetch keys, trust against pins, seal, post, open;
+`Pinned` returns the pins learnt by explicit TOFU), Python `aigw_sealing.run_sealed(hub, key, model, ct, body, pins,
+trust_on_first_use=False)`. The Java client library has the primitives (`Sealing`) but `GatewayClient` /
+`DirectClient` do not seal on their own yet.
+
+## 1. Primitives and why
+
+**HPKE** (RFC 9180), **base mode**, single shot per message:
+
+| Component | Choice | ID |
+|---|---|---|
+| KEM | DHKEM(X25519, HKDF-SHA256) | `0x0020` |
+| KDF | HKDF-SHA256 | `0x0001` |
+| AEAD | ChaCha20-Poly1305 | `0x0003` |
+
+- **X25519**: small keys (32 B), fast everywhere, no point validation pitfalls; Go `crypto/ecdh`, BouncyCastle
+  `rfc7748.X25519` (already shipped in the `:bc-ed25519` subset, so it works on every Android API level we
+  support, unlike the platform `XDH` provider), Python `cryptography`.
+- **ChaCha20-Poly1305 over AES-128-GCM**: the nodes include TV boxes and cheap ARM SoCs, some without the ARMv8
+  crypto extensions; ChaCha20 is fast and constant-time in plain software, AES-GCM without hardware support is
+  slow or leaks through cache timing. It is in Go's `crypto/hpke`, in Android's Conscrypt (API 28+,
+  `ChaCha20/Poly1305/NoPadding`) and the JDK (`ChaCha20-Poly1305`, 11+), and in `cryptography`.
+- **Base mode** (no PSK, no sender auth): the client is anonymous to the node by design (MARKETPLACE-PRIVACY.md §2),
+  so there is nothing to authenticate the sender with; the hub authenticates the client's key as today.
+- **No suite negotiation.** The envelope version fixes the suite. A new suite is a new version, never a field.
+
+The Go hub and node use the standard library `crypto/hpke` (Go ≥ 1.26). Java and Python implement the RFC 9180
+key schedule (~100 lines each) on audited primitives and are checked against the RFC vectors (§9).
+
+## 2. Keys
+
+| Key | Who holds it | Lifetime | Where |
+|---|---|---|---|
+| **Device key** | the node | long-term (the node's identity for sealing) | Linux: Ed25519 seed in `<config>/sealing.json` (0600, next to `credentials.json`). Android: EC P-256 in the Android Keystore (`es256`), non-exportable; attestation-capable (§10). Software Ed25519 seed (`sealing-device.key`, excluded from backup and device transfer) only when no Keystore key was ever created; a Keystore key that later fails turns sealing off instead of switching silently. The status shows which |
+| **Job key** | the node | 8 days; a fresh one at every process start, rotated every 7 days while running | X25519, software. The previous key of the *same process* keeps opening requests until it expires. A restart never reuses an old job key: the replay cache is per process, so envelopes sealed to the old process's key must not open again. Linux: saved in `sealing.json`, one process at a time (flock on `sealing.lock`), `AIGW_SEALING=off` disables sealing. Android: in memory only |
+| **Response key** | the client | one request | X25519, fresh per request, carried *inside* the sealed request |
+| HPKE ephemeral keys | the sender | one message | discarded after sealing |
+
+A software job key is acceptable (MARKETPLACE-PRIVACY.md §4): a device that can extract it can read the plaintext
+in memory anyway. What clients pin is the **device key**, which outlives job-key rotation.
+
+### Job key bundle
+
+The node advertises its current job key, signed by its device key, as `jobKey` in `hello` (and in a `heartbeat`
+when it rotates; missing = unchanged), see [NODE_PROTOCOL.md](NODE_PROTOCOL.md):
+
+```json
+"jobKey": {"v": 1, "kid": "a3a1d57d0f3c1fe2", "pub": "<base64, 32-byte X25519 public key>",
+           "iat": 1798761600, "exp": 1799366400,
+           "device": {"alg": "ed25519", "pub": "<base64>"}, "sig": "<base64>"}
+```
+
+- `kid`: the first 16 hex characters (8 bytes) of SHA-256 of the raw 32-byte `pub` (same rule as ticket key ids).
+- `pub`: standard base64 with padding of the raw X25519 public key.
+- `iat`, `exp`: unix seconds; `exp − iat` ≤ 31 days. Clients and the hub accept it while `iat − 1 day ≤ now < exp`.
+- `device.alg`: `ed25519` (`device.pub` = raw 32-byte key, `sig` = 64-byte signature) or `es256`
+  (`device.pub` = DER SubjectPublicKeyInfo of a P-256 key, `sig` = DER ECDSA-SHA256 signature).
+- `sig` signs the UTF-8 bytes of `"aigw-jobkey-v1\n" kid "\n" pub "\n" iat "\n" exp` (decimal integers, `pub` as the
+  exact base64 string sent).
+- Optional `device.attestation`: array of base64 DER certificates (the Android Key Attestation chain of the device
+  key, leaf first). Carried through unchanged; not verified yet (§10).
+
+**Device fingerprint**: lower-case hex SHA-256 of the decoded `device.pub` bytes. People compare the **short
+fingerprint**, its first 20 hex digits in groups of four (`7c1e 0a59 d3b2 6f84 91ac`, 80 bits): enough against a
+hub that would have to find a key matching a given fingerprint (second preimage), not meant against collisions.
+
+The hub checks every advertised bundle (version, `kid` matches `pub`, lifetime, signature by the bundled device
+key) and ignores an invalid one (logged; the node is then "without job key"). A bundle is self-signed and carries
+no node identity, so the hub also requires **proof of possession** of the device key before it routes to a job key:
+
+- the welcome carries `sealingNonce` (16 random bytes, base64) when the hello had a valid bundle;
+- the node answers `{"type": "jobKeyProof", "kid": "<hello bundle kid>", "sig": "<base64>"}`, the device key's
+  signature over `"aigw-device-pop-v2\n" hub "\n" nonce "\n" kid`, where *hub* is the welcome's `hub` name (so a
+  proof obtained by one hub is useless at another; v1 proofs without it are refused), same algorithms as the bundle
+  signature;
+- the hub answers `{"type": "jobKeyStatus", "kid", "status": "active" | "refused", "reason"}`. A node logs a refused
+  or unanswered proof, sends it once more with its next heartbeat, and shows the state (`pending proof`, `active`,
+  `refused: …`) on its status screen / `kinherd-node status`;
+- until a valid proof arrives the job key is pending and never routed. A bundle whose `kid` or device key another
+  connected node already holds is refused (the first holder keeps it, logged).
+- Heartbeats repeat the current bundle (an unchanged `kid` is a no-op, so a rotation in a lost heartbeat is resent);
+  a new `kid` is accepted only when signed by the same, proven device key, and the previous one stays routable until
+  it expires.
+
+This stops a node from copying another node's bundle to attract its sealed traffic (it could never open it, but
+it could drop it or answer errors). It does not tell a genuine device from the right one: **clients verify the
+bundle themselves** and pin the device key (§5).
+
+## 3. Envelope
+
+One binary format for both directions. It is **not** JSON or CBOR: a JSON envelope must base64 the ciphertext
+(+33 %), and the hub already base64s the body into the WebSocket `run` frame, so a 10 MB image would grow past the
+16 MiB frame limit; CBOR needs a library in Java and Python that we do not otherwise ship. A fixed 46-byte header
+is trivial to parse in every language and lets the hub route without touching the ciphertext.
+
+```
+offset size  field
+0      4     magic  "AIGW" (41 49 47 57)
+4      1     version 0x01  (= the suite of §1)
+5      1     kind   0x01 request | 0x02 response
+6      8     kid    request: the job key's kid; response: the kid of the client's response key
+14     32    enc    the HPKE encapsulated key (X25519 ephemeral public key)
+46     n+16  ciphertext of the plaintext below, with its 16-byte Poly1305 tag
+```
+
+HTTP media type: **`application/aigw-sealed`** (parameters ignored). Everything else is plaintext as today.
+
+### Request
+
+- HPKE `info` = `"aigw-sealed-v1 request"`, recipient = the job key.
+- AAD = `envelope[0:14]` ‖ `"aigw-req-v1"` ‖ 0x00 ‖ *node* ‖ 0x00 ‖ *model* ‖ 0x00 ‖ *jti* (UTF-8, none may contain
+  NUL), where *node* is the node's name (the `node` of its welcome, as `/v1/sealing/keys` and `/v1/route` report
+  it), *model* the model id of the URL, and *jti* the ticket's `jti` on a direct call, empty on the relay. The hub
+  can therefore not replay a job against another model, another node or another ticket.
+- Plaintext:
+
+  ```
+  1   reserved, 0x00 (anything else: sealed_invalid)
+  8   iat, unix seconds, big-endian
+  32  response public key (X25519), fresh per request
+  1   L, length of the content type (1–255)
+  L   content type, printable ASCII (e.g. "image/jpeg", "text/plain; charset=utf-8")
+  …   body: exactly what an unsealed request would carry
+  ```
+
+### Response
+
+- Sealed to the request's response key: HPKE `info` = `"aigw-sealed-v1 response"`, AAD = `envelope[0:14]` ‖
+  `"aigw-resp-v1"` ‖ 0x00 ‖ the request's 32-byte `enc`. So it opens only as the answer to that one request.
+- Plaintext: `0x00` ‖ `L` ‖ content type (`application/json`) ‖ body (the node's JSON answer, exactly the `body`
+  it would return unsealed: output, `ms`, `backend`, `timings`, or the error object).
+
+### Limits
+
+- The hub's `maxBodyMB` (default 10 MB) applies to the **envelope**; the node's own body limit to the inner body.
+  The sealed overhead is 104 bytes + the content type.
+- Envelopes over 64 MiB are refused by every implementation. A request envelope is at least 104 bytes.
+
+## 4. Freshness and replay
+
+- The node refuses a request whose `iat` is more than **300 s** from its own clock (400 `sealed_stale`). Clients
+  with a doubtful clock can use the hub's `Date` header.
+- The node remembers the `enc` of every request it opened until `iat + 600 s` and refuses a second one with the
+  same `enc` (409 `sealed_replay`). `enc` is a fresh random X25519 key per request, so a duplicate is a replay.
+  The cache is bounded (65 536 entries, expiring in order); when it is full of live entries the node answers 429
+  `busy` instead of forgetting one. The hub limits sealed requests per key (`sealing.ratePerSec`, default 30,
+  `AIGW_SEALING_RATE_PER_SEC`; 429 `rate_limited`) and per node for all keys together (`sealing.nodeRatePerSec`,
+  default 80, `AIGW_SEALING_NODE_RATE_PER_SEC`; 429 `busy`), so no key and no set of keys can fill a node's cache
+  (80/s × 600 s stays under its 65 536 entries).
+- The cache lives in memory, so a node starts every process with a new job key (§2) and also refuses requests
+  issued before its start minus 300 s.
+- On a direct call the ticket's `jti` is in the AAD and the node's use counting applies as before.
+
+Without this, the hub could replay a captured job to burn the buyer's credits or make the node redo work (it would
+still learn nothing: the answer is sealed to the client's one-time key).
+
+## 5. Getting and pinning a node's job key
+
+**From the hub.** `GET /v1/sealing/keys?model=<id>` (any client key with the model in scope):
+
+```json
+{"model": "clip-l14-336", "keys": [
+  {"node": "pixel-7-pro", "jobKey": { … bundle … }, "fingerprint": "<64 hex>", "short": "7c1e 0a59 d3b2 6f84 91ac"}]}
+```
+
+It lists the nodes this key may use for the model (own nodes, and other owners' listings it may use) that are
+online and advertise a valid job key, in the hub's ranking order. Model not in scope or not served → 404
+`model_not_found`. `/v1/route` direct candidates carry the same `jobKey` of their node.
+
+**Verification by the client**, every time it uses a bundle: `kid` matches `pub`, `iat − 1 day ≤ now < exp`,
+the signature verifies with `device.pub`, and the device fingerprint equals the pinned one. The bundle is
+self-signed, so the first three checks alone prove nothing about *which* device answers: **the client libraries
+fail closed**. Without a pin for the node they refuse (`job_key_unpinned`) unless the caller explicitly opts in to
+trust on first use (Go `JobKey.Trust(now, "", true)`, Python `verify(trust_on_first_use=True)`, Java
+`Sealing.trust(bundle, null, true)`), which returns the fingerprint for the caller to store as the pin. A pin, once
+stored, always wins: a mismatch is refused even when TOFU is allowed. The hub's own check of a hello
+(`Validate`) is only the first three.
+
+**Choosing among the offered nodes** (Go `sealing.Client`, Python `run_sealed`): pins are looked up by node name
+and also by device fingerprint (a pinned device that the hub now names differently is still the pinned one). When
+any offered node is pinned, only pinned nodes are eligible and TOFU is not used at all, so a hub cannot steer a
+client to a fresh, unpinned node by listing it first. TOFU applies only when no offered node is pinned, which
+is also its limit: **a caller that holds pins should keep TOFU off**, because a hub that hides every pinned node
+would otherwise push a TOFU caller to a key of the hub's choosing.
+
+**Unsealed answers**: a 2xx answer without `sealed` is refused (`sealed_invalid`), and so is an unsealed error
+whose code only the node could produce after opening. Accepted plain errors are the pre-open codes of §7 and the
+hub's own (`rate_limited`, `quota_exceeded`, `busy`, `timeout`, `unavailable`, `model_not_found`, `unauthorized`,
+`insufficient_credits`, `budget_exceeded`, …; the lists in `sealing.PlainErrorCodes` / `PLAIN_ERROR_CODES`).
+
+**Pinning**:
+- *Trusted groups and other owners' nodes* (the case that needs it): **out of band**. The node shows its short
+  fingerprint (Android: the status screen, *Sealing key*; Linux: `kinherd-node status`), and the hub shows the same
+  value for the owner's nodes (`GET /v1/nodes` → `sealing.short`, and the account page). The buyer compares it with
+  the node's owner in person or by a call, or scans it, and stores `node → fingerprint`.
+- *Own nodes*: trust on first use is acceptable (the owner trusts the hub that relays their own jobs anyway), but
+  only as an explicit choice of the calling app, never a library default.
+- A changed device key (reinstall, factory reset, a hub routing to a different device) means the pin fails:
+  clients **refuse** (`job_key_mismatch`) and say so; they never re-pin silently.
+
+The hub decides which node a client talks to; pinning is what makes "the right node" checkable (MARKETPLACE-PRIVACY.md
+§4 *Limits*, §12).
+
+## 6. Wire flow
+
+### Relay
+
+```
+client  POST /v1/models/{id}/run   Content-Type: application/aigw-sealed   body = request envelope
+hub     validates the header only (magic, version, kind = request, size), finds the online node whose current
+        job key has that kid among the nodes this key may use for {id}; none → 409 job_key_unknown.
+        Runs it on that node only: run {"contentType": "application/aigw-sealed", "bodyB64": <envelope>}.
+        No content sniffing, no image check, no decoding; the body is never logged.
+node    opens it (binding: its name, run.model, jti ""), checks freshness and replay, validates and runs the inner
+        body, and answers  result {"status": 200, "body": {"sealed": "<base64 response envelope>"}, "usage": …}
+hub     → client: {"sealed": "…", "servedBy", "via", "path", "price", "charged", "usage"} (the usual metadata, outside
+        the ciphertext)
+```
+
+- Usage and billing come from what is outside the ciphertext: status, the node's `ms` (`Duration`), byte sizes,
+  and `result.usage` (token counts the node reports in the clear, as today). The hub cannot check them against
+  the content, exactly as for tokens today.
+- Errors **after** the node opened the request: the HTTP status and a fixed `error.code` stay readable (the hub
+  needs them: 429/503 retry, `model_not_found`), the detail is sealed:
+  `{"error": {"code": "unsupported_media_type", "message": "sealed"}, "sealed": "<envelope with the full error object>"}`.
+- Errors **before** opening are plaintext with these codes (status, code): 400 `sealed_invalid` (malformed,
+  wrong binding, does not authenticate), 409 `job_key_unknown` (not the node's current or previous job key: fetch
+  the keys again), 400 `sealed_stale`, 409 `sealed_replay`.
+- Errors produced by the hub (quota, budget, `busy`, `timeout`) are as today.
+- The hub refuses a sealed body for a chat model with 415 before anything reaches a node.
+- Token accounting: the hub cannot read a sealed body, so it counts the `usage` the node reports; for models that
+  count tokens (text tasks) a sealed run counts at least `openai.minChatTokens` in total, whatever the node reports
+  (none, or 0/0).
+- Only the native run API (`/v1/models/{id}/run`) accepts sealed bodies for now; `/v1/embed`, the OpenAI-compatible
+  endpoints and the Anthropic-compatible endpoints refuse them (415). The Anthropic Messages API (`/anthropic/v1/messages`)
+  and the OpenAI Responses API (`/openai/v1/responses`) are translated to chat completions **on the hub**, which needs
+  the plaintext, so a sealed body there is refused with 415 before anything is read or reaches a node (decided
+  2026-11-20; translating on the node instead would be the way to offer them sealed, together with sealed chat). Sealed chat/streaming is future work (per-chunk sealing with the HPKE sequence): until then a node answers a sealed
+  run for a chat model with 415, and sealed runs never produce `chunk` frames. Sealed relay to devices shared in a trusted
+  group works like any other relay (shared devices are relay only); usage and limits count from the node-reported
+  `usage` and `ms` outside the ciphertext, and the hub's own usage estimate does not apply (it cannot read the body).
+
+### Direct
+
+Same envelope, `POST <node url>/v1/models/{id}/run`, `Authorization: Ticket …`, `Content-Type:
+application/aigw-sealed`; AAD *jti* = the ticket's `jti`; the node answers the same JSON (`{"sealed": …}` plus
+`servedBy`, `path`). The receipt's body hash ([DIRECT.md](DIRECT.md) §5) is the SHA-256 of the **envelope**, so
+the hub still verifies every paid use without seeing the plaintext, and the `directUsage` report carries that hash.
+
+### Nodes without a job key
+
+A sealed request for a model whose nodes advertise no job key gets 409 `job_key_unknown`; the hub never forwards a
+sealed body to a node that did not advertise the kid. Unsealed requests keep working everywhere: sealing is opt-in
+per request. A later hub setting (`sealingRequired`, default true for cross-owner listings, MARKETPLACE-PRIVACY.md
+§10) will refuse unsealed jobs to other owners' nodes with 412 `sealing_required`.
+
+## 7. Error codes
+
+| Status | Code | Who | Meaning |
+|---|---|---|---|
+| 400 | `sealed_invalid` | hub (header), node | not an envelope, wrong version/kind, does not open with this binding |
+| 400 | `sealed_stale` | node | `iat` more than 300 s off |
+| 409 | `sealed_replay` | node | this `enc` was already opened |
+| 409 | `job_key_unknown` | hub, node | no node this key may use has a job key with that kid (or it rotated out) |
+| 415 | `unsupported_media_type` | hub | a sealed body on an endpoint that does not take one |
+| — | `job_key_mismatch` | client library | the bundle's device key is not the pinned one (never sent on the wire) |
+| — | `job_key_unpinned` | client library | no pin for this node and the caller did not opt in to TOFU (never sent on the wire) |
+
+## 8. Versioning
+
+- Envelope `version` 1 is this document. A node or client that sees another version answers or raises
+  `sealed_invalid`; new versions get a new number and are advertised by a new bundle `v`.
+- Job key bundle `v` 1. Unknown fields in the bundle are ignored; the signed message never changes for v1.
+- The reserved plaintext byte must be 0 in v1 (room for flags in a later version).
+
+## 9. Test vectors
+
+`server/sealing/testdata/vectors.json` (copies: `node-linux/internal/sealing/testdata/`,
+`client/src/test/resources/sealing_vectors.json`, `sdk/python/testdata/sealing_vectors.json`; a Go test checks the
+copies are identical). Generated by `sdk/python/gen_sealing_vectors.py`, whose HPKE core is first checked against
+Go's accumulated RFC 9180 vector for this suite (1000 messages). Contents:
+
+- `rfc9180`: RFC 9180 A.2.1 (base, X25519/HKDF-SHA256/ChaCha20-Poly1305): `skEm`, `skRm`, `enc`, `key`, `baseNonce`
+  and the first three encryptions. Every implementation reproduces them.
+- `jobKey`: fixed X25519 job key (`jobSk` = bytes 0x40…0x5f), Ed25519 device seed (0x60…0x7f), the bundle with its
+  exact signature, fingerprint and short fingerprint.
+- `jobKeyES256`: the same job key signed by a fixed P-256 key (signature verifies; ECDSA is randomised, so it is
+  checked, not reproduced).
+- `request` / `response`: a relay request (node `pixel-7-pro`, model `clip-l14-336`, empty jti) with fixed
+  ephemeral and response keys, its exact envelope, and the exact sealed answer. Implementations that can fix the
+  ephemeral key (Java, Python) reproduce both envelopes byte for byte; Go's `crypto/hpke` cannot be derandomised,
+  so Go opens them and round-trips its own.
+- `directRequest`: a direct request with DIRECT.md vector 1's `jti`; it must not open with an empty jti.
+
+Negative checks every implementation runs: another node, model or jti does not open; one flipped bit anywhere
+does not open; a response does not open with another request's pending state; a bundle with a changed field does
+not verify; a wrong pin is refused; no pin is refused unless TOFU is requested explicitly.
+
+## 10. Later: device key attestation
+
+The hooks exist, nothing verifies them yet:
+- Android generates the device key in the Keystore with an attestation challenge (the key id), and can add the
+  chain as `device.attestation`. The hub will verify it against Google's roots and record `integrity`
+  (MARKETPLACE-PRIVACY.md §5); clients will verify it themselves instead of trusting the hub's verdict.
+- Linux nodes have no attestation: their device key is trusted because their owner is (pinning).
+- Until then the bundle proves only "the holder of this device key", and pinning is the only defence against a hub
+  that routes to a node of its choosing.

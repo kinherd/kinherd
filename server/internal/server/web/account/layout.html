@@ -1,0 +1,34 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{{.Title}} · {{.Hub}}</title>
+<link rel="stylesheet" href="/account/static/style.css">
+<script src="/account/static/account.js" defer></script>
+</head>
+<body>
+{{if .User}}
+<header class="top">
+  <a class="brand" href="/account">AI Gateway <span class="muted">{{.Hub}}</span></a>
+  <nav>
+    <a href="/account" {{if eq .Page "home"}}aria-current="page"{{end}}>Overview</a>
+    <a href="/account/devices" {{if eq .Page "devices"}}aria-current="page"{{end}}>Add a device</a>
+    <a href="/account/groups" {{if eq .Page "groups"}}aria-current="page"{{end}}>Groups</a>
+    <a href="/account/security" {{if eq .Page "security"}}aria-current="page"{{end}}>Security</a>
+  </nav>
+  <form method="post" action="/account/signout" class="logout">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <span class="muted small">{{.User.Handle}}</span>
+    <button type="submit" class="link">Sign out</button>
+  </form>
+</header>
+{{end}}
+<main data-csrf="{{.CSRF}}">
+{{template "content" .}}
+</main>
+<footer class="muted">aigateway {{.Version}}</footer>
+</body>
+</html>

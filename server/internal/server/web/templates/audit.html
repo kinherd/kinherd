@@ -1,0 +1,25 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Audit log <span class="muted small">{{.Total}} entries</span></h1>
+<form method="get" action="/admin/audit" class="filters">
+  <label>Key <input name="key" value="{{.Key}}"></label>
+  <label>Model <input name="model" value="{{.Model}}"></label>
+  <button type="submit">Filter</button>
+</form>
+{{template "auditrows" .Entries}}
+<nav class="pager">
+  {{with .Prev}}<a href="/admin/audit?page={{.}}&amp;{{$.Filter}}">← Newer</a>{{end}}
+  <span>page {{.PageNo}} of {{.Pages}}</span>
+  {{with .Next}}<a href="/admin/audit?page={{.}}&amp;{{$.Filter}}">Older →</a>{{end}}
+</nav>
+{{end}}
+{{define "auditrows"}}
+<div class="scroll"><table>
+  <thead><tr><th>Time</th><th>Key</th><th>IP</th><th>Request</th><th>Model</th><th>Node</th><th>Path</th><th>Status</th><th>ms</th><th>In</th><th>Out</th></tr></thead>
+  <tbody>{{range .}}
+    <tr><td class="nowrap">{{date .Time}}</td><td>{{.Key}}</td><td>{{.IP}}</td><td><code>{{.Method}} {{.Endpoint}}</code></td><td>{{.Model}}</td>
+    <td>{{.Node}}</td><td class="nowrap">{{if .Path}}{{if .Local}}<span class="badge works">Local ✓</span>{{else}}<span class="badge tweaks">Via cloud</span>{{end}}<br><span class="muted small">{{.Path}}</span>{{end}}</td><td><span class="code {{if ge .Status 500}}fails{{else if ge .Status 400}}tweaks{{else}}works{{end}}">{{.Status}}</span></td>
+    <td class="num">{{.MS}}</td><td class="num">{{bytes .BytesIn}}</td><td class="num">{{bytes .BytesOut}}</td></tr>
+  {{else}}<tr><td colspan="11" class="muted">Nothing yet.</td></tr>{{end}}</tbody>
+</table></div>
+{{end}}

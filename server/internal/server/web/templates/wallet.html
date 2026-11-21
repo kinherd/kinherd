@@ -1,0 +1,37 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Wallet &amp; spend</h1>
+<form method="get" action="/admin/wallet" class="filters">
+  <label>Owner <select name="owner">{{range .Owners}}<option value="{{.ID}}" {{if eq .ID $.Owner}}selected{{end}}>{{.Name}} (#{{.ID}})</option>{{end}}</select></label>
+  <button type="submit">Show</button>
+</form>
+<section class="card">
+  <h2>{{.Wallet.Name}}: {{.Wallet.Balance}} credits available, {{.Wallet.Held}} held</h2>
+  <p class="muted small">Held credits are reserved for requests in flight and unsettled direct tickets; what is not used comes back when the ticket's hold expires.</p>
+</section>
+<section class="card">
+  <h2>Open holds</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Ref</th><th>Source</th><th>Key</th><th>Model</th><th>Node</th><th>Uses</th><th>Captured</th><th>Held</th><th>Expires</th></tr></thead>
+    <tbody>{{range .Holds}}<tr><td><code>{{.Ref}}</code></td><td>{{.Source}}</td><td>{{.KeyName}}</td><td>{{.Model}}</td><td>{{.Node}}</td>
+      <td class="num">{{.Consumed}}/{{.Uses}}</td><td class="num">{{.Captured}}</td><td class="num">{{.Remaining}}</td><td class="nowrap">{{date .ExpiresAt}}</td></tr>
+    {{else}}<tr><td colspan="9" class="muted">Nothing held.</td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+<section class="card">
+  <h2>Spend, last {{.Days}} days</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Day</th><th>Key</th><th>Model</th><th>Requests</th><th>Spent</th></tr></thead>
+    <tbody>{{range .Spend}}<tr><td class="nowrap">{{.Day}}</td><td>{{.Key}}</td><td>{{.Model}}</td><td class="num">{{.Requests}}</td><td class="num">{{.Spent}}</td></tr>
+    {{else}}<tr><td colspan="5" class="muted">No purchases.</td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+<section class="card">
+  <h2>History</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>When</th><th>Kind</th><th>Amount</th><th>Memo</th><th>Ref</th></tr></thead>
+    <tbody>{{range .History}}<tr><td class="nowrap">{{date .Time}}</td><td>{{.Kind}}</td><td class="num">{{.Amount}}</td><td>{{.Memo}}</td><td><code>{{.Ref}}</code></td></tr>
+    {{else}}<tr><td colspan="5" class="muted">No movements.</td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+{{end}}

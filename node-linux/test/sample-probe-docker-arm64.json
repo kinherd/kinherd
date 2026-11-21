@@ -1,0 +1,113 @@
+{
+  "probeVersion": 1,
+  "agent": {
+    "name": "aigw-node-linux",
+    "version": "0.1.0"
+  },
+  "takenAt": "2026-11-18T15:00Z",
+  "os": {
+    "family": "linux",
+    "kernel": "6.10.14-linuxkit",
+    "kernelVersion": "6.10.14",
+    "distroId": "debian",
+    "distroVersionId": "13",
+    "distroName": "Debian GNU/Linux 13 (trixie)",
+    "arch": "aarch64",
+    "libc": "glibc 2.41",
+    "container": "docker"
+  },
+  "device": {},
+  "cpu": {
+    "arch": "aarch64",
+    "vendor": "Apple",
+    "model": "Apple part 0x000",
+    "sockets": 1,
+    "cores": 11,
+    "threads": 11,
+    "isa": [
+      "neon",
+      "fp16",
+      "dotprod",
+      "i8mm",
+      "bf16",
+      "fhm"
+    ]
+  },
+  "memory": {
+    "totalMB": 7837,
+    "availableMB": 6938,
+    "swapTotalMB": 1023,
+    "swapFreeMB": 1021
+  },
+  "storage": {
+    "dataDirFreeMB": 41787,
+    "dataDirTotalMB": 59767,
+    "fsType": "overlay"
+  },
+  "gpus": [],
+  "npus": [],
+  "compute": {
+    "tflite": {
+      "usable": true,
+      "present": true,
+      "version": "2.14.1",
+      "via": "dlopen libtensorflow-lite.so.2.14.1",
+      "devices": [
+        {
+          "name": "CPU (XNNPACK)",
+          "type": "cpu"
+        }
+      ]
+    },
+    "vulkan": {
+      "usable": false,
+      "present": false
+    },
+    "opencl": {
+      "usable": false,
+      "present": false
+    },
+    "cuda": {
+      "usable": false,
+      "present": false
+    },
+    "rocm": {
+      "usable": false,
+      "present": false
+    },
+    "openvino": {
+      "usable": false,
+      "present": false
+    }
+  },
+  "power": {
+    "source": "unknown",
+    "batteryPresent": false
+  },
+  "thermal": {},
+  "bench": {
+    "budgetSec": 30,
+    "elapsedSec": 30.03,
+    "threads": 11,
+    "goFp32MatmulGflops1T": 6.16,
+    "goFp32MatmulGflops": 23.83,
+    "goInt8MatmulGops1T": 6.05,
+    "goInt8MatmulGops": 24.21,
+    "memCopyGBps": 86.79,
+    "memCopyGBpsMT": 105.96,
+    "runtimes": [
+      {
+        "backend": "xnnpack-cpu",
+        "runtime": "tflite 2.14.1",
+        "threads": 4,
+        "fp32MatmulGflops": 334.6,
+        "int8MatmulGops": 938.23,
+        "refModel": "aigw-ref-cnn-v1",
+        "refModelLoadMs": 1.7,
+        "refModelP50Ms": 1.1,
+        "refModelP95Ms": 1.6,
+        "refModelRuns": 4941
+      }
+    ]
+  }
+}

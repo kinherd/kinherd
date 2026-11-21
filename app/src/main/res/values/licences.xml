@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Open-source components shipped in the APK: "name|licence|url". Keep in sync with app/build.gradle.kts. -->
+<resources>
+    <string-array name="licences" translatable="false">
+        <item>AndroidX (AppCompat, Activity, Fragment, Lifecycle, Core)|Apache License 2.0|https://developer.android.com/jetpack/androidx</item>
+        <item>Material Components for Android|Apache License 2.0|https://github.com/material-components/material-components-android</item>
+        <item>Material Symbols|Apache License 2.0|https://github.com/google/material-design-icons</item>
+        <item>LiteRT (TensorFlow Lite)|Apache License 2.0|https://github.com/google-ai-edge/LiteRT</item>
+        <item>OkHttp and Okio|Apache License 2.0|https://square.github.io/okhttp/</item>
+        <item>NanoHTTPD|BSD 3-Clause License|https://github.com/NanoHttpd/nanohttpd</item>
+        <item>ZXing and ZXing Android Embedded|Apache License 2.0|https://github.com/journeyapps/zxing-android-embedded</item>
+        <item>Bouncy Castle (Ed25519 subset)|MIT License|https://www.bouncycastle.org/licence.html</item>
+        <item>Kotlin standard library|Apache License 2.0|https://kotlinlang.org</item>
+    </string-array>
+</resources>

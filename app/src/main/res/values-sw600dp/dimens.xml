@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <dimen name="screen_margin">24dp</dimen>
+    <dimen name="screen_margin_vertical">24dp</dimen>
+    <dimen name="card_padding">24dp</dimen>
+</resources>

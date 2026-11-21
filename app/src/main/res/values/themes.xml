@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <!-- Material 3 day/night; colors come from values/brand.xml via values(-night)/colors.xml. Dynamic color
+         (Android 12+) replaces the palette on phones at runtime (see GatewayApp). -->
+    <style name="Base.Theme.Gateway" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/role_primary</item>
+        <item name="colorOnPrimary">@color/role_on_primary</item>
+        <item name="colorPrimaryContainer">@color/role_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/role_on_primary_container</item>
+        <item name="colorSecondary">@color/role_secondary</item>
+        <item name="colorOnSecondary">@color/role_on_secondary</item>
+        <item name="colorSecondaryContainer">@color/role_secondary_container</item>
+        <item name="colorOnSecondaryContainer">@color/role_on_secondary_container</item>
+        <item name="colorTertiary">@color/role_tertiary</item>
+        <item name="colorOnTertiary">@color/role_on_tertiary</item>
+        <item name="colorTertiaryContainer">@color/role_tertiary_container</item>
+        <item name="colorOnTertiaryContainer">@color/role_on_tertiary_container</item>
+        <item name="colorError">@color/role_error</item>
+        <item name="colorOnError">@color/role_on_error</item>
+        <item name="colorErrorContainer">@color/role_error_container</item>
+        <item name="colorOnErrorContainer">@color/role_on_error_container</item>
+        <item name="android:colorBackground">@color/role_surface</item>
+        <item name="colorOnBackground">@color/role_on_surface</item>
+        <item name="colorSurface">@color/role_surface</item>
+        <item name="colorOnSurface">@color/role_on_surface</item>
+        <item name="colorSurfaceVariant">@color/role_surface_variant</item>
+        <item name="colorOnSurfaceVariant">@color/role_on_surface_variant</item>
+        <item name="colorOutline">@color/role_outline</item>
+        <item name="colorOutlineVariant">@color/role_outline_variant</item>
+        <item name="colorSurfaceContainerLowest">@color/role_surface_container_lowest</item>
+        <item name="colorSurfaceContainerLow">@color/role_surface_container_low</item>
+        <item name="colorSurfaceContainer">@color/role_surface_container</item>
+        <item name="colorSurfaceContainerHigh">@color/role_surface_container_high</item>
+        <item name="colorSurfaceContainerHighest">@color/role_surface_container_highest</item>
+        <item name="colorSurfaceInverse">@color/role_inverse_surface</item>
+        <item name="colorOnSurfaceInverse">@color/role_inverse_on_surface</item>
+        <item name="colorPrimaryInverse">@color/role_inverse_primary</item>
+
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+
+        <item name="textAppearanceDisplayLarge">@style/TextAppearance.Gateway.DisplayLarge</item>
+        <item name="textAppearanceDisplaySmall">@style/TextAppearance.Gateway.DisplaySmall</item>
+        <item name="textAppearanceHeadlineLarge">@style/TextAppearance.Gateway.HeadlineLarge</item>
+        <item name="textAppearanceHeadlineMedium">@style/TextAppearance.Gateway.HeadlineMedium</item>
+        <item name="textAppearanceHeadlineSmall">@style/TextAppearance.Gateway.HeadlineSmall</item>
+        <item name="textAppearanceTitleLarge">@style/TextAppearance.Gateway.TitleLarge</item>
+        <item name="textAppearanceTitleMedium">@style/TextAppearance.Gateway.TitleMedium</item>
+        <item name="textAppearanceTitleSmall">@style/TextAppearance.Gateway.TitleSmall</item>
+        <item name="textAppearanceBodyLarge">@style/TextAppearance.Gateway.BodyLarge</item>
+        <item name="textAppearanceBodyMedium">@style/TextAppearance.Gateway.BodyMedium</item>
+        <item name="textAppearanceBodySmall">@style/TextAppearance.Gateway.BodySmall</item>
+        <item name="textAppearanceLabelLarge">@style/TextAppearance.Gateway.LabelLarge</item>
+        <item name="textAppearanceLabelMedium">@style/TextAppearance.Gateway.LabelMedium</item>
+        <item name="materialCardViewStyle">@style/Widget.Gateway.Card</item>
+        <item name="chipStyle">@style/Widget.Gateway.Chip</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.Gateway.Dialog</item>
+    </style>
+
+    <style name="Theme.Gateway" parent="Base.Theme.Gateway" />
+
+    <style name="ThemeOverlay.Gateway.Dialog" parent="ThemeOverlay.Material3.MaterialAlertDialog" />
+    <!-- Destructive confirmations: the positive button is drawn in the error color. -->
+    <style name="ThemeOverlay.Gateway.Dialog.Destructive" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="buttonBarPositiveButtonStyle">@style/Widget.Gateway.Button.DialogDestructive</item>
+    </style>
+    <style name="Widget.Gateway.Button.DialogDestructive" parent="Widget.Material3.Button.TextButton.Dialog">
+        <item name="android:textColor">?attr/colorError</item>
+    </style>
+
+    <!-- Cards: outlined surfaces; the stroke turns primary and thick when focused (D-pad). -->
+    <style name="Widget.Gateway.Card" parent="Widget.Material3.CardView.Filled">
+        <item name="cardBackgroundColor">?attr/colorSurfaceContainerLow</item>
+        <item name="strokeColor">@color/card_stroke</item>
+        <item name="strokeWidth">@dimen/card_stroke</item>
+        <item name="cardCornerRadius">@dimen/card_radius</item>
+        <item name="contentPadding">@dimen/card_padding</item>
+    </style>
+    <style name="Widget.Gateway.Card.Clickable">
+        <item name="android:focusable">true</item>
+        <item name="android:clickable">true</item>
+    </style>
+    <style name="Widget.Gateway.Chip" parent="Widget.Material3.Chip.Assist">
+        <item name="android:clickable">false</item>
+        <item name="android:focusable">false</item>
+        <item name="chipMinTouchTargetSize">0dp</item>
+        <item name="ensureMinTouchTargetSize">false</item>
+    </style>
+    <style name="Widget.Gateway.Button.Big" parent="Widget.Material3.Button">
+        <item name="android:minHeight">@dimen/button_height</item>
+        <item name="android:paddingStart">@dimen/space_3</item>
+        <item name="android:paddingEnd">@dimen/space_3</item>
+    </style>
+    <style name="Widget.Gateway.Button.Tonal" parent="Widget.Material3.Button.TonalButton">
+        <item name="android:minHeight">@dimen/button_height</item>
+    </style>
+    <style name="Widget.Gateway.Button.Outlined" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:minHeight">@dimen/button_height</item>
+    </style>
+    <style name="Widget.Gateway.Button.Text" parent="Widget.Material3.Button.TextButton">
+        <item name="android:minHeight">@dimen/button_height</item>
+    </style>
+    <style name="Widget.Gateway.Button.Danger" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:minHeight">@dimen/button_height</item>
+        <item name="android:textColor">?attr/colorError</item>
+        <item name="iconTint">?attr/colorError</item>
+        <item name="strokeColor">?attr/colorError</item>
+    </style>
+</resources>

@@ -1,0 +1,3 @@
+DRIVER=v3d
+OF_NAME=gpu
+OF_COMPATIBLE_0=brcm,2712-v3d

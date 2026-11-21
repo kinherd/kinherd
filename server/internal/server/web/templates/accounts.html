@@ -1,0 +1,75 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Accounts</h1>
+{{with .Error}}<p class="error">{{.}}</p>{{end}}
+{{if not .Available}}<p class="card warnbox">Accounts are not available to people: {{with .Reason}}{{.}}{{else}}turned off (<code>accounts.enabled</code>){{end}}.</p>{{end}}
+{{with .InviteLink}}
+<section class="card secret">
+  <h2>New invite</h2>
+  <p>Send this link to the person. It is shown once; only its hash is stored.</p>
+  <pre class="copy">{{.}}</pre>
+</section>
+{{end}}
+<section class="card">
+  <h2>Registration</h2>
+  <form method="post" action="/admin/accounts/policy" class="inline">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Who can create an account
+      <select name="registration">
+        <option value="invite" {{if eq .Policy "invite"}}selected{{end}}>invite only (an invite link from you)</option>
+        <option value="open" {{if eq .Policy "open"}}selected{{end}}>open (anyone who reaches the hub)</option>
+        <option value="closed" {{if eq .Policy "closed"}}selected{{end}}>closed (nobody)</option>
+      </select></label>
+    <label>Most accounts <input name="maxAccounts" type="number" min="1" max="100000" value="{{.MaxAccounts}}"></label>
+    <button type="submit">Save</button>
+  </form>
+</section>
+<section class="card">
+  <h2>Invites</h2>
+  <form method="post" action="/admin/accounts/invites" class="inline">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Note <input name="note" maxlength="120" placeholder="for Alice"></label>
+    <label>Valid for (days) <input name="days" type="number" min="1" max="90" value="7"></label>
+    <label>Uses <input name="uses" type="number" min="1" max="100" value="1"></label>
+    <button type="submit">Create an invite</button>
+  </form>
+  {{if .Invites}}<div class="scroll"><table>
+    <thead><tr><th>#</th><th>Note</th><th>Created</th><th>Expires</th><th>Uses left</th><th></th></tr></thead>
+    <tbody>{{range .Invites}}
+      <tr class="{{if .RevokedAt}}revoked{{end}}"><td>{{.ID}}</td><td>{{.Note}}</td><td>{{date .CreatedAt}}</td><td>{{date .ExpiresAt}}</td><td>{{.UsesLeft}}</td>
+      <td>{{if and (not .RevokedAt) (gt .UsesLeft 0) ($.Now.Before .ExpiresAt)}}<form method="post" action="/admin/accounts/invites/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="link">Revoke</button></form>{{else}}<span class="muted small">{{if .RevokedAt}}revoked{{else if eq .UsesLeft 0}}used{{else}}expired{{end}}</span>{{end}}</td></tr>
+    {{end}}</tbody></table></div>{{end}}
+</section>
+<section class="card">
+  <h2>Accounts</h2>
+  {{if .Users}}<div class="scroll"><table>
+    <thead><tr><th>Name</th><th>Status</th><th>Passkeys</th><th>Keys</th><th>Devices</th><th>Limits (keys · devices · per min · per day · MiB relayed per month · in flight; 0 = no cap)</th><th>Created</th><th></th></tr></thead>
+    <tbody>{{range .Users}}
+      <tr><td><strong>{{.Handle}}</strong>{{with .DisplayName}} <span class="muted small">{{.}}</span>{{end}}<br><span class="muted small">owner #{{.Owner}}</span></td>
+      <td>{{if eq .Status "active"}}<span class="badge works">active</span>{{else}}<span class="badge fails">disabled</span>{{end}}</td>
+      <td class="num">{{.Passkeys}}</td><td class="num">{{.Keys}}</td><td class="num">{{.Nodes}}</td>
+      <td><form method="post" action="/admin/accounts/{{.ID}}/limits" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <input name="maxKeys" type="number" min="0" value="{{.Limits.MaxKeys}}" aria-label="client keys">
+        <input name="maxNodes" type="number" min="0" value="{{.Limits.MaxNodes}}" aria-label="devices">
+        <input name="ratePerMin" type="number" min="0" value="{{.Limits.RatePerMin}}" aria-label="requests per minute">
+        <input name="dailyQuota" type="number" min="0" value="{{.Limits.DailyQuota}}" aria-label="requests per day">
+        <input name="monthlyMiB" type="number" min="0" value="{{mib .Limits.MonthlyBytes}}" aria-label="MiB relayed per month">
+        <input name="maxInFlight" type="number" min="0" value="{{.Limits.MaxInFlight}}" aria-label="requests in flight">
+        <button type="submit" class="small">Set</button></form></td>
+      <td class="nowrap">{{date .CreatedAt}}</td>
+      <td><form method="post" action="/admin/accounts/{{.ID}}/{{if eq .Status "active"}}disable{{else}}enable{{end}}"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="link">{{if eq .Status "active"}}Disable{{else}}Enable{{end}}</button></form>
+        <details><summary class="small">Delete</summary><form method="post" action="/admin/accounts/{{.ID}}/delete" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <label class="small">Type <strong>{{.Handle}}</strong> to confirm <input name="confirm" autocomplete="off" required></label>
+          <button type="submit" class="small danger">Delete account</button></form></details></td></tr>
+    {{end}}</tbody></table></div>
+  <p class="muted small">Disabling an account signs it out everywhere and turns off its keys and devices; enabling it turns them back on. Deleting it revokes its keys, unpairs its devices and removes its passkeys, recovery codes and sessions; its name stays reserved and the events log keeps the deletion.</p>
+  {{else}}<p class="muted">No accounts yet.</p>{{end}}
+</section>
+<section class="card">
+  <h2>Account events</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>When</th><th>Owner</th><th>Actor</th><th>What</th><th>IP</th><th>Detail</th></tr></thead>
+    <tbody>{{range .Events}}<tr><td class="nowrap">{{date .TS}}</td><td>{{if .Owner}}#{{.Owner}}{{end}}</td><td>{{.Actor}}</td><td>{{.Event}}</td><td>{{.IP}}</td><td>{{.Detail}}</td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+{{end}}

@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "devices": [
+    {
+      "name": "TCL Smart TV Pro",
+      "manufacturer": "TCL",
+      "model": "Smart TV Pro",
+      "soc": "MediaTek MT9689",
+      "os": "Google TV (Android 14)",
+      "ramMB": 2458,
+      "accelerators": ["npu", "gpu", "cpu"],
+      "notes": "4× Cortex-A73 @ 1.39 GHz, 32-bit userspace, 2.4 GB RAM (~700 MB free), Mali-G52 GPU, MDLA NPU via NNAPI (mtk-mdla_shim). Suspends ~3 min after power-off."
+    },
+    {
+      "name": "Google Pixel 7 Pro",
+      "manufacturer": "Google",
+      "model": "Pixel 7 Pro",
+      "soc": "Google Tensor G2",
+      "os": "Android",
+      "ramMB": 12288,
+      "accelerators": ["gpu", "npu", "cpu"],
+      "notes": "Mali-G710 GPU, 12 GB RAM."
+    }
+  ],
+  "models": [
+    {"id": "efficientnet-lite4-int8", "version": "1.0.0", "task": "image-classification", "source": "TensorFlow EfficientNet-Lite", "license": "Apache-2.0"},
+    {"id": "efficientnet-lite2-int8", "version": "1.0.0", "task": "image-classification", "source": "TensorFlow EfficientNet-Lite", "license": "Apache-2.0"},
+    {"id": "efficientnet-lite0-int8", "version": "1.0.0", "task": "image-classification", "source": "TensorFlow EfficientNet-Lite", "license": "Apache-2.0"},
+    {"id": "mobilenet-v2-int8", "version": "1", "task": "image-classification", "source": "TensorFlow MobileNet v2 (quantised)", "license": "Apache-2.0"},
+    {"id": "mobilenet-v2-fp32", "version": "1", "task": "image-classification", "source": "TensorFlow MobileNet v2", "license": "Apache-2.0"},
+    {"id": "clip-vit-b16", "version": "1", "task": "image-embedding", "sizeMB": 330, "source": "OpenAI CLIP ViT-B/16 image encoder (fp32)", "license": "MIT"},
+    {"id": "clip-l14-336", "version": "1", "task": "image-embedding", "sizeMB": 582, "source": "OpenAI CLIP ViT-L/14-336 image encoder (fp16 weights)", "license": "MIT"}
+  ],
+  "results": [
+    {
+      "model": "efficientnet-lite4-int8", "version": "1.0.0", "device": "TCL Smart TV Pro", "backend": "nnapi:mtk-mdla_shim",
+      "status": "tweaks", "p50ms": 22, "date": "2026-11-18",
+      "notes": "invoke p50 22 ms; full request (decode, render, pack, invoke) ~72 ms",
+      "tweaks": "Load the model from a memory-mapped buffer, not a path on shared storage: SELinux blocks the NN HAL (mtk_hal_neuralnetworks) from reading FUSE files, and NNAPI then silently falls back to its CPU reference path (~9 s per image)."
+    },
+    {"model": "efficientnet-lite2-int8", "version": "1.0.0", "device": "TCL Smart TV Pro", "backend": "nnapi:mtk-mdla_shim", "status": "works", "p50ms": 9.4, "date": "2026-11-18", "notes": "invoke time"},
+    {"model": "efficientnet-lite0-int8", "version": "1.0.0", "device": "TCL Smart TV Pro", "backend": "nnapi:mtk-mdla_shim", "status": "works", "p50ms": 6.0, "date": "2026-11-18", "notes": "invoke time"},
+    {"model": "mobilenet-v2-int8", "version": "1", "device": "TCL Smart TV Pro", "backend": "nnapi:mtk-mdla_shim", "status": "works", "p50ms": 4.4, "p95ms": 5.0, "date": "2026-11-18", "notes": "4.4–5.0 ms invoke"},
+    {"model": "mobilenet-v2-fp32", "version": "1", "device": "TCL Smart TV Pro", "backend": "nnapi:mtk-mdla_shim", "status": "fails", "date": "2026-11-18", "notes": "The MDLA does not run fp32 graphs; without allow_fp16 NNAPI rejects the model for the NPU."},
+    {"model": "mobilenet-v2-fp32", "version": "1", "device": "TCL Smart TV Pro", "backend": "nnapi:mtk-mdla_shim", "status": "tweaks", "p50ms": 11.2, "date": "2026-11-18", "tweaks": "Enable allow_fp16 on the NNAPI delegate (setAllowFp16(true)).", "notes": "11.2 ms invoke with fp16 relaxation"},
+    {"model": "clip-vit-b16", "version": "1", "device": "TCL Smart TV Pro", "backend": "", "status": "fails", "date": "2026-11-18", "notes": "fp32, 330 MB: out of memory while loading; the TV rebooted."},
+    {"model": "clip-vit-b16", "version": "1", "device": "TCL Smart TV Pro", "backend": "gpu (Mali-G52 delegate)", "status": "fails", "date": "2026-11-18", "notes": "The GPU delegate does not support the graph (unsupported CONCATENATION)."},
+    {"model": "clip-l14-336", "version": "1", "device": "Google Pixel 7 Pro", "backend": "litert-gpu", "status": "works", "p50ms": 1450, "date": "2026-11-18", "notes": "~1450 ms per image (two views: letterbox + centre crop); fp16 weights, 582 MB; 1.65 s round trip from the Mac", "accuracy": "cosine 1.000 vs the fp32 original; 0.996 vs Example App's on-device embedder"},
+    {"model": "mobilenet-v2-int8", "version": "1", "device": "Google Pixel 7 Pro", "backend": "nnapi", "status": "works", "p50ms": 0.78, "date": "2026-11-18"},
+    {"model": "mobilenet-v2-int8", "version": "1", "device": "Google Pixel 7 Pro", "backend": "cpu", "status": "works", "p50ms": 7.0, "date": "2026-11-18"}
+  ]
+}

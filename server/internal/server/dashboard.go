@@ -1,0 +1,714 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/csv"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"io/fs"
+	"log/slog"
+	"math"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"kinherd.dev/hub/server/internal/auth"
+	"kinherd.dev/hub/server/internal/store"
+)
+
+//go:embed web/templates/*.html web/static/* web/account/*.html
+var webFS embed.FS
+
+const (
+	sessionCookie = "aigw_session"
+	loginCookie   = "aigw_login"
+)
+
+// multipartKey carries the multipart reader of a dashboard upload (positioned after its csrf part).
+type multipartKey struct{}
+
+func multipartOf(r *http.Request) *multipart.Reader {
+	mr, _ := r.Context().Value(multipartKey{}).(*multipart.Reader)
+	return mr
+}
+
+type session struct {
+	csrf string
+	exp  time.Time
+}
+
+// dashboard is the server-rendered /admin UI. Login with the admin key creates a random session id (memory only)
+// in a Secure, HttpOnly, SameSite=Strict cookie scoped to /admin; every form carries the session's CSRF token, and
+// POSTs with a foreign Origin are refused.
+type dashboard struct {
+	s     *Server
+	pages map[string]*template.Template
+
+	mu       sync.Mutex
+	sessions map[string]*session
+	fails    map[string][]time.Time // login failures per IP
+}
+
+func newDashboard(s *Server) *dashboard {
+	d := &dashboard{s: s, pages: map[string]*template.Template{}, sessions: map[string]*session{}, fails: map[string][]time.Time{}}
+	funcs := template.FuncMap{
+		"ago":   ago,
+		"ms":    fmtMS,
+		"join":  strings.Join,
+		"bytes": fmtBytes,
+		"mib":   func(n int64) int64 { return n >> 20 },
+		"lower": strings.ToLower,
+		"date":  func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") },
+		"dateptr": func(t *time.Time) string {
+			if t == nil {
+				return "never"
+			}
+			return ago(*t)
+		},
+		"add": func(a, b int) int { return a + b },
+		"latency": func(m map[string]float64, id string) string {
+			v, ok := m[id]
+			if !ok {
+				return "–"
+			}
+			return fmtMS(&v)
+		},
+	}
+	layout := template.Must(template.New("layout.html").Funcs(funcs).ParseFS(webFS, "web/templates/layout.html"))
+	names, _ := fs.Glob(webFS, "web/templates/*.html")
+	for _, n := range names {
+		base := strings.TrimSuffix(strings.TrimPrefix(n, "web/templates/"), ".html")
+		if base == "layout" {
+			continue
+		}
+		d.pages[base] = template.Must(template.Must(layout.Clone()).ParseFS(webFS, n))
+	}
+	return d
+}
+
+func ago(t time.Time) string {
+	if t.IsZero() {
+		return "never"
+	}
+	d := time.Since(t)
+	switch {
+	case d < 0:
+		return "just now"
+	case d < time.Minute:
+		return fmt.Sprintf("%d s ago", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%d min ago", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%d h ago", int(d.Hours()))
+	}
+	return t.UTC().Format("2006-01-02")
+}
+
+func fmtMS(p *float64) string {
+	if p == nil {
+		return "–"
+	}
+	v := *p
+	switch {
+	case v >= 1000:
+		return fmt.Sprintf("%.2f s", v/1000)
+	case v >= 10:
+		return fmt.Sprintf("%.0f ms", v)
+	}
+	return strconv.FormatFloat(math.Round(v*100)/100, 'f', -1, 64) + " ms"
+}
+
+func fmtBytes(n int64) string {
+	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	}
+	return fmt.Sprintf("%d B", n)
+}
+
+func randomToken() string {
+	var b [32]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func (d *dashboard) handler() http.Handler {
+	static, _ := fs.Sub(webFS, "web/static")
+	files := http.StripPrefix("/admin/static/", http.FileServer(http.FS(static)))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+		h.Set("X-Frame-Options", "DENY")
+		if strings.HasPrefix(r.URL.Path, "/admin/static/") {
+			h.Set("Cache-Control", "public, max-age=3600")
+			files.ServeHTTP(w, r)
+			return
+		}
+		h.Set("Cache-Control", "no-store")
+		if r.Method == http.MethodPost && !d.sameOrigin(r) {
+			http.Error(w, "cross-origin form post refused", http.StatusForbidden)
+			return
+		}
+		if r.URL.Path == "/admin/login" {
+			d.login(w, r)
+			return
+		}
+		sess := d.session(r)
+		if sess == nil {
+			http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
+			return
+		}
+		info(r).principal = &auth.Principal{Name: "admin", Kind: auth.KindAdmin}
+		if r.Method == http.MethodPost {
+			if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "multipart/form-data" {
+				// Uploads are streamed, never buffered: the csrf field must be the form's first part.
+				mr, err := r.MultipartReader()
+				var tok []byte
+				if err == nil {
+					var part *multipart.Part
+					if part, err = mr.NextPart(); err == nil && part.FormName() == "csrf" {
+						tok, _ = io.ReadAll(io.LimitReader(part, 128))
+					}
+				}
+				if err != nil || subtle.ConstantTimeCompare(tok, []byte(sess.csrf)) != 1 {
+					http.Error(w, "invalid or missing CSRF token; reload the page", http.StatusForbidden)
+					return
+				}
+				r = r.WithContext(context.WithValue(r.Context(), multipartKey{}, mr))
+			} else if err := r.ParseForm(); err != nil || subtle.ConstantTimeCompare([]byte(r.PostFormValue("csrf")), []byte(sess.csrf)) != 1 {
+				http.Error(w, "invalid or missing CSRF token; reload the page", http.StatusForbidden)
+				return
+			}
+		}
+		d.route(w, r, sess)
+	})
+}
+
+// sameOrigin refuses POSTs whose Origin (or Referer) names another host.
+func (d *dashboard) sameOrigin(r *http.Request) bool {
+	o := r.Header.Get("Origin")
+	if o == "" || o == "null" {
+		o = r.Header.Get("Referer")
+	}
+	if o == "" {
+		return true // SameSite=Strict and the CSRF token still apply
+	}
+	u, err := url.Parse(o)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	if pb, err := url.Parse(d.s.cfg.PublicBase); err == nil && pb.Host != "" && strings.EqualFold(u.Host, pb.Host) {
+		return true
+	}
+	return false
+}
+
+func (d *dashboard) cookie(name, value string, maxAge int) *http.Cookie {
+	return &http.Cookie{Name: name, Value: value, Path: "/admin", MaxAge: maxAge, HttpOnly: true, Secure: d.s.cfg.Admin.CookieSecure,
+		SameSite: http.SameSiteStrictMode}
+}
+
+func (d *dashboard) session(r *http.Request) *session {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil || len(c.Value) != 64 {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	s := d.sessions[c.Value]
+	if s == nil || time.Now().After(s.exp) {
+		delete(d.sessions, c.Value)
+		return nil
+	}
+	return s
+}
+
+func (d *dashboard) loginAllowed(ip string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var recent []time.Time
+	for _, t := range d.fails[ip] {
+		if time.Since(t) < 15*time.Minute {
+			recent = append(recent, t)
+		}
+	}
+	d.fails[ip] = recent
+	return len(recent) < 10
+}
+
+func (d *dashboard) loginFailed(ip string) {
+	d.mu.Lock()
+	d.fails[ip] = append(d.fails[ip], time.Now())
+	d.mu.Unlock()
+}
+
+func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
+	ip := info(r).ip
+	data := map[string]any{"Title": "Sign in", "NoAdmin": !d.s.auth.HasAdmin()}
+	if r.Method == http.MethodPost {
+		_ = r.ParseForm()
+		c, err := r.Cookie(loginCookie)
+		switch {
+		case err != nil || c.Value == "" || subtle.ConstantTimeCompare([]byte(c.Value), []byte(r.PostFormValue("csrf"))) != 1:
+			data["Error"] = "The sign-in form expired; try again."
+		case !d.loginAllowed(ip):
+			data["Error"] = "Too many failed attempts; wait 15 minutes."
+			w.WriteHeader(http.StatusTooManyRequests)
+		case !d.s.auth.IsAdminKey(strings.TrimSpace(r.PostFormValue("key"))):
+			d.loginFailed(ip)
+			slog.Warn("dashboard login failed", "ip", d.s.storedIP(ip))
+			data["Error"] = "Wrong admin key."
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			id := randomToken()
+			hours := d.s.cfg.Admin.SessionHours
+			d.mu.Lock()
+			for k, s := range d.sessions {
+				if time.Now().After(s.exp) {
+					delete(d.sessions, k)
+				}
+			}
+			d.sessions[id] = &session{csrf: randomToken(), exp: time.Now().Add(time.Duration(hours) * time.Hour)}
+			d.mu.Unlock()
+			http.SetCookie(w, d.cookie(sessionCookie, id, hours*3600))
+			http.SetCookie(w, d.cookie(loginCookie, "", -1))
+			info(r).principal = &auth.Principal{Name: "admin", Kind: auth.KindAdmin}
+			slog.Info("dashboard login", "ip", d.s.storedIP(ip))
+			http.Redirect(w, r, "/admin", http.StatusSeeOther)
+			return
+		}
+	} else if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET, POST")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	tok := randomToken()
+	http.SetCookie(w, d.cookie(loginCookie, tok, 600))
+	data["CSRF"] = tok
+	d.render(w, "login", data)
+}
+
+func (d *dashboard) render(w http.ResponseWriter, page string, data map[string]any) {
+	t := d.pages[page]
+	if t == nil {
+		http.Error(w, "no such page", http.StatusNotFound)
+		return
+	}
+	data["Page"] = page
+	data["Hub"] = d.s.cfg.Name
+	data["Commit"] = d.s.build.Commit
+	data["Version"] = d.s.build.Version
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := t.ExecuteTemplate(w, "layout.html", data); err != nil {
+		slog.Error("dashboard render", "page", page, "err", err)
+	}
+}
+
+func (d *dashboard) route(w http.ResponseWriter, r *http.Request, sess *session) {
+	data := map[string]any{"CSRF": sess.csrf}
+	path := strings.TrimSuffix(r.URL.Path, "/")
+	get := r.Method == http.MethodGet
+	switch {
+	case path == "/admin" && get:
+		d.overview(w, r, data)
+	case path == "/admin/nodes" && get:
+		d.nodesPage(w, data)
+	case strings.HasPrefix(path, "/admin/nodes/") && get:
+		d.nodePage(w, strings.TrimPrefix(path, "/admin/nodes/"), data)
+	case strings.HasPrefix(path, "/admin/approvals/") && r.Method == http.MethodPost:
+		rest := strings.TrimPrefix(path, "/admin/approvals/")
+		idStr, action, _ := strings.Cut(rest, "/")
+		id, err := strconv.ParseInt(idStr, 10, 64)
+		if err == nil && action == "approve" {
+			err = d.s.approveNode(id)
+		} else if err == nil && action == "reject" {
+			err = d.s.rejectNode(id)
+		} else if err == nil {
+			err = errors.New("unknown action")
+		}
+		if err != nil {
+			http.Error(w, "nothing pending with that id", http.StatusNotFound)
+			return
+		}
+		http.Redirect(w, r, "/admin/nodes", http.StatusSeeOther)
+	case path == "/admin/pair" && (get || r.Method == http.MethodPost):
+		d.pairPage(w, r, data)
+	case strings.HasPrefix(path, "/admin/pair/") && r.Method == http.MethodPost:
+		d.pairDecide(w, r, strings.TrimPrefix(path, "/admin/pair/"), data)
+	case path == "/admin/models" && get:
+		d.models(w, data)
+	case path == "/admin/keys" && (get || r.Method == http.MethodPost):
+		d.keys(w, r, data)
+	case strings.HasPrefix(path, "/admin/keys/") && strings.HasSuffix(path, "/revoke") && r.Method == http.MethodPost:
+		id, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(path, "/admin/keys/"), "/revoke"), 10, 64)
+		if err == nil {
+			err = d.s.revoke(id)
+		}
+		if err != nil {
+			http.Error(w, "no such active key", http.StatusNotFound)
+			return
+		}
+		http.Redirect(w, r, "/admin/keys", http.StatusSeeOther)
+	case path == "/admin/usage" && get:
+		d.usage(w, r, data)
+	case path == "/admin/audit" && get:
+		d.audit(w, r, data)
+	case path == "/admin/registry" && get:
+		d.registry(w, r, data)
+	case strings.HasPrefix(path, "/admin/registry/") && r.Method == http.MethodPost:
+		d.moderate(w, r, strings.TrimPrefix(path, "/admin/registry/"))
+	case path == "/admin/waitlist" && get:
+		list, _ := d.s.st.Waitlist(1000)
+		data["Title"], data["Waitlist"] = "Waitlist", list
+		d.render(w, "waitlist", data)
+	case path == "/admin/waitlist.csv" && get:
+		d.waitlistCSV(w)
+	case path == "/admin/devices/add" && (get || r.Method == http.MethodPost):
+		d.addDevice(w, r, data)
+	case strings.HasPrefix(path, "/admin/pairings/") && strings.HasSuffix(path, "/cancel") && r.Method == http.MethodPost:
+		id, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(path, "/admin/pairings/"), "/cancel"), 10, 64)
+		if err == nil {
+			err = d.s.st.CancelPairing(id)
+		}
+		if err != nil {
+			http.Error(w, "no such live pairing code", http.StatusNotFound)
+			return
+		}
+		http.Redirect(w, r, "/admin/devices/add", http.StatusSeeOther)
+	case path == "/admin/recipes" && (get || r.Method == http.MethodPost):
+		d.recipesPage(w, r, data)
+	case strings.HasPrefix(path, "/admin/recipes/") && strings.HasSuffix(path, "/delete") && r.Method == http.MethodPost:
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/admin/recipes/"), "/delete")
+		if n, err := d.s.deleteRecipe(id, 0); err != nil || n == 0 {
+			http.Error(w, "no such recipe", http.StatusNotFound)
+			return
+		}
+		http.Redirect(w, r, "/admin/recipes", http.StatusSeeOther)
+	case strings.HasPrefix(path, "/admin/recipes/") && get:
+		d.recipePage(w, strings.TrimPrefix(path, "/admin/recipes/"), data)
+	case path == "/admin/packages" && (get || r.Method == http.MethodPost):
+		d.packagesPage(w, r, data)
+	case strings.HasPrefix(path, "/admin/packages/") && strings.HasSuffix(path, "/delete") && r.Method == http.MethodPost:
+		id, version, _ := strings.Cut(strings.TrimSuffix(strings.TrimPrefix(path, "/admin/packages/"), "/delete"), "/")
+		if d.s.pkgs == nil || d.s.pkgs.Delete(id, version) != nil {
+			http.Error(w, "no such package", http.StatusNotFound)
+			return
+		}
+		http.Redirect(w, r, "/admin/packages", http.StatusSeeOther)
+	case path == "/admin/accounts" || strings.HasPrefix(path, "/admin/accounts/"):
+		d.accounts(w, r, path, data)
+	case path == "/admin/logout" && r.Method == http.MethodPost:
+		if c, err := r.Cookie(sessionCookie); err == nil {
+			d.mu.Lock()
+			delete(d.sessions, c.Value)
+			d.mu.Unlock()
+		}
+		http.SetCookie(w, d.cookie(sessionCookie, "", -1))
+		http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
+	default:
+		if !d.marketRoute(w, r, path, data) {
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}
+}
+
+// publicBase is the configured public URL, or one derived from the request.
+func (d *dashboard) publicBase(r *http.Request) string {
+	if d.s.cfg.PublicBase != "" {
+		return d.s.cfg.PublicBase
+	}
+	scheme := "http"
+	if info(r).https {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host
+}
+
+func (d *dashboard) overview(w http.ResponseWriter, r *http.Request, data map[string]any) {
+	now := time.Now()
+	reqMin, errMin, _ := d.s.st.Counts(now.Add(-time.Minute))
+	req24, err24, _ := d.s.st.Counts(now.Add(-24 * time.Hour))
+	snap := d.s.nodes.Snapshot()
+	online := 0
+	for _, n := range snap {
+		if n.Online {
+			online++
+		}
+	}
+	base := d.publicBase(r)
+	ws := strings.Replace(strings.Replace(base, "https://", "wss://", 1), "http://", "ws://", 1)
+	data["Title"] = "Overview"
+	data["NodesOnline"], data["NodesTotal"] = online, len(snap)
+	data["Models"] = len(d.s.nodes.Catalog())
+	data["ReqMin"], data["ErrMin"], data["Req24"], data["Err24"] = reqMin, errMin, req24, err24
+	data["Dropped"] = d.s.st.Dropped()
+	data["Uptime"] = time.Since(d.s.started).Round(time.Second).String()
+	data["NodeURL"] = ws + "/v1/nodes/connect"
+	data["OpenAIURL"] = base + "/openai/v1"
+	data["NativeURL"] = base + "/v1"
+	data["Nodes"] = snap
+	recent, _, _ := d.s.st.AuditPage(10, 0, "", "")
+	data["Recent"] = recent
+	data["Hosted"] = d.s.hostedFeatures() // hosted.go
+	d.render(w, "overview", data)
+}
+
+type modelRow struct {
+	ID, Version, Task, State, Backend string
+	Nodes                             []nodeLatency
+	Works, Tweaks, Fails              int
+}
+
+type nodeLatency struct {
+	Name, Latency, State, Backend string
+}
+
+func (d *dashboard) models(w http.ResponseWriter, data map[string]any) {
+	snap := d.s.nodes.Snapshot()
+	lat := map[string]map[string]float64{}
+	for _, n := range snap {
+		lat[n.Name] = n.LatencyMS
+	}
+	results, _ := d.s.st.Results(store.Filter{Latest: true, Limit: 5000})
+	counts := map[string][3]int{}
+	for _, res := range results {
+		c := counts[res.Model]
+		switch res.Status {
+		case "works":
+			c[0]++
+		case "tweaks":
+			c[1]++
+		default:
+			c[2]++
+		}
+		counts[res.Model] = c
+	}
+	var rows []modelRow
+	for _, e := range d.s.nodes.Catalog() {
+		row := modelRow{ID: e.Model.ID, Version: e.Model.Version, Task: e.Model.Task, State: e.Model.State, Backend: e.Model.Backend}
+		for _, name := range e.Nodes {
+			nl := nodeLatency{Name: name, Latency: "–"}
+			if v, ok := lat[name][e.Model.ID]; ok {
+				nl.Latency = fmtMS(&v)
+			}
+			for _, n := range snap {
+				if n.Name == name {
+					for _, m := range n.Models {
+						if m.ID == e.Model.ID {
+							nl.State, nl.Backend = m.State, m.Backend
+						}
+					}
+				}
+			}
+			row.Nodes = append(row.Nodes, nl)
+		}
+		c := counts[e.Model.ID]
+		row.Works, row.Tweaks, row.Fails = c[0], c[1], c[2]
+		rows = append(rows, row)
+	}
+	data["Title"], data["Rows"] = "Models", rows
+	d.render(w, "models", data)
+}
+
+func (d *dashboard) keys(w http.ResponseWriter, r *http.Request, data map[string]any) {
+	if r.Method == http.MethodPost {
+		rate, _ := strconv.Atoi(strings.TrimSpace(r.PostFormValue("rate")))
+		quota, _ := strconv.Atoi(strings.TrimSpace(r.PostFormValue("quota")))
+		var scopes []string
+		for _, sc := range strings.FieldsFunc(r.PostFormValue("scopes"), func(c rune) bool { return c == ',' || c == ' ' || c == '\n' }) {
+			scopes = append(scopes, sc)
+		}
+		k, secret, err := d.s.st.CreateKey(d.s.cfg.KeyPepper, store.NewKey{Name: r.PostFormValue("name"), Kind: r.PostFormValue("kind"),
+			Scopes: scopes, RatePerMin: rate, DailyQuota: quota, Local: r.PostFormValue("local") == "1"})
+		if err != nil {
+			data["Error"] = err.Error()
+			if !errors.Is(err, store.ErrNameTaken) {
+				w.WriteHeader(http.StatusBadRequest)
+			} else {
+				w.WriteHeader(http.StatusConflict)
+			}
+		} else {
+			d.s.nodePaired(k.ID)
+			// Rendered directly (no redirect) so the secret exists only in this one response.
+			data["NewKey"], data["Secret"] = k, secret
+			data["NodeURL"] = strings.Replace(strings.Replace(d.publicBase(r), "https://", "wss://", 1), "http://", "ws://", 1) + "/v1/nodes/connect"
+			data["OpenAIURL"] = d.publicBase(r) + "/openai/v1"
+		}
+	}
+	keys, _ := d.s.st.ListKeys(r.URL.Query().Get("all") == "1")
+	data["Title"], data["Keys"], data["ShowAll"] = "Keys", keys, r.URL.Query().Get("all") == "1"
+	data["Budgets"] = d.keyBudgets(keys) // dashboard_budget.go
+	d.render(w, "keys", data)
+}
+
+type usageTotal struct {
+	Key                              string
+	Requests, Errors, Relay, Tickets int64
+	Direct, DirectErrors             int64
+}
+
+func (d *dashboard) usage(w http.ResponseWriter, r *http.Request, data map[string]any) {
+	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	if days <= 0 || days > 366 {
+		days = 7
+	}
+	u, _ := d.s.st.UsageSince(sinceDay(days))
+	tot := map[string]*usageTotal{}
+	for _, x := range u {
+		t := tot[x.Key]
+		if t == nil {
+			t = &usageTotal{Key: x.Key}
+			tot[x.Key] = t
+		}
+		t.Requests += x.Requests
+		t.Errors += x.Errors
+		t.Tickets += x.Tickets
+		t.Relay += x.Requests - x.Routes - x.Direct
+		t.Direct += x.Direct
+		t.DirectErrors += x.DirectErrors
+	}
+	var totals []usageTotal
+	for _, t := range tot {
+		totals = append(totals, *t)
+	}
+	sort.Slice(totals, func(i, j int) bool { return totals[i].Requests+totals[i].Direct > totals[j].Requests+totals[j].Direct })
+	data["Title"], data["Usage"], data["Totals"], data["Days"] = "Usage", u, totals, days
+	d.render(w, "usage", data)
+}
+
+const auditPageSize = 50
+
+func (d *dashboard) audit(w http.ResponseWriter, r *http.Request, data map[string]any) {
+	q := r.URL.Query()
+	page, _ := strconv.Atoi(q.Get("page"))
+	if page < 1 {
+		page = 1
+	}
+	key, model := trunc(q.Get("key"), 64), trunc(q.Get("model"), 64)
+	entries, total, _ := d.s.st.AuditPage(auditPageSize, (page-1)*auditPageSize, key, model)
+	pages := (total + auditPageSize - 1) / auditPageSize
+	filter := url.Values{}
+	if key != "" {
+		filter.Set("key", key)
+	}
+	if model != "" {
+		filter.Set("model", model)
+	}
+	data["Title"], data["Entries"], data["Total"], data["PageNo"], data["Pages"] = "Audit log", entries, total, page, max(pages, 1)
+	data["Key"], data["Model"], data["Filter"] = key, model, filter.Encode()
+	if page > 1 {
+		data["Prev"] = page - 1
+	}
+	if page < pages {
+		data["Next"] = page + 1
+	}
+	d.render(w, "audit", data)
+}
+
+type matrixCell struct {
+	Status, Title string
+}
+
+func (d *dashboard) registry(w http.ResponseWriter, r *http.Request, data map[string]any) {
+	q := r.URL.Query()
+	f := store.Filter{Model: trunc(q.Get("model"), 64), Device: trunc(q.Get("device"), 64), Status: q.Get("status"), Backend: trunc(q.Get("backend"), 64),
+		Latest: q.Get("all") != "1", PerNode: true, Moderation: true, Limit: 2000}
+	results, err := d.s.st.Results(f)
+	if err != nil {
+		data["Error"] = err.Error()
+	}
+	// Matrix: model × device, best status over backends (works > tweaks > fails).
+	rank := map[string]int{"works": 3, "tweaks": 2, "fails": 1}
+	var models, devices []string
+	seenM, seenD := map[string]bool{}, map[string]bool{}
+	cells := map[string]map[string]matrixCell{}
+	for _, res := range results {
+		if res.Hidden || res.NodeExcluded { // moderated: listed below, not in the matrix
+			continue
+		}
+		if !seenM[res.Model] {
+			seenM[res.Model] = true
+			models = append(models, res.Model)
+		}
+		if !seenD[res.Device.Name] {
+			seenD[res.Device.Name] = true
+			devices = append(devices, res.Device.Name)
+		}
+		if cells[res.Model] == nil {
+			cells[res.Model] = map[string]matrixCell{}
+		}
+		c := cells[res.Model][res.Device.Name]
+		label := res.Status + " · " + res.Backend + " · " + fmtMS(res.P50MS)
+		if rank[res.Status] > rank[c.Status] {
+			c.Status = res.Status
+		}
+		if c.Title != "" {
+			c.Title += "\n"
+		}
+		c.Title += label
+		cells[res.Model][res.Device.Name] = c
+	}
+	sort.Strings(models)
+	sort.Strings(devices)
+	type mrow struct {
+		Model string
+		Cells []matrixCell
+	}
+	var matrix []mrow
+	for _, m := range models {
+		row := mrow{Model: m}
+		for _, dv := range devices {
+			row.Cells = append(row.Cells, cells[m][dv])
+		}
+		matrix = append(matrix, row)
+	}
+	data["Title"], data["Results"], data["F"], data["All"] = "Compatibility registry", results, f, q.Get("all") == "1"
+	data["Devices"], data["Matrix"] = devices, matrix
+	d.moderationData(data)
+	d.render(w, "registry", data)
+}
+
+// csvCell neutralises spreadsheet formula injection in user-supplied cells.
+func csvCell(v string) string {
+	if v != "" && strings.ContainsRune("=+-@\t\r", rune(v[0])) {
+		return "'" + v
+	}
+	return v
+}
+
+func (d *dashboard) waitlistCSV(w http.ResponseWriter) {
+	list, err := d.s.st.Waitlist(0)
+	if err != nil {
+		http.Error(w, "query failed", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="waitlist-`+time.Now().UTC().Format("2006-01-02")+`.csv"`)
+	cw := csv.NewWriter(w)
+	_ = cw.Write([]string{"created_at", "email", "name", "company", "use_case"})
+	for _, e := range list {
+		_ = cw.Write([]string{e.CreatedAt.Format(time.RFC3339), csvCell(e.Email), csvCell(e.Name), csvCell(e.Company), csvCell(e.UseCase)})
+	}
+	cw.Flush()
+}

@@ -1,0 +1,25 @@
+# Example recipe for docs/QUICKSTART.md: every Linux node (amd64 or arm64) runs EfficientNet-Lite4 int8 on the CPU
+# (XNNPACK). Unsigned on purpose: sign a copy with your own publisher key, then push it to your hub:
+#   kinherd sign -key ~/.aigw/publisher.key -o recipe.yaml docs/examples/linux-cpu-efficientnet.yaml
+#   kinherd recipe push recipe.yaml
+# Format: docs/RECIPES.md.
+schema: 1
+id: linux-cpu-efficientnet
+version: 1
+title: Linux nodes — EfficientNet-Lite4 int8 on the CPU (XNNPACK)
+match:
+  os: {linux: ">=5"}
+  abi: [aarch64, x86_64]
+node:
+  adapter: linux
+  config: {queueSize: 4}
+models:
+  - id: efficientnet-lite4-int8
+    version: "1.0.0"
+    accelerators: [cpu]
+verify:
+  benchmark:
+    model: efficientnet-lite4-int8
+    expect: {p50InvokeMs: "<5000"}
+knownIssues: []
+author: quickstart

@@ -1,0 +1,220 @@
+# Node release: on a tag node-vX.Y.Z, builds everything a user downloads to add a node and publishes it as a GitHub
+# Release with a SHA256SUMS file (docs/QUICKSTART.md, node-linux/install/install.sh):
+#   kinherd-node-linux-{amd64,arm64}               Linux node (CGO-free)
+#   libtensorflowlite_c-linux-{amd64,arm64}.so  TFLite C library (node-linux/release/build-tflite.sh, cached)
+#   kinherd-{linux,darwin}-{amd64,arm64}           admin CLI (keys, signing, pairing codes)
+#   app-{litert2,nnapi}-{release,debug}.apk     Android node app (distributed here, not on the Play Store)
+#   install.sh                                  the one-command Linux installer
+#   release.json                                the UNSIGNED update manifest (docs/UPDATES.md): the publisher key never
+#                                               enters CI; tools/release-to-hub.sh signs it on the publisher's machine
+#                                               and pushes the release to a hub, which then distributes installs and
+#                                               updates itself (GET /install.sh, /downloads/…, /updates/manifest.json)
+# The repository is private: until it (or a release mirror) is public, only collaborators can download these.
+name: node-release
+
+on:
+  push:
+    tags: ["node-v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "existing tag to (re)build, e.g. node-v0.2.0; the release is created as a draft"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: node-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TFLITE_VERSION: "2.18.0"
+  # ubuntu:22.04 (glibc 2.35): the library then loads on Ubuntu 22.04+, Debian 12+, Raspberry Pi OS 12
+  TFLITE_IMAGE: ubuntu:22.04@sha256:9abcaffc92a5279fff3a6a41635c0800ea33e528425fb389658806476e7defde
+
+jobs:
+  tflite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      matrix:
+        arch: [amd64, arm64] # arm64 is cross-compiled on the amd64 runner
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.tag || github.ref }}
+      - id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/libtensorflowlite_c-linux-${{ matrix.arch }}.so
+          key: tflite-${{ env.TFLITE_VERSION }}-${{ matrix.arch }}-${{ hashFiles('node-linux/release/build-tflite.sh') }}
+      - name: Build libtensorflowlite_c.so
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p out
+          docker run --rm -e APT=1 -e WORK=/work -e TFLITE_VERSION \
+            -v "$PWD/node-linux/release:/rel:ro" -v "$PWD/out:/out" "$TFLITE_IMAGE" \
+            /rel/build-tflite.sh "${{ matrix.arch }}" /out
+      - name: Check the C API symbols the node loads
+        # readelf reads any ELF architecture (the runner's nm cannot read the cross-compiled arm64 library)
+        run: |
+          set -o pipefail
+          readelf --dyn-syms -W "out/libtensorflowlite_c-linux-${{ matrix.arch }}.so" | awk '$7 != "UND" { sub(/@.*/, "", $8); print $8 }' > syms
+          for s in TfLiteInterpreterCreate TfLiteVersion; do grep -qx "$s" syms || { echo "missing $s" >&2; exit 1; }; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tflite-${{ matrix.arch }}
+          path: out/libtensorflowlite_c-linux-${{ matrix.arch }}.so
+          retention-days: 7
+          if-no-files-found: error
+
+  binaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: node-linux/go.mod
+          cache-dependency-path: |
+            node-linux/go.sum
+            server/go.sum
+      - name: Version from the tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          case "$TAG" in node-v[0-9]*) ;; *) echo "tag $TAG is not node-vX.Y.Z" >&2; exit 1 ;; esac
+          echo "VERSION=${TAG#node-v}" >> "$GITHUB_ENV"
+      - name: Test and build kinherd-node (linux amd64, arm64)
+        working-directory: node-linux
+        run: |
+          go test ./...
+          make amd64 arm64 VERSION="$VERSION"
+      - name: Build the kinherd CLI (linux, darwin × amd64, arm64)
+        working-directory: server
+        run: |
+          for os in linux darwin; do for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "../out/kinherd-$os-$arch" ./cmd/kinherd
+          done; done
+      - name: Collect
+        run: |
+          cp node-linux/dist/kinherd-node-linux-amd64 node-linux/dist/kinherd-node-linux-arm64 out/
+          cp node-linux/install/install.sh out/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binaries
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
+
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: gradle/actions/wrapper-validation@7296c772c13d12d9871528814b51fb2143c138ef # v6.4.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: gradle/actions/setup-gradle@7296c772c13d12d9871528814b51fb2143c138ef # v6.4.1
+        with:
+          cache-read-only: true
+      - name: Version from the tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          v=${TAG#node-v}; core=${v%%-*}
+          IFS=. read -r major minor patch <<<"$core"
+          echo "AIGW_VERSION_NAME=$v" >> "$GITHUB_ENV"
+          echo "AIGW_VERSION_CODE=$((major * 1000000 + minor * 1000 + patch))" >> "$GITHUB_ENV"
+      # Release APKs are signed with THE release key (docs/UPDATES.md "Release signing key") from GitHub secrets; the build
+      # fails instead of falling back to a throwaway debug key. The keystore is written to the runner's temp dir only.
+      - name: Release signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_B64 }}
+        run: |
+          [ -n "$KEYSTORE_B64" ] || { echo "::error::ANDROID_RELEASE_KEYSTORE_B64 is not set"; exit 1; }
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/aigw-release.jks"
+          echo "AIGW_ANDROID_KEYSTORE=$RUNNER_TEMP/aigw-release.jks" >> "$GITHUB_ENV"
+      - env:
+          AIGW_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
+          AIGW_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          AIGW_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon -PaigwRequireReleaseKey=true -PaigwVersionName="$AIGW_VERSION_NAME" -PaigwVersionCode="$AIGW_VERSION_CODE" :app:assembleLitert2Release :app:assembleNnapiRelease :app:assembleLitert2Debug :app:assembleNnapiDebug
+      - name: Check the release APK signer
+        run: |
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
+          "$apksigner" verify --print-certs app/build/outputs/apk/litert2/release/app-litert2-release.apk | grep -E 'SHA-256 digest'
+          rm -f "$RUNNER_TEMP/aigw-release.jks"
+      - name: Collect
+        run: |
+          mkdir -p out
+          for f in litert2/release/app-litert2-release litert2/debug/app-litert2-debug nnapi/release/app-nnapi-release nnapi/debug/app-nnapi-debug; do
+            cp "app/build/outputs/apk/$f.apk" out/
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
+
+  release:
+    needs: [tflite, binaries, apk]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: SHA256SUMS and the unsigned update manifest
+        working-directory: artifacts
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          chmod 0755 kinherd-node-linux-* kinherd-linux-* kinherd-darwin-*
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          v=${TAG#node-v}; core=${v%%-*}
+          IFS=. read -r major minor patch <<<"$core"
+          # a tag that predates `kinherd release manifest` gets none; tools/release-to-hub.sh generates it then
+          if ./kinherd-linux-amd64 release manifest -release "$TAG" -version "$v" -channel stable \
+            -version-code $((major * 1000000 + minor * 1000 + patch)) \
+            -notes "Linux node, TFLite ${TFLITE_VERSION} runtime, kinherd CLI and Android APKs ($TAG)." .; then
+            cat release.json
+          else
+            echo "::warning::no release.json (the tag's kinherd CLI has no 'release manifest'); tools/release-to-hub.sh generates it"
+          fi
+      - name: Publish the release
+        working-directory: artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          DRAFT: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          notes="Linux node, TFLite ${TFLITE_VERSION} runtime, kinherd CLI and Android APKs. Publish to a hub (signs release.json
+          with your publisher key, uploads; the hub then serves installs and updates): tools/release-to-hub.sh ${TAG}
+          Install a Linux node from that hub: curl -fsSL https://<hub>/install.sh | sh
+          Or from GitHub (the script from the repository at this tag, not this release's install.sh asset): curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG}/node-linux/install/install.sh | sh -s -- --version ${TAG} --publisher <keyId>
+          Check downloads against SHA256SUMS (install.sh does). release.json and SHA256SUMS are unsigned until a publisher signs them (SHA256SUMS.sig, docs/UPDATES.md)."
+          flags="--latest"
+          [ "$DRAFT" = true ] && flags="--draft"
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber -- *
+          else
+            # shellcheck disable=SC2086
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "Node $TAG" --notes "$notes" --verify-tag $flags -- *
+          fi

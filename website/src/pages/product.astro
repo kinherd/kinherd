@@ -1,0 +1,154 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+import BaseLayout from '../layouts/BaseLayout.astro';
+import PageHeader from '../components/PageHeader.astro';
+import Section from '../components/Section.astro';
+import CodeBlock from '../components/CodeBlock.astro';
+import ArchitectureDiagram from '../components/ArchitectureDiagram.astro';
+import MarketStatus from '../components/react/MarketStatus';
+import { HUB_BASE } from '../lib/env';
+
+const toc: [string, string][] = [
+  ['#hub', 'Hub'],
+  ['#nodes', 'Nodes'],
+  ['#registry', 'Registry'],
+  ['#api', 'API'],
+  ['#marketplace', 'Marketplace'],
+  ['#deployment', 'Where the hub runs'],
+];
+
+const hub: [string, string][] = [
+  ['OpenAI-compatible API', '/openai/v1/models, /embeddings (image data URLs; text for text-embedding models), /chat/completions with streaming and the Responses API, with tool calls, run by llama.cpp on your own nodes. The Anthropic Messages API is there too, so Messages API clients can point at the hub. A cloud provider is an optional fallback the operator can configure.'],
+  ['Native API', 'POST raw image bytes to /v1/models/{id}/run and get labels or a vector back, with servedBy, via and a timing breakdown.'],
+  ['End-to-end sealing', 'A client can seal a job to the node app that runs it, so the hub, the proxy and Cloudflare relay only ciphertext. The hub still sees who, when, which model and sizes.'],
+  ['Virtual keys', 'sk-aigw-… keys per app or node: model-glob scopes, per-minute rate limits, daily quotas, instant revocation. Only HMAC-SHA256 hashes are stored.'],
+  ['Audit and usage', 'One audit entry per request (key, model, node, status, ms, bytes; never bodies or keys), usage per key per day, Prometheus metrics on a private port.'],
+  ['Router', 'Among online nodes that have the model: loaded first, then the lowest measured latency, then the fewest requests in flight. A transport failure retries once on another node.'],
+  ['Dashboard', 'Server-rendered, no JavaScript, strict CSP: nodes, models, registry, keys, usage, audit and the waitlist.'],
+];
+
+const nodes: [string, string, string][] = [
+  ['Android phones', 'LiteRT 2 on the GPU, NPU or CPU.', 'CLIP ViT-L/14-336 at about 1.45 s per image on a Pixel 7 Pro GPU.'],
+  ['Android TVs and boxes', 'LiteRT 1.4 with NNAPI on the NPU; 32-bit builds included.', 'EfficientNet-Lite4 int8 at 22 ms on a MediaTek MDLA (TCL Google TV).'],
+  ['Linux (amd64, arm64)', 'kinherd-node: TensorFlow Lite for image models, llama.cpp’s llama-server for GGUF chat models.', 'Installed with one command, as your own user.'],
+  ['Mac', 'The same kinherd-node, built from source, as a launchd agent.', 'Chat models through llama.cpp on Apple Silicon.'],
+];
+
+const curl = `# raw image in, labels out; the hub picks the node
+curl -H "Authorization: Bearer $KEY" --data-binary @photo.jpg \\
+  https://<your-hub>/v1/models/efficientnet-lite4-int8/run
+
+{"model":{"id":"efficientnet-lite4-int8","version":"1.0.0"},
+ "output":{"labels":[{"label":"…","score":…}, …]},
+ "ms":72,"backend":"nnapi:mtk-mdla_shim","servedBy":"living-room-tv","via":"hub",
+ "timings":{"decode":…,"render":…,"pack":…,"invoke":22.0,"postprocess":…}}`;
+---
+
+<BaseLayout
+  title="Product"
+  description="The hub, the nodes, the compatibility registry and the API: what each part does today and how they fit together."
+  ogImage="product"
+>
+  <PageHeader
+    title="How the hub and the nodes fit together"
+    lead="Apps know one address and one key. The hub knows your devices, what each chip runs well, and who called what. The nodes do the work and never open a port."
+  >
+    <nav aria-label="On this page" class="mt-6 text-sm">
+      <ul class="flex flex-wrap gap-x-4 gap-y-1">
+        {toc.map(([h, l]) => <li><a href={h} class="link">{l}</a></li>)}
+      </ul>
+    </nav>
+  </PageHeader>
+
+  <Section id="hub" title="Hub" lead="One static Go binary in Docker (about 17 MB, non-root, no shell). It runs no models: it checks keys, meters, audits and routes.">
+    <dl class="max-w-3xl divide-y divide-line border-y border-line">
+      {hub.map(([t, b]) => <div class="grid gap-1 py-3 sm:grid-cols-[12rem_1fr] sm:gap-6"><dt class="font-semibold">{t}</dt><dd class="text-muted">{b}</dd></div>)}
+    </dl>
+    <div class="mt-10 max-w-4xl"><ArchitectureDiagram uid="product" animate={false} /></div>
+  </Section>
+
+  <Section id="nodes" title="Nodes" lead="A node is a device running the node app or kinherd-node with a node key. It dials out to the hub over one TLS WebSocket, says what it has, takes jobs and benchmarks itself. It works behind NAT and on mobile data." class="border-t border-line">
+    <div class="table-wrap">
+      <table class="data-table min-w-[38rem]">
+        <thead><tr><th scope="col">Device</th><th scope="col">Runtime</th><th scope="col">Measured or how it installs</th></tr></thead>
+        <tbody>
+          {nodes.map(([d, r, m]) => <tr><th scope="row" class="font-semibold">{d}</th><td>{r}</td><td class="text-muted">{m}</td></tr>)}
+        </tbody>
+      </table>
+    </div>
+    <p class="mt-4 max-w-2xl text-sm text-muted">No iOS node. Chat models run on Linux and Mac nodes, not on phones yet.</p>
+    <ul class="mt-6 max-w-2xl list-disc space-y-1.5 pl-5">
+      <li>No inbound port: with <code class="font-mono text-[0.9em]">"listen": false</code> a node has no network attack surface at all.</li>
+      <li>Per-model queue, memory budget, lazy load and idle unload; a full queue answers 429 instead of piling up.</li>
+      <li>Reconnects with jittered backoff, pauses with no network and resumes when Wi-Fi or mobile data returns.</li>
+      <li>On the phone, same-device apps can reach the models over Binder IPC, with no network at all.</li>
+    </ul>
+  </Section>
+
+  <Section id="registry" title="Registry" lead="A model × device table: works, works with tweaks (and the tweak), or fails (and why), with latency. Nodes fill it in automatically, a person curates it, and the router uses it." class="border-t border-line">
+    <div class="max-w-2xl border-l-2 border-tweaks pl-4">
+      <p class="font-mono text-sm text-muted">TCL Smart TV Pro · MediaTek MT9689 · nnapi:mtk-mdla_shim</p>
+      <p class="mt-1 font-semibold">efficientnet-lite4-int8: works with tweaks, 22 ms</p>
+      <p class="mt-1 text-muted">
+        Load the model from a memory-mapped buffer, not a path on shared storage: SELinux blocks the NN HAL from reading FUSE
+        files, and NNAPI then silently falls back to its CPU reference path (~9 s per image).
+      </p>
+    </div>
+    <figure class="shot mt-8 max-w-4xl">
+      <img
+        src="/screens/registry-table.webp"
+        width="1000"
+        height="598"
+        loading="lazy"
+        alt="The first six rows of the registry table: clip-l14-336 works on the Pixel 7 Pro GPU at 1.45 s; EfficientNet-Lite0 and Lite2 int8 work on the TCL TV's NPU at 6 and 9.4 ms; mobilenet-v2-int8 works on the Pixel CPU at 7 ms, the Pixel NNAPI at 0.78 ms and the TV NPU at 4.4 ms."
+      />
+      <figcaption>The registry table on this site’s <a href="/registry/" class="link">registry page</a>, sorted by status, first six of eleven rows (snapshot of 18 November 2026).</figcaption>
+    </figure>
+    <p class="mt-5 flex flex-wrap gap-x-5 gap-y-1">
+      <a href="/registry/" class="link">See the registry</a>
+      <a href="/docs/concepts/registry/" class="link">How results are collected</a>
+    </p>
+  </Section>
+
+  <Section id="api" title="API" lead="Use the OpenAI SDK you already have, or the native API when you want raw bytes in and timings out." class="border-t border-line">
+    <CodeBlock code={curl} lang="bash" title="native API" class="max-w-3xl" />
+    <p class="mt-5 flex flex-wrap gap-x-5 gap-y-1">
+      <a href="/docs/api/openai/" class="link">OpenAI-compatible API</a>
+      <a href="/docs/api/native/" class="link">Native API reference</a>
+    </p>
+  </Section>
+
+  <Section id="marketplace" title="Marketplace (planned, not available yet)" class="border-t border-line">
+    <div class="max-w-2xl space-y-4">
+      <p>
+        The idea: model makers publish a specialised model (a card recogniser, a pest classifier, a receipt reader) that
+        installs onto the buyer’s own hub, with updates handled. It is off on every hub, and paused while its privacy design
+        is worked out.
+      </p>
+      <p class="text-muted">
+        What exists today is the package format underneath it: a manifest (inputs, outputs, accelerator preference,
+        memory, licence, SHA-256) plus the model file, signed with Ed25519 by a publisher key that the hub and the node
+        trust. Unknown fields and unsigned packages are refused.
+      </p>
+    </div>
+    <MarketStatus client:visible hub={HUB_BASE} />
+  </Section>
+
+  <Section id="deployment" title="Where the hub runs" class="border-t border-line">
+    <div class="max-w-2xl space-y-4">
+      <p>
+        On your own machine: a server, a Pi, a NAS, a mini PC. Requests and data stay on your network. That is the only way
+        to run it today.
+      </p>
+      <p class="text-muted">
+        There is no hosted hub and no cloud control plane. Both have been thought about (multi-tenancy, EU data
+        residency); neither is built, and there is no date.
+      </p>
+      <p class="flex flex-wrap gap-x-5 gap-y-1">
+        <a href="/docs/getting-started/hub/" class="link">Run a hub</a>
+        <a href="/devices/" class="link">For device makers</a>
+        <a href="/waitlist/" class="link">Join the private beta</a>
+      </p>
+    </div>
+  </Section>
+</BaseLayout>

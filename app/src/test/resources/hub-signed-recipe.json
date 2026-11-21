@@ -1,0 +1,75 @@
+{
+  "Zed": 1e21,
+  "author": "cross-test",
+  "big": 12345678901234567890,
+  "id": "xtest-canonical",
+  "knownIssues": [
+    "first load ~3 s"
+  ],
+  "match": {
+    "abi": [
+      "armeabi-v7a"
+    ],
+    "manufacturer": "TCL",
+    "minRamMB": 1500,
+    "os": {
+      "android": ">=11,<15"
+    },
+    "soc": [
+      "MT9638"
+    ]
+  },
+  "models": [
+    {
+      "accelerators": [
+        "npu",
+        "cpu"
+      ],
+      "id": "efficientnet-lite4-int8",
+      "nnapiAccelerator": "mtk-mdla_shim",
+      "tweaks": {
+        "mmapModel": true,
+        "numThreads": 2
+      },
+      "version": "1.0.0"
+    }
+  ],
+  "neg": -0.0,
+  "node": {
+    "adapter": "android",
+    "config": {
+      "keepAwake": true,
+      "listen": false,
+      "memoryBudgetMB": 300.0
+    },
+    "flavor": "nnapi"
+  },
+  "prerequisites": [
+    {
+      "id": "sleep",
+      "steps": [
+        "Settings → Display",
+        "Sleep: never"
+      ],
+      "title": "Never sleep"
+    }
+  ],
+  "schema": 1,
+  "signature": {
+    "keyId": "9f5f41fe560113f7",
+    "sig": "8gh1Bo9MvPXfoMd31aSXcBGLtpteAJB+enh/2FUC8TJn3w7v4suCS/a0keeDRVM9qGUGVhhNPmQfw7MgV58HCQ=="
+  },
+  "small": 0.000001,
+  "tiny": 1e-7,
+  "title": "Olá «TV» \u2028 tab\there \"q\" \\ é😀",
+  "verify": {
+    "benchmark": {
+      "expect": {
+        "p50InvokeMs": "<40",
+        "p50TotalMs": "<2000"
+      },
+      "model": "efficientnet-lite4-int8"
+    }
+  },
+  "version": 7
+}

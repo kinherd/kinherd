@@ -1,0 +1,280 @@
+# Accounts: self-service onboarding
+
+Status: implemented (store, passkeys, account dashboard, device pairing by the owner, operator controls); a security
+review's findings are fixed (see "Limits", "Re-authentication", handles). Later: a sign-in for LAN-only hubs
+without a domain (passkeys need one; today accounts use the public host). The marketplace stays off; nothing here needs it.
+
+People get an account on a hub and use it without asking the operator for each step: they sign in with a passkey,
+see their own nodes, keys and usage, create and revoke their own client keys, and pair their own devices. The operator
+(the admin key) keeps full control over every account.
+
+## Principles
+
+- **No passwords.** Sign-in is a passkey (WebAuthn). Ten single-use recovery codes, shown once at registration, are
+  the fallback for a lost passkey. A recovery code signs you in once and asks you to add a new passkey.
+- **Accounts are owners.** The hub already has owners (`owners`, owner 1 = the operator); every key carries one. An
+  account is a sign-in identity for one owner. All existing data stays owner 1's.
+- **Owner-scoped, never admin-scoped.** Everything under `/account` reads and writes only rows of the signed-in
+  owner. Queries take the owner id from the session, never from the request.
+- **The operator decides who may join.** Registration policy: `invite` (default), `open`, or `closed`.
+- **Separate from the admin dashboard.** `/admin` keeps its admin-key login and its own cookie. An account session
+  never grants admin rights, and the admin key is not an account.
+
+## Registration policy
+
+| Policy | Who can create an account |
+|---|---|
+| `invite` (default) | anyone holding a valid invite link from the operator (single-use by default, expires after 7 days) |
+| `open` | anyone who reaches the hub, subject to the rate limits and the account cap |
+| `closed` | nobody; existing accounts keep working |
+
+Config `accounts.registration` / `AIGW_ACCOUNTS_REGISTRATION` sets the default; the operator can change it in
+`/admin/accounts` or with `PUT /v1/admin/accounts/policy`, which store it in the database and win over the config.
+`accounts.maxAccounts` (default 50) caps the total, and the operator can change the cap the same way. New accounts get default limits from `accounts.defaults` (client keys, nodes, rate per minute, daily quota);
+the operator can change any account's limits later.
+
+## Passkeys
+
+- Library: `github.com/go-webauthn/webauthn` (maintained, used widely; we do not hand-roll CBOR/COSE verification).
+- Relying party ID: the host of `publicBase` (for example `ai.example.com`) unless `accounts.rpID` /
+  `AIGW_ACCOUNTS_RP_ID` names a registrable parent of it (`example.com`), so that passkeys also work on sibling hosts
+  listed in `accounts.extraOrigins`. Anything else (another domain, a deeper name, a public suffix such as `co.uk`,
+  an IP address) stops the hub at startup with an `accounts.rpID` error. Passkeys are bound to the RP ID, so changing
+  it later means everyone registers a new passkey (recovery codes still work). Allowed origins: `publicBase` plus
+  `accounts.extraOrigins`. WebAuthn does not accept IP addresses as an RP ID, so the LAN listener
+  (`https://192.168.x.y:8443`) cannot offer passkey sign-in. Sign-in happens on the public URL, or on `localhost`
+  for a hub on the same machine. Open question below for LAN-only hubs.
+- Resident keys (discoverable credentials) are preferred, so sign-in is "Sign in with a passkey" with no username;
+  user verification is required. Attestation: `none` (we do not restrict authenticators).
+- An account may hold several passkeys (phone, laptop, security key) and name and remove them; removing the last one
+  is refused unless unused recovery codes remain.
+- The sign counter and backup flags are stored and updated; a counter that goes backwards on a non-synced credential
+  is refused and audited.
+
+## Sessions and CSRF
+
+- The session token is 256 bits from `crypto/rand`, stored hashed (SHA-256) in `account_sessions`, so a hub
+  restart or redeploy does not sign people out and a database leak does not hand out sessions.
+- Cookie `aigw_account`: `Secure; HttpOnly; SameSite=Strict; Path=/account`. 12 h idle timeout, 30 days absolute.
+  The token rotates on sign-in and on every privilege change (adding a passkey, using a recovery code).
+- CSRF: every state-changing request is a POST carrying the session's CSRF token (a separate 256-bit value, compared
+  in constant time) and must pass the same-origin check the admin dashboard uses (Origin/Referer must be the hub).
+  WebAuthn ceremonies are JSON POSTs with the token in a header.
+- "Sign out everywhere" deletes all of the account's sessions. Disabling an account deletes them too.
+
+## Rate limits and abuse
+
+| What | Limit |
+|---|---|
+| sign-in ceremonies (begin + finish) | 20 per 10 min per IP |
+| recovery-code attempts | 5 per 15 min per IP and 10 per day per account; then the account needs the operator |
+| registrations | 5 per hour per IP; global cap `maxAccounts` |
+| invite lookups | 20 per 10 min per IP (invites are 128-bit; this only stops noise) |
+| device-flow approvals | 10 per 10 min per account |
+
+Ceremony state (the WebAuthn challenge) lives server-side, keyed by a random id in a short-lived cookie, expires
+after 5 minutes and works once.
+
+## What an account can do (`/account`)
+
+- **Overview:** its nodes (online, models, last seen, path indicator `local`/`hub-lan`/`hub-public`), client keys,
+  today's usage and limits.
+- **Client keys:** create (name, model scopes, `local` flag; `reach` is fixed to `own` while the marketplace is off),
+  shown once, then only the prefix; revoke. Count capped by the account's limit.
+- **Devices:** pair a device with the device flow: the device (app or `kinherd-node`) shows a user code, the person
+  enters it at `/account/devices`, compares the device fingerprint and IP, and approves. The node key is created for
+  that owner. LAN discovery (mDNS `_aigw._tcp`) only finds the hub; the device then starts the device flow, so
+  ownership always comes from a signed-in person entering the code, never from being on the LAN. On a hub with
+  accounts the device flow's `verificationUrl` is `<publicBase>/account/devices`, and it never points to the
+  operator. When the request comes from another network address than the approver's, the page warns about
+  device-code phishing. Node and key names of an account are namespaced `<handle>.<name>`; handles cannot contain
+  "." and some names are reserved (admin, home, operator, support, …), so no account can name something inside
+  another's namespace.
+  Rename, disable and remove their own nodes.
+- **Security:** passkeys, recovery codes (regenerate), sessions (list, sign out others), the account's audit trail.
+
+Not available to accounts: approving anonymous pending nodes (`/admin` approvals), the registry, releases, trust
+updates, hub settings, other owners' anything.
+
+## The operator's role
+
+The operator is not part of normal use: people register, sign in, create keys and approve their own devices
+without the admin. The admin key is for **first setup, emergencies, recovery, abuse handling and automation**:
+`/admin/accounts` (policy, invites, limits, disable) and `/admin/pair` (oversight: list, revoke, disable; approving
+for someone is an explicit admin action). The admin key's requests run only on the operator's own nodes, never on
+an account's devices.
+
+## Limits
+
+An account's `ratePerMin` and `dailyQuota` cap **all of its client keys together** (and each key on its own), so
+revoking a key and creating another does not reset them; `maxKeys` and `maxNodes` cap active keys and devices
+(approved device requests not yet redeemed count too, and redemption checks again). Two more caps, off (0) by
+default: `monthlyBytes`, the request and response bytes the hub relays for the account in a UTC month (429
+`quota_exceeded`), and `maxInFlight`, its requests running at once (429 `busy`). Both emit `quota.reached`; details
+and timing in [SERVER.md](SERVER.md#per-account-caps). A node key has one live connection at a time: a second one
+replaces the first.
+
+## Re-authentication
+
+Adding or removing a passkey and creating new recovery codes need a proof of the person within the last 10 minutes
+(the sign-in itself, a recovery-code sign-in, or "Confirm with a passkey"), so a stolen session cookie alone
+cannot take the account over.
+
+## Operator controls (`/admin/accounts` and `/v1/admin/accounts`)
+
+Registration policy and account cap, invites (create, list, revoke), accounts (list, limits, disable/enable,
+delete), and the account events log. The dashboard page and the JSON API (admin key; reference in
+[SERVER.md](SERVER.md#accounts-operator-api)) call the same code, and every admin action writes an account event
+with actor `admin` and the operator's IP.
+
+In the API an account is named by its owner id (`owner` in the list), as everywhere under `/v1/admin`:
+
+```bash
+curl -H "Authorization: Bearer $ADMIN" "$HUB/v1/admin/accounts?limit=50&offset=0"
+# → {"accounts":[{"id":1,"owner":2,"handle":"alice","displayName":"Alice","status":"active",
+#     "createdAt":"2026-11-20T09:12:00Z","passkeys":2,"lastSeen":"2026-11-21T08:03:11Z","keys":1,"nodes":2,
+#     "limits":{"maxKeys":10,"maxNodes":10,"ratePerMin":60,"dailyQuota":10000}}],"total":1,"limit":50,"offset":0}
+
+curl -H "Authorization: Bearer $ADMIN" -X PUT -d '{"registration":"invite","maxAccounts":20}' $HUB/v1/admin/accounts/policy
+# → {"registration":"invite","maxAccounts":20,"accounts":1}
+
+curl -H "Authorization: Bearer $ADMIN" -d '{"note":"for Bob","days":3}' $HUB/v1/admin/accounts/invites
+# → 201 {"invite":{"id":4,"note":"for Bob",…,"usesLeft":1,"state":"active"},"code":"9f2c…",
+#        "link":"https://hub.example.com/account/register?invite=9f2c…"}
+curl -H "Authorization: Bearer $ADMIN" $HUB/v1/admin/accounts/invites          # state: active, used, revoked, expired
+curl -H "Authorization: Bearer $ADMIN" -X DELETE $HUB/v1/admin/accounts/invites/4
+
+curl -H "Authorization: Bearer $ADMIN" -X PUT \
+  -d '{"maxKeys":5,"maxNodes":3,"ratePerMin":30,"dailyQuota":2000}' $HUB/v1/admin/accounts/2/limits
+curl -H "Authorization: Bearer $ADMIN" -X POST $HUB/v1/admin/accounts/2/disable   # and …/enable
+curl -H "Authorization: Bearer $ADMIN" -X DELETE -d '{"confirm":"alice"}' $HUB/v1/admin/accounts/2
+# → {"ok":true,"account":{"id":1,"owner":2,"handle":"alice"},"revokedKeys":3}
+```
+
+API invites are single use; the dashboard can also make an invite for up to 100 registrations.
+
+**An invite for one name.** `POST /v1/admin/accounts/invites` also takes `"handle"`: the invite then registers
+that handle and no other. The registration form shows it read-only, and the server refuses any other handle (403,
+"this invite is for another name") without consuming the invite; the store checks again when it creates the
+account. The handle follows the normal rules (3-32 of a-z 0-9 _ -, starting with a letter or digit, lowercased),
+must not be a reserved name (400) and must be free when the invite is made (409). Such an invite is single use. The
+listing shows the pinned `handle`. Under the `open` policy an invite is not needed and not consumed, so a pinned
+invite only binds the handle while the policy is `invite`.
+
+```sh
+curl -H "Authorization: Bearer $ADMIN" -d '{"note":"for Bob","handle":"bob"}' $HUB/v1/admin/accounts/invites
+# → 201 {"invite":{"id":5,"note":"for Bob",…,"usesLeft":1,"handle":"bob","state":"active"},"code":"…","link":"…"}
+```
+
+The `account.created` event ([SERVER.md](SERVER.md#event-types)) carries the id of the invite that admitted the
+account (never its code), so an automation that made the invite can match the account to it.
+
+**Disable** signs the account out everywhere, turns its keys off and disconnects its devices at once; **enable**
+turns back on exactly the keys that disable turned off.
+
+**Delete** needs the account's handle as confirmation (`{"confirm":"alice"}`, or typed into the dashboard). In one
+transaction it revokes all the account's keys (its devices disconnect at once and cannot attach again), removes
+pending device requests, node approvals and device probes, its passkeys, recovery codes, sessions, limits, teams,
+key limits, budget alerts, groups (with their members and shares), its memberships in other groups, its listings
+and the sign-in itself, and writes an `account-deleted` event. Kept as history: the revoked keys (so the request
+audit and usage still name them), the request audit, usage, ledger and account events, and the owner, so the
+handle stays reserved and is never given to someone else.
+
+## Export and import
+
+Every account can take its data elsewhere, **always and free**: also when the operator has disabled it (it cannot
+sign in, but it can still download its file). Only a deleted account cannot: its sign-in and passkeys are gone.
+
+- **The account**: *Security → Your data → Download my data*, or on the sign-in page *Download your data* (for a
+  disabled account). Both ask for a passkey: a signed-in session confirmed in the last 10 minutes, or the export
+  ceremony, a passkey assertion that grants one download within 5 minutes and creates no session.
+  `GET /account/export` serves the file.
+- **The operator**: `GET /v1/admin/accounts/{id}/export` or `kinherd export -owner ID > alice.json`.
+- **Import** (operator, on the new hub): `POST /v1/admin/import` or `kinherd import alice.json`. The handle must be
+  free there (409 otherwise); the answer shows the re-issued client key secrets once and a **one-time enrolment
+  link** (`/account/enrol?code=…`, 24 hours, single use, stored as a SHA-256 hash). The person opens it, registers a
+  passkey on the new hub and gets new recovery codes. `POST /v1/admin/accounts/{id}/enrolment` makes a new link when
+  the first one expired.
+
+The file is `aigw-export-v1`, one JSON object ([JSON Schema](schema/aigw-export-v1.schema.json)):
+
+| Part | Exported | On import |
+|---|---|---|
+| `owner`, `account` | owner id and name, handle, display name, status, limits and caps, alert settings with the webhook's origin only | a new owner and sign-in with the same handle, active, no passkey (enrolment link) |
+| `keys` | client keys: name, scopes, rate, quota, enabled, routing, local, shared, team, budget, token limit, created, last used | re-issued: same settings, new secrets shown once (hub A's secrets stop at hub A) |
+| `nodes` | name, created, last seen, models served, public device key (`alg`, `pub`), fingerprint and short fingerprint | placeholders awaiting pairing; the device pairs again (device flow) and keeps its device key, so client pins stay valid; when it proves the same key, it takes the placeholder's place |
+| `pairings` | approval history (node, status, source, dates) | kept in the file only |
+| `groups` | groups the account owns, members by handle, shared devices | the groups; members with an account on the new hub are invited again; shares are made again after pairing |
+| `teams` | name, budget, period, rate and token limits, model allow-list | created; keys keep their team |
+| `usage`, `events` (optional) | daily usage rows (13 months), account events (12 months, without IP addresses) | kept in the file only |
+
+**Never in the file**: key secrets, their hashes or prefixes, node tokens, passkeys and credential ids, WebAuthn
+ids, recovery codes, sessions, the hub's pepper, ticket keys or admin key, webhook URLs (their path and query are
+often secret) and request content. Import treats the file as untrusted: at most 16 MiB, the version is checked
+first, unknown fields are refused, every array and string is bounded, names are checked with the hub's rules and
+kept inside the account's namespace (`<handle>.<name>`), a device fingerprint must be the SHA-256 of its key, and
+everything is created in one transaction or not at all.
+
+## Usage per account
+
+Every request is counted for the **owner** of the key that made it: requests, errors, the request and response
+bytes the hub relayed, route calls and tickets, and the direct uses nodes report (with their bytes when the node
+reports them). Rows are kept per day, key, owner and model, so revoking a key or reusing a name never moves usage
+between accounts.
+
+- The account sees its own keys' usage on `/account` (last 7 days), as before.
+- The operator reads any account's usage with `GET /v1/admin/usage?owner=<owner id>`, and totals per account and
+  day with `GET /v1/admin/usage?by=owner` ([SERVER.md](SERVER.md#usage-and-audit)).
+- After each UTC day the hub emits one `usage.daily` event per account with that day's totals, and it emits
+  `account.created`, `account.disabled`, `account.enabled`, `account.deleted`, `node.paired`, `node.removed` and
+  `quota.reached` as they happen: to a signed webhook and to the pull feed `GET /v1/admin/events`
+  ([SERVER.md](SERVER.md#events-and-webhooks)). Events carry ids and counts, never the handle, e-mail, IPs or any
+  request content.
+
+## Audit
+
+`account_events` (ts, owner, actor `account`/`admin`, event, ip, detail): sign-in, sign-in failure, recovery code
+used, passkey added/removed, session revoked, key created/revoked, device approved/denied/removed, invite created,
+used and revoked, policy changed, limits changed, account disabled, enabled and deleted, account exported and imported, enrolment created, passkey enrolled. Request audit (`audit`) keeps recording API calls by key as before.
+
+## Data model
+
+```
+users            id, owner_id UNIQUE → owners, handle UNIQUE (lowercase), display_name, webauthn_id (32 random bytes),
+                 status active|disabled, created_at, invite_id
+passkeys         id, user_id, credential_id UNIQUE, public_key, sign_count, aaguid, transports, backup_eligible,
+                 backup_state, name, created_at, last_used_at
+recovery_codes   id, user_id, hash (SHA-256 with the hub pepper), used_at
+account_sessions hash PRIMARY KEY, user_id, csrf, created_at, last_seen, expires_at, ip, user_agent
+invites          id, hash UNIQUE, note, created_at, expires_at, uses_left, revoked_at, handle ('' = any)
+account_limits   owner_id PRIMARY KEY, max_keys, max_nodes, rate_per_min, daily_quota, monthly_bytes, max_in_flight
+account_events   id, ts, owner_id, actor, event, ip, detail
+account_enrolments id, user_id, hash UNIQUE (SHA-256 of the code), created_at, expires_at, used_at
+node_device_keys key_id PRIMARY KEY, alg, pub, fingerprint, seen_at   (the device key each node last proved)
+imported_nodes   id, owner_id, name, alg, pub, fingerprint, models, created_at, imported_at  (awaiting pairing)
+```
+
+Recovery codes are 16 random base32 characters (80 bits), so a peppered SHA-256 is enough; they are compared by hash.
+
+## Milestones
+
+1. Store: tables, migrations, owner-scoped queries, policy and limits, events; tests.
+2. Passkey registration (invite/open/closed) and sign-in, recovery codes, sessions, CSRF, rate limits; tests.
+3. Account dashboard: overview, client keys (create/revoke), usage, path indicator.
+4. Device pairing by the owner (device flow approval in `/account/devices`), node management.
+5. Operator controls in `/admin/accounts`; security review of the whole feature; docs (QUICKSTART, SERVER).
+
+Each milestone is committed to main, deployed when CI is green, and verified on the live hub.
+
+## Decisions (the maintainer, 2026-11-19)
+
+- Passkeys on the hub's public host only for now; a LAN-only fallback is a later item.
+- Each owner approves their own devices at `/account/devices`; the operator keeps oversight at `/admin/pair`.
+
+## Open questions (answered above)
+
+- LAN-only hubs without a domain cannot use passkeys (WebAuthn needs a domain). Options: sign in on the public URL
+  only (current plan), support a `*.local`/custom LAN domain with a trusted certificate, or allow a one-time sign-in
+  link generated by the operator. Default for now: public URL and `localhost` only.
+- Should accounts see the hub's shared models (operator's nodes) and be allowed to send requests to them, with the
+  operator's budget? Default for now: no, an account's keys reach only its own nodes (`reach=own`).

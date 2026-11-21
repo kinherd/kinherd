@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.astro/
+playwright-report/
+test-results/
+# Fetched at build time (pinned + SHA-256 verified), never committed:
+public/models/*.onnx
+public/ort/
+build/

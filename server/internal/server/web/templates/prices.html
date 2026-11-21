@@ -1,0 +1,28 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>My devices &amp; prices</h1>
+<form method="get" action="/admin/prices" class="filters">
+  <label>Owner <select name="owner">{{range .Owners}}<option value="{{.ID}}" {{if eq .ID $.Owner}}selected{{end}}>{{.Name}} (#{{.ID}})</option>{{end}}</select></label>
+  <button type="submit">Show</button>
+</form>
+{{with .Error}}<p class="error">{{.}}</p>{{end}}
+<p class="muted small">Prices are credits per request (six decimals). <strong>private</strong>: only this owner's keys, always free for
+  them. <strong>market</strong>: any owner's client keys pay the price; the platform keeps {{.FeePercent}}%. The suggestion comes from
+  the measured latency, the device class, the energy used and other market listings of the same model.</p>
+<div class="scroll"><table>
+  <thead><tr><th>Node</th><th>Model</th><th>Class</th><th>Current</th><th>Suggested</th><th>Set</th></tr></thead>
+  <tbody>{{range .Rows}}
+  <tr><td><strong>{{.Node}}</strong>{{if not .Online}} <span class="badge fails">offline</span>{{end}}</td><td>{{.Model}}{{with .Version}} <span class="muted">v{{.}}</span>{{end}}</td>
+    <td>{{.Class}}</td>
+    <td class="nowrap">{{if .Listing}}{{.Price}}{{if .PerSecond}} + {{.PerSecond}}/s{{end}} · {{.Visibility}}{{if not .Enabled}} · <span class="badge fails">paused</span>{{end}}{{else}}<span class="muted">not listed (private, free)</span>{{end}}</td>
+    <td><strong>suggested {{.Suggestion.Price}}</strong>, typical {{.Suggestion.Low}}–{{.Suggestion.High}}<br><span class="muted small">{{.Suggestion.Explanation}}</span></td>
+    <td><form method="post" action="/admin/prices?owner={{$.Owner}}" class="inline">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="node" value="{{.Node}}"><input type="hidden" name="model" value="{{.Model}}">
+      <input name="price" size="9" value="{{if .Listing}}{{.Price}}{{else}}{{.Suggestion.Price}}{{end}}" aria-label="price per request">
+      <input name="pricePerSecond" size="7" value="{{.PerSecond}}" aria-label="price per second">
+      <select name="visibility"><option value="private" {{if eq .Visibility "private"}}selected{{end}}>private</option><option value="market" {{if eq .Visibility "market"}}selected{{end}}>market</option></select>
+      <label class="small"><input type="checkbox" name="enabled" {{if .Enabled}}checked{{end}}> enabled</label>
+      <button type="submit" class="small">Save</button></form></td></tr>
+  {{else}}<tr><td colspan="6" class="muted">No nodes of this owner are connected.</td></tr>{{end}}</tbody>
+</table></div>
+{{end}}

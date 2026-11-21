@@ -1,0 +1,4 @@
+*.md
+bridge.yaml
+secrets/
+dist/

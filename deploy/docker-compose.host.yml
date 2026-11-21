@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Override: host networking (Linux). Recommended for LAN-first node links: the hub sees the real address of every
+# client and node, detects the host's LAN addresses, binds the LAN listener (:8443, TLS, node endpoints only) to
+# them and announces itself over mDNS.
+#   docker compose -f docker-compose.yml -f docker-compose.host.yml up -d --build
+# The API stays on 127.0.0.1:8080; a reverse proxy on this machine connects from 127.0.0.1, so set
+# AIGW_TRUSTED_PROXIES=127.0.0.1 in .env. Docker Desktop (macOS, Windows) needs host networking enabled in its
+# settings and still puts a VM in between; use it for tests only.
+services:
+  hub:
+    network_mode: host
+    ports: !reset []
+    environment:
+      AIGW_LISTEN: "127.0.0.1:8080"
+      AIGW_LAN_LISTEN: "auto"
+      AIGW_MDNS: "on"
+      METRICS_ADDR: "127.0.0.1:9102"

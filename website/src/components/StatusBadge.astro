@@ -1,0 +1,18 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+import { STATUS_LABEL, type Status } from '../lib/registry';
+interface Props {
+  status: Status;
+}
+const { status } = Astro.props;
+const cls = {
+  works: 'bg-works-bg text-works',
+  tweaks: 'bg-tweaks-bg text-tweaks',
+  fails: 'bg-fails-bg text-fails',
+}[status];
+const icon = { works: '✓', tweaks: '~', fails: '✕' }[status];
+---
+
+<span class:list={['inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-xs font-medium whitespace-nowrap', cls]}>
+  <span aria-hidden="true">{icon}</span>{STATUS_LABEL[status]}
+</span>

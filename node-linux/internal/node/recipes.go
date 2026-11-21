@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package node
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"kinherd.dev/hub/node-linux/internal/config"
+	"kinherd.dev/hub/node-linux/internal/hub"
+	"kinherd.dev/hub/node-linux/internal/pkg"
+	"kinherd.dev/hub/node-linux/internal/runtime"
+)
+
+// recipeState is state/recipes.json: the last recipe handled and the model tweaks it set (re-applied at start).
+type recipeState struct {
+	ID      string                         `json:"id"`
+	Version int                            `json:"version"`
+	Status  string                         `json:"status"`
+	Notes   string                         `json:"notes,omitempty"`
+	At      time.Time                      `json:"at"`
+	Models  map[string]runtime.LoadOptions `json:"models,omitempty"`
+}
+
+func (n *Node) recipePath() string { return filepath.Join(n.Paths.State, "recipes.json") }
+
+func (n *Node) readRecipeState() recipeState {
+	var st recipeState
+	if b, err := os.ReadFile(n.recipePath()); err == nil {
+		_ = json.Unmarshal(b, &st)
+	}
+	return st
+}
+
+func (n *Node) loadRecipeTweaks() map[string]runtime.LoadOptions {
+	st := n.readRecipeState()
+	if st.Models == nil {
+		return map[string]runtime.LoadOptions{}
+	}
+	return st.Models
+}
+
+// recipe is the part of a recipe document the Linux node applies (docs/RECIPES.md).
+type recipe struct {
+	ID      string `json:"id"`
+	Version int    `json:"version"`
+	Title   string `json:"title"`
+	Node    struct {
+		Adapter string         `json:"adapter"`
+		Config  map[string]any `json:"config"`
+	} `json:"node"`
+	Models []struct {
+		ID           string         `json:"id"`
+		Version      string         `json:"version"`
+		Accelerators []string       `json:"accelerators"`
+		Tweaks       map[string]any `json:"tweaks"`
+	} `json:"models"`
+	Verify struct {
+		Benchmark struct {
+			Model  string            `json:"model"`
+			Expect map[string]string `json:"expect"`
+		} `json:"benchmark"`
+	} `json:"verify"`
+}
+
+func (n *Node) autoApply() bool {
+	if n.Settings.AutoApplyRecipes != nil {
+		return *n.Settings.AutoApplyRecipes && n.Keys.Len() > 0
+	}
+	return n.Creds.KeysVerified && n.Keys.Len() > 0
+}
+
+// onRecipes verifies the pushed recipes and takes the best one for this adapter; it is applied when the node
+// may work (the guest policy says serving), since installing and benchmarking costs CPU, disk and network.
+func (n *Node) onRecipes(data []byte, send func(any) error) {
+	var f hub.Recipes
+	if json.Unmarshal(data, &f) != nil {
+		return
+	}
+	var chosen []byte
+	var r recipe
+	for _, raw := range f.Recipes {
+		doc, kid, err := n.Keys.VerifyJSON(raw)
+		if err != nil {
+			n.Log.Warn("recipe ignored: signature", "err", err)
+			continue
+		}
+		var rc recipe
+		b, _ := json.Marshal(doc)
+		if json.Unmarshal(b, &rc) != nil || rc.ID == "" {
+			continue
+		}
+		if rc.Node.Adapter != "linux" {
+			continue
+		}
+		n.Log.Info("recipe received", "id", rc.ID, "version", rc.Version, "signedBy", kid)
+		chosen, r = raw, rc
+		break
+	}
+	if chosen == nil {
+		return
+	}
+	prev := n.readRecipeState()
+	if prev.ID == r.ID && prev.Version == r.Version && prev.Status == "applied" && n.recipeModelsPresent(r) {
+		n.setRecipeMsg(fmt.Sprintf("%s v%d applied %s", r.ID, r.Version, prev.At.Format(time.RFC3339)))
+		return
+	}
+	if !n.autoApply() {
+		if prev.ID != r.ID || prev.Version != r.Version || prev.Status != "skipped" {
+			notes := "automatic recipes are off: the publisher keys were not confirmed at pairing (set autoApplyRecipes in config.json)"
+			_ = send(hub.RecipeStatus{Type: hub.TypeRecipeSt, Recipe: r.ID, Version: r.Version, Status: "skipped", Notes: notes})
+			n.saveRecipeState(recipeState{ID: r.ID, Version: r.Version, Status: "skipped", Notes: notes, At: time.Now()})
+		}
+		n.setRecipeMsg(fmt.Sprintf("%s v%d skipped (automatic recipes off)", r.ID, r.Version))
+		return
+	}
+	n.mu.Lock()
+	n.pendingRc = chosen
+	n.recipeSend = send
+	n.mu.Unlock()
+	n.setRecipeMsg(fmt.Sprintf("%s v%d waiting until the machine is idle", r.ID, r.Version))
+	if n.serving.Load() {
+		go n.applyPendingRecipe()
+	}
+}
+
+func (n *Node) setRecipeMsg(s string) {
+	n.mu.Lock()
+	n.recipeMsg = s
+	n.mu.Unlock()
+}
+
+func (n *Node) recipeModelsPresent(r recipe) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, m := range r.Models {
+		s := n.slots[m.ID]
+		if s == nil || s.pkg.Manifest.Version != m.Version {
+			return false
+		}
+	}
+	return true
+}
+
+func (n *Node) saveRecipeState(st recipeState) {
+	if err := config.WriteJSON(n.recipePath(), st); err != nil {
+		n.Log.Warn("cannot save recipe state", "err", err)
+	}
+}
+
+// httpBase is the http(s) origin of the hub link (where the token goes).
+func httpBase(ws string) string {
+	u, err := url.Parse(ws)
+	if err != nil {
+		return ws
+	}
+	switch u.Scheme {
+	case "ws":
+		u.Scheme = "http"
+	case "wss":
+		u.Scheme = "https"
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+func (n *Node) applyPendingRecipe() {
+	n.mu.Lock()
+	raw, send := n.pendingRc, n.recipeSend
+	n.pendingRc = nil
+	n.mu.Unlock()
+	if raw == nil || send == nil {
+		return
+	}
+	doc, _, err := n.Keys.VerifyJSON(raw)
+	if err != nil {
+		return
+	}
+	var r recipe
+	b, _ := json.Marshal(doc)
+	_ = json.Unmarshal(b, &r)
+	n.setRecipeMsg(fmt.Sprintf("%s v%d applying", r.ID, r.Version))
+	status, notes, tweaks := n.apply(r)
+	n.Log.Info("recipe done", "id", r.ID, "version", r.Version, "status", status, "notes", notes)
+	if due := n.DueBenchmarks(false); len(due) > 0 {
+		_ = send(hub.Benchmark{Type: hub.TypeBenchmark, Results: due})
+	}
+	_ = send(hub.RecipeStatus{Type: hub.TypeRecipeSt, Recipe: r.ID, Version: r.Version, Status: status, Notes: trunc(notes, 1900)})
+	n.saveRecipeState(recipeState{ID: r.ID, Version: r.Version, Status: status, Notes: notes, At: time.Now(), Models: tweaks})
+	n.setRecipeMsg(fmt.Sprintf("%s v%d %s: %s", r.ID, r.Version, status, notes))
+	if n.link != nil {
+		n.link.Nudge() // new models
+	}
+}
+
+// apply installs the recipe's packages, loads them with its tweaks, applies node.config and runs the verify
+// benchmark.
+func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.LoadOptions) {
+	var log []string
+	for k, v := range r.Node.Config {
+		switch k {
+		case "queueSize":
+			if f, ok := v.(float64); ok && f >= 1 && f <= 64 {
+				n.Settings.QueueSize = int(f)
+			}
+		case "maxInFlight":
+			if f, ok := v.(float64); ok && f >= 1 && f <= 64 {
+				n.Settings.MaxInFlight = int(f)
+			}
+		case "threads", "numThreads":
+			if f, ok := v.(float64); ok && f >= 1 && f <= 64 {
+				n.Settings.Threads = int(f)
+			}
+		default:
+			log = append(log, "node.config."+k+" ignored on linux")
+		}
+	}
+	in := &pkg.Installer{HTTP: hub.HTTPClient(n.Creds.Pin.CertSHA256, 30*time.Minute), Base: httpBase(n.Creds.WSURL), Token: n.Creds.Token,
+		Root: n.Paths.Models(), Keys: n.Keys}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	tweaks = map[string]runtime.LoadOptions{}
+	for _, m := range r.Models {
+		_, note, err := in.Install(ctx, m.ID, m.Version)
+		if err != nil {
+			return "failed", strings.Join(append(log, m.ID+": "+err.Error()), "; "), nil
+		}
+		log = append(log, note)
+		p, err := pkg.Load(filepath.Join(n.Paths.Models(), m.ID), n.Keys, true)
+		if err != nil {
+			return "failed", strings.Join(append(log, m.ID+": "+err.Error()), "; "), nil
+		}
+		o := runtime.LoadOptions{Accelerators: m.Accelerators}
+		for k, v := range m.Tweaks {
+			switch k {
+			case "numThreads":
+				if f, ok := v.(float64); ok && f >= 1 && f <= 64 {
+					o.Threads = int(f)
+				}
+			default:
+				log = append(log, m.ID+": tweak "+k+" not used on linux")
+			}
+		}
+		tweaks[m.ID] = o
+		n.install(p, o)
+		n.mu.Lock()
+		s := n.slots[m.ID]
+		n.mu.Unlock()
+		if s.state != "loaded" {
+			return "failed", strings.Join(append(log, m.ID+": "+s.err), "; "), tweaks
+		}
+		if s.model.Notes != "" {
+			log = append(log, m.ID+": "+s.model.Notes)
+		}
+	}
+	if v := r.Verify.Benchmark; v.Model != "" {
+		res, err := n.verifyBench(v.Model, v.Expect)
+		log = append(log, res)
+		if err != nil {
+			return "failed", strings.Join(append(log, err.Error()), "; "), tweaks
+		}
+	}
+	return "applied", strings.Join(log, "; "), tweaks
+}
+
+// verifyBench runs the model 12 times on a synthetic photo (2 warm-up runs) and checks the expectations.
+func (n *Node) verifyBench(model string, expect map[string]string) (string, error) {
+	n.mu.Lock()
+	s := n.slots[model]
+	n.mu.Unlock()
+	if s == nil || s.model == nil {
+		return "", fmt.Errorf("verify: model %s is not loaded", model)
+	}
+	img := testPhoto(max(64, 2*s.pkg.Manifest.Input.Size))
+	var inv, tot, run []float64
+	for i := 0; i < 12; i++ {
+		s.sem <- struct{}{}
+		res, err := s.model.Run(context.Background(), img)
+		<-s.sem
+		if err != nil {
+			return "", fmt.Errorf("verify: %w", err)
+		}
+		if i < 2 {
+			continue
+		}
+		s.record(res.RunnerMs)
+		inv, tot, run = append(inv, res.Timings["invoke"]), append(tot, res.Timings["total"]), append(run, res.RunnerMs)
+	}
+	got := map[string]float64{"p50InvokeMs": runtime.Percentile(inv, 50), "p95InvokeMs": runtime.Percentile(inv, 95), "p50TotalMs": runtime.Percentile(tot, 50),
+		"p95TotalMs": runtime.Percentile(tot, 95), "p50ms": runtime.Percentile(run, 50), "p95ms": runtime.Percentile(run, 95)}
+	summary := fmt.Sprintf("p50 invoke %.1f ms, p50 total %.1f ms (%s, %d threads)", got["p50InvokeMs"], got["p50TotalMs"], s.model.Backend, s.model.Threads)
+	for k, want := range expect {
+		v, ok := got[k]
+		if !ok {
+			continue
+		}
+		if !holds(v, want) {
+			return summary, fmt.Errorf("verify: %s = %.1f, expected %s", k, v, want)
+		}
+	}
+	return summary, nil
+}
+
+// holds evaluates "<N", "<=N", ">N", ">=N" (a bare number means <=).
+func holds(v float64, cond string) bool {
+	c := strings.TrimSpace(cond)
+	op := "<="
+	for _, o := range []string{"<=", ">=", "<", ">"} {
+		if strings.HasPrefix(c, o) {
+			op, c = o, strings.TrimSpace(c[len(o):])
+			break
+		}
+	}
+	x, err := strconv.ParseFloat(c, 64)
+	if err != nil {
+		return false
+	}
+	switch op {
+	case "<":
+		return v < x
+	case "<=":
+		return v <= x
+	case ">":
+		return v > x
+	}
+	return v >= x
+}
+
+// testPhoto is a deterministic colourful PNG.
+func testPhoto(side int) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, side, side*3/4))
+	for y := 0; y < side*3/4; y++ {
+		for x := 0; x < side; x++ {
+			img.Set(x, y, color.RGBA{uint8(x * 255 / side), uint8(y * 255 / side), uint8((x + y) % 256), 255})
+		}
+	}
+	var b bytes.Buffer
+	_ = png.Encode(&b, img)
+	return b.Bytes()
+}

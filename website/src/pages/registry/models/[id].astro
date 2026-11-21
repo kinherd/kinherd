@@ -1,0 +1,38 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+import BaseLayout from '../../../layouts/BaseLayout.astro';
+import PageHeader from '../../../components/PageHeader.astro';
+import ResultList from '../../../components/ResultList.astro';
+import { snapshot } from '../../../lib/snapshot';
+import { toRows, sortRows, type ModelInfo } from '../../../lib/registry';
+
+export function getStaticPaths() {
+  return snapshot.models.map((m) => ({ params: { id: m.id }, props: { model: m } }));
+}
+const { model } = Astro.props as { model: ModelInfo };
+const rows = sortRows(toRows(snapshot).filter((r) => r.model === model.id), 'status');
+const specs: [string, string][] = [
+  ['Task', model.task ?? ''],
+  ['Version', model.version],
+  ['Size', model.sizeMB ? `${model.sizeMB} MB` : ''],
+  ['Licence', model.license ?? ''],
+  ['Source', model.source ?? ''],
+].filter(([, v]) => v) as [string, string][];
+---
+
+<BaseLayout
+  title={`${model.id}: device compatibility`}
+  description={`Where ${model.id} runs: phones, TVs and boxes, accelerators, latency and the tweaks that make it work. ${rows.length} measured results.`}
+  ogImage="registry"
+>
+  <PageHeader title={model.id} lead={model.source} crumbs={[{ href: '/registry/', label: 'Registry' }]}>
+    <dl class="mt-6 grid max-w-3xl gap-x-6 gap-y-2 text-sm sm:grid-cols-[9rem_1fr]">
+      {specs.map(([k, v]) => <><dt class="text-muted">{k}</dt><dd>{v}</dd></>)}
+    </dl>
+  </PageHeader>
+  <section aria-labelledby="model-results" class="container-page py-10">
+    <h2 id="model-results" class="text-2xl font-semibold tracking-tight">{rows.length === 0 ? 'No results yet' : `${rows.length} results`}</h2>
+    {rows.length > 0 && <div class="mt-6"><ResultList rows={rows} show="device" /></div>}
+    <p class="mt-6 text-sm text-muted"><a class="link" href={`/registry/?model=${encodeURIComponent(model.id)}`}>Open in the live table</a></p>
+  </section>
+</BaseLayout>

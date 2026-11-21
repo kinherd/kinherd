@@ -1,0 +1,23 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+import { Code } from 'astro:components';
+import githubDark from '@shikijs/themes/github-dark-default';
+interface Props {
+  code: string;
+  lang: 'bash' | 'python' | 'json' | 'js' | 'ts' | 'java' | 'yaml' | 'sh';
+  title?: string;
+  class?: string;
+}
+const { code, lang, title, class: className = '' } = Astro.props;
+---
+
+<figure class:list={['overflow-hidden rounded-md border border-zinc-800 bg-[#0d1117] text-sm', className]}>
+  {
+    title && (
+      <figcaption class="border-b border-zinc-800 px-4 py-2 font-mono text-xs text-zinc-400">
+        {title}
+      </figcaption>
+    )
+  }
+  <Code code={code.trim()} lang={lang} theme={githubDark} class="overflow-x-auto p-4 leading-relaxed" />
+</figure>

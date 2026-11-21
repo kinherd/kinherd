@@ -1,0 +1,53 @@
+{
+  "artifacts": [
+    {
+      "kind": "node",
+      "name": "aigw-node-linux-amd64",
+      "platform": "linux-amd64",
+      "sha256": "545ea538461003efdc8c81c244531b003f6f26cfccf6c0073b3239fdedf49446",
+      "size": 4,
+      "url": "/downloads/node-v0.5.0/aigw-node-linux-amd64"
+    },
+    {
+      "buildType": "debug",
+      "kind": "apk",
+      "name": "app-litert2-debug.apk",
+      "platform": "android-litert2",
+      "sha256": "2f56f6ea35dfc65e6fc1cc05480515c613310ffc77b9e636b8ab7cf6c0026ae9",
+      "size": 17,
+      "url": "/downloads/node-v0.5.0/app-litert2-debug.apk",
+      "versionCode": 5000
+    },
+    {
+      "buildType": "release",
+      "kind": "apk",
+      "name": "app-litert2-release.apk",
+      "platform": "android-litert2",
+      "sha256": "afb1ad2b3cead21ec3e3300bb407dc727fa71243a30fc1c212e84a351712783a",
+      "size": 19,
+      "url": "/downloads/node-v0.5.0/app-litert2-release.apk",
+      "versionCode": 5000
+    },
+    {
+      "buildType": "release",
+      "kind": "apk",
+      "name": "app-nnapi-release.apk",
+      "platform": "android-nnapi",
+      "sha256": "3ed7be60cc3ade25281658f98fbc6808dcea2927591bd2b7b46bd4c5d35bc921",
+      "size": 17,
+      "url": "/downloads/node-v0.5.0/app-nnapi-release.apk",
+      "versionCode": 5000
+    }
+  ],
+  "channel": "stable",
+  "notes": "Faster models",
+  "publishedAt": "2026-11-19T11:28:04Z",
+  "release": "node-v0.5.0",
+  "schema": 1,
+  "signature": {
+    "keyId": "65b60673d6ed884b",
+    "sig": "cESNSzAJFoxabkydrrD9LPMmq1tvJQzuNmC/2V9VLS2AW1f5AP87LohutCFAmcKHE2agOxWI32nlYylm14NsBQ=="
+  },
+  "type": "update",
+  "version": "0.5.0"
+}

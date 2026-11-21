@@ -1,0 +1,26 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * A terminal session as text, not an image: commands after a `$` prompt, their output below in a quieter colour.
+ * Output lines must be what the real program prints (see the caption for what was shortened or made up).
+ */
+export interface TermLine {
+  cmd?: string;
+  out?: string;
+}
+interface Props {
+  lines: TermLine[];
+  caption: string;
+  label?: string;
+  class?: string;
+}
+const { lines, caption, label = 'Terminal', class: className = '' } = Astro.props;
+---
+
+<figure class:list={['shot min-w-0', className]}>
+  <pre
+    class="overflow-x-auto rounded-md border border-zinc-800 bg-[#121211] p-4 font-mono text-[0.8125rem] leading-relaxed text-zinc-300"
+    aria-label={label}
+    tabindex="0"><code>{lines.map((l) => (l.cmd !== undefined ? <><span class="select-none text-zinc-500">$ </span><span class="text-zinc-50">{l.cmd}</span>{'\n'}</> : <span class="text-zinc-400">{l.out}{'\n'}</span>))}</code></pre>
+  <figcaption>{caption}</figcaption>
+</figure>

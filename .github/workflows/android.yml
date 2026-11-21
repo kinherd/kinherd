@@ -1,0 +1,67 @@
+# Android app (:app, both runtime flavors), client library (:client) and the shared :bc-ed25519 jar.
+# GitHub registers a workflow only after an event triggers it; path filters include this file.
+name: android
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - app/**
+      - client/**
+      - bc-ed25519/**
+      - gradle/**
+      - gradlew
+      - gradlew.bat
+      - build.gradle.kts
+      - settings.gradle.kts
+      - gradle.properties
+      - .github/workflows/android.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@7296c772c13d12d9871528814b51fb2143c138ef # v6.4.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25" # AGP 9.5 needs JDK 17+; sources target Java 17
+      - uses: gradle/actions/setup-gradle@7296c772c13d12d9871528814b51fb2143c138ef # v6.4.1
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: Test and assemble
+        run: >-
+          ./gradlew --no-daemon
+          :client:test
+          :app:testLitert2DebugUnitTest
+          :app:testNnapiDebugUnitTest
+          :app:assembleLitert2Debug
+          :app:assembleNnapiDebug
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: test-reports
+          path: |
+            app/build/reports/tests/
+            client/build/reports/tests/
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: debug-apks
+          path: app/build/outputs/apk/*/debug/*.apk
+          retention-days: 7
+          if-no-files-found: error

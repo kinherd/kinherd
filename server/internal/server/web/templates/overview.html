@@ -1,0 +1,54 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Overview</h1>
+{{with .Hosted}}<section class="card warnbox">
+  <h2>Hosted mode</h2>
+  <p>This hub serves accounts of people who do not run it, so it relays sealed requests only and keeps little metadata (docs/SERVER.md, "Hosted mode").</p>
+  <dl class="kv">{{range .}}<dt>{{.Name}}</dt><dd>{{.State}}</dd>{{end}}</dl>
+</section>{{end}}
+<div class="stats">
+  <div class="stat"><span class="n">{{.NodesOnline}}<small>/{{.NodesTotal}}</small></span><span>nodes online</span></div>
+  <div class="stat"><span class="n">{{.Models}}</span><span>models available</span></div>
+  <div class="stat"><span class="n">{{.ReqMin}}</span><span>requests / min</span></div>
+  <div class="stat {{if .ErrMin}}bad{{end}}"><span class="n">{{.ErrMin}}</span><span>errors / min</span></div>
+  <div class="stat"><span class="n">{{.Req24}}</span><span>requests / 24 h</span></div>
+  <div class="stat {{if .Err24}}warn{{end}}"><span class="n">{{.Err24}}</span><span>errors / 24 h</span></div>
+</div>
+<section class="card">
+  <h2>Endpoints</h2>
+  <dl class="kv">
+    <dt>Native API</dt><dd><code>{{.NativeURL}}</code></dd>
+    <dt>OpenAI base_url</dt><dd>{{if .Hosted}}<span class="muted">off in hosted mode</span>{{else}}<code>{{.OpenAIURL}}</code>{{end}}</dd>
+    <dt>Node connect</dt><dd><code>{{.NodeURL}}</code></dd>
+    <dt>Uptime</dt><dd>{{.Uptime}}{{if .Dropped}} · <span class="error">{{.Dropped}} audit entries dropped</span>{{end}}</dd>
+  </dl>
+</section>
+<section class="card">
+  <h2>Nodes</h2>
+  {{if .Nodes}}
+  <div class="scroll"><table>
+    <thead><tr><th>Node</th><th>Status</th><th>Device</th><th>Models</th><th>In flight</th><th>Last seen</th></tr></thead>
+    <tbody>{{range .Nodes}}
+      <tr><td><strong>{{.Name}}</strong><br><span class="muted">{{.Label}}</span></td>
+      <td>{{if .Online}}<span class="badge works">online</span>{{else}}<span class="badge fails">offline</span>{{end}}</td>
+      <td>{{.Device.Manufacturer}} {{.Device.Model}}</td><td>{{len .Models}}</td><td>{{.InFlight}}</td><td>{{ago .LastSeen}}</td></tr>
+    {{end}}</tbody>
+  </table></div>
+  {{else}}<p class="muted">No node is connected. Create a key of kind <em>node</em> and point a node at the connect URL above.</p>{{end}}
+</section>
+<section class="card">
+  <h2>Recent requests</h2>
+  {{template "auditrows" .Recent}}
+  <p><a href="/admin/audit">Full audit log →</a></p>
+</section>
+{{end}}
+{{define "auditrows"}}
+<div class="scroll"><table>
+  <thead><tr><th>Time</th><th>Key</th><th>IP</th><th>Request</th><th>Model</th><th>Node</th><th>Path</th><th>Status</th><th>ms</th><th>In</th><th>Out</th></tr></thead>
+  <tbody>{{range .}}
+    <tr><td class="nowrap">{{date .Time}}</td><td>{{.Key}}</td><td>{{.IP}}</td><td><code>{{.Method}} {{.Endpoint}}</code></td><td>{{.Model}}</td>
+    <td>{{.Node}}</td><td class="nowrap">{{if .Path}}{{if .Local}}<span class="badge works">Local ✓</span>{{else}}<span class="badge tweaks">Via cloud</span>{{end}}<br><span class="muted small">{{.Path}}</span>{{end}}</td><td><span class="code {{if ge .Status 500}}fails{{else if ge .Status 400}}tweaks{{else}}works{{end}}">{{.Status}}</span></td>
+    <td class="num">{{.MS}}</td><td class="num">{{bytes .BytesIn}}</td><td class="num">{{bytes .BytesOut}}</td></tr>
+  {{else}}<tr><td colspan="11" class="muted">Nothing yet.</td></tr>{{end}}</tbody>
+</table></div>
+{{end}}

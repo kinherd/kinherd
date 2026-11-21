@@ -1,0 +1,9 @@
+{
+  "keys": {
+    "34750f98bd59fcfc": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+    "6a3803d5f059902a": "gTl3Dqh9F19Wo1Rmw0x+zMuNipG07jeiXfYPW4/Js5Q="
+  },
+  "release": "node-v0.2.0",
+  "sig": "aigw-sha256sums-v1\nrelease node-v0.2.0\nsig 34750f98bd59fcfc TKSAw38Syj6vsAdXLI0barj51QXuIleDdC1SIoJEETkH8RaOVV2qt71JCPiVMEUK/xy8sodPfy7QC8ajNJZUAw==\nsig 6a3803d5f059902a xOjffuT2SUp7iQHkDswgUK2dhXHoUSleYH+fxHTmcwV4uzfsATs4wwJENzXwbGzX7VbG8xF768adADZgZomdAQ==\n",
+  "sums": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  aigw-node-linux-amd64\n"
+}

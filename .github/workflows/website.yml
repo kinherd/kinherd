@@ -1,0 +1,54 @@
+# Website and docs portal (website/): astro check, unit tests, build, link check and Playwright e2e (pnpm verify).
+# GitHub registers a workflow only after an event triggers it; path filters include this file.
+name: website
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - website/**
+      - .github/workflows/website.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: website
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # all tags: tests/changelog.test.ts checks every node-v* tag has a changelog entry with the tag's date
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: pnpm/action-setup@9bbca1e9dc2902adb87e8780fe5c98796985a62d # v6.1.1
+        with:
+          package_json_file: website/package.json # version from "packageManager"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.23.4" # matches engines.node
+          cache: pnpm
+          cache-dependency-path: website/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      # The placeholder guard (scripts/check-placeholders.mjs) is enforced here, like in production builds.
+      - run: pnpm run verify
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: playwright-results
+          path: website/test-results/
+          retention-days: 7

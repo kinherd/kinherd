@@ -1,0 +1,654 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package bridge
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/eclipse/paho.golang/autopaho"
+	"github.com/eclipse/paho.golang/paho"
+)
+
+// Bridge is one running bridge: an MQTT session, a bounded job queue and a pool of workers calling the hub.
+type Bridge struct {
+	cfg     *Config
+	version string
+	log     *slog.Logger
+	hub     *hubClient
+	fetch   *fetcher
+	seen    *dedupe
+	lim     *limiter
+
+	qmu    sync.RWMutex // guards jobs against a send after close
+	jobs   chan *job
+	closed bool
+
+	cm         atomic.Pointer[autopaho.ConnectionManager]
+	up         atomic.Bool  // connected and subscribed (health)
+	healthAddr atomic.Value // string, the health endpoint's bound address
+
+	emu     sync.Mutex
+	dynamic map[string]entity // entities found at run time (Frigate cameras not listed in a rule)
+
+	// Ready is closed once the first connection has subscribed and announced itself (tests, health).
+	Ready     chan struct{}
+	readyOnce sync.Once
+}
+
+type job struct {
+	id     string
+	model  string
+	source string // "request" or "frigate"
+	image  []byte
+	url    string // fetched by the worker (Frigate snapshot, {"url": …})
+	entity entity
+	key    string // dedupe key, "" when the client gave no id
+
+	camera, rule, frigateLabel string
+
+	responseTopic string
+	correlation   []byte
+	enqueued      time.Time
+}
+
+// New checks the configuration's secrets and files; Run connects.
+func New(cfg *Config, version string, log *slog.Logger) (*Bridge, error) {
+	h, err := newHubClient(cfg.Hub, version)
+	if err != nil {
+		return nil, err
+	}
+	allow := append([]string(nil), cfg.Fetch.AllowHosts...)
+	if cfg.Frigate.URL != "" {
+		u, _ := url.Parse(cfg.Frigate.URL)
+		allow = append(allow, u.Host)
+	}
+	return &Bridge{
+		cfg: cfg, version: version, log: log, hub: h,
+		fetch:   newFetcher(allow, cfg.maxPayload(), time.Duration(cfg.Frigate.TimeoutSec)*time.Second),
+		seen:    newDedupe(time.Duration(cfg.Limits.DedupeTTLMin)*time.Minute, cfg.Limits.DedupeMax),
+		lim:     newLimiter(cfg.Limits.RatePerMinute),
+		jobs:    make(chan *job, cfg.Limits.QueueSize),
+		dynamic: map[string]entity{},
+		Ready:   make(chan struct{}),
+	}, nil
+}
+
+func (b *Bridge) statusTopic() string    { return b.cfg.MQTT.TopicPrefix + "/bridge/status" }
+func (b *Bridge) requestPrefix() string  { return b.cfg.MQTT.TopicPrefix + "/request/" }
+func (b *Bridge) qos() byte              { return byte(*b.cfg.MQTT.QoS) }
+func (b *Bridge) responsePrefix() string { return b.cfg.MQTT.TopicPrefix + "/response/" }
+
+// responseTopicOK limits MQTT v5 response topics to <prefix>/response/…: the bridge publishes with its own
+// broker rights, so a requester must not be able to point it at discovery, status, state, request or any
+// other topic (confused deputy).
+func (b *Bridge) responseTopicOK(t string) bool {
+	rest, ok := strings.CutPrefix(t, b.responsePrefix())
+	return ok && rest != "" && len(t) <= 256 && topicSegmentsOK(rest) && !strings.Contains(rest, "//")
+}
+
+// Run connects to the broker and serves until ctx ends, then publishes "offline", finishes the jobs it can
+// within drain, and disconnects.
+func (b *Bridge) Run(ctx context.Context, drain time.Duration) error {
+	mc, err := b.mqttConfig()
+	if err != nil {
+		return err
+	}
+	if err := b.startHealth(ctx); err != nil {
+		return err
+	}
+	workCtx, stopWork := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopWork()
+	var wg sync.WaitGroup
+	for range b.cfg.Limits.Workers {
+		wg.Go(func() {
+			for j := range b.jobs {
+				b.process(workCtx, j)
+			}
+		})
+	}
+
+	connCtx, stopConn := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopConn()
+	cm, err := autopaho.NewConnection(connCtx, mc)
+	if err != nil {
+		return err
+	}
+	b.cm.Store(cm)
+
+	<-ctx.Done()
+	b.up.Store(false)
+	b.log.Info("shutting down")
+	b.qmu.Lock()
+	b.closed = true
+	close(b.jobs)
+	b.qmu.Unlock()
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(drain):
+		b.log.Warn("drain timeout, dropping the remaining jobs")
+		stopWork()
+		<-done
+	}
+	pctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = b.publish(pctx, message{topic: b.statusTopic(), payload: []byte("offline"), retain: true})
+	_ = cm.Disconnect(pctx)
+	return nil
+}
+
+func (b *Bridge) mqttConfig() (autopaho.ClientConfig, error) {
+	c := b.cfg.MQTT
+	u, err := url.Parse(c.URL)
+	if err != nil {
+		return autopaho.ClientConfig{}, err
+	}
+	var tlsCfg *tls.Config
+	switch u.Scheme {
+	case "mqtts", "ssl", "tls", "wss":
+		tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: u.Hostname()}
+		if c.CAFile != "" {
+			pem, err := os.ReadFile(c.CAFile)
+			if err != nil {
+				return autopaho.ClientConfig{}, fmt.Errorf("mqtt.caFile: %w", err)
+			}
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(pem) {
+				return autopaho.ClientConfig{}, errors.New("mqtt.caFile: no PEM certificates")
+			}
+			tlsCfg.RootCAs = pool
+		}
+		if c.CertFile != "" {
+			cert, err := tls.LoadX509KeyPair(c.CertFile, c.KeyFile)
+			if err != nil {
+				return autopaho.ClientConfig{}, fmt.Errorf("mqtt.certFile/keyFile: %w", err)
+			}
+			tlsCfg.Certificates = []tls.Certificate{cert}
+		}
+	}
+	// Refuse packets far beyond the image limit at the protocol level (the broker drops them), so a huge
+	// publish cannot exhaust memory; up to that, oversize requests get a payload_too_large result.
+	maxPacket := uint32(min(2*b.cfg.maxPayload()+64*1024, 256<<20))
+	mc := autopaho.ClientConfig{
+		ServerUrls:                    []*url.URL{u},
+		TlsCfg:                        tlsCfg,
+		KeepAlive:                     uint16(c.KeepAliveSec),
+		CleanStartOnInitialConnection: true,
+		SessionExpiryInterval:         0,
+		ConnectRetryDelay:             2 * time.Second,
+		ConnectTimeout:                10 * time.Second,
+		ConnectUsername:               c.Username,
+		ConnectPassword:               []byte(c.password),
+		WillMessage:                   &paho.WillMessage{Topic: b.statusTopic(), Payload: []byte("offline"), QoS: 1, Retain: true},
+		ConnectPacketBuilder: func(p *paho.Connect, _ *url.URL) (*paho.Connect, error) {
+			if p.Properties == nil {
+				p.Properties = &paho.ConnectProperties{}
+			}
+			p.Properties.MaximumPacketSize = &maxPacket
+			return p, nil
+		},
+		OnConnectionUp: func(cm *autopaho.ConnectionManager, _ *paho.Connack) {
+			b.cm.Store(cm) // may run before NewConnection returns
+			b.log.Info("mqtt connected", "broker", u.Host)
+			go b.onUp(cm)
+		},
+		OnConnectionDown: func() bool {
+			b.up.Store(false)
+			b.log.Warn("mqtt connection lost")
+			return true // keep reconnecting
+		},
+		OnConnectError: func(err error) { b.log.Warn("mqtt connect failed", "err", err.Error()) },
+		ClientConfig: paho.ClientConfig{
+			ClientID: c.ClientID,
+			OnPublishReceived: []func(paho.PublishReceived) (bool, error){
+				func(pr paho.PublishReceived) (bool, error) { b.onMessage(pr.Packet); return true, nil },
+			},
+			OnClientError: func(err error) { b.log.Warn("mqtt client error", "err", err.Error()) },
+		},
+	}
+	if c.Username == "" {
+		mc.ConnectUsername, mc.ConnectPassword = "", nil
+	}
+	return mc, nil
+}
+
+// onUp subscribes, marks the bridge online and (re)announces every entity. Runs on every (re)connect.
+func (b *Bridge) onUp(cm *autopaho.ConnectionManager) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	subs := []paho.SubscribeOptions{{Topic: b.requestPrefix() + "+", QoS: b.qos()}}
+	if b.cfg.Frigate.URL != "" {
+		subs = append(subs, paho.SubscribeOptions{Topic: b.cfg.Frigate.Topic, QoS: b.qos()})
+	}
+	if *b.cfg.Discovery.Enabled {
+		subs = append(subs, paho.SubscribeOptions{Topic: b.cfg.Discovery.Prefix + "/status", QoS: b.qos()})
+	}
+	if _, err := cm.Subscribe(ctx, &paho.Subscribe{Subscriptions: subs}); err != nil {
+		b.log.Error("mqtt subscribe failed", "err", err.Error())
+		return
+	}
+	b.up.Store(true)
+	if err := b.publish(ctx, message{topic: b.statusTopic(), payload: []byte("online"), retain: true}); err != nil {
+		b.log.Warn("publishing status", "err", err.Error())
+	}
+	b.announceAll(ctx)
+	b.readyOnce.Do(func() { close(b.Ready) })
+}
+
+func (b *Bridge) announceAll(ctx context.Context) {
+	if !*b.cfg.Discovery.Enabled {
+		return
+	}
+	es := b.staticEntities()
+	b.emu.Lock()
+	for _, e := range b.dynamic {
+		es = append(es, e)
+	}
+	b.emu.Unlock()
+	for _, e := range es {
+		b.announce(ctx, e)
+	}
+}
+
+func (b *Bridge) announce(ctx context.Context, e entity) {
+	for _, m := range b.discoveryMessages(e) {
+		if err := b.publish(ctx, m); err != nil {
+			b.log.Warn("publishing discovery", "topic", m.topic, "err", err.Error())
+		}
+	}
+}
+
+// ensureEntity announces a Frigate rule × camera the first time it is seen, if the rule lists no cameras.
+func (b *Bridge) ensureEntity(e entity) {
+	if !*b.cfg.Discovery.Enabled {
+		return
+	}
+	b.emu.Lock()
+	_, known := b.dynamic[e.objectID]
+	if !known {
+		for _, s := range b.staticEntities() {
+			if s.objectID == e.objectID {
+				known = true
+			}
+		}
+	}
+	full := false
+	if !known {
+		if full = len(b.dynamic) >= b.cfg.Discovery.MaxDynamic; !full {
+			b.dynamic[e.objectID] = e
+		}
+	}
+	b.emu.Unlock()
+	if full {
+		// Results are still published; only the HA entity is not created. List cameras in the rule instead.
+		b.log.Warn("discovery.maxDynamic reached, camera not announced", "entity", e.objectID)
+		return
+	}
+	if !known {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		b.announce(ctx, e)
+	}
+}
+
+// onMessage runs on the MQTT client's receive goroutine: it must not block, so it only parses, checks and
+// enqueues.
+func (b *Bridge) onMessage(p *paho.Publish) {
+	switch {
+	case *b.cfg.Discovery.Enabled && p.Topic == b.cfg.Discovery.Prefix+"/status":
+		if string(p.Payload) == "online" { // Home Assistant restarted: announce again
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				b.announceAll(ctx)
+			}()
+		}
+	case b.cfg.Frigate.URL != "" && p.Topic == b.cfg.Frigate.Topic:
+		b.onFrigate(p.Payload)
+	case strings.HasPrefix(p.Topic, b.requestPrefix()):
+		b.onRequest(p)
+	}
+}
+
+type requestBody struct {
+	ID    string `json:"id"`
+	Image string `json:"image"` // base64 (standard or URL alphabet), optionally a data: URL
+	URL   string `json:"url"`
+}
+
+func (b *Bridge) onRequest(p *paho.Publish) {
+	model := strings.TrimPrefix(p.Topic, b.requestPrefix())
+	if !modelRe.MatchString(model) {
+		b.log.Warn("request on an invalid model topic dropped")
+		return
+	}
+	j := &job{model: model, source: "request", entity: b.modelEntity(model), enqueued: time.Now()}
+	if p.Properties != nil {
+		if rt := p.Properties.ResponseTopic; rt != "" {
+			if b.responseTopicOK(rt) {
+				j.responseTopic = rt
+				j.correlation = p.Properties.CorrelationData
+			} else {
+				b.log.Warn("response topic outside " + b.responsePrefix() + " ignored")
+			}
+		}
+		if c := string(p.Properties.CorrelationData); idRe.MatchString(c) {
+			j.id = c
+		}
+	}
+	max := b.cfg.maxPayload()
+	payload := p.Payload
+	var reqErr *apiError
+	if t := bytes.TrimLeft(payload, " \t\r\n"); len(t) > 0 && t[0] == '{' {
+		if int64(len(payload)) > max*4/3+4096 {
+			reqErr = tooLarge(max)
+		} else {
+			var rb requestBody
+			if err := json.Unmarshal(payload, &rb); err != nil {
+				reqErr = errorf(400, "bad_request", "the JSON request does not parse")
+			} else {
+				if rb.ID != "" {
+					if idRe.MatchString(rb.ID) {
+						j.id = rb.ID
+					} else {
+						reqErr = errorf(400, "bad_request", "id must be [A-Za-z0-9._-]{1,64}")
+					}
+				}
+				switch {
+				case reqErr != nil:
+				case rb.Image != "" && rb.URL != "":
+					reqErr = errorf(400, "bad_request", "send image or url, not both")
+				case rb.Image != "":
+					img, err := decodeImage(rb.Image)
+					if err != nil {
+						reqErr = errorf(400, "bad_request", "image is not base64")
+					} else if int64(len(img)) > max {
+						reqErr = tooLarge(max)
+					}
+					j.image = img
+				case rb.URL != "":
+					j.url = rb.URL
+				default:
+					reqErr = errorf(400, "bad_request", "a JSON request needs image (base64) or url")
+				}
+			}
+		}
+	} else if int64(len(payload)) > max {
+		reqErr = tooLarge(max)
+	} else if len(payload) == 0 {
+		reqErr = errorf(411, "empty_body", "empty request")
+	} else {
+		j.image = payload
+	}
+	if j.id == "" {
+		j.id = newID()
+	} else {
+		j.key = "req:" + model + ":" + j.id
+	}
+	if reqErr == nil && !b.cfg.modelAllowed(model) {
+		reqErr = errorf(404, "model_not_allowed", "model %s is not in the bridge's models list", model)
+	}
+	if reqErr != nil {
+		b.log.Info("request refused", "model", model, "id", j.id, "code", reqErr.Code)
+		j.image = nil
+		b.finish(context.Background(), j, nil, reqErr)
+		return
+	}
+	if j.key != "" && !b.seen.First(j.key) {
+		b.log.Debug("duplicate request ignored", "model", model, "id", j.id)
+		return
+	}
+	b.enqueue(j)
+}
+
+func decodeImage(s string) ([]byte, error) {
+	if strings.HasPrefix(s, "data:") {
+		if i := strings.Index(s, ","); i > 0 {
+			s = s[i+1:]
+		}
+	}
+	s = strings.TrimRight(s, "=")
+	if b, err := base64.RawStdEncoding.DecodeString(s); err == nil {
+		return b, nil
+	}
+	return base64.RawURLEncoding.DecodeString(s)
+}
+
+func (b *Bridge) onFrigate(payload []byte) {
+	if len(payload) > 1<<20 {
+		return
+	}
+	ev, ok := parseFrigateEvent(payload)
+	if !ok {
+		b.log.Debug("frigate message without a usable event id/camera ignored")
+		return
+	}
+	for i := range b.cfg.Frigate.Rules {
+		r := &b.cfg.Frigate.Rules[i]
+		if !r.matches(ev) {
+			continue
+		}
+		key := "frigate:" + r.Name + ":" + ev.After.ID
+		if !b.seen.First(key) {
+			continue // this event already ran for this rule (idempotent on Frigate's event id)
+		}
+		e := b.frigateEntity(r, ev.After.Camera)
+		b.ensureEntity(e)
+		b.enqueue(&job{
+			id: ev.After.ID, model: r.Model, source: "frigate", entity: e, key: key,
+			url:    r.snapshotURL(b.cfg.Frigate.URL, ev.After.ID),
+			camera: ev.After.Camera, rule: r.Name, frigateLabel: ev.After.Label,
+			enqueued: time.Now(),
+		})
+	}
+}
+
+// enqueue never blocks: with the queue full the job is answered "busy" at once.
+func (b *Bridge) enqueue(j *job) {
+	b.qmu.RLock()
+	defer b.qmu.RUnlock()
+	if b.closed {
+		return
+	}
+	select {
+	case b.jobs <- j:
+	default:
+		if j.key != "" {
+			b.seen.Forget(j.key) // a later redelivery or Frigate update may try again
+		}
+		j.image = nil
+		b.log.Warn("queue full", "model", j.model, "id", j.id)
+		go b.finish(context.Background(), j, nil, errorf(429, "busy", "the bridge's queue is full; try again later"))
+	}
+}
+
+func (b *Bridge) process(ctx context.Context, j *job) {
+	defer func() { j.image = nil }() // nothing keeps the image after the job
+	if time.Since(j.enqueued) > b.cfg.maxQueueWait() {
+		b.finish(ctx, j, nil, errorf(504, "expired", "waited longer than %s in the queue", b.cfg.maxQueueWait()))
+		return
+	}
+	if err := b.lim.Wait(ctx); err != nil {
+		b.finish(context.Background(), j, nil, errorf(503, "shutting_down", "the bridge is stopping"))
+		return
+	}
+	if j.url != "" {
+		img, err := b.fetch.Get(ctx, j.url)
+		if err != nil {
+			b.finish(ctx, j, nil, asAPIError(err))
+			return
+		}
+		j.image = img
+	}
+	start := time.Now()
+	r, err := b.hub.Run(ctx, j.model, j.image)
+	if err != nil {
+		b.log.Info("run failed", "model", j.model, "id", j.id, "source", j.source, "err", err.Error())
+		b.finish(ctx, j, nil, asAPIError(err))
+		return
+	}
+	b.log.Info("run", "model", j.model, "id", j.id, "source", j.source, "node", r.ServedBy, "ms", time.Since(start).Milliseconds())
+	b.finish(ctx, j, r, nil)
+}
+
+func asAPIError(err error) *apiError {
+	var ae *apiError
+	if errors.As(err, &ae) {
+		return ae
+	}
+	return errorf(500, "internal", "%v", err)
+}
+
+type labelScore struct {
+	Label string  `json:"label"`
+	Score float64 `json:"score"`
+}
+
+// Result is the JSON published for every job (result topic, response topic, event entity, and — on
+// success — the retained state topic).
+type Result struct {
+	OK           bool                       `json:"ok"`
+	ID           string                     `json:"id"`
+	Model        string                     `json:"model"`
+	Source       string                     `json:"source"`
+	Label        string                     `json:"label,omitempty"`
+	Score        *float64                   `json:"score,omitempty"`
+	Labels       []labelScore               `json:"labels,omitempty"`
+	Output       map[string]json.RawMessage `json:"output,omitempty"` // other model outputs (embedding, …)
+	Version      string                     `json:"version,omitempty"`
+	Ms           float64                    `json:"ms,omitempty"`
+	Backend      string                     `json:"backend,omitempty"`
+	ServedBy     string                     `json:"servedBy,omitempty"`
+	Camera       string                     `json:"camera,omitempty"`
+	Rule         string                     `json:"rule,omitempty"`
+	FrigateLabel string                     `json:"frigateLabel,omitempty"`
+	Error        *apiError                  `json:"error,omitempty"`
+	Time         string                     `json:"ts"`
+	EventType    string                     `json:"event_type,omitempty"` // only on the event entity's topic
+}
+
+func (b *Bridge) buildResult(j *job, r *runResult, e *apiError) Result {
+	res := Result{OK: e == nil, ID: j.id, Model: j.model, Source: j.source, Camera: j.camera, Rule: j.rule,
+		FrigateLabel: j.frigateLabel, Error: e, Time: time.Now().UTC().Format(time.RFC3339Nano)}
+	if r == nil {
+		return res
+	}
+	res.Version, res.Ms, res.Backend, res.ServedBy = r.Model.Version, r.Ms, r.Backend, r.ServedBy
+	for k, v := range r.Output {
+		if k == "labels" {
+			var ls []labelScore
+			if json.Unmarshal(v, &ls) == nil {
+				sort.SliceStable(ls, func(a, c int) bool { return ls[a].Score > ls[c].Score })
+				if len(ls) > b.cfg.TopK {
+					ls = ls[:b.cfg.TopK]
+				}
+				res.Labels = ls
+				if len(ls) > 0 {
+					res.Label, res.Score = ls[0].Label, &ls[0].Score
+				}
+				continue
+			}
+		}
+		if res.Output == nil {
+			res.Output = map[string]json.RawMessage{}
+		}
+		res.Output[k] = v
+	}
+	return res
+}
+
+// finish publishes a job's outcome: <prefix>/result/<model>/<id>, the MQTT v5 response topic if the request
+// had one, the entity's event topic, and on success the retained state topic.
+func (b *Bridge) finish(ctx context.Context, j *job, r *runResult, e *apiError) {
+	res := b.buildResult(j, r, e)
+	body, _ := json.Marshal(res)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	// Home Assistant gets a compact copy: its state attributes are capped (the recorder drops attributes over
+	// 16 KB, an embedding alone is ~15 KB of JSON), so large outputs are summarised there. The result and
+	// response topics keep the full output.
+	ha := res
+	ha.Output = compactOutput(res.Output)
+	state, _ := json.Marshal(ha)
+	// Order: retained state, HA event, then the result topic, so whoever waits on the result finds the
+	// state already updated.
+	var msgs []message
+	if res.OK {
+		msgs = append(msgs, message{topic: j.entity.stateTopic, payload: state, retain: true})
+	}
+	ha.EventType = "result"
+	if !res.OK {
+		ha.EventType = "error"
+	}
+	ev, _ := json.Marshal(ha)
+	msgs = append(msgs, message{topic: j.entity.eventTopic, payload: ev},
+		message{topic: b.cfg.MQTT.TopicPrefix + "/result/" + j.model + "/" + j.id, payload: body})
+	for _, m := range msgs {
+		if err := b.publish(ctx, m); err != nil {
+			b.log.Warn("publishing result", "topic", m.topic, "err", err.Error())
+		}
+	}
+	if j.responseTopic != "" {
+		cm := b.cm.Load()
+		if cm != nil {
+			_, err := cm.Publish(ctx, &paho.Publish{Topic: j.responseTopic, QoS: b.qos(), Payload: body,
+				Properties: &paho.PublishProperties{CorrelationData: j.correlation, ContentType: "application/json"}})
+			if err != nil {
+				b.log.Warn("publishing response", "err", err.Error())
+			}
+		}
+	}
+}
+
+// maxHAOutput is the largest model output (JSON bytes) passed to Home Assistant as is.
+const maxHAOutput = 1024
+
+// compactOutput replaces outputs larger than maxHAOutput by {"omitted":true,"bytes":n} (plus "length" for
+// an array, e.g. an embedding's dimension); small outputs pass unchanged.
+func compactOutput(out map[string]json.RawMessage) map[string]json.RawMessage {
+	if out == nil {
+		return nil
+	}
+	c := make(map[string]json.RawMessage, len(out))
+	for k, v := range out {
+		if len(v) <= maxHAOutput {
+			c[k] = v
+			continue
+		}
+		s := map[string]any{"omitted": true, "bytes": len(v)}
+		var arr []json.RawMessage
+		if json.Unmarshal(v, &arr) == nil {
+			s["length"] = len(arr)
+		}
+		c[k], _ = json.Marshal(s)
+	}
+	return c
+}
+
+func (b *Bridge) publish(ctx context.Context, m message) error {
+	cm := b.cm.Load()
+	if cm == nil {
+		return errors.New("not connected")
+	}
+	if err := cm.AwaitConnection(ctx); err != nil {
+		return err
+	}
+	_, err := cm.Publish(ctx, &paho.Publish{Topic: m.topic, QoS: b.qos(), Retain: m.retain, Payload: m.payload})
+	return err
+}

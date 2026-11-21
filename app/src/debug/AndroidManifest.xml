@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Debug builds only: the route benchmark (docs/DIRECT.md), guarded by DUMP, which `adb shell` holds and ordinary
+     apps cannot get, so only adb can start it; and StrictMode logging. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name=".debug.RouteBenchActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.NoDisplay" />
+        <!-- StrictMode leaked-closeable logging (stack traces for CloseGuard warnings) from process start. -->
+        <provider
+            android:name=".debug.StrictModeInit"
+            android:authorities="${applicationId}.strictmode"
+            android:exported="false" />
+    </application>
+</manifest>

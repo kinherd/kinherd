@@ -1,0 +1,42 @@
+# Linux node end-to-end test in Docker (hub container + node container with Debian's TFLite): heavy, so it runs
+# GitHub registers a workflow only after an event triggers it; path filters include this file.
+# nightly and on demand rather than on every push. The model package (models/efficientnet-lite4-int8, 14 MB) is not in
+# git: it is downloaded from the private repo's GitHub Release `models-v1` and checked against node-linux/test/models.sha256.
+name: node-linux-e2e
+
+on:
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the model package (release models-v1) and verify its sha256
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download models-v1 --repo "$GITHUB_REPOSITORY" --pattern efficientnet-lite4-int8.tar.gz --dir "$RUNNER_TEMP"
+          (cd "$RUNNER_TEMP" && sha256sum --check --strict "$GITHUB_WORKSPACE/node-linux/test/models.sha256")
+          mkdir -p models && tar -xzf "$RUNNER_TEMP/efficientnet-lite4-int8.tar.gz" -C models
+          test -f models/efficientnet-lite4-int8/manifest.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: node-linux/go.mod
+          cache-dependency-path: |
+            server/go.sum
+            node-linux/go.sum
+      - name: Run node-linux/test/e2e.sh
+        run: bash node-linux/test/e2e.sh "$RUNNER_TEMP/aigw-e2e"

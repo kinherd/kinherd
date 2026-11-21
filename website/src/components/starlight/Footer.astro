@@ -1,0 +1,22 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+import Default from '@astrojs/starlight/components/Footer.astro';
+import { site } from '../../site.config';
+---
+
+<Default />
+<p class="docs-footer-note">
+  {site.name} documentation · <a href="/security/">Security & privacy</a> · <a href="/legal/privacy/">Privacy</a> ·
+  <a href="/waitlist/">Contact</a>
+</p>
+
+<style>
+  .docs-footer-note {
+    margin-top: 2rem;
+    font-size: var(--sl-text-xs);
+    color: var(--sl-color-gray-3);
+  }
+  .docs-footer-note a {
+    color: var(--sl-color-gray-2);
+  }
+</style>

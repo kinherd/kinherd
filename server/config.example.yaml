@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: Apache-2.0
+# Kinherd hub (server edition): every option with its default. Unknown keys are rejected.
+# Pass with -config <file> or AIGW_CONFIG=<file>. AIGW_* environment variables override the file (see docs/SERVER.md).
+name: aigateway-hub            # [A-Za-z0-9._-]{1,64}; "servedBy" / "via" in answers           AIGW_NAME
+listen: ":8080"                # public listener (API, /admin, nodes)                            AIGW_LISTEN
+tls:                           # optional HTTPS on `listen` for direct use without a proxy
+  cert: ""                     #                                                                 AIGW_TLS_CERT
+  key: ""                      #                                                                 AIGW_TLS_KEY
+lan:                           # LAN-first nodes, zero-config by default (docs/NODE_PROTOCOL.md "LAN-first"); every key is an override
+  listen: ""                   # "" = auto (:8443, else the next free port), "off", or a fixed ":9443"  AIGW_LAN_LISTEN
+  cert: ""                     # default: a self-signed cert in <dataDir>/lan-tls (nodes pin it)  AIGW_LAN_TLS_CERT
+  key: ""                      #                                                                 AIGW_LAN_TLS_KEY
+  hostAddrs: []                # extra addresses to advertise, e.g. ["192.168.1.10"] (bridge-networked container)  AIGW_HOST_ADDRS
+  urls: []                     # replaces the detected addresses; wss:// only                    AIGW_LAN_URLS (comma-separated)
+  mdns: true                   # announce the hub on the LAN as _aigw._tcp                      AIGW_MDNS (on/off)
+  certSha256: ""               # pin advertised with the URLs; default: the LAN cert's SHA-256    AIGW_LAN_CERT_SHA256
+dataDir: ./data                # SQLite database (hub.db) and the generated pepper file          AIGW_DATA_DIR
+dbPath: ""                     # default <dataDir>/hub.db                                        AIGW_DB_PATH
+adminKey: ""                   # ≥ 32 chars; prefer the env or a secret file                     AIGW_ADMIN_KEY / AIGW_ADMIN_KEY_FILE
+keyPepper: ""                  # HMAC pepper for key hashes; empty = <dataDir>/pepper            AIGW_KEY_PEPPER / AIGW_KEY_PEPPER_FILE
+publicBase: ""                 # e.g. https://hub.example.com: URLs shown in /admin              PUBLIC_BASE
+metricsAddr: ""                # e.g. ":9102": separate unauthenticated /metrics listener        METRICS_ADDR
+trustedProxies: []             # IPs/CIDRs allowed to set X-Forwarded-For / -Proto               AIGW_TRUSTED_PROXIES (comma list)
+trustCFConnectingIP: false     # honour CF-Connecting-IP when the hop before them is Cloudflare  AIGW_TRUST_CF_CONNECTING_IP
+cloudflarePrefixes: []         # empty = Cloudflare's published ranges (built in)                AIGW_CLOUDFLARE_PREFIXES
+maxBodyMB: 10                  # request body limit, 1..100                                      AIGW_MAX_BODY_MB
+defaultRatePerMinute: 120      # for keys created with ratePerMinute 0                           AIGW_DEFAULT_RATE_PER_MINUTE
+defaultEmbeddingModel: ""      # model behind /v1/embed; empty = first image-embedding model     AIGW_DEFAULT_EMBEDDING_MODEL
+seedPath: ""                   # registry seed file; empty = the embedded seed/registry.json     AIGW_SEED_PATH
+timeouts:                      # seconds; keep requestSec < writeSec < 100 (Cloudflare)
+  readHeaderSec: 10
+  readSec: 60
+  writeSec: 95
+  idleSec: 120
+  requestSec: 60               # one inference, routing included                                 AIGW_REQUEST_TIMEOUT_SEC
+  shutdownSec: 25
+nodes:
+  maxInFlight: 2               # concurrent requests per node                                    AIGW_NODE_MAX_INFLIGHT
+  heartbeatSec: 30             # told to nodes in "welcome"
+  pingSec: 20                  # WebSocket ping interval
+  offlineSec: 90               # no traffic for this long = offline
+  maxNodes: 64
+  allowHTTPSNodes: true        # accept the phone hub's POST /v1/nodes/register                   AIGW_ALLOW_HTTPS_NODES
+  revalidateSec: 60            # re-check node keys of live sessions against the store
+audit:
+  jsonlPath: ""                # also append every audit entry to this JSONL file                AIGW_AUDIT_JSONL
+  retentionDays: 30            # audit rows older than this are deleted (0 = keep); usage is kept AIGW_AUDIT_RETENTION_DAYS
+log:
+  level: info                  # debug | info | warn | error                                     AIGW_LOG_LEVEL
+admin:
+  cookieSecure: true           # Secure session cookie (keep true behind Cloudflare)              AIGW_COOKIE_SECURE
+  sessionHours: 12
+public:                        # unauthenticated /public/v1 endpoints for the product website
+  origins: []                  # CORS allow-list, e.g. [https://hub.example.com]                 AIGW_PUBLIC_ORIGINS (comma list)
+  registryPerMinute: 60        # per client IP                                                   AIGW_PUBLIC_REGISTRY_PER_MINUTE
+  waitlistPerHour: 5           # per client IP                                                   AIGW_WAITLIST_PER_HOUR
+  waitlistEnabled: true        #                                                                 AIGW_WAITLIST_ENABLED
+  estimatePerMinute: 10        # POST /v1/estimate (no key) per client IP                        AIGW_ESTIMATE_PER_MINUTE
+  probeMinNodes: 3             # k-anonymity of /public/v1/registry/probes: nodes per device class
+  probeMinOwners: 2            #   ... and distinct owners per device class
+  probeMaxAgeDays: 90          #   ... counting probes received within this many days
+packages:                      # signed model packages served to nodes (docs/RECIPES.md)
+  dir: ""                      # default <dataDir>/packages                                      AIGW_PACKAGES_DIR
+  maxUploadMB: 4096            # per file                                                        AIGW_PACKAGES_MAX_UPLOAD_MB
+trust:                         # publisher keys accepted on recipes and package manifests
+  publisherKeys: []            # base64 Ed25519 public keys (kinherd keygen → *.pub)                AIGW_PUBLISHER_KEYS (comma list)
+  devKey: true                 # also trust the DEV seed key seed/keys/dev-publisher.pub; false in production once you have a real key  AIGW_TRUST_DEV_KEY
+pairing:                       # POST /v1/nodes/pair (no key; one-time codes from the dashboard)
+  attemptsPer10Min: 10         # per client IP                                                   AIGW_PAIRING_ATTEMPTS_PER_10MIN
+  maxTTLMin: 1440              # longest code lifetime an admin may ask for
+  hubCertSha256: ""            # put in the pairing QR for nodes to pin; default: SHA-256 of tls.cert's leaf (empty behind a public cert)  AIGW_HUB_CERT_SHA256
+requireNodeApproval: true      # paired nodes connect PENDING (no jobs, no recipes) until approved on Nodes  AIGW_REQUIRE_NODE_APPROVAL
+direct:                        # direct connections: POST /v1/route issues tickets for nearby nodes (docs/DIRECT.md)
+  enabled: true                #                                                                 AIGW_DIRECT_ENABLED
+  maxNodes: 3                  # direct nodes per route answer (1-16)                            AIGW_DIRECT_MAX_NODES
+  allowCrossSite: false        # also offer subnet matches from another public IP (e.g. VPN)    AIGW_DIRECT_ALLOW_CROSS_SITE
+  ticketUses: 100              # requests one ticket is good for within 60 s (1-1000)            AIGW_DIRECT_TICKET_USES
+market:                        # credits marketplace (docs/MARKETPLACE.md); prices in credits per request, 6 decimals
+  enabled: false               # off (default): own nodes only, market endpoints 403 market_disabled   AIGW_MARKETPLACE=on|off
+  feePercent: 15               # platform fee on every sale (PUT /v1/admin/market overrides)    AIGW_MARKET_FEE_PERCENT
+  minPrice: 0.0001             # platform floor for market listings                             AIGW_MARKET_MIN_PRICE
+  maxPrice: 1                  # platform ceiling for every listing                             AIGW_MARKET_MAX_PRICE
+  modelLimits: {}              # per model: {clip-l14-336: {min: 0.001, max: 0.5}}
+  creditsPerSecond: 0.01       # suggested price: credits per second of device time at factor 1
+  classFactors: {npu: 0.6, gpu: 1.0, cpu: 1.5}
+  watts: {npu: 2, gpu: 5, cpu: 4}
+  eurPerKWh: 0.25              #                                                                 AIGW_MARKET_EUR_PER_KWH
+  creditsPerEuro: 100          # energy cost → credits (1 credit ≈ €0.01)
+  holdGraceSeconds: 120        # unused direct-ticket holds go back this long after expiry      AIGW_MARKET_HOLD_GRACE_SECONDS
+alerts:                        # budget alerts (docs/SERVER.md, "Budgets, teams and alerts")
+  allowPrivateWebhooks: false  # DEV ONLY: allow http:// and private/loopback webhook hosts      AIGW_ALERTS_ALLOW_PRIVATE_WEBHOOKS
+events:                        # events and the signed webhook (docs/SERVER.md, "Events and webhooks")
+  retentionDays: 30            # events older than this leave the outbox and the pull feed      AIGW_EVENTS_RETENTION_DAYS
+  webhook:
+    url: ""                    # https receiver; empty = record for GET /v1/admin/events only  AIGW_EVENTS_WEBHOOK_URL
+    secretFile: ""             # signing secret: whsec_<base64> or text, >= 24 bytes             AIGW_EVENTS_WEBHOOK_SECRET_FILE
+tokens:
+  maxPerRequest: 32768         # most tokens one node usage report counts against tpmLimit        AIGW_TOKENS_MAX_PER_REQUEST
+openai:                        # /openai/v1/chat/completions: node chat models, plus an optional cloud passthrough
+  maxTokens: 4096              # cap on max_tokens of a chat request on a node (set when absent)   AIGW_CHAT_MAX_TOKENS
+  chatTimeoutSec: 300          # one chat completion on a node (instead of timeouts.requestSec)     AIGW_CHAT_TIMEOUT_SEC
+  minChatTokens: 16            # least an estimated chat request counts against tpmLimit
+  providers: []
+  #  - name: openai
+  #    baseURL: https://api.openai.com/v1
+  #    apiKeyEnv: OPENAI_API_KEY        # read from $OPENAI_API_KEY or the file in $OPENAI_API_KEY_FILE
+  #    timeoutSec: 300
+  #    headers: {}
+  #    allowAccounts: false            # true: keys of user accounts may use it too (default: the operator's keys only)
+  models: {}
+  #  gpt-small: {provider: openai, model: gpt-4o-mini}   # clients send "gpt-small"; "openai/<model>" also works

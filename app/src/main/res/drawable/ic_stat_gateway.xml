@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Status-bar icon: the brand "hub" mark (one node linked to five) simplified for 24 dp - solid dots, thick links,
+     no inner rings, so it stays legible at status-bar size. White on transparent: Android tints it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.7" android:strokeLineCap="round"
+        android:pathData="M12,12.5L12,3.2M12,12.5L3.2,9.6M12,12.5L20.8,9.6M12,12.5L6.2,20.6M12,12.5L17.8,20.6" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M8.60,12.50a3.4,3.4 0,1 1,6.80,0a3.4,3.4 0,1 1,-6.80,0ZM9.70,3.20a2.3,2.3 0,1 1,4.60,0a2.3,2.3 0,1 1,-4.60,0ZM0.90,9.60a2.3,2.3 0,1 1,4.60,0a2.3,2.3 0,1 1,-4.60,0ZM18.50,9.60a2.3,2.3 0,1 1,4.60,0a2.3,2.3 0,1 1,-4.60,0ZM3.90,20.60a2.3,2.3 0,1 1,4.60,0a2.3,2.3 0,1 1,-4.60,0ZM15.50,20.60a2.3,2.3 0,1 1,4.60,0a2.3,2.3 0,1 1,-4.60,0Z" />
+</vector>

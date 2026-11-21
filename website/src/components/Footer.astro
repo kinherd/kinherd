@@ -1,0 +1,39 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+import { footerNav } from '../lib/nav';
+import { site } from '../site.config';
+import Logo from './Logo.astro';
+const year = new Date().getFullYear();
+---
+
+<footer class="mt-16 border-t border-line">
+  <div class="container-page grid gap-8 py-10 sm:grid-cols-2 lg:grid-cols-[1.3fr_repeat(4,1fr)]">
+    <div class="max-w-xs text-sm text-muted">
+      <p class="text-fg"><Logo height={22} /></p>
+      <p class="mt-2">{site.tagline}</p>
+      <p class="mt-2">No analytics, tracking cookies or third-party scripts on this site.</p>
+    </div>
+    {
+      footerNav.map((col) => (
+        <nav aria-label={col.title}>
+          <h2 class="text-sm font-semibold text-fg">{col.title}</h2>
+          <ul class="mt-2 space-y-1.5 text-sm">
+            {col.links.map((l) => (
+              <li>
+                <a href={l.href} class="text-muted hover:text-fg hover:underline">
+                  {l.label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      ))
+    }
+  </div>
+  <div class="border-t border-line">
+    <div class="container-page flex flex-col gap-1 py-5 text-xs text-muted sm:flex-row sm:justify-between">
+      <p>© {year} {site.name}, {site.operator}.{site.workingName && ` ${site.name} is a working name.`}</p>
+      <p>A static site, served by the project’s own hub. Photos in the live demo stay in your browser.</p>
+    </div>
+  </div>
+</footer>

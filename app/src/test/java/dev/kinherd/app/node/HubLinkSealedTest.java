@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package dev.kinherd.app.node;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import dev.kinherd.app.sealing.NodeSealing;
+import dev.kinherd.app.sealing.Sealing;
+
+import org.json.JSONObject;
+import org.junit.Test;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.concurrent.atomic.AtomicLong;
+
+/** Sealed relay jobs through the hub link (docs/E2E.md §6), with the HubLinkTest fakes. */
+public class HubLinkSealedTest extends HubLinkTest {
+    final AtomicLong clock = new AtomicLong(1_798_761_600);
+    NodeSealing sealing;
+
+    HubLinkTest.FakeSocket sealedNode() throws Exception {
+        sealing = new NodeSealing(Sealing.ed25519Signer(new byte[32]), clock::get);
+        link = new HubLink(HubEndpoint.of("wss://hub.example.com", TOKEN, null), connector, new HubLink.Backend() {
+            @Override public HubLink.Answer run(String hubName, String model, String ct, byte[] body) { return backend.run(hubName, model, ct, body); }
+            @Override public org.json.JSONArray models() { return backend.models(); }
+            @Override public int queue() { return 0; }
+            @Override public java.util.List<dev.kinherd.app.sched.RunStats> stats() { return java.util.List.of(); }
+            @Override public NodeSealing sealing() { return sealing; }
+        }, timer, Runnable::run, 4, new Backoff(1_000, 60_000, () -> 0.0), now::get, "pixel-7-pro", "0.3", new JSONObject());
+        link.start();
+        HubLinkTest.FakeSocket s = sockets.get(sockets.size() - 1);
+        s.open();
+        s.hub("{\"type\":\"welcome\",\"hub\":\"home-hub\",\"heartbeatSec\":30,\"node\":\"pixel\",\"sealingNonce\":\"bm9uY2U=\"}");
+        return s;
+    }
+
+    static String sealedRun(String id, String model, byte[] env) throws Exception {
+        return new JSONObject().put("type", "run").put("id", id).put("model", model).put("contentType", Sealing.CONTENT_TYPE)
+                .put("bodyB64", Base64.getEncoder().encodeToString(env)).toString();
+    }
+
+    @Test public void sealedJobsOpenRunAndSealTheAnswer() throws Exception {
+        HubLinkTest.FakeSocket s = sealedNode();
+        JSONObject hello = s.ofType("hello").get(0);
+        Sealing.JobKey jk = Sealing.JobKey.parse(hello.getJSONObject("jobKey"));
+        assertEquals(sealing.fingerprint(), jk.trust(clock.get(), sealing.shortFingerprint(), false));
+        JSONObject proof = s.ofType("jobKeyProof").get(0); // answers the welcome's nonce with the device key
+        assertEquals(jk.kid, proof.getString("kid"));
+        jk.verifyProof("home-hub", "bm9uY2U=", proof.getString("sig"));
+        assertEquals("software", sealing.mode());
+        assertTrue(link.describe(), link.describe().contains("Sealing key: " + sealing.shortFingerprint() + " (software) · pending proof"));
+        s.hub(new JSONObject().put("type", "jobKeyStatus").put("kid", jk.kid).put("status", "active").toString());
+        assertEquals("active", sealing.proofState());
+        timer.advance(30_000);
+        assertEquals(1, s.ofType("jobKeyProof").size()); // active: no retry
+
+        Sealing.Sealed req = Sealing.sealRequest(jk.pub, new Sealing.Binding("pixel", "clip", ""), "image/jpeg",
+                "secret".getBytes(StandardCharsets.UTF_8), clock.get());
+        s.hub(sealedRun("s1", "clip", req.envelope));
+        JSONObject res = s.last();
+        assertEquals(200, res.getInt("status"));
+        JSONObject body = res.getJSONObject("body");
+        assertFalse(body.has("output"));
+        JSONObject inner = req.pending.openAnswer(body);
+        assertEquals(0.6, inner.getJSONObject("output").getJSONArray("embedding").getDouble(0), 0);
+        assertEquals("home-hub clip image/jpeg secret", backend.calls.get(backend.calls.size() - 1)); // the inner body ran
+
+        s.hub(sealedRun("s2", "clip", req.envelope)); // replay
+        assertEquals(409, s.last().getInt("status"));
+        assertEquals("sealed_replay", s.last().getJSONObject("body").getJSONObject("error").getString("code"));
+
+        Sealing.Sealed other = Sealing.sealRequest(jk.pub, new Sealing.Binding("pixel", "nope", ""), "image/jpeg", new byte[]{1}, clock.get());
+        s.hub(sealedRun("s3", "nope", other.envelope));
+        JSONObject err = s.last().getJSONObject("body");
+        assertEquals(404, s.last().getInt("status"));
+        assertEquals("model_not_found", err.getJSONObject("error").getString("code"));
+        assertEquals("sealed", err.getJSONObject("error").getString("message"));
+        assertTrue(new String(other.pending.openResponse(Base64.getDecoder().decode(err.getString("sealed"))).body, StandardCharsets.UTF_8).contains("no model"));
+
+        Sealing.Sealed wrongNode = Sealing.sealRequest(jk.pub, new Sealing.Binding("pixel-7-pro", "clip", ""), "image/jpeg", new byte[]{1}, clock.get());
+        s.hub(sealedRun("s4", "clip", wrongNode.envelope)); // the hello label, not the hub's name for the node
+        assertEquals(400, s.last().getInt("status"));
+    }
+
+    @Test public void rotationKeepsThePreviousKey() throws Exception {
+        HubLinkTest.FakeSocket s = sealedNode();
+        Sealing.JobKey first = Sealing.JobKey.parse(sealing.bundle());
+        assertNull(sealing.rotateIfDue());
+        timer.advance(30_000); // unchanged bundles are repeated in every heartbeat (a lost rotation gets resent)
+        assertEquals(first.kid, s.ofType("heartbeat").get(s.ofType("heartbeat").size() - 1).getJSONObject("jobKey").getString("kid"));
+        clock.addAndGet(NodeSealing.ROTATE_EVERY);
+        timer.advance(30_000); // the next heartbeat carries the rotated bundle
+        JSONObject hb = s.ofType("heartbeat").get(s.ofType("heartbeat").size() - 1);
+        Sealing.JobKey second = Sealing.JobKey.parse(hb.getJSONObject("jobKey"));
+        assertFalse(first.kid.equals(second.kid));
+        assertEquals(first.fingerprint(), second.fingerprint()); // same device key
+        assertNotNull(sealing.jobPrivate(first.kid));
+        clock.addAndGet(NodeSealing.LIFETIME - NodeSealing.ROTATE_EVERY);
+        assertNull(sealing.jobPrivate(first.kid));
+        assertNotNull(sealing.jobPrivate(second.kid));
+    }
+
+    @Test public void withoutSealingSealedJobsAreRefused() throws Exception {
+        HubLinkTest.FakeSocket s = connected(); // the plain FakeBackend has no sealing
+        assertFalse(s.ofType("hello").get(0).has("jobKey"));
+        s.hub(sealedRun("x", "clip", new byte[80]));
+        assertEquals(409, s.last().getInt("status"));
+    }
+
+    @Test public void refusedProofIsRetriedOnce() throws Exception {
+        HubLinkTest.FakeSocket s = sealedNode();
+        String kid = s.ofType("jobKeyProof").get(0).getString("kid");
+        s.hub(new JSONObject().put("type", "jobKeyStatus").put("kid", kid).put("status", "refused").put("reason", "nope").toString());
+        assertEquals("refused: nope", sealing.proofState());
+        assertTrue(link.status().lastError.contains("refused"));
+        timer.advance(30_000);
+        assertEquals(2, s.ofType("jobKeyProof").size());
+        timer.advance(30_000);
+        assertEquals(2, s.ofType("jobKeyProof").size()); // only once
+    }
+}

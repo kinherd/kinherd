@@ -1,0 +1,40 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+import LegalLayout from '../../layouts/LegalLayout.astro';
+import { site } from '../../site.config';
+---
+
+<LegalLayout title="Privacy notice" description="What this website and the waitlist store, and what they do not." updated="20 November 2026">
+  <h2>Who runs this</h2>
+  <p>
+    {site.name} is {site.operator}. The website and the waitlist are served by the project’s own hub at {site.domain},
+    on a home server. There is no company behind it, and nothing here is sold.
+  </p>
+
+  <h2>Visiting the website</h2>
+  <ul>
+    <li>No analytics, no advertising, no tracking, no third-party scripts, fonts or embeds. Every file comes from this site.</li>
+    <li>No cookies (see the <a href="/legal/cookies/">cookie notice</a>).</li>
+    <li>Page views are not logged by the hub. Traffic passes through Cloudflare, which protects and caches the site and, like any network provider, sees your IP address and the pages you request.</li>
+    <li>The registry and product pages ask the hub’s public API for compatibility data. Those requests carry nothing about you beyond what any web request carries.</li>
+    <li>The live demo runs entirely in your browser. Photos you pick are never uploaded.</li>
+  </ul>
+
+  <h2>Joining the waitlist</h2>
+  <p>
+    The waitlist stores the email address you enter and, if you fill them in, your name, company and the text of the
+    “what would you run on it” field, together with the time and the IP address the sign-up came from (to stop abuse).
+    The request itself also appears in the hub’s request log (IP address and time), which is kept for 30 days, and in
+    the server’s rotating logs.
+  </p>
+  <p>
+    It is used for one thing: to invite you to the private beta and to answer what you wrote. It is not shared with
+    anyone and not used for newsletters or advertising.
+  </p>
+
+  <h2>Deleting your entry</h2>
+  <p>
+    Ask via the <a href={site.contactPath}>waitlist form</a> (write “delete my entry” in the message field, with the same
+    email address) and the entry is removed. Otherwise entries stay on the list while the private beta runs.
+  </p>
+</LegalLayout>

@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * Public changelog: the /changelog/ page and the Atom feed at /changelog.xml are built from this list.
+ *
+ * Rules (tests/changelog.test.ts checks them):
+ * - Newest first. `date` is the day it shipped (YYYY-MM-DD), never a future day.
+ * - Only what has shipped: no plans, no "coming soon". A node release is added once its signed release and update
+ *   manifest are published on the hub (docs/UPDATES.md step 4), not when it is only tagged.
+ * - A node release (Android app + Linux node, `node-vX.Y.Z` tag) has `tag` and the tag's date
+ *   (`git for-each-ref --format='%(refname:short) %(creatordate:short)' refs/tags/node-v*`); every node tag has an entry.
+ * - Hub and website milestones have no tag.
+ * - Our own words, in the user's terms. No personal names, emails or internal hostnames.
+ *
+ * How to add an entry: website/README.md "Changelog".
+ */
+export type Area = 'hub' | 'node' | 'android' | 'website' | 'sdk' | 'security';
+
+export interface ChangelogEntry {
+  /** Day it shipped, YYYY-MM-DD. */
+  date: string;
+  title: string;
+  /** Release tag for node releases (node-vX.Y.Z); absent for hub and website milestones. */
+  tag?: string;
+  areas: Area[];
+  items: string[];
+}
+
+export const AREA_LABEL: Record<Area, string> = {
+  hub: 'Hub',
+  node: 'Linux node',
+  android: 'Android app',
+  website: 'Website',
+  sdk: 'SDKs',
+  security: 'Security',
+};
+
+export const entries: ChangelogEntry[] = [
+  {
+    date: '2026-11-20',
+    tag: 'node-v0.2.10',
+    title: 'A node in three commands',
+    areas: ['node', 'android'],
+    items: [
+      'aigw-node pair, install and up take a machine from nothing to a serving node: pair with the hub, install the service (systemd on Linux, launchd on macOS), then add the chat models found on the machine and wait until the hub has the node online. Each command is safe to run again.',
+      'A "tools" setting on a chat model starts llama.cpp with its chat template, so tool calls work on the Anthropic, Responses and chat completions APIs.',
+      'The Android app starts serving when it is opened, also on TVs whose firmware blocks apps from starting themselves after an update.',
+    ],
+  },
+  {
+    date: '2026-11-20',
+    title: 'Anthropic Messages and OpenAI Responses APIs, tool calls',
+    areas: ['hub'],
+    items: [
+      'Chat models on your nodes now also answer the Anthropic Messages API (/anthropic/v1/messages, streaming and tool use included), so clients built for it can point at the hub.',
+      'The OpenAI Responses API (/openai/v1/responses) works on the same models, stateless: every request carries its whole conversation.',
+      'Tool calls pass through to llama.cpp on every API, with limits on the number and size of tools, and streamed tool calls are indexed the way OpenAI SDKs expect.',
+      'The same keys, scopes, local-only rule, quotas and audit apply as on chat completions.',
+    ],
+  },
+  {
+    date: '2026-11-20',
+    tag: 'node-v0.2.9',
+    title: 'Nodes stay on the LAN address that answers',
+    areas: ['hub', 'node', 'android'],
+    items: [
+      'The hub advertises only the LAN address of the interface that carries its default route (lan.allInterfaces restores all interfaces; an optional CIDR allow list narrows what is advertised), so nodes no longer spend a dial on an address they cannot reach.',
+      'When a node has fallen back to the public URL, its check for the LAN path backs off: the interval doubles after each round without an answer, from 2 up to 30 minutes, on the Android app and the Linux node.',
+    ],
+  },
+  {
+    date: '2026-11-20',
+    title: 'Free, with no paid tiers',
+    areas: ['website'],
+    items: ['The pricing page now says what is true today: the hub and the nodes are free to run, and there are no paid tiers.'],
+  },
+  {
+    date: '2026-11-20',
+    title: 'Website live, served by the hub',
+    areas: ['website', 'hub'],
+    items: [
+      'The website, documentation, compatibility registry and in-browser demo are public. The hub serves them itself for every path no API route claims.',
+      'Strict Content Security Policy with hashed inline scripts, precompressed files and atomic deploys with rollback.',
+      'Download links always point at the current stable release through /downloads/latest/.',
+    ],
+  },
+  {
+    date: '2026-11-19',
+    tag: 'node-v0.2.8',
+    title: 'End-to-end sealing, chat models and signed checksums',
+    areas: ['node', 'android', 'security'],
+    items: [
+      'Nodes open end-to-end sealed requests (HPKE, per-node job keys); the hub forwards a sealed body without being able to read it.',
+      'The Linux node runs chat models through a managed llama-server and streams the answer back through the hub.',
+      'Release checksums are signed (SHA256SUMS.sig) and verified by the installer and the node before an update.',
+      'Automatic benchmarks wait until the device owner’s protections allow them (nothing loads while the node is paused).',
+    ],
+  },
+  {
+    date: '2026-11-19',
+    title: 'End-to-end sealing',
+    areas: ['hub', 'sdk', 'security'],
+    items: [
+      'Clients can seal a request to the node that runs it. The hub routes, meters and audits the job but cannot read the prompt or the answer.',
+      'Client helpers for Go, Python and the Android library, with shared test vectors; they refuse to send without a pinned node key.',
+    ],
+  },
+  {
+    date: '2026-11-19',
+    title: 'OpenAI-compatible chat on your own devices',
+    areas: ['hub', 'node', 'sdk'],
+    items: [
+      'POST /openai/v1/chat/completions runs on chat models served by your nodes, streamed or not, under the same keys, scopes and quotas as every other call.',
+      'Thin Python and JavaScript helpers on top of the official OpenAI clients.',
+    ],
+  },
+  {
+    date: '2026-11-19',
+    title: 'Trusted groups',
+    areas: ['hub'],
+    items: [
+      'Accounts can share their devices with family and friends in a trusted group; your own devices are always tried first.',
+      'Invitations are capped per inviter, so one account cannot flood someone else’s invitations.',
+    ],
+  },
+  {
+    date: '2026-11-19',
+    title: 'Self-service accounts with passkeys',
+    areas: ['hub', 'security'],
+    items: [
+      'Sign in at /account with a passkey, with recovery codes for a lost device. No passwords.',
+      'Owner dashboard: create client keys, pair devices and see their status.',
+      'Operator controls for accounts and invitations at /admin/accounts.',
+    ],
+  },
+  {
+    date: '2026-11-19',
+    title: 'Signed releases and safer installs',
+    areas: ['hub', 'node', 'security'],
+    items: [
+      'Every release ships a signed SHA256SUMS; the hub checks the signature when a release is uploaded, and install.sh verifies it again on the device.',
+      'The installer refuses downgrades and stops when a signature, checksum or version cannot be verified.',
+    ],
+  },
+  {
+    date: '2026-11-19',
+    title: 'Zero-config LAN and a trusted public registry',
+    areas: ['hub', 'node'],
+    items: [
+      'The hub listens on the LAN by default and announces itself over mDNS, so a Linux node can find it for pairing without typing an address. Discovered hubs are never trusted automatically: pairing checks the certificate fingerprint.',
+      'The public registry decides a device by its hardware probe fingerprint, and the operator marks which owners’ results count as trusted.',
+    ],
+  },
+  {
+    date: '2026-11-19',
+    tag: 'node-v0.2.7',
+    title: 'Android start-up fix',
+    areas: ['android'],
+    items: ['Release builds keep their local databases intact, which fixes a crash at start on phones.'],
+  },
+  {
+    date: '2026-11-19',
+    tag: 'node-v0.2.6',
+    title: 'Check for updates on demand',
+    areas: ['android'],
+    items: ['Settings > Version can check for an app update right away instead of waiting for the next scheduled check.'],
+  },
+  {
+    date: '2026-11-19',
+    tag: 'node-v0.2.5',
+    title: 'In-app update test release',
+    areas: ['android'],
+    items: ['A release with no code changes, published to exercise the in-app update path end to end.'],
+  },
+  {
+    date: '2026-11-19',
+    tag: 'node-v0.2.4',
+    title: 'Publisher keys survive restarts',
+    areas: ['android'],
+    items: [
+      'Publisher keys the hub offers to a device stay pending across restarts until the owner answers.',
+      'Offers lost on devices paired with 0.2.3 are recovered from the hub.',
+    ],
+  },
+  {
+    date: '2026-11-19',
+    tag: 'node-v0.2.3',
+    title: 'TV home screen fix',
+    areas: ['android'],
+    items: ['The TV home screen shows the recent jobs card again; the release build had crashed on the TV.'],
+  },
+  {
+    date: '2026-11-19',
+    tag: 'node-v0.2.2',
+    title: 'Same-device calls across signing keys',
+    areas: ['android'],
+    items: ['Apps on the same device can call the gateway over IPC when they are signed by a known key, not only by the gateway’s own key.'],
+  },
+  {
+    date: '2026-11-19',
+    tag: 'node-v0.2.1',
+    title: 'Permanent release signing key',
+    areas: ['android'],
+    items: ['Release APKs are signed with the permanent release key, so later versions install as updates.'],
+  },
+  {
+    date: '2026-11-19',
+    tag: 'node-v0.2.0',
+    title: 'Self-updating nodes',
+    areas: ['node', 'android'],
+    items: [
+      'First release with self-update: nodes fetch new versions from their own hub, try them and roll back if the new version does not come up.',
+      'The hub serves installs and updates itself (one-line install for Linux nodes).',
+    ],
+  },
+  {
+    date: '2026-11-18',
+    title: 'Public registry, waitlist and packaging',
+    areas: ['hub'],
+    items: [
+      'Public read-only registry (GET /public/v1/registry) and a waitlist endpoint, with a CORS allow-list and per-IP limits.',
+      'GET /v1/nodes is redacted for non-admin keys; /metrics on the public port is admin-only.',
+      'Distroless hub image, Docker Swarm stack and a deploy script that verifies the live commit.',
+    ],
+  },
+  {
+    date: '2026-11-18',
+    title: 'Server hub and outbound nodes',
+    areas: ['hub', 'node'],
+    items: [
+      'Go server edition of the hub: SQLite store, virtual keys (scopes, rate limits, daily quotas, budgets), audit and usage, admin dashboard.',
+      'OpenAI-compatible API: /openai/v1/models, /embeddings (image data URLs) and /chat/completions passthrough to a configured provider.',
+      'Nodes connect over an outbound WebSocket: no inbound port, works behind NAT and on mobile data.',
+      'Router: loaded models first, then the lowest measured latency, then the fewest in flight; failover on transport errors.',
+      'Compatibility registry: nodes file their benchmark results (works / works with tweaks / fails) automatically.',
+    ],
+  },
+  {
+    date: '2026-11-18',
+    title: 'Multi-model gateway, TV support and the client library',
+    areas: ['android', 'sdk'],
+    items: [
+      'Model packages (manifest schema 1, SHA-256 verified), per-model scheduler with bounded queues, memory budget, lazy load and idle unload.',
+      'Two runtime builds: LiteRT 2 for phones (GPU / NPU / CPU) and LiteRT 1.4 + NNAPI for 32-bit TVs.',
+      'Fixed 9 s NNAPI runs on the TV; EfficientNet-Lite4 now runs in about 22 ms on its NPU. Per-request timing breakdown in every answer.',
+      'Same-device Binder IPC with a signature permission, and the Android client library (IPC, then hub, then app fallback).',
+      'mDNS discovery of other gateways, never trusted automatically.',
+    ],
+  },
+  {
+    date: '2026-11-18',
+    title: 'First prototype',
+    areas: ['android'],
+    items: [
+      'Single-model gateway on a Pixel 7 Pro: HTTPS with per-client tokens, LAN-only binding, rate limits.',
+      'CLIP ViT-L/14-336 (fp16 weights, 582 MB) on the GPU: about 1.5 s per photo, embeddings identical to the fp32 original (cosine 1.000).',
+    ],
+  },
+];
+
+const slug = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[’']/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+
+/** Stable anchor id: the tag for releases, date + title otherwise. Used in the page (#id) and as the Atom entry id. */
+export function entryId(e: ChangelogEntry): string {
+  return e.tag ?? `${e.date}-${slug(e.title)}`;
+}
+
+/** Version shown for a node release ("0.2.9" for node-v0.2.9). */
+export function tagVersion(tag: string): string {
+  return tag.replace(/^node-v/, '');
+}
+
+const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/** Atom 1.0 feed of the entries. `updated` is the newest entry's date, so the output only changes with the data. */
+export function atomFeed(list: ChangelogEntry[], opts: { siteUrl: string; name: string }): string {
+  const base = opts.siteUrl.replace(/\/+$/, '');
+  const page = `${base}/changelog/`;
+  const self = `${base}/changelog.xml`;
+  const updated = `${list[0]?.date ?? '1970-01-01'}T00:00:00Z`;
+  const items = list
+    .map((e) => {
+      const id = entryId(e);
+      const title = e.tag ? `${e.tag}: ${e.title}` : e.title;
+      const html = `<ul>${e.items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`;
+      return [
+        '  <entry>',
+        `    <id>${esc(`${page}#${id}`)}</id>`,
+        `    <title>${esc(title)}</title>`,
+        `    <link rel="alternate" type="text/html" href="${esc(`${page}#${id}`)}"/>`,
+        `    <updated>${e.date}T00:00:00Z</updated>`,
+        ...e.areas.map((a) => `    <category term="${a}" label="${esc(AREA_LABEL[a])}"/>`),
+        `    <content type="html">${esc(html)}</content>`,
+        '  </entry>',
+      ].join('\n');
+    })
+    .join('\n');
+  return `<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>${esc(page)}</id>
+  <title>${esc(`${opts.name} changelog`)}</title>
+  <subtitle>What shipped, newest first.</subtitle>
+  <link rel="self" type="application/atom+xml" href="${esc(self)}"/>
+  <link rel="alternate" type="text/html" href="${esc(page)}"/>
+  <updated>${updated}</updated>
+  <author><name>${esc(opts.name)}</name></author>
+${items}
+</feed>
+`;
+}

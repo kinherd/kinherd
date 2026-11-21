@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"kinherd.dev/hub/server/internal/apierr"
+	"kinherd.dev/hub/server/internal/nodes"
+	"kinherd.dev/hub/server/internal/protocol"
+	"kinherd.dev/hub/server/internal/store"
+	"kinherd.dev/hub/server/internal/trustupdate"
+)
+
+// Trust updates (docs/RECIPES.md, *Rotating the publisher key with a trust update*): the hub stores the signed
+// chain and hands it to nodes, which verify and apply it themselves. The hub's own trust stays its configuration
+// (trust.publisherKeys / AIGW_PUBLISHER_KEYS and trust.devKey).
+
+// trustChain is the stored chain, parsed, by serial.
+func (s *Server) trustChain() ([]*trustupdate.Update, []store.TrustUpdate) {
+	rows, err := s.st.TrustUpdates()
+	if err != nil {
+		slog.Warn("loading trust updates failed", "err", err)
+		return nil, nil
+	}
+	var out []*trustupdate.Update
+	var kept []store.TrustUpdate
+	for _, row := range rows {
+		u, err := trustupdate.Parse([]byte(row.Doc))
+		if err != nil {
+			slog.Warn("stored trust update no longer parses", "serial", row.Serial, "err", err)
+			continue
+		}
+		out = append(out, u)
+		kept = append(kept, row)
+	}
+	return out, kept
+}
+
+// trustUpdatesJSON is the chain as sent to nodes (pairing answers, the trust frame, GET /v1/trust).
+func (s *Server) trustUpdatesJSON() []json.RawMessage {
+	chain, _ := s.trustChain()
+	out := make([]json.RawMessage, 0, len(chain))
+	for _, u := range chain {
+		out = append(out, json.RawMessage(u.Canonical()))
+	}
+	return out
+}
+
+// addTrustUpdate verifies an uploaded update against the stored chain and stores it; every connected node gets
+// the chain again. It returns the update and how many nodes it was pushed to.
+func (s *Server) addTrustUpdate(body []byte) (*trustupdate.Update, int, error) {
+	u, err := trustupdate.Parse(body)
+	if err != nil {
+		return nil, 0, err
+	}
+	chain, _ := s.trustChain()
+	if err := trustupdate.CheckNext(chain, trustupdate.KeyMap(s.publishersKeys()), u, time.Now()); err != nil {
+		return nil, 0, err
+	}
+	signers, _ := u.Signers(trustupdate.KeyMap(allKeys(chain, s.publishersKeys())))
+	if err := s.st.AddTrustUpdate(store.TrustUpdate{Serial: u.Serial, Prev: u.Prev, Doc: string(u.Canonical()), Signers: strings.Join(signers, ",")}); err != nil {
+		return nil, 0, err
+	}
+	var added, removed []string
+	for _, k := range u.Add {
+		added = append(added, k.KeyID)
+	}
+	removed = u.Remove
+	slog.Info("trust update stored", "serial", u.Serial, "prev", u.Prev, "signers", strings.Join(signers, ","), "add", strings.Join(added, ","),
+		"remove", strings.Join(removed, ","), "notAfter", u.NotAfter.Format(time.RFC3339))
+	return u, s.pushTrustAll(), nil
+}
+
+func (s *Server) publishersKeys() []trustupdate.Key {
+	var out []trustupdate.Key
+	for _, p := range s.publishersJSON() {
+		out = append(out, trustupdate.Key{KeyID: p["keyId"], PublicKey: p["publicKey"]})
+	}
+	return out
+}
+
+func allKeys(chain []*trustupdate.Update, base []trustupdate.Key) []trustupdate.Key {
+	out := append([]trustupdate.Key(nil), base...)
+	for _, u := range chain {
+		out = append(out, u.Add...)
+	}
+	return out
+}
+
+// pushTrust sends {"type":"trust","updates":[…]} when the hub holds any update (older hubs never send it, and
+// nodes ignore frame types they do not know).
+func (s *Server) pushTrust(n *nodes.Node) {
+	ups := s.trustUpdatesJSON()
+	if len(ups) == 0 {
+		return
+	}
+	frame, _ := json.Marshal(protocol.Trust{Type: protocol.TypeTrust, Updates: ups})
+	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
+	defer cancel()
+	if err := s.nodes.Send(ctx, n.Name, frame); err != nil {
+		slog.Debug("trust push failed", "node", n.Name, "err", err)
+		return
+	}
+	slog.Info("trust updates pushed", "node", n.Name, "updates", len(ups))
+}
+
+func (s *Server) pushTrustAll() int {
+	ns := s.nodes.WSNodes()
+	for _, n := range ns {
+		go s.pushTrust(n)
+	}
+	return len(ns)
+}
+
+// onWelcome runs after every welcome: the trust chain first, so recipes signed by a key it adds verify.
+func (s *Server) onWelcome(n *nodes.Node) {
+	s.pushTrust(n)
+	s.pushRecipes(n)
+}
+
+// adminTrust serves /v1/admin/trust: GET the chain, POST a signed update.
+func (s *Server) adminTrust(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		chain, rows := s.trustChain()
+		type item struct {
+			store.TrustUpdate
+			Add       []trustupdate.Key `json:"add"`
+			Remove    []string          `json:"remove"`
+			NotBefore string            `json:"notBefore"`
+			NotAfter  string            `json:"notAfter"`
+			Doc       json.RawMessage   `json:"doc"`
+		}
+		out := []item{}
+		for i, u := range chain {
+			out = append(out, item{TrustUpdate: rows[i], Add: u.Add, Remove: u.Remove, NotBefore: u.NotBefore.Format(trustupdate.TimeLayout),
+				NotAfter: u.NotAfter.Format(trustupdate.TimeLayout), Doc: u.Canonical()})
+		}
+		var serial int64
+		if len(chain) > 0 {
+			serial = chain[len(chain)-1].Serial
+		}
+		writeJSON(w, 200, map[string]any{"updates": out, "serial": serial, "trustedKeys": s.keys.IDs()})
+	case http.MethodPost:
+		body, ok := readBody(w, r, trustupdate.MaxBytes, apierr.Write)
+		if !ok {
+			return
+		}
+		u, pushed, err := s.addTrustUpdate(body)
+		switch {
+		case err == nil:
+			writeJSON(w, 201, map[string]any{"update": map[string]any{"serial": u.Serial, "prev": u.Prev}, "pushedTo": pushed})
+		case errors.Is(err, store.ErrTrustSerialExists), errors.Is(err, trustupdate.ErrGap):
+			apierr.Write(w, apierr.Conflict, err.Error())
+		case errors.Is(err, trustupdate.ErrUnsigned), errors.Is(err, trustupdate.ErrBadSig), errors.Is(err, trustupdate.ErrUntrusted):
+			apierr.Write(w, apierr.Forbidden, err.Error())
+		case errors.Is(err, trustupdate.ErrInvalid), errors.Is(err, trustupdate.ErrExpired):
+			apierr.Write(w, apierr.BadRequest, err.Error())
+		default:
+			slog.Error("storing trust update failed", "err", err)
+			apierr.Write(w, apierr.Internal, "storing the trust update failed")
+		}
+	default:
+		notAllowed(w, "GET, POST", false)
+	}
+}

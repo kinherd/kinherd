@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"database/sql"
+	"errors"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"kinherd.dev/hub/server/internal/store"
+)
+
+// Owner-scoped account pages (docs/ACCOUNTS.md): every query takes the owner from the session, never the request.
+
+func (a *accounts) ownerRoute(w http.ResponseWriter, r *http.Request, path string, sess store.AccountSession, u store.User, token string) {
+	get, post := r.Method == http.MethodGet, r.Method == http.MethodPost
+	switch {
+	case path == "/account/welcome" && get:
+		a.welcome(w, r, sess, u, token)
+	case path == "/account/keys" && post:
+		a.createKey(w, r, sess, u)
+	case strings.HasPrefix(path, "/account/keys/") && strings.HasSuffix(path, "/revoke") && post:
+		id, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(path, "/account/keys/"), "/revoke"), 10, 64)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		node, paired := a.s.pairedNode(id)
+		if err := a.s.st.RevokeOwnerKey(u.Owner, id); err != nil {
+			a.homeWith(w, r, sess, u, map[string]any{"Error": "No such key."}, http.StatusNotFound)
+			return
+		}
+		a.s.auth.Invalidate()
+		a.s.nodes.RevokeKey(id) // a device key: its session closes at once
+		if paired {
+			a.s.nodeEvent(EventNodeRemoved, node)
+		}
+		a.event(u.Owner, "key-revoked", r, strconv.FormatInt(id, 10))
+		http.Redirect(w, r, "/account", http.StatusSeeOther)
+	case path == "/account/groups" || strings.HasPrefix(path, "/account/groups/"):
+		a.groups(w, r, path, sess, u)
+	case path == "/account/devices" && get:
+		a.render(w, r, "devices", map[string]any{"Title": "Add a device", "CSRF": sess.CSRF, "User": u,
+			"Code": r.URL.Query().Get("code")}, http.StatusOK)
+	case path == "/account/devices" && post:
+		a.deviceDecision(w, r, sess, u)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// keyPrefix namespaces an account's key (and node) names: names are unique across the hub.
+func keyPrefix(u store.User) string { return u.Handle + "." }
+
+func shortName(u store.User, name string) string { return strings.TrimPrefix(name, keyPrefix(u)) }
+
+func (a *accounts) createKey(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User) {
+	if a.limited(w, "acct-keys|"+strconv.FormatInt(u.ID, 10), 20, time.Hour) {
+		return
+	}
+	name := strings.TrimSpace(r.PostFormValue("name"))
+	l, _ := a.s.st.AccountLimits(u.Owner)
+	var scopes []string
+	for _, s := range strings.FieldsFunc(r.PostFormValue("scopes"), func(c rune) bool { return c == ',' || c == ' ' }) {
+		scopes = append(scopes, s)
+	}
+	if len(scopes) == 0 {
+		scopes = []string{"*"}
+	}
+	nk := store.NewKey{Name: keyPrefix(u) + name, Kind: store.KindClient, Scopes: scopes, Owner: u.Owner,
+		RatePerMin: l.RatePerMin, DailyQuota: l.DailyQuota, Reach: store.ReachOwn, Local: r.PostFormValue("local") == "1",
+		Shared: r.PostFormValue("shared") == "1" && a.s.groupsEnabled()}
+	k, secret, err := a.s.st.CreateOwnerKey(a.s.cfg.KeyPepper, nk, l.MaxKeys)
+	if err != nil {
+		msg := err.Error()
+		if errors.Is(err, store.ErrNameTaken) {
+			msg = "You already have a key with this name."
+		} else if strings.HasPrefix(msg, "name:") {
+			msg = "Name: letters, digits, dots, dashes and underscores."
+		}
+		a.homeWith(w, r, sess, u, map[string]any{"Error": msg}, http.StatusBadRequest)
+		return
+	}
+	a.event(u.Owner, "key-created", r, shortName(u, k.Name))
+	a.homeWith(w, r, sess, u, map[string]any{"Secret": secret, "NewKey": shortName(u, k.Name),
+		"OpenAIURL": a.s.cfg.PublicBase + "/openai/v1"}, http.StatusOK)
+}
+
+func (a *accounts) home(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User, token string) {
+	a.homeWith(w, r, sess, u, nil, http.StatusOK)
+}
+
+type acctNode struct {
+	Name, Link, AppVersion, Device string
+	Online                         bool
+	Models                         []string
+	LastSeen                       time.Time
+	Served, Failures               int64
+}
+
+type acctKey struct {
+	ID                    int64
+	Name, Prefix, Scopes  string
+	Local, Shared         bool
+	CreatedAt             time.Time
+	LastUsedAt            *time.Time
+	Requests, Errors, Avg int64
+}
+
+func (a *accounts) homeWith(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User, extra map[string]any, status int) {
+	data := map[string]any{"Title": "Your account", "CSRF": sess.CSRF, "User": u}
+	for k, v := range extra {
+		data[k] = v
+	}
+	a.overview(data, u)
+	a.render(w, r, "home", data, status)
+}
+
+// overview fills the home page with the owner's nodes, client keys, usage over the last 7 days and limits.
+func (a *accounts) overview(data map[string]any, u store.User) {
+	l, _ := a.s.st.AccountLimits(u.Owner)
+	data["Limits"] = l
+	keys, _ := a.s.st.OwnerKeys(u.Owner, false)
+	nodeKeys := map[int64]store.Key{}
+	byName := map[string]*acctKey{}
+	var clients []*acctKey
+	for _, k := range keys {
+		if k.Kind == store.KindNode {
+			nodeKeys[k.ID] = k
+			continue
+		}
+		ak := &acctKey{ID: k.ID, Name: shortName(u, k.Name), Prefix: k.Prefix, Scopes: strings.Join(k.Scopes, ", "),
+			Local: k.Local, Shared: k.Shared, CreatedAt: k.CreatedAt, LastUsedAt: k.LastUsedAt}
+		clients = append(clients, ak)
+		byName[k.Name] = ak
+	}
+	var total, errs int64
+	if usage, err := a.s.st.UsageOf(store.Day(time.Now().AddDate(0, 0, -6)), u.Owner); err == nil {
+		for _, x := range usage {
+			if ak := byName[x.Key]; ak != nil {
+				ak.Avg = (ak.Avg*ak.Requests + x.AvgMS*x.Requests) / max64(ak.Requests+x.Requests, 1)
+				ak.Requests += x.Requests
+				ak.Errors += x.Errors
+				total += x.Requests
+				errs += x.Errors
+			}
+		}
+	}
+	var nodes []acctNode
+	seen := map[int64]bool{}
+	for _, n := range a.s.nodes.Snapshot() {
+		k, ok := nodeKeys[n.KeyID]
+		if !ok {
+			continue
+		}
+		seen[n.KeyID] = true
+		an := acctNode{Name: shortName(u, k.Name), Online: n.Online, AppVersion: n.AppVersion, LastSeen: n.LastSeen,
+			Served: n.Served, Failures: n.Failures, Device: strings.TrimSpace(n.Device.Manufacturer + " " + n.Device.Model)}
+		an.Link = "via the public URL"
+		if n.LANLink {
+			an.Link = "over the LAN"
+		}
+		for _, m := range n.Models {
+			an.Models = append(an.Models, m.ID)
+		}
+		nodes = append(nodes, an)
+	}
+	for id, k := range nodeKeys { // paired but never connected (or long gone)
+		if !seen[id] {
+			nodes = append(nodes, acctNode{Name: shortName(u, k.Name), Link: "not connected"})
+		}
+	}
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Name < nodes[j].Name })
+	data["Nodes"], data["Keys"], data["Requests7d"], data["Errors7d"] = nodes, clients, total, errs
+	data["NodeCount"], data["KeyCount"] = len(nodeKeys), len(clients)
+	data["Groups"] = a.s.groupsEnabled()
+}
+
+func max64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+// deviceDecision looks up a device-flow request by the code the device shows and, on "approve" or "deny", decides
+// it for this account. The code is sent again with the decision (never an id alone), so knowing a request id is
+// not enough to claim someone else's device.
+func (a *accounts) deviceDecision(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User) {
+	data := map[string]any{"Title": "Add a device", "CSRF": sess.CSRF, "User": u}
+	if ok, _ := a.lim.allow("acct-device|"+strconv.FormatInt(u.ID, 10), 10, 10*time.Minute); !ok {
+		data["Error"] = "Too many codes tried; wait 10 minutes."
+		a.render(w, r, "devices", data, http.StatusTooManyRequests)
+		return
+	}
+	code := strings.TrimSpace(r.PostFormValue("code"))
+	d, err := a.s.st.DeviceAuthByUserCode(a.s.cfg.KeyPepper, code)
+	if err != nil {
+		data["Code"], data["Error"] = code, "No device is waiting with this code. Check it on the device's screen; codes expire after a few minutes."
+		a.render(w, r, "devices", data, http.StatusNotFound)
+		return
+	}
+	switch r.PostFormValue("decision") {
+	case "approve":
+		l, _ := a.s.st.AccountLimits(u.Owner)
+		if err := a.s.st.ApproveDeviceAuthFor(d.ID, u.Owner, l.MaxNodes); err != nil {
+			data["Error"] = err.Error()
+			if errors.Is(err, sql.ErrNoRows) {
+				data["Error"] = "This request is no longer waiting."
+			}
+			a.render(w, r, "devices", data, http.StatusConflict)
+			return
+		}
+		a.event(u.Owner, "device-approved", r, d.Name+" from "+d.IP)
+		data["Approved"] = d.Name
+		a.render(w, r, "devices", data, http.StatusOK)
+	case "deny":
+		_ = a.s.st.DecideDeviceAuth(d.ID, false)
+		a.event(u.Owner, "device-denied", r, d.Name+" from "+d.IP)
+		data["Denied"] = d.Name
+		a.render(w, r, "devices", data, http.StatusOK)
+	default:
+		data["Code"], data["Request"] = code, viewDeviceAuth(d)
+		// device-code phishing: someone can send you a link to approve *their* device
+		if d.IP != a.s.storedIP(info(r).ip) {
+			data["OtherPlace"] = true
+		}
+		a.render(w, r, "devices", data, http.StatusOK)
+	}
+}

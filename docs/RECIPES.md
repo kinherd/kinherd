@@ -1,0 +1,298 @@
+# Device recipes, signing and the package store
+
+A **recipe** says, for one kind of device, which node build and settings work, which signed model packages to
+install with which tweaks, how to check that it worked, and what goes wrong. The hub keeps recipes and model
+packages, pushes matching recipes to each node after it connects, serves the packages, and counts on how many
+devices each recipe was verified. Pairing new devices is in [PAIRING.md](PAIRING.md).
+
+```
+ kinherd sign ──▶ recipe.yaml / manifest.json (signed, Ed25519)
+      │ kinherd recipe push / package push (admin key)
+      ▼
+ hub: recipes (SQLite) · /data/packages/<id>/<version>/ ──▶ "recipes" frame after hello ──▶ node
+                                                     ◀── GET /v1/packages/… (Range, ETag)
+                                                     ◀── "benchmark" + "recipeStatus"
+ /public/v1/registry/recipes: "verified on N devices"
+```
+
+## Recipe format (schema 1)
+
+YAML or JSON; the same document either way.
+
+```yaml
+schema: 1
+id: tcl-smart-tv-pro-mt9689         # [a-z0-9][a-z0-9._-]{0,63}
+version: 1                          # integer ≥ 1; raise it for every change
+title: TCL Smart TV Pro (MediaTek MT9689) — int8 models on the MDLA NPU via NNAPI
+match:                              # every field given must match; at least one field
+  manufacturer: TCL                 # case-insensitive, glob * ? allowed
+  model: Smart TV Pro               # same
+  soc: [MT9689, mt5879]             # any entry is a case-insensitive substring of the device's soc
+  os: {android: ">=14"}             # android | sdk (API level) | linux | mac: version constraints
+  abi: [armeabi-v7a]                # any entry equals one of the device's ABIs
+  minRamMB: 2000
+node:
+  adapter: android                  # android | linux | mac
+  flavor: nnapi                     # android only: litert2 | nnapi (the APK to install)
+  config: {listen: false, memoryBudgetMB: 300}   # node config keys, applied as given (queueSize, keepAwake, …)
+prerequisites:                      # manual steps the node shows to the user
+  - id: low-power-standby
+    title: Let the gateway keep its network in standby
+    steps: ["Settings → System → Power and energy: turn off Low Power Standby"]
+models:
+  - id: efficientnet-lite4-int8     # a package in the store
+    version: 1.0.0
+    accelerators: [npu, cpu]        # optional override of the manifest's order
+    nnapiAccelerator: mtk-mdla_shim # optional override
+    tweaks: {mmapModel: true, allowFp16: true, numThreads: 2}   # booleans / integer 1..64; others passed through
+verify:
+  benchmark:
+    model: efficientnet-lite4-int8  # one of models[].id
+    expect: {p50InvokeMs: "<40"}    # p50InvokeMs p95InvokeMs p50TotalMs p95TotalMs p50ms p95ms: <N <=N >N >=N
+knownIssues: ["The TV suspends about 3 minutes after power-off."]
+author: aigateway maintainers
+signature: {keyId: 9f5f41fe560113f7, sig: "<base64>"}   # added by kinherd sign
+```
+
+Unknown fields inside `match` are rejected (a typo would widen the match); elsewhere extra fields are kept, signed
+and passed to nodes. Recipes are at most 256 KB.
+
+### Device fingerprint and matching
+
+Recipes are matched against the node's hello `device` object ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)):
+`manufacturer`, `model`, `soc`, `os`, `ramMB`, and the optional `abi` (string or array), `osVersion`, `sdkInt`.
+When `osVersion` / `sdkInt` are missing, they are read from `os` (`"Android 14 (API 34)"`). The OS family
+(android / linux / mac) comes from `sdkInt` or `os`, and a recipe for another `adapter` never matches.
+
+Linux nodes (node-linux/) send `os: "Linux <kernel> (<distro>)"`, `osVersion` = the kernel version, `abi` =
+`["aarch64","arm64"]` or `["x86_64","amd64"]`, `soc` = the device-tree SoC and/or the CPU model, and
+`manufacturer`/`model` from DMI or the device tree ([DEVICE_PROBE.md](DEVICE_PROBE.md), *Hello device facts*). A
+Linux recipe (`node.adapter: linux`) applies `node.config` keys `queueSize`, `maxInFlight` and `threads`, and the
+model tweak `numThreads`; others are reported as ignored in the `recipeStatus` notes.
+
+**Version constraints** are comma-separated comparisons, all of which must hold: `>=14`, `<16`, `>=14,<16`,
+`14` / `=14` (prefix: 14, 14.0.1), `!=13`, `^6` (same major), `~6.1` (≥ 6.1, < 6.2). Versions are up to four
+numeric parts; the first number in the value is used (`"Android 14"` → 14).
+
+**Ranking:** only the highest version of each recipe id takes part. A matching recipe scores model 16, soc 8,
+manufacturer 4, each os constraint 2, abi 2, minRamMB 1; higher scores come first, then higher version, then id.
+The node applies the first one (it may skip a recipe it cannot apply and report `skipped`).
+
+## Signing
+
+- **Algorithm:** Ed25519. A publisher key is identified by its **keyId** = the first 16 hex characters of
+  SHA-256 of the raw 32-byte public key.
+- **What is signed:** the canonical JSON of the document without its top-level `signature` field. Canonical
+  JSON follows RFC 8785 (JCS): object keys sorted (by UTF-16 code units; byte order for ASCII), no whitespace,
+  UTF-8, strings escaped only for `"`, `\` and control characters (`\b \f \n \r \t`, else `\u00xx`), numbers in
+  ECMAScript form (`1.0` → `1`, `1e21` → `1e+21`, `1e-7`). YAML is converted to that JSON first, so comments and
+  layout are not signed, and a YAML recipe and its JSON form share one signature.
+- **Field:** `"signature": {"keyId": "<16 hex>", "sig": "<standard base64 of the 64-byte signature>"}`.
+- **Model package manifests** carry the same field ([MODEL_PACKAGE.md](MODEL_PACKAGE.md)); because the manifest
+  holds the model file's `sha256`, the signature covers the model too.
+- **Trust:** the hub accepts recipes and packages only from `trust.publisherKeys` (`AIGW_PUBLISHER_KEYS`), plus
+  the DEV seed key while `trust.devKey` is true. Nodes keep their own list of trusted publisher keys, learn the
+  hub's keyIds out of band from the pairing payload, and can fetch the keys from `GET /v1/publishers`. After
+  pairing, a node's trusted keys change only through **trust updates** signed by keys it already trusts (below).
+
+### Keys
+
+| Key | Where | Use |
+|---|---|---|
+| DEV publisher key, keyId `9f5f41fe560113f7` | public half `server/seed/keys/dev-publisher.pub`; private half `tools/secrets/dev-publisher.key` (git-ignored, on the maintainer's Mac) | **development only**: signs `server/seed/recipes/*.yaml` (`server/scripts/sign-seeds.sh`, which generates a new DEV key when the private file is missing) |
+| Real publisher key | offline (password manager or a hardware-backed machine), never in the repository | signs recipes and packages for real hubs and nodes |
+
+Make a real key and use it:
+
+```sh
+cd server
+go run ./cmd/kinherd keygen -out ~/secure/aigw -name publisher        # publisher.key (secret, 0600) + publisher.pub
+go run ./cmd/kinherd sign -key ~/secure/aigw/publisher.key my-recipe.yaml models/clip-l14-336/manifest.json
+go run ./cmd/kinherd verify -pub ~/secure/aigw/publisher.pub my-recipe.yaml models/clip-l14-336/manifest.json
+# hub: AIGW_PUBLISHER_KEYS=$(cat ~/secure/aigw/publisher.pub) and AIGW_TRUST_DEV_KEY=false
+```
+
+Once a real key exists, re-sign the seed recipes with it (or upload re-signed copies) and set
+`trust.devKey: false`; the hub then refuses anything signed with the DEV key. Seed recipes are embedded in the
+binary and always verified against the DEV key, whatever `trust.devKey` says.
+
+### Moving to a production publisher key
+
+The live hub still runs with `AIGW_TRUST_DEV_KEY=true` because everything on it is DEV-signed: all uploaded
+packages, the seed recipes and `linux-cpu-xnnpack`. The paired phone and TV also trust only keyId
+`9f5f41fe560113f7`. Turning the flag off before the steps below would make the hub refuse its own content and
+the nodes refuse anything new. Work through the steps in order:
+
+1. **Make the key offline:** `kinherd keygen -out ~/secure/aigw -name publisher`. Keep `publisher.key` in the
+   password manager or on a hardware-backed machine, never in the repo or on the server. Note its keyId
+   (`kinherd sign` prints it).
+2. **Trust both keys on the hub:** deploy with `AIGW_PUBLISHER_KEYS=<publisher.pub>` and leave
+   `AIGW_TRUST_DEV_KEY=true` during the transition.
+3. **Re-sign and push:** for every package, run `kinherd sign -key publisher.key models/<id>/manifest.json` and
+   then `kinherd package push -replace models/<id>`. For every recipe, run `kinherd sign` and then
+   `kinherd recipe push -replace`. Raise the recipe `version` wherever nodes cache by id+version. Upload re-signed
+   copies of the seed recipes too, because the embedded seeds stay DEV-signed.
+4. **Make the nodes trust the new keyId with a trust update** (next section), no re-pairing: create update 1
+   that adds the production key, sign it with the DEV key, and push it. Every connected node applies it at once,
+   others on their next connection. Check on each node that it logs `publisher trust updated … serial 1` and
+   accepts a package signed with the new key.
+5. **Turn the DEV key off:** check that `GET /v1/publishers` and the dashboard show only production-signed
+   content in use, then deploy with `AIGW_TRUST_DEV_KEY=false`. Push trust update 2, signed
+   with the **production** key, that removes the DEV keyId from the nodes. Generate the QR codes for new pairings
+   only after this deploy, so their payload lists the production keyId alone.
+
+### Rotating the publisher key with a trust update
+
+A **trust update** is a small signed JSON document that changes the set of publisher keys a node trusts. A key the
+node already trusts signs it, so the node can move to a new key without being paired again. The hub stores the
+updates as a chain and hands them to nodes. The nodes check them; the hub's own trust is unaffected and stays
+`trust.publisherKeys` / `AIGW_PUBLISHER_KEYS` plus `trust.devKey`.
+
+```json
+{"type": "trustUpdate", "schema": 1,
+ "serial": 1, "prev": 0,
+ "notBefore": "2026-11-19T00:00:00Z", "notAfter": "2027-05-18T00:00:00Z",
+ "add": [{"keyId": "<16 hex>", "publicKey": "<standard base64 of 32 bytes>", "name": "production"}],
+ "remove": ["9f5f41fe560113f7"],
+ "threshold": 1,
+ "note": "DEV → production",
+ "signatures": [{"keyId": "9f5f41fe560113f7", "sig": "<base64 Ed25519>"}]}
+```
+
+| Field | Rule |
+|---|---|
+| `type`, `schema` | `"trustUpdate"`, `1`. Unknown top-level fields are refused (strict, so the hub and the two node implementations cannot read one document differently). |
+| `serial` | Integer ≥ 1. A node applies only an update whose serial is above the one it applied last, which blocks replay and rollback. |
+| `prev` | The serial this update follows (0 for the first), and below `serial`. A node that has applied updates needs `prev` = its serial. A node that never applied one (serial 0) accepts any `prev`, so a node paired after a rotation, or one that missed an update it could not verify, can still pick up the chain. The hub accepts only `prev` = its latest stored serial. |
+| `notBefore`, `notAfter` | UTC, `YYYY-MM-DDTHH:MM:SSZ`. The node applies it only in `[notBefore − 5 min, notAfter)`. A node that stays offline past `notAfter` must be paired again. `kinherd trust new` defaults to 180 days. |
+| `add` | `{keyId, publicKey, name?}`. `keyId` must equal the key's id. Re-adding a trusted key only renames it. |
+| `remove` | keyIds. A key cannot be both added and removed. An update that would leave no key is refused. |
+| `threshold` | Optional, 1–32: how many trusted keys must sign **future** updates (stored by the node; default 1). It can't exceed the resulting number of keys. |
+| `signatures` | `[{keyId, sig}]`, each an Ed25519 signature of the canonical JSON (as in *Signing*) of the document **without `signatures`**. A node counts only the distinct keys it trusts **before** the update, and it needs at least its current threshold. A signature by a key the update adds never counts, so an update signed only by its new key is refused as self-escalating. A trusted key's signature that fails to verify rejects the whole document. Signatures by keys the node doesn't know are ignored, so one document can serve nodes with different key sets. |
+
+**Delivery.** The hub sends the whole chain as a `trust` frame after every welcome, before `recipes`, and again to
+every connected node after an upload ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)). The chain is also in both pairing
+answers (`trustUpdates`, [PAIRING.md](PAIRING.md)) and at `GET /v1/trust`. Each node applies the newer updates in
+serial order. It writes the new key set and serial together before it trusts them: Linux in `trust.json` beside
+`credentials.json` (a new pairing starts over from the keys pinned then), Android in `gateway.conf`
+(`trustedPublishers` plus `"_trust": {"serial"}`, followed by a core reload). Each node logs every applied update
+(`publisher trust updated`, with signers, added and removed keys) and every refused one, with the reason.
+`kinherd-node status` shows the serial.
+
+**Rotating DEV → production** (the checklist above, steps 4–5). Use throwaway keys to rehearse it on a test hub
+first.
+
+```sh
+cd server
+# update 1: the DEV key vouches for the production key
+go run ./cmd/kinherd trust new -prev 0 -add ~/secure/aigw/publisher.pub=production -note "DEV → production" -o trust-1.json
+go run ./cmd/kinherd trust sign -key ../tools/secrets/dev-publisher.key trust-1.json
+go run ./cmd/kinherd trust verify -dev trust-1.json          # simulates a node that trusts only the DEV key
+go run ./cmd/kinherd trust push trust-1.json                 # hub refuses it unless a key it trusts signed it
+# … re-sign and push content with the production key, deploy AIGW_TRUST_DEV_KEY=false …
+# update 2: the production key retires the DEV key
+go run ./cmd/kinherd trust new -prev 1 -remove 9f5f41fe560113f7 -o trust-2.json
+go run ./cmd/kinherd trust sign -key ~/secure/aigw/publisher.key trust-2.json
+go run ./cmd/kinherd trust verify -dev trust-1.json trust-2.json   # → result: serial 2, trusted <production keyId>
+go run ./cmd/kinherd trust push trust-2.json
+go run ./cmd/kinherd trust list
+```
+
+Keep the trust update files: they are public, and the chain can't be rewritten. A stored serial is permanent
+(the hub has no delete), so a wrong update is fixed with the next serial. With two production keys, set
+`-threshold 2` in an update, then sign each later update once with each key (`kinherd trust sign` adds a
+signature and keeps the others).
+
+**What a trust update can't do.** It can't help a node that trusts none of its signers: re-pair that node. It
+can't change what the hub accepts. Recipes and packages signed by a removed key stop verifying on the node at once,
+so re-sign content before you remove a key.
+
+## Package store
+
+Uploaded packages live under `<packages.dir>/<id>/<version>/` (default `/data/packages`): `manifest.json`, the
+model file it names, its labels file when `output.labels` is set, and a hub-written `.index.json` (size and
+SHA-256 per file, signer, upload time). Nothing else is accepted. An upload is checked before it is moved into
+place: the manifest's signature against the trusted keys, `schema`, `id`, `version` (a safe directory name),
+and every file's SHA-256 against the signed manifest (`sha256` for the model, `output.labelsSha256` for the
+labels, `files[]` for anything else; a labels file without a hash, an unlisted file or a missing listed file is
+refused). Versions are immutable unless `?replace=1`. An optional manifest `compute` object (operations per
+invoke, invokes per request, weight dtype, peak activations, delegates; [MODEL_PACKAGE.md](MODEL_PACKAGE.md)) is
+validated too; the hub's estimator prefers it over the seeded catalogue's entry for the same model.
+
+**Choosing a recipe for a new device.** Before a recipe exists, `GET /v1/nodes/{name}/estimate` (and the
+dashboard's node page) predicts from the node's device probe which catalogue models it can run, on which backend
+and how fast ([DEVICE_PROBE.md](DEVICE_PROBE.md), *Estimates*); a recipe's `models` and `verify.benchmark.expect`
+can start from those numbers, and the node's `benchmark` frames then replace them.
+
+## API
+
+| Method | Path | Key | Notes |
+|---|---|---|---|
+| GET | `/v1/packages` | node, admin | `{"packages":[{"id","version","name","task","files":[{"name","size","sha256"}],"size","keyId","uploadedAt","manifest":{…signed manifest…},"urls":{"<file>":"/v1/packages/<id>/<version>/<file>"}}]}` |
+| GET | `/v1/packages/{id}/{version}` | node, admin | one package |
+| GET, HEAD | `/v1/packages/{id}/{version}/{file}` | **node only** | the file; `ETag: "<sha256>"`, `X-Content-SHA256`, `Accept-Ranges: bytes`, `Range` → 206, `If-Range`, `If-None-Match` → 304. Not limited by the HTTP write timeout |
+| GET | `/v1/recipes/match` | node, admin | `{"device","recipes":[<signed recipe>…],"matches":[{"id","version","title","score","adapter","flavor","keyId"}]}` for the calling node's own hello device, or for query parameters `manufacturer, model, soc, os, osVersion, sdkInt, abi (comma list), ramMB` |
+| GET | `/v1/publishers` | node, admin | `{"publishers":[{"keyId","publicKey"}]}` (the hub's trusted keys) |
+| GET | `/v1/trust` | node, admin | `{"updates":[<signed trust update>…]}`, oldest first |
+| GET | `/v1/admin/trust` | admin | `{"serial","trustedKeys","updates":[{"serial","prev","signers","createdAt","add","remove","notBefore","notAfter","doc"}]}` |
+| POST | `/v1/admin/trust` | admin | body: a signed trust update → 201 `{"update":{"serial","prev"},"pushedTo":N}`; 409 if `prev` is not the latest serial or the serial exists, 403 for an unsigned update, a bad signature, or no signature by a hub-trusted key or one the chain added, 400 if invalid or expired |
+| GET | `/v1/admin/recipes` | admin | latest version per id: `{"recipes":[{"id","version","title","adapter","flavor","keyId","source","createdAt","verifiedOn","failedOn","match","versions"}],"trustedKeys"}` |
+| POST | `/v1/admin/recipes[?replace=1]` | admin | body: signed YAML or JSON → 201 `{"recipe":{"id","version","title","keyId"},"pushedTo":N}`; 403 bad/unknown/missing signature, 409 version exists, 400 invalid |
+| POST | `/v1/admin/recipes/match` | admin | `{"device":{…fingerprint…}}` → as `/v1/recipes/match` |
+| GET | `/v1/admin/recipes/{id}[/{version}]` | admin | `{"id","versions":[<signed>…],"status":[{"recipe","version","node","device","status","notes","createdAt"}]}` |
+| DELETE | `/v1/admin/recipes/{id}[/{version}]` | admin | every connected node gets its recipes again |
+| GET | `/v1/admin/packages` | admin | as `/v1/packages` |
+| POST | `/v1/admin/packages[?replace=1]` | admin | body: a tar, tar.gz or zip of the package (one top-level directory is stripped), or `multipart/form-data` with the files (parts ending in `.tar`, `.tar.gz`, `.tgz`, `.zip` are unpacked) → 201 `{"package":…}`; 403 signature, 400 invalid / sha256 mismatch, 409 exists. Up to `packages.maxUploadMB` per file; Cloudflare caps bodies at 100 MB, so push large models on the LAN |
+| DELETE | `/v1/admin/packages/{id}/{version}` | admin | |
+| GET | `/public/v1/registry/recipes` | none | latest version per id: `{"recipes":[{"id","version","title","match","node":{"adapter","flavor"},"models":[{"id","version","accelerators"}],"knownIssues","author","keyId","verifiedOn","failedOn","verifiedDevices":[{"name","manufacturer","model","soc","os","ramMB","accelerators"}],"updated"}],"count"}`; no node names, keys or addresses; cached like the other registry endpoints |
+
+## Recipe flow on the node link
+
+1. The node sends `hello` (with its fingerprint) and gets `welcome`.
+2. The hub sends `{"type":"recipes","recipes":[<signed recipe>, …]}`, best match first (an empty list when
+   nothing matches). It sends it again whenever recipes are uploaded or deleted. Pending (unapproved) nodes get
+   none until they are approved.
+3. The node verifies the recipe signature, downloads the packages it names (`GET /v1/packages/…`), verifies each
+   manifest's signature and the files' SHA-256, installs them, applies `node.config` and the model tweaks,
+   benchmarks `verify.benchmark.model`, and compares with `expect`.
+4. It sends the usual `benchmark` frame and `{"type":"recipeStatus","recipe":"<id>","version":<n>,
+   "status":"applied|failed|skipped","notes":"…"}`.
+5. The hub stores the latest status per recipe version and node, with the node's device in the registry's device
+   table. "Verified on N devices" counts distinct devices (manufacturer, model, SoC, OS) with `applied`.
+
+## Dashboard
+
+- **Recipes:** list (version, adapter/flavor, verified-on count, signer, source), a page per recipe (signed
+  document, versions, node reports, delete), upload of a signed recipe (file or pasted).
+- **Packages:** list (files with size and SHA-256, signer), upload (archive or files), delete.
+
+## CLI (`server/cmd/kinherd`)
+
+```sh
+go build -o kinherd ./cmd/kinherd
+export AIGW_HUB=https://hub.example.com AIGW_ADMIN_KEY_FILE=path/to/admin.key
+kinherd keygen -out DIR -name publisher                    # Ed25519 key pair
+kinherd sign -key publisher.key recipe.yaml manifest.json  # in place; YAML keeps comments; -o OUT for one file
+kinherd sign -hash -key publisher.key models/x/manifest.json  # first fill sha256, output.labelsSha256, files[] from disk
+kinherd verify -pub publisher.pub [-dev] FILE…             # also checks a manifest's model sha256 when the file is beside it
+kinherd recipe push [-replace] recipe.yaml…
+kinherd recipe match -adb SERIAL                           # the hub's recipes for a device on adb
+kinherd package push [-replace] models/clip-l14-336        # streams the directory as tar
+kinherd trust new -prev N [-add K.pub=NAME] [-remove KEYID] [-days 180] [-threshold N] -o FILE   # unsigned trust update
+kinherd trust sign -key K.key FILE                         # add a signature (repeat with other keys for a threshold)
+kinherd trust verify -pub K.pub [-dev] [-serial N] FILE…   # apply in order as a node would; prints the resulting keys
+kinherd trust push FILE… / kinherd trust list                 # upload to the hub / show its chain
+kinherd pair / kinherd device add                             # see PAIRING.md
+```
+
+## Seed recipes
+
+`server/seed/recipes/*.yaml` are embedded and stored on first start (each id+version once; deleting one keeps it
+deleted):
+
+| id | Device | Node | Models | Verify |
+|---|---|---|---|---|
+| `tcl-smart-tv-pro-mt9689` | TCL Smart TV Pro, MT9689 / mt5879, Android ≥ 14, armeabi-v7a | nnapi, `listen: false`, `memoryBudgetMB: 300` | efficientnet-lite4-int8 1.0.0, `nnapiAccelerator: mtk-mdla_shim`, `mmapModel` | p50 invoke < 40 ms |
+| `google-pixel-7-pro` | Google Pixel 7 Pro, Tensor G2 / GS201, arm64-v8a | litert2, `keepAwake: true` | clip-l14-336 1, gpu → cpu | p50 total < 2000 ms |
+
+After editing one, raise its `version` and run `server/scripts/sign-seeds.sh`.

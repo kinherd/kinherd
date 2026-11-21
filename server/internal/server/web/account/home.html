@@ -1,0 +1,56 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>{{if .User.DisplayName}}{{.User.DisplayName}}{{else}}{{.User.Handle}}{{end}}</h1>
+{{with .Secret}}
+<section class="card secret">
+  <h2>New key: {{$.NewKey}}</h2>
+  <p>Copy the secret now. Only its hash is stored; it will not be shown again.</p>
+  <pre class="copy">{{.}}</pre>
+  <p>OpenAI clients: <code>base_url={{$.OpenAIURL}}</code>, <code>api_key=&lt;secret&gt;</code>. Requests run only on your own devices.</p>
+</section>
+{{end}}
+{{with .Error}}<p class="error">{{.}}</p>{{end}}
+<section class="stats">
+  <div class="stat"><span class="n">{{.NodeCount}}</span> of {{.Limits.MaxNodes}} devices</div>
+  <div class="stat"><span class="n">{{.KeyCount}}</span> of {{.Limits.MaxKeys}} client keys</div>
+  <div class="stat"><span class="n">{{.Requests7d}}</span> requests in 7 days{{if .Errors7d}} ({{.Errors7d}} failed){{end}}</div>
+</section>
+<section class="card">
+  <h2>Your devices</h2>
+  {{if .Nodes}}
+  <div class="scroll"><table>
+    <thead><tr><th>Name</th><th>State</th><th>Linked</th><th>Device</th><th>Models</th><th>Served</th><th>Last seen</th></tr></thead>
+    <tbody>{{range .Nodes}}
+      <tr><td><strong>{{.Name}}</strong></td>
+      <td>{{if .Online}}<span class="badge works">online</span>{{else}}<span class="badge neutral">offline</span>{{end}}</td>
+      <td>{{.Link}}</td><td>{{.Device}}{{with .AppVersion}} <span class="muted small">{{.}}</span>{{end}}</td>
+      <td>{{range .Models}}<code>{{.}}</code> {{end}}</td><td>{{.Served}}{{if .Failures}} <span class="muted small">({{.Failures}} failed)</span>{{end}}</td>
+      <td>{{if .LastSeen.IsZero}}never{{else}}{{ago .LastSeen}}{{end}}</td></tr>
+    {{end}}</tbody>
+  </table></div>
+  {{else}}<p class="muted">No devices yet.</p>{{end}}
+</section>
+<section class="card">
+  <h2>Client keys</h2>
+  {{if .Keys}}
+  <div class="scroll"><table>
+    <thead><tr><th>Name</th><th>Prefix</th><th>Models</th><th>Requests (7 days)</th><th>Created</th><th>Last used</th><th></th></tr></thead>
+    <tbody>{{range .Keys}}
+      <tr><td><strong>{{.Name}}</strong>{{if .Local}} <span class="badge works">local only</span>{{end}}{{if .Shared}} <span class="badge neutral">may use shared devices</span>{{end}}</td><td><code>{{.Prefix}}…</code></td>
+      <td>{{.Scopes}}</td><td>{{.Requests}}{{if .Errors}} <span class="muted small">({{.Errors}} failed)</span>{{end}}{{if .Requests}} <span class="muted small">· {{.Avg}} ms avg</span>{{end}}</td>
+      <td>{{date .CreatedAt}}</td><td>{{dateptr .LastUsedAt}}</td>
+      <td><form method="post" action="/account/keys/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="link">Revoke</button></form></td></tr>
+    {{end}}</tbody>
+  </table></div>
+  {{else}}<p class="muted">No client keys yet.</p>{{end}}
+  <form method="post" action="/account/keys" class="grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Name <input name="name" required pattern="[A-Za-z0-9._\-]{1,30}" placeholder="laptop"></label>
+    <label>Models <input name="scopes" placeholder="* or clip-*, mobilenet-v2-int8"></label>
+    <label class="check"><input type="checkbox" name="local" value="1"> Local only <span class="muted small">(never via the public URL)</span></label>
+    {{if .Groups}}<label class="check"><input type="checkbox" name="shared" value="1"> May use devices shared with me <span class="muted small">(in your groups, after your own devices; the device's owner runs your requests)</span></label>{{end}}
+    <button type="submit">Create a key</button>
+  </form>
+  <p class="muted small">Your keys together get {{.Limits.RatePerMin}} requests per minute and {{.Limits.DailyQuota}} per day.</p>
+</section>
+{{end}}

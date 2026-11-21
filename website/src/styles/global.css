@@ -1,0 +1,340 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+@import 'tailwindcss';
+@import './tokens.css';
+
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
+
+@theme {
+  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
+
+  --color-accent: var(--brand-accent);
+  --color-on-accent: var(--brand-on-accent);
+  --color-accent-low: var(--brand-accent-low);
+  --color-accent-high: var(--brand-accent-high);
+
+  --color-bg: var(--c-bg);
+  --color-subtle: var(--c-subtle);
+  --color-elevated: var(--c-elevated);
+  --color-line: var(--c-line);
+  --color-line-strong: var(--c-line-strong);
+  --color-fg: var(--c-fg);
+  --color-muted: var(--c-muted);
+
+  --color-works: var(--c-works);
+  --color-tweaks: var(--c-tweaks);
+  --color-fails: var(--c-fails);
+  --color-works-bg: var(--c-works-bg);
+  --color-tweaks-bg: var(--c-tweaks-bg);
+  --color-fails-bg: var(--c-fails-bg);
+
+  --animate-flow: flow 1.2s linear infinite;
+  @keyframes flow {
+    to {
+      stroke-dashoffset: -24;
+    }
+  }
+}
+
+@layer base {
+  html {
+    background: var(--c-bg);
+    color: var(--c-fg);
+    font-family: var(--font-sans);
+    font-size: 17px;
+    line-height: 1.6;
+    scroll-padding-top: 5rem;
+    color-scheme: light dark;
+  }
+  :root[data-theme='light'] {
+    color-scheme: light;
+  }
+  :root[data-theme='dark'] {
+    color-scheme: dark;
+  }
+  body {
+    min-height: 100dvh;
+    background: var(--c-bg);
+  }
+  ::selection {
+    background: var(--brand-accent-low);
+    color: var(--c-fg);
+  }
+  :focus-visible {
+    outline: 2px solid var(--brand-accent);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  a {
+    text-underline-offset: 3px;
+  }
+  code,
+  kbd,
+  pre {
+    font-family: var(--font-mono);
+  }
+  :where(p, li, td, dd) > code {
+    font-size: 0.875em;
+    padding: 0.05em 0.3em;
+    border-radius: 0.25rem;
+    background: var(--c-subtle);
+    border: 1px solid var(--c-line);
+    overflow-wrap: anywhere;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+@layer components {
+  .container-page {
+    width: 100%;
+    max-width: 72rem;
+    margin-inline: auto;
+    padding-inline: 1rem;
+  }
+  @media (min-width: 640px) {
+    .container-page {
+      padding-inline: 1.5rem;
+    }
+  }
+  .card {
+    border: 1px solid var(--c-line);
+    background: var(--c-elevated);
+    border-radius: 0.375rem;
+  }
+  .prose-page {
+    color: var(--c-fg);
+    line-height: 1.65;
+    max-width: 42rem;
+  }
+  .prose-page :where(h2) {
+    font-size: 1.375rem;
+    font-weight: 600;
+    margin-top: 2.5rem;
+    margin-bottom: 0.75rem;
+  }
+  .prose-page :where(h3) {
+    font-size: 1.125rem;
+    font-weight: 600;
+    margin-top: 1.75rem;
+    margin-bottom: 0.5rem;
+  }
+  .prose-page :where(p, ul, ol) {
+    margin-bottom: 1rem;
+  }
+  .prose-page :where(li) {
+    margin-bottom: 0.35rem;
+  }
+  .prose-page :where(strong) {
+    color: var(--c-fg);
+  }
+  .prose-page :where(ul) {
+    list-style: disc;
+    padding-left: 1.25rem;
+  }
+  .prose-page :where(ol) {
+    list-style: decimal;
+    padding-left: 1.25rem;
+  }
+  .prose-page :where(a) {
+    color: var(--brand-accent);
+    text-decoration: underline;
+  }
+  .prose-page :where(code) {
+    font-size: 0.875em;
+    padding: 0.1em 0.35em;
+    border-radius: 0.25rem;
+    background: var(--c-subtle);
+    border: 1px solid var(--c-line);
+  }
+  .prose-page :where(table) {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9375rem;
+    margin-bottom: 1rem;
+  }
+  .prose-page :where(th, td) {
+    text-align: left;
+    vertical-align: top;
+    padding: 0.5rem 0.75rem 0.5rem 0;
+    border-bottom: 1px solid var(--c-line);
+  }
+  .prose-page :where(th) {
+    font-weight: 600;
+  }
+  /* A table that may be wider than the phone: it scrolls in its own box, not the page. */
+  .table-wrap {
+    overflow-x: auto;
+    max-width: 100%;
+  }
+  .data-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9375rem;
+  }
+  .data-table :where(th, td) {
+    text-align: left;
+    vertical-align: top;
+    padding: 0.55rem 1rem 0.55rem 0;
+    border-bottom: 1px solid var(--c-line);
+  }
+  .data-table :where(thead th) {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--c-muted);
+    border-bottom-color: var(--c-line-strong);
+  }
+  /* On a phone a stack-table shows each row as a block: the first cell as its heading, then "label: value" lines. */
+  @media (max-width: 639px) {
+    .stack-table thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+    }
+    .stack-table :where(tr) {
+      display: block;
+      padding: 0.6rem 0;
+      border-bottom: 1px solid var(--c-line);
+    }
+    .stack-table :where(th, td) {
+      display: block;
+      padding: 0.1rem 0;
+      border-bottom: 0;
+    }
+    .stack-table :where(td[data-label])::before {
+      content: attr(data-label) ": ";
+      font-weight: 600;
+      color: var(--c-muted);
+    }
+  }
+  .data-table :where(td.num) {
+    font-family: var(--font-mono);
+    white-space: nowrap;
+  }
+  .link {
+    color: var(--brand-accent);
+    text-decoration: underline;
+  }
+  .link:hover {
+    color: var(--brand-accent-high);
+  }
+  .shot {
+    margin: 0;
+  }
+  .shot img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border: 1px solid var(--c-line);
+    border-radius: 0.375rem;
+  }
+  .shot figcaption {
+    margin-top: 0.5rem;
+    font-size: 0.875rem;
+    color: var(--c-muted);
+  }
+  .skip-link {
+    position: absolute;
+    left: 1rem;
+    top: -4rem;
+    z-index: 100;
+    padding: 0.5rem 0.875rem;
+    border-radius: 0.25rem;
+    background: var(--brand-accent);
+    color: var(--brand-on-accent);
+    font-weight: 600;
+  }
+  .skip-link:focus {
+    top: 1rem;
+  }
+}
+
+/* Live demo flow diagram (FlowDiagram.tsx) */
+.sandbox-flow .sf-box {
+  fill: var(--c-elevated);
+  stroke: var(--c-line-strong);
+  stroke-width: 1.5;
+  transition: stroke 0.2s, fill 0.2s;
+}
+.sandbox-flow .sf-hub {
+  fill: var(--c-elevated);
+  stroke: var(--brand-accent);
+  stroke-width: 2;
+}
+.sandbox-flow .sf-hub-on {
+  fill: var(--brand-accent-low);
+}
+.sandbox-flow .sf-chosen {
+  stroke: var(--brand-accent);
+  stroke-width: 2.5;
+}
+.sandbox-flow .sf-running {
+  fill: var(--brand-accent-low);
+}
+.sandbox-flow .sf-browser {
+  stroke-dasharray: 5 4;
+}
+.sandbox-flow .sf-off {
+  opacity: 0.5;
+}
+.sandbox-flow .sf-edge {
+  stroke: var(--c-line-strong);
+  stroke-width: 1.5;
+}
+.sandbox-flow .sf-edge-on {
+  stroke: var(--brand-accent);
+  stroke-width: 2.5;
+}
+.sandbox-flow .sf-edge-off {
+  stroke-dasharray: 3 5;
+}
+.sandbox-flow .sf-t {
+  fill: var(--c-fg);
+  font-size: 14px;
+  font-weight: 600;
+}
+.sandbox-flow .sf-t-sm {
+  font-size: 12.5px;
+}
+.sandbox-flow .sf-hub-t {
+  fill: var(--c-fg);
+  font-size: 20px;
+  font-weight: 700;
+}
+.sandbox-flow .sf-s {
+  fill: var(--c-muted);
+  font-size: 12.5px;
+  font-family: var(--font-mono);
+}
+.sandbox-flow .sf-s-dim {
+  fill: var(--c-fails);
+}
+.sandbox-flow .sf-dot-on {
+  fill: var(--c-works);
+}
+.sandbox-flow .sf-dot-off {
+  fill: var(--c-line-strong);
+}
+.sandbox-flow .sf-packet {
+  fill: var(--brand-accent);
+  stroke: var(--c-bg);
+  stroke-width: 3;
+}
+.sandbox-flow .sf-node {
+  cursor: pointer;
+  outline: none;
+}
+.sandbox-flow .sf-node:focus-visible .sf-box {
+  stroke: var(--brand-accent);
+  stroke-width: 3;
+}

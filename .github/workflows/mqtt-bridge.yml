@@ -1,0 +1,61 @@
+# MQTT bridge (mqtt-bridge/): vet, race tests (in-process broker, no network) and govulncheck.
+# GitHub registers a workflow only after an event triggers it; path filters include this file.
+name: mqtt-bridge
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - mqtt-bridge/**
+      - .github/workflows/mqtt-bridge.yml
+  pull_request:
+    paths: *paths
+  schedule:
+    - cron: "37 5 * * 1" # weekly govulncheck against new advisories
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: mqtt-bridge
+
+jobs:
+  test:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: mqtt-bridge/go.mod
+          cache-dependency-path: mqtt-bridge/go.sum
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test -race ./...
+      - name: Cross-build linux/amd64 and linux/arm64
+        run: |
+          for a in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath -o /dev/null ./cmd/kinherd-mqtt-bridge
+          done
+
+  govulncheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: mqtt-bridge/go.mod
+          cache-dependency-path: mqtt-bridge/go.sum
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...

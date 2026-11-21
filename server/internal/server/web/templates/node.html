@@ -1,0 +1,46 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>{{.Node}} {{with .Info}}{{if .Online}}<span class="badge works">online</span>{{else}}<span class="badge fails">offline</span>{{end}}{{else}}<span class="badge neutral">not connected</span>{{end}}</h1>
+<p class="muted small"><a href="/admin/nodes">← Nodes</a></p>
+
+<section class="card">
+  <h2>Device probe</h2>
+  {{with .Probe}}
+  <dl class="kv">
+    <dt>Received</dt><dd>{{date $.ProbeAt}} (taken {{.TakenAt}}) · {{.Agent.Name}} {{.Agent.Version}}{{if $.ProbeExcluded}} · <span class="badge tweaks">container/VM: not aggregated</span>{{end}}</dd>
+    <dt>Device</dt><dd>{{.Device.Vendor}} {{.Device.Product}}{{with .Device.Chassis}} · {{.}}{{end}}{{with .Device.SoC}} · {{.}}{{end}}</dd>
+    <dt>OS</dt><dd>{{.OS.Family}} {{.OS.KernelVersion}}{{with .OS.DistroName}} · {{.}}{{end}} · {{.OS.Arch}}{{with .OS.Container}} · in {{.}}{{end}}{{with .OS.Virtualization}} · VM {{.}}{{end}}</dd>
+    <dt>CPU</dt><dd>{{.CPU.Model}} · {{.CPU.Cores}} cores / {{.CPU.Threads}} threads{{if .CPU.MaxMHz}} · {{.CPU.MaxMHz}} MHz{{end}}{{with .CPU.ISA}}<br><span class="muted small">{{join . " "}}</span>{{end}}</dd>
+    <dt>Memory</dt><dd>{{.Memory.AvailableMB}} MB available of {{.Memory.TotalMB}} MB{{if .Memory.CgroupLimitMB}} · cgroup limit {{.Memory.CgroupLimitMB}} MB{{end}}</dd>
+    <dt>Disk</dt><dd>{{.Storage.DataDirFreeMB}} MB free of {{.Storage.DataDirTotalMB}} MB{{with .Storage.FSType}} ({{.}}){{end}}</dd>
+    <dt>GPUs / NPUs</dt><dd>{{range .GPUs}}<div>{{.Vendor}} {{.Name}} ({{.Driver}}, {{.Kind}}{{if not .Accessible}}, not accessible{{end}})</div>{{else}}<span class="muted">no GPU</span>{{end}}{{range .NPUs}}<div>NPU {{.Driver}}{{if not .Accessible}} (not accessible){{end}}</div>{{end}}</dd>
+    <dt>Power</dt><dd>{{.Power.Source}}{{if .Power.BatteryPresent}} · battery{{with .Power.BatteryPercent}} {{.}} %{{end}}{{end}}{{if .Thermal.MaxTempC}} · {{.Thermal.MaxTempC}} °C{{end}}</dd>
+  </dl>
+  {{else}}
+  <p class="muted">No probe stored. Linux nodes send one in their hello (<code>kinherd-node probe</code>); Android nodes do not yet, so the estimate below
+    uses the hello facts and benchmarks only (low confidence).</p>
+  {{end}}
+  {{with .Estimate.Device.Runtimes}}
+  <div class="scroll"><table>
+    <thead><tr><th>Backend</th><th>Reference CNN p50</th><th>≈ GFLOP/s (CNN)</th><th>FC fp32 GFLOP/s</th><th>FC int8 GOP/s</th></tr></thead>
+    <tbody>{{range .}}<tr><td>{{.Backend}}</td><td class="num">{{.RefModelP50Ms}} ms</td><td class="num">{{.RefGflops}}</td><td class="num">{{.FP32MatmulGflops}}</td><td class="num">{{.Int8MatmulGops}}</td></tr>{{end}}</tbody>
+  </table></div>
+  {{end}}
+</section>
+
+<section class="card">
+  <h2>What it can run</h2>
+  <p class="muted small">Basis: {{.Estimate.Basis}} · overall confidence {{.Estimate.Confidence}}{{range .Estimate.Notes}}<br>{{.}}{{end}}</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Model</th><th>Verdict</th><th>p50 / request</th><th>Backend</th><th>Source</th><th>Confidence</th><th>RAM need / free</th><th>Suggested price</th><th>Why</th></tr></thead>
+    <tbody>{{range .Estimate.Estimates}}
+      <tr><td><a href="/admin/registry?model={{.Model}}">{{.Model}}</a>{{if .Installed}} <span class="badge neutral">installed</span>{{end}}</td>
+      <td><span class="badge {{if eq .Verdict "runs"}}works{{else if eq .Verdict "runs-slowly"}}tweaks{{else}}fails{{end}}">{{.Verdict}}</span></td>
+      <td class="num">{{ms .P50MS}}</td><td>{{.Backend}}</td><td>{{.Source}}</td><td>{{.Confidence}}</td>
+      <td class="num">{{.Memory.NeedMB}} / {{if .Memory.AvailableMB}}{{.Memory.AvailableMB}}{{else}}?{{end}} MB</td>
+      <td class="num">{{with .Price}}{{.Price}}{{else}}–{{end}}</td>
+      <td class="small">{{join .Reasons "; "}}</td></tr>
+    {{end}}</tbody>
+  </table></div>
+</section>
+{{end}}

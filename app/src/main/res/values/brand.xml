@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!--
+  The brand, in one place. A rebrand changes only this file (plus the TV banner, regenerated from it with
+  tools/brand/banner.mjs). Everything else references these names:
+  - brand_name / app_name: launcher label, toolbar, notification-free UI copy (strings.xml uses %1$s with it)
+  - brand_light_* / brand_dark_*: the Material 3 fallback palette (used when dynamic color is unavailable: Android 11,
+    TVs, or devices without a wallpaper palette); values/colors.xml maps them onto the theme roles
+  - brand_status_*: success / warning colors (Material 3 has no role for them)
+-->
+<resources>
+    <string name="brand_name" translatable="false">Kinherd</string>
+    <string name="app_name" translatable="false">@string/brand_name</string>
+    <!-- Hub address pre-filled in the manual pairing form. -->
+    <string name="brand_default_hub" translatable="false">https://hub.example.com</string>
+    <!-- Where "Learn more" points. -->
+    <string name="brand_support_url" translatable="false">https://hub.example.com</string>
+
+    <!-- Light scheme (seed #3A5BD9) -->
+    <color name="brand_light_primary">#3A5BD9</color>
+    <color name="brand_light_on_primary">#FFFFFF</color>
+    <color name="brand_light_primary_container">#DDE1FF</color>
+    <color name="brand_light_on_primary_container">#00164F</color>
+    <color name="brand_light_secondary">#5A5D72</color>
+    <color name="brand_light_on_secondary">#FFFFFF</color>
+    <color name="brand_light_secondary_container">#DFE1F9</color>
+    <color name="brand_light_on_secondary_container">#171B2C</color>
+    <color name="brand_light_tertiary">#006A60</color>
+    <color name="brand_light_on_tertiary">#FFFFFF</color>
+    <color name="brand_light_tertiary_container">#74F8E5</color>
+    <color name="brand_light_on_tertiary_container">#00201C</color>
+    <color name="brand_light_error">#BA1A1A</color>
+    <color name="brand_light_on_error">#FFFFFF</color>
+    <color name="brand_light_error_container">#FFDAD6</color>
+    <color name="brand_light_on_error_container">#410002</color>
+    <color name="brand_light_surface">#FBF8FF</color>
+    <color name="brand_light_on_surface">#1B1B21</color>
+    <color name="brand_light_on_surface_variant">#45464F</color>
+    <color name="brand_light_surface_variant">#E2E1EC</color>
+    <color name="brand_light_outline">#767680</color>
+    <color name="brand_light_outline_variant">#C6C5D0</color>
+    <color name="brand_light_surface_container_lowest">#FFFFFF</color>
+    <color name="brand_light_surface_container_low">#F5F2FA</color>
+    <color name="brand_light_surface_container">#EFEDF4</color>
+    <color name="brand_light_surface_container_high">#E9E7EF</color>
+    <color name="brand_light_surface_container_highest">#E4E1E9</color>
+    <color name="brand_light_inverse_surface">#303036</color>
+    <color name="brand_light_inverse_on_surface">#F2EFF7</color>
+    <color name="brand_light_inverse_primary">#B8C4FF</color>
+
+    <!-- Dark scheme -->
+    <color name="brand_dark_primary">#B8C4FF</color>
+    <color name="brand_dark_on_primary">#002780</color>
+    <color name="brand_dark_primary_container">#1F3EB8</color>
+    <color name="brand_dark_on_primary_container">#DDE1FF</color>
+    <color name="brand_dark_secondary">#C3C5DD</color>
+    <color name="brand_dark_on_secondary">#2C2F42</color>
+    <color name="brand_dark_secondary_container">#424659</color>
+    <color name="brand_dark_on_secondary_container">#DFE1F9</color>
+    <color name="brand_dark_tertiary">#53DBC9</color>
+    <color name="brand_dark_on_tertiary">#003731</color>
+    <color name="brand_dark_tertiary_container">#005048</color>
+    <color name="brand_dark_on_tertiary_container">#74F8E5</color>
+    <color name="brand_dark_error">#FFB4AB</color>
+    <color name="brand_dark_on_error">#690005</color>
+    <color name="brand_dark_error_container">#93000A</color>
+    <color name="brand_dark_on_error_container">#FFDAD6</color>
+    <color name="brand_dark_surface">#121318</color>
+    <color name="brand_dark_on_surface">#E4E1E9</color>
+    <color name="brand_dark_on_surface_variant">#C6C5D0</color>
+    <color name="brand_dark_surface_variant">#45464F</color>
+    <color name="brand_dark_outline">#90909A</color>
+    <color name="brand_dark_outline_variant">#45464F</color>
+    <color name="brand_dark_surface_container_lowest">#0D0E13</color>
+    <color name="brand_dark_surface_container_low">#1B1B21</color>
+    <color name="brand_dark_surface_container">#1F1F25</color>
+    <color name="brand_dark_surface_container_high">#292A2F</color>
+    <color name="brand_dark_surface_container_highest">#34343A</color>
+    <color name="brand_dark_inverse_surface">#E4E1E9</color>
+    <color name="brand_dark_inverse_on_surface">#303036</color>
+    <color name="brand_dark_inverse_primary">#3A5BD9</color>
+
+    <!-- Status colors (not part of Material 3's roles) -->
+    <color name="brand_light_success">#1B6D2F</color>
+    <color name="brand_light_success_container">#A3F5A8</color>
+    <color name="brand_light_on_success_container">#002107</color>
+    <color name="brand_light_warning">#7A5900</color>
+    <color name="brand_light_warning_container">#FFDEA6</color>
+    <color name="brand_light_on_warning_container">#261900</color>
+    <color name="brand_dark_success">#88D88E</color>
+    <color name="brand_dark_success_container">#00531C</color>
+    <color name="brand_dark_on_success_container">#A3F5A8</color>
+    <color name="brand_dark_warning">#F8BD48</color>
+    <color name="brand_dark_warning_container">#5C4300</color>
+    <color name="brand_dark_on_warning_container">#FFDEA6</color>
+
+    <!-- Launcher icon / TV banner background -->
+    <color name="brand_icon_background">#3A5BD9</color>
+    <color name="brand_icon_foreground">#FFFFFF</color>
+</resources>

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- 10-foot: overscan-safe margins (48 dp sides, 27 dp top/bottom of 960x540 dp), bigger targets, thick focus ring. -->
+<resources>
+    <dimen name="screen_margin">48dp</dimen>
+    <dimen name="screen_margin_vertical">32dp</dimen>
+    <dimen name="content_max_width">1200dp</dimen>
+    <dimen name="card_padding">24dp</dimen>
+    <dimen name="card_radius">20dp</dimen>
+    <dimen name="card_stroke">2dp</dimen>
+    <dimen name="card_gap">16dp</dimen>
+    <dimen name="button_height">56dp</dimen>
+    <dimen name="icon_size">32dp</dimen>
+    <dimen name="icon_badge">48dp</dimen>
+    <dimen name="hero_icon">96dp</dimen>
+    <dimen name="qr_size">220dp</dimen>
+    <dimen name="row_min_height">64dp</dimen>
+</resources>

@@ -1,0 +1,71 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Compatibility registry</h1>
+<p class="muted">Which model runs on which device, with which backend: <span class="badge works">works</span> <span class="badge tweaks">works with tweaks</span> <span class="badge fails">fails</span>. Nodes report automatically; the admin key or a node key can add results with <code>POST /v1/registry/results</code>.</p>
+<form method="get" action="/admin/registry" class="filters">
+  <label>Model <input name="model" value="{{.F.Model}}" placeholder="clip-* "></label>
+  <label>Device <input name="device" value="{{.F.Device}}" placeholder="pixel, MT9689"></label>
+  <label>Backend <input name="backend" value="{{.F.Backend}}" placeholder="nnapi"></label>
+  <label>Status <select name="status"><option value="">any</option>
+    <option value="works" {{if eq .F.Status "works"}}selected{{end}}>works</option>
+    <option value="tweaks" {{if eq .F.Status "tweaks"}}selected{{end}}>tweaks</option>
+    <option value="fails" {{if eq .F.Status "fails"}}selected{{end}}>fails</option></select></label>
+  <label class="check"><input type="checkbox" name="all" value="1" {{if .All}}checked{{end}}> history</label>
+  <button type="submit">Filter</button>
+</form>
+{{with .Error}}<p class="error">{{.}}</p>{{end}}
+<p class="muted small">Public registry (<a href="/public/registry">/public/registry</a>): {{.PublicCells}} device class × model × backend combinations public, {{.Withheld}} withheld (fewer than {{.K}} owners). Hidden results and excluded nodes are never aggregated or public.</p>
+{{if .Matrix}}
+<section class="card">
+  <h2>Model × device</h2>
+  <div class="scroll"><table class="matrix">
+    <thead><tr><th></th>{{range .Devices}}<th>{{.}}</th>{{end}}</tr></thead>
+    <tbody>{{range .Matrix}}<tr><th><a href="/admin/registry?model={{.Model}}">{{.Model}}</a></th>
+      {{range .Cells}}<td>{{if .Status}}<span class="badge {{.Status}}" title="{{.Title}}">{{.Status}}</span>{{else}}<span class="muted">·</span>{{end}}</td>{{end}}</tr>{{end}}</tbody>
+  </table></div>
+</section>
+{{end}}
+<div class="scroll"><table class="registry">
+  <thead><tr><th>Model</th><th>Device</th><th>Backend</th><th>Status</th><th>p50</th><th>p95</th><th>Tweaks / notes</th><th>Source</th><th>Date</th><th>Moderation</th></tr></thead>
+  <tbody>{{range .Results}}
+    <tr><td><strong>{{.Model}}</strong> <span class="muted">{{.Version}}</span></td>
+    <td>{{.Device.Name}}<br><span class="muted small">{{.Device.SoC}}{{with .Device.OS}} · {{.}}{{end}}</span></td>
+    <td>{{if .Backend}}<code>{{.Backend}}</code>{{else}}<span class="muted">–</span>{{end}}</td>
+    <td><span class="badge {{.Status}}">{{.Status}}</span></td><td class="num">{{ms .P50MS}}</td><td class="num">{{ms .P95MS}}</td>
+    <td>{{with .Tweaks}}<div class="tweak"><strong>Tweak:</strong> {{.}}</div>{{end}}{{with .Notes}}<div>{{.}}</div>{{end}}{{with .Accuracy}}<div class="muted">Accuracy: {{.}}</div>{{end}}</td>
+    <td>{{.Source}}{{with .Via}} · {{.}}{{end}}<br><span class="muted small">{{.SubmittedBy}} · owner {{.Owner}}</span></td><td class="nowrap">{{date .Date}}</td>
+    <td class="small">{{if .Hidden}}<span class="badge fails">hidden</span>{{end}}{{if .NodeExcluded}}<span class="badge fails">node excluded</span>{{end}}
+      {{with index $.Outliers .ID}}<span class="badge tweaks" title="{{.}}">outlier</span><div class="muted">{{.}}</div>{{end}}
+      <form method="post" action="/admin/registry/results/{{.ID}}/{{if .Hidden}}unhide{{else}}hide{{end}}" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button type="submit" class="small">{{if .Hidden}}Unhide{{else}}Hide{{end}}</button></form>
+      {{if and (eq .Source "auto") (not .NodeExcluded)}}<form method="post" action="/admin/registry/nodes/exclude" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <input type="hidden" name="node" value="{{.SubmittedBy}}"><input type="hidden" name="owner" value="{{.Owner}}"><button type="submit" class="danger small">Exclude node</button></form>{{end}}</td></tr>
+  {{else}}<tr><td colspan="10" class="muted">No results match.</td></tr>{{end}}</tbody>
+</table></div>
+<section class="card">
+  <h2>Registry-trusted owners</h2>
+  <p class="muted small">Only owners you trust here count toward the public registry's k (besides you), and only once their account is 14 days old and
+    the submitting node key has been active for 7 days. Their earlier results count too once trusted.</p>
+  <table><thead><tr><th>Owner</th><th>Account</th><th>Since</th><th class="num">Results</th><th>Trusted</th><th></th></tr></thead>
+  <tbody>{{range .RegOwners}}<tr><td>{{.Name}} <span class="muted small">#{{.ID}}</span></td><td>{{if .Account}}{{.Account}}{{else}}<span class="muted">operator-created</span>{{end}}</td>
+    <td class="nowrap">{{date .CreatedAt}}</td><td class="num">{{.Results}}</td><td>{{if .Trusted}}<span class="badge works">trusted</span>{{else}}<span class="muted">no</span>{{end}}</td>
+    <td><form method="post" action="/admin/registry/owners/{{.ID}}/{{if .Trusted}}untrust{{else}}trust{{end}}" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <button type="submit" class="small{{if .Trusted}} danger{{end}}">{{if .Trusted}}Untrust{{else}}Trust{{end}}</button></form></td></tr>
+  {{else}}<tr><td colspan="6" class="muted">No other owner has submitted results.</td></tr>{{end}}</tbody></table>
+</section>
+<section class="card">
+  <h2>Excluded nodes</h2>
+  <p class="muted small">Their results are kept but never aggregated, listed or public.</p>
+  <table><thead><tr><th>Node</th><th>Owner</th><th>Reason</th><th>Since</th><th></th></tr></thead>
+  <tbody>{{range .Excluded}}<tr><td>{{.Node}}</td><td>{{.Owner}}</td><td>{{.Reason}}</td><td class="nowrap">{{date .At}}</td>
+    <td><form method="post" action="/admin/registry/nodes/include" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="node" value="{{.Node}}"><input type="hidden" name="owner" value="{{.Owner}}"><button type="submit" class="small">Include again</button></form></td></tr>
+  {{else}}<tr><td colspan="5" class="muted">None.</td></tr>{{end}}</tbody></table>
+</section>
+<section class="card">
+  <h2>Moderation log</h2>
+  <table><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Result</th><th>Node</th><th>Owner</th><th>Reason</th></tr></thead>
+  <tbody>{{range .ModLog}}<tr><td class="nowrap">{{date .At}}</td><td>{{.Actor}}</td><td>{{.Action}}</td><td>{{with .ResultID}}{{.}}{{end}}</td><td>{{.Node}}</td><td>{{.Owner}}</td><td>{{.Reason}}</td></tr>
+  {{else}}<tr><td colspan="7" class="muted">No moderation yet.</td></tr>{{end}}</tbody></table>
+</section>
+{{end}}

@@ -1,0 +1,660 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package node ties the Linux node together: installed packages and their runners, the job path, benchmark
+// reporting, recipes, the guest policy and the hub link.
+package node
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"kinherd.dev/hub/node-linux/internal/config"
+	"kinherd.dev/hub/node-linux/internal/discover"
+	"kinherd.dev/hub/node-linux/internal/guest"
+	"kinherd.dev/hub/node-linux/internal/hub"
+	"kinherd.dev/hub/node-linux/internal/jobkey"
+	"kinherd.dev/hub/node-linux/internal/llm"
+	"kinherd.dev/hub/node-linux/internal/pkg"
+	"kinherd.dev/hub/node-linux/internal/probe"
+	"kinherd.dev/hub/node-linux/internal/runtime"
+	"kinherd.dev/hub/node-linux/internal/sealing"
+	"kinherd.dev/hub/node-linux/internal/trust"
+)
+
+// MaxBody is the largest job body (a 10 MB image, as on the hub).
+const MaxBody = 10 << 20
+
+// statsWindow: benchmark percentiles use the last 64 runner times.
+const statsWindow = 64
+
+// slot is one model package on this node.
+type slot struct {
+	pkg     *pkg.Package
+	model   *runtime.Model
+	state   string // loaded | error | unloaded
+	err     string
+	opts    runtime.LoadOptions
+	sem     chan struct{} // one runner per model
+	waiting atomic.Int32
+
+	mu         sync.Mutex
+	times      []float64 // runner ms ring
+	runs       int
+	sentAt     time.Time
+	sentStatus string
+}
+
+// Node is the running node.
+type Node struct {
+	Paths    config.Paths
+	Settings config.Settings
+	Creds    *config.Credentials
+	Keys     *trust.Keyring
+	Log      *slog.Logger
+	Version  string
+	Probe    *probe.Probe
+	Facts    probe.Facts
+
+	link *hub.Link
+
+	mu         sync.Mutex
+	slots      map[string]*slot
+	rejected   map[string]string
+	decision   guest.Decision
+	nodeName   string
+	recipeMsg  string
+	pendingRc  []byte // a recipe waiting until the node may work (serving)
+	recipeSend func(any) error
+
+	llms []*llm.Server // chat models (llama-server), in config order
+
+	serving   atomic.Bool
+	usedMemMB atomic.Int64
+	started   time.Time
+	prioIssue []string
+}
+
+// New prepares a node (packages are scanned in Load).
+func New(paths config.Paths, s config.Settings, creds *config.Credentials, log *slog.Logger, version string) (*Node, error) {
+	keys, err := trust.NewKeyring(trustedKeys(paths, creds, log))
+	if err != nil {
+		return nil, fmt.Errorf("trusted publishers: %w", err)
+	}
+	n := &Node{Paths: paths, Settings: s, Creds: creds, Keys: keys, Log: log, Version: version, slots: map[string]*slot{},
+		rejected: map[string]string{}, started: time.Now()}
+	seen := map[string]bool{}
+	for _, c := range s.LLM {
+		if err := c.Check(); err != nil {
+			log.Error("chat model ignored", "err", err)
+			continue
+		}
+		if seen[c.ID] {
+			log.Error("chat model ignored: duplicate id", "id", c.ID)
+			continue
+		}
+		seen[c.ID] = true
+		n.llms = append(n.llms, llm.New(c, log))
+	}
+	return n, nil
+}
+
+// LoadInstalled scans the models directory and loads what fits the memory budget.
+func (n *Node) LoadInstalled() {
+	root := n.Paths.Models()
+	_ = os.MkdirAll(root, 0o700)
+	pkg.Recover(root)
+	pkgs, rejected := pkg.Scan(root, n.Keys, n.Settings.RequireSignature)
+	n.mu.Lock()
+	n.rejected = rejected
+	n.mu.Unlock()
+	for id, why := range rejected {
+		n.Log.Warn("package rejected", "dir", id, "reason", why)
+	}
+	opts := n.loadRecipeTweaks()
+	for _, p := range pkgs {
+		n.install(p, opts[p.Manifest.ID])
+	}
+}
+
+// install (re)loads p into its slot.
+func (n *Node) install(p *pkg.Package, o runtime.LoadOptions) {
+	if o.Threads == 0 {
+		o.Threads = n.Settings.Threads
+	}
+	s := &slot{pkg: p, opts: o, sem: make(chan struct{}, 1), state: "unloaded"}
+	n.mu.Lock()
+	old := n.slots[p.Manifest.ID]
+	n.mu.Unlock()
+	if old != nil && old.model != nil {
+		old.sem <- struct{}{} // wait for a running job
+		old.model.Close()
+		n.usedMemMB.Add(-int64(old.pkg.Manifest.MemoryMB))
+		<-old.sem
+	}
+	need := p.Manifest.MemoryMB
+	avail := probe.MemoryNow(probe.LiveEnv("")).AvailableMB
+	switch {
+	case int(n.usedMemMB.Load())+need > n.Settings.MemoryLimitMB:
+		s.state, s.err = "unloaded", fmt.Sprintf("memory budget: needs %d MB, %d of %d MB in use (memoryLimitMB)", need, n.usedMemMB.Load(), n.Settings.MemoryLimitMB)
+	case avail > 0 && avail < need+256:
+		s.state, s.err = "unloaded", fmt.Sprintf("only %d MB of RAM available, the model needs %d MB plus 256 MB headroom", avail, need)
+	default:
+		m, err := runtime.LoadModel(p, o)
+		if err != nil {
+			s.state, s.err = "error", err.Error()
+		} else {
+			s.model, s.state = m, "loaded"
+			n.usedMemMB.Add(int64(need))
+		}
+	}
+	if s.err != "" {
+		n.Log.Warn("model not loaded", "model", p.Manifest.ID, "reason", s.err)
+	} else {
+		n.Log.Info("model loaded", "model", p.Manifest.ID, "version", p.Manifest.Version, "backend", s.model.Backend, "threads", s.model.Threads)
+	}
+	n.mu.Lock()
+	n.slots[p.Manifest.ID] = s
+	n.mu.Unlock()
+	n.prioIssue = guest.LowerPriority() // the runtime's new threads
+}
+
+// ---- hub.Backend ----
+
+// Models are the loaded models, or none while paused (so the hub routes elsewhere).
+func (n *Node) Models() []hub.Model {
+	if !n.serving.Load() {
+		return []hub.Model{}
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	out := []hub.Model{}
+	for _, s := range n.sortedSlots() {
+		if s.state != "loaded" {
+			continue
+		}
+		mf := s.pkg.Manifest
+		be := s.model.Backend
+		in, _ := json.Marshal(s.pkg.Manifest.Doc["input"])
+		outp, _ := json.Marshal(s.pkg.Manifest.Doc["output"])
+		out = append(out, hub.Model{ID: mf.ID, Version: mf.Version, Task: mf.Task, Backend: &be, State: "loaded", Name: mf.Name, MemoryMB: mf.MemoryMB,
+			Input: in, Output: outp})
+	}
+	for _, l := range n.llms {
+		if !l.Ready() || n.slots[l.ID] != nil { // a package of the same id wins
+			continue
+		}
+		be := l.Status().Backend
+		v := l.Version
+		if v == "" {
+			v = "1"
+		}
+		out = append(out, hub.Model{ID: l.ID, Version: v, Task: "chat", Backend: &be, State: "loaded", Name: l.Name, MemoryMB: l.MemoryMB})
+	}
+	return out
+}
+
+// llm returns the chat model id, or nil.
+func (n *Node) llm(id string) *llm.Server {
+	for _, l := range n.llms {
+		if l.ID == id {
+			return l
+		}
+	}
+	return nil
+}
+
+// IsChat reports whether model is one of the node's chat models (hub.ChatBackend).
+func (n *Node) IsChat(model string) bool {
+	n.mu.Lock()
+	pkg := n.slots[model] != nil
+	n.mu.Unlock()
+	return !pkg && n.llm(model) != nil
+}
+
+// Chat runs one OpenAI chat completion request on a chat model (hub.ChatBackend), under the same guest policy as
+// every job: refused while the node is paused.
+func (n *Node) Chat(ctx context.Context, model string, body []byte, emit func(json.RawMessage) error) hub.ChatAnswer {
+	l := n.llm(model)
+	if l == nil {
+		_, b, _ := apiErr(404, "model_not_found", "no model \""+model+"\" on this node", 0)
+		return hub.ChatAnswer{Status: 404, Body: b}
+	}
+	if !n.serving.Load() {
+		n.mu.Lock()
+		why := n.decision.Reason
+		n.mu.Unlock()
+		return hub.ChatAnswer{Status: 503, Body: hub.ErrorBody("unavailable", "node paused: "+why), RetryAfter: 30}
+	}
+	if len(body) == 0 {
+		return hub.ChatAnswer{Status: 411, Body: hub.ErrorBody("length_required", "empty body")}
+	}
+	if len(body) > MaxBody*2 { // base64 images in JSON
+		return hub.ChatAnswer{Status: 413, Body: hub.ErrorBody("payload_too_large", "body larger than 20 MB")}
+	}
+	a := l.Chat(ctx, body, n.Settings.QueueSize, emit)
+	out := hub.ChatAnswer{Status: a.Status, Body: a.Body, RetryAfter: a.RetryAfter}
+	if a.Usage != nil {
+		out.Usage = &hub.Usage{InputTokens: a.Usage.Prompt, OutputTokens: a.Usage.Completion}
+	}
+	return out
+}
+
+// llmPIDs are the running llama-server processes (their CPU time is the node's own, not the user's).
+func (n *Node) llmPIDs() []int {
+	var out []int
+	for _, l := range n.llms {
+		if pid := l.Status().PID; pid > 0 {
+			out = append(out, pid)
+		}
+	}
+	return out
+}
+
+// llmReady is a signature of which chat models answer now (a change is sent to the hub at once).
+func (n *Node) llmReady() string {
+	var b strings.Builder
+	for _, l := range n.llms {
+		if l.Ready() {
+			b.WriteString(l.ID + ",")
+		}
+	}
+	return b.String()
+}
+
+func (n *Node) sortedSlots() []*slot {
+	out := make([]*slot, 0, len(n.slots))
+	for _, s := range n.slots {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].pkg.Manifest.ID < out[j].pkg.Manifest.ID })
+	return out
+}
+
+// Queue is the number of waiting jobs.
+func (n *Node) Queue() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	q := 0
+	for _, s := range n.slots {
+		q += int(s.waiting.Load())
+	}
+	return q
+}
+
+func apiErr(status int, code, msg string, retry int) (int, json.RawMessage, int) {
+	return status, hub.ErrorBody(code, msg), retry
+}
+
+// Run executes one job through the node's API path.
+func (n *Node) Run(ctx context.Context, model, contentType string, body []byte) (int, json.RawMessage, int) {
+	if !n.serving.Load() {
+		n.mu.Lock()
+		why := n.decision.Reason
+		n.mu.Unlock()
+		return apiErr(503, "unavailable", "node paused: "+why, 30)
+	}
+	n.mu.Lock()
+	s := n.slots[model]
+	n.mu.Unlock()
+	if s == nil {
+		return apiErr(404, "model_not_found", "no model \""+model+"\" on this node", 0)
+	}
+	if s.state != "loaded" {
+		return apiErr(503, "unavailable", "model "+model+" is not loaded: "+s.err, 30)
+	}
+	switch {
+	case len(body) == 0:
+		return apiErr(411, "length_required", "empty body", 0)
+	case len(body) > MaxBody:
+		return apiErr(413, "payload_too_large", "body larger than 10 MB", 0)
+	case strings.HasPrefix(contentType, "text/") || strings.HasPrefix(contentType, "application/json"):
+		return apiErr(415, "unsupported_media_type", "model "+model+" takes an image, not "+contentType, 0)
+	}
+	if int(s.waiting.Load()) >= n.Settings.QueueSize {
+		return apiErr(429, "busy", "model queue full, retry shortly", 1)
+	}
+	s.waiting.Add(1)
+	tctx, cancel := context.WithTimeout(ctx, time.Duration(n.Settings.RequestTimeoutS)*time.Second)
+	defer cancel()
+	queued := time.Now()
+	select {
+	case s.sem <- struct{}{}:
+		s.waiting.Add(-1)
+	case <-tctx.Done():
+		s.waiting.Add(-1)
+		return apiErr(504, "timeout", "timed out waiting for the model", 0)
+	}
+	defer func() { <-s.sem }()
+	if !n.serving.Load() { // paused while queued
+		return apiErr(503, "unavailable", "node paused", 30)
+	}
+	queueMs := float64(time.Since(queued).Microseconds()) / 1000
+	res, err := s.model.Run(tctx, body)
+	if err != nil {
+		if errors.Is(err, runtime.ErrDecode) {
+			return apiErr(415, "unsupported_media_type", err.Error(), 0)
+		}
+		if tctx.Err() != nil {
+			return apiErr(504, "timeout", "request timed out", 0)
+		}
+		n.Log.Warn("run failed", "model", model, "err", err)
+		return apiErr(500, "internal", "inference failed: "+err.Error(), 0)
+	}
+	s.record(res.RunnerMs)
+	res.Timings["queue"] = math.Round(queueMs*10) / 10
+	out := map[string]any{}
+	if res.Embedding != nil {
+		out["embedding"] = res.Embedding
+	} else {
+		out["labels"] = res.Labels
+	}
+	b, _ := json.Marshal(map[string]any{
+		"model":  map[string]string{"id": s.pkg.Manifest.ID, "version": s.pkg.Manifest.Version},
+		"output": out, "ms": int(math.Round(res.Timings["total"])), "backend": s.model.Backend, "servedBy": n.servedBy(), "timings": res.Timings,
+	})
+	return 200, b, 0
+}
+
+func (n *Node) servedBy() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.nodeName != "" {
+		return n.nodeName
+	}
+	return n.Settings.Name
+}
+
+func (s *slot) record(ms float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runs++
+	s.times = append(s.times, ms)
+	if len(s.times) > statsWindow {
+		s.times = s.times[len(s.times)-statsWindow:]
+	}
+}
+
+// DueBenchmarks: a model with 5 runs on its backend, or a load failure; at most every 6 h per model, except right
+// after a model goes from fails to working. onDemand: every model with a run or a failure.
+func (n *Node) DueBenchmarks(onDemand bool) []hub.BenchResult {
+	n.mu.Lock()
+	slots := n.sortedSlots()
+	n.mu.Unlock()
+	now := time.Now()
+	var out []hub.BenchResult
+	for _, s := range slots {
+		s.mu.Lock()
+		mf := s.pkg.Manifest
+		var r *hub.BenchResult
+		switch {
+		case s.state == "error":
+			if onDemand || s.sentAt.IsZero() || now.Sub(s.sentAt) > 6*time.Hour || s.sentStatus != "fails" {
+				r = &hub.BenchResult{Model: mf.ID, Version: mf.Version, Status: "fails", Notes: trunc(s.err, 500)}
+			}
+		case s.state == "loaded" && (s.runs >= 5 || (onDemand && s.runs > 0)):
+			st := "works"
+			if !s.model.First {
+				st = "tweaks"
+			}
+			if onDemand || s.sentAt.IsZero() || now.Sub(s.sentAt) > 6*time.Hour || s.sentStatus == "fails" {
+				p50, p95 := runtime.Percentile(s.times, 50), runtime.Percentile(s.times, 95)
+				be := s.model.Backend
+				r = &hub.BenchResult{Model: mf.ID, Version: mf.Version, Backend: &be, Status: st, P50MS: &p50, P95MS: &p95,
+					Notes: trunc(s.model.Notes, 500), Samples: len(s.times)}
+			}
+		}
+		if r != nil {
+			s.sentAt, s.sentStatus = now, r.Status
+			out = append(out, *r)
+		}
+		s.mu.Unlock()
+	}
+	return out
+}
+
+// Welcomed records the hub's name for this node.
+func (n *Node) Welcomed(w hub.Welcome) {
+	n.mu.Lock()
+	n.nodeName = w.Node
+	n.mu.Unlock()
+	if w.Pending {
+		n.Log.Info("waiting for an admin to approve this node on the hub (Nodes page)")
+	}
+	if n.Creds.Pending != w.Pending || (w.Node != "" && n.Creds.NodeName != w.Node) {
+		n.Creds.Pending, n.Creds.NodeName = w.Pending, w.Node
+		_ = config.SaveCredentials(n.Paths, n.Creds)
+	}
+}
+
+// Frame handles recipes and approval.
+func (n *Node) Frame(typ string, data []byte, send func(any) error) {
+	switch typ {
+	case hub.TypeApproval:
+		n.Creds.Pending = false
+		_ = config.SaveCredentials(n.Paths, n.Creds)
+	case hub.TypeRecipes:
+		n.onRecipes(data, send)
+	case hub.TypeTrust:
+		n.onTrust(data)
+	}
+}
+
+// ---- policy ----
+
+// SetDecision applies a guest-policy decision; a serve/pause change goes to the hub at once.
+func (n *Node) SetDecision(d guest.Decision) {
+	n.mu.Lock()
+	n.decision = d
+	n.mu.Unlock()
+	for _, l := range n.llms { // a paused node gives the model's memory back unless told to keep it
+		l.SetActive(d.Serving || l.KeepLoadedWhenPaused)
+	}
+	if n.serving.Swap(d.Serving) != d.Serving {
+		if d.Serving {
+			n.Log.Info("serving: the machine is idle")
+		} else {
+			n.Log.Info("paused", "reason", d.Reason)
+		}
+		if n.link != nil {
+			n.link.Nudge()
+		}
+		if d.Serving {
+			go n.applyPendingRecipe()
+		}
+	}
+}
+
+// Serving reports the policy state.
+func (n *Node) Serving() bool { return n.serving.Load() }
+
+// ---- status ----
+
+// ModelStatus is one model in status.json.
+type ModelStatus struct {
+	ID       string  `json:"id"`
+	Version  string  `json:"version"`
+	State    string  `json:"state"`
+	Backend  string  `json:"backend,omitempty"`
+	Threads  int     `json:"threads,omitempty"`
+	Error    string  `json:"error,omitempty"`
+	Runs     int     `json:"runs"`
+	P50Ms    float64 `json:"p50ms,omitempty"`
+	MemoryMB int     `json:"memoryMB"`
+	SignedBy string  `json:"signedBy,omitempty"`
+}
+
+// Status is state/status.json, written every few seconds by `run` and read by `status`.
+type Status struct {
+	PID       int               `json:"pid"`
+	Version   string            `json:"version"`
+	StartedAt time.Time         `json:"startedAt"`
+	UpdatedAt time.Time         `json:"updatedAt"`
+	Policy    guest.Decision    `json:"policy"`
+	Link      hub.LinkStatus    `json:"link"`
+	Models    []ModelStatus     `json:"models"`
+	Rejected  map[string]string `json:"rejected,omitempty"`
+	Recipe    string            `json:"recipe,omitempty"`
+	Priority  string            `json:"priority"`
+	PrioIssue []string          `json:"priorityProblems,omitempty"`
+	MemoryMB  int64             `json:"modelMemoryMB"`
+	Runtime   string            `json:"runtime"`
+	LLM       []llm.Status      `json:"llm,omitempty"`
+}
+
+// Status is the current status.
+func (n *Node) Status() Status {
+	st := Status{PID: os.Getpid(), Version: n.Version, StartedAt: n.started, UpdatedAt: time.Now(), Priority: guest.Priority(),
+		PrioIssue: n.prioIssue, MemoryMB: n.usedMemMB.Load()}
+	if info, err := runtime.Info(); err == nil {
+		st.Runtime = fmt.Sprintf("tflite %s (%s, xnnpack %v)", info.Version, info.Library, info.XNNPACK)
+	} else {
+		st.Runtime = err.Error()
+	}
+	if n.link != nil {
+		st.Link = n.link.Status()
+	}
+	for _, l := range n.llms {
+		st.LLM = append(st.LLM, l.Status())
+	}
+	n.mu.Lock()
+	st.Policy, st.Rejected, st.Recipe = n.decision, n.rejected, n.recipeMsg
+	for _, s := range n.sortedSlots() {
+		s.mu.Lock()
+		ms := ModelStatus{ID: s.pkg.Manifest.ID, Version: s.pkg.Manifest.Version, State: s.state, Error: s.err, Runs: s.runs,
+			MemoryMB: s.pkg.Manifest.MemoryMB, SignedBy: s.pkg.SignedBy}
+		if s.model != nil {
+			ms.Backend, ms.Threads = s.model.Backend, s.model.Threads
+			ms.P50Ms = runtime.Percentile(s.times, 50)
+		}
+		s.mu.Unlock()
+		st.Models = append(st.Models, ms)
+	}
+	n.mu.Unlock()
+	return st
+}
+
+// ---- run ----
+
+// Serve runs until ctx ends: guest policy loop, hub link, status file.
+func (n *Node) Serve(ctx context.Context) error {
+	if n.Creds == nil || n.Creds.Token == "" {
+		return errors.New("not paired: run `kinherd-node pair --hub https://<hub>` first")
+	}
+	if err := n.Creds.Pin.CheckLink(n.Creds.WSURL, n.Creds.Pin.CertSHA256); err != nil {
+		return err
+	}
+	name := n.Settings.Name
+	if name == "" {
+		name = n.Facts.Model
+	}
+	n.link = &hub.Link{URL: n.Creds.WSURL, Token: n.Creds.Token, CertSHA256: n.Creds.Pin.CertSHA256, Name: name, AppVersion: n.Version,
+		Device: n.Facts, Backend: n, MaxInFlight: n.Settings.MaxInFlight, Log: n.Log, LAN: n.Creds.LAN}
+	if !strings.EqualFold(os.Getenv("AIGW_SEALING"), "off") { // end-to-end sealing (docs/E2E.md)
+		if keys, err := jobkey.Open(n.Paths.Config); err != nil {
+			n.Log.Warn("sealing keys unavailable; sealed jobs will be refused", "err", err)
+		} else {
+			n.link.JobKeys = keys
+			n.Log.Info("sealing enabled", "kid", keys.Bundle().KID, "device", sealing.Short(keys.Fingerprint()))
+		}
+	}
+	if !strings.EqualFold(os.Getenv("AIGW_MDNS"), "off") {
+		// a stale remembered LAN list: look for the hub on the LAN before falling back to the public URL
+		n.link.Discover = discover.Endpoints(discover.MDNS, 2*time.Second)
+	}
+	n.link.OnLAN = func(eps []hub.Endpoint) { // kept so the next start reaches the hub on the LAN without the internet
+		n.Creds.LAN = eps
+		if err := config.SaveCredentials(n.Paths, n.Creds); err != nil {
+			n.Log.Warn("saving the hub's LAN endpoints failed", "err", err)
+		}
+	}
+	jobDone := make(chan struct{}, 1) // a job finished: write status.json now, so `status` shows the counters
+	n.link.OnJob = func() {
+		select {
+		case jobDone <- struct{}{}:
+		default:
+		}
+	}
+	n.link.Protections = func() *hub.Protections {
+		p := n.Settings.Policy
+		n.mu.Lock()
+		d := n.decision
+		n.mu.Unlock()
+		pr := &hub.Protections{RequireCharging: p.RequireAC, RequireIdle: p.RequireIdle, IdleMinutes: p.IdleMinutes, MaxTempC: p.MaxTempC,
+			AllowMetered: true, Serving: d.Serving}
+		if !d.Serving {
+			pr.Reason = d.Reason
+		}
+		return pr
+	}
+	if n.Settings.SendProbe && n.Probe != nil {
+		n.link.Probe = func() *probe.Probe { return n.Probe }
+	}
+
+	env := probe.LiveEnv(n.Paths.Data)
+	sampler := guest.NewSampler(env)
+	sampler.Helpers = n.llmPIDs
+	g := guest.NewGuard(n.Settings.Policy, time.Now())
+	every := time.Duration(max(0.5, n.Settings.Policy.CheckSeconds) * float64(time.Second))
+	d, _ := g.Update(time.Now(), sampler.Sample(time.Now()))
+	n.SetDecision(d)
+
+	var wg sync.WaitGroup
+	for _, l := range n.llms {
+		wg.Add(1)
+		go func() { defer wg.Done(); l.Run(ctx) }()
+	}
+	wg.Add(1)
+	go func() { defer wg.Done(); n.link.Run(ctx) }()
+	ready := n.llmReady()
+	statusPath := filepath.Join(n.Paths.State, "status.json")
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	_ = config.WriteJSON(statusPath, n.Status())
+	lastWrite := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			wg.Wait()
+			st := n.Status()
+			st.Link.State = hub.StateStopped
+			_ = config.WriteJSON(statusPath, st)
+			return nil
+		case <-jobDone:
+			if err := config.WriteJSON(statusPath, n.Status()); err != nil {
+				n.Log.Warn("cannot write status", "err", err)
+			}
+			lastWrite = time.Now()
+		case now := <-tick.C:
+			d, changed := g.Update(now, sampler.Sample(now))
+			n.SetDecision(d)
+			if r := n.llmReady(); r != ready { // a chat model finished loading or went away: tell the hub now
+				ready, changed = r, true
+				n.link.Nudge()
+			}
+			if changed || now.Sub(lastWrite) >= 5*time.Second {
+				if err := config.WriteJSON(statusPath, n.Status()); err != nil {
+					n.Log.Warn("cannot write status", "err", err)
+				}
+				lastWrite = now
+			}
+		}
+	}
+}
+
+func trunc(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}

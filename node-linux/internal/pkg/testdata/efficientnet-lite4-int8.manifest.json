@@ -1,0 +1,53 @@
+{
+  "accelerators": [
+    "npu",
+    "cpu"
+  ],
+  "file": "efficientnet_lite4_int8.tflite",
+  "files": [
+    {
+      "name": "efficientnet_lite4_int8.tflite",
+      "sha256": "f526c4afc52920699b53dd1e09f162329eeef9605f6e401c54d98cf8fcb916d2"
+    },
+    {
+      "name": "labels.txt",
+      "sha256": "e697a491aa735cc6c2aaf982f8e86e8fc7b0a1ea7750a2cc6a2bdfc1e109012f"
+    }
+  ],
+  "id": "efficientnet-lite4-int8",
+  "input": {
+    "dtype": "uint8",
+    "kind": "image",
+    "layout": "NHWC",
+    "mean": [
+      127.0,
+      127.0,
+      127.0
+    ],
+    "preprocess": "center-crop",
+    "size": 300,
+    "std": [
+      128.0,
+      128.0,
+      128.0
+    ]
+  },
+  "memoryMB": 60,
+  "name": "EfficientNet-Lite4 int8 (ImageNet-1k)",
+  "output": {
+    "kind": "labels",
+    "labels": "labels.txt",
+    "labelsSha256": "e697a491aa735cc6c2aaf982f8e86e8fc7b0a1ea7750a2cc6a2bdfc1e109012f",
+    "softmax": false,
+    "topK": 5
+  },
+  "runtime": "litert",
+  "schema": 1,
+  "sha256": "f526c4afc52920699b53dd1e09f162329eeef9605f6e401c54d98cf8fcb916d2",
+  "signature": {
+    "keyId": "9f5f41fe560113f7",
+    "sig": "aXXFJYLbZH3e2qquZzTq7Ij5bOWtEKvL7XnSlZPcUupB+cgtPiWIk8yv+/efvWHpJjWjgdqBb9AI3r1PcQ8rDg=="
+  },
+  "task": "image-classification",
+  "version": "1.0.0"
+}

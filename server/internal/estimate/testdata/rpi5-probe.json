@@ -1,0 +1,29 @@
+{
+  "probeVersion": 1,
+  "agent": {"name": "aigw-node-linux", "version": "0.1.0"},
+  "takenAt": "2026-11-18T15:00Z",
+  "os": {"family": "linux", "kernel": "6.6.51+rpt-rpi-2712", "kernelVersion": "6.6.51", "distroId": "debian", "distroVersionId": "12",
+         "distroName": "Debian GNU/Linux 12 (bookworm)", "arch": "aarch64", "libc": "glibc 2.36"},
+  "device": {"vendor": "Raspberry Pi", "product": "Raspberry Pi 5 Model B Rev 1.0", "chassis": "embedded", "soc": "brcm,bcm2712"},
+  "cpu": {"arch": "aarch64", "vendor": "ARM", "model": "Cortex-A76", "cores": 4, "threads": 4, "minMHz": 1500, "maxMHz": 2400,
+          "cacheKB": {"l1d": 256, "l2": 2048, "l3": 2048}, "isa": ["neon", "fp16", "dotprod"], "governor": "ondemand"},
+  "memory": {"totalMB": 8048, "availableMB": 7310, "swapTotalMB": 511, "swapFreeMB": 511},
+  "storage": {"dataDirFreeMB": 48210, "dataDirTotalMB": 59640, "fsType": "ext4"},
+  "gpus": [{"vendor": "broadcom", "name": "brcm,2712-v3d", "driver": "v3d", "kind": "integrated", "renderNode": true, "accessible": true}],
+  "npus": [],
+  "compute": {
+    "tflite": {"usable": true, "present": true, "version": "2.14.1", "via": "dlopen libtensorflow-lite.so.2.14.1", "devices": [{"name": "CPU (XNNPACK)", "type": "cpu"}]},
+    "vulkan": {"usable": true, "present": true, "version": "1.3.255", "via": "vulkaninfo", "devices": [{"name": "V3D 7.1.7", "type": "integrated-gpu", "apiVersion": "1.2.255"}]},
+    "opencl": {"usable": false, "present": false},
+    "cuda": {"usable": false, "present": false},
+    "rocm": {"usable": false, "present": false},
+    "openvino": {"usable": false, "present": false}
+  },
+  "power": {"source": "unknown", "batteryPresent": false},
+  "thermal": {"maxTempC": 61.2, "zones": [{"type": "cpu-thermal", "tempC": 61.2}]},
+  "bench": {"budgetSec": 30, "elapsedSec": 30.1, "threads": 4,
+            "goFp32MatmulGflops1T": 1.9, "goFp32MatmulGflops": 7.4, "goInt8MatmulGops1T": 1.8, "goInt8MatmulGops": 7.1,
+            "memCopyGBps": 6.1, "memCopyGBpsMT": 8.4,
+            "runtimes": [{"backend": "xnnpack-cpu", "runtime": "tflite 2.14.1", "threads": 4, "fp32MatmulGflops": 52.3, "int8MatmulGops": 141.7,
+                          "refModel": "aigw-ref-cnn-v1", "refModelLoadMs": 14.2, "refModelP50Ms": 9.8, "refModelP95Ms": 11.4, "refModelRuns": 610}]}
+}

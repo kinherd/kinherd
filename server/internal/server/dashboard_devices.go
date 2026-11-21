@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"kinherd.dev/hub/server/internal/lan"
+	"kinherd.dev/hub/server/internal/probe"
+	"kinherd.dev/hub/server/internal/protocol"
+	"kinherd.dev/hub/server/internal/recipe"
+	"kinherd.dev/hub/server/internal/signing"
+	"kinherd.dev/hub/server/internal/store"
+)
+
+// addDevice is the "Add device" page: create a one-time pairing code and show it with its QR code.
+func (d *dashboard) addDevice(w http.ResponseWriter, r *http.Request, data map[string]any) {
+	data["Title"] = "Add device"
+	if r.Method == http.MethodPost {
+		ttl, _ := strconv.Atoi(strings.TrimSpace(r.PostFormValue("ttl")))
+		pc, err := d.s.createPairing(r, r.PostFormValue("name"), ttl)
+		if err != nil {
+			data["Error"] = err.Error()
+			w.WriteHeader(http.StatusBadRequest)
+		} else {
+			svg, err := qrSVG(pc.QR)
+			if err != nil {
+				data["Error"] = err.Error()
+			}
+			data["Pairing"], data["QR"] = pc, svg
+			data["Expires"] = pc.ExpiresAt.Local().Format("15:04")
+			data["Code"] = pc.Code[:4] + "-" + pc.Code[4:]
+		}
+	}
+	ps, _ := d.s.st.Pairings()
+	type row struct {
+		store.Pairing
+		Live bool
+	}
+	var rows []row
+	now := time.Now()
+	for _, p := range ps {
+		rows = append(rows, row{p, p.UsedAt == nil && p.ExpiresAt.After(now)})
+	}
+	data["Pairings"] = rows
+	data["Hub"] = d.s.cfg.Name
+	data["HubBase"] = d.s.hubBase(r)
+	data["RequireApproval"] = d.s.cfg.RequireNodeApproval
+	if d.s.cfg.LAN.CertSha256 != "" {
+		data["LANFingerprint"], data["LANCertSHA256"] = lan.Fingerprint(d.s.cfg.LAN.CertSha256), d.s.cfg.LAN.CertSha256
+	}
+	var lanURLs []string
+	for _, e := range d.s.nodes.LAN() {
+		lanURLs = append(lanURLs, e.URL)
+	}
+	data["LANURLs"] = lanURLs
+	d.render(w, "adddevice", data)
+}
+
+// readUploadForm reads the remaining parts of a dashboard multipart form: text fields into fields, and the
+// content of file parts into files (each up to limit bytes).
+func readUploadForm(r *http.Request, limit int64) (fields map[string]string, files map[string][]byte, err error) {
+	mr := multipartOf(r)
+	if mr == nil {
+		return nil, nil, errors.New("the form must be sent as multipart/form-data")
+	}
+	fields, files = map[string]string{}, map[string][]byte{}
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			return fields, files, nil
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		b, err := io.ReadAll(io.LimitReader(part, limit+1))
+		if err != nil {
+			return nil, nil, err
+		}
+		if int64(len(b)) > limit {
+			return nil, nil, errors.New(part.FormName() + ": too large")
+		}
+		if part.FileName() != "" {
+			if len(b) > 0 {
+				files[part.FormName()] = b
+			}
+		} else {
+			fields[part.FormName()] = string(b)
+		}
+	}
+}
+
+// recipesPage lists recipes and takes signed recipe uploads (a file or pasted YAML/JSON).
+func (d *dashboard) recipesPage(w http.ResponseWriter, r *http.Request, data map[string]any) {
+	data["Title"] = "Recipes"
+	if r.Method == http.MethodPost {
+		fields, files, err := readUploadForm(r, recipe.MaxBytes)
+		var body []byte
+		if err == nil {
+			body = files["file"]
+			if len(body) == 0 {
+				body = []byte(strings.TrimSpace(fields["yaml"]))
+			}
+			if len(body) == 0 {
+				err = errors.New("choose a recipe file or paste one")
+			}
+		}
+		if err == nil {
+			var rec *recipe.Recipe
+			var pushed int
+			rec, pushed, err = d.s.addRecipe(body, fields["replace"] != "")
+			if err == nil {
+				data["Stored"] = rec.ID + " v" + strconv.Itoa(rec.Version)
+				data["Pushed"] = pushed
+			}
+		}
+		if err != nil {
+			data["Error"] = err.Error()
+			switch {
+			case errors.Is(err, store.ErrRecipeExists):
+				w.WriteHeader(http.StatusConflict)
+			case errors.Is(err, signing.ErrUnsigned), errors.Is(err, signing.ErrUnknownKey), errors.Is(err, signing.ErrBadSig):
+				w.WriteHeader(http.StatusForbidden)
+			default:
+				w.WriteHeader(http.StatusBadRequest)
+			}
+		}
+	}
+	data["Recipes"] = d.s.recipeSummaries()
+	data["Keys"] = d.s.keys.IDs()
+	d.render(w, "recipes", data)
+}
+
+// recipePage shows one recipe: its signed document, versions and node reports.
+func (d *dashboard) recipePage(w http.ResponseWriter, id string, data map[string]any) {
+	rows, _ := d.s.st.RecipeVersions(id)
+	if len(rows) == 0 {
+		http.Error(w, "no such recipe", http.StatusNotFound)
+		return
+	}
+	var pretty bytes.Buffer
+	_ = json.Indent(&pretty, []byte(rows[0].Doc), "", "  ")
+	st, _ := d.s.st.RecipeStatuses(id, 200)
+	data["Title"], data["Recipe"], data["Versions"], data["Doc"], data["Status"] = rows[0].Title, rows[0], rows, pretty.String(), st
+	for _, sum := range d.s.recipeSummaries() {
+		if sum.ID == id {
+			data["Summary"] = sum
+		}
+	}
+	d.render(w, "recipe", data)
+}
+
+// packagesPage lists stored packages and takes uploads (an archive or the package's files).
+func (d *dashboard) packagesPage(w http.ResponseWriter, r *http.Request, data map[string]any) {
+	data["Title"] = "Packages"
+	if d.s.pkgs == nil {
+		data["Error"] = "The package store is not available (see the hub log)."
+		d.render(w, "packages", data)
+		return
+	}
+	if r.Method == http.MethodPost {
+		longTransfer(w, 2*time.Hour)
+		mr := multipartOf(r)
+		if mr == nil {
+			data["Error"] = "the form must be sent as multipart/form-data"
+			w.WriteHeader(http.StatusBadRequest)
+		} else if p, err := d.s.ingestPackage(r, mr, false); err != nil {
+			data["Error"] = err.Error()
+			w.WriteHeader(http.StatusBadRequest)
+		} else {
+			data["Stored"] = p.ID + " " + p.Version
+		}
+	}
+	list, err := d.s.pkgs.List()
+	if err != nil {
+		data["Error"] = err.Error()
+	}
+	data["Packages"], data["Keys"] = list, d.s.keys.IDs()
+	d.render(w, "packages", data)
+}
+
+type approvalRow struct {
+	store.Approval
+	Fp     *protocol.Device
+	Online bool
+	LiveIP string
+}
+
+// nodesPage lists nodes and, first, the paired nodes waiting for approval.
+func (d *dashboard) nodesPage(w http.ResponseWriter, data map[string]any) {
+	snap := d.s.nodes.Snapshot()
+	list, _ := d.s.st.PendingApprovals()
+	var rows []approvalRow
+	for _, a := range list {
+		row := approvalRow{Approval: a}
+		var fp protocol.Device
+		if a.Device != "" && json.Unmarshal([]byte(a.Device), &fp) == nil && (fp.Manufacturer != "" || fp.Model != "") {
+			row.Fp = &fp
+		}
+		for _, n := range snap {
+			if n.KeyID == a.KeyID {
+				row.Online, row.LiveIP = n.Online, n.RemoteIP
+			}
+		}
+		rows = append(rows, row)
+	}
+	data["Title"], data["Nodes"], data["Approvals"] = "Nodes", snap, rows
+	d.render(w, "nodes", data)
+}
+
+// nodePage is one node: its stored device probe and the estimate of every catalogue model (docs/DEVICE_PROBE.md).
+func (d *dashboard) nodePage(w http.ResponseWriter, name string, data map[string]any) {
+	res, err := d.s.estimateNode(name)
+	if err != nil {
+		http.Error(w, "no such node (not connected and no stored probe)", http.StatusNotFound)
+		return
+	}
+	data["Title"], data["Node"], data["Estimate"] = name, name, res
+	for _, n := range d.s.nodes.Snapshot() {
+		if n.Name == name {
+			n := n
+			data["Info"] = &n
+		}
+	}
+	if sp, err := d.s.st.ProbeOf(name); err == nil {
+		if p, err := probe.Parse(sp.Probe); err == nil {
+			data["Probe"], data["ProbeAt"], data["ProbeExcluded"] = p, sp.ReceivedAt, sp.Excluded
+		}
+	}
+	d.render(w, "node", data)
+}
+
+// pairPage is the device flow's verification page (verificationUrl): look up a user code.
+func (d *dashboard) pairPage(w http.ResponseWriter, r *http.Request, data map[string]any) {
+	data["Title"] = "Approve a device"
+	code := r.URL.Query().Get("code")
+	if r.Method == http.MethodPost {
+		code = r.PostFormValue("code")
+		req, err := d.s.st.DeviceAuthByUserCode(d.s.cfg.KeyPepper, code)
+		if err != nil {
+			data["Error"] = "No pending request with that code: it expired, was already decided, or is mistyped."
+			w.WriteHeader(http.StatusNotFound)
+		} else {
+			data["Request"] = viewDeviceAuth(req)
+			data["UserCode"] = store.NormCode(code)
+		}
+	}
+	data["Prefill"] = code
+	d.render(w, "pair", data)
+}
+
+func (d *dashboard) pairDecide(w http.ResponseWriter, r *http.Request, rest string, data map[string]any) {
+	idStr, action, _ := strings.Cut(rest, "/")
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil || (action != "approve" && action != "deny") {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	data["Title"] = "Approve a device"
+	if err := d.s.st.DecideDeviceAuth(id, action == "approve"); err != nil {
+		data["Error"] = "That request is no longer pending (expired or already decided)."
+		w.WriteHeader(http.StatusNotFound)
+	} else if action == "approve" {
+		data["Done"] = "Approved: the device receives its node key on its next poll."
+	} else {
+		data["Done"] = "Denied: the device was told so and gets no key."
+	}
+	d.render(w, "pair", data)
+}

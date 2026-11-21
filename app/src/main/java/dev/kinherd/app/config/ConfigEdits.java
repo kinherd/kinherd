@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package dev.kinherd.app.config;
+
+import dev.kinherd.app.trust.TrustedPublishers;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+
+/**
+ * Edits of gateway.conf the node makes itself: writing the hub link after pairing, and merging a recipe's
+ * {@code node.config}. Both keep every other key, and the result is validated with {@link GatewayConfig#parse}
+ * before it is returned, so the node never writes a config it cannot start with.
+ */
+public final class ConfigEdits {
+    /** Keys a recipe may set. Never the hub link, tokens, trust, role, automatic apply or TLS material. */
+    public static final List<String> RECIPE_KEYS = List.of("listen", "memoryBudgetMB", "queueSize", "keepAwake",
+            "idleUnloadMinutes", "requestTimeoutSeconds", "maxImageSide");
+
+    private ConfigEdits() {}
+
+    /** A new config text and what changed. */
+    public static final class Edit {
+        public final String text;
+        public final List<String> changed, ignored;
+        Edit(String text, List<String> changed, List<String> ignored) { this.text = text; this.changed = changed; this.ignored = ignored; }
+    }
+
+    private static JSONObject parse(String conf) throws ConfigException {
+        if (conf == null || conf.trim().isEmpty()) return new JSONObject();
+        try { return new JSONObject(conf); } catch (JSONException e) { throw new ConfigException("gateway.conf is not valid JSON: " + e.getMessage()); }
+    }
+
+    /**
+     * The config after pairing: role node, a websocket hub link to {@code wsUrl} (with {@code certSha256} when the
+     * pairing payload pinned the hub's certificate) and no token (the token lives in the vault and is supplied as
+     * {@code vaultToken} when the config is read). {@code trust} are publisher keys verified out of band (or
+     * confirmed by the user); they are added to {@code trustedPublishers}, never replacing configured ones.
+     * {@code autoApplyRecipes} is set explicitly: callers pass true only when the publisher keys were verified out of
+     * band and the pairing was started on the device or by its owner's provisioning file.
+     */
+    public static Edit paired(String conf, String wsUrl, String certSha256, String hubName, JSONArray trust, boolean autoApplyRecipes,
+                              String vaultToken, String defaultName) throws ConfigException {
+        JSONObject o = parse(conf);
+        List<String> changed = new ArrayList<>();
+        try {
+            o.put("role", "node");
+            JSONObject hub = new JSONObject().put("url", wsUrl).put("transport", "websocket");
+            if (certSha256 != null) hub.put("certSha256", certSha256);
+            o.put("hub", hub);
+            changed.add("role");
+            changed.add("hub");
+            o.put("autoApplyRecipes", autoApplyRecipes);
+            changed.add("autoApplyRecipes");
+            if (addPublishers(o, trust)) changed.add("trustedPublishers");
+            o.put("_pairedWith", hubName == null ? "hub" : hubName);
+        } catch (JSONException e) { throw new IllegalStateException(e); }
+        return validated(o, changed, new ArrayList<>(), vaultToken, defaultName);
+    }
+
+    /** Adds publisher keys the user confirmed by fingerprint. */
+    public static Edit trustPublishers(String conf, JSONArray keys, String vaultToken, String defaultName) throws ConfigException {
+        JSONObject o = parse(conf);
+        List<String> changed = new ArrayList<>();
+        if (addPublishers(o, keys)) changed.add("trustedPublishers");
+        return validated(o, changed, new ArrayList<>(), vaultToken, defaultName);
+    }
+
+    /** Sets one top-level key (e.g. "autoApplyRecipes" after the user enabled it in the app). */
+    public static Edit set(String conf, String key, Object value, String vaultToken, String defaultName) throws ConfigException {
+        JSONObject o = parse(conf);
+        try { o.put(key, value); } catch (JSONException e) { throw new IllegalStateException(e); }
+        return validated(o, new ArrayList<>(List.of(key)), new ArrayList<>(), vaultToken, defaultName);
+    }
+
+    /** The config after a local pairing reset: no hub link (and no automatic recipes); not validated, it may not start. */
+    public static String resetPairing(String conf) throws ConfigException {
+        JSONObject o = parse(conf);
+        o.remove("hub");
+        o.remove("_pairedWith");
+        o.remove("autoApplyRecipes");
+        try { return o.toString(2); } catch (JSONException e) { throw new IllegalStateException(e); }
+    }
+
+    private static boolean addPublishers(JSONObject o, JSONArray add) throws ConfigException {
+        if (add == null || add.length() == 0) return false;
+        try { TrustedPublishers.parse(add); } catch (IllegalArgumentException e) { throw new ConfigException("publisher keys: " + e.getMessage()); }
+        JSONArray cur = o.optJSONArray("trustedPublishers");
+        if (cur == null) cur = new JSONArray();
+        List<String> have = TrustedPublishers.parse(cur).keyIds();
+        boolean changed = false;
+        for (int i = 0; i < add.length(); i++) {
+            JSONObject k = add.optJSONObject(i);
+            String id = TrustedPublishers.parse(new JSONArray().put(k)).keyIds().get(0);
+            if (have.contains(id)) continue;
+            cur.put(k);
+            have.add(id);
+            changed = true;
+        }
+        try { o.put("trustedPublishers", cur); } catch (JSONException e) { throw new IllegalStateException(e); }
+        return changed;
+    }
+
+    /** Merges a recipe's {@code node.config}: only {@link #RECIPE_KEYS}; anything else is reported as ignored. */
+    public static Edit mergeRecipe(String conf, JSONObject recipeConfig, String vaultToken, String defaultName) throws ConfigException {
+        JSONObject o = parse(conf);
+        List<String> changed = new ArrayList<>(), ignored = new ArrayList<>();
+        if (recipeConfig != null) for (Iterator<String> it = recipeConfig.keys(); it.hasNext(); ) {
+            String k = it.next();
+            if (!RECIPE_KEYS.contains(k)) { ignored.add(k); continue; }
+            Object v = recipeConfig.opt(k);
+            if (v != null && v.equals(o.opt(k))) continue;
+            try { o.put(k, v); } catch (JSONException e) { throw new IllegalStateException(e); }
+            changed.add(k);
+        }
+        return validated(o, changed, ignored, vaultToken, defaultName);
+    }
+
+    private static Edit validated(JSONObject o, List<String> changed, List<String> ignored, String vaultToken, String defaultName) throws ConfigException {
+        String text;
+        try { text = o.toString(2); } catch (JSONException e) { throw new IllegalStateException(e); }
+        GatewayConfig.parse(text, defaultName, vaultToken, null); // throws with the reason
+        return new Edit(text, changed, ignored);
+    }
+}

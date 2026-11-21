@@ -1,0 +1,11 @@
+# Sample images (live demo)
+
+All four photos are dedicated to the public domain under **CC0 1.0** (no attribution required; credited anyway).
+They were downloaded from Wikimedia Commons, resized to 640×480 and re-encoded as JPEG. Metadata was stripped.
+
+| File | Source | Author | Licence |
+|---|---|---|---|
+| `dog.jpg` | <https://commons.wikimedia.org/wiki/File:Golden-retriever-dog.jpg> (via publicdomainpictures.net) | Karen Arnold | CC0 |
+| `cat.jpg` | <https://commons.wikimedia.org/wiki/File:Young_tabby_cat_keeping_watch.jpg> | W.carter | CC0 |
+| `espresso.jpg` | <https://commons.wikimedia.org/wiki/File:Espresso_Coffee_01.jpg> | Jubair1985 | CC0 |
+| `bananas.jpg` | <https://commons.wikimedia.org/wiki/File:Bunch_of_bananas_on_sale.jpg> | Wilfredor | CC0 |

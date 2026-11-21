@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <item name="kv_row" type="id" />
+    <item name="kv_line" type="id" />
+    <item name="action_primary" type="id" />
+    <item name="action_secondary" type="id" />
+    <item name="action_tertiary" type="id" />
+</resources>

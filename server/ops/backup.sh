@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Back up the hub's data volume on the Docker host (run there, as a docker-group user):
+#   ~/ai-gateway/ops/backup.sh [--tag nightly|predeploy] [--force]
+# Steps:
+#  1. Take a consistent SQLite snapshot of /data/hub.db (VACUUM INTO, safe while the hub runs) in a throwaway
+#     sqlite3 container that runs as the hub's uid. Run PRAGMA integrity_check on it, and fail unless it says "ok".
+#  2. Mirror the package store into $BACKUP_DIR/packages/<id>/<version>/. Versions never change in place, so each
+#     one is copied once and checked against its .index.json sha256 list. With AIGW_BACKUP_PACKAGES_INLINE=1 the
+#     blobs also go into every archive. That is off by default because a small root disk may not hold many copies
+#     of the package store (hundreds of MB).
+#  3. Write $BACKUP_DIR/ai-gateway-<tag>-<UTC date>.tar.gz: hub.db, the audit JSONL (if AIGW_AUDIT_JSONL is set on
+#     the service), packages.txt (the id/version list it needs from the mirror), the package manifests, and
+#     MANIFEST.txt. Then re-extract hub.db from the finished archive and check its integrity again.
+#  4. Keep the newest $KEEP nightly and $KEEP_PREDEPLOY predeploy archives, and drop mirrored packages that no
+#     kept archive needs. Other files in $BACKUP_DIR (for example the manual hub-*.db copies) are left alone.
+#  5. Run the OFF-SITE HOOK (AIGW_BACKUP_OFFSITE_CMD), if set.
+# A nightly run exits 0 without doing anything when today's nightly archive already exists (unless --force). That
+# lets the systemd timer and the cron fallback both be scheduled. It exits non-zero on any failure. Output goes to
+# stdout/stderr, which reaches the journal under systemd (or systemd-cat from cron).
+# The archive holds the credits ledger and the ticket signing private key, so it is written 0600.
+# The admin key and the key pepper are Docker secrets and are NOT in it (see docs/SERVER.md "Backup and restore").
+# Settings: environment, or ~/.config/ai-gateway/backup.env (KEY=value lines).
+set -euo pipefail
+umask 077
+
+CONF=${AIGW_BACKUP_CONF:-$HOME/.config/ai-gateway/backup.env}
+# shellcheck disable=SC1090
+[ -f "$CONF" ] && . "$CONF"
+
+BACKUP_DIR=${AIGW_BACKUP_DIR:-$HOME/ai-gateway/backups}
+VOLUME=${AIGW_BACKUP_VOLUME:-ai-gateway_ai-gateway-data}
+SERVICE=${AIGW_BACKUP_SERVICE:-ai-gateway_hub}
+KEEP=${AIGW_BACKUP_KEEP:-14}
+KEEP_PREDEPLOY=${AIGW_BACKUP_KEEP_PREDEPLOY:-5}
+PACKAGES_INLINE=${AIGW_BACKUP_PACKAGES_INLINE:-0}
+HUB_UID=65532                                   # the hub image's nonroot user; owns every file in the volume
+# ---- OFF-SITE HOOK (target not decided yet: NAS, R2 or B2) ------------------------------------------------------
+# A shell command run as: bash -c "$AIGW_BACKUP_OFFSITE_CMD" offsite <archive> <packages-mirror-dir>
+# It must encrypt before the data leaves the box, e.g. in backup.env:
+#   AIGW_BACKUP_OFFSITE_CMD='age -r age1... -o "$1.age" "$1" && rclone copy "$1.age" b2:aigw/ && rm "$1.age" &&
+#                            rclone sync "$2" b2:aigw/packages'
+# Empty = no off-site copy (the default today). A failing hook makes the run fail; the local archive stays.
+OFFSITE_CMD=${AIGW_BACKUP_OFFSITE_CMD:-}
+# ------------------------------------------------------------------------------------------------------------------
+TOOLS_BASE=alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+TOOLS_DOCKERFILE="FROM $TOOLS_BASE
+RUN apk add --no-cache sqlite jq"
+TOOLS_IMAGE="aigw-backup-tools:$(printf '%s' "$TOOLS_DOCKERFILE" | sha256sum | cut -c1-12)"
+
+TAG=nightly; FORCE=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --tag) TAG=${2:?--tag needs a value}; shift ;;
+    --force) FORCE=1 ;;
+    -h|--help) sed -n '3,25p' "$0"; exit 0 ;;
+    *) echo "unknown option $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+case "$TAG" in nightly|predeploy) ;; *) echo "--tag must be nightly or predeploy" >&2; exit 2 ;; esac
+case "$KEEP$KEEP_PREDEPLOY" in *[!0-9]*) echo "AIGW_BACKUP_KEEP* must be numbers" >&2; exit 2 ;; esac
+[ "$KEEP" -ge 1 ] && [ "$KEEP_PREDEPLOY" -ge 1 ] || { echo "AIGW_BACKUP_KEEP* must be at least 1" >&2; exit 2; }
+
+log() { echo "ai-gateway-backup[$TAG]: $*"; }
+die() { echo "ai-gateway-backup[$TAG]: FAILED: $*" >&2; exit 1; }
+
+mkdir -p "$BACKUP_DIR/packages"
+chmod 700 "$BACKUP_DIR"
+exec 9>"$BACKUP_DIR/.lock"
+flock -n 9 || die "another backup is running"
+
+STAMP=$(date -u +%Y%m%d-%H%M%S)
+if [ "$TAG" = nightly ] && [ "$FORCE" = 0 ] && compgen -G "$BACKUP_DIR/ai-gateway-nightly-${STAMP%%-*}-*.tar.gz" >/dev/null; then
+  log "today's nightly archive already exists; nothing to do"
+  exit 0
+fi
+
+docker volume inspect "$VOLUME" >/dev/null 2>&1 || die "docker volume $VOLUME not found"
+if ! docker image inspect "$TOOLS_IMAGE" >/dev/null 2>&1; then
+  log "building $TOOLS_IMAGE from $TOOLS_BASE"
+  printf '%s\n' "$TOOLS_DOCKERFILE" | docker build -q -t "$TOOLS_IMAGE" - >/dev/null || die "cannot build $TOOLS_IMAGE"
+fi
+
+HUB_IMAGE=$(docker service inspect "$SERVICE" --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' 2>/dev/null || echo "unknown (service $SERVICE not found)")
+AUDIT=$(docker service inspect "$SERVICE" --format '{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{println .}}{{end}}' 2>/dev/null \
+  | sed -n 's/^AIGW_AUDIT_JSONL=//p' | head -1 || true)
+case "$AUDIT" in
+  "") ;;
+  /data/*) ;;
+  *) log "WARNING: AIGW_AUDIT_JSONL=$AUDIT is outside the volume; it is not backed up"; AUDIT="" ;;
+esac
+
+STAGE=$(mktemp -d "$BACKUP_DIR/.stage-$STAMP-XXXX")
+trap 'rm -rf "$STAGE"' EXIT
+
+# 1. SQLite snapshot. The volume is mounted read-write because a WAL reader must be able to use hub.db-shm. The
+#    container runs as the hub's uid, so any -wal/-shm file sqlite creates keeps the hub's ownership. The source
+#    database is never written. The container reads its script from stdin and streams the snapshot out as a tar.
+log "snapshot of hub.db from $VOLUME (hub image: $HUB_IMAGE)"
+docker run --rm -i --network none --user "$HUB_UID:$HUB_UID" --tmpfs "/work:rw,size=2g,uid=$HUB_UID,mode=0700" \
+  -v "$VOLUME:/data" -e AUDIT="$AUDIT" "$TOOLS_IMAGE" sh -eus <<'SH' | tar -C "$STAGE" -xf - || die "snapshot or integrity_check failed"
+sqlite3 -bail /data/hub.db "VACUUM INTO '/work/hub.db'" >&2
+r=$(sqlite3 /work/hub.db "PRAGMA integrity_check")
+[ "$r" = ok ] || { echo "integrity_check on snapshot: $r" >&2; exit 3; }
+sqlite3 /work/hub.db "SELECT 'sqlite ' || sqlite_version() || ', ' || count(*) || ' tables' FROM sqlite_master WHERE type='table'" > /work/sqlite.txt
+set -- hub.db sqlite.txt
+if [ -n "$AUDIT" ] && [ -f "$AUDIT" ]; then cp "$AUDIT" /work/audit.jsonl; set -- "$@" audit.jsonl; fi
+tar -C /work -cf - "$@"
+SH
+[ -s "$STAGE/hub.db" ] || die "empty snapshot"
+log "snapshot integrity_check ok ($(cat "$STAGE/sqlite.txt"))"
+
+# 2. Package mirror. Root is needed to read the 0750 store and to hand the copies to this user; the volume is
+#    read-only for this step.
+log "syncing package mirror $BACKUP_DIR/packages"
+docker run --rm -i --network none -v "$VOLUME:/data:ro" -v "$BACKUP_DIR/packages:/mirror" \
+  -e OWNER="$(id -u):$(id -g)" "$TOOLS_IMAGE" sh -eus <<'SH' > "$STAGE/packages.txt" || die "package mirror failed"
+trap 'rm -rf /mirror/.incoming; chown -R "$OWNER" /mirror' EXIT
+cd /data/packages
+for d in */*/; do
+  d=${d%/}
+  [ -d "$d" ] || continue
+  [ -f "$d/.index.json" ] || { echo "skipping $d: no .index.json (upload in progress?)" >&2; continue; }
+  echo "$d"
+  [ -f "/mirror/$d/.complete" ] && continue
+  tmp="/mirror/.incoming/$d"; rm -rf "$tmp"; mkdir -p "$tmp"; cp -a "$d/." "$tmp/"
+  ( cd "$tmp" && jq -r '.files[] | "\(.sha256)  \(.name)"' .index.json | sha256sum -c >/dev/null ) \
+    || { echo "sha256 mismatch while mirroring $d" >&2; exit 4; }
+  mkdir -p "/mirror/${d%/*}"; rm -rf "/mirror/$d"; mv "$tmp" "/mirror/$d"; touch "/mirror/$d/.complete"
+  echo "mirrored $d" >&2
+done
+SH
+while read -r d; do
+  mkdir -p "$STAGE/packages-meta/$d"
+  cp "$BACKUP_DIR/packages/$d/manifest.json" "$BACKUP_DIR/packages/$d/.index.json" "$STAGE/packages-meta/$d/"
+done < "$STAGE/packages.txt"
+log "packages: $(wc -l < "$STAGE/packages.txt") versions ($(du -sh "$BACKUP_DIR/packages" | cut -f1) mirrored)"
+
+# 3. Archive.
+cat > "$STAGE/MANIFEST.txt" <<EOF
+ai-gateway hub backup
+created:        $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(hostname)
+tag:            $TAG
+hub image:      $HUB_IMAGE
+volume:         $VOLUME
+hub.db:         $(stat -c %s "$STAGE/hub.db") bytes, integrity_check ok, $(cat "$STAGE/sqlite.txt")
+audit.jsonl:    ${AUDIT:-not configured (the audit table is inside hub.db)}
+packages:       $(if [ "$PACKAGES_INLINE" = 1 ]; then echo "inline under packages/"; else echo "listed in packages.txt; blobs in the mirror $BACKUP_DIR/packages"; fi)
+NOT included:   the Docker secrets ai_gateway_admin_key and ai_gateway_key_pepper. Without the pepper,
+                every API key in hub.db is useless. Keep both in the password manager.
+restore:        docs/SERVER.md "Backup and restore"
+EOF
+rm -f "$STAGE/sqlite.txt"
+NAME="ai-gateway-$TAG-$STAMP.tar.gz"
+OUT="$BACKUP_DIR/$NAME"
+members=(MANIFEST.txt hub.db packages.txt packages-meta)
+[ -f "$STAGE/audit.jsonl" ] && members+=(audit.jsonl)
+if [ "$PACKAGES_INLINE" = 1 ]; then          # hard links: same filesystem, no extra space
+  while read -r d; do
+    mkdir -p "$STAGE/packages/${d%/*}"; cp -al "$BACKUP_DIR/packages/$d" "$STAGE/packages/$d"
+  done < "$STAGE/packages.txt"
+  members+=(packages)
+fi
+tar -czf "$OUT.part" --exclude .complete -C "$STAGE" "${members[@]}"
+mv "$OUT.part" "$OUT"
+chmod 600 "$OUT"
+
+# Re-verify the finished archive, not the staging copy.
+docker run --rm -i --network none --tmpfs /work:rw,size=2g "$TOOLS_IMAGE" sh -euc '
+  tar -C /work -xzf - hub.db
+  r=$(sqlite3 /work/hub.db "PRAGMA integrity_check"); [ "$r" = ok ] || { echo "archive hub.db: $r" >&2; exit 3; }
+' < "$OUT" || { mv "$OUT" "$OUT.bad"; die "archive verification failed (kept as $OUT.bad)"; }
+log "wrote $OUT ($(du -h "$OUT" | cut -f1)), verified"
+
+# 4. Retention: archives by tag, then mirrored versions that no kept archive lists.
+prune() { # tag keep
+  local f
+  find "$BACKUP_DIR" -maxdepth 1 -name "ai-gateway-$1-*.tar.gz" -printf '%f\n' | sort -r | tail -n +"$(($2 + 1))" |
+    while read -r f; do log "pruning $f"; rm -f "$BACKUP_DIR/$f"; done
+}
+prune nightly "$KEEP"
+prune predeploy "$KEEP_PREDEPLOY"
+needed=$(for a in "$BACKUP_DIR"/ai-gateway-*.tar.gz; do tar -xzOf "$a" packages.txt; done | sort -u)
+for d in "$BACKUP_DIR"/packages/*/*/; do
+  [ -d "$d" ] || continue
+  rel=${d#"$BACKUP_DIR/packages/"}; rel=${rel%/}
+  if ! grep -qxF "$rel" <<<"$needed"; then log "pruning mirrored package $rel"; rm -rf "$d"; fi
+done
+find "$BACKUP_DIR/packages" -mindepth 1 -maxdepth 1 -type d -empty -delete
+
+# 5. Off-site hook.
+if [ -n "$OFFSITE_CMD" ]; then
+  log "running off-site hook"
+  bash -c "$OFFSITE_CMD" offsite "$OUT" "$BACKUP_DIR/packages" || die "off-site hook failed (local archive kept)"
+else
+  log "no off-site copy: AIGW_BACKUP_OFFSITE_CMD is not set"
+fi
+
+date -u +%s > "$BACKUP_DIR/.last-success"
+log "done"

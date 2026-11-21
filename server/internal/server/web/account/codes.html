@@ -1,0 +1,10 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<section class="card secret narrowish">
+  <h1>{{if .New}}Welcome, {{.User.Handle}}{{else}}New recovery codes{{end}}</h1>
+  <p>These recovery codes sign you in if you lose your passkey. Each works once. Save them somewhere safe now (a password manager or paper); they are not shown again{{if not .New}}, and your old codes no longer work{{end}}.</p>
+  <pre class="copy">{{range .Codes}}{{.}}
+{{end}}</pre>
+  <p><a href="/account">Continue</a></p>
+</section>
+{{end}}

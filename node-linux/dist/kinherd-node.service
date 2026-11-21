@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# systemd *user* unit for the Kinherd Linux node (node-linux/README.md).
+# Installed by `kinherd-node install-service` to ~/.config/systemd/user/kinherd-node.service; never needs root.
+# The node itself pauses on battery and while you use the machine (config.json "policy"); these settings make
+# sure that even while it serves it only gets CPU and disk time nobody else wants.
+[Unit]
+Description=Kinherd model node (serves only on AC power while the machine is idle)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=@BINARY@ run
+Restart=on-failure
+RestartSec=15
+# lowest priority: SCHED_IDLE, nice 19, idle I/O class; cgroup weights 1 (of 100 by default)
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+CPUWeight=1
+IOWeight=1
+# memory cap (needs the memory controller delegated to the user manager, the default with cgroup v2);
+# keep above config.json memoryLimitMB
+MemoryHigh=1280M
+MemoryMax=1536M
+MemorySwapMax=0
+NoNewPrivileges=yes
+LockPersonality=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

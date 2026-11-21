@@ -1,0 +1,44 @@
+# DCO check for pull requests (CONTRIBUTING.md, section 1): every commit of the pull request needs a
+# "Signed-off-by:" line that matches its author. Runs scripts/check-dco.sh from the base branch, never from the
+# pull request, and only reads the repository (no third-party action, no token with write access).
+name: dco
+
+on:
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dco:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the commit range below needs the history
+      - name: sign-off on every commit
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MG_BASE: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD: ${{ github.event.merge_group.head_sha }}
+          BASE_SHA: ${{ github.sha }}
+        run: |
+          case $EVENT in
+            pull_request) range="$PR_BASE..$PR_HEAD"; script_ref=$PR_BASE ;;
+            merge_group) range="$MG_BASE..$MG_HEAD"; script_ref=$MG_BASE ;;
+            *) range=HEAD; script_ref=$BASE_SHA ;;
+          esac
+          # the checker as it is on the base, so a pull request cannot change the check it is judged by
+          git show "$script_ref:scripts/check-dco.sh" > "$RUNNER_TEMP/check-dco.sh"
+          echo "commit range: $range"
+          bash "$RUNNER_TEMP/check-dco.sh" --range "$range" .

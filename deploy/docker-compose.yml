@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: Apache-2.0
+# Generic Docker Compose deployment of the hub (deploy/README.md). One container, one volume, configured from
+# the environment (deploy/.env, copied from .env.example):
+#   cd deploy && cp .env.example .env && chmod 600 .env   # fill the secrets, PUBLIC_BASE, AIGW_TRUSTED_PROXIES
+#   docker compose up -d --build
+#   curl -s localhost:8080/healthz
+# The API listens on 127.0.0.1:8080 only, for a TLS-terminating reverse proxy on the same machine (docs/SERVER.md
+# "Reverse proxy"). The LAN listener for nodes is off here; for LAN-first node links use the host-network override
+# (docker-compose.host.yml, recommended) or docker-compose.lan.yml. README "Client addresses and local-only"
+# explains why the trusted-proxy setting matters behind Docker's port forwarding.
+name: aigw
+
+services:
+  hub:
+    # Builds server/ from this checkout. To run a published image instead, set AIGW_IMAGE (pin it by digest) and
+    # start with `docker compose up -d --no-build`.
+    build:
+      context: ../server
+      args:
+        VERSION: ${VERSION:-dev}
+        COMMIT: ${COMMIT:-unknown}
+    image: ${AIGW_IMAGE:-kinherd-hub:local}
+    restart: unless-stopped
+    ports:
+      # API, OpenAI/Anthropic-compatible endpoints and dashboard: plain http, loopback only by default. Publish it
+      # on another address only for a reverse proxy that runs elsewhere, and bind it to that interface.
+      - "${AIGW_HTTP_PUBLISH:-127.0.0.1:8080}:8080"
+    environment:
+      AIGW_NAME: ${AIGW_NAME:-kinherd-hub}
+      AIGW_ADMIN_KEY: ${AIGW_ADMIN_KEY:?set AIGW_ADMIN_KEY in .env}
+      AIGW_KEY_PEPPER: ${AIGW_KEY_PEPPER:?set AIGW_KEY_PEPPER in .env}
+      PUBLIC_BASE: ${PUBLIC_BASE:-}
+      # The address the reverse proxy's connections arrive from, as the hub sees it. Behind Docker's port
+      # forwarding that is the gateway of the network below, NOT the proxy's own address (README).
+      AIGW_TRUSTED_PROXIES: ${AIGW_TRUSTED_PROXIES:?set AIGW_TRUSTED_PROXIES in .env (see deploy/README.md)}
+      AIGW_COOKIE_SECURE: ${AIGW_COOKIE_SECURE:-true}
+      AIGW_PUBLISHER_KEYS: ${AIGW_PUBLISHER_KEYS:-}
+      AIGW_TRUST_DEV_KEY: ${AIGW_TRUST_DEV_KEY:-false}
+      AIGW_REQUIRE_NODE_APPROVAL: ${AIGW_REQUIRE_NODE_APPROVAL:-true}
+      # No LAN listener and no mDNS on a bridge network; nodes connect over PUBLIC_BASE.
+      AIGW_LAN_LISTEN: "off"
+      AIGW_MDNS: "off"
+      # Prometheus metrics inside the container only; not published. Scrape it over an internal network.
+      METRICS_ADDR: ":9102"
+      AIGW_LOG_LEVEL: ${AIGW_LOG_LEVEL:-info}
+    volumes:
+      - hub-data:/data
+    healthcheck:
+      test: ["CMD", "/server", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    # The image is distroless and runs as uid 65532; nothing but /data needs to be writable.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+
+# A fixed subnet, so the gateway address (what the hub sees for forwarded connections) is known in advance.
+# Change both if the range is in use on your network.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${AIGW_SUBNET:-172.31.250.0/24}
+          gateway: ${AIGW_GATEWAY:-172.31.250.1}
+
+volumes:
+  hub-data:

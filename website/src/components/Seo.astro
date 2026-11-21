@@ -1,0 +1,55 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+import { site } from '../site.config';
+
+interface Props {
+  title: string;
+  description?: string;
+  /** Slug of the generated Open Graph image (src/pages/og/[slug].png.ts). */
+  ogImage?: string;
+  noindex?: boolean;
+  jsonLd?: Record<string, unknown>[];
+}
+
+const { title, description = site.description, ogImage = 'default', noindex = false, jsonLd = [] } = Astro.props;
+const fullTitle = title === site.name ? `${site.name}: ${site.tagline}` : `${title} · ${site.name}`;
+const canonical = new URL(Astro.url.pathname, Astro.site ?? site.url).href;
+const image = new URL(`/og/${ogImage}.png`, Astro.site ?? site.url).href;
+
+const org = {
+  '@context': 'https://schema.org',
+  '@type': 'Organization',
+  name: site.name,
+  url: Astro.site?.href ?? site.url,
+  logo: new URL('/favicon.svg', Astro.site ?? site.url).href,
+};
+const app = {
+  '@context': 'https://schema.org',
+  '@type': 'SoftwareApplication',
+  name: site.name,
+  applicationCategory: 'DeveloperApplication',
+  operatingSystem: 'Linux (Docker), Android',
+  description: site.description,
+  url: Astro.site?.href ?? site.url,
+  offers: { '@type': 'Offer', price: '0', priceCurrency: 'EUR', description: 'Free, self-hosted; no paid tiers' },
+};
+const ld = [org, app, ...jsonLd];
+---
+
+<title>{fullTitle}</title>
+<meta name="description" content={description} />
+<link rel="canonical" href={canonical} />
+{noindex && <meta name="robots" content="noindex" />}
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content={site.name} />
+<meta property="og:title" content={fullTitle} />
+<meta property="og:description" content={description} />
+<meta property="og:url" content={canonical} />
+<meta property="og:image" content={image} />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content={fullTitle} />
+<meta name="twitter:description" content={description} />
+<meta name="twitter:image" content={image} />
+<script type="application/ld+json" set:html={JSON.stringify(ld)} />

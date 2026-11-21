@@ -1,0 +1,15 @@
+# .gitleaksignore of the export: gitleaks findings checked by hand (OPEN-SOURCE-READINESS 3.1), one fingerprint
+# (file:rule:line) each. None is a secret in use: fixed sealing test vectors (the same JSON in five places; the
+# Python vector generator), the published Standard Webhooks signature vector, a fixed node token in a unit test, and per-run tokens of the e2e scripts and the
+# quickstart. A new finding, or a known one on another line, fails the gate: check it, then add or move the line.
+app/src/test/resources/sealing_vectors.json:generic-api-key:16
+client/src/test/resources/sealing_vectors.json:generic-api-key:16
+docs/QUICKSTART.md:generic-api-key:151
+node-linux/internal/sealing/testdata/vectors.json:generic-api-key:16
+node-linux/test/e2e.sh:generic-api-key:75
+sdk/python/aigw_sealing.py:generic-api-key:51
+sdk/python/testdata/sealing_vectors.json:generic-api-key:16
+server/internal/nodes/cancel_test.go:generic-api-key:48
+server/internal/server/events_test.go:generic-api-key:31
+server/scripts/e2e.sh:generic-api-key:20
+server/sealing/testdata/vectors.json:generic-api-key:16

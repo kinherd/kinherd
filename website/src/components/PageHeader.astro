@@ -1,0 +1,33 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+interface Props {
+  title: string;
+  lead?: string | undefined;
+  crumbs?: { href: string; label: string }[];
+}
+const { title, lead, crumbs = [] } = Astro.props;
+---
+
+<section class="border-b border-line">
+  <div class="container-page pt-10 pb-8 sm:pt-14 sm:pb-10">
+    {
+      crumbs.length > 0 && (
+        <nav aria-label="Breadcrumb" class="mb-4 text-sm text-muted">
+          <ol class="flex flex-wrap items-center gap-2">
+            {crumbs.map((c) => (
+              <li class="flex items-center gap-2">
+                <a href={c.href} class="hover:text-fg">
+                  {c.label}
+                </a>
+                <span aria-hidden="true">/</span>
+              </li>
+            ))}
+          </ol>
+        </nav>
+      )
+    }
+    <h1 class="max-w-3xl text-3xl font-semibold tracking-tight text-balance sm:text-4xl">{title}</h1>
+    {lead && <p class="mt-4 max-w-2xl text-lg text-muted">{lead}</p>}
+    <slot />
+  </div>
+</section>

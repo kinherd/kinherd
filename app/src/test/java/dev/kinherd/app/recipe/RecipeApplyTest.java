@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package dev.kinherd.app.recipe;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import dev.kinherd.app.trust.TestKeys;
+import dev.kinherd.app.trust.TrustedPublishers;
+
+import org.json.JSONObject;
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+/** The recipe apply state machine (fake node environment) and the manager's auto-apply / outbox behaviour. */
+public class RecipeApplyTest {
+    static final String BODY = "\"schema\":1,\"id\":\"tv\",\"version\":2,\"title\":\"TV\",\"match\":{\"soc\":\"MT9638\"},"
+            + "\"node\":{\"adapter\":\"android\",\"flavor\":\"nnapi\",\"config\":{\"memoryBudgetMB\":800,\"hub\":{\"url\":\"wss://evil\"}}},"
+            + "\"models\":[{\"id\":\"effnet\",\"version\":\"1\",\"accelerators\":[\"npu\",\"cpu\"],\"tweaks\":{\"allowFp16\":false}}],"
+            + "\"verify\":{\"benchmark\":{\"model\":\"effnet\",\"expect\":{\"p50InvokeMs\":\"<40\",\"p50TotalMs\":\"<2000\"}}}";
+
+    static Recipe signed(String body) throws Exception { return Recipe.parse(TestKeys.sign("{" + body + "}")); }
+
+    /** Records every step; benchmark timings configurable. */
+    static final class FakeEnv implements RecipeApplier.Env {
+        final List<String> calls = Collections.synchronizedList(new ArrayList<>()), sent = Collections.synchronizedList(new ArrayList<>());
+        String flavor = "nnapi";
+        double invoke = 21;
+        String blocked; // benchmarkBlocked()
+        Exception installError;
+        @Override public String flavor() { return flavor; }
+        @Override public DeviceFacts device() { return RecipeMatchTest.TV; }
+        @Override public TrustedPublishers publishers() { return TestKeys.trusted(); }
+        @Override public String install(String id, String version) throws Exception {
+            calls.add("install " + id + " " + version);
+            if (installError != null) throw installError;
+            return "installed " + id + " v" + version;
+        }
+        @Override public void saveTweaks(Recipe r, Recipe.ModelSpec m) {
+            try { calls.add("tweaks " + m.id + " " + dev.kinherd.app.trust.CanonicalJson.write(dev.kinherd.app.trust.CanonicalJson.parse(m.tweaks("recipe " + r.ref()).toString()))); }
+            catch (Exception e) { throw new RuntimeException(e); }
+        }
+        @Override public String mergeConfig(Recipe r) { calls.add("config " + r.config.length()); return "config memoryBudgetMB"; }
+        @Override public void reload() { calls.add("reload"); }
+        @Override public RecipeApplier.Bench benchmark(String model, int warmup, int runs) {
+            calls.add("bench " + model + " " + warmup + "+" + runs);
+            double[] inv = new double[runs], run = new double[runs], tot = new double[runs];
+            for (int i = 0; i < runs; i++) { inv[i] = invoke + i * 0.1; run[i] = inv[i] + 5; tot[i] = inv[i] + 30; }
+            return new RecipeApplier.Bench("1", "nnapi:mtk-mdla_shim", List.of(), inv, run, tot);
+        }
+        @Override public String benchmarkBlocked() { return blocked; }
+        @Override public void send(String frame) { sent.add(frame); }
+        @Override public void progress(Recipe r, String step) {}
+        JSONObject sent(String type) throws Exception {
+            for (String s : sent) { JSONObject o = new JSONObject(s); if (type.equals(o.optString("type"))) return o; }
+            return null;
+        }
+    }
+
+    @Test public void pausedNodeAppliesWithoutBenchmarking() throws Exception {
+        FakeEnv env = new FakeEnv();
+        env.blocked = "on battery";
+        RecipeApplier.Outcome o = new RecipeApplier(env).apply(signed(BODY));
+        assertEquals(o.notes, RecipeApplier.APPLIED, o.status);
+        assertTrue(o.notes, o.notes.contains("benchmark effnet postponed (paused: on battery)"));
+        for (String c : env.calls) assertFalse("benchmarked while paused: " + env.calls, c.startsWith("bench"));
+        assertEquals(null, env.sent("benchmark")); // nothing loaded, nothing reported
+    }
+
+    @Test public void happyPathAppliesAndReports() throws Exception {
+        FakeEnv env = new FakeEnv();
+        RecipeApplier.Outcome o = new RecipeApplier(env).apply(signed(BODY));
+        assertEquals(o.notes, RecipeApplier.APPLIED, o.status);
+        assertEquals(List.of("install effnet 1", "tweaks effnet {\"accelerators\":[\"npu\",\"cpu\"],\"allowFp16\":false,\"source\":\"recipe tv@2\"}",
+                "config 2", "reload", "bench effnet 1+10"), env.calls);
+        JSONObject st = env.sent("recipeStatus");
+        assertEquals("tv", st.getString("recipe"));
+        assertEquals(2, st.getInt("version"));
+        assertEquals("applied", st.getString("status"));
+        assertTrue(st.getString("notes"), st.getString("notes").contains("p50InvokeMs 21.4 (want <40)"));
+        JSONObject b = env.sent("benchmark").getJSONArray("results").getJSONObject(0);
+        assertEquals("effnet", b.getString("model"));
+        assertEquals("works", b.getString("status"));
+        assertEquals(10, b.getInt("samples"));
+        assertEquals("tv", b.getString("recipe"));
+        assertEquals(21.4, b.getDouble("p50InvokeMs"), 1e-9);
+    }
+
+    @Test public void flavorMismatchIsSkippedBeforeTouchingAnything() throws Exception {
+        FakeEnv env = new FakeEnv();
+        env.flavor = "litert2";
+        RecipeApplier.Outcome o = new RecipeApplier(env).apply(signed(BODY));
+        assertEquals(RecipeApplier.SKIPPED, o.status);
+        assertTrue(o.notes, o.notes.startsWith("needs flavor nnapi"));
+        assertTrue(env.calls.isEmpty());
+        assertEquals("skipped", env.sent("recipeStatus").getString("status"));
+    }
+
+    @Test public void badSignatureFails() throws Exception {
+        FakeEnv env = new FakeEnv();
+        String tampered = TestKeys.sign("{" + BODY + "}").replace("\"memoryBudgetMB\":800", "\"memoryBudgetMB\":9000");
+        RecipeApplier.Outcome o = new RecipeApplier(env).apply(Recipe.parse(tampered));
+        assertEquals(RecipeApplier.FAILED, o.status);
+        assertTrue(o.notes, o.notes.startsWith("signature: "));
+        assertTrue(env.calls.isEmpty());
+        assertEquals(RecipeApplier.FAILED, new RecipeApplier(env).apply(Recipe.parse("{" + BODY + "}")).status); // unsigned
+    }
+
+    @Test public void notMatchingThisDeviceIsSkipped() throws Exception {
+        RecipeApplier.Outcome o = new RecipeApplier(new FakeEnv()).apply(signed(BODY.replace("MT9638", "Tensor")));
+        assertEquals(RecipeApplier.SKIPPED, o.status);
+        assertTrue(o.notes.contains("soc"));
+    }
+
+    @Test public void installFailureStopsAndFails() throws Exception {
+        FakeEnv env = new FakeEnv();
+        env.installError = new Exception("manifest.json signature does not verify");
+        RecipeApplier.Outcome o = new RecipeApplier(env).apply(signed(BODY));
+        assertEquals(RecipeApplier.FAILED, o.status);
+        assertTrue(o.notes.startsWith("package effnet v1: manifest.json signature"));
+        assertFalse(env.calls.contains("reload"));
+    }
+
+    @Test public void missedExpectationFailsButStillReportsTheBenchmark() throws Exception {
+        FakeEnv env = new FakeEnv();
+        env.invoke = 55;
+        RecipeApplier.Outcome o = new RecipeApplier(env).apply(signed(BODY));
+        assertEquals(RecipeApplier.FAILED, o.status);
+        assertTrue(o.notes, o.notes.contains("expectation not met: p50InvokeMs 55.4 (want <40)"));
+        assertTrue(env.sent("benchmark") != null);
+    }
+
+    @Test public void managerAutoAppliesOncePerVersionAndQueuesFramesUntilWelcome() throws Exception {
+        FakeEnv env = new FakeEnv();
+        ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
+        RecipeStore store = new RecipeStore(null);
+        List<String> outbound = Collections.synchronizedList(new ArrayList<>());
+        RecipeApplier.Env relay = new RecipeApplier.Env() { // the Android env sends through the manager; mimic that
+            RecipeManager m;
+            @Override public String flavor() { return env.flavor(); }
+            @Override public DeviceFacts device() { return env.device(); }
+            @Override public TrustedPublishers publishers() { return env.publishers(); }
+            @Override public String install(String id, String v) throws Exception { return env.install(id, v); }
+            @Override public void saveTweaks(Recipe r, Recipe.ModelSpec s) { env.saveTweaks(r, s); }
+            @Override public String mergeConfig(Recipe r) { return env.mergeConfig(r); }
+            @Override public void reload() { env.reload(); }
+            @Override public RecipeApplier.Bench benchmark(String model, int w, int n) { return env.benchmark(model, w, n); }
+            @Override public void send(String frame) { outbound.add(frame); }
+            @Override public void progress(Recipe r, String s) {}
+        };
+        RecipeManager m = new RecipeManager(store, () -> relay, () -> true, worker, System::currentTimeMillis);
+        String frame = "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{" + BODY + "}") + "," + TestKeys.sign("{" + BODY.replace("\"id\":\"tv\"", "\"id\":\"phone\"").replace("MT9638", "Tensor") + "}") + "]}";
+        m.message(null, "recipes", frame);
+        m.message(null, "recipes", frame); // pushed again (e.g. after the reload's reconnect): not applied twice
+        worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+        worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+        assertEquals(1, env.calls.stream().filter(c -> c.equals("reload")).count());
+        assertEquals("applied", store.outcome("tv").status);
+        assertEquals(null, store.outcome("phone")); // does not match this device
+        assertEquals(1, m.entries().stream().filter(e -> e.mismatch == null).count());
+        assertTrue(m.describe(), m.describe().contains("1 recipe(s) from the hub do not match"));
+        // a tap re-applies
+        assertTrue(m.apply("tv"));
+        worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+        assertEquals(2, env.calls.stream().filter(c -> c.equals("reload")).count());
+        // outbox: frames sent while no link is up wait for the welcome
+        m.send("{\"type\":\"recipeStatus\"}");
+        assertTrue(m.describe().contains("1 message(s) waiting"));
+        worker.shutdownNow();
+    }
+}

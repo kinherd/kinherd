@@ -1,0 +1,54 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Neutral surface and status tokens. The one accent comes from site.config.ts (inlined as --brand-*).
+   Light: near-black on off-white. Dark: the same greys inverted, warm rather than blue-black. */
+:root,
+:root[data-theme='dark'] {
+  --c-bg: #161615;
+  --c-subtle: #1c1c1b;
+  --c-elevated: #1f1f1e;
+  --c-line: #2f2f2d;
+  --c-line-strong: #454441;
+  --c-fg: #ebeae6;
+  --c-muted: #a5a49e;
+  --c-works: #7cc68b;
+  --c-tweaks: #d9b45a;
+  --c-fails: #e58a80;
+  --c-works-bg: rgb(124 198 139 / 0.12);
+  --c-tweaks-bg: rgb(217 180 90 / 0.12);
+  --c-fails-bg: rgb(229 138 128 / 0.12);
+}
+
+:root[data-theme='light'] {
+  --c-bg: #fbfaf8;
+  --c-subtle: #f3f2ee;
+  --c-elevated: #ffffff;
+  --c-line: #e3e1dc;
+  --c-line-strong: #cfccc5;
+  --c-fg: #1b1b1a;
+  --c-muted: #5a5954;
+  --c-works: #2f6b3a;
+  --c-tweaks: #8a5a00;
+  --c-fails: #a3302a;
+  --c-works-bg: #eaf3ec;
+  --c-tweaks-bg: #f8f0dc;
+  --c-fails-bg: #f8e9e7;
+}
+
+/* Without JavaScript the system preference still applies. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    --c-bg: #fbfaf8;
+    --c-subtle: #f3f2ee;
+    --c-elevated: #ffffff;
+    --c-line: #e3e1dc;
+    --c-line-strong: #cfccc5;
+    --c-fg: #1b1b1a;
+    --c-muted: #5a5954;
+    --c-works: #2f6b3a;
+    --c-tweaks: #8a5a00;
+    --c-fails: #a3302a;
+    --c-works-bg: #eaf3ec;
+    --c-tweaks-bg: #f8f0dc;
+    --c-fails-bg: #f8e9e7;
+  }
+}

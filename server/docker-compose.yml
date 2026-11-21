@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# Plain Docker (non-swarm) example. For Docker Swarm see docs/SERVER.md "Deploy with Docker".
+#   cp .env.example .env   # fill AIGW_ADMIN_KEY / AIGW_KEY_PEPPER (openssl rand -hex 32)
+#   docker compose up -d --build
+services:
+  hub:
+    build:
+      context: .
+      args:
+        COMMIT: ${COMMIT:-unknown}
+    image: kinherd-hub:local
+    restart: unless-stopped
+    # Host networking: the hub listens on the host's :8080 (API + dashboard; put a reverse proxy or CDN in front) and
+    # :8443 (TLS, node endpoints only, for nodes on the LAN), sees the host's LAN addresses to advertise to nodes
+    # and can announce itself over mDNS, so nodes on the same network pair and connect without any address typed
+    # (docs/NODE_PROTOCOL.md "LAN-first"). Docker Desktop (macOS/Windows) needs host networking enabled in its
+    # settings; or replace this line with `ports: ["8080:8080", "8443:8443"]` and set AIGW_HOST_ADDRS to the
+    # machine's LAN address (no mDNS then).
+    network_mode: host
+    environment:
+      AIGW_NAME: ${AIGW_NAME:-home-hub}
+      AIGW_ADMIN_KEY: ${AIGW_ADMIN_KEY:?set AIGW_ADMIN_KEY in .env}
+      AIGW_KEY_PEPPER: ${AIGW_KEY_PEPPER:?set AIGW_KEY_PEPPER in .env}
+      AIGW_TRUSTED_PROXIES: ${AIGW_TRUSTED_PROXIES:-}   # e.g. the reverse proxy address
+      PUBLIC_BASE: ${PUBLIC_BASE:-}
+      AIGW_PUBLISHER_KEYS: ${AIGW_PUBLISHER_KEYS:-}     # your publisher public key(s), comma-separated (docs/QUICKSTART.md)
+      AIGW_TRUST_DEV_KEY: ${AIGW_TRUST_DEV_KEY:-true}   # the repository's DEV key; false on a hub you rely on
+      METRICS_ADDR: "127.0.0.1:9102"   # loopback only (host networking)
+      # LAN-first overrides, all optional: AIGW_LAN_LISTEN (off | :9443), AIGW_HOST_ADDRS, AIGW_MDNS (off)
+      AIGW_COOKIE_SECURE: ${AIGW_COOKIE_SECURE:-true}
+      # OPENAI_API_KEY: ${OPENAI_API_KEY:-}             # with openai.providers in a config file
+    volumes:
+      - hub-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+volumes:
+  hub-data:

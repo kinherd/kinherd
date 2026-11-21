@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package llm
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// MaxAnswer bounds a non-streamed answer read from llama-server.
+const MaxAnswer = 16 << 20
+
+// Usage is the token count of one chat request.
+type Usage struct {
+	Prompt, Completion int64
+}
+
+// Answer is one chat request's result, shaped like the node API's: Status and Body (an OpenAI chat.completion, or
+// the error object), RetryAfter for 429/503, Usage when the server reported it.
+type Answer struct {
+	Status     int
+	Body       json.RawMessage
+	RetryAfter int
+	Usage      *Usage
+}
+
+func errAnswer(status int, code, msg string, retry int) Answer {
+	b, _ := json.Marshal(map[string]any{"error": map[string]string{"code": code, "message": msg}})
+	return Answer{Status: status, Body: b, RetryAfter: retry}
+}
+
+// ErrStopped is returned by an emit function to stop a stream (the hub went away).
+var ErrStopped = errors.New("stream stopped")
+
+// Tool definitions are bounded (the hub checks the same, docs/LLM.md "Tool calls"): every tool is part of each
+// prompt, so a huge list would only fill the context and the node's memory.
+const (
+	MaxTools      = 128
+	MaxToolsBytes = 256 << 10
+)
+
+// CheckTools validates an OpenAI tools array: absent or null is fine; otherwise at most MaxTools function tools
+// with a name, MaxToolsBytes of JSON together.
+func CheckTools(raw json.RawMessage) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	if len(raw) > MaxToolsBytes {
+		return fmt.Errorf("tools: at most %d KiB of tool definitions", MaxToolsBytes>>10)
+	}
+	var tools []struct {
+		Type     string `json:"type"`
+		Function *struct {
+			Name string `json:"name"`
+		} `json:"function"`
+	}
+	if json.Unmarshal(raw, &tools) != nil {
+		return errors.New("tools: an array of {type: \"function\", function: {name, description, parameters}}")
+	}
+	if len(tools) > MaxTools {
+		return fmt.Errorf("tools: at most %d tools", MaxTools)
+	}
+	for i, t := range tools {
+		if t.Type != "function" || t.Function == nil || t.Function.Name == "" {
+			return fmt.Errorf("tools[%d]: {type: \"function\", function: {name, …}} required", i)
+		}
+	}
+	return nil
+}
+
+// HasImages reports whether an OpenAI chat request has image_url content parts.
+func HasImages(body []byte) bool {
+	var req struct {
+		Messages []struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return false
+	}
+	for _, m := range req.Messages {
+		var parts []struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(m.Content, &parts) == nil {
+			for _, p := range parts {
+				if p.Type == "image_url" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// Chat runs one OpenAI chat completion request on the model. With emit nil the answer is the whole completion;
+// otherwise llama-server streams and every chat.completion.chunk with choices goes to emit (usage stripped), and
+// the answer body is a summary {"object":"chat.completion","usage":…}. At most Parallel requests run at once and
+// queue more wait; beyond that the answer is 429 busy.
+func (s *Server) Chat(ctx context.Context, body []byte, queue int, emit func(chunk json.RawMessage) error) Answer {
+	s.mu.Lock()
+	state, why, base := s.state, s.err, s.base
+	s.mu.Unlock()
+	switch state { // the reason (llama-server's output) stays in the log and status.json, never in answers
+	case StateLoaded:
+	case StateLoading:
+		return errAnswer(503, "unavailable", "model "+s.ID+" is loading", 10)
+	default:
+		s.Log.Debug("chat refused: model not running", "state", state, "why", why)
+		return errAnswer(503, "unavailable", "model "+s.ID+" is not available right now", 30)
+	}
+	var req map[string]json.RawMessage
+	if err := json.Unmarshal(body, &req); err != nil || len(req["messages"]) == 0 {
+		return errAnswer(400, "bad_request", "body must be an OpenAI chat completion request with messages", 0)
+	}
+	if err := CheckTools(req["tools"]); err != nil {
+		return errAnswer(400, "bad_request", err.Error(), 0)
+	}
+	if !s.vision() && HasImages(body) {
+		return errAnswer(400, "bad_request", "model "+s.ID+" does not take images (configure its mmproj, docs/LLM.md)", 0)
+	}
+	if int(s.queued.Load()) >= max(queue, 0) {
+		select {
+		case s.sem <- struct{}{}: // a free slot after all
+			defer func() { <-s.sem }()
+			return s.do(ctx, base, req, emit)
+		default:
+			return errAnswer(429, "busy", "model "+s.ID+" queue full, retry shortly", 1)
+		}
+	}
+	s.queued.Add(1)
+	select {
+	case s.sem <- struct{}{}:
+		s.queued.Add(-1)
+	case <-ctx.Done():
+		s.queued.Add(-1)
+		return errAnswer(504, "timeout", "timed out waiting for the model", 0)
+	}
+	defer func() { <-s.sem }()
+	return s.do(ctx, base, req, emit)
+}
+
+func (s *Server) do(ctx context.Context, base string, req map[string]json.RawMessage, emit func(json.RawMessage) error) Answer {
+	timeout := time.Duration(s.RequestTimeoutSec) * time.Second
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for k := range req { // only documented OpenAI fields reach llama-server (no slots, grammars, n_probs, …)
+		if !allowedFields[k] {
+			delete(req, k)
+		}
+	}
+	req["model"], _ = json.Marshal(s.ID)
+	limit := s.maxTokens()
+	n := limit
+	for _, k := range []string{"max_tokens", "max_completion_tokens"} {
+		var v int64
+		if json.Unmarshal(req[k], &v) == nil && v > 0 {
+			n = min(n, v)
+		}
+		delete(req, k)
+	}
+	req["max_tokens"], _ = json.Marshal(n)
+	if emit != nil {
+		req["stream"] = json.RawMessage("true")
+		req["stream_options"] = json.RawMessage(`{"include_usage":true}`)
+	}
+	b, _ := json.Marshal(req)
+	hreq, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/chat/completions", bytes.NewReader(b))
+	hreq.Header.Set("Content-Type", "application/json")
+	if emit != nil {
+		hreq.Header.Set("Accept", "text/event-stream")
+	}
+	res, err := s.client.Do(hreq)
+	if err != nil {
+		if ctx.Err() != nil {
+			return errAnswer(504, "timeout", "request timed out", 0)
+		}
+		s.Log.Warn("model server unreachable", "err", err)
+		return errAnswer(503, "unavailable", "model "+s.ID+" is not available right now", 5)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return s.upstreamError(res)
+	}
+	if emit == nil {
+		out, err := io.ReadAll(io.LimitReader(res.Body, MaxAnswer+1))
+		if err != nil || len(out) > MaxAnswer {
+			return errAnswer(502, "internal", "model server answer unreadable or too large", 0)
+		}
+		var c struct {
+			Usage *openAIUsage `json:"usage"`
+		}
+		if json.Unmarshal(out, &c) != nil {
+			return errAnswer(502, "internal", "model server answered without JSON", 0)
+		}
+		return Answer{Status: 200, Body: out, Usage: c.Usage.usage()}
+	}
+	return s.relay(ctx, res.Body, emit)
+}
+
+type openAIUsage struct {
+	Prompt     int64 `json:"prompt_tokens"`
+	Completion int64 `json:"completion_tokens"`
+}
+
+func (u *openAIUsage) usage() *Usage {
+	if u == nil {
+		return nil
+	}
+	return &Usage{Prompt: u.Prompt, Completion: u.Completion}
+}
+
+// relay reads llama-server's event stream and hands each chunk with choices to emit.
+func (s *Server) relay(ctx context.Context, r io.Reader, emit func(json.RawMessage) error) Answer {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64<<10), 4<<20)
+	var usage *Usage
+	var id string
+	done := false
+	chunks := int64(0) // llama-server streams about one token per chunk
+	for sc.Scan() {
+		line := sc.Text()
+		data, ok := strings.CutPrefix(line, "data:")
+		if !ok {
+			continue
+		}
+		data = strings.TrimSpace(data)
+		if data == "[DONE]" {
+			done = true
+			break
+		}
+		var c map[string]json.RawMessage
+		if json.Unmarshal([]byte(data), &c) != nil {
+			continue
+		}
+		if e, ok := c["error"]; ok {
+			s.Log.Warn("model server error mid-stream", "error", string(e))
+			a := errAnswer(500, "internal", "inference failed", 0)
+			a.Usage = partial(usage, chunks)
+			return a
+		}
+		if u, ok := c["usage"]; ok {
+			var ou *openAIUsage
+			if json.Unmarshal(u, &ou) == nil && ou != nil {
+				usage = ou.usage()
+			}
+			delete(c, "usage")
+		}
+		if id == "" {
+			_ = json.Unmarshal(c["id"], &id)
+		}
+		var choices []json.RawMessage
+		if json.Unmarshal(c["choices"], &choices) != nil || len(choices) == 0 {
+			continue
+		}
+		out, _ := json.Marshal(c)
+		if err := emit(out); err != nil {
+			a := errAnswer(499, "canceled", "the hub stopped the stream", 0)
+			a.Usage = partial(usage, chunks)
+			return a
+		}
+		chunks++
+	}
+	if !done {
+		a := errAnswer(504, "timeout", "request timed out", 0)
+		if ctx.Err() == nil {
+			s.Log.Warn("model server ended the stream early", "err", sc.Err())
+			a = errAnswer(502, "internal", "inference failed", 0)
+		}
+		a.Usage = partial(usage, chunks)
+		return a
+	}
+	sum := map[string]any{"object": "chat.completion", "id": id, "model": s.ID, "created": time.Now().Unix()}
+	if usage != nil {
+		sum["usage"] = map[string]int64{"prompt_tokens": usage.Prompt, "completion_tokens": usage.Completion, "total_tokens": usage.Prompt + usage.Completion}
+	}
+	b, _ := json.Marshal(sum)
+	return Answer{Status: 200, Body: b, Usage: usage}
+}
+
+// partial is the usage of a stream that ended early: what the server reported, else one token per chunk sent
+// (the prompt is unknown then; the hub adds its own estimate).
+func partial(u *Usage, chunks int64) *Usage {
+	if u != nil {
+		return u
+	}
+	return &Usage{Completion: chunks}
+}
+
+// allowedFields are the OpenAI chat request fields passed to llama-server.
+var allowedFields = map[string]bool{
+	"model": true, "messages": true, "max_tokens": true, "max_completion_tokens": true, "temperature": true, "top_p": true,
+	"stop": true, "seed": true, "presence_penalty": true, "frequency_penalty": true, "logit_bias": true, "logprobs": true,
+	"top_logprobs": true, "response_format": true, "tools": true, "tool_choice": true, "parallel_tool_calls": true,
+	"user": true, "n": true,
+}
+
+// upstreamError maps llama-server's error answer to the node API's: a request error keeps llama-server's message
+// (e.g. the context is too small), anything else is logged and answered generically.
+func (s *Server) upstreamError(res *http.Response) Answer {
+	b, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+	var e struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	msg := strings.TrimSpace(string(b))
+	if json.Unmarshal(b, &e) == nil && e.Error.Message != "" {
+		msg = e.Error.Message
+	}
+	if len(msg) > 500 {
+		msg = msg[:500]
+	}
+	switch res.StatusCode {
+	case 400, 413:
+		return errAnswer(res.StatusCode, map[int]string{400: "bad_request", 413: "payload_too_large"}[res.StatusCode], msg, 0)
+	case 429:
+		return errAnswer(429, "busy", msg, 1)
+	case 503:
+		return errAnswer(503, "unavailable", "model "+s.ID+" is busy or loading", 5)
+	default:
+		s.Log.Warn("model server error", "status", res.StatusCode, "message", msg)
+		return errAnswer(500, "internal", "inference failed", 0)
+	}
+}

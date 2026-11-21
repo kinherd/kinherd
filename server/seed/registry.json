@@ -1,0 +1,52 @@
+{
+  "version": 2,
+  "devices": [
+    {
+      "name": "TCL Smart TV Pro",
+      "manufacturer": "TCL",
+      "model": "Smart TV Pro",
+      "soc": "MediaTek MT9689",
+      "os": "Google TV (Android 14)",
+      "ramMB": 2458,
+      "accelerators": ["npu", "gpu", "cpu"],
+      "notes": "4× Cortex-A73 @ 1.39 GHz, 32-bit userspace, 2.4 GB RAM (~700 MB free), Mali-G52 GPU, MDLA NPU via NNAPI (mtk-mdla_shim). Suspends ~3 min after power-off."
+    },
+    {
+      "name": "Google Pixel 7 Pro",
+      "manufacturer": "Google",
+      "model": "Pixel 7 Pro",
+      "soc": "Google Tensor G2",
+      "os": "Android",
+      "ramMB": 12288,
+      "accelerators": ["gpu", "npu", "cpu"],
+      "notes": "Mali-G710 GPU, 12 GB RAM."
+    }
+  ],
+  "models": [
+    {"id": "efficientnet-lite4-int8", "version": "1.0.0", "task": "image-classification", "sizeMB": 14.3, "source": "TensorFlow EfficientNet-Lite", "license": "Apache-2.0", "memoryMB": 60, "runtime": "litert", "accelerators": ["npu", "cpu"], "compute": {"gflopsPerInvoke": 5.108, "invokesPerRequest": 1, "weightDtype": "int8", "quant": "int8", "weightsMB": 12.5, "peakActivationMB": 3.9, "ops": ["CONV_2D", "DEPTHWISE_CONV_2D"], "delegates": {"xnnpack": true, "nnapi": true, "gpu": false}, "source": "measured: tools/tflite_compute.py on efficientnet_lite4_int8.tflite (sha256 f526c4af…)"}},
+    {"id": "efficientnet-lite2-int8", "version": "1.0.0", "task": "image-classification", "sizeMB": 6.9, "source": "TensorFlow EfficientNet-Lite", "license": "Apache-2.0", "memoryMB": 40, "runtime": "litert", "accelerators": ["npu", "cpu"], "compute": {"gflopsPerInvoke": 1.6, "invokesPerRequest": 1, "weightDtype": "int8", "quant": "int8", "weightsMB": 5.8, "peakActivationMB": 2.2, "ops": ["CONV_2D", "DEPTHWISE_CONV_2D"], "delegates": {"xnnpack": true, "nnapi": true, "gpu": false}, "source": "estimated (±25 %): lite4's measured count scaled by EfficientNet compound scaling (depth × width² × resolution²); file not available"}},
+    {"id": "efficientnet-lite0-int8", "version": "1.0.0", "task": "image-classification", "sizeMB": 5.4, "source": "TensorFlow EfficientNet-Lite", "license": "Apache-2.0", "memoryMB": 30, "runtime": "litert", "accelerators": ["npu", "cpu"], "compute": {"gflopsPerInvoke": 0.8, "invokesPerRequest": 1, "weightDtype": "int8", "quant": "int8", "weightsMB": 4.5, "peakActivationMB": 1.5, "ops": ["CONV_2D", "DEPTHWISE_CONV_2D"], "delegates": {"xnnpack": true, "nnapi": true, "gpu": false}, "source": "estimated (±25 %): lite4's measured count scaled by EfficientNet compound scaling; matches EfficientNet-B0's published 0.39 G multiply-adds; file not available"}},
+    {"id": "mobilenet-v2-int8", "version": "1", "task": "image-classification", "sizeMB": 3.4, "source": "TensorFlow MobileNet v2 (quantised)", "license": "Apache-2.0", "memoryMB": 40, "runtime": "litert", "accelerators": ["npu", "cpu"], "compute": {"gflopsPerInvoke": 0.6, "invokesPerRequest": 1, "weightDtype": "uint8", "quant": "int8", "weightsMB": 3.4, "peakActivationMB": 2.3, "ops": ["CONV_2D", "DEPTHWISE_CONV_2D"], "delegates": {"xnnpack": true, "nnapi": true, "gpu": false}, "source": "published: MobileNetV2 1.0/224 = 300 M multiply-adds (Sandler et al. 2018); file not available"}},
+    {"id": "mobilenet-v2-fp32", "version": "1", "task": "image-classification", "sizeMB": 14, "source": "TensorFlow MobileNet v2", "license": "Apache-2.0", "memoryMB": 60, "runtime": "litert", "accelerators": ["gpu", "npu", "cpu"], "compute": {"gflopsPerInvoke": 0.6, "invokesPerRequest": 1, "weightDtype": "float32", "quant": "none", "weightsMB": 13.3, "peakActivationMB": 9.2, "ops": ["CONV_2D", "DEPTHWISE_CONV_2D"], "delegates": {"xnnpack": true, "nnapi": true}, "source": "published: MobileNetV2 1.0/224 = 300 M multiply-adds; NNAPI on the MDLA needs allow_fp16 (registry)"}},
+    {"id": "clip-vit-b16", "version": "1", "task": "image-embedding", "sizeMB": 330, "source": "OpenAI CLIP ViT-B/16 image encoder (fp32)", "license": "MIT", "memoryMB": 400, "runtime": "litert", "accelerators": ["gpu", "cpu"], "compute": {"gflopsPerInvoke": 35.1, "invokesPerRequest": 2, "weightDtype": "float32", "quant": "none", "weightsMB": 330, "peakActivationMB": 8, "ops": ["FULLY_CONNECTED", "BATCH_MATMUL"], "delegates": {"xnnpack": true, "gpu": false}, "source": "analytic: ViT-B/16 at 224 px, 197 tokens × 12 layers (12·N·d² + 2·N²·d) = 17.6 G multiply-adds; clip-two-view = 2 invokes; Mali GPU delegate rejects CONCATENATION (registry)"}},
+    {"id": "clip-l14-336", "version": "1", "task": "image-embedding", "sizeMB": 582, "source": "OpenAI CLIP ViT-L/14-336 image encoder (fp16 weights)", "license": "MIT", "memoryMB": 700, "runtime": "litert", "accelerators": ["gpu", "cpu"], "compute": {"gflopsPerInvoke": 383.1, "invokesPerRequest": 2, "weightDtype": "float16", "quant": "fp16-weights", "weightsMB": 581.8, "peakActivationMB": 45.1, "ops": ["FULLY_CONNECTED", "BATCH_MATMUL"], "delegates": {"xnnpack": true, "gpu": true}, "source": "measured: tools/tflite_compute.py on clip_l14_336_fp16.tflite (agrees with the analytic 191 G multiply-adds); clip-two-view = 2 invokes"}}
+  ],
+  "results": [
+    {
+      "model": "efficientnet-lite4-int8", "version": "1.0.0", "device": "TCL Smart TV Pro", "backend": "nnapi:mtk-mdla_shim",
+      "status": "tweaks", "p50ms": 22, "date": "2026-11-18",
+      "notes": "invoke p50 22 ms; full request (decode, render, pack, invoke) ~72 ms",
+      "tweaks": "Load the model from a memory-mapped buffer, not a path on shared storage: SELinux blocks the NN HAL (mtk_hal_neuralnetworks) from reading FUSE files, and NNAPI then silently falls back to its CPU reference path (~9 s per image)."
+    },
+    {"model": "efficientnet-lite2-int8", "version": "1.0.0", "device": "TCL Smart TV Pro", "backend": "nnapi:mtk-mdla_shim", "status": "works", "p50ms": 9.4, "date": "2026-11-18", "notes": "invoke time"},
+    {"model": "efficientnet-lite0-int8", "version": "1.0.0", "device": "TCL Smart TV Pro", "backend": "nnapi:mtk-mdla_shim", "status": "works", "p50ms": 6.0, "date": "2026-11-18", "notes": "invoke time"},
+    {"model": "mobilenet-v2-int8", "version": "1", "device": "TCL Smart TV Pro", "backend": "nnapi:mtk-mdla_shim", "status": "works", "p50ms": 4.4, "p95ms": 5.0, "date": "2026-11-18", "notes": "4.4–5.0 ms invoke"},
+    {"model": "mobilenet-v2-fp32", "version": "1", "device": "TCL Smart TV Pro", "backend": "nnapi:mtk-mdla_shim", "status": "fails", "date": "2026-11-18", "notes": "The MDLA does not run fp32 graphs; without allow_fp16 NNAPI rejects the model for the NPU."},
+    {"model": "mobilenet-v2-fp32", "version": "1", "device": "TCL Smart TV Pro", "backend": "nnapi:mtk-mdla_shim", "status": "tweaks", "p50ms": 11.2, "date": "2026-11-18", "tweaks": "Enable allow_fp16 on the NNAPI delegate (setAllowFp16(true)).", "notes": "11.2 ms invoke with fp16 relaxation"},
+    {"model": "clip-vit-b16", "version": "1", "device": "TCL Smart TV Pro", "backend": "", "status": "fails", "date": "2026-11-18", "notes": "fp32, 330 MB: out of memory while loading; the TV rebooted."},
+    {"model": "clip-vit-b16", "version": "1", "device": "TCL Smart TV Pro", "backend": "gpu (Mali-G52 delegate)", "status": "fails", "date": "2026-11-18", "notes": "The GPU delegate does not support the graph (unsupported CONCATENATION)."},
+    {"model": "clip-l14-336", "version": "1", "device": "Google Pixel 7 Pro", "backend": "litert-gpu", "status": "works", "p50ms": 1450, "date": "2026-11-18", "notes": "~1450 ms per image (two views: letterbox + centre crop); fp16 weights, 582 MB; 1.65 s round trip from the Mac", "accuracy": "cosine 1.000 vs the fp32 original; 0.996 vs Example App's on-device embedder"},
+    {"model": "mobilenet-v2-int8", "version": "1", "device": "Google Pixel 7 Pro", "backend": "nnapi", "status": "works", "p50ms": 0.78, "date": "2026-11-18"},
+    {"model": "mobilenet-v2-int8", "version": "1", "device": "Google Pixel 7 Pro", "backend": "cpu", "status": "works", "p50ms": 7.0, "date": "2026-11-18"}
+  ]
+}

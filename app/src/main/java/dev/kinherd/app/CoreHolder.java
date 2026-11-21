@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package dev.kinherd.app;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.os.Build;
+
+import dev.kinherd.app.api.BitmapImageDecoder;
+import dev.kinherd.app.api.BitmapJpegEncoder;
+import dev.kinherd.app.recipe.RecipeManager;
+import dev.kinherd.app.recipe.RecipeStore;
+import dev.kinherd.app.runtime.LiteRtRunnerFactory;
+
+import java.io.File;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+
+/**
+ * The one {@link GatewayCore} of the process, shared by {@link GatewayService} (HTTPS on the LAN) and
+ * {@link LocalGatewayService} (same-device Binder IPC), so each model is loaded at most once. Reference counted:
+ * the first {@link #acquire} starts the core on a background thread, the last {@link #release} shuts it down.
+ * The core never depends on Wi-Fi; only the HTTPS server does.
+ *
+ * <p>Also holds what outlives a core: the pairing vault, the {@link RecipeManager} and its store. After pairing or
+ * a recipe, {@link #reload} replaces the core so new config, packages and tweaks take effect.
+ */
+final class CoreHolder {
+    private static final Object LOCK = new Object();
+    private static GatewayCore core;   // guarded by LOCK
+    private static String error;       // last start-up failure, guarded by LOCK
+    private static int users, generation, initGeneration = -1;
+    private static boolean stale;      // guarded by LOCK: the next acquire replaces the running core
+    private static Thread shuttingDown; // guarded by LOCK: a core still unloading; the next init waits for it
+    private static GatewayLog log;
+    private static RecipeManager recipes;
+    private static KeystoreTokenVault vault;
+
+    private CoreHolder() {}
+
+    /** Registers a user and starts the core if needed (non-blocking). */
+    static void acquire(Context ctx) {
+        Context app = ctx.getApplicationContext();
+        synchronized (LOCK) {
+            users++;
+            log(app);
+            if (stale && core != null) { // reload requested: swap the running core for a new one
+                GatewayCore old = core;
+                core = null;
+                generation++;
+                shutdownAsync(old);
+            } else if (stale && initGeneration == generation) {
+                generation++; // a start that may have read the old files is under way: discard it, start again
+            }
+            stale = false;
+            if (core != null) return;
+            if (error != null) { error = null; generation++; } // retry a failed start
+            if (initGeneration == generation) return;          // already starting
+            initGeneration = generation;
+            int gen = generation;
+            new Thread(() -> init(app, gen), "gateway-init").start();
+        }
+    }
+
+    private static void init(Context app, int gen) {
+        Thread prev;
+        synchronized (LOCK) { prev = shuttingDown; }
+        if (prev != null) try { prev.join(60_000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        GatewayCore c = null;
+        String err = null;
+        try {
+            RecipeManager rm = recipes(app);
+            dev.kinherd.app.probe.DeviceProbe.prepare(app, appVersion(app)); // cached bench + fresh facts, for hello
+            NsdHubDiscovery nsd = new NsdHubDiscovery(app, log);
+            GatewayCore.lanDiscovery = nsd.forLink(3_000);
+            nsd.browse(3_000, hubs -> {}); // once per start, logged only: shows in logcat (aigw-mdns) whether the LAN has a hub
+            c = GatewayCore.create(app.getFilesDir(), app.getExternalFilesDir(null), app.getExternalFilesDir("models"), installedModels(app), Build.MODEL, appVersion(app),
+                    new LiteRtRunnerFactory(app, 4), new BitmapImageDecoder(), new BitmapJpegEncoder(),
+                    Bitmap::recycle, log, () -> NodeDevice.json(app), vault(app).get(), vault(app).pin(), rm.store().tweaks(), rm);
+            c.start();
+            startProbe(app, c);
+        } catch (Throwable t) {
+            err = t.getMessage() == null ? t.toString() : t.getMessage();
+            log.line("init failed: " + t);
+        }
+        synchronized (LOCK) {
+            if (gen != generation) { // every user left (or a reload began) while hashing / scanning
+                if (c != null) shutdownAsync(c);
+                LOCK.notifyAll();
+                return;
+            }
+            core = c;
+            error = err;
+            LOCK.notifyAll();
+        }
+    }
+
+    /** Unregisters a user; the last one shuts the core down (on a background thread). */
+    /** Benchmarks for the device probe when due (low priority, background); a new probe is sent with a fresh hello. */
+    private static void startProbe(Context app, GatewayCore c) {
+        Thread t = new Thread(() -> {
+            try { Thread.sleep(15_000); } catch (InterruptedException e) { return; } // let models load first
+            if (dev.kinherd.app.probe.DeviceProbe.benchIfDue(app, appVersion(app), log::line) && c.hubLink != null) {
+                synchronized (LOCK) { if (core != c) return; }
+                c.hubLink.rehello();
+            }
+        }, "device-probe");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    static void release() {
+        GatewayCore c;
+        synchronized (LOCK) {
+            if (users == 0) return;
+            if (--users > 0) return;
+            c = core;
+            core = null;
+            error = null;
+            stale = false;
+            generation++;
+            LOCK.notifyAll();
+            if (c != null) shutdownAsync(c);
+        }
+    }
+
+    /**
+     * Replaces the running core (after pairing or applying a recipe): the gateway service is restarted when it runs,
+     * otherwise a core kept alive by same-device apps is swapped directly. Non-blocking; see {@link #awaitReplaced}.
+     */
+    static void reload(Context ctx) {
+        Context app = ctx.getApplicationContext();
+        synchronized (LOCK) { stale = true; }
+        if (GatewayService.running) GatewayService.restart(app);
+        else {
+            boolean swap;
+            synchronized (LOCK) { swap = users > 0; }
+            if (swap) { acquire(app); release(); } // acquire swaps the stale core; the extra user is dropped again
+            else if (GatewayPrefs.enabled(app)) app.startForegroundService(new android.content.Intent(app, GatewayService.class));
+        }
+    }
+
+    /** Waits until a core other than {@code old} is up; throws with the start-up error or on timeout. */
+    static GatewayCore awaitReplaced(GatewayCore old, long ms) throws Exception {
+        long deadline = System.currentTimeMillis() + ms;
+        synchronized (LOCK) {
+            while (true) {
+                if (core != null && core != old) return core;
+                if (core == null && error != null && initGeneration == generation) throw new Exception("gateway did not restart: " + error);
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0) throw new Exception("gateway did not restart within " + ms / 1000 + " s");
+                LOCK.wait(Math.min(left, 1000));
+            }
+        }
+    }
+
+    /** Waits up to {@code ms} for the core to finish starting. Null if it failed, is stopped or is still starting. */
+    static GatewayCore await(long ms) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + ms;
+        synchronized (LOCK) {
+            while (core == null && error == null && users > 0 && initGeneration == generation) {
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0) break;
+                LOCK.wait(left);
+            }
+            return core;
+        }
+    }
+
+    static GatewayCore current() { synchronized (LOCK) { return core; } }
+
+    /** Start-up failure message, or null. */
+    static String error() { synchronized (LOCK) { return error; } }
+
+    /** The process-wide event log (gateway.log). */
+    static GatewayLog log(Context ctx) {
+        synchronized (LOCK) {
+            if (log == null) log = new GatewayLog(ctx.getApplicationContext().getExternalFilesDir(null));
+            return log;
+        }
+    }
+
+    static KeystoreTokenVault vault(Context ctx) {
+        synchronized (LOCK) {
+            if (vault == null) vault = new KeystoreTokenVault(ctx);
+            return vault;
+        }
+    }
+
+    /** Packages installed from the hub: app-internal storage, which the NNAPI vendor driver can read (FUSE it cannot). */
+    static File installedModels(Context ctx) { return new File(ctx.getApplicationContext().getFilesDir(), "models"); }
+
+    /** The process-wide recipe manager (survives core reloads). */
+    static RecipeManager recipes(Context ctx) {
+        Context app = ctx.getApplicationContext();
+        synchronized (LOCK) {
+            if (recipes == null) {
+                ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "recipes"); t.setDaemon(true); return t; });
+                RecipeStore store = new RecipeStore(new File(app.getFilesDir(), "recipes.json"));
+                AndroidRecipeEnv[] env = new AndroidRecipeEnv[1];
+                recipes = new RecipeManager(store, () -> env[0], () -> { GatewayCore c = current(); return c != null && c.config.autoApplyRecipes; },
+                        worker, System::currentTimeMillis);
+                env[0] = new AndroidRecipeEnv(app, recipes);
+                recipes.setFetcher(env[0]::fetchRecipes);
+                recipes.setTrustHandler(text -> AndroidTrust.apply(app, text));
+            }
+            return recipes;
+        }
+    }
+
+    private static void shutdownAsync(GatewayCore c) {
+        Thread t = new Thread(c::shutdown, "gateway-shutdown");
+        synchronized (LOCK) { shuttingDown = t; }
+        t.start();
+    }
+
+    static String appVersion(Context c) {
+        try { return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName; }
+        catch (Exception e) { return "?"; }
+    }
+}

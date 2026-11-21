@@ -1,0 +1,205 @@
+# Chat models on a node (llama.cpp)
+
+A Linux (or macOS) node can serve chat models: `kinherd-node` starts llama.cpp's **`llama-server`** for a GGUF model
+as a managed subprocess on localhost, and the hub offers it on its OpenAI-compatible API:
+
+```
+client ── POST /openai/v1/chat/completions ──▶ hub ══ WebSocket (run / chunk / result) ══▶ kinherd-node ── http://127.0.0.1:<port> ──▶ llama-server
+```
+
+The model shows up on `GET /openai/v1/models` with `"task": "chat"` (and is also served on the Anthropic Messages
+API and the OpenAI Responses API, [below](#anthropic-messages-and-the-openai-responses-api)); answers stream back chunk by chunk
+(`stream: true`), token usage counts against the key's `tpmLimit`, and every hub rule applies (scopes, own nodes
+only, *local only* keys, budgets, `X-AIGW-Path` headers, audit). Protocol details: [NODE_PROTOCOL.md](NODE_PROTOCOL.md),
+*Chat models and streaming*; API: [SERVER.md](SERVER.md#openai-compatible-api-base_url--httpshubexamplecomopenaiv1).
+
+## 1. Install llama.cpp
+
+You need a `llama-server` binary from a recent llama.cpp (it must have `/health`, `/v1/chat/completions` and
+`--alias`). The build decides the accelerator; the node does not ship or build it.
+
+| Machine | How |
+|---|---|
+| macOS (Apple Silicon) | `brew install llama.cpp` (built with **Metal**), or a `llama-*-bin-macos-arm64` release from github.com/ggml-org/llama.cpp |
+| Linux, CPU | a distribution package if yours has one, a `…-bin-ubuntu-x64` release, or `cmake -B build && cmake --build build -j --target llama-server` |
+| Linux, NVIDIA | build with `-DGGML_CUDA=ON` |
+| Linux, AMD / Intel / other GPUs | build with `-DGGML_VULKAN=ON` (or `-DGGML_HIP=ON` for ROCm) |
+
+The node names the backend from `llama-server`'s start-up output (`llama.cpp-metal`, `llama.cpp-cuda`,
+`llama.cpp-vulkan`, `llama.cpp-rocm`, …; `llama.cpp-cpu` with `gpuLayers: 0`, plain `llama.cpp` when the output
+does not say) and reports it to the hub. Check what your build sees with `llama-server --list-devices`.
+
+Download a GGUF model yourself (for example a `Q4_K_M` quantisation of a small instruct model from Hugging Face)
+and keep it somewhere the node's user can read, e.g. `~/.local/share/aigw-node/gguf/`.
+
+## 2. Configure the node
+
+The short way: `kinherd-node up` finds `llama-server` and the GGUF files in the usual directories, adds them to
+`config.json` with defaults that fit the machine's RAM (backing the file up first and leaving the guest policy as it
+is), restarts the service and waits until the hub has the node online with its chat models loaded:
+
+```sh
+kinherd-node up                                   # lists what it found and asks
+kinherd-node up --yes                             # no questions: the largest model that fits in half the RAM
+kinherd-node up --model ~/models/qwen2.5-1.5b-instruct-q4_k_m.gguf --llama-server /usr/local/bin/llama-server
+```
+
+What it detects and which defaults it picks: [node-linux/README.md](../node-linux/README.md#three-commands-pair-install-up).
+
+By hand: add an `llm` list to `~/.config/aigw-node/config.json` and restart the node (`kinherd-node install --restart`,
+or `systemctl --user restart kinherd-node`):
+
+```json
+{
+  "llm": [
+    {
+      "id": "qwen2.5-1.5b-instruct",
+      "model": "/home/me/.local/share/aigw-node/gguf/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+      "binary": "/usr/local/bin/llama-server",
+      "contextSize": 8192,
+      "parallel": 2,
+      "gpuLayers": 99,
+      "memoryMB": 2600
+    }
+  ]
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `id` | required | model id on the hub (lower case, digits, `.` `_` `-`, ≤ 64) |
+| `model` | required unless `url` | path of the `.gguf` file |
+| `binary` | `llama-server` on `$PATH` | the llama-server executable |
+| `mmproj` | | the multimodal projector `.gguf` of a vision model; with it the model takes `image_url` parts |
+| `vision` | `false` | the model takes images without `mmproj` (an external server, or `args` with `-hf`) |
+| `contextSize` | `4096` | `--ctx-size` (shared by the slots) |
+| `parallel` | `1` | `--parallel` slots = requests the node runs at once on this model; `queueSize` more wait, then 429 `busy` |
+| `threads` | llama.cpp's | `--threads` |
+| `gpuLayers` | llama.cpp's | `--n-gpu-layers` (`0` = CPU only, `99` = everything on the GPU) |
+| `tools` | `false` | tool calling ([Tool calls](#tool-calls)): adds `--jinja` to llama-server's arguments (once, also when `args` has it); `--no-jinja` in `args` is then refused |
+| `args` | | extra arguments, last; `--host`, `--port`, `--alias`, `--api-key*`, `--path` and the SSL options are refused |
+| `port` | a free one | localhost port (only `127.0.0.1` is ever bound) |
+| `url` | | use an OpenAI-compatible server you run yourself instead of starting one: `http://<loopback IP or localhost>:<port>`, path empty or `/v1`, no user info |
+| `maxTokens` | `4096` | cap on `max_tokens` of one request (set when absent; the hub caps it too, `openai.maxTokens`) |
+| `name`, `version`, `memoryMB` | | shown on the hub (`memoryMB` is informational; it is not part of `memoryLimitMB`) |
+| `startTimeoutSec` | `300` | time to load the model before it counts as failed |
+| `requestTimeoutSec` | `600` | one request on the node |
+| `keepLoadedWhenPaused` | `false` | keep llama-server running while the guest policy pauses the node |
+
+`kinherd-node status` lists the chat models under *Chat* with their state, backend, pid and restarts.
+
+## 3. What the node does
+
+- **Start.** When the node serves (the guest policy allows it), it runs
+  `llama-server --model … --host 127.0.0.1 --port <free> --alias <id> --ctx-size … --parallel …`, polls `/health`
+  until it answers 200 (503 while the model loads), then advertises the model to the hub (a heartbeat within
+  `policy.checkSeconds`).
+- **Health and restarts.** `/health` is checked every 15 s; three failures in a row, or the process exiting, stop it
+  and start it again with backoff (1 s, 2 s, … 60 s; reset after 10 minutes of uptime). The last lines of its output
+  are in the error shown by `kinherd-node status`; a missing binary says so.
+- **Requests.** The hub sends the client's OpenAI request; the node passes it to `llama-server`'s
+  `/v1/chat/completions` (the model name replaced by the alias) and relays the answer, or for a stream every chunk
+  as it arrives (with `stream_options.include_usage`, so the final usage reaches the hub). Only documented OpenAI
+  fields are passed on (`messages`, `max_tokens`, `temperature`, `top_p`, `stop`, `seed`, `presence_penalty`,
+  `frequency_penalty`, `logit_bias`, `logprobs`, `top_logprobs`, `response_format`, `tools`, `tool_choice`,
+  `parallel_tool_calls`, `user`, `n`); llama.cpp extensions such as `id_slot`, `grammar`, `n_probs` or
+  `cache_prompt` are dropped, and `max_tokens` is capped at `maxTokens`. Images are inline data URLs; a model
+  without `mmproj`/`vision` refuses them with 400. A hub `cancel` (the client went away) aborts the upstream
+  request, which stops the generation, and the node still answers with the tokens streamed so far. Errors reach
+  clients as generic messages (`model … is not available right now`, `inference failed`); llama-server's output and
+  errors stay in the node's log and `kinherd-node status`.
+- **Guest policy.** Chat models follow the same owner protections as every model ([node-linux/README.md](../node-linux/README.md)):
+  offered and served only while the node serves; while paused the model is withdrawn from the hub, requests get 503,
+  and `llama-server` is **stopped**, so its memory goes back to you (set `keepLoadedWhenPaused` on a dedicated machine
+  to avoid reloading). On Linux `llama-server` inherits the node's priority (nice 19, `SCHED_IDLE`, idle I/O
+  class), and its CPU time counts as the node's own, so a generation never looks like "the user is busy".
+
+## Tool calls
+
+OpenAI tool calling works on node chat models end to end, streamed or not:
+
+- **On the way in** `tools`, `tool_choice` and `parallel_tool_calls` reach llama-server unchanged, and so do the
+  messages of a tool loop: an assistant message with `tool_calls` (and `content: null`) and `role: "tool"` messages
+  with their `tool_call_id`.
+- **On the way out** the answer keeps `message.tool_calls` and `finish_reason: "tool_calls"`; a stream relays
+  llama-server's `delta.tool_calls` chunks as they come (arguments in parts, joined by `index`). A node without the
+  `chat-stream` feature answers in one piece and the hub turns it into chunks, giving each tool call its `index`.
+- **llama-server needs `--jinja`** to put the tools into the prompt with the model's chat template and to parse the
+  model's tool calls (recent llama.cpp builds turn it on by default; older ones answer a request with tools with
+  400). Set `"tools": true` on the model and the node adds it. Use a model whose template knows tools (Qwen 2.5 /
+  3, Llama 3.1+, Mistral, Hermes, …); `url` servers you run yourself need it on their own command line.
+- **Bounds**: the hub allows at most 128 tools and 256 KiB of tool definitions per request, at most 128 tool calls
+  per assistant message; each tool needs `type: "function"` and a `function.name`, each tool call a
+  `function.name` and string `arguments`, each `tool` message a `tool_call_id`. Anything else is a 400 before the
+  node does work. The node checks only the `tools` array again (count, size, shape); a request sent to the node by
+  anything other than the hub reaches llama-server with its `tool_calls` and `tool_call_id` unchecked. Tool definitions and tool calls count towards the hub's token estimate when the node reports no
+  usage.
+- **Everything else is unchanged**: keys, scopes, `local` keys, quotas, budgets, `openai.maxTokens`,
+  `openai.chatTimeoutSec`, the audit log and `X-AIGW-Path*` apply as for any chat request. The tools themselves run
+  on the client; neither the hub nor the node executes anything.
+- **Sealing**: the OpenAI routes refuse sealed bodies (415) with or without tools, as before ([E2E.md](E2E.md) §6);
+  sealed chat is future work.
+
+## Anthropic Messages and the OpenAI Responses API
+
+Node chat models are also served on the **Anthropic Messages API** (`POST /anthropic/v1/messages`, streaming,
+tools, images, `count_tokens`, `GET /anthropic/v1/models`) and on the **OpenAI Responses API** (`POST
+/openai/v1/responses`, stateless), so the Anthropic SDKs, other Messages API clients and the newer OpenAI SDK clients work against
+your own machines. The hub translates each request to an OpenAI chat completion (`server/internal/apiconv`), runs it
+on the node exactly like `/openai/v1/chat/completions` (same keys, scopes, *local only*, limits, budgets,
+`openai.maxTokens`, `openai.chatTimeoutSec`, audit, `X-AIGW-Path*`), and translates the answer and every streamed
+chunk back. Nodes need nothing new: they see an ordinary chat request. Field mapping, what is refused and the event
+sequences: [SERVER.md](SERVER.md#anthropic-messages-api-compatibility-anthropic) and the
+`/responses` row of the OpenAI table.
+
+A Messages API client against a node (the SDKs read these variables; the model is a node chat model id):
+
+```sh
+export ANTHROPIC_BASE_URL=https://hub.example.com/anthropic   # or the hub's LAN address for a local key
+export ANTHROPIC_API_KEY=sk-aigw-…                          # a client key (sent as x-api-key)
+curl -s $ANTHROPIC_BASE_URL/v1/messages -H "x-api-key: $ANTHROPIC_API_KEY" -H 'anthropic-version: 2023-06-01' \
+  -H 'Content-Type: application/json' -d '{"model":"qwen3-coder-30b","max_tokens":256,"messages":[{"role":"user","content":"Hi"}]}'
+```
+
+Coding clients send long prompts and many tools: give the model `"tools": true` and a large `ctxSize` (32k or more),
+and raise `openai.maxTokens` / `openai.chatTimeoutSec` on the hub if answers are cut. Things that do not carry over:
+`thinking` (ignored; the model's own reasoning output is not returned), `top_k` (dropped), server tools such as web
+search (400), prompt caching (`cache_control` ignored, `count_tokens` is an estimate), and `stop_reason:
+"stop_sequence"` (llama.cpp does not say which stop word matched, so it reads as `end_turn`).
+
+The OpenAI SDK's Responses client:
+
+```python
+from openai import OpenAI
+c = OpenAI(base_url="https://hub.example.com/openai/v1", api_key="sk-aigw-…")
+r = c.responses.create(model="qwen2.5-1.5b-instruct", input="Write a haiku", store=False)
+print(r.output_text)
+```
+
+The hub stores nothing: `store` is always `false`, `previous_response_id` and `conversation` are refused with 400
+(send the whole history in `input`, including `function_call` and `function_call_output` items for a tool loop),
+and only `function` tools are accepted. Sealed (E2E) bodies are refused on both APIs (415): the translation runs on
+the hub, which cannot read a sealed body ([E2E.md](E2E.md) §6).
+
+## Memory, timeouts and macOS
+
+- **systemd memory cap.** The user unit caps the whole service, and `llama-server` runs inside it. Without chat
+  models it is `MemoryHigh=1280M` / `MemoryMax=1536M`; when `config.json` has `llm` entries, `kinherd-node
+  install` (and `kinherd-node up`) write `MemoryHigh=5G` / `MemoryMax=6G` instead (`up` does it when it adds the first model; after adding one by hand run `kinherd-node install` again). For
+  other numbers: `systemctl --user edit kinherd-node`, `[Service]` `MemoryHigh=…` `MemoryMax=…`, then restart. GPU
+  memory is not covered by these limits.
+- **Hub limits.** A chat request is bounded by the hub's `openai.chatTimeoutSec` (300 s by default) and its
+  `max_tokens` by `openai.maxTokens` (4096); the node also caps it with `maxTokens` per model.
+- **macOS.** `kinherd-node` builds and runs on macOS (`go build ./cmd/kinherd-node`) and the llama.cpp adapter is the
+  same; Homebrew's llama.cpp uses Metal. The guest policy's signals (power, input, CPU load) and the priority
+  lowering come from Linux interfaces (`/sys`, `/proc`, logind, `SCHED_IDLE`): on macOS the node cannot tell that
+  you are using the machine (it serves once `idleMinutes` have passed). `kinherd-node install` writes a launchd user
+  agent (`~/Library/LaunchAgents/dev.kinherd.node.plist`: `kinherd-node run` at login, background process type, low
+  I/O priority, nice 19, which llama-server inherits; log in `~/Library/Logs/kinherd-node.log`), so `pair`, `install`,
+  `up` work the same as on Linux. It keeps the guest policy as configured; on a dedicated Mac you may set
+  `"policy": {"requireIdle": false}` yourself.
+
+## Without a node at hand
+
+The hub's test node has an echoing chat model that streams:
+`go run ./cmd/fakenode -hub ws://localhost:8080 -token <node secret> -models stub-llm:chat`.

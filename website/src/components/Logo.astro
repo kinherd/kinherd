@@ -1,0 +1,48 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * Kinherd lockup: the "herd" mark (four dots, one in the accent colour) and the outlined wordmark, inline so it
+ * follows the page's text colour (currentColor) and --brand-accent in both themes. Sources: tools/brand/kinherd/.
+ * The accessible name is site.name; the drawn wordmark reads "kinherd".
+ */
+import { site } from '../site.config';
+
+interface Props {
+  /** false: the mark alone (square). */
+  showName?: boolean;
+  /** Rendered height in px. */
+  height?: number;
+  class?: string;
+}
+const { showName = true, height = 26, class: className = '' } = Astro.props;
+const width = showName ? Math.round((height * 142) / 32) : height;
+---
+
+<svg
+  width={width}
+  height={height}
+  viewBox={showName ? '0 0 142 32' : '0 0 32 32'}
+  role="img"
+  aria-label={site.name}
+  class:list={['block shrink-0', className]}
+>
+  <circle cx="10" cy="11" r="5.5" fill="currentColor"></circle>
+  <circle cx="23" cy="9.5" r="4" fill="currentColor"></circle>
+  <circle cx="9.5" cy="24" r="4" fill="currentColor"></circle>
+  <circle cx="22.5" cy="22.5" r="5.5" fill="var(--brand-accent)"></circle>
+  {
+    showName && (
+      <g transform="translate(42 3.5)">
+        <path
+          fill="none"
+          stroke="currentColor"
+          stroke-width="3"
+          stroke-linecap="round"
+          d="M1.5 3V24M11 10 1.5 19.5M5.5 15.5 11.5 24M16 10V24M21.5 24V10M21.5 15.5a5.5 5.5 0 0 1 11 0V24M38 3V24M38 15.5a5.5 5.5 0 0 1 11 0V24M54 17h14a7 7 0 1 0-2.1 4.9M73 24V10M73 16c0-4 2.5-6 6.5-6M97.5 3V24"
+        ></path>
+        <circle cx="90.5" cy="17" r="7" fill="none" stroke="currentColor" stroke-width="3"></circle>
+        <circle cx="16" cy="4.5" r="2.1" fill="var(--brand-accent)"></circle>
+      </g>
+    )
+  }
+</svg>

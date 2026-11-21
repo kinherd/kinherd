@@ -1,0 +1,25 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<p><a href="/admin/recipes">← Recipes</a></p>
+<h1>{{.Recipe.ID}} <span class="muted">v{{.Recipe.Version}}</span></h1>
+<p>{{.Recipe.Title}}</p>
+{{with .Summary}}<p>{{if .Applied}}<span class="badge works">verified on {{.Applied}} devices</span>{{else}}<span class="badge neutral">not verified yet</span>{{end}}
+  {{if .Failed}}<span class="badge fails">failed on {{.Failed}}</span>{{end}} · signed by <code>{{.KeyID}}</code> · {{.Source}}</p>{{end}}
+<section class="card">
+  <h2>Node reports</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>When</th><th>Node</th><th>Device</th><th>Version</th><th>Status</th><th>Notes</th></tr></thead>
+    <tbody>{{range .Status}}
+      <tr><td class="nowrap">{{date .CreatedAt}}</td><td>{{.Node}}</td><td>{{with .Device}}{{.Name}}<br><span class="muted small">{{.SoC}} · {{.OS}}</span>{{end}}</td>
+      <td class="num">{{.Version}}</td><td><span class="badge {{if eq .Status "applied"}}works{{else if eq .Status "failed"}}fails{{else}}neutral{{end}}">{{.Status}}</span></td><td>{{.Notes}}</td></tr>
+    {{else}}<tr><td colspan="6" class="muted">No node has reported on this recipe yet.</td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+<section class="card">
+  <h2>Signed document (v{{.Recipe.Version}})</h2>
+  <pre class="doc">{{.Doc}}</pre>
+  <p class="muted small">Versions: {{range .Versions}}v{{.Version}} ({{date .CreatedAt}}) {{end}}</p>
+  <form method="post" action="/admin/recipes/{{.Recipe.ID}}/delete"><input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button type="submit" class="danger small">Delete all versions</button></form>
+</section>
+{{end}}

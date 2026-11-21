@@ -1,0 +1,27 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Packages</h1>
+<p class="muted">Signed model packages (<code>manifest.json</code> + model file) served to nodes at <code>/v1/packages/&lt;id&gt;/&lt;version&gt;/&lt;file&gt;</code>
+  (node keys, Range, ETag = sha256). Trusted publisher keys: {{range .Keys}}<code>{{.}}</code> {{else}}<span class="error">none</span>{{end}}</p>
+{{with .Error}}<p class="error">{{.}}</p>{{end}}
+{{with .Stored}}<p class="badge works">Stored {{.}}.</p>{{end}}
+<div class="scroll"><table>
+  <thead><tr><th>Package</th><th>Version</th><th>Task</th><th>Files</th><th>Size</th><th>Signed by</th><th>Uploaded</th><th></th></tr></thead>
+  <tbody>{{range .Packages}}
+    <tr><td><strong>{{.ID}}</strong>{{with .Name}}<br><span class="muted small">{{.}}</span>{{end}}</td><td>{{.Version}}</td><td>{{.Task}}</td>
+    <td>{{range .Files}}<code>{{.Name}}</code> <span class="muted small" title="sha256 {{.SHA256}}">{{bytes .Size}}</span><br>{{end}}</td>
+    <td class="num">{{bytes .Size}}</td><td><code>{{.KeyID}}</code></td><td class="nowrap">{{date .UploadedAt}}</td>
+    <td><form method="post" action="/admin/packages/{{.ID}}/{{.Version}}/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="danger small">Delete</button></form></td></tr>
+  {{else}}<tr><td colspan="8" class="muted">No packages yet.</td></tr>{{end}}</tbody>
+</table></div>
+<section class="card">
+  <h2>Upload a package</h2>
+  <form method="post" action="/admin/packages" enctype="multipart/form-data" class="stack">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>A .tar, .tar.gz or .zip of the package directory, or its files (manifest.json, the model, labels) <input type="file" name="files" multiple></label>
+    <label class="check"><input type="checkbox" name="replace" value="1"> replace an existing version</label>
+    <button type="submit">Upload</button>
+  </form>
+  <p class="muted small">Uploads through Cloudflare are limited to 100 MB; push large models on the LAN or with <code>kinherd package push &lt;dir&gt;</code>.</p>
+</section>
+{{end}}

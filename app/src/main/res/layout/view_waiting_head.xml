@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Animated "waiting" ring, headline, explanation, link status, reset. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:gravity="center_horizontal"
+    android:orientation="vertical">
+
+    <FrameLayout
+        android:layout_width="120dp"
+        android:layout_height="120dp"
+        android:layout_marginTop="@dimen/space_3"
+        android:contentDescription="@string/waiting_progress_description">
+
+        <com.google.android.material.progressindicator.CircularProgressIndicator
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:importantForAccessibility="no"
+            android:indeterminate="true"
+            app:indicatorSize="120dp"
+            app:trackColor="?attr/colorSurfaceContainerHighest"
+            app:trackThickness="6dp" />
+
+        <ImageView
+            android:id="@+id/waiting_icon"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_gravity="center"
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_verified_user"
+            app:tint="?attr/colorPrimary" />
+    </FrameLayout>
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/space_3"
+        android:accessibilityHeading="true"
+        android:text="@string/waiting_title"
+        android:textAppearance="?attr/textAppearanceHeadlineMedium" />
+
+    <TextView
+        android:id="@+id/waiting_body"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/space_2"
+        android:gravity="center"
+        android:textAppearance="?attr/textAppearanceBodyLarge"
+        android:textColor="?attr/colorOnSurfaceVariant" />
+
+    <!-- A pill that wraps (a Chip would cut long text at large font scales). -->
+    <TextView
+        android:id="@+id/waiting_status"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/space_2"
+        android:accessibilityLiveRegion="polite"
+        android:background="@drawable/bg_pill"
+        android:drawablePadding="@dimen/space_1"
+        android:gravity="center_vertical"
+        android:minHeight="32dp"
+        android:paddingStart="@dimen/space_2"
+        android:paddingTop="@dimen/space_half"
+        android:paddingEnd="@dimen/space_2"
+        android:paddingBottom="@dimen/space_half"
+        android:textAppearance="?attr/textAppearanceLabelLarge" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/reset_button"
+        style="@style/Widget.Gateway.Button.Danger"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/space_3"
+        android:text="@string/waiting_reset"
+        app:icon="@drawable/ic_restart_alt" />
+</LinearLayout>

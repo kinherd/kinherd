@@ -1,0 +1,42 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+import BaseLayout from '../../../layouts/BaseLayout.astro';
+import PageHeader from '../../../components/PageHeader.astro';
+import ResultList from '../../../components/ResultList.astro';
+import { snapshot } from '../../../lib/snapshot';
+import { toRows, sortRows, type Device } from '../../../lib/registry';
+
+export function getStaticPaths() {
+  return snapshot.devices.map((d) => ({ params: { slug: d.slug }, props: { device: d } }));
+}
+const { device } = Astro.props as { device: Device };
+const rows = sortRows(toRows(snapshot).filter((r) => r.device === device.name), 'status');
+const specs: [string, string][] = [
+  ['Manufacturer', device.manufacturer],
+  ['SoC', device.soc],
+  ['OS', device.os],
+  ['RAM', device.ramMB ? `${(device.ramMB / 1024).toFixed(1)} GB` : ''],
+  ['Accelerators', device.accelerators.join(', ').toUpperCase()],
+].filter(([, v]) => v) as [string, string][];
+---
+
+<BaseLayout
+  title={`${device.name}: AI model compatibility`}
+  description={`Which AI models run on the ${device.name} (${device.soc}), on which accelerator and how fast. ${rows.length} measured results.`}
+  ogImage="registry"
+>
+  <PageHeader
+    title={device.name}
+    lead={device.notes}
+    crumbs={[{ href: '/registry/', label: 'Registry' }]}
+  >
+    <dl class="mt-6 grid max-w-3xl gap-x-6 gap-y-2 text-sm sm:grid-cols-[9rem_1fr]">
+      {specs.map(([k, v]) => <><dt class="text-muted">{k}</dt><dd>{v}</dd></>)}
+    </dl>
+  </PageHeader>
+  <section aria-labelledby="dev-results" class="container-page py-10">
+    <h2 id="dev-results" class="text-2xl font-semibold tracking-tight">{rows.length} results</h2>
+    <div class="mt-6"><ResultList rows={rows} show="model" /></div>
+    <p class="mt-6 text-sm text-muted"><a class="link" href={`/registry/?device=${encodeURIComponent(device.name)}`}>Open in the live table</a></p>
+  </section>
+</BaseLayout>

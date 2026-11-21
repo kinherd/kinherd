@@ -1,0 +1,41 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Keys</h1>
+{{with .Secret}}
+<section class="card secret">
+  <h2>New key: {{$.NewKey.Name}} ({{$.NewKey.Kind}})</h2>
+  <p>Copy the secret now. Only its hash is stored; it will not be shown again.</p>
+  <pre class="copy">{{.}}</pre>
+  {{if eq $.NewKey.Kind "node"}}<p>Node: connect to <code>{{$.NodeURL}}</code> with <code>Authorization: Bearer &lt;secret&gt;</code>.</p>
+  {{else}}<p>OpenAI clients: <code>base_url={{$.OpenAIURL}}</code>, <code>api_key=&lt;secret&gt;</code>.</p>{{end}}
+</section>
+{{end}}
+{{with .Error}}<p class="error">{{.}}</p>{{end}}
+<section class="card">
+  <h2>Create a key</h2>
+  <form method="post" action="/admin/keys" class="grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Name <input name="name" required pattern="[A-Za-z0-9._-]{1,64}" placeholder="homeassistant"></label>
+    <label>Kind <select name="kind"><option value="client">client</option><option value="node">node</option></select></label>
+    <label>Model scopes <input name="scopes" placeholder="* or clip-*, mobilenet-v2-int8"></label>
+    <label>Requests / min <input name="rate" type="number" min="0" max="100000" placeholder="0 = hub default"></label>
+    <label>Daily quota <input name="quota" type="number" min="0" placeholder="0 = unlimited"></label>
+    <label class="check"><input type="checkbox" name="local" value="1"> Local only <span class="muted small">(never via Cloudflare / the public URL or a cloud provider)</span></label>
+    <button type="submit">Create</button>
+  </form>
+</section>
+<p>{{if .ShowAll}}<a href="/admin/keys">Hide revoked keys</a>{{else}}<a href="/admin/keys?all=1">Show revoked keys</a>{{end}}</p>
+<div class="scroll"><table>
+  <thead><tr><th>Name</th><th>Kind</th><th>Prefix</th><th>Scopes</th><th>Rate/min</th><th>Daily quota</th><th>Owner · team</th><th>Budget (spent / max)</th><th>Created</th><th>Last used</th><th></th></tr></thead>
+  <tbody>{{range .Keys}}
+    <tr class="{{if .RevokedAt}}revoked{{end}}"><td><strong>{{.Name}}</strong></td><td>{{.Kind}}{{if .Local}}<br><span class="badge works">local only</span>{{end}}</td><td><code>{{.Prefix}}…</code></td>
+    <td>{{join .Scopes ", "}}</td><td class="num">{{if .RatePerMin}}{{.RatePerMin}}{{else}}default{{end}}</td>
+    <td class="num">{{if .DailyQuota}}{{.DailyQuota}}{{else}}∞{{end}}</td>
+    {{with index $.Budgets .ID}}<td>#{{.Owner}}{{with .Team}} · {{.}}{{end}}</td>
+    <td class="num nowrap">{{.Spent}}{{if .Max}} / {{.Max}}{{if .Period}} {{.Period}}{{end}}{{with .Percent}} ({{.}}){{end}}{{end}}{{with .TeamBudget}}<br><span class="muted small">team {{.}}</span>{{end}}{{with .TPM}}<br><span class="muted small">{{.}} tokens/min</span>{{end}}</td>
+    {{else}}<td></td><td></td>{{end}}<td class="nowrap">{{date .CreatedAt}}</td><td>{{dateptr .LastUsedAt}}</td>
+    <td>{{if .RevokedAt}}<span class="badge fails">revoked</span>{{else}}
+      <form method="post" action="/admin/keys/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="danger small">Revoke</button></form>{{end}}</td></tr>
+  {{else}}<tr><td colspan="11" class="muted">No keys yet.</td></tr>{{end}}</tbody>
+</table></div>
+{{end}}

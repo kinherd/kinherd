@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: Apache-2.0
+# The hub as a plain systemd service, without Docker (deploy/README.md):
+#   go build -trimpath -o kinherd-hub ./cmd/server          # in server/
+#   install -m 755 kinherd-hub /usr/local/bin/kinherd-hub
+#   install -d -m 700 /etc/kinherd-hub
+#   install -m 600 deploy/systemd/kinherd-hub.env.example /etc/kinherd-hub/hub.env    # then edit it
+#   openssl rand -hex 32 > /etc/kinherd-hub/admin-key && openssl rand -hex 32 > /etc/kinherd-hub/key-pepper
+#   chmod 600 /etc/kinherd-hub/admin-key /etc/kinherd-hub/key-pepper
+#   install -m 644 deploy/systemd/kinherd-hub.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now kinherd-hub
+# Data (SQLite database, packages, releases, LAN certificate) lives in /var/lib/kinherd-hub. The service runs as an
+# unprivileged dynamic user with no capabilities; listen on ports above 1024 and put a TLS proxy in front.
+# Needs systemd 250 or newer (credentials with %d).
+
+[Unit]
+Description=Kinherd hub
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/kinherd-hub
+EnvironmentFile=/etc/kinherd-hub/hub.env
+Environment=AIGW_DATA_DIR=/var/lib/kinherd-hub
+# Secrets as systemd credentials: readable only by this service, never in the environment or the unit.
+LoadCredential=admin-key:/etc/kinherd-hub/admin-key
+LoadCredential=key-pepper:/etc/kinherd-hub/key-pepper
+Environment=AIGW_ADMIN_KEY_FILE=%d/admin-key
+Environment=AIGW_KEY_PEPPER_FILE=%d/key-pepper
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# Unprivileged user, created by systemd for this service; only the state directory is writable.
+DynamicUser=yes
+User=kinherd-hub
+Group=kinherd-hub
+StateDirectory=kinherd-hub
+StateDirectoryMode=0700
+UMask=0077
+LimitNOFILE=65536
+
+# Hardening (systemd-analyze security kinherd-hub)
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateUsers=yes
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+# AF_NETLINK: the LAN listener and mDNS enumerate the network interfaces
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package dev.kinherd.app.ui;
+
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.os.Bundle;
+import android.text.Editable;
+import android.view.KeyEvent;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.widget.TextView;
+
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.snackbar.Snackbar;
+import com.google.android.material.textfield.TextInputEditText;
+import com.google.android.material.textfield.TextInputLayout;
+import com.journeyapps.barcodescanner.ScanContract;
+import com.journeyapps.barcodescanner.ScanOptions;
+
+import dev.kinherd.app.GatewayActions;
+import dev.kinherd.app.R;
+
+/**
+ * (2) Pair. Phones: scan the hub's QR code (camera permission asked with a rationale first) or type the code. TVs:
+ * type hub address and code with the remote, or switch to the device flow ("show me a code").
+ */
+public final class PairFragment extends BaseFragment {
+    private TextInputLayout hubLayout, codeLayout;
+    private TextInputEditText hub, code;
+    private View progressRow, problem, pairButton, deviceButton, findButton;
+    /** A hub picked from mDNS discovery whose full fingerprint the user confirmed; null when the address was typed. */
+    private dev.kinherd.app.pair.DiscoveredHub chosen;
+    private TextView progressText;
+
+    private final ActivityResultLauncher<ScanOptions> scanner = registerForActivityResult(new ScanContract(), r -> {
+        if (r == null || r.getContents() == null) return; // cancelled
+        try { GatewayActions.pairWithQr(requireContext(), r.getContents()); }
+        catch (IllegalArgumentException e) { showInputError(e.getMessage()); }
+    });
+
+    private final ActivityResultLauncher<String> cameraPermission = registerForActivityResult(new ActivityResultContracts.RequestPermission(), ok -> {
+        if (ok) scan();
+        else if (getView() != null) {
+            Snackbar.make(getView(), R.string.camera_denied, Snackbar.LENGTH_LONG).show();
+            code.requestFocus();
+        }
+    });
+
+    @Override public View onCreateView(@NonNull LayoutInflater inf, @Nullable ViewGroup parent, @Nullable Bundle saved) {
+        return inf.inflate(R.layout.fragment_pair, parent, false);
+    }
+
+    @Override public void onViewCreated(@NonNull View v, @Nullable Bundle saved) {
+        hubLayout = v.findViewById(R.id.hub_layout);
+        codeLayout = v.findViewById(R.id.code_layout);
+        hub = v.findViewById(R.id.hub_input);
+        code = v.findViewById(R.id.code_input);
+        progressRow = v.findViewById(R.id.progress_row);
+        progressText = v.findViewById(R.id.progress_text);
+        problem = v.findViewById(R.id.problem);
+        pairButton = v.findViewById(R.id.pair_button);
+        deviceButton = v.findViewById(R.id.device_code_button);
+        findButton = v.findViewById(R.id.find_hub_button);
+        super.onViewCreated(v, saved);
+        if (saved == null) hub.setText(R.string.brand_default_hub);
+
+        View scan = v.findViewById(R.id.scan_card);
+        if (scan != null) {
+            boolean camera = requireContext().getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY);
+            Ui.visible(scan, camera);
+            scan.setOnClickListener(x -> askCamera());
+            Ui.focusable(scan);
+        }
+        pairButton.setOnClickListener(x -> submit());
+        deviceButton.setOnClickListener(x -> deviceFlow());
+        if (findButton != null) findButton.setOnClickListener(x -> findHubs());
+        v.findViewById(R.id.progress_cancel).setOnClickListener(x -> GatewayActions.cancelPairing());
+        code.setOnEditorActionListener((t, action, ev) -> {
+            boolean enter = ev != null && ev.getKeyCode() == KeyEvent.KEYCODE_ENTER && ev.getAction() == KeyEvent.ACTION_DOWN;
+            if (action == EditorInfo.IME_ACTION_GO || enter) { submit(); return true; }
+            return false;
+        });
+        clearErrorOnEdit(hub, hubLayout);
+        clearErrorOnEdit(code, codeLayout);
+        if (saved == null && tv()) code.requestFocus(); // hub is pre-filled; the code is what to type
+    }
+
+    private static void clearErrorOnEdit(TextInputEditText e, TextInputLayout l) {
+        e.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) { l.setError(null); }
+        });
+    }
+
+    private void askCamera() {
+        if (requireContext().checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) { scan(); return; }
+        new MaterialAlertDialogBuilder(requireContext())
+                .setIcon(R.drawable.ic_qr_code_scanner)
+                .setTitle(R.string.camera_rationale_title)
+                .setMessage(R.string.camera_rationale_body)
+                .setPositiveButton(R.string.camera_rationale_allow, (d, w) -> cameraPermission.launch(Manifest.permission.CAMERA))
+                .setNegativeButton(R.string.action_cancel, null)
+                .show();
+    }
+
+    private void scan() {
+        scanner.launch(new ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt(getString(R.string.pair_scan_prompt))
+                .setBeepEnabled(false).setOrientationLocked(false));
+    }
+
+    /** Browses the LAN; the user picks a hub and confirms its full fingerprint before it is used. */
+    private void findHubs() {
+        findButton.setEnabled(false);
+        Snackbar.make(requireView(), R.string.pair_find_searching, Snackbar.LENGTH_SHORT).show();
+        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        GatewayActions.findHubs(requireContext(), 3_000, hubs -> main.post(() -> {
+            if (!isAdded() || getView() == null) return;
+            findButton.setEnabled(true);
+            if (hubs.isEmpty()) { Snackbar.make(requireView(), R.string.pair_find_none, Snackbar.LENGTH_LONG).show(); return; }
+            CharSequence[] items = new CharSequence[hubs.size()];
+            for (int i = 0; i < items.length; i++) items[i] = HubChoice.item(hubs.get(i)); // plain text, never HTML
+            new MaterialAlertDialogBuilder(requireContext())
+                    .setTitle(R.string.pair_find_pick)
+                    .setItems(items, (d, which) -> confirmHub(hubs.get(which)))
+                    .setNegativeButton(R.string.action_cancel, null)
+                    .show();
+        }));
+    }
+
+    private void confirmHub(dev.kinherd.app.pair.DiscoveredHub h) {
+        new MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.pair_find_confirm_title)
+                .setMessage(HubChoice.confirmation(h, getString(R.string.pair_find_confirm_body)))
+                .setPositiveButton(R.string.pair_find_confirm_yes, (d, w) -> {
+                    chosen = h;
+                    hub.setText(h.pairUrl());
+                    Snackbar.make(requireView(), getString(R.string.pair_find_chosen, h.pairUrl()), Snackbar.LENGTH_LONG).show();
+                    code.requestFocus();
+                })
+                .setNegativeButton(R.string.action_cancel, null)
+                .show();
+    }
+
+    /** The confirmed discovered hub, if the hub field still shows its address. */
+    private dev.kinherd.app.pair.DiscoveredHub chosenHub() {
+        return chosen != null && chosen.pairUrl().equals(text(hub)) ? chosen : null;
+    }
+
+    private void submit() {
+        String c = text(code);
+        if (c.isEmpty()) { codeLayout.setError(getString(R.string.pair_code_required)); code.requestFocus(); return; }
+        dev.kinherd.app.pair.DiscoveredHub d = chosenHub();
+        if (d != null && !c.startsWith("{")) {
+            try { GatewayActions.pairWithDiscovered(requireContext(), d, c); }
+            catch (IllegalArgumentException e) { showInputError(e.getMessage()); }
+            return;
+        }
+        try { GatewayActions.pairWithCode(requireContext(), text(hub), c); }
+        catch (IllegalArgumentException e) { showInputError(e.getMessage()); }
+    }
+
+    private void deviceFlow() {
+        dev.kinherd.app.pair.DiscoveredHub d = chosenHub();
+        if (d != null) {
+            try { GatewayActions.pairWithDiscovered(requireContext(), d, null); }
+            catch (IllegalArgumentException e) { showInputError(e.getMessage()); }
+            return;
+        }
+        try { GatewayActions.pairWithDeviceCode(requireContext(), text(hub)); }
+        catch (IllegalArgumentException e) { showInputError(e.getMessage()); }
+    }
+
+    private void showInputError(String raw) {
+        Problems.Pairing k = Problems.pairing(raw);
+        String msg = Texts.pairingProblem(requireContext(), k);
+        if (k == Problems.Pairing.INVALID_HUB) { hubLayout.setError(msg); hub.requestFocus(); }
+        else if (k == Problems.Pairing.INVALID_CODE) { codeLayout.setError(msg); code.requestFocus(); }
+        else showProblem(msg, raw);
+    }
+
+    private void showProblem(String msg, String raw) {
+        ((TextView) problem.findViewById(R.id.problem_title)).setText(R.string.pair_error_title);
+        ((TextView) problem.findViewById(R.id.problem_text)).setText(msg);
+        TextView d = problem.findViewById(R.id.problem_details);
+        d.setText(raw == null ? null : getString(R.string.details_prefix, raw));
+        Ui.visible(d, raw != null && !raw.isEmpty());
+        problem.setVisibility(View.VISIBLE);
+    }
+
+    private static String text(TextInputEditText e) { return e.getText() == null ? "" : e.getText().toString().trim(); }
+
+    @Override protected void render(UiState s) {
+        PairingProgress p = s.pairing;
+        boolean busy = p.phase == PairingProgress.Phase.CONTACTING;
+        Ui.visible(progressRow, busy);
+        if (busy) progressText.setText(getString(R.string.pair_contacting, Formatters.host(p.hub)));
+        hub.setEnabled(!busy); code.setEnabled(!busy); pairButton.setEnabled(!busy); deviceButton.setEnabled(!busy);
+        if (findButton != null && busy) findButton.setEnabled(false);
+        if (p.phase == PairingProgress.Phase.FAILED && !p.deviceFlow) {
+            Problems.Pairing k = Problems.pairing(p.error);
+            if (k != Problems.Pairing.CANCELLED) showProblem(Texts.pairingProblem(requireContext(), k), p.error);
+            else problem.setVisibility(View.GONE);
+        } else if (busy) {
+            problem.setVisibility(View.GONE);
+        }
+    }
+}

@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+# The bridge next to Mosquitto / Frigate on the home server (docs/HOME-ASSISTANT.md).
+#   mkdir -p secrets && cp bridge.example.yaml bridge.yaml        # edit hub/mqtt/frigate
+#   echo 'sk-aigw-…' > secrets/hub.key && echo '<mqtt password>' > secrets/mqtt.password
+#   chmod 600 secrets/* && docker compose up -d --build
+services:
+  mqtt-bridge:
+    build:
+      context: .
+      args:
+        VERSION: ${VERSION:-dev}
+    image: kinherd-mqtt-bridge:local
+    restart: unless-stopped
+    volumes:
+      - ./bridge.yaml:/config/bridge.yaml:ro
+      - ./secrets:/run/secrets/aigw:ro
+    # No ports: the bridge only dials out (broker, hub, Frigate). Its health endpoint listens on the
+    # container's loopback (health.listen, default 127.0.0.1:9101) for this check only.
+    healthcheck:
+      test: ["CMD", "/kinherd-mqtt-bridge", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}

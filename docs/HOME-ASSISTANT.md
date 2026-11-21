@@ -1,0 +1,182 @@
+# Home Assistant and Frigate: setting up the MQTT bridge
+
+A short how-to for one example integration of the gateway: the MQTT bridge with Home Assistant (and optionally
+Frigate). The design, all topics and every option are in [MQTT-BRIDGE.md](MQTT-BRIDGE.md). Tested end to end in
+Nov 2026 ([screenshots](assets/ha-test/)).
+
+What you get: a Frigate event (a bird at the feeder, a car in the driveway) or any MQTT message with an image runs
+a model on **your own** gateway nodes. The result shows up in Home Assistant as a sensor (top label, with the scores
+as attributes) and an event entity you can automate on.
+
+## 1. Prerequisites
+
+- **Home Assistant** with the **MQTT** integration and a broker, normally the **Mosquitto broker** add-on
+  (Settings → Add-ons → Mosquitto broker → Install, Start; then Settings → Devices & services → MQTT → Configure).
+  The bridge speaks MQTT v5, which Mosquitto supports.
+- **A broker user for the bridge.** Mosquitto add-on → Configuration → `logins`:
+  `- username: aigw` / `password: <long random>`. (Or create a Home Assistant user `aigw`; the add-on accepts HA
+  users too.) Restrict it if you use an ACL: subscribe `aigw/request/+`, `frigate/events`, `homeassistant/status`;
+  publish `aigw/#` and `homeassistant/+/aigw/#`.
+- **A hub client key, scoped to your models.** The bridge only ever uses your own nodes (it sends
+  `X-Max-Price: 0`, so the marketplace is never used), but scope the key anyway:
+
+  ```sh
+  curl -H "Authorization: Bearer $ADMIN" \
+       -d '{"name":"homeassistant","kind":"client","scopes":["bird-classifier"],"ratePerMinute":30,"dailyQuota":5000}' \
+       https://<hub-host>/v1/admin/keys
+  # → {"key":{…},"secret":"sk-aigw-…"}   the secret is shown once
+  ```
+
+  Check that the model is served by one of your nodes: `GET /v1/models` with that key lists it.
+- **Frigate** (optional) publishing to the same broker (`mqtt:` in Frigate's config), and its API reachable from the
+  bridge (e.g. `http://frigate:5000` on the same Docker network).
+
+## 2. Run the bridge container
+
+On the home server (next to Frigate / with access to the broker):
+
+```sh
+cd iot-ai-gateway/mqtt-bridge
+mkdir -p secrets && cp bridge.example.yaml bridge.yaml
+echo 'sk-aigw-…'           > secrets/hub.key
+echo '<mqtt password>'     > secrets/mqtt.password
+chmod 600 secrets/*
+$EDITOR bridge.yaml        # hub.url, mqtt.url, models, frigate.url + rules
+docker compose run --rm mqtt-bridge -check   # → config ok
+docker compose up -d --build
+docker compose logs -f     # "mqtt connected"
+```
+
+Minimal `bridge.yaml`:
+
+```yaml
+hub:
+  url: https://<hub-host>
+  keyFile: /run/secrets/aigw/hub.key
+mqtt:
+  url: mqtt://<home-assistant-ip>:1883     # core-mosquitto:1883 only inside Home Assistant OS's network
+  username: aigw
+  passwordFile: /run/secrets/aigw/mqtt.password
+models: [bird-classifier]
+frigate:
+  url: http://frigate:5000
+  rules:
+    - name: birds
+      model: bird-classifier
+      labels: [bird]
+      cameras: [garden]
+      minScore: 0.6
+```
+
+The container needs no ports and no volume (nothing is stored; images stay in memory for one request). Its Docker
+healthcheck (`kinherd-mqtt-bridge healthcheck`, built into the image and the compose file) reports *unhealthy* while
+the bridge is not connected to the broker: `docker compose ps` shows it.
+
+## 3. What appears in Home Assistant
+
+Within seconds, Settings → Devices & services → MQTT shows a device **AI Gateway** with, per model in `models` and
+per Frigate rule × camera:
+
+| Entity (typical id) | What it shows |
+|---|---|
+| `sensor.ai_gateway_bird_classifier` | top label of the last request on `aigw/request/bird-classifier`; attributes `score`, `labels`, `servedBy`, `ms`, … |
+| `event.ai_gateway_bird_classifier_result` | fires on every result (`event_type: result`) or error (`event_type: error`) |
+| `sensor.ai_gateway_garden_birds` | last species seen by the `birds` rule on camera `garden`; attributes include `camera`, `frigateLabel`, `id` (the Frigate event id) |
+| `event.ai_gateway_garden_birds_result` | fires once per Frigate event |
+
+The exact entity ids depend on HA's naming; check Developer tools → States. All entities go *unavailable* when the
+bridge stops (MQTT Last Will).
+
+A model without labels (an embedding model such as CLIP) gives a sensor with the state `ok`; large outputs like the
+embedding vector are summarised in the attributes (`{"omitted": true, "length": 768, …}`) because HA does not
+store attributes over 16 KB. The full vector is on `aigw/result/<model>/<id>`.
+
+![The AI Gateway device in Home Assistant](assets/ha-test/01-device-entities.png)
+
+Try it without Frigate:
+
+```sh
+mosquitto_pub -h <broker> -u aigw -P '<password>' -t aigw/request/bird-classifier -f robin.jpg
+mosquitto_sub -h <broker> -u aigw -P '<password>' -t 'aigw/result/#' -v
+# aigw/result/bird-classifier/3f9c… {"ok":true,"label":"robin","score":0.93,…}
+```
+
+## 4. Example automations
+
+The first and third assume a classifier (a result with `label` and `score`). State triggers on the event entities
+need `not_from: unavailable`: HA restores an event entity's last state after a restart or a bridge reconnect, and
+without it the automation fires again for an old event.
+
+Notify with the species and Frigate's snapshot when the garden camera sees a bird (event entity trigger):
+
+```yaml
+alias: Bird at the feeder
+triggers:
+  - trigger: state
+    entity_id: event.ai_gateway_garden_birds_result
+    not_from: unavailable   # not again after an HA restart or a bridge reconnect
+conditions:
+  - condition: template
+    value_template: >
+      {{ trigger.to_state.attributes.event_type == 'result'
+         and trigger.to_state.attributes.score | float(0) >= 0.6 }}
+actions:
+  - action: notify.mobile_app_my_phone
+    data:
+      title: "{{ trigger.to_state.attributes.label | replace('_', ' ') | title }} in the garden"
+      message: "{{ (trigger.to_state.attributes.score * 100) | round }} % sure"
+      data:
+        image: "/api/frigate/notifications/{{ trigger.to_state.attributes.id }}/snapshot.jpg"  # needs the Frigate integration
+mode: queued
+```
+
+The same with a plain MQTT trigger (no entity needed), e.g. to log every car colour seen in the driveway:
+
+```yaml
+alias: Driveway car log
+triggers:
+  - trigger: mqtt
+    topic: aigw/event/frigate/cars/driveway
+    value_template: "{{ value_json.event_type }}"
+    payload: result
+actions:
+  - action: logbook.log
+    data:
+      name: Driveway
+      message: >
+        {{ trigger.payload_json.label | default('no label') }}
+        ({{ trigger.payload_json.score | default(0) | round(2) }}, {{ trigger.payload_json.servedBy }})
+```
+
+(The `default`s keep it working with a model that returns no label, e.g. an embedding.)
+
+Alert when the bridge reports errors (hub down, node offline):
+
+```yaml
+alias: AI gateway errors
+triggers:
+  - trigger: state
+    entity_id: event.ai_gateway_garden_birds_result
+    not_from: unavailable
+conditions:
+  - "{{ trigger.to_state.attributes.event_type == 'error' }}"
+actions:
+  - action: persistent_notification.create
+    data:
+      title: AI gateway
+      message: "{{ trigger.to_state.attributes.error.code }}: {{ trigger.to_state.attributes.error.message }}"
+mode: single
+```
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| No device in HA | `docker compose logs`: `mqtt connect failed` → URL, user, password; MQTT integration discovery enabled (prefix `homeassistant`) |
+| Errors `model_not_found` | the model is not on an online node of yours, or not in the key's `scopes` (both look the same) |
+| Errors `busy` / `expired` | too many events: raise `limits.queueSize`/`workers`, narrow the Frigate rule (`labels`, `zones`, `minScore`) |
+| Errors `image_not_found` / `fetch_failed` | `frigate.url` reachable from the container? Snapshots enabled for that camera in Frigate? |
+| `quota_exceeded` | the key's `dailyQuota`; raise it on the hub |
+| Container *unhealthy* | not connected to the broker: `docker compose logs` (`mqtt connect failed`, `mqtt connection lost`) |
+| An automation fires again after an HA restart | its state trigger lacks `not_from: unavailable` (section 4) |
+| Recorder warning "State attributes … exceed maximum size" | a bridge older than Nov 2026 (no compact HA payloads); update it |

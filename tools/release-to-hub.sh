@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Publish a GitHub node release to a hub, which then distributes installs and updates itself (docs/UPDATES.md):
+#
+#   AIGW_HUB=https://hub.example.com tools/release-to-hub.sh node-v0.2.0   download, sign, push to $AIGW_HUB
+#   tools/release-to-hub.sh node-v0.2.0 --hub http://<hub LAN address>:8080
+#   tools/release-to-hub.sh --dir ./rel node-v0.2.0         use files already in ./rel (no download)
+#
+# Steps: gh release download TAG (the files node-release.yml built, with an UNSIGNED release.json) → check SHA256SUMS
+# → kinherd release manifest (only when the release has no release.json: releases before the manifest existed) → kinherd
+# release sign-sums (SHA256SUMS.sig, listed in release.json) → kinherd sign release.json with the publisher key → kinherd
+# release push. The publisher keys stay on this machine; CI never sees them.
+#
+# Options / environment:
+#   --hub URL              AIGW_HUB                hub admin API, required (no default). A CDN may cap a request
+#                                                  (Cloudflare: 100 MB), so push to the hub's LAN address when you can
+#   --key FILE             AIGW_PUBLISHER_KEY_FILE publisher private key (default tools/secrets/dev-publisher.key): signs
+#                                                  release.json and SHA256SUMS
+#   --cosign-key FILE                              also sign SHA256SUMS with this key (repeatable): the dual-signing period
+#                                                  of a key rotation (docs/UPDATES.md)
+#   --upload-github                                also attach SHA256SUMS.sig to the GitHub release (gh release upload), so
+#                                                  installs straight from GitHub verify too
+#   (no option)           AIGW_GITHUB_REPO        the GitHub repository of the release (OWNER/NAME), required when it
+#                                                  downloads or uploads (no default: a default would fetch files from a
+#                                                  namespace and sign them with the release key; the maintainer's value is
+#                                                  in docs/private/HOME-DEPLOY.md)
+#   --admin-key-file FILE  AIGW_ADMIN_KEY_FILE     hub admin key (or AIGW_ADMIN_KEY)
+#   --dir DIR                                      work directory (default: a new temporary one, removed afterwards)
+#   --version-code N                               the APKs' versionCode when release.json has to be generated and aapt2
+#                                                  is not found
+#   --latest / --replace                           passed to kinherd release push
+#   --no-push                                      stop after signing (inspect DIR)
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(dirname "$here")
+REPO=${AIGW_GITHUB_REPO:-}
+
+hub=${AIGW_HUB:-}
+key=${AIGW_PUBLISHER_KEY_FILE:-$repo/tools/secrets/dev-publisher.key}
+admin_file=${AIGW_ADMIN_KEY_FILE:-}
+dir="" tag="" vcode="" push_flags=() push=1 cosign=() gh_upload=0
+
+die() { echo "release-to-hub: $*" >&2; exit 1; }
+while [ $# -gt 0 ]; do
+  case $1 in
+    --hub) hub=${2:?}; shift ;;
+    --key) key=${2:?}; shift ;;
+    --cosign-key) cosign+=("${2:?}"); shift ;;
+    --upload-github) gh_upload=1 ;;
+    --admin-key-file) admin_file=${2:?}; shift ;;
+    --dir) dir=${2:?}; shift ;;
+    --version-code) vcode=${2:?}; shift ;;
+    --latest) push_flags+=(-latest) ;;
+    --replace) push_flags+=(-replace) ;;
+    --no-push) push=0 ;;
+    -h | --help) sed -n '3,28p' "$0"; exit 0 ;;
+    -*) die "unknown option $1" ;;
+    *) [ -z "$tag" ] || die "one tag only"; tag=$1 ;;
+  esac
+  shift
+done
+[ -n "$tag" ] || die "usage: release-to-hub.sh [options] node-vX.Y.Z"
+[ -n "$hub" ] || [ "$push" = 0 ] || die "no hub: pass --hub URL or set AIGW_HUB"
+[[ $tag =~ ^node-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "tag $tag is not node-vX.Y.Z"
+[ -f "$key" ] || die "no publisher key at $key (--key)"
+for k in ${cosign[@]+"${cosign[@]}"}; do [ -f "$k" ] || die "no key at $k (--cosign-key)"; done
+version=${tag#node-v}
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+if [ -z "$dir" ]; then dir=$tmp/$tag; fi
+mkdir -p "$dir"
+
+echo "== kinherd CLI from this checkout"
+(cd "$repo/server" && go build -o "$tmp/kinherd" ./cmd/kinherd)
+cli=$tmp/kinherd
+
+if [ -z "$(ls -A "$dir")" ]; then
+  [ -n "$REPO" ] || die "set AIGW_GITHUB_REPO=OWNER/NAME (the repository of the release; no default), or pass --dir with the files"
+  echo "== download $tag from $REPO"
+  gh release download "$tag" -R "$REPO" -D "$dir"
+fi
+echo "== check SHA256SUMS"
+(cd "$dir" && shasum -a 256 -c SHA256SUMS)
+
+if [ ! -f "$dir/release.json" ]; then
+  echo "== no release.json in $tag (built before the update manifest existed): generating it"
+  if [ -z "$vcode" ]; then
+    sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+    [ -n "$sdk" ] || sdk=$(sed -n 's/^sdk.dir=//p' "$repo/local.properties" 2>/dev/null || true)
+    aapt2=$(find "$sdk/build-tools" -name aapt2 -type f 2>/dev/null | sort -V | tail -n1 || true)
+    apk=$(find "$dir" -maxdepth 1 -name "app-*-release.apk" 2>/dev/null | head -n1 || true)
+    if [ -n "$aapt2" ] && [ -n "$apk" ]; then
+      vcode=$("$aapt2" dump badging "$apk" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n1)
+    fi
+    [ -n "$vcode" ] || die "cannot read the APKs' versionCode (no aapt2): pass --version-code N"
+  fi
+  "$cli" release manifest -release "$tag" -version "$version" -version-code "$vcode" -notes "Node $tag" "$dir"
+fi
+echo "== sign SHA256SUMS (SHA256SUMS.sig)"
+"$cli" release sign-sums -key "$key" "$dir"
+for k in ${cosign[@]+"${cosign[@]}"}; do "$cli" release sign-sums -append -key "$k" "$dir"; done
+echo "== sign release.json (key $key)"
+"$cli" sign -key "$key" "$dir/release.json"
+if [ $gh_upload = 1 ]; then
+  [ -n "$REPO" ] || die "--upload-github needs AIGW_GITHUB_REPO=OWNER/NAME (no default)"
+  echo "== attach SHA256SUMS.sig to the GitHub release $tag"
+  gh release upload "$tag" -R "$REPO" --clobber "$dir/SHA256SUMS.sig"
+fi
+# kinherd sign re-verifies the signature it made and refuses when a file does not match release.json; the hub checks
+# both again against its own trusted keys on upload
+if [ $push = 0 ]; then echo "signed release in $dir (not pushed)"; trap - EXIT; exit 0; fi
+
+echo "== push to $hub"
+args=(-hub "$hub")
+[ -z "$admin_file" ] || args+=(-admin-key-file "$admin_file")
+"$cli" release push "${args[@]}" ${push_flags[@]+"${push_flags[@]}"} "$dir"
+echo "done: nodes on $hub's channel now see $tag (curl -fsSL $hub/install.sh | sh installs it)"

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# Override: the LAN listener on a bridge network, for hosts where host networking is not possible.
+#   docker compose -f docker-compose.yml -f docker-compose.lan.yml up -d --build
+# Requires the host's LAN address in .env: AIGW_LAN_PUBLISH=<host LAN IP>:8443 (never 0.0.0.0) and
+# AIGW_HOST_ADDRS=<host LAN IP>. Docker's port forwarding may hide the nodes' real addresses: the hub then sees the
+# network gateway, a private address, for every connection, so the listener's "private peers only" rule and the
+# node-lan half of local-only rest on the port being reachable from the LAN only. Keep 8443 closed on the router
+# and the host firewall (deploy/README.md "Client addresses and local-only"). mDNS stays off.
+services:
+  hub:
+    ports:
+      - "${AIGW_LAN_PUBLISH:?set AIGW_LAN_PUBLISH=<host LAN IP>:8443 in .env}:8443"
+    environment:
+      AIGW_LAN_LISTEN: ":8443"
+      AIGW_HOST_ADDRS: ${AIGW_HOST_ADDRS:?set AIGW_HOST_ADDRS=<host LAN IP> in .env}

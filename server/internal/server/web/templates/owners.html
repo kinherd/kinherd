@@ -1,0 +1,35 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Owners</h1>
+{{with .Error}}<p class="error">{{.}}</p>{{end}}
+<p class="muted small">An owner is an account inside the hub: its node keys serve, its client keys buy, and its wallet holds credits.
+  Owner #1 "home" is the hub operator (the admin key and every key from before owners). Issue keys for an owner with
+  <code>POST /v1/admin/owners/{id}/keys</code>.</p>
+<section class="card">
+  <h2>Market</h2>
+  <p>Platform fee {{.Market.feePercent}}% · fees collected {{.Market.platformBalance}} credits · ledger check: <strong>{{.Market.ledger}}</strong></p>
+  <form method="post" action="/admin/market/fee" class="inline">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Fee % <input name="feePercent" type="number" min="0" max="100" step="0.01" value="{{.Market.feePercent}}"></label>
+    <button type="submit" class="small">Set fee</button>
+  </form>
+</section>
+<section class="card">
+  <h2>Create an owner</h2>
+  <form method="post" action="/admin/owners" class="inline">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Name <input name="name" required pattern="[A-Za-z0-9._-]{1,64}" placeholder="alice"></label>
+    <button type="submit">Create</button>
+  </form>
+</section>
+<div class="scroll"><table>
+  <thead><tr><th>#</th><th>Name</th><th>Keys</th><th>Balance</th><th>Held</th><th>Created</th><th>Top up (credits)</th></tr></thead>
+  <tbody>{{range .OwnerList}}
+  <tr><td>{{.ID}}</td><td><strong>{{.Name}}</strong> · <a href="/admin/prices?owner={{.ID}}">prices</a> · <a href="/admin/wallet?owner={{.ID}}">wallet</a> ·
+    <a href="/admin/earnings?owner={{.ID}}">earnings</a></td><td class="num">{{.Keys}}</td><td class="num">{{.Balance}}</td><td class="num">{{.Held}}</td>
+    <td class="nowrap">{{date .CreatedAt}}</td>
+    <td><form method="post" action="/admin/owners/{{.ID}}/grant" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input name="credits" size="8" placeholder="10" required><input name="memo" size="12" placeholder="memo"><button type="submit" class="small">Grant</button></form></td></tr>
+  {{end}}</tbody>
+</table></div>
+{{end}}

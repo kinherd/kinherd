@@ -1,0 +1,18 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<p class="crumbs"><a href="/public/registry">All devices</a></p>
+<h1>{{.Model}}</h1>
+<p class="muted">Devices that run this model, per backend.</p>
+<table>
+  <thead><tr><th>Device</th><th>Backend</th><th>Verdict</th><th class="num">p50</th><th class="num">p95</th><th>Owners</th><th>Versions</th><th>Updated</th></tr></thead>
+  <tbody>{{range .Cells}}
+    <tr><td><a href="/public/registry/devices/{{pathesc .ClassKey}}">{{.Class.Name}}</a>{{with .Class.SoC}}<br><span class="muted small">{{.}}</span>{{end}}</td>
+    <td>{{if .Backend}}<code>{{.Backend}}</code>{{else}}<span class="muted">–</span>{{end}}</td>
+    <td><span class="badge {{.Verdict}}">{{.Verdict}}</span>{{range .TweakNotes}}<div class="tweak">{{.}}</div>{{end}}</td>
+    <td class="num">{{if .Detailed}}{{ms .P50MS}}{{else}}{{or .P50Range "–"}}{{end}}</td><td class="num">{{if .Detailed}}{{ms .P95MS}}{{else}}{{or .P95Range "–"}}{{end}}</td>
+    <td class="small">{{.Owners}} owners{{if .Detailed}}<br><span class="muted">{{deref .Works}} works · {{deref .Tweaks}} tweaks · {{deref .Fails}} fails</span>{{end}}</td>
+    <td class="small">{{if .Detailed}}{{join .Versions ", "}}{{else}}<span class="muted">–</span>{{end}}</td><td class="nowrap small">{{or .Week .Month}}</td></tr>
+  {{end}}</tbody>
+</table>
+<p class="muted small">JSON: <a href="/public/v1/registry/models/{{pathesc .Model}}">/public/v1/registry/models/{{.Model}}</a></p>
+{{end}}

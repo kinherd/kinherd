@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package dev.kinherd.app.ui;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Raw, point-in-time facts about the gateway, copied out of the core by a {@link StatusSource} on a background
+ * thread. Plain fields and no Android or core types, so {@link GatewayPresenter} can be unit tested with
+ * hand-built inputs.
+ */
+public final class GatewayInput {
+    /** Gateway enabled by the owner (not paused). */
+    public boolean servingEnabled;
+    /** GatewayService instance alive. */
+    public boolean serviceRunning;
+    /** A core is up (models scanned, hub link created). */
+    public boolean coreRunning;
+    /** Start-up failure message, else null. */
+    public String startError;
+    /** Pairing vault holds a hub pin, or gateway.conf configures a hub / hub role: there is something to show. */
+    public boolean configured;
+    /** True for the hub role (clients connect here, no hub link). */
+    public boolean hubRole;
+    public String name;
+    /** LAN HTTPS address when the main listener runs (listen: true), else null. */
+    public String lanAddress;
+    public boolean localAppsBound;
+    public boolean autoApplyRecipes;
+    /** Publisher keys the hub offered that wait for the person's fingerprint confirmation / that were ignored. */
+    public int offeredKeysPending, offeredKeysIgnored;
+    /** gateway.conf trusts no publisher key (signed recipes, packages and updates are all refused). */
+    public boolean noTrustedPublisher;
+    public boolean keepAwake;
+    public boolean directConfigured;
+    public int directPort;
+    public int usedMB, budgetMB;
+    public Link link;
+    public Direct direct;
+    /** Owner protections of a hub-linked node, else null. */
+    public Protections protections;
+    public final List<Model> models = new ArrayList<>();
+    public final List<RecipeIn> recipes = new ArrayList<>();
+    public int otherRecipes;
+    public String recipeError;
+    public final List<String> notes = new ArrayList<>();
+    public final List<PeerIn> peers = new ArrayList<>();
+    public Device device = new Device();
+    /** The last model runs this gateway served, newest first ({@code GatewayApi.recentJobs()}). */
+    public final List<JobIn> jobs = new ArrayList<>();
+
+    /** One recent job: when, which model, the outcome, and how it reached this gateway. */
+    public static final class JobIn {
+        public long atMs, ms;
+        public String model;
+        public int status;
+        /** ipc, direct-lan, hub-lan, hub-public, … (docs/SERVER.md), or null when unknown. */
+        public String path;
+    }
+
+    /** Hub link status ({@code HubLink.Status}). */
+    public static final class Link {
+        /** STOPPED, OFFLINE, CONNECTING, CONNECTED or BACKOFF. */
+        public String state;
+        public String url, hubName, nodeName, lastError;
+        public long served, failed, busy, backoffSeconds, connectedSeconds;
+        public int inFlight;
+        public boolean pending;
+    }
+
+    /** {@code ProtectionGate.NODE}: the owner's rules and the current decision. */
+    public static final class Protections {
+        public boolean serving, requireCharging, requireScreenOff, allowMetered, hasBattery;
+        public int idleMinutes;
+        /** Thermal status name at which it pauses, or null (never). */
+        public String pauseAtThermal;
+        public final List<String> reasons = new ArrayList<>();
+        /** Whole minutes until the idle timer lets it serve (0 = none / unknown). */
+        public long resumeMinutes;
+    }
+
+    public static final class Direct {
+        public boolean serving;
+        public String endpoint, error;
+        public int ticketKeys, pendingUsage;
+        /** Direct (LAN, ticketed) runs since start, and the 2xx ones. */
+        public long served, servedOk;
+    }
+
+    public static final class Model {
+        public String id, name, version, task, state, backend, error, sha256, signatureKeyId, publicKeyId, input, output;
+        public boolean signed;
+        public int queue, memoryMB, samples;
+        public long runs, failures, requests, loads;
+        public double p50 = Double.NaN, p90 = Double.NaN;
+        public final List<String> skipped = new ArrayList<>();
+        public final List<String> accelerators = new ArrayList<>();
+        /** Applied recipe settings for this model (empty: none). */
+        public final List<String[]> tweaks = new ArrayList<>();
+        public String tweakSource;
+    }
+
+    public static final class RecipeIn {
+        public String id, title, author, flavor;
+        public int version;
+        /** "applying[: step]", "queued" or null. */
+        public String activity;
+        /** Last outcome ("applied", "failed", …) or null when never applied. */
+        public String outcome, outcomeNotes;
+        public int outcomeVersion;
+        public final List<String> modelIds = new ArrayList<>();
+        public final List<String> knownIssues = new ArrayList<>();
+        public final List<String> prerequisites = new ArrayList<>();
+    }
+
+    public static final class PeerIn {
+        public String name, url;
+        public boolean up, discovered, node;
+    }
+
+    public static final class Device {
+        public String manufacturer = "", model = "", soc = "", os = "", abi = "", flavor = "", appVersion = "";
+        public long ramMB;
+        public int cpus;
+        /** 0..100, or -1 without a battery (TVs). */
+        public int batteryPct = -1;
+        public boolean charging;
+        public boolean ignoringBatteryOptimizations;
+        public boolean television;
+    }
+}

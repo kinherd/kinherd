@@ -1,0 +1,52 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Security</h1>
+{{if .Recovered}}<p class="card warnbox">You signed in with a recovery code. Add a new passkey now{{if lt .CodesLeft 3}} and create new recovery codes{{end}}.</p>{{end}}
+{{with .Problem}}<p class="error">{{.}}</p>{{end}}
+{{if not .Fresh}}<section class="card">
+  <p>Changing passkeys or recovery codes needs a fresh confirmation with one of your passkeys.</p>
+  <p><button type="button" data-action="reauth">Confirm with a passkey</button></p>
+  <p class="error" data-role="error" hidden></p>
+</section>{{end}}
+<section class="card">
+  <h2>Passkeys</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Name</th><th>Added</th><th>Last used</th><th></th></tr></thead>
+    <tbody>{{range .Passkeys}}
+      <tr><td>{{.Name}}</td><td>{{date .CreatedAt}}</td><td>{{dateptr .LastUsedAt}}</td>
+      <td><form method="post" action="/account/passkeys/{{.ID}}/remove"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="link">Remove</button></form></td></tr>
+    {{end}}</tbody>
+  </table></div>
+  <p><button type="button" data-action="addkey">Add a passkey</button></p>
+  <p class="error" data-role="error" hidden></p>
+</section>
+<section class="card">
+  <h2>Recovery codes</h2>
+  <p>{{.CodesLeft}} of 10 unused.</p>
+  <form method="post" action="/account/recovery/regenerate"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Create new recovery codes</button></form>
+  <p class="muted small">New codes replace all old ones.</p>
+</section>
+<section class="card">
+  <h2>Your data</h2>
+  <p>Download everything this hub keeps about your account as one file (aigw-export-v1): keys without their secrets, devices with their fingerprints, groups, teams, usage and activity. Another hub's operator can import it.</p>
+  <p><button type="button" data-action="export">Download my data</button></p>
+  <p class="error" data-role="error" hidden></p>
+</section>
+<section class="card">
+  <h2>Signed-in browsers</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Browser</th><th>IP</th><th>Signed in</th><th>Last seen</th></tr></thead>
+    <tbody>{{range .Sessions}}
+      <tr><td>{{.UserAgent}}{{if .Current}} <span class="badge works">this one</span>{{end}}</td><td>{{.IP}}</td><td>{{date .CreatedAt}}</td><td>{{ago .LastSeen}}</td></tr>
+    {{end}}</tbody>
+  </table></div>
+  <form method="post" action="/account/sessions/signout-others"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Sign out all other browsers</button></form>
+</section>
+<section class="card">
+  <h2>Recent activity</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>When</th><th>What</th><th>IP</th><th>Detail</th></tr></thead>
+    <tbody>{{range .Events}}<tr><td>{{date .TS}}</td><td>{{.Event}}</td><td>{{.IP}}</td><td>{{.Detail}}</td></tr>{{end}}</tbody>
+  </table></div>
+</section>
+{{end}}

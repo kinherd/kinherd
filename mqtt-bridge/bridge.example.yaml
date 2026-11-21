@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: Apache-2.0
+# kinherd-mqtt-bridge configuration (docs/MQTT-BRIDGE.md). Unknown keys are rejected; `-check` validates.
+hub:
+  url: https://ai.example.com           # the hub's public URL (or http://hub:8080 on the same Docker network)
+  keyFile: /run/secrets/aigw/hub.key     # client key, scoped to the models below (env AIGW_BRIDGE_HUB_KEY_FILE)
+  # caFile: /run/secrets/aigw/hub-ca.pem # only for a hub with a private CA / self-signed certificate
+  ownNodesOnly: true                     # X-Max-Price: 0 → only your own (free) nodes; never the market
+  timeoutSec: 30                         # per attempt
+  retries: 2                             # on 429 busy, 502/503/504 and network errors; honours Retry-After
+
+mqtt:
+  url: mqtt://core-mosquitto:1883        # mqtts://host:8883 for TLS, ws:// / wss:// also work (MQTT v5 broker)
+  clientId: kinherd-mqtt-bridge
+  username: aigw
+  passwordFile: /run/secrets/aigw/mqtt.password   # env AIGW_BRIDGE_MQTT_PASSWORD_FILE
+  # caFile: /run/secrets/aigw/broker-ca.pem       # mqtts/wss with a private CA
+  # certFile: …  keyFile: …                       # client certificate (mutual TLS)
+  topicPrefix: aigw
+  qos: 1
+  keepAliveSec: 30
+
+limits:
+  maxPayloadKB: 8192      # image size (raw, decoded base64, or fetched snapshot); hub default limit is 10 MB
+  queueSize: 16           # waiting jobs; more → "busy" error result
+  workers: 2              # concurrent hub calls
+  ratePerMinute: 30       # hub calls per minute (-1 = unlimited); keep ≤ the key's ratePerMinute
+  maxQueueWaitSec: 30     # older jobs are answered "expired"
+  dedupeTTLMin: 10        # request/event ids remembered for idempotency
+  dedupeMax: 10000
+
+models: [bird-classifier] # allowed on aigw/request/<model> and announced to Home Assistant ("*" = any, not announced)
+topK: 5
+
+discovery:
+  enabled: true
+  prefix: homeassistant
+  nodeId: aigw
+  maxDynamic: 16             # entities for cameras a rule does not list (-1 = none); list cameras instead
+
+frigate:
+  url: http://frigate:5000   # Frigate's API (the internal, unauthenticated port on the Docker network)
+  topic: frigate/events
+  timeoutSec: 10
+  rules:
+    - name: birds
+      model: bird-classifier
+      labels: [bird]
+      cameras: [garden]      # announced at start; empty = any camera, announced on first event
+      zones: []              # require one of these zones (current or entered)
+      minScore: 0.6
+      on: [new, update]      # the first matching message per event id runs the model
+      crop: true
+      height: 0              # snapshot height (0 = Frigate's default)
+
+fetch:
+  allowHosts: []             # hosts allowed in {"url": …} requests; the Frigate host is always allowed
+
+health:
+  listen: 127.0.0.1:9101     # GET /healthz for `kinherd-mqtt-bridge healthcheck` (container HEALTHCHECK); "off" disables
+
+logLevel: info

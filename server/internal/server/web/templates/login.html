@@ -1,0 +1,16 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<section class="card narrow">
+  <h1>{{.Hub}}</h1>
+  {{if .NoAdmin}}
+    <p class="error">No admin key is configured (set <code>AIGW_ADMIN_KEY</code>), so the dashboard is disabled.</p>
+  {{else}}
+  <form method="post" action="/admin/login" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Admin key <input type="password" name="key" required autofocus></label>
+    {{with .Error}}<p class="error">{{.}}</p>{{end}}
+    <button type="submit">Sign in</button>
+  </form>
+  {{end}}
+</section>
+{{end}}

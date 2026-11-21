@@ -1,0 +1,51 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Add device</h1>
+<p>Device without a screen or camera? It shows a code instead: <a href="/admin/pair">Approve a device</a>.
+  {{if .RequireApproval}}Nodes paired with a code below wait on <a href="/admin/nodes">Nodes</a> for your approval.{{end}}</p>
+{{with .Error}}<p class="error">{{.}}</p>{{end}}
+{{with .Pairing}}
+<section class="card secret pairing">
+  <h2>Pairing code{{with .Name}} for {{.}}{{end}}</h2>
+  <div class="pair">
+    <div class="qrbox">{{$.QR}}</div>
+    <div>
+      <p class="paircode"><code>{{$.Code}}</code></p>
+      <p>One-time code, valid until {{$.Expires}}. In the AI Gateway app choose <strong>Pair with a hub</strong> and scan the QR code,
+        or type the code and the hub address <code>{{.Hub}}</code>.</p>
+      <p class="muted small">QR payload</p>
+      <pre class="copy">{{.QR}}</pre>
+      <p class="muted small">Over adb instead: <code>kinherd device add -adb &lt;serial&gt; -apk app-{flavor}-release.apk</code> (picks the recipe's flavor, installs it and pushes this kind of payload).</p>
+    </div>
+  </div>
+</section>
+{{end}}
+{{with .LANFingerprint}}
+<section class="card">
+  <h2>On this network</h2>
+  <p>Nodes on the same network find this hub by themselves (<code>{{$.Hub}}</code>, mDNS). Before pairing, check that the device
+    shows this fingerprint, all of it: <strong><code>{{.}}</code></strong>. A different fingerprint is not this hub: do not enter
+    the code. (<code>kinherd-node pair --fingerprint</code> takes the same value.)</p>
+  {{with $.LANURLs}}<p class="muted small">LAN endpoints: {{range $i, $u := .}}{{if $i}}, {{end}}<code>{{$u}}</code>{{end}}</p>{{end}}
+</section>
+{{end}}
+<section class="card">
+  <h2>New pairing code</h2>
+  <form method="post" action="/admin/devices/add" class="grid">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Node name <input name="name" pattern="[A-Za-z0-9._-]{1,64}" placeholder="optional, e.g. tv"></label>
+    <label>Valid for (minutes) <input name="ttl" type="number" min="1" max="1440" value="15"></label>
+    <button type="submit">Create code</button>
+  </form>
+  <p class="muted small">The device sends the code to <code>POST /v1/nodes/pair</code> and gets its own node key; it then connects to
+    <code>{{.HubBase}}</code> like any node. Codes work once.</p>
+</section>
+<div class="scroll"><table>
+  <thead><tr><th>Created</th><th>Name</th><th>Expires</th><th>Result</th><th></th></tr></thead>
+  <tbody>{{range .Pairings}}
+    <tr class="{{if not .Live}}revoked{{end}}"><td class="nowrap">{{date .CreatedAt}}</td><td>{{.Name}}</td><td class="nowrap">{{date .ExpiresAt}}</td>
+    <td>{{if .UsedAt}}<span class="badge works">paired</span> {{.NodeName}}{{else if .Live}}<span class="badge tweaks">waiting</span>{{else}}<span class="badge neutral">expired</span>{{end}}</td>
+    <td>{{if .Live}}<form method="post" action="/admin/pairings/{{.ID}}/cancel"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="danger small">Cancel</button></form>{{end}}</td></tr>
+  {{else}}<tr><td colspan="5" class="muted">No pairing codes in the last 7 days.</td></tr>{{end}}</tbody>
+</table></div>
+{{end}}

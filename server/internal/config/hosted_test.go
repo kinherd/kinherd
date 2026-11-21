@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestHostedDefaults(t *testing.T) {
+	c, err := Load("", envMap(map[string]string{"AIGW_HOSTED": "1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Hosted || !c.LAN.ListenerOff() || c.LAN.MDNS || c.Market.Enabled || c.Audit.JSONLPath != "" {
+		t.Fatalf("hosted defaults: %+v %+v", c.LAN, c.Market.Enabled)
+	}
+	if c.Audit.RetentionDays != 14 || c.Audit.UsageDays != 396 || c.Audit.AccountEventsDays != 365 {
+		t.Fatalf("hosted retention: %+v", c.Audit)
+	}
+	// Off by default; the environment wins over the file.
+	if c, err := Load("", envMap(nil)); err != nil || c.Hosted || c.LAN.ListenerOff() || !c.LAN.MDNS || c.Audit.RetentionDays != 30 {
+		t.Fatalf("self-hosted defaults changed: %v %+v", err, c.Audit)
+	}
+	p := filepath.Join(t.TempDir(), "c.yaml")
+	os.WriteFile(p, []byte("hosted: true\naudit:\n  retentionDays: 7\n"), 0o600)
+	c, err = Load(p, envMap(nil))
+	if err != nil || !c.Hosted || c.Audit.RetentionDays != 7 || !c.LAN.ListenerOff() {
+		t.Fatalf("hosted from the file: %v %+v", err, c.Audit)
+	}
+	if c, err := Load(p, envMap(map[string]string{"AIGW_HOSTED": "false"})); err != nil || c.Hosted {
+		t.Fatalf("AIGW_HOSTED=false: %v %v", err, c.Hosted)
+	}
+	if _, err := Load("", envMap(map[string]string{"AIGW_HOSTED": "maybe"})); err == nil {
+		t.Fatal("a bad AIGW_HOSTED was accepted")
+	}
+}
+
+func TestHostedRefusesIncompatibleSettings(t *testing.T) {
+	for _, tc := range []struct {
+		env  map[string]string
+		want string
+	}{
+		{map[string]string{"AIGW_LAN_LISTEN": ":8443"}, "lan.listen"},
+		{map[string]string{"AIGW_LAN_LISTEN": "auto"}, "lan.listen"},
+		{map[string]string{"AIGW_MDNS": "on"}, "lan.mdns"},
+		{map[string]string{"AIGW_MARKETPLACE": "on"}, "the marketplace"},
+		{map[string]string{"AIGW_AUDIT_JSONL": "/tmp/a.jsonl"}, "audit.jsonlPath"},
+		{map[string]string{"AIGW_AUDIT_RETENTION_DAYS": "0"}, "audit.retentionDays"},
+		{map[string]string{"AIGW_USAGE_RETENTION_DAYS": "0"}, "audit.usageDays"},
+		{map[string]string{"AIGW_LAN_URLS": "wss://192.168.1.2:8443"}, "lan.urls"},
+	} {
+		tc.env["AIGW_HOSTED"] = "true"
+		_, err := Load("", envMap(tc.env))
+		if err == nil || !strings.Contains(err.Error(), "hosted: "+tc.want) {
+			t.Errorf("%v: want a hosted %s error, got %v", tc.env, tc.want, err)
+		}
+	}
+	p := filepath.Join(t.TempDir(), "c.yaml")
+	os.WriteFile(p, []byte("hosted: true\nopenai:\n  providers:\n    - {name: up, baseURL: \"https://api.example.com/v1\", allowAccounts: true}\n"), 0o600)
+	if _, err := Load(p, envMap(nil)); err == nil || !strings.Contains(err.Error(), "allowAccounts") {
+		t.Fatalf("provider for accounts: %v", err)
+	}
+}

@@ -1,0 +1,36 @@
+# Device recipe (docs/RECIPES.md). Signed with the DEV publisher key (scripts/sign-seeds.sh): re-sign after any edit.
+schema: 1
+id: google-pixel-7-pro
+version: 1
+title: Google Pixel 7 Pro (Tensor G2) — CLIP ViT-L/14-336 on the GPU with LiteRT 2
+match:
+  manufacturer: Google
+  model: Pixel 7 Pro
+  soc: [Tensor G2, GS201]
+  abi: [arm64-v8a]
+node:
+  adapter: android
+  flavor: litert2
+  config:
+    keepAwake: true # partial wake lock while the node runs, so Doze does not drop the socket
+prerequisites:
+  - id: battery-optimisation
+    title: Exempt the gateway from battery optimisation
+    steps:
+      - "Settings → Apps → AI Gateway → App battery usage: Unrestricted."
+      - "Keep the phone on its charger when it serves as a node."
+models:
+  - id: clip-l14-336
+    version: "1"
+    accelerators: [gpu, cpu]
+verify:
+  benchmark:
+    model: clip-l14-336
+    expect:
+      p50TotalMs: "<2000"
+knownIssues:
+  - "Doze can drop the WebSocket while the screen is off unless keepAwake is on or the app is exempt from battery optimisation; the node then reconnects when the phone wakes."
+author: aigateway maintainers
+signature:
+  keyId: 9f5f41fe560113f7
+  sig: O1wWl+NYAu6IxgV6yhY/bM88Jgjn3nAKAo4TWFBb9caN/VEIpKBeMmwpGxe5gMh/XeUACQJidW8vXGVQuXoWAA==

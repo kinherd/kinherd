@@ -1,0 +1,66 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+import BaseLayout from '../layouts/BaseLayout.astro';
+import PageHeader from '../components/PageHeader.astro';
+import Section from '../components/Section.astro';
+import Button from '../components/Button.astro';
+
+const tv: [string, string, string][] = [
+  ['EfficientNet-Lite4 int8', '22 ms', 'Invoke time on the MDLA NPU via NNAPI. 118 of 120 graph nodes run on the NPU; the two on the CPU are the input and output QUANTIZE ops (under 0.7 ms together).'],
+  ['MobileNetV2 int8', '4.4 ms', 'Same NPU.'],
+  ['MobileNetV2 fp32', '11.2 ms', 'Only with fp16 relaxation enabled on the NNAPI delegate; without it the NPU rejects the fp32 graph. The registry records this as a tweak.'],
+  ['CLIP ViT-B/16 fp32', 'fails', '330 MB: out of memory while loading, and the TV rebooted. The GPU delegate does not support the graph either.'],
+];
+
+const lessons: [string, string][] = [
+  ['Storage and SELinux', 'Vendor NN HALs may not read app files on FUSE shared storage; NNAPI then silently falls back to a CPU path about 400× slower. Load models from memory-mapped buffers.'],
+  ['Power states', 'The tested TV suspends about 3 minutes after power-off even with a wake lock. Low-power standby policies decide whether a device can be an always-on node.'],
+  ['Memory headroom', 'About 700 MB was free on a 2.4 GB TV. A 330 MB fp32 CLIP ran it out of memory; small int8 vision models fit comfortably.'],
+  ['Footprint', 'The Android node APK is about 7.7 MB for the 32-bit NNAPI build. A per-model memory budget keeps it within what the device can spare.'],
+];
+---
+
+<BaseLayout
+  title="AI-ready devices"
+  description="For TV, set-top box and router makers: what the node does on a TV's NPU today, what we learned on real hardware, and how to talk to us about building it in."
+  ogImage="devices"
+>
+  <PageHeader
+    title="For TV, set-top box and router makers"
+    lead="The node can be built into a device. It joins the household’s hub over an outbound connection, serves models on the device’s NPU and reports what runs well on that chip."
+  />
+
+  <Section title="Measured on a TCL Google TV">
+    <p class="mb-5 max-w-2xl">
+      A retail TCL Smart TV Pro (MediaTek MT9689, 2.4 GB RAM) running the Android app, measured by us in November 2026.
+      Not an endorsement by the manufacturer.
+    </p>
+    <div class="table-wrap">
+      <table class="data-table min-w-[36rem] max-w-4xl">
+        <thead><tr><th scope="col">Model</th><th scope="col">p50</th><th scope="col">Notes</th></tr></thead>
+        <tbody>
+          {tv.map(([m, v, n]) => <tr><th scope="row" class="font-semibold whitespace-nowrap">{m}</th><td class="num">{v}</td><td class="text-muted">{n}</td></tr>)}
+        </tbody>
+      </table>
+    </div>
+  </Section>
+
+  <Section title="What we learned on real hardware" class="border-t border-line">
+    <dl class="max-w-3xl divide-y divide-line border-y border-line">
+      {lessons.map(([t, b]) => <div class="grid gap-1 py-3 sm:grid-cols-[11rem_1fr] sm:gap-6"><dt class="font-semibold">{t}</dt><dd class="text-muted">{b}</dd></div>)}
+    </dl>
+    <p class="mt-5 max-w-2xl">
+      The node only dials out to the household’s hub over TLS, so it adds no listening port to the device. Registry data
+      shows which models run on your SoC, on which accelerator, how fast and with which tweaks.{" "}
+      <a href="/registry/" class="link">See the registry</a>.
+    </p>
+  </Section>
+
+  <Section title="Building the node into your devices" class="border-t border-line">
+    <p class="max-w-2xl">
+      The software is free. Terms for shipping the node inside your own devices are not set yet; tell us about your device
+      line and we will get in touch.
+    </p>
+    <div class="mt-6"><Button href="/waitlist/?interest=oem">Contact us</Button></div>
+  </Section>
+</BaseLayout>

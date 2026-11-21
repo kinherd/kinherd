@@ -1,0 +1,54 @@
+# Device recipe (docs/RECIPES.md). Signed with the DEV publisher key (scripts/sign-seeds.sh): re-sign after any edit.
+schema: 1
+id: tcl-smart-tv-pro-mt9689
+version: 3
+title: TCL Smart TV Pro (MediaTek MT9689) — int8 models on the MDLA NPU via NNAPI
+match:
+  manufacturer: TCL
+  model: Smart TV Pro
+  soc: [MT9689, mt5879]
+  os:
+    android: ">=14"
+  abi: [armeabi-v7a]
+node:
+  adapter: android
+  flavor: nnapi
+  config:
+    listen: false # outbound WebSocket to the hub only; no listener on the TV
+    memoryBudgetMB: 300 # ~700 MB free of 2.4 GB; leave room for the launcher and Cast
+prerequisites:
+  - id: auto-launch
+    title: Let the gateway start by itself (after updates and restarts)
+    steps:
+      - "Apps → Safety Guard → Permission Shield → Auto Launch Permission: switch IoT AI Gateway to Open (the firmware otherwise skips its start-up broadcast)."
+  - id: low-power-standby
+    title: Let the gateway keep its network in standby
+    steps:
+      - "Settings → System → Power and energy: turn off Low Power Standby (Android 14), or add AI Gateway to its exemptions."
+      - "Settings → Apps → AI Gateway → Battery: Unrestricted."
+  - id: developer-options
+    title: Enable ADB for installation (only for aigw device add)
+    steps:
+      - "Settings → System → About → Android TV OS build: press OK 7 times."
+      - "Settings → System → Developer options: turn on USB debugging (and Network debugging for adb over Wi-Fi)."
+models:
+  - id: efficientnet-lite4-int8
+    version: 1.0.0
+    accelerators: [npu, cpu]
+    nnapiAccelerator: mtk-mdla_shim
+    tweaks:
+      mmapModel: true
+verify:
+  benchmark:
+    model: efficientnet-lite4-int8
+    expect:
+      p50InvokeMs: "<40"
+knownIssues:
+  - "The TV suspends about 3 minutes after power-off (screen off): the node goes offline until the TV wakes."
+  - "Low Power Standby (Android 14) cuts background network in standby unless the app is exempted (see prerequisites)."
+  - "The TCL firmware blocks third-party apps from starting themselves (\"appboot skip\") unless Safety Guard allows Auto Launch (see prerequisites): otherwise after an in-app update or a reboot the gateway stays stopped until it is opened once."
+  - "Google Cast listens on port 8443 on the TV: never run the gateway's HTTPS listener on 8443 (listen: false avoids it)."
+author: aigateway maintainers
+signature:
+  keyId: 9f5f41fe560113f7
+  sig: xbf4ndhby9s/p1kaHZo9gQbgRWCfgeJvzDmgMzOgcgJsMEbp0rciDM9aW/5r1CN8cE0cr5kl9i7CpxjnLzlzCQ==

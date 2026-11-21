@@ -1,0 +1,53 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+import BaseLayout from '../layouts/BaseLayout.astro';
+import PageHeader from '../components/PageHeader.astro';
+import Button from '../components/Button.astro';
+
+const included = [
+  'Self-hosted hub (Docker) and its nodes (up to 64 per hub by default; the limit is a setting)',
+  'OpenAI-compatible API, chat with streaming on your own nodes',
+  'Accounts with passkeys, keys, scopes, rate limits and quotas',
+  'Trusted groups: share devices with family and friends',
+  'Audit log, usage, metrics and an admin dashboard',
+  'Android phone and TV nodes, Linux and Mac nodes',
+  'End-to-end sealing and signed releases',
+  'Public compatibility registry',
+];
+
+const faq = [
+  ['Is it really free?', 'Yes. The self-hosted edition is free, with no paid tiers. You run the hub and the nodes on your own hardware.'],
+  ['Will there be a way to earn with my devices?', 'Maybe, later. It is planned, not available, and not designed in detail yet: see the note above. Nothing is sold or paid out today.'],
+  ['Does using it move my data to your cloud?', 'No. The hub runs at home and requests run on your own devices; with end-to-end sealing even the hub relays only ciphertext.'],
+];
+---
+
+<BaseLayout title="Pricing" description="Free: the self-hosted edition has no paid tiers. Planned, not available yet: people who share their devices could get paid by those who use them." ogImage="pricing">
+  <PageHeader title="Free." lead="The self-hosted edition is free, with no paid tiers and no subscription." />
+
+  <section class="container-page py-10" aria-labelledby="included-title">
+    <h2 id="included-title" class="text-2xl font-semibold tracking-tight">What the free edition includes</h2>
+    <p class="mt-3 max-w-2xl text-muted">Everything there is. It is in private beta, so you join from the waitlist.</p>
+    <ul class="mt-5 max-w-2xl list-disc space-y-1.5 pl-5">
+      {included.map((f) => <li>{f}</li>)}
+    </ul>
+    <div class="mt-7"><Button href="/waitlist/">Join the private beta</Button></div>
+  </section>
+
+  <section class="container-page border-t border-line py-10" aria-labelledby="planned-title" data-testid="pricing-planned">
+    <p class="text-sm font-medium text-muted">Planned, not available yet</p>
+    <h2 id="planned-title" class="mt-1 text-2xl font-semibold tracking-tight">Share your devices, get paid by those who use them</h2>
+    <p class="mt-3 max-w-2xl">
+      An idea for later: people who share their devices' spare compute could be paid by the people who use it, with a
+      small platform fee. It is not built, not priced and not scheduled; sharing today is free and only between people
+      who know each other (trusted groups). No amounts, no dates, no promises.
+    </p>
+  </section>
+
+  <section class="container-page border-t border-line py-10" aria-labelledby="faq-title">
+    <h2 id="faq-title" class="text-2xl font-semibold tracking-tight">Questions</h2>
+    <dl class="mt-5 max-w-2xl space-y-5">
+      {faq.map(([q, a]) => <div><dt class="font-semibold">{q}</dt><dd class="mt-1 text-muted">{a}</dd></div>)}
+    </dl>
+  </section>
+</BaseLayout>

@@ -1,0 +1,25 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<section class="card narrow">
+  <h1>Sign in to {{.Hub}}</h1>
+  <p><button type="button" data-action="signin">Sign in with a passkey</button></p>
+  <p class="error" data-role="error" hidden></p>
+  {{if ne .Policy "closed"}}<p class="muted">No account yet? <a href="/account/register">Create one</a>{{if eq .Policy "invite"}} with the invite link from the hub's operator{{end}}.</p>{{end}}
+  <details {{if .RecoverError}}open{{end}}>
+    <summary>Lost your passkey? Use a recovery code</summary>
+    <form method="post" action="/account/recover" autocomplete="off">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <label>Account name <input name="handle" required autocapitalize="none" spellcheck="false"></label>
+      <label>Recovery code <input name="code" required placeholder="XXXX-XXXX-XXXX-XXXX" autocapitalize="characters" spellcheck="false"></label>
+      {{with .RecoverError}}<p class="error">{{.}}</p>{{end}}
+      <button type="submit">Sign in with the code</button>
+    </form>
+    <p class="muted small">Each code works once. Afterwards, add a new passkey.</p>
+  </details>
+  <details>
+    <summary>Download your data</summary>
+    <p class="muted small">Your account's data as one file (aigw-export-v1), to keep or to move to another hub. This also works when the operator has disabled the account.</p>
+    <p><button type="button" data-action="export">Download with a passkey</button></p>
+  </details>
+</section>
+{{end}}

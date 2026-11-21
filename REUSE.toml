@@ -1,0 +1,46 @@
+# Licence annotations for files that carry no SPDX header (REUSE specification 3.3): docs, data, images, models,
+# JSON, lockfiles, test fixtures and build files. Source files carry a one-line header (tools/spdx/, checked in CI);
+# with precedence "closest" a file's own header wins over these annotations. Licences per directory: CONTRIBUTING.md.
+# When several annotations match a path, the last one wins, so the broad ones come first.
+version = 1
+
+[[annotations]]
+path = ["**"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Kinherd contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
+# Prose docs, and the website's docs content
+[[annotations]]
+path = ["*.md", "docs/**", "website/src/content/**"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Kinherd contributors"
+SPDX-License-Identifier = "CC-BY-4.0"
+
+# Specs and example configs in docs/ are Apache-2.0, like the code that implements them
+[[annotations]]
+path = ["docs/NODE_PROTOCOL.md", "docs/E2E.md", "docs/MODEL_PACKAGE.md", "docs/examples/**", "docs/schema/**"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Kinherd contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
+# Brand assets: not licensed, all rights reserved (trademark policy once the brand exists)
+[[annotations]]
+path = ["tools/brand/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Kinherd contributors"
+SPDX-License-Identifier = "LicenseRef-AllRightsReserved"
+
+# Third-party sample photos (CC0, see website/public/samples/ATTRIBUTION.txt)
+[[annotations]]
+path = ["website/public/samples/*.jpg"]
+precedence = "override"
+SPDX-FileCopyrightText = "NOASSERTION"
+SPDX-License-Identifier = "CC0-1.0"
+
+# Gradle wrapper (from Gradle, Apache-2.0)
+[[annotations]]
+path = ["gradlew", "gradlew.bat", "gradle/wrapper/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "Gradle contributors"
+SPDX-License-Identifier = "Apache-2.0"

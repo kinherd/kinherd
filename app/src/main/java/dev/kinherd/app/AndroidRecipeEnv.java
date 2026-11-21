@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package dev.kinherd.app;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+
+import dev.kinherd.app.config.ConfigEdits;
+import dev.kinherd.app.model.PackageInstaller;
+import dev.kinherd.app.net.HttpBodies;
+import dev.kinherd.app.node.HubEndpoint;
+import dev.kinherd.app.node.OkHttpConnector;
+import dev.kinherd.app.recipe.DeviceFacts;
+import dev.kinherd.app.recipe.Recipe;
+import dev.kinherd.app.recipe.RecipeApplier;
+import dev.kinherd.app.recipe.RecipeManager;
+import dev.kinherd.app.runtime.LiteRtRunnerFactory;
+import dev.kinherd.app.runtime.Timings;
+import dev.kinherd.app.sched.ModelScheduler;
+import dev.kinherd.app.sched.RunStats;
+import dev.kinherd.app.trust.TrustedPublishers;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+
+/**
+ * The Android side of {@link RecipeApplier.Env}: packages from the hub into app-internal storage, tweaks into the
+ * recipe store, node.config into gateway.conf, a reload via {@link CoreHolder#reload}, and the benchmark on a
+ * generated probe image through the running core's scheduler.
+ */
+final class AndroidRecipeEnv implements RecipeApplier.Env {
+    private static final long RELOAD_WAIT_MS = 10 * 60_000L, RUN_WAIT_S = 120;
+
+    private final Context app;
+    private final RecipeManager manager;
+
+    AndroidRecipeEnv(Context app, RecipeManager manager) { this.app = app; this.manager = manager; }
+
+    private static GatewayCore core() throws Exception {
+        GatewayCore c = CoreHolder.current();
+        if (c == null) throw new Exception("gateway is not running");
+        return c;
+    }
+
+    private static HubEndpoint hub(GatewayCore c) throws Exception {
+        if (c.config.hubLink == null) throw new Exception("not linked to a hub");
+        return c.config.hubLink;
+    }
+
+    @Override public String flavor() { return LiteRtRunnerFactory.flavor(); }
+
+    @Override public DeviceFacts device() { return DeviceFacts.of(NodeDevice.json(app)); }
+
+    @Override public TrustedPublishers publishers() {
+        GatewayCore c = CoreHolder.current();
+        return c == null ? TrustedPublishers.NONE : c.config.trustedPublishers;
+    }
+
+    @Override public String install(String id, String version) throws Exception {
+        GatewayCore c = core();
+        HubEndpoint h = hub(c);
+        OkHttpClient http = OkHttpConnector.httpClient(h).newBuilder().readTimeout(5, TimeUnit.MINUTES).build();
+        return new PackageInstaller(http, h.httpBase(), h.token, CoreHolder.installedModels(app), c.config.trustedPublishers).install(id, version).note;
+    }
+
+    @Override public void saveTweaks(Recipe r, Recipe.ModelSpec m) {
+        manager.store().putTweaks(m.id, m.tweaks("recipe " + r.ref()));
+    }
+
+    @Override public String mergeConfig(Recipe r) throws Exception {
+        File conf = new File(app.getExternalFilesDir(null), "gateway.conf");
+        String text = conf.isFile() ? new String(Files.readAllBytes(conf.toPath()), StandardCharsets.UTF_8) : "";
+        ConfigEdits.Edit e = ConfigEdits.mergeRecipe(text, r.config, CoreHolder.vault(app).get(), android.os.Build.MODEL);
+        if (!e.changed.isEmpty()) writeAtomically(conf, e.text);
+        return "config " + (e.changed.isEmpty() ? "unchanged" : String.join(", ", e.changed))
+                + (e.ignored.isEmpty() ? "" : " (ignored " + String.join(", ", e.ignored) + ")");
+    }
+
+    static void writeAtomically(File f, String text) throws IOException {
+        File tmp = new File(f.getPath() + ".tmp");
+        Files.write(tmp.toPath(), text.getBytes(StandardCharsets.UTF_8));
+        Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    @Override public void reload() throws Exception {
+        GatewayCore old = CoreHolder.current();
+        CoreHolder.reload(app);
+        CoreHolder.awaitReplaced(old, RELOAD_WAIT_MS);
+    }
+
+    @Override public RecipeApplier.Bench benchmark(String model, int warmup, int runs) throws Exception {
+        GatewayCore c = core();
+        ModelScheduler s = c.scheduler;
+        if (!s.has(model)) throw new Exception("model " + model + " is not installed");
+        double[] invoke = new double[runs], runner = new double[runs], total = new double[runs];
+        for (int i = -warmup; i < runs; i++) {
+            Timings t = new Timings();
+            long t0 = System.nanoTime();
+            ModelScheduler.Outcome o = s.submit(model, probe(i), t).get(RUN_WAIT_S, TimeUnit.SECONDS);
+            double wall = (System.nanoTime() - t0) / 1e6;
+            if (i < 0) continue;
+            Map<String, Double> ms = t.ms();
+            invoke[i] = ms.getOrDefault(Timings.INVOKE, 0.0);
+            runner[i] = ms.getOrDefault(Timings.RENDER, 0.0) + ms.getOrDefault(Timings.PACK, 0.0) + invoke[i] + ms.getOrDefault(Timings.POSTPROCESS, 0.0);
+            total[i] = wall;
+            if (o.backend == null) throw new Exception("no backend reported");
+        }
+        RunStats st = s.runStats(model);
+        return new RecipeApplier.Bench(st.version, st.backend, st.skipped, invoke, runner, total);
+    }
+
+    @Override public String benchmarkBlocked() {
+        try { return dev.kinherd.app.lifecycle.ProtectionGate.NODE.backgroundWorkBlocked(60_000); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); return "interrupted"; }
+    }
+
+    /** A 640×480 colour gradient with a moving bar, so successive runs do not see identical pixels. */
+    private static Bitmap probe(int seed) {
+        int w = 640, h = 480;
+        int[] px = new int[w * h];
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                int r = x * 255 / w, g = y * 255 / h, b = (Math.abs(x - (seed * 37 + 100) % w) < 24) ? 255 : (x + y + seed) & 0xff;
+                px[y * w + x] = 0xff000000 | (r << 16) | (g << 8) | b;
+            }
+        return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888);
+    }
+
+    @Override public void send(String frame) { manager.send(frame); }
+
+    @Override public void progress(Recipe r, String step) {
+        manager.progress(r, step);
+        CoreHolder.log(app).line("recipe " + r.ref() + ": " + step);
+    }
+
+    /** {@code GET {hub}/v1/recipes/match} with the node token. */
+    String fetchRecipes() throws Exception {
+        GatewayCore c = core();
+        HubEndpoint h = hub(c);
+        Request req = new Request.Builder().url(h.httpBase() + "/v1/recipes/match").header("Authorization", "Bearer " + h.token)
+                .header("Accept", "application/json").build();
+        try (Response r = OkHttpConnector.httpClient(h).newCall(req).execute()) {
+            if (r.code() != 200) throw new Exception("hub answered HTTP " + r.code());
+            return HttpBodies.utf8(r.body(), HttpBodies.MAX_JSON);
+        }
+    }
+}

@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"kinherd.dev/hub/server/internal/apierr"
+	"kinherd.dev/hub/server/internal/auth"
+	"kinherd.dev/hub/server/internal/jsonobj"
+	"kinherd.dev/hub/server/internal/nodes"
+	"kinherd.dev/hub/server/internal/protocol"
+	"kinherd.dev/hub/server/sealing"
+)
+
+// End-to-end sealing (docs/E2E.md): the hub routes sealed bodies by the envelope's job key id and forwards them
+// unmodified. It never opens them, never sniffs them and never logs them.
+
+// runSealed is runModel for a body with Content-Type application/aigw-sealed.
+func (s *Server) runSealed(w http.ResponseWriter, r *http.Request, p *auth.Principal, id string, legacy bool) {
+	ri := info(r)
+	if retry, ok := s.sealedLimit.allow(fmt.Sprintf("k:%d", p.KeyID), s.cfg.Sealing.RatePerSec, time.Now()); !ok { // bounds what one key can push into nodes' replay caches
+		apierr.RetryAfter(w, retry)
+		apierr.Write(w, apierr.RateLimited, fmt.Sprintf("at most %d sealed requests per second per key", s.cfg.Sealing.RatePerSec))
+		return
+	}
+	if legacy {
+		apierr.Write(w, apierr.UnsupportedMediaType, "sealed bodies are accepted on POST /v1/models/{id}/run only")
+		return
+	}
+	if mo, _, ok := s.nodes.Model(id); ok && mo.Task == protocol.TaskChat { // sealed chat / streaming: future work
+		apierr.Write(w, apierr.UnsupportedMediaType, "sealed bodies are not accepted for chat models yet")
+		return
+	}
+	body, ok := readBody(w, r, s.maxBody(), apierr.Write)
+	if !ok {
+		return
+	}
+	h, err := sealing.ParseHeader(body)
+	if err != nil || h.Kind != sealing.KindRequest || len(body) < sealing.MinRequest {
+		apierr.Write(w, apierr.SealedInvalid, "body is not a sealed request envelope (docs/E2E.md §3)")
+		return
+	}
+	target := s.sealedTarget(ri, id, h.KeyID())
+	if target == "" {
+		apierr.Write(w, apierr.JobKeyUnknown, fmt.Sprintf("no node available to this key holds job key %s for model %s; fetch GET /v1/sealing/keys?model=%s again", h.KeyID(), id, id))
+		return
+	}
+	ri.sealedTo = target
+	if mo, _, ok := s.nodes.Model(id); ok && strings.HasPrefix(mo.Task, "text") {
+		// Tokens apply but the hub cannot read the body: a run counts at least the floor, whatever the node reports
+		// (none, or 0/0), and a run that fails midway counts the floor as its estimate.
+		floor := int64(s.cfg.OpenAI.MinChatTokens)
+		ri.tokenFloor = floor
+		ri.estimate = func(*jsonobj.Object) *protocol.Usage { return &protocol.Usage{InputTokens: floor} }
+	}
+	if retry, ok := s.sealedLimit.allow("n:"+target, s.cfg.Sealing.NodeRatePerSec, time.Now()); !ok {
+		// all keys together: what a node's replay cache can take (each request holds a slot for 10 min)
+		apierr.RetryAfter(w, retry)
+		apierr.Write(w, apierr.Busy, fmt.Sprintf("node %s takes at most %d sealed requests per second", target, s.cfg.Sealing.NodeRatePerSec))
+		return
+	}
+	out, code, msg, retry := s.route(r.Context(), ri, id, sealing.ContentType, body)
+	writePathHeaders(w, ri)
+	if code != nil {
+		if retry > 0 {
+			apierr.RetryAfter(w, retry)
+		}
+		apierr.Write(w, *code, msg)
+		return
+	}
+	if out.retryAfter > 0 {
+		apierr.RetryAfter(w, out.retryAfter)
+	}
+	writeJSON(w, out.status, out.obj)
+}
+
+// sealedTarget is the first node, in the buyer's offer order, whose current or previous proven job key has this
+// kid ("" when none): deterministic, and never a node the key may not use.
+func (s *Server) sealedTarget(ri *reqInfo, id, kid string) string {
+	for _, name := range s.sealingOffers(ri, id) {
+		if s.nodes.HoldsJobKey(name, kid) {
+			return name
+		}
+	}
+	return ""
+}
+
+// sealedLimiter is a token bucket per key ("k:<id>", sealing.ratePerSec) and per node ("n:<name>",
+// sealing.nodeRatePerSec) for sealed requests; burst = one second's worth.
+type sealedLimiter struct {
+	mu sync.Mutex
+	b  map[string]*bucket
+}
+
+// withTokenFloor raises u to at least floor tokens in total (input first), or returns the floor when u is nil.
+func withTokenFloor(u *protocol.Usage, floor int64) *protocol.Usage {
+	if u == nil {
+		return &protocol.Usage{InputTokens: floor}
+	}
+	c := *u
+	if c.Total() < floor {
+		c.InputTokens += floor - c.Total()
+	}
+	return &c
+}
+
+type bucket struct {
+	tokens float64
+	last   time.Time
+}
+
+func (l *sealedLimiter) allow(key string, rate int, now time.Time) (retry int, ok bool) {
+	if rate <= 0 {
+		return 0, true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.b == nil {
+		l.b = map[string]*bucket{}
+	}
+	if len(l.b) > 100_000 { // forget idle keys
+		for k, v := range l.b {
+			if now.Sub(v.last) > time.Minute {
+				delete(l.b, k)
+			}
+		}
+	}
+	b := l.b[key]
+	if b == nil {
+		b = &bucket{tokens: float64(rate), last: now}
+		l.b[key] = b
+	}
+	b.tokens = min(float64(rate), b.tokens+now.Sub(b.last).Seconds()*float64(rate))
+	b.last = now
+	if b.tokens < 1 {
+		return 1, false
+	}
+	b.tokens--
+	return 0, true
+}
+
+// sealingOffers are the nodes (best first) this request's key may use for model id: the market's buyer view.
+func (s *Server) sealingOffers(ri *reqInfo, id string) []string {
+	os, code, _ := s.offers(s.buyerOf(ri), id, s.nodes.Candidates(id))
+	if code != nil {
+		return nil
+	}
+	names := make([]string, len(os))
+	for i := range os {
+		names[i] = os[i].node
+	}
+	return names
+}
+
+// onlySealedNode narrows a run's selector to the node a sealed request is addressed to (no other node can open it,
+// so a transport failure is not retried elsewhere).
+func onlySealedNode(sel nodes.Selector, node string) nodes.Selector {
+	return func(cs []nodes.Candidate) []string {
+		names := []string{}
+		if sel == nil {
+			for _, c := range cs {
+				names = append(names, c.Name)
+			}
+		} else {
+			names = sel(cs)
+		}
+		for _, n := range names {
+			if n == node {
+				return []string{node}
+			}
+		}
+		return nil
+	}
+}
+
+// sealingKeysAPI is GET /v1/sealing/keys?model=<id>: the signed job keys of the nodes this key may use for the
+// model, best first (docs/E2E.md §5). Clients verify each bundle and pin the device key themselves.
+func (s *Server) sealingKeysAPI(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
+	if r.Method != http.MethodGet {
+		notAllowed(w, "GET", false)
+		return
+	}
+	id := r.URL.Query().Get("model")
+	if id == "" {
+		apierr.Write(w, apierr.BadRequest, "model is required (?model=<id>)")
+		return
+	}
+	ri := info(r)
+	if !p.Allows(id) || !s.nodes.Has(id) || !s.visibleTo(p, id) {
+		apierr.Write(w, apierr.ModelNotFound, fmt.Sprintf("no model %q available to this token", id))
+		return
+	}
+	ri.model = id
+	keys := []map[string]any{}
+	for _, name := range s.sealingOffers(ri, id) {
+		jk := s.nodes.JobKey(name)
+		if jk == nil {
+			continue
+		}
+		fp := jk.Fingerprint()
+		keys = append(keys, map[string]any{"node": name, "jobKey": jk, "fingerprint": fp, "short": sealing.Short(fp)})
+	}
+	writeJSON(w, 200, map[string]any{"model": id, "keys": keys})
+}
+
+// sealingJSON is the job key summary GET /v1/nodes shows (owner/admin view): kid, expiry and the fingerprint to
+// compare with the node's screen; nil when the node takes no sealed runs.
+func sealingJSON(jk *sealing.JobKey) any {
+	if jk == nil {
+		return nil
+	}
+	fp := jk.Fingerprint()
+	return map[string]any{"kid": jk.KID, "exp": jk.Exp, "alg": jk.Device.Alg, "fingerprint": fp, "short": sealing.Short(fp)}
+}

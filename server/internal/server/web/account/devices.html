@@ -1,0 +1,32 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Add a device</h1>
+<section class="card narrowish">
+  {{with .Approved}}<p class="card secret">Approved: <strong>{{.}}</strong> finishes pairing on its own within a few seconds and then appears on your <a href="/account">overview</a>.</p>{{end}}
+  {{with .Denied}}<p>Denied: {{.}} cannot pair with this code.</p>{{end}}
+  {{with .Error}}<p class="error">{{.}}</p>{{end}}
+  {{with .Request}}
+  <h2>Is this your device?</h2>
+  <table>
+    <tr><th>Name</th><td>{{.Name}}</td></tr>
+    <tr><th>Device</th><td>{{.Fingerprint.Manufacturer}} {{.Fingerprint.Model}}{{with .Fingerprint.SoC}} · {{.}}{{end}}</td></tr>
+    <tr><th>Address</th><td>{{.IP}}</td></tr>
+    <tr><th>Asked</th><td>{{ago .CreatedAt}}</td></tr>
+  </table>
+  {{if $.OtherPlace}}<p class="card warnbox"><strong>This request comes from a different network address than yours.</strong> That is normal when the device is on another network (mobile data, another Wi-Fi). If you did not start pairing on a device of your own just now, or someone sent you this link or code, deny it: approving would make their device one of yours and send it your requests.</p>{{end}}
+  <p class="muted small">Approve only when this matches the device in front of you. It will run models for your account only.</p>
+  <form method="post" action="/account/devices">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="code" value="{{$.Code}}">
+    <button type="submit" name="decision" value="approve">Approve</button>
+    <button type="submit" name="decision" value="deny" class="link">Deny</button>
+  </form>
+  {{else}}
+  <p>Start pairing on the device (the app's <em>Pair with a code</em>, or <code>kinherd-node pair</code>). It shows a code; enter it here.</p>
+  <form method="post" action="/account/devices" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label>Code <input name="code" value="{{.Code}}" required placeholder="K7TQ-3MZA" autocapitalize="characters" spellcheck="false" autofocus></label>
+    <button type="submit">Look up</button>
+  </form>
+  {{end}}
+</section>
+{{end}}

@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package hub
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"sync"
+	"time"
+
+	"kinherd.dev/hub/node-linux/internal/sealing"
+)
+
+// JobKeys is the node's sealing key store (internal/jobkey).
+type JobKeys interface {
+	sealing.KeyRing
+	Bundle() *sealing.JobKey
+	Rotate() (bool, error)
+	// Proof signs the welcome's hub name, sealingNonce and kid with the device key (base64, sealing.ProofMessage).
+	Proof(hub, nonce, kid string) string
+}
+
+// heartbeatJobKey rotates the job key when due and returns the current bundle for every heartbeat: the hub treats
+// an unchanged kid as a no-op, so a rotation announced in a heartbeat that was lost is simply sent again.
+func (l *Link) heartbeatJobKey() *sealing.JobKey {
+	if l.JobKeys == nil {
+		return nil
+	}
+	if rot, err := l.JobKeys.Rotate(); err != nil {
+		l.Log.Warn("rotating the sealing job key failed", "err", err)
+	} else if rot {
+		l.Log.Info("sealing job key rotated", "kid", l.JobKeys.Bundle().KID)
+	}
+	return l.JobKeys.Bundle()
+}
+
+// proofState is the job key proof of one connection: what was signed, whether the hub answered, one retry.
+type proofState struct {
+	mu      sync.Mutex
+	frame   *JobKeyProof
+	state   string // "pending proof", "active", "refused: …"
+	retried bool
+}
+
+func (l *Link) setSealing(state string) {
+	l.proof.state = state
+	l.set(func(s *LinkStatus) { s.Sealing = state })
+}
+
+// proveJobKey answers the welcome's sealingNonce with the device key's signature over the hub's name, the nonce
+// and the hello bundle's kid (the hub routes sealed runs only after it verifies).
+func (l *Link) proveJobKey(w Welcome, hello *sealing.JobKey, send func(any) error) {
+	l.proof.mu.Lock()
+	defer l.proof.mu.Unlock()
+	l.proof.frame, l.proof.retried = nil, false
+	if l.JobKeys == nil || hello == nil {
+		l.setSealing("")
+		return
+	}
+	if w.SealingNonce == "" {
+		l.setSealing("off (the hub asked for no proof: it predates sealing or refused the job key)")
+		return
+	}
+	l.proof.frame = &JobKeyProof{Type: TypeJobKeyProof, KID: hello.KID, Sig: l.JobKeys.Proof(w.Hub, w.SealingNonce, hello.KID)}
+	l.setSealing("pending proof")
+	if err := send(*l.proof.frame); err != nil {
+		l.Log.Warn("sending the sealing key proof failed; retrying with the next heartbeat", "err", err)
+	}
+}
+
+// jobKeyStatus handles the hub's answer to the proof.
+func (l *Link) jobKeyStatus(data []byte) {
+	var st JobKeyStatus
+	if json.Unmarshal(data, &st) != nil {
+		return
+	}
+	l.proof.mu.Lock()
+	defer l.proof.mu.Unlock()
+	if l.proof.frame == nil || st.KID != l.proof.frame.KID {
+		return
+	}
+	if st.Status == "active" {
+		l.setSealing("active")
+		l.Log.Info("sealing job key active on the hub", "kid", st.KID)
+		return
+	}
+	l.setSealing("refused: " + st.Reason)
+	l.Log.Warn("the hub refused the sealing key proof", "kid", st.KID, "reason", st.Reason, "retry", !l.proof.retried)
+}
+
+// retryProof resends a refused or unanswered proof once, with the next heartbeat.
+func (l *Link) retryProof(send func(any) error) {
+	l.proof.mu.Lock()
+	defer l.proof.mu.Unlock()
+	if l.proof.frame == nil || l.proof.state == "active" || l.proof.retried {
+		return
+	}
+	l.proof.retried = true
+	l.Log.Warn("sealing key proof unanswered or refused; sending it once more", "kid", l.proof.frame.KID, "state", l.proof.state)
+	_ = send(*l.proof.frame)
+}
+
+// runSealed opens a sealed run (binding: the name the hub knows this node by, the model, no jti), runs the inner
+// body on the Backend and seals its answer to the client's response key (docs/E2E.md §6). Nothing about the
+// content is logged.
+func (l *Link) runSealed(ctx context.Context, model string, env []byte) (int, json.RawMessage, int) {
+	if l.JobKeys == nil {
+		return 409, ErrorBody("job_key_unknown", "this node takes no sealed runs"), 0
+	}
+	l.replayOnce.Do(func() {
+		l.replay = sealing.NewReplayGuard(0)
+		// Defence in depth: nothing issued before this process (whose replay cache is new) is fresh anyway.
+		l.replay.NotBefore = time.Now().Add(-sealing.MaxSkew)
+	})
+	l.mu.Lock()
+	node := l.st.NodeName
+	l.mu.Unlock()
+	req, err := sealing.OpenRequest(l.JobKeys, sealing.Binding{Node: node, Model: model}, env)
+	if err == nil {
+		err = l.replay.Check(req, time.Now())
+	}
+	if err != nil {
+		retry := 0
+		if sealing.Status(err) == 429 {
+			retry = 1
+		}
+		return sealing.Status(err), ErrorBody(sealing.Code(err), err.Error()), retry
+	}
+	status, out, retry := l.Backend.Run(ctx, model, req.ContentType, req.Body)
+	if len(out) == 0 {
+		status, out = 500, ErrorBody("internal", "job failed on the node")
+	}
+	return status, SealAnswer(req, status, out), retry
+}
+
+// SealAnswer wraps a node answer as {"sealed": …}, plus the readable error code for a non-200 status.
+func SealAnswer(req *sealing.Request, status int, out json.RawMessage) json.RawMessage {
+	renv, err := req.SealResponse("application/json", out)
+	if err != nil {
+		return ErrorBody("internal", "sealing the answer failed")
+	}
+	ans := map[string]any{"sealed": base64.StdEncoding.EncodeToString(renv)}
+	if status != 200 {
+		var e struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(out, &e)
+		if e.Error.Code == "" {
+			e.Error.Code = "internal"
+		}
+		ans["error"] = map[string]string{"code": e.Error.Code, "message": "sealed"}
+	}
+	b, _ := json.Marshal(ans)
+	return b
+}

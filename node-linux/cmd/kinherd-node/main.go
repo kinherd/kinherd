@@ -1,0 +1,825 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Command kinherd-node is the Linux model node of the AI gateway (node-linux/README.md):
+//
+//	kinherd-node probe            print the hardware probe (docs/DEVICE_PROBE.md); works before pairing
+//	kinherd-node pair [HUB]       pair with a hub (device authorization: shows a code to approve); without HUB
+//	                           it looks for hubs on the local network (mDNS) and asks which one
+//	kinherd-node install          install and start the service (systemd user unit; launchd agent on macOS)
+//	kinherd-node up               add the chat models it finds, (re)start the service, wait until the node is online
+//	kinherd-node run              serve jobs (the service runs this)
+//	kinherd-node status           what the node is doing, and why
+//	kinherd-node uninstall        stop, remove the service and every file the node wrote
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"kinherd.dev/hub/node-linux/internal/config"
+	"kinherd.dev/hub/node-linux/internal/discover"
+	"kinherd.dev/hub/node-linux/internal/envcompat"
+	"kinherd.dev/hub/node-linux/internal/guest"
+	"kinherd.dev/hub/node-linux/internal/hub"
+	"kinherd.dev/hub/node-linux/internal/jobkey"
+	"kinherd.dev/hub/node-linux/internal/node"
+	"kinherd.dev/hub/node-linux/internal/probe"
+	"kinherd.dev/hub/node-linux/internal/runtime"
+	"kinherd.dev/hub/node-linux/internal/sealing"
+	"kinherd.dev/hub/node-linux/internal/trust"
+	"kinherd.dev/hub/node-linux/internal/update"
+)
+
+// Version is set at build time (-ldflags "-X main.Version=…").
+var Version = "0.1.0"
+
+const agentName = "aigw-node-linux"
+
+func usage() {
+	fmt.Fprintf(os.Stderr, `kinherd-node %s — Linux model node for Kinherd (aigw-node, the old name, still works)
+
+usage: kinherd-node <command> [flags]
+
+Set up a node in three commands:  kinherd-node pair [HUB]  ·  kinherd-node install  ·  kinherd-node up
+
+  pair [HUB]       pair with a hub (device authorization flow, or --code); safe to repeat
+  install          install and start the service (systemd user unit; launchd agent on macOS); install-service is the old name
+  up               add the llama-server chat models it finds (--yes, --model FILE.gguf), restart the service,
+                   wait until the hub has the node online and print what it serves
+  probe            print this machine's hardware probe as JSON (no pairing needed)
+  run              serve jobs from the hub (what the service runs)
+  status           show pairing, policy (serving / paused and why), models, jobs
+  uninstall        stop and remove the service and all of the node's files
+  reset            forget the pairing (token and hub pin) on this machine
+  update           install the hub's newer version now (--check: only look)
+  verify-sums      check a release's SHA256SUMS.sig with this node's publisher keys (install.sh uses it)
+  version          print the version
+
+"kinherd-node <command> -h" shows the flags of a command.
+`, Version)
+}
+
+func main() {
+	envcompat.Apply() // KINHERD_* over AIGW_*; the AIGW_* names keep working
+	if len(os.Args) > 1 && os.Args[1] != "run" && os.Args[1] != "version" && os.Args[1] != "verify-sums" {
+		envcompat.Deprecated("aigw-node", "kinherd-node") // the installer keeps aigw-node as a link to kinherd-node
+	}
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+	if os.Geteuid() == 0 && os.Args[1] != "probe" && os.Args[1] != "version" && os.Getenv("AIGW_NODE_ALLOW_ROOT") == "" {
+		fmt.Fprintln(os.Stderr, "kinherd-node does not need root and refuses to run as root; run it as your own user")
+		os.Exit(1)
+	}
+	var err error
+	switch os.Args[1] {
+	case "probe":
+		err = cmdProbe(os.Args[2:])
+	case "pair":
+		err = cmdPair(os.Args[2:])
+	case "run":
+		err = cmdRun(os.Args[2:])
+	case "status":
+		err = cmdStatus(os.Args[2:])
+	case "install", "install-service":
+		err = cmdInstall(os.Args[2:])
+	case "up":
+		err = cmdUp(os.Args[2:])
+	case "uninstall":
+		err = cmdUninstall(os.Args[2:])
+	case "reset":
+		err = cmdReset(os.Args[2:])
+	case "update":
+		err = cmdUpdate(os.Args[2:])
+	case "verify-sums":
+		err = cmdVerifySums(os.Args[2:])
+	case "version", "--version", "-v":
+		fmt.Println(Version)
+	case "help", "-h", "--help":
+		usage()
+	default:
+		usage()
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "kinherd-node:", err)
+		os.Exit(1)
+	}
+}
+
+func paths() config.Paths {
+	p, err := config.DefaultPaths()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "kinherd-node: cannot find the home directory:", err)
+		os.Exit(1)
+	}
+	return p
+}
+
+// ---- probe ----
+
+// cachedProbe is data/probe.json: the last full probe including benchmarks.
+func probeCachePath(p config.Paths) string { return filepath.Join(p.Data, "probe.json") }
+
+func collect(ctx context.Context, p config.Paths, s config.Settings, bench time.Duration) probe.Probe {
+	_ = os.MkdirAll(p.Data, 0o700)
+	if s.TFLiteLibrary != "" {
+		_, _ = runtime.Load(s.TFLiteLibrary)
+	}
+	o := probe.Options{AgentName: agentName, AgentVersion: Version, TFLite: runtime.ProbeAPI}
+	if bench > 0 {
+		o.Bench = &probe.BenchOptions{Budget: bench, Threads: s.Threads, Runtimes: runtime.Bencher(p.Cache(), s.Threads)}
+	}
+	return probe.Collect(ctx, probe.LiveEnv(p.Data), o)
+}
+
+func cmdProbe(args []string) error {
+	fs := flag.NewFlagSet("probe", flag.ExitOnError)
+	bench := fs.Duration("bench", 30*time.Second, "micro-benchmark budget (0 skips the benchmarks)")
+	summary := fs.Bool("summary", false, "print a short human-readable summary instead of JSON")
+	facts := fs.Bool("facts", false, "print the hello device facts (what recipes match on) instead")
+	out := fs.String("o", "", "also write the JSON to this file")
+	fs.Parse(args)
+	p := paths()
+	s, _ := config.LoadSettings(p)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if *bench > 0 {
+		guest.LowerPriority()
+		fmt.Fprintf(os.Stderr, "probing (benchmarks up to %s)…\n", *bench)
+	}
+	pr := collect(ctx, p, s, *bench)
+	if pr.Bench != nil {
+		_ = config.WriteJSON(probeCachePath(p), pr)
+	}
+	switch {
+	case *summary:
+		fmt.Print(probe.Summary(pr))
+		return nil
+	case *facts:
+		return printJSON(os.Stdout, probe.DeviceFacts(pr, []string{"cpu"}))
+	}
+	if *out != "" {
+		if err := config.WriteJSON(*out, pr); err != nil {
+			return err
+		}
+	}
+	return printJSON(os.Stdout, pr)
+}
+
+func printJSON(w io.Writer, v any) error {
+	e := json.NewEncoder(w)
+	e.SetIndent("", "  ")
+	e.SetEscapeHTML(false)
+	return e.Encode(v)
+}
+
+// ---- pair ----
+
+type multi []string
+
+func (m *multi) String() string     { return strings.Join(*m, ",") }
+func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
+
+func cmdPair(args []string) error {
+	fs := flag.NewFlagSet("pair", flag.ExitOnError)
+	hubURL := fs.String("hub", "", "hub base URL, e.g. https://ai.example.org or http://192.168.1.10:8095 (default: find the hub on this network)")
+	fpFlag := fs.String("fingerprint", "", "pick the discovered hub whose LAN certificate has this full SHA-256 (64 hex digits, the dashboard's Add device page shows it) without asking")
+	code := fs.String("code", "", "pairing code from the dashboard (Add device); without it the device flow is used")
+	payload := fs.String("payload", "", "the pairing QR payload JSON (hub, code, publishers, hubCertSha256)")
+	var pubs multi
+	fs.Var(&pubs, "publisher", "trusted publisher keyId learned out of band (repeatable; the dashboard's Add device page shows them)")
+	cert := fs.String("cert-sha256", "", "pin the hub's TLS certificate (SHA-256 of the DER, hex) for a self-signed hub")
+	name := fs.String("name", "", "node name to suggest to the hub (default: the machine model)")
+	trustOffered := fs.Bool("trust-offered-keys", false, "trust the publisher keys the hub offers without out-of-band confirmation")
+	again := fs.Bool("again", false, "pair again although this machine is already paired with that hub (a new node token)")
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "usage: kinherd-node pair [HUB] [flags]   (HUB: https://ai.example.org, a bare host name means https://; without it the node looks for a hub on this network)")
+		fs.PrintDefaults()
+	}
+	fs.Parse(args)
+	if fs.NArg() > 0 { // kinherd-node pair HUB [flags]
+		pos := fs.Arg(0)
+		fs.Parse(fs.Args()[1:])
+		if fs.NArg() > 0 {
+			return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+		}
+		if *hubURL != "" && *hubURL != pos {
+			return errors.New("give the hub once: as the argument or with --hub")
+		}
+		*hubURL = pos
+	}
+	*hubURL = hubArg(*hubURL)
+
+	p := paths()
+	s, err := config.LoadSettings(p)
+	if err != nil {
+		return err
+	}
+	if old, err := config.LoadCredentials(p); err != nil {
+		return err
+	} else if old != nil && !*again && *payload == "" && (*hubURL == "" || pairedWith(old, *hubURL)) {
+		// idempotent: a second `pair` (or the installer run again) keeps the pairing it has
+		fmt.Printf("Already paired with %s as %q (%s).\n", old.HubName, old.NodeName, old.Hub)
+		fmt.Println("`kinherd-node pair --again` pairs anew with the same hub; `kinherd-node reset` forgets the pairing.")
+		fmt.Println("Next: kinherd-node install   then   kinherd-node up")
+		return nil
+	}
+	if *payload != "" {
+		pl, err := hub.ParsePayload(*payload)
+		if err != nil {
+			return err
+		}
+		*hubURL = pl.Hub
+		if *code == "" {
+			*code = pl.Code
+		}
+		pubs = append(pubs, pl.Publishers...)
+		if *cert == "" {
+			*cert = pl.HubCertSHA256
+		}
+	}
+	var found *discover.Hub
+	if *hubURL == "" {
+		h, err := discoverHub(*fpFlag)
+		if err != nil {
+			return err
+		}
+		// pair over the hub's LAN listener, pinned to the fingerprint the user confirmed: an impostor announcing
+		// the same fingerprint cannot complete this TLS handshake
+		if err := discover.CheckPin(*cert, h); err != nil {
+			return err
+		}
+		found, *hubURL, *cert = &h, h.PairURL(), h.CertSHA256
+	}
+	if hub.Origin(*hubURL) == "" {
+		return errors.New("--hub https://<hub> is required")
+	}
+	if !strings.HasPrefix(*hubURL, "http://") && !strings.HasPrefix(*hubURL, "https://") {
+		return errors.New("--hub must be an http:// or https:// URL")
+	}
+	*hubURL = strings.TrimRight(*hubURL, "/")
+	old, err := config.LoadCredentials(p)
+	if err != nil {
+		return err
+	}
+	var oldPin *hub.Pin
+	if old != nil {
+		oldPin = &old.Pin
+		if err := oldPin.CheckRepoint(*hubURL, *cert); err != nil {
+			return err
+		}
+		if old.Pin.CertSHA256 != "" {
+			*cert = old.Pin.CertSHA256
+		}
+	}
+
+	pr := collect(context.Background(), p, s, 0)
+	facts := probe.DeviceFacts(pr, []string{"cpu"})
+	if *name == "" {
+		*name = s.Name
+	}
+	if *name == "" {
+		*name = facts.Model
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	pairer := &hub.Pairer{HTTP: hub.HTTPClient(*cert, 30*time.Second), Hub: *hubURL}
+	var r *hub.PairResult
+	if *code != "" {
+		fmt.Fprintf(os.Stderr, "pairing with %s using a code…\n", *hubURL)
+		r, err = pairer.PairCode(ctx, *code, *name, facts)
+	} else {
+		var a *hub.DeviceAuth
+		a, err = pairer.StartDevice(ctx, *name, facts)
+		if err != nil {
+			return fmt.Errorf("starting device authorization: %w", err)
+		}
+		fmt.Printf("\n  Approve this device on the hub:\n\n      code  %s\n      at    %s\n\n", hub.FormatUserCode(a.UserCode), a.VerificationURL)
+		if a.VerificationURLComplete != "" {
+			fmt.Printf("  (or open %s)\n", a.VerificationURLComplete)
+		}
+		fmt.Printf("  The hub will show: %s %s, %s, %s, %d MB RAM\n\n", facts.Manufacturer, facts.Model, facts.SoC, facts.OS, facts.RAMMB)
+		fmt.Printf("  Waiting (expires in %d min; Ctrl-C to stop)…\n", a.ExpiresIn/60)
+		r, err = pairer.PollDevice(ctx, a, nil)
+	}
+	if err != nil {
+		return err
+	}
+	if found != nil && oldPin == nil {
+		// The answer came over the pinned connection, so it is the confirmed hub speaking: it may send the node to
+		// its public URL (wss:// only, checked against the system trust store) instead of the LAN address.
+		if err := hub.CheckDiscoveredAnswer(*hubURL, r.WSURL); err != nil {
+			return err
+		}
+	} else if err := hub.CheckAnswer(oldPin, *hubURL, r.WSURL); err != nil {
+		return err
+	}
+
+	acc, unconfirmed, missing := hub.SelectPublishers(r.Publishers, pubs)
+	verified := len(pubs) > 0 && len(acc) > 0
+	if len(unconfirmed) > 0 && (*trustOffered || (len(pubs) == 0 && confirmKeys(unconfirmed))) {
+		acc = append(acc, unconfirmed...)
+		verified = true
+	}
+	pin := hub.Pin{Pair: hub.Origin(*hubURL), Link: hub.Origin(r.WSURL), CertSHA256: strings.ToLower(*cert)}
+	var lanEps []hub.Endpoint
+	if found != nil {
+		if pin.Link != pin.Pair {
+			pin.CertSHA256 = "" // the LAN certificate pin is for the LAN endpoints; the public link uses the system trust store
+		}
+		lanEps = found.LANEndpoints() // pinned to the certificate the pairing just proved; the next welcome replaces them
+	}
+	if oldPin != nil {
+		pin = *oldPin
+	}
+	creds := &config.Credentials{Hub: *hubURL, WSURL: r.WSURL, HubName: r.HubName, NodeName: r.Name, Token: r.NodeToken, Pin: pin,
+		Publishers: acc, KeysVerified: verified, Pending: r.Pending, PairedAt: time.Now().UTC().Format(time.RFC3339), LAN: lanEps}
+	if err := config.SaveCredentials(p, creds); err != nil {
+		return fmt.Errorf("saving the node token: %w", err)
+	}
+	_ = os.Remove(node.TrustPath(p)) // a new pairing starts over from the keys pinned now
+	if len(acc) > 0 && len(r.TrustUpdates) > 0 {
+		if st, changed, err := node.ApplyTrust(p, creds, r.TrustUpdates, time.Now(), slog.New(slog.NewTextHandler(os.Stderr, nil))); err != nil {
+			return err
+		} else if changed {
+			acc = st.Keys
+			fmt.Printf("Applied the hub's trust updates up to serial %d.\n", st.Serial)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(p.Config, "config.json")); errors.Is(err, os.ErrNotExist) {
+		_ = config.SaveSettings(p, s)
+	}
+	fmt.Printf("Paired with %s as %q (%s). Token saved to %s (mode 600).\n", r.HubName, r.Name, r.WSURL, filepath.Join(p.Config, "credentials.json"))
+	if r.Pending {
+		fmt.Println("The node is pending: approve it on the hub's Nodes page.")
+	}
+	switch {
+	case len(acc) > 0:
+		var ids []string
+		for _, k := range acc {
+			ids = append(ids, k.KeyID)
+		}
+		fmt.Printf("Trusting publisher key(s) %s; recipes are applied automatically.\n", strings.Join(ids, ", "))
+	default:
+		fmt.Println("No publisher key is trusted: signed packages and recipes are refused until you pair again with --publisher <keyId>.")
+	}
+	if len(missing) > 0 {
+		fmt.Printf("The hub did not offer publisher key(s) %s.\n", strings.Join(missing, ", "))
+	}
+	fmt.Println("Next: kinherd-node install   (the service; or: kinherd-node run)   then   kinherd-node up   (chat models, wait until online)")
+	return nil
+}
+
+// pairedWith reports whether creds are a pairing with the hub at url (the address it was paired at, or its node
+// link's).
+func pairedWith(c *config.Credentials, url string) bool {
+	o := hub.Origin(url)
+	return o != "" && (o == hub.Origin(c.Hub) || o == hub.Origin(c.WSURL) || o == c.Pin.Pair || o == c.Pin.Link)
+}
+
+// hubArg turns the hub argument into a base URL: a bare host name (ai.example.org, ai.example.org:8443) means
+// https://; http:// and https:// URLs are kept.
+func hubArg(h string) string {
+	h = strings.TrimSpace(h)
+	if h == "" || strings.Contains(h, "://") {
+		return h
+	}
+	return "https://" + h
+}
+
+// discoverHub looks for hubs on the local network (mDNS _aigw._tcp) and returns the chosen one's pairing URL. An
+// announcement proves nothing, so the user picks the hub by name and fingerprint (compared with the dashboard's
+// Add device page), on the terminal or with --fingerprint; nothing is trusted automatically: the pairing code or
+// the admin's approval still decides, and the public URL's certificate is checked as usual.
+// discoverHub looks for hubs on the local network (mDNS _aigw._tcp). An announcement proves nothing, so the user
+// picks the hub by fingerprint (compared with the dashboard's Add device page), on the terminal or with
+// --fingerprint (the full SHA-256); the caller then pairs over TLS pinned to that certificate, and the pairing
+// code or the admin's approval still decides.
+func discoverHub(wantFP string) (discover.Hub, error) {
+	fmt.Fprintln(os.Stderr, "looking for hubs on this network (mDNS)…")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	hubs, err := discover.MDNS(ctx, 3*time.Second)
+	if len(hubs) == 0 {
+		msg := "no hub found on this network (mDNS does not cross VLANs or reach a hub in a bridge-networked container); name it: --hub https://<hub>"
+		if err != nil {
+			msg += " (" + err.Error() + ")"
+		}
+		return discover.Hub{}, errors.New(msg)
+	}
+	if wantFP != "" {
+		w, err := discover.FullFingerprint(wantFP)
+		if err != nil {
+			return discover.Hub{}, err
+		}
+		for _, h := range hubs {
+			if h.CertSHA256 == w {
+				fmt.Fprintf(os.Stderr, "found %s\n", h)
+				return h, nil
+			}
+		}
+		return discover.Hub{}, fmt.Errorf("no hub with that certificate SHA-256 on this network")
+	}
+	if st, err := os.Stdin.Stat(); err != nil || st.Mode()&os.ModeCharDevice == 0 {
+		for _, h := range hubs {
+			fmt.Fprintf(os.Stderr, "  found %s\n", h)
+		}
+		return discover.Hub{}, errors.New("found hubs on this network, but there is no terminal to confirm one: pass --fingerprint <full SHA-256 from the dashboard> or --hub")
+	}
+	fmt.Println("Hubs on this network:")
+	for i, h := range hubs {
+		fmt.Printf("  %d) %s\n", i+1, h)
+	}
+	fmt.Println("Compare the whole fingerprint with the hub's dashboard (Add device) before you go on.")
+	choice := 1
+	r := bufio.NewReader(os.Stdin)
+	if len(hubs) > 1 {
+		fmt.Printf("Pair with which hub? [1-%d] ", len(hubs))
+		line, _ := r.ReadString('\n')
+		n, err := strconv.Atoi(strings.TrimSpace(line))
+		if err != nil || n < 1 || n > len(hubs) {
+			return discover.Hub{}, errors.New("no hub chosen")
+		}
+		choice = n
+	}
+	h := hubs[choice-1]
+	fmt.Printf("Pair with the hub %q whose fingerprint is\n\n    %s\n\nIs every group the same as on the dashboard? [y/N] ", h.Name, discover.Fingerprint(h.CertSHA256))
+	line, _ := r.ReadString('\n')
+	if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
+		return discover.Hub{}, errors.New("pairing cancelled")
+	}
+	return h, nil
+}
+
+// confirmKeys asks on the terminal whether to trust keys the hub offered.
+func confirmKeys(keys []trust.Key) bool {
+	if st, err := os.Stdin.Stat(); err != nil || st.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+	fmt.Println("The hub offers these publisher keys (they sign recipes and model packages):")
+	for _, k := range keys {
+		fmt.Printf("    keyId %s  (public key %s)\n", k.KeyID, k.PublicKey)
+	}
+	fmt.Print("Compare them with the hub's dashboard (Add device). Trust them? [y/N] ")
+	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	return strings.EqualFold(strings.TrimSpace(line), "y") || strings.EqualFold(strings.TrimSpace(line), "yes")
+}
+
+// ---- run ----
+
+func cmdRun(args []string) error {
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	always := fs.Bool("always", false, "ignore the guest policy (serve on battery and while the machine is in use); for dedicated machines and tests")
+	idle := fs.Float64("idle-minutes", -1, "override policy.idleMinutes")
+	debugLog := fs.Bool("debug", false, "debug logging")
+	trial := fs.Duration("update-trial", 0, "internal: trial run of a downloaded update (exit 0 once healthy)")
+	trialModel := fs.Bool("update-trial-model", false, "internal: the trial must load a model")
+	trialRuntime := fs.Bool("update-trial-runtime", false, "internal: the trial must load the inference runtime")
+	fs.Parse(args)
+	lvl := slog.LevelInfo
+	if *debugLog {
+		lvl = slog.LevelDebug
+	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
+	p := paths()
+	s, err := config.LoadSettings(p)
+	if err != nil {
+		return err
+	}
+	if *always {
+		s.Policy.RequireAC, s.Policy.RequireIdle = false, false
+	}
+	if *idle >= 0 {
+		s.Policy.IdleMinutes = *idle
+	}
+	creds, err := config.LoadCredentials(p)
+	if err != nil {
+		return err
+	}
+	if creds == nil {
+		return errors.New("not paired: run `kinherd-node pair --hub https://<hub>` first")
+	}
+	if probs := guest.LowerPriority(); len(probs) > 0 {
+		log.Warn("could not lower every priority", "problems", strings.Join(probs, "; "))
+	}
+	debug.SetMemoryLimit(int64(s.MemoryLimitMB) << 20)
+	if s.TFLiteLibrary != "" {
+		_, _ = runtime.Load(s.TFLiteLibrary)
+	}
+	if info, err := runtime.Info(); err != nil {
+		log.Warn("no inference runtime: the node can pair and report its probe but serves no models", "err", err)
+	} else {
+		log.Info("runtime", "tflite", info.Version, "library", info.Library, "xnnpack", info.XNNPACK)
+	}
+
+	pr := collect(context.Background(), p, s, 0)
+	cached := loadCachedBench(p, pr)
+	if cached != nil {
+		pr.Bench = cached
+	}
+	n, err := node.New(p, s, creds, log, Version)
+	if err != nil {
+		return err
+	}
+	n.Probe, n.Facts = &pr, probe.DeviceFacts(pr, []string{"cpu"})
+	var up *update.Updater
+	if *trial == 0 {
+		var why string
+		if up, why = newUpdater(p, s, creds, log); up == nil {
+			log.Info("self-update off", "reason", why)
+		} else if rolled, err := up.Started(); err != nil {
+			log.Error("update bookkeeping failed", "err", err)
+		} else if rolled {
+			log.Error("this version keeps failing to reach the hub: rolled back to the previous one")
+			reexec(up.Exe, log)
+		}
+	}
+	n.LoadInstalled()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if cached == nil && s.BenchBudgetSec > 0 {
+		go func() { // benchmark once the machine is idle (it is CPU-heavy); used from the next hello on
+			for ctx.Err() == nil && !n.Serving() {
+				time.Sleep(5 * time.Second)
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			full := collect(ctx, p, s, time.Duration(s.BenchBudgetSec*float64(time.Second)))
+			if ctx.Err() == nil && full.Bench != nil {
+				_ = config.WriteJSON(probeCachePath(p), full)
+				n.Probe = &full
+				log.Info("benchmarks done; they go to the hub with the next hello")
+			}
+		}()
+	}
+	log.Info("starting", "version", Version, "hub", creds.WSURL, "policy", fmt.Sprintf("%+v", s.Policy))
+	if *trial > 0 {
+		go trialWatch(ctx, n, *trial, *trialModel, *trialRuntime, log)
+		return n.Serve(ctx)
+	}
+	nodeCtx, stopNode := context.WithCancel(ctx)
+	defer stopNode()
+	readyc := make(chan readyUpdate, 1)
+	if up != nil {
+		go func() { // the installed version reached the hub: it stays
+			for nodeCtx.Err() == nil {
+				if n.Status().Link.State == hub.StateConnected {
+					up.Healthy()
+					return
+				}
+				time.Sleep(2 * time.Second)
+			}
+		}()
+		trig := make(chan struct{}, 1)
+		usr1 := make(chan os.Signal, 1)
+		signal.Notify(usr1, syscall.SIGUSR1)
+		go func() {
+			for range usr1 {
+				select {
+				case trig <- struct{}{}:
+				default:
+				}
+			}
+		}()
+		every := time.Duration(s.UpdateCheckHours * float64(time.Hour))
+		go up.Loop(nodeCtx, update.LoopOptions{First: time.Minute, Every: every, Jitter: 0, Auto: s.AutoUpdateOn(), Trigger: trig, Rand: randDur},
+			func(st *update.Staged) {
+				_, rterr := runtime.Info()
+				readyc <- readyUpdate{staged: st, requireModel: modelsLoaded(n), requireRuntime: rterr == nil}
+				log.Info("update ready: stopping the node for the trial run", "version", st.Manifest.Version)
+				stopNode()
+			})
+	}
+	err = n.Serve(nodeCtx)
+	select {
+	case r := <-readyc:
+		if ctx.Err() == nil {
+			applyUpdate(ctx, up, r, args, log)
+		}
+	default:
+	}
+	return err
+}
+
+// loadCachedBench returns the cached benchmarks when they are from this hardware and under 7 days old.
+func loadCachedBench(p config.Paths, cur probe.Probe) *probe.Bench {
+	b, err := os.ReadFile(probeCachePath(p))
+	if err != nil {
+		return nil
+	}
+	var old probe.Probe
+	if json.Unmarshal(b, &old) != nil || old.Bench == nil || old.ProbeVersion != probe.Version {
+		return nil
+	}
+	t, err := time.Parse("2006-01-02T15:04Z", old.TakenAt)
+	if err != nil || time.Since(t) > 7*24*time.Hour || old.CPU.Model != cur.CPU.Model || old.OS.Kernel != cur.OS.Kernel ||
+		old.Compute.TFLite.Version != cur.Compute.TFLite.Version {
+		return nil
+	}
+	return old.Bench
+}
+
+// ---- status ----
+
+func cmdStatus(args []string) error {
+	fs := flag.NewFlagSet("status", flag.ExitOnError)
+	asJSON := fs.Bool("json", false, "print status.json")
+	fs.Parse(args)
+	p := paths()
+	creds, cerr := config.LoadCredentials(p)
+	st, running := readStatus(p)
+	haveStatus := !st.UpdatedAt.IsZero()
+	if *asJSON {
+		return printJSON(os.Stdout, map[string]any{"running": running, "paired": creds != nil, "status": st})
+	}
+	svc := serviceState()
+	fmt.Printf("kinherd-node %s\n", Version)
+	switch {
+	case cerr != nil:
+		fmt.Printf("Pairing:  error: %v\n", cerr)
+	case creds == nil:
+		fmt.Println("Pairing:  not paired (kinherd-node pair --hub https://<hub>)")
+	default:
+		pend := ""
+		if creds.Pending {
+			pend = " · waiting for approval on the hub"
+		}
+		fmt.Printf("Pairing:  %s as %q via %s%s\n", creds.HubName, creds.NodeName, creds.WSURL, pend)
+		ts := node.LoadTrust(p, creds, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		fmt.Printf("Trust:    %d publisher key(s) (trust update serial %d), automatic recipes %v\n", len(ts.Keys), ts.Serial, creds.KeysVerified)
+	}
+	fmt.Printf("Service:  %s (%s %s)\n", svc, serviceKind(), unitPath())
+	if fp := jobkey.ReadFingerprint(p.Config); fp != "" { // what people compare before pinning (docs/E2E.md §5)
+		state := ""
+		if st.Link.Sealing != "" {
+			state = " · " + st.Link.Sealing
+		}
+		fmt.Printf("Sealing:  device key %s%s (compare with the hub's Nodes page before trusting this node)\n", sealing.Short(fp), state)
+	}
+	if set, err := config.LoadSettings(p); err == nil {
+		printUpdateStatus(os.Stdout, p, set)
+	}
+	if !running {
+		if haveStatus {
+			fmt.Printf("Node:     not running (last update %s)\n", st.UpdatedAt.Format(time.RFC3339))
+		} else {
+			fmt.Println("Node:     not running")
+		}
+		return nil
+	}
+	state := "PAUSED — " + st.Policy.Reason
+	if st.Policy.Serving {
+		state = "SERVING"
+	}
+	fmt.Printf("Node:     pid %d, up %s, %s\n", st.PID, time.Since(st.StartedAt).Round(time.Second), st.Priority)
+	fmt.Printf("Policy:   %s (since %s)\n", state, st.Policy.Since.Format("15:04:05"))
+	if !st.Policy.Serving && !st.Policy.ResumeAt.IsZero() {
+		fmt.Printf("          earliest resume %s if nothing changes\n", st.Policy.ResumeAt.Format("15:04:05"))
+	}
+	l := st.Link
+	line := string(l.State)
+	if line == "" {
+		line = "starting"
+	}
+	if l.State == hub.StateConnected {
+		line = "connected to " + l.HubName + " as " + l.NodeName
+		if l.Via != "" {
+			line += " (" + l.Via + ", " + l.URL + ")"
+		}
+		if l.Pending {
+			line += " · waiting for approval"
+		}
+	} else if l.State == hub.StateBackoff {
+		line = fmt.Sprintf("reconnecting at %s", l.RetryAt.Format("15:04:05"))
+	}
+	fmt.Printf("Hub link: %s\n", line)
+	fmt.Printf("Jobs:     served %d, failed %d, refused busy %d, running %d\n", l.Served, l.Failed, l.Busy, l.InFlight)
+	if l.LastError != "" {
+		fmt.Printf("          last error: %s\n", l.LastError)
+	}
+	fmt.Printf("Runtime:  %s\n", st.Runtime)
+	fmt.Printf("Models:   %d MB of the memory budget in use\n", st.MemoryMB)
+	for _, m := range st.Models {
+		extra := ""
+		if m.Error != "" {
+			extra = " — " + m.Error
+		}
+		fmt.Printf("  %-28s v%-8s %-8s %-12s runs %-5d p50 %.1f ms%s\n", m.ID, m.Version, m.State, m.Backend, m.Runs, m.P50Ms, extra)
+	}
+	for d, why := range st.Rejected {
+		fmt.Printf("  rejected %s: %s\n", d, why)
+	}
+	if len(st.LLM) > 0 {
+		fmt.Println("Chat:     llama-server models (docs/LLM.md)")
+	}
+	for _, m := range st.LLM {
+		extra := ""
+		if m.PID > 0 {
+			extra = fmt.Sprintf(" pid %d %s", m.PID, m.URL)
+		}
+		if m.Restarts > 0 {
+			extra += fmt.Sprintf(", %d restart(s)", m.Restarts)
+		}
+		if m.Error != "" {
+			extra += " — " + m.Error
+		}
+		fmt.Printf("  %-28s %-8s %-16s%s\n", m.ID, m.State, m.Backend, extra)
+	}
+	if st.Recipe != "" {
+		fmt.Printf("Recipe:   %s\n", st.Recipe)
+	}
+	return nil
+}
+
+func processAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	return syscall.Kill(pid, 0) == nil
+}
+
+// ---- service: service.go ----
+
+func cmdUninstall(args []string) error {
+	fs := flag.NewFlagSet("uninstall", flag.ExitOnError)
+	yes := fs.Bool("yes", false, "do not ask")
+	keepBinary := fs.Bool("keep-binary", false, "leave the kinherd-node binary in place")
+	fs.Parse(args)
+	p := paths()
+	exe, _ := os.Executable()
+	exe, _ = filepath.EvalSymlinks(exe)
+	home, _ := os.UserHomeDir()
+	removeBin := !*keepBinary && exe != "" && strings.HasPrefix(exe, filepath.Join(home, ".local", "bin")+string(os.PathSeparator))
+	fmt.Println("This stops the node and deletes:")
+	fmt.Printf("  %s\n  %s (token, settings)\n  %s (models, cache)\n  %s (status)\n", unitPath(), p.Config, p.Data, p.State)
+	if removeBin {
+		fmt.Printf("  %s\n", exe)
+	}
+	if !*yes {
+		fmt.Print("Continue? [y/N] ")
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
+			return errors.New("cancelled")
+		}
+	}
+	creds, _ := config.LoadCredentials(p)
+	removeService()
+	// a node started by hand (`kinherd-node run`)
+	var st node.Status
+	if b, err := os.ReadFile(filepath.Join(p.State, "status.json")); err == nil && json.Unmarshal(b, &st) == nil && st.PID != os.Getpid() && processAlive(st.PID) {
+		if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", st.PID)); err == nil && (strings.Contains(string(b), "kinherd-node") || strings.Contains(string(b), "aigw-node")) {
+			_ = syscall.Kill(st.PID, syscall.SIGTERM)
+			for i := 0; i < 50 && processAlive(st.PID); i++ {
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+	}
+	for _, d := range []string{p.Config, p.Data, p.State} {
+		if err := os.RemoveAll(d); err != nil {
+			fmt.Fprintln(os.Stderr, "cannot remove", d+":", err)
+		}
+	}
+	if removeBin {
+		_ = os.Remove(exe)
+		// the old name aigw-node: a link to this binary that the installer keeps for the transition
+		if alias := filepath.Join(filepath.Dir(exe), "aigw-node"); alias != exe {
+			if t, err := filepath.EvalSymlinks(alias); err != nil || t == exe {
+				_ = os.Remove(alias)
+			}
+		}
+	}
+	fmt.Println("Removed.")
+	if creds != nil {
+		fmt.Printf("The hub still lists node %q: reject or revoke it on %s (Nodes / Keys); its token is gone from this machine.\n", creds.NodeName, creds.Hub)
+	}
+	return nil
+}
+
+func cmdReset(args []string) error {
+	fs := flag.NewFlagSet("reset", flag.ExitOnError)
+	fs.Parse(args)
+	p := paths()
+	path := filepath.Join(p.Config, "credentials.json")
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	fmt.Println("Pairing forgotten (token and hub pin removed). Installed models are kept. Pair again with `kinherd-node pair`.")
+	return nil
+}

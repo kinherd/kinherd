@@ -1,0 +1,81 @@
+== build (linux/arm64)
+== test publisher key, signed package and recipe
+== start hub (container aigw-e2e-hub, published on 127.0.0.1:18080 only)
+{"commit":"unknown","name":"e2e-hub","ok":true,"uptimeSec":0,"version":"dev"}
+stored    efficientnet-lite4-int8 1.0.0 (3 files, 14.3 MB, keyId 207612b29d907e3b) in 155ms
+
+stored    e2e-linux-docker v1 (keyId 207612b29d907e3b), pushed to 0 connected nodes
+
+== node container: probe
+probing (benchmarks up to 30s)…
+Apple part 0x000 ['neon', 'fp16', 'dotprod', 'i8mm', 'bf16', 'fhm'] {'backend': 'xnnpack-cpu', 'runtime': 'tflite 2.14.1', 'threads': 4, 'fp32MatmulGflops': 334.6, 'int8MatmulGops': 938.23, 'refModel': 'aigw-ref-cnn-v1', 'refModelLoadMs': 1.7, 'refModelP50Ms': 1.1, 'refModelP95Ms': 1.6, 'refModelRuns': 4941}
+== pair (device flow); approve through the admin API
+user code QWHS-F732
+{"request":{"id":1,"name":"e2e-linux","device":"{\"manufacturer\":\"Generic\",\"model\":\"Linux aarch64 (docker)\",\"soc\":\"Apple part 0x000\",\"os\":\"Linux 6.10.14 (Debian GNU/Linux 13 (trixie))\",\"ramMB\":7837,\"accelerators\":[\"cpu\"],\"abi\":[\"aarch64\",\"arm64\"],\"osVersion\":\"6.10.14\",\"cpus\":11}","ip":"172.18.0.3","createdAt":"2026-11-18T15:24:00.125Z","expiresAt":"2026-11-18T15:39
+
+  Approve this device on the hub:
+
+      code  QWHS-F732
+      at    http://aigw-e2e-hub:8080/admin/pair
+
+  (or open http://aigw-e2e-hub:8080/admin/pair?code=QWHSF732)
+  The hub will show: Generic Linux aarch64 (docker), Apple part 0x000, Linux 6.10.14 (Debian GNU/Linux 13 (trixie)), 7837 MB RAM
+
+  Waiting (expires in 15 min; Ctrl-C to stop)…
+Paired with e2e-hub as "e2e-linux" (ws://aigw-e2e-hub:8080/v1/nodes/connect). Token saved to /home/node/aigw/config/credentials.json (mode 600).
+Trusting publisher key(s) 207612b29d907e3b; recipes are applied automatically.
+Next: aigw-node install-service   (or: aigw-node run)
+600 /home/node/aigw/config/credentials.json
+== run the node
+[
+ {
+  "recipe": "e2e-linux-docker",
+  "version": 1,
+  "node": "e2e-linux",
+  "device": {
+   "name": "Generic Linux aarch64 (docker)",
+   "manufacturer": "Generic",
+   "model": "Linux aarch64 (docker)",
+   "soc": "Apple part 0x000",
+   "os": "Linux 6.10.14 (Debian GNU/Linux 13 (trixie))",
+   "ramMB": 7837,
+   "accelerators": null
+  },
+  "status": "applied",
+  "notes": "installed efficientnet-lite4-int8 v1.0.0 (signed by 207612b29d907e3b); p50 invoke 10.7 ms, p50 total 17.1 ms (xnnpack-cpu, 4 threads)",
+  "createdAt": "2026-11-18T15:24:05.673Z"
+ }
+]
+== a run through the hub
+{"models":[{"id":"efficientnet-lite4-int8","version":"1.0.0","name":"EfficientNet-Lite4 int8 (ImageNet-1k)","task":"image-classification","state":"loaded","backend":"xnnpack-cpu","input":{"dtype":"uint8","kind":"image","layout":"NHWC","mean":[127.0,127.0,127.0],"preprocess":"center-crop","size":300,"std":[128.0,128.0,128.0]},"output":{"kind":"labels","labels":"labels.txt","labelsSha256":"e697a491aa735cc6c2aaf982f8e86e8fc7b0a1ea7750a2cc6a2bdfc1e109012f","softmax":false,"topK":5},"memoryMB":60,"location":"peer:e2e-linux","nodes":["e2e-linux"]}],"rejected":[],"servedBy":"e2e-hub"}
+{"backend":"xnnpack-cpu","model":{"id":"efficientnet-lite4-int8","version":"1.0.0"},"ms":40,"output":{"labels":[{"label":"zebra","score":0.8984375},{"label":"tench","score":0},{"label":"goldfish","score":0},{"label":"great white shark","score":0},{"label":"tiger shark","score":0}]},"servedBy":"e2e-linux","timings":{"decode":25.7,"invoke":13,"pack":0,"postprocess":0.1,"queue":0,"render":1.1,"total":39.8},"via":"e2e-hub","price":{"credits":0,"listing":null,"own":true},"charged":0}
+== guest policy: CPU load from another process pauses the node; the hub stops routing to it
+Policy:   PAUSED — CPU busy (100 % by other processes) (since 15:24:07)
+run while paused: HTTP 404
+Policy:   SERVING (since 15:24:33)
+resumed after the load ended
+== registry (benchmark from the node)
+{"count":2,"results":[{"id":12,"model":"efficientnet-lite4-int8","version":"1.0.0","device":{"id":3,"name":"Generic Linux aarch64 (docker)","manufacturer":"Generic","model":"Linux aarch64 (docker)","soc":"Apple part 0x000","os":"Linux 6.10.14 (Debian GNU/Linux 13 (trixie))","ramMB":7837,"accelerators":["cpu"]},"backend":"xnnpack-cpu","status":"works","p50ms":11.7,"p95ms":12.6,"source":"auto","submittedBy":"e2e-linux","date":"2026-11-18T15:24:05.673Z"},{"id":1,"model":"efficientnet-lite4-int8","version":"1.0.0","device":{"id":1,"name":"TCL Smart TV Pro","manufacturer":"TCL","model":"Smart TV Pro","soc":"MediaTek MT9689","os":"Google TV (Android 14)","ramMB":2458,"accelerators":["npu","gpu","cpu"],"notes":"4× Cortex-A73 @ 1.39 GHz, 32-bit userspace, 2.4 GB RAM (~700 MB free), Mali-G52 GPU, 
+== node status
+aigw-node 0.1.0
+Pairing:  e2e-hub as "e2e-linux" via ws://aigw-e2e-hub:8080/v1/nodes/connect
+Trust:    1 publisher key(s), automatic recipes true
+Service:  not installed (systemd user unit /home/node/.config/systemd/user/aigw-node.service)
+Node:     pid 90, up 29s, nice 19, cpu policy idle, io class idle
+Policy:   SERVING (since 15:24:33)
+Hub link: connected to e2e-hub as e2e-linux
+Jobs:     served 1, failed 0, refused busy 0, running 0
+Runtime:  tflite 2.14.1 (libtensorflow-lite.so.2.14.1, xnnpack true)
+Models:   60 MB of the memory budget in use
+  efficientnet-lite4-int8      v1.0.0    loaded   xnnpack-cpu  runs 11    p50 11.9 ms
+Recipe:   e2e-linux-docker v1 applied: installed efficientnet-lite4-int8 v1.0.0 (signed by 207612b29d907e3b); p50 invoke 10.7 ms, p50 total 17.1 ms (xnnpack-cpu, 4 threads)
+time=2026-11-18T15:24:05.398Z level=INFO msg=runtime tflite=2.14.1 library=libtensorflow-lite.so.2.14.1 xnnpack=true
+time=2026-11-18T15:24:05.403Z level=INFO msg=starting version=0.1.0 hub=ws://aigw-e2e-hub:8080/v1/nodes/connect policy="{RequireAC:true RequireIdle:true IdleMinutes:0 MaxOtherCPUPercent:25 MaxTempC:90 CheckSeconds:2}"
+time=2026-11-18T15:24:05.404Z level=INFO msg="serving: the machine is idle"
+time=2026-11-18T15:24:05.408Z level=INFO msg="connected to hub" hub=e2e-hub as=e2e-linux pending=false heartbeatSec=30
+time=2026-11-18T15:24:05.409Z level=INFO msg="recipe received" id=e2e-linux-docker version=1 signedBy=207612b29d907e3b
+time=2026-11-18T15:24:05.452Z level=INFO msg="model loaded" model=efficientnet-lite4-int8 version=1.0.0 backend=xnnpack-cpu threads=4
+time=2026-11-18T15:24:05.672Z level=INFO msg="recipe done" id=e2e-linux-docker version=1 status=applied notes="installed efficientnet-lite4-int8 v1.0.0 (signed by 207612b29d907e3b); p50 invoke 10.7 ms, p50 total 17.1 ms (xnnpack-cpu, 4 threads)"
+time=2026-11-18T15:24:07.409Z level=INFO msg=paused reason="CPU busy (36 % by other processes)"
+time=2026-11-18T15:24:33.414Z level=INFO msg="serving: the machine is idle"
+E2E OK (work dir $WORK)

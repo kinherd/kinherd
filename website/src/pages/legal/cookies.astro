@@ -1,0 +1,25 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+import LegalLayout from '../../layouts/LegalLayout.astro';
+---
+
+<LegalLayout title="Cookie notice" description="This website sets no cookies. What it keeps in your browser instead." updated="20 November 2026">
+  <h2>No cookies</h2>
+  <p>
+    This website sets <strong>no cookies</strong>: no analytics, advertising, tracking or social media cookies, and no
+    session cookies while you browse it. That is why there is no cookie banner.
+  </p>
+  <p>
+    The only exception is signing in: the hub’s account and admin pages (under <code>/account</code> and
+    <code>/admin</code>) set a session cookie when you sign in, because they cannot work without one. It is removed when
+    you sign out or the session ends.
+  </p>
+  <h2>What is stored in your browser</h2>
+  <ul>
+    <li><code>starlight-theme</code> in local storage: your light/dark choice, if you used the toggle. It never leaves your browser.</li>
+    <li>Your browser’s normal cache of the site’s files, including the live demo’s model if you ran it.</li>
+  </ul>
+  <p>You can clear both in your browser settings at any time.</p>
+  <h2>If this changes</h2>
+  <p>If we ever add a cookie that is not strictly necessary, we will ask for your consent first and update this page.</p>
+</LegalLayout>

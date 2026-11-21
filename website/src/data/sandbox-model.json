@@ -1,0 +1,14 @@
+{
+  "id": "mobilenetv2-12-int8",
+  "name": "MobileNetV2 1.0 (int8, ONNX opset 12)",
+  "file": "mobilenetv2-12-int8.onnx",
+  "url": "https://media.githubusercontent.com/media/onnx/models/main/validated/vision/classification/mobilenet/model/mobilenetv2-12-int8.onnx",
+  "sha256": "cc028fe6cae7bc11a4ff53cfc9b79c920e8be65ce33a904ec3e2a8f66d77f95f",
+  "sizeBytes": 3655033,
+  "source": "ONNX Model Zoo (github.com/onnx/models, validated/vision/classification/mobilenet)",
+  "license": "Apache-2.0",
+  "top1": "68.30 % ImageNet top-1 (published)",
+  "inputSize": 224,
+  "mean": [0.485, 0.456, 0.406],
+  "std": [0.229, 0.224, 0.225]
+}

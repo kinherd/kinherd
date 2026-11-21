@@ -1,0 +1,18 @@
+Documentation licence
+
+The prose documentation in this directory is licensed under the Creative Commons Attribution 4.0
+International licence (CC-BY-4.0). The same applies to copies of these documents on the project
+website. Legal code: https://creativecommons.org/licenses/by/4.0/legalcode
+
+Attribution: "Kinherd contributors", with a link to the source document.
+
+Exceptions, licensed under the Apache License 2.0 (full text in the LICENSE file at the top of the
+repository), like the code, so that other implementations can reuse them freely:
+
+  NODE_PROTOCOL.md   node protocol specification
+  E2E.md             end-to-end sealing specification
+  MODEL_PACKAGE.md   model package format
+  examples/          example configuration files
+
+Images in assets/ are covered by the CC-BY-4.0 licence unless a file next to them says otherwise.
+Product names and logos are not licensed by this notice.

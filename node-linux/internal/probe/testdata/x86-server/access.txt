@@ -1,0 +1,2 @@
+/dev/dri/renderD128
+/dev/nvidiactl

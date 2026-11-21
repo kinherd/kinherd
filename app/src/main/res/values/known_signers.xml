@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <!--
+      Certificates (SHA-256) of OTHER apps that may bind the gateway on the same device although they are not signed with
+      the gateway's key (android:protectionLevel="signature|knownSigner", API 31+). Apps signed with the gateway's own
+      key are always allowed. Public values, not secrets. Add an app here only if you trust everything signed with it.
+    -->
+    <!--
+      Empty by default. To let another app of yours bind the gateway, add its signing certificate's SHA-256 as an
+      <item> (lower-case hex, no colons; apksigner verify with its print-certs option shows it), here or in a build-type
+      overlay (src/debug/res/values/known_signers.xml, src/release/res/values/known_signers.xml), which wins over this file.
+    -->
+    <string-array name="aigw_known_signers" translatable="false" />
+</resources>

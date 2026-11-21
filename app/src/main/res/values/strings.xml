@@ -1,0 +1,479 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- All UI copy. The product name is never written out here: it comes from brand.xml (%1$s or @string/brand_name). -->
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Common -->
+    <string name="action_back">Back</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_close">Close</string>
+    <string name="action_retry">Try again</string>
+    <string name="action_settings">Settings</string>
+    <string name="action_copy">Copy</string>
+    <string name="action_ok">OK</string>
+    <string name="action_save">Save</string>
+    <string name="copied">Copied</string>
+    <string name="not_available">—</string>
+    <string name="value_on">On</string>
+    <string name="value_off">Off</string>
+    <string name="details_prefix">Details: %1$s</string>
+    <string name="separator_dot" translatable="false">" · "</string>
+
+    <!-- Welcome -->
+    <string name="welcome_overline">@string/brand_name</string>
+    <string name="welcome_title">Put this device to work for your home AI</string>
+    <string name="welcome_body">Pair it with your hub once. From then on it runs AI models for your home, quietly, in the background.</string>
+    <string name="welcome_feature_run_title">Runs AI on this device</string>
+    <string name="welcome_feature_run_body">Your hub sends jobs such as photo search or tagging. This device runs the model on its own chip and sends back the result.</string>
+    <string name="welcome_feature_privacy_title">Private by design</string>
+    <string name="welcome_feature_privacy_body">Images are processed here and then discarded. Only results go back to your hub. No accounts, ads or analytics.</string>
+    <string name="welcome_feature_signed_title">Only signed software</string>
+    <string name="welcome_feature_signed_body">Models and tuning recipes are installed only when signed by a publisher you trust.</string>
+    <string name="welcome_cta">Pair with your hub</string>
+    <string name="welcome_footnote">You need a pairing code from your hub. On the hub dashboard, open Add device and create one.</string>
+
+    <!-- Pair -->
+    <string name="pair_title">Pair with your hub</string>
+    <string name="pair_intro">Choose how to connect. Pairing takes under a minute.</string>
+    <string name="pair_scan_title">Scan QR code</string>
+    <string name="pair_scan_body">Point the camera at the QR code on your hub\'s Add device page.</string>
+    <string name="pair_scan_prompt">Scan the pairing QR code shown by your hub</string>
+    <string name="pair_manual_title">Enter a pairing code</string>
+    <string name="pair_manual_body">Type the hub address and the 8-character code it shows.</string>
+    <string name="pair_hub_label">Hub address</string>
+    <string name="pair_hub_helper">For example ai.example.com</string>
+    <string name="pair_code_label">Pairing code</string>
+    <string name="pair_code_helper">8 letters or digits, e.g. K7TQ-3MZA</string>
+    <string name="pair_submit">Pair</string>
+    <string name="pair_or">or</string>
+    <string name="pair_find_hub">Find the hub on this network</string>
+    <string name="pair_find_searching">Looking for hubs on this network…</string>
+    <string name="pair_find_none">No hub found on this network. Hubs on another network segment (VLAN) are not visible: type the hub address instead.</string>
+    <string name="pair_find_pick">Hubs on this network</string>
+    <string name="pair_find_confirm_title">Is this your hub?</string>
+    <string name="pair_find_confirm_body">Compare every group of this fingerprint with the hub\'s dashboard (Add device). Pair only if all of it matches.</string>
+    <string name="pair_find_confirm_yes">It matches</string>
+    <string name="pair_find_chosen">Pairing with the hub at %1$s (fingerprint confirmed). Enter the code, or choose Show me a code.</string>
+    <string name="pair_device_code_title">No code? Show one here</string>
+    <string name="pair_device_code_body">This device shows a short code. You approve it on the hub dashboard.</string>
+    <string name="pair_device_code_button">Show me a code instead</string>
+    <string name="pair_contacting">Contacting %1$s…</string>
+    <string name="pair_code_required">Enter the pairing code, or choose Show me a code instead.</string>
+    <string name="pair_tv_steps_title">How it works</string>
+    <string name="pair_tv_step1">1. On your hub dashboard, open Add device and create a code.</string>
+    <string name="pair_tv_step2">2. Type the hub address and the code here with your remote.</string>
+    <string name="pair_tv_step3">3. Approve this device on the hub when asked.</string>
+    <string name="pair_error_title">Pairing didn\'t work</string>
+
+    <!-- Camera rationale -->
+    <string name="camera_rationale_title">Allow the camera to scan the code?</string>
+    <string name="camera_rationale_body">The camera is used only to read the pairing QR code. Nothing is recorded, stored or sent.</string>
+    <string name="camera_rationale_allow">Continue</string>
+    <string name="camera_denied">Camera access is off. Enter the code by hand instead.</string>
+
+    <!-- Pairing problems (plain words) -->
+    <string name="pairing_problem_code_rejected">The hub didn\'t accept that code. It may be mistyped, already used or expired. Create a new code on the hub and try again.</string>
+    <string name="pairing_problem_rate_limited">Too many attempts. Wait a minute, then try again.</string>
+    <string name="pairing_problem_unreachable">Couldn\'t reach the hub. Check the address and this device\'s internet connection.</string>
+    <string name="pairing_problem_denied">An admin denied this device on the hub.</string>
+    <string name="pairing_problem_expired">The code expired before it was approved. Start again to get a new one.</string>
+    <string name="pairing_problem_other_hub">This device is already paired with a different hub. Reset pairing in Settings first to switch hubs.</string>
+    <string name="pairing_problem_invalid_hub">That hub address doesn\'t look right. It must be an https:// address, like ai.example.com.</string>
+    <string name="pairing_problem_invalid_code">That code doesn\'t look right. Codes are 4–32 letters or digits.</string>
+    <string name="pairing_problem_cancelled">Pairing cancelled.</string>
+    <string name="pairing_problem_declined">Pairing request declined.</string>
+    <string name="pairing_problem_other">Something went wrong while pairing.</string>
+    <string name="pairing_refused">Pairing refused: %1$s</string>
+
+    <!-- Device code -->
+    <string name="device_code_title">Approve on your hub</string>
+    <string name="device_code_requesting">Asking %1$s for a code…</string>
+    <string name="device_code_label">Your code</string>
+    <string name="device_code_instructions">On your phone or computer, open</string>
+    <string name="device_code_then">and enter this code. Check that the device details match before you approve.</string>
+    <string name="device_code_qr_caption">Or scan to open the approval page</string>
+    <string name="device_code_qr_description">QR code linking to the hub\'s approval page with this code filled in</string>
+    <string name="device_code_waiting">Waiting for approval…</string>
+    <string name="device_code_checking">Checking every %1$d\u00A0s · code expires in %2$s</string>
+    <string name="device_code_expired">This code has expired.</string>
+    <string name="device_code_failed_title">Not approved</string>
+    <string name="device_code_new">Get a new code</string>
+
+    <!-- Waiting for approval -->
+    <string name="waiting_title">Waiting for approval</string>
+    <string name="waiting_body">Paired with %1$s. An admin now approves this device on the hub: open Nodes on the dashboard and compare the details below before approving.</string>
+    <string name="waiting_this_device">This device</string>
+    <string name="waiting_connecting">Connecting to the hub…</string>
+    <string name="waiting_connected">Connected · waiting for the admin</string>
+    <string name="waiting_reset">Cancel and reset pairing</string>
+    <string name="waiting_progress_description">Waiting for the hub admin</string>
+
+    <!-- Confirm hub (intent / provisioning) -->
+    <string name="confirm_pair_title">Pair with %1$s?</string>
+    <string name="confirm_pair_reason_intent">An app or adb asked to pair this device.</string>
+    <string name="confirm_pair_reason_file">A pairing request was provisioned over adb.</string>
+    <string name="confirm_pair_hub">Hub</string>
+    <string name="confirm_pair_cert">Certificate SHA-256</string>
+    <string name="confirm_pair_cert_none">Not pinned (the hub uses a public certificate)</string>
+    <string name="confirm_pair_keys">Publisher keys</string>
+    <string name="confirm_pair_keys_none">No publisher keys listed</string>
+    <string name="confirm_pair_device_flow">No code: an admin approves this device on the hub.</string>
+    <string name="confirm_pair_warning">Only continue if you started this pairing yourself.</string>
+    <string name="confirm_pair_accept">Pair</string>
+
+    <string name="confirm_reset_title">Reset pairing?</string>
+    <string name="confirm_reset_body">A pairing reset was provisioned over adb. Forget the paired hub, its token and pin?</string>
+    <string name="confirm_reset_then">Afterwards you will be asked to pair with %1$s.</string>
+    <string name="confirm_reset_accept">Reset</string>
+    <string name="confirm_reset_keep">Keep pairing</string>
+
+    <string name="trust_key_title">Trust this publisher key?</string>
+    <string name="trust_key_body">The hub offers a key that signs recipes and model packages. Compare the fingerprint with the one the hub\'s owner published. Anything signed with it will be accepted.</string>
+    <string name="trust_key_id">Key ID</string>
+    <string name="trust_key_fingerprint">SHA-256 fingerprint</string>
+    <string name="trust_key_accept">Trust</string>
+    <string name="trust_key_ignore">Ignore</string>
+    <string name="keys_review">Review publisher keys</string>
+    <string name="settings_offered_keys">Publisher keys offered by the hub</string>
+    <string name="settings_offered_keys_ask">None trusted yet. Ask the hub for its keys</string>
+    <string name="keys_ask_none">The hub doesn\'t offer any publisher key</string>
+    <string name="keys_ask_offline">Couldn\'t reach the hub. Try again when it\'s online</string>
+    <string name="keys_ask_refused">The hub didn\'t send its publisher keys</string>
+    <string name="keys_ask_skipped">Nothing to ask the hub right now</string>
+
+    <string name="reset_title">Reset pairing?</string>
+    <string name="reset_body">This device forgets its hub, token and pinned certificate, and stops serving until it is paired again. The hub keeps its record until you remove it there.</string>
+    <string name="reset_accept">Reset pairing</string>
+    <string name="reset_done">Pairing reset</string>
+
+    <!-- Home -->
+    <string name="home_banner_serving">Serving</string>
+    <string name="home_banner_serving_detail">Connected to %1$s and ready for jobs</string>
+    <string name="home_banner_pending">Waiting for approval</string>
+    <string name="home_banner_pending_detail">Approve this device on %1$s to start receiving jobs</string>
+    <string name="home_banner_connecting">Connecting…</string>
+    <string name="home_banner_connecting_detail">Reaching %1$s</string>
+    <string name="home_banner_reconnecting">Reconnecting</string>
+    <string name="home_banner_reconnecting_detail">Next attempt in %1$s</string>
+    <string name="home_banner_no_network">No network</string>
+    <string name="home_banner_no_network_detail">Serving resumes as soon as this device is back online</string>
+    <string name="home_banner_token_rejected">Hub rejected this device</string>
+    <string name="home_banner_token_rejected_detail">Its access was revoked on the hub. Reset pairing and pair again.</string>
+    <string name="home_banner_paused">Serving paused</string>
+    <string name="home_banner_paused_detail">This device takes no jobs until you resume. Pairing is kept.</string>
+    <string name="home_banner_starting">Starting…</string>
+    <string name="home_banner_starting_detail">Checking models. The first start can take a minute.</string>
+    <string name="home_banner_start_failed">Couldn\'t start</string>
+    <string name="home_banner_hub_mode">Hub running</string>
+    <string name="home_banner_local">Serving locally</string>
+    <string name="home_banner_local_detail">Not paired with a hub; serving apps on this device and the LAN</string>
+    <string name="home_resume">Resume serving</string>
+    <string name="home_reset_pairing">Reset pairing</string>
+    <string name="a_hub">your hub</string>
+
+    <string name="card_connection">Hub connection</string>
+    <string name="row_hub">Hub</string>
+    <string name="row_address">Address</string>
+    <string name="row_node_name">Registered as</string>
+    <string name="row_status">Status</string>
+    <string name="row_connected_for">Connected for</string>
+    <string name="row_jobs">Jobs</string>
+    <string name="row_problem">Problem</string>
+    <string name="jobs_summary">%1$s served · %2$s failed</string>
+    <string name="jobs_in_flight">%1$d running now</string>
+    <string name="link_connected">Connected</string>
+    <string name="link_pending">Awaiting approval</string>
+    <string name="link_connecting">Connecting</string>
+    <string name="link_reconnecting">Retrying in %1$s</string>
+    <string name="link_offline">No network</string>
+    <string name="link_stopped">Stopped</string>
+    <string name="link_problem_no_network">This device has no network connection.</string>
+    <string name="link_problem_token_rejected">The hub no longer accepts this device. It may have been removed or rejected on the hub.</string>
+    <string name="link_problem_hub_refused">The hub refused the connection. It may be restarting or overloaded.</string>
+    <string name="link_problem_unreachable">Can\'t reach the hub. It may be offline, or the network is blocking it.</string>
+    <string name="link_problem_timeout">The hub took too long to answer.</string>
+    <string name="link_problem_tls">The hub\'s security certificate didn\'t match the one this device trusts.</string>
+    <string name="link_problem_replaced">Another connection from this device replaced this one.</string>
+    <string name="link_problem_protocol">The hub sent a message this app doesn\'t understand. An app update may be needed.</string>
+    <string name="link_problem_other">The connection to the hub dropped.</string>
+
+    <string name="card_direct">Direct LAN connections</string>
+    <string name="card_protections">Owner protections</string>
+    <string name="protections_serving">Serving</string>
+    <string name="protections_paused">Paused</string>
+    <string name="protections_explainer">The hub gets jobs only while these rules are met, so lending the device never costs you battery, speed, heat or mobile data. Change them in Settings.</string>
+    <string name="row_paused_because">Paused because</string>
+    <string name="row_resumes_in">Resumes in</string>
+    <string name="row_rules">Rules</string>
+    <string name="protections_rule_charging">charging</string>
+    <string name="protections_rule_screen_off">screen off</string>
+    <string name="protections_rule_screen_off_for">screen off %d min</string>
+    <string name="protections_rule_thermal">pause when %s</string>
+    <string name="protections_rule_no_metered">no mobile data</string>
+    <string name="protections_rule_none">none</string>
+    <string name="direct_explainer">Apps on your home network can call this device directly, without the round trip through the hub.</string>
+    <string name="direct_serving">Listening</string>
+    <string name="direct_idle">Waiting for Wi-Fi or Ethernet</string>
+    <string name="direct_disabled">Turned off. Turn on in Settings.</string>
+    <string name="row_endpoint">Endpoint</string>
+    <string name="row_port">Port</string>
+    <string name="row_ticket_keys">Ticket keys</string>
+    <string name="direct_no_keys">None from the hub yet</string>
+
+    <string name="section_models">Models</string>
+    <string name="models_empty_title">No models yet</string>
+    <string name="models_empty_body">Models arrive from your hub once a recipe for this device is applied.</string>
+    <string name="models_not_running">Model status appears when serving is on.</string>
+    <string name="model_state_loaded">Loaded</string>
+    <string name="model_state_loading">Loading</string>
+    <string name="model_state_unloaded">Idle</string>
+    <string name="model_state_error">Error</string>
+    <string name="accel_gpu" translatable="false">GPU</string>
+    <string name="accel_npu" translatable="false">NPU</string>
+    <string name="accel_cpu" translatable="false">CPU</string>
+    <string name="model_version">v%1$s</string>
+    <string name="model_p50">p50 %1$s</string>
+    <string name="model_jobs">%1$s jobs</string>
+    <string name="model_no_latency">No runs yet</string>
+    <string name="model_open">Open details for %1$s</string>
+
+    <string name="card_recipes">Recipes</string>
+    <string name="recipes_explainer">Tested settings from your hub that tune models for this exact device.</string>
+    <string name="recipes_empty">No recipes for this device yet.</string>
+    <string name="recipes_other">%1$d more for other devices</string>
+    <string name="recipes_check">Check for recipes</string>
+    <string name="recipes_enable_auto">Apply recipes automatically</string>
+    <string name="recipes_auto_enabled">Automatic recipes on</string>
+    <string name="recipe_apply">Apply</string>
+    <string name="recipe_apply_description">Apply recipe %1$s</string>
+    <string name="recipe_by">v%1$d by %2$s</string>
+    <string name="recipe_version">v%1$d</string>
+    <string name="recipe_chip_applied">Applied</string>
+    <string name="recipe_chip_update">Update available</string>
+    <string name="recipe_chip_failed">Failed</string>
+    <string name="recipe_chip_applying">Applying</string>
+    <string name="recipe_chip_queued">Queued</string>
+    <string name="recipe_chip_not_applied">Not applied</string>
+    <string name="recipe_chip_skipped">Skipped</string>
+    <string name="recipe_chip_interrupted">Interrupted</string>
+    <string name="recipe_known_issue">Known issue: %1$s</string>
+    <string name="recipe_prerequisite">Before applying: %1$s</string>
+
+    <string name="card_device">This device</string>
+    <string name="row_chip">Chip</string>
+    <string name="row_memory">Memory</string>
+    <string name="row_battery">Battery</string>
+    <string name="row_system">System</string>
+    <string name="row_runtime">Runtime</string>
+    <string name="row_abi">CPU architecture</string>
+    <string name="row_model">Model</string>
+    <string name="battery_charging">%1$d%% · charging</string>
+    <string name="battery_discharging">%1$d%% · on battery</string>
+    <string name="battery_none">Mains powered</string>
+    <string name="keep_awake_hint">To keep serving while the screen is off, let %1$s run without battery restrictions.</string>
+    <string name="keep_awake_button">Battery settings</string>
+    <string name="runtime_litert2" translatable="false">LiteRT 2</string>
+    <string name="runtime_nnapi" translatable="false">LiteRT + NNAPI</string>
+
+    <string name="card_notes">Start-up notes</string>
+    <!-- In-app update from the hub (AppUpdater, docs/UPDATES.md) -->
+    <string name="update_title">Update available: %1$s</string>
+    <string name="update_size">Size</string>
+    <string name="update_signed">Signed by</string>
+    <string name="update_from">This build</string>
+    <string name="update_checking">Checking the hub for updates…</string>
+    <string name="update_found">Update %1$s is available. Go back to the home screen to install it</string>
+    <string name="update_none">This is the latest version</string>
+    <string name="update_check_failed">Could not check for updates: %1$s</string>
+    <string name="update_install">Download and install</string>
+    <string name="update_downloading">Downloading… %1$d of %2$d MB</string>
+    <string name="update_verifying">Verified; confirm the install on the system screen</string>
+    <string name="update_permission">Allow this app to install updates (Install unknown apps), then come back</string>
+    <string name="update_permission_button">Open the setting</string>
+    <string name="update_retry">Try again</string>
+    <string name="update_failed">Update failed: %1$s</string>
+    <string name="update_note">The download is checked against the hub\'s signed release; you confirm the install yourself.</string>
+    <string name="card_peers">Gateways nearby</string>
+    <string name="peer_up">Up</string>
+    <string name="peer_down">Down</string>
+    <string name="peer_discovered">Found on LAN · not trusted</string>
+
+    <!-- Model detail -->
+    <string name="model_detail_missing_title">Model not found</string>
+    <string name="model_detail_missing_body">It may have been replaced by a newer version. Go back to see the current models.</string>
+    <string name="section_performance">Performance</string>
+    <string name="row_accelerator">Running on</string>
+    <string name="row_latency">Latency</string>
+    <string name="latency_value">p50 %1$s · p90 %2$s</string>
+    <string name="row_samples">Benchmark samples</string>
+    <string name="row_loads">Loads</string>
+    <string name="row_failures">Failures</string>
+    <string name="row_queue">Queue</string>
+    <string name="row_skipped">Skipped accelerators</string>
+    <string name="row_task">Task</string>
+    <string name="row_input">Input</string>
+    <string name="row_output">Output</string>
+    <string name="row_model_memory">Memory</string>
+    <string name="section_integrity">Signature</string>
+    <string name="row_signed_by">Signed by key</string>
+    <string name="row_unsigned">Not signed (sideloaded)</string>
+    <string name="row_sha256">SHA-256</string>
+    <string name="section_tweaks">Recipe settings</string>
+    <string name="tweaks_none">Running with the package defaults.</string>
+    <string name="tweak_accelerators">Accelerators</string>
+    <string name="tweak_nnapi">NNAPI device</string>
+    <string name="tweak_mmap">Memory-mapped model</string>
+    <string name="tweak_fp16">Allow FP16</string>
+    <string name="tweak_threads">CPU threads</string>
+    <string name="tweak_source">From recipe</string>
+    <string name="section_known_issues">Known issues</string>
+    <string name="known_issues_none">None reported for this device.</string>
+    <string name="section_marketplace">Marketplace</string>
+    <!-- Marketplace card (model detail) and chip (dashboard). Amounts are in the hub's currency, credits. -->
+    <string name="market_currency" translatable="false">credits</string>
+    <string name="market_amount">%1$s\u00A0credits</string>
+    <string name="market_price_value">%1$s\u00A0credits per request</string>
+    <string name="market_price_per_second">+ %1$s\u00A0credits per second</string>
+    <string name="market_free">Free (your own apps only)</string>
+    <string name="market_row_price">Price</string>
+    <string name="market_row_visibility">Who can use it</string>
+    <string name="market_row_sold_today">Sold today</string>
+    <string name="market_row_earned_today">Earned today</string>
+    <string name="market_row_suggested">Hub suggests</string>
+    <string name="market_visibility_market">Anyone on the hub\'s marketplace</string>
+    <string name="market_visibility_private">Only your own devices and apps</string>
+    <string name="market_sold">%1$s requests</string>
+    <string name="market_sold_unverified">%1$s requests · %2$s unverified</string>
+    <string name="market_earned">%1$s\u00A0credits after the %2$s fee</string>
+    <string name="market_suggested_range">%1$s\u00A0credits (typical %2$s–%3$s)</string>
+    <string name="market_chip_market">On the market</string>
+    <string name="market_chip_private">Private</string>
+    <string name="market_chip_paused">Paused</string>
+    <string name="market_chip_offline">Offline</string>
+    <string name="market_chip_earned_today">+%1$s today</string>
+    <string name="market_private_body">Only your own keys use this model, free of charge. Put it on the market to earn credits when other owners\' apps use it.</string>
+    <string name="market_paused_body">This listing is paused: nobody, not even your own apps, gets jobs for this model on this device.</string>
+    <string name="market_stale">Couldn\'t reach the hub. Showing prices from %1$s ago.</string>
+    <string name="market_stale_now">Couldn\'t reach the hub. Showing the last prices it sent.</string>
+    <string name="market_loading">Loading prices from the hub…</string>
+    <string name="market_unavailable">The hub hasn\'t listed this model for this device yet. It appears once the hub has seen the model here.</string>
+    <string name="market_offline">Couldn\'t reach the hub. Prices and earnings show when it is reachable again.</string>
+    <string name="market_forbidden">This device can\'t read its prices from the hub. Manage prices on your hub dashboard: %1$s</string>
+    <string name="market_dashboard_hint">Prices, earnings and payouts in credits are also on your hub dashboard: %1$s</string>
+    <string name="market_edit">Edit price</string>
+    <string name="market_refresh">Refresh</string>
+    <string name="market_open_dashboard">Open hub dashboard</string>
+    <string name="market_edit_title">Price for %1$s</string>
+    <string name="market_edit_price_hint">Price per request</string>
+    <string name="market_edit_suggested">Hub suggests %1$s (typical %2$s–%3$s)</string>
+    <string name="market_edit_invalid">Enter an amount like 0.0025 (up to 6 decimals)</string>
+    <string name="market_edit_on_market">On the marketplace</string>
+    <string name="market_edit_on_market_body">Other owners\' apps may use this model and pay you. Your own apps never pay.</string>
+    <string name="market_edit_enabled">Listing enabled</string>
+    <string name="market_edit_enabled_body">Off pauses this model on this device for everyone.</string>
+    <string name="market_edit_fee">The hub keeps a %1$s fee of every sale.</string>
+    <string name="market_saved">Price saved</string>
+    <string name="market_save_failed">Couldn\'t save the price: %1$s</string>
+    <string name="market_save_forbidden">Your hub doesn\'t let this device change its prices. Use the hub dashboard instead.</string>
+    <string name="model_error_title">Couldn\'t load this model</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_section_serving">Serving</string>
+    <string name="settings_serve">Serve jobs</string>
+    <string name="settings_serve_summary">Pause to stop taking jobs. Pairing is kept.</string>
+    <string name="settings_keep_awake">Stay awake on battery</string>
+    <string name="settings_keep_awake_summary">Always stays awake while charging. Turn on to keep serving on battery too (uses more power).</string>
+    <string name="settings_battery">Battery optimisation</string>
+    <string name="settings_battery_exempt">Not restricted</string>
+    <string name="settings_battery_restricted">Restricted: Android may pause serving in the background</string>
+    <string name="settings_section_protections">Owner protections</string>
+    <string name="settings_prot_charging">Only while charging</string>
+    <string name="settings_prot_charging_summary">Pause on battery.</string>
+    <string name="settings_prot_screen">Only while the screen is off</string>
+    <string name="settings_prot_screen_summary">Pause while you use the device.</string>
+    <string name="settings_prot_idle">Screen off for at least</string>
+    <string name="settings_prot_idle_value">%d min</string>
+    <string name="settings_prot_idle_none">no wait</string>
+    <string name="settings_prot_thermal">Pause when the device is warm</string>
+    <string name="settings_prot_thermal_off">never</string>
+    <string name="settings_prot_thermal_value">from thermal status \u201c%s\u201d</string>
+    <string name="settings_prot_metered">Also serve on mobile data</string>
+    <string name="settings_prot_metered_summary">Off: pause on mobile or metered networks.</string>
+    <string name="settings_prot_defaults">Restore the defaults for this device</string>
+    <string name="settings_section_direct">Direct connections</string>
+    <string name="settings_direct">Direct LAN connections</string>
+    <string name="settings_direct_summary">Let apps on your network call this device without going through the hub.</string>
+    <string name="settings_direct_port">Direct port</string>
+    <string name="settings_direct_port_hint">Port (1024–65535)</string>
+    <string name="settings_direct_port_invalid">Enter a port between 1024 and 65535.</string>
+    <string name="settings_section_recipes">Recipes</string>
+    <string name="settings_auto_apply">Apply recipes automatically</string>
+    <string name="settings_auto_apply_summary">Apply signed recipes from your hub as they arrive.</string>
+    <string name="settings_section_pairing">Pairing</string>
+    <string name="settings_paired_with">Paired with</string>
+    <string name="settings_not_paired">Not paired</string>
+    <string name="settings_pair">Pair with your hub</string>
+    <string name="settings_reset">Reset pairing</string>
+    <string name="settings_reset_summary">Forget the hub and stop serving</string>
+    <string name="settings_section_support">Support</string>
+    <string name="settings_share">Share diagnostics</string>
+    <string name="settings_share_summary">Status and recent log lines, without tokens or keys</string>
+    <string name="settings_share_chooser">Share diagnostics</string>
+    <string name="settings_share_subject">%1$s diagnostics</string>
+    <string name="settings_section_about">About</string>
+    <string name="settings_version">Version</string>
+    <string name="settings_version_check">Select to check for updates</string>
+    <string name="settings_licences">Open-source licences</string>
+    <string name="settings_saved">Saved. Restarting the gateway…</string>
+    <string name="settings_failed">Couldn\'t save: %1$s</string>
+    <string name="settings_needs_pairing">Pair with a hub to change this.</string>
+
+    <!-- Licences -->
+    <string name="licences_title">Open-source licences</string>
+    <string name="licences_intro">%1$s is built with these open-source projects. Thank you to their authors.</string>
+
+    <!-- Notifications / misc -->
+    <string name="preview_banner" translatable="false">UI preview (debug build, fake data)</string>
+    <string name="cd_status_icon">Status</string>
+    <string name="cd_logo">%1$s logo</string>
+    <!-- Recent jobs card: how each job reached this device (docs/SERVER.md, "Local only and the path indicator") -->
+    <string name="card_jobs">Recent jobs</string>
+    <string name="job_local">Local ✓</string>
+    <string name="job_cloud">Via cloud</string>
+    <string name="job_unknown">Path unknown</string>
+    <string name="jobs_all_local">All local</string>
+    <string name="jobs_some_cloud">%1$d via cloud</string>
+    <string name="jobs_explainer">Local ✓: the request never left your network (same device, direct LAN, or the hub over the LAN). Via cloud: it went through the public URL (Cloudflare).</string>
+    <string name="job_failed">failed (%1$d)</string>
+    <!-- Direct card: jobs since the gateway started, direct vs relayed through the hub -->
+    <string name="row_direct_jobs">Jobs since start</string>
+    <string name="direct_jobs_split">%1$s direct (%2$s) · %3$s via hub</string>
+    <string name="direct_jobs_only">%1$s direct</string>
+    <string name="direct_jobs_none">None yet</string>
+    <!-- Ongoing notification -->
+    <string name="note_channel">Serving status</string>
+    <string name="note_channel_description">Shows while this device serves AI jobs for your hub, with a button to pause.</string>
+    <string name="note_pause">Pause serving</string>
+    <string name="note_reconnecting_detail">Trying to reach the hub again</string>
+    <string name="note_direct">%1$s direct</string>
+    <plurals name="keys_waiting">
+        <item quantity="one">%1$d publisher key waits for your confirmation. Recipes, model packages and app updates it signs are refused until you trust it.</item>
+        <item quantity="other">%1$d publisher keys wait for your confirmation. Recipes, model packages and app updates they sign are refused until you trust them.</item>
+    </plurals>
+    <plurals name="keys_offered_pending">
+        <item quantity="one">%1$d waits for your confirmation</item>
+        <item quantity="other">%1$d wait for your confirmation</item>
+    </plurals>
+    <plurals name="keys_offered_ignored">
+        <item quantity="one">%1$d ignored</item>
+        <item quantity="other">%1$d ignored</item>
+    </plurals>
+    <plurals name="note_jobs">
+        <item quantity="one">%1$s job</item>
+        <item quantity="other">%1$s jobs</item>
+    </plurals>
+    <plurals name="note_models">
+        <item quantity="one">%1$d model</item>
+        <item quantity="other">%1$d models</item>
+    </plurals>
+</resources>

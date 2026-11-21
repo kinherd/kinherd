@@ -1,0 +1,12 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Models</h1>
+<div class="scroll"><table>
+  <thead><tr><th>Model</th><th>Version</th><th>Task</th><th>Runs on (best first)</th><th>Registry</th></tr></thead>
+  <tbody>{{range .Rows}}
+    <tr><td><strong>{{.ID}}</strong></td><td>{{.Version}}</td><td>{{.Task}}</td>
+    <td>{{range .Nodes}}<div><strong>{{.Name}}</strong> <span class="badge {{if eq .State "loaded"}}works{{else}}neutral{{end}}">{{.State}}</span> {{.Backend}} · {{.Latency}}</div>{{end}}</td>
+    <td><a href="/admin/registry?model={{.ID}}"><span class="badge works">{{.Works}}</span> <span class="badge tweaks">{{.Tweaks}}</span> <span class="badge fails">{{.Fails}}</span></a></td></tr>
+  {{else}}<tr><td colspan="5" class="muted">No node offers a model yet.</td></tr>{{end}}</tbody>
+</table></div>
+{{end}}

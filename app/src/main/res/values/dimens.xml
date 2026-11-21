@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- 8 dp grid. Phones here; values-sw600dp (tablets) and values-television (10-foot, overscan-safe) override. -->
+<resources>
+    <dimen name="space_half">4dp</dimen>
+    <dimen name="space_1">8dp</dimen>
+    <dimen name="space_2">16dp</dimen>
+    <dimen name="space_3">24dp</dimen>
+    <dimen name="space_4">32dp</dimen>
+    <dimen name="space_6">48dp</dimen>
+    <dimen name="space_8">64dp</dimen>
+    <dimen name="screen_margin">16dp</dimen>
+    <dimen name="screen_margin_vertical">16dp</dimen>
+    <dimen name="content_max_width">720dp</dimen>
+    <dimen name="card_padding">16dp</dimen>
+    <dimen name="card_radius">16dp</dimen>
+    <dimen name="card_stroke">1dp</dimen>
+    <dimen name="card_gap">12dp</dimen>
+    <dimen name="button_height">48dp</dimen>
+    <dimen name="icon_size">24dp</dimen>
+    <dimen name="icon_badge">40dp</dimen>
+    <dimen name="hero_icon">72dp</dimen>
+    <dimen name="qr_size">200dp</dimen>
+    <dimen name="row_min_height">56dp</dimen>
+</resources>

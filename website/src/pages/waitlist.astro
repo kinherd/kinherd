@@ -1,0 +1,34 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+import BaseLayout from '../layouts/BaseLayout.astro';
+import PageHeader from '../components/PageHeader.astro';
+import WaitlistForm from '../components/react/WaitlistForm.tsx';
+import { HUB_BASE } from '../lib/env';
+import { site } from '../site.config';
+---
+
+<BaseLayout title="Join the private beta" description="Join the waitlist for the private beta, or get in touch about company use or building the node into devices." ogImage="waitlist">
+  <PageHeader
+    title="Join the private beta"
+    lead="The beta opens from this list, in small groups. Tell us what you would run, and on which devices. Companies and device makers: use the same form and mention it."
+  />
+  <section class="container-page grid gap-10 py-10 lg:grid-cols-[1.4fr_1fr]">
+    <WaitlistForm client:load hub={HUB_BASE} />
+    <aside class="max-w-md space-y-6 text-[0.9375rem]">
+      <div>
+        <h2 class="font-semibold">What happens next</h2>
+        <p class="mt-2 text-muted">
+          Invitations go out from this list in small groups; we email you when yours is ready.
+        </p>
+      </div>
+      <div>
+        <h2 class="font-semibold">Questions or feedback</h2>
+        <p class="mt-2 text-muted">
+          This form is the one way to reach us during the private beta: write your question in the “What would you run
+          on it?” field and we will answer by email. {site.name} is a self-hosted project in private beta, run by an
+          individual, not a company.
+        </p>
+      </div>
+    </aside>
+  </section>
+</BaseLayout>

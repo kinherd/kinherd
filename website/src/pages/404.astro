@@ -1,0 +1,18 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+import BaseLayout from '../layouts/BaseLayout.astro';
+---
+
+<BaseLayout title="Page not found" description="This page does not exist." noindex>
+  <section class="container-page py-20">
+    <p class="font-mono text-sm text-muted">404</p>
+    <h1 class="mt-2 text-3xl font-semibold tracking-tight">This page does not exist</h1>
+    <p class="mt-4 max-w-xl text-muted">It may have moved. These are the pages people usually look for:</p>
+    <ul class="mt-4 space-y-1.5">
+      <li><a href="/" class="link">Home</a></li>
+      <li><a href="/docs/getting-started/introduction/" class="link">Docs</a></li>
+      <li><a href="/registry/" class="link">Registry</a></li>
+      <li><a href="/download/" class="link">Download</a></li>
+    </ul>
+  </section>
+</BaseLayout>

@@ -1,0 +1,229 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+import BaseLayout from '../layouts/BaseLayout.astro';
+import PageHeader from '../components/PageHeader.astro';
+
+type Status = 'Available' | 'Pilot' | 'Coming' | 'Planned';
+interface Item {
+  status: Status;
+  text: string;
+}
+interface UseCase {
+  id: string;
+  title: string;
+  tag: string;
+  badge: Status;
+  problem: string;
+  how: string[];
+  items: Item[];
+  link?: { href: string; label: string };
+}
+
+const useCases: UseCase[] = [
+  {
+    id: 'smart-home',
+    title: 'Smart home & cameras',
+    tag: 'Home Assistant · Frigate · MQTT',
+    badge: 'Available',
+    problem:
+      'Camera snapshots and doorbell clips go to a cloud API to be tagged, with a bill per camera, and stop working when the internet does.',
+    how: [
+      'Home Assistant, Frigate or any script sends the snapshot to the hub with its own scoped key.',
+      'The hub routes it to the node whose chip runs the model best, for example a TV NPU running EfficientNet-Lite4 int8 in 22 ms.',
+      'Labels or an embedding come back; the image never leaves your network and every call is in the audit log.',
+    ],
+    items: [
+      { status: 'Available', text: 'Native and OpenAI-compatible HTTP API, callable from Home Assistant automations and scripts today' },
+      { status: 'Coming', text: 'MQTT bridge (an example integration): a motion, doorbell or new-photo event triggers a model and the result is published back' },
+    ],
+  },
+  {
+    id: 'collectors',
+    title: 'Collector & scanner apps',
+    tag: 'e.g. a trading-card recogniser',
+    badge: 'Pilot',
+    problem:
+      'A card scanner needs a detector and an embedding model on a GPU server: the app maker pays for every scan, and it fails offline at a tournament.',
+    how: [
+      'The pipeline splits into two models: a rotated-box detector finds each card, and an embedding model plus a nearest-neighbour search over about 14k card arts names it.',
+      'Both install as one package on the user’s own phone or TV; the small card index ships with it and updates with each card set.',
+      'The app calls the user’s hub instead of its own server, so photos stay on the user’s devices.',
+    ],
+    items: [
+      { status: 'Available', text: 'Multi-model nodes, image embeddings and classification through the hub' },
+      { status: 'Pilot', text: 'Packaging the card detector and embedder as a gateway package (export to TFLite, accuracy checked against the server version)' },
+      { status: 'Coming', text: 'Signed, versioned packages distributed through the marketplace' },
+    ],
+  },
+  {
+    id: 'privacy-apps',
+    title: 'Privacy-first consumer apps',
+    tag: 'Android client library · same-device IPC',
+    badge: 'Available',
+    problem:
+      'A photo app either uploads photos to embed them, or ships its own 582 MB model and loads it on every phone.',
+    how: [
+      'The app asks the client library for an embedding. With the gateway on the same phone, pixels go over Binder IPC in shared memory: no network, no JPEG loss.',
+      'Away from the gateway, the library uses the home hub, then the app’s own bundled model as a fallback.',
+      'Every path uses the same model and preprocessing, so the vectors stay comparable.',
+    ],
+    items: [
+      { status: 'Available', text: 'Same-device IPC with a signature permission and a genuine-gateway check, plus hub and app fallbacks' },
+      { status: 'Available', text: 'Identical results through the hub (cosine 1.000000); 0.996 against the app’s own on-device embedder' },
+      { status: 'Available', text: 'CLIP ViT-L/14-336 at ~1.45 s per image on a Pixel 7 Pro GPU' },
+    ],
+    link: { href: '/docs/reference/client-library/', label: 'Client library docs' },
+  },
+  {
+    id: 'fleets',
+    title: 'Office & edge fleets',
+    tag: 'Keys · quotas · audit · private registry',
+    badge: 'Available',
+    problem:
+      'Offices are full of screens, boxes and spare phones with NPUs, but nobody can manage them as one inference pool, or prove who used what.',
+    how: [
+      'One hub per site; every device joins as a node with a node key and dials out, so no firewall changes.',
+      'Each team or app gets a virtual key with model scopes, a rate limit and a daily quota; every request is audited.',
+      'The registry records which model runs on which of your devices, and the router uses it.',
+    ],
+    items: [
+      { status: 'Available', text: 'Virtual keys, scopes, rate limits, daily quotas, audit log, usage, Prometheus metrics, admin dashboard' },
+      { status: 'Planned', text: 'SSO, role-based access, audit export, a private registry and fleet management' },
+    ],
+    link: { href: '/pricing/', label: 'Free, no paid tiers' },
+  },
+  {
+    id: 'retail',
+    title: 'Retail “AI showroom”',
+    tag: 'Display TVs · in-store AI',
+    badge: 'Pilot',
+    problem:
+      'Stores run dozens of always-on display TVs that only loop a demo video, while in-store AI (shelf checks, product recognition) needs separate hardware.',
+    how: [
+      'The display TVs become nodes and serve models live: “these TVs are running AI right now” is the demo.',
+      'In-store apps call the store’s own hub, on hardware the store already owns.',
+      'Display TVs run the maker’s retail demo mode, so this needs cooperation from the TV maker or the store chain.',
+    ],
+    items: [
+      { status: 'Available', text: 'A consumer TV serving models on its NPU (measured on a TCL Google TV)' },
+      { status: 'Pilot', text: 'A partnership with a TV maker or store chain: a natural OEM pilot' },
+    ],
+    link: { href: '/devices/', label: 'For device makers' },
+  },
+  {
+    id: 'earn',
+    title: 'Share your devices, maybe get paid',
+    tag: 'Planned, not available yet',
+    badge: 'Planned',
+    problem:
+      'Model makers cannot test a model on hundreds of real phones, TVs and boxes with different chips, firmware and NPUs. Owners of those devices get nothing for their idle hardware.',
+    how: [
+      'Opt in, and your idle devices run real-device benchmarks for model makers: “test my model on 500 real devices”, like a device farm, but for AI.',
+      'Only while the device is idle (never while you watch), within the power and data budget you set; jobs are verified with spot checks.',
+      'Planned, not available yet: whoever uses your devices could pay you, with a small platform fee. Not built, not priced, no dates; today sharing is free and only within trusted groups.',
+    ],
+    items: [
+      { status: 'Available', text: 'The pipeline it reuses: nodes, benchmarks and the registry' },
+      { status: 'Available', text: 'Trusted groups (free sharing with people you know), owner protections (idle-only, charging, thermal), end-to-end sealing' },
+      { status: 'Planned', text: 'Payment between users, metering, result verification' },
+    ],
+  },
+];
+
+const badgeClass: Record<Status, string> = {
+  Available: 'border-works text-works',
+  Pilot: 'border-accent text-accent',
+  Coming: 'border-tweaks text-tweaks',
+  Planned: 'border-dashed border-line-strong text-muted',
+};
+const legend: [Status, string][] = [
+  ['Available', 'works today'],
+  ['Pilot', 'being built with a first user or partner'],
+  ['Coming', 'next in line, not released'],
+  ['Planned', 'an idea, not available yet'],
+];
+---
+
+<BaseLayout
+  title="Use cases"
+  description="Smart home cameras, collector apps, privacy-first apps, office fleets, retail showrooms and sharing devices with people you know: what runs on the gateway today and what is coming."
+  ogImage="use-cases"
+>
+  <PageHeader
+    title="What you can run on it"
+    lead="Six cases, each with what works today and what does not yet. The labels mean:"
+  >
+    <dl class="mt-4 grid max-w-2xl gap-x-4 gap-y-1 text-sm sm:grid-cols-[6rem_1fr]" aria-label="Status legend">
+      {legend.map(([k, v]) => <><dt><span class:list={['inline-block rounded border px-1.5 text-xs font-medium', badgeClass[k]]}>{k}</span></dt><dd class="text-muted">{v}</dd></>)}
+    </dl>
+    <nav aria-label="Use cases" class="mt-6 text-sm">
+      <ul class="flex flex-wrap gap-x-4 gap-y-1">
+        {useCases.map((u) => <li><a href={`#${u.id}`} class="link">{u.title}</a></li>)}
+      </ul>
+    </nav>
+  </PageHeader>
+
+  <div class="container-page divide-y divide-line">
+    {
+      useCases.map((u) => (
+        <article id={u.id} class="scroll-mt-6 py-10" aria-labelledby={`${u.id}-title`}>
+          <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <h2 id={`${u.id}-title`} class="text-2xl font-semibold tracking-tight">{u.title}</h2>
+            <span class:list={['rounded border px-1.5 text-xs font-medium', badgeClass[u.badge]]} data-badge={u.badge}>
+              {u.badge}
+            </span>
+          </div>
+          <p class="mt-1 font-mono text-sm text-muted">{u.tag}</p>
+          <div class="mt-5 grid gap-8 lg:grid-cols-2">
+            <div class="max-w-2xl">
+              <p>{u.problem}</p>
+              <h3 class="mt-5 font-semibold">How it works with the gateway</h3>
+              <ol class="mt-2 list-decimal space-y-1.5 pl-5 text-muted">
+                {u.how.map((h) => <li>{h}</li>)}
+              </ol>
+            </div>
+            <div class="min-w-0">
+              <h3 class="font-semibold">Today and next</h3>
+              <table class="data-table mt-2">
+                <tbody>
+                  {u.items.map((i) => (
+                    <tr>
+                      <td class="w-24"><span class:list={['inline-block rounded border px-1.5 text-xs font-medium', badgeClass[i.status]]}>{i.status}</span></td>
+                      <td class="text-muted">{i.text}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {u.link && (
+                <p class="mt-4"><a href={u.link.href} class="link">{u.link.label}</a></p>
+              )}
+            </div>
+          </div>
+          {u.id === 'earn' && (
+            <div class="mt-8 max-w-2xl border-l-2 border-line-strong pl-4" data-testid="earn-honesty">
+              <h3 class="font-semibold">What a shared device is worth</h3>
+              <p class="mt-2 text-muted">
+                Honestly: not much per job. A TV is on a few hours a day and suspends shortly after it is switched off, and a
+                datacenter GPU does bulk inference very cheaply. Sharing makes sense where a datacenter cannot help: work that
+                must stay on real, local devices, and people who would rather use a friend's idle NPU than a cloud.
+              </p>
+              <p class="mt-2 text-muted">
+                What a datacenter cannot offer is <strong class="text-fg">real-device diversity</strong>: thousands of
+                different TVs, phones and boxes with different chips, firmware and NPUs. Testing a model on them could be useful to
+                model makers, app developers and chip and TV makers. Planned, not available yet.
+              </p>
+            </div>
+          )}
+        </article>
+      ))
+    }
+
+    <aside class="py-10" aria-labelledby="oem-title">
+      <h2 id="oem-title" class="text-xl font-semibold">Device makers</h2>
+      <p class="mt-2 max-w-2xl text-muted">
+        If you make TVs, boxes or routers, the node can be built into them. <a href="/devices/" class="link">AI-ready devices</a>{" "}
+        says what we measured and what it would take. To try any of the above, <a href="/waitlist/" class="link">join the private beta</a>.
+      </p>
+    </aside>
+  </div>
+</BaseLayout>

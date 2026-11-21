@@ -1,0 +1,48 @@
+# Public hygiene: tool names and attribution trailers in files, commit messages, identities and
+# branch names (scripts/check-public.sh). Blocks a push or pull request that adds any.
+name: public-hygiene
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the commit range below needs the history
+      - name: files
+        run: bash scripts/check-public.sh tree .
+      - name: SPDX headers
+        run: bash tools/spdx/check.sh .
+      - name: commits and branch name
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          REF_NAME: ${{ github.head_ref || github.ref_name }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            range="$PR_BASE..$PR_HEAD"
+          elif [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            range="$BEFORE..$AFTER"
+          else
+            range="$AFTER" # new branch, tag or forced push: everything reachable
+          fi
+          echo "commit range: $range"
+          bash scripts/check-public.sh --no-refs --range "$range" git .
+          bash scripts/check-public.sh names "$REF_NAME"

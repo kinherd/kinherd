@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package setup is what `kinherd-node up` uses to turn a paired machine into a serving chat node: it finds
+// llama.cpp's llama-server and GGUF model files in the usual places and proposes config.json "llm" entries with
+// defaults that fit the machine's RAM (docs/LLM.md, node-linux/README.md "Three commands").
+package setup
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"kinherd.dev/hub/node-linux/internal/llm"
+)
+
+// Env is what detection looks at (the real machine, or a test's fake one).
+type Env struct {
+	Home     string
+	DataDir  string // the node's data directory (~/.local/share/aigw-node)
+	GOOS     string
+	LookPath func(string) (string, error) // exec.LookPath
+	Getenv   func(string) string
+}
+
+// LiveEnv is this machine.
+func LiveEnv(home, dataDir, goos string) Env {
+	return Env{Home: home, DataDir: dataDir, GOOS: goos, LookPath: exec.LookPath, Getenv: os.Getenv}
+}
+
+// LlamaServerCandidates are the places llama-server is looked for after $PATH (a systemd or launchd service does
+// not see the login shell's PATH, so the absolute path found is what goes into config.json).
+func (e Env) LlamaServerCandidates() []string {
+	c := []string{
+		filepath.Join(e.Home, ".local", "bin", "llama-server"),
+		filepath.Join(e.Home, "llama.cpp", "build", "bin", "llama-server"),
+		filepath.Join(e.Home, "src", "llama.cpp", "build", "bin", "llama-server"),
+		"/usr/local/bin/llama-server",
+		"/usr/bin/llama-server",
+	}
+	if e.GOOS == "darwin" {
+		c = append([]string{"/opt/homebrew/bin/llama-server"}, c...)
+	} else {
+		c = append(c, "/home/linuxbrew/.linuxbrew/bin/llama-server", "/snap/bin/llama-server")
+	}
+	return c
+}
+
+// FindLlamaServer returns the absolute path of a llama-server executable, or "".
+func (e Env) FindLlamaServer() string {
+	if e.LookPath != nil {
+		if p, err := e.LookPath("llama-server"); err == nil {
+			if a, err := filepath.Abs(p); err == nil && executable(a) {
+				return a
+			}
+		}
+	}
+	for _, p := range e.LlamaServerCandidates() {
+		if executable(p) {
+			return p
+		}
+	}
+	return ""
+}
+
+func executable(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0o111 != 0
+}
+
+// ModelDirs are the directories searched for GGUF files: the node's own gguf/ directory, llama.cpp's download
+// cache (llama-server -hf), the Hugging Face hub cache, LM Studio's models and ~/models.
+func (e Env) ModelDirs() []string {
+	get := e.Getenv
+	if get == nil {
+		get = func(string) string { return "" }
+	}
+	var d []string
+	add := func(p string) {
+		if p != "" && !contains(d, p) {
+			d = append(d, p)
+		}
+	}
+	add(filepath.Join(e.DataDir, "gguf"))
+	add(get("LLAMA_CACHE"))
+	if e.GOOS == "darwin" {
+		add(filepath.Join(e.Home, "Library", "Caches", "llama.cpp"))
+	}
+	cache := get("XDG_CACHE_HOME")
+	if !filepath.IsAbs(cache) {
+		cache = filepath.Join(e.Home, ".cache")
+	}
+	add(filepath.Join(cache, "llama.cpp"))
+	if h := get("HF_HUB_CACHE"); h != "" {
+		add(h)
+	} else if h := get("HF_HOME"); h != "" {
+		add(filepath.Join(h, "hub"))
+	} else {
+		add(filepath.Join(cache, "huggingface", "hub"))
+	}
+	add(filepath.Join(e.Home, ".lmstudio", "models"))
+	add(filepath.Join(e.Home, "models"))
+	return d
+}
+
+func contains(l []string, s string) bool {
+	for _, x := range l {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// Candidate is a GGUF model file.
+type Candidate struct {
+	Path string
+	Size int64 // bytes (of every shard of a split model)
+}
+
+// MinModelBytes skips files too small to be a chat model (llama.cpp's vocabulary-only test GGUFs, LoRA adapters).
+const MinModelBytes = 50 << 20
+
+var shard = regexp.MustCompile(`-(\d{5})-of-(\d{5})\.gguf$`)
+
+// maxDepth bounds the walk below each directory (the Hugging Face cache is models--org--repo/snapshots/<rev>/f).
+const maxDepth = 5
+
+// FindGGUF lists the GGUF model files in dirs, largest first. Projector files (mmproj) are left out (a vision
+// model needs its own mmproj: docs/LLM.md), so are files under MinModelBytes; a split model is listed once, by
+// its first shard (llama-server loads the rest), with the size of all shards.
+func FindGGUF(dirs []string) []Candidate {
+	seen := map[string]bool{}
+	var out []Candidate
+	for _, root := range dirs {
+		root = filepath.Clean(root)
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				if d != nil && d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() {
+				if path != root && (strings.HasPrefix(d.Name(), ".") || strings.Count(strings.TrimPrefix(path, root), string(filepath.Separator)) > maxDepth) {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			name := strings.ToLower(d.Name())
+			if !strings.HasSuffix(name, ".gguf") || strings.Contains(name, "mmproj") || strings.HasPrefix(name, "ggml-vocab") {
+				return nil
+			}
+			size := int64(0)
+			if m := shard.FindStringSubmatch(name); m != nil {
+				if m[1] != "00001" {
+					return nil
+				}
+				size = shardsSize(path, m[2])
+			} else if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() { // follows the HF cache's symlinks
+				size = st.Size()
+			}
+			if size < MinModelBytes {
+				return nil
+			}
+			key := path
+			if r, err := filepath.EvalSymlinks(path); err == nil {
+				key = r
+			}
+			if seen[key] {
+				return nil
+			}
+			seen[key] = true
+			out = append(out, Candidate{Path: path, Size: size})
+			return nil
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Size > out[j].Size })
+	return out
+}
+
+func shardsSize(first, of string) int64 {
+	var n int64
+	base := first[:len(first)-len("00001-of-"+of+".gguf")]
+	var count int
+	fmt.Sscanf(of, "%d", &count)
+	for i := 1; i <= count; i++ {
+		st, err := os.Stat(fmt.Sprintf("%s%05d-of-%s.gguf", base, i, of))
+		if err != nil {
+			return 0 // incomplete download
+		}
+		n += st.Size()
+	}
+	return n
+}
+
+// Machine is what the defaults depend on.
+type Machine struct {
+	RAMMB  int
+	GOOS   string
+	GOARCH string
+}
+
+// Fits reports whether a model of size bytes leaves the owner most of the machine: the weights plus the KV cache
+// and llama-server itself must stay within half of the RAM (the node is a guest; docs/LLM.md).
+func (m Machine) Fits(size int64) bool {
+	return m.RAMMB > 0 && memoryMB(size, m.contextSize()) <= m.RAMMB/2
+}
+
+func (m Machine) contextSize() int {
+	switch {
+	case m.RAMMB >= 32*1024:
+		return 16384
+	case m.RAMMB >= 12*1024:
+		return 8192
+	default:
+		return 4096
+	}
+}
+
+func (m Machine) parallel() int {
+	if m.RAMMB >= 16*1024 {
+		return 2
+	}
+	return 1
+}
+
+// memoryMB estimates llama-server's resident memory: the weights, about 0.1 GB of KV cache per 1k tokens of
+// context for the small models a guest node runs, and 256 MB for the server itself.
+func memoryMB(size int64, ctx int) int {
+	return int(size>>20) + ctx/1024*100 + 256
+}
+
+var notID = regexp.MustCompile(`[^a-z0-9._-]+`)
+
+// ModelID derives a hub model id from a GGUF file name ("Qwen2.5-1.5B-Instruct-Q4_K_M.gguf" →
+// "qwen2.5-1.5b-instruct-q4_k_m"), unique among taken.
+func ModelID(path string, taken map[string]bool) string {
+	base := strings.ToLower(filepath.Base(path))
+	base = shard.ReplaceAllString(base, "")
+	base = strings.TrimSuffix(base, ".gguf")
+	id := strings.Trim(notID.ReplaceAllString(base, "-"), "-._")
+	if id == "" {
+		id = "model"
+	}
+	if len(id) > 60 {
+		id = strings.Trim(id[:60], "-._")
+	}
+	out := id
+	for i := 2; taken[out]; i++ {
+		out = fmt.Sprintf("%s-%d", id, i)
+	}
+	return out
+}
+
+// Propose is the llm entry `kinherd-node up` adds for c: an id from the file name, the absolute llama-server path,
+// a context size and slot count from the RAM, the whole model on the GPU on Apple Silicon (Metal; elsewhere
+// llama.cpp's own default), --jinja so the model's chat template handles tool calls, and the estimated memory.
+// Nothing about the guest policy: keepLoadedWhenPaused stays off, so a paused node gives the memory back.
+func (m Machine) Propose(c Candidate, binary string, taken map[string]bool) llm.Config {
+	ctx := m.contextSize()
+	cfg := llm.Config{
+		ID:          ModelID(c.Path, taken),
+		Model:       c.Path,
+		Binary:      binary,
+		ContextSize: ctx,
+		Parallel:    m.parallel(),
+		Args:        []string{"--jinja"},
+		Name:        strings.TrimSuffix(shard.ReplaceAllString(filepath.Base(c.Path), ".gguf"), ".gguf"),
+		MemoryMB:    memoryMB(c.Size, ctx),
+	}
+	if m.GOOS == "darwin" && m.GOARCH == "arm64" {
+		all := 99
+		cfg.GPULayers = &all
+	}
+	return cfg
+}
+
+// Best is the largest candidate that fits the machine, or false.
+func (m Machine) Best(cs []Candidate) (Candidate, bool) {
+	for _, c := range cs { // largest first
+		if m.Fits(c.Size) {
+			return c, true
+		}
+	}
+	return Candidate{}, false
+}

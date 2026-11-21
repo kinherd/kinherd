@@ -1,0 +1,418 @@
+# Installs and updates from the hub
+
+The hub distributes node installs and updates itself: a hub (yours, or a
+customer's) holds signed releases on its data volume and serves them to its own nodes, on its public hostname and on
+its LAN listener. Nodes on the LAN download from the LAN listener, so no extra cache is needed.
+
+```
+GitHub (tag node-vX.Y.Z) ──node-release.yml──▶ release files + SHA256SUMS + UNSIGNED release.json
+publisher's machine ──tools/release-to-hub.sh──▶ signs SHA256SUMS (SHA256SUMS.sig) and release.json, pushes to a hub
+hub ──GET /install.sh, /downloads/…, /updates/manifest.json──▶ Linux nodes (self-update), Android app ("Update available")
+```
+
+## What the hub serves
+
+All three are public (no key), read-only, rate limited per client IP (`releases.downloadsPer10Min`,
+`releases.manifestPer10Min`, default 120 each) and served on the public listener and the LAN listener.
+
+| Endpoint | What | Caching |
+| --- | --- | --- |
+| `GET /install.sh[?channel=]` | the channel's latest `install.sh`, with this hub filled in as the default hub and download location (from the LAN listener also the LAN certificate pin), plus the hub's publisher keyIds and public keys (for `SHA256SUMS.sig`) | `no-cache` |
+| `GET /downloads/<release>/<file>` | a file of a stored release: only files its signed manifest lists, plus `release.json` itself | `public, max-age=31536000, immutable`, `ETag` = sha256 |
+| `GET /downloads/latest/<file>[?channel=stable]` | `302` to `/downloads/<release>/<file>` of the channel's latest release, when it lists that file (stable links for the website: APKs, `SHA256SUMS`, `SHA256SUMS.sig`); `latest` cannot be uploaded as a release name | `public, max-age=60` |
+| `GET /updates/manifest.json[?channel=stable]` | the signed update manifest of the channel's latest release, byte for byte as signed | `public, max-age=300`, `ETag` |
+
+Downloads support `Range` and `If-None-Match`; APKs are `application/vnd.android.package-archive`. There are no
+directory listings: `/downloads/`, `/downloads/<release>/` and anything not in a manifest are 404. Paths are
+matched against strict patterns (no `..`, no slashes in names, no hidden files) and opened with `lstat`: a
+symlink in the store is refused, so nothing else on `/data` is reachable.
+
+Releases live in `<dataDir>/releases` (`releases.dir`, `AIGW_RELEASES_DIR`): `<release>/release.json` + its files,
+and `channels.json` (latest release per channel). Upload limits: `releases.maxFileMB` (1024) and
+`releases.maxTotalMB` (4096).
+
+`install.sh` is templated by replacing its `HUB_DEFAULT=''`, `HUB_CERT_DEFAULT=''`, `PUBLISHER_DEFAULT=''`,
+`RELEASE_DEFAULT=''` and `RELEASE_URL_DEFAULT=''` lines with values from the hub's own configuration (`publicBase`,
+else the request's host; on the LAN listener the advertised LAN endpoint the request came in on), and, when the
+script has the line, `PUBLISHER_KEYS_DEFAULT=''` with the hub's trusted publisher keys (`keyId=base64 …`; each keyId
+checked against its key). Every value is
+checked against a strict pattern and single-quoted, so a Host header cannot inject shell. An installer from before
+these placeholders (node-v0.1.0) gets `AIGW_HUB`, `AIGW_RELEASE_URL` and `AIGW_PUBLISHER` defaults prepended instead.
+Trusting the templated publisher keyIds is no weaker than running the script: whoever can change the keyIds can
+change the script too. An explicit `--hub` elsewhere drops the templated certificate pin.
+
+```sh
+curl -fsSL https://hub.example.com/install.sh | sh                              # public hostname
+curl -fsSLk https://192.168.20.20:8443/install.sh | sh -s -- --cert-sha256 <LAN fingerprint>   # LAN listener
+```
+
+Over the LAN listener (self-signed certificate) `-k` is needed for the first fetch; the script then checks the hub's
+certificate against the pin with `openssl` before downloading (when openssl is installed), checks the signature of
+`SHA256SUMS` (below), checks downloads against `SHA256SUMS`, and pairing pins the certificate.
+
+**`curl -k` means the script itself is not authenticated.** Anyone on the LAN who can answer for the hub's address
+(ARP or DHCP spoofing, a rogue access point) can hand out their own `install.sh`, and `--cert-sha256` on the
+command line does not help, because that pin is only checked by the script you just downloaded. To avoid it, do one
+of:
+- fetch the script over the **public URL** (a CA-signed certificate): `curl -fsSL https://hub.example.com/install.sh | sh -s -- --hub https://192.168.20.20:8443 --cert-sha256 <LAN fingerprint>`;
+- or let curl check the pin before running anything: `curl -fsSL --pinnedpubkey sha256//<base64 SPKI hash> -k https://192.168.20.20:8443/install.sh` (the dashboard's fingerprint is of the certificate, so compute the
+  SPKI hash once from a trusted copy of the certificate: `openssl x509 -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | base64`);
+- or download the script, check it (below, *Checking install.sh before running it*) and run the local copy.
+
+## The update manifest
+
+`release.json`, canonical JSON (RFC 8785) signed with Ed25519 exactly like recipes and package manifests
+(`"signature": {"keyId", "sig"}` over the document without `signature`):
+
+```json
+{
+  "type": "update",
+  "schema": 1,
+  "channel": "stable",
+  "release": "node-v0.2.0",
+  "version": "0.2.0",
+  "publishedAt": "2026-11-19T12:00:00Z",
+  "notes": "Linux node, TFLite 2.18.0 runtime, kinherd CLI and Android APKs (node-v0.2.0).",
+  "artifacts": [
+    {"name": "kinherd-node-linux-amd64", "platform": "linux-amd64", "kind": "node",
+     "url": "/downloads/node-v0.2.0/kinherd-node-linux-amd64", "sha256": "…", "size": 9437184, "minVersion": "0.1.0"},
+    {"name": "libtensorflowlite_c-linux-amd64.so", "platform": "linux-amd64", "kind": "tflite", "url": "…", "sha256": "…", "size": 4718592},
+    {"name": "app-litert2-release.apk", "platform": "android-litert2", "kind": "apk", "buildType": "release",
+     "versionCode": 2000, "url": "…", "sha256": "…", "size": 52428800},
+    {"name": "install.sh", "kind": "installer", "url": "…", "sha256": "…", "size": 12000},
+    {"name": "kinherd-darwin-arm64", "platform": "darwin-arm64", "kind": "cli", "url": "…", "sha256": "…", "size": 9000000},
+    {"name": "SHA256SUMS", "kind": "checksums", "url": "…", "sha256": "…", "size": 1200},
+    {"name": "SHA256SUMS.sig", "kind": "signature", "url": "…", "sha256": "…", "size": 149}
+  ],
+  "signature": {"keyId": "5fc1404cb1ab66a5", "sig": "…"}
+}
+```
+
+- Every file of the release is an artifact, so the signature covers all of them; `url` must be
+  `/downloads/<release>/<name>` (relative to whichever hub address the node uses).
+- `kind`: `node`, `tflite`, `apk`, `installer`, `cli`, `checksums`, `signature` (only `SHA256SUMS.sig`; nodes and
+  the app ignore kinds they do not install, so older ones accept releases that list it). `platform`: `linux-amd64`, `linux-arm64`,
+  `android-litert2`, `android-nnapi`, `linux|darwin-<arch>` for the CLI.
+- `minVersion` (optional, node artifacts): an older node must reinstall instead of updating in place.
+- `versionCode` / `buildType` (APKs): the app offers an APK of its own flavor and build type whose versionCode is
+  higher than its own. node-release.yml sets the APKs' versionName from the tag and versionCode =
+  `MAJOR*1000000 + MINOR*1000 + PATCH`.
+- Unknown fields are refused by the hub (`server/internal/releases`).
+
+Nodes verify it with the publisher keys they already trust, including keys added or removed by the signed
+trust-update chain (`server/internal/trustupdate`, `node-linux/internal/trust`, the app's `trust/TrustUpdate`).
+The DEV key (keyId `9f5f41fe560113f7`, `server/seed/keys/dev-publisher.pub`) signs today; *Publisher key rotation*
+below moves releases to a production key without breaking any client.
+
+## Signed SHA256SUMS
+
+The signed manifest covers every file, but checking it needs canonical JSON (RFC 8785), which a shell script cannot
+do. So `SHA256SUMS` gets a detached signature too, for `install.sh` and for anyone checking a download by hand.
+
+`SHA256SUMS` is `sha256sum` output over every file of the release except itself, `SHA256SUMS.sig` and
+`release.json` (node-release.yml writes it). `SHA256SUMS.sig` is plain text:
+
+```
+aigw-sha256sums-v1
+release node-v0.2.0
+sig 9f5f41fe560113f7 <base64 Ed25519 signature, 88 characters>
+sig <another keyId> <…>
+```
+
+- Each `sig` line is Ed25519, by the key with that keyId (the first 16 hex characters of SHA-256 of the raw public
+  key, as for every signed document here), over the two header lines (each ending in `\n`) followed by the bytes
+  of `SHA256SUMS`. The header binds the signature to its purpose (a signed JSON payload always starts with `{`, this
+  one with `aigw-`, so neither can pass for the other) and to the release: an old release's `SHA256SUMS` cannot be
+  served as a newer one's. 1 to 8 lines, one per keyId.
+- Verifying: signatures by keys the verifier does not know are ignored (a key being introduced or retired); at
+  least one must be by a trusted key, and **every** signature by a trusted key must verify, else the file is refused
+  as tampered. Implementations: `server/internal/signing/sums.go` (signs and verifies),
+  `node-linux/internal/trust/sums.go` (`kinherd-node verify-sums`), `install.sh` (openssl). A shared vector
+  (`node-linux/internal/trust/testdata/sums-vector.json`, written by the server's tests) keeps them in step.
+- Made by `kinherd release sign-sums -key K.key DIR` on the publisher's machine (`tools/release-to-hub.sh` runs it):
+  it checks `SHA256SUMS` against the files and the manifest, writes `SHA256SUMS.sig` (`-append` keeps other keys'
+  lines: dual signing), and lists it in `release.json`, which is then signed. CI never sees a publisher key.
+- The hub, on upload, refuses a release whose `SHA256SUMS.sig` is not signed by a key it trusts, is for another
+  release, or whose `SHA256SUMS` disagrees with the signed manifest (a file missing, extra, or another sha256). A
+  release without `SHA256SUMS.sig` is still accepted (older releases); `install.sh` decides what to do with it.
+- `kinherd release verify-sums [-pub K.pub]… [-dev] [-release TAG] DIR` checks it by hand, or with OpenSSL 3:
+
+  ```sh
+  printf '%s\n%s\n%s\n' '-----BEGIN PUBLIC KEY-----' "MCowBQYDK2VwAyEA$(cat dev-publisher.pub)" '-----END PUBLIC KEY-----' > k.pem
+  { sed -n 1,2p SHA256SUMS.sig; cat SHA256SUMS; } > msg
+  sed -n 's/^sig 9f5f41fe560113f7 //p' SHA256SUMS.sig | openssl base64 -d -A > sig.bin
+  openssl pkeyutl -verify -pubin -inkey k.pem -rawin -in msg -sigfile sig.bin && sha256sum -c SHA256SUMS
+  ```
+
+### What install.sh checks, and the trust chain
+
+1. **Trusted keys.** `--publisher-key KEYID=BASE64` (repeatable, env `AIGW_PUBLISHER_KEYS`), plus the hub's keys
+   templated into the script (`PUBLISHER_KEYS_DEFAULT`), or, when the script was not served by a hub (a copy from
+   GitHub, an older hub), its built-in keys (`BUILTIN_PUBLISHER_KEYS`: the DEV key). With `--publisher KEYID` (or
+   the hub's templated keyIds) only the hub's or built-in keys with those keyIds count; keys given with
+   `--publisher-key` always count (you named them). openssl recomputes each keyId from its key. Note that
+   `--publisher` is also the list of keys the node trusts after pairing: to pair with your own publisher key but
+   install a release signed by the project's key, pass both `--publisher <your keyId>` and
+   `--publisher-key 9f5f41fe560113f7=<dev-publisher.pub>` (or `--publisher` both keyIds).
+2. **Signature first**, before any binary is downloaded: `SHA256SUMS` and `SHA256SUMS.sig` from the release
+   location; the release `SHA256SUMS.sig` names must be the one the script expects: `--version`, or the release the
+   hub templated in. A release location given by hand (`--base-url`, `AIGW_RELEASE_URL`, `file://`) **requires**
+   `--version`, so an older signed release cannot be slipped in there. From GitHub's "latest" (no version known)
+   the signed name is accepted and printed.
+3. **No downgrade**: a signed release older than the `kinherd-node` already installed is refused unless
+   `--allow-downgrade` (env `AIGW_ALLOW_DOWNGRADE=1`); the same version (a reinstall) and newer ones are fine.
+   Versions compare by SemVer 2.0 precedence (numeric identifiers numerically, `0.3.0-rc.10` after `0.3.0-rc.9`, a
+   release after its pre-releases); a version that does not parse is refused the same way (fail closed). This
+   closes the remaining replay of an old signed release on machines that have a node; a first install from
+   GitHub's "latest" without `--version` still trusts the release location to be current.
+4. **Verifier**, in this order:
+   - `openssl` (`AIGW_OPENSSL` picks another binary), only after it passes a self-test against RFC 8032's test
+     vector 2 (accepts the good signature, rejects a wrong message). OpenSSL 3.0 or newer (`pkeyutl -rawin`) passes;
+     LibreSSL and OpenSSL 1.1 do not. Ubuntu 22.04, Debian 12 and Raspberry Pi OS 12 ship OpenSSL 3, usually installed.
+   - else an **already installed** `~/.local/bin/kinherd-node` that has `verify-sums` (a reinstall or upgrade). It was
+     verified when it was installed (by this check, from this release on). install.sh runs it with
+     `--own-keys=false` and the same keys as the openssl path, so `--publisher` applies and the node's own paired
+     keys and trust updates do not widen the set (`kinherd-node verify-sums` by hand uses them by default).
+   - else the script stops: *install openssl and run again, or pass `--allow-unsigned`*. Any other outcome of the
+     check stops the script too; nothing falls through to "installed".
+   - **Never the binary being installed.** Checking it against `SHA256SUMS` and then letting it verify
+     `SHA256SUMS.sig` is circular: whoever can replace the files can replace the binary and the sums together, and
+     the replacement would answer "valid". That fallback was considered and rejected.
+5. **Files**: every downloaded file against `SHA256SUMS` (as before).
+6. **No `SHA256SUMS.sig`** (a release pushed before this existed): the script stops unless `--allow-unsigned`
+   (env `AIGW_ALLOW_UNSIGNED=1`), which falls back to sha256 checks only, with a warning. `--allow-unsigned` never
+   accepts a signature that is present and wrong. Because an environment variable can be set and forgotten (a
+   profile, a CI runner), `AIGW_ALLOW_UNSIGNED=1` from the environment prints a loud warning on stderr first.
+
+What this protects: the binaries and libraries between the publisher's machine and the installing machine: the
+hub's `/data` volume, a cache or mirror, the GitHub release (CI cannot sign, so a compromised workflow cannot make
+install.sh accept binaries of its own), and the LAN download after `-k`. What it does **not** protect is
+`install.sh` itself. The keys it trusts arrive in the same response as the code that checks them, so a party that
+can change the script can change the keys; that is no weaker than running any script, and the same as the
+templated keyIds. In particular a compromised CI workflow **can** replace the `install.sh` asset of a GitHub release
+(CI uploads the assets), and `curl …/releases/…/install.sh | sh` would run it. So:
+
+- the documented GitHub one-liner fetches the script from the **repository at the release tag**, not from the
+  release assets: `TAG=node-v0.2.0; curl -fsSL https://raw.githubusercontent.com/kinherd/kinherd/$TAG/node-linux/install/install.sh | sh -s -- --version $TAG`
+  (a workflow can still push refs, so protect `node-v*` tags with a repository ruleset: open item for the maintainer);
+- the hub serves `/install.sh` only after checking it against the signed manifest (sha256 and size, with the
+  manifest's signature checked again from disk), so a script changed on `/data` is never served;
+- and anyone can check a copy before running it (next section).
+
+Pairing then pins the hub's publisher keyIds (PAIRING.md), and from there on updates are verified against the
+node's own keys, not the script's.
+
+### Checking install.sh before running it
+
+The release's `install.sh` is listed in the signed `SHA256SUMS`. A hub's `/install.sh` is templated (its defaults
+filled in), so its bytes differ; check the untemplated copy of the same release instead and pass the hub yourself:
+
+```sh
+mkdir aigw-check && cd aigw-check
+B=https://hub.example.com/downloads/node-v0.2.0            # or the GitHub release / a local directory
+for f in install.sh SHA256SUMS SHA256SUMS.sig; do curl -fsSLO "$B/$f"; done
+# the signature, with the publisher key you trust (here the DEV key; the dashboard shows the hub's keyIds)
+printf '%s\n%s\n%s\n' '-----BEGIN PUBLIC KEY-----' 'MCowBQYDK2VwAyEAw2K7P2iEDPRSk15vmvGaP4vsqtpaXJ/7cWLUjeb/hNI=' '-----END PUBLIC KEY-----' > k.pem
+{ sed -n 1,2p SHA256SUMS.sig; cat SHA256SUMS; } > msg
+sed -n 's/^sig 9f5f41fe560113f7 //p' SHA256SUMS.sig | openssl base64 -d -A > sig.bin
+openssl pkeyutl -verify -pubin -inkey k.pem -rawin -in msg -sigfile sig.bin       # "Signature Verified Successfully"
+sed -n 2p SHA256SUMS.sig                                                          # release node-v0.2.0, the one you want
+sha256sum --ignore-missing -c SHA256SUMS                                          # install.sh: OK
+sh install.sh --hub https://hub.example.com --version node-v0.2.0
+```
+
+With the repository checked out, `kinherd release verify-sums -dev -release node-v0.2.0 .` does the first three
+checks (and `-pub K.pub` for another key).
+
+Nodes and the app do not need `SHA256SUMS.sig`: they verify the signed manifest, which lists every file with its
+sha256, with keys they already trust (Linux self-update and the Android `AppUpdater`, below), and they ignore
+`kind: signature`.
+
+## Publisher key rotation
+
+Every verifier holds a **set** of trusted keys, each identified by its keyId, and accepts a document signed by any
+of them: the hub (`trust.publisherKeys` / `AIGW_PUBLISHER_KEYS` plus `trust.devKey`), nodes and the app (their keys
+from pairing plus trust updates), `install.sh` (templated or built-in keys) and `kinherd verify` / `verify-sums`
+(`-pub`, repeatable). `release.json` carries one signature; `SHA256SUMS.sig` can carry several. Tests:
+`server/internal/signing/sums_test.go` (`TestKeyRotation*`: a client trusting {dev, prod} accepts either and both,
+refuses unknown keys; old and new clients accept a dual-signed release), the hub's upload test, the node's vector
+test and `node-linux/test/install-verify.sh`.
+
+To move releases from the DEV key to a production key (do it together with RECIPES.md, *Moving to a production
+publisher key*, which moves recipes and packages and owns the trust-update steps; rehearse with throwaway keys on a
+test hub first):
+
+1. **Production key**, offline: `kinherd keygen -out ~/secure/aigw -name publisher` (never in the repo or CI).
+2. **Hub trusts both**: deploy with `AIGW_PUBLISHER_KEYS=<publisher.pub>`, `AIGW_TRUST_DEV_KEY=true`. From now on
+   `GET /install.sh` templates both keys.
+3. **Nodes and app trust both**: trust update 1 (adds the production key, signed by DEV; RECIPES.md). Wait until
+   every node and phone you care about shows serial 1 (`kinherd-node status`, the dashboard).
+4. **Dual-signing period**, a few releases:
+   `tools/release-to-hub.sh --key ~/secure/aigw/publisher.key --cosign-key tools/secrets/dev-publisher.key [--upload-github] node-vX`.
+   `release.json` is signed by the production key (every client trusts it after step 3), `SHA256SUMS.sig` by both,
+   so copies of `install.sh` that only know the DEV key (GitHub, pinned `--publisher`) and new ones both verify. In
+   the same period add the production key to `BUILTIN_PUBLISHER_KEYS` in `install.sh` (`9f5f… dev` and the new one,
+   space separated) so new GitHub copies know it. Nodes that missed trust update 1 cannot verify a production-signed
+   `release.json`: they keep their version until they reconnect and apply the chain (or are paired again).
+5. **Retire DEV**: deploy `AIGW_TRUST_DEV_KEY=false`; trust update 2 removes `9f5f41fe560113f7` (signed by the
+   production key); drop DEV from `BUILTIN_PUBLISHER_KEYS`; stop passing `--cosign-key`. A release signed only by
+   DEV is now refused by the hub (403) and by every client.
+
+Rollback: before step 5 nothing is lost, keep signing with DEV. A compromised DEV key before step 5 can still sign
+releases that clients accept, which is the reason to finish the rotation instead of staying dual-signed.
+
+## Release flow (what the maintainer runs)
+
+1. Tag: `git tag node-v0.2.0 && git push origin node-v0.2.0`. `.github/workflows/node-release.yml` builds the
+   Linux binaries, the TFLite libraries, the CLI and the APKs, writes `SHA256SUMS` and the **unsigned**
+   `release.json` (`kinherd release manifest`), and publishes a GitHub release. The publisher key never enters CI.
+2. On the Mac, from the repository:
+
+   ```sh
+   AIGW_ADMIN_KEY_FILE=~/path/to/hub-admin-key tools/release-to-hub.sh node-v0.2.0
+   # the hub: --hub URL or AIGW_HUB (required, no default); its LAN address is best for large uploads
+   # default key: tools/secrets/dev-publisher.key; --key for another
+   ```
+
+   It downloads the release (`gh release download`), checks `SHA256SUMS`, builds `kinherd` from the checkout, signs
+   `SHA256SUMS` (`kinherd release sign-sums`; `--cosign-key K` adds signatures during a key rotation), signs
+   `release.json` (`kinherd sign` refuses when a file does not match it), and uploads it (`kinherd release push`).
+   `--upload-github` also attaches `SHA256SUMS.sig` to the GitHub release, so installs from GitHub verify too. It is
+   **off by default**: publishing to GitHub stays the maintainer's decision per release, and without it a GitHub release has no
+   `SHA256SUMS.sig`, so installs straight from GitHub stop unless `--allow-unsigned` (installs from the hub are not
+   affected). The hub
+   verifies the signature against its own trusted keys and every file's sha256 and size, stores the release
+   atomically and moves the channel's latest pointer when the version is newer. Prefer the LAN address: Cloudflare
+   caps a request body at 100 MB and a release with four APKs is larger.
+3. Nodes pick it up within their check interval (6 h ± jitter, and at start); `kinherd-node update` on a node, or
+   reopening the app, checks now.
+4. Changelog, **after** step 2 succeeded (the signed release and its manifest are live on the hub; a tag alone is not
+   shipped): add an entry for the tag to `website/src/data/changelog.ts` (newest first, `tag: 'node-vX.Y.Z'`, the
+   tag's date, what shipped in the user's terms) and deploy the website. If the release push fails, the entry stays
+   out and the website is not deployed with it. `pnpm test` in `website/` fails while a `node-v*` tag in the checkout
+   has no entry or a different date; the website CI workflow checks out all tags, so the check runs there too
+   (website/README.md "Changelog").
+
+By hand: `kinherd release manifest -release node-vX -version-code N DIR`, `kinherd release sign-sums -key K.key DIR`,
+`kinherd sign -key K.key DIR/release.json`, `kinherd release verify-sums -pub K.pub DIR`,
+`kinherd verify -pub K.pub DIR/release.json`, `kinherd release push [-replace] [-latest] DIR`, `kinherd release list`.
+
+Admin API (admin key): `GET /v1/admin/releases` (releases and channels), `POST /v1/admin/releases/<release>`
+(tar, tar.gz or multipart; `?replace=1` overwrites, `?latest=1` makes it the channel's latest even if older),
+`DELETE /v1/admin/releases/<release>` (the channel falls back to its newest remaining release),
+`POST /v1/admin/releases/<release>/latest` (point the channel at it: roll a channel back). Uploads are refused when
+`release.json` is missing, unsigned or signed by an untrusted key (403), when a file is missing, extra, or does not
+match its sha256 or size (400), when `SHA256SUMS.sig` is present but not signed by a trusted key for this release or
+`SHA256SUMS` disagrees with the manifest (400), or when the URL's release is not the manifest's.
+
+## Linux node self-update
+
+`config.json`: `"autoUpdate": true` (default), `"updateChannel": "stable"`, `"updateCheckHours": 6`.
+
+1. **Check** at start (after a minute) and every `updateCheckHours` with up to 10 % jitter, or now on
+   `kinherd-node update` (SIGUSR1 to the running node). It asks the hub's LAN endpoints first (pinned certificate),
+   then the public URL, for `/updates/manifest.json`, verifies the signature with its trusted keys, and takes a
+   version strictly newer than its own (never a downgrade), not marked bad, for its platform.
+2. **Download** the binary, and the TFLite library when its sha256 differs from the installed one (only the
+   installer's `~/.local/lib/aigw-node/libtensorflowlite_c.so`; a library configured elsewhere is left alone),
+   into the state directory; size and sha256 must match the manifest. `<new> version` must print the manifest's
+   version (catches a wrong architecture or a binary that does not start).
+3. **Trial**: the node stops serving and runs `<new> run --update-trial 3m` with its own credentials (and the new
+   library); the trial must connect to the hub, and load a model and the runtime when the running node had them.
+4. **Swap**: the current binary (and library) become `<path>.prev`, the new ones are renamed into place (atomic,
+   same directory), and the node re-execs itself (same PID under systemd).
+5. **Rollback**: a failed download check, version check or trial leaves everything as it was and marks the version
+   bad in `~/.local/state/aigw-node/update.json`; it is never retried (a newer release is). A swapped-in version
+   that starts three times without reaching the hub puts `.prev` back.
+
+`kinherd-node update --check` shows what the hub offers; `kinherd-node update` installs it (or asks the running node to);
+`kinherd-node status` shows `Updates: channel stable, automatic on, last check …` and the last result. A binary in a
+directory the user cannot write (installed by a package manager) does not update itself.
+
+Known limit: the crash-loop guard runs in the new binary, so a release that passes the trial but crashes before its
+own start-up bookkeeping would keep crashing; the trial makes that unlikely (it runs the same binary, credentials
+and models), and `cp ~/.local/bin/kinherd-node.prev ~/.local/bin/kinherd-node` restores the previous version by hand.
+
+## Android
+
+The app checks the linked hub's manifest at start and then at most once a day (on returning to the app), LAN
+endpoints first, then the public URL, with the node link's TLS rules and no token. A newer APK for its flavor
+(`android-litert2` / `android-nnapi`) and build type shows an **Update available** card (version, notes, size,
+signer). *Download and install* downloads the APK from the hub, checks size and sha256 against the signed manifest
+(and again right before installing), and opens a `PackageInstaller` session with `USER_ACTION_REQUIRED`: the system
+install screen appears and the user taps Install. Nothing is ever installed silently. Without the *Install unknown
+apps* permission (`REQUEST_INSTALL_PACKAGES`) the card opens that setting first.
+
+An update installs only over an APK signed with the same key: release APKs are signed with the release key (see
+"Release signing key" below), so a device running a locally built or debug APK must be reinstalled once from a release
+APK (node-v0.2.1 or later) before in-app updates work there.
+
+## Release signing key (Android)
+
+Every release APK is signed with **one** key, the release key. Android only installs an update over an app signed with
+the same key, so **this key must never change once people have installed the app**; losing it means every user has to
+uninstall (losing the app's data and pairing) and install again.
+
+| What | Where |
+|---|---|
+| Keystore | PKCS12, alias `aigw-release`, RSA 4096, valid until 2056; certificate SHA-256 `a9e6754206af53a18b41537980dbef1140cc385f6fd2a15c56a6bb40e74ceb03` |
+| CI copy | GitHub Actions secrets `ANDROID_RELEASE_KEYSTORE_B64` (the keystore, base64), `ANDROID_RELEASE_STORE_PASSWORD`, `ANDROID_RELEASE_KEY_ALIAS`, `ANDROID_RELEASE_KEY_PASSWORD` in the private repo. Secrets are write-only: they cannot be read back |
+| Offline copy | the maintainer's password manager. Generated on the Mac into `tools/secrets/android-release/` (git-ignored, mode 600) to be moved there; delete the local copy afterwards |
+
+- `node-release.yml` writes the keystore to the runner's temp directory, builds with `-PaigwRequireReleaseKey=true`
+  (the build fails instead of falling back to a throwaway debug key), prints the signer's SHA-256 and deletes the file.
+- `app/build.gradle.kts` reads `AIGW_ANDROID_KEYSTORE`, `AIGW_ANDROID_STORE_PASSWORD`, `AIGW_ANDROID_KEY_ALIAS` and
+  `AIGW_ANDROID_KEY_PASSWORD`; without them local release builds are debug-signed and must never be distributed.
+- Check a downloaded APK: `apksigner verify --print-certs app-litert2-release.apk` must show the SHA-256 above.
+- The debug APKs in a release are signed with the runner's throwaway debug key and are for development only; the
+  in-app updater only offers an APK of the installed build type, so installed release builds always update to release
+  builds.
+- Never commit the keystore or passwords, and never print them in logs or messages. Restoring CI after losing the
+  secrets: set the four secrets again from the offline copy.
+
+## Names before the rename
+
+The project was called IoT AI Gateway before it became **Kinherd**. The rename changes these names; the old ones
+keep working for a transition period, except where noted.
+
+| What | Before | Now | Compatibility |
+|---|---|---|---|
+| Android app (applicationId, package) | the old personal `dev.<name>.aigateway` | `dev.kinherd.app` | none: a new app; install it, pair again, uninstall the old app |
+| Android client library | `dev.<name>.aigateway.client` | `dev.kinherd.client` | apps rebuild against the new library |
+| same-device permission / bind action | `….aigateway.permission.USE_GATEWAY` / `….BIND` | `dev.kinherd.app.permission.USE_GATEWAY` / `dev.kinherd.app.BIND` | none (follows the app) |
+| Go modules | `dev.<name>/aigateway/{server,node-linux,mqtt-bridge}` | `kinherd.dev/hub/{server,node-linux,mqtt-bridge}` | source only; external `go get` needs the go-import meta tag on kinherd.dev |
+| Linux/macOS node binary | `aigw-node` | `kinherd-node` | `~/.local/bin/aigw-node` stays as a link (deprecation note when used) |
+| node release asset | `aigw-node-linux-ARCH` | `kinherd-node-linux-ARCH` | install.sh and the release tooling accept both |
+| systemd user unit | `aigw-node.service` | `kinherd-node.service` | `kinherd-node install` removes the old unit |
+| macOS launch agent | `dev.<name>.aigw-node` | `dev.kinherd.node` | `kinherd-node install` removes any `*.aigw-node` agent |
+| node directories | `~/.config/aigw-node`, `~/.local/{share,state,lib}/aigw-node` | unchanged | pairing, keys and models are kept |
+| hub admin CLI | `aigw` (asset `aigw-OS-ARCH`) | `kinherd` (asset `kinherd-OS-ARCH`) | install a link `aigw` → `kinherd` if scripts call it; deprecation note |
+| MQTT bridge | `aigw-mqtt-bridge` (binary, image) | `kinherd-mqtt-bridge` | MQTT topics, client id, discovery ids keep `aigw` |
+| hub image | the maintainer's private image | `kinherd-hub` locally, the public registry name at the migration release | data volume unchanged |
+| environment variables | `AIGW_*` | `AIGW_*`, plus `KINHERD_*` | a set `KINHERD_X` wins over `AIGW_X` (hub, CLI, node, bridge, install.sh) |
+| wire and file formats | `aigw-sealed-v1`, `aigw-sha256sums-v1`, `aigw-jobkey-v1`, the account export `aigw-export-v1`, key prefix `sk-aigw-`, cookies `aigw_*`, mDNS `aigw-hub` | unchanged | renaming them would break signatures and paired devices |
+
+## Tests
+
+- `server/internal/releases`: manifest validation, signature, staging and atomic commit, tampered / unsigned /
+  untrusted / extra / missing files, size limits, channel pointer, symlinks, installer templating (keys too);
+  `sums_test.go`: signed SHA256SUMS upload, untrusted / other release / tampered / disagreeing sums, {dev, prod} hub.
+- `server/internal/signing/sums_test.go`: the SHA256SUMS.sig format, key rotation, tampering, the node vector.
+- `server/internal/server/releases_test.go`: the endpoints (admin only uploads, verbatim signed manifest, Range,
+  ETag, content types, no listings or traversal, rate limits, the LAN listener).
+- `server/cmd/kinherd/release_test.go`: manifest → sign → verify → push → download; sign-sums (dev, then prod with
+  `-append`) → verify-sums with each key set → sign → push → download `SHA256SUMS.sig`.
+- `node-linux/internal/trust/sums_test.go`, `node-linux/cmd/kinherd-node/verifysums_test.go`: the node's verifier
+  against the server-made vector.
+- `node-linux/test/install-verify.sh`: `install.sh`'s verification on this machine (no Docker), throwaway keys:
+  openssl and installed-kinherd-node verifiers (`--own-keys=false`), rotation, tampering, no verifier, the
+  `--publisher` filter, version comparison and the downgrade refusal.
+- `node-linux/internal/update`: fake hub; up to date, downgrade, untrusted signer, tampered manifest, wrong channel,
+  platform, minVersion, tampered artifact, version mismatch, failed trial, swap, start-count rollback.
+- `app` `update/AppUpdateTest`: flavor and build-type selection, untrusted / tampered / unsigned manifests,
+  download checks, a manifest signed by the hub's Go code.
+- `node-linux/test/install-e2e.sh TFLITE_DIR`: install in Docker from a signed release (openssl first, then the
+  installed kinherd-node, which may not add its own paired keys), refusals of a tampered binary, tampered SHA256SUMS,
+  unsigned release, no verifier, untrusted key, a release URL without `--version`.
+- `node-linux/test/update-e2e.sh TFLITE_DIR`: the whole flow in Docker (see the script's header);
+  `GH_RELEASE=node-v0.1.0` also pushes and installs a real CI release.

@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package hub is the node's side of the hub: the WebSocket node protocol (docs/NODE_PROTOCOL.md), pairing
+// (docs/PAIRING.md: pairing codes and the RFC 8628-style device flow), the hub pin, and TLS certificate pinning.
+package hub
+
+import (
+	"encoding/json"
+
+	"kinherd.dev/hub/node-linux/internal/probe"
+	"kinherd.dev/hub/node-linux/internal/sealing"
+)
+
+// Frame types (docs/NODE_PROTOCOL.md).
+const (
+	TypeHello     = "hello"
+	TypeWelcome   = "welcome"
+	TypeHeartbeat = "heartbeat"
+	TypeRun       = "run"
+	TypeResult    = "result"
+	TypeBenchmark = "benchmark"
+	TypeRecipes   = "recipes"
+	TypeRecipeSt  = "recipeStatus"
+	TypeApproval  = "approval"
+	TypeTickets   = "tickets"
+	TypeChunk     = "chunk"  // node → hub, one partial answer of a streamed run
+	TypeCancel    = "cancel" // hub → node, stop a run
+)
+
+// Protocol features this node may announce in hello (docs/NODE_PROTOCOL.md, "Chat models and streaming").
+const (
+	FeatureChatStream = "chat-stream"
+	FeatureCancel     = "cancel"
+)
+
+// Hub close codes after which reconnecting quickly would not help.
+const (
+	CloseBadHello = 4400
+	CloseRevoked  = 4401
+	CloseTimeout  = 4408
+	CloseReplaced = 4409
+	CloseTooMany  = 4429
+)
+
+// Model is one model in hello / heartbeat.
+type Model struct {
+	ID       string          `json:"id"`
+	Version  string          `json:"version"`
+	Task     string          `json:"task"`
+	Backend  *string         `json:"backend"` // null until loaded
+	State    string          `json:"state"`   // unloaded | loading | loaded | error
+	Name     string          `json:"name,omitempty"`
+	MemoryMB int             `json:"memoryMB,omitempty"`
+	Input    json.RawMessage `json:"input,omitempty"`
+	Output   json.RawMessage `json:"output,omitempty"`
+}
+
+// Hello is the first frame. Probe is the optional full device probe (docs/DEVICE_PROBE.md); hubs that do not know
+// it ignore it.
+type Hello struct {
+	Type       string       `json:"type"`
+	Name       string       `json:"name"`
+	AppVersion string       `json:"appVersion"`
+	Models     []Model      `json:"models"`
+	Device     probe.Facts  `json:"device"`
+	Probe      *probe.Probe `json:"probe,omitempty"`
+	// Protections: the guest policy this node enforces (docs/NODE_PROTOCOL.md); the hub's market offers only
+	// nodes that report one to other owners.
+	Protections *Protections `json:"protections,omitempty"`
+	// Features are the optional protocol extensions this node supports (FeatureChatStream, FeatureCancel).
+	Features []string `json:"features,omitempty"`
+	// JobKey: the signed job key for end-to-end sealing (docs/E2E.md); hubs that predate it ignore it.
+	JobKey *sealing.JobKey `json:"jobKey,omitempty"`
+}
+
+// Protections reports the owner protections (the guest policy) and whether the node serves now.
+type Protections struct {
+	RequireCharging bool    `json:"requireCharging"` // policy.requireAC
+	RequireIdle     bool    `json:"requireIdle"`
+	IdleMinutes     float64 `json:"idleMinutes"`
+	MaxTempC        float64 `json:"maxTempC,omitempty"`
+	AllowMetered    bool    `json:"allowMetered"` // a Linux node does not tell metered links apart: always true
+	Serving         bool    `json:"serving"`
+	Reason          string  `json:"reason,omitempty"`
+}
+
+// Welcome answers hello.
+type Welcome struct {
+	Type         string `json:"type"`
+	Hub          string `json:"hub"`
+	HeartbeatSec int    `json:"heartbeatSec"`
+	Node         string `json:"node,omitempty"`
+	MaxInFlight  int    `json:"maxInFlight,omitempty"`
+	Pending      bool   `json:"pending,omitempty"`
+	// LAN: the hub's LAN endpoints, dialled before the public URL (docs/NODE_PROTOCOL.md "LAN-first").
+	LAN []Endpoint `json:"lan,omitempty"`
+	// SealingNonce: sign it with the sealing device key and answer a JobKeyProof (docs/E2E.md §2).
+	SealingNonce string `json:"sealingNonce,omitempty"`
+}
+
+// JobKeyProof proves the node holds the device key of the job key in its hello (v2: bound to the hub's name).
+type JobKeyProof struct {
+	Type string `json:"type"`
+	KID  string `json:"kid"`
+	Sig  string `json:"sig"`
+}
+
+// JobKeyStatus is the hub's answer to a JobKeyProof: status "active" or "refused" (with a reason).
+type JobKeyStatus struct {
+	Type   string `json:"type"`
+	KID    string `json:"kid"`
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// End-to-end sealing frames.
+const (
+	TypeJobKeyProof  = "jobKeyProof"  // node → hub
+	TypeJobKeyStatus = "jobKeyStatus" // hub → node
+)
+
+// Heartbeat refreshes models and queue depth.
+type Heartbeat struct {
+	Type        string          `json:"type"`
+	Models      []Model         `json:"models"`
+	Queue       int             `json:"queue"`
+	Protections *Protections    `json:"protections,omitempty"`
+	JobKey      *sealing.JobKey `json:"jobKey,omitempty"` // only after a rotation (missing = unchanged)
+}
+
+// Run is one job.
+type Run struct {
+	Type        string          `json:"type"`
+	ID          json.RawMessage `json:"id"` // a string, or a number
+	Model       string          `json:"model"`
+	ContentType string          `json:"contentType"`
+	BodyB64     string          `json:"bodyB64"`
+	// Stream: send Chunk frames before the result (only to nodes that announced FeatureChatStream).
+	Stream bool `json:"stream,omitempty"`
+}
+
+// Chunk is one partial answer of a streamed run: Data is an OpenAI chat.completion.chunk object.
+type Chunk struct {
+	Type string          `json:"type"`
+	ID   json.RawMessage `json:"id"`
+	Data json.RawMessage `json:"data"`
+}
+
+// Cancel asks the node to stop run ID (the hub's caller went away).
+type Cancel struct {
+	Type string          `json:"type"`
+	ID   json.RawMessage `json:"id"`
+}
+
+// Usage is the token count of a run (chat models).
+type Usage struct {
+	InputTokens  int64 `json:"input_tokens"`
+	OutputTokens int64 `json:"output_tokens"`
+}
+
+// Result answers a run.
+type Result struct {
+	Type       string          `json:"type"`
+	ID         json.RawMessage `json:"id"`
+	Status     int             `json:"status"`
+	Body       json.RawMessage `json:"body"`
+	RetryAfter int             `json:"retryAfter,omitempty"`
+	Usage      *Usage          `json:"usage,omitempty"`
+}
+
+// BenchResult is one model × backend measurement.
+type BenchResult struct {
+	Model   string   `json:"model"`
+	Version string   `json:"version"`
+	Backend *string  `json:"backend"`
+	Status  string   `json:"status"` // works | tweaks | fails
+	P50MS   *float64 `json:"p50ms"`
+	P95MS   *float64 `json:"p95ms"`
+	Notes   string   `json:"notes"`
+	Samples int      `json:"samples,omitempty"`
+}
+
+// Benchmark reports measurements.
+type Benchmark struct {
+	Type    string        `json:"type"`
+	Results []BenchResult `json:"results"`
+}
+
+// Recipes pushes the signed recipes matching the node, best first.
+type Recipes struct {
+	Type    string            `json:"type"`
+	Recipes []json.RawMessage `json:"recipes"`
+}
+
+// RecipeStatus reports applying a recipe.
+type RecipeStatus struct {
+	Type    string `json:"type"`
+	Recipe  string `json:"recipe"`
+	Version int    `json:"version"`
+	Status  string `json:"status"` // applied | failed | skipped
+	Notes   string `json:"notes,omitempty"`
+}
+
+// Approval tells a pending node it was approved.
+type Approval struct {
+	Type   string `json:"type"`
+	Status string `json:"status"`
+}
+
+// ErrorBody is the API error object.
+func ErrorBody(code, msg string) json.RawMessage {
+	b, _ := json.Marshal(map[string]any{"error": map[string]string{"code": code, "message": msg}})
+	return b
+}

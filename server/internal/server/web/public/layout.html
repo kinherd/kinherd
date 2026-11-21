@@ -1,0 +1,23 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{{.Title}} · Benchmark registry</title>
+<link rel="stylesheet" href="/public/registry/registry.css">
+</head>
+<body>
+<header><a href="/public/registry" class="brand">Benchmark registry</a> <span class="muted">what can my device run?</span></header>
+<main>
+{{template "content" .}}
+</main>
+<footer>
+<p>Results come from the benchmarks of paired devices. A device × model × backend combination is shown only when at least
+{{.K}} different established owners reported it, and exact figures only with twice as many (below that, latencies are ranges).
+No device names, owners, addresses or exact dates are published (dates are rounded to the week, or the month below twice the threshold). Latencies are medians across owners
+of each owner's median p50 and p95, in milliseconds; owners are counted per verdict.</p>
+</footer>
+</body>
+</html>

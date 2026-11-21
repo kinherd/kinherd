@@ -1,0 +1,242 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+import BaseLayout from '../layouts/BaseLayout.astro';
+import Section from '../components/Section.astro';
+import Button from '../components/Button.astro';
+import CodeBlock from '../components/CodeBlock.astro';
+import Terminal from '../components/Terminal.astro';
+import StatusBadge from '../components/StatusBadge.astro';
+import { site } from '../site.config';
+import { snapshot, snapshotDate } from '../lib/snapshot';
+import { toRows, formatMs } from '../lib/registry';
+import { nodeSetup, nodeSetupCaption } from '../lib/terminal';
+
+// The measured rows quoted in the copy, in this order, straight from the registry snapshot (server/seed/registry.json).
+const picks: [string, string, string?][] = [
+  ['mobilenet-v2-int8', 'TCL Smart TV Pro', 'nnapi:mtk-mdla_shim'],
+  ['mobilenet-v2-int8', 'Google Pixel 7 Pro', 'nnapi'],
+  ['efficientnet-lite4-int8', 'TCL Smart TV Pro'],
+  ['clip-l14-336', 'Google Pixel 7 Pro'],
+  ['clip-vit-b16', 'TCL Smart TV Pro', ''],
+];
+const rows = toRows(snapshot);
+const measured = picks
+  .map(([m, d, b]) => rows.find((r) => r.model === m && r.device === d && (b === undefined || r.backend === b)))
+  .filter((r) => r !== undefined);
+
+const today: [string, string, string][] = [
+  [
+    'Hub',
+    'One Go binary in Docker. It holds the keys (with model scopes, rate limits and daily quotas), the audit log, Prometheus metrics, the dashboard and the router. It runs no models itself.',
+    'You host it. One hub per household or office; there is no hosted version.',
+  ],
+  [
+    'Android app',
+    'Turns a phone or TV into a node. LiteRT on the GPU or NPU for phones, an NNAPI build for TVs and 32-bit devices.',
+    'Android 11 or newer, installed from this site (not the Play Store). No iOS. Image models only: no chat models on phones yet.',
+  ],
+  [
+    'Linux and Mac node',
+    'kinherd-node, for amd64 and arm64. Runs image models, and chat models through llama.cpp’s llama-server with a GGUF file.',
+    'The Linux installer needs glibc 2.35+ and sets up a systemd user service. On a Mac you build kinherd-node from source for now.',
+  ],
+  [
+    'APIs',
+    'OpenAI-compatible (/openai/v1: models, embeddings, chat completions, Responses), Anthropic Messages (/anthropic/v1/messages) and a native API for raw image bytes.',
+    'Chat needs a Linux or Mac node. A cloud provider fallback exists but is off unless the operator configures one.',
+  ],
+  [
+    'Sealing',
+    'A client can encrypt a request for the node that runs it. The hub routes and audits the job but relays only ciphertext.',
+    'The hub still sees who called, when, which model and the sizes.',
+  ],
+];
+
+const embed = `from openai import OpenAI
+import base64
+
+hub = OpenAI(base_url="https://<your-hub>/openai/v1", api_key="sk-aigw-…")
+img = "data:image/jpeg;base64," + base64.b64encode(open("photo.jpg", "rb").read()).decode()
+
+vec = hub.embeddings.create(model="clip-l14-336", input=[img]).data[0].embedding
+# the answer's servedBy says which node ran it`;
+---
+
+<BaseLayout title={site.name} description={site.description} ogImage="home">
+  <section class="border-b border-line">
+    <div class="container-page grid gap-10 pt-10 pb-12 sm:pt-14 lg:grid-cols-[1fr_1.1fr] lg:items-start">
+      <div class="max-w-xl">
+        <h1 class="text-3xl font-semibold tracking-tight text-balance sm:text-4xl">
+          A self-hosted AI API that runs models on the phones, TVs and computers you already own
+        </h1>
+        <p class="mt-5 text-lg text-muted">
+          You run one small hub. Your devices connect to it as nodes and do the inference; your apps call the hub with an
+          OpenAI-compatible API and their own key. Requests go from your app to the hub to a device in your home, and no
+          further.
+        </p>
+        <p class="mt-4 text-muted">
+          It is a private beta, run by one person on a home server. It is free and there is no paid tier.
+        </p>
+        <div class="mt-7 flex flex-wrap items-center gap-x-5 gap-y-3">
+          <Button href="/waitlist/">Join the private beta</Button>
+          <a href="/docs/getting-started/quickstart/" class="link">Read the quickstart</a>
+          <a href="/sandbox/" class="link">Try the live demo</a>
+        </div>
+      </div>
+      <figure class="shot">
+        <img
+          src="/screens/hub-overview.webp"
+          width="1000"
+          height="665"
+          alt="The hub dashboard's Overview page: 3 of 3 nodes online, 5 models available, request counts, the API endpoints, and a table of the nodes living-room-tv, mini-pc and pixel-7-pro, all online."
+          fetchpriority="high"
+        />
+        <figcaption>
+          The hub’s dashboard, Overview page. Taken on a local test hub with three simulated nodes, so the names and numbers
+          are demo data.
+        </figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <Section id="today" title="What works today">
+    <p class="mb-6 max-w-2xl">
+      Everything below is released and in use on our own devices. The Limits column is what it does not do yet, so you
+      know before you install it.
+    </p>
+    <div class="table-wrap">
+      <table class="data-table stack-table sm:min-w-[40rem]">
+        <thead>
+          <tr><th scope="col">Part</th><th scope="col">What it does</th><th scope="col">Limits</th></tr>
+        </thead>
+        <tbody>
+          {
+            today.map(([part, does, limit]) => (
+              <tr>
+                <th scope="row" class="font-semibold whitespace-nowrap">{part}</th>
+                <td data-label="What it does">{does}</td>
+                <td data-label="Limits" class="text-muted">{limit}</td>
+              </tr>
+            ))
+          }
+        </tbody>
+      </table>
+    </div>
+    <p class="mt-4 text-sm text-muted">
+      More detail on the <a href="/product/" class="link">product page</a>, examples on{" "}
+      <a href="/use-cases/" class="link">use cases</a>, and what shipped when in the{" "}
+      <a href="/changelog/" class="link">changelog</a>.
+    </p>
+  </Section>
+
+  <Section id="measured" title="Measured on our own devices" class="border-t border-line">
+    <p class="mb-6 max-w-2xl">
+      These come from the compatibility registry: p50 runner time on the accelerator, without queueing or model load,
+      measured on a Pixel 7 Pro and a TCL Google TV (MediaTek MT9689) in November 2026. Some things do not run, and the
+      registry says so.
+    </p>
+    <div class="table-wrap">
+      <table class="data-table stack-table sm:min-w-[40rem]">
+        <thead>
+          <tr><th scope="col">Model</th><th scope="col">Device</th><th scope="col">Backend</th><th scope="col">p50</th><th scope="col">Result</th></tr>
+        </thead>
+        <tbody>
+          {
+            measured.map((r) => (
+              <tr>
+                <td class="font-mono text-sm"><a href={`/registry/models/${r.model}/`} class="hover:underline">{r.model}</a></td>
+                <td data-label="Device">{r.device}</td>
+                <td data-label="Backend" class="font-mono text-sm">{r.backend || 'n/a'}</td>
+                <td data-label="p50" class="num">{formatMs(r.p50ms)}</td>
+                <td data-label="Result">
+                  <StatusBadge status={r.status} />
+                  {r.status === 'fails' && <span class="ml-1 text-sm text-muted">{r.notes}</span>}
+                </td>
+              </tr>
+            ))
+          }
+        </tbody>
+      </table>
+    </div>
+    <p class="mt-4 max-w-2xl text-sm text-muted">
+      EfficientNet-Lite4 on the TV only reaches 22 ms when the model is loaded from a memory-mapped buffer. Loaded from
+      shared storage, SELinux keeps the NPU driver from reading the file and NNAPI quietly falls back to the CPU: about 9
+      s per image. Snapshot of {snapshotDate}; <a href="/registry/" class="link">see the registry</a> for all results.
+    </p>
+  </Section>
+
+  <Section id="add" title="Add a device" class="border-t border-line">
+    <div class="grid gap-10 lg:grid-cols-[1fr_17rem]">
+      <div class="min-w-0">
+        <p class="max-w-2xl">
+          On Linux, <code class="font-mono text-[0.9em]">curl -fsSL {site.hubUrl}/install.sh | sh</code> downloads the node,
+          checks it against the release’s signed checksums and pairs it. With a binary you built yourself, or on a Mac,
+          it is three commands. Each one is safe to run again.
+        </p>
+        <Terminal class="mt-5" lines={nodeSetup} caption={nodeSetupCaption} label="kinherd-node pair, install and up" />
+      </div>
+      <figure class="shot">
+        <img
+          src="/screens/phone-app.webp"
+          width="720"
+          height="1013"
+          loading="lazy"
+          alt="The Android app on a Pixel 7 Pro: status Serving, connected to home-hub, and the CLIP ViT-L/14-336 image encoder loaded on the GPU."
+        />
+        <figcaption>
+          The Android app (0.2.10) on a Pixel 7 Pro, serving CLIP ViT-L/14-336 on the GPU. The app’s p50 is the whole job on
+          the phone, pre- and post-processing included; the registry’s 1.45 s is the model alone.
+        </figcaption>
+      </figure>
+    </div>
+    <p class="mt-6 text-sm text-muted">
+      APKs and the installer are on the <a href="/download/" class="link">download page</a>. There is no TV screenshot
+      here yet; the TV runs the same app.
+    </p>
+  </Section>
+
+  <Section id="call" title="Call it from code" class="border-t border-line">
+    <div class="grid gap-8 lg:grid-cols-[1.4fr_1fr]">
+      <CodeBlock code={embed} lang="python" title="embed.py" class="min-w-0" />
+      <div>
+        <p>
+          Point an OpenAI client at the hub and use a key from the dashboard. The hub picks the node that has the model
+          loaded and the lowest measured latency, and retries once on another node if the first one drops.
+        </p>
+        <ul class="mt-4 space-y-1.5 text-sm">
+          <li><a href="/docs/api/openai/" class="link">OpenAI-compatible API</a></li>
+          <li><a href="/docs/api/anthropic/" class="link">Anthropic-compatible API</a></li>
+          <li><a href="/docs/api/native/" class="link">Native API</a> (raw image bytes in, labels or a vector out)</li>
+          <li><a href="/docs/reference/node-protocol/" class="link">Node protocol</a> (JSON over one WebSocket)</li>
+        </ul>
+      </div>
+    </div>
+  </Section>
+
+  <Section id="privacy" title="Where your data goes" class="border-t border-line">
+    <div class="max-w-2xl space-y-4">
+      <p>
+        Inference runs on your devices. The hub does not keep request bodies, and in the self-hosted setup nothing about
+        your requests reaches us. Nodes connect out to the hub over TLS and open no port at home, so they also work behind
+        NAT or on mobile data.
+      </p>
+      <p>
+        Every request gets one audit entry: time, key, model, node, status, latency and bytes. Keys and image data are
+        never logged. This website has no analytics and sets no cookies, and the live demo runs its model in your browser.
+      </p>
+      <p><a href="/security/" class="link">How the hub and nodes are secured</a></p>
+    </div>
+  </Section>
+
+  <Section id="beta" title="Private beta" class="border-t border-line">
+    <div class="max-w-2xl space-y-4">
+      <p>
+        Invitations go out from the waitlist in small groups. Tell us which devices you have and what you would run on
+        them.{site.workingName && ` ${site.name} is a working name.`}
+      </p>
+      <p>
+        <a href="/waitlist/" class="link">Join the waitlist</a> or <a href="/docs/getting-started/introduction/" class="link">read the docs</a>.
+      </p>
+    </div>
+  </Section>
+</BaseLayout>

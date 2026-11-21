@@ -5,6 +5,7 @@ name: android
 on:
   push:
     branches: [main]
+    tags: ["v*", "node-v*"] # release tags run every job (path filters do not apply to tags)
     paths: &paths
       - app/**
       - client/**

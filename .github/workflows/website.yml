@@ -45,8 +45,11 @@ jobs:
           cache-dependency-path: website/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium
-      # The placeholder guard (scripts/check-placeholders.mjs) is enforced here, like in production builds.
+      # The repository ships placeholder hostnames (no deployment's own hub URL), so CI verifies the build with the
+      # placeholder guard as warnings; a deployment sets PUBLIC_HUB_URL and SITE_URL and the guard fails its build.
       - run: pnpm run verify
+        env:
+          SITE_ALLOW_PLACEHOLDERS: "1"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

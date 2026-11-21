@@ -343,8 +343,8 @@ func TestRecipesPushStatusAndPublic(t *testing.T) {
 	if ids := recipeIDs(t, first); len(ids) != 1 || ids[0] != "tcl-smart-tv-pro-mt9689" {
 		t.Fatalf("pushed after hello: %v", ids)
 	}
-	// The pushed seed recipe verifies with the DEV key as sent (canonical JSON).
-	if _, err := devKeyring().VerifyJSON(first.Recipes[0]); err != nil {
+	// The pushed seed recipe verifies with a seed key as sent (canonical JSON).
+	if _, err := seedKeyring().VerifyJSON(first.Recipes[0]); err != nil {
 		t.Fatalf("pushed recipe signature: %v", err)
 	}
 	waitApplied := func(id string, n int) {

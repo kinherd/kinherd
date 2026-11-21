@@ -105,9 +105,14 @@ func TestKeygenSignVerifyRoundTrip(t *testing.T) {
 	if _, err := aigw(t, "sign", "-key", key, bad); err == nil {
 		t.Fatal("signed an invalid recipe")
 	}
-	// The seed recipes verify with the DEV key.
+	// The seed recipes verify with the seed keys (the DEV key, and a release key next to it during a rotation).
 	seeds, _ := filepath.Glob("../../seed/recipes/*.yaml")
-	if out, err := aigw(t, append([]string{"verify", "-dev"}, seeds...)...); err != nil || len(seeds) < 2 {
+	pubs, _ := filepath.Glob("../../seed/keys/*.pub")
+	args := []string{"verify"}
+	for _, p := range pubs {
+		args = append(args, "-pub", p)
+	}
+	if out, err := aigw(t, append(args, seeds...)...); err != nil || len(seeds) < 2 || len(pubs) == 0 {
 		t.Fatalf("seeds: %v %s", err, out)
 	}
 }

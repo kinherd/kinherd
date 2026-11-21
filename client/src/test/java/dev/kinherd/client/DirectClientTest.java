@@ -411,7 +411,7 @@ public class DirectClientTest {
             try { DirectHttps.baseUrl(bad); org.junit.Assert.fail(bad); } catch (GatewayException expected) {}
         assertNull(DirectHttps.normalizePin("abc"));
         assertEquals(PIN_A, DirectHttps.normalizePin(PIN_A.toUpperCase()));
-        assertEquals("192.168.10.0/24", GatewayClient.subnet(new byte[]{(byte) 192, (byte) 168, 40, 78}, 24));
+        assertEquals("192.168.10.0/24", GatewayClient.subnet(new byte[]{(byte) 192, (byte) 168, 10, 78}, 24));
         assertEquals("10.1.0.0/16", GatewayClient.subnet(new byte[]{10, 1, 2, 3}, 16));
         assertFalse(DirectClient.routeBody("clip", null, lan).contains("version"));
         assertTrue(DirectClient.routeBody("clip", "1", lan).contains("\"version\":\"1\""));

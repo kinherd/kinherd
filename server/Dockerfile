@@ -3,8 +3,11 @@
 # Static, non-root image: the Go binary (pure-Go SQLite, CGO_ENABLED=0) on distroless/static. ~15 MB.
 #   docker build --build-arg COMMIT=$(git rev-parse --short=12 HEAD) -t kinherd-hub:local server/
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
-ARG TARGETOS=linux
-ARG TARGETARCH=amd64
+# The target platform comes from the builder (BuildKit sets TARGETOS and TARGETARCH from --platform, the local
+# engine's by default). A default value here would override it and build an amd64 binary into an arm64 image.
+# The legacy builder leaves both empty, and Go then builds for the build container's own platform.
+ARG TARGETOS
+ARG TARGETARCH
 ARG VERSION=dev
 ARG COMMIT=unknown
 WORKDIR /src

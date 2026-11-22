@@ -461,8 +461,8 @@ func TestAccountsUnavailableWithoutDomain(t *testing.T) {
 	}
 }
 
-// ownerNode connects a fake node whose key belongs to owner and waits until it is online.
-func (e *env) ownerNode(owner int64, name string, models []string) {
+// ownerNode connects a fake node whose key belongs to owner and waits until it is online; cancel disconnects it.
+func (e *env) ownerNode(owner int64, name string, models []string) (cancel context.CancelFunc) {
 	e.t.Helper()
 	_, tok, err := e.st.CreateKey(e.cfg.KeyPepper, store.NewKey{Name: name, Kind: store.KindNode, Owner: owner})
 	if err != nil {
@@ -478,12 +478,54 @@ func (e *env) ownerNode(owner int64, name string, models []string) {
 	for i := 0; i < 300; i++ {
 		for _, n := range e.srv.Nodes().Snapshot() {
 			if n.Name == name && n.Online {
-				return
+				return cancel
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	e.t.Fatalf("node %s never connected", name)
+	return cancel
+}
+
+// The overview's "last seen" of an account device is set once it connects and kept after it disconnects (it is
+// stored on the node key, not only in the live registry).
+func TestAccountDeviceLastSeenSurvivesDisconnect(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	users, _ := e.st.Users()
+	u := users[0]
+	lastSeen := func() time.Time {
+		data := map[string]any{}
+		e.srv.acct.overview(data, u)
+		for _, n := range data["Nodes"].([]acctNode) {
+			if n.Name == "pi" {
+				return n.LastSeen
+			}
+		}
+		t.Fatalf("pi not listed: %+v", data["Nodes"])
+		return time.Time{}
+	}
+	before := time.Now().Add(-time.Second)
+	disconnect := e.ownerNode(u.Owner, "alice.pi", []string{"alice-model"})
+	if ls := lastSeen(); ls.Before(before) {
+		t.Fatalf("connected: last seen %v", ls)
+	}
+	disconnect()
+	waitFor(t, "alice.pi gone", func() bool {
+		for _, n := range e.srv.Nodes().Snapshot() {
+			if n.Name == "alice.pi" {
+				return false
+			}
+		}
+		return true
+	})
+	if ls := lastSeen(); ls.Before(before) {
+		t.Fatalf("disconnected: last seen %v", ls)
+	}
+	if _, body := alice.get("/account"); strings.Contains(body, ">never<") {
+		t.Fatalf("overview says never: %s", body)
+	}
 }
 
 var secretRE = regexp.MustCompile(`sk-aigw-[A-Za-z0-9_-]{20,}`)

@@ -109,6 +109,11 @@ func New(cfg config.Config, st *store.Store, build Build) *Server {
 	s.nodes.OnDirectUsage = s.ingestDirectUsage
 	s.nodes.OnDeviceKey = s.ingestDeviceKey // export.go: the device key clients pin, kept for exports
 	s.nodes.TicketKeys = s.ticketKeys
+	s.nodes.OnSeen = func(id int64, t time.Time) {
+		if err := s.st.KeySeen(id, t); err != nil {
+			slog.Warn("node last seen not saved", "key", id, "err", err)
+		}
+	}
 	if err := s.loadTicketKeys(); err != nil {
 		slog.Error("ticket keys unavailable; direct connections answer relay only", "err", err)
 	}

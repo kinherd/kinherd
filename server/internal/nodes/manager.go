@@ -109,6 +109,7 @@ type Node struct {
 	jobKeyPrev    *sealing.JobKey       // the job key before the last rotation, routable until it expires
 	jobKeyPending *sealing.JobKey       // the hello bundle until its jobKeyProof arrives
 	sealNonce     string                // the welcome's sealingNonce the proof must sign
+	seenSaved     time.Time             // when lastSeen was last handed to OnSeen
 
 	pendingFlag atomic.Bool // the same, readable without the manager's lock
 }
@@ -173,6 +174,9 @@ type Manager struct {
 	CancelGrace time.Duration
 	// TicketKeys, if set, returns the ticket keys for the welcome (active first; empty = direct connections off).
 	TicketKeys func() []protocol.TicketKey
+	// OnSeen, if set, records when a keyed node was last seen (called outside the lock): on attach, on detach and
+	// at most once per seenEvery on heartbeats, so the time outlives the live registry.
+	OnSeen func(keyID int64, t time.Time)
 }
 
 // NewManager returns an empty manager.
@@ -281,6 +285,12 @@ var ErrRevoked = errors.New("node key revoked")
 // old session lived) is detached too and returned in also, so its session is closed with CloseReplaced. The newest
 // connection wins, so a node that reconnects after a network change is never locked out by its half-dead socket.
 func (m *Manager) attach(n *Node, models []protocol.Model) (old *Node, also []*Node, err error) {
+	var seenAt time.Time
+	defer func() { // after the unlock below
+		if !seenAt.IsZero() {
+			m.seen(n.KeyID, seenAt)
+		}
+	}()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if n.KeyID != 0 && m.revoked[n.KeyID] {
@@ -315,17 +325,30 @@ func (m *Manager) attach(n *Node, models []protocol.Model) (old *Node, also []*N
 	}
 	m.nodes[n.Name] = n
 	m.signal()
+	n.seenSaved, seenAt = n.lastSeen, n.lastSeen
 	return old, also, nil
+}
+
+// seenEvery is how often heartbeats refresh the stored last-seen time.
+const seenEvery = time.Minute
+
+// seen hands t to OnSeen; callers must not hold m.mu.
+func (m *Manager) seen(keyID int64, t time.Time) {
+	if keyID != 0 && m.OnSeen != nil {
+		m.OnSeen(keyID, t)
+	}
 }
 
 // detach removes n if it is still the registered node of its name.
 func (m *Manager) detach(n *Node) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.nodes[n.Name] == n {
 		delete(m.nodes, n.Name)
 		m.signal()
 	}
+	t := n.lastSeen
+	m.mu.Unlock()
+	m.seen(n.KeyID, t)
 }
 
 func (m *Manager) touch(n *Node, models []protocol.Model, queue *int) {
@@ -335,8 +358,12 @@ func (m *Manager) touch(n *Node, models []protocol.Model, queue *int) {
 // touchDirect is touch that also replaces the direct advertisement when setDirect is true.
 func (m *Manager) touchDirect(n *Node, models []protocol.Model, queue *int, d *directInfo, setDirect bool) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	n.lastSeen = m.now()
+	if n.lastSeen.Sub(n.seenSaved) >= seenEvery {
+		n.seenSaved = n.lastSeen
+		defer m.seen(n.KeyID, n.lastSeen)
+	}
+	defer m.mu.Unlock()
 	n.down = false
 	if setDirect {
 		n.direct = d

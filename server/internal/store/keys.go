@@ -330,6 +330,14 @@ func (s *Store) ListKeys(all bool) ([]Key, error) {
 	return out, nil
 }
 
+// KeySeen moves a key's last_used_at forward to t (never back). Node keys record their node's last connect,
+// heartbeat or disconnect here, so "last seen" outlives the connection and a hub restart.
+func (s *Store) KeySeen(id int64, t time.Time) error {
+	ts := t.UnixMilli()
+	_, err := s.db.Exec(`UPDATE keys SET last_used_at=? WHERE id=? AND (last_used_at IS NULL OR last_used_at<?)`, ts, id, ts)
+	return err
+}
+
 // RevokeKey disables a key for good. It returns sql.ErrNoRows if the key does not exist or is already revoked.
 func (s *Store) RevokeKey(id int64) error {
 	res, err := s.db.Exec(`UPDATE keys SET enabled=0, revoked_at=? WHERE id=? AND revoked_at IS NULL`, time.Now().UnixMilli(), id)

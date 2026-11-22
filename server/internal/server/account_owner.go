@@ -171,7 +171,11 @@ func (a *accounts) overview(data map[string]any, u store.User) {
 	}
 	for id, k := range nodeKeys { // paired but never connected (or long gone)
 		if !seen[id] {
-			nodes = append(nodes, acctNode{Name: shortName(u, k.Name), Link: "not connected"})
+			an := acctNode{Name: shortName(u, k.Name), Link: "not connected"}
+			if k.LastUsedAt != nil { // the node's last connect, heartbeat or disconnect (Store.KeySeen)
+				an.LastSeen = *k.LastUsedAt
+			}
+			nodes = append(nodes, an)
 		}
 	}
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Name < nodes[j].Name })

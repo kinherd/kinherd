@@ -1,7 +1,7 @@
-# Device recipe (docs/RECIPES.md). Signed with the DEV publisher key (scripts/sign-seeds.sh): re-sign after any edit.
+# Device recipe (docs/RECIPES.md). Signed with the kinherd-release publisher key (scripts/sign-seeds.sh): re-sign after any edit.
 schema: 1
 id: tcl-smart-tv-pro-mt9689
-version: 3
+version: 4
 title: TCL Smart TV Pro (MediaTek MT9689) — int8 models on the MDLA NPU via NNAPI
 match:
   manufacturer: TCL
@@ -20,14 +20,14 @@ prerequisites:
   - id: auto-launch
     title: Let the gateway start by itself (after updates and restarts)
     steps:
-      - "Apps → Safety Guard → Permission Shield → Auto Launch Permission: switch IoT AI Gateway to Open (the firmware otherwise skips its start-up broadcast)."
+      - "Apps → Safety Guard → Permission Shield → Auto Launch Permission: switch Kinherd to Open (the firmware otherwise skips its start-up broadcast)."
   - id: low-power-standby
     title: Let the gateway keep its network in standby
     steps:
       - "Settings → System → Power and energy: turn off Low Power Standby (Android 14), or add AI Gateway to its exemptions."
       - "Settings → Apps → AI Gateway → Battery: Unrestricted."
   - id: developer-options
-    title: Enable ADB for installation (only for aigw device add)
+    title: Enable ADB for installation (only for kinherd device add)
     steps:
       - "Settings → System → About → Android TV OS build: press OK 7 times."
       - "Settings → System → Developer options: turn on USB debugging (and Network debugging for adb over Wi-Fi)."
@@ -48,7 +48,7 @@ knownIssues:
   - "Low Power Standby (Android 14) cuts background network in standby unless the app is exempted (see prerequisites)."
   - "The TCL firmware blocks third-party apps from starting themselves (\"appboot skip\") unless Safety Guard allows Auto Launch (see prerequisites): otherwise after an in-app update or a reboot the gateway stays stopped until it is opened once."
   - "Google Cast listens on port 8443 on the TV: never run the gateway's HTTPS listener on 8443 (listen: false avoids it)."
-author: aigateway maintainers
+author: Kinherd contributors
 signature:
-  keyId: 9f5f41fe560113f7
-  sig: xbf4ndhby9s/p1kaHZo9gQbgRWCfgeJvzDmgMzOgcgJsMEbp0rciDM9aW/5r1CN8cE0cr5kl9i7CpxjnLzlzCQ==
+  keyId: 9f0a19140a5e6b4f
+  sig: nhIrBSMJZihsDgG/xLF4Wc6UqdAyjoTw97hc0J9++zRPkEws083gtM5Qh1KgE9bhOanh8tNLIyfM8mFEWpcFDw==

@@ -1,7 +1,7 @@
-# Device recipe (docs/RECIPES.md). Signed with the DEV publisher key (scripts/sign-seeds.sh): re-sign after any edit.
+# Device recipe (docs/RECIPES.md). Signed with the kinherd-release publisher key (scripts/sign-seeds.sh): re-sign after any edit.
 schema: 1
 id: google-pixel-7-pro
-version: 1
+version: 2
 title: Google Pixel 7 Pro (Tensor G2) — CLIP ViT-L/14-336 on the GPU with LiteRT 2
 match:
   manufacturer: Google
@@ -30,7 +30,7 @@ verify:
       p50TotalMs: "<2000"
 knownIssues:
   - "Doze can drop the WebSocket while the screen is off unless keepAwake is on or the app is exempt from battery optimisation; the node then reconnects when the phone wakes."
-author: aigateway maintainers
+author: Kinherd contributors
 signature:
-  keyId: 9f5f41fe560113f7
-  sig: O1wWl+NYAu6IxgV6yhY/bM88Jgjn3nAKAo4TWFBb9caN/VEIpKBeMmwpGxe5gMh/XeUACQJidW8vXGVQuXoWAA==
+  keyId: 9f0a19140a5e6b4f
+  sig: gMxzkD97n3k9zPVB1C/wc2QOaroqN+AJOBpperD6NgjD6ZMPTvits8s4BYlpcw+KLkBOq8zHuOScoVnkKD73CQ==

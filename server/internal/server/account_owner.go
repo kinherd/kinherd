@@ -135,7 +135,10 @@ func (a *accounts) homeWith(w http.ResponseWriter, r *http.Request, sess store.A
 	base := a.s.hubBase(r)
 	data["BaseURL"] = base
 	if a.s.cfg.Hosted {
-		data["TryCurl"] = "curl -H 'Authorization: Bearer YOUR_KEY' " + base + "/v1/sealing/keys"
+		// Hosted mode refuses plaintext model calls (hosted.go), so the first request lists the models the key may
+		// use; running one goes through an SDK, which seals the job to the device.
+		data["TryCurl"] = "curl -H 'Authorization: Bearer YOUR_KEY' " + base + "/v1/models"
+		data["SealedOnly"] = true
 	} else {
 		data["TryCurl"] = "curl " + base + "/openai/v1/chat/completions \\\n  -H 'Authorization: Bearer YOUR_KEY' \\\n  -H 'Content-Type: application/json' \\\n" +
 			"  -d '{\"model\":\"YOUR_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}'"

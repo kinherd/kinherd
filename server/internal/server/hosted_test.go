@@ -199,3 +199,12 @@ func adminDashboard(t *testing.T, e *env, path string) (int, string) {
 	st, body, _ := b.get(path)
 	return st, body
 }
+
+// The account guide's first request (GET /v1/models with a client key) carries no payload, so hosted mode serves it.
+func TestHostedListsModels(t *testing.T) {
+	e := hostedEnv(t)
+	key := e.key("guide", "client", nil, 0)
+	if r := e.do("GET", "/v1/models", key, nil); r.status != http.StatusOK {
+		t.Fatalf("GET /v1/models in hosted mode: %d %s", r.status, r.body)
+	}
+}

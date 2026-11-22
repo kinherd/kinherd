@@ -716,6 +716,13 @@ func TestAccountPagesBrand(t *testing.T) {
 			if strings.Contains(home, " core") {
 				t.Fatal("hosted footer shows the core build")
 			}
+			// the guide's first request works in hosted mode (no payload) and uses the public base, not the request host
+			if !strings.Contains(home, testOrigin+"/v1/models") || !strings.Contains(home, "sealed end to end") {
+				t.Fatalf("hosted guide: want a /v1/models request on %s and the sealed note: %s", testOrigin, home)
+			}
+			if strings.Contains(home, "/v1/sealing/keys") {
+				t.Fatal("hosted guide still points at /v1/sealing/keys")
+			}
 		} else if !strings.Contains(home, "Example Cloud &lt;b&gt; <span class=\"muted\">cell-7f3a</span>") || !strings.Contains(home, "Example Cloud &lt;b&gt; core") {
 			t.Fatalf("self-hosted header or footer: %s", home)
 		}

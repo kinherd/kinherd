@@ -53,7 +53,8 @@
       <div class="body"><h3>Try a request</h3>
         {{if .StepRequest}}<p class="state">Done: your key has been used.</p>
         {{else}}<p class="muted">Run this from a terminal, with your key in place of <code>YOUR_KEY</code>.</p>
-        <pre>{{.TryCurl}}</pre>{{end}}</div>
+        <pre>{{.TryCurl}}</pre>
+        {{if .SealedOnly}}<p class="muted small">It lists the models your key may use. Requests to the models themselves are sealed end to end, so this hub never sees them: send them with the JavaScript or Python SDK (sdk/js, sdk/python in the Kinherd source).</p>{{end}}{{end}}</div>
     </li>
   </ol>
 </section>

@@ -25,7 +25,7 @@ It routes every inference to **model nodes** (a phone, a TV, a Pi) that connect 
 - [Behind Cloudflare (optional)](#behind-cloudflare-optional)
 - [Reverse proxy](#reverse-proxy)
 - [Connecting nodes](#connecting-nodes)
-- [Keys](#keys)
+- [Keys](#keys) ([operator keys](#operator-keys))
 - [Local only and the path indicator](#local-only-and-the-path-indicator)
 - [API](#api)
 - [Budgets, teams and alerts](#budgets-teams-and-alerts)
@@ -211,7 +211,10 @@ cannot be used to test guessed keys without the pepper.
 | `maxBudget`, `budgetPeriod`, `tpmLimit`, `team` | optional spend cap (credits, per `none`/`daily`/`weekly`/`monthly` UTC window), tokens per minute and team; shown as `limits`, changed with `PUT /v1/admin/keys/{id}/limits` ([Budgets, teams and alerts](#budgets-teams-and-alerts)) |
 
 Secrets look like `sk-aigw-` + 43 base62 characters. The **admin key** (`AIGW_ADMIN_KEY`, ≥ 32 characters) is not
-stored. It is the only key for `/v1/admin/*` and the dashboard, and it has no rate limit.
+stored. It is the only key for the dashboard and all of `/v1/admin/*`, and it has no rate limit.
+`admin.allowFrom` (`AIGW_ADMIN_ALLOW_FROM`, IPs or CIDRs) limits where the admin key and operator keys work: from any
+other client address (as worked out from `trustedProxies`) they are refused like a wrong key (401) and `/admin`
+answers 404. Set it to the networks the operator's tools use, so a leaked key does not work through the public front.
 
 ```sh
 curl -H "Authorization: Bearer $ADMIN" -d '{"name":"homeassistant","scopes":["clip-*"],"ratePerMinute":30,"dailyQuota":5000}' $HUB/v1/admin/keys
@@ -221,6 +224,33 @@ curl -H "Authorization: Bearer $ADMIN" -X PATCH -d '{"local":false}' $HUB/v1/adm
 curl -H "Authorization: Bearer $ADMIN" $HUB/v1/admin/keys            # ?all=1 includes revoked keys
 curl -H "Authorization: Bearer $ADMIN" -X DELETE $HUB/v1/admin/keys/3   # or POST …/3/revoke
 ```
+
+### Operator keys
+
+An **operator key** is a credential for part of the admin API, for a service that manages accounts for the
+operator (an invite front end, a billing job) and should not hold the admin key. Each key has a name and scopes;
+it reaches exactly the requests below and is refused (403) everywhere else on the hub, the model and node APIs
+included. It has no rate limit, is not stored (the secret file is read at startup, at least 32 characters, never
+the admin key), shows as `operator:<name>` in the audit log and the log, and is subject to `admin.allowFrom`.
+
+| Scope | Requests |
+|---|---|
+| `accounts:read` | `GET /v1/admin/accounts` |
+| `accounts:invites` | `GET`, `POST /v1/admin/accounts/invites`, `DELETE /v1/admin/accounts/invites/{id}` |
+| `accounts:limits` | `PUT /v1/admin/accounts/{id}/limits` |
+| `accounts:disable` | `POST /v1/admin/accounts/{id}/disable` |
+| `accounts:enable` | `POST /v1/admin/accounts/{id}/enable` |
+| `events:read` | `GET /v1/admin/events` |
+| `usage:read` | `GET /v1/admin/usage` |
+
+```yaml
+operatorKeys:
+  - {name: invites, keyFile: /run/secrets/invites_key, scopes: [accounts:read, accounts:invites, events:read]}
+```
+
+or `AIGW_OPERATOR_KEYS=invites=accounts:read+accounts:invites+events:read@/run/secrets/invites_key` (entries
+comma separated). Exports, imports, deletes, owner enrolment codes, keys and every other admin request stay with the
+admin key.
 
 ## Local only and the path indicator
 
@@ -756,7 +786,9 @@ a `POST` with the event as the body (`Content-Type: application/json`) and
 The key is the secret file's content: `whsec_<base64>` as in Standard Webhooks (the decoded bytes are the key), or
 plain text (the bytes as they are); 24 bytes at least. The URL must be `https` with a public address: it is checked
 before every attempt and again at connect time (DNS rebinding), and redirects are not followed. `http` and
-private or loopback hosts work only with `alerts.allowPrivateWebhooks` (development). Any `2xx` is success. No
+private or loopback hosts work only with `events.webhook.allowPrivate` (the operator's own receiver on an internal
+network; it applies to this URL alone, never to account alert webhooks) or `alerts.allowPrivateWebhooks`
+(development: alert webhooks too). Any `2xx` is success. No
 answer, `408`, `429` or `5xx` is retried with back-off (30 s, doubling, at most 4 h between attempts, 12 attempts
 in about 12 hours); other `4xx` answers are final. Retries are scheduled in the outbox, so a restart continues
 them. At most 4 deliveries run at once. The signing secret is never logged; failures log the receiver's host, the
@@ -843,6 +875,7 @@ The hub then never sees a payload: it authenticates, routes, counts and relays s
 | Marketplace | off | startup refuses `market.enabled` |
 | `audit.jsonl` | off | startup refuses `audit.jsonlPath` |
 | Client IPs | stored as the /24 (IPv4) or /48 (IPv6) network in the audit log, account events, sessions, device requests and log lines | |
+| LAN client detection | off: a request is never "client on the owner's LAN", whatever its address (a private address only means a path around the public front), so local-only keys are served on no path and the indicator never shows `hub-lan` | |
 | Retention | audit 14 days, daily usage 396 days, account events 365 days (defaults; `audit.retentionDays` 1..90, the others not 0) | startup refuses keep-forever |
 
 The dashboard overview shows "Hosted mode" and this list. Hosted mode changes defaults only: settings in the file or
@@ -889,6 +922,8 @@ are reported at once. The annotated file with every option and its default is
 | `dataDir` | `AIGW_DATA_DIR` | `./data` (`/data` in the image) | database and generated pepper |
 | `dbPath` | `AIGW_DB_PATH` | `<dataDir>/hub.db` | |
 | `adminKey` | `AIGW_ADMIN_KEY`, `AIGW_ADMIN_KEY_FILE` | none (admin disabled) | ≥ 32 characters |
+| `admin.allowFrom` | `AIGW_ADMIN_ALLOW_FROM` (comma list) | none (anywhere) | IPs/CIDRs the admin key, operator keys and the dashboard work from ([Keys](#keys)) |
+| `operatorKeys[]` | `AIGW_OPERATOR_KEYS` (`<name>=<scope>[+<scope>…]@<keyfile>`, comma list) | none | `{name, keyFile, scopes}`: keys for part of the admin API ([Operator keys](#operator-keys)) |
 | `keyPepper` | `AIGW_KEY_PEPPER`, `AIGW_KEY_PEPPER_FILE` | generated into `<dataDir>/pepper` | HMAC pepper for key hashes |
 | `publicBase` | `PUBLIC_BASE`, `AIGW_PUBLIC_BASE` | from the request | public URL shown in the dashboard (`https://hub.example.com`) |
 | `metricsAddr` | `METRICS_ADDR`, `AIGW_METRICS_ADDR` | none | separate unauthenticated `/metrics` listener |
@@ -950,8 +985,9 @@ are reported at once. The annotated file with every option and its default is
 | `market.creditsPerEuro` | | `100` | converts the energy cost to credits (1 credit ≈ €0.01) |
 | `market.holdGraceSeconds` | `AIGW_MARKET_HOLD_GRACE_SECONDS` | `120` | the unused rest of a direct-ticket hold is refunded this long after the ticket expires (30 s – 48 h; replaces `holdGraceHours`); later usage reports are charged afresh only if verified and covered (MARKETPLACE.md) |
 | `tokens.maxPerRequest` | `AIGW_TOKENS_MAX_PER_REQUEST` | `32768` | most tokens one node usage report counts against token limits (1–100000000) |
-| `alerts.allowPrivateWebhooks` | `AIGW_ALERTS_ALLOW_PRIVATE_WEBHOOKS` | `false` | development only: budget alert webhooks and the events webhook may use `http` and private/loopback hosts (SSRF risk in production) |
+| `alerts.allowPrivateWebhooks` | `AIGW_ALERTS_ALLOW_PRIVATE_WEBHOOKS` | `false` | development only: budget alert webhooks and the events webhook may use `http` and private/loopback hosts (SSRF risk in production: any account could aim its alerts at internal services) |
 | `events.webhook.url` | `AIGW_EVENTS_WEBHOOK_URL` | none | receiver of signed events ([Events and webhooks](#events-and-webhooks)); `https`, no credentials in the URL; without it events are recorded for the pull feed only |
+| `events.webhook.allowPrivate` | `AIGW_EVENTS_WEBHOOK_ALLOW_PRIVATE` | `false` | the events webhook alone may use `http` and a private/loopback host (the operator's receiver on an internal network); account alert webhooks keep the SSRF guard |
 | `events.webhook.secretFile` | `AIGW_EVENTS_WEBHOOK_SECRET_FILE` | none | required with `url`: the signing secret, `whsec_<base64>` or plain text, 24 bytes at least |
 | `events.retentionDays` | `AIGW_EVENTS_RETENTION_DAYS` | 30 | events older than this are pruned from the outbox and the pull feed (1–3650) |
 | `pairing.attemptsPer10Min` | `AIGW_PAIRING_ATTEMPTS_PER_10MIN` | 10 | per IP |
@@ -968,6 +1004,10 @@ are reported at once. The annotated file with every option and its default is
 - Every endpoint needs a key except the probes, the login page and `/public/v1`. Keys are checked before the role:
   node keys can only connect or register nodes and submit registry results, and client keys cannot do either.
 - Proxy headers count only from `trustedProxies`; `CF-Connecting-IP` only behind a Cloudflare hop.
+- When `publicBase` is https, every response to a request that arrived over https carries
+  `Strict-Transport-Security: max-age=31536000`.
+- The admin key works on every path; `admin.allowFrom` limits it (and operator keys) to the operator's networks, and
+  [operator keys](#operator-keys) give a service only the admin requests it needs.
 - Bodies are limited (`maxBodyMB`, 64 KB for registrations, 8 KB for the waitlist) and sniffed. Data-URL images
   are decoded and checked; remote URLs are never fetched (no SSRF).
 - The audit log never contains keys or bodies: time, key name, owner, ip, method, path (no query), model, node,

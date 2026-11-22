@@ -157,6 +157,10 @@ func (d *dashboard) handler() http.Handler {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 		h.Set("X-Frame-Options", "DENY")
+		if !d.s.adminFrom(info(r).ip) { // admin.allowFrom: the dashboard does not exist from elsewhere
+			http.NotFound(w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/admin/static/") {
 			h.Set("Cache-Control", "public, max-age=3600")
 			files.ServeHTTP(w, r)

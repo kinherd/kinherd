@@ -89,7 +89,7 @@ func (a *Authenticator) MonthlyBytes(owner int64) int64 {
 // (call it once, when the request is done), or a Denial when the account already has its cap of requests
 // running. Accounts without the cap, the admin key and node keys always enter.
 func (a *Authenticator) Enter(p *Principal) (func(), *Denial) {
-	if p == nil || p.Kind == KindAdmin || p.AccountMaxInFlight <= 0 {
+	if p == nil || p.Kind == KindAdmin || p.Kind == KindOperator || p.AccountMaxInFlight <= 0 {
 		return func() {}, nil
 	}
 	a.mu.Lock()

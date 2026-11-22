@@ -93,12 +93,19 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		token = strings.TrimSpace(r.Header.Get("X-Api-Key"))
 	}
 	p := s.auth.Authenticate(token)
+	if p != nil && (p.Kind == auth.KindAdmin || p.Kind == auth.KindOperator) && !s.adminFrom(ri.ip) {
+		p = nil // admin.allowFrom: from anywhere else the key works like a wrong one
+	}
 	if p == nil {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		fail(w, apierr.Unauthorized, "missing or invalid bearer token")
 		return
 	}
 	ri.principal = p
+	if p.Kind == auth.KindOperator && !auth.OperatorAllows(p.Scopes, r.Method, path) {
+		fail(w, apierr.Forbidden, "this operator key's scopes do not allow "+r.Method+" "+trunc(path, 80))
+		return
+	}
 	if s.cfg.Hosted && (openai || messagesAPI) { // hosted.go: the hub would read and translate the payload
 		refuseUnsealed(w, fail, "the plaintext "+map[bool]string{true: "OpenAI", false: "Anthropic"}[openai]+"-compatible API is off")
 		return
@@ -154,7 +161,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case p.Kind != "node" && (path == "/v1/nodes/connect" || path == nodes.RegisterPath):
 		fail(w, apierr.Forbidden, `only node keys (kind "node") may connect or register nodes`)
 		return
-	case strings.HasPrefix(path, "/v1/admin/") && p.Kind != auth.KindAdmin:
+	case strings.HasPrefix(path, "/v1/admin/") && p.Kind != auth.KindAdmin && p.Kind != auth.KindOperator: // operator: OperatorAllows above
 		fail(w, apierr.Forbidden, "admin key required")
 		return
 	}

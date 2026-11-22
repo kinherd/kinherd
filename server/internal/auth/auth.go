@@ -24,7 +24,7 @@ const KindAdmin = "admin"
 type Principal struct {
 	KeyID      int64
 	Name       string
-	Kind       string // admin, client or node
+	Kind       string // admin, operator, client or node
 	Scopes     []string
 	RatePerMin int // 0 = unlimited (admin)
 	DailyQuota int // 0 = unlimited
@@ -119,6 +119,7 @@ type Authenticator struct {
 	st          *store.Store
 	pepper      string
 	adminDigest []byte
+	operators   []operatorDigest // operator keys (operator.go), guarded by mu
 	defaultRate int
 	now         func() time.Time
 
@@ -194,6 +195,9 @@ func (a *Authenticator) Authenticate(token string) *Principal {
 	if a.IsAdminKey(token) {
 		return &Principal{Name: "admin", Kind: KindAdmin, Scopes: []string{"*"}, Owner: store.HomeOwner, Routing: store.RoutingBalanced}
 	}
+	if p := a.operator(token); p != nil {
+		return p
+	}
 	h := store.Hash(a.pepper, token)
 	now := a.now()
 	a.mu.Lock()
@@ -241,7 +245,7 @@ const (
 // Admit counts one request against p's rate limit (sliding one-minute window) and daily quota (UTC day). It
 // returns nil when the request may proceed; a refused request is not counted against either.
 func (a *Authenticator) Admit(p *Principal) *Denial {
-	if p.Kind == KindAdmin {
+	if p.Kind == KindAdmin || p.Kind == KindOperator {
 		return nil
 	}
 	now := a.now()

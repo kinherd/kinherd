@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -94,6 +95,11 @@ func New(cfg config.Config, st *store.Store, build Build) *Server {
 		upstream: map[string]*http.Client{},
 		pubLimit: newWindowLimiter(),
 	}
+	ops := make([]auth.OperatorKey, 0, len(cfg.OperatorKeys))
+	for _, k := range cfg.OperatorKeys {
+		ops = append(ops, auth.OperatorKey{Name: k.Name, Key: k.Key, Scopes: k.Scopes})
+	}
+	s.auth.SetOperatorKeys(ops)
 	s.nodes.OnBenchmark = s.ingestBenchmark
 	s.nodes.OnRun = s.metrics.Forwarded
 	s.nodes.Reserved = func(id string) bool { _, ok := cfg.OpenAI.Models[id]; return ok } // nodes cannot shadow cloud aliases
@@ -194,6 +200,25 @@ type reqInfo struct {
 }
 
 type ctxKey struct{}
+
+// adminFrom reports whether the admin key and operator keys may be used from client address ip (admin.allowFrom).
+func (s *Server) adminFrom(ip string) bool {
+	allow := s.cfg.Admin.AllowPrefixes
+	if len(allow) == 0 {
+		return true
+	}
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return false
+	}
+	a = a.Unmap()
+	for _, p := range allow {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
 
 func info(r *http.Request) *reqInfo {
 	if ri, ok := r.Context().Value(ctxKey{}).(*reqInfo); ok {
@@ -306,13 +331,18 @@ func (s *Server) wrapWith(next http.Handler, ips *clientip.Resolver) http.Handle
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		ci := ips.Resolve(r)
-		ri := &reqInfo{id: requestID(r.Header.Get("X-Request-ID")), ip: ci.IP, https: ci.HTTPS, lan: ci.LAN}
+		// Hosted mode never treats a client as on the owner's LAN: the people it serves are not on the operator's
+		// network, so a private address there only means a path around the public front.
+		ri := &reqInfo{id: requestID(r.Header.Get("X-Request-ID")), ip: ci.IP, https: ci.HTTPS, lan: ci.LAN && !s.cfg.Hosted}
 		r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, ri))
 		sw := &statusWriter{ResponseWriter: w}
 		h := w.Header()
 		h.Set("X-Request-ID", ri.id)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
+		if ci.HTTPS && strings.HasPrefix(s.cfg.PublicBase, "https://") {
+			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		defer func() {
 			if p := recover(); p != nil {
 				if p == http.ErrAbortHandler {

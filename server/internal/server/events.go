@@ -81,7 +81,8 @@ const (
 )
 
 // eventer records events in the outbox and delivers them to the signed webhook (events.webhook). Delivery reuses
-// the budget alert webhook machinery (alerts.go): https only, the SSRF guard on the URL and at connect time, at
+// the budget alert webhook machinery (alerts.go): https only, the SSRF guard on the URL and at connect time (lifted
+// for this URL alone by events.webhook.allowPrivate, never for account alert webhooks), at
 // most eventsInFlight deliveries at once; retries are scheduled in the outbox so they survive a restart.
 type eventer struct {
 	s            *Server
@@ -114,7 +115,7 @@ func (e *eventer) setBackoff(d time.Duration) {
 
 func newEventer(s *Server) *eventer {
 	w := s.cfg.Events.Webhook
-	e := &eventer{s: s, url: w.URL, key: w.Secret, allowPrivate: s.cfg.Alerts.AllowPrivateWebhooks, wake: make(chan struct{}, 1),
+	e := &eventer{s: s, url: w.URL, key: w.Secret, allowPrivate: s.cfg.Alerts.AllowPrivateWebhooks || w.AllowPrivate, wake: make(chan struct{}, 1),
 		sem: make(chan struct{}, eventsInFlight), inflight: map[int64]bool{}, seen: map[string]bool{}, backoff: 30 * time.Second, poll: 30 * time.Second, now: time.Now}
 	e.client = webhookClient(e.allowPrivate)
 	if e.url != "" && len(e.key) == 0 {

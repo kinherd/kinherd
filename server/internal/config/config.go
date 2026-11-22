@@ -28,44 +28,45 @@ import (
 
 // Config is the whole hub configuration.
 type Config struct {
-	Name                  string   `yaml:"name"`
-	Listen                string   `yaml:"listen"`
-	TLS                   TLS      `yaml:"tls"`
-	LAN                   LAN      `yaml:"lan"`
-	DataDir               string   `yaml:"dataDir"`
-	DBPath                string   `yaml:"dbPath"`
-	AdminKey              string   `yaml:"adminKey"`
-	KeyPepper             string   `yaml:"keyPepper"`
-	TrustedProxies        []string `yaml:"trustedProxies"`
-	TrustCFConnectingIP   bool     `yaml:"trustCFConnectingIP"`
-	CloudflarePrefixes    []string `yaml:"cloudflarePrefixes"`
-	MaxBodyMB             int      `yaml:"maxBodyMB"`
-	DefaultRatePerMinute  int      `yaml:"defaultRatePerMinute"`
-	DefaultEmbeddingModel string   `yaml:"defaultEmbeddingModel"`
-	Timeouts              Timeouts `yaml:"timeouts"`
-	Nodes                 Nodes    `yaml:"nodes"`
-	Audit                 Audit    `yaml:"audit"`
-	Log                   Log      `yaml:"log"`
-	Admin                 Admin    `yaml:"admin"`
-	OpenAI                OpenAI   `yaml:"openai"`
-	SeedPath              string   `yaml:"seedPath"`
-	MetricsAddr           string   `yaml:"metricsAddr"`
-	Public                Public   `yaml:"public"`
-	PublicBase            string   `yaml:"publicBase"`
-	Packages              Packages `yaml:"packages"`
-	Releases              Releases `yaml:"releases"`
-	Trust                 Trust    `yaml:"trust"`
-	Pairing               Pairing  `yaml:"pairing"`
-	RequireNodeApproval   bool     `yaml:"requireNodeApproval"`
-	Direct                Direct   `yaml:"direct"`
-	Market                Market   `yaml:"market"`
-	Accounts              Accounts `yaml:"accounts"`
-	Groups                Groups   `yaml:"groups"`
-	Alerts                Alerts   `yaml:"alerts"`
-	Events                Events   `yaml:"events"`
-	Web                   Web      `yaml:"web"`
-	Sealing               Sealing  `yaml:"sealing"`
-	Tokens                Tokens   `yaml:"tokens"`
+	Name                  string        `yaml:"name"`
+	Listen                string        `yaml:"listen"`
+	TLS                   TLS           `yaml:"tls"`
+	LAN                   LAN           `yaml:"lan"`
+	DataDir               string        `yaml:"dataDir"`
+	DBPath                string        `yaml:"dbPath"`
+	AdminKey              string        `yaml:"adminKey"`
+	OperatorKeys          []OperatorKey `yaml:"operatorKeys"`
+	KeyPepper             string        `yaml:"keyPepper"`
+	TrustedProxies        []string      `yaml:"trustedProxies"`
+	TrustCFConnectingIP   bool          `yaml:"trustCFConnectingIP"`
+	CloudflarePrefixes    []string      `yaml:"cloudflarePrefixes"`
+	MaxBodyMB             int           `yaml:"maxBodyMB"`
+	DefaultRatePerMinute  int           `yaml:"defaultRatePerMinute"`
+	DefaultEmbeddingModel string        `yaml:"defaultEmbeddingModel"`
+	Timeouts              Timeouts      `yaml:"timeouts"`
+	Nodes                 Nodes         `yaml:"nodes"`
+	Audit                 Audit         `yaml:"audit"`
+	Log                   Log           `yaml:"log"`
+	Admin                 Admin         `yaml:"admin"`
+	OpenAI                OpenAI        `yaml:"openai"`
+	SeedPath              string        `yaml:"seedPath"`
+	MetricsAddr           string        `yaml:"metricsAddr"`
+	Public                Public        `yaml:"public"`
+	PublicBase            string        `yaml:"publicBase"`
+	Packages              Packages      `yaml:"packages"`
+	Releases              Releases      `yaml:"releases"`
+	Trust                 Trust         `yaml:"trust"`
+	Pairing               Pairing       `yaml:"pairing"`
+	RequireNodeApproval   bool          `yaml:"requireNodeApproval"`
+	Direct                Direct        `yaml:"direct"`
+	Market                Market        `yaml:"market"`
+	Accounts              Accounts      `yaml:"accounts"`
+	Groups                Groups        `yaml:"groups"`
+	Alerts                Alerts        `yaml:"alerts"`
+	Events                Events        `yaml:"events"`
+	Web                   Web           `yaml:"web"`
+	Sealing               Sealing       `yaml:"sealing"`
+	Tokens                Tokens        `yaml:"tokens"`
 	// Hosted is the privacy mode for a hub that serves accounts of people who do not run it (docs/SERVER.md,
 	// "Hosted mode"): payloads are relayed sealed only, the plaintext OpenAI- and Anthropic-compatible endpoints,
 	// the LAN listener, mDNS, the marketplace and audit.jsonl are off, stored client IPs are truncated and
@@ -129,6 +130,9 @@ type Events struct {
 // EventsWebhook is the receiver of signed events. Without a URL events are only recorded (for the pull feed).
 type EventsWebhook struct {
 	URL string `yaml:"url"`
+	// AllowPrivate lets this one URL use http:// and a private, loopback or link-local address: the operator's own
+	// receiver on an internal network. It never applies to account alert webhooks (alerts.allowPrivateWebhooks).
+	AllowPrivate bool `yaml:"allowPrivate"`
 	// SecretFile holds the signing secret: "whsec_" and base64 (the Standard Webhooks form), or raw text; at
 	// least 24 bytes either way.
 	SecretFile string `yaml:"secretFile"`
@@ -378,6 +382,21 @@ type AccountDefaults struct {
 type Admin struct {
 	CookieSecure bool `yaml:"cookieSecure"`
 	SessionHours int  `yaml:"sessionHours"`
+	// AllowFrom, when set, limits where the admin key and operator keys work: the client address (as worked out
+	// from trustedProxies) must be in one of these IPs or CIDR prefixes, else the key is refused like a wrong one
+	// and the dashboard answers 404. Empty: from anywhere.
+	AllowFrom     []string       `yaml:"allowFrom"`
+	AllowPrefixes []netip.Prefix `yaml:"-"` // parsed by Validate
+}
+
+// OperatorKey is a credential for part of the admin API (docs/SERVER.md, "Operator keys"): a service that manages
+// accounts for the operator gets only the scopes it needs instead of the admin key.
+type OperatorKey struct {
+	Name    string   `yaml:"name"`    // 1 to 32 of a-z, 0-9 and -; shown as operator:<name> in the audit log
+	KeyFile string   `yaml:"keyFile"` // the secret, at least 32 characters
+	Scopes  []string `yaml:"scopes"`  // auth.OperatorScopes
+
+	Key string `yaml:"-" json:"-"` // read from KeyFile by Validate
 }
 
 // Sealing configures end-to-end sealed requests (docs/E2E.md).
@@ -692,6 +711,33 @@ func applyEnv(c *Config, env func(string) string) error {
 	num("AIGW_SEALING_NODE_RATE_PER_SEC", &c.Sealing.NodeRatePerSec)
 	boolean("AIGW_ALERTS_ALLOW_PRIVATE_WEBHOOKS", &c.Alerts.AllowPrivateWebhooks)
 	str("AIGW_EVENTS_WEBHOOK_URL", &c.Events.Webhook.URL)
+	boolean("AIGW_EVENTS_WEBHOOK_ALLOW_PRIVATE", &c.Events.Webhook.AllowPrivate)
+	if v := env("AIGW_ADMIN_ALLOW_FROM"); v != "" {
+		c.Admin.AllowFrom = nil
+		for _, p := range strings.Split(v, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				c.Admin.AllowFrom = append(c.Admin.AllowFrom, p)
+			}
+		}
+	}
+	// AIGW_OPERATOR_KEYS: <name>=<scope>[+<scope>...]@<keyfile>, comma separated.
+	if v := env("AIGW_OPERATOR_KEYS"); v != "" {
+		c.OperatorKeys = nil
+		for _, f := range strings.Split(v, ",") {
+			if f = strings.TrimSpace(f); f == "" {
+				continue
+			}
+			name, rest, ok1 := strings.Cut(f, "=")
+			scopes, file, ok2 := strings.Cut(rest, "@")
+			if !ok1 || !ok2 {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("AIGW_OPERATOR_KEYS: <name>=<scope>[+<scope>...]@<keyfile>, comma separated")
+				}
+				continue
+			}
+			c.OperatorKeys = append(c.OperatorKeys, OperatorKey{Name: name, Scopes: strings.Split(scopes, "+"), KeyFile: file})
+		}
+	}
 	str("AIGW_EVENTS_WEBHOOK_SECRET_FILE", &c.Events.Webhook.SecretFile)
 	num("AIGW_EVENTS_RETENTION_DAYS", &c.Events.RetentionDays)
 	num("AIGW_TOKENS_MAX_PER_REQUEST", &c.Tokens.MaxPerRequest)
@@ -766,6 +812,16 @@ func (c *Config) Validate(env func(string) string) error {
 	if c.AdminKey != "" && len(c.AdminKey) < 32 {
 		bad("adminKey: at least 32 characters")
 	}
+	c.Admin.AllowPrefixes = nil
+	for i, p := range c.Admin.AllowFrom {
+		pf, err := parsePrefix(p)
+		if err != nil {
+			bad("admin.allowFrom[%d]: %q is not an IP or CIDR", i, p)
+			continue
+		}
+		c.Admin.AllowPrefixes = append(c.Admin.AllowPrefixes, pf)
+	}
+	c.validOperatorKeys(bad)
 	c.TrustedPrefixes = nil
 	for i, p := range c.TrustedProxies {
 		pf, err := parsePrefix(p)
@@ -824,7 +880,7 @@ func (c *Config) Validate(env func(string) string) error {
 		c.validHosted(bad)
 	}
 	rng("events.retentionDays", c.Events.RetentionDays, 1, 3650)
-	if err := c.Events.Webhook.load(c.Alerts.AllowPrivateWebhooks); err != nil {
+	if err := c.Events.Webhook.load(c.Alerts.AllowPrivateWebhooks || c.Events.Webhook.AllowPrivate); err != nil {
 		bad("events.webhook: %v", err)
 	}
 	rng("admin.sessionHours", c.Admin.SessionHours, 1, 24*30)
@@ -1053,6 +1109,52 @@ func (c *Config) Provider(name string) *Provider {
 	}
 	return nil
 }
+
+// validOperatorKeys checks the operator keys and reads their secrets.
+func (c *Config) validOperatorKeys(bad func(string, ...any)) {
+	seen := map[string]bool{}
+	secrets := map[string]bool{}
+	for i := range c.OperatorKeys {
+		k := &c.OperatorKeys[i]
+		k.Key = ""
+		if !operatorNameRE.MatchString(k.Name) || seen[k.Name] {
+			bad("operatorKeys[%d]: name: 1 to 32 of a-z, 0-9 and -, unique", i)
+			continue
+		}
+		seen[k.Name] = true
+		if len(k.Scopes) == 0 {
+			bad("operatorKeys[%d] (%s): scopes: at least one", i, k.Name)
+		}
+		for _, sc := range k.Scopes {
+			if !operatorScopes[sc] {
+				bad("operatorKeys[%d] (%s): unknown scope %q", i, k.Name, sc)
+			}
+		}
+		b, err := os.ReadFile(k.KeyFile)
+		if k.KeyFile == "" || err != nil {
+			bad("operatorKeys[%d] (%s): keyFile: cannot be read", i, k.Name)
+			continue
+		}
+		key := strings.TrimSpace(string(b))
+		switch {
+		case len(key) < 32:
+			bad("operatorKeys[%d] (%s): the key needs at least 32 characters", i, k.Name)
+		case key == c.AdminKey:
+			bad("operatorKeys[%d] (%s): the key is the admin key", i, k.Name)
+		case secrets[key]:
+			bad("operatorKeys[%d] (%s): the key is another operator key's", i, k.Name)
+		default:
+			secrets[key] = true
+			k.Key = key
+		}
+	}
+}
+
+var operatorNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// operatorScopes are the scopes auth.OperatorScopes defines (kept in step by a test).
+var operatorScopes = map[string]bool{"accounts:read": true, "accounts:invites": true, "accounts:limits": true,
+	"accounts:disable": true, "accounts:enable": true, "events:read": true, "usage:read": true}
 
 // load checks the webhook URL (https, no credentials; http only with alerts.allowPrivateWebhooks) and reads the
 // secret. Addresses are checked again when the hub connects (SSRF guard).

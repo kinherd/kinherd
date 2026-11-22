@@ -50,6 +50,9 @@ log:
 admin:
   cookieSecure: true           # Secure session cookie (keep true behind Cloudflare)              AIGW_COOKIE_SECURE
   sessionHours: 12
+  allowFrom: []                # IPs/CIDRs the admin key, operator keys and /admin work from     AIGW_ADMIN_ALLOW_FROM (comma list)
+operatorKeys: []               # keys for part of the admin API (docs/SERVER.md, "Operator keys")  AIGW_OPERATOR_KEYS
+#  - {name: invites, keyFile: /run/secrets/invites_key, scopes: [accounts:read, accounts:invites, events:read]}
 public:                        # unauthenticated /public/v1 endpoints for the product website
   origins: []                  # CORS allow-list, e.g. [https://hub.example.com]                 AIGW_PUBLIC_ORIGINS (comma list)
   registryPerMinute: 60        # per client IP                                                   AIGW_PUBLIC_REGISTRY_PER_MINUTE
@@ -93,6 +96,7 @@ events:                        # events and the signed webhook (docs/SERVER.md, 
   retentionDays: 30            # events older than this leave the outbox and the pull feed      AIGW_EVENTS_RETENTION_DAYS
   webhook:
     url: ""                    # https receiver; empty = record for GET /v1/admin/events only  AIGW_EVENTS_WEBHOOK_URL
+    allowPrivate: false        # this URL alone may be http:// on a private host (never alerts)   AIGW_EVENTS_WEBHOOK_ALLOW_PRIVATE
     secretFile: ""             # signing secret: whsec_<base64> or text, >= 24 bytes             AIGW_EVENTS_WEBHOOK_SECRET_FILE
 tokens:
   maxPerRequest: 32768         # most tokens one node usage report counts against tpmLimit        AIGW_TOKENS_MAX_PER_REQUEST

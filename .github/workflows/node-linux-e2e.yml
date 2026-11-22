@@ -5,8 +5,12 @@
 name: node-linux-e2e
 
 on:
-  schedule:
-    - cron: "41 3 * * *"
+  # The nightly schedule is off until the migration release: this job downloads the model package from the
+  # models-v1 release, which does not exist in this repository yet, so every scheduled run fails with
+  # "release not found". Manual runs stay available.
+  # TODO: re-enable the schedule (cron "41 3 * * *") once models-v1 is published in kinherd/kinherd.
+  # schedule:
+  #   - cron: "41 3 * * *"
   workflow_dispatch:
 
 permissions:

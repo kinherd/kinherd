@@ -356,6 +356,11 @@ type TrialOptions struct {
 	Env            []string
 }
 
+// ErrTrialInterrupted: the trial run was cut short because the running node is stopping (its context ended: a
+// service stop or restart), not because the new version failed. Such a version is not marked bad; the next
+// update check tries it again.
+var ErrTrialInterrupted = errors.New("update trial interrupted")
+
 // Trial runs `<new> run --update-trial …` with the node's own credentials: it exits 0 once it is connected to
 // the hub (and has loaded a model / the runtime when the running node had). The running node must have closed
 // its hub link first.
@@ -387,6 +392,9 @@ func (u *Updater) Trial(ctx context.Context, s *Staged, o TrialOptions) error {
 		tail := out.String()
 		if len(tail) > 1500 {
 			tail = tail[len(tail)-1500:]
+		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("%w: trial run of %s stopped (%v)", ErrTrialInterrupted, s.Manifest.Version, err)
 		}
 		return fmt.Errorf("trial run of %s failed (%v): %s", s.Manifest.Version, err, strings.TrimSpace(tail))
 	}

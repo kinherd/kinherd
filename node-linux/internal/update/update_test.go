@@ -36,7 +36,7 @@ type fakeHub struct {
 
 func script(version string) []byte {
 	return []byte("#!/bin/sh\nif [ \"$1\" = version ]; then echo " + version + "; exit 0; fi\n" +
-		"echo \"$@\" > \"$(dirname \"$0\")/trial-args\"\nexit ${TRIAL_EXIT:-0}\n")
+		"echo \"$@\" > \"$(dirname \"$0\")/trial-args\"\n[ -z \"$TRIAL_SLEEP\" ] || sleep \"$TRIAL_SLEEP\"\nexit ${TRIAL_EXIT:-0}\n")
 }
 
 func sum(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
@@ -324,6 +324,35 @@ func TestRefusals(t *testing.T) {
 			t.Fatalf("bad version offered again: %v", err)
 		}
 	})
+}
+
+func TestTrialInterruptedByStop(t *testing.T) {
+	ctx := context.Background()
+	f := setup(t, "0.1.0")
+	f.serve(newFakeHub(t, f.priv, "0.2.0", map[string][]byte{"kinherd-node-linux-amd64": script("0.2.0")}, nil))
+	c, err := f.u.Check(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := f.u.Prepare(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop, cancel := context.WithCancel(ctx)
+	time.AfterFunc(300*time.Millisecond, cancel) // the service is stopped during the trial
+	err = f.u.Trial(stop, s, TrialOptions{Env: []string{"TRIAL_SLEEP=5"}, Timeout: 10 * time.Second})
+	if !errors.Is(err, ErrTrialInterrupted) {
+		t.Fatalf("stopped trial: %v, want ErrTrialInterrupted", err)
+	}
+	// a trial that fails on its own is not an interruption
+	err = f.u.Trial(ctx, s, TrialOptions{Env: []string{"TRIAL_EXIT=3"}, Timeout: 5 * time.Second})
+	if err == nil || errors.Is(err, ErrTrialInterrupted) {
+		t.Fatalf("failed trial: %v, want a plain failure", err)
+	}
+	// nothing was marked bad: the version is offered again
+	if _, err := f.u.Check(ctx); err != nil {
+		t.Fatalf("interrupted version not offered again: %v", err)
+	}
 }
 
 func TestLoopTrigger(t *testing.T) {

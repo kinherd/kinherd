@@ -92,11 +92,16 @@ type readyUpdate struct {
 }
 
 // applyUpdate is called with the node stopped: trial run of the new version, then swap and restart into it; on
-// a failed trial the version is marked bad and this (old) binary restarts. It does not return.
+// a failed trial the version is marked bad and this (old) binary restarts. It does not return, except when a stop
+// (SIGTERM, interrupt) interrupts the trial: then nothing is marked and it returns so the node exits.
 func applyUpdate(ctx context.Context, up *update.Updater, r readyUpdate, args []string, log *slog.Logger) {
 	v := r.staged.Manifest.Version
 	log.Info("update: trial run of the new version", "version", v, "requireModel", r.requireModel, "requireRuntime", r.requireRuntime)
 	if err := up.Trial(ctx, r.staged, update.TrialOptions{Args: args, RequireModel: r.requireModel, RequireRuntime: r.requireRuntime}); err != nil {
+		if errors.Is(err, update.ErrTrialInterrupted) {
+			log.Warn("update: the trial was interrupted by a stop; the update is tried again after the next start", "version", v)
+			return
+		}
 		log.Error("update: the new version failed its trial; staying on this one", "version", v, "err", err)
 		up.MarkBad(v, err.Error())
 		reexec(up.Exe, log)

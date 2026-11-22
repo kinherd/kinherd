@@ -4,10 +4,16 @@
 // (docs/NODE_PROTOCOL.md) and serves deterministic fake embeddings or labels.
 //
 //	fakenode -hub ws://localhost:8080 -token sk-aigw-… -models stub-embed:image-embedding,stub-text:text-embedding,stub-llm:chat
+//
+// With -seal it advertises a job key signed by a device key and proves that key (docs/E2E.md), so sealed runs
+// reach it; -device-key keeps the device key in a file, so the node keeps its fingerprint across restarts and
+// when it pairs with another hub (an imported account's device, docs/ACCOUNTS.md "Export and import").
 package main
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -20,6 +26,7 @@ import (
 	"kinherd.dev/hub/server/internal/envcompat"
 	"kinherd.dev/hub/server/internal/fakenode"
 	"kinherd.dev/hub/server/internal/protocol"
+	"kinherd.dev/hub/server/sealing"
 )
 
 func main() {
@@ -33,6 +40,8 @@ func main() {
 	bench := flag.Bool("benchmark", true, "send a benchmark frame after connecting")
 	once := flag.Bool("once", false, "do not reconnect")
 	stream := flag.Bool("stream", true, "announce the chat-stream and cancel features (chat models stream their answers)")
+	seal := flag.Bool("seal", false, "advertise a job key and prove a device key: sealed runs are opened and answered sealed")
+	deviceKey := flag.String("device-key", os.Getenv("AIGW_DEVICE_KEY_FILE"), "file holding the device key (Ed25519 seed, hex), created with mode 0600 when missing; implies -seal (env AIGW_DEVICE_KEY_FILE)")
 	flag.Parse()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 	if *token == "" {
@@ -58,6 +67,23 @@ func main() {
 	o := fakenode.Options{HubURL: *hub, Token: *token, Name: *name, Models: ms, Dim: *dim, Latency: *latency, Benchmark: br}
 	if *stream {
 		o.Features = []string{protocol.FeatureChatStream, protocol.FeatureCancel}
+	}
+	if *seal || *deviceKey != "" {
+		jk, err := ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			slog.Error("fakenode: job key", "err", err)
+			os.Exit(1)
+		}
+		o.JobKey = jk
+		if *deviceKey != "" {
+			k, created, err := loadDeviceKey(*deviceKey)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "fakenode:", err)
+				os.Exit(2)
+			}
+			o.DeviceKey = k
+			slog.Info("device key", "file", *deviceKey, "created", created, "fingerprint", sealing.Short(deviceFingerprint(k)))
+		}
 	}
 	if *once {
 		if err := fakenode.Run(ctx, o); err != nil {

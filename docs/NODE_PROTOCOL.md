@@ -464,5 +464,7 @@ What `server/` does with this protocol (deployment: [SERVER.md](SERVER.md)):
   cloud provider), and, translated by the hub to the same chat run, on `/openai/v1/responses` and
   `/anthropic/v1/messages` (the node sees an ordinary chat request); chunks are relayed to the client as they arrive ([SERVER.md](SERVER.md#openai-compatible-api-base_url--httpshubexamplecomopenaiv1)).
 - **Test node:** `server/cmd/fakenode` speaks this protocol with stub models (`-models stub-llm:chat` adds an echoing chat model that
-  streams); `server/scripts/e2e.sh` runs hub +
+  streams; `-seal` advertises a job key and proves a device key, so sealed runs reach it; `-device-key FILE` keeps
+  that device key in a file, created with mode 0600 when missing, so the node keeps its fingerprint across restarts
+  and when it pairs with another hub); `server/scripts/e2e.sh` runs hub +
   fake node + requests end to end.

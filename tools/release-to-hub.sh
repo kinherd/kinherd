@@ -20,10 +20,7 @@
 #                                                  of a key rotation (docs/UPDATES.md)
 #   --upload-github                                also attach SHA256SUMS.sig to the GitHub release (gh release upload), so
 #                                                  installs straight from GitHub verify too
-#   (no option)           AIGW_GITHUB_REPO        the GitHub repository of the release (OWNER/NAME), required when it
-#                                                  downloads or uploads (no default: a default would fetch files from a
-#                                                  namespace and sign them with the release key; the maintainer's value is
-#                                                  in docs/private/HOME-DEPLOY.md)
+#   (no option)           AIGW_GITHUB_REPO        the GitHub repository of the release (OWNER/NAME; default kinherd/kinherd)
 #   --admin-key-file FILE  AIGW_ADMIN_KEY_FILE     hub admin key (or AIGW_ADMIN_KEY)
 #   --dir DIR                                      work directory (default: a new temporary one, removed afterwards)
 #   --version-code N                               the APKs' versionCode when release.json has to be generated and aapt2
@@ -33,7 +30,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
-REPO=${AIGW_GITHUB_REPO:-}
+REPO=${AIGW_GITHUB_REPO:-kinherd/kinherd}
 
 hub=${AIGW_HUB:-}
 key=${AIGW_PUBLISHER_KEY_FILE:-$repo/tools/secrets/dev-publisher.key}
@@ -53,7 +50,7 @@ while [ $# -gt 0 ]; do
     --latest) push_flags+=(-latest) ;;
     --replace) push_flags+=(-replace) ;;
     --no-push) push=0 ;;
-    -h | --help) sed -n '3,28p' "$0"; exit 0 ;;
+    -h | --help) sed -n '3,25p' "$0"; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) [ -z "$tag" ] || die "one tag only"; tag=$1 ;;
   esac

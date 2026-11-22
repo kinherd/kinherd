@@ -32,8 +32,7 @@
 #   --allow-downgrade                      install a release older than the kinherd-node already installed
 #   --no-pair, --no-service                skip those steps
 #   --uninstall                            stop the node and remove everything this script installed
-#   (no option)          AIGW_REPO_URL     the GitHub repository with the releases (https://github.com/OWNER/NAME); no
-#                                          default: without a hub copy or --base-url it is required
+#   (no option)          AIGW_REPO_URL     the GitHub repository with the releases (default https://github.com/kinherd/kinherd)
 set -eu
 
 # KINHERD_* variables win over the AIGW_* names below (the names from before the rename, which keep working).
@@ -41,10 +40,8 @@ for _n in $(env | sed -n 's/^KINHERD_\([A-Z0-9_]*\)=.*/\1/p'); do
   eval "AIGW_$_n=\${KINHERD_$_n}"; export "AIGW_$_n"
 done
 
-# Where releases are when neither a hub nor --base-url says otherwise: AIGW_REPO_URL (https://github.com/OWNER/NAME).
-# Deliberately no default until the project's GitHub organisation is confirmed owned (docs/private/KINHERD-MIGRATION.md):
-# a default would download from a namespace this project may not control.
-REPO_URL=${AIGW_REPO_URL:-}
+# Where releases are when neither a hub nor --base-url says otherwise: AIGW_REPO_URL, default the project's repository.
+REPO_URL=${AIGW_REPO_URL:-https://github.com/kinherd/kinherd}
 
 # Defaults a hub fills in when it serves this script (GET /install.sh, docs/UPDATES.md); empty in the GitHub copy.
 HUB_DEFAULT=''
@@ -55,9 +52,9 @@ RELEASE_URL_DEFAULT=''
 PUBLISHER_KEYS_DEFAULT=''
 
 # Publisher keys (keyId=base64) this script trusts for SHA256SUMS.sig when the hub that served it filled in none
-# (a copy from GitHub, or an older hub): the DEV publisher key, server/seed/keys/dev-publisher.pub. A production key
-# is added here, next to it, for the dual-signing period (docs/UPDATES.md, key rotation).
-BUILTIN_PUBLISHER_KEYS='9f5f41fe560113f7=w2K7P2iEDPRSk15vmvGaP4vsqtpaXJ/7cWLUjeb/hNI='
+# (a copy from GitHub, or an older hub): the DEV publisher key, server/seed/keys/dev-publisher.pub, and the project's
+# release key, server/seed/keys/kinherd-release.pub, for the dual-signing period (docs/UPDATES.md, key rotation).
+BUILTIN_PUBLISHER_KEYS='9f5f41fe560113f7=w2K7P2iEDPRSk15vmvGaP4vsqtpaXJ/7cWLUjeb/hNI= 9f0a19140a5e6b4f=pyLCPF8B4oOgjjC862jG9FvT3i1i/zNeVjBX8SnMIck='
 
 say() { printf '%s\n' "$*"; }
 step() { printf '\n==> %s\n' "$*"; }

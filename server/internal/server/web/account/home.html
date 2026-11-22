@@ -1,56 +1,123 @@
-{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
 {{define "content"}}
 <h1>{{if .User.DisplayName}}{{.User.DisplayName}}{{else}}{{.User.Handle}}{{end}}</h1>
+<p class="lead">Your devices run the models; your keys let apps and scripts use them.</p>
 {{with .Secret}}
 <section class="card secret">
   <h2>New key: {{$.NewKey}}</h2>
   <p>Copy the secret now. Only its hash is stored; it will not be shown again.</p>
   <pre class="copy">{{.}}</pre>
-  <p>OpenAI clients: <code>base_url={{$.OpenAIURL}}</code>, <code>api_key=&lt;secret&gt;</code>. Requests run only on your own devices.</p>
+  {{if $.Hosted}}<p class="small">Requests to this service are sealed on your side before they leave it, so use one of the sealing SDKs or a local sealing proxy with this key. They run only on your own devices.</p>
+  {{else}}<p class="small">OpenAI clients: <code>base_url={{$.OpenAIURL}}</code>, <code>api_key=&lt;secret&gt;</code>. Requests run only on your own devices.</p>{{end}}
 </section>
 {{end}}
 {{with .Error}}<p class="error">{{.}}</p>{{end}}
-<section class="stats">
-  <div class="stat"><span class="n">{{.NodeCount}}</span> of {{.Limits.MaxNodes}} devices</div>
-  <div class="stat"><span class="n">{{.KeyCount}}</span> of {{.Limits.MaxKeys}} client keys</div>
-  <div class="stat"><span class="n">{{.Requests7d}}</span> requests in 7 days{{if .Errors7d}} ({{.Errors7d}} failed){{end}}</div>
+
+<section class="usage" aria-label="Usage">
+  <div class="card">
+    <div class="what">Devices</div>
+    <div class="of"><b>{{.NodeCount}}</b> of {{.Limits.MaxNodes}} devices used</div>
+    <progress max="{{if gt .Limits.MaxNodes 0}}{{.Limits.MaxNodes}}{{else}}1{{end}}" value="{{.NodeCount}}" {{if and (gt .Limits.MaxNodes 0) (ge .NodeCount .Limits.MaxNodes)}}class="full"{{end}}></progress>
+  </div>
+  <div class="card">
+    <div class="what">Keys</div>
+    <div class="of"><b>{{.KeyCount}}</b> of {{.Limits.MaxKeys}} keys used</div>
+    <progress max="{{if gt .Limits.MaxKeys 0}}{{.Limits.MaxKeys}}{{else}}1{{end}}" value="{{.KeyCount}}" {{if and (gt .Limits.MaxKeys 0) (ge .KeyCount .Limits.MaxKeys)}}class="full"{{end}}></progress>
+  </div>
+  <div class="card">
+    <div class="what">Last 7 days</div>
+    <div class="of"><b>{{.Requests7d}}</b> requests{{if .Errors7d}} <span class="muted small">({{.Errors7d}} failed)</span>{{end}}</div>
+    <div class="small muted">Up to {{.Limits.RatePerMin}} per minute, {{.Limits.DailyQuota}} per day</div>
+  </div>
 </section>
+
+{{if .Guide}}
+<section class="card" aria-labelledby="guide-h">
+  <h2 id="guide-h">Get started</h2>
+  <p class="muted">Three steps from nothing to a working request.</p>
+  <ol class="guide">
+    <li class="{{if .StepDevice}}done{{else}}next{{end}}">
+      <span class="dot">{{if .StepDevice}}&#10003;{{else}}1{{end}}</span>
+      <div class="body"><h3>Add your first device</h3>
+        {{if .StepDevice}}<p class="state">Done: you have a device.</p>
+        {{else}}<p class="muted">Install the app on a phone or computer and pair it with a code.</p><p><a class="button" href="/account/devices">Add a device</a></p>{{end}}</div>
+    </li>
+    <li class="{{if .StepKey}}done{{else if .StepDevice}}next{{end}}">
+      <span class="dot">{{if .StepKey}}&#10003;{{else}}2{{end}}</span>
+      <div class="body"><h3>Create a key</h3>
+        {{if .StepKey}}<p class="state">Done: you have a key.</p>
+        {{else}}<p class="muted">A key lets an app or script use your devices. Use the form below.</p><p><a href="#new-key">Go to the key form</a></p>{{end}}</div>
+    </li>
+    <li class="{{if .StepRequest}}done{{else if .StepKey}}next{{end}}">
+      <span class="dot">{{if .StepRequest}}&#10003;{{else}}3{{end}}</span>
+      <div class="body"><h3>Try a request</h3>
+        {{if .StepRequest}}<p class="state">Done: your key has been used.</p>
+        {{else}}<p class="muted">Run this from a terminal, with your key in place of <code>YOUR_KEY</code>.</p>
+        <pre>{{.TryCurl}}</pre>{{end}}</div>
+    </li>
+  </ol>
+</section>
+{{end}}
+
 <section class="card">
-  <h2>Your devices</h2>
+  <div class="row-head"><h2>Your devices</h2><a href="/account/devices">Add a device</a></div>
   {{if .Nodes}}
-  <div class="scroll"><table>
-    <thead><tr><th>Name</th><th>State</th><th>Linked</th><th>Device</th><th>Models</th><th>Served</th><th>Last seen</th></tr></thead>
-    <tbody>{{range .Nodes}}
-      <tr><td><strong>{{.Name}}</strong></td>
-      <td>{{if .Online}}<span class="badge works">online</span>{{else}}<span class="badge neutral">offline</span>{{end}}</td>
-      <td>{{.Link}}</td><td>{{.Device}}{{with .AppVersion}} <span class="muted small">{{.}}</span>{{end}}</td>
-      <td>{{range .Models}}<code>{{.}}</code> {{end}}</td><td>{{.Served}}{{if .Failures}} <span class="muted small">({{.Failures}} failed)</span>{{end}}</td>
-      <td>{{if .LastSeen.IsZero}}never{{else}}{{ago .LastSeen}}{{end}}</td></tr>
-    {{end}}</tbody>
-  </table></div>
+  <ul class="items">{{range .Nodes}}
+    <li>
+      <div class="name">{{.Name}} {{if .Online}}<span class="badge on">online</span>{{else}}<span class="badge">offline</span>{{end}}</div>
+      <div class="act">{{template "removeDevice" (dict "D" . "CSRF" $.CSRF "Back" "")}}</div>
+      <div class="meta">
+        <span>{{.Link}}</span>
+        {{if .Device}}<span>{{.Device}}{{with .AppVersion}} {{.}}{{end}}</span>{{end}}
+        <span>Last seen {{if .LastSeen.IsZero}}never{{else}}{{ago .LastSeen}}{{end}}</span>
+        <span>Served {{.Served}}{{if .Failures}} ({{.Failures}} failed){{end}}</span>
+        {{if .Models}}<span>{{range .Models}}<code>{{.}}</code> {{end}}</span>{{end}}
+      </div>
+    </li>{{end}}
+  </ul>
   {{else}}<p class="muted">No devices yet.</p>{{end}}
 </section>
+
 <section class="card">
-  <h2>Client keys</h2>
+  <h2>Your keys</h2>
   {{if .Keys}}
-  <div class="scroll"><table>
-    <thead><tr><th>Name</th><th>Prefix</th><th>Models</th><th>Requests (7 days)</th><th>Created</th><th>Last used</th><th></th></tr></thead>
-    <tbody>{{range .Keys}}
-      <tr><td><strong>{{.Name}}</strong>{{if .Local}} <span class="badge works">local only</span>{{end}}{{if .Shared}} <span class="badge neutral">may use shared devices</span>{{end}}</td><td><code>{{.Prefix}}…</code></td>
-      <td>{{.Scopes}}</td><td>{{.Requests}}{{if .Errors}} <span class="muted small">({{.Errors}} failed)</span>{{end}}{{if .Requests}} <span class="muted small">· {{.Avg}} ms avg</span>{{end}}</td>
-      <td>{{date .CreatedAt}}</td><td>{{dateptr .LastUsedAt}}</td>
-      <td><form method="post" action="/account/keys/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="link">Revoke</button></form></td></tr>
-    {{end}}</tbody>
-  </table></div>
-  {{else}}<p class="muted">No client keys yet.</p>{{end}}
-  <form method="post" action="/account/keys" class="grid">
+  <ul class="items">{{range .Keys}}
+    <li>
+      <div class="name">{{.Name}} <code>{{.Prefix}}…</code>
+        {{if .Local}}<span class="badge info">home network only</span>{{end}}{{if .Shared}} <span class="badge">shared devices</span>{{end}}</div>
+      <div class="act"><form method="post" action="/account/keys/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="link">Revoke</button></form></div>
+      <div class="meta">
+        <span>Models: {{.Scopes}}</span>
+        <span>{{.Requests}} requests in 7 days{{if .Errors}} ({{.Errors}} failed){{end}}{{if .Requests}}, {{.Avg}} ms avg{{end}}</span>
+        <span>Created {{date .CreatedAt}}</span>
+        <span>Last used {{dateptr .LastUsedAt}}</span>
+      </div>
+    </li>{{end}}
+  </ul>
+  {{else}}<p class="muted">No keys yet.</p>{{end}}
+</section>
+
+<section class="card" id="new-key">
+  <h2>Create a key</h2>
+  <p class="muted">Keys together get {{.Limits.RatePerMin}} requests per minute and {{.Limits.DailyQuota}} per day.</p>
+  <form method="post" action="/account/keys" class="keyform">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label>Name <input name="name" required pattern="[A-Za-z0-9._\-]{1,30}" placeholder="laptop"></label>
-    <label>Models <input name="scopes" placeholder="* or clip-*, mobilenet-v2-int8"></label>
-    <label class="check"><input type="checkbox" name="local" value="1"> Local only <span class="muted small">(never via the public URL)</span></label>
-    {{if .Groups}}<label class="check"><input type="checkbox" name="shared" value="1"> May use devices shared with me <span class="muted small">(in your groups, after your own devices; the device's owner runs your requests)</span></label>{{end}}
-    <button type="submit">Create a key</button>
+    <label>Name <input name="name" required pattern="[A-Za-z0-9._\-]{1,30}" placeholder="laptop" autocomplete="off"></label>
+    <fieldset>
+      <legend>Models it may use</legend>
+      <div class="chips">
+        <span class="chip chip-all"><span>All models</span></span>
+        {{range .ModelChoices}}<label class="chip"><input type="checkbox" name="scopes" value="{{.}}"><span>{{.}}</span></label>{{end}}
+      </div>
+      <p class="muted small">Pick specific models to limit the key; pick none to allow all.</p>
+      <details><summary>Other model names</summary>
+        <label>Names or patterns <input name="scopes" placeholder="clip-*, mobilenet-v2-int8" autocomplete="off"></label>
+      </details>
+    </fieldset>
+    <label class="switch"><span class="t">Only on my home network</span><span class="h">The key never works through the public address.</span>
+      <input type="checkbox" name="local" value="1"><span class="knob" aria-hidden="true"></span></label>
+    {{if .Groups}}<label class="switch"><span class="t">Allow devices shared with me</span><span class="h">Also use devices people in your groups have shared, after your own.</span>
+      <input type="checkbox" name="shared" value="1"><span class="knob" aria-hidden="true"></span></label>{{end}}
+    <div class="actions"><button type="submit">Create key</button></div>
   </form>
-  <p class="muted small">Your keys together get {{.Limits.RatePerMin}} requests per minute and {{.Limits.DailyQuota}} per day.</p>
 </section>
 {{end}}

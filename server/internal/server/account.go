@@ -76,7 +76,16 @@ func newAccounts(s *Server) *accounts {
 	a := &accounts{s: s, pages: map[string]*template.Template{}, lim: newWindowLimiter(),
 		ceremonies: map[string]*ceremony{}, flash: map[string]flashCodes{}, exports: map[string]exportGrant{}}
 	funcs := template.FuncMap{
-		"ago":  ago,
+		"ago": ago,
+		"dict": func(kv ...any) map[string]any {
+			m := map[string]any{}
+			for i := 0; i+1 < len(kv); i += 2 {
+				if k, ok := kv[i].(string); ok {
+					m[k] = kv[i+1]
+				}
+			}
+			return m
+		},
 		"date": func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") },
 		"dateptr": func(t *time.Time) string {
 			if t == nil {
@@ -263,11 +272,33 @@ func (a *accounts) render(w http.ResponseWriter, r *http.Request, page string, d
 	data["Page"] = page
 	data["Hub"] = a.s.cfg.Name
 	data["Version"] = a.s.build.Version
+	data["Brand"] = a.s.brand()
+	data["Hosted"] = a.s.cfg.Hosted
+	data["Commit"] = shortCommit(a.s.build.Commit)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	if err := t.ExecuteTemplate(w, "layout.html", data); err != nil {
 		slog.Error("account render", "page", page, "err", err)
 	}
+}
+
+// brand is the product name the pages show (brandName, default "Kinherd").
+func (s *Server) brand() string {
+	if b := strings.TrimSpace(s.cfg.BrandName); b != "" {
+		return b
+	}
+	return "Kinherd"
+}
+
+// shortCommit is the first 8 characters of a build's commit, or "" when the build has none.
+func shortCommit(c string) string {
+	if c == "unknown" {
+		return ""
+	}
+	if len(c) > 8 {
+		return c[:8]
+	}
+	return c
 }
 
 func (a *accounts) limited(w http.ResponseWriter, key string, limit int, window time.Duration) bool {

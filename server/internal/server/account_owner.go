@@ -40,12 +40,16 @@ func (a *accounts) ownerRoute(w http.ResponseWriter, r *http.Request, path strin
 			a.s.nodeEvent(EventNodeRemoved, node)
 		}
 		a.event(u.Owner, "key-revoked", r, strconv.FormatInt(id, 10))
-		http.Redirect(w, r, "/account", http.StatusSeeOther)
+		back := "/account"
+		if r.PostFormValue("back") == "devices" {
+			back = "/account/devices"
+		}
+		http.Redirect(w, r, back, http.StatusSeeOther)
 	case path == "/account/groups" || strings.HasPrefix(path, "/account/groups/"):
 		a.groups(w, r, path, sess, u)
 	case path == "/account/devices" && get:
-		a.render(w, r, "devices", map[string]any{"Title": "Add a device", "CSRF": sess.CSRF, "User": u,
-			"Code": r.URL.Query().Get("code")}, http.StatusOK)
+		a.devicesPage(w, r, map[string]any{"Title": "Devices", "CSRF": sess.CSRF, "User": u,
+			"Code": r.URL.Query().Get("code")}, u, http.StatusOK)
 	case path == "/account/devices" && post:
 		a.deviceDecision(w, r, sess, u)
 	default:
@@ -54,6 +58,15 @@ func (a *accounts) ownerRoute(w http.ResponseWriter, r *http.Request, path strin
 }
 
 // keyPrefix namespaces an account's key (and node) names: names are unique across the hub.
+// userCodeLabel formats a typed device code as XXXX-XXXX for display ("" when it is not a code).
+func userCodeLabel(code string) string {
+	c := store.NormCode(code)
+	if c == "" {
+		return ""
+	}
+	return c[:4] + "-" + c[4:]
+}
+
 func keyPrefix(u store.User) string { return u.Handle + "." }
 
 func shortName(u store.User, name string) string { return strings.TrimPrefix(name, keyPrefix(u)) }
@@ -65,8 +78,9 @@ func (a *accounts) createKey(w http.ResponseWriter, r *http.Request, sess store.
 	name := strings.TrimSpace(r.PostFormValue("name"))
 	l, _ := a.s.st.AccountLimits(u.Owner)
 	var scopes []string
-	for _, s := range strings.FieldsFunc(r.PostFormValue("scopes"), func(c rune) bool { return c == ',' || c == ' ' }) {
-		scopes = append(scopes, s)
+	_ = r.ParseForm()
+	for _, v := range r.PostForm["scopes"] { // model chips and the free-text field; none picked = every model
+		scopes = append(scopes, strings.FieldsFunc(v, func(c rune) bool { return c == ',' || c == ' ' })...)
 	}
 	if len(scopes) == 0 {
 		scopes = []string{"*"}
@@ -95,6 +109,7 @@ func (a *accounts) home(w http.ResponseWriter, r *http.Request, sess store.Accou
 }
 
 type acctNode struct {
+	ID                             int64
 	Name, Link, AppVersion, Device string
 	Online                         bool
 	Models                         []string
@@ -117,6 +132,14 @@ func (a *accounts) homeWith(w http.ResponseWriter, r *http.Request, sess store.A
 		data[k] = v
 	}
 	a.overview(data, u)
+	base := a.s.hubBase(r)
+	data["BaseURL"] = base
+	if a.s.cfg.Hosted {
+		data["TryCurl"] = "curl -H 'Authorization: Bearer YOUR_KEY' " + base + "/v1/sealing/keys"
+	} else {
+		data["TryCurl"] = "curl " + base + "/openai/v1/chat/completions \\\n  -H 'Authorization: Bearer YOUR_KEY' \\\n  -H 'Content-Type: application/json' \\\n" +
+			"  -d '{\"model\":\"YOUR_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}'"
+	}
 	a.render(w, r, "home", data, status)
 }
 
@@ -158,7 +181,7 @@ func (a *accounts) overview(data map[string]any, u store.User) {
 			continue
 		}
 		seen[n.KeyID] = true
-		an := acctNode{Name: shortName(u, k.Name), Online: n.Online, AppVersion: n.AppVersion, LastSeen: n.LastSeen,
+		an := acctNode{ID: k.ID, Name: shortName(u, k.Name), Online: n.Online, AppVersion: n.AppVersion, LastSeen: n.LastSeen,
 			Served: n.Served, Failures: n.Failures, Device: strings.TrimSpace(n.Device.Manufacturer + " " + n.Device.Model)}
 		an.Link = "via the public URL"
 		if n.LANLink {
@@ -171,7 +194,7 @@ func (a *accounts) overview(data map[string]any, u store.User) {
 	}
 	for id, k := range nodeKeys { // paired but never connected (or long gone)
 		if !seen[id] {
-			an := acctNode{Name: shortName(u, k.Name), Link: "not connected"}
+			an := acctNode{ID: id, Name: shortName(u, k.Name), Link: "not connected"}
 			if k.LastUsedAt != nil { // the node's last connect, heartbeat or disconnect (Store.KeySeen)
 				an.LastSeen = *k.LastUsedAt
 			}
@@ -182,6 +205,33 @@ func (a *accounts) overview(data map[string]any, u store.User) {
 	data["Nodes"], data["Keys"], data["Requests7d"], data["Errors7d"] = nodes, clients, total, errs
 	data["NodeCount"], data["KeyCount"] = len(nodeKeys), len(clients)
 	data["Groups"] = a.s.groupsEnabled()
+	// the first-run guide: each step is done once it is true
+	var used bool
+	for _, k := range clients {
+		if k.LastUsedAt != nil {
+			used = true
+		}
+	}
+	data["StepDevice"], data["StepKey"], data["StepRequest"] = len(nodeKeys) > 0, len(clients) > 0, used || total > 0
+	data["Guide"] = len(nodeKeys) == 0 || len(clients) == 0 || !(used || total > 0)
+	var models []string
+	have := map[string]bool{}
+	for _, n := range nodes {
+		for _, m := range n.Models {
+			if !have[m] {
+				have[m] = true
+				models = append(models, m)
+			}
+		}
+	}
+	sort.Strings(models)
+	data["ModelChoices"] = models
+}
+
+// devicesPage renders /account/devices: the pairing form plus the account's devices.
+func (a *accounts) devicesPage(w http.ResponseWriter, r *http.Request, data map[string]any, u store.User, status int) {
+	a.overview(data, u)
+	a.render(w, r, "devices", data, status)
 }
 
 func max64(a, b int64) int64 {
@@ -195,17 +245,17 @@ func max64(a, b int64) int64 {
 // it for this account. The code is sent again with the decision (never an id alone), so knowing a request id is
 // not enough to claim someone else's device.
 func (a *accounts) deviceDecision(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User) {
-	data := map[string]any{"Title": "Add a device", "CSRF": sess.CSRF, "User": u}
+	data := map[string]any{"Title": "Devices", "CSRF": sess.CSRF, "User": u}
 	if ok, _ := a.lim.allow("acct-device|"+strconv.FormatInt(u.ID, 10), 10, 10*time.Minute); !ok {
 		data["Error"] = "Too many codes tried; wait 10 minutes."
-		a.render(w, r, "devices", data, http.StatusTooManyRequests)
+		a.devicesPage(w, r, data, u, http.StatusTooManyRequests)
 		return
 	}
 	code := strings.TrimSpace(r.PostFormValue("code"))
 	d, err := a.s.st.DeviceAuthByUserCode(a.s.cfg.KeyPepper, code)
 	if err != nil {
 		data["Code"], data["Error"] = code, "No device is waiting with this code. Check it on the device's screen; codes expire after a few minutes."
-		a.render(w, r, "devices", data, http.StatusNotFound)
+		a.devicesPage(w, r, data, u, http.StatusNotFound)
 		return
 	}
 	switch r.PostFormValue("decision") {
@@ -216,23 +266,25 @@ func (a *accounts) deviceDecision(w http.ResponseWriter, r *http.Request, sess s
 			if errors.Is(err, sql.ErrNoRows) {
 				data["Error"] = "This request is no longer waiting."
 			}
-			a.render(w, r, "devices", data, http.StatusConflict)
+			a.devicesPage(w, r, data, u, http.StatusConflict)
 			return
 		}
 		a.event(u.Owner, "device-approved", r, d.Name+" from "+d.IP)
-		data["Approved"] = d.Name
-		a.render(w, r, "devices", data, http.StatusOK)
+		data["Approved"], data["UserCode"] = d.Name, userCodeLabel(code)
+		a.devicesPage(w, r, data, u, http.StatusOK)
 	case "deny":
 		_ = a.s.st.DecideDeviceAuth(d.ID, false)
 		a.event(u.Owner, "device-denied", r, d.Name+" from "+d.IP)
 		data["Denied"] = d.Name
-		a.render(w, r, "devices", data, http.StatusOK)
+		a.devicesPage(w, r, data, u, http.StatusOK)
 	default:
 		data["Code"], data["Request"] = code, viewDeviceAuth(d)
+		data["UserCode"] = userCodeLabel(code)
+		data["SameName"] = a.s.st.PendingDeviceAuthNamed(d.Name, d.ID)
 		// device-code phishing: someone can send you a link to approve *their* device
 		if d.IP != a.s.storedIP(info(r).ip) {
 			data["OtherPlace"] = true
 		}
-		a.render(w, r, "devices", data, http.StatusOK)
+		a.devicesPage(w, r, data, u, http.StatusOK)
 	}
 }

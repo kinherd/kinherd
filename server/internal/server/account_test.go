@@ -571,7 +571,7 @@ func TestAccountKeysAndDevices(t *testing.T) {
 	}
 	// the overview lists alice's device, not the operator's
 	_, body = alice.get("/account")
-	if !strings.Contains(body, "<strong>tv</strong>") || strings.Contains(body, "home-tv") || !strings.Contains(body, "alice-model") {
+	if !strings.Contains(body, `<div class="name">tv `) || strings.Contains(body, "home-tv") || !strings.Contains(body, "alice-model") {
 		t.Fatalf("devices: %s", body)
 	}
 	// limit: 2 client keys
@@ -589,7 +589,7 @@ func TestAccountKeysAndDevices(t *testing.T) {
 	if res, _ := bob.form("/account/keys/"+itoa64(client.ID)+"/revoke", btok, url.Values{}); res.StatusCode != http.StatusNotFound {
 		t.Fatalf("bob revoked alice's key: %d", res.StatusCode)
 	}
-	if _, body := bob.get("/account"); strings.Contains(body, "<strong>laptop</strong>") || strings.Contains(body, "alice-model") || strings.Contains(body, "<strong>tv</strong>") {
+	if _, body := bob.get("/account"); strings.Contains(body, `<div class="name">laptop `) || strings.Contains(body, "alice-model") || strings.Contains(body, `<div class="name">tv `) {
 		t.Fatal("bob sees alice's keys or devices")
 	}
 	// alice revokes; the key stops working at once
@@ -630,8 +630,13 @@ func TestAccountApprovesItsOwnDevice(t *testing.T) {
 	if res.StatusCode != 200 || !strings.Contains(body, "BCM2712") || !strings.Contains(body, "Is this your device?") {
 		t.Fatalf("lookup: %d %s", res.StatusCode, body)
 	}
-	if res, _ := alice.form("/account/devices", tok, url.Values{"code": {d.UserCode}, "decision": {"approve"}}); res.StatusCode != 200 {
-		t.Fatalf("approve: %d", res.StatusCode)
+	if !strings.Contains(body, codeLabel(d.UserCode)) {
+		t.Fatalf("the pending request does not show its code: %s", body)
+	}
+	res, body = alice.form("/account/devices", tok, url.Values{"code": {d.UserCode}, "decision": {"approve"}})
+	if res.StatusCode != 200 || !strings.Contains(body, "Approved: Attic-Pi") || !strings.Contains(body, codeLabel(d.UserCode)) ||
+		!strings.Contains(body, "collects its key") || strings.Contains(body, "finishes pairing") {
+		t.Fatalf("approve: %d %s", res.StatusCode, body)
 	}
 	r := poll(e, d)
 	var got struct{ NodeToken, Name string }
@@ -642,6 +647,10 @@ func TestAccountApprovesItsOwnDevice(t *testing.T) {
 	users, _ := e.st.Users()
 	if o, _ := e.st.NodeOwner(got.Name); o != users[0].Owner {
 		t.Fatalf("node owner %d, want alice's %d", o, users[0].Owner)
+	}
+	// the devices page lists the device with a remove form that returns here
+	if _, page := alice.get("/account/devices"); !strings.Contains(page, "Attic-Pi") || !strings.Contains(page, `name="back" value="devices"`) || !strings.Contains(page, "/revoke") {
+		t.Fatalf("devices page: %s", page)
 	}
 	// the device limit (1) is reached: a second device cannot be approved
 	d2 := start()
@@ -663,11 +672,128 @@ func TestAccountApprovesItsOwnDevice(t *testing.T) {
 	}
 	// alice removes her device: the key is revoked
 	k, _ := e.st.OwnerKeys(users[0].Owner, false)
-	if res, _ := alice.form("/account/keys/"+itoa64(k[0].ID)+"/revoke", tok, url.Values{}); res.StatusCode != http.StatusSeeOther {
-		t.Fatalf("remove device: %d", res.StatusCode)
+	if res, _ := alice.form("/account/keys/"+itoa64(k[0].ID)+"/revoke", tok, url.Values{"back": {"devices"}}); res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/account/devices" {
+		t.Fatalf("remove device: %d %s", res.StatusCode, res.Header.Get("Location"))
 	}
 	if left, _ := e.st.OwnerKeys(users[0].Owner, false); len(left) != 0 {
 		t.Fatal("device key not revoked")
+	}
+}
+
+// codeLabel is a device code as the pages show it (XXXX-XXXX).
+func codeLabel(c string) string {
+	c = store.NormCode(c)
+	return c[:4] + "-" + c[4:]
+}
+
+func TestAccountPagesBrand(t *testing.T) {
+	for _, hosted := range []bool{false, true} {
+		e := accountEnv(t, func(c *config.Config) {
+			c.Accounts.Registration = store.RegistrationOpen
+			c.BrandName = "Example Cloud <b>"
+			c.Name = "cell-7f3a"
+			c.Hosted = hosted
+		})
+		anon := e.acctBrowser()
+		_, reg := anon.get("/account/register")
+		if !strings.Contains(reg, "Create your Example Cloud &lt;b&gt; account") {
+			t.Fatalf("hosted=%v register heading: %s", hosted, reg)
+		}
+		alice := e.acctBrowser()
+		alice.register(newAuthenticator(), "alice", "")
+		_, home := alice.get("/account")
+		for _, page := range []string{reg, home} {
+			for _, bad := range []string{"AI Gateway", "aigateway"} {
+				if strings.Contains(page, bad) {
+					t.Fatalf("hosted=%v: page still says %q", hosted, bad)
+				}
+			}
+		}
+		if hosted {
+			if strings.Contains(reg, "cell-7f3a") || strings.Contains(home, "cell-7f3a") {
+				t.Fatal("hosted pages show the cell name")
+			}
+			if strings.Contains(home, " core") {
+				t.Fatal("hosted footer shows the core build")
+			}
+		} else if !strings.Contains(home, "Example Cloud &lt;b&gt; <span class=\"muted\">cell-7f3a</span>") || !strings.Contains(home, "Example Cloud &lt;b&gt; core") {
+			t.Fatalf("self-hosted header or footer: %s", home)
+		}
+	}
+	// the default brand
+	e := accountEnv(t, func(c *config.Config) { c.BrandName = "" })
+	if _, reg := e.acctBrowser().get("/account/register"); !strings.Contains(reg, "Create your Kinherd account") {
+		t.Fatalf("default brand: %s", reg)
+	}
+}
+
+func TestAccountGuideKeyFormAndUsage(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) {
+		c.Accounts.Registration = store.RegistrationOpen
+		c.Accounts.Defaults.MaxNodes = 2
+	})
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	users, _ := e.st.Users()
+	owner := users[0].Owner
+	_, body := alice.get("/account")
+	for _, want := range []string{"Get started", "Add your first device", "Create a key", "Try a request", "<b>0</b> of 2 devices used",
+		"Only on my home network", "YOUR_KEY", testOrigin} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("empty account lacks %q: %s", want, body)
+		}
+	}
+	if strings.Contains(body, `class="done"`) {
+		t.Fatal("a step is done on an empty account")
+	}
+	e.ownerNode(owner, "alice.tv", []string{"alice-model", "other-model"})
+	tok := alice.csrf("/account")
+	_, body = alice.get("/account")
+	if !strings.Contains(body, `<li class="done">`) || !strings.Contains(body, `value="alice-model"`) {
+		t.Fatalf("device step or model chips missing: %s", body)
+	}
+	// chips: two picked models become the key's scopes; none picked means every model
+	alice.form("/account/keys", tok, url.Values{"name": {"narrow"}, "scopes": {"alice-model", "other-model"}, "local": {"1"}})
+	alice.form("/account/keys", tok, url.Values{"name": {"wide"}, "scopes": {""}})
+	keys, _ := e.st.OwnerKeys(owner, false)
+	got := map[string]store.Key{}
+	for _, k := range keys {
+		got[k.Name] = k
+	}
+	if n := got["alice.narrow"]; strings.Join(n.Scopes, ",") != "alice-model,other-model" || !n.Local {
+		t.Fatalf("narrow key %+v", n)
+	}
+	if w := got["alice.wide"]; strings.Join(w.Scopes, ",") != "*" || w.Local {
+		t.Fatalf("wide key %+v", w)
+	}
+	// the devices page lists the device with its status and a confirm-first remove form
+	_, page := alice.get("/account/devices")
+	for _, want := range []string{"Last seen", "Remove tv?", `name="csrf"`} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("devices page lacks %q: %s", want, page)
+		}
+	}
+}
+
+func TestAccountDeviceSameNameWarning(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	start := func() deviceStart {
+		r := e.do("POST", "/v1/nodes/pair/device", "", []byte(`{"name":"Attic Pi","device":{"manufacturer":"Raspberry Pi","model":"5"}}`))
+		var d deviceStart
+		_ = json.Unmarshal(r.body, &d)
+		return d
+	}
+	d1 := start()
+	tok := alice.csrf("/account/devices")
+	if _, body := alice.form("/account/devices", tok, url.Values{"code": {d1.UserCode}}); strings.Contains(body, "Another waiting request") {
+		t.Fatal("warned with a single request")
+	}
+	d2 := start()
+	res, body := alice.form("/account/devices", tok, url.Values{"code": {d2.UserCode}})
+	if res.StatusCode != 200 || !strings.Contains(body, "Another waiting request uses the name Attic-Pi") {
+		t.Fatalf("no same-name warning: %d %s", res.StatusCode, body[strings.Index(body, "<main"):])
 	}
 }
 

@@ -1,20 +1,19 @@
-{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
 {{define "content"}}
 <section class="card narrow">
-  <h1>Create an account on {{.Hub}}</h1>
-  {{if .Closed}}<p>This hub does not accept new accounts. Ask its operator.</p>
-  {{else if .NeedInvite}}<p>This hub is invite-only. Open the invite link the hub's operator sent you.</p>
+  <h1>Create your {{.Brand}} account</h1>
+  {{if .Closed}}<p>This service does not accept new accounts. Ask its operator.</p>
+  {{else if .NeedInvite}}<p>Accounts here are invite-only. Open the invite link the operator sent you.</p>
   {{else if .BadInvite}}<p class="error">This invite is not valid: it was used, revoked or has expired. Ask the operator for a new one.</p>
   {{else}}
   <form data-action="register" autocomplete="off">
     <input type="hidden" name="invite" value="{{.Invite}}">
     {{if .PinnedHandle}}<label>Account name <input name="handle" value="{{.PinnedHandle}}" readonly aria-readonly="true"></label>
-    <p class="muted small">This invite is for this name. It names your devices and keys on this hub.</p>
+    <p class="muted small">This invite is for this name. It names your devices and keys.</p>
     {{else}}<label>Account name <input name="handle" required minlength="3" maxlength="32" pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]{2,31}" autocapitalize="none" spellcheck="false" autofocus></label>
-    <p class="muted small">3-32 letters, digits, dots, dashes or underscores. It names your devices and keys on this hub.</p>{{end}}
-    <label>Display name <span class="muted small">(optional)</span> <input name="displayName" maxlength="64"></label>
+    <p class="muted small">3-32 letters, digits, dots, dashes or underscores. It names your devices and keys.</p>{{end}}
+    <label><span>Display name <span class="small">(optional)</span></span> <input name="displayName" maxlength="64"></label>
     <p class="error" data-role="error" hidden></p>
-    <button type="submit">Create the account with a passkey</button>
+    <div class="actions"><button type="submit">Create the account with a passkey</button></div>
   </form>
   <p class="muted small">No password: your device (Touch ID, Face ID, Windows Hello, a phone or a security key) keeps the passkey. You get recovery codes next.</p>
   {{end}}

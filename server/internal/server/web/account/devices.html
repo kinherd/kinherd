@@ -1,32 +1,53 @@
-{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
 {{define "content"}}
-<h1>Add a device</h1>
+<h1>Devices</h1>
+<p class="lead">Pair a phone or computer, and manage the ones you have.</p>
 <section class="card narrowish">
-  {{with .Approved}}<p class="card secret">Approved: <strong>{{.}}</strong> finishes pairing on its own within a few seconds and then appears on your <a href="/account">overview</a>.</p>{{end}}
+  {{with .Approved}}<div class="card secret"><p><strong>Approved: {{.}}</strong>{{with $.UserCode}} <code>{{.}}</code>{{end}}</p>
+    <p class="small">It will appear in your list below once it collects its key, usually within a few seconds. If it does not, check that the device is still showing its code.</p></div>{{end}}
   {{with .Denied}}<p>Denied: {{.}} cannot pair with this code.</p>{{end}}
   {{with .Error}}<p class="error">{{.}}</p>{{end}}
   {{with .Request}}
   <h2>Is this your device?</h2>
-  <table>
-    <tr><th>Name</th><td>{{.Name}}</td></tr>
-    <tr><th>Device</th><td>{{.Fingerprint.Manufacturer}} {{.Fingerprint.Model}}{{with .Fingerprint.SoC}} · {{.}}{{end}}</td></tr>
-    <tr><th>Address</th><td>{{.IP}}</td></tr>
-    <tr><th>Asked</th><td>{{ago .CreatedAt}}</td></tr>
-  </table>
+  {{with $.UserCode}}<p class="muted small">Code on the device</p><p class="usercode">{{.}}</p>{{end}}
+  {{if gt $.SameName 0}}<p class="card warnbox"><strong>Another waiting request uses the name {{.Name}}.</strong> Compare the code above with the one shown on the device in front of you, and approve only the one that matches.</p>{{end}}
+  <dl class="kv">
+    <dt>Name</dt><dd>{{.Name}}</dd>
+    <dt>Device</dt><dd>{{.Fingerprint.Manufacturer}} {{.Fingerprint.Model}}{{with .Fingerprint.SoC}} · {{.}}{{end}}</dd>
+    <dt>Address</dt><dd>{{.IP}}</dd>
+    <dt>Asked</dt><dd>{{ago .CreatedAt}}</dd>
+  </dl>
   {{if $.OtherPlace}}<p class="card warnbox"><strong>This request comes from a different network address than yours.</strong> That is normal when the device is on another network (mobile data, another Wi-Fi). If you did not start pairing on a device of your own just now, or someone sent you this link or code, deny it: approving would make their device one of yours and send it your requests.</p>{{end}}
   <p class="muted small">Approve only when this matches the device in front of you. It will run models for your account only.</p>
   <form method="post" action="/account/devices">
     <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="code" value="{{$.Code}}">
-    <button type="submit" name="decision" value="approve">Approve</button>
-    <button type="submit" name="decision" value="deny" class="link">Deny</button>
+    <div class="actions"><button type="submit" name="decision" value="approve">Approve</button>
+    <button type="submit" name="decision" value="deny" class="ghost">Deny</button></div>
   </form>
   {{else}}
+  <h2>Add a device</h2>
   <p>Start pairing on the device (the app's <em>Pair with a code</em>, or <code>kinherd-node pair</code>). It shows a code; enter it here.</p>
   <form method="post" action="/account/devices" autocomplete="off">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label>Code <input name="code" value="{{.Code}}" required placeholder="K7TQ-3MZA" autocapitalize="characters" spellcheck="false" autofocus></label>
-    <button type="submit">Look up</button>
+    <div class="actions"><button type="submit">Look up</button></div>
   </form>
   {{end}}
+</section>
+
+<section class="card">
+  <div class="row-head"><h2>Your devices</h2><span class="muted small">{{.NodeCount}} of {{.Limits.MaxNodes}} used</span></div>
+  {{if .Nodes}}
+  <ul class="items">{{range .Nodes}}
+    <li>
+      <div class="name">{{.Name}} {{if .Online}}<span class="badge on">online</span>{{else}}<span class="badge">offline</span>{{end}}</div>
+      <div class="act">{{template "removeDevice" (dict "D" . "CSRF" $.CSRF "Back" "devices")}}</div>
+      <div class="meta">
+        <span>Last seen {{if .LastSeen.IsZero}}never{{else}}{{ago .LastSeen}}{{end}}</span>
+        {{if .Device}}<span>{{.Device}}{{with .AppVersion}} {{.}}{{end}}</span>{{end}}
+        <span>{{.Link}}</span>
+      </div>
+    </li>{{end}}
+  </ul>
+  {{else}}<p class="muted">No devices yet. Pair your first one above.</p>{{end}}
 </section>
 {{end}}

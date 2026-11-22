@@ -9,6 +9,19 @@ import (
 	"testing"
 )
 
+func TestBrandName(t *testing.T) {
+	if c, err := Load("", envMap(nil)); err != nil || c.BrandName != "Kinherd" {
+		t.Fatalf("default brand: %v %q", err, c.BrandName)
+	}
+	c, err := Load("", envMap(map[string]string{"AIGW_HOSTED": "1", "AIGW_BRAND_NAME": " Example Cloud "}))
+	if err != nil || c.BrandName != "Example Cloud" {
+		t.Fatalf("env brand: %v %q", err, c.BrandName)
+	}
+	if _, err := Load("", envMap(map[string]string{"AIGW_BRAND_NAME": strings.Repeat("x", 41)})); err == nil {
+		t.Fatal("an over-long brand name was accepted")
+	}
+}
+
 func TestHostedDefaults(t *testing.T) {
 	c, err := Load("", envMap(map[string]string{"AIGW_HOSTED": "1"}))
 	if err != nil {

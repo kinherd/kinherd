@@ -28,7 +28,10 @@ import (
 
 // Config is the whole hub configuration.
 type Config struct {
-	Name                  string        `yaml:"name"`
+	Name string `yaml:"name"`
+	// BrandName is the product name the account and admin pages show (default "Kinherd"). A hosted
+	// service sets its own name here; the hub's own name (Name) stays an internal identifier.
+	BrandName             string        `yaml:"brandName"`
 	Listen                string        `yaml:"listen"`
 	TLS                   TLS           `yaml:"tls"`
 	LAN                   LAN           `yaml:"lan"`
@@ -444,6 +447,7 @@ type Alias struct {
 func Default() Config {
 	return Config{
 		Name:                 "aigateway-hub",
+		BrandName:            "Kinherd",
 		Listen:               ":8080",
 		DataDir:              "./data",
 		TrustCFConnectingIP:  false,
@@ -506,6 +510,9 @@ func Load(path string, env func(string) string) (Config, error) {
 	}
 	if err := applyEnv(&c, env); err != nil {
 		return c, err
+	}
+	if c.BrandName = strings.TrimSpace(c.BrandName); c.BrandName == "" {
+		c.BrandName = "Kinherd"
 	}
 	return c, c.Validate(env)
 }
@@ -591,6 +598,7 @@ func applyEnv(c *Config, env func(string) string) error {
 		}
 	}
 	str("AIGW_NAME", &c.Name)
+	str("AIGW_BRAND_NAME", &c.BrandName)
 	str("AIGW_LISTEN", &c.Listen)
 	str("AIGW_TLS_CERT", &c.TLS.Cert)
 	str("AIGW_TLS_KEY", &c.TLS.Key)
@@ -783,6 +791,9 @@ func (c *Config) Validate(env func(string) string) error {
 	bad := func(f string, a ...any) { errs = append(errs, fmt.Sprintf(f, a...)) }
 	if !nameRe.MatchString(c.Name) {
 		bad("name: must match %s", nameRe)
+	}
+	if len([]rune(c.BrandName)) > 40 {
+		bad("brandName: at most 40 characters")
 	}
 	if c.Listen == "" {
 		bad("listen: required")

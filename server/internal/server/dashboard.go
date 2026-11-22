@@ -321,6 +321,7 @@ func (d *dashboard) render(w http.ResponseWriter, page string, data map[string]a
 	}
 	data["Page"] = page
 	data["Hub"] = d.s.cfg.Name
+	data["Brand"] = d.s.brand()
 	data["Commit"] = d.s.build.Commit
 	data["Version"] = d.s.build.Version
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

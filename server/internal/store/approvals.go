@@ -259,6 +259,15 @@ func (s *Store) DeviceAuthByUserCode(pepper, userCode string) (DeviceAuth, error
 	return d, err
 }
 
+// PendingDeviceAuthNamed counts the other live (pending, unexpired) requests that carry the same device name,
+// so the person approving one can be warned that two devices ask under one name.
+func (s *Store) PendingDeviceAuthNamed(name string, exceptID int64) int {
+	var n int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM device_auth WHERE status='pending' AND expires_at > ? AND name=? AND id<>?`,
+		time.Now().UnixMilli(), name, exceptID).Scan(&n)
+	return n
+}
+
 // DeviceAuthByID loads a request.
 func (s *Store) DeviceAuthByID(id int64) (DeviceAuth, error) {
 	d, _, err := scanDeviceAuth(s.db.QueryRow(`SELECT `+deviceAuthCols+`,last_poll FROM device_auth WHERE id=?`, id))

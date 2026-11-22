@@ -925,6 +925,7 @@ are reported at once. The annotated file with every option and its default is
 | `admin.allowFrom` | `AIGW_ADMIN_ALLOW_FROM` (comma list) | none (anywhere) | IPs/CIDRs the admin key, operator keys and the dashboard work from ([Keys](#keys)) |
 | `operatorKeys[]` | `AIGW_OPERATOR_KEYS` (`<name>=<scope>[+<scope>…]@<keyfile>`, comma list) | none | `{name, keyFile, scopes}`: keys for part of the admin API ([Operator keys](#operator-keys)) |
 | `keyPepper` | `AIGW_KEY_PEPPER`, `AIGW_KEY_PEPPER_FILE` | generated into `<dataDir>/pepper` | HMAC pepper for key hashes |
+| `brandName` | `AIGW_BRAND_NAME` | `Kinherd` | product name in the account pages' header, heading and footer, and the admin header (a service built on the hub sets its own) |
 | `publicBase` | `PUBLIC_BASE`, `AIGW_PUBLIC_BASE` | from the request | public URL shown in the dashboard (`https://hub.example.com`) |
 | `metricsAddr` | `METRICS_ADDR`, `AIGW_METRICS_ADDR` | none | separate unauthenticated `/metrics` listener |
 | `trustedProxies` | `AIGW_TRUSTED_PROXIES` (comma list) | none | IPs/CIDRs whose `X-Forwarded-*` are believed |

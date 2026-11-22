@@ -5,7 +5,7 @@
   {{if .Bad}}
   <p class="error">This enrolment link is not valid: it was used, replaced or has expired. Ask the hub's operator for a new one.</p>
   {{else}}
-  <p>Your account <strong>{{.Handle}}</strong> was moved to {{.Hub}}. Passkeys belong to the hub they were made on, so register a new one here. The link works once.</p>
+  <p>Your account <strong>{{.Handle}}</strong> was moved to {{.Brand}}. Passkeys belong to the hub they were made on, so register a new one here. The link works once.</p>
   <p><button type="button" data-action="enrol" data-code="{{.Code}}">Create a passkey</button></p>
   <p class="error" data-role="error" hidden></p>
   <p class="muted small">Afterwards you get new recovery codes. Your devices pair again from their own screen; they keep their device keys, so pinned fingerprints stay the same.</p>

@@ -136,33 +136,45 @@ jobs:
           IFS=. read -r major minor patch <<<"$core"
           echo "AIGW_VERSION_NAME=$v" >> "$GITHUB_ENV"
           echo "AIGW_VERSION_CODE=$((major * 1000000 + minor * 1000 + patch))" >> "$GITHUB_ENV"
-      # Release APKs are signed with THE release key (docs/UPDATES.md "Release signing key") from GitHub secrets; the build
-      # fails instead of falling back to a throwaway debug key. The keystore is written to the runner's temp dir only.
+      # Release APKs are signed with THE release key (docs/UPDATES.md "Release signing key") from GitHub secrets, never
+      # with a throwaway debug key. Without ANDROID_RELEASE_KEYSTORE_B64 this job builds no APKs and the release ships
+      # without them: the publisher builds and signs the APKs outside CI and adds them before signing the release.
+      # The keystore is written to the runner's temp dir only.
       - name: Release signing key
+        id: key
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_B64 }}
         run: |
-          [ -n "$KEYSTORE_B64" ] || { echo "::error::ANDROID_RELEASE_KEYSTORE_B64 is not set"; exit 1; }
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::notice::ANDROID_RELEASE_KEYSTORE_B64 is not set: no APKs in this release (built and signed outside CI)"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
           umask 077
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/aigw-release.jks"
           echo "AIGW_ANDROID_KEYSTORE=$RUNNER_TEMP/aigw-release.jks" >> "$GITHUB_ENV"
-      - env:
+      - if: steps.key.outputs.build == 'true'
+        env:
           AIGW_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
           AIGW_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
           AIGW_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
         run: ./gradlew --no-daemon -PaigwRequireReleaseKey=true -PaigwVersionName="$AIGW_VERSION_NAME" -PaigwVersionCode="$AIGW_VERSION_CODE" :app:assembleLitert2Release :app:assembleNnapiRelease :app:assembleLitert2Debug :app:assembleNnapiDebug
       - name: Check the release APK signer
+        if: steps.key.outputs.build == 'true'
         run: |
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)
           "$apksigner" verify --print-certs app/build/outputs/apk/litert2/release/app-litert2-release.apk | grep -E 'SHA-256 digest'
           rm -f "$RUNNER_TEMP/aigw-release.jks"
       - name: Collect
+        if: steps.key.outputs.build == 'true'
         run: |
           mkdir -p out
           for f in litert2/release/app-litert2-release litert2/debug/app-litert2-debug nnapi/release/app-nnapi-release nnapi/debug/app-nnapi-debug; do
             cp "app/build/outputs/apk/$f.apk" out/
           done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: steps.key.outputs.build == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: apk
           path: out/

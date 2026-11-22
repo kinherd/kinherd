@@ -94,8 +94,10 @@ To add an entry, put an object at the **top** of `entries`:
 ```
 
 Only what has shipped (no plans, no future dates), our own words, no personal names, emails or internal addresses.
-A node release counts as shipped once its signed release and update manifest are published on the hub
-(docs/UPDATES.md step 4), not when it is only tagged: add the entry, and deploy the website, after that.
+A node release gets its entry together with its tag, because CI checks that every tag has one. It counts as shipped
+once its signed release and update manifest are published on the hub (docs/UPDATES.md step 4): deploy the website
+after that. Releases before this repository's first tag (up to node-v0.2.10) were tagged in the project's earlier
+repository; the test does not look for their tags here.
 The tag date: `git for-each-ref --format='%(refname:short) %(creatordate:short)' 'refs/tags/node-v*'`.
 `tests/changelog.test.ts` checks the order, the dates (none after today), unique anchors, the wording rules and, when
 the checkout has the tags (locally, and in CI: the website workflow fetches all tags), that every `node-v*` tag has

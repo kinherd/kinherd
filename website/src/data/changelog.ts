@@ -5,10 +5,13 @@
  *
  * Rules (tests/changelog.test.ts checks them):
  * - Newest first. `date` is the day it shipped (YYYY-MM-DD), never a future day.
- * - Only what has shipped: no plans, no "coming soon". A node release is added once its signed release and update
- *   manifest are published on the hub (docs/UPDATES.md step 4), not when it is only tagged.
+ * - Only what has shipped: no plans, no "coming soon". A node release gets its entry with its tag (CI checks that
+ *   every tag has one); the site is deployed with it once the signed release and update manifest are published on
+ *   the hub (docs/UPDATES.md step 4).
  * - A node release (Android app + Linux node, `node-vX.Y.Z` tag) has `tag` and the tag's date
  *   (`git for-each-ref --format='%(refname:short) %(creatordate:short)' refs/tags/node-v*`); every node tag has an entry.
+ *   Releases older than this repository's first tag (up to node-v0.2.10) were tagged in the project's earlier
+ *   repository; their entries keep the tag name but are not checked against this repository's tags.
  * - Hub and website milestones have no tag.
  * - Our own words, in the user's terms. No personal names, emails or internal hostnames.
  *
@@ -36,6 +39,17 @@ export const AREA_LABEL: Record<Area, string> = {
 };
 
 export const entries: ChangelogEntry[] = [
+  {
+    date: '2026-11-22',
+    tag: 'node-v0.3.0',
+    title: 'Kinherd: the new name and a new release key',
+    areas: ['node', 'android', 'security'],
+    items: [
+      'The project is now Kinherd. The Linux node is kinherd-node (aigw-node keeps working as a link), the admin CLI is kinherd, and the Android app is dev.kinherd.app, a new app: install it, pair it again, then remove the old one.',
+      'Releases are signed with the new Kinherd release key. Nodes learned to trust it through a trust update signed by the previous key, so existing nodes update without being paired again.',
+      'install.sh and the release tooling default to the kinherd/kinherd repository.',
+    ],
+  },
   {
     date: '2026-11-20',
     tag: 'node-v0.2.10',

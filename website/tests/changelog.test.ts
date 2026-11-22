@@ -69,7 +69,14 @@ describe('changelog data', () => {
       expect(byTag.has(tag), `missing changelog entry for ${tag}`).toBe(true);
       expect(byTag.get(tag), tag).toBe(date);
     }
-    for (const tag of byTag.keys()) expect(tags.has(tag), `${tag} is not a tag in this repository`).toBe(true);
+    // releases before this repository's first tag were tagged in the project's earlier repository
+    const ver = (t: string) => t.replace('node-v', '').split('-')[0]!.split('.').map(Number);
+    const older = (a: number[], b: number[]) => a[0]! - b[0]! || a[1]! - b[1]! || a[2]! - b[2]!;
+    const first = [...tags.keys()].map(ver).sort(older)[0]!;
+    for (const tag of byTag.keys()) {
+      if (older(ver(tag), first) < 0) continue;
+      expect(tags.has(tag), `${tag} is not a tag in this repository`).toBe(true);
+    }
   });
 });
 

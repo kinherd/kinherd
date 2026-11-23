@@ -173,7 +173,7 @@ func (s *Server) nodePairDeviceToken(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, apierr.ExpiredToken, "the authorization request expired or was already used; start again")
 		return
 	}
-	nodeName := d.Name
+	nodeName, maxNodes := d.Name, 0
 	if d.Owner > 0 { // approved by an account (docs/ACCOUNTS.md): the node is the account's, under its namespace
 		u, err := s.st.UserByOwner(d.Owner)
 		if err != nil || u.Status != store.UserActive {
@@ -181,7 +181,8 @@ func (s *Server) nodePairDeviceToken(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		l, _ := s.st.AccountLimits(d.Owner)
-		if n, err := s.st.ActiveKeyCount(d.Owner, store.KindNode); err != nil || n >= l.MaxNodes {
+		maxNodes = l.MaxNodes // this request is consumed now, so it no longer holds a slot; checked again in the transaction
+		if n, err := s.st.OwnerNodeSlots(d.Owner); err != nil || n >= maxNodes {
 			apierr.Write(w, apierr.AccessDenied, store.ErrNodeLimit.Error())
 			return
 		}
@@ -196,7 +197,11 @@ func (s *Server) nodePairDeviceToken(w http.ResponseWriter, r *http.Request) {
 	name := s.freeKeyName(nodeName)
 	// The admin (or the account) approved this exact request after comparing its fingerprint: that is the node's
 	// approval.
-	k, secret, _, err := s.createPairedKey(store.PairedKey{Name: name, Source: "device", Device: d.Device, IP: d.IP, DeviceAuthID: d.ID, Owner: d.Owner}, true)
+	k, secret, _, err := s.createPairedKey(store.PairedKey{Name: name, Source: "device", Device: d.Device, IP: d.IP, DeviceAuthID: d.ID, Owner: d.Owner, MaxNodes: maxNodes}, true)
+	if errors.Is(err, store.ErrNodeLimit) {
+		apierr.Write(w, apierr.AccessDenied, err.Error())
+		return
+	}
 	if err != nil {
 		apierr.Write(w, apierr.Unavailable, "pairing failed; start again")
 		return

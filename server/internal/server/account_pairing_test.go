@@ -198,3 +198,36 @@ func TestAccountPairingCodeHostedPayload(t *testing.T) {
 		t.Fatalf("hosted node owner %d", o)
 	}
 }
+
+// A device request the account approved but the device has not collected yet holds a device slot: a pairing code
+// made before it cannot take that slot, and no new code is made while it is held.
+func TestAccountPairingCodeCountsApprovedDeviceRequests(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) {
+		c.Accounts.Registration = store.RegistrationOpen
+		c.Accounts.Defaults.MaxNodes = 1
+	})
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	tok := alice.csrf("/account/devices")
+	code := pairingCode(t, alice, tok)
+	r := e.do("POST", "/v1/nodes/pair/device", "", []byte(`{"name":"Attic Pi"}`))
+	var d deviceStart
+	_ = json.Unmarshal(r.body, &d)
+	if res, _ := alice.form("/account/devices", tok, url.Values{"code": {d.UserCode}, "decision": {"approve"}}); r.status != 200 || res.StatusCode != 200 {
+		t.Fatalf("approve device request: %d %d", r.status, res.StatusCode)
+	}
+	if r := redeem(e, code, "phone"); r.status != http.StatusForbidden || !strings.Contains(string(r.body), "device limit") {
+		t.Fatalf("code redeemed into a held slot: %d %s", r.status, r.body)
+	}
+	users, _ := e.st.Users()
+	if n, _ := e.st.ActiveKeyCount(users[0].Owner, store.KindNode); n != 0 {
+		t.Fatalf("%d node keys", n)
+	}
+	if res, body := alice.form("/account/devices/pair", tok, url.Values{}); res.StatusCode != http.StatusConflict || !strings.Contains(body, "device limit") {
+		t.Fatalf("code made while the slot is held: %d", res.StatusCode)
+	}
+	// the approved device still collects its key
+	if r := poll(e, d); r.status != 200 {
+		t.Fatalf("device collects: %d %s", r.status, r.body)
+	}
+}

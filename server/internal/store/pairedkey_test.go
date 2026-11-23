@@ -4,6 +4,8 @@ package store
 
 import (
 	"errors"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 )
@@ -81,5 +83,53 @@ func TestApprovalStatusWithoutRowIsApproved(t *testing.T) {
 	}
 	if _, _, err := s.CreatePairedNodeKey("pep", PairedKey{Name: "legacy", Status: ApprovalPending, Source: "code"}); !errors.Is(err, ErrNameTaken) {
 		t.Fatalf("name clash: %v", err)
+	}
+}
+
+func TestPairedKeyNodeLimitInTransaction(t *testing.T) {
+	s := open(t)
+	// the limit is checked inside the insert's transaction, so concurrent redemptions cannot pass it together
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	made := 0
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, _, err := s.CreatePairedNodeKey("pep", PairedKey{Name: "acct.n" + strconv.Itoa(i), Status: ApprovalApproved, Source: "code", Owner: 7, MaxNodes: 3})
+			if err == nil {
+				mu.Lock()
+				made++
+				mu.Unlock()
+			}
+		}(i)
+	}
+	wg.Wait()
+	if n, _ := s.ActiveKeyCount(7, KindNode); made > 3 || n != made || n == 0 {
+		t.Fatalf("made %d keys, %d active; limit 3", made, n)
+	}
+	// an account's node without a limit given is refused (fails closed); the operator's are not limited
+	if _, _, err := s.CreatePairedNodeKey("pep", PairedKey{Name: "acct2.x", Status: ApprovalApproved, Source: "code", Owner: 9}); !errors.Is(err, ErrNodeLimit) {
+		t.Fatalf("no limit given: %v", err)
+	}
+	if _, _, err := s.CreatePairedNodeKey("pep", PairedKey{Name: "op-tv", Status: ApprovalPending, Source: "code"}); err != nil {
+		t.Fatal(err)
+	}
+	// a device request the account approved but the device has not collected holds a slot
+	d, _, _, err := s.CreateDeviceAuth("pep", "pi", "", "203.0.113.1", 15*time.Minute, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ApproveDeviceAuthFor(d.ID, 8, 1); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := s.OwnerNodeSlots(8); n != 1 {
+		t.Fatalf("slots with an approved request: %d", n)
+	}
+	if _, _, err := s.CreatePairedNodeKey("pep", PairedKey{Name: "acct8.phone", Status: ApprovalApproved, Source: "code", Owner: 8, MaxNodes: 1}); !errors.Is(err, ErrNodeLimit) {
+		t.Fatalf("approved, uncollected request did not hold the slot: %v", err)
+	}
+	if n, _ := s.ActiveKeyCount(8, KindNode); n != 0 {
+		t.Fatalf("a refused key was created: %d", n)
 	}
 }

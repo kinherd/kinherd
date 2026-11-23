@@ -318,7 +318,7 @@ func (a *accounts) createPairingCode(w http.ResponseWriter, r *http.Request, ses
 		return
 	}
 	l, _ := a.s.st.AccountLimits(u.Owner)
-	if n, err := a.s.st.ActiveKeyCount(u.Owner, store.KindNode); err != nil || n >= l.MaxNodes {
+	if n, err := a.s.st.OwnerNodeSlots(u.Owner); err != nil || n >= l.MaxNodes { // devices plus approved, uncollected requests
 		data["Error"] = store.ErrNodeLimit.Error()
 		a.devicesPage(w, r, data, u, http.StatusConflict)
 		return

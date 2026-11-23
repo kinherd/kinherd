@@ -85,7 +85,24 @@ type PairedKey struct {
 	PairingID    int64 // the claimed pairing code this key redeems (source code), or 0
 	DeviceAuthID int64 // the consumed device authorization request (source device), or 0
 	Owner        int64 // the owning account (0 = the operator)
+	// MaxNodes, for an account's node (Owner > 0), is the account's device limit, checked in the same transaction
+	// as the insert: the account's slots (ownerNodeSlots) must stay below it. Ignored for the operator's nodes.
+	MaxNodes int
 }
+
+// ownerNodeSlots counts the devices that hold one of owner's device slots: active node keys plus device requests
+// the account approved that may still be redeemed (up to ApprovedGrace after their expiry).
+func ownerNodeSlots(q queryRower, owner int64) (int, error) {
+	var n int
+	err := q.QueryRow(`SELECT (SELECT COUNT(*) FROM keys WHERE owner_id=? AND kind='node' AND revoked_at IS NULL)
+		+ (SELECT COUNT(*) FROM device_auth WHERE owner_id=? AND status='approved' AND expires_at>?)`, owner, owner,
+		time.Now().UnixMilli()-ApprovedGrace.Milliseconds()).Scan(&n)
+	return n, err
+}
+
+// OwnerNodeSlots is ownerNodeSlots outside a transaction (a friendly early check; the binding one is in the
+// transaction that adds the device).
+func (s *Store) OwnerNodeSlots(owner int64) (int, error) { return ownerNodeSlots(s.db, owner) }
 
 // CreatePairedNodeKey creates a paired node's key, its approval row and the link from the pairing code or device
 // request to the key in one transaction: no reader can see the key, or a pairing pointing at it, before its
@@ -103,6 +120,15 @@ func (s *Store) CreatePairedNodeKey(pepper string, pk PairedKey) (Key, string, e
 		return Key{}, "", err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if pk.Owner > 0 { // fails closed: an account's node without a limit given is refused
+		n, err := ownerNodeSlots(tx, pk.Owner)
+		if err != nil {
+			return Key{}, "", err
+		}
+		if n >= pk.MaxNodes {
+			return Key{}, "", ErrNodeLimit
+		}
+	}
 	id, secret, err := insertKey(tx, pepper, nk)
 	if err != nil {
 		return Key{}, "", err
@@ -361,9 +387,8 @@ func (s *Store) ApproveDeviceAuthFor(id, owner int64, maxNodes int) error {
 	}
 	defer tx.Rollback() //nolint:errcheck
 	now := time.Now().UnixMilli()
-	var n int
-	if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM keys WHERE owner_id=? AND kind='node' AND revoked_at IS NULL)
-		+ (SELECT COUNT(*) FROM device_auth WHERE owner_id=? AND status='approved' AND expires_at>?)`, owner, owner, now-ApprovedGrace.Milliseconds()).Scan(&n); err != nil {
+	n, err := ownerNodeSlots(tx, owner)
+	if err != nil {
 		return err
 	}
 	if n >= maxNodes {

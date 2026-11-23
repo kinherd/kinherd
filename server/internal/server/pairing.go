@@ -312,6 +312,7 @@ func (s *Server) nodePair(w http.ResponseWriter, r *http.Request) {
 	// An account's code (docs/ACCOUNTS.md) pairs a node of that account, under its namespace, exactly as an
 	// account-approved device request does (nodePairDeviceToken): the account created this one-time code itself, so
 	// that is the node's approval; the operator's codes keep requireNodeApproval.
+	maxNodes := 0
 	if p.Owner > 0 {
 		u, err := s.st.UserByOwner(p.Owner)
 		if err != nil || u.Status != store.UserActive {
@@ -319,7 +320,8 @@ func (s *Server) nodePair(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		l, _ := s.st.AccountLimits(p.Owner)
-		if n, err := s.st.ActiveKeyCount(p.Owner, store.KindNode); err != nil || n >= l.MaxNodes {
+		maxNodes = l.MaxNodes // checked again in the transaction that creates the key
+		if n, err := s.st.OwnerNodeSlots(p.Owner); err != nil || n >= maxNodes {
 			apierr.Write(w, apierr.Forbidden, store.ErrNodeLimit.Error())
 			return
 		}
@@ -330,7 +332,11 @@ func (s *Server) nodePair(w http.ResponseWriter, r *http.Request) {
 	}
 	name = s.freeKeyName(name)
 	k, secret, pending, err := s.createPairedKey(store.PairedKey{Name: name, Source: "code", Device: deviceJSON(req.Device), IP: s.storedIP(ri.ip),
-		PairingID: p.ID, Owner: p.Owner}, p.Owner > 0)
+		PairingID: p.ID, Owner: p.Owner, MaxNodes: maxNodes}, p.Owner > 0)
+	if errors.Is(err, store.ErrNodeLimit) {
+		apierr.Write(w, apierr.Forbidden, err.Error())
+		return
+	}
 	if err != nil {
 		apierr.Write(w, apierr.Unavailable, "pairing failed; ask for a new code")
 		return

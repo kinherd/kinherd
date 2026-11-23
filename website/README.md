@@ -19,18 +19,20 @@ sources and the other proposed variants are in [`../tools/brand/kinherd/`](../to
 | website origin | `PUBLIC_SITE_URL` (or `SITE_URL`) | `https://kinherd.dev` |
 | hub public URL (API base, install, downloads shown in copy) | `PUBLIC_HUB_URL` | `https://hub.example.com` |
 | the hub serves the site and `/public/*` on the site's origin | `PUBLIC_SITE_ON_HUB` (`0` turns it off) | `1` |
-| operator line (footer, legal notices) | `PUBLIC_OPERATOR` | `a private, self-hosted beta run by an individual` |
+| project line (footer, legal notices) | `PUBLIC_OPERATOR` | `an open-source project` |
 
-There is no contact email, company, personal name or postal address on the site: the waitlist form is the one
-contact channel (`site.contactPath`; security.txt points at it, the security page says how to report through it).
+The site is the open-source project's site only: no pricing, sign-up or waitlist, and no contact email, company,
+personal name or postal address. Security reports go through private vulnerability reporting on the repository
+(`site.contactPath` is `/security/`, which security.txt points at). The one pointer to the hosted service is a single
+line in the footer (`cloudLink` in `src/lib/nav.ts`); `tests/links.test.ts` keeps it to one per page and checks that
+nothing links to `/pricing` or `/waitlist`.
 
 **Same origin.** The hub serves the site itself (below), on `kinherd.dev` as a site-only host (`web.siteOnlyHosts`:
-the site plus `/public/*`, nothing else). So the site's calls to `/public/v1/registry`, `/market` and `/waitlist` are
+the site plus `/public/*`, nothing else). So the site's calls to `/public/v1/registry` and `/market` are
 same-origin relative paths (`HUB_BASE` in `src/lib/env.ts`, driven by `site.siteOnHub` / `PUBLIC_SITE_ON_HUB`), need no
 CORS, and the CSP keeps `connect-src` and `form-action` at `'self'`. `hubUrl` (`https://hub.example.com`) is only what
 the pages show: the API base, the install command, release downloads and the dashboard. The hub must list
-`https://kinherd.dev` in `AIGW_PUBLIC_ORIGINS` (set in the hub's deployment): the no-JavaScript waitlist post answers
-`303` to `<origin>/waitlist/thanks/` only for a listed origin. With `PUBLIC_SITE_ON_HUB=0` (a site hosted apart from the
+`https://kinherd.dev` in `AIGW_PUBLIC_ORIGINS` (set in the hub's deployment): the hub's CORS allow-list is exact-origin. With `PUBLIC_SITE_ON_HUB=0` (a site hosted apart from the
 hub) the calls go cross-origin to `hubUrl`, postbuild adds the hub's origin to the CSP, and the site's origin must be in
 `AIGW_PUBLIC_ORIGINS`.
 
@@ -56,7 +58,7 @@ pnpm sync:docs                  # re-import docs/NODE_PROTOCOL.md and docs/MODEL
 
 | Variable | Where | Meaning |
 |---|---|---|
-| `PUBLIC_HUB_URL` | build | hub base URL for `/public/v1/registry`, `/public/v1/market` and `/public/v1/waitlist` (default from site.config.ts) |
+| `PUBLIC_HUB_URL` | build | hub base URL for `/public/v1/registry` and `/public/v1/market` (default from site.config.ts) |
 | `PUBLIC_SITE_URL`, `SITE_URL` | build | canonical origin (default from site.config.ts); other brand variables above |
 | `SITE_ALLOW_PLACEHOLDERS=1` | build | preview build: report placeholders as warnings instead of failing |
 | `PUBLIC_SKIP_MODEL=1` | build | hide "Join as a node" |
@@ -64,13 +66,11 @@ pnpm sync:docs                  # re-import docs/NODE_PROTOCOL.md and docs/MODEL
 | `E2E_SKIP_MODEL=1` | e2e | skip the in-browser model test |
 
 The hub must list the website's origin in `AIGW_PUBLIC_ORIGINS` (CORS). Without it, or when the hub is down, the
-registry shows the build-time snapshot and the waitlist form shows a friendly error.
+registry shows the build-time snapshot.
 
 Hub answers the site handles: the registry falls back to the snapshot and says so; `/public/v1/market` answering
 `403 market_disabled` (the marketplace is off, the default) shows "Marketplace not open yet" on /product/#marketplace,
-an open market shows the listed models, anything else shows "not open yet" plus "could not check the live status";
-the waitlist maps 400/403/404/429/5xx and network errors to messages. Without JavaScript the waitlist form posts
-straight to the hub, which answers `303` to `/waitlist/thanks/`. The site does not call `/public/v1/estimate` yet.
+an open market shows the listed models, anything else shows "not open yet" plus "could not check the live status". The site does not call `/public/v1/estimate` yet.
 
 **Downloads.** [`/download/`](src/pages/download.astro) links the APKs and `SHA256SUMS(.sig)` through the hub's
 `/downloads/latest/<file>` (a `302` to the stable channel's current release, docs/UPDATES.md) and shows
@@ -141,12 +141,9 @@ Decisions the site does not make (none of these appear on the pages as placehold
   `tools/brand/kinherd/`) and the accent colours. Package names, the domain and release URLs move separately.
 - **Domain**: the site lives at `kinherd.dev` (served by the hub as a site-only host); the hub API, install and release
   URLs stay at `hub.example.com` until a later migration release (`PUBLIC_HUB_URL`, `publicBase`).
-- **Contact**: there is no public address; the waitlist form is the only channel (also for security reports). A
-  real contact address (and `Contact: mailto:` in security.txt) if wanted.
-- **Who operates it**: the footer and notices say "a private, self-hosted beta run by an individual"
-  (`PUBLIC_OPERATOR`); a company name, an address or an imprint if one becomes necessary.
-- **Legal text**: the privacy, terms and cookie pages are short honest notices for a private beta, not reviewed legal
-  documents; a waitlist retention period, a governing-law clause, a licence for the registry data and the software
-  licence are still to be decided.
-- **Pricing**: no prices ("Free", "Coming soon", "Contact us").
+- **Contact**: there is no public address; security reports go through the repository's private vulnerability
+  reporting. A real contact address (and `Contact: mailto:` in security.txt) if wanted.
+- **Who operates it**: the footer and notices say "an open-source project" (`PUBLIC_OPERATOR`).
+- **Legal text**: the privacy, terms and cookie pages are short honest notices, not reviewed legal documents; a
+  governing-law clause and a licence for the registry data are still to be decided.
 - **Source repository**: `repoUrl` is empty until the open-source release; the release files on GitHub are private.

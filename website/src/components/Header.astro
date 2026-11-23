@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import Logo from './Logo.astro';
 import ThemeToggle from './ThemeToggle.astro';
-import { mainNav, ctaLink } from '../lib/nav';
+import { mainNav } from '../lib/nav';
 
 const path = Astro.url.pathname;
 const isActive = (href: string) => {
@@ -35,9 +35,6 @@ const isActive = (href: string) => {
     </nav>
     <div class="flex items-center gap-2">
       <ThemeToggle />
-      <a href={ctaLink.href} class="hidden px-2 text-sm font-medium text-accent underline underline-offset-4 hover:text-accent-high lg:inline-block">
-        {ctaLink.label}
-      </a>
       <button
         type="button"
         class="inline-flex size-10 items-center justify-center rounded-md border border-line text-fg md:hidden"
@@ -63,11 +60,6 @@ const isActive = (href: string) => {
           </li>
         ))
       }
-      <li class="pt-2 pb-1">
-        <a href={ctaLink.href} class="block px-2 py-3 font-medium text-accent underline underline-offset-4">
-          {ctaLink.label}
-        </a>
-      </li>
     </ul>
   </nav>
 </header>

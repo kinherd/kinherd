@@ -1,0 +1,57 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import PageHeader from '../components/PageHeader.astro';
+import { site } from '../site.config';
+---
+
+<BaseLayout
+  title="Open source"
+  description={`${site.name} is open source: Apache-2.0 code, CC-BY-4.0 docs, DCO contributions and where the community meets.`}
+  ogImage="about"
+>
+  <PageHeader
+    title="Open source and community"
+    lead={`${site.name} is free software. Read it, run it, change it and send the changes back.`}
+  />
+  <section class="container-page py-10">
+    <div class="prose-page">
+      <h2 class="!mt-0">Licence</h2>
+      <p>
+        The code (hub, nodes, Android app, client library and SDKs) is licensed under the Apache License 2.0. The
+        documentation is licensed under Creative Commons Attribution 4.0 (CC-BY-4.0). Every source file names its
+        licence in an SPDX header, and third-party notices ship with the source.
+      </p>
+      <h2>Source</h2>
+      {
+        site.repoUrl ? (
+          <p>
+            The source is on <a href={site.repoUrl}>GitHub</a>.
+          </p>
+        ) : (
+          <p>The source repository will be linked here when it is published.</p>
+        )
+      }
+      <h2>Contributing</h2>
+      <ul>
+        <li>One topic per change, with tests for behaviour changes.</li>
+        <li>
+          Sign off every commit (<code>git commit -s</code>) to certify the Developer Certificate of Origin 1.1. That is
+          the only requirement: there is no CLA, you keep your copyright, and your contribution is licensed under the
+          licence of the part it lands in.
+        </li>
+        <li>Keep personal data, hostnames and keys out of code, tests and commit messages.</li>
+      </ul>
+      <p>The full guide is <code>CONTRIBUTING.md</code> in the source tree.</p>
+      <h2>Community</h2>
+      <p>
+        Questions, ideas and bug reports belong in the project’s issues and discussions on the repository. Compatibility
+        results from your own devices are welcome too: see the <a href="/registry/">registry</a> and the
+        <a href="/docs/reference/model-package/">model package format</a>.
+      </p>
+      <h2>Security reports</h2>
+      <p>
+        Please report problems privately, not in a public issue. See <a href="/security/">security</a>.
+      </p>
+    </div>
+  </section>
+</BaseLayout>

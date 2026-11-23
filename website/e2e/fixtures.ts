@@ -2,7 +2,7 @@
 
 import { test as base, expect, type Page } from '@playwright/test';
 
-/** The hub serves this site, so its API calls are same-origin: hubApi('waitlist') matches /public/v1/waitlist on any origin. */
+/** The hub serves this site, so its API calls are same-origin: hubApi('registry') matches /public/v1/registry on any origin. */
 export const hubApi = (path = '') => new RegExp(`^https?://[^/]+/public/v1/${path}`);
 
 /** Collects console errors and CSP violations; the hub is unreachable unless a test routes it. */

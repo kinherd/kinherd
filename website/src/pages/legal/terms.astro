@@ -4,12 +4,12 @@ import LegalLayout from '../../layouts/LegalLayout.astro';
 import { site } from '../../site.config';
 ---
 
-<LegalLayout title="Terms of use" description="The short version: a private beta, provided as it is." updated="20 November 2026">
+<LegalLayout title="Terms of use" description="The short version: open-source software, provided as it is." updated="20 November 2026">
   <h2>What this is</h2>
   <p>
     This website, its documentation, the live demo and the downloads are part of {site.name}, {site.operator}. The
-    software is in private beta: it works for the people testing it, it may change or break, and it is provided as it is,
-    without any warranty.
+    software is open source under the Apache License 2.0 and is provided as it is, without any warranty; it may change
+    or break between releases.
   </p>
   <h2>Using the site and the hub</h2>
   <ul>
@@ -28,5 +28,5 @@ import { site } from '../../site.config';
     Pixel, OpenAI) belong to their owners and are used only to describe compatibility. No endorsement is implied.
   </p>
   <h2>Questions</h2>
-  <p>Via the <a href={site.contactPath}>waitlist form</a>.</p>
+  <p>See <a href="/open-source/">open source and community</a>.</p>
 </LegalLayout>

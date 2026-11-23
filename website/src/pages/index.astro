@@ -75,10 +75,10 @@ vec = hub.embeddings.create(model="clip-l14-336", input=[img]).data[0].embedding
           further.
         </p>
         <p class="mt-4 text-muted">
-          It is a private beta, run by one person on a home server. It is free and there is no paid tier.
+          Kinherd is open source (Apache-2.0). You run the hub and your devices, and the software is free.
         </p>
         <div class="mt-7 flex flex-wrap items-center gap-x-5 gap-y-3">
-          <Button href="/waitlist/">Join the private beta</Button>
+          <Button href="/download/">Download</Button>
           <a href="/docs/getting-started/quickstart/" class="link">Read the quickstart</a>
           <a href="/sandbox/" class="link">Try the live demo</a>
         </div>
@@ -228,14 +228,15 @@ vec = hub.embeddings.create(model="clip-l14-336", input=[img]).data[0].embedding
     </div>
   </Section>
 
-  <Section id="beta" title="Private beta" class="border-t border-line">
+  <Section id="open-source" title="Open source" class="border-t border-line">
     <div class="max-w-2xl space-y-4">
       <p>
-        Invitations go out from the waitlist in small groups. Tell us which devices you have and what you would run on
-        them.{site.workingName && ` ${site.name} is a working name.`}
+        The code is licensed under Apache-2.0 and the documentation under CC-BY-4.0. Contributions are welcome, signed
+        off with the DCO; there is no CLA.{site.workingName && ` ${site.name} is a working name.`}
       </p>
       <p>
-        <a href="/waitlist/" class="link">Join the waitlist</a> or <a href="/docs/getting-started/introduction/" class="link">read the docs</a>.
+        <a href="/download/" class="link">Download</a>, <a href="/docs/getting-started/introduction/" class="link">read the docs</a>
+        or see <a href="/open-source/" class="link">how to contribute</a>.
       </p>
     </div>
   </Section>

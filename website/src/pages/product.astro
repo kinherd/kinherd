@@ -24,7 +24,7 @@ const hub: [string, string][] = [
   ['Virtual keys', 'sk-aigw-… keys per app or node: model-glob scopes, per-minute rate limits, daily quotas, instant revocation. Only HMAC-SHA256 hashes are stored.'],
   ['Audit and usage', 'One audit entry per request (key, model, node, status, ms, bytes; never bodies or keys), usage per key per day, Prometheus metrics on a private port.'],
   ['Router', 'Among online nodes that have the model: loaded first, then the lowest measured latency, then the fewest requests in flight. A transport failure retries once on another node.'],
-  ['Dashboard', 'Server-rendered, no JavaScript, strict CSP: nodes, models, registry, keys, usage, audit and the waitlist.'],
+  ['Dashboard', 'Server-rendered, no JavaScript, strict CSP: nodes, models, registry, keys, usage and audit.'],
 ];
 
 const nodes: [string, string, string][] = [
@@ -147,7 +147,7 @@ curl -H "Authorization: Bearer $KEY" --data-binary @photo.jpg \\
       <p class="flex flex-wrap gap-x-5 gap-y-1">
         <a href="/docs/getting-started/hub/" class="link">Run a hub</a>
         <a href="/devices/" class="link">For device makers</a>
-        <a href="/waitlist/" class="link">Join the private beta</a>
+        <a href="/open-source/" class="link">Open source</a>
       </p>
     </div>
   </Section>

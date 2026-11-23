@@ -3,7 +3,6 @@
 import BaseLayout from '../layouts/BaseLayout.astro';
 import PageHeader from '../components/PageHeader.astro';
 import Section from '../components/Section.astro';
-import { site } from '../site.config';
 
 const parts = [
   {
@@ -59,7 +58,7 @@ const parts = [
 const siteItems = [
   'No analytics, no tracking or advertising cookies, no third-party scripts or fonts.',
   'A strict Content Security Policy; scripts only from this origin. The live demo needs WebAssembly, so the policy allows wasm-unsafe-eval and nothing broader.',
-  'The waitlist form is the only thing that sends data, and only what you type, to our own hub. The live demo sends nothing.',
+  'The site sends nothing about you: the live demo runs in your browser and the registry pages only read public data.',
   'Theme preference is kept in your browser’s local storage; nothing is sent to us.',
 ];
 ---
@@ -101,10 +100,10 @@ const siteItems = [
 
   <Section title="Reporting a vulnerability" class="border-t border-line">
     <p class="max-w-2xl">
-      Please tell us via the <a class="link" href={site.contactPath}>waitlist form</a>: start the
-      “What would you run on it?” field with “Security”, describe the issue briefly and leave an email address we can
-      reach you at; we will reply there for the details. Do not include anyone else’s data. This is a private beta run by
-      one person, so replies may take a few days.
+      Please report security problems privately, never in a public issue. Use GitHub’s private vulnerability reporting
+      on the project’s repository (Security tab, “Report a vulnerability”), once the repository is public; the policy is
+      in <code>SECURITY.md</code> in the source tree. Do not include anyone else’s data, keys or tokens, and do not test
+      against hubs or devices you do not own.
       See also <a class="link" href="/.well-known/security.txt">security.txt</a>.
     </p>
   </Section>

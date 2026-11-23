@@ -1,7 +1,7 @@
 ---
 // SPDX-License-Identifier: Apache-2.0
 /** Replaces Starlight's social icons with links back to the main site. */
-import { mainNav, ctaLink } from '../../lib/nav';
+import { mainNav } from '../../lib/nav';
 const links = mainNav.filter((l) => !l.href.startsWith('/docs'));
 ---
 
@@ -13,5 +13,4 @@ const links = mainNav.filter((l) => !l.href.startsWith('/docs'));
       </a>
     ))
   }
-  <a href={ctaLink.href} class="header-cta hide-narrow">Join the beta</a>
 </nav>

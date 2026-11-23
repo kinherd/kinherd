@@ -37,7 +37,7 @@ const domain = new URL(url).hostname;
  * Who runs this: shown in the footer and the legal notices. Deliberately no company, personal name or address until
  * the owner decides them (website/README.md "Open for the owner").
  */
-const operator = pick('a private, self-hosted beta run by an individual', 'PUBLIC_OPERATOR');
+const operator = pick('an open-source project', 'PUBLIC_OPERATOR');
 // ----------------------------------------------------------------------------------------------------------------
 
 export const site = {
@@ -52,20 +52,20 @@ export const site = {
   /** Positioning shorthand used in hero eyebrows and meta descriptions. */
   positioning: 'A self-hosted AI gateway for the devices you already own',
   description:
-    'A hub with an OpenAI-compatible API, keys, quotas and an audit log in front of your own phones, TVs, Linux boxes and Macs. Requests run on those devices; nodes dial out to the hub. Private beta.',
+    'A hub with an OpenAI-compatible API, keys, quotas and an audit log in front of your own phones, TVs, Linux boxes and Macs. Requests run on those devices; nodes dial out to the hub.',
   /** Canonical origin of the website (no trailing slash). PUBLIC_SITE_URL (or SITE_URL). */
   url,
   /** Domain shown in copy: the host of `url`. */
   domain,
-  /** Who runs the site, for the footer and legal notices ("… run by an individual"). PUBLIC_OPERATOR. */
+  /** What the project is, for the footer and legal notices ("… an open-source project"). PUBLIC_OPERATOR. */
   operator,
-  /** The one contact channel: the waitlist form (there is no public email address). */
-  contactPath: '/waitlist/',
+  /** Where to report a problem (security.txt Contact): the security page; there is no public email address. */
+  contactPath: '/security/',
   /** Source repository (placeholder until the open-source release). */
   repoUrl: '',
   /**
    * Public base URL of the hub (no trailing slash). The site reads `GET {hubUrl}/public/v1/registry` and
-   * `/public/v1/market` and posts to `{hubUrl}/public/v1/waitlist` (relative paths when `siteOnHub` or the hub is the
+   * `/public/v1/market` (relative paths when `siteOnHub` or the hub is the
    * site's own origin: src/lib/env.ts). PUBLIC_HUB_URL. On another origin the hub must list `url` in AIGW_PUBLIC_ORIGINS (CORS).
    */
   hubUrl,

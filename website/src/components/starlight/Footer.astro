@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 import Default from '@astrojs/starlight/components/Footer.astro';
 import { site } from '../../site.config';
+import { cloudLink } from '../../lib/nav';
 ---
 
 <Default />
 <p class="docs-footer-note">
   {site.name} documentation · <a href="/security/">Security & privacy</a> · <a href="/legal/privacy/">Privacy</a> ·
-  <a href="/waitlist/">Contact</a>
+  <a href="/open-source/">Open source</a>
+</p>
+<p class="docs-footer-note">
+  Don’t want to host it yourself? <a href={cloudLink.href}>{cloudLink.label} →</a>
 </p>
 
 <style>

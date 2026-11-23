@@ -17,12 +17,10 @@ const pages: Record<string, { eyebrow: string; title: string }> = {
   registry: { eyebrow: 'Compatibility registry', title: 'Does model X run on device Y?' },
   sandbox: { eyebrow: 'Live demo', title: 'Your browser becomes a node. Your photo never leaves it.' },
   'use-cases': { eyebrow: 'Use cases', title: 'What people run on the devices they already own' },
-  pricing: { eyebrow: 'Pricing', title: 'Free. No paid tiers.' },
   devices: { eyebrow: 'OEM / device makers', title: 'Ship devices that are AI-ready on day one' },
   security: { eyebrow: 'Security & privacy', title: 'Private by architecture' },
   about: { eyebrow: 'About', title: 'Useful AI should not require uploading your life' },
   changelog: { eyebrow: 'Changelog', title: 'What’s new' },
-  waitlist: { eyebrow: 'Private beta', title: 'Join the waitlist' },
   legal: { eyebrow: 'Legal', title: site.name },
   docs: { eyebrow: 'Documentation', title: 'Run a hub, connect your devices, call one API' },
 };

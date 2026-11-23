@@ -10,12 +10,11 @@ const pages: [string, RegExp][] = [
   ['/registry/devices/tcl-smart-tv-pro/', /TCL Smart TV Pro/],
   ['/registry/models/clip-l14-336/', /clip-l14-336/],
   ['/sandbox/', /Live demo: how the hub routes a request/],
-  ['/pricing/', /Free./],
+  ['/open-source/', /Open source and community/],
   ['/devices/', /For TV, set-top box and router makers/],
   ['/security/', /Security and privacy/],
   ['/about/', /About this project/],
   ['/changelog/', /Changelog/],
-  ['/waitlist/', /Join the private beta/],
   ['/legal/privacy/', /Privacy notice/],
   ['/download/', /Add a device as a node/],
   ['/legal/terms/', /Terms of use/],
@@ -89,7 +88,7 @@ test('security headers are set', async ({ request }) => {
 
 test('375 px wide: no horizontal page scroll on the main pages', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
-  for (const path of ['/', '/product/', '/download/', '/pricing/', '/about/', '/use-cases/', '/security/', '/devices/', '/registry/', '/sandbox/', '/changelog/', '/waitlist/', '/legal/privacy/', '/does-not-exist/']) {
+  for (const path of ['/', '/product/', '/download/', '/open-source/', '/about/', '/use-cases/', '/security/', '/devices/', '/registry/', '/sandbox/', '/changelog/', '/legal/privacy/', '/does-not-exist/']) {
     await page.goto(path);
     const width = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(width, path).toBeLessThanOrEqual(375);

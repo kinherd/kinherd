@@ -14,9 +14,8 @@ const { title, description, updated } = Astro.props;
   <PageHeader title={title} lead={`Last updated ${updated}.`} />
   <section class="container-page py-10">
     <div role="note" class="mb-8 max-w-2xl border-l-2 border-tweaks pl-4 text-[0.9375rem] text-muted">
-      <strong class="text-fg">A short, plain notice for a private beta.</strong> This is a self-hosted project run by an individual, not a
-      company. The notice says honestly what happens today; it will be replaced by full terms if the project ever becomes
-      a commercial product.
+      <strong class="text-fg">A short, plain notice.</strong> This is an open-source, self-hosted project. The notice says
+      honestly what happens today and is not reviewed legal advice.
     </div>
     <div class="prose-page"><slot /></div>
   </section>

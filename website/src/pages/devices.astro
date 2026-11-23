@@ -3,7 +3,6 @@
 import BaseLayout from '../layouts/BaseLayout.astro';
 import PageHeader from '../components/PageHeader.astro';
 import Section from '../components/Section.astro';
-import Button from '../components/Button.astro';
 
 const tv: [string, string, string][] = [
   ['EfficientNet-Lite4 int8', '22 ms', 'Invoke time on the MDLA NPU via NNAPI. 118 of 120 graph nodes run on the NPU; the two on the CPU are the input and output QUANTIZE ops (under 0.7 ms together).'],
@@ -58,9 +57,10 @@ const lessons: [string, string][] = [
 
   <Section title="Building the node into your devices" class="border-t border-line">
     <p class="max-w-2xl">
-      The software is free. Terms for shipping the node inside your own devices are not set yet; tell us about your device
-      line and we will get in touch.
+      The node is open source under Apache-2.0, so you can build it into your own devices. The
+      <a href="/docs/reference/node-protocol/" class="link">node protocol</a> and the
+      <a href="/docs/reference/model-package/" class="link">model package format</a> are documented, and questions and
+      patches are welcome through the <a href="/open-source/" class="link">project’s community channels</a>.
     </p>
-    <div class="mt-6"><Button href="/waitlist/?interest=oem">Contact us</Button></div>
   </Section>
 </BaseLayout>

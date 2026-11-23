@@ -13,10 +13,10 @@ export const mainNav: NavLink[] = [
   { href: '/sandbox/', label: 'Live demo' },
   { href: '/docs/getting-started/introduction/', label: 'Docs' },
   { href: '/download/', label: 'Download' },
-  { href: '/pricing/', label: 'Pricing' },
 ];
 
-export const ctaLink: NavLink = { href: '/waitlist/', label: 'Join the private beta' };
+/** The one pointer to the hosted service: a single small line in the footer (marketing and docs). */
+export const cloudLink: NavLink = { href: 'https://kinherd.com', label: 'Kinherd Cloud' };
 
 export const footerNav: { title: string; links: NavLink[] }[] = [
   {
@@ -27,7 +27,6 @@ export const footerNav: { title: string; links: NavLink[] }[] = [
       { href: '/registry/', label: 'Compatibility registry' },
       { href: '/sandbox/', label: 'Live demo' },
       { href: '/devices/', label: 'AI-ready devices (OEM)' },
-      { href: '/pricing/', label: 'Pricing' },
       { href: '/changelog/', label: 'Changelog' },
     ],
   },
@@ -49,7 +48,7 @@ export const footerNav: { title: string; links: NavLink[] }[] = [
     links: [
       { href: '/about/', label: 'About' },
       { href: '/security/', label: 'Security & privacy' },
-      { href: '/waitlist/', label: 'Contact & waitlist' },
+      { href: '/open-source/', label: 'Open source & community' },
     ],
   },
   {

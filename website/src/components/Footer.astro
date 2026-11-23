@@ -1,6 +1,6 @@
 ---
 // SPDX-License-Identifier: Apache-2.0
-import { footerNav } from '../lib/nav';
+import { footerNav, cloudLink } from '../lib/nav';
 import { site } from '../site.config';
 import Logo from './Logo.astro';
 const year = new Date().getFullYear();
@@ -33,7 +33,9 @@ const year = new Date().getFullYear();
   <div class="border-t border-line">
     <div class="container-page flex flex-col gap-1 py-5 text-xs text-muted sm:flex-row sm:justify-between">
       <p>© {year} {site.name}, {site.operator}.{site.workingName && ` ${site.name} is a working name.`}</p>
-      <p>A static site, served by the project’s own hub. Photos in the live demo stay in your browser.</p>
+      <p>
+        Don’t want to host it yourself? <a href={cloudLink.href} class="underline hover:text-fg">{cloudLink.label} →</a>
+      </p>
     </div>
   </div>
 </footer>

@@ -23,8 +23,8 @@ test('mobile menu opens, navigates and closes with Escape @mobile', async ({ pag
   await page.keyboard.press('Escape');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await toggle.click();
-  await page.getByRole('navigation', { name: 'Mobile' }).getByRole('link', { name: 'Pricing' }).click();
-  await expect(page).toHaveURL(/\/pricing\/$/);
+  await page.getByRole('navigation', { name: 'Mobile' }).getByRole('link', { name: 'Download' }).click();
+  await expect(page).toHaveURL(/\/download\/$/);
 });
 
 test('theme toggle switches and is shared with the docs', async ({ page }) => {
@@ -125,26 +125,6 @@ test('sandbox: the browser joins as a node and classifies a photo locally', asyn
   await expect(labels.locator('li')).toHaveCount(5);
   // the photo never left the browser: no request to another host, no upload
   expect(external).toEqual([]);
-});
-
-test('waitlist: validation, honeypot hidden, graceful error when the hub is down', async ({ page }) => {
-  let posted: unknown = null;
-  await gotoOk(page, '/waitlist/');
-  await page.getByRole('button', { name: 'Join the waitlist' }).click();
-  await expect(page.getByText('Enter your email address.')).toBeVisible();
-  await expect(page.getByLabel('Website')).toBeHidden();
-  await page.getByLabel(/Work or personal email/).fill('me@example.com');
-  await page.getByRole('checkbox').check();
-  await page.getByRole('button', { name: 'Join the waitlist' }).click();
-  await expect(page.getByTestId('waitlist-error')).toContainText('could not reach the server');
-  // now the hub answers
-  await page.route(hubApi('waitlist$'), async (r) => {
-    posted = r.request().postDataJSON();
-    await r.fulfill({ status: 202, contentType: 'application/json', body: '{"ok":true,"message":"Thanks, you are on the list."}' });
-  });
-  await page.getByRole('button', { name: 'Join the waitlist' }).click();
-  await expect(page.getByTestId('waitlist-success')).toBeVisible();
-  expect(posted).toEqual({ email: 'me@example.com', name: '', company: '', useCase: '', consent: true, website: '' });
 });
 
 test('download page links to the hub’s latest stable release files', async ({ page, problems }) => {

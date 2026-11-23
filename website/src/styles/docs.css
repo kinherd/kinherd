@@ -33,11 +33,6 @@
 .header-links a:hover {
   color: var(--sl-color-white);
 }
-.header-links a.header-cta {
-  color: var(--sl-color-text-accent);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
 @media (max-width: 72rem) {
   .header-links .hide-narrow {
     display: none;

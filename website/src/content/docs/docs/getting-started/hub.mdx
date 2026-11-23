@@ -80,7 +80,7 @@ WAF, rate limits) and a reverse proxy.
    `AIGW_TRUST_CF_CONNECTING_IP=true` if Cloudflare is in front. The hub believes `CF-Connecting-IP` only when the hop
    before the proxy is a Cloudflare address.
 
-6. **Allow the website:** add the website's origin to `AIGW_PUBLIC_ORIGINS` so its registry page and waitlist form can
+6. **Allow the website:** add the website's origin to `AIGW_PUBLIC_ORIGINS` so its registry page can
    call `/public/v1/*` (CORS is an exact-origin allow-list).
 
 </Steps>

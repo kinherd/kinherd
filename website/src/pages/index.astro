@@ -4,12 +4,10 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import Section from '../components/Section.astro';
 import Button from '../components/Button.astro';
 import CodeBlock from '../components/CodeBlock.astro';
-import Terminal from '../components/Terminal.astro';
 import StatusBadge from '../components/StatusBadge.astro';
 import { site } from '../site.config';
 import { snapshot, snapshotDate } from '../lib/snapshot';
 import { toRows, formatMs } from '../lib/registry';
-import { nodeSetup, nodeSetupCaption } from '../lib/terminal';
 
 // The measured rows quoted in the copy, in this order, straight from the registry snapshot (server/seed/registry.json).
 const picks: [string, string, string?][] = [
@@ -177,11 +175,12 @@ vec = hub.embeddings.create(model="clip-l14-336", input=[img]).data[0].embedding
     <div class="grid gap-10 lg:grid-cols-[1fr_17rem]">
       <div class="min-w-0">
         <p class="max-w-2xl">
-          On Linux, <code class="font-mono text-[0.9em]">curl -fsSL {site.hubUrl}/install.sh | sh</code> (with your own hub’s address in place of <code class="font-mono text-[0.9em]">{new URL(site.hubUrl).host}</code>) downloads the node,
-          checks it against the release’s signed checksums and pairs it. With a binary you built yourself, or on a Mac,
-          it is three commands. Each one is safe to run again.
+          A phone, a TV, a Linux box or a Mac becomes a node by pairing with your hub. The source and the releases are not
+          public yet, so there is nothing to download from this site today. When they are, the APKs and
+          <code class="font-mono text-[0.9em]">install.sh</code> come from the GitHub releases of
+          <code class="font-mono text-[0.9em]">kinherd/kinherd</code>. If you run your own hub, its dashboard gives you the
+          commands for your address: “Add device” for a phone or TV, “Add a Linux or Mac node” for a computer.
         </p>
-        <Terminal class="mt-5" lines={nodeSetup} caption={nodeSetupCaption} label="kinherd-node pair, install and up" />
       </div>
       <figure class="shot">
         <img
@@ -198,7 +197,7 @@ vec = hub.embeddings.create(model="clip-l14-336", input=[img]).data[0].embedding
       </figure>
     </div>
     <p class="mt-6 text-sm text-muted">
-      APKs and the installer are on the <a href="/download/" class="link">download page</a>. There is no TV screenshot
+      See the <a href="/download/" class="link">download page</a> for where releases will be. There is no TV screenshot
       here yet; the TV runs the same app.
     </p>
   </Section>

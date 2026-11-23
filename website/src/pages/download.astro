@@ -1,104 +1,39 @@
 ---
-// SPDX-License-Identifier: Apache-2.0
 import BaseLayout from '../layouts/BaseLayout.astro';
 import PageHeader from '../components/PageHeader.astro';
-import CodeBlock from '../components/CodeBlock.astro';
-import Terminal from '../components/Terminal.astro';
 import { site } from '../site.config';
-import { nodeSetup, nodeSetupCaption } from '../lib/terminal';
-
-// The hub serves its current stable release: /downloads/latest/<file> redirects to /downloads/<release>/<file>
-// (server/internal/server/releases.go). Relative links only when the site's origin is the hub's own; on a site-only
-// host such as kinherd.dev (web.siteOnlyHosts) /downloads/ is not served, so the links point at the hub's URL.
-const hub = new URL(site.hubUrl).origin === new URL(site.url).origin ? '' : site.hubUrl;
-const latest = (f: string) => `${hub}/downloads/latest/${f}`;
-const installCmd = `curl -fsSL ${site.hubUrl}/install.sh | sh   # ${site.hubUrl} stands for your hub's address`;
-const verifyCmd = `mkdir aigw-check && cd aigw-check
-for f in SHA256SUMS SHA256SUMS.sig app-litert2-release.apk; do
-  curl -fsSLO "${site.hubUrl}/downloads/latest/$f"
-done
-sed -n 2p SHA256SUMS.sig                 # the release these files belong to
-sha256sum --ignore-missing -c SHA256SUMS  # app-litert2-release.apk: OK`;
 ---
 
-<BaseLayout title="Download" description={`Install a ${site.name} node: the Android app, or one command for Linux.`} ogImage="default">
+<BaseLayout title="Download" description={`Where to get a ${site.name} node: the Android app and the Linux installer.`} ogImage="default">
   <PageHeader
     title="Add a device as a node"
-    lead="Your own hub serves the downloads: use your hub’s address wherever this page shows one. The project’s public release downloads are not published yet. You also need an account or a pairing code from the operator of your hub, which is you if you run it yourself."
+    lead="The source and the releases are not public yet, so there is nothing to download from this site today."
   />
 
-  <section class="container-page py-10" aria-labelledby="android-title">
-    <h2 id="android-title" class="text-2xl font-semibold tracking-tight">Android phones and TVs</h2>
-    <p class="mt-3 max-w-2xl">
-      The node app is not on the Play Store. It needs Android 11 or newer; there is no iOS version. Pick the build for
-      your device. The links use the example hub address {new URL(site.hubUrl).host}: swap in your own hub’s address
-      (it serves <code>/downloads/latest/</code> after you publish a release to it).
-    </p>
-    <div class="table-wrap mt-4">
-      <table class="data-table min-w-[32rem] max-w-3xl">
-        <thead><tr><th scope="col">File</th><th scope="col">For</th></tr></thead>
-        <tbody>
-          <tr>
-            <td><a class="link" href={latest('app-litert2-release.apk')} data-testid="apk-litert2">Phones and tablets (litert2 APK)</a></td>
-            <td>GPU and NPU through LiteRT. The right choice for most phones.</td>
-          </tr>
-          <tr>
-            <td><a class="link" href={latest('app-nnapi-release.apk')} data-testid="apk-nnapi">TVs and older devices (nnapi APK)</a></td>
-            <td>Uses Android’s NNAPI, for TVs and 32-bit devices.</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-    <div class="mt-5 max-w-2xl space-y-3 text-muted">
+  <section class="container-page py-10" aria-labelledby="when-title">
+    <div class="prose-page">
+      <h2 id="when-title" class="!mt-0">Where the downloads will be</h2>
       <p>
-        Android will ask you to allow installs from your browser, and Google Play Protect may warn about an app it does
-        not know. That is expected for an app installed outside the Play Store; check the download first (below) if you
-        want to be sure it is the published file.
+        When the project is published, the Android APKs and <code>install.sh</code> will come from the GitHub releases of <code>kinherd/kinherd</code>, signed and checksummed. This page will then link to them.
+      </p>
+      <h2>If you already run your own hub</h2>
+      <p>
+        Your hub gives you the exact commands and files for your own address, so you never copy an address from a web
+        page. In its dashboard, use <strong>Add device</strong> for a phone or a TV, and <strong>Add a Linux or Mac node</strong> for a computer. The Android app needs Android 11 or newer; there is no
+        iOS version, and the app is not on the Play Store.
       </p>
       <p>
-        Then pair it: scan the QR code or enter the pairing code from the hub’s dashboard
-        (<a class="link" href="/docs/getting-started/nodes/">Add nodes</a> in the docs).
+        How pairing works, with the commands written against a placeholder address: <a href="/docs/getting-started/nodes/">Add nodes</a> in the docs.
       </p>
     </div>
-  </section>
-
-  <section class="container-page border-t border-line py-10" aria-labelledby="linux-title">
-    <h2 id="linux-title" class="text-2xl font-semibold tracking-tight">Linux machines</h2>
-    <p class="mt-3 max-w-2xl">amd64 or arm64, installed as your own user (never root). One command installs and pairs with your hub (replace the address with your own hub’s):</p>
-    <CodeBlock lang="sh" code={installCmd} title="Terminal" class="mt-4 max-w-2xl" />
-    <div class="mt-4 max-w-2xl space-y-3 text-muted">
-      <p>
-        The script checks every file it downloads against the release’s signed checksums before installing. It prints a
-        code such as <code>K7TQ-3MZA</code>; the hub’s operator approves it on the dashboard. Prefer to read the script
-        first? <code class="break-all">curl -fsSL {site.hubUrl}/install.sh -o install.sh</code>, read it, then <code>sh install.sh</code>.
-      </p>
-      <p>
-        Chat models: install llama.cpp, then <code>kinherd-node up</code> finds your GGUF models and adds them.
-      </p>
-    </div>
-    <h3 class="mt-8 text-lg font-semibold">On a Mac, or with a binary you built</h3>
-    <p class="mt-2 max-w-2xl">
-      Three commands: <code>kinherd-node pair</code>, <code>kinherd-node install</code>, <code>kinherd-node up</code>
-      (<a class="link" href="/docs/getting-started/nodes/">Add nodes</a>). This is what they print:
-    </p>
-    <Terminal class="mt-4 max-w-4xl" lines={nodeSetup} caption={nodeSetupCaption} label="kinherd-node pair, install and up" />
   </section>
 
   <section class="container-page border-t border-line py-10" aria-labelledby="verify-title">
     <div class="prose-page">
-      <h2 id="verify-title" class="!mt-0">Verify a download</h2>
+      <h2 id="verify-title" class="!mt-0">Verify a release</h2>
       <p>
-        Every release has a <code>SHA256SUMS</code> file and its detached signature <code>SHA256SUMS.sig</code>, made with
-        the publisher’s key. Check a file against the sums:
-      </p>
-    </div>
-    <CodeBlock class="mt-4 max-w-3xl" lang="sh" code={verifyCmd} title="Terminal" />
-    <div class="prose-page mt-4">
-      <p>
-        Links: <a href={latest('SHA256SUMS')}>SHA256SUMS</a>, <a href={latest('SHA256SUMS.sig')}>SHA256SUMS.sig</a>. To
-        check the signature itself with <code>openssl</code> and the publisher key, follow “Checking install.sh before
-        running it” in <code>docs/UPDATES.md</code>. Installed nodes verify every update against the signed release
-        manifest on their own.
+        Every release is signed with the publisher key, and the Android app with a separate signing certificate. The
+        published fingerprints and how to check them are on the <a href="/security/release-keys/">release keys page</a>.
       </p>
     </div>
   </section>

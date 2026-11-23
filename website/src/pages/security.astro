@@ -43,6 +43,7 @@ const parts = [
     items: [
       'Model packages and recipes are signed with Ed25519 by a publisher key the hub and the node trust; the SHA-256 is checked before a package is served, and unknown manifest fields are rejected.',
       'Every release ships a signed SHA256SUMS. The hub checks the signature on upload, the installer checks it again on the device and refuses downgrades.',
+      'The publisher key and the Android signing certificate are listed on the release keys page.',
     ],
   },
   {
@@ -82,7 +83,7 @@ const siteItems = [
         ))
       }
     </div>
-    <p class="mt-8">Full details: <a class="link" href="/docs/reference/security-model/">the security model in the docs</a>.</p>
+    <p class="mt-8">Full details: <a class="link" href="/docs/reference/security-model/">the security model in the docs</a>. <a class="link" href="/security/release-keys/">Release keys</a>: the fingerprints to check a download against.</p>
   </Section>
 
   <Section title="What this site does with your data" class="border-t border-line">

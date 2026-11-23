@@ -127,15 +127,14 @@ test('sandbox: the browser joins as a node and classifies a photo locally', asyn
   expect(external).toEqual([]);
 });
 
-test('download page links to the hub’s latest stable release files', async ({ page, problems }) => {
-  // Absolute: the site's own host (kinherd.dev, a site-only host) does not serve /downloads/; the hub's host does.
+test('download page offers no links or install commands before publication', async ({ page, problems }) => {
   await gotoOk(page, '/download/');
-  await expect(page.getByTestId('apk-litert2')).toHaveAttribute('href', 'https://hub.example.com/downloads/latest/app-litert2-release.apk');
-  await expect(page.getByTestId('apk-nnapi')).toHaveAttribute('href', 'https://hub.example.com/downloads/latest/app-nnapi-release.apk');
-  await expect(page.getByRole('link', { name: 'SHA256SUMS.sig' })).toHaveAttribute('href', 'https://hub.example.com/downloads/latest/SHA256SUMS.sig');
-  await expect(page.getByText('curl -fsSL https://hub.example.com/install.sh | sh').first()).toBeVisible();
-  await expect(page.getByText(/Play Protect may warn/)).toBeVisible();
-  expect(problems).toEqual([]);
+  await expect(page.getByText('not public yet').first()).toBeVisible();
+  await expect(page.locator('a[href*="/downloads/"], a[href$=".apk"]')).toHaveCount(0);
+  await expect(page.getByText('install.sh | sh')).toHaveCount(0);
+  await expect(page.getByText('kinherd-node pair')).toHaveCount(0);
+  await gotoOk(page, '/security/release-keys/');
+  await expect(page.getByText('9f0a19140a5e6b4f').first()).toBeVisible();
 });
 
 test('docs search works (Pagefind under CSP)', async ({ page, problems }) => {

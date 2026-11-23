@@ -26,6 +26,12 @@ import dev.kinherd.app.trust.TrustedPublishers;
  */
 public final class AppUpdate {
     public static final String CHANNEL = "stable";
+
+    /**
+     * Whether an HTTP status from {@code GET /updates/manifest.json} means "this hub publishes no app updates" (a hub
+     * or Kinherd Cloud without a release store answers 404): not an error, the app is simply updated elsewhere.
+     */
+    public static boolean noReleases(int httpStatus) { return httpStatus == 404; }
     /** Largest manifest read. */
     public static final int MAX_MANIFEST = 256 * 1024;
     /** Largest APK accepted. */

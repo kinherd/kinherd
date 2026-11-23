@@ -38,7 +38,7 @@ import java.util.Map;
 final class GatewayStatusSource implements StatusSource {
     private final Context app;
     private JSONObject device;
-    private long confStamp = -1;
+    private String confStamp = "";
     private JSONObject conf = new JSONObject();
 
     GatewayStatusSource(Context ctx) { app = ctx.getApplicationContext(); }
@@ -48,7 +48,7 @@ final class GatewayStatusSource implements StatusSource {
         dev.kinherd.app.lifecycle.OwnerProtections.Decision d = g.decision();
         dev.kinherd.app.lifecycle.OwnerProtections.Sample s = g.sample();
         GatewayInput.Protections p = new GatewayInput.Protections();
-        p.serving = d.serving; p.reasons.addAll(d.reasons);
+        p.serving = d.serving; p.reasons.addAll(d.reasons); p.codes.addAll(d.codes);
         p.requireCharging = r.requireCharging; p.requireScreenOff = r.requireScreenOff; p.idleMinutes = r.idleMinutes; p.allowMetered = r.allowMetered;
         p.pauseAtThermal = r.pauseAtThermal > 0 ? dev.kinherd.app.lifecycle.OwnerProtections.THERMAL[r.pauseAtThermal] : null;
         p.hasBattery = s != null ? s.hasBattery : ProtectionMonitor.hasBattery(app);
@@ -208,9 +208,8 @@ final class GatewayStatusSource implements StatusSource {
 
     /** gateway.conf as JSON, re-parsed only when the file changed. */
     private JSONObject conf() {
-        File f = NodePairing.confFile(app);
-        long stamp = f.isFile() ? f.lastModified() ^ f.length() : 0;
-        if (stamp != confStamp) {
+        String stamp = dev.kinherd.app.config.ConfFile.stamp(NodePairing.confFile(app)); // edits here bump it; hand edits change the tuple
+        if (!stamp.equals(confStamp)) {
             confStamp = stamp;
             try { String t = NodePairing.readConf(app); conf = t.isEmpty() ? new JSONObject() : new JSONObject(t); }
             catch (Exception e) { conf = new JSONObject(); }

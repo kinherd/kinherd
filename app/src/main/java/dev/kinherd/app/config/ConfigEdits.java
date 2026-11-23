@@ -41,8 +41,7 @@ public final class ConfigEdits {
      * pairing payload pinned the hub's certificate) and no token (the token lives in the vault and is supplied as
      * {@code vaultToken} when the config is read). {@code trust} are publisher keys verified out of band (or
      * confirmed by the user); they are added to {@code trustedPublishers}, never replacing configured ones.
-     * {@code autoApplyRecipes} is set explicitly: callers pass true only when the publisher keys were verified out of
-     * band and the pairing was started on the device or by its owner's provisioning file.
+     * {@code autoApplyRecipes} is set explicitly, from {@link #autoApplyAfterPairing}.
      */
     public static Edit paired(String conf, String wsUrl, String certSha256, String hubName, JSONArray trust, boolean autoApplyRecipes,
                               String vaultToken, String defaultName) throws ConfigException {
@@ -71,6 +70,22 @@ public final class ConfigEdits {
         return validated(o, changed, new ArrayList<>(), vaultToken, defaultName);
     }
 
+    /** Whether {@code conf}'s {@code trustedPublishers} lists every keyId in {@code keys}. */
+    public static boolean trusts(String conf, JSONArray keys) {
+        try {
+            JSONArray cur = parse(conf).optJSONArray("trustedPublishers");
+            List<String> have = cur == null ? new ArrayList<>() : TrustedPublishers.parse(cur).keyIds();
+            for (int i = 0; i < keys.length(); i++) {
+                JSONObject k = keys.optJSONObject(i);
+                String id = k == null ? null : TrustedPublishers.parse(new JSONArray().put(k)).keyIds().get(0);
+                if (id == null || !have.contains(id)) return false;
+            }
+            return true;
+        } catch (ConfigException | IllegalArgumentException e) {
+            return false;
+        }
+    }
+
     /** Sets one top-level key (e.g. "autoApplyRecipes" after the user enabled it in the app). */
     public static Edit set(String conf, String key, Object value, String vaultToken, String defaultName) throws ConfigException {
         JSONObject o = parse(conf);
@@ -78,12 +93,32 @@ public final class ConfigEdits {
         return validated(o, new ArrayList<>(List.of(key)), new ArrayList<>(), vaultToken, defaultName);
     }
 
-    /** The config after a local pairing reset: no hub link (and no automatic recipes); not validated, it may not start. */
-    public static String resetPairing(String conf) throws ConfigException {
+    /**
+     * Whether automatic recipes are on after a pairing. The owner's choice wins and survives a reset and a re-pair:
+     * a value already in {@code conf} is kept, whatever the new hub offers. Only a provisioning file that says so
+     * ({@code fileAsks}, honoured when its publisher keys verified) sets it; a first pairing without a choice starts
+     * with automatic recipes off, and the owner turns them on in the app.
+     */
+    public static boolean autoApplyAfterPairing(String conf, boolean keysVerified, boolean fromFile, Boolean fileAsks) throws ConfigException {
+        if (fromFile && fileAsks != null) return keysVerified && fileAsks;
+        JSONObject o = parse(conf);
+        if (o.has("autoApplyRecipes")) return o.optBoolean("autoApplyRecipes", false);
+        return false;
+    }
+
+    /**
+     * The config after a local pairing reset: no hub link; not validated, it may not start. The owner's automatic
+     * recipes choice is kept for the next pairing. {@code forgetPublishers}: also drop the trusted publisher keys
+     * (and the trust-update state), so a key trusted for the old hub is never reused for the next one.
+     */
+    public static String resetPairing(String conf, boolean forgetPublishers) throws ConfigException {
         JSONObject o = parse(conf);
         o.remove("hub");
         o.remove("_pairedWith");
-        o.remove("autoApplyRecipes");
+        if (forgetPublishers) {
+            o.remove("trustedPublishers");
+            o.remove("_trust");
+        }
         try { return o.toString(2); } catch (JSONException e) { throw new IllegalStateException(e); }
     }
 

@@ -26,11 +26,16 @@ final class AndroidTrust {
         try {
             File conf = new File(app.getExternalFilesDir(null), "gateway.conf");
             if (!conf.isFile()) return;
-            String text = new String(Files.readAllBytes(conf.toPath()), StandardCharsets.UTF_8);
-            TrustEdits.Result r = TrustEdits.apply(text, frame, System.currentTimeMillis(), CoreHolder.vault(app).get(), android.os.Build.MODEL);
+            String vault = CoreHolder.vault(app).get();
+            TrustEdits.Result[] res = new TrustEdits.Result[1];
+            dev.kinherd.app.config.ConfFile.edit(conf, text -> { // under the gateway.conf lock
+                res[0] = TrustEdits.apply(text, frame, System.currentTimeMillis(), vault, android.os.Build.MODEL);
+                return res[0].text;
+            });
+            TrustEdits.Result r = res[0];
             for (String l : r.log) log.line(l);
             if (r.text == null) return;
-            AndroidRecipeEnv.writeAtomically(conf, r.text);
+            CoreHolder.recipes(app).trustChanged(); // queued behind this frame on the recipe worker
             GatewayCore old = CoreHolder.current();
             CoreHolder.reload(app);
             CoreHolder.awaitReplaced(old, RELOAD_WAIT_MS);

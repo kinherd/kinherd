@@ -114,7 +114,11 @@ public final class DeviceFlow {
             switch (a.error()) {
                 case "authorization_pending": continue;
                 case "slow_down": interval = Math.min(60, interval + SLOW_DOWN_STEP); continue;
-                case "access_denied": throw new PairingClient.PairingException("an admin denied this device on the hub", a.code);
+                // the hub's own words when it gives them (an account at its device limit used to answer access_denied)
+                case "device_limit": throw new PairingClient.PairingException("device_limit: " + (a.message().isEmpty()
+                        ? "this account has reached its device limit" : a.message()), a.code);
+                case "access_denied": throw new PairingClient.PairingException(a.message().isEmpty()
+                        ? "this device was denied on the hub" : "denied: " + a.message(), a.code);
                 case "expired_token": throw new PairingClient.PairingException("the authorization expired or was already used; start again", a.code);
                 default:
                     if (a.code >= 500 || a.code == 429) continue; // hub trouble or rate limit: keep polling

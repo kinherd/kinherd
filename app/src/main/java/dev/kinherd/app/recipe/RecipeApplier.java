@@ -36,6 +36,8 @@ import java.util.regex.Pattern;
 public final class RecipeApplier {
     public static final int RUNS = 10;
     public static final String APPLIED = "applied", FAILED = "failed", SKIPPED = "skipped";
+    /** Notes of a recipe refused because its signature did not verify against the trusted publisher keys. */
+    public static final String SIGNATURE_NOTE = "signature: ";
     private static final Pattern EXPECT_KEY = Pattern.compile("p(\\d{1,2})(Invoke|Total|Runner)?Ms", Pattern.CASE_INSENSITIVE);
 
     /** The node's side of each step; the Android implementation lives in the app, tests use fakes. */
@@ -94,7 +96,7 @@ public final class RecipeApplier {
         List<String> done = new ArrayList<>();
         env.progress(r, "checking signature");
         try { env.publishers().verify(r.doc); }
-        catch (TrustedPublishers.SignatureException e) { return new Outcome(FAILED, "signature: " + e.getMessage()); }
+        catch (TrustedPublishers.SignatureException e) { return new Outcome(FAILED, SIGNATURE_NOTE + e.getMessage()); }
         String why = RecipeMatcher.mismatch(r, env.device());
         if (why != null) return new Outcome(SKIPPED, "does not match this device: " + why);
         if (!"android".equals(r.adapter)) return new Outcome(SKIPPED, "needs adapter " + r.adapter + " (this node is android)");

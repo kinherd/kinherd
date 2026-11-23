@@ -125,6 +125,8 @@ public final class HubLink {
         default void lanEndpoints(List<NodeProtocol.LanEndpoint> eps) {}
         /** End-to-end sealing (docs/E2E.md): the node's job keys, or null when it takes no sealed jobs. */
         default dev.kinherd.app.sealing.NodeSealing sealing() { return null; }
+        /** The hub approved this node: a welcome without "pending", or the approval frame (on the reader thread). */
+        default void approved() {}
     }
 
     /** A job's HTTP-style answer. */
@@ -420,8 +422,12 @@ public final class HubLink {
             if (ok) try { backend.ticketKeys(((NodeProtocol.TicketKeys) m).keys); } catch (RuntimeException ignored) {}
         }
         else if (m instanceof NodeProtocol.Approval) {
-            synchronized (this) { if (s == socket && "approved".equals(((NodeProtocol.Approval) m).status)) pending = false; }
+            boolean now = false;
+            synchronized (this) {
+                if (s == socket && "approved".equals(((NodeProtocol.Approval) m).status) && pending) { pending = false; now = true; }
+            }
             fire();
+            if (now) try { backend.approved(); } catch (RuntimeException ignored) {}
         }
         else if ("jobKeyStatus".equals(m.type) && backend.sealing() != null) {
             try {
@@ -461,6 +467,7 @@ public final class HubLink {
             scheduleHeartbeat();
             scheduleFailback();
         }
+        if (!w.pending) try { backend.approved(); } catch (RuntimeException ignored) {}
         if (learned != null) try { backend.lanEndpoints(learned); } catch (RuntimeException ignored) {}
         try { backend.ticketKeys(w.ticketKeys); } catch (RuntimeException ignored) {}
         dev.kinherd.app.sealing.NodeSealing sealing = backend.sealing();

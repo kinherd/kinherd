@@ -15,6 +15,7 @@
         android:layout_marginTop="@dimen/space_2"
         android:hint="@string/pair_hub_label"
         app:helperText="@string/pair_hub_helper"
+        app:placeholderText="@string/brand_hub_placeholder"
         app:startIconDrawable="@drawable/ic_router">
 
         <com.google.android.material.textfield.TextInputEditText

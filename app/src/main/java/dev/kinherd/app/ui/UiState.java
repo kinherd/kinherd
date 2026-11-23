@@ -17,7 +17,7 @@ public final class UiState {
 
     public enum Tone { GOOD, BUSY, WARN, ERROR, NEUTRAL, INFO }
 
-    public enum Banner { SERVING, PENDING, CONNECTING, RECONNECTING, NO_NETWORK, TOKEN_REJECTED, PAUSED, STARTING, START_FAILED, HUB_MODE, LOCAL_ONLY }
+    public enum Banner { SERVING, PROTECTED, PENDING, CONNECTING, RECONNECTING, NO_NETWORK, TOKEN_REJECTED, PAUSED, STARTING, START_FAILED, HUB_MODE, LOCAL_ONLY }
 
     public enum LinkState { CONNECTED, PENDING, CONNECTING, RECONNECTING, OFFLINE, STOPPED }
 
@@ -27,6 +27,9 @@ public final class UiState {
     public enum JobPath { LOCAL, CLOUD, UNKNOWN }
 
     public enum RecipeChip { APPLIED, UPDATE, FAILED, APPLYING, QUEUED, NOT_APPLIED, SKIPPED, INTERRUPTED }
+
+    /** Why a recipe failed, when it can be said in plain words (the raw notes stay under Details). */
+    public enum RecipeProblem { NONE, UNTRUSTED_KEY, NOT_READY, DOWNLOAD, OTHER }
 
     public final Screen screen;
     public final Banner banner;
@@ -107,6 +110,8 @@ public final class UiState {
         public int idleMinutes;
         public String pauseAtThermal;
         public List<String> reasons;
+        /** The pause reasons as codes (translated in {@link Texts#pauseReason}), in the same order. */
+        public List<dev.kinherd.app.lifecycle.OwnerProtections.Reason> codes;
         public long resumeMinutes;
     }
 
@@ -136,6 +141,7 @@ public final class UiState {
         public String id, title, author, detail;
         public int version;
         public RecipeChip chip;
+        public RecipeProblem problem = RecipeProblem.NONE;
         public boolean canApply;
         public List<String> knownIssues, prerequisites;
     }

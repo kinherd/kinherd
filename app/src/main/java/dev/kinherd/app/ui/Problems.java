@@ -15,7 +15,7 @@ public final class Problems {
     public enum Link { NONE, NO_NETWORK, TOKEN_REJECTED, HUB_REFUSED, UNREACHABLE, TIMEOUT, TLS, REPLACED, PROTOCOL, OTHER }
 
     /** Pairing outcomes worth explaining. */
-    public enum Pairing { NONE, CODE_REJECTED, RATE_LIMITED, UNREACHABLE, DENIED, EXPIRED, OTHER_HUB, INVALID_HUB, INVALID_CODE, CANCELLED, DECLINED, OTHER }
+    public enum Pairing { NONE, CODE_REJECTED, RATE_LIMITED, UNREACHABLE, DENIED, DEVICE_LIMIT, EXPIRED, OTHER_HUB, INVALID_HUB, EXAMPLE_HUB, INVALID_CODE, CANCELLED, DECLINED, OTHER }
 
     public static Link link(String raw) {
         if (raw == null || raw.trim().isEmpty()) return Link.NONE;
@@ -38,13 +38,15 @@ public final class Problems {
         String s = raw.toLowerCase(Locale.ROOT);
         if (s.contains("cancelled")) return Pairing.CANCELLED;
         if (s.contains("declined")) return Pairing.DECLINED;
+        if (s.contains("device_limit") || s.contains("device limit")) return Pairing.DEVICE_LIMIT;
         if (s.contains("denied")) return Pairing.DENIED;
         if (s.contains("code is unknown") || s.contains("used or expired")) return Pairing.CODE_REJECTED;
         if (s.contains("expired")) return Pairing.EXPIRED;
         if (s.contains("too many attempts") || s.contains("http 429")) return Pairing.RATE_LIMITED;
         if (s.contains("is paired with") || s.contains("pinned the hub") || s.contains("points the node at")) return Pairing.OTHER_HUB;
         if (s.contains("cannot reach")) return Pairing.UNREACHABLE;
-        if (s.contains("hub:") && (s.contains("url") || s.contains("https"))) return Pairing.INVALID_HUB;
+        if (s.contains("hub:") && s.contains("example address")) return Pairing.EXAMPLE_HUB;
+        if (s.contains("hub:") && (s.contains("url") || s.contains("https") || s.contains("address"))) return Pairing.INVALID_HUB;
         if (s.contains("code:") || s.contains("pairing code is not json") || s.contains("keyid")) return Pairing.INVALID_CODE;
         return Pairing.OTHER;
     }

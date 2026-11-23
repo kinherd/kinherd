@@ -65,6 +65,15 @@ public final class RecipeStore {
         save();
     }
 
+    /** Drops the outcomes {@code drop} selects (so those recipes count as not applied again); returns their ids. */
+    public synchronized java.util.List<String> forget(java.util.function.Predicate<Outcome> drop) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (Map.Entry<String, Outcome> e : outcomes.entrySet()) if (drop.test(e.getValue())) out.add(e.getKey());
+        for (String id : out) outcomes.remove(id);
+        if (!out.isEmpty()) save();
+        return out;
+    }
+
     public synchronized Map<String, ModelTweaks> tweaks() { return Collections.unmodifiableMap(new LinkedHashMap<>(tweaks)); }
 
     public synchronized void putTweaks(String modelId, ModelTweaks t) {

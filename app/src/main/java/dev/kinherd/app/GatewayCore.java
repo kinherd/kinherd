@@ -210,11 +210,13 @@ final class GatewayCore {
                     log.line("hub link: LAN endpoints " + (eps.isEmpty() ? "none" : eps.toString()));
                 } catch (IOException | org.json.JSONException e) { log.line("hub link: saving the LAN endpoints failed: " + e.getMessage()); }
             }
-            // Owner protections (ProtectionGate.NODE): while paused the node offers no models, withdraws its direct
-            // advertisement and refuses jobs, like a paused Linux node; the link itself stays up.
+            // Owner protections (ProtectionGate.NODE): while paused the node still reports its installed models (so the
+            // hub can list and share them), says "serving": false in its protections (the hub routes only to serving
+            // nodes), withdraws its direct advertisement and refuses jobs; the link itself stays up.
             @Override public org.json.JSONObject protections() { return gate.json(); }
             @Override public org.json.JSONObject direct() { return direct == null ? null : gate.serving() ? direct.advert() : new org.json.JSONObject(); }
             @Override public org.json.JSONObject probe() { return dev.kinherd.app.probe.ProbeCache.latest(); }
+            @Override public void approved() { Runnable r = approvedHook; if (r != null) r.run(); }
             @Override public void ticketKeys(Map<String, byte[]> keys) {
                 if (direct == null) return;
                 direct.tickets.setKeys(keys == null ? Collections.emptyMap() : keys);
@@ -231,7 +233,7 @@ final class GatewayCore {
                 catch (NumberFormatException ignored) {}
                 return new HubLink.Answer(r.status, r.body, retry);
             }
-            @Override public org.json.JSONArray models() { return gate.serving() ? NodeProtocol.models(sched.snapshot()) : new org.json.JSONArray(); }
+            @Override public org.json.JSONArray models() { return NodeProtocol.models(sched.snapshot()); }
             @Override public int queue() {
                 int q = 0;
                 for (ModelStatus s : sched.snapshot()) q += s.queueDepth;
@@ -271,6 +273,9 @@ final class GatewayCore {
                     .put("message", "paused by the owner's protections: " + g.decision().reason())).toString();
         } catch (org.json.JSONException e) { throw new IllegalStateException(e); }
     }
+
+    /** Runs when the hub link reports this node approved (set by the service; null in tests). */
+    static volatile Runnable approvedHook;
 
     /** mDNS discovery for the hub link (Android NSD, set by CoreHolder; null in tests and without NSD). */
     static volatile HubLink.Discovery lanDiscovery;

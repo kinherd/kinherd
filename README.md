@@ -473,7 +473,7 @@ Model node (the TV) of a LAN hub on the phone, self-registering over HTTPS:
 | `keepAwake` | false | Hold the wake lock even on battery |
 | `requireSignature` | false | Reject packages not signed by a `trustedPublishers` key. Packages signed by a trusted key are always verified; packages from the hub always need a valid signature |
 | `trustedPublishers` | none | `[{"keyId": "<16 hex>", "publicKey": "<base64 of 32 bytes>"}]`: Ed25519 keys recipes and model packages must be signed with. `keyId` must equal the first 16 hex of SHA-256 of the key |
-| `autoApplyRecipes` | false (pairing writes it) | Apply matching hub recipes without a tap, once per recipe version. Pairing sets it true only when the publisher keys were verified out of band |
+| `autoApplyRecipes` | false | Apply matching hub recipes without a tap, once per recipe version. The owner's choice (Settings in the app); pairing never turns it on, a re-pairing keeps it, and only a provisioning file that asks for it sets it true |
 | `direct` | true for a websocket-linked node, else false | Serve ticketed runs from LAN clients on the node's own HTTPS port (see *Direct connections*); only with a websocket `hub` link |
 | `directPort` | 9443 | 1024–65535, must differ from `port` when listening (8443 clashes with Google Cast on TVs) |
 | `headless` | false | No screen: pairing only by provisioning file or device authorization (also assumed when the device has no display) |

@@ -117,6 +117,18 @@ public final class PairingPayload {
     /** Device authorization flow (no code) against {@code hub}. */
     public static PairingPayload deviceFlow(String hub) { return of(hub, null, true); }
 
+    /**
+     * A hub address typed by hand (code entry or "Show me a code"): refuses an empty field and the documentation's
+     * example hosts before anything is contacted, so a placeholder never turns into a DNS timeout.
+     */
+    public static void requireTypedHub(String hub) {
+        String h = hub == null ? "" : hub.trim();
+        if (h.isEmpty()) throw new IllegalArgumentException("hub: enter the hub's address (an https URL)");
+        String host = h.replaceFirst("^[A-Za-z][A-Za-z0-9+.-]*://", "").replaceFirst("[:/].*$", "").toLowerCase(Locale.ROOT);
+        if (host.equals("example") || host.endsWith(".example") || host.matches("(.+\\.)?example\\.(com|org|net)"))
+            throw new IllegalArgumentException("hub: " + host + " is an example address, not a hub");
+    }
+
     /** Accepts a whole payload (JSON), a code with a separately typed hub, or an empty code (device flow). */
     public static PairingPayload fromInput(String hub, String codeOrJson) {
         String v = codeOrJson == null ? "" : codeOrJson.trim();

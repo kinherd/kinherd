@@ -25,6 +25,11 @@ public final class PublisherRecovery {
         SKIPPED,
         /** The hub could not be reached: not counted, tried again at the next start. */
         OFFLINE,
+        /**
+         * The hub has not approved this device yet ({@code node_pending}): not counted, asked again as soon as the
+         * hub link reports the approval (a hosted account approves after the pairing, so the first ask comes too early).
+         */
+        PENDING_APPROVAL,
         /** The hub answered with an error status or a body that is not a publisher list. */
         REFUSED,
         /** The hub trusts no publisher key. */
@@ -40,6 +45,17 @@ public final class PublisherRecovery {
     public static boolean shouldFetch(boolean paired, boolean headless, boolean linked, int trustedCount, int offersOnRecord,
                                       boolean triedThisStart, boolean force) {
         return paired && !headless && linked && trustedCount == 0 && offersOnRecord == 0 && (force || !triedThisStart);
+    }
+
+    /** Whether an answer to {@code GET /v1/publishers} means "not approved yet" (403 {@code node_pending}). */
+    public static boolean pendingApproval(int status, String body) {
+        if (status != 403 || body == null) return false;
+        try {
+            JSONObject e = new JSONObject(body).optJSONObject("error");
+            return e != null && "node_pending".equals(e.optString("code"));
+        } catch (JSONException x) {
+            return false;
+        }
     }
 
     /**

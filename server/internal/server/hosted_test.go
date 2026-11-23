@@ -208,3 +208,47 @@ func TestHostedListsModels(t *testing.T) {
 		t.Fatalf("GET /v1/models in hosted mode: %d %s", r.status, r.body)
 	}
 }
+
+// Hosted mode with the credits market (docs/CREDITS.md): sealed requests only, on the same hub. Plaintext stays
+// refused for every device, a sealed request to another account's shared device is priced from the table, and
+// direct tickets never go to a priced device.
+func TestHostedCreditsMarket(t *testing.T) {
+	e := newEnv(t, func(c *config.Config) {
+		h := config.HostedDefaults()
+		c.Hosted, c.LAN, c.Audit = true, h.LAN, h.Audit
+		c.Market.Enabled, c.Market.PriceTable = true, true
+		c.Market.MinPrice, c.Market.MaxPrice, c.Market.FeePercent = 1, 100, 15
+		c.Nodes.AllowHTTPSNodes = true
+	})
+	l := newMarketLedger(e.st)
+	l.ignoreNetwork = true
+	e.srv.ledger = l
+	e.pushTable(exampleTable)
+	bob, carol := e.owner("bob"), e.owner("carol")
+	bobKey := e.ownerKey("bob-app", "client", bob)
+	var seen []protocol.Run
+	job, _ := e.sealedNode(carol, "carol.tv", fakenode.Options{Seen: func(r protocol.Run) { seen = append(seen, r) }})
+	e.share("carol.tv", "stub-embed")
+	e.grant(bob, "10")
+	for _, p := range []string{"/v1/models/stub-embed/run", "/v1/embed", "/openai/v1/embeddings"} {
+		if r := e.do("POST", p, bobKey, jpegBytes(t), "Content-Type", "image/jpeg"); r.status != http.StatusPreconditionFailed {
+			t.Fatalf("plaintext %s: %d %s", p, r.status, r.body)
+		}
+	}
+	if len(seen) != 0 {
+		t.Fatal("plaintext reached a device")
+	}
+	if _, ks, r := e.sealingKeys(bobKey, "stub-embed"); len(ks) != 1 || ks[0].Price["credits"] == nil {
+		t.Fatalf("keys: %s", r.body)
+	}
+	r, a := e.sealedRunTo(bobKey, "stub-embed", "carol.tv", job, 100)
+	if r.status != 200 || a["charged"] != 1.0 || len(seen) != 1 || !strings.HasPrefix(seen[0].ContentType, "application/aigw-sealed") {
+		t.Fatalf("sealed priced run: %d %s", r.status, r.body)
+	}
+	if r := e.do("POST", "/v1/route", bobKey, []byte(`{"model":"stub-embed"}`)); strings.Contains(string(r.body), `"type":"direct"`) {
+		t.Fatalf("priced direct ticket in hosted mode: %s", r.body)
+	}
+	if _, body := adminDashboard(t, e, "/admin"); !strings.Contains(body, "sealed only, fixed prices") {
+		t.Fatal("the dashboard does not show the hosted market")
+	}
+}

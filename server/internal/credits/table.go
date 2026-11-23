@@ -212,3 +212,20 @@ func (t PriceTable) PricesOf() map[string]Prices {
 	}
 	return out
 }
+
+// Table is the stored wire form read back as a table, without checking it again (ParseTable checked it when it
+// was pushed). A missing effectiveAt is the zero time.
+func (j TableJSON) Table() PriceTable {
+	t := PriceTable{Version: j.Version, Multipliers: map[SizeClass]int64{}, Max: j.MaxPrice, Welcome: j.WelcomeGrant,
+		Models: map[string]Micro{}}
+	if j.EffectiveAt != nil {
+		t.EffectiveAt = j.EffectiveAt.UTC()
+	}
+	for c, m := range j.SizeMultipliers {
+		t.Multipliers[c] = m
+	}
+	for id, p := range j.Models {
+		t.Models[id] = p
+	}
+	return t
+}

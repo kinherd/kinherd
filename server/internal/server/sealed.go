@@ -196,6 +196,10 @@ func (s *Server) sealingKeysAPI(w http.ResponseWriter, r *http.Request, p *auth.
 		return
 	}
 	ri.model = id
+	if s.creditsMode() {
+		s.creditSealingKeys(w, ri, id) // credits_market.go: tier order, a price per bundle
+		return
+	}
 	keys := []map[string]any{}
 	for _, name := range s.sealingOffers(ri, id) {
 		jk := s.nodes.JobKey(name)

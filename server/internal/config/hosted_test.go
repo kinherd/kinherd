@@ -59,7 +59,7 @@ func TestHostedRefusesIncompatibleSettings(t *testing.T) {
 		{map[string]string{"AIGW_LAN_LISTEN": ":8443"}, "lan.listen"},
 		{map[string]string{"AIGW_LAN_LISTEN": "auto"}, "lan.listen"},
 		{map[string]string{"AIGW_MDNS": "on"}, "lan.mdns"},
-		{map[string]string{"AIGW_MARKETPLACE": "on"}, "the marketplace"},
+		{map[string]string{"AIGW_MARKETPLACE": "on"}, "the marketplace needs market.priceTable"},
 		{map[string]string{"AIGW_AUDIT_JSONL": "/tmp/a.jsonl"}, "audit.jsonlPath"},
 		{map[string]string{"AIGW_AUDIT_RETENTION_DAYS": "0"}, "audit.retentionDays"},
 		{map[string]string{"AIGW_USAGE_RETENTION_DAYS": "0"}, "audit.usageDays"},
@@ -70,6 +70,11 @@ func TestHostedRefusesIncompatibleSettings(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "hosted: "+tc.want) {
 			t.Errorf("%v: want a hosted %s error, got %v", tc.env, tc.want, err)
 		}
+	}
+	// The credits market (docs/CREDITS.md) is the one market a hosted hub may run: fixed prices, sealed only.
+	c, err := Load("", envMap(map[string]string{"AIGW_HOSTED": "true", "AIGW_MARKETPLACE": "on", "AIGW_MARKET_PRICE_TABLE": "1"}))
+	if err != nil || !c.Market.Enabled || !c.Market.PriceTable {
+		t.Fatalf("hosted credits market: %v", err)
 	}
 	p := filepath.Join(t.TempDir(), "c.yaml")
 	os.WriteFile(p, []byte("hosted: true\nopenai:\n  providers:\n    - {name: up, baseURL: \"https://api.example.com/v1\", allowAccounts: true}\n"), 0o600)

@@ -15,9 +15,10 @@ import (
 // Hosted mode (hosted: true, AIGW_HOSTED=1; docs/SERVER.md, "Hosted mode") is for a hub that serves the accounts of
 // people who do not run it: the hub must never see a payload. Every route that carries a request body to a node
 // refuses plaintext with 412 sealing_required, the plaintext OpenAI- and Anthropic-compatible APIs are off (the hub
-// would have to read and translate the body), stored client addresses are truncated, and the LAN listener, mDNS,
-// the marketplace and audit.jsonl are off (config.validHosted). The refusals sit at the entry of each API and again
-// at runOn, the one place every relayed body passes, so a route added later cannot relay plaintext either.
+// would have to read and translate the body), stored client addresses are truncated, the LAN listener, mDNS and
+// audit.jsonl are off, and the marketplace runs only with fixed prices (config.validHosted). The refusals sit at the
+// entry of each API and again at runOn, the one place every relayed body passes, so a route added later cannot relay
+// plaintext either.
 
 // sealingPointer is what a refused client is told to do instead.
 const sealingPointer = "this hub runs in hosted mode and relays sealed requests only: fetch the node's job key " +
@@ -50,13 +51,17 @@ func (s *Server) hostedFeatures() []hostedFeature {
 		return nil
 	}
 	a := s.cfg.Audit
+	market := "off"
+	if s.creditsMode() { // config.validHosted allows the market in hosted mode only with the price table
+		market = "sealed only, fixed prices (docs/CREDITS.md)"
+	}
 	return []hostedFeature{
 		{"Unsealed relay (native run API, /v1/embed)", "off: 412 sealing_required"},
 		{"OpenAI-compatible API (/openai/v1)", "off: 412 sealing_required, use a sealing proxy"},
 		{"Anthropic-compatible API (/anthropic/v1)", "off: 412 sealing_required, use a sealing proxy"},
 		{"Sealed relay and direct tickets", "on"},
 		{"LAN listener and mDNS", "off"},
-		{"Marketplace", "off"},
+		{"Marketplace", market},
 		{"audit.jsonl", "off"},
 		{"Client IPs in the audit log, account events, sessions and the log", "truncated to /24 (IPv4) or /48 (IPv6)"},
 		{"Retention", strconv.Itoa(a.RetentionDays) + " days audit, " + strconv.Itoa(a.UsageDays) + " days daily usage, " + strconv.Itoa(a.AccountEventsDays) + " days account events"},

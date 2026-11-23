@@ -36,7 +36,8 @@ This builds on the marketplace (wallet, holds, double-entry ledger, listings, pl
 | `market.pairSharePercent` | `AIGW_MARKET_PAIR_SHARE_PERCENT` | 0 | share of that cap one buyer can pay one seller per day |
 | `market.nodeInFlight` | `AIGW_MARKET_NODE_IN_FLIGHT` | 0 | other owners' requests one node serves at once (0: no extra cap) |
 
-Credits mode is `market.enabled` and `market.priceTable` together.
+Credits mode is `market.enabled` and `market.priceTable` together. In hosted mode (`hosted: true`) the market is
+allowed only in credits mode: startup refuses `market.enabled` without `market.priceTable`.
 
 ## Size classes and prices
 
@@ -63,14 +64,18 @@ A request's size class comes from its body size (for a sealed request, the envel
 - `welcomeGrant` is what a new account receives (0: nothing), once per account (ref `welcome:<owner>`).
 - A table applies to holds placed at or after its `effectiveAt`; a hold keeps the price it was reserved at.
 - Pushing the same `version` with the same content again answers `200` with `"duplicate": true`; the same
-  `version` with other content is `409 conflict`.
+  `version` with other content is `409 conflict`. A push without `effectiveAt` of a version that is already stored
+  keeps the stored `effectiveAt`, so pushing an unchanged table again is a duplicate.
+- A push is accepted while credits mode is off, so a table can be in place before the mode is turned on. Every
+  stored version records one `credits.prices` event.
 
 Answer: `200 {"version", "effectiveAt", "duplicate", "prices": {"<model>": {"S", "M", "L"}}}`.
 `GET /v1/admin/credits/prices` (scope `credits:read`) answers the current table in the same form plus `"tables"`
 (the newest ten versions with their `effectiveAt`).
 
 A priced listing of a model the current table has no price for is not offered. In price-table mode a listing's own
-`price` and `pricePerSecond` are ignored: an owner only turns a device × model on or off for the market.
+`price` and `pricePerSecond` are ignored (stored as 0): an owner only turns a device × model on or off for the
+market, and `visibility: "market"` is refused (`400`) for a model without a table price.
 
 ## Routing
 
@@ -98,8 +103,19 @@ affordable, the answer is
 the cheapest shared device and you have <available> available; your own devices run <model> for free"}}
 ```
 
-In hosted mode plaintext stays refused everywhere (`412 sealing_required`), and direct tickets (`/v1/route`) offer
-tiers 1 and 2 only: a priced request always goes through the hub's relay, which is what sees its size.
+The hold is settled when the node answered `200` with a sealed answer (the hub checks the envelope's framing, it
+cannot open it) and released (`not_served`) on anything else: a node error, a lost node, a timeout or an answer that
+is not sealed. The answer keeps `"price"` (`credits`, `sizeClass`, `priceVersion`) and `"charged"` (0 when the hold
+was released). When the ledger cannot settle, the hold is released and the answer is `503 unavailable`.
+
+- Plaintext never reaches another account's device: in credits mode a plaintext request uses tiers 1 and 2 only,
+  and when only priced devices could serve it the answer is `412 sealing_required`. In hosted mode plaintext stays
+  refused everywhere.
+- Direct tickets (`/v1/route`) are issued for tiers 1 and 2 only: a priced request always goes through the hub's
+  relay, which is what sees its size. The relay candidate carries the price of the first offer.
+- `market.nodeInFlight` counts other accounts' priced requests a node is serving; a node at the cap is left out of
+  `GET /v1/sealing/keys`, and a request addressed to it answers `429 busy` with `Retry-After`.
+- A key of reach `own`, the admin key and operator keys never use tier 3.
 
 ## Holds
 
@@ -152,6 +168,10 @@ sealed answers and reports each result with `POST /v1/admin/credits/canary` (sco
 A result with `"ok": false` freezes the node (actor `canary`, the probe's reason). The prober decides what counts
 as wrong, including a latency far below the registry's p50 for the model. The prober's requests are charged like
 any other.
+
+A frozen node leaves tier 3 at once: `GET /v1/sealing/keys` stops listing it for other accounts and a request
+addressed to it is refused before anything is reserved; its owner keeps using it for free. Its pending earnings stop
+maturing, and the operator can reverse them (`POST /v1/admin/credits/reversals`) or lift the freeze.
 
 ## Ledger schema
 

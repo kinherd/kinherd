@@ -47,6 +47,12 @@ type marketCache struct {
 	mu       sync.Mutex
 	owners   map[int64]ownerEntry
 	registry map[string]registryEntry
+	// The price table in force (credits_prices.go), read again after pricesExp.
+	prices    credits.PriceTable
+	pricesOK  bool
+	pricesExp time.Time
+	// inFlight counts other owners' credit requests per node (market.nodeInFlight, credits_market.go).
+	inFlight map[string]int
 }
 
 type ownerEntry struct {
@@ -170,7 +176,9 @@ type offer struct {
 	rank      int
 	modelVer  string
 	modelInfo protocol.Model
-	lan       bool // the node's link to the hub is on the LAN (nodes.Candidate.LAN)
+	lan       bool  // the node's link to the hub is on the LAN (nodes.Candidate.LAN)
+	keyID     int64 // the node's key id
+	tier      int   // credits mode: tierOwn, tierShared or tierPriced (credits_market.go); 0 otherwise
 }
 
 func (o offer) listingID() any {
@@ -239,6 +247,9 @@ func (s *Server) buyerOf(ri *reqInfo) buyer {
 // buyer's preference. It fails with model_not_found when the buyer may use none, max_price_exceeded when every
 // visible one costs more than maxPrice.
 func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *apierr.Code, string) {
+	if s.creditsMode() {
+		return s.creditOffers(b, id, cands) // credits_market.go: own, group-shared, then priced from the table
+	}
 	ls, err := s.st.ListingsForModel(id)
 	if err != nil {
 		c := apierr.Unavailable
@@ -436,6 +447,9 @@ func (s *Server) settleRelay(ref string, served *offer, ok bool, d time.Duration
 
 // routeMarket is route() with the marketplace: eligible listings only, credits held around the run.
 func (s *Server) routeMarket(ctx context.Context, ri *reqInfo, id, ct string, body []byte) (routed, *apierr.Code, string, int) {
+	if s.creditsMode() {
+		return s.routeCredits(ctx, ri, id, ct, body) // credits_market.go
+	}
 	b := s.buyerOf(ri)
 	os, code, msg := s.offers(b, id, s.nodes.Candidates(id))
 	if code != nil {
@@ -524,6 +538,7 @@ func (s *Server) sweepHolds(now time.Time) int {
 		slog.Error("expiring holds failed", "err", err)
 	} else if n > 0 {
 		slog.Info("expired holds refunded", "holds", n)
+		s.creditsNudge()
 	}
 	return n
 }
@@ -708,6 +723,21 @@ func (s *Server) applyListing(p *auth.Principal, in listingInput) (store.Listing
 	}
 	if cur.Visibility != store.VisibilityPrivate && cur.Visibility != store.VisibilityMarket {
 		return bad(apierr.BadRequest, `visibility: "private" or "market"`)
+	}
+	if s.creditsMode() { // prices come from the table (docs/CREDITS.md): an owner only turns a device × model on or off
+		cur.Price, cur.PerSecond = 0, 0
+		if cur.Visibility == store.VisibilityMarket {
+			t, ok := s.priceTable(time.Now())
+			if _, priced := t.Price(in.Model, credits.SizeS); !ok || !priced {
+				return bad(apierr.BadRequest, fmt.Sprintf("%s has no price in this hub's price table; it can only be shared for credits once it has one", in.Model))
+			}
+		}
+		cur.Owner = owner
+		l, err := s.st.UpsertListing(cur)
+		if err != nil {
+			return bad(apierr.BadRequest, err.Error())
+		}
+		return l, nil, ""
 	}
 	lo, hi := s.cfg.Market.Limits(in.Model)
 	minP, maxP := credits.FromFloat(lo), credits.FromFloat(hi)
@@ -1019,10 +1049,21 @@ func (s *Server) publicMarket() any {
 	for _, n := range s.nodes.Snapshot() {
 		snap[n.Name] = n
 	}
+	table, credited := credits.PriceTable{}, s.creditsMode()
+	if credited {
+		table, credited = s.priceTable(time.Now())
+	}
 	for _, l := range ls {
 		n, ok := snap[l.Node]
 		if !ok || !n.Online || n.Pending || n.Protections == nil || s.ownerOfKey(n.KeyID) != l.Owner {
 			continue
+		}
+		if s.creditsMode() { // prices come from the table (size S); a model without one is not offered
+			p, ok := table.Price(l.Model, credits.SizeS)
+			if !credited || !ok {
+				continue
+			}
+			l.Price = p
 		}
 		var mo *protocol.Model
 		for i := range n.Models {

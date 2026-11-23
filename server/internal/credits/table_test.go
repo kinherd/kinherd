@@ -72,3 +72,22 @@ func TestSplit(t *testing.T) {
 		t.Error("pair cap")
 	}
 }
+
+func TestTableJSONRoundTrip(t *testing.T) {
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	in, err := ParseTable([]byte(`{"version":"v1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"welcomeGrant":20,"models":{"a":1,"b":10}}`),
+		Unit, 100*Unit, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := in.JSON().Table()
+	if out.Version != "v1" || !out.EffectiveAt.Equal(now) || out.Max != 100*Unit || out.Welcome != 20*Unit || out.Multipliers[SizeL] != 16 {
+		t.Fatalf("round trip %+v", out)
+	}
+	if p, _ := out.Price("b", SizeL); p != 100*Unit {
+		t.Fatalf("capped L price %s", p)
+	}
+	if p, _ := out.Price("a", SizeM); p != 4*Unit || out.Cheapest(SizeS) != Unit {
+		t.Fatalf("M %s cheapest %s", p, out.Cheapest(SizeS))
+	}
+}

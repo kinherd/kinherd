@@ -467,7 +467,9 @@ Pending (unapproved) node keys may only connect; everything else answers 403 `no
 Details, pricing formula and examples: MARKETPLACE.md. **Off by default and frozen**
 (`market.enabled` / `AIGW_MARKETPLACE`): while off, keys only reach their own owner's nodes and
 `/public/v1/market` and `/v1/earnings` answer 403 `market_disabled`. With it on, a key also needs
-`"reach": "market"` (default `own`) to use other owners' listings.
+`"reach": "market"` (default `own`) to use other owners' listings. With `market.priceTable` on as well (credits
+mode, [CREDITS.md](CREDITS.md)) prices come from one table the operator pushes, other owners' devices take sealed
+requests only, and the market may run in hosted mode.
 
 | Method | Path | Key | Notes |
 |---|---|---|---|
@@ -868,11 +870,11 @@ The hub then never sees a payload: it authenticates, routes, counts and relays s
 | `/openai/v1/*` (chat, embeddings, responses, models) | off | 412 `sealing_required` (OpenAI error shape): use a local sealing proxy |
 | `/anthropic/v1/*` (messages, count_tokens, models) | off | 412 `sealing_required` (Anthropic error shape) |
 | Upstream providers (`openai.providers`) | off for every key | 412; `allowAccounts: true` is refused at startup |
-| `POST /v1/route` and direct tickets | on: the body goes from the client to the node, never through the hub | the `relay` candidate carries `"sealedOnly": true` |
+| `POST /v1/route` and direct tickets | on: the body goes from the client to the node, never through the hub; with the credits market, tickets only for the account's own and group-shared devices (a priced request goes through the relay) | the `relay` candidate carries `"sealedOnly": true` |
 | Trusted groups (shared devices) | on, sealed only (same relay path) | 412 for plaintext |
 | Any relayed body | `runOn`, which every relay passes, refuses plaintext again, so no route can bypass the check | 412 |
 | LAN listener, `lan.urls`, mDNS | off | startup refuses `lan.listen` other than `off`, `lan.urls`, `lan.mdns`; the LAN handler answers 404 |
-| Marketplace | off | startup refuses `market.enabled` |
+| Marketplace | only as the credits market ([CREDITS.md](CREDITS.md)): fixed prices from the pushed table, sealed requests only, on this hub; plaintext never reaches another account's device | startup refuses `market.enabled` without `market.priceTable` |
 | `audit.jsonl` | off | startup refuses `audit.jsonlPath` |
 | Client IPs | stored as the /24 (IPv4) or /48 (IPv6) network in the audit log, account events, sessions, device requests and log lines | |
 | LAN client detection | off: a request is never "client on the owner's LAN", whatever its address (a private address only means a path around the public front), so local-only keys are served on no path and the indicator never shows `hub-lan` | |
@@ -984,6 +986,7 @@ are reported at once. The annotated file with every option and its default is
 | `market.watts` | | `{npu: 2, gpu: 5, cpu: 4}` | power draw while serving, for the energy part |
 | `market.eurPerKWh` | `AIGW_MARKET_EUR_PER_KWH` | `0.25` | electricity price |
 | `market.creditsPerEuro` | | `100` | converts the energy cost to credits (1 credit ≈ €0.01) |
+| `market.priceTable`, `market.earnPendingHours`, `market.earnPendingYoungDays`, `market.youngAccountDays`, `market.maxEarnPerDay`, `market.pairSharePercent`, `market.nodeInFlight` | `AIGW_MARKET_PRICE_TABLE`, `AIGW_MARKET_EARN_PENDING_HOURS`, … | off / `0` | credits mode: prices from the pushed table, pending earnings, earn caps and the per-node in-flight cap ([CREDITS.md](CREDITS.md), "Configuration"); `market.priceTable` is required for the market in hosted mode |
 | `market.holdGraceSeconds` | `AIGW_MARKET_HOLD_GRACE_SECONDS` | `120` | the unused rest of a direct-ticket hold is refunded this long after the ticket expires (30 s – 48 h; replaces `holdGraceHours`); later usage reports are charged afresh only if verified and covered (MARKETPLACE.md) |
 | `tokens.maxPerRequest` | `AIGW_TOKENS_MAX_PER_REQUEST` | `32768` | most tokens one node usage report counts against token limits (1–100000000) |
 | `alerts.allowPrivateWebhooks` | `AIGW_ALERTS_ALLOW_PRIVATE_WEBHOOKS` | `false` | development only: budget alert webhooks and the events webhook may use `http` and private/loopback hosts (SSRF risk in production: any account could aim its alerts at internal services) |

@@ -1084,8 +1084,8 @@ func (c *Config) validHosted(bad func(string, ...any)) {
 	if c.LAN.MDNS {
 		bad("hosted: lan.mdns must be off")
 	}
-	if c.Market.Enabled {
-		bad("hosted: the marketplace must be off")
+	if c.Market.Enabled && !c.Market.PriceTable { // docs/CREDITS.md: sealed requests only, prices from the table
+		bad("hosted: the marketplace needs market.priceTable")
 	}
 	if c.Audit.JSONLPath != "" {
 		bad("hosted: audit.jsonlPath must be empty (no audit.jsonl)")

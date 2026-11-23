@@ -359,6 +359,9 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 			if !eligible || o.shared { // devices shared in trusted groups are relay only (docs/GROUPS.md): no LAN
 				continue // address or client IP exchanged, and nothing outlives the share
 			}
+			if o.tier == tierPriced { // credits mode: a priced request goes through the relay, which sees its size class
+				continue
+			}
 			if m, near := directMatch(dn, addrs, clientIP, s.cfg.Direct.AllowCrossSite); m != "" {
 				if p.Local && !keepPrivate(dn, near) { // local only: private LAN endpoints only (local.go)
 					continue
@@ -508,7 +511,11 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 		relay, _, _ = localRelayOffers(ri, id, offers)
 	}
 	if len(relay) > 0 {
-		c := map[string]any{"type": "relay", "url": s.hubBase(r) + "/v1/models/" + id + "/run", "price": relay[0].priceJSON(),
+		price := relay[0].priceJSON()
+		if s.creditsMode() {
+			price = creditPriceJSON(relay[0], "", "")
+		}
+		c := map[string]any{"type": "relay", "url": s.hubBase(r) + "/v1/models/" + id + "/run", "price": price,
 			"path": nodes.RunPath(ri.lan, relay[0].lan)}
 		if s.cfg.Hosted { // hosted.go: the relay takes sealed bodies only
 			c["sealedOnly"] = true

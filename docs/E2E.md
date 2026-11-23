@@ -127,7 +127,8 @@ HTTP media type: **`application/aigw-sealed`** (parameters ignored). Everything 
 - AAD = `envelope[0:14]` ‖ `"aigw-req-v1"` ‖ 0x00 ‖ *node* ‖ 0x00 ‖ *model* ‖ 0x00 ‖ *jti* (UTF-8, none may contain
   NUL), where *node* is the node's name (the `node` of its welcome, as `/v1/sealing/keys` and `/v1/route` report
   it), *model* the model id of the URL, and *jti* the ticket's `jti` on a direct call, empty on the relay. The hub
-  can therefore not replay a job against another model, another node or another ticket.
+  can therefore not replay a job against another model, another node or another ticket. For another account's
+  device the name `/v1/sealing/keys` reports is its **seller alias** (below), when the node supports one.
 - Plaintext:
 
   ```
@@ -145,6 +146,41 @@ HTTP media type: **`application/aigw-sealed`** (parameters ignored). Everything 
   `"aigw-resp-v1"` ‖ 0x00 ‖ the request's 32-byte `enc`. So it opens only as the answer to that one request.
 - Plaintext: `0x00` ‖ `L` ‖ content type (`application/json`) ‖ body (the node's JSON answer, exactly the `body`
   it would return unsealed: output, `ms`, `backend`, `timings`, or the error object).
+
+### Seller alias
+
+A node's name on a hosted hub is `<account>.<device>`, so naming it to a buyer would tell them who sells. Every
+answer a buyer gets therefore names **another account's device** by an opaque, stable alias instead:
+
+- The alias is `dev-` and 16 lowercase base32 characters: the first 80 bits of HMAC-SHA256(*hub secret*,
+  `"kinherd-node-alias-v1"` ‖ 0x00 ‖ *node key id* ‖ 0x00 ‖ *node name*). The secret is 32 random bytes created
+  once per hub and kept in its database, so an alias outlives restarts and stays the same for every buyer (pins
+  and the node's binding stay valid); it changes when the device is paired again (new key) or renamed. It carries
+  nothing about the account or the device. The hub never needs to map it back: it routes a sealed request by the
+  job key id in its header (§6).
+- The buyer's own devices, and devices shared with the buyer in a trusted group ([GROUPS.md](GROUPS.md)), keep
+  their real names.
+- Node support: a node lists the hello feature **`seal-alias`** ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)); the hub then
+  adds `"sealAlias": "<alias>"` to its welcome. Such a node opens a request whose AAD *node* is **either** its
+  welcome `node` **or** its `sealAlias`, and inside a sealed answer reports as `servedBy` the name the request was
+  bound to (or leaves `servedBy` out); it never puts its own configured name there.
+- `GET /v1/sealing/keys` names another account's device by its alias when the node listed `seal-alias`. An older
+  node (Android app 0.3.0, node-linux before the feature) opens only its real name, so the hub must still name it
+  by that name there, or the request would not open; `market.requireSealAlias` (default off,
+  `AIGW_MARKET_REQUIRE_SEAL_ALIAS`) leaves such nodes out of other accounts' offers instead. Everywhere else the hub
+  uses the alias for every other account's device, old or new: `/v1/models` (`location` and `nodes`), `/v1/nodes`
+  (only `name`, `reachable`, `online`, `models`, also with the `nodes:read` scope), the run answer's `servedBy`
+  and the node names in its error messages, and the `node` of `/v1/wallet` holds.
+- What only the node can fix: the `servedBy` **inside** the sealed answer (the hub cannot rewrite ciphertext). The
+  Android app up to 0.3.0 writes the name the hub registered it under (`alice.tv`), node-linux likewise; a node
+  with `seal-alias` writes the bound name.
+- Compatibility plan: (1) this hub release: aliases everywhere the hub writes, real binding names only for older
+  nodes; (2) the next app and node-linux releases list `seal-alias`; (3) once the cell's sellers run them, turn on
+  `market.requireSealAlias`, after which no seller name reaches a buyer at all. Clients need no change: they bind
+  to whatever `node` the key list gives and match pins by device fingerprint as well as by name (§5).
+- Direct tickets: in credits mode another account's device is relay only, so no ticket names it. The older
+  listing-priced market (credits mode off, self-hosted hubs only) still issues direct candidates with the node's
+  real name and LAN address, because the node checks the ticket's `node` against its own name.
 
 ### Limits
 
@@ -180,7 +216,8 @@ still learn nothing: the answer is sealed to the client's one-time key).
 ```
 
 It lists the nodes this key may use for the model (own nodes, and other owners' listings it may use) that are
-online and advertise a valid job key, in the hub's ranking order. Model not in scope or not served → 404
+online and advertise a valid job key, in the hub's ranking order. `node` is the name to bind to (§3): another
+account's device appears under its seller alias when it supports one (§3, *Seller alias*). Model not in scope or not served → 404
 `model_not_found`. `/v1/route` direct candidates carry the same `jobKey` of their node.
 
 **Verification by the client**, every time it uses a bundle: `kid` matches `pub`, `iat − 1 day ≤ now < exp`,
@@ -227,10 +264,10 @@ hub     validates the header only (magic, version, kind = request, size), finds 
         job key has that kid among the nodes this key may use for {id}; none → 409 job_key_unknown.
         Runs it on that node only: run {"contentType": "application/aigw-sealed", "bodyB64": <envelope>}.
         No content sniffing, no image check, no decoding; the body is never logged.
-node    opens it (binding: its name, run.model, jti ""), checks freshness and replay, validates and runs the inner
+node    opens it (binding: its name or its seller alias, run.model, jti ""), checks freshness and replay, validates and runs the inner
         body, and answers  result {"status": 200, "body": {"sealed": "<base64 response envelope>"}, "usage": …}
 hub     → client: {"sealed": "…", "servedBy", "via", "path", "price", "charged", "usage"} (the usual metadata, outside
-        the ciphertext)
+        the ciphertext; servedBy is the seller alias for another account's device, §3)
 ```
 
 - Usage and billing come from what is outside the ciphertext: status, the node's `ms` (`Duration`), byte sizes,

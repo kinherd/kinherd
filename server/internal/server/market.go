@@ -179,6 +179,7 @@ type offer struct {
 	lan       bool  // the node's link to the hub is on the LAN (nodes.Candidate.LAN)
 	keyID     int64 // the node's key id
 	tier      int   // credits mode: tierOwn, tierShared or tierPriced (credits_market.go); 0 otherwise
+	sealAlias bool  // the node opens requests bound to its alias (protocol.FeatureSealAlias; alias.go)
 }
 
 func (o offer) listingID() any {
@@ -266,7 +267,7 @@ func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *
 	cross := s.crossOwner(b.p)
 	var visible, out []offer
 	for _, c := range cands {
-		o := offer{node: c.Name, seller: s.ownerOfKey(c.KeyID), rank: c.Rank, modelInfo: c.Model, lan: c.LAN}
+		o := offer{node: c.Name, seller: s.ownerOfKey(c.KeyID), keyID: c.KeyID, rank: c.Rank, modelInfo: c.Model, lan: c.LAN, sealAlias: c.SealAlias}
 		o.latency, _ = s.latencyOf(id, c.LatencyMS, c.Device)
 		if l := byNode[c.Name]; l != nil && l.Owner == o.seller { // a listing left over from a previous owner is void
 			o.listing = l
@@ -284,6 +285,9 @@ func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *
 			continue
 		}
 		if !o.own && !c.Protected { // a node that reports no owner protections is never offered to other owners
+			continue
+		}
+		if !o.own && s.cfg.Market.RequireSealAlias && !c.SealAlias { // alias.go: it could only be named by its real name
 			continue
 		}
 		if !o.own {
@@ -469,6 +473,7 @@ func (s *Server) routeMarket(ctx context.Context, ri *reqInfo, id, ct string, bo
 	if os, _, _, code, msg, retry = s.withinBudget(b, os); code != nil { // budget.go
 		return routed{}, code, msg, retry
 	}
+	s.noteShown(ri, os) // alias.go: answers name other accounts' devices by their alias
 	ref, code, msg := s.relayHold(b, ri, id, os)
 	if code != nil {
 		return routed{}, code, msg, s.budgetRetry(b.p, code)
@@ -857,7 +862,14 @@ func (s *Server) marketAPI(w http.ResponseWriter, r *http.Request, p *auth.Princ
 		}
 		hj := []holdJSON{}
 		for _, h := range holds {
-			hj = append(hj, holdJSON{Ref: h.Ref, Source: h.Source, Model: h.Model, Node: h.Node, Key: h.KeyName, Held: h.Remaining(), Uses: h.Uses,
+			node := h.Node
+			if h.Seller != owner { // another account's device: its alias, or nothing when its key is not recorded (alias.go)
+				node = ""
+				if h.NodeKey != 0 {
+					node = s.nodeAlias(h.Node, h.NodeKey)
+				}
+			}
+			hj = append(hj, holdJSON{Ref: h.Ref, Source: h.Source, Model: h.Model, Node: node, Key: h.KeyName, Held: h.Remaining(), Uses: h.Uses,
 				Used: h.Consumed, Expires: h.ExpiresAt, Captured: h.Captured})
 		}
 		writeJSON(w, 200, map[string]any{"owner": map[string]any{"id": o.ID, "name": o.Name}, "balance": o.Balance, "held": o.Held,
@@ -1125,22 +1137,23 @@ func (s *Server) visibleTo(p *auth.Principal, id string) bool {
 	return len(s.visibleNodes(p, id)) > 0
 }
 
-// visibleNodes is the set of routable nodes on which p may use model id (its owner's own nodes and enabled
-// market listings, whatever the price); nil for the admin, who sees every node.
-func (s *Server) visibleNodes(p *auth.Principal, id string) map[string]bool {
+// visibleNodes maps the routable nodes on which p may use model id (its owner's own nodes and enabled market
+// listings, whatever the price) to the name p sees (alias.go: another account's device by its alias); nil for the
+// admin, who sees every node.
+func (s *Server) visibleNodes(p *auth.Principal, id string) map[string]string {
 	if p.Kind == auth.KindAdmin {
 		return nil
 	}
 	os, _, _ := s.offers(buyer{p: p, pref: store.RoutingBalanced}, id, s.nodes.Candidates(id))
-	out := map[string]bool{}
+	out := map[string]string{}
 	for _, o := range os {
-		out[o.node] = true
+		out[o.node] = s.shownName(o)
 	}
 	return out
 }
 
 // visibleModel is model id as p may see it: the description from the best node p may use and the names of those
-// nodes; false when there is none.
+// nodes as p sees them (another account's device by its alias); false when there is none.
 func (s *Server) visibleModel(p *auth.Principal, id string) (protocol.Model, []string, bool) {
 	if p.Kind == auth.KindAdmin {
 		return s.nodes.Model(id)
@@ -1149,11 +1162,11 @@ func (s *Server) visibleModel(p *auth.Principal, id string) (protocol.Model, []s
 	var mo protocol.Model
 	names := []string{}
 	for _, c := range s.nodes.Candidates(id) {
-		if vis[c.Name] {
+		if shown, ok := vis[c.Name]; ok {
 			if len(names) == 0 {
 				mo = c.Model
 			}
-			names = append(names, c.Name)
+			names = append(names, shown)
 		}
 	}
 	return mo, names, len(names) > 0

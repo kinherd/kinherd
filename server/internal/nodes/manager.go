@@ -174,6 +174,9 @@ type Manager struct {
 	CancelGrace time.Duration
 	// TicketKeys, if set, returns the ticket keys for the welcome (active first; empty = direct connections off).
 	TicketKeys func() []protocol.TicketKey
+	// SealAlias, if set, returns the alias other accounts know a node by (welcome "sealAlias", sent only to nodes
+	// that announced protocol.FeatureSealAlias; docs/E2E.md §3, "Seller alias").
+	SealAlias func(name string, keyID int64) string
 	// OnSeen, if set, records when a keyed node was last seen (called outside the lock): on attach, on detach and
 	// at most once per seenEvery on heartbeats, so the time outlives the live registry.
 	OnSeen func(keyID int64, t time.Time)
@@ -625,6 +628,8 @@ type Candidate struct {
 	Protected bool
 	// LAN: the node's link to the hub stays on the owner's LAN (Node.LANLink).
 	LAN bool
+	// SealAlias: the node announced protocol.FeatureSealAlias (it opens requests bound to its alias).
+	SealAlias bool
 }
 
 // Candidates lists the routable nodes offering id, best first.
@@ -634,7 +639,8 @@ func (m *Manager) Candidates(id string) []Candidate {
 	var out []Candidate
 	for i, n := range m.candidatesLocked(id) {
 		mo, _ := hasModel(n, id)
-		out = append(out, Candidate{Name: n.Name, KeyID: n.KeyID, Rank: i, Model: mo, Device: n.Device, LatencyMS: n.ewma[id], Protected: n.protect != nil, LAN: n.LANLink})
+		out = append(out, Candidate{Name: n.Name, KeyID: n.KeyID, Rank: i, Model: mo, Device: n.Device, LatencyMS: n.ewma[id], Protected: n.protect != nil, LAN: n.LANLink,
+			SealAlias: n.HasFeature(protocol.FeatureSealAlias)})
 	}
 	return out
 }

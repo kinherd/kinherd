@@ -203,7 +203,7 @@ func TestMarketplaceKeyReach(t *testing.T) {
 		t.Fatalf("patch reach: %d %s", r.status, r.body)
 	}
 	r, a := e.run(bobKey)
-	if r.status != 200 || a.ServedBy != "carol-tv" || a.Charged != 0.001 {
+	if r.status != 200 || a.ServedBy != e.aliasOf("carol-tv") || a.Charged != 0.001 {
 		t.Fatalf("market relay: %d %s", r.status, r.body)
 	}
 	r, ra := e.route(bobKey, routeBody)
@@ -218,7 +218,8 @@ func TestMarketplaceKeyReach(t *testing.T) {
 	if r := e.do("POST", "/openai/v1/embeddings", bobKey, embedBody(t)); r.status != 200 {
 		t.Fatalf("market openai: %d %s", r.status, r.body)
 	}
-	if r := e.do("GET", "/v1/nodes", bobKey, nil); !strings.Contains(string(r.body), "carol-tv") || strings.Contains(string(r.body), "home-tv") {
+	if r := e.do("GET", "/v1/nodes", bobKey, nil); !strings.Contains(string(r.body), e.aliasOf("carol-tv")) || strings.Contains(string(r.body), "carol") ||
+		strings.Contains(string(r.body), "home-tv") {
 		t.Fatalf("market nodes: %s", r.body)
 	}
 	e.ledgerOK()

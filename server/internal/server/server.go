@@ -46,6 +46,7 @@ type Build struct {
 
 // Server is the assembled hub.
 type Server struct {
+	aliases nodeAliases // alias.go: the secret of the opaque names other accounts know nodes by
 	cfg     config.Config
 	build   Build
 	st      *store.Store
@@ -114,6 +115,7 @@ func New(cfg config.Config, st *store.Store, build Build) *Server {
 	s.nodes.OnDirectUsage = s.ingestDirectUsage
 	s.nodes.OnDeviceKey = s.ingestDeviceKey // export.go: the device key clients pin, kept for exports
 	s.nodes.TicketKeys = s.ticketKeys
+	s.nodes.SealAlias = s.nodeAlias // alias.go
 	s.nodes.OnSeen = func(id int64, t time.Time) {
 		if err := s.st.KeySeen(id, t); err != nil {
 			slog.Warn("node last seen not saved", "key", id, "err", err)
@@ -205,6 +207,8 @@ type reqInfo struct {
 	// obj is the node's answer (nil when the run failed).
 	estimate func(obj *jsonobj.Object) *protocol.Usage
 	sealedTo string // a sealed request: the only node that holds its job key (sealed.go)
+	// shown maps another account's node this request may run on to the alias its answer names it by (alias.go).
+	shown map[string]string
 	// tokenFloor: the least a successful run counts against token limits (sealed text runs: the hub cannot read them)
 	tokenFloor int64
 	site       bool // served by the static website (site.go): not audited

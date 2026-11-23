@@ -63,7 +63,9 @@ Authorization: Bearer <node token>
   only when its hello carried this object.
 - `features` (optional): protocol extensions the node supports, e.g. `["chat-stream","cancel"]` (see *Chat models
   and streaming* below). A hub uses a feature only with nodes that list it; older hubs ignore the field and older
-  nodes simply do not send it.
+  nodes simply do not send it. `seal-alias`: the node opens sealed requests bound to the welcome's `sealAlias`
+  as well as to its `node`, and reports the bound name as `servedBy` inside sealed answers ([E2E.md](E2E.md) §3,
+  *Seller alias*).
 - `jobKey` (optional): the node's current job key for end-to-end sealing, signed by its device key
   (`{"v":1,"kid","pub","iat","exp","device":{"alg","pub"},"sig"}`, [E2E.md](E2E.md) §2). The hub verifies it and
   ignores an invalid one; only nodes with a valid job key get sealed runs. Older hubs ignore it. The welcome then
@@ -85,6 +87,8 @@ Optional `tickets` (`{"keyId","publicKey":"<base64>"}`, the key that signs direc
 `ticketKeys` (every ticket key to accept, active first); absent when direct connections are off ([DIRECT.md](DIRECT.md)).
 Optional `lan` (`[{"url":"wss://192.168.20.20:8443/v1/nodes/connect","certSha256":"<64 hex>"}]`, at most 4): the
 hub's LAN endpoints, see *LAN-first* below. Absent = the hub advertises none (a node then forgets any it saved).
+Optional `sealAlias` (only to a node that listed `seal-alias`): the opaque name other accounts know this node by
+([E2E.md](E2E.md) §3, *Seller alias*); the node never shows it as its own name.
 A node that gets no welcome within 20 s closes and reconnects. Runs that arrive before the welcome get a 503 result.
 
 ### node → hub `heartbeat` (every `heartbeatSec`)

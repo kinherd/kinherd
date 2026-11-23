@@ -37,6 +37,9 @@ const (
 	FeatureChatStream = "chat-stream"
 	// FeatureCancel: the node stops a run when the hub sends {"type":"cancel","id":…}.
 	FeatureCancel = "cancel"
+	// FeatureSealAlias: the node also opens sealed requests bound to the welcome's "sealAlias" (docs/E2E.md §3,
+	// "Seller alias") and, inside a sealed answer, reports as "servedBy" the name the request was bound to.
+	FeatureSealAlias = "seal-alias"
 )
 
 // TaskChat is the model task of chat (LLM) models: run bodies are OpenAI chat completion requests
@@ -227,6 +230,9 @@ type Welcome struct {
 	// SealingNonce (only when the hello carried a valid jobKey): the node signs it with its device key and sends a
 	// JobKeyProof; the job key is routed to only after that (docs/E2E.md §2).
 	SealingNonce string `json:"sealingNonce,omitempty"`
+	// SealAlias (only for a node that announced FeatureSealAlias): the opaque, stable name other accounts know this
+	// node by. The node opens sealed requests bound to it as well as to Node (docs/E2E.md §3, "Seller alias").
+	SealAlias string `json:"sealAlias,omitempty"`
 }
 
 // JobKeyProof proves a node holds the device key of the job key it advertised: Sig is base64 of the device key's

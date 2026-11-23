@@ -45,12 +45,14 @@ func (s *Server) runSealed(w http.ResponseWriter, r *http.Request, p *auth.Princ
 		apierr.Write(w, apierr.SealedInvalid, "body is not a sealed request envelope (docs/E2E.md §3)")
 		return
 	}
-	target := s.sealedTarget(ri, id, h.KeyID())
-	if target == "" {
+	to, found := s.sealedTarget(ri, id, h.KeyID())
+	target := to.node
+	if !found {
 		apierr.Write(w, apierr.JobKeyUnknown, fmt.Sprintf("no node available to this key holds job key %s for model %s; fetch GET /v1/sealing/keys?model=%s again", h.KeyID(), id, id))
 		return
 	}
 	ri.sealedTo = target
+	s.noteShown(ri, []offer{to}) // another account's device is named by its alias in every answer (alias.go)
 	if mo, _, ok := s.nodes.Model(id); ok && strings.HasPrefix(mo.Task, "text") {
 		// Tokens apply but the hub cannot read the body: a run counts at least the floor, whatever the node reports
 		// (none, or 0/0), and a run that fails midway counts the floor as its estimate.
@@ -61,7 +63,7 @@ func (s *Server) runSealed(w http.ResponseWriter, r *http.Request, p *auth.Princ
 	if retry, ok := s.sealedLimit.allow("n:"+target, s.cfg.Sealing.NodeRatePerSec, time.Now()); !ok {
 		// all keys together: what a node's replay cache can take (each request holds a slot for 10 min)
 		apierr.RetryAfter(w, retry)
-		apierr.Write(w, apierr.Busy, fmt.Sprintf("node %s takes at most %d sealed requests per second", target, s.cfg.Sealing.NodeRatePerSec))
+		apierr.Write(w, apierr.Busy, fmt.Sprintf("node %s takes at most %d sealed requests per second", ri.shownNode(target), s.cfg.Sealing.NodeRatePerSec))
 		return
 	}
 	out, code, msg, retry := s.route(r.Context(), ri, id, sealing.ContentType, body)
@@ -81,13 +83,13 @@ func (s *Server) runSealed(w http.ResponseWriter, r *http.Request, p *auth.Princ
 
 // sealedTarget is the first node, in the buyer's offer order, whose current or previous proven job key has this
 // kid ("" when none): deterministic, and never a node the key may not use.
-func (s *Server) sealedTarget(ri *reqInfo, id, kid string) string {
-	for _, name := range s.sealingOffers(ri, id) {
-		if s.nodes.HoldsJobKey(name, kid) {
-			return name
+func (s *Server) sealedTarget(ri *reqInfo, id, kid string) (offer, bool) {
+	for _, o := range s.sealingOffers(ri, id) {
+		if s.nodes.HoldsJobKey(o.node, kid) {
+			return o, true
 		}
 	}
-	return ""
+	return offer{}, false
 }
 
 // sealedLimiter is a token bucket per key ("k:<id>", sealing.ratePerSec) and per node ("n:<name>",
@@ -145,16 +147,12 @@ func (l *sealedLimiter) allow(key string, rate int, now time.Time) (retry int, o
 }
 
 // sealingOffers are the nodes (best first) this request's key may use for model id: the market's buyer view.
-func (s *Server) sealingOffers(ri *reqInfo, id string) []string {
+func (s *Server) sealingOffers(ri *reqInfo, id string) []offer {
 	os, code, _ := s.offers(s.buyerOf(ri), id, s.nodes.Candidates(id))
 	if code != nil {
 		return nil
 	}
-	names := make([]string, len(os))
-	for i := range os {
-		names[i] = os[i].node
-	}
-	return names
+	return os
 }
 
 // onlySealedNode narrows a run's selector to the node a sealed request is addressed to (no other node can open it,
@@ -201,13 +199,13 @@ func (s *Server) sealingKeysAPI(w http.ResponseWriter, r *http.Request, p *auth.
 		return
 	}
 	keys := []map[string]any{}
-	for _, name := range s.sealingOffers(ri, id) {
-		jk := s.nodes.JobKey(name)
+	for _, o := range s.sealingOffers(ri, id) {
+		jk := s.nodes.JobKey(o.node)
 		if jk == nil {
 			continue
 		}
 		fp := jk.Fingerprint()
-		keys = append(keys, map[string]any{"node": name, "jobKey": jk, "fingerprint": fp, "short": sealing.Short(fp)})
+		keys = append(keys, map[string]any{"node": s.bindingName(o), "jobKey": jk, "fingerprint": fp, "short": sealing.Short(fp)}) // alias.go
 	}
 	writeJSON(w, 200, map[string]any{"model": id, "keys": keys})
 }

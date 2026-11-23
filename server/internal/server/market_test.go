@@ -149,7 +149,7 @@ func TestMarketRelayCharging(t *testing.T) {
 		t.Fatalf("duplicate grant: %d %s", r.status, r.body)
 	}
 	r, a := e.run(bobKey, "X-Request-ID", "bob-request-0001")
-	if r.status != 200 || a.Charged != 0.001 || a.Price.Credits != 0.001 || a.Price.Listing == nil || *a.Price.Listing != l.ID || a.ServedBy != "tv" {
+	if r.status != 200 || a.Charged != 0.001 || a.Price.Credits != 0.001 || a.Price.Listing == nil || *a.Price.Listing != l.ID || a.ServedBy != e.aliasOf("tv") {
 		t.Fatalf("paid run: %d %s", r.status, r.body)
 	}
 	if e.balance(bob) != 9000 || e.balance(store.HomeOwner) != 850 {
@@ -302,14 +302,14 @@ func TestMarketRoutingPreferenceAndVisibility(t *testing.T) {
 	// balanced (default): equal unknown latency → the cheaper one; cheapest: the cheaper one; fastest: the hub's
 	// ranking (no latency yet → by name). Private and disabled listings are never used.
 	for i := 0; i < 5; i++ {
-		if s := served(); s != "b-cheap" {
+		if s := served(); s != e.aliasOf("b-cheap") {
 			t.Fatalf("balanced served %s", s)
 		}
 	}
-	if s := served("X-Routing", "cheapest"); s != "b-cheap" {
+	if s := served("X-Routing", "cheapest"); s != e.aliasOf("b-cheap") {
 		t.Fatalf("cheapest served %s", s)
 	}
-	if s := served("X-Max-Price", "0.002", "X-Routing", "fastest"); s != "b-cheap" {
+	if s := served("X-Max-Price", "0.002", "X-Routing", "fastest"); s != e.aliasOf("b-cheap") {
 		t.Fatalf("fastest under maxPrice served %s", s)
 	}
 	// carol's own key uses her private node for free, never dave's cheaper market listing first when hers is free.
@@ -342,7 +342,7 @@ func TestMarketRoutingPreferenceAndVisibility(t *testing.T) {
 	if r := e.do("PATCH", fmt.Sprintf("/v1/admin/keys/%d", id), adminKey, []byte(fmt.Sprintf(`{"owner":%d}`, carol))); r.status != 200 {
 		t.Fatalf("move: %d %s", r.status, r.body)
 	}
-	if s := served(); s != "a-pricey" {
+	if s := served(); s != e.aliasOf("a-pricey") {
 		t.Fatalf("after move served %s", s)
 	}
 	e.ledgerOK()
@@ -646,7 +646,7 @@ func TestMarketVisibilityOfNodesAndModels(t *testing.T) {
 	// carol lists stub-embed on the market (not stub-text): bob sees carol-pc with that model only.
 	e.list("carol-pc", "stub-embed", 1000, store.VisibilityMarket)
 	r := e.do("GET", "/v1/models/stub-embed", reader, nil)
-	if r.status != 200 || !strings.Contains(string(r.body), `"nodes":["carol-pc"]`) {
+	if r.status != 200 || !strings.Contains(string(r.body), `"nodes":["`+e.aliasOf("carol-pc")+`"]`) || strings.Contains(string(r.body), "carol") {
 		t.Fatalf("listed model: %d %s", r.status, r.body)
 	}
 	if r := e.do("GET", "/v1/models", plain, nil); strings.Contains(string(r.body), "home-tv") {
@@ -664,7 +664,7 @@ func TestMarketVisibilityOfNodesAndModels(t *testing.T) {
 	}
 	for _, n := range nl.Nodes {
 		switch n.Name {
-		case "carol-pc":
+		case e.aliasOf("carol-pc"): // another account's device: by its alias only (alias.go)
 			if strings.Join(n.Models, ",") != "stub-embed" || strings.Contains(string(r.body), `"stub-text":`) {
 				t.Fatalf("carol-pc shows %v: %s", n.Models, r.body)
 			}
@@ -677,7 +677,7 @@ func TestMarketVisibilityOfNodesAndModels(t *testing.T) {
 	l, _ := e.st.ListingsForOwner(carol)
 	l[0].Enabled = false
 	_, _ = e.st.UpsertListing(l[0])
-	if r := e.do("GET", "/v1/nodes", reader, nil); strings.Contains(string(r.body), "carol-pc") {
+	if r := e.do("GET", "/v1/nodes", reader, nil); strings.Contains(string(r.body), e.aliasOf("carol-pc")) {
 		t.Fatalf("paused listing still visible: %s", r.body)
 	}
 	if r := e.do("GET", "/v1/nodes", adminKey, nil); !strings.Contains(string(r.body), "home-tv") || !strings.Contains(string(r.body), "carol-pc") {

@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package credits
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"sort"
+	"time"
+)
+
+// Price tables (docs/CREDITS.md, "Prices"): a hub in price-table mode (market.priceTable) does not let sellers set
+// their own price. The operator pushes one table of per-request prices per model and size class, and every hold
+// placed after the table's effectiveAt uses it.
+
+// SizeClass is the size class of a request, taken from the size of its body (for a sealed request, the envelope):
+// the only thing the hub can see about a sealed request's work without reading it.
+type SizeClass string
+
+// Size classes and their upper bounds in bytes (inclusive). L is everything above MediumMax, up to the hub's
+// request size limit.
+const (
+	SizeS SizeClass = "S"
+	SizeM SizeClass = "M"
+	SizeL SizeClass = "L"
+
+	SmallMax  = 64 << 10
+	MediumMax = 1 << 20
+)
+
+// SizeClasses in ascending order.
+var SizeClasses = []SizeClass{SizeS, SizeM, SizeL}
+
+// ClassOf is the size class of a body of n bytes.
+func ClassOf(n int) SizeClass {
+	switch {
+	case n <= SmallMax:
+		return SizeS
+	case n <= MediumMax:
+		return SizeM
+	}
+	return SizeL
+}
+
+// Valid reports whether c is one of the size classes.
+func (c SizeClass) Valid() bool { return c == SizeS || c == SizeM || c == SizeL }
+
+// PriceTable is one pushed table of prices.
+type PriceTable struct {
+	Version     string              // operator-chosen, unique per hub
+	EffectiveAt time.Time           // holds placed at or after this use the table
+	Multipliers map[SizeClass]int64 // S, M and L; S is normally 1
+	Max         Micro               // a price after the multiplier never exceeds this
+	Welcome     Micro               // the welcome grant of a new account (0 = none)
+	Models      map[string]Micro    // model id → base (size S) price per request
+}
+
+// Price is what one request of size class c on model costs, and false when the table has no price for the model
+// (a priced listing of that model is then not offered).
+func (t PriceTable) Price(model string, c SizeClass) (Micro, bool) {
+	base, ok := t.Models[model]
+	if !ok || base <= 0 {
+		return 0, false
+	}
+	m := t.Multipliers[c]
+	if m <= 0 {
+		return 0, false
+	}
+	p := base * Micro(m)
+	if t.Max > 0 && p > t.Max {
+		p = t.Max
+	}
+	return p, true
+}
+
+// Cheapest is the lowest price of size class c over every model in the table, 0 when the table is empty.
+func (t PriceTable) Cheapest(c SizeClass) Micro {
+	var low Micro
+	for id := range t.Models {
+		if p, ok := t.Price(id, c); ok && (low == 0 || p < low) {
+			low = p
+		}
+	}
+	return low
+}
+
+// TableJSON is the wire form of a price table: the body of PUT /v1/admin/credits/prices. Prices are credits
+// (decimals with at most 6 places, as everywhere in the API).
+type TableJSON struct {
+	Version         string              `json:"version"`
+	EffectiveAt     *time.Time          `json:"effectiveAt,omitempty"`
+	SizeMultipliers map[SizeClass]int64 `json:"sizeMultipliers"`
+	MaxPrice        Micro               `json:"maxPrice"`
+	WelcomeGrant    Micro               `json:"welcomeGrant"`
+	Models          map[string]Micro    `json:"models"`
+}
+
+// Limits of a pushed table.
+const (
+	MaxTableModels    = 4096
+	MaxTableBody      = 256 << 10
+	MaxSizeMultiplier = 1000
+)
+
+var (
+	versionRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	modelRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+)
+
+// ErrTable is the error class of ParseTable.
+var ErrTable = errors.New("price table")
+
+// ParseTable reads and checks a pushed table. Every price after its multiplier (and the cap) must lie within
+// [lo, hi], the hub's market.minPrice and market.maxPrice; unknown fields are refused. now is the default
+// effectiveAt.
+func ParseTable(body []byte, lo, hi Micro, now time.Time) (PriceTable, error) {
+	bad := func(f string, a ...any) (PriceTable, error) {
+		return PriceTable{}, fmt.Errorf("%w: %s", ErrTable, fmt.Sprintf(f, a...))
+	}
+	if len(body) > MaxTableBody {
+		return bad("at most %d bytes", MaxTableBody)
+	}
+	var in TableJSON
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		return bad("%v", err)
+	}
+	if dec.More() {
+		return bad("one JSON object")
+	}
+	if !versionRE.MatchString(in.Version) {
+		return bad("version: 1-64 characters from A-Z a-z 0-9 . _ -")
+	}
+	t := PriceTable{Version: in.Version, EffectiveAt: now.UTC(), Multipliers: map[SizeClass]int64{}, Max: in.MaxPrice,
+		Welcome: in.WelcomeGrant, Models: map[string]Micro{}}
+	if in.EffectiveAt != nil {
+		t.EffectiveAt = in.EffectiveAt.UTC()
+	}
+	if len(in.SizeMultipliers) != len(SizeClasses) {
+		return bad("sizeMultipliers: S, M and L")
+	}
+	prev := int64(0)
+	for _, c := range SizeClasses {
+		m, ok := in.SizeMultipliers[c]
+		if !ok || m < 1 || m > MaxSizeMultiplier || m < prev {
+			return bad("sizeMultipliers: S, M and L, whole numbers 1..%d, S <= M <= L", MaxSizeMultiplier)
+		}
+		t.Multipliers[c], prev = m, m
+	}
+	if t.Max <= 0 || t.Max < lo || t.Max > hi {
+		return bad("maxPrice: within %s..%s", lo, hi)
+	}
+	if t.Welcome < 0 || t.Welcome > 1_000_000*Unit {
+		return bad("welcomeGrant: 0..1000000")
+	}
+	if len(in.Models) == 0 || len(in.Models) > MaxTableModels {
+		return bad("models: 1..%d", MaxTableModels)
+	}
+	ids := make([]string, 0, len(in.Models))
+	for id := range in.Models {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		p := in.Models[id]
+		if !modelRE.MatchString(id) {
+			return bad("models: %q is not a model id", id)
+		}
+		t.Models[id] = p
+		for _, c := range SizeClasses {
+			v, ok := t.Price(id, c)
+			if !ok || v < lo || v > hi {
+				return bad("models[%s]: the %s price must be within %s..%s", id, c, lo, hi)
+			}
+		}
+	}
+	return t, nil
+}
+
+// JSON is the table in its wire form (what GET /v1/admin/credits/prices answers).
+func (t PriceTable) JSON() TableJSON {
+	eff := t.EffectiveAt
+	out := TableJSON{Version: t.Version, EffectiveAt: &eff, SizeMultipliers: map[SizeClass]int64{}, MaxPrice: t.Max,
+		WelcomeGrant: t.Welcome, Models: map[string]Micro{}}
+	for c, m := range t.Multipliers {
+		out.SizeMultipliers[c] = m
+	}
+	for id, p := range t.Models {
+		out.Models[id] = p
+	}
+	return out
+}
+
+// Prices are a model's price per size class, as the owner API and the account pages show them.
+type Prices map[SizeClass]Micro
+
+// PricesOf lists every model's prices per size class.
+func (t PriceTable) PricesOf() map[string]Prices {
+	out := map[string]Prices{}
+	for id := range t.Models {
+		ps := Prices{}
+		for _, c := range SizeClasses {
+			if p, ok := t.Price(id, c); ok {
+				ps[c] = p
+			}
+		}
+		out[id] = ps
+	}
+	return out
+}

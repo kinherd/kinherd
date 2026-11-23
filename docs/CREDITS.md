@@ -1,0 +1,233 @@
+# Credits
+
+Status: being built. The types, schema, routes and event names below are fixed; most handlers still answer
+`403 market_disabled` or "not implemented" until the parts land.
+
+Credits let accounts on one hub use each other's devices. A request that runs on another account's device costs
+credits, which that device's owner earns; requests on your own devices, and on devices shared with you in a trusted
+group ([GROUPS.md](GROUPS.md)), are always free. Credits are a usage allowance inside one hub: the hub has no way
+to buy them and no way to pay them out.
+
+This builds on the marketplace (wallet, holds, double-entry ledger, listings, platform fee; `internal/credits`,
+`internal/store/market.go`). What credits add:
+
+- **price-table mode** (`market.priceTable`): the operator pushes one table of prices per model and size class,
+  and sellers cannot set their own price;
+- a **sealed-only market in hosted mode**: `market.enabled` is allowed with `hosted: true`, and every priced path
+  takes sealed requests only;
+- **append-only entries** (`credit_entries`) in the shape owners and the operator see them, written in the same
+  transaction as the ledger movement they describe;
+- **pending earnings**, per-owner and per-pair **earn caps**, **freezes** and **canary probe** results;
+- `credits.*` **events** on the existing outbox, signed webhook and pull feed;
+- an **owner API** (`/v1/credits`) and an **account page** (`/account/credits`).
+
+## Configuration
+
+| Key | Env | Default | Meaning |
+|---|---|---|---|
+| `market.enabled` | `AIGW_MARKETPLACE` | off | the cross-owner market |
+| `market.priceTable` | `AIGW_MARKET_PRICE_TABLE` | off | prices from the pushed table (required in hosted mode) |
+| `market.feePercent` | `AIGW_MARKET_FEE_PERCENT` | 15 | platform fee of every settlement |
+| `market.minPrice`, `market.maxPrice` | `AIGW_MARKET_MIN_PRICE`, `…_MAX_PRICE` | 0.0001, 1 | bounds of every table price |
+| `market.earnPendingHours` | `AIGW_MARKET_EARN_PENDING_HOURS` | 0 | an earn stays pending this long (0: available at once) |
+| `market.earnPendingYoungDays` | `AIGW_MARKET_EARN_PENDING_YOUNG_DAYS` | 0 | the pending window while the seller's account is young |
+| `market.youngAccountDays` | `AIGW_MARKET_YOUNG_ACCOUNT_DAYS` | 0 | an account is young until this age |
+| `market.maxEarnPerDay` | `AIGW_MARKET_MAX_EARN_PER_DAY` | 0 | credits one owner earns per UTC day (0: no cap) |
+| `market.pairSharePercent` | `AIGW_MARKET_PAIR_SHARE_PERCENT` | 0 | share of that cap one buyer can pay one seller per day |
+| `market.nodeInFlight` | `AIGW_MARKET_NODE_IN_FLIGHT` | 0 | other owners' requests one node serves at once (0: no extra cap) |
+
+Credits mode is `market.enabled` and `market.priceTable` together.
+
+## Size classes and prices
+
+A request's size class comes from its body size (for a sealed request, the envelope): `S` up to 64 KiB, `M` up to
+1 MiB, `L` above. Tokens are not used: nodes report them and nothing signs them.
+
+`PUT /v1/admin/credits/prices` (scope `credits:prices`) stores a table:
+
+```json
+{
+  "version": "2026-11-23.1",
+  "effectiveAt": "2026-11-24T00:00:00Z",
+  "sizeMultipliers": {"S": 1, "M": 4, "L": 16},
+  "maxPrice": 100,
+  "welcomeGrant": 20,
+  "models": {"stub-embed": 1, "clip-vit-b16": 2}
+}
+```
+
+- `models` maps a model id to its base (`S`) price per request in credits. The price of class `c` is
+  `min(base × sizeMultipliers[c], maxPrice)`.
+- Every resulting price, and `maxPrice`, must lie within `market.minPrice..market.maxPrice`. Multipliers are whole
+  numbers with `S ≤ M ≤ L`. Unknown fields are refused. `effectiveAt` defaults to now.
+- `welcomeGrant` is what a new account receives (0: nothing), once per account (ref `welcome:<owner>`).
+- A table applies to holds placed at or after its `effectiveAt`; a hold keeps the price it was reserved at.
+- Pushing the same `version` with the same content again answers `200` with `"duplicate": true`; the same
+  `version` with other content is `409 conflict`.
+
+Answer: `200 {"version", "effectiveAt", "duplicate", "prices": {"<model>": {"S", "M", "L"}}}`.
+`GET /v1/admin/credits/prices` (scope `credits:read`) answers the current table in the same form plus `"tables"`
+(the newest ten versions with their `effectiveAt`).
+
+A priced listing of a model the current table has no price for is not offered. In price-table mode a listing's own
+`price` and `pricePerSecond` are ignored: an owner only turns a device × model on or off for the market.
+
+## Routing
+
+For a buyer's key (reach `market`) and a model, the hub offers devices in three tiers, each ordered by the key's
+routing preference:
+
+1. the buyer's own devices: free;
+2. devices shared with the buyer in a trusted group: free;
+3. other accounts' enabled market listings on this hub with a table price, whose node reports owner protections,
+   is not frozen, has room under `market.nodeInFlight`, and whose owner may still earn today: priced.
+
+Tiers 1 and 2 are never refused for credits. `GET /v1/sealing/keys` lists the job keys in that order, each with a
+`"price"`: `{"own": true}`, `{"shared": true}`, or `{"credits": {"S", "M", "L"}}`; priced devices the available
+balance cannot cover even at `S` are left out.
+
+A sealed run is addressed to one node (by its job key). When that node is priced, the hub reserves the table
+price of the model and the envelope's size class **in the same transaction as the budget checks, before it
+forwards the request** (`store.Reserve`); nothing is forwarded without the hold. If the balance does not cover it,
+or nothing at all can serve the model for this key because every free tier is empty and no priced device is
+affordable, the answer is
+
+```
+402 insufficient_credits
+{"error": {"code": "insufficient_credits", "message": "<model> costs <price> credits per request (size <class>) on
+the cheapest shared device and you have <available> available; your own devices run <model> for free"}}
+```
+
+In hosted mode plaintext stays refused everywhere (`412 sealing_required`), and direct tickets (`/v1/route`) offer
+tiers 1 and 2 only: a priced request always goes through the hub's relay, which is what sees its size.
+
+## Holds
+
+| From | Event | To | Ledger |
+|---|---|---|---|
+| — | reserve before dispatch | `held` | wallet → holds (`ledger_tx` kind `reserve`) |
+| `held` | node answered 2xx, seller may earn | `captured` | holds → seller pending (or wallet) + platform; `spend`, `earn`, `fee` entries; `credits.settled` |
+| `held` | node error, lost node, timeout, cancel, non-2xx | `refunded` | holds → wallet; `credits.released` (`not_served`) |
+| `held` | earn cap, shared client network or a freeze at settle time | `refunded` | holds → wallet; `credits.released` (`earn_cap`, `same_network`, `frozen`) |
+| `held` | nobody settled it before `expires_at` | `refunded` | holds → wallet; `credits.released` (`expired`) |
+
+A hold's ref is `r:<key id>:<X-Request-ID>` (with `#<n>` for the n-th retry after a refund), unique per hub, and
+it is the settlement's idempotency key: settling or releasing a hold that is not `held` answers `ErrNotHeld` and
+changes nothing. A request id that was charged or is still running answers `409 duplicate_request`.
+
+`earn = floor(price × (10000 − feeBps) / 10000)` and `fee = price − earn`, in micro-credits, so `spend + earn + fee
+= 0` for every settlement.
+
+## Pending earnings, caps and freezes
+
+- An earn is written at settlement but stays **pending** for `earnPendingHours` (`earnPendingYoungDays` while the
+  seller's account is younger than `youngAccountDays`): it is in the seller's `pending` balance, it cannot be
+  spent, and it can be reversed. A background sweep (every minute) moves due lots to the wallet and records
+  `credits.available`.
+- **Caps**: an owner earns at most `maxEarnPerDay` per UTC day, and at most `pairSharePercent` of it from any one
+  buyer. A seller at a cap is left out of tier 3; a settlement that would cross a cap is released (`earn_cap`), so
+  the buyer pays nothing.
+- **Same network**: a request whose client network (the stored, truncated address) equals the node's earns nothing
+  and is released (`same_network`).
+- **Freezes** (`POST /v1/admin/credits/freezes`): a frozen node, or every node of a frozen owner, leaves tier 3, and
+  its pending lots stop maturing (`credits.frozen`). Lifting the freeze puts the lots back to pending.
+- **Reversal** (`POST /v1/admin/credits/reversals`): a pending or frozen earn is undone by three `adjustment`
+  entries (seller −earn, platform −fee, buyer +price), `credits.adjusted`. An earn that is already available
+  cannot be reversed (`409`).
+
+## Canary probes
+
+An operator runs a prober with its own account and a key of reach `market`. It fetches
+`/v1/sealing/keys?model=`, picks market devices at random, sends sealed requests whose answers it knows, opens the
+sealed answers and reports each result with `POST /v1/admin/credits/canary` (scope `credits:canary`):
+
+```json
+{"node": "<node name>", "model": "<id>", "ok": false, "latencyMs": 3.2, "reason": "wrong answer", "ref": "<unique>"}
+```
+
+A result with `"ok": false` freezes the node (actor `canary`, the probe's reason). The prober decides what counts
+as wrong, including a latency far below the registry's p50 for the model. The prober's requests are charged like
+any other.
+
+## Ledger schema
+
+`credit_entries` (append-only): `id`, `ref` (unique: `settle:<hold ref>:spend|earn|fee`, `grant:<ref>`,
+`adjust:<ref>:<n>`, `reverse:<ref>:<n>`, `open:<owner>`), `kind` (`spend`, `earn`, `fee`, `grant`, `adjustment`,
+`expiry`), `owner_id` (0 for fees), `amount` (signed micro-credits), `counterparty`, `model`, `size_class`,
+`node_key` (earn only), `hold_id`, `price_version`, `tx_id` (the `ledger_tx` row), `tag`, `memo`, `reason`, `actor`,
+`reverses`, `created_at`.
+
+`credit_pending`: one lot per pending earn (`entry_id`, `owner_id`, `node_key`, `amount`, `release_at`, `state`
+`pending|frozen|available|reversed`, `freeze_id`, `done_at`). `credit_earn_daily`: earned per `(day, seller,
+buyer)` for the caps. `credit_freezes`, `credit_canary`, `credit_price_tables`. Holds gain `size_class`,
+`price_version` and `node_key`; ledger accounts gain the kind `pending` (one per owner); ledger transactions gain
+the kinds `adjust`, `mature` and `reverse`.
+
+For every owner, the sum of its entries equals available + held + pending + frozen; the fee entries sum to the
+platform account. `GET /v1/admin/credits` reports the check.
+
+Migrations are numbered `migrate.credits.<n>` in `meta`. A database from before credits gets one `adjustment` entry
+per owner with a balance (ref `open:<owner>`, reason `opening balance`), so the sums hold from the start.
+
+## Events
+
+On the outbox, the webhook and `GET /v1/admin/events`, with derived ids (`DerivedEventID(type, ref)`), written in
+the same transaction as the ledger change. Amounts are credits (decimals with up to six places).
+
+| Type | Owner | Data |
+|---|---|---|
+| `credits.settled` | buyer | `hold`, `holdId`, `source`, `model`, `sizeClass`, `priceVersion`, `price`, `earn`, `fee`, `buyer`, `seller`, `node` (key id), `pendingUntil`, `entries` [`id`, `kind`, `owner`, `amount`, `pending`], `settledAt` |
+| `credits.released` | buyer | `hold`, `holdId`, `model`, `sizeClass`, `amount`, `buyer`, `reason`, `releasedAt` |
+| `credits.granted` | receiver | `entry`, `ref`, `tag`, `memo`, `actor`, `expiresAt` (null) |
+| `credits.adjusted` | first entry's owner | `ref`, `reason`, `actor`, `reverses`, `entries` |
+| `credits.available` | seller | `entry`, `amount`, `availableAt` |
+| `credits.frozen`, `credits.unfrozen` | frozen owner | `freeze`, `ref`, `node`, `reason`, `actor`, `lots`, `amount`, `at` |
+| `credits.canary` | node owner | `result`, `node`, `model`, `ok`, `latencyMs`, `reason`, `freeze` |
+| `credits.prices` | 0 | `version`, `effectiveAt`, `models`, `welcomeGrant` |
+
+Event ids: `credits.settled` and `credits.released` from the hold ref, `credits.granted` and `credits.adjusted`
+from the request's ref, `credits.available` from the earn entry id, `credits.frozen` from the freeze ref,
+`credits.unfrozen` from the freeze id, `credits.canary` from the result ref, `credits.prices` from the version.
+`credits.expired` is reserved.
+
+## Owner API
+
+Any client key of the owner (the admin key with `?owner=`). `403 market_disabled` outside credits mode.
+
+- `GET /v1/credits` → `{"owner", "available", "held", "pending", "frozen", "nextAvailableAt", "earnedToday",
+  "earnCap", "feePercent", "priceVersion", "prices": {"<model>": {"S", "M", "L"}}}`
+- `GET /v1/credits/history?before=<entry id>&limit=<1..200, 50>` → `{"entries": [{"id", "at", "kind", "amount",
+  "model", "sizeClass", "node", "state", "availableAt", "tag", "reason"}], "next": <id or null>}`. `node` only on
+  earn entries; the other account of a settlement is never shown.
+- `GET /v1/credits/daily?days=<1..366, 30>` → `{"days", "spend": [{"day", "model", "requests", "spent"}], "earn":
+  [{"day", "node", "model", "requests", "earned", "fee"}]}`
+
+## Account page
+
+`/account/credits` (signed in, credits mode): available, pending (and when the next lot becomes available), held,
+today's earnings against the cap, the price table, the history (`?before=` for older entries), spend and earnings
+per day for 30 days, and the account's devices × models with a switch to share each for credits.
+
+- `POST /account/credits/share` (`node`, `model`, `on` = `1|0`): turns the listing on the market on or off.
+- `POST /account/credits/keys/{id}/reach` (`reach` = `market|own`): whether a key may use other accounts' devices.
+
+New keys made on the account page may use other accounts' devices by default in credits mode (a checkbox).
+
+## Admin API
+
+| Route | Scope | Body → answer |
+|---|---|---|
+| `GET /v1/admin/credits` | `credits:read` | status: `enabled`, `priceVersion`, `feePercent`, `platform`, `issued`, `held`, `pending`, `ledger` ("ok" or the error), `policy` |
+| `GET`, `PUT /v1/admin/credits/prices` | `credits:read`, `credits:prices` | see "Size classes and prices" |
+| `GET /v1/admin/credits/entries?after=&limit=&owner=` | `credits:read` | `{"entries": [...], "next"}`, oldest first, limit 1..1000 (500), counterparty included |
+| `GET /v1/admin/credits/balances?after=&limit=` | `credits:read` | `{"balances": [{"owner", "available", "held", "pending", "frozen", "entries"}], "next"}` |
+| `POST /v1/admin/credits/grants` | `credits:write` | `{"owner", "credits", "ref", "tag", "memo", "actor"}` → `{"entry", "duplicate"}` |
+| `POST /v1/admin/credits/adjustments` | `credits:write` | `{"owner", "credits" (signed), "reason", "actor", "ref"}` → `{"entries", "duplicate"}` |
+| `POST /v1/admin/credits/reversals` | `credits:write` | `{"entry", "reason", "actor", "ref"}` → `{"entries", "duplicate"}` |
+| `GET`, `POST /v1/admin/credits/freezes` | `credits:read`, `credits:write` | `{"owner", "node"?, "reason", "actor", "ref"}` → `{"freeze", "duplicate"}` |
+| `POST /v1/admin/credits/freezes/{id}/lift` | `credits:write` | `{"actor"}` → `{"freeze"}` |
+| `GET`, `POST /v1/admin/credits/canary` | `credits:read`, `credits:canary` | see "Canary probes" → `{"result", "freeze", "duplicate"}` |
+
+`ref` is required on every write (1..128 characters) and makes it idempotent: the same ref again changes nothing
+and answers `"duplicate": true`. `reason` and `actor` are required on adjustments, reversals and freezes.
+`POST /v1/admin/owners/{id}/grant` stays and writes a `grant` entry tagged `operator`.

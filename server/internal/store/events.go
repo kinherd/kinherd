@@ -97,6 +97,18 @@ var errEventBody = errors.New("event body too large")
 // AddEvent records an event in the outbox. data is marshalled as the event's "data". An event whose id already
 // exists is not recorded again (added false), which makes recording idempotent.
 func (s *Store) AddEvent(id, typ string, owner int64, at time.Time, data any) (bool, error) {
+	return addEvent(s.db, id, typ, owner, at, data)
+}
+
+// addEventTx records an event inside a transaction (the credits ledger writes its events with the entries they
+// describe, so an entry never exists without its event). The caller wakes the deliverer after the commit.
+func addEventTx(tx *sql.Tx, id, typ string, owner int64, at time.Time, data any) (bool, error) {
+	return addEvent(tx, id, typ, owner, at, data)
+}
+
+func addEvent(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, id, typ string, owner int64, at time.Time, data any) (bool, error) {
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return false, err
@@ -108,7 +120,7 @@ func (s *Store) AddEvent(id, typ string, owner int64, at time.Time, data any) (b
 	if len(body) > MaxEventBody {
 		return false, errEventBody
 	}
-	res, err := s.db.Exec(`INSERT INTO events(id,type,owner_id,created_at,body) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
+	res, err := db.Exec(`INSERT INTO events(id,type,owner_id,created_at,body) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING`,
 		id, typ, owner, at.UnixMilli(), string(body))
 	if err != nil {
 		return false, err

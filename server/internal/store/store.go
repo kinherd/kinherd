@@ -135,7 +135,7 @@ func Open(path, jsonlPath string) (*Store, error) {
 		return nil, fmt.Errorf("store: %w", err)
 	}
 	db.SetMaxOpenConns(8)
-	if _, err := db.Exec(schema + waitlistSchema + recipeSchema + pairingSchema + approvalSchema + ticketSchema + marketSchema + budgetSchema + probeSchema + trustSchema + accountSchema + groupSchema + registryModSchema + eventsSchema + exportSchema); err != nil {
+	if _, err := db.Exec(schema + waitlistSchema + recipeSchema + pairingSchema + approvalSchema + ticketSchema + marketSchema + budgetSchema + probeSchema + trustSchema + accountSchema + groupSchema + registryModSchema + eventsSchema + exportSchema + creditsSchema + creditPricesSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: schema: %w", err)
 	}
@@ -155,6 +155,10 @@ func Open(path, jsonlPath string) (*Store, error) {
 	if err := s.seedMarket(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: market: %w", err)
+	}
+	if err := migrateCredits(db); err != nil { // credits_migrate.go: after the market's seed rows exist
+		db.Close()
+		return nil, fmt.Errorf("store: migrate credits: %w", err)
 	}
 	w, err := newWriter(db, jsonlPath)
 	if err != nil {

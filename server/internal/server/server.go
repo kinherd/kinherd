@@ -76,6 +76,8 @@ type Server struct {
 	mcache      marketCache  // marketplace lookups
 	alerts      *alerter     // budget alerts (alerts.go)
 	events      *eventer     // the event outbox and its signed webhook (events.go)
+	ledger      creditLedger // the credits ledger (credits_iface.go); the store unless a test sets a fake
+	prices      priceBook    // pushed price tables (credits_prices.go)
 
 	// sealed requests per key (sealed.go)
 	sealedLimit sealedLimiter
@@ -95,6 +97,7 @@ func New(cfg config.Config, st *store.Store, build Build) *Server {
 		upstream: map[string]*http.Client{},
 		pubLimit: newWindowLimiter(),
 	}
+	s.ledger, s.prices = st, st // credits_iface.go
 	ops := make([]auth.OperatorKey, 0, len(cfg.OperatorKeys))
 	for _, k := range cfg.OperatorKeys {
 		ops = append(ops, auth.OperatorKey{Name: k.Name, Key: k.Key, Scopes: k.Scopes})
@@ -153,7 +156,8 @@ func New(cfg config.Config, st *store.Store, build Build) *Server {
 	st.BudgetHook = s.alerts.enqueue
 	s.goBG(func() { s.alerts.run(ctx) }) // budget alerts (alerts.go)
 	s.events = newEventer(s)
-	s.goBG(func() { s.events.run(ctx) }) // events and webhooks (events.go)
+	s.goBG(func() { s.events.run(ctx) })  // events and webhooks (events.go)
+	s.goBG(func() { s.creditsLoop(ctx) }) // pending earnings (credits_ledger.go)
 	return s
 }
 

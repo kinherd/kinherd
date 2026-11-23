@@ -772,6 +772,7 @@ func (a *accounts) registerFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	a.event(u.Owner, "registered", r, detail)
 	a.s.emit("", EventAccountCreated, u.Owner, accountData{Account: u.ID, Invite: u.InviteID})
+	a.s.welcomeGrant(u.Owner) // credits_ledger.go
 	tok := a.startSession(w, r, u)
 	a.mu.Lock()
 	for k, f := range a.flash {

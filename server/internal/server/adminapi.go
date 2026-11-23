@@ -85,6 +85,8 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 		default:
 			notAllowed(w, "GET, POST", false)
 		}
+	case path == "/credits" || strings.HasPrefix(path, "/credits/"): // credits_admin.go
+		s.adminCredits(w, r, strings.TrimPrefix(path, "/credits"))
 	case path == "/market" || path == "/owners" || strings.HasPrefix(path, "/owners/"):
 		s.adminMarket(w, r, path)
 	case strings.HasPrefix(path, "/keys/") && r.Method == http.MethodPatch:

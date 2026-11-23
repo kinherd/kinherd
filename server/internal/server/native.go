@@ -317,6 +317,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case "/v1/listings", "/v1/wallet", "/v1/earnings", "/v1/spend":
 		s.marketAPI(w, r, p, path)
 		return
+	case "/v1/credits", "/v1/credits/history", "/v1/credits/daily":
+		s.creditsAPI(w, r, p, path) // credits_api.go
+		return
 	case "/v1/teams", "/v1/budget":
 		s.ownerBudgetAPI(w, r, p, path) // budget.go
 		return

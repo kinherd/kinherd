@@ -26,6 +26,16 @@ var OperatorScopes = map[string][]operatorRoute{
 	"accounts:enable":  {{http.MethodPost, "/v1/admin/accounts/{id}/enable"}},
 	"events:read":      {{http.MethodGet, "/v1/admin/events"}},
 	"usage:read":       {{http.MethodGet, "/v1/admin/usage"}},
+	// The credits ledger (docs/CREDITS.md): a billing service reads and mirrors it, pushes prices, grants and
+	// corrects; a canary prober reports probe results.
+	"credits:read": {{http.MethodGet, "/v1/admin/credits"}, {http.MethodGet, "/v1/admin/credits/prices"},
+		{http.MethodGet, "/v1/admin/credits/entries"}, {http.MethodGet, "/v1/admin/credits/balances"},
+		{http.MethodGet, "/v1/admin/credits/freezes"}, {http.MethodGet, "/v1/admin/credits/canary"}},
+	"credits:prices": {{http.MethodPut, "/v1/admin/credits/prices"}},
+	"credits:write": {{http.MethodPost, "/v1/admin/credits/grants"}, {http.MethodPost, "/v1/admin/credits/adjustments"},
+		{http.MethodPost, "/v1/admin/credits/reversals"}, {http.MethodPost, "/v1/admin/credits/freezes"},
+		{http.MethodPost, "/v1/admin/credits/freezes/{id}/lift"}},
+	"credits:canary": {{http.MethodPost, "/v1/admin/credits/canary"}},
 }
 
 type operatorRoute struct{ method, pattern string }

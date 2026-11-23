@@ -114,6 +114,22 @@ type Market struct {
 	// HoldGraceSeconds: the unused rest of a direct ticket's hold goes back to the buyer this long after the ticket
 	// expires (late usage reports still settle, against a fresh charge; docs/MARKETPLACE.md).
 	HoldGraceSeconds int `yaml:"holdGraceSeconds"`
+
+	// Credits (docs/CREDITS.md). PriceTable: prices come from the table the operator pushes (PUT
+	// /v1/admin/credits/prices) per model and size class, and sellers cannot set their own; a priced listing of a
+	// model without a table price is not offered.
+	PriceTable bool `yaml:"priceTable"`
+	// EarnPendingHours: an earn stays pending (not spendable, reversible) this long; 0 = available at once.
+	// EarnPendingYoungDays applies instead while the seller's account is younger than YoungAccountDays.
+	EarnPendingHours     int `yaml:"earnPendingHours"`
+	EarnPendingYoungDays int `yaml:"earnPendingYoungDays"`
+	YoungAccountDays     int `yaml:"youngAccountDays"`
+	// MaxEarnPerDay: credits one owner can earn per UTC day (0 = no cap); PairSharePercent: the share of it one
+	// buyer can pay one seller per UTC day (0 = no per-pair cap).
+	MaxEarnPerDay    float64 `yaml:"maxEarnPerDay"`
+	PairSharePercent int     `yaml:"pairSharePercent"`
+	// NodeInFlight: market requests of other owners one node serves at once (0 = only nodes.maxInFlight).
+	NodeInFlight int `yaml:"nodeInFlight"`
 }
 
 // Alerts configures budget alert webhooks (docs/SERVER.md, "Budgets, teams and alerts").
@@ -777,6 +793,13 @@ func applyEnv(c *Config, env func(string) string) error {
 	float("AIGW_MARKET_MAX_PRICE", &c.Market.MaxPrice)
 	float("AIGW_MARKET_EUR_PER_KWH", &c.Market.EurPerKWh)
 	num("AIGW_MARKET_HOLD_GRACE_SECONDS", &c.Market.HoldGraceSeconds)
+	boolean("AIGW_MARKET_PRICE_TABLE", &c.Market.PriceTable)
+	num("AIGW_MARKET_EARN_PENDING_HOURS", &c.Market.EarnPendingHours)
+	num("AIGW_MARKET_EARN_PENDING_YOUNG_DAYS", &c.Market.EarnPendingYoungDays)
+	num("AIGW_MARKET_YOUNG_ACCOUNT_DAYS", &c.Market.YoungAccountDays)
+	float("AIGW_MARKET_MAX_EARN_PER_DAY", &c.Market.MaxEarnPerDay)
+	num("AIGW_MARKET_PAIR_SHARE_PERCENT", &c.Market.PairSharePercent)
+	num("AIGW_MARKET_NODE_IN_FLIGHT", &c.Market.NodeInFlight)
 	return firstErr
 }
 
@@ -1021,6 +1044,14 @@ func (c *Config) Validate(env func(string) string) error {
 		bad("market.creditsPerSecond, eurPerKWh, creditsPerEuro: 0 or more")
 	}
 	rng("market.holdGraceSeconds", mk.HoldGraceSeconds, 30, 48*3600)
+	rng("market.earnPendingHours", mk.EarnPendingHours, 0, 365*24)
+	rng("market.earnPendingYoungDays", mk.EarnPendingYoungDays, 0, 365)
+	rng("market.youngAccountDays", mk.YoungAccountDays, 0, 3650)
+	rng("market.pairSharePercent", mk.PairSharePercent, 0, 100)
+	rng("market.nodeInFlight", mk.NodeInFlight, 0, 1024)
+	if mk.MaxEarnPerDay < 0 || mk.MaxEarnPerDay > 1e9 {
+		bad("market.maxEarnPerDay: 0..1000000000 credits (0 = no cap)")
+	}
 	rng("tokens.maxPerRequest", c.Tokens.MaxPerRequest, 1, 100_000_000)
 	if h := strings.ToLower(strings.ReplaceAll(c.Pairing.HubCertSha256, ":", "")); h != "" && !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(h) {
 		bad("pairing.hubCertSha256: 64 hex characters (SHA-256 of the certificate's DER)")
@@ -1165,7 +1196,8 @@ var operatorNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
 // operatorScopes are the scopes auth.OperatorScopes defines (kept in step by a test).
 var operatorScopes = map[string]bool{"accounts:read": true, "accounts:invites": true, "accounts:limits": true,
-	"accounts:disable": true, "accounts:enable": true, "events:read": true, "usage:read": true}
+	"accounts:disable": true, "accounts:enable": true, "events:read": true, "usage:read": true,
+	"credits:read": true, "credits:prices": true, "credits:write": true, "credits:canary": true}
 
 // load checks the webhook URL (https, no credentials; http only with alerts.allowPrivateWebhooks) and reads the
 // secret. Addresses are checked again when the hub connects (SSRF guard).

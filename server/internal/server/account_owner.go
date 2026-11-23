@@ -45,6 +45,8 @@ func (a *accounts) ownerRoute(w http.ResponseWriter, r *http.Request, path strin
 			back = "/account/devices"
 		}
 		http.Redirect(w, r, back, http.StatusSeeOther)
+	case path == "/account/credits" || strings.HasPrefix(path, "/account/credits/"): // account_credits.go
+		a.credits(w, r, path, sess, u)
 	case path == "/account/groups" || strings.HasPrefix(path, "/account/groups/"):
 		a.groups(w, r, path, sess, u)
 	case path == "/account/devices" && get:

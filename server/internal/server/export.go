@@ -171,6 +171,7 @@ func (s *Server) adminImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.accountEvent(EventAccountCreated, res.User.Owner, res.User.ID, nil)
+	s.welcomeGrant(res.User.Owner) // credits_ledger.go
 	slog.Info("account imported", "owner", res.User.Owner, "keys", len(res.Keys), "nodes", res.Nodes)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 201, map[string]any{"account": res.User, "keys": res.Keys, "enrolment": s.enrolmentJSON(res.EnrolCode, res.EnrolExpires),

@@ -416,6 +416,11 @@ type HoldRequest struct {
 	// Uses is how many requests the hold covers (multi-use direct tickets; 0 or 1 = one). Amount = Unit × Uses.
 	Uses int
 	Unit credits.Micro
+	// Price-table holds (docs/CREDITS.md): the request's size class, the table version priced from, and the
+	// node's key id when the node is known at reserve time (a sealed request is addressed to one node).
+	SizeClass    credits.SizeClass
+	PriceVersion string
+	NodeKey      int64
 }
 
 // Hold is a reservation and how it was settled.

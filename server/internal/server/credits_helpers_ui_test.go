@@ -24,6 +24,9 @@ type uiLedger struct {
 	asked        []int64
 }
 
+// MaturePending answers nothing due: the hub's background sweep may run after the test swapped the ledger in.
+func (l *uiLedger) MaturePending(time.Time, int) (int, error) { return 0, nil }
+
 func (l *uiLedger) note(o int64) {
 	l.mu.Lock()
 	l.asked = append(l.asked, o)

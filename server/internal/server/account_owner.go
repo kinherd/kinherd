@@ -101,8 +101,12 @@ func (a *accounts) createKey(w http.ResponseWriter, r *http.Request, sess store.
 	if len(scopes) == 0 {
 		scopes = []string{"*"}
 	}
+	reach := store.ReachOwn
+	if a.s.creditsMode() && r.PostFormValue("credits") == "1" { // the form checkbox is checked by default
+		reach = store.ReachMarket
+	}
 	nk := store.NewKey{Name: keyPrefix(u) + name, Kind: store.KindClient, Scopes: scopes, Owner: u.Owner,
-		RatePerMin: l.RatePerMin, DailyQuota: l.DailyQuota, Reach: store.ReachOwn, Local: r.PostFormValue("local") == "1",
+		RatePerMin: l.RatePerMin, DailyQuota: l.DailyQuota, Reach: reach, Local: r.PostFormValue("local") == "1",
 		Shared: r.PostFormValue("shared") == "1" && a.s.groupsEnabled()}
 	k, secret, err := a.s.st.CreateOwnerKey(a.s.cfg.KeyPepper, nk, l.MaxKeys)
 	if err != nil {
@@ -148,6 +152,11 @@ func (a *accounts) homeWith(w http.ResponseWriter, r *http.Request, sess store.A
 		data[k] = v
 	}
 	a.overview(data, u)
+	if a.s.creditsMode() {
+		if sum, err := a.s.ledger.CreditSummary(u.Owner, a.s.earnPolicy(), time.Now()); err == nil {
+			data["CreditsAvailable"] = sum.Available.String()
+		}
+	}
 	base := a.s.hubBase(r)
 	data["BaseURL"] = base
 	if a.s.cfg.Hosted {

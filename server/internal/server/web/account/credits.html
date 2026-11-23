@@ -1,0 +1,98 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Credits</h1>
+<p class="lead">Your own devices are always free for you. You earn credits when other accounts use a device you shared, and you spend them when your keys use a device someone else shared. This is a private beta.</p>
+{{with .Error}}<p class="error">{{.}}</p>{{end}}
+{{if .Unavailable}}
+<section class="card"><p class="muted">Credits are not available right now. Try again in a little while.</p></section>
+{{else}}
+<section class="usage" aria-label="Balance">
+  <div class="card">
+    <div class="what">Available</div>
+    <div class="of"><b>{{.Available}}</b> credits</div>
+    <div class="small muted">You can spend these now.</div>
+  </div>
+  <div class="card">
+    <div class="what">Pending</div>
+    <div class="of"><b>{{.Pending}}</b> credits</div>
+    <div class="small muted">{{if .NextAt}}Next ones become available {{.NextAt}}.{{else}}Earnings wait a short while before you can spend them.{{end}}{{if .HasFrozen}} {{.Frozen}} are on hold for review.{{end}}</div>
+  </div>
+  <div class="card">
+    <div class="what">Held</div>
+    <div class="of"><b>{{.Held}}</b> credits</div>
+    <div class="small muted">Set aside for requests in progress.</div>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="earn-h">
+  <h2 id="earn-h">Today</h2>
+  <p>You earned <b>{{.EarnedToday}}</b> credits today{{if .HasCap}}, out of at most {{.EarnCap}} a day{{end}}. The hub keeps {{.FeePercent}}% of each shared request; what you see in your history is already after that.</p>
+</section>
+
+<section class="card" aria-labelledby="share-h">
+  <h2 id="share-h">Share devices for credits</h2>
+  <p class="muted">Turn a model on to let other accounts use it on your device for the price shown. Requests are sealed, so you never see what they send. Only models with a price can be shared.</p>
+  {{if .Devices}}{{range .Devices}}{{$dev := .}}
+  <h3>{{.Name}} {{if .Online}}<span class="badge on">online</span>{{else}}<span class="badge">offline</span>{{end}}</h3>
+  {{if .Models}}<ul class="items">{{range .Models}}
+    <li>
+      <div class="name">{{.Model}}{{if .Priced}} <span class="muted small">{{.Price}} credits per small request</span>{{end}}</div>
+      {{if or .Priced .Shared}}
+      <form method="post" action="/account/credits/share" class="shareform">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="node" value="{{$dev.Full}}"><input type="hidden" name="model" value="{{.Model}}">
+        <input type="hidden" name="on" value="0">
+        <label class="switch"><span class="t">Share</span><span class="h">{{if .Shared}}Shared now{{else}}Private{{end}}</span>
+          <input type="checkbox" name="on" value="1" {{if .Shared}}checked{{end}} data-autosubmit><span class="knob" aria-hidden="true"></span></label>
+        <button type="submit" class="ghost">Save</button>
+      </form>
+      {{else}}<div class="meta"><span>No price here yet, so it stays private.</span></div>{{end}}
+    </li>{{end}}
+  </ul>{{else}}<p class="muted">This device has not reported any models yet.</p>{{end}}
+  {{end}}{{else}}<p class="muted">No devices yet. <a href="/account/devices">Add a device</a>.</p>{{end}}
+</section>
+
+<section class="card" aria-labelledby="keys-h">
+  <h2 id="keys-h">Keys that may spend credits</h2>
+  <p class="muted">A key that may use other accounts' devices tries your own devices first, and spends credits only when they cannot serve.</p>
+  {{if .Keys}}<ul class="items">{{range .Keys}}
+    <li>
+      <div class="name">{{.Name}} {{if .Market}}<span class="badge info">may use other accounts' devices</span>{{else}}<span class="badge">own devices only</span>{{end}}</div>
+      <div class="act"><form method="post" action="/account/credits/keys/{{.ID}}/reach"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+        {{if .Market}}<input type="hidden" name="reach" value="own"><button type="submit" class="ghost">Own devices only</button>
+        {{else}}<input type="hidden" name="reach" value="market"><button type="submit" class="ghost">Allow other accounts' devices</button>{{end}}</form></div>
+    </li>{{end}}
+  </ul>{{else}}<p class="muted">No keys yet. <a href="/account#new-key">Create one</a>.</p>{{end}}
+</section>
+
+<section class="card" aria-labelledby="prices-h">
+  <h2 id="prices-h">Prices</h2>
+  {{if .HavePrices}}
+  <p class="muted">Credits per request, by size of the request: small (up to 64 KiB), medium (up to 1 MiB), large. Price list {{.PriceVersion}}.</p>
+  <div class="tablewrap"><table class="credits-table">
+    <thead><tr><th>Model</th><th class="num">Small</th><th class="num">Medium</th><th class="num">Large</th></tr></thead>
+    <tbody>{{range .Prices}}<tr><td>{{.Model}}</td><td class="num">{{.S}}</td><td class="num">{{.M}}</td><td class="num">{{.L}}</td></tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<p class="muted">No prices yet.</p>{{end}}
+</section>
+
+<section class="card" aria-labelledby="days-h">
+  <h2 id="days-h">Last 30 days</h2>
+  {{if .Days}}<div class="tablewrap"><table class="credits-table">
+    <thead><tr><th>Day (UTC)</th><th class="num">Spent</th><th class="num">Earned</th></tr></thead>
+    <tbody>{{range .Days}}<tr><td>{{.Day}}</td><td class="num">{{.Spent}}</td><td class="num">{{.Earned}}</td></tr>{{end}}</tbody>
+  </table></div>{{else}}<p class="muted">Nothing spent or earned yet.</p>{{end}}
+</section>
+
+<section class="card" aria-labelledby="hist-h">
+  <h2 id="hist-h">History</h2>
+  {{if .History}}<ul class="items history">{{range .History}}
+    <li>
+      <div class="name">{{.Label}}{{with .Detail}} <span class="muted small">{{.}}</span>{{end}}</div>
+      <div class="amount {{if .Plus}}plus{{else if .Minus}}minus{{end}}">{{.Amount}}</div>
+      <div class="meta"><span>{{.At}} UTC</span>{{with .State}}<span class="badge">{{.}}</span>{{end}}</div>
+    </li>{{end}}
+  </ul>{{else}}<p class="muted">{{if .Paged}}No older entries.{{else}}Nothing yet.{{end}}</p>{{end}}
+  <p>{{if .Paged}}<a href="/account/credits">Newest</a>{{end}}{{if and .Paged .OlderBefore}} · {{end}}{{if .OlderBefore}}<a href="/account/credits?before={{.OlderBefore}}">Older</a>{{end}}</p>
+</section>
+{{end}}
+{{end}}

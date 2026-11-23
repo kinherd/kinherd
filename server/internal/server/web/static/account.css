@@ -175,3 +175,19 @@ label.check input { width: auto; min-height: 0; }
 .qrbox { flex: 0 0 auto; background: #fff; padding: 8px; border-radius: 8px; line-height: 0; max-width: 100%; }
 svg.qr { display: block; width: 264px; height: 264px; max-width: 100%; height: auto; }
 .pair .kv code { overflow-wrap: anywhere; }
+
+/* credits */
+.balance-line { margin: 0 0 1rem; }
+.balance-line b { font-size: 1.15rem; }
+.shareform { display: flex; align-items: center; gap: .6rem; }
+.shareform .switch { border-top: 0; padding: 0; min-width: 9rem; margin: 0; }
+.shareform .switch .t { font-size: .95rem; }
+.shareform button { min-height: 36px; padding: .3rem .8rem; }
+.tablewrap { overflow-x: auto; }
+.credits-table th, .credits-table td { padding: .45rem .6rem; border-top: 1px solid var(--line); text-align: left; }
+.credits-table th { font-size: .85rem; color: var(--muted); font-weight: 600; border-top: 0; }
+.credits-table .num, .history .amount { text-align: right; font-variant-numeric: tabular-nums; }
+.history .amount { font-weight: 650; }
+.history .amount.plus { color: var(--ok); }
+.history .amount.minus { color: var(--fg); }
+@media (max-width: 639px) { .shareform { flex-wrap: wrap; } }

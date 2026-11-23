@@ -12,6 +12,7 @@
 </section>
 {{end}}
 {{with .Error}}<p class="error">{{.}}</p>{{end}}
+{{if .CreditsAvailable}}<p class="balance-line">Credits available: <b>{{.CreditsAvailable}}</b> <a href="/account/credits">Details</a></p>{{end}}
 
 <section class="usage" aria-label="Usage">
   <div class="card">
@@ -119,6 +120,8 @@
       <input type="checkbox" name="local" value="1"><span class="knob" aria-hidden="true"></span></label>
     {{if .Groups}}<label class="switch"><span class="t">Allow devices shared with me</span><span class="h">Also use devices people in your groups have shared, after your own.</span>
       <input type="checkbox" name="shared" value="1"><span class="knob" aria-hidden="true"></span></label>{{end}}
+    {{if .Credits}}<label class="switch"><span class="t">May use other accounts' devices</span><span class="h">When none of your own devices can serve a request, it may run on a device someone shared, and it costs credits.</span>
+      <input type="checkbox" name="credits" value="1" checked><span class="knob" aria-hidden="true"></span></label>{{end}}
     <div class="actions"><button type="submit">Create key</button></div>
   </form>
 </section>

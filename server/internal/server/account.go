@@ -278,6 +278,7 @@ func (a *accounts) render(w http.ResponseWriter, r *http.Request, page string, d
 	data["Version"] = a.s.build.Version
 	data["Brand"] = a.s.brand()
 	data["Hosted"] = a.s.cfg.Hosted
+	data["Credits"] = a.s.creditsMode() // the nav link
 	data["Commit"] = shortCommit(a.s.build.Commit)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)

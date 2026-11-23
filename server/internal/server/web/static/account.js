@@ -137,4 +137,8 @@
       run(f, () => post("/account/api/register/begin", { handle: fd.get("handle"), displayName: fd.get("displayName"), invite: fd.get("invite") }),
         "/account/api/register/finish", true);
     }));
+
+  // Credits: a share switch saves as soon as it is flipped (the Save button stays for browsers without scripts).
+  document.querySelectorAll("input[data-autosubmit]").forEach((i) =>
+    i.addEventListener("change", () => i.form && i.form.requestSubmit()));
 })();

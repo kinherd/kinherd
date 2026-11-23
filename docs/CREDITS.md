@@ -246,6 +246,13 @@ per day for 30 days, and the account's devices × models with a switch to share 
 
 New keys made on the account page may use other accounts' devices by default in credits mode (a checkbox).
 
+The page says in plain words that own devices are free, that a shared device earns credits when others use it,
+that using a shared device spends them, and that this is a private beta. Earnings show as pending (with the time
+they become available), on hold, or reversed. Every query and form takes the owner from the session; another
+account's device or key is answered 404, and every POST carries the session's CSRF token. While the ledger cannot
+be read the page answers 503 and says so. The overview shows the available balance and links here, and the main
+navigation gets a "Credits" entry, only in credits mode.
+
 ## Admin API
 
 | Route | Scope | Body → answer |

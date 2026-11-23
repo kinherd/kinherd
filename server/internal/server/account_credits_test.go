@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"kinherd.dev/hub/server/internal/config"
+	"kinherd.dev/hub/server/internal/credits"
+	"kinherd.dev/hub/server/internal/store"
+)
+
+func TestAccountCreditsPageOffOutsideCreditsMode(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	b, _ := creditsUser(e, "alice")
+	tok := b.csrf("/account")
+	if res, _ := b.get("/account/credits"); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("page: %d", res.StatusCode)
+	}
+	if res, _ := b.form("/account/credits/share", tok, url.Values{"node": {"alice.tv"}, "model": {"m"}, "on": {"1"}}); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("share: %d", res.StatusCode)
+	}
+	if _, body := b.get("/account"); strings.Contains(body, "/account/credits") || strings.Contains(body, "Credits available") {
+		t.Fatal("credits links outside credits mode")
+	}
+}
+
+func TestAccountCreditsPageShowsOnlyTheOwnersData(t *testing.T) {
+	e, led := creditsUIEnv(t, nil)
+	alice, aliceOwner := creditsUser(e, "alice")
+	_, bobOwner := creditsUser(e, "bob")
+	at := time.Now().UTC().Add(-time.Hour)
+	next := time.Now().UTC().Add(48 * time.Hour)
+	led.sum[aliceOwner] = store.CreditSummary{Available: 18_250_000, Held: 1_000_000, Pending: 850_000, NextAvailableAt: &next,
+		EarnedToday: 850_000, EarnCap: 1000_000_000}
+	led.sum[bobOwner] = store.CreditSummary{Available: 777_000_000}
+	led.entries[aliceOwner] = []store.CreditEntry{
+		{ID: 4, Kind: credits.KindEarn, Owner: aliceOwner, Amount: 850_000, Model: "clip-vit-b16", SizeClass: credits.SizeS, Node: "alice.tv",
+			LotState: credits.LotPending, AvailableAt: &next, CreatedAt: at, Counterparty: bobOwner},
+		{ID: 3, Kind: credits.KindSpend, Owner: aliceOwner, Amount: -4_000_000, Model: "clip-l14-336", SizeClass: credits.SizeM, CreatedAt: at, Counterparty: bobOwner},
+		{ID: 2, Kind: credits.KindAdjustment, Owner: aliceOwner, Amount: 2_000_000, Reason: "goodwill", CreatedAt: at},
+		{ID: 1, Kind: credits.KindGrant, Owner: aliceOwner, Amount: 20_000_000, Tag: credits.TagWelcome, Memo: "welcome grant", CreatedAt: at},
+	}
+	led.entries[bobOwner] = []store.CreditEntry{{ID: 9, Kind: credits.KindSpend, Owner: bobOwner, Amount: -1_000_000, Model: "bobs-private-model", CreatedAt: at}}
+	led.daily = store.CreditDaily{
+		Spend: []store.CreditSpendDay{{Day: "2026-11-22", Model: "clip-l14-336", Requests: 1, Spent: 4_000_000}},
+		Earn:  []store.CreditEarnDay{{Day: "2026-11-22", Node: "alice.tv", Model: "clip-vit-b16", Requests: 1, Earned: 850_000}},
+	}
+	res, body := alice.get("/account/credits")
+	if res.StatusCode != 200 {
+		t.Fatalf("page: %d %s", res.StatusCode, body)
+	}
+	for _, want := range []string{"<b>18.25</b>", "<b>0.85</b> credits", "<b>1</b> credits", "Welcome grant", "Earned", "on alice.tv", "Used a shared device",
+		"clip-l14-336, size M", "&#43;0.85", "-4", "&#43;20", "goodwill", "available 20", "private beta", "own devices are always free", "2026-11-22",
+		`aria-current="page">Credits`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+	for _, leak := range []string{"777", "bobs-private-model", "counterparty", "Counterparty"} {
+		if strings.Contains(body, leak) {
+			t.Errorf("page leaks %q", leak)
+		}
+	}
+	for _, o := range led.asked {
+		if o != aliceOwner {
+			t.Fatalf("the page asked the ledger about owner %d", o)
+		}
+	}
+	if !strings.Contains(body, "No prices yet") && !strings.Contains(body, "credits-table") {
+		t.Error("no price section")
+	}
+	// the home page shows the balance line
+	if _, home := alice.get("/account"); !strings.Contains(home, "Credits available: <b>18.25</b>") || !strings.Contains(home, `href="/account/credits"`) {
+		t.Errorf("home lacks the balance line")
+	}
+}
+
+func TestAccountCreditsHistoryPaging(t *testing.T) {
+	e, led := creditsUIEnv(t, nil)
+	b, owner := creditsUser(e, "alice")
+	at := time.Now().UTC().Add(-time.Hour)
+	for id := int64(120); id >= 1; id-- {
+		led.entries[owner] = append(led.entries[owner], store.CreditEntry{ID: id, Kind: credits.KindSpend, Owner: owner, Amount: -1_000_000, Model: "m", CreatedAt: at})
+	}
+	_, body := b.get("/account/credits")
+	if strings.Count(body, "Used a shared device") != 50 || !strings.Contains(body, "/account/credits?before=71") || strings.Contains(body, ">Newest<") {
+		t.Fatalf("first page: %d rows", strings.Count(body, "Used a shared device"))
+	}
+	_, body = b.get("/account/credits?before=71")
+	if strings.Count(body, "Used a shared device") != 50 || !strings.Contains(body, "before=21") || !strings.Contains(body, ">Newest<") {
+		t.Fatalf("second page: %d rows", strings.Count(body, "Used a shared device"))
+	}
+	_, body = b.get("/account/credits?before=21")
+	if strings.Count(body, "Used a shared device") != 20 || strings.Contains(body, ">Older<") {
+		t.Fatalf("last page: %d rows", strings.Count(body, "Used a shared device"))
+	}
+}
+
+func TestAccountCreditsLedgerDown(t *testing.T) {
+	e, led := creditsUIEnv(t, nil)
+	b, _ := creditsUser(e, "alice")
+	led.err = store.ErrNotBuilt
+	res, body := b.get("/account/credits")
+	if res.StatusCode != http.StatusServiceUnavailable || !strings.Contains(body, "not available right now") {
+		t.Fatalf("%d %s", res.StatusCode, body)
+	}
+}
+
+func TestAccountCreditsShareFlow(t *testing.T) {
+	e, _ := creditsUIEnv(t, nil)
+	alice, aliceOwner := creditsUser(e, "alice")
+	bob, bobOwner := creditsUser(e, "bob")
+	e.ownerNode(aliceOwner, "alice.tv", []string{"clip-vit-b16"})
+	e.ownerNode(bobOwner, "bob.tv", []string{"clip-vit-b16"})
+	tok := alice.csrf("/account/credits")
+
+	// the page lists the device and its model
+	_, body := alice.get("/account/credits")
+	if !strings.Contains(body, "clip-vit-b16") || strings.Contains(body, "bob.tv") {
+		t.Fatalf("devices section: %s", body[strings.Index(body, "Share devices"):])
+	}
+	// every POST needs the CSRF token
+	if res, _ := alice.do("POST", "/account/credits/share", "application/x-www-form-urlencoded",
+		strings.NewReader("node=alice.tv&model=clip-vit-b16&on=1"), nil); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("share without csrf: %d", res.StatusCode)
+	}
+	// another account's device is not found
+	if res, _ := alice.form("/account/credits/share", tok, url.Values{"node": {"bob.tv"}, "model": {"clip-vit-b16"}, "on": {"0", "1"}}); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("sharing bob's device: %d", res.StatusCode)
+	}
+	if ls, _ := e.st.ListingsForOwner(bobOwner); len(ls) != 0 {
+		t.Fatalf("bob's listings changed: %v", ls)
+	}
+	_ = bob
+
+	priced := false
+	if _, ok := e.srv.priceTable(time.Now()); ok {
+		priced = true
+	}
+	res, body := alice.form("/account/credits/share", tok, url.Values{"node": {"alice.tv"}, "model": {"clip-vit-b16"}, "on": {"0", "1"}})
+	if !priced {
+		// no price table yet: nothing can be shared
+		if res.StatusCode != http.StatusBadRequest || !strings.Contains(body, "no prices yet") {
+			t.Fatalf("share without prices: %d %s", res.StatusCode, body)
+		}
+		if ls, _ := e.st.ListingsForOwner(aliceOwner); len(ls) != 0 {
+			t.Fatalf("listing created without a price: %v", ls)
+		}
+	} else {
+		if res.StatusCode != http.StatusSeeOther {
+			t.Fatalf("share: %d %s", res.StatusCode, body)
+		}
+		ls, _ := e.st.ListingsForOwner(aliceOwner)
+		if len(ls) != 1 || ls[0].Visibility != store.VisibilityMarket || !ls[0].Enabled {
+			t.Fatalf("listing %v", ls)
+		}
+		if _, page := alice.get("/account/credits"); !strings.Contains(page, "checked") {
+			t.Fatal("switch not on")
+		}
+	}
+	// turning off (hidden 0 only) always works and makes the listing private
+	e.list("alice.tv", "clip-vit-b16", 0, store.VisibilityMarket)
+	if res, _ := alice.form("/account/credits/share", tok, url.Values{"node": {"alice.tv"}, "model": {"clip-vit-b16"}, "on": {"0"}}); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("unshare: %d", res.StatusCode)
+	}
+	if ls, _ := e.st.ListingsForOwner(aliceOwner); len(ls) != 1 || ls[0].Visibility != store.VisibilityPrivate {
+		t.Fatalf("after unshare %v", ls)
+	}
+}
+
+func TestAccountCreditsKeyReach(t *testing.T) {
+	e, _ := creditsUIEnv(t, nil)
+	alice, aliceOwner := creditsUser(e, "alice")
+	bob, _ := creditsUser(e, "bob")
+	tok := alice.csrf("/account")
+	// a new key: the "credits" checkbox decides
+	alice.form("/account/keys", tok, url.Values{"name": {"on"}, "credits": {"1"}})
+	alice.form("/account/keys", tok, url.Values{"name": {"off"}})
+	ks, _ := e.st.OwnerKeys(aliceOwner, false)
+	var on, off store.Key
+	for _, k := range ks {
+		switch k.Name {
+		case "alice.on":
+			on = k
+		case "alice.off":
+			off = k
+		}
+	}
+	if on.Reach != store.ReachMarket || off.Reach != store.ReachOwn {
+		t.Fatalf("reach on=%q off=%q", on.Reach, off.Reach)
+	}
+	if _, form := alice.get("/account"); !strings.Contains(form, `name="credits" value="1" checked`) {
+		t.Fatal("the key form lacks the default-checked credits switch")
+	}
+	_, page := alice.get("/account/credits")
+	if !strings.Contains(page, "alice.on") && !strings.Contains(page, ">on <") {
+		t.Fatalf("keys not listed: %s", page)
+	}
+	// switch the second key on, then back
+	if res, _ := alice.form("/account/credits/keys/"+itoa64(off.ID)+"/reach", tok, url.Values{"reach": {"market"}}); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("reach: %d", res.StatusCode)
+	}
+	if k, _ := e.st.KeyByID(off.ID); k.Reach != store.ReachMarket {
+		t.Fatalf("reach %q", k.Reach)
+	}
+	if res, body := alice.form("/account/credits/keys/"+itoa64(off.ID)+"/reach", tok, url.Values{"reach": {"everyone"}}); res.StatusCode != http.StatusBadRequest || !strings.Contains(body, "Choose whether") {
+		t.Fatalf("bad reach: %d", res.StatusCode)
+	}
+	if res, _ := alice.form("/account/credits/keys/"+itoa64(off.ID)+"/reach", tok, url.Values{"reach": {"own"}}); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("reach back: %d", res.StatusCode)
+	}
+	if k, _ := e.st.KeyByID(off.ID); k.Reach != store.ReachOwn {
+		t.Fatalf("reach %q", k.Reach)
+	}
+	// another account's key, a device key and a missing id are all not found
+	btok := bob.csrf("/account")
+	if res, _ := bob.form("/account/credits/keys/"+itoa64(on.ID)+"/reach", btok, url.Values{"reach": {"own"}}); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("bob changed alice's key: %d", res.StatusCode)
+	}
+	if k, _ := e.st.KeyByID(on.ID); k.Reach != store.ReachMarket {
+		t.Fatal("alice's key changed")
+	}
+	e.ownerNode(aliceOwner, "alice.tv", []string{"m"})
+	ks, _ = e.st.OwnerKeys(aliceOwner, false)
+	for _, k := range ks {
+		if k.Kind == store.KindNode {
+			if res, _ := alice.form("/account/credits/keys/"+itoa64(k.ID)+"/reach", tok, url.Values{"reach": {"market"}}); res.StatusCode != http.StatusNotFound {
+				t.Fatalf("a device key: %d", res.StatusCode)
+			}
+		}
+	}
+	if res, _ := alice.form("/account/credits/keys/999999/reach", tok, url.Values{"reach": {"own"}}); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing key: %d", res.StatusCode)
+	}
+}
+
+// The share switch and the price table render from canned view data (the price table itself comes from the
+// market component; this keeps the markup covered either way).
+func TestAccountCreditsTemplateWithPrices(t *testing.T) {
+	e, _ := creditsUIEnv(t, nil)
+	var sb strings.Builder
+	data := map[string]any{"Title": "Credits", "CSRF": strings.Repeat("a", 64), "User": store.User{Handle: "alice"}, "Page": "credits",
+		"Brand": "Kinherd", "Credits": true, "Available": "20", "Pending": "0", "Held": "0", "EarnedToday": "0", "EarnCap": "1000", "HasCap": true,
+		"FeePercent": "15", "HavePrices": true, "PriceVersion": "v1",
+		"Prices": []creditPriceRow{{"clip-vit-b16", "4", "16", "64"}},
+		"Devices": []creditDevice{{Name: "tv", Full: "alice.tv", Online: true, Models: []creditModel{
+			{Model: "clip-vit-b16", Priced: true, Price: "4", Shared: true}, {Model: "other", Priced: false}}}},
+		"Keys": []creditKey{{ID: 7, Name: "laptop", Market: true}}}
+	if err := e.srv.acct.pages["credits"].ExecuteTemplate(&sb, "layout.html", data); err != nil {
+		t.Fatal(err)
+	}
+	out := sb.String()
+	for _, want := range []string{`name="node" value="alice.tv"`, `name="model" value="clip-vit-b16"`, `value="1" checked data-autosubmit`,
+		`name="csrf"`, "No price here yet", "<td>clip-vit-b16</td>", `action="/account/credits/keys/7/reach"`, `name="reach" value="own"`, "15%", "Price list v1"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("template lacks %q", want)
+		}
+	}
+	// every form on the page carries the CSRF token
+	if strings.Count(out, "<form") > strings.Count(out, `name="csrf"`) {
+		t.Errorf("a form without csrf: %d forms, %d tokens", strings.Count(out, "<form"), strings.Count(out, `name="csrf"`))
+	}
+}

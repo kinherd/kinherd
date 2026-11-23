@@ -16,7 +16,8 @@
   <nav>
     <a href="/account" {{if eq .Page "home"}}aria-current="page"{{end}}>Overview</a>
     <a href="/account/devices" {{if eq .Page "devices"}}aria-current="page"{{end}}>Devices</a>
-    <a href="/account/groups" {{if eq .Page "groups"}}aria-current="page"{{end}}>Groups</a>
+    {{if .Credits}}<a href="/account/credits" {{if eq .Page "credits"}}aria-current="page"{{end}}>Credits</a>
+    {{end}}<a href="/account/groups" {{if eq .Page "groups"}}aria-current="page"{{end}}>Groups</a>
     <a href="/account/security" {{if eq .Page "security"}}aria-current="page"{{end}}>Security</a>
   </nav>
   <form method="post" action="/account/signout" class="logout">

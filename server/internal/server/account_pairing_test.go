@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+
+	"kinherd.dev/hub/server/internal/config"
+	"kinherd.dev/hub/server/internal/store"
+)
+
+var pairCodeRE = regexp.MustCompile(`class="usercode">([A-Z2-7]{4}-[A-Z2-7]{4})<`)
+
+// pairingCode asks for an account pairing code on /account/devices and returns the code the page shows once.
+func pairingCode(t *testing.T, b *acctBrowser, tok string) string {
+	t.Helper()
+	res, body := b.form("/account/devices/pair", tok, url.Values{})
+	m := pairCodeRE.FindStringSubmatch(body)
+	if res.StatusCode != 200 || m == nil || !strings.Contains(body, "<svg") || !strings.Contains(body, "Scan QR code") ||
+		!strings.Contains(body, "<code>"+testOrigin+"</code>") {
+		t.Fatalf("pairing code page: %d %s", res.StatusCode, body)
+	}
+	return m[1]
+}
+
+func redeem(e *env, code, name string) resp {
+	return e.do("POST", "/v1/nodes/pair", "", []byte(`{"code":"`+code+`","name":"`+name+`","device":{"manufacturer":"Google","model":"Pixel 8"}}`))
+}
+
+func TestAccountPairingCodeOwnsTheNode(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	if !e.cfg.RequireNodeApproval {
+		t.Fatal("test expects node approval on (the default)")
+	}
+	alice, bob := e.acctBrowser(), e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	bob.register(newAuthenticator(), "bob", "")
+	users, _ := e.st.Users()
+	owners := map[string]int64{}
+	for _, u := range users {
+		owners[u.Handle] = u.Owner
+	}
+	tok := alice.csrf("/account/devices")
+	if _, page := alice.get("/account/devices"); !strings.Contains(page, "Pair with a QR code") || !strings.Contains(page, `action="/account/devices/pair"`) {
+		t.Fatalf("devices page has no QR pairing: %s", page)
+	}
+	// CSRF and a session are required
+	if res, _ := alice.form("/account/devices/pair", "", url.Values{}); res.StatusCode != http.StatusForbidden {
+		t.Fatalf("no csrf: %d", res.StatusCode)
+	}
+	anon := e.acctBrowser()
+	atok := anon.csrf("/account/signin")
+	if res, _ := anon.form("/account/devices/pair", atok, url.Values{}); res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("signed out: %d", res.StatusCode)
+	}
+	if l, _ := e.st.OwnerLivePairings(owners["alice"]); len(l) != 0 {
+		t.Fatalf("refused requests made codes: %+v", l)
+	}
+
+	code := pairingCode(t, alice, tok)
+	// shown once: the page lists the open code with Cancel, never the code itself
+	_, page := alice.get("/account/devices")
+	if strings.Contains(page, code) || strings.Contains(page, store.NormCode(code)) || !strings.Contains(page, "Open pairing codes") ||
+		!strings.Contains(page, "/cancel") {
+		t.Fatalf("devices page after the code: %s", page)
+	}
+	// bob sees none of alice's codes and cannot cancel them
+	btok := bob.csrf("/account/devices")
+	if _, bpage := bob.get("/account/devices"); strings.Contains(bpage, "Open pairing codes") {
+		t.Fatal("bob's page lists alice's codes")
+	}
+	live, _ := e.st.OwnerLivePairings(owners["alice"])
+	if len(live) != 1 {
+		t.Fatalf("alice's codes: %+v", live)
+	}
+	if res, _ := bob.form("/account/devices/pair/"+strconv.FormatInt(live[0].ID, 10)+"/cancel", btok, url.Values{}); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("bob cancelled alice's code: %d", res.StatusCode)
+	}
+
+	// the phone redeems it: the node is alice's, under her namespace, and approved by her code
+	r := redeem(e, code, "Pixel 8")
+	var got struct {
+		Name, NodeToken, Hub string
+		Pending              bool
+	}
+	_ = json.Unmarshal(r.body, &got)
+	if r.status != 201 || got.Name != "alice.Pixel-8" || got.NodeToken == "" || got.Pending || got.Hub != testOrigin {
+		t.Fatalf("redeem: %d %s", r.status, r.body)
+	}
+	if o, _ := e.st.NodeOwner(got.Name); o != owners["alice"] {
+		t.Fatalf("node owner %d, want alice's %d", o, owners["alice"])
+	}
+	if o, _ := e.st.NodeOwner(got.Name); o == owners["bob"] {
+		t.Fatal("alice's code attached a node to bob")
+	}
+	if r := redeem(e, code, "again"); r.status != http.StatusForbidden {
+		t.Fatalf("code reused: %d", r.status)
+	}
+	if _, page := alice.get("/account/devices"); !strings.Contains(page, "Pixel-8") || strings.Contains(page, "Open pairing codes") {
+		t.Fatalf("devices page after pairing: %s", page)
+	}
+
+	// an operator code keeps today's behaviour: no owner, pending approval
+	op := e.do("POST", "/v1/admin/pairings", adminKey, []byte(`{"name":"tv"}`))
+	var pc pairingCreated
+	_ = json.Unmarshal(op.body, &pc)
+	r = redeem(e, pc.Code, "x")
+	_ = json.Unmarshal(r.body, &got)
+	if r.status != 201 || got.Name != "tv" || !got.Pending {
+		t.Fatalf("operator code: %d %s", r.status, r.body)
+	}
+	if o, _ := e.st.NodeOwner("tv"); o == owners["alice"] || o == owners["bob"] {
+		t.Fatalf("operator code made an account node (owner %d)", o)
+	}
+}
+
+func TestAccountPairingCodeLimits(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) {
+		c.Accounts.Registration = store.RegistrationOpen
+		c.Accounts.Defaults.MaxNodes = 1
+	})
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	tok := alice.csrf("/account/devices")
+	var codes []string
+	for i := 0; i < accountPairingMaxLive; i++ {
+		codes = append(codes, pairingCode(t, alice, tok))
+	}
+	if res, body := alice.form("/account/devices/pair", tok, url.Values{}); res.StatusCode != http.StatusTooManyRequests ||
+		!strings.Contains(body, "open pairing codes") || pairCodeRE.MatchString(body) {
+		t.Fatalf("over the live code limit: %d", res.StatusCode)
+	}
+	users, _ := e.st.Users()
+	live, _ := e.st.OwnerLivePairings(users[0].Owner)
+	if res, _ := alice.form("/account/devices/pair/"+strconv.FormatInt(live[0].ID, 10)+"/cancel", tok, url.Values{}); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("cancel: %d", res.StatusCode)
+	}
+	if left, _ := e.st.OwnerLivePairings(users[0].Owner); len(left) != accountPairingMaxLive-1 {
+		t.Fatalf("after cancel: %d live", len(left))
+	}
+	// the device limit (1) holds at redemption: another code cannot add a second device (live[0], the newest, is cancelled)
+	if r := redeem(e, codes[1], "one"); r.status != 201 {
+		t.Fatalf("first device: %d %s", r.status, r.body)
+	}
+	if r := redeem(e, codes[0], "two"); r.status != http.StatusForbidden || !strings.Contains(string(r.body), "device limit") {
+		t.Fatalf("second device over the limit: %d %s", r.status, r.body)
+	}
+	// and no new code is made while the account is full
+	if res, body := alice.form("/account/devices/pair", tok, url.Values{}); res.StatusCode != http.StatusConflict || !strings.Contains(body, "device limit") {
+		t.Fatalf("code while full: %d", res.StatusCode)
+	}
+}
+
+// On a hosted cell the QR names the public base URL and carries no certificate pin, so the app's "Scan QR code"
+// reaches the cell over its public https address with system trust.
+func TestAccountPairingCodeHostedPayload(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) {
+		h := config.HostedDefaults()
+		c.Hosted, c.LAN, c.Market.Enabled, c.Audit = true, h.LAN, false, h.Audit
+		c.Nodes.AllowHTTPSNodes = true
+		c.Accounts.Registration = store.RegistrationOpen
+		c.Pairing.HubCertSha256 = strings.Repeat("ab", 32) // a pin meant for the operator's own codes
+	})
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	users, _ := e.st.Users()
+	pc, err := e.srv.createOwnerPairing(users[0].Owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var qr map[string]any
+	if err := json.Unmarshal([]byte(pc.QR), &qr); err != nil {
+		t.Fatal(err)
+	}
+	if qr["v"] != float64(1) || qr["hub"] != testOrigin || qr["code"] != pc.Code || pc.Hub != testOrigin {
+		t.Fatalf("payload %s", pc.QR)
+	}
+	if _, pinned := qr["hubCertSha256"]; pinned {
+		t.Fatalf("account payload carries a certificate pin: %s", pc.QR)
+	}
+	pubs, _ := qr["publishers"].([]any)
+	if len(pubs) != len(e.srv.keys.IDs()) {
+		t.Fatalf("publishers %v, want %v", pubs, e.srv.keys.IDs())
+	}
+	// the page shows the same public address, and the code pairs a node of the account
+	pairingCode(t, alice, alice.csrf("/account/devices"))
+	r := redeem(e, pc.Code, "phone")
+	if r.status != 201 || !strings.Contains(string(r.body), `"hub":"`+testOrigin+`"`) || !strings.Contains(string(r.body), "wss://hub.test/v1/nodes/connect") {
+		t.Fatalf("hosted redeem: %d %s", r.status, r.body)
+	}
+	if o, _ := e.st.NodeOwner("alice.phone"); o != users[0].Owner {
+		t.Fatalf("hosted node owner %d", o)
+	}
+}

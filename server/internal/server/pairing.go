@@ -149,6 +149,26 @@ func (s *Server) createPairing(r *http.Request, name string, ttlMin int) (pairin
 	return pairingCreated{ID: p.ID, Code: code, Name: name, ExpiresAt: p.ExpiresAt, QR: qrPayload(base, code, s.keys.IDs(), s.hubCertSHA256()), Hub: base}, nil
 }
 
+// Account pairing codes (docs/ACCOUNTS.md): short-lived and few per account.
+const (
+	accountPairingTTL     = 15 * time.Minute
+	accountPairingMaxLive = 3
+)
+
+// createOwnerPairing makes a one-time code owned by owner: the node that redeems it becomes the account's. The QR
+// names the public base URL (the address accounts use, also on a hosted cell) and carries no certificate pin: the
+// public address has a publicly trusted certificate (passkeys require one), and the hub's own tls.cert may not be
+// the one a node sees there (a TLS-terminating proxy in front of a hosted cell).
+func (s *Server) createOwnerPairing(owner int64) (pairingCreated, error) {
+	p, code, err := s.st.CreateOwnerPairing(s.cfg.KeyPepper, "", accountPairingTTL, owner, accountPairingMaxLive)
+	if err != nil {
+		return pairingCreated{}, err
+	}
+	base := s.cfg.PublicBase
+	slog.Info("account pairing code created", "id", p.ID, "owner", owner, "expires", p.ExpiresAt)
+	return pairingCreated{ID: p.ID, Code: code, ExpiresAt: p.ExpiresAt, QR: qrPayload(base, code, s.keys.IDs(), ""), Hub: base}, nil
+}
+
 // adminPairings serves /v1/admin/pairings[/{id}].
 func (s *Server) adminPairings(w http.ResponseWriter, r *http.Request, rest string) {
 	switch {
@@ -289,9 +309,28 @@ func (s *Server) nodePair(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = sanitizeNodeName(req.Name)
 	}
+	// An account's code (docs/ACCOUNTS.md) pairs a node of that account, under its namespace, exactly as an
+	// account-approved device request does (nodePairDeviceToken): the account created this one-time code itself, so
+	// that is the node's approval; the operator's codes keep requireNodeApproval.
+	if p.Owner > 0 {
+		u, err := s.st.UserByOwner(p.Owner)
+		if err != nil || u.Status != store.UserActive {
+			apierr.Write(w, apierr.Forbidden, "the account that created this code is disabled")
+			return
+		}
+		l, _ := s.st.AccountLimits(p.Owner)
+		if n, err := s.st.ActiveKeyCount(p.Owner, store.KindNode); err != nil || n >= l.MaxNodes {
+			apierr.Write(w, apierr.Forbidden, store.ErrNodeLimit.Error())
+			return
+		}
+		name = keyPrefix(u) + name
+		if len(name) > 60 {
+			name = name[:60]
+		}
+	}
 	name = s.freeKeyName(name)
 	k, secret, pending, err := s.createPairedKey(store.PairedKey{Name: name, Source: "code", Device: deviceJSON(req.Device), IP: s.storedIP(ri.ip),
-		PairingID: p.ID}, false)
+		PairingID: p.ID, Owner: p.Owner}, p.Owner > 0)
 	if err != nil {
 		apierr.Write(w, apierr.Unavailable, "pairing failed; ask for a new code")
 		return

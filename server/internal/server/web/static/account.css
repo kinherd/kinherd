@@ -168,3 +168,10 @@ label.check { flex-direction: row; align-items: center; gap: .5rem; }
 label.check input { width: auto; min-height: 0; }
 .works { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
 .neutral { color: var(--muted); }
+
+/* pairing QR code (devices page) */
+.pair { display: flex; flex-wrap: wrap; gap: 1rem 1.25rem; align-items: flex-start; }
+.pair > div { flex: 1 1 240px; min-width: 0; }
+.qrbox { flex: 0 0 auto; background: #fff; padding: 8px; border-radius: 8px; line-height: 0; max-width: 100%; }
+svg.qr { display: block; width: 264px; height: 264px; max-width: 100%; height: auto; }
+.pair .kv code { overflow-wrap: anywhere; }

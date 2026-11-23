@@ -69,6 +69,39 @@ public class PairingTest {
         assertEquals("Smart TV", body.getJSONObject("device").getString("model"));
     }
 
+    /**
+     * An account pairing code from a hosted cell, exactly as the hub's qrPayload writes it: the public https base,
+     * publisher keyIds and no certificate pin. Parsed as the app's "Scan QR code" does, checked against a fresh
+     * (unpinned) node, redeemed at {hub}/v1/nodes/pair, and the answer's wsUrl accepted.
+     */
+    @Test public void hostedCellAccountQr() throws Exception {
+        String qr = "{\"v\":1,\"hub\":\"https://c1.example.com\",\"code\":\"K7TQ3MZA\",\"publishers\":[\"0123456789abcdef\"]}";
+        PairingPayload p = PairingPayload.fromInput("", qr);
+        assertEquals("https://c1.example.com", p.hub);
+        assertEquals("K7TQ3MZA", p.code);
+        assertEquals(java.util.List.of("0123456789abcdef"), p.publishers);
+        assertNull(p.hubCertSha256);                                  // system trust for the public address
+        assertFalse(p.deviceFlow() || p.discovered);
+        HubPin.checkRepoint(null, p.hub, p.hubCertSha256);            // a node not yet paired takes any hub
+        assertNull(HubPin.certFor(null, p.hubCertSha256));
+
+        hub.enqueue(new MockResponse.Builder().code(201).body("{\"nodeToken\":\"" + TOKEN + "\",\"name\":\"alice.Pixel-8\",\"hubName\":\"cell\","
+                + "\"wsUrl\":\"wss://c1.example.com/v1/nodes/connect\",\"hub\":\"https://c1.example.com\",\"pending\":false,"
+                + "\"publishers\":[{\"keyId\":\"0123456789abcdef\",\"publicKey\":\"x\"}]}").build());
+        okhttp3.HttpUrl mock = hub.url("/");
+        java.util.concurrent.atomic.AtomicReference<String> asked = new java.util.concurrent.atomic.AtomicReference<>();
+        OkHttpClient toMock = new OkHttpClient.Builder().addInterceptor(ch -> { asked.set(ch.request().url().toString()); return ch.proceed(ch.request().newBuilder()
+                .url(ch.request().url().newBuilder().scheme("http").host(mock.host()).port(mock.port()).build()).build()); }).build();
+        PairingClient.Result r = new PairingClient(toMock).pair(p, "Pixel 8", new JSONObject().put("model", "Pixel 8"));
+        assertEquals("wss://c1.example.com/v1/nodes/connect", r.wsUrl);
+        assertFalse(r.pending);
+        HubPin.checkAnswer(null, p.hub, r.wsUrl);                     // same origin as the scanned hub
+        RecordedRequest req = hub.takeRequest();
+        assertEquals("/v1/nodes/pair", req.getUrl().encodedPath());
+        assertEquals("https://c1.example.com/v1/nodes/pair", asked.get());  // the request goes to the scanned hub
+        assertEquals("K7TQ3MZA", new JSONObject(req.getBody().utf8()).getString("code"));
+    }
+
     @Test public void missingWsUrlIsDerivedAndErrorsAreReadable() throws Exception {
         hub.enqueue(new MockResponse.Builder().code(200).body("{\"nodeToken\":\"" + TOKEN + "\",\"hubName\":\"h\"}").build());
         PairingClient.Result r = new PairingClient(http()).pair(payload(), "tv", null);

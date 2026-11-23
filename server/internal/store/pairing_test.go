@@ -128,3 +128,60 @@ func TestApprovalStatusFailsClosed(t *testing.T) {
 		t.Fatalf("database error read as %q, %v", st, err)
 	}
 }
+
+func TestOwnerPairingIsolationAndLimits(t *testing.T) {
+	s := open(t)
+	if _, _, err := s.CreateOwnerPairing("pep", "", time.Minute, 0, 3); err == nil {
+		t.Fatal("an owned code without an owner")
+	}
+	a1, codeA, err := s.CreateOwnerPairing("pep", "", 15*time.Minute, 7, 2)
+	if err != nil || a1.Owner != 7 {
+		t.Fatalf("create: %v %+v", err, a1)
+	}
+	if _, _, err := s.CreateOwnerPairing("pep", "", 15*time.Minute, 7, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CreateOwnerPairing("pep", "", 15*time.Minute, 7, 2); !errors.Is(err, ErrTooManyCodes) {
+		t.Fatalf("third live code of one account: %v", err)
+	}
+	// another account and the operator have their own limits
+	b1, _, err := s.CreateOwnerPairing("pep", "", 15*time.Minute, 8, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, _, err := s.CreatePairing("pep", "tv", 15*time.Minute)
+	if err != nil || op.Owner != 0 {
+		t.Fatalf("operator code: %v %+v", err, op)
+	}
+	// each account lists only its own codes
+	if l, _ := s.OwnerLivePairings(7); len(l) != 2 || l[0].Owner != 7 || l[1].Owner != 7 {
+		t.Fatalf("owner 7 codes: %+v", l)
+	}
+	if l, _ := s.OwnerLivePairings(8); len(l) != 1 || l[0].ID != b1.ID {
+		t.Fatalf("owner 8 codes: %+v", l)
+	}
+	// nobody cancels another account's code or the operator's
+	if err := s.CancelOwnerPairing(8, a1.ID); err == nil {
+		t.Fatal("account 8 cancelled account 7's code")
+	}
+	if err := s.CancelOwnerPairing(7, op.ID); err == nil {
+		t.Fatal("an account cancelled the operator's code")
+	}
+	// the claim carries the owner
+	p, err := s.ClaimPairing("pep", codeA)
+	if err != nil || p.Owner != 7 || p.ID != a1.ID {
+		t.Fatalf("claim: %v %+v", err, p)
+	}
+	if l, _ := s.OwnerLivePairings(7); len(l) != 1 {
+		t.Fatalf("a used code is still listed: %+v", l)
+	}
+	if err := s.CancelOwnerPairing(8, b1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := s.OwnerLivePairings(8); len(l) != 0 {
+		t.Fatalf("cancelled code listed: %+v", l)
+	}
+	if o, _ := s.PairingByID(op.ID); o.Owner != 0 {
+		t.Fatalf("operator code owner %d", o.Owner)
+	}
+}

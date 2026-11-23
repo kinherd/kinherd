@@ -2,6 +2,23 @@
 {{define "content"}}
 <h1>Devices</h1>
 <p class="lead">Pair a phone or computer, and manage the ones you have.</p>
+{{with .Pairing}}
+<section class="card secret pairing">
+  <h2>Pairing code</h2>
+  <div class="pair">
+    {{with $.QR}}<div class="qrbox">{{.}}</div>{{end}}
+    <div>
+      <p>In the {{$.Brand}} app choose <strong>Scan QR code</strong> and point it at this code. The device becomes one of yours.</p>
+      <p class="muted small">No camera? Type the code and the hub address instead.</p>
+      <dl class="kv">
+        <dt>Code</dt><dd class="usercode">{{$.PairCode}}</dd>
+        <dt>Hub</dt><dd><code>{{.Hub}}</code></dd>
+      </dl>
+      <p class="muted small">Works once, for {{left .ExpiresAt}}. It is shown only now: reloading this page does not show it again.</p>
+    </div>
+  </div>
+</section>
+{{end}}
 <section class="card narrowish">
   {{with .Approved}}<div class="card secret"><p><strong>Approved: {{.}}</strong>{{with $.UserCode}} <code>{{.}}</code>{{end}}</p>
     <p class="small">It will appear in your list below once it collects its key, usually within a few seconds. If it does not, check that the device is still showing its code.</p></div>{{end}}
@@ -26,6 +43,13 @@
   </form>
   {{else}}
   <h2>Add a device</h2>
+  <h3>With a QR code</h3>
+  <p>For a phone with a camera: make a one-time code, then scan it in the app's <em>Scan QR code</em>.</p>
+  <form method="post" action="/account/devices/pair">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <div class="actions"><button type="submit">Pair with a QR code</button></div>
+  </form>
+  <h3>With the code a device shows</h3>
   <p>Start pairing on the device (the app's <em>Pair with a code</em>, or <code>kinherd-node pair</code>). It shows a code; enter it here.</p>
   <form method="post" action="/account/devices" autocomplete="off">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -35,6 +59,18 @@
   {{end}}
 </section>
 
+{{if .PairCodes}}
+<section class="card">
+  <div class="row-head"><h2>Open pairing codes</h2><span class="muted small">unused codes stop working when they expire</span></div>
+  <ul class="items">{{range .PairCodes}}
+    <li>
+      <div class="name">Code made {{ago .CreatedAt}}</div>
+      <div class="act"><form method="post" action="/account/devices/pair/{{.ID}}/cancel"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="ghost small">Cancel</button></form></div>
+      <div class="meta"><span>Expires in {{left .ExpiresAt}}</span></div>
+    </li>{{end}}
+  </ul>
+</section>
+{{end}}
 <section class="card">
   <div class="row-head"><h2>Your devices</h2><span class="muted small">{{.NodeCount}} of {{.Limits.MaxNodes}} used</span></div>
   {{if .Nodes}}

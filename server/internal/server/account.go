@@ -77,6 +77,10 @@ func newAccounts(s *Server) *accounts {
 		ceremonies: map[string]*ceremony{}, flash: map[string]flashCodes{}, exports: map[string]exportGrant{}}
 	funcs := template.FuncMap{
 		"ago": ago,
+		// minutes until t, at least 1 (pairing codes)
+		"left": func(t time.Time) string {
+			return strconv.Itoa(max(1, int(time.Until(t).Round(time.Minute).Minutes()))) + " min"
+		},
 		"dict": func(kv ...any) map[string]any {
 			m := map[string]any{}
 			for i := 0; i+1 < len(kv); i += 2 {

@@ -183,6 +183,9 @@ Exactly one poll receives the token. Polls are limited to 600 per 10 minutes per
 `verificationUrl` is `<publicBase>/account/devices`: the person signs in to their own account, enters the code,
 compares the fingerprint and address, and approves; the node becomes theirs. The device flow never points to the
 operator.
+The same page also makes account-owned pairing codes (*Pair with a QR code*, valid 15 minutes, at most 3 open):
+the QR payload is the one above with `hub` = `<publicBase>` and no `hubCertSha256`, and the node that redeems it
+belongs to that account, without waiting for operator approval.
 
 **Operator (`/admin/pair`): oversight and emergencies only** — first setup of a hub without accounts (then the
 `verificationUrl` is `/admin/pair`), recovery, abuse handling and automation. There the operator lists, revokes

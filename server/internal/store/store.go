@@ -247,6 +247,9 @@ var addedColumns = []struct{ table, column, def string }{
 	// Per-account caps (docs/ACCOUNTS.md, "Limits"): relayed bytes per month and requests in flight; 0 = none.
 	{"account_limits", "monthly_bytes", "INTEGER NOT NULL DEFAULT 0"},
 	{"account_limits", "max_in_flight", "INTEGER NOT NULL DEFAULT 0"},
+	// Account pairing codes (docs/ACCOUNTS.md): the account that created a code owns the node it pairs; NULL = the
+	// operator's code, as every code before this column was.
+	{"pairings", "owner_id", "INTEGER"},
 }
 
 func migrate(db *sql.DB) error {

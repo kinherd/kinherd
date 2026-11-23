@@ -52,6 +52,20 @@ func (a *accounts) ownerRoute(w http.ResponseWriter, r *http.Request, path strin
 			"Code": r.URL.Query().Get("code")}, u, http.StatusOK)
 	case path == "/account/devices" && post:
 		a.deviceDecision(w, r, sess, u)
+	case path == "/account/devices/pair" && post:
+		a.createPairingCode(w, r, sess, u)
+	case strings.HasPrefix(path, "/account/devices/pair/") && strings.HasSuffix(path, "/cancel") && post:
+		id, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(path, "/account/devices/pair/"), "/cancel"), 10, 64)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if err := a.s.st.CancelOwnerPairing(u.Owner, id); err != nil { // another account's code is not found either
+			a.devicesPage(w, r, map[string]any{"Title": "Devices", "CSRF": sess.CSRF, "User": u, "Error": "No such pairing code."}, u, http.StatusNotFound)
+			return
+		}
+		a.event(u.Owner, "pairing-code-cancelled", r, strconv.FormatInt(id, 10))
+		http.Redirect(w, r, "/account/devices", http.StatusSeeOther)
 	default:
 		http.NotFound(w, r)
 	}
@@ -234,6 +248,8 @@ func (a *accounts) overview(data map[string]any, u store.User) {
 // devicesPage renders /account/devices: the pairing form plus the account's devices.
 func (a *accounts) devicesPage(w http.ResponseWriter, r *http.Request, data map[string]any, u store.User, status int) {
 	a.overview(data, u)
+	codes, _ := a.s.st.OwnerLivePairings(u.Owner) // this account's live codes only, never the code itself (only its hash is kept)
+	data["PairCodes"] = codes
 	a.render(w, r, "devices", data, status)
 }
 
@@ -290,4 +306,38 @@ func (a *accounts) deviceDecision(w http.ResponseWriter, r *http.Request, sess s
 		}
 		a.devicesPage(w, r, data, u, http.StatusOK)
 	}
+}
+
+// createPairingCode makes a one-time pairing code owned by this account and shows it once, as a QR code plus the
+// typed code and hub address, for the app's "Scan QR code".
+func (a *accounts) createPairingCode(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User) {
+	data := map[string]any{"Title": "Devices", "CSRF": sess.CSRF, "User": u}
+	if ok, _ := a.lim.allow("acct-paircode|"+strconv.FormatInt(u.ID, 10), 10, time.Hour); !ok {
+		data["Error"] = "Too many pairing codes made; wait a while."
+		a.devicesPage(w, r, data, u, http.StatusTooManyRequests)
+		return
+	}
+	l, _ := a.s.st.AccountLimits(u.Owner)
+	if n, err := a.s.st.ActiveKeyCount(u.Owner, store.KindNode); err != nil || n >= l.MaxNodes {
+		data["Error"] = store.ErrNodeLimit.Error()
+		a.devicesPage(w, r, data, u, http.StatusConflict)
+		return
+	}
+	pc, err := a.s.createOwnerPairing(u.Owner)
+	if err != nil {
+		status := http.StatusInternalServerError
+		data["Error"] = "Could not make a pairing code; try again."
+		if errors.Is(err, store.ErrTooManyCodes) {
+			status, data["Error"] = http.StatusTooManyRequests, "You already have open pairing codes: use one or cancel it below."
+		}
+		a.devicesPage(w, r, data, u, status)
+		return
+	}
+	svg, err := qrSVG(pc.QR)
+	if err != nil {
+		data["Error"] = "Could not draw the QR code; type the code instead."
+	}
+	a.event(u.Owner, "pairing-code-created", r, strconv.FormatInt(pc.ID, 10))
+	data["Pairing"], data["QR"], data["PairCode"] = pc, svg, userCodeLabel(pc.Code)
+	a.devicesPage(w, r, data, u, http.StatusOK)
 }

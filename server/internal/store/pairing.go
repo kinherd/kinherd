@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS pairings (
   used_at    INTEGER,
   key_id     INTEGER,
   node_name  TEXT NOT NULL DEFAULT '',
-  device     TEXT NOT NULL DEFAULT ''
+  device     TEXT NOT NULL DEFAULT '',
+  owner_id   INTEGER
 );
 `
 
@@ -35,6 +36,7 @@ type Pairing struct {
 	KeyID     int64      `json:"keyId,omitempty"`
 	NodeName  string     `json:"nodeName,omitempty"`
 	Device    string     `json:"device,omitempty"` // JSON of the device fingerprint sent when pairing
+	Owner     int64      `json:"owner,omitempty"`  // the account that created the code (0 = the operator)
 }
 
 // Pairing errors.
@@ -57,25 +59,45 @@ func NormCode(c string) string {
 	return c
 }
 
-// CreatePairing makes a new 8-character base32 code (40 random bits) valid for ttl. At most 50 unused codes may
-// be live at once.
+// MaxOperatorCodes is how many unused operator codes may be live at once.
+const MaxOperatorCodes = 50
+
+// CreatePairing makes a new 8-character base32 code (40 random bits) valid for ttl. At most MaxOperatorCodes
+// unused operator codes may be live at once; account codes (CreateOwnerPairing) do not count against that.
 func (s *Store) CreatePairing(pepper, name string, ttl time.Duration) (Pairing, string, error) {
-	now := time.Now()
-	var live int
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM pairings WHERE used_at IS NULL AND expires_at > ?`, now.UnixMilli()).Scan(&live)
-	if live >= 50 {
-		return Pairing{}, "", ErrTooManyCodes
+	return s.createPairing(pepper, name, ttl, 0, MaxOperatorCodes)
+}
+
+// CreateOwnerPairing makes a one-time code owned by an account: the node that redeems it belongs to owner. At most
+// maxLive of the owner's unused codes may be live at once.
+func (s *Store) CreateOwnerPairing(pepper, name string, ttl time.Duration, owner int64, maxLive int) (Pairing, string, error) {
+	if owner <= 0 {
+		return Pairing{}, "", errors.New("pairing owner missing")
 	}
+	return s.createPairing(pepper, name, ttl, owner, maxLive)
+}
+
+func (s *Store) createPairing(pepper, name string, ttl time.Duration, owner int64, maxLive int) (Pairing, string, error) {
+	now := time.Now()
 	var b [5]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return Pairing{}, "", err
 	}
 	code := pairEnc.EncodeToString(b[:])
-	p := Pairing{Name: name, CreatedAt: now.UTC().Truncate(time.Millisecond), ExpiresAt: now.Add(ttl).UTC().Truncate(time.Millisecond)}
-	res, err := s.db.Exec(`INSERT INTO pairings(code_hash,name,created_at,expires_at) VALUES(?,?,?,?)`, Hash(pepper, "pair:"+code), name,
-		p.CreatedAt.UnixMilli(), p.ExpiresAt.UnixMilli())
+	p := Pairing{Name: name, Owner: owner, CreatedAt: now.UTC().Truncate(time.Millisecond), ExpiresAt: now.Add(ttl).UTC().Truncate(time.Millisecond)}
+	var ownerArg any
+	if owner > 0 {
+		ownerArg = owner
+	}
+	// the count and the insert are one statement, so concurrent requests cannot pass the limit together
+	res, err := s.db.Exec(`INSERT INTO pairings(code_hash,name,created_at,expires_at,owner_id)
+		SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM pairings WHERE used_at IS NULL AND expires_at > ? AND COALESCE(owner_id,0)=?) < ?`,
+		Hash(pepper, "pair:"+code), name, p.CreatedAt.UnixMilli(), p.ExpiresAt.UnixMilli(), ownerArg, now.UnixMilli(), owner, maxLive)
 	if err != nil {
 		return Pairing{}, "", err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return Pairing{}, "", ErrTooManyCodes
 	}
 	p.ID, _ = res.LastInsertId()
 	return p, code, nil
@@ -109,6 +131,28 @@ func (s *Store) CompletePairing(id, keyID int64, nodeName, device string) error 
 func (s *Store) CancelPairing(id int64) error {
 	res, err := s.db.Exec(`UPDATE pairings SET expires_at=? WHERE id=? AND used_at IS NULL AND expires_at > ?`, time.Now().UnixMilli(), id,
 		time.Now().UnixMilli())
+	return oneRow(res, err)
+}
+
+// CancelOwnerPairing expires an unused code of owner at once; another account's code is sql.ErrNoRows.
+func (s *Store) CancelOwnerPairing(owner, id int64) error {
+	now := time.Now().UnixMilli()
+	res, err := s.db.Exec(`UPDATE pairings SET expires_at=? WHERE id=? AND owner_id=? AND used_at IS NULL AND expires_at > ?`, now, id, owner, now)
+	return oneRow(res, err)
+}
+
+// OwnerLivePairings lists owner's unused, unexpired codes (newest first). Only the account's own codes, never the
+// operator's or another account's.
+func (s *Store) OwnerLivePairings(owner int64) ([]Pairing, error) {
+	rows, err := s.db.Query(`SELECT `+pairingCols+` FROM pairings WHERE owner_id=? AND used_at IS NULL AND expires_at > ? ORDER BY id DESC`,
+		owner, time.Now().UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	return scanPairings(rows)
+}
+
+func oneRow(res sql.Result, err error) error {
 	if err != nil {
 		return err
 	}
@@ -118,8 +162,10 @@ func (s *Store) CancelPairing(id int64) error {
 	return nil
 }
 
+const pairingCols = `id,name,created_at,expires_at,used_at,key_id,node_name,device,owner_id`
+
 func (s *Store) pairingWhere(where string, args ...any) (Pairing, error) {
-	rows, err := s.db.Query(`SELECT id,name,created_at,expires_at,used_at,key_id,node_name,device FROM pairings WHERE `+where, args...)
+	rows, err := s.db.Query(`SELECT `+pairingCols+` FROM pairings WHERE `+where, args...)
 	if err != nil {
 		return Pairing{}, err
 	}
@@ -139,8 +185,8 @@ func scanPairings(rows *sql.Rows) ([]Pairing, error) {
 	for rows.Next() {
 		var p Pairing
 		var created, expires int64
-		var used, key sql.NullInt64
-		if err := rows.Scan(&p.ID, &p.Name, &created, &expires, &used, &key, &p.NodeName, &p.Device); err != nil {
+		var used, key, owner sql.NullInt64
+		if err := rows.Scan(&p.ID, &p.Name, &created, &expires, &used, &key, &p.NodeName, &p.Device, &owner); err != nil {
 			return nil, err
 		}
 		p.CreatedAt, p.ExpiresAt = time.UnixMilli(created).UTC(), time.UnixMilli(expires).UTC()
@@ -148,7 +194,7 @@ func scanPairings(rows *sql.Rows) ([]Pairing, error) {
 			t := time.UnixMilli(used.Int64).UTC()
 			p.UsedAt = &t
 		}
-		p.KeyID = key.Int64
+		p.KeyID, p.Owner = key.Int64, owner.Int64
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -156,7 +202,7 @@ func scanPairings(rows *sql.Rows) ([]Pairing, error) {
 
 // Pairings lists recent pairings (newest first): live codes and those used or expired in the last 7 days.
 func (s *Store) Pairings() ([]Pairing, error) {
-	rows, err := s.db.Query(`SELECT id,name,created_at,expires_at,used_at,key_id,node_name,device FROM pairings
+	rows, err := s.db.Query(`SELECT `+pairingCols+` FROM pairings
 		WHERE created_at > ? ORDER BY id DESC LIMIT 200`, time.Now().Add(-7*24*time.Hour).UnixMilli())
 	if err != nil {
 		return nil, err

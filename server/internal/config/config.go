@@ -384,6 +384,9 @@ type Accounts struct {
 	RPID string `yaml:"rpID"`
 	// ExtraOrigins are further https origins allowed to run passkey ceremonies (publicBase always is).
 	ExtraOrigins []string `yaml:"extraOrigins"`
+	// SignupURL is where a person without an invite is sent to get one (a hosted service's public sign-up page).
+	// Empty: the account pages tell them to ask whoever runs the service.
+	SignupURL string `yaml:"signupURL"`
 	// Defaults are the limits a new account gets.
 	Defaults AccountDefaults `yaml:"defaults"`
 }
@@ -712,6 +715,7 @@ func applyEnv(c *Config, env func(string) string) error {
 	str("AIGW_ACCOUNTS_REGISTRATION", &c.Accounts.Registration)
 	num("AIGW_ACCOUNTS_MAX", &c.Accounts.MaxAccounts)
 	str("AIGW_ACCOUNTS_RP_ID", &c.Accounts.RPID)
+	str("AIGW_ACCOUNTS_SIGNUP_URL", &c.Accounts.SignupURL)
 	boolean("AIGW_GROUPS", &c.Groups.Enabled)
 	str("AIGW_SEED_PATH", &c.SeedPath)
 	str("AIGW_PACKAGES_DIR", &c.Packages.Dir)
@@ -941,6 +945,11 @@ func (c *Config) Validate(env func(string) string) error {
 	for _, o := range c.Accounts.ExtraOrigins {
 		if u, err := url.Parse(o); err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" {
 			bad("accounts.extraOrigins: https origins such as https://hub.example.com")
+		}
+	}
+	if c.Accounts.SignupURL = strings.TrimSpace(c.Accounts.SignupURL); c.Accounts.SignupURL != "" {
+		if u, err := url.Parse(c.Accounts.SignupURL); err != nil || u.Scheme != "https" || u.Host == "" {
+			bad("accounts.signupURL: an https URL such as https://example.com/signup")
 		}
 	}
 	ad := c.Accounts.Defaults

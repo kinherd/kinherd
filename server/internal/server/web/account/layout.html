@@ -10,14 +10,15 @@
 <script src="/account/static/account.js" defer></script>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
 {{if .User}}
 <header class="top">
   <a class="brand" href="/account">{{.Brand}}{{if not .Hosted}} <span class="muted">{{.Hub}}</span>{{end}}</a>
-  <nav>
+  <nav aria-label="Account">
     <a href="/account" {{if eq .Page "home"}}aria-current="page"{{end}}>Overview</a>
     <a href="/account/devices" {{if eq .Page "devices"}}aria-current="page"{{end}}>Devices</a>
     {{if .Credits}}<a href="/account/credits" {{if eq .Page "credits"}}aria-current="page"{{end}}>Credits</a>
-    {{end}}<a href="/account/groups" {{if eq .Page "groups"}}aria-current="page"{{end}}>Groups</a>
+    {{end}}<a href="/account/groups" {{if eq .Page "groups"}}aria-current="page"{{end}}>Groups{{if .Invites}} <span class="badge info">{{.Invites}}<span class="sr"> invitation{{if gt .Invites 1}}s{{end}} waiting</span></span>{{end}}</a>
     <a href="/account/security" {{if eq .Page "security"}}aria-current="page"{{end}}>Security</a>
   </nav>
   <form method="post" action="/account/signout" class="logout">
@@ -29,7 +30,8 @@
 {{else}}
 <header class="top"><span class="brand">{{.Brand}}</span></header>
 {{end}}
-<main data-csrf="{{.CSRF}}">
+<main id="main" tabindex="-1" data-csrf="{{.CSRF}}">
+{{with .Notice}}<p class="notice" role="status">{{.}}</p>{{end}}
 {{template "content" .}}
 </main>
 <footer class="muted">{{if not .Hosted}}{{.Brand}} core{{with .Commit}} {{.}}{{end}}{{end}}</footer>
@@ -40,5 +42,12 @@
     <input type="hidden" name="csrf" value="{{.CSRF}}">{{if .Back}}<input type="hidden" name="back" value="{{.Back}}">{{end}}
     <span class="ask">Remove {{.D.Name}}?</span>
     <button type="submit" class="danger">Yes, remove</button>
+  </form>
+</details>{{end}}
+{{define "confirm"}}<details class="remove"><summary>{{.Label}}</summary>
+  <form method="post" action="{{.Action}}">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">{{range $k, $v := .Fields}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
+    <span class="ask">{{.Ask}}</span>
+    <button type="submit" class="danger">{{.Yes}}</button>
   </form>
 </details>{{end}}

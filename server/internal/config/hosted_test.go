@@ -82,3 +82,13 @@ func TestHostedRefusesIncompatibleSettings(t *testing.T) {
 		t.Fatalf("provider for accounts: %v", err)
 	}
 }
+
+func TestAccountsSignupURL(t *testing.T) {
+	c, err := Load("", envMap(map[string]string{"AIGW_ACCOUNTS_SIGNUP_URL": " https://cloud.example.com/signup "}))
+	if err != nil || c.Accounts.SignupURL != "https://cloud.example.com/signup" {
+		t.Fatalf("valid: %v %q", err, c.Accounts.SignupURL)
+	}
+	if _, err := Load("", envMap(map[string]string{"AIGW_ACCOUNTS_SIGNUP_URL": "http://insecure.example.com"})); err == nil {
+		t.Fatal("a plain http sign-up URL was accepted")
+	}
+}

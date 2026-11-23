@@ -1,9 +1,9 @@
 {{/* SPDX-License-Identifier: Apache-2.0 */ -}}
 {{define "content"}}
 <h1>Groups</h1>
-<p class="muted">Share some of your devices with family or friends who have an account on this hub. Their keys that allow
-shared devices use yours only when their own cannot serve. You see nothing of their requests in the dashboard, but your
-device runs them: share only with people you trust, and they with you.</p>
+<p class="muted">Share some of your devices with family or friends who have an account {{if .Hosted}}on {{.Brand}}{{else}}on this hub{{end}}. Their keys that allow
+shared devices use yours only when their own cannot serve. You do not see what they ask, but your
+device runs it: share only with people you trust, and they with you.</p>
 {{with .Error}}<p class="error">{{.}}</p>{{end}}
 {{range .Invited}}
 <section class="card warnbox">
@@ -18,25 +18,26 @@ device runs them: share only with people you trust, and they with you.</p>
   <h2>{{.Name}} <span class="muted small">your group</span></h2>
   <h3 class="small">Members</h3>
   {{if .Members}}<ul>{{range .Members}}<li><strong>{{.Handle}}</strong> {{if eq .Status "active"}}<span class="badge works">member</span>{{else}}<span class="badge neutral">invited</span>{{end}}
-    <form method="post" action="/account/groups/remove" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="group" value="{{$g.ID}}"><input type="hidden" name="member" value="{{.Owner}}"><button type="submit" class="link">Remove</button></form></li>{{end}}</ul>
+    <form method="post" action="/account/groups/remove" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="group" value="{{$g.ID}}"><input type="hidden" name="member" value="{{.Owner}}"><button type="submit" class="link link-danger">Remove</button></form></li>{{end}}</ul>
   {{else}}<p class="muted">Nobody yet.</p>{{end}}
   <form method="post" action="/account/groups/invite" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="group" value="{{.ID}}">
     <label>Invite an account <input name="handle" required placeholder="their account name" autocapitalize="none" spellcheck="false"></label><button type="submit">Invite</button></form>
   <h3 class="small">Shared devices</h3>
-  {{if .Shares}}<ul>{{range .Shares}}<li><strong>{{.Node}}</strong> · models {{range .Models}}<code>{{.}}</code> {{end}}
+  {{if .Shares}}<ul>{{range .Shares}}<li><strong>{{.Node}}</strong> · {{if .Models}}models {{range .Models}}{{if eq . "*"}}all models{{else}}<code>{{.}}</code>{{end}} {{end}}{{end}}
     <form method="post" action="/account/groups/unshare" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="group" value="{{$g.ID}}"><input type="hidden" name="key" value="{{.KeyID}}"><button type="submit" class="link">Stop sharing</button></form></li>{{end}}</ul>
   {{else}}<p class="muted">No devices shared.</p>{{end}}
-  {{if $.Devices}}<form method="post" action="/account/groups/share" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="group" value="{{.ID}}">
+  {{if $.Devices}}<form method="post" action="/account/groups/share" class="inline sharegroup"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="group" value="{{.ID}}">
     <label>Device <select name="key">{{range $.Devices}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select></label>
-    <label>Models <input name="models" placeholder="* or clip-*"></label><button type="submit">Share</button></form>
+    <label>Models <input name="models" placeholder="All models" aria-describedby="models-hint-{{.ID}}"></label><button type="submit">Share</button></form>
+  <p class="muted small" id="models-hint-{{.ID}}">Leave Models empty to share all models, or list some, such as <code>clip-*</code> or <code>qwen3</code>.</p>
   <p class="muted small">A shared device must report owner protections (the app and kinherd-node do); it pauses for others like it does for you.</p>{{end}}
-  <form method="post" action="/account/groups/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="group" value="{{.ID}}"><button type="submit" class="link">Delete the group</button></form>
+  {{template "confirm" (dict "Label" "Delete the group" "Action" "/account/groups/delete" "CSRF" $.CSRF "Fields" (dict "group" .ID) "Ask" (printf "Delete %s? Its members lose access to the devices you shared." .Name) "Yes" "Yes, delete")}}
 </section>
 {{end}}
 {{range .Joined}}
 <section class="card">
   <h2>{{.Name}} <span class="muted small">by {{.OwnerName}}</span></h2>
-  {{if .Shares}}<p>Devices shared with you: {{range .Shares}}<strong>{{.Node}}</strong> ({{range .Models}}<code>{{.}}</code> {{end}}) {{end}}</p>{{else}}<p class="muted">No devices shared yet.</p>{{end}}
+  {{if .Shares}}<p>Devices shared with you: {{range .Shares}}<strong>{{.Node}}</strong> ({{range .Models}}{{if eq . "*"}}all models{{else}}<code>{{.}}</code>{{end}} {{end}}) {{end}}</p>{{else}}<p class="muted">No devices shared yet.</p>{{end}}
   <form method="post" action="/account/groups/leave"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="group" value="{{.ID}}"><button type="submit" class="link">Leave the group</button></form>
 </section>
 {{end}}

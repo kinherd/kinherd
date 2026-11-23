@@ -962,6 +962,7 @@ are reported at once. The annotated file with every option and its default is
 | `accounts.maxAccounts` | `AIGW_ACCOUNTS_MAX` | 50 | account cap; the operator's choice (dashboard or `PUT /v1/admin/accounts/policy`) wins |
 | `accounts.rpID` | `AIGW_ACCOUNTS_RP_ID` | host of `publicBase` | passkey relying party ID: the host of `publicBase` or a registrable parent of it (`example.com` for `https://ai.example.com`; a public suffix such as `co.uk` is refused at startup). Passkeys are bound to it, so set it before people register |
 | `accounts.extraOrigins` | | | further https origins allowed for passkey ceremonies (they must be within `accounts.rpID`) |
+| `accounts.signupURL` | `AIGW_ACCOUNTS_SIGNUP_URL` | | https page where someone without an invite gets one; the sign-in and register pages link to it (a hosted service sets its public sign-up page) |
 | `accounts.defaults` | | 10 keys, 10 nodes, 60/min, 10000/day | limits of a new account |
 | `public.origins` | `AIGW_PUBLIC_ORIGINS` (comma list) | none | CORS allow-list for `/public/v1` |
 | `public.registryPerMinute` | `AIGW_PUBLIC_REGISTRY_PER_MINUTE` | 60 | per IP |

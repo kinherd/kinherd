@@ -186,7 +186,11 @@ func (b *acctBrowser) api(path, csrf string, in any) (int, map[string]any) {
 func (b *acctBrowser) form(path, csrf string, v url.Values) (*http.Response, string) {
 	b.t.Helper()
 	v.Set("csrf", csrf)
-	return b.do(http.MethodPost, path, "application/x-www-form-urlencoded", strings.NewReader(v.Encode()), nil)
+	res, body := b.do(http.MethodPost, path, "application/x-www-form-urlencoded", strings.NewReader(v.Encode()), nil)
+	if path == "/account/keys" && res.StatusCode == http.StatusSeeOther { // a created key's secret is shown once on the overview
+		return b.get("/account")
+	}
+	return res, body
 }
 
 func accountEnv(t *testing.T, mut func(*config.Config)) *env {
@@ -240,7 +244,7 @@ func TestAccountRegisterWithInviteAndSignIn(t *testing.T) {
 	_, invite, _ := e.st.CreateInvite("alice", time.Hour, 1)
 	b := e.acctBrowser()
 	// no invite, bad invite: the form is not offered
-	if _, body := b.get("/account/register"); !strings.Contains(body, "invite-only") {
+	if _, body := b.get("/account/register"); !strings.Contains(body, "by invite") {
 		t.Fatal("invite-only hub offered registration without an invite")
 	}
 	if _, body := b.get("/account/register?invite=" + strings.Repeat("a", 32)); !strings.Contains(body, "not valid") {
@@ -297,7 +301,7 @@ func TestAccountRegistrationPolicies(t *testing.T) {
 	if st, _ := b2.api("/account/api/register/begin", tok, map[string]string{"handle": "carol"}); st != http.StatusForbidden {
 		t.Fatalf("closed: %d", st)
 	}
-	if _, body := b2.get("/account/register"); !strings.Contains(body, "does not accept new accounts") {
+	if _, body := b2.get("/account/register"); !strings.Contains(body, "not accepting new accounts") {
 		t.Fatal("closed hub offered registration")
 	}
 }
@@ -683,7 +687,7 @@ func TestAccountApprovesItsOwnDevice(t *testing.T) {
 	}
 	// alice removes her device: the key is revoked
 	k, _ := e.st.OwnerKeys(users[0].Owner, false)
-	if res, _ := alice.form("/account/keys/"+itoa64(k[0].ID)+"/revoke", tok, url.Values{"back": {"devices"}}); res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/account/devices" {
+	if res, _ := alice.form("/account/keys/"+itoa64(k[0].ID)+"/revoke", tok, url.Values{"back": {"devices"}}); res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/account/devices?notice=device-removed" {
 		t.Fatalf("remove device: %d %s", res.StatusCode, res.Header.Get("Location"))
 	}
 	if left, _ := e.st.OwnerKeys(users[0].Owner, false); len(left) != 0 {

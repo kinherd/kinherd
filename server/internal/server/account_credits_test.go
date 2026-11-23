@@ -282,7 +282,7 @@ func TestAccountCreditsPricedShareAndBalance(t *testing.T) {
 	e.ownerNode(aliceOwner, "alice.tv", []string{"clip-vit-b16"})
 	tok := alice.csrf("/account/credits")
 	_, page := alice.get("/account/credits")
-	for _, want := range []string{"<b>20</b>", "clip-vit-b16", "welcome"} {
+	for _, want := range []string{"<b>20</b>", "clip-vit-b16", "Welcome grant"} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("page lacks %q", want)
 		}

@@ -2,16 +2,16 @@
 {{define "content"}}
 <section class="card narrow">
   <h1>Create your {{.Brand}} account</h1>
-  {{if .Closed}}<p>This service does not accept new accounts. Ask its operator.</p>
-  {{else if .NeedInvite}}<p>Accounts here are invite-only. Open the invite link the operator sent you.</p>
-  {{else if .BadInvite}}<p class="error">This invite is not valid: it was used, revoked or has expired. Ask the operator for a new one.</p>
+  {{if .Closed}}<p>{{if .Hosted}}{{.Brand}}{{else}}This hub{{end}} is not accepting new accounts right now.</p>
+  {{else if .NeedInvite}}<p>Accounts here are by invite. {{if .SignupURL}}<a href="{{.SignupURL}}">Get an invite</a>, then open the link you receive.{{else}}Open the invite link {{if .Hosted}}{{.Brand}} sent you{{else}}the person who runs this hub sent you{{end}}.{{end}}</p>
+  {{else if .BadInvite}}<p class="error">This invite is not valid: it was used, revoked or has expired. {{if .SignupURL}}<a href="{{.SignupURL}}">Get a new invite</a>.{{else}}Ask for a new one.{{end}}</p>
   {{else}}
   <form data-action="register" autocomplete="off">
     <input type="hidden" name="invite" value="{{.Invite}}">
     {{if .PinnedHandle}}<label>Account name <input name="handle" value="{{.PinnedHandle}}" readonly aria-readonly="true"></label>
     <p class="muted small">This invite is for this name. It names your devices and keys.</p>
-    {{else}}<label>Account name <input name="handle" required minlength="3" maxlength="32" pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]{2,31}" autocapitalize="none" spellcheck="false" autofocus></label>
-    <p class="muted small">3-32 letters, digits, dots, dashes or underscores. It names your devices and keys.</p>{{end}}
+    {{else}}<label>Account name <input name="handle" required minlength="3" maxlength="32" pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{2,31}" title="3-32 letters, digits, dashes or underscores, starting with a letter or digit" aria-describedby="handle-hint" autocapitalize="none" spellcheck="false" autofocus></label>
+    <p class="muted small" id="handle-hint">3-32 letters, digits, dashes or underscores. It names your devices and keys.</p>{{end}}
     <label><span>Display name <span class="small">(optional)</span></span> <input name="displayName" maxlength="64"></label>
     <p class="error" data-role="error" hidden></p>
     <div class="actions"><button type="submit">Create the account with a passkey</button></div>

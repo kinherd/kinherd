@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"kinherd.dev/hub/server/internal/config"
+	"kinherd.dev/hub/server/internal/credits"
+	"kinherd.dev/hub/server/internal/store"
+)
+
+func TestBrowserName(t *testing.T) {
+	for ua, want := range map[string]string{
+		"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36":           "Chrome on macOS",
+		"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1": "Safari on iPhone",
+		"Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0":                                                                  "Firefox on Linux",
+		"": "Unknown browser",
+	} {
+		if got := browserName(ua); got != want {
+			t.Errorf("%q: %q, want %q", ua, got, want)
+		}
+	}
+}
+
+func TestEventText(t *testing.T) {
+	for _, c := range [][3]string{
+		{"credits-shared", "alice.tv clip-vit-b16", "Shared alice.tv clip-vit-b16"},
+		{"device-approved", "tv from 10.0.0.1", "Approved device tv from 10.0.0.1"},
+		{"registered", "policy invite, with an invite", "Account created"},
+		{"something-new", "", "Something new"},
+	} {
+		if got := eventText(c[0], c[1]); got != c[2] {
+			t.Errorf("%s: %q, want %q", c[0], got, c[2])
+		}
+	}
+}
+
+func TestPendingWait(t *testing.T) {
+	p := credits.EarnPolicy{Pending: 72 * time.Hour, PendingYoung: 14 * 24 * time.Hour, YoungAge: 30 * 24 * time.Hour}
+	if got, want := pendingWait(p), "Earnings can be spent after 3 days (14 days while the account is younger than 30 days)."; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+	if got := pendingWait(credits.EarnPolicy{}); !strings.Contains(got, "at once") {
+		t.Errorf("no wait: %q", got)
+	}
+}
+
+// A created key redirects to the overview: its secret shows once, and reloading the page does not submit again.
+func TestAccountKeyCreatePostRedirectGet(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	tok := alice.csrf("/account")
+	res, _ := alice.do(http.MethodPost, "/account/keys", "application/x-www-form-urlencoded",
+		strings.NewReader(url.Values{"name": {"laptop"}, "csrf": {tok}}.Encode()), nil)
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/account" {
+		t.Fatalf("create: %d %s", res.StatusCode, res.Header.Get("Location"))
+	}
+	_, body := alice.get("/account")
+	if !secretRE.MatchString(body) || !strings.Contains(body, "New key: laptop") || !strings.Contains(body, "only on your own devices") {
+		t.Fatalf("overview after create: %s", body)
+	}
+	if _, again := alice.get("/account"); secretRE.MatchString(again) || strings.Contains(again, "already have a key") {
+		t.Fatal("a reload shows the secret again or an error")
+	}
+	if !strings.Contains(body, "<h1>Overview</h1>") || !strings.Contains(body, `class="skip"`) || !strings.Contains(body, `id="main"`) {
+		t.Fatal("overview heading or skip link missing")
+	}
+}
+
+func TestAccountNoticeAfterRevoke(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	tok := alice.csrf("/account")
+	alice.form("/account/keys", tok, url.Values{"name": {"laptop"}})
+	users, _ := e.st.Users()
+	keys, _ := e.st.OwnerKeys(users[0].Owner, false)
+	res, _ := alice.form("/account/keys/"+itoa64(keys[0].ID)+"/revoke", tok, url.Values{})
+	if loc := res.Header.Get("Location"); res.StatusCode != http.StatusSeeOther || loc != "/account?notice=key-revoked" {
+		t.Fatalf("revoke: %d %s", res.StatusCode, loc)
+	}
+	if _, body := alice.get("/account?notice=key-revoked"); !strings.Contains(body, "Key revoked") {
+		t.Fatal("no confirmation")
+	}
+	if _, body := alice.get("/account?notice=%3Cb%3Ex"); strings.Contains(body, "notice") && strings.Contains(body, "<b>x") {
+		t.Fatal("an arbitrary notice was shown")
+	}
+}
+
+func TestAccountHostedHidesHomeNetworkKeys(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) {
+		c.Accounts.Registration = store.RegistrationOpen
+		c.Hosted = true
+	})
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	tok := alice.csrf("/account")
+	if _, body := alice.get("/account"); strings.Contains(body, "Only on my home network") {
+		t.Fatal("home network switch on a hosted service")
+	}
+	res, body := alice.form("/account/keys", tok, url.Values{"name": {"homeonly"}, "local": {"1"}})
+	if res.StatusCode != http.StatusBadRequest || !strings.Contains(body, "home network") {
+		t.Fatalf("local key on hosted: %d", res.StatusCode)
+	}
+	users, _ := e.st.Users()
+	if keys, _ := e.st.OwnerKeys(users[0].Owner, false); len(keys) != 0 {
+		t.Fatal("the key was created")
+	}
+}
+
+func TestAccountSignupURL(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) { c.Accounts.SignupURL = "https://cloud.example.com/signup" })
+	anon := e.acctBrowser()
+	for _, p := range []string{"/account/signin", "/account/register"} {
+		if _, body := anon.get(p); !strings.Contains(body, `href="https://cloud.example.com/signup"`) {
+			t.Errorf("%s lacks the sign-up link: %s", p, body)
+		}
+	}
+	e2 := accountEnv(t, nil)
+	if _, body := e2.acctBrowser().get("/account/signin"); strings.Contains(body, "operator") {
+		t.Error("sign-in still says operator")
+	}
+}
+
+func TestAccountRegisterFormMatchesServerRule(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	_, body := e.acctBrowser().get("/account/register")
+	if strings.Contains(body, "dots") || strings.Contains(body, `\.`) || !strings.Contains(body, `aria-describedby="handle-hint"`) {
+		t.Fatalf("register form: %s", body)
+	}
+}
+
+func TestAccountGroupInvitationBadge(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) {
+		c.Accounts.Registration = store.RegistrationOpen
+		c.Groups.Enabled = true
+	})
+	alice, bob := e.acctBrowser(), e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	bob.register(newAuthenticator(), "bob", "")
+	users, _ := e.st.Users()
+	var aliceOwner int64
+	for _, u := range users {
+		if u.Handle == "alice" {
+			aliceOwner = u.Owner
+		}
+	}
+	g, err := e.st.CreateGroup(aliceOwner, "family")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.InviteToGroup(aliceOwner, g.ID, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	_, body := bob.get("/account")
+	if !strings.Contains(body, "1 group invitation waiting") || !strings.Contains(body, "invitation waiting</span>") {
+		t.Fatalf("no invitation notice: %s", body[strings.Index(body, "<main"):min(len(body), strings.Index(body, "<main")+900)])
+	}
+	if _, body := alice.get("/account"); strings.Contains(body, "invitation") {
+		t.Fatal("the inviter sees an invitation")
+	}
+}
+
+func TestAccountSecurityPlainWords(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	_, body := alice.get("/account/security")
+	for _, bad := range []string{"aigw-export", "registered: policy", "HeadlessChrome"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("security page shows %q", bad)
+		}
+	}
+	if !strings.Contains(body, "Account created") {
+		t.Error("activity not in plain words")
+	}
+}

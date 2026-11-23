@@ -70,9 +70,9 @@ Authorization: Bearer <node token>
   only when its hello carried this object.
 - `features` (optional): protocol extensions the node supports, e.g. `["chat-stream","cancel"]` (see *Chat models
   and streaming* below). A hub uses a feature only with nodes that list it; older hubs ignore the field and older
-  nodes simply do not send it. `seal-alias`: the node opens sealed requests bound to the welcome's `sealAlias`
-  as well as to its `node`, and reports the bound name as `servedBy` inside sealed answers (E2E.md §3,
-  *Seller alias*).
+  nodes simply do not send it. `seal-alias`: the node opens a sealed run bound to the welcome's `sealAlias`
+  when the run's `bind` is `"alias"`, and to its `node` otherwise, never trying the other name, and reports the
+  bound name as `servedBy` inside sealed answers (E2E.md §3, *Seller alias*).
 - `jobKey` (optional): the node's current job key for end-to-end sealing, signed by its device key
   (`{"v":1,"kid","pub","iat","exp","device":{"alg","pub"},"sig"}`, E2E.md §2). The hub verifies it and
   ignores an invalid one; only nodes with a valid job key get sealed runs. Older hubs ignore it. The welcome then
@@ -96,6 +96,9 @@ Optional `lan` (`[{"url":"wss://<lan-ip>:8443/v1/nodes/connect","certSha256":"<6
 hub's LAN endpoints, see *LAN-first* below. Absent = the hub advertises none (a node then forgets any it saved).
 Optional `sealAlias` (only to a node that listed `seal-alias`): the opaque name other accounts know this node by
 (E2E.md §3, *Seller alias*); the node never shows it as its own name.
+Optional `routesOnServing: true`: this hub routes jobs and lists market offers only to nodes whose `protections`
+say `serving: true` (*Owner protections* below), so a paused node may keep reporting its models. Older hubs do not
+send it and route to any node that lists a model.
 A node that gets no welcome within 20 s closes and reconnects. Runs that arrive before the welcome get a 503 result.
 
 ### node → hub `heartbeat` (every `heartbeatSec`)
@@ -136,6 +139,10 @@ body as usual, and answers `body: {"sealed": "<base64 response envelope>"}`; on 
 the status with `{"error":{"code":"<code>","message":"sealed"},"sealed":"…"}` (the full error object sealed).
 Envelope problems before opening are plain errors: 400 `sealed_invalid` / `sealed_stale`, 409 `sealed_replay` /
 `job_key_unknown`. `usage` stays outside the ciphertext.
+Optional `bind` (only to nodes whose hello listed `seal-alias`, only on sealed runs): the one name the request was
+bound to, `"alias"` (the welcome's `sealAlias`: the buyer is another account) or `"name"` (the welcome's `node`).
+The node opens the envelope with that name only and must not fall back to the other: a node that tried both would
+let any buyer confirm a guessed real name, since a run that does not open is never charged. Absent means `"name"`.
 
 ### node → hub `result` (one per run)
 
@@ -332,9 +339,12 @@ responsiveness, heat or mobile data. Paused, it stays connected, sends a heartbe
 withdraws its direct advertisement (`"direct": {}`), and answers any run (relayed or direct) with 503 `unavailable`,
 `retryAfter` 60. The hub routes no job to a node whose last `protections` say `serving: false`, whatever models its
 heartbeat lists: it lists them (the owner's pages show them as not serving now) but leaves the node out of
-`GET /v1/models` and the market, and wakes waiting requests when a heartbeat says `"serving": true` again. The
-Android app keeps reporting its installed models while paused; older Android builds, and nodes that prefer it, send
-`"models": []` at once and the full list on resume.
+`GET /v1/models` and the market, and wakes waiting requests when a heartbeat says `"serving": true` again. Such a
+hub says `"routesOnServing": true` in its welcome. The Android app keeps reporting its installed models while paused
+only to a hub that says so (the hello goes out before the welcome, so it carries `"models": []` while paused and a
+heartbeat with the full list follows the welcome at once); to an older hub, which would still route jobs to a node
+that lists a model, it sends `"models": []` while paused and the full list on resume, as older Android builds and
+nodes that prefer it do.
 
 ```json
 "protections": {"requireCharging": true, "requireIdle": true, "idleMinutes": 5, "screenOff": true,

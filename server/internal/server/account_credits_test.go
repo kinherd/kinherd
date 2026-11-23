@@ -11,6 +11,8 @@ import (
 
 	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/credits"
+	"kinherd.dev/hub/server/internal/fakenode"
+	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
 )
 
@@ -325,5 +327,53 @@ func TestAccountCreditsListsRecipeInstalledModels(t *testing.T) {
 	}
 	if ls, _ := e.st.ListingsForOwner(aliceOwner); len(ls) != 0 {
 		t.Fatalf("listing created without the owner's choice: %+v", ls)
+	}
+	// shared, but the device does not report it (it has not served it yet): the page says nobody can use it now
+	tok := alice.csrf("/account/credits")
+	if res, _ := alice.form("/account/credits/share", tok, url.Values{"node": {"alice.phone"}, "model": {"clip-l14-336"}, "on": {"0", "1"}}); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("share: %d", res.StatusCode)
+	}
+	if _, page = alice.get("/account/credits"); !strings.Contains(page, "Shared, not serving now") || strings.Contains(page, ">Shared now<") {
+		t.Fatalf("a shared model the device does not report is shown as shared now: %s", page)
+	}
+}
+
+// The share switch says "Shared now" only for a model the device reports while it serves; a paused device says why.
+func TestAccountCreditsShowsNotServing(t *testing.T) {
+	e, _ := creditsUIEnv(t, nil)
+	render := func(d creditDevice) string {
+		var sb strings.Builder
+		data := map[string]any{"Title": "Credits", "CSRF": strings.Repeat("a", 64), "User": store.User{Handle: "alice"}, "Page": "credits",
+			"Brand": "Kinherd", "Credits": true, "Devices": []creditDevice{d}}
+		if err := e.srv.acct.pages["credits"].ExecuteTemplate(&sb, "layout.html", data); err != nil {
+			t.Fatal(err)
+		}
+		return sb.String()
+	}
+	out := render(creditDevice{Name: "tv", Full: "alice.tv", Online: true, Models: []creditModel{{Model: "clip", Priced: true, Shared: true, Serving: true}}})
+	if !strings.Contains(out, ">Shared now<") || strings.Contains(out, "Not serving now") {
+		t.Fatalf("serving device: %s", out)
+	}
+	out = render(creditDevice{Name: "phone", Full: "alice.phone", Online: true, Paused: "on battery; screen on",
+		Models: []creditModel{{Model: "clip", Priced: true, Shared: true}}})
+	if !strings.Contains(out, "Not serving now: on battery; screen on.") || !strings.Contains(out, "Shared, not serving now") {
+		t.Fatalf("paused device: %s", out)
+	}
+}
+
+// A paused node's reason reaches the share page; its reported models are not "Shared now".
+func TestAccountCreditsPausedDevice(t *testing.T) {
+	e, _ := creditsUIEnv(t, nil)
+	_, owner := creditsUser(e, "alice")
+	_, tok, err := e.st.CreateKey(e.cfg.KeyPepper, store.NewKey{Name: "alice.phone", Kind: store.KindNode, Owner: owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.directNode("alice.phone", tok, fakenode.Options{Name: "alice.phone",
+		Protections: &protocol.Protections{RequireCharging: true, Serving: false, Reason: "on battery"}})
+	u, _ := e.st.UserByOwner(owner)
+	devs, _ := e.srv.acct.creditsDevices(u, credits.PriceTable{}, false)
+	if len(devs) != 1 || devs[0].Paused != "on battery" || len(devs[0].Models) == 0 || devs[0].Models[0].Serving {
+		t.Fatalf("paused device: %+v", devs)
 	}
 }

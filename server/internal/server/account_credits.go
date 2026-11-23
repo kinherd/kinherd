@@ -54,11 +54,13 @@ type creditModel struct {
 	Model, Price string
 	Shared       bool
 	Priced       bool
+	Serving      bool // in the device's current report and the device serves now: others can use it
 }
 
 type creditDevice struct {
 	Name, Full string
 	Online     bool
+	Paused     string // why the online device does not serve now (its owner protections), or ""
 	Models     []creditModel
 }
 
@@ -219,8 +221,12 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 	}
 	live := map[int64][]string{}
 	online := map[int64]bool{}
+	pausedWhy := map[int64]string{}
 	for _, n := range a.s.nodes.Snapshot() {
 		online[n.KeyID] = n.Online
+		if n.Online && n.Protections != nil && !n.Protections.Serving {
+			pausedWhy[n.KeyID] = firstNonEmpty(n.Protections.Reason, "paused by its owner protections")
+		}
 		for _, m := range n.Models {
 			live[n.KeyID] = append(live[n.KeyID], m.ID)
 		}
@@ -263,9 +269,15 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 			}
 		}
 		sort.Strings(ids)
-		d := creditDevice{Name: shortName(u, k.Name), Full: k.Name, Online: online[k.ID]}
+		d := creditDevice{Name: shortName(u, k.Name), Full: k.Name, Online: online[k.ID], Paused: pausedWhy[k.ID]}
+		reported := map[string]bool{}
+		for _, m := range live[k.ID] {
+			reported[m] = true
+		}
 		for _, id := range ids {
-			m := creditModel{Model: id, Shared: listed[k.Name+"\x00"+id]}
+			// listed from a recipe or an earlier share but not in the current report, or the device is paused:
+			// shared or not, nobody can use it right now
+			m := creditModel{Model: id, Shared: listed[k.Name+"\x00"+id], Serving: d.Online && d.Paused == "" && reported[id]}
 			if havePrices {
 				if p, ok := table.Price(id, credits.SizeS); ok {
 					m.Priced, m.Price = true, p.String()

@@ -34,6 +34,7 @@
   <p class="muted">Turn a model on to let other accounts use it on your device for the price shown. Requests are sealed, so you never see what they send. Only models with a price can be shared.</p>
   {{if .Devices}}{{range .Devices}}{{$dev := .}}
   <h3>{{.Name}} {{if .Online}}<span class="badge on">online</span>{{else}}<span class="badge">offline</span>{{end}}</h3>
+  {{with .Paused}}<p class="muted small">Not serving now: {{.}}. It serves again when its protections allow (for example while charging with the screen off).</p>{{end}}
   {{if .Models}}<ul class="items stack">{{range .Models}}
     <li>
       <div class="name">{{.Model}}{{if .Priced}} <span class="muted small">{{.Price}} credits per small request</span>{{end}}</div>
@@ -41,7 +42,7 @@
       <form method="post" action="/account/credits/share" class="shareform">
         <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="node" value="{{$dev.Full}}"><input type="hidden" name="model" value="{{.Model}}">
         <input type="hidden" name="on" value="0">
-        <label class="switch"><span class="t">Share</span><span class="h">{{if .Shared}}Shared now{{else}}Private{{end}}</span>
+        <label class="switch"><span class="t">Share</span><span class="h">{{if .Shared}}{{if .Serving}}Shared now{{else}}Shared, not serving now{{end}}{{else}}Private{{end}}</span>
           <input type="checkbox" name="on" value="1" {{if .Shared}}checked{{end}} data-autosubmit><span class="knob" aria-hidden="true"></span></label>
         <button type="submit" class="ghost">Save</button>
       </form>

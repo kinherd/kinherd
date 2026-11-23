@@ -197,12 +197,17 @@ func (s *Server) revoke(id int64) error {
 	if err := s.st.RevokeKey(id); err != nil {
 		return err
 	}
+	s.revoked(id, node, paired)
+	return nil
+}
+
+// revoked is the rest of revoke once the store has revoked key id: node is pairedNode(id) as read before the revoke.
+func (s *Server) revoked(id int64, node store.Key, paired bool) {
 	s.auth.Invalidate()
 	s.nodes.RevokeKey(id)
 	if paired {
 		s.nodeEvent(EventNodeRemoved, node)
 	}
-	return nil
 }
 
 // keyActive is the periodic re-validation of long-lived node sessions: false only when the store says the key is

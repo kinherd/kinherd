@@ -42,7 +42,8 @@
     {{with $.Existing}}<div class="card warnbox"><p><strong>You already have a device named {{.}}{{if $.ExistingOnline}} (connected now){{else}} (not connected){{end}}.</strong>
       If this is the same device paired again, replace it: the old entry is removed and this one takes over its name and shared models.
       Otherwise leave this off, and the new device is added under another name.</p>
-      <label class="check"><input type="checkbox" name="replace" value="1" {{if not $.ExistingOnline}}checked{{end}}> Replace {{.}}</label></div>{{end}}
+      {{if $.OtherPlace}}<p><strong>This request comes from another network address.</strong> Replacing hands this request's device everything {{.}} has now: its name and the models it shares with your groups and the market. Replace only if you are sure this is your own {{.}}.</p>{{end}}
+      <label class="check"><input type="checkbox" name="replace" value="1" {{if $.ReplaceChecked}}checked{{end}}> Replace {{.}}</label></div>{{end}}
     <div class="actions"><button type="submit" name="decision" value="approve">Approve</button>
     <button type="submit" name="decision" value="deny" class="ghost">Deny</button></div>
   </form>

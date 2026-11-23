@@ -97,9 +97,13 @@ after 5 minutes and works once.
   "." and some names are reserved (admin, home, operator, support, …), so no account can name something inside
   another's namespace.
   When the request's name is already one of the account's devices (the same device paired again after a reset), the
-  page offers **Replace** (preselected when the old one is not connected): approving then revokes the old device's
-  key, which also frees its slot under the device limit, and the new key gets the old name, so its shared models and
-  recipe state (kept by name) carry over. Without Replace the new device is added as `<name>-2`.
+  page offers **Replace** (preselected only when the old one is not connected and the request comes from the
+  approver's own network address; a request from elsewhere gets a warning that replacing hands over the device's name
+  and shares, since the requesting device picks its own name): approving then revokes the old device's key in the
+  same transaction as the approval, which also frees its slot under the device limit, and the new key gets the old
+  name, so its shared models and recipe state (kept by name) carry over. Replace is refused, leaving the request
+  waiting, when the old device is already gone or another approved request is about to take its name. Without
+  Replace the new device is added as `<name>-2`.
   A phone with a camera can pair the other way round: **Pair with a QR code** (a CSRF-protected POST) makes a
   one-time code owned by the account and shows it once as a QR code plus the typed code and `<publicBase>`, for the
   app's *Scan QR code*. It is valid for 15 minutes, at most 3 can be open per account (the page lists them with

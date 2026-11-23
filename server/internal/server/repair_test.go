@@ -112,3 +112,77 @@ func TestDashboardNodesListsOfflineDevices(t *testing.T) {
 		t.Fatal("removed device still listed")
 	}
 }
+
+// A same-name request from another network address may be someone else's device asking for this one's name and
+// shares: Replace is offered but never preselected, and the page says what replacing hands over.
+func TestReplaceNotPreselectedFromAnotherPlace(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) {
+		c.Accounts.Registration = store.RegistrationOpen
+		c.Accounts.Defaults.MaxNodes = 2
+	})
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	tok := alice.csrf("/account/devices")
+	start := func(hdr ...string) deviceStart {
+		r := e.do("POST", "/v1/nodes/pair/device", "", []byte(`{"name":"phone"}`), hdr...)
+		var d deviceStart
+		_ = json.Unmarshal(r.body, &d)
+		if r.status != 200 {
+			t.Fatalf("device start: %d %s", r.status, r.body)
+		}
+		return d
+	}
+	d := start()
+	alice.form("/account/devices", tok, url.Values{"code": {d.UserCode}, "decision": {"approve"}})
+	if p := poll(e, d); p.status != 200 {
+		t.Fatalf("first pairing: %d %s", p.status, p.body)
+	}
+	far := start("X-Forwarded-For", "198.51.100.23")
+	_, body := alice.form("/account/devices", tok, url.Values{"code": {far.UserCode}})
+	if !strings.Contains(body, "You already have a device named phone (not connected)") || !strings.Contains(body, "different network address") {
+		t.Fatalf("no replace offer or other-place warning: %s", body)
+	}
+	if strings.Contains(body, `name="replace" value="1" checked`) || !strings.Contains(body, "Replacing hands this request's device everything phone has now") {
+		t.Fatalf("replace preselected for an other-place request: %s", body)
+	}
+	near := start()
+	if _, body := alice.form("/account/devices", tok, url.Values{"code": {near.UserCode}}); !strings.Contains(body, `name="replace" value="1" checked`) || strings.Contains(body, "Replacing hands") {
+		t.Fatalf("same-place request lost the preselected replace: %s", body)
+	}
+}
+
+// Two waiting requests for one name, both approved with Replace: the second is refused and stays pending, so it
+// holds no slot and the first device collects its key.
+func TestReplaceTwiceRefusesTheSecond(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) {
+		c.Accounts.Registration = store.RegistrationOpen
+		c.Accounts.Defaults.MaxNodes = 1
+	})
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	tok := alice.csrf("/account/devices")
+	start := func() deviceStart {
+		r := e.do("POST", "/v1/nodes/pair/device", "", []byte(`{"name":"tv"}`))
+		var d deviceStart
+		_ = json.Unmarshal(r.body, &d)
+		return d
+	}
+	d := start()
+	alice.form("/account/devices", tok, url.Values{"code": {d.UserCode}, "decision": {"approve"}})
+	if p := poll(e, d); p.status != 200 {
+		t.Fatalf("first pairing: %d %s", p.status, p.body)
+	}
+	a, b := start(), start()
+	if res, body := alice.form("/account/devices", tok, url.Values{"code": {a.UserCode}, "decision": {"approve"}, "replace": {"1"}}); res.StatusCode != 200 || !strings.Contains(body, "It replaces your earlier tv") {
+		t.Fatalf("first replace: %d %s", res.StatusCode, body)
+	}
+	if res, _ := alice.form("/account/devices", tok, url.Values{"code": {b.UserCode}, "decision": {"approve"}, "replace": {"1"}}); res.StatusCode != http.StatusConflict {
+		t.Fatalf("second replace: %d", res.StatusCode)
+	}
+	if da, _ := e.st.DeviceAuthByID(lookupDeviceAuth(t, e, b.UserCode)); da.Status != "pending" {
+		t.Fatalf("refused replace left the request %s", da.Status)
+	}
+	if p := poll(e, a); p.status != 200 {
+		t.Fatalf("replacement could not collect its key: %d %s", p.status, p.body)
+	}
+}

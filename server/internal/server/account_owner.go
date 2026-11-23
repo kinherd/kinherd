@@ -322,28 +322,36 @@ func (a *accounts) deviceDecision(w http.ResponseWriter, r *http.Request, sess s
 	case "approve":
 		l, _ := a.s.st.AccountLimits(u.Owner)
 		replace := hasOld && r.PostFormValue("replace") == "1"
-		maxNodes := l.MaxNodes
-		if replace { // the old device's slot is freed right below
-			maxNodes++
+		var err error
+		var oldNode store.Key
+		var oldPaired bool
+		if replace {
+			// the same device paired again: the old entry goes in the same transaction as the approval, so this one
+			// gets its name (and with it its shared models and recipe state, which are kept by name) when it collects
+			// its key, and a failed revoke leaves nothing approved
+			oldNode, oldPaired = a.s.pairedNode(old.ID)
+			err = a.s.st.ApproveDeviceAuthReplacing(d.ID, u.Owner, l.MaxNodes, old.ID)
+		} else {
+			err = a.s.st.ApproveDeviceAuthFor(d.ID, u.Owner, l.MaxNodes)
 		}
-		if err := a.s.st.ApproveDeviceAuthFor(d.ID, u.Owner, maxNodes); err != nil {
+		if err != nil {
 			data["Error"] = err.Error()
-			if errors.Is(err, sql.ErrNoRows) {
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
 				data["Error"] = "This request is no longer waiting."
+			case errors.Is(err, store.ErrReplaceGone):
+				data["Error"] = "The earlier " + shortName(u, old.Name) + " was already removed; open the code again to approve without replacing."
+			case errors.Is(err, store.ErrReplacePending):
+				data["Error"] = "Another approved request already replaces " + shortName(u, old.Name) + "; wait until that device has paired, or remove it below."
 			}
 			a.devicesPage(w, r, data, u, http.StatusConflict)
 			return
 		}
 		a.event(u.Owner, "device-approved", r, d.Name+" from "+d.IP)
 		if replace {
-			// the same device paired again: the old entry goes now, so this one gets its name (and with it its shared
-			// models and recipe state, which are kept by name) when it collects its key
-			if err := a.s.revoke(old.ID); err != nil {
-				data["Error"] = "Approved, but the earlier " + shortName(u, old.Name) + " could not be removed; remove it below."
-			} else {
-				a.event(u.Owner, "device-replaced", r, old.Name)
-				data["Replaced"] = shortName(u, old.Name)
-			}
+			a.s.revoked(old.ID, oldNode, oldPaired)
+			a.event(u.Owner, "device-replaced", r, old.Name)
+			data["Replaced"] = shortName(u, old.Name)
 		}
 		data["Approved"], data["UserCode"] = d.Name, userCodeLabel(code)
 		a.devicesPage(w, r, data, u, http.StatusOK)
@@ -356,12 +364,17 @@ func (a *accounts) deviceDecision(w http.ResponseWriter, r *http.Request, sess s
 		data["Code"], data["Request"] = code, viewDeviceAuth(d)
 		data["UserCode"] = userCodeLabel(code)
 		data["SameName"] = a.s.st.PendingDeviceAuthNamed(d.Name, d.ID)
-		if hasOld { // pairing the same device again: offer to replace the old entry (checked when it is not connected)
-			data["Existing"], data["ExistingOnline"] = shortName(u, old.Name), a.s.keyOnline(old.ID)
-		}
 		// device-code phishing: someone can send you a link to approve *their* device
-		if d.IP != a.s.storedIP(info(r).ip) {
-			data["OtherPlace"] = true
+		otherPlace := d.IP != a.s.storedIP(info(r).ip)
+		data["OtherPlace"] = otherPlace
+		if hasOld {
+			// pairing the same device again: offer to replace the old entry. It is preselected only when the old one
+			// is not connected and the request comes from the approver's own address: the request's name is chosen
+			// by the device, so a request from elsewhere could be someone else's device asking to take over this
+			// one's name and shared models.
+			online := a.s.keyOnline(old.ID)
+			data["Existing"], data["ExistingOnline"] = shortName(u, old.Name), online
+			data["ReplaceChecked"] = !online && !otherPlace
 		}
 		a.devicesPage(w, r, data, u, http.StatusOK)
 	}

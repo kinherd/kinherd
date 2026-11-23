@@ -403,3 +403,58 @@ func (s *Store) ApproveDeviceAuthFor(id, owner int64, maxNodes int) error {
 	}
 	return tx.Commit()
 }
+
+// Replace refusals: the device to replace is already gone, or another approved request will take its name.
+var (
+	ErrReplaceGone    = errors.New("the device to replace is no longer active")
+	ErrReplacePending = errors.New("another approved request already takes this device's name")
+)
+
+// ApproveDeviceAuthReplacing approves a live pending request for owner and revokes the account's device oldKey in
+// the same transaction, so the new device takes over the old one's slot and name. It refuses (and changes nothing)
+// when oldKey is no longer an active node of owner, or when another approved, not yet redeemed request with the same
+// name exists (two approvals racing for one name). The slot check runs after the revoke, against maxNodes.
+func (s *Store) ApproveDeviceAuthReplacing(id, owner int64, maxNodes int, oldKey int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	now := time.Now().UnixMilli()
+	var active int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM keys WHERE id=? AND owner_id=? AND kind='node' AND revoked_at IS NULL`, oldKey, owner).Scan(&active); err != nil {
+		return err
+	}
+	if active != 1 {
+		return ErrReplaceGone
+	}
+	var other int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM device_auth WHERE owner_id=? AND status='approved' AND id<>? AND expires_at>?
+		AND name=(SELECT name FROM device_auth WHERE id=?)`, owner, id, now-ApprovedGrace.Milliseconds(), id).Scan(&other); err != nil {
+		return err
+	}
+	if other > 0 {
+		return ErrReplacePending
+	}
+	if _, err := tx.Exec(`UPDATE keys SET enabled=0, revoked_at=? WHERE id=? AND revoked_at IS NULL`, now, oldKey); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM node_probes WHERE key_id=?`, oldKey); err != nil {
+		return err
+	}
+	n, err := ownerNodeSlots(tx, owner)
+	if err != nil {
+		return err
+	}
+	if n >= maxNodes {
+		return ErrNodeLimit
+	}
+	res, err := tx.Exec(`UPDATE device_auth SET status='approved', owner_id=? WHERE id=? AND status='pending' AND expires_at>?`, owner, id, now)
+	if err != nil {
+		return err
+	}
+	if k, _ := res.RowsAffected(); k != 1 {
+		return sql.ErrNoRows
+	}
+	return tx.Commit()
+}

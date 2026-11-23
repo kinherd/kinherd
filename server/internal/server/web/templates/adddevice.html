@@ -7,6 +7,9 @@
 {{with .Pairing}}
 <section class="card secret pairing">
   <h2>Pairing code{{with .Name}} for {{.}}{{end}}</h2>
+  {{with .Warning}}<p class="error">{{.}}</p>{{end}}{{if .LAN}}<p class="muted small">This hub has no public address, so the QR names its
+    network address and pins its certificate: the phone must be on the same network. Typing the address instead also needs the
+    certificate check, so scan the QR or use "Find the hub on this network" in the app.</p>{{end}}
   <div class="pair">
     <div class="qrbox">{{$.QR}}</div>
     <div>

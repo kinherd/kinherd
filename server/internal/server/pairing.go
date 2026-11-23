@@ -12,7 +12,10 @@ import (
 	"fmt"
 	"html/template"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -124,6 +127,64 @@ type pairingCreated struct {
 	ExpiresAt time.Time `json:"expiresAt"`
 	QR        string    `json:"qr"`
 	Hub       string    `json:"hub"`
+	// LAN: the QR names the hub's LAN listener (pinned by its certificate) because the hub has no public address.
+	LAN bool `json:"lan,omitempty"`
+	// Warning: why a phone will probably not pair with this QR (an http:// or loopback address), for the page.
+	Warning string `json:"warning,omitempty"`
+}
+
+// pairingHub is the address and certificate pin a pairing code's QR names. With publicBase, or when this page came
+// over https, that is the hub's own address (as before). A default home hub has neither: the page is plain http on
+// whatever Host the browser used, which the app refuses (it pairs over https only). Its LAN listener is https with a
+// pinned self-signed certificate, so the QR names that instead: the endpoint on the address the browser used when
+// it is one of them, else the first. lan is true when it did.
+func (s *Server) pairingHub(r *http.Request) (base, pin string, lan bool) {
+	base = s.hubBase(r)
+	if s.cfg.PublicBase != "" || strings.HasPrefix(base, "https://") {
+		return base, s.hubCertSHA256(), false
+	}
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	var first, same string
+	var firstPin, samePin string
+	for _, ep := range s.nodes.LAN() {
+		u, err := url.Parse(ep.URL)
+		if err != nil || u.Scheme != "wss" || u.Host == "" || ep.CertSha256 == "" {
+			continue
+		}
+		if first == "" {
+			first, firstPin = "https://"+u.Host, ep.CertSha256
+		}
+		if same == "" && strings.EqualFold(u.Hostname(), host) {
+			same, samePin = "https://"+u.Host, ep.CertSha256
+		}
+	}
+	switch {
+	case same != "":
+		return same, samePin, true
+	case first != "":
+		return first, firstPin, true
+	}
+	return base, s.hubCertSHA256(), false
+}
+
+// pairingWarning says why a phone will probably not pair with a QR naming base, or "".
+func pairingWarning(base string) string {
+	u, err := url.Parse(base)
+	if err != nil {
+		return ""
+	}
+	if ip, err := netip.ParseAddr(u.Hostname()); (err == nil && ip.IsLoopback()) || strings.EqualFold(u.Hostname(), "localhost") {
+		return "This QR names " + u.Host + ", which only this machine can reach, so a phone cannot pair with it. Open this page by " +
+			"the hub's network address, set the hub's public address (PUBLIC_BASE), or pair from the app with \"Find the hub on this network\"."
+	}
+	if u.Scheme != "https" {
+		return "This QR names an http:// address, and the app pairs only over https. Set the hub's public https address " +
+			"(PUBLIC_BASE) or a TLS certificate, or pair from the app with \"Find the hub on this network\"."
+	}
+	return ""
 }
 
 var nodeNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
@@ -144,9 +205,10 @@ func (s *Server) createPairing(r *http.Request, name string, ttlMin int) (pairin
 	if err != nil {
 		return pairingCreated{}, err
 	}
-	base := s.hubBase(r)
-	slog.Info("pairing code created", "id", p.ID, "name", name, "expires", p.ExpiresAt)
-	return pairingCreated{ID: p.ID, Code: code, Name: name, ExpiresAt: p.ExpiresAt, QR: qrPayload(base, code, s.keys.IDs(), s.hubCertSHA256()), Hub: base}, nil
+	base, pin, lan := s.pairingHub(r)
+	slog.Info("pairing code created", "id", p.ID, "name", name, "expires", p.ExpiresAt, "hub", base, "lan", lan)
+	return pairingCreated{ID: p.ID, Code: code, Name: name, ExpiresAt: p.ExpiresAt, QR: qrPayload(base, code, s.keys.IDs(), pin), Hub: base,
+		LAN: lan, Warning: pairingWarning(base)}, nil
 }
 
 // Account pairing codes (docs/ACCOUNTS.md): short-lived and few per account.

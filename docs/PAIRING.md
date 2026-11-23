@@ -45,10 +45,10 @@ approval works exactly as below. Discovery stays on the local segment: across VL
    | Field | Meaning |
    |---|---|
    | `v` | payload version, 1 |
-   | `hub` | the hub's public base URL (`publicBase`, else the URL the dashboard was opened with) |
+   | `hub` | the hub's public base URL (`publicBase`, else the URL the dashboard was opened with when that is https). A hub with neither (the default home hub, dashboard on plain http) names its LAN listener instead, `https://<lan address>:<lan port>` (the address the dashboard was opened with when it is one of the LAN addresses, else the first), with that listener's certificate in `hubCertSha256`; the Add device page says so, and warns when the QR still names an http:// or loopback address |
    | `code` | the pairing code |
    | `publishers` | keyIds of the publisher keys the hub trusts ([RECIPES.md](RECIPES.md), *Signing*). Nodes ignore hub-supplied publisher keys whose keyId is not in this list, so a hub (or a man in the middle) cannot later slip in its own signing key |
-   | `hubCertSha256` | optional: SHA-256 (hex) of the hub's TLS certificate (DER) for nodes to pin. Set when the hub serves a self-signed certificate: `pairing.hubCertSha256`, or computed from `tls.cert`. Absent behind a public certificate (Cloudflare) |
+   | `hubCertSha256` | optional: SHA-256 (hex) of the hub's TLS certificate (DER) for nodes to pin. Set when the hub serves a self-signed certificate: `pairing.hubCertSha256`, or computed from `tls.cert`, or the LAN listener's certificate when `hub` is the LAN listener. Absent behind a public certificate (Cloudflare) |
 
 4. The node calls (no key; the code is the credential):
 

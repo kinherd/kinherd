@@ -2,7 +2,7 @@
 {{define "content"}}
 <section class="card narrow">
   <h1>{{.Brand}}</h1>
-  {{if .Reason}}<p>Accounts are not available on this hub: {{.Reason}}.</p>
+  {{if .Reason}}<p>The owner of this hub has not turned on accounts yet. Ask them to finish setting it up.</p>
   {{else}}<p>Passkeys only work on the hub's public address. Open <a href="{{.Public}}/account">{{.Public}}/account</a>.</p>{{end}}
 </section>
 {{end}}

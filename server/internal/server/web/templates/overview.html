@@ -6,6 +6,19 @@
   <p>This hub serves accounts of people who do not run it, so it relays sealed requests only and keeps little metadata (docs/SERVER.md, "Hosted mode").</p>
   <dl class="kv">{{range .}}<dt>{{.Name}}</dt><dd>{{.State}}</dd>{{end}}</dl>
 </section>{{end}}
+{{if not .NodesTotal}}
+<section class="card pendingbox">
+  <h2>Get started</h2>
+  <p>This hub has no devices yet. In this order:</p>
+  <ol class="steps">
+    <li><strong>Publisher key.</strong> Recipes and releases are signed; the hub trusts only keys you add. Trusted now: {{range .TrustedKeys}}<code>{{.}}</code> {{else}}<span class="error">none</span> (create one with <code>kinherd keygen</code> and put it in <code>AIGW_PUBLISHER_KEYS</code> in the hub's <code>.env</code>){{end}}</li>
+    <li><strong>Add a device.</strong> Phones and tablets scan a code, Linux and Mac computers run one command: <a href="/admin/devices/add">Add device</a>.</li>
+    <li><strong>Approve it</strong> on <a href="/admin/nodes">Nodes</a> if the hub asks.</li>
+    <li><strong>Recipe and models.</strong> A signed recipe tells the device which build and models to use: <a href="/admin/recipes">Recipes</a>, <a href="/admin/packages">Packages</a>. Then <a href="/admin/models">Models</a> lists what you can call.</li>
+    <li><strong>A client key.</strong> Apps and scripts call this hub with a key of kind <em>client</em>: <a href="/admin/keys">Keys</a>.</li>
+  </ol>
+</section>
+{{end}}
 <div class="stats">
   <div class="stat"><span class="n">{{.NodesOnline}}<small>/{{.NodesTotal}}</small></span><span>nodes online</span></div>
   <div class="stat"><span class="n">{{.Models}}</span><span>models available</span></div>
@@ -34,7 +47,7 @@
       <td>{{.Device.Manufacturer}} {{.Device.Model}}</td><td>{{len .Models}}</td><td>{{.InFlight}}</td><td>{{ago .LastSeen}}</td></tr>
     {{end}}</tbody>
   </table></div>
-  {{else}}<p class="muted">No node is connected. Create a key of kind <em>node</em> and point a node at the connect URL above.</p>{{end}}
+  {{else}}<p class="muted">No node is connected yet. The checklist at the top of this page shows what to do first.</p>{{end}}
 </section>
 <section class="card">
   <h2>Recent requests</h2>

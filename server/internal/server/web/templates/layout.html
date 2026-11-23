@@ -6,30 +6,41 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>{{.Title}} · {{.Hub}}</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232457d6'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/admin/static/style.css">
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
 {{if ne .Page "login"}}
 <header class="top">
   <a class="brand" href="/admin">{{.Brand}} <span class="muted">{{.Hub}}</span></a>
-  <nav>
+  <nav aria-label="Admin sections">
     <a href="/admin" {{if eq .Page "overview"}}aria-current="page"{{end}}>Overview</a>
-    <a href="/admin/nodes" {{if eq .Page "nodes"}}aria-current="page"{{end}}>Nodes</a>
-    <a href="/admin/models" {{if eq .Page "models"}}aria-current="page"{{end}}>Models</a>
-    <a href="/admin/registry" {{if eq .Page "registry"}}aria-current="page"{{end}}>Registry</a>
-    <a href="/public/registry">Public registry</a>
-    <a href="/admin/recipes" {{if or (eq .Page "recipes") (eq .Page "recipe")}}aria-current="page"{{end}}>Recipes</a>
-    <a href="/admin/packages" {{if eq .Page "packages"}}aria-current="page"{{end}}>Packages</a>
-    <a href="/admin/devices/add" {{if or (eq .Page "adddevice") (eq .Page "pair")}}aria-current="page"{{end}}>Add device</a>
-    <a href="/admin/keys" {{if eq .Page "keys"}}aria-current="page"{{end}}>Keys</a>
-    <a href="/admin/usage" {{if eq .Page "usage"}}aria-current="page"{{end}}>Usage</a>
-    <a href="/admin/audit" {{if eq .Page "audit"}}aria-current="page"{{end}}>Audit</a>
-    <a href="/admin/prices" {{if eq .Page "prices"}}aria-current="page"{{end}}>Devices &amp; prices</a>
-    <a href="/admin/earnings" {{if eq .Page "earnings"}}aria-current="page"{{end}}>Earnings</a>
-    <a href="/admin/wallet" {{if eq .Page "wallet"}}aria-current="page"{{end}}>Wallet</a>
-    <a href="/admin/accounts" {{if eq .Page "accounts"}}aria-current="page"{{end}}>Accounts</a>
-    <a href="/admin/owners" {{if eq .Page "owners"}}aria-current="page"{{end}}>Owners</a>
-    <a href="/admin/waitlist" {{if eq .Page "waitlist"}}aria-current="page"{{end}}>Waitlist</a>
+    <div class="grp" role="group" aria-label="Devices"><span class="gl" aria-hidden="true">Devices</span>
+      <a href="/admin/nodes" {{if eq .Page "nodes"}}aria-current="page"{{end}}>Nodes</a>
+      <a href="/admin/devices/add" {{if or (eq .Page "adddevice") (eq .Page "pair")}}aria-current="page"{{end}}>Add device</a>
+      <a href="/admin/recipes" {{if or (eq .Page "recipes") (eq .Page "recipe")}}aria-current="page"{{end}}>Recipes</a>
+      <a href="/admin/packages" {{if eq .Page "packages"}}aria-current="page"{{end}}>Packages</a>
+    </div>
+    <div class="grp" role="group" aria-label="Models"><span class="gl" aria-hidden="true">Models</span>
+      <a href="/admin/models" {{if eq .Page "models"}}aria-current="page"{{end}}>Models</a>
+      <a href="/admin/registry" {{if eq .Page "registry"}}aria-current="page"{{end}}>Registry</a>
+    </div>
+    <div class="grp" role="group" aria-label="Access"><span class="gl" aria-hidden="true">Access</span>
+      <a href="/admin/keys" {{if eq .Page "keys"}}aria-current="page"{{end}}>Keys</a>
+      <a href="/admin/accounts" {{if eq .Page "accounts"}}aria-current="page"{{end}}>Accounts</a>
+      <a href="/admin/waitlist" {{if eq .Page "waitlist"}}aria-current="page"{{end}}>Waitlist</a>
+    </div>
+    <div class="grp" role="group" aria-label="Activity"><span class="gl" aria-hidden="true">Activity</span>
+      <a href="/admin/usage" {{if eq .Page "usage"}}aria-current="page"{{end}}>Usage</a>
+      <a href="/admin/audit" {{if eq .Page "audit"}}aria-current="page"{{end}}>Audit</a>
+    </div>
+    {{if .MarketOn}}<div class="grp" role="group" aria-label="Marketplace"><span class="gl" aria-hidden="true">Marketplace</span>
+      <a href="/admin/prices" {{if eq .Page "prices"}}aria-current="page"{{end}}>Devices &amp; prices</a>
+      <a href="/admin/earnings" {{if eq .Page "earnings"}}aria-current="page"{{end}}>Earnings</a>
+      <a href="/admin/wallet" {{if eq .Page "wallet"}}aria-current="page"{{end}}>Wallet</a>
+      <a href="/admin/owners" {{if eq .Page "owners"}}aria-current="page"{{end}}>Owners</a>
+    </div>{{end}}
   </nav>
   <form method="post" action="/admin/logout" class="logout">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -37,7 +48,7 @@
   </form>
 </header>
 {{end}}
-<main>
+<main id="main">
 {{template "content" .}}
 </main>
 <footer class="muted">{{.Brand}} core {{.Version}} · {{.Commit}}</footer>

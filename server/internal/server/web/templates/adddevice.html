@@ -1,8 +1,9 @@
 {{/* SPDX-License-Identifier: Apache-2.0 */ -}}
 {{define "content"}}
 <h1>Add device</h1>
-<p>Device without a screen or camera? It shows a code instead: <a href="/admin/pair">Approve a device</a>.
-  {{if .RequireApproval}}Nodes paired with a code below wait on <a href="/admin/nodes">Nodes</a> for your approval.{{end}}</p>
+<p class="muted">Pick the kind of device, then follow its steps. A phone or tablet scans a code; a Linux or Mac computer runs one command; a box
+  without a screen or camera shows a code you approve on <a href="/admin/pair">Approve a device</a>.
+  {{if .RequireApproval}}Devices paired with a code wait on <a href="/admin/nodes">Nodes</a> for your approval.{{end}}</p>
 {{with .Error}}<p class="error">{{.}}</p>{{end}}
 {{with .Pairing}}
 <section class="card secret pairing">
@@ -14,11 +15,16 @@
     <div class="qrbox">{{$.QR}}</div>
     <div>
       <p class="paircode"><code>{{$.Code}}</code></p>
-      <p>One-time code, valid until {{$.Expires}}. In the Kinherd app choose <strong>Pair with a hub</strong> and scan the QR code,
-        or type the code and the hub address <code>{{.Hub}}</code>.</p>
-      <p class="muted small">QR payload</p>
-      <pre class="copy">{{.QR}}</pre>
-      <p class="muted small">Over adb instead: <code>kinherd device add -adb &lt;serial&gt; -apk app-{flavor}-release.apk</code> (picks the recipe's flavor, installs it and pushes this kind of payload).</p>
+      <p>One-time code, valid until {{$.Expires}}. It works once.</p>
+      <ol class="steps">
+        <li>On the phone or tablet, open the Kinherd app and tap <strong>Pair with your hub</strong>.</li>
+        <li>Tap <strong>Scan QR code</strong> and point the camera at this code. No camera? Type the code and the hub address <code>{{.Hub}}</code> instead.</li>
+        <li>{{if $.RequireApproval}}Approve the device on <a href="/admin/nodes">Nodes</a>.{{else}}The device appears on <a href="/admin/nodes">Nodes</a> a few seconds later.{{end}}</li>
+      </ol>
+      <details><summary>For scripts: the QR payload and adb</summary>
+        <pre class="copy">{{.QR}}</pre>
+        <p class="muted small">Over adb instead: <code>kinherd device add -adb &lt;serial&gt; -apk app-{flavor}-release.apk</code> (picks the recipe's flavor, installs it and pushes this kind of payload).</p>
+      </details>
     </div>
   </div>
 </section>
@@ -26,25 +32,35 @@
 {{with .LANFingerprint}}
 <section class="card">
   <h2>On this network</h2>
-  <p>Nodes on the same network find this hub by themselves (<code>{{$.Hub}}</code>, mDNS). Before pairing, check that the device
+  <p>{{if $.MDNS}}Nodes on the same network find this hub by themselves (<code>{{$.Hub}}</code>). {{end}}Before pairing, check that the device
     shows this fingerprint, all of it: <strong><code>{{.}}</code></strong>. A different fingerprint is not this hub: do not enter
     the code. (<code>kinherd-node pair --fingerprint</code> takes the same value.)</p>
   {{with $.LANURLs}}<p class="muted small">LAN endpoints: {{range $i, $u := .}}{{if $i}}, {{end}}<code>{{$u}}</code>{{end}}</p>{{end}}
 </section>
 {{end}}
 <section class="card">
-  <h2>New pairing code</h2>
+  <h2>Add a Linux or Mac node</h2>
+  <ol class="steps">
+    <li>On the computer, run:
+      <pre class="cmd"><code>curl -fsSL {{.HubBase}}/install.sh | sh</code></pre></li>
+    <li>It prints a code and a link. Open the link here (signed in) and press <strong>Approve</strong>, or enter the code on <a href="/admin/pair">Approve a device</a>.</li>
+    <li>The node then shows on <a href="/admin/nodes">Nodes</a>.</li>
+  </ol>
+  {{with .Release}}<p class="muted small">Installs release {{.}} from this hub.</p>
+  {{else}}<p class="error">This hub has no release to install yet, so that command answers 404. An admin pushes one with <code>kinherd release push</code>; until then install the node from the project's downloads and run <code>kinherd-node pair {{.HubBase}}</code>.</p>{{end}}
+</section>
+<section class="card">
+  <h2>New pairing code (phone, tablet or TV)</h2>
   <form method="post" action="/admin/devices/add" class="grid">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label>Node name <input name="name" pattern="[A-Za-z0-9._-]{1,64}" placeholder="optional, e.g. tv"></label>
     <label>Valid for (minutes) <input name="ttl" type="number" min="1" max="1440" value="15"></label>
     <button type="submit">Create code</button>
   </form>
-  <p class="muted small">The device sends the code to <code>POST /v1/nodes/pair</code> and gets its own node key; it then connects to
-    <code>{{.HubBase}}</code> like any node. Codes work once.</p>
+  <p class="muted small">The device gets its own key from the code and then connects to <code>{{.HubBase}}</code> like any node. Each code works once.</p>
 </section>
 <div class="scroll"><table>
-  <thead><tr><th>Created</th><th>Name</th><th>Expires</th><th>Result</th><th></th></tr></thead>
+  <thead><tr><th>Created</th><th>Name</th><th>Expires</th><th>Result</th><th><span class="sr">Actions</span></th></tr></thead>
   <tbody>{{range .Pairings}}
     <tr class="{{if not .Live}}revoked{{end}}"><td class="nowrap">{{date .CreatedAt}}</td><td>{{.Name}}</td><td class="nowrap">{{date .ExpiresAt}}</td>
     <td>{{if .UsedAt}}<span class="badge works">paired</span> {{.NodeName}}{{else if .Live}}<span class="badge tweaks">waiting</span>{{else}}<span class="badge neutral">expired</span>{{end}}</td>

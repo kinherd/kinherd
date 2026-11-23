@@ -55,8 +55,16 @@ func TestPairingQROnPlainLANHub(t *testing.T) {
 	b := login(t, e)
 	_, page, _ := b.get("/admin/devices/add")
 	st, page, _ := b.post("/admin/devices/add", url.Values{"csrf": {csrfOf(t, page)}, "name": {"tv"}, "ttl": {"15"}})
+	// no warning on the pairing card (the Linux or Mac card below may say the hub has no release yet)
+	card := page
+	if i := strings.Index(card, "Pairing code"); i >= 0 {
+		card = card[i:]
+		if j := strings.Index(card, "</section>"); j >= 0 {
+			card = card[:j]
+		}
+	}
 	if st != 200 || !strings.Contains(page, "https://192.168.20.20:8443") || !strings.Contains(page, pin) ||
-		!strings.Contains(page, "Find the hub on this network") || strings.Contains(page, `class="error"`) {
+		!strings.Contains(page, "Find the hub on this network") || strings.Contains(card, `class="error"`) {
 		t.Fatalf("add device page: %d %s", st, page)
 	}
 }

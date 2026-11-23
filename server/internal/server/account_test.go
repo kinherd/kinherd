@@ -456,7 +456,7 @@ func TestAccountRecoveryRateLimit(t *testing.T) {
 func TestAccountsUnavailableWithoutDomain(t *testing.T) {
 	e := newEnv(t, func(c *config.Config) { c.PublicBase = "https://192.168.1.10" })
 	res, body := e.acctBrowser().get("/account/signin")
-	if res.StatusCode != 200 || !strings.Contains(body, "domain name") {
+	if res.StatusCode != 200 || !strings.Contains(body, "has not turned on accounts") || strings.Contains(body, "publicBase") {
 		t.Fatalf("ip publicBase: %d %s", res.StatusCode, body)
 	}
 	off := newEnv(t, func(c *config.Config) { c.PublicBase = testOrigin; c.Accounts.Enabled = false })

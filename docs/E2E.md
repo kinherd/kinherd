@@ -183,7 +183,8 @@ answer a buyer gets therefore names **another account's device** by an opaque, s
   and the node names in its error messages, and the `node` of `/v1/wallet` holds.
 - What only the node can fix: the `servedBy` **inside** the sealed answer (the hub cannot rewrite ciphertext). The
   Android app up to 0.3.0 writes the name the hub registered it under (`alice.tv`), node-linux likewise; a node
-  with `seal-alias` writes the bound name.
+  with `seal-alias` writes the bound name or none. The Android app and node-linux after those releases list
+  `seal-alias`, open with the run's `bind` only, and leave `servedBy` out of sealed answers.
 - Compatibility plan: (1) this hub release: aliases everywhere the hub writes, real binding names only for older
   nodes; (2) the next app and node-linux releases list `seal-alias`; (3) once the cell's sellers run them, turn on
   `market.requireSealAlias`, after which no seller name reaches a buyer at all. Clients need no change: they bind

@@ -129,4 +129,19 @@ public class NodeProtocolTest {
         assertEquals("benchmark", b.getString("type"));
         assertEquals("clip", b.getJSONArray("results").getJSONObject(0).getString("model"));
     }
+
+    @Test public void welcomeSealAliasRoutesOnServingAndRunBind() throws Exception {
+        NodeProtocol.Welcome w = (NodeProtocol.Welcome) NodeProtocol.parse(
+                "{\"type\":\"welcome\",\"hub\":\"cell\",\"heartbeatSec\":30,\"sealAlias\":\"dev-abc\",\"routesOnServing\":true}");
+        assertEquals("dev-abc", w.sealAlias);
+        assertTrue(w.routesOnServing);
+        NodeProtocol.Welcome old = (NodeProtocol.Welcome) NodeProtocol.parse("{\"type\":\"welcome\",\"hub\":\"cell\",\"heartbeatSec\":30}");
+        assertNull(old.sealAlias);
+        assertTrue(!old.routesOnServing);
+        String run = "{\"type\":\"run\",\"id\":\"r\",\"model\":\"clip\",\"bodyB64\":\"AA==\"";
+        assertEquals("alias", ((NodeProtocol.Run) NodeProtocol.parse(run + ",\"bind\":\"alias\"}")).bind);
+        assertEquals("name", ((NodeProtocol.Run) NodeProtocol.parse(run + "}")).bind);
+        assertEquals("name", ((NodeProtocol.Run) NodeProtocol.parse(run + ",\"bind\":\"other\"}")).bind);
+        assertEquals("[\"seal-alias\"]", new JSONObject(NodeProtocol.withFeatures("{\"type\":\"hello\"}", "seal-alias")).getJSONArray("features").toString());
+    }
 }

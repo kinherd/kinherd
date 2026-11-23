@@ -24,6 +24,10 @@ public class HubLinkSealedTest extends HubLinkTest {
     NodeSealing sealing;
 
     HubLinkTest.FakeSocket sealedNode() throws Exception {
+        return sealedNode("{\"type\":\"welcome\",\"hub\":\"home-hub\",\"heartbeatSec\":30,\"node\":\"pixel\",\"sealingNonce\":\"bm9uY2U=\"}");
+    }
+
+    HubLinkTest.FakeSocket sealedNode(String welcome) throws Exception {
         sealing = new NodeSealing(Sealing.ed25519Signer(new byte[32]), clock::get);
         link = new HubLink(HubEndpoint.of("wss://hub.example.com", TOKEN, null), connector, new HubLink.Backend() {
             @Override public HubLink.Answer run(String hubName, String model, String ct, byte[] body) { return backend.run(hubName, model, ct, body); }
@@ -35,7 +39,7 @@ public class HubLinkSealedTest extends HubLinkTest {
         link.start();
         HubLinkTest.FakeSocket s = sockets.get(sockets.size() - 1);
         s.open();
-        s.hub("{\"type\":\"welcome\",\"hub\":\"home-hub\",\"heartbeatSec\":30,\"node\":\"pixel\",\"sealingNonce\":\"bm9uY2U=\"}");
+        s.hub(welcome);
         return s;
     }
 
@@ -122,5 +126,44 @@ public class HubLinkSealedTest extends HubLinkTest {
         assertEquals(2, s.ofType("jobKeyProof").size());
         timer.advance(30_000);
         assertEquals(2, s.ofType("jobKeyProof").size()); // only once
+    }
+
+    /**
+     * Seller alias (docs/E2E.md §3): the hello lists seal-alias, and a sealed run opens with exactly the name the
+     * run's "bind" names, never the other one, so a buyer cannot confirm a guessed real name.
+     */
+    @Test public void sealedRunsOpenWithTheOneBindingTheHubNames() throws Exception {
+        HubLinkTest.FakeSocket s = sealedNode("{\"type\":\"welcome\",\"hub\":\"cell\",\"heartbeatSec\":30,\"node\":\"alice.tv\","
+                + "\"sealAlias\":\"dev-abcdefghijklmnop\"}");
+        JSONObject hello = s.ofType("hello").get(0);
+        assertEquals("seal-alias", hello.getJSONArray("features").getString(0));
+        Sealing.JobKey jk = Sealing.JobKey.parse(hello.getJSONObject("jobKey"));
+
+        Sealing.Sealed toAlias = Sealing.sealRequest(jk.pub, new Sealing.Binding("dev-abcdefghijklmnop", "clip", ""), "image/jpeg", new byte[]{1}, clock.get());
+        s.hub(new JSONObject(sealedRun("a1", "clip", toAlias.envelope)).put("bind", "alias").toString());
+        assertEquals(200, s.last().getInt("status"));
+        JSONObject inner = toAlias.pending.openAnswer(s.last().getJSONObject("body"));
+        assertFalse(inner.has("servedBy"));                                   // the registered name never goes inside
+
+        Sealing.Sealed guess = Sealing.sealRequest(jk.pub, new Sealing.Binding("alice.tv", "clip", ""), "image/jpeg", new byte[]{2}, clock.get());
+        s.hub(new JSONObject(sealedRun("a2", "clip", guess.envelope)).put("bind", "alias").toString());
+        assertEquals(400, s.last().getInt("status"));                         // another account guessing the real name
+        assertEquals("sealed_invalid", s.last().getJSONObject("body").getJSONObject("error").getString("code"));
+
+        Sealing.Sealed own = Sealing.sealRequest(jk.pub, new Sealing.Binding("dev-abcdefghijklmnop", "clip", ""), "image/jpeg", new byte[]{3}, clock.get());
+        s.hub(sealedRun("a3", "clip", own.envelope));                         // bind absent = the name: the alias does not open
+        assertEquals(400, s.last().getInt("status"));
+
+        Sealing.Sealed byName = Sealing.sealRequest(jk.pub, new Sealing.Binding("alice.tv", "clip", ""), "image/jpeg", new byte[]{4}, clock.get());
+        s.hub(new JSONObject(sealedRun("a4", "clip", byName.envelope)).put("bind", "name").toString());
+        assertEquals(200, s.last().getInt("status"));
+    }
+
+    @Test public void anAliasBindingWithoutAnAliasOpensNothing() throws Exception {
+        HubLinkTest.FakeSocket s = sealedNode("{\"type\":\"welcome\",\"hub\":\"cell\",\"heartbeatSec\":30,\"node\":\"alice.tv\"}");
+        Sealing.JobKey jk = Sealing.JobKey.parse(s.ofType("hello").get(0).getJSONObject("jobKey"));
+        Sealing.Sealed byName = Sealing.sealRequest(jk.pub, new Sealing.Binding("alice.tv", "clip", ""), "image/jpeg", new byte[]{5}, clock.get());
+        s.hub(new JSONObject(sealedRun("b1", "clip", byName.envelope)).put("bind", "alias").toString());
+        assertEquals(400, s.last().getInt("status"));
     }
 }

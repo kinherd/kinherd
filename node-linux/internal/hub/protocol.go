@@ -31,6 +31,15 @@ const (
 const (
 	FeatureChatStream = "chat-stream"
 	FeatureCancel     = "cancel"
+	// FeatureSealAlias: a sealed run's "bind" says which one name it is bound to, the welcome's node or its
+	// sealAlias (docs/E2E.md §3, "Seller alias"); the inner answer never carries this node's configured name.
+	FeatureSealAlias = "seal-alias"
+)
+
+// Sealed-run bindings (Run.Bind).
+const (
+	BindName  = "name"
+	BindAlias = "alias"
 )
 
 // Hub close codes after which reconnecting quickly would not help.
@@ -96,6 +105,8 @@ type Welcome struct {
 	LAN []Endpoint `json:"lan,omitempty"`
 	// SealingNonce: sign it with the sealing device key and answer a JobKeyProof (docs/E2E.md §2).
 	SealingNonce string `json:"sealingNonce,omitempty"`
+	// SealAlias (only when the hello listed FeatureSealAlias): the opaque name other accounts know this node by.
+	SealAlias string `json:"sealAlias,omitempty"`
 }
 
 // JobKeyProof proves the node holds the device key of the job key in its hello (v2: bound to the hub's name).
@@ -137,6 +148,8 @@ type Run struct {
 	BodyB64     string          `json:"bodyB64"`
 	// Stream: send Chunk frames before the result (only to nodes that announced FeatureChatStream).
 	Stream bool `json:"stream,omitempty"`
+	// Bind, on a sealed run: BindAlias = bound to the welcome's sealAlias, anything else = to its node name.
+	Bind string `json:"bind,omitempty"`
 }
 
 // Chunk is one partial answer of a streamed run: Data is an OpenAI chat.completion.chunk object.

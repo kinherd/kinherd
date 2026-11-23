@@ -210,9 +210,10 @@ final class GatewayCore {
                     log.line("hub link: LAN endpoints " + (eps.isEmpty() ? "none" : eps.toString()));
                 } catch (IOException | org.json.JSONException e) { log.line("hub link: saving the LAN endpoints failed: " + e.getMessage()); }
             }
-            // Owner protections (ProtectionGate.NODE): while paused the node still reports its installed models (so the
-            // hub can list and share them), says "serving": false in its protections (the hub routes only to serving
-            // nodes), withdraws its direct advertisement and refuses jobs; the link itself stays up.
+            // Owner protections (ProtectionGate.NODE): while paused the node says "serving": false in its protections,
+            // withdraws its direct advertisement and refuses jobs; the link itself stays up. It keeps reporting its
+            // installed models (so the hub can list and share them) only to a hub whose welcome says routesOnServing;
+            // an older hub gets no models while paused, or it would route jobs here (HubLink.reportedModels).
             @Override public org.json.JSONObject protections() { return gate.json(); }
             @Override public org.json.JSONObject direct() { return direct == null ? null : gate.serving() ? direct.advert() : new org.json.JSONObject(); }
             @Override public org.json.JSONObject probe() { return dev.kinherd.app.probe.ProbeCache.latest(); }

@@ -101,10 +101,11 @@ func (l *Link) retryProof(send func(any) error) {
 	_ = send(*l.proof.frame)
 }
 
-// runSealed opens a sealed run (binding: the name the hub knows this node by, the model, no jti), runs the inner
-// body on the Backend and seals its answer to the client's response key (docs/E2E.md §6). Nothing about the
-// content is logged.
-func (l *Link) runSealed(ctx context.Context, model string, env []byte) (int, json.RawMessage, int) {
+// runSealed opens a sealed run (binding: the one name the run's bind names, the welcome's node or its sealAlias,
+// never a fallback to the other; the model; no jti), runs the inner body on the Backend and seals its answer to
+// the client's response key (docs/E2E.md §3 and §6), without servedBy: the configured name never goes inside.
+// Nothing about the content is logged.
+func (l *Link) runSealed(ctx context.Context, model, bind string, env []byte) (int, json.RawMessage, int) {
 	if l.JobKeys == nil {
 		return 409, ErrorBody("job_key_unknown", "this node takes no sealed runs"), 0
 	}
@@ -115,6 +116,9 @@ func (l *Link) runSealed(ctx context.Context, model string, env []byte) (int, js
 	})
 	l.mu.Lock()
 	node := l.st.NodeName
+	if bind == BindAlias {
+		node = l.sealAlias // none known: opens nothing
+	}
 	l.mu.Unlock()
 	req, err := sealing.OpenRequest(l.JobKeys, sealing.Binding{Node: node, Model: model}, env)
 	if err == nil {
@@ -131,7 +135,7 @@ func (l *Link) runSealed(ctx context.Context, model string, env []byte) (int, js
 	if len(out) == 0 {
 		status, out = 500, ErrorBody("internal", "job failed on the node")
 	}
-	return status, SealAnswer(req, status, out), retry
+	return status, SealAnswer(req, status, withoutServedBy(out)), retry
 }
 
 // SealAnswer wraps a node answer as {"sealed": …}, plus the readable error code for a non-200 status.
@@ -154,5 +158,23 @@ func SealAnswer(req *sealing.Request, status int, out json.RawMessage) json.RawM
 		ans["error"] = map[string]string{"code": e.Error.Code, "message": "sealed"}
 	}
 	b, _ := json.Marshal(ans)
+	return b
+}
+
+// withoutServedBy drops "servedBy" from a JSON object answer: a sealed answer may reach another account's buyer,
+// and the hub cannot rewrite what is sealed, so this node's configured name never goes inside it.
+func withoutServedBy(out json.RawMessage) json.RawMessage {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(out, &m) != nil {
+		return out
+	}
+	if _, ok := m["servedBy"]; !ok {
+		return out
+	}
+	delete(m, "servedBy")
+	b, err := json.Marshal(m)
+	if err != nil {
+		return out
+	}
 	return b
 }

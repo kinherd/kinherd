@@ -232,8 +232,12 @@ type Welcome struct {
 	// JobKeyProof; the job key is routed to only after that (docs/E2E.md §2).
 	SealingNonce string `json:"sealingNonce,omitempty"`
 	// SealAlias (only for a node that announced FeatureSealAlias): the opaque, stable name other accounts know this
-	// node by. The node opens sealed requests bound to it as well as to Node (docs/E2E.md §3, "Seller alias").
+	// node by. A sealed run with "bind": "alias" is bound to it, any other to Node (docs/E2E.md §3, "Seller alias").
 	SealAlias string `json:"sealAlias,omitempty"`
+	// RoutesOnServing: this hub routes jobs (and lists market offers) only to nodes whose protections say
+	// "serving": true, so a paused node may keep reporting its models. Absent on older hubs, which route to any node
+	// that lists a model: a paused node reports none to them (docs/NODE_PROTOCOL.md, "Owner protections").
+	RoutesOnServing bool `json:"routesOnServing,omitempty"`
 }
 
 // JobKeyProof proves a node holds the device key of the job key it advertised: Sig is base64 of the device key's

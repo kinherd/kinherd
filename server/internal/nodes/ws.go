@@ -189,7 +189,7 @@ func (m *Manager) session(parent context.Context, c *websocket.Conn, name string
 	}
 	defer m.detach(n)
 	wf := protocol.Welcome{Type: protocol.TypeWelcome, Hub: m.cfg.HubName, HeartbeatSec: cfg.HeartbeatSec,
-		Node: name, MaxInFlight: m.cfg.MaxInFlight, Pending: cfg.Pending, LAN: m.LAN(), SealingNonce: nonce}
+		Node: name, MaxInFlight: m.cfg.MaxInFlight, Pending: cfg.Pending, LAN: m.LAN(), SealingNonce: nonce, RoutesOnServing: true}
 	if m.SealAlias != nil && n.HasFeature(protocol.FeatureSealAlias) {
 		wf.SealAlias = m.SealAlias(name, keyID)
 	}

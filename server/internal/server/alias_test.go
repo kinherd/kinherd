@@ -92,7 +92,7 @@ func TestSellerAliasHidesSellerFromBuyer(t *testing.T) {
 	mu.Lock()
 	w := welcome
 	mu.Unlock()
-	if w.Node != "alice.tv" || w.SealAlias != alias {
+	if w.Node != "alice.tv" || w.SealAlias != alias || !w.RoutesOnServing {
 		t.Fatalf("welcome node %q alias %q, want alice.tv %q", w.Node, w.SealAlias, alias)
 	}
 

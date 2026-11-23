@@ -133,6 +133,7 @@ type Link struct {
 	failbackLAN  string
 	st           LinkStatus
 	hubLimit     int
+	sealAlias    string // the welcome's sealAlias (FeatureSealAlias), guarded by mu
 	nudge        chan struct{}
 	runs         map[string]context.CancelFunc // jobs in flight by id, for cancel frames
 }
@@ -400,6 +401,9 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 	if _, ok := l.Backend.(ChatBackend); ok {
 		hello.Features = []string{FeatureChatStream, FeatureCancel}
 	}
+	if l.JobKeys != nil {
+		hello.Features = append(hello.Features, FeatureSealAlias)
+	}
 	if l.Probe != nil {
 		hello.Probe = l.Probe()
 	}
@@ -425,6 +429,7 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 	nudge := make(chan struct{}, 1)
 	l.mu.Lock()
 	l.hubLimit = w.MaxInFlight
+	l.sealAlias = w.SealAlias
 	l.nudge = nudge
 	l.st.State, l.st.HubName, l.st.NodeName, l.st.Pending, l.st.LastError, l.st.Since = StateConnected, w.Hub, w.Node, w.Pending, "", time.Now()
 	l.mu.Unlock()
@@ -617,7 +622,7 @@ func (l *Link) dispatch(ctx context.Context, data []byte, send func(any) error) 
 			if chat { // sealed chat / streaming is future work (docs/E2E.md §6)
 				status, out = 415, ErrorBody("unsupported_media_type", "sealed bodies are not accepted for chat models yet")
 			} else {
-				status, out, retry = l.runSealed(ctx, r.Model, body)
+				status, out, retry = l.runSealed(ctx, r.Model, r.Bind, body)
 			}
 		} else if chat {
 			var emit func(json.RawMessage) error

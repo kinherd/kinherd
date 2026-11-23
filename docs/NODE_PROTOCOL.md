@@ -89,6 +89,9 @@ Optional `lan` (`[{"url":"wss://192.168.20.20:8443/v1/nodes/connect","certSha256
 hub's LAN endpoints, see *LAN-first* below. Absent = the hub advertises none (a node then forgets any it saved).
 Optional `sealAlias` (only to a node that listed `seal-alias`): the opaque name other accounts know this node by
 ([E2E.md](E2E.md) §3, *Seller alias*); the node never shows it as its own name.
+Optional `routesOnServing: true`: this hub routes jobs and lists market offers only to nodes whose `protections`
+say `serving: true` (*Owner protections* below), so a paused node may keep reporting its models. Older hubs do not
+send it and route to any node that lists a model.
 A node that gets no welcome within 20 s closes and reconnects. Runs that arrive before the welcome get a 503 result.
 
 ### node → hub `heartbeat` (every `heartbeatSec`)
@@ -329,9 +332,12 @@ responsiveness, heat or mobile data. Paused, it stays connected, sends a heartbe
 withdraws its direct advertisement (`"direct": {}`), and answers any run (relayed or direct) with 503 `unavailable`,
 `retryAfter` 60. The hub routes no job to a node whose last `protections` say `serving: false`, whatever models its
 heartbeat lists: it lists them (the owner's pages show them as not serving now) but leaves the node out of
-`GET /v1/models` and the market, and wakes waiting requests when a heartbeat says `"serving": true` again. The
-Android app keeps reporting its installed models while paused; older Android builds, and nodes that prefer it, send
-`"models": []` at once and the full list on resume.
+`GET /v1/models` and the market, and wakes waiting requests when a heartbeat says `"serving": true` again. Such a
+hub says `"routesOnServing": true` in its welcome. The Android app keeps reporting its installed models while paused
+only to a hub that says so (the hello goes out before the welcome, so it carries `"models": []` while paused and a
+heartbeat with the full list follows the welcome at once); to an older hub, which would still route jobs to a node
+that lists a model, it sends `"models": []` while paused and the full list on resume, as older Android builds and
+nodes that prefer it do.
 
 ```json
 "protections": {"requireCharging": true, "requireIdle": true, "idleMinutes": 5, "screenOff": true,

@@ -178,6 +178,12 @@ public final class HubLink {
 
     // guarded by this
     private boolean running, networkUp = true, welcomed, pending;
+    /** {@link Backend#approved} ran for this link's current approval (reset when a welcome or frame says pending). */
+    private boolean approvedFired;
+    /** The current connection's hub routes only to serving nodes (welcome {@code routesOnServing}). */
+    private boolean routesOnServing;
+    /** The current connection's seller alias (welcome {@code sealAlias}), or null. */
+    private String sealAlias;
     private Object network;
     private State state = State.STOPPED;
     private Socket socket;
@@ -272,7 +278,21 @@ public final class HubLink {
      * Sends a heartbeat now (e.g. when the direct listener's address changed), outside the regular schedule.
      * False when there is no welcomed connection.
      */
-    public boolean heartbeatNow() { return send(NodeProtocol.heartbeat(backend.models(), backend.queue(), backend.direct(), backend.protections())); }
+    public boolean heartbeatNow() { return send(NodeProtocol.heartbeat(reportedModels(), backend.queue(), backend.direct(), backend.protections())); }
+
+    /**
+     * The models for a hello or heartbeat. While the owner protections pause the node, only a hub that routes on
+     * {@code serving} (welcome {@code routesOnServing}) gets them; an older hub gets none, or it would route jobs to
+     * the paused node, which refuses them.
+     */
+    private JSONArray reportedModels() {
+        JSONArray m = backend.models();
+        boolean routes;
+        synchronized (this) { routes = routesOnServing; }
+        if (routes) return m;
+        JSONObject p = backend.protections();
+        return p != null && !p.optBoolean("serving", true) ? new JSONArray() : m;
+    }
 
     // ---- lifecycle ----
 
@@ -347,6 +367,7 @@ public final class HubLink {
     private void connect() {
         cancelRetry();
         welcomed = false;
+        routesOnServing = false; // until this connection's welcome says otherwise
         state = State.CONNECTING;
         if (cand > lan.size()) cand = lan.size();
         final int gen = ++discoverGen; // a new dial makes any discovery still running stale
@@ -398,8 +419,9 @@ public final class HubLink {
             if (s != socket) return;
         }
         dev.kinherd.app.sealing.NodeSealing sealing = backend.sealing();
-        s.send(NodeProtocol.withJobKey(NodeProtocol.hello(name, appVersion, backend.models(), device, backend.direct(), backend.probe(), backend.protections()),
-                sealing == null ? null : sealing.bundle()));
+        String hello = NodeProtocol.hello(name, appVersion, reportedModels(), device, backend.direct(), backend.probe(), backend.protections());
+        if (sealing != null) hello = NodeProtocol.withFeatures(hello, NodeProtocol.FEATURE_SEAL_ALIAS);
+        s.send(NodeProtocol.withJobKey(hello, sealing == null ? null : sealing.bundle()));
     }
 
     private void onText(Socket s, String text) {
@@ -424,7 +446,7 @@ public final class HubLink {
         else if (m instanceof NodeProtocol.Approval) {
             boolean now = false;
             synchronized (this) {
-                if (s == socket && "approved".equals(((NodeProtocol.Approval) m).status) && pending) { pending = false; now = true; }
+                if (s == socket && "approved".equals(((NodeProtocol.Approval) m).status) && pending) { pending = false; now = !approvedFired; approvedFired = true; }
             }
             fire();
             if (now) try { backend.approved(); } catch (RuntimeException ignored) {}
@@ -445,6 +467,7 @@ public final class HubLink {
 
     private void welcome(Socket s, NodeProtocol.Welcome w) {
         List<NodeProtocol.LanEndpoint> learned = null;
+        boolean approvedNow = false;
         synchronized (this) {
             if (s != socket) return;
             welcomed = true;
@@ -460,6 +483,11 @@ public final class HubLink {
             hubLimit = w.maxInFlight;
             heartbeatSec = w.heartbeatSec;
             pending = w.pending;
+            routesOnServing = w.routesOnServing;
+            sealAlias = w.sealAlias;
+            // approved() is for work that waited for the approval: once per approval, not on every reconnect
+            if (w.pending) approvedFired = false;
+            else if (!approvedFired) { approvedFired = true; approvedNow = true; }
             attempts = 0;
             lastError = null;
             connectedAtMs = clock.nowMs();
@@ -467,7 +495,12 @@ public final class HubLink {
             scheduleHeartbeat();
             scheduleFailback();
         }
-        if (!w.pending) try { backend.approved(); } catch (RuntimeException ignored) {}
+        if (approvedNow) try { backend.approved(); } catch (RuntimeException ignored) {}
+        if (w.routesOnServing && !w.pending) {
+            // the hello withheld the models while paused (the hub's kind was not known yet): this hub may have them
+            JSONObject p = backend.protections();
+            if (p != null && !p.optBoolean("serving", true)) heartbeatNow();
+        }
         if (learned != null) try { backend.lanEndpoints(learned); } catch (RuntimeException ignored) {}
         try { backend.ticketKeys(w.ticketKeys); } catch (RuntimeException ignored) {}
         dev.kinherd.app.sealing.NodeSealing sealing = backend.sealing();
@@ -600,7 +633,7 @@ public final class HubLink {
                 if (socket != s || !welcomed) return;
             }
             dev.kinherd.app.sealing.NodeSealing sealing = backend.sealing();
-            s.send(NodeProtocol.withJobKey(NodeProtocol.heartbeat(backend.models(), backend.queue(), backend.direct(), backend.protections()),
+            s.send(NodeProtocol.withJobKey(NodeProtocol.heartbeat(reportedModels(), backend.queue(), backend.direct(), backend.protections()),
                     sealing == null ? null : sealing.heartbeatBundle())); // every heartbeat: a lost rotation is resent
             String retry = sealing == null ? null : sealing.retryProof(); // a refused or unanswered proof, once
             if (retry != null) s.send(retry);
@@ -681,7 +714,9 @@ public final class HubLink {
     private Answer runSealed(NodeProtocol.Run r, String hn, String path) {
         dev.kinherd.app.sealing.NodeSealing sealing = backend.sealing();
         if (sealing == null) return new Answer(409, dev.kinherd.app.sealing.NodeSealing.error("job_key_unknown", "this node takes no sealed jobs"));
-        dev.kinherd.app.sealing.NodeSealing.Result res = sealing.serve(nodeName(), r.model, "", r.body, (ct, body) -> {
+        String bound; // the one name the hub says this request is bound to, never a fallback (docs/E2E.md §3)
+        synchronized (this) { bound = NodeProtocol.BIND_ALIAS.equals(r.bind) ? sealAlias : nodeName; } // no alias known: opens nothing
+        dev.kinherd.app.sealing.NodeSealing.Result res = sealing.serve(bound, r.model, "", r.body, (ct, body) -> {
             Answer a = backend.run(hn, r.model, ct, body, path);
             return new dev.kinherd.app.sealing.NodeSealing.Result(a.status, a.json, a.retryAfter);
         });

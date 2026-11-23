@@ -56,6 +56,16 @@ public final class NodeProtocol {
         public final java.util.List<LanEndpoint> lan;
         /** The nonce to sign with the sealing device key ({@code "sealingNonce"}, docs/E2E.md §2), or null. */
         public String sealingNonce;
+        /**
+         * The opaque name other accounts know this node by ({@code "sealAlias"}, sent only when the hello listed
+         * {@link #FEATURE_SEAL_ALIAS}; docs/E2E.md §3 "Seller alias"), or null.
+         */
+        public String sealAlias;
+        /**
+         * The hub routes only to nodes whose protections say {@code "serving": true} ({@code "routesOnServing"}), so
+         * a paused node may keep reporting its models. False for older hubs, which would route jobs to a paused node.
+         */
+        public boolean routesOnServing;
         Welcome(String hub, int heartbeatSec, String node, int maxInFlight, boolean pending, java.util.Map<String, byte[]> ticketKeys,
                 java.util.List<LanEndpoint> lan) {
             super("welcome"); this.hub = hub; this.heartbeatSec = heartbeatSec; this.node = node; this.maxInFlight = maxInFlight; this.pending = pending;
@@ -121,10 +131,17 @@ public final class NodeProtocol {
          * the hub's LAN) or {@code "hub-public"}; null when the hub did not say (older hubs) or sent something unknown.
          */
         public final String path;
+        /**
+         * A sealed run's binding ({@code "bind"}): {@link #BIND_ALIAS} when the request is bound to the welcome's
+         * {@code sealAlias}, otherwise ({@link #BIND_NAME} or absent) to the node's name. Exactly one is opened.
+         */
+        public final String bind;
         Run(String id, String model, String contentType, byte[] body) { this(id, model, contentType, body, null); }
-        Run(String id, String model, String contentType, byte[] body, String path) {
+        Run(String id, String model, String contentType, byte[] body, String path) { this(id, model, contentType, body, path, null); }
+        Run(String id, String model, String contentType, byte[] body, String path, String bind) {
             super("run"); this.id = id; this.model = model; this.contentType = contentType; this.body = body;
             this.path = dev.kinherd.app.api.RecentJobs.known(path);
+            this.bind = BIND_ALIAS.equals(bind) ? BIND_ALIAS : BIND_NAME;
         }
     }
 
@@ -154,6 +171,11 @@ public final class NodeProtocol {
     /** Default heartbeat when the welcome has none; the hub's value is clamped to 5..300 s. */
     public static final int DEFAULT_HEARTBEAT_SEC = 30;
 
+    /** Hello feature: sealed runs carry {@code "bind"} and may be bound to the welcome's {@code sealAlias} (docs/E2E.md §3). */
+    public static final String FEATURE_SEAL_ALIAS = "seal-alias";
+    /** {@link Run#bind} values. */
+    public static final String BIND_NAME = "name", BIND_ALIAS = "alias";
+
     public static Incoming parse(String text) throws ProtocolException {
         JSONObject o;
         try { o = new JSONObject(text); } catch (JSONException | NullPointerException e) { throw new ProtocolException("not a JSON object", null); }
@@ -167,6 +189,9 @@ public final class NodeProtocol {
                         dev.kinherd.app.direct.TicketVerifier.keysFromWelcome(o), lan(o.optJSONArray("lan")));
                 String nonce = o.optString("sealingNonce", "");
                 w.sealingNonce = nonce.isEmpty() || nonce.length() > 256 ? null : nonce;
+                String alias = o.optString("sealAlias", "");
+                w.sealAlias = alias.isEmpty() || alias.length() > 128 ? null : alias;
+                w.routesOnServing = o.optBoolean("routesOnServing", false);
                 return w;
             }
             case "run": {
@@ -180,7 +205,8 @@ public final class NodeProtocol {
                 byte[] body;
                 try { body = Base64.getDecoder().decode(WS.matcher(b64).replaceAll("")); } // strict, line breaks tolerated
                 catch (IllegalArgumentException e) { throw new ProtocolException("run: bodyB64 is not base64", id); }
-                return new Run(id, model, o.optString("contentType", "application/octet-stream"), body, o.optString("path", null));
+                return new Run(id, model, o.optString("contentType", "application/octet-stream"), body, o.optString("path", null),
+                        o.optString("bind", null));
             }
             case "benchmark": return new BenchmarkRequest();
             case "approval": return new Approval(o.optString("status", ""));
@@ -233,6 +259,16 @@ public final class NodeProtocol {
             if (probe != null) o.put("probe", probe);
             if (protections != null) o.put("protections", protections);
             return o.toString();
+        } catch (JSONException e) { throw new IllegalStateException(e); }
+    }
+
+    /** Adds the hello's {@code "features"} list (protocol extensions the node supports); none = the frame unchanged. */
+    public static String withFeatures(String frame, String... features) {
+        if (features == null || features.length == 0) return frame;
+        try {
+            JSONArray a = new JSONArray();
+            for (String f : features) a.put(f);
+            return new JSONObject(frame).put("features", a).toString();
         } catch (JSONException e) { throw new IllegalStateException(e); }
     }
 

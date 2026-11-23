@@ -160,3 +160,55 @@ func TestLinkProofRetriedOnce(t *testing.T) {
 		t.Fatalf("status %q", got)
 	}
 }
+
+// Seller alias (docs/E2E.md §3): the hello lists seal-alias, a sealed run opens with exactly the name its bind
+// names (never the other, so a buyer cannot confirm a guessed real name), and the inner answer has no servedBy.
+func TestLinkSealedAliasBinding(t *testing.T) {
+	h := newHub(t)
+	keys := newTestKeys()
+	l := &Link{URL: h.url(), Token: "t", Name: "box", AppVersion: "test", Backend: &fakeBackend{}, MaxInFlight: 2, JobKeys: keys}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go l.Run(ctx)
+	c := <-h.conns
+	hello := readJSON(t, c)
+	if fs, _ := hello["features"].([]any); len(fs) == 0 || fs[len(fs)-1] != FeatureSealAlias {
+		t.Fatalf("hello features %v", hello["features"])
+	}
+	raw, _ := json.Marshal(hello["jobKey"])
+	var jk sealing.JobKey
+	_ = json.Unmarshal(raw, &jk)
+	write(t, c, map[string]any{"type": "welcome", "hub": "test-hub", "heartbeatSec": 30, "node": "alice.box", "sealAlias": "dev-abcdefghijklmnop"})
+	for deadline := time.Now().Add(2 * time.Second); l.Status().NodeName != "alice.box" && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	pub, _ := jk.PublicKey()
+	run := func(id, node, bind string) (map[string]any, *sealing.Pending) {
+		env, p, _ := sealing.SealRequest(pub, sealing.Binding{Node: node, Model: "m1"}, "image/jpeg", []byte(id), time.Now())
+		f := map[string]any{"type": "run", "id": id, "model": "m1", "contentType": sealing.ContentType, "bodyB64": base64.StdEncoding.EncodeToString(env)}
+		if bind != "" {
+			f["bind"] = bind
+		}
+		write(t, c, f)
+		return readJSON(t, c), p
+	}
+	res, p := run("a1", "dev-abcdefghijklmnop", BindAlias)
+	if res["status"].(float64) != 200 {
+		t.Fatalf("alias-bound run %v", res)
+	}
+	renv, _ := base64.StdEncoding.DecodeString(res["body"].(map[string]any)["sealed"].(string))
+	_, inner, err := p.OpenResponse(renv)
+	var out map[string]any
+	if err != nil || json.Unmarshal(inner, &out) != nil || out["servedBy"] != nil {
+		t.Fatalf("inner %s %v", inner, err)
+	}
+	if res, _ := run("a2", "alice.box", BindAlias); res["status"].(float64) != 400 {
+		t.Fatalf("real name under an alias binding opened: %v", res)
+	}
+	if res, _ := run("a3", "dev-abcdefghijklmnop", ""); res["status"].(float64) != 400 {
+		t.Fatalf("alias without bind opened: %v", res)
+	}
+	if res, _ := run("a4", "alice.box", BindName); res["status"].(float64) != 200 {
+		t.Fatalf("name-bound run %v", res)
+	}
+}

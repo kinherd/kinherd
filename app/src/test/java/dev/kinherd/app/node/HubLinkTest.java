@@ -197,17 +197,51 @@ public class HubLinkTest {
         assertEquals(1, backend.approved.get());
     }
 
-    /** Paused by the owner protections: the models are still reported, next to "serving": false (A3-04). */
-    @Test public void aPausedNodeStillReportsItsModels() throws Exception {
+    /**
+     * Paused by the owner protections: a hub that routes on "serving" (welcome routesOnServing) still gets the
+     * models, next to "serving": false (A3-04); the hello cannot know the hub yet, so a heartbeat follows the welcome.
+     */
+    @Test public void aPausedNodeStillReportsItsModelsToAHubThatRoutesOnServing() throws Exception {
+        backend.protections = new JSONObject().put("requireCharging", true).put("serving", false).put("reason", "screen on");
+        link.start();
+        FakeSocket s = sockets.get(0);
+        s.open();
+        JSONObject hello = s.ofType("hello").get(0);
+        assertEquals(0, hello.getJSONArray("models").length());
+        assertFalse(hello.getJSONObject("protections").getBoolean("serving"));
+        s.hub("{\"type\":\"welcome\",\"hub\":\"home-hub\",\"heartbeatSec\":30,\"routesOnServing\":true}");
+        JSONObject hb = s.ofType("heartbeat").get(0);                   // at once, not after heartbeatSec
+        assertEquals("clip", hb.getJSONArray("models").getJSONObject(0).getString("id"));
+        assertEquals("screen on", hb.getJSONObject("protections").getString("reason"));
+        timer.advance(30_000);
+        assertEquals(1, s.ofType("heartbeat").get(1).getJSONArray("models").length());
+    }
+
+    /** An older hub ignores "serving" and would route jobs to a paused node: it gets no models while paused. */
+    @Test public void aPausedNodeHidesItsModelsFromAnOlderHub() throws Exception {
         backend.protections = new JSONObject().put("requireCharging", true).put("serving", false).put("reason", "screen on");
         FakeSocket s = connected();
-        JSONObject hello = s.ofType("hello").get(0);
-        assertEquals("clip", hello.getJSONArray("models").getJSONObject(0).getString("id"));
-        assertFalse(hello.getJSONObject("protections").getBoolean("serving"));
+        assertEquals(0, s.ofType("hello").get(0).getJSONArray("models").length());
+        assertTrue(s.ofType("heartbeat").isEmpty());
         timer.advance(30_000);
-        JSONObject hb = s.ofType("heartbeat").get(0);
-        assertEquals(1, hb.getJSONArray("models").length());
-        assertEquals("screen on", hb.getJSONObject("protections").getString("reason"));
+        assertEquals(0, s.ofType("heartbeat").get(0).getJSONArray("models").length());
+        backend.protections = new JSONObject().put("requireCharging", true).put("serving", true);
+        timer.advance(30_000);
+        assertEquals(1, s.ofType("heartbeat").get(1).getJSONArray("models").length()); // serving again: listed
+    }
+
+    /** Reconnects of an approved node do not run the approval work again (it re-asked the Trust question each time). */
+    @Test public void approvedRunsOncePerApprovalNotPerReconnect() throws Exception {
+        FakeSocket s = connected();
+        assertEquals(1, backend.approved.get());
+        s.events.closed(s, 1006, "gone");
+        timer.advance(60_000);
+        FakeSocket s2 = sockets.get(sockets.size() - 1);
+        assertTrue(s2 != s);
+        s2.open();
+        s2.hub("{\"type\":\"welcome\",\"hub\":\"home-hub\",\"heartbeatSec\":30}");
+        assertEquals(HubLink.State.CONNECTED, link.status().state);
+        assertEquals(1, backend.approved.get());
     }
 
     @Test public void aWelcomeWithoutPendingReportsApproved() throws Exception {

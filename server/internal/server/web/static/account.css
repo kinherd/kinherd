@@ -191,3 +191,6 @@ svg.qr { display: block; width: 264px; height: 264px; max-width: 100%; height: a
 .history .amount.plus { color: var(--ok); }
 .history .amount.minus { color: var(--fg); }
 @media (max-width: 639px) { .shareform { flex-wrap: wrap; } }
+.items.stack > li { grid-template-columns: 1fr; }
+.items.stack .act { grid-column: 1; grid-row: auto; }
+.items.stack .badge { white-space: nowrap; }

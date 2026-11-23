@@ -34,7 +34,7 @@
   <p class="muted">Turn a model on to let other accounts use it on your device for the price shown. Requests are sealed, so you never see what they send. Only models with a price can be shared.</p>
   {{if .Devices}}{{range .Devices}}{{$dev := .}}
   <h3>{{.Name}} {{if .Online}}<span class="badge on">online</span>{{else}}<span class="badge">offline</span>{{end}}</h3>
-  {{if .Models}}<ul class="items">{{range .Models}}
+  {{if .Models}}<ul class="items stack">{{range .Models}}
     <li>
       <div class="name">{{.Model}}{{if .Priced}} <span class="muted small">{{.Price}} credits per small request</span>{{end}}</div>
       {{if or .Priced .Shared}}
@@ -54,7 +54,7 @@
 <section class="card" aria-labelledby="keys-h">
   <h2 id="keys-h">Keys that may spend credits</h2>
   <p class="muted">A key that may use other accounts' devices tries your own devices first, and spends credits only when they cannot serve.</p>
-  {{if .Keys}}<ul class="items">{{range .Keys}}
+  {{if .Keys}}<ul class="items stack">{{range .Keys}}
     <li>
       <div class="name">{{.Name}} {{if .Market}}<span class="badge info">may use other accounts' devices</span>{{else}}<span class="badge">own devices only</span>{{end}}</div>
       <div class="act"><form method="post" action="/account/credits/keys/{{.ID}}/reach"><input type="hidden" name="csrf" value="{{$.CSRF}}">

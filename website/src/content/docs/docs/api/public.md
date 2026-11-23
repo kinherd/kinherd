@@ -20,6 +20,9 @@ sidebar:
   sign-ups (no enumeration; the email is never echoed). `email` must be valid, `consent` true, `name`/`company`
   ≤ 100 and `useCase` ≤ 1000 characters. `website` is a honeypot: leave it empty and hide it. Default limit: 5 per hour
   per IP.
+- An operator can close the waitlist (`public.waitlistEnabled: false`, `AIGW_WAITLIST_ENABLED=false`): every post
+  then answers `410 {"error":{"code":"gone","message":"the waitlist is closed"}}` and nothing is stored; entries
+  already stored stay.
 
 ```js
 const r = await fetch('https://<hub-host>/public/v1/registry');

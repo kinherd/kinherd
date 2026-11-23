@@ -8,11 +8,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"kinherd.dev/hub/server/internal/lan"
+	"kinherd.dev/hub/server/internal/nodes"
 	"kinherd.dev/hub/server/internal/probe"
 	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/recipe"
@@ -212,7 +214,29 @@ func (d *dashboard) nodesPage(w http.ResponseWriter, data map[string]any) {
 		rows = append(rows, row)
 	}
 	data["Title"], data["Nodes"], data["Approvals"] = "Nodes", snap, rows
+	data["Offline"] = d.offlineNodeKeys(snap, list)
 	d.render(w, "nodes", data)
+}
+
+// offlineNodeKeys are the active node keys with no connected node and no pending approval: a device that was
+// reset or paired again (it came back under a new name) still has its old key, which only Keys showed.
+func (d *dashboard) offlineNodeKeys(snap []nodes.Info, pending []store.Approval) []store.Key {
+	live := map[int64]bool{}
+	for _, n := range snap {
+		live[n.KeyID] = true
+	}
+	for _, a := range pending {
+		live[a.KeyID] = true
+	}
+	ks, _ := d.s.st.ListKeys(false)
+	var out []store.Key
+	for _, k := range ks {
+		if k.Kind == store.KindNode && !live[k.ID] {
+			out = append(out, k)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 // nodePage is one node: its stored device probe and the estimate of every catalogue model (docs/DEVICE_PROBE.md).

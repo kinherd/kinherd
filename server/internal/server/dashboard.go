@@ -374,6 +374,10 @@ func (d *dashboard) route(w http.ResponseWriter, r *http.Request, sess *session)
 			http.Error(w, "no such active key", http.StatusNotFound)
 			return
 		}
+		if r.PostFormValue("back") == "nodes" { // Remove on Nodes (an offline device)
+			http.Redirect(w, r, "/admin/nodes", http.StatusSeeOther)
+			return
+		}
 		http.Redirect(w, r, "/admin/keys", http.StatusSeeOther)
 	case path == "/admin/usage" && get:
 		d.usage(w, r, data)

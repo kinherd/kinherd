@@ -96,6 +96,10 @@ after 5 minutes and works once.
   device-code phishing. Node and key names of an account are namespaced `<handle>.<name>`; handles cannot contain
   "." and some names are reserved (admin, home, operator, support, …), so no account can name something inside
   another's namespace.
+  When the request's name is already one of the account's devices (the same device paired again after a reset), the
+  page offers **Replace** (preselected when the old one is not connected): approving then revokes the old device's
+  key, which also frees its slot under the device limit, and the new key gets the old name, so its shared models and
+  recipe state (kept by name) carry over. Without Replace the new device is added as `<name>-2`.
   A phone with a camera can pair the other way round: **Pair with a QR code** (a CSRF-protected POST) makes a
   one-time code owned by the account and shows it once as a QR code plus the typed code and `<publicBase>`, for the
   app's *Scan QR code*. It is valid for 15 minutes, at most 3 can be open per account (the page lists them with

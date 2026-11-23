@@ -288,10 +288,16 @@ func (a *accounts) deviceDecision(w http.ResponseWriter, r *http.Request, sess s
 		a.devicesPage(w, r, data, u, http.StatusNotFound)
 		return
 	}
+	old, hasOld := a.sameNameDevice(u, d.Name)
 	switch r.PostFormValue("decision") {
 	case "approve":
 		l, _ := a.s.st.AccountLimits(u.Owner)
-		if err := a.s.st.ApproveDeviceAuthFor(d.ID, u.Owner, l.MaxNodes); err != nil {
+		replace := hasOld && r.PostFormValue("replace") == "1"
+		maxNodes := l.MaxNodes
+		if replace { // the old device's slot is freed right below
+			maxNodes++
+		}
+		if err := a.s.st.ApproveDeviceAuthFor(d.ID, u.Owner, maxNodes); err != nil {
 			data["Error"] = err.Error()
 			if errors.Is(err, sql.ErrNoRows) {
 				data["Error"] = "This request is no longer waiting."
@@ -300,6 +306,16 @@ func (a *accounts) deviceDecision(w http.ResponseWriter, r *http.Request, sess s
 			return
 		}
 		a.event(u.Owner, "device-approved", r, d.Name+" from "+d.IP)
+		if replace {
+			// the same device paired again: the old entry goes now, so this one gets its name (and with it its shared
+			// models and recipe state, which are kept by name) when it collects its key
+			if err := a.s.revoke(old.ID); err != nil {
+				data["Error"] = "Approved, but the earlier " + shortName(u, old.Name) + " could not be removed; remove it below."
+			} else {
+				a.event(u.Owner, "device-replaced", r, old.Name)
+				data["Replaced"] = shortName(u, old.Name)
+			}
+		}
 		data["Approved"], data["UserCode"] = d.Name, userCodeLabel(code)
 		a.devicesPage(w, r, data, u, http.StatusOK)
 	case "deny":
@@ -311,12 +327,41 @@ func (a *accounts) deviceDecision(w http.ResponseWriter, r *http.Request, sess s
 		data["Code"], data["Request"] = code, viewDeviceAuth(d)
 		data["UserCode"] = userCodeLabel(code)
 		data["SameName"] = a.s.st.PendingDeviceAuthNamed(d.Name, d.ID)
+		if hasOld { // pairing the same device again: offer to replace the old entry (checked when it is not connected)
+			data["Existing"], data["ExistingOnline"] = shortName(u, old.Name), a.s.keyOnline(old.ID)
+		}
 		// device-code phishing: someone can send you a link to approve *their* device
 		if d.IP != a.s.storedIP(info(r).ip) {
 			data["OtherPlace"] = true
 		}
 		a.devicesPage(w, r, data, u, http.StatusOK)
 	}
+}
+
+// keyOnline: a node with this key is connected now.
+func (s *Server) keyOnline(id int64) bool {
+	for _, n := range s.nodes.Snapshot() {
+		if n.KeyID == id && n.Online {
+			return true
+		}
+	}
+	return false
+}
+
+// sameNameDevice is the account's active device that a device-flow request named name would collide with (the poll
+// would otherwise name the new one name-2).
+func (a *accounts) sameNameDevice(u store.User, name string) (store.Key, bool) {
+	full := keyPrefix(u) + name
+	if len(full) > 60 {
+		full = full[:60]
+	}
+	ks, _ := a.s.st.OwnerKeys(u.Owner, false)
+	for _, k := range ks {
+		if k.Kind == store.KindNode && k.Name == full {
+			return k, true
+		}
+	}
+	return store.Key{}, false
 }
 
 // createPairingCode makes a one-time pairing code owned by this account and shows it once, as a QR code plus the

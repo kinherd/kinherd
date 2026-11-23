@@ -21,6 +21,7 @@
 {{end}}
 <section class="card narrowish">
   {{with .Approved}}<div class="card secret"><p><strong>Approved: {{.}}</strong>{{with $.UserCode}} <code>{{.}}</code>{{end}}</p>
+    {{with $.Replaced}}<p class="small">It replaces your earlier {{.}}: that entry is removed, and this device takes over its name and shared models.</p>{{end}}
     <p class="small">It will appear in your list below once it collects its key, usually within a few seconds. If it does not, check that the device is still showing its code.</p></div>{{end}}
   {{with .Denied}}<p>Denied: {{.}} cannot pair with this code.</p>{{end}}
   {{with .Error}}<p class="error">{{.}}</p>{{end}}
@@ -38,6 +39,10 @@
   <p class="muted small">Approve only when this matches the device in front of you. It will run models for your account only.</p>
   <form method="post" action="/account/devices">
     <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="code" value="{{$.Code}}">
+    {{with $.Existing}}<div class="card warnbox"><p><strong>You already have a device named {{.}}{{if $.ExistingOnline}} (connected now){{else}} (not connected){{end}}.</strong>
+      If this is the same device paired again, replace it: the old entry is removed and this one takes over its name and shared models.
+      Otherwise leave this off, and the new device is added under another name.</p>
+      <label class="check"><input type="checkbox" name="replace" value="1" {{if not $.ExistingOnline}}checked{{end}}> Replace {{.}}</label></div>{{end}}
     <div class="actions"><button type="submit" name="decision" value="approve">Approve</button>
     <button type="submit" name="decision" value="deny" class="ghost">Deny</button></div>
   </form>

@@ -608,7 +608,7 @@ curl -H "Authorization: Bearer $ADMIN" "$HUB/v1/admin/usage?by=owner&days=2"
 Server-rendered (Go templates, no JavaScript), light/dark, works on a phone. Pages: Overview (nodes online,
 requests and errors per minute and per 24 h, endpoints, recent requests), Nodes (pending approvals with
 fingerprint and first-seen IP, Approve/Reject; device, models, EWMA latency, load, last seen, last error,
-advertised direct endpoints),
+advertised direct endpoints; paired devices that are not connected, with Remove),
 a node page per node (`/admin/nodes/{name}`: the stored device probe, the probe's runtime benchmarks and the
 estimate table of every catalogue model with verdict, p50, source, confidence, RAM need and suggested price),
 Recipes (list, view, upload signed YAML), Packages (upload archive or files, list, delete), Add device (pairing

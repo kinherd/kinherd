@@ -49,4 +49,18 @@
 {{else}}
 <p class="muted">No node is connected.</p>
 {{end}}
+{{with .Offline}}
+<section class="card">
+  <h2>Paired, not connected</h2>
+  <p class="muted small">These devices have a node key but are not connected now. A device that was reset or paired again appears here
+    under its old name: remove the ones you no longer use (their key is revoked; the device would have to pair again).</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Node</th><th>Last seen</th><th></th></tr></thead>
+    <tbody>{{range .}}
+      <tr><td><strong>{{.Name}}</strong></td><td class="nowrap">{{dateptr .LastUsedAt}}</td>
+      <td><form method="post" action="/admin/keys/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="nodes"><button type="submit" class="danger small">Remove</button></form></td></tr>
+    {{end}}</tbody>
+  </table></div>
+</section>
+{{end}}
 {{end}}

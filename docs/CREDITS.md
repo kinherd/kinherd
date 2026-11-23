@@ -255,7 +255,7 @@ per day for 30 days, and the account's devices × models with a switch to share 
 - `POST /account/credits/share` (`node`, `model`, `on` = `1|0`): turns the listing on the market on or off.
 - `POST /account/credits/keys/{id}/reach` (`reach` = `market|own`): whether a key may use other accounts' devices.
 
-New keys made on the account page may use other accounts' devices by default in credits mode (a checkbox).
+New keys made on the account page use only their owner's devices unless the person ticks "May use other accounts' devices" (opt-in per key, unchecked by default).
 
 The page says in plain words that own devices are free, that a shared device earns credits when others use it,
 and that using a shared device spends them; it says nothing about the operator's service or its terms. Earnings show as pending (with the time

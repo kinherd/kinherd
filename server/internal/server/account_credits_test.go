@@ -194,8 +194,9 @@ func TestAccountCreditsKeyReach(t *testing.T) {
 	if on.Reach != store.ReachMarket || off.Reach != store.ReachOwn {
 		t.Fatalf("reach on=%q off=%q", on.Reach, off.Reach)
 	}
-	if _, form := alice.get("/account"); !strings.Contains(form, `name="credits" value="1" checked`) {
-		t.Fatal("the key form lacks the default-checked credits switch")
+	// opt-in per key: the switch is there, and it starts unchecked
+	if _, form := alice.get("/account"); !strings.Contains(form, `name="credits" value="1"`) || strings.Contains(form, `name="credits" value="1" checked`) {
+		t.Fatal("the key form's credits switch is missing or checked by default")
 	}
 	_, page := alice.get("/account/credits")
 	if !strings.Contains(page, "alice.on") && !strings.Contains(page, ">on <") {

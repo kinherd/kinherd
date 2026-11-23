@@ -102,7 +102,7 @@ func (a *accounts) createKey(w http.ResponseWriter, r *http.Request, sess store.
 		scopes = []string{"*"}
 	}
 	reach := store.ReachOwn
-	if a.s.creditsMode() && r.PostFormValue("credits") == "1" { // the form checkbox is checked by default
+	if a.s.creditsMode() && r.PostFormValue("credits") == "1" { // opt-in per key: the form checkbox starts unchecked
 		reach = store.ReachMarket
 	}
 	nk := store.NewKey{Name: keyPrefix(u) + name, Kind: store.KindClient, Scopes: scopes, Owner: u.Owner,

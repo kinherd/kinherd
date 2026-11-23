@@ -395,7 +395,7 @@ func (s *Server) finish(r *http.Request, sw *statusWriter, ri *reqInfo, start ti
 		lvl = slog.LevelWarn
 	}
 	slog.Log(r.Context(), lvl, "request", "method", r.Method, "path", path, "status", sw.status, "ms", ms, "ip", ip,
-		"key", key, "model", ri.model, "node", ri.node, "bytesIn", ri.bytesIn, "bytesOut", sw.bytes, "requestId", ri.id, "path", ri.path)
+		"key", key, "model", ri.model, "node", ri.node, "bytesIn", ri.bytesIn, "bytesOut", sw.bytes, "requestId", ri.id, "route", ri.path)
 }
 
 func requestID(given string) string {

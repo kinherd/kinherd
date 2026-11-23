@@ -59,6 +59,14 @@ type flashCodes struct {
 	exp   time.Time
 }
 
+// flashKey is a key just created, kept in memory only until the overview shows its secret once (at most 10 minutes).
+// Creating a key redirects to the overview, so a reload cannot submit the form again.
+type flashKey struct {
+	secret, name   string
+	market, shared bool
+	exp            time.Time
+}
+
 type accounts struct {
 	s     *Server
 	wa    *webauthn.WebAuthn // nil without publicBase: accounts are then unavailable
@@ -69,12 +77,13 @@ type accounts struct {
 	mu         sync.Mutex
 	ceremonies map[string]*ceremony
 	flash      map[string]flashCodes  // session hash → recovery codes to show once
+	keyFlash   map[string]flashKey    // session hash → the key just created, to show once
 	exports    map[string]exportGrant // download grant hash → account (account_export.go)
 }
 
 func newAccounts(s *Server) *accounts {
 	a := &accounts{s: s, pages: map[string]*template.Template{}, lim: newWindowLimiter(),
-		ceremonies: map[string]*ceremony{}, flash: map[string]flashCodes{}, exports: map[string]exportGrant{}}
+		ceremonies: map[string]*ceremony{}, flash: map[string]flashCodes{}, keyFlash: map[string]flashKey{}, exports: map[string]exportGrant{}}
 	funcs := template.FuncMap{
 		"ago": ago,
 		// minutes until t, at least 1 (pairing codes)
@@ -97,6 +106,8 @@ func newAccounts(s *Server) *accounts {
 			}
 			return ago(*t)
 		},
+		"browser": browserName,
+		"event":   eventText,
 	}
 	layout := template.Must(template.New("layout.html").Funcs(funcs).ParseFS(webFS, "web/account/layout.html"))
 	names, _ := fs.Glob(webFS, "web/account/*.html")
@@ -280,11 +291,35 @@ func (a *accounts) render(w http.ResponseWriter, r *http.Request, page string, d
 	data["Hosted"] = a.s.cfg.Hosted
 	data["Credits"] = a.s.creditsMode() // the nav link
 	data["Commit"] = shortCommit(a.s.build.Commit)
+	data["SignupURL"] = a.s.cfg.Accounts.SignupURL
+	if _, ok := data["Notice"]; !ok {
+		if n, ok := accountNotices[r.URL.Query().Get("notice")]; ok { // fixed texts only: nothing from the URL is shown
+			data["Notice"] = n
+		}
+	}
+	if u, ok := data["User"].(store.User); ok && a.s.groupsEnabled() {
+		if gs, err := a.s.st.GroupsOf(u.Owner); err == nil {
+			n := 0
+			for _, g := range gs {
+				if g.Owner != u.Owner && g.MyStatus != store.MemberActive {
+					n++
+				}
+			}
+			data["Invites"] = n
+		}
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	if err := t.ExecuteTemplate(w, "layout.html", data); err != nil {
 		slog.Error("account render", "page", page, "err", err)
 	}
+}
+
+// accountNotices are the one-line confirmations shown after an action redirects back (?notice=key).
+var accountNotices = map[string]string{
+	"key-revoked":    "Key revoked. Apps that used it can no longer sign in.",
+	"device-removed": "Device removed.",
+	"group-deleted":  "Group deleted.",
 }
 
 // brand is the product name the pages show (brandName, default "Kinherd").
@@ -405,6 +440,10 @@ func (a *accounts) route(w http.ResponseWriter, r *http.Request) {
 		a.render(w, r, "signin", map[string]any{"Title": "Sign in", "CSRF": a.preCSRF(w, r),
 			"Policy": a.policy()}, http.StatusOK)
 	case path == "/account/register" && get:
+		if signedIn { // a signed-in person has an account; the back button after sign-up lands here
+			http.Redirect(w, r, "/account", http.StatusSeeOther)
+			return
+		}
 		a.registerPage(w, r)
 	case path == "/account/api/register/begin" && post:
 		if a.limited(w, "acct-reg|"+ip, 5, time.Hour) {

@@ -167,6 +167,10 @@ func (s *Server) nodePairDeviceToken(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, apierr.SlowDown, "polling too fast; wait "+strconv.Itoa(d.Interval)+" s between polls")
 		return
 	case store.PollDenied:
+		if d.Owner > 0 { // an account approves its own devices (docs/ACCOUNTS.md)
+			apierr.Write(w, apierr.AccessDenied, "the account owner declined this device")
+			return
+		}
 		apierr.Write(w, apierr.AccessDenied, "an admin denied this device")
 		return
 	case store.PollExpired:

@@ -9,10 +9,10 @@
     {{with $.QR}}<div class="qrbox">{{.}}</div>{{end}}
     <div>
       <p>In the {{$.Brand}} app choose <strong>Scan QR code</strong> and point it at this code. The device becomes one of yours.</p>
-      <p class="muted small">No camera? Type the code and the hub address instead.</p>
+      <p class="muted small">No camera? Type the code and the {{if $.Hosted}}address{{else}}hub address{{end}} instead.</p>
       <dl class="kv">
         <dt>Code</dt><dd class="usercode">{{$.PairCode}}</dd>
-        <dt>Hub</dt><dd><code>{{.Hub}}</code></dd>
+        <dt>{{if $.Hosted}}Address{{else}}Hub{{end}}</dt><dd><code>{{.Hub}}</code></dd>
       </dl>
       <p class="muted small">Works once, for {{left .ExpiresAt}}. It is shown only now: reloading this page does not show it again.</p>
     </div>
@@ -22,7 +22,7 @@
 <section class="card narrowish">
   {{with .Approved}}<div class="card secret"><p><strong>Approved: {{.}}</strong>{{with $.UserCode}} <code>{{.}}</code>{{end}}</p>
     <p class="small">It will appear in your list below once it collects its key, usually within a few seconds. If it does not, check that the device is still showing its code.</p></div>{{end}}
-  {{with .Denied}}<p>Denied: {{.}} cannot pair with this code.</p>{{end}}
+  {{with .Denied}}<p class="card warnbox">Declined: {{.}} cannot pair with this code.</p>{{end}}
   {{with .Error}}<p class="error">{{.}}</p>{{end}}
   {{with .Request}}
   <h2>Is this your device?</h2>
@@ -35,7 +35,7 @@
     <dt>Asked</dt><dd>{{ago .CreatedAt}}</dd>
   </dl>
   {{if $.OtherPlace}}<p class="card warnbox"><strong>This request comes from a different network address than yours.</strong> That is normal when the device is on another network (mobile data, another Wi-Fi). If you did not start pairing on a device of your own just now, or someone sent you this link or code, deny it: approving would make their device one of yours and send it your requests.</p>{{end}}
-  <p class="muted small">Approve only when this matches the device in front of you. It will run models for your account only.</p>
+  <p class="muted small">Approve only when this matches the device in front of you. It will run models for your account{{if $.Credits}}, and for other accounts only on models you choose to share under Credits{{end}}.</p>
   <form method="post" action="/account/devices">
     <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="code" value="{{$.Code}}">
     <div class="actions"><button type="submit" name="decision" value="approve">Approve</button>

@@ -89,6 +89,7 @@ func (a *accounts) creditsPage(w http.ResponseWriter, r *http.Request, sess stor
 	if sum.NextAvailableAt != nil && sum.Pending > 0 {
 		data["NextAt"] = sum.NextAvailableAt.UTC().Format("2006-01-02 15:04") + " UTC"
 	}
+	data["PendingWait"] = pendingWait(a.s.earnPolicy())
 	data["EarnedToday"], data["EarnCap"] = sum.EarnedToday.String(), sum.EarnCap.String()
 	data["HasCap"] = sum.EarnCap > 0
 	data["FeePercent"] = strconv.FormatFloat(float64(a.s.feeBps())/100, 'f', -1, 64)
@@ -197,6 +198,9 @@ func historyRow(e store.CreditEntry, now time.Time) creditRow {
 			row.Label = "Welcome grant"
 		}
 		row.Detail = e.Memo
+		if strings.EqualFold(strings.TrimSpace(row.Detail), row.Label) {
+			row.Detail = "" // the memo only repeats the label
+		}
 	case credits.KindExpiry:
 		row.Label = "Expired"
 	default:
@@ -348,4 +352,30 @@ func (a *accounts) creditsReach(w http.ResponseWriter, r *http.Request, sess sto
 	a.s.auth.Invalidate()
 	a.event(u.Owner, "key-reach", r, fmt.Sprintf("%d %s", id, reach))
 	http.Redirect(w, r, "/account/credits", http.StatusSeeOther)
+}
+
+// pendingWait says in plain words how long earnings wait before they can be spent.
+func pendingWait(p credits.EarnPolicy) string {
+	dur := func(d time.Duration) string {
+		if d%(24*time.Hour) == 0 {
+			n := int(d / (24 * time.Hour))
+			if n == 1 {
+				return "1 day"
+			}
+			return strconv.Itoa(n) + " days"
+		}
+		h := int(d / time.Hour)
+		if h == 1 {
+			return "1 hour"
+		}
+		return strconv.Itoa(h) + " hours"
+	}
+	if p.Pending <= 0 && p.PendingYoung <= 0 {
+		return "Earnings can be spent at once."
+	}
+	s := "Earnings can be spent after " + dur(p.Pending)
+	if p.YoungAge > 0 && p.PendingYoung > p.Pending {
+		s += " (" + dur(p.PendingYoung) + " while the account is younger than " + dur(p.YoungAge) + ")"
+	}
+	return s + "."
 }

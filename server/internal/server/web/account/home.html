@@ -1,14 +1,16 @@
 {{/* SPDX-License-Identifier: Apache-2.0 */ -}}
 {{define "content"}}
-<h1>{{if .User.DisplayName}}{{.User.DisplayName}}{{else}}{{.User.Handle}}{{end}}</h1>
-<p class="lead">Your devices run the models; your keys let apps and scripts use them.</p>
+<h1>Overview</h1>
+<p class="lead">{{if .User.DisplayName}}{{.User.DisplayName}}{{else}}{{.User.Handle}}{{end}}. Your devices run the models; your keys let apps and scripts use them.</p>
+{{if .Invites}}<p class="card warnbox">You have {{.Invites}} group invitation{{if gt .Invites 1}}s{{end}} waiting. <a href="/account/groups">Open Groups</a> to join or decline.</p>{{end}}
 {{with .Secret}}
 <section class="card secret">
   <h2>New key: {{$.NewKey}}</h2>
   <p>Copy the secret now. Only its hash is stored; it will not be shown again.</p>
   <pre class="copy">{{.}}</pre>
-  {{if $.Hosted}}<p class="small">Requests to this service are sealed on your side before they leave it, so use one of the sealing SDKs or a local sealing proxy with this key. They run only on your own devices.</p>
-  {{else}}<p class="small">OpenAI clients: <code>base_url={{$.OpenAIURL}}</code>, <code>api_key=&lt;secret&gt;</code>. Requests run only on your own devices.</p>{{end}}
+  {{if $.Hosted}}<p class="small">Requests to {{$.Brand}} are sealed on your side before they leave it, so use one of the sealing SDKs or a local sealing proxy with this key.</p>
+  {{else}}<p class="small">OpenAI clients: <code>base_url={{$.OpenAIURL}}</code>, <code>api_key=&lt;secret&gt;</code>.</p>{{end}}
+  <p class="small">{{if $.NewMarket}}Requests run on your own devices first. When none of them can serve, they run on devices other accounts share, for credits.{{else if $.NewShared}}Requests run on your own devices first. When none of them can serve, they run on devices that people in your groups share.{{else}}Requests run only on your own devices.{{end}}</p>
 </section>
 {{end}}
 {{with .Error}}<p class="error">{{.}}</p>{{end}}
@@ -41,7 +43,7 @@
       <span class="dot">{{if .StepDevice}}&#10003;{{else}}1{{end}}</span>
       <div class="body"><h3>Add your first device</h3>
         {{if .StepDevice}}<p class="state">Done: you have a device.</p>
-        {{else}}<p class="muted">Install the app on a phone or computer and pair it with a code.</p><p><a class="button" href="/account/devices">Add a device</a></p>{{end}}</div>
+        {{else}}<p class="muted">Install the app on a phone or computer and pair it with a code. <a href="https://kinherd.dev/download">Get the Android app or the Linux node</a>.</p><p><a class="button" href="/account/devices">Add a device</a></p>{{end}}</div>
     </li>
     <li class="{{if .StepKey}}done{{else if .StepDevice}}next{{end}}">
       <span class="dot">{{if .StepKey}}&#10003;{{else}}2{{end}}</span>
@@ -55,7 +57,7 @@
         {{if .StepRequest}}<p class="state">Done: your key has been used.</p>
         {{else}}<p class="muted">Run this from a terminal, with your key in place of <code>YOUR_KEY</code>.</p>
         <pre>{{.TryCurl}}</pre>
-        {{if .SealedOnly}}<p class="muted small">It lists the models your key may use. Requests to the models themselves are sealed end to end, so this hub never sees them: send them with the JavaScript or Python SDK (sdk/js, sdk/python in the Kinherd source).</p>{{end}}{{end}}</div>
+        {{if .SealedOnly}}<p class="muted small">It lists the models your key may use. Requests to the models themselves are sealed end to end, so {{$.Brand}} never sees them: send them with the Kinherd JavaScript or Python SDK (<a href="https://kinherd.dev/product#api">see the API section</a>).</p>{{end}}{{end}}</div>
     </li>
   </ol>
 </section>
@@ -86,8 +88,8 @@
   <ul class="items">{{range .Keys}}
     <li>
       <div class="name">{{.Name}} <code>{{.Prefix}}…</code>
-        {{if .Local}}<span class="badge info">home network only</span>{{end}}{{if .Shared}} <span class="badge">shared devices</span>{{end}}</div>
-      <div class="act"><form method="post" action="/account/keys/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="link">Revoke</button></form></div>
+        {{if .Local}}{{if $.Hosted}}<span class="badge">home network only: will not work here</span>{{else}}<span class="badge info">home network only</span>{{end}}{{end}}{{if .Shared}} <span class="badge">shared devices</span>{{end}}</div>
+      <div class="act">{{template "confirm" (dict "Label" "Revoke" "Action" (printf "/account/keys/%d/revoke" .ID) "CSRF" $.CSRF "Ask" (printf "Revoke key %s? Apps using it stop working." .Name) "Yes" "Yes, revoke")}}</div>
       <div class="meta">
         <span>Models: {{.Scopes}}</span>
         <span>{{.Requests}} requests in 7 days{{if .Errors}} ({{.Errors}} failed){{end}}{{if .Requests}}, {{.Avg}} ms avg{{end}}</span>
@@ -116,8 +118,8 @@
         <label>Names or patterns <input name="scopes" placeholder="clip-*, mobilenet-v2-int8" autocomplete="off"></label>
       </details>
     </fieldset>
-    <label class="switch"><span class="t">Only on my home network</span><span class="h">The key never works through the public address.</span>
-      <input type="checkbox" name="local" value="1"><span class="knob" aria-hidden="true"></span></label>
+    {{if not .Hosted}}<label class="switch"><span class="t">Only on my home network</span><span class="h">The key never works through the public address.</span>
+      <input type="checkbox" name="local" value="1"><span class="knob" aria-hidden="true"></span></label>{{end}}
     {{if .Groups}}<label class="switch"><span class="t">Allow devices shared with me</span><span class="h">Also use devices people in your groups have shared, after your own.</span>
       <input type="checkbox" name="shared" value="1"><span class="knob" aria-hidden="true"></span></label>{{end}}
     {{if .Credits}}<label class="switch"><span class="t">May use other accounts' devices</span><span class="h">When none of your own devices can serve a request, it may run on a device someone shared, and it costs credits.</span>

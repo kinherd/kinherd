@@ -3,6 +3,7 @@
 // Passkey ceremonies for /account (docs/ACCOUNTS.md). No inline scripts (CSP script-src 'self').
 "use strict";
 (function () {
+  document.documentElement.classList.add("js");
   const main = document.querySelector("main");
   const csrf = main ? main.dataset.csrf : "";
 
@@ -55,6 +56,13 @@
     return out;
   }
 
+  // The server prefixes validation messages with the field ("name: 3-32 ..."): show the sentence only.
+  function plainError(m) {
+    if (!m) return m;
+    m = String(m).replace(/^[a-z]+:\s*/, "");
+    return m.charAt(0).toUpperCase() + m.slice(1);
+  }
+
   async function post(url, body) {
     const res = await fetch(url, {
       method: "POST", credentials: "same-origin",
@@ -63,7 +71,7 @@
     });
     let data = {};
     try { data = await res.json(); } catch (e) { /* not JSON */ }
-    if (!res.ok) { const e = new Error(data.error || "The hub answered " + res.status); e.reauth = !!data.reauth; throw e; }
+    if (!res.ok) { const e = new Error(plainError(data.error) || "The service answered " + res.status); e.reauth = !!data.reauth; throw e; }
     return data;
   }
 
@@ -138,7 +146,61 @@
         "/account/api/register/finish", true);
     }));
 
-  // Credits: a share switch saves as soon as it is flipped (the Save button stays for browsers without scripts).
+  // Credits: a share switch saves as soon as it is flipped, without leaving the page, and the change is announced.
+  // Without scripts the Save button stays and the form submits normally.
   document.querySelectorAll("input[data-autosubmit]").forEach((i) =>
-    i.addEventListener("change", () => i.form && i.form.requestSubmit()));
+    i.addEventListener("change", async () => {
+      const form = i.form;
+      if (!form) return;
+      const status = document.getElementById("share-status");
+      const state = form.querySelector("[data-state]");
+      const was = !i.checked;
+      i.disabled = true;
+      try {
+        const res = await fetch(form.action, {
+          method: "POST", credentials: "same-origin", redirect: "follow",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams(new FormData(form)),
+        });
+        if (!res.ok) throw new Error("save failed");
+        if (state) state.textContent = i.checked ? "Shared now" : "Private";
+        if (status) status.textContent = i.getAttribute("aria-label") + ": " + (i.checked ? "on" : "off");
+      } catch (e) {
+        i.checked = was;
+        if (status) status.textContent = "Could not change this share. Try again.";
+      } finally {
+        i.disabled = false;
+        i.focus();
+      }
+    }));
+
+  // Recovery codes: copy, download and an "I have saved them" check before Continue.
+  document.querySelectorAll("[data-needs-js]").forEach((el) => (el.hidden = false));
+  document.querySelectorAll("[data-copy]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const src = document.querySelector(b.dataset.copy);
+      if (!src) return;
+      const label = b.textContent;
+      try { await navigator.clipboard.writeText(src.textContent); b.textContent = "Copied"; }
+      catch (e) { b.textContent = "Select the codes and copy them"; }
+      setTimeout(() => (b.textContent = label), 2500);
+    }));
+  document.querySelectorAll("[data-download]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const src = document.querySelector(b.dataset.download);
+      if (!src) return;
+      const url = URL.createObjectURL(new Blob([src.textContent], { type: "text/plain" }));
+      const a = document.createElement("a");
+      a.href = url; a.download = b.dataset.filename || "download.txt";
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }));
+  document.querySelectorAll("[data-gate]").forEach((box) => {
+    const target = document.querySelector(box.dataset.gate);
+    if (!target) return;
+    const sync = () => { target.setAttribute("aria-disabled", box.checked ? "false" : "true"); target.classList.toggle("disabled", !box.checked); };
+    target.addEventListener("click", (ev) => { if (!box.checked) ev.preventDefault(); });
+    box.addEventListener("change", sync);
+    sync();
+  });
 })();

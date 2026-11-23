@@ -40,11 +40,14 @@ func (a *accounts) ownerRoute(w http.ResponseWriter, r *http.Request, path strin
 			a.s.nodeEvent(EventNodeRemoved, node)
 		}
 		a.event(u.Owner, "key-revoked", r, strconv.FormatInt(id, 10))
-		back := "/account"
+		back, notice := "/account", "key-revoked"
+		if paired {
+			notice = "device-removed"
+		}
 		if r.PostFormValue("back") == "devices" {
 			back = "/account/devices"
 		}
-		http.Redirect(w, r, back, http.StatusSeeOther)
+		http.Redirect(w, r, back+"?notice="+notice, http.StatusSeeOther)
 	case path == "/account/credits" || strings.HasPrefix(path, "/account/credits/"): // account_credits.go
 		a.credits(w, r, path, sess, u)
 	case path == "/account/groups" || strings.HasPrefix(path, "/account/groups/"):
@@ -108,6 +111,10 @@ func (a *accounts) createKey(w http.ResponseWriter, r *http.Request, sess store.
 	nk := store.NewKey{Name: keyPrefix(u) + name, Kind: store.KindClient, Scopes: scopes, Owner: u.Owner,
 		RatePerMin: l.RatePerMin, DailyQuota: l.DailyQuota, Reach: reach, Local: r.PostFormValue("local") == "1",
 		Shared: r.PostFormValue("shared") == "1" && a.s.groupsEnabled()}
+	if nk.Local && a.s.cfg.Hosted { // the home network is not reachable from a hosted service
+		a.homeWith(w, r, sess, u, map[string]any{"Error": "This service runs in the cloud, so a key cannot be limited to your home network. Turn that option off."}, http.StatusBadRequest)
+		return
+	}
 	k, secret, err := a.s.st.CreateOwnerKey(a.s.cfg.KeyPepper, nk, l.MaxKeys)
 	if err != nil {
 		msg := err.Error()
@@ -120,12 +127,34 @@ func (a *accounts) createKey(w http.ResponseWriter, r *http.Request, sess store.
 		return
 	}
 	a.event(u.Owner, "key-created", r, shortName(u, k.Name))
-	a.homeWith(w, r, sess, u, map[string]any{"Secret": secret, "NewKey": shortName(u, k.Name),
-		"OpenAIURL": a.s.cfg.PublicBase + "/openai/v1"}, http.StatusOK)
+	// Post, redirect, get: the secret is shown once on the overview, and a reload does not create the key again.
+	tok := ""
+	if c, err := r.Cookie(accountCookie); err == nil {
+		tok = c.Value
+	}
+	a.mu.Lock()
+	for h, f := range a.keyFlash {
+		if time.Now().After(f.exp) {
+			delete(a.keyFlash, h)
+		}
+	}
+	a.keyFlash[store.TokenHash(tok)] = flashKey{secret: secret, name: shortName(u, k.Name),
+		market: reach == store.ReachMarket, shared: nk.Shared, exp: time.Now().Add(10 * time.Minute)}
+	a.mu.Unlock()
+	http.Redirect(w, r, "/account", http.StatusSeeOther)
 }
 
 func (a *accounts) home(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User, token string) {
-	a.homeWith(w, r, sess, u, nil, http.StatusOK)
+	a.mu.Lock()
+	f, ok := a.keyFlash[store.TokenHash(token)]
+	delete(a.keyFlash, store.TokenHash(token))
+	a.mu.Unlock()
+	if !ok || time.Now().After(f.exp) {
+		a.homeWith(w, r, sess, u, nil, http.StatusOK)
+		return
+	}
+	a.homeWith(w, r, sess, u, map[string]any{"Secret": f.secret, "NewKey": f.name, "NewMarket": f.market, "NewShared": f.shared,
+		"OpenAIURL": a.s.cfg.PublicBase + "/openai/v1"}, http.StatusOK)
 }
 
 type acctNode struct {
@@ -147,7 +176,7 @@ type acctKey struct {
 }
 
 func (a *accounts) homeWith(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User, extra map[string]any, status int) {
-	data := map[string]any{"Title": "Your account", "CSRF": sess.CSRF, "User": u}
+	data := map[string]any{"Title": "Overview", "CSRF": sess.CSRF, "User": u}
 	for k, v := range extra {
 		data[k] = v
 	}

@@ -3,8 +3,13 @@
 <section class="card secret narrowish">
   <h1>{{if .New}}Welcome, {{.User.Handle}}{{else}}New recovery codes{{end}}</h1>
   <p>These recovery codes sign you in if you lose your passkey. Each works once. Save them somewhere safe now (a password manager or paper); they are not shown again{{if not .New}}, and your old codes no longer work{{end}}.</p>
-  <pre class="copy">{{range .Codes}}{{.}}
+  <pre class="copy" id="codes">{{range .Codes}}{{.}}
 {{end}}</pre>
-  <p><a href="/account">Continue</a></p>
+  <p class="actions" data-needs-js hidden>
+    <button type="button" class="ghost" data-copy="#codes">Copy the codes</button>
+    <button type="button" class="ghost" data-download="#codes" data-filename="kinherd-recovery-codes.txt">Download as a text file</button>
+  </p>
+  <p class="actions" data-needs-js hidden><label class="check"><input type="checkbox" data-gate="#continue"> <span>I have saved these codes</span></label></p>
+  <p><a class="button" id="continue" href="/account">Continue</a></p>
 </section>
 {{end}}

@@ -6,6 +6,7 @@
 {{if .Unavailable}}
 <section class="card"><p class="muted">Credits are not available right now. Try again in a little while.</p></section>
 {{else}}
+<p class="sr" role="status" aria-live="polite" id="share-status"></p>
 <section class="usage" aria-label="Balance">
   <div class="card">
     <div class="what">Available</div>
@@ -15,7 +16,7 @@
   <div class="card">
     <div class="what">Pending</div>
     <div class="of"><b>{{.Pending}}</b> credits</div>
-    <div class="small muted">{{if .NextAt}}Next ones become available {{.NextAt}}.{{else}}Earnings wait a short while before you can spend them.{{end}}{{if .HasFrozen}} {{.Frozen}} are on hold for review.{{end}}</div>
+    <div class="small muted">{{if .NextAt}}Next ones become available {{.NextAt}}.{{else}}{{.PendingWait}}{{end}}{{if .HasFrozen}} {{.Frozen}} are on hold for review.{{end}}</div>
   </div>
   <div class="card">
     <div class="what">Held</div>
@@ -26,7 +27,7 @@
 
 <section class="card" aria-labelledby="earn-h">
   <h2 id="earn-h">Today</h2>
-  <p>You earned <b>{{.EarnedToday}}</b> credits today{{if .HasCap}}, out of at most {{.EarnCap}} a day{{end}}. The hub keeps {{.FeePercent}}% of each shared request; what you see in your history is already after that.</p>
+  <p>You earned <b>{{.EarnedToday}}</b> credits today{{if .HasCap}}, out of at most {{.EarnCap}} a day{{end}}. {{if .Hosted}}{{.Brand}}{{else}}The hub{{end}} keeps {{.FeePercent}}% of each shared request; what you see in your history is already after that.</p>
 </section>
 
 <section class="card" aria-labelledby="share-h">
@@ -41,9 +42,9 @@
       <form method="post" action="/account/credits/share" class="shareform">
         <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="node" value="{{$dev.Full}}"><input type="hidden" name="model" value="{{.Model}}">
         <input type="hidden" name="on" value="0">
-        <label class="switch"><span class="t">Share</span><span class="h">{{if .Shared}}Shared now{{else}}Private{{end}}</span>
-          <input type="checkbox" name="on" value="1" {{if .Shared}}checked{{end}} data-autosubmit><span class="knob" aria-hidden="true"></span></label>
-        <button type="submit" class="ghost">Save</button>
+        <label class="switch"><span class="t" aria-hidden="true">Share</span><span class="h" aria-hidden="true" data-state>{{if .Shared}}Shared now{{else}}Private{{end}}</span>
+          <input type="checkbox" role="switch" aria-label="Share {{.Model}} on {{$dev.Name}}" name="on" value="1" {{if .Shared}}checked{{end}} data-autosubmit><span class="knob" aria-hidden="true"></span></label>
+        <button type="submit" class="ghost js-hide">Save</button>
       </form>
       {{else}}<div class="meta"><span>No price here yet, so it stays private.</span></div>{{end}}
     </li>{{end}}
@@ -67,7 +68,7 @@
 <section class="card" aria-labelledby="prices-h">
   <h2 id="prices-h">Prices</h2>
   {{if .HavePrices}}
-  <p class="muted">Credits per request, by size of the request: small (up to 64 KiB), medium (up to 1 MiB), large. Price list {{.PriceVersion}}.</p>
+  <p class="muted">Credits per request, by size of the request: small (up to 64 KiB of request data), medium (up to 1 MiB), large (more than that). Price list {{.PriceVersion}}.</p>
   <div class="tablewrap"><table class="credits-table">
     <thead><tr><th>Model</th><th class="num">Small</th><th class="num">Medium</th><th class="num">Large</th></tr></thead>
     <tbody>{{range .Prices}}<tr><td>{{.Model}}</td><td class="num">{{.S}}</td><td class="num">{{.M}}</td><td class="num">{{.L}}</td></tr>{{end}}</tbody>

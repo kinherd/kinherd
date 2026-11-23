@@ -11,10 +11,10 @@
 <section class="card">
   <h2>Passkeys</h2>
   <div class="scroll"><table>
-    <thead><tr><th>Name</th><th>Added</th><th>Last used</th><th></th></tr></thead>
+    <thead><tr><th>Name</th><th>Added</th><th>Last used</th><th><span class="sr">Actions</span></th></tr></thead>
     <tbody>{{range .Passkeys}}
-      <tr><td>{{.Name}}</td><td>{{date .CreatedAt}}</td><td>{{dateptr .LastUsedAt}}</td>
-      <td><form method="post" action="/account/passkeys/{{.ID}}/remove"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="link">Remove</button></form></td></tr>
+      <tr><td>{{.Name}}</td><td>{{date .CreatedAt}}</td><td>{{if .LastUsedAt}}{{dateptr .LastUsedAt}}{{else}}not used yet{{end}}</td>
+      <td>{{template "confirm" (dict "Label" "Remove" "Action" (printf "/account/passkeys/%d/remove" .ID) "CSRF" $.CSRF "Ask" (printf "Remove passkey %s?" .Name) "Yes" "Yes, remove")}}</td></tr>
     {{end}}</tbody>
   </table></div>
   <p><button type="button" data-action="addkey">Add a passkey</button></p>
@@ -28,25 +28,27 @@
 </section>
 <section class="card">
   <h2>Your data</h2>
-  <p>Download everything this hub keeps about your account as one file (aigw-export-v1): keys without their secrets, devices with their fingerprints, groups, teams, usage and activity. Another hub's operator can import it.</p>
+  <p>Download everything {{if .Hosted}}{{.Brand}}{{else}}this hub{{end}} keeps about your account as one file (a Kinherd data export): keys without their secrets, devices with their fingerprints, groups, teams, usage and activity. Another Kinherd service can import it.</p>
   <p><button type="button" data-action="export">Download my data</button></p>
   <p class="error" data-role="error" hidden></p>
 </section>
 <section class="card">
   <h2>Signed-in browsers</h2>
-  <div class="scroll"><table>
-    <thead><tr><th>Browser</th><th>IP</th><th>Signed in</th><th>Last seen</th></tr></thead>
-    <tbody>{{range .Sessions}}
-      <tr><td>{{.UserAgent}}{{if .Current}} <span class="badge works">this one</span>{{end}}</td><td>{{.IP}}</td><td>{{date .CreatedAt}}</td><td>{{ago .LastSeen}}</td></tr>
-    {{end}}</tbody>
-  </table></div>
+  <ul class="items stack">{{range .Sessions}}
+    <li>
+      <div class="name">{{browser .UserAgent}}{{if .Current}} <span class="badge works">this one</span>{{end}}</div>
+      <div class="meta"><span>IP {{.IP}}</span><span>Signed in {{date .CreatedAt}}</span><span>Last seen {{ago .LastSeen}}</span></div>
+    </li>{{end}}
+  </ul>
   <form method="post" action="/account/sessions/signout-others"><input type="hidden" name="csrf" value="{{.CSRF}}"><button type="submit">Sign out all other browsers</button></form>
 </section>
 <section class="card">
   <h2>Recent activity</h2>
-  <div class="scroll"><table>
-    <thead><tr><th>When</th><th>What</th><th>IP</th><th>Detail</th></tr></thead>
-    <tbody>{{range .Events}}<tr><td>{{date .TS}}</td><td>{{.Event}}</td><td>{{.IP}}</td><td>{{.Detail}}</td></tr>{{end}}</tbody>
-  </table></div>
+  {{if .Events}}<ul class="items stack">{{range .Events}}
+    <li>
+      <div class="name">{{event .Event .Detail}}</div>
+      <div class="meta"><span>{{date .TS}} UTC</span>{{with .IP}}<span>IP {{.}}</span>{{end}}</div>
+    </li>{{end}}
+  </ul>{{else}}<p class="muted">Nothing yet.</p>{{end}}
 </section>
 {{end}}

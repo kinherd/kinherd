@@ -35,9 +35,10 @@ public class RecipeApplyTest {
         double invoke = 21;
         String blocked; // benchmarkBlocked()
         Exception installError;
+        volatile boolean trusting = true; // false: the publisher key is not trusted (yet)
         @Override public String flavor() { return flavor; }
         @Override public DeviceFacts device() { return RecipeMatchTest.TV; }
-        @Override public TrustedPublishers publishers() { return TestKeys.trusted(); }
+        @Override public TrustedPublishers publishers() { return trusting ? TestKeys.trusted() : TrustedPublishers.NONE; }
         @Override public String install(String id, String version) throws Exception {
             calls.add("install " + id + " " + version);
             if (installError != null) throw installError;
@@ -173,6 +174,55 @@ public class RecipeApplyTest {
         // outbox: frames sent while no link is up wait for the welcome
         m.send("{\"type\":\"recipeStatus\"}");
         assertTrue(m.describe().contains("1 message(s) waiting"));
+        worker.shutdownNow();
+    }
+
+    static void drain(ScheduledExecutorService w) throws Exception {
+        for (int i = 0; i < 3; i++) w.submit(() -> {}).get(5, TimeUnit.SECONDS);
+    }
+
+    /** A recipe refused because its key was not trusted is applied again once the key is trusted (A3-02). */
+    @Test public void aRecipeRefusedForAnUntrustedKeyIsRetriedAfterTrust() throws Exception {
+        FakeEnv env = new FakeEnv();
+        env.trusting = false;
+        ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
+        RecipeStore store = new RecipeStore(null);
+        RecipeManager m = new RecipeManager(store, () -> env, () -> true, worker, System::currentTimeMillis);
+        m.message(null, "recipes", "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{" + BODY + "}") + "]}");
+        drain(worker);
+        RecipeStore.Outcome failed = store.outcome("tv");
+        assertEquals(RecipeApplier.FAILED, failed.status);
+        assertTrue(failed.notes, failed.notes.contains("untrusted key"));
+        assertTrue(RecipeManager.untrustedKey(failed));
+        m.message(null, "recipes", "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{" + BODY + "}") + "]}");
+        drain(worker);
+        assertFalse("auto-apply does not retry the same version by itself", env.calls.contains("reload"));
+
+        env.trusting = true; // the person tapped Trust
+        m.trustChanged();
+        drain(worker);
+        assertEquals(RecipeApplier.APPLIED, store.outcome("tv").status);
+        assertTrue(env.calls.contains("reload"));
+        worker.shutdownNow();
+    }
+
+    @Test public void withoutAutomaticRecipesTrustOnlyClearsTheStaleFailure() throws Exception {
+        FakeEnv env = new FakeEnv();
+        env.trusting = false;
+        ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
+        RecipeStore store = new RecipeStore(null);
+        RecipeManager m = new RecipeManager(store, () -> env, () -> false, worker, System::currentTimeMillis);
+        m.offer("{\"recipes\":[" + TestKeys.sign("{" + BODY + "}") + "]}");
+        assertTrue(m.apply("tv")); // a tap before Trust
+        drain(worker);
+        assertTrue(RecipeManager.untrustedKey(store.outcome("tv")));
+        store.record("other", 1, RecipeApplier.FAILED, "package x v1: HTTP 500", 0); // a different failure stays
+        env.trusting = true;
+        m.trustChanged();
+        drain(worker);
+        assertEquals(null, store.outcome("tv")); // shown as not applied: Apply works now
+        assertEquals(RecipeApplier.FAILED, store.outcome("other").status);
+        assertFalse(env.calls.contains("reload"));
         worker.shutdownNow();
     }
 }

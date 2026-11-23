@@ -82,7 +82,8 @@ public final class GatewayPresenter {
         GatewayInput.Link l = in.link;
         if (l == null) return UiState.Banner.LOCAL_ONLY;
         switch (state(l)) {
-            case CONNECTED: return UiState.Banner.SERVING;
+            // connected and approved, but the owner protections pause it: say so, never "Serving"
+            case CONNECTED: return in.protections != null && !in.protections.serving ? UiState.Banner.PROTECTED : UiState.Banner.SERVING;
             case PENDING: return UiState.Banner.PENDING;
             case CONNECTING: return UiState.Banner.CONNECTING;
             case OFFLINE: return UiState.Banner.NO_NETWORK;
@@ -95,7 +96,7 @@ public final class GatewayPresenter {
         switch (b) {
             case SERVING: case HUB_MODE: case LOCAL_ONLY: return UiState.Tone.GOOD;
             case CONNECTING: case STARTING: return UiState.Tone.BUSY;
-            case PENDING: case RECONNECTING: case NO_NETWORK: return UiState.Tone.WARN;
+            case PROTECTED: case PENDING: case RECONNECTING: case NO_NETWORK: return UiState.Tone.WARN;
             case TOKEN_REJECTED: case START_FAILED: return UiState.Tone.ERROR;
             default: return UiState.Tone.NEUTRAL;
         }
@@ -212,9 +213,20 @@ public final class GatewayPresenter {
         x.canApply = x.chip != UiState.RecipeChip.APPLYING && x.chip != UiState.RecipeChip.QUEUED && x.chip != UiState.RecipeChip.APPLIED;
         x.detail = r.activity != null && r.activity.startsWith("applying: ") ? r.activity.substring("applying: ".length())
                 : r.outcomeNotes == null || r.outcomeNotes.isEmpty() ? null : r.outcomeNotes;
+        x.problem = x.chip == UiState.RecipeChip.FAILED ? recipeProblem(r.outcomeNotes) : UiState.RecipeProblem.NONE;
         x.knownIssues = new ArrayList<>(r.knownIssues);
         x.prerequisites = new ArrayList<>(r.prerequisites);
         return x;
+    }
+
+    /** The plain-words kind of a recipe failure from its notes ("signature: …", "node not ready", "package …"). */
+    static UiState.RecipeProblem recipeProblem(String notes) {
+        if (notes == null || notes.isEmpty()) return UiState.RecipeProblem.OTHER;
+        String n = notes.toLowerCase(Locale.ROOT);
+        if (n.startsWith(dev.kinherd.app.recipe.RecipeApplier.SIGNATURE_NOTE) && n.contains("untrusted key")) return UiState.RecipeProblem.UNTRUSTED_KEY;
+        if (n.startsWith("node not ready") || n.contains("gateway is not running") || n.contains("not linked to a hub")) return UiState.RecipeProblem.NOT_READY;
+        if (n.startsWith("package ")) return UiState.RecipeProblem.DOWNLOAD;
+        return UiState.RecipeProblem.OTHER;
     }
 
     static UiState.DeviceCard device(GatewayInput.Device d) {
@@ -236,7 +248,7 @@ public final class GatewayPresenter {
         UiState.ProtectionsCard c = new UiState.ProtectionsCard();
         c.serving = p.serving; c.requireCharging = p.requireCharging; c.requireScreenOff = p.requireScreenOff; c.allowMetered = p.allowMetered;
         c.hasBattery = p.hasBattery; c.idleMinutes = p.idleMinutes; c.pauseAtThermal = p.pauseAtThermal;
-        c.reasons = new ArrayList<>(p.reasons); c.resumeMinutes = p.resumeMinutes;
+        c.reasons = new ArrayList<>(p.reasons); c.codes = new ArrayList<>(p.codes); c.resumeMinutes = p.resumeMinutes;
         return c;
     }
 

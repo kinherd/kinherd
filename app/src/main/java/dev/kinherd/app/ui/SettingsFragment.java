@@ -103,9 +103,11 @@ public final class SettingsFragment extends BaseFragment {
         getChildFragmentManager().setFragmentResultListener(ConfirmDialog.PORT, getViewLifecycleOwner(),
                 (k, b) -> GatewayActions.setConfig(requireContext(), "directPort", ConfirmDialog.value(b), this::saved));
         autoApply.setOnClickListener(x -> {
-            if (!editable() || last.autoApply) return; // turning it off again is a gateway.conf edit (as before)
-            GatewayActions.enableAutoApply(requireContext(), this::saved);
+            if (!editable()) return;
+            if (last.autoApply) GatewayActions.setAutoApply(requireContext(), false, this::saved); // off: no confirmation needed
+            else ConfirmDialog.confirmAutoApply(this);
         });
+        ConfirmDialog.onAutoApply(this, this::saved);
         pairedWith.setOnClickListener(x -> { if (last != null && !last.paired) nav().openPair(); });
         // the fingerprint prompt again for every offered key (pending and ignored): trusting stays the person's decision
         offeredKeys.setOnClickListener(x -> {
@@ -156,6 +158,7 @@ public final class SettingsFragment extends BaseFragment {
         switch (r) {
             case OFFERED: break;
             case NONE_OFFERED: snack(getString(R.string.keys_ask_none)); break;
+            case PENDING_APPROVAL: snack(getString(R.string.keys_ask_pending)); break;
             case OFFLINE: snack(getString(R.string.keys_ask_offline)); break;
             case REFUSED: snack(getString(R.string.keys_ask_refused)); break;
             default: snack(getString(R.string.keys_ask_skipped)); break;
@@ -171,6 +174,7 @@ public final class SettingsFragment extends BaseFragment {
         if (!checking || st.phase == AppUpdater.Phase.CHECKING) return;
         checking = false;
         if (st.offer != null) snack(getString(R.string.update_found, st.offer.version));
+        else if (st.noReleases) snack(getString(R.string.update_none_here));
         else snack(st.message == null ? getString(R.string.update_none) : getString(R.string.update_check_failed, st.message));
     }
 
@@ -234,7 +238,7 @@ public final class SettingsFragment extends BaseFragment {
         summary(port, String.valueOf(st.directPort));
         port.setEnabled(st.directEnabled);
         port.setAlpha(st.directEnabled ? 1f : 0.6f);
-        toggle(autoApply, st.autoApply, st.canEditConfig && !st.autoApply);
+        toggle(autoApply, st.autoApply, st.canEditConfig);
         summary(pairedWith, st.paired ? (st.hubName != null ? st.hubName + (st.hubHost == null ? "" : getString(R.string.separator_dot) + st.hubHost) : st.hubHost)
                 : getString(R.string.settings_not_paired));
         Ui.visible(offeredKeys, st.keysPending + st.keysIgnored > 0 || st.canAskHubForKeys);

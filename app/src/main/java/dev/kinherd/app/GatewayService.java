@@ -122,6 +122,8 @@ public class GatewayService extends Service {
         new Thread(this::init, "gateway-wait").start();
         new Thread(() -> NodePairing.provisionHeadless(this), "provisioning").start(); // headless: pairing-request.json
         GatewayActions.reofferPublisherKeys(this); // publisher keys offered at pairing that nobody answered yet
+        Context app = getApplicationContext();
+        GatewayCore.approvedHook = () -> GatewayActions.linkApproved(app); // a hosted account approves after pairing
     }
 
     private void init() {
@@ -296,6 +298,9 @@ public class GatewayService extends Service {
      * ({@link DirectIdentity}, re-made when the address changes), accepting only ticketed runs. The hub learns the
      * endpoint, pin and subnet from the next heartbeat, sent at once.
      */
+    /** Failed direct binds in a row (the retry backoff). */
+    private int bindFailures;
+
     private synchronized void rebindDirect(GatewayCore c) {
         if (c.direct == null || destroyed) return;
         String ip = nets.best();
@@ -323,10 +328,17 @@ public class GatewayService extends Service {
             directServer = s; directIp = ip; directPrefix = prefix; directCn = cn; directUp = true;
             c.direct.serving(ip, prefix, id.certSha256);
             log.line("direct: listening on " + ip + ":" + c.direct.port);
+            bindFailures = 0;
         } catch (Throwable e) {
             if (directServer != null) unbindDirect("rebind failed", false);
-            c.direct.stopped("listener failed: " + e.getMessage());
-            log.line("direct: bind failed: " + e);
+            boolean inUse = dev.kinherd.app.direct.DirectNode.portInUse(e);
+            c.direct.stopped(inUse ? dev.kinherd.app.direct.DirectNode.PORT_IN_USE + c.direct.port : "listener failed: " + e.getMessage());
+            long wait = dev.kinherd.app.direct.DirectNode.retryDelayMs(bindFailures++);
+            log.line("direct: bind failed: " + e + "; trying again in " + wait / 1000 + " s");
+            try { // another app may free the port (an old build uninstalled), so do not wait for a network change
+                notes.schedule(() -> { synchronized (GatewayService.this) { if (!destroyed && core == c && directServer == null) rebindDirect(c); } },
+                        wait, TimeUnit.MILLISECONDS);
+            } catch (java.util.concurrent.RejectedExecutionException ignored) {}
         }
         if (c.hubLink != null) c.hubLink.heartbeatNow();
     }

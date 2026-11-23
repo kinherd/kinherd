@@ -18,7 +18,7 @@ public final class UiPreview implements PreviewScript {
     private static final String[] STEPS = {
             "01-welcome", "02-pair", "03-pair-error", "04-device-code-requesting", "05-device-code", "06-confirm-hub",
             "07-waiting", "08-home", "09-home-reconnecting", "10-home-paused-empty", "11-model-detail", "12-settings",
-            "13-licences", "14-trust-key", "15-reset-confirm", "16-device-code-denied"};
+            "13-licences", "14-trust-key", "15-reset-confirm", "16-device-code-denied", "17-home-protected", "18-pair-empty-hub"};
     private final long started = System.currentTimeMillis();
 
     @Override public int steps() { return STEPS.length; }
@@ -51,7 +51,7 @@ public final class UiPreview implements PreviewScript {
 
     @Override public String overlay(int step) {
         switch (STEPS[step]) {
-            case "02-pair": case "03-pair-error": return "pair";
+            case "02-pair": case "03-pair-error": case "18-pair-empty-hub": return "pair";
             case "06-confirm-hub": return "confirm";
             case "11-model-detail": return "model:clip-l14-336";
             case "12-settings": return "settings";
@@ -70,7 +70,8 @@ public final class UiPreview implements PreviewScript {
             case "04-device-code-requesting": return PairingProgress.contacting(hub, true);
             case "05-device-code": return PairingProgress.contacting(hub, true).showingCode("K7TQ3MZA", hub + "/admin/pair",
                     hub + "/admin/pair?code=K7TQ3MZA", started + 15 * 60_000L, 5);
-            case "16-device-code-denied": return PairingProgress.contacting(hub, true).failed("Pairing failed: an admin denied this device on the hub");
+            case "16-device-code-denied": return PairingProgress.contacting(hub, true)
+                    .failed("Pairing failed: device_limit: this account has reached its device limit; remove a device first");
             case "07-waiting": return PairingProgress.contacting(hub, false).paired("home-hub", true);
             default: return PairingProgress.IDLE;
         }
@@ -81,7 +82,7 @@ public final class UiPreview implements PreviewScript {
         GatewayInput in = new GatewayInput();
         in.device = device();
         boolean unpaired = s.startsWith("01") || s.startsWith("02") || s.startsWith("03") || s.startsWith("04") || s.startsWith("05")
-                || s.startsWith("06") || s.startsWith("16");
+                || s.startsWith("06") || s.startsWith("16") || s.startsWith("18");
         in.servingEnabled = !s.startsWith("10");
         in.serviceRunning = in.servingEnabled;
         in.coreRunning = in.servingEnabled;
@@ -142,6 +143,16 @@ public final class UiPreview implements PreviewScript {
         r2.id = "mnv3-npu"; r2.title = "MobileNet V3 on the NPU"; r2.version = 1; r2.author = "alice";
         in.recipes.add(r2);
         in.otherRecipes = 3;
+        in.protections = new GatewayInput.Protections(); // phone defaults; paused in 17 while the screen is on
+        in.protections.requireCharging = true; in.protections.requireScreenOff = true; in.protections.idleMinutes = 5;
+        in.protections.pauseAtThermal = "moderate"; in.protections.hasBattery = !in.device.television;
+        in.protections.serving = !s.startsWith("17");
+        if (s.startsWith("17")) {
+            in.protections.reasons.add("screen on");
+            in.protections.codes.add(dev.kinherd.app.lifecycle.OwnerProtections.Reason.SCREEN_ON);
+            r2.outcome = "failed"; r2.outcomeVersion = 1;
+            r2.outcomeNotes = "signature: signed by untrusted key 9f0a19140a5e6b4f (no trustedPublishers configured)";
+        }
         in.notes.add("hub token: from pairing (Keystore-encrypted)");
         return in;
     }

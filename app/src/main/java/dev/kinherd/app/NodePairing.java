@@ -9,6 +9,7 @@ import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.util.Log;
 
+import dev.kinherd.app.config.ConfFile;
 import dev.kinherd.app.config.ConfigEdits;
 import dev.kinherd.app.node.HubEndpoint;
 import dev.kinherd.app.node.OkHttpConnector;
@@ -82,10 +83,7 @@ final class NodePairing {
 
     static File confFile(Context ctx) { return new File(ctx.getApplicationContext().getExternalFilesDir(null), "gateway.conf"); }
 
-    static String readConf(Context ctx) throws java.io.IOException {
-        File f = confFile(ctx);
-        return f.isFile() ? new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8) : "";
-    }
+    static String readConf(Context ctx) throws java.io.IOException { return ConfFile.read(confFile(ctx)); }
 
     static void say(Context ctx, String s) {
         status = s;
@@ -132,13 +130,20 @@ final class NodePairing {
         PublisherTrust pt = PublisherTrust.select(offered, p.publishers);
         JSONArray trust = new JSONArray();
         for (int i = 0; i < pt.accepted.length(); i++) trust.put(pt.accepted.get(i));
-        boolean configured = cur.optJSONArray("trustedPublishers") != null && cur.optJSONArray("trustedPublishers").length() > 0;
-        boolean keysVerified = pt.verifiedOutOfBand() || (configured && p.publishers.isEmpty());
-        boolean auto = keysVerified && (source == Source.IN_APP || (source == Source.FILE && !Boolean.FALSE.equals(p.autoApplyRecipes)));
-        ConfigEdits.Edit e = ConfigEdits.paired(text, r.wsUrl, linkCert, r.hubName, trust, auto, r.nodeToken, Build.MODEL);
+        final boolean[] autoOut = new boolean[1];
+        final String linkCertF = linkCert, nodeToken = r.nodeToken, wsUrl = r.wsUrl, hubName = r.hubName;
         CoreHolder.vault(app).put(r.nodeToken);
         CoreHolder.vault(app).setPin(new HubPin(p.hub, r.wsUrl, linkCert).toJson());
-        AndroidRecipeEnv.writeAtomically(confFile(app), e.text);
+        ConfFile.edit(confFile(app), now -> { // the file as it is now: a Trust or recipe edit since the start is kept
+            JSONObject o;
+            try { o = now.isEmpty() ? new JSONObject() : new JSONObject(now); } catch (Exception x) { o = new JSONObject(); }
+            boolean configured = o.optJSONArray("trustedPublishers") != null && o.optJSONArray("trustedPublishers").length() > 0;
+            boolean keysVerified = pt.verifiedOutOfBand() || (configured && p.publishers.isEmpty());
+            // never switched on by a (re-)pairing: the owner's earlier choice is kept, a first pairing starts off
+            autoOut[0] = ConfigEdits.autoApplyAfterPairing(now, keysVerified, source == Source.FILE, p.autoApplyRecipes);
+            return ConfigEdits.paired(now, wsUrl, linkCertF, hubName, trust, autoOut[0], nodeToken, Build.MODEL).text;
+        });
+        boolean auto = autoOut[0];
         GatewayPrefs.setEnabled(app, true);
         CoreHolder.reload(app); // restarts the service, or swaps a core held by same-device apps, or starts the service
         if (!GatewayService.running) app.startForegroundService(new android.content.Intent(app, GatewayService.class));
@@ -148,7 +153,7 @@ final class NodePairing {
         if (r.pending) m.append("; waiting for approval on the hub");
         if (pt.accepted.length() > 0) m.append("; trusting publisher key(s) ").append(join(pt.accepted));
         if (!pt.missing.isEmpty()) m.append("; the hub did not offer key(s) ").append(String.join(", ", pt.missing));
-        if (!auto) m.append("; automatic recipes off (enable them in the app once the publisher keys are trusted)");
+        m.append(auto ? "; automatic recipes on (kept from before)" : "; automatic recipes off (turn them on in the app's Settings)");
         say(app, m.toString());
         PairingProgress.publish(PairingProgress.current().paired(r.hubName, r.pending));
         ProvisioningFiles.writeStatus(app.getExternalFilesDir(null), new JSONObject().put("state", r.pending ? "pending" : "paired")
@@ -191,35 +196,45 @@ final class NodePairing {
         }
     }
 
-    /** Trusts publisher keys the user confirmed by fingerprint, then reloads. */
-    static void trustConfirmed(Context ctx, JSONArray keys) throws Exception {
+    /**
+     * Trusts publisher keys the user confirmed by fingerprint, then reloads. Returns whether gateway.conf now lists
+     * every one of them (read back after the write), so the caller can tell the person it stuck.
+     */
+    static boolean trustConfirmed(Context ctx, JSONArray keys) throws Exception {
         Context app = ctx.getApplicationContext();
-        ConfigEdits.Edit e = ConfigEdits.trustPublishers(readConf(app), keys, CoreHolder.vault(app).get(), Build.MODEL);
-        AndroidRecipeEnv.writeAtomically(confFile(app), e.text);
+        String vault = CoreHolder.vault(app).get();
+        String now = ConfFile.edit(confFile(app), cur -> ConfigEdits.trustPublishers(cur, keys, vault, Build.MODEL).text);
+        CoreHolder.reload(app);
+        return ConfigEdits.trusts(now, keys);
+    }
+
+    /** The owner switched automatic recipe application on or off in the app. */
+    static void setAutoApply(Context ctx, boolean on) throws Exception {
+        Context app = ctx.getApplicationContext();
+        String vault = CoreHolder.vault(app).get();
+        ConfFile.edit(confFile(app), cur -> ConfigEdits.set(cur, "autoApplyRecipes", on, vault, Build.MODEL).text);
         CoreHolder.reload(app);
     }
 
-    /** The user enabled automatic recipe application in the app. */
-    static void enableAutoApply(Context ctx) throws Exception {
-        Context app = ctx.getApplicationContext();
-        ConfigEdits.Edit e = ConfigEdits.set(readConf(app), "autoApplyRecipes", true, CoreHolder.vault(app).get(), Build.MODEL);
-        AndroidRecipeEnv.writeAtomically(confFile(app), e.text);
-        CoreHolder.reload(app);
-    }
+    /**
+     * Local reset ("Reset pairing" or a pairing-reset file): forgets token, pin and hub link, keeps the owner's
+     * automatic-recipes choice; {@code forgetPublishers} also drops the trusted publisher keys. Does not reload.
+     */
+    static void reset(Context ctx, String why) { reset(ctx, why, false); }
 
-    /** Local reset ("Reset pairing" or a pairing-reset file): forgets token, pin and hub link. Does not reload. */
-    static void reset(Context ctx, String why) {
+    static void reset(Context ctx, String why, boolean forgetPublishers) {
         Context app = ctx.getApplicationContext();
         CoreHolder.vault(app).clear();
         PublisherOffers.store(app).clear(); // offered publisher keys belong to the old pairing
+        GatewayActions.pairingReset(); // the next hub is asked for its publisher keys afresh
         try {
             File f = confFile(app);
-            if (f.isFile()) AndroidRecipeEnv.writeAtomically(f, ConfigEdits.resetPairing(readConf(app)));
+            if (f.isFile()) ConfFile.edit(f, cur -> ConfigEdits.resetPairing(cur, forgetPublishers));
         } catch (Exception e) {
             CoreHolder.log(app).line("pairing reset: cannot rewrite gateway.conf: " + e.getMessage());
         }
         ProvisioningFiles.writeStatus(app.getExternalFilesDir(null), "{\"state\":\"unpaired\"}");
-        say(app, "pairing reset (" + why + ")");
+        say(app, "pairing reset (" + why + (forgetPublishers ? "; trusted publisher keys forgotten" : "") + ")");
         PairingProgress.publish(PairingProgress.IDLE);
     }
 

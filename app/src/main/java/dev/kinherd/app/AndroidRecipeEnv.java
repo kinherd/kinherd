@@ -5,6 +5,7 @@ package dev.kinherd.app;
 import android.content.Context;
 import android.graphics.Bitmap;
 
+import dev.kinherd.app.config.ConfFile;
 import dev.kinherd.app.config.ConfigEdits;
 import dev.kinherd.app.model.PackageInstaller;
 import dev.kinherd.app.net.HttpBodies;
@@ -59,16 +60,26 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
 
     @Override public DeviceFacts device() { return DeviceFacts.of(NodeDevice.json(app)); }
 
+    /**
+     * The keys in gateway.conf now. Not the running core's copy: right after a Trust tap or a trust update the core
+     * is still being replaced, and a recipe checked in that window must already see the new key.
+     */
     @Override public TrustedPublishers publishers() {
-        GatewayCore c = CoreHolder.current();
-        return c == null ? TrustedPublishers.NONE : c.config.trustedPublishers;
+        try {
+            String t = ConfFile.read(new File(app.getExternalFilesDir(null), "gateway.conf"));
+            org.json.JSONArray a = t.isEmpty() ? null : new org.json.JSONObject(t).optJSONArray("trustedPublishers");
+            return a == null ? TrustedPublishers.NONE : TrustedPublishers.parse(a);
+        } catch (Exception e) {
+            GatewayCore c = CoreHolder.current();
+            return c == null ? TrustedPublishers.NONE : c.config.trustedPublishers;
+        }
     }
 
     @Override public String install(String id, String version) throws Exception {
         GatewayCore c = core();
         HubEndpoint h = hub(c);
         OkHttpClient http = OkHttpConnector.httpClient(h).newBuilder().readTimeout(5, TimeUnit.MINUTES).build();
-        return new PackageInstaller(http, h.httpBase(), h.token, CoreHolder.installedModels(app), c.config.trustedPublishers).install(id, version).note;
+        return new PackageInstaller(http, h.httpBase(), h.token, CoreHolder.installedModels(app), publishers()).install(id, version).note;
     }
 
     @Override public void saveTweaks(Recipe r, Recipe.ModelSpec m) {
@@ -77,18 +88,18 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
 
     @Override public String mergeConfig(Recipe r) throws Exception {
         File conf = new File(app.getExternalFilesDir(null), "gateway.conf");
-        String text = conf.isFile() ? new String(Files.readAllBytes(conf.toPath()), StandardCharsets.UTF_8) : "";
-        ConfigEdits.Edit e = ConfigEdits.mergeRecipe(text, r.config, CoreHolder.vault(app).get(), android.os.Build.MODEL);
-        if (!e.changed.isEmpty()) writeAtomically(conf, e.text);
+        String vault = CoreHolder.vault(app).get();
+        ConfigEdits.Edit[] out = new ConfigEdits.Edit[1];
+        ConfFile.edit(conf, text -> { // under the gateway.conf lock: a Trust written meanwhile is kept
+            out[0] = ConfigEdits.mergeRecipe(text, r.config, vault, android.os.Build.MODEL);
+            return out[0].changed.isEmpty() ? null : out[0].text;
+        });
+        ConfigEdits.Edit e = out[0];
         return "config " + (e.changed.isEmpty() ? "unchanged" : String.join(", ", e.changed))
                 + (e.ignored.isEmpty() ? "" : " (ignored " + String.join(", ", e.ignored) + ")");
     }
 
-    static void writeAtomically(File f, String text) throws IOException {
-        File tmp = new File(f.getPath() + ".tmp");
-        Files.write(tmp.toPath(), text.getBytes(StandardCharsets.UTF_8));
-        Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
-    }
+    static void writeAtomically(File f, String text) throws IOException { ConfFile.writeAtomically(f, text); }
 
     @Override public void reload() throws Exception {
         GatewayCore old = CoreHolder.current();

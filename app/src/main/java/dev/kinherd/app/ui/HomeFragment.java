@@ -83,6 +83,7 @@ public final class HomeFragment extends BaseFragment {
         Ui.visible(update, false);
         AppUpdater.get(requireContext()).state().observe(getViewLifecycleOwner(), this::bindUpdate);
         ConfirmDialog.onReset(this);
+        ConfirmDialog.onAutoApply(this, err -> snack(err == null ? getString(R.string.recipes_auto_enabled) : getString(R.string.settings_failed, err)));
         MarketRepository.get().observe(getViewLifecycleOwner(), m -> {
             refreshDone();
             if (last != null && getView() != null) bindModels(last); // price chips
@@ -111,7 +112,7 @@ public final class HomeFragment extends BaseFragment {
         int[] c = Ui.toneColors(banner, s.tone);
         ((MaterialCardView) banner).setCardBackgroundColor(c[0]);
         TextView title = banner.findViewById(R.id.banner_title), detail = banner.findViewById(R.id.banner_detail);
-        title.setText(Texts.bannerTitle(requireContext(), s.banner));
+        title.setText(Texts.bannerTitle(requireContext(), s));
         title.setTextColor(c[1]);
         String d = Texts.bannerDetail(requireContext(), s);
         detail.setText(d);
@@ -250,7 +251,7 @@ public final class HomeFragment extends BaseFragment {
         if (s.recipeError != null) body.append('\n').append(s.recipeError);
         Ui.cardBody(recipes, body);
         if (s.showEnableAutoApply) Ui.action(recipes, R.id.action_primary, R.layout.button_tonal, getString(R.string.recipes_enable_auto), R.drawable.ic_bolt,
-                x -> GatewayActions.enableAutoApply(requireContext(), err -> snack(err == null ? getString(R.string.recipes_auto_enabled) : getString(R.string.settings_failed, err))));
+                x -> ConfirmDialog.confirmAutoApply(this));
         else Ui.hideAction(recipes, R.id.action_primary);
         Ui.action(recipes, R.id.action_secondary, R.layout.button_text, getString(R.string.recipes_check), R.drawable.ic_refresh,
                 x -> GatewayActions.refreshRecipes(requireContext()));
@@ -271,7 +272,9 @@ public final class HomeFragment extends BaseFragment {
         Ui.chip(row.findViewById(R.id.recipe_chip), Texts.recipeChip(requireContext(), r.chip), Texts.recipeTone(r.chip),
                 r.chip == UiState.RecipeChip.APPLIED ? R.drawable.ic_check_circle : 0);
         StringBuilder d = new StringBuilder();
-        if (r.detail != null) d.append(r.detail);
+        String plain = Texts.recipeProblem(requireContext(), r.problem);
+        if (plain != null) d.append(plain);
+        if (r.detail != null) d.append(d.length() == 0 ? "" : "\n").append(plain == null ? r.detail : getString(R.string.details_prefix, r.detail));
         for (String p : r.prerequisites) d.append(d.length() == 0 ? "" : "\n").append(getString(R.string.recipe_prerequisite, p));
         for (String k : r.knownIssues) d.append(d.length() == 0 ? "" : "\n").append(getString(R.string.recipe_known_issue, k));
         TextView dt = row.findViewById(R.id.recipe_detail);
@@ -291,7 +294,7 @@ public final class HomeFragment extends BaseFragment {
                 p.serving ? UiState.Tone.GOOD : UiState.Tone.WARN, 0);
         Ui.cardBody(protections, p.serving ? null : getString(R.string.protections_explainer));
         new Ui.Rows(protections)
-                .add(getString(R.string.row_paused_because), p.serving || p.reasons.isEmpty() ? null : String.join("; ", p.reasons))
+                .add(getString(R.string.row_paused_because), p.serving ? null : Texts.pauseReasons(requireContext(), p))
                 .add(getString(R.string.row_resumes_in), !p.serving && p.resumeMinutes > 0 ? Formatters.duration(p.resumeMinutes * 60) : null)
                 .add(getString(R.string.row_rules), Texts.protectionRules(requireContext(), p))
                 .done();
@@ -303,7 +306,7 @@ public final class HomeFragment extends BaseFragment {
         Ui.chip(Ui.cardChip(direct), getString(d.enabled ? R.string.value_on : R.string.value_off),
                 d.enabled && d.serving ? UiState.Tone.GOOD : UiState.Tone.NEUTRAL, 0);
         String state = !d.enabled ? getString(R.string.direct_disabled) : d.serving ? getString(R.string.direct_serving)
-                : d.error != null ? d.error : getString(R.string.direct_idle);
+                : d.error != null ? Texts.directError(requireContext(), d.error) : getString(R.string.direct_idle);
         Ui.cardBody(direct, d.enabled ? null : getString(R.string.direct_explainer));
         new Ui.Rows(direct)
                 .add(getString(R.string.row_status), state)

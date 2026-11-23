@@ -189,6 +189,31 @@ public final class RecipeManager implements HubLink.Extension {
         for (Recipe r : due) enqueue(r);
     }
 
+    /** A failure only because the recipe's signing key was not trusted (yet): worth another try once trust changes. */
+    public static boolean untrustedKey(RecipeStore.Outcome o) {
+        return o != null && RecipeApplier.FAILED.equals(o.status) && o.notes != null && o.notes.startsWith(RecipeApplier.SIGNATURE_NOTE);
+    }
+
+    /**
+     * {@code trustedPublishers} changed (a Trust tap, or a signed trust update from the hub): recipes that failed only
+     * because their key was not trusted lose that outcome, so they show as not applied, and with automatic recipes on
+     * they are applied again at once. Runs on the worker, after anything already queued there (a trust frame first).
+     */
+    public void trustChanged() {
+        try {
+            worker.execute(() -> {
+                List<String> cleared = store.forget(RecipeManager::untrustedKey);
+                if (cleared.isEmpty()) return;
+                boolean auto = autoApply.getAsBoolean();
+                List<Recipe> due = new ArrayList<>();
+                synchronized (this) {
+                    if (auto) for (Entry x : entries) if (x.mismatch == null && cleared.contains(x.recipe.id)) due.add(x.recipe);
+                }
+                for (Recipe r : due) enqueue(r);
+            });
+        } catch (RejectedExecutionException ignored) {}
+    }
+
     /** Applies a listed recipe now (a tap), even if this version was applied or failed before. */
     public boolean apply(String recipeId) {
         Recipe r = null;

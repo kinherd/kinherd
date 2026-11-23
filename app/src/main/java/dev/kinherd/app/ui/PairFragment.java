@@ -54,6 +54,38 @@ public final class PairFragment extends BaseFragment {
         }
     });
 
+    /** The action waiting for the notification permission answer (whatever it is, the action goes ahead). */
+    private Runnable afterNotifications;
+
+    private final ActivityResultLauncher<String> notificationPermission = registerForActivityResult(new ActivityResultContracts.RequestPermission(), ok -> {
+        Runnable r = afterNotifications;
+        afterNotifications = null;
+        if (r != null) r.run();
+    });
+
+    /**
+     * Android 13+ phones and tablets: asks for notifications once, at the first pairing action and with its reason
+     * (serving status, and the pairing code while you approve), then runs {@code next}. TVs and earlier versions: at once.
+     */
+    private void withNotifications(Runnable next) {
+        android.content.SharedPreferences prefs = requireContext().getSharedPreferences("ui", android.content.Context.MODE_PRIVATE);
+        boolean need = android.os.Build.VERSION.SDK_INT >= 33 && !tv() && !prefs.getBoolean("notificationsAsked", false)
+                && requireContext().checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED;
+        if (!need) { next.run(); return; }
+        prefs.edit().putBoolean("notificationsAsked", true).apply();
+        new MaterialAlertDialogBuilder(requireContext())
+                .setIcon(R.drawable.ic_stat_gateway)
+                .setTitle(R.string.notifications_rationale_title)
+                .setMessage(R.string.notifications_rationale_body)
+                .setPositiveButton(R.string.camera_rationale_allow, (d, w) -> {
+                    afterNotifications = next;
+                    notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS);
+                })
+                .setNegativeButton(R.string.notifications_rationale_skip, (d, w) -> next.run())
+                .setOnCancelListener(d -> next.run())
+                .show();
+    }
+
     @Override public View onCreateView(@NonNull LayoutInflater inf, @Nullable ViewGroup parent, @Nullable Bundle saved) {
         return inf.inflate(R.layout.fragment_pair, parent, false);
     }
@@ -69,18 +101,17 @@ public final class PairFragment extends BaseFragment {
         pairButton = v.findViewById(R.id.pair_button);
         deviceButton = v.findViewById(R.id.device_code_button);
         findButton = v.findViewById(R.id.find_hub_button);
-        super.onViewCreated(v, saved);
-        if (saved == null) hub.setText(R.string.brand_default_hub);
+        super.onViewCreated(v, saved); // the hub field starts empty (an example only as placeholder, never as text)
 
         View scan = v.findViewById(R.id.scan_card);
         if (scan != null) {
             boolean camera = requireContext().getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY);
             Ui.visible(scan, camera);
-            scan.setOnClickListener(x -> askCamera());
+            scan.setOnClickListener(x -> withNotifications(this::askCamera));
             Ui.focusable(scan);
         }
-        pairButton.setOnClickListener(x -> submit());
-        deviceButton.setOnClickListener(x -> deviceFlow());
+        pairButton.setOnClickListener(x -> withNotifications(this::submit));
+        deviceButton.setOnClickListener(x -> withNotifications(this::deviceFlow));
         if (findButton != null) findButton.setOnClickListener(x -> findHubs());
         v.findViewById(R.id.progress_cancel).setOnClickListener(x -> GatewayActions.cancelPairing());
         code.setOnEditorActionListener((t, action, ev) -> {
@@ -90,7 +121,7 @@ public final class PairFragment extends BaseFragment {
         });
         clearErrorOnEdit(hub, hubLayout);
         clearErrorOnEdit(code, codeLayout);
-        if (saved == null && tv()) code.requestFocus(); // hub is pre-filled; the code is what to type
+        if (saved == null && tv()) hub.requestFocus(); // the remote starts on the first field to type
     }
 
     private static void clearErrorOnEdit(TextInputEditText e, TextInputLayout l) {
@@ -182,7 +213,7 @@ public final class PairFragment extends BaseFragment {
     private void showInputError(String raw) {
         Problems.Pairing k = Problems.pairing(raw);
         String msg = Texts.pairingProblem(requireContext(), k);
-        if (k == Problems.Pairing.INVALID_HUB) { hubLayout.setError(msg); hub.requestFocus(); }
+        if (k == Problems.Pairing.INVALID_HUB || k == Problems.Pairing.EXAMPLE_HUB) { hubLayout.setError(msg); hub.requestFocus(); }
         else if (k == Problems.Pairing.INVALID_CODE) { codeLayout.setError(msg); code.requestFocus(); }
         else showProblem(msg, raw);
     }

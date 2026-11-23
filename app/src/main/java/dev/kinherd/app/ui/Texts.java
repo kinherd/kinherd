@@ -25,9 +25,17 @@ public final class Texts {
         return c.getString(R.string.a_hub);
     }
 
+    /** The banner title for {@code s}: "Paused: screen on" names the first protection that pauses the device. */
+    public static String bannerTitle(Context c, UiState s) {
+        if (s.banner == UiState.Banner.PROTECTED && s.protections != null && s.protections.codes != null && !s.protections.codes.isEmpty())
+            return c.getString(R.string.home_banner_protected_because, pauseReason(c, s.protections.codes.get(0)));
+        return bannerTitle(c, s.banner);
+    }
+
     public static String bannerTitle(Context c, UiState.Banner b) {
         switch (b) {
             case SERVING: return c.getString(R.string.home_banner_serving);
+            case PROTECTED: return c.getString(R.string.home_banner_protected);
             case PENDING: return c.getString(R.string.home_banner_pending);
             case CONNECTING: return c.getString(R.string.home_banner_connecting);
             case RECONNECTING: return c.getString(R.string.home_banner_reconnecting);
@@ -45,6 +53,14 @@ public final class Texts {
         String hub = s.connection == null ? c.getString(R.string.a_hub) : hubLabel(c, s.connection.hubName, s.connection.hubHost);
         switch (s.banner) {
             case SERVING: return c.getString(R.string.home_banner_serving_detail, hub);
+            case PROTECTED: {
+                String rules = s.protections == null ? null : protectionRules(c, s.protections);
+                String d = rules == null ? c.getString(R.string.home_banner_protected_detail_plain, hub)
+                        : c.getString(R.string.home_banner_protected_detail, hub, rules);
+                if (s.protections != null && s.protections.resumeMinutes > 0)
+                    d += " " + c.getString(R.string.home_banner_protected_resumes, Formatters.duration(s.protections.resumeMinutes * 60));
+                return d;
+            }
             case PENDING: return c.getString(R.string.home_banner_pending_detail, hub);
             case CONNECTING: return c.getString(R.string.home_banner_connecting_detail, hub);
             case RECONNECTING: {
@@ -69,7 +85,7 @@ public final class Texts {
             case RECONNECTING: return R.drawable.ic_sync;
             case NO_NETWORK: return R.drawable.ic_cloud_off;
             case TOKEN_REJECTED: return R.drawable.ic_link_off;
-            case PAUSED: return R.drawable.ic_pause_circle;
+            case PAUSED: case PROTECTED: return R.drawable.ic_pause_circle;
             default: return R.drawable.ic_error;
         }
     }
@@ -115,9 +131,11 @@ public final class Texts {
             case RATE_LIMITED: return c.getString(R.string.pairing_problem_rate_limited);
             case UNREACHABLE: return c.getString(R.string.pairing_problem_unreachable);
             case DENIED: return c.getString(R.string.pairing_problem_denied);
+            case DEVICE_LIMIT: return c.getString(R.string.pairing_problem_device_limit);
             case EXPIRED: return c.getString(R.string.pairing_problem_expired);
             case OTHER_HUB: return c.getString(R.string.pairing_problem_other_hub);
             case INVALID_HUB: return c.getString(R.string.pairing_problem_invalid_hub);
+            case EXAMPLE_HUB: return c.getString(R.string.pairing_problem_example_hub);
             case INVALID_CODE: return c.getString(R.string.pairing_problem_invalid_code);
             case CANCELLED: return c.getString(R.string.pairing_problem_cancelled);
             case DECLINED: return c.getString(R.string.pairing_problem_declined);
@@ -166,6 +184,17 @@ public final class Texts {
         }
     }
 
+    /** A failed recipe in plain words, or null when there is nothing better than the notes to say. */
+    public static String recipeProblem(Context c, UiState.RecipeProblem p) {
+        switch (p) {
+            case UNTRUSTED_KEY: return c.getString(R.string.recipe_problem_untrusted_key);
+            case NOT_READY: return c.getString(R.string.recipe_problem_not_ready);
+            case DOWNLOAD: return c.getString(R.string.recipe_problem_download);
+            case OTHER: return c.getString(R.string.recipe_problem_other);
+            default: return null;
+        }
+    }
+
     public static UiState.Tone recipeTone(UiState.RecipeChip k) {
         switch (k) {
             case APPLIED: return UiState.Tone.GOOD;
@@ -197,6 +226,33 @@ public final class Texts {
         if ("true".equals(boolText)) return c.getString(R.string.value_on);
         if ("false".equals(boolText)) return c.getString(R.string.value_off);
         return boolText;
+    }
+
+    /** The direct listener's failure: a port another app holds in plain words, anything else as reported. */
+    public static String directError(Context c, String error) {
+        String p = dev.kinherd.app.direct.DirectNode.PORT_IN_USE;
+        if (error.startsWith(p)) return c.getString(R.string.direct_port_in_use, error.substring(p.length()));
+        return error;
+    }
+
+    /** One pause reason in the owner's words ("screen on", "on battery"). */
+    public static String pauseReason(Context c, dev.kinherd.app.lifecycle.OwnerProtections.Reason r) {
+        switch (r) {
+            case ON_BATTERY: return c.getString(R.string.pause_reason_battery);
+            case WARM: return c.getString(R.string.pause_reason_warm);
+            case METERED: return c.getString(R.string.pause_reason_metered);
+            case SCREEN_ON: return c.getString(R.string.pause_reason_screen_on);
+            case SCREEN_RECENTLY_OFF: return c.getString(R.string.pause_reason_screen_recently_off);
+            default: return c.getString(R.string.pause_reason_starting);
+        }
+    }
+
+    /** All pause reasons, "screen on; on battery" (the English ones from the node when no codes are known). */
+    public static String pauseReasons(Context c, UiState.ProtectionsCard p) {
+        if (p.codes == null || p.codes.isEmpty()) return p.reasons == null || p.reasons.isEmpty() ? null : String.join("; ", p.reasons);
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (dev.kinherd.app.lifecycle.OwnerProtections.Reason r : p.codes) out.add(pauseReason(c, r));
+        return String.join("; ", out);
     }
 
     /** "charging · screen off 5 min · pause when moderate · no mobile data". */

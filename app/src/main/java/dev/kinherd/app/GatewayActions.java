@@ -156,6 +156,10 @@ public final class GatewayActions {
         OfferedPublisherKeys store = PublisherOffers.store(app);
         GatewayCore c = CoreHolder.current();
         boolean linked = c != null && c.config.hubLink != null;
+        if (linked && c.hubLink != null && c.hubLink.status().pending) { // asked again by linkApproved()
+            CoreHolder.log(app).line("pairing: no trusted publisher; asking the hub for its keys once it approves this device");
+            return PublisherRecovery.Result.PENDING_APPROVAL;
+        }
         if (!PublisherRecovery.shouldFetch(NodePairing.isPaired(app), NodePairing.headless(app, null), linked, trusted.size(),
                 store.entries().size(), RECOVERY_TRIED.get(), force)) return PublisherRecovery.Result.SKIPPED;
         dev.kinherd.app.ui.MarketRepository.Response r;
@@ -163,6 +167,10 @@ public final class GatewayActions {
         catch (java.io.IOException e) {
             CoreHolder.log(app).line("pairing: no trusted publisher; cannot ask the hub for its keys now: " + e.getMessage());
             return PublisherRecovery.Result.OFFLINE; // tried again at the next start
+        }
+        if (PublisherRecovery.pendingApproval(r.code, r.body)) { // not counted: asked again by linkApproved()
+            CoreHolder.log(app).line("pairing: no trusted publisher; the hub has not approved this device yet, asking again once it does");
+            return PublisherRecovery.Result.PENDING_APPROVAL;
         }
         RECOVERY_TRIED.set(true);
         JSONArray keys;
@@ -183,6 +191,17 @@ public final class GatewayActions {
         CoreHolder.log(app).line("pairing: no trusted publisher; the hub offers " + keys.length() + " key(s), asking for confirmation");
         confirmKeys(ask);
         return PublisherRecovery.Result.OFFERED;
+    }
+
+    /** A pairing reset: the next hub is asked for its publisher keys again, even in this process. */
+    static void pairingReset() { RECOVERY_TRIED.set(false); }
+
+    /**
+     * The hub link reports this device approved (a welcome without "pending", or the approval frame): offers and the
+     * publisher-key question that had to wait for the approval are taken up now.
+     */
+    static void linkApproved(Context ctx) {
+        reofferPublisherKeys(ctx);
     }
 
     /**
@@ -248,12 +267,18 @@ public final class GatewayActions {
                 JSONObject k = (JSONObject) p.handle;
                 String keyId = k.optString("keyId");
                 if (accepted) IO.execute(() -> {
-                    try {
-                        NodePairing.trustConfirmed(app, new JSONArray().put(k));
+                    String why;
+                    try { why = NodePairing.trustConfirmed(app, new JSONArray().put(k)) ? null : "gateway.conf does not list it after the write"; }
+                    catch (Exception e) { why = e.getMessage() == null ? e.toString() : e.getMessage(); }
+                    if (why == null) {
                         PublisherOffers.store(app).answered(keyId, true); // only once gateway.conf trusts it
-                        NodePairing.status = "Trusting key " + keyId;
+                        NodePairing.say(app, "publisher key " + keyId + " trusted on screen");
+                        notice(app.getString(R.string.trust_done, keyId));
+                        CoreHolder.recipes(app).trustChanged(); // recipes refused for this key are checked again
+                    } else {
+                        NodePairing.say(app, "could not trust publisher key " + keyId + ": " + why); // stays pending: asked again
+                        notice(app.getString(R.string.trust_failed, keyId, why));
                     }
-                    catch (Exception e) { NodePairing.status = "Could not trust the key: " + e.getMessage(); }
                     GatewayMonitor.get().refresh();
                 });
                 else IO.execute(() -> {
@@ -265,6 +290,23 @@ public final class GatewayActions {
             }
         }
     }
+
+    // ---- one-line results for the person (a Snackbar on whatever screen is open) ----
+
+    /** A short result message; {@code id} increases, so a screen shows each one once. */
+    public static final class Notice {
+        public final long id;
+        public final String text;
+        Notice(long id, String text) { this.id = id; this.text = text; }
+    }
+
+    private static final AtomicLong NOTICE_IDS = new AtomicLong();
+    private static final MutableLiveData<Notice> NOTICE = new MutableLiveData<>();
+
+    /** The latest result message (Trust, …), or null. */
+    public static LiveData<Notice> notices() { return NOTICE; }
+
+    static void notice(String text) { NOTICE.postValue(new Notice(NOTICE_IDS.incrementAndGet(), text)); }
 
     // ---- debug UI preview: fake prompts, and every action a no-op ----
 
@@ -292,6 +334,7 @@ public final class GatewayActions {
      * empty code starts the device authorization flow. Throws on input the payload parser refuses.
      */
     public static void pairWithCode(Context ctx, String hub, String codeOrJson) {
+        if (codeOrJson == null || !codeOrJson.trim().startsWith("{")) PairingPayload.requireTypedHub(hub);
         pair(ctx.getApplicationContext(), PairingPayload.fromInput(hub, codeOrJson), NodePairing.Source.IN_APP);
     }
 
@@ -315,6 +358,7 @@ public final class GatewayActions {
 
     /** "Show me a code": device authorization against {@code hub}. */
     public static void pairWithDeviceCode(Context ctx, String hub) {
+        PairingPayload.requireTypedHub(hub);
         pair(ctx.getApplicationContext(), PairingPayload.deviceFlow(hub), NodePairing.Source.IN_APP);
     }
 
@@ -405,12 +449,14 @@ public final class GatewayActions {
         });
     }
 
-    /** "Reset pairing" in the app (after the destructive confirmation). */
-    public static void resetPairing(Context ctx, Runnable done) {
+    /** "Reset pairing" in the app (after the destructive confirmation); {@code forgetKeys}: also the trusted publisher keys. */
+    public static void resetPairing(Context ctx, Runnable done) { resetPairing(ctx, false, done); }
+
+    public static void resetPairing(Context ctx, boolean forgetKeys, Runnable done) {
         Context app = ctx.getApplicationContext();
         if (preview) { post(done); return; }
         IO.execute(() -> {
-            NodePairing.reset(app, "in the app");
+            NodePairing.reset(app, "in the app", forgetKeys);
             CoreHolder.reload(app);
             post(done);
         });
@@ -469,8 +515,8 @@ public final class GatewayActions {
         IO.execute(() -> {
             String err = null;
             try {
-                ConfigEdits.Edit e = ConfigEdits.set(NodePairing.readConf(app), key, value, CoreHolder.vault(app).get(), Build.MODEL);
-                AndroidRecipeEnv.writeAtomically(NodePairing.confFile(app), e.text);
+                String vault = CoreHolder.vault(app).get();
+                dev.kinherd.app.config.ConfFile.edit(NodePairing.confFile(app), cur -> ConfigEdits.set(cur, key, value, vault, Build.MODEL).text);
                 CoreHolder.log(app).line("settings: " + key + " = " + value + " (in the app)");
                 CoreHolder.reload(app);
             } catch (Exception e) {
@@ -481,15 +527,16 @@ public final class GatewayActions {
         });
     }
 
-    public static void enableAutoApply(Context ctx, Consumer<String> done) {
+    /** The owner turned automatic recipes on (after the confirmation) or off. {@code done}: null on success, else why. */
+    public static void setAutoApply(Context ctx, boolean on, Consumer<String> done) {
         Context app = ctx.getApplicationContext();
         if (preview) return;
         IO.execute(() -> {
             String err = null;
-            try { NodePairing.enableAutoApply(app); NodePairing.status = "Automatic recipes enabled"; }
-            catch (Exception e) { err = e.getMessage(); NodePairing.status = "Could not enable automatic recipes: " + err; }
+            try { NodePairing.setAutoApply(app, on); NodePairing.say(app, "automatic recipes " + (on ? "on" : "off") + " (in the app)"); }
+            catch (Exception e) { err = e.getMessage(); NodePairing.say(app, "could not turn automatic recipes " + (on ? "on" : "off") + ": " + err); }
             String r = err;
-            MAIN.post(() -> { if (done != null) done.accept(r); });
+            MAIN.post(() -> { if (done != null) done.accept(r); GatewayMonitor.get().refresh(); });
         });
     }
 

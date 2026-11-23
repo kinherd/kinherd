@@ -49,6 +49,22 @@ public final class DirectNode {
 
     public String error() { return error; }
 
+    /** The {@link #stopped} reason prefix for a port another app holds (the UI turns it into plain words). */
+    public static final String PORT_IN_USE = "port in use: ";
+
+    /** Whether a bind failure means another app already listens on the port (EADDRINUSE). */
+    public static boolean portInUse(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof java.net.BindException) return true;
+            String m = t.getMessage();
+            if (m != null && (m.contains("EADDRINUSE") || m.contains("Address already in use"))) return true;
+        }
+        return false;
+    }
+
+    /** Wait before bind attempt {@code n} (0-based) after a failure: 15 s, doubling, at most 10 min. */
+    public static long retryDelayMs(int attempt) { return Math.min(10 * 60_000L, 15_000L << Math.max(0, Math.min(attempt, 6))); }
+
     /** {@code 192.168.10.7}, 24 → {@code 192.168.10.0/24}. */
     public static String subnet(String ipv4, int prefix) {
         String[] p = ipv4.split("\\.");

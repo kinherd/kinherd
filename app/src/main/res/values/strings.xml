@@ -25,22 +25,22 @@
     <string name="welcome_feature_run_title">Runs AI on this device</string>
     <string name="welcome_feature_run_body">Your hub sends jobs such as photo search or tagging. This device runs the model on its own chip and sends back the result.</string>
     <string name="welcome_feature_privacy_title">Private by design</string>
-    <string name="welcome_feature_privacy_body">Images are processed here and then discarded. Only results go back to your hub. No accounts, ads or analytics.</string>
+    <string name="welcome_feature_privacy_body">Images are processed here and then discarded. Only results go back to your hub. The app itself has no ads or analytics; your account lives on your own hub or on Kinherd Cloud.</string>
     <string name="welcome_feature_signed_title">Only signed software</string>
     <string name="welcome_feature_signed_body">Models and tuning recipes are installed only when signed by a publisher you trust.</string>
     <string name="welcome_cta">Pair with your hub</string>
-    <string name="welcome_footnote">You need a pairing code from your hub. On the hub dashboard, open Add device and create one.</string>
+    <string name="welcome_footnote">You need a pairing code. Home hub: open Add device on its dashboard. Kinherd Cloud: open Devices and choose Pair a device.</string>
 
     <!-- Pair -->
     <string name="pair_title">Pair with your hub</string>
     <string name="pair_intro">Choose how to connect. Pairing takes under a minute.</string>
     <string name="pair_scan_title">Scan QR code</string>
-    <string name="pair_scan_body">Point the camera at the QR code on your hub\'s Add device page.</string>
+    <string name="pair_scan_body">Point the camera at the QR code on your hub\'s Add device page, or on Devices in your Kinherd Cloud account.</string>
     <string name="pair_scan_prompt">Scan the pairing QR code shown by your hub</string>
     <string name="pair_manual_title">Enter a pairing code</string>
-    <string name="pair_manual_body">Type the hub address and the 8-character code it shows.</string>
+    <string name="pair_manual_body">Type your hub\'s address and the 8-character code it shows.</string>
     <string name="pair_hub_label">Hub address</string>
-    <string name="pair_hub_helper">For example ai.example.com</string>
+    <string name="pair_hub_helper">The address of your home hub or Kinherd Cloud, as shown next to the pairing code</string>
     <string name="pair_code_label">Pairing code</string>
     <string name="pair_code_helper">8 letters or digits, e.g. K7TQ-3MZA</string>
     <string name="pair_submit">Pair</string>
@@ -54,14 +54,14 @@
     <string name="pair_find_confirm_yes">It matches</string>
     <string name="pair_find_chosen">Pairing with the hub at %1$s (fingerprint confirmed). Enter the code, or choose Show me a code.</string>
     <string name="pair_device_code_title">No code? Show one here</string>
-    <string name="pair_device_code_body">This device shows a short code. You approve it on the hub dashboard.</string>
+    <string name="pair_device_code_body">This device shows a short code. You approve it on your hub or in your Kinherd Cloud account.</string>
     <string name="pair_device_code_button">Show me a code instead</string>
     <string name="pair_contacting">Contacting %1$s…</string>
     <string name="pair_code_required">Enter the pairing code, or choose Show me a code instead.</string>
     <string name="pair_tv_steps_title">How it works</string>
-    <string name="pair_tv_step1">1. On your hub dashboard, open Add device and create a code.</string>
+    <string name="pair_tv_step1">1. On your hub dashboard (Add device) or in your Kinherd Cloud account (Devices), create a pairing code.</string>
     <string name="pair_tv_step2">2. Type the hub address and the code here with your remote.</string>
-    <string name="pair_tv_step3">3. Approve this device on the hub when asked.</string>
+    <string name="pair_tv_step3">3. Approve this device when asked.</string>
     <string name="pair_error_title">Pairing didn\'t work</string>
 
     <!-- Camera rationale -->
@@ -70,17 +70,23 @@
     <string name="camera_rationale_allow">Continue</string>
     <string name="camera_denied">Camera access is off. Enter the code by hand instead.</string>
 
+    <string name="notifications_rationale_title">Allow notifications?</string>
+    <string name="notifications_rationale_body">They show whether this device is serving, and your pairing code while you approve it. Nothing else.</string>
+    <string name="notifications_rationale_skip">Not now</string>
+
     <!-- Pairing problems (plain words) -->
     <string name="pairing_problem_code_rejected">The hub didn\'t accept that code. It may be mistyped, already used or expired. Create a new code on the hub and try again.</string>
     <string name="pairing_problem_rate_limited">Too many attempts. Wait a minute, then try again.</string>
     <string name="pairing_problem_unreachable">Couldn\'t reach the hub. Check the address and this device\'s internet connection.</string>
-    <string name="pairing_problem_denied">An admin denied this device on the hub.</string>
+    <string name="pairing_problem_denied">This device was not approved. Ask whoever runs the hub, or approve it yourself in your account, then try again.</string>
     <string name="pairing_problem_expired">The code expired before it was approved. Start again to get a new one.</string>
     <string name="pairing_problem_other_hub">This device is already paired with a different hub. Reset pairing in Settings first to switch hubs.</string>
-    <string name="pairing_problem_invalid_hub">That hub address doesn\'t look right. It must be an https:// address, like ai.example.com.</string>
+    <string name="pairing_problem_invalid_hub">Enter your hub\'s address, the one shown next to the pairing code. It must be an https:// address.</string>
     <string name="pairing_problem_invalid_code">That code doesn\'t look right. Codes are 4–32 letters or digits.</string>
     <string name="pairing_problem_cancelled">Pairing cancelled.</string>
     <string name="pairing_problem_declined">Pairing request declined.</string>
+    <string name="pairing_problem_device_limit">This account has reached its device limit. Remove a device you no longer use in your account, then try again.</string>
+    <string name="pairing_problem_example_hub">That is an example address. Enter your own hub\'s address, the one shown next to the pairing code.</string>
     <string name="pairing_problem_other">Something went wrong while pairing.</string>
     <string name="pairing_refused">Pairing refused: %1$s</string>
 
@@ -100,12 +106,12 @@
 
     <!-- Waiting for approval -->
     <string name="waiting_title">Waiting for approval</string>
-    <string name="waiting_body">Paired with %1$s. An admin now approves this device on the hub: open Nodes on the dashboard and compare the details below before approving.</string>
+    <string name="waiting_body">Paired with %1$s. Approve this device on the hub (Nodes on a home hub\'s dashboard, Devices in Kinherd Cloud) and compare the details below before approving.</string>
     <string name="waiting_this_device">This device</string>
     <string name="waiting_connecting">Connecting to the hub…</string>
-    <string name="waiting_connected">Connected · waiting for the admin</string>
+    <string name="waiting_connected">Connected · waiting for approval</string>
     <string name="waiting_reset">Cancel and reset pairing</string>
-    <string name="waiting_progress_description">Waiting for the hub admin</string>
+    <string name="waiting_progress_description">Waiting for approval on the hub</string>
 
     <!-- Confirm hub (intent / provisioning) -->
     <string name="confirm_pair_title">Pair with %1$s?</string>
@@ -116,7 +122,7 @@
     <string name="confirm_pair_cert_none">Not pinned (the hub uses a public certificate)</string>
     <string name="confirm_pair_keys">Publisher keys</string>
     <string name="confirm_pair_keys_none">No publisher keys listed</string>
-    <string name="confirm_pair_device_flow">No code: an admin approves this device on the hub.</string>
+    <string name="confirm_pair_device_flow">No code: you (or the hub\'s owner) approve this device on the hub.</string>
     <string name="confirm_pair_warning">Only continue if you started this pairing yourself.</string>
     <string name="confirm_pair_accept">Pair</string>
 
@@ -127,7 +133,7 @@
     <string name="confirm_reset_keep">Keep pairing</string>
 
     <string name="trust_key_title">Trust this publisher key?</string>
-    <string name="trust_key_body">The hub offers a key that signs recipes and model packages. Compare the fingerprint with the one the hub\'s owner published. Anything signed with it will be accepted.</string>
+    <string name="trust_key_body">The hub offers a publisher key. Whoever holds it can install recipes (tested settings) and models on this device, so trust it only if you know who runs the hub. If the hub or its project shows this key\'s fingerprint, compare it first.</string>
     <string name="trust_key_id">Key ID</string>
     <string name="trust_key_fingerprint">SHA-256 fingerprint</string>
     <string name="trust_key_accept">Trust</string>
@@ -136,18 +142,37 @@
     <string name="settings_offered_keys">Publisher keys offered by the hub</string>
     <string name="settings_offered_keys_ask">None trusted yet. Ask the hub for its keys</string>
     <string name="keys_ask_none">The hub doesn\'t offer any publisher key</string>
+    <string name="keys_ask_pending">This device isn\'t approved on the hub yet. It asks for the keys again as soon as it is.</string>
     <string name="keys_ask_offline">Couldn\'t reach the hub. Try again when it\'s online</string>
     <string name="keys_ask_refused">The hub didn\'t send its publisher keys</string>
     <string name="keys_ask_skipped">Nothing to ask the hub right now</string>
 
     <string name="reset_title">Reset pairing?</string>
-    <string name="reset_body">This device forgets its hub, token and pinned certificate, and stops serving until it is paired again. The hub keeps its record until you remove it there.</string>
+    <string name="reset_body">This device forgets its hub, token and pinned certificate, and stops serving until it is paired again. Your automatic-recipes choice is kept. Choose Reset and forget keys to also stop trusting the old hub\'s publisher keys. The hub (or your account\'s Devices page) keeps this device listed until you remove it there.</string>
     <string name="reset_accept">Reset pairing</string>
     <string name="reset_done">Pairing reset</string>
+    <string name="reset_done_keys">Pairing reset; trusted publisher keys forgotten</string>
+    <string name="reset_forget_keys">Reset and forget keys</string>
+    <string name="auto_confirm_title">Apply recipes automatically?</string>
+    <string name="auto_confirm_body">Recipes signed with a publisher key you trust are installed and tested as soon as the hub sends them, without asking you first. You can switch this off again in Settings.</string>
+    <string name="auto_confirm_accept">Turn on</string>
 
     <!-- Home -->
     <string name="home_banner_serving">Serving</string>
     <string name="home_banner_serving_detail">Connected to %1$s and ready for jobs</string>
+    <string name="trust_done">Key %1$s trusted. Recipes signed with it are checked again.</string>
+    <string name="trust_failed">Couldn\'t trust key %1$s: %2$s. It will be offered again.</string>
+    <string name="home_banner_protected">Paused by your protections</string>
+    <string name="home_banner_protected_because">Paused: %1$s</string>
+    <string name="home_banner_protected_detail">Connected to %1$s. Takes jobs only while: %2$s.</string>
+    <string name="home_banner_protected_detail_plain">Connected to %1$s. Takes jobs again once your protections allow it.</string>
+    <string name="home_banner_protected_resumes">Resumes in %1$s.</string>
+    <string name="pause_reason_starting">checking the device</string>
+    <string name="pause_reason_battery">on battery</string>
+    <string name="pause_reason_warm">device is warm</string>
+    <string name="pause_reason_metered">on mobile data</string>
+    <string name="pause_reason_screen_on">screen on</string>
+    <string name="pause_reason_screen_recently_off">screen just turned off</string>
     <string name="home_banner_pending">Waiting for approval</string>
     <string name="home_banner_pending_detail">Approve this device on %1$s to start receiving jobs</string>
     <string name="home_banner_connecting">Connecting…</string>
@@ -213,6 +238,7 @@
     <string name="direct_explainer">Apps on your home network can call this device directly, without the round trip through the hub.</string>
     <string name="direct_serving">Listening</string>
     <string name="direct_idle">Waiting for Wi-Fi or Ethernet</string>
+    <string name="direct_port_in_use">Port %1$s is used by another app (an older version of this app?). Change the direct port in Settings; this device keeps trying.</string>
     <string name="direct_disabled">Turned off. Turn on in Settings.</string>
     <string name="row_endpoint">Endpoint</string>
     <string name="row_port">Port</string>
@@ -250,6 +276,10 @@
     <string name="recipe_chip_applied">Applied</string>
     <string name="recipe_chip_update">Update available</string>
     <string name="recipe_chip_failed">Failed</string>
+    <string name="recipe_problem_untrusted_key">Signed by a publisher key this device doesn\'t trust yet. Review the hub\'s publisher keys in Settings; once you trust it, the recipe is checked again.</string>
+    <string name="recipe_problem_not_ready">The app was restarting when this recipe ran. Tap Apply to try again.</string>
+    <string name="recipe_problem_download">A model for this recipe couldn\'t be downloaded or checked. Tap Apply to try again.</string>
+    <string name="recipe_problem_other">This recipe couldn\'t be applied. Tap Apply to try again.</string>
     <string name="recipe_chip_applying">Applying</string>
     <string name="recipe_chip_queued">Queued</string>
     <string name="recipe_chip_not_applied">Not applied</string>
@@ -283,6 +313,7 @@
     <string name="update_checking">Checking the hub for updates…</string>
     <string name="update_found">Update %1$s is available. Go back to the home screen to install it</string>
     <string name="update_none">This is the latest version</string>
+    <string name="update_none_here">No updates here: this hub doesn\'t publish app updates. Update the app the way you installed it.</string>
     <string name="update_check_failed">Could not check for updates: %1$s</string>
     <string name="update_install">Download and install</string>
     <string name="update_downloading">Downloading… %1$d of %2$d MB</string>
@@ -424,7 +455,7 @@
     <string name="settings_version">Version</string>
     <string name="settings_version_check">Select to check for updates</string>
     <string name="settings_licences">Open-source licences</string>
-    <string name="settings_saved">Saved. Restarting the gateway…</string>
+    <string name="settings_saved">Saved. Restarting…</string>
     <string name="settings_failed">Couldn\'t save: %1$s</string>
     <string name="settings_needs_pairing">Pair with a hub to change this.</string>
 

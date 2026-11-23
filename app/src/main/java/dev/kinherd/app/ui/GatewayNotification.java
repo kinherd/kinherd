@@ -61,7 +61,7 @@ public final class GatewayNotification {
     /** Equality key over everything {@link #build} shows, so the service re-posts only on a visible change. */
     public static String key(Context ctx, UiState s) {
         Content c = content(s);
-        return c.banner + "|" + c.pauseAction + "|" + (s == null ? "" : detail(ctx, s)) + "|" + stats(ctx, c);
+        return c.banner + "|" + (s == null ? "" : Texts.bannerTitle(ctx, s)) + "|" + c.pauseAction + "|" + (s == null ? "" : detail(ctx, s)) + "|" + stats(ctx, c);
     }
 
     public static void ensureChannel(Context ctx) {
@@ -75,7 +75,7 @@ public final class GatewayNotification {
     /** The notification for state {@code s} (null: still starting). */
     public static Notification build(Context ctx, UiState s) {
         Content c = content(s);
-        String title = Texts.bannerTitle(ctx, c.banner);
+        String title = s == null ? Texts.bannerTitle(ctx, c.banner) : Texts.bannerTitle(ctx, s);
         String detail = s == null ? ctx.getString(R.string.home_banner_starting_detail) : detail(ctx, s);
         Intent open = new Intent(ctx, dev.kinherd.app.MainActivity.class)
                 .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);

@@ -247,9 +247,11 @@ The hub pushes `{"type":"recipes","recipes":[…]}` after the hello and when rec
    and `{"type":"recipeStatus","recipe","version","status":"applied"|"failed"|"skipped","notes"}`. Frames wait in
    an outbox while the link is down (the reload drops it) and go out after the next welcome.
 
-`autoApplyRecipes` is written by pairing: `true` only when the publisher keys were verified out of band (listed in
-the payload, given in a provisioning file, or already configured) and the pairing was started in the app or by a
-provisioning file; otherwise **Enable automatic recipes** in the app turns it on. Steps already done are not
+`autoApplyRecipes` is the owner's choice, and pairing never switches it on: a first pairing starts with it off, a
+re-pairing (also after **Reset pairing**, which keeps it) keeps the previous value, and only a provisioning file
+that says `"autoApplyRecipes": true` (honoured when its publisher keys verified out of band) turns it on for a
+headless device. In the app, **Apply recipes automatically** (Settings, or the recipes card) turns it on after a
+confirmation, and Settings turns it off again. Steps already done are not
 rolled back when a later one fails; the notes say how far it got.
 
 ### 7.3 Without pairing

@@ -11,8 +11,8 @@
 <resources>
     <string name="brand_name" translatable="false">Kinherd</string>
     <string name="app_name" translatable="false">@string/brand_name</string>
-    <!-- Hub address pre-filled in the manual pairing form. -->
-    <string name="brand_default_hub" translatable="false">https://hub.example.com</string>
+    <!-- Placeholder shown (never pre-filled as text) in the empty hub address field. -->
+    <string name="brand_hub_placeholder" translatable="false">hub.example.com</string>
     <!-- Where "Learn more" points. -->
     <string name="brand_support_url" translatable="false">https://hub.example.com</string>
 

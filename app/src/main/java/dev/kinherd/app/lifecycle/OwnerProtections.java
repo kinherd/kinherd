@@ -13,7 +13,8 @@ import java.util.List;
  * Owner protections: when a node serves at all, so that lending the device to the hub (and, later, the market) never
  * costs its owner battery, responsiveness, heat or mobile data. The Android counterpart of node-linux's guest policy
  * ({@code requireAC}, {@code requireIdle}/{@code idleMinutes}, {@code maxTempC}). While the rules are not met the node
- * stays connected but reports no models (so the hub routes elsewhere) and refuses jobs, exactly like a paused Linux
+ * stays connected and keeps reporting its models, marked {@code "serving": false} in its protections (so the hub
+ * lists them but routes elsewhere), and refuses jobs, like a paused Linux
  * node. Pure Java: the Android side only feeds {@link Sample}s ({@code ProtectionMonitor}).
  */
 public final class OwnerProtections {
@@ -117,20 +118,27 @@ public final class OwnerProtections {
         }
     }
 
+    /** Why a node is paused, as codes the UI turns into translated text (the English {@link Decision#reasons} go to the hub). */
+    public enum Reason { STARTING, ON_BATTERY, WARM, METERED, SCREEN_ON, SCREEN_RECENTLY_OFF }
+
     /** The result: serve or pause, and why. */
     public static final class Decision {
         public final boolean serving;
         /** Human reasons for a pause, empty while serving. */
         public final List<String> reasons;
+        /** The same reasons as codes, in the same order. */
+        public final List<Reason> codes;
         /** Earliest time serving resumes if nothing else changes (the idle timer), 0 = not predictable / serving. */
         public final long resumeAtMs;
 
-        Decision(boolean serving, List<String> reasons, long resumeAtMs) {
-            this.serving = serving; this.reasons = Collections.unmodifiableList(reasons); this.resumeAtMs = resumeAtMs;
+        Decision(boolean serving, List<String> reasons, List<Reason> codes, long resumeAtMs) {
+            this.serving = serving; this.reasons = Collections.unmodifiableList(reasons); this.codes = Collections.unmodifiableList(codes);
+            this.resumeAtMs = resumeAtMs;
         }
 
         /** Before the first sample: paused, so nothing is served before the rules were checked. */
-        public static final Decision STARTING = new Decision(false, Collections.singletonList("checking the device"), 0);
+        public static final Decision STARTING = new Decision(false, Collections.singletonList("checking the device"),
+                Collections.singletonList(Reason.STARTING), 0);
 
         public String reason() { return serving ? "serving" : String.join("; ", reasons); }
 
@@ -145,17 +153,21 @@ public final class OwnerProtections {
     /** Applies {@code r} to {@code s} at {@code nowMs}. */
     public static Decision decide(Rules r, Sample s, long nowMs) {
         List<String> why = new ArrayList<>();
+        List<Reason> codes = new ArrayList<>();
         long resume = 0;
-        if (r.requireCharging && s.hasBattery && !s.plugged) why.add("on battery");
-        if (r.pauseAtThermal > 0 && s.thermal >= r.pauseAtThermal)
+        if (r.requireCharging && s.hasBattery && !s.plugged) { why.add("on battery"); codes.add(Reason.ON_BATTERY); }
+        if (r.pauseAtThermal > 0 && s.thermal >= r.pauseAtThermal) {
             why.add("device is warm (thermal status " + THERMAL[Math.min(s.thermal, THERMAL.length - 1)] + ")");
-        if (!r.allowMetered && s.metered) why.add("on mobile or metered data");
+            codes.add(Reason.WARM);
+        }
+        if (!r.allowMetered && s.metered) { why.add("on mobile or metered data"); codes.add(Reason.METERED); }
         if (r.requireScreenOff) {
-            if (s.screenOn) why.add("screen on");
+            if (s.screenOn) { why.add("screen on"); codes.add(Reason.SCREEN_ON); }
             else {
                 long need = r.idleMinutes * 60_000L, at = s.screenOffSinceMs + need;
                 if (nowMs < at) {
                     why.add("screen off for less than " + r.idleMinutes + " min");
+                    codes.add(Reason.SCREEN_RECENTLY_OFF);
                     resume = at;
                 }
             }
@@ -163,7 +175,7 @@ public final class OwnerProtections {
         boolean serving = why.isEmpty();
         // only the idle timer is predictable; with any other reason there is no resume time
         if (!serving && (why.size() > 1 || resume == 0)) resume = 0;
-        return new Decision(serving, why, serving ? 0 : resume);
+        return new Decision(serving, why, codes, serving ? 0 : resume);
     }
 
     /**

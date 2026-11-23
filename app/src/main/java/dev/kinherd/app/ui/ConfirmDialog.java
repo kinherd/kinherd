@@ -27,8 +27,9 @@ import dev.kinherd.app.R;
  * through the Fragment Result API to whichever instance of the host fragment is alive.
  */
 public final class ConfirmDialog extends DialogFragment {
-    static final String RESET = "confirm-reset", PORT = "edit-port";
-    private static final String KEY = "key", TITLE = "title", BODY = "body", OK = "ok", DESTRUCTIVE = "destructive", ICON = "icon", VALUE = "value";
+    static final String RESET = "confirm-reset", PORT = "edit-port", AUTO = "confirm-auto";
+    private static final String KEY = "key", TITLE = "title", BODY = "body", OK = "ok", DESTRUCTIVE = "destructive", ICON = "icon", VALUE = "value",
+            FORGET_KEYS = "forgetKeys";
 
     static ConfirmDialog of(String key, int title, int body, int ok, int icon, boolean destructive) {
         ConfirmDialog d = new ConfirmDialog();
@@ -47,8 +48,26 @@ public final class ConfirmDialog extends DialogFragment {
     static void onReset(Fragment host) {
         host.getChildFragmentManager().setFragmentResultListener(RESET, host.getViewLifecycleOwner(), (k, b) -> {
             View root = host.getView();
-            GatewayActions.resetPairing(host.requireContext(), () -> { if (root != null && root.isAttachedToWindow()) Snackbar.make(root, R.string.reset_done, Snackbar.LENGTH_SHORT).show(); });
+            boolean forget = b.getBoolean(FORGET_KEYS);
+            GatewayActions.resetPairing(host.requireContext(), forget, () -> {
+                if (root != null && root.isAttachedToWindow())
+                    Snackbar.make(root, forget ? R.string.reset_done_keys : R.string.reset_done, Snackbar.LENGTH_SHORT).show();
+            });
         });
+    }
+
+    /**
+     * "Apply recipes automatically?": turning it on is confirmed (switching it off needs no confirmation). Pair with
+     * {@link #onAutoApply} in the host's onViewCreated.
+     */
+    static void confirmAutoApply(Fragment host) {
+        of(AUTO, R.string.auto_confirm_title, R.string.auto_confirm_body, R.string.auto_confirm_accept, R.drawable.ic_bolt, false)
+                .show(host.getChildFragmentManager(), AUTO);
+    }
+
+    static void onAutoApply(Fragment host, java.util.function.Consumer<String> done) {
+        host.getChildFragmentManager().setFragmentResultListener(AUTO, host.getViewLifecycleOwner(),
+                (k, b) -> GatewayActions.setAutoApply(host.requireContext(), true, done));
     }
 
     /** Port editor: result bundle has "value" (int). */
@@ -86,6 +105,11 @@ public final class ConfirmDialog extends DialogFragment {
             return d;
         }
         b.setPositiveButton(a.getInt(OK), (d, w) -> getParentFragmentManager().setFragmentResult(a.getString(KEY), new Bundle()));
+        if (RESET.equals(a.getString(KEY))) b.setNeutralButton(R.string.reset_forget_keys, (d, w) -> { // also drop the old hub's keys
+            Bundle r = new Bundle();
+            r.putBoolean(FORGET_KEYS, true);
+            getParentFragmentManager().setFragmentResult(RESET, r);
+        });
         return b.create();
     }
 

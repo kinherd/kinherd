@@ -149,7 +149,7 @@ public final class NodeSealing implements Sealing.KeyRing {
             return new Result(e.status(), error(e.code, e.getMessage()), "busy".equals(e.code) ? 1 : 0);
         }
         Result r = inner.run(req.contentType, req.body);
-        String out = r.json == null ? error("internal", "job failed on the node") : r.json;
+        String out = r.json == null ? error("internal", "job failed on the node") : withoutServedBy(r.json);
         try {
             byte[] renv = req.sealResponse("application/json", out.getBytes(StandardCharsets.UTF_8));
             JSONObject ans = new JSONObject().put("sealed", Base64.getEncoder().encodeToString(renv));
@@ -162,6 +162,21 @@ public final class NodeSealing implements Sealing.KeyRing {
             return new Result(r.status, ans.toString(), r.retryAfter);
         } catch (Sealing.SealingException | JSONException e) {
             return new Result(500, error("internal", "sealing the answer failed"), 0);
+        }
+    }
+
+    /**
+     * The inner answer without {@code servedBy}: a sealed result may reach a buyer from another account, and the hub
+     * cannot rewrite what is sealed, so the node's registered name (account handle and device) never goes inside it.
+     * The hub reports which device served a job outside the envelope, as it sees fit for that client.
+     */
+    static String withoutServedBy(String json) {
+        try {
+            JSONObject o = new JSONObject(json);
+            if (o.remove("servedBy") == null) return json;
+            return o.toString();
+        } catch (JSONException e) {
+            return json;
         }
     }
 

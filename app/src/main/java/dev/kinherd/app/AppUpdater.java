@@ -50,9 +50,13 @@ public final class AppUpdater {
         public final AppUpdate.Offer offer; // AVAILABLE and later
         public final long done;             // DOWNLOADING: bytes so far
         public final String message;        // ERROR (and the last check's problem while IDLE)
+        /** The last check found that the hub publishes no app updates (404): nothing to install, nothing wrong. */
+        public final boolean noReleases;
 
-        State(Phase phase, AppUpdate.Offer offer, long done, String message) {
-            this.phase = phase; this.offer = offer; this.done = done; this.message = message;
+        State(Phase phase, AppUpdate.Offer offer, long done, String message) { this(phase, offer, done, message, false); }
+
+        State(Phase phase, AppUpdate.Offer offer, long done, String message, boolean noReleases) {
+            this.phase = phase; this.offer = offer; this.done = done; this.message = message; this.noReleases = noReleases;
         }
     }
 
@@ -139,11 +143,11 @@ public final class AppUpdater {
         waits = 0;
         String problem = null;
         AppUpdate.Offer offer = null;
-        boolean answered = false;
+        boolean answered = false, noReleases = false;
         for (Source s : sources(c)) {
             Request req = new Request.Builder().url(s.base + "/updates/manifest.json?channel=" + AppUpdate.CHANNEL).build();
             try (Response r = client(s.link, 20).newCall(req).execute()) {
-                if (r.code() == 404) { problem = "the hub has no release yet"; answered = true; break; }
+                if (AppUpdate.noReleases(r.code())) { problem = null; noReleases = true; answered = true; break; }
                 if (r.code() != 200 || r.body() == null) { problem = s.base + ": HTTP " + r.code(); continue; }
                 String json = dev.kinherd.app.net.HttpBodies.utf8(r.body(), AppUpdate.MAX_MANIFEST);
                 answered = true;
@@ -165,7 +169,8 @@ public final class AppUpdater {
             state.postValue(new State(Phase.AVAILABLE, offer, 0, null));
         } else {
             if (problem != null) log.line("update check: " + problem);
-            state.postValue(new State(Phase.IDLE, null, 0, problem));
+            else if (noReleases) log.line("update check: this hub publishes no app updates");
+            state.postValue(new State(Phase.IDLE, null, 0, problem, noReleases));
         }
     }
 

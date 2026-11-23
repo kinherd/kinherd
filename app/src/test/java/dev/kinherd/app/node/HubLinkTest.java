@@ -110,6 +110,10 @@ public class HubLinkTest {
         final List<java.util.Map<String, byte[]>> keys = Collections.synchronizedList(new ArrayList<>());
         @Override public JSONObject direct() { return direct; }
         @Override public void ticketKeys(java.util.Map<String, byte[]> k) { keys.add(k); }
+        final java.util.concurrent.atomic.AtomicInteger approved = new java.util.concurrent.atomic.AtomicInteger();
+        @Override public void approved() { approved.incrementAndGet(); }
+        volatile JSONObject protections;
+        @Override public JSONObject protections() { return protections; }
     }
 
     final FakeBackend backend = new FakeBackend();
@@ -176,6 +180,39 @@ public class HubLinkTest {
         assertEquals(2, s.ofType("heartbeat").get(0).getInt("queue"));
         timer.advance(10_000);
         assertEquals(2, s.ofType("heartbeat").size());     // keeps going
+    }
+
+    // A hosted account approves a device after it paired: the publisher-key question waits for that moment.
+    @Test public void approvalIsReportedOnceThePendingNodeIsApproved() throws Exception {
+        link.start();
+        FakeSocket s = sockets.get(0);
+        s.open();
+        s.hub("{\"type\":\"welcome\",\"hub\":\"cell\",\"heartbeatSec\":30,\"pending\":true}");
+        assertTrue(link.status().pending);
+        assertEquals(0, backend.approved.get());
+        s.hub("{\"type\":\"approval\",\"status\":\"approved\"}");
+        assertFalse(link.status().pending);
+        assertEquals(1, backend.approved.get());
+        s.hub("{\"type\":\"approval\",\"status\":\"approved\"}"); // already approved: not again
+        assertEquals(1, backend.approved.get());
+    }
+
+    /** Paused by the owner protections: the models are still reported, next to "serving": false (A3-04). */
+    @Test public void aPausedNodeStillReportsItsModels() throws Exception {
+        backend.protections = new JSONObject().put("requireCharging", true).put("serving", false).put("reason", "screen on");
+        FakeSocket s = connected();
+        JSONObject hello = s.ofType("hello").get(0);
+        assertEquals("clip", hello.getJSONArray("models").getJSONObject(0).getString("id"));
+        assertFalse(hello.getJSONObject("protections").getBoolean("serving"));
+        timer.advance(30_000);
+        JSONObject hb = s.ofType("heartbeat").get(0);
+        assertEquals(1, hb.getJSONArray("models").length());
+        assertEquals("screen on", hb.getJSONObject("protections").getString("reason"));
+    }
+
+    @Test public void aWelcomeWithoutPendingReportsApproved() throws Exception {
+        connected();
+        assertEquals(1, backend.approved.get());
     }
 
     // ---- direct connections (docs/DIRECT.md) ----

@@ -76,6 +76,8 @@ public final class GatewayInput {
         /** Thermal status name at which it pauses, or null (never). */
         public String pauseAtThermal;
         public final List<String> reasons = new ArrayList<>();
+        /** The same reasons as codes (for translated text), in the same order. */
+        public final List<dev.kinherd.app.lifecycle.OwnerProtections.Reason> codes = new ArrayList<>();
         /** Whole minutes until the idle timer lets it serve (0 = none / unknown). */
         public long resumeMinutes;
     }

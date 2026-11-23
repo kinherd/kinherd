@@ -84,6 +84,24 @@ public class PairingSecurityTest {
         assertEquals("dc-secret", new JSONObject(poll.getBody().utf8()).getString("deviceCode"));
     }
 
+    /** A full account is not "an admin denied this device": the hub's words reach the person (A3-07). */
+    @Test public void deviceLimitAndDenialKeepTheHubsMessage() throws Exception {
+        DeviceFlow f = new DeviceFlow(http(), sleeper, now::get);
+        hub.enqueue(json(200, START));
+        hub.enqueue(json(403, "{\"error\":{\"code\":\"device_limit\",\"message\":\"this account has reached its device limit; remove a device first\"}}"));
+        DeviceFlow.Authorization a = f.start(payload(), "tv", null);
+        String m = expectPairingError(() -> f.poll(payload(), a, null), "remove a device first");
+        assertEquals(dev.kinherd.app.ui.Problems.Pairing.DEVICE_LIMIT, dev.kinherd.app.ui.Problems.pairing("Pairing failed: " + m));
+        // an older hub answered the limit with access_denied: still recognised by its message
+        hub.enqueue(json(403, "{\"error\":{\"code\":\"access_denied\",\"message\":\"this account has reached its device limit; remove a device first\"}}"));
+        m = expectPairingError(() -> f.poll(payload(), a, null), "device limit");
+        assertEquals(dev.kinherd.app.ui.Problems.Pairing.DEVICE_LIMIT, dev.kinherd.app.ui.Problems.pairing("Pairing failed: " + m));
+        hub.enqueue(json(403, "{\"error\":{\"code\":\"access_denied\",\"message\":\"denied on the account page\"}}"));
+        m = expectPairingError(() -> f.poll(payload(), a, null), "denied on the account page");
+        assertEquals(dev.kinherd.app.ui.Problems.Pairing.DENIED, dev.kinherd.app.ui.Problems.pairing("Pairing failed: " + m));
+        assertFalse(m, m.contains("admin"));
+    }
+
     @Test public void deviceFlowEndsOnDenialExpiryOrDeadline() throws Exception {
         DeviceFlow f = new DeviceFlow(http(), sleeper, now::get);
         hub.enqueue(json(200, START));
@@ -103,9 +121,10 @@ public class PairingSecurityTest {
 
     interface Call { void run() throws Exception; }
 
-    static void expectPairingError(Call c, String why) throws Exception {
+    static String expectPairingError(Call c, String why) throws Exception {
         try { c.run(); fail("no error"); }
-        catch (PairingClient.PairingException e) { assertTrue(e.getMessage(), e.getMessage().contains(why)); }
+        catch (PairingClient.PairingException e) { assertTrue(e.getMessage(), e.getMessage().contains(why)); return e.getMessage(); }
+        return null;
     }
 
     // ---- hub pin: no re-pointing ----
@@ -135,7 +154,7 @@ public class PairingSecurityTest {
         assertNull(v.get());
         assertNull(v.pin());
         HubPin.checkRepoint(v.pin(), "https://other.example");
-        assertFalse(new JSONObject(ConfigEdits.resetPairing(good)).has("hub"));
+        assertFalse(new JSONObject(ConfigEdits.resetPairing(good, false)).has("hub"));
     }
 
     // ---- publisher keys only via out-of-band keyIds ----

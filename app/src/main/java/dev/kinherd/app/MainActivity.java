@@ -5,7 +5,6 @@ package dev.kinherd.app;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
-import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -71,8 +70,7 @@ public class MainActivity extends AppCompatActivity implements Navigator {
         super.onCreate(b);
         setContentView(R.layout.activity_main);
         if (b != null && b.getString(ROOT) != null) root = UiState.Screen.valueOf(b.getString(ROOT));
-        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
-            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 1);
+        // the notification permission is asked on the Pair screen, with its reason (PairFragment), not cold here
 
         preview = BuildConfig.UI_PREVIEW ? loadPreview() : null;
         GatewayMonitor.get().install(preview != null ? new PreviewSource(preview) : new GatewayStatusSource(this));
@@ -82,6 +80,7 @@ public class MainActivity extends AppCompatActivity implements Navigator {
         if (preview == null) handlePairIntent(getIntent());
         GatewayMonitor.get().observe(this, this::onState);
         GatewayActions.prompt().observe(this, this::onPrompt);
+        GatewayActions.notices().observe(this, this::onNotice);
         if (preview != null) { // screenshots: keep the screen on and wake a TV out of its ambient screensaver
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             setTurnScreenOn(true);
@@ -168,6 +167,17 @@ public class MainActivity extends AppCompatActivity implements Navigator {
     @Override public void back() { getOnBackPressedDispatcher().onBackPressed(); }
 
     // ---- prompts ----
+
+    /** The last notice shown, process-wide: LiveData replays the latest one into a recreated activity. */
+    private static long noticeShown;
+
+    /** A one-line result (e.g. of the Trust tap) as a Snackbar on whatever screen is open; each once. */
+    private void onNotice(GatewayActions.Notice n) {
+        if (n == null || n.id <= noticeShown) return;
+        noticeShown = n.id;
+        android.view.View root = findViewById(R.id.container);
+        if (root != null) com.google.android.material.snackbar.Snackbar.make(root, n.text, com.google.android.material.snackbar.Snackbar.LENGTH_LONG).show();
+    }
 
     private void onPrompt(Prompt p) {
         FragmentManager fm = getSupportFragmentManager();

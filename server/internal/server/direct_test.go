@@ -516,7 +516,7 @@ func TestDirectDisabled(t *testing.T) {
 	}
 }
 
-// The demo: a buyer's client (default rate limit, a priced market listing) makes 30 direct calls, dropping its
+// The demo: a client (default rate limit, its own TV) makes 30 direct calls, dropping its
 // ticket early and asking /v1/route again (as the demo client did after use 1 and use 20). Before, the first
 // ticket took all the headroom (100 of 119), so the second got 18 and the third none: "no node near this device"
 // although the TV was near, and a 60 s skip. Now a route call reserves at most half of the headroom, so every
@@ -525,14 +525,17 @@ func TestRouteSteadyClientKeepsDirectTickets(t *testing.T) {
 	e := newMarketEnv(t, nil)
 	bob := e.owner("customer-demo")
 	out := make(chan any, 16)
-	e.directNode("living-room-tv", "", fakenode.Options{Outbox: out, Direct: &protocol.Direct{Endpoints: []string{"https://192.168.10.3:9443"},
-		CertSha256: certA, Subnets: []string{"192.168.10.0/24"}}})
-	e.list("living-room-tv", "stub-embed", 150, store.VisibilityMarket) // 0.00015 per use
-	_ = e.st.Grant(bob, 10_000_000, "demo-1", "")
+	// The customer's own TV: free direct tickets (another account's device would be relay only).
+	e.directNode("living-room-tv", e.ownerKey("living-room-tv", "node", bob), fakenode.Options{Outbox: out,
+		Direct: &protocol.Direct{Endpoints: []string{"https://192.168.10.3:9443"}, CertSha256: certA, Subnets: []string{"192.168.10.0/24"}}})
 	key := e.ownerKey("customer-app", "client", bob) // default 120 requests/min
 	body := `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`
-	hash := ticket.BodySha256([]byte("jpeg"))
-	direct, reported := 0, 0
+	directUses := func() int {
+		e.st.Flush()
+		en, _, _ := e.st.AuditPage(200, 0, "customer-app", "")
+		return countSource(en, store.SourceDirect)
+	}
+	direct := 0
 	for round, n := range []int{1, 19, 5, 5} { // uses per ticket before the client drops it
 		r, a := e.route(key, body)
 		if r.status != 200 || len(directNodes(a)) != 1 || a.DirectUnavailable != "" {
@@ -540,22 +543,16 @@ func TestRouteSteadyClientKeepsDirectTickets(t *testing.T) {
 		}
 		c := a.Candidates[0]
 		p, _, _, _ := ticket.Parse(c.Ticket)
-		rk, _ := base64.StdEncoding.DecodeString(c.ReceiptKey)
-		if c.Uses < n {
-			t.Fatalf("round %d: ticket good for %d, need %d", round, c.Uses, n)
+		if c.Uses < n || p.Price != 0 || c.ReceiptKey != "" {
+			t.Fatalf("round %d: ticket good for %d (need %d), price %d", round, c.Uses, n, p.Price)
 		}
 		var items []protocol.DirectUsageItem
 		for seq := 1; seq <= n; seq++ {
-			items = append(items, protocol.DirectUsageItem{Jti: p.Jti, Seq: seq, Model: "stub-embed", Status: 200, MS: 30,
-				Receipt: ticket.Receipt(rk, p.Jti, seq, hash), BodySha256: hash})
+			items = append(items, protocol.DirectUsageItem{Jti: p.Jti, Seq: seq, Model: "stub-embed", Status: 200, MS: 30})
 		}
 		out <- protocol.DirectUsage{Type: protocol.TypeDirectUse, Items: items}
 		direct += n
-		reported += n
-		waitFor(t, fmt.Sprintf("round %d: %d uses reported", round, n), func() bool {
-			h, _ := e.st.HoldByRef("t:" + p.Jti)
-			return h.Consumed == n
-		})
+		waitFor(t, fmt.Sprintf("round %d: %d uses reported", round, n), func() bool { return directUses() == direct })
 	}
 	if direct != 30 {
 		t.Fatalf("direct calls %d", direct)
@@ -563,25 +560,17 @@ func TestRouteSteadyClientKeepsDirectTickets(t *testing.T) {
 	e.ledgerOK()
 
 	// A key whose headroom is taken by reserved uses: no direct ticket, and the answer says why and for how long.
-	tight := e.key("tight", "client", []string{"*"}, 3)
+	_, tight, err := e.st.CreateKey(e.cfg.KeyPepper, store.NewKey{Name: "tight", Kind: "client", Owner: bob, Scopes: []string{"*"}, RatePerMin: 3,
+		Reach: store.ReachMarket})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, a := e.route(tight, body); len(directNodes(a)) != 1 || a.Candidates[0].Uses > 1 { // 3 − 1 call = 2, half → 1 use
 		t.Fatalf("tight first: %+v", a)
 	}
 	_, a := e.route(tight, body) // 3 − 2 calls − 1 reserved = 0
 	if len(directNodes(a)) != 0 || a.DirectUnavailable != "quota_reserved" || a.DirectRetryAfter < 1 || a.DirectRetryAfter > 90 {
 		t.Fatalf("tight second: %+v", a)
-	}
-	// A buyer whose available balance cannot cover one use of the ticket: "insufficient_credits" (the relay still
-	// works: the call itself is not refused while one use is affordable on the relay).
-	poor := e.owner("poor")
-	_ = e.st.Grant(poor, 150, "p", "")
-	pk := e.ownerKey("poor-app", "client", poor)
-	e.directNode("tv2", "", fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://192.168.10.4:9443"}, CertSha256: certA,
-		Subnets: []string{"192.168.10.0/24"}}})
-	e.list("tv2", "stub-embed", 150, store.VisibilityMarket)
-	r, a := e.route(pk, body) // two priced near nodes share 0.00015: neither ticket is covered
-	if r.status != 200 || len(directNodes(a)) != 0 || a.DirectUnavailable != "insufficient_credits" {
-		t.Fatalf("poor: %d %s", r.status, r.body)
 	}
 }
 

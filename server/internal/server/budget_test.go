@@ -39,8 +39,8 @@ func (e *env) adminKeyFor(owner int64, body string) (int64, string) {
 	return a.Key.ID, a.Secret
 }
 
-// A key's spend cap holds for relay runs and direct tickets alike: tickets get only the uses the budget covers.
-func TestBudgetRelayAndDirect(t *testing.T) {
+// A key's spend cap holds for relay runs and route calls; another account's device gets no ticket (relay only).
+func TestBudgetRelayAndRoute(t *testing.T) {
 	e := newMarketEnv(t, nil)
 	bob := e.owner("bob")
 	e.directNode("tv", "", fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://192.168.10.3:9443"}, CertSha256: certA,
@@ -61,14 +61,16 @@ func TestBudgetRelayAndDirect(t *testing.T) {
 	if r, a := e.run(key); r.status != 200 || a.Charged != 0.001 {
 		t.Fatalf("relay: %d %s", r.status, r.body)
 	}
-	// 0.0025 left: the ticket gets 2 of its 10 uses, and both are reserved against the budget.
+	// Another account's device is relay only: the route answer has no ticket for it and reserves nothing.
 	r, a := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`)
-	if r.status != 200 || len(directNodes(a)) != 1 || a.Candidates[0].Uses != 2 {
+	if r.status != 200 || len(directNodes(a)) != 0 || len(a.Candidates) != 1 || a.Candidates[0].Type != "relay" ||
+		a.DirectUnavailable != "no_node_near" {
 		t.Fatalf("route: %d %s", r.status, r.body)
 	}
-	p, _, _, _ := ticket.Parse(a.Candidates[0].Ticket)
-	if h, _ := e.st.HoldByRef("t:" + p.Jti); h.Amount != 2000 || h.Uses != 2 {
-		t.Fatalf("ticket hold %+v", h)
+	for range 2 { // 0.0025 left: two more relay runs
+		if r, a := e.run(key); r.status != 200 || a.Charged != 0.001 {
+			t.Fatalf("relay: %d %s", r.status, r.body)
+		}
 	}
 	// 0.0005 left: relay and route are refused with a reset time.
 	r, _ = e.run(key)

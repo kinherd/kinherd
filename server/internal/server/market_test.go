@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -348,6 +349,8 @@ func TestMarketRoutingPreferenceAndVisibility(t *testing.T) {
 	e.ledgerOK()
 }
 
+// Other accounts' devices are relay only in the listing-priced market too (docs/E2E.md §3, *Direct tickets*);
+// priced tickets an older hub issued still settle through the usage ingest.
 func TestMarketDirectSettlement(t *testing.T) {
 	e := newMarketEnv(t, nil)
 	bob := e.owner("bob")
@@ -356,22 +359,28 @@ func TestMarketDirectSettlement(t *testing.T) {
 		Subnets: []string{"192.168.10.0/24"}}})
 	l := e.list("tv", "stub-embed", 1000, store.VisibilityMarket)
 	_ = e.st.Grant(bob, 10_000, "g", "")
-	key := e.ownerKey("bob-app", "client", bob)
+	bk, key, err := e.st.CreateKey(e.cfg.KeyPepper, store.NewKey{Name: "bob-app", Kind: "client", Owner: bob, Scopes: []string{"*"}, Reach: store.ReachMarket})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another account's listed device near the buyer is relay only: no ticket names it, nothing is held, and the
+	// answer has the relay candidate with the listing's price.
 	r, a := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`)
-	if r.status != 200 || len(directNodes(a)) != 1 {
+	if r.status != 200 || len(directNodes(a)) != 0 || len(a.Candidates) != 1 || a.Candidates[0].Type != "relay" ||
+		a.Candidates[0].Price.Credits != 0.001 || a.DirectUnavailable != "no_node_near" || a.Reusable || strings.Contains(string(r.body), "192.168.10.3") {
 		t.Fatalf("route: %d %s", r.status, r.body)
 	}
-	c := a.Candidates[0]
-	p, _, _, _ := ticket.Parse(c.Ticket)
-	// 0.01 credits cover 10 uses at 0.001: the ticket is good for 10, priced, and all 10 are held.
-	if p.Uses != 10 || p.Price != 1000 || p.Listing != l.ID || c.Uses != 10 || c.Price.Credits != 0.001 || !a.Reusable {
-		t.Fatalf("ticket %+v candidate %+v", p, c)
+	if e.balance(bob) != 10_000 {
+		t.Fatalf("route held credits: %s", e.balance(bob))
 	}
-	// The receipt key's private seed goes to the client only; its public key is in the signed ticket.
-	rk, err := base64.StdEncoding.DecodeString(c.ReceiptKey)
-	if err != nil || len(rk) != 32 || strings.Contains(c.Ticket, c.ReceiptKey) ||
-		p.Rpk != base64.StdEncoding.EncodeToString(ed25519.NewKeyFromSeed(rk).Public().(ed25519.PublicKey)) {
-		t.Fatalf("receipt key %q rpk %q", c.ReceiptKey, p.Rpk)
+	// A priced ticket an older hub issued before the upgrade (10 uses at 0.001, all held) still settles: the usage
+	// ingest keeps the receipt checks, the late-use charge and the hold expiry until such tickets are gone.
+	tok, p, rk := e.legacyPricedTicket(bob, bk, "tv", l, 10)
+	if p.Uses != 10 || p.Price != 1000 || p.Listing != l.ID {
+		t.Fatalf("ticket %+v", p)
+	}
+	if len(rk) != 32 || p.Rpk != base64.StdEncoding.EncodeToString(ed25519.NewKeyFromSeed(rk).Public().(ed25519.PublicKey)) {
+		t.Fatalf("receipt key rpk %q", p.Rpk)
 	}
 	body := ticket.BodySha256([]byte("jpeg bytes"))
 	use := func(seq, status int, ms int64, receipt string) protocol.DirectUsageItem {
@@ -384,11 +393,11 @@ func TestMarketDirectSettlement(t *testing.T) {
 	// The node verifies it as the Android node does (unknown fields ignored by older verifiers).
 	// The node refuses a use without the buyer's receipt for its next use, then serves receipted ones.
 	v := e.ticketVerifier("tv")
-	if _, _, err := v.Use(c.Ticket, "stub-embed"); !errors.Is(err, ticket.ErrReceipt) {
+	if _, _, err := v.Use(tok, "stub-embed"); !errors.Is(err, ticket.ErrReceipt) {
 		t.Fatalf("unreceipted use: %v", err)
 	}
 	for i := 1; i <= 3; i++ {
-		if _, seq, err := v.UseWithReceipt(c.Ticket, "stub-embed", rcpt(i), body); err != nil || seq != i {
+		if _, seq, err := v.UseWithReceipt(tok, "stub-embed", rcpt(i), body); err != nil || seq != i {
 			t.Fatal(err)
 		}
 	}
@@ -435,7 +444,7 @@ func TestMarketDirectSettlement(t *testing.T) {
 		t.Fatalf("bob after expiry %s", e.balance(bob))
 	}
 	// A use the node reports after that is recorded and, with a valid receipt, charged afresh from the wallet.
-	if _, _, err := v.UseWithReceipt(c.Ticket, "stub-embed", rcpt(4), body); err != nil {
+	if _, _, err := v.UseWithReceipt(tok, "stub-embed", rcpt(4), body); err != nil {
 		t.Fatal(err)
 	}
 	out <- protocol.DirectUsage{Type: protocol.TypeDirectUse, Items: []protocol.DirectUsageItem{use(7, 200, 22, rcpt(7))}}
@@ -451,27 +460,48 @@ func TestMarketDirectSettlement(t *testing.T) {
 		`"node":"tv","model":"stub-embed","requests":3,"gross":0.003,"fee":0.00045,"net":0.00255,"unverified":3`) {
 		t.Fatalf("earnings: %s", r.body)
 	}
-	// With 0.007 credits and two priced near nodes the balance is shared: 3 uses each (0.001 left over).
+	// With two listed devices near the buyer, still no ticket: the relay runs and is charged.
 	e.directNode("tv2", "", fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://192.168.10.4:9443"}, CertSha256: certA,
 		Subnets: []string{"192.168.10.0/24"}}})
 	e.list("tv2", "stub-embed", 1000, store.VisibilityMarket)
-	_, a = e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`)
-	if len(directNodes(a)) != 2 || a.Candidates[0].Uses != 3 || a.Candidates[1].Uses != 3 || e.balance(bob) != 1000 {
-		t.Fatalf("shared: %+v balance %s", a.Candidates, e.balance(bob))
+	if r, a := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`); r.status != 200 || len(directNodes(a)) != 0 {
+		t.Fatalf("two listed: %d %s", r.status, r.body)
 	}
-	// 0.001 left for two priced tickets: none can be covered, relay only.
-	if r, a := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`); r.status != 200 || len(directNodes(a)) != 0 ||
-		a.DirectUnavailable != "insufficient_credits" || a.DirectRetryAfter < 1 || a.DirectRetryAfter > 180 {
-		t.Fatalf("too little for a ticket: %d %s", r.status, r.body)
-	}
-	if r, _ := e.run(key); r.status != 200 {
-		t.Fatalf("relay run: %d %s", r.status, r.body)
-	}
-	// Broke now: no ticket can be reserved and the call is refused.
-	if r, _ := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`); r.status != 402 || errCode(t, r) != "insufficient_credits" {
-		t.Fatalf("broke route: %d %s", r.status, r.body)
+	if r, a := e.run(key); r.status != 200 || a.Charged != 0.001 || e.balance(bob) != 6000 {
+		t.Fatalf("relay run: %d %s balance %s", r.status, r.body, e.balance(bob))
 	}
 	e.ledgerOK()
+}
+
+// legacyPricedTicket issues a priced direct ticket as hubs before the relay-only rule did (route.go used to for
+// other accounts' listings in the older market mode): the hold of price × uses, the receipt key, the record.
+func (e *env) legacyPricedTicket(buyer int64, k store.Key, node string, l store.Listing, uses int) (string, ticket.Payload, []byte) {
+	e.t.Helper()
+	priv, kid := e.srv.signer()
+	now := time.Now()
+	exp := now.Add(ticket.Lifetime)
+	pl := ticket.Payload{V: ticket.Version, Kid: kid, Sub: strconv.FormatInt(k.ID, 10), Cn: k.Name, Node: node, Model: l.Model, Ver: "1",
+		Jti: ticket.NewJTI(), Iat: now.Unix(), Exp: exp.Unix(), Uses: uses, Price: int64(l.Price), Listing: l.ID}
+	if _, err := e.st.Reserve(store.HoldRequest{Ref: "t:" + pl.Jti, Buyer: buyer, KeyID: k.ID, KeyName: k.Name, Model: l.Model,
+		Source: store.HoldDirect, Amount: l.Price * credits.Micro(uses), Unit: l.Price, Uses: uses, FeeBps: e.srv.feeBps(),
+		ExpiresAt: exp.Add(e.srv.holdGrace()), Seller: l.Owner, Node: node, Listing: l.ID, BasePrice: l.Price, PerSec: l.PerSecond}); err != nil {
+		e.t.Fatal(err)
+	}
+	rpk, seed, err := ticket.NewReceiptKey()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	pl.Rpk = rpk
+	tok, err := ticket.Sign(priv, pl)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.st.RecordTickets([]store.IssuedTicket{{Jti: pl.Jti, KeyID: k.ID, KeyName: k.Name, Node: node, Model: l.Model, Version: pl.Ver,
+		IssuedAt: time.Unix(pl.Iat, 0), ExpiresAt: time.Unix(pl.Exp, 0), Price: pl.Price, Listing: l.ID, Uses: uses, Rpk: rpk}}); err != nil {
+		e.t.Fatal(err)
+	}
+	rk, _ := base64.StdEncoding.DecodeString(seed)
+	return tok, pl, rk
 }
 
 func TestMarketListingsAPIAndDashboard(t *testing.T) {

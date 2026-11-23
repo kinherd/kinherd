@@ -112,8 +112,10 @@ was released). When the ledger cannot settle, the hold is released and the answe
 - Plaintext never reaches another account's device: in credits mode a plaintext request uses tiers 1 and 2 only,
   and when only priced devices could serve it the answer is `412 sealing_required`. In hosted mode plaintext stays
   refused everywhere.
-- Direct tickets (`/v1/route`) are issued for tiers 1 and 2 only: a priced request always goes through the hub's
-  relay, which is what sees its size. The relay candidate carries the price of the first offer.
+- Direct tickets (`/v1/route`) are issued for the buyer's own devices (tier 1) only: tier 2 (trusted groups) is
+  relay only ([GROUPS.md](GROUPS.md)), and a priced request always goes through the hub's relay, which is what
+  sees its size. The relay candidate carries the price of the first offer. The older listing-priced market
+  follows the same rule ([E2E.md](E2E.md) §3, *Direct tickets*).
 - `market.nodeInFlight` counts other accounts' priced requests a node is serving; a node at the cap is left out of
   `GET /v1/sealing/keys`, and a request addressed to it answers `429 busy` with `Retry-After`.
 - A key of reach `own`, the admin key and operator keys never use tier 3.

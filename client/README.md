@@ -67,8 +67,8 @@ and `.maxPrice(credits)` are sent as `preference` / `maxPrice` on `/v1/route` an
 relayed runs (each relayed run also gets a fresh `X-Request-ID`; a 409 `duplicate_request` is retried once with a
 new one). `Result.price()` is the price per use (credits) of the node that served it, `Result.charged()` what the
 hub charged for a relayed run. A 402 (`insufficient_credits`, `max_price_exceeded`) becomes a
-`PaymentRequiredException` when no other path (IPC, fallback) can serve the call. **Priced direct tickets** come
-with a per-ticket `receiptKey`; the client signs every use (`X-Use-Receipt: <seq>.<Ed25519 signature over
+`PaymentRequiredException` when no other path (IPC, fallback) can serve the call. Current hubs issue direct tickets for your own
+devices only (free, no receipt). **Priced direct tickets** from older hubs come with a per-ticket `receiptKey`; the client signs every use (`X-Use-Receipt: <seq>.<Ed25519 signature over
 jti.seq.sha256(body)>`, seq 1, 2, … per ticket) with BouncyCastle's RFC 8032 Ed25519, keeps the key in memory with the
 cached ticket only, and drops the ticket on any failure. Free tickets (your own nodes) need no receipt.
 The only dependency is `:bc-ed25519`, the ~0.6 MB static closure of `org.bouncycastle.math.ec.rfc8032.Ed25519`

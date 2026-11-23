@@ -154,10 +154,9 @@ const (
 
 // Why a route answer has no direct candidates ("directUnavailable", docs/DIRECT.md §3).
 const (
-	directNoNodeNear = "no_node_near"         // no eligible node advertising direct on this client's site / subnet
-	directQuota      = "quota_reserved"       // the key's rate limit / quota headroom is taken by requests and reserved ticket uses
-	directCredits    = "insufficient_credits" // the wallet's available balance cannot cover one use of any priced ticket
-	directDisabled   = "disabled"             // direct.enabled is off (or the hub has no ticket key)
+	directNoNodeNear = "no_node_near"   // no eligible node advertising direct on this client's site / subnet
+	directQuota      = "quota_reserved" // the key's rate limit / quota headroom is taken by requests and reserved ticket uses
+	directDisabled   = "disabled"       // direct.enabled is off (or the hub has no ticket key)
 )
 
 // sameSite compares the public address a node's hub connection came from with the client's. exact: the same
@@ -318,24 +317,20 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 		apierr.Write(w, *code, msg)
 		return
 	}
-	offers, avail, code, msg := s.affordable(b, offers)
+	offers, _, code, msg = s.affordable(b, offers)
 	if code != nil {
 		apierr.Write(w, *code, msg)
 		return
 	}
-	// Budgets (budget.go): priced offers beyond what the key's and team's caps leave are dropped, and the priced
-	// tickets share the remaining budget like the balance (each ticket's hold, price × uses, is checked again
-	// against the caps when it is reserved).
-	offers, left, limited, code, msg, retry := s.withinBudget(b, offers)
+	// Budgets (budget.go): priced offers beyond what the key's and team's caps leave are dropped. Only the relay
+	// candidate can be priced (tickets are for the caller's own devices, which are free).
+	offers, _, _, code, msg, retry := s.withinBudget(b, offers)
 	if code != nil {
 		if retry > 0 {
 			apierr.RetryAfter(w, retry)
 		}
 		apierr.Write(w, *code, msg)
 		return
-	}
-	if limited {
-		avail = min(avail, left)
 	}
 	byNode := map[string]offer{}
 	for _, o := range offers {
@@ -355,11 +350,13 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 		}
 		var rs []ranked
 		for _, dn := range s.nodes.DirectNodes(id, req.Version) {
+			// Direct tickets only for the caller's own devices (docs/E2E.md §3, *Direct tickets*). Another account's
+			// device is relay only, in every market mode: a ticket would carry its real name and LAN address to the
+			// buyer, and a priced request goes through the relay, which sees what it costs.
+			// Devices shared in trusted groups are relay only too (docs/GROUPS.md): no LAN address or client IP
+			// exchanged, and nothing outlives the share.
 			o, eligible := byNode[dn.Name]
-			if !eligible || o.shared { // devices shared in trusted groups are relay only (docs/GROUPS.md): no LAN
-				continue // address or client IP exchanged, and nothing outlives the share
-			}
-			if o.tier == tierPriced { // credits mode: a priced request goes through the relay, which sees its size class
+			if !eligible || !o.own || o.shared || o.quote > 0 {
 				continue
 			}
 			if m, near := directMatch(dn, addrs, clientIP, s.cfg.Direct.AllowCrossSite); m != "" {
@@ -387,9 +384,10 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 		}
 		// A ticket is good for up to direct.ticketUses requests within its lifetime, bounded by what the key's rate
 		// limit and daily quota leave (the route call itself was one request), shared evenly among the call's
-		// tickets and RESERVED at once, so concurrent route calls cannot hand out more uses than the limits allow;
-		// for priced listings also by the credits it can reserve (the available balance is shared among the priced
-		// tickets). Reserved uses count as requests until the node reports them or the ticket expires.
+		// tickets and RESERVED at once, so concurrent route calls cannot hand out more uses than the limits allow.
+		// Reserved uses count as requests until the node reports them or the ticket expires. Every ticket is free:
+		// the hub issues no priced ticket (it used to for other accounts' listings in the older market mode; the
+		// usage ingest still settles such tickets issued by an older hub).
 		now := time.Now()
 		exp := now.Add(ticket.Lifetime)
 		jtis := make([]string, len(rs))
@@ -401,26 +399,13 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 		case len(rs) > 0 && uses < 1:
 			unavailable, retryAfter = directQuota, s.auth.RetryAfter(p)
 		case len(rs) > 0:
-			unavailable = "" // set again below if credits drop every ticket
-		}
-		priced := 0
-		for _, x := range rs {
-			if x.o.quote > 0 {
-				priced++
-			}
+			unavailable = ""
 		}
 		var issued []store.IssuedTicket
 		var direct []map[string]any
 		for xi, x := range rs {
 			n := uses
-			if x.o.quote > 0 && n > 0 {
-				n = min(n, int(avail/credits.Micro(priced)/x.o.quote))
-			}
-			s.auth.SetUses(p, jtis[xi], n) // fewer uses (credits) or none: release the rest now
 			if n < 1 {
-				if uses > 0 {
-					unavailable = directCredits
-				}
 				continue
 			}
 			pl := ticket.Payload{V: ticket.Version, Kid: kid, Sub: strconv.FormatInt(p.KeyID, 10), Cn: p.Name, Node: x.dn.Name,
@@ -428,48 +413,13 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 			if n > 1 {
 				pl.Uses = n
 			}
-			var listing int64
-			if x.o.quote > 0 {
-				listing = x.o.listing.ID
-				pl.Price, pl.Listing = int64(x.o.quote), listing
-				l := x.o.listing
-				_, err := s.st.Reserve(store.HoldRequest{Ref: "t:" + pl.Jti, Buyer: b.p.Owner, KeyID: p.KeyID, KeyName: p.Name, Model: id,
-					Source: store.HoldDirect, Amount: x.o.quote * credits.Micro(n), Unit: x.o.quote, Uses: n, FeeBps: s.feeBps(),
-					ExpiresAt: exp.Add(s.holdGrace()), Seller: x.o.seller, Node: x.dn.Name,
-					Listing: l.ID, BasePrice: l.Price, PerSec: l.PerSecond})
-				if err != nil {
-					if errors.Is(err, store.ErrInsufficient) || errors.Is(err, store.ErrBudgetExceeded) { // budget: a race with withinBudget
-						unavailable = directCredits
-					} else {
-						slog.Error("reserving credits for a ticket failed", "err", err)
-					}
-					s.auth.SetUses(p, pl.Jti, 0)
-					continue
-				}
-			}
-			// A priced ticket gets a fresh receipt key pair: the public key goes into the signed ticket (rpk), the
-			// private seed only to the client, which signs each use with it (X-Use-Receipt); the hub keeps no copy.
-			receiptKey := ""
-			if pl.Price > 0 {
-				rpk, seed, err := ticket.NewReceiptKey()
-				if err != nil {
-					s.auth.SetUses(p, pl.Jti, 0)
-					_, _ = s.st.Refund("t:"+pl.Jti, "not issued")
-					continue
-				}
-				pl.Rpk, receiptKey = rpk, seed
-			}
 			tok, err := ticket.Sign(priv, pl)
 			if err != nil {
 				s.auth.SetUses(p, pl.Jti, 0)
-				if pl.Price > 0 {
-					_, _ = s.st.Refund("t:"+pl.Jti, "not issued")
-				}
 				continue
 			}
 			issued = append(issued, store.IssuedTicket{Jti: pl.Jti, KeyID: p.KeyID, KeyName: p.Name, Node: x.dn.Name, Model: id,
-				Version: pl.Ver, IssuedAt: time.Unix(pl.Iat, 0), ExpiresAt: time.Unix(pl.Exp, 0), Price: pl.Price, Listing: listing, Uses: n,
-				Rpk: pl.Rpk})
+				Version: pl.Ver, IssuedAt: time.Unix(pl.Iat, 0), ExpiresAt: time.Unix(pl.Exp, 0), Uses: n})
 			for i := range x.dn.Direct.Endpoints {
 				if !x.near[i] {
 					continue
@@ -479,9 +429,6 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 					"match": x.match, "price": x.o.priceJSON(), "path": directPath(x.dn, i)}
 				if n > 1 {
 					c["uses"], reusable = n, true
-				}
-				if receiptKey != "" {
-					c["receiptKey"] = receiptKey
 				}
 				if jk := s.nodes.JobKey(x.dn.Name); jk != nil { // E2E sealing (docs/E2E.md §5)
 					c["jobKey"] = jk
@@ -494,9 +441,6 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 			slog.Error("recording tickets failed; answering relay only", "err", err)
 			for _, t := range issued {
 				s.auth.SetUses(p, t.Jti, 0)
-				if t.Price > 0 {
-					_, _ = s.st.Refund("t:"+t.Jti, "not issued")
-				}
 			}
 			reusable = false
 		} else if len(issued) > 0 {
@@ -536,10 +480,7 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 	}
 	if !hasDirect && unavailable != "" {
 		ans["directUnavailable"] = unavailable
-		if unavailable == directCredits {
-			retryAfter = s.creditsRetryAfter(b.p.Owner)
-		}
-		if retryAfter > 0 && (unavailable == directQuota || unavailable == directCredits) {
+		if retryAfter > 0 && unavailable == directQuota {
 			ans["directRetryAfter"] = int((retryAfter + time.Second - 1) / time.Second)
 		}
 	}
@@ -688,22 +629,6 @@ func (s *Server) settleLateUse(t store.IssuedTicket, ref string, seq int, amount
 	default:
 		slog.Warn("settling a late direct use failed", "jti", t.Jti, "seq", seq, "err", err)
 	}
-}
-
-// creditsRetryAfter is how long until the earliest open direct hold of owner releases its unused rest (0: none).
-func (s *Server) creditsRetryAfter(owner int64) time.Duration {
-	hs, err := s.st.OpenHolds(owner, 1000)
-	if err != nil {
-		return 0
-	}
-	var best time.Duration
-	now := time.Now()
-	for _, h := range hs {
-		if d := h.ExpiresAt.Sub(now); h.Source == store.HoldDirect && d > 0 && (best == 0 || d < best) {
-			best = d
-		}
-	}
-	return best
 }
 
 // holdGrace is how long after its ticket expires a direct hold keeps the unused rest reserved.

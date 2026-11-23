@@ -189,9 +189,12 @@ answer a buyer gets therefore names **another account's device** by an opaque, s
   nodes; (2) the next app and node-linux releases list `seal-alias`; (3) once the cell's sellers run them, turn on
   `market.requireSealAlias`, after which no seller name reaches a buyer at all. Clients need no change: they bind
   to whatever `node` the key list gives and match pins by device fingerprint as well as by name (§5).
-- Direct tickets: in credits mode another account's device is relay only, so no ticket names it. The older
-  listing-priced market (credits mode off, self-hosted hubs only) still issues direct candidates with the node's
-  real name and LAN address, because the node checks the ticket's `node` against its own name.
+- Direct tickets: `/v1/route` issues tickets for the caller's **own** devices only. Another account's device is
+  relay only (sealed through the hub) in every market mode, the credits market and the older listing-priced
+  market (credits mode off, self-hosted hubs) alike, so no ticket, real name or LAN address of another account's
+  device reaches a buyer. Devices shared in a trusted group are relay only as well ([GROUPS.md](GROUPS.md)).
+  Hosted hubs stay sealed only. There is no exception: a ticket would have to carry the device's real name,
+  because the node checks the ticket's `node` against its own name.
 
 ### Limits
 

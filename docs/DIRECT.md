@@ -76,8 +76,7 @@ Authorization: Bearer <client key>
   lifetime, where `uses` is `direct.ticketUses` (default 100) lowered to what the key's rate limit and daily
   quota leave after the route call, of which one route call takes **at most half**, **shared evenly among the
   answer's tickets** (but at least one each while the headroom covers that; fewer than one each → no direct
-  candidates, relay only), and, for a priced listing, to what the buyer's credits cover (the available balance is
-  shared evenly among the priced tickets). These uses are **reserved** when the tickets are issued: until the
+  candidates, relay only). These uses are **reserved** when the tickets are issued: until the
   node reports them or the ticket expires (`exp` + 30 s) they count against the key's rate limit and quota like
   requests already made, so concurrent route calls (or relay calls) cannot exceed the limits. Each reported use
   releases its reservation at once (a counted request then; a priced use without a valid receipt is released
@@ -94,7 +93,7 @@ Authorization: Bearer <client key>
  "candidates": [
    {"type": "direct", "node": "pixel-7-pro", "url": "https://192.168.10.2:9443", "certSha256": "…",
     "ticket": "<compact token>", "expiresAt": "2026-11-18T10:01:00Z", "match": "subnet", "uses": 100,
-    "price": {"credits": 0.01455, "listing": 4}, "receiptKey": "<base64 32-byte Ed25519 seed>", "path": "direct-lan"},
+    "price": {"credits": 0, "listing": null, "own": true}, "path": "direct-lan"},
    {"type": "relay", "url": "https://hub.example.com/v1/models/clip-l14-336/run", "price": {"credits": 0, "listing": null, "own": true},
     "path": "hub-public"}]}
 ```
@@ -122,7 +121,7 @@ client can choose how long to skip direct:
 |---|---|---|
 | `no_node_near` | no eligible node advertising `direct` is on this client's site / subnet (other network, the node's advertisement withdrawn, or the route request came from another public address than the node's hub connection) | back off over consecutive misses (the Android client: 5 s, 15 s, then 60 s; a direct answer resets it), because one answer can fall into the few seconds a node's listener restarts; re-route at once on a network change |
 | `quota_reserved` | a near node exists, but the key's rate-limit / daily-quota headroom is taken by requests and by uses reserved for tickets not yet reported | `directRetryAfter` seconds (when the oldest request leaves the rate window or the earliest reserved ticket expires; ≤ 90 s), else a few seconds |
-| `insufficient_credits` | a near priced node exists, but the available balance (credits not held) cannot cover one use of any ticket | `directRetryAfter` seconds (when the buyer's earliest direct hold releases its unused rest, ≤ ~3 min), else until a top-up |
+| `insufficient_credits` | older hubs only (before direct tickets became own-devices only): a near priced node exists, but the available balance (credits not held) cannot cover one use of any ticket | `directRetryAfter` seconds (when the buyer's earliest direct hold releases its unused rest, ≤ ~3 min), else until a top-up |
 | `disabled` | `direct.enabled` is off (or the hub has no ticket key) | long (minutes) |
 
 The field (and `directRetryAfter`, an integer number of seconds, only for `quota_reserved` and
@@ -148,13 +147,16 @@ address (subnet match), or inside any of its advertised subnets (site match). Ho
 outside the node's own subnets are never offered, so a node without `subnets` covering its endpoints gets no
 direct traffic. A node with no near endpoint is not a candidate.
 
-Only nodes whose listing the key may use count (its owner's own nodes, free, and other owners' enabled
-`market` listings within `maxPrice`; MARKETPLACE.md). They are ordered by the buyer's
+Only the key owner's **own** devices get direct candidates. Another account's device is relay only, in every
+market mode (credits market and the older listing-priced market alike): a ticket would hand the buyer the
+device's real name and LAN address, and a priced request goes through the hub's relay, which sees what it
+costs and, for sealed bodies, carries only ciphertext ([E2E.md](E2E.md) §3, *Direct tickets*). Devices shared
+through trusted groups are relay only too ([GROUPS.md](GROUPS.md)). The own devices are ordered by the buyer's
 preference (`balanced` by default), subnet before site and the hub's usual ranking (`loaded` first, lowest EWMA
 latency, fewest in flight) breaking ties; at most `direct.maxNodes` nodes (default 3). A node with several near endpoints yields one candidate
 per endpoint, all with the **same ticket** (it is single-use per node). Each candidate carries `"price": {"credits", "listing"}` (`"own": true` and 0 for the buyer's own node) and,
 when the ticket is good for more than one request, `"uses": N`; the answer then has `"reusable": true`. Priced
-tickets also carry `"receiptKey"`: standard base64 of the 32-byte **private** seed of a fresh Ed25519 key pair the
+tickets (issued only by older hubs, for other owners' listings) also carried `"receiptKey"`: standard base64 of the 32-byte **private** seed of a fresh Ed25519 key pair the
 hub generated for this ticket; its public key is the ticket's `rpk`. The seed goes to the client only: it is not
 in the ticket, never sent to a node, and the hub does not keep it (§5, *Receipts*). Free tickets (the buyer's
 own nodes) have neither. The
@@ -322,7 +324,8 @@ whatever is left before closing):
   request in the key's rate window and daily quota (and adds to `requests` in the usage table, so it survives a
   restart; reservations themselves live in memory and are dropped by a restart). The usage page shows relay requests (requests − routes − direct),
   tickets and direct uses apart.
-- **Credits** (priced tickets, MARKETPLACE.md): issuing reserves `uses × price`; each reported
+- **Credits** (priced tickets, MARKETPLACE.md; this hub issues none, but it still settles the ones an older hub
+  issued before an upgrade, and nodes keep the receipt checks below): issuing reserves `uses × price`; each reported
   use **with a valid receipt** and a 2xx status captures the agreed price (plus any per-second price for its `ms`, never more than the
   ticket's `price`), a failed use captures nothing, and what is left is refunded once every use was reported or
   when the hold expires (`exp` + `market.holdGraceSeconds`, default 120 s; swept at hub start and every 30 s). A use

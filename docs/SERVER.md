@@ -336,7 +336,7 @@ and `409 not_local` (a local-only key on a path that is not local; [Local only](
 | POST | `/v1/nodes/refresh` | same as GET (nodes push their state; nothing to poll) |
 | POST | `/v1/nodes/register` | node keys: phone-hub HTTPS heartbeat → `{"ok","hub","node","ttlSeconds":90,"intervalSeconds":30}` |
 | GET | `/v1/nodes/connect` | node keys: WebSocket ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)) |
-| POST | `/v1/route` | client keys: `{"model","version"?,"preference"?,"maxPrice"?,"client":{"addrs","subnets"}}` → `{"model":{"id","version"},"reusable"?,"candidates":[{"type":"direct","node","url","certSha256","ticket","expiresAt","match","uses"?,"price","receiptKey"?},…,{"type":"relay","url","price"}],"directUnavailable"?,"directRetryAfter"?}`: nearby nodes with multi-use 60 s tickets, relay last; without direct candidates `directUnavailable` says why (`no_node_near`, `quota_reserved`, `insufficient_credits`, `disabled`) ([DIRECT.md](DIRECT.md) §3). Ticket uses are reserved against rate limit and quota until reported |
+| POST | `/v1/route` | client keys: `{"model","version"?,"preference"?,"maxPrice"?,"client":{"addrs","subnets"}}` → `{"model":{"id","version"},"reusable"?,"candidates":[{"type":"direct","node","url","certSha256","ticket","expiresAt","match","uses"?,"price"},…,{"type":"relay","url","price"}],"directUnavailable"?,"directRetryAfter"?}`: the caller's own nearby nodes with multi-use 60 s tickets (other accounts' devices are relay only), relay last; without direct candidates `directUnavailable` says why (`no_node_near`, `quota_reserved`, `disabled`) ([DIRECT.md](DIRECT.md) §3). Ticket uses are reserved against rate limit and quota until reported |
 | GET, POST | `/v1/admin/tickets`, `/v1/admin/tickets/rotate` | admin: the ticket keys; rotate (connected nodes get a `tickets` frame) |
 | GET | `/health` | `{"ok","name","version","models":{"installed","loaded","rejected"},"queue","served","model","backend","nodes"}` |
 | GET | `/metrics` | admin key only on the public port, and 404 there when `METRICS_ADDR` is set; use the metrics listener |
@@ -650,9 +650,9 @@ optional: a key without limits behaves exactly as before.
 Spend is never a counter: it is derived from the ledger's holds as *captured + still reserved by open holds*, over
 holds created in the current window. Windows are UTC-aligned (day 00:00 UTC, week Monday 00:00 UTC, month the 1st
 00:00 UTC; `none` = the key's whole life), so they reset without a cron job. Admission reserves the worst case
-against the remaining budget, inside the same ledger transaction as the hold: a relay run reserves its quote, a
-direct ticket price × uses (the route call sizes a ticket's uses to what the budget leaves, shared among priced
-tickets like the balance), so concurrent relay calls and multi-use tickets cannot overshoot. Free runs (the
+against the remaining budget, inside the same ledger transaction as the hold: a relay run reserves its quote, so
+concurrent relay calls cannot overshoot (direct tickets are for the owner's own devices only and free; a priced
+ticket an older hub issued is held as price × uses). Free runs (the
 owner's own nodes) cost nothing and are never refused by a budget.
 
 **Teams.** A team belongs to one owner: `name`, optional `maxBudget` + `budgetPeriod`, `ratePerMinute`,
@@ -874,7 +874,7 @@ The hub then never sees a payload: it authenticates, routes, counts and relays s
 | `/openai/v1/*` (chat, embeddings, responses, models) | off | 412 `sealing_required` (OpenAI error shape): use a local sealing proxy |
 | `/anthropic/v1/*` (messages, count_tokens, models) | off | 412 `sealing_required` (Anthropic error shape) |
 | Upstream providers (`openai.providers`) | off for every key | 412; `allowAccounts: true` is refused at startup |
-| `POST /v1/route` and direct tickets | on: the body goes from the client to the node, never through the hub; with the credits market, tickets only for the account's own and group-shared devices (a priced request goes through the relay) | the `relay` candidate carries `"sealedOnly": true` |
+| `POST /v1/route` and direct tickets | on: the body goes from the client to the node, never through the hub; tickets only for the account's own devices (group-shared and other accounts' devices go through the relay, in every market mode) | the `relay` candidate carries `"sealedOnly": true` |
 | Trusted groups (shared devices) | on, sealed only (same relay path) | 412 for plaintext |
 | Any relayed body | `runOn`, which every relay passes, refuses plaintext again, so no route can bypass the check | 412 |
 | LAN listener, `lan.urls`, mDNS | off | startup refuses `lan.listen` other than `off`, `lan.urls`, `lan.mdns`; the LAN handler answers 404 |

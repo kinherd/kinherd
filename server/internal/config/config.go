@@ -130,6 +130,10 @@ type Market struct {
 	PairSharePercent int     `yaml:"pairSharePercent"`
 	// NodeInFlight: market requests of other owners one node serves at once (0 = only nodes.maxInFlight).
 	NodeInFlight int `yaml:"nodeInFlight"`
+	// RequireSealAlias: other accounts' devices are offered only when they bind sealed requests to their opaque
+	// alias (hello feature "seal-alias", docs/E2E.md §3 "Seller alias"). Off (the default): an older node is still
+	// offered, and GET /v1/sealing/keys must then name it by its real name, the only binding it opens.
+	RequireSealAlias bool `yaml:"requireSealAlias"`
 }
 
 // Alerts configures budget alert webhooks (docs/SERVER.md, "Budgets, teams and alerts").
@@ -800,6 +804,7 @@ func applyEnv(c *Config, env func(string) string) error {
 	float("AIGW_MARKET_MAX_EARN_PER_DAY", &c.Market.MaxEarnPerDay)
 	num("AIGW_MARKET_PAIR_SHARE_PERCENT", &c.Market.PairSharePercent)
 	num("AIGW_MARKET_NODE_IN_FLIGHT", &c.Market.NodeInFlight)
+	boolean("AIGW_MARKET_REQUIRE_SEAL_ALIAS", &c.Market.RequireSealAlias)
 	return firstErr
 }
 

@@ -677,7 +677,7 @@ func (s *Server) runOn(ctx context.Context, ri *reqInfo, id, ct string, body []b
 		var re *nodes.RunError
 		if errors.As(err, &re) {
 			ri.node = re.Node
-			return routed{}, res, &re.Code, re.Message, re.RetryAfter
+			return routed{}, res, &re.Code, ri.redactNodes(re.Message), re.RetryAfter
 		}
 		c := apierr.Internal
 		return routed{}, res, &c, "routing failed", 0
@@ -685,7 +685,7 @@ func (s *Server) runOn(ctx context.Context, ri *reqInfo, id, ct string, body []b
 	ri.node, ri.path = res.Node, res.Path
 	bad := func(msg string) (routed, nodes.Routed, *apierr.Code, string, int) {
 		c := apierr.PeerUnavailable
-		return routed{}, res, &c, msg, 0
+		return routed{}, res, &c, ri.redactNodes(msg), 0
 	}
 	if res.Body == nil {
 		return bad(fmt.Sprintf("node %s answered %d without JSON", res.Node, res.Status))
@@ -695,7 +695,7 @@ func (s *Server) runOn(ctx context.Context, ri *reqInfo, id, ct string, body []b
 		return bad(fmt.Sprintf("node %s answered %d without a JSON object", res.Node, res.Status))
 	}
 	if res.Status == 200 {
-		o.Set("servedBy", res.Node)
+		o.Set("servedBy", ri.shownNode(res.Node)) // another account's device: its alias (alias.go)
 		o.Set("via", s.cfg.Name)
 		o.Set("path", res.Path)
 		return routed{status: 200, obj: o}, res, nil, "", 0
@@ -784,11 +784,18 @@ func (s *Server) listNodes(w http.ResponseWriter, path string, p *auth.Principal
 			n.LatencyMS = lat
 		}
 		o := jsonobj.New()
-		if !full {
+		// Another account's device (a market listing): the short shape under its alias, also with nodes:read, so
+		// no seller's account, device name, label or address reaches a buyer (alias.go).
+		other := p.Kind != auth.KindAdmin && owner != p.Owner
+		if !full || other {
 			if len(allowed) == 0 {
 				continue
 			}
-			o.Set("name", n.Name)
+			name := n.Name
+			if other {
+				name = s.nodeAlias(n.Name, n.KeyID)
+			}
+			o.Set("name", name)
 			o.Set("reachable", n.Online)
 			o.Set("online", n.Online)
 			o.Set("models", allowed)

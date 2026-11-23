@@ -84,6 +84,7 @@ type Options struct {
 	NoProof         bool
 
 	node   string // the name from the welcome (the sealing binding)
+	alias  string // the welcome's sealAlias (with protocol.FeatureSealAlias): also opened, and reported inside sealed answers
 	replay *sealing.ReplayGuard
 }
 
@@ -184,7 +185,7 @@ func Run(ctx context.Context, o Options) error {
 	if json.Unmarshal(data, &w) != nil || w.Type != protocol.TypeWelcome {
 		return errors.New("hub did not answer with welcome")
 	}
-	o.node = w.Node
+	o.node, o.alias = w.Node, w.SealAlias
 	if jk != nil && w.SealingNonce != "" && !o.NoProof && o.DeviceKey != nil { // proof of possession (docs/E2E.md §2)
 		sig := ed25519.Sign(o.DeviceKey, sealing.ProofMessage(w.Hub, w.SealingNonce, jk.KID))
 		if err := send(protocol.JobKeyProof{Type: protocol.TypeJobKeyProof, KID: jk.KID, Sig: base64.StdEncoding.EncodeToString(sig)}); err != nil {
@@ -381,7 +382,13 @@ func (o *Options) sealed(run protocol.Run, env []byte) protocol.Result {
 	if o.JobKey == nil {
 		return protocol.Result{Status: 409, Body: errorBody("job_key_unknown", "this node takes no sealed runs")}
 	}
+	bound := o.node
 	req, err := sealing.OpenRequest(sealing.SingleKey{Priv: o.JobKey}, sealing.Binding{Node: o.node, Model: run.Model}, env)
+	if err != nil && o.alias != "" { // docs/E2E.md §3 "Seller alias": a request bound to the alias opens too
+		if r2, err2 := sealing.OpenRequest(sealing.SingleKey{Priv: o.JobKey}, sealing.Binding{Node: o.alias, Model: run.Model}, env); err2 == nil {
+			req, err, bound = r2, nil, o.alias
+		}
+	}
 	if err == nil {
 		err = o.replay.Check(req, time.Now())
 	}
@@ -391,6 +398,13 @@ func (o *Options) sealed(run protocol.Run, env []byte) protocol.Result {
 	inner := run
 	inner.ContentType, inner.BodyB64 = req.ContentType, base64.StdEncoding.EncodeToString(req.Body)
 	res := o.stub(inner)
+	if o.alias != "" && res.Status == 200 { // with the alias feature: servedBy is the name the request was bound to
+		var m map[string]any
+		if json.Unmarshal(res.Body, &m) == nil {
+			m["servedBy"] = bound
+			res.Body, _ = json.Marshal(m)
+		}
+	}
 	renv, err := req.SealResponse("application/json", res.Body)
 	if err != nil {
 		return protocol.Result{Status: 500, Body: errorBody("internal", "sealing the answer failed")}

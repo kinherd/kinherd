@@ -26,7 +26,7 @@ func TestMarketIgnoresNodesWithoutProtections(t *testing.T) {
 	_ = e.st.Grant(bob, credits.Unit, "g", "")
 	key := e.ownerKey("bob-app", "client", bob)
 	for i := 0; i < 3; i++ {
-		if r, a := e.run(key, "X-Routing", "cheapest"); r.status != 200 || a.ServedBy != "guarded" {
+		if r, a := e.run(key, "X-Routing", "cheapest"); r.status != 200 || a.ServedBy != e.aliasOf("guarded") {
 			t.Fatalf("bob: %d %s (served by %s)", r.status, r.body, a.ServedBy)
 		}
 	}

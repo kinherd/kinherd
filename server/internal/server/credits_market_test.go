@@ -144,7 +144,7 @@ func TestCreditsSealedRunHoldAndNetwork(t *testing.T) {
 
 	// S: 1 credit is held, and offered for settlement with the facts of the run.
 	r, a := e.sealedRunTo(bobKey, "stub-embed", "carol.tv", job, 1000, "X-Request-ID", "bob-0001")
-	if r.status != 200 || a["charged"] != 1.0 || a["servedBy"] != "carol.tv" {
+	if r.status != 200 || a["charged"] != 1.0 || a["servedBy"] != e.aliasOf("carol.tv") {
 		t.Fatalf("S run: %d %s", r.status, r.body)
 	}
 	if p := a["price"].(map[string]any); p["credits"] != 1.0 || p["sizeClass"] != "S" || p["priceVersion"] != "t1" {

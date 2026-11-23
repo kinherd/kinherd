@@ -59,7 +59,7 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 	pol := s.earnPolicy()
 	var tiers [4][]offer
 	for _, c := range cands {
-		o := offer{node: c.Name, seller: s.ownerOfKey(c.KeyID), keyID: c.KeyID, rank: c.Rank, modelInfo: c.Model, lan: c.LAN}
+		o := offer{node: c.Name, seller: s.ownerOfKey(c.KeyID), keyID: c.KeyID, rank: c.Rank, modelInfo: c.Model, lan: c.LAN, sealAlias: c.SealAlias}
 		o.latency, _ = s.latencyOf(id, c.LatencyMS, c.Device)
 		if l := byNode[c.Name]; l != nil && l.Owner == o.seller { // a listing left over from a previous owner is void
 			o.listing = l
@@ -83,6 +83,9 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 			}
 		}
 		if !cross || !priced || o.listing == nil || o.listing.Visibility != store.VisibilityMarket || !c.Protected {
+			continue
+		}
+		if s.cfg.Market.RequireSealAlias && !c.SealAlias { // alias.go: it could only be named by its real name
 			continue
 		}
 		if !s.mayEarn(o.seller, b.p.Owner, c.KeyID, sPrice, pol, now) {
@@ -200,6 +203,7 @@ func (s *Server) routeCredits(ctx context.Context, ri *reqInfo, id, ct string, b
 	if code != nil {
 		return routed{}, code, msg, 0
 	}
+	s.noteShown(ri, os) // alias.go: answers name other accounts' devices by their alias
 	local := b.p.Local
 	if local { // local only (local.go): the client and the node must both be on the LAN
 		if os, code, msg = localRelayOffers(ri, id, os); code != nil {
@@ -227,7 +231,7 @@ func (s *Server) routeCredits(ctx context.Context, ri *reqInfo, id, ct string, b
 	}
 	if target == nil { // the offers changed since sealedTarget (a freeze, a cap, the local link)
 		c := apierr.JobKeyUnknown
-		return routed{}, &c, fmt.Sprintf("node %s is not available to this key for model %s now; fetch GET /v1/sealing/keys?model=%s again", ri.sealedTo, id, id), 0
+		return routed{}, &c, fmt.Sprintf("node %s is not available to this key for model %s now; fetch GET /v1/sealing/keys?model=%s again", ri.shownNode(ri.sealedTo), id, id), 0
 	}
 	if target.tier != tierPriced {
 		return s.runFree(ctx, ri, b, id, ct, body, []offer{*target}, local)
@@ -291,6 +295,8 @@ func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct str
 	fail := func(c apierr.Code, m string, retry int) (routed, *apierr.Code, string, int) {
 		return routed{}, &c, m, retry
 	}
+	shown := s.shownName(o) // alias.go: never the seller's device name
+
 	class := credits.ClassOf(len(body))
 	table, ok := s.priceTable(now)
 	price, priced := table.Price(id, class)
@@ -298,11 +304,11 @@ func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct str
 		return fail(apierr.ModelNotFound, fmt.Sprintf("model %s has no price in this hub's price table", id), 0)
 	}
 	if b.maxPrice != nil && price > *b.maxPrice {
-		return fail(apierr.MaxPriceExceeded, fmt.Sprintf("%s costs %s credits per request (size %s) on node %s, more than maxPrice %s", id, price, class, o.node, *b.maxPrice), 0)
+		return fail(apierr.MaxPriceExceeded, fmt.Sprintf("%s costs %s credits per request (size %s) on node %s, more than maxPrice %s", id, price, class, shown, *b.maxPrice), 0)
 	}
 	o.quote = price
 	if s.sameNetwork(ri.ip, o.node) {
-		return fail(apierr.JobKeyUnknown, fmt.Sprintf("node %s is on your network and is not offered to this key; fetch GET /v1/sealing/keys?model=%s again", o.node, id), 0)
+		return fail(apierr.JobKeyUnknown, fmt.Sprintf("node %s is on your network and is not offered to this key; fetch GET /v1/sealing/keys?model=%s again", shown, id), 0)
 	}
 	if _, _, _, code, msg, retry := s.withinBudget(b, []offer{o}); code != nil { // budget.go
 		return routed{}, code, msg, retry
@@ -316,7 +322,7 @@ func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct str
 		ref = fmt.Sprintf("%s#%d", base, n+1)
 	}
 	if !s.acquireInFlight(o.node) {
-		return fail(apierr.Busy, fmt.Sprintf("node %s is serving as many requests of other accounts as it takes; try again", o.node), 1)
+		return fail(apierr.Busy, fmt.Sprintf("node %s is serving as many requests of other accounts as it takes; try again", shown), 1)
 	}
 	defer s.releaseInFlight(o.node)
 	// No key name on a credit hold (docs/CREDITS.md: the ledger never records key names); the earn policy checks
@@ -340,7 +346,7 @@ func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct str
 	case errors.Is(err, store.ErrDuplicate):
 		return fail(apierr.DuplicateRequest, "a request with this X-Request-ID is already running", 0)
 	case errors.Is(err, store.ErrEarnCap), errors.Is(err, store.ErrEarnFrozen):
-		return fail(apierr.JobKeyUnknown, fmt.Sprintf("node %s takes no more requests of this size from your account now (%v); you were not charged, fetch GET /v1/sealing/keys?model=%s again", o.node, err, id), 0)
+		return fail(apierr.JobKeyUnknown, fmt.Sprintf("node %s takes no more requests of this size from your account now (%v); you were not charged, fetch GET /v1/sealing/keys?model=%s again", shown, err, id), 0)
 	case err != nil:
 		slog.Error("reserving credits failed", "err", err)
 		return fail(apierr.Unavailable, "could not reserve credits; try again", 0)
@@ -500,7 +506,7 @@ func (s *Server) creditSealingKeys(w http.ResponseWriter, ri *reqInfo, id string
 			price = map[string]any{"credits": prices}
 		}
 		fp := jk.Fingerprint()
-		keys = append(keys, map[string]any{"node": o.node, "jobKey": jk, "fingerprint": fp, "short": sealing.Short(fp), "price": price})
+		keys = append(keys, map[string]any{"node": s.bindingName(o), "jobKey": jk, "fingerprint": fp, "short": sealing.Short(fp), "price": price}) // alias.go
 	}
 	if len(keys) == 0 && free == 0 && pricedSeen && cheapestS > avail {
 		apierr.Write(w, apierr.InsufficientCredits, insufficientMsg(id, cheapestS, credits.SizeS, avail))

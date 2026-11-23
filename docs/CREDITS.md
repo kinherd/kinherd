@@ -35,6 +35,7 @@ This builds on the marketplace (wallet, holds, double-entry ledger, listings, pl
 | `market.maxEarnPerDay` | `AIGW_MARKET_MAX_EARN_PER_DAY` | 0 | credits one owner earns per UTC day (0: no cap) |
 | `market.pairSharePercent` | `AIGW_MARKET_PAIR_SHARE_PERCENT` | 0 | share of that cap one buyer can pay one seller per day |
 | `market.nodeInFlight` | `AIGW_MARKET_NODE_IN_FLIGHT` | 0 | other owners' requests one node serves at once (0: no extra cap) |
+| `market.requireSealAlias` | `AIGW_MARKET_REQUIRE_SEAL_ALIAS` | off | offer other accounts' devices only when they bind sealed requests to their seller alias ("Seller privacy") |
 
 Credits mode is `market.enabled` and `market.priceTable` together. In hosted mode (`hosted: true`) the market is
 allowed only in credits mode: startup refuses `market.enabled` without `market.priceTable`.
@@ -116,6 +117,22 @@ was released). When the ledger cannot settle, the hold is released and the answe
 - `market.nodeInFlight` counts other accounts' priced requests a node is serving; a node at the cap is left out of
   `GET /v1/sealing/keys`, and a request addressed to it answers `429 busy` with `Retry-After`.
 - A key of reach `own`, the admin key and operator keys never use tier 3.
+
+### Seller privacy
+
+A buyer never sees which account or device sells. Device names are `<account>.<device>`, so every buyer-facing
+answer names a tier-3 device by its **seller alias** (`dev-` and 16 base32 characters, an HMAC of the node's key id
+and name under a per-hub secret; [E2E.md](E2E.md) §3, *Seller alias*): `/v1/models` and `/v1/models/{id}`
+(`location`, `nodes`), `/v1/nodes` (name, online state and models only, also with `nodes:read`), the run answer's
+`servedBy`, the node names in refusals (`max_price_exceeded`, `busy`, `job_key_unknown`, …) and the `node` of
+`/v1/wallet` holds. Tiers 1 and 2 (own devices, group shares) keep real names; so do the seller's own pages.
+
+`GET /v1/sealing/keys` gives the name the buyer binds the envelope to. A node that lists the hello feature
+`seal-alias` opens alias-bound requests, so it appears there under its alias. An older node (Android app 0.3.0,
+node-linux without the feature) opens only its real name: by default it is still offered there under that name,
+the one remaining place a buyer can learn it, and the `servedBy` inside its sealed answer is its real name too
+(the hub cannot rewrite ciphertext). With `market.requireSealAlias` such nodes are not offered to other accounts
+at all. Plan: ship the app and node-linux releases with `seal-alias`, then turn the setting on per cell.
 
 ## Holds
 

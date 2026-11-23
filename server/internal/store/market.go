@@ -1078,3 +1078,13 @@ func (s *Store) SetMeta(k, v string) error {
 	_, err := s.db.Exec(`INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
 	return err
 }
+
+// EnsureMeta stores v under k unless k already has a value, and returns the stored value (the first writer wins).
+func (s *Store) EnsureMeta(k, v string) (string, error) {
+	if _, err := s.db.Exec(`INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO NOTHING`, k, v); err != nil {
+		return "", err
+	}
+	var got string
+	err := s.db.QueryRow(`SELECT v FROM meta WHERE k=?`, k).Scan(&got)
+	return got, err
+}

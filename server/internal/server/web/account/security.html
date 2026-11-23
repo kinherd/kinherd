@@ -1,7 +1,7 @@
 {{/* SPDX-License-Identifier: Apache-2.0 */ -}}
 {{define "content"}}
 <h1>Security</h1>
-{{if .Recovered}}<p class="card warnbox">You signed in with a recovery code. Add a new passkey now{{if lt .CodesLeft 3}} and create new recovery codes{{end}}.</p>{{end}}
+{{if .Recovered}}<p class="card warnbox">You signed in with a recovery code. Add a new passkey now{{if lt .CodesLeft 3}} and create new recovery codes{{end}}.{{with .Next}} Then <a href="{{.}}">continue where you were</a>.{{end}}</p>{{end}}
 {{with .Problem}}<p class="error">{{.}}</p>{{end}}
 {{if not .Fresh}}<section class="card">
   <p>Changing passkeys or recovery codes needs a fresh confirmation with one of your passkeys.</p>

@@ -386,7 +386,11 @@ func (a *accounts) route(w http.ResponseWriter, r *http.Request) {
 		// the export ceremony runs signed in (the security page) or signed out (a disabled account, the sign-in page)
 		either := path == "/account/api/export/begin" || path == "/account/api/export/finish"
 		if !a.csrfOK(r, sp) && !(either && a.csrfOK(r, nil)) {
-			http.Error(w, "invalid or missing CSRF token; reload the page", http.StatusForbidden)
+			var cur *store.AccountSession
+			if signedIn {
+				cur = &sess
+			}
+			a.csrfRefused(w, r, cur, u, path) // account_next.go
 			return
 		}
 	}
@@ -398,12 +402,13 @@ func (a *accounts) route(w http.ResponseWriter, r *http.Request) {
 		}
 		a.home(w, r, sess, u, token)
 	case path == "/account/signin" && get:
+		next := safeNext(r.URL.Query().Get("next"))
 		if signedIn {
-			http.Redirect(w, r, "/account", http.StatusSeeOther)
+			http.Redirect(w, r, firstNonEmpty(next, "/account"), http.StatusSeeOther)
 			return
 		}
 		a.render(w, r, "signin", map[string]any{"Title": "Sign in", "CSRF": a.preCSRF(w, r),
-			"Policy": a.policy()}, http.StatusOK)
+			"Policy": a.policy(), "Next": next}, http.StatusOK)
 	case path == "/account/register" && get:
 		a.registerPage(w, r)
 	case path == "/account/api/register/begin" && post:
@@ -451,7 +456,7 @@ func (a *accounts) route(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "sign in first", http.StatusUnauthorized)
 			return
 		}
-		http.Redirect(w, r, "/account/signin", http.StatusSeeOther)
+		http.Redirect(w, r, signinURL(safeNext(r.URL.RequestURI())), http.StatusSeeOther) // back here after signing in
 	case path == "/account/signout" && post:
 		_ = a.s.st.DeleteSession(token)
 		http.SetCookie(w, a.cookie(accountCookie, "", -1))
@@ -854,13 +859,14 @@ func (a *accounts) signinFinish(w http.ResponseWriter, r *http.Request) {
 	_ = a.s.st.PasskeyUsed(found.u.ID, cred.ID, raw)
 	a.startSession(w, r, found.u)
 	a.event(found.u.Owner, "sign-in", r, "passkey")
-	jsonOK(w, map[string]string{"redirect": "/account"})
+	jsonOK(w, map[string]string{"redirect": firstNonEmpty(safeNext(r.URL.Query().Get("next")), "/account")})
 }
 
 func (a *accounts) recover(w http.ResponseWriter, r *http.Request) {
 	ip := ipBucket(info(r).ip)
 	handle := r.PostFormValue("handle")
-	data := map[string]any{"Title": "Sign in", "CSRF": a.preCSRF(w, r), "Policy": a.policy()}
+	next := safeNext(r.PostFormValue("next"))
+	data := map[string]any{"Title": "Sign in", "CSRF": a.preCSRF(w, r), "Policy": a.policy(), "Next": next}
 	if ok, _ := a.lim.allow("acct-recover|"+ip, 5, 15*time.Minute); !ok {
 		data["RecoverError"] = "Too many attempts; wait 15 minutes."
 		a.render(w, r, "signin", data, http.StatusTooManyRequests)
@@ -883,7 +889,7 @@ func (a *accounts) recover(w http.ResponseWriter, r *http.Request) {
 	a.startSession(w, r, u)
 	left, _ := a.s.st.RecoveryCodesLeft(u.ID)
 	a.event(u.Owner, "sign-in", r, "recovery code ("+strconv.Itoa(left)+" left)")
-	http.Redirect(w, r, "/account/security?recovered=1", http.StatusSeeOther)
+	http.Redirect(w, r, withNext("/account/security?recovered=1", next), http.StatusSeeOther) // add a passkey first, then continue
 }
 
 func (a *accounts) addKeyBegin(w http.ResponseWriter, r *http.Request, u store.User) {
@@ -954,7 +960,8 @@ func (a *accounts) securityWith(w http.ResponseWriter, r *http.Request, sess sto
 		rows = append(rows, sessRow{s, s.Hash == store.TokenHash(token)})
 	}
 	data := map[string]any{"Title": "Security", "CSRF": sess.CSRF, "User": u, "Passkeys": pks, "Sessions": rows,
-		"CodesLeft": left, "Events": events, "Problem": problem, "Recovered": r.URL.Query().Get("recovered") == "1", "Fresh": fresh(sess)}
+		"CodesLeft": left, "Events": events, "Problem": problem, "Recovered": r.URL.Query().Get("recovered") == "1", "Fresh": fresh(sess),
+		"Next": safeNext(r.URL.Query().Get("next"))}
 	status := http.StatusOK
 	if problem != "" {
 		status = http.StatusBadRequest

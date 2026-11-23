@@ -2,13 +2,13 @@
 {{define "content"}}
 <section class="card narrow">
   <h1>Sign in to {{.Brand}}</h1>
-  <p><button type="button" data-action="signin">Sign in with a passkey</button></p>
+  <p><button type="button" data-action="signin"{{with .Next}} data-next="{{.}}"{{end}}>Sign in with a passkey</button></p>
   <p class="error" data-role="error" hidden></p>
   {{if ne .Policy "closed"}}<p class="muted">No account yet? <a href="/account/register">Create one</a>{{if eq .Policy "invite"}} with the invite link from the hub's operator{{end}}.</p>{{end}}
   <details {{if .RecoverError}}open{{end}}>
     <summary>Lost your passkey? Use a recovery code</summary>
     <form method="post" action="/account/recover" autocomplete="off">
-      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">{{with .Next}}<input type="hidden" name="next" value="{{.}}">{{end}}
       <label>Account name <input name="handle" required autocapitalize="none" spellcheck="false"></label>
       <label>Recovery code <input name="code" required placeholder="XXXX-XXXX-XXXX-XXXX" autocapitalize="characters" spellcheck="false"></label>
       {{with .RecoverError}}<p class="error">{{.}}</p>{{end}}

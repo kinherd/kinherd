@@ -104,7 +104,8 @@
   }
 
   document.querySelectorAll('[data-action="signin"]').forEach((b) =>
-    b.addEventListener("click", () => run(b.closest("section"), () => post("/account/api/signin/begin"), "/account/api/signin/finish", false)));
+    b.addEventListener("click", () => run(b.closest("section"), () => post("/account/api/signin/begin"),
+      "/account/api/signin/finish" + (b.dataset.next ? "?next=" + encodeURIComponent(b.dataset.next) : ""), false)));
 
   async function confirmIt() {
     const opts = await post("/account/api/reauth/begin");

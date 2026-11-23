@@ -55,13 +55,13 @@ func TestAccountCreditsPageShowsOnlyTheOwnersData(t *testing.T) {
 		t.Fatalf("page: %d %s", res.StatusCode, body)
 	}
 	for _, want := range []string{"<b>18.25</b>", "<b>0.85</b> credits", "<b>1</b> credits", "Welcome grant", "Earned", "on alice.tv", "Used a shared device",
-		"clip-l14-336, size M", "&#43;0.85", "-4", "&#43;20", "goodwill", "available 20", "private beta", "own devices are always free", "2026-11-22",
+		"clip-l14-336, size M", "&#43;0.85", "-4", "&#43;20", "goodwill", "available 20", "own devices are always free", "2026-11-22",
 		`aria-current="page">Credits`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}
 	}
-	for _, leak := range []string{"777", "bobs-private-model", "counterparty", "Counterparty"} {
+	for _, leak := range []string{"777", "bobs-private-model", "counterparty", "Counterparty", "private beta"} {
 		if strings.Contains(body, leak) {
 			t.Errorf("page leaks %q", leak)
 		}

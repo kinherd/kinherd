@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"kinherd.dev/hub/server/internal/config"
@@ -143,7 +144,7 @@ func TestCreditsSealedRunHoldAndNetwork(t *testing.T) {
 
 	// S: 1 credit is held, and offered for settlement with the facts of the run.
 	r, a := e.sealedRunTo(bobKey, "stub-embed", "carol.tv", job, 1000, "X-Request-ID", "bob-0001")
-	if r.status != 200 || a["charged"] != 0.0 || a["servedBy"] != "carol.tv" {
+	if r.status != 200 || a["charged"] != 1.0 || a["servedBy"] != "carol.tv" {
 		t.Fatalf("S run: %d %s", r.status, r.body)
 	}
 	if p := a["price"].(map[string]any); p["credits"] != 1.0 || p["sizeClass"] != "S" || p["priceVersion"] != "t1" {
@@ -151,19 +152,56 @@ func TestCreditsSealedRunHoldAndNetwork(t *testing.T) {
 	}
 	h := l.holds[0]
 	if h.SizeClass != credits.SizeS || h.PriceVersion != "t1" || h.NodeKey != carolKeyID || h.Seller != carol || h.Amount != credits.Unit ||
-		h.Ref != fmt.Sprintf("r:%d:bob-0001", keyIDOf(t, e, "bob-app")) || h.Source != store.HoldRelay {
+		h.Ref != fmt.Sprintf("r:%d:bob-0001", keyIDOf(t, e, "bob-app")) || h.Source != store.HoldRelay || h.KeyName != "" {
 		t.Fatalf("hold %+v", h)
 	}
+	// The ledger never records key names (docs/CREDITS.md): the stored hold has none.
+	if sh, err := e.st.HoldByRef(h.Ref); err != nil || sh.KeyName != "" {
+		t.Fatalf("stored hold key name %q (%v)", sh.KeyName, err)
+	}
 	st := l.settles[0]
-	if st.Seller != carol || st.NodeKey != carolKeyID || st.Node != "carol.tv" || st.Price != credits.Unit || !st.SameNetwork || st.SellerSince.IsZero() {
+	if st.Seller != carol || st.NodeKey != carolKeyID || st.Node != "carol.tv" || st.Price != credits.Unit || st.SameNetwork || st.SellerSince.IsZero() {
 		t.Fatalf("settlement %+v", st)
 	}
-	// The tests' client and node both connect from loopback, one network: the ledger releases, nothing is charged.
-	if len(l.releases) != 1 || l.releases[0] != credits.ReleaseSameNetwork {
-		t.Fatalf("same network not released: %v", l.releases)
+	if e.balance(bob) != 29*credits.Unit {
+		t.Fatalf("balance after one S run: %s", e.balance(bob))
 	}
-	if e.balance(bob) != 30*credits.Unit {
-		t.Fatalf("charged on the same network: %s", e.balance(bob))
+}
+
+// A priced device on the buyer's own network would earn nothing: it is not offered and a sealed request to it is
+// refused before it runs (nothing held, the device does no work). A network change during the run still releases
+// at settlement (same_network), and that release is counted.
+func TestCreditsSameNetworkNotOffered(t *testing.T) {
+	e, l := marketCreditsEnv(t, nil)
+	bob, carol := e.owner("bob"), e.owner("carol")
+	bobKey := e.ownerKey("bob-app", "client", bob)
+	var seen int32
+	job, _ := e.sealedNode(carol, "carol.tv", fakenode.Options{Seen: func(protocol.Run) { atomic.AddInt32(&seen, 1) }})
+	e.share("carol.tv", "stub-embed")
+	e.grant(bob, "30")
+	l.mu.Lock()
+	l.sameNet = e.srv.realSameNetwork // the tests' client and node both connect from loopback: one network
+	l.mu.Unlock()
+	if _, ks, r := e.sealingKeys(bobKey, "stub-embed"); len(ks) != 0 {
+		t.Fatalf("a device on the buyer's network is offered: %s", r.body)
+	}
+	r, _ := e.sealedRunTo(bobKey, "stub-embed", "carol.tv", job, 1000, "X-Request-ID", "bob-net-1")
+	if r.status != 409 {
+		t.Fatalf("sealed run on the buyer's network: %d %s", r.status, r.body)
+	}
+	if h, _, _ := l.counts(); h != 0 || atomic.LoadInt32(&seen) != 0 {
+		t.Fatalf("held %d, device ran %d", h, seen)
+	}
+	// The network changes once the hold is placed (the request already passed the checks): released, counted.
+	l.mu.Lock()
+	l.sameNet = func(string, string) bool { l.mu.Lock(); defer l.mu.Unlock(); return len(l.holds) > 0 }
+	l.mu.Unlock()
+	r, _ = e.sealedRunTo(bobKey, "stub-embed", "carol.tv", job, 1000, "X-Request-ID", "bob-net-2")
+	if r.status != 200 || len(l.releases) != 1 || l.releases[0] != credits.ReleaseSameNetwork || e.balance(bob) != 30*credits.Unit {
+		t.Fatalf("mid-request change: %d %v %s", r.status, l.releases, e.balance(bob))
+	}
+	if m := e.do("GET", "/metrics", adminKey, nil); !strings.Contains(string(m.body), `aigateway_credits_served_released_total{reason="same_network"} 1`) {
+		t.Fatalf("release not counted: %s", m.body)
 	}
 }
 
@@ -184,8 +222,7 @@ func keyIDOf(t *testing.T, e *env, name string) int64 {
 }
 
 func TestCreditsChargesBySizeClass(t *testing.T) {
-	e, l := marketCreditsEnv(t, nil)
-	l.ignoreNetwork = true
+	e, _ := marketCreditsEnv(t, nil)
 	bob, carol := e.owner("bob"), e.owner("carol")
 	bobKey := e.ownerKey("bob-app", "client", bob)
 	job, _ := e.sealedNode(carol, "carol.tv", fakenode.Options{Models: []protocol.Model{
@@ -229,7 +266,6 @@ func TestCreditsChargesBySizeClass(t *testing.T) {
 // X-Request-ID is refused while its hold was charged; an unaffordable run is 402 before anything is forwarded.
 func TestCreditsReleaseAndReplay(t *testing.T) {
 	e, l := marketCreditsEnv(t, nil)
-	l.ignoreNetwork = true
 	bob, carol := e.owner("bob"), e.owner("carol")
 	bobKey := e.ownerKey("bob-app", "client", bob)
 	var mu sync.Mutex
@@ -315,7 +351,6 @@ func TestCreditsReleaseAndReplay(t *testing.T) {
 // buyer pays nothing.
 func TestCreditsEarnCapAtSettlement(t *testing.T) {
 	e, l := marketCreditsEnv(t, nil)
-	l.ignoreNetwork = true
 	bob, carol := e.owner("bob"), e.owner("carol")
 	bobKey := e.ownerKey("bob-app", "client", bob)
 	job, _ := e.sealedNode(carol, "carol.tv", fakenode.Options{Seen: func(protocol.Run) {
@@ -394,9 +429,7 @@ func TestCreditsGroupTierBeforePriced(t *testing.T) {
 		c.Market.Enabled, c.Market.PriceTable = true, true
 		c.Market.MinPrice, c.Market.MaxPrice = 1, 100
 	})
-	l := newMarketLedger(e.st)
-	l.ignoreNetwork = true
-	e.srv.ledger = l
+	installMarketLedger(e)
 	e.pushTable(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"welcomeGrant":20,"models":{"stub-embed":1}}`)
 	owner := map[string]int64{}
 	for _, h := range []string{"alice", "bob"} {
@@ -448,5 +481,38 @@ func TestCreditsGroupTierBeforePriced(t *testing.T) {
 	}
 	if e.balance(owner["alice"]) != before-credits.Unit {
 		t.Fatalf("alice %s", e.balance(owner["alice"]))
+	}
+}
+
+// The earn caps are checked for the request's own size class before it runs: an M request that an S-price check
+// lets through but whose earn would cross the per-pair cap is refused, never served for free.
+func TestCreditsEarnCapBySizeClassBeforeRun(t *testing.T) {
+	e, l := marketCreditsEnv(t, func(c *config.Config) {
+		c.Market.MaxEarnPerDay, c.Market.PairSharePercent = 10, 25 // pair cap 2.5 credits a day
+	})
+	bob, carol := e.owner("bob"), e.owner("carol")
+	bobKey := e.ownerKey("bob-app", "client", bob)
+	var seen int32
+	job, _ := e.sealedNode(carol, "carol.tv", fakenode.Options{Seen: func(protocol.Run) { atomic.AddInt32(&seen, 1) }})
+	e.share("carol.tv", "stub-embed")
+	e.grant(bob, "30")
+	if r, a := e.sealedRunTo(bobKey, "stub-embed", "carol.tv", job, 1000); r.status != 200 || a["charged"] != 1.0 { // pair at 0.85
+		t.Fatalf("S run: %d %s", r.status, r.body)
+	}
+	if _, ks, r := e.sealingKeys(bobKey, "stub-embed"); len(ks) != 1 { // S still fits: offered
+		t.Fatalf("offers: %s", r.body)
+	}
+	runs := atomic.LoadInt32(&seen)
+	r, _ := e.sealedRunTo(bobKey, "stub-embed", "carol.tv", job, credits.SmallMax+1) // M: 4 credits, earn 3.4
+	if r.status != 409 || !strings.Contains(string(r.body), "earn cap") {
+		t.Fatalf("M over the pair cap: %d %s", r.status, r.body)
+	}
+	if atomic.LoadInt32(&seen) != runs || e.balance(bob) != 29*credits.Unit {
+		t.Fatalf("served or charged: runs %d → %d, bob %s", runs, seen, e.balance(bob))
+	}
+	for _, reason := range l.releases {
+		if reason == credits.ReleaseEarnCap {
+			t.Fatal("served and released earn_cap")
+		}
 	}
 }

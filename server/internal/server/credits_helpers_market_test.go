@@ -36,8 +36,9 @@ type marketLedger struct {
 	releases []string // reasons
 	holds    []store.HoldRequest
 	failNext error // SettleHold answers this once
-	// ignoreNetwork settles requests from the node's own network (every test client and node is on loopback).
-	ignoreNetwork bool
+	// sameNet decides the same-network rule; nil: the client and the node are on different networks (every test
+	// client and node is on loopback, which the real rule calls one network).
+	sameNet func(clientIP, node string) bool
 }
 
 func newMarketLedger(st *store.Store) *marketLedger {
@@ -98,9 +99,6 @@ func (l *marketLedger) SettleHold(ref string, st store.CreditSettlement, pol cre
 		h, err := l.ReleaseHold(ref, reason, now)
 		return store.SettleResult{Hold: h, Reason: reason}, err
 	}
-	if l.ignoreNetwork {
-		st.SameNetwork = false
-	}
 	res, err := l.Store.SettleHold(ref, st, pol, now)
 	if err == nil && !res.Settled {
 		l.mu.Lock()
@@ -126,7 +124,7 @@ func (l *marketLedger) counts() (holds, settles, releases int) {
 	return len(l.holds), len(l.settles), len(l.releases)
 }
 
-// marketCreditsEnv is a hub in credits mode with the cloud's bounds (1..100 credits) and a 15% fee, the market ledger
+// marketCreditsEnv is a hub in credits mode with bounds 1..100 credits and a 15% fee, the market ledger
 // fake installed and the example table pushed (stub-embed 1 credit at S).
 func marketCreditsEnv(t *testing.T, mut func(*config.Config)) (*env, *marketLedger) {
 	t.Helper()
@@ -137,10 +135,22 @@ func marketCreditsEnv(t *testing.T, mut func(*config.Config)) (*env, *marketLedg
 			mut(c)
 		}
 	})
-	l := newMarketLedger(e.st)
-	e.srv.ledger = l
+	l := installMarketLedger(e)
 	e.pushTable(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"welcomeGrant":20,"models":{"stub-embed":1,"big":10}}`)
 	return e, l
+}
+
+// installMarketLedger puts a marketLedger in e's hub, with the same-network rule decided by its sameNet.
+func installMarketLedger(e *env) *marketLedger {
+	l := newMarketLedger(e.st)
+	e.srv.ledger = l
+	e.srv.sameNetHook = func(clientIP, node string) bool {
+		l.mu.Lock()
+		f := l.sameNet
+		l.mu.Unlock()
+		return f != nil && f(clientIP, node)
+	}
+	return l
 }
 
 func (e *env) pushTable(body string) resp {

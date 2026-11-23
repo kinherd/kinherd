@@ -98,3 +98,18 @@ func (s *Server) creditsNudge() {
 		s.events.nudge()
 	}
 }
+
+// pairDetailDays is how long the ledger keeps who paid whom (docs/CREDITS.md §5): older entries keep their
+// amounts but lose the counterparty, and older per-pair earn counters go.
+const pairDetailDays = 90
+
+// pruneCreditDetail applies pairDetailDays (hourly, beside the ticket pruning).
+func (s *Server) pruneCreditDetail(now time.Time) {
+	n, p, err := s.st.PruneCreditDetail(pairDetailDays, now)
+	switch {
+	case err != nil:
+		slog.Error("credits pair-detail retention failed", "err", err)
+	case n > 0 || p > 0:
+		slog.Info("credits pair detail cut", "entries", n, "pairCounters", p, "days", pairDetailDays)
+	}
+}

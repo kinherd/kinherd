@@ -88,6 +88,9 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 		if !s.mayEarn(o.seller, b.p.Owner, c.KeyID, sPrice, pol, now) {
 			continue
 		}
+		if s.sameNetwork(b.ip, c.Name) { // it would earn nothing (same_network): not offered, so it never works for free
+			continue
+		}
 		o.tier, o.quote = tierPriced, sPrice
 		tiers[tierPriced] = append(tiers[tierPriced], o)
 	}
@@ -298,6 +301,9 @@ func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct str
 		return fail(apierr.MaxPriceExceeded, fmt.Sprintf("%s costs %s credits per request (size %s) on node %s, more than maxPrice %s", id, price, class, o.node, *b.maxPrice), 0)
 	}
 	o.quote = price
+	if s.sameNetwork(ri.ip, o.node) {
+		return fail(apierr.JobKeyUnknown, fmt.Sprintf("node %s is on your network and is not offered to this key; fetch GET /v1/sealing/keys?model=%s again", o.node, id), 0)
+	}
 	if _, _, _, code, msg, retry := s.withinBudget(b, []offer{o}); code != nil { // budget.go
 		return routed{}, code, msg, retry
 	}
@@ -313,9 +319,12 @@ func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct str
 		return fail(apierr.Busy, fmt.Sprintf("node %s is serving as many requests of other accounts as it takes; try again", o.node), 1)
 	}
 	defer s.releaseInFlight(o.node)
-	_, err := s.ledger.Reserve(store.HoldRequest{Ref: ref, BaseRef: base, Buyer: b.p.Owner, KeyID: b.p.KeyID, KeyName: b.p.Name, Model: id,
+	// No key name on a credit hold (docs/CREDITS.md: the ledger never records key names); the earn policy checks
+	// the seller's freeze and caps for this size class, with its other running holds, before the request runs.
+	pol := s.earnPolicy()
+	_, err := s.ledger.Reserve(store.HoldRequest{Ref: ref, BaseRef: base, Buyer: b.p.Owner, KeyID: b.p.KeyID, Model: id,
 		Source: store.HoldRelay, Amount: price, FeeBps: s.feeBps(), Seller: o.seller, Node: o.node, Listing: o.listing.ID,
-		SizeClass: class, PriceVersion: table.Version, NodeKey: o.keyID,
+		SizeClass: class, PriceVersion: table.Version, NodeKey: o.keyID, EarnPolicy: &pol,
 		ExpiresAt: now.Add(time.Duration(s.cfg.Timeouts.RequestSec)*time.Second + time.Hour)})
 	switch {
 	case errors.Is(err, store.ErrBudgetExceeded):
@@ -330,6 +339,8 @@ func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct str
 		return fail(apierr.InsufficientCredits, insufficientMsg(id, price, class, avail), 0)
 	case errors.Is(err, store.ErrDuplicate):
 		return fail(apierr.DuplicateRequest, "a request with this X-Request-ID is already running", 0)
+	case errors.Is(err, store.ErrEarnCap), errors.Is(err, store.ErrEarnFrozen):
+		return fail(apierr.JobKeyUnknown, fmt.Sprintf("node %s takes no more requests of this size from your account now (%v); you were not charged, fetch GET /v1/sealing/keys?model=%s again", o.node, err, id), 0)
 	case err != nil:
 		slog.Error("reserving credits failed", "err", err)
 		return fail(apierr.Unavailable, "could not reserve credits; try again", 0)
@@ -381,6 +392,10 @@ func (s *Server) settlePriced(ref, model string, o offer, served bool, clientIP 
 		return 0, false
 	}
 	if !res.Settled {
+		if res.Reason != "" {
+			s.metrics.Released(res.Reason)
+			slog.Warn("a served priced request was released at settlement", "reason", res.Reason, "node", o.node, "model", model)
+		}
 		return 0, true
 	}
 	s.metrics.Charged(model, res.Price)
@@ -414,7 +429,16 @@ func sealedAnswer(o *jsonobj.Object) bool {
 
 // sameNetwork reports whether the buyer's client address and the node's connection address are in the same /24
 // (IPv4) or /48 (IPv6): such a request earns nothing (credits.ReleaseSameNetwork). false when either is unknown.
+// sameNetwork reports whether the client and the node connect from one network (/24 or /48): such a pair earns
+// nothing, so a priced device on the buyer's network is neither offered nor run.
 func (s *Server) sameNetwork(clientIP, node string) bool {
+	if s.sameNetHook != nil {
+		return s.sameNetHook(clientIP, node)
+	}
+	return s.realSameNetwork(clientIP, node)
+}
+
+func (s *Server) realSameNetwork(clientIP, node string) bool {
 	c := clientip.Truncate(clientIP)
 	if c == "" {
 		return false

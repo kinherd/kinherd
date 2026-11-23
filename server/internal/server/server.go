@@ -72,12 +72,13 @@ type Server struct {
 	recipeCache recipeCache
 	certOnce    sync.Once
 	certSum     string
-	tickets     ticketIssuer // direct-connection ticket keys
-	mcache      marketCache  // marketplace lookups
-	alerts      *alerter     // budget alerts (alerts.go)
-	events      *eventer     // the event outbox and its signed webhook (events.go)
-	ledger      creditLedger // the credits ledger (credits_iface.go); the store unless a test sets a fake
-	prices      priceBook    // pushed price tables (credits_prices.go)
+	tickets     ticketIssuer                     // direct-connection ticket keys
+	mcache      marketCache                      // marketplace lookups
+	alerts      *alerter                         // budget alerts (alerts.go)
+	events      *eventer                         // the event outbox and its signed webhook (events.go)
+	ledger      creditLedger                     // the credits ledger (credits_iface.go); the store unless a test sets a fake
+	sameNetHook func(clientIP, node string) bool // tests: replaces the same-network rule (credits_market.go)
+	prices      priceBook                        // pushed price tables (credits_prices.go)
 
 	// sealed requests per key (sealed.go)
 	sealedLimit sealedLimiter

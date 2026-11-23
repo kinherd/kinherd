@@ -144,10 +144,19 @@ holds.
   spent, and it can be reversed. A background sweep (every minute) moves due lots to the wallet and records
   `credits.available`.
 - **Caps**: an owner earns at most `maxEarnPerDay` per UTC day, and at most `pairSharePercent` of it from any one
-  buyer (the earn after the fee counts; the routing pre-check compares the price, which is never less). A seller at a cap is left out of tier 3; a settlement that would cross a cap is released (`earn_cap`), so
-  the buyer pays nothing.
-- **Same network**: a request whose client network (the stored, truncated address) equals the node's earns nothing
-  and is released (`same_network`).
+  buyer (the earn after the fee counts; the routing pre-check compares the size-S price, which is never less). A
+  seller at a cap is left out of tier 3. The hold itself is refused (`409 job_key_unknown`, nothing runs, nothing is
+  charged) when the earn of the request's own size class, plus the earn of the seller's credit holds still running,
+  would cross a cap: the check and the reservation are one transaction, so concurrent requests cannot all pass. A
+  settlement that would still cross a cap is released (`earn_cap`), so the buyer pays nothing.
+- **Same network**: a priced device whose network (/24 or /48) equals the client's earns nothing, so it is not
+  offered to that client and a sealed request to it is refused before anything is reserved. A network change during
+  the run is released at settlement (`same_network`); those served-but-released requests are counted in
+  `aigateway_credits_served_released_total{reason}`.
+- **Key names**: credit holds store no key name (the key id and the request ref only).
+- **Retention**: entries older than 90 days lose their counterparty and per-pair earn counters older than 90 days
+  are deleted (hourly). Not built yet: rolling entries older than 396 days into one carried-forward entry per
+  account (no entry is that old before late 2027).
 - **Freezes** (`POST /v1/admin/credits/freezes`): a frozen node, or every node of a frozen owner, leaves tier 3, and
   its pending lots stop maturing (`credits.frozen`). Lifting the freeze puts the lots back to pending, unless another
   active freeze still covers them; lifting a lifted freeze changes nothing.
@@ -165,7 +174,9 @@ sealed answers and reports each result with `POST /v1/admin/credits/canary` (sco
 {"node": "<node name>", "model": "<id>", "ok": false, "latencyMs": 3.2, "reason": "wrong answer", "ref": "<unique>"}
 ```
 
-A result with `"ok": false` freezes the node (actor `canary`, the probe's reason). The prober decides what counts
+A result with `"ok": false` freezes the node (actor `canary`, the probe's reason): its pending lots, and new
+earnings on every node key of the same owner, a device re-enrolled under a new key included, until an operator
+lifts it. The owner's other nodes keep their earlier lots pending. The prober decides what counts
 as wrong, including a latency far below the registry's p50 for the model. The prober's requests are charged like
 any other.
 
@@ -247,7 +258,7 @@ per day for 30 days, and the account's devices × models with a switch to share 
 New keys made on the account page may use other accounts' devices by default in credits mode (a checkbox).
 
 The page says in plain words that own devices are free, that a shared device earns credits when others use it,
-that using a shared device spends them, and that this is a private beta. Earnings show as pending (with the time
+and that using a shared device spends them; it says nothing about the operator's service or its terms. Earnings show as pending (with the time
 they become available), on hold, or reversed. Every query and form takes the owner from the session; another
 account's device or key is answered 404, and every POST carries the session's CSRF token. While the ledger cannot
 be read the page answers 503 and says so. The overview shows the available balance and links here, and the main

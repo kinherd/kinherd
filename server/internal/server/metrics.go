@@ -27,6 +27,7 @@ type Metrics struct {
 	tickets   map[string]int64    // model → tickets issued
 	charged   map[string]int64    // model → micro-credits charged (marketplace)
 	unverif   map[[2]string]int64 // node,model → paid direct uses reported without a valid receipt
+	released  map[string]int64    // reason → priced requests served but released at settlement (not charged)
 	budget    budgetMetrics       // budgets, token usage and alerts (budget_metrics.go)
 }
 
@@ -42,7 +43,7 @@ type histogram struct {
 func NewMetrics() *Metrics {
 	return &Metrics{requests: map[string]map[int]int64{}, durations: map[string]*histogram{}, fwd: map[[2]string]map[string]int64{},
 		fwdSec: map[[2]string]float64{}, direct: map[[2]string]map[string]int64{}, directSec: map[[2]string]float64{}, tickets: map[string]int64{},
-		charged: map[string]int64{}, unverif: map[[2]string]int64{}}
+		charged: map[string]int64{}, unverif: map[[2]string]int64{}, released: map[string]int64{}}
 }
 
 // Request counts one request (model "" for non-model endpoints).
@@ -124,6 +125,14 @@ func (m *Metrics) Charged(model string, c credits.Micro) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.charged[model] += int64(c)
+}
+
+// Released counts a served priced request released at settlement for reason (same_network, earn_cap, frozen):
+// the device worked and nobody paid, which operators review (the credits.released events carry the detail).
+func (m *Metrics) Released(reason string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.released[reason]++
 }
 
 func esc(v string) string {
@@ -224,6 +233,10 @@ func (s *Server) writeMetrics(w http.ResponseWriter) {
 	header(&b, "aigateway_credits_charged_total", "counter", "Marketplace credits charged to buyers, by model.")
 	for _, model := range sortedKeys(m.charged) {
 		fmt.Fprintf(&b, "aigateway_credits_charged_total{model=\"%s\"} %s\n", esc(model), credits.Micro(m.charged[model]))
+	}
+	header(&b, "aigateway_credits_served_released_total", "counter", "Priced requests served by a device but released at settlement, by reason.")
+	for _, reason := range sortedKeys(m.released) {
+		fmt.Fprintf(&b, "aigateway_credits_served_released_total{reason=\"%s\"} %d\n", esc(reason), m.released[reason])
 	}
 	m.mu.Unlock()
 

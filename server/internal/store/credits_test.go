@@ -920,3 +920,145 @@ func TestCreditMigrationsOnOldDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Reserve with an earn policy refuses a credit hold whose own size-class earn would cross the pair or daily cap,
+// counting the seller's credit holds still running, so no request is served and then released earn_cap.
+func TestCreditReserveChecksEarnCap(t *testing.T) {
+	f := newCreditFix(t)
+	f.now = time.Now().UTC() // Reserve counts today's earnings at the wall clock
+	f.grant(f.buyer, 100*c1)
+	pol := credits.EarnPolicy{MaxPerDay: 10 * c1, PairShare: 25} // pair cap 2.5 credits
+	req := func(ref string, amount credits.Micro, class credits.SizeClass) HoldRequest {
+		r := f.req(ref, amount)
+		r.SizeClass, r.EarnPolicy = class, &pol
+		return r
+	}
+	f.reserve("r:cap:0", c1)
+	if res, err := f.s.SettleHold("r:cap:0", f.settlement(c1), pol, f.now); err != nil || !res.Settled { // pair at 0.85
+		t.Fatalf("%+v %v", res, err)
+	}
+	// An M request (4 credits, earn 3.4) passes an S-price check but would cross the pair cap: refused up front.
+	if ok, _, _ := f.s.CanEarn(f.seller, f.buyer, f.node, c1, pol, f.now); !ok {
+		t.Fatal("S check refused")
+	}
+	if _, err := f.s.Reserve(req("r:cap:m", 4*c1, credits.SizeM)); !errors.Is(err, ErrEarnCap) {
+		t.Fatalf("M over the pair cap: %v", err)
+	}
+	if _, err := f.s.HoldByRef("r:cap:m"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("refused hold stored: %v", err)
+	}
+	// S fits (0.85 + 0.85); a second S while the first still runs would make 2.55: refused.
+	if _, err := f.s.Reserve(req("r:cap:s1", c1, credits.SizeS)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Reserve(req("r:cap:s2", c1, credits.SizeS)); !errors.Is(err, ErrEarnCap) {
+		t.Fatalf("running hold not counted: %v", err)
+	}
+	if _, err := f.s.ReleaseHold("r:cap:s1", credits.ReleaseNotServed, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Reserve(req("r:cap:s3", c1, credits.SizeS)); err != nil {
+		t.Fatalf("after the release: %v", err)
+	}
+	if s := f.summary(f.buyer); s.Available != 98*c1 || s.Held != c1 {
+		t.Fatalf("buyer %+v", s)
+	}
+	// Daily cap: an L request (16 credits, earn 13.6) from another buyer is over 10 a day.
+	other := f.owner("other")
+	f.grant(other, 50*c1)
+	r := req("r:cap:l", 16*c1, credits.SizeL)
+	r.Buyer = other
+	if _, err := f.s.Reserve(r); !errors.Is(err, ErrEarnCap) {
+		t.Fatalf("L over the daily cap: %v", err)
+	}
+	// Without a policy (the legacy market) nothing changes.
+	if _, err := f.s.Reserve(f.req("r:cap:nopol", 4*c1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.ReleaseHold("r:cap:nopol", credits.ReleaseNotServed, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.ReleaseHold("r:cap:s3", credits.ReleaseNotServed, f.now); err != nil {
+		t.Fatal(err)
+	}
+	f.check()
+}
+
+// A failed canary freezes the probed node's lots and stops new earnings on every node key of its owner (a device
+// re-enrolled under a new key included) until an operator lifts it.
+func TestCreditCanaryStopsEveryKeyOfTheOwner(t *testing.T) {
+	f := newCreditFix(t)
+	f.grant(f.buyer, 10*c1)
+	pol := credits.EarnPolicy{Pending: time.Hour}
+	f.reserve("r:cn:0", c1)
+	st := f.settlement(c1)
+	st.NodeKey = f.node2
+	if res, err := f.s.SettleHold("r:cn:0", st, pol, f.now); err != nil || !res.Settled {
+		t.Fatalf("%+v %v", res, err)
+	}
+	row, _, err := f.s.RecordCanary(CanaryResult{NodeKey: f.node, Model: "stub-embed", OK: false, Reason: "wrong answer", Ref: "cn-1"}, f.now)
+	if err != nil || row.Freeze == 0 {
+		t.Fatalf("%+v %v", row, err)
+	}
+	reenrolled := f.nodeKey("tv-again", f.seller)
+	for _, k := range []int64{f.node, f.node2, reenrolled} {
+		if fr, _ := f.s.Frozen(f.seller, k); !fr {
+			t.Fatalf("node key %d may still earn", k)
+		}
+	}
+	if fr, _ := f.s.Frozen(f.seller2, 0); fr {
+		t.Fatal("another owner frozen")
+	}
+	r := f.req("r:cn:1", c1)
+	r.NodeKey, r.EarnPolicy = reenrolled, &pol
+	if _, err := f.s.Reserve(r); !errors.Is(err, ErrEarnFrozen) {
+		t.Fatalf("re-enrolled key: %v", err)
+	}
+	// Only the probed node's lots freeze: node2's earlier lot stays pending.
+	if s := f.summary(f.seller); s.Frozen != 0 || s.Pending != 850_000 {
+		t.Fatalf("%+v", s)
+	}
+	if _, err := f.s.LiftFreeze(row.Freeze, "op", f.now); err != nil {
+		t.Fatal(err)
+	}
+	if fr, _ := f.s.Frozen(f.seller, reenrolled); fr {
+		t.Fatal("still frozen after the lift")
+	}
+	f.check()
+}
+
+// Pair-level detail is cut after the retention window: old entries lose the counterparty (amounts and the
+// ledger check stay), old per-pair earn counters go, and recent ones are kept.
+func TestCreditPruneCreditDetail(t *testing.T) {
+	f := newCreditFix(t)
+	f.grant(f.buyer, 10*c1)
+	old := f.now.AddDate(0, 0, -200)
+	f.reserve("r:old", c1)
+	if res, err := f.s.SettleHold("r:old", f.settlement(c1), credits.EarnPolicy{}, old); err != nil || !res.Settled {
+		t.Fatalf("%+v %v", res, err)
+	}
+	f.reserve("r:new", c1)
+	if res, err := f.s.SettleHold("r:new", f.settlement(c1), credits.EarnPolicy{}, f.now); err != nil || !res.Settled {
+		t.Fatalf("%+v %v", res, err)
+	}
+	n, p, err := f.s.PruneCreditDetail(90, f.now)
+	if err != nil || n != 2 || p != 1 {
+		t.Fatalf("pruned entries %d pairs %d: %v", n, p, err)
+	}
+	var withPair, oldPairs, newPairs int
+	_ = f.s.db.QueryRow(`SELECT COUNT(*) FROM credit_entries WHERE counterparty<>0 AND ref LIKE 'settle:r:old:%'`).Scan(&withPair)
+	_ = f.s.db.QueryRow(`SELECT COUNT(*) FROM credit_earn_daily WHERE day=?`, dayOf(old)).Scan(&oldPairs)
+	_ = f.s.db.QueryRow(`SELECT COUNT(*) FROM credit_earn_daily WHERE day=?`, dayOf(f.now)).Scan(&newPairs)
+	if withPair != 0 || oldPairs != 0 || newPairs != 1 {
+		t.Fatalf("old entries with a counterparty %d, old pair rows %d, today's %d", withPair, oldPairs, newPairs)
+	}
+	var recent int
+	_ = f.s.db.QueryRow(`SELECT COUNT(*) FROM credit_entries WHERE counterparty<>0 AND ref LIKE 'settle:r:new:%'`).Scan(&recent)
+	if recent != 2 {
+		t.Fatalf("recent entries cut: %d with a counterparty", recent)
+	}
+	if n, p, _ := f.s.PruneCreditDetail(90, f.now); n != 0 || p != 0 {
+		t.Fatal("second run changed rows")
+	}
+	f.check()
+}

@@ -26,6 +26,11 @@ var (
 	ErrRefConflict  = errors.New("credits: ref already used by another write")
 	errCreditHold   = errors.New("hold: a credit hold settles through SettleHold or ReleaseHold")
 	errNoCreditHold = errors.New("hold: not a credit hold")
+	// ErrEarnCap refuses a credit hold whose earn would take the seller over its daily or per-pair cap, counting
+	// the seller's credit holds still running.
+	ErrEarnCap = errors.New("credits: the device's owner has reached today's earn cap")
+	// ErrEarnFrozen refuses a credit hold for a seller (or node) whose earnings are frozen.
+	ErrEarnFrozen = errors.New("credits: the device's earnings are frozen")
 )
 
 func inputErr(msg string) error { return fmt.Errorf("%w: %s", ErrCreditInput, msg) }
@@ -230,17 +235,43 @@ func (s *Store) ReleaseHold(ref, reason string, now time.Time) (Hold, error) {
 	return h, herr
 }
 
-// earnCapped reports whether earn more for seller from buyer would cross the daily or the per-pair cap.
+// earnCapped reports whether earn more for seller from buyer would cross the daily or the per-pair cap. With
+// heldExcept >= 0 the earn of the seller's credit holds still running (other than hold heldExcept) counts too.
 func earnCapped(tx interface {
 	QueryRow(string, ...any) *sql.Row
-}, seller, buyer int64, earn credits.Micro, pol credits.EarnPolicy, now time.Time) (bool, error) {
+	Query(string, ...any) (*sql.Rows, error)
+}, seller, buyer int64, earn credits.Micro, pol credits.EarnPolicy, now time.Time, heldExcept int64) (bool, error) {
 	day := dayOf(now)
+	var heldAll, heldPair credits.Micro
+	if heldExcept >= 0 && (pol.MaxPerDay > 0 || pol.PairCap() > 0) {
+		rows, err := tx.Query(`SELECT buyer_owner, amount, fee_bps FROM holds WHERE state='held' AND size_class<>'' AND seller_owner=? AND id<>?`,
+			seller, heldExcept)
+		if err != nil {
+			return false, err
+		}
+		for rows.Next() {
+			var b, amount, bps int64
+			if err := rows.Scan(&b, &amount, &bps); err != nil {
+				rows.Close()
+				return false, err
+			}
+			e, _ := credits.Split(credits.Micro(amount), bps)
+			heldAll += e
+			if b == buyer {
+				heldPair += e
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return false, err
+		}
+	}
 	if pol.MaxPerDay > 0 {
 		var total int64
 		if err := tx.QueryRow(`SELECT COALESCE(SUM(earned),0) FROM credit_earn_daily WHERE day=? AND seller=?`, day, seller).Scan(&total); err != nil {
 			return false, err
 		}
-		if credits.Micro(total)+earn > pol.MaxPerDay {
+		if credits.Micro(total)+heldAll+earn > pol.MaxPerDay {
 			return true, nil
 		}
 	}
@@ -249,18 +280,42 @@ func earnCapped(tx interface {
 		if err := tx.QueryRow(`SELECT COALESCE(SUM(earned),0) FROM credit_earn_daily WHERE day=? AND seller=? AND buyer=?`, day, seller, buyer).Scan(&pair); err != nil {
 			return false, err
 		}
-		if credits.Micro(pair)+earn > pc {
+		if credits.Micro(pair)+heldPair+earn > pc {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
+// reserveEarnCheck refuses credit hold id (request r) when the seller's earnings are frozen or its earn would
+// cross a cap together with the seller's other running credit holds (Reserve, in the same transaction).
+func reserveEarnCheck(tx *sql.Tx, id int64, r HoldRequest, pol credits.EarnPolicy, now time.Time) error {
+	f, err := frozen(tx, r.Seller, r.NodeKey)
+	if err != nil {
+		return err
+	}
+	if f {
+		return ErrEarnFrozen
+	}
+	earn, _ := credits.Split(r.Amount, r.FeeBps)
+	capped, err := earnCapped(tx, r.Seller, r.Buyer, earn, pol, now, id)
+	if err != nil {
+		return err
+	}
+	if capped {
+		return ErrEarnCap
+	}
+	return nil
+}
+
+// frozen reports whether owner's earnings on nodeKey are frozen: an owner-wide freeze, one on the node, or a
+// freeze from a failed canary on any of the owner's nodes (it stops new earnings on every key of the owner, a
+// re-enrolled device included, until an operator lifts it; only the probed node's lots are frozen).
 func frozen(q interface {
 	QueryRow(string, ...any) *sql.Row
 }, owner, nodeKey int64) (bool, error) {
 	var n int
-	err := q.QueryRow(`SELECT COUNT(*) FROM credit_freezes WHERE owner_id=? AND (node_key=0 OR node_key=?) AND lifted_at IS NULL`, owner, nodeKey).Scan(&n)
+	err := q.QueryRow(`SELECT COUNT(*) FROM credit_freezes WHERE owner_id=? AND (node_key=0 OR node_key=? OR ref LIKE 'canary:%') AND lifted_at IS NULL`, owner, nodeKey).Scan(&n)
 	return n > 0, err
 }
 
@@ -302,7 +357,7 @@ func (s *Store) SettleHold(ref string, st CreditSettlement, pol credits.EarnPoli
 			}
 		}
 		if reason == "" {
-			capped, err := earnCapped(tx, st.Seller, h.Buyer, earn, pol, now)
+			capped, err := earnCapped(tx, st.Seller, h.Buyer, earn, pol, now, -1)
 			if err != nil {
 				return err
 			}
@@ -415,7 +470,7 @@ func (s *Store) CanEarn(seller, buyer, nodeKey int64, amount credits.Micro, pol 
 	if f {
 		return false, credits.ReleaseFrozen, nil
 	}
-	capped, err := earnCapped(s.db, seller, buyer, amount, pol, now)
+	capped, err := earnCapped(s.db, seller, buyer, amount, pol, now, -1)
 	if err != nil {
 		return false, "", err
 	}
@@ -1212,4 +1267,31 @@ func (s *Store) CreditCheck() error {
 		return fmt.Errorf("credits: %d lots differ from their earn entries", n)
 	}
 	return nil
+}
+
+// --- retention ---
+
+// PruneCreditDetail applies the ledger's pair-level retention (docs/CREDITS.md): entries older than days lose
+// their counterparty and the per-pair daily earn counters older than days are deleted (the caps need only today;
+// the owner's own entries keep the totals). It returns the entries cut and the counter rows deleted; days 0 or less
+// keeps everything.
+func (s *Store) PruneCreditDetail(days int, now time.Time) (entries, pairs int64, err error) {
+	if days <= 0 {
+		return 0, 0, nil
+	}
+	cut := now.AddDate(0, 0, -days)
+	err = s.ledgerTx(func(tx *sql.Tx) error {
+		res, err := tx.Exec(`UPDATE credit_entries SET counterparty=0 WHERE counterparty<>0 AND created_at<?`, cut.UnixMilli())
+		if err != nil {
+			return err
+		}
+		entries, _ = res.RowsAffected()
+		res, err = tx.Exec(`DELETE FROM credit_earn_daily WHERE day<?`, dayOf(cut))
+		if err != nil {
+			return err
+		}
+		pairs, _ = res.RowsAffected()
+		return nil
+	})
+	return entries, pairs, err
 }

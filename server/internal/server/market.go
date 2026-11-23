@@ -224,10 +224,11 @@ type buyer struct {
 	p        *auth.Principal
 	pref     string
 	maxPrice *credits.Micro
+	ip       string // the client's address: priced devices on the same network are not offered (credits_market.go)
 }
 
 func (s *Server) buyerOf(ri *reqInfo) buyer {
-	b := buyer{p: ri.principal, pref: ri.pref, maxPrice: ri.maxPrice}
+	b := buyer{p: ri.principal, pref: ri.pref, maxPrice: ri.maxPrice, ip: ri.ip}
 	if b.p == nil {
 		b.p = &auth.Principal{Name: "admin", Kind: auth.KindAdmin, Owner: store.HomeOwner}
 	}

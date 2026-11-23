@@ -424,6 +424,10 @@ type HoldRequest struct {
 	SizeClass    credits.SizeClass
 	PriceVersion string
 	NodeKey      int64
+	// EarnPolicy, on a credit hold with a known seller, checks the seller's freezes and earn caps in the same
+	// transaction as the reservation, counting the earn of the seller's other holds still running: ErrEarnCap or
+	// ErrEarnFrozen when the request could not be paid to the seller, so it is refused before it runs.
+	EarnPolicy *credits.EarnPolicy
 }
 
 // Hold is a reservation and how it was settled.
@@ -532,6 +536,11 @@ func (s *Store) Reserve(r HoldRequest) (Hold, error) {
 			return err
 		}
 		id, _ := res.LastInsertId()
+		if r.SizeClass != "" && r.EarnPolicy != nil && r.Seller != 0 && r.Seller != r.Buyer {
+			if err := reserveEarnCheck(tx, id, r, *r.EarnPolicy, time.UnixMilli(now)); err != nil { // credits_ledger.go
+				return err
+			}
+		}
 		if err := enforceBudgets(tx, id, r, time.UnixMilli(now)); err != nil { // budget.go
 			return err
 		}

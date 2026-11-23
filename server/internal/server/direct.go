@@ -711,7 +711,8 @@ func (s *Server) holdGrace() time.Duration {
 	return time.Duration(max(s.cfg.Market.HoldGraceSeconds, 1)) * time.Second
 }
 
-// pruneTickets drops issued-ticket records older than two days (usage arriving later is ignored).
+// pruneTickets drops issued-ticket records older than two days (usage arriving later is ignored), and applies
+// the credits ledger's pair-detail retention.
 func (s *Server) pruneTickets(ctx context.Context) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
@@ -719,6 +720,7 @@ func (s *Server) pruneTickets(ctx context.Context) {
 		if n, err := s.st.PruneTickets(time.Now().Add(-48 * time.Hour)); err == nil && n > 0 {
 			slog.Info("issued tickets pruned", "rows", n)
 		}
+		s.pruneCreditDetail(time.Now()) // credits_ledger.go
 		select {
 		case <-ctx.Done():
 			return

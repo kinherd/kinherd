@@ -220,9 +220,7 @@ func TestHostedCreditsMarket(t *testing.T) {
 		c.Market.MinPrice, c.Market.MaxPrice, c.Market.FeePercent = 1, 100, 15
 		c.Nodes.AllowHTTPSNodes = true
 	})
-	l := newMarketLedger(e.st)
-	l.ignoreNetwork = true
-	e.srv.ledger = l
+	installMarketLedger(e)
 	e.pushTable(exampleTable)
 	bob, carol := e.owner("bob"), e.owner("carol")
 	bobKey := e.ownerKey("bob-app", "client", bob)

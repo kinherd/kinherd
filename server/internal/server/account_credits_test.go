@@ -266,3 +266,33 @@ func TestAccountCreditsTemplateWithPrices(t *testing.T) {
 		t.Errorf("a form without csrf: %d forms, %d tokens", strings.Count(out, "<form"), strings.Count(out, `name="csrf"`))
 	}
 }
+
+// With a pushed price table and the store's ledger: the welcome grant shows on the page, and sharing a priced
+// model turns its listing on for the market.
+func TestAccountCreditsPricedShareAndBalance(t *testing.T) {
+	e, _ := creditsUIEnv(t, func(c *config.Config) { c.Market.MinPrice, c.Market.MaxPrice, c.Market.FeePercent = 1, 100, 15 })
+	e.srv.ledger = e.st
+	if r := e.do("PUT", "/v1/admin/credits/prices", adminKey, []byte(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"welcomeGrant":20,"models":{"clip-vit-b16":4}}`)); r.status != 200 {
+		t.Fatalf("push table: %d %s", r.status, r.body)
+	}
+	alice, aliceOwner := creditsUser(e, "alice")
+	e.ownerNode(aliceOwner, "alice.tv", []string{"clip-vit-b16"})
+	tok := alice.csrf("/account/credits")
+	_, page := alice.get("/account/credits")
+	for _, want := range []string{"<b>20</b>", "clip-vit-b16", "welcome"} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("page lacks %q", want)
+		}
+	}
+	res, body := alice.form("/account/credits/share", tok, url.Values{"node": {"alice.tv"}, "model": {"clip-vit-b16"}, "on": {"0", "1"}})
+	if res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("share: %d %s", res.StatusCode, body)
+	}
+	ls, _ := e.st.ListingsForOwner(aliceOwner)
+	if len(ls) != 1 || ls[0].Visibility != store.VisibilityMarket || !ls[0].Enabled || ls[0].Price != 0 {
+		t.Fatalf("listing %+v", ls)
+	}
+	if err := e.st.CreditCheck(); err != nil {
+		t.Fatal(err)
+	}
+}

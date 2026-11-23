@@ -88,3 +88,32 @@ func TestHeartbeatUpdatesProtections(t *testing.T) {
 	}
 	t.Fatal("heartbeat protections never applied")
 }
+
+// A node that reports serving false gets no jobs although it still lists its models; resuming makes it routable.
+func TestPausedNodeIsNotRouted(t *testing.T) {
+	e := newEnv(t, nil)
+	out := make(chan any, 1)
+	e.directNode("phone", "", fakenode.Options{Outbox: out,
+		Protections: &protocol.Protections{RequireCharging: true, Serving: false, Reason: "on battery"}})
+	key := e.key("app", "client", nil, 0)
+	if e.srv.Nodes().Has("stub-embed") {
+		t.Fatal("a paused node offers its model")
+	}
+	if r := e.do("POST", "/v1/models/stub-embed/run", key, jpegBytes(t)); r.status == 200 {
+		t.Fatalf("a paused node served: %d %s", r.status, r.body)
+	}
+	// the owner page still knows its models and that it is paused
+	var seen bool
+	for _, n := range e.srv.Nodes().Snapshot() {
+		seen = seen || (n.Name == "phone" && len(n.Models) > 0 && n.Protections != nil && !n.Protections.Serving)
+	}
+	if !seen {
+		t.Fatal("paused node's models or protections not kept")
+	}
+	out <- protocol.Heartbeat{Type: protocol.TypeHeartbeat, Models: fakenode.DefaultModels(),
+		Protections: &protocol.Protections{RequireCharging: true, Serving: true}}
+	waitFor(t, "resume", func() bool { return e.srv.Nodes().Has("stub-embed") })
+	if r := e.do("POST", "/v1/models/stub-embed/run", key, jpegBytes(t)); r.status != 200 {
+		t.Fatalf("resumed node: %d %s", r.status, r.body)
+	}
+}

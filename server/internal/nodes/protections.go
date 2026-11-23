@@ -27,10 +27,15 @@ func sanitizeProtections(p *protocol.Protections) *protocol.Protections {
 	return &c
 }
 
-// setProtections replaces a node's reported protections (from a heartbeat).
+// setProtections replaces a node's reported protections (from a heartbeat). Resuming wakes requests waiting for a
+// node, like a node that connects.
 func (m *Manager) setProtections(n *Node, p *protocol.Protections) {
 	m.mu.Lock()
+	resumed := paused(n.protect) && !paused(p)
 	n.protect = p
+	if resumed {
+		m.signal()
+	}
 	m.mu.Unlock()
 }
 

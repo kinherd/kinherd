@@ -318,7 +318,9 @@ service starts (it remembers Start/Stop).
 A node pauses serving whenever its owner's rules are not met, so lending the device never costs its owner battery,
 responsiveness, heat or mobile data. Paused, it stays connected, sends a heartbeat with `"models": []` at once (and
 the full list on resume), withdraws its direct advertisement (`"direct": {}`), and answers any run (relayed or
-direct) with 503 `unavailable`, `retryAfter` 60.
+direct) with 503 `unavailable`, `retryAfter` 60. The hub routes no job to a node whose last `protections` say
+`serving: false`, whatever models its heartbeat lists, and wakes waiting requests when it resumes; so a node may
+also keep listing its installed models while paused (the owner's pages then show them as not serving now).
 
 ```json
 "protections": {"requireCharging": true, "requireIdle": true, "idleMinutes": 5, "screenOff": true,

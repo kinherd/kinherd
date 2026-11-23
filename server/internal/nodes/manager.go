@@ -392,10 +392,15 @@ func (m *Manager) onlineLocked(n *Node, now time.Time) bool {
 	return !n.down && now.Sub(n.lastSeen) <= m.cfg.Offline
 }
 
-// routableLocked: online and approved.
+// routableLocked: online, approved, and not paused by its owner protections. A node that reports protections with
+// serving false gets no jobs even while its heartbeat still lists models (docs/NODE_PROTOCOL.md, "Owner protections"),
+// so a node may keep reporting what it has installed while it pauses.
 func (m *Manager) routableLocked(n *Node, now time.Time) bool {
-	return !n.pending && m.onlineLocked(n, now)
+	return !n.pending && m.onlineLocked(n, now) && !paused(n.protect)
 }
+
+// paused: the node reports protections and says it does not serve now (nil = none reported: not paused).
+func paused(p *protocol.Protections) bool { return p != nil && !p.Serving }
 
 // Approve clears the pending state of every node using key id and returns them.
 func (m *Manager) Approve(keyID int64) []*Node {

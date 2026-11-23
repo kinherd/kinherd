@@ -80,6 +80,10 @@ func (s *Server) fallback(w http.ResponseWriter, r *http.Request) {
 		info(r).site = true
 		return
 	}
+	if !apiPath(r.URL.Path) && wantsHTML(r) { // a browser: a page, not the API's JSON (notfound.go)
+		s.browserNotFound(w, r)
+		return
+	}
 	s.api(w, r)
 }
 

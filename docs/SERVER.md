@@ -543,6 +543,10 @@ because the no-JavaScript waitlist post answers `303` to `<origin>/waitlist/than
 
 ### Website on the hub
 
+Without a site, a browser (GET or HEAD with `text/html` in `Accept`) that opens `/` is sent to `/admin` on a
+self-hosted hub and to `/account` on a hosted cell, and any other path outside the APIs gets a small HTML "not
+found" page linking there; API clients and API paths keep the JSON 404.
+
 With `web.siteDir` / `AIGW_SITE_DIR` set, the public listener (not the LAN listener) serves the static website from
 that directory for every request no hub route claims. Hub routes always win: `/v1/…`, `/openai/…`, `/health`,
 `/metrics`, `/admin`, `/account`, `/public/`, `/downloads/`, `/updates/`, `/install.sh`, `/healthz`, `/livez`,

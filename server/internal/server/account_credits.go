@@ -13,6 +13,7 @@ import (
 
 	"kinherd.dev/hub/server/internal/auth"
 	"kinherd.dev/hub/server/internal/credits"
+	"kinherd.dev/hub/server/internal/recipe"
 	"kinherd.dev/hub/server/internal/store"
 )
 
@@ -237,6 +238,22 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 			if !have[m] {
 				have[m] = true
 				ids = append(ids, m)
+			}
+		}
+		// models a recipe installed: a node reports its models only while it serves (charging, screen off, idle),
+		// so a device that has not served yet would otherwise offer nothing to share
+		if rs, err := a.s.st.AppliedRecipes(k.Name); err == nil {
+			for _, sr := range rs {
+				r, err := recipe.Parse([]byte(sr.Doc))
+				if err != nil {
+					continue
+				}
+				for _, m := range r.Models {
+					if m.ID != "" && !have[m.ID] {
+						have[m.ID] = true
+						ids = append(ids, m.ID)
+					}
+				}
 			}
 		}
 		for key := range listed { // a model shared earlier stays switchable while its device is away

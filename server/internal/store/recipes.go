@@ -274,3 +274,19 @@ func (s *Store) RecipeStats() (map[string]*RecipeCounts, error) {
 	}
 	return out, rows.Err()
 }
+
+// AppliedRecipes is the recipes (with their documents) whose latest status reported by node is "applied", newest
+// version per recipe id. The account pages use it to list models a recipe installed on a device that has not
+// reported them yet (a node reports its models only while it serves).
+func (s *Store) AppliedRecipes(node string) ([]StoredRecipe, error) {
+	rows, err := s.db.Query(`SELECT r.id, r.version, r.title, r.doc, r.key_id, r.source, r.created_at
+	      FROM recipe_status st JOIN recipes r ON r.id = st.recipe_id AND r.version = st.recipe_version
+	     WHERE st.node = ? AND st.status = 'applied'
+	       AND st.recipe_version = (SELECT MAX(s2.recipe_version) FROM recipe_status s2
+	                                 WHERE s2.node = st.node AND s2.recipe_id = st.recipe_id AND s2.status = 'applied')
+	     ORDER BY r.id`, node)
+	if err != nil {
+		return nil, err
+	}
+	return scanRecipes(rows)
+}

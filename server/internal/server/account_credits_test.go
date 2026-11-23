@@ -297,3 +297,33 @@ func TestAccountCreditsPricedShareAndBalance(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A node reports its models only while it serves, so a device whose recipe installed a model but that has not
+// served yet must still list that model to share, switched off.
+func TestAccountCreditsListsRecipeInstalledModels(t *testing.T) {
+	e, _ := creditsUIEnv(t, func(c *config.Config) { c.Market.MinPrice, c.Market.MaxPrice, c.Market.FeePercent = 1, 100, 15 })
+	e.srv.setLedger(e.st)
+	if r := e.do("PUT", "/v1/admin/credits/prices", adminKey, []byte(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"welcomeGrant":20,"models":{"clip-l14-336":10}}`)); r.status != 200 {
+		t.Fatalf("push table: %d %s", r.status, r.body)
+	}
+	alice, aliceOwner := creditsUser(e, "alice")
+	e.ownerNode(aliceOwner, "alice.phone", nil) // online; it reports only the fake node's stub model, not clip
+	_, page := alice.get("/account/credits")
+	const shareField = `name="model" value="clip-l14-336"`
+	if strings.Contains(page, shareField) {
+		t.Fatal("before any recipe the device must not offer clip-l14-336")
+	}
+	if err := e.st.AddRecipeStatus(store.RecipeStatus{Recipe: "google-pixel-7-pro", Version: 2, Node: "alice.phone", Owner: aliceOwner, Status: "applied", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	_, page = alice.get("/account/credits")
+	if !strings.Contains(page, shareField) {
+		t.Fatal("the recipe-installed model is not offered to share")
+	}
+	if strings.Contains(page, `data-autosubmit`) && strings.Contains(page, `value="1" checked data-autosubmit`) {
+		t.Fatal("a recipe-installed model must start unshared")
+	}
+	if ls, _ := e.st.ListingsForOwner(aliceOwner); len(ls) != 0 {
+		t.Fatalf("listing created without the owner's choice: %+v", ls)
+	}
+}

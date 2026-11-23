@@ -136,6 +136,11 @@ the one remaining place a buyer can learn it, and the `servedBy` inside its seal
 (the hub cannot rewrite ciphertext). With `market.requireSealAlias` such nodes are not offered to other accounts
 at all. Plan: ship the app and node-linux releases with `seal-alias`, then turn the setting on per cell.
 
+Known limitation: the alias and the job key bundle (job key fingerprint and device key) are the same for every
+buyer, so buyers who compare notes can tell they used the same seller device, and recognise it later. Unlinkability
+across buyers is a goal for the next app and node release (per-buyer keys and aliases; [E2E.md](E2E.md) §3,
+*Known limitation: one identifier for every buyer*).
+
 ## Holds
 
 | From | Event | To | Ledger |

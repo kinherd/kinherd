@@ -166,7 +166,8 @@ answer a buyer gets therefore names **another account's device** by an opaque, s
   changes the alias). The alias is also one value for all buyers, not one per buyer. So the fingerprint is a
   stable seller identifier: buyers who compare notes, or one buyer who once learns which device a fingerprint
   belongs to, can link the alias to it and recognise the device after it pairs again. The alias keeps the account
-  handle and device name out of what the hub sends; unlinkability between buyers is not a goal of this version.
+  handle and device name out of what the hub sends. Unlinkability between buyers is a goal, but this version
+  does not reach it: see *Known limitation: one identifier for every buyer* below.
 - Node support: a node lists the hello feature **`seal-alias`** ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)); the hub then
   adds `"sealAlias": "<alias>"` to its welcome. The hub knows which name it gave the buyer, so each sealed run to
   such a node carries `"bind": "alias"` or `"bind": "name"` ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)), and the node
@@ -195,6 +196,59 @@ answer a buyer gets therefore names **another account's device** by an opaque, s
   device reaches a buyer. Devices shared in a trusted group are relay only as well ([GROUPS.md](GROUPS.md)).
   Hosted hubs stay sealed only. There is no exception: a ticket would have to carry the device's real name,
   because the node checks the ticket's `node` against its own name.
+
+### Known limitation: one identifier for every buyer
+
+In this version a seller device shows **the same identifiers to every buyer**: its alias (one value per device,
+not per buyer), its job key `kid` and public key (the same for up to 8 days, §2), and the device public key and
+fingerprint in the bundle (the same for the device's life, across pairings). Two buyers who compare what
+`/v1/sealing/keys` gave them can tell they used the same device, and anyone who once links a fingerprint to a
+person can recognise that device in every later offer. The hub names, prices and routes the device without
+leaking the account or device name, but it does not stop buyers from linking a seller across buyers. Unlinkability
+across buyers is a goal for the next app and node release; nothing below is implemented yet.
+
+**Option A: per-buyer keys.** The hub gives each node a pseudonym per buyer account (an HMAC of the buyer's
+account and the node's key id under the hub secret) and asks the node for a bundle for that pseudonym the first
+time that buyer needs one.
+
+- Protocol: a new hub → node frame (`jobKeyFor {"buyer": "<pseudonym>"}`) and its answer (a bundle plus proof of
+  possession, as in §2, per pseudonym); a bundle `v` 2 whose device key is the per-buyer one; the alias input gains
+  the buyer pseudonym, so each buyer sees its own alias. The envelope, AAD and `bind` stay as they are (the hub
+  still routes by `kid`, which is now unique per buyer and node).
+- Node work: a per-buyer device key and job key, derived from one device secret and the pseudonym (HKDF), so
+  nothing grows with the number of buyers. On Android the long-term secret stays in the Keystore as a
+  non-exportable HMAC key and each per-buyer Ed25519 seed is HMAC(secret, pseudonym), computed in software when
+  needed; node-linux derives the seeds from the seed in `sealing.json`. Rotation and the replay cache work per
+  derived key as today.
+- Hub work: the pseudonym, a per-buyer bundle cache, lazy fetch with a timeout (a first run to a device waits for
+  one extra round trip), per-buyer aliases everywhere §3 lists them, and proofs per pseudonym.
+- Cost: moderate. One extra frame type, one derivation per new buyer, a bounded cache; no new cryptography.
+- Pinning: still works, per buyer: a buyer pins the device key it was given, and a hub that swaps the device is
+  still caught on that buyer's next run.
+- What the hub still learns: everything it learns today (it makes the pseudonyms, so it knows which buyer uses
+  which device, when, sizes and timing). What buyers lose: any common identifier, so two buyers cannot link a
+  device from what they are given, and a device that pairs again starts unlinkable to its earlier identity.
+
+**Option B: per-run keys.** The node publishes a pool of one-time job keys; the hub hands each run a fresh one and
+the node discards it after one use.
+
+- Protocol: a pool of bundles in `hello` and heartbeats, a refill when the pool runs low, a one-time-key
+  consumed state on the hub. To be unlinkable the one-time keys cannot be signed by a device key the buyer sees
+  (that signature would link them again), so only the hub can vouch for them, or a group or blind signature
+  scheme would be needed.
+- Node work: key pool generation and storage, a replay rule per one-time key, refill under load.
+- Hub work: pool bookkeeping per node, refill signalling, refusing reuse, a fallback when a pool is empty.
+- Cost: high, and it adds a new trust assumption (the hub's vouching) or new cryptography.
+- Pinning: lost for other accounts' devices: nothing stable is left to pin, so a buyer must trust the hub to
+  route to a genuine device.
+- What the hub still learns: the same as today. What buyers gain over option A: a buyer cannot link even its own
+  runs to one device.
+
+**Recommendation: option A** for the next app and node-linux release. It removes the cross-buyer identifier at
+moderate cost, keeps per-buyer pinning (the check against a hub that swaps devices), and keeps today's envelope.
+Option B's extra gain (unlinking one buyer's own runs) does not justify losing pinning and the new trust in the
+hub. Rollout as for `seal-alias`: a node feature flag, the hub serving per-buyer bundles to nodes that list it and
+today's bundle to older nodes, then a setting that offers only such nodes to other accounts.
 
 ### Limits
 
@@ -311,8 +365,10 @@ hub     → client: {"sealed": "…", "servedBy", "via", "path", "price", "charg
 
 Same envelope, `POST <node url>/v1/models/{id}/run`, `Authorization: Ticket …`, `Content-Type:
 application/aigw-sealed`; AAD *jti* = the ticket's `jti`; the node answers the same JSON (`{"sealed": …}` plus
-`servedBy`, `path`). The receipt's body hash ([DIRECT.md](DIRECT.md) §5) is the SHA-256 of the **envelope**, so
-the hub still verifies every paid use without seeing the plaintext, and the `directUsage` report carries that hash.
+`servedBy`, `path`). Direct tickets are for the caller's own devices only (§3, *Direct tickets*). For a priced
+ticket an older hub issued, the receipt's body hash ([DIRECT.md](DIRECT.md) §5) is the SHA-256 of the
+**envelope**, so the hub still verifies every paid use without seeing the plaintext, and the `directUsage` report
+carries that hash.
 
 ### Nodes without a job key
 

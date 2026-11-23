@@ -227,6 +227,15 @@ record, and a failed redeem leaves no key behind. The check **fails closed**: if
 requests (including `/v1/nodes/connect`) get 503 `unavailable` instead of being treated as approved.
 With `requireNodeApproval: false`, pairing-code nodes are usable immediately (`"pending": false`).
 
+## 4. Unpairing
+
+A node that resets its pairing (the app's *Reset pairing*, a node reset) should first call
+`POST /v1/nodes/unpair` with its node key (also on the LAN listener, also while pending). The hub revokes that key,
+exactly as *Remove* on the dashboard or on the account's Devices page does: its sessions close, and on an account
+the device no longer counts against the device limit. The answer is `200 {"ok":true,"name":"<node>"}`; a key can
+only remove itself (any other kind of key gets 403), and a revoked key gets 401. A node that cannot reach the hub
+resets locally anyway; the hub then keeps the old device until someone removes it.
+
 ## Threat model
 
 | Threat | What limits it |

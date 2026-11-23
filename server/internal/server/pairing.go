@@ -25,6 +25,7 @@ import (
 	"github.com/skip2/go-qrcode"
 
 	"kinherd.dev/hub/server/internal/apierr"
+	"kinherd.dev/hub/server/internal/auth"
 	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
 )
@@ -413,6 +414,31 @@ func (s *Server) nodePair(w http.ResponseWriter, r *http.Request) {
 		"publishers":   s.publishersJSON(),
 		"trustUpdates": s.trustUpdatesJSON(),
 		"note":         "store the nodeToken now: the hub keeps only its hash"})
+}
+
+// nodeUnpairPath is where a node withdraws its own pairing (docs/PAIRING.md, "Unpairing").
+const nodeUnpairPath = "/v1/nodes/unpair"
+
+// nodeUnpair serves POST /v1/nodes/unpair with a node key: the hub revokes that key, as Remove on the dashboard or
+// the account's Devices page would, so a device reset on the device itself does not leave a stale device behind
+// (on an account it frees the device slot). A key can only remove itself; any other kind is refused.
+func (s *Server) nodeUnpair(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
+	if r.Method != http.MethodPost {
+		notAllowed(w, "POST", false)
+		return
+	}
+	if p == nil || p.Kind != store.KindNode {
+		apierr.Write(w, apierr.Forbidden, "only a node key may unpair, and only itself")
+		return
+	}
+	if err := s.revoke(p.KeyID); err != nil {
+		apierr.Write(w, apierr.Unavailable, "could not remove this device; try again")
+		return
+	}
+	info(r).node = p.Name
+	slog.Info("node unpaired itself", "node", p.Name, "keyId", p.KeyID, "ip", s.storedIP(info(r).ip))
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 200, map[string]any{"ok": true, "name": p.Name})
 }
 
 var nameJunk = regexp.MustCompile(`[^A-Za-z0-9._-]+`)

@@ -26,7 +26,7 @@ import (
 var modelPath = regexp.MustCompile(`^/v1/models/([a-z0-9][a-z0-9._-]{0,63})(/run)?/?$`)
 
 // Paths a node key may use; everything else is for client keys.
-var nodePaths = map[string]bool{"/v1/nodes/connect": true, nodes.RegisterPath: true, "/v1/registry/results": true, "/v1/recipes/match": true,
+var nodePaths = map[string]bool{"/v1/nodes/connect": true, nodes.RegisterPath: true, nodeUnpairPath: true, "/v1/registry/results": true, "/v1/recipes/match": true,
 	"/v1/packages": true, "/v1/publishers": true, "/v1/trust": true, "/v1/listings": true, "/v1/wallet": true, "/v1/earnings": true, "/v1/spend": true}
 
 func nodePath(path string) bool {
@@ -148,7 +148,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		pending = st != store.ApprovalApproved
 	}
 	switch {
-	case pending && path != "/v1/nodes/connect":
+	case pending && path != "/v1/nodes/connect" && path != nodeUnpairPath: // a pending node may still withdraw itself
 		fail(w, apierr.NodePending, "this node is waiting for an admin to approve it (dashboard → Nodes); it may only connect")
 		return
 	case p.Kind == "node" && !nodePath(path):
@@ -244,6 +244,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.registerNode(w, r, p)
+		return
+	case nodeUnpairPath:
+		s.nodeUnpair(w, r, p) // pairing.go
 		return
 	case "/v1/nodes/connect":
 		if !get {

@@ -77,6 +77,7 @@ type Server struct {
 	alerts      *alerter                         // budget alerts (alerts.go)
 	events      *eventer                         // the event outbox and its signed webhook (events.go)
 	ledger      creditLedger                     // the credits ledger (credits_iface.go); the store unless a test sets a fake
+	ledgerMu    sync.RWMutex                     // guards ledger: background loops read it while a test swaps it (setLedger)
 	sameNetHook func(clientIP, node string) bool // tests: replaces the same-network rule (credits_market.go)
 	prices      priceBook                        // pushed price tables (credits_prices.go)
 

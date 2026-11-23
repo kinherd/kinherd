@@ -38,7 +38,7 @@ func (s *Server) welcomeGrant(owner int64) {
 	if !ok || t.Welcome <= 0 {
 		return
 	}
-	_, dup, err := s.ledger.GrantCredits(store.CreditGrant{Owner: owner, Amount: t.Welcome, Ref: credits.WelcomeRef(owner), Tag: credits.TagWelcome,
+	_, dup, err := s.led().GrantCredits(store.CreditGrant{Owner: owner, Amount: t.Welcome, Ref: credits.WelcomeRef(owner), Tag: credits.TagWelcome,
 		Memo: "welcome grant", Actor: "policy"}, now)
 	if err != nil {
 		slog.Error("welcome grant failed", "owner", owner, "err", err)
@@ -51,6 +51,20 @@ func (s *Server) welcomeGrant(owner int64) {
 
 // creditsSweepEvery is how often creditsLoop makes due pending earnings available.
 const creditsSweepEvery = time.Minute
+
+// led is the credits ledger (the store, or a fake a test installed with setLedger).
+func (s *Server) led() creditLedger {
+	s.ledgerMu.RLock()
+	defer s.ledgerMu.RUnlock()
+	return s.ledger
+}
+
+// setLedger replaces the credits ledger (tests only; safe while background loops run).
+func (s *Server) setLedger(l creditLedger) {
+	s.ledgerMu.Lock()
+	s.ledger = l
+	s.ledgerMu.Unlock()
+}
 
 // creditsLoop makes due pending earnings available, at start and then every minute, while credits mode is on.
 func (s *Server) creditsLoop(ctx context.Context) {
@@ -73,7 +87,7 @@ func (s *Server) creditsLoop(ctx context.Context) {
 func (s *Server) sweepCredits(now time.Time) int {
 	total := 0
 	for {
-		n, err := s.ledger.MaturePending(now, 1000)
+		n, err := s.led().MaturePending(now, 1000)
 		if err != nil {
 			if !errors.Is(err, store.ErrNotBuilt) {
 				slog.Error("maturing pending earnings failed", "err", err)

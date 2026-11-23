@@ -238,7 +238,7 @@ func TestCreditsAdminValidationAndScopes(t *testing.T) {
 		}
 	}
 	// A ledger that is not built yet answers 503.
-	e.srv.ledger = notBuiltLedger{e.st}
+	e.srv.setLedger(notBuiltLedger{e.st})
 	if st, m := e.creditsCall("GET", "/v1/admin/credits/entries", adminKey, ""); st != 503 || errOf(m) != "unavailable" {
 		t.Fatalf("not built %d %v", st, m)
 	}

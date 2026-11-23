@@ -143,7 +143,7 @@ func marketCreditsEnv(t *testing.T, mut func(*config.Config)) (*env, *marketLedg
 // installMarketLedger puts a marketLedger in e's hub, with the same-network rule decided by its sameNet.
 func installMarketLedger(e *env) *marketLedger {
 	l := newMarketLedger(e.st)
-	e.srv.ledger = l
+	e.srv.setLedger(l)
 	e.srv.sameNetHook = func(clientIP, node string) bool {
 		l.mu.Lock()
 		f := l.sameNet
@@ -234,7 +234,7 @@ func (e *env) grant(owner int64, c string) {
 func (e *env) creditsOK() {
 	e.t.Helper()
 	e.ledgerOK()
-	if err := e.srv.ledger.CreditCheck(); err != nil {
+	if err := e.srv.led().CreditCheck(); err != nil {
 		e.t.Fatal(err)
 	}
 }

@@ -271,7 +271,7 @@ func TestAccountCreditsTemplateWithPrices(t *testing.T) {
 // model turns its listing on for the market.
 func TestAccountCreditsPricedShareAndBalance(t *testing.T) {
 	e, _ := creditsUIEnv(t, func(c *config.Config) { c.Market.MinPrice, c.Market.MaxPrice, c.Market.FeePercent = 1, 100, 15 })
-	e.srv.ledger = e.st
+	e.srv.setLedger(e.st)
 	if r := e.do("PUT", "/v1/admin/credits/prices", adminKey, []byte(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"welcomeGrant":20,"models":{"clip-vit-b16":4}}`)); r.status != 200 {
 		t.Fatalf("push table: %d %s", r.status, r.body)
 	}

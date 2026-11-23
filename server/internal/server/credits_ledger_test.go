@@ -50,7 +50,7 @@ func TestCreditsSweepMaturesAndWelcomeGrant(t *testing.T) {
 		}
 	}
 	// A failing ledger is logged, not fatal.
-	e.srv.ledger = notBuiltLedger{e.st}
+	e.srv.setLedger(notBuiltLedger{e.st})
 	e.srv.welcomeGrant(e.owner("bob"))
 }
 

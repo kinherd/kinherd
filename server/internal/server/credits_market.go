@@ -122,11 +122,11 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 // mayEarn reports whether a seller's node may take one more priced request from buyer: not frozen and under the
 // earn caps. A ledger error leaves the node out.
 func (s *Server) mayEarn(seller, buyer, nodeKey int64, amount credits.Micro, pol credits.EarnPolicy, now time.Time) bool {
-	frozen, err := s.ledger.Frozen(seller, nodeKey)
+	frozen, err := s.led().Frozen(seller, nodeKey)
 	if err != nil || frozen {
 		return false
 	}
-	ok, _, err := s.ledger.CanEarn(seller, buyer, nodeKey, amount, pol, now)
+	ok, _, err := s.led().CanEarn(seller, buyer, nodeKey, amount, pol, now)
 	return err == nil && ok
 }
 
@@ -322,7 +322,7 @@ func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct str
 	// No key name on a credit hold (docs/CREDITS.md: the ledger never records key names); the earn policy checks
 	// the seller's freeze and caps for this size class, with its other running holds, before the request runs.
 	pol := s.earnPolicy()
-	_, err := s.ledger.Reserve(store.HoldRequest{Ref: ref, BaseRef: base, Buyer: b.p.Owner, KeyID: b.p.KeyID, Model: id,
+	_, err := s.led().Reserve(store.HoldRequest{Ref: ref, BaseRef: base, Buyer: b.p.Owner, KeyID: b.p.KeyID, Model: id,
 		Source: store.HoldRelay, Amount: price, FeeBps: s.feeBps(), Seller: o.seller, Node: o.node, Listing: o.listing.ID,
 		SizeClass: class, PriceVersion: table.Version, NodeKey: o.keyID, EarnPolicy: &pol,
 		ExpiresAt: now.Add(time.Duration(s.cfg.Timeouts.RequestSec)*time.Second + time.Hour)})
@@ -369,7 +369,7 @@ func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct str
 func (s *Server) settlePriced(ref, model string, o offer, served bool, clientIP string) (credits.Micro, bool) {
 	now := time.Now()
 	if !served {
-		if _, err := s.ledger.ReleaseHold(ref, credits.ReleaseNotServed, now); err != nil && !errors.Is(err, store.ErrNotHeld) {
+		if _, err := s.led().ReleaseHold(ref, credits.ReleaseNotServed, now); err != nil && !errors.Is(err, store.ErrNotHeld) {
 			slog.Error("releasing a credit hold failed", "ref", ref, "err", err)
 			s.refundFallback(ref)
 		}
@@ -379,14 +379,14 @@ func (s *Server) settlePriced(ref, model string, o offer, served bool, clientIP 
 	if ow, err := s.st.Owner(o.seller); err == nil {
 		since = ow.CreatedAt
 	}
-	res, err := s.ledger.SettleHold(ref, store.CreditSettlement{Seller: o.seller, NodeKey: o.keyID, Node: o.node, Listing: o.listing.ID,
+	res, err := s.led().SettleHold(ref, store.CreditSettlement{Seller: o.seller, NodeKey: o.keyID, Node: o.node, Listing: o.listing.ID,
 		Price: o.quote, SameNetwork: s.sameNetwork(clientIP, o.node), SellerSince: since}, s.earnPolicy(), now)
 	switch {
 	case errors.Is(err, store.ErrNotHeld): // settled or released elsewhere (the expiry sweep): nothing more to charge
 		return 0, true
 	case err != nil:
 		slog.Error("settling a credit hold failed", "ref", ref, "err", err)
-		if _, err := s.ledger.ReleaseHold(ref, credits.ReleaseNotServed, now); err != nil && !errors.Is(err, store.ErrNotHeld) {
+		if _, err := s.led().ReleaseHold(ref, credits.ReleaseNotServed, now); err != nil && !errors.Is(err, store.ErrNotHeld) {
 			s.refundFallback(ref)
 		}
 		return 0, false

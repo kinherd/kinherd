@@ -73,7 +73,7 @@ func (a *accounts) creditsPage(w http.ResponseWriter, r *http.Request, sess stor
 		data[k] = v
 	}
 	now := time.Now()
-	led := a.s.ledger
+	led := a.s.led()
 	sum, err := led.CreditSummary(u.Owner, a.s.earnPolicy(), now)
 	if err != nil {
 		data["Unavailable"] = true

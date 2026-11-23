@@ -43,7 +43,7 @@ func (s *Server) creditsAPI(w http.ResponseWriter, r *http.Request, p *auth.Prin
 	}
 	switch path {
 	case "/v1/credits":
-		sum, err := s.ledger.CreditSummary(owner, s.earnPolicy(), now)
+		sum, err := s.led().CreditSummary(owner, s.earnPolicy(), now)
 		if err != nil {
 			fail(err)
 			return
@@ -62,7 +62,7 @@ func (s *Server) creditsAPI(w http.ResponseWriter, r *http.Request, p *auth.Prin
 		if limit < 1 || limit > 200 {
 			limit = 50
 		}
-		rows, err := s.ledger.CreditEntries(owner, before, limit)
+		rows, err := s.led().CreditEntries(owner, before, limit)
 		if err != nil {
 			fail(err)
 			return
@@ -81,7 +81,7 @@ func (s *Server) creditsAPI(w http.ResponseWriter, r *http.Request, p *auth.Prin
 		if days < 1 || days > 366 {
 			days = 30
 		}
-		d, err := s.ledger.CreditDaily(owner, now.UTC().AddDate(0, 0, -(days-1)))
+		d, err := s.led().CreditDaily(owner, now.UTC().AddDate(0, 0, -(days-1)))
 		if err != nil {
 			fail(err)
 			return

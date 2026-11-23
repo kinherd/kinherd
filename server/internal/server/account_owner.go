@@ -153,7 +153,7 @@ func (a *accounts) homeWith(w http.ResponseWriter, r *http.Request, sess store.A
 	}
 	a.overview(data, u)
 	if a.s.creditsMode() {
-		if sum, err := a.s.ledger.CreditSummary(u.Owner, a.s.earnPolicy(), time.Now()); err == nil {
+		if sum, err := a.s.led().CreditSummary(u.Owner, a.s.earnPolicy(), time.Now()); err == nil {
 			data["CreditsAvailable"] = sum.Available.String()
 		}
 	}

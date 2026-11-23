@@ -69,7 +69,7 @@ func (s *Server) adminCredits(w http.ResponseWriter, r *http.Request, path strin
 	case path == "/freezes":
 		switch {
 		case get:
-			fs, err := s.ledger.CreditFreezes(r.URL.Query().Get("active") == "1", queryInt(r, "limit", 100))
+			fs, err := s.led().CreditFreezes(r.URL.Query().Get("active") == "1", queryInt(r, "limit", 100))
 			if err != nil {
 				creditsFail(w, err)
 				return
@@ -94,7 +94,7 @@ func (s *Server) adminCredits(w http.ResponseWriter, r *http.Request, path strin
 	case path == "/canary":
 		switch {
 		case get:
-			rs, err := s.ledger.CanaryResults(queryInt(r, "limit", 100))
+			rs, err := s.led().CanaryResults(queryInt(r, "limit", 100))
 			if err != nil {
 				creditsFail(w, err)
 				return
@@ -173,7 +173,7 @@ func (s *Server) adminCreditStatus(w http.ResponseWriter) {
 		return
 	}
 	check := "ok"
-	if err := s.ledger.CreditCheck(); err != nil {
+	if err := s.led().CreditCheck(); err != nil {
 		check = err.Error()
 	}
 	t, hasTable := s.priceTable(time.Now())
@@ -223,7 +223,7 @@ func (s *Server) adminCreditEntries(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, apierr.BadRequest, "limit: 1-1000")
 		return
 	}
-	es, err := s.ledger.CreditEntriesAfter(after, limit, owner)
+	es, err := s.led().CreditEntriesAfter(after, limit, owner)
 	if err != nil {
 		creditsFail(w, err)
 		return
@@ -250,7 +250,7 @@ func (s *Server) adminCreditBalances(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, apierr.BadRequest, "limit: 1-1000")
 		return
 	}
-	bs, err := s.ledger.CreditBalances(after, limit)
+	bs, err := s.led().CreditBalances(after, limit)
 	if err != nil {
 		creditsFail(w, err)
 		return
@@ -281,7 +281,7 @@ func (s *Server) adminCreditGrant(w http.ResponseWriter, r *http.Request) {
 	if in.Tag == "" {
 		in.Tag = credits.TagOperator
 	}
-	e, dup, err := s.ledger.GrantCredits(store.CreditGrant{Owner: in.Owner, Amount: in.Credits, Ref: in.Ref, Tag: in.Tag, Memo: in.Memo, Actor: in.Actor}, time.Now())
+	e, dup, err := s.led().GrantCredits(store.CreditGrant{Owner: in.Owner, Amount: in.Credits, Ref: in.Ref, Tag: in.Tag, Memo: in.Memo, Actor: in.Actor}, time.Now())
 	if err != nil {
 		creditsFail(w, err)
 		return
@@ -305,7 +305,7 @@ func (s *Server) adminCreditAdjust(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, apierr.BadRequest, `body: {"owner", "credits": signed, not 0, "reason", "actor", "ref"}`)
 		return
 	}
-	es, dup, err := s.ledger.AdjustCredits(store.CreditAdjustment{Owner: in.Owner, Amount: in.Credits, Ref: in.Ref, Reason: in.Reason, Actor: in.Actor}, time.Now())
+	es, dup, err := s.led().AdjustCredits(store.CreditAdjustment{Owner: in.Owner, Amount: in.Credits, Ref: in.Ref, Reason: in.Reason, Actor: in.Actor}, time.Now())
 	if err != nil {
 		creditsFail(w, err)
 		return
@@ -328,7 +328,7 @@ func (s *Server) adminCreditReverse(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, apierr.BadRequest, `body: {"entry": an earn entry id, "reason", "actor", "ref"}`)
 		return
 	}
-	es, dup, err := s.ledger.ReverseEarn(store.CreditReversal{Entry: in.Entry, Ref: in.Ref, Reason: in.Reason, Actor: in.Actor}, time.Now())
+	es, dup, err := s.led().ReverseEarn(store.CreditReversal{Entry: in.Entry, Ref: in.Ref, Reason: in.Reason, Actor: in.Actor}, time.Now())
 	if err != nil {
 		creditsFail(w, err)
 		return
@@ -365,7 +365,7 @@ func (s *Server) adminCreditFreeze(w http.ResponseWriter, r *http.Request) {
 		}
 		nodeKey = id
 	}
-	f, dup, err := s.ledger.FreezeCredits(store.CreditFreeze{Owner: in.Owner, NodeKey: nodeKey, Ref: in.Ref, Reason: in.Reason, Actor: in.Actor}, time.Now())
+	f, dup, err := s.led().FreezeCredits(store.CreditFreeze{Owner: in.Owner, NodeKey: nodeKey, Ref: in.Ref, Reason: in.Reason, Actor: in.Actor}, time.Now())
 	if err != nil {
 		creditsFail(w, err)
 		return
@@ -382,7 +382,7 @@ func (s *Server) adminCreditLift(w http.ResponseWriter, r *http.Request, id int6
 	if !decodeCredits(w, r, &in) || !checkFields(w, [2]string{"actor", in.Actor}) {
 		return
 	}
-	f, err := s.ledger.LiftFreeze(id, in.Actor, time.Now())
+	f, err := s.led().LiftFreeze(id, in.Actor, time.Now())
 	if err != nil {
 		creditsFail(w, err)
 		return
@@ -417,7 +417,7 @@ func (s *Server) adminCreditCanary(w http.ResponseWriter, r *http.Request) {
 		creditsFail(w, err)
 		return
 	}
-	row, dup, err := s.ledger.RecordCanary(store.CanaryResult{NodeKey: id, Model: in.Model, OK: *in.OK, LatencyMS: in.LatencyMS, Reason: in.Reason,
+	row, dup, err := s.led().RecordCanary(store.CanaryResult{NodeKey: id, Model: in.Model, OK: *in.OK, LatencyMS: in.LatencyMS, Reason: in.Reason,
 		Ref: in.Ref, Actor: "canary"}, time.Now())
 	if err != nil {
 		creditsFail(w, err)

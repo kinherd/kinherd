@@ -77,7 +77,7 @@ func creditsUIEnv(t *testing.T, mut func(*config.Config)) (*env, *uiLedger) {
 		}
 	})
 	l := &uiLedger{sum: map[int64]store.CreditSummary{}, entries: map[int64][]store.CreditEntry{}}
-	e.srv.ledger = l
+	e.srv.setLedger(l)
 	return e, l
 }
 

@@ -63,9 +63,9 @@ Authorization: Bearer <node token>
   only when its hello carried this object.
 - `features` (optional): protocol extensions the node supports, e.g. `["chat-stream","cancel"]` (see *Chat models
   and streaming* below). A hub uses a feature only with nodes that list it; older hubs ignore the field and older
-  nodes simply do not send it. `seal-alias`: the node opens sealed requests bound to the welcome's `sealAlias`
-  as well as to its `node`, and reports the bound name as `servedBy` inside sealed answers ([E2E.md](E2E.md) §3,
-  *Seller alias*).
+  nodes simply do not send it. `seal-alias`: the node opens a sealed run bound to the welcome's `sealAlias`
+  when the run's `bind` is `"alias"`, and to its `node` otherwise, never trying the other name, and reports the
+  bound name as `servedBy` inside sealed answers ([E2E.md](E2E.md) §3, *Seller alias*).
 - `jobKey` (optional): the node's current job key for end-to-end sealing, signed by its device key
   (`{"v":1,"kid","pub","iat","exp","device":{"alg","pub"},"sig"}`, [E2E.md](E2E.md) §2). The hub verifies it and
   ignores an invalid one; only nodes with a valid job key get sealed runs. Older hubs ignore it. The welcome then
@@ -129,6 +129,10 @@ body as usual, and answers `body: {"sealed": "<base64 response envelope>"}`; on 
 the status with `{"error":{"code":"<code>","message":"sealed"},"sealed":"…"}` (the full error object sealed).
 Envelope problems before opening are plain errors: 400 `sealed_invalid` / `sealed_stale`, 409 `sealed_replay` /
 `job_key_unknown`. `usage` stays outside the ciphertext.
+Optional `bind` (only to nodes whose hello listed `seal-alias`, only on sealed runs): the one name the request was
+bound to, `"alias"` (the welcome's `sealAlias`: the buyer is another account) or `"name"` (the welcome's `node`).
+The node opens the envelope with that name only and must not fall back to the other: a node that tried both would
+let any buyer confirm a guessed real name, since a run that does not open is never charged. Absent means `"name"`.
 
 ### node → hub `result` (one per run)
 

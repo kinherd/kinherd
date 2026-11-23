@@ -365,3 +365,17 @@ func (s *Store) SharedWith(buyer, keyID int64, model string) (bool, error) {
 	}
 	return false, rows.Err()
 }
+
+// SharesDeviceWith reports whether node key keyID is shared with account buyer in any of the buyer's active
+// groups, for any model: the buyer's group pages then name the device, so answers to the buyer may too.
+func (s *Store) SharesDeviceWith(buyer, keyID int64) (bool, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM group_shares gs
+		JOIN groups_ g ON g.id=gs.group_id
+		JOIN group_members m ON m.group_id=gs.group_id AND m.owner_id=? AND m.status='active'
+		JOIN keys k ON k.id=gs.key_id AND k.owner_id=g.owner_id AND k.revoked_at IS NULL AND k.enabled=1
+		JOIN users ou ON ou.owner_id=g.owner_id AND ou.status='active'
+		JOIN users bu ON bu.owner_id=m.owner_id AND bu.status='active'
+		WHERE gs.key_id=?`, buyer, keyID).Scan(&n)
+	return n > 0, err
+}

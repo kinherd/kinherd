@@ -180,6 +180,9 @@ type offer struct {
 	keyID     int64 // the node's key id
 	tier      int   // credits mode: tierOwn, tierShared or tierPriced (credits_market.go); 0 otherwise
 	sealAlias bool  // the node opens requests bound to its alias (protocol.FeatureSealAlias; alias.go)
+	// named: the buyer knows this device by its real name (its own, or shared with the buyer's account in a
+	// trusted group for any model), so every answer to the buyer names it so (alias.go)
+	named bool
 }
 
 func (o offer) listingID() any {
@@ -281,6 +284,7 @@ func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *
 				o.own, o.shared = true, true
 			}
 		}
+		o.named = o.own || s.knowsDevice(b.p.Owner, c.KeyID)
 		if !o.own && (!cross || o.listing == nil || o.listing.Visibility != store.VisibilityMarket) {
 			continue
 		}
@@ -863,7 +867,7 @@ func (s *Server) marketAPI(w http.ResponseWriter, r *http.Request, p *auth.Princ
 		hj := []holdJSON{}
 		for _, h := range holds {
 			node := h.Node
-			if h.Seller != owner { // another account's device: its alias, or nothing when its key is not recorded (alias.go)
+			if h.Seller != owner && !s.knowsDevice(owner, h.NodeKey) { // another account's device: its alias, or nothing when its key is not recorded (alias.go)
 				node = ""
 				if h.NodeKey != 0 {
 					node = s.nodeAlias(h.Node, h.NodeKey)

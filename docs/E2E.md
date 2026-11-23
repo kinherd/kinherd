@@ -158,12 +158,22 @@ answer a buyer gets therefore names **another account's device** by an opaque, s
   and the node's binding stay valid); it changes when the device is paired again (new key) or renamed. It carries
   nothing about the account or the device. The hub never needs to map it back: it routes a sealed request by the
   job key id in its header (§6).
-- The buyer's own devices, and devices shared with the buyer in a trusted group ([GROUPS.md](GROUPS.md)), keep
-  their real names.
+- The buyer's own devices, and devices shared with the buyer's account in a trusted group ([GROUPS.md](GROUPS.md))
+  for any model, keep their real names in every answer to that buyer, also for a model the device sells on the
+  market: the group pages already name the device, and one device never appears to a buyer under both names.
+- What the alias does not hide: the job key bundle next to it carries the node's device public key and the job
+  key fingerprint, the same for every model and every buyer, and the device key survives pairing again (which
+  changes the alias). The alias is also one value for all buyers, not one per buyer. So the fingerprint is a
+  stable seller identifier: buyers who compare notes, or one buyer who once learns which device a fingerprint
+  belongs to, can link the alias to it and recognise the device after it pairs again. The alias keeps the account
+  handle and device name out of what the hub sends; unlinkability between buyers is not a goal of this version.
 - Node support: a node lists the hello feature **`seal-alias`** ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)); the hub then
-  adds `"sealAlias": "<alias>"` to its welcome. Such a node opens a request whose AAD *node* is **either** its
-  welcome `node` **or** its `sealAlias`, and inside a sealed answer reports as `servedBy` the name the request was
-  bound to (or leaves `servedBy` out); it never puts its own configured name there.
+  adds `"sealAlias": "<alias>"` to its welcome. The hub knows which name it gave the buyer, so each sealed run to
+  such a node carries `"bind": "alias"` or `"bind": "name"` ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)), and the node
+  opens the request with **exactly that** AAD *node*, never falling back to the other name. (A node that tried both
+  would be a free oracle: a buyer could seal to a guessed `<account>.<device>`, and a run that does not open is
+  never charged.) Inside a sealed answer it reports as `servedBy` the name the request was bound to (or leaves
+  `servedBy` out); it never puts its own configured name there.
 - `GET /v1/sealing/keys` names another account's device by its alias when the node listed `seal-alias`. An older
   node (Android app 0.3.0, node-linux before the feature) opens only its real name, so the hub must still name it
   by that name there, or the request would not open; `market.requireSealAlias` (default off,
@@ -264,7 +274,7 @@ hub     validates the header only (magic, version, kind = request, size), finds 
         job key has that kid among the nodes this key may use for {id}; none → 409 job_key_unknown.
         Runs it on that node only: run {"contentType": "application/aigw-sealed", "bodyB64": <envelope>}.
         No content sniffing, no image check, no decoding; the body is never logged.
-node    opens it (binding: its name or its seller alias, run.model, jti ""), checks freshness and replay, validates and runs the inner
+node    opens it (binding: its name, or its seller alias when run.bind = "alias"; run.model; jti ""), checks freshness and replay, validates and runs the inner
         body, and answers  result {"status": 200, "body": {"sealed": "<base64 response envelope>"}, "usage": …}
 hub     → client: {"sealed": "…", "servedBy", "via", "path", "price", "charged", "usage"} (the usual metadata, outside
         the ciphertext; servedBy is the seller alias for another account's device, §3)

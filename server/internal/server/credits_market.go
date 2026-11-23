@@ -71,17 +71,18 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 			continue
 		}
 		if o.seller == b.p.Owner {
-			o.own, o.tier = true, tierOwn
+			o.own, o.named, o.tier = true, true, tierOwn
 			tiers[tierOwn] = append(tiers[tierOwn], o)
 			continue
 		}
 		if b.p.Shared && c.Protected && s.groupsEnabled() {
 			if ok, err := s.st.SharedWith(b.p.Owner, c.KeyID, id); err == nil && ok {
-				o.own, o.shared, o.tier = true, true, tierShared
+				o.own, o.shared, o.named, o.tier = true, true, true, tierShared
 				tiers[tierShared] = append(tiers[tierShared], o)
 				continue
 			}
 		}
+		o.named = s.knowsDevice(b.p.Owner, c.KeyID)
 		if !cross || !priced || o.listing == nil || o.listing.Visibility != store.VisibilityMarket || !c.Protected {
 			continue
 		}

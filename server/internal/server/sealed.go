@@ -66,7 +66,13 @@ func (s *Server) runSealed(w http.ResponseWriter, r *http.Request, p *auth.Princ
 		apierr.Write(w, apierr.Busy, fmt.Sprintf("node %s takes at most %d sealed requests per second", ri.shownNode(target), s.cfg.Sealing.NodeRatePerSec))
 		return
 	}
-	out, code, msg, retry := s.route(r.Context(), ri, id, sealing.ContentType, body)
+	// the node opens the request with the one name this buyer was given for it (alias.go), never the other: a node
+	// that tried both would confirm a guessed real name for free
+	bind := protocol.BindName
+	if s.bindingName(to) != to.node {
+		bind = protocol.BindAlias
+	}
+	out, code, msg, retry := s.route(nodes.WithSealBind(r.Context(), bind), ri, id, sealing.ContentType, body)
 	writePathHeaders(w, ri)
 	if code != nil {
 		if retry > 0 {

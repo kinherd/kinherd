@@ -19,6 +19,7 @@ import (
 	"github.com/coder/websocket"
 
 	"kinherd.dev/hub/server/internal/protocol"
+	"kinherd.dev/hub/server/sealing"
 )
 
 // WSConfig tunes WebSocket sessions.
@@ -410,8 +411,12 @@ func (s *wsSession) run(ctx context.Context, model, contentType string, body []b
 	}()
 	onChunk := streamOf(ctx)
 	stream := onChunk != nil && s.node != nil && s.node.HasFeature(protocol.FeatureChatStream)
+	bind := ""
+	if contentType == sealing.ContentType && s.node != nil && s.node.HasFeature(protocol.FeatureSealAlias) {
+		bind = sealBindOf(ctx) // the one name this sealed request opens with (docs/E2E.md §3, "Seller alias")
+	}
 	frame, _ := json.Marshal(protocol.Run{Type: protocol.TypeRun, ID: id, Model: model, ContentType: contentType,
-		BodyB64: base64.StdEncoding.EncodeToString(body), Path: RunPath(clientLAN(ctx), s.node != nil && s.node.LANLink), Stream: stream})
+		BodyB64: base64.StdEncoding.EncodeToString(body), Path: RunPath(clientLAN(ctx), s.node != nil && s.node.LANLink), Stream: stream, Bind: bind})
 	if err := s.write(ctx, frame); err != nil {
 		if ctx.Err() != nil {
 			return Answer{}, ctxErr(ctx)

@@ -37,8 +37,9 @@ const (
 	FeatureChatStream = "chat-stream"
 	// FeatureCancel: the node stops a run when the hub sends {"type":"cancel","id":…}.
 	FeatureCancel = "cancel"
-	// FeatureSealAlias: the node also opens sealed requests bound to the welcome's "sealAlias" (docs/E2E.md §3,
-	// "Seller alias") and, inside a sealed answer, reports as "servedBy" the name the request was bound to.
+	// FeatureSealAlias: the node opens a sealed run bound to the welcome's "sealAlias" when the run's "bind" says
+	// "alias", and to its name otherwise, never both (docs/E2E.md §3, "Seller alias"); inside a sealed answer it
+	// reports as "servedBy" the name the request was bound to.
 	FeatureSealAlias = "seal-alias"
 )
 
@@ -295,7 +296,17 @@ type Run struct {
 	Path string `json:"path,omitempty"`
 	// Stream asks for "chunk" frames before the result; sent only to nodes with FeatureChatStream.
 	Stream bool `json:"stream,omitempty"`
+	// Bind, on a sealed run sent to a node with FeatureSealAlias, is the one name the request was bound to:
+	// BindName (the welcome's node) or BindAlias (the welcome's sealAlias). The node opens the request with that
+	// name only and never falls back to the other (docs/E2E.md §3, "Seller alias"). Absent means BindName.
+	Bind string `json:"bind,omitempty"`
 }
+
+// Sealed-run bindings (Run.Bind).
+const (
+	BindName  = "name"
+	BindAlias = "alias"
+)
 
 // Chunk is one partial answer of a streamed run (node → hub). Data is one OpenAI chat.completion.chunk object;
 // the final "result" with the same id ends the run.

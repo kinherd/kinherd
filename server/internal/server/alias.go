@@ -9,6 +9,7 @@ import (
 	"encoding/base32"
 	"encoding/hex"
 	"log/slog"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,9 +61,10 @@ func (s *Server) nodeAlias(name string, keyID int64) string {
 }
 
 // shownName is the name buyer-facing answers give o's node: its real name for the buyer's own devices and devices
-// shared with the buyer in a trusted group, the alias for every other account's device.
+// shared with the buyer's account in a trusted group (for any model: the group pages name them, so one device never
+// shows up to a buyer under both names), the alias for every other account's device.
 func (s *Server) shownName(o offer) string {
-	if o.own {
+	if o.named {
 		return o.node
 	}
 	return s.nodeAlias(o.node, o.keyID)
@@ -72,17 +74,27 @@ func (s *Server) shownName(o offer) string {
 // §3). Another account's device gets its alias when it opens alias-bound requests; an older node opens only its
 // real name, so it keeps that name (market.requireSealAlias leaves such nodes out of other accounts' offers).
 func (s *Server) bindingName(o offer) string {
-	if o.own || !o.sealAlias {
+	if o.named || !o.sealAlias {
 		return o.node
 	}
 	return s.nodeAlias(o.node, o.keyID)
+}
+
+// knowsDevice: account buyer knows node key keyID by its real name because it is shared with buyer's account in a
+// trusted group (for any model; the group pages name it).
+func (s *Server) knowsDevice(buyer, keyID int64) bool {
+	if keyID == 0 || !s.groupsEnabled() {
+		return false
+	}
+	ok, err := s.st.SharesDeviceWith(buyer, keyID)
+	return err == nil && ok
 }
 
 // noteShown records, for one request, the names the answer may give the nodes it can run on (runOn's servedBy and
 // error messages).
 func (s *Server) noteShown(ri *reqInfo, os []offer) {
 	for _, o := range os {
-		if o.own {
+		if o.named {
 			continue
 		}
 		if ri.shown == nil {
@@ -102,8 +114,24 @@ func (ri *reqInfo) shownNode(node string) string {
 
 // redactNodes replaces, in a message for the buyer, the real name of every node noteShown recorded by its alias.
 func (ri *reqInfo) redactNodes(msg string) string {
-	for name, shown := range ri.shown {
-		msg = strings.ReplaceAll(msg, name, shown)
+	if len(ri.shown) == 0 {
+		return msg
 	}
-	return msg
+	// one pass, longest names first: a name that is a prefix of another (alice.tv, alice.tv2) never rewrites part
+	// of the longer one
+	names := make([]string, 0, len(ri.shown))
+	for name := range ri.shown {
+		names = append(names, name)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		if len(names[i]) != len(names[j]) {
+			return len(names[i]) > len(names[j])
+		}
+		return names[i] < names[j]
+	})
+	pairs := make([]string, 0, 2*len(names))
+	for _, name := range names {
+		pairs = append(pairs, name, ri.shown[name])
+	}
+	return strings.NewReplacer(pairs...).Replace(msg)
 }

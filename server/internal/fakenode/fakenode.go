@@ -383,12 +383,10 @@ func (o *Options) sealed(run protocol.Run, env []byte) protocol.Result {
 		return protocol.Result{Status: 409, Body: errorBody("job_key_unknown", "this node takes no sealed runs")}
 	}
 	bound := o.node
-	req, err := sealing.OpenRequest(sealing.SingleKey{Priv: o.JobKey}, sealing.Binding{Node: o.node, Model: run.Model}, env)
-	if err != nil && o.alias != "" { // docs/E2E.md §3 "Seller alias": a request bound to the alias opens too
-		if r2, err2 := sealing.OpenRequest(sealing.SingleKey{Priv: o.JobKey}, sealing.Binding{Node: o.alias, Model: run.Model}, env); err2 == nil {
-			req, err, bound = r2, nil, o.alias
-		}
+	if o.alias != "" && run.Bind == protocol.BindAlias { // docs/E2E.md §3 "Seller alias": only the name the hub says, no fallback
+		bound = o.alias
 	}
+	req, err := sealing.OpenRequest(sealing.SingleKey{Priv: o.JobKey}, sealing.Binding{Node: bound, Model: run.Model}, env)
 	if err == nil {
 		err = o.replay.Check(req, time.Now())
 	}

@@ -14,6 +14,7 @@ import (
 	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/fakenode"
 	"kinherd.dev/hub/server/internal/protocol"
+	"kinherd.dev/hub/server/internal/store"
 	"kinherd.dev/hub/server/sealing"
 )
 
@@ -118,6 +119,13 @@ func TestSellerAliasHidesSellerFromBuyer(t *testing.T) {
 	noSeller(t, "run answer", r.body)
 	b, _ := json.Marshal(inner)
 	noSeller(t, "sealed answer", b)
+	// a buyer who guesses the seller's real name gets no confirmation: the node opens only the alias it was told
+	if r, inner := e.sealedRunOpen(bobKey, "stub-embed", "alice.tv", job, 1000, "X-Request-ID", "bob-guess-1"); r.status == 200 || inner != nil {
+		t.Fatalf("a real-name-bound request from another account opened: %d %s", r.status, r.body)
+	} else if r.status != 400 || errCode(t, r) != "sealed_invalid" {
+		t.Fatalf("guess refusal: %d %s", r.status, r.body)
+	}
+	noSeller(t, "guess refusal", r.body)
 	// A refusal names the device by its alias too (size M is over X-Max-Price; S is not, so it is offered).
 	r, _ = e.sealedRunOpen(bobKey, "stub-embed", alias, job, 70<<10, "X-Max-Price", "2", "X-Request-ID", "bob-alias-2")
 	if r.status != 402 || errCode(t, r) != "max_price_exceeded" || !strings.Contains(string(r.body), alias) {
@@ -203,4 +211,79 @@ func TestSellerAliasOlderNodes(t *testing.T) {
 func newEnvRequireAlias(t *testing.T) *env {
 	e, _ := marketCreditsEnv(t, func(c *config.Config) { c.Market.RequireSealAlias = true })
 	return e
+}
+
+// A device shared with the buyer's account in a trusted group (for any model) is named by its real name in every
+// answer to that buyer, also for a model it sells on the market: one device never shows up under both names.
+func TestSellerAliasNotUsedForAGroupDevice(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) {
+		c.Accounts.Registration = store.RegistrationOpen
+		c.Groups.Enabled = true
+		c.Market.Enabled, c.Market.PriceTable = true, true
+		c.Market.MinPrice, c.Market.MaxPrice = 1, 100
+	})
+	installMarketLedger(e)
+	e.pushTable(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"welcomeGrant":20,"models":{"stub-embed":1}}`)
+	owner := map[string]int64{}
+	for _, h := range []string{"alice", "bob"} {
+		e.acctBrowser().register(newAuthenticator(), h, "")
+	}
+	users, _ := e.st.Users()
+	for _, u := range users {
+		owner[u.Handle] = u.Owner
+	}
+	job, _ := e.sealedNode(owner["bob"], "bob.pi", fakenode.Options{Features: []string{protocol.FeatureSealAlias}})
+	e.share("bob.pi", "stub-embed")
+	g, err := e.st.CreateGroup(owner["bob"], "Family")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.InviteToGroup(owner["bob"], g.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.AnswerGroupInvite(owner["alice"], g.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	var piKey int64
+	for _, n := range e.srv.nodes.Snapshot() {
+		if n.Name == "bob.pi" {
+			piKey = n.KeyID
+		}
+	}
+	if err := e.st.ShareNode(owner["bob"], g.ID, piKey, []string{"other-model"}); err != nil { // shared for another model only
+		t.Fatal(err)
+	}
+	aliceKey := e.ownerKey("alice-app", "client", owner["alice"], "*", ScopeNodesRead)
+	e.grant(owner["alice"], "5")
+	if _, ks, r := e.sealingKeys(aliceKey, "stub-embed"); len(ks) != 1 || ks[0].Node != "bob.pi" || ks[0].Price["credits"] == nil {
+		t.Fatalf("group member's market view: %s", r.body)
+	}
+	for _, p := range []string{"/v1/models/stub-embed", "/v1/nodes"} {
+		if r := e.do("GET", p, aliceKey, nil); r.status != 200 || !strings.Contains(string(r.body), `"bob.pi"`) || strings.Contains(string(r.body), aliasPrefix) {
+			t.Fatalf("%s for a group member: %d %s", p, r.status, r.body)
+		}
+	}
+	if r, inner := e.sealedRunOpen(aliceKey, "stub-embed", "bob.pi", job, 100); r.status != 200 || inner["servedBy"] != "bob.pi" {
+		t.Fatalf("group member's run: %d %s %v", r.status, r.body, inner)
+	}
+	// someone outside the group still gets only the alias
+	carol := e.owner("carol")
+	carolKey := e.ownerKey("carol-app", "client", carol, "*", ScopeNodesRead)
+	e.grant(carol, "5")
+	alias := e.aliasOf("bob.pi")
+	if _, ks, r := e.sealingKeys(carolKey, "stub-embed"); len(ks) != 1 || ks[0].Node != alias {
+		t.Fatalf("outsider's view: %s", r.body)
+	}
+	if r := e.do("GET", "/v1/nodes", carolKey, nil); !strings.Contains(string(r.body), alias) || strings.Contains(string(r.body), "bob.pi") {
+		t.Fatalf("outsider's nodes: %s", r.body)
+	}
+}
+
+func TestRedactNodesLongestNameFirst(t *testing.T) {
+	ri := &reqInfo{shown: map[string]string{"alice.tv": "dev-aaaa", "alice.tv2": "dev-bbbb"}}
+	for range 50 { // map order is random: every order must give the same answer
+		if got := ri.redactNodes("node alice.tv2 did not answer in time; alice.tv busy"); got != "node dev-bbbb did not answer in time; dev-aaaa busy" {
+			t.Fatalf("redacted %q", got)
+		}
+	}
 }

@@ -675,6 +675,22 @@ func WithStream(ctx context.Context, fn StreamFunc) context.Context {
 	return context.WithValue(ctx, streamKey{}, fn)
 }
 
+type sealBindKey struct{}
+
+// WithSealBind sets the binding (protocol.BindName or protocol.BindAlias) of the sealed runs made with ctx: the one
+// name the buyer was given for the node, which a node with protocol.FeatureSealAlias opens the request with.
+func WithSealBind(ctx context.Context, bind string) context.Context {
+	return context.WithValue(ctx, sealBindKey{}, bind)
+}
+
+// sealBindOf is ctx's sealed-run binding, protocol.BindName when none was set.
+func sealBindOf(ctx context.Context) string {
+	if b, _ := ctx.Value(sealBindKey{}).(string); b != "" {
+		return b
+	}
+	return protocol.BindName
+}
+
 func streamOf(ctx context.Context) StreamFunc {
 	fn, _ := ctx.Value(streamKey{}).(StreamFunc)
 	return fn

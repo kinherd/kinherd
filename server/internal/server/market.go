@@ -1056,7 +1056,7 @@ func (s *Server) publicMarket() any {
 	}
 	for _, l := range ls {
 		n, ok := snap[l.Node]
-		if !ok || !n.Online || n.Pending || n.Protections == nil || s.ownerOfKey(n.KeyID) != l.Owner {
+		if !ok || !n.Online || n.Pending || n.Protections == nil || !n.Protections.Serving || s.ownerOfKey(n.KeyID) != l.Owner {
 			continue
 		}
 		if s.creditsMode() { // prices come from the table (size S); a model without one is not offered

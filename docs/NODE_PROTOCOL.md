@@ -93,9 +93,10 @@ A node that gets no welcome within 20 s closes and reconnects. Runs that arrive 
 {"type": "heartbeat", "models": [ … as in hello … ], "queue": 0}
 ```
 
-A node that pauses (the Linux node on battery or while its user is active) sends a heartbeat with `"models": []`
-at once, so the hub stops routing to it without dropping the connection, and the full list again when it resumes;
-a run that still arrives while paused gets 503 `unavailable` with `retryAfter`.
+A node that pauses (the Linux node on battery or while its user is active) sends a heartbeat at once, so the hub
+stops routing to it without dropping the connection: with `protections.serving: false` (see below; the hub routes
+only to nodes that report no protections or `serving: true`), or, from nodes without protections, with
+`"models": []`. A run that still arrives while paused gets 503 `unavailable` with `retryAfter`.
 
 `queue`: requests waiting in the node's model queues (all callers, including same-device apps).
 Optional `direct` as in `hello`: missing = unchanged, `{}` or empty `endpoints` = withdrawn.
@@ -316,9 +317,12 @@ service starts (it remembers Start/Stop).
 ## Owner protections
 
 A node pauses serving whenever its owner's rules are not met, so lending the device never costs its owner battery,
-responsiveness, heat or mobile data. Paused, it stays connected, sends a heartbeat with `"models": []` at once (and
-the full list on resume), withdraws its direct advertisement (`"direct": {}`), and answers any run (relayed or
-direct) with 503 `unavailable`, `retryAfter` 60.
+responsiveness, heat or mobile data. Paused, it stays connected, sends a heartbeat with `"serving": false` at once,
+withdraws its direct advertisement (`"direct": {}`), and answers any run (relayed or direct) with 503 `unavailable`,
+`retryAfter` 60. The Android app keeps reporting its installed models while paused, so the hub (and the account's
+share page) can list them; the hub lists them but routes no job to the node, and leaves it out of `GET /v1/models`
+and the market, until a heartbeat says `"serving": true` again. Older Android builds reported `"models": []` while
+paused.
 
 ```json
 "protections": {"requireCharging": true, "requireIdle": true, "idleMinutes": 5, "screenOff": true,

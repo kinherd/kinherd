@@ -88,3 +88,51 @@ func TestHeartbeatUpdatesProtections(t *testing.T) {
 	}
 	t.Fatal("heartbeat protections never applied")
 }
+
+// A node paused by its owner protections keeps reporting its models (the account pages list and share them), but the
+// hub routes nothing to it until it serves again.
+func TestPausedNodeListedButNotRouted(t *testing.T) {
+	e := newEnv(t, nil)
+	out := make(chan any, 2)
+	e.directNode("tv", "", fakenode.Options{Outbox: out})
+	id := fakenode.DefaultModels()[0].ID
+	if !e.srv.Nodes().Has(id) {
+		t.Fatalf("serving node does not offer %s", id)
+	}
+	out <- protocol.Heartbeat{Type: protocol.TypeHeartbeat, Models: fakenode.DefaultModels(),
+		Protections: &protocol.Protections{RequireCharging: true, Serving: false, Reason: "screen on"}}
+	paused := false
+	for i := 0; i < 300 && !paused; i++ {
+		for _, n := range e.srv.Nodes().Snapshot() {
+			if n.Name == "tv" && n.Protections != nil && !n.Protections.Serving {
+				paused = true
+				if len(n.Models) == 0 {
+					t.Fatal("a paused node's models must stay listed")
+				}
+			}
+		}
+		if !paused {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if !paused {
+		t.Fatal("heartbeat protections never applied")
+	}
+	if e.srv.Nodes().Has(id) {
+		t.Fatal("a paused node must not be routed to")
+	}
+	for _, c := range e.srv.Nodes().Catalog() {
+		if c.Model.ID == id {
+			t.Fatalf("a paused node's model is in the routable catalog: %+v", c)
+		}
+	}
+	out <- protocol.Heartbeat{Type: protocol.TypeHeartbeat, Models: fakenode.DefaultModels(),
+		Protections: &protocol.Protections{RequireCharging: true, Serving: true}}
+	for i := 0; i < 300; i++ {
+		if e.srv.Nodes().Has(id) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("serving again, but still not routed to")
+}

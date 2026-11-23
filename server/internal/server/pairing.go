@@ -322,7 +322,7 @@ func (s *Server) nodePair(w http.ResponseWriter, r *http.Request) {
 		l, _ := s.st.AccountLimits(p.Owner)
 		maxNodes = l.MaxNodes // checked again in the transaction that creates the key
 		if n, err := s.st.OwnerNodeSlots(p.Owner); err != nil || n >= maxNodes {
-			apierr.Write(w, apierr.Forbidden, store.ErrNodeLimit.Error())
+			apierr.Write(w, apierr.DeviceLimit, store.ErrNodeLimit.Error())
 			return
 		}
 		name = keyPrefix(u) + name
@@ -334,7 +334,7 @@ func (s *Server) nodePair(w http.ResponseWriter, r *http.Request) {
 	k, secret, pending, err := s.createPairedKey(store.PairedKey{Name: name, Source: "code", Device: deviceJSON(req.Device), IP: s.storedIP(ri.ip),
 		PairingID: p.ID, Owner: p.Owner, MaxNodes: maxNodes}, p.Owner > 0)
 	if errors.Is(err, store.ErrNodeLimit) {
-		apierr.Write(w, apierr.Forbidden, err.Error())
+		apierr.Write(w, apierr.DeviceLimit, err.Error())
 		return
 	}
 	if err != nil {

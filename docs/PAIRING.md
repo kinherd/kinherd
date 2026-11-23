@@ -173,6 +173,7 @@ The node shows or logs `userCode` (formatted `K7TQ-3MZA` is fine) and the URL, a
 | 428 `authorization_pending` (`Retry-After: interval`) | not decided yet | poll again after `interval` |
 | 429 `slow_down` (`Retry-After`) | polled faster than `interval`; the interval grows by 5 s (≤ 60) | use the new interval from now on |
 | 403 `access_denied` | an admin denied it | stop; show "denied" |
+| 403 `device_limit` | the approving account already has as many devices as its limits allow | stop; show the message (remove a device first) |
 | 403 `expired_token` | 15 min passed, the code was already redeemed, or unknown | start again |
 | 200 `{"nodeToken","name","hubName","wsUrl","hub","pending":false,"publishers":[{keyId,publicKey}]}` | approved | store the token, connect |
 

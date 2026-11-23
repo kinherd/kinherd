@@ -51,6 +51,9 @@ var (
 	AccessDenied         = Code{403, "access_denied"}
 	ExpiredToken         = Code{403, "expired_token"}
 	NodePending          = Code{403, "node_pending"}
+	// DeviceLimit: the account that owns the pairing already has as many devices as its limits allow (403, so a
+	// polling node stops; the message says what to do). Distinct from access_denied: nobody denied the device.
+	DeviceLimit = Code{403, "device_limit"}
 
 	InsufficientCredits = Code{402, "insufficient_credits"}
 	MaxPriceExceeded    = Code{402, "max_price_exceeded"}

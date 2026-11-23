@@ -657,6 +657,17 @@ func TestAccountApprovesItsOwnDevice(t *testing.T) {
 	if res, body := alice.form("/account/devices", tok, url.Values{"code": {d2.UserCode}, "decision": {"approve"}}); res.StatusCode != http.StatusConflict || !strings.Contains(body, "device limit") {
 		t.Fatalf("over limit: %d", res.StatusCode)
 	}
+	// the limit is lowered after an approval: the poll answers device_limit (not access_denied: nobody denied it)
+	l, _ := e.st.AccountLimits(users[0].Owner)
+	l.MaxNodes = 0
+	_ = e.st.SetAccountLimits(users[0].Owner, l)
+	d3 := start()
+	_ = e.st.ApproveDeviceAuthFor(lookupDeviceAuth(t, e, d3.UserCode), users[0].Owner, 5)
+	if r := poll(e, d3); r.status != http.StatusForbidden || !strings.Contains(string(r.body), `"code":"device_limit"`) || !strings.Contains(string(r.body), "remove a device") {
+		t.Fatalf("poll over the limit: %d %s", r.status, r.body)
+	}
+	l.MaxNodes = 1
+	_ = e.st.SetAccountLimits(users[0].Owner, l)
 	// another account cannot approve a request alice already decided, and alice's code lookups are rate limited
 	bob := e.acctBrowser()
 	bob.register(newAuthenticator(), "bob", "")
@@ -1271,4 +1282,14 @@ func TestAccountCreatedEventInvite(t *testing.T) {
 	if got[owners["carol"]] != inv.ID || got[owners["dave"]] != 0 {
 		t.Fatalf("invites in events %v (owners %v, invite %d)", got, owners, inv.ID)
 	}
+}
+
+// lookupDeviceAuth is the id of the open device request with userCode.
+func lookupDeviceAuth(t *testing.T, e *env, userCode string) int64 {
+	t.Helper()
+	d, err := e.st.DeviceAuthByUserCode(e.srv.cfg.KeyPepper, userCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d.ID
 }

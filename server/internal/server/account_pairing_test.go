@@ -148,7 +148,8 @@ func TestAccountPairingCodeLimits(t *testing.T) {
 	if r := redeem(e, codes[1], "one"); r.status != 201 {
 		t.Fatalf("first device: %d %s", r.status, r.body)
 	}
-	if r := redeem(e, codes[0], "two"); r.status != http.StatusForbidden || !strings.Contains(string(r.body), "device limit") {
+	if r := redeem(e, codes[0], "two"); r.status != http.StatusForbidden || !strings.Contains(string(r.body), "device limit") ||
+		!strings.Contains(string(r.body), `"code":"device_limit"`) {
 		t.Fatalf("second device over the limit: %d %s", r.status, r.body)
 	}
 	// and no new code is made while the account is full

@@ -183,7 +183,7 @@ func (s *Server) nodePairDeviceToken(w http.ResponseWriter, r *http.Request) {
 		l, _ := s.st.AccountLimits(d.Owner)
 		maxNodes = l.MaxNodes // this request is consumed now, so it no longer holds a slot; checked again in the transaction
 		if n, err := s.st.OwnerNodeSlots(d.Owner); err != nil || n >= maxNodes {
-			apierr.Write(w, apierr.AccessDenied, store.ErrNodeLimit.Error())
+			apierr.Write(w, apierr.DeviceLimit, store.ErrNodeLimit.Error())
 			return
 		}
 		nodeName = keyPrefix(u) + d.Name
@@ -199,7 +199,7 @@ func (s *Server) nodePairDeviceToken(w http.ResponseWriter, r *http.Request) {
 	// approval.
 	k, secret, _, err := s.createPairedKey(store.PairedKey{Name: name, Source: "device", Device: d.Device, IP: d.IP, DeviceAuthID: d.ID, Owner: d.Owner, MaxNodes: maxNodes}, true)
 	if errors.Is(err, store.ErrNodeLimit) {
-		apierr.Write(w, apierr.AccessDenied, err.Error())
+		apierr.Write(w, apierr.DeviceLimit, err.Error())
 		return
 	}
 	if err != nil {

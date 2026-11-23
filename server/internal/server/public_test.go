@@ -108,6 +108,47 @@ func TestPublicWaitlist(t *testing.T) {
 	}
 }
 
+// A closed waitlist (public.waitlistEnabled false) answers 410 Gone in the API's error shape, stores nothing, and
+// leaves the stored entries and the dashboard's views of them alone.
+func TestPublicWaitlistClosed(t *testing.T) {
+	e := newEnv(t, func(c *config.Config) {
+		c.Public.WaitlistEnabled = false
+		c.Public.WaitlistPerHour = 1
+		c.Public.Origins = []string{"https://hub.example.com"}
+	})
+	_, _ = e.st.AddWaitlist(storeEntry("early@example.com", "Early"))
+	for i := 0; i < 3; i++ { // above waitlistPerHour: a closed list never answers 429
+		r := e.do("POST", "/public/v1/waitlist", "", []byte(`{"email":"late@example.com","consent":true}`), "Origin", "https://hub.example.com")
+		if r.status != 410 || r.json(t)["error"].(map[string]any)["code"] != "gone" || r.json(t)["error"].(map[string]any)["message"] != "the waitlist is closed" {
+			t.Fatalf("closed: %d %s", r.status, r.body)
+		}
+		if r.header.Get("Access-Control-Allow-Origin") != "https://hub.example.com" {
+			t.Fatalf("closed answer without CORS: %v", r.header)
+		}
+	}
+	if r := e.do("POST", "/public/v1/waitlist", "", []byte("email=bob%40example.org&consent=on"), "Content-Type", "application/x-www-form-urlencoded"); r.status != 410 {
+		t.Fatalf("closed form post: %d %s", r.status, r.body)
+	}
+	if r := e.do("GET", "/public/v1/waitlist", "", nil); r.status != 405 {
+		t.Fatalf("GET: %d", r.status)
+	}
+	list, _ := e.st.Waitlist(0)
+	if len(list) != 1 || list[0].Email != "early@example.com" {
+		t.Fatalf("stored %+v", list)
+	}
+	b := newBrowser(e)
+	_, page, h := b.get("/admin/login")
+	b.keepCookies(h)
+	_, _, h = b.post("/admin/login", url.Values{"csrf": {csrfOf(t, page)}, "key": {adminKey}})
+	b.keepCookies(h)
+	if st, body, _ := b.get("/admin/waitlist"); st != 200 || !strings.Contains(body, "early@example.com") {
+		t.Fatalf("waitlist page %d", st)
+	}
+	if st, csvBody, _ := b.get("/admin/waitlist.csv"); st != 200 || !strings.Contains(csvBody, "early@example.com") {
+		t.Fatalf("csv %d", st)
+	}
+}
+
 func TestWaitlistFormWithoutJavaScript(t *testing.T) {
 	e := newEnv(t, func(c *config.Config) { c.Public.Origins = []string{"https://site.example"} })
 	form := "email=nojs%40example.com&consent=on&website="

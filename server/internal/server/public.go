@@ -174,7 +174,7 @@ func (s *Server) public(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !s.cfg.Public.WaitlistEnabled {
-			apierr.Write(w, apierr.NotFound, "the waitlist is closed")
+			apierr.Write(w, apierr.Gone, "the waitlist is closed") // nothing is stored; existing entries stay
 			return
 		}
 		if ok, wait := s.pubLimit.allow("wl:"+ip, s.cfg.Public.WaitlistPerHour, time.Hour); !ok {

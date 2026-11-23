@@ -28,6 +28,7 @@ var (
 	ModelNotFound        = Code{404, "model_not_found"}
 	MethodNotAllowed     = Code{405, "method_not_allowed"}
 	Conflict             = Code{409, "conflict"}
+	Gone                 = Code{410, "gone"} // the resource is permanently gone (a closed public waitlist)
 	LengthRequired       = Code{411, "length_required"}
 	PayloadTooLarge      = Code{413, "payload_too_large"}
 	UnsupportedMediaType = Code{415, "unsupported_media_type"}
@@ -144,7 +145,7 @@ func ByName(name string) (Code, bool) {
 	return Code{}, false
 }
 
-var all = []Code{BadRequest, Unauthorized, Forbidden, ModelForbidden, NotFound, ModelNotFound, MethodNotAllowed, Conflict,
+var all = []Code{BadRequest, Unauthorized, Forbidden, ModelForbidden, NotFound, ModelNotFound, MethodNotAllowed, Conflict, Gone,
 	LengthRequired, PayloadTooLarge, UnsupportedMediaType, RateLimited, QuotaExceeded, Busy, Internal, InferenceFailed,
 	PeerUnavailable, Unavailable, Timeout, LoopDetected, ClientClosed, InsufficientCredits, MaxPriceExceeded, DuplicateRequest, BudgetExceeded, TokenRateLimited, MarketDisabled, NotLocal}
 

@@ -116,7 +116,10 @@ it is the settlement's idempotency key: settling or releasing a hold that is not
 changes nothing. A request id that was charged or is still running answers `409 duplicate_request`.
 
 `earn = floor(price × (10000 − feeBps) / 10000)` and `fee = price − earn`, in micro-credits, so `spend + earn + fee
-= 0` for every settlement.
+= 0` for every settlement. An entry is never 0: when the earn rounds down to nothing only `spend` and `fee` are
+written. A settlement is released as `own` when the serving node is the buyer's (or the price is 0), so every credit
+hold ends in exactly one `credits.settled` or `credits.released`; the listing-priced capture paths refuse credit
+holds.
 
 ## Pending earnings, caps and freezes
 
@@ -125,15 +128,16 @@ changes nothing. A request id that was charged or is still running answers `409 
   spent, and it can be reversed. A background sweep (every minute) moves due lots to the wallet and records
   `credits.available`.
 - **Caps**: an owner earns at most `maxEarnPerDay` per UTC day, and at most `pairSharePercent` of it from any one
-  buyer. A seller at a cap is left out of tier 3; a settlement that would cross a cap is released (`earn_cap`), so
+  buyer (the earn after the fee counts; the routing pre-check compares the price, which is never less). A seller at a cap is left out of tier 3; a settlement that would cross a cap is released (`earn_cap`), so
   the buyer pays nothing.
 - **Same network**: a request whose client network (the stored, truncated address) equals the node's earns nothing
   and is released (`same_network`).
 - **Freezes** (`POST /v1/admin/credits/freezes`): a frozen node, or every node of a frozen owner, leaves tier 3, and
-  its pending lots stop maturing (`credits.frozen`). Lifting the freeze puts the lots back to pending.
+  its pending lots stop maturing (`credits.frozen`). Lifting the freeze puts the lots back to pending, unless another
+  active freeze still covers them; lifting a lifted freeze changes nothing.
 - **Reversal** (`POST /v1/admin/credits/reversals`): a pending or frozen earn is undone by three `adjustment`
   entries (seller −earn, platform −fee, buyer +price), `credits.adjusted`. An earn that is already available
-  cannot be reversed (`409`).
+  cannot be reversed (`409`). Reversed lots stay counted against the day's caps.
 
 ## Canary probes
 
@@ -163,11 +167,20 @@ buyer)` for the caps. `credit_freezes`, `credit_canary`, `credit_price_tables`. 
 `price_version` and `node_key`; ledger accounts gain the kind `pending` (one per owner); ledger transactions gain
 the kinds `adjust`, `mature` and `reverse`.
 
-For every owner, the sum of its entries equals available + held + pending + frozen; the fee entries sum to the
-platform account. `GET /v1/admin/credits` reports the check.
+For every owner, the sum of its entries equals available + held + pending + frozen; the platform's entries (owner 0:
+fees, less the fees of reversed settlements) sum to the platform account; every owner's open lots sum to its pending
+account. `GET /v1/admin/credits` reports the check (`store.CreditCheck`).
 
-Migrations are numbered `migrate.credits.<n>` in `meta`. A database from before credits gets one `adjustment` entry
-per owner with a balance (ref `open:<owner>`, reason `opening balance`), so the sums hold from the start.
+The listing-priced market (without a price table) writes entries too, so the sums hold on every hub: a capture writes
+`settle:<hold ref>:spend|earn|fee`, a use of a direct ticket `use:<hold ref>#<n>:…`, a late use `late:<hold ref>#<n>:…`
+(earnings straight to the wallet, no events). `POST /v1/admin/owners/{id}/grant` writes a `grant` entry tagged
+`operator` and `credits.granted`.
+
+Migrations are numbered `migrate.credits.<n>` in `meta`: 1 rebuilds `ledger_accounts` and `ledger_tx` with the new
+kinds (rows and ids kept, `foreign_key_check` must be clean before it commits; skipped on databases created with
+them), 2 adds the hold columns, 3 gives every owner (and the platform) whose balance differs from its entries one
+`adjustment` entry (ref `open:<owner>`, reason `opening balance`, actor `migration`, no ledger movement), so the
+sums hold from the start.
 
 ## Events
 
@@ -229,5 +242,11 @@ New keys made on the account page may use other accounts' devices by default in 
 | `GET`, `POST /v1/admin/credits/canary` | `credits:read`, `credits:canary` | see "Canary probes" → `{"result", "freeze", "duplicate"}` |
 
 `ref` is required on every write (1..128 characters) and makes it idempotent: the same ref again changes nothing
-and answers `"duplicate": true`. `reason` and `actor` are required on adjustments, reversals and freezes.
+and answers `"duplicate": true`. `reason` and `actor` are required on adjustments, reversals and freezes (1..200
+characters), `actor` on grants and lifts. Bodies refuse unknown fields. A ref used by an adjustment cannot be used by
+a reversal, or the other way round (`409`). Errors: `400 bad_request`, `404 not_found` (owner, entry, freeze or
+node), `409 conflict`, `402 insufficient_credits` (a negative adjustment beyond the available balance), `503
+unavailable`. `/balances` starts with the platform (owner 0, its fees as `available`) unless `after` is given;
+`/freezes` and `/canary` list the newest first (`limit` 1..1000, 100). A failed canary result answers the freeze id
+it placed.
 `POST /v1/admin/owners/{id}/grant` stays and writes a `grant` entry tagged `operator`.

@@ -4,9 +4,12 @@ package server
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"time"
 
 	"kinherd.dev/hub/server/internal/credits"
+	"kinherd.dev/hub/server/internal/store"
 )
 
 // The credits ledger's server side (docs/CREDITS.md): the earn policy from the config, the welcome grant of a
@@ -26,10 +29,68 @@ func (s *Server) earnPolicy() credits.EarnPolicy {
 
 // welcomeGrant gives a new account the current price table's welcome grant (idempotent per owner,
 // credits.WelcomeRef). Called after account.created; a failure is logged, never returned.
-func (s *Server) welcomeGrant(owner int64) {}
+func (s *Server) welcomeGrant(owner int64) {
+	if !s.creditsMode() || owner <= 0 {
+		return
+	}
+	now := time.Now()
+	t, ok := s.priceTable(now)
+	if !ok || t.Welcome <= 0 {
+		return
+	}
+	_, dup, err := s.ledger.GrantCredits(store.CreditGrant{Owner: owner, Amount: t.Welcome, Ref: credits.WelcomeRef(owner), Tag: credits.TagWelcome,
+		Memo: "welcome grant", Actor: "policy"}, now)
+	if err != nil {
+		slog.Error("welcome grant failed", "owner", owner, "err", err)
+		return
+	}
+	if !dup {
+		s.creditsNudge()
+	}
+}
+
+// creditsSweepEvery is how often creditsLoop makes due pending earnings available.
+const creditsSweepEvery = time.Minute
 
 // creditsLoop makes due pending earnings available, at start and then every minute, while credits mode is on.
-func (s *Server) creditsLoop(ctx context.Context) {}
+func (s *Server) creditsLoop(ctx context.Context) {
+	if !s.creditsMode() {
+		return
+	}
+	t := time.NewTicker(creditsSweepEvery)
+	defer t.Stop()
+	for {
+		s.sweepCredits(time.Now())
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// sweepCredits matures every pending lot due at now (in batches of 1000) and returns how many.
+func (s *Server) sweepCredits(now time.Time) int {
+	total := 0
+	for {
+		n, err := s.ledger.MaturePending(now, 1000)
+		if err != nil {
+			if !errors.Is(err, store.ErrNotBuilt) {
+				slog.Error("maturing pending earnings failed", "err", err)
+			}
+			break
+		}
+		total += n
+		if n < 1000 {
+			break
+		}
+	}
+	if total > 0 {
+		slog.Info("pending earnings available", "lots", total)
+		s.creditsNudge()
+	}
+	return total
+}
 
 // creditsNudge wakes the event deliverer after a ledger call recorded events in its transaction.
 func (s *Server) creditsNudge() {

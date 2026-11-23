@@ -20,6 +20,9 @@ func checkLedger(t *testing.T, s *Store) {
 	if err := s.LedgerCheck(); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.CreditCheck(); err != nil { // the listing-priced market writes credit entries too
+		t.Fatal(err)
+	}
 }
 
 // A database from before owners: its keys and tickets move to owner #1 "home" on open.

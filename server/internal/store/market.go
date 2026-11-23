@@ -42,7 +42,7 @@ CREATE INDEX IF NOT EXISTS listings_model ON listings(model);
 
 CREATE TABLE IF NOT EXISTS ledger_accounts (
   id       INTEGER PRIMARY KEY,
-  kind     TEXT NOT NULL CHECK (kind IN ('wallet','platform','holds','issuance')),
+  kind     TEXT NOT NULL CHECK (kind IN ('wallet','platform','holds','issuance','pending')),
   owner_id INTEGER NOT NULL DEFAULT 0,
   balance  INTEGER NOT NULL DEFAULT 0 CHECK (kind = 'issuance' OR balance >= 0),
   UNIQUE (kind, owner_id)
@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS ledger_accounts (
 
 CREATE TABLE IF NOT EXISTS ledger_tx (
   id         INTEGER PRIMARY KEY,
-  kind       TEXT NOT NULL CHECK (kind IN ('grant','reserve','capture','refund')),
+  kind       TEXT NOT NULL CHECK (kind IN ('grant','reserve','capture','refund','adjust','mature','reverse')),
   ref        TEXT NOT NULL UNIQUE,
   hold_id    INTEGER,
   memo       TEXT NOT NULL DEFAULT '',
@@ -327,12 +327,18 @@ func accountID(tx *sql.Tx, kind string, owner int64) (int64, error) {
 // post appends one balanced transaction. A leg that would take a non-issuance account below zero fails the whole
 // transaction with ErrInsufficient; a reused ref fails it with ErrDuplicate.
 func post(tx *sql.Tx, kind, ref string, holdID int64, memo string, now int64, legs []leg) error {
+	_, err := postTx(tx, kind, ref, holdID, memo, now, legs)
+	return err
+}
+
+// postTx is post that also returns the new ledger_tx id (the credits entries point at it).
+func postTx(tx *sql.Tx, kind, ref string, holdID int64, memo string, now int64, legs []leg) (int64, error) {
 	var sum int64
 	for _, l := range legs {
 		sum += l.amount
 	}
 	if sum != 0 {
-		return fmt.Errorf("ledger: unbalanced transaction %s (%d)", ref, sum)
+		return 0, fmt.Errorf("ledger: unbalanced transaction %s (%d)", ref, sum)
 	}
 	var hold any
 	if holdID != 0 {
@@ -341,9 +347,9 @@ func post(tx *sql.Tx, kind, ref string, holdID int64, memo string, now int64, le
 	res, err := tx.Exec(`INSERT INTO ledger_tx(kind,ref,hold_id,memo,created_at) VALUES(?,?,?,?,?)`, kind, ref, hold, memo, now)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
-			return ErrDuplicate
+			return 0, ErrDuplicate
 		}
-		return err
+		return 0, err
 	}
 	txID, _ := res.LastInsertId()
 	for _, l := range legs {
@@ -352,15 +358,15 @@ func post(tx *sql.Tx, kind, ref string, holdID int64, memo string, now int64, le
 		}
 		if _, err := tx.Exec(`UPDATE ledger_accounts SET balance=balance+? WHERE id=?`, l.amount, l.account); err != nil {
 			if strings.Contains(err.Error(), "CHECK") {
-				return ErrInsufficient
+				return 0, ErrInsufficient
 			}
-			return err
+			return 0, err
 		}
 		if _, err := tx.Exec(`INSERT INTO ledger_entries(tx_id,account_id,amount,created_at) VALUES(?,?,?,?)`, txID, l.account, l.amount, now); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return nil
+	return txID, nil
 }
 
 func (s *Store) ledgerTx(f func(tx *sql.Tx) error) error {
@@ -378,7 +384,8 @@ func (s *Store) ledgerTx(f func(tx *sql.Tx) error) error {
 }
 
 // Grant tops up an owner's wallet from the issuance account (admin, no payment). ref makes it idempotent: a
-// second grant with the same ref is ErrDuplicate and changes nothing.
+// second grant with the same ref is ErrDuplicate and changes nothing. It writes the same grant entry (tag
+// operator) and credits.granted event as GrantCredits.
 func (s *Store) Grant(owner int64, amount credits.Micro, ref, memo string) error {
 	if amount <= 0 || amount > credits.Max {
 		return errors.New("credits: more than 0")
@@ -387,15 +394,11 @@ func (s *Store) Grant(owner int64, amount credits.Micro, ref, memo string) error
 		return fmt.Errorf("owner: no owner with id %d", owner)
 	}
 	return s.ledgerTx(func(tx *sql.Tx) error {
-		iss, err := accountID(tx, "issuance", 0)
-		if err != nil {
-			return err
+		_, dup, err := grantTx(tx, CreditGrant{Owner: owner, Amount: amount, Ref: ref, Tag: credits.TagOperator, Memo: memo, Actor: "admin"}, time.Now())
+		if err == nil && dup {
+			return ErrDuplicate
 		}
-		w, err := accountID(tx, "wallet", owner)
-		if err != nil {
-			return err
-		}
-		return post(tx, "grant", "grant:"+ref, 0, memo, time.Now().UnixMilli(), []leg{{iss, -int64(amount)}, {w, int64(amount)}})
+		return err
 	})
 }
 
@@ -443,22 +446,29 @@ type Hold struct {
 	ChargedUses          int
 	Unverified           int // uses the node reported without a valid buyer receipt (never charged)
 	Unit                 credits.Micro
+	// Credit holds (docs/CREDITS.md): size class ("" = a listing-priced hold), price table version, node key.
+	SizeClass    credits.SizeClass
+	PriceVersion string
+	NodeKey      int64
 }
 
 // Remaining is what is still reserved.
 func (h Hold) Remaining() credits.Micro { return h.Amount - h.Captured }
 
 const holdCols = `id,ref,base_ref,buyer_owner,key_id,key_name,model,source,amount,fee_bps,state,created_at,expires_at,settled_at,seller_owner,node,
-	listing_id,base_price,per_sec,captured,fee,uses,unit,consumed,charged_uses,unverified`
+	listing_id,base_price,per_sec,captured,fee,uses,unit,consumed,charged_uses,unverified,size_class,price_version,node_key`
 
 func scanHold(row interface{ Scan(...any) error }) (Hold, error) {
 	var h Hold
 	var amount, base, per, capt, fee, created, exp, unit int64
 	var settled sql.NullInt64
+	var size string
 	if err := row.Scan(&h.ID, &h.Ref, &h.BaseRef, &h.Buyer, &h.KeyID, &h.KeyName, &h.Model, &h.Source, &amount, &h.FeeBps, &h.State, &created, &exp,
-		&settled, &h.Seller, &h.Node, &h.Listing, &base, &per, &capt, &fee, &h.Uses, &unit, &h.Consumed, &h.ChargedUses, &h.Unverified); err != nil {
+		&settled, &h.Seller, &h.Node, &h.Listing, &base, &per, &capt, &fee, &h.Uses, &unit, &h.Consumed, &h.ChargedUses, &h.Unverified,
+		&size, &h.PriceVersion, &h.NodeKey); err != nil {
 		return h, err
 	}
+	h.SizeClass = credits.SizeClass(size)
 	h.Unit = credits.Micro(unit)
 	h.Amount, h.BasePrice, h.PerSec, h.Captured, h.Fee = credits.Micro(amount), credits.Micro(base), credits.Micro(per), credits.Micro(capt), credits.Micro(fee)
 	h.CreatedAt, h.ExpiresAt = time.UnixMilli(created).UTC(), time.UnixMilli(exp).UTC()
@@ -501,12 +511,20 @@ func (s *Store) Reserve(r HoldRequest) (Hold, error) {
 	if r.Unit <= 0 || r.Unit*credits.Micro(r.Uses) != r.Amount {
 		return Hold{}, errors.New("hold: amount must be unit × uses")
 	}
+	switch r.SizeClass {
+	case "", credits.SizeS, credits.SizeM, credits.SizeL:
+	default:
+		return Hold{}, errors.New("hold: size class S, M or L")
+	}
+	if r.SizeClass != "" && r.Uses != 1 {
+		return Hold{}, errors.New("hold: a credit hold covers one request")
+	}
 	now := time.Now().UnixMilli()
 	err := s.ledgerTx(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`INSERT INTO holds(ref,base_ref,buyer_owner,key_id,key_name,model,source,amount,fee_bps,state,created_at,expires_at,
-			seller_owner,node,listing_id,base_price,per_sec,uses,unit) VALUES(?,?,?,?,?,?,?,?,?,'held',?,?,?,?,?,?,?,?,?)`,
+			seller_owner,node,listing_id,base_price,per_sec,uses,unit,size_class,price_version,node_key) VALUES(?,?,?,?,?,?,?,?,?,'held',?,?,?,?,?,?,?,?,?,?,?,?)`,
 			r.Ref, r.BaseRef, r.Buyer, r.KeyID, r.KeyName, r.Model, r.Source, int64(r.Amount), r.FeeBps, now, r.ExpiresAt.UnixMilli(),
-			r.Seller, r.Node, r.Listing, int64(r.BasePrice), int64(r.PerSec), r.Uses, int64(r.Unit))
+			r.Seller, r.Node, r.Listing, int64(r.BasePrice), int64(r.PerSec), r.Uses, int64(r.Unit), string(r.SizeClass), r.PriceVersion, r.NodeKey)
 		if err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") {
 				return ErrDuplicate
@@ -559,6 +577,9 @@ func (s *Store) Capture(ref string, st Settlement) (Hold, error) {
 		if h.State != HoldHeld {
 			return ErrNotHeld
 		}
+		if h.SizeClass != "" {
+			return errCreditHold
+		}
 		amount := min(max(st.Amount, 0), h.Remaining())
 		if st.Seller == h.Buyer || st.Seller == 0 {
 			amount = 0
@@ -588,7 +609,11 @@ func (s *Store) Capture(ref string, st Settlement) (Hold, error) {
 		if amount == 0 {
 			state, kind, fee = HoldRefunded, "refund", 0
 		}
-		if err := post(tx, kind, kind+":"+ref, h.ID, h.Model, now, legs); err != nil {
+		txID, err := postTx(tx, kind, kind+":"+ref, h.ID, h.Model, now, legs)
+		if err != nil {
+			return err
+		}
+		if err := legacyEntries(tx, "settle:"+ref, h, st.Seller, amount, fee, txID, now); err != nil {
 			return err
 		}
 		charged := 0
@@ -625,6 +650,9 @@ func (s *Store) CaptureUse(ref string, seq int, amount credits.Micro, verified b
 		if h.State != HoldHeld {
 			return ErrNotHeld
 		}
+		if h.SizeClass != "" {
+			return errCreditHold
+		}
 		amount = min(max(amount, 0), h.Unit, h.Remaining())
 		if h.Seller == h.Buyer || h.Seller == 0 || !verified {
 			amount = 0
@@ -650,7 +678,11 @@ func (s *Store) CaptureUse(ref string, seq int, amount credits.Micro, verified b
 			}
 			legs = []leg{{hacc, -int64(amount)}, {seller, int64(amount - fee)}, {plat, int64(fee)}}
 		}
-		if err := post(tx, "capture", fmt.Sprintf("use:%s#%d", ref, seq), h.ID, h.Model, now, legs); err != nil {
+		txID, err := postTx(tx, "capture", fmt.Sprintf("use:%s#%d", ref, seq), h.ID, h.Model, now, legs)
+		if err != nil {
+			return err
+		}
+		if err := legacyEntries(tx, fmt.Sprintf("use:%s#%d", ref, seq), h, h.Seller, amount, fee, txID, now); err != nil {
 			return err
 		}
 		charged := 0
@@ -696,6 +728,14 @@ func (s *Store) Refund(ref, memo string) (Hold, error) {
 		}
 		if h.State != HoldHeld {
 			return ErrNotHeld
+		}
+		if h.SizeClass != "" { // a credit hold: the one release path, exactly one credits.released
+			reason := credits.ReleaseNotServed
+			if memo == "expired" {
+				reason = credits.ReleaseExpired
+			}
+			_, err := releaseTx(tx, h, reason, time.UnixMilli(now))
+			return err
 		}
 		hacc, err := accountID(tx, "holds", 0)
 		if err != nil {
@@ -779,6 +819,9 @@ func (s *Store) CaptureLateUse(ref string, seq int, amount credits.Micro, verifi
 			if h.State == HoldHeld {
 				return errors.New("hold: still open")
 			}
+			if h.SizeClass != "" {
+				return errCreditHold
+			}
 			amt := min(max(amount, 0), h.Unit)
 			if !charge || !verified || h.Seller == h.Buyer || h.Seller == 0 {
 				amt = 0
@@ -803,7 +846,11 @@ func (s *Store) CaptureLateUse(ref string, seq int, amount credits.Micro, verifi
 				}
 				legs = []leg{{buyer, -int64(amt)}, {seller, int64(amt - fee)}, {plat, int64(fee)}}
 			}
-			if err := post(tx, "capture", fmt.Sprintf("use:%s#%d", ref, seq), h.ID, h.Model+" (late)", now, legs); err != nil {
+			txID, err := postTx(tx, "capture", fmt.Sprintf("use:%s#%d", ref, seq), h.ID, h.Model+" (late)", now, legs)
+			if err != nil {
+				return err
+			}
+			if err := legacyEntries(tx, fmt.Sprintf("late:%s#%d", ref, seq), h, h.Seller, amt, fee, txID, now); err != nil {
 				return err
 			}
 			c, u := 0, 0

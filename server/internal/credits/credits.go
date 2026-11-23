@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"math/bits"
 	"strconv"
 	"strings"
 )
@@ -101,7 +102,24 @@ func (m *Micro) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// MulDiv returns m × num / den rounded down (fees, shares); den must be positive.
+// MulDiv returns m × num / den rounded toward zero (fees, shares); den must be positive. The product is computed
+// in 128 bits, so m up to Max times a basis-point factor cannot overflow.
 func (m Micro) MulDiv(num, den int64) Micro {
-	return Micro(int64(m) * num / den)
+	neg := (m < 0) != (num < 0)
+	hi, lo := bits.Mul64(absU(int64(m)), absU(num))
+	if hi >= uint64(den) { // the quotient does not fit 64 bits
+		panic("credits: MulDiv overflow")
+	}
+	q, _ := bits.Div64(hi, lo, uint64(den))
+	if neg {
+		return -Micro(q)
+	}
+	return Micro(q)
+}
+
+func absU(v int64) uint64 {
+	if v < 0 {
+		return uint64(-v)
+	}
+	return uint64(v)
 }

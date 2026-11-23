@@ -45,4 +45,10 @@ func TestJSON(t *testing.T) {
 	if Micro(1000).MulDiv(1500, 10000) != 150 || Micro(7).MulDiv(1500, 10000) != 1 {
 		t.Fatal("MulDiv")
 	}
+	if Max.MulDiv(8500, 10000) != Max/100*85 || Micro(-7).MulDiv(1500, 10000) != -1 || Micro(7).MulDiv(-1500, 10000) != -1 {
+		t.Fatal("MulDiv on large or negative amounts")
+	}
+	if e, f := Split(Max, 1500); e+f != Max || e != Max/100*85 {
+		t.Fatalf("Split(Max) = %d, %d", e, f)
+	}
 }

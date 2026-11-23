@@ -28,6 +28,7 @@ import (
 
 	"kinherd.dev/hub/server/internal/auth"
 	"kinherd.dev/hub/server/internal/store"
+	"kinherd.dev/hub/server/sealing"
 )
 
 //go:embed web/templates/*.html web/static/* web/account/*.html
@@ -72,7 +73,7 @@ func newDashboard(s *Server) *dashboard {
 		"bytes": fmtBytes,
 		"mib":   func(n int64) int64 { return n >> 20 },
 		"lower": strings.ToLower,
-		"date":  func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") },
+		"date":  func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") + " UTC" },
 		"dateptr": func(t *time.Time) string {
 			if t == nil {
 				return "never"
@@ -80,6 +81,13 @@ func newDashboard(s *Server) *dashboard {
 			return ago(*t)
 		},
 		"add": func(a, b int) int { return a + b },
+		// keyfp is a node's device key as the node prints it (groups of four), for comparing by eye.
+		"keyfp": func(k *sealing.JobKey) string {
+			if k == nil {
+				return ""
+			}
+			return sealing.Short(k.Fingerprint())
+		},
 		"latency": func(m map[string]float64, id string) string {
 			v, ok := m[id]
 			if !ok {
@@ -324,6 +332,7 @@ func (d *dashboard) render(w http.ResponseWriter, page string, data map[string]a
 	data["Brand"] = d.s.brand()
 	data["Commit"] = d.s.build.Commit
 	data["Version"] = d.s.build.Version
+	data["MarketOn"] = d.s.cfg.Market.Enabled
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := t.ExecuteTemplate(w, "layout.html", data); err != nil {
 		slog.Error("dashboard render", "page", page, "err", err)
@@ -476,6 +485,7 @@ func (d *dashboard) overview(w http.ResponseWriter, r *http.Request, data map[st
 	recent, _, _ := d.s.st.AuditPage(10, 0, "", "")
 	data["Recent"] = recent
 	data["Hosted"] = d.s.hostedFeatures() // hosted.go
+	data["TrustedKeys"] = d.s.keys.IDs()
 	d.render(w, "overview", data)
 }
 

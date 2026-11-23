@@ -7,12 +7,12 @@
 {{with .Done}}<p class="badge works">{{.}}</p>{{end}}
 {{with .Request}}
 <section class="card secret">
-  <h2>Request {{$.UserCode}}{{with .Name}} from “{{.}}”{{end}}</h2>
+  <h2>Request <code>{{$.UserCode}}</code>{{with .Name}} from “{{.}}”{{end}}</h2>
   <dl class="kv">
-    <dt>Device</dt><dd>{{.Fingerprint.Manufacturer}} {{.Fingerprint.Model}}</dd>
-    <dt>SoC</dt><dd>{{.Fingerprint.SoC}}</dd>
-    <dt>OS</dt><dd>{{.Fingerprint.OS}}{{with .Fingerprint.ABI}} · {{join . ", "}}{{end}}</dd>
-    <dt>RAM</dt><dd>{{if .Fingerprint.RAMMB}}{{.Fingerprint.RAMMB}} MB{{end}}</dd>
+    {{if or .Fingerprint.Manufacturer .Fingerprint.Model}}<dt>Device</dt><dd>{{.Fingerprint.Manufacturer}} {{.Fingerprint.Model}}</dd>{{end}}
+    {{with .Fingerprint.SoC}}<dt>SoC</dt><dd>{{.}}</dd>{{end}}
+    {{if or .Fingerprint.OS .Fingerprint.ABI}}<dt>OS</dt><dd>{{.Fingerprint.OS}}{{with .Fingerprint.ABI}}{{if $.Request.Fingerprint.OS}} · {{end}}{{join . ", "}}{{end}}</dd>{{end}}
+    {{if .Fingerprint.RAMMB}}<dt>RAM</dt><dd>{{.Fingerprint.RAMMB}} MB</dd>{{end}}
     <dt>Requested from</dt><dd>{{.IP}} · {{date .CreatedAt}} (expires {{date .ExpiresAt}})</dd>
   </dl>
   <form method="post" action="/admin/pair/{{.ID}}/approve" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Approve</button></form>

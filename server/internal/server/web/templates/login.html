@@ -7,7 +7,8 @@
   {{else}}
   <form method="post" action="/admin/login" autocomplete="off">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label>Admin key <input type="password" name="key" required autofocus></label>
+    <label>Admin key <input type="password" name="key" required autofocus aria-describedby="keyhint"></label>
+    <p id="keyhint" class="muted small">The key you set as <code>AIGW_ADMIN_KEY</code> in the hub's <code>.env</code> file.</p>
     {{with .Error}}<p class="error">{{.}}</p>{{end}}
     <button type="submit">Sign in</button>
   </form>

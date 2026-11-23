@@ -35,7 +35,7 @@ func (d *dashboard) addDevice(w http.ResponseWriter, r *http.Request, data map[s
 				data["Error"] = err.Error()
 			}
 			data["Pairing"], data["QR"] = pc, svg
-			data["Expires"] = pc.ExpiresAt.Local().Format("15:04")
+			data["Expires"] = pc.ExpiresAt.UTC().Format("15:04") + " UTC"
 			data["Code"] = pc.Code[:4] + "-" + pc.Code[4:]
 		}
 	}
@@ -53,6 +53,12 @@ func (d *dashboard) addDevice(w http.ResponseWriter, r *http.Request, data map[s
 	data["Hub"] = d.s.cfg.Name
 	data["HubBase"] = d.s.hubBase(r)
 	data["RequireApproval"] = d.s.cfg.RequireNodeApproval
+	data["MDNS"] = d.s.cfg.LAN.MDNS
+	if d.s.rels != nil {
+		if rel, err := d.s.rels.Latest(defaultChannel); err == nil {
+			data["Release"] = rel.Release
+		}
+	}
 	if d.s.cfg.LAN.CertSha256 != "" {
 		data["LANFingerprint"], data["LANCertSHA256"] = lan.Fingerprint(d.s.cfg.LAN.CertSha256), d.s.cfg.LAN.CertSha256
 	}
@@ -211,7 +217,18 @@ func (d *dashboard) nodesPage(w http.ResponseWriter, data map[string]any) {
 		}
 		rows = append(rows, row)
 	}
-	data["Title"], data["Nodes"], data["Approvals"] = "Nodes", snap, rows
+	// The latest report per recipe for each node, so a recipe the node refused shows next to the node.
+	byNode := map[string][]store.RecipeStatus{}
+	seen := map[string]bool{}
+	if all, err := d.s.st.RecipeStatuses("", 1000); err == nil {
+		for _, st := range all { // newest first
+			if k := st.Node + "\x00" + st.Recipe; !seen[k] {
+				seen[k] = true
+				byNode[st.Node] = append(byNode[st.Node], st)
+			}
+		}
+	}
+	data["Title"], data["Nodes"], data["Approvals"], data["NodeRecipes"] = "Nodes", snap, rows, byNode
 	d.render(w, "nodes", data)
 }
 
@@ -243,13 +260,21 @@ func (d *dashboard) pairPage(w http.ResponseWriter, r *http.Request, data map[st
 	code := r.URL.Query().Get("code")
 	if r.Method == http.MethodPost {
 		code = r.PostFormValue("code")
+	}
+	// A code in the link (kinherd-node pair prints one) is looked up on GET too, so the Approve and Deny card is
+	// the first thing the admin sees. Looking up changes nothing; deciding stays a POST.
+	if code != "" {
 		req, err := d.s.st.DeviceAuthByUserCode(d.s.cfg.KeyPepper, code)
 		if err != nil {
 			data["Error"] = "No pending request with that code: it expired, was already decided, or is mistyped."
 			w.WriteHeader(http.StatusNotFound)
 		} else {
+			uc := store.NormCode(code)
+			if len(uc) == 8 {
+				uc = uc[:4] + "-" + uc[4:]
+			}
 			data["Request"] = viewDeviceAuth(req)
-			data["UserCode"] = store.NormCode(code)
+			data["UserCode"] = uc
 		}
 	}
 	data["Prefill"] = code

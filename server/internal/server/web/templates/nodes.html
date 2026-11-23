@@ -35,6 +35,9 @@
       <br><span class="muted small">{{if .RequireCharging}}charging only · {{end}}{{if .RequireIdle}}idle {{.IdleMinutes}} min{{if .ScreenOff}} (screen off){{end}} · {{end}}{{with .MaxThermal}}pause at thermal {{.}} · {{end}}{{if .MaxTempC}}pause at {{.MaxTempC}} °C · {{end}}{{if .AllowMetered}}metered allowed{{else}}no metered data{{end}}</span>{{else}}<span class="muted">none reported (not offered on the market)</span>{{end}}</dd>
     <dt>Connected</dt><dd>{{ago .ConnectedAt}} · last seen {{ago .LastSeen}}</dd>
     <dt>Load</dt><dd>{{.InFlight}} in flight · queue {{.Queue}} · {{.Served}} served · {{.Failures}} failed</dd>
+    <dt>Device key</dt><dd>{{with keyfp .JobKey}}<code class="keyfp">{{.}}</code> <span class="muted small">the same groups <code>kinherd-node status</code> prints under "Sealing": compare them before you trust this node</span>{{else}}<span class="muted">none reported (the node takes no sealed runs)</span>{{end}}</dd>
+    {{with index $.NodeRecipes .Name}}<dt>Recipes</dt><dd>{{range .}}<div><a href="/admin/recipes/{{.Recipe}}">{{.Recipe}}</a> v{{.Version}}
+      <span class="badge {{if eq .Status "applied"}}works{{else if eq .Status "failed"}}fails{{else}}neutral{{end}}">{{.Status}}</span>{{with .Notes}} <span class="muted small">{{.}}</span>{{end}}</div>{{end}}</dd>{{end}}
     {{with .LastError}}<dt>Last error</dt><dd class="error">{{.}}</dd>{{end}}
   </dl>
   <div class="scroll"><table>
@@ -47,6 +50,9 @@
   </table></div>
 </section>
 {{else}}
-<p class="muted">No node is connected.</p>
+<section class="card">
+  <h2>No device is connected</h2>
+  <p>Nothing has paired with this hub yet, or every device is offline. <a href="/admin/devices/add">Add a device</a> to pair a phone, tablet, TV box or computer.</p>
+</section>
 {{end}}
 {{end}}

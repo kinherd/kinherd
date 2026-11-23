@@ -2,7 +2,7 @@
 {{define "content"}}
 <h1>Accounts</h1>
 {{with .Error}}<p class="error">{{.}}</p>{{end}}
-{{if not .Available}}<p class="card warnbox">Accounts are not available to people: {{with .Reason}}{{.}}{{else}}turned off (<code>accounts.enabled</code>){{end}}.</p>{{end}}
+{{if not .Available}}<p class="card warnbox">Accounts are not available to people yet: {{with .Reason}}{{.}}. Set <code>AIGW_PUBLIC_BASE</code> (the hub's public https address, with a domain name) in the hub's <code>.env</code> and restart it{{else}}turned off (set <code>accounts.enabled</code> in the hub's config){{end}}.</p>{{end}}
 {{with .InviteLink}}
 <section class="card secret">
   <h2>New invite</h2>

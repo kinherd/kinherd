@@ -97,7 +97,7 @@ export const entries: ChangelogEntry[] = [
     date: '2026-11-20',
     title: 'Free, with no paid tiers',
     areas: ['website'],
-    items: ['The pricing page now says what is true today: the hub and the nodes are free to run, and there are no paid tiers.'],
+    items: ['The pricing page now says what is true today: the hub and the nodes are free to run, and the software has no paid tiers. (The separate hosted service, Kinherd Cloud, is not part of the software.)'],
   },
   {
     date: '2026-11-20',

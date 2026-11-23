@@ -12,7 +12,7 @@ import { nodeSetup, nodeSetupCaption } from '../lib/terminal';
 // host such as kinherd.dev (web.siteOnlyHosts) /downloads/ is not served, so the links point at the hub's URL.
 const hub = new URL(site.hubUrl).origin === new URL(site.url).origin ? '' : site.hubUrl;
 const latest = (f: string) => `${hub}/downloads/latest/${f}`;
-const installCmd = `curl -fsSL ${site.hubUrl}/install.sh | sh`;
+const installCmd = `curl -fsSL ${site.hubUrl}/install.sh | sh   # ${site.hubUrl} stands for your hub's address`;
 const verifyCmd = `mkdir aigw-check && cd aigw-check
 for f in SHA256SUMS SHA256SUMS.sig app-litert2-release.apk; do
   curl -fsSLO "${site.hubUrl}/downloads/latest/$f"
@@ -24,14 +24,15 @@ sha256sum --ignore-missing -c SHA256SUMS  # app-litert2-release.apk: OK`;
 <BaseLayout title="Download" description={`Install a ${site.name} node: the Android app, or one command for Linux.`} ogImage="default">
   <PageHeader
     title="Add a device as a node"
-    lead="Downloads come straight from this hub’s current stable release. You also need an account or a pairing code from the operator of your hub, which is you if you run it yourself."
+    lead="Your own hub serves the downloads: use your hub’s address wherever this page shows one. The project’s public release downloads are not published yet. You also need an account or a pairing code from the operator of your hub, which is you if you run it yourself."
   />
 
   <section class="container-page py-10" aria-labelledby="android-title">
     <h2 id="android-title" class="text-2xl font-semibold tracking-tight">Android phones and TVs</h2>
     <p class="mt-3 max-w-2xl">
       The node app is not on the Play Store. It needs Android 11 or newer; there is no iOS version. Pick the build for
-      your device:
+      your device. The links use the example hub address {new URL(site.hubUrl).host}: swap in your own hub’s address
+      (it serves <code>/downloads/latest/</code> after you publish a release to it).
     </p>
     <div class="table-wrap mt-4">
       <table class="data-table min-w-[32rem] max-w-3xl">
@@ -63,7 +64,7 @@ sha256sum --ignore-missing -c SHA256SUMS  # app-litert2-release.apk: OK`;
 
   <section class="container-page border-t border-line py-10" aria-labelledby="linux-title">
     <h2 id="linux-title" class="text-2xl font-semibold tracking-tight">Linux machines</h2>
-    <p class="mt-3 max-w-2xl">amd64 or arm64, installed as your own user (never root). One command installs and pairs with this hub:</p>
+    <p class="mt-3 max-w-2xl">amd64 or arm64, installed as your own user (never root). One command installs and pairs with your hub (replace the address with your own hub’s):</p>
     <CodeBlock lang="sh" code={installCmd} title="Terminal" class="mt-4 max-w-2xl" />
     <div class="mt-4 max-w-2xl space-y-3 text-muted">
       <p>

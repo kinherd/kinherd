@@ -31,7 +31,7 @@ const app = {
   operatingSystem: 'Linux (Docker), Android',
   description: site.description,
   url: Astro.site?.href ?? site.url,
-  offers: { '@type': 'Offer', price: '0', priceCurrency: 'EUR', description: 'Free, self-hosted; no paid tiers' },
+  offers: { '@type': 'Offer', price: '0', priceCurrency: 'EUR', description: 'Free, self-hosted software' },
 };
 const ld = [org, app, ...jsonLd];
 ---

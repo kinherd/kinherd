@@ -11,6 +11,12 @@ A node connects **out** to the hub over one WebSocket, so it needs no inbound po
 one in three moves: install the node software, **pair** it with the hub (which gives it its own node key), and
 **approve** it. Pairing flows and their threat model: `docs/PAIRING.md` in the repository.
 
+<Aside type="note" title="Source not public yet">
+The release downloads used below (`github.com/kinherd/kinherd/releases`) are not published yet, so the install
+commands cannot be run by outsiders today. Until then, a hub you run serves its own installer at
+`https://your-hub/install.sh` once you publish a release to it.
+</Aside>
+
 ## Linux machines
 
 Laptops, desktops, a Raspberry Pi or a server, amd64 or arm64. The node runs as your own user from a systemd user
@@ -21,8 +27,8 @@ service, never as root, and serves only on mains power while nobody uses the mac
 1. **Install and pair** with one command, as your own user:
 
    ```sh
-   curl -fsSL <releases-url>/latest/download/install.sh | sh -s -- --publisher <keyId>
-   curl -fsSL <releases-url>/latest/download/install.sh | sh -s -- --hub https://<hub-host> --publisher <keyId>
+   curl -fsSL https://github.com/kinherd/kinherd/releases/latest/download/install.sh | sh -s -- --publisher <keyId>
+   curl -fsSL https://github.com/kinherd/kinherd/releases/latest/download/install.sh | sh -s -- --hub https://<hub-host> --publisher <keyId>
    ```
 
    It installs `kinherd-node` and the TensorFlow Lite runtime under `~/.local` (checked against the release's

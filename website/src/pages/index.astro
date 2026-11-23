@@ -28,17 +28,17 @@ const today: [string, string, string][] = [
   [
     'Hub',
     'One Go binary in Docker. It holds the keys (with model scopes, rate limits and daily quotas), the audit log, Prometheus metrics, the dashboard and the router. It runs no models itself.',
-    'You host it. One hub per household or office; there is no hosted version.',
+    'You host it. One hub per household or office. We run no hosted version of the software; an optional hosted service, Kinherd Cloud, is in private beta (see the link at the foot of every page).',
   ],
   [
     'Android app',
     'Turns a phone or TV into a node. LiteRT on the GPU or NPU for phones, an NNAPI build for TVs and 32-bit devices.',
-    'Android 11 or newer, installed from this site (not the Play Store). No iOS. Image models only: no chat models on phones yet.',
+    'Android 11 or newer, installed from your own hub’s downloads (not the Play Store; public downloads are not published yet). No iOS. Image models only: no chat models on phones yet.',
   ],
   [
     'Linux and Mac node',
     'kinherd-node, for amd64 and arm64. Runs image models, and chat models through llama.cpp’s llama-server with a GGUF file.',
-    'The Linux installer needs glibc 2.35+ and sets up a systemd user service. On a Mac you build kinherd-node from source for now.',
+    'The Linux installer needs glibc 2.35+ and sets up a systemd user service. On a Mac you build kinherd-node from source for now (advanced).',
   ],
   [
     'APIs',
@@ -75,7 +75,15 @@ vec = hub.embeddings.create(model="clip-l14-336", input=[img]).data[0].embedding
           further.
         </p>
         <p class="mt-4 text-muted">
-          Kinherd is open source (Apache-2.0). You run the hub and your devices, and the software is free.
+          In plain words: Kinherd lets the AI apps you use run on your own phones, TV or computer instead of someone
+          else’s server. A <strong class="font-semibold text-fg">hub</strong> is the small program that receives the
+          requests; your devices, called <strong class="font-semibold text-fg">nodes</strong>, do the work.
+        </p>
+        <p class="mt-4 text-muted">
+          Kinherd is open source (Apache-2.0){site.repoUrl ? '' : ', but the source is not public yet'}. You run the hub and
+          your devices, and the software is free. Self-host or Cloud? Self-hosting means you run the hub. If you would
+          rather not, an optional hosted service, Kinherd Cloud (kinherd.com), is in private beta; it is linked at the
+          foot of every page.
         </p>
         <div class="mt-7 flex flex-wrap items-center gap-x-5 gap-y-3">
           <Button href="/download/">Download</Button>
@@ -169,7 +177,7 @@ vec = hub.embeddings.create(model="clip-l14-336", input=[img]).data[0].embedding
     <div class="grid gap-10 lg:grid-cols-[1fr_17rem]">
       <div class="min-w-0">
         <p class="max-w-2xl">
-          On Linux, <code class="font-mono text-[0.9em]">curl -fsSL {site.hubUrl}/install.sh | sh</code> downloads the node,
+          On Linux, <code class="font-mono text-[0.9em]">curl -fsSL {site.hubUrl}/install.sh | sh</code> (with your own hub’s address in place of <code class="font-mono text-[0.9em]">{new URL(site.hubUrl).host}</code>) downloads the node,
           checks it against the release’s signed checksums and pairs it. With a binary you built yourself, or on a Mac,
           it is three commands. Each one is safe to run again.
         </p>
@@ -231,8 +239,7 @@ vec = hub.embeddings.create(model="clip-l14-336", input=[img]).data[0].embedding
   <Section id="open-source" title="Open source" class="border-t border-line">
     <div class="max-w-2xl space-y-4">
       <p>
-        The code is licensed under Apache-2.0 and the documentation under CC-BY-4.0. Contributions are welcome, signed
-        off with the DCO; there is no CLA.{site.workingName && ` ${site.name} is a working name.`}
+        The code is licensed under Apache-2.0 and the documentation under CC-BY-4.0. {site.repoUrl ? 'Contributions are welcome, signed off with the DCO; there is no CLA.' : 'The source is not public yet; contributions will be welcome, signed off with the DCO, once it is.'}{site.workingName && ` ${site.name} is a working name.`}
       </p>
       <p>
         <a href="/download/" class="link">Download</a>, <a href="/docs/getting-started/introduction/" class="link">read the docs</a>

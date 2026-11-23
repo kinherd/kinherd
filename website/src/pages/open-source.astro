@@ -29,7 +29,7 @@ import { site } from '../site.config';
             The source is on <a href={site.repoUrl}>GitHub</a>.
           </p>
         ) : (
-          <p>The source repository will be linked here when it is published.</p>
+          <p>The source is not public yet. This page will link the repository when it is published; until then there is nowhere to read, build or file issues against the code.</p>
         )
       }
       <h2>Contributing</h2>
@@ -42,10 +42,10 @@ import { site } from '../site.config';
         </li>
         <li>Keep personal data, hostnames and keys out of code, tests and commit messages.</li>
       </ul>
-      <p>The full guide is <code>CONTRIBUTING.md</code> in the source tree.</p>
+      <p>The full guide is <code>CONTRIBUTING.md</code> in the source tree{site.repoUrl ? '.' : ', which is not public yet, so contributions cannot be accepted until it is.'}</p>
       <h2>Community</h2>
       <p>
-        Questions, ideas and bug reports belong in the project’s issues and discussions on the repository. Compatibility
+        Once the repository is public, questions, ideas and bug reports belong in its issues and discussions. Compatibility
         results from your own devices are welcome too: see the <a href="/registry/">registry</a> and the
         <a href="/docs/reference/model-package/">model package format</a>.
       </p>

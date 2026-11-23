@@ -8,6 +8,8 @@
  * - Only what has shipped: no plans, no "coming soon". A node release gets its entry with its tag (CI checks that
  *   every tag has one); the site is deployed with it once the signed release and update manifest are published on
  *   the hub (docs/UPDATES.md step 4).
+ * - A tagged release whose signed release is not yet on the hub keeps `published: false`; the site skips it everywhere.
+ *   When the release is on the hub, remove the field and deploy the site.
  * - A node release (Android app + Linux node, `node-vX.Y.Z` tag) has `tag` and the tag's date
  *   (`git for-each-ref --format='%(refname:short) %(creatordate:short)' refs/tags/node-v*`); every node tag has an entry.
  *   Releases older than this repository's first tag (up to node-v0.2.10) were tagged in the project's earlier
@@ -27,7 +29,15 @@ export interface ChangelogEntry {
   tag?: string;
   areas: Area[];
   items: string[];
+  /**
+   * `false` while the entry's release is tagged but its signed release is not yet on the hub: the entry exists (the
+   * tag test needs it) but is left out of /changelog/, the Atom feed and every list. Absent = published.
+   */
+  published?: false;
 }
+
+/** Entries the site shows: everything except tagged-but-unpublished releases. */
+export const publishedEntries = (list: ChangelogEntry[]): ChangelogEntry[] => list.filter((e) => e.published !== false);
 
 export const AREA_LABEL: Record<Area, string> = {
   hub: 'Hub',
@@ -42,6 +52,7 @@ export const entries: ChangelogEntry[] = [
   {
     date: '2026-11-22',
     tag: 'node-v0.3.0',
+    published: false, // tagged; remove once the signed release is on the hub
     title: 'Kinherd: the new name and a new release key',
     areas: ['node', 'android', 'security'],
     items: [
@@ -296,6 +307,7 @@ export function atomFeed(list: ChangelogEntry[], opts: { siteUrl: string; name: 
   const base = opts.siteUrl.replace(/\/+$/, '');
   const page = `${base}/changelog/`;
   const self = `${base}/changelog.xml`;
+  list = publishedEntries(list);
   const updated = `${list[0]?.date ?? '1970-01-01'}T00:00:00Z`;
   const items = list
     .map((e) => {

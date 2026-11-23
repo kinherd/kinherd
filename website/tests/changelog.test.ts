@@ -2,7 +2,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { atomFeed, entries, entryId, type ChangelogEntry } from '../src/data/changelog';
+import { atomFeed, entries, entryId, publishedEntries, type ChangelogEntry } from '../src/data/changelog';
 
 // The latest calendar day anywhere (UTC+14): tag dates are in the tagger's zone, which can be ahead of UTC.
 const latestToday = (now = Date.now()) => new Date(now + 14 * 3600e3).toISOString().slice(0, 10);
@@ -116,8 +116,29 @@ describe('atomFeed', () => {
     expect(xml).toContain('href="https://site.test/changelog.xml"');
   });
 
+  it('leaves out unpublished entries, and takes updated from the newest published one', () => {
+    const withDraft: ChangelogEntry[] = [
+      { date: '2026-11-22', tag: 'node-v9.9.9', title: 'Draft release', areas: ['node'], items: ['not out yet'], published: false },
+      ...sample,
+    ];
+    const out = atomFeed(withDraft, { siteUrl: 'https://site.test', name: 'Gw' });
+    expect(out).not.toContain('node-v9.9.9');
+    expect(out).not.toContain('Draft release');
+    expect(out).toContain('<updated>2026-11-20T00:00:00Z</updated>');
+    expect(out).toBe(atomFeed(sample, { siteUrl: 'https://site.test', name: 'Gw' }));
+  });
+
   it('feeds the real entries without error', () => {
     const real = atomFeed(entries, { siteUrl: 'https://site.test', name: 'Gw' });
-    expect(new DOMParser().parseFromString(real, 'application/xml').getElementsByTagName('entry')).toHaveLength(entries.length);
+    expect(new DOMParser().parseFromString(real, 'application/xml').getElementsByTagName('entry')).toHaveLength(publishedEntries(entries).length);
+  });
+});
+
+describe('unpublished entries', () => {
+  it('are tagged node releases only, and publishedEntries drops exactly them', () => {
+    for (const e of entries.filter((x) => x.published === false)) expect(e.tag, e.title).toBeTruthy();
+    const out = publishedEntries(entries);
+    expect(out.every((e) => e.published !== false)).toBe(true);
+    expect(out.length + entries.filter((e) => e.published === false).length).toBe(entries.length);
   });
 });

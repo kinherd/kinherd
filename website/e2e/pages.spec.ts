@@ -72,6 +72,24 @@ test('changelog: dated entries, node releases by tag, Atom feed', async ({ page,
   expect(xml).toContain('/changelog/#node-v0.2.9</id>');
 });
 
+test('unpublished changelog entries are on no page and not in the feed', async ({ page, request }) => {
+  const { entries } = await import('../src/data/changelog');
+  const hidden = entries.filter((e) => e.published === false && e.tag);
+  const feed = await (await request.get('/changelog.xml')).text();
+  await gotoOk(page, '/changelog/');
+  const list = page.getByTestId('changelog');
+  for (const e of hidden) {
+    const v = e.tag!.replace('node-v', '');
+    await expect(list.locator(`[id="${e.tag}"]`)).toHaveCount(0);
+    await expect(list).not.toContainText(`Node v${v}`);
+    await expect(list).not.toContainText(e.title);
+    expect(feed).not.toContain(e.tag!);
+    expect(feed).not.toContain(e.title);
+    await gotoOk(page, '/download/');
+    await expect(page.locator('main')).not.toContainText(v);
+  }
+});
+
 test('unknown pages get the 404 page', async ({ page }) => {
   const res = await page.goto('/does-not-exist/');
   expect(res?.status()).toBe(404);

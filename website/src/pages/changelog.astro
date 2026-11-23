@@ -3,7 +3,7 @@
 import BaseLayout from '../layouts/BaseLayout.astro';
 import PageHeader from '../components/PageHeader.astro';
 import { site } from '../site.config';
-import { AREA_LABEL, entries, entryId, tagVersion } from '../data/changelog';
+import { AREA_LABEL, entries, entryId, publishedEntries, tagVersion } from '../data/changelog';
 
 const feed = '/changelog.xml';
 ---
@@ -26,7 +26,7 @@ const feed = '/changelog.xml';
   <section class="container-page py-10">
     <ol class="divide-y divide-line" data-testid="changelog">
       {
-        entries.map((e) => (
+        publishedEntries(entries).map((e) => (
           <li id={entryId(e)} class="grid gap-2 py-6 md:grid-cols-[10rem_1fr] md:gap-6">
             <div>
               <p class="text-sm font-semibold">

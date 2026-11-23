@@ -70,7 +70,9 @@ Authorization: Bearer <node token>
   only when its hello carried this object.
 - `features` (optional): protocol extensions the node supports, e.g. `["chat-stream","cancel"]` (see *Chat models
   and streaming* below). A hub uses a feature only with nodes that list it; older hubs ignore the field and older
-  nodes simply do not send it.
+  nodes simply do not send it. `seal-alias`: the node opens sealed requests bound to the welcome's `sealAlias`
+  as well as to its `node`, and reports the bound name as `servedBy` inside sealed answers (E2E.md §3,
+  *Seller alias*).
 - `jobKey` (optional): the node's current job key for end-to-end sealing, signed by its device key
   (`{"v":1,"kid","pub","iat","exp","device":{"alg","pub"},"sig"}`, E2E.md §2). The hub verifies it and
   ignores an invalid one; only nodes with a valid job key get sealed runs. Older hubs ignore it. The welcome then
@@ -92,6 +94,8 @@ Optional `tickets` (`{"keyId","publicKey":"<base64>"}`, the key that signs direc
 `ticketKeys` (every ticket key to accept, active first); absent when direct connections are off (DIRECT.md).
 Optional `lan` (`[{"url":"wss://<lan-ip>:8443/v1/nodes/connect","certSha256":"<64 hex>"}]`, at most 4): the
 hub's LAN endpoints, see *LAN-first* below. Absent = the hub advertises none (a node then forgets any it saved).
+Optional `sealAlias` (only to a node that listed `seal-alias`): the opaque name other accounts know this node by
+(E2E.md §3, *Seller alias*); the node never shows it as its own name.
 A node that gets no welcome within 20 s closes and reconnects. Runs that arrive before the welcome get a 503 result.
 
 ### node → hub `heartbeat` (every `heartbeatSec`)
@@ -100,9 +104,10 @@ A node that gets no welcome within 20 s closes and reconnects. Runs that arrive 
 {"type": "heartbeat", "models": [ … as in hello … ], "queue": 0}
 ```
 
-A node that pauses (the Linux node on battery or while its user is active) sends a heartbeat with `"models": []`
-at once, so the hub stops routing to it without dropping the connection, and the full list again when it resumes;
-a run that still arrives while paused gets 503 `unavailable` with `retryAfter`.
+A node that pauses (the Linux node on battery or while its user is active) sends a heartbeat at once, so the hub
+stops routing to it without dropping the connection: with `protections.serving: false` (see below; the hub routes
+only to nodes that report no protections or `serving: true`), or, from nodes without protections, with
+`"models": []`. A run that still arrives while paused gets 503 `unavailable` with `retryAfter`.
 
 `queue`: requests waiting in the node's model queues (all callers, including same-device apps).
 Optional `direct` as in `hello`: missing = unchanged, `{}` or empty `endpoints` = withdrawn.
@@ -296,7 +301,9 @@ Requests the node served directly for hub tickets, batched (at most 512 items pe
 hex SHA-256 of the request body the node received; the node verifies the receipt against the ticket's `rpk`
 before serving (401 `invalid_receipt` otherwise) and the hub charges a priced use only when it verifies.
 Each `(jti, seq)` is recorded once, so a batch may be resent after a reconnect. An item may carry the same optional
-`usage` object as a `result`; its tokens count against the key's token limits. Details: DIRECT.md §5.
+`usage` object as a `result`; its tokens count against the key's token limits. `bytes` is the size of the request
+body; the optional `bytesOut` the size of the response body the node sent. Both count in the owner's usage
+(`directBytesIn`, `directBytesOut`). Details: DIRECT.md §5.
 
 ## Close codes (hub)
 
@@ -321,9 +328,13 @@ service starts (it remembers Start/Stop).
 ## Owner protections
 
 A node pauses serving whenever its owner's rules are not met, so lending the device never costs its owner battery,
-responsiveness, heat or mobile data. Paused, it stays connected, sends a heartbeat with `"models": []` at once (and
-the full list on resume), withdraws its direct advertisement (`"direct": {}`), and answers any run (relayed or
-direct) with 503 `unavailable`, `retryAfter` 60.
+responsiveness, heat or mobile data. Paused, it stays connected, sends a heartbeat with `"serving": false` at once,
+withdraws its direct advertisement (`"direct": {}`), and answers any run (relayed or direct) with 503 `unavailable`,
+`retryAfter` 60. The hub routes no job to a node whose last `protections` say `serving: false`, whatever models its
+heartbeat lists: it lists them (the owner's pages show them as not serving now) but leaves the node out of
+`GET /v1/models` and the market, and wakes waiting requests when a heartbeat says `"serving": true` again. The
+Android app keeps reporting its installed models while paused; older Android builds, and nodes that prefer it, send
+`"models": []` at once and the full list on resume.
 
 ```json
 "protections": {"requireCharging": true, "requireIdle": true, "idleMinutes": 5, "screenOff": true,
@@ -433,7 +444,7 @@ When nodes live on another VLAN or subnet than the hub (an IoT VLAN, a guest net
 
 What `server/` does with this protocol (deployment: [Run a hub](/docs/getting-started/hub/)):
 
-- **URLs:** `wss://hub.example.com/v1/nodes/connect` from anywhere, or `ws://<hub LAN address>:8080/v1/nodes/connect`
+- **URLs:** `wss://<hub-host>/v1/nodes/connect` from anywhere, or `ws://<hub LAN address>:8080/v1/nodes/connect`
   on the LAN. Node tokens are virtual keys with `"kind": "node"` (dashboard *Keys*, or
   `POST /v1/admin/keys {"name":"tv","kind":"node"}`); the key's name becomes the node's name. Before the upgrade
   the hub answers 401 (bad key), 403 (not a node key) or 429 in the usual error schema.
@@ -469,5 +480,7 @@ What `server/` does with this protocol (deployment: [Run a hub](/docs/getting-st
   cloud provider), and, translated by the hub to the same chat run, on `/openai/v1/responses` and
   `/anthropic/v1/messages` (the node sees an ordinary chat request); chunks are relayed to the client as they arrive (SERVER.md).
 - **Test node:** `server/cmd/fakenode` speaks this protocol with stub models (`-models stub-llm:chat` adds an echoing chat model that
-  streams); `server/scripts/e2e.sh` runs hub +
+  streams; `-seal` advertises a job key and proves a device key, so sealed runs reach it; `-device-key FILE` keeps
+  that device key in a file, created with mode 0600 when missing, so the node keeps its fingerprint across restarts
+  and when it pairs with another hub); `server/scripts/e2e.sh` runs hub +
   fake node + requests end to end.

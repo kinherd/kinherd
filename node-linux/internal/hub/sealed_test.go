@@ -212,3 +212,93 @@ func TestLinkSealedAliasBinding(t *testing.T) {
 		t.Fatalf("name-bound run %v", res)
 	}
 }
+
+// testBuyerKeys adds per-buyer keys to testKeys.
+type testBuyerKeys struct {
+	*testKeys
+	*sealing.BuyerKeys
+}
+
+func (k testBuyerKeys) BuyerBundle(buyer string) (*sealing.JobKey, error) {
+	return k.BuyerKeys.Bundle(buyer)
+}
+func (k testBuyerKeys) BuyerProof(hub, nonce, buyer, kid string) (string, error) {
+	return k.BuyerKeys.Proof(hub, nonce, buyer, kid)
+}
+func (k testBuyerKeys) BuyerRing(buyer string) sealing.KeyRing { return k.BuyerKeys.Ring(buyer) }
+func (k testBuyerKeys) Bundle() *sealing.JobKey                { return k.testKeys.Bundle() }
+func (k testBuyerKeys) Proof(hub, nonce, kid string) string    { return k.testKeys.Proof(hub, nonce, kid) }
+
+// Per-buyer keys (docs/E2E.md §3): the hello lists per-buyer-keys, a jobKeyFor gets that buyer's v2 bundle and
+// proof, and a run carrying the buyer opens only with that buyer's keys and the run's alias.
+func TestLinkPerBuyerKeys(t *testing.T) {
+	h := newHub(t)
+	base := newTestKeys()
+	bk, err := sealing.NewBuyerKeys(base.dev.Seed(), time.Now(), nil, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := testBuyerKeys{base, bk}
+	l := &Link{URL: h.url(), Token: "t", Name: "box", AppVersion: "test", Backend: &fakeBackend{}, MaxInFlight: 2, JobKeys: keys}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go l.Run(ctx)
+	c := <-h.conns
+	hello := readJSON(t, c)
+	if fs, _ := hello["features"].([]any); len(fs) < 2 || fs[len(fs)-2] != FeatureSealAlias || fs[len(fs)-1] != FeaturePerBuyerKeys {
+		t.Fatalf("hello features %v", hello["features"])
+	}
+	write(t, c, map[string]any{"type": "welcome", "hub": "test-hub", "heartbeatSec": 30, "node": "alice.box", "sealAlias": "dev-abcdefghijklmnop"})
+	for deadline := time.Now().Add(2 * time.Second); l.Status().NodeName != "alice.box" && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	const buyerA, buyerB = "aaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbb"
+	ask := func(buyer string) (sealing.JobKey, map[string]any) {
+		write(t, c, map[string]any{"type": "jobKeyFor", "buyer": buyer, "nonce": "bm9uY2U="})
+		a := readJSON(t, c)
+		raw, _ := json.Marshal(a["jobKey"])
+		var jk sealing.JobKey
+		_ = json.Unmarshal(raw, &jk)
+		return jk, a
+	}
+	ja, a := ask(buyerA)
+	if a["type"] != "buyerJobKey" || a["buyer"] != buyerA || a["nonce"] != "bm9uY2U=" || ja.V != sealing.V2 || ja.Validate(time.Now()) != nil {
+		t.Fatalf("answer %v", a)
+	}
+	if err := ja.VerifyBuyerProof("test-hub", "bm9uY2U=", buyerA, a["sig"].(string)); err != nil {
+		t.Fatal(err)
+	}
+	if ja.SameDevice(base.b) {
+		t.Fatal("per-buyer bundle signed by the node's own device key")
+	}
+	jb, _ := ask(buyerB)
+	if jb.KID == ja.KID || jb.SameDevice(&ja) {
+		t.Fatal("two buyers share a key")
+	}
+	if _, bad := ask("Not A Pseudonym"); bad["error"] == nil || bad["jobKey"] != nil {
+		t.Fatalf("malformed pseudonym answered %v", bad)
+	}
+	run := func(id string, jk sealing.JobKey, node, buyer, alias string) map[string]any {
+		pub, _ := jk.PublicKey()
+		env, _, _ := sealing.SealRequest(pub, sealing.Binding{Node: node, Model: "m1"}, "image/jpeg", []byte(id), time.Now())
+		write(t, c, map[string]any{"type": "run", "id": id, "model": "m1", "contentType": sealing.ContentType, "bodyB64": base64.StdEncoding.EncodeToString(env),
+			"bind": BindAlias, "buyer": buyer, "alias": alias})
+		return readJSON(t, c)
+	}
+	if res := run("p1", ja, "dev-buyeraaaaaaaaaaaa", buyerA, "dev-buyeraaaaaaaaaaaa"); res["status"].(float64) != 200 {
+		t.Fatalf("per-buyer run %v", res)
+	}
+	if res := run("p2", ja, "dev-buyeraaaaaaaaaaaa", buyerB, "dev-buyeraaaaaaaaaaaa"); res["status"].(float64) != 409 {
+		t.Fatalf("another buyer's key opened: %v", res)
+	}
+	if res := run("p3", ja, "dev-abcdefghijklmnop", buyerA, "dev-buyeraaaaaaaaaaaa"); res["status"].(float64) != 400 {
+		t.Fatalf("the welcome alias opened a per-buyer run: %v", res)
+	}
+	if res := run("p4", ja, "", buyerA, ""); res["status"].(float64) != 409 {
+		t.Fatalf("per-buyer run without alias: %v", res)
+	}
+	// the node's own key does not open a per-buyer run
+	if res := run("p5", *base.b, "dev-buyeraaaaaaaaaaaa", buyerA, "dev-buyeraaaaaaaaaaaa"); res["status"].(float64) != 409 {
+		t.Fatalf("own key under a buyer: %v", res)
+	}
+}

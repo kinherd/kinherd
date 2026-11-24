@@ -81,3 +81,36 @@ func TestStoreLifecycle(t *testing.T) {
 		t.Fatal("malformed file accepted")
 	}
 }
+
+// Per-buyer keys: the device key for a buyer survives a restart (what the buyer pins), the job key does not.
+func TestStorePerBuyerKeys(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Unix(1798761600, 0)
+	clock := func() time.Time { return now }
+	const buyer = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+	s, err := open(dir, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.BuyerBundle(buyer)
+	if err != nil || a.V != sealing.V2 || a.Validate(now) != nil || a.Fingerprint() == s.Fingerprint() {
+		t.Fatalf("per-buyer bundle %+v %v", a, err)
+	}
+	sig, _ := s.BuyerProof("hub", "nonce", buyer, a.KID)
+	if a.VerifyBuyerProof("hub", "nonce", buyer, sig) != nil {
+		t.Fatal("per-buyer proof")
+	}
+	if s.BuyerRing(buyer).JobPrivate(a.KID) == nil || s.BuyerRing("bbbbbbbbbbbbbbbbbbbbbbbbbb").JobPrivate(a.KID) != nil || s.JobPrivate(a.KID) != nil {
+		t.Fatal("per-buyer ring")
+	}
+	s.Close()
+	s2, err := open(dir, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	b, _ := s2.BuyerBundle(buyer)
+	if b.Fingerprint() != a.Fingerprint() || b.KID == a.KID {
+		t.Fatal("after a restart: the per-buyer device key must stay, the job key must change")
+	}
+}

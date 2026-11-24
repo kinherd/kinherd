@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
@@ -19,6 +20,52 @@ type JobKeys interface {
 	Rotate() (bool, error)
 	// Proof signs the welcome's hub name, sealingNonce and kid with the device key (base64, sealing.ProofMessage).
 	Proof(hub, nonce, kid string) string
+}
+
+// BuyerJobKeys is the optional per-buyer part of JobKeys (FeaturePerBuyerKeys, docs/E2E.md §3 "Per-buyer keys"):
+// a job key and device key for each buyer pseudonym the hub names, derived, so nothing grows with buyers.
+type BuyerJobKeys interface {
+	BuyerBundle(buyer string) (*sealing.JobKey, error)
+	BuyerProof(hub, nonce, buyer, kid string) (string, error)
+	BuyerRing(buyer string) sealing.KeyRing
+}
+
+func (l *Link) buyerKeys() BuyerJobKeys {
+	if l.JobKeys == nil {
+		return nil
+	}
+	b, _ := l.JobKeys.(BuyerJobKeys)
+	return b
+}
+
+// answerJobKeyFor answers the hub's jobKeyFor with the buyer's v2 bundle and its proof for this hub and nonce.
+// Only the pseudonym is learnt; nothing is logged about it or kept beyond the bounded key cache.
+func (l *Link) answerJobKeyFor(data []byte, send func(any) error) {
+	var f JobKeyFor
+	b := l.buyerKeys()
+	if json.Unmarshal(data, &f) != nil || f.Buyer == "" || b == nil {
+		return
+	}
+	l.mu.Lock()
+	hub := l.st.HubName
+	l.mu.Unlock()
+	a := BuyerJobKey{Type: TypeBuyerJobKey, Buyer: f.Buyer, Nonce: f.Nonce}
+	jk, err := b.BuyerBundle(f.Buyer)
+	if err == nil {
+		if f.Nonce == "" || hub == "" {
+			err = errors.New("no nonce or hub name")
+		} else {
+			a.Sig, err = b.BuyerProof(hub, f.Nonce, f.Buyer, jk.KID)
+		}
+	}
+	if err != nil {
+		a.Error = err.Error()
+	} else {
+		a.JobKey = jk
+	}
+	if err := send(a); err != nil {
+		l.Log.Warn("answering a per-buyer job key request failed", "err", err)
+	}
 }
 
 // heartbeatJobKey rotates the job key when due and returns the current bundle for every heartbeat: the hub treats
@@ -105,9 +152,20 @@ func (l *Link) retryProof(send func(any) error) {
 // never a fallback to the other; the model; no jti), runs the inner body on the Backend and seals its answer to
 // the client's response key (docs/E2E.md §3 and §6), without servedBy: the configured name never goes inside.
 // Nothing about the content is logged.
-func (l *Link) runSealed(ctx context.Context, model, bind string, env []byte) (int, json.RawMessage, int) {
+//
+// A run with a buyer pseudonym (FeaturePerBuyerKeys) opens with that buyer's derived job keys only, bound to the
+// run's alias only.
+func (l *Link) runSealed(ctx context.Context, model, bind, buyer, alias string, env []byte) (int, json.RawMessage, int) {
 	if l.JobKeys == nil {
 		return 409, ErrorBody("job_key_unknown", "this node takes no sealed runs"), 0
+	}
+	var keys sealing.KeyRing = l.JobKeys
+	if buyer != "" {
+		b := l.buyerKeys()
+		if b == nil || bind != BindAlias || alias == "" {
+			return 409, ErrorBody("job_key_unknown", "no per-buyer job key for this run"), 0
+		}
+		keys = b.BuyerRing(buyer)
 	}
 	l.replayOnce.Do(func() {
 		l.replay = sealing.NewReplayGuard(0)
@@ -119,8 +177,11 @@ func (l *Link) runSealed(ctx context.Context, model, bind string, env []byte) (i
 	if bind == BindAlias {
 		node = l.sealAlias // none known: opens nothing
 	}
+	if buyer != "" {
+		node = alias
+	}
 	l.mu.Unlock()
-	req, err := sealing.OpenRequest(l.JobKeys, sealing.Binding{Node: node, Model: model}, env)
+	req, err := sealing.OpenRequest(keys, sealing.Binding{Node: node, Model: model}, env)
 	if err == nil {
 		err = l.replay.Check(req, time.Now())
 	}

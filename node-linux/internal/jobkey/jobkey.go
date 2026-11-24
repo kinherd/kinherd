@@ -65,6 +65,7 @@ type Store struct {
 	cur    key
 	prev   *key
 	bundle *sealing.JobKey
+	buyers *sealing.BuyerKeys // per-buyer keys (docs/E2E.md §3), derived from the device seed; set by load
 }
 
 // Open locks and loads <dir>/sealing.json, creating the device key on first use, and starts this process with a
@@ -97,6 +98,22 @@ func open(dir string, now func() time.Time) (*Store, error) {
 }
 
 func load(dir string, now func() time.Time) (*Store, error) {
+	s, err := loadKeys(dir, now)
+	if err != nil {
+		return nil, err
+	}
+	// Per-buyer keys: device keys from the device seed (stable, what each buyer pins), job keys from a secret of
+	// this process (a restart never reuses one). Nothing about buyers is stored.
+	if s.buyers, err = sealing.NewBuyerKeys(s.device.Seed(), now(), now, BuyerCache); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// BuyerCache bounds how many buyers' derived keys are kept in memory (more are derived again when needed).
+const BuyerCache = 256
+
+func loadKeys(dir string, now func() time.Time) (*Store, error) {
 	s := &Store{path: filepath.Join(dir, FileName), now: now}
 	b, err := os.ReadFile(s.path)
 	switch {
@@ -211,6 +228,17 @@ func (s *Store) Proof(hub, nonce, kid string) string {
 	defer s.mu.Unlock()
 	return base64.StdEncoding.EncodeToString(ed25519.Sign(s.device, sealing.ProofMessage(hub, nonce, kid)))
 }
+
+// BuyerBundle is the v2 bundle this node shows buyer pseudonym buyer (docs/E2E.md §3, "Per-buyer keys").
+func (s *Store) BuyerBundle(buyer string) (*sealing.JobKey, error) { return s.buyers.Bundle(buyer) }
+
+// BuyerProof signs the hub's name, the jobKeyFor nonce, the pseudonym and kid with buyer's derived device key.
+func (s *Store) BuyerProof(hub, nonce, buyer, kid string) (string, error) {
+	return s.buyers.Proof(hub, nonce, buyer, kid)
+}
+
+// BuyerRing opens requests sealed to buyer's per-buyer job keys only.
+func (s *Store) BuyerRing(buyer string) sealing.KeyRing { return s.buyers.Ring(buyer) }
 
 // Fingerprint is the device key's full fingerprint (what clients pin; Short for display).
 func (s *Store) Fingerprint() string {

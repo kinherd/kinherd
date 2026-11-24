@@ -34,6 +34,10 @@ const (
 	// FeatureSealAlias: a sealed run's "bind" says which one name it is bound to, the welcome's node or its
 	// sealAlias (docs/E2E.md §3, "Seller alias"); the inner answer never carries this node's configured name.
 	FeatureSealAlias = "seal-alias"
+	// FeaturePerBuyerKeys: the node answers a jobKeyFor with a job key and device key derived for that buyer
+	// pseudonym, and opens a sealed run that carries "buyer" with that buyer's keys, bound to the run's "alias"
+	// (docs/E2E.md §3, "Per-buyer keys").
+	FeaturePerBuyerKeys = "per-buyer-keys"
 )
 
 // Sealed-run bindings (Run.Bind).
@@ -128,7 +132,27 @@ type JobKeyStatus struct {
 const (
 	TypeJobKeyProof  = "jobKeyProof"  // node → hub
 	TypeJobKeyStatus = "jobKeyStatus" // hub → node
+	TypeJobKeyFor    = "jobKeyFor"    // hub → node: the job key for one buyer pseudonym (FeaturePerBuyerKeys)
+	TypeBuyerJobKey  = "buyerJobKey"  // node → hub: the answer, a v2 bundle and its proof
 )
+
+// JobKeyFor asks for the job key shown to one buyer pseudonym.
+type JobKeyFor struct {
+	Type  string `json:"type"`
+	Buyer string `json:"buyer"`
+	Nonce string `json:"nonce"`
+}
+
+// BuyerJobKey answers a JobKeyFor: the v2 bundle signed by the buyer's derived device key and that key's proof of
+// possession (sealing.BuyerProofMessage), or Error.
+type BuyerJobKey struct {
+	Type   string          `json:"type"`
+	Buyer  string          `json:"buyer"`
+	Nonce  string          `json:"nonce,omitempty"`
+	JobKey *sealing.JobKey `json:"jobKey,omitempty"`
+	Sig    string          `json:"sig,omitempty"`
+	Error  string          `json:"error,omitempty"`
+}
 
 // Heartbeat refreshes models and queue depth.
 type Heartbeat struct {
@@ -150,6 +174,9 @@ type Run struct {
 	Stream bool `json:"stream,omitempty"`
 	// Bind, on a sealed run: BindAlias = bound to the welcome's sealAlias, anything else = to its node name.
 	Bind string `json:"bind,omitempty"`
+	// Buyer and Alias (FeaturePerBuyerKeys): the run is sealed to that buyer pseudonym's keys and bound to Alias.
+	Buyer string `json:"buyer,omitempty"`
+	Alias string `json:"alias,omitempty"`
 }
 
 // Chunk is one partial answer of a streamed run: Data is an OpenAI chat.completion.chunk object.

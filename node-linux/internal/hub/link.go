@@ -403,6 +403,9 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 	}
 	if l.JobKeys != nil {
 		hello.Features = append(hello.Features, FeatureSealAlias)
+		if l.buyerKeys() != nil {
+			hello.Features = append(hello.Features, FeaturePerBuyerKeys)
+		}
 	}
 	if l.Probe != nil {
 		hello.Probe = l.Probe()
@@ -529,6 +532,8 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 			}
 		case TypeJobKeyStatus:
 			l.jobKeyStatus(data)
+		case TypeJobKeyFor:
+			go l.answerJobKeyFor(data, send)
 		case TypeBenchmark:
 			go sendBench(true)
 		case TypeApproval:
@@ -622,7 +627,7 @@ func (l *Link) dispatch(ctx context.Context, data []byte, send func(any) error) 
 			if chat { // sealed chat / streaming is future work (docs/E2E.md §6)
 				status, out = 415, ErrorBody("unsupported_media_type", "sealed bodies are not accepted for chat models yet")
 			} else {
-				status, out, retry = l.runSealed(ctx, r.Model, r.Bind, body)
+				status, out, retry = l.runSealed(ctx, r.Model, r.Bind, r.Buyer, r.Alias, body)
 			}
 		} else if chat {
 			var emit func(json.RawMessage) error

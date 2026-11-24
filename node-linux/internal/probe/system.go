@@ -32,6 +32,9 @@ func parseOSRelease(text string) map[string]string {
 }
 
 func (e Env) probeOS() OS {
+	if e.darwin() {
+		return e.probeOSDarwin()
+	}
 	rel, mach := "", ""
 	if e.Uname != nil {
 		rel, mach = e.Uname()
@@ -116,6 +119,9 @@ func chassisClass(n int) string {
 }
 
 func (e Env) probeDevice() Device {
+	if e.darwin() {
+		return e.probeDeviceDarwin()
+	}
 	var d Device
 	vendor := e.read("/sys/class/dmi/id/sys_vendor")
 	if !junk(vendor) {
@@ -189,6 +195,9 @@ func parseMeminfo(text string) map[string]int64 {
 }
 
 func (e Env) probeMemory() Memory {
+	if e.darwin() {
+		return e.probeMemoryDarwin()
+	}
 	m := parseMeminfo(e.read("/proc/meminfo"))
 	mem := Memory{TotalMB: int(m["MemTotal"] / 1024), AvailableMB: int(m["MemAvailable"] / 1024),
 		SwapTotalMB: int(m["SwapTotal"] / 1024), SwapFreeMB: int(m["SwapFree"] / 1024)}
@@ -236,6 +245,9 @@ func (e Env) probeStorage() (Storage, string) {
 		return s, "storage: " + err.Error()
 	}
 	s.DataDirFreeMB, s.DataDirTotalMB = int(free>>20), int(total>>20)
+	if e.darwin() { // no /proc/self/mountinfo
+		return s, ""
+	}
 	s.FSType = fsTypeFor(e.read("/proc/self/mountinfo"), e.DataDir)
 	return s, ""
 }
@@ -266,6 +278,9 @@ func unescapeMount(s string) string {
 }
 
 func (e Env) probePower() Power {
+	if e.darwin() {
+		return e.probePowerDarwin()
+	}
 	p := Power{Source: "unknown"}
 	ac, sawMains := false, false
 	var pct []int
@@ -317,6 +332,9 @@ func (e Env) probePower() Power {
 }
 
 func (e Env) probeThermal() Thermal {
+	if e.darwin() {
+		return Thermal{} // no unprivileged temperature source
+	}
 	var t Thermal
 	for _, z := range e.glob("/sys/class/thermal/thermal_zone*") {
 		milli, ok := e.readInt(z + "/temp")

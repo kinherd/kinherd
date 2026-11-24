@@ -39,7 +39,7 @@ type Agent struct {
 
 // OS describes the operating system.
 type OS struct {
-	Family          string `json:"family"`                    // "linux" (Android: "android")
+	Family          string `json:"family"`                    // "linux" (Android: "android", macOS: "macos")
 	Kernel          string `json:"kernel"`                    // uname release, e.g. "6.8.0-49-generic"
 	KernelVersion   string `json:"kernelVersion"`             // numeric part, "6.8.0"
 	DistroID        string `json:"distroId,omitempty"`        // os-release ID: "debian", "ubuntu", "raspbian"
@@ -110,15 +110,18 @@ type Storage struct {
 
 // GPU is one display/compute adapter.
 type GPU struct {
-	Vendor     string `json:"vendor"`             // "intel" | "amd" | "nvidia" | "arm" | "qualcomm" | "broadcom" | "apple" | "other"
-	VendorID   string `json:"vendorId,omitempty"` // PCI "0x8086"
-	DeviceID   string `json:"deviceId,omitempty"` // PCI "0x46a6"
-	Name       string `json:"name,omitempty"`     // lspci name or the device-tree compatible
-	Driver     string `json:"driver,omitempty"`   // kernel driver: "i915", "xe", "amdgpu", "nvidia", "v3d", "panfrost"
-	Kind       string `json:"kind"`               // "integrated" | "discrete" | "unknown"
-	VRAMMB     int    `json:"vramMB,omitempty"`   // dedicated memory when the driver reports it
-	RenderNode bool   `json:"renderNode"`         // a /dev/dri/renderD* for it exists
-	Accessible bool   `json:"accessible"`         // this user can open that render node
+	Vendor     string `json:"vendor"`                  // "intel" | "amd" | "nvidia" | "arm" | "qualcomm" | "broadcom" | "apple" | "other"
+	VendorID   string `json:"vendorId,omitempty"`      // PCI "0x8086"
+	DeviceID   string `json:"deviceId,omitempty"`      // PCI "0x46a6"
+	Name       string `json:"name,omitempty"`          // lspci name or the device-tree compatible
+	Driver     string `json:"driver,omitempty"`        // kernel driver: "i915", "xe", "amdgpu", "nvidia", "v3d", "panfrost"
+	Kind       string `json:"kind"`                    // "integrated" | "discrete" | "unknown"
+	VRAMMB     int    `json:"vramMB,omitempty"`        // dedicated memory when the driver reports it
+	RenderNode bool   `json:"renderNode"`              // a /dev/dri/renderD* for it exists
+	Accessible bool   `json:"accessible"`              // this user can open that render node
+	Cores      int    `json:"cores,omitempty"`         // GPU core count when the system reports it (Apple silicon)
+	Metal      string `json:"metalFamily,omitempty"`   // macOS: Metal GPU family, "metal4"
+	Unified    bool   `json:"unifiedMemory,omitempty"` // shares system RAM instead of dedicated VRAM (Apple silicon)
 }
 
 // NPU is an accelerator device node (DRM accel subsystem, /dev/accel/accel*).
@@ -131,12 +134,13 @@ type NPU struct {
 
 // Compute lists the compute APIs and whether each is usable by this user right now.
 type Compute struct {
-	TFLite   API `json:"tflite"`   // LiteRT / TensorFlow Lite C API (the node's runtime)
-	Vulkan   API `json:"vulkan"`   //
-	OpenCL   API `json:"opencl"`   //
-	CUDA     API `json:"cuda"`     //
-	ROCm     API `json:"rocm"`     //
-	OpenVINO API `json:"openvino"` //
+	TFLite   API  `json:"tflite"`          // LiteRT / TensorFlow Lite C API (the node's runtime)
+	Vulkan   API  `json:"vulkan"`          //
+	OpenCL   API  `json:"opencl"`          //
+	CUDA     API  `json:"cuda"`            //
+	ROCm     API  `json:"rocm"`            //
+	OpenVINO API  `json:"openvino"`        //
+	Metal    *API `json:"metal,omitempty"` // macOS only
 }
 
 // API is one compute API.

@@ -75,6 +75,9 @@ var vkGPURe = regexp.MustCompile(`^GPU[0-9]+:$`)
 var cardRe = regexp.MustCompile(`^card[0-9]+$`)
 
 func (e Env) probeGPUs() []GPU {
+	if e.darwin() {
+		return e.probeGPUsDarwin()
+	}
 	var lspci map[string]lspciEntry
 	gpus := []GPU{}
 	for _, card := range e.list("/sys/class/drm") {
@@ -154,6 +157,9 @@ func (e Env) probeGPUs() []GPU {
 }
 
 func (e Env) probeNPUs() []NPU {
+	if e.darwin() {
+		return []NPU{}
+	}
 	npus := []NPU{}
 	for _, a := range e.list("/sys/class/accel") {
 		if !strings.HasPrefix(a, "accel") {
@@ -273,6 +279,9 @@ func parseRocminfo(text string) []APIDevice {
 }
 
 func (e Env) probeCompute(gpus []GPU, npus []NPU) Compute {
+	if e.darwin() {
+		return e.probeComputeDarwin(gpus)
+	}
 	var c Compute
 	anyRender := false
 	for _, g := range gpus {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,6 +19,9 @@ import (
 // Env is everything the probe reads, so tests can run it against fixture trees (testdata/<machine>/) instead of
 // the live system.
 type Env struct {
+	// GOOS selects the probe flavour: "darwin" reads macOS through sysctl, sw_vers, vm_stat, pmset and
+	// system_profiler (macos.go); anything else is the Linux probe.
+	GOOS string
 	// FS is the root file system ("/" → os.DirFS("/")); paths are given without the leading slash.
 	FS fs.FS
 	// Run runs a helper tool (lspci, vulkaninfo, nvidia-smi, …) with a timeout; nil = no tools. It must return an
@@ -40,7 +44,8 @@ type Env struct {
 // LiveEnv is the running system.
 func LiveEnv(dataDir string) Env {
 	return Env{
-		FS: os.DirFS("/"),
+		GOOS: runtime.GOOS,
+		FS:   os.DirFS("/"),
 		Run: func(name string, args ...string) ([]byte, error) {
 			p, err := exec.LookPath(name)
 			if err != nil {

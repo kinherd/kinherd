@@ -89,6 +89,9 @@ func DeviceFacts(p Probe, accelerators []string) Facts {
 	}
 	if f.Model == "" {
 		f.Model = "Linux " + p.OS.Arch
+		if p.OS.Family == "macos" {
+			f.Model = "Mac " + p.OS.Arch
+		}
 		if p.OS.Container != "" {
 			f.Model += " (" + p.OS.Container + ")"
 		} else if p.OS.Virtualization != "" {
@@ -103,6 +106,12 @@ func DeviceFacts(p Probe, accelerators []string) Facts {
 	f.OS = "Linux " + p.OS.KernelVersion
 	if p.OS.DistroName != "" {
 		f.OS += " (" + p.OS.DistroName + ")"
+	}
+	if p.OS.Family == "macos" {
+		f.OS, f.OSVersion = "macOS", p.OS.DistroVersionID
+		if p.OS.DistroName != "" {
+			f.OS = p.OS.DistroName
+		}
 	}
 	if p.OS.Arch != "" {
 		f.ABI = []string{p.OS.Arch}

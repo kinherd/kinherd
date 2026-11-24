@@ -5,7 +5,7 @@ instruction sets, memory, disk, GPUs and NPUs, which compute APIs are actually u
 a short micro-benchmark suite. It tells the hub (and later the public registry, which aggregates probes
 anonymously) what a device can run and how fast, before any model is installed.
 
-- Producer today: the Linux node, `kinherd-node probe` (node-linux/README.md), which also sends it in its `hello`
+- Producer today: the Linux node (also on macOS, see *macOS* below), `kinherd-node probe` (node-linux/README.md), which also sends it in its `hello`
   ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)). The schema is meant for every node kind; the Android node will fill the
   same fields (see *Android* below).
 - Implementation: `node-linux/internal/probe` (schema in `types.go`), tested against fixture trees of an Intel
@@ -88,7 +88,7 @@ anonymously) what a device can run and how fast, before any model is installed.
 
 | Field | Meaning |
 |---|---|
-| `family` | `linux` (Android: `android`) |
+| `family` | `linux` (Android: `android`, macOS: `macos`) |
 | `kernel` | `uname -r` |
 | `kernelVersion` | numeric prefix of `kernel` (`6.8.0`); what recipe `os: {linux: …}` constraints compare |
 | `distroId`, `distroVersionId`, `distroName` | `/etc/os-release` `ID`, `VERSION_ID`, `PRETTY_NAME` |
@@ -157,13 +157,16 @@ controllers such as the Pi's `vc4` or `simpledrm` are skipped). NPUs are the DRM
 | `vendorId`, `deviceId` | PCI ids (`0x8086`, `0x46a6`) when on PCI |
 | `name` | `lspci -mm -nn` device name, else the device-tree compatible, else the driver |
 | `driver` | kernel driver (`i915`, `xe`, `amdgpu`, `nvidia`, `v3d`, `panfrost`, …) |
+| `cores` | GPU core count when the system reports it (Apple silicon) |
+| `unifiedMemory` | `true` when the GPU shares system RAM instead of dedicated VRAM (Apple silicon) |
+| `metalFamily` | macOS: the Metal GPU family (`metal4`) |
 | `kind` | `integrated` (PCI root bus 00, or an SoC GPU) \| `discrete` \| `unknown` |
 | `vramMB` | dedicated memory when the driver reports it (amdgpu) |
 | `renderNode` / `accessible` | a render node exists / this user can open it read-write (membership of `render`/`video`) |
 
 ### `compute`
 
-Each of `tflite`, `vulkan`, `opencl`, `cuda`, `rocm`, `openvino` is an object:
+Each of `tflite`, `vulkan`, `opencl`, `cuda`, `rocm`, `openvino` (and `metal` on macOS, omitted elsewhere) is an object:
 `{usable, present, version?, via?, devices?[{name, type?, apiVersion?, memoryMB?, compute?}], notes?}`.
 
 | API | How it is detected (no root, nothing installed) |
@@ -187,6 +190,29 @@ was seen), `other`.
 | `power.profile` | ACPI `platform_profile` (`low-power`, `balanced`, `performance`) |
 | `thermal.zones[]` | `/sys/class/thermal/thermal_zone*`: `type`, `tempC` (0.1 °C; implausible values dropped) |
 | `thermal.maxTempC` | hottest zone |
+
+### macOS
+
+On macOS (`probe.Env.GOOS == "darwin"`) the same document is filled from short helper-tool runs (`sysctl`,
+`sw_vers`, `vm_stat`, `pmset`, `system_profiler`), with no cgo and no extra dependencies. Fields are the ones above
+unless listed here; what a Mac cannot tell without privileges stays absent.
+
+| Section | Source |
+|---|---|
+| `os` | `family: macos`, `distroId: macos`, `distroVersionId` = `sw_vers -productVersion`, `distroName` = `macOS <version>`; `kernel` / `kernelVersion` = Darwin `kern.osrelease` (`25.6.0`); `arch` = `hw.machine` (`arm64`, `x86_64`); `virtualization: apple` when `kern.hv_vmm_present` is 1 |
+| `device` | `vendor: Apple`; `product` = `system_profiler SPHardwareDataType` model name (`MacBook Pro`); `board` = `hw.model` (`Mac15,6`); `chassis` `laptop` / `desktop` from the model name; `soc` = chip (`Apple M3 Pro`, Apple silicon only) |
+| `cpu` | `model` = `machdep.cpu.brand_string`; `cores` / `threads` = `hw.physicalcpu` / `hw.logicalcpu`; `clusters[]` from `hw.perflevel0/1` (`performance` / `efficiency`, `threads`); no frequencies or cache sizes; `isa[]` from `hw.optional.arm.*` (`AdvSIMD` = `neon`, `FEAT_FP16`, `FEAT_DotProd`, `FEAT_I8MM`, `FEAT_BF16`, `FEAT_FHM`, `FEAT_SME`, `FEAT_SME2`) or, on Intel, `machdep.cpu.features` / `leaf7_features` (same x86 vocabulary, AVX-512 subset) |
+| `memory` | `totalMB` = `hw.memsize`; `availableMB` = (free + inactive + speculative pages) × page size from `vm_stat`; swap from `vm.swapusage` |
+| `storage` | free/total of the data directory's volume (`statfs`); `fsType` is not reported |
+| `gpus[]` | `system_profiler SPDisplaysDataType`: `vendor`, `name`, `cores`, `metalFamily`; Apple GPUs are `integrated` with `unifiedMemory: true`; discrete AMD GPUs report `vramMB` |
+| `compute.metal` | `usable` when a GPU is listed (`via: system_profiler`, `version` = the Metal family) |
+| `power` | `pmset -g batt`: `source` `ac` / `battery`, `batteryPresent`, `batteryPercent` (no `profile`) |
+| `thermal` | empty (no unprivileged temperature source) |
+
+`system_profiler` output also holds the serial number, the hardware UUID, the provisioning UDID and the names of
+attached monitors. The probe decodes only the fields in the table, never stores or logs the raw output, and the
+battery id from `pmset` is dropped, so rule 4 holds. `kinherd-node probe --facts` on an Apple-silicon laptop gives
+`manufacturer: Apple`, `model: MacBook Pro`, `soc: Apple M3 Pro`, `os: macOS 26.6.1`, `ramMB: 36864`, `abi: [arm64]`.
 
 ### `bench` (optional)
 

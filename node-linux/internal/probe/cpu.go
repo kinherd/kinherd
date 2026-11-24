@@ -192,6 +192,9 @@ func armName(impl, part string) string {
 }
 
 func (e Env) probeCPU(arch string) CPU {
+	if e.darwin() {
+		return e.probeCPUDarwin(arch)
+	}
 	c := CPU{Arch: arch, ISA: []string{}}
 	entries, global := parseCPUInfo(e.read("/proc/cpuinfo"))
 	lscpu := map[string]string{}

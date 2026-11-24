@@ -133,7 +133,7 @@ func TestHostedNeverLAN(t *testing.T) {
 		var lan bool
 		h := s.wrapWith(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { lan = info(r).lan }), clientip.New(nil, nil))
 		req := httptest.NewRequest("GET", "/healthz", nil).WithContext(context.Background())
-		req.RemoteAddr = "192.168.80.5:4000"
+		req.RemoteAddr = "192.168.1.5:4000"
 		h.ServeHTTP(httptest.NewRecorder(), req)
 		if lan == hosted {
 			t.Errorf("hosted=%v: lan=%v", hosted, lan)

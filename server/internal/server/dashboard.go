@@ -333,6 +333,7 @@ func (d *dashboard) render(w http.ResponseWriter, page string, data map[string]a
 	data["Commit"] = d.s.build.Commit
 	data["Version"] = d.s.build.Version
 	data["MarketOn"] = d.s.cfg.Market.Enabled
+	data["DevKeyID"] = d.s.devKeyID() // empty unless trust.devKey: the dashboard labels the DEV key wherever it lists keys
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := t.ExecuteTemplate(w, "layout.html", data); err != nil {
 		slog.Error("dashboard render", "page", page, "err", err)

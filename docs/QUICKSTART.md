@@ -154,6 +154,10 @@ AIGW_RELEASE_URL=file://$PWD sh install.sh --version node-vX.Y.Z --publisher <yo
 `--publisher` is the key your node will trust for recipes and packages (yours); it also limits which keys may sign
 the release, so `--publisher-key` adds the key that signs releases (the project's DEV publisher key,
 `server/seed/keys/dev-publisher.pub`, until the production key: [UPDATES.md](UPDATES.md#publisher-key-rotation)).
+A release signed with the project's release key takes `--publisher-key
+9f0a19140a5e6b4f=pyLCPF8B4oOgjjC862jG9FvT3i1i/zNeVjBX8SnMIck=` instead ([RELEASE-KEYS.md](RELEASE-KEYS.md)). The DEV
+key is never trusted unless you pass it like this: the hub does not trust it by default either
+(`AIGW_TRUST_DEV_KEY`, [SERVER.md](SERVER.md#upgrade-note-dev-key-off)).
 A release location given by hand needs `--version` (the release you expect there).
 
 A GitHub release has `SHA256SUMS.sig` only when it was published with `tools/release-to-hub.sh --upload-github`;

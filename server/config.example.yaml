@@ -67,7 +67,7 @@ packages:                      # signed model packages served to nodes (docs/REC
   maxUploadMB: 4096            # per file                                                        AIGW_PACKAGES_MAX_UPLOAD_MB
 trust:                         # publisher keys accepted on recipes and package manifests
   publisherKeys: []            # base64 Ed25519 public keys (kinherd keygen → *.pub)                AIGW_PUBLISHER_KEYS (comma list)
-  devKey: true                 # also trust the DEV seed key seed/keys/dev-publisher.pub; false in production once you have a real key  AIGW_TRUST_DEV_KEY
+  devKey: false                # also trust the DEV seed key seed/keys/dev-publisher.pub (development only; default off)  AIGW_TRUST_DEV_KEY
 pairing:                       # POST /v1/nodes/pair (no key; one-time codes from the dashboard)
   attemptsPer10Min: 10         # per client IP                                                   AIGW_PAIRING_ATTEMPTS_PER_10MIN
   maxTTLMin: 1440              # longest code lifetime an admin may ask for

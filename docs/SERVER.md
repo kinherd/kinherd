@@ -911,6 +911,21 @@ YAML file (`-config` or `AIGW_CONFIG`), then environment overrides. Unknown keys
 are reported at once. The annotated file with every option and its default is
 [`server/config.example.yaml`](../server/config.example.yaml).
 
+### Upgrade note: DEV key off
+
+`trust.devKey` (`AIGW_TRUST_DEV_KEY`) is **off by default** from this release on, for every hub. New installs
+trust only the keys in `trust.publisherKeys` / `AIGW_PUBLISHER_KEYS`: your own publisher key, and the project's
+release key `9f0a19140a5e6b4f` if you install official releases and recipes ([RELEASE-KEYS.md](RELEASE-KEYS.md)).
+A self-hosted hub that relies on the DEV key `9f5f41fe560113f7` (DEV-signed packages, recipes or releases it
+stores, nodes paired with only that keyId) and did not set the variable keeps working only with
+**`AIGW_TRUST_DEV_KEY=true`** (or `trust.devKey: true`). Without it the hub refuses DEV-signed uploads, offers no
+DEV keyId to new pairings, and leaves it out of the keys `GET /install.sh` templates. The dashboard labels the
+DEV key wherever it lists trusted keys and shows a warning on the overview while it is trusted. To leave the DEV
+key for good, follow [RECIPES.md](RECIPES.md), *Moving to a production publisher key*. The embedded seed recipes
+are verified against the seed keys whatever this setting says.
+
+### Options
+
 | Key | Env | Default | Meaning |
 |---|---|---|---|
 | `name` | `AIGW_NAME` | `aigateway-hub` | `[A-Za-z0-9._-]{1,64}`; `via` / `servedBy`, `welcome.hub` |
@@ -976,12 +991,12 @@ are reported at once. The annotated file with every option and its default is
 | `packages.dir` | `AIGW_PACKAGES_DIR` | `<dataDir>/packages` | model package store |
 | `packages.maxUploadMB` | `AIGW_PACKAGES_MAX_UPLOAD_MB` | 4096 | per file |
 | `trust.publisherKeys` | `AIGW_PUBLISHER_KEYS` (comma list) | none | base64 Ed25519 keys accepted on recipes and manifests |
-| `trust.devKey` | `AIGW_TRUST_DEV_KEY` | `true` | also trust the DEV seed key; set `false` in production |
+| `trust.devKey` | `AIGW_TRUST_DEV_KEY` | `false` | also trust the repository's DEV publisher key `9f5f41fe560113f7` (development only; the dashboard labels it and warns while it is on). Off by default since this release: a hub that relies on DEV-signed content sets it to `true` explicitly ([upgrade note](#upgrade-note-dev-key-off)) |
 | `requireNodeApproval` | `AIGW_REQUIRE_NODE_APPROVAL` | `true` | paired nodes start pending |
 | `direct.enabled` | `AIGW_DIRECT_ENABLED` | `true` | `POST /v1/route` issues direct-connection tickets ([DIRECT.md](DIRECT.md)) |
 | `direct.maxNodes` | `AIGW_DIRECT_MAX_NODES` | `3` | direct nodes per route answer (1–16) |
 | `direct.allowCrossSite` | `AIGW_DIRECT_ALLOW_CROSS_SITE` | `false` | offer subnet matches to clients whose public IP differs from the node's |
-| `direct.ticketUses` | `AIGW_DIRECT_TICKET_USES` | `100` | requests one ticket is good for within its 60 s (1–1000; lowered per ticket to the key's rate/quota headroom and credits) |
+| `direct.ticketUses` | `AIGW_DIRECT_TICKET_USES` | `100` | requests one ticket is good for within its 60 s (1–1000; lowered per ticket to the key's rate/quota headroom) |
 | `market.enabled` | `AIGW_MARKETPLACE` (`on` \| `off`) | `false` (off) | cross-owner marketplace (MARKETPLACE.md). Off: relay, `/v1/route` (relay and direct candidates) and the OpenAI-compatible API only ever use nodes of the calling key's owner; `/public/v1/market` and `/v1/earnings` answer 403 `market_disabled`; own listings stay readable and editable but are not offered. On: keys with `reach: market` (per key, default `own`) may also use other owners' enabled market listings. The admin key is never limited. Credits and the ledger are kept either way |
 | `market.feePercent` | `AIGW_MARKET_FEE_PERCENT` | `15` | platform fee on every sale (MARKETPLACE.md); the admin can change it at runtime (`PUT /v1/admin/market`), which wins |
 | `market.minPrice` / `market.maxPrice` | `AIGW_MARKET_MIN_PRICE` / `AIGW_MARKET_MAX_PRICE` | `0.0001` / `1` | platform price range per request, credits (a market listing must be ≥ min; every price ≤ max) |

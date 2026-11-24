@@ -2,7 +2,7 @@
 {{define "content"}}
 <h1>Packages</h1>
 <p class="muted">Signed model packages (<code>manifest.json</code> + model file) served to nodes at <code>/v1/packages/&lt;id&gt;/&lt;version&gt;/&lt;file&gt;</code>
-  (node keys, Range, ETag = sha256). Trusted publisher keys: {{range .Keys}}<code>{{.}}</code> {{else}}<span class="error">none</span>{{end}}</p>
+  (node keys, Range, ETag = sha256). Trusted publisher keys: {{range .Keys}}<code>{{.}}</code>{{if and $.DevKeyID (eq . $.DevKeyID)}} <strong>(DEV key, development only)</strong>{{end}} {{else}}<span class="error">none</span>{{end}}</p>
 {{with .Error}}<p class="error">{{.}}</p>{{end}}
 {{with .Stored}}<p class="badge works">Stored {{.}}.</p>{{end}}
 <div class="scroll"><table>

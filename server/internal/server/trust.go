@@ -14,8 +14,10 @@ import (
 	"kinherd.dev/hub/server/internal/apierr"
 	"kinherd.dev/hub/server/internal/nodes"
 	"kinherd.dev/hub/server/internal/protocol"
+	"kinherd.dev/hub/server/internal/signing"
 	"kinherd.dev/hub/server/internal/store"
 	"kinherd.dev/hub/server/internal/trustupdate"
+	"kinherd.dev/hub/server/seed"
 )
 
 // Trust updates (docs/RECIPES.md, *Rotating the publisher key with a trust update*): the hub stores the signed
@@ -170,4 +172,17 @@ func (s *Server) adminTrust(w http.ResponseWriter, r *http.Request) {
 	default:
 		notAllowed(w, "GET, POST", false)
 	}
+}
+
+// devKeyID is the keyId of the repository's DEV publisher key when this hub trusts it (trust.devKey, default
+// off), else "".
+func (s *Server) devKeyID() string {
+	if !s.cfg.Trust.DevKey {
+		return ""
+	}
+	k, err := signing.ParsePublic(seed.DevPublisherKey)
+	if err != nil {
+		return ""
+	}
+	return signing.KeyID(k)
 }

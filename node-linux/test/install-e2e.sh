@@ -133,7 +133,7 @@ docker exec $NODE sh -c "curl -fsSL http://$REL:8000/install.sh | AIGW_OPENSSL=/
 grep -q "Already paired" "$WORK/again.log" || { cat "$WORK/again.log"; fail "second install tried to pair again"; }
 grep -q "SHA256SUMS: signature ok (release node-v0.0.0-installtest; checked with the installed" "$WORK/again.log" || { cat "$WORK/again.log"; fail "the installed node did not verify"; }
 # the installed node is paired with (and trusts) $KEYID, but install.sh does not let it add its own keys: without
-# --publisher-key the only candidate is the built-in DEV key, which --publisher filters out
+# --publisher-key the only candidate is the built-in release key, which --publisher filters out
 if docker exec $NODE sh -c "curl -fsSL http://$REL:8000/install.sh | AIGW_OPENSSL=/nonexistent AIGW_RELEASE_URL=http://$REL:8000 sh -s -- --version $RELTAG --hub http://$HUB:8080 --publisher $KEYID" > "$WORK/again.log" 2>&1; then
   cat "$WORK/again.log"; fail "the installed node verified with its own paired keys"
 fi

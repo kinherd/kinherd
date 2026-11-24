@@ -24,7 +24,7 @@ services:
       AIGW_TRUSTED_PROXIES: ${AIGW_TRUSTED_PROXIES:-}   # e.g. the reverse proxy address
       PUBLIC_BASE: ${PUBLIC_BASE:-}
       AIGW_PUBLISHER_KEYS: ${AIGW_PUBLISHER_KEYS:-}     # your publisher public key(s), comma-separated (docs/QUICKSTART.md)
-      AIGW_TRUST_DEV_KEY: ${AIGW_TRUST_DEV_KEY:-true}   # the repository's DEV key; false on a hub you rely on
+      AIGW_TRUST_DEV_KEY: ${AIGW_TRUST_DEV_KEY:-false}  # the repository's DEV key: development only, off by default
       METRICS_ADDR: "127.0.0.1:9102"   # loopback only (host networking)
       # LAN-first overrides, all optional: AIGW_LAN_LISTEN (off | :9443), AIGW_HOST_ADDRS, AIGW_MDNS (off)
       AIGW_COOKIE_SECURE: ${AIGW_COOKIE_SECURE:-true}

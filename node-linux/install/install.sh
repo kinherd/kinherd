@@ -52,9 +52,11 @@ RELEASE_URL_DEFAULT=''
 PUBLISHER_KEYS_DEFAULT=''
 
 # Publisher keys (keyId=base64) this script trusts for SHA256SUMS.sig when the hub that served it filled in none
-# (a copy from GitHub, or an older hub): the DEV publisher key, server/seed/keys/dev-publisher.pub, and the project's
-# release key, server/seed/keys/kinherd-release.pub, for the dual-signing period (docs/UPDATES.md, key rotation).
-BUILTIN_PUBLISHER_KEYS='9f5f41fe560113f7=w2K7P2iEDPRSk15vmvGaP4vsqtpaXJ/7cWLUjeb/hNI= 9f0a19140a5e6b4f=pyLCPF8B4oOgjjC862jG9FvT3i1i/zNeVjBX8SnMIck='
+# (a copy from GitHub, or a hub with no publisher key): the project's release key, server/seed/keys/kinherd-release.pub
+# (docs/RELEASE-KEYS.md). The DEV publisher key (9f5f41fe560113f7) is not trusted by default, as on the hub
+# (AIGW_TRUST_DEV_KEY): pass --publisher-key 9f5f41fe560113f7=<server/seed/keys/dev-publisher.pub> for a DEV-signed
+# release.
+BUILTIN_PUBLISHER_KEYS='9f0a19140a5e6b4f=pyLCPF8B4oOgjjC862jG9FvT3i1i/zNeVjBX8SnMIck='
 
 say() { printf '%s\n' "$*"; }
 step() { printf '\n==> %s\n' "$*"; }

@@ -86,7 +86,14 @@ func multipartBody(t *testing.T, fields [][2]string, files map[string][]byte, fi
 }
 
 func TestPairing(t *testing.T) {
-	e := newEnv(t, nil)
+	// The DEV key is off by default: a new hub offers no publisher key until one is configured.
+	if config.Default().Trust.DevKey {
+		t.Fatal("trust.devKey is on by default")
+	}
+	if r := newEnv(t, nil).do("POST", "/v1/admin/pairings", adminKey, nil); r.status != 201 || !strings.Contains(string(r.body), `\"publishers\":[]`) {
+		t.Fatalf("a default hub offers publisher keys: %d %s", r.status, r.body)
+	}
+	e := newEnv(t, func(c *config.Config) { c.Trust.DevKey = true }) // explicit opt-in (AIGW_TRUST_DEV_KEY=true)
 	r := e.do("POST", "/v1/admin/pairings", adminKey, []byte(`{"name":"tv","ttlMin":15}`))
 	if r.status != 201 {
 		t.Fatalf("create: %d %s", r.status, r.body)
@@ -175,7 +182,7 @@ func TestPairingPayloadCertPin(t *testing.T) {
 		Publishers         []string
 	}
 	_ = json.Unmarshal([]byte(pc.QR), &qr)
-	if qr.Hub != "https://ai.example" || qr.HubCertSha256 != pin || len(qr.Publishers) != 2 {
+	if qr.Hub != "https://ai.example" || qr.HubCertSha256 != pin || len(qr.Publishers) != 1 { // the configured key, not DEV
 		t.Fatalf("payload: %s", pc.QR)
 	}
 }
@@ -535,5 +542,22 @@ node: {adapter: linux}
 	}
 	if list, _ := e.srv.pkgs.List(); len(list) != 0 {
 		t.Fatal("package not deleted")
+	}
+}
+
+// The dashboard labels the DEV key wherever it lists trusted keys, and warns while it is trusted.
+func TestDashboardDevKeyLabel(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		e := newEnv(t, func(c *config.Config) { c.Trust.DevKey = on })
+		b := login(t, e)
+		for _, path := range []string{"/admin/", "/admin/recipes", "/admin/packages"} {
+			_, page, _ := b.get(path)
+			if got := strings.Contains(page, "(DEV key, development only)"); got != on {
+				t.Fatalf("devKey %v, %s: DEV label shown %v", on, path, got)
+			}
+		}
+		if _, page, _ := b.get("/admin/"); strings.Contains(page, "DEV publisher key trusted") != on {
+			t.Fatalf("devKey %v: overview warning wrong", on)
+		}
 	}
 }

@@ -156,7 +156,7 @@ By hand:
 ## Pair
 
 ```sh
-kinherd-node pair ai.example.org --publisher 9f5f41fe560113f7
+kinherd-node pair ai.example.org --publisher 9f0a19140a5e6b4f
 ```
 
 The node shows a code (`K7TQ-3MZA`) and the hub's approval URL. Open the hub dashboard → **Add device → Approve a

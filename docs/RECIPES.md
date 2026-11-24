@@ -112,14 +112,15 @@ go run ./cmd/kinherd verify -pub ~/secure/aigw/publisher.pub my-recipe.yaml mode
 # hub: AIGW_PUBLISHER_KEYS=$(cat ~/secure/aigw/publisher.pub) and AIGW_TRUST_DEV_KEY=false
 ```
 
-Once a real key exists, re-sign the seed recipes with it (or upload re-signed copies) and set
-`trust.devKey: false`; the hub then refuses anything signed with the DEV key. Seed recipes are embedded in the
-binary and always verified against the DEV key, whatever `trust.devKey` says.
+`trust.devKey` is off by default ([SERVER.md](SERVER.md#upgrade-note-dev-key-off)): the hub refuses anything
+signed with the DEV key unless `AIGW_TRUST_DEV_KEY=true` is set, which is for development, or for a hub still
+moving off DEV-signed content (below). Seed recipes are embedded in the binary and always verified against the
+seed keys (`server/seed/keys/*.pub`), whatever `trust.devKey` says.
 
 ### Moving to a production publisher key
 
-The live hub still runs with `AIGW_TRUST_DEV_KEY=true` because everything on it is DEV-signed: all uploaded
-packages, the seed recipes and `linux-cpu-xnnpack`. The paired phone and TV also trust only keyId
+A hub whose content is DEV-signed (uploaded packages, older seed recipes, `linux-cpu-xnnpack`) runs with
+`AIGW_TRUST_DEV_KEY=true`, set explicitly since the default is off, and its paired nodes may trust only keyId
 `9f5f41fe560113f7`. Turning the flag off before the steps below would make the hub refuse its own content and
 the nodes refuse anything new. Work through the steps in order:
 

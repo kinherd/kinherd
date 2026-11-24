@@ -101,8 +101,9 @@ of:
 
 Nodes verify it with the publisher keys they already trust, including keys added or removed by the signed
 trust-update chain (`server/internal/trustupdate`, `node-linux/internal/trust`, the app's `trust/TrustUpdate`).
-The DEV key (keyId `9f5f41fe560113f7`, `server/seed/keys/dev-publisher.pub`) signs today; *Publisher key rotation*
-below moves releases to a production key without breaking any client.
+The DEV key (keyId `9f5f41fe560113f7`, `server/seed/keys/dev-publisher.pub`) signed the early releases and is
+legacy; the project's release key `9f0a19140a5e6b4f` replaces it ([RELEASE-KEYS.md](RELEASE-KEYS.md)).
+*Publisher key rotation* below moves releases to a production key without breaking any client.
 
 ## Signed SHA256SUMS
 
@@ -148,12 +149,14 @@ sig <another keyId> <…>
 
 1. **Trusted keys.** `--publisher-key KEYID=BASE64` (repeatable, env `AIGW_PUBLISHER_KEYS`), plus the hub's keys
    templated into the script (`PUBLISHER_KEYS_DEFAULT`), or, when the script was not served by a hub (a copy from
-   GitHub, an older hub), its built-in keys (`BUILTIN_PUBLISHER_KEYS`: the DEV key). With `--publisher KEYID` (or
+   GitHub, an older hub), its built-in keys (`BUILTIN_PUBLISHER_KEYS`: the project's release key `9f0a19140a5e6b4f`,
+   [RELEASE-KEYS.md](RELEASE-KEYS.md); the DEV key is no longer built in, as the hub no longer trusts it by default). With `--publisher KEYID` (or
    the hub's templated keyIds) only the hub's or built-in keys with those keyIds count; keys given with
    `--publisher-key` always count (you named them). openssl recomputes each keyId from its key. Note that
    `--publisher` is also the list of keys the node trusts after pairing: to pair with your own publisher key but
    install a release signed by the project's key, pass both `--publisher <your keyId>` and
-   `--publisher-key 9f5f41fe560113f7=<dev-publisher.pub>` (or `--publisher` both keyIds).
+   `--publisher-key 9f0a19140a5e6b4f=<kinherd-release.pub>` (or `--publisher` both keyIds); a DEV-signed release
+   needs `--publisher-key 9f5f41fe560113f7=<dev-publisher.pub>`.
 2. **Signature first**, before any binary is downloaded: `SHA256SUMS` and `SHA256SUMS.sig` from the release
    location; the release `SHA256SUMS.sig` names must be the one the script expects: `--version`, or the release the
    hub templated in. A release location given by hand (`--base-url`, `AIGW_RELEASE_URL`, `file://`) **requires**
@@ -254,8 +257,9 @@ test hub first):
    the same period add the production key to `BUILTIN_PUBLISHER_KEYS` in `install.sh` (`9f5f… dev` and the new one,
    space separated) so new GitHub copies know it. Nodes that missed trust update 1 cannot verify a production-signed
    `release.json`: they keep their version until they reconnect and apply the chain (or are paired again).
-5. **Retire DEV**: deploy `AIGW_TRUST_DEV_KEY=false`; trust update 2 removes `9f5f41fe560113f7` (signed by the
-   production key); drop DEV from `BUILTIN_PUBLISHER_KEYS`; stop passing `--cosign-key`. A release signed only by
+5. **Retire DEV**: deploy `AIGW_TRUST_DEV_KEY=false` (the default since the DEV key went off by default, when
+   `install.sh` also dropped it from `BUILTIN_PUBLISHER_KEYS`); trust update 2 removes `9f5f41fe560113f7` (signed by the
+   production key); stop passing `--cosign-key`. A release signed only by
    DEV is now refused by the hub (403) and by every client.
 
 Rollback: before step 5 nothing is lost, keep signing with DEV. A compromised DEV key before step 5 can still sign

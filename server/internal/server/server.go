@@ -126,7 +126,7 @@ func New(cfg config.Config, st *store.Store, build Build) *Server {
 	}
 	s.keys = signing.NewKeyring(cfg.PublisherKeys...)
 	if k, err := signing.ParsePublic(seed.DevPublisherKey); err == nil && cfg.Trust.DevKey {
-		slog.Info("trusting the DEV publisher key (trust.devKey); turn it off in production", "keyId", s.keys.Add(k))
+		slog.Warn("trusting the DEV publisher key (trust.devKey / AIGW_TRUST_DEV_KEY=true): development only", "keyId", s.keys.Add(k))
 	}
 	dir := cfg.Packages.Dir
 	if dir == "" {

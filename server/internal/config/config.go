@@ -219,7 +219,7 @@ type Web struct {
 // Trust lists the publisher keys whose signatures on recipes and package manifests the hub accepts.
 type Trust struct {
 	PublisherKeys []string `yaml:"publisherKeys"` // base64 (or hex) Ed25519 public keys
-	DevKey        bool     `yaml:"devKey"`        // also trust the repository's DEV seed key (seed/keys/dev-publisher.pub)
+	DevKey        bool     `yaml:"devKey"`        // also trust the repository's DEV seed key (seed/keys/dev-publisher.pub); default off
 }
 
 // Pairing configures POST /v1/nodes/pair.
@@ -487,7 +487,7 @@ func Default() Config {
 		Public:              Public{RegistryPerMinute: 60, WaitlistPerHour: 5, EstimatePerMinute: 10, ProbeMinNodes: 3, ProbeMinOwners: 2, ProbeMaxAgeDays: 90, RegistryMinOwners: 5, WaitlistEnabled: true},
 		Packages:            Packages{MaxUploadMB: 4096},
 		Releases:            Releases{MaxFileMB: 1024, MaxTotalMB: 4096, DownloadsPer10Min: 120, ManifestPer10Min: 120},
-		Trust:               Trust{DevKey: true},
+		Trust:               Trust{}, // trust.devKey off by default: the DEV key is for development only
 		Pairing:             Pairing{AttemptsPer10Min: 10, MaxTTLMin: 24 * 60},
 		RequireNodeApproval: true,
 		Direct:              Direct{Enabled: true, MaxNodes: 3, TicketUses: 100},

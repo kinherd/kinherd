@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package sealing
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"errors"
+	"testing"
+	"time"
+)
+
+const (
+	buyerA = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+	buyerB = "bbbbbbbbbbbbbbbbbbbbbbbbbb"
+)
+
+func testSecret() []byte { return bytes.Repeat([]byte{0x60}, 32) }
+
+func TestBuyerKeysDistinctAndStable(t *testing.T) {
+	start := time.Unix(1798761600, 0)
+	now := start.Add(time.Hour)
+	clock := func() time.Time { return now }
+	k1, err := NewBuyerKeys(testSecret(), start, clock, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := k1.Bundle(buyerA)
+	b, _ := k1.Bundle(buyerB)
+	if a.V != V2 || b.V != V2 {
+		t.Fatalf("versions %d %d, want 2", a.V, b.V)
+	}
+	for _, k := range []*JobKey{a, b} {
+		if err := k.Validate(now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a.KID == b.KID || a.Pub == b.Pub || a.Fingerprint() == b.Fingerprint() || a.Device.Pub == b.Device.Pub {
+		t.Fatal("two buyers share an identifier")
+	}
+	// The device key is the same for the same secret and buyer (what the buyer pins); the job key is per process.
+	k2, _ := NewBuyerKeys(testSecret(), start, clock, 0)
+	a2, _ := k2.Bundle(buyerA)
+	if a2.Fingerprint() != a.Fingerprint() {
+		t.Fatal("the per-buyer device key changed across processes")
+	}
+	if a2.KID == a.KID {
+		t.Fatal("a new process reused a per-buyer job key")
+	}
+	// Neither equals the plain seed's device key.
+	own := SignEd25519(k1.jobKey(buyerA, 0).PublicKey(), ed25519.NewKeyFromSeed(testSecret()), start, start.Add(time.Hour))
+	if own.Fingerprint() == a.Fingerprint() {
+		t.Fatal("per-buyer device key equals the node's own device key")
+	}
+	if _, err := k1.Bundle("Not-A-Pseudonym"); !errors.Is(err, ErrBadBuyer) {
+		t.Fatalf("malformed buyer: %v", err)
+	}
+}
+
+func TestBundleV2SignatureIsVersioned(t *testing.T) {
+	start := time.Unix(1798761600, 0)
+	k, _ := NewBuyerKeys(testSecret(), start, func() time.Time { return start }, 0)
+	b, _ := k.Bundle(buyerA)
+	c := *b
+	c.V = V1
+	if c.Validate(start) == nil {
+		t.Fatal("a v2 signature verified as v1")
+	}
+	c.V = 3
+	if c.Validate(start) == nil {
+		t.Fatal("version 3 accepted")
+	}
+}
+
+func TestBuyerProof(t *testing.T) {
+	start := time.Unix(1798761600, 0)
+	k, _ := NewBuyerKeys(testSecret(), start, func() time.Time { return start }, 0)
+	b, _ := k.Bundle(buyerA)
+	sig, err := k.Proof("hub", "bm9uY2U=", buyerA, b.KID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.VerifyBuyerProof("hub", "bm9uY2U=", buyerA, sig); err != nil {
+		t.Fatal(err)
+	}
+	for name, err := range map[string]error{
+		"other hub":    b.VerifyBuyerProof("other", "bm9uY2U=", buyerA, sig),
+		"other nonce":  b.VerifyBuyerProof("hub", "b3RoZXI=", buyerA, sig),
+		"other buyer":  b.VerifyBuyerProof("hub", "bm9uY2U=", buyerB, sig),
+		"as own proof": b.VerifyProof("hub", "bm9uY2U=", sig),
+	} {
+		if err == nil {
+			t.Errorf("%s: proof accepted", name)
+		}
+	}
+}
+
+func TestBuyerRing(t *testing.T) {
+	start := time.Unix(1798761600, 0)
+	now := start.Add(time.Minute)
+	k, _ := NewBuyerKeys(testSecret(), start, func() time.Time { return now }, 0)
+	a0, _ := k.Bundle(buyerA)
+	pub, _ := a0.PublicKey()
+	env, _, err := SealRequest(pub, Binding{Node: "dev-x", Model: "m"}, "text/plain", []byte("hi"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenRequest(k.Ring(buyerA), Binding{Node: "dev-x", Model: "m"}, env); err != nil {
+		t.Fatalf("own buyer: %v", err)
+	}
+	if _, err := OpenRequest(k.Ring(buyerB), Binding{Node: "dev-x", Model: "m"}, env); !errors.Is(err, ErrUnknownKey) {
+		t.Fatalf("another buyer's ring opened it: %v", err)
+	}
+	if k.Ring("bad").JobPrivate(a0.KID) != nil {
+		t.Fatal("malformed buyer ring opened a key")
+	}
+	// Next period: a new kid; the previous one still opens for one day, then not.
+	now = start.Add(BuyerPeriod + time.Hour)
+	a1, _ := k.Bundle(buyerA)
+	if a1.KID == a0.KID || a1.IAT != start.Add(BuyerPeriod).Unix() || a1.Exp != a1.IAT+int64(BuyerLifetime/time.Second) {
+		t.Fatalf("period 1 bundle %+v", a1)
+	}
+	if k.Ring(buyerA).JobPrivate(a0.KID) == nil {
+		t.Fatal("previous period's key refused within its lifetime")
+	}
+	now = start.Add(BuyerLifetime + time.Second)
+	if k.Ring(buyerA).JobPrivate(a0.KID) != nil {
+		t.Fatal("previous period's key opened after it expired")
+	}
+	if k.Ring(buyerA).JobPrivate(a1.KID) == nil {
+		t.Fatal("current key refused")
+	}
+}
+
+func TestBuyerCacheBound(t *testing.T) {
+	start := time.Unix(1798761600, 0)
+	k, _ := NewBuyerKeys(testSecret(), start, func() time.Time { return start }, 2)
+	first, _ := k.Bundle(buyerA)
+	for _, b := range []string{buyerB, "cccccccccccccccccccccccccc", "dddddddddddddddddddddddddd"} {
+		if _, err := k.Bundle(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(k.cache) > 2 {
+		t.Fatalf("cache holds %d buyers, max 2", len(k.cache))
+	}
+	again, _ := k.Bundle(buyerA) // evicted and derived again: the same keys
+	if again.KID != first.KID || again.Fingerprint() != first.Fingerprint() {
+		t.Fatal("an evicted buyer's keys changed")
+	}
+}

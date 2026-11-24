@@ -300,7 +300,7 @@ func TestCopiesIdentical(t *testing.T) {
 			t.Errorf("%s differs from server/sealing/testdata/vectors.json", p)
 		}
 	}
-	for _, f := range []string{"sealing.go", "jobkey.go", "replay.go"} {
+	for _, f := range []string{"sealing.go", "jobkey.go", "replay.go", "buyer.go"} {
 		want, _ := os.ReadFile(f)
 		got, err := os.ReadFile(filepath.Join(root, "node-linux/internal/sealing", f))
 		if errors.Is(err, os.ErrNotExist) {

@@ -50,9 +50,20 @@ type JobKey struct {
 	Sig    string `json:"sig"`
 }
 
-// Message is the byte string the device key signs.
-func Message(kid, pub string, iat, exp int64) []byte {
-	return []byte("aigw-jobkey-v1\n" + kid + "\n" + pub + "\n" + strconv.FormatInt(iat, 10) + "\n" + strconv.FormatInt(exp, 10))
+// Bundle versions: V1 is a node's own job key, signed by its long-term device key; V2 is a per-buyer job key, signed
+// by the device key the node derived for one buyer pseudonym (docs/E2E.md §3, "Per-buyer keys"). Both have the same
+// fields; the signed message names the version, so a signature of one never verifies as the other.
+const (
+	V1 = 1
+	V2 = 2
+)
+
+// Message is the byte string the device key signs for a v1 bundle.
+func Message(kid, pub string, iat, exp int64) []byte { return MessageV(V1, kid, pub, iat, exp) }
+
+// MessageV is the byte string the device key signs for a bundle of version v.
+func MessageV(v int, kid, pub string, iat, exp int64) []byte {
+	return []byte("aigw-jobkey-v" + strconv.Itoa(v) + "\n" + kid + "\n" + pub + "\n" + strconv.FormatInt(iat, 10) + "\n" + strconv.FormatInt(exp, 10))
 }
 
 // PublicKey is the decoded X25519 job key.
@@ -98,7 +109,7 @@ func (k *JobKey) Validate(now time.Time) error {
 	if k == nil {
 		return invalid("no job key")
 	}
-	if k.V != 1 {
+	if k.V != V1 && k.V != V2 {
 		return invalid(fmt.Sprintf("job key: unsupported version %d", k.V))
 	}
 	pub, err := k.PublicKey()
@@ -115,7 +126,7 @@ func (k *JobKey) Validate(now time.Time) error {
 	if now.Before(iat.Add(-JobKeyEarly)) || !now.Before(exp) {
 		return fmt.Errorf("%w: job key %s expired or not yet valid", ErrUnknownKey, k.KID)
 	}
-	return k.verifyDevice(Message(k.KID, k.Pub, k.IAT, k.Exp), k.Sig)
+	return k.verifyDevice(MessageV(k.V, k.KID, k.Pub, k.IAT, k.Exp), k.Sig)
 }
 
 // ProofMessage is what a node signs with its device key to prove it holds it (proof of possession, v2): the hub's
@@ -131,6 +142,22 @@ func (k *JobKey) VerifyProof(hub, nonce, sig string) error {
 		return invalid("no hub name or nonce")
 	}
 	return k.verifyDevice(ProofMessage(hub, nonce, k.KID), sig)
+}
+
+// BuyerProofMessage is what a node signs with the device key it derived for one buyer pseudonym to prove it holds
+// it: the hub's name, the nonce of the hub's jobKeyFor, the pseudonym and the kid of the v2 bundle it answers with
+// (docs/E2E.md §3, "Per-buyer keys"). It never verifies as a v2 proof of the node's own device key.
+func BuyerProofMessage(hub, nonce, buyer, kid string) []byte {
+	return []byte("aigw-buyer-pop-v1\n" + hub + "\n" + nonce + "\n" + buyer + "\n" + kid)
+}
+
+// VerifyBuyerProof checks a node's proof of possession of k's (per-buyer) device key for this hub, nonce and buyer
+// pseudonym (sig: base64).
+func (k *JobKey) VerifyBuyerProof(hub, nonce, buyer, sig string) error {
+	if nonce == "" || hub == "" || strings.ContainsRune(hub, '\n') || !ValidBuyer(buyer) {
+		return invalid("no hub name, nonce or buyer")
+	}
+	return k.verifyDevice(BuyerProofMessage(hub, nonce, buyer, k.KID), sig)
 }
 
 // SameDevice reports whether k and o are signed by the same device key.
@@ -203,12 +230,17 @@ func (k *JobKey) MatchesPin(pin string) bool {
 	return len(want) >= 20 && len(want) <= len(got) && subtle.ConstantTimeCompare([]byte(got[:len(want)]), []byte(want)) == 1
 }
 
-// SignEd25519 builds a bundle for job, signed by an Ed25519 device key.
+// SignEd25519 builds a v1 bundle for job, signed by an Ed25519 device key.
 func SignEd25519(job *ecdh.PublicKey, device ed25519.PrivateKey, iat, exp time.Time) *JobKey {
+	return SignEd25519V(V1, job, device, iat, exp)
+}
+
+// SignEd25519V builds a bundle of version v (V1 or V2) for job, signed by an Ed25519 device key.
+func SignEd25519V(v int, job *ecdh.PublicKey, device ed25519.PrivateKey, iat, exp time.Time) *JobKey {
 	pub := base64.StdEncoding.EncodeToString(job.Bytes())
 	kid := KeyID(job.Bytes())
-	k := &JobKey{V: 1, KID: kid, Pub: pub, IAT: iat.Unix(), Exp: exp.Unix(),
+	k := &JobKey{V: v, KID: kid, Pub: pub, IAT: iat.Unix(), Exp: exp.Unix(),
 		Device: Device{Alg: AlgEd25519, Pub: base64.StdEncoding.EncodeToString(device.Public().(ed25519.PublicKey))}}
-	k.Sig = base64.StdEncoding.EncodeToString(ed25519.Sign(device, Message(kid, pub, k.IAT, k.Exp)))
+	k.Sig = base64.StdEncoding.EncodeToString(ed25519.Sign(device, MessageV(v, kid, pub, k.IAT, k.Exp)))
 	return k
 }

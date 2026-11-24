@@ -370,9 +370,15 @@ public final class Sealing {
 
     // ------------------------------------------------------------------------------------------------ job keys
 
-    /** The byte string a device key signs for a bundle. */
-    public static byte[] jobKeyMessage(String kid, String pub, long iat, long exp) {
-        return utf8("aigw-jobkey-v1\n" + kid + "\n" + pub + "\n" + iat + "\n" + exp);
+    /** The byte string a device key signs for a v1 bundle. */
+    public static byte[] jobKeyMessage(String kid, String pub, long iat, long exp) { return jobKeyMessage(1, kid, pub, iat, exp); }
+
+    /**
+     * The byte string a device key signs for a bundle of version {@code v}: 1 (a node's own job key) or 2 (a per-buyer
+     * job key, docs/E2E.md §3 "Per-buyer keys"; same fields, the version is part of what is signed).
+     */
+    public static byte[] jobKeyMessage(int v, String kid, String pub, long iat, long exp) {
+        return utf8("aigw-jobkey-v" + v + "\n" + kid + "\n" + pub + "\n" + iat + "\n" + exp);
     }
 
     /** The 20-hex form people compare ("7c1e 0a59 d3b2 6f84 91ac"). */
@@ -387,11 +393,14 @@ public final class Sealing {
         public final String kid, pubB64, alg;
         public final byte[] pub, devicePub, sig;
         public final long iat, exp;
+        /** Bundle version: 1, or 2 for a per-buyer key. */
+        public final int v;
         public final JSONObject json;
 
         private JobKey(JSONObject o) throws SealingException {
             try {
-                if (o.getInt("v") != 1) throw invalid("job key: unsupported version");
+                v = o.getInt("v");
+                if (v != 1 && v != 2) throw invalid("job key: unsupported version");
                 JSONObject d = o.getJSONObject("device");
                 kid = o.getString("kid"); pubB64 = o.getString("pub"); alg = d.getString("alg");
                 iat = o.getLong("iat"); exp = o.getLong("exp");
@@ -415,7 +424,7 @@ public final class Sealing {
             if (pub.length != 32 || !kid.equals(keyId(pub))) throw invalid("job key: kid does not match pub");
             if (exp <= iat || exp - iat > 31L * 86400) throw invalid("job key: lifetime must be 1 s … 31 days");
             if (nowSec < iat - 86400 || nowSec >= exp) throw new SealingException("job_key_unknown", "job key " + kid + " expired or not yet valid");
-            byte[] msg = jobKeyMessage(kid, pubB64, iat, exp);
+            byte[] msg = jobKeyMessage(v, kid, pubB64, iat, exp);
             boolean ok;
             switch (alg) {
                 case "ed25519":
@@ -443,7 +452,19 @@ public final class Sealing {
             if (nonce == null || nonce.isEmpty() || hub == null || hub.isEmpty() || hub.indexOf('\n') >= 0) throw invalid("no hub name or nonce");
             byte[] s;
             try { s = Base64.getDecoder().decode(sigB64); } catch (IllegalArgumentException e) { throw invalid("proof is not base64"); }
-            byte[] msg = proofMessage(hub, nonce, kid);
+            checkProof(proofMessage(hub, nonce, kid), s);
+        }
+
+        /** Proof of possession of a per-buyer device key: its signature over {@link #buyerProofMessage}. */
+        public void verifyBuyerProof(String hub, String nonce, String buyer, String sigB64) throws SealingException {
+            if (nonce == null || nonce.isEmpty() || hub == null || hub.isEmpty() || hub.indexOf('\n') >= 0 || buyer == null || buyer.isEmpty())
+                throw invalid("no hub name, nonce or buyer");
+            byte[] s;
+            try { s = Base64.getDecoder().decode(sigB64); } catch (IllegalArgumentException e) { throw invalid("proof is not base64"); }
+            checkProof(buyerProofMessage(hub, nonce, buyer, kid), s);
+        }
+
+        private void checkProof(byte[] msg, byte[] s) throws SealingException {
             boolean ok;
             if ("ed25519".equals(alg)) {
                 ok = devicePub.length == 32 && s.length == 64 && Ed25519.verify(s, 0, devicePub, 0, msg, 0, msg.length);
@@ -451,10 +472,10 @@ public final class Sealing {
                 try {
                     PublicKey k = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(devicePub));
                     if (!(k instanceof ECPublicKey) || !isP256(((ECPublicKey) k).getParams())) throw invalid("job key: es256 needs a P-256 key");
-                    Signature v = Signature.getInstance("SHA256withECDSA");
-                    v.initVerify(k);
-                    v.update(msg);
-                    ok = v.verify(s);
+                    Signature sv = Signature.getInstance("SHA256withECDSA");
+                    sv.initVerify(k);
+                    sv.update(msg);
+                    ok = sv.verify(s);
                 } catch (GeneralSecurityException e) { ok = false; }
             }
             if (!ok) throw invalid("bad proof of possession");
@@ -487,6 +508,14 @@ public final class Sealing {
      */
     public static byte[] proofMessage(String hub, String nonce, String kid) { return utf8("aigw-device-pop-v2\n" + hub + "\n" + nonce + "\n" + kid); }
 
+    /**
+     * The byte string a node signs with the device key it derived for one buyer pseudonym, answering the hub's
+     * {@code jobKeyFor} (docs/E2E.md §3, "Per-buyer keys").
+     */
+    public static byte[] buyerProofMessage(String hub, String nonce, String buyer, String kid) {
+        return utf8("aigw-buyer-pop-v1\n" + hub + "\n" + nonce + "\n" + buyer + "\n" + kid);
+    }
+
     private static final java.math.BigInteger P256_P = new java.math.BigInteger("FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF", 16),
             P256_N = new java.math.BigInteger("FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551", 16),
             P256_B = new java.math.BigInteger("5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B", 16);
@@ -517,13 +546,18 @@ public final class Sealing {
         };
     }
 
-    /** Builds a signed bundle for an X25519 job key (node side). */
+    /** Builds a signed v1 bundle for an X25519 job key (node side). */
     public static JSONObject signJobKey(byte[] jobPub, DeviceSigner device, long iat, long exp) throws GeneralSecurityException {
+        return signJobKey(1, jobPub, device, iat, exp);
+    }
+
+    /** Builds a signed bundle of version {@code v} (1, or 2 for a per-buyer key) for an X25519 job key (node side). */
+    public static JSONObject signJobKey(int v, byte[] jobPub, DeviceSigner device, long iat, long exp) throws GeneralSecurityException {
         String pub = Base64.getEncoder().encodeToString(jobPub), kid = keyId(jobPub);
         try {
-            return new JSONObject().put("v", 1).put("kid", kid).put("pub", pub).put("iat", iat).put("exp", exp)
+            return new JSONObject().put("v", v).put("kid", kid).put("pub", pub).put("iat", iat).put("exp", exp)
                     .put("device", new JSONObject().put("alg", device.alg()).put("pub", Base64.getEncoder().encodeToString(device.publicKey())))
-                    .put("sig", Base64.getEncoder().encodeToString(device.sign(jobKeyMessage(kid, pub, iat, exp))));
+                    .put("sig", Base64.getEncoder().encodeToString(device.sign(jobKeyMessage(v, kid, pub, iat, exp))));
         } catch (JSONException e) { throw new IllegalStateException(e); }
     }
 

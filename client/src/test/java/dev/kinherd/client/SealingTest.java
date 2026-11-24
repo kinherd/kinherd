@@ -164,6 +164,26 @@ public class SealingTest {
         fails("sealed_invalid", () -> Sealing.JobKey.parse(b).validate(j.getLong("now")));
     }
 
+    /** Bundle v2 (per-buyer keys, docs/E2E.md §3): the Go reference signature, and no confusion with v1. */
+    @Test public void jobKeyV2() throws Exception {
+        byte[] sk = new byte[32], seed = new byte[32];
+        for (int i = 0; i < 32; i++) { sk[i] = (byte) (0x40 + i); seed[i] = (byte) (0x60 + i); }
+        JSONObject b = Sealing.signJobKey(2, Sealing.x25519Public(sk), Sealing.ed25519Signer(seed), 1798761600L, 1799366400L);
+        assertEquals(2, b.getInt("v"));
+        assertEquals("/dCNwC7IiOVc4C4xeNE+vkDJ7USt3A3nYsAps5h6Z/5qtznwJdcCKfHSbTbPpp97wYbI+YvsFEZRt37xREpRDg==", b.getString("sig"));
+        Sealing.JobKey k = Sealing.JobKey.parse(b);
+        assertEquals(2, k.v);
+        k.validate(1798761600L);
+        k.verifyBuyerProof("home-hub", "bm9uY2U=", "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "74jh1FG1s+OM4AZc64IDZWmCMrajCQpkxcd6Fl8tvNEFxm5fexNqFAuw9o0QHpEy8sF0sZbGk1E4Iyh6HPEbDw==");
+        fails("sealed_invalid", () -> k.verifyBuyerProof("home-hub", "bm9uY2U=", "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "74jh1FG1s+OM4AZc64IDZWmCMrajCQpkxcd6Fl8tvNEFxm5fexNqFAuw9o0QHpEy8sF0sZbGk1E4Iyh6HPEbDw=="));
+        JSONObject asV1 = new JSONObject(b.toString()).put("v", 1);
+        fails("sealed_invalid", () -> Sealing.JobKey.parse(asV1).validate(1798761600L));
+        JSONObject v3 = new JSONObject(b.toString()).put("v", 3);
+        fails("sealed_invalid", () -> Sealing.JobKey.parse(v3));
+    }
+
     @Test public void replayGuardExpiresInOrder() throws Exception {
         byte[] sk = Sealing.newX25519Key();
         Sealing.Binding b = new Sealing.Binding("n", "m", "");

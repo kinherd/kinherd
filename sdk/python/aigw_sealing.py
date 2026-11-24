@@ -295,8 +295,10 @@ def short_fingerprint(fp_hex: str) -> str:
     return " ".join(s[i:i + 4] for i in range(0, 20, 4))
 
 
-def jobkey_message(kid: str, pub_b64: str, iat: int, exp: int) -> bytes:
-    return f"{JOBKEY_CONTEXT}\n{kid}\n{pub_b64}\n{iat}\n{exp}".encode()
+def jobkey_message(kid: str, pub_b64: str, iat: int, exp: int, v: int = 1) -> bytes:
+    """What the device key signs for a bundle of version v: 1 (a node's own job key) or 2 (a per-buyer job key,
+    docs/E2E.md §3 "Per-buyer keys"; same fields, the version is part of what is signed)."""
+    return f"aigw-jobkey-v{v}\n{kid}\n{pub_b64}\n{iat}\n{exp}".encode()
 
 
 @dataclass
@@ -311,15 +313,17 @@ class JobKey:
     device_pub: bytes
     sig: bytes
     raw: dict
+    v: int = 1
 
     @classmethod
     def from_json(cls, o: dict) -> "JobKey":
         try:
-            if o.get("v") != 1:
+            v = o.get("v")
+            if v not in (1, 2) or isinstance(v, bool):
                 raise SealingError("sealed_invalid", "job key: unsupported version")
             d = o["device"]
             return cls(o["kid"], base64.b64decode(o["pub"], validate=True), int(o["iat"]), int(o["exp"]), d["alg"],
-                       base64.b64decode(d["pub"], validate=True), base64.b64decode(o["sig"], validate=True), o)
+                       base64.b64decode(d["pub"], validate=True), base64.b64decode(o["sig"], validate=True), o, v)
         except (KeyError, TypeError, ValueError) as e:
             raise SealingError("sealed_invalid", f"job key: malformed ({e})") from e
 
@@ -335,7 +339,7 @@ class JobKey:
             raise SealingError("sealed_invalid", "job key: kid does not match the key")
         if not (self.iat - 86400 <= now < self.exp) or self.exp - self.iat > 31 * 86400:
             raise SealingError("job_key_unknown", "job key expired or not yet valid")
-        msg = jobkey_message(self.kid, self.raw["pub"], self.iat, self.exp)
+        msg = jobkey_message(self.kid, self.raw["pub"], self.iat, self.exp, self.v)
         try:
             if self.alg == "ed25519":
                 ed25519.Ed25519PublicKey.from_public_bytes(self.device_pub).verify(self.sig, msg)
@@ -370,13 +374,13 @@ class JobKey:
         return got
 
 
-def sign_jobkey_ed25519(job_pub: bytes, device_seed: bytes, iat: int, exp: int) -> dict:
-    """Build a bundle signed by an Ed25519 device key (what node-linux does)."""
+def sign_jobkey_ed25519(job_pub: bytes, device_seed: bytes, iat: int, exp: int, v: int = 1) -> dict:
+    """Build a bundle of version v signed by an Ed25519 device key (what node-linux does)."""
     sk = ed25519.Ed25519PrivateKey.from_private_bytes(device_seed)
     dpub = sk.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     kid, pub = key_id(job_pub), _b64(job_pub)
-    return {"v": 1, "kid": kid, "pub": pub, "iat": iat, "exp": exp, "device": {"alg": "ed25519", "pub": _b64(dpub)},
-            "sig": _b64(sk.sign(jobkey_message(kid, pub, iat, exp)))}
+    return {"v": v, "kid": kid, "pub": pub, "iat": iat, "exp": exp, "device": {"alg": "ed25519", "pub": _b64(dpub)},
+            "sig": _b64(sk.sign(jobkey_message(kid, pub, iat, exp, v)))}
 
 
 def decode_sealed_answer(answer: dict) -> bytes:

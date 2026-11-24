@@ -4,7 +4,9 @@ package sealing
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/ed25519"
+	"encoding/hex"
 	"errors"
 	"testing"
 	"time"
@@ -147,5 +149,29 @@ func TestBuyerCacheBound(t *testing.T) {
 	again, _ := k.Bundle(buyerA) // evicted and derived again: the same keys
 	if again.KID != first.KID || again.Fingerprint() != first.Fingerprint() {
 		t.Fatal("an evicted buyer's keys changed")
+	}
+}
+
+// Fixed values every implementation reproduces (the Java and Python tests carry the same): a v2 bundle of the
+// vectors' job key and device seed, a per-buyer proof, and the two derivations.
+func TestPerBuyerVector(t *testing.T) {
+	sk, seed := make([]byte, 32), make([]byte, 32)
+	for i := range sk {
+		sk[i], seed[i] = byte(0x40+i), byte(0x60+i)
+	}
+	job, _ := ecdh.X25519().NewPrivateKey(sk)
+	dev := ed25519.NewKeyFromSeed(seed)
+	k := SignEd25519V(V2, job.PublicKey(), dev, time.Unix(1798761600, 0), time.Unix(1799366400, 0))
+	if k.Sig != "/dCNwC7IiOVc4C4xeNE+vkDJ7USt3A3nYsAps5h6Z/5qtznwJdcCKfHSbTbPpp97wYbI+YvsFEZRt37xREpRDg==" {
+		t.Fatalf("v2 signature %s", k.Sig)
+	}
+	if err := k.VerifyBuyerProof("home-hub", "bm9uY2U=", buyerA, "74jh1FG1s+OM4AZc64IDZWmCMrajCQpkxcd6Fl8tvNEFxm5fexNqFAuw9o0QHpEy8sF0sZbGk1E4Iyh6HPEbDw=="); err != nil {
+		t.Fatal(err)
+	}
+	if got := hex.EncodeToString(BuyerDeviceSeed(seed, buyerA)); got != "6f7eb76a2e2c3286b5bbebfe32a1bf20cb6bcd44d9cd60aabb6ff53df6e47a03" {
+		t.Fatalf("device seed %s", got)
+	}
+	if got := hex.EncodeToString(BuyerJobSeed(seed, buyerA, 3)); got != "ec327b6d9441be8dc61a60014aff0f9ecfd1dc8261869499eb143901c51ea27a" {
+		t.Fatalf("job seed %s", got)
 	}
 }

@@ -117,6 +117,19 @@ class JobKeys(unittest.TestCase):
         with self.assertRaises(s.SealingError):
             s.JobKey.from_json(bad).validate(now=j["now"])
 
+    def test_v2(self):
+        """Bundle v2 (per-buyer keys, docs/E2E.md §3): the Go reference signature, and no confusion with v1."""
+        j = V["jobKey"]
+        b = s.sign_jobkey_ed25519(h(j["jobPub"]), h(j["deviceSeed"]), 1798761600, 1799366400, v=2)
+        self.assertEqual(b["sig"], "/dCNwC7IiOVc4C4xeNE+vkDJ7USt3A3nYsAps5h6Z/5qtznwJdcCKfHSbTbPpp97wYbI+YvsFEZRt37xREpRDg==")
+        jk = s.JobKey.from_json(b)
+        self.assertEqual(jk.v, 2)
+        jk.validate(now=1798761600)
+        for v in (1, 3, True):
+            bad = dict(b, v=v)
+            with self.assertRaises(s.SealingError):
+                s.JobKey.from_json(bad).validate(now=1798761600)
+
     def test_es256(self):
         e = V["jobKeyES256"]
         jk = s.JobKey.from_json(e["bundle"])

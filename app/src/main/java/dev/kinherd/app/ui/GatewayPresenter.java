@@ -206,6 +206,20 @@ public final class GatewayPresenter {
         }
     }
 
+    /**
+     * Whether the home screen asks the owner to choose recipes: the device is linked to a hub, automatic recipes are
+     * off (as after a first pairing) and no recipe for this device is applied or on its way, so nothing is installed
+     * until the owner taps Apply on one (or turns automatic recipes on).
+     */
+    public static boolean chooseRecipes(UiState s) {
+        if (!s.recipesVisible || !s.showEnableAutoApply) return false;
+        for (UiState.RecipeRow r : s.recipes) {
+            if (r.chip == UiState.RecipeChip.APPLIED || r.chip == UiState.RecipeChip.UPDATE || r.chip == UiState.RecipeChip.APPLYING
+                    || r.chip == UiState.RecipeChip.QUEUED) return false;
+        }
+        return true;
+    }
+
     static UiState.RecipeRow recipe(GatewayInput.RecipeIn r) {
         UiState.RecipeRow x = new UiState.RecipeRow();
         x.id = r.id; x.title = r.title; x.author = r.author; x.version = r.version;

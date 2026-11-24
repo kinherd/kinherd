@@ -131,6 +131,31 @@ public class GatewayPresenterTest {
         assertEquals(UiState.RecipeChip.QUEUED, GatewayPresenter.recipeChip(r));
     }
 
+    /** After a first pairing automatic recipes are off: the home screen asks the owner to choose recipes. */
+    @Test public void firstPairingAsksToChooseRecipes() {
+        GatewayInput in = paired("CONNECTED", false);
+        in.autoApplyRecipes = false; // what a first pairing leaves (ConfigEdits.autoApplyAfterPairing)
+        UiState s = GatewayPresenter.present(in, PairingProgress.IDLE);
+        assertTrue(s.showEnableAutoApply);
+        assertTrue("no recipe yet: the prompt says recipes will appear", GatewayPresenter.chooseRecipes(s));
+        GatewayInput.RecipeIn r = new GatewayInput.RecipeIn();
+        r.id = "r"; r.title = "Pixel GPU"; r.version = 2;
+        in.recipes.add(r);
+        assertTrue("an offered recipe not applied", GatewayPresenter.chooseRecipes(GatewayPresenter.present(in, PairingProgress.IDLE)));
+        r.outcome = "failed";
+        assertTrue("a failed one still needs a choice", GatewayPresenter.chooseRecipes(GatewayPresenter.present(in, PairingProgress.IDLE)));
+        r.outcome = null; r.activity = "queued";
+        assertFalse("chosen: queued", GatewayPresenter.chooseRecipes(GatewayPresenter.present(in, PairingProgress.IDLE)));
+        r.activity = null; r.outcome = "applied"; r.outcomeVersion = 2;
+        assertFalse("chosen: applied", GatewayPresenter.chooseRecipes(GatewayPresenter.present(in, PairingProgress.IDLE)));
+        r.outcome = null;
+        in.autoApplyRecipes = true;
+        assertFalse("automatic recipes on", GatewayPresenter.chooseRecipes(GatewayPresenter.present(in, PairingProgress.IDLE)));
+        GatewayInput local = new GatewayInput();
+        local.configured = true;
+        assertFalse("not linked to a hub", GatewayPresenter.chooseRecipes(GatewayPresenter.present(local, PairingProgress.IDLE)));
+    }
+
     @Test public void deviceCard() {
         GatewayInput.Device d = new GatewayInput.Device();
         d.manufacturer = "Google"; d.model = "Pixel 7 Pro"; d.ramMB = 12288; d.batteryPct = 80;

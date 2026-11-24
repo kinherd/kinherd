@@ -248,6 +248,7 @@
     <string name="section_models">Models</string>
     <string name="models_empty_title">No models yet</string>
     <string name="models_empty_body">Models arrive from your hub once a recipe for this device is applied.</string>
+    <string name="models_empty_choose">Choose a recipe under Recipes to install models on this device.</string>
     <string name="models_not_running">Model status appears when serving is on.</string>
     <string name="model_state_loaded">Loaded</string>
     <string name="model_state_loading">Loading</string>
@@ -265,6 +266,10 @@
     <string name="card_recipes">Recipes</string>
     <string name="recipes_explainer">Tested settings from your hub that tune models for this exact device.</string>
     <string name="recipes_empty">No recipes for this device yet.</string>
+    <string name="recipes_choose_chip">Choose</string>
+    <string name="recipes_choose_title">Choose recipes for this device</string>
+    <string name="recipes_choose_body">Automatic recipes are off, so nothing is installed until you choose. Tap Apply on a recipe below to install its models, or turn on Apply recipes automatically.</string>
+    <string name="recipes_choose_none">Automatic recipes are off, so nothing is installed until you choose. When your hub has a recipe for this device it appears here: tap Apply, or turn on Apply recipes automatically.</string>
     <string name="recipes_other">%1$d more for other devices</string>
     <string name="recipes_check">Check for recipes</string>
     <string name="recipes_enable_auto">Apply recipes automatically</string>

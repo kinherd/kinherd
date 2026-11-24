@@ -179,7 +179,8 @@ public final class HomeFragment extends BaseFragment {
         for (int i = 0; i < s.models.size(); i++) bindModel(box.getChildAt(i), s.models.get(i));
         if (s.models.isEmpty()) {
             boolean running = s.banner != UiState.Banner.PAUSED && s.banner != UiState.Banner.STARTING && s.banner != UiState.Banner.START_FAILED;
-            Ui.cardBody(models, running ? getString(R.string.models_empty_title) + "\n" + getString(R.string.models_empty_body)
+            Ui.cardBody(models, running ? getString(R.string.models_empty_title) + "\n"
+                    + getString(GatewayPresenter.chooseRecipes(s) ? R.string.models_empty_choose : R.string.models_empty_body)
                     : getString(R.string.models_not_running));
         } else {
             Ui.cardBody(models, null);
@@ -246,7 +247,16 @@ public final class HomeFragment extends BaseFragment {
         StringBuilder body = new StringBuilder();
         int keys = s.settings.keysPending; // nothing signed is accepted until a publisher key is trusted
         if (keys > 0) body.append(getResources().getQuantityString(R.plurals.keys_waiting, keys, keys)).append('\n');
-        body.append(s.recipes.isEmpty() ? getString(R.string.recipes_empty) : getString(R.string.recipes_explainer));
+        boolean choose = GatewayPresenter.chooseRecipes(s); // automatic recipes off (a first pairing): the owner chooses
+        Chip chip = Ui.cardChip(recipes);
+        if (choose) {
+            body.append(getString(R.string.recipes_choose_title)).append('\n')
+                    .append(getString(s.recipes.isEmpty() ? R.string.recipes_choose_none : R.string.recipes_choose_body));
+            if (chip != null) Ui.chip(chip, getString(R.string.recipes_choose_chip), UiState.Tone.WARN, 0);
+        } else {
+            body.append(s.recipes.isEmpty() ? getString(R.string.recipes_empty) : getString(R.string.recipes_explainer));
+            if (chip != null) chip.setVisibility(View.GONE);
+        }
         if (s.otherRecipes > 0) body.append('\n').append(getString(R.string.recipes_other, s.otherRecipes));
         if (s.recipeError != null) body.append('\n').append(s.recipeError);
         Ui.cardBody(recipes, body);

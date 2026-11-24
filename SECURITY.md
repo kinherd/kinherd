@@ -72,13 +72,14 @@ hub, node or installer runs or installs is trusted on the strength of TLS or the
   and nodes verify the signed manifest before they update.
 - To check a download by hand: `kinherd release verify-sums -pub publisher.pub DIR`, or with OpenSSL 3 as described
   in [docs/UPDATES.md](docs/UPDATES.md) ("Signed SHA256SUMS"); then `sha256sum -c SHA256SUMS`.
-- The project's publisher public keys and their keyIds will be published in the README and on the project site
-  with the first public release. Trust in a new key is added and old keys are retired only by signed trust updates,
-  so a device that already trusts the project key keeps verifying across a key change.
-- The keys in `server/seed/keys/` and the test fixtures are development keys for tests and local setups. Do not
-  trust them in production.
+- The project's publisher public key (`kinherd-release`, keyId `9f0a19140a5e6b4f`) and the Android signing
+  certificate are listed in [docs/RELEASE-KEYS.md](docs/RELEASE-KEYS.md), with how to verify a release. Trust in a
+  new key is added and old keys are retired only by signed trust updates, so a device that already trusts the
+  project key keeps verifying across a key change.
+- `server/seed/keys/dev-publisher.pub` (keyId `9f5f41fe560113f7`) and the test fixtures are development keys for
+  tests and local setups; hubs and `install.sh` do not trust the DEV key by default. Do not trust it in production.
 - Android APKs are signed with the project's app signing key: compare `apksigner verify --print-certs` with the
-  certificate fingerprint published with the release.
+  certificate SHA-256 in [docs/RELEASE-KEYS.md](docs/RELEASE-KEYS.md).
 
 A report that the signing or trust chain can be bypassed is always in scope and treated as high severity.
 

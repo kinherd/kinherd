@@ -359,9 +359,9 @@ uninstall (losing the app's data and pairing) and install again.
 
 | What | Where |
 |---|---|
-| Keystore | PKCS12, alias `aigw-release`, RSA 4096, valid until 2056; certificate SHA-256 `a9e6754206af53a18b41537980dbef1140cc385f6fd2a15c56a6bb40e74ceb03` |
-| CI copy | GitHub Actions secrets `ANDROID_RELEASE_KEYSTORE_B64` (the keystore, base64), `ANDROID_RELEASE_STORE_PASSWORD`, `ANDROID_RELEASE_KEY_ALIAS`, `ANDROID_RELEASE_KEY_PASSWORD` in the private repo. Secrets are write-only: they cannot be read back |
-| Offline copy | the maintainer's password manager. Generated on the Mac into `tools/secrets/android-release/` (git-ignored, mode 600) to be moved there; delete the local copy afterwards |
+| Keystore | PKCS12, alias `kinherd-release`; certificate SHA-256 `36a0428ab4eed259aaaa50af1c42f7e7032efd48488246b43eccb9960a07c1c2` (see [RELEASE-KEYS.md](RELEASE-KEYS.md)). Builds before the move to Kinherd used `aigw-release` (`a9e6754206af53a18b41537980dbef1140cc385f6fd2a15c56a6bb40e74ceb03`) |
+| CI copy | none: the public CI does not get the keystore, and `node-release.yml` then builds the release without APKs |
+| Offline copy | kept offline by the maintainer, who builds and signs the release APKs |
 
 - `node-release.yml` writes the keystore to the runner's temp directory, builds with `-PaigwRequireReleaseKey=true`
   (the build fails instead of falling back to a throwaway debug key), prints the signer's SHA-256 and deletes the file.

@@ -29,8 +29,8 @@ func TestResolve(t *testing.T) {
 		{name: "no trusted proxy: peer address, headers ignored", remote: "203.0.113.9:5555", xff: "1.2.3.4", cfip: "5.6.7.8", proto: "https", cf: true, want: "203.0.113.9"},
 		{name: "genuine Cloudflare hop: CF header honoured", remote: "10.1.2.3:80", xff: "198.51.100.7, 162.158.1.20", cfip: "198.51.100.7", proto: "https", cf: true, want: "198.51.100.7", https: true, proxy: true},
 		{name: "Cloudflare IPv6 hop: CF header honoured", remote: "10.1.2.3:80", xff: "2606:4700::1", cfip: "2001:db9::77", cf: true, want: "2001:db9::77", proxy: true},
-		{name: "spoofed CF header from LAN client via the proxy: ignored", remote: "10.1.2.3:80", xff: "192.168.10.50", cfip: "8.8.8.8", cf: true, want: "192.168.10.50", proxy: true},
-		{name: "spoofed CF header, client also fakes a left XFF entry", remote: "10.1.2.3:80", xff: "162.158.1.20, 192.168.10.50", cfip: "8.8.8.8", cf: true, want: "192.168.10.50", proxy: true},
+		{name: "spoofed CF header from LAN client via the proxy: ignored", remote: "10.1.2.3:80", xff: "192.168.77.50", cfip: "8.8.8.8", cf: true, want: "192.168.77.50", proxy: true},
+		{name: "spoofed CF header, client also fakes a left XFF entry", remote: "10.1.2.3:80", xff: "162.158.1.20, 192.168.77.50", cfip: "8.8.8.8", cf: true, want: "192.168.77.50", proxy: true},
 		{name: "CF disabled: Cloudflare hop is the client", remote: "10.1.2.3:80", xff: "198.51.100.7, 162.158.1.20", cfip: "198.51.100.7", cf: false, want: "162.158.1.20", proxy: true},
 		{name: "spoofed left XFF entry skipped", remote: "10.1.2.3:80", xff: "6.6.6.6, 198.51.100.7, 10.9.9.9", want: "198.51.100.7", proxy: true},
 		{name: "all trusted -> leftmost", remote: "10.1.2.3:80", xff: "10.0.0.7, 172.16.0.5", want: "10.0.0.7", proxy: true},
@@ -83,14 +83,14 @@ func TestLAN(t *testing.T) {
 		hdr               map[string]string
 		lan, cf           bool
 	}{
-		{name: "LAN client straight to the hub", remote: "192.168.10.78:5555", lan: true},
+		{name: "LAN client straight to the hub", remote: "192.168.77.78:5555", lan: true},
 		{name: "loopback", remote: "127.0.0.1:5555", lan: true},
 		{name: "IPv6 ULA", remote: "[fd00::5]:5555", lan: true},
 		{name: "link-local", remote: "[fe80::1]:5555", lan: true},
-		{name: "LAN client via the proxy", remote: "10.1.2.3:80", xff: "192.168.10.78", lan: true},
+		{name: "LAN client via the proxy", remote: "10.1.2.3:80", xff: "192.168.77.78", lan: true},
 		{name: "public client via the proxy", remote: "10.1.2.3:80", xff: "198.51.100.7"},
 		{name: "via Cloudflare", remote: "10.1.2.3:80", xff: "198.51.100.7, 162.158.1.20", hdr: map[string]string{"CF-Connecting-IP": "198.51.100.7"}, cf: true},
-		{name: "Cloudflare edge hop, CF-Connecting-IP claims a LAN address", remote: "10.1.2.3:80", xff: "162.158.1.20", hdr: map[string]string{"CF-Connecting-IP": "192.168.10.78"}, cf: true},
+		{name: "Cloudflare edge hop, CF-Connecting-IP claims a LAN address", remote: "10.1.2.3:80", xff: "162.158.1.20", hdr: map[string]string{"CF-Connecting-IP": "192.168.77.78"}, cf: true},
 		{name: "cloudflared on the LAN (private peer, CF headers)", remote: "192.168.50.9:5555", hdr: map[string]string{"CF-Ray": "8a-AMS", "CF-Connecting-IP": "198.51.100.7"}, cf: true},
 		{name: "Cdn-Loop cloudflare", remote: "192.168.50.9:5555", hdr: map[string]string{"Cdn-Loop": "cloudflare"}, cf: true},
 		{name: "CGNAT is not LAN", remote: "100.64.1.2:5555"},

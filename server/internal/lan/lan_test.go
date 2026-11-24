@@ -185,7 +185,7 @@ func TestListenAutoBindsOnlyLANAddresses(t *testing.T) {
 }
 
 func TestAllowedPeers(t *testing.T) {
-	for s, want := range map[string]bool{"192.168.10.78": true, "10.1.2.3": true, "172.20.0.4": true, "127.0.0.1": true, "::1": true,
+	for s, want := range map[string]bool{"192.168.77.78": true, "10.1.2.3": true, "172.20.0.4": true, "127.0.0.1": true, "::1": true,
 		"fd00::7": true, "fe80::1": true, "169.254.9.9": true, "8.8.8.8": false, "203.0.113.5": false, "100.64.1.1": false, "2001:db8::1": false} {
 		if got := Allowed(&net.TCPAddr{IP: net.ParseIP(s), Port: 1234}); got != want {
 			t.Errorf("Allowed(%s) = %v", s, got)

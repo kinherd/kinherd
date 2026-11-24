@@ -254,12 +254,12 @@ public class HubLinkTest {
     static final String PUB = "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=";
 
     @Test public void directAdvertisementAndTicketKeys() throws Exception {
-        backend.direct = new JSONObject().put("endpoints", new JSONArray().put("https://192.168.10.2:9443")).put("certSha256", "ab".repeat(32))
-                .put("subnets", new JSONArray().put("192.168.10.0/24"));
+        backend.direct = new JSONObject().put("endpoints", new JSONArray().put("https://192.168.77.2:9443")).put("certSha256", "ab".repeat(32))
+                .put("subnets", new JSONArray().put("192.168.77.0/24"));
         link.start();
         FakeSocket s = sockets.get(0);
         s.open();
-        assertEquals("https://192.168.10.2:9443", s.last().getJSONObject("direct").getJSONArray("endpoints").getString(0));
+        assertEquals("https://192.168.77.2:9443", s.last().getJSONObject("direct").getJSONArray("endpoints").getString(0));
         s.hub("{\"type\":\"welcome\",\"hub\":\"home-hub\",\"node\":\"phone\",\"heartbeatSec\":10,"
                 + "\"tickets\":{\"keyId\":\"56475aa75463474c\",\"publicKey\":\"" + PUB + "\"},"
                 + "\"ticketKeys\":[{\"keyId\":\"56475aa75463474c\",\"publicKey\":\"" + PUB + "\"}]}");
@@ -267,7 +267,7 @@ public class HubLinkTest {
         assertEquals(32, backend.keys.get(0).get("56475aa75463474c").length);
         assertEquals("phone", link.nodeName());
         timer.advance(10_000);
-        assertEquals("192.168.10.0/24", s.ofType("heartbeat").get(0).getJSONObject("direct").getJSONArray("subnets").getString(0));
+        assertEquals("192.168.77.0/24", s.ofType("heartbeat").get(0).getJSONObject("direct").getJSONArray("subnets").getString(0));
 
         // rotation frame
         s.hub("{\"type\":\"tickets\",\"tickets\":{\"keyId\":\"k2\",\"publicKey\":\"" + PUB + "\"},\"ticketKeys\":[{\"keyId\":\"k2\",\"publicKey\":\"" + PUB + "\"},"

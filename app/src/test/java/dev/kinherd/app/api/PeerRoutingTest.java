@@ -65,7 +65,7 @@ public class PeerRoutingTest {
             for (Map.Entry<String, String> e : headers.entrySet()) h.put(e.getKey().toLowerCase(Locale.ROOT), e.getValue());
             h.put("authorization", "Bearer " + p.token);
             if (body != null) h.put("content-length", String.valueOf(body.length));
-            ApiResponse r = apis.get(p.name).handle(new ApiRequest(method, path, h, "192.168.10.78", new ByteArrayInputStream(body == null ? new byte[0] : body)));
+            ApiResponse r = apis.get(p.name).handle(new ApiRequest(method, path, h, "192.168.77.78", new ByteArrayInputStream(body == null ? new byte[0] : body)));
             return new Response(r.status, r.body, r.headers().get("Retry-After"));
         }
     }
@@ -98,8 +98,8 @@ public class PeerRoutingTest {
     }
 
     @Before public void setUp() throws Exception {
-        Peer tvPeer = Peer.of("tv", "https://192.168.10.2:8443", PHONE_TO_TV, TV_CERT);
-        Peer phonePeer = Peer.of("phone", "https://192.168.10.78:8443", TV_TO_PHONE, PHONE_CERT);
+        Peer tvPeer = Peer.of("tv", "https://192.168.77.2:8443", PHONE_TO_TV, TV_CERT);
+        Peer phonePeer = Peer.of("phone", "https://192.168.77.78:8443", TV_TO_PHONE, PHONE_CERT);
         phonePeers = new PeerDirectory(List.of(tvPeer), wire, now::get);
         tvPeers = new PeerDirectory(List.of(phonePeer), wire, now::get);
         JSONObject phoneToks = new JSONObject().put(MAC, "mac").put(TV_TO_PHONE, "tv-gw")
@@ -128,7 +128,7 @@ public class PeerRoutingTest {
         byte[] b = body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8);
         if (body != null) { h.put("content-length", String.valueOf(b.length)); h.put("content-type", "image/jpeg"); }
         if (extra != null) h.putAll(extra);
-        return api.handle(new ApiRequest(method, path, h, "192.168.10.10", new ByteArrayInputStream(b)));
+        return api.handle(new ApiRequest(method, path, h, "192.168.77.10", new ByteArrayInputStream(b)));
     }
 
     private ApiResponse call(GatewayApi api, String method, String path, String token, String body) { return call(api, method, path, token, body, null); }
@@ -274,7 +274,7 @@ public class PeerRoutingTest {
     }
 
     @Test public void peersEndpointListsDiscoveredButUntrustedGateways() throws Exception {
-        discovered.found("mac-gw", "192.168.10.9", 8443, "mac", "0.3", "c".repeat(64));
+        discovered.found("mac-gw", "192.168.77.9", 8443, "mac", "0.3", "c".repeat(64));
         JSONObject o = json(call(phone, "GET", "/v1/peers", MAC, null));
         JSONObject p = o.getJSONArray("peers").getJSONObject(0);
         assertEquals("tv", p.getString("name"));

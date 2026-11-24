@@ -108,21 +108,21 @@ func directNodes(a routeAnswer) []string {
 
 func TestRouteCandidates(t *testing.T) {
 	e := newEnv(t, nil)
-	stop := e.directNode("phone", "", fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://phone.local:9443", "https://192.168.10.2:9443/"},
-		CertSha256: strings.ToUpper(certA[:2]) + ":" + certA[2:], Subnets: []string{"192.168.10.0/24"}}})
+	stop := e.directNode("phone", "", fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://phone.local:9443", "https://192.168.77.2:9443/"},
+		CertSha256: strings.ToUpper(certA[:2]) + ":" + certA[2:], Subnets: []string{"192.168.77.0/24"}}})
 	e.directNode("tv", "", fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://10.0.0.5:9443"}, CertSha256: certA,
 		Subnets: []string{"10.0.0.0/24"}}})
 	e.directNode("relay-only", "", fakenode.Options{})
-	e.directNode("other", "", fakenode.Options{Models: textModel(), Direct: &protocol.Direct{Endpoints: []string{"https://192.168.10.3"}, CertSha256: certA,
-		Subnets: []string{"192.168.10.0/24"}}})
+	e.directNode("other", "", fakenode.Options{Models: textModel(), Direct: &protocol.Direct{Endpoints: []string{"https://192.168.77.3"}, CertSha256: certA,
+		Subnets: []string{"192.168.77.0/24"}}})
 	// A pending node on the client's subnet is never a candidate.
 	a := pairWithCode(t, e, "pending-tv")
-	e.directNode("pending-tv", a.NodeToken, fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://192.168.10.9"}, CertSha256: certA,
-		Subnets: []string{"192.168.10.0/24"}}})
+	e.directNode("pending-tv", a.NodeToken, fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://192.168.77.9"}, CertSha256: certA,
+		Subnets: []string{"192.168.77.0/24"}}})
 
 	key := e.key("app", "client", []string{"stub-embed"}, 100000) // headroom for 2 × 100 reserved uses per call
 	far := []string{"X-Forwarded-For", "198.51.100.23"}           // not the nodes' public IP (127.0.0.1)
-	body := `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`
+	body := `{"model":"stub-embed","client":{"addrs":["192.168.77.78"]}}`
 
 	// From another public IP (cross-site): asserting a LAN address is not enough.
 	r, ans := e.route(key, body, far...)
@@ -140,7 +140,7 @@ func TestRouteCandidates(t *testing.T) {
 	// Same site (the route comes from the nodes' public IP): the subnet match first, then the same-site node;
 	// only endpoints inside the node's matching subnet (never host names).
 	_, ans = e.route(key, body)
-	if got := strings.Join(directNodes(ans), ","); got != "phone|subnet|https://192.168.10.2:9443,tv|site|https://10.0.0.5:9443" {
+	if got := strings.Join(directNodes(ans), ","); got != "phone|subnet|https://192.168.77.2:9443,tv|site|https://10.0.0.5:9443" {
 		t.Fatalf("same site: %s", got)
 	}
 	if last := ans.Candidates[len(ans.Candidates)-1]; last.Type != "relay" {
@@ -192,7 +192,7 @@ func TestRouteCandidates(t *testing.T) {
 		t.Fatalf("unknown version: %d", r.status)
 	}
 	// Scope: a model outside the key's scope looks missing.
-	if r, _ := e.route(key, `{"model":"stub-text","client":{"addrs":["192.168.10.78"]}}`, far...); r.status != 404 || errCode(t, r) != "model_not_found" {
+	if r, _ := e.route(key, `{"model":"stub-text","client":{"addrs":["192.168.77.78"]}}`, far...); r.status != 404 || errCode(t, r) != "model_not_found" {
 		t.Fatalf("out of scope: %d %s", r.status, r.body)
 	}
 	// Only client keys get tickets; bad bodies are 400.
@@ -213,10 +213,10 @@ func TestRouteCandidates(t *testing.T) {
 
 	// Direct endpoints are shown to the admin only, not to nodes:read client keys.
 	reader := e.key("reader", "client", []string{"*", ScopeNodesRead}, 0)
-	if r := e.do("GET", "/v1/nodes", reader, nil); strings.Contains(string(r.body), "192.168.10.2") || strings.Contains(string(r.body), `"direct"`) {
+	if r := e.do("GET", "/v1/nodes", reader, nil); strings.Contains(string(r.body), "192.168.77.2") || strings.Contains(string(r.body), `"direct"`) {
 		t.Fatalf("nodes:read sees direct endpoints: %s", r.body)
 	}
-	if r := e.do("GET", "/v1/nodes", adminKey, nil); !strings.Contains(string(r.body), "https://192.168.10.2:9443") {
+	if r := e.do("GET", "/v1/nodes", adminKey, nil); !strings.Contains(string(r.body), "https://192.168.77.2:9443") {
 		t.Fatalf("admin does not see direct endpoints: %s", r.body)
 	}
 
@@ -231,11 +231,11 @@ func TestRouteCandidates(t *testing.T) {
 // direct.allowCrossSite: a subnet match from another public IP is offered; a site-only match needs the site.
 func TestRouteAllowCrossSite(t *testing.T) {
 	e := newEnv(t, func(c *config.Config) { c.Direct.AllowCrossSite = true })
-	e.directNode("phone", "", fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://192.168.10.2:9443", "https://10.9.0.2:9443"},
-		CertSha256: certA, Subnets: []string{"192.168.10.0/24", "10.9.0.0/24"}}})
+	e.directNode("phone", "", fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://192.168.77.2:9443", "https://10.9.0.2:9443"},
+		CertSha256: certA, Subnets: []string{"192.168.77.0/24", "10.9.0.0/24"}}})
 	key := e.key("app", "client", []string{"*"}, 0)
-	_, ans := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`, "X-Forwarded-For", "198.51.100.23")
-	if got := strings.Join(directNodes(ans), ","); got != "phone|subnet|https://192.168.10.2:9443" {
+	_, ans := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.77.78"]}}`, "X-Forwarded-For", "198.51.100.23")
+	if got := strings.Join(directNodes(ans), ","); got != "phone|subnet|https://192.168.77.2:9443" {
 		t.Fatalf("cross-site subnet match: %s", got)
 	}
 	_, ans = e.route(key, `{"model":"stub-embed","client":{"addrs":["172.16.0.4"]}}`, "X-Forwarded-For", "198.51.100.23")
@@ -247,12 +247,12 @@ func TestRouteAllowCrossSite(t *testing.T) {
 func TestDirectUsageIngest(t *testing.T) {
 	e := newEnv(t, nil)
 	out := make(chan any, 4)
-	e.directNode("phone", "", fakenode.Options{Outbox: out, Direct: &protocol.Direct{Endpoints: []string{"https://192.168.10.2:9443"}, CertSha256: certA,
-		Subnets: []string{"192.168.10.0/24"}}})
-	e.directNode("tv", "", fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://192.168.10.3:9443"}, CertSha256: certA,
-		Subnets: []string{"192.168.10.0/24"}}})
+	e.directNode("phone", "", fakenode.Options{Outbox: out, Direct: &protocol.Direct{Endpoints: []string{"https://192.168.77.2:9443"}, CertSha256: certA,
+		Subnets: []string{"192.168.77.0/24"}}})
+	e.directNode("tv", "", fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://192.168.77.3:9443"}, CertSha256: certA,
+		Subnets: []string{"192.168.77.0/24"}}})
 	key := e.key("app", "client", []string{"*"}, 0)
-	_, ans := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`)
+	_, ans := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.77.78"]}}`)
 	var phoneJti, tvJti string
 	for _, c := range ans.Candidates {
 		if c.Type != "direct" {
@@ -273,7 +273,7 @@ func TestDirectUsageIngest(t *testing.T) {
 	}
 	at := time.Now().Add(-2 * time.Second).Unix()
 	out <- protocol.DirectUsage{Type: protocol.TypeDirectUse, Items: []protocol.DirectUsageItem{
-		{Jti: phoneJti, Sub: "1", Model: "stub-embed", Status: 200, MS: 41, Bytes: 1234, At: json.RawMessage(itoa64(at)), IP: "192.168.10.78"},
+		{Jti: phoneJti, Sub: "1", Model: "stub-embed", Status: 200, MS: 41, Bytes: 1234, At: json.RawMessage(itoa64(at)), IP: "192.168.77.78"},
 		{Jti: phoneJti, Model: "stub-embed", Status: 200, MS: 41, Bytes: 1234},  // duplicate
 		{Jti: tvJti, Model: "stub-embed", Status: 200, MS: 5},                   // issued to another node
 		{Jti: strings.Repeat("0", 32), Model: "stub-embed", Status: 200, MS: 5}, // never issued
@@ -299,7 +299,7 @@ func TestDirectUsageIngest(t *testing.T) {
 		switch x.Source {
 		case store.SourceDirect:
 			direct++
-			if x.Node != "phone" || x.Status != 200 || x.MS != 41 || x.BytesIn != 1234 || x.RequestID != phoneJti || x.IP != "192.168.10.78" ||
+			if x.Node != "phone" || x.Status != 200 || x.MS != 41 || x.BytesIn != 1234 || x.RequestID != phoneJti || x.IP != "192.168.77.78" ||
 				x.Endpoint != "/v1/models/stub-embed/run" || x.Time.Unix() != at {
 				t.Fatalf("direct entry %+v", x)
 			}
@@ -337,7 +337,7 @@ func TestDirectUsageIngest(t *testing.T) {
 	if !strings.Contains(page, "Direct") || !strings.Contains(page, "Tickets") {
 		t.Fatalf("usage page lacks the direct split: %s", page)
 	}
-	if _, page, _ := b.get("/admin/nodes"); !strings.Contains(page, "https://192.168.10.2:9443") || !strings.Contains(page, certA) {
+	if _, page, _ := b.get("/admin/nodes"); !strings.Contains(page, "https://192.168.77.2:9443") || !strings.Contains(page, certA) {
 		t.Fatalf("nodes page lacks direct endpoints")
 	}
 }
@@ -348,9 +348,9 @@ func TestTicketQuotaAndRateLimit(t *testing.T) {
 	e := newEnv(t, nil)
 	out := make(chan any, 4)
 	for _, n := range []string{"phone", "tv"} {
-		ip := map[string]string{"phone": "192.168.10.2", "tv": "192.168.10.3"}[n]
+		ip := map[string]string{"phone": "192.168.77.2", "tv": "192.168.77.3"}[n]
 		o := fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://" + ip + ":9443"}, CertSha256: certA,
-			Subnets: []string{"192.168.10.0/24"}}}
+			Subnets: []string{"192.168.77.0/24"}}}
 		if n == "phone" {
 			o.Outbox = out
 		}
@@ -360,7 +360,7 @@ func TestTicketQuotaAndRateLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`
+	body := `{"model":"stub-embed","client":{"addrs":["192.168.77.78"]}}`
 	// The route call is one request; the two tickets share what is left (2) and each gets 1 use, reserved now.
 	r, a := e.route(secret, body)
 	if r.status != 200 || len(directNodes(a)) != 2 || a.Candidates[0].Uses != 0 || a.Reusable {
@@ -448,8 +448,8 @@ func TestTicketQuotaAndRateLimit(t *testing.T) {
 	}
 	// direct.ticketUses bounds the uses.
 	e2 := newEnv(t, func(c *config.Config) { c.Direct.TicketUses = 5 })
-	e2.directNode("phone", "", fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://192.168.10.2:9443"}, CertSha256: certA,
-		Subnets: []string{"192.168.10.0/24"}}})
+	e2.directNode("phone", "", fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://192.168.77.2:9443"}, CertSha256: certA,
+		Subnets: []string{"192.168.77.0/24"}}})
 	if _, a := e2.route(e2.key("app", "client", []string{"*"}, 0), body); len(a.Candidates) != 2 || a.Candidates[0].Uses != 5 {
 		t.Fatalf("ticketUses 5: %+v", a.Candidates)
 	}
@@ -460,7 +460,7 @@ func TestTicketKeysWelcomeAndRotation(t *testing.T) {
 	welcomed := make(chan protocol.Welcome, 1)
 	frames := make(chan protocol.Tickets, 1)
 	e.directNode("phone", "", fakenode.Options{
-		Direct:    &protocol.Direct{Endpoints: []string{"https://192.168.10.2:9443"}, CertSha256: certA, Subnets: []string{"192.168.10.0/24"}},
+		Direct:    &protocol.Direct{Endpoints: []string{"https://192.168.77.2:9443"}, CertSha256: certA, Subnets: []string{"192.168.77.0/24"}},
 		OnWelcome: func(w protocol.Welcome) { welcomed <- w },
 		OnFrame: func(typ string, data []byte) {
 			var tk protocol.Tickets
@@ -490,7 +490,7 @@ func TestTicketKeysWelcomeAndRotation(t *testing.T) {
 		t.Fatalf("tickets frame %+v", tk)
 	}
 	key := e.key("app", "client", []string{"*"}, 0)
-	_, ans := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`)
+	_, ans := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.77.78"]}}`)
 	p, _, _, err := ticket.Parse(ans.Candidates[0].Ticket)
 	if err != nil || p.Kid != tk.Tickets.KeyID {
 		t.Fatalf("new tickets not signed with the new key: %v %s", err, p.Kid)
@@ -506,11 +506,11 @@ func TestDirectDisabled(t *testing.T) {
 	e := newEnv(t, func(c *config.Config) { c.Direct.Enabled = false })
 	welcomed := make(chan protocol.Welcome, 1)
 	e.directNode("phone", "", fakenode.Options{OnWelcome: func(w protocol.Welcome) { welcomed <- w },
-		Direct: &protocol.Direct{Endpoints: []string{"https://192.168.10.2:9443"}, CertSha256: certA, Subnets: []string{"192.168.10.0/24"}}})
+		Direct: &protocol.Direct{Endpoints: []string{"https://192.168.77.2:9443"}, CertSha256: certA, Subnets: []string{"192.168.77.0/24"}}})
 	if w := <-welcomed; w.Tickets != nil || len(w.TicketKeys) != 0 {
 		t.Fatalf("welcome carries ticket keys with direct off: %+v", w)
 	}
-	_, ans := e.route(e.key("app", "client", []string{"*"}, 0), `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`)
+	_, ans := e.route(e.key("app", "client", []string{"*"}, 0), `{"model":"stub-embed","client":{"addrs":["192.168.77.78"]}}`)
 	if len(ans.Candidates) != 1 || ans.Candidates[0].Type != "relay" || ans.DirectUnavailable != "disabled" {
 		t.Fatalf("candidates with direct off: %+v", ans)
 	}
@@ -527,9 +527,9 @@ func TestRouteSteadyClientKeepsDirectTickets(t *testing.T) {
 	out := make(chan any, 16)
 	// The customer's own TV: free direct tickets (another account's device would be relay only).
 	e.directNode("living-room-tv", e.ownerKey("living-room-tv", "node", bob), fakenode.Options{Outbox: out,
-		Direct: &protocol.Direct{Endpoints: []string{"https://192.168.10.3:9443"}, CertSha256: certA, Subnets: []string{"192.168.10.0/24"}}})
+		Direct: &protocol.Direct{Endpoints: []string{"https://192.168.77.3:9443"}, CertSha256: certA, Subnets: []string{"192.168.77.0/24"}}})
 	key := e.ownerKey("customer-app", "client", bob) // default 120 requests/min
-	body := `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`
+	body := `{"model":"stub-embed","client":{"addrs":["192.168.77.78"]}}`
 	directUses := func() int {
 		e.st.Flush()
 		en, _, _ := e.st.AuditPage(200, 0, "customer-app", "")
@@ -595,8 +595,8 @@ func TestSameSite(t *testing.T) {
 	if e, l := sameSite(netip.Addr{}, a("203.0.113.7")); e || l {
 		t.Fatal("unknown node address matched")
 	}
-	dn := nodes.DirectNode{Name: "tv", RemoteIP: "2001:db8:1:2:aaaa::1", Direct: protocol.Direct{Endpoints: []string{"https://192.168.10.3:9443"}},
-		Subnets: []netip.Prefix{netip.MustParsePrefix("192.168.10.0/24")}, Hosts: []netip.Addr{a("192.168.10.3")}}
+	dn := nodes.DirectNode{Name: "tv", RemoteIP: "2001:db8:1:2:aaaa::1", Direct: protocol.Direct{Endpoints: []string{"https://192.168.77.3:9443"}},
+		Subnets: []netip.Prefix{netip.MustParsePrefix("192.168.77.0/24")}, Hosts: []netip.Addr{a("192.168.77.3")}}
 	// A shared /64 alone (e.g. a hosting or hotel network) must not reveal the node's LAN endpoints.
 	if m, _ := directMatch(dn, nil, a("2001:db8:1:2:1234::9"), false); m != "" {
 		t.Fatalf("/64 alone matched: %q", m)
@@ -605,10 +605,10 @@ func TestSameSite(t *testing.T) {
 		t.Fatalf("/64 with an address outside the node's subnets matched: %q", m)
 	}
 	// Same /64 plus a client address inside the node's advertised subnet: a subnet match.
-	if m, near := directMatch(dn, []netip.Addr{a("192.168.10.9")}, a("2001:db8:1:2:1234::9"), false); m != matchSubnet || !near[0] {
+	if m, near := directMatch(dn, []netip.Addr{a("192.168.77.9")}, a("2001:db8:1:2:1234::9"), false); m != matchSubnet || !near[0] {
 		t.Fatalf("ipv6 link + subnet: %q %v", m, near)
 	}
-	if m, _ := directMatch(dn, []netip.Addr{a("192.168.10.9")}, a("2001:db8:9:2::9"), false); m != "" {
+	if m, _ := directMatch(dn, []netip.Addr{a("192.168.77.9")}, a("2001:db8:9:2::9"), false); m != "" {
 		t.Fatalf("other site matched: %q", m)
 	}
 }

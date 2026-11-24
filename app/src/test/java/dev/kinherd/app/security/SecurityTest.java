@@ -72,7 +72,7 @@ public class SecurityTest {
     }
 
     @Test public void privateAddresses() {
-        for (String ip : new String[]{"192.168.10.2", "10.0.0.1", "172.16.5.5", "127.0.0.1", "169.254.1.1", "fe80::1", "fd12::1", "::1"})
+        for (String ip : new String[]{"192.168.77.2", "10.0.0.1", "172.16.5.5", "127.0.0.1", "169.254.1.1", "fe80::1", "fd12::1", "::1"})
             assertTrue(ip, NetworkPolicy.isPrivateAddress(ip));
         for (String ip : new String[]{"8.8.8.8", "172.32.0.1", "2001:db8::1", "", null, "localhost", "example.com"})
             assertFalse(String.valueOf(ip), NetworkPolicy.isPrivateAddress(ip));

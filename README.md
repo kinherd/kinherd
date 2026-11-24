@@ -117,7 +117,7 @@ Errors a node returns (for example `busy` with `Retry-After`) are passed through
 ### curl
 
 ```sh
-GW=https://192.168.10.78:8443; TOK=$(cat tools/secrets/mac.token); CRT=tools/secrets/gateway.crt
+GW=https://192.0.2.78:8443; TOK=$(cat tools/secrets/mac.token); CRT=tools/secrets/gateway.crt
 curl --cacert $CRT $GW/livez
 curl --cacert $CRT -H "Authorization: Bearer $TOK" $GW/health
 curl --cacert $CRT -H "Authorization: Bearer $TOK" $GW/v1/models
@@ -297,7 +297,7 @@ a node token the hub issued (`{"client": "tv", "node": true}` in the hub's token
 start-up and every 30 s the node sends `POST /v1/nodes/register` over HTTPS pinned to the hub:
 
 ```json
-{"name": "Living Room TV", "url": "https://192.168.10.2:9443", "certSha256": "<node cert>", "callbackToken": "<64 hex>",
+{"name": "Living Room TV", "url": "https://192.0.2.2:9443", "certSha256": "<node cert>", "callbackToken": "<64 hex>",
  "models": [{"id","version","task","backend",…}], "capacity": {"memoryBudgetMB","memoryUsedMB","queueSize","cpus"}, "version": "0.2-nnapi"}
 ```
 
@@ -419,7 +419,7 @@ Hub (the phone), with the TV registering itself, or listed statically:
     "<64 hex>": "mac",
     "<64 hex, tools/secrets/tv-node.token>": {"client": "tv", "node": true}
   },
-  "_static_alternative": "\"nodes\": [{\"name\": \"tv\", \"url\": \"https://192.168.10.2:9443\", \"token\": \"<a hub token on the TV>\", \"certSha256\": \"<tv.crt.sha256>\"}]"
+  "_static_alternative": "\"nodes\": [{\"name\": \"tv\", \"url\": \"https://192.0.2.2:9443\", \"token\": \"<a hub token on the TV>\", \"certSha256\": \"<tv.crt.sha256>\"}]"
 }
 ```
 
@@ -448,7 +448,7 @@ Model node (the TV) of a LAN hub on the phone, self-registering over HTTPS:
 ```json
 {
   "name": "Living Room TV", "role": "node", "port": 9443, "keystore_password": "…",
-  "hub": {"url": "https://192.168.10.78:8443", "token": "<the same tv-node token>", "certSha256": "<gateway.crt.sha256 of the phone>",
+  "hub": {"url": "https://192.0.2.78:8443", "token": "<the same tv-node token>", "certSha256": "<gateway.crt.sha256 of the phone>",
           "transport": "https"},
   "memoryBudgetMB": 300
 }

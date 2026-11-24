@@ -16,7 +16,7 @@ import java.util.Collections;
 import java.util.List;
 
 public class EgressAndDiscoveryTest {
-    static final Peer TV = Peer.of("tv", "https://192.168.10.2:9443", "p".repeat(40), "a".repeat(64));
+    static final Peer TV = Peer.of("tv", "https://192.168.77.2:9443", "p".repeat(40), "a".repeat(64));
 
     @Test public void nodeRequestsGoThroughTheBoundNetwork() throws Exception {
         HttpsPeerTransport t = new HttpsPeerTransport();
@@ -26,7 +26,7 @@ public class EgressAndDiscoveryTest {
         assertTrue(t.bound());
         try { t.send(TV, "GET", "/v1/models", Collections.emptyMap(), null, 1000); fail(); }
         catch (IOException e) { assertEquals("bound network used", e.getMessage()); }
-        assertEquals("https://192.168.10.2:9443/v1/models", opened.get(0).toString());
+        assertEquals("https://192.168.77.2:9443/v1/models", opened.get(0).toString());
         t.bindTo(null);
         assertFalse(t.bound());
     }
@@ -34,8 +34,8 @@ public class EgressAndDiscoveryTest {
     @Test public void nodesAreListedByKindAndDropOutOnceKnown() throws Exception {
         List<Peer> known = new ArrayList<>();
         DiscoveredGateways d = new DiscoveredGateways(() -> known);
-        d.found(DiscoveredGateways.NODE, "Living Room TV", "192.168.10.2", 9443, "Living Room TV", "0.3", "a".repeat(64));
-        d.found(DiscoveredGateways.HUB, "Living Room TV", "192.168.10.9", 8443, "other hub", "0.3", "c".repeat(64));
+        d.found(DiscoveredGateways.NODE, "Living Room TV", "192.168.77.2", 9443, "Living Room TV", "0.3", "a".repeat(64));
+        d.found(DiscoveredGateways.HUB, "Living Room TV", "192.168.77.9", 8443, "other hub", "0.3", "c".repeat(64));
         assertEquals(2, d.list().size());
         assertEquals("node", d.json().getJSONObject(0).getString("kind"));
         known.add(TV);                       // e.g. it registered with this hub

@@ -88,7 +88,7 @@ unreachable gateway does not cost a connect timeout on every call.
 ```java
 GatewayClient gw = GatewayClient.builder(context)
         .addHub("https://hub.example.com", hubToken)                      // the only gateway a client knows
-        // LAN-only alternative: .addHub("https://192.168.10.78:8443", hubToken, hubCertPem)
+        // LAN-only alternative: .addHub("https://192.0.2.78:8443", hubToken, hubCertPem)
         .requireVersion("clip-l14-336", "1")
         .gatewaySigner("<sha-256 of the gateway's signing cert>")         // optional; default = same signer as this app
         .timeouts(3_000, 30_000)                                          // connect/bind, read/call

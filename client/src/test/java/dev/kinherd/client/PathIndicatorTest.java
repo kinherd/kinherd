@@ -58,7 +58,7 @@ public class PathIndicatorTest {
     }
 
     @Test public void directPathFromCandidateOrUrl() throws Exception {
-        assertEquals("direct-lan", DirectClient.pathOfUrl("https://192.168.10.2:9443"));
+        assertEquals("direct-lan", DirectClient.pathOfUrl("https://192.168.77.2:9443"));
         assertEquals("direct-lan", DirectClient.pathOfUrl("https://10.0.0.5:9443/"));
         assertEquals("direct-lan", DirectClient.pathOfUrl("https://[fd00::5]:9443"));
         assertEquals("direct-lan", DirectClient.pathOfUrl("https://[fe80::1]:9443"));
@@ -66,7 +66,7 @@ public class PathIndicatorTest {
         assertEquals("direct-public", DirectClient.pathOfUrl("https://phone.local:9443"));   // never resolved
         assertEquals("direct-public", DirectClient.pathOfUrl("https://[2001:db8::1]:9443"));
 
-        JSONObject c = DirectClientTest.cand("tv", "https://192.168.10.2:9443", DirectClientTest.PIN_A, "T1").put("path", "direct-public");
+        JSONObject c = DirectClientTest.cand("tv", "https://192.168.77.2:9443", DirectClientTest.PIN_A, "T1").put("path", "direct-public");
         String answer = DirectClientTest.route(c, DirectClientTest.cand("tv2", "https://10.0.0.2:9443", DirectClientTest.PIN_B, "T2"));
         List<DirectClient.Candidate> cs = DirectClient.parse(answer);
         assertEquals("direct-public", cs.get(0).path);   // the hub's word
@@ -75,15 +75,15 @@ public class PathIndicatorTest {
 
     @Test public void directResultIsLocal() throws Exception {
         AtomicLong now = new AtomicLong(1_767_225_600_000L);
-        String answer = DirectClientTest.route(DirectClientTest.cand("tv", "https://192.168.10.2:9443", DirectClientTest.PIN_A, "T1").put("path", "direct-lan"));
+        String answer = DirectClientTest.route(DirectClientTest.cand("tv", "https://192.168.77.2:9443", DirectClientTest.PIN_A, "T1").put("path", "direct-lan"));
         DirectClient.Hub hub = new DirectClient.Hub() {
             @Override public String label() { return "https://ai.example.com"; }
             @Override public String route(String body) { return answer; }
         };
         DirectClient.NodeCaller node = (url, pin, ticket, receipt, model, jpeg, connectMs, readMs) ->
                 new Result(new float[]{1, 0}, null, model, "1", "npu", "tv", null, Path.DIRECT, url, 7);
-        DirectClient d = new DirectClient(List.of(hub), node, b -> new byte[]{1}, () -> new DirectClient.LocalNet(List.of("192.168.10.78"),
-                List.of("192.168.10.0/24")), now::get, 300, 30_000);
+        DirectClient d = new DirectClient(List.of(hub), node, b -> new byte[]{1}, () -> new DirectClient.LocalNet(List.of("192.168.77.78"),
+                List.of("192.168.77.0/24")), now::get, 300, 30_000);
         Result r = d.run("clip", null, null, new java.util.ArrayList<>(), null);
         assertEquals(Path.DIRECT, r.path());
         assertEquals("direct-lan", r.pathDetail());

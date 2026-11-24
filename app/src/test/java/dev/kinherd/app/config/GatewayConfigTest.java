@@ -69,7 +69,7 @@ public class GatewayConfigTest {
 
     @Test public void peers() throws Exception {
         String peerTok = "q".repeat(40);
-        org.json.JSONArray ps = new org.json.JSONArray().put(new JSONObject().put("name", "tv").put("url", "https://192.168.10.2:8443")
+        org.json.JSONArray ps = new org.json.JSONArray().put(new JSONObject().put("name", "tv").put("url", "https://192.168.77.2:8443")
                 .put("token", peerTok).put("certSha256", "a".repeat(64)).put("_note", "living room"));
         GatewayConfig c = GatewayConfig.parse(minimal().put("name", "phone").put("peers", ps).toString(), "Pixel");
         assertEquals(1, c.nodes.size());
@@ -79,7 +79,7 @@ public class GatewayConfigTest {
 
         assertTrue(error(minimal().put("peers", "tv")).startsWith("peers:"));
         String e = error(minimal().put("peers", new org.json.JSONArray().put(new JSONObject().put("name", "tv")
-                .put("url", "https://192.168.10.2:8443").put("token", "short-" + "x".repeat(10)).put("certSha256", "a".repeat(64)))));
+                .put("url", "https://192.168.77.2:8443").put("token", "short-" + "x".repeat(10)).put("certSha256", "a".repeat(64)))));
         assertTrue(e, e.startsWith("peers[0].token"));
         assertFalse(e.contains("short-"));
         assertTrue(error(minimal().put("name", "tv").put("peers", ps)).contains("own name"));
@@ -90,11 +90,11 @@ public class GatewayConfigTest {
     }
 
     static JSONObject hubBlock() throws Exception {
-        return new JSONObject().put("url", "https://192.168.10.78:8443").put("token", "n".repeat(40)).put("certSha256", "b".repeat(64));
+        return new JSONObject().put("url", "https://192.168.77.78:8443").put("token", "n".repeat(40)).put("certSha256", "b".repeat(64));
     }
 
     static org.json.JSONArray oneNode() throws Exception {
-        return new org.json.JSONArray().put(new JSONObject().put("name", "tv").put("url", "https://192.168.10.2:9443")
+        return new org.json.JSONArray().put(new JSONObject().put("name", "tv").put("url", "https://192.168.77.2:9443")
                 .put("token", "p".repeat(40)).put("certSha256", "a".repeat(64)));
     }
 
@@ -114,7 +114,7 @@ public class GatewayConfigTest {
         JSONObject o = new JSONObject().put("keystore_password", "pw").put("role", "node").put("hub", hubBlock().put("transport", "https"));
         GatewayConfig c = GatewayConfig.parse(o.toString(), "TV");
         assertEquals(GatewayConfig.Role.NODE, c.role);
-        assertEquals("https://192.168.10.78:8443", c.hub.url);
+        assertEquals("https://192.168.77.78:8443", c.hub.url);
         assertEquals(0, c.tokens.size());
         assertTrue(c.nodes.isEmpty());
         assertTrue(c.warnings.isEmpty());

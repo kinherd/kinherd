@@ -50,7 +50,7 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public class RolesTest {
     static final String MAC = "m".repeat(40), TV_NODE = "n".repeat(40), STATIC_HUB = "s".repeat(40), CALLBACK = "c".repeat(64);
-    static final String PHONE_IP = "192.168.10.78", TV_IP = "192.168.10.2", MAC_IP = "192.168.10.10";
+    static final String PHONE_IP = "192.168.77.78", TV_IP = "192.168.77.2", MAC_IP = "192.168.77.10";
     static final String PHONE_CERT = "b".repeat(64), TV_CERT = "a".repeat(64);
     static final String HUB_URL = "https://" + PHONE_IP + ":8443", TV_URL = "https://" + TV_IP + ":9443";
 
@@ -247,7 +247,7 @@ public class RolesTest {
                 .put("models", new JSONArray()).toString();
         assertEquals(200, call(phone, TV_IP, "POST", NodeRegistrar.PATH, TV_NODE, good).status);
         // The URL must point back at the registering address (a node cannot send the hub elsewhere).
-        ApiResponse r = call(phone, "192.168.10.99", "POST", NodeRegistrar.PATH, TV_NODE, good);
+        ApiResponse r = call(phone, "192.168.77.99", "POST", NodeRegistrar.PATH, TV_NODE, good);
         assertEquals(400, r.status);
         assertTrue(r.body.contains("url"));
         String noPin = new JSONObject(good).put("certSha256", "zz").toString();
@@ -263,7 +263,7 @@ public class RolesTest {
     @Test public void registeredNodeCannotTakeOverAConfiguredOne() throws Exception {
         PeerDirectory withStatic = new PeerDirectory(List.of(Peer.of("tv", TV_URL, STATIC_HUB, TV_CERT)), wire, now::get);
         assertTrue(withStatic.register(Peer.of("tv", TV_URL, CALLBACK, TV_CERT), List.of(), null).contains("configured statically"));
-        assertEquals(null, withStatic.register(Peer.of("pi", "https://192.168.10.5:8443", CALLBACK, TV_CERT), List.of(), null));
+        assertEquals(null, withStatic.register(Peer.of("pi", "https://192.168.77.5:8443", CALLBACK, TV_CERT), List.of(), null));
         assertEquals(2, withStatic.snapshot().size());
         assertFalse(withStatic.snapshot().get(0).registered);
     }

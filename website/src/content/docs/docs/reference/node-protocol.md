@@ -63,7 +63,7 @@ Authorization: Bearer <node token>
   probe is logged and ignored, never a reason to refuse the hello. Older hubs ignore the field. `device` stays the
   matching fingerprint, the probe is extra detail.
 - `direct` (optional): the node's LAN HTTPS endpoints for direct connections,
-  `{"endpoints":["https://<lan-ip>:9443"],"certSha256":"<64 hex of the DER cert>","subnets":["<lan-ip>/24"]}`
+  `{"endpoints":["https://192.0.2.2:9443"],"certSha256":"<64 hex of the DER cert>","subnets":["192.0.2.0/24"]}`
   (DIRECT.md).
 - `protections` (optional): the owner protections this node enforces and whether it serves now, see *Owner
   protections* below. Older hubs ignore it; a hub with the marketplace on offers a node's listings to other owners

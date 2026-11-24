@@ -44,8 +44,8 @@ next welcome, and until then its tickets fail with an unknown `kid` and clients 
 A node that serves HTTPS on the LAN adds `direct` to its `hello` and `heartbeat` frames:
 
 ```json
-"direct": {"endpoints": ["https://192.168.10.2:9443"], "certSha256": "<64 hex: SHA-256 of the DER certificate>",
-           "subnets": ["192.168.10.0/24"]}
+"direct": {"endpoints": ["https://192.0.2.2:9443"], "certSha256": "<64 hex: SHA-256 of the DER certificate>",
+           "subnets": ["192.0.2.0/24"]}
 ```
 
 - `endpoints`: 1–8 `https://` URLs (no path, query or credentials), reachable from the LAN.
@@ -62,7 +62,7 @@ A node that serves HTTPS on the LAN adds `direct` to its `hello` and `heartbeat`
 POST /v1/route
 Authorization: Bearer <client key>
 {"model": "clip-l14-336", "version": "1", "preference": "balanced", "maxPrice": 0.02,
- "client": {"addrs": ["192.168.10.78"], "subnets": ["192.168.10.0/24"]}}
+ "client": {"addrs": ["192.0.2.78"], "subnets": ["192.0.2.0/24"]}}
 ```
 
 - `model` (required), `version` (optional: only nodes with that version are candidates), `client.addrs` (the
@@ -91,7 +91,7 @@ Authorization: Bearer <client key>
 ```json
 {"model": {"id": "clip-l14-336", "version": "1"}, "reusable": true,
  "candidates": [
-   {"type": "direct", "node": "pixel-7-pro", "url": "https://192.168.10.2:9443", "certSha256": "…",
+   {"type": "direct", "node": "pixel-7-pro", "url": "https://192.0.2.2:9443", "certSha256": "…",
     "ticket": "<compact token>", "expiresAt": "2026-11-18T10:01:00Z", "match": "subnet", "uses": 100,
     "price": {"credits": 0, "listing": null, "own": true}, "path": "direct-lan"},
    {"type": "relay", "url": "https://hub.example.com/v1/models/clip-l14-336/run", "price": {"credits": 0, "listing": null, "own": true},

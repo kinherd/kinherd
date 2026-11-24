@@ -92,10 +92,10 @@ func TestAddDeviceShowsLANFingerprint(t *testing.T) {
 
 func TestLANListenerIgnoresProxyHeaders(t *testing.T) {
 	req := httptest.NewRequest("GET", "/healthz", nil)
-	req.RemoteAddr = "192.168.10.78:51000"
+	req.RemoteAddr = "192.168.77.78:51000"
 	req.Header.Set("X-Forwarded-For", "203.0.113.7")
 	req.Header.Set("CF-Connecting-IP", "203.0.113.8")
-	if ip := lanIPs.Resolve(req).IP; ip != "192.168.10.78" {
+	if ip := lanIPs.Resolve(req).IP; ip != "192.168.77.78" {
 		t.Fatalf("LAN client resolved to %s, want the TCP peer", ip)
 	}
 }

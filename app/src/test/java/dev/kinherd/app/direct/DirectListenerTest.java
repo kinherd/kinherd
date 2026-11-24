@@ -78,7 +78,7 @@ public class DirectListenerTest {
                 + ",\"exp\":" + (iat + 60) + "}");
     }
 
-    ApiResponse call(String method, String path, String auth, byte[] body) { return call(method, path, auth, body, "192.168.10.78"); }
+    ApiResponse call(String method, String path, String auth, byte[] body) { return call(method, path, auth, body, "192.168.77.78"); }
 
     ApiResponse call(String method, String path, String auth, byte[] body, String ip) {
         Map<String, String> h = new HashMap<>();
@@ -104,7 +104,7 @@ public class DirectListenerTest {
         h.put("authorization", "Ticket " + tok);
         h.put("content-length", String.valueOf(req.envelope.length));
         h.put("content-type", dev.kinherd.app.sealing.Sealing.CONTENT_TYPE);
-        ApiResponse r = api.handleDirect(new ApiRequest("POST", "/v1/models/clip/run", h, "192.168.10.78", new ByteArrayInputStream(req.envelope)), tickets, usage);
+        ApiResponse r = api.handleDirect(new ApiRequest("POST", "/v1/models/clip/run", h, "192.168.77.78", new ByteArrayInputStream(req.envelope)), tickets, usage);
         assertEquals(r.body, 200, r.status);
         JSONObject inner = req.pending.openAnswer(new JSONObject(r.body));
         assertEquals(2, inner.getJSONObject("output").getJSONArray("embedding").length());
@@ -117,7 +117,7 @@ public class DirectListenerTest {
                 new dev.kinherd.app.sealing.Sealing.Binding("pixel-7-pro", "clip", jtiHex), "image/jpeg", new byte[]{1}, now.get() / 1000);
         h.put("authorization", "Ticket " + tok2);
         h.put("content-length", String.valueOf(wrong.envelope.length));
-        r = api.handleDirect(new ApiRequest("POST", "/v1/models/clip/run", h, "192.168.10.78", new ByteArrayInputStream(wrong.envelope)), tickets, usage);
+        r = api.handleDirect(new ApiRequest("POST", "/v1/models/clip/run", h, "192.168.77.78", new ByteArrayInputStream(wrong.envelope)), tickets, usage);
         assertEquals(400, r.status);
         assertEquals("sealed_invalid", code(r));
     }
@@ -141,7 +141,7 @@ public class DirectListenerTest {
         assertEquals(200, item.getInt("status"));
         assertEquals(3, item.getLong("bytes"));
         assertEquals(1767225600L, item.getLong("at"));
-        assertEquals("192.168.10.78", item.getString("ip"));
+        assertEquals("192.168.77.78", item.getString("ip"));
         assertEquals(32, item.getString("jti").length());
     }
 

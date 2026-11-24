@@ -65,7 +65,7 @@ public final class DirectNode {
     /** Wait before bind attempt {@code n} (0-based) after a failure: 15 s, doubling, at most 10 min. */
     public static long retryDelayMs(int attempt) { return Math.min(10 * 60_000L, 15_000L << Math.max(0, Math.min(attempt, 6))); }
 
-    /** {@code 192.168.10.7}, 24 → {@code 192.168.10.0/24}. */
+    /** {@code 192.168.77.7}, 24 → {@code 192.168.77.0/24}. */
     public static String subnet(String ipv4, int prefix) {
         String[] p = ipv4.split("\\.");
         if (p.length != 4 || prefix < 0 || prefix > 32) throw new IllegalArgumentException("bad IPv4 / prefix: " + ipv4 + "/" + prefix);

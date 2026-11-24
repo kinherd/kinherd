@@ -19,10 +19,10 @@ public class PinnedCertTest {
     }
 
     @Test public void matchesOnlySanEntries() throws Exception {
-        PinnedCert a = new PinnedCert(pem("test-gateway-a.pem")); // SAN: IP 192.168.10.2, DNS gw-a.local
-        assertTrue(a.matchesHost("192.168.10.2"));
+        PinnedCert a = new PinnedCert(pem("test-gateway-a.pem")); // SAN: IP 192.168.77.2, DNS gw-a.local
+        assertTrue(a.matchesHost("192.168.77.2"));
         assertTrue(a.matchesHost("GW-A.local"));
-        assertFalse(a.matchesHost("192.168.10.3"));
+        assertFalse(a.matchesHost("192.168.77.3"));
         assertFalse(a.matchesHost("test-gateway-a")); // the CN is not a SAN
         assertFalse(a.matchesHost("gw-b.local"));
         assertFalse(a.matchesHost(""));
@@ -44,8 +44,8 @@ public class PinnedCertTest {
 
     @Test public void transportValidatesItsConfiguration() throws Exception {
         String a = pem("test-gateway-a.pem"), tok = "t".repeat(32);
-        new HttpsTransport("https://192.168.10.2:8443/", tok, a, 1000, 1000);
-        for (String[] bad : new String[][]{{"http://192.168.10.2:8443", tok}, {"https://192.168.10.9:8443", tok}, {"https://192.168.10.2:8443", "short"}}) {
+        new HttpsTransport("https://192.168.77.2:8443/", tok, a, 1000, 1000);
+        for (String[] bad : new String[][]{{"http://192.168.77.2:8443", tok}, {"https://192.168.77.9:8443", tok}, {"https://192.168.77.2:8443", "short"}}) {
             try { new HttpsTransport(bad[0], bad[1], a, 1000, 1000); fail(bad[0]); } catch (IllegalArgumentException expected) {}
         }
     }

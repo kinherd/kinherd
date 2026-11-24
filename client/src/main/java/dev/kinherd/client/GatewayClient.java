@@ -92,7 +92,7 @@ public final class GatewayClient implements Closeable {
         return addrs.isEmpty() ? DirectClient.LocalNet.NONE : new DirectClient.LocalNet(addrs, subnets);
     }
 
-    /** {@code 192.168.10.78}, 24 → {@code 192.168.10.0/24}. */
+    /** {@code 192.168.77.78}, 24 → {@code 192.168.77.0/24}. */
     static String subnet(byte[] ipv4, int prefix) {
         int p = Math.max(0, Math.min(32, prefix));
         long a = ((ipv4[0] & 0xffL) << 24) | ((ipv4[1] & 0xffL) << 16) | ((ipv4[2] & 0xffL) << 8) | (ipv4[3] & 0xffL);

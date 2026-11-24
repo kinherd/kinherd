@@ -43,8 +43,8 @@ func (e *env) adminKeyFor(owner int64, body string) (int64, string) {
 func TestBudgetRelayAndRoute(t *testing.T) {
 	e := newMarketEnv(t, nil)
 	bob := e.owner("bob")
-	e.directNode("tv", "", fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://192.168.10.3:9443"}, CertSha256: certA,
-		Subnets: []string{"192.168.10.0/24"}}})
+	e.directNode("tv", "", fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://192.168.77.3:9443"}, CertSha256: certA,
+		Subnets: []string{"192.168.77.0/24"}}})
 	e.list("tv", "stub-embed", 1000, store.VisibilityMarket) // 0.001 per request
 	_ = e.st.Grant(bob, 10_000_000, "g", "")
 	r := e.do("POST", fmt.Sprintf("/v1/admin/owners/%d/keys", bob), adminKey, []byte(`{"name":"bob-app","maxBudget":"0.0035","budgetPeriod":"daily","reach":"market"}`))
@@ -62,7 +62,7 @@ func TestBudgetRelayAndRoute(t *testing.T) {
 		t.Fatalf("relay: %d %s", r.status, r.body)
 	}
 	// Another account's device is relay only: the route answer has no ticket for it and reserves nothing.
-	r, a := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`)
+	r, a := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.77.78"]}}`)
 	if r.status != 200 || len(directNodes(a)) != 0 || len(a.Candidates) != 1 || a.Candidates[0].Type != "relay" ||
 		a.DirectUnavailable != "no_node_near" {
 		t.Fatalf("route: %d %s", r.status, r.body)
@@ -78,7 +78,7 @@ func TestBudgetRelayAndRoute(t *testing.T) {
 		!strings.Contains(string(r.body), "key bob-app daily budget of 0.0035 credits") || !strings.Contains(string(r.body), "resets at") {
 		t.Fatalf("over budget: %d %v %s", r.status, r.header, r.body)
 	}
-	if r, _ := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`); r.status != 402 || errCode(t, r) != "budget_exceeded" {
+	if r, _ := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.77.78"]}}`); r.status != 402 || errCode(t, r) != "budget_exceeded" {
 		t.Fatalf("route over budget: %d %s", r.status, r.body)
 	}
 	// The report shows the spend (captured + reserved) of the window.
@@ -290,10 +290,10 @@ func TestWebhookErrorsHideURL(t *testing.T) {
 func TestDirectUsageTokens(t *testing.T) {
 	e := newEnv(t, nil)
 	out := make(chan any, 2)
-	e.directNode("tv", "", fakenode.Options{Outbox: out, Direct: &protocol.Direct{Endpoints: []string{"https://192.168.10.3:9443"}, CertSha256: certA,
-		Subnets: []string{"192.168.10.0/24"}}})
+	e.directNode("tv", "", fakenode.Options{Outbox: out, Direct: &protocol.Direct{Endpoints: []string{"https://192.168.77.3:9443"}, CertSha256: certA,
+		Subnets: []string{"192.168.77.0/24"}}})
 	_, key := e.adminKeyFor(store.HomeOwner, `{"name":"app","tpmLimit":100}`)
-	_, a := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`)
+	_, a := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.77.78"]}}`)
 	if len(directNodes(a)) != 1 {
 		t.Fatalf("no direct candidate: %+v", a)
 	}
@@ -301,7 +301,7 @@ func TestDirectUsageTokens(t *testing.T) {
 	out <- protocol.DirectUsage{Type: protocol.TypeDirectUse, Items: []protocol.DirectUsageItem{{Jti: p.Jti, Seq: 1, Model: "stub-embed", Status: 200, MS: 3,
 		Usage: &protocol.Usage{InputTokens: 60, OutputTokens: 40}}}}
 	waitFor(t, "tokens", func() bool { return e.srv.Auth().TokensLastMinute("app") == 100 })
-	if r, _ := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`); r.status != 429 || errCode(t, r) != "token_rate_limited" {
+	if r, _ := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.77.78"]}}`); r.status != 429 || errCode(t, r) != "token_rate_limited" {
 		t.Fatalf("after direct tokens: %d %s", r.status, r.body)
 	}
 }

@@ -13,7 +13,7 @@ import java.util.List;
 public class BenchStatsTest {
     @Test public void percentilesPerPath() throws Exception {
         BenchStats s = new BenchStats();
-        for (int i = 1; i <= 20; i++) s.ok(i, "direct", i * 10, "tv", "https://192.168.10.2:9443", i);
+        for (int i = 1; i <= 20; i++) s.ok(i, "direct", i * 10, "tv", "https://192.168.77.2:9443", i);
         s.ok(21, "relay", 400, "tv", "https://ai.example.com", 30);
         s.error(22, 5, "boom");
         JSONObject sum = s.summary();

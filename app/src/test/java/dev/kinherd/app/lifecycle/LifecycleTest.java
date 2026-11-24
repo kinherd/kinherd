@@ -23,16 +23,16 @@ public class LifecycleTest {
         NetworkChoice c = new NetworkChoice();
         assertNull(c.best());
         c.transport("wifi", NetworkChoice.Transport.WIFI);
-        c.address("wifi", "192.168.10.78");
-        assertEquals("192.168.10.78", c.best());
+        c.address("wifi", "192.168.77.78");
+        assertEquals("192.168.77.78", c.best());
         assertEquals("Wi-Fi", c.bestLabel());
-        c.address("eth", "192.168.10.90"); // address may arrive before capabilities
-        assertEquals("192.168.10.78", c.best());
+        c.address("eth", "192.168.77.90"); // address may arrive before capabilities
+        assertEquals("192.168.77.78", c.best());
         c.transport("eth", NetworkChoice.Transport.ETHERNET);
-        assertEquals("192.168.10.90", c.best());
+        assertEquals("192.168.77.90", c.best());
         assertEquals("Ethernet", c.bestLabel());
         c.lost("eth");
-        assertEquals("192.168.10.78", c.best());
+        assertEquals("192.168.77.78", c.best());
         c.address("wifi", "100.64.1.2"); // carrier-grade NAT / public: never served
         assertNull(c.best());
         c.address("wifi", null);

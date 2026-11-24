@@ -25,7 +25,7 @@ public class DirectIdentityTest {
 
     @Test public void certificateIsValidAndSelfSigned() throws Exception {
         File dir = new File(tmp.getRoot(), "direct");
-        DirectIdentity id = DirectIdentity.load(dir, "Living Room TV, 2nd", List.of("192.168.10.2"));
+        DirectIdentity id = DirectIdentity.load(dir, "Living Room TV, 2nd", List.of("192.168.77.2"));
         assertTrue(id.created);
         id.cert.checkValidity();
         id.cert.verify(id.cert.getPublicKey());                     // self-signed, signature verifies
@@ -37,7 +37,7 @@ public class DirectIdentityTest {
         List<String> ips = new ArrayList<>();
         Collection<List<?>> sans = id.cert.getSubjectAlternativeNames();
         for (List<?> s : sans) if ((Integer) s.get(0) == 7) ips.add((String) s.get(1));
-        assertEquals(List.of("192.168.10.2"), ips);
+        assertEquals(List.of("192.168.77.2"), ips);
         assertTrue(id.cert.getExtendedKeyUsage().contains("1.3.6.1.5.5.7.3.1"));
         assertEquals(Fingerprint.sha256Hex(id.cert.getEncoded()), id.certSha256);
         assertEquals(64, id.certSha256.length());
@@ -46,8 +46,8 @@ public class DirectIdentityTest {
 
     @Test public void keptWhileTheAddressIsTheSameRemadeWhenItChanges() throws Exception {
         File dir = tmp.getRoot();
-        DirectIdentity a = DirectIdentity.load(dir, "tv", List.of("192.168.10.2"));
-        DirectIdentity b = DirectIdentity.load(dir, "tv", List.of("192.168.10.2"));
+        DirectIdentity a = DirectIdentity.load(dir, "tv", List.of("192.168.77.2"));
+        DirectIdentity b = DirectIdentity.load(dir, "tv", List.of("192.168.77.2"));
         assertFalse(b.created);
         assertEquals(a.certSha256, b.certSha256);
         DirectIdentity c = DirectIdentity.load(dir, "tv", List.of("10.0.0.5"));
@@ -62,19 +62,19 @@ public class DirectIdentityTest {
 
     @Test public void aDamagedStoreIsReplaced() throws Exception {
         File dir = tmp.getRoot();
-        DirectIdentity.load(dir, "tv", List.of("192.168.10.2"));
+        DirectIdentity.load(dir, "tv", List.of("192.168.77.2"));
         java.nio.file.Files.write(new File(dir, "direct.p12").toPath(), new byte[]{1, 2, 3});
-        assertTrue(DirectIdentity.load(dir, "tv", List.of("192.168.10.2")).created);
+        assertTrue(DirectIdentity.load(dir, "tv", List.of("192.168.77.2")).created);
     }
 
     @Test public void advertisement() throws Exception {
         DirectNode n = new DirectNode(9443, new TicketVerifier(() -> 0L, () -> "tv"), new DirectUsage(null, () -> 0L));
         assertEquals(0, n.advert().length());                       // {} withdraws an earlier advertisement
-        n.serving("192.168.10.2", 24, "ab".repeat(32));
+        n.serving("192.168.77.2", 24, "ab".repeat(32));
         JSONObject a = n.advert();
-        assertEquals("https://192.168.10.2:9443", a.getJSONArray("endpoints").getString(0));
+        assertEquals("https://192.168.77.2:9443", a.getJSONArray("endpoints").getString(0));
         assertEquals("ab".repeat(32), a.getString("certSha256"));
-        assertEquals("192.168.10.0/24", a.getJSONArray("subnets").getString(0));
+        assertEquals("192.168.77.0/24", a.getJSONArray("subnets").getString(0));
         n.serving("10.1.2.3", 8, "ab".repeat(32));
         assertEquals("10.1.0.0/16", n.advert().getJSONArray("subnets").getString(0)); // the hub takes /16 or longer
         assertEquals("172.16.0.0/12", DirectNode.subnet("172.20.1.1", 12));

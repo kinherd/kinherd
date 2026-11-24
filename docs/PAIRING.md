@@ -115,7 +115,7 @@ without that confirmation.
 ### Android over adb: `kinherd device add`
 
 ```sh
-kinherd device add -adb 192.168.10.2:5555 -apk dist/app-{flavor}-release.apk   # or -apk-nnapi / -apk-litert2, http(s) URLs too
+kinherd device add -adb 192.0.2.2:5555 -apk dist/app-{flavor}-release.apk   # or -apk-nnapi / -apk-litert2, http(s) URLs too
 ```
 
 1. Reads the fingerprint with `adb shell getprop` and `/proc/meminfo` (the same fields as the app's hello).

@@ -355,8 +355,8 @@ func TestMarketDirectSettlement(t *testing.T) {
 	e := newMarketEnv(t, nil)
 	bob := e.owner("bob")
 	out := make(chan any, 4)
-	e.directNode("tv", "", fakenode.Options{Outbox: out, Direct: &protocol.Direct{Endpoints: []string{"https://192.168.10.3:9443"}, CertSha256: certA,
-		Subnets: []string{"192.168.10.0/24"}}})
+	e.directNode("tv", "", fakenode.Options{Outbox: out, Direct: &protocol.Direct{Endpoints: []string{"https://192.168.77.3:9443"}, CertSha256: certA,
+		Subnets: []string{"192.168.77.0/24"}}})
 	l := e.list("tv", "stub-embed", 1000, store.VisibilityMarket)
 	_ = e.st.Grant(bob, 10_000, "g", "")
 	bk, key, err := e.st.CreateKey(e.cfg.KeyPepper, store.NewKey{Name: "bob-app", Kind: "client", Owner: bob, Scopes: []string{"*"}, Reach: store.ReachMarket})
@@ -365,9 +365,9 @@ func TestMarketDirectSettlement(t *testing.T) {
 	}
 	// Another account's listed device near the buyer is relay only: no ticket names it, nothing is held, and the
 	// answer has the relay candidate with the listing's price.
-	r, a := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`)
+	r, a := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.77.78"]}}`)
 	if r.status != 200 || len(directNodes(a)) != 0 || len(a.Candidates) != 1 || a.Candidates[0].Type != "relay" ||
-		a.Candidates[0].Price.Credits != 0.001 || a.DirectUnavailable != "no_node_near" || a.Reusable || strings.Contains(string(r.body), "192.168.10.3") {
+		a.Candidates[0].Price.Credits != 0.001 || a.DirectUnavailable != "no_node_near" || a.Reusable || strings.Contains(string(r.body), "192.168.77.3") {
 		t.Fatalf("route: %d %s", r.status, r.body)
 	}
 	if e.balance(bob) != 10_000 {
@@ -461,10 +461,10 @@ func TestMarketDirectSettlement(t *testing.T) {
 		t.Fatalf("earnings: %s", r.body)
 	}
 	// With two listed devices near the buyer, still no ticket: the relay runs and is charged.
-	e.directNode("tv2", "", fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://192.168.10.4:9443"}, CertSha256: certA,
-		Subnets: []string{"192.168.10.0/24"}}})
+	e.directNode("tv2", "", fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://192.168.77.4:9443"}, CertSha256: certA,
+		Subnets: []string{"192.168.77.0/24"}}})
 	e.list("tv2", "stub-embed", 1000, store.VisibilityMarket)
-	if r, a := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.10.78"]}}`); r.status != 200 || len(directNodes(a)) != 0 {
+	if r, a := e.route(key, `{"model":"stub-embed","client":{"addrs":["192.168.77.78"]}}`); r.status != 200 || len(directNodes(a)) != 0 {
 		t.Fatalf("two listed: %d %s", r.status, r.body)
 	}
 	if r, a := e.run(key); r.status != 200 || a.Charged != 0.001 || e.balance(bob) != 6000 {

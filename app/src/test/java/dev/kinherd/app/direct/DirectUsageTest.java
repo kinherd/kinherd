@@ -94,7 +94,7 @@ public class DirectUsageTest {
 
     @Test public void itemsCarryTheUseSequence() throws Exception {
         DirectUsage u = usage(null);
-        u.record("ab".repeat(16), 2, "7", "clip", 200, 40, 1000, "192.168.10.78");
+        u.record("ab".repeat(16), 2, "7", "clip", 200, 40, 1000, "192.168.77.78");
         add(u, 1);
         u.tick();
         org.json.JSONArray items = new JSONObject(frames.get(0)).getJSONArray("items");

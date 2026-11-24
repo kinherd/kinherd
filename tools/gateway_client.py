@@ -10,7 +10,7 @@
   python3 gateway_client.py similar a.jpg b.jpg            -> cosine similarity of two photos
   python3 gateway_client.py metrics                        -> Prometheus text
 
-Env: GATEWAY_URL (default https://192.168.10.78:8443), GATEWAY_TOKEN_FILE, GATEWAY_CERT (pinned self-signed cert),
+Env: GATEWAY_URL (default https://192.168.77.78:8443), GATEWAY_TOKEN_FILE, GATEWAY_CERT (pinned self-signed cert),
 GATEWAY_EMBED_MODEL (model for embed/similar; default: the gateway's default embedding model via /v1/embed).
 
 "path" is how the hub served the run (X-AIGW-Path-Detail: hub-lan, hub-public, direct-lan, cloud-provider, ...) and
@@ -20,7 +20,7 @@ indicator"). A local-only key that cannot be served locally fails with 409 not_l
 import json, math, os, ssl, sys, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-URL = os.environ.get("GATEWAY_URL", "https://192.168.10.78:8443")
+URL = os.environ.get("GATEWAY_URL", "https://192.168.77.78:8443")
 EMBED_MODEL = os.environ.get("GATEWAY_EMBED_MODEL")
 _token = None
 _ctx = None

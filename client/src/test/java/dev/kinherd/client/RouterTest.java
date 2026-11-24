@@ -72,8 +72,8 @@ public class RouterTest {
     }
 
     private final AtomicLong now = new AtomicLong(1_000);
-    private final Fake ipc = new Fake(Path.IPC, "ipc"), tv = new Fake(Path.RELAY, "https://192.168.10.2:8443"),
-            mac = new Fake(Path.RELAY, "https://192.168.10.9:8443");
+    private final Fake ipc = new Fake(Path.IPC, "ipc"), tv = new Fake(Path.RELAY, "https://192.168.77.2:8443"),
+            mac = new Fake(Path.RELAY, "https://192.168.77.9:8443");
 
     private Router router(Fallback fb, Map<String, String> versions) {
         return new Router(List.of(ipc, tv, mac), fb, versions, now::get, 30_000, 30_000, 300_000);
@@ -97,7 +97,7 @@ public class RouterTest {
         ipc.unavailable = "gateway app not installed";
         tv.with("clip", "1", "local");
         Router r = router();
-        assertEquals("https://192.168.10.2:8443", r.run("clip", null).gateway());
+        assertEquals("https://192.168.77.2:8443", r.run("clip", null).gateway());
         ipc.unavailable = null;
         ipc.with("pets", "1", "local");
         r.invalidateAll();
@@ -127,7 +127,7 @@ public class RouterTest {
         ipc.runFails = true;
         Result res = r.run("clip", null);
         assertEquals(Path.RELAY, res.path());
-        assertEquals("https://192.168.10.2:8443", r.cachedLabel("clip"));
+        assertEquals("https://192.168.77.2:8443", r.cachedLabel("clip"));
         ipc.runFails = false;
         assertEquals(Path.IPC, r.run("clip", null).path());  // IPC is always tried first: back on the nearest path
         r.invalidateAll();

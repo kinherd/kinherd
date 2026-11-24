@@ -87,7 +87,7 @@ final class Clip {
                 .fallback((id, bmp) -> Result.ofEmbedding(id, VERSION, Embedder.get(ctx).embed(bmp), "app"));
         File tok = new File(dir, "gateway-hub.token"), crt = new File(dir, "gateway-hub.crt");
         if (tok.isFile() && crt.isFile())
-            b.addHub("https://192.168.10.78:8443", read(tok), read(crt));  // LAN-only: phone hub, pinned certificate
+            b.addHub("https://192.0.2.78:8443", read(tok), read(crt));  // LAN-only: phone hub, pinned certificate
         else if (tok.isFile())
             b.addHub("https://hub.example.com", read(tok));                // home-server hub, public certificate
         return client = b.build();

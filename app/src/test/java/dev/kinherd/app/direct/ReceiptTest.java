@@ -66,7 +66,7 @@ public class ReceiptTest {
         h.put("authorization", "Ticket " + ticket);
         if (receipt != null) h.put("x-use-receipt", receipt);
         h.put("content-length", String.valueOf(body.length));
-        return fx.api.handleDirect(new dev.kinherd.app.api.ApiRequest("POST", "/v1/models/clip/run", h, "192.168.10.78",
+        return fx.api.handleDirect(new dev.kinherd.app.api.ApiRequest("POST", "/v1/models/clip/run", h, "192.168.77.78",
                 new java.io.ByteArrayInputStream(body)), fx.tickets, fx.usage);
     }
 

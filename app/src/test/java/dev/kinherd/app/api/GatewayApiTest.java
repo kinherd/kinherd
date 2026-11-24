@@ -42,7 +42,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 public class GatewayApiTest {
     static final String MAC = "m".repeat(40), HA = "h".repeat(40), LIMITED = "l".repeat(40);
-    static final String LAN = "192.168.10.10";
+    static final String LAN = "192.168.77.10";
 
     private final AtomicLong now = new AtomicLong(0);
     private final List<AuditLog.Entry> audit = Collections.synchronizedList(new ArrayList<>());

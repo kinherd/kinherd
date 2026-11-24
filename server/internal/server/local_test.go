@@ -27,7 +27,7 @@ import (
 var viaCloudflare = []string{"X-Forwarded-For", "203.0.113.9, 162.158.0.1", "CF-Connecting-IP", "203.0.113.9", "CF-Ray", "8a1b2c3d-AMS"}
 
 // A client on the LAN behind the trusted proxy (e.g. a reverse proxy's LAN frontend): private address, no Cloudflare.
-var viaLANProxy = []string{"X-Forwarded-For", "192.168.10.78"}
+var viaLANProxy = []string{"X-Forwarded-For", "192.168.77.78"}
 
 func (e *env) localKey(name string, local bool) string {
 	e.t.Helper()
@@ -188,10 +188,10 @@ func TestLocalOnlyNeverUsesCloudProvider(t *testing.T) {
 func TestLocalOnlyRoute(t *testing.T) {
 	// CF-Connecting-IP is believed from the Cloudflare edge, so the route below comes from the nodes' public IP.
 	e := newEnv(t, func(c *config.Config) { c.CloudflareNetworks = []netip.Prefix{netip.MustParsePrefix("162.158.0.0/15")} })
-	e.directNode("phone", "", fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://192.168.10.2:9443", "https://203.0.113.2:9443"},
-		CertSha256: certA, Subnets: []string{"192.168.10.0/24", "203.0.113.0/24"}}})
+	e.directNode("phone", "", fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://192.168.77.2:9443", "https://203.0.113.2:9443"},
+		CertSha256: certA, Subnets: []string{"192.168.77.0/24", "203.0.113.0/24"}}})
 	local, plain := e.localKey("home", true), e.localKey("app", false)
-	body := `{"model":"stub-embed","client":{"addrs":["192.168.10.78","203.0.113.77"]}}`
+	body := `{"model":"stub-embed","client":{"addrs":["192.168.77.78","203.0.113.77"]}}`
 
 	type cand struct{ Type, URL, Path string }
 	route := func(key string, hdr ...string) (resp, []cand) {
@@ -208,17 +208,17 @@ func TestLocalOnlyRoute(t *testing.T) {
 		return strings.Join(out, ",")
 	}
 	// A plain key gets every near endpoint and the relay, each with its path.
-	if _, cs := route(plain); str(cs) != "direct|direct-lan|https://192.168.10.2:9443,direct|direct-public|https://203.0.113.2:9443,relay|hub-lan|"+e.ts.URL+"/v1/models/stub-embed/run" {
+	if _, cs := route(plain); str(cs) != "direct|direct-lan|https://192.168.77.2:9443,direct|direct-public|https://203.0.113.2:9443,relay|hub-lan|"+e.ts.URL+"/v1/models/stub-embed/run" {
 		t.Fatalf("plain: %s", str(cs))
 	}
 	// Local only, client on the LAN: private endpoints and the (local) relay.
-	if _, cs := route(local); str(cs) != "direct|direct-lan|https://192.168.10.2:9443,relay|hub-lan|"+e.ts.URL+"/v1/models/stub-embed/run" {
+	if _, cs := route(local); str(cs) != "direct|direct-lan|https://192.168.77.2:9443,relay|hub-lan|"+e.ts.URL+"/v1/models/stub-embed/run" {
 		t.Fatalf("local from lan: %s", str(cs))
 	}
 	// Local only, route asked through Cloudflare (from the nodes' public IP, so still the same site): direct
 	// LAN endpoints only, no relay.
 	if r, cs := route(local, "X-Forwarded-For", "127.0.0.1, 162.158.0.1", "CF-Connecting-IP", "127.0.0.1"); r.status != 200 ||
-		str(cs) != "direct|direct-lan|https://192.168.10.2:9443" {
+		str(cs) != "direct|direct-lan|https://192.168.77.2:9443" {
 		t.Fatalf("local via cloudflare: %d %s %s", r.status, str(cs), r.body)
 	}
 	// Nothing local at all: 409 not_local.
@@ -232,7 +232,7 @@ func TestLocalOnlyRoute(t *testing.T) {
 }
 
 func TestDirectUsagePath(t *testing.T) {
-	if p := directPathOfIP("192.168.10.78"); p != protocol.PathDirectLAN {
+	if p := directPathOfIP("192.168.77.78"); p != protocol.PathDirectLAN {
 		t.Fatal(p)
 	}
 	if p := directPathOfIP("203.0.113.1"); p != protocol.PathDirectPublic {

@@ -33,7 +33,7 @@ public class DirectClientTest {
     volatile IOException routeError;
     /** url → what the fake node does: "ok", "timeout", "pin", "busy" */
     final Map<String, String> nodes = new java.util.HashMap<>();
-    DirectClient.LocalNet lan = new DirectClient.LocalNet(List.of("192.168.10.78"), List.of("192.168.10.0/24"));
+    DirectClient.LocalNet lan = new DirectClient.LocalNet(List.of("192.168.77.78"), List.of("192.168.77.0/24"));
 
     final RouterTest.Fake ipc = new RouterTest.Fake(Path.IPC, "ipc"), hub = new RouterTest.Fake(Path.RELAY, "https://ai.example.com");
 
@@ -83,17 +83,17 @@ public class DirectClientTest {
 
     @Test public void directSuccess() throws Exception {
         hub.with("clip", "1", "peer:tv");
-        routeAnswer = route(cand("tv", "https://192.168.10.2:9443", PIN_A, "T1"));
+        routeAnswer = route(cand("tv", "https://192.168.77.2:9443", PIN_A, "T1"));
         Router r = router(direct());
         Result res = r.run("clip", null);
         assertEquals(Path.DIRECT, res.path());
         assertEquals("direct", res.path().wire());
-        assertEquals("https://192.168.10.2:9443", res.gateway());
-        assertEquals(List.of("https://192.168.10.2:9443 aa T1 300"), calls);
+        assertEquals("https://192.168.77.2:9443", res.gateway());
+        assertEquals(List.of("https://192.168.77.2:9443 aa T1 300"), calls);
         JSONObject body = new JSONObject(routeBodies.get(0));
         assertEquals("clip", body.getString("model"));
-        assertEquals("192.168.10.78", body.getJSONObject("client").getJSONArray("addrs").getString(0));
-        assertEquals("192.168.10.0/24", body.getJSONObject("client").getJSONArray("subnets").getString(0));
+        assertEquals("192.168.77.78", body.getJSONObject("client").getJSONArray("addrs").getString(0));
+        assertEquals("192.168.77.0/24", body.getJSONObject("client").getJSONArray("subnets").getString(0));
         assertEquals(0, hub.runs.get());
         r.run("clip", null);
         assertEquals(2, routeBodies.size());               // single-use tickets: a fresh route per call
@@ -101,16 +101,16 @@ public class DirectClientTest {
 
     @Test public void ipcStillComesFirst() throws Exception {
         ipc.with("clip", "1", "local");
-        routeAnswer = route(cand("tv", "https://192.168.10.2:9443", PIN_A, "T1"));
+        routeAnswer = route(cand("tv", "https://192.168.77.2:9443", PIN_A, "T1"));
         assertEquals(Path.IPC, router(direct()).run("clip", null).path());
         assertTrue(routeBodies.isEmpty());
     }
 
     @Test public void directTimeoutFallsToTheNextCandidateThenTheRelay() throws Exception {
         hub.with("clip", "1", "peer:tv");
-        nodes.put("https://192.168.10.2:9443", "timeout");
+        nodes.put("https://192.168.77.2:9443", "timeout");
         nodes.put("https://10.0.0.2:9443", "timeout");
-        routeAnswer = route(cand("tv", "https://192.168.10.2:9443", PIN_A, "T1"), cand("tv", "https://10.0.0.2:9443", PIN_A, "T1"));
+        routeAnswer = route(cand("tv", "https://192.168.77.2:9443", PIN_A, "T1"), cand("tv", "https://10.0.0.2:9443", PIN_A, "T1"));
         Router r = router(direct());
         Result res = r.run("clip", null);
         assertEquals(Path.RELAY, res.path());
@@ -127,8 +127,8 @@ public class DirectClientTest {
 
     @Test public void pinnedCertMismatchFallsToTheRelay() throws Exception {
         hub.with("clip", "1", "peer:tv");
-        nodes.put("https://192.168.10.2:9443", "pin");
-        routeAnswer = route(cand("tv", "https://192.168.10.2:9443", PIN_B, "T1"));
+        nodes.put("https://192.168.77.2:9443", "pin");
+        routeAnswer = route(cand("tv", "https://192.168.77.2:9443", PIN_B, "T1"));
         Result res = router(direct()).run("clip", null);
         assertEquals(Path.RELAY, res.path());
         assertEquals(1, calls.size());
@@ -137,15 +137,15 @@ public class DirectClientTest {
 
     @Test public void aNodeThatAnsweredHasSpentItsTicketSoItsOtherEndpointsAreSkipped() throws Exception {
         hub.with("clip", "1", "peer:tv");
-        nodes.put("https://192.168.10.2:9443", "busy");
-        routeAnswer = route(cand("tv", "https://192.168.10.2:9443", PIN_A, "T1"), cand("tv", "https://10.0.0.2:9443", PIN_A, "T1"),
-                cand("phone", "https://192.168.10.5:9443", PIN_B, "T2"));
+        nodes.put("https://192.168.77.2:9443", "busy");
+        routeAnswer = route(cand("tv", "https://192.168.77.2:9443", PIN_A, "T1"), cand("tv", "https://10.0.0.2:9443", PIN_A, "T1"),
+                cand("phone", "https://192.168.77.5:9443", PIN_B, "T2"));
         Router r = router(direct());
         Result res = r.run("clip", null);
         assertEquals(Path.DIRECT, res.path());
-        assertEquals("https://192.168.10.5:9443", res.gateway());
+        assertEquals("https://192.168.77.5:9443", res.gateway());
         assertEquals(2, calls.size());
-        nodes.put("https://192.168.10.5:9443", "busy");
+        nodes.put("https://192.168.77.5:9443", "busy");
         assertEquals(Path.RELAY, r.run("clip", null).path());
         r.run("clip", null);
         assertEquals(3, routeBodies.size());               // a busy node is no reason to skip direct next time
@@ -243,7 +243,7 @@ public class DirectClientTest {
             assertEquals(i + 1, routeBodies.size());
             now.addAndGet(1);
         }
-        routeAnswer = route(cand("tv", "https://192.168.10.2:9443", PIN_A, "T1"));
+        routeAnswer = route(cand("tv", "https://192.168.77.2:9443", PIN_A, "T1"));
         attempt(d, true);
         routeAnswer = unavailable("no_node_near");        // after a direct answer the ladder starts again at 5 s
         attempt(d, false);
@@ -257,17 +257,17 @@ public class DirectClientTest {
         // catches the node between two advertisements, and moments later the hub offers it again
         now.set(java.time.Instant.parse("2026-01-01T00:00:00Z").toEpochMilli());
         DirectClient d = direct();
-        routeAnswer = multi(100, cand("tv", "https://192.168.10.2:9443", PIN_A, "T1"));
+        routeAnswer = multi(100, cand("tv", "https://192.168.77.2:9443", PIN_A, "T1"));
         attempt(d, true);
         attempt(d, true);
         assertEquals(1, routeBodies.size());
-        nodes.put("https://192.168.10.2:9443", "reset");
+        nodes.put("https://192.168.77.2:9443", "reset");
         routeAnswer = unavailable("no_node_near");
         List<String> a = attempt(d, false);
         assertTrue(a.toString(), a.get(0).contains("(cached ticket): Connection reset"));
         assertEquals(2, routeBodies.size());
-        nodes.remove("https://192.168.10.2:9443");
-        routeAnswer = multi(100, cand("tv", "https://192.168.10.2:9443", PIN_A, "T2"));
+        nodes.remove("https://192.168.77.2:9443");
+        routeAnswer = multi(100, cand("tv", "https://192.168.77.2:9443", PIN_A, "T2"));
         now.addAndGet(3_000);
         assertTrue(attempt(d, false).get(0).startsWith("direct: skipped for 2 s"));
         now.addAndGet(2_000);
@@ -278,8 +278,8 @@ public class DirectClientTest {
 
     @Test public void unreachableNodesShareTheBackoff() throws Exception {
         DirectClient d = direct();
-        nodes.put("https://192.168.10.2:9443", "timeout");
-        routeAnswer = route(cand("tv", "https://192.168.10.2:9443", PIN_A, "T1"));
+        nodes.put("https://192.168.77.2:9443", "timeout");
+        routeAnswer = route(cand("tv", "https://192.168.77.2:9443", PIN_A, "T1"));
         attempt(d, false);
         now.addAndGet(5_000);
         attempt(d, false);                                  // second miss: 15 s
@@ -287,7 +287,7 @@ public class DirectClientTest {
         attempt(d, false);
         assertEquals(2, routeBodies.size());
         now.addAndGet(1);
-        nodes.remove("https://192.168.10.2:9443");
+        nodes.remove("https://192.168.77.2:9443");
         attempt(d, true);
         assertEquals(3, routeBodies.size());
     }
@@ -339,7 +339,7 @@ public class DirectClientTest {
     @Test public void multiUseTicketsAreReusedUpToNUses() throws Exception {
         hub.with("clip", "1", "peer:tv");
         now.set(java.time.Instant.parse("2026-01-01T00:00:00Z").toEpochMilli());
-        routeAnswer = multi(3, cand("tv", "https://192.168.10.2:9443", PIN_A, "T1"));
+        routeAnswer = multi(3, cand("tv", "https://192.168.77.2:9443", PIN_A, "T1"));
         Router r = router(direct());
         Result first = r.run("clip", null);
         assertEquals(Path.DIRECT, first.path());
@@ -348,7 +348,7 @@ public class DirectClientTest {
         assertEquals(0, second.routeMs());                 // cached ticket: no route call
         r.run("clip", null);
         assertEquals(1, routeBodies.size());               // 3 uses from one route
-        routeAnswer = multi(3, cand("tv", "https://192.168.10.2:9443", PIN_A, "T2"));
+        routeAnswer = multi(3, cand("tv", "https://192.168.77.2:9443", PIN_A, "T2"));
         r.run("clip", null);
         assertEquals(2, routeBodies.size());               // used up: a new route
         assertTrue(calls.get(3).contains(" T2 "));
@@ -357,7 +357,7 @@ public class DirectClientTest {
     @Test public void cachedTicketsExpireBeforeTheirTicket() throws Exception {
         hub.with("clip", "1", "peer:tv");
         now.set(java.time.Instant.parse("2026-01-01T00:00:00Z").toEpochMilli());
-        routeAnswer = multi(100, cand("tv", "https://192.168.10.2:9443", PIN_A, "T1"));
+        routeAnswer = multi(100, cand("tv", "https://192.168.77.2:9443", PIN_A, "T1"));
         Router r = router(direct());
         r.run("clip", null);
         now.addAndGet(60_000 - DirectClient.REUSE_MARGIN_MS - 1);
@@ -371,13 +371,13 @@ public class DirectClientTest {
     @Test public void aFailureDropsTheCachedTicket() throws Exception {
         hub.with("clip", "1", "peer:tv");
         now.set(java.time.Instant.parse("2026-01-01T00:00:00Z").toEpochMilli());
-        routeAnswer = multi(10, cand("tv", "https://192.168.10.2:9443", PIN_A, "T1"));
+        routeAnswer = multi(10, cand("tv", "https://192.168.77.2:9443", PIN_A, "T1"));
         Router r = router(direct());
         r.run("clip", null);
-        nodes.put("https://192.168.10.2:9443", "busy");
-        routeAnswer = multi(10, cand("phone", "https://192.168.10.5:9443", PIN_B, "T2"));
+        nodes.put("https://192.168.77.2:9443", "busy");
+        routeAnswer = multi(10, cand("phone", "https://192.168.77.5:9443", PIN_B, "T2"));
         Result res = r.run("clip", null);                  // cached T1 fails → dropped → fresh route → phone
-        assertEquals("https://192.168.10.5:9443", res.gateway());
+        assertEquals("https://192.168.77.5:9443", res.gateway());
         assertEquals(2, routeBodies.size());
         r.run("clip", null);
         assertEquals(2, routeBodies.size());               // now T2 is cached
@@ -387,7 +387,7 @@ public class DirectClientTest {
     @Test public void singleUseTicketsAreNeverCached() throws Exception {
         hub.with("clip", "1", "peer:tv");
         now.set(java.time.Instant.parse("2026-01-01T00:00:00Z").toEpochMilli());
-        routeAnswer = new JSONObject(route(cand("tv", "https://192.168.10.2:9443", PIN_A, "T1"))).put("reusable", true).toString();
+        routeAnswer = new JSONObject(route(cand("tv", "https://192.168.77.2:9443", PIN_A, "T1"))).put("reusable", true).toString();
         Router r = router(direct());
         r.run("clip", null);
         r.run("clip", null);
@@ -395,8 +395,8 @@ public class DirectClientTest {
     }
 
     @Test public void routeParsingDropsMalformedCandidates() throws Exception {
-        String a = route(cand("tv", "https://192.168.10.2:9443", "not-a-pin", "T"), cand("tv", "", PIN_A, "T"),
-                cand("tv", "https://192.168.10.2:9443", PIN_A.toUpperCase().replaceAll("(..)", "$1:").substring(0, 95), "T"));
+        String a = route(cand("tv", "https://192.168.77.2:9443", "not-a-pin", "T"), cand("tv", "", PIN_A, "T"),
+                cand("tv", "https://192.168.77.2:9443", PIN_A.toUpperCase().replaceAll("(..)", "$1:").substring(0, 95), "T"));
         DirectClient d = direct();
         routeAnswer = a;
         hub.with("clip", "1", "peer:tv");
@@ -406,12 +406,12 @@ public class DirectClientTest {
     }
 
     @Test public void urlsAndPins() throws Exception {
-        assertEquals("https://192.168.10.2:9443", DirectHttps.baseUrl("https://192.168.10.2:9443/"));
-        for (String bad : new String[]{"http://192.168.10.2:9443", "https://u:p@192.168.10.2:9443", "https://192.168.10.2:9443/x", "https://x?y"})
+        assertEquals("https://192.168.77.2:9443", DirectHttps.baseUrl("https://192.168.77.2:9443/"));
+        for (String bad : new String[]{"http://192.168.77.2:9443", "https://u:p@192.168.77.2:9443", "https://192.168.77.2:9443/x", "https://x?y"})
             try { DirectHttps.baseUrl(bad); org.junit.Assert.fail(bad); } catch (GatewayException expected) {}
         assertNull(DirectHttps.normalizePin("abc"));
         assertEquals(PIN_A, DirectHttps.normalizePin(PIN_A.toUpperCase()));
-        assertEquals("192.168.10.0/24", GatewayClient.subnet(new byte[]{(byte) 192, (byte) 168, 10, 78}, 24));
+        assertEquals("192.168.77.0/24", GatewayClient.subnet(new byte[]{(byte) 192, (byte) 168, 77, 78}, 24));
         assertEquals("10.1.0.0/16", GatewayClient.subnet(new byte[]{10, 1, 2, 3}, 16));
         assertFalse(DirectClient.routeBody("clip", null, lan).contains("version"));
         assertTrue(DirectClient.routeBody("clip", "1", lan).contains("\"version\":\"1\""));
@@ -436,7 +436,7 @@ public class DirectClientTest {
         hub.with("clip", "1", "peer:tv");
         now.set(java.time.Instant.parse("2026-01-01T00:00:00Z").toEpochMilli());
         String jti = "0123456789abcdef0123456789abcdef";
-        routeAnswer = multi(5, priced("tv", "https://192.168.10.2:9443", jti, 0.01455));
+        routeAnswer = multi(5, priced("tv", "https://192.168.77.2:9443", jti, 0.01455));
         Router r = router(direct());
         Result first = r.run("clip", null);
         assertEquals(Path.DIRECT, first.path());
@@ -452,23 +452,23 @@ public class DirectClientTest {
     @Test public void aFailedPricedTicketIsDroppedAndTheNextRouteStartsAtSeqOne() throws Exception {
         hub.with("clip", "1", "peer:tv");
         now.set(java.time.Instant.parse("2026-01-01T00:00:00Z").toEpochMilli());
-        routeAnswer = multi(5, priced("tv", "https://192.168.10.2:9443", "aa".repeat(16), 0.01));
+        routeAnswer = multi(5, priced("tv", "https://192.168.77.2:9443", "aa".repeat(16), 0.01));
         Router r = router(direct());
         r.run("clip", null);
-        nodes.put("https://192.168.10.2:9443", "busy");
-        routeAnswer = multi(5, priced("phone", "https://192.168.10.5:9443", "bb".repeat(16), 0.02));
+        nodes.put("https://192.168.77.2:9443", "busy");
+        routeAnswer = multi(5, priced("phone", "https://192.168.77.5:9443", "bb".repeat(16), 0.02));
         Result res = r.run("clip", null);
-        assertEquals("https://192.168.10.5:9443", res.gateway());
+        assertEquals("https://192.168.77.5:9443", res.gateway());
         assertTrue(receipts.get(1).startsWith("2."));      // the cached ticket's 2nd use (refused by the node)
         assertTrue(receipts.get(2).startsWith("1."));      // a new ticket starts again at 1
     }
 
     @Test public void freeTicketsSendNoReceiptAndPricedOnesWithoutAJtiAreSkipped() throws Exception {
         hub.with("clip", "1", "peer:tv");
-        routeAnswer = route(cand("tv", "https://192.168.10.2:9443", PIN_A, "T1"));
+        routeAnswer = route(cand("tv", "https://192.168.77.2:9443", PIN_A, "T1"));
         router(direct()).run("clip", null);
         assertEquals("null", receipts.get(0));
-        routeAnswer = route(cand("tv", "https://192.168.10.2:9443", PIN_A, "T1").put("receiptKey", RSEED_B64));
+        routeAnswer = route(cand("tv", "https://192.168.77.2:9443", PIN_A, "T1").put("receiptKey", RSEED_B64));
         assertEquals(Path.RELAY, router(direct()).run("clip", null).path()); // cannot sign without the ticket's jti
     }
 
@@ -482,7 +482,7 @@ public class DirectClientTest {
 
     @Test public void reasonsNameTheChosenPath() throws Exception {
         hub.with("clip", "1", "peer:tv");
-        routeAnswer = route(cand("tv", "https://192.168.10.2:9443", PIN_A, "T1"));
+        routeAnswer = route(cand("tv", "https://192.168.77.2:9443", PIN_A, "T1"));
         Router r = router(direct());
         assertEquals("direct: first try", r.run("clip", null).reason());
         assertTrue(r.run("clip", null).reason(), r.run("clip", null).reason().startsWith("direct: "));

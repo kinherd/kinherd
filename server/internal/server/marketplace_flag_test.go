@@ -27,10 +27,10 @@ func newFlagFixture(e *env) flagFixture {
 	f := flagFixture{e: e, bob: e.owner("bob"), carol: e.owner("carol")}
 	dir := func(ip string) fakenode.Options {
 		return fakenode.Options{Direct: &protocol.Direct{Endpoints: []string{"https://" + ip + ":9443"}, CertSha256: certA,
-			Subnets: []string{"192.168.10.0/24"}}}
+			Subnets: []string{"192.168.77.0/24"}}}
 	}
-	e.directNode("home-tv", "", dir("192.168.10.2"))
-	e.directNode("carol-tv", e.ownerKey("carol-tv", "node", f.carol), dir("192.168.10.3"))
+	e.directNode("home-tv", "", dir("192.168.77.2"))
+	e.directNode("carol-tv", e.ownerKey("carol-tv", "node", f.carol), dir("192.168.77.3"))
 	e.list("carol-tv", "stub-embed", 1000, store.VisibilityMarket)
 	_ = e.st.Grant(f.bob, credits.Unit, "g", "")
 	return f
@@ -41,7 +41,7 @@ func embedBody(t *testing.T) []byte {
 	return b
 }
 
-const routeBody = `{"model":"stub-embed","client":{"addresses":["192.168.10.50"]}}`
+const routeBody = `{"model":"stub-embed","client":{"addresses":["192.168.77.50"]}}`
 
 // cannotReachOthers checks that key reaches no node of another owner on any path: relay, /v1/route (relay and
 // direct candidates), the OpenAI-compatible API and the model and node lists.

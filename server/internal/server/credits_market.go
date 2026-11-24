@@ -89,6 +89,9 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 		if s.cfg.Market.RequireSealAlias && !c.SealAlias { // alias.go: it could only be named by its real name
 			continue
 		}
+		if !s.perBuyerOffer(&o, b, c) { // alias.go: market.requirePerBuyerKeys
+			continue
+		}
 		if !s.mayEarn(o.seller, b.p.Owner, c.KeyID, sPrice, pol, now) {
 			continue
 		}
@@ -462,7 +465,7 @@ func (s *Server) realSameNetwork(clientIP, node string) bool {
 // ({"own": true}, {"shared": true} or {"credits": {"S", "M", "L"}}). Priced devices the available balance cannot
 // cover at size S, and devices at their in-flight cap, are left out; 402 insufficient_credits when that leaves
 // nothing and no free device serves the model.
-func (s *Server) creditSealingKeys(w http.ResponseWriter, ri *reqInfo, id string) {
+func (s *Server) creditSealingKeys(ctx context.Context, w http.ResponseWriter, ri *reqInfo, id string) {
 	b := s.buyerOf(ri)
 	os, code, _ := s.offers(b, id, s.nodes.Candidates(id))
 	if code != nil {
@@ -485,8 +488,9 @@ func (s *Server) creditSealingKeys(w http.ResponseWriter, ri *reqInfo, id string
 	keys := []map[string]any{}
 	free, pricedSeen := 0, false
 	var cheapestS credits.Micro
-	for _, o := range os {
-		jk := s.nodes.JobKey(o.node)
+	jks := s.offerJobKeys(ctx, os) // sealed.go: per-buyer bundles where they apply
+	for i, o := range os {
+		jk := jks[i]
 		if jk == nil {
 			continue
 		}

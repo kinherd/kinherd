@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"kinherd.dev/hub/server/internal/nodes"
 )
 
 // Seller aliases (docs/E2E.md §3 "Seller alias", docs/CREDITS.md "Seller privacy"). A node's name on a hosted hub
@@ -60,6 +62,68 @@ func (s *Server) nodeAlias(name string, keyID int64) string {
 	return aliasPrefix + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(m.Sum(nil)[:10]))
 }
 
+// Per-buyer keys (market.perBuyerKeys, docs/E2E.md §3 "Per-buyer keys"): the hub names each (buyer account, node
+// key) pair by a pseudonym, the only thing about the buyer the node learns, and the node shows that pseudonym a job
+// key and device key of its own. The buyer's alias for the device is then made from the pseudonym too, so two buyers
+// share no identifier for one device. The pseudonym depends on the node key, so two sellers cannot match a buyer
+// between their devices either.
+
+// perBuyerKeys: market.perBuyerKeys is on.
+func (s *Server) perBuyerKeys() bool { return s.cfg.Market.PerBuyerKeys }
+
+// buyerPseudonym is the name node key keyID knows buyer account buyer by: 26 lowercase base32 characters (128 bits
+// of HMAC-SHA256 under the alias secret).
+func (s *Server) buyerPseudonym(buyer, keyID int64) string {
+	m := hmac.New(sha256.New, s.aliasSecret())
+	m.Write([]byte("kinherd-buyer-pseudonym-v1\x00" + strconv.FormatInt(buyer, 10) + "\x00" + strconv.FormatInt(keyID, 10)))
+	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(m.Sum(nil)[:16]))
+}
+
+// buyerAlias is the alias the buyer with this pseudonym knows node name (node key keyID) by: like nodeAlias, with
+// the pseudonym in the input, so it is a different value for every buyer.
+func (s *Server) buyerAlias(pseudo, name string, keyID int64) string {
+	m := hmac.New(sha256.New, s.aliasSecret())
+	m.Write([]byte("kinherd-node-alias-v2\x00" + strconv.FormatInt(keyID, 10) + "\x00" + name + "\x00" + pseudo))
+	return aliasPrefix + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(m.Sum(nil)[:10]))
+}
+
+// aliasFor is the alias buyer account buyer knows another account's device by: its per-buyer alias when perBuyer
+// (per-buyer keys are on and the device offers them), the shared alias otherwise.
+func (s *Server) aliasFor(buyer int64, name string, keyID int64, perBuyer bool) string {
+	if perBuyer && s.perBuyerKeys() {
+		return s.buyerAlias(s.buyerPseudonym(buyer, keyID), name, keyID)
+	}
+	return s.nodeAlias(name, keyID)
+}
+
+// perBuyerOffer sets o.pseudo for another account's device (one the buyer does not know by name) when per-buyer keys
+// are on and the device offers them. It reports false when market.requirePerBuyerKeys leaves the device out.
+func (s *Server) perBuyerOffer(o *offer, b buyer, c nodes.Candidate) bool {
+	if !s.perBuyerKeys() || o.named {
+		return true
+	}
+	if c.PerBuyer {
+		o.pseudo = s.buyerPseudonym(b.p.Owner, c.KeyID)
+		return true
+	}
+	return !s.cfg.Market.RequirePerBuyerKeys
+}
+
+// perBuyerName: name gets per-buyer aliases where no offer says so (wallet holds): a connected node when it offers
+// per-buyer keys; a node that is not connected always (its alias must not become a shared identifier while away).
+func (s *Server) perBuyerName(name string) bool {
+	pb, connected := s.nodes.NodePerBuyer(name)
+	return pb || !connected
+}
+
+// offerAlias is the alias of o's node for o's buyer.
+func (s *Server) offerAlias(o offer) string {
+	if o.pseudo != "" {
+		return s.buyerAlias(o.pseudo, o.node, o.keyID)
+	}
+	return s.nodeAlias(o.node, o.keyID)
+}
+
 // shownName is the name buyer-facing answers give o's node: its real name for the buyer's own devices and devices
 // shared with the buyer's account in a trusted group (for any model: the group pages name them, so one device never
 // shows up to a buyer under both names), the alias for every other account's device.
@@ -67,7 +131,7 @@ func (s *Server) shownName(o offer) string {
 	if o.named {
 		return o.node
 	}
-	return s.nodeAlias(o.node, o.keyID)
+	return s.offerAlias(o)
 }
 
 // bindingName is the name GET /v1/sealing/keys gives o's node, which the client binds its envelope to (docs/E2E.md
@@ -77,7 +141,7 @@ func (s *Server) bindingName(o offer) string {
 	if o.named || !o.sealAlias {
 		return o.node
 	}
-	return s.nodeAlias(o.node, o.keyID)
+	return s.offerAlias(o)
 }
 
 // knowsDevice: account buyer knows node key keyID by its real name because it is shared with buyer's account in a

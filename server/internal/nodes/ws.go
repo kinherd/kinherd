@@ -326,6 +326,11 @@ func (m *Manager) handleFrame(n *Node, s *wsSession, data []byte) {
 			_ = s.write(wctx, b)
 			cancel()
 		}
+	case protocol.TypeBuyerJobKey:
+		var a protocol.BuyerJobKey
+		if json.Unmarshal(data, &a) == nil && a.Buyer != "" {
+			go m.buyerJobKey(n, a) // verifying signatures: off the read loop
+		}
 	case protocol.TypeDirectUse:
 		var u protocol.DirectUsage
 		if json.Unmarshal(data, &u) != nil || len(u.Items) == 0 {
@@ -411,12 +416,16 @@ func (s *wsSession) run(ctx context.Context, model, contentType string, body []b
 	}()
 	onChunk := streamOf(ctx)
 	stream := onChunk != nil && s.node != nil && s.node.HasFeature(protocol.FeatureChatStream)
-	bind := ""
+	bind, buyer, alias := "", "", ""
 	if contentType == sealing.ContentType && s.node != nil && s.node.HasFeature(protocol.FeatureSealAlias) {
-		bind = sealBindOf(ctx) // the one name this sealed request opens with (docs/E2E.md §3, "Seller alias")
+		bind = sealBindOf(ctx)                                      // the one name this sealed request opens with (docs/E2E.md §3, "Seller alias")
+		if b, a := sealBuyerOf(ctx); b != "" && s.node.perBuyer() { // per-buyer keys (buyerkeys.go): that buyer's alias
+			bind, buyer, alias = protocol.BindAlias, b, a
+		}
 	}
 	frame, _ := json.Marshal(protocol.Run{Type: protocol.TypeRun, ID: id, Model: model, ContentType: contentType,
-		BodyB64: base64.StdEncoding.EncodeToString(body), Path: RunPath(clientLAN(ctx), s.node != nil && s.node.LANLink), Stream: stream, Bind: bind})
+		BodyB64: base64.StdEncoding.EncodeToString(body), Path: RunPath(clientLAN(ctx), s.node != nil && s.node.LANLink), Stream: stream, Bind: bind,
+		Buyer: buyer, Alias: alias})
 	if err := s.write(ctx, frame); err != nil {
 		if ctx.Err() != nil {
 			return Answer{}, ctxErr(ctx)

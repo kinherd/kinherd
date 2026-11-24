@@ -116,6 +116,7 @@ func New(cfg config.Config, st *store.Store, build Build) *Server {
 	s.nodes.OnDeviceKey = s.ingestDeviceKey // export.go: the device key clients pin, kept for exports
 	s.nodes.TicketKeys = s.ticketKeys
 	s.nodes.SealAlias = s.nodeAlias // alias.go
+	s.nodes.PerBuyerCache, s.nodes.PerBuyerTimeout = cfg.Market.PerBuyerCache, time.Duration(cfg.Market.PerBuyerTimeoutMS)*time.Millisecond
 	s.nodes.OnSeen = func(id int64, t time.Time) {
 		if err := s.st.KeySeen(id, t); err != nil {
 			slog.Warn("node last seen not saved", "key", id, "err", err)

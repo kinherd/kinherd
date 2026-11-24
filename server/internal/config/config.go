@@ -134,6 +134,17 @@ type Market struct {
 	// alias (hello feature "seal-alias", docs/E2E.md §3 "Seller alias"). Off (the default): an older node is still
 	// offered, and GET /v1/sealing/keys must then name it by its real name, the only binding it opens.
 	RequireSealAlias bool `yaml:"requireSealAlias"`
+	// PerBuyerKeys: other accounts' devices that list the hello feature "per-buyer-keys" show each buyer account a
+	// job key, device key and alias of its own (docs/E2E.md §3, "Per-buyer keys"), so buyers who compare what they
+	// were given cannot link a device. Off (the default): every buyer gets the same bundle and alias, as before.
+	PerBuyerKeys bool `yaml:"perBuyerKeys"`
+	// RequirePerBuyerKeys (with PerBuyerKeys): other accounts' devices are offered only when they list
+	// "per-buyer-keys". Own devices and devices shared in a trusted group are not affected.
+	RequirePerBuyerKeys bool `yaml:"requirePerBuyerKeys"`
+	// PerBuyerCache bounds the per-buyer bundles the hub keeps per node connection (default 1024);
+	// PerBuyerTimeoutMS is how long a buyer's first request to a device waits for its bundle (default 3000).
+	PerBuyerCache     int `yaml:"perBuyerCache"`
+	PerBuyerTimeoutMS int `yaml:"perBuyerTimeoutMs"`
 }
 
 // Alerts configures budget alert webhooks (docs/SERVER.md, "Budgets, teams and alerts").
@@ -809,6 +820,10 @@ func applyEnv(c *Config, env func(string) string) error {
 	num("AIGW_MARKET_PAIR_SHARE_PERCENT", &c.Market.PairSharePercent)
 	num("AIGW_MARKET_NODE_IN_FLIGHT", &c.Market.NodeInFlight)
 	boolean("AIGW_MARKET_REQUIRE_SEAL_ALIAS", &c.Market.RequireSealAlias)
+	boolean("AIGW_MARKET_PER_BUYER_KEYS", &c.Market.PerBuyerKeys)
+	boolean("AIGW_MARKET_REQUIRE_PER_BUYER_KEYS", &c.Market.RequirePerBuyerKeys)
+	num("AIGW_MARKET_PER_BUYER_CACHE", &c.Market.PerBuyerCache)
+	num("AIGW_MARKET_PER_BUYER_TIMEOUT_MS", &c.Market.PerBuyerTimeoutMS)
 	return firstErr
 }
 
@@ -1063,6 +1078,11 @@ func (c *Config) Validate(env func(string) string) error {
 	rng("market.youngAccountDays", mk.YoungAccountDays, 0, 3650)
 	rng("market.pairSharePercent", mk.PairSharePercent, 0, 100)
 	rng("market.nodeInFlight", mk.NodeInFlight, 0, 1024)
+	rng("market.perBuyerCache", mk.PerBuyerCache, 0, 1_000_000)
+	rng("market.perBuyerTimeoutMs", mk.PerBuyerTimeoutMS, 0, 60_000)
+	if mk.RequirePerBuyerKeys && !mk.PerBuyerKeys {
+		bad("market.requirePerBuyerKeys needs market.perBuyerKeys")
+	}
 	if mk.MaxEarnPerDay < 0 || mk.MaxEarnPerDay > 1e9 {
 		bad("market.maxEarnPerDay: 0..1000000000 credits (0 = no cap)")
 	}

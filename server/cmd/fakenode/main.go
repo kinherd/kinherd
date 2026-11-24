@@ -41,6 +41,7 @@ func main() {
 	once := flag.Bool("once", false, "do not reconnect")
 	stream := flag.Bool("stream", true, "announce the chat-stream and cancel features (chat models stream their answers)")
 	seal := flag.Bool("seal", false, "advertise a job key and prove a device key: sealed runs are opened and answered sealed")
+	perBuyer := flag.Bool("per-buyer", false, "with -seal: announce seal-alias and per-buyer-keys and answer jobKeyFor with per-buyer keys (docs/E2E.md §3)")
 	deviceKey := flag.String("device-key", os.Getenv("AIGW_DEVICE_KEY_FILE"), "file holding the device key (Ed25519 seed, hex), created with mode 0600 when missing; implies -seal (env AIGW_DEVICE_KEY_FILE)")
 	flag.Parse()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
@@ -75,6 +76,10 @@ func main() {
 			os.Exit(1)
 		}
 		o.JobKey = jk
+		if *perBuyer {
+			o.PerBuyer = true
+			o.Features = append(o.Features, protocol.FeatureSealAlias, protocol.FeaturePerBuyerKeys)
+		}
 		if *deviceKey != "" {
 			k, created, err := loadDeviceKey(*deviceKey)
 			if err != nil {

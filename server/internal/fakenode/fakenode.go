@@ -82,10 +82,19 @@ type Options struct {
 	// skips the proof of possession after the welcome.
 	AdvertiseBundle *sealing.JobKey
 	NoProof         bool
+	// PerBuyer (with JobKey, and the features protocol.FeaturePerBuyerKeys and protocol.FeatureSealAlias) answers
+	// jobKeyFor with keys derived from DeviceKey's seed for the buyer pseudonym, and opens sealed runs that carry a
+	// buyer with that buyer's keys (docs/E2E.md §3, "Per-buyer keys"). BuyerDelay delays each answer (tests:
+	// timeouts); BuyerAnswer, if set, replaces the answer (tests: a node that misbehaves; nil = send nothing).
+	PerBuyer    bool
+	BuyerDelay  time.Duration
+	BuyerAnswer func(f protocol.JobKeyFor, hub string, keys *sealing.BuyerKeys) *protocol.BuyerJobKey
 
 	node   string // the name from the welcome (the sealing binding)
 	alias  string // the welcome's sealAlias (with protocol.FeatureSealAlias): also opened, and reported inside sealed answers
 	replay *sealing.ReplayGuard
+	buyers *sealing.BuyerKeys
+	hub    string
 }
 
 // DefaultModels is one stub image-embedding model.
@@ -169,6 +178,11 @@ func Run(ctx context.Context, o Options) error {
 		now := time.Now()
 		jk = sealing.SignEd25519(o.JobKey.PublicKey(), o.DeviceKey, now, now.Add(7*24*time.Hour))
 		o.replay = sealing.NewReplayGuard(0)
+		if o.PerBuyer {
+			if o.buyers, err = sealing.NewBuyerKeys(o.DeviceKey.Seed(), now, nil, 0); err != nil {
+				return err
+			}
+		}
 	}
 	if o.AdvertiseBundle != nil {
 		jk = o.AdvertiseBundle
@@ -185,7 +199,7 @@ func Run(ctx context.Context, o Options) error {
 	if json.Unmarshal(data, &w) != nil || w.Type != protocol.TypeWelcome {
 		return errors.New("hub did not answer with welcome")
 	}
-	o.node, o.alias = w.Node, w.SealAlias
+	o.node, o.alias, o.hub = w.Node, w.SealAlias, w.Hub
 	if jk != nil && w.SealingNonce != "" && !o.NoProof && o.DeviceKey != nil { // proof of possession (docs/E2E.md §2)
 		sig := ed25519.Sign(o.DeviceKey, sealing.ProofMessage(w.Hub, w.SealingNonce, jk.KID))
 		if err := send(protocol.JobKeyProof{Type: protocol.TypeJobKeyProof, KID: jk.KID, Sig: base64.StdEncoding.EncodeToString(sig)}); err != nil {
@@ -246,6 +260,23 @@ func Run(ctx context.Context, o Options) error {
 						return err
 					}
 				}
+			}
+			continue
+		}
+		if env.Type == protocol.TypeJobKeyFor {
+			if o.OnFrame != nil {
+				o.OnFrame(env.Type, data)
+			}
+			var f protocol.JobKeyFor
+			if json.Unmarshal(data, &f) == nil && o.buyers != nil {
+				go func() {
+					if o.BuyerDelay > 0 {
+						time.Sleep(o.BuyerDelay)
+					}
+					if a := o.buyerJobKey(f); a != nil {
+						_ = send(*a)
+					}
+				}()
 			}
 			continue
 		}
@@ -386,7 +417,14 @@ func (o *Options) sealed(run protocol.Run, env []byte) protocol.Result {
 	if o.alias != "" && run.Bind == protocol.BindAlias { // docs/E2E.md §3 "Seller alias": only the name the hub says, no fallback
 		bound = o.alias
 	}
-	req, err := sealing.OpenRequest(sealing.SingleKey{Priv: o.JobKey}, sealing.Binding{Node: bound, Model: run.Model}, env)
+	var ring sealing.KeyRing = sealing.SingleKey{Priv: o.JobKey}
+	if run.Buyer != "" { // per-buyer keys: that buyer's keys and alias only
+		if o.buyers == nil || run.Bind != protocol.BindAlias || run.Alias == "" {
+			return protocol.Result{Status: 409, Body: errorBody("job_key_unknown", "no per-buyer job keys for this run")}
+		}
+		ring, bound = o.buyers.Ring(run.Buyer), run.Alias
+	}
+	req, err := sealing.OpenRequest(ring, sealing.Binding{Node: bound, Model: run.Model}, env)
 	if err == nil {
 		err = o.replay.Check(req, time.Now())
 	}
@@ -396,7 +434,7 @@ func (o *Options) sealed(run protocol.Run, env []byte) protocol.Result {
 	inner := run
 	inner.ContentType, inner.BodyB64 = req.ContentType, base64.StdEncoding.EncodeToString(req.Body)
 	res := o.stub(inner)
-	if o.alias != "" && res.Status == 200 { // with the alias feature: servedBy is the name the request was bound to
+	if (o.alias != "" || run.Buyer != "") && res.Status == 200 { // with the alias feature: servedBy is the name the request was bound to
 		var m map[string]any
 		if json.Unmarshal(res.Body, &m) == nil {
 			m["servedBy"] = bound
@@ -419,4 +457,22 @@ func (o *Options) sealed(run protocol.Run, env []byte) protocol.Result {
 	}
 	res.Body, _ = json.Marshal(ans)
 	return res
+}
+
+// buyerJobKey answers a jobKeyFor with the buyer's v2 bundle and its proof (or BuyerAnswer's frame).
+func (o *Options) buyerJobKey(f protocol.JobKeyFor) *protocol.BuyerJobKey {
+	if o.BuyerAnswer != nil {
+		return o.BuyerAnswer(f, o.hub, o.buyers)
+	}
+	a := &protocol.BuyerJobKey{Type: protocol.TypeBuyerJobKey, Buyer: f.Buyer, Nonce: f.Nonce}
+	jk, err := o.buyers.Bundle(f.Buyer)
+	if err == nil {
+		a.Sig, err = o.buyers.Proof(o.hub, f.Nonce, f.Buyer, jk.KID)
+	}
+	if err != nil {
+		a.Error = err.Error()
+		return a
+	}
+	a.JobKey = jk
+	return a
 }

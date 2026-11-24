@@ -793,7 +793,7 @@ func (s *Server) listNodes(w http.ResponseWriter, path string, p *auth.Principal
 			}
 			name := n.Name
 			if other {
-				name = s.nodeAlias(n.Name, n.KeyID)
+				name = s.aliasFor(p.Owner, n.Name, n.KeyID, n.PerBuyer) // alias.go: per buyer with market.perBuyerKeys
 			}
 			o.Set("name", name)
 			o.Set("reachable", n.Online)

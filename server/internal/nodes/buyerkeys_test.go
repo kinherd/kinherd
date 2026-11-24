@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package nodes
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"kinherd.dev/hub/server/internal/protocol"
+	"kinherd.dev/hub/server/sealing"
+)
+
+const (
+	pbA = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+	pbB = "bbbbbbbbbbbbbbbbbbbbbbbbbb"
+	pbC = "cccccccccccccccccccccccccc"
+)
+
+// buyerTransport is a node link that answers jobKeyFor frames with answer (nil: never).
+type buyerTransport struct {
+	mu     sync.Mutex
+	sent   []protocol.JobKeyFor
+	answer func(f protocol.JobKeyFor)
+}
+
+func (t *buyerTransport) run(context.Context, string, string, []byte) (Answer, error) {
+	return Answer{}, ErrTransport
+}
+func (t *buyerTransport) close(int, string) {}
+func (t *buyerTransport) send(_ context.Context, b []byte) error {
+	var f protocol.JobKeyFor
+	if err := json.Unmarshal(b, &f); err != nil {
+		return err
+	}
+	t.mu.Lock()
+	t.sent = append(t.sent, f)
+	a := t.answer
+	t.mu.Unlock()
+	if a != nil {
+		go a(f)
+	}
+	return nil
+}
+
+func (t *buyerTransport) count() int { t.mu.Lock(); defer t.mu.Unlock(); return len(t.sent) }
+
+type pbNode struct {
+	m    *Manager
+	n    *Node
+	t    *buyerTransport
+	keys *sealing.BuyerKeys
+	dev  ed25519.PrivateKey
+}
+
+// newPBNode attaches node "tv" with the per-buyer features, whose link answers like a correct node.
+func newPBNode(t *testing.T, m *Manager, features ...string) *pbNode {
+	t.Helper()
+	_, dev, _ := ed25519.GenerateKey(nil)
+	keys, err := sealing.NewBuyerKeys(dev.Seed(), m.Now(), m.Now, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if features == nil {
+		features = []string{protocol.FeatureSealAlias, protocol.FeaturePerBuyerKeys}
+	}
+	p := &pbNode{m: m, t: &buyerTransport{}, keys: keys, dev: dev}
+	p.n = &Node{Name: "tv", Source: SourceWebSocket, t: p.t, features: features}
+	p.t.answer = func(f protocol.JobKeyFor) { m.buyerJobKey(p.n, p.good(f)) }
+	m.mu.Lock()
+	m.nodes["tv"] = p.n
+	m.mu.Unlock()
+	return p
+}
+
+func (p *pbNode) good(f protocol.JobKeyFor) protocol.BuyerJobKey {
+	jk, _ := p.keys.Bundle(f.Buyer)
+	sig, _ := p.keys.Proof("h", f.Nonce, f.Buyer, jk.KID)
+	return protocol.BuyerJobKey{Type: protocol.TypeBuyerJobKey, Buyer: f.Buyer, Nonce: f.Nonce, JobKey: jk, Sig: sig}
+}
+
+func pbManager() *Manager {
+	return NewManager(Config{HubName: "h", MaxInFlight: 2, Offline: time.Hour})
+}
+
+func TestBuyerJobKeyFetchCacheAndRouting(t *testing.T) {
+	m := pbManager()
+	p := newPBNode(t, m)
+	ctx := context.Background()
+	a, err := m.BuyerJobKey(ctx, "tv", pbA)
+	if err != nil || a.V != sealing.V2 {
+		t.Fatalf("buyer A: %v %+v", err, a)
+	}
+	b, err := m.BuyerJobKey(ctx, "tv", pbB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.KID == b.KID || a.Fingerprint() == b.Fingerprint() {
+		t.Fatal("two buyers got the same key")
+	}
+	again, _ := m.BuyerJobKey(ctx, "tv", pbA)
+	if again.KID != a.KID || p.t.count() != 2 {
+		t.Fatalf("cached key not used: %d frames", p.t.count())
+	}
+	if !m.HoldsBuyerJobKey("tv", pbA, a.KID) || m.HoldsBuyerJobKey("tv", pbB, a.KID) || m.HoldsJobKey("tv", a.KID) {
+		t.Fatal("a buyer's kid routes for another buyer or as the node's own key")
+	}
+	if _, err := m.BuyerJobKey(ctx, "tv", "Bad"); !errors.Is(err, sealing.ErrBadBuyer) {
+		t.Fatalf("malformed pseudonym: %v", err)
+	}
+}
+
+func TestBuyerJobKeyNeedsFeature(t *testing.T) {
+	m := pbManager()
+	p := newPBNode(t, m, protocol.FeatureSealAlias) // an older node
+	if _, err := m.BuyerJobKey(context.Background(), "tv", pbA); !errors.Is(err, ErrNoPerBuyer) || p.t.count() != 0 {
+		t.Fatalf("older node: %v, %d frames", err, p.t.count())
+	}
+	if _, err := m.BuyerJobKey(context.Background(), "nobody", pbA); !errors.Is(err, ErrNoPerBuyer) {
+		t.Fatalf("no node: %v", err)
+	}
+	m2 := pbManager()
+	newPBNode(t, m2, protocol.FeaturePerBuyerKeys) // per-buyer keys need seal-alias as well
+	if c := m2.Candidates("x"); len(c) != 0 {
+		t.Fatal("unexpected candidates")
+	}
+	m2.mu.Lock()
+	pb := m2.nodes["tv"].perBuyer()
+	m2.mu.Unlock()
+	if pb {
+		t.Fatal("per-buyer without seal-alias")
+	}
+}
+
+func TestBuyerJobKeyCacheBound(t *testing.T) {
+	m := pbManager()
+	m.PerBuyerCache = 2
+	p := newPBNode(t, m)
+	ctx := context.Background()
+	for _, b := range []string{pbA, pbB, pbC} {
+		if _, err := m.BuyerJobKey(ctx, "tv", b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.mu.Lock()
+	n := len(p.n.buyers)
+	_, hasA := p.n.buyers[pbA]
+	m.mu.Unlock()
+	if n != 2 || hasA {
+		t.Fatalf("cache holds %d (A kept: %v), want 2 without the least recently used", n, hasA)
+	}
+	if _, err := m.BuyerJobKey(ctx, "tv", pbA); err != nil || p.t.count() != 4 {
+		t.Fatalf("evicted buyer not fetched again: %v, %d frames", err, p.t.count())
+	}
+}
+
+func TestBuyerJobKeyTimeout(t *testing.T) {
+	m := pbManager()
+	m.PerBuyerTimeout = 100 * time.Millisecond
+	p := newPBNode(t, m)
+	lateCh := make(chan protocol.JobKeyFor, 1)
+	p.t.mu.Lock()
+	p.t.answer = func(f protocol.JobKeyFor) { lateCh <- f }
+	p.t.mu.Unlock()
+	start := time.Now()
+	if _, err := m.BuyerJobKey(context.Background(), "tv", pbA); !errors.Is(err, ErrBuyerTimeout) {
+		t.Fatalf("no answer: %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("waited %s", d)
+	}
+	m.buyerJobKey(p.n, p.good(<-lateCh)) // an answer after the timeout is ignored
+	if m.HoldsBuyerJobKey("tv", pbA, "") {
+		t.Fatal("late answer stored")
+	}
+	m.mu.Lock()
+	n := len(p.n.buyers) + len(p.n.buyerFetch)
+	m.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("state left after a timeout: %d", n)
+	}
+}
+
+func TestBuyerJobKeyRefused(t *testing.T) {
+	now := time.Now()
+	for name, bad := range map[string]func(p *pbNode, f protocol.JobKeyFor) protocol.BuyerJobKey{
+		"node's own device key": func(p *pbNode, f protocol.JobKeyFor) protocol.BuyerJobKey {
+			job, _ := ecdh.X25519().GenerateKey(nil)
+			jk := sealing.SignEd25519V(sealing.V2, job.PublicKey(), p.dev, now, now.Add(8*24*time.Hour))
+			sig := base64.StdEncoding.EncodeToString(ed25519.Sign(p.dev, sealing.BuyerProofMessage("h", f.Nonce, f.Buyer, jk.KID)))
+			return protocol.BuyerJobKey{Type: protocol.TypeBuyerJobKey, Buyer: f.Buyer, Nonce: f.Nonce, JobKey: jk, Sig: sig}
+		},
+		"v1 bundle": func(p *pbNode, f protocol.JobKeyFor) protocol.BuyerJobKey {
+			_, dev, _ := ed25519.GenerateKey(nil)
+			job, _ := ecdh.X25519().GenerateKey(nil)
+			jk := sealing.SignEd25519(job.PublicKey(), dev, now, now.Add(8*24*time.Hour))
+			sig := base64.StdEncoding.EncodeToString(ed25519.Sign(dev, sealing.BuyerProofMessage("h", f.Nonce, f.Buyer, jk.KID)))
+			return protocol.BuyerJobKey{Type: protocol.TypeBuyerJobKey, Buyer: f.Buyer, Nonce: f.Nonce, JobKey: jk, Sig: sig}
+		},
+		"proof for another buyer": func(p *pbNode, f protocol.JobKeyFor) protocol.BuyerJobKey {
+			a := p.good(f)
+			a.Sig, _ = p.keys.Proof("h", f.Nonce, pbB, a.JobKey.KID)
+			return a
+		},
+		"proof for another hub": func(p *pbNode, f protocol.JobKeyFor) protocol.BuyerJobKey {
+			a := p.good(f)
+			a.Sig, _ = p.keys.Proof("other", f.Nonce, f.Buyer, a.JobKey.KID)
+			return a
+		},
+		"error": func(p *pbNode, f protocol.JobKeyFor) protocol.BuyerJobKey {
+			return protocol.BuyerJobKey{Type: protocol.TypeBuyerJobKey, Buyer: f.Buyer, Nonce: f.Nonce, Error: "no keys"}
+		},
+	} {
+		m := pbManager()
+		p := newPBNode(t, m)
+		// the node's own (v1) job key is proven, so the hub knows its device key
+		own := sealing.SignEd25519(func() *ecdh.PublicKey { k, _ := ecdh.X25519().GenerateKey(nil); return k.PublicKey() }(), p.dev, now, now.Add(time.Hour))
+		m.mu.Lock()
+		p.n.jobKey = own
+		m.mu.Unlock()
+		p.t.answer = func(f protocol.JobKeyFor) { m.buyerJobKey(p.n, bad(p, f)) }
+		if _, err := m.BuyerJobKey(context.Background(), "tv", pbA); !errors.Is(err, ErrBuyerRefused) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestBuyerJobKeyStripsAttestation(t *testing.T) {
+	m := pbManager()
+	p := newPBNode(t, m)
+	p.t.answer = func(f protocol.JobKeyFor) {
+		a := p.good(f)
+		a.JobKey.Device.Attestation = []string{"AAAA"}
+		m.buyerJobKey(p.n, a)
+	}
+	k, err := m.BuyerJobKey(context.Background(), "tv", pbA)
+	if err != nil || len(k.Device.Attestation) != 0 {
+		t.Fatalf("%v %+v", err, k)
+	}
+}
+
+func TestBuyerJobKeyRefreshKeepsPrevious(t *testing.T) {
+	now := time.Now()
+	m := pbManager()
+	m.now = func() time.Time { return now }
+	p := newPBNode(t, m)
+	ctx := context.Background()
+	first, _ := m.BuyerJobKey(ctx, "tv", pbA)
+	now = now.Add(sealing.BuyerPeriod + time.Hour) // the node is in its next period; the hub's copy has < 1 day left
+	second, err := m.BuyerJobKey(ctx, "tv", pbA)
+	if err != nil || second.KID == first.KID || second.Fingerprint() != first.Fingerprint() || p.t.count() != 2 {
+		t.Fatalf("refresh: %v, %d frames", err, p.t.count())
+	}
+	if !m.HoldsBuyerJobKey("tv", pbA, first.KID) || !m.HoldsBuyerJobKey("tv", pbA, second.KID) {
+		t.Fatal("previous per-buyer key not routable until it expires")
+	}
+	now = time.Unix(first.Exp, 0)
+	if m.HoldsBuyerJobKey("tv", pbA, first.KID) {
+		t.Fatal("expired per-buyer key routable")
+	}
+}
+
+func TestBuyerJobKeyDetachEndsFetch(t *testing.T) {
+	m := pbManager()
+	m.PerBuyerTimeout = 10 * time.Second
+	p := newPBNode(t, m)
+	p.t.answer = func(protocol.JobKeyFor) { m.detach(p.n) }
+	start := time.Now()
+	if _, err := m.BuyerJobKey(context.Background(), "tv", pbA); !errors.Is(err, errBuyerDetached) || time.Since(start) > 5*time.Second {
+		t.Fatalf("detach: %v after %s", err, time.Since(start))
+	}
+}

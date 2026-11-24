@@ -3,7 +3,9 @@
 package server
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -72,7 +74,11 @@ func (s *Server) runSealed(w http.ResponseWriter, r *http.Request, p *auth.Princ
 	if s.bindingName(to) != to.node {
 		bind = protocol.BindAlias
 	}
-	out, code, msg, retry := s.route(nodes.WithSealBind(r.Context(), bind), ri, id, sealing.ContentType, body)
+	ctx := nodes.WithSealBind(r.Context(), bind)
+	if to.pseudo != "" { // per-buyer keys: the node opens it with this buyer's keys, bound to this buyer's alias
+		ctx = nodes.WithSealBuyer(ctx, to.pseudo, s.offerAlias(to))
+	}
+	out, code, msg, retry := s.route(ctx, ri, id, sealing.ContentType, body)
 	writePathHeaders(w, ri)
 	if code != nil {
 		if retry > 0 {
@@ -91,11 +97,46 @@ func (s *Server) runSealed(w http.ResponseWriter, r *http.Request, p *auth.Princ
 // kid ("" when none): deterministic, and never a node the key may not use.
 func (s *Server) sealedTarget(ri *reqInfo, id, kid string) (offer, bool) {
 	for _, o := range s.sealingOffers(ri, id) {
+		if o.pseudo != "" { // per-buyer keys: only this buyer's bundle routes to the device, never its own job key
+			if s.nodes.HoldsBuyerJobKey(o.node, o.pseudo, kid) {
+				return o, true
+			}
+			continue
+		}
 		if s.nodes.HoldsJobKey(o.node, kid) {
 			return o, true
 		}
 	}
 	return offer{}, false
+}
+
+// offerJobKeys is, for each offer, the bundle its buyer seals to (nil when none): the node's own job key, or for an
+// offer with a buyer pseudonym the node's per-buyer bundle, asked for in parallel when not cached (a node that does
+// not answer in market.perBuyerTimeoutMs is left out, never shown with its own key).
+func (s *Server) offerJobKeys(ctx context.Context, os []offer) []*sealing.JobKey {
+	out := make([]*sealing.JobKey, len(os))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 16)
+	for i, o := range os {
+		if o.pseudo == "" {
+			out[i] = s.nodes.JobKey(o.node)
+			continue
+		}
+		wg.Add(1)
+		go func(i int, o offer) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			jk, err := s.nodes.BuyerJobKey(ctx, o.node, o.pseudo)
+			if err != nil {
+				slog.Info("per-buyer job key unavailable; device left out of the key list", "alias", s.offerAlias(o), "err", err)
+				return
+			}
+			out[i] = jk
+		}(i, o)
+	}
+	wg.Wait()
+	return out
 }
 
 // sealedLimiter is a token bucket per key ("k:<id>", sealing.ratePerSec) and per node ("n:<name>",
@@ -201,12 +242,14 @@ func (s *Server) sealingKeysAPI(w http.ResponseWriter, r *http.Request, p *auth.
 	}
 	ri.model = id
 	if s.creditsMode() {
-		s.creditSealingKeys(w, ri, id) // credits_market.go: tier order, a price per bundle
+		s.creditSealingKeys(r.Context(), w, ri, id) // credits_market.go: tier order, a price per bundle
 		return
 	}
 	keys := []map[string]any{}
-	for _, o := range s.sealingOffers(ri, id) {
-		jk := s.nodes.JobKey(o.node)
+	os := s.sealingOffers(ri, id)
+	jks := s.offerJobKeys(r.Context(), os)
+	for i, o := range os {
+		jk := jks[i]
 		if jk == nil {
 			continue
 		}

@@ -100,16 +100,18 @@ type Node struct {
 	served        int64
 	failures      int64
 	lastErr       string
-	direct        *directInfo           // LAN endpoints for direct connections (docs/DIRECT.md), nil when none
-	down          bool                  // HTTPS node failed at the transport level; back on its next heartbeat
-	pending       bool                  // paired but not approved by an admin yet: connected, never routed (guarded by mu)
-	protect       *protocol.Protections // owner protections from hello / heartbeat; nil = none reported
-	features      []string              // hello "features" (protocol.Feature*); set before attach, read-only after
-	jobKey        *sealing.JobKey       // proven job key for sealed runs (docs/E2E.md, nodes/sealing.go); nil = none
-	jobKeyPrev    *sealing.JobKey       // the job key before the last rotation, routable until it expires
-	jobKeyPending *sealing.JobKey       // the hello bundle until its jobKeyProof arrives
-	sealNonce     string                // the welcome's sealingNonce the proof must sign
-	seenSaved     time.Time             // when lastSeen was last handed to OnSeen
+	direct        *directInfo            // LAN endpoints for direct connections (docs/DIRECT.md), nil when none
+	down          bool                   // HTTPS node failed at the transport level; back on its next heartbeat
+	pending       bool                   // paired but not approved by an admin yet: connected, never routed (guarded by mu)
+	protect       *protocol.Protections  // owner protections from hello / heartbeat; nil = none reported
+	features      []string               // hello "features" (protocol.Feature*); set before attach, read-only after
+	jobKey        *sealing.JobKey        // proven job key for sealed runs (docs/E2E.md, nodes/sealing.go); nil = none
+	jobKeyPrev    *sealing.JobKey        // the job key before the last rotation, routable until it expires
+	jobKeyPending *sealing.JobKey        // the hello bundle until its jobKeyProof arrives
+	sealNonce     string                 // the welcome's sealingNonce the proof must sign
+	buyers        map[string]*buyerKey   // per-buyer job keys by buyer pseudonym (buyerkeys.go), bounded
+	buyerFetch    map[string]*buyerFetch // jobKeyFor frames waiting for their answer
+	seenSaved     time.Time              // when lastSeen was last handed to OnSeen
 
 	pendingFlag atomic.Bool // the same, readable without the manager's lock
 }
@@ -122,6 +124,11 @@ func (n *Node) HasFeature(f string) bool {
 		}
 	}
 	return false
+}
+
+// perBuyer: the node offers per-buyer job keys (both features; buyerkeys.go).
+func (n *Node) perBuyer() bool {
+	return n.HasFeature(protocol.FeaturePerBuyerKeys) && n.HasFeature(protocol.FeatureSealAlias)
 }
 
 // Pending reports whether the node waits for an admin's approval.
@@ -177,6 +184,10 @@ type Manager struct {
 	// SealAlias, if set, returns the alias other accounts know a node by (welcome "sealAlias", sent only to nodes
 	// that announced protocol.FeatureSealAlias; docs/E2E.md §3, "Seller alias").
 	SealAlias func(name string, keyID int64) string
+	// PerBuyerCache bounds the per-buyer job keys kept per node connection (DefaultPerBuyerCache when ≤ 0), and
+	// PerBuyerTimeout is how long BuyerJobKey waits for a node's answer (DefaultPerBuyerTimeout when ≤ 0).
+	PerBuyerCache   int
+	PerBuyerTimeout time.Duration
 	// OnSeen, if set, records when a keyed node was last seen (called outside the lock): on attach, on detach and
 	// at most once per seenEvery on heartbeats, so the time outlives the live registry.
 	OnSeen func(keyID int64, t time.Time)
@@ -351,6 +362,7 @@ func (m *Manager) detach(n *Node) {
 	}
 	t := n.lastSeen
 	m.mu.Unlock()
+	m.endBuyerFetches(n)
 	m.seen(n.KeyID, t)
 }
 
@@ -539,6 +551,7 @@ type Info struct {
 	Direct                                                                *protocol.Direct // admin only
 	Protections                                                           *protocol.Protections
 	JobKey                                                                *sealing.JobKey // nil: takes no sealed runs
+	PerBuyer                                                              bool            // offers per-buyer job keys (buyerkeys.go)
 }
 
 // Snapshot lists all nodes by name.
@@ -557,7 +570,7 @@ func (m *Manager) Snapshot() []Info {
 			CertSha256: n.CertSha256, LastError: n.lastErr, Device: n.Device, Capacity: n.Capacity, Models: append([]protocol.Model(nil), n.models...),
 			Queue: n.queue, InFlight: n.inflight, Online: m.onlineLocked(n, now), Pending: n.pending, LANLink: n.LANLink, KeyID: n.KeyID, ConnectedAt: n.ConnectedAt, LastSeen: n.lastSeen,
 			LatencyMS: lat, Served: n.served, Failures: n.failures, Direct: n.direct.public(),
-			Protections: copyProtections(n.protect), JobKey: n.jobKey})
+			Protections: copyProtections(n.protect), JobKey: n.jobKey, PerBuyer: n.perBuyer()})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -635,6 +648,9 @@ type Candidate struct {
 	LAN bool
 	// SealAlias: the node announced protocol.FeatureSealAlias (it opens requests bound to its alias).
 	SealAlias bool
+	// PerBuyer: the node announced protocol.FeaturePerBuyerKeys and protocol.FeatureSealAlias (it shows each buyer
+	// pseudonym its own job key, buyerkeys.go).
+	PerBuyer bool
 }
 
 // Candidates lists the routable nodes offering id, best first.
@@ -645,7 +661,7 @@ func (m *Manager) Candidates(id string) []Candidate {
 	for i, n := range m.candidatesLocked(id) {
 		mo, _ := hasModel(n, id)
 		out = append(out, Candidate{Name: n.Name, KeyID: n.KeyID, Rank: i, Model: mo, Device: n.Device, LatencyMS: n.ewma[id], Protected: n.protect != nil, LAN: n.LANLink,
-			SealAlias: n.HasFeature(protocol.FeatureSealAlias)})
+			SealAlias: n.HasFeature(protocol.FeatureSealAlias), PerBuyer: n.perBuyer()})
 	}
 	return out
 }

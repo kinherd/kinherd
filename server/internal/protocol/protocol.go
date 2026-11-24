@@ -41,6 +41,10 @@ const (
 	// "alias", and to its name otherwise, never both (docs/E2E.md §3, "Seller alias"); inside a sealed answer it
 	// reports as "servedBy" the name the request was bound to.
 	FeatureSealAlias = "seal-alias"
+	// FeaturePerBuyerKeys: the node answers "jobKeyFor" with a v2 bundle and proof for that buyer pseudonym, and
+	// opens a sealed run that carries "buyer" with that buyer's derived job keys, bound to the run's "alias"
+	// (docs/E2E.md §3, "Per-buyer keys"). The hub uses it only together with FeatureSealAlias.
+	FeaturePerBuyerKeys = "per-buyer-keys"
 )
 
 // TaskChat is the model task of chat (LLM) models: run bodies are OpenAI chat completion requests
@@ -54,6 +58,8 @@ const ContentTypeChat = "application/json"
 const (
 	TypeJobKeyProof  = "jobKeyProof"  // node → hub, proof of possession of the sealing device key
 	TypeJobKeyStatus = "jobKeyStatus" // hub → node, the answer to a jobKeyProof
+	TypeJobKeyFor    = "jobKeyFor"    // hub → node, asks for the job key of one buyer pseudonym (FeaturePerBuyerKeys)
+	TypeBuyerJobKey  = "buyerJobKey"  // node → hub, the answer to a jobKeyFor: a v2 bundle and its proof
 )
 
 // Envelope reads only the type of a frame.
@@ -257,6 +263,27 @@ type JobKeyStatus struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// JobKeyFor asks a node with FeaturePerBuyerKeys for the job key it shows one buyer (hub → node). Buyer is the
+// pseudonym the hub made for that buyer account and this node (16–64 of [a-z0-9]); Nonce (16 random bytes,
+// base64) is what the proof must sign.
+type JobKeyFor struct {
+	Type  string `json:"type"`
+	Buyer string `json:"buyer"`
+	Nonce string `json:"nonce"`
+}
+
+// BuyerJobKey answers a JobKeyFor (node → hub): JobKey is the v2 bundle signed by the device key derived for Buyer,
+// Sig that key's signature over sealing.BuyerProofMessage(welcome.hub, Nonce, Buyer, JobKey.KID). Error (instead
+// of both) says why the node has none.
+type BuyerJobKey struct {
+	Type   string          `json:"type"`
+	Buyer  string          `json:"buyer"`
+	Nonce  string          `json:"nonce,omitempty"`
+	JobKey *sealing.JobKey `json:"jobKey,omitempty"`
+	Sig    string          `json:"sig,omitempty"`
+	Error  string          `json:"error,omitempty"`
+}
+
 // JobKeyStatus values.
 const (
 	JobKeyActive  = "active"
@@ -304,6 +331,11 @@ type Run struct {
 	// BindName (the welcome's node) or BindAlias (the welcome's sealAlias). The node opens the request with that
 	// name only and never falls back to the other (docs/E2E.md §3, "Seller alias"). Absent means BindName.
 	Bind string `json:"bind,omitempty"`
+	// Buyer, on a sealed run to a node with FeaturePerBuyerKeys, is the buyer pseudonym whose derived job keys the
+	// request is sealed to; Alias is then the name the request is bound to (Bind is BindAlias), that buyer's alias
+	// for the node. The node opens it with that buyer's keys and that name only (docs/E2E.md §3, "Per-buyer keys").
+	Buyer string `json:"buyer,omitempty"`
+	Alias string `json:"alias,omitempty"`
 }
 
 // Sealed-run bindings (Run.Bind).

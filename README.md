@@ -1,24 +1,40 @@
 # Kinherd
 
-Kinherd (called IoT AI Gateway before the rename; some identifiers keep the old `aigw` prefix, see
-[docs/UPDATES.md](docs/UPDATES.md) "Names before the rename") is an open-source, self-hosted AI hub for the devices you
-already own. Project site: https://kinherd.dev (from the migration release).
+Kinherd is an open-source (Apache-2.0) AI hub for the devices you already own. You run one small hub; your phones,
+TVs and computers connect to it as nodes and run the models; your apps call the hub with an OpenAI-compatible API
+and their own key. Project site: https://kinherd.dev.
 
 **New here? [docs/QUICKSTART.md](docs/QUICKSTART.md)** runs a hub, adds a Linux machine or an Android phone as a
 node and calls it with curl or the OpenAI SDKs in about 10 minutes.
 
-A local-network AI inference gateway for Android (phone, TV, set-top box). Other home devices (the Mac, Home
-Assistant, scripts) send it images over HTTPS and get model results back. Nothing leaves the LAN. The product
-concept is in docs/CONCEPT.md; the model package format is in [docs/MODEL_PACKAGE.md](docs/MODEL_PACKAGE.md).
-The credits marketplace (docs/MARKETPLACE.md) is off by default and frozen until its privacy
-design (docs/MARKETPLACE-PRIVACY.md) is implemented.
+- **Hub:** one Go binary, usually in Docker. It holds the keys (model scopes, rate limits, daily quotas), the audit
+  log, Prometheus metrics, the dashboard and the router. It runs no models itself.
+- **Nodes:** the Android app for phones, TVs and set-top boxes (LiteRT on the GPU or NPU; an NNAPI build for TVs and
+  32-bit devices) and `kinherd-node` for Linux and macOS (image models, and chat models through llama.cpp,
+  [docs/LLM.md](docs/LLM.md)).
+- **APIs:** OpenAI-compatible (`/openai/v1`), Anthropic Messages, a native API for raw image bytes, and same-device
+  IPC on Android.
 
-Example integration: event-driven tools such as Home Assistant connect through the MQTT bridge
-([docs/MQTT-BRIDGE.md](docs/MQTT-BRIDGE.md), how-to in [docs/HOME-ASSISTANT.md](docs/HOME-ASSISTANT.md)).
+**Where a request goes.** By default from your app to your hub to a node on your network, and no further. Two
+things can change that, and both are off until the operator sets them up: a cloud provider fallback for chat
+(`openai.providers`), and a public URL in front of the hub for nodes or clients away from home. Every answer says
+which way it went (`X-AIGW-Path: local|cloud`), and a key marked `"local": true` is refused anything but a local
+path ([docs/SERVER.md](docs/SERVER.md#local-only-and-the-path-indicator)). A client can also seal a request for the
+node that runs it, so the hub relays only ciphertext.
 
-The first model is **CLIP ViT-L/14-336** (image encoder, 16-bit weights, 582 MB) on the GPU through LiteRT 2. It
-uses the same preprocessing as Example App (letterbox and centre crop, averaged), so its embeddings are directly
-comparable. Measured on a Pixel 7 Pro: about 1.5 s per photo, 1.65 s round trip from the Mac.
+**Hosted option.** Kinherd Cloud (kinherd.com) runs the hub for people who would rather not host it; it is in private
+beta. Credits sharing, where accounts use each other's spare device capacity ([docs/CREDITS.md](docs/CREDITS.md)),
+is used only there; on a self-hosted hub it is off by default.
+
+Integrations: event-driven tools such as Home Assistant connect through the MQTT bridge
+([docs/MQTT-BRIDGE.md](docs/MQTT-BRIDGE.md), how-to in [docs/HOME-ASSISTANT.md](docs/HOME-ASSISTANT.md)). The model
+package format is in [docs/MODEL_PACKAGE.md](docs/MODEL_PACKAGE.md).
+
+The reference model is **CLIP ViT-L/14-336** (image encoder, 16-bit weights, 582 MB) on the GPU through LiteRT 2:
+about 1.5 s per photo on a Pixel 7 Pro, 1.65 s round trip from a laptop on the same network.
+
+Kinherd was called IoT AI Gateway before the rename; some identifiers keep the old `aigw` prefix (see
+[docs/UPDATES.md](docs/UPDATES.md), "Names before the rename").
 
 ## Architecture
 
@@ -117,7 +133,7 @@ Errors a node returns (for example `busy` with `Retry-After`) are passed through
 ### curl
 
 ```sh
-GW=https://192.0.2.78:8443; TOK=$(cat tools/secrets/mac.token); CRT=tools/secrets/gateway.crt
+GW=https://192.0.2.78:8443; TOK=$(cat ~/kinherd-secrets/client.token); CRT=~/kinherd-secrets/gateway.crt
 curl --cacert $CRT $GW/livez
 curl --cacert $CRT -H "Authorization: Bearer $TOK" $GW/health
 curl --cacert $CRT -H "Authorization: Bearer $TOK" $GW/v1/models
@@ -223,7 +239,7 @@ accelerators), gets `welcome` (hub name, heartbeat interval), sends a `heartbeat
 - **Benchmarks:** after a model's first loads (5 runs on its backend) the node sends p50/p95 of its recent runner
   times with status `works` (first-choice accelerator), `tweaks` (fell back; notes say why) or `fails` (load error
   in notes); at most every 6 h per model, and on the hub's request.
-- **Same-device apps keep IPC:** on the phone, `LocalGatewayService` still serves Example App and other signed apps
+- **Same-device apps keep IPC:** on the phone, `LocalGatewayService` still serves signed apps on the same device
   over Binder with the phone's own models (no forwarding; nodes never route).
 - **Status screen:** "hub link (websocket): connecting / connected to <hub> / backoff N s / no network", the hub URL
   and name, jobs served (failed, refused busy) and the last error.
@@ -363,7 +379,7 @@ trusted or routed to automatically: give the node a node token (self-registratio
 
 ## Security model
 
-- **TLS only.** The certificate is self-signed and clients pin `tools/secrets/gateway.crt`. It is bound to the
+- **TLS only.** The certificate is self-signed and clients pin `~/kinherd-secrets/gateway.crt`. It is bound to the
   gateway's IP, so give the device a DHCP reservation.
 - **Tokens:** one per client, at least 32 printable characters, kept in `gateway.conf` on the device and never in
   the APK. Only SHA-256 digests are held in memory, compared in constant time with no early exit. A token can be
@@ -417,7 +433,7 @@ Hub (the phone), with the TV registering itself, or listed statically:
   "name": "pixel-7-pro", "role": "hub", "port": 8443, "keystore_password": "…",
   "tokens": {
     "<64 hex>": "mac",
-    "<64 hex, tools/secrets/tv-node.token>": {"client": "tv", "node": true}
+    "<64 hex, ~/kinherd-secrets/tv-node.token>": {"client": "tv", "node": true}
   },
   "_static_alternative": "\"nodes\": [{\"name\": \"tv\", \"url\": \"https://192.0.2.2:9443\", \"token\": \"<a hub token on the TV>\", \"certSha256\": \"<tv.crt.sha256>\"}]"
 }
@@ -508,9 +524,9 @@ listener's key and certificate) and `direct-usage.json` (direct usage not yet re
   `GET /v1/models` lists rejected packages with the reason.
 - **Add a client:**
   ```sh
-  TOK=$(openssl rand -hex 32); echo "$TOK" > tools/secrets/<name>.token
-  # add "<TOK>": "<name>" (or the scoped object form) to "tokens" in tools/secrets/gateway.conf, then:
-  adb push tools/secrets/gateway.conf /sdcard/Android/data/dev.kinherd.app/files/   # then Stop + Start
+  TOK=$(openssl rand -hex 32); echo "$TOK" > ~/kinherd-secrets/<name>.token
+  # add "<TOK>": "<name>" (or the scoped object form) to "tokens" in ~/kinherd-secrets/gateway.conf, then:
+  adb push ~/kinherd-secrets/gateway.conf /sdcard/Android/data/dev.kinherd.app/files/   # then Stop + Start
   ```
 - **Add a model node of the home-server hub (WebSocket):** create a node token on the hub (see `server/`), put it in
   the node's `"hub"` block with `"url": "wss://<hub-host>/v1/nodes/connect"` (examples in *Config reference*), push
@@ -518,19 +534,19 @@ listener's key and certificate) and `direct-usage.json` (direct usage not yet re
   log has `hub link: …` lines. On a phone on battery, set `"keepAwake": true` (or exempt the app from battery
   optimisation) so doze does not cut the socket.
   ```sh
-  adb push tools/secrets/phone-node.conf /sdcard/Android/data/dev.kinherd.app/files/gateway.conf   # then Stop + Start
+  adb push ~/kinherd-secrets/phone-node.conf /sdcard/Android/data/dev.kinherd.app/files/gateway.conf   # then Stop + Start
   ```
 - **Add a model node (self-registering over HTTPS, LAN hub):** make a node token, add it to the **hub's** tokens as
   `{"client": "<node name>", "node": true}`, and give the node a config with `"role": "node"` and a `"hub"` block
   (the hub's URL, that token, the hub's certificate pin, `"transport": "https"`). Push both configs, Stop and Start both. Within 30 s the
   node shows "Node of <hub>, registered as <name>" and `curl … $GW/v1/nodes` lists it with `"source":"registered"`.
   ```sh
-  TOK=$(openssl rand -hex 32); echo "$TOK" > tools/secrets/tv-node.token
-  openssl x509 -in tools/secrets/gateway.crt -outform DER | shasum -a 256   # hub pin → the node's hub.certSha256
+  TOK=$(openssl rand -hex 32); echo "$TOK" > ~/kinherd-secrets/tv-node.token
+  openssl x509 -in ~/kinherd-secrets/gateway.crt -outform DER | shasum -a 256   # hub pin → the node's hub.certSha256
   ```
 - **Add a static node** (alternative): on the node, add a `{"client": "phone-hub", "hub": true}` token. Put it in the
   hub's `"nodes"` with the node's certificate fingerprint
-  (`openssl x509 -in tools/secrets/tv.crt -outform DER | shasum -a 256`, also on `GET /v1/nodes` `"discovered"`).
+  (`openssl x509 -in ~/kinherd-secrets/tv.crt -outform DER | shasum -a 256`, also on `GET /v1/nodes` `"discovered"`).
 - **Monitoring:** scrape `/metrics` with a bearer token. It exposes `aigateway_requests_total{model,status}`,
   `aigateway_request_duration_seconds{model}` (histogram), `aigateway_queue_depth{model}`,
   `aigateway_model_loaded{model}`, `aigateway_models_loaded` and `aigateway_memory_budget_{used_,}megabytes`.

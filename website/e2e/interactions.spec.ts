@@ -135,6 +135,7 @@ test('download page offers no links or install commands before publication', asy
   await expect(page.getByText('kinherd-node pair')).toHaveCount(0);
   await gotoOk(page, '/security/release-keys/');
   await expect(page.getByText('9f0a19140a5e6b4f').first()).toBeVisible();
+  expect(problems).toEqual([]);
 });
 
 test('docs search works (Pagefind under CSP)', async ({ page, problems }) => {

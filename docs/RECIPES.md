@@ -261,6 +261,55 @@ can start from those numbers, and the node's `benchmark` frames then replace the
 5. The hub stores the latest status per recipe version and node, with the node's device in the registry's device
    table. "Verified on N devices" counts distinct devices (manufacturer, model, SoC, OS) with `applied`.
 
+## Chat recipe gates
+
+`kinherd-node gates` checks that a llama.cpp chat model really works on this machine and prints a **proof
+record**: six gates, run in order against any OpenAI-compatible endpoint (llama-server's `/v1`, or a hub's
+`/openai/v1` with a client key). It exits 1 when a gate fails.
+
+```sh
+# the node's own llama-server: its address is under *Chat* in `kinherd-node status`
+kinherd-node gates -llm qwen2.5-1.5b-instruct -url http://127.0.0.1:41234/v1 -recipe linux-qwen2.5-1.5b@1 -o proof.json
+# through the hub, with a client key
+OPENAI_API_KEY=sk-aigw-… kinherd-node gates -url https://hub.example.com/openai/v1 -model qwen2.5-1.5b-instruct -ctx 4096 -min-tps 10
+```
+
+| Gate | Passes when |
+|---|---|
+| `load` | `GET /models` answers 200 and lists the model (`-wait` retries while it loads); when it fails, the other gates are skipped |
+| `chat` | asked to repeat a random word, the answer contains it and `finish_reason` is `stop` |
+| `reasoning` | a two-step word problem with random numbers: the number after `Answer:` (else the last number) is right; a separate `reasoning_content` or `<think>` block is allowed and noted |
+| `tool` | with one tool, `get_code`, the model calls it; after the tool result (a random code such as `K7QM-3XPD`) its answer repeats the code exactly |
+| `needle` | a random code hidden at a random depth (10–90 %) of filler that fills 85 % of `-ctx` comes back exactly; the reported `prompt_tokens` must be between 80 % and 100 % of `-ctx`, so a server with a smaller real context fails |
+| `speed` | a streamed answer of 128 tokens: tokens per second between the first and the last token reach `-min-tps` (default 5), over at least 16 tokens |
+
+`-ctx` is what one request may use: with `-llm` it is the model's `contextSize / parallel`, because llama-server
+splits the context between its slots. The needle sizes its prompt from two short calibration requests, so it needs
+`usage.prompt_tokens` in answers (llama-server and the hub send it). Prefill speed is llama-server's own
+`timings.prompt_per_second` when the answer has it, else prompt tokens divided by the request time (a lower bound).
+Requests use `temperature: 0`.
+
+The record (schema 1):
+
+```json
+{"type": "recipeProof", "schema": 1,
+ "recipe": "linux-qwen2.5-1.5b", "recipeVersion": 1, "model": "qwen2.5-1.5b-instruct",
+ "at": "2026-11-24T12:00:00Z", "device": {"manufacturer": "…", "model": "…", "soc": "…", "os": "…", "ramMB": 16000},
+ "backend": "llama.cpp-vulkan", "contextSize": 4096,
+ "launchSha256": "<64 hex>", "logSha256": "<64 hex>",
+ "gates": [{"gate": "load", "pass": true, "ms": 12, "detail": "listed by /models"}, …],
+ "passed": ["load", "chat", "reasoning", "tool", "needle", "speed"], "failed": [],
+ "tps": 41.3, "prefillTps": 812.5, "minTps": 5, "result": "pass", "harness": "kinherd-node 0.1.0"}
+```
+
+- `device` is the hello device facts (`kinherd-node probe -facts`; `-no-device` leaves it out).
+- `launchSha256` is the SHA-256 of the rendered llama-server command line, as the compact JSON array of its
+  strings (no HTML escaping). The node renders it the same way on every machine: the binary and the `--model` /
+  `--mmproj` values cut to their file names, and `--port 0`. With `-llm` it is computed from `config.json`; for a
+  server you start yourself, pass `-launch-sha256`.
+- `logSha256` is the SHA-256 of the file given with `-log` (llama-server's output during the run), so the log can
+  be shown later and matched to the record.
+
 ## Dashboard
 
 - **Recipes:** list (version, adapter/flavor, verified-on count, signer, source), a page per recipe (signed

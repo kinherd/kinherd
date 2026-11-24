@@ -462,3 +462,21 @@ func TestChatToolCalls(t *testing.T) {
 		t.Errorf("tools null: %d %s", a.Status, a.Body)
 	}
 }
+
+func TestLaunchArgv(t *testing.T) {
+	gpu := 99
+	c := Config{ID: "qwen", Model: "/home/me/gguf/qwen-q4_k_m.gguf", Binary: "/usr/local/bin/llama-server", MMProj: "/x/mmproj.gguf",
+		ContextSize: 8192, Parallel: 2, GPULayers: &gpu, Tools: true, Port: 4321}
+	got := strings.Join(c.LaunchArgv(), " ")
+	want := "llama-server --model qwen-q4_k_m.gguf --host 127.0.0.1 --port 0 --alias qwen --ctx-size 8192 --parallel 2 --n-gpu-layers 99 --mmproj mmproj.gguf --jinja"
+	if got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+	c.Model = "/elsewhere/qwen-q4_k_m.gguf"
+	if strings.Join(c.LaunchArgv(), " ") != want {
+		t.Fatal("the model's directory changed the launch")
+	}
+	if (Config{ID: "x", URL: "http://127.0.0.1:8080"}).LaunchArgv() != nil {
+		t.Fatal("a url model has no launch")
+	}
+}

@@ -87,6 +87,8 @@ or `systemctl --user restart kinherd-node`):
 | `keepLoadedWhenPaused` | `false` | keep llama-server running while the guest policy pauses the node |
 
 `kinherd-node status` lists the chat models under *Chat* with their state, backend, pid and restarts.
+`kinherd-node gates -llm <id>` checks a configured model end to end (load, chat, reasoning, a tool call, a needle
+in 85 % of the context, a speed floor) and prints a proof record ([RECIPES.md](RECIPES.md#chat-recipe-gates)).
 
 ## 3. What the node does
 

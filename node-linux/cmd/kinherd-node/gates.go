@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"kinherd.dev/hub/node-linux/internal/config"
+	"kinherd.dev/hub/node-linux/internal/gates"
+	"kinherd.dev/hub/node-linux/internal/llm"
+	"kinherd.dev/hub/node-linux/internal/probe"
+)
+
+// cmdGates runs the six chat recipe gates against an OpenAI-compatible endpoint and prints the proof record
+// (docs/RECIPES.md, "Chat recipe gates"). It exits 1 when a gate fails.
+func cmdGates(args []string) error {
+	fs := flag.NewFlagSet("gates", flag.ExitOnError)
+	base := fs.String("url", "http://127.0.0.1:8080/v1", "OpenAI-compatible API base: llama-server's /v1 or a hub's /openai/v1")
+	model := fs.String("model", "", "model id as /models lists it (default: the -llm id)")
+	keyFile := fs.String("key-file", "", "file with the API key (default: $OPENAI_API_KEY; none for a local llama-server)")
+	llmID := fs.String("llm", "", "a chat model of this node's config.json: its id, context per slot and rendered launch")
+	ctxSize := fs.Int("ctx", 0, "tokens one request may use (default: the -llm model's contextSize / parallel, else 4096)")
+	minTPS := fs.Float64("min-tps", 5, "speed floor in generated tokens per second")
+	recipeRef := fs.String("recipe", "", "the recipe tested, ID@VERSION")
+	launch := fs.String("launch-sha256", "", "SHA-256 of the rendered launch (default: computed from the -llm model)")
+	logFile := fs.String("log", "", "llama-server's log of this run; its SHA-256 goes in the record")
+	backend := fs.String("backend", "", "backend name for the record (llama.cpp-metal, llama.cpp-cuda, …)")
+	noDevice := fs.Bool("no-device", false, "leave this machine's device facts out of the record")
+	wait := fs.Duration("wait", 0, "keep retrying the load gate this long while the model loads")
+	timeout := fs.Duration("timeout", 5*time.Minute, "time limit per request")
+	out := fs.String("o", "", "also write the record to this file")
+	fs.Parse(args)
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+
+	o := gates.Options{BaseURL: *base, Model: *model, ContextSize: *ctxSize, MinTPS: *minTPS, LoadWait: *wait, Timeout: *timeout}
+	var launchArgv []string
+	if *llmID != "" {
+		s, err := config.LoadSettings(paths())
+		if err != nil {
+			return err
+		}
+		c, ok := findLLM(s.LLM, *llmID)
+		if !ok {
+			return fmt.Errorf("config.json has no chat model %q", *llmID)
+		}
+		if o.Model == "" {
+			o.Model = c.ID
+		}
+		if o.ContextSize == 0 {
+			o.ContextSize = perSlotContext(c)
+		}
+		launchArgv = c.LaunchArgv()
+	}
+	if o.Model == "" {
+		return errors.New("give -model (or -llm)")
+	}
+	switch {
+	case *keyFile != "":
+		b, err := os.ReadFile(*keyFile)
+		if err != nil {
+			return err
+		}
+		o.APIKey = strings.TrimSpace(string(b))
+	default:
+		o.APIKey = os.Getenv("OPENAI_API_KEY")
+	}
+	recipeID, recipeVer, err := parseRecipeRef(*recipeRef)
+	if err != nil {
+		return err
+	}
+	if *launch != "" && !isHex64(*launch) {
+		return errors.New("-launch-sha256: 64 lower-case hex digits")
+	}
+	logSum := ""
+	if *logFile != "" {
+		f, err := os.Open(*logFile)
+		if err != nil {
+			return err
+		}
+		logSum, err = gates.FileSHA256(f)
+		f.Close()
+		if err != nil {
+			return err
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	rec := gates.Run(ctx, o)
+	rec.Recipe, rec.RecipeVersion, rec.Backend, rec.LogSHA256 = recipeID, recipeVer, *backend, logSum
+	rec.Harness = "kinherd-node " + Version
+	switch {
+	case *launch != "":
+		rec.LaunchSHA256 = *launch
+	case launchArgv != nil:
+		rec.LaunchSHA256 = gates.LaunchSHA256(launchArgv)
+	}
+	if !*noDevice {
+		p := paths()
+		s, _ := config.LoadSettings(p)
+		rec.Device = probe.DeviceFacts(collect(ctx, p, s, 0), []string{"cpu"})
+	}
+	for _, g := range rec.Gates {
+		mark := "pass"
+		switch {
+		case g.Skipped:
+			mark = "skip"
+		case !g.Pass:
+			mark = "FAIL"
+		}
+		fmt.Fprintf(os.Stderr, "%-9s %s  %6d ms  %s\n", g.Gate, mark, g.Ms, g.Detail)
+	}
+	if *out != "" {
+		if err := config.WriteJSON(*out, rec); err != nil {
+			return err
+		}
+	}
+	if err := printJSON(os.Stdout, rec); err != nil {
+		return err
+	}
+	if !rec.OK() {
+		return fmt.Errorf("gates failed: %s", strings.Join(rec.Failed, ", "))
+	}
+	return nil
+}
+
+func findLLM(list []llm.Config, id string) (llm.Config, bool) {
+	for _, c := range list {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	return llm.Config{}, false
+}
+
+// perSlotContext is what one request may use: llama-server splits --ctx-size between the --parallel slots.
+func perSlotContext(c llm.Config) int {
+	ctx := c.ContextSize
+	if ctx == 0 {
+		ctx = 4096
+	}
+	return ctx / max(c.Parallel, 1)
+}
+
+// parseRecipeRef parses "ID@VERSION" ("" is no recipe).
+func parseRecipeRef(s string) (string, int, error) {
+	if s == "" {
+		return "", 0, nil
+	}
+	id, v, ok := strings.Cut(s, "@")
+	n, err := strconv.Atoi(v)
+	if !ok || id == "" || err != nil || n < 1 {
+		return "", 0, fmt.Errorf("-recipe %q: want ID@VERSION, e.g. linux-qwen2.5-1.5b@1", s)
+	}
+	return id, n, nil
+}
+
+func isHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, r := range s {
+		if !('0' <= r && r <= '9' || 'a' <= r && r <= 'f') {
+			return false
+		}
+	}
+	return true
+}

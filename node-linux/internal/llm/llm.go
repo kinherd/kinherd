@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -154,6 +155,22 @@ func (c Config) args(port int) []string {
 		a = append(a, "--jinja")
 	}
 	return append(a, c.Args...)
+}
+
+// LaunchArgv is the command line the node renders for this model, in a form that is the same on every machine:
+// the binary and the --model / --mmproj values cut to their file names and the port as 0. Its SHA-256 is a proof
+// record's launchSha256 (docs/RECIPES.md, "Chat recipe gates"). Nil for a url model, which the node does not start.
+func (c Config) LaunchArgv() []string {
+	if c.URL != "" {
+		return nil
+	}
+	a := c.args(0)
+	for i := 0; i+1 < len(a); i++ {
+		if a[i] == "--model" || a[i] == "--mmproj" {
+			a[i+1] = filepath.Base(a[i+1])
+		}
+	}
+	return append([]string{filepath.Base(c.binary())}, a...)
 }
 
 // BackendFromLog names the llama.cpp backend from llama-server's start-up output ("llama.cpp-metal",

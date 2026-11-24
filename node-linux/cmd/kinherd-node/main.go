@@ -9,6 +9,7 @@
 //	kinherd-node up               add the chat models it finds, (re)start the service, wait until the node is online
 //	kinherd-node run              serve jobs (the service runs this)
 //	kinherd-node status           what the node is doing, and why
+//	kinherd-node gates            check a chat model with the recipe gates and print a proof record
 //	kinherd-node uninstall        stop, remove the service and every file the node wrote
 package main
 
@@ -66,6 +67,7 @@ Set up a node in three commands:  kinherd-node pair [HUB]  ·  kinherd-node inst
   uninstall        stop and remove the service and all of the node's files
   reset            forget the pairing (token and hub pin) on this machine
   update           install the hub's newer version now (--check: only look)
+  gates            run the six chat recipe gates against an OpenAI-compatible endpoint, print the proof record
   verify-sums      check a release's SHA256SUMS.sig with this node's publisher keys (install.sh uses it)
   version          print the version
 
@@ -108,6 +110,8 @@ func main() {
 		err = cmdUpdate(os.Args[2:])
 	case "verify-sums":
 		err = cmdVerifySums(os.Args[2:])
+	case "gates":
+		err = cmdGates(os.Args[2:])
 	case "version", "--version", "-v":
 		fmt.Println(Version)
 	case "help", "-h", "--help":

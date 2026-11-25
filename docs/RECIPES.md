@@ -278,6 +278,8 @@ Then push the corrected updates again with `kinherd trust push`.
 
 #### When a key is removed
 
+(To switch off one package or recipe and keep the key, use a signed revocation list: [REVOCATION.md](REVOCATION.md).)
+
 Removing a publisher key takes effect at once, on every node and on the hub. This holds for a trust update that
 removes it, and for any other way a key leaves the trusted set: a node paired again without it, an edited
 `trust.json` (the Linux node re-reads it while running; one that is lost, unreadable, empty, from another pairing
@@ -339,6 +341,8 @@ can start from those numbers, and the node's `benchmark` frames then replace the
 | GET, HEAD | `/v1/packages/{id}/{version}/{file}` | **node only** | the file; `ETag: "<sha256>"`, `X-Content-SHA256`, `Accept-Ranges: bytes`, `Range` → 206, `If-Range`, `If-None-Match` → 304. Not limited by the HTTP write timeout |
 | GET | `/v1/recipes/match` | node, admin | `{"device","recipes":[<signed recipe>…],"matches":[{"id","version","title","score","adapter","flavor","keyId"}]}` for the calling node's own hello device, or for query parameters `manufacturer, model, soc, os, osVersion, sdkInt, abi (comma list), ramMB` |
 | GET | `/v1/publishers` | node, admin | `{"publishers":[{"keyId","publicKey"}]}` (the hub's trusted keys) |
+| GET | `/v1/revocations` | node, admin | `{"published","list":<signed revocation list or null>}` ([REVOCATION.md](REVOCATION.md)) |
+| POST, GET | `/v1/admin/revocations` | admin | upload a signed revocation list / show the current one ([REVOCATION.md](REVOCATION.md)) |
 | GET | `/v1/trust` | node, admin | `{"updates":[<signed trust update>…]}`, oldest first |
 | GET | `/v1/admin/trust` | admin | `{"serial","trustedKeys","updates":[{"serial","prev","signers","createdAt","add","remove","notBefore","notAfter","doc"}]}` |
 | POST | `/v1/admin/trust` | admin | body: a signed trust update → 201 `{"update":{"serial","prev"},"pushedTo":N}`; 409 if `prev` is not the latest serial or the serial exists, 403 for an unsigned update, a bad signature, or no signature by a hub-trusted key or one the chain added, 400 if invalid or expired |
@@ -441,6 +445,8 @@ kinherd trust new -prev N [-add K.pub=NAME] [-remove KEYID] [-days 180] [-thresh
 kinherd trust sign -key K.key FILE                         # add a signature (repeat with other keys for a threshold)
 kinherd trust verify -pub K.pub [-dev] [-serial N] FILE…   # apply in order as a node would; prints the resulting keys
 kinherd trust push FILE… / kinherd trust list                 # upload to the hub / show its chain
+kinherd revoke new -serial N [-package ID@VER[#SHA]]… [-recipe ID@VER]… [-from OLD] [-days 7] [-key K.key] -o FILE  # REVOCATION.md
+kinherd revoke sign -key K.key FILE / revoke verify -pub K.pub FILE / revoke push FILE / revoke list
 kinherd pair / kinherd device add                             # see PAIRING.md
 ```
 

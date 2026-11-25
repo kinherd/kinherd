@@ -208,6 +208,7 @@ base64url is RFC 4648 §5 **without padding**. Tokens are at most 2048 character
 | `uses` | int, optional | requests the ticket is good for (1–10000 accepted by nodes; the hub issues at most `direct.ticketUses` ≤ 1000). Absent = 1 |
 | `price` | int, optional | agreed price per use in micro-credits (credits × 10⁶) when the buyer pays a market listing (MARKETPLACE.md) |
 | `listing` | int, optional | the listing id that price comes from |
+| `otherOwner` | bool, optional | the client key belongs to another owner than the node; such a ticket follows the revocation max-age rule ([REVOCATION.md](REVOCATION.md)). The hub issues tickets for the caller's own devices only, so it is false today |
 | `rpk` | string, optional | receipt public key: standard base64 of a raw 32-byte Ed25519 key (priced tickets). When present, every use needs an `X-Use-Receipt` signed by it (§5) |
 
 Verifiers must ignore fields they do not know (the Android node does: it reads the payload with
@@ -390,6 +391,10 @@ refuses unreceipted calls. Lower `direct.ticketUses` to shrink this window. |
 | A buyer denies a use it made | a valid receipt for `(jti, seq, body hash)` can only come from the holder of the receipt key's private half, i.e. the buyer: a receipted use is charged. |
 | A forged ticket | Ed25519 with the hub's private key, which never leaves the hub's database; rotate it with `POST /v1/admin/tickets/rotate`. |
 | Hub database theft | exposes the ticket private key (as it exposes the audit log): rotate after restoring from an untrusted backup. |
+
+A model switched off by a signed revocation list ([REVOCATION.md](REVOCATION.md)) gets no tickets, and a node
+refuses a ticket for a model the list names or that it does not serve. A ticket for another owner (`"otherOwner":
+true`, optional, ignored by older nodes) follows the node's max-age rule: refused while its list is missing or stale.
 
 What direct connections do **not** protect: once a node holds the request body it sees it, exactly as with the
 relay; and the node must keep its TLS private key on the device. End-to-end sealing ([E2E.md](E2E.md)) keeps the body from the hub

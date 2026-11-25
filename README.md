@@ -286,6 +286,8 @@ connects. Payload: `{"v":1,"hub","code","publishers":["<keyId>"],"hubCertSha256"
   known issues, last outcome) with **Apply recipe** buttons, and with `"autoApplyRecipes": true` applies each new
   version once: signature → flavor → packages (downloaded and verified into app-internal storage) → tweaks →
   `node.config` merge → reload → 10-run benchmark → `benchmark` + `recipeStatus` frames.
+- **Revocation lists:** a publisher-signed list switches a package or recipe off on the hub and every node at once;
+  a node without a fresh list stops serving other owners ([docs/REVOCATION.md](docs/REVOCATION.md)).
 
 Node side in detail: [docs/INTEGRATION.md](docs/INTEGRATION.md) §7; hub side: [docs/PAIRING.md](docs/PAIRING.md),
 [docs/RECIPES.md](docs/RECIPES.md).

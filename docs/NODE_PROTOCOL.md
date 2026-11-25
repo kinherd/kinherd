@@ -99,6 +99,8 @@ Optional `sealAlias` (only to a node that listed `seal-alias`): the opaque name 
 Optional `routesOnServing: true`: this hub routes jobs and lists market offers only to nodes whose `protections`
 say `serving: true` (*Owner protections* below), so a paused node may keep reporting its models. Older hubs do not
 send it and route to any node that lists a model.
+Optional `revocations: true`: this hub publishes signed revocation lists, so the node refuses jobs for other owners
+while its list is missing or stale ([REVOCATION.md](REVOCATION.md)). Once sent, it is sent on every welcome.
 A node that gets no welcome within 20 s closes and reconnects. Runs that arrive before the welcome get a 503 result.
 
 ### hub → node `jobKeyFor` and node → hub `buyerJobKey` (feature `per-buyer-keys`)
@@ -166,6 +168,8 @@ Optional `buyer` and `alias` (only to nodes whose hello listed `per-buyer-keys`,
 alias for the node. The node opens it with that buyer's current or previous derived job key only and that name only
 (not the welcome's `sealAlias`, not its own job key); anything else is 409 `job_key_unknown` or 400
 `sealed_invalid`.
+Optional `otherOwner: true`: the request comes from another owner than the node's (market, groups, credits). A
+node whose revocation list is missing or stale answers 503 `unavailable` ([REVOCATION.md](REVOCATION.md)).
 
 ### node → hub `result` (one per run)
 
@@ -299,6 +303,17 @@ before the update. It saves the new key set and serial together (atomically) bef
 applied or refused update, and sends nothing back. Updates it has already applied are skipped silently; a frame
 with nothing new is a no-op. The same list is in the pairing answers (`trustUpdates`) and at `GET /v1/trust`
 (node key).
+
+### hub → node `revocations`
+
+```json
+{"type": "revocations", "list": {"type": "revocations", "schema": 1, "serial": 7, …, "signature": {"keyId": "…", "sig": "…"}}}
+```
+
+The hub's current signed revocation list (canonical JSON), or `"list": null`. Sent after the welcome (after `trust`,
+before `recipes`) once the hub publishes lists, and to every connected node after an upload. The node takes it under
+the rules in [REVOCATION.md](REVOCATION.md) and sends nothing back. The same list is at `GET /v1/revocations` (node
+key), which nodes also poll.
 
 ### node → hub `recipeStatus`
 

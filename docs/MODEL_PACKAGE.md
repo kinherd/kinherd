@@ -223,6 +223,13 @@ key was removed by mistake, trust it again (a later trust update that adds it ba
 quarantined directory by hand once you no longer need it. Moving it back into the models root by hand only works
 while its key is trusted again; otherwise the next start moves it straight back.
 
+## When a package is revoked
+
+A signed revocation list ([REVOCATION.md](REVOCATION.md)) can switch off one package version, one manifest, or every
+version of a package, whoever signed it. Nodes treat it like a removed key: the package stops serving, is unloaded
+and moves to the same quarantine, with reason `revoked by list serial N` in `quarantine.json`. The hub stops serving
+its files. A newer list that no longer names it does not bring a quarantined copy back: install it again.
+
 ## Migration from the MVP
 
 On first start the gateway moves a legacy `models/clip_l14_336.tflite` into `models/clip-l14-336/`, hashes it once and

@@ -241,3 +241,21 @@ func TestSetLLMPins(t *testing.T) {
 		t.Fatal("unknown id")
 	}
 }
+
+// SetLLMPins keeps one spelling of each digest key (encoding/json matches keys case-insensitively).
+func TestSetLLMPinsSpelling(t *testing.T) {
+	p := testPaths(t)
+	h := strings.Repeat("b", 64)
+	orig := `{"llm":[{"id":"a","model":"/m/a.gguf","SHA256":"` + strings.Repeat("c", 64) + `","BinarySha256":"` + strings.Repeat("c", 64) + `"}]}`
+	if err := WriteSecret(filepath.Join(p.Config, "config.json"), []byte(orig)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetLLMPins(p, "a", llm.Pins{Model: []string{h}, Binary: h}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(p.Config, "config.json"))
+	s, err := LoadSettings(p)
+	if err != nil || strings.Contains(string(b), "SHA256") || strings.Contains(string(b), "BinarySha256") || s.LLM[0].BinarySHA256 != h || s.LLM[0].SHA256[0] != h {
+		t.Fatalf("%s %v", b, err)
+	}
+}

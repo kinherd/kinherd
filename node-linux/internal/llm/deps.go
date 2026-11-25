@@ -52,6 +52,10 @@ func runtimeFiles(realBin string) ([]string, []scanDir, error) {
 	var scanned []scanDir
 	scan := func(dir, kind string) {
 		ents, err := os.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) { // expected but absent: its appearance is a change
+			scanned = append(scanned, scanDir{Path: dir, Kind: kind, Absent: true})
+			return
+		}
 		if err != nil {
 			return
 		}
@@ -79,7 +83,8 @@ func runtimeFiles(realBin string) ([]string, []scanDir, error) {
 		for _, f := range append([]string{}, out...) {
 			if strings.HasPrefix(filepath.Base(f), "libggml") && !read[f] {
 				read[f] = true
-				for _, d := range backendDirs(f) {
+				present, absent := backendDirs(f)
+				for _, d := range append(present, absent...) {
 					dirs[d] = true
 				}
 			}
@@ -114,8 +119,11 @@ const (
 	scanLlama   = "llama"   // elsewhere: llama.cpp's libraries and .metallib
 )
 
-// scanDir is a directory runtimeFiles scanned.
-type scanDir struct{ Path, Kind string }
+// scanDir is a directory runtimeFiles scanned; Absent: it does not exist (yet).
+type scanDir struct {
+	Path, Kind string
+	Absent     bool
+}
 
 func relevant(kind, name string) bool {
 	switch kind {
@@ -322,32 +330,40 @@ func ldSoConf(path string, depth int) []string {
 var pathString = regexp.MustCompile(`/[A-Za-z0-9_.+@/-]{2,1000}\x00`)
 
 // backendDirs are directories named in lib (such as the GGML_BACKEND_DIR compiled into libggml) that hold ggml
-// backend plugins.
-func backendDirs(lib string) []string {
+// backend plugins, and absent ones that look like such a directory (a last element with "ggml" or "backend" and
+// no extension, or lib / libexec), whose appearance would be a change.
+func backendDirs(lib string) (out, absent []string) {
 	fi, err := os.Stat(lib)
 	if err != nil || fi.Size() > 256<<20 {
-		return nil
+		return nil, nil
 	}
 	b, err := os.ReadFile(lib)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	seen := map[string]bool{}
-	var out []string
 	for _, m := range pathString.FindAll(b, -1) {
 		d := string(bytes.TrimSuffix(m, []byte{0}))
 		if seen[d] || !(strings.Contains(d, "lib") || strings.Contains(d, "ggml")) {
 			continue
 		}
 		seen[d] = true
-		if st, err := os.Stat(d); err != nil || !st.IsDir() {
+		st, err := os.Stat(d)
+		if errors.Is(err, os.ErrNotExist) {
+			if n := filepath.Base(d); n == "lib" || n == "libexec" ||
+				(!strings.Contains(n, ".") && (strings.Contains(n, "ggml") || strings.Contains(n, "backend"))) {
+				absent = append(absent, d)
+			}
+			continue
+		}
+		if err != nil || !st.IsDir() {
 			continue
 		}
 		if ms, _ := filepath.Glob(filepath.Join(d, "libggml-*")); len(ms) > 0 {
 			out = append(out, d)
 		}
 	}
-	return out
+	return out, absent
 }
 
 // errNoMaps: the system offers no way to list a process's mapped files here.
@@ -405,10 +421,19 @@ func parseProcMaps(text string) []mapping {
 	var out []mapping
 	for _, l := range strings.Split(text, "\n") {
 		f := strings.Fields(l)
-		if len(f) < 6 || !strings.HasPrefix(f[5], "/") {
+		if len(f) < 6 {
 			continue
 		}
-		m := mapping{Path: strings.Join(f[5:], " ")}
+		rest := l // the path is the rest after the fifth field, spaces in it kept
+		for i := 0; i < 5; i++ {
+			rest = strings.TrimLeft(rest, " \t")
+			rest = rest[strings.IndexAny(rest+" ", " \t"):]
+		}
+		rest = strings.TrimRight(strings.TrimLeft(rest, " \t"), "\r")
+		if !strings.HasPrefix(rest, "/") {
+			continue
+		}
+		m := mapping{Path: rest}
 		if p, ok := strings.CutSuffix(m.Path, " (deleted)"); ok {
 			m.Path, m.Deleted = p, true
 		}
@@ -457,7 +482,8 @@ func checkMapped(ctx context.Context, pid int, watch []Watch) error {
 		if !ok && llama {
 			return refused("llama-server loaded %s, which is not pinned; stopped it", f.Path)
 		}
-		if ok && f.HasID && w.ok && (f.Dev != w.st.Dev || f.Ino != w.st.Ino) {
+		// the inode only: btrfs and overlayfs report other device numbers in the maps than stat does
+		if ok && f.HasID && w.ok && f.Ino != w.st.Ino {
 			return refused("llama-server maps another file than the pinned %s %s; stopped it", w.Role, w.Path)
 		}
 	}
@@ -470,7 +496,7 @@ func checkMapped(ctx context.Context, pid int, watch []Watch) error {
 			if err != nil {
 				return fmt.Errorf("reading /proc/%d/exe: %w", pid, err)
 			}
-			if st, _ := stampOf(fi); st.Dev != w.st.Dev || st.Ino != w.st.Ino {
+			if st, _ := stampOf(fi); st.Ino != w.st.Ino {
 				return refused("llama-server runs another file than the pinned binary %s; stopped it", w.Path)
 			}
 		}

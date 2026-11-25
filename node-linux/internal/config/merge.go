@@ -84,6 +84,11 @@ func SetLLMPins(p Paths, id string, pins llm.Pins, now time.Time) (backup string
 			return "", fmt.Errorf("config.json llm %s: %w (not changed)", id, err)
 		}
 		set := func(k string, v any) {
+			for old := range e { // encoding/json would read "SHA256" as sha256 too: keep one spelling
+				if old != k && strings.EqualFold(old, k) {
+					delete(e, old)
+				}
+			}
 			b, _ := json.Marshal(v)
 			e[k] = b
 		}

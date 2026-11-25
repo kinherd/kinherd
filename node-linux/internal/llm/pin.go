@@ -177,6 +177,7 @@ type Watch struct {
 	dir     bool
 	kind    string
 	entries map[string]stamp
+	absent  bool // the directory did not exist
 }
 
 // ResolveBinary is the llama-server executable c runs, as an absolute path (symlinks kept).
@@ -448,7 +449,12 @@ func verify(c Config, bin, stateFile string, log *slog.Logger, mode int) (Pins, 
 	// the scanned directories: a group-writable one could get a new plugin; refused unless config.json pins the
 	// libraries
 	for _, d := range dirs {
-		w, err := checkPerms("plugin directory", "", d.Path, !fresh && c.BinarySHA256 == "")
+		if d.Absent {
+			watch = append(watch, Watch{Role: "plugin directory", Path: d.Path, dir: true, absent: true})
+			continue
+		}
+		// group-writable is refused only while the libraries are being pinned on first use
+		w, err := checkPerms("plugin directory", "", d.Path, !fresh && c.BinarySHA256 == "" && !libsPinned)
 		if err != nil {
 			return Pins{}, nil, nil, err
 		}
@@ -461,7 +467,13 @@ func verify(c Config, bin, stateFile string, log *slog.Logger, mode int) (Pins, 
 	}
 	changed, unpinned := fresh, false
 	for _, t := range ts {
-		w, err := checkPerms(t.role, t.from, t.path, !fresh && t.want == "" && stateFile != "")
+		e, had := old[t.role]
+		if had && !sameSource(e, t) {
+			had = false // config.json names another file now: pin that one
+		}
+		// group-writable is refused only while a pin is taken on first use (a group member could swap the file
+		// before the first hash); for a pinned file the digest catches a swap
+		w, err := checkPerms(t.role, t.from, t.path, !fresh && t.want == "" && stateFile != "" && !had)
 		if err != nil {
 			return Pins{}, nil, nil, err
 		}
@@ -480,10 +492,7 @@ func verify(c Config, bin, stateFile string, log *slog.Logger, mode int) (Pins, 
 			unpinned = true
 			continue // nowhere to keep a pin
 		}
-		e, had := old[t.role]
 		switch {
-		case had && !sameSource(e, t):
-			had = false // config.json names another file now: pin that one
 		case had && !t.lib && e.Config != "" && e.From != t.from:
 			return Pins{}, nil, nil, refused("%s %q now resolves to %s (pinned: %s); refusing to start llama-server. "+
 				"If that is intended, run `kinherd-node pin --reset %s`", t.role, t.cfg, t.from, e.From, c.ID)
@@ -562,6 +571,12 @@ func verify(c Config, bin, stateFile string, log *slog.Logger, mode int) (Pins, 
 // another size, times, device or inode) as a *RefusedError, nil when none changed.
 func Changed(ws []Watch) error {
 	for _, w := range ws {
+		if w.dir && w.absent {
+			if _, err := os.Lstat(w.Path); !errors.Is(err, os.ErrNotExist) {
+				return refused("plugin directory %s appeared; stopped llama-server", w.Path)
+			}
+			continue
+		}
 		if w.dir {
 			ds, ents, err := listing(scanDir{Path: w.Path, Kind: w.kind})
 			if err != nil || ds != w.st {

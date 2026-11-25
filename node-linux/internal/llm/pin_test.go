@@ -242,6 +242,7 @@ func TestVerifyPermissions(t *testing.T) {
 		t.Fatalf("own sticky world-writable directory: %v", err)
 	}
 	_ = os.Chmod(dir, 0o770) // a group-writable plugin directory: refused for first-use pins, a warning (once) with digests
+	_ = ForgetPins("m", pf) // nothing pinned yet
 	if _, _, _, err := Verify(c, bin, pf, quiet()); !isRefused(err) {
 		t.Fatalf("own group-writable directory, first use: %v", err)
 	}
@@ -658,6 +659,10 @@ func TestCheckMapped(t *testing.T) {
 	if err := checkMapped(ctx, 1, ws); err != nil {
 		t.Fatal(err)
 	}
+	set(mapping{Path: "/pinned/libggml.so", Dev: 46, Ino: 7, HasID: true}) // btrfs / overlayfs: another device number
+	if err := checkMapped(ctx, 1, ws); err != nil {
+		t.Fatalf("same inode on another device number: %v", err)
+	}
 	for name, m := range map[string]mapping{
 		"not pinned": {Path: "/elsewhere/libggml-evil.so"},
 		"deleted":    {Path: "/pinned/libggml.so", Deleted: true},
@@ -682,9 +687,9 @@ func TestCheckMapped(t *testing.T) {
 
 func TestParseProcMaps(t *testing.T) {
 	ms := parseProcMaps("7f00-7f10 r-xp 00000000 fd:01 1234 /usr/lib/libggml.so (deleted)\n" +
-		"7f10-7f20 r--p 00000000 103:02 99 /opt/my dir/libllama.so\n7f20-7f30 rw-p 00000000 00:00 0 \n7f30-7f40 r--p 0 00:00 0 [heap]\n")
+		"7f10-7f20 r--p 00000000 103:02 99      /opt/my  dir/libllama.so\n7f20-7f30 rw-p 00000000 00:00 0 \n7f30-7f40 r--p 0 00:00 0 [heap]\n")
 	if len(ms) != 2 || ms[0].Path != "/usr/lib/libggml.so" || !ms[0].Deleted || ms[0].Ino != 1234 || ms[0].Dev != int64(mkdev(0xfd, 1)) ||
-		ms[1].Path != "/opt/my dir/libllama.so" || ms[1].Deleted || ms[1].Dev != int64(mkdev(0x103, 2)) {
+		ms[1].Path != "/opt/my  dir/libllama.so" || ms[1].Deleted || ms[1].Dev != int64(mkdev(0x103, 2)) {
 		t.Fatalf("%+v", ms)
 	}
 	if mkdev(8, 1) != 0x801 || mkdev(259, 2) != 0x10302 {
@@ -814,4 +819,62 @@ func TestLockPins(t *testing.T) {
 	}
 	unlock()
 	<-got
+}
+
+// Expected directories that do not exist when the files are pinned (kernels/, a backend directory compiled into
+// libggml) are watched too: their appearance is a change.
+func TestAbsentPluginDirectories(t *testing.T) {
+	c, bin, pf := pinFixture(t)
+	backend := filepath.Join(t.TempDir(), "ggml-backends")
+	writeFile(t, filepath.Join(filepath.Dir(bin), "libggml-base.so"), "x\x00"+backend+"\x00/no/such/file.c\x00")
+	if present, absent := backendDirs(filepath.Join(filepath.Dir(bin), "libggml-base.so")); len(present) != 0 || !slices.Contains(absent, backend) ||
+		slices.Contains(absent, "/no/such/file.c") {
+		t.Fatalf("%v %v", present, absent)
+	}
+	for _, dir := range []string{filepath.Join(filepath.Dir(bin), "kernels"), backend} {
+		_, ws, _, err := Verify(c, bin, pf, quiet())
+		if err != nil || Changed(ws) != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := Changed(ws); !isRefused(err) || !strings.Contains(err.Error(), "appeared") {
+			t.Fatalf("%s appeared: %v", dir, err)
+		}
+		if _, err := PinNow(c, bin, pf); err != nil { // accepted after a reset
+			t.Fatal(err)
+		}
+	}
+}
+
+// Files already pinned in a directory that became group-writable keep running, with a warning.
+func TestPinnedThenGroupWritable(t *testing.T) {
+	d := t.TempDir()
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	pf := filepath.Join(d, "state", PinFileName)
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, pf)
+	waitState(t, s, StateLoaded)
+	cancel()
+	if err := os.Chmod(model, 0o620); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(d, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	s2, cancel2 := startFake(t, Config{ID: "m", Model: model}, pf)
+	defer cancel2()
+	waitState(t, s2, StateLoaded)
+	if st := s2.Status(); len(st.Warnings) < 2 || !strings.Contains(strings.Join(st.Warnings, " "), "group") {
+		t.Fatalf("%+v", st)
+	}
+	// a new model in that directory is not pinned on first use
+	other := writeFile(t, filepath.Join(d, "n.gguf"), "other")
+	_ = os.Chmod(other, 0o620)
+	s3, cancel3 := startFake(t, Config{ID: "n", Model: other}, pf)
+	defer cancel3()
+	waitState(t, s3, StateError)
+	if st := s3.Status(); !strings.Contains(st.Error, "first use") {
+		t.Fatalf("%+v", st)
+	}
 }

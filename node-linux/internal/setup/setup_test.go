@@ -170,7 +170,7 @@ func TestPinProposal(t *testing.T) {
 	if len(c.SHA256) != 1 || len(c.SHA256[0]) != 64 || len(c.BinarySHA256) != 64 || c.MMProjSHA256 != "" || c.Check() != nil {
 		t.Fatalf("%+v", c)
 	}
-	if _, _, err := llm.Verify(c, bin, pf, nil); err != nil || c.PinSource(pf) != llm.PinConfig {
+	if _, _, _, err := llm.Verify(c, bin, pf, nil); err != nil || c.PinSource(pf) != llm.PinConfig {
 		t.Fatalf("%s %v", c.PinSource(pf), err)
 	}
 }

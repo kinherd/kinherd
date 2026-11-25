@@ -64,6 +64,7 @@ type Server struct {
 	tail     []string // last lines of llama-server's output
 	pin      string   // PinConfig, PinFirstUse or PinNone
 	pins     *Pins    // the digests of the last successful check
+	warns    []string // permission warnings of the last check
 	apiKey   string   // the running llama-server's API key
 }
 
@@ -90,6 +91,8 @@ type Status struct {
 	// "first-use" or "unpinned"; empty for a url model. Pins are the digests of the last successful check.
 	Pin  string `json:"pin,omitempty"`
 	Pins *Pins  `json:"pins,omitempty"`
+	// Warnings are permission warnings of the last check (a group-writable file or directory).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // Status returns the current status.
@@ -98,7 +101,7 @@ func (s *Server) Status() Status {
 	defer s.mu.Unlock()
 	st := Status{ID: s.ID, State: s.state, Error: s.err, Backend: s.backendLocked(), URL: s.base, PID: s.pid, Restarts: s.restarts, Active: s.active}
 	if s.URL == "" {
-		st.Pin, st.Pins = s.PinSource(s.PinFile), s.pins
+		st.Pin, st.Pins, st.Warnings = s.PinSource(s.PinFile), s.pins, s.warns
 	}
 	return st
 }
@@ -259,77 +262,142 @@ var systemConfigINI = "/etc/llama.cpp/config.ini"
 // stateDir; `kinherd-node gates -llm` reads it.
 func KeyFile(stateDir, id string) string { return filepath.Join(stateDir, "llm-"+id+".key") }
 
+// launch is what prepare sets up for one start.
+type launch struct {
+	bin   string   // the real llama-server file
+	args  []string // without the port
+	watch []Watch
+	env   []string
+	key   string
+	clean func() // removes the key file and temporary directories
+}
+
 // prepare checks everything before a start: no system llama.cpp config file (it would apply options the args
-// allowlist never saw), the pins, an empty node-owned config directory for llama-server (its user config file
-// lives there), and a new API key. It returns the binary, its pins, the files to watch, the environment and the
-// key.
-func (s *Server) prepare() (string, []Watch, []string, string, error) {
+// allowlist never saw), the pins, empty node-owned config and data directories for llama-server (where it would
+// look for a user config file, Vulkan layers and similar), and a new API key.
+func (s *Server) prepare() (*launch, error) {
 	bin, err := s.ResolveBinary()
 	if err != nil {
-		return "", nil, nil, "", err
+		return nil, err
 	}
 	if _, err := os.Lstat(systemConfigINI); err == nil || !errors.Is(err, os.ErrNotExist) {
-		return "", nil, nil, "", refused("%s exists: llama-server would read options from it that the node does not check; "+
+		return nil, refused("%s exists: llama-server would read options from it that the node does not check; "+
 			"remove it to serve chat models (docs/LLM.md)", systemConfigINI)
 	}
 	s.set(func() { s.state, s.err = StateLoading, "" })
-	pins, watch, err := Verify(s.Config, bin, s.PinFile, s.Log)
+	pins, watch, warns, err := Verify(s.Config, bin, s.PinFile, s.Log)
+	s.set(func() { s.warns = warns })
 	if err != nil {
-		return "", nil, nil, "", err
+		return nil, err
 	}
 	s.set(func() { s.pins = &pins })
-	var cfgDir string
+	l := &launch{watch: watch, clean: func() {}}
+	var base string
 	if s.PinFile != "" {
-		cfgDir = filepath.Join(filepath.Dir(s.PinFile), "llama-config")
-		if err := os.RemoveAll(cfgDir); err != nil {
-			return "", nil, nil, "", err
+		base = filepath.Dir(s.PinFile)
+	} else {
+		if base, err = os.MkdirTemp("", "llama-server-"); err != nil {
+			return nil, err
 		}
-		if err := os.MkdirAll(cfgDir, 0o700); err != nil {
-			return "", nil, nil, "", err
+		tmp := base
+		l.clean = func() { os.RemoveAll(tmp) }
+	}
+	fresh := func(name string) (string, error) {
+		d := filepath.Join(base, name)
+		if err := os.RemoveAll(d); err != nil {
+			return "", err
 		}
-	} else if cfgDir, err = os.MkdirTemp("", "llama-config-"); err != nil {
-		return "", nil, nil, "", err
+		return d, os.MkdirAll(d, 0o700)
+	}
+	cfgDir, err := fresh("llama-config")
+	if err != nil {
+		l.clean()
+		return nil, err
+	}
+	dataDir, err := fresh("llama-data")
+	if err != nil {
+		l.clean()
+		return nil, err
+	}
+	cuda := filepath.Join(base, "cuda-cache") // a cache: kept between starts
+	if err := os.MkdirAll(cuda, 0o700); err != nil {
+		l.clean()
+		return nil, err
 	}
 	var k [32]byte
 	_, _ = rand.Read(k[:])
-	key := hex.EncodeToString(k[:])
+	l.key = hex.EncodeToString(k[:])
 	if s.PinFile != "" {
-		if err := WritePrivate(KeyFile(filepath.Dir(s.PinFile), s.ID), []byte(key+"\n")); err != nil {
-			return "", nil, nil, "", fmt.Errorf("saving the llama-server API key: %w", err)
+		kf := KeyFile(base, s.ID)
+		if err := WritePrivate(kf, []byte(l.key+"\n")); err != nil {
+			return nil, fmt.Errorf("saving the llama-server API key: %w", err)
 		}
+		l.clean = func() { os.Remove(kf) }
 	}
-	env := append(childEnv(os.Environ()), "XDG_CONFIG_HOME="+cfgDir, "LLAMA_API_KEY="+key)
-	env = append(env, testEnv...)
-	return bin, watch, env, key, nil
+	l.env = append(childEnv(os.Environ()), "XDG_CONFIG_HOME="+cfgDir, "XDG_DATA_HOME="+dataDir, "XDG_DATA_DIRS=/usr/share",
+		"VK_LOADER_LAYERS_DISABLE=~implicit~", "CUDA_CACHE_PATH="+cuda, "LLAMA_API_KEY="+l.key)
+	l.env = append(l.env, testEnv...)
+	// start what was checked: the real binary, model and mmproj, not paths whose symlinks could change meanwhile
+	c := s.Config
+	l.bin, c.Model, c.MMProj = RealFiles(watch)
+	if l.bin == "" || c.Model == "" {
+		l.clean()
+		return nil, errors.New("internal: the checked files are missing") // cannot happen: Verify lists them
+	}
+	l.args = c.args(0)
+	return l, nil
 }
 
 // process runs llama-server once: until it exits (an error), is deactivated or ctx ends (nil), fails to load in
-// time or stops answering health checks (an error; it is stopped), or a pinned file changes (a *RefusedError).
+// time or stops answering health checks (an error; it is stopped), or a pinned file changes or it loads a
+// library that is not pinned (a *RefusedError).
 func (s *Server) process(ctx context.Context) error {
-	bin, watch, env, key, err := s.prepare()
+	l, err := s.prepare()
 	if err != nil {
 		return err
 	}
+	defer l.clean()
 	port := s.Port
 	if port == 0 {
 		if port, err = freePort(); err != nil {
 			return err
 		}
 	}
+	args := slices.Clone(l.args)
+	for i := range args {
+		if i > 0 && args[i-1] == "--port" {
+			args[i] = fmt.Sprint(port)
+		}
+	}
 	pctx, stop := context.WithCancel(ctx)
 	defer stop()
-	cmd := exec.CommandContext(pctx, bin, s.args(port)...)
+	cmd := exec.CommandContext(pctx, l.bin, args...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 10 * time.Second
-	cmd.Env = env
-	if real, err := filepath.EvalSymlinks(bin); err == nil {
-		cmd.Dir = filepath.Dir(real) // ggml looks for backend plugins in the working directory too: the pinned one
-	}
+	cmd.Env = l.env
+	cmd.Dir = filepath.Dir(l.bin) // ggml looks for backend plugins in the working directory too: the pinned one
 	out := &lineWriter{line: s.logLine}
 	cmd.Stdout, cmd.Stderr = out, out
 	s.set(func() { s.tail, s.backend = nil, "" })
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("starting %s: %w", bin, err)
+		return fmt.Errorf("starting %s: %w", l.bin, err)
+	}
+	watch, key := l.watch, l.key
+	mapsWarned := false
+	checkRunning := func() error {
+		if err := Changed(watch); err != nil {
+			return err
+		}
+		err := checkMapped(cmd.Process.Pid, watch)
+		var re *RefusedError
+		if err != nil && !errors.As(err, &re) {
+			if !mapsWarned {
+				s.Log.Warn("cannot check the libraries llama-server loaded", "err", err)
+				mapsWarned = true
+			}
+			return nil
+		}
+		return err
 	}
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
 	s.set(func() { s.state, s.err, s.base, s.pid, s.apiKey = StateLoading, "", base, cmd.Process.Pid, key })
@@ -356,7 +424,7 @@ func (s *Server) process(ctx context.Context) error {
 		_, changed := s.watch()
 		select {
 		case <-pinT.C:
-			if err := Changed(watch); err != nil {
+			if err := checkRunning(); err != nil {
 				halt()
 				return err
 			}
@@ -377,7 +445,7 @@ func (s *Server) process(ctx context.Context) error {
 			case code == 200:
 				fails = 0
 				if !loaded {
-					if err := Changed(watch); err != nil { // the files llama-server just loaded
+					if err := checkRunning(); err != nil { // the files llama-server just loaded
 						halt()
 						return err
 					}

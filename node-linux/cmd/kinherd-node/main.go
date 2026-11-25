@@ -758,6 +758,9 @@ func cmdStatus(args []string) error {
 			extra += " — " + m.Error
 		}
 		fmt.Printf("  %-28s %-8s %-16s%s\n", m.ID, m.State, m.Backend, extra)
+		for _, w := range m.Warnings {
+			fmt.Printf("    warning: %s\n", w)
+		}
 	}
 	if st.Recipe != "" {
 		fmt.Printf("Recipe:   %s\n", st.Recipe)

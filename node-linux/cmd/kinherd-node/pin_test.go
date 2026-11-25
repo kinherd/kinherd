@@ -43,10 +43,19 @@ func TestPinReset(t *testing.T) {
 	if s.LLM[0].BinarySHA256 != sum("upgraded") {
 		t.Fatalf("config.json not updated: %+v", s.LLM[0])
 	}
-	if _, _, err := llm.Verify(s.LLM[0], bin, filepath.Join(p.State, llm.PinFileName), nil); err != nil {
+	if _, _, _, err := llm.Verify(s.LLM[0], bin, filepath.Join(p.State, llm.PinFileName), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := pinModels(&out, p, []llm.Config{c}, "other", true, time.Now()); err == nil {
 		t.Fatal("unknown id")
+	}
+}
+
+func TestFlagsFirst(t *testing.T) {
+	if got := strings.Join(flagsFirst([]string{"m", "--reset"}), " "); got != "--reset m" {
+		t.Fatal(got)
+	}
+	if got := strings.Join(flagsFirst([]string{"--reset", "--", "-odd"}), " "); got != "--reset -odd" {
+		t.Fatal(got)
 	}
 }

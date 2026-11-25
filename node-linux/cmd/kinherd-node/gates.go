@@ -27,7 +27,7 @@ func cmdGates(args []string) error {
 	fs := flag.NewFlagSet("gates", flag.ExitOnError)
 	base := fs.String("url", "http://127.0.0.1:8080/v1", "OpenAI-compatible API base: llama-server's /v1 or a hub's /openai/v1")
 	model := fs.String("model", "", "model id as /models lists it (default: the -llm id)")
-	keyFile := fs.String("key-file", "", "file with the API key (default: $OPENAI_API_KEY, else with -llm the key of the node's own llama-server)")
+	keyFile := fs.String("key-file", "", "file with the API key (default: with -llm the key of the node's own llama-server, else $OPENAI_API_KEY)")
 	llmID := fs.String("llm", "", "a chat model of this node's config.json: its id, context per slot and rendered launch")
 	ctxSize := fs.Int("ctx", 0, "tokens one request may use (default: the -llm model's contextSize / parallel, else 4096)")
 	minTPS := fs.Float64("min-tps", 5, "speed floor in generated tokens per second")
@@ -69,7 +69,7 @@ func cmdGates(args []string) error {
 			if err != nil {
 				return err
 			}
-			if pins, _, err = llm.Verify(c, bin, filepath.Join(paths().State, llm.PinFileName), nil); err != nil {
+			if pins, _, _, err = llm.Verify(c, bin, filepath.Join(paths().State, llm.PinFileName), nil); err != nil {
 				return fmt.Errorf("chat model %s: %w", c.ID, err)
 			}
 			llmKey = llm.KeyFile(paths().State, c.ID)
@@ -85,13 +85,14 @@ func cmdGates(args []string) error {
 			return err
 		}
 		o.APIKey = strings.TrimSpace(string(b))
+	case llmKey != "": // the node's own llama-server: its key, never $OPENAI_API_KEY
+		b, err := os.ReadFile(llmKey)
+		if err != nil {
+			return fmt.Errorf("the API key of the node's llama-server for %s (%v): is the node serving it? Give -key-file for another server", *llmID, err)
+		}
+		o.APIKey = strings.TrimSpace(string(b))
 	default:
 		o.APIKey = os.Getenv("OPENAI_API_KEY")
-		if o.APIKey == "" && llmKey != "" {
-			if b, err := os.ReadFile(llmKey); err == nil {
-				o.APIKey = strings.TrimSpace(string(b))
-			}
-		}
 	}
 	recipeID, recipeVer, err := parseRecipeRef(*recipeRef)
 	if err != nil {

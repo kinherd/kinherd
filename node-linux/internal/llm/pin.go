@@ -15,7 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -143,8 +143,9 @@ func stampOf(fi os.FileInfo) (stamp, bool) {
 
 type pinEntry struct {
 	SHA256 string `json:"sha256"`
-	From   string `json:"from"` // the path config.json names (the binary's for its libraries)
-	Path   string `json:"path"` // the file hashed (symlinks resolved)
+	Config string `json:"config,omitempty"` // the path as config.json has it ("llama-server" for $PATH)
+	From   string `json:"from"`             // that path made absolute (found on $PATH); the binary's for its libraries
+	Path   string `json:"path"`             // the file hashed (symlinks resolved)
 	stamp
 	At string `json:"pinnedAt,omitempty"`
 }
@@ -154,22 +155,24 @@ type pinEntry struct {
 type pinDoc map[string]map[string]pinEntry
 
 var (
-	pinMu sync.Mutex // the pin file is shared by every chat model of the node
+	pinMu sync.Mutex // the pin file is shared by every chat model of the node (lockPins: also other processes)
 	// hashedHere remembers the files this process hashed against a config.json digest: such a digest is checked
 	// by reading the file at least once per process, never only from the pin file's cache.
 	hashedHere = map[string]stamp{}
 )
 
 type pinTarget struct {
-	role, from, path, want string
-	lib                    bool
+	role, cfg, from, path, want string
+	lib                         bool
 }
 
-// Watch is a pinned file as it was checked; Changed compares it again while llama-server runs.
+// Watch is a file llama-server runs, as it was checked; Changed compares it again while llama-server runs.
 type Watch struct {
-	Role, Path string
-	st         stamp
-	ok         bool
+	Role string
+	From string // the path as named (symlinks kept); "" when Path was found by a directory scan
+	Path string // the real file
+	st   stamp
+	ok   bool
 }
 
 // ResolveBinary is the llama-server executable c runs, as an absolute path (symlinks kept).
@@ -181,13 +184,29 @@ func (c Config) ResolveBinary() (string, error) {
 	return filepath.Abs(bin)
 }
 
+// RealFiles are the resolved paths the node starts llama-server with: the binary, the model (its first shard)
+// and the mmproj ("" without one), from Verify's watch list.
+func RealFiles(ws []Watch) (bin, model, mmproj string) {
+	for _, w := range ws {
+		switch {
+		case w.Role == "llama-server":
+			bin = w.Path
+		case w.Role == "model" || strings.HasPrefix(w.Role, "model shard 1/"):
+			model = w.Path
+		case w.Role == "mmproj":
+			mmproj = w.Path
+		}
+	}
+	return bin, model, mmproj
+}
+
 func (c Config) pinTargets(bin string) ([]pinTarget, error) {
 	files := ModelFiles(c.Model)
 	if len(c.SHA256) > 0 && len(c.SHA256) != len(files) {
 		return nil, refused("llm %s: sha256 has %d digest(s), but the model has %d file(s)", c.ID, len(c.SHA256), len(files))
 	}
 	var out []pinTarget
-	add := func(role, from, want string, lib bool) error {
+	add := func(role, cfg, from, want string) error {
 		from, err := filepath.Abs(from)
 		if err != nil {
 			return err
@@ -196,7 +215,7 @@ func (c Config) pinTargets(bin string) ([]pinTarget, error) {
 		if err != nil {
 			return fmt.Errorf("%s: %w", role, err)
 		}
-		out = append(out, pinTarget{role: role, from: from, path: real, want: want, lib: lib})
+		out = append(out, pinTarget{role: role, cfg: cfg, from: from, path: real, want: want})
 		return nil
 	}
 	for i, f := range files {
@@ -207,20 +226,30 @@ func (c Config) pinTargets(bin string) ([]pinTarget, error) {
 		if len(c.SHA256) > 0 {
 			want = c.SHA256[i]
 		}
-		if err := add(role, f, want, false); err != nil {
+		if err := add(role, f, f, want); err != nil {
 			return nil, err
+		}
+	}
+	if len(files) > 1 { // llama-server finds the other shards next to the first one, by name
+		real := make([]string, len(files))
+		for i := range files {
+			real[i] = out[i].path
+		}
+		if !slices.Equal(ModelFiles(real[0]), real) {
+			return nil, refused("llm %s: the shards of a split model must resolve to one directory with their shard names (%s)",
+				c.ID, strings.Join(real, ", "))
 		}
 	}
 	if c.MMProj != "" {
-		if err := add("mmproj", c.MMProj, c.MMProjSHA256, false); err != nil {
+		if err := add("mmproj", c.MMProj, c.MMProj, c.MMProjSHA256); err != nil {
 			return nil, err
 		}
 	}
-	if err := add("llama-server", bin, c.BinarySHA256, false); err != nil {
+	if err := add("llama-server", c.binary(), bin, c.BinarySHA256); err != nil {
 		return nil, err
 	}
-	binFrom, binReal := out[len(out)-1].from, out[len(out)-1].path
-	libs, err := libraries(binReal)
+	binT := out[len(out)-1]
+	libs, err := runtimeFiles(binT.path)
 	if err != nil {
 		return nil, err
 	}
@@ -229,10 +258,10 @@ func (c Config) pinTargets(bin string) ([]pinTarget, error) {
 		want := ""
 		if c.BinarySHA256 != "" { // config.json pins the binary: its librarySha256 is the whole set
 			if want = c.LibrarySHA256[name]; want == "" {
-				return nil, refused("llm %s: library %s next to llama-server is not in librarySha256; refusing to start llama-server", c.ID, l)
+				return nil, refused("llm %s: %s, which llama-server loads, is not in librarySha256; refusing to start llama-server", c.ID, l)
 			}
 		}
-		out = append(out, pinTarget{role: "library " + name, from: binFrom, path: l, want: want, lib: true})
+		out = append(out, pinTarget{role: "library " + name, cfg: binT.cfg, from: binT.from, path: l, want: want, lib: true})
 	}
 	if c.BinarySHA256 != "" {
 		have := map[string]bool{}
@@ -241,53 +270,9 @@ func (c Config) pinTargets(bin string) ([]pinTarget, error) {
 		}
 		for name := range c.LibrarySHA256 {
 			if !have[name] {
-				return nil, refused("llm %s: library %s of librarySha256 is missing next to llama-server; refusing to start llama-server", c.ID, name)
+				return nil, refused("llm %s: library %s of librarySha256 is missing; refusing to start llama-server", c.ID, name)
 			}
 		}
-	}
-	return out, nil
-}
-
-// libraries are the shared libraries and backend plugins llama-server may load: every one in the directory of
-// its real file, and llama.cpp's own in ../lib. Each is listed once, by its real path.
-func libraries(realBin string) ([]string, error) {
-	dir := filepath.Dir(realBin)
-	seen := map[string]bool{}
-	var out []string
-	for _, d := range []struct {
-		dir string
-		all bool
-	}{{dir, true}, {filepath.Join(filepath.Dir(dir), "lib"), false}} {
-		ents, err := os.ReadDir(d.dir)
-		if err != nil {
-			continue
-		}
-		for _, e := range ents {
-			name := e.Name()
-			if !libRe.MatchString(name) {
-				continue
-			}
-			if !d.all && !hasPrefix(name, llamaLibs) {
-				continue
-			}
-			real, err := filepath.EvalSymlinks(filepath.Join(d.dir, name))
-			if err != nil {
-				continue // a dangling link: nothing to load
-			}
-			if fi, err := os.Stat(real); err != nil || !fi.Mode().IsRegular() || seen[real] {
-				continue
-			}
-			seen[real] = true
-			out = append(out, real)
-		}
-	}
-	sort.Strings(out)
-	names := map[string]string{}
-	for _, l := range out {
-		if o, dup := names[filepath.Base(l)]; dup {
-			return nil, refused("two libraries named %s (%s and %s); refusing to start llama-server", filepath.Base(l), o, l)
-		}
-		names[filepath.Base(l)] = l
 	}
 	return out, nil
 }
@@ -301,49 +286,74 @@ func hasPrefix(s string, ps []string) bool {
 	return false
 }
 
-// checkPerms refuses a file that someone else could change: the file must be owned by this user or root and not
-// writable by group or others, and so must every directory above it, except that a directory this user owns may
-// be group-writable (Homebrew's layout) and a root-owned sticky directory (/tmp) may be writable by all. Like
-// ssh's StrictModes.
-func checkPerms(role, path string) error {
-	uid := os.Getuid()
-	for p, file := path, true; ; file = false {
-		fi, err := os.Lstat(p)
-		if err != nil {
-			return fmt.Errorf("%s: %w", role, err)
-		}
-		id := idOf(fi)
-		if !id.ok {
-			return nil // not known on this system
-		}
-		mode := fi.Mode()
-		what := "directory " + p
-		if file {
-			what = p
-		}
-		switch {
-		case id.UID != uid && id.UID != 0:
-			return refused("%s: %s is owned by another user (uid %d); refusing to start llama-server", role, what, id.UID)
-		case mode&0o002 != 0 && !(fi.IsDir() && mode&os.ModeSticky != 0 && id.UID == 0):
-			return refused("%s: %s is writable by others; refusing to start llama-server (chmod o-w)", role, what)
-		case mode&0o020 != 0 && (file || id.UID != uid):
-			return refused("%s: %s is writable by its group; refusing to start llama-server (chmod g-w)", role, what)
-		}
-		parent := filepath.Dir(p)
-		if parent == p {
-			return nil
-		}
-		p = parent
+// permProblem judges one file or directory: refused when it belongs to another user than this one or root, or
+// others may write it (a root-owned sticky directory such as /tmp excepted); a warning when its group may write
+// it (the digests and the checks while llama-server runs still catch a change).
+func permProblem(fi os.FileInfo, uid int) (refuse, warn string) {
+	id := idOf(fi)
+	if !id.ok {
+		return "", "" // not known on this system
 	}
+	mode := fi.Mode()
+	switch {
+	case id.UID != uid && id.UID != 0:
+		return fmt.Sprintf("is owned by another user (uid %d)", id.UID), ""
+	case mode.Perm()&0o002 != 0 && !(fi.IsDir() && mode&os.ModeSticky != 0 && id.UID == 0):
+		return "is writable by others (chmod o-w)", ""
+	case mode.Perm()&0o020 != 0 && !(fi.IsDir() && mode&os.ModeSticky != 0 && id.UID == 0):
+		return "", "is writable by its group"
+	}
+	return "", ""
 }
 
-// Verify checks the model (every shard), the mmproj, the llama-server binary bin and its libraries against their
-// pins before the node starts llama-server, and their permissions (checkPerms). A digest in config.json is the
-// pin; it is checked by reading the file once per process, then while the file keeps its size, times, device and
-// inode. Without one the digest taken at the first start is the pin (trust on first use), kept in stateFile with
-// those details, so an unchanged file is not hashed again after a restart. A mismatch is a *RefusedError. An
-// empty stateFile checks only the digests in config.json.
-func Verify(c Config, bin, stateFile string, log *slog.Logger) (Pins, []Watch, error) {
+// checkPerms checks path, every directory above it, and the directories above from (the path as named, through
+// symlinks) with permProblem, like ssh's StrictModes. It returns the warnings.
+func checkPerms(role, from, path string) ([]string, error) {
+	uid := os.Getuid()
+	var warns []string
+	walk := func(start string, file bool) error {
+		for p := start; ; file = false {
+			fi, err := os.Lstat(p)
+			if err != nil {
+				return fmt.Errorf("%s: %w", role, err)
+			}
+			what := "directory " + p
+			if file {
+				what = p
+			}
+			r, w := permProblem(fi, uid)
+			if r != "" {
+				return refused("%s: %s %s; refusing to start llama-server", role, what, r)
+			}
+			if w != "" {
+				warns = append(warns, what+" "+w)
+			}
+			parent := filepath.Dir(p)
+			if parent == p {
+				return nil
+			}
+			p = parent
+		}
+	}
+	if err := walk(path, true); err != nil {
+		return nil, err
+	}
+	if from != "" && from != path {
+		if err := walk(filepath.Dir(from), false); err != nil {
+			return nil, err
+		}
+	}
+	return warns, nil
+}
+
+// Verify checks the model (every shard), the mmproj, the llama-server binary bin and the files it loads
+// (runtimeFiles) against their pins before the node starts llama-server, and their permissions (checkPerms). A
+// digest in config.json is the pin; it is checked by reading the file once per process, then while the file keeps
+// its size, times, device and inode. Without one the digest taken at the first start is the pin (trust on first
+// use), kept in stateFile with those details, so an unchanged file is not hashed again after a restart. A
+// mismatch is a *RefusedError. An empty stateFile checks only the digests in config.json. It returns the
+// digests, every file as checked, and the permission warnings.
+func Verify(c Config, bin, stateFile string, log *slog.Logger) (Pins, []Watch, []string, error) {
 	return verify(c, bin, stateFile, log, false)
 }
 
@@ -351,24 +361,29 @@ func Verify(c Config, bin, stateFile string, log *slog.Logger) (Pins, []Watch, e
 // replacing older ones; `kinherd-node up` and `kinherd-node pin --reset` use it.
 func PinNow(c Config, bin, stateFile string) (Pins, error) {
 	c.SHA256, c.MMProjSHA256, c.BinarySHA256, c.LibrarySHA256 = nil, "", "", nil
-	p, _, err := verify(c, bin, stateFile, nil, true)
+	p, _, _, err := verify(c, bin, stateFile, nil, true)
 	return p, err
 }
 
-func verify(c Config, bin, stateFile string, log *slog.Logger, fresh bool) (Pins, []Watch, error) {
+func verify(c Config, bin, stateFile string, log *slog.Logger, fresh bool) (Pins, []Watch, []string, error) {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	ts, err := c.pinTargets(bin)
 	if err != nil {
-		return Pins{}, nil, err
+		return Pins{}, nil, nil, err
 	}
 	pinMu.Lock()
 	defer pinMu.Unlock()
 	doc := pinDoc{}
 	if stateFile != "" {
+		unlock, err := lockPins(stateFile)
+		if err != nil {
+			return Pins{}, nil, nil, err
+		}
+		defer unlock()
 		if doc, err = readPins(stateFile); err != nil {
-			return Pins{}, nil, err
+			return Pins{}, nil, nil, err
 		}
 	}
 	old := doc[c.ID]
@@ -378,30 +393,42 @@ func verify(c Config, bin, stateFile string, log *slog.Logger, fresh bool) (Pins
 	// libraries are pinned together with the binary: once it is, a library that was not there is refused
 	libsPinned := false
 	for _, t := range ts {
-		if e, ok := old["llama-server"]; ok && t.role == "llama-server" && e.From == t.from {
+		if e, ok := old["llama-server"]; ok && t.role == "llama-server" && e.Config == t.cfg {
 			libsPinned = true
 		}
 	}
 	next := map[string]pinEntry{}
 	var pins Pins
 	var watch []Watch
+	var warns []string
 	changed, unpinned := fresh, false
 	for _, t := range ts {
-		if err := checkPerms(t.role, t.path); err != nil {
-			return Pins{}, nil, err
+		w, err := checkPerms(t.role, t.from, t.path)
+		if err != nil {
+			return Pins{}, nil, nil, err
 		}
+		warns = append(warns, w...)
+		fi, err := os.Stat(t.path)
+		if err != nil {
+			return Pins{}, nil, nil, fmt.Errorf("%s: %w", t.role, err)
+		}
+		st, known := stampOf(fi)
+		from := t.from
+		if t.lib {
+			from = "" // found by a scan: Path is what is watched
+		}
+		watch = append(watch, Watch{Role: t.role, From: from, Path: t.path, st: st, ok: known})
 		if stateFile == "" && t.want == "" && !fresh {
 			unpinned = true
 			continue // nowhere to keep a pin
 		}
-		fi, err := os.Stat(t.path)
-		if err != nil {
-			return Pins{}, nil, fmt.Errorf("%s: %w", t.role, err)
-		}
-		st, known := stampOf(fi)
 		e, had := old[t.role]
-		if had && e.From != t.from {
+		switch {
+		case had && e.Config != t.cfg:
 			had = false // config.json names another file now: pin that one
+		case had && !t.lib && e.From != t.from:
+			return Pins{}, nil, nil, refused("%s %q now resolves to %s (pinned: %s); refusing to start llama-server. "+
+				"If that is intended, run `kinherd-node pin --reset %s`", t.role, t.cfg, t.from, e.From, c.ID)
 		}
 		var got string
 		switch {
@@ -411,22 +438,22 @@ func verify(c Config, bin, stateFile string, log *slog.Logger, fresh bool) (Pins
 			got = e.SHA256
 		default:
 			if got, err = fileSHA256(t.path); err != nil {
-				return Pins{}, nil, fmt.Errorf("%s: %w", t.role, err)
+				return Pins{}, nil, nil, fmt.Errorf("%s: %w", t.role, err)
 			}
 		}
-		ne := pinEntry{SHA256: got, From: t.from, Path: t.path, stamp: st, At: e.At}
+		ne := pinEntry{SHA256: got, Config: t.cfg, From: t.from, Path: t.path, stamp: st, At: e.At}
 		switch {
 		case t.want != "" && got != t.want:
-			return Pins{}, nil, refused("%s %s: sha256 mismatch (config.json %s…, file %s…); refusing to start llama-server",
+			return Pins{}, nil, nil, refused("%s %s: sha256 mismatch (config.json %s…, file %s…); refusing to start llama-server",
 				t.role, t.path, t.want[:12], got[:12])
 		case t.want != "":
 			hashedHere[t.path+"\x00"+t.want] = st
 		case had && got != e.SHA256:
-			return Pins{}, nil, refused("%s %s changed since it was pinned on first use (pinned %s…, file now %s…); "+
+			return Pins{}, nil, nil, refused("%s %s changed since it was pinned on first use (pinned %s…, file now %s…); "+
 				"refusing to start llama-server. After an intended upgrade run `kinherd-node pin --reset %s`",
 				t.role, t.path, e.SHA256[:12], got[:12], c.ID)
 		case !had && t.lib && libsPinned:
-			return Pins{}, nil, refused("%s %s appeared since llama-server was pinned on first use; refusing to start llama-server. "+
+			return Pins{}, nil, nil, refused("%s %s appeared since llama-server was pinned on first use; refusing to start llama-server. "+
 				"After an intended upgrade run `kinherd-node pin --reset %s`", t.role, t.path, c.ID)
 		case !had:
 			if !fresh {
@@ -438,7 +465,6 @@ func verify(c Config, bin, stateFile string, log *slog.Logger, fresh bool) (Pins
 			changed = true
 		}
 		next[t.role] = ne
-		watch = append(watch, Watch{Role: t.role, Path: t.path, st: st, ok: known})
 		switch {
 		case t.role == "mmproj":
 			pins.MMProj = got
@@ -456,22 +482,30 @@ func verify(c Config, bin, stateFile string, log *slog.Logger, fresh bool) (Pins
 	if unpinned {
 		log.Warn("chat model files not pinned: no digests in config.json and no state directory for first-use pins")
 	}
+	for _, w := range warns {
+		log.Warn("chat model file permissions", "warning", w)
+	}
 	if len(next) != len(old) {
 		changed = true // a file is no longer used
 	}
 	if stateFile != "" && changed && len(next) > 0 {
 		doc[c.ID] = next
 		if err := writePins(stateFile, doc); err != nil {
-			return Pins{}, nil, fmt.Errorf("saving the chat model pins: %w", err)
+			return Pins{}, nil, nil, fmt.Errorf("saving the chat model pins: %w", err)
 		}
 	}
-	return pins, watch, nil
+	return pins, watch, warns, nil
 }
 
-// Changed reports the first watched file that is no longer the one checked (size, times, device or inode) as a
-// *RefusedError, nil when none changed.
+// Changed reports the first watched file that is no longer the one checked (another target of its symlinks, or
+// another size, times, device or inode) as a *RefusedError, nil when none changed.
 func Changed(ws []Watch) error {
 	for _, w := range ws {
+		if w.From != "" {
+			if real, err := filepath.EvalSymlinks(w.From); err != nil || real != w.Path {
+				return refused("%s %s now resolves to another file while llama-server runs; stopped it", w.Role, w.From)
+			}
+		}
 		fi, err := os.Stat(w.Path)
 		if err != nil {
 			return refused("%s %s is gone while llama-server runs: %v", w.Role, w.Path, err)
@@ -488,6 +522,11 @@ func Changed(ws []Watch) error {
 func StoredPins(c Config, stateFile string) (Pins, error) {
 	pinMu.Lock()
 	defer pinMu.Unlock()
+	unlock, err := lockPins(stateFile)
+	if err != nil {
+		return Pins{}, err
+	}
+	defer unlock()
 	doc, err := readPins(stateFile)
 	if err != nil {
 		return Pins{}, err
@@ -524,6 +563,11 @@ func StoredPins(c Config, stateFile string) (Pins, error) {
 func ForgetPins(id, stateFile string) error {
 	pinMu.Lock()
 	defer pinMu.Unlock()
+	unlock, err := lockPins(stateFile)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	doc, err := readPins(stateFile)
 	if err != nil {
 		return err

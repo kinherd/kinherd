@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"kinherd.dev/hub/node-linux/internal/config"
@@ -21,7 +22,7 @@ import (
 func cmdPin(args []string) error {
 	fs := flag.NewFlagSet("pin", flag.ExitOnError)
 	reset := fs.Bool("reset", false, "pin the files as they are now (after an intended upgrade); prints the old and new digests")
-	fs.Parse(args)
+	fs.Parse(flagsFirst(args)) // `pin ID --reset` works too
 	if fs.NArg() > 1 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(1))
 	}
@@ -141,4 +142,21 @@ func printPins(w io.Writer, old, cur llm.Pins, reset bool) {
 		}
 		line("library "+k, old.Libraries[k], cur.Libraries[k])
 	}
+}
+
+// flagsFirst moves the flags (all of them booleans here) before the other arguments, so they may come anywhere.
+func flagsFirst(args []string) []string {
+	var flags, rest []string
+	for i, a := range args {
+		if a == "--" {
+			rest = append(rest, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") {
+			flags = append(flags, a)
+		} else {
+			rest = append(rest, a)
+		}
+	}
+	return append(flags, rest...)
 }

@@ -19,11 +19,13 @@ import (
 const ManifestName = "manifest.json"
 
 var (
-	idRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
-	hex64Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	fileRe  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
-	nnapiRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
-	topKeys = map[string]bool{"schema": true, "id": true, "version": true, "name": true, "task": true, "file": true, "sha256": true,
+	idRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	// VersionRe is a package version, as the hub stores it (server/internal/packages): it is used in path names.
+	VersionRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
+	hex64Re   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	fileRe    = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+	nnapiRe   = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+	topKeys   = map[string]bool{"schema": true, "id": true, "version": true, "name": true, "task": true, "file": true, "sha256": true,
 		"runtime": true, "accelerators": true, "input": true, "output": true, "memoryMB": true, "publicKeyId": true, "sig": true,
 		"license": true, "description": true, "nnapiAccelerator": true, "signature": true, "files": true,
 		"compute": true}
@@ -115,6 +117,9 @@ func ParseManifest(doc map[string]any) (*Manifest, error) {
 		bad("id: must match %s", idRe)
 	}
 	m.Version = str(doc, "version", "", true)
+	if m.Version != "" && !VersionRe.MatchString(m.Version) {
+		bad("version: must match %s", VersionRe)
+	}
 	m.Name = str(doc, "name", "", false)
 	if m.Name == "" {
 		m.Name = m.ID

@@ -61,7 +61,14 @@ func ClaimedKeyID(dir string) (id, version string) {
 // Quarantine moves the package directory dir (<root>/<id>) into the quarantine and records why.
 func Quarantine(root, dir, version, keyID, reason string, now time.Time) (Quarantined, error) {
 	id := filepath.Base(dir)
+	// version comes from a manifest that is not verified (its key is no longer trusted): never let it shape a path
+	if !VersionRe.MatchString(version) {
+		version = "unknown"
+	}
 	q := Quarantined{ID: id, Version: version, KeyID: keyID, Reason: reason, At: now.UTC().Truncate(time.Second)}
+	if !idRe.MatchString(id) || filepath.Clean(filepath.Dir(dir)) != filepath.Clean(root) {
+		return q, fmt.Errorf("quarantine %s: not a package directory of %s", dir, root)
+	}
 	qdir := QuarantineDir(root)
 	if err := os.MkdirAll(qdir, 0o700); err != nil {
 		return q, err
@@ -73,6 +80,9 @@ func Quarantine(root, dir, version, keyID, reason string, now time.Time) (Quaran
 			break
 		}
 		dst = filepath.Join(qdir, base+"-"+strconv.Itoa(i))
+	}
+	if rel, err := filepath.Rel(qdir, dst); err != nil || rel != filepath.Base(dst) || strings.HasPrefix(rel, ".") {
+		return q, fmt.Errorf("quarantine %s: %q is not inside %s", id, dst, qdir)
 	}
 	if err := os.Rename(dir, dst); err != nil {
 		return q, fmt.Errorf("quarantine %s: %w", id, err)

@@ -213,16 +213,25 @@ at once, so re-sign content before you remove a key.
 The hub trusts an **effective set**: the stored chain replayed from the keys configured now
 (`trust.publisherKeys` / `AIGW_PUBLISHER_KEYS` plus `trust.devKey`), exactly as a node applies it. Each update
 counts only if keys trusted at that point signed it, with that point's threshold, and only from its `notBefore`
-on: an update stored ahead of time is kept and applied when it is due. Keys the chain adds are then trusted, keys
-it removes are not.
+on: an update stored ahead of time is kept and applied when it is due, and every later update waits for it
+(removals too). The hub refuses an update whose `notBefore` is more than 7 days ahead. Once applied, an update is
+never treated as pending again, even if the hub's clock moves back. Keys the chain adds are then trusted, keys it
+removes are not.
 
 **Keep the chain's root keys configured.** The replay starts from the configuration, so the key that signed the
 first update (and any key a later update relies on) must stay in `trust.publisherKeys`. A hub deployed without it
 stops trusting what the chain added, which means it stops offering packages, recipes and releases signed by those
 keys, the release-signed seed recipes included. Removing a key from the configuration is final: the hub also
-keeps a record of every key it was ever configured with (in its database, written at first start), and a key in
-that record that is not configured now stays untrusted even when the chain adds it, until it is configured again.
-The record can only take keys away; it never adds or signs.
+keeps a record of every key it was ever configured with (in its database), and a key in that record that is not
+configured now stays untrusted even when the chain adds it, until it is configured again: removing a key from
+`trust.publisherKeys` / `AIGW_PUBLISHER_KEYS` after the record exists makes it untrusted for good. Such a key also
+never counts as a signer when the chain is replayed; if a stored update was signed by it, the replay stops there
+(its removals still apply). The record can only take keys away; it never adds or signs.
+
+**Upgrading.** On the first start of a hub version with this record, the record is initialised from the current
+configuration automatically, and a marker file `trust-record-initialised` is written in the data directory: a hub
+that already has a chain keeps trusting what it adds, with no manual step. If the marker is there but the record is
+missing later, or the record cannot be read, only the configured keys are trusted and it is reported.
 
 Every check on the hub uses this set: package, release and recipe uploads; package downloads (the signer is
 taken from the verified manifest, not the store's index); release manifests, artifacts, the latest pointer and
@@ -241,13 +250,17 @@ logged, reported as `chainError` by `GET /v1/admin/trust` and shown on the dashb
 replay is stopped new updates are refused.
 
 **Repairing.** `POST /v1/admin/trust/repair` (admin key) fixes only damage, and each repair is written to the
-audit log:
+audit log. Rows can be deleted only from the serial where the replay stopped on, and only when that row is damaged
+(it does not parse, or no key the stored chain held signed it); a stop caused by the configuration (the update is
+validly signed, by a key the configuration dropped or with too few configured signers) answers 409 with the cause:
+fix the configuration instead. The record is started again only when its row is missing (not when the database
+cannot be read), and the answer lists the chain-added keys that become trusted.
 
 ```sh
-# delete the stored updates from the serial where the replay stopped on (refused for a chain that replays
-# cleanly, or for a serial before the stop)
+# delete the stored updates from the damaged one on (refused for a chain that replays cleanly, for a serial before
+# the stop, and for a stop the configuration caused)
 curl -X POST -H "Authorization: Bearer $AIGW_ADMIN_KEY" https://<hub>/v1/admin/trust/repair -d '{"fromSerial": 5}'
-# start a new record of configured keys from the configuration (only when it is missing or unreadable)
+# start a new record of configured keys from the configuration (only when its row is missing)
 curl -X POST -H "Authorization: Bearer $AIGW_ADMIN_KEY" https://<hub>/v1/admin/trust/repair -d '{"resetConfiguredRecord": true}'
 ```
 
@@ -257,9 +270,10 @@ Then push the corrected updates again with `kinherd trust push`.
 
 Removing a publisher key takes effect at once, on every node and on the hub. This holds for a trust update that
 removes it, and for any other way a key leaves the trusted set: a node paired again without it, an edited
-`trust.json` (the Linux node re-reads it while running; one that is lost or unreadable at start makes the node
-trust no key at all, never the keys pinned at pairing, until the hub's chain gets it back to the serial it had
-applied, unless `trust.json.prev` holds a copy that new) or `gateway.conf` (at the app's next core start), or a hub
+`trust.json` (the Linux node re-reads it while running; one that is lost, unreadable, empty, from another pairing
+or older than the serial recorded in `trust-serial.json` makes the node trust no key at all, never the keys pinned
+at pairing, until the hub's chain gets it back to that serial, unless `trust.json.prev` holds a copy that new; a
+`trust-serial.json` that does not parse locks trust the same way) or `gateway.conf` (at the app's next core start), or a hub
 restarted without it in its configuration.
 
 Whether something loads or is offered depends on the trusted set alone. Each side also records the keys it trusted

@@ -97,41 +97,54 @@ in 85 % of the context, a speed floor) and prints a proof record ([RECIPES.md](R
 
 ### Pinning
 
-The node checks the files llama-server runs before it starts it: the model (every shard), the `mmproj`, the
-`llama-server` binary and its libraries. A swapped file is refused.
+The node checks the files llama-server runs before it starts it. A swapped file is refused.
 
-- **What is pinned.** The binary is followed through symlinks to its real file. Its libraries are every `.so` or
-  `.dylib` in that directory (ggml backend plugins included) and llama.cpp's own (`libllama*`, `libggml*`,
-  `libmtmd*`) in `../lib`. llama-server runs in the binary's directory, so the plugins it finds there are the
-  pinned ones.
+- **What is pinned.**
+  - the model (every shard of a split model), the `mmproj` and the `llama-server` binary;
+  - every `.so` / `.dylib` and `.metallib` in the binary's real directory, and `kernels/*.metal` there;
+  - llama.cpp's own libraries (`libllama*`, `libggml*`, `libmtmd*`) that the binary links, followed through their
+    own links: `LC_LOAD_DYLIB` with `LC_RPATH` on macOS, `DT_NEEDED` with `RUNPATH`/`RPATH`, `/etc/ld.so.conf` and
+    the standard and multiarch directories on Linux;
+  - llama.cpp's libraries and `.metallib` files in `../lib`, in the directories of the linked libraries, in a
+    backend directory compiled into `libggml` when one is found in it, and in Homebrew's `ggml` keg.
+
+  Other libraries (the C library, the CUDA or Vulkan runtime, system frameworks) are not pinned.
+- **Symlinks.** Paths are resolved before the check, and llama-server is started with the resolved binary, model
+  and mmproj. The shards of a split model must resolve to one directory with their shard names. llama-server runs
+  in the binary's real directory, so the backend plugins it finds there are the pinned ones.
 - **Digests in `config.json`.** `sha256`, `mmprojSha256`, `binarySha256` and `librarySha256` are the SHA-256 of
   the files. A split model has a list with one digest per shard, in order. With `binarySha256`, `librarySha256` is
-  the whole set of libraries: one that is not listed, or listed but gone, is refused. `kinherd-node up` writes all
-  of them for the models it adds. The node hashes a file with a `config.json` digest at least once after each node
-  start.
+  the whole set of libraries (by file name): one that is not listed, or listed but gone, is refused. `kinherd-node
+  up` writes all of them for the models it adds. The node hashes a file with a `config.json` digest at least once
+  after each node start.
 - **First use.** An entry without digests (written by hand or by an older version) is pinned at its first start:
   the node hashes the files, logs the digests and keeps them in `llm-pins.json` in the node's state directory
   (`~/.local/state/aigw-node/` by default). Later starts compare against them. A library that appears later is
-  refused. A digest in `config.json` always wins over a first-use pin.
+  refused, and so is a `binary` (or `llama-server` on `$PATH`) that now resolves to another file. A digest in
+  `config.json` always wins over a first-use pin. The node and `kinherd-node pin` lock `llm-pins.json` while they
+  change it.
 - **Fast restarts.** The pin file keeps each file's size, modification time, change time, device and inode. A
   first-use pinned file that has not changed is not hashed again; a changed one is.
-- **While it runs.** When the model has loaded, and then every two minutes, the node compares the pinned files
-  again (size, times, device, inode). A change stops llama-server with an error.
-- **Permissions.** Like ssh, the node refuses a file that someone else could change: each file must belong to you
-  or root and not be writable by its group or others, and so must every directory above it. A group-writable
-  directory that belongs to you (Homebrew's layout) is accepted, and so is a root-owned sticky directory such as
-  `/tmp`. The state directory must belong to you and not be writable by others.
+- **While it runs.** When the model has loaded, and then every two minutes, the node compares the files again
+  (symlink targets, size, times, device, inode) and lists what llama-server has mapped (`/proc/<pid>/maps` on
+  Linux, `vmmap` on macOS). A changed file, or a mapped llama.cpp library or `.metallib` that is not pinned, stops
+  llama-server with an error. Without a way to list the mapped files the node logs a warning and skips that part.
+- **Permissions.** The node refuses a file, or a directory above it (also above the path through its symlinks),
+  that belongs to another user than you or root, or that others may write. A root-owned sticky directory such as
+  `/tmp` is accepted. A group-writable file or directory is a warning in the log and in `kinherd-node status`:
+  the digests and the checks while llama-server runs still catch a change. macOS ACLs are not checked. The state
+  directory must belong to you and not be writable by group or others.
 - **Mismatch.** The node does not start llama-server, shows the error in `kinherd-node status`, and does not
   retry until it restarts.
-- **After an intended upgrade** (a new quantisation, a llama.cpp upgrade): `kinherd-node pin --reset [ID]` hashes
-  the files as they are now and prints the old and new digests. It updates `llm-pins.json`, and `config.json` too
-  when that entry has digests. Restart the node afterwards. `kinherd-node pin` alone shows the pins.
+- **After an intended upgrade** (a new quantisation, a llama.cpp upgrade, another `llama-server` on `$PATH`):
+  `kinherd-node pin --reset [ID]` (or `kinherd-node pin ID --reset`) hashes the files as they are now and prints
+  the old and new digests. It updates `llm-pins.json`, and `config.json` too when that entry has digests. Restart
+  the node afterwards. `kinherd-node pin` alone shows the pins.
 - **Status.** `kinherd-node status` says *pinned (config.json)*, *pinned on first use* or *unpinned* (no digests
-  and no state directory). `kinherd-node gates -llm <id>` checks the pins again and puts the digests in its proof
-  record.
+  and no state directory), with any permission warnings. `kinherd-node gates -llm <id>` checks the pins again and
+  puts the digests in its proof record.
 - **Limits.** The node hashes a file and then starts llama-server, which opens it: a swap in that short window is
-  caught only by the next comparison. Libraries outside those two directories (for example the CUDA runtime) are
-  not pinned. A `url` model is a server you run yourself: nothing is pinned.
+  caught only by the next comparison. A `url` model is a server you run yourself: nothing is pinned.
 
 ### llama-server's environment
 
@@ -140,12 +153,17 @@ The node checks the files llama-server runs before it starts it: the model (ever
   `GPU_DEVICE_ORDINAL`, `HSA_OVERRIDE_GFX_VERSION`, `ONEAPI_DEVICE_SELECTOR`, `ZE_AFFINITY_MASK`,
   `GGML_VK_VISIBLE_DEVICES`, `GGML_CUDA_DEVICES`, `GGML_METAL_DEVICES`, `GGML_OPENCL_DEVICE`). `LLAMA_*`,
   `LD_*`, `DYLD_*` and other `GGML_*` variables never reach it: they set options like flags or load other code.
+  The node adds `VK_LOADER_LAYERS_DISABLE=~implicit~` (no implicit Vulkan layers), `XDG_DATA_DIRS=/usr/share`,
+  and `XDG_DATA_HOME` and `CUDA_CACHE_PATH` in directories of its own.
 - **Config files.** Recent llama-server reads `/etc/llama.cpp/config.ini` and `$XDG_CONFIG_HOME/llama.cpp/config.ini`
   before its command line. The node points `XDG_CONFIG_HOME` at an empty directory of its own, and refuses to start
   llama-server while `/etc/llama.cpp/config.ini` exists.
 - **Web UI and API key.** The node always passes `--no-webui` and gives each start a new random API key
-  (`LLAMA_API_KEY`), which it sends with every request. The key is also in `llm-<id>.key` in the state directory
-  (0600), where `kinherd-node gates -llm <id>` finds it. This needs a llama.cpp build with `--no-webui`.
+  (`LLAMA_API_KEY`), which it sends with every request. While llama-server runs the key is also in `llm-<id>.key`
+  in the state directory (0600); the node removes it when llama-server stops. `kinherd-node gates -llm <id>` uses
+  that key for the node's own llama-server (never `$OPENAI_API_KEY`); `-key-file` is for other servers. This
+  needs a llama.cpp build with `--no-webui`. Without a state directory the node uses a temporary directory and
+  removes it when llama-server stops.
 
 ### Extra arguments
 
@@ -199,7 +217,9 @@ MCP, embeddings, the models router). The flags the node sets itself (`--model`, 
   owners do not see it in the node list. The hub shares a chat model only with positive evidence: the node
   reports the SHA-256 of the signed manifest it loaded the model from (`manifestSha256`), and it equals the
   manifest of that id and version in the hub's package store, a chat package. A model without it (a local GGUF
-  file, an older node, another model under a package's name) stays with its owner.
+  file, an older node, another model under a package's name) stays with its owner. The digest is the node's
+  claim that it runs the signed package, not an attestation: a dishonest node could repeat a digest from the
+  store.
 - **Guest policy.** Chat models follow the same owner protections as every model ([node-linux/README.md](../node-linux/README.md)):
   offered and served only while the node serves; while paused the model is withdrawn from the hub, requests get 503,
   and `llama-server` is **stopped**, so its memory goes back to you (set `keepLoadedWhenPaused` on a dedicated machine

@@ -41,7 +41,8 @@ Authorization: Bearer <node token>
   (`unloaded` | `loading` | `loaded` | `error`). Optional extras: `name`, `memoryMB`, `input`, `output`, `local` (`true`: served from a
   local file that no signed package backs, such as a llama-server chat model), `manifestSha256` (the SHA-256 of
   the signed `manifest.json` the model was loaded from; the hub offers a chat model to other owners only when it
-  equals the manifest of that id and version in its package store, [LLM.md](LLM.md#3-what-the-node-does)).
+  equals the manifest of that id and version in its package store; it is the node's claim, not an attestation,
+  [LLM.md](LLM.md#3-what-the-node-does)).
 - `device`: `soc` is `Build.SOC_MANUFACTURER + SOC_MODEL` (API 31+), else `ro.board.platform`, else
   `Build.HARDWARE`. `accelerators` are those of the build flavor's runtime (`litert2`: gpu, npu, cpu;
   `nnapi`: npu, cpu). Optional extras, used to match recipes ([RECIPES.md](RECIPES.md)): `abi` (the primary ABI,

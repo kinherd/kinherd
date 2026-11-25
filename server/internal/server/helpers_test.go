@@ -55,7 +55,7 @@ func newEnv(t *testing.T, mut func(*config.Config)) *env {
 	}
 	srv := New(cfg, st, Build{Version: "test", Commit: "abc123"})
 	ts := httptest.NewServer(srv.Handler())
-	t.Cleanup(func() { srv.Drain(); ts.Close(); st.Close() })
+	t.Cleanup(func() { srv.Drain(); srv.nodes.WaitSessions(5 * time.Second); ts.Close(); st.Close() })
 	return &env{t: t, srv: srv, st: st, ts: ts, cfg: cfg}
 }
 

@@ -362,8 +362,8 @@ func (m *Manager) detach(n *Node) {
 	}
 	t := n.lastSeen
 	m.mu.Unlock()
-	m.endBuyerFetches(n)
 	m.seen(n.KeyID, t)
+	m.endBuyerFetches(n)
 }
 
 func (m *Manager) touch(n *Node, models []protocol.Model, queue *int) {
@@ -999,5 +999,23 @@ func (m *Manager) StartRevalidation(ctx context.Context, every time.Duration, va
 		case <-t.C:
 			m.Revalidate(valid)
 		}
+	}
+}
+
+// WaitSessions waits up to d for every WebSocket session to end (after CloseAll), so nothing a session does on its
+// way out (detach, OnSeen) runs after the caller closes the store. It reports whether all ended.
+func (m *Manager) WaitSessions(d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for {
+		m.mu.Lock()
+		n := len(m.pending)
+		m.mu.Unlock()
+		if n == 0 {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

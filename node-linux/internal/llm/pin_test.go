@@ -295,7 +295,7 @@ func TestPermsUnderTmp(t *testing.T) {
 	t.Cleanup(func() { os.RemoveAll(d) })
 	f := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	real, _ := filepath.EvalSymlinks(f)
-	if warns, err := checkPerms("model", f, real, true); err != nil || len(warns) != 0 {
+	if warns, err := checkPerms("model", f, real, "strict"); err != nil || len(warns) != 0 {
 		t.Fatalf("%v %v", warns, err)
 	}
 }
@@ -828,7 +828,7 @@ func TestAbsentPluginDirectories(t *testing.T) {
 	backend := filepath.Join(t.TempDir(), "ggml-backends")
 	writeFile(t, filepath.Join(filepath.Dir(bin), "libggml-base.so"), "x\x00"+backend+"\x00/no/such/file.c\x00")
 	if present, absent := backendDirs(filepath.Join(filepath.Dir(bin), "libggml-base.so")); len(present) != 0 || !slices.Contains(absent, backend) ||
-		slices.Contains(absent, "/no/such/file.c") {
+		slices.Contains(absent, "/no/such/file.c") || len(absent) != 1 {
 		t.Fatalf("%v %v", present, absent)
 	}
 	for _, dir := range []string{filepath.Join(filepath.Dir(bin), "kernels"), backend} {
@@ -876,5 +876,50 @@ func TestPinnedThenGroupWritable(t *testing.T) {
 	waitState(t, s3, StateError)
 	if st := s3.Status(); !strings.Contains(st.Error, "first use") {
 		t.Fatalf("%+v", st)
+	}
+}
+
+// Group-writable code without digests in config.json is refused, also when it is pinned already; with the digests
+// it is a warning. The model stays warning-only once pinned.
+func TestGroupWritableCode(t *testing.T) {
+	c, bin, pf := pinFixture(t)
+	if _, _, _, err := Verify(c, bin, pf, quiet()); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(bin)
+	if err := os.Chmod(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := Verify(c, bin, pf, quiet()); !isRefused(err) || !strings.Contains(err.Error(), "pin --reset m") {
+		t.Fatalf("pinned binary in a group-writable directory: %v", err)
+	}
+	p, err := PinNow(c, bin, pf) // pin --reset works there and gives the digests for config.json
+	if err != nil {
+		t.Fatal(err)
+	}
+	cd := c
+	cd.SHA256, cd.MMProjSHA256, cd.BinarySHA256, cd.LibrarySHA256 = p.Model, p.MMProj, p.Binary, p.Libraries
+	if _, _, warns, err := Verify(cd, bin, pf, quiet()); err != nil || len(warns) == 0 {
+		t.Fatalf("with digests: %v %v", warns, err)
+	}
+	_ = os.Chmod(dir, 0o700)
+	if err := os.Chmod(c.Model, 0o620); err != nil { // the pinned model: a warning
+		t.Fatal(err)
+	}
+	if _, _, warns, err := Verify(c, bin, pf, quiet()); err != nil || len(warns) != 1 {
+		t.Fatalf("pinned group-writable model: %v %v", warns, err)
+	}
+}
+
+// Every existing directory named in libggml is watched, also an empty one.
+func TestBackendDirsExisting(t *testing.T) {
+	d := t.TempDir()
+	empty := filepath.Join(d, "plugins")
+	if err := os.Mkdir(empty, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lib := writeFile(t, filepath.Join(d, "libggml.so"), "\x00"+empty+"\x00/tmp\x00")
+	if present, _ := backendDirs(lib); !slices.Contains(present, empty) || slices.Contains(present, "/tmp") {
+		t.Fatalf("%v", present)
 	}
 }

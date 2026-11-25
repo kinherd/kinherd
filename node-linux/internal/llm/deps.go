@@ -329,9 +329,9 @@ func ldSoConf(path string, depth int) []string {
 // pathString matches an absolute path stored as a C string.
 var pathString = regexp.MustCompile(`/[A-Za-z0-9_.+@/-]{2,1000}\x00`)
 
-// backendDirs are directories named in lib (such as the GGML_BACKEND_DIR compiled into libggml) that hold ggml
-// backend plugins, and absent ones that look like such a directory (a last element with "ggml" or "backend" and
-// no extension, or lib / libexec), whose appearance would be a change.
+// backendDirs are the directories named in lib (such as the GGML_BACKEND_DIR compiled into libggml): every
+// existing one, and the absent ones that look like a directory path (at least two elements, no file extension at
+// the end), whose appearance would be a change.
 func backendDirs(lib string) (out, absent []string) {
 	fi, err := os.Stat(lib)
 	if err != nil || fi.Size() > 256<<20 {
@@ -343,23 +343,18 @@ func backendDirs(lib string) (out, absent []string) {
 	}
 	seen := map[string]bool{}
 	for _, m := range pathString.FindAll(b, -1) {
-		d := string(bytes.TrimSuffix(m, []byte{0}))
-		if seen[d] || !(strings.Contains(d, "lib") || strings.Contains(d, "ggml")) {
+		d := filepath.Clean(string(bytes.TrimSuffix(m, []byte{0})))
+		if seen[d] || !strings.Contains(strings.Trim(d, "/"), "/") {
 			continue
 		}
 		seen[d] = true
 		st, err := os.Stat(d)
-		if errors.Is(err, os.ErrNotExist) {
-			if n := filepath.Base(d); n == "lib" || n == "libexec" ||
-				(!strings.Contains(n, ".") && (strings.Contains(n, "ggml") || strings.Contains(n, "backend"))) {
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			if !strings.Contains(filepath.Base(d), ".") {
 				absent = append(absent, d)
 			}
-			continue
-		}
-		if err != nil || !st.IsDir() {
-			continue
-		}
-		if ms, _ := filepath.Glob(filepath.Join(d, "libggml-*")); len(ms) > 0 {
+		case err == nil && st.IsDir():
 			out = append(out, d)
 		}
 	}

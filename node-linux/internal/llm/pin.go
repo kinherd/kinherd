@@ -312,9 +312,9 @@ func permProblem(fi os.FileInfo, uid int) (refuse, warn string) {
 }
 
 // checkPerms checks path, every directory above it, and the directories above from (the path as named, through
-// symlinks) with permProblem, like ssh's StrictModes. It returns the warnings; with strict (a pin taken on first
-// use, which a group member could have swapped before the first hash) group-writable is refused too.
-func checkPerms(role, from, path string, strict bool) ([]string, error) {
+// symlinks) with permProblem, like ssh's StrictModes. It returns the warnings. With strict (why) group-writable is
+// refused too, with why as the advice.
+func checkPerms(role, from, path, strict string) ([]string, error) {
 	uid := os.Getuid()
 	var warns []string
 	walk := func(start string, file bool) error {
@@ -334,9 +334,8 @@ func checkPerms(role, from, path string, strict bool) ([]string, error) {
 			if r != "" {
 				return refused("%s: %s %s; refusing to start llama-server", role, what, r)
 			}
-			if w != "" && strict {
-				return refused("%s: %s %s; refusing to pin it on first use. Set its digests in config.json "+
-					"(`kinherd-node pin --reset` writes them) or chmod g-w", role, what, w)
+			if w != "" && strict != "" {
+				return refused("%s: %s %s; %s", role, what, w, strict)
 			}
 			if w != "" {
 				warns = append(warns, what+" "+w)
@@ -448,13 +447,19 @@ func verify(c Config, bin, stateFile string, log *slog.Logger, mode int) (Pins, 
 	}
 	// the scanned directories: a group-writable one could get a new plugin; refused unless config.json pins the
 	// libraries
+	// group-writable code (the binary, its libraries and plugin directories) needs digests in config.json: a
+	// swap is then caught, though only after llama-server may have run it. pin --reset writes them.
+	codeStrict := ""
+	if !fresh && c.BinarySHA256 == "" {
+		codeStrict = fmt.Sprintf("group-writable code needs its digests in config.json: run `kinherd-node pin --reset %s` "+
+			"(it writes them) or chmod g-w", c.ID)
+	}
 	for _, d := range dirs {
 		if d.Absent {
 			watch = append(watch, Watch{Role: "plugin directory", Path: d.Path, dir: true, absent: true})
 			continue
 		}
-		// group-writable is refused only while the libraries are being pinned on first use
-		w, err := checkPerms("plugin directory", "", d.Path, !fresh && c.BinarySHA256 == "" && !libsPinned)
+		w, err := checkPerms("plugin directory", "", d.Path, codeStrict)
 		if err != nil {
 			return Pins{}, nil, nil, err
 		}
@@ -471,9 +476,16 @@ func verify(c Config, bin, stateFile string, log *slog.Logger, mode int) (Pins, 
 		if had && !sameSource(e, t) {
 			had = false // config.json names another file now: pin that one
 		}
-		// group-writable is refused only while a pin is taken on first use (a group member could swap the file
-		// before the first hash); for a pinned file the digest catches a swap
-		w, err := checkPerms(t.role, t.from, t.path, !fresh && t.want == "" && stateFile != "" && !had)
+		// a model or mmproj: group-writable is refused only while a pin is taken on first use (a group member could
+		// swap the file before the first hash); once pinned the digest catches a swap. Code: codeStrict.
+		strict := codeStrict
+		if t.role != "llama-server" && !t.lib {
+			strict = ""
+			if !fresh && t.want == "" && stateFile != "" && !had {
+				strict = "refusing to pin it on first use. Set its digests in config.json (`kinherd-node pin --reset " + c.ID + "` writes them) or chmod g-w"
+			}
+		}
+		w, err := checkPerms(t.role, t.from, t.path, strict)
 		if err != nil {
 			return Pins{}, nil, nil, err
 		}

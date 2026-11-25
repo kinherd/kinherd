@@ -381,6 +381,29 @@ func TestBuyerKeyIndexes(t *testing.T) {
 	}
 }
 
+// A new key that replaces an expired one takes the old kid out of the index (a buyer back after its key expired).
+func TestBuyerKeyIndexExpiredReplaced(t *testing.T) {
+	m := pbManager()
+	n := &Node{Name: "tv", Source: SourceWebSocket}
+	now := m.now().Unix()
+	old := &sealing.JobKey{V: sealing.V2, KID: "k-old", Exp: now - 1, Device: sealing.Device{Alg: "ed25519", Pub: "d"}}
+	cur := &sealing.JobKey{V: sealing.V2, KID: "k-new", Exp: now + 3600, Device: sealing.Device{Alg: "ed25519", Pub: "d"}}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.nodes["tv"] = n
+	m.storeBuyerKeyLocked(n, pbA, old)
+	m.storeBuyerKeyLocked(n, pbA, cur)
+	if _, ok := m.kidIdx["k-old"]; ok {
+		t.Fatal("the expired key's kid is still indexed")
+	}
+	if _, ok := m.kidIdx["k-new"]; !ok {
+		t.Fatal("the new key is not indexed")
+	}
+	if bk := n.buyers[pbA]; bk.prev != nil {
+		t.Fatal("an expired key kept as previous")
+	}
+}
+
 // A node's own (hello and heartbeat) bundle must be v1: v2 bundles are per-buyer answers only.
 func TestOwnBundleMustBeV1(t *testing.T) {
 	m := pbManager()

@@ -23,7 +23,7 @@ const (
 	DefaultPerBuyerCache   = 1024             // bundles kept per node connection
 	DefaultPerBuyerTimeout = 3 * time.Second  // how long a first run waits for the node's answer
 	maxBuyerFetches        = 64               // jobKeyFor frames waiting for an answer, per node
-	maxBuyerSends          = 2                // jobKeyFor frames being written at once, per node (so all nodes: 2 × nodes.maxNodes)
+	maxBuyerSends          = 2                // jobKeyFor frames being written at once, per node (so at most 2 × the nodes.maxNodes setting in all)
 	buyerRefresh           = 24 * time.Hour   // ask again when the cached bundle has less than this left
 	buyerMissFor           = 30 * time.Second // after a failed request, the same buyer and node are not asked again for this long
 )
@@ -343,9 +343,14 @@ func (m *Manager) storeBuyerKeyLocked(n *Node, buyer string, k *sealing.JobKey) 
 		n.buyers[buyer] = bk
 	}
 	o := keyOwner{n, buyer}
-	if bk.cur != nil && bk.cur.KID != k.KID && now.Unix() < bk.cur.Exp {
+	if bk.cur != nil && bk.cur.KID != k.KID {
 		m.unindexKidLocked(o, bk.prev)
-		bk.prev = bk.cur
+		if now.Unix() < bk.cur.Exp {
+			bk.prev = bk.cur
+		} else { // expired: neither it nor the previous key is kept, and their kids leave the index
+			m.unindexKidLocked(o, bk.cur)
+			bk.prev = nil
+		}
 	}
 	bk.cur, bk.used = k, now
 	m.indexLocked(o, k)

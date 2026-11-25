@@ -125,24 +125,43 @@ The node checks the files llama-server runs before it starts it. A swapped file 
   change it.
 - **Fast restarts.** The pin file keeps each file's size, modification time, change time, device and inode. A
   first-use pinned file that has not changed is not hashed again; a changed one is.
-- **While it runs.** When the model has loaded, and then every two minutes, the node compares the files again
-  (symlink targets, size, times, device, inode) and lists what llama-server has mapped (`/proc/<pid>/maps` on
-  Linux, `vmmap` on macOS). A changed file, or a mapped llama.cpp library or `.metallib` that is not pinned, stops
-  llama-server with an error. Without a way to list the mapped files the node logs a warning and skips that part.
+- **Before the start.** Right before it starts llama-server, the node compares the files and the scanned
+  directories again: a new llama.cpp library or `.metallib` in one of them, or a changed one, stops the start.
+- **While it runs.** When the model has loaded, and then every two minutes, the node compares the files and
+  directories again (symlink targets, size, times, device, inode) and lists what llama-server has mapped
+  (`/proc/<pid>/maps` on Linux, `/usr/bin/vmmap` on macOS). It stops llama-server for a changed file, a mapped
+  llama.cpp library or `.metallib` that is not pinned or was deleted, and on Linux for a mapped pinned path or a
+  running binary (`/proc/<pid>/exe`) with another device and inode than the pinned file. These checks run
+  beside the server, so pausing and health checks never wait for them.
+- **The first check must succeed.** The model counts as loaded only after the first check has passed. If the node
+  cannot list the mapped files then (no `vmmap`, a timeout, `/proc` not readable), it stops llama-server with an
+  error until the node restarts. A later check that cannot list them adds a warning to `kinherd-node status`
+  each time. The mapped-file check is best effort: it shows what llama-server loaded, it does not contain it.
 - **Permissions.** The node refuses a file, or a directory above it (also above the path through its symlinks),
   that belongs to another user than you or root, or that others may write. A root-owned sticky directory such as
-  `/tmp` is accepted. A group-writable file or directory is a warning in the log and in `kinherd-node status`:
-  the digests and the checks while llama-server runs still catch a change. macOS ACLs are not checked. The state
-  directory must belong to you and not be writable by group or others.
+  `/tmp` is accepted. A group-writable file or directory (Homebrew's directories are) is refused for a pin taken
+  on first use, because a group member could swap the file before the first hash, and so is a group-writable
+  directory scanned for libraries. With the digests in `config.json` it is a warning in the log and in
+  `kinherd-node status` (one per directory). macOS ACLs are not checked. The state directory must belong to you
+  and not be writable by group or others.
 - **Mismatch.** The node does not start llama-server, shows the error in `kinherd-node status`, and does not
   retry until it restarts.
 - **After an intended upgrade** (a new quantisation, a llama.cpp upgrade, another `llama-server` on `$PATH`):
-  `kinherd-node pin --reset [ID]` (or `kinherd-node pin ID --reset`) hashes the files as they are now and prints
-  the old and new digests. It updates `llm-pins.json`, and `config.json` too when that entry has digests. Restart
-  the node afterwards. `kinherd-node pin` alone shows the pins.
+  `kinherd-node pin --reset [ID]` (or `kinherd-node pin ID --reset`) hashes the files as they are now, prints the
+  old and new digests, and writes them into `config.json` (with a backup) and `llm-pins.json`. Restart the node
+  afterwards. `kinherd-node pin` alone shows the pins.
+- **Expected refusals.** These are on purpose; each says what to do:
+  - after `brew upgrade llama.cpp` (or any new build): the binary or a library changed. Run
+    `kinherd-node pin --reset`.
+  - two libraries with the same file name in different scanned directories: the node cannot tell which one
+    llama-server loads. Remove one.
+  - with `binarySha256` in `config.json`, every library the node finds must be in `librarySha256`, and every
+    entry there must exist. Run `kinherd-node pin --reset` after adding or removing a backend.
+  - a group-writable file or directory with first-use pins: run `kinherd-node pin --reset` (it writes the digests
+    into `config.json`), or `chmod g-w`.
 - **Status.** `kinherd-node status` says *pinned (config.json)*, *pinned on first use* or *unpinned* (no digests
-  and no state directory), with any permission warnings. `kinherd-node gates -llm <id>` checks the pins again and
-  puts the digests in its proof record.
+  and no state directory), with any permission warnings. `kinherd-node gates -llm <id>` checks the pins again without
+  taking new ones (start the node first, or set the digests) and puts the digests in its proof record.
 - **Limits.** The node hashes a file and then starts llama-server, which opens it: a swap in that short window is
   caught only by the next comparison. A `url` model is a server you run yourself: nothing is pinned.
 
@@ -154,7 +173,9 @@ The node checks the files llama-server runs before it starts it. A swapped file 
   `GGML_VK_VISIBLE_DEVICES`, `GGML_CUDA_DEVICES`, `GGML_METAL_DEVICES`, `GGML_OPENCL_DEVICE`). `LLAMA_*`,
   `LD_*`, `DYLD_*` and other `GGML_*` variables never reach it: they set options like flags or load other code.
   The node adds `VK_LOADER_LAYERS_DISABLE=~implicit~` (no implicit Vulkan layers), `XDG_DATA_DIRS=/usr/share`,
-  and `XDG_DATA_HOME` and `CUDA_CACHE_PATH` in directories of its own.
+  `XDG_DATA_HOME` in an empty directory of its own, and `CUDA_CACHE_DISABLE=1`: no CUDA kernel cache that
+  something else could change. On a GPU whose kernels the build only has as PTX, CUDA then compiles them again at
+  each start, which can take a while.
 - **Config files.** Recent llama-server reads `/etc/llama.cpp/config.ini` and `$XDG_CONFIG_HOME/llama.cpp/config.ini`
   before its command line. The node points `XDG_CONFIG_HOME` at an empty directory of its own, and refuses to start
   llama-server while `/etc/llama.cpp/config.ini` exists.

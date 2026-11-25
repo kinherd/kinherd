@@ -76,10 +76,10 @@ test('unpublished changelog entries are on no page and not in the feed', async (
   const { entries } = await import('../src/data/changelog');
   const hidden = entries.filter((e) => e.published === false && e.tag);
   const feed = await (await request.get('/changelog.xml')).text();
-  await gotoOk(page, '/changelog/');
   const list = page.getByTestId('changelog');
   for (const e of hidden) {
     const v = e.tag!.replace('node-v', '');
+    await gotoOk(page, '/changelog/'); // the previous entry ended on /download/
     await expect(list.locator(`[id="${e.tag}"]`)).toHaveCount(0);
     await expect(list).not.toContainText(`Node v${v}`);
     await expect(list).not.toContainText(e.title);

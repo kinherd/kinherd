@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
+	"os"
 	"sort"
 	"strings"
 	"testing"
@@ -13,7 +14,9 @@ import (
 	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/recipe"
 	"kinherd.dev/hub/server/internal/signing"
+	"kinherd.dev/hub/server/internal/store"
 	"kinherd.dev/hub/server/internal/trustupdate"
+	"kinherd.dev/hub/server/seed"
 )
 
 const revokeRecipe = `schema: 1
@@ -71,8 +74,8 @@ func TestRemovedPublisherKeyIsNotOffered(t *testing.T) {
 	if r := e.do("POST", "/v1/admin/trust", adminKey, trustDoc(t, 1, 0, []trustupdate.Key{newKey}, nil, old)); r.status != 201 {
 		t.Fatalf("u1: %d %s", r.status, r.body)
 	}
-	if !e.srv.keyRevoked(keepID) && e.srv.keyRevoked(oldID) {
-		t.Fatal("adding a key revoked one")
+	if e.srv.keyRevoked(keepID) || e.srv.keyRevoked(oldID) || !e.srv.keys.Has(newKey.KeyID) {
+		t.Fatalf("after u1: keep revoked %v, old revoked %v, new trusted %v", e.srv.keyRevoked(keepID), e.srv.keyRevoked(oldID), e.srv.keys.Has(newKey.KeyID))
 	}
 	if r := e.do("POST", "/v1/admin/trust", adminKey, trustDoc(t, 2, 1, nil, []string{oldID}, nw)); r.status != 201 {
 		t.Fatalf("u2: %d %s", r.status, r.body)
@@ -107,16 +110,16 @@ func TestRemovedPublisherKeyIsNotOffered(t *testing.T) {
 		}
 	}
 	for _, rs := range e.srv.recipeSummaries() {
-		if rs.Revoked != (rs.ID == "pkg-old") {
+		if strings.HasPrefix(rs.ID, "pkg-") && rs.Revoked != (rs.ID == "pkg-old") {
 			t.Errorf("recipe list: %s revoked=%v", rs.ID, rs.Revoked)
 		}
 	}
 	b := login(t, e)
-	if st, page, _ := b.get("/admin/packages"); st != 200 || strings.Count(page, "key removed") != 1 {
-		t.Errorf("packages page: %d, flagged %d times", st, strings.Count(page, "key removed"))
+	if st, page, _ := b.get("/admin/packages"); st != 200 || strings.Count(page, "key not trusted") != 1 {
+		t.Errorf("packages page: %d, flagged %d times", st, strings.Count(page, "key not trusted"))
 	}
-	if st, page, _ := b.get("/admin/recipes"); st != 200 || strings.Count(page, "key removed") != 1 {
-		t.Errorf("recipes page: %d, flagged %d times", st, strings.Count(page, "key removed"))
+	if st, page, _ := b.get("/admin/recipes"); st != 200 || !strings.Contains(page, "key not trusted") {
+		t.Errorf("recipes page: %d, not flagged", st)
 	}
 	// new uploads signed by the removed key are refused
 	if r := e.do("POST", "/v1/admin/packages", adminKey, tarBytes(pkgFiles(t, oldPriv, "pkg-old2", "1", model))); r.status != 403 {
@@ -126,16 +129,106 @@ func TestRemovedPublisherKeyIsNotOffered(t *testing.T) {
 		t.Errorf("recipe by a removed key: %d %s", r.status, r.body)
 	}
 
-	// the configuration drops the other key (as a restart with new publisher keys would): it is revoked too
-	e.srv.keys = signing.NewKeyring(oldPriv.Public().(ed25519.PublicKey))
-	e.srv.refreshRevoked()
+	if r := e.do("POST", "/v1/admin/releases/node-v0.1.0", adminKey, releaseTar(t, oldPriv, "node-v0.1.0", "0.1.0", false)); r.status != 403 {
+		t.Errorf("release by a removed key: %d %s", r.status, r.body)
+	}
+	if pk := e.srv.keys.PublicKeys(); pk[oldID] != "" || pk[keepID] == "" { // install.sh's publisher keys
+		t.Errorf("install.sh keys: %v", pk)
+	}
+	// the key the chain added is trusted by the hub too
+	if r := e.do("POST", "/v1/admin/packages", adminKey, tarBytes(pkgFiles(t, newPriv, "pkg-new", "1", model))); r.status != 201 {
+		t.Errorf("upload by the added key: %d %s", r.status, r.body)
+	}
+
+	// restarts with another configuration (cfgKeys is what New reads from it)
+	restart := func(keys ...ed25519.PrivateKey) {
+		e.srv.cfgKeys = map[string]ed25519.PublicKey{}
+		for _, k := range keys {
+			e.srv.cfgKeys[signing.KeyID(k.Public().(ed25519.PublicKey))] = k.Public().(ed25519.PublicKey)
+		}
+		e.srv.refreshTrust()
+	}
+	restart(oldPriv) // keep dropped from the configuration: untrusted at once
 	if !e.srv.keyRevoked(keepID) || !e.srv.keyRevoked(oldID) || get("pkg-keep") != 403 || matchedIDs(e.srv) != "" {
 		t.Errorf("after the config change: keep %v old %v get %d match %q", e.srv.keyRevoked(keepID), e.srv.keyRevoked(oldID), get("pkg-keep"), matchedIDs(e.srv))
 	}
-	// and trusted again when it comes back; the key the chain removed stays removed
-	e.srv.keys = signing.NewKeyring(oldPriv.Public().(ed25519.PublicKey), keepPriv.Public().(ed25519.PublicKey))
-	e.srv.refreshRevoked()
-	if e.srv.keyRevoked(keepID) || !e.srv.keyRevoked(oldID) || get("pkg-keep") != 200 {
-		t.Errorf("after restoring: keep %v old %v", e.srv.keyRevoked(keepID), e.srv.keyRevoked(oldID))
+	restart(oldPriv, keepPriv) // back: trusted again; the key the chain removed stays removed
+	if e.srv.keyRevoked(keepID) || !e.srv.keyRevoked(oldID) || get("pkg-keep") != 200 || !e.srv.keys.Has(newKey.KeyID) {
+		t.Errorf("after restoring: keep %v old %v new %v", e.srv.keyRevoked(keepID), e.srv.keyRevoked(oldID), e.srv.keys.Has(newKey.KeyID))
+	}
+	// a chain-added key that was configured and then removed from the configuration: the chain does not bring it back
+	restart(oldPriv, keepPriv, newPriv)
+	restart(oldPriv, keepPriv)
+	if e.srv.keys.Has(newKey.KeyID) {
+		t.Error("a key removed from the configuration is trusted again through the chain")
+	}
+
+	// the publisher-keys.json record is only for messages: deleting or corrupting it changes nothing
+	path := revocationsPath(e.cfg.DataDir)
+	_ = os.Remove(path)
+	restart(oldPriv, keepPriv)
+	if e.srv.keys.Has(oldID) || e.srv.keys.Has(newKey.KeyID) || !e.srv.keys.Has(keepID) {
+		t.Errorf("without the record: %v", e.srv.keys.IDs())
+	}
+	_ = os.WriteFile(path, []byte("{not json"), 0o600)
+	restart(oldPriv, keepPriv)
+	if e.srv.keys.Has(oldID) || !e.srv.keys.Has(keepID) {
+		t.Errorf("with a corrupt record: %v", e.srv.keys.IDs())
+	}
+	if b, err := os.ReadFile(path + ".bad"); err != nil || string(b) != "{not json" {
+		t.Errorf("corrupt record not kept aside: %v %q", err, b)
+	}
+}
+
+// A stored update that does not parse fails closed: removals still apply, nothing added from it on is trusted,
+// and the admin API reports it. An unreadable record of configured keys trusts no chain-added key.
+func TestTrustChainFailsClosed(t *testing.T) {
+	oldPriv, trustOld := publisher(t)
+	keepPriv, trustKeep := publisher(t)
+	e := newEnv(t, func(c *config.Config) { trustOld(c); trustKeep(c) })
+	oldID, keepID := signing.KeyID(oldPriv.Public().(ed25519.PublicKey)), signing.KeyID(keepPriv.Public().(ed25519.PublicKey))
+	aPub, _, _ := signing.GenerateKey()
+	bPub, _, _ := signing.GenerateKey()
+	key := func(p ed25519.PublicKey) trustupdate.Key {
+		return trustupdate.Key{KeyID: signing.KeyID(p), PublicKey: signing.EncodePublic(p)}
+	}
+	old := []byte(signing.EncodePrivate(oldPriv))
+	if r := e.do("POST", "/v1/admin/trust", adminKey, trustDoc(t, 1, 0, []trustupdate.Key{key(aPub)}, nil, old)); r.status != 201 {
+		t.Fatalf("u1: %d %s", r.status, r.body)
+	}
+	if !e.srv.keys.Has(signing.KeyID(aPub)) {
+		t.Fatal("chain-added key not trusted")
+	}
+	// rows written behind the hub's back: 2 is corrupt, 3 removes the old key and adds another
+	if err := e.st.AddTrustUpdate(store.TrustUpdate{Serial: 2, Prev: 1, Doc: "{corrupt"}); err != nil {
+		t.Fatal(err)
+	}
+	u3 := trustDoc(t, 3, 2, []trustupdate.Key{key(bPub)}, []string{oldID}, old)
+	if err := e.st.AddTrustUpdate(store.TrustUpdate{Serial: 3, Prev: 2, Doc: string(u3)}); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.refreshTrust()
+	if e.srv.keys.Has(oldID) || e.srv.keys.Has(signing.KeyID(bPub)) || !e.srv.keys.Has(keepID) || !e.srv.keys.Has(signing.KeyID(aPub)) {
+		t.Errorf("trusted with a corrupt row: %v", e.srv.keys.IDs())
+	}
+	if r := e.do("GET", "/v1/admin/trust", adminKey, nil); !strings.Contains(string(r.body), `"chainError"`) {
+		t.Errorf("admin trust does not report the corrupt row: %s", r.body)
+	}
+	// the record of configured keys is unreadable: chain-added keys are not trusted
+	if err := e.st.SetMeta(metaConfigured, "{bad"); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.refreshTrust()
+	if e.srv.keys.Has(signing.KeyID(aPub)) || !e.srv.keys.Has(keepID) {
+		t.Errorf("trusted with an unreadable record: %v", e.srv.keys.IDs())
+	}
+}
+
+// trustSeedKeys makes the hub trust the keys that sign the embedded seed recipes.
+func trustSeedKeys(c *config.Config) {
+	for _, b := range seed.SeedKeys() {
+		if k, err := signing.ParsePublic(b); err == nil {
+			c.PublisherKeys = append(c.PublisherKeys, k)
+		}
 	}
 }

@@ -77,7 +77,7 @@ func (s *Server) addTrustUpdate(body []byte) (*trustupdate.Update, int, error) {
 	removed = u.Remove
 	slog.Info("trust update stored", "serial", u.Serial, "prev", u.Prev, "signers", strings.Join(signers, ","), "add", strings.Join(added, ","),
 		"remove", strings.Join(removed, ","), "notAfter", u.NotAfter.Format(time.RFC3339))
-	s.refreshRevoked()
+	s.refreshTrust()
 	return u, s.pushTrustAll(), nil
 }
 
@@ -153,7 +153,11 @@ func (s *Server) adminTrust(w http.ResponseWriter, r *http.Request) {
 		if len(chain) > 0 {
 			serial = chain[len(chain)-1].Serial
 		}
-		writeJSON(w, 200, map[string]any{"updates": out, "serial": serial, "trustedKeys": s.keys.IDs()})
+		res := map[string]any{"updates": out, "serial": serial, "trustedKeys": s.keys.IDs()}
+		if e := s.trustChainError(); e != "" {
+			res["chainError"] = e // failing closed (revoked.go)
+		}
+		writeJSON(w, 200, res)
 	case http.MethodPost:
 		body, ok := readBody(w, r, trustupdate.MaxBytes, apierr.Write)
 		if !ok {

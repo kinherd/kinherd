@@ -213,6 +213,9 @@ func (s *Server) catalogue(installed []protocol.Model, owner int64) []estimate.M
 	if s.pkgs != nil {
 		if ps, err := s.pkgs.List(); err == nil { // by id then version: the last one of an id wins
 			for _, p := range ps {
+				if s.keyRevoked(p.KeyID) { // signed by a key the hub no longer trusts (revoked.go)
+					continue
+				}
 				var mf struct {
 					Task         string        `json:"task"`
 					Runtime      string        `json:"runtime"`

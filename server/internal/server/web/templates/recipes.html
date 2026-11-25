@@ -11,7 +11,7 @@
     <tr><td><a href="/admin/recipes/{{.ID}}"><strong>{{.ID}}</strong></a><br><span class="muted small">{{.Title}}</span></td>
     <td class="num">{{.Version}}</td><td>{{.Adapter}}{{with .Flavor}} · {{.}}{{end}}</td>
     <td>{{if .Applied}}<span class="badge works">{{.Applied}} devices</span>{{else}}<span class="muted">–</span>{{end}}{{if .Failed}} <span class="badge fails">{{.Failed}} failed</span>{{end}}</td>
-    <td><code>{{.KeyID}}</code>{{if .Revoked}}<br><span class="badge fails" title="this publisher key was removed (trust update or configuration); the recipe is kept but not pushed to nodes">key removed · not offered</span>{{end}}</td><td>{{.Source}}</td><td class="nowrap">{{date .CreatedAt}}</td></tr>
+    <td><code>{{.KeyID}}</code>{{if .Revoked}}<br><span class="badge fails" title="the hub does not trust this publisher key (removed by a trust update or from the configuration, or never trusted); the recipe is kept but not pushed to nodes">key not trusted · not offered</span>{{end}}</td><td>{{.Source}}</td><td class="nowrap">{{date .CreatedAt}}</td></tr>
   {{else}}<tr><td colspan="7" class="muted">No recipes yet.</td></tr>{{end}}</tbody>
 </table></div>
 <section class="card">

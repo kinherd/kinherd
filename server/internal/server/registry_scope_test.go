@@ -33,7 +33,7 @@ var scopeMarkers = map[string][]string{
 
 func newScopeEnv(t *testing.T) *scopeEnv {
 	t.Helper()
-	e := &scopeEnv{env: newEnv(t, nil)}
+	e := &scopeEnv{env: newEnv(t, trustSeedKeys)} // the seed recipes are listed only when their key is trusted
 	e.operatorKey = e.ownerKey("op-app", store.KindClient, store.HomeOwner)
 	e.opNodeKey = e.ownerKey("op-node", store.KindNode, store.HomeOwner)
 	submit(t, e.env, adminKey, `{"model":"op-model","version":"1.0","device":{"manufacturer":"OpCo","model":"Op Board"},"status":"works"}`)

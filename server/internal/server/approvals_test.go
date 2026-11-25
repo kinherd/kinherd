@@ -47,7 +47,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 }
 
 func TestPendingNodeApproveAndReject(t *testing.T) {
-	e := newEnv(t, nil)
+	e := newEnv(t, trustSeedKeys) // the seed recipes: only trusted signers' recipes are pushed
 	a := pairWithCode(t, e, "tv")
 	if !a.Pending {
 		t.Fatal("paired node not pending with requireNodeApproval on")

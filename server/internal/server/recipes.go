@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -136,13 +135,10 @@ type matchJSON struct {
 
 // match ranks the recipes for d: the signed documents (best first) and a summary of each.
 func (s *Server) match(d recipe.Device) ([]json.RawMessage, []matchJSON) {
-	ranked := recipe.Rank(s.recipes(), d)
+	ranked := recipe.Rank(s.offeredRecipes(), d) // only recipes a trusted key signed (revoked.go)
 	docs := make([]json.RawMessage, 0, len(ranked))
 	sum := make([]matchJSON, 0, len(ranked))
 	for _, x := range ranked {
-		if s.keyRevoked(x.Recipe.KeyID()) { // its publisher key was removed: kept, not offered (revoked.go)
-			continue
-		}
 		docs = append(docs, json.RawMessage(x.Recipe.Canonical()))
 		sum = append(sum, matchJSON{ID: x.Recipe.ID, Version: x.Recipe.Version, Title: x.Recipe.Title, Score: x.Score, Adapter: x.Recipe.Node.Adapter,
 			Flavor: x.Recipe.Node.Flavor, KeyID: x.Recipe.KeyID()})
@@ -215,9 +211,6 @@ func (s *Server) addRecipe(body []byte, replace bool) (*recipe.Recipe, int, erro
 	}
 	if _, err := s.keys.Verify(r.Doc); err != nil {
 		return nil, 0, err
-	}
-	if s.keyRevoked(r.KeyID()) {
-		return nil, 0, fmt.Errorf("%w: keyId %s was removed from the publisher keys (trust update or configuration)", signing.ErrUnknownKey, r.KeyID())
 	}
 	err = s.st.AddRecipe(store.StoredRecipe{ID: r.ID, Version: r.Version, Title: r.Title, Doc: string(r.Canonical()), KeyID: r.KeyID(),
 		Source: "upload"}, replace)
@@ -460,7 +453,7 @@ func (s *Server) publicRecipes() map[string]any {
 	}
 	latest := map[string]*recipe.Recipe{}
 	var order []string
-	for _, r := range s.recipes() {
+	for _, r := range s.offeredRecipes() { // not what an untrusted key signed
 		if cur := latest[r.ID]; cur == nil {
 			order = append(order, r.ID)
 			latest[r.ID] = r

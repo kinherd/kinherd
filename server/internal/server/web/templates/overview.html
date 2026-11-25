@@ -15,7 +15,7 @@
   <h2>Get started</h2>
   <p>This hub has no devices yet. In this order:</p>
   <ol class="steps">
-    <li><strong>Publisher key.</strong> Recipes and releases are signed; the hub trusts only keys you add. Trusted now: {{range .TrustedKeys}}<code>{{.}}</code>{{if and $.DevKeyID (eq . $.DevKeyID)}} <strong>(DEV key, development only)</strong>{{end}} {{else}}<span class="error">none</span> (create one with <code>kinherd keygen</code> and put it in <code>AIGW_PUBLISHER_KEYS</code> in the hub's <code>.env</code>){{end}}</li>
+    <li><strong>Publisher key.</strong> Recipes and releases are signed; the hub trusts only keys you add. Trusted now: {{range .TrustedKeys}}<code>{{.}}</code>{{if and $.DevKeyID (eq . $.DevKeyID)}} <strong>(DEV key, development only)</strong>{{end}} {{else}}<span class="error">none</span> (create one with <code>kinherd keygen</code> and put it in <code>AIGW_PUBLISHER_KEYS</code> in the hub's <code>.env</code>){{end}}{{with .TrustChainError}}<br><span class="error">Trust chain: {{.}}</span>{{end}}</li>
     <li><strong>Add a device.</strong> Phones and tablets scan a code, Linux and Mac computers run one command: <a href="/admin/devices/add">Add device</a>.</li>
     <li><strong>Approve it</strong> on <a href="/admin/nodes">Nodes</a> if the hub asks.</li>
     <li><strong>Recipe and models.</strong> A signed recipe tells the device which build and models to use: <a href="/admin/recipes">Recipes</a>, <a href="/admin/packages">Packages</a>. Then <a href="/admin/models">Models</a> lists what you can call.</li>

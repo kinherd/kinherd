@@ -129,10 +129,7 @@ func (k *Keyring) VerifySums(release string, sums, sigFile []byte) ([]string, er
 	msg := SumsMessage(release, sums)
 	var ok, unknown []string
 	for _, e := range s.Sigs {
-		var pub ed25519.PublicKey
-		if k != nil {
-			pub = k.keys[e.KeyID]
-		}
+		pub := k.get(e.KeyID)
 		if pub == nil {
 			unknown = append(unknown, e.KeyID)
 			continue

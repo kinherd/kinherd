@@ -9,6 +9,7 @@ package server
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -67,10 +68,11 @@ type Server struct {
 	pubLimit *windowLimiter          // per-IP limits of /public/v1 and /v1/nodes/pair
 	regCache registryCache           // the built public benchmark registry (registry_public.go)
 
-	keys        *signing.Keyring // trusted publisher keys (recipes, package manifests)
-	pubRevoked  revocations      // publisher keys removed (revoked.go)
-	pkgs        *packages.Store  // nil when the package directory cannot be used
-	rels        *releases.Store  // node installs and updates (releases.go); nil when unusable
+	keys        *signing.Keyring             // trusted publisher keys (recipes, package manifests)
+	cfgKeys     map[string]ed25519.PublicKey // configured publisher keys; s.keys is the effective set (revoked.go)
+	trust       trustStatus
+	pkgs        *packages.Store // nil when the package directory cannot be used
+	rels        *releases.Store // node installs and updates (releases.go); nil when unusable
 	recipeCache recipeCache
 	certOnce    sync.Once
 	certSum     string
@@ -126,10 +128,13 @@ func New(cfg config.Config, st *store.Store, build Build) *Server {
 	if err := s.loadTicketKeys(); err != nil {
 		slog.Error("ticket keys unavailable; direct connections answer relay only", "err", err)
 	}
-	s.keys = signing.NewKeyring(cfg.PublisherKeys...)
+	configured := signing.NewKeyring(cfg.PublisherKeys...)
 	if k, err := signing.ParsePublic(seed.DevPublisherKey); err == nil && cfg.Trust.DevKey {
-		slog.Warn("trusting the DEV publisher key (trust.devKey / AIGW_TRUST_DEV_KEY=true): development only", "keyId", s.keys.Add(k))
+		slog.Warn("trusting the DEV publisher key (trust.devKey / AIGW_TRUST_DEV_KEY=true): development only", "keyId", configured.Add(k))
 	}
+	s.cfgKeys = configured.Keys()
+	s.keys = signing.NewKeyring() // the effective set: configured keys and the trust chain
+	s.refreshTrust()
 	dir := cfg.Packages.Dir
 	if dir == "" {
 		dir = filepath.Join(cfg.DataDir, "packages")
@@ -147,10 +152,6 @@ func New(cfg config.Config, st *store.Store, build Build) *Server {
 		s.rels = nil
 	}
 	s.seedRecipes()
-	s.refreshRevoked()
-	if s.pkgs != nil {
-		s.pkgs.Revoked = s.keyRevoked
-	}
 	for _, p := range cfg.OpenAI.Providers {
 		s.upstream[p.Name] = upstreamClient(p)
 	}

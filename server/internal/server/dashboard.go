@@ -492,6 +492,7 @@ func (d *dashboard) overview(w http.ResponseWriter, r *http.Request, data map[st
 	data["Recent"] = recent
 	data["Hosted"] = d.s.hostedFeatures() // hosted.go
 	data["TrustedKeys"] = d.s.keys.IDs()
+	data["TrustChainError"] = d.s.trustChainError()
 	d.render(w, "overview", data)
 }
 

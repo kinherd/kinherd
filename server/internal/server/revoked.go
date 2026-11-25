@@ -3,134 +3,204 @@
 package server
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
-	"kinherd.dev/hub/server/internal/config"
+	"kinherd.dev/hub/server/internal/recipe"
+	"kinherd.dev/hub/server/internal/trustupdate"
 )
 
-// Removed publisher keys (docs/RECIPES.md, *Rotating the publisher key with a trust update*). A key is revoked on
-// the hub when the stored trust chain removes it (and no later update adds it back), or when it was in the hub's
-// publisher keys (trust.publisherKeys / AIGW_PUBLISHER_KEYS, trust.devKey) at an earlier start and is not any more.
-// Packages and recipes signed by a revoked key stay in the store, flagged on the admin pages, but are not offered
-// to nodes: their files are not served, the recipes are not pushed, and new uploads signed by it are refused. The
-// keys seen at start are recorded in <dataDir>/publisher-keys.json.
+// The hub's effective publisher trust (docs/RECIPES.md, *When a key is removed*): the configured keys
+// (trust.publisherKeys / AIGW_PUBLISHER_KEYS, trust.devKey) plus the keys the stored trust chain adds, minus the
+// keys it removes, the chain applied in serial order. A key that was configured once and is not any more stays
+// untrusted even when the chain adds it (the configuration is the owner's choice); the keys ever configured are
+// kept in the store (meta "publisher_keys_configured"), next to the chain they qualify.
+//
+// s.keys holds this set and is what every verifier uses (package and release uploads, recipes), so what an
+// untrusted key signed is not served, pushed, matched or accepted; it stays in the store, flagged on the admin
+// pages. A stored chain row that no longer parses fails closed: no key added after it counts, and the removals of
+// every row that parses still apply.
+//
+// <dataDir>/publisher-keys.json records the last effective set only to log which keys were newly removed.
 
-type revocations struct {
-	mu  sync.RWMutex
-	ids map[string]bool
+const metaConfigured = "publisher_keys_configured"
+
+type trustStatus struct {
+	mu       sync.RWMutex
+	chainErr string // a stored update that does not parse
 }
 
-type revocationFile struct {
-	Trusted []string          `json:"trusted"`
-	Revoked map[string]string `json:"revoked,omitempty"` // keyId → when the hub first saw it removed
+func revocationsPath(dataDir string) string { return filepath.Join(dataDir, "publisher-keys.json") }
+
+// keyRevoked reports whether kid (a signer) is outside the effective trusted set.
+func (s *Server) keyRevoked(kid string) bool { return kid != "" && !s.keys.Has(kid) }
+
+// trustChainError is the reason the stored chain is not fully readable, or "".
+func (s *Server) trustChainError() string {
+	s.trust.mu.RLock()
+	defer s.trust.mu.RUnlock()
+	return s.trust.chainErr
 }
 
-func revocationsPath(cfg config.Config) string {
-	return filepath.Join(cfg.DataDir, "publisher-keys.json")
+// effectiveTrust computes the trusted set from the configured keys, the configuration history and the stored
+// chain. It returns the set and the chain error, if any.
+func effectiveTrust(cfgKeys map[string]ed25519.PublicKey, everConfigured map[string]bool, rows []trustRow) (map[string]ed25519.PublicKey, string) {
+	sort.Slice(rows, func(i, j int) bool { return rows[i].serial < rows[j].serial })
+	added := map[string]ed25519.PublicKey{}
+	removed := map[string]bool{}
+	chainErr := ""
+	for _, r := range rows {
+		u, err := trustupdate.Parse([]byte(r.doc))
+		if err != nil {
+			if chainErr == "" {
+				chainErr = fmt.Sprintf("stored trust update %d does not parse (%v): keys added from it on are not trusted", r.serial, err)
+			}
+			continue
+		}
+		if chainErr == "" {
+			for id, pub := range trustupdate.KeyMap(u.Add) {
+				added[id] = pub
+				delete(removed, id)
+			}
+		}
+		for _, id := range u.Remove {
+			removed[id] = true
+			delete(added, id)
+		}
+	}
+	out := map[string]ed25519.PublicKey{}
+	for id, pub := range cfgKeys {
+		out[id] = pub
+	}
+	for id, pub := range added {
+		if everConfigured[id] && cfgKeys[id] == nil {
+			continue // configured once, removed from the configuration: final until configured again
+		}
+		out[id] = pub
+	}
+	for id := range removed {
+		delete(out, id)
+	}
+	return out, chainErr
 }
 
-// keyRevoked reports whether kid was removed from the hub's publisher keys.
-func (s *Server) keyRevoked(kid string) bool {
-	if kid == "" {
-		return false
-	}
-	s.pubRevoked.mu.RLock()
-	defer s.pubRevoked.mu.RUnlock()
-	return s.pubRevoked.ids[strings.ToLower(kid)]
+type trustRow struct {
+	serial int64
+	doc    string
 }
 
-// revokedIDs is the revoked set for templates (keyId → true).
-func (s *Server) revokedIDs() map[string]bool {
-	s.pubRevoked.mu.RLock()
-	defer s.pubRevoked.mu.RUnlock()
-	out := make(map[string]bool, len(s.pubRevoked.ids))
-	for k := range s.pubRevoked.ids {
-		out[k] = true
-	}
-	return out
-}
-
-// refreshRevoked recomputes the revoked keys from the configured keys, the last record and the trust chain, and
-// saves the record. It returns the keys revoked now that were not before.
-func (s *Server) refreshRevoked() []string {
-	path := revocationsPath(s.cfg)
-	var rec revocationFile
-	known := false
-	if b, err := os.ReadFile(path); err == nil && json.Unmarshal(b, &rec) == nil {
-		known = true
-	}
-	if rec.Revoked == nil {
-		rec.Revoked = map[string]string{}
-	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	cfg := map[string]bool{}
-	for _, id := range s.keys.IDs() {
-		cfg[id] = true
-	}
-	if known {
-		for _, id := range rec.Trusted {
-			if !cfg[id] && rec.Revoked[id] == "" {
-				rec.Revoked[id] = now
+// refreshTrust recomputes the effective set and makes s.keys hold it. It returns the keys newly removed.
+func (s *Server) refreshTrust() []string {
+	ever := map[string]bool{}
+	if v := s.st.Meta(metaConfigured); v != "" {
+		var ids []string
+		if err := json.Unmarshal([]byte(v), &ids); err != nil {
+			slog.Error("the record of configured publisher keys is unreadable; keys added by trust updates are not trusted", "err", err)
+			ever = nil // fail closed: no chain-added key counts
+		}
+		for _, id := range ids {
+			if ever != nil {
+				ever[id] = true
 			}
 		}
 	}
-	// the chain, in serial order: the last mention of a key wins
-	chain, _ := s.trustChain()
-	sort.Slice(chain, func(i, j int) bool { return chain[i].Serial < chain[j].Serial })
-	chainRm, chainAdd := map[string]bool{}, map[string]bool{}
-	for _, u := range chain {
-		for _, k := range u.Add {
-			delete(chainRm, k.KeyID)
-			chainAdd[k.KeyID] = true
+	if ever != nil {
+		changed := false
+		for id := range s.cfgKeys {
+			if !ever[id] {
+				ever[id], changed = true, true
+			}
 		}
-		for _, id := range u.Remove {
-			delete(chainAdd, id)
-			chainRm[id] = true
-		}
-	}
-	for id := range chainRm {
-		if rec.Revoked[id] == "" {
-			rec.Revoked[id] = now
-		}
-	}
-	for id := range cfg {
-		if !chainRm[id] {
-			delete(rec.Revoked, id)
+		if changed {
+			ids := make([]string, 0, len(ever))
+			for id := range ever {
+				ids = append(ids, id)
+			}
+			sort.Strings(ids)
+			b, _ := json.Marshal(ids)
+			if err := s.st.SetMeta(metaConfigured, string(b)); err != nil {
+				slog.Error("cannot record the configured publisher keys; keys added by trust updates are not trusted", "err", err)
+				ever = nil
+			}
 		}
 	}
-	for id := range chainAdd {
-		delete(rec.Revoked, id)
+	var rows []trustRow
+	stored, err := s.st.TrustUpdates()
+	if err != nil { // fail closed: keep what is trusted now (nothing at start)
+		slog.Error("loading trust updates failed; publisher trust unchanged", "err", err)
+		s.trust.mu.Lock()
+		s.trust.chainErr = "the stored trust updates could not be read: " + err.Error()
+		s.trust.mu.Unlock()
+		return nil
 	}
-	rec.Trusted = s.keys.IDs()
-	if rec.Trusted == nil {
-		rec.Trusted = []string{}
+	for _, r := range stored {
+		rows = append(rows, trustRow{serial: r.Serial, doc: r.Doc})
 	}
-	ids := map[string]bool{}
-	for id := range rec.Revoked {
-		ids[id] = true
-	}
-	s.pubRevoked.mu.Lock()
-	var fresh []string
-	for id := range ids {
-		if !s.pubRevoked.ids[id] {
-			fresh = append(fresh, id)
+	cfg := s.cfgKeys
+	if ever == nil { // the history is unknown: treat every chain-added key as removed from the configuration
+		ever = map[string]bool{}
+		for _, r := range rows {
+			if u, err := trustupdate.Parse([]byte(r.doc)); err == nil {
+				for _, k := range u.Add {
+					ever[k.KeyID] = true
+				}
+			}
 		}
 	}
-	s.pubRevoked.ids = ids
-	s.pubRevoked.mu.Unlock()
-	sort.Strings(fresh)
-	if len(fresh) > 0 {
-		slog.Warn("publisher keys removed: their packages and recipes are no longer offered to nodes", "keyIds", strings.Join(fresh, ","))
+	eff, chainErr := effectiveTrust(cfg, ever, rows)
+	if chainErr != "" {
+		slog.Error("publisher trust: "+chainErr, "trusted", strings.Join(sortedIDs(eff), ","))
+	}
+	s.trust.mu.Lock()
+	s.trust.chainErr = chainErr
+	s.trust.mu.Unlock()
+	before := s.keys.Keys()
+	s.keys.Set(eff)
+	return s.recordTrust(before, eff)
+}
+
+func sortedIDs(m map[string]ed25519.PublicKey) []string {
+	out := make([]string, 0, len(m))
+	for id := range m {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// recordTrust logs the keys that left the trusted set (since the last record, or since before) and saves the set.
+func (s *Server) recordTrust(before, eff map[string]ed25519.PublicKey) []string {
+	gone := map[string]bool{}
+	for id := range before {
+		if eff[id] == nil {
+			gone[id] = true
+		}
 	}
 	if s.cfg.DataDir != "" {
-		b, _ := json.MarshalIndent(rec, "", "  ")
+		path := revocationsPath(s.cfg.DataDir)
+		var rec struct {
+			Trusted []string `json:"trusted"`
+		}
+		if b, err := os.ReadFile(path); err == nil {
+			if err := json.Unmarshal(b, &rec); err != nil {
+				slog.Error("publisher-keys.json is corrupt; kept aside as publisher-keys.json.bad", "err", err)
+				_ = os.Rename(path, path+".bad")
+				rec.Trusted = nil
+			}
+		}
+		for _, id := range rec.Trusted {
+			if eff[id] == nil {
+				gone[id] = true
+			}
+		}
+		b, _ := json.MarshalIndent(map[string]any{"trusted": sortedIDs(eff)}, "", "  ")
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err == nil {
 			err = os.WriteFile(path+".tmp", append(b, '\n'), 0o640)
 			if err == nil {
@@ -141,5 +211,39 @@ func (s *Server) refreshRevoked() []string {
 			}
 		}
 	}
-	return fresh
+	var out []string
+	for id := range gone {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	if len(out) > 0 {
+		slog.Warn("publisher keys removed: their packages, recipes and releases are no longer offered or accepted", "keyIds", strings.Join(out, ","))
+	}
+	return out
+}
+
+// revokedIDs is, for templates, every signer in the package and recipe stores that is not trusted (keyId → true).
+func (s *Server) revokedIDs() map[string]bool {
+	out := map[string]bool{}
+	if s.pkgs != nil {
+		if ps, err := s.pkgs.List(); err == nil {
+			for _, p := range ps {
+				if s.keyRevoked(p.KeyID) {
+					out[p.KeyID] = true
+				}
+			}
+		}
+	}
+	return out
+}
+
+// offeredRecipes are the stored recipes signed by a trusted key.
+func (s *Server) offeredRecipes() []*recipe.Recipe {
+	var out []*recipe.Recipe
+	for _, r := range s.recipes() {
+		if !s.keyRevoked(r.KeyID()) {
+			out = append(out, r)
+		}
+	}
+	return out
 }

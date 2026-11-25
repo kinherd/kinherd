@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -128,9 +129,48 @@ func ReadPublicFile(path string) (ed25519.PublicKey, error) {
 	return ParsePublic(string(b))
 }
 
-// Keyring is a set of trusted publisher public keys by keyId. The zero value trusts nothing.
+// Keyring is a set of trusted publisher public keys by keyId. The zero value trusts nothing. It is safe for
+// concurrent use; Set swaps the whole set (the hub's effective trust after a trust update).
 type Keyring struct {
+	mu   sync.RWMutex
 	keys map[string]ed25519.PublicKey
+}
+
+// Set makes keys the trusted set.
+func (k *Keyring) Set(keys map[string]ed25519.PublicKey) {
+	m := make(map[string]ed25519.PublicKey, len(keys))
+	for _, p := range keys {
+		m[KeyID(p)] = p
+	}
+	k.mu.Lock()
+	k.keys = m
+	k.mu.Unlock()
+}
+
+// Has reports whether keyId is trusted.
+func (k *Keyring) Has(keyID string) bool { return k.get(keyID) != nil }
+
+// Keys is a copy of the trusted set, keyId → key.
+func (k *Keyring) Keys() map[string]ed25519.PublicKey {
+	out := map[string]ed25519.PublicKey{}
+	if k == nil {
+		return out
+	}
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	for id, p := range k.keys {
+		out[id] = p
+	}
+	return out
+}
+
+func (k *Keyring) get(keyID string) ed25519.PublicKey {
+	if k == nil {
+		return nil
+	}
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	return k.keys[strings.ToLower(keyID)]
 }
 
 // NewKeyring trusts the given keys.
@@ -144,6 +184,8 @@ func NewKeyring(keys ...ed25519.PublicKey) *Keyring {
 
 // Add trusts pub and returns its keyId.
 func (k *Keyring) Add(pub ed25519.PublicKey) string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	if k.keys == nil {
 		k.keys = map[string]ed25519.PublicKey{}
 	}
@@ -157,6 +199,8 @@ func (k *Keyring) IDs() []string {
 	if k == nil {
 		return nil
 	}
+	k.mu.RLock()
+	defer k.mu.RUnlock()
 	out := make([]string, 0, len(k.keys))
 	for id := range k.keys {
 		out = append(out, id)
@@ -171,6 +215,8 @@ func (k *Keyring) PublicKeys() map[string]string {
 	if k == nil {
 		return out
 	}
+	k.mu.RLock()
+	defer k.mu.RUnlock()
 	for id, p := range k.keys {
 		out[id] = EncodePublic(p)
 	}
@@ -182,6 +228,8 @@ func (k *Keyring) Len() int {
 	if k == nil {
 		return 0
 	}
+	k.mu.RLock()
+	defer k.mu.RUnlock()
 	return len(k.keys)
 }
 
@@ -399,10 +447,7 @@ func (k *Keyring) Verify(doc map[string]any) (string, error) {
 	if sig == nil {
 		return "", ErrUnsigned
 	}
-	var pub ed25519.PublicKey
-	if k != nil {
-		pub = k.keys[strings.ToLower(sig.KeyID)]
-	}
+	pub := k.get(sig.KeyID)
 	if pub == nil {
 		return sig.KeyID, fmt.Errorf("%w: keyId %s", ErrUnknownKey, sig.KeyID)
 	}

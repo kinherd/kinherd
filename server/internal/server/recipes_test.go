@@ -321,7 +321,7 @@ func recipeIDs(t *testing.T, rs protocol.Recipes) []string {
 
 func TestRecipesPushStatusAndPublic(t *testing.T) {
 	priv, trust := publisher(t)
-	e := newEnv(t, trust)
+	e := newEnv(t, func(c *config.Config) { trust(c); trustSeedKeys(c) }) // the seed recipes are pushed only when their key is trusted
 	frames := make(chan protocol.Recipes, 8)
 	e.node("living-room", fakenode.Options{Device: tvDevice(), OnRecipes: func(rs protocol.Recipes) []protocol.RecipeStatus {
 		frames <- rs

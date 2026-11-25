@@ -146,9 +146,11 @@ func (s *Server) onWelcome(n *nodes.Node) {
 	s.pushRecipes(n)
 }
 
-// adminTrustRepair serves POST /v1/admin/trust/repair {"fromSerial": N, "resetConfiguredRecord": bool}: it deletes
-// the stored updates with serial ≥ N (a damaged chain) and/or starts a new record of configured keys from the
-// keys configured now. Both are logged; the request is in the audit log like every admin call.
+// adminTrustRepair serves POST /v1/admin/trust/repair {"fromSerial": N, "resetConfiguredRecord": bool}. It only
+// repairs damage: it deletes the stored updates with serial ≥ N only when the replay stopped and N is at or after
+// the serial where it stopped (validly applied updates, removals included, cannot be deleted), and starts a new
+// record of configured keys only when the record is missing or unreadable. Each repair is logged and written to
+// the audit log.
 func (s *Server) adminTrustRepair(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		notAllowed(w, "POST", false)
@@ -166,6 +168,23 @@ func (s *Server) adminTrustRepair(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, apierr.BadRequest, `body: {"fromSerial": <serial ≥ 1>} and/or {"resetConfiguredRecord": true}`)
 		return
 	}
+	s.trust.mu.RLock()
+	stopAt, recLost := s.trust.stopAt, s.trust.recLost
+	s.trust.mu.RUnlock()
+	switch {
+	case req.FromSerial > 0 && stopAt == 0:
+		apierr.Write(w, apierr.Conflict, "the stored trust chain replays cleanly: there is nothing to repair")
+		return
+	case req.FromSerial > 0 && req.FromSerial < stopAt:
+		apierr.Write(w, apierr.Conflict, fmt.Sprintf("the chain stops at serial %d: only updates from there on can be deleted", stopAt))
+		return
+	case req.ResetConfiguredRecord && !recLost:
+		apierr.Write(w, apierr.Conflict, "the record of configured publisher keys is readable: it is not reset")
+		return
+	}
+	audit := func(what string) {
+		s.st.Record(store.Entry{Time: time.Now().UTC(), Key: "admin", IP: info(r).ip, Method: "TRUST-REPAIR", Endpoint: what, Status: 200})
+	}
 	var deleted int64
 	if req.FromSerial > 0 {
 		n, err := s.st.DeleteTrustUpdatesFrom(req.FromSerial)
@@ -175,6 +194,7 @@ func (s *Server) adminTrustRepair(w http.ResponseWriter, r *http.Request) {
 		}
 		deleted = n
 		slog.Warn("trust chain repaired: stored updates deleted", "fromSerial", req.FromSerial, "deleted", n)
+		audit(fmt.Sprintf("deleted %d stored trust update(s) from serial %d", n, req.FromSerial))
 	}
 	if req.ResetConfiguredRecord {
 		ever := map[string]bool{}
@@ -186,6 +206,7 @@ func (s *Server) adminTrustRepair(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		slog.Warn("record of configured publisher keys started again from the configuration", "keys", strings.Join(sortedIDs(s.cfgKeys), ","))
+		audit("record of configured publisher keys started again: " + strings.Join(sortedIDs(s.cfgKeys), ","))
 	}
 	s.refreshTrust()
 	s.pushTrustAll()

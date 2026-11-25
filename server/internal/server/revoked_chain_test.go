@@ -223,3 +223,50 @@ func TestPackageSignerFromManifest(t *testing.T) {
 		t.Errorf("missing package: %d", r.status)
 	}
 }
+
+// Repair only repairs damage: a clean chain cannot lose rows, rows before the stop cannot be deleted, a readable
+// record is not reset. A repair that is allowed is in the audit log.
+func TestTrustRepairRefusals(t *testing.T) {
+	aPriv, trustA := publisher(t)
+	e := newEnv(t, trustA)
+	a := []byte(signing.EncodePrivate(aPriv))
+	nPub, _, _ := signing.GenerateKey()
+	if r := e.do("POST", "/v1/admin/trust", adminKey, trustDoc(t, 1, 0, []trustupdate.Key{keyOf(nPub)}, nil, a)); r.status != 201 {
+		t.Fatalf("u1: %d %s", r.status, r.body)
+	}
+	repair := func(body string) int { return e.do("POST", "/v1/admin/trust/repair", adminKey, []byte(body)).status }
+	if st := repair(`{"fromSerial":1}`); st != 409 {
+		t.Errorf("deleting rows of a clean chain: %d", st)
+	}
+	if st := repair(`{"resetConfiguredRecord":true}`); st != 409 {
+		t.Errorf("resetting a readable record: %d", st)
+	}
+	if err := e.st.AddTrustUpdate(store.TrustUpdate{Serial: 2, Prev: 1, Doc: "{corrupt"}); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.refreshTrust()
+	if st := repair(`{"fromSerial":1}`); st != 409 {
+		t.Errorf("deleting a validly applied row before the stop: %d", st)
+	}
+	if !e.srv.keys.Has(signing.KeyID(nPub)) {
+		t.Error("the valid update 1 was lost")
+	}
+	if st := repair(`{"fromSerial":2}`); st != 200 || e.srv.trustChainError() != "" {
+		t.Errorf("repair from the stop: %d %q", st, e.srv.trustChainError())
+	}
+	for i := 0; i < 100; i++ {
+		e.st.Flush()
+		if rows, _, _ := e.st.AuditPage(50, 0, "", ""); func() bool {
+			for _, r := range rows {
+				if r.Method == "TRUST-REPAIR" {
+					return true
+				}
+			}
+			return false
+		}() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Error("no audit entry for the repair")
+}

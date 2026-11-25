@@ -44,6 +44,8 @@ type trustStatus struct {
 	mu       sync.RWMutex
 	chainErr string            // what is wrong with the chain or the record (fail closed)
 	broken   bool              // the replay stopped: no update can follow
+	stopAt   int64             // the serial where it stopped (0: it did not)
+	recLost  bool              // the record of configured keys is missing or unreadable
 	full     trustupdate.State // every stored update applied: what the next upload must follow
 	timer    *time.Timer       // refresh when a stored update's notBefore arrives
 }
@@ -79,6 +81,7 @@ type replay struct {
 	full    trustupdate.State            // every update applied, also those not due yet
 	added   map[string]bool              // keys the chain added (and did not remove again)
 	stop    string                       // why the replay stopped, "" when it did not
+	stopAt  int64                        // the serial where it stopped
 	ignored []int64                      // later updates whose removals could not be verified either
 	nextDue time.Time                    // the earliest notBefore still ahead
 }
@@ -114,9 +117,9 @@ func replayChain(cfgKeys map[string]ed25519.PublicKey, rows []trustRow, now time
 					}
 					continue
 				}
-				rp.stop = fmt.Sprintf("stored trust update %d does not apply (%v)", r.serial, err)
+				rp.stop, rp.stopAt = fmt.Sprintf("stored trust update %d does not apply (%v)", r.serial, err), r.serial
 			} else {
-				rp.stop = fmt.Sprintf("stored trust update %d does not parse (%v)", r.serial, err)
+				rp.stop, rp.stopAt = fmt.Sprintf("stored trust update %d does not parse (%v)", r.serial, err), r.serial
 			}
 			continue
 		}
@@ -233,6 +236,7 @@ func (s *Server) refreshTrust() []string {
 	}
 	s.trust.mu.Lock()
 	s.trust.chainErr, s.trust.broken, s.trust.full = chainErr, rp.stop != "", rp.full
+	s.trust.stopAt, s.trust.recLost = rp.stopAt, !recOK
 	if s.trust.timer != nil {
 		s.trust.timer.Stop()
 		s.trust.timer = nil

@@ -20,7 +20,6 @@ import dev.kinherd.app.sched.ModelScheduler;
 import dev.kinherd.app.security.RateLimiter;
 import dev.kinherd.app.security.TokenStore;
 
-import java.net.ServerSocket;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -53,14 +52,13 @@ public final class DirectTestServer {
         TicketVerifier tickets = new TicketVerifier(System::currentTimeMillis, () -> "pixel-7-pro");
         tickets.setKeys(Map.of(TicketVerifierTest.KID, Base64.getDecoder().decode(TicketVerifierTest.PUB_B64)));
         DirectUsage usage = new DirectUsage(null, System::currentTimeMillis);
-        int port;
-        try (ServerSocket s = new ServerSocket(0)) { port = s.getLocalPort(); }
-        GatewayServer server = new GatewayServer("127.0.0.1", port, req -> api.handleDirect(req, tickets, usage));
+        // port 0: the system picks a free port at bind time (no probe-then-bind race between test tasks)
+        GatewayServer server = new GatewayServer("127.0.0.1", 0, req -> api.handleDirect(req, tickets, usage));
         KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         kmf.init(id.keyStore, id.password);
         server.makeSecure(NanoHTTPD.makeSSLSocketFactory(id.keyStore, kmf), new String[]{"TLSv1.3", "TLSv1.2"});
         server.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true);
-        return new DirectTestServer(port, server, sched);
+        return new DirectTestServer(server.getListeningPort(), server, sched);
     }
 
     /** A fresh ticket signed with the test-vector key. */

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -139,6 +140,9 @@ func (s *Server) match(d recipe.Device) ([]json.RawMessage, []matchJSON) {
 	docs := make([]json.RawMessage, 0, len(ranked))
 	sum := make([]matchJSON, 0, len(ranked))
 	for _, x := range ranked {
+		if s.keyRevoked(x.Recipe.KeyID()) { // its publisher key was removed: kept, not offered (revoked.go)
+			continue
+		}
 		docs = append(docs, json.RawMessage(x.Recipe.Canonical()))
 		sum = append(sum, matchJSON{ID: x.Recipe.ID, Version: x.Recipe.Version, Title: x.Recipe.Title, Score: x.Score, Adapter: x.Recipe.Node.Adapter,
 			Flavor: x.Recipe.Node.Flavor, KeyID: x.Recipe.KeyID()})
@@ -212,6 +216,9 @@ func (s *Server) addRecipe(body []byte, replace bool) (*recipe.Recipe, int, erro
 	if _, err := s.keys.Verify(r.Doc); err != nil {
 		return nil, 0, err
 	}
+	if s.keyRevoked(r.KeyID()) {
+		return nil, 0, fmt.Errorf("%w: keyId %s was removed from the publisher keys (trust update or configuration)", signing.ErrUnknownKey, r.KeyID())
+	}
 	err = s.st.AddRecipe(store.StoredRecipe{ID: r.ID, Version: r.Version, Title: r.Title, Doc: string(r.Canonical()), KeyID: r.KeyID(),
 		Source: "upload"}, replace)
 	if err != nil {
@@ -245,6 +252,7 @@ type recipeSummary struct {
 	Failed    int       `json:"failedOn"`
 	Match     any       `json:"match"`
 	Versions  []int     `json:"versions"`
+	Revoked   bool      `json:"revoked,omitempty"` // signed by a removed publisher key: not pushed to nodes
 }
 
 // recipeSummaries lists the latest version of each recipe with its device counts.
@@ -269,7 +277,8 @@ func (s *Server) recipeSummaries() []recipeSummary {
 			continue
 		}
 		vs := sum.Versions
-		*sum = recipeSummary{ID: row.ID, Version: row.Version, Title: row.Title, KeyID: row.KeyID, Source: row.Source, CreatedAt: row.CreatedAt, Versions: vs}
+		*sum = recipeSummary{ID: row.ID, Version: row.Version, Title: row.Title, KeyID: row.KeyID, Source: row.Source, CreatedAt: row.CreatedAt, Versions: vs,
+			Revoked: s.keyRevoked(row.KeyID)}
 		if r := parsed[row.ID+"@"+strconv.Itoa(row.Version)]; r != nil {
 			sum.Adapter, sum.Flavor, sum.Match = r.Node.Adapter, r.Node.Flavor, r.Doc["match"]
 		}

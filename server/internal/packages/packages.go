@@ -91,6 +91,8 @@ type Store struct {
 	keys    *signing.Keyring
 	maxFile int64
 	mu      sync.Mutex // serialises commits and deletes
+	// Revoked, when set, reports publisher keys that were removed: uploads signed by them are refused.
+	Revoked func(keyID string) bool
 }
 
 // New opens (creating) dir. keys are the trusted publisher keys; maxFileBytes bounds each file (0 = 4 GB).
@@ -282,6 +284,9 @@ func (u *Upload) Commit(replace bool) (*Package, error) {
 	m, kid, err := Verify(u.s.keys, manifest)
 	if err != nil {
 		return nil, err
+	}
+	if u.s.Revoked != nil && u.s.Revoked(kid) {
+		return nil, fmt.Errorf("%w: signature: publisher key %s was removed (trust update or configuration)", ErrInvalid, kid)
 	}
 	want, _ := m.hashes() // validated by Verify
 	for name, sum := range want {

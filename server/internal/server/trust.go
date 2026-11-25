@@ -77,6 +77,7 @@ func (s *Server) addTrustUpdate(body []byte) (*trustupdate.Update, int, error) {
 	removed = u.Remove
 	slog.Info("trust update stored", "serial", u.Serial, "prev", u.Prev, "signers", strings.Join(signers, ","), "add", strings.Join(added, ","),
 		"remove", strings.Join(removed, ","), "notAfter", u.NotAfter.Format(time.RFC3339))
+	s.refreshRevoked()
 	return u, s.pushTrustAll(), nil
 }
 
@@ -116,7 +117,10 @@ func (s *Server) pushTrust(n *nodes.Node) {
 func (s *Server) pushTrustAll() int {
 	ns := s.nodes.WSNodes()
 	for _, n := range ns {
-		go s.pushTrust(n)
+		go func() { // the chain first, then the recipes without those of a key it removed
+			s.pushTrust(n)
+			s.pushRecipes(n)
+		}()
 	}
 	return len(ns)
 }

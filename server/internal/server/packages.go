@@ -23,14 +23,16 @@ import (
 type packageJSON struct {
 	*packages.Package
 	URLs map[string]string `json:"urls"`
+	// Revoked: signed by a publisher key that was removed; kept, but not served to nodes (revoked.go).
+	Revoked bool `json:"revoked,omitempty"`
 }
 
-func pkgJSON(p *packages.Package) packageJSON {
+func (s *Server) pkgJSON(p *packages.Package) packageJSON {
 	u := map[string]string{}
 	for _, f := range p.Files {
 		u[f.Name] = "/v1/packages/" + p.ID + "/" + url.PathEscape(p.Version) + "/" + f.Name
 	}
-	return packageJSON{Package: p, URLs: u}
+	return packageJSON{Package: p, URLs: u, Revoked: s.keyRevoked(p.KeyID)}
 }
 
 // longTransfer lifts the HTTP server's read/write deadlines for one large upload or download.
@@ -67,7 +69,7 @@ func (s *Server) packagesAPI(w http.ResponseWriter, r *http.Request, kind string
 		}
 		out := make([]packageJSON, 0, len(list))
 		for _, p := range list {
-			out = append(out, pkgJSON(p))
+			out = append(out, s.pkgJSON(p))
 		}
 		writeJSON(w, 200, map[string]any{"packages": out})
 		return
@@ -84,11 +86,15 @@ func (s *Server) packagesAPI(w http.ResponseWriter, r *http.Request, kind string
 			apierr.Write(w, apierr.NotFound, "no package "+id+" "+version)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"package": pkgJSON(p)})
+		writeJSON(w, 200, map[string]any{"package": s.pkgJSON(p)})
 		return
 	}
 	if kind != "node" {
 		apierr.Write(w, apierr.Forbidden, "package files are served to node keys only")
+		return
+	}
+	if p, err := st.Get(id, version); err == nil && s.keyRevoked(p.KeyID) {
+		apierr.Write(w, apierr.Forbidden, "package "+id+" "+version+" is signed by publisher key "+p.KeyID+", which this hub no longer trusts")
 		return
 	}
 	fh, f, err := st.Open(id, version, parts[2])
@@ -225,7 +231,7 @@ func (s *Server) adminPackages(w http.ResponseWriter, r *http.Request, rest stri
 		}
 		info(r).bytesIn = p.Size
 		slog.Info("package stored", "id", p.ID, "version", p.Version, "bytes", p.Size, "keyId", p.KeyID)
-		writeJSON(w, 201, map[string]any{"package": pkgJSON(p)})
+		writeJSON(w, 201, map[string]any{"package": s.pkgJSON(p)})
 	case rest == "":
 		notAllowed(w, "GET, POST", false)
 	default:
@@ -241,7 +247,7 @@ func (s *Server) adminPackages(w http.ResponseWriter, r *http.Request, rest stri
 				apierr.Write(w, apierr.NotFound, "no package "+id+" "+version)
 				return
 			}
-			writeJSON(w, 200, map[string]any{"package": pkgJSON(p)})
+			writeJSON(w, 200, map[string]any{"package": s.pkgJSON(p)})
 		case http.MethodDelete:
 			if err := st.Delete(id, version); err != nil {
 				apierr.Write(w, apierr.NotFound, "no package "+id+" "+version)

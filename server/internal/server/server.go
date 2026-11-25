@@ -68,6 +68,7 @@ type Server struct {
 	regCache registryCache           // the built public benchmark registry (registry_public.go)
 
 	keys        *signing.Keyring // trusted publisher keys (recipes, package manifests)
+	pubRevoked  revocations      // publisher keys removed (revoked.go)
 	pkgs        *packages.Store  // nil when the package directory cannot be used
 	rels        *releases.Store  // node installs and updates (releases.go); nil when unusable
 	recipeCache recipeCache
@@ -146,6 +147,10 @@ func New(cfg config.Config, st *store.Store, build Build) *Server {
 		s.rels = nil
 	}
 	s.seedRecipes()
+	s.refreshRevoked()
+	if s.pkgs != nil {
+		s.pkgs.Revoked = s.keyRevoked
+	}
 	for _, p := range cfg.OpenAI.Providers {
 		s.upstream[p.Name] = upstreamClient(p)
 	}

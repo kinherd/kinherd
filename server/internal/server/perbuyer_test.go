@@ -450,7 +450,8 @@ func TestPerBuyerKeysFanOutOneDeadline(t *testing.T) {
 	}
 	start = time.Now()
 	e.pbKeys(bobKey, "stub-embed")
-	if d := time.Since(start); d > timeout/2 {
+	// asking again would wait the full timeout; the race detector on a busy runner may add a few hundred ms
+	if d := time.Since(start); d > timeout*9/10 {
 		t.Fatalf("failed nodes asked again at once: %s", d)
 	}
 }

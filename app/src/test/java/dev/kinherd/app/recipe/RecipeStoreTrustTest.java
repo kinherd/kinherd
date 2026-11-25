@@ -30,14 +30,16 @@ public class RecipeStoreTrustTest {
         st.record("r-old", 1, RecipeApplier.APPLIED, "ok", 1); // from before the signer was kept
         st.putTweaks("m-a", t, "aaaaaaaaaaaaaaaa");
         st.putTweaks("m-c", t, "cccccccccccccccc");
+        st.putTweaks("m-old", t); // from before the signer was kept
 
-        assertTrue(st.dropUntrusted(List.of("cccccccccccccccc"), 5).isEmpty());
+        assertEquals(List.of("r-old"), st.dropUntrusted(List.of("cccccccccccccccc"), 5));
         RecipeStore again = new RecipeStore(f); // persisted
         for (RecipeStore s : new RecipeStore[]{st, again}) {
             assertEquals(RecipeStore.REVOKED, s.outcome("r-a").status);
             assertTrue(s.outcome("r-a").notes.contains("aaaaaaaaaaaaaaaa"));
             assertEquals(RecipeApplier.APPLIED, s.outcome("r-c").status);
-            assertEquals(RecipeApplier.APPLIED, s.outcome("r-old").status);
+            assertNull(s.outcome("r-old")); // unknown signer: applies again when the hub sends it
+            assertFalse(s.tweaks().containsKey("m-old"));
             assertFalse(s.tweaks().containsKey("m-a"));
             assertTrue(s.tweaks().containsKey("m-c"));
         }

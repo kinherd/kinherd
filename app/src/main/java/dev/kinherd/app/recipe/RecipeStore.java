@@ -83,7 +83,8 @@ public final class RecipeStore {
     /**
      * Applies the trusted publisher keys: an outcome whose signer is not trusted becomes {@link #REVOKED} and the
      * tweaks a recipe by such a signer set are dropped; a revoked outcome whose signer is trusted again is forgotten
-     * (so the recipe is applied again). Returns the forgotten recipe ids.
+     * (so the recipe is applied again). Outcomes and tweaks recorded before the signer was kept (no signer) are
+     * dropped too, so those recipes apply again when the hub sends them. Returns the forgotten recipe ids.
      */
     public synchronized java.util.List<String> dropUntrusted(java.util.Collection<String> trustedKeyIds, long nowMs) {
         java.util.Set<String> trusted = new java.util.HashSet<>();
@@ -92,7 +93,12 @@ public final class RecipeStore {
         boolean changed = false;
         for (Map.Entry<String, Outcome> e : new java.util.ArrayList<>(outcomes.entrySet())) {
             Outcome o = e.getValue();
-            if (o.signer.isEmpty()) continue;
+            if (o.signer.isEmpty()) { // unknown signer: forget it, the recipe applies (and is verified) again
+                outcomes.remove(e.getKey());
+                retrusted.add(e.getKey());
+                changed = true;
+                continue;
+            }
             boolean ok = trusted.contains(o.signer.toLowerCase(java.util.Locale.ROOT));
             if (!ok && !REVOKED.equals(o.status)) {
                 outcomes.put(e.getKey(), new Outcome(o.version, REVOKED, "signed by publisher key " + o.signer + ", which this device no longer trusts", nowMs, o.signer));
@@ -103,10 +109,11 @@ public final class RecipeStore {
                 changed = true;
             }
         }
-        for (Map.Entry<String, String> e : new java.util.ArrayList<>(tweakSigners.entrySet())) {
-            if (!e.getValue().isEmpty() && !trusted.contains(e.getValue().toLowerCase(java.util.Locale.ROOT))) {
-                tweaks.remove(e.getKey());
-                tweakSigners.remove(e.getKey());
+        for (String model : new java.util.ArrayList<>(tweaks.keySet())) {
+            String signer = tweakSigners.getOrDefault(model, "");
+            if (signer.isEmpty() || !trusted.contains(signer.toLowerCase(java.util.Locale.ROOT))) {
+                tweaks.remove(model);
+                tweakSigners.remove(model);
                 changed = true;
             }
         }

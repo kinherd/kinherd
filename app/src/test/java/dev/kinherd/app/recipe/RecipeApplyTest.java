@@ -216,7 +216,7 @@ public class RecipeApplyTest {
         assertTrue(m.apply("tv")); // a tap before Trust
         drain(worker);
         assertTrue(RecipeManager.untrustedKey(store.outcome("tv")));
-        store.record("other", 1, RecipeApplier.FAILED, "package x v1: HTTP 500", 0); // a different failure stays
+        store.record("other", 1, RecipeApplier.FAILED, "package x v1: HTTP 500", 0, dev.kinherd.app.trust.Ed25519.keyId(TestKeys.PUBLIC)); // a different failure stays
         env.trusting = true;
         m.trustChanged();
         drain(worker);

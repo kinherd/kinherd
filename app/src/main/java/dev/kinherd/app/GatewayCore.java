@@ -183,9 +183,16 @@ final class GatewayCore {
     /** End-to-end sealing keys (docs/E2E.md); null (sealed jobs refused) when no device key could be made. */
     private static dev.kinherd.app.sealing.NodeSealing sealing(File privateDir, GatewayLog log) {
         try {
-            dev.kinherd.app.sealing.NodeSealing s = new dev.kinherd.app.sealing.NodeSealing(
-                    dev.kinherd.app.sealing.DeviceKeys.load(privateDir), () -> System.currentTimeMillis() / 1000);
+            dev.kinherd.app.sealing.Sealing.DeviceSigner device = dev.kinherd.app.sealing.DeviceKeys.load(privateDir);
+            dev.kinherd.app.sealing.NodeSealing s = new dev.kinherd.app.sealing.NodeSealing(device, () -> System.currentTimeMillis() / 1000);
             log.line("sealing: on, device key " + s.shortFingerprint() + " (compare with the hub before pinning)");
+            dev.kinherd.app.sealing.BuyerKeys.Secret buyers = dev.kinherd.app.sealing.DeviceKeys.buyerSecret(privateDir, device);
+            if (buyers != null) {
+                s.setBuyerKeys(new dev.kinherd.app.sealing.BuyerKeys(buyers, () -> System.currentTimeMillis() / 1000, 0));
+                log.line("sealing: per-buyer keys on");
+            } else {
+                log.line("sealing: per-buyer keys off (no secret for them on this device)");
+            }
             return s;
         } catch (IOException | java.security.GeneralSecurityException | RuntimeException e) {
             log.line("sealing: off (" + e.getMessage() + ")");

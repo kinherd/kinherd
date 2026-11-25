@@ -136,13 +136,27 @@ public final class NodeProtocol {
          * {@code sealAlias}, otherwise ({@link #BIND_NAME} or absent) to the node's name. Exactly one is opened.
          */
         public final String bind;
+        /**
+         * Per-buyer keys ({@link #FEATURE_PER_BUYER_KEYS}): the buyer pseudonym whose keys a sealed run is sealed to,
+         * and the alias it is bound to ({@code "buyer"}, {@code "alias"}); both null when absent.
+         */
+        public final String buyer, alias;
         Run(String id, String model, String contentType, byte[] body) { this(id, model, contentType, body, null); }
         Run(String id, String model, String contentType, byte[] body, String path) { this(id, model, contentType, body, path, null); }
-        Run(String id, String model, String contentType, byte[] body, String path, String bind) {
+        Run(String id, String model, String contentType, byte[] body, String path, String bind) { this(id, model, contentType, body, path, bind, null, null); }
+        Run(String id, String model, String contentType, byte[] body, String path, String bind, String buyer, String alias) {
             super("run"); this.id = id; this.model = model; this.contentType = contentType; this.body = body;
             this.path = dev.kinherd.app.api.RecentJobs.known(path);
             this.bind = BIND_ALIAS.equals(bind) ? BIND_ALIAS : BIND_NAME;
+            this.buyer = buyer == null || buyer.isEmpty() ? null : buyer;
+            this.alias = alias == null || alias.isEmpty() || alias.length() > 128 ? null : alias;
         }
+    }
+
+    /** Hub → node {@code {"type":"jobKeyFor","buyer","nonce"}}: the job key for one buyer pseudonym (per-buyer keys). */
+    public static final class JobKeyFor extends Incoming {
+        public final String buyer, nonce;
+        JobKeyFor(String buyer, String nonce) { super("jobKeyFor"); this.buyer = buyer; this.nonce = nonce; }
     }
 
     /** Hub → node {@code {"type":"approval","status":"approved"}}: a pending node was approved. */
@@ -173,6 +187,11 @@ public final class NodeProtocol {
 
     /** Hello feature: sealed runs carry {@code "bind"} and may be bound to the welcome's {@code sealAlias} (docs/E2E.md §3). */
     public static final String FEATURE_SEAL_ALIAS = "seal-alias";
+    /**
+     * Hello feature: the node answers {@code jobKeyFor} with keys derived for that buyer pseudonym and opens sealed runs
+     * that carry {@code "buyer"} with them, bound to the run's {@code "alias"} (docs/E2E.md §3, "Per-buyer keys").
+     */
+    public static final String FEATURE_PER_BUYER_KEYS = "per-buyer-keys";
     /** {@link Run#bind} values. */
     public static final String BIND_NAME = "name", BIND_ALIAS = "alias";
 
@@ -206,8 +225,9 @@ public final class NodeProtocol {
                 try { body = Base64.getDecoder().decode(WS.matcher(b64).replaceAll("")); } // strict, line breaks tolerated
                 catch (IllegalArgumentException e) { throw new ProtocolException("run: bodyB64 is not base64", id); }
                 return new Run(id, model, o.optString("contentType", "application/octet-stream"), body, o.optString("path", null),
-                        o.optString("bind", null));
+                        o.optString("bind", null), o.optString("buyer", null), o.optString("alias", null));
             }
+            case "jobKeyFor": return new JobKeyFor(o.optString("buyer", ""), o.optString("nonce", ""));
             case "benchmark": return new BenchmarkRequest();
             case "approval": return new Approval(o.optString("status", ""));
             case "tickets": {

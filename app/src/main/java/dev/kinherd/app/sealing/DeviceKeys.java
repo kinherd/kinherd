@@ -132,6 +132,48 @@ public final class DeviceKeys {
         return software(privateDir);
     }
 
+    /** The Keystore alias of the per-buyer secret (an HMAC-SHA256 key, docs/E2E.md §3 "Per-buyer keys"). */
+    public static final String BUYER_ALIAS = "aigw-sealing-buyers";
+
+    /**
+     * The long-term secret per-buyer device keys are derived from ({@link BuyerKeys}), following the device key: for
+     * the Keystore device key, a non-exportable HMAC-SHA256 key in the Keystore (created on first use; the app never
+     * sees its bytes, only HMACs of pseudonyms); for the software device key, HMAC under its seed (what node-linux
+     * does). Null when the Keystore key cannot be made or used: per-buyer keys are then off, never quietly software.
+     */
+    public static BuyerKeys.Secret buyerSecret(File privateDir, Sealing.DeviceSigner device) {
+        if (device == null) return null;
+        if ("ed25519".equals(device.alg())) {
+            if (!softwareSeedExists(privateDir)) return null;
+            try {
+                return BuyerKeys.software(Files.readAllBytes(new File(privateDir, "sealing-device.key").toPath()));
+            } catch (IOException e) {
+                return null;
+            }
+        }
+        try {
+            KeyStore ks = KeyStore.getInstance(STORE);
+            ks.load(null);
+            if (!ks.containsAlias(BUYER_ALIAS)) {
+                javax.crypto.KeyGenerator g = javax.crypto.KeyGenerator.getInstance("HmacSHA256", STORE);
+                g.init(new android.security.keystore.KeyGenParameterSpec.Builder(BUYER_ALIAS, android.security.keystore.KeyProperties.PURPOSE_SIGN)
+                        .build());
+                g.generateKey();
+            }
+            javax.crypto.SecretKey key = (javax.crypto.SecretKey) ks.getKey(BUYER_ALIAS, null);
+            if (key == null) return null;
+            BuyerKeys.Secret s = msg -> {
+                javax.crypto.Mac m = javax.crypto.Mac.getInstance("HmacSHA256");
+                m.init(key);
+                return m.doFinal(msg);
+            };
+            s.hmac(new byte[1]); // usable now, or off
+            return s;
+        } catch (Exception | LinkageError e) { // no Keystore (the JVM), or the key cannot be made or used
+            return null;
+        }
+    }
+
     static boolean softwareSeedExists(File dir) {
         File f = new File(dir, "sealing-device.key");
         return f.isFile() && f.length() == 32;

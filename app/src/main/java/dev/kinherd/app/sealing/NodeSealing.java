@@ -25,6 +25,7 @@ public final class NodeSealing implements Sealing.KeyRing {
     private byte[] curSk, prevSk;
     private long curIat, curExp, prevExp;
     private JSONObject bundle;
+    private volatile BuyerKeys buyers;
 
     public NodeSealing(Sealing.DeviceSigner device, LongSupplier nowSec) throws GeneralSecurityException {
         this.device = device;
@@ -38,6 +39,16 @@ public final class NodeSealing implements Sealing.KeyRing {
         curExp = curIat + LIFETIME;
         bundle = Sealing.signJobKey(Sealing.x25519Public(curSk), device, curIat, curExp);
     }
+
+    /**
+     * Turns on per-buyer keys (docs/E2E.md §3, "Per-buyer keys"): the hello then lists {@code per-buyer-keys}, the
+     * hub's {@code jobKeyFor} is answered by {@code b}, and a sealed run that names a buyer opens with that buyer's
+     * keys only. Null (the default) keeps them off.
+     */
+    public void setBuyerKeys(BuyerKeys b) { buyers = b; }
+
+    /** The per-buyer keys, or null when off. */
+    public BuyerKeys buyerKeys() { return buyers; }
 
     /** The signed job key for hello ({@code "jobKey"}). */
     public synchronized JSONObject bundle() { return bundle; }
@@ -140,10 +151,22 @@ public final class NodeSealing implements Sealing.KeyRing {
      * calls; "" on the relay), checks freshness and replay, runs it and seals the answer: {@code {"sealed": …}}, plus
      * {@code error.code} (message "sealed") for a non-200 status. Envelope problems are plain errors.
      */
-    public Result serve(String node, String model, String jti, byte[] env, Inner inner) {
+    public Result serve(String node, String model, String jti, byte[] env, Inner inner) { return serve(this, node, model, jti, env, inner); }
+
+    /**
+     * {@link #serve} for a relay run sealed to buyer pseudonym {@code buyer}'s per-buyer keys and bound to
+     * {@code alias} only; job_key_unknown when per-buyer keys are off or the run names no alias.
+     */
+    public Result serveBuyer(String buyer, String alias, String model, byte[] env, Inner inner) {
+        BuyerKeys b = buyers;
+        if (b == null || alias == null || alias.isEmpty()) return new Result(409, error("job_key_unknown", "no per-buyer job key for this run"), 0);
+        return serve(b.ring(buyer), alias, model, "", env, inner);
+    }
+
+    private Result serve(Sealing.KeyRing keys, String node, String model, String jti, byte[] env, Inner inner) {
         Sealing.Request req;
         try {
-            req = Sealing.openRequest(this, new Sealing.Binding(node == null ? "" : node, model, jti), env);
+            req = Sealing.openRequest(keys, new Sealing.Binding(node == null ? "" : node, model, jti), env);
             replay.check(req, nowSec.getAsLong());
         } catch (Sealing.SealingException e) {
             return new Result(e.status(), error(e.code, e.getMessage()), "busy".equals(e.code) ? 1 : 0);

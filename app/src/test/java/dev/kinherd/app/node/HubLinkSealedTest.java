@@ -166,4 +166,67 @@ public class HubLinkSealedTest extends HubLinkTest {
         s.hub(new JSONObject(sealedRun("b1", "clip", byName.envelope)).put("bind", "alias").toString());
         assertEquals(400, s.last().getInt("status"));
     }
+
+    /**
+     * Per-buyer keys (docs/E2E.md §3): the hello lists per-buyer-keys, a jobKeyFor gets that buyer's v2 bundle and
+     * proof, and a run naming the buyer opens only with that buyer's keys and the run's alias.
+     */
+    @Test public void perBuyerKeys() throws Exception {
+        HubLinkTest.FakeSocket s = perBuyerNode();
+        org.json.JSONArray fs = s.ofType("hello").get(0).getJSONArray("features");
+        assertEquals("seal-alias", fs.getString(0));
+        assertEquals("per-buyer-keys", fs.getString(1));
+        String a = "aaaaaaaaaaaaaaaaaaaaaaaaaa", b = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+        s.hub(new JSONObject().put("type", "jobKeyFor").put("buyer", a).put("nonce", "bm9uY2U=").toString());
+        JSONObject ans = s.last();
+        assertEquals("buyerJobKey", ans.getString("type"));
+        Sealing.JobKey ja = Sealing.JobKey.parse(ans.getJSONObject("jobKey"));
+        assertEquals(2, ja.v);
+        ja.verifyBuyerProof("cell", "bm9uY2U=", a, ans.getString("sig"));
+        Sealing.JobKey own = Sealing.JobKey.parse(s.ofType("hello").get(0).getJSONObject("jobKey"));
+        assertFalse(ja.fingerprint().equals(own.fingerprint()));
+
+        Sealing.Sealed req = Sealing.sealRequest(ja.pub, new Sealing.Binding("dev-buyeraaaaaaaaaaaa", "clip", ""), "image/jpeg", new byte[]{1}, clock.get());
+        s.hub(new JSONObject(sealedRun("b1", "clip", req.envelope)).put("bind", "alias").put("buyer", a).put("alias", "dev-buyeraaaaaaaaaaaa").toString());
+        assertEquals(200, s.last().getInt("status"));
+        assertFalse(req.pending.openAnswer(s.last().getJSONObject("body")).has("servedBy"));
+
+        Sealing.Sealed other = Sealing.sealRequest(ja.pub, new Sealing.Binding("dev-buyeraaaaaaaaaaaa", "clip", ""), "image/jpeg", new byte[]{2}, clock.get());
+        s.hub(new JSONObject(sealedRun("b2", "clip", other.envelope)).put("bind", "alias").put("buyer", b).put("alias", "dev-buyeraaaaaaaaaaaa").toString());
+        assertEquals(409, s.last().getInt("status")); // another buyer's keys never open it
+        s.hub(new JSONObject(sealedRun("b3", "clip", other.envelope)).put("bind", "alias").put("buyer", a).put("alias", "dev-abcdefghijklmnop").toString());
+        assertEquals(400, s.last().getInt("status")); // bound to the run's alias only, not the welcome's
+        s.hub(new JSONObject(sealedRun("b4", "clip", other.envelope)).put("buyer", a).put("alias", "dev-buyeraaaaaaaaaaaa").toString());
+        assertEquals(409, s.last().getInt("status")); // a buyer without bind=alias: refused
+        Sealing.Sealed toOwn = Sealing.sealRequest(own.pub, new Sealing.Binding("dev-buyeraaaaaaaaaaaa", "clip", ""), "image/jpeg", new byte[]{3}, clock.get());
+        s.hub(new JSONObject(sealedRun("b5", "clip", toOwn.envelope)).put("bind", "alias").put("buyer", a).put("alias", "dev-buyeraaaaaaaaaaaa").toString());
+        assertEquals(409, s.last().getInt("status")); // the node's own key under a buyer: refused
+    }
+
+    /** Without per-buyer keys the hello lists seal-alias only and a jobKeyFor is ignored (today's behaviour). */
+    @Test public void withoutPerBuyerKeysNothingChanges() throws Exception {
+        HubLinkTest.FakeSocket s = sealedNode();
+        assertEquals(1, s.ofType("hello").get(0).getJSONArray("features").length());
+        int frames = s.sent.size();
+        s.hub(new JSONObject().put("type", "jobKeyFor").put("buyer", "aaaaaaaaaaaaaaaaaaaaaaaaaa").put("nonce", "bm9uY2U=").toString());
+        assertEquals(frames, s.sent.size());
+    }
+
+    HubLinkTest.FakeSocket perBuyerNode() throws Exception {
+        sealing = new NodeSealing(Sealing.ed25519Signer(new byte[32]), clock::get);
+        sealing.setBuyerKeys(new dev.kinherd.app.sealing.BuyerKeys(dev.kinherd.app.sealing.BuyerKeys.software(new byte[32]), clock::get, 0));
+        NodeSealing keep = sealing;
+        link = new HubLink(HubEndpoint.of("wss://hub.example.com", TOKEN, null), connector, new HubLink.Backend() {
+            @Override public HubLink.Answer run(String hubName, String model, String ct, byte[] body) { return backend.run(hubName, model, ct, body); }
+            @Override public org.json.JSONArray models() { return backend.models(); }
+            @Override public int queue() { return 0; }
+            @Override public java.util.List<dev.kinherd.app.sched.RunStats> stats() { return java.util.List.of(); }
+            @Override public NodeSealing sealing() { return keep; }
+        }, timer, Runnable::run, 4, new Backoff(1_000, 60_000, () -> 0.0), now::get, "pixel-7-pro", "0.3", new JSONObject());
+        link.start();
+        HubLinkTest.FakeSocket s = sockets.get(sockets.size() - 1);
+        s.open();
+        s.hub("{\"type\":\"welcome\",\"hub\":\"cell\",\"heartbeatSec\":30,\"node\":\"alice.tv\",\"sealAlias\":\"dev-abcdefghijklmnop\"}");
+        return s;
+    }
 }

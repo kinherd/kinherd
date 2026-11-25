@@ -420,7 +420,8 @@ public final class HubLink {
         }
         dev.kinherd.app.sealing.NodeSealing sealing = backend.sealing();
         String hello = NodeProtocol.hello(name, appVersion, reportedModels(), device, backend.direct(), backend.probe(), backend.protections());
-        if (sealing != null) hello = NodeProtocol.withFeatures(hello, NodeProtocol.FEATURE_SEAL_ALIAS);
+        if (sealing != null) hello = sealing.buyerKeys() == null ? NodeProtocol.withFeatures(hello, NodeProtocol.FEATURE_SEAL_ALIAS)
+                : NodeProtocol.withFeatures(hello, NodeProtocol.FEATURE_SEAL_ALIAS, NodeProtocol.FEATURE_PER_BUYER_KEYS);
         s.send(NodeProtocol.withJobKey(hello, sealing == null ? null : sealing.bundle()));
     }
 
@@ -451,6 +452,7 @@ public final class HubLink {
             fire();
             if (now) try { backend.approved(); } catch (RuntimeException ignored) {}
         }
+        else if (m instanceof NodeProtocol.JobKeyFor) jobKeyFor(s, (NodeProtocol.JobKeyFor) m);
         else if ("jobKeyStatus".equals(m.type) && backend.sealing() != null) {
             try {
                 org.json.JSONObject o = new org.json.JSONObject(text);
@@ -463,6 +465,19 @@ public final class HubLink {
             Extension x = extension; // e.g. "recipes"; anything nobody handles is ignored (forward compatibility)
             if (x != null) try { x.message(this, m.type, text); } catch (RuntimeException e) { synchronized (this) { lastError = m.type + ": " + e.getMessage(); } }
         }
+    }
+
+    /** The hub's {@code jobKeyFor}: that buyer's v2 bundle and proof for this hub (per-buyer keys; else ignored). */
+    private void jobKeyFor(Socket s, NodeProtocol.JobKeyFor f) {
+        dev.kinherd.app.sealing.NodeSealing sealing = backend.sealing();
+        dev.kinherd.app.sealing.BuyerKeys b = sealing == null ? null : sealing.buyerKeys();
+        String hub;
+        synchronized (this) {
+            if (s != socket || !welcomed) return;
+            hub = hubName;
+        }
+        if (b == null) return;
+        s.send(b.answer(hub, f.buyer, f.nonce)); // derives an Ed25519 key and signs: fast enough for the socket thread
     }
 
     private void welcome(Socket s, NodeProtocol.Welcome w) {
@@ -716,10 +731,13 @@ public final class HubLink {
         if (sealing == null) return new Answer(409, dev.kinherd.app.sealing.NodeSealing.error("job_key_unknown", "this node takes no sealed jobs"));
         String bound; // the one name the hub says this request is bound to, never a fallback (docs/E2E.md §3)
         synchronized (this) { bound = NodeProtocol.BIND_ALIAS.equals(r.bind) ? sealAlias : nodeName; } // no alias known: opens nothing
-        dev.kinherd.app.sealing.NodeSealing.Result res = sealing.serve(bound, r.model, "", r.body, (ct, body) -> {
+        dev.kinherd.app.sealing.NodeSealing.Inner inner = (ct, body) -> {
             Answer a = backend.run(hn, r.model, ct, body, path);
             return new dev.kinherd.app.sealing.NodeSealing.Result(a.status, a.json, a.retryAfter);
-        });
+        };
+        dev.kinherd.app.sealing.NodeSealing.Result res = r.buyer == null ? sealing.serve(bound, r.model, "", r.body, inner)
+                : NodeProtocol.BIND_ALIAS.equals(r.bind) ? sealing.serveBuyer(r.buyer, r.alias, r.model, r.body, inner) // that buyer's keys and alias only
+                : new dev.kinherd.app.sealing.NodeSealing.Result(409, dev.kinherd.app.sealing.NodeSealing.error("job_key_unknown", "no per-buyer job key for this run"), 0);
         return new Answer(res.status, res.json, res.retryAfter);
     }
 

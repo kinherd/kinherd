@@ -44,7 +44,8 @@ type Package struct {
 func (p *Package) ModelPath() string { return filepath.Join(p.Dir, p.Manifest.File) }
 
 // Load checks the package in dir: manifest schema, id = directory name, the publisher signature (a package
-// signed by a trusted key must verify; with requireSig unsigned and unknown-key packages are refused too), the
+// signed by a trusted key must verify, one naming a key the node does not trust is refused; with requireSig
+// unsigned packages are refused too), the
 // model's SHA-256 (cached in .verified as "sha256 size mtimeMs") and the labels' signed hash.
 func Load(dir string, keys *trust.Keyring, requireSig bool) (*Package, error) {
 	b, err := readLimited(filepath.Join(dir, ManifestName), MaxManifest)
@@ -67,10 +68,12 @@ func Load(dir string, keys *trust.Keyring, requireSig bool) (*Package, error) {
 	switch {
 	case err == nil:
 		p.SignedBy, p.ManifestSHA256 = kid, sha(b)
-	case errors.Is(err, trust.ErrUnsigned), errors.Is(err, trust.ErrUnknownKey):
+	case errors.Is(err, trust.ErrUnsigned):
 		if requireSig {
 			return nil, fmt.Errorf("%w (%v)", ErrNotSigned, err)
 		}
+	case errors.Is(err, trust.ErrUnknownKey): // names a key this node does not trust: refused whatever requireSig says
+		return nil, fmt.Errorf("%w (%v)", ErrNotSigned, err)
 	default:
 		return nil, fmt.Errorf("manifest.json: %w", err)
 	}

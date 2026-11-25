@@ -77,6 +77,10 @@ type Node struct {
 	recipeMsg  string
 	pendingRc  []byte // a recipe waiting until the node may work (serving)
 	recipeSend func(any) error
+	quarFailed map[string]string // package dirs whose quarantine move failed: never loaded
+
+	enforceMu  sync.Mutex // serialises recipe installs with trust enforcement (quarantine.go)
+	trustStamp string     // trust.json size and mtime last applied (reloadTrust)
 
 	llms []*llm.Server // chat models (llama-server), in config order
 
@@ -93,7 +97,8 @@ func New(paths config.Paths, s config.Settings, creds *config.Credentials, log *
 		return nil, fmt.Errorf("trusted publishers: %w", err)
 	}
 	n := &Node{Paths: paths, Settings: s, Creds: creds, Keys: keys, Log: log, Version: version, slots: map[string]*slot{},
-		rejected: map[string]string{}, started: time.Now()}
+		rejected: map[string]string{}, quarFailed: map[string]string{}, started: time.Now()}
+	n.trustStamp = trustStamp(paths)
 	seen := map[string]bool{}
 	for _, c := range s.LLM {
 		if err := c.Check(); err != nil {
@@ -122,6 +127,18 @@ func (n *Node) LoadInstalled() {
 	n.enforceTrust() // packages of a key dropped while the node was stopped never load
 	pkgs, rejected := pkg.Scan(root, n.Keys, n.Settings.RequireSignature)
 	n.mu.Lock()
+	kept := pkgs[:0]
+	for _, p := range pkgs {
+		if why, bad := n.quarFailed[p.Manifest.ID]; bad {
+			rejected[p.Manifest.ID] = why
+			continue
+		}
+		kept = append(kept, p)
+	}
+	pkgs = kept
+	for id, why := range n.quarFailed {
+		rejected[id] = why
+	}
 	n.rejected = rejected
 	n.mu.Unlock()
 	for id, why := range rejected {
@@ -186,7 +203,7 @@ func (n *Node) Models() []hub.Model {
 	defer n.mu.Unlock()
 	out := []hub.Model{}
 	for _, s := range n.sortedSlots() {
-		if s.state != "loaded" {
+		if !n.servable(s) { // also: a signer that just left the keyring (quarantine.go)
 			continue
 		}
 		mf := s.pkg.Manifest
@@ -320,6 +337,9 @@ func (n *Node) Run(ctx context.Context, model, contentType string, body []byte) 
 	if s.state != "loaded" {
 		return apiErr(503, "unavailable", "model "+model+" is not loaded: "+s.err, 30)
 	}
+	if !n.servable(s) {
+		return apiErr(503, "unavailable", "model "+model+" was unloaded: its publisher key is no longer trusted", 30)
+	}
 	switch {
 	case len(body) == 0:
 		return apiErr(411, "length_required", "empty body", 0)
@@ -346,7 +366,7 @@ func (n *Node) Run(ctx context.Context, model, contentType string, body []byte) 
 	if !n.serving.Load() { // paused while queued
 		return apiErr(503, "unavailable", "node paused", 30)
 	}
-	if s.gone.Load() { // unloaded while queued (its publisher key was removed)
+	if !n.servable(s) { // unloaded while queued (its publisher key was removed)
 		return apiErr(503, "unavailable", "model "+model+" was unloaded", 30)
 	}
 	queueMs := float64(time.Since(queued).Microseconds()) / 1000
@@ -655,6 +675,7 @@ func (n *Node) Serve(ctx context.Context) error {
 				ready, changed = r, true
 				n.link.Nudge()
 			}
+			n.reloadTrust() // trust.json edited while running
 			if changed || now.Sub(lastWrite) >= 5*time.Second {
 				if err := config.WriteJSON(statusPath, n.Status()); err != nil {
 					n.Log.Warn("cannot write status", "err", err)

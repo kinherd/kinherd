@@ -3,6 +3,7 @@
 package node
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -12,30 +13,43 @@ import (
 	"kinherd.dev/hub/node-linux/internal/pkg"
 )
 
-// Removing a publisher key takes effect at once (docs/MODEL_PACKAGE.md, *When a publisher key is removed*): every
-// package signed by a key the node no longer trusts is unloaded, moved to <models>/.quarantine and dropped from
-// the models the hub sees; a recipe signed by such a key stops applying. The keys the node trusted are recorded in
-// <state>/publisher-keys.json, so a key dropped while the node was stopped (a re-pairing, an edited trust.json, an
-// update applied at pairing) is caught at the next start, before any package is loaded.
+// Removing a publisher key takes effect at once (docs/MODEL_PACKAGE.md, *When a publisher key is removed*).
+//
+// Enforcement depends on the keyring alone: a package or recipe whose manifest names a key the node does not trust
+// is refused (pkg.Load, Keyring.Verify), a loaded package whose signer leaves the keyring is no longer offered to
+// the hub or run (servable), and enforceTrust unloads it. <state>/publisher-keys.json only tells which keys were
+// newly removed, so their packages are moved to <models>/.quarantine and reported; when that file is missing or
+// corrupt, or a move fails, the package still never loads.
 
 func (n *Node) revocationsPath() string { return filepath.Join(n.Paths.State, "publisher-keys.json") }
 
-// enforceTrust records the current keyring and quarantines what the removed keys signed. It returns the
-// packages it moved.
+// servable reports whether s may serve: loaded, not unloaded, and (when signed) signed by a key trusted now.
+func (n *Node) servable(s *slot) bool {
+	return s.state == "loaded" && !s.gone.Load() && (s.pkg.SignedBy == "" || n.Keys.Has(s.pkg.SignedBy))
+}
+
+// enforceTrust applies the current keyring: it unloads packages whose signer is no longer trusted, quarantines what
+// the newly removed keys signed and stops their recipes. It is serialised with recipe installs (enforceMu).
 func (n *Node) enforceTrust() []pkg.Quarantined {
+	n.enforceMu.Lock()
+	defer n.enforceMu.Unlock()
+	return n.enforceTrustLocked()
+}
+
+func (n *Node) enforceTrustLocked() []pkg.Quarantined {
 	now := time.Now()
 	revoked, err := pkg.UpdateRevocations(n.revocationsPath(), n.Keys, now, config.WriteJSON)
-	if err != nil {
+	switch {
+	case errors.Is(err, pkg.ErrCorruptRecord):
+		n.Log.Error("trusted publisher key record unreadable; packages of untrusted keys are refused but not moved to quarantine this time", "err", err)
+	case err != nil:
 		n.Log.Warn("cannot record the trusted publisher keys", "err", err)
 	}
-	if len(revoked) == 0 {
-		return nil
-	}
-	// loaded packages: out of service first, then off disk
+	// loaded packages whose signer is not trusted now: out of service first
 	n.mu.Lock()
 	var drop []*slot
 	for id, s := range n.slots {
-		if kid := claimedKey(s.pkg); revoked[kid] {
+		if kid := claimedKey(s.pkg); kid != "" && !n.Keys.Has(kid) {
 			drop = append(drop, s)
 			delete(n.slots, id)
 		}
@@ -43,11 +57,12 @@ func (n *Node) enforceTrust() []pkg.Quarantined {
 	n.mu.Unlock()
 	for _, s := range drop {
 		n.unload(s)
+		n.Log.Warn("model unloaded: its publisher key is no longer trusted", "model", s.pkg.Manifest.ID, "keyId", claimedKey(s.pkg))
 	}
 	root := n.Paths.Models()
-	moved, errs := pkg.QuarantineRevoked(root, revoked, "signed by a publisher key this node no longer trusts", now)
-	for _, err := range errs {
-		n.Log.Error("package signed by a removed publisher key could not be moved to quarantine", "err", err)
+	moved, failed := pkg.QuarantineRevoked(root, revoked, "signed by a publisher key this node no longer trusts", now)
+	for dir, why := range failed {
+		n.Log.Error("package signed by a removed publisher key could not be moved to quarantine; it is not loaded", "dir", dir, "err", why)
 	}
 	for _, q := range moved {
 		n.Log.Warn("package quarantined: its publisher key is no longer trusted", "model", q.ID, "version", q.Version, "keyId", q.KeyID, "dir", q.Dir)
@@ -55,17 +70,21 @@ func (n *Node) enforceTrust() []pkg.Quarantined {
 	n.mu.Lock()
 	for _, q := range moved {
 		delete(n.rejected, q.ID)
+		delete(n.quarFailed, q.ID)
+	}
+	for dir, why := range failed {
+		n.quarFailed[dir] = "signed by a removed publisher key; moving it to quarantine failed: " + why
+		n.rejected[dir] = n.quarFailed[dir]
 	}
 	n.mu.Unlock()
-	n.dropRevokedRecipe(revoked, moved)
+	n.dropUntrustedRecipe(moved)
 	if (len(drop) > 0 || len(moved) > 0) && n.link != nil {
 		n.link.Nudge() // the hub sees the model list without them now
 	}
 	return moved
 }
 
-// claimedKey is the key a loaded package's manifest names: the verified signer, or (for a package loaded unsigned
-// because its key was unknown) the keyId in its signature.
+// claimedKey is the key a loaded package's manifest names: the verified signer, else the keyId in its signature.
 func claimedKey(p *pkg.Package) string {
 	if p.SignedBy != "" {
 		return strings.ToLower(p.SignedBy)
@@ -91,9 +110,10 @@ func (n *Node) unload(s *slot) {
 	n.Log.Info("model unloaded", "model", s.pkg.Manifest.ID, "version", s.pkg.Manifest.Version)
 }
 
-// dropRevokedRecipe: a pending recipe that no longer verifies is dropped, and an applied recipe signed by a removed
-// key loses its model tweaks (they are not re-applied at the next start), as do quarantined models.
-func (n *Node) dropRevokedRecipe(revoked map[string]bool, moved []pkg.Quarantined) {
+// dropUntrustedRecipe: a pending recipe that no longer verifies is dropped; an applied recipe whose signer is not
+// trusted now is marked revoked and loses its model tweaks, as do quarantined models. A recipe recorded before the
+// signer was kept (no signedBy) loses its tweaks too and is applied again when the hub sends it.
+func (n *Node) dropUntrustedRecipe(moved []pkg.Quarantined) {
 	n.mu.Lock()
 	if n.pendingRc != nil {
 		if _, _, err := n.Keys.VerifyJSON(n.pendingRc); err != nil {
@@ -110,11 +130,16 @@ func (n *Node) dropRevokedRecipe(revoked map[string]bool, moved []pkg.Quarantine
 			changed = true
 		}
 	}
-	if st.SignedBy != "" && revoked[strings.ToLower(st.SignedBy)] && st.Status != "revoked" {
+	switch {
+	case st.SignedBy != "" && !n.Keys.Has(st.SignedBy) && st.Status != "revoked":
 		st.Status, st.Models, changed = "revoked", nil, true
 		st.Notes = fmt.Sprintf("signed by publisher key %s, which this node no longer trusts", st.SignedBy)
 		n.Log.Warn("recipe no longer applies: its publisher key is no longer trusted", "id", st.ID, "version", st.Version, "keyId", st.SignedBy)
 		n.setRecipeMsg(fmt.Sprintf("%s v%d revoked: %s", st.ID, st.Version, st.Notes))
+	case st.ID != "" && st.SignedBy == "" && len(st.Models) > 0:
+		st.Status, st.Models, changed = "unknown-signer", nil, true
+		st.Notes = "recorded before the node kept the recipe's publisher key: its model tweaks are dropped until the hub sends it again"
+		n.Log.Warn("recipe tweaks dropped: the recipe's publisher key is unknown", "id", st.ID, "version", st.Version)
 	}
 	if changed {
 		n.saveRecipeState(st)

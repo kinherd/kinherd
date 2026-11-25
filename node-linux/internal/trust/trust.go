@@ -120,6 +120,9 @@ func (k *Keyring) get(id string) ed25519.PublicKey {
 	return k.keys[id]
 }
 
+// Has reports whether keyId is trusted.
+func (k *Keyring) Has(id string) bool { return k.get(strings.ToLower(id)) != nil }
+
 // IDs are the trusted keyIds, sorted.
 func (k *Keyring) IDs() []string {
 	var out []string

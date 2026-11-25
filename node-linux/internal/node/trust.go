@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -115,12 +116,58 @@ func (n *Node) onTrust(data []byte) {
 		return
 	}
 	if changed {
-		if err := n.Keys.Replace(st.Keys); err != nil {
-			n.Log.Error("trust update not applied", "err", err)
-			return
-		}
-		n.enforceTrust() // what a removed key signed stops at once
+		n.trustChanged(st.Keys)
 	}
+}
+
+// trustChanged makes keys the trusted set and enforces it. A removed key's packages stop serving at once
+// (servable); unloading and quarantine wait for a recipe install that is running (enforceMu).
+func (n *Node) trustChanged(keys []trust.Key) {
+	if err := n.Keys.Replace(keys); err != nil {
+		n.Log.Error("trust update not applied", "err", err)
+		return
+	}
+	n.mu.Lock()
+	n.trustStamp = trustStamp(n.Paths)
+	n.mu.Unlock()
+	if n.link != nil {
+		n.link.Nudge()
+	}
+	if n.enforceMu.TryLock() {
+		defer n.enforceMu.Unlock()
+		n.enforceTrustLocked()
+		return
+	}
+	go n.enforceTrust()
+}
+
+// trustStamp identifies the content of trust.json (size and mtime), "" when it is missing.
+func trustStamp(p config.Paths) string {
+	fi, err := os.Stat(TrustPath(p))
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d %d", fi.Size(), fi.ModTime().UnixNano())
+}
+
+// reloadTrust re-reads trust.json when it changed on disk (a local edit) and applies a different key set at once.
+func (n *Node) reloadTrust() {
+	stamp := trustStamp(n.Paths)
+	n.mu.Lock()
+	same := stamp == n.trustStamp
+	n.trustStamp = stamp
+	n.mu.Unlock()
+	if same {
+		return
+	}
+	keys := LoadTrust(n.Paths, n.Creds, n.Log).Keys
+	want := keyIDs(keys)
+	sort.Strings(want)
+	if strings.Join(want, ",") == strings.Join(n.Keys.IDs(), ",") {
+		return
+	}
+	n.Log.Info("trust.json changed on disk; publisher keys reloaded", "trusted", strings.Join(want, ","))
+	n.trustChanged(keys)
 }
 
 // trustedKeys is what New starts the keyring with.

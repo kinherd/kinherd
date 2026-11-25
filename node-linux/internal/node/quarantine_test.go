@@ -227,3 +227,148 @@ func TestKeyDroppedWhileStoppedQuarantinesAtStart(t *testing.T) {
 		t.Errorf("publisher-keys.json = %s", b)
 	}
 }
+
+// twoKeyNode: packages pkg-a (key A) and pkg-c (key C) loaded and served by a node trusting A and C.
+func twoKeyNode(t *testing.T) (*Node, config.Paths, *config.Credentials) {
+	t.Helper()
+	pinned, _ := trustVector(t)
+	a, c := seedKey(1), seedKey(200)
+	dir := t.TempDir()
+	p := config.Paths{Config: filepath.Join(dir, "c"), Data: filepath.Join(dir, "d"), State: filepath.Join(dir, "s")}
+	creds := &config.Credentials{Publishers: []trust.Key{pinned[0], pubKey(c)}, PairedAt: "2026-11-01T00:00:00Z", Token: "sk-node"}
+	writePackage(t, p.Models(), "pkg-a", testPackage(t, "pkg-a", a))
+	writePackage(t, p.Models(), "pkg-c", testPackage(t, "pkg-c", c))
+	n, err := New(p, config.Defaults(), creds, slog.New(slog.NewTextHandler(io.Discard, nil)), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.LoadInstalled()
+	markLoaded(n)
+	n.serving.Store(true)
+	if got := modelIDs(n); got != "pkg-a,pkg-c" {
+		t.Fatalf("models before = %s", got)
+	}
+	return n, p, creds
+}
+
+func removeA(t *testing.T, n *Node) {
+	t.Helper()
+	_, ups := trustVector(t)
+	frame, _ := json.Marshal(map[string]any{"type": "trust", "updates": ups})
+	n.Frame("trust", frame, nil)
+}
+
+// Enforcement does not depend on publisher-keys.json: deleted or corrupt, the removed key's package stops at once
+// and never loads again (it is only not moved to quarantine).
+func TestRemovedKeyFailsClosedWithoutRecord(t *testing.T) {
+	for _, mode := range []string{"deleted", "corrupt"} {
+		t.Run(mode, func(t *testing.T) {
+			n, p, creds := twoKeyNode(t)
+			path := n.revocationsPath()
+			if mode == "deleted" {
+				os.Remove(path)
+			} else {
+				os.WriteFile(path, []byte("{corrupt"), 0o600)
+			}
+			removeA(t, n)
+			if got := modelIDs(n); got != "pkg-c" {
+				t.Errorf("models = %s", got)
+			}
+			if mode == "corrupt" {
+				if b, err := os.ReadFile(path + ".bad"); err != nil || string(b) != "{corrupt" {
+					t.Errorf("corrupt record not kept aside: %v %q", err, b)
+				}
+			}
+			n2, _ := New(p, config.Defaults(), creds, n.Log, "test")
+			n2.LoadInstalled()
+			if n2.slots["pkg-a"] != nil || n2.slots["pkg-c"] == nil || !strings.Contains(n2.rejected["pkg-a"], "not trusted") {
+				t.Errorf("after restart: slots %v rejected %v", n2.slots, n2.rejected)
+			}
+		})
+	}
+}
+
+// A quarantine move that fails leaves the package refused and shown in status.
+func TestFailedQuarantineMoveIsNotLoaded(t *testing.T) {
+	n, p, creds := twoKeyNode(t)
+	if err := os.WriteFile(pkg.QuarantineDir(p.Models()), []byte("in the way"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removeA(t, n)
+	if got := modelIDs(n); got != "pkg-c" {
+		t.Errorf("models = %s", got)
+	}
+	if _, err := os.Stat(filepath.Join(p.Models(), "pkg-a")); err != nil {
+		t.Fatalf("the failed move removed the package: %v", err)
+	}
+	if why := n.Status().Rejected["pkg-a"]; !strings.Contains(why, "quarantine failed") {
+		t.Errorf("status rejected = %v", n.Status().Rejected)
+	}
+	n2, _ := New(p, config.Defaults(), creds, n.Log, "test")
+	n2.LoadInstalled()
+	if n2.slots["pkg-a"] != nil {
+		t.Error("pkg-a loaded after restart")
+	}
+}
+
+// A trust update while a recipe installs: the package stops serving at once, unloading waits for the install.
+func TestTrustChangeDuringRecipeInstall(t *testing.T) {
+	n, _, _ := twoKeyNode(t)
+	n.enforceMu.Lock() // a recipe install is running
+	removeA(t, n)
+	if got := modelIDs(n); got != "pkg-c" {
+		t.Errorf("models while the install runs = %s", got)
+	}
+	if st, _, _ := n.Run(context.Background(), "pkg-a", "image/jpeg", []byte{1}); st != 503 {
+		t.Errorf("job while the install runs = %d", st)
+	}
+	n.mu.Lock()
+	still := n.slots["pkg-a"] != nil
+	n.mu.Unlock()
+	if !still {
+		t.Error("enforcement ran in the middle of the install")
+	}
+	n.enforceMu.Unlock()
+	for i := 0; i < 200; i++ {
+		n.mu.Lock()
+		gone := n.slots["pkg-a"] == nil
+		n.mu.Unlock()
+		if gone {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Error("pkg-a not unloaded after the install")
+}
+
+// A local edit of trust.json takes effect while the node runs.
+func TestTrustJSONEditReloads(t *testing.T) {
+	n, p, creds := twoKeyNode(t)
+	f := TrustFile{PairedAt: creds.PairedAt, State: trust.State{Keys: []trust.Key{pubKey(seedKey(200))}, Serial: 0}}
+	if err := config.WriteJSON(TrustPath(p), f); err != nil {
+		t.Fatal(err)
+	}
+	n.reloadTrust()
+	if ids := n.Keys.IDs(); len(ids) != 1 || ids[0] != pubKey(seedKey(200)).KeyID {
+		t.Fatalf("keys after the edit: %v", ids)
+	}
+	if got := modelIDs(n); got != "pkg-c" {
+		t.Errorf("models = %s", got)
+	}
+	if q := n.Status().Quarantined; len(q) != 1 || q[0].ID != "pkg-a" {
+		t.Errorf("quarantine = %+v", q)
+	}
+}
+
+// recipes.json from before the signer was kept: its tweaks are dropped and it is applied again when sent.
+func TestOldRecipeStateWithoutSigner(t *testing.T) {
+	n, _, _ := twoKeyNode(t)
+	n.saveRecipeState(recipeState{ID: "r", Version: 1, Status: "applied", At: time.Now(), Models: map[string]runtime.LoadOptions{"pkg-c": {Threads: 2}}})
+	n.enforceTrust()
+	if st := n.readRecipeState(); st.Models != nil || st.Status != "unknown-signer" {
+		t.Errorf("state = %+v", st)
+	}
+	if o := n.loadRecipeTweaks(); len(o) != 0 {
+		t.Errorf("tweaks = %v", o)
+	}
+}

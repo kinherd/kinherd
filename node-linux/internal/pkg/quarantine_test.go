@@ -42,3 +42,34 @@ func TestQuarantineTraversalVersion(t *testing.T) {
 		t.Errorf("ParseManifest accepted a path as version: %v", err)
 	}
 }
+
+// ClaimedKeyID reads exactly "keyId", as Load does: a "KEYID" next to it does not change the answer.
+func TestClaimedKeyIDExactField(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "p")
+	os.MkdirAll(dir, 0o700)
+	os.WriteFile(filepath.Join(dir, ManifestName), []byte(`{"version":"1","signature":{"keyId":"65b60673d6ed884b","sig":"AA==","KEYID":"0000000000000000"}}`), 0o600)
+	if kid, v := ClaimedKeyID(dir); kid != "65b60673d6ed884b" || v != "1" {
+		t.Errorf("claimed = %q %q", kid, v)
+	}
+	os.WriteFile(filepath.Join(dir, ManifestName), []byte(`{"version":"1","signature":{"keyId":"65b60673d6ed884b","keyId":"0000000000000000","sig":"AA=="}}`), 0o600)
+	if kid, _ := ClaimedKeyID(dir); kid != "" {
+		t.Errorf("duplicate key accepted: %q", kid)
+	}
+}
+
+// A package naming a key the node does not trust is refused, also without requireSignature.
+func TestUnknownKeyRefusedWithoutRequireSignature(t *testing.T) {
+	model, labels := []byte("m"), []byte("cat\n")
+	s, other := newSigner(t), newSigner(t)
+	dir := filepath.Join(t.TempDir(), "tiny")
+	os.MkdirAll(dir, 0o700)
+	os.WriteFile(filepath.Join(dir, ManifestName), s.sign(t, tinyManifest(model, labels)), 0o600)
+	os.WriteFile(filepath.Join(dir, "tiny.tflite"), model, 0o600)
+	os.WriteFile(filepath.Join(dir, "labels.txt"), labels, 0o600)
+	if _, err := Load(dir, other.keys, false); err == nil || !strings.Contains(err.Error(), "not trusted") {
+		t.Errorf("unknown key: %v", err)
+	}
+	if p, err := Load(dir, s.keys, false); err != nil || p.SignedBy == "" {
+		t.Errorf("trusted key: %v", err)
+	}
+}

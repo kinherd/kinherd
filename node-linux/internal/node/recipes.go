@@ -176,6 +176,8 @@ func httpBase(ws string) string {
 }
 
 func (n *Node) applyPendingRecipe() {
+	n.enforceMu.Lock() // no trust enforcement in the middle of an install (quarantine.go)
+	defer n.enforceMu.Unlock()
 	n.mu.Lock()
 	raw, send := n.pendingRc, n.recipeSend
 	n.pendingRc = nil
@@ -192,6 +194,9 @@ func (n *Node) applyPendingRecipe() {
 	_ = json.Unmarshal(b, &r)
 	n.setRecipeMsg(fmt.Sprintf("%s v%d applying", r.ID, r.Version))
 	status, notes, tweaks := n.apply(r)
+	if !n.Keys.Has(kid) { // the key was removed while it applied: never record it as applied
+		status, notes, tweaks = "revoked", fmt.Sprintf("signed by publisher key %s, which this node no longer trusts", kid), nil
+	}
 	n.Log.Info("recipe done", "id", r.ID, "version", r.Version, "status", status, "notes", notes)
 	if due := n.DueBenchmarks(false); len(due) > 0 {
 		_ = send(hub.Benchmark{Type: hub.TypeBenchmark, Results: due})
@@ -254,6 +259,16 @@ func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.
 		}
 		tweaks[m.ID] = o
 		n.install(p, o)
+		if p.SignedBy == "" || !n.Keys.Has(p.SignedBy) { // the key left while the model loaded
+			n.mu.Lock()
+			s := n.slots[m.ID]
+			delete(n.slots, m.ID)
+			n.mu.Unlock()
+			if s != nil {
+				n.unload(s)
+			}
+			return "failed", strings.Join(append(log, m.ID+": publisher key "+p.SignedBy+" is no longer trusted"), "; "), nil
+		}
 		n.mu.Lock()
 		s := n.slots[m.ID]
 		n.mu.Unlock()

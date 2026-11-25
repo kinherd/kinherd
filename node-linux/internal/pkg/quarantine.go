@@ -46,16 +46,15 @@ func ClaimedKeyID(dir string) (id, version string) {
 	if err != nil {
 		return "", ""
 	}
-	var m struct {
-		Version   string `json:"version"`
-		Signature struct {
-			KeyID string `json:"keyId"`
-		} `json:"signature"`
-	}
-	if json.Unmarshal(b, &m) != nil {
+	doc, err := trust.ParseObject(b) // strict, exact field names: what Load and Verify read
+	if err != nil {
 		return "", ""
 	}
-	return strings.ToLower(strings.TrimSpace(m.Signature.KeyID)), m.Version
+	version, _ = doc["version"].(string)
+	if sig, ok := doc["signature"].(map[string]any); ok {
+		id, _ = sig["keyId"].(string)
+	}
+	return strings.ToLower(strings.TrimSpace(id)), version
 }
 
 // Quarantine moves the package directory dir (<root>/<id>) into the quarantine and records why.
@@ -94,13 +93,13 @@ func Quarantine(root, dir, version, keyID, reason string, now time.Time) (Quaran
 }
 
 // QuarantineRevoked moves every package directory under root whose manifest claims a key in revoked into the
-// quarantine; it returns what it moved.
-func QuarantineRevoked(root string, revoked map[string]bool, reason string, now time.Time) ([]Quarantined, []error) {
+// quarantine; it returns what it moved and the directories it could not move (name → error).
+func QuarantineRevoked(root string, revoked map[string]bool, reason string, now time.Time) ([]Quarantined, map[string]string) {
 	if len(revoked) == 0 {
 		return nil, nil
 	}
 	var out []Quarantined
-	var errs []error
+	errs := map[string]string{}
 	ents, _ := os.ReadDir(root)
 	for _, e := range ents {
 		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
@@ -113,7 +112,7 @@ func QuarantineRevoked(root string, revoked map[string]bool, reason string, now 
 		}
 		q, err := Quarantine(root, dir, version, kid, reason, now)
 		if err != nil {
-			errs = append(errs, err)
+			errs[e.Name()] = err.Error()
 			continue
 		}
 		out = append(out, q)
@@ -154,13 +153,26 @@ type Revocations struct {
 	Revoked map[string]string `json:"revoked,omitempty"`
 }
 
+// ErrCorruptRecord: the record did not parse; it was kept aside as <path>.bad and a new one started.
+var ErrCorruptRecord = errors.New("publisher-keys.json is corrupt; kept aside as publisher-keys.json.bad")
+
 // UpdateRevocations compares the keyring with the last recorded trust, saves the result with save and returns
-// the revoked keys. The first call (no record) revokes nothing.
+// the keys newly or still revoked. It only decides which packages are moved to quarantine: whether a package
+// loads depends on the keyring alone. The first call (no record) revokes nothing.
 func UpdateRevocations(path string, keys *trust.Keyring, now time.Time, save func(string, any) error) (map[string]bool, error) {
 	var r Revocations
 	known := false
-	if b, err := os.ReadFile(path); err == nil && json.Unmarshal(b, &r) == nil {
-		known = true
+	var corrupt error
+	if b, err := os.ReadFile(path); err == nil {
+		if json.Unmarshal(b, &r) == nil {
+			known = true
+		} else {
+			r = Revocations{}
+			corrupt = ErrCorruptRecord
+			if err := os.Rename(path, path+".bad"); err != nil {
+				corrupt = fmt.Errorf("%w (%v)", ErrCorruptRecord, err)
+			}
+		}
 	}
 	cur := map[string]bool{}
 	for _, id := range keys.IDs() {
@@ -187,5 +199,8 @@ func UpdateRevocations(path string, keys *trust.Keyring, now time.Time, save fun
 	for id := range r.Revoked {
 		out[id] = true
 	}
-	return out, save(path, r)
+	if err := save(path, r); err != nil {
+		return out, err
+	}
+	return out, corrupt
 }

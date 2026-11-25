@@ -35,6 +35,22 @@ public class BuyerKeysTest {
         assertEquals("6f7eb76a2e2c3286b5bbebfe32a1bf20cb6bcd44d9cd60aabb6ff53df6e47a03",
                 Sealing.hex(BuyerKeys.deviceSeed(BuyerKeys.software(seed()), A)));
         assertEquals("ec327b6d9441be8dc61a60014aff0f9ecfd1dc8261869499eb143901c51ea27a", Sealing.hex(BuyerKeys.jobSeed(seed(), A, 3)));
+        assertEquals(466143L, BuyerKeys.phase(seed(), A));
+        assertEquals(264021L, BuyerKeys.phase(seed(), B));
+    }
+
+    /** Each buyer has its own phase: two buyers' iat and exp differ, within one period before the process start. */
+    @Test public void phasesDifferPerBuyer() throws Exception {
+        long start = clock.get();
+        BuyerKeys k = new BuyerKeys(BuyerKeys.software(seed()), clock::get, 0);
+        Sealing.JobKey a = Sealing.JobKey.parse(k.bundle(A)), b = Sealing.JobKey.parse(k.bundle(B));
+        assertFalse(a.iat == b.iat);
+        assertFalse(a.exp == b.exp);
+        for (Sealing.JobKey x : new Sealing.JobKey[]{a, b}) {
+            assertTrue(x.iat <= start && x.iat > start - BuyerKeys.PERIOD);
+            assertEquals(BuyerKeys.LIFETIME, x.exp - x.iat);
+            x.validate(start);
+        }
     }
 
     @Test public void buyersGetDistinctV2BundlesAndPinsSurvive() throws Exception {
@@ -60,7 +76,7 @@ public class BuyerKeysTest {
         assertNotNull(k.ring(A).jobPrivate(a0.kid));
         assertNull(k.ring(B).jobPrivate(a0.kid));
         assertNull(k.ring("Not-A-Pseudonym").jobPrivate(a0.kid));
-        clock.addAndGet(BuyerKeys.PERIOD + 3600);
+        clock.set(a0.iat + BuyerKeys.PERIOD + 3600);
         Sealing.JobKey a1 = Sealing.JobKey.parse(k.bundle(A));
         assertFalse(a0.kid.equals(a1.kid));
         assertEquals(a0.iat + BuyerKeys.PERIOD, a1.iat);

@@ -223,10 +223,26 @@ public class HubLinkSealedTest extends HubLinkTest {
             @Override public java.util.List<dev.kinherd.app.sched.RunStats> stats() { return java.util.List.of(); }
             @Override public NodeSealing sealing() { return keep; }
         }, timer, Runnable::run, 4, new Backoff(1_000, 60_000, () -> 0.0), now::get, "pixel-7-pro", "0.3", new JSONObject());
+        link.keyWork = Runnable::run; // answers computed inline, so the test sees them at once
         link.start();
         HubLinkTest.FakeSocket s = sockets.get(sockets.size() - 1);
         s.open();
         s.hub("{\"type\":\"welcome\",\"hub\":\"cell\",\"heartbeatSec\":30,\"node\":\"alice.tv\",\"sealAlias\":\"dev-abcdefghijklmnop\"}");
         return s;
+    }
+
+    /** jobKeyFor answers run on the link's bounded key executor, not on the socket thread. */
+    @Test public void jobKeyForRunsOffTheSocketThread() throws Exception {
+        HubLinkTest.FakeSocket s = perBuyerNode();
+        java.util.List<Runnable> queued = new java.util.ArrayList<>();
+        link.keyWork = queued::add;
+        int frames = s.sent.size();
+        s.hub(new JSONObject().put("type", "jobKeyFor").put("buyer", "aaaaaaaaaaaaaaaaaaaaaaaaaa").put("nonce", "bm9uY2U=").toString());
+        assertEquals(frames, s.sent.size()); // nothing computed on the socket thread
+        assertEquals(1, queued.size());
+        queued.get(0).run();
+        assertEquals("buyerJobKey", s.last().getString("type"));
+        java.util.concurrent.Executor real = HubLink.keyExecutor(); // the default drops beyond its queue instead of blocking
+        for (int i = 0; i < 200; i++) real.execute(() -> { try { Thread.sleep(1); } catch (InterruptedException ignored) { } });
     }
 }

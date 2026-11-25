@@ -23,7 +23,9 @@ import javax.crypto.spec.SecretKeySpec;
  * computed by {@link Secret} (a non-exportable Keystore HMAC key, or software for a node whose device key is a
  * software seed), and the X25519 job key of period p is HMAC-SHA256(job secret, "kinherd-buyer-job-v1" 0x00
  * pseudonym 0x00 p) with a job secret made fresh for this process, so a restart never reuses a job key (the replay
- * cache is per process). Period p starts at process start + p · 7 days and its key is valid 8 days. The same rules as
+ * cache is per process). Each buyer has its own phase ({@link #phase}, from the job secret), so the bundles' iat and
+ * exp have nothing in common between buyers: period p starts at process start − phase + p · 7 days and its key is
+ * valid 8 days. The same rules as
  * the Go reference ({@code server/sealing/buyer.go}); at most {@code max} buyers' keys are cached.
  */
 public final class BuyerKeys {
@@ -50,6 +52,7 @@ public final class BuyerKeys {
     private final LinkedHashMap<String, Keys> cache;
 
     private static final class Keys {
+        long origin; // start of period 0: the process start minus the buyer's phase
         Sealing.DeviceSigner dev;
         long period = -1;
         byte[] cur, prev;
@@ -85,21 +88,31 @@ public final class BuyerKeys {
         return hmacSha256(jobSecret, Sealing.utf8("kinherd-buyer-job-v1\0" + buyer + "\0" + period));
     }
 
-    private long period(long now) { return now < start ? 0 : (now - start) / PERIOD; }
+    /**
+     * The buyer's period offset in seconds: the first 8 bytes of HMAC-SHA256(job secret, "kinherd-buyer-phase-v1" 0x00
+     * pseudonym) as an unsigned big-endian integer, modulo {@link #PERIOD}.
+     */
+    static long phase(byte[] jobSecret, String buyer) throws GeneralSecurityException {
+        byte[] h = hmacSha256(jobSecret, Sealing.utf8("kinherd-buyer-phase-v1\0" + buyer));
+        return Long.remainderUnsigned(java.nio.ByteBuffer.wrap(h, 0, 8).getLong(), PERIOD);
+    }
+
+    private static long period(long origin, long now) { return now < origin ? 0 : (now - origin) / PERIOD; }
 
     private Keys entry(String buyer) throws GeneralSecurityException {
         if (!validBuyer(buyer)) throw new GeneralSecurityException("malformed buyer pseudonym");
-        long p = period(nowSec.getAsLong());
         Keys e = cache.get(buyer);
         if (e == null) {
             e = new Keys();
             e.dev = Sealing.ed25519Signer(deviceSeed(secret, buyer));
+            e.origin = start - phase(jobSecret, buyer);
             cache.put(buyer, e);
         }
+        long p = period(e.origin, nowSec.getAsLong());
         if (e.period != p) {
             e.cur = jobSeed(jobSecret, buyer, p);
             e.prev = p > 0 ? jobSeed(jobSecret, buyer, p - 1) : null;
-            long iat = start + p * PERIOD;
+            long iat = e.origin + p * PERIOD;
             e.bundle = Sealing.signJobKey(2, Sealing.x25519Public(e.cur), e.dev, iat, iat + LIFETIME);
             e.period = p;
         }
@@ -142,7 +155,7 @@ public final class BuyerKeys {
                 try { e = entry(buyer); } catch (GeneralSecurityException ex) { return null; }
                 long now = nowSec.getAsLong();
                 if (kid.equals(Sealing.keyId(Sealing.x25519Public(e.cur)))) return e.cur;
-                if (e.prev != null && now < start + (e.period - 1) * PERIOD + LIFETIME && kid.equals(Sealing.keyId(Sealing.x25519Public(e.prev)))) return e.prev;
+                if (e.prev != null && now < e.origin + (e.period - 1) * PERIOD + LIFETIME && kid.equals(Sealing.keyId(Sealing.x25519Public(e.prev)))) return e.prev;
                 return null;
             }
         };

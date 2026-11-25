@@ -167,6 +167,22 @@ public final class HubLink {
     private final Backend backend;
     private final Timer timer;
     private final Executor jobs;
+    /**
+     * Where jobKeyFor answers are computed (a key derivation and a signature each): one daemon thread with a queue of
+     * 64, further requests dropped (the hub times them out and asks again later), never the socket thread.
+     */
+    Executor keyWork = keyExecutor();
+
+    static Executor keyExecutor() {
+        java.util.concurrent.ThreadPoolExecutor x = new java.util.concurrent.ThreadPoolExecutor(1, 1, 30, java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<>(64), r -> {
+                    Thread t = new Thread(r, "aigw-buyer-keys");
+                    t.setDaemon(true);
+                    return t;
+                }, new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
+        x.allowCoreThreadTimeOut(true);
+        return x;
+    }
     private final int maxInFlight;
     private final Backoff backoff;
     private final Clock clock;
@@ -477,7 +493,11 @@ public final class HubLink {
             hub = hubName;
         }
         if (b == null) return;
-        s.send(b.answer(hub, f.buyer, f.nonce)); // derives an Ed25519 key and signs: fast enough for the socket thread
+        keyWork.execute(() -> {
+            String a = b.answer(hub, f.buyer, f.nonce); // derives an Ed25519 key and signs
+            synchronized (this) { if (s != socket) return; } // the connection changed meanwhile: the hub has forgotten it
+            s.send(a);
+        });
     }
 
     private void welcome(Socket s, NodeProtocol.Welcome w) {

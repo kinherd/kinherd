@@ -14,19 +14,23 @@ import (
 	"sync"
 
 	"kinherd.dev/hub/server/internal/recipe"
+	"kinherd.dev/hub/server/internal/signing"
 	"kinherd.dev/hub/server/internal/trustupdate"
 )
 
-// The hub's effective publisher trust (docs/RECIPES.md, *When a key is removed*): the configured keys
-// (trust.publisherKeys / AIGW_PUBLISHER_KEYS, trust.devKey) plus the keys the stored trust chain adds, minus the
-// keys it removes, the chain applied in serial order. A key that was configured once and is not any more stays
-// untrusted even when the chain adds it (the configuration is the owner's choice); the keys ever configured are
-// kept in the store (meta "publisher_keys_configured"), next to the chain they qualify.
+// The hub's effective publisher trust (docs/RECIPES.md, *When a key is removed*): the stored trust chain replayed
+// with trustupdate.Apply, in serial order, from the keys ever configured (trust.publisherKeys /
+// AIGW_PUBLISHER_KEYS, trust.devKey), so every update counts only when keys trusted at that point signed it, with
+// the threshold of that point. From the result, keys that were configured once and are not any more are dropped
+// (the configuration is the owner's choice, also over a key the chain adds); keys configured now that the chain
+// never removed are trusted. The keys ever configured (keyId → public key) are kept in the store (meta
+// "publisher_keys_configured"), next to the chain they qualify.
 //
 // s.keys holds this set and is what every verifier uses (package and release uploads, recipes), so what an
 // untrusted key signed is not served, pushed, matched or accepted; it stays in the store, flagged on the admin
-// pages. A stored chain row that no longer parses fails closed: no key added after it counts, and the removals of
-// every row that parses still apply.
+// pages. The replay stops at the first stored update that does not parse or apply: no key it or a later update
+// adds counts, the removals of every later update that parses still apply, the admin API and the overview page
+// report it, and new updates are refused until it is fixed.
 //
 // <dataDir>/publisher-keys.json records the last effective set only to log which keys were newly removed.
 
@@ -34,7 +38,8 @@ const metaConfigured = "publisher_keys_configured"
 
 type trustStatus struct {
 	mu       sync.RWMutex
-	chainErr string // a stored update that does not parse
+	chainErr string            // a stored update that does not parse or apply
+	state    trustupdate.State // the replayed chain, keys = the effective set: what the next update is checked against
 }
 
 func revocationsPath(dataDir string) string { return filepath.Join(dataDir, "publisher-keys.json") }
@@ -42,53 +47,18 @@ func revocationsPath(dataDir string) string { return filepath.Join(dataDir, "pub
 // keyRevoked reports whether kid (a signer) is outside the effective trusted set.
 func (s *Server) keyRevoked(kid string) bool { return kid != "" && !s.keys.Has(kid) }
 
-// trustChainError is the reason the stored chain is not fully readable, or "".
+// trustChainError is the reason the stored chain is not fully usable, or "".
 func (s *Server) trustChainError() string {
 	s.trust.mu.RLock()
 	defer s.trust.mu.RUnlock()
 	return s.trust.chainErr
 }
 
-// effectiveTrust computes the trusted set from the configured keys, the configuration history and the stored
-// chain. It returns the set and the chain error, if any.
-func effectiveTrust(cfgKeys map[string]ed25519.PublicKey, everConfigured map[string]bool, rows []trustRow) (map[string]ed25519.PublicKey, string) {
-	sort.Slice(rows, func(i, j int) bool { return rows[i].serial < rows[j].serial })
-	added := map[string]ed25519.PublicKey{}
-	removed := map[string]bool{}
-	chainErr := ""
-	for _, r := range rows {
-		u, err := trustupdate.Parse([]byte(r.doc))
-		if err != nil {
-			if chainErr == "" {
-				chainErr = fmt.Sprintf("stored trust update %d does not parse (%v): keys added from it on are not trusted", r.serial, err)
-			}
-			continue
-		}
-		if chainErr == "" {
-			for id, pub := range trustupdate.KeyMap(u.Add) {
-				added[id] = pub
-				delete(removed, id)
-			}
-		}
-		for _, id := range u.Remove {
-			removed[id] = true
-			delete(added, id)
-		}
-	}
-	out := map[string]ed25519.PublicKey{}
-	for id, pub := range cfgKeys {
-		out[id] = pub
-	}
-	for id, pub := range added {
-		if everConfigured[id] && cfgKeys[id] == nil {
-			continue // configured once, removed from the configuration: final until configured again
-		}
-		out[id] = pub
-	}
-	for id := range removed {
-		delete(out, id)
-	}
-	return out, chainErr
+// trustState is the replayed chain with the effective keys (for checking the next update).
+func (s *Server) trustState() trustupdate.State {
+	s.trust.mu.RLock()
+	defer s.trust.mu.RUnlock()
+	return s.trust.state
 }
 
 type trustRow struct {
@@ -96,42 +66,111 @@ type trustRow struct {
 	doc    string
 }
 
+func toKeys(m map[string]ed25519.PublicKey) []trustupdate.Key {
+	out := make([]trustupdate.Key, 0, len(m))
+	for _, id := range sortedIDs(m) {
+		out = append(out, trustupdate.Key{KeyID: id, PublicKey: signing.EncodePublic(m[id])})
+	}
+	return out
+}
+
+// effectiveTrust replays rows from the ever-configured keys and applies the configuration. It returns the replayed
+// state (keys = the effective set) and the reason the replay stopped, if it did.
+func effectiveTrust(cfgKeys, everConfigured map[string]ed25519.PublicKey, rows []trustRow) (trustupdate.State, string) {
+	sort.Slice(rows, func(i, j int) bool { return rows[i].serial < rows[j].serial })
+	base := map[string]ed25519.PublicKey{}
+	for id, pub := range everConfigured {
+		base[id] = pub
+	}
+	for id, pub := range cfgKeys {
+		base[id] = pub
+	}
+	st := trustupdate.State{Keys: toKeys(base)}
+	chainErr := ""
+	removed := map[string]bool{} // by the chain: also after a stop
+	for _, r := range rows {
+		u, err := trustupdate.Parse([]byte(r.doc))
+		if err != nil {
+			if chainErr == "" {
+				chainErr = fmt.Sprintf("stored trust update %d does not parse (%v)", r.serial, err)
+			}
+			continue
+		}
+		if chainErr == "" {
+			next, ch, err := trustupdate.Apply(st, u, u.NotBefore) // as of its own time: it was checked when stored
+			if err == nil {
+				for _, id := range ch.Removed {
+					removed[id] = true
+				}
+				for _, id := range ch.Added {
+					delete(removed, id)
+				}
+				st = next
+				continue
+			}
+			chainErr = fmt.Sprintf("stored trust update %d does not apply (%v)", r.serial, err)
+		}
+		for _, id := range u.Remove {
+			removed[id] = true
+		}
+	}
+	if chainErr != "" {
+		chainErr += ": no key it or a later update adds is trusted, their removals still apply"
+	}
+	eff := map[string]ed25519.PublicKey{}
+	for id, pub := range trustupdate.KeyMap(st.Keys) {
+		if everConfigured[id] != nil && cfgKeys[id] == nil {
+			continue // configured once, removed from the configuration: final until configured again
+		}
+		eff[id] = pub
+	}
+	for id, pub := range cfgKeys {
+		if !removed[id] {
+			eff[id] = pub
+		}
+	}
+	for id := range removed {
+		delete(eff, id)
+	}
+	st.Keys = toKeys(eff)
+	return st, chainErr
+}
+
 // refreshTrust recomputes the effective set and makes s.keys hold it. It returns the keys newly removed.
 func (s *Server) refreshTrust() []string {
-	ever := map[string]bool{}
+	ever := map[string]ed25519.PublicKey{}
+	known := true
 	if v := s.st.Meta(metaConfigured); v != "" {
-		var ids []string
-		if err := json.Unmarshal([]byte(v), &ids); err != nil {
+		var rec map[string]string
+		if err := json.Unmarshal([]byte(v), &rec); err != nil {
 			slog.Error("the record of configured publisher keys is unreadable; keys added by trust updates are not trusted", "err", err)
-			ever = nil // fail closed: no chain-added key counts
+			known = false
 		}
-		for _, id := range ids {
-			if ever != nil {
-				ever[id] = true
+		for id, b := range rec {
+			if pub, err := signing.ParsePublic(b); err == nil && signing.KeyID(pub) == id {
+				ever[id] = pub
 			}
 		}
 	}
-	if ever != nil {
+	if known {
 		changed := false
-		for id := range s.cfgKeys {
-			if !ever[id] {
-				ever[id], changed = true, true
+		for id, pub := range s.cfgKeys {
+			if ever[id] == nil {
+				ever[id], changed = pub, true
 			}
 		}
 		if changed {
-			ids := make([]string, 0, len(ever))
-			for id := range ever {
-				ids = append(ids, id)
+			rec := map[string]string{}
+			for id, pub := range ever {
+				rec[id] = signing.EncodePublic(pub)
 			}
-			sort.Strings(ids)
-			b, _ := json.Marshal(ids)
+			b, _ := json.Marshal(rec)
 			if err := s.st.SetMeta(metaConfigured, string(b)); err != nil {
 				slog.Error("cannot record the configured publisher keys; keys added by trust updates are not trusted", "err", err)
-				ever = nil
+				known = false
 			}
 		}
 	}
-	var rows []trustRow
 	stored, err := s.st.TrustUpdates()
 	if err != nil { // fail closed: keep what is trusted now (nothing at start)
 		slog.Error("loading trust updates failed; publisher trust unchanged", "err", err)
@@ -140,26 +179,25 @@ func (s *Server) refreshTrust() []string {
 		s.trust.mu.Unlock()
 		return nil
 	}
+	var rows []trustRow
 	for _, r := range stored {
 		rows = append(rows, trustRow{serial: r.Serial, doc: r.Doc})
 	}
-	cfg := s.cfgKeys
-	if ever == nil { // the history is unknown: treat every chain-added key as removed from the configuration
-		ever = map[string]bool{}
-		for _, r := range rows {
-			if u, err := trustupdate.Parse([]byte(r.doc)); err == nil {
-				for _, k := range u.Add {
-					ever[k.KeyID] = true
-				}
+	st, chainErr := effectiveTrust(s.cfgKeys, ever, rows)
+	eff := trustupdate.KeyMap(st.Keys)
+	if !known { // the history is unknown: no key the chain added counts
+		for id := range eff {
+			if s.cfgKeys[id] == nil {
+				delete(eff, id)
 			}
 		}
+		st.Keys = toKeys(eff)
 	}
-	eff, chainErr := effectiveTrust(cfg, ever, rows)
 	if chainErr != "" {
 		slog.Error("publisher trust: "+chainErr, "trusted", strings.Join(sortedIDs(eff), ","))
 	}
 	s.trust.mu.Lock()
-	s.trust.chainErr = chainErr
+	s.trust.chainErr, s.trust.state = chainErr, st
 	s.trust.mu.Unlock()
 	before := s.keys.Keys()
 	s.keys.Set(eff)

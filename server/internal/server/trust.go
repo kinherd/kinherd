@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -64,6 +65,17 @@ func (s *Server) addTrustUpdate(body []byte) (*trustupdate.Update, int, error) {
 	}
 	chain, _ := s.trustChain()
 	if err := trustupdate.CheckNext(chain, trustupdate.KeyMap(s.publishersKeys()), u, time.Now()); err != nil {
+		return nil, 0, err
+	}
+	// what a node does with it: signers trusted now, threshold met (revoked.go replays the chain the same way)
+	if e := s.trustChainError(); e != "" {
+		return nil, 0, fmt.Errorf("%w: the stored chain is broken (%s); fix it before adding updates", trustupdate.ErrGap, e)
+	}
+	at := time.Now()
+	if at.Before(u.NotBefore) {
+		at = u.NotBefore // stored ahead of its time; it applies from notBefore on
+	}
+	if _, _, err := trustupdate.Apply(s.trustState(), u, at); err != nil {
 		return nil, 0, err
 	}
 	signers, _ := u.Signers(trustupdate.KeyMap(allKeys(chain, s.publishersKeys())))
@@ -169,9 +181,11 @@ func (s *Server) adminTrust(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 201, map[string]any{"update": map[string]any{"serial": u.Serial, "prev": u.Prev}, "pushedTo": pushed})
 		case errors.Is(err, store.ErrTrustSerialExists), errors.Is(err, trustupdate.ErrGap):
 			apierr.Write(w, apierr.Conflict, err.Error())
-		case errors.Is(err, trustupdate.ErrUnsigned), errors.Is(err, trustupdate.ErrBadSig), errors.Is(err, trustupdate.ErrUntrusted):
+		case errors.Is(err, trustupdate.ErrUnsigned), errors.Is(err, trustupdate.ErrBadSig), errors.Is(err, trustupdate.ErrUntrusted),
+			errors.Is(err, trustupdate.ErrSelfSigned), errors.Is(err, trustupdate.ErrThreshold):
 			apierr.Write(w, apierr.Forbidden, err.Error())
-		case errors.Is(err, trustupdate.ErrInvalid), errors.Is(err, trustupdate.ErrExpired):
+		case errors.Is(err, trustupdate.ErrInvalid), errors.Is(err, trustupdate.ErrExpired), errors.Is(err, trustupdate.ErrEmptyResult),
+			errors.Is(err, trustupdate.ErrStale):
 			apierr.Write(w, apierr.BadRequest, err.Error())
 		default:
 			slog.Error("storing trust update failed", "err", err)

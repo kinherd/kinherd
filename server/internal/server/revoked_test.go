@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/recipe"
@@ -230,5 +231,59 @@ func trustSeedKeys(c *config.Config) {
 		if k, err := signing.ParsePublic(b); err == nil {
 			c.PublisherKeys = append(c.PublisherKeys, k)
 		}
+	}
+}
+
+// A stored update counts only if keys trusted at that point signed it: one written behind the hub's back, signed
+// by a key the chain never trusted, adds nothing, and the hub refuses further updates until the chain is fixed.
+func TestStoredUpdateSignedByUntrustedKeyAddsNothing(t *testing.T) {
+	oldPriv, trustOld := publisher(t)
+	e := newEnv(t, trustOld)
+	_, strayPriv, _ := signing.GenerateKey()
+	xPub, _, _ := signing.GenerateKey()
+	x := trustupdate.Key{KeyID: signing.KeyID(xPub), PublicKey: signing.EncodePublic(xPub)}
+	u1 := trustDoc(t, 1, 0, []trustupdate.Key{x}, nil, []byte(signing.EncodePrivate(strayPriv)))
+	if err := e.st.AddTrustUpdate(store.TrustUpdate{Serial: 1, Prev: 0, Doc: string(u1)}); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.refreshTrust()
+	if e.srv.keys.Has(x.KeyID) || !e.srv.keys.Has(signing.KeyID(oldPriv.Public().(ed25519.PublicKey))) {
+		t.Fatalf("trusted after a forged row: %v", e.srv.keys.IDs())
+	}
+	if e.srv.trustChainError() == "" {
+		t.Error("forged row not reported")
+	}
+	yPub, _, _ := signing.GenerateKey()
+	y := trustupdate.Key{KeyID: signing.KeyID(yPub), PublicKey: signing.EncodePublic(yPub)}
+	if r := e.do("POST", "/v1/admin/trust", adminKey, trustDoc(t, 2, 1, []trustupdate.Key{y}, nil, []byte(signing.EncodePrivate(oldPriv)))); r.status == 201 {
+		t.Errorf("update accepted on a broken chain: %s", r.body)
+	}
+}
+
+// Uploads are checked as a node applies them: with threshold 2, one trusted signature is refused.
+func TestTrustUploadThreshold(t *testing.T) {
+	aPriv, trustA := publisher(t)
+	bPriv, trustB := publisher(t)
+	e := newEnv(t, func(c *config.Config) { trustA(c); trustB(c) })
+	a, b := []byte(signing.EncodePrivate(aPriv)), []byte(signing.EncodePrivate(bPriv))
+	cPub, _, _ := signing.GenerateKey()
+	c := trustupdate.Key{KeyID: signing.KeyID(cPub), PublicKey: signing.EncodePublic(cPub)}
+	doc := trustupdate.New(1, 0, time.Now().Add(-time.Minute), time.Now().Add(24*time.Hour), []trustupdate.Key{c}, nil, 2, "t")
+	priv, _ := signing.ParsePrivate(string(a))
+	_, _ = trustupdate.Sign(doc, priv)
+	u1, _ := signing.Canonical(doc)
+	if r := e.do("POST", "/v1/admin/trust", adminKey, u1); r.status != 201 {
+		t.Fatalf("u1: %d %s", r.status, r.body)
+	}
+	dPub, _, _ := signing.GenerateKey()
+	d := trustupdate.Key{KeyID: signing.KeyID(dPub), PublicKey: signing.EncodePublic(dPub)}
+	if r := e.do("POST", "/v1/admin/trust", adminKey, trustDoc(t, 2, 1, []trustupdate.Key{d}, nil, a)); r.status != 403 {
+		t.Errorf("one signature under threshold 2: %d %s", r.status, r.body)
+	}
+	if r := e.do("POST", "/v1/admin/trust", adminKey, trustDoc(t, 2, 1, []trustupdate.Key{d}, nil, a, b)); r.status != 201 {
+		t.Errorf("two signatures: %d %s", r.status, r.body)
+	}
+	if !e.srv.keys.Has(d.KeyID) || !e.srv.keys.Has(c.KeyID) {
+		t.Errorf("keys: %v", e.srv.keys.IDs())
 	}
 }

@@ -294,33 +294,49 @@ func TestFarFutureUpdateRefusedAndTimerClamp(t *testing.T) {
 	}
 }
 
-// An update waits for every earlier one: while update 1 is pending, a due update 2 does nothing yet.
-func TestLaterUpdateWaitsForPendingOne(t *testing.T) {
+// Past a pending update, a later due update's removals apply at once when signed by enough keys of the due-only
+// state; a key the pending update adds never counts; adds wait until every earlier update is due.
+func TestRemovalPastPendingUpdate(t *testing.T) {
 	aPriv, trustA := publisher(t)
-	keepPriv, trustKeep := publisher(t)
-	e := newEnv(t, func(c *config.Config) { trustA(c); trustKeep(c) })
-	nPub, _, _ := signing.GenerateKey()
-	mPub, _, _ := signing.GenerateKey()
-	up := func(serial, prev int64, nb time.Time, add []trustupdate.Key, rm []string) {
-		doc := trustupdate.New(serial, prev, nb, time.Now().Add(48*time.Hour), add, rm, 0, "t")
-		trustupdate.Sign(doc, aPriv)
+	bPriv, trustB := publisher(t)
+	e := newEnv(t, func(c *config.Config) { trustA(c); trustB(c) })
+	kPub, kPriv, _ := signing.GenerateKey()
+	mPub, mPriv, _ := signing.GenerateKey()
+	zPub, _, _ := signing.GenerateKey()
+	up := func(serial, prev int64, nb time.Time, add []trustupdate.Key, rm []string, by ed25519.PrivateKey) {
+		t.Helper()
+		doc := trustupdate.New(serial, prev, nb, time.Now().Add(10*24*time.Hour), add, rm, 0, "t")
+		trustupdate.Sign(doc, by)
 		b, _ := signing.Canonical(doc)
 		if r := e.do("POST", "/v1/admin/trust", adminKey, b); r.status != 201 {
 			t.Fatalf("u%d: %d %s", serial, r.status, r.body)
 		}
 	}
-	up(1, 0, time.Now().Add(time.Hour), []trustupdate.Key{keyOf(nPub)}, nil)                                         // pending
-	up(2, 1, time.Now().Add(-time.Minute), []trustupdate.Key{keyOf(mPub)}, []string{signing.KeyID(pubOf(keepPriv))}) // due
-	if !e.srv.keys.Has(signing.KeyID(pubOf(keepPriv))) || e.srv.keys.Has(signing.KeyID(nPub)) || e.srv.keys.Has(signing.KeyID(mPub)) {
-		t.Errorf("an update applied while an earlier one is pending: %v", e.srv.keys.IDs())
+	kID, mID, zID := signing.KeyID(kPub), signing.KeyID(mPub), signing.KeyID(zPub)
+	up(1, 0, time.Now().Add(-time.Minute), []trustupdate.Key{keyOf(kPub)}, nil, aPriv)   // K added, due
+	up(2, 1, time.Now().Add(5*24*time.Hour), []trustupdate.Key{keyOf(mPub)}, nil, kPriv) // by K, pending
+	if !e.srv.keys.Has(kID) || e.srv.keys.Has(mID) {
+		t.Fatalf("before: %v", e.srv.keys.IDs())
+	}
+	// (b) signed only by M, which the pending update 2 would add: its removal does not apply
+	up(3, 2, time.Now().Add(-time.Minute), nil, []string{kID}, mPriv)
+	if !e.srv.keys.Has(kID) {
+		t.Error("a key a pending update adds signed a removal")
+	}
+	// (a) signed by the other configured key B: K is untrusted at once; (c) its add of Z waits
+	up(4, 3, time.Now().Add(-time.Minute), []trustupdate.Key{keyOf(zPub)}, []string{kID}, bPriv)
+	if e.srv.keys.Has(kID) {
+		t.Error("the removal waited for the pending update")
+	}
+	if e.srv.keys.Has(zID) || e.srv.keys.Has(mID) {
+		t.Errorf("adds applied before every earlier update is due: %v", e.srv.keys.IDs())
 	}
 	rows, _ := e.st.TrustUpdates()
 	var tr []trustRow
 	for _, r := range rows {
 		tr = append(tr, trustRow{serial: r.Serial, doc: r.Doc})
 	}
-	rp := replayChain(e.srv.cfgKeys, nil, tr, time.Now().Add(2*time.Hour), 0) // once update 1 is due, both apply
-	if rp.eff[signing.KeyID(pubOf(keepPriv))] != nil || rp.eff[signing.KeyID(nPub)] == nil || rp.eff[signing.KeyID(mPub)] == nil {
+	if rp := replayChain(e.srv.cfgKeys, nil, tr, time.Now().Add(6*24*time.Hour), 0); rp.eff[zID] == nil || rp.eff[kID] != nil {
 		t.Errorf("once due: %v", sortedIDs(rp.eff))
 	}
 }
@@ -351,39 +367,61 @@ func TestDroppedKeyNeverSigns(t *testing.T) {
 	}
 }
 
-// Upgrade: an existing chain, no record and no marker: the record is initialised from the configuration, without
-// a chainError. Marker present but record missing: configured keys only, and a reset lists what it will trust;
-// an unreadable record is not reset.
-func TestRecordUpgradeAndMarker(t *testing.T) {
+// Upgrade, or a lost row: with stored trust updates and no record, only configured keys are trusted and it is
+// reported until an admin starts the record once; it is never started again on its own.
+func TestRecordUpgradeNeedsOneReset(t *testing.T) {
 	aPriv, trustA := publisher(t)
 	e := newEnv(t, trustA)
 	nPub, _, _ := signing.GenerateKey()
 	if r := e.do("POST", "/v1/admin/trust", adminKey, trustDoc(t, 1, 0, []trustupdate.Key{keyOf(nPub)}, nil, []byte(signing.EncodePrivate(aPriv)))); r.status != 201 {
 		t.Fatalf("u1: %d %s", r.status, r.body)
 	}
-	marker := e.srv.recordMarker()
-	os.Remove(marker)
 	e.st.DeleteMeta(metaConfigured) // a hub from before this version, with one chain row
-	e.srv.refreshTrust()
-	if !e.srv.keys.Has(signing.KeyID(nPub)) || e.srv.trustChainError() != "" {
-		t.Fatalf("upgrade: %v %q", e.srv.keys.IDs(), e.srv.trustChainError())
-	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("marker not written: %v", err)
-	}
-	e.st.DeleteMeta(metaConfigured) // the record is lost later
-	e.srv.refreshTrust()
-	if e.srv.keys.Has(signing.KeyID(nPub)) || !strings.Contains(e.srv.trustChainError(), "missing") {
-		t.Fatalf("lost record: %v %q", e.srv.keys.IDs(), e.srv.trustChainError())
+	for i := 0; i < 2; i++ {        // and it stays so across refreshes (restarts)
+		e.srv.refreshTrust()
+		if e.srv.keys.Has(signing.KeyID(nPub)) || !strings.Contains(e.srv.trustChainError(), "missing") {
+			t.Fatalf("no record: %v %q", e.srv.keys.IDs(), e.srv.trustChainError())
+		}
 	}
 	r := e.do("POST", "/v1/admin/trust/repair", adminKey, []byte(`{"resetConfiguredRecord":true}`))
 	if r.status != 200 || !strings.Contains(string(r.body), signing.KeyID(nPub)) {
-		t.Errorf("reset: %d %s", r.status, r.body)
+		t.Fatalf("reset: %d %s", r.status, r.body)
+	}
+	if !e.srv.keys.Has(signing.KeyID(nPub)) || e.srv.trustChainError() != "" {
+		t.Errorf("after the reset: %v %q", e.srv.keys.IDs(), e.srv.trustChainError())
 	}
 	e.st.SetMeta(metaConfigured, "{bad")
 	e.srv.refreshTrust()
 	if r := e.do("POST", "/v1/admin/trust/repair", adminKey, []byte(`{"resetConfiguredRecord":true}`)); r.status != 409 {
 		t.Errorf("reset of an unreadable record: %d", r.status)
+	}
+}
+
+// A row that only claims a dropped key's keyId (its signature does not verify) is damage, and repairable.
+func TestClaimedDroppedSignerIsDamage(t *testing.T) {
+	aPriv, trustA := publisher(t)
+	e := newEnv(t, trustA)
+	xPub, _, _ := signing.GenerateKey()
+	_, strayPriv, _ := signing.GenerateKey()
+	if r := e.do("POST", "/v1/admin/trust", adminKey, trustDoc(t, 1, 0, []trustupdate.Key{keyOf(xPub)}, nil, []byte(signing.EncodePrivate(aPriv)))); r.status != 201 {
+		t.Fatalf("u1: %d %s", r.status, r.body)
+	}
+	restartWith(e, pubOf(aPriv), xPub)
+	restartWith(e, pubOf(aPriv)) // X dropped
+	yPub, _, _ := signing.GenerateKey()
+	doc := trustupdate.New(2, 1, time.Now().Add(-time.Minute), time.Now().Add(24*time.Hour), []trustupdate.Key{keyOf(yPub)}, nil, 0, "forged")
+	trustupdate.Sign(doc, strayPriv)
+	doc[trustupdate.SigField].([]any)[0].(map[string]any)["keyId"] = signing.KeyID(xPub) // claims X, signed by another key
+	b, _ := signing.Canonical(doc)
+	if err := e.st.AddTrustUpdate(store.TrustUpdate{Serial: 2, Prev: 1, Doc: string(b)}); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.refreshTrust()
+	if e.srv.keys.Has(signing.KeyID(yPub)) {
+		t.Fatal("forged row added a key")
+	}
+	if r := e.do("POST", "/v1/admin/trust/repair", adminKey, []byte(`{"fromSerial":2}`)); r.status != 200 {
+		t.Errorf("repair of a forged row: %d %s", r.status, r.body)
 	}
 }
 

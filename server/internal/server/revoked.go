@@ -135,7 +135,7 @@ func replayChain(cfgKeys map[string]ed25519.PublicKey, drop map[string]bool, row
 			}
 			continue
 		}
-		rawOK := false
+		rawBefore, rawOK := raw, false
 		if next, _, rerr := trustupdate.Apply(raw, u, u.NotBefore); rerr == nil {
 			raw, rawOK = next, true
 		} else if validRemover(u, raw) { // e.g. its adds would exceed limits: its removals still count
@@ -152,12 +152,27 @@ func replayChain(cfgKeys map[string]ed25519.PublicKey, drop map[string]bool, row
 			continue
 		}
 		due := r.serial <= appliedBefore || !now.Add(trustupdate.ClockSkew).Before(u.NotBefore)
+		if pending && due && validRemover(u, stripped(effState, drop)) {
+			// past a pending update: removals now, when signed by enough keys of the due-only state (never a key
+			// a pending update adds), so a future-dated update cannot delay a revocation; adds wait
+			gone := map[string]bool{}
+			for _, id := range u.Remove {
+				removedLater[id], gone[id] = true, true
+			}
+			effState = stripped(effState, gone)
+		}
 		next, _, aerr := trustupdate.Apply(stripped(rp.full, drop), u, u.NotBefore) // as of its own time: it was checked when stored
 		if aerr != nil {
-			byDropped := false // signed by a key the configuration dropped: the stop is the configuration's doing
-			for _, id := range u.SignerIDs() {
-				byDropped = byDropped || drop[id]
+			// signed (verifiably, with its public key from the stored chain) by a key the configuration dropped: the
+			// stop is the configuration's doing; a row that only claims such a keyId is damaged
+			dropped := map[string]ed25519.PublicKey{}
+			for id, pub := range trustupdate.KeyMap(rawBefore.Keys) {
+				if drop[id] {
+					dropped[id] = pub
+				}
 			}
+			sigs, serr := u.Signers(dropped)
+			byDropped := serr == nil && len(sigs) > 0
 			rp.stop, rp.stopAt = fmt.Sprintf("stored trust update %d does not apply (%v)", r.serial, aerr), r.serial
 			rp.stopDamage = !rawOK && !byDropped // no key the stored chain held signed it: a damaged row
 			if rawOK {
@@ -172,7 +187,7 @@ func replayChain(cfgKeys map[string]ed25519.PublicKey, drop map[string]bool, row
 			effState, rp.applied = rp.full, r.serial
 			continue
 		}
-		pending = true // not due yet: it, and every later update (removals too), wait
+		pending = true // not due yet: it and the adds of every later update wait (removals: see above)
 		if !due && (rp.nextDue.IsZero() || u.NotBefore.Before(rp.nextDue)) {
 			rp.nextDue = u.NotBefore
 		}
@@ -195,29 +210,20 @@ func timerDelay(due, now time.Time) time.Duration {
 	return min(d, 24*time.Hour)
 }
 
-func (s *Server) recordMarker() string {
-	if s.cfg.DataDir == "" {
-		return ""
-	}
-	return filepath.Join(s.cfg.DataDir, "trust-record-initialised")
-}
-
 // recordState is how the record of configured keys stands.
 type recordState int
 
 const (
 	recordOK      recordState = iota
-	recordMissing             // initialised once (marker present), the row is gone now
+	recordMissing             // no row while trust updates are stored
 	recordBad                 // the row cannot be read or parsed
 )
 
-// configuredRecord reads the record of keys ever configured. The first start of this version (no marker, no record)
-// initialises it from the configuration and writes the marker in the data directory, outside the database.
-func (s *Server) configuredRecord() (ever map[string]bool, state recordState, problem string) {
+// configuredRecord reads the record of keys ever configured. A hub with no stored trust update starts it from the
+// configuration; with stored updates and no record (an upgrade, or a lost row) only configured keys are trusted
+// until an admin starts it once (POST /v1/admin/trust/repair {"resetConfiguredRecord": true}).
+func (s *Server) configuredRecord(haveRows bool) (ever map[string]bool, state recordState, problem string) {
 	ever = map[string]bool{}
-	marker := s.recordMarker()
-	_, merr := os.Stat(marker)
-	hasMarker := marker != "" && merr == nil
 	v, found, err := s.st.LookupMeta(metaConfigured)
 	var rec struct {
 		V          int      `json:"v"`
@@ -226,8 +232,8 @@ func (s *Server) configuredRecord() (ever map[string]bool, state recordState, pr
 	switch {
 	case err != nil:
 		return nil, recordBad, "the record of configured publisher keys cannot be read (" + err.Error() + "): keys added by trust updates are not trusted"
-	case !found && hasMarker:
-		return nil, recordMissing, "the record of configured publisher keys is missing: keys added by trust updates are not trusted (POST /v1/admin/trust/repair with resetConfiguredRecord to start a new one)"
+	case !found && haveRows:
+		return nil, recordMissing, "the record of configured publisher keys is missing while trust updates are stored (after an upgrade, call POST /v1/admin/trust/repair {\"resetConfiguredRecord\": true} once): keys added by trust updates are not trusted"
 	case found:
 		if err := json.Unmarshal([]byte(v), &rec); err != nil || rec.V != 1 {
 			return nil, recordBad, "the record of configured publisher keys is unreadable: keys added by trust updates are not trusted"
@@ -245,11 +251,6 @@ func (s *Server) configuredRecord() (ever map[string]bool, state recordState, pr
 	if changed {
 		if err := s.writeConfiguredRecord(ever); err != nil {
 			return nil, recordBad, "cannot write the record of configured publisher keys (" + err.Error() + "): keys added by trust updates are not trusted"
-		}
-	}
-	if marker != "" && !hasMarker {
-		if err := os.WriteFile(marker, []byte("the record of configured publisher keys is in the database (meta "+metaConfigured+")\n"), 0o640); err != nil {
-			slog.Warn("cannot write the trust record marker", "path", marker, "err", err)
 		}
 	}
 	return ever, recordOK, ""
@@ -283,7 +284,7 @@ func (s *Server) refreshTrust() []string {
 	for _, r := range stored {
 		rows = append(rows, trustRow{serial: r.Serial, doc: r.Doc})
 	}
-	ever, recState, recProblem := s.configuredRecord()
+	ever, recState, recProblem := s.configuredRecord(len(rows) > 0)
 	drop := map[string]bool{} // configured once, not configured now: never sign or count
 	for id := range ever {
 		if s.cfgKeys[id] == nil {

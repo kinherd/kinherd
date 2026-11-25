@@ -213,8 +213,10 @@ at once, so re-sign content before you remove a key.
 The hub trusts an **effective set**: the stored chain replayed from the keys configured now
 (`trust.publisherKeys` / `AIGW_PUBLISHER_KEYS` plus `trust.devKey`), exactly as a node applies it. Each update
 counts only if keys trusted at that point signed it, with that point's threshold, and only from its `notBefore`
-on: an update stored ahead of time is kept and applied when it is due, and every later update waits for it
-(removals too). The hub refuses an update whose `notBefore` is more than 7 days ahead. Once applied, an update is
+on: an update stored ahead of time is kept and applied when it is due, and the adds of every later update wait
+for it. A later update that is already due still removes keys at once when enough keys of the state built from due
+updates only signed it (never a key a pending update adds), so a future-dated update cannot delay a revocation. The
+hub refuses an update whose `notBefore` is more than 7 days ahead. Once applied, an update is
 never treated as pending again, even if the hub's clock moves back. Keys the chain adds are then trusted, keys it
 removes are not.
 
@@ -228,10 +230,16 @@ configured now stays untrusted even when the chain adds it, until it is configur
 never counts as a signer when the chain is replayed; if a stored update was signed by it, the replay stops there
 (its removals still apply). The record can only take keys away; it never adds or signs.
 
-**Upgrading.** On the first start of a hub version with this record, the record is initialised from the current
-configuration automatically, and a marker file `trust-record-initialised` is written in the data directory: a hub
-that already has a chain keeps trusting what it adds, with no manual step. If the marker is there but the record is
-missing later, or the record cannot be read, only the configured keys are trusted and it is reported.
+**Upgrading.** A hub without stored trust updates starts the record from its configuration by itself. A hub that
+already has stored updates and no record (an upgrade to this version, or a lost database row) trusts only its
+configured keys and reports `chainError` until an admin starts the record once:
+`POST /v1/admin/trust/repair {"resetConfiguredRecord": true}` (its answer lists the chain-added keys that become
+trusted). The record is never started again on its own. If it cannot be read, only the configured keys are
+trusted and it is reported.
+
+**Accepted limits.** Someone who can write the hub's database can raise the stored applied serial and so skip a
+pending update's `notBefore` delay (the rows must still be validly signed). Removals from updates stored before a
+key was dropped from the configuration still count.
 
 Every check on the hub uses this set: package, release and recipe uploads; package downloads (the signer is
 taken from the verified manifest, not the store's index); release manifests, artifacts, the latest pointer and

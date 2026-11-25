@@ -266,7 +266,9 @@ test hub first):
    `release.json` signer and a signer of its `SHA256SUMS.sig` are trusted, checked again after every trust change,
    so re-sign releases before this step. Keep the production key in `AIGW_PUBLISHER_KEYS`: the hub replays the
    trust chain from its configured keys (RECIPES.md, *The hub's trusted keys*), and a key removed from the
-   configuration (`AIGW_TRUST_DEV_KEY=false` for DEV) is untrusted for good: the chain cannot bring it back. A trust update can be stored at most 7 days before its `notBefore`.
+   configuration (`AIGW_TRUST_DEV_KEY=false` for DEV) is untrusted for good: the chain cannot bring it back. A trust update can be stored at most 7 days before its `notBefore`. After upgrading a hub that already
+   stores trust updates, it shows `chainError` and trusts only its configured keys until one call to
+   `POST /v1/admin/trust/repair {"resetConfiguredRecord": true}` (RECIPES.md, *Upgrading*).
 
 Rollback: before step 5 nothing is lost, keep signing with DEV. A compromised DEV key before step 5 can still sign
 releases that clients accept, which is the reason to finish the rotation instead of staying dual-signed.

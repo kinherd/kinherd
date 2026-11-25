@@ -87,6 +87,7 @@ type replay struct {
 	ignored    []int64                      // updates whose removals could not be verified either
 	nextDue    time.Time                    // the earliest notBefore still ahead
 	applied    int64                        // the highest serial applied now
+	early      []int64                      // updates whose removals applied past a pending one
 }
 
 // MaxAhead bounds how far ahead of now an uploaded update's notBefore may be.
@@ -116,7 +117,7 @@ func validRemover(u *trustupdate.Update, st trustupdate.State) bool {
 // replayChain replays rows from cfgKeys. drop are keys configured once and not now: they are taken out of the
 // state before every step. Rows at or below appliedBefore were applied already: never pending again (a clock
 // moved back).
-func replayChain(cfgKeys map[string]ed25519.PublicKey, drop map[string]bool, rows []trustRow, now time.Time, appliedBefore int64) replay {
+func replayChain(cfgKeys map[string]ed25519.PublicKey, drop map[string]bool, rows []trustRow, now time.Time, appliedBefore int64, early map[int64]bool) replay {
 	sort.Slice(rows, func(i, j int) bool { return rows[i].serial < rows[j].serial })
 	st := trustupdate.State{Keys: toKeys(cfgKeys)}
 	rp := replay{full: st}
@@ -152,7 +153,7 @@ func replayChain(cfgKeys map[string]ed25519.PublicKey, drop map[string]bool, row
 			continue
 		}
 		due := r.serial <= appliedBefore || !now.Add(trustupdate.ClockSkew).Before(u.NotBefore)
-		if pending && due && validRemover(u, stripped(effState, drop)) {
+		if pending && (due || early[r.serial]) && validRemover(u, stripped(effState, drop)) {
 			// past a pending update: removals now, when signed by enough keys of the due-only state (never a key
 			// a pending update adds), so a future-dated update cannot delay a revocation; adds wait
 			gone := map[string]bool{}
@@ -160,6 +161,7 @@ func replayChain(cfgKeys map[string]ed25519.PublicKey, drop map[string]bool, row
 				removedLater[id], gone[id] = true, true
 			}
 			effState = stripped(effState, gone)
+			rp.early = append(rp.early, r.serial)
 		}
 		next, _, aerr := trustupdate.Apply(stripped(rp.full, drop), u, u.NotBefore) // as of its own time: it was checked when stored
 		if aerr != nil {
@@ -173,6 +175,11 @@ func replayChain(cfgKeys map[string]ed25519.PublicKey, drop map[string]bool, row
 			}
 			sigs, serr := u.Signers(dropped)
 			byDropped := serr == nil && len(sigs) > 0
+			for _, id := range u.SignerIDs() { // a dropped key whose public key is unknown here: fail closed on repair
+				if drop[id] && dropped[id] == nil {
+					byDropped = true
+				}
+			}
 			rp.stop, rp.stopAt = fmt.Sprintf("stored trust update %d does not apply (%v)", r.serial, aerr), r.serial
 			rp.stopDamage = !rawOK && !byDropped // no key the stored chain held signed it: a damaged row
 			if rawOK {
@@ -266,7 +273,10 @@ func (s *Server) writeConfiguredRecord(ever map[string]bool) error {
 	return s.st.SetMeta(metaConfigured, string(b))
 }
 
-const metaApplied = "trust_applied_serial"
+const (
+	metaApplied = "trust_applied_serial"
+	metaEarly   = "trust_early_removals" // serials whose removals applied past a pending update
+)
 
 // refreshTrust recomputes the effective set and makes s.keys hold it. It returns the keys newly removed.
 func (s *Server) refreshTrust() []string {
@@ -295,7 +305,29 @@ func (s *Server) refreshTrust() []string {
 	if v, _, err := s.st.LookupMeta(metaApplied); err == nil {
 		fmt.Sscan(v, &appliedBefore)
 	}
-	rp := replayChain(s.cfgKeys, drop, rows, time.Now(), appliedBefore)
+	early := map[int64]bool{} // kept, so a clock moved back does not undo them
+	if v, _, err := s.st.LookupMeta(metaEarly); err == nil && v != "" {
+		var list []int64
+		_ = json.Unmarshal([]byte(v), &list)
+		for _, n := range list {
+			early[n] = true
+		}
+	}
+	rp := replayChain(s.cfgKeys, drop, rows, time.Now(), appliedBefore, early)
+	if len(rp.early) > 0 {
+		for _, n := range rp.early {
+			early[n] = true
+		}
+		var list []int64
+		for n := range early {
+			list = append(list, n)
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i] < list[j] })
+		b, _ := json.Marshal(list)
+		if err := s.st.SetMeta(metaEarly, string(b)); err != nil {
+			slog.Warn("cannot record the early trust removals", "err", err)
+		}
+	}
 	if rp.applied > appliedBefore {
 		if err := s.st.SetMeta(metaApplied, fmt.Sprint(rp.applied)); err != nil {
 			slog.Warn("cannot record the applied trust serial", "err", err)
@@ -362,7 +394,7 @@ func (s *Server) chainAddedIfReset() []string {
 	for _, r := range stored {
 		rows = append(rows, trustRow{serial: r.Serial, doc: r.Doc})
 	}
-	rp := replayChain(s.cfgKeys, nil, rows, time.Now(), 0)
+	rp := replayChain(s.cfgKeys, nil, rows, time.Now(), 0, nil)
 	var out []string
 	for _, id := range sortedIDs(rp.eff) {
 		if s.cfgKeys[id] == nil {

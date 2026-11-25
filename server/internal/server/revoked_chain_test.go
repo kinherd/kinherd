@@ -175,7 +175,7 @@ func TestFutureUpdateAppliesWhenDue(t *testing.T) {
 		t.Error("applied before its notBefore")
 	}
 	rows, _ := e.st.TrustUpdates()
-	rp := replayChain(e.srv.cfgKeys, nil, []trustRow{{serial: rows[0].Serial, doc: rows[0].Doc}}, time.Now().Add(2*time.Hour), 0)
+	rp := replayChain(e.srv.cfgKeys, nil, []trustRow{{serial: rows[0].Serial, doc: rows[0].Doc}}, time.Now().Add(2*time.Hour), 0, nil)
 	if rp.eff[signing.KeyID(nPub)] == nil {
 		t.Error("not applied once due")
 	}
@@ -336,7 +336,7 @@ func TestRemovalPastPendingUpdate(t *testing.T) {
 	for _, r := range rows {
 		tr = append(tr, trustRow{serial: r.Serial, doc: r.Doc})
 	}
-	if rp := replayChain(e.srv.cfgKeys, nil, tr, time.Now().Add(6*24*time.Hour), 0); rp.eff[zID] == nil || rp.eff[kID] != nil {
+	if rp := replayChain(e.srv.cfgKeys, nil, tr, time.Now().Add(6*24*time.Hour), 0, nil); rp.eff[zID] == nil || rp.eff[kID] != nil {
 		t.Errorf("once due: %v", sortedIDs(rp.eff))
 	}
 }
@@ -435,10 +435,60 @@ func TestAppliedUpdateNotPendingAfterClockRollback(t *testing.T) {
 	b, _ := signing.Canonical(doc)
 	rows := []trustRow{{serial: 1, doc: string(b)}}
 	past := time.Now().Add(-48 * time.Hour)
-	if rp := replayChain(cfg, nil, rows, past, 0); rp.eff[signing.KeyID(nPub)] != nil {
+	if rp := replayChain(cfg, nil, rows, past, 0, nil); rp.eff[signing.KeyID(nPub)] != nil {
 		t.Error("applied before notBefore")
 	}
-	if rp := replayChain(cfg, nil, rows, past, 1); rp.eff[signing.KeyID(nPub)] == nil {
+	if rp := replayChain(cfg, nil, rows, past, 1, nil); rp.eff[signing.KeyID(nPub)] == nil {
 		t.Error("an applied update became pending again after the clock moved back")
+	}
+}
+
+// A configured key that signed an update and was then dropped: its public key is not in the chain, so the stop is
+// the configuration's doing (repair refuses); configuring it again replays the chain.
+func TestDroppedConfiguredSignerUnknownKey(t *testing.T) {
+	aPriv, trustA := publisher(t)
+	xPriv, trustX := publisher(t)
+	e := newEnv(t, func(c *config.Config) { trustA(c); trustX(c) })
+	yPub, _, _ := signing.GenerateKey()
+	if r := e.do("POST", "/v1/admin/trust", adminKey, trustDoc(t, 1, 0, []trustupdate.Key{keyOf(yPub)}, nil, []byte(signing.EncodePrivate(xPriv)))); r.status != 201 {
+		t.Fatalf("u1: %d %s", r.status, r.body)
+	}
+	restartWith(e, pubOf(aPriv))
+	if r := e.do("POST", "/v1/admin/trust/repair", adminKey, []byte(`{"fromSerial":1}`)); r.status != 409 {
+		t.Errorf("repair with the signer only dropped: %d %s", r.status, r.body)
+	}
+	restartWith(e, pubOf(aPriv), pubOf(xPriv))
+	if !e.srv.keys.Has(signing.KeyID(yPub)) || e.srv.trustChainError() != "" {
+		t.Errorf("X configured again: %v %q", e.srv.keys.IDs(), e.srv.trustChainError())
+	}
+}
+
+// Removals applied past a pending update stay applied after the clock moves back.
+func TestEarlyRemovalSurvivesClockRollback(t *testing.T) {
+	aPriv, _ := publisher(t)
+	bPriv, _ := publisher(t)
+	kPub, kPriv, _ := signing.GenerateKey()
+	cfg := map[string]ed25519.PublicKey{signing.KeyID(pubOf(aPriv)): pubOf(aPriv), signing.KeyID(pubOf(bPriv)): pubOf(bPriv)}
+	mk := func(serial, prev int64, nb time.Time, add []trustupdate.Key, rm []string, by ed25519.PrivateKey) trustRow {
+		doc := trustupdate.New(serial, prev, nb, time.Now().Add(10*24*time.Hour), add, rm, 0, "t")
+		trustupdate.Sign(doc, by)
+		b, _ := signing.Canonical(doc)
+		return trustRow{serial: serial, doc: string(b)}
+	}
+	now := time.Now()
+	mPub, _, _ := signing.GenerateKey()
+	rows := []trustRow{mk(1, 0, now.Add(-time.Hour), []trustupdate.Key{keyOf(kPub)}, nil, aPriv),
+		mk(2, 1, now.Add(5*24*time.Hour), []trustupdate.Key{keyOf(mPub)}, nil, kPriv),
+		mk(3, 2, now.Add(-time.Minute), nil, []string{signing.KeyID(kPub)}, bPriv)}
+	rp := replayChain(cfg, nil, rows, now, 0, nil)
+	if rp.eff[signing.KeyID(kPub)] != nil || len(rp.early) != 1 || rp.early[0] != 3 {
+		t.Fatalf("early removal: %v %v", sortedIDs(rp.eff), rp.early)
+	}
+	past := now.Add(-30 * time.Minute) // update 3 is not due by this clock
+	if rp := replayChain(cfg, nil, rows, past, 1, map[int64]bool{3: true}); rp.eff[signing.KeyID(kPub)] != nil {
+		t.Error("the clock moved back undid the removal")
+	}
+	if rp := replayChain(cfg, nil, rows, past, 1, nil); rp.eff[signing.KeyID(kPub)] == nil {
+		t.Error("test setup: without the record the removal is not due")
 	}
 }

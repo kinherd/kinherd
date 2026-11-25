@@ -239,7 +239,9 @@ trusted and it is reported.
 
 **Accepted limits.** Someone who can write the hub's database can raise the stored applied serial and so skip a
 pending update's `notBefore` delay (the rows must still be validly signed). Removals from updates stored before a
-key was dropped from the configuration still count.
+key was dropped from the configuration still count. A `resetConfiguredRecord` rebuilds the record from the current configuration,
+so keys dropped from it in the past are forgotten (a chain-added one becomes trusted again). Removals applied
+past a pending update are recorded, so a clock moved back does not undo them.
 
 Every check on the hub uses this set: package, release and recipe uploads; package downloads (the signer is
 taken from the verified manifest, not the store's index); release manifests, artifacts, the latest pointer and

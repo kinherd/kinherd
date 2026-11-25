@@ -297,7 +297,7 @@ The record (schema 1):
  "at": "2026-11-24T12:00:00Z", "device": {"manufacturer": "…", "model": "…", "soc": "…", "os": "…", "ramMB": 16000},
  "backend": "llama.cpp-vulkan", "contextSize": 4096,
  "launchSha256": "<64 hex>", "logSha256": "<64 hex>",
- "modelSha256": ["<64 hex>"], "binarySha256": "<64 hex>",
+ "modelSha256": ["<64 hex>"], "binarySha256": "<64 hex>", "librarySha256": {"libllama.so": "<64 hex>"},
  "gates": [{"gate": "load", "pass": true, "ms": 12, "detail": "listed by /models"}, …],
  "passed": ["load", "chat", "reasoning", "tool", "needle", "speed"], "failed": [],
  "tps": 41.3, "prefillTps": 812.5, "minTps": 5, "result": "pass", "harness": "kinherd-node 0.1.0"}
@@ -308,9 +308,9 @@ The record (schema 1):
   strings (no HTML escaping). The node renders it the same way on every machine: the binary and the `--model` /
   `--mmproj` values cut to their file names, and `--port 0`. With `-llm` it is computed from `config.json`; for a
   server you start yourself, pass `-launch-sha256`.
-- `modelSha256` (one per shard), `mmprojSha256` and `binarySha256` are the pinned digests of the `-llm` model's
-  files: from `config.json`, else the node's first-use pins ([LLM.md](LLM.md#pinning)). They are left out when the
-  model is not pinned yet.
+- `modelSha256` (one per shard), `mmprojSha256`, `binarySha256` and `librarySha256` (file name → digest) are the
+  digests of the `-llm` model's files, checked against their pins in this run ([LLM.md](LLM.md#pinning)). The run
+  stops when a pin does not match.
 - `logSha256` is the SHA-256 of the file given with `-log` (llama-server's output during the run), so the log can
   be shown later and matched to the record.
 

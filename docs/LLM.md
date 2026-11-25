@@ -72,6 +72,7 @@ or `systemctl --user restart kinherd-node`):
 | `sha256` | pinned on first use | the model's SHA-256: a hex string, or a list with one per shard of a split model ([Pinning](#pinning)) |
 | `binary` | `llama-server` on `$PATH` | the llama-server executable |
 | `binarySha256` | pinned on first use | the SHA-256 of `binary` |
+| `librarySha256` | | with `binarySha256`: the SHA-256 of each library next to `binary`, by file name (the whole set) |
 | `mmproj` | | the multimodal projector `.gguf` of a vision model; with it the model takes `image_url` parts |
 | `mmprojSha256` | pinned on first use | the SHA-256 of `mmproj` |
 | `vision` | `false` | the model takes images without `mmproj` (an external `url` server) |
@@ -96,42 +97,74 @@ in 85 % of the context, a speed floor) and prints a proof record ([RECIPES.md](R
 
 ### Pinning
 
-The node checks the model, the `mmproj` and the `llama-server` binary before it starts llama-server. A swapped
-file is refused.
+The node checks the files llama-server runs before it starts it: the model (every shard), the `mmproj`, the
+`llama-server` binary and its libraries. A swapped file is refused.
 
-- **Digests in `config.json`.** `sha256`, `mmprojSha256` and `binarySha256` are the SHA-256 of the files. A split
-  model has a list with one digest per shard, in order. `kinherd-node up` writes them for the models it adds.
-- **First use.** An entry without them (written by hand or by an older version) is pinned at its first start:
+- **What is pinned.** The binary is followed through symlinks to its real file. Its libraries are every `.so` or
+  `.dylib` in that directory (ggml backend plugins included) and llama.cpp's own (`libllama*`, `libggml*`,
+  `libmtmd*`) in `../lib`. llama-server runs in the binary's directory, so the plugins it finds there are the
+  pinned ones.
+- **Digests in `config.json`.** `sha256`, `mmprojSha256`, `binarySha256` and `librarySha256` are the SHA-256 of
+  the files. A split model has a list with one digest per shard, in order. With `binarySha256`, `librarySha256` is
+  the whole set of libraries: one that is not listed, or listed but gone, is refused. `kinherd-node up` writes all
+  of them for the models it adds. The node hashes a file with a `config.json` digest at least once after each node
+  start.
+- **First use.** An entry without digests (written by hand or by an older version) is pinned at its first start:
   the node hashes the files, logs the digests and keeps them in `llm-pins.json` in the node's state directory
-  (`~/.local/state/aigw-node/` by default). Later
-  starts compare against them. A digest in `config.json` always wins over a first-use pin.
-- **Fast restarts.** The pin file also keeps each file's size, modification time and change time from the last
-  check. An unchanged file is not hashed again; a changed one is.
-- **Mismatch.** The node does not start llama-server, shows the error (file, expected and found digest) in
-  `kinherd-node status`, and does not retry until it restarts. If you replaced the file on purpose (a new
-  quantisation, a llama.cpp upgrade), put its digest in `config.json` (`shasum -a 256 FILE`) or delete
-  `llm-pins.json`, then restart the node.
-- **Status.** `kinherd-node status` says *pinned (config.json)*, *pinned on first use* or *unpinned* (not
-  started yet). `kinherd-node gates -llm <id>` puts the pinned digests in its proof record.
-- **Limits.** Only the `llama-server` file itself is pinned, not the shared libraries next to it (Homebrew's
-  `libllama`, `libggml*`). A `url` model is a server you run yourself: nothing is pinned.
+  (`~/.local/state/aigw-node/` by default). Later starts compare against them. A library that appears later is
+  refused. A digest in `config.json` always wins over a first-use pin.
+- **Fast restarts.** The pin file keeps each file's size, modification time, change time, device and inode. A
+  first-use pinned file that has not changed is not hashed again; a changed one is.
+- **While it runs.** When the model has loaded, and then every two minutes, the node compares the pinned files
+  again (size, times, device, inode). A change stops llama-server with an error.
+- **Permissions.** Like ssh, the node refuses a file that someone else could change: each file must belong to you
+  or root and not be writable by its group or others, and so must every directory above it. A group-writable
+  directory that belongs to you (Homebrew's layout) is accepted, and so is a root-owned sticky directory such as
+  `/tmp`. The state directory must belong to you and not be writable by others.
+- **Mismatch.** The node does not start llama-server, shows the error in `kinherd-node status`, and does not
+  retry until it restarts.
+- **After an intended upgrade** (a new quantisation, a llama.cpp upgrade): `kinherd-node pin --reset [ID]` hashes
+  the files as they are now and prints the old and new digests. It updates `llm-pins.json`, and `config.json` too
+  when that entry has digests. Restart the node afterwards. `kinherd-node pin` alone shows the pins.
+- **Status.** `kinherd-node status` says *pinned (config.json)*, *pinned on first use* or *unpinned* (no digests
+  and no state directory). `kinherd-node gates -llm <id>` checks the pins again and puts the digests in its proof
+  record.
+- **Limits.** The node hashes a file and then starts llama-server, which opens it: a swap in that short window is
+  caught only by the next comparison. Libraries outside those two directories (for example the CUDA runtime) are
+  not pinned. A `url` model is a server you run yourself: nothing is pinned.
+
+### llama-server's environment
+
+- **Environment.** llama-server gets only `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_*`, `TMPDIR`, `TZ` and the
+  GPU device variables (`CUDA_VISIBLE_DEVICES`, `CUDA_DEVICE_ORDER`, `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES`,
+  `GPU_DEVICE_ORDINAL`, `HSA_OVERRIDE_GFX_VERSION`, `ONEAPI_DEVICE_SELECTOR`, `ZE_AFFINITY_MASK`,
+  `GGML_VK_VISIBLE_DEVICES`, `GGML_CUDA_DEVICES`, `GGML_METAL_DEVICES`, `GGML_OPENCL_DEVICE`). `LLAMA_*`,
+  `LD_*`, `DYLD_*` and other `GGML_*` variables never reach it: they set options like flags or load other code.
+- **Config files.** Recent llama-server reads `/etc/llama.cpp/config.ini` and `$XDG_CONFIG_HOME/llama.cpp/config.ini`
+  before its command line. The node points `XDG_CONFIG_HOME` at an empty directory of its own, and refuses to start
+  llama-server while `/etc/llama.cpp/config.ini` exists.
+- **Web UI and API key.** The node always passes `--no-webui` and gives each start a new random API key
+  (`LLAMA_API_KEY`), which it sends with every request. The key is also in `llm-<id>.key` in the state directory
+  (0600), where `kinherd-node gates -llm <id>` finds it. This needs a llama.cpp build with `--no-webui`.
 
 ### Extra arguments
 
 `args` may only tune performance, memory, sampling defaults and the chat format. The node refuses any other flag at
-start-up and names it in the error. Both `--flag value` and `--flag=value` work, and so do the short forms. A value
-may not look like a flag (except a negative number).
+start-up and names it in the error. `config.json` may use `--flag value`, `--flag=value` and the short forms; the
+node passes `--flag=value` to llama-server as two arguments, because llama-server does not split it. A value may
+not look like a flag (except a negative number). Flags differ between llama.cpp versions: a flag your build does
+not know makes llama-server stop with an error, shown in `kinherd-node status`.
 
 Allowed:
 
 | Group | Flags |
 |---|---|
 | CPU | `-t` `--threads`, `-tb` `--threads-batch`, `--threads-http`, `-C` `--cpu-mask`, `-Cr` `--cpu-range`, `--cpu-strict`, `--prio`, `--poll`, `-Cb` `--cpu-mask-batch`, `-Crb` `--cpu-range-batch`, `--cpu-strict-batch`, `--prio-batch`, `--poll-batch`, `--numa` |
-| Context and batching | `-c` `--ctx-size`, `-b` `--batch-size`, `-ub` `--ubatch-size`, `--keep`, `-n` `--predict` `--n-predict`, `-cb` `--cont-batching`, `-nocb` `--no-cont-batching`, `--cache-reuse`, `-cram` `--cache-ram`, `--ctx-checkpoints`, `--swa-checkpoints`, `--swa-full`, `--context-shift`, `--no-context-shift`, `-sps` `--slot-prompt-similarity`, `-dt` `--defrag-thold`, `--no-warmup` |
-| GPU and memory | `-ngl` `--gpu-layers` `--n-gpu-layers`, `-sm` `--split-mode`, `-ts` `--tensor-split`, `-mg` `--main-gpu`, `-dev` `--device`, `-fa` `--flash-attn` (`on`/`off`/`auto` or none), `-ctk` `--cache-type-k`, `-ctv` `--cache-type-v`, `-nkvo` `--no-kv-offload`, `-kvo` `--kv-offload`, `-kvu` `--kv-unified`, `--no-kv-unified`, `--mlock`, `--mmap`, `--no-mmap`, `-nr` `--no-repack`, `--repack`, `--no-host`, `--no-op-offload`, `--op-offload`, `-ot` `--override-tensor`, `-cmoe` `--cpu-moe`, `-ncmoe` `--n-cpu-moe`, `-fit` `--fit`, `-fitt` `--fit-target`, `-fitc` `--fit-ctx`, `--check-tensors`, `--mmproj-offload`, `--no-mmproj-offload`, `--image-min-tokens`, `--image-max-tokens` |
+| Context and batching | `-c` `--ctx-size`, `-b` `--batch-size`, `-ub` `--ubatch-size`, `--keep`, `-n` `--predict` `--n-predict`, `-cb` `--cont-batching`, `-nocb` `--no-cont-batching`, `--cache-reuse`, `-cram` `--cache-ram`, `-ctxcp` `--ctx-checkpoints` `--swa-checkpoints`, `--swa-full`, `--context-shift`, `--no-context-shift`, `-sps` `--slot-prompt-similarity`, `-dt` `--defrag-thold`, `--warmup`, `--no-warmup`, `--kv-unified-per-slot` |
+| GPU and memory | `-ngl` `--gpu-layers` `--n-gpu-layers`, `-sm` `--split-mode`, `-ts` `--tensor-split`, `-mg` `--main-gpu`, `-dev` `--device`, `-fa` `--flash-attn` (`on`, `off` or `auto`), `-ctk` `--cache-type-k`, `-ctv` `--cache-type-v`, `-nkvo` `--no-kv-offload`, `-kvo` `--kv-offload`, `-kvu` `--kv-unified`, `-no-kvu` `--no-kv-unified`, `-lm` `--load-mode` (`auto`, `none`, `mmap`, `mlock`, `mmap+mlock`, `dio`), `--mlock`, `--mmap`, `--no-mmap` (older builds), `-lzm` `--lazy-mode` (`on`, `off`, `auto`), `-nr` `--no-repack`, `--repack`, `--no-host`, `--no-op-offload`, `--op-offload`, `-ot` `--override-tensor`, `-cmoe` `--cpu-moe`, `-ncmoe` `--n-cpu-moe`, `-ncffn` `--n-cpu-ffn`, `-fit` `--fit` (`on` or `off`), `-fitt` `--fit-target`, `-fitc` `--fit-ctx`, `--check-tensors`, `--mmproj-offload`, `--no-mmproj-offload`, `--image-min-tokens`, `--image-max-tokens` |
 | RoPE / YaRN | `--rope-scaling`, `--rope-scale`, `--rope-freq-base`, `--rope-freq-scale`, `--yarn-orig-ctx`, `--yarn-ext-factor`, `--yarn-attn-factor`, `--yarn-beta-slow`, `--yarn-beta-fast` |
-| Chat format | `--jinja`, `--no-jinja` (not with `tools`), `--chat-template NAME` (a built-in name only, such as `chatml`), `--chat-template-kwargs`, `--reasoning-format`, `--reasoning-budget`, `--no-prefill-assistant` |
-| Sampling defaults | `-s` `--seed`, `--temp`, `--top-k`, `--top-p`, `--min-p`, `--top-nsigma`, `--typical`, `--xtc-probability`, `--xtc-threshold`, `--repeat-last-n`, `--repeat-penalty`, `--presence-penalty`, `--frequency-penalty`, `--dry-multiplier`, `--dry-base`, `--dry-allowed-length`, `--dry-penalty-last-n`, `--dry-sequence-breaker`, `--dynatemp-range`, `--dynatemp-exp`, `--mirostat`, `--mirostat-lr`, `--mirostat-ent`, `--samplers`, `--sampling-seq`, `--ignore-eos`, `-l` `--logit-bias` |
+| Chat format | `--jinja`, `--no-jinja` (not with `tools`), `--chat-template NAME` (a built-in name only, such as `chatml`), `--chat-template-kwargs`, `--reasoning-format`, `--reasoning-budget`, `-rea` `--reasoning` (`on`, `off` or `auto`), `--reasoning-effort`, `--prefill-assistant`, `--no-prefill-assistant` |
+| Sampling defaults | `-s` `--seed`, `--temp` `--temperature`, `--top-k`, `--top-p`, `--min-p`, `--top-nsigma` `--top-n-sigma`, `--typical` `--typical-p`, `--xtc-probability`, `--xtc-threshold`, `--repeat-last-n`, `--repeat-penalty`, `--presence-penalty`, `--frequency-penalty`, `--dry-multiplier`, `--dry-base`, `--dry-allowed-length`, `--dry-penalty-last-n`, `--dry-sequence-breaker`, `--dynatemp-range`, `--dynatemp-exp`, `--mirostat`, `--mirostat-lr`, `--mirostat-ent`, `--samplers`, `--sampling-seq` `--sampler-seq`, `--ignore-eos`, `-l` `--logit-bias` |
 
 Everything else is refused. In particular: downloads (`-hf`, `--hf-repo`, `--hf-file`, `--hf-token`, `-mu`
 `--model-url`, `--mmproj-url`), network (`--rpc`, `--host`, `--port`, `--path`, `--api-prefix`, `--api-key*`,
@@ -139,9 +172,7 @@ Everything else is refused. In particular: downloads (`-hf`, `--hf-repo`, `--hf-
 other draft options), files (`--slot-save-path`, `--log-file`, `--chat-template-file`, `--grammar-file`,
 `--json-schema-file`, lookup caches), and server features (the web UI, `--props`, `--metrics`, `--slots`, tools and
 MCP, embeddings, the models router). The flags the node sets itself (`--model`, `--mmproj`, `--host`, `--port`,
-`--alias`, `--parallel`) are refused too; use the matching `config.json` keys. llama-server reads its `LLAMA_ARG_*`
-environment variables like flags, so the node removes them (and Hugging Face tokens) from llama-server's
-environment.
+`--alias`, `--parallel`, `--api-key`, `--no-webui`) are refused too; use the matching `config.json` keys.
 
 ## 3. What the node does
 
@@ -164,10 +195,11 @@ environment.
   clients as generic messages (`model … is not available right now`, `inference failed`); llama-server's output and
   errors stay in the node's log and `kinherd-node status`.
 - **Shared serving.** A chat model from `config.json` is a file on your disk that nothing signed describes. The
-  node marks it `local` in its model list, and the hub offers it to its owner's keys only: never to other owners
-  through the market or trusted groups. The hub would share a chat model only if its id and version were a signed
-  chat package in the hub's package store and the node did not mark it `local`. This needs nothing new from older
-  nodes: their chat models are not in the package store, so they stay with their owner too.
+  hub offers it to its owner's keys only: never to other owners through the market or trusted groups, and other
+  owners do not see it in the node list. The hub shares a chat model only with positive evidence: the node
+  reports the SHA-256 of the signed manifest it loaded the model from (`manifestSha256`), and it equals the
+  manifest of that id and version in the hub's package store, a chat package. A model without it (a local GGUF
+  file, an older node, another model under a package's name) stays with its owner.
 - **Guest policy.** Chat models follow the same owner protections as every model ([node-linux/README.md](../node-linux/README.md)):
   offered and served only while the node serves; while paused the model is withdrawn from the hub, requests get 503,
   and `llama-server` is **stopped**, so its memory goes back to you (set `keepLoadedWhenPaused` on a dedicated machine

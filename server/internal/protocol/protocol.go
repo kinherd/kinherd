@@ -79,6 +79,10 @@ type Model struct {
 	MemoryMB int             `json:"memoryMB,omitempty"`
 	Input    json.RawMessage `json:"input,omitempty"`
 	Output   json.RawMessage `json:"output,omitempty"`
+	// Local (optional) marks a model the node serves from a local file that no signed package backs, such as a
+	// llama-server chat model. A chat model is offered to other owners only when the hub's signed package store
+	// has its id and version and the node does not mark it local (docs/LLM.md, "Shared serving").
+	Local bool `json:"local,omitempty"`
 }
 
 // Device describes the node's hardware. abi, osVersion, sdkInt and cpus are optional extras used to match recipes

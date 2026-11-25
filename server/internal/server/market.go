@@ -282,6 +282,9 @@ func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *
 			continue
 		}
 		o.own = o.seller == b.p.Owner
+		if !o.own && !s.shareable(c.Model) { // a chat model no signed package backs stays with its owner
+			continue
+		}
 		if !o.own && b.p.Shared && c.Protected && s.groupsEnabled() { // trusted groups: free, after the buyer's own devices
 			if ok, err := s.st.SharedWith(b.p.Owner, c.KeyID, id); err == nil && ok {
 				o.own, o.shared = true, true
@@ -319,6 +322,21 @@ func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *
 		return nil, &c, fmt.Sprintf("every listing of %s costs more than maxPrice %s per request (cheapest %s)", id, *b.maxPrice, cheapest(visible))
 	}
 	return ownFirst(orderOffers(b.pref, out)), nil, ""
+}
+
+// shareable reports whether mo may serve another owner's job (through trusted groups or the market). Every
+// task but chat may. A chat model may only when the hub's signed package store has its id and version as a chat
+// package and the node does not mark it local: a GGUF file on the owner's disk (docs/LLM.md, "Shared serving") is
+// for its owner only, because nothing signed says what it is.
+func (s *Server) shareable(mo protocol.Model) bool {
+	if mo.Task != protocol.TaskChat {
+		return true
+	}
+	if mo.Local || s.pkgs == nil {
+		return false
+	}
+	p, err := s.pkgs.Get(mo.ID, mo.Version)
+	return err == nil && p.Task == protocol.TaskChat
 }
 
 // ownFirst keeps the order but moves devices shared through trusted groups after the buyer's own and listed ones,

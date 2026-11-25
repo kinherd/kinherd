@@ -75,6 +75,9 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 			tiers[tierOwn] = append(tiers[tierOwn], o)
 			continue
 		}
+		if !s.shareable(c.Model) { // market.go: a chat model no signed package backs stays with its owner
+			continue
+		}
 		if b.p.Shared && c.Protected && s.groupsEnabled() {
 			if ok, err := s.st.SharedWith(b.p.Owner, c.KeyID, id); err == nil && ok {
 				o.own, o.shared, o.named, o.tier = true, true, true, tierShared

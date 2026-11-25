@@ -605,7 +605,7 @@ func (l *Link) dispatch(ctx context.Context, data []byte, send func(any) error) 
 	l.st.InFlight++
 	key := runKey(r.ID)
 	connCtx := ctx
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(WithOtherOwner(ctx, r.OtherOwner))
 	if l.runs == nil {
 		l.runs = map[string]context.CancelFunc{}
 	}

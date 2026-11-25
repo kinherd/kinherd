@@ -3,6 +3,8 @@
 package pkg
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,6 +110,42 @@ func QuarantineRevoked(root string, revoked map[string]bool, reason string, now 
 		dir := filepath.Join(root, e.Name())
 		kid, version := ClaimedKeyID(dir)
 		if kid == "" || !revoked[kid] {
+			continue
+		}
+		q, err := Quarantine(root, dir, version, kid, reason, now)
+		if err != nil {
+			errs[e.Name()] = err.Error()
+			continue
+		}
+		out = append(out, q)
+	}
+	return out, errs
+}
+
+// ManifestSum is the SHA-256 (hex) of the manifest.json in dir, "" when it cannot be read.
+func ManifestSum(dir string) string {
+	b, err := readLimited(filepath.Join(dir, ManifestName), MaxManifest)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// QuarantineMatching moves every package directory under root that match names (by its directory name = id, the
+// version and the manifest's SHA-256, none of them verified) into the quarantine with reason (a signed revocation
+// list, docs/REVOCATION.md). It returns what it moved and the directories it could not move (name → error).
+func QuarantineMatching(root string, match func(id, version, manifestSHA256 string) bool, reason string, now time.Time) ([]Quarantined, map[string]string) {
+	var out []Quarantined
+	errs := map[string]string{}
+	ents, _ := os.ReadDir(root)
+	for _, e := range ents {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		dir := filepath.Join(root, e.Name())
+		kid, version := ClaimedKeyID(dir)
+		if !match(e.Name(), version, ManifestSum(dir)) {
 			continue
 		}
 		q, err := Quarantine(root, dir, version, kid, reason, now)

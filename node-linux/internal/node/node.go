@@ -85,6 +85,9 @@ type Node struct {
 
 	llms []*llm.Server // chat models (llama-server), in config order
 
+	rev      revState      // the signed revocation list (revocation.go)
+	welcomed chan struct{} // a welcome arrived: fetch the revocation list
+
 	serving   atomic.Bool
 	usedMemMB atomic.Int64
 	started   time.Time
@@ -101,6 +104,8 @@ func New(paths config.Paths, s config.Settings, creds *config.Credentials, log *
 	n := &Node{Paths: paths, Settings: s, Creds: creds, Keys: keys, Log: log, Version: version, slots: map[string]*slot{},
 		rejected: map[string]string{}, quarFailed: map[string]string{}, started: time.Now()}
 	n.trustStamp, n.trustSerial = trustStamp(paths), ts.Serial
+	n.welcomed = make(chan struct{}, 1)
+	n.loadRevocations()
 	seen := map[string]bool{}
 	for _, c := range s.LLM {
 		if err := c.Check(); err != nil {
@@ -126,7 +131,8 @@ func (n *Node) LoadInstalled() {
 	root := n.Paths.Models()
 	_ = os.MkdirAll(root, 0o700)
 	pkg.Recover(root)
-	n.enforceTrust() // packages of a key dropped while the node was stopped never load
+	n.enforceTrust()       // packages of a key dropped while the node was stopped never load
+	n.enforceRevocations() // nor packages the stored revocation list names (revocation.go)
 	pkgs, rejected := pkg.Scan(root, n.Keys, n.Settings.RequireSignature)
 	n.mu.Lock()
 	kept := pkgs[:0]
@@ -216,7 +222,7 @@ func (n *Node) Models() []hub.Model {
 			Input: in, Output: outp, ManifestSHA256: s.pkg.ManifestSHA256})
 	}
 	for _, l := range n.llms {
-		if !l.Ready() || n.slots[l.ID] != nil { // a package of the same id wins
+		if !l.Ready() || n.slots[l.ID] != nil || n.revList().PackageRevoked(l.ID, llmVersion(l.Version), "") { // a package of the same id wins; revoked: not offered
 			continue
 		}
 		be := l.Status().Backend
@@ -261,6 +267,12 @@ func (n *Node) Chat(ctx context.Context, model string, body []byte, emit func(js
 		why := n.decision.Reason
 		n.mu.Unlock()
 		return hub.ChatAnswer{Status: 503, Body: hub.ErrorBody("unavailable", "node paused: "+why), RetryAfter: 30}
+	}
+	if l := n.revList(); l.PackageRevoked(model, llmVersion(n.llm(model).Version), "") {
+		return hub.ChatAnswer{Status: 503, Body: hub.ErrorBody("unavailable", fmt.Sprintf("model %s is revoked by list serial %d", model, l.Serial)), RetryAfter: 30}
+	}
+	if why := n.otherOwnerBlocked(ctx); why != "" {
+		return hub.ChatAnswer{Status: 503, Body: hub.ErrorBody("unavailable", why), RetryAfter: 60}
 	}
 	if len(body) == 0 {
 		return hub.ChatAnswer{Status: 411, Body: hub.ErrorBody("length_required", "empty body")}
@@ -340,7 +352,13 @@ func (n *Node) Run(ctx context.Context, model, contentType string, body []byte) 
 		return apiErr(503, "unavailable", "model "+model+" is not loaded: "+s.err, 30)
 	}
 	if !n.servable(s) {
+		if n.revokedPkg(s.pkg) {
+			return apiErr(503, "unavailable", fmt.Sprintf("model %s is revoked by list serial %d", model, n.revList().Serial), 30)
+		}
 		return apiErr(503, "unavailable", "model "+model+" was unloaded: its publisher key is no longer trusted", 30)
+	}
+	if why := n.otherOwnerBlocked(ctx); why != "" {
+		return apiErr(503, "unavailable", why, 60)
 	}
 	switch {
 	case len(body) == 0:
@@ -463,6 +481,13 @@ func (n *Node) Welcomed(w hub.Welcome) {
 	if w.Pending {
 		n.Log.Info("waiting for an admin to approve this node on the hub (Nodes page)")
 	}
+	if w.Revocations {
+		n.hubPublishes() // revocation.go: from now on other owners need a fresh list
+	}
+	select { // fetch the revocation list now
+	case n.welcomed <- struct{}{}:
+	default:
+	}
 	if n.Creds.Pending != w.Pending || (w.Node != "" && n.Creds.NodeName != w.Node) {
 		n.Creds.Pending, n.Creds.NodeName = w.Pending, w.Node
 		_ = config.SaveCredentials(n.Paths, n.Creds)
@@ -479,6 +504,8 @@ func (n *Node) Frame(typ string, data []byte, send func(any) error) {
 		n.onRecipes(data, send)
 	case hub.TypeTrust:
 		n.onTrust(data)
+	case hub.TypeRevocations:
+		n.onRevocations(data)
 	}
 }
 
@@ -544,6 +571,8 @@ type Status struct {
 	MemoryMB    int64             `json:"modelMemoryMB"`
 	Runtime     string            `json:"runtime"`
 	LLM         []llm.Status      `json:"llm,omitempty"`
+	// Revocations is the signed revocation list and whether other owners' jobs are served (docs/REVOCATION.md).
+	Revocations *RevStatus `json:"revocations,omitempty"`
 }
 
 // Status is the current status.
@@ -562,6 +591,7 @@ func (n *Node) Status() Status {
 		st.LLM = append(st.LLM, l.Status())
 	}
 	st.Quarantined = n.quarantined()
+	st.Revocations = n.revStatus(time.Now())
 	n.mu.Lock()
 	st.Policy, st.Rejected, st.Recipe = n.decision, n.rejected, n.recipeMsg
 	for _, s := range n.sortedSlots() {
@@ -651,6 +681,8 @@ func (n *Node) Serve(ctx context.Context) error {
 	}
 	wg.Add(1)
 	go func() { defer wg.Done(); n.link.Run(ctx) }()
+	wg.Add(1)
+	go func() { defer wg.Done(); n.revocationLoop(ctx, n.welcomed) }() // revocation.go
 	ready := n.llmReady()
 	statusPath := filepath.Join(n.Paths.State, "status.json")
 	tick := time.NewTicker(every)

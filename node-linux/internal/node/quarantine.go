@@ -23,9 +23,10 @@ import (
 
 func (n *Node) revocationsPath() string { return filepath.Join(n.Paths.State, "publisher-keys.json") }
 
-// servable reports whether s may serve: loaded, not unloaded, and (when signed) signed by a key trusted now.
+// servable reports whether s may serve: loaded, not unloaded, (when signed) signed by a key trusted now, and not
+// named by the stored revocation list (revocation.go).
 func (n *Node) servable(s *slot) bool {
-	return s.state == "loaded" && !s.gone.Load() && (s.pkg.SignedBy == "" || n.Keys.Has(s.pkg.SignedBy))
+	return s.state == "loaded" && !s.gone.Load() && (s.pkg.SignedBy == "" || n.Keys.Has(s.pkg.SignedBy)) && !n.revokedPkg(s.pkg)
 }
 
 // enforceTrust applies the current keyring: it unloads packages whose signer is no longer trusted, quarantines what

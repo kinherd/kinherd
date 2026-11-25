@@ -257,6 +257,10 @@ func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.
 				log = append(log, m.ID+": tweak "+k+" not used on linux")
 			}
 		}
+		if l := n.revList(); n.revokedPkg(p) { // revocation.go: never put into service, moved to quarantine (enforceMu is held)
+			n.enforceRevocationsLocked()
+			return "failed", strings.Join(append(log, fmt.Sprintf("%s: revoked by list serial %d", m.ID, l.Serial)), "; "), nil
+		}
 		tweaks[m.ID] = o
 		n.install(p, o)
 		if p.SignedBy == "" || !n.Keys.Has(p.SignedBy) { // the key left while the model loaded

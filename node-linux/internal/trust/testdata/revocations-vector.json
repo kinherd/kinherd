@@ -1,0 +1,188 @@
+{
+  "comment": "Throwaway test keys (seeds 1..32 and 100..131). A node trusting only `trusted` accepts lists[i] when expect.ok; matches are checked against lists[0]. error: badSignature | untrusted | expired.",
+  "lists": [
+    {
+      "doc": {
+        "issuedAt": "2026-11-26T11:00:00Z",
+        "notAfter": "2026-12-03T12:00:00Z",
+        "note": "Revoked \"clip\" → bad weights\n(test vector) é 😀",
+        "packages": [
+          {
+            "id": "clip-l14-336",
+            "version": "1"
+          },
+          {
+            "id": "efficientnet-lite4-int8",
+            "version": "*"
+          },
+          {
+            "id": "qwen2.5-1.5b-instruct",
+            "manifestSha256": "abababababababababababababababababababababababababababababababab",
+            "version": "2"
+          }
+        ],
+        "recipes": [
+          {
+            "id": "google-pixel-7-pro",
+            "version": 2
+          },
+          {
+            "id": "tcl-smart-tv-pro-mt9689",
+            "version": "*"
+          }
+        ],
+        "schema": 1,
+        "serial": 3,
+        "signature": {
+          "keyId": "65b60673d6ed884b",
+          "sig": "odjZX48eFcALrOy1kjZPojUgM+1WeX3xEONUJDHpzKltclkljSAyZWn9xOXmmDhK/veKiEd2BrzwuvYZ0Pt8DA=="
+        },
+        "type": "revocations"
+      },
+      "expect": {
+        "keyId": "65b60673d6ed884b",
+        "ok": true,
+        "serial": 3
+      }
+    },
+    {
+      "doc": {
+        "issuedAt": "2026-11-26T11:00:00Z",
+        "notAfter": "2026-11-27T12:00:00Z",
+        "packages": [
+          {
+            "id": "clip-l14-336",
+            "version": "1"
+          }
+        ],
+        "schema": 1,
+        "serial": 5,
+        "signature": {
+          "keyId": "65b60673d6ed884b",
+          "sig": "Q66wTrrSv+ndpVG77P0dKX47dPqyP4WqkwsmJqgpbvRiltgfSnn6ux6Y3As+9ZWMD69ZjzJNvBRIcAfv46RFDw=="
+        },
+        "type": "revocations"
+      },
+      "expect": {
+        "error": "badSignature",
+        "ok": false
+      }
+    },
+    {
+      "doc": {
+        "issuedAt": "2026-11-26T11:00:00Z",
+        "notAfter": "2026-11-27T12:00:00Z",
+        "schema": 1,
+        "serial": 6,
+        "signature": {
+          "keyId": "5540ee3de4e09522",
+          "sig": "rwz0zB+PBHk1+1tIiNb8q2i7EyvjODjJ9cpSqS6lPxAvbxZuBxbP0rAK0UJDLSRmsxJSz5WGe1h/HEvuIy6/AQ=="
+        },
+        "type": "revocations"
+      },
+      "expect": {
+        "error": "untrusted",
+        "ok": false
+      }
+    },
+    {
+      "doc": {
+        "issuedAt": "2026-11-24T12:00:00Z",
+        "notAfter": "2026-11-26T11:00:00Z",
+        "schema": 1,
+        "serial": 7,
+        "signature": {
+          "keyId": "65b60673d6ed884b",
+          "sig": "5IFYW3LwJHMSC8flXb86Acy5fLlO5wGH/HiTHibp5Bavyfwkl3chG/Qp6PSmSPiA1vvBqU4dtJXEeBidseUxAQ=="
+        },
+        "type": "revocations"
+      },
+      "expect": {
+        "error": "expired",
+        "ok": false
+      }
+    }
+  ],
+  "matches": [
+    {
+      "package": {
+        "id": "clip-l14-336",
+        "manifestSha256": "abababababababababababababababababababababababababababababababab",
+        "version": "1"
+      },
+      "revoked": true
+    },
+    {
+      "package": {
+        "id": "clip-l14-336",
+        "version": "2"
+      },
+      "revoked": false
+    },
+    {
+      "package": {
+        "id": "efficientnet-lite4-int8",
+        "version": "1.0.0"
+      },
+      "revoked": true
+    },
+    {
+      "package": {
+        "id": "qwen2.5-1.5b-instruct",
+        "manifestSha256": "abababababababababababababababababababababababababababababababab",
+        "version": "2"
+      },
+      "revoked": true
+    },
+    {
+      "package": {
+        "id": "qwen2.5-1.5b-instruct",
+        "manifestSha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "version": "2"
+      },
+      "revoked": false
+    },
+    {
+      "package": {
+        "id": "qwen2.5-1.5b-instruct",
+        "version": "2"
+      },
+      "revoked": true
+    },
+    {
+      "package": {
+        "id": "qwen2.5-1.5b-instruct",
+        "version": "3"
+      },
+      "revoked": false
+    },
+    {
+      "recipe": {
+        "id": "google-pixel-7-pro",
+        "version": 2
+      },
+      "revoked": true
+    },
+    {
+      "recipe": {
+        "id": "google-pixel-7-pro",
+        "version": 3
+      },
+      "revoked": false
+    },
+    {
+      "recipe": {
+        "id": "tcl-smart-tv-pro-mt9689",
+        "version": 9
+      },
+      "revoked": true
+    }
+  ],
+  "now": "2026-11-26T12:00:00Z",
+  "trusted": [
+    {
+      "keyId": "65b60673d6ed884b",
+      "publicKey": "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ="
+    }
+  ]
+}

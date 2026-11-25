@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"kinherd.dev/hub/node-linux/internal/guest"
 	"kinherd.dev/hub/node-linux/internal/hub"
@@ -77,8 +78,28 @@ type Settings struct {
 	AutoUpdate       *bool        `json:"autoUpdate"`                 // install updates from the hub by itself (default true; docs/UPDATES.md)
 	UpdateChannel    string       `json:"updateChannel,omitempty"`    // default "stable"
 	UpdateCheckHours float64      `json:"updateCheckHours,omitempty"` // default 6
+	// RevocationMaxAgeHours: how long the node serves other owners without hearing its hub's revocation list
+	// (default 24; docs/REVOCATION.md). RevocationFetchMinutes: how often it asks the hub for it (default 15).
+	RevocationMaxAgeHours  float64 `json:"revocationMaxAgeHours,omitempty"`
+	RevocationFetchMinutes float64 `json:"revocationFetchMinutes,omitempty"`
 	// LLM are chat models served by llama.cpp's llama-server (docs/LLM.md).
 	LLM []llm.Config `json:"llm,omitempty"`
+}
+
+// RevocationMaxAge is RevocationMaxAgeHours as a duration (default 24 h).
+func (s Settings) RevocationMaxAge() time.Duration {
+	if s.RevocationMaxAgeHours <= 0 {
+		return 24 * time.Hour
+	}
+	return time.Duration(s.RevocationMaxAgeHours * float64(time.Hour))
+}
+
+// RevocationFetch is RevocationFetchMinutes as a duration (default 15 min, at least 1 min).
+func (s Settings) RevocationFetch() time.Duration {
+	if s.RevocationFetchMinutes <= 0 {
+		return 15 * time.Minute
+	}
+	return max(time.Minute, time.Duration(s.RevocationFetchMinutes*float64(time.Minute)))
 }
 
 // AutoUpdateOn reports whether the node installs updates by itself.

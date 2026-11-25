@@ -676,7 +676,11 @@ func cmdStatus(args []string) error {
 		fmt.Printf("Trust:    %d publisher key(s) (trust update serial %d), automatic recipes %v\n", len(ts.Keys), ts.Serial, creds.KeysVerified)
 	}
 	for _, q := range pkg.ListQuarantine(p.Models()) { // docs/MODEL_PACKAGE.md, *When a publisher key is removed*
-		fmt.Printf("Quarantine: %s v%s, signed by removed publisher key %s, since %s (%s)\n", q.ID, q.Version, q.KeyID, q.At.Format(time.RFC3339), q.Dir)
+		why := "signed by removed publisher key " + q.KeyID
+		if strings.HasPrefix(q.Reason, "revoked by") { // a signed revocation list (docs/REVOCATION.md)
+			why = q.Reason
+		}
+		fmt.Printf("Quarantine: %s v%s, %s, since %s (%s)\n", q.ID, q.Version, why, q.At.Format(time.RFC3339), q.Dir)
 	}
 	fmt.Printf("Service:  %s (%s %s)\n", svc, serviceKind(), unitPath())
 	if fp := jobkey.ReadFingerprint(p.Config); fp != "" { // what people compare before pinning (docs/E2E.md §5)
@@ -768,6 +772,16 @@ func cmdStatus(args []string) error {
 	}
 	if st.Recipe != "" {
 		fmt.Printf("Recipe:   %s\n", st.Recipe)
+	}
+	if r := st.Revocations; r != nil && r.OtherOwners != "" { // docs/REVOCATION.md
+		line := fmt.Sprintf("serial %d, until %s, confirmed %s", r.Serial, r.NotAfter.Format(time.RFC3339), r.CheckedAt.Format(time.RFC3339))
+		if r.Serial == 0 {
+			line = "none yet (the hub publishes lists)"
+		}
+		fmt.Printf("Revoked:  list %s\n", line)
+		if r.OtherOwners == "refused" {
+			fmt.Printf("          WARNING: jobs of other owners are refused: %s (own jobs still run)\n", r.Reason)
+		}
 	}
 	return nil
 }

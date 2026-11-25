@@ -5,6 +5,7 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
 
 	"kinherd.dev/hub/node-linux/internal/probe"
@@ -13,18 +14,19 @@ import (
 
 // Frame types (docs/NODE_PROTOCOL.md).
 const (
-	TypeHello     = "hello"
-	TypeWelcome   = "welcome"
-	TypeHeartbeat = "heartbeat"
-	TypeRun       = "run"
-	TypeResult    = "result"
-	TypeBenchmark = "benchmark"
-	TypeRecipes   = "recipes"
-	TypeRecipeSt  = "recipeStatus"
-	TypeApproval  = "approval"
-	TypeTickets   = "tickets"
-	TypeChunk     = "chunk"  // node → hub, one partial answer of a streamed run
-	TypeCancel    = "cancel" // hub → node, stop a run
+	TypeHello       = "hello"
+	TypeWelcome     = "welcome"
+	TypeHeartbeat   = "heartbeat"
+	TypeRun         = "run"
+	TypeResult      = "result"
+	TypeBenchmark   = "benchmark"
+	TypeRecipes     = "recipes"
+	TypeRecipeSt    = "recipeStatus"
+	TypeApproval    = "approval"
+	TypeTickets     = "tickets"
+	TypeRevocations = "revocations" // hub → node, the current signed revocation list (docs/REVOCATION.md)
+	TypeChunk       = "chunk"       // node → hub, one partial answer of a streamed run
+	TypeCancel      = "cancel"      // hub → node, stop a run
 )
 
 // Protocol features this node may announce in hello (docs/NODE_PROTOCOL.md, "Chat models and streaming").
@@ -116,6 +118,9 @@ type Welcome struct {
 	SealingNonce string `json:"sealingNonce,omitempty"`
 	// SealAlias (only when the hello listed FeatureSealAlias): the opaque name other accounts know this node by.
 	SealAlias string `json:"sealAlias,omitempty"`
+	// Revocations: the hub publishes signed revocation lists; the node then fails closed for other owners while
+	// its list is missing or stale (docs/REVOCATION.md).
+	Revocations bool `json:"revocations,omitempty"`
 }
 
 // JobKeyProof proves the node holds the device key of the job key in its hello (v2: bound to the hub's name).
@@ -182,6 +187,24 @@ type Run struct {
 	// Buyer and Alias (FeaturePerBuyerKeys): the run is sealed to that buyer pseudonym's keys and bound to Alias.
 	Buyer string `json:"buyer,omitempty"`
 	Alias string `json:"alias,omitempty"`
+	// OtherOwner: the job comes from another owner (market, groups, credits; docs/REVOCATION.md).
+	OtherOwner bool `json:"otherOwner,omitempty"`
+}
+
+type otherOwnerKey struct{}
+
+// WithOtherOwner marks ctx as a job from another owner than the node's (the run frame's "otherOwner").
+func WithOtherOwner(ctx context.Context, other bool) context.Context {
+	return context.WithValue(ctx, otherOwnerKey{}, other)
+}
+
+// OtherOwner reports whether the job ctx belongs to is for another owner.
+func OtherOwner(ctx context.Context) bool { v, _ := ctx.Value(otherOwnerKey{}).(bool); return v }
+
+// Revocations is the hub's revocations frame: the current signed list (null when it has none).
+type Revocations struct {
+	Type string          `json:"type"`
+	List json.RawMessage `json:"list"`
 }
 
 // Chunk is one partial answer of a streamed run: Data is an OpenAI chat.completion.chunk object.

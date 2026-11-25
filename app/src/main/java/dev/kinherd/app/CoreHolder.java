@@ -77,6 +77,7 @@ final class CoreHolder {
             c = GatewayCore.create(app.getFilesDir(), app.getExternalFilesDir(null), app.getExternalFilesDir("models"), installedModels(app), Build.MODEL, appVersion(app),
                     new LiteRtRunnerFactory(app, 4), new BitmapImageDecoder(), new BitmapJpegEncoder(),
                     Bitmap::recycle, log, () -> NodeDevice.json(app), vault(app).get(), vault(app).pin(), rm.store().tweaks(), rm);
+            for (dev.kinherd.app.model.KeyQuarantine.Entry q : c.quarantinedNow) rm.store().putTweaks(q.id, null); // a quarantined model's recipe tweaks go too
             c.start();
             startProbe(app, c);
         } catch (Throwable t) {

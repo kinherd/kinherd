@@ -75,6 +75,8 @@ final class GatewayCore {
     final Map<String, String> rejected;
     /** Start-up notes for the status screen (config warnings, migration, rejected packages). */
     final List<String> notes;
+    /** Packages this start moved to quarantine (their publisher key is no longer trusted). */
+    List<dev.kinherd.app.model.KeyQuarantine.Entry> quarantinedNow = Collections.emptyList();
 
     private GatewayCore(GatewayConfig config, ModelScheduler scheduler, GatewayApi api, Metrics metrics, PeerDirectory peers,
                         NodeRegistrar registrar, HubLink hubLink, dev.kinherd.app.direct.DirectNode direct, HttpsPeerTransport transport,
@@ -110,6 +112,17 @@ final class GatewayCore {
         String mig = LegacyMigration.migrate(modelsDir);
         if (mig != null) notes.add(mig);
         dev.kinherd.app.model.PackageInstaller.recover(installedDir);
+        // packages of a publisher key that is no longer trusted are moved aside before anything loads
+        dev.kinherd.app.model.KeyQuarantine.Result quarantine = dev.kinherd.app.model.KeyQuarantine.enforce(
+                new File(privateDir, "publisher-keys.json"), cfg.trustedPublishers.keyIds(), System.currentTimeMillis(), installedDir, modelsDir);
+        for (dev.kinherd.app.model.KeyQuarantine.Entry e : quarantine.moved)
+            log.line("model " + e.id + " " + e.version + " quarantined: publisher key " + e.keyId + " is no longer trusted (" + e.dir + ")");
+        for (String err : quarantine.errors) { log.line(err); notes.add(err); }
+        for (dev.kinherd.app.model.KeyQuarantine.Entry e : quarantine.quarantined) notes.add(dev.kinherd.app.model.KeyQuarantine.note(e));
+        if (tweaks != null && !quarantine.moved.isEmpty()) {
+            tweaks = new java.util.LinkedHashMap<>(tweaks);
+            for (dev.kinherd.app.model.KeyQuarantine.Entry e : quarantine.moved) tweaks.remove(e.id);
+        }
 
         ModelRegistry.Scan scan = new ModelRegistry(PackageVerifier.all(new Sha256Verifier(),
                 new SignatureVerifier(cfg.requireSignature, cfg.trustedPublishers))).scan(installedDir, modelsDir);
@@ -177,6 +190,7 @@ final class GatewayCore {
         for (String n : notes) log.line("note: " + n);
         GatewayCore core = new GatewayCore(cfg, sched, api, metrics, peers, registrar, link, direct, transport, discovered, scan.rejected, notes);
         core.linkThreads.addAll(threads);
+        core.quarantinedNow = quarantine.moved;
         return core;
     }
 

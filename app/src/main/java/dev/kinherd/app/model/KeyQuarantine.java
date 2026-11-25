@@ -32,7 +32,9 @@ import java.util.Set;
  * every package whose manifest names it is moved to {@code <models root>/.quarantine/<id>@<version>-<unix time>}
  * before the registry scans. The registry skips dot directories, so a quarantined package is never loaded again;
  * nothing deletes it. Installing the package again, signed by a trusted key, puts a fresh copy in place. A key that
- * becomes trusted again leaves the revoked list (its quarantined packages stay where they are).
+ * becomes trusted again leaves the revoked list (its quarantined packages stay where they are). The record only
+ * decides what is moved: whether a package loads depends on {@code trustedPublishers} alone ({@link
+ * SignatureVerifier}), so a missing or corrupt record, or a failed move, never lets a removed key's package load.
  */
 public final class KeyQuarantine {
     public static final String DIR = ".quarantine", INFO = "quarantine.json";
@@ -53,16 +55,21 @@ public final class KeyQuarantine {
         @Override public String toString() { return id + "@" + version + " (key " + keyId + ")"; }
     }
 
-    /** What {@link #enforce} did: the revoked keys, the packages moved now, and the whole quarantine. */
+    /**
+     * What {@link #enforce} did: the revoked keys, the packages moved now, the whole quarantine, and the package
+     * directories whose move failed (id → reason; the registry must not load them).
+     */
     public static final class Result {
         public final Set<String> revoked;
         public final List<Entry> moved, quarantined;
         public final List<String> errors;
-        Result(Set<String> revoked, List<Entry> moved, List<Entry> quarantined, List<String> errors) {
+        public final Map<String, String> failed;
+        Result(Set<String> revoked, List<Entry> moved, List<Entry> quarantined, List<String> errors, Map<String, String> failed) {
             this.revoked = Collections.unmodifiableSet(revoked);
             this.moved = Collections.unmodifiableList(moved);
             this.quarantined = Collections.unmodifiableList(quarantined);
             this.errors = Collections.unmodifiableList(errors);
+            this.failed = Collections.unmodifiableMap(failed);
         }
     }
 
@@ -76,6 +83,12 @@ public final class KeyQuarantine {
         Map<String, String> revoked = new LinkedHashMap<>();
         List<String> errors = new ArrayList<>();
         JSONObject rec = read(state);
+        if (rec == null && state.isFile()) { // corrupt: kept aside, a new record starts; packages are still refused by the verifier
+            File bad = new File(state.getPath() + ".bad");
+            errors.add("publisher-keys.json is corrupt; kept aside as " + bad.getName() + " (packages of untrusted keys are refused, not moved, this time)");
+            try { Files.move(state.toPath(), bad.toPath(), StandardCopyOption.REPLACE_EXISTING); }
+            catch (IOException e) { errors.add("cannot keep the corrupt publisher-keys.json aside: " + e.getMessage()); }
+        }
         if (rec != null) {
             JSONObject rv = rec.optJSONObject("revoked");
             if (rv != null) for (Iterator<String> it = rv.keys(); it.hasNext(); ) { String k = it.next(); revoked.put(k, rv.optString(k)); }
@@ -96,6 +109,7 @@ public final class KeyQuarantine {
             errors.add("cannot record the trusted publisher keys: " + e.getMessage());
         }
         List<Entry> moved = new ArrayList<>();
+        Map<String, String> failed = new LinkedHashMap<>();
         if (!revoked.isEmpty()) for (File root : roots) {
             File[] dirs = root == null ? null : root.listFiles(File::isDirectory);
             if (dirs == null) continue;
@@ -105,10 +119,13 @@ public final class KeyQuarantine {
                 String[] claim = claimed(d);
                 if (claim[0].isEmpty() || !revoked.containsKey(claim[0])) continue;
                 try { moved.add(quarantine(root, d, claim[1], claim[0], nowMs)); }
-                catch (IOException e) { errors.add("model " + d.getName() + " could not be moved to quarantine: " + e.getMessage()); }
+                catch (IOException e) {
+                    errors.add("model " + d.getName() + " could not be moved to quarantine: " + e.getMessage());
+                    failed.put(d.getName(), "signed by a removed publisher key; moving it to quarantine failed: " + e.getMessage());
+                }
             }
         }
-        return new Result(new LinkedHashSet<>(revoked.keySet()), moved, list(roots), errors);
+        return new Result(new LinkedHashSet<>(revoked.keySet()), moved, list(roots), errors, failed);
     }
 
     /** The keyId and version the manifest in {@code dir} claims (not verified); "" when unsigned or unreadable. */

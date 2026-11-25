@@ -202,7 +202,9 @@ public final class RecipeManager implements HubLink.Extension {
     public void trustChanged() {
         try {
             worker.execute(() -> {
-                List<String> cleared = store.forget(RecipeManager::untrustedKey);
+                List<String> cleared = new ArrayList<>(store.forget(RecipeManager::untrustedKey));
+                RecipeApplier.Env e = env.get();
+                if (e != null) cleared.addAll(store.dropUntrusted(e.publishers().keyIds(), clock.getAsLong()));
                 if (cleared.isEmpty()) return;
                 boolean auto = autoApply.getAsBoolean();
                 List<Recipe> due = new ArrayList<>();
@@ -226,7 +228,7 @@ public final class RecipeManager implements HubLink.Extension {
     private void enqueue(Recipe r) {
         synchronized (this) {
             if (!queued.add(r.id)) return;
-            store.record(r.id, r.version, "applying", "", clock.getAsLong()); // so a reconnect during the apply does not start it again
+            store.record(r.id, r.version, "applying", "", clock.getAsLong(), r.signedBy); // so a reconnect during the apply does not start it again
         }
         try {
             worker.execute(() -> run(r));
@@ -246,7 +248,14 @@ public final class RecipeManager implements HubLink.Extension {
             synchronized (this) { lastError = r.id + ": " + x; }
         }
         synchronized (this) {
-            store.record(r.id, r.version, o == null ? RecipeApplier.FAILED : o.status, o == null ? "node not ready" : o.notes, clock.getAsLong());
+            String status = o == null ? RecipeApplier.FAILED : o.status, notes = o == null ? "node not ready" : o.notes;
+            if (e != null && r.signedBy != null && !e.publishers().keyIds().contains(r.signedBy.toLowerCase(java.util.Locale.ROOT))
+                    && RecipeApplier.APPLIED.equals(status)) { // the key was removed while it applied: never recorded as applied
+                status = RecipeStore.REVOKED;
+                notes = "signed by publisher key " + r.signedBy + ", which this device no longer trusts";
+                for (Recipe.ModelSpec m : r.models) store.putTweaks(m.id, null);
+            }
+            store.record(r.id, r.version, status, notes, clock.getAsLong(), r.signedBy);
             queued.remove(r.id);
             applying = null;
             step = null;

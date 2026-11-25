@@ -35,6 +35,15 @@ public final class ModelRegistry {
             this.accepted = Collections.unmodifiableMap(accepted);
             this.rejected = Collections.unmodifiableMap(rejected);
         }
+
+        /** This scan with the ids in {@code excluded} (id → reason) moved from accepted to rejected. */
+        public Scan without(Map<String, String> excluded) {
+            if (excluded == null || excluded.isEmpty()) return this;
+            Map<String, ModelPackage> ok = new LinkedHashMap<>(accepted);
+            Map<String, String> bad = new LinkedHashMap<>(rejected);
+            for (Map.Entry<String, String> e : excluded.entrySet()) { ok.remove(e.getKey()); bad.put(e.getKey(), e.getValue()); }
+            return new Scan(ok, bad);
+        }
     }
 
     public Scan scan(File modelsDir) { return scan(new File[]{modelsDir}); }

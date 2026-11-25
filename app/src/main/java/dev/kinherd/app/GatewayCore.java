@@ -119,6 +119,11 @@ final class GatewayCore {
             log.line("model " + e.id + " " + e.version + " quarantined: publisher key " + e.keyId + " is no longer trusted (" + e.dir + ")");
         for (String err : quarantine.errors) { log.line(err); notes.add(err); }
         for (dev.kinherd.app.model.KeyQuarantine.Entry e : quarantine.quarantined) notes.add(dev.kinherd.app.model.KeyQuarantine.note(e));
+        if (recipes instanceof dev.kinherd.app.recipe.RecipeManager) { // recipe outcomes and tweaks of keys not trusted now
+            dev.kinherd.app.recipe.RecipeStore rs = ((dev.kinherd.app.recipe.RecipeManager) recipes).store();
+            rs.dropUntrusted(cfg.trustedPublishers.keyIds(), System.currentTimeMillis());
+            if (tweaks != null) { tweaks = new java.util.LinkedHashMap<>(tweaks); tweaks.keySet().retainAll(rs.tweaks().keySet()); }
+        }
         if (tweaks != null && !quarantine.moved.isEmpty()) {
             tweaks = new java.util.LinkedHashMap<>(tweaks);
             for (dev.kinherd.app.model.KeyQuarantine.Entry e : quarantine.moved) tweaks.remove(e.id);
@@ -126,6 +131,7 @@ final class GatewayCore {
 
         ModelRegistry.Scan scan = new ModelRegistry(PackageVerifier.all(new Sha256Verifier(),
                 new SignatureVerifier(cfg.requireSignature, cfg.trustedPublishers))).scan(installedDir, modelsDir);
+        scan = scan.without(quarantine.failed); // a failed quarantine move is never loaded
         for (Map.Entry<String, String> e : scan.rejected.entrySet()) notes.add("model " + e.getKey() + " rejected: " + e.getValue());
         if (scan.accepted.isEmpty()) notes.add("no models installed in " + modelsDir + " or " + installedDir);
         Map<String, dev.kinherd.app.model.ModelPackage> pkgs = new java.util.LinkedHashMap<>();

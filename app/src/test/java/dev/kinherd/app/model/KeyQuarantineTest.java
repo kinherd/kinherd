@@ -142,4 +142,68 @@ public class KeyQuarantineTest {
         assertTrue(back.revoked.isEmpty());
         assertEquals(1, back.quarantined.size()); // stays aside until installed again
     }
+
+    /** Conf with A and C, packages of both; then A removed. */
+    private GatewayConfig[] confs() throws Exception {
+        String conf = "{\"role\":\"node\",\"name\":\"tv\",\"listen\":false,\"hub\":{\"url\":\"wss://hub.example/v1/nodes/connect\",\"transport\":\"websocket\"},"
+                + "\"trustedPublishers\":[" + TestKeys.configEntry() + "," + entry(SEED_C) + "]}";
+        String frame = new JSONObject().put("type", "trust").put("updates", new JSONObject(vector()).getJSONArray("updates")).toString();
+        return new GatewayConfig[]{GatewayConfig.parse(conf, "x", TOKEN, null), GatewayConfig.parse(TrustEdits.apply(conf, frame, NOW, TOKEN, "x").text, "x", TOKEN, null)};
+    }
+
+    @Test public void missingOrCorruptRecordStillRefusesTheRemovedKey() throws Exception {
+        for (String mode : new String[]{"deleted", "corrupt"}) {
+            File root = tmp.newFolder("m-" + mode), state = new File(tmp.getRoot(), "keys-" + mode + ".json");
+            GatewayConfig[] c = confs();
+            signedPackage(root, "pkg-a", TestKeys.SEED);
+            signedPackage(root, "pkg-c", SEED_C);
+            KeyQuarantine.enforce(state, c[0].trustedPublishers.keyIds(), NOW, root);
+            if (mode.equals("deleted")) assertTrue(state.delete());
+            else Files.write(state.toPath(), "{corrupt".getBytes(StandardCharsets.UTF_8));
+            KeyQuarantine.Result q = KeyQuarantine.enforce(state, c[1].trustedPublishers.keyIds(), NOW, root);
+            assertTrue(mode, q.moved.isEmpty());
+            ModelRegistry.Scan s = scan(c[1], root).without(q.failed);
+            assertEquals(mode, List.of("pkg-c"), List.copyOf(s.accepted.keySet()));
+            assertTrue(mode + " " + s.rejected, s.rejected.get("pkg-a").contains("untrusted key"));
+            if (mode.equals("corrupt")) {
+                assertTrue(new File(state.getPath() + ".bad").isFile());
+                assertFalse(q.errors.isEmpty());
+            }
+        }
+    }
+
+    @Test public void failedMoveIsExcludedFromTheScan() throws Exception {
+        File root = tmp.newFolder("models"), state = new File(tmp.getRoot(), "publisher-keys.json");
+        GatewayConfig[] c = confs();
+        signedPackage(root, "pkg-a", TestKeys.SEED);
+        KeyQuarantine.enforce(state, c[0].trustedPublishers.keyIds(), NOW, root);
+        Files.write(new File(root, KeyQuarantine.DIR).toPath(), new byte[]{1}); // a file where the quarantine goes
+        KeyQuarantine.Result q = KeyQuarantine.enforce(state, c[1].trustedPublishers.keyIds(), NOW, root);
+        assertTrue(q.failed.containsKey("pkg-a"));
+        assertTrue(new File(root, "pkg-a").isDirectory());
+        // even a verifier that trusts the key would not load it now
+        ModelRegistry.Scan s = scan(c[0], root).without(q.failed);
+        assertTrue(s.accepted.isEmpty());
+        assertTrue(s.rejected.get("pkg-a"), s.rejected.get("pkg-a").contains("quarantine failed"));
+    }
+
+    @Test public void symlinkedPackageDirOfARemovedKey() throws Exception {
+        File adb = tmp.newFolder("adb"), outside = tmp.newFolder("outside"), state = new File(tmp.getRoot(), "publisher-keys.json");
+        GatewayConfig[] c = confs();
+        signedPackage(outside, "pkg-l", TestKeys.SEED);
+        Files.createSymbolicLink(new File(adb, "pkg-l").toPath(), new File(outside, "pkg-l").toPath());
+        KeyQuarantine.enforce(state, c[0].trustedPublishers.keyIds(), NOW, adb);
+        KeyQuarantine.Result q = KeyQuarantine.enforce(state, c[1].trustedPublishers.keyIds(), NOW, adb);
+        ModelRegistry.Scan s = scan(c[1], adb).without(q.failed);
+        assertTrue(s.accepted.toString(), s.accepted.isEmpty());
+        assertTrue(new File(outside, "pkg-l/m.tflite").isFile()); // the link moved, not the files it points to
+    }
+
+    @Test public void unknownKeyRefusedWithoutRequireSignature() throws Exception {
+        File root = tmp.newFolder("models");
+        signedPackage(root, "pkg-x", SEED_C);
+        ModelRegistry.Scan s = new ModelRegistry(PackageVerifier.all(new Sha256Verifier(), new SignatureVerifier(false, TestKeys.trusted()))).scan(root);
+        assertTrue(s.accepted.isEmpty());
+        assertTrue(s.rejected.get("pkg-x"), s.rejected.get("pkg-x").contains("untrusted key"));
+    }
 }

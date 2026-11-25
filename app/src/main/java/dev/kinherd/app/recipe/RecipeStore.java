@@ -26,12 +26,20 @@ public final class RecipeStore {
     private final File file;
     private final Map<String, Outcome> outcomes = new LinkedHashMap<>();
     private final Map<String, ModelTweaks> tweaks = new LinkedHashMap<>();
+    private final Map<String, String> tweakSigners = new LinkedHashMap<>(); // model id → the recipe's publisher key
+
+    /** Outcome status of a recipe whose publisher key is no longer trusted. */
+    public static final String REVOKED = "revoked";
 
     public static final class Outcome {
         public final int version;
         public final String status, notes;
         public final long atMs;
-        Outcome(int version, String status, String notes, long atMs) { this.version = version; this.status = status; this.notes = notes; this.atMs = atMs; }
+        /** The recipe's publisher key (keyId), "" when unknown (recorded before it was kept). */
+        public final String signer;
+        Outcome(int version, String status, String notes, long atMs, String signer) {
+            this.version = version; this.status = status; this.notes = notes; this.atMs = atMs; this.signer = signer == null ? "" : signer;
+        }
     }
 
     public RecipeStore(File file) {
@@ -47,12 +55,14 @@ public final class RecipeStore {
             if (oc != null) for (Iterator<String> it = oc.keys(); it.hasNext(); ) {
                 String k = it.next();
                 JSONObject x = oc.optJSONObject(k);
-                if (x != null) outcomes.put(k, new Outcome(x.optInt("version"), x.optString("status"), x.optString("notes"), x.optLong("atMs")));
+                if (x != null) outcomes.put(k, new Outcome(x.optInt("version"), x.optString("status"), x.optString("notes"), x.optLong("atMs"), x.optString("signer", "")));
             }
             if (tw != null) for (Iterator<String> it = tw.keys(); it.hasNext(); ) {
                 String k = it.next();
                 tweaks.put(k, ModelTweaks.fromJson(tw.optJSONObject(k)));
             }
+            JSONObject ts = o.optJSONObject("tweakSigners");
+            if (ts != null) for (Iterator<String> it = ts.keys(); it.hasNext(); ) { String k = it.next(); tweakSigners.put(k, ts.optString(k, "")); }
         } catch (IOException | JSONException ignored) {
             // a corrupt file only means recipes are applied again
         }
@@ -61,8 +71,47 @@ public final class RecipeStore {
     public synchronized Outcome outcome(String recipeId) { return outcomes.get(recipeId); }
 
     public synchronized void record(String recipeId, int version, String status, String notes, long atMs) {
-        outcomes.put(recipeId, new Outcome(version, status, notes, atMs));
+        record(recipeId, version, status, notes, atMs, "");
+    }
+
+    /** Records an outcome with the recipe's publisher key ({@code signer}, a keyId). */
+    public synchronized void record(String recipeId, int version, String status, String notes, long atMs, String signer) {
+        outcomes.put(recipeId, new Outcome(version, status, notes, atMs, signer));
         save();
+    }
+
+    /**
+     * Applies the trusted publisher keys: an outcome whose signer is not trusted becomes {@link #REVOKED} and the
+     * tweaks a recipe by such a signer set are dropped; a revoked outcome whose signer is trusted again is forgotten
+     * (so the recipe is applied again). Returns the forgotten recipe ids.
+     */
+    public synchronized java.util.List<String> dropUntrusted(java.util.Collection<String> trustedKeyIds, long nowMs) {
+        java.util.Set<String> trusted = new java.util.HashSet<>();
+        for (String k : trustedKeyIds) trusted.add(k.toLowerCase(java.util.Locale.ROOT));
+        java.util.List<String> retrusted = new java.util.ArrayList<>();
+        boolean changed = false;
+        for (Map.Entry<String, Outcome> e : new java.util.ArrayList<>(outcomes.entrySet())) {
+            Outcome o = e.getValue();
+            if (o.signer.isEmpty()) continue;
+            boolean ok = trusted.contains(o.signer.toLowerCase(java.util.Locale.ROOT));
+            if (!ok && !REVOKED.equals(o.status)) {
+                outcomes.put(e.getKey(), new Outcome(o.version, REVOKED, "signed by publisher key " + o.signer + ", which this device no longer trusts", nowMs, o.signer));
+                changed = true;
+            } else if (ok && REVOKED.equals(o.status)) {
+                outcomes.remove(e.getKey());
+                retrusted.add(e.getKey());
+                changed = true;
+            }
+        }
+        for (Map.Entry<String, String> e : new java.util.ArrayList<>(tweakSigners.entrySet())) {
+            if (!e.getValue().isEmpty() && !trusted.contains(e.getValue().toLowerCase(java.util.Locale.ROOT))) {
+                tweaks.remove(e.getKey());
+                tweakSigners.remove(e.getKey());
+                changed = true;
+            }
+        }
+        if (changed) save();
+        return retrusted;
     }
 
     /** Drops the outcomes {@code drop} selects (so those recipes count as not applied again); returns their ids. */
@@ -76,8 +125,12 @@ public final class RecipeStore {
 
     public synchronized Map<String, ModelTweaks> tweaks() { return Collections.unmodifiableMap(new LinkedHashMap<>(tweaks)); }
 
-    public synchronized void putTweaks(String modelId, ModelTweaks t) {
-        if (t == null || t.isEmpty()) tweaks.remove(modelId); else tweaks.put(modelId, t);
+    public synchronized void putTweaks(String modelId, ModelTweaks t) { putTweaks(modelId, t, ""); }
+
+    /** Sets a model's tweaks from a recipe signed by {@code signer} (a keyId). */
+    public synchronized void putTweaks(String modelId, ModelTweaks t, String signer) {
+        if (t == null || t.isEmpty()) { tweaks.remove(modelId); tweakSigners.remove(modelId); }
+        else { tweaks.put(modelId, t); tweakSigners.put(modelId, signer == null ? "" : signer); }
         save();
     }
 
@@ -87,13 +140,15 @@ public final class RecipeStore {
             JSONObject oc = new JSONObject(), tw = new JSONObject();
             for (Map.Entry<String, Outcome> e : outcomes.entrySet())
                 oc.put(e.getKey(), new JSONObject().put("version", e.getValue().version).put("status", e.getValue().status)
-                        .put("notes", e.getValue().notes).put("atMs", e.getValue().atMs));
+                        .put("notes", e.getValue().notes).put("atMs", e.getValue().atMs).put("signer", e.getValue().signer));
             for (Map.Entry<String, ModelTweaks> e : tweaks.entrySet()) tw.put(e.getKey(), e.getValue().toJson());
+            JSONObject ts = new JSONObject();
+            for (Map.Entry<String, String> e : tweakSigners.entrySet()) ts.put(e.getKey(), e.getValue());
             File dir = file.getAbsoluteFile().getParentFile();
             if (dir != null && !dir.isDirectory()) //noinspection ResultOfMethodCallIgnored
                 dir.mkdirs();
             File tmp = new File(file.getPath() + ".tmp");
-            Files.write(tmp.toPath(), new JSONObject().put("outcomes", oc).put("tweaks", tw).toString(2).getBytes(StandardCharsets.UTF_8));
+            Files.write(tmp.toPath(), new JSONObject().put("outcomes", oc).put("tweaks", tw).put("tweakSigners", ts).toString(2).getBytes(StandardCharsets.UTF_8));
             Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException | JSONException ignored) {
             // best effort: state is also kept in memory for this process

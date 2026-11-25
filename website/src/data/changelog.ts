@@ -50,6 +50,22 @@ export const AREA_LABEL: Record<Area, string> = {
 
 export const entries: ChangelogEntry[] = [
   {
+    date: '2026-11-25',
+    tag: 'node-v0.3.1',
+    published: false, // tagged; remove once the signed release is on the hub
+    title: 'Clearer trust, recipes and serving state on the phone',
+    areas: ['node', 'android', 'security'],
+    items: [
+      'The home screen says "Paused" with the reason (for example the screen is on) instead of a green "Serving" while the owner protections hold the device back.',
+      'Trusting a publisher key is confirmed on screen and saved; a recipe refused for that key is tried again after you trust it.',
+      'Pairing again never turns automatic recipes on. A first pairing starts with them off, and the app asks you to choose recipes for the device.',
+      'The hub address field starts empty, and the app explains device limits, port clashes and failed recipes in plain words.',
+      'Devices report their installed models while paused, so you can share them before they serve.',
+      'Sealed answers no longer name the device that served them, and devices accept the seller alias other buyers see.',
+      'Self-hosted hubs and install.sh no longer trust the DEV publisher key by default; set AIGW_TRUST_DEV_KEY=true to keep it.',
+    ],
+  },
+  {
     date: '2026-11-22',
     tag: 'node-v0.3.0',
     published: false, // tagged; remove once the signed release is on the hub

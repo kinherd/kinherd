@@ -20,10 +20,12 @@ import (
 
 // Defaults of the per-buyer cache.
 const (
-	DefaultPerBuyerCache   = 1024            // bundles kept per node connection
-	DefaultPerBuyerTimeout = 3 * time.Second // how long a first run waits for the node's answer
-	maxBuyerFetches        = 64              // jobKeyFor frames waiting for an answer, per node
-	buyerRefresh           = 24 * time.Hour  // ask again when the cached bundle has less than this left
+	DefaultPerBuyerCache   = 1024             // bundles kept per node connection
+	DefaultPerBuyerTimeout = 3 * time.Second  // how long a first run waits for the node's answer
+	maxBuyerFetches        = 64               // jobKeyFor frames waiting for an answer, per node
+	maxBuyerSends          = 16               // jobKeyFor frames being written at once, all nodes together
+	buyerRefresh           = 24 * time.Hour   // ask again when the cached bundle has less than this left
+	buyerMissFor           = 30 * time.Second // after a failed request, the same buyer and node are not asked again for this long
 )
 
 // Errors of BuyerJobKey.
@@ -32,6 +34,7 @@ var (
 	ErrBuyerTimeout  = errors.New("the node did not answer the per-buyer job key request in time")
 	ErrBuyerBusy     = errors.New("too many per-buyer job key requests waiting for this node")
 	ErrBuyerRefused  = errors.New("the node's per-buyer job key was refused")
+	ErrBuyerFailed   = errors.New("the node's per-buyer job key request failed a moment ago; not asked again yet")
 	errBuyerDetached = errors.New("the node disconnected")
 )
 
@@ -44,11 +47,74 @@ type buyerKey struct {
 
 // buyerFetch is a jobKeyFor waiting for its answer.
 type buyerFetch struct {
-	nonce string
-	done  chan struct{}
-	key   *sealing.JobKey
-	err   error
-	ended bool
+	nonce    string
+	done     chan struct{}
+	key      *sealing.JobKey
+	err      error
+	answered bool // an answer is being checked: any further answer is ignored
+	ended    bool
+}
+
+// keyOwner is who holds a proven kid or device key: a node's own job key (buyer "") or its key for one buyer.
+type keyOwner struct {
+	n     *Node
+	buyer string
+}
+
+func devKey(k *sealing.JobKey) string { return k.Device.Alg + " " + k.Device.Pub }
+
+// liveLocked: the owner's node is still the registered node of its name (entries of a replaced or detached node
+// are stale and free).
+func (m *Manager) liveLocked(o keyOwner) bool { return o.n != nil && m.nodes[o.n.Name] == o.n }
+
+// indexLocked records k's kid and device key as held by o.
+func (m *Manager) indexLocked(o keyOwner, k *sealing.JobKey) {
+	if k == nil {
+		return
+	}
+	m.kidIdx[k.KID] = o
+	m.devIdx[devKey(k)] = o
+}
+
+func (m *Manager) unindexKidLocked(o keyOwner, k *sealing.JobKey) {
+	if k != nil && m.kidIdx[k.KID] == o {
+		delete(m.kidIdx, k.KID)
+	}
+}
+
+func (m *Manager) unindexLocked(o keyOwner, k *sealing.JobKey) {
+	if k == nil {
+		return
+	}
+	m.unindexKidLocked(o, k)
+	if m.devIdx[devKey(k)] == o {
+		delete(m.devIdx, devKey(k))
+	}
+}
+
+// heldLocked names the live owner other than o that holds k's kid or device key, or "".
+func (m *Manager) heldLocked(o keyOwner, k *sealing.JobKey) string {
+	for _, h := range []keyOwner{m.kidIdx[k.KID], m.devIdx[devKey(k)]} {
+		if h.n != nil && h != o && m.liveLocked(h) {
+			if h.buyer == "" {
+				return "the own key of node " + h.n.Name
+			}
+			return "a per-buyer key of node " + h.n.Name
+		}
+	}
+	return ""
+}
+
+// unindexNodeLocked forgets every key n holds (it disconnected or was replaced).
+func (m *Manager) unindexNodeLocked(n *Node) {
+	own := keyOwner{n, ""}
+	m.unindexLocked(own, n.jobKey)
+	m.unindexLocked(own, n.jobKeyPrev)
+	for b, bk := range n.buyers {
+		o := keyOwner{n, b}
+		m.unindexLocked(o, bk.cur)
+		m.unindexLocked(o, bk.prev)
+	}
 }
 
 func (m *Manager) perBuyerCache() int {
@@ -65,9 +131,13 @@ func (m *Manager) perBuyerTimeout() time.Duration {
 	return DefaultPerBuyerTimeout
 }
 
+// PerBuyerWait is the effective wait for a node's per-buyer answer (callers bound a fan-out with it).
+func (m *Manager) PerBuyerWait() time.Duration { return m.perBuyerTimeout() }
+
 // BuyerJobKey is node name's proven job key for buyer pseudonym, asked for with a jobKeyFor when the cache has
-// none, or none with more than a day left. It waits at most PerBuyerTimeout (and ctx) for the node; a cached key
-// that is still valid is returned when the refresh fails.
+// none. A cached key with less than a day left is returned at once and refreshed in the background. A first fetch
+// waits at most PerBuyerTimeout (and ctx); after a failed one the same buyer and node are not asked again for
+// buyerMissFor (ErrBuyerFailed).
 func (m *Manager) BuyerJobKey(ctx context.Context, name, buyer string) (*sealing.JobKey, error) {
 	if !sealing.ValidBuyer(buyer) {
 		return nil, sealing.ErrBadBuyer
@@ -90,9 +160,18 @@ func (m *Manager) BuyerJobKey(ctx context.Context, name, buyer string) (*sealing
 		}
 		stale = bk.cur
 	}
+	if until, ok := n.buyerMiss[buyer]; ok {
+		if now.Before(until) {
+			m.mu.Unlock()
+			if stale != nil {
+				return stale, nil
+			}
+			return nil, ErrBuyerFailed
+		}
+		delete(n.buyerMiss, buyer)
+	}
 	f := n.buyerFetch[buyer]
-	start := f == nil
-	if start {
+	if f == nil {
 		if len(n.buyerFetch) >= maxBuyerFetches {
 			m.mu.Unlock()
 			if stale != nil {
@@ -105,34 +184,41 @@ func (m *Manager) BuyerJobKey(ctx context.Context, name, buyer string) (*sealing
 		}
 		f = &buyerFetch{nonce: newNonce(), done: make(chan struct{})}
 		n.buyerFetch[buyer] = f
+		go m.sendFetch(n, ws, buyer, f)
 	}
 	m.mu.Unlock()
-	if start {
-		t := time.AfterFunc(m.perBuyerTimeout(), func() { m.endFetch(n, buyer, f, nil, ErrBuyerTimeout) })
-		go func() { <-f.done; t.Stop() }()
-		frame, _ := json.Marshal(protocol.JobKeyFor{Type: protocol.TypeJobKeyFor, Buyer: buyer, Nonce: f.nonce})
-		sctx, cancel := context.WithTimeout(context.Background(), m.perBuyerTimeout())
-		err := ws.send(sctx, frame)
-		cancel()
-		if err != nil {
-			m.endFetch(n, buyer, f, nil, fmt.Errorf("%w: %v", ErrTransport, err))
-		}
+	if stale != nil {
+		return stale, nil // still valid: the refresh runs in the background
 	}
 	select {
 	case <-f.done:
 	case <-ctx.Done():
-		if stale != nil {
-			return stale, nil
-		}
 		return nil, ctx.Err()
 	}
 	if f.key != nil {
 		return f.key, nil
 	}
-	if stale != nil {
-		return stale, nil
-	}
 	return nil, f.err
+}
+
+// sendFetch writes the jobKeyFor (at most maxBuyerSends at once over all nodes) and fails the fetch when no answer
+// comes within PerBuyerTimeout.
+func (m *Manager) sendFetch(n *Node, ws frameSender, buyer string, f *buyerFetch) {
+	t := time.AfterFunc(m.perBuyerTimeout(), func() { m.endFetch(n, buyer, f, nil, ErrBuyerTimeout) })
+	go func() { <-f.done; t.Stop() }()
+	select {
+	case m.sendSem <- struct{}{}:
+	case <-f.done:
+		return
+	}
+	defer func() { <-m.sendSem }()
+	frame, _ := json.Marshal(protocol.JobKeyFor{Type: protocol.TypeJobKeyFor, Buyer: buyer, Nonce: f.nonce})
+	sctx, cancel := context.WithTimeout(context.Background(), m.perBuyerTimeout())
+	err := ws.send(sctx, frame)
+	cancel()
+	if err != nil {
+		m.endFetch(n, buyer, f, nil, fmt.Errorf("%w: %v", ErrTransport, err))
+	}
 }
 
 // frameSender is a transport that can send a frame other than run (wsSession).
@@ -148,7 +234,8 @@ func nodeWS(n *Node) (frameSender, bool) {
 	return ws, ok
 }
 
-// endFetch completes f once: with a proven key (stored in the node's cache) or an error.
+// endFetch completes f once: with a proven key (checked against the indexes, then stored and indexed) or an error
+// (remembered for buyerMissFor).
 func (m *Manager) endFetch(n *Node, buyer string, f *buyerFetch, k *sealing.JobKey, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -160,10 +247,56 @@ func (m *Manager) endFetch(n *Node, buyer string, f *buyerFetch, k *sealing.JobK
 		delete(n.buyerFetch, buyer)
 	}
 	if k != nil {
+		if why := m.distinctLocked(n, buyer, k); why != "" {
+			slog.Warn("node per-buyer job key refused", "node", n.Name, "kid", trunc(k.KID, 16), "err", why)
+			k, err = nil, fmt.Errorf("%w: %s", ErrBuyerRefused, why)
+		}
+	}
+	if k != nil {
 		m.storeBuyerKeyLocked(n, buyer, k)
+	} else if !errors.Is(err, errBuyerDetached) {
+		m.missLocked(n, buyer)
 	}
 	f.key, f.err = k, err
 	close(f.done)
+}
+
+// missLocked remembers a failed request for buyerMissFor, keeping at most perBuyerCache entries per node.
+func (m *Manager) missLocked(n *Node, buyer string) {
+	now := m.now()
+	if n.buyerMiss == nil {
+		n.buyerMiss = map[string]time.Time{}
+	}
+	if len(n.buyerMiss) >= m.perBuyerCache() {
+		for b, until := range n.buyerMiss {
+			if !now.Before(until) {
+				delete(n.buyerMiss, b)
+			}
+		}
+		for b := range n.buyerMiss { // still full: forget one
+			if len(n.buyerMiss) < m.perBuyerCache() {
+				break
+			}
+			delete(n.buyerMiss, b)
+		}
+	}
+	n.buyerMiss[buyer] = now.Add(buyerMissFor)
+}
+
+// distinctLocked says why k cannot be buyer's key on n ("" when it can): its kid or device key is held by another
+// live owner (the node's own proven key, another buyer's key on this node, or any key of another node), it is the
+// device key of the node's own unproven hello bundle, or it is not the device key this buyer already has.
+func (m *Manager) distinctLocked(n *Node, buyer string, k *sealing.JobKey) string {
+	if why := m.heldLocked(keyOwner{n, buyer}, k); why != "" {
+		return "the job key or device key is " + why
+	}
+	if p := n.jobKeyPending; p != nil && (p.KID == k.KID || p.SameDevice(k)) {
+		return "the job key or device key is the node's own"
+	}
+	if bk := n.buyers[buyer]; bk != nil && bk.cur != nil && !bk.cur.SameDevice(k) {
+		return "the device key changed for this buyer"
+	}
+	return ""
 }
 
 func (m *Manager) storeBuyerKeyLocked(n *Node, buyer string, k *sealing.JobKey) {
@@ -185,27 +318,38 @@ func (m *Manager) storeBuyerKeyLocked(n *Node, buyer string, k *sealing.JobKey) 
 					lru, oldest = b, e.used
 				}
 			}
+			if e := n.buyers[lru]; e != nil {
+				o := keyOwner{n, lru}
+				m.unindexLocked(o, e.cur)
+				m.unindexLocked(o, e.prev)
+			}
 			delete(n.buyers, lru)
 		}
 		bk = &buyerKey{}
 		n.buyers[buyer] = bk
 	}
+	o := keyOwner{n, buyer}
 	if bk.cur != nil && bk.cur.KID != k.KID && now.Unix() < bk.cur.Exp {
+		m.unindexKidLocked(o, bk.prev)
 		bk.prev = bk.cur
 	}
 	bk.cur, bk.used = k, now
+	m.indexLocked(o, k)
 }
 
-// buyerJobKey handles a node's answer to a jobKeyFor: the v2 bundle must be valid, signed by a device key that is
-// not the node's own nor another buyer's, and proven with the fetch's nonce for this hub and buyer.
+// buyerJobKey handles a node's answer to a jobKeyFor, in the read loop: only the first answer to a pending request
+// with its nonce is checked (a v2 bundle, valid, proven for this hub, nonce and buyer); others are ignored.
 func (m *Manager) buyerJobKey(n *Node, a protocol.BuyerJobKey) {
 	m.mu.Lock()
 	f := n.buyerFetch[a.Buyer]
-	m.mu.Unlock()
-	if f == nil || (a.Nonce != "" && a.Nonce != f.nonce) {
+	if f == nil || f.ended || f.answered || (a.Nonce != "" && a.Nonce != f.nonce) {
+		m.mu.Unlock()
 		slog.Debug("buyerJobKey ignored: no such request", "node", n.Name)
 		return
 	}
+	f.answered = true
+	now := m.now()
+	m.mu.Unlock()
 	if a.Error != "" || a.JobKey == nil {
 		slog.Warn("node has no per-buyer job key", "node", n.Name, "err", trunc(a.Error, 200))
 		m.endFetch(n, a.Buyer, f, nil, fmt.Errorf("%w: %s", ErrBuyerRefused, trunc(a.Error, 200)))
@@ -213,7 +357,7 @@ func (m *Manager) buyerJobKey(n *Node, a protocol.BuyerJobKey) {
 	}
 	k := *a.JobKey
 	k.Device.Attestation = nil // a per-buyer key carries nothing that could link it to the device
-	err := k.Validate(m.Now())
+	err := k.Validate(now)
 	switch {
 	case err != nil:
 	case k.V != sealing.V2:
@@ -221,42 +365,12 @@ func (m *Manager) buyerJobKey(n *Node, a protocol.BuyerJobKey) {
 	default:
 		err = k.VerifyBuyerProof(m.cfg.HubName, f.nonce, a.Buyer, a.Sig)
 	}
-	if err == nil {
-		err = m.distinctBuyerKey(n, a.Buyer, &k)
-	}
 	if err != nil {
 		slog.Warn("node per-buyer job key refused", "node", n.Name, "kid", trunc(k.KID, 16), "err", err)
 		m.endFetch(n, a.Buyer, f, nil, fmt.Errorf("%w: %v", ErrBuyerRefused, err))
 		return
 	}
 	m.endFetch(n, a.Buyer, f, &k, nil)
-}
-
-// distinctBuyerKey refuses a per-buyer bundle whose kid or device key is the node's own, another buyer's on this
-// node, or any other node's: shared keys would link buyers (or, across nodes, steal traffic).
-func (m *Manager) distinctBuyerKey(n *Node, buyer string, k *sealing.JobKey) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	same := func(h *sealing.JobKey) bool { return h != nil && (h.KID == k.KID || h.SameDevice(k)) }
-	for name, o := range m.nodes {
-		for _, h := range []*sealing.JobKey{o.jobKey, o.jobKeyPrev, o.jobKeyPending} {
-			if same(h) {
-				return fmt.Errorf("the job key or device key is the own key of node %s", name)
-			}
-		}
-		for b, bk := range o.buyers {
-			if o == n && b == buyer {
-				if bk.cur != nil && bk.cur.KID != k.KID && !bk.cur.SameDevice(k) {
-					return errors.New("the device key changed for this buyer")
-				}
-				continue
-			}
-			if same(bk.cur) || same(bk.prev) {
-				return errors.New("another buyer's job key or device key")
-			}
-		}
-	}
-	return nil
 }
 
 // HoldsBuyerJobKey reports whether node name has a proven, unexpired job key with kid for buyer (current or
@@ -278,9 +392,10 @@ func (m *Manager) HoldsBuyerJobKey(name, buyer, kid string) bool {
 	return false
 }
 
-// endBuyerFetches fails every pending jobKeyFor of a node that disconnected.
+// endBuyerFetches fails every pending jobKeyFor of a node that disconnected and forgets the keys it held.
 func (m *Manager) endBuyerFetches(n *Node) {
 	m.mu.Lock()
+	m.unindexNodeLocked(n)
 	fs := make(map[string]*buyerFetch, len(n.buyerFetch))
 	for b, f := range n.buyerFetch {
 		fs[b] = f

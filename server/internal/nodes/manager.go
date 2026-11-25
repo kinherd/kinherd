@@ -111,6 +111,7 @@ type Node struct {
 	sealNonce     string                 // the welcome's sealingNonce the proof must sign
 	buyers        map[string]*buyerKey   // per-buyer job keys by buyer pseudonym (buyerkeys.go), bounded
 	buyerFetch    map[string]*buyerFetch // jobKeyFor frames waiting for their answer
+	buyerMiss     map[string]time.Time   // buyers whose last request failed → not asked again before then
 	seenSaved     time.Time              // when lastSeen was last handed to OnSeen
 
 	pendingFlag atomic.Bool // the same, readable without the manager's lock
@@ -157,6 +158,9 @@ type Manager struct {
 	changed chan struct{}        // closed and replaced whenever a slot frees or nodes change
 	revoked map[int64]bool       // node keys revoked while the hub runs: never attach again
 	pending map[*wsSession]int64 // every live WebSocket session (handshaking or attached) → its key id
+	kidIdx  map[string]keyOwner  // proven kids (own and per-buyer) → holder (buyerkeys.go)
+	devIdx  map[string]keyOwner  // proven device keys (alg and pub) → holder
+	sendSem chan struct{}        // bounds the jobKeyFor frames being written at once
 
 	// OnBenchmark, if set, receives benchmark frames (called outside the lock).
 	OnBenchmark func(n *Node, b protocol.Benchmark)
@@ -208,7 +212,7 @@ func NewManager(cfg Config) *Manager {
 		cfg.QueueWait = 10 * time.Second
 	}
 	m := &Manager{cfg: cfg, now: time.Now, nodes: map[string]*Node{}, changed: make(chan struct{}), revoked: map[int64]bool{},
-		pending: map[*wsSession]int64{}}
+		pending: map[*wsSession]int64{}, kidIdx: map[string]keyOwner{}, devIdx: map[string]keyOwner{}, sendSem: make(chan struct{}, maxBuyerSends)}
 	m.SetLAN(cfg.LAN)
 	return m
 }

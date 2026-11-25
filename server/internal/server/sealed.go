@@ -111,12 +111,15 @@ func (s *Server) sealedTarget(ri *reqInfo, id, kid string) (offer, bool) {
 }
 
 // offerJobKeys is, for each offer, the bundle its buyer seals to (nil when none): the node's own job key, or for an
-// offer with a buyer pseudonym the node's per-buyer bundle, asked for in parallel when not cached (a node that does
-// not answer in market.perBuyerTimeoutMs is left out, never shown with its own key).
+// offer with a buyer pseudonym the node's per-buyer bundle, asked for in parallel when not cached, all within one
+// market.perBuyerTimeoutMs (a node that does not answer in time is left out, never shown with its own key).
 func (s *Server) offerJobKeys(ctx context.Context, os []offer) []*sealing.JobKey {
 	out := make([]*sealing.JobKey, len(os))
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, 16)
+	// One deadline for the whole fan-out: silent nodes cost one timeout together, not one each. The manager bounds
+	// how many jobKeyFor frames are written at once; waiting takes no slot.
+	ctx, cancel := context.WithTimeout(ctx, s.nodes.PerBuyerWait())
+	defer cancel()
 	for i, o := range os {
 		if o.pseudo == "" {
 			out[i] = s.nodes.JobKey(o.node)
@@ -125,8 +128,6 @@ func (s *Server) offerJobKeys(ctx context.Context, os []offer) []*sealing.JobKey
 		wg.Add(1)
 		go func(i int, o offer) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
 			jk, err := s.nodes.BuyerJobKey(ctx, o.node, o.pseudo)
 			if err != nil {
 				slog.Info("per-buyer job key unavailable; device left out of the key list", "alias", s.offerAlias(o), "err", err)

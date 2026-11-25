@@ -223,6 +223,7 @@ func TestBuyerJobKeyRefused(t *testing.T) {
 		own := sealing.SignEd25519(func() *ecdh.PublicKey { k, _ := ecdh.X25519().GenerateKey(nil); return k.PublicKey() }(), p.dev, now, now.Add(time.Hour))
 		m.mu.Lock()
 		p.n.jobKey = own
+		m.indexLocked(keyOwner{p.n, ""}, own)
 		m.mu.Unlock()
 		p.t.answer = func(f protocol.JobKeyFor) { m.buyerJobKey(p.n, bad(p, f)) }
 		if _, err := m.BuyerJobKey(context.Background(), "tv", pbA); !errors.Is(err, ErrBuyerRefused) {
@@ -252,10 +253,20 @@ func TestBuyerJobKeyRefreshKeepsPrevious(t *testing.T) {
 	p := newPBNode(t, m)
 	ctx := context.Background()
 	first, _ := m.BuyerJobKey(ctx, "tv", pbA)
-	now = now.Add(sealing.BuyerPeriod + time.Hour) // the node is in its next period; the hub's copy has < 1 day left
-	second, err := m.BuyerJobKey(ctx, "tv", pbA)
-	if err != nil || second.KID == first.KID || second.Fingerprint() != first.Fingerprint() || p.t.count() != 2 {
-		t.Fatalf("refresh: %v, %d frames", err, p.t.count())
+	now = time.Unix(first.IAT, 0).Add(sealing.BuyerPeriod + time.Hour) // the node's next period; the hub's copy has < 1 day left
+	stale, err := m.BuyerJobKey(ctx, "tv", pbA)
+	if err != nil || stale.KID != first.KID {
+		t.Fatalf("a still valid key is not returned at once while refreshing: %v", err)
+	}
+	var second *sealing.JobKey
+	for i := 0; i < 200; i++ { // the refresh runs in the background
+		if second, _ = m.BuyerJobKey(ctx, "tv", pbA); second.KID != first.KID {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if second.KID == first.KID || second.Fingerprint() != first.Fingerprint() || p.t.count() != 2 {
+		t.Fatalf("refresh: %d frames", p.t.count())
 	}
 	if !m.HoldsBuyerJobKey("tv", pbA, first.KID) || !m.HoldsBuyerJobKey("tv", pbA, second.KID) {
 		t.Fatal("previous per-buyer key not routable until it expires")
@@ -274,5 +285,113 @@ func TestBuyerJobKeyDetachEndsFetch(t *testing.T) {
 	start := time.Now()
 	if _, err := m.BuyerJobKey(context.Background(), "tv", pbA); !errors.Is(err, errBuyerDetached) || time.Since(start) > 5*time.Second {
 		t.Fatalf("detach: %v after %s", err, time.Since(start))
+	}
+}
+
+// After a failed request the same buyer and node are not asked again for a while (no new frame, an immediate error).
+func TestBuyerJobKeyNegativeCache(t *testing.T) {
+	m := pbManager()
+	m.PerBuyerTimeout = 50 * time.Millisecond
+	p := newPBNode(t, m)
+	p.t.mu.Lock()
+	p.t.answer = nil
+	p.t.mu.Unlock()
+	if _, err := m.BuyerJobKey(context.Background(), "tv", pbA); !errors.Is(err, ErrBuyerTimeout) {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := m.BuyerJobKey(context.Background(), "tv", pbA); !errors.Is(err, ErrBuyerFailed) || time.Since(start) > 20*time.Millisecond || p.t.count() != 1 {
+		t.Fatalf("second request: %v after %s, %d frames", err, time.Since(start), p.t.count())
+	}
+	p.t.mu.Lock()
+	p.t.answer = func(f protocol.JobKeyFor) { m.buyerJobKey(p.n, p.good(f)) }
+	p.t.mu.Unlock()
+	if _, err := m.BuyerJobKey(context.Background(), "tv", pbB); err != nil { // another buyer is asked
+		t.Fatal(err)
+	}
+}
+
+// Only the first answer to a pending request is checked; a second answer, or one with another nonce, is ignored.
+func TestBuyerJobKeyOneAnswerPerRequest(t *testing.T) {
+	m := pbManager()
+	p := newPBNode(t, m)
+	done := make(chan struct{})
+	p.t.mu.Lock()
+	p.t.answer = func(f protocol.JobKeyFor) {
+		defer close(done)
+		bad := p.good(f)
+		bad.Nonce = "b3RoZXI="
+		m.buyerJobKey(p.n, bad) // wrong nonce: ignored, the request stays pending
+		first := p.good(f)
+		m.buyerJobKey(p.n, first)
+		again := p.good(f)
+		again.JobKey = nil // a second answer saying "error" would fail the request if it were looked at
+		again.Error = "late"
+		m.buyerJobKey(p.n, again)
+	}
+	p.t.mu.Unlock()
+	if _, err := m.BuyerJobKey(context.Background(), "tv", pbA); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if !m.HoldsBuyerJobKey("tv", pbA, func() string { k, _ := p.keys.Bundle(pbA); return k.KID }()) {
+		t.Fatal("a repeated answer changed the stored key")
+	}
+}
+
+// The kid and device indexes follow eviction and detach: an evicted buyer's or detached node's keys no longer block
+// anyone, and a node's own proven device key can never become a buyer's.
+func TestBuyerKeyIndexes(t *testing.T) {
+	m := pbManager()
+	m.PerBuyerCache = 1
+	p := newPBNode(t, m)
+	ctx := context.Background()
+	a, _ := m.BuyerJobKey(ctx, "tv", pbA)
+	if _, err := m.BuyerJobKey(ctx, "tv", pbB); err != nil { // evicts A
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	_, kidA := m.kidIdx[a.KID]
+	_, devA := m.devIdx[devKey(a)]
+	m.mu.Unlock()
+	if kidA || devA {
+		t.Fatal("an evicted buyer's keys are still indexed")
+	}
+	m.detach(p.n)
+	m.endBuyerFetches(p.n)
+	m.mu.Lock()
+	n := len(m.kidIdx) + len(m.devIdx)
+	m.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d index entries left after detach", n)
+	}
+}
+
+// A node's own (hello and heartbeat) bundle must be v1: v2 bundles are per-buyer answers only.
+func TestOwnBundleMustBeV1(t *testing.T) {
+	m := pbManager()
+	job, _ := ecdh.X25519().GenerateKey(nil)
+	_, dev, _ := ed25519.GenerateKey(nil)
+	now := time.Now()
+	if m.checkJobKey("tv", sealing.SignEd25519V(sealing.V2, job.PublicKey(), dev, now, now.Add(time.Hour))) != nil {
+		t.Fatal("a v2 bundle accepted as the node's own")
+	}
+	if m.checkJobKey("tv", sealing.SignEd25519(job.PublicKey(), dev, now, now.Add(time.Hour))) == nil {
+		t.Fatal("v1 refused")
+	}
+}
+
+// Another node's unproven hello bundle does not block a per-buyer key; only proven keys count.
+func TestBuyerKeyIgnoresOthersUnprovenKeys(t *testing.T) {
+	m := pbManager()
+	p := newPBNode(t, m)
+	k, _ := p.keys.Bundle(pbA)
+	other := &Node{Name: "other", Source: SourceWebSocket}
+	other.jobKeyPending = k // copied, never proven
+	m.mu.Lock()
+	m.nodes["other"] = other
+	m.mu.Unlock()
+	if _, err := m.BuyerJobKey(context.Background(), "tv", pbA); err != nil {
+		t.Fatalf("blocked by another node's unproven bundle: %v", err)
 	}
 }

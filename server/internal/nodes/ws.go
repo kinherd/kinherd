@@ -329,7 +329,7 @@ func (m *Manager) handleFrame(n *Node, s *wsSession, data []byte) {
 	case protocol.TypeBuyerJobKey:
 		var a protocol.BuyerJobKey
 		if json.Unmarshal(data, &a) == nil && a.Buyer != "" {
-			go m.buyerJobKey(n, a) // verifying signatures: off the read loop
+			m.buyerJobKey(n, a) // in the read loop: at most one answer per pending request is verified
 		}
 	case protocol.TypeDirectUse:
 		var u protocol.DirectUsage

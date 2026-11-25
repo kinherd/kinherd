@@ -787,6 +787,9 @@ func (s *Server) listNodes(w http.ResponseWriter, path string, p *auth.Principal
 		// Another account's device (a market listing): the short shape under its alias, also with nodes:read, so
 		// no seller's account, device name, label or address reaches a buyer (alias.go).
 		other := p.Kind != auth.KindAdmin && owner != p.Owner && !s.knowsDevice(p.Owner, n.KeyID) // alias.go: a device shared with p's account keeps its name
+		if other && s.perBuyerKeys() && s.cfg.Market.RequirePerBuyerKeys && !n.PerBuyer {         // not offered to p (alias.go): not listed either
+			continue
+		}
 		if !full || other {
 			if len(allowed) == 0 {
 				continue

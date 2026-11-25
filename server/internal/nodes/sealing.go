@@ -24,6 +24,10 @@ func (m *Manager) checkJobKey(node string, k *sealing.JobKey) *sealing.JobKey {
 	if k == nil {
 		return nil
 	}
+	if k.V != sealing.V1 { // the node's own key; v2 bundles come only as per-buyer answers (buyerkeys.go)
+		slog.Warn("node job key ignored: not a v1 bundle", "node", node, "v", k.V)
+		return nil
+	}
 	if err := k.Validate(m.Now()); err != nil {
 		slog.Warn("node job key ignored", "node", node, "kid", trunc(k.KID, 16), "err", err)
 		return nil
@@ -91,7 +95,13 @@ func (m *Manager) proveJobKey(n *Node, p protocol.JobKeyProof) protocol.JobKeySt
 		st.Reason = "another node holds this job key or device key"
 		return st
 	}
+	if why := m.heldLocked(keyOwner{n, ""}, k); why != "" { // e.g. a per-buyer key handed out before
+		slog.Warn("node job key refused", "node", n.Name, "kid", k.KID, "holder", why)
+		st.Reason = "another node holds this job key or device key"
+		return st
+	}
 	n.jobKey, n.jobKeyPending, n.sealNonce = k, nil, ""
+	m.indexLocked(keyOwner{n, ""}, k)
 	slog.Info("node job key active", "node", n.Name, "kid", k.KID, "device", sealing.Short(k.Fingerprint()))
 	if m.OnDeviceKey != nil {
 		go m.OnDeviceKey(n, *k)
@@ -116,7 +126,13 @@ func (m *Manager) rotateJobKey(n *Node, k *sealing.JobKey) {
 		slog.Warn("node job key refused: another node holds this job key", "node", n.Name, "kid", k.KID, "holder", other)
 		return
 	}
+	if why := m.heldLocked(keyOwner{n, ""}, k); why != "" {
+		slog.Warn("node job key refused", "node", n.Name, "kid", k.KID, "holder", why)
+		return
+	}
+	m.unindexKidLocked(keyOwner{n, ""}, n.jobKeyPrev)
 	n.jobKeyPrev, n.jobKey = cur, k
+	m.indexLocked(keyOwner{n, ""}, k)
 	slog.Info("node job key rotated", "node", n.Name, "kid", k.KID)
 }
 

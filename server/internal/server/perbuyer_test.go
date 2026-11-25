@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -161,7 +162,8 @@ func TestPerBuyerKeysTwoBuyers(t *testing.T) {
 			t.Fatal("a buyer got the node's own job key or device key")
 		}
 	}
-	if b.Node == c.Node || b.JobKey.KID == c.JobKey.KID || b.Fingerprint == c.Fingerprint || b.JobKey.Device.Pub == c.JobKey.Device.Pub {
+	if b.Node == c.Node || b.JobKey.KID == c.JobKey.KID || b.Fingerprint == c.Fingerprint || b.JobKey.Device.Pub == c.JobKey.Device.Pub ||
+		b.JobKey.IAT == c.JobKey.IAT || b.JobKey.Exp == c.JobKey.Exp {
 		t.Fatalf("two buyers share an identifier: %+v %+v", b, c)
 	}
 	for _, x := range [][]byte{br.body, cr.body} {
@@ -261,7 +263,8 @@ func TestPerBuyerKeysPinSurvivesReconnect(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Cleanup(connect())
+	stop = connect()
+	t.Cleanup(stop)
 	waitJobKey(t, e, "alice.tv")
 	second, _ := e.pbKeys(bobKey, "stub-embed")
 	if len(first) != 1 || len(second) != 1 || first[0].Fingerprint != second[0].Fingerprint || first[0].Node != second[0].Node {
@@ -269,6 +272,31 @@ func TestPerBuyerKeysPinSurvivesReconnect(t *testing.T) {
 	}
 	if first[0].JobKey.KID == second[0].JobKey.KID {
 		t.Fatal("a new node process reused a per-buyer job key")
+	}
+	// Paired again (a new node key, same device seed; the old pairing is gone): a new pseudonym, so a new per-buyer
+	// device key and alias; the device starts unlinkable to its earlier identity.
+	stop()
+	for i := 0; e.srv.nodes.JobKey("alice.tv") != nil; i++ {
+		if i > 300 {
+			t.Fatal("node did not disconnect")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_, tok2, err := e.st.CreateKey(e.cfg.KeyPepper, store.NewKey{Name: "alice.tv2", Kind: store.KindNode, Owner: alice})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job2, _ := ecdh.X25519().GenerateKey(nil)
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	t.Cleanup(cancel2)
+	go func() {
+		_ = fakenode.Run(ctx2, fakenode.Options{HubURL: e.ts.URL, Token: tok2, Name: "alice.tv2", JobKey: job2, DeviceKey: dev, Features: pbFeatures, PerBuyer: true})
+	}()
+	waitJobKey(t, e, "alice.tv2")
+	e.share("alice.tv2", "stub-embed")
+	again, _ := e.pbKeys(bobKey, "stub-embed")
+	if len(again) != 1 || again[0].Fingerprint == second[0].Fingerprint || again[0].Node == second[0].Node {
+		t.Fatalf("a device paired again kept its per-buyer identity: %+v", again)
 	}
 	pseudo := e.srv.buyerPseudonym(bob, k.ID)
 	if !sealing.ValidBuyer(pseudo) || pseudo == e.srv.buyerPseudonym(alice, k.ID) || pseudo == e.srv.buyerPseudonym(bob, k.ID+1) {
@@ -309,9 +337,15 @@ func TestPerBuyerKeysOlderNode(t *testing.T) {
 	if ks, r := s.pbKeys(danKey, "stub-embed"); len(ks) != 1 || ks[0].JobKey.V != sealing.V2 {
 		t.Fatalf("requirePerBuyerKeys: %s", r.body)
 	}
+	if r := s.do("GET", "/v1/nodes", danKey, nil); strings.Contains(string(r.body), s.aliasOf("carol.old")) || strings.Count(string(r.body), aliasPrefix) != 1 {
+		t.Fatalf("requirePerBuyerKeys in /v1/nodes: %s", r.body)
+	}
 	carolKey := s.ownerKey("carol-app", "client", carol)
 	if ks, r := s.pbKeys(carolKey, "stub-embed"); len(ks) != 2 {
 		t.Fatalf("owner with requirePerBuyerKeys: %s", r.body)
+	}
+	if r := s.do("GET", "/v1/nodes", carolKey, nil); !strings.Contains(string(r.body), "carol.old") {
+		t.Fatalf("owner's nodes: %s", r.body)
 	}
 }
 
@@ -389,4 +423,34 @@ func TestPerBuyerKeysListingMarket(t *testing.T) {
 		t.Fatalf("run: %d %s", r.status, r.body)
 	}
 	noSeller(t, "keys", br.body)
+}
+
+// Many silent nodes cost one timeout for the key list, not one per batch, and a node that just failed is not asked
+// again at once.
+func TestPerBuyerKeysFanOutOneDeadline(t *testing.T) {
+	const timeout = 500 * time.Millisecond
+	e, _ := marketCreditsEnv(t, func(c *config.Config) {
+		c.Market.PerBuyerKeys, c.Market.PerBuyerTimeoutMS = true, int(timeout/time.Millisecond)
+		c.Nodes.MaxNodes = 64
+	})
+	alice, bob := e.owner("alice"), e.owner("bob")
+	for i := range 60 {
+		name := "alice.slow" + strconv.Itoa(i)
+		e.sealedNode(alice, name, fakenode.Options{Features: pbFeatures, PerBuyer: true, BuyerDelay: time.Minute})
+		e.share(name, "stub-embed")
+	}
+	e.grant(bob, "30")
+	bobKey := e.ownerKey("bob-app", "client", bob)
+	start := time.Now()
+	if ks, r := e.pbKeys(bobKey, "stub-embed"); len(ks) != 0 {
+		t.Fatalf("silent nodes listed: %s", r.body)
+	}
+	if d := time.Since(start); d > 2*timeout+500*time.Millisecond {
+		t.Fatalf("60 silent nodes took %s (timeout %s)", d, timeout)
+	}
+	start = time.Now()
+	e.pbKeys(bobKey, "stub-embed")
+	if d := time.Since(start); d > timeout/2 {
+		t.Fatalf("failed nodes asked again at once: %s", d)
+	}
 }

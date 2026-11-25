@@ -283,3 +283,53 @@ func TestFetchRevocations(t *testing.T) {
 		t.Fatal("pkg-b still installed")
 	}
 }
+
+func signedRecipeDoc(t *testing.T, priv ed25519.PrivateKey, id string, version int) json.RawMessage {
+	t.Helper()
+	doc := map[string]any{"schema": 1, "id": id, "version": version, "title": "t", "node": map[string]any{"adapter": "linux"},
+		"models": []any{map[string]any{"id": "pkg-a", "version": "1.0"}}}
+	c, err := trust.SignedBytes(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc["signature"] = map[string]any{"keyId": pubKey(priv).KeyID, "sig": base64.StdEncoding.EncodeToString(ed25519.Sign(priv, c))}
+	b, _ := json.Marshal(doc)
+	return b
+}
+
+// A recipe the list names is never chosen (status "revoked" to the hub), and one that was waiting when the list
+// arrived is stopped right before it would apply.
+func TestRevokedRecipeNotApplied(t *testing.T) {
+	e := newRevEnv(t)
+	n := e.n
+	on := true
+	n.Settings.AutoApplyRecipes = &on
+	n.serving.Store(false) // recipes wait for an idle machine
+	now := time.Now()
+	if _, err := n.acceptRevocations(revList(t, e.a, 1, now.Add(-time.Minute), now.Add(time.Hour), nil, []map[string]any{{"id": "r", "version": 1}, {"id": "w", "version": "*"}}), now); err != nil {
+		t.Fatal(err)
+	}
+	var sent []hub.RecipeStatus
+	send := func(v any) error {
+		if s, ok := v.(hub.RecipeStatus); ok {
+			sent = append(sent, s)
+		}
+		return nil
+	}
+	frame, _ := json.Marshal(map[string]any{"type": "recipes", "recipes": []json.RawMessage{signedRecipeDoc(t, e.a, "r", 1)}})
+	n.onRecipes(frame, send)
+	if n.pendingRc != nil || len(sent) != 1 || sent[0].Status != "revoked" || sent[0].Recipe != "r" {
+		t.Fatalf("pending %v, sent %+v", n.pendingRc != nil, sent)
+	}
+	// waiting before the list named it: stopped in applyPendingRecipe
+	n.mu.Lock()
+	n.pendingRc, n.recipeSend = signedRecipeDoc(t, e.a, "w", 3), send
+	n.mu.Unlock()
+	n.applyPendingRecipe()
+	if len(sent) != 2 || sent[1].Status != "revoked" || sent[1].Recipe != "w" {
+		t.Fatalf("sent %+v", sent)
+	}
+	if rs := n.readRecipeState(); rs.ID != "w" || rs.Status != "revoked" {
+		t.Fatalf("state %+v", rs)
+	}
+}

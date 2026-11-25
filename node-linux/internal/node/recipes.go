@@ -105,6 +105,14 @@ func (n *Node) onRecipes(data []byte, send func(any) error) {
 		if rc.Node.Adapter != "linux" {
 			continue
 		}
+		if l := n.revList(); l.RecipeRevoked(rc.ID, int64(rc.Version)) { // revocation.go: never chosen
+			notes := fmt.Sprintf("revoked by list serial %d", l.Serial)
+			n.Log.Warn("recipe ignored: "+notes, "id", rc.ID, "version", rc.Version)
+			if send != nil {
+				_ = send(hub.RecipeStatus{Type: hub.TypeRecipeSt, Recipe: rc.ID, Version: rc.Version, Status: "revoked", Notes: notes})
+			}
+			continue
+		}
 		n.Log.Info("recipe received", "id", rc.ID, "version", rc.Version, "signedBy", kid)
 		chosen, r = raw, rc
 		break
@@ -192,6 +200,13 @@ func (n *Node) applyPendingRecipe() {
 	var r recipe
 	b, _ := json.Marshal(doc)
 	_ = json.Unmarshal(b, &r)
+	if l := n.revList(); l.RecipeRevoked(r.ID, int64(r.Version)) { // a list that came while it waited (enforceMu held)
+		notes := fmt.Sprintf("revoked by list serial %d", l.Serial)
+		_ = send(hub.RecipeStatus{Type: hub.TypeRecipeSt, Recipe: r.ID, Version: r.Version, Status: "revoked", Notes: notes})
+		n.saveRecipeState(recipeState{ID: r.ID, Version: r.Version, Status: "revoked", Notes: notes, At: time.Now(), SignedBy: kid})
+		n.setRecipeMsg(fmt.Sprintf("%s v%d revoked: %s", r.ID, r.Version, notes))
+		return
+	}
 	n.setRecipeMsg(fmt.Sprintf("%s v%d applying", r.ID, r.Version))
 	status, notes, tweaks := n.apply(r)
 	if !n.Keys.Has(kid) { // the key was removed while it applied: never record it as applied

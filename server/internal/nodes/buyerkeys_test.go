@@ -70,7 +70,9 @@ type pbNode struct {
 }
 
 // newPBNode attaches node "tv" with the per-buyer features, whose link answers like a correct node.
-func newPBNode(t *testing.T, m *Manager, features ...string) *pbNode { return newPBNodeNamed(t, m, "tv", features...) }
+func newPBNode(t *testing.T, m *Manager, features ...string) *pbNode {
+	return newPBNodeNamed(t, m, "tv", features...)
+}
 
 func newPBNodeNamed(t *testing.T, m *Manager, name string, features ...string) *pbNode {
 	t.Helper()

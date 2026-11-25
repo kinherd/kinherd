@@ -9,7 +9,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,6 +37,9 @@ type Server struct {
 	// LoadPoll the period while it loads (default 500 ms); MaxBackoff caps the restart backoff (default 60 s).
 	HealthEvery, LoadPoll, MaxBackoff time.Duration
 
+	// PinFile keeps the first-use pins and the hash cache (pin.go); empty checks only config.json's digests.
+	PinFile string
+
 	client *http.Client
 	sem    chan struct{}
 	queued atomic.Int32
@@ -49,6 +54,8 @@ type Server struct {
 	pid      int
 	restarts int
 	tail     []string // last lines of llama-server's output
+	pin      string   // PinConfig, PinFirstUse or PinNone after the last check
+	pins     Pins
 }
 
 // New returns an inactive server for c.
@@ -70,13 +77,28 @@ type Status struct {
 	PID      int    `json:"pid,omitempty"`
 	Restarts int    `json:"restarts"`
 	Active   bool   `json:"active"`
+	// Pin says where the digests of the model, mmproj and llama-server come from: "config", "first-use" or
+	// "unpinned" (not checked yet); empty for a url model. Pins are the digests of the last check.
+	Pin  string `json:"pin,omitempty"`
+	Pins *Pins  `json:"pins,omitempty"`
 }
 
 // Status returns the current status.
 func (s *Server) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return Status{ID: s.ID, State: s.state, Error: s.err, Backend: s.backendLocked(), URL: s.base, PID: s.pid, Restarts: s.restarts, Active: s.active}
+	st := Status{ID: s.ID, State: s.state, Error: s.err, Backend: s.backendLocked(), URL: s.base, PID: s.pid, Restarts: s.restarts, Active: s.active}
+	if s.URL == "" {
+		st.Pin = s.pin
+		if st.Pin == "" {
+			st.Pin = PinNone
+		}
+		if st.Pin != PinNone {
+			p := s.pins
+			st.Pins = &p
+		}
+	}
+	return st
 }
 
 func (s *Server) backendLocked() string {
@@ -157,6 +179,13 @@ func (s *Server) Run(ctx context.Context) {
 		if err == nil {
 			continue
 		}
+		var pe *PinError
+		if errors.As(err, &pe) { // a swapped file stays swapped: no retry until the node restarts
+			s.set(func() { s.state, s.err, s.pid = StateError, err.Error(), 0 })
+			s.Log.Error("chat model refused", "err", err)
+			<-ctx.Done()
+			break
+		}
 		if time.Since(start) > 10*time.Minute {
 			attempt = 0
 		}
@@ -228,6 +257,15 @@ func (s *Server) process(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("llama-server not found (%s): install llama.cpp or set llm[].binary (docs/LLM.md)", s.binary())
 	}
+	if a, err := filepath.Abs(bin); err == nil {
+		bin = a
+	}
+	s.set(func() { s.state, s.err = StateLoading, "" })
+	pins, source, err := Verify(s.Config, bin, s.PinFile, s.Log)
+	if err != nil {
+		return err
+	}
+	s.set(func() { s.pin, s.pins = source, pins })
 	port := s.Port
 	if port == 0 {
 		if port, err = freePort(); err != nil {
@@ -239,6 +277,7 @@ func (s *Server) process(ctx context.Context) error {
 	cmd := exec.CommandContext(pctx, bin, s.args(port)...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 10 * time.Second
+	cmd.Env = childEnv(os.Environ())
 	out := &lineWriter{line: s.logLine}
 	cmd.Stdout, cmd.Stderr = out, out
 	s.set(func() { s.tail, s.backend = nil, "" })
@@ -320,6 +359,21 @@ func (s *Server) lastOutput() string {
 		return "(none)"
 	}
 	return strings.Join(s.tail, " | ")
+}
+
+// childEnv is the node's environment without llama.cpp's LLAMA_ARG_* variables, which set the same options as
+// flags (a model URL, a Hugging Face repository, the host) and would get past the args allowlist, and without
+// Hugging Face tokens.
+func childEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, e := range env {
+		k, _, _ := strings.Cut(e, "=")
+		if strings.HasPrefix(k, "LLAMA_ARG_") || k == "HF_TOKEN" || k == "HUGGING_FACE_HUB_TOKEN" || k == "LLAMA_API_KEY" {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 func freePort() (int, error) {

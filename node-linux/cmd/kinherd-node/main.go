@@ -37,6 +37,7 @@ import (
 	"kinherd.dev/hub/node-linux/internal/guest"
 	"kinherd.dev/hub/node-linux/internal/hub"
 	"kinherd.dev/hub/node-linux/internal/jobkey"
+	"kinherd.dev/hub/node-linux/internal/llm"
 	"kinherd.dev/hub/node-linux/internal/node"
 	"kinherd.dev/hub/node-linux/internal/probe"
 	"kinherd.dev/hub/node-linux/internal/runtime"
@@ -740,6 +741,14 @@ func cmdStatus(args []string) error {
 		}
 		if m.Restarts > 0 {
 			extra += fmt.Sprintf(", %d restart(s)", m.Restarts)
+		}
+		switch m.Pin {
+		case llm.PinConfig:
+			extra += ", pinned (config.json)"
+		case llm.PinFirstUse:
+			extra += ", pinned on first use"
+		case llm.PinNone:
+			extra += ", unpinned"
 		}
 		if m.Error != "" {
 			extra += " — " + m.Error

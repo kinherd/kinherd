@@ -51,7 +51,7 @@ func TestChatModelFollowsGuestPolicy(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	ms := n.Models()
-	if len(ms) != 1 || ms[0].ID != "llm" || ms[0].Task != "chat" || ms[0].State != "loaded" || !n.IsChat("llm") || n.IsChat("other") {
+	if len(ms) != 1 || ms[0].ID != "llm" || ms[0].Task != "chat" || ms[0].State != "loaded" || !ms[0].Local || !n.IsChat("llm") || n.IsChat("other") {
 		b, _ := json.Marshal(ms)
 		t.Fatalf("models %s", b)
 	}

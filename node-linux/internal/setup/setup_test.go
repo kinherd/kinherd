@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"kinherd.dev/hub/node-linux/internal/llm"
 )
 
 // sparse makes a file of size bytes without writing them.
@@ -149,5 +151,26 @@ func TestProposeAndFits(t *testing.T) {
 	}
 	if _, ok := pi.Best([]Candidate{big}); ok {
 		t.Fatal("nothing fits")
+	}
+}
+
+// Pin writes the digests of a proposed entry into it, so config.json pins the files `kinherd-node up` found.
+func TestPinProposal(t *testing.T) {
+	d := t.TempDir()
+	model := filepath.Join(d, "tiny-q4_k_m.gguf")
+	bin := filepath.Join(d, "llama-server")
+	if os.WriteFile(model, []byte("weights"), 0o600) != nil || os.WriteFile(bin, []byte("binary"), 0o700) != nil {
+		t.Fatal("write")
+	}
+	c := (Machine{RAMMB: 8192, GOOS: "linux", GOARCH: "amd64"}).Propose(Candidate{Path: model, Size: 7}, bin, nil)
+	pf := filepath.Join(d, "state", llm.PinFileName)
+	if err := Pin(&c, pf); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.SHA256) != 1 || len(c.SHA256[0]) != 64 || len(c.BinarySHA256) != 64 || c.MMProjSHA256 != "" || c.Check() != nil {
+		t.Fatalf("%+v", c)
+	}
+	if _, src, err := llm.Verify(c, bin, pf, nil); err != nil || src != llm.PinConfig {
+		t.Fatalf("%s %v", src, err)
 	}
 }

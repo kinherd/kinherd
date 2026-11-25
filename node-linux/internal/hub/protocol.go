@@ -66,6 +66,9 @@ type Model struct {
 	MemoryMB int             `json:"memoryMB,omitempty"`
 	Input    json.RawMessage `json:"input,omitempty"`
 	Output   json.RawMessage `json:"output,omitempty"`
+	// Local marks a model served from a local file that no signed package backs (a llama-server chat model); the
+	// hub offers it to its owner only (docs/LLM.md, "Shared serving").
+	Local bool `json:"local,omitempty"`
 }
 
 // Hello is the first frame. Probe is the optional full device probe (docs/DEVICE_PROBE.md); hubs that do not know

@@ -104,7 +104,11 @@ func New(paths config.Paths, s config.Settings, creds *config.Credentials, log *
 			continue
 		}
 		seen[c.ID] = true
-		n.llms = append(n.llms, llm.New(c, log))
+		l := llm.New(c, log)
+		if paths.State != "" {
+			l.PinFile = filepath.Join(paths.State, llm.PinFileName)
+		}
+		n.llms = append(n.llms, l)
 	}
 	return n, nil
 }
@@ -199,7 +203,8 @@ func (n *Node) Models() []hub.Model {
 		if v == "" {
 			v = "1"
 		}
-		out = append(out, hub.Model{ID: l.ID, Version: v, Task: "chat", Backend: &be, State: "loaded", Name: l.Name, MemoryMB: l.MemoryMB})
+		out = append(out, hub.Model{ID: l.ID, Version: v, Task: "chat", Backend: &be, State: "loaded", Name: l.Name, MemoryMB: l.MemoryMB,
+			Local: true})
 	}
 	return out
 }

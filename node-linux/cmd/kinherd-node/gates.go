@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -45,6 +46,7 @@ func cmdGates(args []string) error {
 
 	o := gates.Options{BaseURL: *base, Model: *model, ContextSize: *ctxSize, MinTPS: *minTPS, LoadWait: *wait, Timeout: *timeout}
 	var launchArgv []string
+	var pins llm.Pins
 	if *llmID != "" {
 		s, err := config.LoadSettings(paths())
 		if err != nil {
@@ -61,6 +63,9 @@ func cmdGates(args []string) error {
 			o.ContextSize = perSlotContext(c)
 		}
 		launchArgv = c.LaunchArgv()
+		if c.URL == "" {
+			pins = llm.StoredPins(c, filepath.Join(paths().State, llm.PinFileName))
+		}
 	}
 	if o.Model == "" {
 		return errors.New("give -model (or -llm)")
@@ -106,6 +111,7 @@ func cmdGates(args []string) error {
 	case launchArgv != nil:
 		rec.LaunchSHA256 = gates.LaunchSHA256(launchArgv)
 	}
+	rec.ModelSHA256, rec.MMProjSHA256, rec.BinarySHA256 = pins.Model, pins.MMProj, pins.Binary
 	if !*noDevice {
 		p := paths()
 		s, _ := config.LoadSettings(p)

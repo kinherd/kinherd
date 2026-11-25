@@ -89,6 +89,10 @@ func cmdUp(args []string) error {
 		for _, c := range chosen {
 			cfg := m.Propose(c, bin, taken)
 			taken[cfg.ID] = true
+			fmt.Printf("hashing %s and llama-server to pin them (docs/LLM.md, \"Pinning\")…\n", filepath.Base(cfg.Model))
+			if err := setup.Pin(&cfg, filepath.Join(p.State, llm.PinFileName)); err != nil {
+				return err
+			}
 			proposals = append(proposals, cfg)
 		}
 		var backup string

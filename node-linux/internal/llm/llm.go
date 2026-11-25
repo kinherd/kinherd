@@ -24,13 +24,19 @@ var modelID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 type Config struct {
 	// ID is the model id the hub and its clients use ("qwen2.5-1.5b-instruct").
 	ID string `json:"id"`
-	// Model is the path of the GGUF file.
+	// Model is the path of the GGUF file (of a split GGUF its first shard, "…-00001-of-0000N.gguf").
 	Model string `json:"model,omitempty"`
-	// Binary is the llama-server executable (default "llama-server" on $PATH).
-	Binary string `json:"binary,omitempty"`
+	// SHA256 pins the model: the digest of the file, or of every shard of a split GGUF in order. Without it the
+	// node pins the file on first use (pin.go).
+	SHA256 Hashes `json:"sha256,omitempty"`
+	// Binary is the llama-server executable (default "llama-server" on $PATH); BinarySHA256 pins it.
+	Binary       string `json:"binary,omitempty"`
+	BinarySHA256 string `json:"binarySha256,omitempty"`
 	// MMProj is the multimodal projector GGUF of a vision model; with it the model takes image_url parts.
-	MMProj string `json:"mmproj,omitempty"`
-	// Vision marks a model that takes images without MMProj (an external URL server, or Args with -hf).
+	// MMProjSHA256 pins it.
+	MMProj       string `json:"mmproj,omitempty"`
+	MMProjSHA256 string `json:"mmprojSha256,omitempty"`
+	// Vision marks a model that takes images without MMProj (an external URL server).
 	Vision bool `json:"vision,omitempty"`
 	// ContextSize is llama-server -c (default 4096); Parallel its -np slots (default 1), which is also how many
 	// requests this node runs at once on the model.
@@ -42,7 +48,7 @@ type Config struct {
 	// Tools turns on tool calling (OpenAI tools / tool_calls): llama-server gets --jinja, so it formats tools
 	// with the model's chat template and parses the model's tool calls (docs/LLM.md, "Tool calls").
 	Tools bool `json:"tools,omitempty"`
-	// Args are extra llama-server arguments, appended last.
+	// Args are extra llama-server arguments, appended last. Only the flags in allowedArgs are accepted (args.go).
 	Args []string `json:"args,omitempty"`
 	// Port is the localhost port (0: a free one at each start).
 	Port int `json:"port,omitempty"`
@@ -78,16 +84,16 @@ func (c Config) Check() error {
 		}
 		return nil
 	}
-	for _, a := range c.Args {
-		name, _, _ := strings.Cut(a, "=")
-		switch name {
-		case "--host", "--port", "--alias", "-a", "--api-key", "--api-key-file", "--path", "--ssl-key-file", "--ssl-cert-file":
-			return fmt.Errorf("llm %s: args may not set %s (the node binds llama-server to 127.0.0.1 itself)", c.ID, name)
-		case "--no-jinja":
-			if c.Tools {
-				return fmt.Errorf("llm %s: tools needs llama-server's --jinja; remove --no-jinja from args", c.ID)
-			}
+	if err := c.checkArgs(); err != nil {
+		return err
+	}
+	for _, h := range append(append([]string{}, c.SHA256...), c.MMProjSHA256, c.BinarySHA256) {
+		if h != "" && !hexSHA.MatchString(h) {
+			return fmt.Errorf("llm %s: sha256 %q: 64 lower-case hex digits", c.ID, h)
 		}
+	}
+	if c.MMProjSHA256 != "" && c.MMProj == "" {
+		return fmt.Errorf("llm %s: mmprojSha256 without mmproj", c.ID)
 	}
 	if c.Model == "" {
 		return fmt.Errorf("llm %s: model (the .gguf path) or url is required", c.ID)

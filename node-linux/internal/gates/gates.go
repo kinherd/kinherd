@@ -65,25 +65,30 @@ type Result struct {
 
 // Record is the proof record of one run (schema 1).
 type Record struct {
-	Type          string   `json:"type"` // "recipeProof"
-	Schema        int      `json:"schema"`
-	Recipe        string   `json:"recipe,omitempty"`
-	RecipeVersion int      `json:"recipeVersion,omitempty"`
-	Model         string   `json:"model"`
-	At            string   `json:"at"`
-	Device        any      `json:"device,omitempty"` // the hello device facts
-	Backend       string   `json:"backend,omitempty"`
-	ContextSize   int      `json:"contextSize"`
-	LaunchSHA256  string   `json:"launchSha256,omitempty"`
-	LogSHA256     string   `json:"logSha256,omitempty"`
-	Gates         []Result `json:"gates"`
-	Passed        []string `json:"passed"`
-	Failed        []string `json:"failed"`
-	TPS           float64  `json:"tps"`
-	PrefillTPS    float64  `json:"prefillTps"`
-	MinTPS        float64  `json:"minTps"`
-	Result        string   `json:"result"` // "pass" when every gate passed, else "fail"
-	Harness       string   `json:"harness,omitempty"`
+	Type          string `json:"type"` // "recipeProof"
+	Schema        int    `json:"schema"`
+	Recipe        string `json:"recipe,omitempty"`
+	RecipeVersion int    `json:"recipeVersion,omitempty"`
+	Model         string `json:"model"`
+	At            string `json:"at"`
+	Device        any    `json:"device,omitempty"` // the hello device facts
+	Backend       string `json:"backend,omitempty"`
+	ContextSize   int    `json:"contextSize"`
+	LaunchSHA256  string `json:"launchSha256,omitempty"`
+	// ModelSHA256 (one per shard), MMProjSHA256 and BinarySHA256 are the pinned digests of the files the -llm
+	// model runs with (docs/LLM.md, "Pinning").
+	ModelSHA256  []string `json:"modelSha256,omitempty"`
+	MMProjSHA256 string   `json:"mmprojSha256,omitempty"`
+	BinarySHA256 string   `json:"binarySha256,omitempty"`
+	LogSHA256    string   `json:"logSha256,omitempty"`
+	Gates        []Result `json:"gates"`
+	Passed       []string `json:"passed"`
+	Failed       []string `json:"failed"`
+	TPS          float64  `json:"tps"`
+	PrefillTPS   float64  `json:"prefillTps"`
+	MinTPS       float64  `json:"minTps"`
+	Result       string   `json:"result"` // "pass" when every gate passed, else "fail"
+	Harness      string   `json:"harness,omitempty"`
 }
 
 // OK reports whether every gate passed.

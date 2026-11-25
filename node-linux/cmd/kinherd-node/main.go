@@ -40,6 +40,7 @@ import (
 	"kinherd.dev/hub/node-linux/internal/jobkey"
 	"kinherd.dev/hub/node-linux/internal/llm"
 	"kinherd.dev/hub/node-linux/internal/node"
+	"kinherd.dev/hub/node-linux/internal/pkg"
 	"kinherd.dev/hub/node-linux/internal/probe"
 	"kinherd.dev/hub/node-linux/internal/runtime"
 	"kinherd.dev/hub/node-linux/internal/sealing"
@@ -673,6 +674,9 @@ func cmdStatus(args []string) error {
 		fmt.Printf("Pairing:  %s as %q via %s%s\n", creds.HubName, creds.NodeName, creds.WSURL, pend)
 		ts := node.LoadTrust(p, creds, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		fmt.Printf("Trust:    %d publisher key(s) (trust update serial %d), automatic recipes %v\n", len(ts.Keys), ts.Serial, creds.KeysVerified)
+	}
+	for _, q := range pkg.ListQuarantine(p.Models()) { // docs/MODEL_PACKAGE.md, *When a publisher key is removed*
+		fmt.Printf("Quarantine: %s v%s, signed by removed publisher key %s, since %s (%s)\n", q.ID, q.Version, q.KeyID, q.At.Format(time.RFC3339), q.Dir)
 	}
 	fmt.Printf("Service:  %s (%s %s)\n", svc, serviceKind(), unitPath())
 	if fp := jobkey.ReadFingerprint(p.Config); fp != "" { // what people compare before pinning (docs/E2E.md §5)

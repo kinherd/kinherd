@@ -117,7 +117,9 @@ func (n *Node) onTrust(data []byte) {
 	if changed {
 		if err := n.Keys.Replace(st.Keys); err != nil {
 			n.Log.Error("trust update not applied", "err", err)
+			return
 		}
+		n.enforceTrust() // what a removed key signed stops at once
 	}
 }
 

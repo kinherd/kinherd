@@ -25,12 +25,13 @@ import (
 
 // recipeState is state/recipes.json: the last recipe handled and the model tweaks it set (re-applied at start).
 type recipeState struct {
-	ID      string                         `json:"id"`
-	Version int                            `json:"version"`
-	Status  string                         `json:"status"`
-	Notes   string                         `json:"notes,omitempty"`
-	At      time.Time                      `json:"at"`
-	Models  map[string]runtime.LoadOptions `json:"models,omitempty"`
+	ID       string                         `json:"id"`
+	Version  int                            `json:"version"`
+	Status   string                         `json:"status"`
+	Notes    string                         `json:"notes,omitempty"`
+	At       time.Time                      `json:"at"`
+	SignedBy string                         `json:"signedBy,omitempty"` // the recipe's publisher key
+	Models   map[string]runtime.LoadOptions `json:"models,omitempty"`
 }
 
 func (n *Node) recipePath() string { return filepath.Join(n.Paths.State, "recipes.json") }
@@ -182,7 +183,7 @@ func (n *Node) applyPendingRecipe() {
 	if raw == nil || send == nil {
 		return
 	}
-	doc, _, err := n.Keys.VerifyJSON(raw)
+	doc, kid, err := n.Keys.VerifyJSON(raw)
 	if err != nil {
 		return
 	}
@@ -196,7 +197,7 @@ func (n *Node) applyPendingRecipe() {
 		_ = send(hub.Benchmark{Type: hub.TypeBenchmark, Results: due})
 	}
 	_ = send(hub.RecipeStatus{Type: hub.TypeRecipeSt, Recipe: r.ID, Version: r.Version, Status: status, Notes: trunc(notes, 1900)})
-	n.saveRecipeState(recipeState{ID: r.ID, Version: r.Version, Status: status, Notes: notes, At: time.Now(), Models: tweaks})
+	n.saveRecipeState(recipeState{ID: r.ID, Version: r.Version, Status: status, Notes: notes, At: time.Now(), Models: tweaks, SignedBy: kid})
 	n.setRecipeMsg(fmt.Sprintf("%s v%d %s: %s", r.ID, r.Version, status, notes))
 	if n.link != nil {
 		n.link.Nudge() // new models
@@ -278,13 +279,17 @@ func (n *Node) verifyBench(model string, expect map[string]string) (string, erro
 	n.mu.Lock()
 	s := n.slots[model]
 	n.mu.Unlock()
-	if s == nil || s.model == nil {
+	if s == nil || s.model == nil || s.gone.Load() {
 		return "", fmt.Errorf("verify: model %s is not loaded", model)
 	}
 	img := testPhoto(max(64, 2*s.pkg.Manifest.Input.Size))
 	var inv, tot, run []float64
 	for i := 0; i < 12; i++ {
 		s.sem <- struct{}{}
+		if s.gone.Load() {
+			<-s.sem
+			return "", fmt.Errorf("verify: model %s was unloaded", model)
+		}
 		res, err := s.model.Run(context.Background(), img)
 		<-s.sem
 		if err != nil {

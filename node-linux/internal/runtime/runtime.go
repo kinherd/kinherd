@@ -173,7 +173,11 @@ func (m *Model) checkTensors() error {
 }
 
 // Close unloads the model.
-func (m *Model) Close() { m.ip.close() }
+func (m *Model) Close() {
+	if m.ip != nil {
+		m.ip.close()
+	}
+}
 
 // Label is one classification result.
 type Label struct {

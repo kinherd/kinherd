@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package node
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"kinherd.dev/hub/node-linux/internal/config"
+	"kinherd.dev/hub/node-linux/internal/pkg"
+	"kinherd.dev/hub/node-linux/internal/runtime"
+	"kinherd.dev/hub/node-linux/internal/trust"
+)
+
+// seedKey is one of the shared vector's throwaway keys (seed first, first+1, …).
+func seedKey(first byte) ed25519.PrivateKey {
+	seed := make([]byte, 32)
+	for i := range seed {
+		seed[i] = first + byte(i)
+	}
+	return ed25519.NewKeyFromSeed(seed)
+}
+
+func pubKey(priv ed25519.PrivateKey) trust.Key {
+	pub := priv.Public().(ed25519.PublicKey)
+	return trust.Key{KeyID: trust.KeyID(pub), PublicKey: base64.StdEncoding.EncodeToString(pub)}
+}
+
+// testPackage is a tiny classifier package id@1.0 signed by priv: its files by name.
+func testPackage(t *testing.T, id string, priv ed25519.PrivateKey) map[string][]byte {
+	t.Helper()
+	model, labels := []byte("TFL3 not really a model "+id), []byte("cat\ndog\n")
+	h := func(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+	doc := map[string]any{"schema": 1, "id": id, "version": "1.0", "task": "image-classification", "file": "m.tflite", "sha256": h(model),
+		"runtime": "litert", "accelerators": []any{"cpu"},
+		"input":    map[string]any{"kind": "image", "size": 8, "preprocess": "center-crop", "layout": "NHWC", "dtype": "uint8"},
+		"output":   map[string]any{"kind": "labels", "labels": "labels.txt", "labelsSha256": h(labels), "topK": 2},
+		"memoryMB": 1}
+	c, err := trust.SignedBytes(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc["signature"] = map[string]any{"keyId": pubKey(priv).KeyID, "sig": base64.StdEncoding.EncodeToString(ed25519.Sign(priv, c))}
+	mf, _ := json.MarshalIndent(doc, "", "  ")
+	return map[string][]byte{pkg.ManifestName: mf, "m.tflite": model, "labels.txt": labels}
+}
+
+func writePackage(t *testing.T, root, id string, files map[string][]byte) {
+	t.Helper()
+	dir := filepath.Join(root, id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, b := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// markLoaded stands in for the runtime (no model file here is real): the slot serves.
+func markLoaded(n *Node) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, s := range n.slots {
+		s.model, s.state, s.err = &runtime.Model{Backend: "test"}, "loaded", ""
+		n.usedMemMB.Add(int64(s.pkg.Manifest.MemoryMB))
+	}
+}
+
+func modelIDs(n *Node) string {
+	var ids []string
+	for _, m := range n.Models() {
+		ids = append(ids, m.ID)
+	}
+	return strings.Join(ids, ",")
+}
+
+// A trust update that removes a key (the shared vector: update 2 removes A) unloads and quarantines A's package at
+// once, drops it from the hub's model list and stops A's recipe; C's package is untouched. After a restart it stays
+// in quarantine, and installing it again signed by a trusted key works.
+func TestTrustUpdateQuarantinesRemovedKey(t *testing.T) {
+	pinned, ups := trustVector(t)
+	a, b, c := seedKey(1), seedKey(100), seedKey(200)
+	if pubKey(a).KeyID != pinned[0].KeyID {
+		t.Fatalf("vector key A is %s, want %s", pubKey(a).KeyID, pinned[0].KeyID)
+	}
+	dir := t.TempDir()
+	p := config.Paths{Config: filepath.Join(dir, "c"), Data: filepath.Join(dir, "d"), State: filepath.Join(dir, "s")}
+	creds := &config.Credentials{Publishers: []trust.Key{pinned[0], pubKey(c)}, PairedAt: "2026-11-01T00:00:00Z", Token: "sk-node"}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	root := p.Models()
+	writePackage(t, root, "pkg-a", testPackage(t, "pkg-a", a))
+	writePackage(t, root, "pkg-c", testPackage(t, "pkg-c", c))
+
+	n, err := New(p, config.Defaults(), creds, log, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.LoadInstalled()
+	if len(n.slots) != 2 || len(n.rejected) != 0 {
+		t.Fatalf("slots %d, rejected %v", len(n.slots), n.rejected)
+	}
+	markLoaded(n)
+	n.serving.Store(true)
+	if got := modelIDs(n); got != "pkg-a,pkg-c" {
+		t.Fatalf("models before = %s", got)
+	}
+	n.saveRecipeState(recipeState{ID: "r", Version: 1, Status: "applied", SignedBy: pinned[0].KeyID, At: time.Now(),
+		Models: map[string]runtime.LoadOptions{"pkg-c": {Threads: 2}}})
+
+	frame, _ := json.Marshal(map[string]any{"type": "trust", "updates": ups})
+	n.Frame("trust", frame, nil)
+
+	if ids := n.Keys.IDs(); len(ids) != 2 || ids[0] != pubKey(b).KeyID && ids[1] != pubKey(b).KeyID {
+		t.Fatalf("keyring after the chain: %v", ids)
+	}
+	if got := modelIDs(n); got != "pkg-c" {
+		t.Errorf("models after = %s (want pkg-c only)", got)
+	}
+	if n.usedMemMB.Load() != 1 {
+		t.Errorf("memory in use = %d MB", n.usedMemMB.Load())
+	}
+	if st, _, _ := n.Run(context.Background(), "pkg-a", "image/jpeg", []byte{1}); st != 404 {
+		t.Errorf("job for the quarantined model = %d", st)
+	}
+	if _, err := os.Stat(filepath.Join(root, "pkg-a")); !os.IsNotExist(err) {
+		t.Errorf("pkg-a still installed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "pkg-c", pkg.ManifestName)); err != nil {
+		t.Errorf("pkg-c touched: %v", err)
+	}
+	q := n.Status().Quarantined
+	if len(q) != 1 || q[0].ID != "pkg-a" || q[0].Version != "1.0" || q[0].KeyID != pinned[0].KeyID ||
+		!strings.HasPrefix(filepath.Base(q[0].Dir), "pkg-a@1.0-") || filepath.Dir(q[0].Dir) != pkg.QuarantineDir(root) {
+		t.Fatalf("quarantine = %+v", q)
+	}
+	if _, err := os.Stat(filepath.Join(q[0].Dir, "m.tflite")); err != nil {
+		t.Errorf("quarantined files: %v", err)
+	}
+	rs := n.readRecipeState()
+	if rs.Status != "revoked" || rs.Models != nil || !strings.Contains(n.Status().Recipe, "revoked") {
+		t.Errorf("recipe after = %+v (%s)", rs, n.Status().Recipe)
+	}
+
+	// restart: the quarantined package is not scanned or loaded
+	n2, err := New(p, config.Defaults(), creds, log, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n2.LoadInstalled()
+	if len(n2.slots) != 1 || n2.slots["pkg-c"] == nil || len(n2.rejected) != 0 {
+		t.Fatalf("after restart: slots %v, rejected %v", n2.slots, n2.rejected)
+	}
+	if q := n2.Status().Quarantined; len(q) != 1 {
+		t.Errorf("quarantine after restart = %+v", q)
+	}
+
+	// installing it again, now signed by the trusted key B, works
+	files := testPackage(t, "pkg-a", b)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f, ok := files[strings.TrimPrefix(r.URL.Path, "/v1/packages/pkg-a/1.0/")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write(f)
+	}))
+	defer srv.Close()
+	in := &pkg.Installer{HTTP: srv.Client(), Base: srv.URL, Token: "sk-node", Root: root, Keys: n2.Keys}
+	if changed, note, err := in.Install(context.Background(), "pkg-a", "1.0"); err != nil || !changed {
+		t.Fatalf("reinstall: %v %v %s", changed, err, note)
+	}
+	n3, _ := New(p, config.Defaults(), creds, log, "test")
+	n3.LoadInstalled()
+	if s := n3.slots["pkg-a"]; s == nil || s.pkg.SignedBy != pubKey(b).KeyID {
+		t.Fatalf("reinstalled package not loaded: %v %v", n3.slots, n3.rejected)
+	}
+	if q := n3.Status().Quarantined; len(q) != 1 {
+		t.Errorf("the old copy stays in quarantine: %+v", q)
+	}
+}
+
+// A key dropped while the node was stopped (here: paired again without it) is caught at the next start, before
+// its packages load.
+func TestKeyDroppedWhileStoppedQuarantinesAtStart(t *testing.T) {
+	a, c := seedKey(1), seedKey(200)
+	dir := t.TempDir()
+	p := config.Paths{Config: filepath.Join(dir, "c"), Data: filepath.Join(dir, "d"), State: filepath.Join(dir, "s")}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	writePackage(t, p.Models(), "pkg-a", testPackage(t, "pkg-a", a))
+	writePackage(t, p.Models(), "pkg-c", testPackage(t, "pkg-c", c))
+	n, _ := New(p, config.Defaults(), &config.Credentials{Publishers: []trust.Key{pubKey(a), pubKey(c)}}, log, "test")
+	n.LoadInstalled()
+	if len(n.slots) != 2 {
+		t.Fatalf("slots %v rejected %v", n.slots, n.rejected)
+	}
+	n2, _ := New(p, config.Defaults(), &config.Credentials{Publishers: []trust.Key{pubKey(c)}}, log, "test")
+	n2.LoadInstalled()
+	if len(n2.slots) != 1 || n2.slots["pkg-c"] == nil {
+		t.Fatalf("slots %v rejected %v", n2.slots, n2.rejected)
+	}
+	if q := n2.Status().Quarantined; len(q) != 1 || q[0].ID != "pkg-a" {
+		t.Fatalf("quarantine = %+v", q)
+	}
+	// trusting A again does not bring the quarantined copy back by itself, and A is no longer revoked
+	n3, _ := New(p, config.Defaults(), &config.Credentials{Publishers: []trust.Key{pubKey(a), pubKey(c)}}, log, "test")
+	n3.LoadInstalled()
+	if len(n3.slots) != 1 {
+		t.Errorf("slots %v", n3.slots)
+	}
+	b, _ := os.ReadFile(n3.revocationsPath())
+	if strings.Contains(string(b), `"revoked"`) {
+		t.Errorf("publisher-keys.json = %s", b)
+	}
+}

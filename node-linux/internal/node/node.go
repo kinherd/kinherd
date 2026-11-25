@@ -47,6 +47,7 @@ type slot struct {
 	opts    runtime.LoadOptions
 	sem     chan struct{} // one runner per model
 	waiting atomic.Int32
+	gone    atomic.Bool // unloaded (quarantined): set while holding sem
 
 	mu         sync.Mutex
 	times      []float64 // runner ms ring
@@ -118,6 +119,7 @@ func (n *Node) LoadInstalled() {
 	root := n.Paths.Models()
 	_ = os.MkdirAll(root, 0o700)
 	pkg.Recover(root)
+	n.enforceTrust() // packages of a key dropped while the node was stopped never load
 	pkgs, rejected := pkg.Scan(root, n.Keys, n.Settings.RequireSignature)
 	n.mu.Lock()
 	n.rejected = rejected
@@ -344,6 +346,9 @@ func (n *Node) Run(ctx context.Context, model, contentType string, body []byte) 
 	if !n.serving.Load() { // paused while queued
 		return apiErr(503, "unavailable", "node paused", 30)
 	}
+	if s.gone.Load() { // unloaded while queued (its publisher key was removed)
+		return apiErr(503, "unavailable", "model "+model+" was unloaded", 30)
+	}
 	queueMs := float64(time.Since(queued).Microseconds()) / 1000
 	res, err := s.model.Run(tctx, body)
 	if err != nil {
@@ -509,12 +514,14 @@ type Status struct {
 	Link      hub.LinkStatus    `json:"link"`
 	Models    []ModelStatus     `json:"models"`
 	Rejected  map[string]string `json:"rejected,omitempty"`
-	Recipe    string            `json:"recipe,omitempty"`
-	Priority  string            `json:"priority"`
-	PrioIssue []string          `json:"priorityProblems,omitempty"`
-	MemoryMB  int64             `json:"modelMemoryMB"`
-	Runtime   string            `json:"runtime"`
-	LLM       []llm.Status      `json:"llm,omitempty"`
+	// Quarantined are packages moved aside because their publisher key is no longer trusted.
+	Quarantined []pkg.Quarantined `json:"quarantined,omitempty"`
+	Recipe      string            `json:"recipe,omitempty"`
+	Priority    string            `json:"priority"`
+	PrioIssue   []string          `json:"priorityProblems,omitempty"`
+	MemoryMB    int64             `json:"modelMemoryMB"`
+	Runtime     string            `json:"runtime"`
+	LLM         []llm.Status      `json:"llm,omitempty"`
 }
 
 // Status is the current status.
@@ -532,6 +539,7 @@ func (n *Node) Status() Status {
 	for _, l := range n.llms {
 		st.LLM = append(st.LLM, l.Status())
 	}
+	st.Quarantined = n.quarantined()
 	n.mu.Lock()
 	st.Policy, st.Rejected, st.Recipe = n.decision, n.rejected, n.recipeMsg
 	for _, s := range n.sortedSlots() {

@@ -78,33 +78,43 @@ func LoadTrust(p config.Paths, creds *config.Credentials, log *slog.Logger) trus
 // that serial again. It never falls back to the pinned keys then.
 func loadTrust(p config.Paths, creds *config.Credentials, log *slog.Logger) (trust.State, int64) {
 	pinned := trust.State{Keys: creds.Publishers}
-	f, err := readTrustFile(TrustPath(p))
-	if err == nil {
-		if f.PairedAt != creds.PairedAt || len(f.Keys) == 0 {
-			return pinned, 0 // from an earlier pairing
-		}
-		return f.State, 0
-	}
-	missing := errors.Is(err, os.ErrNotExist)
-	var rec trustSerial
-	if b, rerr := os.ReadFile(trustSerialPath(p)); rerr == nil {
-		_ = json.Unmarshal(b, &rec)
-	}
+	// the highest serial applied for this pairing; a record that exists but does not parse locks trust
 	applied := int64(0)
-	if rec.PairedAt == creds.PairedAt {
-		applied = rec.Serial
+	if b, err := os.ReadFile(trustSerialPath(p)); err == nil {
+		var rec trustSerial
+		if json.Unmarshal(b, &rec) != nil {
+			log.Error("trust-serial.json unreadable: no publisher key is trusted until the hub sends its trust chain again")
+			applied = 1
+		} else if rec.PairedAt == creds.PairedAt {
+			applied = rec.Serial
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		log.Error("trust-serial.json unreadable: no publisher key is trusted until the hub sends its trust chain again", "err", err)
+		applied = 1
 	}
-	if prev, perr := readTrustFile(trustPrevPath(p)); perr == nil && prev.PairedAt == creds.PairedAt && len(prev.Keys) > 0 && prev.Serial >= applied {
-		log.Warn("trust.json unreadable; using its last good copy", "err", err, "serial", prev.Serial)
+	usable := func(f TrustFile) bool { return f.PairedAt == creds.PairedAt && len(f.Keys) > 0 && f.Serial >= applied }
+	f, err := readTrustFile(TrustPath(p))
+	switch {
+	case err == nil && usable(f):
+		return f.State, 0
+	case err == nil && applied == 0 && (f.PairedAt != creds.PairedAt || len(f.Keys) == 0):
+		return pinned, 0 // from an earlier pairing, and nothing applied for this one
+	case errors.Is(err, os.ErrNotExist) && applied == 0:
+		return pinned, 0
+	}
+	why := "unreadable"
+	if err == nil {
+		why = fmt.Sprintf("not usable (serial %d, pairing %q, %d keys)", f.Serial, f.PairedAt, len(f.Keys))
+	}
+	if prev, perr := readTrustFile(trustPrevPath(p)); perr == nil && usable(prev) {
+		log.Warn("trust.json "+why+"; using its last good copy", "err", err, "serial", prev.Serial)
 		return prev.State, 0
 	}
 	if applied > 0 {
-		log.Error("trust.json lost or unreadable after trust update serial "+fmt.Sprint(applied)+" was applied: no publisher key is trusted until the hub sends its trust chain again", "err", err)
+		log.Error("trust.json "+why+" after trust update serial "+fmt.Sprint(applied)+" was applied: no publisher key is trusted until the hub sends its trust chain again", "err", err)
 		return trust.State{}, applied
 	}
-	if !missing {
-		log.Warn("trust.json unreadable; using the publisher keys pinned at pairing", "err", err)
-	}
+	log.Warn("trust.json unreadable; using the publisher keys pinned at pairing", "err", err)
 	return pinned, 0
 }
 
@@ -152,12 +162,13 @@ func applyTrustLocked(p config.Paths, creds *config.Credentials, raws []json.Raw
 	if cur, err := readTrustFile(TrustPath(p)); err == nil && cur.PairedAt == creds.PairedAt {
 		_ = config.WriteJSON(trustPrevPath(p), cur) // the last good copy
 	}
+	// the serial first: a crash before trust.json is written then locks trust instead of rolling it back
+	if err := config.WriteJSON(trustSerialPath(p), trustSerial{PairedAt: creds.PairedAt, Serial: next.Serial}); err != nil {
+		return st, false, fmt.Errorf("saving trust-serial.json: %w", err)
+	}
 	f := TrustFile{PairedAt: creds.PairedAt, State: next, UpdatedAt: now.UTC().Format(time.RFC3339)}
 	if err := config.WriteJSON(TrustPath(p), f); err != nil {
 		return st, false, fmt.Errorf("saving trust.json: %w", err)
-	}
-	if err := config.WriteJSON(trustSerialPath(p), trustSerial{PairedAt: creds.PairedAt, Serial: next.Serial}); err != nil {
-		log.Warn("cannot record the applied trust serial", "err", err)
 	}
 	return next, true, nil
 }

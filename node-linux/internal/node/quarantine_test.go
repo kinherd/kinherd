@@ -453,3 +453,36 @@ func TestCorruptTrustJSONAtStart(t *testing.T) {
 		t.Errorf("good copy not used: %+v", st)
 	}
 }
+
+// After a serial above 0 was applied, no damaged or doctored trust state falls back to the pinned keys.
+func TestTrustStateNeverFallsBackAfterUpdates(t *testing.T) {
+	n, p, creds := twoKeyNode(t)
+	removeA(t, n) // serial 2
+	good, _ := os.ReadFile(TrustPath(p))
+	older, _ := json.Marshal(TrustFile{PairedAt: creds.PairedAt, State: trust.State{Keys: creds.Publishers, Serial: 1}})
+	other, _ := json.Marshal(TrustFile{PairedAt: "1999-01-01T00:00:00Z", State: trust.State{Keys: creds.Publishers, Serial: 9}})
+	empty, _ := json.Marshal(TrustFile{PairedAt: creds.PairedAt, State: trust.State{Serial: 2}})
+	for name, content := range map[string][]byte{"{}": []byte("{}"), "null": []byte("null"), "no keys": empty,
+		"other pairing": other, "older serial": older} {
+		os.Remove(TrustPath(p) + ".prev")
+		os.WriteFile(TrustPath(p), content, 0o600)
+		if st := LoadTrust(p, creds, n.Log); len(st.Keys) != 0 {
+			t.Errorf("%s: trusted %v", name, keyIDs(st.Keys))
+		}
+	}
+	// a trust-serial.json that does not parse locks too
+	os.WriteFile(TrustPath(p), good, 0o600)
+	os.WriteFile(trustSerialPath(p), []byte("{bad"), 0o600)
+	if st := LoadTrust(p, creds, n.Log); st.Serial != 2 || len(st.Keys) != 2 {
+		t.Errorf("a good trust.json above the unknown serial should still load: %+v", st)
+	}
+	os.Remove(TrustPath(p))
+	if st := LoadTrust(p, creds, n.Log); len(st.Keys) != 0 {
+		t.Errorf("unreadable trust-serial.json and no trust.json: trusted %v", keyIDs(st.Keys))
+	}
+	// the chain from the hub brings it back
+	_, ups := trustVector(t)
+	if st, changed, err := ApplyTrust(p, creds, ups, time.Now(), n.Log); err != nil || !changed || st.Serial != 2 {
+		t.Errorf("chain after a lock: %+v %v %v", st, changed, err)
+	}
+}

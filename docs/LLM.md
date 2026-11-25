@@ -68,16 +68,19 @@ or `systemctl --user restart kinherd-node`):
 | Key | Default | Meaning |
 |---|---|---|
 | `id` | required | model id on the hub (lower case, digits, `.` `_` `-`, ≤ 64) |
-| `model` | required unless `url` | path of the `.gguf` file |
+| `model` | required unless `url` | path of the `.gguf` file (of a split model its first shard, `…-00001-of-0000N.gguf`) |
+| `sha256` | pinned on first use | the model's SHA-256: a hex string, or a list with one per shard of a split model ([Pinning](#pinning)) |
 | `binary` | `llama-server` on `$PATH` | the llama-server executable |
+| `binarySha256` | pinned on first use | the SHA-256 of `binary` |
 | `mmproj` | | the multimodal projector `.gguf` of a vision model; with it the model takes `image_url` parts |
-| `vision` | `false` | the model takes images without `mmproj` (an external server, or `args` with `-hf`) |
+| `mmprojSha256` | pinned on first use | the SHA-256 of `mmproj` |
+| `vision` | `false` | the model takes images without `mmproj` (an external `url` server) |
 | `contextSize` | `4096` | `--ctx-size` (shared by the slots) |
 | `parallel` | `1` | `--parallel` slots = requests the node runs at once on this model; `queueSize` more wait, then 429 `busy` |
 | `threads` | llama.cpp's | `--threads` |
 | `gpuLayers` | llama.cpp's | `--n-gpu-layers` (`0` = CPU only, `99` = everything on the GPU) |
 | `tools` | `false` | tool calling ([Tool calls](#tool-calls)): adds `--jinja` to llama-server's arguments (once, also when `args` has it); `--no-jinja` in `args` is then refused |
-| `args` | | extra arguments, last; `--host`, `--port`, `--alias`, `--api-key*`, `--path` and the SSL options are refused |
+| `args` | | extra llama-server arguments, last; only the flags in [Extra arguments](#extra-arguments) |
 | `port` | a free one | localhost port (only `127.0.0.1` is ever bound) |
 | `url` | | use an OpenAI-compatible server you run yourself instead of starting one: `http://<loopback IP or localhost>:<port>`, path empty or `/v1`, no user info |
 | `maxTokens` | `4096` | cap on `max_tokens` of one request (set when absent; the hub caps it too, `openai.maxTokens`) |
@@ -86,9 +89,59 @@ or `systemctl --user restart kinherd-node`):
 | `requestTimeoutSec` | `600` | one request on the node |
 | `keepLoadedWhenPaused` | `false` | keep llama-server running while the guest policy pauses the node |
 
-`kinherd-node status` lists the chat models under *Chat* with their state, backend, pid and restarts.
+`kinherd-node status` lists the chat models under *Chat* with their state, backend, pid, restarts and whether their
+files are pinned.
 `kinherd-node gates -llm <id>` checks a configured model end to end (load, chat, reasoning, a tool call, a needle
 in 85 % of the context, a speed floor) and prints a proof record ([RECIPES.md](RECIPES.md#chat-recipe-gates)).
+
+### Pinning
+
+The node checks the model, the `mmproj` and the `llama-server` binary before it starts llama-server. A swapped
+file is refused.
+
+- **Digests in `config.json`.** `sha256`, `mmprojSha256` and `binarySha256` are the SHA-256 of the files. A split
+  model has a list with one digest per shard, in order. `kinherd-node up` writes them for the models it adds.
+- **First use.** An entry without them (written by hand or by an older version) is pinned at its first start:
+  the node hashes the files, logs the digests and keeps them in `llm-pins.json` in the node's state directory
+  (`~/.local/state/aigw-node/` by default). Later
+  starts compare against them. A digest in `config.json` always wins over a first-use pin.
+- **Fast restarts.** The pin file also keeps each file's size, modification time and change time from the last
+  check. An unchanged file is not hashed again; a changed one is.
+- **Mismatch.** The node does not start llama-server, shows the error (file, expected and found digest) in
+  `kinherd-node status`, and does not retry until it restarts. If you replaced the file on purpose (a new
+  quantisation, a llama.cpp upgrade), put its digest in `config.json` (`shasum -a 256 FILE`) or delete
+  `llm-pins.json`, then restart the node.
+- **Status.** `kinherd-node status` says *pinned (config.json)*, *pinned on first use* or *unpinned* (not
+  started yet). `kinherd-node gates -llm <id>` puts the pinned digests in its proof record.
+- **Limits.** Only the `llama-server` file itself is pinned, not the shared libraries next to it (Homebrew's
+  `libllama`, `libggml*`). A `url` model is a server you run yourself: nothing is pinned.
+
+### Extra arguments
+
+`args` may only tune performance, memory, sampling defaults and the chat format. The node refuses any other flag at
+start-up and names it in the error. Both `--flag value` and `--flag=value` work, and so do the short forms. A value
+may not look like a flag (except a negative number).
+
+Allowed:
+
+| Group | Flags |
+|---|---|
+| CPU | `-t` `--threads`, `-tb` `--threads-batch`, `--threads-http`, `-C` `--cpu-mask`, `-Cr` `--cpu-range`, `--cpu-strict`, `--prio`, `--poll`, `-Cb` `--cpu-mask-batch`, `-Crb` `--cpu-range-batch`, `--cpu-strict-batch`, `--prio-batch`, `--poll-batch`, `--numa` |
+| Context and batching | `-c` `--ctx-size`, `-b` `--batch-size`, `-ub` `--ubatch-size`, `--keep`, `-n` `--predict` `--n-predict`, `-cb` `--cont-batching`, `-nocb` `--no-cont-batching`, `--cache-reuse`, `-cram` `--cache-ram`, `--ctx-checkpoints`, `--swa-checkpoints`, `--swa-full`, `--context-shift`, `--no-context-shift`, `-sps` `--slot-prompt-similarity`, `-dt` `--defrag-thold`, `--no-warmup` |
+| GPU and memory | `-ngl` `--gpu-layers` `--n-gpu-layers`, `-sm` `--split-mode`, `-ts` `--tensor-split`, `-mg` `--main-gpu`, `-dev` `--device`, `-fa` `--flash-attn` (`on`/`off`/`auto` or none), `-ctk` `--cache-type-k`, `-ctv` `--cache-type-v`, `-nkvo` `--no-kv-offload`, `-kvo` `--kv-offload`, `-kvu` `--kv-unified`, `--no-kv-unified`, `--mlock`, `--mmap`, `--no-mmap`, `-nr` `--no-repack`, `--repack`, `--no-host`, `--no-op-offload`, `--op-offload`, `-ot` `--override-tensor`, `-cmoe` `--cpu-moe`, `-ncmoe` `--n-cpu-moe`, `-fit` `--fit`, `-fitt` `--fit-target`, `-fitc` `--fit-ctx`, `--check-tensors`, `--mmproj-offload`, `--no-mmproj-offload`, `--image-min-tokens`, `--image-max-tokens` |
+| RoPE / YaRN | `--rope-scaling`, `--rope-scale`, `--rope-freq-base`, `--rope-freq-scale`, `--yarn-orig-ctx`, `--yarn-ext-factor`, `--yarn-attn-factor`, `--yarn-beta-slow`, `--yarn-beta-fast` |
+| Chat format | `--jinja`, `--no-jinja` (not with `tools`), `--chat-template NAME` (a built-in name only, such as `chatml`), `--chat-template-kwargs`, `--reasoning-format`, `--reasoning-budget`, `--no-prefill-assistant` |
+| Sampling defaults | `-s` `--seed`, `--temp`, `--top-k`, `--top-p`, `--min-p`, `--top-nsigma`, `--typical`, `--xtc-probability`, `--xtc-threshold`, `--repeat-last-n`, `--repeat-penalty`, `--presence-penalty`, `--frequency-penalty`, `--dry-multiplier`, `--dry-base`, `--dry-allowed-length`, `--dry-penalty-last-n`, `--dry-sequence-breaker`, `--dynatemp-range`, `--dynatemp-exp`, `--mirostat`, `--mirostat-lr`, `--mirostat-ent`, `--samplers`, `--sampling-seq`, `--ignore-eos`, `-l` `--logit-bias` |
+
+Everything else is refused. In particular: downloads (`-hf`, `--hf-repo`, `--hf-file`, `--hf-token`, `-mu`
+`--model-url`, `--mmproj-url`), network (`--rpc`, `--host`, `--port`, `--path`, `--api-prefix`, `--api-key*`,
+`--ssl-*`), other weights (`-m` `--model`, `--mmproj`, `--lora*`, `--control-vector*`, `-md` `--model-draft` and the
+other draft options), files (`--slot-save-path`, `--log-file`, `--chat-template-file`, `--grammar-file`,
+`--json-schema-file`, lookup caches), and server features (the web UI, `--props`, `--metrics`, `--slots`, tools and
+MCP, embeddings, the models router). The flags the node sets itself (`--model`, `--mmproj`, `--host`, `--port`,
+`--alias`, `--parallel`) are refused too; use the matching `config.json` keys. llama-server reads its `LLAMA_ARG_*`
+environment variables like flags, so the node removes them (and Hugging Face tokens) from llama-server's
+environment.
 
 ## 3. What the node does
 
@@ -110,6 +163,11 @@ in 85 % of the context, a speed floor) and prints a proof record ([RECIPES.md](R
   request, which stops the generation, and the node still answers with the tokens streamed so far. Errors reach
   clients as generic messages (`model … is not available right now`, `inference failed`); llama-server's output and
   errors stay in the node's log and `kinherd-node status`.
+- **Shared serving.** A chat model from `config.json` is a file on your disk that nothing signed describes. The
+  node marks it `local` in its model list, and the hub offers it to its owner's keys only: never to other owners
+  through the market or trusted groups. The hub would share a chat model only if its id and version were a signed
+  chat package in the hub's package store and the node did not mark it `local`. This needs nothing new from older
+  nodes: their chat models are not in the package store, so they stay with their owner too.
 - **Guest policy.** Chat models follow the same owner protections as every model ([node-linux/README.md](../node-linux/README.md)):
   offered and served only while the node serves; while paused the model is withdrawn from the hub, requests get 503,
   and `llama-server` is **stopped**, so its memory goes back to you (set `keepLoadedWhenPaused` on a dedicated machine

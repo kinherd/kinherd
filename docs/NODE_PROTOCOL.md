@@ -38,7 +38,9 @@ Authorization: Bearer <node token>
 ```
 
 - `models[]`: `id`, `version`, `task`, `backend` (null until the model has loaded), `state`
-  (`unloaded` | `loading` | `loaded` | `error`). Optional extras: `name`, `memoryMB`, `input`, `output`.
+  (`unloaded` | `loading` | `loaded` | `error`). Optional extras: `name`, `memoryMB`, `input`, `output`, `local` (`true`: served from a
+  local file that no signed package backs, such as a llama-server chat model; the hub offers such a chat model to
+  its owner only, [LLM.md](LLM.md#3-what-the-node-does)).
 - `device`: `soc` is `Build.SOC_MANUFACTURER + SOC_MODEL` (API 31+), else `ro.board.platform`, else
   `Build.HARDWARE`. `accelerators` are those of the build flavor's runtime (`litert2`: gpu, npu, cpu;
   `nnapi`: npu, cpu). Optional extras, used to match recipes ([RECIPES.md](RECIPES.md)): `abi` (the primary ABI,

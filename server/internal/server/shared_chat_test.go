@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -212,5 +214,29 @@ func TestStoreManifestGeneration(t *testing.T) {
 	s.mcache.mu.Unlock()
 	if !cached {
 		t.Fatal("a quiet lookup was not cached")
+	}
+}
+
+// A store read error is neither shared nor cached; "not found" is cached.
+func TestStoreManifestReadError(t *testing.T) {
+	e := newEnv(t, nil)
+	s := e.srv
+	dir := filepath.Join(s.pkgs.Dir(), "z", "1")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".index.json"), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if sum, _ := s.storeManifest("z", "1"); sum != "" {
+		t.Fatal(sum)
+	}
+	_, _ = s.storeManifest("none", "1")
+	s.mcache.mu.Lock()
+	_, cachedErr := s.mcache.manifests["z@1"]
+	_, cachedMissing := s.mcache.manifests["none@1"]
+	s.mcache.mu.Unlock()
+	if cachedErr || !cachedMissing {
+		t.Fatalf("read error cached %v, not found cached %v", cachedErr, cachedMissing)
 	}
 }

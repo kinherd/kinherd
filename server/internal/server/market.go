@@ -24,6 +24,7 @@ import (
 	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/market"
 	"kinherd.dev/hub/server/internal/nodes"
+	"kinherd.dev/hub/server/internal/packages"
 	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
 	"kinherd.dev/hub/server/ticket"
@@ -123,9 +124,13 @@ func (s *Server) storeManifest(id, version string) (string, string) {
 	s.mcache.mu.Unlock()
 	var e manifestEntry
 	if s.pkgs != nil {
-		if p, err := s.pkgs.Get(id, version); err == nil {
+		p, err := s.pkgs.Get(id, version)
+		switch {
+		case err == nil:
 			sum := sha256.Sum256(p.Manifest)
 			e.sha256, e.task = hex.EncodeToString(sum[:]), p.Task
+		case !errors.Is(err, packages.ErrNotFound):
+			return "", "" // a read error: not shared now, and not cached
 		}
 	}
 	e.exp = now.Add(time.Minute)

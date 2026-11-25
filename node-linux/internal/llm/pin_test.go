@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -214,8 +215,13 @@ func TestVerifyPermissions(t *testing.T) {
 	if err := os.Chmod(c.Model, 0o620); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, warns, err := Verify(c, bin, pf, quiet()); err != nil || len(warns) != 1 || !strings.Contains(warns[0], "group") {
-		t.Fatalf("group-writable model: %v %v", warns, err)
+	if _, _, _, err := Verify(c, bin, pf, quiet()); !isRefused(err) || !strings.Contains(err.Error(), "first use") {
+		t.Fatalf("group-writable model pinned on first use: %v", err)
+	}
+	cd := c // with config.json digests group-write is a warning
+	cd.SHA256, cd.MMProjSHA256, cd.BinarySHA256, cd.LibrarySHA256 = Hashes{digest("weights")}, digest("projector"), digest("binary"), libsOf()
+	if _, _, warns, err := Verify(cd, bin, pf, quiet()); err != nil || len(warns) != 1 || !strings.Contains(warns[0], "group") {
+		t.Fatalf("group-writable model with a digest: %v %v", warns, err)
 	}
 	if err := os.Chmod(c.Model, 0o602); err != nil {
 		t.Fatal(err)
@@ -235,9 +241,12 @@ func TestVerifyPermissions(t *testing.T) {
 	if _, _, _, err := Verify(c, bin, pf, quiet()); !isRefused(err) {
 		t.Fatalf("own sticky world-writable directory: %v", err)
 	}
-	_ = os.Chmod(dir, 0o770)
-	if _, _, warns, err := Verify(c, bin, pf, quiet()); err != nil || len(warns) == 0 {
-		t.Fatalf("own group-writable directory: %v %v", warns, err)
+	_ = os.Chmod(dir, 0o770) // a group-writable plugin directory: refused for first-use pins, a warning (once) with digests
+	if _, _, _, err := Verify(c, bin, pf, quiet()); !isRefused(err) {
+		t.Fatalf("own group-writable directory, first use: %v", err)
+	}
+	if _, _, warns, err := Verify(cd, bin, pf, quiet()); err != nil || len(warns) != 1 {
+		t.Fatalf("own group-writable directory with digests: %v %v", warns, err)
 	}
 	_ = os.Chmod(dir, 0o700)
 	// a symlink in a directory others may write: the directory of the unresolved path counts too
@@ -285,7 +294,7 @@ func TestPermsUnderTmp(t *testing.T) {
 	t.Cleanup(func() { os.RemoveAll(d) })
 	f := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	real, _ := filepath.EvalSymlinks(f)
-	if warns, err := checkPerms("model", f, real); err != nil || len(warns) != 0 {
+	if warns, err := checkPerms("model", f, real, true); err != nil || len(warns) != 0 {
 		t.Fatalf("%v %v", warns, err)
 	}
 }
@@ -416,7 +425,7 @@ func TestServerSurface(t *testing.T) {
 		t.Errorf("config dir %q %v %v", cfg, ents, err)
 	}
 	for _, want := range []string{"VK_LOADER_LAYERS_DISABLE=~implicit~", "XDG_DATA_DIRS=/usr/share",
-		"XDG_DATA_HOME=" + filepath.Join(d, "state", "llama-data"), "CUDA_CACHE_PATH=" + filepath.Join(d, "state", "cuda-cache")} {
+		"XDG_DATA_HOME=" + filepath.Join(d, "state", "llama-data"), "CUDA_CACHE_DISABLE=1"} {
 		if !strings.Contains(env, want) {
 			t.Errorf("no %s", want)
 		}
@@ -588,7 +597,7 @@ func TestRuntimeFiles(t *testing.T) {
 	writeFile(t, filepath.Join(root, "Cellar", "llama.cpp", "1", "lib", "libcurl.so"), "not llama.cpp's")
 	writeFile(t, filepath.Join(root, "opt", "ggml", "libexec", "libggml-cpu-haswell.so"), "keg")
 	writeFile(t, filepath.Join(plug, "libggml-cuda.so"), "cuda")
-	fs, err := runtimeFiles(exe)
+	fs, _, err := runtimeFiles(exe)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -602,7 +611,7 @@ func TestRuntimeFiles(t *testing.T) {
 	}
 	// a name twice is refused
 	writeFile(t, filepath.Join(plug, "libggml-cpu-haswell.so"), "again")
-	if _, err := runtimeFiles(exe); !isRefused(err) {
+	if _, _, err := runtimeFiles(exe); !isRefused(err) {
 		t.Fatalf("duplicate: %v", err)
 	}
 }
@@ -637,24 +646,147 @@ func TestDynDeps(t *testing.T) {
 	}
 }
 
-// A llama-server that mapped one of llama.cpp's libraries that is not pinned is stopped.
+// A llama-server that mapped one of llama.cpp's libraries that is not pinned, a deleted one, or (Linux) a pinned
+// path with another device and inode is stopped.
 func TestCheckMapped(t *testing.T) {
 	old := mappedFiles
 	defer func() { mappedFiles = old }()
-	ws := []Watch{{Role: "library libggml.so", Path: "/pinned/libggml.so"}}
-	mappedFiles = func(int) ([]string, error) { return []string{"/usr/lib/libc.so.6", "/pinned/libggml.so"}, nil }
-	if err := checkMapped(1, ws); err != nil {
+	ctx := context.Background()
+	ws := []Watch{{Role: "library libggml.so", Path: "/pinned/libggml.so", st: stamp{Dev: 5, Ino: 7}, ok: true}}
+	set := func(ms ...mapping) { mappedFiles = func(context.Context, int) ([]mapping, error) { return ms, nil } }
+	set(mapping{Path: "/usr/lib/libc.so.6"}, mapping{Path: "/pinned/libggml.so", Dev: 5, Ino: 7, HasID: true})
+	if err := checkMapped(ctx, 1, ws); err != nil {
 		t.Fatal(err)
 	}
-	mappedFiles = func(int) ([]string, error) { return []string{"/pinned/libggml.so", "/elsewhere/libggml-evil.so"}, nil }
-	if err := checkMapped(1, ws); !isRefused(err) || !strings.Contains(err.Error(), "libggml-evil.so") {
-		t.Fatalf("%v", err)
+	for name, m := range map[string]mapping{
+		"not pinned": {Path: "/elsewhere/libggml-evil.so"},
+		"deleted":    {Path: "/pinned/libggml.so", Deleted: true},
+		"inode":      {Path: "/pinned/libggml.so", Dev: 5, Ino: 8, HasID: true},
+	} {
+		set(m)
+		if err := checkMapped(ctx, 1, ws); !isRefused(err) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	mappedFiles = func(context.Context, int) ([]mapping, error) { return nil, errNoMaps }
+	if err := checkMapped(ctx, 1, ws); err == nil || isRefused(err) {
+		t.Fatalf("listing error: %v", err)
 	}
 	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" { // the real listing of this process
-		fs, err := systemMappedFiles(os.Getpid())
-		if err != nil || !slices.ContainsFunc(fs, func(f string) bool { return strings.HasPrefix(f, "/") }) {
+		fs, err := systemMappedFiles(ctx, os.Getpid())
+		if err != nil || len(fs) == 0 {
 			t.Fatalf("mapped files of this process: %v (%v)", fs, err)
 		}
+	}
+}
+
+func TestParseProcMaps(t *testing.T) {
+	ms := parseProcMaps("7f00-7f10 r-xp 00000000 fd:01 1234 /usr/lib/libggml.so (deleted)\n" +
+		"7f10-7f20 r--p 00000000 103:02 99 /opt/my dir/libllama.so\n7f20-7f30 rw-p 00000000 00:00 0 \n7f30-7f40 r--p 0 00:00 0 [heap]\n")
+	if len(ms) != 2 || ms[0].Path != "/usr/lib/libggml.so" || !ms[0].Deleted || ms[0].Ino != 1234 || ms[0].Dev != int64(mkdev(0xfd, 1)) ||
+		ms[1].Path != "/opt/my dir/libllama.so" || ms[1].Deleted || ms[1].Dev != int64(mkdev(0x103, 2)) {
+		t.Fatalf("%+v", ms)
+	}
+	if mkdev(8, 1) != 0x801 || mkdev(259, 2) != 0x10302 {
+		t.Fatalf("mkdev %x %x", mkdev(8, 1), mkdev(259, 2))
+	}
+}
+
+// The first running check must succeed before the model counts as loaded; a later one that cannot list the
+// mapped files is a warning in the status every time.
+func TestServerMappedCheckFailClosed(t *testing.T) {
+	old := mappedFiles
+	defer func() { mappedFiles = old }()
+	var calls atomic.Int32
+	mappedFiles = func(context.Context, int) ([]mapping, error) { calls.Add(1); return nil, errNoMaps }
+	d := t.TempDir()
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
+	waitState(t, s, StateError)
+	if st := s.Status(); !strings.Contains(st.Error, "cannot check the files") || st.PID != 0 {
+		t.Fatalf("%+v", st)
+	}
+	cancel()
+
+	mappedFiles = func(context.Context, int) ([]mapping, error) {
+		if calls.Add(1) > 2 {
+			return nil, errNoMaps
+		}
+		return nil, nil
+	}
+	s2, cancel2 := startFake(t, Config{ID: "m2", Model: model}, filepath.Join(d, "state", PinFileName))
+	s2.PinRecheck = 20 * time.Millisecond
+	defer cancel2()
+	waitState(t, s2, StateLoaded)
+	for i := 0; i < 300 && len(s2.Status().Warnings) < 2; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st := s2.Status(); st.State != StateLoaded || len(st.Warnings) < 2 || !strings.Contains(st.Warnings[0], "cannot check") {
+		t.Fatalf("%+v", st)
+	}
+}
+
+// A new library or plugin in a scanned directory after the check is a change.
+func TestChangedPluginDirectory(t *testing.T) {
+	c, bin, pf := pinFixture(t)
+	_, ws, _, err := Verify(c, bin, pf, quiet())
+	if err != nil || Changed(ws) != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(filepath.Dir(bin), "notes.txt"), "not loaded") // not a library: no change
+	writeFile(t, filepath.Join(filepath.Dir(filepath.Dir(bin)), "lib", "libcurl.so"), "not llama.cpp's")
+	if err := Changed(ws); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(filepath.Dir(filepath.Dir(bin)), "lib", "libggml-evil.so"), "plugin")
+	if err := Changed(ws); !isRefused(err) || !strings.Contains(err.Error(), "libggml-evil.so") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// Pin entries of an earlier version (no Config) are still enforced, matched by From.
+func TestLegacyPinEntries(t *testing.T) {
+	c, bin, pf := pinFixture(t)
+	if _, _, _, err := Verify(c, bin, pf, quiet()); err != nil {
+		t.Fatal(err)
+	}
+	doc, _ := readPins(pf)
+	for r, e := range doc["m"] {
+		e.Config = ""
+		doc["m"][r] = e
+	}
+	if err := writePins(pf, doc); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, c.Model, "swapped")
+	if _, _, _, err := Verify(c, bin, pf, quiet()); !isRefused(err) {
+		t.Fatalf("legacy pin dropped: %v", err)
+	}
+	writeFile(t, c.Model, "weights")
+	writeFile(t, filepath.Join(filepath.Dir(bin), "libggml-new.so"), "new")
+	if _, _, _, err := Verify(c, bin, pf, quiet()); !isRefused(err) || !strings.Contains(err.Error(), "appeared") {
+		t.Fatalf("new library with a legacy binary pin: %v", err)
+	}
+}
+
+// gates checks without pinning: an unpinned model is an error and the pin file is not written.
+func TestVerifyReadOnly(t *testing.T) {
+	c, bin, pf := pinFixture(t)
+	if _, err := VerifyReadOnly(c, bin, pf); err == nil || !strings.Contains(err.Error(), "not pinned yet") {
+		t.Fatalf("%v", err)
+	}
+	if _, err := os.Stat(pf); !os.IsNotExist(err) {
+		t.Fatal("read-only check wrote the pin file")
+	}
+	if _, _, _, err := Verify(c, bin, pf, quiet()); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := VerifyReadOnly(c, bin, pf); err != nil || p.Binary != digest("binary") {
+		t.Fatalf("%+v %v", p, err)
+	}
+	writeFile(t, c.Model, "swapped")
+	if _, err := VerifyReadOnly(c, bin, pf); !isRefused(err) {
+		t.Fatalf("%v", err)
 	}
 }
 

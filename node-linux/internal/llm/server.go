@@ -65,6 +65,7 @@ type Server struct {
 	pin      string   // PinConfig, PinFirstUse or PinNone
 	pins     *Pins    // the digests of the last successful check
 	warns    []string // permission warnings of the last check
+	runWarns []string // warnings of the running checks
 	apiKey   string   // the running llama-server's API key
 }
 
@@ -91,7 +92,8 @@ type Status struct {
 	// "first-use" or "unpinned"; empty for a url model. Pins are the digests of the last successful check.
 	Pin  string `json:"pin,omitempty"`
 	Pins *Pins  `json:"pins,omitempty"`
-	// Warnings are permission warnings of the last check (a group-writable file or directory).
+	// Warnings are permission warnings of the last check (a group-writable file or directory) and warnings of the
+	// checks while llama-server runs (the mapped files could not be listed).
 	Warnings []string `json:"warnings,omitempty"`
 }
 
@@ -101,7 +103,8 @@ func (s *Server) Status() Status {
 	defer s.mu.Unlock()
 	st := Status{ID: s.ID, State: s.state, Error: s.err, Backend: s.backendLocked(), URL: s.base, PID: s.pid, Restarts: s.restarts, Active: s.active}
 	if s.URL == "" {
-		st.Pin, st.Pins, st.Warnings = s.PinSource(s.PinFile), s.pins, s.warns
+		st.Pin, st.Pins = s.PinSource(s.PinFile), s.pins
+		st.Warnings = append(slices.Clone(s.warns), s.runWarns...)
 	}
 	return st
 }
@@ -319,11 +322,6 @@ func (s *Server) prepare() (*launch, error) {
 		l.clean()
 		return nil, err
 	}
-	cuda := filepath.Join(base, "cuda-cache") // a cache: kept between starts
-	if err := os.MkdirAll(cuda, 0o700); err != nil {
-		l.clean()
-		return nil, err
-	}
 	var k [32]byte
 	_, _ = rand.Read(k[:])
 	l.key = hex.EncodeToString(k[:])
@@ -335,7 +333,7 @@ func (s *Server) prepare() (*launch, error) {
 		l.clean = func() { os.Remove(kf) }
 	}
 	l.env = append(childEnv(os.Environ()), "XDG_CONFIG_HOME="+cfgDir, "XDG_DATA_HOME="+dataDir, "XDG_DATA_DIRS=/usr/share",
-		"VK_LOADER_LAYERS_DISABLE=~implicit~", "CUDA_CACHE_PATH="+cuda, "LLAMA_API_KEY="+l.key)
+		"VK_LOADER_LAYERS_DISABLE=~implicit~", "CUDA_CACHE_DISABLE=1", "LLAMA_API_KEY="+l.key)
 	l.env = append(l.env, testEnv...)
 	// start what was checked: the real binary, model and mmproj, not paths whose symlinks could change meanwhile
 	c := s.Config
@@ -378,33 +376,42 @@ func (s *Server) process(ctx context.Context) error {
 	cmd.Dir = filepath.Dir(l.bin) // ggml looks for backend plugins in the working directory too: the pinned one
 	out := &lineWriter{line: s.logLine}
 	cmd.Stdout, cmd.Stderr = out, out
-	s.set(func() { s.tail, s.backend = nil, "" })
+	s.set(func() { s.tail, s.backend, s.runWarns = nil, "", nil })
+	if err := Changed(l.watch); err != nil { // a file or plugin directory changed since the check
+		return err
+	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("starting %s: %w", l.bin, err)
 	}
 	watch, key := l.watch, l.key
-	mapsWarned := false
-	checkRunning := func() error {
-		if err := Changed(watch); err != nil {
-			return err
-		}
-		err := checkMapped(cmd.Process.Pid, watch)
-		var re *RefusedError
-		if err != nil && !errors.As(err, &re) {
-			if !mapsWarned {
-				s.Log.Warn("cannot check the libraries llama-server loaded", "err", err)
-				mapsWarned = true
-			}
-			return nil
-		}
-		return err
-	}
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
 	s.set(func() { s.state, s.err, s.base, s.pid, s.apiKey = StateLoading, "", base, cmd.Process.Pid, key })
 	s.Log.Info("llama-server started", "pid", cmd.Process.Pid, "port", port, "model", s.Model)
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
 	halt := func() { stop(); <-exited }
+
+	// The running checks (pinned files, plugin directories, mapped files) run off this loop, so pausing, stopping
+	// and health checks never wait for them. The first one, once the model has loaded, must succeed before the
+	// model counts as loaded; a later one that cannot list the mapped files is a warning.
+	checkDone := make(chan error, 1)
+	checking := false
+	startCheck := func() {
+		if checking {
+			return
+		}
+		checking = true
+		pid := cmd.Process.Pid
+		go func() {
+			cctx, cancel := context.WithTimeout(pctx, 90*time.Second)
+			defer cancel()
+			err := Changed(watch)
+			if err == nil {
+				err = checkMapped(cctx, pid, watch)
+			}
+			checkDone <- err
+		}()
+	}
 
 	loadFor := time.Duration(s.StartTimeoutSec) * time.Second
 	if loadFor <= 0 {
@@ -424,9 +431,27 @@ func (s *Server) process(ctx context.Context) error {
 		_, changed := s.watch()
 		select {
 		case <-pinT.C:
-			if err := checkRunning(); err != nil {
+			if loaded {
+				startCheck()
+			}
+		case err := <-checkDone:
+			checking = false
+			var re *RefusedError
+			switch {
+			case err != nil && errors.As(err, &re):
 				halt()
 				return err
+			case err != nil && !loaded: // fail closed: what llama-server loaded is unknown
+				halt()
+				return refused("cannot check the files llama-server loaded (%v); stopped it. Restart the node to try again", err)
+			case err != nil:
+				s.Log.Warn("cannot check the files llama-server loaded", "err", err)
+				s.addRunWarn("cannot check the files llama-server loaded: " + err.Error())
+			case !loaded:
+				loaded = true
+				s.set(func() { s.state = StateLoaded })
+				s.Log.Info("chat model loaded", "backend", s.Status().Backend)
+				t.Reset(s.HealthEvery)
 			}
 		case err := <-exited:
 			return fmt.Errorf("llama-server exited (%v); last output: %s", err, s.lastOutput())
@@ -445,14 +470,7 @@ func (s *Server) process(ctx context.Context) error {
 			case code == 200:
 				fails = 0
 				if !loaded {
-					if err := checkRunning(); err != nil { // the files llama-server just loaded
-						halt()
-						return err
-					}
-					loaded = true
-					s.set(func() { s.state = StateLoaded })
-					s.Log.Info("chat model loaded", "backend", s.Status().Backend)
-					t.Reset(s.HealthEvery)
+					startCheck() // the files llama-server just loaded
 				}
 			case !loaded:
 				if time.Now().After(startBy) {
@@ -467,6 +485,16 @@ func (s *Server) process(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// addRunWarn records a warning of a running check for Status (the last 8, with the time).
+func (s *Server) addRunWarn(w string) {
+	s.set(func() {
+		s.runWarns = append(s.runWarns, time.Now().UTC().Format(time.RFC3339)+" "+w)
+		if len(s.runWarns) > 8 {
+			s.runWarns = s.runWarns[len(s.runWarns)-8:]
+		}
+	})
 }
 
 func (s *Server) logLine(l string) {

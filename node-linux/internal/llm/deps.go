@@ -18,7 +18,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // isLlamaLib reports whether name is one of llama.cpp's own libraries or ggml backend plugins.
@@ -33,8 +32,9 @@ func isLlamaLib(name string) bool { return hasPrefix(name, llamaLibs) && libRe.M
 //   - llama.cpp's libraries and *.metallib in ../lib, in the directories of those linked libraries, in the
 //     backend directory compiled into libggml when it can be found, and in Homebrew's ggml keg.
 //
-// Each file is listed once, by its real path.
-func runtimeFiles(realBin string) ([]string, error) {
+// Each file is listed once, by its real path. The directories scanned come back too: a new file in one of them is
+// a change (Changed).
+func runtimeFiles(realBin string) ([]string, []scanDir, error) {
 	binDir := filepath.Dir(realBin)
 	seen := map[string]bool{}
 	var out []string
@@ -49,24 +49,21 @@ func runtimeFiles(realBin string) ([]string, error) {
 		seen[real] = true
 		out = append(out, real)
 	}
-	scan := func(dir string, all bool) {
+	var scanned []scanDir
+	scan := func(dir, kind string) {
 		ents, err := os.ReadDir(dir)
 		if err != nil {
 			return
 		}
+		scanned = append(scanned, scanDir{Path: dir, Kind: kind})
 		for _, e := range ents {
-			n := e.Name()
-			if strings.HasSuffix(n, ".metallib") || (all && libRe.MatchString(n)) || isLlamaLib(n) {
+			if n := e.Name(); relevant(kind, n) {
 				add(filepath.Join(dir, n))
 			}
 		}
 	}
-	scan(binDir, true)
-	if ks, _ := filepath.Glob(filepath.Join(binDir, "kernels", "*.metal")); len(ks) > 0 {
-		for _, k := range ks {
-			add(k)
-		}
-	}
+	scan(binDir, scanAll)
+	scan(filepath.Join(binDir, "kernels"), scanKernels)
 	dirs := map[string]bool{filepath.Join(filepath.Dir(binDir), "lib"): true}
 	if i := strings.Index(realBin, "/Cellar/"); i > 0 { // Homebrew: the ggml keg, when llama.cpp uses it
 		for _, d := range []string{"lib", "libexec"} {
@@ -77,7 +74,7 @@ func runtimeFiles(realBin string) ([]string, error) {
 		add(l)
 		dirs[filepath.Dir(l)] = true
 	}
-	scanned, read := map[string]bool{}, map[string]bool{}
+	done, read := map[string]bool{}, map[string]bool{}
 	for round := 0; round < 4; round++ { // a library found in one directory may name another backend directory
 		for _, f := range append([]string{}, out...) {
 			if strings.HasPrefix(filepath.Base(f), "libggml") && !read[f] {
@@ -89,9 +86,9 @@ func runtimeFiles(realBin string) ([]string, error) {
 		}
 		more := false
 		for d := range dirs {
-			if !scanned[d] {
-				scanned[d], more = true, true
-				scan(d, false)
+			if !done[d] {
+				done[d], more = true, true
+				scan(d, scanLlama)
 			}
 		}
 		if !more {
@@ -102,11 +99,57 @@ func runtimeFiles(realBin string) ([]string, error) {
 	names := map[string]string{}
 	for _, l := range out {
 		if o, dup := names[filepath.Base(l)]; dup {
-			return nil, refused("two files named %s (%s and %s); refusing to start llama-server", filepath.Base(l), o, l)
+			return nil, nil, refused("two files named %s (%s and %s); refusing to start llama-server", filepath.Base(l), o, l)
 		}
 		names[filepath.Base(l)] = l
 	}
-	return out, nil
+	sort.Slice(scanned, func(i, j int) bool { return scanned[i].Path < scanned[j].Path })
+	return out, scanned, nil
+}
+
+// Kinds of scanned directories: which names in them llama-server may load.
+const (
+	scanAll     = "all"     // the binary's directory: every library and .metallib
+	scanKernels = "kernels" // its kernels/: *.metal
+	scanLlama   = "llama"   // elsewhere: llama.cpp's libraries and .metallib
+)
+
+// scanDir is a directory runtimeFiles scanned.
+type scanDir struct{ Path, Kind string }
+
+func relevant(kind, name string) bool {
+	switch kind {
+	case scanKernels:
+		return strings.HasSuffix(name, ".metal")
+	case scanAll:
+		return strings.HasSuffix(name, ".metallib") || libRe.MatchString(name)
+	}
+	return strings.HasSuffix(name, ".metallib") || isLlamaLib(name)
+}
+
+// listing is what Changed compares for a scanned directory: the directory's device and inode, and each relevant
+// entry with its own stamp (not following symlinks).
+func listing(d scanDir) (stamp, map[string]stamp, error) {
+	fi, err := os.Stat(d.Path)
+	if err != nil {
+		return stamp{}, nil, err
+	}
+	ds, _ := stampOf(fi)
+	ds = stamp{Dev: ds.Dev, Ino: ds.Ino} // its times change with any file, also ones llama-server never loads
+	ents, err := os.ReadDir(d.Path)
+	if err != nil {
+		return stamp{}, nil, err
+	}
+	out := map[string]stamp{}
+	for _, e := range ents {
+		if !relevant(d.Kind, e.Name()) {
+			continue
+		}
+		if fi, err := os.Lstat(filepath.Join(d.Path, e.Name())); err == nil {
+			out[e.Name()], _ = stampOf(fi)
+		}
+	}
+	return ds, out, nil
 }
 
 // linkedLlamaLibs are llama.cpp's libraries that exe links, directly or through another of them.
@@ -310,69 +353,126 @@ func backendDirs(lib string) []string {
 // errNoMaps: the system offers no way to list a process's mapped files here.
 var errNoMaps = errors.New("cannot list the files llama-server mapped on this system")
 
+// mapping is one file a process mapped; on Linux with its device and inode.
+type mapping struct {
+	Path     string
+	Deleted  bool // Linux: the file was deleted after it was mapped
+	Dev, Ino int64
+	HasID    bool
+}
+
 // mappedFiles lists the files process pid has mapped; a variable for tests.
 var mappedFiles = systemMappedFiles
 
+// vmmap is macOS's tool that lists a process's mapped files.
+const vmmap = "/usr/bin/vmmap"
+
 // systemMappedFiles reads Linux /proc/<pid>/maps or macOS vmmap's listing.
-func systemMappedFiles(pid int) ([]string, error) {
+func systemMappedFiles(ctx context.Context, pid int) ([]mapping, error) {
 	switch runtime.GOOS {
 	case "linux":
 		b, err := os.ReadFile(fmt.Sprintf("/proc/%d/maps", pid))
 		if err != nil {
 			return nil, err
 		}
-		var out []string
-		for _, l := range strings.Split(string(b), "\n") {
-			if f := strings.Fields(l); len(f) >= 6 && strings.HasPrefix(f[5], "/") {
-				out = append(out, strings.Join(f[5:], " "))
-			}
-		}
-		return out, nil
+		return parseProcMaps(string(b)), nil
 	case "darwin":
-		if _, err := exec.LookPath("vmmap"); err != nil {
+		if _, err := os.Stat(vmmap); err != nil {
 			return nil, errNoMaps
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		b, err := exec.CommandContext(ctx, "vmmap", "--wide", strconv.Itoa(pid)).Output()
+		b, err := exec.CommandContext(ctx, vmmap, "--wide", strconv.Itoa(pid)).Output()
 		if err != nil {
 			return nil, fmt.Errorf("vmmap: %w", err)
 		}
-		var out []string
+		var out []mapping
 		for _, l := range strings.Split(string(b), "\n") {
 			if i := strings.Index(l, "SM="); i >= 0 {
 				if j := strings.Index(l[i:], " /"); j >= 0 {
-					out = append(out, strings.TrimSpace(l[i+j:]))
+					out = append(out, mapping{Path: strings.TrimSpace(l[i+j:])})
 				}
 			}
+		}
+		if len(out) == 0 {
+			return nil, errors.New("vmmap listed no files")
 		}
 		return out, nil
 	}
 	return nil, errNoMaps
 }
 
+// parseProcMaps reads /proc/<pid>/maps: address, perms, offset, dev (major:minor in hex), inode, path.
+func parseProcMaps(text string) []mapping {
+	var out []mapping
+	for _, l := range strings.Split(text, "\n") {
+		f := strings.Fields(l)
+		if len(f) < 6 || !strings.HasPrefix(f[5], "/") {
+			continue
+		}
+		m := mapping{Path: strings.Join(f[5:], " ")}
+		if p, ok := strings.CutSuffix(m.Path, " (deleted)"); ok {
+			m.Path, m.Deleted = p, true
+		}
+		maj, min, ok := strings.Cut(f[3], ":")
+		ma, e1 := strconv.ParseUint(maj, 16, 32)
+		mi, e2 := strconv.ParseUint(min, 16, 32)
+		ino, e3 := strconv.ParseInt(f[4], 10, 64)
+		if ok && e1 == nil && e2 == nil && e3 == nil {
+			m.Dev, m.Ino, m.HasID = int64(mkdev(ma, mi)), ino, true
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// mkdev encodes major and minor as Linux's stat st_dev does.
+func mkdev(major, minor uint64) uint64 {
+	return (major&0xfff)<<8 | (major&^0xfff)<<32 | minor&0xff | (minor&^0xff)<<12
+}
+
 // checkMapped stops a llama-server that mapped one of llama.cpp's libraries or a Metal library that is not
-// pinned (watch).
-func checkMapped(pid int, watch []Watch) error {
-	files, err := mappedFiles(pid)
+// pinned (watch), a deleted one, or (Linux) a pinned path whose device and inode are not the pinned file's, or
+// runs another binary than the pinned one (/proc/<pid>/exe).
+func checkMapped(ctx context.Context, pid int, watch []Watch) error {
+	files, err := mappedFiles(ctx, pid)
 	if err != nil {
 		return err
 	}
-	pinned := map[string]bool{}
+	pinned := map[string]Watch{}
 	for _, w := range watch {
-		pinned[w.Path] = true
+		if !w.dir {
+			pinned[w.Path] = w
+		}
 	}
 	for _, f := range files {
-		n := filepath.Base(f)
-		if !isLlamaLib(n) && !strings.HasSuffix(n, ".metallib") {
-			continue
+		n := filepath.Base(f.Path)
+		llama := isLlamaLib(n) || strings.HasSuffix(n, ".metallib")
+		if f.Deleted && llama {
+			return refused("llama-server maps %s, which was deleted; stopped it", f.Path)
 		}
-		real, err := filepath.EvalSymlinks(f)
+		real, err := filepath.EvalSymlinks(f.Path)
 		if err != nil {
-			real = f
+			real = f.Path
 		}
-		if !pinned[real] {
-			return refused("llama-server loaded %s, which is not pinned; stopped it", f)
+		w, ok := pinned[real]
+		if !ok && llama {
+			return refused("llama-server loaded %s, which is not pinned; stopped it", f.Path)
+		}
+		if ok && f.HasID && w.ok && (f.Dev != w.st.Dev || f.Ino != w.st.Ino) {
+			return refused("llama-server maps another file than the pinned %s %s; stopped it", w.Role, w.Path)
+		}
+	}
+	if runtime.GOOS == "linux" {
+		for _, w := range watch {
+			if w.Role != "llama-server" || !w.ok {
+				continue
+			}
+			fi, err := os.Stat(fmt.Sprintf("/proc/%d/exe", pid))
+			if err != nil {
+				return fmt.Errorf("reading /proc/%d/exe: %w", pid, err)
+			}
+			if st, _ := stampOf(fi); st.Dev != w.st.Dev || st.Ino != w.st.Ino {
+				return refused("llama-server runs another file than the pinned binary %s; stopped it", w.Path)
+			}
 		}
 	}
 	return nil

@@ -16,7 +16,7 @@ import (
 	"kinherd.dev/hub/node-linux/internal/llm"
 )
 
-// pin shows the pins; pin --reset pins the files as they are now, in config.json too when it had digests.
+// pin shows the pins; pin --reset pins the files as they are now and writes the digests into config.json.
 func TestPinReset(t *testing.T) {
 	h := t.TempDir()
 	p := config.Paths{Config: filepath.Join(h, "config"), Data: filepath.Join(h, "data"), State: filepath.Join(h, "state")}

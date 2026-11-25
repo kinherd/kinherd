@@ -21,8 +21,8 @@ import (
 
 // The test binary doubles as a fake llama-server: with AIGW_FAKE_LLAMA=1 it serves fakeLlama on --port.
 func TestMain(m *testing.M) {
-	testEnv = []string{"AIGW_FAKE_LLAMA=1"}                       // the node passes llama-server only its allowlist
-	mappedFiles = func(int) ([]string, error) { return nil, nil } // vmmap is slow; TestCheckMapped runs the real one
+	testEnv = []string{"AIGW_FAKE_LLAMA=1"}                                         // the node passes llama-server only its allowlist
+	mappedFiles = func(context.Context, int) ([]mapping, error) { return nil, nil } // vmmap is slow; TestCheckMapped runs the real one
 	if os.Getenv("AIGW_FAKE_LLAMA") == "1" {
 		fakeLlamaMain()
 		return

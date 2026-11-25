@@ -64,12 +64,12 @@ func cmdGates(args []string) error {
 			o.ContextSize = perSlotContext(c)
 		}
 		launchArgv = c.LaunchArgv()
-		if c.URL == "" { // the digests of the files as they are now, checked against their pins
+		if c.URL == "" { // the digests of the files as they are now, checked against their pins (none are taken here)
 			bin, err := c.ResolveBinary()
 			if err != nil {
 				return err
 			}
-			if pins, _, _, err = llm.Verify(c, bin, filepath.Join(paths().State, llm.PinFileName), nil); err != nil {
+			if pins, err = llm.VerifyReadOnly(c, bin, filepath.Join(paths().State, llm.PinFileName)); err != nil {
 				return fmt.Errorf("chat model %s: %w", c.ID, err)
 			}
 			llmKey = llm.KeyFile(paths().State, c.ID)

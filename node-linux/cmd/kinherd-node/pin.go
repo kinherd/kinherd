@@ -17,11 +17,11 @@ import (
 )
 
 // cmdPin shows the pinned digests of the chat models' files (docs/LLM.md, "Pinning"). With --reset it hashes the
-// files as they are now and makes that the pin, after an intended upgrade: in the state directory, and in
-// config.json too when that entry has digests. The running node uses the new pins after a restart.
+// files as they are now and makes that the pin, after an intended upgrade: in the state directory and as the
+// digests in config.json. The running node uses the new pins after a restart.
 func cmdPin(args []string) error {
 	fs := flag.NewFlagSet("pin", flag.ExitOnError)
-	reset := fs.Bool("reset", false, "pin the files as they are now (after an intended upgrade); prints the old and new digests")
+	reset := fs.Bool("reset", false, "pin the files as they are now (after an intended upgrade) and write the digests into config.json; prints the old and new digests")
 	fs.Parse(flagsFirst(args)) // `pin ID --reset` works too
 	if fs.NArg() > 1 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(1))
@@ -64,7 +64,7 @@ func pinModels(w io.Writer, p config.Paths, list []llm.Config, id string, reset 
 		if err != nil {
 			return fmt.Errorf("%s: %w", c.ID, err)
 		}
-		if inConfig {
+		{ // config.json gets the digests, so they are pins with or without a state directory
 			backup, err := config.SetLLMPins(p, c.ID, pins, now)
 			if err != nil {
 				return err

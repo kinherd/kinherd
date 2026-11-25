@@ -363,7 +363,7 @@ func cmdPair(args []string) error {
 	if err := config.SaveCredentials(p, creds); err != nil {
 		return fmt.Errorf("saving the node token: %w", err)
 	}
-	_ = os.Remove(node.TrustPath(p)) // a new pairing starts over from the keys pinned now
+	node.RemoveTrust(p) // a new pairing starts over from the keys pinned now
 	if len(acc) > 0 && len(r.TrustUpdates) > 0 {
 		if st, changed, err := node.ApplyTrust(p, creds, r.TrustUpdates, time.Now(), slog.New(slog.NewTextHandler(os.Stderr, nil))); err != nil {
 			return err

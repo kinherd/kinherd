@@ -35,28 +35,77 @@ func TrustPath(p config.Paths) string { return filepath.Join(p.Config, "trust.js
 // trustMu serialises trust.json updates (one node per process).
 var trustMu sync.Mutex
 
-// LoadTrust is the node's publisher trust: trust.json when it belongs to this pairing, else the pinned keys.
-func LoadTrust(p config.Paths, creds *config.Credentials, log *slog.Logger) trust.State {
-	pinned := trust.State{Keys: creds.Publishers}
-	b, err := os.ReadFile(TrustPath(p))
-	if errors.Is(err, os.ErrNotExist) {
-		return pinned
+// trustPrevPath is the last good trust.json before the latest save; trustSerialPath records the highest serial
+// applied for a pairing, so a lost trust.json never falls back to the keys pinned at pairing.
+func trustPrevPath(p config.Paths) string   { return TrustPath(p) + ".prev" }
+func trustSerialPath(p config.Paths) string { return filepath.Join(p.Config, "trust-serial.json") }
+
+// RemoveTrust deletes trust.json and its companions (a new pairing starts over from the keys pinned then).
+func RemoveTrust(p config.Paths) {
+	for _, f := range []string{TrustPath(p), trustPrevPath(p), trustSerialPath(p)} {
+		_ = os.Remove(f)
 	}
+}
+
+type trustSerial struct {
+	PairedAt string `json:"pairedAt"`
+	Serial   int64  `json:"serial"`
+}
+
+func readTrustFile(path string) (TrustFile, error) {
 	var f TrustFile
+	b, err := os.ReadFile(path)
 	if err == nil {
 		err = json.Unmarshal(b, &f)
 	}
 	if err == nil {
 		_, err = trust.NewKeyring(f.Keys)
 	}
-	switch {
-	case err != nil:
-		log.Warn("trust.json unreadable; using the publisher keys pinned at pairing", "err", err)
-		return pinned
-	case f.PairedAt != creds.PairedAt || len(f.Keys) == 0:
-		return pinned // from an earlier pairing
+	return f, err
+}
+
+// LoadTrust is the node's publisher trust: trust.json when it belongs to this pairing, else the pinned keys. When
+// trust.json is lost or unreadable after an update was applied, it is the last good copy if that is as new, else
+// nothing at all (see loadTrust).
+func LoadTrust(p config.Paths, creds *config.Credentials, log *slog.Logger) trust.State {
+	st, _ := loadTrust(p, creds, log)
+	return st
+}
+
+// loadTrust also returns, when trust is locked, the serial a resent chain must reach (0: not locked). Locked means
+// trust.json is lost or unreadable while a serial above 0 was applied for this pairing and no copy that new exists:
+// the node then trusts no key (serves nothing signed) until the hub's chain, replayed from the pinned keys, reaches
+// that serial again. It never falls back to the pinned keys then.
+func loadTrust(p config.Paths, creds *config.Credentials, log *slog.Logger) (trust.State, int64) {
+	pinned := trust.State{Keys: creds.Publishers}
+	f, err := readTrustFile(TrustPath(p))
+	if err == nil {
+		if f.PairedAt != creds.PairedAt || len(f.Keys) == 0 {
+			return pinned, 0 // from an earlier pairing
+		}
+		return f.State, 0
 	}
-	return f.State
+	missing := errors.Is(err, os.ErrNotExist)
+	var rec trustSerial
+	if b, rerr := os.ReadFile(trustSerialPath(p)); rerr == nil {
+		_ = json.Unmarshal(b, &rec)
+	}
+	applied := int64(0)
+	if rec.PairedAt == creds.PairedAt {
+		applied = rec.Serial
+	}
+	if prev, perr := readTrustFile(trustPrevPath(p)); perr == nil && prev.PairedAt == creds.PairedAt && len(prev.Keys) > 0 && prev.Serial >= applied {
+		log.Warn("trust.json unreadable; using its last good copy", "err", err, "serial", prev.Serial)
+		return prev.State, 0
+	}
+	if applied > 0 {
+		log.Error("trust.json lost or unreadable after trust update serial "+fmt.Sprint(applied)+" was applied: no publisher key is trusted until the hub sends its trust chain again", "err", err)
+		return trust.State{}, applied
+	}
+	if !missing {
+		log.Warn("trust.json unreadable; using the publisher keys pinned at pairing", "err", err)
+	}
+	return pinned, 0
 }
 
 // ApplyTrust applies trust updates (raw JSON documents, any order) to the node's trust and saves the result. It
@@ -68,7 +117,11 @@ func ApplyTrust(p config.Paths, creds *config.Credentials, raws []json.RawMessag
 }
 
 func applyTrustLocked(p config.Paths, creds *config.Credentials, raws []json.RawMessage, now time.Time, log *slog.Logger) (trust.State, bool, error) {
-	st := LoadTrust(p, creds, log)
+	st, locked := loadTrust(p, creds, log)
+	base := st
+	if locked > 0 { // replay from the root; accepted only when it gets back to where the node was
+		base = trust.State{Keys: creds.Publishers}
+	}
 	var us []*trust.Update
 	for i, raw := range raws {
 		u, err := trust.ParseUpdate(raw)
@@ -78,7 +131,7 @@ func applyTrustLocked(p config.Paths, creds *config.Credentials, raws []json.Raw
 		}
 		us = append(us, u)
 	}
-	next, outs := trust.ApplyChain(st, us, now)
+	next, outs := trust.ApplyChain(base, us, now)
 	for _, o := range outs {
 		if o.Err != nil {
 			log.Warn("trust update refused", "serial", o.Serial, "reason", o.Err)
@@ -87,12 +140,24 @@ func applyTrustLocked(p config.Paths, creds *config.Credentials, raws []json.Raw
 		log.Info("publisher trust updated", "serial", o.Serial, "signers", strings.Join(o.Change.Signers, ","),
 			"added", strings.Join(o.Change.Added, ","), "removed", strings.Join(o.Change.Removed, ","), "trusted", strings.Join(keyIDs(next.Keys), ","))
 	}
-	if next.Serial == st.Serial {
+	if locked > 0 && next.Serial < locked {
+		if len(outs) > 0 {
+			log.Warn("trust chain from the hub does not reach the serial this node had applied; still trusting no key", "reached", next.Serial, "need", locked)
+		}
 		return st, false, nil
+	}
+	if locked == 0 && next.Serial == st.Serial {
+		return st, false, nil
+	}
+	if cur, err := readTrustFile(TrustPath(p)); err == nil && cur.PairedAt == creds.PairedAt {
+		_ = config.WriteJSON(trustPrevPath(p), cur) // the last good copy
 	}
 	f := TrustFile{PairedAt: creds.PairedAt, State: next, UpdatedAt: now.UTC().Format(time.RFC3339)}
 	if err := config.WriteJSON(TrustPath(p), f); err != nil {
 		return st, false, fmt.Errorf("saving trust.json: %w", err)
+	}
+	if err := config.WriteJSON(trustSerialPath(p), trustSerial{PairedAt: creds.PairedAt, Serial: next.Serial}); err != nil {
+		log.Warn("cannot record the applied trust serial", "err", err)
 	}
 	return next, true, nil
 }

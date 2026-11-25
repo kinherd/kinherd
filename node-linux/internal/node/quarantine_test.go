@@ -399,3 +399,57 @@ func TestTrustReloadRacesUpdate(t *testing.T) {
 		}
 	}
 }
+
+// A corrupt trust.json at start after updates were applied: never the pinned keys (they include the removed one);
+// the last good copy only if it is as new; otherwise no key until the hub's chain gets back to that serial.
+func TestCorruptTrustJSONAtStart(t *testing.T) {
+	n, p, creds := twoKeyNode(t)
+	_, ups := trustVector(t)
+	frame1, _ := json.Marshal(map[string]any{"type": "trust", "updates": ups[:1]})
+	n.Frame("trust", frame1, nil) // serial 1 (adds B), then serial 2 (removes A): trust.json.prev holds serial 1
+	removeA(t, n)
+	a, b := pubKey(seedKey(1)).KeyID, pubKey(seedKey(100)).KeyID
+	if n.Keys.Has(a) || !n.Keys.Has(b) {
+		t.Fatalf("keys after the chain: %v", n.Keys.IDs())
+	}
+	if err := os.WriteFile(TrustPath(p), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n2, _ := New(p, config.Defaults(), creds, n.Log, "test")
+	if n2.Keys.Len() != 0 {
+		t.Fatalf("trusted with a corrupt trust.json and an older copy: %v", n2.Keys.IDs())
+	}
+	n2.LoadInstalled()
+	if len(n2.slots) != 0 {
+		t.Errorf("signed packages loaded while trust is unknown: %v", n2.slots)
+	}
+	// the hub resends the chain: replayed from the pinned keys up to serial 2, trust is back (without A)
+	frame, _ := json.Marshal(map[string]any{"type": "trust", "updates": ups})
+	n2.Frame("trust", frame, nil)
+	if n2.Keys.Has(a) || !n2.Keys.Has(b) || !n2.Keys.Has(pubKey(seedKey(200)).KeyID) {
+		t.Fatalf("keys after the chain was resent: %v", n2.Keys.IDs())
+	}
+	// a part of the chain that does not reach serial 2 is not enough
+	os.WriteFile(TrustPath(p), []byte("{corrupt"), 0o600)
+	os.Remove(TrustPath(p) + ".prev")
+	n3, _ := New(p, config.Defaults(), creds, n.Log, "test")
+	n3.Frame("trust", frame1, nil)
+	if n3.Keys.Len() != 0 {
+		t.Errorf("trusted after only serial 1: %v", n3.Keys.IDs())
+	}
+	// a deleted trust.json is the same
+	os.Remove(TrustPath(p))
+	if st := LoadTrust(p, creds, n.Log); len(st.Keys) != 0 {
+		t.Errorf("deleted trust.json fell back to %v", keyIDs(st.Keys))
+	}
+	// with a good copy as new as the applied serial, it is used
+	n2.Frame("trust", frame, nil) // nothing new: n2 holds serial 2 in memory, but trust.json is gone
+	os.Remove(TrustPath(p))
+	ApplyTrust(p, creds, []json.RawMessage(ups), time.Now(), n.Log)
+	good, _ := os.ReadFile(TrustPath(p))
+	os.WriteFile(TrustPath(p)+".prev", good, 0o600)
+	os.WriteFile(TrustPath(p), []byte("{corrupt"), 0o600)
+	if st := LoadTrust(p, creds, n.Log); st.Serial != 2 || len(st.Keys) != 2 {
+		t.Errorf("good copy not used: %+v", st)
+	}
+}

@@ -486,3 +486,22 @@ func TestTrustStateNeverFallsBackAfterUpdates(t *testing.T) {
 		t.Errorf("chain after a lock: %+v %v %v", st, changed, err)
 	}
 }
+
+// A node upgraded with a trust.json above serial 0 and no trust-serial.json records it at start, so a later loss
+// of trust.json locks instead of falling back to the pinned keys.
+func TestTrustSerialBootstrap(t *testing.T) {
+	n, p, creds := twoKeyNode(t)
+	removeA(t, n)
+	os.Remove(trustSerialPath(p)) // as before this version
+	if st := LoadTrust(p, creds, n.Log); st.Serial != 2 {
+		t.Fatalf("trust.json not used: %+v", st)
+	}
+	if _, err := os.Stat(trustSerialPath(p)); err != nil {
+		t.Fatalf("trust-serial.json not written: %v", err)
+	}
+	os.Remove(TrustPath(p))
+	os.Remove(TrustPath(p) + ".prev")
+	if st := LoadTrust(p, creds, n.Log); len(st.Keys) != 0 {
+		t.Errorf("fell back to %v", keyIDs(st.Keys))
+	}
+}

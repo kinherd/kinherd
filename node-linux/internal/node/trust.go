@@ -80,6 +80,7 @@ func loadTrust(p config.Paths, creds *config.Credentials, log *slog.Logger) (tru
 	pinned := trust.State{Keys: creds.Publishers}
 	// the highest serial applied for this pairing; a record that exists but does not parse locks trust
 	applied := int64(0)
+	serialMissing := false
 	if b, err := os.ReadFile(trustSerialPath(p)); err == nil {
 		var rec trustSerial
 		if json.Unmarshal(b, &rec) != nil {
@@ -88,7 +89,9 @@ func loadTrust(p config.Paths, creds *config.Credentials, log *slog.Logger) (tru
 		} else if rec.PairedAt == creds.PairedAt {
 			applied = rec.Serial
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	} else if errors.Is(err, os.ErrNotExist) {
+		serialMissing = true
+	} else {
 		log.Error("trust-serial.json unreadable: no publisher key is trusted until the hub sends its trust chain again", "err", err)
 		applied = 1
 	}
@@ -96,6 +99,11 @@ func loadTrust(p config.Paths, creds *config.Credentials, log *slog.Logger) (tru
 	f, err := readTrustFile(TrustPath(p))
 	switch {
 	case err == nil && usable(f):
+		if serialMissing && f.Serial > 0 { // a node from before the record: start it, so a later loss locks
+			if werr := config.WriteJSON(trustSerialPath(p), trustSerial{PairedAt: creds.PairedAt, Serial: f.Serial}); werr != nil {
+				log.Warn("cannot record the applied trust serial", "err", werr)
+			}
+		}
 		return f.State, 0
 	case err == nil && applied == 0 && (f.PairedAt != creds.PairedAt || len(f.Keys) == 0):
 		return pinned, 0 // from an earlier pairing, and nothing applied for this one

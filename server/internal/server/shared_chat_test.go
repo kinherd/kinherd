@@ -31,9 +31,16 @@ func chatPkgFiles(t *testing.T, priv ed25519.PrivateKey, id, version string) map
 	return map[string][]byte{"manifest.json": b, "model.gguf": model}
 }
 
-// Another owner's job never reaches a chat model that no signed package backs: a chat model is offered to other
-// owners only when the hub's package store has its id and version as a signed chat package and the node does not
-// mark it local. Its owner keeps using it; models of other tasks are unchanged.
+func manifestSum(files map[string][]byte) string {
+	sum := sha256.Sum256(files["manifest.json"])
+	return hex.EncodeToString(sum[:])
+}
+
+// Another owner's job never reaches a chat model without positive evidence that it is a signed package: the node
+// reports the SHA-256 of the signed manifest it loaded and it equals the manifest of id@version in the hub's
+// package store. A local GGUF model, an older node without the digest, or a wrong digest under a package's name
+// stays with its owner, who keeps using it; other owners do not see it in the node list either. Models of other
+// tasks are unchanged.
 func TestChatModelsSharedOnlyWhenSigned(t *testing.T) {
 	for _, mode := range []string{"listings", "credits"} {
 		t.Run(mode, func(t *testing.T) {
@@ -41,15 +48,24 @@ func TestChatModelsSharedOnlyWhenSigned(t *testing.T) {
 			var e *env
 			if mode == "credits" {
 				e, _ = marketCreditsEnv(t, trust)
-				e.pushTable(`{"version":"t2","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"welcomeGrant":20,"models":{"stub-embed":1,"llm":1,"llm-local":1}}`)
+				e.pushTable(`{"version":"t2","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"welcomeGrant":20,"models":{"stub-embed":1,"llm":1,"llm-local":1,"llm-old":1,"llm-spoof":1}}`)
 			} else {
 				e = newMarketEnv(t, trust)
 			}
 			bob, carol := e.owner("bob"), e.owner("carol")
+			pkgs := map[string]map[string][]byte{}
+			for _, id := range []string{"llm", "llm-local", "llm-old", "llm-spoof"} {
+				pkgs[id] = chatPkgFiles(t, priv, id, "1")
+			}
+			signed := fakenode.ChatModel("llm")
+			signed.ManifestSHA256 = manifestSum(pkgs["llm"])
 			local := fakenode.ChatModel("llm-local")
-			local.Local = true
-			e.chatNode(carol, "carol.gpu", fakenode.Options{Models: []protocol.Model{fakenode.ChatModel("llm"), local, fakenode.DefaultModels()[0]}, Features: streaming})
-			for _, m := range []string{"llm", "llm-local", "stub-embed"} {
+			local.Local, local.ManifestSHA256 = true, manifestSum(pkgs["llm-local"])
+			spoof := fakenode.ChatModel("llm-spoof")
+			spoof.ManifestSHA256 = manifestSum(pkgs["llm"]) // another package's manifest
+			e.chatNode(carol, "carol.gpu", fakenode.Options{Models: []protocol.Model{signed, local, fakenode.ChatModel("llm-old"), spoof,
+				fakenode.DefaultModels()[0]}, Features: streaming})
+			for _, m := range []string{"llm", "llm-local", "llm-old", "llm-spoof", "stub-embed"} {
 				e.list("carol.gpu", m, 1000, store.VisibilityMarket)
 			}
 			if mode == "credits" {
@@ -67,33 +83,53 @@ func TestChatModelsSharedOnlyWhenSigned(t *testing.T) {
 				}
 				return strings.Join(names, ",")
 			}
+			bobKey := e.ownerKey("bob-app", "client", bob)
+			listed := func() string {
+				t.Helper()
+				var l struct {
+					Nodes []struct{ Models []string }
+				}
+				_ = json.Unmarshal(e.do("GET", "/v1/nodes", bobKey, nil).body, &l)
+				var ids []string
+				for _, n := range l.Nodes {
+					ids = append(ids, n.Models...)
+				}
+				return strings.Join(ids, ",")
+			}
 			if got := offered(bob, "llm"); got != "" {
-				t.Fatalf("unsigned chat model offered to another owner: %q", got)
+				t.Fatalf("chat model without a stored package offered to another owner: %q", got)
+			}
+			if got := listed(); got != "stub-embed" {
+				t.Fatalf("bob's node list: %q", got)
 			}
 			if got := offered(bob, "stub-embed"); got != "carol.gpu" {
 				t.Fatalf("other tasks: %q", got)
 			}
-			for _, id := range []string{"llm", "llm-local"} {
+			for _, id := range []string{"llm", "llm-local", "llm-old", "llm-spoof"} {
 				if got := offered(carol, id); got != "carol.gpu" {
 					t.Fatalf("own %s: %q", id, got)
 				}
 			}
-			for _, id := range []string{"llm", "llm-local"} {
-				if r := e.do("POST", "/v1/admin/packages", adminKey, tarBytes(chatPkgFiles(t, priv, id, "1")), "Content-Type", "application/x-tar"); r.status != 201 {
+			for _, id := range []string{"llm", "llm-local", "llm-old", "llm-spoof"} {
+				if r := e.do("POST", "/v1/admin/packages", adminKey, tarBytes(pkgs[id]), "Content-Type", "application/x-tar"); r.status != 201 {
 					t.Fatalf("upload %s: %d %s", id, r.status, r.body)
 				}
 			}
 			if got := offered(bob, "llm"); got != "carol.gpu" {
 				t.Fatalf("signed chat model not offered: %q", got)
 			}
-			if got := offered(bob, "llm-local"); got != "" {
-				t.Fatalf("a model the node marks local offered to another owner: %q", got)
+			for _, id := range []string{"llm-local", "llm-old", "llm-spoof"} {
+				if got := offered(bob, id); got != "" {
+					t.Fatalf("%s offered to another owner: %q", id, got)
+				}
 			}
-			if mode == "listings" { // end to end: the chat endpoint, before and after
-				bobKey := e.ownerKey("bob-app", "client", bob)
-				body := []byte(`{"model":"llm-local","messages":[{"role":"user","content":"hi"}]}`)
+			if got := listed(); got != "llm,stub-embed" {
+				t.Fatalf("bob's node list after upload: %q", got)
+			}
+			if mode == "listings" { // end to end: the chat endpoint
+				body := []byte(`{"model":"llm-old","messages":[{"role":"user","content":"hi"}]}`)
 				if r := e.do("POST", "/openai/v1/chat/completions", bobKey, body); r.status != 404 {
-					t.Fatalf("local chat model for another owner: %d %s", r.status, r.body)
+					t.Fatalf("unsigned chat model for another owner: %d %s", r.status, r.body)
 				}
 				carolKey := e.ownerKey("carol-app", "client", carol)
 				if r := e.do("POST", "/openai/v1/chat/completions", carolKey, body); r.status != 200 {
@@ -105,23 +141,34 @@ func TestChatModelsSharedOnlyWhenSigned(t *testing.T) {
 }
 
 func TestShareable(t *testing.T) {
-	e := newEnv(t, nil)
+	priv, trust := publisher(t)
+	e := newEnv(t, trust)
+	files := chatPkgFiles(t, priv, "x", "1")
+	if r := e.do("POST", "/v1/admin/packages", adminKey, tarBytes(files), "Content-Type", "application/x-tar"); r.status != 201 {
+		t.Fatalf("upload: %d %s", r.status, r.body)
+	}
+	sum := manifestSum(files)
 	s := e.srv
 	for _, c := range []struct {
 		mo   protocol.Model
 		want bool
 	}{
 		{protocol.Model{ID: "x", Version: "1", Task: "image-embedding"}, true},
-		{protocol.Model{ID: "x", Version: "1", Task: "image-embedding", Local: true}, true},
+		{protocol.Model{ID: "x", Version: "1", Task: protocol.TaskChat, ManifestSHA256: sum}, true},
 		{protocol.Model{ID: "x", Version: "1", Task: protocol.TaskChat}, false},
-		{protocol.Model{ID: "x", Version: "1", Task: protocol.TaskChat, Local: true}, false},
+		{protocol.Model{ID: "x", Version: "2", Task: protocol.TaskChat, ManifestSHA256: sum}, false},
+		{protocol.Model{ID: "x", Version: "1", Task: protocol.TaskChat, ManifestSHA256: strings.Repeat("0", 64)}, false},
+		{protocol.Model{ID: "x", Version: "1", Task: protocol.TaskChat, ManifestSHA256: sum, Local: true}, false},
 	} {
 		if got := s.shareable(c.mo); got != c.want {
 			t.Errorf("%+v: %v", c.mo, got)
 		}
 	}
-	s.pkgs = nil
-	if s.shareable(protocol.Model{ID: "x", Version: "1", Task: protocol.TaskChat}) {
-		t.Error("no package store")
+	// the lookup is cached; a delete clears the cache
+	if r := e.do("DELETE", "/v1/admin/packages/x/1", adminKey, nil); r.status != 200 {
+		t.Fatalf("delete: %d %s", r.status, r.body)
+	}
+	if s.shareable(protocol.Model{ID: "x", Version: "1", Task: protocol.TaskChat, ManifestSHA256: sum}) {
+		t.Error("deleted package still shareable")
 	}
 }

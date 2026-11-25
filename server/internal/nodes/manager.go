@@ -275,6 +275,7 @@ func sanitizeModels(in []protocol.Model) ([]protocol.Model, error) {
 		}
 		seen[mo.ID] = true
 		mo.Version, mo.Task, mo.Backend, mo.State, mo.Name = trunc(mo.Version, 64), trunc(mo.Task, 64), trunc(mo.Backend, 128), trunc(mo.State, 32), trunc(mo.Name, 128)
+		mo.ManifestSHA256 = trunc(mo.ManifestSHA256, 64)
 		if len(mo.Input) > 4096 {
 			mo.Input = nil
 		}

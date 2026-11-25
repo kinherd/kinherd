@@ -434,6 +434,7 @@ func (d *dashboard) route(w http.ResponseWriter, r *http.Request, sess *session)
 			http.Error(w, "no such package", http.StatusNotFound)
 			return
 		}
+		d.s.invalidateMarketCache()
 		http.Redirect(w, r, "/admin/packages", http.StatusSeeOther)
 	case path == "/admin/accounts" || strings.HasPrefix(path, "/admin/accounts/"):
 		d.accounts(w, r, path, data)

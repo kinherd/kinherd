@@ -765,7 +765,7 @@ func (s *Server) listNodes(w http.ResponseWriter, path string, p *auth.Principal
 		var allowed []string
 		var models []protocol.Model
 		for _, m := range n.Models {
-			if p.Allows(m.ID) && s.nodeModelVisible(p, n.Name, owner, m.ID, listings) {
+			if p.Allows(m.ID) && s.nodeModelVisible(p, n.Name, owner, m, listings) {
 				allowed = append(allowed, m.ID)
 				models = append(models, m)
 			}

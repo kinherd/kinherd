@@ -4,6 +4,9 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,6 +56,13 @@ type marketCache struct {
 	pricesExp time.Time
 	// inFlight counts other owners' credit requests per node (market.nodeInFlight, credits_market.go).
 	inFlight map[string]int
+	// manifests: id@version → the SHA-256 of its manifest in the package store ("" = not there), for shareable.
+	manifests map[string]manifestEntry
+}
+
+type manifestEntry struct {
+	sha256, task string
+	exp          time.Time
 }
 
 type ownerEntry struct {
@@ -90,8 +100,35 @@ func (s *Server) ownerOfKey(id int64) int64 {
 
 func (s *Server) invalidateMarketCache() {
 	s.mcache.mu.Lock()
-	s.mcache.owners, s.mcache.registry = nil, nil
+	s.mcache.owners, s.mcache.registry, s.mcache.manifests = nil, nil, nil
 	s.mcache.mu.Unlock()
+}
+
+// storeManifest is the SHA-256 and task of id@version's manifest in the package store, "" when it is not there
+// (cached for a minute; package uploads and deletes clear the cache).
+func (s *Server) storeManifest(id, version string) (string, string) {
+	k, now := id+"@"+version, time.Now()
+	s.mcache.mu.Lock()
+	if e, ok := s.mcache.manifests[k]; ok && now.Before(e.exp) {
+		s.mcache.mu.Unlock()
+		return e.sha256, e.task
+	}
+	s.mcache.mu.Unlock()
+	var e manifestEntry
+	if s.pkgs != nil {
+		if p, err := s.pkgs.Get(id, version); err == nil {
+			sum := sha256.Sum256(p.Manifest)
+			e.sha256, e.task = hex.EncodeToString(sum[:]), p.Task
+		}
+	}
+	e.exp = now.Add(time.Minute)
+	s.mcache.mu.Lock()
+	if s.mcache.manifests == nil || len(s.mcache.manifests) > 10000 {
+		s.mcache.manifests = map[string]manifestEntry{}
+	}
+	s.mcache.manifests[k] = e
+	s.mcache.mu.Unlock()
+	return e.sha256, e.task
 }
 
 // registryP50 is the newest benchmark p50 of model on a device like dev ("works" or "tweaks"), 0 when none.
@@ -325,18 +362,19 @@ func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *
 }
 
 // shareable reports whether mo may serve another owner's job (through trusted groups or the market). Every
-// task but chat may. A chat model may only when the hub's signed package store has its id and version as a chat
-// package and the node does not mark it local: a GGUF file on the owner's disk (docs/LLM.md, "Shared serving") is
-// for its owner only, because nothing signed says what it is.
+// task but chat may. A chat model needs positive evidence that it is a signed package: the node reports the
+// SHA-256 of the signed manifest it loaded, and it equals the manifest of id@version in the hub's package store,
+// a chat package. Without it (a GGUF file on the owner's disk, an older node, another model under a package's
+// name) it is for its owner only (docs/LLM.md, "Shared serving").
 func (s *Server) shareable(mo protocol.Model) bool {
 	if mo.Task != protocol.TaskChat {
 		return true
 	}
-	if mo.Local || s.pkgs == nil {
+	if mo.Local || mo.ManifestSHA256 == "" {
 		return false
 	}
-	p, err := s.pkgs.Get(mo.ID, mo.Version)
-	return err == nil && p.Task == protocol.TaskChat
+	sum, task := s.storeManifest(mo.ID, mo.Version)
+	return sum != "" && task == protocol.TaskChat && subtle.ConstantTimeCompare([]byte(sum), []byte(mo.ManifestSHA256)) == 1
 }
 
 // ownFirst keeps the order but moves devices shared through trusted groups after the buyer's own and listed ones,
@@ -1213,7 +1251,8 @@ func (s *Server) listingIndex() map[string]store.Listing {
 // nodeModelVisible reports whether p may see model id on a node of owner (any state: also offline or busy
 // nodes): the owner's own nodes unless the listing is paused, other owners' nodes only with an enabled market
 // listing.
-func (s *Server) nodeModelVisible(p *auth.Principal, node string, owner int64, id string, listings map[string]store.Listing) bool {
+func (s *Server) nodeModelVisible(p *auth.Principal, node string, owner int64, mo protocol.Model, listings map[string]store.Listing) bool {
+	id := mo.ID
 	if p.Kind == auth.KindAdmin { // the operator sees every node (management view); routing is limited in offers()
 		return true
 	}
@@ -1221,5 +1260,5 @@ func (s *Server) nodeModelVisible(p *auth.Principal, node string, owner int64, i
 	if owner == p.Owner {
 		return !listed || l.Owner != owner || l.Enabled // a paused listing hides it from its owner too
 	}
-	return s.crossOwner(p) && listed && l.Owner == owner && l.Enabled && l.Visibility == store.VisibilityMarket
+	return s.crossOwner(p) && listed && l.Owner == owner && l.Enabled && l.Visibility == store.VisibilityMarket && s.shareable(mo)
 }

@@ -143,6 +143,7 @@ func writePackageErr(w http.ResponseWriter, err error) {
 // ingestPackage reads an upload body: multipart/form-data (file parts named by their file names; a part whose
 // file name ends in .tar, .tar.gz, .tgz or .zip is unpacked), or a raw tar / tar.gz / zip body.
 func (s *Server) ingestPackage(r *http.Request, mr *multipart.Reader, replace bool) (*packages.Package, error) {
+	defer s.invalidateMarketCache() // shareable reads the store's manifests
 	u, err := s.pkgs.Begin()
 	if err != nil {
 		return nil, err
@@ -246,6 +247,7 @@ func (s *Server) adminPackages(w http.ResponseWriter, r *http.Request, rest stri
 				apierr.Write(w, apierr.NotFound, "no package "+id+" "+version)
 				return
 			}
+			s.invalidateMarketCache()
 			slog.Info("package deleted", "id", id, "version", version)
 			writeJSON(w, 200, map[string]any{"ok": true})
 		default:

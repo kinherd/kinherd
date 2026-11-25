@@ -172,3 +172,45 @@ func TestShareable(t *testing.T) {
 		t.Error("deleted package still shareable")
 	}
 }
+
+// A lookup that raced with a package upload or delete is not cached.
+func TestStoreManifestGeneration(t *testing.T) {
+	priv, trust := publisher(t)
+	e := newEnv(t, trust)
+	s := e.srv
+	s.mcache.mu.Lock()
+	gen := s.mcache.manifestGen
+	s.mcache.mu.Unlock()
+	if sum, _ := s.storeManifest("x", "1"); sum != "" {
+		t.Fatal(sum)
+	}
+	files := chatPkgFiles(t, priv, "x", "1")
+	if r := e.do("POST", "/v1/admin/packages", adminKey, tarBytes(files), "Content-Type", "application/x-tar"); r.status != 201 {
+		t.Fatalf("upload: %d %s", r.status, r.body)
+	}
+	s.mcache.mu.Lock()
+	if s.mcache.manifestGen == gen {
+		t.Error("upload did not bump the generation")
+	}
+	s.mcache.mu.Unlock()
+	if sum, _ := s.storeManifest("x", "1"); sum != manifestSum(files) {
+		t.Fatalf("after upload: %q", sum)
+	}
+	// the race: an invalidation (upload or delete) lands while a lookup reads the store; its result is not cached
+	afterManifestRead = s.invalidateMarketCache
+	_, _ = s.storeManifest("y", "1")
+	afterManifestRead = nil
+	s.mcache.mu.Lock()
+	_, cached := s.mcache.manifests["y@1"]
+	s.mcache.mu.Unlock()
+	if cached {
+		t.Fatal("a lookup that raced with an invalidation was cached")
+	}
+	_, _ = s.storeManifest("y", "1")
+	s.mcache.mu.Lock()
+	_, cached = s.mcache.manifests["y@1"]
+	s.mcache.mu.Unlock()
+	if !cached {
+		t.Fatal("a quiet lookup was not cached")
+	}
+}

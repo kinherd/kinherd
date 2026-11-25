@@ -58,6 +58,8 @@ type marketCache struct {
 	inFlight map[string]int
 	// manifests: id@version → the SHA-256 of its manifest in the package store ("" = not there), for shareable.
 	manifests map[string]manifestEntry
+	// manifestGen counts invalidations: a lookup that raced with one is not cached.
+	manifestGen uint64
 }
 
 type manifestEntry struct {
@@ -101,8 +103,12 @@ func (s *Server) ownerOfKey(id int64) int64 {
 func (s *Server) invalidateMarketCache() {
 	s.mcache.mu.Lock()
 	s.mcache.owners, s.mcache.registry, s.mcache.manifests = nil, nil, nil
+	s.mcache.manifestGen++
 	s.mcache.mu.Unlock()
 }
+
+// afterManifestRead runs between a store read and caching its result (tests).
+var afterManifestRead func()
 
 // storeManifest is the SHA-256 and task of id@version's manifest in the package store, "" when it is not there
 // (cached for a minute; package uploads and deletes clear the cache).
@@ -113,6 +119,7 @@ func (s *Server) storeManifest(id, version string) (string, string) {
 		s.mcache.mu.Unlock()
 		return e.sha256, e.task
 	}
+	gen := s.mcache.manifestGen
 	s.mcache.mu.Unlock()
 	var e manifestEntry
 	if s.pkgs != nil {
@@ -122,11 +129,16 @@ func (s *Server) storeManifest(id, version string) (string, string) {
 		}
 	}
 	e.exp = now.Add(time.Minute)
-	s.mcache.mu.Lock()
-	if s.mcache.manifests == nil || len(s.mcache.manifests) > 10000 {
-		s.mcache.manifests = map[string]manifestEntry{}
+	if afterManifestRead != nil {
+		afterManifestRead()
 	}
-	s.mcache.manifests[k] = e
+	s.mcache.mu.Lock()
+	if gen == s.mcache.manifestGen { // no upload or delete meanwhile: the answer is still the store's
+		if s.mcache.manifests == nil || len(s.mcache.manifests) > 10000 {
+			s.mcache.manifests = map[string]manifestEntry{}
+		}
+		s.mcache.manifests[k] = e
+	}
 	s.mcache.mu.Unlock()
 	return e.sha256, e.task
 }
@@ -365,7 +377,8 @@ func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *
 // task but chat may. A chat model needs positive evidence that it is a signed package: the node reports the
 // SHA-256 of the signed manifest it loaded, and it equals the manifest of id@version in the hub's package store,
 // a chat package. Without it (a GGUF file on the owner's disk, an older node, another model under a package's
-// name) it is for its owner only (docs/LLM.md, "Shared serving").
+// name) it is for its owner only (docs/LLM.md, "Shared serving"). The digest is the node's claim that it runs
+// the signed package, not an attestation: a dishonest node can repeat a digest it read from the store.
 func (s *Server) shareable(mo protocol.Model) bool {
 	if mo.Task != protocol.TaskChat {
 		return true

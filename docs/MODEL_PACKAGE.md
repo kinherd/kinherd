@@ -191,6 +191,31 @@ moved aside and deleted afterwards; an interrupted install is cleaned up on the 
 is scanned before the adb-pushed external directory and wins for the same id: the NNAPI vendor driver cannot read
 FUSE-backed external storage. Runners still map the model file rather than copy it.
 
+## When a publisher key is removed
+
+When a node stops trusting a publisher key (a signed trust update removes it, the node is paired again without it,
+or someone edits its trust; [RECIPES.md](RECIPES.md), *When a key is removed*), it acts at once:
+
+1. Every package whose manifest names that key in `signature.keyId` is unloaded. A job still running finishes; jobs
+   queued for it get 503. The model leaves the list the hub sees.
+2. The package directory moves to `.quarantine/<id>@<version>-<unix time>` under the same models root (Linux:
+   `<data>/models/.quarantine/`; Android: `files/models/.quarantine/` and, for adb-pushed packages, the external
+   `models/.quarantine/`). A `quarantine.json` beside the files records the id, version, key and time. Nothing
+   deletes it, and nothing scans it as an installed package, so it is never loaded again, also after a restart.
+3. Log and status: the Linux node logs `package quarantined` and `kinherd-node status` prints a `Quarantine:` line
+   per package (id, version, key, since, directory; also in `status --json` as `quarantined`). The app writes it to
+   gateway.log and shows a note on its home screen.
+
+The node records the keys it trusted in `publisher-keys.json` (Linux: the state directory; Android: app-internal
+storage). A key that was in the last record and is not trusted now counts as removed, so this also happens at the
+next start when the key was dropped while the node was off, before any package loads.
+
+**Recovering.** Install the package again from the hub, signed by a key the node trusts (a recipe that names it does
+this): it lands in `<models>/<id>/` as usual and the quarantined copy stays where it is. If the
+key was removed by mistake, trust it again (a later trust update that adds it back) and reinstall. Delete a
+quarantined directory by hand once you no longer need it. Moving it back into the models root by hand only works
+while its key is trusted again; otherwise the next start moves it straight back.
+
 ## Migration from the MVP
 
 On first start the gateway moves a legacy `models/clip_l14_336.tflite` into `models/clip-l14-336/`, hashes it once and

@@ -260,7 +260,8 @@ test hub first):
 5. **Retire DEV**: deploy `AIGW_TRUST_DEV_KEY=false` (the default since the DEV key went off by default, when
    `install.sh` also dropped it from `BUILTIN_PUBLISHER_KEYS`); trust update 2 removes `9f5f41fe560113f7` (signed by the
    production key); stop passing `--cosign-key`. A release signed only by
-   DEV is now refused by the hub (403) and by every client.
+   DEV is now refused by the hub (403) and by every client. Model packages and recipes still signed by DEV are
+   quarantined on the nodes and no longer offered by the hub (RECIPES.md, *When a key is removed*).
 
 Rollback: before step 5 nothing is lost, keep signing with DEV. A compromised DEV key before step 5 can still sign
 releases that clients accept, which is the reason to finish the rotation instead of staying dual-signed.

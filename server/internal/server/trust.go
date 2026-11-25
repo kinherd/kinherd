@@ -197,16 +197,16 @@ func (s *Server) adminTrustRepair(w http.ResponseWriter, r *http.Request) {
 	}
 	var deleted int64
 	if req.FromSerial > 0 {
+		if err := s.forgetFrom(req.FromSerial); err != nil { // the records first: never deleted rows with a high applied serial
+			apierr.Write(w, apierr.Conflict, "updating the trust replay records failed: "+err.Error())
+			return
+		}
 		n, err := s.st.DeleteTrustUpdatesFrom(req.FromSerial)
 		if err != nil {
 			apierr.Write(w, apierr.Internal, "deleting trust updates failed")
 			return
 		}
 		deleted = n
-		if err := s.forgetFrom(req.FromSerial); err != nil {
-			apierr.Write(w, apierr.Internal, "updating the applied trust serial failed")
-			return
-		}
 		slog.Warn("trust chain repaired: stored updates deleted", "fromSerial", req.FromSerial, "deleted", n)
 		audit(fmt.Sprintf("deleted %d stored trust update(s) from serial %d", n, req.FromSerial))
 	}

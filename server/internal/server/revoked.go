@@ -315,8 +315,9 @@ func (s *Server) refreshTrust() []string {
 			for _, n := range rp.early {
 				early[n] = true
 			}
-			if err := s.saveEarly(rows, early); err != nil {
-				slog.Warn("cannot record the early trust removals", "err", err)
+			if err := s.saveEarly(rows, early); err != nil { // a clock moved back could undo them: fail closed
+				metaProblem = "cannot record the early trust removals (" + err.Error() + "): keys added by trust updates are not trusted"
+				slog.Error("publisher trust: " + metaProblem)
 			}
 		}
 		if rp.applied > appliedBefore {
@@ -325,10 +326,13 @@ func (s *Server) refreshTrust() []string {
 			}
 		}
 	}
+	removedAny := allValidRemovals(s.cfgKeys, drop, rows)
 	only := func(m map[string]ed25519.PublicKey) map[string]ed25519.PublicKey {
-		if recState != recordOK || metaProblem != "" { // a record is lost or unreadable: only configured keys
+		if recState != recordOK || metaProblem != "" || rp.stop != "" {
+			// a fallback only shrinks trust: configured keys (when a record is lost or unreadable) minus every key a
+			// validly signed stored update removed, whatever its notBefore; nothing added
 			for id := range m {
-				if s.cfgKeys[id] == nil {
+				if (recState != recordOK || metaProblem != "") && s.cfgKeys[id] == nil || removedAny[id] {
 					delete(m, id)
 				}
 			}
@@ -380,6 +384,29 @@ func (s *Server) refreshTrust() []string {
 	return s.recordTrust(before, eff)
 }
 
+// allValidRemovals are the keys removed by any stored update whose signatures meet the threshold against the
+// stored chain's state at that point (dropped keys stripped), whatever its notBefore.
+func allValidRemovals(cfgKeys map[string]ed25519.PublicKey, drop map[string]bool, rows []trustRow) map[string]bool {
+	sort.Slice(rows, func(i, j int) bool { return rows[i].serial < rows[j].serial })
+	st := trustupdate.State{Keys: toKeys(cfgKeys)}
+	out := map[string]bool{}
+	for _, r := range rows {
+		u, err := trustupdate.Parse([]byte(r.doc))
+		if err != nil {
+			continue
+		}
+		if validRemover(u, stripped(st, drop)) {
+			for _, id := range u.Remove {
+				out[id] = true
+			}
+		}
+		if next, _, err := trustupdate.Apply(st, u, u.NotBefore); err == nil {
+			st = next
+		}
+	}
+	return out
+}
+
 func rowHash(doc string) string { sum := sha256.Sum256([]byte(doc)); return hex.EncodeToString(sum[:]) }
 
 type earlyEntry struct {
@@ -408,7 +435,16 @@ func (s *Server) replayRecords(rows []trustRow) (int64, map[int64]bool, error) {
 	if found && v != "" {
 		var list []earlyEntry
 		if err := json.Unmarshal([]byte(v), &list); err != nil {
-			return 0, nil, fmt.Errorf("the record of early trust removals is unreadable: keys added by trust updates are not trusted")
+			var legacy []int64 // the first format: serials only; those up to the applied serial count
+			if lerr := json.Unmarshal([]byte(v), &legacy); lerr != nil {
+				return 0, nil, fmt.Errorf("the record of early trust removals is unreadable: keys added by trust updates are not trusted")
+			}
+			for _, n := range legacy {
+				if n <= applied {
+					early[n] = true
+				}
+			}
+			return applied, early, nil
 		}
 		hash := map[int64]string{}
 		for _, r := range rows {
@@ -440,7 +476,10 @@ func (s *Server) forgetFrom(from int64) error {
 		return err
 	} else if found {
 		var applied int64
-		if _, err := fmt.Sscan(v, &applied); err != nil || applied >= from {
+		if _, err := fmt.Sscan(v, &applied); err != nil {
+			return fmt.Errorf("the applied trust serial %q is unreadable; fix it first", v)
+		}
+		if applied >= from {
 			if err := s.st.SetMeta(metaApplied, fmt.Sprint(from-1)); err != nil {
 				return err
 			}
@@ -451,7 +490,15 @@ func (s *Server) forgetFrom(from int64) error {
 		return err
 	}
 	var list, kept []earlyEntry
-	_ = json.Unmarshal([]byte(v), &list)
+	if err := json.Unmarshal([]byte(v), &list); err != nil {
+		var legacy []int64
+		if lerr := json.Unmarshal([]byte(v), &legacy); lerr != nil {
+			return fmt.Errorf("the record of early trust removals is unreadable; fix it first: %w", err)
+		}
+		for _, n := range legacy {
+			list = append(list, earlyEntry{Serial: n}) // no hash: dropped by the next refresh if not re-earned
+		}
+	}
 	for _, e := range list {
 		if e.Serial < from {
 			kept = append(kept, e)

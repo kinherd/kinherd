@@ -556,3 +556,96 @@ func TestMarketManifestFollowsTrust(t *testing.T) {
 		t.Error("a package of a removed key still counts as signed")
 	}
 }
+
+// forgetFrom never overwrites an unreadable record, and repair cleans the records before it deletes rows: when that
+// fails, no row is deleted.
+func TestRepairRecordsFirst(t *testing.T) {
+	aPriv, trustA := publisher(t)
+	e := newEnv(t, trustA)
+	e.st.SetMeta(metaApplied, "x")
+	if err := e.srv.forgetFrom(2); err == nil {
+		t.Error("forgetFrom accepted an unreadable applied serial")
+	}
+	if v, _, _ := e.st.LookupMeta(metaApplied); v != "x" {
+		t.Errorf("applied serial overwritten: %q", v)
+	}
+	e.st.SetMeta(metaApplied, "1")
+	e.st.SetMeta(metaEarly, "{bad")
+	if err := e.srv.forgetFrom(2); err == nil {
+		t.Error("forgetFrom accepted an unreadable early record")
+	}
+	if v, _, _ := e.st.LookupMeta(metaEarly); v != "{bad" {
+		t.Errorf("early record wiped: %q", v)
+	}
+	// a damaged row 2 after a valid row 1; the applied serial is unreadable: repair refuses and deletes nothing
+	e.st.DeleteMeta(metaEarly)
+	doc := trustupdate.New(1, 0, time.Now().Add(-time.Minute), time.Now().Add(24*time.Hour), []trustupdate.Key{keyOf(pubOf(aPriv))}, nil, 0, "rename")
+	trustupdate.Sign(doc, aPriv)
+	b, _ := signing.Canonical(doc)
+	if r := e.do("POST", "/v1/admin/trust", adminKey, b); r.status != 201 {
+		t.Fatalf("u1: %d %s", r.status, r.body)
+	}
+	e.st.AddTrustUpdate(store.TrustUpdate{Serial: 2, Prev: 1, Doc: "{corrupt"})
+	e.st.SetMeta(metaApplied, "x")
+	e.srv.refreshTrust()
+	if r := e.do("POST", "/v1/admin/trust/repair", adminKey, []byte(`{"fromSerial":2}`)); r.status != 409 {
+		t.Errorf("repair with an unreadable applied serial: %d %s", r.status, r.body)
+	}
+	if rows, _ := e.st.TrustUpdates(); len(rows) != 2 {
+		t.Errorf("rows deleted although the records could not be updated: %d", len(rows))
+	}
+}
+
+// Every fallback only shrinks trust: a configured key that a validly signed stored update removed stays removed,
+// and nothing is added, whichever record is lost or bad.
+func TestFallbacksOnlyShrink(t *testing.T) {
+	for _, mode := range []string{"record missing", "record bad", "applied bad", "early bad", "stop"} {
+		t.Run(mode, func(t *testing.T) {
+			aPriv, trustA := publisher(t)
+			bPriv, trustB := publisher(t)
+			e := newEnv(t, func(c *config.Config) { trustA(c); trustB(c) })
+			bID := signing.KeyID(pubOf(bPriv))
+			nPub, _, _ := signing.GenerateKey()
+			if r := e.do("POST", "/v1/admin/trust", adminKey, trustDoc(t, 1, 0, []trustupdate.Key{keyOf(nPub)}, []string{bID}, []byte(signing.EncodePrivate(aPriv)))); r.status != 201 {
+				t.Fatalf("u1: %d %s", r.status, r.body)
+			}
+			switch mode {
+			case "record missing":
+				e.st.DeleteMeta(metaConfigured)
+			case "record bad":
+				e.st.SetMeta(metaConfigured, "{bad")
+			case "applied bad":
+				e.st.SetMeta(metaApplied, "x")
+			case "early bad":
+				e.st.SetMeta(metaEarly, "{bad")
+			case "stop":
+				e.st.AddTrustUpdate(store.TrustUpdate{Serial: 2, Prev: 1, Doc: "{corrupt"})
+			}
+			e.srv.refreshTrust()
+			if e.srv.keys.Has(bID) {
+				t.Errorf("%s: the removed configured key is trusted again: %v", mode, e.srv.keys.IDs())
+			}
+			if mode != "stop" && e.srv.keys.Has(signing.KeyID(nPub)) {
+				t.Errorf("%s: a chain-added key is trusted: %v", mode, e.srv.keys.IDs())
+			}
+			if !e.srv.keys.Has(signing.KeyID(pubOf(aPriv))) {
+				t.Errorf("%s: A not trusted", mode)
+			}
+		})
+	}
+}
+
+// The first early-record format (serials only) is read as a migration, not an error.
+func TestLegacyEarlyRecord(t *testing.T) {
+	_, trustA := publisher(t)
+	e := newEnv(t, trustA)
+	e.st.SetMeta(metaApplied, "3")
+	e.st.SetMeta(metaEarly, "[2,5]")
+	applied, early, err := e.srv.replayRecords(nil)
+	if err != nil || applied != 3 || !early[2] || early[5] {
+		t.Errorf("legacy: %d %v %v", applied, early, err)
+	}
+	if err := e.srv.forgetFrom(4); err != nil {
+		t.Errorf("forgetFrom on the legacy format: %v", err)
+	}
+}

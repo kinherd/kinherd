@@ -271,7 +271,7 @@ func (s *Server) recipeSummaries() []recipeSummary {
 		}
 		vs := sum.Versions
 		*sum = recipeSummary{ID: row.ID, Version: row.Version, Title: row.Title, KeyID: row.KeyID, Source: row.Source, CreatedAt: row.CreatedAt, Versions: vs,
-			Revoked: s.keyRevoked(row.KeyID)}
+			Revoked: s.keyRevoked(row.KeyID) || s.recipeRevoked(row.ID, row.Version)}
 		if r := parsed[row.ID+"@"+strconv.Itoa(row.Version)]; r != nil {
 			sum.Adapter, sum.Flavor, sum.Match = r.Node.Adapter, r.Node.Flavor, r.Doc["match"]
 		}

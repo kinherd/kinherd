@@ -381,6 +381,7 @@ func (s *Server) refreshTrust() []string {
 		s.rels.Flush() // cached releases are verified again against the new set
 	}
 	s.invalidateMarketCache() // shareable: a package of an untrusted key no longer counts as signed
+	s.refreshRevocations()    // revocations.go: a list signed by a removed key no longer counts
 	return s.recordTrust(before, eff)
 }
 
@@ -588,7 +589,7 @@ func (s *Server) recordTrust(before, eff map[string]ed25519.PublicKey) []string 
 // verified signature, not from the store's index.
 func (s *Server) packageTrusted(p *packages.Package) bool {
 	_, _, err := packages.Verify(s.keys, p.Manifest)
-	return err == nil
+	return err == nil && !s.packageRevoked(p) // revocations.go: a revoked package is not served either
 }
 
 // revokedPackages is, for templates, every stored package ("id@version") whose manifest does not verify now.
@@ -610,7 +611,7 @@ func (s *Server) revokedPackages() map[string]bool {
 func (s *Server) offeredRecipes() []*recipe.Recipe {
 	var out []*recipe.Recipe
 	for _, r := range s.recipes() {
-		if !s.keyRevoked(r.KeyID()) {
+		if !s.keyRevoked(r.KeyID()) && !s.recipeRevoked(r.ID, r.Version) { // revocations.go
 			out = append(out, r)
 		}
 	}

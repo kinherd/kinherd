@@ -27,7 +27,7 @@ var modelPath = regexp.MustCompile(`^/v1/models/([a-z0-9][a-z0-9._-]{0,63})(/run
 
 // Paths a node key may use; everything else is for client keys.
 var nodePaths = map[string]bool{"/v1/nodes/connect": true, nodes.RegisterPath: true, nodeUnpairPath: true, "/v1/registry/results": true, "/v1/recipes/match": true,
-	"/v1/packages": true, "/v1/publishers": true, "/v1/trust": true, "/v1/listings": true, "/v1/wallet": true, "/v1/earnings": true, "/v1/spend": true}
+	"/v1/packages": true, "/v1/publishers": true, "/v1/trust": true, "/v1/revocations": true, "/v1/listings": true, "/v1/wallet": true, "/v1/earnings": true, "/v1/spend": true}
 
 func nodePath(path string) bool {
 	if _, _, ok := nodeDevicePath(path); ok { // its own probe and estimate (the handler checks the name)
@@ -375,6 +375,18 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"updates": s.trustUpdatesJSON()})
 		return
 	}
+	if path == "/v1/revocations" {
+		if !get {
+			notAllowed(w, "GET", false)
+			return
+		}
+		if p.Kind == "client" {
+			apierr.Write(w, apierr.Forbidden, "revocation lists are for node keys (and the admin key)")
+			return
+		}
+		s.nodeRevocations(w) // revocations.go
+		return
+	}
 	if path == "/v1/recipes/match" {
 		if !get {
 			notAllowed(w, "GET", false)
@@ -672,6 +684,7 @@ func (s *Server) runOn(ctx context.Context, ri *reqInfo, id, ct string, body []b
 		c := apierr.SealingRequired
 		return routed{}, nodes.Routed{}, &c, "unsealed relay is off: " + sealingPointer, 0
 	}
+	ctx = nodes.WithOtherOwner(ctx, s.otherOwnerFn(ri)) // the run frame's "otherOwner" (revocations.go)
 	res, err := s.nodes.RunSelect(ctx, id, ct, body, sel)
 	if err != nil {
 		var re *nodes.RunError

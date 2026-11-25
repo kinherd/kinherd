@@ -46,6 +46,8 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 		s.adminTrust(w, r)
 	case path == "/trust/repair":
 		s.adminTrustRepair(w, r)
+	case path == "/revocations":
+		s.adminRevocations(w, r) // revocations.go
 	case path == "/packages" || strings.HasPrefix(path, "/packages/"):
 		s.adminPackages(w, r, strings.TrimPrefix(path, "/packages"))
 	case path == "/releases" || strings.HasPrefix(path, "/releases/"):

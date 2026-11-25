@@ -386,6 +386,9 @@ func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *
 // name) it is for its owner only (docs/LLM.md, "Shared serving"). The digest is the node's claim that it runs
 // the signed package, not an attestation: a dishonest node can repeat a digest it read from the store.
 func (s *Server) shareable(mo protocol.Model) bool {
+	if s.revocationsStale(time.Now()) != "" || s.modelRevoked(mo) { // revocations.go: fail closed for other owners
+		return false
+	}
 	if mo.Task != protocol.TaskChat {
 		return true
 	}

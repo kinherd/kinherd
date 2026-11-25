@@ -409,7 +409,8 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 				continue
 			}
 			pl := ticket.Payload{V: ticket.Version, Kid: kid, Sub: strconv.FormatInt(p.KeyID, 10), Cn: p.Name, Node: x.dn.Name,
-				Model: id, Ver: x.dn.Model.Version, Jti: jtis[xi], Iat: now.Unix(), Exp: exp.Unix()}
+				Model: id, Ver: x.dn.Model.Version, Jti: jtis[xi], Iat: now.Unix(), Exp: exp.Unix(),
+				OtherOwner: x.o.seller != p.Owner} // never today (own devices only), but a node checks it (docs/REVOCATION.md)
 			if n > 1 {
 				pl.Uses = n
 			}

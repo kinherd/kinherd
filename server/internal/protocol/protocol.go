@@ -14,20 +14,21 @@ import (
 
 // Message types.
 const (
-	TypeHello     = "hello"        // node → hub, first frame
-	TypeWelcome   = "welcome"      // hub → node, answer to hello
-	TypeHeartbeat = "heartbeat"    // node → hub, every heartbeatSec
-	TypeRun       = "run"          // hub → node, one inference request
-	TypeResult    = "result"       // node → hub, answer to run
-	TypeBenchmark = "benchmark"    // node → hub, compatibility results
-	TypeRecipes   = "recipes"      // hub → node, signed recipes matching the node's device (best first)
-	TypeRecipeSt  = "recipeStatus" // node → hub, outcome of applying a recipe
-	TypeApproval  = "approval"     // hub → node, a pending node was approved
-	TypeTickets   = "tickets"      // hub → node, the ticket keys changed (docs/DIRECT.md)
-	TypeDirectUse = "directUsage"  // node → hub, requests served directly for tickets (docs/DIRECT.md)
-	TypeTrust     = "trust"        // hub → node, the signed trust-update chain (docs/RECIPES.md, key rotation)
-	TypeChunk     = "chunk"        // node → hub, one partial result of a streamed run (feature FeatureChatStream)
-	TypeCancel    = "cancel"       // hub → node, the caller of a run went away: stop it (optional; nodes may ignore it)
+	TypeHello       = "hello"        // node → hub, first frame
+	TypeWelcome     = "welcome"      // hub → node, answer to hello
+	TypeHeartbeat   = "heartbeat"    // node → hub, every heartbeatSec
+	TypeRun         = "run"          // hub → node, one inference request
+	TypeResult      = "result"       // node → hub, answer to run
+	TypeBenchmark   = "benchmark"    // node → hub, compatibility results
+	TypeRecipes     = "recipes"      // hub → node, signed recipes matching the node's device (best first)
+	TypeRecipeSt    = "recipeStatus" // node → hub, outcome of applying a recipe
+	TypeApproval    = "approval"     // hub → node, a pending node was approved
+	TypeTickets     = "tickets"      // hub → node, the ticket keys changed (docs/DIRECT.md)
+	TypeDirectUse   = "directUsage"  // node → hub, requests served directly for tickets (docs/DIRECT.md)
+	TypeRevocations = "revocations"  // hub → node, the current signed revocation list (docs/REVOCATION.md)
+	TypeTrust       = "trust"        // hub → node, the signed trust-update chain (docs/RECIPES.md, key rotation)
+	TypeChunk       = "chunk"        // node → hub, one partial result of a streamed run (feature FeatureChatStream)
+	TypeCancel      = "cancel"       // hub → node, the caller of a run went away: stop it (optional; nodes may ignore it)
 )
 
 // Features a node may list in hello "features" (docs/NODE_PROTOCOL.md, "Chat models and streaming"). A hub uses a
@@ -251,6 +252,9 @@ type Welcome struct {
 	// "serving": true, so a paused node may keep reporting its models. Absent on older hubs, which route to any node
 	// that lists a model: a paused node reports none to them (docs/NODE_PROTOCOL.md, "Owner protections").
 	RoutesOnServing bool `json:"routesOnServing,omitempty"`
+	// Revocations: this hub publishes signed revocation lists (docs/REVOCATION.md). A node then refuses runs for
+	// other owners while its list is missing, expired or not confirmed by the hub for longer than its max age.
+	Revocations bool `json:"revocations,omitempty"`
 }
 
 // JobKeyProof proves a node holds the device key of the job key it advertised: Sig is base64 of the device key's
@@ -343,6 +347,9 @@ type Run struct {
 	// for the node. The node opens it with that buyer's keys and that name only (docs/E2E.md §3, "Per-buyer keys").
 	Buyer string `json:"buyer,omitempty"`
 	Alias string `json:"alias,omitempty"`
+	// OtherOwner: the request comes from another owner than the node's (market, groups, credits). A node whose
+	// revocation list is missing or stale refuses such runs (docs/REVOCATION.md).
+	OtherOwner bool `json:"otherOwner,omitempty"`
 }
 
 // Sealed-run bindings (Run.Bind).
@@ -451,6 +458,13 @@ type Recipes struct {
 type Trust struct {
 	Type    string            `json:"type"`
 	Updates []json.RawMessage `json:"updates"`
+}
+
+// Revocations carries the hub's current signed revocation list (docs/REVOCATION.md): after the welcome (after
+// trust, before recipes) and again when an admin uploads one. List is null when the hub has none.
+type Revocations struct {
+	Type string          `json:"type"`
+	List json.RawMessage `json:"list"`
 }
 
 // RecipeStatus reports the outcome of applying one recipe: applied | failed | skipped.

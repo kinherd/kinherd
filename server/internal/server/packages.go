@@ -25,6 +25,8 @@ type packageJSON struct {
 	URLs map[string]string `json:"urls"`
 	// Revoked: signed by a publisher key that was removed; kept, but not served to nodes (revoked.go).
 	Revoked bool `json:"revoked,omitempty"`
+	// RevokedBy: the serial of the signed revocation list that names it (revocations.go); never listed to nodes.
+	RevokedBy int64 `json:"revokedBy,omitempty"`
 }
 
 func (s *Server) pkgJSON(p *packages.Package) packageJSON {
@@ -32,7 +34,11 @@ func (s *Server) pkgJSON(p *packages.Package) packageJSON {
 	for _, f := range p.Files {
 		u[f.Name] = "/v1/packages/" + p.ID + "/" + url.PathEscape(p.Version) + "/" + f.Name
 	}
-	return packageJSON{Package: p, URLs: u, Revoked: !s.packageTrusted(p)}
+	j := packageJSON{Package: p, URLs: u, Revoked: !s.packageTrusted(p)}
+	if s.packageRevoked(p) {
+		j.RevokedBy = s.revList().Serial
+	}
+	return j
 }
 
 // longTransfer lifts the HTTP server's read/write deadlines for one large upload or download.
@@ -69,6 +75,9 @@ func (s *Server) packagesAPI(w http.ResponseWriter, r *http.Request, kind string
 		}
 		out := make([]packageJSON, 0, len(list))
 		for _, p := range list {
+			if kind == "node" && s.packageRevoked(p) { // revocations.go: not listed to nodes
+				continue
+			}
 			out = append(out, s.pkgJSON(p))
 		}
 		writeJSON(w, 200, map[string]any{"packages": out})
@@ -82,7 +91,7 @@ func (s *Server) packagesAPI(w http.ResponseWriter, r *http.Request, kind string
 	id, version := parts[0], parts[1]
 	if len(parts) == 2 {
 		p, err := st.Get(id, version)
-		if err != nil {
+		if err != nil || (kind == "node" && s.packageRevoked(p)) {
 			apierr.Write(w, apierr.NotFound, "no package "+id+" "+version)
 			return
 		}
@@ -100,6 +109,10 @@ func (s *Server) packagesAPI(w http.ResponseWriter, r *http.Request, kind string
 	}
 	if _, kid, err := packages.Verify(s.keys, p.Manifest); err != nil { // the signer of the verified manifest, trusted now
 		apierr.Write(w, apierr.Forbidden, "package "+id+" "+version+" is not signed by a publisher key this hub trusts ("+kid+")")
+		return
+	}
+	if s.packageRevoked(p) { // revocations.go
+		apierr.Write(w, apierr.Forbidden, fmt.Sprintf("package %s %s is revoked by revocation list %d", id, version, s.revList().Serial))
 		return
 	}
 	fh, f, err := st.Open(id, version, parts[2])

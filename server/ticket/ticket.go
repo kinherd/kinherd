@@ -57,6 +57,9 @@ type Payload struct {
 	Price   int64  `json:"price,omitempty"`   // agreed price per use in micro-credits (docs/MARKETPLACE.md)
 	Listing int64  `json:"listing,omitempty"` // the marketplace listing the price comes from
 	Rpk     string `json:"rpk,omitempty"`     // receipt public key (base64 Ed25519): every use needs a receipt signed by it
+	// OtherOwner: the client key belongs to another owner than the node (a group share or the market). A node whose
+	// revocation list is missing or stale refuses such tickets (docs/REVOCATION.md).
+	OtherOwner bool `json:"otherOwner,omitempty"`
 }
 
 // MaxUses bounds a ticket's uses (what the Android node accepts; the hub issues at most direct.ticketUses ≤ 1000).

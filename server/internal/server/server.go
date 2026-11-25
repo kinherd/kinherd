@@ -72,6 +72,7 @@ type Server struct {
 	cfgKeys     map[string]ed25519.PublicKey // configured publisher keys; s.keys is the effective set (revoked.go)
 	trust       trustStatus
 	trustMu     sync.Mutex      // one refreshTrust at a time
+	revs        revocationState // signed revocation lists (revocations.go)
 	pkgs        *packages.Store // nil when the package directory cannot be used
 	rels        *releases.Store // node installs and updates (releases.go); nil when unusable
 	recipeCache recipeCache
@@ -114,6 +115,8 @@ func New(cfg config.Config, st *store.Store, build Build) *Server {
 	s.nodes.OnRun = s.metrics.Forwarded
 	s.nodes.Reserved = func(id string) bool { _, ok := cfg.OpenAI.Models[id]; return ok } // nodes cannot shadow cloud aliases
 	s.nodes.OnWelcome = s.onWelcome
+	s.nodes.Blocked = s.modelRevoked             // revocations.go: never routed to
+	s.nodes.Revocations = s.revocationsPublished // welcome "revocations": nodes fail closed for other owners
 	s.nodes.OnRecipeStatus = s.ingestRecipeStatus
 	s.nodes.OnProbe = s.ingestProbe
 	s.nodes.OnDirectUsage = s.ingestDirectUsage

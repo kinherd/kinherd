@@ -192,6 +192,12 @@ type Manager struct {
 	// PerBuyerTimeout is how long BuyerJobKey waits for a node's answer (DefaultPerBuyerTimeout when ≤ 0).
 	PerBuyerCache   int
 	PerBuyerTimeout time.Duration
+	// Blocked, if set, reports models nobody may be routed to (a signed revocation list names them,
+	// docs/REVOCATION.md). Such models are never candidates. Called under the manager's lock: it must not call back.
+	Blocked func(mo protocol.Model) bool
+	// Revocations, if set, reports whether the hub publishes revocation lists (welcome "revocations": nodes then
+	// stop serving other owners while their list is missing or stale).
+	Revocations func() bool
 	// OnSeen, if set, records when a keyed node was last seen (called outside the lock): on attach, on detach and
 	// at most once per seenEvery on heartbeats, so the time outlives the live registry.
 	OnSeen func(keyID int64, t time.Time)
@@ -458,7 +464,7 @@ func (m *Manager) candidatesLocked(id string) []*Node {
 		if !m.routableLocked(n, now) {
 			continue
 		}
-		if _, ok := hasModel(n, id); ok {
+		if mo, ok := hasModel(n, id); ok && (m.Blocked == nil || !m.Blocked(mo)) {
 			c = append(c, n)
 		}
 	}
@@ -628,6 +634,20 @@ func WithClientLAN(ctx context.Context, lan bool) context.Context {
 }
 
 func clientLAN(ctx context.Context) bool { v, _ := ctx.Value(clientLANKey{}).(bool); return v }
+
+type otherOwnerKey struct{}
+
+// WithOtherOwner records in ctx how to tell whether a node (by its key id) belongs to another owner than the
+// caller: the run frame then says "otherOwner": true, so a node whose revocation list is stale can refuse it
+// (docs/REVOCATION.md).
+func WithOtherOwner(ctx context.Context, other func(keyID int64) bool) context.Context {
+	return context.WithValue(ctx, otherOwnerKey{}, other)
+}
+
+func otherOwnerOf(ctx context.Context, keyID int64) bool {
+	f, _ := ctx.Value(otherOwnerKey{}).(func(int64) bool)
+	return f != nil && f(keyID)
+}
 
 // RunPath is the path of a relayed run: hub-lan only when the client reached the hub over the LAN and the node's
 // link is on the LAN too.

@@ -10,6 +10,7 @@
 //	kinherd package  push [-replace] DIR                         upload a package directory to the hub
 //	kinherd recipe   push [-replace] FILE…                       upload signed recipes to the hub
 //	kinherd trust    new|sign|verify|push|list                   publisher key rotation (signed trust updates)
+//	kinherd revoke   new|sign|verify|push|list                   signed revocation lists (docs/REVOCATION.md)
 //	kinherd pair     [-name NAME] [-ttl 15]                      create a pairing code, print it with a terminal QR
 //	kinherd device   add -adb SERIAL -apk PATH|URL [-name NAME]  fingerprint, install the right flavor, pair, wait online
 //	kinherd export   -owner ID [-no-history] > FILE              an account's aigw-export-v1 file (docs/ACCOUNTS.md)
@@ -54,6 +55,9 @@ const usage = `usage: kinherd <command> [flags]
   trust    sign -key K.key FILE…                 add a signature by a key the nodes trust now (repeat for a threshold)
   trust    verify -pub K.pub… [-dev] [-serial N] FILE…   apply the updates in order as a node would
   trust    push FILE… / trust list               upload a signed trust update to the hub / show the hub's chain
+  revoke   new -serial N [-package ID@VER[#SHA]]… [-recipe ID@VER]… [-from OLD.json] [-days 7] [-key K.key] [-o FILE]
+  revoke   sign -key K.key FILE / revoke verify -pub K.pub… [-dev] FILE…   sign / check a revocation list
+  revoke   push FILE / revoke list                upload a signed revocation list to the hub / show the hub's lists
   release  manifest -release TAG [-version V] [-channel stable] [-version-code N] [-notes-file F] DIR
                                                  write DIR/release.json (the unsigned update manifest) from DIR's files
   release  sign-sums -key K.key [-append] DIR   sign DIR/SHA256SUMS (→ SHA256SUMS.sig, listed in release.json; sign that after)
@@ -65,7 +69,7 @@ const usage = `usage: kinherd <command> [flags]
   export   -owner ID [-no-history] > FILE        an account's aigw-export-v1 file (keys without secrets, devices, groups, …)
   import   FILE                                  create the account from a file: new key secrets and a passkey enrolment link
 
-hub flags (package, recipe, release push/list, trust push/list, pair, device, export, import): -hub URL (env AIGW_HUB), -admin-key-file FILE (env AIGW_ADMIN_KEY[_FILE])
+hub flags (package, recipe, release push/list, trust push/list, revoke push/list, pair, device, export, import): -hub URL (env AIGW_HUB), -admin-key-file FILE (env AIGW_ADMIN_KEY[_FILE])
 `
 
 func run(args []string, stdout, stderr io.Writer) error {
@@ -117,6 +121,12 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 		return trustCmd(s, r, stdout, stderr)
+	case "revoke":
+		s, r, err := sub()
+		if err != nil {
+			return err
+		}
+		return revokeCmd(s, r, stdout, stderr)
 	case "release":
 		s, r, err := sub()
 		if err != nil {

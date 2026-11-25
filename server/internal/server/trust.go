@@ -135,8 +135,9 @@ func (s *Server) pushTrust(n *nodes.Node) {
 func (s *Server) pushTrustAll() int {
 	ns := s.nodes.WSNodes()
 	for _, n := range ns {
-		go func() { // the chain first, then the recipes without those of a key it removed
+		go func() { // the chain first, then the revocation list it verifies, then the recipes without those of a key it removed
 			s.pushTrust(n)
+			s.pushRevocations(n)
 			s.pushRecipes(n)
 		}()
 	}
@@ -146,6 +147,7 @@ func (s *Server) pushTrustAll() int {
 // onWelcome runs after every welcome: the trust chain first, so recipes signed by a key it adds verify.
 func (s *Server) onWelcome(n *nodes.Node) {
 	s.pushTrust(n)
+	s.pushRevocations(n) // revocations.go
 	s.pushRecipes(n)
 }
 

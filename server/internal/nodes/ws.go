@@ -190,6 +190,9 @@ func (m *Manager) session(parent context.Context, c *websocket.Conn, name string
 	defer m.detach(n)
 	wf := protocol.Welcome{Type: protocol.TypeWelcome, Hub: m.cfg.HubName, HeartbeatSec: cfg.HeartbeatSec,
 		Node: name, MaxInFlight: m.cfg.MaxInFlight, Pending: cfg.Pending, LAN: m.LAN(), SealingNonce: nonce, RoutesOnServing: true}
+	if m.Revocations != nil {
+		wf.Revocations = m.Revocations()
+	}
 	if m.SealAlias != nil && n.HasFeature(protocol.FeatureSealAlias) {
 		wf.SealAlias = m.SealAlias(name, keyID)
 	}
@@ -425,7 +428,7 @@ func (s *wsSession) run(ctx context.Context, model, contentType string, body []b
 	}
 	frame, _ := json.Marshal(protocol.Run{Type: protocol.TypeRun, ID: id, Model: model, ContentType: contentType,
 		BodyB64: base64.StdEncoding.EncodeToString(body), Path: RunPath(clientLAN(ctx), s.node != nil && s.node.LANLink), Stream: stream, Bind: bind,
-		Buyer: buyer, Alias: alias})
+		Buyer: buyer, Alias: alias, OtherOwner: s.node != nil && otherOwnerOf(ctx, s.node.KeyID)})
 	if err := s.write(ctx, frame); err != nil {
 		if ctx.Err() != nil {
 			return Answer{}, ctxErr(ctx)

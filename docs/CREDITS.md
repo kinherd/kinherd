@@ -36,6 +36,10 @@ This builds on the marketplace (wallet, holds, double-entry ledger, listings, pl
 | `market.pairSharePercent` | `AIGW_MARKET_PAIR_SHARE_PERCENT` | 0 | share of that cap one buyer can pay one seller per day |
 | `market.nodeInFlight` | `AIGW_MARKET_NODE_IN_FLIGHT` | 0 | other owners' requests one node serves at once (0: no extra cap) |
 | `market.requireSealAlias` | `AIGW_MARKET_REQUIRE_SEAL_ALIAS` | off | offer other accounts' devices only when they bind sealed requests to their seller alias ("Seller privacy") |
+| `market.perBuyerKeys` | `AIGW_MARKET_PER_BUYER_KEYS` | off | per-buyer job keys, device keys and aliases for other accounts' devices that list `per-buyer-keys` ("Seller privacy") |
+| `market.requirePerBuyerKeys` | `AIGW_MARKET_REQUIRE_PER_BUYER_KEYS` | off | with `market.perBuyerKeys`: offer other accounts only devices with per-buyer keys |
+| `market.perBuyerCache` | `AIGW_MARKET_PER_BUYER_CACHE` | 1024 | per-buyer bundles kept per node connection |
+| `market.perBuyerTimeoutMs` | `AIGW_MARKET_PER_BUYER_TIMEOUT_MS` | 3000 | how long a buyer's first request to a device waits for its per-buyer bundle |
 
 Credits mode is `market.enabled` and `market.priceTable` together. In hosted mode (`hosted: true`) the market is
 allowed only in credits mode: startup refuses `market.enabled` without `market.priceTable`.
@@ -136,10 +140,12 @@ the one remaining place a buyer can learn it, and the `servedBy` inside its seal
 (the hub cannot rewrite ciphertext). With `market.requireSealAlias` such nodes are not offered to other accounts
 at all. Plan: ship the app and node-linux releases with `seal-alias`, then turn the setting on per cell.
 
-Known limitation: the alias and the job key bundle (job key fingerprint and device key) are the same for every
-buyer, so buyers who compare notes can tell they used the same seller device, and recognise it later. Unlinkability
-across buyers is a goal for the next app and node release (per-buyer keys and aliases; [E2E.md](E2E.md) §3,
-*Known limitation: one identifier for every buyer*).
+Without more, the alias and the job key bundle (job key fingerprint and device key) are the same for every buyer,
+so buyers who compare notes can tell they used the same seller device, and recognise it later. With
+`market.perBuyerKeys` a device that lists the hello feature `per-buyer-keys` shows each buyer account a job key,
+device key and alias of its own, derived for a pseudonym of that buyer and device, so buyers share no identifier
+for it; pins still work per buyer ([E2E.md](E2E.md) §3, *Per-buyer keys*). Rollout: clients that accept bundle
+`v` 2 first, then the app and node-linux with the feature, then the setting, then `market.requirePerBuyerKeys`.
 
 ## Holds
 

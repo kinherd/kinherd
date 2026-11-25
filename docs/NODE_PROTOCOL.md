@@ -65,7 +65,10 @@ Authorization: Bearer <node token>
   and streaming* below). A hub uses a feature only with nodes that list it; older hubs ignore the field and older
   nodes simply do not send it. `seal-alias`: the node opens a sealed run bound to the welcome's `sealAlias`
   when the run's `bind` is `"alias"`, and to its `node` otherwise, never trying the other name, and reports the
-  bound name as `servedBy` inside sealed answers ([E2E.md](E2E.md) §3, *Seller alias*).
+  bound name as `servedBy` inside sealed answers ([E2E.md](E2E.md) §3, *Seller alias*). `per-buyer-keys` (with
+  `seal-alias`): the node answers `jobKeyFor` with a job key and device key derived for that buyer pseudonym, and
+  opens a sealed run that carries `buyer` with that buyer's keys only, bound to the run's `alias` only
+  ([E2E.md](E2E.md) §3, *Per-buyer keys*).
 - `jobKey` (optional): the node's current job key for end-to-end sealing, signed by its device key
   (`{"v":1,"kid","pub","iat","exp","device":{"alg","pub"},"sig"}`, [E2E.md](E2E.md) §2). The hub verifies it and
   ignores an invalid one; only nodes with a valid job key get sealed runs. Older hubs ignore it. The welcome then
@@ -93,6 +96,24 @@ Optional `routesOnServing: true`: this hub routes jobs and lists market offers o
 say `serving: true` (*Owner protections* below), so a paused node may keep reporting its models. Older hubs do not
 send it and route to any node that lists a model.
 A node that gets no welcome within 20 s closes and reconnects. Runs that arrive before the welcome get a 503 result.
+
+### hub → node `jobKeyFor` and node → hub `buyerJobKey` (feature `per-buyer-keys`)
+
+```json
+{"type": "jobKeyFor", "buyer": "k3v7…26 characters…", "nonce": "<16 random bytes, base64>"}
+{"type": "buyerJobKey", "buyer": "k3v7…", "nonce": "<the same>", "jobKey": {"v": 2, "kid", "pub", "iat", "exp", "device": {"alg": "ed25519", "pub"}, "sig"}, "sig": "<base64>"}
+{"type": "buyerJobKey", "buyer": "k3v7…", "nonce": "<the same>", "error": "why there is none"}
+```
+
+Sent only to nodes that listed `per-buyer-keys` and `seal-alias`, by a hub with `market.perBuyerKeys` on, the first
+time a buyer account needs the node's bundle (and again a day before it expires). `buyer` is the hub's pseudonym for
+that buyer account and this node key (16–64 of `[a-z0-9]`; the node learns nothing else about the buyer). The
+answer's `jobKey` is a **bundle `v` 2** (the v1 fields, `sig` over `"aigw-jobkey-v2\n" kid "\n" pub "\n" iat "\n"
+exp`) signed by the device key the node derived for that pseudonym, and `sig` that key's signature over
+`"aigw-buyer-pop-v1\n" hub "\n" nonce "\n" buyer "\n" kid` (*hub* = the welcome's hub name). The hub refuses a
+bundle that is not v2, does not verify, or reuses the node's own or another buyer's kid or device key; an
+unanswered request times out (`market.perBuyerTimeoutMs`) and the node is then left out of that buyer's key list.
+Derivation, lifetimes and caching: [E2E.md](E2E.md) §3, *Per-buyer keys*.
 
 ### node → hub `heartbeat` (every `heartbeatSec`)
 
@@ -136,6 +157,11 @@ Optional `bind` (only to nodes whose hello listed `seal-alias`, only on sealed r
 bound to, `"alias"` (the welcome's `sealAlias`: the buyer is another account) or `"name"` (the welcome's `node`).
 The node opens the envelope with that name only and must not fall back to the other: a node that tried both would
 let any buyer confirm a guessed real name, since a run that does not open is never charged. Absent means `"name"`.
+Optional `buyer` and `alias` (only to nodes whose hello listed `per-buyer-keys`, only on sealed runs, with `bind`
+`"alias"`): the request is sealed to that buyer pseudonym's per-buyer job key and bound to `alias`, that buyer's
+alias for the node. The node opens it with that buyer's current or previous derived job key only and that name only
+(not the welcome's `sealAlias`, not its own job key); anything else is 409 `job_key_unknown` or 400
+`sealed_invalid`.
 
 ### node → hub `result` (one per run)
 
@@ -485,5 +511,6 @@ What `server/` does with this protocol (deployment: [SERVER.md](SERVER.md)):
 - **Test node:** `server/cmd/fakenode` speaks this protocol with stub models (`-models stub-llm:chat` adds an echoing chat model that
   streams; `-seal` advertises a job key and proves a device key, so sealed runs reach it; `-device-key FILE` keeps
   that device key in a file, created with mode 0600 when missing, so the node keeps its fingerprint across restarts
-  and when it pairs with another hub); `server/scripts/e2e.sh` runs hub +
+  and when it pairs with another hub; `-per-buyer` with `-seal` lists `seal-alias` and `per-buyer-keys` and answers
+  `jobKeyFor`); `server/scripts/e2e.sh` runs hub +
   fake node + requests end to end.

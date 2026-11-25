@@ -166,8 +166,8 @@ answer a buyer gets therefore names **another account's device** by an opaque, s
   changes the alias). The alias is also one value for all buyers, not one per buyer. So the fingerprint is a
   stable seller identifier: buyers who compare notes, or one buyer who once learns which device a fingerprint
   belongs to, can link the alias to it and recognise the device after it pairs again. The alias keeps the account
-  handle and device name out of what the hub sends. Unlinkability between buyers is a goal, but this version
-  does not reach it: see *Known limitation: one identifier for every buyer* below.
+  handle and device name out of what the hub sends. Unlinkability between buyers needs per-buyer keys: see
+  *Per-buyer keys* below.
 - Node support: a node lists the hello feature **`seal-alias`** ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)); the hub then
   adds `"sealAlias": "<alias>"` to its welcome. The hub knows which name it gave the buyer, so each sealed run to
   such a node carries `"bind": "alias"` or `"bind": "name"` ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)), and the node
@@ -197,58 +197,78 @@ answer a buyer gets therefore names **another account's device** by an opaque, s
   Hosted hubs stay sealed only. There is no exception: a ticket would have to carry the device's real name,
   because the node checks the ticket's `node` against its own name.
 
-### Known limitation: one identifier for every buyer
+### Per-buyer keys (market.perBuyerKeys)
 
-In this version a seller device shows **the same identifiers to every buyer**: its alias (one value per device,
-not per buyer), its job key `kid` and public key (the same for up to 8 days, §2), and the device public key and
+Without per-buyer keys a seller device shows **the same identifiers to every buyer**: its alias (one value per
+device), its job key `kid` and public key (the same for up to 8 days, §2), and the device public key and
 fingerprint in the bundle (the same for the device's life, across pairings). Two buyers who compare what
-`/v1/sealing/keys` gave them can tell they used the same device, and anyone who once links a fingerprint to a
-person can recognise that device in every later offer. The hub names, prices and routes the device without
-leaking the account or device name, but it does not stop buyers from linking a seller across buyers. Unlinkability
-across buyers is a goal for the next app and node release; nothing below is implemented yet.
+`/v1/sealing/keys` gave them can tell they used the same device, and anyone who once links a fingerprint to a person
+can recognise that device in every later offer. **Per-buyer keys** remove that common identifier. They are behind
+a hub setting, `market.perBuyerKeys` (`AIGW_MARKET_PER_BUYER_KEYS`, default off); with it off nothing below happens
+and every buyer gets the bundle and alias described above.
 
-**Option A: per-buyer keys.** The hub gives each node a pseudonym per buyer account (an HMAC of the buyer's
-account and the node's key id under the hub secret) and asks the node for a bundle for that pseudonym the first
-time that buyer needs one.
-
-- Protocol: a new hub → node frame (`jobKeyFor {"buyer": "<pseudonym>"}`) and its answer (a bundle plus proof of
-  possession, as in §2, per pseudonym); a bundle `v` 2 whose device key is the per-buyer one; the alias input gains
-  the buyer pseudonym, so each buyer sees its own alias. The envelope, AAD and `bind` stay as they are (the hub
-  still routes by `kid`, which is now unique per buyer and node).
-- Node work: a per-buyer device key and job key, derived from one device secret and the pseudonym (HKDF), so
-  nothing grows with the number of buyers. On Android the long-term secret stays in the Keystore as a
-  non-exportable HMAC key and each per-buyer Ed25519 seed is HMAC(secret, pseudonym), computed in software when
-  needed; node-linux derives the seeds from the seed in `sealing.json`. Rotation and the replay cache work per
-  derived key as today.
-- Hub work: the pseudonym, a per-buyer bundle cache, lazy fetch with a timeout (a first run to a device waits for
-  one extra round trip), per-buyer aliases everywhere §3 lists them, and proofs per pseudonym.
-- Cost: moderate. One extra frame type, one derivation per new buyer, a bounded cache; no new cryptography.
-- Pinning: still works, per buyer: a buyer pins the device key it was given, and a hub that swaps the device is
+- **Pseudonym.** For each pair of buyer account and node key the hub computes a buyer pseudonym: 26 lowercase base32
+  characters, the first 128 bits of HMAC-SHA256(*hub secret*, `"kinherd-buyer-pseudonym-v1"` ‖ 0x00 ‖ *buyer
+  account id* ‖ 0x00 ‖ *node key id*), with the same secret as the aliases. It is the only thing about the buyer
+  the node learns, and it differs per node key, so two sellers cannot match a buyer between their devices.
+- **Node feature.** A node that lists **`per-buyer-keys`** (together with `seal-alias`) gets, the first time a
+  buyer needs its bundle, `{"type":"jobKeyFor","buyer":"<pseudonym>","nonce":"<16 random bytes, base64>"}` and
+  answers `{"type":"buyerJobKey","buyer","nonce","jobKey":{…},"sig":"<base64>"}` (or `"error"` instead of
+  `jobKey`/`sig`), see [NODE_PROTOCOL.md](NODE_PROTOCOL.md).
+- **Bundle `v` 2.** The same fields as v1; `sig` signs `"aigw-jobkey-v2\n" kid "\n" pub "\n" iat "\n" exp` with the
+  device key the node derived for that pseudonym (`ed25519`). The version is part of what is signed, so a v1
+  signature never verifies as v2 or the other way round. Clients verify, pin and seal to it exactly like a v1
+  bundle (§5); the envelope, AAD and `bind` are unchanged.
+- **Proof of possession.** `sig` of the answer is the per-buyer device key's signature over
+  `"aigw-buyer-pop-v1\n" hub "\n" nonce "\n" buyer "\n" kid` (*hub* = the welcome's hub name, *nonce* = the
+  jobKeyFor's). The hub refuses an answer that is not v2, does not verify, or whose kid or device key is the
+  node's own, another buyer's on that node or another node's; it drops any `device.attestation` (a chain would link
+  the keys to the device).
+- **Derivation on the node** (nothing grows with the number of buyers): the per-buyer Ed25519 device seed is
+  HMAC-SHA256(*long-term secret*, `"kinherd-buyer-device-v1"` ‖ 0x00 ‖ *pseudonym*), so it is stable across
+  restarts and that buyer's pin keeps holding. Job keys come from a **job secret** made fresh by each process (a
+  restart never reuses a job key: the replay cache is per process): the X25519 key of period *p* is
+  HMAC-SHA256(*job secret*, `"kinherd-buyer-job-v1"` ‖ 0x00 ‖ *pseudonym* ‖ 0x00 ‖ *p* in decimal); period *p*
+  starts at the process start + *p* · 7 days and its key is valid 8 days (`iat`, `exp`), so the previous period's
+  key opens for one more day. The long-term secret is, on node-linux, the device seed in `sealing.json`; on Android a
+  non-exportable HMAC-SHA256 key in the Keystore (`aigw-sealing-buyers`) for the Keystore device key, or the seed
+  of a software device key (a Keystore key that cannot be made or used turns per-buyer keys off, never quietly
+  software). Nodes cache at most 256 buyers' derived keys and derive again when needed. The replay guard of §4 is
+  shared by all keys (it keys on `enc`, unique per request).
+- **Hub cache.** Bundles are kept per node connection, at most `market.perBuyerCache` (default 1024, least recently
+  used out first), and asked for again when one has less than a day left; the previous one stays routable until it
+  expires. A reconnect starts with an empty cache. A buyer's first request to a device waits for one extra round
+  trip, at most `market.perBuyerTimeoutMs` (default 3000); a node that does not answer in time is left out of that
+  buyer's `/v1/sealing/keys`, never shown with its own bundle.
+- **Routing.** A sealed request from a buyer to such a device is routed only by a kid of that buyer's bundle
+  (another buyer's kid or the node's own kid gives 409 `job_key_unknown`), and the run carries `"buyer"` and
+  `"alias"`: the node opens it with that buyer's keys only, bound to that alias only.
+- **Alias.** The buyer's alias for such a device is `dev-` and the first 80 bits (base32) of HMAC-SHA256(*hub
+  secret*, `"kinherd-node-alias-v2"` ‖ 0x00 ‖ *node key id* ‖ 0x00 ‖ *node name* ‖ 0x00 ‖ *pseudonym*), used in
+  every place listed under *Seller alias*: `/v1/sealing/keys`, `/v1/models`, `/v1/nodes`, `servedBy`, error
+  messages and `/v1/wallet` holds (a hold of a device that is not connected uses the per-buyer alias too).
+- **Unchanged:** the buyer's own devices and devices shared in a trusted group (real names, the node's own bundle),
+  and nodes without the feature (the shared alias and their own bundle). `market.requirePerBuyerKeys`
+  (`AIGW_MARKET_REQUIRE_PER_BUYER_KEYS`, needs `market.perBuyerKeys`) offers other accounts only devices with the
+  feature.
+- **Pinning** works per buyer: a buyer pins the per-buyer device key it was given, and a hub that swaps the device is
   still caught on that buyer's next run.
-- What the hub still learns: everything it learns today (it makes the pseudonyms, so it knows which buyer uses
-  which device, when, sizes and timing). What buyers lose: any common identifier, so two buyers cannot link a
-  device from what they are given, and a device that pairs again starts unlinkable to its earlier identity.
+- **What the hub still learns:** everything it learns without the setting (it makes the pseudonyms, so it knows
+  which buyer uses which device, when, sizes and timing). **What buyers lose:** any common identifier: two buyers
+  cannot link a device from what they are given. Not covered: a device that pairs again keeps its device seed, so
+  a buyer who uses it before and after sees the same per-buyer device key; and a buyer's own runs to one device
+  stay linkable to each other (that would need per-run keys, which lose pinning).
 
-**Option B: per-run keys.** The node publishes a pool of one-time job keys; the hub hands each run a fresh one and
-the node discards it after one use.
+**Rollout**, as for `seal-alias`: (1) the client libraries accept v2 bundles (Go `sealing`, Java `Sealing`, Python
+`aigw_sealing`; older ones refuse them, so update clients first); (2) the app and node-linux list
+`per-buyer-keys`; (3) turn on `market.perBuyerKeys`, which serves per-buyer bundles to nodes that list the feature
+and today's bundle to older ones; (4) once the cell's sellers run such nodes, turn on
+`market.requirePerBuyerKeys`.
 
-- Protocol: a pool of bundles in `hello` and heartbeats, a refill when the pool runs low, a one-time-key
-  consumed state on the hub. To be unlinkable the one-time keys cannot be signed by a device key the buyer sees
-  (that signature would link them again), so only the hub can vouch for them, or a group or blind signature
-  scheme would be needed.
-- Node work: key pool generation and storage, a replay rule per one-time key, refill under load.
-- Hub work: pool bookkeeping per node, refill signalling, refusing reuse, a fallback when a pool is empty.
-- Cost: high, and it adds a new trust assumption (the hub's vouching) or new cryptography.
-- Pinning: lost for other accounts' devices: nothing stable is left to pin, so a buyer must trust the hub to
-  route to a genuine device.
-- What the hub still learns: the same as today. What buyers gain over option A: a buyer cannot link even its own
-  runs to one device.
-
-**Recommendation: option A** for the next app and node-linux release. It removes the cross-buyer identifier at
-moderate cost, keeps per-buyer pinning (the check against a hub that swaps devices), and keeps today's envelope.
-Option B's extra gain (unlinking one buyer's own runs) does not justify losing pinning and the new trust in the
-hub. Rollout as for `seal-alias`: a node feature flag, the hub serving per-buyer bundles to nodes that list it and
-today's bundle to older nodes, then a setting that offers only such nodes to other accounts.
+**Not chosen: per-run keys.** A pool of one-time job keys per node would unlink even one buyer's own runs, but the
+one-time keys could not be signed by a device key the buyer sees (that would link them again), so only the hub
+could vouch for them (a new trust assumption) or new cryptography would be needed, and pinning of other accounts'
+devices would be lost.
 
 ### Limits
 
@@ -393,7 +413,8 @@ per request. A later hub setting (`sealingRequired`, default true for cross-owne
 
 - Envelope `version` 1 is this document. A node or client that sees another version answers or raises
   `sealed_invalid`; new versions get a new number and are advertised by a new bundle `v`.
-- Job key bundle `v` 1. Unknown fields in the bundle are ignored; the signed message never changes for v1.
+- Job key bundle `v` 1, and `v` 2 for per-buyer keys (§3, the same fields under `"aigw-jobkey-v2…"`). Unknown
+  fields in the bundle are ignored; the signed message never changes for a version.
 - The reserved plaintext byte must be 0 in v1 (room for flags in a later version).
 
 ## 9. Test vectors

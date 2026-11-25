@@ -294,8 +294,8 @@ func TestFarFutureUpdateRefusedAndTimerClamp(t *testing.T) {
 	}
 }
 
-// Past a pending update, a later due update's removals apply when validly signed; its adds wait.
-func TestRemovalPastPendingUpdate(t *testing.T) {
+// An update waits for every earlier one: while update 1 is pending, a due update 2 does nothing yet.
+func TestLaterUpdateWaitsForPendingOne(t *testing.T) {
 	aPriv, trustA := publisher(t)
 	keepPriv, trustKeep := publisher(t)
 	e := newEnv(t, func(c *config.Config) { trustA(c); trustKeep(c) })
@@ -311,11 +311,17 @@ func TestRemovalPastPendingUpdate(t *testing.T) {
 	}
 	up(1, 0, time.Now().Add(time.Hour), []trustupdate.Key{keyOf(nPub)}, nil)                                         // pending
 	up(2, 1, time.Now().Add(-time.Minute), []trustupdate.Key{keyOf(mPub)}, []string{signing.KeyID(pubOf(keepPriv))}) // due
-	if e.srv.keys.Has(signing.KeyID(pubOf(keepPriv))) {
-		t.Error("the due removal did not apply past the pending update")
+	if !e.srv.keys.Has(signing.KeyID(pubOf(keepPriv))) || e.srv.keys.Has(signing.KeyID(nPub)) || e.srv.keys.Has(signing.KeyID(mPub)) {
+		t.Errorf("an update applied while an earlier one is pending: %v", e.srv.keys.IDs())
 	}
-	if e.srv.keys.Has(signing.KeyID(nPub)) || e.srv.keys.Has(signing.KeyID(mPub)) {
-		t.Errorf("adds applied early: %v", e.srv.keys.IDs())
+	rows, _ := e.st.TrustUpdates()
+	var tr []trustRow
+	for _, r := range rows {
+		tr = append(tr, trustRow{serial: r.Serial, doc: r.Doc})
+	}
+	rp := replayChain(e.srv.cfgKeys, nil, tr, time.Now().Add(2*time.Hour), 0) // once update 1 is due, both apply
+	if rp.eff[signing.KeyID(pubOf(keepPriv))] != nil || rp.eff[signing.KeyID(nPub)] == nil || rp.eff[signing.KeyID(mPub)] == nil {
+		t.Errorf("once due: %v", sortedIDs(rp.eff))
 	}
 }
 

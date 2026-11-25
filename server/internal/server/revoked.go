@@ -152,11 +152,6 @@ func replayChain(cfgKeys map[string]ed25519.PublicKey, drop map[string]bool, row
 			continue
 		}
 		due := r.serial <= appliedBefore || !now.Add(trustupdate.ClockSkew).Before(u.NotBefore)
-		if pending && due && rawOK { // past a pending update: removals now, adds wait
-			for _, id := range u.Remove {
-				removedLater[id] = true
-			}
-		}
 		next, _, aerr := trustupdate.Apply(stripped(rp.full, drop), u, u.NotBefore) // as of its own time: it was checked when stored
 		if aerr != nil {
 			byDropped := false // signed by a key the configuration dropped: the stop is the configuration's doing
@@ -177,7 +172,7 @@ func replayChain(cfgKeys map[string]ed25519.PublicKey, drop map[string]bool, row
 			effState, rp.applied = rp.full, r.serial
 			continue
 		}
-		pending = true // not due yet: its adds, and those of every later update, wait
+		pending = true // not due yet: it, and every later update (removals too), wait
 		if !due && (rp.nextDue.IsZero() || u.NotBefore.Before(rp.nextDue)) {
 			rp.nextDue = u.NotBefore
 		}

@@ -127,8 +127,9 @@ The node checks the files llama-server runs before it starts it. A swapped file 
   first-use pinned file that has not changed is not hashed again; a changed one is.
 - **Before the start.** Right before it starts llama-server, the node compares the files and the scanned
   directories again: a new llama.cpp library or `.metallib` in one of them, or a changed one, stops the start.
-  Directories it would scan but that do not exist (`kernels/`, the ggml keg, a backend directory named in
-  `libggml`) are watched too: if one appears, that is a change.
+  Every directory named in `libggml` that exists is scanned and watched (also an empty one). Directories it
+  would scan but that do not exist (`kernels/`, the ggml keg, a directory path named in `libggml`) are watched
+  too: if one appears, that is a change.
 - **While it runs.** When the model has loaded, and then every two minutes, the node compares the files and
   directories again (symlink targets, size, times, device, inode) and lists what llama-server has mapped
   (`/proc/<pid>/maps` on Linux, `/usr/bin/vmmap` on macOS). It stops llama-server for a changed file, a mapped
@@ -142,12 +143,18 @@ The node checks the files llama-server runs before it starts it. A swapped file 
   each time. The mapped-file check is best effort: it shows what llama-server loaded, it does not contain it.
 - **Permissions.** The node refuses a file, or a directory above it (also above the path through its symlinks),
   that belongs to another user than you or root, or that others may write. A root-owned sticky directory such as
-  `/tmp` is accepted. A group-writable file or directory (Homebrew's directories are) is refused while a pin is
-  taken on first use, because a group member could swap the file before the first hash, and so is a
-  group-writable directory scanned for libraries while the libraries are first pinned. Once pinned, it is a
-  warning: the digest catches a swap. With the digests in `config.json` it is a warning in the log and in
-  `kinherd-node status` (one per directory). macOS ACLs are not checked. The state directory must belong to you
-  and not be writable by group or others.
+  `/tmp` is accepted. Group-writable is handled by what the file is:
+  - **Code** (the `llama-server` binary, its libraries, the scanned plugin and backend directories, and the
+    directories above them): refused unless `config.json` has `binarySha256` and `librarySha256`, whether or not
+    a first-use pin exists. With those digests a group member's swap is still detected, but only when the node
+    compares again: before the next start, or after load while llama-server runs, so the swapped code may already
+    have run. That is why group-writable code needs the digests in `config.json`. `kinherd-node pin --reset`
+    writes them (Homebrew's directories are group-writable).
+  - **Model and mmproj**: refused while a pin is taken on first use (a group member could swap the file before
+    the first hash), a warning once pinned or with digests in `config.json`.
+
+  Warnings show in the log and in `kinherd-node status` (one per directory). macOS ACLs are not checked. The
+  state directory must belong to you and not be writable by group or others.
 - **Mismatch.** The node does not start llama-server, shows the error in `kinherd-node status`, and does not
   retry until it restarts.
 - **After an intended upgrade** (a new quantisation, a llama.cpp upgrade, another `llama-server` on `$PATH`):
@@ -161,8 +168,8 @@ The node checks the files llama-server runs before it starts it. A swapped file 
     llama-server loads. Remove one.
   - with `binarySha256` in `config.json`, every library the node finds must be in `librarySha256`, and every
     entry there must exist. Run `kinherd-node pin --reset` after adding or removing a backend.
-  - a group-writable file or directory with first-use pins: run `kinherd-node pin --reset` (it writes the digests
-    into `config.json`), or `chmod g-w`.
+  - group-writable code without digests in `config.json`, or a group-writable model being pinned on first use:
+    run `kinherd-node pin --reset` (it writes the digests into `config.json`), or `chmod g-w`.
 - **Status.** `kinherd-node status` says *pinned (config.json)*, *pinned on first use* or *unpinned* (no digests
   and no state directory), with any permission warnings. `kinherd-node gates -llm <id>` checks the pins again without
   taking new ones (start the node first, or set the digests) and puts the digests in its proof record.

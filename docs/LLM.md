@@ -127,11 +127,14 @@ The node checks the files llama-server runs before it starts it. A swapped file 
   first-use pinned file that has not changed is not hashed again; a changed one is.
 - **Before the start.** Right before it starts llama-server, the node compares the files and the scanned
   directories again: a new llama.cpp library or `.metallib` in one of them, or a changed one, stops the start.
+  Directories it would scan but that do not exist (`kernels/`, the ggml keg, a backend directory named in
+  `libggml`) are watched too: if one appears, that is a change.
 - **While it runs.** When the model has loaded, and then every two minutes, the node compares the files and
   directories again (symlink targets, size, times, device, inode) and lists what llama-server has mapped
   (`/proc/<pid>/maps` on Linux, `/usr/bin/vmmap` on macOS). It stops llama-server for a changed file, a mapped
   llama.cpp library or `.metallib` that is not pinned or was deleted, and on Linux for a mapped pinned path or a
-  running binary (`/proc/<pid>/exe`) with another device and inode than the pinned file. These checks run
+  running binary (`/proc/<pid>/exe`) with another inode than the pinned file (the device number is not compared:
+  btrfs and overlayfs report other numbers there). These checks run
   beside the server, so pausing and health checks never wait for them.
 - **The first check must succeed.** The model counts as loaded only after the first check has passed. If the node
   cannot list the mapped files then (no `vmmap`, a timeout, `/proc` not readable), it stops llama-server with an
@@ -139,9 +142,10 @@ The node checks the files llama-server runs before it starts it. A swapped file 
   each time. The mapped-file check is best effort: it shows what llama-server loaded, it does not contain it.
 - **Permissions.** The node refuses a file, or a directory above it (also above the path through its symlinks),
   that belongs to another user than you or root, or that others may write. A root-owned sticky directory such as
-  `/tmp` is accepted. A group-writable file or directory (Homebrew's directories are) is refused for a pin taken
-  on first use, because a group member could swap the file before the first hash, and so is a group-writable
-  directory scanned for libraries. With the digests in `config.json` it is a warning in the log and in
+  `/tmp` is accepted. A group-writable file or directory (Homebrew's directories are) is refused while a pin is
+  taken on first use, because a group member could swap the file before the first hash, and so is a
+  group-writable directory scanned for libraries while the libraries are first pinned. Once pinned, it is a
+  warning: the digest catches a swap. With the digests in `config.json` it is a warning in the log and in
   `kinherd-node status` (one per directory). macOS ACLs are not checked. The state directory must belong to you
   and not be writable by group or others.
 - **Mismatch.** The node does not start llama-server, shows the error in `kinherd-node status`, and does not

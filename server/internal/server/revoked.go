@@ -41,13 +41,15 @@ import (
 const metaConfigured = "publisher_keys_configured"
 
 type trustStatus struct {
-	mu       sync.RWMutex
-	chainErr string            // what is wrong with the chain or the record (fail closed)
-	broken   bool              // the replay stopped: no update can follow
-	stopAt   int64             // the serial where it stopped (0: it did not)
-	recLost  bool              // the record of configured keys is missing or unreadable
-	full     trustupdate.State // every stored update applied: what the next upload must follow
-	timer    *time.Timer       // refresh when a stored update's notBefore arrives
+	mu         sync.RWMutex
+	chainErr   string            // what is wrong with the chain or the record (fail closed)
+	broken     bool              // the replay stopped: no update can follow
+	stopAt     int64             // the serial where it stopped (0: it did not)
+	stopDamage bool              // the stop row is damaged: repair may delete it
+	stop       string            // why it stopped
+	rec        recordState       // how the record of configured keys stands
+	full       trustupdate.State // every stored update applied: what the next upload must follow
+	timer      *time.Timer       // refresh when a stored update's notBefore arrives
 }
 
 func revocationsPath(dataDir string) string { return filepath.Join(dataDir, "publisher-keys.json") }
@@ -77,62 +79,108 @@ func toKeys(m map[string]ed25519.PublicKey) []trustupdate.Key {
 
 // replay is the stored chain applied from the configured keys.
 type replay struct {
-	eff     map[string]ed25519.PublicKey // trusted now (before the record subtracts)
-	full    trustupdate.State            // every update applied, also those not due yet
-	added   map[string]bool              // keys the chain added (and did not remove again)
-	stop    string                       // why the replay stopped, "" when it did not
-	stopAt  int64                        // the serial where it stopped
-	ignored []int64                      // later updates whose removals could not be verified either
-	nextDue time.Time                    // the earliest notBefore still ahead
+	eff        map[string]ed25519.PublicKey // trusted now (before the record subtracts)
+	full       trustupdate.State            // every update applied, also those not due yet
+	stop       string                       // why the replay stopped, "" when it did not
+	stopAt     int64                        // the serial where it stopped
+	stopDamage bool                         // the stop row is damaged (does not parse, or no key the replay held signed it)
+	ignored    []int64                      // updates whose removals could not be verified either
+	nextDue    time.Time                    // the earliest notBefore still ahead
+	applied    int64                        // the highest serial applied now
 }
 
-func replayChain(cfgKeys map[string]ed25519.PublicKey, rows []trustRow, now time.Time) replay {
+// MaxAhead bounds how far ahead of now an uploaded update's notBefore may be.
+const MaxAhead = 7 * 24 * time.Hour
+
+// stripped is st without the keys in drop (configured once, not configured now): they never sign or count.
+func stripped(st trustupdate.State, drop map[string]bool) trustupdate.State {
+	if len(drop) == 0 {
+		return st
+	}
+	var keys []trustupdate.Key
+	for _, k := range st.Keys {
+		if !drop[k.KeyID] {
+			keys = append(keys, k)
+		}
+	}
+	st.Keys = keys
+	return st
+}
+
+// validRemover: u is signed by enough keys of st (its removals may apply even where its adds may not).
+func validRemover(u *trustupdate.Update, st trustupdate.State) bool {
+	signers, err := u.Signers(trustupdate.KeyMap(st.Keys))
+	return err == nil && len(signers) >= max(st.Threshold, 1)
+}
+
+// replayChain replays rows from cfgKeys. drop are keys configured once and not now: they are taken out of the
+// state before every step. Rows at or below appliedBefore were applied already: never pending again (a clock
+// moved back).
+func replayChain(cfgKeys map[string]ed25519.PublicKey, drop map[string]bool, rows []trustRow, now time.Time, appliedBefore int64) replay {
 	sort.Slice(rows, func(i, j int) bool { return rows[i].serial < rows[j].serial })
 	st := trustupdate.State{Keys: toKeys(cfgKeys)}
-	rp := replay{full: st, added: map[string]bool{}}
+	rp := replay{full: st}
+	// raw is the chain as stored, without taking dropped keys out: it only decides whose removals count, so a key
+	// dropped from the configuration can never bring back a key it had removed (removals only take trust away).
+	raw := st
 	effState, pending := st, false
 	removedLater := map[string]bool{}
 	for _, r := range rows {
 		u, err := trustupdate.Parse([]byte(r.doc))
-		if rp.stop == "" {
-			if err == nil {
-				var next trustupdate.State
-				var ch trustupdate.Change
-				next, ch, err = trustupdate.Apply(rp.full, u, u.NotBefore) // as of its own time: it was checked when stored
-				if err == nil {
-					rp.full = next
-					for _, id := range ch.Added {
-						rp.added[id] = true
-					}
-					for _, id := range ch.Removed {
-						delete(rp.added, id)
-					}
-					if !pending && !now.Add(trustupdate.ClockSkew).Before(u.NotBefore) {
-						effState = next
-					} else { // not due yet: neither it nor anything after it applies now
-						pending = true
-						if rp.nextDue.IsZero() || u.NotBefore.Before(rp.nextDue) {
-							rp.nextDue = u.NotBefore
-						}
-					}
-					continue
-				}
-				rp.stop, rp.stopAt = fmt.Sprintf("stored trust update %d does not apply (%v)", r.serial, err), r.serial
+		if err != nil {
+			if rp.stop == "" {
+				rp.stop, rp.stopAt, rp.stopDamage = fmt.Sprintf("stored trust update %d does not parse (%v)", r.serial, err), r.serial, true
 			} else {
-				rp.stop, rp.stopAt = fmt.Sprintf("stored trust update %d does not parse (%v)", r.serial, err), r.serial
+				rp.ignored = append(rp.ignored, r.serial)
 			}
 			continue
 		}
-		// after the stop: removals count only when validly signed against the state at the stop
-		if err == nil {
-			if signers, serr := u.Signers(trustupdate.KeyMap(rp.full.Keys)); serr == nil && len(signers) >= max(rp.full.Threshold, 1) {
+		rawOK := false
+		if next, _, rerr := trustupdate.Apply(raw, u, u.NotBefore); rerr == nil {
+			raw, rawOK = next, true
+		} else if validRemover(u, raw) { // e.g. its adds would exceed limits: its removals still count
+			rawOK = true
+		}
+		if rp.stop != "" { // after the stop: removals only, when validly signed against the stored chain at that point
+			if rawOK {
 				for _, id := range u.Remove {
 					removedLater[id] = true
 				}
-				continue
+			} else {
+				rp.ignored = append(rp.ignored, r.serial)
+			}
+			continue
+		}
+		due := r.serial <= appliedBefore || !now.Add(trustupdate.ClockSkew).Before(u.NotBefore)
+		if pending && due && rawOK { // past a pending update: removals now, adds wait
+			for _, id := range u.Remove {
+				removedLater[id] = true
 			}
 		}
-		rp.ignored = append(rp.ignored, r.serial)
+		next, _, aerr := trustupdate.Apply(stripped(rp.full, drop), u, u.NotBefore) // as of its own time: it was checked when stored
+		if aerr != nil {
+			byDropped := false // signed by a key the configuration dropped: the stop is the configuration's doing
+			for _, id := range u.SignerIDs() {
+				byDropped = byDropped || drop[id]
+			}
+			rp.stop, rp.stopAt = fmt.Sprintf("stored trust update %d does not apply (%v)", r.serial, aerr), r.serial
+			rp.stopDamage = !rawOK && !byDropped // no key the stored chain held signed it: a damaged row
+			if rawOK {
+				for _, id := range u.Remove {
+					removedLater[id] = true
+				}
+			}
+			continue
+		}
+		rp.full = stripped(next, drop)
+		if !pending && due {
+			effState, rp.applied = rp.full, r.serial
+			continue
+		}
+		pending = true // not due yet: its adds, and those of every later update, wait
+		if !due && (rp.nextDue.IsZero() || u.NotBefore.Before(rp.nextDue)) {
+			rp.nextDue = u.NotBefore
+		}
 	}
 	rp.eff = trustupdate.KeyMap(effState.Keys)
 	for id := range removedLater {
@@ -141,10 +189,40 @@ func replayChain(cfgKeys map[string]ed25519.PublicKey, rows []trustRow, now time
 	return rp
 }
 
-// configuredRecord reads (or, at first start, writes) the keys ever configured. ok is false when the record is
-// lost or unreadable while the chain has rows: then no chain-added key may be trusted.
-func (s *Server) configuredRecord(haveRows bool) (ever map[string]bool, ok bool, problem string) {
+// timerDelay is how long to wait before refreshing for an update due at due: at most a day (then the timer is
+// armed again), never zero or negative.
+func timerDelay(due, now time.Time) time.Duration {
+	d := due.Sub(now) + time.Second
+	if d <= 0 {
+		slog.Warn("trust update due in the past still pending; checking again in a minute", "notBefore", due)
+		d = time.Minute
+	}
+	return min(d, 24*time.Hour)
+}
+
+func (s *Server) recordMarker() string {
+	if s.cfg.DataDir == "" {
+		return ""
+	}
+	return filepath.Join(s.cfg.DataDir, "trust-record-initialised")
+}
+
+// recordState is how the record of configured keys stands.
+type recordState int
+
+const (
+	recordOK      recordState = iota
+	recordMissing             // initialised once (marker present), the row is gone now
+	recordBad                 // the row cannot be read or parsed
+)
+
+// configuredRecord reads the record of keys ever configured. The first start of this version (no marker, no record)
+// initialises it from the configuration and writes the marker in the data directory, outside the database.
+func (s *Server) configuredRecord() (ever map[string]bool, state recordState, problem string) {
 	ever = map[string]bool{}
+	marker := s.recordMarker()
+	_, merr := os.Stat(marker)
+	hasMarker := marker != "" && merr == nil
 	v, found, err := s.st.LookupMeta(metaConfigured)
 	var rec struct {
 		V          int      `json:"v"`
@@ -152,12 +230,12 @@ func (s *Server) configuredRecord(haveRows bool) (ever map[string]bool, ok bool,
 	}
 	switch {
 	case err != nil:
-		return nil, false, "the record of configured publisher keys cannot be read (" + err.Error() + "): keys added by trust updates are not trusted"
-	case !found && haveRows:
-		return nil, false, "the record of configured publisher keys is missing while the trust chain has updates: keys added by trust updates are not trusted (POST /v1/admin/trust/repair with resetConfiguredRecord to start a new one)"
+		return nil, recordBad, "the record of configured publisher keys cannot be read (" + err.Error() + "): keys added by trust updates are not trusted"
+	case !found && hasMarker:
+		return nil, recordMissing, "the record of configured publisher keys is missing: keys added by trust updates are not trusted (POST /v1/admin/trust/repair with resetConfiguredRecord to start a new one)"
 	case found:
 		if err := json.Unmarshal([]byte(v), &rec); err != nil || rec.V != 1 {
-			return nil, false, "the record of configured publisher keys is unreadable: keys added by trust updates are not trusted"
+			return nil, recordBad, "the record of configured publisher keys is unreadable: keys added by trust updates are not trusted"
 		}
 	}
 	for _, id := range rec.Configured {
@@ -171,10 +249,15 @@ func (s *Server) configuredRecord(haveRows bool) (ever map[string]bool, ok bool,
 	}
 	if changed {
 		if err := s.writeConfiguredRecord(ever); err != nil {
-			return nil, false, "cannot write the record of configured publisher keys (" + err.Error() + "): keys added by trust updates are not trusted"
+			return nil, recordBad, "cannot write the record of configured publisher keys (" + err.Error() + "): keys added by trust updates are not trusted"
 		}
 	}
-	return ever, true, ""
+	if marker != "" && !hasMarker {
+		if err := os.WriteFile(marker, []byte("the record of configured publisher keys is in the database (meta "+metaConfigured+")\n"), 0o640); err != nil {
+			slog.Warn("cannot write the trust record marker", "path", marker, "err", err)
+		}
+	}
+	return ever, recordOK, ""
 }
 
 func (s *Server) writeConfiguredRecord(ever map[string]bool) error {
@@ -186,6 +269,8 @@ func (s *Server) writeConfiguredRecord(ever map[string]bool) error {
 	b, _ := json.Marshal(map[string]any{"v": 1, "configured": ids})
 	return s.st.SetMeta(metaConfigured, string(b))
 }
+
+const metaApplied = "trust_applied_serial"
 
 // refreshTrust recomputes the effective set and makes s.keys hold it. It returns the keys newly removed.
 func (s *Server) refreshTrust() []string {
@@ -203,23 +288,35 @@ func (s *Server) refreshTrust() []string {
 	for _, r := range stored {
 		rows = append(rows, trustRow{serial: r.Serial, doc: r.Doc})
 	}
-	now := time.Now()
-	rp := replayChain(s.cfgKeys, rows, now)
-	ever, recOK, recProblem := s.configuredRecord(len(rows) > 0)
-	drop := func(m map[string]ed25519.PublicKey) map[string]ed25519.PublicKey {
-		for id := range m {
-			switch {
-			case s.cfgKeys[id] != nil:
-			case !recOK: // the record is lost: only configured keys
-				delete(m, id)
-			case ever[id]: // configured once, removed from the configuration: final until configured again
-				delete(m, id)
+	ever, recState, recProblem := s.configuredRecord()
+	drop := map[string]bool{} // configured once, not configured now: never sign or count
+	for id := range ever {
+		if s.cfgKeys[id] == nil {
+			drop[id] = true
+		}
+	}
+	var appliedBefore int64
+	if v, _, err := s.st.LookupMeta(metaApplied); err == nil {
+		fmt.Sscan(v, &appliedBefore)
+	}
+	rp := replayChain(s.cfgKeys, drop, rows, time.Now(), appliedBefore)
+	if rp.applied > appliedBefore {
+		if err := s.st.SetMeta(metaApplied, fmt.Sprint(rp.applied)); err != nil {
+			slog.Warn("cannot record the applied trust serial", "err", err)
+		}
+	}
+	only := func(m map[string]ed25519.PublicKey) map[string]ed25519.PublicKey {
+		if recState != recordOK { // the record is lost: only configured keys
+			for id := range m {
+				if s.cfgKeys[id] == nil {
+					delete(m, id)
+				}
 			}
 		}
 		return m
 	}
-	eff := drop(rp.eff)
-	rp.full.Keys = toKeys(drop(trustupdate.KeyMap(rp.full.Keys)))
+	eff := only(rp.eff)
+	rp.full.Keys = toKeys(only(trustupdate.KeyMap(rp.full.Keys)))
 	var problems []string
 	if rp.stop != "" {
 		problems = append(problems, rp.stop+": no key it or a later update adds is trusted")
@@ -236,13 +333,13 @@ func (s *Server) refreshTrust() []string {
 	}
 	s.trust.mu.Lock()
 	s.trust.chainErr, s.trust.broken, s.trust.full = chainErr, rp.stop != "", rp.full
-	s.trust.stopAt, s.trust.recLost = rp.stopAt, !recOK
+	s.trust.stopAt, s.trust.stopDamage, s.trust.stop, s.trust.rec = rp.stopAt, rp.stopDamage, rp.stop, recState
 	if s.trust.timer != nil {
 		s.trust.timer.Stop()
 		s.trust.timer = nil
 	}
-	if !rp.nextDue.IsZero() { // an update whose notBefore is still ahead: apply it then
-		s.trust.timer = time.AfterFunc(time.Until(rp.nextDue)+time.Second, func() {
+	if !rp.nextDue.IsZero() { // an update whose notBefore is still ahead: check again then (at most a day later)
+		s.trust.timer = time.AfterFunc(timerDelay(rp.nextDue, time.Now()), func() {
 			if s.ctx.Err() != nil {
 				return
 			}
@@ -257,6 +354,26 @@ func (s *Server) refreshTrust() []string {
 		s.rels.Flush() // cached releases are verified again against the new set
 	}
 	return s.recordTrust(before, eff)
+}
+
+// chainAddedIfReset lists the keys a reset of the record would trust (the chain adds them, they are not configured).
+func (s *Server) chainAddedIfReset() []string {
+	stored, err := s.st.TrustUpdates()
+	if err != nil {
+		return nil
+	}
+	var rows []trustRow
+	for _, r := range stored {
+		rows = append(rows, trustRow{serial: r.Serial, doc: r.Doc})
+	}
+	rp := replayChain(s.cfgKeys, nil, rows, time.Now(), 0)
+	var out []string
+	for _, id := range sortedIDs(rp.eff) {
+		if s.cfgKeys[id] == nil {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func sortedIDs(m map[string]ed25519.PublicKey) []string {

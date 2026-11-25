@@ -74,6 +74,9 @@ func (s *Server) addTrustUpdate(body []byte) (*trustupdate.Update, int, error) {
 	if broken {
 		return nil, 0, fmt.Errorf("%w: the stored chain is broken (%s); repair it first (POST /v1/admin/trust/repair)", trustupdate.ErrGap, why)
 	}
+	if u.NotBefore.After(time.Now().Add(MaxAhead)) {
+		return nil, 0, fmt.Errorf("%w: notBefore %s is more than %s ahead", trustupdate.ErrInvalid, u.NotBefore.Format(trustupdate.TimeLayout), MaxAhead)
+	}
 	at := time.Now()
 	if at.Before(u.NotBefore) {
 		at = u.NotBefore // stored ahead of its time; the hub, like nodes, applies it from notBefore on
@@ -169,18 +172,25 @@ func (s *Server) adminTrustRepair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.trust.mu.RLock()
-	stopAt, recLost := s.trust.stopAt, s.trust.recLost
+	stopAt, damage, stop, rec := s.trust.stopAt, s.trust.stopDamage, s.trust.stop, s.trust.rec
 	s.trust.mu.RUnlock()
 	switch {
 	case req.FromSerial > 0 && stopAt == 0:
 		apierr.Write(w, apierr.Conflict, "the stored trust chain replays cleanly: there is nothing to repair")
 		return
+	case req.FromSerial > 0 && !damage: // validly signed, refused only because of the configuration: fix that instead
+		apierr.Write(w, apierr.Conflict, "the chain stops at a validly signed update ("+stop+"); fix the configured publisher keys instead of deleting it")
+		return
 	case req.FromSerial > 0 && req.FromSerial < stopAt:
 		apierr.Write(w, apierr.Conflict, fmt.Sprintf("the chain stops at serial %d: only updates from there on can be deleted", stopAt))
 		return
-	case req.ResetConfiguredRecord && !recLost:
-		apierr.Write(w, apierr.Conflict, "the record of configured publisher keys is readable: it is not reset")
+	case req.ResetConfiguredRecord && rec != recordMissing:
+		apierr.Write(w, apierr.Conflict, "the record of configured publisher keys is not missing (it is readable, or cannot be read: fix the database instead): it is not reset")
 		return
+	}
+	var willTrust []string
+	if req.ResetConfiguredRecord {
+		willTrust = s.chainAddedIfReset()
 	}
 	audit := func(what string) {
 		s.st.Record(store.Entry{Time: time.Now().UTC(), Key: "admin", IP: info(r).ip, Method: "TRUST-REPAIR", Endpoint: what, Status: 200})
@@ -210,7 +220,8 @@ func (s *Server) adminTrustRepair(w http.ResponseWriter, r *http.Request) {
 	}
 	s.refreshTrust()
 	s.pushTrustAll()
-	writeJSON(w, 200, map[string]any{"deleted": deleted, "trustedKeys": s.keys.IDs(), "chainError": s.trustChainError()})
+	writeJSON(w, 200, map[string]any{"deleted": deleted, "trustedKeys": s.keys.IDs(), "chainError": s.trustChainError(),
+		"chainAddedKeysTrusted": willTrust})
 }
 
 // adminTrust serves /v1/admin/trust: GET the chain, POST a signed update.

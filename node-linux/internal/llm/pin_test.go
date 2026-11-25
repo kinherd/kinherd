@@ -242,7 +242,7 @@ func TestVerifyPermissions(t *testing.T) {
 		t.Fatalf("own sticky world-writable directory: %v", err)
 	}
 	_ = os.Chmod(dir, 0o770) // a group-writable plugin directory: refused for first-use pins, a warning (once) with digests
-	_ = ForgetPins("m", pf) // nothing pinned yet
+	_ = ForgetPins("m", pf)  // nothing pinned yet
 	if _, _, _, err := Verify(c, bin, pf, quiet()); !isRefused(err) {
 		t.Fatalf("own group-writable directory, first use: %v", err)
 	}

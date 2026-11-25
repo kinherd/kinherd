@@ -23,7 +23,7 @@ const (
 	DefaultPerBuyerCache   = 1024             // bundles kept per node connection
 	DefaultPerBuyerTimeout = 3 * time.Second  // how long a first run waits for the node's answer
 	maxBuyerFetches        = 64               // jobKeyFor frames waiting for an answer, per node
-	maxBuyerSends          = 16               // jobKeyFor frames being written at once, all nodes together
+	maxBuyerSends          = 2                // jobKeyFor frames being written at once, per node (so all nodes: 2 × nodes.maxNodes)
 	buyerRefresh           = 24 * time.Hour   // ask again when the cached bundle has less than this left
 	buyerMissFor           = 30 * time.Second // after a failed request, the same buyer and node are not asked again for this long
 )
@@ -36,6 +36,7 @@ var (
 	ErrBuyerRefused  = errors.New("the node's per-buyer job key was refused")
 	ErrBuyerFailed   = errors.New("the node's per-buyer job key request failed a moment ago; not asked again yet")
 	errBuyerDetached = errors.New("the node disconnected")
+	errBuyerNoSlot   = errors.New("the node's earlier per-buyer job key requests are still being written")
 )
 
 // buyerKey is one buyer's proven bundle on one node connection: the current one and the one before it (routable
@@ -201,17 +202,30 @@ func (m *Manager) BuyerJobKey(ctx context.Context, name, buyer string) (*sealing
 	return nil, f.err
 }
 
-// sendFetch writes the jobKeyFor (at most maxBuyerSends at once over all nodes) and fails the fetch when no answer
-// comes within PerBuyerTimeout.
+// sendFetch writes the jobKeyFor, at most maxBuyerSends at once per node: a node that does not read its link only
+// delays its own requests, never another node's. The answer timeout starts once the frame has a slot; a request that
+// never got one fails without being remembered as the node's failure (errBuyerNoSlot).
 func (m *Manager) sendFetch(n *Node, ws frameSender, buyer string, f *buyerFetch) {
-	t := time.AfterFunc(m.perBuyerTimeout(), func() { m.endFetch(n, buyer, f, nil, ErrBuyerTimeout) })
-	go func() { <-f.done; t.Stop() }()
+	m.mu.Lock()
+	if n.sendSlots == nil {
+		n.sendSlots = make(chan struct{}, maxBuyerSends)
+	}
+	slots := n.sendSlots
+	m.mu.Unlock()
+	wait := time.NewTimer(m.perBuyerTimeout())
 	select {
-	case m.sendSem <- struct{}{}:
+	case slots <- struct{}{}:
+		wait.Stop()
 	case <-f.done:
+		wait.Stop()
+		return
+	case <-wait.C:
+		m.endFetch(n, buyer, f, nil, errBuyerNoSlot)
 		return
 	}
-	defer func() { <-m.sendSem }()
+	defer func() { <-slots }()
+	t := time.AfterFunc(m.perBuyerTimeout(), func() { m.endFetch(n, buyer, f, nil, ErrBuyerTimeout) })
+	go func() { <-f.done; t.Stop() }()
 	frame, _ := json.Marshal(protocol.JobKeyFor{Type: protocol.TypeJobKeyFor, Buyer: buyer, Nonce: f.nonce})
 	sctx, cancel := context.WithTimeout(context.Background(), m.perBuyerTimeout())
 	err := ws.send(sctx, frame)
@@ -254,8 +268,8 @@ func (m *Manager) endFetch(n *Node, buyer string, f *buyerFetch, k *sealing.JobK
 	}
 	if k != nil {
 		m.storeBuyerKeyLocked(n, buyer, k)
-	} else if !errors.Is(err, errBuyerDetached) {
-		m.missLocked(n, buyer)
+	} else if !errors.Is(err, errBuyerDetached) && !errors.Is(err, errBuyerNoSlot) {
+		m.missLocked(n, buyer) // the node's own failure: a timeout or a refusal after its frame went out
 	}
 	f.key, f.err = k, err
 	close(f.done)

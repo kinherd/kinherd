@@ -9,6 +9,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -28,13 +30,21 @@ type buyerTransport struct {
 	mu     sync.Mutex
 	sent   []protocol.JobKeyFor
 	answer func(f protocol.JobKeyFor)
+	stuck  bool // writes block until their deadline (a node that does not read its link)
 }
 
 func (t *buyerTransport) run(context.Context, string, string, []byte) (Answer, error) {
 	return Answer{}, ErrTransport
 }
 func (t *buyerTransport) close(int, string) {}
-func (t *buyerTransport) send(_ context.Context, b []byte) error {
+func (t *buyerTransport) send(ctx context.Context, b []byte) error {
+	t.mu.Lock()
+	stuck := t.stuck
+	t.mu.Unlock()
+	if stuck {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	var f protocol.JobKeyFor
 	if err := json.Unmarshal(b, &f); err != nil {
 		return err
@@ -60,7 +70,9 @@ type pbNode struct {
 }
 
 // newPBNode attaches node "tv" with the per-buyer features, whose link answers like a correct node.
-func newPBNode(t *testing.T, m *Manager, features ...string) *pbNode {
+func newPBNode(t *testing.T, m *Manager, features ...string) *pbNode { return newPBNodeNamed(t, m, "tv", features...) }
+
+func newPBNodeNamed(t *testing.T, m *Manager, name string, features ...string) *pbNode {
 	t.Helper()
 	_, dev, _ := ed25519.GenerateKey(nil)
 	keys, err := sealing.NewBuyerKeys(dev.Seed(), m.Now(), m.Now, 0)
@@ -71,10 +83,10 @@ func newPBNode(t *testing.T, m *Manager, features ...string) *pbNode {
 		features = []string{protocol.FeatureSealAlias, protocol.FeaturePerBuyerKeys}
 	}
 	p := &pbNode{m: m, t: &buyerTransport{}, keys: keys, dev: dev}
-	p.n = &Node{Name: "tv", Source: SourceWebSocket, t: p.t, features: features}
+	p.n = &Node{Name: name, Source: SourceWebSocket, t: p.t, features: features}
 	p.t.answer = func(f protocol.JobKeyFor) { m.buyerJobKey(p.n, p.good(f)) }
 	m.mu.Lock()
-	m.nodes["tv"] = p.n
+	m.nodes[name] = p.n
 	m.mu.Unlock()
 	return p
 }
@@ -393,5 +405,43 @@ func TestBuyerKeyIgnoresOthersUnprovenKeys(t *testing.T) {
 	m.mu.Unlock()
 	if _, err := m.BuyerJobKey(context.Background(), "tv", pbA); err != nil {
 		t.Fatalf("blocked by another node's unproven bundle: %v", err)
+	}
+}
+
+// One seller's nodes that do not read their links never make another seller's responsive node time out or be
+// remembered as failed: send slots are per node, and a request that never got a slot is not a miss.
+func TestBuyerJobKeyNoCrossNodeStarvation(t *testing.T) {
+	m := pbManager()
+	m.PerBuyerTimeout = 300 * time.Millisecond
+	var stuck []*pbNode
+	for i := range 20 {
+		p := newPBNodeNamed(t, m, "slow"+strconv.Itoa(i))
+		p.t.stuck = true
+		stuck = append(stuck, p)
+	}
+	good := newPBNodeNamed(t, m, "good")
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	for _, p := range stuck {
+		for b := range 10 { // many more requests than the node's slots
+			wg.Add(1)
+			go func(name string, buyer string) { defer wg.Done(); _, _ = m.BuyerJobKey(ctx, name, buyer) }(p.n.Name, strings.Repeat(string(rune('a'+b)), 26))
+		}
+	}
+	time.Sleep(20 * time.Millisecond) // the stuck sends hold their slots now
+	start := time.Now()
+	if _, err := m.BuyerJobKey(ctx, "good", pbA); err != nil || time.Since(start) > 100*time.Millisecond {
+		t.Fatalf("a responsive node was delayed by others: %v after %s", err, time.Since(start))
+	}
+	wg.Wait()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(good.n.buyerMiss) != 0 {
+		t.Fatal("the responsive node got a miss")
+	}
+	for _, p := range stuck { // requests that went out and failed are misses; those that only waited for a slot are not
+		if n := len(p.n.buyerMiss); n < maxBuyerSends || n > 2*maxBuyerSends {
+			t.Fatalf("%s: %d misses of 10 requests, want %d…%d", p.n.Name, n, maxBuyerSends, 2*maxBuyerSends)
+		}
 	}
 }

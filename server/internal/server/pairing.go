@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -75,9 +76,14 @@ func certFileSHA256(path string) string {
 
 // publishersJSON lists the trusted publisher keys for nodes: [{keyId, publicKey}].
 func (s *Server) publishersJSON() []map[string]string {
-	pk := s.keys.PublicKeys()
+	pk := s.keys.PublicKeys() // one snapshot: the trusted set may change meanwhile (revoked.go)
+	ids := make([]string, 0, len(pk))
+	for id := range pk {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
 	out := make([]map[string]string, 0, len(pk))
-	for _, id := range s.keys.IDs() {
+	for _, id := range ids {
 		out = append(out, map[string]string{"keyId": id, "publicKey": pk[id]})
 	}
 	return out

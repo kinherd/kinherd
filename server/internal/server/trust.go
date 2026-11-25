@@ -68,14 +68,17 @@ func (s *Server) addTrustUpdate(body []byte) (*trustupdate.Update, int, error) {
 		return nil, 0, err
 	}
 	// what a node does with it: signers trusted now, threshold met (revoked.go replays the chain the same way)
-	if e := s.trustChainError(); e != "" {
-		return nil, 0, fmt.Errorf("%w: the stored chain is broken (%s); fix it before adding updates", trustupdate.ErrGap, e)
+	s.trust.mu.RLock()
+	broken, full, why := s.trust.broken, s.trust.full, s.trust.chainErr
+	s.trust.mu.RUnlock()
+	if broken {
+		return nil, 0, fmt.Errorf("%w: the stored chain is broken (%s); repair it first (POST /v1/admin/trust/repair)", trustupdate.ErrGap, why)
 	}
 	at := time.Now()
 	if at.Before(u.NotBefore) {
-		at = u.NotBefore // stored ahead of its time; it applies from notBefore on
+		at = u.NotBefore // stored ahead of its time; the hub, like nodes, applies it from notBefore on
 	}
-	if _, _, err := trustupdate.Apply(s.trustState(), u, at); err != nil {
+	if _, _, err := trustupdate.Apply(full, u, at); err != nil { // after every stored update, also those not due yet
 		return nil, 0, err
 	}
 	signers, _ := u.Signers(trustupdate.KeyMap(allKeys(chain, s.publishersKeys())))
@@ -141,6 +144,52 @@ func (s *Server) pushTrustAll() int {
 func (s *Server) onWelcome(n *nodes.Node) {
 	s.pushTrust(n)
 	s.pushRecipes(n)
+}
+
+// adminTrustRepair serves POST /v1/admin/trust/repair {"fromSerial": N, "resetConfiguredRecord": bool}: it deletes
+// the stored updates with serial ≥ N (a damaged chain) and/or starts a new record of configured keys from the
+// keys configured now. Both are logged; the request is in the audit log like every admin call.
+func (s *Server) adminTrustRepair(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		notAllowed(w, "POST", false)
+		return
+	}
+	body, ok := readBody(w, r, 4<<10, apierr.Write)
+	if !ok {
+		return
+	}
+	var req struct {
+		FromSerial            int64 `json:"fromSerial"`
+		ResetConfiguredRecord bool  `json:"resetConfiguredRecord"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil || req.FromSerial < 0 || (req.FromSerial == 0 && !req.ResetConfiguredRecord) {
+		apierr.Write(w, apierr.BadRequest, `body: {"fromSerial": <serial ≥ 1>} and/or {"resetConfiguredRecord": true}`)
+		return
+	}
+	var deleted int64
+	if req.FromSerial > 0 {
+		n, err := s.st.DeleteTrustUpdatesFrom(req.FromSerial)
+		if err != nil {
+			apierr.Write(w, apierr.Internal, "deleting trust updates failed")
+			return
+		}
+		deleted = n
+		slog.Warn("trust chain repaired: stored updates deleted", "fromSerial", req.FromSerial, "deleted", n)
+	}
+	if req.ResetConfiguredRecord {
+		ever := map[string]bool{}
+		for id := range s.cfgKeys {
+			ever[id] = true
+		}
+		if err := s.writeConfiguredRecord(ever); err != nil {
+			apierr.Write(w, apierr.Internal, "writing the record of configured keys failed")
+			return
+		}
+		slog.Warn("record of configured publisher keys started again from the configuration", "keys", strings.Join(sortedIDs(s.cfgKeys), ","))
+	}
+	s.refreshTrust()
+	s.pushTrustAll()
+	writeJSON(w, 200, map[string]any{"deleted": deleted, "trustedKeys": s.keys.IDs(), "chainError": s.trustChainError()})
 }
 
 // adminTrust serves /v1/admin/trust: GET the chain, POST a signed update.

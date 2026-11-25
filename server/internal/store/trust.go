@@ -61,3 +61,13 @@ func (s *Store) TrustUpdates() ([]TrustUpdate, error) {
 	}
 	return out, rows.Err()
 }
+
+// DeleteTrustUpdatesFrom deletes the stored updates with serial ≥ from (repairing a damaged chain); it returns how
+// many it deleted.
+func (s *Store) DeleteTrustUpdatesFrom(from int64) (int64, error) {
+	r, err := s.db.Exec(`DELETE FROM trust_updates WHERE serial >= ?`, from)
+	if err != nil {
+		return 0, err
+	}
+	return r.RowsAffected()
+}

@@ -85,7 +85,7 @@ func TestRemovedPublisherKeyIsNotOffered(t *testing.T) {
 	if !e.srv.keyRevoked(oldID) || e.srv.keyRevoked(keepID) {
 		t.Fatalf("revoked: old %v keep %v", e.srv.keyRevoked(oldID), e.srv.keyRevoked(keepID))
 	}
-	if r := e.do("GET", "/v1/packages/pkg-old/1/model.tflite", node, nil); r.status != 403 || !strings.Contains(string(r.body), "no longer trusts") {
+	if r := e.do("GET", "/v1/packages/pkg-old/1/model.tflite", node, nil); r.status != 403 || !strings.Contains(string(r.body), "not signed by a publisher key this hub trusts") {
 		t.Errorf("download of a removed key's package: %d %s", r.status, r.body)
 	}
 	if get("pkg-keep") != 200 {

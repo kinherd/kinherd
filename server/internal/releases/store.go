@@ -41,6 +41,7 @@ type Release struct {
 	Size       int64     `json:"size"`
 	raw        []byte
 	manStat    os.FileInfo // release.json when it was verified: a change on disk forces a new verification
+	sumsBy     []string    // the trusted signers of SHA256SUMS.sig when it was verified (none: no signed SHA256SUMS)
 }
 
 // Raw is release.json exactly as signed.
@@ -335,10 +336,10 @@ func (s *Store) get(release string) (*Release, error) {
 	}
 	dir := filepath.Join(s.dir, release)
 	if r, ok := s.cache[release]; ok {
-		if fi, err := os.Lstat(filepath.Join(dir, ManifestName)); err == nil && sameStat(fi, r.manStat) {
+		if fi, err := os.Lstat(filepath.Join(dir, ManifestName)); err == nil && sameStat(fi, r.manStat) && s.trustedNow(r) {
 			return r, nil
 		}
-		delete(s.cache, release) // release.json changed (or vanished) since it was verified: verify it again
+		delete(s.cache, release) // release.json changed (or vanished), or a signer is no longer trusted: verify it again
 	}
 	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
 		return nil, ErrNotFound
@@ -360,6 +361,18 @@ func (s *Store) get(release string) (*Release, error) {
 		return nil, fmt.Errorf("releases: %s: the manifest names release %s", release, m.Release)
 	}
 	r := &Release{Manifest: *m, KeyID: kid, raw: raw, manStat: fi}
+	if _, ok := m.Artifact(SumsSigName); ok { // a signed SHA256SUMS must still verify with a trusted key
+		sums, err1 := os.ReadFile(filepath.Join(dir, SumsName))
+		sig, err2 := os.ReadFile(filepath.Join(dir, SumsSigName))
+		if err1 != nil || err2 != nil {
+			return nil, fmt.Errorf("releases: %s: %w", release, ErrTampered)
+		}
+		by, err := VerifySums(s.keys, m, sums, sig)
+		if err != nil {
+			return nil, fmt.Errorf("releases: %s: %w", release, err)
+		}
+		r.sumsBy = by
+	}
 	if b, err := os.ReadFile(filepath.Join(dir, indexName)); err == nil {
 		var idx struct {
 			UploadedAt time.Time `json:"uploadedAt"`
@@ -372,6 +385,29 @@ func (s *Store) get(release string) (*Release, error) {
 	}
 	s.cache[release] = r
 	return r, nil
+}
+
+// trustedNow: the manifest's signer, and (with a signed SHA256SUMS) one of its signers, are trusted now.
+func (s *Store) trustedNow(r *Release) bool {
+	if !s.keys.Has(r.KeyID) {
+		return false
+	}
+	if _, ok := r.Artifact(SumsSigName); !ok {
+		return true
+	}
+	for _, id := range r.sumsBy {
+		if s.keys.Has(id) {
+			return true
+		}
+	}
+	return false
+}
+
+// Flush forgets every cached verification (the trusted keys changed).
+func (s *Store) Flush() {
+	s.mu.Lock()
+	s.cache = map[string]*Release{}
+	s.mu.Unlock()
 }
 
 func sameStat(a, b os.FileInfo) bool {

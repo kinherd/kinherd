@@ -10,7 +10,7 @@
   <tbody>{{range .Packages}}
     <tr><td><strong>{{.ID}}</strong>{{with .Name}}<br><span class="muted small">{{.}}</span>{{end}}</td><td>{{.Version}}</td><td>{{.Task}}</td>
     <td>{{range .Files}}<code>{{.Name}}</code> <span class="muted small" title="sha256 {{.SHA256}}">{{bytes .Size}}</span><br>{{end}}</td>
-    <td class="num">{{bytes .Size}}</td><td><code>{{.KeyID}}</code>{{if index $.Revoked .KeyID}}<br><span class="badge fails" title="the hub does not trust this publisher key (removed by a trust update or from the configuration, or never trusted); the package is kept but nodes cannot download it">key not trusted · not offered</span>{{end}}</td><td class="nowrap">{{date .UploadedAt}}</td>
+    <td class="num">{{bytes .Size}}</td><td><code>{{.KeyID}}</code>{{if index $.Revoked (printf "%s@%s" .ID .Version)}}<br><span class="badge fails" title="the hub does not trust this publisher key (removed by a trust update or from the configuration, or never trusted); the package is kept but nodes cannot download it">key not trusted · not offered</span>{{end}}</td><td class="nowrap">{{date .UploadedAt}}</td>
     <td><form method="post" action="/admin/packages/{{.ID}}/{{.Version}}/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="danger small">Delete</button></form></td></tr>
   {{else}}<tr><td colspan="8" class="muted">No packages yet.</td></tr>{{end}}</tbody>
 </table></div>

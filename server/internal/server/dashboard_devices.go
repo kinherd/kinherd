@@ -190,7 +190,7 @@ func (d *dashboard) packagesPage(w http.ResponseWriter, r *http.Request, data ma
 	if err != nil {
 		data["Error"] = err.Error()
 	}
-	data["Packages"], data["Keys"], data["Revoked"] = list, d.s.keys.IDs(), d.s.revokedIDs()
+	data["Packages"], data["Keys"], data["Revoked"] = list, d.s.keys.IDs(), d.s.revokedPackages()
 	d.render(w, "packages", data)
 }
 

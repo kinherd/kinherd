@@ -32,7 +32,7 @@ func (s *Server) pkgJSON(p *packages.Package) packageJSON {
 	for _, f := range p.Files {
 		u[f.Name] = "/v1/packages/" + p.ID + "/" + url.PathEscape(p.Version) + "/" + f.Name
 	}
-	return packageJSON{Package: p, URLs: u, Revoked: s.keyRevoked(p.KeyID)}
+	return packageJSON{Package: p, URLs: u, Revoked: !s.packageTrusted(p)}
 }
 
 // longTransfer lifts the HTTP server's read/write deadlines for one large upload or download.
@@ -93,8 +93,13 @@ func (s *Server) packagesAPI(w http.ResponseWriter, r *http.Request, kind string
 		apierr.Write(w, apierr.Forbidden, "package files are served to node keys only")
 		return
 	}
-	if p, err := st.Get(id, version); err == nil && s.keyRevoked(p.KeyID) {
-		apierr.Write(w, apierr.Forbidden, "package "+id+" "+version+" is signed by publisher key "+p.KeyID+", which this hub no longer trusts")
+	p, err := st.Get(id, version)
+	if err != nil {
+		apierr.Write(w, apierr.NotFound, "no package "+id+" "+version)
+		return
+	}
+	if _, kid, err := packages.Verify(s.keys, p.Manifest); err != nil { // the signer of the verified manifest, trusted now
+		apierr.Write(w, apierr.Forbidden, "package "+id+" "+version+" is not signed by a publisher key this hub trusts ("+kid+")")
 		return
 	}
 	fh, f, err := st.Open(id, version, parts[2])

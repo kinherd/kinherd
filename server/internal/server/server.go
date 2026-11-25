@@ -71,6 +71,7 @@ type Server struct {
 	keys        *signing.Keyring             // trusted publisher keys (recipes, package manifests)
 	cfgKeys     map[string]ed25519.PublicKey // configured publisher keys; s.keys is the effective set (revoked.go)
 	trust       trustStatus
+	trustMu     sync.Mutex      // one refreshTrust at a time
 	pkgs        *packages.Store // nil when the package directory cannot be used
 	rels        *releases.Store // node installs and updates (releases.go); nil when unusable
 	recipeCache recipeCache

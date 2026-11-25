@@ -28,6 +28,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -226,7 +227,13 @@ func (s *Server) installScript(lan bool) http.HandlerFunc {
 			apierr.Write(w, apierr.Internal, "install.sh of "+rel.Release+" does not match its signed manifest; not served")
 			return
 		}
-		d := releases.InstallerDefaults{Release: rel.Release, Publishers: s.keys.IDs(), PublisherKeys: s.keys.PublicKeys()}
+		pk := s.keys.PublicKeys() // one snapshot of the trusted set for the whole script
+		ids := make([]string, 0, len(pk))
+		for id := range pk {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		d := releases.InstallerDefaults{Release: rel.Release, Publishers: ids, PublisherKeys: pk}
 		if lan {
 			d.Hub, d.CertSHA256 = s.lanBase(r)
 		} else {

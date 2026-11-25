@@ -64,6 +64,10 @@ func LoadTrust(p config.Paths, creds *config.Credentials, log *slog.Logger) trus
 func ApplyTrust(p config.Paths, creds *config.Credentials, raws []json.RawMessage, now time.Time, log *slog.Logger) (trust.State, bool, error) {
 	trustMu.Lock()
 	defer trustMu.Unlock()
+	return applyTrustLocked(p, creds, raws, now, log)
+}
+
+func applyTrustLocked(p config.Paths, creds *config.Credentials, raws []json.RawMessage, now time.Time, log *slog.Logger) (trust.State, bool, error) {
 	st := LoadTrust(p, creds, log)
 	var us []*trust.Update
 	for i, raw := range raws {
@@ -110,26 +114,35 @@ func (n *Node) onTrust(data []byte) {
 		n.Log.Warn("bad trust frame", "err", err)
 		return
 	}
-	st, changed, err := ApplyTrust(n.Paths, n.Creds, f.Updates, time.Now(), n.Log)
+	trustMu.Lock() // saved, then trusted: under one lock with reloadTrust
+	st, changed, err := applyTrustLocked(n.Paths, n.Creds, f.Updates, time.Now(), n.Log)
+	if err == nil && changed {
+		err = n.setKeysLocked(st)
+	}
+	trustMu.Unlock()
 	if err != nil {
 		n.Log.Error("trust update not applied", "err", err)
 		return
 	}
 	if changed {
-		n.trustChanged(st.Keys)
+		n.enforceChanged()
 	}
 }
 
-// trustChanged makes keys the trusted set and enforces it. A removed key's packages stop serving at once
-// (servable); unloading and quarantine wait for a recipe install that is running (enforceMu).
-func (n *Node) trustChanged(keys []trust.Key) {
-	if err := n.Keys.Replace(keys); err != nil {
-		n.Log.Error("trust update not applied", "err", err)
-		return
+// setKeysLocked makes st the keyring (trustMu held).
+func (n *Node) setKeysLocked(st trust.State) error {
+	if err := n.Keys.Replace(st.Keys); err != nil {
+		return err
 	}
 	n.mu.Lock()
-	n.trustStamp = trustStamp(n.Paths)
+	n.trustSerial, n.trustStamp = st.Serial, trustStamp(n.Paths)
 	n.mu.Unlock()
+	return nil
+}
+
+// enforceChanged enforces a new keyring. A removed key's packages stop serving at once (servable); unloading and
+// quarantine wait for a recipe install that is running (enforceMu).
+func (n *Node) enforceChanged() {
 	if n.link != nil {
 		n.link.Nudge()
 	}
@@ -151,29 +164,44 @@ func trustStamp(p config.Paths) string {
 }
 
 // reloadTrust re-reads trust.json when it changed on disk (a local edit) and applies a different key set at once.
+// It holds trustMu across read, compare and replace, and refuses a key set older (lower serial) than the keyring's.
 func (n *Node) reloadTrust() {
+	trustMu.Lock()
 	stamp := trustStamp(n.Paths)
 	n.mu.Lock()
-	same := stamp == n.trustStamp
+	same, serial := stamp == n.trustStamp, n.trustSerial
 	n.trustStamp = stamp
 	n.mu.Unlock()
 	if same {
+		trustMu.Unlock()
 		return
 	}
-	keys := LoadTrust(n.Paths, n.Creds, n.Log).Keys
-	want := keyIDs(keys)
+	st := LoadTrust(n.Paths, n.Creds, n.Log)
+	want := keyIDs(st.Keys)
 	sort.Strings(want)
-	if strings.Join(want, ",") == strings.Join(n.Keys.IDs(), ",") {
+	switch {
+	case st.Serial < serial:
+		trustMu.Unlock()
+		n.Log.Warn("trust.json changed on disk to an older trust update serial; ignored", "serial", st.Serial, "applied", serial)
+		return
+	case strings.Join(want, ",") == strings.Join(n.Keys.IDs(), ","):
+		trustMu.Unlock()
+		return
+	}
+	err := n.setKeysLocked(st)
+	trustMu.Unlock()
+	if err != nil {
+		n.Log.Error("trust.json changed on disk but cannot be used", "err", err)
 		return
 	}
 	n.Log.Info("trust.json changed on disk; publisher keys reloaded", "trusted", strings.Join(want, ","))
-	n.trustChanged(keys)
+	n.enforceChanged()
 }
 
-// trustedKeys is what New starts the keyring with.
-func trustedKeys(p config.Paths, creds *config.Credentials, log *slog.Logger) []trust.Key {
+// startTrust is what New starts the keyring with.
+func startTrust(p config.Paths, creds *config.Credentials, log *slog.Logger) trust.State {
 	if log == nil {
 		log = slog.Default()
 	}
-	return LoadTrust(p, creds, log).Keys
+	return LoadTrust(p, creds, log)
 }

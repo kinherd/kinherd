@@ -372,3 +372,30 @@ func TestOldRecipeStateWithoutSigner(t *testing.T) {
 		t.Errorf("tweaks = %v", o)
 	}
 }
+
+// A reload of trust.json racing a removing trust update never puts the removed key back.
+func TestTrustReloadRacesUpdate(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		n, _, _ := twoKeyNode(t)
+		a := pubKey(seedKey(1)).KeyID
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for j := 0; j < 50; j++ {
+				n.mu.Lock()
+				n.trustStamp = "stale" // as if trust.json changed on disk
+				n.mu.Unlock()
+				n.reloadTrust()
+			}
+		}()
+		removeA(t, n)
+		<-done
+		n.mu.Lock()
+		n.trustStamp = "stale"
+		n.mu.Unlock()
+		n.reloadTrust()
+		if n.Keys.Has(a) {
+			t.Fatalf("run %d: the removed key is trusted again: %v", i, n.Keys.IDs())
+		}
+	}
+}

@@ -79,8 +79,9 @@ type Node struct {
 	recipeSend func(any) error
 	quarFailed map[string]string // package dirs whose quarantine move failed: never loaded
 
-	enforceMu  sync.Mutex // serialises recipe installs with trust enforcement (quarantine.go)
-	trustStamp string     // trust.json size and mtime last applied (reloadTrust)
+	enforceMu   sync.Mutex // serialises recipe installs with trust enforcement (quarantine.go)
+	trustStamp  string     // trust.json size and mtime last applied (reloadTrust)
+	trustSerial int64      // the trust update serial the keyring holds
 
 	llms []*llm.Server // chat models (llama-server), in config order
 
@@ -92,13 +93,14 @@ type Node struct {
 
 // New prepares a node (packages are scanned in Load).
 func New(paths config.Paths, s config.Settings, creds *config.Credentials, log *slog.Logger, version string) (*Node, error) {
-	keys, err := trust.NewKeyring(trustedKeys(paths, creds, log))
+	ts := startTrust(paths, creds, log)
+	keys, err := trust.NewKeyring(ts.Keys)
 	if err != nil {
 		return nil, fmt.Errorf("trusted publishers: %w", err)
 	}
 	n := &Node{Paths: paths, Settings: s, Creds: creds, Keys: keys, Log: log, Version: version, slots: map[string]*slot{},
 		rejected: map[string]string{}, quarFailed: map[string]string{}, started: time.Now()}
-	n.trustStamp = trustStamp(paths)
+	n.trustStamp, n.trustSerial = trustStamp(paths), ts.Serial
 	seen := map[string]bool{}
 	for _, c := range s.LLM {
 		if err := c.Check(); err != nil {

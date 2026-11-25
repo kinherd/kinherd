@@ -27,6 +27,7 @@ public final class RecipeStore {
     private final Map<String, Outcome> outcomes = new LinkedHashMap<>();
     private final Map<String, ModelTweaks> tweaks = new LinkedHashMap<>();
     private final Map<String, String> tweakSigners = new LinkedHashMap<>(); // model id → the recipe's publisher key
+    private final Map<String, String> tweakRecipes = new LinkedHashMap<>(); // model id → the recipe id that set them
 
     /** Outcome status of a recipe whose publisher key is no longer trusted. */
     public static final String REVOKED = "revoked";
@@ -63,6 +64,8 @@ public final class RecipeStore {
             }
             JSONObject ts = o.optJSONObject("tweakSigners");
             if (ts != null) for (Iterator<String> it = ts.keys(); it.hasNext(); ) { String k = it.next(); tweakSigners.put(k, ts.optString(k, "")); }
+            JSONObject tr = o.optJSONObject("tweakRecipes");
+            if (tr != null) for (Iterator<String> it = tr.keys(); it.hasNext(); ) { String k = it.next(); tweakRecipes.put(k, tr.optString(k, "")); }
         } catch (IOException | JSONException ignored) {
             // a corrupt file only means recipes are applied again
         }
@@ -135,10 +138,51 @@ public final class RecipeStore {
     public synchronized void putTweaks(String modelId, ModelTweaks t) { putTweaks(modelId, t, ""); }
 
     /** Sets a model's tweaks from a recipe signed by {@code signer} (a keyId). */
-    public synchronized void putTweaks(String modelId, ModelTweaks t, String signer) {
-        if (t == null || t.isEmpty()) { tweaks.remove(modelId); tweakSigners.remove(modelId); }
-        else { tweaks.put(modelId, t); tweakSigners.put(modelId, signer == null ? "" : signer); }
+    public synchronized void putTweaks(String modelId, ModelTweaks t, String signer) { putTweaks(modelId, t, signer, ""); }
+
+    /** Sets a model's tweaks from recipe {@code recipeId} signed by {@code signer}. */
+    public synchronized void putTweaks(String modelId, ModelTweaks t, String signer, String recipeId) {
+        if (t == null || t.isEmpty()) { tweaks.remove(modelId); tweakSigners.remove(modelId); tweakRecipes.remove(modelId); }
+        else { tweaks.put(modelId, t); tweakSigners.put(modelId, signer == null ? "" : signer); tweakRecipes.put(modelId, recipeId == null ? "" : recipeId); }
         save();
+    }
+
+    /** Notes prefix of an outcome a signed revocation list caused. */
+    public static final String REVOKED_BY_LIST = "revoked by list serial ";
+
+    /**
+     * Applies a signed revocation list (docs/REVOCATION.md): the outcome of a recipe it names becomes {@link #REVOKED}
+     * and the tweaks that recipe set are dropped (tweaks whose recipe is unknown are dropped too while any recipe is
+     * revoked); an outcome revoked by an earlier list that this one no longer names is forgotten, so the recipe applies
+     * again. Returns the forgotten recipe ids.
+     */
+    public synchronized java.util.List<String> dropRevoked(dev.kinherd.app.trust.RevocationList list, long nowMs) {
+        java.util.List<String> forgotten = new java.util.ArrayList<>();
+        if (list == null) return forgotten;
+        boolean changed = false;
+        java.util.Set<String> revoked = new java.util.HashSet<>();
+        for (Map.Entry<String, Outcome> e : new java.util.ArrayList<>(outcomes.entrySet())) {
+            Outcome o = e.getValue();
+            boolean named = list.recipeRevoked(e.getKey(), o.version);
+            if (named) revoked.add(e.getKey());
+            if (named && !(REVOKED.equals(o.status) && o.notes.startsWith(REVOKED_BY_LIST + list.serial))) {
+                outcomes.put(e.getKey(), new Outcome(o.version, REVOKED, REVOKED_BY_LIST + list.serial, nowMs, o.signer));
+                changed = true;
+            } else if (!named && REVOKED.equals(o.status) && o.notes.startsWith(REVOKED_BY_LIST)) {
+                outcomes.remove(e.getKey());
+                forgotten.add(e.getKey());
+                changed = true;
+            }
+        }
+        for (String model : new java.util.ArrayList<>(tweaks.keySet())) {
+            String rid = tweakRecipes.getOrDefault(model, "");
+            if (revoked.contains(rid) || (rid.isEmpty() && !revoked.isEmpty())) {
+                tweaks.remove(model); tweakSigners.remove(model); tweakRecipes.remove(model);
+                changed = true;
+            }
+        }
+        if (changed) save();
+        return forgotten;
     }
 
     private void save() {
@@ -151,11 +195,13 @@ public final class RecipeStore {
             for (Map.Entry<String, ModelTweaks> e : tweaks.entrySet()) tw.put(e.getKey(), e.getValue().toJson());
             JSONObject ts = new JSONObject();
             for (Map.Entry<String, String> e : tweakSigners.entrySet()) ts.put(e.getKey(), e.getValue());
+            JSONObject tr = new JSONObject();
+            for (Map.Entry<String, String> e : tweakRecipes.entrySet()) tr.put(e.getKey(), e.getValue());
             File dir = file.getAbsoluteFile().getParentFile();
             if (dir != null && !dir.isDirectory()) //noinspection ResultOfMethodCallIgnored
                 dir.mkdirs();
             File tmp = new File(file.getPath() + ".tmp");
-            Files.write(tmp.toPath(), new JSONObject().put("outcomes", oc).put("tweaks", tw).put("tweakSigners", ts).toString(2).getBytes(StandardCharsets.UTF_8));
+            Files.write(tmp.toPath(), new JSONObject().put("outcomes", oc).put("tweaks", tw).put("tweakSigners", ts).put("tweakRecipes", tr).toString(2).getBytes(StandardCharsets.UTF_8));
             Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException | JSONException ignored) {
             // best effort: state is also kept in memory for this process

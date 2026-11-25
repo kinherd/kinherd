@@ -44,13 +44,16 @@ public final class KeyQuarantine {
 
     private KeyQuarantine() {}
 
+    static final String KEY_REASON = "signed by a publisher key this node no longer trusts";
+
     /** One package in quarantine. */
     public static final class Entry {
-        public final String id, version, keyId;
+        public final String id, version, keyId, reason;
         public final long atMs;
         public final File dir;
-        Entry(String id, String version, String keyId, long atMs, File dir) {
-            this.id = id; this.version = version; this.keyId = keyId; this.atMs = atMs; this.dir = dir;
+        Entry(String id, String version, String keyId, long atMs, File dir) { this(id, version, keyId, atMs, dir, KEY_REASON); }
+        Entry(String id, String version, String keyId, long atMs, File dir, String reason) {
+            this.id = id; this.version = version; this.keyId = keyId; this.atMs = atMs; this.dir = dir; this.reason = reason == null ? KEY_REASON : reason;
         }
         @Override public String toString() { return id + "@" + version + " (key " + keyId + ")"; }
     }
@@ -128,6 +131,46 @@ public final class KeyQuarantine {
         return new Result(new LinkedHashSet<>(revoked.keySet()), moved, list(roots), errors, failed);
     }
 
+    /**
+     * Moves every package directory in the roots that {@code list} names (by directory name = id, the version its
+     * manifest claims and the manifest file's SHA-256, none verified) into the quarantine with reason
+     * "revoked by list serial N". Returns the moved packages, the whole quarantine and the failed moves.
+     */
+    public static Result enforceRevocations(dev.kinherd.app.trust.RevocationList list, long nowMs, File... roots) {
+        List<Entry> moved = new ArrayList<>();
+        List<String> errors = new ArrayList<>();
+        Map<String, String> failed = new LinkedHashMap<>();
+        String reason = "revoked by list serial " + (list == null ? 0 : list.serial);
+        if (list != null) for (File root : roots) {
+            File[] dirs = root == null ? null : root.listFiles(File::isDirectory);
+            if (dirs == null) continue;
+            Arrays.sort(dirs);
+            for (File d : dirs) {
+                if (d.getName().startsWith(".")) continue;
+                String[] claim = claimed(d);
+                if (!list.packageRevoked(d.getName(), claim[1], manifestSha256(d))) continue;
+                try { moved.add(quarantine(root, d, claim[1], claim[0], nowMs, reason)); }
+                catch (IOException e) {
+                    errors.add("model " + d.getName() + " could not be moved to quarantine: " + e.getMessage());
+                    failed.put(d.getName(), reason + "; moving it to quarantine failed: " + e.getMessage());
+                }
+            }
+        }
+        return new Result(new LinkedHashSet<>(), moved, list(roots), errors, failed);
+    }
+
+    /** SHA-256 (hex) of the manifest file in {@code dir}, "" when it cannot be read. */
+    public static String manifestSha256(File dir) {
+        try {
+            File mf = new File(dir, ModelRegistry.MANIFEST);
+            if (!mf.isFile() || mf.length() > 64 * 1024) return "";
+            byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(mf.toPath()));
+            StringBuilder b = new StringBuilder();
+            for (byte x : h) b.append(String.format("%02x", x));
+            return b.toString();
+        } catch (IOException | java.security.NoSuchAlgorithmException e) { return ""; }
+    }
+
     /** The keyId and version the manifest in {@code dir} claims (not verified); "" when unsigned or unreadable. */
     static String[] claimed(File dir) {
         try {
@@ -143,6 +186,10 @@ public final class KeyQuarantine {
     }
 
     static Entry quarantine(File root, File dir, String version, String keyId, long nowMs) throws IOException {
+        return quarantine(root, dir, version, keyId, nowMs, KEY_REASON);
+    }
+
+    static Entry quarantine(File root, File dir, String version, String keyId, long nowMs, String reason) throws IOException {
         if (!VERSION.matcher(version).matches()) version = "unknown"; // the manifest is not verified: never let it shape a path
         if (!ID.matcher(dir.getName()).matches() || !root.getCanonicalFile().equals(dir.getCanonicalFile().getParentFile()))
             throw new IOException(dir + " is not a package directory of " + root);
@@ -153,10 +200,10 @@ public final class KeyQuarantine {
         for (int i = 2; dst.exists(); i++) dst = new File(q, base + "-" + i);
         if (!q.getCanonicalFile().equals(dst.getCanonicalFile().getParentFile())) throw new IOException(dst + " is not inside " + q);
         Files.move(dir.toPath(), dst.toPath(), StandardCopyOption.ATOMIC_MOVE);
-        Entry e = new Entry(dir.getName(), version, keyId, nowMs, dst);
+        Entry e = new Entry(dir.getName(), version, keyId, nowMs, dst, reason);
         try {
             write(new File(dst, INFO), new JSONObject().put("id", e.id).put("version", version).put("keyId", keyId)
-                    .put("reason", "signed by a publisher key this node no longer trusts").put("at", Instant.ofEpochMilli(nowMs).toString()).toString(2));
+                    .put("reason", reason).put("at", Instant.ofEpochMilli(nowMs).toString()).toString(2));
         } catch (JSONException | IOException ignored) {
             // the move is what counts; list() falls back to the name and manifest
         }
@@ -176,7 +223,8 @@ public final class KeyQuarantine {
                 if (id.isEmpty()) id = d.getName().contains("@") ? d.getName().substring(0, d.getName().indexOf('@')) : d.getName();
                 long at = 0;
                 try { at = info == null ? 0 : Instant.parse(info.optString("at")).toEpochMilli(); } catch (RuntimeException ignored) {}
-                out.add(new Entry(id, info != null ? info.optString("version", claim[1]) : claim[1], info != null ? info.optString("keyId", claim[0]) : claim[0], at, d));
+                out.add(new Entry(id, info != null ? info.optString("version", claim[1]) : claim[1], info != null ? info.optString("keyId", claim[0]) : claim[0], at, d,
+                        info != null ? info.optString("reason", KEY_REASON) : KEY_REASON));
             }
         }
         out.sort((a, b) -> Long.compare(a.atMs, b.atMs));
@@ -185,6 +233,9 @@ public final class KeyQuarantine {
 
     /** The status-screen note for a quarantined package, in plain words. */
     public static String note(Entry e) {
+        if (e.reason.startsWith("revoked by list")) // a signed revocation list (docs/REVOCATION.md)
+            return "Model " + e.id + (e.version.isEmpty() ? "" : " " + e.version) + " was taken out of service: the publisher " + e.reason
+                    + ". It is kept aside (not deleted) in " + e.dir + ".";
         return "Model " + e.id + (e.version.isEmpty() ? "" : " " + e.version) + " was taken out of service: it was signed by publisher key "
                 + e.keyId + ", which this device no longer trusts. It is kept aside (not deleted) in " + e.dir
                 + "; install it again from the hub to use it.";

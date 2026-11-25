@@ -105,6 +105,15 @@ public final class HubLink {
          * {@code "hub-public"}, or null when unknown), for the dashboard's recent jobs.
          */
         default Answer run(String hubName, String model, String contentType, byte[] body, String path) { return run(hubName, model, contentType, body); }
+        /** The same, saying whether the job is for another owner (the run frame's {@code "otherOwner"}). */
+        default Answer run(String hubName, String model, String contentType, byte[] body, String path, boolean otherOwner) {
+            return run(hubName, model, contentType, body, path);
+        }
+        /**
+         * The hub accepted this node (a welcome; {@code publishesRevocations}: its {@code "revocations"}) or refused
+         * its key (HTTP 401/403, close 4401); {@code accepted} false then.
+         */
+        default void hubContact(boolean accepted, boolean publishesRevocations) {}
         /** Models for hello / heartbeat ({@link NodeProtocol#models}). */
         JSONArray models();
         /** Requests waiting in model queues. */
@@ -530,6 +539,7 @@ public final class HubLink {
             scheduleHeartbeat();
             scheduleFailback();
         }
+        try { backend.hubContact(true, w.revocations); } catch (RuntimeException ignored) {}
         if (approvedNow) try { backend.approved(); } catch (RuntimeException ignored) {}
         if (w.routesOnServing && !w.pending) {
             // the hello withheld the models while paused (the hub's kind was not known yet): this hub may have them
@@ -549,7 +559,11 @@ public final class HubLink {
         if (x != null) try { x.welcomed(this); } catch (RuntimeException ignored) {}
     }
 
+    /** Close code of a revoked node key. */
+    static final int CLOSE_REVOKED = 4401;
+
     private void onClosed(Socket s, int code, String reason) {
+        if (code == CLOSE_REVOKED) { synchronized (this) { if (s != socket) return; } try { backend.hubContact(false, false); } catch (RuntimeException ignored) {} }
         String msg = "hub closed the connection (" + code + (reason == null || reason.isEmpty() ? "" : " " + reason) + ")";
         boolean slow = code == CLOSE_BAD_HELLO || code == CLOSE_REPLACED || code == CLOSE_TOO_MANY;
         synchronized (this) {
@@ -569,6 +583,7 @@ public final class HubLink {
             welcomed = false;
             cancelTimers();
             boolean rejected = httpStatus == 401 || httpStatus == 403;
+            if (rejected) try { backend.hubContact(false, false); } catch (RuntimeException ignored) {}
             lastError = rejected ? "hub rejected the node token (HTTP " + httpStatus + ")"
                     : httpStatus > 0 ? "hub refused the connection (HTTP " + httpStatus + "): " + error : error;
             if (viaLan && lastError != null) lastError = "LAN " + active.url + ": " + lastError;
@@ -729,7 +744,7 @@ public final class HubLink {
         Answer a;
         try {
             a = dev.kinherd.app.sealing.Sealing.isContentType(r.contentType) ? runSealed(r, hn, path)
-                    : backend.run(hn, r.model, r.contentType, r.body, path);
+                    : backend.run(hn, r.model, r.contentType, r.body, path, r.otherOwner);
         } catch (RuntimeException e) {
             a = new Answer(500, null);
         }
@@ -752,7 +767,7 @@ public final class HubLink {
         String bound; // the one name the hub says this request is bound to, never a fallback (docs/E2E.md §3)
         synchronized (this) { bound = NodeProtocol.BIND_ALIAS.equals(r.bind) ? sealAlias : nodeName; } // no alias known: opens nothing
         dev.kinherd.app.sealing.NodeSealing.Inner inner = (ct, body) -> {
-            Answer a = backend.run(hn, r.model, ct, body, path);
+            Answer a = backend.run(hn, r.model, ct, body, path, r.otherOwner);
             return new dev.kinherd.app.sealing.NodeSealing.Result(a.status, a.json, a.retryAfter);
         };
         dev.kinherd.app.sealing.NodeSealing.Result res = r.buyer == null ? sealing.serve(bound, r.model, "", r.body, inner)

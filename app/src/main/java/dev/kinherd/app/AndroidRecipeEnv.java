@@ -83,7 +83,7 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
     }
 
     @Override public void saveTweaks(Recipe r, Recipe.ModelSpec m) {
-        manager.store().putTweaks(m.id, m.tweaks("recipe " + r.ref()), r.signedBy);
+        manager.store().putTweaks(m.id, m.tweaks("recipe " + r.ref()), r.signedBy, r.id);
     }
 
     @Override public String mergeConfig(Recipe r) throws Exception {

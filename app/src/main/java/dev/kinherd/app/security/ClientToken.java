@@ -25,7 +25,15 @@ public final class ClientToken {
 
     public ClientToken(String client, Set<String> models, int ratePerMinute) { this(client, models, ratePerMinute, false, false); }
 
+    /** When the token stops working (epoch ms; gateway.conf {@code "expiresAt"}), 0 = no expiry of its own. */
+    public final long expiresAtMs;
+
     public ClientToken(String client, Set<String> models, int ratePerMinute, boolean hub, boolean node) {
+        this(client, models, ratePerMinute, hub, node, 0);
+    }
+
+    public ClientToken(String client, Set<String> models, int ratePerMinute, boolean hub, boolean node, long expiresAtMs) {
+        this.expiresAtMs = expiresAtMs;
         this.client = client;
         this.models = Collections.unmodifiableSet(models);
         this.ratePerMinute = ratePerMinute;

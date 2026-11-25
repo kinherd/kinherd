@@ -204,6 +204,12 @@ final class CoreHolder {
                 env[0] = new AndroidRecipeEnv(app, recipes);
                 recipes.setFetcher(env[0]::fetchRecipes);
                 recipes.setTrustHandler(text -> AndroidTrust.apply(app, text));
+                recipes.setRevocationHandler(new AndroidRevocations(app, worker)); // docs/REVOCATION.md
+                recipes.setRevokedCheck(r -> {
+                    GatewayCore c = current();
+                    dev.kinherd.app.trust.RevocationList l = c == null || c.revocations == null ? null : c.revocations.list();
+                    return l != null && l.recipeRevoked(r.id, r.version) ? dev.kinherd.app.recipe.RecipeStore.REVOKED_BY_LIST + l.serial : null;
+                });
             }
             return recipes;
         }

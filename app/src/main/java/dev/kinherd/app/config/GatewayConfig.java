@@ -72,13 +72,22 @@ public final class GatewayConfig {
     public final boolean direct;
     /** Port of the direct listener ({@code "directPort"}, default 9443; 8443 clashes with Google Cast on TVs). */
     public final int directPort;
+    /**
+     * Signed revocation lists (docs/REVOCATION.md): how long other owners' jobs are served without the hub confirming
+     * the list ({@code "revocationMaxAgeHours"}, default 24) and how often the node asks for it
+     * ({@code "revocationFetchMinutes"}, default 15).
+     */
+    public final long revocationMaxAgeMs, revocationFetchMs;
+    /** Node mode with a hub: how long local bearer tokens work after the hub last confirmed this node ({@code "localTokenHours"}, default 24). */
+    public final long localTokenMs;
     public final List<String> warnings;
 
     private static final List<String> PEER_KEYS = List.of("name", "url", "token", "certSha256");
     private static final List<String> KEYS = List.of("name", "port", "keystore_password", "tokens", "rateLimitPerMinute",
             "queueSize", "idleUnloadMinutes", "memoryBudgetMB", "maxBodyMB", "maxImageSide", "requestTimeoutSeconds",
             "keepAwake", "requireSignature", "defaultEmbeddingModel", "auditMaxMB", "peers", "nodes", "role", "hub", "listen",
-            "trustedPublishers", "autoApplyRecipes", "headless", "direct", "directPort");
+            "trustedPublishers", "autoApplyRecipes", "headless", "direct", "directPort", "revocationMaxAgeHours", "revocationFetchMinutes",
+            "localTokenHours");
     private static final List<String> HUB_KEYS = List.of("url", "token", "certSha256", "transport");
 
     private GatewayConfig(JSONObject o, String defaultName, String vaultToken, String pin, List<String> warn) throws ConfigException {
@@ -117,6 +126,9 @@ public final class GatewayConfig {
         autoApplyRecipes = o.has("autoApplyRecipes") ? bool(o, "autoApplyRecipes") : false; // pairing sets it explicitly
         headless = bool(o, "headless");
         directPort = range(o, "directPort", 9443, 1024, 65535);
+        revocationMaxAgeMs = range(o, "revocationMaxAgeHours", 24, 1, 24 * 31) * 3600_000L;
+        revocationFetchMs = range(o, "revocationFetchMinutes", 15, 1, 24 * 60) * 60_000L;
+        localTokenMs = range(o, "localTokenHours", 24, 1, 24 * 31) * 3600_000L;
         boolean wantDirect = o.has("direct") ? bool(o, "direct") : hubLink != null;
         if (wantDirect && hubLink == null && o.has("direct"))
             warn.add("direct: needs \"role\": \"node\" with a websocket \"hub\" link (the hub issues the tickets), ignored");

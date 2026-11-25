@@ -84,6 +84,7 @@ final class GatewayStatusSource implements StatusSource {
             in.usedMB = c.scheduler.usedMB();
             in.budgetMB = c.scheduler.budgetMB();
             in.notes.addAll(c.notes);
+            in.notes.addAll(c.liveNotes(System.currentTimeMillis())); // revocation list, local token ages (docs/REVOCATION.md)
             if (c.hubLink != null) in.link = link(c.hubLink.status());
             if (c.hubLink != null) in.protections = protections(dev.kinherd.app.lifecycle.ProtectionGate.NODE);
             if (c.direct != null) {

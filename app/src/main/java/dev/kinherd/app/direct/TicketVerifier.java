@@ -80,7 +80,9 @@ public final class TicketVerifier {
             this.iat = iat; this.exp = exp; this.uses = uses; this.seq = seq; this.rpk = rpk;
         }
 
-        Ticket withSeq(int s) { return new Ticket(kid, sub, cn, node, model, ver, jti, iat, exp, uses, s, rpk); }
+        /** The client key belongs to another owner ({@code "otherOwner"}, docs/REVOCATION.md): subject to the max-age rule. */
+        public boolean otherOwner;
+        Ticket withSeq(int s) { Ticket t = new Ticket(kid, sub, cn, node, model, ver, jti, iat, exp, uses, s, rpk); t.otherOwner = otherOwner; return t; }
     }
 
     private final Clock clock;
@@ -205,7 +207,9 @@ public final class TicketVerifier {
             long[] e = seen.get(jti);
             if (e != null && e[1] >= uses) throw new Rejected(uses == 1 ? "ticket already used" : "ticket used up");
         }
-        return new Ticket(kid, sub, str(o, "cn"), node, model, ver, jti, iat, exp, uses, 0, rpk);
+        Ticket t = new Ticket(kid, sub, str(o, "cn"), node, model, ver, jti, iat, exp, uses, 0, rpk);
+        t.otherOwner = o.optBoolean("otherOwner", false);
+        return t;
     }
 
     /** Uses of {@code jti} served so far (0 when unknown or expired). */

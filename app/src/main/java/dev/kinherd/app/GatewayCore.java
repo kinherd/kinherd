@@ -77,6 +77,25 @@ final class GatewayCore {
     final List<String> notes;
     /** Packages this start moved to quarantine (their publisher key is no longer trusted). */
     List<dev.kinherd.app.model.KeyQuarantine.Entry> quarantinedNow = Collections.emptyList();
+    /** Paired node: the signed revocation list (docs/REVOCATION.md); null otherwise. */
+    dev.kinherd.app.model.Revocations revocations;
+    /** Node mode with a hub: how long local bearer tokens work (docs/REVOCATION.md, *Local access*); null otherwise. */
+    dev.kinherd.app.security.HubLease lease;
+    /** app-internal token-ages.json (when each local token was first seen). */
+    File tokenAges;
+
+    /** Lines for the status screen: the revocation list and each local token's age and expiry. */
+    List<String> liveNotes(long nowMs) {
+        List<String> out = new ArrayList<>();
+        if (revocations != null) {
+            String s = revocations.status(config.trustedPublishers, nowMs, config.revocationMaxAgeMs);
+            if (s != null) out.add(s);
+        }
+        String noLease = lease == null ? null : lease.refused(nowMs);
+        if (noLease != null && config.tokens.size() > 0) out.add("Local tokens are refused: " + noLease);
+        out.addAll(config.tokens.describe(tokenAges, nowMs, lease == null ? -1 : lease.untilMs()));
+        return out;
+    }
 
     private GatewayCore(GatewayConfig config, ModelScheduler scheduler, GatewayApi api, Metrics metrics, PeerDirectory peers,
                         NodeRegistrar registrar, HubLink hubLink, dev.kinherd.app.direct.DirectNode direct, HttpsPeerTransport transport,
@@ -129,9 +148,32 @@ final class GatewayCore {
             for (dev.kinherd.app.model.KeyQuarantine.Entry e : quarantine.moved) tweaks.remove(e.id);
         }
 
+        // a signed revocation list (docs/REVOCATION.md): what it names moves to quarantine before anything loads
+        dev.kinherd.app.model.Revocations revs = cfg.hubLink != null
+                ? dev.kinherd.app.model.Revocations.shared(new File(privateDir, "revocations.json"), cfg.hubLink.url) : null;
+        Map<String, String> failedMoves = new java.util.LinkedHashMap<>(quarantine.failed);
+        List<dev.kinherd.app.model.KeyQuarantine.Entry> movedNow = new ArrayList<>(quarantine.moved);
+        if (revs != null && revs.list() != null) {
+            dev.kinherd.app.model.KeyQuarantine.Result rq = dev.kinherd.app.model.KeyQuarantine.enforceRevocations(revs.list(), System.currentTimeMillis(), installedDir, modelsDir);
+            for (dev.kinherd.app.model.KeyQuarantine.Entry e : rq.moved) log.line("model " + e.id + " " + e.version + " quarantined: " + e.reason + " (" + e.dir + ")");
+            for (String err : rq.errors) { log.line(err); notes.add(err); }
+            for (dev.kinherd.app.model.KeyQuarantine.Entry e : rq.moved) notes.add(dev.kinherd.app.model.KeyQuarantine.note(e));
+            failedMoves.putAll(rq.failed);
+            movedNow.addAll(rq.moved);
+            if (recipes instanceof dev.kinherd.app.recipe.RecipeManager) {
+                dev.kinherd.app.recipe.RecipeStore rs = ((dev.kinherd.app.recipe.RecipeManager) recipes).store();
+                rs.dropRevoked(revs.list(), System.currentTimeMillis());
+                if (tweaks != null) { tweaks = new java.util.LinkedHashMap<>(tweaks); tweaks.keySet().retainAll(rs.tweaks().keySet()); }
+            }
+            if (tweaks != null && !rq.moved.isEmpty()) {
+                tweaks = new java.util.LinkedHashMap<>(tweaks);
+                for (dev.kinherd.app.model.KeyQuarantine.Entry e : rq.moved) tweaks.remove(e.id);
+            }
+        }
+
         ModelRegistry.Scan scan = new ModelRegistry(PackageVerifier.all(new Sha256Verifier(),
                 new SignatureVerifier(cfg.requireSignature, cfg.trustedPublishers))).scan(installedDir, modelsDir);
-        scan = scan.without(quarantine.failed); // a failed quarantine move is never loaded
+        scan = scan.without(failedMoves); // a failed quarantine move is never loaded
         for (Map.Entry<String, String> e : scan.rejected.entrySet()) notes.add("model " + e.getKey() + " rejected: " + e.getValue());
         if (scan.accepted.isEmpty()) notes.add("no models installed in " + modelsDir + " or " + installedDir);
         Map<String, dev.kinherd.app.model.ModelPackage> pkgs = new java.util.LinkedHashMap<>();
@@ -162,6 +204,16 @@ final class GatewayCore {
                         cfg.rateLimitPerMinute, cfg.role),
                 cfg.tokens, new RateLimiter(Clock.SYSTEM), sched, decoder, metrics, AuditLog.file(filesDir, cfg.auditMaxBytes),
                 Clock.SYSTEM, scan.rejected, hub ? new GatewayApi.Peering(peers, transport, encoder, discovered::json) : GatewayApi.Peering.NONE);
+        Map<String, String> sums = new java.util.HashMap<>(); // manifest SHA-256 per model, for list entries that name one
+        for (Map.Entry<String, dev.kinherd.app.model.ModelPackage> e : pkgs.entrySet()) sums.put(e.getKey(), dev.kinherd.app.model.KeyQuarantine.manifestSha256(e.getValue().dir));
+        if (revs != null) api.revocations((model, version, otherOwner) -> {
+            if (revs.revoked(model, version, sums.get(model))) return "model " + model + " is revoked by list serial " + revs.list().serial;
+            String why = otherOwner ? revs.otherOwnersRefused(cfg.trustedPublishers, System.currentTimeMillis(), cfg.revocationMaxAgeMs) : null;
+            return why == null ? null : "jobs of other owners are refused: " + why;
+        });
+        dev.kinherd.app.security.HubLease lease = !hub && (cfg.hubLink != null || cfg.hub != null)
+                ? new dev.kinherd.app.security.HubLease(new File(privateDir, "hub-lease.json"), cfg.localTokenMs) : null;
+        api.lease(lease);
         NodeRegistrar registrar = null;
         HubLink link = null;
         dev.kinherd.app.direct.DirectNode direct = null;
@@ -180,7 +232,7 @@ final class GatewayCore {
                             new dev.kinherd.app.direct.DirectUsage(new File(privateDir, "direct-usage.json"), Clock.WALL));
                     notes.add("direct connections: on, port " + cfg.directPort + " (Wi-Fi / Ethernet only; tickets from the hub)");
                 }
-                link = hubLink(threads, cfg, api, sched, appVersion, device == null ? null : device.get(), log, direct, new File(privateDir, LAN_FILE));
+                link = hubLink(threads, cfg, api, sched, appVersion, device == null ? null : device.get(), log, direct, new File(privateDir, LAN_FILE), revs, lease);
                 self[0] = link;
                 api.servedName(() -> self[0] == null ? null : self[0].nodeName());
                 link.setExtension(recipes);
@@ -191,12 +243,16 @@ final class GatewayCore {
                 api.acceptHubToken(cb);
                 registrar = new NodeRegistrar(cfg.hub, transport, Clock.SYSTEM, cfg.name, appVersion, cb, () -> localModels(sched),
                         () -> capacity(sched, cfg));
+                registrar.lease(lease);
             }
         }
         for (String n : notes) log.line("note: " + n);
         GatewayCore core = new GatewayCore(cfg, sched, api, metrics, peers, registrar, link, direct, transport, discovered, scan.rejected, notes);
         core.linkThreads.addAll(threads);
-        core.quarantinedNow = quarantine.moved;
+        core.quarantinedNow = movedNow;
+        core.revocations = revs;
+        core.lease = lease;
+        core.tokenAges = new File(privateDir, "token-ages.json");
         return core;
     }
 
@@ -224,7 +280,8 @@ final class GatewayCore {
     private final List<java.util.concurrent.ExecutorService> linkThreads = new ArrayList<>();
 
     private static HubLink hubLink(List<java.util.concurrent.ExecutorService> threads, GatewayConfig cfg, GatewayApi api, ModelScheduler sched, String appVersion, org.json.JSONObject device,
-                                   GatewayLog log, dev.kinherd.app.direct.DirectNode direct, File lanFile) {
+                                   GatewayLog log, dev.kinherd.app.direct.DirectNode direct, File lanFile,
+                                   dev.kinherd.app.model.Revocations revs, dev.kinherd.app.security.HubLease lease) {
         dev.kinherd.app.lifecycle.ProtectionGate gate = dev.kinherd.app.lifecycle.ProtectionGate.NODE;
         dev.kinherd.app.sealing.NodeSealing sealing = sealing(lanFile.getParentFile(), log);
         api.sealing(sealing); // sealed direct calls (docs/E2E.md §6)
@@ -245,6 +302,11 @@ final class GatewayCore {
             @Override public org.json.JSONObject direct() { return direct == null ? null : gate.serving() ? direct.advert() : new org.json.JSONObject(); }
             @Override public org.json.JSONObject probe() { return dev.kinherd.app.probe.ProbeCache.latest(); }
             @Override public void approved() { Runnable r = approvedHook; if (r != null) r.run(); }
+            @Override public void hubContact(boolean accepted, boolean publishesRevocations) { // docs/REVOCATION.md
+                if (lease != null) { if (accepted) lease.confirm(System.currentTimeMillis()); else lease.revoke(); }
+                if (accepted && publishesRevocations && revs != null && revs.setHubPublishes())
+                    log.line("the hub publishes revocation lists: jobs of other owners need a fresh list");
+            }
             @Override public void ticketKeys(Map<String, byte[]> keys) {
                 if (direct == null) return;
                 direct.tickets.setKeys(keys == null ? Collections.emptyMap() : keys);
@@ -254,8 +316,11 @@ final class GatewayCore {
                 return run(hubName, model, contentType, body, null);
             }
             @Override public HubLink.Answer run(String hubName, String model, String contentType, byte[] body, String path) {
+                return run(hubName, model, contentType, body, path, false);
+            }
+            @Override public HubLink.Answer run(String hubName, String model, String contentType, byte[] body, String path, boolean otherOwner) {
                 if (!gate.serving()) return new HubLink.Answer(503, pausedJson(gate), 60);
-                ApiResponse r = api.hubRun(hubName, model, contentType, body, path);
+                ApiResponse r = api.hubRun(hubName, model, contentType, body, path, otherOwner);
                 int retry = 0;
                 try { String ra = r.headers().get("Retry-After"); if (ra != null) retry = Integer.parseInt(ra.trim()); }
                 catch (NumberFormatException ignored) {}

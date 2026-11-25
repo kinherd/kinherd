@@ -53,6 +53,11 @@ public final class NodeRegistrar {
 
     public Peer hub() { return hub; }
 
+    private volatile dev.kinherd.app.security.HubLease lease;
+
+    /** Local tokens' lease (docs/REVOCATION.md): renewed by every accepted registration, ended by a 401/403. */
+    public void lease(dev.kinherd.app.security.HubLease l) { lease = l; }
+
     /** Registers once now. Returns true on success. Never throws. */
     public boolean register() {
         String url, cert;
@@ -70,7 +75,10 @@ public final class NodeRegistrar {
             h.put("Accept", "application/json");
             PeerTransport.Response r = transport.send(hub, "POST", PATH, h, body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8), TIMEOUT_MS);
             JSONObject o = r.body == null ? null : new JSONObject(r.body);
+            dev.kinherd.app.security.HubLease l = lease;
+            if (l != null && (r.status == 401 || r.status == 403)) l.revoke();
             if (r.status == 200 && o != null) {
+                if (l != null) l.confirm(clock.nowMs());
                 hn = o.optString("hub", null);
                 nn = o.optString("node", null);
             } else {

@@ -51,6 +51,16 @@ public final class RecipeManager implements HubLink.Extension {
     private final LongSupplier clock;
     private volatile Fetcher fetcher;
     private volatile java.util.function.Consumer<String> trustHandler;
+    private volatile RevocationHandler revocationHandler;
+    private volatile java.util.function.Function<Recipe, String> revoked = r -> null;
+
+    /** The revocation side of the hub link (docs/REVOCATION.md): its frames, and each welcome. */
+    public interface RevocationHandler {
+        /** A {@code {"type":"revocations"}} frame, on the worker (after any trust frame before it). */
+        void frame(String text);
+        /** A welcome on the hub link (fetch the list now). */
+        default void welcomed(HubLink link) {}
+    }
 
     // guarded by this
     private final List<Entry> entries = new ArrayList<>();
@@ -74,6 +84,14 @@ public final class RecipeManager implements HubLink.Extension {
      */
     public void setTrustHandler(java.util.function.Consumer<String> h) { trustHandler = h; }
 
+    public void setRevocationHandler(RevocationHandler h) { revocationHandler = h; }
+
+    /**
+     * Why a recipe is revoked by the signed revocation list ("revoked by list serial N"), or null: such a recipe is
+     * listed as not matching, never applied automatically, and refused on a tap or when it is about to apply.
+     */
+    public void setRevokedCheck(java.util.function.Function<Recipe, String> f) { revoked = f == null ? r -> null : f; }
+
     public RecipeStore store() { return store; }
 
     // ---- hub link ----
@@ -85,6 +103,8 @@ public final class RecipeManager implements HubLink.Extension {
             w = ++welcomes;
         }
         flush();
+        RevocationHandler rh = revocationHandler;
+        if (rh != null) try { rh.welcomed(l); } catch (RuntimeException ignored) {}
         if (fetcher != null) try {
             worker.schedule(() -> {
                 synchronized (this) { if (welcomes != w || pushes > 0) return; }
@@ -97,6 +117,11 @@ public final class RecipeManager implements HubLink.Extension {
         java.util.function.Consumer<String> th = trustHandler;
         if ("trust".equals(type) && th != null) {
             try { worker.execute(() -> th.accept(text)); } catch (RejectedExecutionException ignored) {}
+            return;
+        }
+        RevocationHandler rh = revocationHandler;
+        if ("revocations".equals(type) && rh != null) {
+            try { worker.execute(() -> rh.frame(text)); } catch (RejectedExecutionException ignored) {}
             return;
         }
         if (!"recipes".equals(type)) return;
@@ -169,7 +194,8 @@ public final class RecipeManager implements HubLink.Extension {
             @SuppressWarnings("unchecked") Map<String, Object> doc = (Map<String, Object>) o;
             try {
                 Recipe r = Recipe.parse(doc);
-                fresh.add(new Entry(r, d == null ? "device unknown" : RecipeMatcher.mismatch(r, d)));
+                String why = revoked.apply(r);
+                fresh.add(new Entry(r, why != null ? why : d == null ? "device unknown" : RecipeMatcher.mismatch(r, d)));
             } catch (Recipe.RecipeException x) { bad.add(x.getMessage()); }
         }
         List<Recipe> due = new ArrayList<>();
@@ -240,6 +266,17 @@ public final class RecipeManager implements HubLink.Extension {
     private void run(Recipe r) {
         RecipeApplier.Env e = env.get();
         synchronized (this) { applying = r.id; step = "starting"; }
+        String why = revoked.apply(r); // a list that came while it was queued
+        if (why != null) {
+            send(dev.kinherd.app.node.NodeProtocol.recipeStatus(r.id, r.version, RecipeStore.REVOKED, why));
+            synchronized (this) {
+                store.record(r.id, r.version, RecipeStore.REVOKED, why, clock.getAsLong(), r.signedBy);
+                queued.remove(r.id);
+                applying = null;
+                step = null;
+            }
+            return;
+        }
         RecipeApplier.Outcome o;
         try {
             o = e == null ? null : new RecipeApplier(e).apply(r);

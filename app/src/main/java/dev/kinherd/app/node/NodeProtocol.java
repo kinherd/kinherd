@@ -66,6 +66,8 @@ public final class NodeProtocol {
          * a paused node may keep reporting its models. False for older hubs, which would route jobs to a paused node.
          */
         public boolean routesOnServing;
+        /** The hub publishes signed revocation lists ({@code "revocations"}, docs/REVOCATION.md). */
+        public boolean revocations;
         Welcome(String hub, int heartbeatSec, String node, int maxInFlight, boolean pending, java.util.Map<String, byte[]> ticketKeys,
                 java.util.List<LanEndpoint> lan) {
             super("welcome"); this.hub = hub; this.heartbeatSec = heartbeatSec; this.node = node; this.maxInFlight = maxInFlight; this.pending = pending;
@@ -141,6 +143,8 @@ public final class NodeProtocol {
          * and the alias it is bound to ({@code "buyer"}, {@code "alias"}); both null when absent.
          */
         public final String buyer, alias;
+        /** The job is for another owner than this node's ({@code "otherOwner"}, docs/REVOCATION.md). */
+        public boolean otherOwner;
         Run(String id, String model, String contentType, byte[] body) { this(id, model, contentType, body, null); }
         Run(String id, String model, String contentType, byte[] body, String path) { this(id, model, contentType, body, path, null); }
         Run(String id, String model, String contentType, byte[] body, String path, String bind) { this(id, model, contentType, body, path, bind, null, null); }
@@ -211,6 +215,7 @@ public final class NodeProtocol {
                 String alias = o.optString("sealAlias", "");
                 w.sealAlias = alias.isEmpty() || alias.length() > 128 ? null : alias;
                 w.routesOnServing = o.optBoolean("routesOnServing", false);
+                w.revocations = o.optBoolean("revocations", false);
                 return w;
             }
             case "run": {
@@ -224,8 +229,10 @@ public final class NodeProtocol {
                 byte[] body;
                 try { body = Base64.getDecoder().decode(WS.matcher(b64).replaceAll("")); } // strict, line breaks tolerated
                 catch (IllegalArgumentException e) { throw new ProtocolException("run: bodyB64 is not base64", id); }
-                return new Run(id, model, o.optString("contentType", "application/octet-stream"), body, o.optString("path", null),
+                Run r = new Run(id, model, o.optString("contentType", "application/octet-stream"), body, o.optString("path", null),
                         o.optString("bind", null), o.optString("buyer", null), o.optString("alias", null));
+                r.otherOwner = o.optBoolean("otherOwner", false);
+                return r;
             }
             case "jobKeyFor": return new JobKeyFor(o.optString("buyer", ""), o.optString("nonce", ""));
             case "benchmark": return new BenchmarkRequest();

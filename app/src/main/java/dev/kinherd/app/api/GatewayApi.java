@@ -172,6 +172,27 @@ public final class GatewayApi {
         return n == null || n.isEmpty() ? cfg.name : n;
     }
 
+    /**
+     * Signed revocation lists (docs/REVOCATION.md): why a run of {@code model} must be refused now ({@code otherOwner}:
+     * the job is for another owner, subject to the max-age rule), or null.
+     */
+    public interface RevocationGate { String refuse(String model, String version, boolean otherOwner); }
+
+    private volatile RevocationGate revocations;
+    private volatile dev.kinherd.app.security.HubLease lease;
+
+    public void revocations(RevocationGate g) { revocations = g; }
+
+    /** Node mode with a hub: local bearer tokens work only while {@code l} holds (docs/REVOCATION.md, *Local access*). */
+    public void lease(dev.kinherd.app.security.HubLease l) { lease = l; }
+
+    private ApiResponse revocationRefusal(String id, boolean otherOwner) {
+        RevocationGate g = revocations;
+        if (g == null || id == null || !sched.has(id)) return null;
+        String why = g.refuse(id, sched.pkg(id).manifest.version, otherOwner);
+        return why == null ? null : ApiError.UNAVAILABLE.response(why).header("Retry-After", "60");
+    }
+
     /** Node mode: also accept the hub's per-start callback token (sent to the hub by {@link NodeRegistrar}). */
     public void acceptHubToken(CallbackToken t) { hubCallback = t; }
 
@@ -261,6 +282,11 @@ public final class GatewayApi {
      * {@code hub-public}, the run frame's {@code "path"}), or null when unknown; shown in {@link #recentJobs()}.
      */
     public ApiResponse hubRun(String hubName, String id, String contentType, byte[] body, String path) {
+        return hubRun(hubName, id, contentType, body, path, false);
+    }
+
+    /** {@link #hubRun(String, String, String, byte[], String)} for a job of another owner when {@code otherOwner}. */
+    public ApiResponse hubRun(String hubName, String id, String contentType, byte[] body, String path, boolean otherOwner) {
         Ctx c = new Ctx();
         c.path = RecentJobs.known(path);
         c.client = new ClientToken(hubName == null || hubName.isEmpty() ? "hub" : hubName, Collections.singleton(ClientToken.ALL_MODELS),
@@ -271,6 +297,8 @@ public final class GatewayApi {
             if (id == null || !MODEL_ID.matcher(id).matches() || !sched.has(id))
                 return ApiError.MODEL_NOT_FOUND.response("no model \"" + (id == null ? "" : truncate(id, 64)) + "\" on this node");
             x.model = id;
+            ApiResponse refused = revocationRefusal(id, otherOwner);
+            if (refused != null) return refused;
             if (body == null || body.length == 0) return ApiError.LENGTH_REQUIRED.response("the job has no image bytes");
             if (body.length > cfg.maxBodyBytes) return ApiError.PAYLOAD_TOO_LARGE.response("image larger than " + cfg.maxBodyBytes / (1024 * 1024) + " MB");
             x.bytes = body.length;
@@ -319,6 +347,8 @@ public final class GatewayApi {
             return limited(x, () -> {
                 if (!sched.has(id)) return ApiError.MODEL_NOT_FOUND.response("no model \"" + id + "\" on this node");
                 x.model = id;
+                ApiResponse refused = revocationRefusal(id, t.otherOwner); // a revoked model, or a stale list for another owner
+                if (refused != null) return refused;
                 String receipt = req.header("x-use-receipt");
                 try {
                     if (t.rpk != null) {
@@ -450,6 +480,8 @@ public final class GatewayApi {
         c.bytes = (long) width * height * 4;
         Timings t = new Timings();
         long t0 = Timings.now();
+        ApiResponse refused = peer == null ? revocationRefusal(id, false) : null;
+        if (refused != null) return refused;
         Bitmap bmp;
         try { bmp = src.bitmap(); }
         catch (IOException e) { return ApiError.BAD_REQUEST.response("pixels could not be read: " + e.getMessage()); }
@@ -469,6 +501,11 @@ public final class GatewayApi {
         CallbackToken cb = hubCallback;
         if (c.client == null && cb != null && node()) c.client = cb.authenticate(auth);
         if (c.client == null) return ApiError.UNAUTHORIZED.response("missing or invalid bearer token").header("WWW-Authenticate", "Bearer");
+        if (c.client.expiresAtMs > 0 && clock.nowMs() >= c.client.expiresAtMs) // gateway.conf "expiresAt"
+            return ApiError.UNAUTHORIZED.response("this token expired").header("WWW-Authenticate", "Bearer");
+        dev.kinherd.app.security.HubLease l = lease;
+        String noLease = l != null && node() ? l.refused(clock.nowMs()) : null;
+        if (noLease != null) return ApiError.UNAUTHORIZED.response(noLease).header("WWW-Authenticate", "Bearer");
         c.limiterKey = c.client.client;
         return limited(c, () -> routeAuthenticated(req, c, path, get, post));
     }
@@ -551,6 +588,8 @@ public final class GatewayApi {
 
     /** Decodes {@code c.body} (an image) and runs it. */
     private ApiResponse decodeAndInfer(Ctx c, String id, boolean legacy) throws Exception {
+        ApiResponse refused = revocationRefusal(id, false); // every HTTP path: a revoked model never runs
+        if (refused != null) return refused;
         Timings t = new Timings();
         long t0 = Timings.now();
         Bitmap bmp;

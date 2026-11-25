@@ -261,7 +261,11 @@ test hub first):
    `install.sh` also dropped it from `BUILTIN_PUBLISHER_KEYS`); trust update 2 removes `9f5f41fe560113f7` (signed by the
    production key); stop passing `--cosign-key`. A release signed only by
    DEV is now refused by the hub (403) and by every client. Model packages and recipes still signed by DEV are
-   quarantined on the nodes and no longer offered by the hub (RECIPES.md, *When a key is removed*).
+   quarantined on the nodes and no longer offered by the hub (RECIPES.md, *When a key is removed*). The same holds
+   for releases: the hub serves a stored release (manifest, files, the latest pointer, `install.sh`) only while its
+   `release.json` signer and a signer of its `SHA256SUMS.sig` are trusted, checked again after every trust change,
+   so re-sign releases before this step. Keep the production key in `AIGW_PUBLISHER_KEYS`: the hub replays the
+   trust chain from its configured keys (RECIPES.md, *The hub's trusted keys*).
 
 Rollback: before step 5 nothing is lost, keep signing with DEV. A compromised DEV key before step 5 can still sign
 releases that clients accept, which is the reason to finish the rotation instead of staying dual-signed.

@@ -210,29 +210,56 @@ at once, so re-sign content before you remove a key.
 
 #### The hub's trusted keys
 
-The hub trusts an **effective set**: the stored chain replayed from its configured keys (`trust.publisherKeys` /
-`AIGW_PUBLISHER_KEYS` plus `trust.devKey`, and every key configured before), exactly as a node applies it. Each
-update counts only if keys trusted at that point signed it, with that point's threshold. Keys the chain adds are
-then trusted, keys it removes are not, and a key that was configured once and is not any more stays untrusted even
-if the chain adds it: the configuration is the owner's choice, until the key is configured again. The keys ever
-configured are recorded in the hub's database next to the chain. An uploaded update is checked the same way
-against the current state, so an update a node would refuse is never stored.
+The hub trusts an **effective set**: the stored chain replayed from the keys configured now
+(`trust.publisherKeys` / `AIGW_PUBLISHER_KEYS` plus `trust.devKey`), exactly as a node applies it. Each update
+counts only if keys trusted at that point signed it, with that point's threshold, and only from its `notBefore`
+on: an update stored ahead of time is kept and applied when it is due. Keys the chain adds are then trusted, keys
+it removes are not.
 
-Every check on the hub uses this set: package, release and recipe uploads, package downloads, the recipes pushed
-to nodes and matched, the public recipe list, the "check my device" catalogue, and the publisher keys in
-`install.sh`. Content signed by a key outside it stays in the store, flagged (*When a key is removed*).
+**Keep the chain's root keys configured.** The replay starts from the configuration, so the key that signed the
+first update (and any key a later update relies on) must stay in `trust.publisherKeys`. A hub deployed without it
+stops trusting what the chain added, which means it stops offering packages, recipes and releases signed by those
+keys, the release-signed seed recipes included. Removing a key from the configuration is final: the hub also
+keeps a record of every key it was ever configured with (in its database, written at first start), and a key in
+that record that is not configured now stays untrusted even when the chain adds it, until it is configured again.
+The record can only take keys away; it never adds or signs.
+
+Every check on the hub uses this set: package, release and recipe uploads; package downloads (the signer is
+taken from the verified manifest, not the store's index); release manifests, artifacts, the latest pointer and
+`install.sh` (served only while the release's manifest signer and a signer of its `SHA256SUMS.sig` are trusted,
+checked again after every trust change); the recipes pushed to nodes and matched; the public recipe list; the
+"check my device" catalogue; and the publisher keys handed out at pairing and in `install.sh`. Content signed by
+a key outside it stays in the store, flagged (*When a key is removed*). An uploaded update is checked against the
+state after every stored update, so an update a node would refuse is never stored.
 
 **Failing closed.** If a stored update no longer parses or applies (a damaged database row), the replay stops
-there: no key it or a later update adds is trusted, the removals of every later update still apply, the hub logs
-it, `GET /v1/admin/trust` reports it as `chainError` and the dashboard overview shows it, and new updates are
-refused until it is fixed. If the record of configured keys is unreadable, no key the chain added is trusted. If
-the chain cannot be read at all, the trusted set stays as it was (empty at start).
+there: no key it or a later update adds is trusted, and a later update's removals still apply only when it is
+validly signed against the state where the replay stopped (otherwise they are ignored too, and reported). If the
+record of configured keys is missing while the chain has updates, or cannot be read, only the configured keys are
+trusted. If the chain cannot be read at all, the trusted set stays as it was (empty at start). Every such case is
+logged, reported as `chainError` by `GET /v1/admin/trust` and shown on the dashboard overview, and while the
+replay is stopped new updates are refused.
+
+**Repairing.** `POST /v1/admin/trust/repair` (admin key) fixes only damage, and each repair is written to the
+audit log:
+
+```sh
+# delete the stored updates from the serial where the replay stopped on (refused for a chain that replays
+# cleanly, or for a serial before the stop)
+curl -X POST -H "Authorization: Bearer $AIGW_ADMIN_KEY" https://<hub>/v1/admin/trust/repair -d '{"fromSerial": 5}'
+# start a new record of configured keys from the configuration (only when it is missing or unreadable)
+curl -X POST -H "Authorization: Bearer $AIGW_ADMIN_KEY" https://<hub>/v1/admin/trust/repair -d '{"resetConfiguredRecord": true}'
+```
+
+Then push the corrected updates again with `kinherd trust push`.
 
 #### When a key is removed
 
 Removing a publisher key takes effect at once, on every node and on the hub. This holds for a trust update that
 removes it, and for any other way a key leaves the trusted set: a node paired again without it, an edited
-`trust.json` (the Linux node re-reads it while running) or `gateway.conf` (at the app's next core start), or a hub
+`trust.json` (the Linux node re-reads it while running; one that is lost or unreadable at start makes the node
+trust no key at all, never the keys pinned at pairing, until the hub's chain gets it back to the serial it had
+applied, unless `trust.json.prev` holds a copy that new) or `gateway.conf` (at the app's next core start), or a hub
 restarted without it in its configuration.
 
 Whether something loads or is offered depends on the trusted set alone. Each side also records the keys it trusted
@@ -257,7 +284,9 @@ key's packages are still refused.
   there, or upload copies signed by a trusted key.
 
 A key that is trusted again (added back by a later update, or configured again) is offered again on the hub, and
-an app's revoked recipe outcome is forgotten so the recipe applies again. On a node the quarantined packages stay
+an app's revoked recipe outcome is forgotten so the recipe applies again. Recipe outcomes and tweaks recorded
+before nodes kept the recipe's publisher key are dropped once, on both nodes: the recipe applies again when the
+hub sends it. On a node the quarantined packages stay
 where they are: install them again from the hub.
 
 ## Package store

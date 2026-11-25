@@ -212,7 +212,10 @@ The node records the keys it trusted in `publisher-keys.json` (Linux: the state 
 storage). A key that was in the last record and is not trusted now counts as removed, so its packages are moved
 at the next start when the key was dropped while the node was off. The record only decides what is moved: when it
 is missing or corrupt (kept aside as `publisher-keys.json.bad`), or a move fails, the package stays in place but is
-still refused, and a failed move is listed as rejected (`kinherd-node status`, the app's notes).
+still refused, and a failed move is listed as rejected (`kinherd-node status`, the app's notes). A Linux node
+whose `trust.json` is lost or unreadable at start after a trust update was applied trusts no key until the hub
+resends its chain, so no signed package loads in that window ([RECIPES.md](RECIPES.md), *When a key is
+removed*).
 
 **Recovering.** Install the package again from the hub, signed by a key the node trusts (a recipe that names it does
 this): it lands in `<models>/<id>/` as usual and the quarantined copy stays where it is. If the

@@ -228,9 +228,12 @@ and every buyer gets the bundle and alias described above.
   HMAC-SHA256(*long-term secret*, `"kinherd-buyer-device-v1"` ‖ 0x00 ‖ *pseudonym*), so it is stable across
   restarts and that buyer's pin keeps holding. Job keys come from a **job secret** made fresh by each process (a
   restart never reuses a job key: the replay cache is per process): the X25519 key of period *p* is
-  HMAC-SHA256(*job secret*, `"kinherd-buyer-job-v1"` ‖ 0x00 ‖ *pseudonym* ‖ 0x00 ‖ *p* in decimal); period *p*
-  starts at the process start + *p* · 7 days and its key is valid 8 days (`iat`, `exp`), so the previous period's
-  key opens for one more day. The long-term secret is, on node-linux, the device seed in `sealing.json`; on Android a
+  HMAC-SHA256(*job secret*, `"kinherd-buyer-job-v1"` ‖ 0x00 ‖ *pseudonym* ‖ 0x00 ‖ *p* in decimal). Each buyer has
+  its own **phase**, the first 8 bytes of HMAC-SHA256(*job secret*, `"kinherd-buyer-phase-v1"` ‖ 0x00 ‖
+  *pseudonym*) as an unsigned big-endian integer modulo 604 800 (7 days in seconds): period *p* starts at the
+  process start − *phase* + *p* · 7 days and its key is valid 8 days (`iat`, `exp`), so the previous period's key
+  opens for one more day. The phase makes `iat` and `exp` differ between buyers (with one start time for all, they
+  would date the node process and link the device), and it changes with every process. The long-term secret is, on node-linux, the device seed in `sealing.json`; on Android a
   non-exportable HMAC-SHA256 key in the Keystore (`aigw-sealing-buyers`) for the Keystore device key, or the seed
   of a software device key (a Keystore key that cannot be made or used turns per-buyer keys off, never quietly
   software). Nodes cache at most 256 buyers' derived keys and derive again when needed. The replay guard of §4 is
@@ -238,8 +241,10 @@ and every buyer gets the bundle and alias described above.
 - **Hub cache.** Bundles are kept per node connection, at most `market.perBuyerCache` (default 1024, least recently
   used out first), and asked for again when one has less than a day left; the previous one stays routable until it
   expires. A reconnect starts with an empty cache. A buyer's first request to a device waits for one extra round
-  trip, at most `market.perBuyerTimeoutMs` (default 3000); a node that does not answer in time is left out of that
-  buyer's `/v1/sealing/keys`, never shown with its own bundle.
+  trip; `/v1/sealing/keys` asks all such devices in parallel within one `market.perBuyerTimeoutMs` (default 3000),
+  and a node that does not answer in time is left out of that buyer's list, never shown with its own bundle. A
+  failed request is not repeated for 30 s for that node and buyer. Requests are written with at most two at once
+  per node, so one seller's slow nodes cannot delay another's.
 - **Routing.** A sealed request from a buyer to such a device is routed only by a kid of that buyer's bundle
   (another buyer's kid or the node's own kid gives 409 `job_key_unknown`), and the run carries `"buyer"` and
   `"alias"`: the node opens it with that buyer's keys only, bound to that alias only.
@@ -255,9 +260,11 @@ and every buyer gets the bundle and alias described above.
   still caught on that buyer's next run.
 - **What the hub still learns:** everything it learns without the setting (it makes the pseudonyms, so it knows
   which buyer uses which device, when, sizes and timing). **What buyers lose:** any common identifier: two buyers
-  cannot link a device from what they are given. Not covered: a device that pairs again keeps its device seed, so
-  a buyer who uses it before and after sees the same per-buyer device key; and a buyer's own runs to one device
-  stay linkable to each other (that would need per-run keys, which lose pinning).
+  cannot link a device from what they are given, and a device that pairs again (a new node key, so a new pseudonym,
+  per-buyer device key and alias) starts unlinkable to its earlier identity. Not covered: a buyer's own runs to one
+  device stay linkable to each other (that would need per-run keys, which lose pinning); and buyers who compare
+  notes can still correlate a device by what is not an identifier: its price, its set of models, the times it is
+  online, and the moment all its per-buyer kids change at once when the node process restarts.
 
 **Rollout**, as for `seal-alias`: (1) the client libraries accept v2 bundles (Go `sealing`, Java `Sealing`, Python
 `aigw_sealing`; older ones refuse them, so update clients first); (2) the app and node-linux list

@@ -4,6 +4,8 @@ package server
 
 import (
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -301,40 +303,30 @@ func (s *Server) refreshTrust() []string {
 			drop[id] = true
 		}
 	}
-	var appliedBefore int64
-	if v, _, err := s.st.LookupMeta(metaApplied); err == nil {
-		fmt.Sscan(v, &appliedBefore)
-	}
-	early := map[int64]bool{} // kept, so a clock moved back does not undo them
-	if v, _, err := s.st.LookupMeta(metaEarly); err == nil && v != "" {
-		var list []int64
-		_ = json.Unmarshal([]byte(v), &list)
-		for _, n := range list {
-			early[n] = true
-		}
+	metaProblem := ""
+	appliedBefore, early, err := s.replayRecords(rows)
+	if err != nil { // fail closed: configured keys only, no update can follow
+		slog.Error("publisher trust: " + err.Error())
+		metaProblem = err.Error()
 	}
 	rp := replayChain(s.cfgKeys, drop, rows, time.Now(), appliedBefore, early)
-	if len(rp.early) > 0 {
-		for _, n := range rp.early {
-			early[n] = true
+	if metaProblem == "" {
+		if len(rp.early) > 0 {
+			for _, n := range rp.early {
+				early[n] = true
+			}
+			if err := s.saveEarly(rows, early); err != nil {
+				slog.Warn("cannot record the early trust removals", "err", err)
+			}
 		}
-		var list []int64
-		for n := range early {
-			list = append(list, n)
-		}
-		sort.Slice(list, func(i, j int) bool { return list[i] < list[j] })
-		b, _ := json.Marshal(list)
-		if err := s.st.SetMeta(metaEarly, string(b)); err != nil {
-			slog.Warn("cannot record the early trust removals", "err", err)
-		}
-	}
-	if rp.applied > appliedBefore {
-		if err := s.st.SetMeta(metaApplied, fmt.Sprint(rp.applied)); err != nil {
-			slog.Warn("cannot record the applied trust serial", "err", err)
+		if rp.applied > appliedBefore {
+			if err := s.st.SetMeta(metaApplied, fmt.Sprint(rp.applied)); err != nil {
+				slog.Warn("cannot record the applied trust serial", "err", err)
+			}
 		}
 	}
 	only := func(m map[string]ed25519.PublicKey) map[string]ed25519.PublicKey {
-		if recState != recordOK { // the record is lost: only configured keys
+		if recState != recordOK || metaProblem != "" { // a record is lost or unreadable: only configured keys
 			for id := range m {
 				if s.cfgKeys[id] == nil {
 					delete(m, id)
@@ -355,12 +347,15 @@ func (s *Server) refreshTrust() []string {
 	if recProblem != "" {
 		problems = append(problems, recProblem)
 	}
+	if metaProblem != "" {
+		problems = append(problems, metaProblem)
+	}
 	chainErr := strings.Join(problems, "; ")
 	if chainErr != "" {
 		slog.Error("publisher trust: "+chainErr, "trusted", strings.Join(sortedIDs(eff), ","))
 	}
 	s.trust.mu.Lock()
-	s.trust.chainErr, s.trust.broken, s.trust.full = chainErr, rp.stop != "", rp.full
+	s.trust.chainErr, s.trust.broken, s.trust.full = chainErr, rp.stop != "" || metaProblem != "", rp.full
 	s.trust.stopAt, s.trust.stopDamage, s.trust.stop, s.trust.rec = rp.stopAt, rp.stopDamage, rp.stop, recState
 	if s.trust.timer != nil {
 		s.trust.timer.Stop()
@@ -381,7 +376,89 @@ func (s *Server) refreshTrust() []string {
 	if s.rels != nil {
 		s.rels.Flush() // cached releases are verified again against the new set
 	}
+	s.invalidateMarketCache() // shareable: a package of an untrusted key no longer counts as signed
 	return s.recordTrust(before, eff)
+}
+
+func rowHash(doc string) string { sum := sha256.Sum256([]byte(doc)); return hex.EncodeToString(sum[:]) }
+
+type earlyEntry struct {
+	Serial int64  `json:"serial"`
+	SHA256 string `json:"sha256"` // of the stored row: an entry for a row that changed does not count
+}
+
+// replayRecords reads the applied serial and the early removals. A read error or a value that does not parse is an
+// error (the caller fails closed); an entry whose row hash does not match the stored row is ignored.
+func (s *Server) replayRecords(rows []trustRow) (int64, map[int64]bool, error) {
+	var applied int64
+	early := map[int64]bool{}
+	v, found, err := s.st.LookupMeta(metaApplied)
+	if err != nil {
+		return 0, nil, fmt.Errorf("the applied trust serial cannot be read (%v): keys added by trust updates are not trusted", err)
+	}
+	if found {
+		if _, err := fmt.Sscan(v, &applied); err != nil || applied < 0 {
+			return 0, nil, fmt.Errorf("the applied trust serial %q is unreadable: keys added by trust updates are not trusted", v)
+		}
+	}
+	v, found, err = s.st.LookupMeta(metaEarly)
+	if err != nil {
+		return 0, nil, fmt.Errorf("the record of early trust removals cannot be read (%v): keys added by trust updates are not trusted", err)
+	}
+	if found && v != "" {
+		var list []earlyEntry
+		if err := json.Unmarshal([]byte(v), &list); err != nil {
+			return 0, nil, fmt.Errorf("the record of early trust removals is unreadable: keys added by trust updates are not trusted")
+		}
+		hash := map[int64]string{}
+		for _, r := range rows {
+			hash[r.serial] = rowHash(r.doc)
+		}
+		for _, e := range list {
+			if hash[e.Serial] != "" && hash[e.Serial] == e.SHA256 {
+				early[e.Serial] = true
+			}
+		}
+	}
+	return applied, early, nil
+}
+
+func (s *Server) saveEarly(rows []trustRow, early map[int64]bool) error {
+	var list []earlyEntry
+	for _, r := range rows {
+		if early[r.serial] {
+			list = append(list, earlyEntry{Serial: r.serial, SHA256: rowHash(r.doc)})
+		}
+	}
+	b, _ := json.Marshal(list)
+	return s.st.SetMeta(metaEarly, string(b))
+}
+
+// forgetFrom drops the applied serial and early removals at and after serial from (rows deleted by a repair).
+func (s *Server) forgetFrom(from int64) error {
+	if v, found, err := s.st.LookupMeta(metaApplied); err != nil {
+		return err
+	} else if found {
+		var applied int64
+		if _, err := fmt.Sscan(v, &applied); err != nil || applied >= from {
+			if err := s.st.SetMeta(metaApplied, fmt.Sprint(from-1)); err != nil {
+				return err
+			}
+		}
+	}
+	v, found, err := s.st.LookupMeta(metaEarly)
+	if err != nil || !found {
+		return err
+	}
+	var list, kept []earlyEntry
+	_ = json.Unmarshal([]byte(v), &list)
+	for _, e := range list {
+		if e.Serial < from {
+			kept = append(kept, e)
+		}
+	}
+	b, _ := json.Marshal(kept)
+	return s.st.SetMeta(metaEarly, string(b))
 }
 
 // chainAddedIfReset lists the keys a reset of the record would trust (the chain adds them, they are not configured).

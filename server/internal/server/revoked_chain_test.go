@@ -492,3 +492,67 @@ func TestEarlyRemovalSurvivesClockRollback(t *testing.T) {
 		t.Error("test setup: without the record the removal is not due")
 	}
 }
+
+// The early-removal record counts only for rows whose stored hash still matches; repair forgets entries and the
+// applied serial from the deleted serial on.
+func TestEarlyRecordKeyedByRowHash(t *testing.T) {
+	aPriv, trustA := publisher(t)
+	e := newEnv(t, trustA)
+	rows := []trustRow{{serial: 1, doc: "one"}, {serial: 3, doc: "three"}}
+	b, _ := json.Marshal([]earlyEntry{{Serial: 1, SHA256: rowHash("one")}, {Serial: 3, SHA256: rowHash("changed")}})
+	e.st.SetMeta(metaEarly, string(b))
+	e.st.SetMeta(metaApplied, "5")
+	applied, early, err := e.srv.replayRecords(rows)
+	if err != nil || applied != 5 || !early[1] || early[3] {
+		t.Fatalf("records: %d %v %v", applied, early, err)
+	}
+	if err := e.srv.forgetFrom(2); err != nil {
+		t.Fatal(err)
+	}
+	applied, early, _ = e.srv.replayRecords(rows)
+	if applied != 1 || !early[1] || len(early) != 1 {
+		t.Errorf("after forgetting from 2: %d %v", applied, early)
+	}
+	_ = aPriv
+}
+
+// An unreadable applied serial or early-removal record fails closed: configured keys only, reported, no upload.
+func TestReplayRecordsFailClosed(t *testing.T) {
+	for _, k := range []string{metaApplied, metaEarly} {
+		t.Run(k, func(t *testing.T) {
+			aPriv, trustA := publisher(t)
+			e := newEnv(t, trustA)
+			a := []byte(signing.EncodePrivate(aPriv))
+			nPub, _, _ := signing.GenerateKey()
+			if r := e.do("POST", "/v1/admin/trust", adminKey, trustDoc(t, 1, 0, []trustupdate.Key{keyOf(nPub)}, nil, a)); r.status != 201 {
+				t.Fatalf("u1: %d %s", r.status, r.body)
+			}
+			e.st.SetMeta(k, "{bad")
+			e.srv.refreshTrust()
+			if e.srv.keys.Has(signing.KeyID(nPub)) || !e.srv.keys.Has(signing.KeyID(pubOf(aPriv))) || !strings.Contains(e.srv.trustChainError(), "unreadable") {
+				t.Errorf("%s bad: %v %q", k, e.srv.keys.IDs(), e.srv.trustChainError())
+			}
+			mPub, _, _ := signing.GenerateKey()
+			if r := e.do("POST", "/v1/admin/trust", adminKey, trustDoc(t, 2, 1, []trustupdate.Key{keyOf(mPub)}, nil, a)); r.status == 201 {
+				t.Error("upload accepted with an unreadable record")
+			}
+		})
+	}
+}
+
+// A package whose signer the hub no longer trusts stops counting for sharing at once.
+func TestMarketManifestFollowsTrust(t *testing.T) {
+	oldPriv, trustOld := publisher(t)
+	keepPriv, trustKeep := publisher(t)
+	e := newEnv(t, func(c *config.Config) { trustOld(c); trustKeep(c) })
+	if r := e.do("POST", "/v1/admin/packages", adminKey, tarBytes(pkgFiles(t, oldPriv, "pkg-m", "1", []byte("m")))); r.status != 201 {
+		t.Fatalf("upload: %d %s", r.status, r.body)
+	}
+	if sum, _ := e.srv.storeManifest("pkg-m", "1"); sum == "" {
+		t.Fatal("trusted package not in the manifest cache")
+	}
+	restartWith(e, pubOf(keepPriv))
+	if sum, _ := e.srv.storeManifest("pkg-m", "1"); sum != "" {
+		t.Error("a package of a removed key still counts as signed")
+	}
+}

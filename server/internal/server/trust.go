@@ -203,6 +203,10 @@ func (s *Server) adminTrustRepair(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		deleted = n
+		if err := s.forgetFrom(req.FromSerial); err != nil {
+			apierr.Write(w, apierr.Internal, "updating the applied trust serial failed")
+			return
+		}
 		slog.Warn("trust chain repaired: stored updates deleted", "fromSerial", req.FromSerial, "deleted", n)
 		audit(fmt.Sprintf("deleted %d stored trust update(s) from serial %d", n, req.FromSerial))
 	}

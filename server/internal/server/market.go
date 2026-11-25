@@ -126,6 +126,7 @@ func (s *Server) storeManifest(id, version string) (string, string) {
 	if s.pkgs != nil {
 		p, err := s.pkgs.Get(id, version)
 		switch {
+		case err == nil && !s.packageTrusted(p): // not signed by a key the hub trusts now: not there for sharing
 		case err == nil:
 			sum := sha256.Sum256(p.Manifest)
 			e.sha256, e.task = hex.EncodeToString(sum[:]), p.Task

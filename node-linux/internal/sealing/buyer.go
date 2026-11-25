@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"strconv"
 	"sync"
@@ -19,8 +20,10 @@ import (
 // key and job keys of their own, derived from one long-term secret, so buyers who compare what they were given
 // find nothing in common. Nothing is stored per buyer: every key is recomputed from the secret and the pseudonym.
 
-// Per-buyer job key periods: period p of a process that started at S runs from S + p·BuyerPeriod, and its key is
-// valid BuyerLifetime from then, so the previous period's key keeps opening requests for one more day.
+// Per-buyer job key periods: each buyer has its own phase, an offset in [0, BuyerPeriod) derived from the job secret
+// (BuyerPhase), so the bundles' iat and exp say nothing common to the buyers of one process. Period p of buyer b in
+// a process that started at S runs from S − phase(b) + p·BuyerPeriod, and its key is valid BuyerLifetime from then,
+// so the previous period's key keeps opening requests for one more day.
 const (
 	BuyerPeriod   = 7 * 24 * time.Hour
 	BuyerLifetime = 8 * 24 * time.Hour
@@ -68,6 +71,13 @@ func BuyerJobSeed(jobSecret []byte, buyer string, period int64) []byte {
 	return hmac256(jobSecret, "kinherd-buyer-job-v1\x00"+buyer+"\x00"+strconv.FormatInt(period, 10))
 }
 
+// BuyerPhase is buyer's period offset: the first 8 bytes of HMAC-SHA256(jobSecret, "kinherd-buyer-phase-v1" ‖ 0x00 ‖
+// buyer) as a big-endian unsigned integer, modulo BuyerPeriod in seconds.
+func BuyerPhase(jobSecret []byte, buyer string) time.Duration {
+	h := hmac256(jobSecret, "kinherd-buyer-phase-v1\x00"+buyer)
+	return time.Duration(binary.BigEndian.Uint64(h[:8])%uint64(BuyerPeriod/time.Second)) * time.Second
+}
+
 // ErrBadBuyer refuses a malformed buyer pseudonym.
 var ErrBadBuyer = errors.New("malformed buyer pseudonym")
 
@@ -87,6 +97,7 @@ type BuyerKeys struct {
 }
 
 type buyerEntry struct {
+	origin time.Time // start of period 0: the process start minus the buyer's phase
 	dev    ed25519.PrivateKey
 	period int64
 	cur    *ecdh.PrivateKey
@@ -96,7 +107,7 @@ type buyerEntry struct {
 }
 
 // NewBuyerKeys derives from deviceSecret (at least 32 bytes; a node uses its device seed) with a fresh job secret.
-// Periods start at start (the process start, whole seconds). now nil = time.Now; max ≤ 0 = DefaultBuyerCache.
+// start is the process start (whole seconds); each buyer's periods are offset from it by BuyerPhase. now nil = time.Now; max ≤ 0 = DefaultBuyerCache.
 func NewBuyerKeys(deviceSecret []byte, start time.Time, now func() time.Time, max int) (*BuyerKeys, error) {
 	if len(deviceSecret) < 32 {
 		return nil, errors.New("per-buyer keys: the device secret must be at least 32 bytes")
@@ -115,11 +126,11 @@ func NewBuyerKeys(deviceSecret []byte, start time.Time, now func() time.Time, ma
 		cache: map[string]*buyerEntry{}}, nil
 }
 
-func (b *BuyerKeys) period(now time.Time) int64 {
-	if now.Before(b.start) {
+func period(origin, now time.Time) int64 {
+	if now.Before(origin) {
 		return 0
 	}
-	return int64(now.Sub(b.start) / BuyerPeriod)
+	return int64(now.Sub(origin) / BuyerPeriod)
 }
 
 func (b *BuyerKeys) jobKey(buyer string, p int64) *ecdh.PrivateKey {
@@ -132,7 +143,6 @@ func (b *BuyerKeys) jobKey(buyer string, p int64) *ecdh.PrivateKey {
 
 // entryLocked returns buyer's keys for the current period, deriving (and caching) them when needed.
 func (b *BuyerKeys) entryLocked(buyer string) *buyerEntry {
-	p := b.period(b.now())
 	b.tick++
 	e := b.cache[buyer]
 	if e == nil {
@@ -146,16 +156,18 @@ func (b *BuyerKeys) entryLocked(buyer string) *buyerEntry {
 			}
 			delete(b.cache, lru)
 		}
-		e = &buyerEntry{dev: ed25519.NewKeyFromSeed(BuyerDeviceSeed(b.device, buyer)), period: -1}
+		e = &buyerEntry{dev: ed25519.NewKeyFromSeed(BuyerDeviceSeed(b.device, buyer)), period: -1,
+			origin: b.start.Add(-BuyerPhase(b.job, buyer))}
 		b.cache[buyer] = e
 	}
 	e.used = b.tick
+	p := period(e.origin, b.now())
 	if e.period != p {
 		e.period, e.cur, e.prev = p, b.jobKey(buyer, p), nil
 		if p > 0 {
 			e.prev = b.jobKey(buyer, p-1)
 		}
-		iat := b.start.Add(time.Duration(p) * BuyerPeriod)
+		iat := e.origin.Add(time.Duration(p) * BuyerPeriod)
 		e.bundle = SignEd25519V(V2, e.cur.PublicKey(), e.dev, iat, iat.Add(BuyerLifetime))
 	}
 	return e
@@ -203,7 +215,7 @@ func (r buyerRing) JobPrivate(kid string) *ecdh.PrivateKey {
 	if KeyID(e.cur.PublicKey().Bytes()) == kid {
 		return e.cur
 	}
-	if e.prev != nil && now.Before(r.b.start.Add(time.Duration(e.period-1)*BuyerPeriod+BuyerLifetime)) && KeyID(e.prev.PublicKey().Bytes()) == kid {
+	if e.prev != nil && now.Before(e.origin.Add(time.Duration(e.period-1)*BuyerPeriod+BuyerLifetime)) && KeyID(e.prev.PublicKey().Bytes()) == kid {
 		return e.prev
 	}
 	return nil

@@ -117,20 +117,45 @@ func TestBuyerRing(t *testing.T) {
 		t.Fatal("malformed buyer ring opened a key")
 	}
 	// Next period: a new kid; the previous one still opens for one day, then not.
-	now = start.Add(BuyerPeriod + time.Hour)
+	origin := start.Add(-BuyerPhase(k.job, buyerA))
+	if a0.IAT != origin.Unix() || a0.Exp != a0.IAT+int64(BuyerLifetime/time.Second) {
+		t.Fatalf("period 0 bundle %+v (origin %d)", a0, origin.Unix())
+	}
+	now = origin.Add(BuyerPeriod + time.Hour)
 	a1, _ := k.Bundle(buyerA)
-	if a1.KID == a0.KID || a1.IAT != start.Add(BuyerPeriod).Unix() || a1.Exp != a1.IAT+int64(BuyerLifetime/time.Second) {
+	if a1.KID == a0.KID || a1.IAT != origin.Add(BuyerPeriod).Unix() || a1.Exp != a1.IAT+int64(BuyerLifetime/time.Second) {
 		t.Fatalf("period 1 bundle %+v", a1)
 	}
 	if k.Ring(buyerA).JobPrivate(a0.KID) == nil {
 		t.Fatal("previous period's key refused within its lifetime")
 	}
-	now = start.Add(BuyerLifetime + time.Second)
+	now = time.Unix(a0.Exp, 0)
 	if k.Ring(buyerA).JobPrivate(a0.KID) != nil {
 		t.Fatal("previous period's key opened after it expired")
 	}
 	if k.Ring(buyerA).JobPrivate(a1.KID) == nil {
 		t.Fatal("current key refused")
+	}
+}
+
+// Each buyer has its own phase: the iat and exp of two buyers' bundles from one process differ, so they cannot link
+// the device by its start time; a new process gives a buyer a new phase too.
+func TestBuyerPhasesDiffer(t *testing.T) {
+	start := time.Unix(1798761600, 0)
+	k, _ := NewBuyerKeys(testSecret(), start, func() time.Time { return start }, 0)
+	a, _ := k.Bundle(buyerA)
+	b, _ := k.Bundle(buyerB)
+	if a.IAT == b.IAT || a.Exp == b.Exp {
+		t.Fatalf("two buyers share iat/exp: %d/%d %d/%d", a.IAT, a.Exp, b.IAT, b.Exp)
+	}
+	for _, x := range []*JobKey{a, b} {
+		if x.IAT > start.Unix() || x.IAT <= start.Add(-BuyerPeriod).Unix() || x.Validate(start) != nil {
+			t.Fatalf("iat %d not within one period before the start %d", x.IAT, start.Unix())
+		}
+	}
+	k2, _ := NewBuyerKeys(testSecret(), start, func() time.Time { return start }, 0)
+	if a2, _ := k2.Bundle(buyerA); a2.IAT == a.IAT {
+		t.Fatal("a new process kept the buyer's phase") // 1 in 604800 by chance for a fixed start; the job secret is random
 	}
 }
 
@@ -173,5 +198,8 @@ func TestPerBuyerVector(t *testing.T) {
 	}
 	if got := hex.EncodeToString(BuyerJobSeed(seed, buyerA, 3)); got != "ec327b6d9441be8dc61a60014aff0f9ecfd1dc8261869499eb143901c51ea27a" {
 		t.Fatalf("job seed %s", got)
+	}
+	if a, b := BuyerPhase(seed, buyerA), BuyerPhase(seed, buyerB); a != 466143*time.Second || b != 264021*time.Second {
+		t.Fatalf("phases %s %s", a, b)
 	}
 }

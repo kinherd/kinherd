@@ -235,7 +235,7 @@ sha256, with keys they already trust (Linux self-update and the Android `AppUpda
 
 Every verifier holds a **set** of trusted keys, each identified by its keyId, and accepts a document signed by any
 of them: the hub (`trust.publisherKeys` / `AIGW_PUBLISHER_KEYS` plus `trust.devKey`), nodes and the app (their keys
-from pairing plus trust updates), `install.sh` (templated or built-in keys) and `kinherd verify` / `verify-sums`
+from pairing plus trust updates; the hub follows the same trust updates, RECIPES.md *The hub's trusted keys*), `install.sh` (templated or built-in keys) and `kinherd verify` / `verify-sums`
 (`-pub`, repeatable). `release.json` carries one signature; `SHA256SUMS.sig` can carry several. Tests:
 `server/internal/signing/sums_test.go` (`TestKeyRotation*`: a client trusting {dev, prod} accepts either and both,
 refuses unknown keys; old and new clients accept a dual-signed release), the hub's upload test, the node's vector

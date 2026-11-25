@@ -146,9 +146,8 @@ the nodes refuse anything new. Work through the steps in order:
 
 A **trust update** is a small signed JSON document that changes the set of publisher keys a node trusts. A key the
 node already trusts signs it, so the node can move to a new key without being paired again. The hub stores the
-updates as a chain and hands them to nodes. The nodes check them. The hub's own trust stays `trust.publisherKeys` /
-`AIGW_PUBLISHER_KEYS` plus `trust.devKey`, with one exception: a key the chain removes is no longer offered by the
-hub either (*When a key is removed*, below).
+updates as a chain and hands them to nodes. The nodes check them, and the hub follows the same chain for its own
+trust (*The hub's trusted keys*, below).
 
 ```json
 {"type": "trustUpdate", "schema": 1,
@@ -206,31 +205,60 @@ Keep the trust update files: they are public, and the chain can't be rewritten. 
 signature and keeps the others).
 
 **What a trust update can't do.** It can't help a node that trusts none of its signers: re-pair that node. It
-can't add a key to what the hub accepts (that stays its configuration). Recipes and packages signed by a removed key
-stop working at once, so re-sign content before you remove a key.
+can't bring back a key the hub's configuration dropped. Recipes and packages signed by a removed key stop working
+at once, so re-sign content before you remove a key.
+
+#### The hub's trusted keys
+
+The hub trusts an **effective set**: the stored chain replayed from its configured keys (`trust.publisherKeys` /
+`AIGW_PUBLISHER_KEYS` plus `trust.devKey`, and every key configured before), exactly as a node applies it. Each
+update counts only if keys trusted at that point signed it, with that point's threshold. Keys the chain adds are
+then trusted, keys it removes are not, and a key that was configured once and is not any more stays untrusted even
+if the chain adds it: the configuration is the owner's choice, until the key is configured again. The keys ever
+configured are recorded in the hub's database next to the chain. An uploaded update is checked the same way
+against the current state, so an update a node would refuse is never stored.
+
+Every check on the hub uses this set: package, release and recipe uploads, package downloads, the recipes pushed
+to nodes and matched, the public recipe list, the "check my device" catalogue, and the publisher keys in
+`install.sh`. Content signed by a key outside it stays in the store, flagged (*When a key is removed*).
+
+**Failing closed.** If a stored update no longer parses or applies (a damaged database row), the replay stops
+there: no key it or a later update adds is trusted, the removals of every later update still apply, the hub logs
+it, `GET /v1/admin/trust` reports it as `chainError` and the dashboard overview shows it, and new updates are
+refused until it is fixed. If the record of configured keys is unreadable, no key the chain added is trusted. If
+the chain cannot be read at all, the trusted set stays as it was (empty at start).
 
 #### When a key is removed
 
 Removing a publisher key takes effect at once, on every node and on the hub. This holds for a trust update that
 removes it, and for any other way a key leaves the trusted set: a node paired again without it, an edited
-`trust.json` or `gateway.conf`, or a hub restarted without it in `trust.publisherKeys` / `AIGW_PUBLISHER_KEYS`.
-Each side records the keys it trusted (`publisher-keys.json`: the Linux node's state directory, the app's internal
-storage, the hub's `dataDir`), so a key dropped while it was stopped is caught at the next start.
+`trust.json` (the Linux node re-reads it while running) or `gateway.conf` (at the app's next core start), or a hub
+restarted without it in its configuration.
 
-- **Nodes** unload every installed package whose manifest names the removed key and move it to the quarantine,
+Whether something loads or is offered depends on the trusted set alone. Each side also records the keys it trusted
+last (`publisher-keys.json`: the Linux node's state directory, the app's internal storage, the hub's `dataDir`),
+only to tell which keys were newly removed: that decides what is moved to quarantine and what is logged. A missing
+record moves nothing; a corrupt one is kept aside as `publisher-keys.json.bad` and logged. Either way the removed
+key's packages are still refused.
+
+- **Nodes** refuse every package and recipe whose manifest names a key they do not trust, whatever
+  `requireSignature` says (an unsigned package, with no key named, keeps the old rule). A loaded package whose key
+  is removed stops being offered and run at once, is unloaded, and is moved to the quarantine,
   `<models>/.quarantine/<id>@<version>-<unix time>` ([MODEL_PACKAGE.md](MODEL_PACKAGE.md), *When a publisher key
-  is removed*). The model leaves the list the hub routes to straight away: the Linux node sends a heartbeat, and the
-  app's core reload sends a new hello. A recipe signed by the key stops applying: a waiting one is dropped, and the
-  model tweaks of an applied one are no longer used. `kinherd-node status` lists the quarantine with the key; the
-  app says it in plain words in the notes on its home screen.
+  is removed*). If the move fails the package stays where it is, is listed as rejected, and is not loaded. The model
+  leaves the list the hub routes to straight away: the Linux node sends a heartbeat, and the app's core reload
+  sends a new hello. A recipe signed by the key stops applying: a waiting one is dropped, an applied one is marked
+  `revoked` and its model tweaks are no longer used, and one whose key is removed while it installs is recorded as
+  revoked, never as applied. `kinherd-node status` lists the quarantine with the key; the app says it in plain
+  words in the notes on its home screen.
 - **The hub** keeps what the key signed but stops offering it. Its package files answer 403, its recipes are no
   longer pushed (every connected node gets the trust chain and then its recipes again), and new uploads signed by
   it are refused. The Packages and Recipes pages and `GET /v1/packages` (`"revoked": true`) flag them. Delete them
   there, or upload copies signed by a trusted key.
 
-A key that is trusted again (added back by a later update, or put back in the configuration) is offered again on
-the hub. On a node it leaves the revoked list, but its quarantined packages stay where they are: install them again
-from the hub.
+A key that is trusted again (added back by a later update, or configured again) is offered again on the hub, and
+an app's revoked recipe outcome is forgotten so the recipe applies again. On a node the quarantined packages stay
+where they are: install them again from the hub.
 
 ## Package store
 

@@ -173,8 +173,9 @@ A package meant for both devices can list `["gpu", "npu", "cpu"]`: the phone tak
 2. `SignatureVerifier`: `"signature": {"keyId", "sig"}` is a base64 Ed25519 signature over the canonical manifest
    (the JSON without `signature`, RFC 8785: keys sorted, no whitespace, JavaScript number form) by a key in
    gateway.conf `trustedPublishers`. Because the manifest holds `sha256`, the signature also covers the model file.
-   A package signed by a trusted key must verify; with `"requireSignature": true` unsigned, legacy
-   (`publicKeyId`/`sig`) and unknown-key packages are rejected too. Sign with `kinherd sign -key <publisher>.key
+   A package whose manifest has a `signature` must name a trusted key and verify, whatever `requireSignature`
+   says (a removed publisher key stops it); with `"requireSignature": true` unsigned and legacy
+   (`publicKeyId`/`sig`) packages are rejected too. Sign with `kinherd sign -key <publisher>.key
    manifest.json` (server/).
 
 Optional `output.labelsSha256` (64 hex) pins a classifier's label list inside the signed manifest, and `files`
@@ -196,8 +197,9 @@ FUSE-backed external storage. Runners still map the model file rather than copy 
 When a node stops trusting a publisher key (a signed trust update removes it, the node is paired again without it,
 or someone edits its trust; [RECIPES.md](RECIPES.md), *When a key is removed*), it acts at once:
 
-1. Every package whose manifest names that key in `signature.keyId` is unloaded. A job still running finishes; jobs
-   queued for it get 503. The model leaves the list the hub sees.
+1. Every package whose manifest names that key in `signature.keyId` stops being offered and run, and is unloaded.
+   A job still running finishes; jobs queued for it get 503. The model leaves the list the hub sees. From now on
+   the package is refused when it is scanned, whatever `requireSignature` says, wherever it lies.
 2. The package directory moves to `.quarantine/<id>@<version>-<unix time>` under the same models root (Linux:
    `<data>/models/.quarantine/`; Android: `files/models/.quarantine/` and, for adb-pushed packages, the external
    `models/.quarantine/`). A `quarantine.json` beside the files records the id, version, key and time. Nothing
@@ -207,8 +209,10 @@ or someone edits its trust; [RECIPES.md](RECIPES.md), *When a key is removed*), 
    gateway.log and shows a note on its home screen.
 
 The node records the keys it trusted in `publisher-keys.json` (Linux: the state directory; Android: app-internal
-storage). A key that was in the last record and is not trusted now counts as removed, so this also happens at the
-next start when the key was dropped while the node was off, before any package loads.
+storage). A key that was in the last record and is not trusted now counts as removed, so its packages are moved
+at the next start when the key was dropped while the node was off. The record only decides what is moved: when it
+is missing or corrupt (kept aside as `publisher-keys.json.bad`), or a move fails, the package stays in place but is
+still refused, and a failed move is listed as rejected (`kinherd-node status`, the app's notes).
 
 **Recovering.** Install the package again from the hub, signed by a key the node trusts (a recipe that names it does
 this): it lands in `<models>/<id>/` as usual and the quarantined copy stays where it is. If the

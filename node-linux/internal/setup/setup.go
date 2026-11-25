@@ -280,22 +280,19 @@ func (m Machine) Propose(c Candidate, binary string, taken map[string]bool) llm.
 	return cfg
 }
 
-// Pin writes the digests of cfg's model (every shard), mmproj and llama-server into cfg, so config.json pins
-// the files as they are now (docs/LLM.md, "Pinning"); pinFile, the node's pin file, also records them so the
-// first start does not hash them again.
+// Pin writes the digests of cfg's model (every shard), mmproj, llama-server and its libraries into cfg, so
+// config.json pins the files as they are now (docs/LLM.md, "Pinning"); pinFile, the node's pin file, also records
+// them so the first start does not hash them again.
 func Pin(cfg *llm.Config, pinFile string) error {
-	bin := cfg.Binary
-	if bin == "" {
-		bin = "llama-server"
-	}
-	if b, err := exec.LookPath(bin); err == nil {
-		bin = b
+	bin, err := cfg.ResolveBinary()
+	if err != nil {
+		return err
 	}
 	p, err := llm.PinNow(*cfg, bin, pinFile)
 	if err != nil {
 		return fmt.Errorf("pinning %s: %w", cfg.ID, err)
 	}
-	cfg.SHA256, cfg.MMProjSHA256, cfg.BinarySHA256 = p.Model, p.MMProj, p.Binary
+	cfg.SHA256, cfg.MMProjSHA256, cfg.BinarySHA256, cfg.LibrarySHA256 = p.Model, p.MMProj, p.Binary, p.Libraries
 	return nil
 }
 

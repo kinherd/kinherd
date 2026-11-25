@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,6 +21,7 @@ import (
 
 // The test binary doubles as a fake llama-server: with AIGW_FAKE_LLAMA=1 it serves fakeLlama on --port.
 func TestMain(m *testing.M) {
+	testEnv = []string{"AIGW_FAKE_LLAMA=1"} // the node passes llama-server only its allowlist
 	if os.Getenv("AIGW_FAKE_LLAMA") == "1" {
 		fakeLlamaMain()
 		return
@@ -47,7 +49,18 @@ func fakeLlamaMain() {
 	}
 	mux := fakeLlama(alias, nil)
 	mux.HandleFunc("/crash", func(http.ResponseWriter, *http.Request) { os.Exit(3) })
-	_ = http.Serve(l, mux)
+	mux.HandleFunc("/env", func(w http.ResponseWriter, r *http.Request) { // what the node gave it
+		wd, _ := os.Getwd()
+		_ = json.NewEncoder(w).Encode(map[string]any{"env": os.Environ(), "args": os.Args[1:], "dir": wd})
+	})
+	key := os.Getenv("LLAMA_API_KEY")
+	_ = http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if key != "" && r.URL.Path != "/health" && r.URL.Path != "/crash" && r.URL.Path != "/env" && r.Header.Get("Authorization") != "Bearer "+key {
+			http.Error(w, `{"error":{"code":401,"message":"Invalid API Key"}}`, 401)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
 }
 
 // fakeLlama answers like llama-server: /health, and /v1/chat/completions echoing the last message's text, one
@@ -289,7 +302,7 @@ func TestConfigCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(c.args(9000), " ")
-	if got != "--model /m.gguf --host 127.0.0.1 --port 9000 --alias m --ctx-size 4096 --parallel 1 --threads 4 --n-gpu-layers 0 --mmproj /p.gguf --jinja" {
+	if got != "--model /m.gguf --host 127.0.0.1 --port 9000 --alias m --ctx-size 4096 --parallel 1 --no-webui --threads 4 --n-gpu-layers 0 --mmproj /p.gguf --jinja" {
 		t.Fatalf("args: %s", got)
 	}
 	// tools adds --jinja once, also when args already have it
@@ -314,7 +327,11 @@ func TestManagedProcessRestartsAfterCrash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := New(Config{ID: "m", Model: "/nonexistent.gguf", Binary: exe}, quiet())
+	model := filepath.Join(t.TempDir(), "m.gguf")
+	if err := os.WriteFile(model, []byte("weights"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{ID: "m", Model: model, Binary: exe}, quiet())
 	s.LoadPoll, s.HealthEvery, s.MaxBackoff = 20*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -468,7 +485,7 @@ func TestLaunchArgv(t *testing.T) {
 	c := Config{ID: "qwen", Model: "/home/me/gguf/qwen-q4_k_m.gguf", Binary: "/usr/local/bin/llama-server", MMProj: "/x/mmproj.gguf",
 		ContextSize: 8192, Parallel: 2, GPULayers: &gpu, Tools: true, Port: 4321}
 	got := strings.Join(c.LaunchArgv(), " ")
-	want := "llama-server --model qwen-q4_k_m.gguf --host 127.0.0.1 --port 0 --alias qwen --ctx-size 8192 --parallel 2 --n-gpu-layers 99 --mmproj mmproj.gguf --jinja"
+	want := "llama-server --model qwen-q4_k_m.gguf --host 127.0.0.1 --port 0 --alias qwen --ctx-size 8192 --parallel 2 --no-webui --n-gpu-layers 99 --mmproj mmproj.gguf --jinja"
 	if got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}

@@ -180,6 +180,9 @@ func TestInstaller(t *testing.T) {
 	if err != nil || len(p.Labels) != 2 || p.Labels[1] != "dog" || p.SignedBy == "" {
 		t.Fatalf("load: %+v %v", p, err)
 	}
+	if mb, _ := os.ReadFile(filepath.Join(in.Root, "tiny", ManifestName)); p.ManifestSHA256 != sha(mb) {
+		t.Fatalf("manifest digest %q", p.ManifestSHA256)
+	}
 	if changed, note, err := in.Install(ctx, "tiny", "1.0"); err != nil || changed || !strings.Contains(note, "already installed") {
 		t.Errorf("reinstall: %v %v %s", changed, err, note)
 	}

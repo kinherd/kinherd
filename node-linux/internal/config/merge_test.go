@@ -218,3 +218,26 @@ func TestAddLLMKeepsCaseVariantKey(t *testing.T) {
 		t.Fatal("two case variants of llm accepted")
 	}
 }
+
+// SetLLMPins writes the digests into one llm entry and keeps everything else.
+func TestSetLLMPins(t *testing.T) {
+	p := testPaths(t)
+	orig := `{"name":"box","llm":[{"id":"a","model":"/m/a.gguf","mmproj":"/m/p.gguf","someNewField":true},{"id":"b","model":"/m/b.gguf"}]}`
+	if err := WriteSecret(filepath.Join(p.Config, "config.json"), []byte(orig)); err != nil {
+		t.Fatal(err)
+	}
+	h := strings.Repeat("a", 64)
+	backup, err := SetLLMPins(p, "a", llm.Pins{Model: []string{h}, MMProj: h, Binary: h, Libraries: map[string]string{"libllama.so": h}}, time.Now())
+	if err != nil || backup == "" {
+		t.Fatal(backup, err)
+	}
+	b, _ := os.ReadFile(filepath.Join(p.Config, "config.json"))
+	s, err := LoadSettings(p)
+	if err != nil || len(s.LLM) != 2 || s.LLM[0].BinarySHA256 != h || s.LLM[0].MMProjSHA256 != h || s.LLM[0].LibrarySHA256["libllama.so"] != h ||
+		len(s.LLM[0].SHA256) != 1 || s.LLM[1].BinarySHA256 != "" || !strings.Contains(string(b), "someNewField") || !strings.Contains(string(b), `"name": "box"`) {
+		t.Fatalf("%s %v", b, err)
+	}
+	if _, err := SetLLMPins(p, "nope", llm.Pins{}, time.Now()); err == nil {
+		t.Fatal("unknown id")
+	}
+}

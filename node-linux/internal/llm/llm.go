@@ -29,9 +29,12 @@ type Config struct {
 	// SHA256 pins the model: the digest of the file, or of every shard of a split GGUF in order. Without it the
 	// node pins the file on first use (pin.go).
 	SHA256 Hashes `json:"sha256,omitempty"`
-	// Binary is the llama-server executable (default "llama-server" on $PATH); BinarySHA256 pins it.
-	Binary       string `json:"binary,omitempty"`
-	BinarySHA256 string `json:"binarySha256,omitempty"`
+	// Binary is the llama-server executable (default "llama-server" on $PATH); BinarySHA256 pins it. With
+	// BinarySHA256, LibrarySHA256 pins the shared libraries and backend plugins next to it (file name → digest),
+	// and is the whole set: a library that is missing from it, or listed but gone, is refused.
+	Binary        string            `json:"binary,omitempty"`
+	BinarySHA256  string            `json:"binarySha256,omitempty"`
+	LibrarySHA256 map[string]string `json:"librarySha256,omitempty"`
 	// MMProj is the multimodal projector GGUF of a vision model; with it the model takes image_url parts.
 	// MMProjSHA256 pins it.
 	MMProj       string `json:"mmproj,omitempty"`
@@ -87,10 +90,20 @@ func (c Config) Check() error {
 	if err := c.checkArgs(); err != nil {
 		return err
 	}
-	for _, h := range append(append([]string{}, c.SHA256...), c.MMProjSHA256, c.BinarySHA256) {
+	hs := append(append([]string{}, c.SHA256...), c.MMProjSHA256, c.BinarySHA256)
+	for _, h := range c.LibrarySHA256 {
+		hs = append(hs, h)
+	}
+	for _, h := range hs {
 		if h != "" && !hexSHA.MatchString(h) {
 			return fmt.Errorf("llm %s: sha256 %q: 64 lower-case hex digits", c.ID, h)
 		}
+	}
+	if n := len(ModelFiles(c.Model)); len(c.SHA256) > 0 && len(c.SHA256) != n {
+		return fmt.Errorf("llm %s: sha256 has %d digest(s), but the model has %d file(s)", c.ID, len(c.SHA256), n)
+	}
+	if len(c.LibrarySHA256) > 0 && c.BinarySHA256 == "" {
+		return fmt.Errorf("llm %s: librarySha256 without binarySha256", c.ID)
 	}
 	if c.MMProjSHA256 != "" && c.MMProj == "" {
 		return fmt.Errorf("llm %s: mmprojSha256 without mmproj", c.ID)
@@ -147,7 +160,7 @@ func (c Config) args(port int) []string {
 		ctx = 4096
 	}
 	a := []string{"--model", c.Model, "--host", "127.0.0.1", "--port", fmt.Sprint(port), "--alias", c.ID,
-		"--ctx-size", fmt.Sprint(ctx), "--parallel", fmt.Sprint(c.parallel())}
+		"--ctx-size", fmt.Sprint(ctx), "--parallel", fmt.Sprint(c.parallel()), "--no-webui"}
 	if c.Threads > 0 {
 		a = append(a, "--threads", fmt.Sprint(c.Threads))
 	}
@@ -160,7 +173,7 @@ func (c Config) args(port int) []string {
 	if c.Tools && !slices.Contains(c.Args, "--jinja") {
 		a = append(a, "--jinja")
 	}
-	return append(a, c.Args...)
+	return append(a, c.launchArgs()...)
 }
 
 // LaunchArgv is the command line the node renders for this model, in a form that is the same on every machine:

@@ -4,6 +4,8 @@ package llm
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,7 +41,12 @@ type Server struct {
 	HealthEvery, LoadPoll, MaxBackoff time.Duration
 
 	// PinFile keeps the first-use pins and the hash cache (pin.go); empty checks only config.json's digests.
+	// Its directory (the node's state directory) also holds llama-server's empty config directory and the API key
+	// of the running llama-server (KeyFile).
 	PinFile string
+	// PinRecheck is how often the pinned files are compared again (size, times, device, inode) while llama-server
+	// runs (default 2 minutes); a change stops it.
+	PinRecheck time.Duration
 
 	client *http.Client
 	sem    chan struct{}
@@ -54,8 +62,9 @@ type Server struct {
 	pid      int
 	restarts int
 	tail     []string // last lines of llama-server's output
-	pin      string   // PinConfig, PinFirstUse or PinNone after the last check
-	pins     Pins
+	pin      string   // PinConfig, PinFirstUse or PinNone
+	pins     *Pins    // the digests of the last successful check
+	apiKey   string   // the running llama-server's API key
 }
 
 // New returns an inactive server for c.
@@ -77,8 +86,8 @@ type Status struct {
 	PID      int    `json:"pid,omitempty"`
 	Restarts int    `json:"restarts"`
 	Active   bool   `json:"active"`
-	// Pin says where the digests of the model, mmproj and llama-server come from: "config", "first-use" or
-	// "unpinned" (not checked yet); empty for a url model. Pins are the digests of the last check.
+	// Pin says where the digests of the model, mmproj, llama-server and its libraries come from: "config",
+	// "first-use" or "unpinned"; empty for a url model. Pins are the digests of the last successful check.
 	Pin  string `json:"pin,omitempty"`
 	Pins *Pins  `json:"pins,omitempty"`
 }
@@ -89,14 +98,7 @@ func (s *Server) Status() Status {
 	defer s.mu.Unlock()
 	st := Status{ID: s.ID, State: s.state, Error: s.err, Backend: s.backendLocked(), URL: s.base, PID: s.pid, Restarts: s.restarts, Active: s.active}
 	if s.URL == "" {
-		st.Pin = s.pin
-		if st.Pin == "" {
-			st.Pin = PinNone
-		}
-		if st.Pin != PinNone {
-			p := s.pins
-			st.Pins = &p
-		}
+		st.Pin, st.Pins = s.PinSource(s.PinFile), s.pins
 	}
 	return st
 }
@@ -179,8 +181,8 @@ func (s *Server) Run(ctx context.Context) {
 		if err == nil {
 			continue
 		}
-		var pe *PinError
-		if errors.As(err, &pe) { // a swapped file stays swapped: no retry until the node restarts
+		var re *RefusedError
+		if errors.As(err, &re) { // a swapped file stays swapped: no retry until the node restarts
 			s.set(func() { s.state, s.err, s.pid = StateError, err.Error(), 0 })
 			s.Log.Error("chat model refused", "err", err)
 			<-ctx.Done()
@@ -250,22 +252,64 @@ func (s *Server) external(ctx context.Context) error {
 	}
 }
 
-// process runs llama-server once: until it exits (an error), is deactivated or ctx ends (nil), fails to load in
-// time or stops answering health checks (an error; it is stopped).
-func (s *Server) process(ctx context.Context) error {
-	bin, err := exec.LookPath(s.binary())
+// systemConfigINI is the system-wide llama.cpp config file that llama-server reads before its command line.
+var systemConfigINI = "/etc/llama.cpp/config.ini"
+
+// KeyFile is where the node keeps the API key of model id's running llama-server (0600), in the state directory
+// stateDir; `kinherd-node gates -llm` reads it.
+func KeyFile(stateDir, id string) string { return filepath.Join(stateDir, "llm-"+id+".key") }
+
+// prepare checks everything before a start: no system llama.cpp config file (it would apply options the args
+// allowlist never saw), the pins, an empty node-owned config directory for llama-server (its user config file
+// lives there), and a new API key. It returns the binary, its pins, the files to watch, the environment and the
+// key.
+func (s *Server) prepare() (string, []Watch, []string, string, error) {
+	bin, err := s.ResolveBinary()
 	if err != nil {
-		return fmt.Errorf("llama-server not found (%s): install llama.cpp or set llm[].binary (docs/LLM.md)", s.binary())
+		return "", nil, nil, "", err
 	}
-	if a, err := filepath.Abs(bin); err == nil {
-		bin = a
+	if _, err := os.Lstat(systemConfigINI); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return "", nil, nil, "", refused("%s exists: llama-server would read options from it that the node does not check; "+
+			"remove it to serve chat models (docs/LLM.md)", systemConfigINI)
 	}
 	s.set(func() { s.state, s.err = StateLoading, "" })
-	pins, source, err := Verify(s.Config, bin, s.PinFile, s.Log)
+	pins, watch, err := Verify(s.Config, bin, s.PinFile, s.Log)
+	if err != nil {
+		return "", nil, nil, "", err
+	}
+	s.set(func() { s.pins = &pins })
+	var cfgDir string
+	if s.PinFile != "" {
+		cfgDir = filepath.Join(filepath.Dir(s.PinFile), "llama-config")
+		if err := os.RemoveAll(cfgDir); err != nil {
+			return "", nil, nil, "", err
+		}
+		if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+			return "", nil, nil, "", err
+		}
+	} else if cfgDir, err = os.MkdirTemp("", "llama-config-"); err != nil {
+		return "", nil, nil, "", err
+	}
+	var k [32]byte
+	_, _ = rand.Read(k[:])
+	key := hex.EncodeToString(k[:])
+	if s.PinFile != "" {
+		if err := WritePrivate(KeyFile(filepath.Dir(s.PinFile), s.ID), []byte(key+"\n")); err != nil {
+			return "", nil, nil, "", fmt.Errorf("saving the llama-server API key: %w", err)
+		}
+	}
+	env := append(childEnv(os.Environ()), "XDG_CONFIG_HOME="+cfgDir, "LLAMA_API_KEY="+key)
+	env = append(env, testEnv...)
+	return bin, watch, env, key, nil
+}
+
+// process runs llama-server once: until it exits (an error), is deactivated or ctx ends (nil), fails to load in
+// time or stops answering health checks (an error; it is stopped), or a pinned file changes (a *RefusedError).
+func (s *Server) process(ctx context.Context) error {
+	bin, watch, env, key, err := s.prepare()
 	if err != nil {
 		return err
 	}
-	s.set(func() { s.pin, s.pins = source, pins })
 	port := s.Port
 	if port == 0 {
 		if port, err = freePort(); err != nil {
@@ -277,7 +321,10 @@ func (s *Server) process(ctx context.Context) error {
 	cmd := exec.CommandContext(pctx, bin, s.args(port)...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 10 * time.Second
-	cmd.Env = childEnv(os.Environ())
+	cmd.Env = env
+	if real, err := filepath.EvalSymlinks(bin); err == nil {
+		cmd.Dir = filepath.Dir(real) // ggml looks for backend plugins in the working directory too: the pinned one
+	}
 	out := &lineWriter{line: s.logLine}
 	cmd.Stdout, cmd.Stderr = out, out
 	s.set(func() { s.tail, s.backend = nil, "" })
@@ -285,7 +332,7 @@ func (s *Server) process(ctx context.Context) error {
 		return fmt.Errorf("starting %s: %w", bin, err)
 	}
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
-	s.set(func() { s.state, s.err, s.base, s.pid = StateLoading, "", base, cmd.Process.Pid })
+	s.set(func() { s.state, s.err, s.base, s.pid, s.apiKey = StateLoading, "", base, cmd.Process.Pid, key })
 	s.Log.Info("llama-server started", "pid", cmd.Process.Pid, "port", port, "model", s.Model)
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
@@ -299,9 +346,20 @@ func (s *Server) process(ctx context.Context) error {
 	loaded, fails := false, 0
 	t := time.NewTicker(s.LoadPoll)
 	defer t.Stop()
+	recheck := s.PinRecheck
+	if recheck <= 0 {
+		recheck = 2 * time.Minute
+	}
+	pinT := time.NewTicker(recheck)
+	defer pinT.Stop()
 	for {
 		_, changed := s.watch()
 		select {
+		case <-pinT.C:
+			if err := Changed(watch); err != nil {
+				halt()
+				return err
+			}
 		case err := <-exited:
 			return fmt.Errorf("llama-server exited (%v); last output: %s", err, s.lastOutput())
 		case <-ctx.Done():
@@ -319,6 +377,10 @@ func (s *Server) process(ctx context.Context) error {
 			case code == 200:
 				fails = 0
 				if !loaded {
+					if err := Changed(watch); err != nil { // the files llama-server just loaded
+						halt()
+						return err
+					}
 					loaded = true
 					s.set(func() { s.state = StateLoaded })
 					s.Log.Info("chat model loaded", "backend", s.Status().Backend)
@@ -361,17 +423,25 @@ func (s *Server) lastOutput() string {
 	return strings.Join(s.tail, " | ")
 }
 
-// childEnv is the node's environment without llama.cpp's LLAMA_ARG_* variables, which set the same options as
-// flags (a model URL, a Hugging Face repository, the host) and would get past the args allowlist, and without
-// Hugging Face tokens.
+// childEnvKeep are the variables llama-server gets from the node's environment: the basics, and GPU device
+// selection. Everything else stays out: LLAMA_ARG_* and LLAMA_* set options like flags (past the args allowlist),
+// LD_* and DYLD_* load other code, and other GGML_* variables change the backends.
+var childEnvKeep = []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "TZ",
+	"CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL",
+	"HSA_OVERRIDE_GFX_VERSION", "ONEAPI_DEVICE_SELECTOR", "ZE_AFFINITY_MASK",
+	"GGML_VK_VISIBLE_DEVICES", "GGML_CUDA_DEVICES", "GGML_METAL_DEVICES", "GGML_OPENCL_DEVICE"}
+
+// testEnv is added to llama-server's environment in tests (the fake llama-server).
+var testEnv []string
+
+// childEnv is the part of env llama-server may see (childEnvKeep and LC_*).
 func childEnv(env []string) []string {
-	out := make([]string, 0, len(env))
+	out := make([]string, 0, len(childEnvKeep))
 	for _, e := range env {
 		k, _, _ := strings.Cut(e, "=")
-		if strings.HasPrefix(k, "LLAMA_ARG_") || k == "HF_TOKEN" || k == "HUGGING_FACE_HUB_TOKEN" || k == "LLAMA_API_KEY" {
-			continue
+		if slices.Contains(childEnvKeep, k) || strings.HasPrefix(k, "LC_") {
+			out = append(out, e)
 		}
-		out = append(out, e)
 	}
 	return out
 }

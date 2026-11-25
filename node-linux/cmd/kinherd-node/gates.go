@@ -27,7 +27,7 @@ func cmdGates(args []string) error {
 	fs := flag.NewFlagSet("gates", flag.ExitOnError)
 	base := fs.String("url", "http://127.0.0.1:8080/v1", "OpenAI-compatible API base: llama-server's /v1 or a hub's /openai/v1")
 	model := fs.String("model", "", "model id as /models lists it (default: the -llm id)")
-	keyFile := fs.String("key-file", "", "file with the API key (default: $OPENAI_API_KEY; none for a local llama-server)")
+	keyFile := fs.String("key-file", "", "file with the API key (default: $OPENAI_API_KEY, else with -llm the key of the node's own llama-server)")
 	llmID := fs.String("llm", "", "a chat model of this node's config.json: its id, context per slot and rendered launch")
 	ctxSize := fs.Int("ctx", 0, "tokens one request may use (default: the -llm model's contextSize / parallel, else 4096)")
 	minTPS := fs.Float64("min-tps", 5, "speed floor in generated tokens per second")
@@ -47,6 +47,7 @@ func cmdGates(args []string) error {
 	o := gates.Options{BaseURL: *base, Model: *model, ContextSize: *ctxSize, MinTPS: *minTPS, LoadWait: *wait, Timeout: *timeout}
 	var launchArgv []string
 	var pins llm.Pins
+	llmKey := "" // the API key file of the node's own llama-server for this model
 	if *llmID != "" {
 		s, err := config.LoadSettings(paths())
 		if err != nil {
@@ -63,8 +64,15 @@ func cmdGates(args []string) error {
 			o.ContextSize = perSlotContext(c)
 		}
 		launchArgv = c.LaunchArgv()
-		if c.URL == "" {
-			pins = llm.StoredPins(c, filepath.Join(paths().State, llm.PinFileName))
+		if c.URL == "" { // the digests of the files as they are now, checked against their pins
+			bin, err := c.ResolveBinary()
+			if err != nil {
+				return err
+			}
+			if pins, _, err = llm.Verify(c, bin, filepath.Join(paths().State, llm.PinFileName), nil); err != nil {
+				return fmt.Errorf("chat model %s: %w", c.ID, err)
+			}
+			llmKey = llm.KeyFile(paths().State, c.ID)
 		}
 	}
 	if o.Model == "" {
@@ -79,6 +87,11 @@ func cmdGates(args []string) error {
 		o.APIKey = strings.TrimSpace(string(b))
 	default:
 		o.APIKey = os.Getenv("OPENAI_API_KEY")
+		if o.APIKey == "" && llmKey != "" {
+			if b, err := os.ReadFile(llmKey); err == nil {
+				o.APIKey = strings.TrimSpace(string(b))
+			}
+		}
 	}
 	recipeID, recipeVer, err := parseRecipeRef(*recipeRef)
 	if err != nil {
@@ -111,7 +124,7 @@ func cmdGates(args []string) error {
 	case launchArgv != nil:
 		rec.LaunchSHA256 = gates.LaunchSHA256(launchArgv)
 	}
-	rec.ModelSHA256, rec.MMProjSHA256, rec.BinarySHA256 = pins.Model, pins.MMProj, pins.Binary
+	rec.ModelSHA256, rec.MMProjSHA256, rec.BinarySHA256, rec.LibrarySHA256 = pins.Model, pins.MMProj, pins.Binary, pins.Libraries
 	if !*noDevice {
 		p := paths()
 		s, _ := config.LoadSettings(p)

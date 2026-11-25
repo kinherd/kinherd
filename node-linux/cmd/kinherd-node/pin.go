@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+
+	"kinherd.dev/hub/node-linux/internal/config"
+	"kinherd.dev/hub/node-linux/internal/llm"
+)
+
+// cmdPin shows the pinned digests of the chat models' files (docs/LLM.md, "Pinning"). With --reset it hashes the
+// files as they are now and makes that the pin, after an intended upgrade: in the state directory, and in
+// config.json too when that entry has digests. The running node uses the new pins after a restart.
+func cmdPin(args []string) error {
+	fs := flag.NewFlagSet("pin", flag.ExitOnError)
+	reset := fs.Bool("reset", false, "pin the files as they are now (after an intended upgrade); prints the old and new digests")
+	fs.Parse(args)
+	if fs.NArg() > 1 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(1))
+	}
+	p := paths()
+	s, err := config.LoadSettings(p)
+	if err != nil {
+		return err
+	}
+	return pinModels(os.Stdout, p, s.LLM, fs.Arg(0), *reset, time.Now())
+}
+
+func pinModels(w io.Writer, p config.Paths, list []llm.Config, id string, reset bool, now time.Time) error {
+	pf := filepath.Join(p.State, llm.PinFileName)
+	found := false
+	for _, c := range list {
+		if (id != "" && c.ID != id) || c.URL != "" {
+			continue
+		}
+		found = true
+		inConfig := len(c.SHA256) > 0 || c.BinarySHA256 != ""
+		stored, err := llm.StoredPins(c, pf)
+		if err != nil {
+			return err
+		}
+		old := stored
+		if inConfig {
+			old = llm.Pins{Model: c.SHA256, MMProj: c.MMProjSHA256, Binary: c.BinarySHA256, Libraries: c.LibrarySHA256}
+		}
+		fmt.Fprintf(w, "%s (%s)\n", c.ID, c.PinSource(pf))
+		if !reset {
+			printPins(w, old, llm.Pins{}, false)
+			continue
+		}
+		bin, err := c.ResolveBinary()
+		if err != nil {
+			return err
+		}
+		pins, err := llm.PinNow(c, bin, pf)
+		if err != nil {
+			return fmt.Errorf("%s: %w", c.ID, err)
+		}
+		if inConfig {
+			backup, err := config.SetLLMPins(p, c.ID, pins, now)
+			if err != nil {
+				return err
+			}
+			if backup != "" {
+				fmt.Fprintf(w, "  config.json updated (backup %s)\n", backup)
+			}
+		}
+		printPins(w, old, pins, true)
+	}
+	if id != "" && !found {
+		return fmt.Errorf("config.json has no chat model %q started by the node", id)
+	}
+	if reset && found {
+		fmt.Fprintln(w, "restart the node to use the new pins (kinherd-node install --restart)")
+	}
+	return nil
+}
+
+// printPins prints one line per file: its digest, or with reset "old → new".
+func printPins(w io.Writer, old, cur llm.Pins, reset bool) {
+	line := func(role, o, n string) {
+		switch {
+		case !reset && o == "":
+			fmt.Fprintf(w, "  %-28s unpinned\n", role)
+		case !reset:
+			fmt.Fprintf(w, "  %-28s %s\n", role, o)
+		case o == n:
+			fmt.Fprintf(w, "  %-28s %s (unchanged)\n", role, n)
+		default:
+			if o == "" {
+				o = "(none)"
+			}
+			fmt.Fprintf(w, "  %-28s %s → %s\n", role, o, n)
+		}
+	}
+	model := old.Model
+	if reset {
+		model = cur.Model
+	}
+	for i := range max(len(model), 1) {
+		o, n := "", ""
+		if i < len(old.Model) {
+			o = old.Model[i]
+		}
+		if i < len(cur.Model) {
+			n = cur.Model[i]
+		}
+		role := "model"
+		if len(model) > 1 {
+			role = fmt.Sprintf("model shard %d/%d", i+1, len(model))
+		}
+		line(role, o, n)
+	}
+	if old.MMProj != "" || cur.MMProj != "" {
+		line("mmproj", old.MMProj, cur.MMProj)
+	}
+	line("llama-server", old.Binary, cur.Binary)
+	names := map[string]bool{}
+	for k := range old.Libraries {
+		names[k] = true
+	}
+	for k := range cur.Libraries {
+		names[k] = true
+	}
+	var sorted []string
+	for k := range names {
+		sorted = append(sorted, k)
+	}
+	sort.Strings(sorted)
+	for _, k := range sorted {
+		if reset && cur.Libraries[k] == "" {
+			fmt.Fprintf(w, "  %-28s %s → (gone)\n", "library "+k, old.Libraries[k])
+			continue
+		}
+		line("library "+k, old.Libraries[k], cur.Libraries[k])
+	}
+}

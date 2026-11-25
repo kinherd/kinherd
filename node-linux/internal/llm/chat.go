@@ -178,6 +178,12 @@ func (s *Server) do(ctx context.Context, base string, req map[string]json.RawMes
 	b, _ := json.Marshal(req)
 	hreq, _ := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/chat/completions", bytes.NewReader(b))
 	hreq.Header.Set("Content-Type", "application/json")
+	s.mu.Lock()
+	key := s.apiKey
+	s.mu.Unlock()
+	if key != "" {
+		hreq.Header.Set("Authorization", "Bearer "+key)
+	}
 	if emit != nil {
 		hreq.Header.Set("Accept", "text/event-stream")
 	}

@@ -33,8 +33,11 @@ const (
 type Package struct {
 	Dir      string
 	Manifest *Manifest
-	SignedBy string   // keyId, "" when unsigned
-	Labels   []string // classifiers
+	SignedBy string // keyId, "" when unsigned
+	// ManifestSHA256 is the SHA-256 of the signed manifest.json as loaded ("" when unsigned); the node reports
+	// it, so the hub can tell the package is the one in its store.
+	ManifestSHA256 string
+	Labels         []string // classifiers
 }
 
 // ModelPath is the model file.
@@ -63,7 +66,7 @@ func Load(dir string, keys *trust.Keyring, requireSig bool) (*Package, error) {
 	kid, err := keys.Verify(doc)
 	switch {
 	case err == nil:
-		p.SignedBy = kid
+		p.SignedBy, p.ManifestSHA256 = kid, sha(b)
 	case errors.Is(err, trust.ErrUnsigned), errors.Is(err, trust.ErrUnknownKey):
 		if requireSig {
 			return nil, fmt.Errorf("%w (%v)", ErrNotSigned, err)

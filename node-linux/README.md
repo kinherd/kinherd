@@ -142,8 +142,9 @@ By hand:
 - **Defaults**: id from the file name (`Qwen2.5-1.5B-Instruct-Q4_K_M.gguf` → `qwen2.5-1.5b-instruct-q4_k_m`),
   `contextSize` 4096 below 12 GB of RAM, 8192 below 32 GB, 16384 above; `parallel` 2 from 16 GB, else 1;
   `gpuLayers` 99 on Apple Silicon (Metal), llama.cpp's own default elsewhere; `args` `["--jinja"]` (tool calls with
-  the model's chat template); `memoryMB` estimated; `sha256` and `binarySha256`, the digests of the model and
-  llama-server, so a swapped file is refused ([docs/LLM.md](../docs/LLM.md#pinning)). Edit them in `config.json` afterwards ([docs/LLM.md](../docs/LLM.md)).
+  the model's chat template); `memoryMB` estimated; `sha256`, `binarySha256` and `librarySha256`, the digests of the
+  model, llama-server and its libraries, so a swapped file is refused ([docs/LLM.md](../docs/LLM.md#pinning);
+  `kinherd-node pin --reset` after an upgrade). Edit them in `config.json` afterwards ([docs/LLM.md](../docs/LLM.md)).
 - **Your config is safe**: `up` edits `config.json` as JSON and changes only the `llm` list, so every other key, the
   guest `policy` above all, stays as you wrote it, and keys you never set keep their defaults. Before it rewrites an
   existing file it copies it to `config.json.bak-<UTC time>` (mode 0600). It never turns on

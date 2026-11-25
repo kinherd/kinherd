@@ -192,7 +192,7 @@ func (n *Node) Models() []hub.Model {
 		in, _ := json.Marshal(s.pkg.Manifest.Doc["input"])
 		outp, _ := json.Marshal(s.pkg.Manifest.Doc["output"])
 		out = append(out, hub.Model{ID: mf.ID, Version: mf.Version, Task: mf.Task, Backend: &be, State: "loaded", Name: mf.Name, MemoryMB: mf.MemoryMB,
-			Input: in, Output: outp})
+			Input: in, Output: outp, ManifestSHA256: s.pkg.ManifestSHA256})
 	}
 	for _, l := range n.llms {
 		if !l.Ready() || n.slots[l.ID] != nil { // a package of the same id wins

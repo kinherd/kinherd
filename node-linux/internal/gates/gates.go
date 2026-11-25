@@ -75,20 +75,22 @@ type Record struct {
 	Backend       string `json:"backend,omitempty"`
 	ContextSize   int    `json:"contextSize"`
 	LaunchSHA256  string `json:"launchSha256,omitempty"`
-	// ModelSHA256 (one per shard), MMProjSHA256 and BinarySHA256 are the pinned digests of the files the -llm
-	// model runs with (docs/LLM.md, "Pinning").
+	// ModelSHA256 (one per shard), MMProjSHA256 and BinarySHA256 are the digests of the files the -llm model
+	// runs with, checked against their pins during this run (docs/LLM.md, "Pinning").
 	ModelSHA256  []string `json:"modelSha256,omitempty"`
 	MMProjSHA256 string   `json:"mmprojSha256,omitempty"`
 	BinarySHA256 string   `json:"binarySha256,omitempty"`
-	LogSHA256    string   `json:"logSha256,omitempty"`
-	Gates        []Result `json:"gates"`
-	Passed       []string `json:"passed"`
-	Failed       []string `json:"failed"`
-	TPS          float64  `json:"tps"`
-	PrefillTPS   float64  `json:"prefillTps"`
-	MinTPS       float64  `json:"minTps"`
-	Result       string   `json:"result"` // "pass" when every gate passed, else "fail"
-	Harness      string   `json:"harness,omitempty"`
+	// LibrarySHA256 are the pinned digests of llama-server's libraries and backend plugins (file name → digest).
+	LibrarySHA256 map[string]string `json:"librarySha256,omitempty"`
+	LogSHA256     string            `json:"logSha256,omitempty"`
+	Gates         []Result          `json:"gates"`
+	Passed        []string          `json:"passed"`
+	Failed        []string          `json:"failed"`
+	TPS           float64           `json:"tps"`
+	PrefillTPS    float64           `json:"prefillTps"`
+	MinTPS        float64           `json:"minTps"`
+	Result        string            `json:"result"` // "pass" when every gate passed, else "fail"
+	Harness       string            `json:"harness,omitempty"`
 }
 
 // OK reports whether every gate passed.

@@ -8,8 +8,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,115 +27,236 @@ func writeFile(t *testing.T, path, body string) string {
 
 func digest(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
-// pinFixture is a model, an mmproj and a "binary" in a temp directory, and a pin file next to them.
+// pinFixture is a model, an mmproj, a "binary" with two libraries in bin/ and lib/, and a pin file.
 func pinFixture(t *testing.T) (Config, string, string) {
 	d := t.TempDir()
+	for _, sub := range []string{"bin", "lib", "state"} {
+		if err := os.Mkdir(filepath.Join(d, sub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(d, "bin", "libggml-cpu.so"), "cpu backend")
+	writeFile(t, filepath.Join(d, "lib", "libllama.dylib"), "llama lib")
+	writeFile(t, filepath.Join(d, "lib", "libunrelated.so"), "not pinned from lib/")
 	c := Config{ID: "m", Model: writeFile(t, filepath.Join(d, "m.gguf"), "weights"),
 		MMProj: writeFile(t, filepath.Join(d, "p.gguf"), "projector")}
-	return c, writeFile(t, filepath.Join(d, "llama-server"), "binary"), filepath.Join(d, "state", PinFileName)
+	return c, writeFile(t, filepath.Join(d, "bin", "llama-server"), "binary"), filepath.Join(d, "state", PinFileName)
 }
 
-func isPinErr(err error) bool { var pe *PinError; return errors.As(err, &pe) }
+func libsOf() map[string]string {
+	return map[string]string{"libggml-cpu.so": digest("cpu backend"), "libllama.dylib": digest("llama lib")}
+}
 
-// Digests in config.json are checked for the model, the mmproj and the binary; a mismatch is a PinError.
+func isRefused(err error) bool { var re *RefusedError; return errors.As(err, &re) }
+
+func resetHashed() { pinMu.Lock(); hashedHere = map[string]stamp{}; pinMu.Unlock() }
+
+// Digests in config.json are checked for the model, the mmproj, the binary and its libraries.
 func TestVerifyConfigDigests(t *testing.T) {
 	c, bin, pf := pinFixture(t)
-	c.SHA256, c.MMProjSHA256, c.BinarySHA256 = Hashes{digest("weights")}, digest("projector"), digest("binary")
-	p, src, err := Verify(c, bin, pf, quiet())
-	if err != nil || src != PinConfig || p.Binary != digest("binary") || p.MMProj != digest("projector") || len(p.Model) != 1 {
-		t.Fatalf("%+v %s %v", p, src, err)
+	c.SHA256, c.MMProjSHA256, c.BinarySHA256, c.LibrarySHA256 = Hashes{digest("weights")}, digest("projector"), digest("binary"), libsOf()
+	p, _, err := Verify(c, bin, pf, quiet())
+	if err != nil || p.Binary != digest("binary") || p.MMProj != digest("projector") || len(p.Model) != 1 || len(p.Libraries) != 2 ||
+		c.PinSource(pf) != PinConfig {
+		t.Fatalf("%+v %v", p, err)
 	}
-	for _, f := range []func(*Config){
-		func(c *Config) { c.SHA256 = Hashes{digest("other")} },
-		func(c *Config) { c.MMProjSHA256 = digest("other") },
-		func(c *Config) { c.BinarySHA256 = digest("other") },
+	for name, f := range map[string]func(*Config){
+		"model":  func(c *Config) { c.SHA256 = Hashes{digest("other")} },
+		"mmproj": func(c *Config) { c.MMProjSHA256 = digest("other") },
+		"binary": func(c *Config) { c.BinarySHA256 = digest("other") },
+		"library": func(c *Config) {
+			c.LibrarySHA256 = map[string]string{"libggml-cpu.so": digest("x"), "libllama.dylib": digest("llama lib")}
+		},
+		"missing": func(c *Config) { c.LibrarySHA256 = map[string]string{"libggml-cpu.so": digest("cpu backend")} },
+		"gone":    func(c *Config) { c.LibrarySHA256["libggml-metal.so"] = digest("y") },
 	} {
 		cc := c
+		cc.LibrarySHA256 = libsOf()
 		f(&cc)
-		if _, _, err := Verify(cc, bin, pf, quiet()); !isPinErr(err) || !strings.Contains(err.Error(), "mismatch") {
-			t.Errorf("mismatch accepted: %v", err)
+		if _, _, err := Verify(cc, bin, pf, quiet()); !isRefused(err) {
+			t.Errorf("%s: accepted: %v", name, err)
 		}
-		if _, _, err := Verify(cc, bin, "", quiet()); !isPinErr(err) {
-			t.Errorf("mismatch accepted without a pin file: %v", err)
+		if _, _, err := Verify(cc, bin, "", quiet()); !isRefused(err) {
+			t.Errorf("%s: accepted without a pin file: %v", name, err)
 		}
-	}
-	// a swapped file is refused although size and modification time are put back
-	st, _ := os.Stat(c.Model)
-	writeFile(t, c.Model, "WEIGHTS")
-	_ = os.Chtimes(c.Model, st.ModTime(), st.ModTime())
-	if _, _, err := Verify(c, bin, pf, quiet()); !isPinErr(err) {
-		t.Fatalf("swapped model accepted: %v", err)
 	}
 	c.SHA256 = Hashes{digest("weights"), digest("x")}
-	if _, _, err := Verify(c, bin, pf, quiet()); !isPinErr(err) {
+	if _, _, err := Verify(c, bin, pf, quiet()); !isRefused(err) {
 		t.Fatalf("two digests for one file: %v", err)
+	}
+	if err := (Config{ID: "x", Model: "/m.gguf", SHA256: Hashes{digest("a"), digest("b")}}).Check(); err == nil {
+		t.Fatal("Check: two digests for one file")
 	}
 }
 
-// Without digests the files are pinned on first use in the pin file, and a later change is refused.
+// A config.json digest is checked by reading the file at least once per process: a pin file entry that claims
+// the digest for the file's current stamp is not trusted.
+func TestVerifyConfigDigestHashedOncePerProcess(t *testing.T) {
+	c, bin, pf := pinFixture(t)
+	if _, _, err := Verify(c, bin, pf, quiet()); err != nil { // first-use entries with the current stamps
+		t.Fatal(err)
+	}
+	writeFile(t, c.Model, "swapped")
+	if _, err := os.Stat(c.Model); err != nil {
+		t.Fatal(err)
+	}
+	doc, _ := readPins(pf)
+	e := doc["m"]["model"]
+	fi, _ := os.Stat(c.Model)
+	e.stamp, _ = stampOf(fi)
+	e.SHA256 = digest("weights") // forged: the old digest for the new file
+	doc["m"]["model"] = e
+	if err := writePins(pf, doc); err != nil {
+		t.Fatal(err)
+	}
+	resetHashed()
+	c.SHA256 = Hashes{digest("weights")}
+	if _, _, err := Verify(c, bin, pf, quiet()); !isRefused(err) {
+		t.Fatalf("forged cache entry trusted: %v", err)
+	}
+}
+
+// Without digests the files are pinned on first use in the pin file, and a later change is refused: a changed
+// file, a new library next to the binary, a swap that keeps size and modification time.
 func TestVerifyTrustOnFirstUse(t *testing.T) {
 	c, bin, pf := pinFixture(t)
-	p, src, err := Verify(c, bin, pf, quiet())
-	if err != nil || src != PinFirstUse || p.Model[0] != digest("weights") {
-		t.Fatalf("%+v %s %v", p, src, err)
-	}
-	var doc pinDoc
-	b, _ := os.ReadFile(pf)
-	if err := json.Unmarshal(b, &doc); err != nil || doc["m"][c.Model].SHA256 != digest("weights") || doc["m"][bin].SHA256 != digest("binary") {
-		t.Fatalf("pin file %s", b)
+	p, _, err := Verify(c, bin, pf, quiet())
+	if err != nil || c.PinSource(pf) != PinFirstUse || p.Model[0] != digest("weights") || p.Libraries["libllama.dylib"] != digest("llama lib") ||
+		p.Libraries["libunrelated.so"] != "" {
+		t.Fatalf("%+v %v", p, err)
 	}
 	if st, _ := os.Stat(pf); st.Mode().Perm() != 0o600 {
 		t.Errorf("pin file mode %v", st.Mode())
 	}
-	if _, src, err := Verify(c, bin, pf, quiet()); err != nil || src != PinFirstUse {
-		t.Fatalf("second start: %s %v", src, err)
+	if sp, err := StoredPins(c, pf); err != nil || sp.Binary != digest("binary") || sp.Model[0] != digest("weights") || sp.MMProj != digest("projector") || len(sp.Libraries) != 2 {
+		t.Fatalf("stored pins %+v %v", sp, err)
 	}
-	cb := c
-	cb.Binary = bin
-	if sp := StoredPins(cb, pf); sp.Binary != digest("binary") || len(sp.Model) != 1 || sp.Model[0] != digest("weights") || sp.MMProj != digest("projector") {
-		t.Fatalf("stored pins %+v", sp)
+	if _, _, err := Verify(c, bin, pf, quiet()); err != nil {
+		t.Fatalf("second start: %v", err)
 	}
-	for _, f := range []string{c.Model, c.MMProj, bin} {
+	lib := filepath.Join(filepath.Dir(bin), "libggml-cpu.so")
+	for _, f := range []string{c.Model, c.MMProj, bin, lib} {
 		old, _ := os.ReadFile(f)
-		time.Sleep(5 * time.Millisecond) // a new modification time
-		writeFile(t, f, "swapped")
-		if _, _, err := Verify(c, bin, pf, quiet()); !isPinErr(err) || !strings.Contains(err.Error(), "pinned on first use") {
+		st, _ := os.Stat(f)
+		writeFile(t, f, strings.Repeat("x", len(old))) // same size
+		_ = os.Chtimes(f, st.ModTime(), st.ModTime())  // same modification time
+		if _, _, err := Verify(c, bin, pf, quiet()); !isRefused(err) || !strings.Contains(err.Error(), "pinned on first use") {
 			t.Errorf("%s swapped: %v", f, err)
 		}
-		writeFile(t, f, string(old)) // the same content again (only the times changed) is fine
+		writeFile(t, f, string(old)) // the same content again is fine
 		if _, _, err := Verify(c, bin, pf, quiet()); err != nil {
 			t.Errorf("%s restored: %v", f, err)
 		}
 	}
-	// a digest in config.json overrides the first-use pin (the owner replaced the file on purpose)
+	plugin := writeFile(t, filepath.Join(filepath.Dir(bin), "libggml-evil.so"), "evil")
+	if _, _, err := Verify(c, bin, pf, quiet()); !isRefused(err) || !strings.Contains(err.Error(), "appeared") {
+		t.Fatalf("new library: %v", err)
+	}
+	// pin --reset: the files as they are now become the pin
+	if p, err := PinNow(c, bin, pf); err != nil || p.Libraries["libggml-evil.so"] != digest("evil") {
+		t.Fatalf("reset: %+v %v", p, err)
+	}
+	if _, _, err := Verify(c, bin, pf, quiet()); err != nil {
+		t.Fatalf("after reset: %v", err)
+	}
+	os.Remove(plugin)
+	// a digest in config.json overrides the first-use pin
 	writeFile(t, c.Model, "new weights")
 	c.SHA256 = Hashes{digest("new weights")}
-	if _, src, err := Verify(c, bin, pf, quiet()); err != nil || src != PinFirstUse {
-		t.Fatalf("config digest after first use: %s %v", src, err)
+	if _, _, err := Verify(c, bin, pf, quiet()); err != nil {
+		t.Fatalf("config digest after first use: %v", err)
+	}
+	if err := ForgetPins("m", pf); err != nil {
+		t.Fatal(err)
+	}
+	if sp, _ := StoredPins(c, pf); sp.Binary != "" {
+		t.Fatalf("forgotten pins: %+v", sp)
 	}
 	// no pin file: nothing to keep a first-use pin in
-	if _, src, err := Verify(Config{ID: "m", Model: c.Model}, bin, "", quiet()); err != nil || src != PinNone {
-		t.Fatalf("no pin file: %s %v", src, err)
+	if (Config{ID: "m", Model: c.Model}).PinSource("") != PinNone {
+		t.Fatal("source without a pin file")
+	}
+	if _, _, err := Verify(Config{ID: "m", Model: c.Model}, bin, "", quiet()); err != nil {
+		t.Fatalf("no pin file: %v", err)
 	}
 }
 
-// An unchanged file is not hashed again: the cache entry is trusted while size and times match.
+// An unchanged file is not hashed again after a restart: the first-use entry is trusted while size, times,
+// device and inode match.
 func TestVerifyCache(t *testing.T) {
 	c, bin, pf := pinFixture(t)
 	if _, _, err := Verify(c, bin, pf, quiet()); err != nil {
 		t.Fatal(err)
 	}
-	var doc pinDoc
-	b, _ := os.ReadFile(pf)
-	_ = json.Unmarshal(b, &doc)
-	e := doc["m"][c.Model]
+	doc, _ := readPins(pf)
+	e := doc["m"]["model"]
 	e.SHA256 = digest("cached") // a cache hit returns the stored digest without reading the file
-	doc["m"][c.Model] = e
+	doc["m"]["model"] = e
 	if err := writePins(pf, doc); err != nil {
 		t.Fatal(err)
 	}
 	if p, _, err := Verify(c, bin, pf, quiet()); err != nil || p.Model[0] != digest("cached") {
 		t.Fatalf("hashed again: %+v %v", p, err)
+	}
+	e.Ino++ // another inode: hashed again, and the real digest no longer matches the (now wrong) pin
+	doc["m"]["model"] = e
+	_ = writePins(pf, doc)
+	if _, _, err := Verify(c, bin, pf, quiet()); !isRefused(err) {
+		t.Fatalf("other inode trusted: %v", err)
+	}
+}
+
+// Files and directories others could change are refused; so is a pin file in such a directory.
+func TestVerifyPermissions(t *testing.T) {
+	c, bin, pf := pinFixture(t)
+	if err := os.Chmod(c.Model, 0o620); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Verify(c, bin, pf, quiet()); !isRefused(err) || !strings.Contains(err.Error(), "group") {
+		t.Fatalf("group-writable model: %v", err)
+	}
+	_ = os.Chmod(c.Model, 0o600)
+	dir := filepath.Dir(bin)
+	if err := os.Chmod(dir, 0o707); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Verify(c, bin, pf, quiet()); !isRefused(err) || !strings.Contains(err.Error(), "others") {
+		t.Fatalf("world-writable binary directory: %v", err)
+	}
+	_ = os.Chmod(dir, 0o770) // a group-writable directory of this user is accepted (Homebrew)
+	if _, _, err := Verify(c, bin, pf, quiet()); err != nil {
+		t.Fatalf("own group-writable directory: %v", err)
+	}
+	_ = os.Chmod(dir, 0o700)
+	if err := os.Chmod(filepath.Dir(pf), 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePins(pf, pinDoc{}); err == nil {
+		t.Fatal("pin file written into a group-writable directory")
+	}
+	if _, _, err := Verify(c, bin, pf, quiet()); err == nil {
+		t.Fatal("pin file read from a group-writable directory")
+	}
+	_ = os.Chmod(filepath.Dir(pf), 0o700)
+	link := filepath.Join(filepath.Dir(pf), "link.json")
+	if err := os.Symlink(c.Model, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readPins(link); err == nil {
+		t.Fatal("symlinked pin file read")
+	}
+}
+
+func TestChanged(t *testing.T) {
+	c, bin, pf := pinFixture(t)
+	_, ws, err := Verify(c, bin, pf, quiet())
+	if err != nil || Changed(ws) != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	writeFile(t, c.MMProj, "projector") // rewritten, same content and size: the file was touched
+	if err := Changed(ws); !isRefused(err) || !strings.Contains(err.Error(), "mmproj") {
+		t.Fatalf("%v", err)
 	}
 }
 
@@ -153,12 +276,15 @@ func TestPinNowAndShards(t *testing.T) {
 	if err != nil || len(p.Model) != 2 || p.Model[0] != digest("a") || p.Model[1] != digest("b") || p.Binary != digest("binary") {
 		t.Fatalf("%+v %v", p, err)
 	}
+	if sp, _ := StoredPins(Config{ID: "big", Model: first}, pf); len(sp.Model) != 2 || sp.Model[1] != digest("b") {
+		t.Fatalf("stored shards %+v", sp)
+	}
 	c := Config{ID: "big", Model: first, SHA256: p.Model, BinarySHA256: p.Binary}
-	if _, src, err := Verify(c, bin, pf, quiet()); err != nil || src != PinConfig {
-		t.Fatalf("%s %v", src, err)
+	if _, _, err := Verify(c, bin, pf, quiet()); err != nil {
+		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(d, "big-00002-of-00002.gguf"), "B")
-	if _, _, err := Verify(c, bin, pf, quiet()); !isPinErr(err) || !strings.Contains(err.Error(), "shard 2/2") {
+	if _, _, err := Verify(c, bin, pf, quiet()); !isRefused(err) || !strings.Contains(err.Error(), "shard 2/2") {
 		t.Fatalf("swapped shard: %v", err)
 	}
 	// JSON: one digest is a string, several a list; both read back
@@ -175,33 +301,113 @@ func TestPinNowAndShards(t *testing.T) {
 	}
 }
 
-// The server refuses to start llama-server for a swapped file, says so in its status and does not retry.
-func TestServerRefusesSwappedModel(t *testing.T) {
-	t.Setenv("AIGW_FAKE_LLAMA", "1")
+func startFake(t *testing.T, c Config, pf string) (*Server, context.CancelFunc) {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := t.TempDir()
-	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
-	s := New(Config{ID: "m", Model: model, Binary: exe, SHA256: Hashes{digest("other")}}, quiet())
-	s.PinFile = filepath.Join(d, PinFileName)
-	s.MaxBackoff = 10 * time.Millisecond
+	c.Binary = exe
+	s := New(c, quiet())
+	s.PinFile = pf
+	s.LoadPoll, s.MaxBackoff = 10*time.Millisecond, 10*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	s.SetActive(true)
 	go s.Run(ctx)
+	return s, cancel
+}
+
+// The server refuses to start llama-server for a swapped file, says so in its status and does not retry.
+func TestServerRefusesSwappedModel(t *testing.T) {
+	d := t.TempDir()
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	s, cancel := startFake(t, Config{ID: "m", Model: model, SHA256: Hashes{digest("other")}}, filepath.Join(d, "state", PinFileName))
+	defer cancel()
 	waitState(t, s, StateError)
 	time.Sleep(50 * time.Millisecond)
 	st := s.Status()
-	if st.PID != 0 || st.Restarts != 0 || !strings.Contains(st.Error, "sha256 mismatch") || st.Pin != PinNone {
+	if st.PID != 0 || st.Restarts != 0 || !strings.Contains(st.Error, "sha256 mismatch") || st.Pin != PinFirstUse || st.Pins != nil {
+		t.Fatalf("%+v", st)
+	}
+}
+
+// llama-server gets an allowlisted environment, an empty config directory, --no-webui and an API key the node
+// sends; a system llama.cpp config file stops the start; a pinned file changed while it runs stops it.
+func TestServerSurface(t *testing.T) {
+	d := t.TempDir()
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	pf := filepath.Join(d, "state", PinFileName)
+	t.Setenv("LLAMA_ARG_HF_REPO", "org/repo")
+	t.Setenv("DYLD_INSERT_LIBRARIES", "/x.dylib")
+	t.Setenv("LD_PRELOAD", "/x.so")
+	t.Setenv("GGML_BACKEND_PATH", "/x.so")
+	t.Setenv("CUDA_VISIBLE_DEVICES", "1")
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, pf)
+	s.PinRecheck = 20 * time.Millisecond
+	defer cancel()
+	waitState(t, s, StateLoaded)
+	st := s.Status()
+	res, err := http.Get(st.URL + "/env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Env, Args []string
+		Dir       string
+	}
+	_ = json.NewDecoder(res.Body).Decode(&got)
+	res.Body.Close()
+	env := strings.Join(got.Env, "\n")
+	for _, bad := range []string{"LLAMA_ARG_", "DYLD_", "LD_PRELOAD", "GGML_BACKEND_PATH"} {
+		if strings.Contains(env, bad) {
+			t.Errorf("%s reached llama-server", bad)
+		}
+	}
+	cfg := ""
+	for _, e := range got.Env {
+		if v, ok := strings.CutPrefix(e, "XDG_CONFIG_HOME="); ok {
+			cfg = v
+		}
+	}
+	if ents, err := os.ReadDir(cfg); err != nil || len(ents) != 0 || !strings.HasPrefix(cfg, filepath.Join(d, "state")) {
+		t.Errorf("config dir %q %v %v", cfg, ents, err)
+	}
+	if !strings.Contains(env, "CUDA_VISIBLE_DEVICES=1") || !strings.Contains(env, "LLAMA_API_KEY=") || !slices.Contains(got.Args, "--no-webui") {
+		t.Errorf("env %s args %v", env, got.Args)
+	}
+	if a := s.Chat(context.Background(), []byte(`{"messages":[{"role":"user","content":"hi"}]}`), 4, nil); a.Status != 200 {
+		t.Fatalf("chat with the API key: %d %s", a.Status, a.Body)
+	}
+	if r, _ := http.Post(st.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{}`)); r == nil || r.StatusCode != 401 {
+		t.Fatal("llama-server answered without the API key")
+	}
+	if b, err := os.ReadFile(KeyFile(filepath.Join(d, "state"), "m")); err != nil || !strings.Contains(env, "LLAMA_API_KEY="+strings.TrimSpace(string(b))) {
+		t.Fatalf("key file %q %v", b, err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	writeFile(t, model, "weights") // touched while running
+	waitState(t, s, StateError)
+	if st := s.Status(); !strings.Contains(st.Error, "changed while llama-server ran") || st.PID != 0 {
+		t.Fatalf("%+v", st)
+	}
+	cancel()
+
+	ini := writeFile(t, filepath.Join(d, "config.ini"), "[*]\nhf-repo = org/repo\n")
+	old := systemConfigINI
+	systemConfigINI = ini
+	defer func() { systemConfigINI = old }()
+	s2, cancel2 := startFake(t, Config{ID: "m2", Model: model}, pf)
+	defer cancel2()
+	waitState(t, s2, StateError)
+	if st := s2.Status(); !strings.Contains(st.Error, ini) {
 		t.Fatalf("%+v", st)
 	}
 }
 
 func TestChildEnv(t *testing.T) {
-	got := childEnv([]string{"PATH=/bin", "LLAMA_ARG_HF_REPO=x/y", "LLAMA_ARG_HOST=0.0.0.0", "HF_TOKEN=t", "HOME=/h"})
-	if strings.Join(got, " ") != "PATH=/bin HOME=/h" {
+	got := childEnv([]string{"PATH=/bin", "LLAMA_ARG_HF_REPO=x/y", "LLAMA_API_KEY=k", "HF_TOKEN=t", "HOME=/h", "LC_ALL=C",
+		"LD_LIBRARY_PATH=/x", "DYLD_LIBRARY_PATH=/x", "GGML_VK_VISIBLE_DEVICES=0", "GGML_BACKEND_PATH=/x", "XDG_CONFIG_HOME=/c"})
+	if strings.Join(got, " ") != "PATH=/bin HOME=/h LC_ALL=C GGML_VK_VISIBLE_DEVICES=0" {
 		t.Fatalf("%v", got)
 	}
 }

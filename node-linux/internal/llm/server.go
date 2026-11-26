@@ -291,6 +291,9 @@ type Status struct {
 	// Waiting says what a loading model waits for, e.g. "waiting for qwen's file check" (one model's files are
 	// checked at a time per node).
 	Waiting string `json:"waiting,omitempty"`
+	// EnginePID is llama-server's own process once known (a sandbox wrapper's is PID until then): the only peer
+	// of its unix socket (`kinherd-node gates` checks it too).
+	EnginePID int `json:"enginePID,omitempty"`
 }
 
 // Status returns the current status.
@@ -298,7 +301,7 @@ func (s *Server) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := Status{ID: s.ID, State: s.state, Error: s.err, Backend: s.backendLocked(), URL: s.base, PID: s.pid, Restarts: s.restarts, Active: s.active,
-		OwnerOnly: s.ownerOnlyLocked()}
+		OwnerOnly: s.ownerOnlyLocked(), EnginePID: s.enginePID}
 	if s.sock != "" {
 		st.URL = "unix:" + s.sock
 	}

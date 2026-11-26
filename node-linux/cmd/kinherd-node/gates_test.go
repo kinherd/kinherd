@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"net"
 	"os"
 	"path/filepath"
@@ -72,6 +73,52 @@ func TestSandboxWarnings(t *testing.T) {
 }
 
 // The gates send the engine's API key only to a unix socket of this user: not a plain file, not a symlink.
+func TestDialSocketChecksTheEnginePeer(t *testing.T) {
+	d, err := os.MkdirTemp("", "gs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(d)
+	sock := filepath.Join(d, "s")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() { // connections stay open: the peer is read after the dial
+		var open []net.Conn
+		defer func() {
+			for _, c := range open {
+				c.Close()
+			}
+		}()
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			open = append(open, c)
+		}
+	}()
+	ctx := context.Background()
+	if c, err := dialSocket(ctx, sock, false, 0); err != nil { // another server: a socket of this user is enough
+		t.Fatal(err)
+	} else {
+		c.Close()
+	}
+	if c, err := dialSocket(ctx, sock, true, os.Getpid()); err != nil { // the listener is this process
+		t.Fatal(err)
+	} else {
+		c.Close()
+	}
+	if _, err := dialSocket(ctx, sock, true, os.Getpid()+1); err == nil || !strings.Contains(err.Error(), "not the node's llama-server") {
+		t.Fatalf("another process's socket accepted: %v", err)
+	}
+	if _, err := dialSocket(ctx, sock, true, 0); err == nil {
+		t.Fatal("accepted without a known engine process")
+	}
+}
+
 func TestOwnSocket(t *testing.T) {
 	d, err := os.MkdirTemp("", "gs") // short: socket paths are limited to about 100 bytes
 	if err != nil {

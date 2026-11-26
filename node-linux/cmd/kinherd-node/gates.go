@@ -53,6 +53,7 @@ func cmdGates(args []string) error {
 	var sbChecked bool
 	var sbMissing []string
 	statusID := "" // the -llm model as the running node's status lists it
+	enginePID := 0 // its llama-server's process, the only peer its unix socket may have
 	var pins llm.Pins
 	var cfg llm.Config // the -llm model
 	llmKey := ""       // the API key file of the node's own llama-server for this model
@@ -96,18 +97,16 @@ func cmdGates(args []string) error {
 					sandbox, sbChecked, sbMissing = m.Sandbox.Kind, m.Sandbox.Checked, m.Sandbox.Missing
 				}
 				if o.BaseURL == m.URL || strings.TrimSuffix(o.BaseURL, "/v1") == m.URL { // the run is against this engine
-					statusID = m.ID
+					statusID, enginePID = m.ID, m.EnginePID
 				}
 			}
 		}
 	}
 	if sock, ok := strings.CutPrefix(o.BaseURL, "unix:"); ok { // llama-server on a unix socket
 		sock = strings.TrimSuffix(sock, "/v1")
+		own := statusID != "" // the node's own llama-server: only its process may answer on the socket
 		o.Client = &http.Client{Transport: &http.Transport{Proxy: nil, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			if err := ownSocket(sock); err != nil { // the API key goes only to a socket of this user (no symlink)
-				return nil, err
-			}
-			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+			return dialSocket(ctx, sock, own, enginePID)
 		}}}
 		o.BaseURL = "http://llama-server.socket/v1"
 	}
@@ -268,6 +267,32 @@ func isHex64(s string) bool {
 		}
 	}
 	return true
+}
+
+// dialSocket dials llama-server's unix socket at sock, a socket of this user only (the API key goes nowhere else).
+// With engine (the node's own llama-server), the process at the other end must also be the one the node's status
+// names (want), as the node itself checks on every dial.
+func dialSocket(ctx context.Context, sock string, engine bool, want int) (net.Conn, error) {
+	if err := ownSocket(sock); err != nil {
+		return nil, err
+	}
+	if engine && want <= 0 {
+		return nil, fmt.Errorf("the node's status does not name llama-server's process for %s yet: is the model loaded?", sock)
+	}
+	c, err := (&net.Dialer{}).DialContext(ctx, "unix", sock)
+	if err != nil || !engine {
+		return c, err
+	}
+	pid, uid, err := llm.PeerPID(c)
+	switch {
+	case err != nil:
+		c.Close()
+		return nil, fmt.Errorf("the peer of %s: %v", sock, err)
+	case pid != want || uid != os.Getuid():
+		c.Close()
+		return nil, fmt.Errorf("%s is served by process %d (uid %d), not the node's llama-server (%d)", sock, pid, uid, want)
+	}
+	return c, nil
 }
 
 // ownSocket refuses anything at path that is not a unix socket owned by the current user (a symlink included).

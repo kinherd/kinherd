@@ -256,7 +256,8 @@ outside its own directories, run other programs or reach the network.
   none. The node dials the socket only once it knows llama-server's process, only when it is a socket of yours
   (not a symlink: llama-server can write that directory), through the directory as the node opened it (Linux),
   and only talks to it when the process at the other end is llama-server's own. An older build listens on `127.0.0.1:<port>` as before (see *Limits*). `kinherd-node status` shows
-  the socket as the model's address (`unix:/…/llama.sock`); `kinherd-node gates -llm <id>` finds it, and
+  the socket as the model's address (`unix:/…/llama.sock`); `kinherd-node gates -llm <id>` finds it (and, like
+  the node, talks to it only when the process at the other end is the one status.json names, `enginePID`), and
   `-url unix:/…/llama.sock` names one.
 - **The root (Linux).** llama-server's root file system is empty and read-only; only an allow-list is bound into it:
   `/usr` (all of it, except `/usr/local`, which is an empty read-only directory: what no package manages, and

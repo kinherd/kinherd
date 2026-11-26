@@ -1109,6 +1109,10 @@ func dialEngine(ctx context.Context, d *net.Dialer, sock string, dir *os.File, w
 	return c, nil
 }
 
+// PeerPID is the process id and uid of the other end of a unix socket connection (an error where the system
+// cannot tell).
+func PeerPID(c net.Conn) (pid, uid int, err error) { return peerPID(c) }
+
 // socketCapable is socketSupport; tests replace it.
 var socketCapable = socketSupport
 

@@ -45,10 +45,14 @@ func TestPermProblem(t *testing.T) {
 		{fs.ModeDir | 0o775, uint32(me), false, true}, // Homebrew
 		{fs.ModeDir | 0o775, 0, false, true},
 		{fs.ModeDir | 0o777, uint32(me), true, false},
-		{fs.ModeDir | fs.ModeSticky | 0o777, 0, false, false}, // /tmp
-		{fs.ModeDir | fs.ModeSticky | 0o777, uint32(me), true, false},
+		{fs.ModeDir | fs.ModeSticky | 0o777, 0, false, false},         // /tmp
+		{fs.ModeDir | fs.ModeSticky | 0o777, uint32(me), true, false}, // as root this is the /tmp case above: skipped
 		{fs.ModeDir | 0o755, other, true, false},
 	} {
+		if me == 0 && c.uid == 0 && c.mode == fs.ModeDir|fs.ModeSticky|0o777 && c.refuse {
+			t.Log("running as root: a root-owned sticky directory is /tmp, accepted; the own-uid refusal cannot be tested")
+			continue
+		}
 		r, w := permProblem(fakeInfo{c.mode, c.uid}, me)
 		if (r != "") != c.refuse || (w != "") != c.warn {
 			t.Errorf("%v uid %d: refuse %q warn %q", c.mode, c.uid, r, w)

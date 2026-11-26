@@ -367,7 +367,7 @@ outside its own directories, run other programs or reach the network.
   (packages in its `models/` directory), else 512, with `MemoryLow=` at half of it so the node's memory is
   reclaimed last), each llama-server `memoryMaxMB` in its unit or scope (default: min(6144, the machine's memory -
   the node's cap - 1024 MB), at least 512; when the entry sets `memoryMB`, at least `memoryMB` + max(1024,
-  `memoryMB`/4), so `MemoryHigh` stays above what the model needs). Together a node may use their sum: on a 16 GB
+  `memoryMB`/4), so `MemoryHigh` stays above what the model needs, never above the machine's memory; both values at most 16 TiB). Together a node may use their sum: on a 16 GB
   machine 1280 + 6144 MB for one chat model on a node that also runs packaged models (`memoryLimitMB` 1024), 512 +
   6144 MB on one that does not; a 13000 MB model (`memoryMB` 13000) gets 16250 MB, so the node and that engine
   together may use 512 + 16250 MB. The cap also charges the model's mapped page cache: a cap below the model's size
@@ -446,7 +446,7 @@ MCP, embeddings, the models router). The flags the node sets itself (`--model`, 
 
 ### Speculative decoding
 
-- **Types.** `--spec-type` takes one of three values; any other (`ngram-cache`, `draft-simple`, `draft-eagle3`,
+- **Types.** `--spec-type` takes one of three values, once (llama-server combines repeats into a list); any other (`ngram-cache`, `draft-simple`, `draft-eagle3`,
   `draft-dflash`, `draft-dspark`, the other `ngram-*` types, a comma list) is refused when the config is loaded:
   - `ngram-mod` drafts from the text already in the context: no other weights, and lossless (greedy outputs are
     the same as without it). The usual choice.
@@ -455,7 +455,7 @@ MCP, embeddings, the models router). The flags the node sets itself (`--model`, 
     output under greedy decoding is not bit-exact, so it is an opt-in per recipe with its own gate proof.
   - `none` (the default) is plain decoding.
 - **`draft`.** A separate drafter `.gguf` is pinned like the `mmproj` (`draftSha256`, first use, `pin --reset`, a
-  mismatch refuses the start), resolved and passed by the node as `-md <path>`, shown read-only in the sandbox,
+  mismatch refuses the start; one file, not a split GGUF), resolved and passed by the node as `-md <path>`, shown read-only in the sandbox,
   watched by the running and mapped-file checks, and recorded in status (`pins.draft`) and proof records
   (`draftSha256`). It needs `--spec-type draft-mtp` in `args`; other draft types are refused, since llama.cpp would
   run the file as a full draft model.

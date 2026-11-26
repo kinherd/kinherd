@@ -76,7 +76,8 @@ model tweak `numThreads`; others are reported as ignored in the `recipeStatus` n
 `diskReadMBps` is the sequential read speed of the volume that holds the node's chat model files (the slowest one,
 when there are several): at its start the node reads up to 256 MB or 3 seconds of a model file, without writing,
 bypassing the page cache where the system allows it (macOS `F_NOCACHE`; Linux drops the cached pages of that range
-first), once per volume. A node without chat models, or with only small ones, does not send it, and then a recipe
+first), once per volume, under a hard deadline of 5 seconds (a hung mount gives no figure and never holds up the
+start or the hello; a file that is not a regular file is not read). A node without chat models, or with only small ones, does not send it, and then a recipe
 with `match.minDiskReadMBps` does not match: a model used through mmap (a large MoE) pages from disk and needs a
 fast one.
 

@@ -52,14 +52,22 @@ func (c Config) sandboxMode() string {
 // engineMemoryMB is the memory cap of llama-server's own unit or scope: memoryMaxMB, else min(6144, the
 // machine's memory - the node's cap - 1024 MB for everything else), at least 512; with memoryMB (what the model
 // needs, weights and KV cache) at least memoryMB + its headroom (memoryHeadroomMB), so a large model is not
-// capped below its size (the cap also charges its mapped page cache).
+// capped below its size (the cap also charges its mapped page cache), but never above the machine's memory.
 func (c Config) engineMemoryMB(nodeMB int) int {
 	if c.MemoryMaxMB > 0 {
 		return c.MemoryMaxMB
 	}
-	d := defaultEngineMB(memTotalMB(), nodeMB)
+	return c.defaultCapMB(memTotalMB(), nodeMB)
+}
+
+// defaultCapMB is the default cap for a machine with totalMB of memory (0: unknown): never above totalMB.
+func (c Config) defaultCapMB(totalMB, nodeMB int) int {
+	d := defaultEngineMB(totalMB, nodeMB)
 	if c.MemoryMB > 0 {
 		d = max(d, c.MemoryMB+memoryHeadroomMB(c.MemoryMB))
+		if totalMB > 0 {
+			d = min(d, totalMB)
+		}
 	}
 	return d
 }

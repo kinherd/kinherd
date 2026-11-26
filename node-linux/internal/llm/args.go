@@ -269,15 +269,25 @@ func (b *bounds) check(v string, words []string) error {
 	return fmt.Errorf("%s", msg)
 }
 
-// SpecType is the --spec-type of c's args ("none" without one; the last one when args repeat it, as llama-server
-// reads them). c must have passed Check.
+// SpecType is the --spec-type of c's args ("none" without one). c must have passed Check (which refuses more
+// than one: llama-server combines repeats into a list).
 func (c Config) SpecType() string {
-	t := "none"
 	ps, _ := c.parsed()
 	for _, p := range ps {
 		if p.key == "--spec-type" {
-			t = p.v
+			return p.v
 		}
 	}
-	return t
+	return "none"
+}
+
+func (c Config) specTypeCount() int {
+	ps, _ := c.parsed()
+	n := 0
+	for _, p := range ps {
+		if p.key == "--spec-type" {
+			n++
+		}
+	}
+	return n
 }

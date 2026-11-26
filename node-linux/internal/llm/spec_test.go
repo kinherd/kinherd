@@ -41,6 +41,8 @@ func TestSpecArgs(t *testing.T) {
 		{"--draft-min", "1"}, {"--spec-default"}, {"-ctkd", "q8_0"}, {"--spec-draft-override-tensor", "x=CPU"},
 		{"--spec-ngram-simple-size-n", "12"}, {"--spec-synth-rates", "0.5"}, {"--lookup-cache-static", "/c"},
 		{"--lookup-cache-dynamic", "/c"}, {"-lcd", "/c"},
+		// repeated: llama-server combines repeats into a list
+		{"--spec-type", "ngram-mod", "--spec-type", "draft-mtp"}, {"--spec_type", "none", "--spec-type=none"},
 	}
 	for _, a := range bad {
 		if err := (Config{ID: "m", Model: "/m.gguf", Args: a}).Check(); err == nil {
@@ -52,7 +54,7 @@ func TestSpecArgs(t *testing.T) {
 		t.Errorf("-md: %v", err)
 	}
 	for args, want := range map[string]string{"": "none", "--spec-type none": "none", "--spec-type ngram-mod": "ngram-mod",
-		"--spec-type=draft-mtp": "draft-mtp", "--spec_type ngram-mod --spec-type draft-mtp": "draft-mtp"} {
+		"--spec-type=draft-mtp": "draft-mtp", "--spec_type ngram-mod": "ngram-mod"} {
 		c := Config{ID: "m", Model: "/m.gguf", Args: strings.Fields(args)}
 		if got := c.SpecType(); got != want {
 			t.Errorf("%q: spec type %q, want %q", args, got, want)
@@ -70,6 +72,8 @@ func TestDraftCheck(t *testing.T) {
 		"draftSha256 alone":       {DraftSHA256: h, Args: mtp},
 		"bad draftSha256":         {Draft: "/d.gguf", DraftSHA256: "abc", Args: mtp},
 		"url with draft":          {URL: "http://127.0.0.1:8080", Draft: "/d.gguf", Args: mtp},
+		"split draft":             {Draft: "/mtp-00001-of-00002.gguf", Args: mtp},
+		"split draft shard 2":     {Draft: "/mtp-00002-of-00002.gguf", Args: mtp},
 	} {
 		c.ID = "m"
 		if c.URL == "" {
@@ -250,19 +254,48 @@ func TestDraftPins(t *testing.T) {
 func TestEngineMemoryDefault(t *testing.T) {
 	total := memTotalMB()
 	base := defaultEngineMB(total, 1024)
+	capped := func(mb int) int { // the derived cap stays within the machine's memory
+		if total > 0 {
+			return min(mb, total)
+		}
+		return mb
+	}
 	for _, x := range []struct {
 		c    Config
 		want int
 	}{
 		{Config{}, base},
-		{Config{MemoryMB: 1000}, max(base, 2024)},
-		{Config{MemoryMB: 13000}, max(base, 16250)},
+		{Config{MemoryMB: 1000}, capped(max(base, 2024))},
+		{Config{MemoryMB: 13000}, capped(max(base, 16250))},
 		{Config{MemoryMB: 13000, MemoryMaxMB: 9000}, 9000}, // the explicit cap wins
 		{Config{MemoryMaxMB: 2000}, 2000},
 	} {
 		if got := x.c.engineMemoryMB(1024); got != x.want {
 			t.Errorf("%+v: %d, want %d", x.c, got, x.want)
 		}
+	}
+	// the derived cap never exceeds the machine's memory; an explicit one is kept
+	if got := (Config{MemoryMB: 13000}).defaultCapMB(8192, 512); got != 8192 {
+		t.Errorf("13000 MB model on 8 GB: cap %d", got)
+	}
+	if got := (Config{MemoryMB: 13000}).defaultCapMB(65536, 512); got != 16250 {
+		t.Errorf("13000 MB model on 64 GB: cap %d", got)
+	}
+	if got := (Config{MemoryMB: 13000}).defaultCapMB(0, 512); got != 16250 { // memory unknown
+		t.Errorf("unknown memory: cap %d", got)
+	}
+	if got := (Config{}).defaultCapMB(8192, 512); got != defaultEngineMB(8192, 512) {
+		t.Errorf("no memoryMB: cap %d", got)
+	}
+	// absurd values are refused when the config is loaded
+	for _, c := range []Config{{MemoryMB: maxMemoryMB + 1}, {MemoryMaxMB: maxMemoryMB + 1}, {MemoryMB: -1}, {MemoryMB: 1 << 62}} {
+		c.ID, c.Model = "m", "/m.gguf"
+		if c.Check() == nil {
+			t.Errorf("memoryMB %d memoryMaxMB %d accepted", c.MemoryMB, c.MemoryMaxMB)
+		}
+	}
+	if err := (Config{ID: "m", Model: "/m.gguf", MemoryMB: maxMemoryMB, MemoryMaxMB: maxMemoryMB}).Check(); err != nil {
+		t.Fatal(err)
 	}
 	// MemoryHigh (5/6 of the cap) stays above memoryMB
 	for _, mb := range []int{500, 3500, 13000, 40000} {

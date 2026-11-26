@@ -145,6 +145,12 @@ func (c Config) Check() error {
 	if c.DraftSHA256 != "" && c.Draft == "" {
 		return fmt.Errorf("llm %s: draftSha256 without draft", c.ID)
 	}
+	if n := c.specTypeCount(); n > 1 {
+		return fmt.Errorf("llm %s: args: --spec-type given %d times (llama-server would combine them); give it once", c.ID, n)
+	}
+	if c.Draft != "" && shardRe.MatchString(c.Draft) {
+		return fmt.Errorf("llm %s: draft %q: a split GGUF is not supported as a draft (only one file is pinned); merge it into one file", c.ID, c.Draft)
+	}
 	if c.Draft != "" && c.SpecType() != "draft-mtp" {
 		return fmt.Errorf("llm %s: draft needs \"--spec-type\", \"draft-mtp\" in args (other draft types are not allowed)", c.ID)
 	}
@@ -162,11 +168,18 @@ func (c Config) Check() error {
 	if c.Model == "" {
 		return fmt.Errorf("llm %s: model (the .gguf path) or url is required", c.ID)
 	}
-	if c.Parallel < 0 || c.ContextSize < 0 || c.Port < 0 || c.Port > 65535 || c.MemoryMaxMB < 0 {
-		return errors.New("llm " + c.ID + ": negative parallel, contextSize, port or memoryMaxMB")
+	if c.Parallel < 0 || c.ContextSize < 0 || c.Port < 0 || c.Port > 65535 || c.MemoryMaxMB < 0 || c.MemoryMB < 0 {
+		return errors.New("llm " + c.ID + ": negative parallel, contextSize, port, memoryMB or memoryMaxMB")
+	}
+	if c.MemoryMB > maxMemoryMB || c.MemoryMaxMB > maxMemoryMB {
+		return fmt.Errorf("llm %s: memoryMB and memoryMaxMB: at most %d (16 TiB)", c.ID, maxMemoryMB)
 	}
 	return nil
 }
+
+// maxMemoryMB bounds memoryMB and memoryMaxMB (16 TiB): larger values are typing errors, and the cap's
+// arithmetic stays far from overflow.
+const maxMemoryMB = 16 << 20
 
 var runtimeRe = regexp.MustCompile(`^[A-Za-z0-9._/@+:-]{1,128}$`)
 

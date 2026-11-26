@@ -261,6 +261,13 @@ public class GatewayPresenterTest {
         return c;
     }
 
+    @Test public void fileNamesOnlyCutsAbsolutePaths() {
+        assertNull(GatewayPresenter.fileNamesOnly(null));
+        assertEquals("model file missing: a.gguf", GatewayPresenter.fileNamesOnly("model file missing: a.gguf"));
+        assertEquals("open b.gguf and c.bin failed", GatewayPresenter.fileNamesOnly("open /x/y/b.gguf and /sdcard/c.bin failed"));
+        assertEquals("12 tokens/s, q8_0/f16", GatewayPresenter.fileNamesOnly("12 tokens/s, q8_0/f16"));
+    }
+
     @Test public void chatModelsCardShowsStateContextSpeedAndTheEndpoint() {
         GatewayInput in = paired("CONNECTED", false);
         assertNull("no chat package: no card", GatewayPresenter.present(in, PairingProgress.IDLE).chat);
@@ -279,7 +286,7 @@ public class GatewayPresenterTest {
         in.chats.add(chat("gemma", "loaded", 12.345));
         in.chats.add(chat("qwen", "loading", Double.NaN));
         GatewayInput.Chat failed = chat("phi", "failed", Double.NaN);
-        failed.error = "model file missing";
+        failed.error = "cannot read the model file: /data/user/0/dev.kinherd.app/files/models/phi/model.gguf (Permission denied)";
         in.chats.add(failed);
         in.chats.add(chat("old", "revoked", 3.0));
         in.chatEndpoint = "listening";
@@ -291,7 +298,7 @@ public class GatewayPresenterTest {
         assertEquals("12.3", on.rows.get(0).tokensPerSecond);
         assertEquals(UiState.ChatState.LOADING, on.rows.get(1).state);
         assertEquals(UiState.ChatState.NOT_LOADED, on.rows.get(2).state);
-        assertEquals("model file missing", on.rows.get(2).error);
+        assertEquals("the card shows the file name, not its path", "cannot read the model file: model.gguf (Permission denied)", on.rows.get(2).error);
         assertEquals(UiState.ChatState.REVOKED, on.rows.get(3).state);
 
         in.chatEndpoint = "port_in_use";

@@ -162,12 +162,19 @@ public final class GatewayPresenter {
             UiState.ChatRow r = new UiState.ChatRow();
             r.id = x.id; r.version = x.version; r.contextSize = x.contextSize;
             r.state = in.chatEngine ? chatState(x.state) : UiState.ChatState.OFF;
-            r.error = r.state == UiState.ChatState.NOT_LOADED ? x.error : null;
+            r.error = r.state == UiState.ChatState.NOT_LOADED ? fileNamesOnly(x.error) : null;
             r.tokensPerSecond = Double.isNaN(x.tokensPerSecond) || x.tokensPerSecond <= 0 ? null
                     : String.format(Locale.ROOT, "%.1f", x.tokensPerSecond);
             c.rows.add(r);
         }
         return c;
+    }
+
+    private static final java.util.regex.Pattern PATH = java.util.regex.Pattern.compile("(?<![\\w.])/(?:[^/\\s()\"']+/)+([^/\\s()\"']+)");
+
+    /** {@code text} with each absolute path cut to its file name (a load error names the model file, not where it lives). */
+    static String fileNamesOnly(String text) {
+        return text == null ? null : PATH.matcher(text).replaceAll("$1");
     }
 
     static UiState.ChatState chatState(String s) {

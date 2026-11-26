@@ -46,6 +46,9 @@ type Server struct {
 	// PinRecheck is how often the pinned files are compared again (size, times, device, inode) while llama-server
 	// runs (default 2 minutes); a change stops it.
 	PinRecheck time.Duration
+	// NodeDirs are the node's own directories (config, data, state): a Linux sandbox hides them, also when they are
+	// outside the home directory, and shows llama-server only its own directories in them.
+	NodeDirs []string
 
 	client *http.Client
 	sem    chan struct{}
@@ -309,6 +312,7 @@ type launch struct {
 	base  string   // the state directory (or a temporary one)
 	write []string // llama-server's own directories: config, data and the socket's
 	sock  string   // the unix socket to listen on; "" for TCP
+	tmp   string   // a temporary directory for the socket, when the state directory's path is too long
 }
 
 // maxSocketPath is the longest unix socket path the node uses (sun_path has 104 bytes on macOS, 108 on Linux).
@@ -344,6 +348,9 @@ func (s *Server) prepare() (*launch, error) {
 		tmp := base
 		l.clean = func() { os.RemoveAll(tmp) }
 	}
+	stopLeftover(base, s.ID) // a llama-server a killed node left behind
+	prevClean := l.clean
+	l.clean = func() { prevClean(); os.Remove(runFile(base, s.ID)) }
 	fresh := func(name string) (string, error) {
 		d := filepath.Join(base, name)
 		if err := os.RemoveAll(d); err != nil {
@@ -378,7 +385,8 @@ func (s *Server) prepare() (*launch, error) {
 		if err := WritePrivate(kf, []byte(l.key+"\n")); err != nil {
 			return nil, fmt.Errorf("saving the llama-server API key: %w", err)
 		}
-		l.clean = func() { os.Remove(kf) }
+		withKey := l.clean
+		l.clean = func() { withKey(); os.Remove(kf) }
 	}
 	l.env = append(childEnv(os.Environ()), "XDG_CONFIG_HOME="+cfgDir, "XDG_DATA_HOME="+dataDir, "XDG_DATA_DIRS=/usr/share",
 		"VK_LOADER_LAYERS_DISABLE=~implicit~", "CUDA_CACHE_DISABLE=1", "LLAMA_API_KEY="+l.key)
@@ -404,7 +412,7 @@ func (s *Server) prepare() (*launch, error) {
 			}
 			prev := l.clean
 			l.clean = func() { prev(); os.RemoveAll(short) }
-			l.sock = filepath.Join(short, "llama.sock")
+			l.sock, l.tmp = filepath.Join(short, "llama.sock"), short
 			l.write = append(l.write, short)
 		}
 	}
@@ -436,9 +444,12 @@ func (s *Server) process(ctx context.Context) error {
 		}
 	}
 	plan := sandboxPlan{Bin: l.bin, Args: args, Dir: filepath.Dir(l.bin), Write: l.write, Socket: l.sock, Port: port,
-		CPUOnly: s.GPULayers != nil && *s.GPULayers == 0, Hide: hiddenDirs()}
-	plan.ReadFiles, plan.ReadDirs = readSet(l.watch, l.bin)
-	sb, err := s.sandbox(ctx, plan, l.env, filepath.Join(l.base, "llm-"+s.ID+".env"))
+		CPUOnly: s.GPULayers != nil && *s.GPULayers == 0, Hide: hiddenDirs(s.NodeDirs...), MemoryMB: s.engineMemoryMB()}
+	if sandboxGOOS == "linux" {
+		plan.Devices, plan.BindsTo = gpuDevices(), nodeUnit()
+	}
+	plan.ReadFiles, plan.ReadDirs, plan.ListDirs = readSet(l.watch, l.bin, dedicatedDir)
+	sb, err := s.sandbox(ctx, plan, l.env, l.base)
 	if err != nil {
 		return err
 	}
@@ -489,6 +500,7 @@ func (s *Server) process(ctx context.Context) error {
 			if p := sb.pid(cmd); p > 0 {
 				llamaPID.Store(int64(p))
 				s.set(func() { s.pid = p })
+				writeRunFile(l.base, s.ID, p, l.bin, l.tmp)
 				return p
 			}
 			if i >= 40 || ctx.Err() != nil {
@@ -497,6 +509,40 @@ func (s *Server) process(ctx context.Context) error {
 			time.Sleep(250 * time.Millisecond)
 		}
 	}
+
+	// The sandbox of the running process is checked from outside right after the start (Linux): the status says
+	// what was confirmed, and "require" stops llama-server when a namespace, the read-only root or the hiding
+	// of the node's files is not there. The model counts as loaded only after this check.
+	verified := make(chan error, 1)
+	vdone := make(chan struct{})
+	go func() {
+		defer close(vdone)
+		if sandboxGOOS != "linux" || sb.status.Kind == KindNone {
+			return
+		}
+		vctx, cancel := context.WithTimeout(pctx, 30*time.Second)
+		defer cancel()
+		pid := findPID(vctx)
+		if pid <= 0 {
+			if s.sandboxMode() == SandboxRequire {
+				verified <- refused("llm %s: llama-server's process in the sandbox was not found, so its sandbox cannot be checked", s.ID)
+			}
+			return
+		}
+		ok, bad, failed := verifyLinux(pid, sb.status, hiddenProbes([]string{s.PinFile, KeyFile(l.base, s.ID), filepath.Join(l.base, "llm-"+s.ID+".env")}, plan))
+		st := sb.status
+		st.Active = append(ok, slices.DeleteFunc(slices.Clone(st.Active), func(a string) bool { // a confirmed one replaces its "(set)"
+			return strings.HasSuffix(a, "(checked)") || slices.Contains(ok, strings.TrimSuffix(a, "(set)")+"(checked)")
+		})...)
+		st.Missing, st.Checked = append(bad, st.Missing...), true
+		s.set(func() { s.sbox = &st })
+		if len(failed) > 0 {
+			s.Log.Warn("the sandbox of llama-server is not what it should be", "missing", strings.Join(failed, "; "))
+			if s.sandboxMode() == SandboxRequire {
+				verified <- refused("llm %s: sandbox \"require\", but the running llama-server is not contained: %s", s.ID, strings.Join(failed, "; "))
+			}
+		}
+	}()
 
 	// The running checks (pinned files, plugin directories, mapped files) run off this loop, so pausing, stopping
 	// and health checks never wait for them. The first one, once the model has loaded, must succeed before the
@@ -511,6 +557,10 @@ func (s *Server) process(ctx context.Context) error {
 		go func() {
 			cctx, cancel := context.WithTimeout(pctx, 90*time.Second)
 			defer cancel()
+			select { // the sandbox check first
+			case <-vdone:
+			case <-cctx.Done():
+			}
 			err := Changed(watch)
 			if err == nil {
 				if pid := findPID(cctx); pid > 0 {
@@ -563,6 +613,9 @@ func (s *Server) process(ctx context.Context) error {
 				s.Log.Info("chat model loaded", "backend", s.Status().Backend)
 				t.Reset(s.HealthEvery)
 			}
+		case err := <-verified:
+			halt()
+			return err
 		case err := <-exited:
 			return fmt.Errorf("llama-server exited (%v); last output: %s", err, s.lastOutput())
 		case <-ctx.Done():

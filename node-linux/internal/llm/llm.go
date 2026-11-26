@@ -74,6 +74,9 @@ type Config struct {
 	// Sandbox is how llama-server is contained: "auto" (the default: the best sandbox available, a warning
 	// without one), "require" (refuse to start without one) or "off" (docs/LLM.md, "Sandbox").
 	Sandbox string `json:"sandbox,omitempty"`
+	// MemoryMaxMB caps llama-server's memory in its own systemd unit or scope (Linux with a user manager; default
+	// 6144). The node's own service has its own cap (nodeMemoryMaxMB).
+	MemoryMaxMB int `json:"memoryMaxMB,omitempty"`
 }
 
 // Check validates c.
@@ -119,8 +122,8 @@ func (c Config) Check() error {
 	if c.Model == "" {
 		return fmt.Errorf("llm %s: model (the .gguf path) or url is required", c.ID)
 	}
-	if c.Parallel < 0 || c.ContextSize < 0 || c.Port < 0 || c.Port > 65535 {
-		return errors.New("llm " + c.ID + ": negative parallel, contextSize or port")
+	if c.Parallel < 0 || c.ContextSize < 0 || c.Port < 0 || c.Port > 65535 || c.MemoryMaxMB < 0 {
+		return errors.New("llm " + c.ID + ": negative parallel, contextSize, port or memoryMaxMB")
 	}
 	return nil
 }

@@ -4,7 +4,9 @@ package llm
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -12,14 +14,14 @@ import (
 // Sandbox modes (llm[].sandbox in config.json; docs/LLM.md, "Sandbox").
 const (
 	SandboxAuto    = "auto"    // the best sandbox available; without one llama-server runs unsandboxed, with a warning
-	SandboxRequire = "require" // refuse to start llama-server without a sandbox
+	SandboxRequire = "require" // refuse to start llama-server without a sandbox that was checked to work
 	SandboxOff     = "off"     // never sandbox
 )
 
 // Sandbox kinds: what contains a running llama-server.
 const (
-	KindSystemd     = "systemd"      // a transient systemd user service with sandboxing properties (Linux)
-	KindBwrap       = "bwrap"        // bubblewrap (Linux without a systemd user manager)
+	KindSystemd     = "systemd"      // a transient systemd user service with sandboxing properties (Linux, systemd 257+)
+	KindBwrap       = "bwrap"        // bubblewrap (Linux), in a systemd scope of its own when a user manager runs
 	KindSandboxExec = "sandbox-exec" // a generated Seatbelt profile (macOS)
 	KindNone        = "none"         // not sandboxed
 )
@@ -30,9 +32,12 @@ type SandboxStatus struct {
 	Kind string `json:"kind"`
 	// Socket is true when llama-server listens on a unix socket in its own directory instead of a TCP port.
 	Socket bool `json:"socket,omitempty"`
-	// Active are the protections applied; Missing those that are not, with the reason.
+	// Active are the protections in place: "(checked)" ones were confirmed on the running process, "(set)" ones
+	// are configured but cannot be confirmed from outside. Missing are those that are not in place, with the reason.
 	Active  []string `json:"active,omitempty"`
 	Missing []string `json:"missing,omitempty"`
+	// Checked is true once the running process was checked (Linux: its namespaces, flags and mounts).
+	Checked bool `json:"checked,omitempty"`
 }
 
 func (c Config) sandboxMode() string {
@@ -42,50 +47,95 @@ func (c Config) sandboxMode() string {
 	return c.Sandbox
 }
 
+// engineMemoryMB is the memory cap of llama-server's own unit or scope (memoryMaxMB; default 6 GiB).
+func (c Config) engineMemoryMB() int {
+	if c.MemoryMaxMB > 0 {
+		return c.MemoryMaxMB
+	}
+	return 6144
+}
+
 // sandboxPlan is what one sandboxed start needs: the command, and the paths llama-server may see.
 type sandboxPlan struct {
 	Bin  string   // the real llama-server file
 	Args []string // its arguments
 	Dir  string   // working directory (the binary's real directory)
-	// ReadFiles and ReadDirs are visible read-only: the pinned files and the scanned library and plugin
-	// directories. Write are llama-server's own empty directories (config, data, the socket's directory).
+	// ReadFiles and ReadDirs are visible read-only: the pinned files and the library and plugin directories that
+	// hold only llama.cpp's files. ListDirs are directories whose names (not contents) llama-server may list
+	// (macOS: a non-dedicated binary directory, where ggml looks for plugins). Write are llama-server's own empty
+	// directories (config, data, the socket's directory).
 	ReadFiles []string
 	ReadDirs  []string
+	ListDirs  []string
 	Write     []string
 	Socket    string // the unix socket llama-server listens on; "" for TCP on 127.0.0.1:Port
 	Port      int
 	CPUOnly   bool     // gpuLayers 0: no GPU driver in the process
-	Hide      []string // directories with the user's files to hide besides the home directories (Linux)
+	Hide      []string // directories with the user's or the node's files to hide besides the home directories (Linux)
+	Devices   []string // GPU device nodes to keep (Linux, bwrap)
+	MemoryMB  int      // the engine's memory cap
+	BindsTo   string   // the user manager unit the engine's unit is bound to ("" when the node is not in one)
 }
 
-// readSet splits the files and directories of a watch list into what llama-server may read: every pinned file
-// and every scanned directory that exists, plus the binary's directory (its working directory). Files inside a
-// listed directory are left out.
-func readSet(ws []Watch, bin string) (files, dirs []string) {
-	dirs = []string{filepath.Dir(bin)}
+// dedicatedDir reports whether every entry of dir is one of llama.cpp's files (its programs, libraries, plugins,
+// kernels, licences): such a directory can be shown whole. A directory with anything else (a home directory,
+// ~/.local/bin, /usr/bin) is shown only through its pinned files.
+func dedicatedDir(dir string) bool {
+	ents, err := os.ReadDir(dir)
+	if err != nil || len(ents) == 0 {
+		return false
+	}
+	for _, e := range ents {
+		n := e.Name()
+		switch {
+		case e.IsDir() && n == "kernels":
+		case strings.HasPrefix(n, "llama-") || strings.HasPrefix(n, "llama_") || n == "rpc-server" || strings.HasPrefix(n, "test-"):
+		case isLlamaLib(n), strings.HasSuffix(n, ".metallib"), strings.HasSuffix(n, ".metal"):
+		case strings.HasPrefix(strings.ToUpper(n), "LICENSE"):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// readSet splits a watch list into what llama-server may read: every pinned file, and the scanned directories
+// that exist and hold only llama.cpp's files (dedicated reports that) plus the binary's directory when it does.
+// Other scanned directories show only their pinned files; list gets them (and a non-dedicated binary directory)
+// so ggml can find its plugins there. Files inside a listed directory are left out.
+func readSet(ws []Watch, bin string, dedicated func(string) bool) (files, dirs, list []string) {
+	cand := []string{filepath.Dir(bin)}
 	for _, w := range ws {
 		switch {
 		case w.Path == "":
 		case w.dir && !w.absent:
-			dirs = append(dirs, w.Path)
+			cand = append(cand, w.Path)
 		case !w.dir:
 			files = append(files, w.Path)
 		}
 	}
-	slices.Sort(dirs)
-	dirs = slices.Compact(dirs)
+	slices.Sort(cand)
+	cand = slices.Compact(cand)
+	for _, d := range cand {
+		if dedicated(d) {
+			dirs = append(dirs, d)
+		} else {
+			list = append(list, d)
+		}
+	}
 	var top []string // without directories inside another listed one
 	for _, d := range dirs {
 		if !slices.ContainsFunc(top, func(p string) bool { return within(d, p) }) {
 			top = append(top, d)
 		}
 	}
+	list = slices.DeleteFunc(list, func(l string) bool { return slices.ContainsFunc(top, func(d string) bool { return within(l, d) }) })
 	slices.Sort(files)
 	files = slices.Compact(files)
 	files = slices.DeleteFunc(files, func(f string) bool {
 		return slices.ContainsFunc(top, func(d string) bool { return within(f, d) })
 	})
-	return files, top
+	return files, top, list
 }
 
 // within reports whether path p is dir or below it.
@@ -102,66 +152,69 @@ type systemdProp struct {
 	label string // what it protects, for the status
 }
 
-// systemdMinVersion is the oldest systemd the node uses (ProtectHome=tmpfs, RestrictSUIDSGID=, ProtectHostname=).
-const systemdMinVersion = 242
+// systemdMinVersion is the oldest systemd the node runs llama-server as a unit with: 257 has PrivatePIDs=, without
+// which the engine sees the node's processes and could reach the host through /proc/<pid>/root.
+const systemdMinVersion = 257
 
-// systemdProps are the properties of llama-server's transient user service for systemd version v: the
-// sandboxing (what applies in a user manager without privileges), the paths it may see and the node's limits
-// (limits: Name=value, copied from the node's own cgroup). active and missing describe the protections for the
-// status.
-func systemdProps(p sandboxPlan, v int, limits []string) (props, active, missing []string) {
+// systemdProps are the properties of llama-server's transient user service: the sandboxing (what applies in a
+// user manager without privileges), the paths it may see, the engine's memory cap and the node's priority.
+// active and missing describe the protections for the status; they are corrected by what the check of the
+// running process finds (verifyLinux).
+func systemdProps(p sandboxPlan, v int) (props, active, missing []string) {
 	ro := append(slices.Clone(p.ReadDirs), p.ReadFiles...)
 	list := []systemdProp{
 		// a user manager sets up the namespaces below in a user namespace that maps only the user
 		{"PrivateUsers=yes", 0, ""},
-		{"ProtectSystem=strict", 0, "file system read-only"},
-		{"ProtectHome=tmpfs", 0, "home directories hidden (/home, /root, /run/user)"},
-		{"PrivateTmp=yes", 0, "private /tmp"},
-		{"NoNewPrivileges=yes", 0, "no new privileges"},
+		{"ProtectSystem=strict", 0, ""},
+		{"ProtectHome=tmpfs", 0, ""},
+		{"PrivateTmp=yes", 0, "private /tmp (set)"},
+		{"NoNewPrivileges=yes", 0, ""},
 		{"RestrictSUIDSGID=yes", 0, ""},
 		{"LockPersonality=yes", 0, ""},
 		{"RestrictRealtime=yes", 0, ""},
-		{"RestrictNamespaces=yes", 0, "no new namespaces"},
-		{"SystemCallFilter=@system-service", 0, "system call filter (@system-service)"},
+		{"RestrictNamespaces=yes", 0, "no new namespaces (set)"},
+		{"SystemCallFilter=@system-service", 0, ""},
 		{"SystemCallArchitectures=native", 0, ""},
 		{"SystemCallErrorNumber=EPERM", 0, ""},
-		{"ProtectKernelTunables=yes", 0, "kernel tunables, modules and cgroups read-only"},
+		{"ProtectKernelTunables=yes", 0, "kernel tunables, modules, logs, cgroups and clock protected (set)"},
 		{"ProtectKernelModules=yes", 0, ""},
 		{"ProtectControlGroups=yes", 0, ""},
 		{"ProtectHostname=yes", 0, ""},
 		{"KeyringMode=private", 0, ""},
 		{"UMask=0077", 0, ""},
-		{"ProtectKernelLogs=yes", 244, ""},
-		{"ProtectClock=yes", 245, ""},
-		{"ProtectProc=invisible", 247, "other users' processes hidden"},
-		{"PrivateIPC=yes", 248, "private IPC"},
-		{"PrivatePIDs=yes", 257, "own process namespace and /proc"},
+		{"ProtectKernelLogs=yes", 0, ""},
+		{"ProtectClock=yes", 0, ""},
+		{"ProtectProc=invisible", 0, ""},
+		{"PrivateIPC=yes", 0, ""},
+		{"PrivatePIDs=yes", 0, ""},
+		{"NoExecPaths=" + joinPaths(append(slices.Clone(p.Write), "/dev/shm")), 0, "its writable directories cannot run programs (set)"},
 	}
+	shm := []string{"/dev/shm:noexec"}
+	if exists("/dev/mqueue") {
+		shm = append(shm, "/dev/mqueue:noexec")
+	}
+	list = append(list, systemdProp{"TemporaryFileSystem=" + strings.Join(shm, " "), 0, "private /dev/shm (set)"})
 	if len(p.Hide) > 0 {
 		var t []string
 		for _, h := range p.Hide {
-			t = append(t, systemdPath(h)+":ro")
+			t = append(t, h+":ro")
 		}
-		list = append(list, systemdProp{"TemporaryFileSystem=" + strings.Join(t, " "), 0, "hidden: " + strings.Join(p.Hide, " ")})
+		list = append(list, systemdProp{"TemporaryFileSystem=" + strings.Join(t, " "), 0, ""})
 	}
 	if p.Socket != "" {
-		list = append(list, systemdProp{"PrivateNetwork=yes", 0, "no network: a private network namespace, unix socket only"},
-			systemdProp{"RestrictAddressFamilies=AF_UNIX", 0, ""})
+		list = append(list, systemdProp{"PrivateNetwork=yes", 0, ""}, systemdProp{"RestrictAddressFamilies=AF_UNIX", 0, "only unix sockets (set)"})
 	} else {
 		list = append(list, systemdProp{"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6", 0, ""})
 		missing = append(missing, "network: this llama-server has no unix socket support, so it listens on TCP and keeps the "+
-			"network (IPAddressDeny= needs cgroup BPF, which a systemd user manager cannot attach)")
+			"host network (IPAddressDeny= needs cgroup BPF, which a systemd user manager cannot attach)")
 	}
 	if p.CPUOnly {
-		list = append(list, systemdProp{"MemoryDenyWriteExecute=yes", 0, "no writable and executable memory"})
+		list = append(list, systemdProp{"MemoryDenyWriteExecute=yes", 0, "no writable and executable memory (set)"})
 	} else {
 		missing = append(missing, "MemoryDenyWriteExecute: only for CPU-only models (gpuLayers 0); GPU drivers may generate code")
 	}
 	for _, x := range list {
 		if v < x.since {
-			if x.label != "" {
-				missing = append(missing, fmt.Sprintf("%s: needs systemd %d (this is %d)", x.label, x.since, v))
-			}
 			continue
 		}
 		props = append(props, x.set)
@@ -174,24 +227,40 @@ func systemdProps(p sandboxPlan, v int, limits []string) (props, active, missing
 	}
 	if len(p.Write) > 0 {
 		props = append(props, "BindPaths="+joinPaths(p.Write))
-		active = append(active, "writable: only its own directories")
 	}
-	props = append(props, "Nice=19", "CPUSchedulingPolicy=idle", "IOSchedulingClass=idle", "CPUWeight=1", "IOWeight=1")
-	props = append(props, limits...)
-	missing = append(missing, "CapabilityBoundingSet: a user manager cannot change it (llama-server has no capabilities anyway)",
+	props = append(props, scopeProps(p)...)
+	active = append(active, fmt.Sprintf("memory cap %d MB of its own unit (set)", p.MemoryMB))
+	missing = append(missing, "CapabilityBoundingSet: a user manager cannot change it",
 		"devices: /dev stays visible for the GPU")
+	if p.BindsTo == "" {
+		missing = append(missing, "lifetime: the node does not run in the user manager, so a llama-server left by a killed node runs until the node's next start")
+	}
 	return props, active, missing
 }
 
-// systemdPath is p in a space-separated unit setting. Paths that would need quoting there (systemdUnsafe) are
-// not given to systemd: the node uses another sandbox for them.
-func systemdPath(p string) string { return p }
+// scopeProps are the resource properties of the engine's own unit or scope: its memory cap and the node's
+// priority (and BindsTo, so stopping the node stops it).
+func scopeProps(p sandboxPlan) []string {
+	mb := max(p.MemoryMB, 64)
+	props := []string{fmt.Sprintf("MemoryHigh=%dM", mb*5/6), fmt.Sprintf("MemoryMax=%dM", mb), "MemorySwapMax=0",
+		"CPUWeight=1", "IOWeight=1"}
+	if p.BindsTo != "" {
+		props = append(props, "BindsTo="+p.BindsTo, "After="+p.BindsTo)
+	}
+	return props
+}
 
-// systemdUnsafe is the first path that cannot be written plainly in a unit setting (white space, ':', quotes,
-// backslashes, '%' specifiers, a leading '-' or '+'), or "".
+// execProps are the priority properties of a service (a scope inherits them from the node).
+var execProps = []string{"Nice=19", "CPUSchedulingPolicy=idle", "IOSchedulingClass=idle"}
+
+// plainPath matches what may be written unquoted in a unit setting.
+var plainPath = regexp.MustCompile(`^/[A-Za-z0-9/._@,=+-]*$`)
+
+// systemdUnsafe is the first path that cannot be written plainly in a unit setting (anything outside
+// [A-Za-z0-9/._@,=+-], or not absolute), or "".
 func systemdUnsafe(ps ...string) string {
 	for _, p := range ps {
-		if strings.ContainsAny(p, " \t\n:\\\"'%") || strings.HasPrefix(p, "-") || strings.HasPrefix(p, "+") {
+		if !plainPath.MatchString(p) || strings.Contains(p, "/-") {
 			return p
 		}
 	}
@@ -208,19 +277,33 @@ func systemdRunArgv(p sandboxPlan, unit, envFile string, unset, props []string) 
 	if len(unset) > 0 {
 		a = append(a, "--property=UnsetEnvironment="+strings.Join(unset, " "))
 	}
-	for _, x := range props {
+	for _, x := range append(slices.Clone(props), execProps...) {
 		a = append(a, "--property="+x)
 	}
 	return append(append(a, "--", p.Bin), p.Args...)
 }
 
-// envFileContent renders env for EnvironmentFile=: one KEY='value' per line. A value with a quote, backslash or
-// newline cannot be written this way and is left out (returned in dropped).
+// scopeArgv is the systemd-run command line that runs argv in a transient scope (memory cap, weights) of the
+// user manager; envTool removes the variables systemd-run needs (the user bus) before argv runs.
+func scopeArgv(p sandboxPlan, unit, envTool string, argv []string) []string {
+	a := []string{"--user", "--scope", "--quiet", "--collect", "--unit=" + unit}
+	for _, x := range scopeProps(p) {
+		a = append(a, "--property="+x)
+	}
+	a = append(a, "--", envTool, "-u", "XDG_RUNTIME_DIR", "-u", "DBUS_SESSION_BUS_ADDRESS")
+	return append(a, argv...)
+}
+
+var envKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// envFileContent renders env for EnvironmentFile=: one KEY='value' per line. A variable whose name is not a
+// plain identifier, or whose value has a quote, backslash or newline, cannot be written this way and is left out
+// (returned in dropped).
 func envFileContent(env []string) (content string, dropped []string) {
 	var b strings.Builder
 	for _, e := range env {
 		k, v, _ := strings.Cut(e, "=")
-		if strings.ContainsAny(v, "'\\\n\r") || k == "" {
+		if strings.ContainsAny(v, "'\\\n\r") || !envKey.MatchString(k) {
 			dropped = append(dropped, k)
 			continue
 		}
@@ -232,20 +315,26 @@ func envFileContent(env []string) (content string, dropped []string) {
 // ---- bubblewrap ----
 
 // bwrapArgv is the bwrap command line for p: new user, IPC, PID, UTS and cgroup namespaces (and network with a
-// unix socket), the file system read-only with the home directories and Hide behind empty tmpfs, the pinned
-// paths read-only and llama-server's own directories writable. exists reports whether a path exists (tmpfs
-// mounts on missing directories are skipped).
+// unix socket), llama-server as the namespace's first process, the file system read-only with the home
+// directories, /tmp, /run and Hide behind empty read-only tmpfs mounts, a minimal /dev with the GPU devices,
+// the pinned paths read-only and llama-server's own directories writable. exists reports whether a path exists
+// (tmpfs mounts on missing directories are skipped).
 func bwrapArgv(p sandboxPlan, homes []string, exists func(string) bool) []string {
 	a := []string{"--die-with-parent", "--new-session", "--unshare-user", "--unshare-ipc", "--unshare-pid",
-		"--unshare-uts", "--unshare-cgroup-try"}
+		"--unshare-uts", "--unshare-cgroup-try", "--as-pid-1"}
 	if p.Socket != "" {
 		a = append(a, "--unshare-net")
 	}
-	a = append(a, "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--proc", "/proc")
+	a = append(a, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc")
+	for _, d := range p.Devices {
+		a = append(a, "--dev-bind-try", d, d)
+	}
 	hide := append(append(slices.Clone(homes), "/tmp", "/var/tmp", "/run"), p.Hide...)
+	var tmpfs []string
 	for _, h := range hide {
 		if exists(h) {
 			a = append(a, "--tmpfs", h)
+			tmpfs = append(tmpfs, h)
 		}
 	}
 	for _, d := range p.ReadDirs {
@@ -257,24 +346,26 @@ func bwrapArgv(p sandboxPlan, homes []string, exists func(string) bool) []string
 	for _, w := range p.Write {
 		a = append(a, "--bind", w, w)
 	}
+	for _, t := range tmpfs { // after the binds created their mount points on them
+		a = append(a, "--remount-ro", t)
+	}
 	a = append(a, "--chdir", p.Dir, "--cap-drop", "ALL", "--", p.Bin)
 	return append(a, p.Args...)
 }
 
-// bwrapStatus describes bwrapArgv's protections.
-func bwrapStatus(p sandboxPlan) (active, missing []string) {
-	active = []string{"file system read-only", "home directories hidden", "private /tmp and /run", "own user, PID, IPC and UTS namespaces",
-		"no capabilities", "writable: only its own directories"}
-	if len(p.Hide) > 0 {
-		active = append(active, "hidden: "+strings.Join(p.Hide, " "))
-	}
-	if p.Socket != "" {
-		active = append(active, "no network: a private network namespace, unix socket only")
+// bwrapStatus describes bwrapArgv's protections before the check of the running process.
+func bwrapStatus(p sandboxPlan, scope bool) (active, missing []string) {
+	active = []string{"private /tmp, /run and /dev (set)", "no capabilities (set)"}
+	if scope {
+		active = append(active, fmt.Sprintf("memory cap %d MB of its own scope (set)", p.MemoryMB))
 	} else {
-		missing = append(missing, "network: this llama-server has no unix socket support, so it listens on TCP and keeps the network")
+		missing = append(missing, "memory cap: no user manager, so llama-server stays in the node's cgroup and under its limits")
 	}
-	missing = append(missing, "system call filter: bwrap has none of its own", "memory limits: not in a cgroup of its own (the node's limits apply)",
-		"devices: /dev stays visible for the GPU")
+	if p.Socket == "" {
+		missing = append(missing, "network: this llama-server has no unix socket support, so it listens on TCP and keeps the host network")
+	}
+	missing = append(missing, "system call filter: bwrap has none of its own",
+		"its writable directories can run programs (bwrap cannot mount them noexec)", "devices: the GPU devices stay visible")
 	return active, missing
 }
 
@@ -286,16 +377,19 @@ func sbplQuote(s string) string {
 }
 
 // macLibDirs are where Homebrew keeps the libraries llama-server links (OpenSSL, libomp, …): readable and
-// mappable, never writable. They hold installed software, not the user's files.
-var macLibDirs = []string{"/opt/homebrew", "/usr/local/Cellar", "/usr/local/opt", "/usr/local/lib"}
+// mappable, never writable. Its var/ and etc/ (databases, configuration) are not among them.
+var macLibDirs = []string{"/opt/homebrew/Cellar", "/opt/homebrew/opt", "/opt/homebrew/lib", "/usr/local/Cellar", "/usr/local/opt", "/usr/local/lib"}
 
 // sbplProfile is the Seatbelt profile for p: everything denied except what system.sb allows every process (the
 // system frameworks and libraries, the dyld cache, basic system services), reading and mapping the pinned files
-// and directories and macLibDirs, writing llama-server's own directories, the Metal device, and listening on its
-// unix socket (or on 127.0.0.1:Port). No outbound network, no process creation.
+// and directories and macLibDirs, listing ListDirs, writing llama-server's own directories, the Metal device and
+// its compiler service, and listening on its unix socket (or on 127.0.0.1:Port). No outbound network, no
+// process creation, and no XPC services but Metal's compiler (system.sb allows them all to version 1 profiles).
 func sbplProfile(p sandboxPlan) string {
 	var b strings.Builder
 	b.WriteString("(version 1)\n(deny default)\n(import \"system.sb\")\n")
+	// system.sb allows looking up every XPC service for version 1 profiles; take that back (later rules win)
+	b.WriteString("(deny mach-lookup (xpc-service-name-prefix \"\"))\n")
 	fmt.Fprintf(&b, "(allow process-exec (literal %s))\n", sbplQuote(p.Bin))
 	var read []string
 	for _, d := range p.ReadDirs {
@@ -310,9 +404,16 @@ func sbplProfile(p sandboxPlan) string {
 	}
 	fmt.Fprintf(&b, "(allow file-read* %s)\n", strings.Join(append(slices.Clone(read), lib...), " "))
 	fmt.Fprintf(&b, "(allow file-map-executable %s)\n", strings.Join(append(slices.Clone(read), lib...), " "))
+	if len(p.ListDirs) > 0 {
+		var l []string
+		for _, d := range p.ListDirs {
+			l = append(l, "(literal "+sbplQuote(d)+")")
+		}
+		fmt.Fprintf(&b, "(allow file-read-data file-read-metadata %s)\n", strings.Join(l, " "))
+	}
 	var meta []string // stat of the directories above them, for path resolution (not their listing)
 	seen := map[string]bool{}
-	for _, x := range append(append(append(slices.Clone(p.ReadDirs), p.ReadFiles...), p.Write...), macLibDirs...) {
+	for _, x := range append(append(append(append(slices.Clone(p.ReadDirs), p.ReadFiles...), p.Write...), p.ListDirs...), macLibDirs...) {
 		for d := filepath.Dir(x); d != "/" && d != "." && !seen[d]; d = filepath.Dir(d) {
 			seen[d] = true
 			meta = append(meta, "(literal "+sbplQuote(d)+")")
@@ -330,7 +431,7 @@ func sbplProfile(p sandboxPlan) string {
 		fmt.Fprintf(&b, "(allow file-read* file-write* %s)\n", strings.Join(w, " "))
 	}
 	b.WriteString("(allow iokit-open (iokit-user-client-class \"AGXDeviceUserClient\") (iokit-user-client-class \"IOSurfaceRootUserClient\"))\n")
-	b.WriteString("(allow mach-lookup (global-name \"com.apple.MTLCompilerService\") (global-name \"com.apple.gpumemd.source\"))\n")
+	b.WriteString("(allow mach-lookup (xpc-service-name \"com.apple.MTLCompilerService\") (global-name \"com.apple.MTLCompilerService\") (global-name \"com.apple.gpumemd.source\"))\n")
 	if p.Socket != "" {
 		fmt.Fprintf(&b, "(allow network-bind network-inbound (local unix-socket (path-literal %s)))\n", sbplQuote(p.Socket))
 	} else {
@@ -339,15 +440,19 @@ func sbplProfile(p sandboxPlan) string {
 	return b.String()
 }
 
-// sandboxExecStatus describes sbplProfile's protections.
+// sandboxExecStatus describes sbplProfile's protections (sandbox-exec starts llama-server only after the kernel
+// took the profile).
 func sandboxExecStatus(p sandboxPlan) (active, missing []string) {
-	active = []string{"files: only the pinned files, system libraries and Homebrew's lib directories readable",
+	active = []string{"files: only the pinned files, system libraries and Homebrew's Cellar/opt/lib readable",
 		"writable: only its own directories", "no outbound network", "no new processes"}
 	if p.Socket != "" {
 		active = append(active, "listens only on its unix socket")
 	} else {
 		active = append(active, fmt.Sprintf("listens only on localhost:%d", p.Port))
 	}
-	missing = []string{"memory limits: none on macOS", "Mach services that system.sb allows every process stay reachable"}
+	missing = []string{"memory cap: none on macOS", "the Mach services that system.sb allows every process stay reachable"}
+	if len(p.ListDirs) > 0 {
+		missing = append(missing, "the names (not contents) of the files in "+strings.Join(p.ListDirs, ", ")+" are visible")
+	}
 	return active, missing
 }

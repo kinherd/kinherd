@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -47,56 +48,93 @@ func TestReadSet(t *testing.T) {
 	ws := []Watch{{Role: "llama-server", Path: "/opt/l/bin/llama-server"}, {Role: "model", Path: "/data/m/a.gguf"},
 		{Role: "library", Path: "/opt/l/bin/libggml.so"}, {Role: "plugins", Path: "/opt/l/lib", dir: true},
 		{Role: "plugins", Path: "/opt/l/lib/sub", dir: true}, {Role: "kernels", Path: "/opt/l/bin/kernels", dir: true, absent: true},
-		{Role: "library", Path: "/usr/lib/libllama.so"}, {Role: "mmproj", Path: "/data/m/p.gguf"}}
-	files, dirs := readSet(ws, "/opt/l/bin/llama-server")
+		{Role: "library", Path: "/usr/lib/libllama.so"}, {Role: "mmproj", Path: "/data/m/p.gguf"},
+		{Role: "plugins", Path: "/home/u/.local/lib", dir: true}, {Role: "library", Path: "/home/u/.local/lib/libggml-cpu.so"}}
+	dedicated := func(d string) bool { return strings.HasPrefix(d, "/opt/l") }
+	files, dirs, list := readSet(ws, "/opt/l/bin/llama-server", dedicated)
 	if strings.Join(dirs, " ") != "/opt/l/bin /opt/l/lib" {
 		t.Errorf("dirs %v", dirs)
 	}
-	if strings.Join(files, " ") != "/data/m/a.gguf /data/m/p.gguf /usr/lib/libllama.so" {
+	if strings.Join(files, " ") != "/data/m/a.gguf /data/m/p.gguf /home/u/.local/lib/libggml-cpu.so /usr/lib/libllama.so" {
 		t.Errorf("files %v", files)
+	}
+	if strings.Join(list, " ") != "/home/u/.local/lib" {
+		t.Errorf("list %v", list)
+	}
+	// a binary in a directory with other files (~/bin, /usr/bin): only its pinned files, never the directory
+	ws = []Watch{{Role: "llama-server", Path: "/home/u/bin/llama-server"}, {Role: "plugins", Path: "/home/u/bin", dir: true}}
+	files, dirs, list = readSet(ws, "/home/u/bin/llama-server", func(string) bool { return false })
+	if len(dirs) != 0 || strings.Join(files, " ") != "/home/u/bin/llama-server" || strings.Join(list, " ") != "/home/u/bin" {
+		t.Errorf("home bin: %v %v %v", files, dirs, list)
 	}
 	if !within("/a/b", "/a") || within("/ab", "/a") || !within("/a", "/a") {
 		t.Error("within")
+	}
+	// dedicatedDir: llama.cpp's files only
+	d := t.TempDir()
+	for _, n := range []string{"llama-server", "libggml-cpu.so", "libllama.so.1", "LICENSE", "ggml-metal.metallib"} {
+		writeFile(t, filepath.Join(d, n), "x")
+	}
+	if !dedicatedDir(d) {
+		t.Error("a llama.cpp directory is not dedicated")
+	}
+	writeFile(t, filepath.Join(d, "notes.txt"), "x")
+	if dedicatedDir(d) {
+		t.Error("a directory with other files is dedicated")
 	}
 }
 
 func testPlan() sandboxPlan {
 	return sandboxPlan{Bin: "/opt/l/bin/llama-server", Args: []string{"--model", "/data/m/a.gguf", "--host", "/st/run/llama.sock"},
 		Dir: "/opt/l/bin", ReadFiles: []string{"/data/m/a.gguf"}, ReadDirs: []string{"/opt/l/bin"},
-		Write: []string{"/st/llama-config", "/st/llama-data", "/st/run"}, Socket: "/st/run/llama.sock", Hide: []string{"/mnt"}}
+		Write: []string{"/st/llama-config", "/st/llama-data", "/st/run"}, Socket: "/st/run/llama.sock", Hide: []string{"/mnt", "/var/lib/kn"},
+		MemoryMB: 6144, BindsTo: "kinherd-node.service", Devices: []string{"/dev/dri"}}
 }
 
 func TestSystemdProps(t *testing.T) {
 	p := testPlan()
-	props, active, missing := systemdProps(p, 257, []string{"MemoryMax=6442450944"})
+	props, active, missing := systemdProps(p, 257)
 	for _, want := range []string{"PrivateUsers=yes", "ProtectSystem=strict", "ProtectHome=tmpfs", "PrivateTmp=yes", "NoNewPrivileges=yes",
 		"PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX", "SystemCallFilter=@system-service", "LockPersonality=yes",
-		"RestrictNamespaces=yes", "ProtectProc=invisible", "PrivatePIDs=yes", "TemporaryFileSystem=/mnt:ro",
+		"RestrictNamespaces=yes", "ProtectProc=invisible", "PrivatePIDs=yes", "TemporaryFileSystem=/mnt:ro /var/lib/kn:ro",
+		"NoExecPaths=/st/llama-config /st/llama-data /st/run /dev/shm",
 		"BindReadOnlyPaths=/opt/l/bin /data/m/a.gguf", "BindPaths=/st/llama-config /st/llama-data /st/run",
-		"Nice=19", "CPUSchedulingPolicy=idle", "MemoryMax=6442450944"} {
+		"MemoryMax=6144M", "MemoryHigh=5120M", "MemorySwapMax=0", "BindsTo=kinherd-node.service"} {
 		if !slices.Contains(props, want) {
 			t.Errorf("missing %s in %v", want, props)
 		}
+	}
+	if !slices.ContainsFunc(props, func(x string) bool { return strings.HasPrefix(x, "TemporaryFileSystem=/dev/shm:noexec") }) {
+		t.Errorf("no private /dev/shm: %v", props)
 	}
 	for _, bad := range []string{"MemoryDenyWriteExecute=yes", "IPAddressDeny=any", "CapabilityBoundingSet="} {
 		if slices.Contains(props, bad) {
 			t.Errorf("%s set: %v", bad, props)
 		}
 	}
-	if !slices.ContainsFunc(active, func(a string) bool { return strings.HasPrefix(a, "no network") }) ||
-		!slices.ContainsFunc(missing, func(m string) bool { return strings.HasPrefix(m, "MemoryDenyWriteExecute") }) {
-		t.Errorf("active %v missing %v", active, missing)
+	// what only the check of the running process can confirm is not claimed here
+	for _, a := range active {
+		if strings.Contains(a, "(checked)") || strings.HasPrefix(a, "no network") || strings.HasPrefix(a, "file system") {
+			t.Errorf("claimed before the check: %q", a)
+		}
 	}
-	// systemd 252 (Debian 12): no PrivatePIDs=, said so; CPU only: MemoryDenyWriteExecute; TCP: the network stays
-	p.Socket, p.CPUOnly = "", true
-	props, _, missing = systemdProps(p, 252, nil)
-	if slices.Contains(props, "PrivatePIDs=yes") || !slices.Contains(props, "ProtectProc=invisible") || !slices.Contains(props, "MemoryDenyWriteExecute=yes") ||
-		slices.Contains(props, "PrivateNetwork=yes") || !slices.Contains(props, "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6") {
-		t.Errorf("252 tcp: %v", props)
+	if !slices.ContainsFunc(missing, func(m string) bool { return strings.HasPrefix(m, "MemoryDenyWriteExecute") }) {
+		t.Errorf("missing %v", missing)
+	}
+	a := systemdRunArgv(p, "u", "/e", nil, props)
+	if !slices.Contains(a, "--property=Nice=19") || !slices.Contains(a, "--property=CPUSchedulingPolicy=idle") {
+		t.Errorf("no priority: %v", a)
+	}
+	// CPU only: MemoryDenyWriteExecute; TCP: the host network stays, said so; not in the user manager: said so
+	p.Socket, p.CPUOnly, p.BindsTo = "", true, ""
+	props, _, missing = systemdProps(p, 257)
+	if !slices.Contains(props, "MemoryDenyWriteExecute=yes") || slices.Contains(props, "PrivateNetwork=yes") ||
+		!slices.Contains(props, "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6") || slices.ContainsFunc(props, func(x string) bool { return strings.HasPrefix(x, "BindsTo=") }) {
+		t.Errorf("tcp: %v", props)
 	}
 	if !slices.ContainsFunc(missing, func(m string) bool { return strings.HasPrefix(m, "network:") }) ||
-		!slices.ContainsFunc(missing, func(m string) bool { return strings.Contains(m, "needs systemd 257") }) {
-		t.Errorf("252 missing %v", missing)
+		!slices.ContainsFunc(missing, func(m string) bool { return strings.HasPrefix(m, "lifetime:") }) {
+		t.Errorf("tcp missing %v", missing)
 	}
 }
 
@@ -104,20 +142,32 @@ func TestSystemdRunArgv(t *testing.T) {
 	p := testPlan()
 	a := systemdRunArgv(p, "kinherd-llm-m.service", "/st/llm-m.env", []string{"LD_PRELOAD"}, []string{"PrivateTmp=yes"})
 	want := []string{"--user", "--quiet", "--collect", "--pipe", "--wait", "--unit=kinherd-llm-m.service", "--working-directory=/opt/l/bin",
-		"--property=EnvironmentFile=/st/llm-m.env", "--property=UnsetEnvironment=LD_PRELOAD", "--property=PrivateTmp=yes", "--",
+		"--property=EnvironmentFile=/st/llm-m.env", "--property=UnsetEnvironment=LD_PRELOAD", "--property=PrivateTmp=yes",
+		"--property=Nice=19", "--property=CPUSchedulingPolicy=idle", "--property=IOSchedulingClass=idle", "--",
 		"/opt/l/bin/llama-server", "--model", "/data/m/a.gguf", "--host", "/st/run/llama.sock"}
 	if !slices.Equal(a, want) {
 		t.Errorf("%q", a)
 	}
-	content, dropped := envFileContent([]string{"PATH=/usr/bin:/bin", "LLAMA_API_KEY=abc", "X=it's", "LANG=C.UTF-8"})
-	if content != "PATH='/usr/bin:/bin'\nLLAMA_API_KEY='abc'\nLANG='C.UTF-8'\n" || !slices.Equal(dropped, []string{"X"}) {
+	content, dropped := envFileContent([]string{"PATH=/usr/bin:/bin", "LLAMA_API_KEY=abc", "X=it's", "LANG=C.UTF-8", "BAD KEY=1", "1X=2"})
+	if content != "PATH='/usr/bin:/bin'\nLLAMA_API_KEY='abc'\nLANG='C.UTF-8'\n" || !slices.Equal(dropped, []string{"X", "BAD KEY", "1X"}) {
 		t.Errorf("%q %v", content, dropped)
 	}
-	if got := managerOnlyEnv("PATH=/bin\nLD_PRELOAD=/x.so\nGGML_BACKEND_PATH=/y\nHOME=/h\n", []string{"PATH=/usr/bin", "HOME=/h"}); !slices.Equal(got, []string{"GGML_BACKEND_PATH", "LD_PRELOAD"}) {
+	if got := managerOnlyEnv("PATH=/bin\nLD_PRELOAD=/x.so\nGGML_BACKEND_PATH=/y\nHOME=/h\nbad key=1\n", []string{"PATH=/usr/bin", "HOME=/h"}); !slices.Equal(got, []string{"GGML_BACKEND_PATH", "LD_PRELOAD"}) {
 		t.Errorf("unset %v", got)
 	}
-	if systemdUnsafe("/a/b", "/c d") != "/c d" || systemdUnsafe("/a:b") != "/a:b" || systemdUnsafe("/a/%h") != "/a/%h" || systemdUnsafe("/ok/x.gguf") != "" {
-		t.Error("systemdUnsafe")
+	for _, bad := range []string{"/c d", "/a:b", "/a/%h", "rel/x", "/a/-x", "/a\"b", "/a'b", "/a\\b", "/a$b", "/a;b", "/a\nb"} {
+		if systemdUnsafe("/ok", bad) != bad {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if systemdUnsafe("/ok/x.gguf", "/home/u/.local/state/aigw-node/llama-run-qwen2.5_1@b") != "" {
+		t.Error("a plain path refused")
+	}
+	sa := strings.Join(scopeArgv(p, "kinherd-llm-m.scope", "/usr/bin/env", []string{"/usr/bin/bwrap", "--x"}), " ")
+	if sa != "--user --scope --quiet --collect --unit=kinherd-llm-m.scope --property=MemoryHigh=5120M --property=MemoryMax=6144M "+
+		"--property=MemorySwapMax=0 --property=CPUWeight=1 --property=IOWeight=1 --property=BindsTo=kinherd-node.service "+
+		"--property=After=kinherd-node.service -- /usr/bin/env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS /usr/bin/bwrap --x" {
+		t.Errorf("scope: %s", sa)
 	}
 }
 
@@ -125,39 +175,49 @@ func TestBwrapArgv(t *testing.T) {
 	p := testPlan()
 	ex := func(d string) bool { return d != "/srv" }
 	a := strings.Join(bwrapArgv(p, []string{"/home", "/root"}, ex), " ")
-	for _, want := range []string{"--die-with-parent", "--unshare-user", "--unshare-pid", "--unshare-net",
-		"--ro-bind / / --dev-bind /dev /dev --proc /proc --tmpfs /home --tmpfs /root --tmpfs /tmp --tmpfs /var/tmp --tmpfs /run --tmpfs /mnt",
+	for _, want := range []string{"--die-with-parent", "--unshare-user", "--unshare-pid", "--unshare-net", "--as-pid-1",
+		"--ro-bind / / --dev /dev --proc /proc --dev-bind-try /dev/dri /dev/dri --tmpfs /home --tmpfs /root --tmpfs /tmp --tmpfs /var/tmp --tmpfs /run --tmpfs /mnt --tmpfs /var/lib/kn",
 		"--ro-bind /opt/l/bin /opt/l/bin --ro-bind /data/m/a.gguf /data/m/a.gguf",
 		"--bind /st/llama-config /st/llama-config --bind /st/llama-data /st/llama-data --bind /st/run /st/run",
+		"--remount-ro /home --remount-ro /root --remount-ro /tmp --remount-ro /var/tmp --remount-ro /run --remount-ro /mnt --remount-ro /var/lib/kn",
 		"--chdir /opt/l/bin --cap-drop ALL -- /opt/l/bin/llama-server --model /data/m/a.gguf"} {
 		if !strings.Contains(a, want) {
 			t.Errorf("missing %q in %s", want, a)
 		}
 	}
-	// the binds come after the tmpfs mounts that hide their parents
-	if strings.Index(a, "--tmpfs /home") > strings.Index(a, "--bind /st/run") {
+	// the binds come after the tmpfs mounts that hide their parents, the read-only remounts after the binds
+	if strings.Index(a, "--tmpfs /home") > strings.Index(a, "--bind /st/run") || strings.Index(a, "--bind /st/run") > strings.Index(a, "--remount-ro /home") {
 		t.Error("order")
+	}
+	if strings.Contains(a, "--dev-bind /dev /dev") {
+		t.Error("the host /dev (with its shared /dev/shm) is bound")
 	}
 	p.Socket = ""
 	if a := strings.Join(bwrapArgv(p, nil, ex), " "); strings.Contains(a, "--unshare-net") {
 		t.Errorf("tcp: %s", a)
+	}
+	if _, missing := bwrapStatus(p, false); !slices.ContainsFunc(missing, func(m string) bool { return strings.HasPrefix(m, "network:") }) ||
+		!slices.ContainsFunc(missing, func(m string) bool { return strings.HasPrefix(m, "memory cap:") }) {
+		t.Errorf("bwrap missing %v", missing)
 	}
 }
 
 func TestSBPLProfile(t *testing.T) {
 	p := testPlan()
 	p.ReadFiles = append(p.ReadFiles, `/data/m/we"ird.gguf`)
+	p.ListDirs = []string{"/Users/u/bin"}
 	prof := sbplProfile(p)
-	for _, want := range []string{"(deny default)", `(import "system.sb")`, `(allow process-exec (literal "/opt/l/bin/llama-server"))`,
+	for _, want := range []string{"(version 1)", "(deny default)", `(deny mach-lookup (xpc-service-name-prefix ""))`, `(import "system.sb")`, `(allow process-exec (literal "/opt/l/bin/llama-server"))`,
 		`(subpath "/opt/l/bin")`, `(literal "/data/m/a.gguf")`, `(literal "/data/m/we\"ird.gguf")`,
 		`(allow file-read* file-write* (subpath "/st/llama-config") (subpath "/st/llama-data") (subpath "/st/run"))`,
 		`(allow network-bind network-inbound (local unix-socket (path-literal "/st/run/llama.sock")))`,
-		`(iokit-user-client-class "AGXDeviceUserClient")`, `(literal "/data/m")`} {
+		`(iokit-user-client-class "AGXDeviceUserClient")`, `(literal "/data/m")`, `(subpath "/opt/homebrew/Cellar")`,
+		`(allow file-read-data file-read-metadata (literal "/Users/u/bin"))`} {
 		if !strings.Contains(prof, want) {
 			t.Errorf("missing %s in\n%s", want, prof)
 		}
 	}
-	for _, bad := range []string{"network-outbound", "process-fork", `(subpath "/data/m")`, `(subpath "/Users`} {
+	for _, bad := range []string{"network-outbound", "process-fork", `(subpath "/data/m")`, `(subpath "/Users`, `(subpath "/opt/homebrew")`} {
 		if strings.Contains(prof, bad) {
 			t.Errorf("%s in\n%s", bad, prof)
 		}
@@ -168,7 +228,8 @@ func TestSBPLProfile(t *testing.T) {
 	}
 }
 
-// Without a sandbox program: "auto" runs unsandboxed and says why, "require" refuses, "off" says it is off.
+// Without a sandbox program: "auto" runs unsandboxed and says why, "require" refuses, "off" says it is off; on
+// Linux "require" refuses a TCP llama-server (it keeps the host network) before looking for a sandbox.
 func TestSandboxModes(t *testing.T) {
 	oldOS, oldTools := sandboxGOOS, sandboxTools
 	defer func() { sandboxGOOS, sandboxTools = oldOS, oldTools }()
@@ -177,22 +238,128 @@ func TestSandboxModes(t *testing.T) {
 	for _, goos := range []string{"linux", "darwin", "plan9"} {
 		sandboxGOOS = goos
 		s := New(Config{ID: "m"}, quiet())
-		sb, err := s.sandbox(context.Background(), p, nil, filepath.Join(t.TempDir(), "env"))
+		sb, err := s.sandbox(context.Background(), p, nil, t.TempDir())
 		if err != nil || sb.status.Kind != KindNone || sb.status.Mode != SandboxAuto || !strings.HasPrefix(sb.status.Missing[0], "not sandboxed") ||
 			sb.argv[0] != p.Bin {
 			t.Fatalf("%s auto: %+v %v", goos, sb, err)
 		}
 		s.Sandbox = SandboxRequire
-		if _, err := s.sandbox(context.Background(), p, nil, filepath.Join(t.TempDir(), "env")); !isRefused(err) {
+		if _, err := s.sandbox(context.Background(), p, nil, t.TempDir()); !isRefused(err) {
 			t.Fatalf("%s require: %v", goos, err)
 		}
 		s.Sandbox = SandboxOff
-		if sb, err := s.sandbox(context.Background(), p, nil, ""); err != nil || sb.status.Kind != KindNone || sb.status.Missing[0] != "sandbox off (config.json)" {
+		if sb, err := s.sandbox(context.Background(), p, nil, t.TempDir()); err != nil || sb.status.Kind != KindNone || sb.status.Missing[0] != "sandbox off (config.json)" {
 			t.Fatalf("%s off: %+v %v", goos, sb, err)
 		}
 	}
+	sandboxGOOS = "linux"
+	sandboxTools = oldTools
+	tcp := p
+	tcp.Socket = ""
+	s := New(Config{ID: "m", Sandbox: SandboxRequire}, quiet())
+	if _, err := s.sandbox(context.Background(), tcp, nil, t.TempDir()); !isRefused(err) || !strings.Contains(err.Error(), "unix socket") {
+		t.Fatalf("require with TCP on Linux: %v", err)
+	}
 	if (Config{ID: "m", Model: "/m.gguf", Sandbox: "maybe"}).Check() == nil {
 		t.Fatal("bad sandbox mode accepted")
+	}
+	if (Config{ID: "m", Model: "/m.gguf", MemoryMaxMB: -1}).Check() == nil {
+		t.Fatal("negative memoryMaxMB accepted")
+	}
+}
+
+// Sandbox programs come from /usr/bin or /bin only, root-owned and not writable by others.
+func TestSandboxToolsTrusted(t *testing.T) {
+	if p := sandboxTools("sh"); p != "" && !strings.HasPrefix(p, "/usr/bin/") && !strings.HasPrefix(p, "/bin/") {
+		t.Errorf("sh from %s", p)
+	}
+	mine := writeFile(t, filepath.Join(t.TempDir(), "bwrap"), "#!/bin/sh\n")
+	os.Chmod(mine, 0o755)
+	if os.Getuid() != 0 && trustedTool(mine) {
+		t.Error("a file of mine is trusted")
+	}
+	old := toolDirs
+	defer func() { toolDirs = old }()
+	toolDirs = []string{filepath.Dir(mine)}
+	if os.Getuid() != 0 && sandboxTools("bwrap") != "" {
+		t.Error("a bwrap the user can replace is used")
+	}
+}
+
+// hiddenDirs hides the node's own directories when they are outside the home directories, once each.
+func TestHiddenDirs(t *testing.T) {
+	old := sandboxGOOS
+	defer func() { sandboxGOOS = old }()
+	sandboxGOOS = "darwin"
+	if hiddenDirs("/x") != nil {
+		t.Error("hidden on macOS (deny by default)")
+	}
+	sandboxGOOS = "linux"
+	d, _ := filepath.EvalSymlinks(t.TempDir())
+	state, cfg := filepath.Join(d, "state"), filepath.Join(d, "state", "sub")
+	os.MkdirAll(cfg, 0o700)
+	h := hiddenDirs(cfg, state, "/nonexistent-kn")
+	covered := slices.ContainsFunc(h, func(x string) bool { return within(state, x) }) // ($HOME may already cover it)
+	if !covered || slices.Contains(h, cfg) || slices.Contains(h, "/nonexistent-kn") {
+		t.Errorf("%v", h)
+	}
+}
+
+// A llama-server recorded by a node that was killed is stopped at the next start, and its temporary socket
+// directory removed; a recorded pid that now runs another program is left alone.
+func TestStopLeftover(t *testing.T) {
+	base := t.TempDir()
+	tmp, err := os.MkdirTemp("", "kn-llm-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, _ := os.Executable()
+	exe, _ = filepath.EvalSymlinks(exe)
+	c := exec.Command(exe, "--host", filepath.Join(t.TempDir(), "s.sock")) // a stand-in that stays up
+	c.Env = append(os.Environ(), "AIGW_SANDBOX_PROBE=1")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- c.Wait() }()
+	time.Sleep(100 * time.Millisecond)
+	writeRunFile(base, "m", c.Process.Pid, "/bin/sh", tmp) // another executable: not stopped
+	stopLeftover(base, "m")
+	select {
+	case <-done:
+		t.Fatal("a process running another program was stopped")
+	case <-time.After(200 * time.Millisecond):
+	}
+	writeRunFile(base, "m", c.Process.Pid, exe, tmp)
+	stopLeftover(base, "m")
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		c.Process.Kill()
+		t.Fatal("the leftover was not stopped")
+	}
+	if exists(tmp) || exists(runFile(base, "m")) {
+		t.Error("left behind")
+	}
+}
+
+// verifyLinux on a process that is not sandboxed (this test) finds its namespaces shared and says so.
+func TestVerifyLinuxUnsandboxed(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux")
+	}
+	visible := writeFile(t, filepath.Join(t.TempDir(), "key"), "k")
+	active, missing, failed := verifyLinux(os.Getpid(), SandboxStatus{Kind: KindBwrap, Socket: true}, []string{visible})
+	for _, n := range []string{"user", "mnt", "pid", "net"} {
+		if !slices.Contains(failed, "own "+n+" namespace: not separate from the node's") {
+			t.Errorf("%s namespace not reported: %v", n, failed)
+		}
+	}
+	if !slices.Contains(failed, visible+" is visible to llama-server") || slices.ContainsFunc(active, func(a string) bool { return strings.Contains(a, "namespace") }) {
+		t.Errorf("active %v missing %v failed %v", active, missing, failed)
+	}
+	if !rootReadOnly("/proc/self/mountinfo") && !slices.ContainsFunc(failed, func(f string) bool { return strings.HasPrefix(f, "file system read-only") }) {
+		t.Errorf("writable root not reported: %v", failed)
 	}
 }
 
@@ -257,6 +424,14 @@ func sandboxProbeMain() {
 			try("connect "+v, err)
 		case "--exec":
 			try("exec "+v, exec.Command(v).Run())
+		case "--exec-copy": // a program written to a writable directory
+			self, _ := os.ReadFile("/bin/echo")
+			dst := filepath.Join(v, "copied")
+			err := os.WriteFile(dst, self, 0o700)
+			if err == nil {
+				err = exec.Command(dst).Run()
+			}
+			try("exec-copy "+v, err)
 		case "--host":
 			sock = v
 		}
@@ -344,7 +519,8 @@ func TestSandboxContainsChild(t *testing.T) {
 		}
 	}()
 	args := []string{"--read", pinned, "--read", secret, "--list", home, "--read", filepath.Join(base, "models", "other.txt"),
-		"--write", own, "--write", outside, "--connect", ln.Addr().String(), "--host", sock}
+		"--write", own, "--write", outside, "--write", "/tmp", "--write", home, "--write", filepath.Dir(own),
+		"--connect", ln.Addr().String(), "--host", sock}
 	ip := nonLoopbackIP()
 	if ip != "" {
 		ln2, err := net.Listen("tcp", ip+":0")
@@ -356,14 +532,18 @@ func TestSandboxContainsChild(t *testing.T) {
 	if sh, err := exec.LookPath("sh"); err == nil {
 		args = append(args, "--exec", sh)
 	}
+	args = append(args, "--exec-copy", own)
 	s := New(Config{ID: "m", Sandbox: SandboxRequire}, quiet())
 	p := sandboxPlan{Bin: exe, Args: args, Dir: filepath.Dir(exe), ReadFiles: []string{pinned}, ReadDirs: []string{filepath.Dir(exe)},
-		Write: []string{own}, Socket: sock, Hide: hiddenDirs()}
+		Write: []string{own}, Socket: sock, Hide: hiddenDirs(outside), MemoryMB: 512, Devices: gpuDevices(), BindsTo: nodeUnit()}
 	env := append(childEnv(os.Environ()), "AIGW_SANDBOX_PROBE=1", "HOME="+home)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	sb, err := s.sandbox(ctx, p, env, filepath.Join(base, "llm-m.env"))
+	sb, err := s.sandbox(ctx, p, env, base)
 	if err != nil {
+		if sandboxGOOS == "darwin" && exists("/usr/bin/sandbox-exec") {
+			t.Fatalf("sandbox-exec is there but not used: %v", err)
+		}
 		t.Skipf("no sandbox on this machine: %v", err)
 	}
 	defer sb.clean()
@@ -410,6 +590,11 @@ func TestSandboxContainsChild(t *testing.T) {
 	expect("list "+home, false)
 	expect("read "+filepath.Join(base, "models", "other.txt"), false)
 	expect("write "+outside, false)
+	expect("write "+home, false)
+	expect("write "+filepath.Dir(own), false) // a mount point's parent on a tmpfs
+	if sandboxGOOS == "darwin" || sb.status.Kind == KindBwrap {
+		expect("write /tmp", false) // systemd gives a private writable /tmp
+	}
 	expect("connect "+ln.Addr().String(), false)
 	for k := range res {
 		if strings.HasPrefix(k, "connect ") && !strings.Contains(k, "127.0.0.1") {
@@ -418,6 +603,28 @@ func TestSandboxContainsChild(t *testing.T) {
 		if strings.HasPrefix(k, "exec ") && sb.status.Kind == KindSandboxExec { // Linux sandboxes allow running system programs
 			expect(k, false)
 		}
+	}
+	if sandboxGOOS == "linux" { // the check of the running process finds everything in place
+		pid := 0
+		for i := 0; i < 40 && pid <= 0; i++ {
+			if pid = sb.pid(cmd); pid <= 0 {
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+		active, missing, failed := verifyLinux(pid, sb.status, []string{secret, filepath.Join(base, "llm-m.env"), home})
+		t.Logf("checked: active %v; missing %v", active, missing)
+		if len(failed) > 0 {
+			t.Errorf("the running sandbox is not complete: %v", failed)
+		}
+		for _, want := range []string{"own user namespace (checked)", "own mnt namespace (checked)", "own pid namespace (checked)",
+			"no network: own network namespace (checked)", "file system read-only (checked)"} {
+			if !slices.Contains(active, want) {
+				t.Errorf("not confirmed: %s", want)
+			}
+		}
+	}
+	if sb.status.Kind == KindSystemd || sb.status.Kind == KindSandboxExec { // bwrap cannot mount its directories noexec
+		expect("exec-copy "+own, false)
 	}
 	if _, err := os.Stat(filepath.Join(outside, "probe.txt")); err == nil {
 		t.Error("the child wrote outside its directories")
@@ -491,4 +698,76 @@ func TestSandboxedLlamaServer(t *testing.T) {
 		t.Fatalf("chat %d %s", a.Status, a.Body)
 	}
 	t.Logf("chat: %s", a.Body)
+}
+
+// A systemd older than 257 (no PrivatePIDs=) is not used: the node falls back to bubblewrap or none and says why.
+func TestSandboxOldSystemd(t *testing.T) {
+	oldOS, oldTools, oldUM := sandboxGOOS, sandboxTools, userManager
+	defer func() { sandboxGOOS, sandboxTools, userManager = oldOS, oldTools, oldUM }()
+	sandboxGOOS = "linux"
+	sandboxTools = func(n string) string {
+		if n == "bwrap" {
+			return ""
+		}
+		return "/usr/bin/" + n
+	}
+	userManager = func(context.Context) (*manager, error) {
+		return &manager{run: "/usr/bin/systemd-run", ctl: "/usr/bin/systemctl", version: 255}, nil
+	}
+	p := testPlan()
+	sb, err := New(Config{ID: "m"}, quiet()).sandbox(context.Background(), p, nil, t.TempDir())
+	if err != nil || sb.status.Kind != KindNone || !slices.ContainsFunc(sb.status.Missing, func(m string) bool { return strings.Contains(m, "255 is older than 257") }) {
+		t.Fatalf("%+v %v", sb, err)
+	}
+	// still in a scope of its own, for the memory cap
+	if sb.argv[0] != "/usr/bin/systemd-run" || !slices.Contains(sb.argv, "--scope") || !slices.Contains(sb.argv, "--property=MemoryMax=6144M") {
+		t.Errorf("not in a scope: %v", sb.argv)
+	}
+	if _, err := New(Config{ID: "m", Sandbox: SandboxRequire}, quiet()).sandbox(context.Background(), p, nil, t.TempDir()); !isRefused(err) {
+		t.Fatalf("require with systemd 255 and no bwrap: %v", err)
+	}
+}
+
+// With a user manager, llama-server without the systemd sandbox (here: sandbox off) runs in a scope of its own with
+// the engine's memory cap, not in the node's cgroup.
+func TestEngineScope(t *testing.T) {
+	if sandboxGOOS != "linux" {
+		t.Skip("Linux")
+	}
+	if _, err := userManager(context.Background()); err != nil {
+		t.Skipf("no user manager: %v", err)
+	}
+	exe, _ := os.Executable()
+	sock := filepath.Join(t.TempDir(), "s.sock")
+	s := New(Config{ID: "scopetest", Sandbox: SandboxOff}, quiet())
+	p := sandboxPlan{Bin: exe, Args: []string{"--host", sock}, Dir: filepath.Dir(exe), MemoryMB: 300}
+	sb, err := s.sandbox(context.Background(), p, nil, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sb.clean()
+	cmd := exec.Command(sb.argv[0], sb.argv[1:]...)
+	cmd.Env = append(append(childEnv(os.Environ()), "AIGW_SANDBOX_PROBE=1"), userBusEnv()...)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	var cg string
+	for i := 0; i < 50; i++ {
+		b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", cmd.Process.Pid))
+		if cg = strings.TrimSpace(string(b)); strings.HasSuffix(cg, "/kinherd-llm-scopetest.scope") {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !strings.HasSuffix(cg, "/kinherd-llm-scopetest.scope") {
+		t.Fatalf("cgroup %q", cg)
+	}
+	mx, _ := os.ReadFile(filepath.Join("/sys/fs/cgroup", strings.TrimPrefix(cg, "0::"), "memory.max"))
+	if strings.TrimSpace(string(mx)) != fmt.Sprint(300<<20) {
+		t.Errorf("memory.max %q", mx)
+	}
+	if env, _ := os.ReadFile(fmt.Sprintf("/proc/%d/environ", cmd.Process.Pid)); strings.Contains(string(env), "XDG_RUNTIME_DIR=") {
+		t.Error("the user bus reached the engine")
+	}
 }

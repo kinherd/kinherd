@@ -118,6 +118,7 @@ func New(paths config.Paths, s config.Settings, creds *config.Credentials, log *
 		}
 		seen[c.ID] = true
 		l := llm.New(c, log)
+		l.NodeDirs = []string{paths.Config, paths.Data, paths.State}
 		if paths.State != "" {
 			l.PinFile = filepath.Join(paths.State, llm.PinFileName)
 		}

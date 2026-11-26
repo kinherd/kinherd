@@ -366,8 +366,18 @@ func startFake(t *testing.T, c Config, pf string) (*Server, context.CancelFunc) 
 	s.LoadPoll, s.MaxBackoff = 10*time.Millisecond, 10*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	s.SetActive(true)
-	go s.Run(ctx)
-	return s, cancel
+	done := make(chan struct{})
+	go func() { defer close(done); s.Run(ctx) }()
+	// stop waits for Run to return, so the next test may swap the package's test hooks without a race
+	stop := func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			t.Errorf("llm server did not stop")
+		}
+	}
+	return s, stop
 }
 
 // The server refuses to start llama-server for a swapped file, says so in its status and does not retry.

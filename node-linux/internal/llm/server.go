@@ -611,9 +611,10 @@ func (s *Server) process(ctx context.Context) error {
 	}
 	// the sandbox's paths: file system calls on paths the user chose, under a deadline (a hung mount refuses this
 	// start rather than block it), and a node stop or pause never waits for them
+	hook := planHook // read here, not in the step's goroutine, which may outlive this start
 	finished, err = fsStep(stepCtx, planTimeout, "planning llama-server's sandbox", func() error {
-		if planHook != nil {
-			planHook()
+		if hook != nil {
+			hook()
 		}
 		var listed []string
 		listed, plan.ReadDirs, plan.ListDirs = readSet(l.watch, l.bin, dedicatedDir)
@@ -754,8 +755,9 @@ func (s *Server) process(ctx context.Context) error {
 		s.pendingWarned.Store(false)
 		// a hung file system (NFS, FUSE) must not stop the checks: a deadline; a late answer only fills res (buffered),
 		// which nothing reads any more, so this goroutine is not waited for
+		verify := verifyRunning // read here: the goroutine may outlive this check
 		go func() {
-			ok, bad, failed := verifyRunning(pid, sb.status, plan, hiddenProbes([]string{s.PinFile, KeyFile(l.base, s.ID),
+			ok, bad, failed := verify(pid, sb.status, plan, hiddenProbes([]string{s.PinFile, KeyFile(l.base, s.ID),
 				filepath.Join(l.base, "llm-"+s.ID+".env")}, s.NodeDirs, plan))
 			s.checkPending.Store(false)
 			res <- result{ok, bad, failed}

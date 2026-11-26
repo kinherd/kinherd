@@ -32,7 +32,9 @@ import fi.iki.elonen.NanoHTTPD;
  * {@code "stream": true} is answered as server-sent events while the engine generates (chunked transfer), one
  * {@code chat.completion.chunk} per event, then a usage chunk when {@code stream_options.include_usage} asks for it, then
  * {@code [DONE]}. A refusal before the first chunk (busy, loading, a bad body) is a plain HTTP error; a failure after
- * it ends the stream with an error event and no {@code [DONE]}. A client that goes away cancels the answer.
+ * it ends the stream with an error event and no {@code [DONE]}. A client that goes away cancels the answer, also
+ * before the first chunk (prefill): the connection is watched for its end while the engine runs, so a client that
+ * half-closes its side after the request counts as gone.
  */
 public final class LocalChatEndpoint extends NanoHTTPD {
     public static final String HOST = "127.0.0.1";
@@ -173,7 +175,7 @@ public final class LocalChatEndpoint extends NanoHTTPD {
         try {
             String ip = s.getRemoteIpAddress();
             r = ip != null && (ip.equals("127.0.0.1") || ip.equals("::1") || ip.equals("0:0:0:0:0:0:0:1"))
-                    ? handle(s.getMethod().name(), s.getUri(), s.getHeaders(), s.getInputStream())
+                    ? handle(s.getMethod().name(), s.getUri(), s.getHeaders(), s.getInputStream(), true)
                     : err(403, "forbidden", "loopback only", 0);
         } catch (Throwable e) { // StackOverflowError and the like: a bad request never takes the process down
             r = err(500, "internal", e.getClass().getSimpleName(), 0);
@@ -187,7 +189,13 @@ public final class LocalChatEndpoint extends NanoHTTPD {
     }
 
     /** The request handling, without the socket. {@code headers} have lower-case names (as NanoHTTPD gives them). */
-    Reply handle(String method, String path, Map<String, String> headers, InputStream body) {
+    Reply handle(String method, String path, Map<String, String> headers, InputStream body) { return handle(method, path, headers, body, false); }
+
+    /**
+     * {@code watch}: {@code body} is the client's connection, read on after the request until it ends; its end
+     * cancels the answer (a client that leaves during prefill, before any chunk could fail to reach it).
+     */
+    Reply handle(String method, String path, Map<String, String> headers, InputStream body, boolean watch) {
         String auth = headers.get("authorization");
         if (auth == null || !MessageDigest.isEqual(token, auth.trim().getBytes(StandardCharsets.UTF_8)))
             return err(401, "unauthorized", "missing or wrong bearer token", 0);
@@ -224,24 +232,64 @@ public final class LocalChatEndpoint extends NanoHTTPD {
         java.util.List<String> ids = host.ids();
         if (model.isEmpty() && ids.size() == 1) model = ids.get(0);
         if (!host.has(model)) return err(404, "model_not_found", "no chat model \"" + model + "\" here", 0);
-        if (stream) return streamed(model, b, includeUsage);
-        ChatModels.Result res = host.run(model, b, false, null);
+        if (stream) return streamed(model, b, includeUsage, watch ? body : null);
+        ChatModels.Job job = watch ? new ChatModels.Job(null) : null;
+        Watch w = watch ? Watch.start(body, job) : null;
+        ChatModels.Result res;
+        try { res = host.run(model, b, false, job); }
+        finally { if (w != null) w.done(); }
         if (res.status != 200) return new Reply(res.status, "application/json", res.json, res.retryAfter);
         return new Reply(200, "application/json", res.json, 0);
+    }
+
+    /**
+     * Reads the client's connection after its request until it ends (end of stream or a reset), then cancels the
+     * job. One request per connection, so nothing more is expected; extra bytes are dropped. The socket's read
+     * timeout only makes it look again. {@link #done} (the run returned) stops it without a cancel.
+     */
+    static final class Watch implements Runnable {
+        private final InputStream in;
+        private final ChatModels.Job job;
+        private volatile boolean done;
+
+        private Watch(InputStream in, ChatModels.Job job) { this.in = in; this.job = job; }
+
+        static Watch start(InputStream in, ChatModels.Job job) {
+            Watch w = new Watch(in, job);
+            Thread t = new Thread(w, "chat-endpoint-watch");
+            t.setDaemon(true);
+            t.start();
+            return w;
+        }
+
+        void done() { done = true; }
+
+        @Override public void run() {
+            byte[] buf = new byte[512];
+            try {
+                while (!done) {
+                    try { if (in.read(buf) < 0) break; }
+                    catch (java.net.SocketTimeoutException again) { /* still connected */ }
+                }
+            } catch (IOException gone) { /* reset or closed */ }
+            if (!done) job.cancel();
+        }
     }
 
     /**
      * {@code "stream": true}: the engine runs on its own thread and feeds an {@link EventStream}; this waits for the
      * first chunk (or the answer), so a refusal before any chunk is still a plain HTTP error with its status.
      */
-    private Reply streamed(String model, byte[] body, boolean includeUsage) {
+    private Reply streamed(String model, byte[] body, boolean includeUsage, InputStream conn) {
         EventStream ev = new EventStream(includeUsage);
         ChatModels.Job job = new ChatModels.Job(ev::chunk);
         ev.job = job;
+        Watch w = conn == null ? null : Watch.start(conn, job);
         Thread t = new Thread(() -> {
             ChatModels.Result r;
             try { r = host.run(model, body, false, job); }
             catch (Throwable e) { r = ChatHost.error(500, "internal", e.getClass().getSimpleName(), 0); }
+            finally { if (w != null) w.done(); }
             ev.finish(r);
         }, "chat-endpoint-stream");
         t.setDaemon(true);

@@ -234,6 +234,48 @@ public class LocalChatEndpointTest {
         }
     }
 
+    /** Over a socket: a client that leaves during prefill (no chunk yet) cancels the answer, streamed or not. */
+    @Test public void aClientLeavingBeforeTheFirstChunkCancels() throws Exception {
+        int port = freePort();
+        LocalChatEndpoint live = new LocalChatEndpoint(host, port, token);
+        live.start(5000, true);
+        try {
+            for (String body : new String[]{"{\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}", CHAT}) {
+                engine.cancelled = false;
+                engine.started = new CountDownLatch(1);
+                engine.prefill = new CountDownLatch(1);
+                byte[] b = body.getBytes(StandardCharsets.UTF_8);
+                try (java.net.Socket s = new java.net.Socket("127.0.0.1", port)) {
+                    OutputStream o = s.getOutputStream();
+                    o.write(("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + token
+                            + "\r\nContent-Type: application/json\r\nContent-Length: " + b.length + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                    o.write(b);
+                    o.flush();
+                    assertTrue(engine.started.await(5, TimeUnit.SECONDS));
+                }
+                long end = System.currentTimeMillis() + 5000;
+                while (!engine.cancelled && System.currentTimeMillis() < end) Thread.sleep(5);
+                assertTrue("a client gone during prefill cancels: " + body, engine.cancelled);
+                ChatModels.Result next;
+                do { next = host.run("gemma-4-e4b-it", CHAT.getBytes(StandardCharsets.UTF_8), false, null); Thread.sleep(5); }
+                while (next.status == 503 && System.currentTimeMillis() < end);
+                assertNotEquals("the engine is free again", 503, next.status);
+            }
+            // a client that stays gets its answer, the watch does not cancel it
+            engine.prefill = null;
+            engine.cancelled = false;
+            HttpURLConnection c = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/v1/chat/completions").openConnection();
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setRequestProperty("Authorization", "Bearer " + token);
+            try (OutputStream o = c.getOutputStream()) { o.write(CHAT.getBytes(StandardCharsets.UTF_8)); }
+            assertEquals(200, c.getResponseCode());
+            c.disconnect();
+        } finally {
+            live.stop();
+        }
+    }
+
     @Test public void closingTheStreamCancelsTheAnswer() throws Exception {
         engine.gate = new CountDownLatch(1);
         LocalChatEndpoint.Reply r = call("POST", "/v1/chat/completions", "Bearer " + token,

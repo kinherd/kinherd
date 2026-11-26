@@ -666,7 +666,7 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   events while the engine generates (chunked transfer, one `chat.completion.chunk` per event), then a usage chunk when
   `stream_options.include_usage` asks for it, then `data: [DONE]`; so `gates` measures the decode speed, not the
   whole request. A refusal before the first chunk (busy, still loading, a bad body) is a plain HTTP error; a failure
-  after it ends the stream with an error event and no `[DONE]`; a client that disconnects cancels the answer. From a computer with the phone on USB (the token can be read with `run-as` only from a
+  after it ends the stream with an error event and no `[DONE]`; a client that disconnects cancels the answer, also before the first chunk (during prefill; a client that half-closes its side after the request counts as disconnected). From a computer with the phone on USB (the token can be read with `run-as` only from a
   debuggable build, i.e. the debug APK):
 
   ```sh

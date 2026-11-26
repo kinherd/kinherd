@@ -45,9 +45,17 @@ public class ChatHostTest {
     static final class FakeEngine implements ChatHost.Engine {
         final List<String> requests = Collections.synchronizedList(new ArrayList<>());
         volatile CountDownLatch gate, started = new CountDownLatch(1);
+        /** When set: the engine waits on it (or a cancel) before its first chunk, as in a long prefill. */
+        volatile CountDownLatch prefill;
         volatile boolean cancelled, closed;
         @Override public String complete(String body, LlamaEngine.ChunkSink sink) throws LlamaException {
             requests.add(body);
+            CountDownLatch pf = prefill;
+            if (pf != null) {
+                started.countDown();
+                try { pf.await(10, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                if (cancelled) throw new LlamaException(499, "cancelled", "cancelled");
+            }
             if (sink != null && !sink.onChunk(CHUNKS[0])) cancelled = true;
             started.countDown();
             CountDownLatch g = gate;
@@ -56,7 +64,11 @@ public class ChatHostTest {
             if (cancelled) throw new LlamaException(499, "cancelled", "cancelled");
             return ANSWER;
         }
-        @Override public void cancel() { cancelled = true; CountDownLatch g = gate; if (g != null) g.countDown(); }
+        @Override public void cancel() {
+            cancelled = true;
+            CountDownLatch g = gate; if (g != null) g.countDown();
+            CountDownLatch pf = prefill; if (pf != null) pf.countDown();
+        }
         @Override public void close() { closed = true; }
     }
 

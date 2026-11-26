@@ -49,6 +49,9 @@ type Server struct {
 	// NodeDirs are the node's own directories (config, data, state): a Linux sandbox hides them, also when they are
 	// outside the home directory, and shows llama-server only its own directories in them.
 	NodeDirs []string
+	// OtherOwner tells whether the job in ctx is for another owner than the node's (known false when the job is
+	// the owner's own); nil counts every job as another owner's. The node sets it (hub.OtherOwner).
+	OtherOwner func(ctx context.Context) (other, known bool)
 	// NodeMemMB is the node's own memory cap (nodeMemoryMaxMB): the engine's default cap leaves room for it.
 	NodeMemMB int
 
@@ -76,8 +79,41 @@ type Server struct {
 	sockDir   *os.File // the socket's directory, open (Linux dials through it)
 	helper    bool     // llama-server runs through the start helper
 	leftover  string   // a previous node's llama-server that still runs and is not stopped (stopLeftover)
+	gen       int      // the engine generation: one per start of llama-server
 	landlock  string   // what the start helper reported about Landlock (LandlockYes/LandlockNo line)
 	sbox      *SandboxStatus
+}
+
+// engineGen is the context key of the engine generation a request was admitted for.
+type engineGen struct{}
+
+// otherOwner reports whether the job in ctx may be another owner's (unknown counts as another's).
+func (s *Server) otherOwner(ctx context.Context) bool {
+	if s.OtherOwner == nil {
+		return true
+	}
+	other, known := s.OtherOwner(ctx)
+	return other || !known
+}
+
+// ownerOnlyLocked is why the running engine serves only its owner ("" when other owners may use it): no sandbox, on Linux a shared network namespace (TCP mode: abstract
+// sockets and localhost), a check that found gaps, or no check yet.
+func (s *Server) ownerOnlyLocked() string {
+	switch sb := s.sbox; {
+	case s.URL != "": // a server you run yourself: the node starts and contains nothing (and the hub offers it to you only)
+		return ""
+	case sb == nil:
+		return "llama-server has not started yet"
+	case sb.Kind == KindNone:
+		return "llama-server runs without a sandbox"
+	case sandboxGOOS == "linux" && !sb.Socket:
+		return "llama-server shares the host's network (no unix socket support)"
+	case len(sb.Failed) > 0:
+		return "the check of its sandbox found gaps: " + strings.Join(sb.Failed, "; ")
+	case sandboxGOOS == "linux" && !sb.Checked:
+		return "its sandbox was not checked yet"
+	}
+	return ""
 }
 
 // socketHost is the host name of requests to llama-server's unix socket (the client dials the socket for it).
@@ -98,13 +134,17 @@ func New(c Config, log *slog.Logger) *Server {
 			return dial.DialContext(ctx, network, addr)
 		}
 		s.mu.Lock()
-		sock, want, dir := s.sock, s.enginePID, s.sockDir
+		sock, want, dir, gen := s.sock, s.enginePID, s.sockDir, s.gen
 		s.mu.Unlock()
+		if g, ok := ctx.Value(engineGen{}).(int); ok && g != gen {
+			return nil, errors.New("llama-server was restarted since the request was admitted")
+		}
 		if sock == "" {
 			return nil, errors.New("llama-server is not listening on a unix socket")
 		}
 		return dialEngine(ctx, dial, sock, dir, want)
 	}
+	tr.DisableKeepAlives = true // a connection never outlives the engine it was made to
 	s.client = &http.Client{Transport: tr}
 	return s
 }
@@ -126,6 +166,9 @@ type Status struct {
 	// Warnings are permission warnings of the last check (a group-writable file or directory) and warnings of the
 	// checks while llama-server runs (the mapped files could not be listed).
 	Warnings []string `json:"warnings,omitempty"`
+	// OwnerOnly is why the model serves only its owner on this node ("" when other owners may use it): no
+	// sandbox, a shared network namespace, a sandbox the check found gaps in or did not check (docs/LLM.md).
+	OwnerOnly string `json:"ownerOnly,omitempty"`
 	// Sandbox says how the last started llama-server is contained (docs/LLM.md, "Sandbox").
 	Sandbox *SandboxStatus `json:"sandbox,omitempty"`
 }
@@ -134,7 +177,8 @@ type Status struct {
 func (s *Server) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := Status{ID: s.ID, State: s.state, Error: s.err, Backend: s.backendLocked(), URL: s.base, PID: s.pid, Restarts: s.restarts, Active: s.active}
+	st := Status{ID: s.ID, State: s.state, Error: s.err, Backend: s.backendLocked(), URL: s.base, PID: s.pid, Restarts: s.restarts, Active: s.active,
+		OwnerOnly: s.ownerOnlyLocked()}
 	if s.sock != "" {
 		st.URL = "unix:" + s.sock
 	}
@@ -480,7 +524,11 @@ func (s *Server) process(ctx context.Context) error {
 	listed, plan.ReadDirs, plan.ListDirs = readSet(l.watch, l.bin, dedicatedDir)
 	plan.ReadFiles = append(plan.ReadFiles, listed...)
 	if sandboxGOOS == "linux" {
-		plan.Root, plan.RootLinks = rootPaths(plan, s.SandboxReadPaths)
+		protected := protectedDirs(s.NodeDirs)
+		if err := checkReadPaths(s.SandboxReadPaths, protected); err != nil {
+			return err
+		}
+		plan.Root, plan.RootLinks = rootPaths(plan, s.SandboxReadPaths, protected)
 	}
 	sb, err := startSandbox(s, ctx, plan, l.env, l.base)
 	if err != nil {
@@ -507,6 +555,7 @@ func (s *Server) process(ctx context.Context) error {
 	sbs := sb.status
 	s.set(func() {
 		s.tail, s.backend, s.runWarns, s.sbox, s.landlock, s.enginePID, s.helper = nil, "", nil, &sbs, "", 0, plan.Helper != ""
+		s.gen++
 	})
 	if err := Changed(l.watch); err != nil { // a file or plugin directory changed since the check
 		return err
@@ -565,6 +614,36 @@ func (s *Server) process(ctx context.Context) error {
 	// The sandbox of the running process is checked from outside right after the start (Linux): the status says
 	// what was confirmed, and "require" stops llama-server when a namespace, the read-only root or the hiding
 	// of the node's files is not there. The model counts as loaded only after this check.
+	// checkOnce checks the running sandbox of pid and puts the result in the status; it returns the refusal
+	// "require" makes of a gap (nil under "auto": the gaps make the model serve only its owner)
+	checkOnce := func(pid int) error {
+		ok, bad, failed := verifyRunning(pid, sb.status, plan, hiddenProbes([]string{s.PinFile, KeyFile(l.base, s.ID),
+			filepath.Join(l.base, "llm-"+s.ID+".env")}, s.NodeDirs, plan))
+		st := sb.status
+		st.Active = append(ok, slices.DeleteFunc(slices.Clone(st.Active), func(a string) bool { // a confirmed one replaces its "(set)"
+			return strings.HasSuffix(a, "(checked)") || slices.Contains(ok, strings.TrimSuffix(a, "(set)")+"(checked)")
+		})...)
+		st.Missing, st.Checked, st.Failed = append(bad, st.Missing...), true, failed
+		s.set(func() { s.sbox = &st })
+		if len(failed) == 0 {
+			return nil
+		}
+		s.Log.Warn("the sandbox of llama-server is not what it should be", "missing", strings.Join(failed, "; "))
+		if s.sandboxMode() == SandboxRequire {
+			return refused("llm %s: sandbox \"require\", but the running llama-server is not contained: %s", s.ID, strings.Join(failed, "; "))
+		}
+		return nil
+	}
+	// recheckSandbox repeats the check with each later pin check (a socket or mount that appears later)
+	var recheckSandbox func(ctx context.Context) error
+	if checksRunning(sb) {
+		recheckSandbox = func(ctx context.Context) error {
+			if pid := int(llamaPID.Load()); pid > 0 {
+				return checkOnce(pid)
+			}
+			return nil
+		}
+	}
 	verified := make(chan error, 1)
 	vdone := make(chan struct{})
 	var verr error // the check's refusal; written before vdone closes, read after
@@ -583,20 +662,9 @@ func (s *Server) process(ctx context.Context) error {
 			}
 			return
 		}
-		ok, bad, failed := verifyRunning(pid, sb.status, plan, hiddenProbes([]string{s.PinFile, KeyFile(l.base, s.ID),
-			filepath.Join(l.base, "llm-"+s.ID+".env")}, s.NodeDirs, plan))
-		st := sb.status
-		st.Active = append(ok, slices.DeleteFunc(slices.Clone(st.Active), func(a string) bool { // a confirmed one replaces its "(set)"
-			return strings.HasSuffix(a, "(checked)") || slices.Contains(ok, strings.TrimSuffix(a, "(set)")+"(checked)")
-		})...)
-		st.Missing, st.Checked = append(bad, st.Missing...), true
-		s.set(func() { s.sbox = &st })
-		if len(failed) > 0 {
-			s.Log.Warn("the sandbox of llama-server is not what it should be", "missing", strings.Join(failed, "; "))
-			if s.sandboxMode() == SandboxRequire {
-				verr = refused("llm %s: sandbox \"require\", but the running llama-server is not contained: %s", s.ID, strings.Join(failed, "; "))
-				verified <- verr
-			}
+		verr = checkOnce(pid)
+		if verr != nil {
+			verified <- verr
 		}
 	}()
 
@@ -622,6 +690,12 @@ func (s *Server) process(ctx context.Context) error {
 			if verr != nil {
 				checkDone <- verr
 				return
+			}
+			if recheckSandbox != nil {
+				if err := recheckSandbox(cctx); err != nil {
+					checkDone <- err
+					return
+				}
 			}
 			for _, d := range plan.ReadDirs { // shown whole only while it holds nothing but llama.cpp's files
 				if !dedicatedDir(d) {

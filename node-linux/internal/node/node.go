@@ -122,6 +122,7 @@ func New(paths config.Paths, s config.Settings, creds *config.Credentials, log *
 		seen[c.ID] = true
 		l := llm.New(c, log)
 		l.NodeDirs = []string{paths.Config, paths.Data, paths.State}
+		l.OtherOwner = hub.OtherOwner
 		l.NodeMemMB = s.NodeMemoryMB(paths.ModelsInNode())
 		if paths.State != "" {
 			l.PinFile = filepath.Join(paths.State, llm.PinFileName)
@@ -235,26 +236,12 @@ func (n *Node) Models() []hub.Model {
 		if v == "" {
 			v = "1"
 		}
+		// Local, without a manifest digest: the hub offers it to its owner only (and the model refuses other owners'
+		// jobs itself while it is owner-only: llm.Status.OwnerOnly)
 		out = append(out, hub.Model{ID: l.ID, Version: v, Task: "chat", Backend: &be, State: "loaded", Name: l.Name, MemoryMB: l.MemoryMB,
 			Local: true})
 	}
 	return out
-}
-
-// unsandboxed reports whether the node started this chat model's llama-server without any sandbox (docs/LLM.md,
-// "Sandbox"): a url model, which the node does not start, is not counted.
-func unsandboxed(st llm.Status) bool { return st.Sandbox != nil && st.Sandbox.Kind == llm.KindNone }
-
-// unsandboxedShared refuses a job of another owner (or of an unknown one) on a chat model that runs without a
-// sandbox: only its owner uses it then, with a warning ("" when the job may run).
-func unsandboxedShared(st llm.Status, ctx context.Context) string {
-	if !unsandboxed(st) {
-		return ""
-	}
-	if other, known := hub.OtherOwner(ctx); known && !other {
-		return ""
-	}
-	return "model " + st.ID + " runs without a sandbox on this node: only its owner may use it"
 }
 
 // llm returns the chat model id, or nil.
@@ -295,11 +282,10 @@ func (n *Node) Chat(ctx context.Context, model string, body []byte, emit func(js
 	if why := n.otherOwnerBlocked(ctx); why != "" {
 		return hub.ChatAnswer{Status: 503, Body: hub.ErrorBody("unavailable", why), RetryAfter: 60}
 	}
-	if why := unsandboxedShared(l.Status(), ctx); why != "" {
-		return hub.ChatAnswer{Status: 503, Body: hub.ErrorBody("unavailable", why), RetryAfter: 60}
-	}
-	if st := l.Status(); unsandboxed(st) && n.unsandboxedWarned.CompareAndSwap(false, true) {
-		n.Log.Warn("chat model runs without a sandbox; serving its owner only", "model", model)
+	// whether another owner may use it is decided by the chat model itself, once the request holds a slot, for
+	// the engine that runs then (llm.Server.Chat)
+	if st := l.Status(); st.OwnerOnly != "" && st.Sandbox != nil && n.unsandboxedWarned.CompareAndSwap(false, true) {
+		n.Log.Warn("chat model serves only its owner", "model", model, "why", st.OwnerOnly)
 	}
 	if len(body) == 0 {
 		return hub.ChatAnswer{Status: 411, Body: hub.ErrorBody("length_required", "empty body")}

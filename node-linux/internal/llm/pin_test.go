@@ -361,6 +361,7 @@ func startFake(t *testing.T, c Config, pf string) (*Server, context.CancelFunc) 
 	}
 	c.Binary = exe
 	s := New(c, quiet())
+	s.OtherOwner = ownJobs // the tests' requests are the owner's
 	s.PinFile = pf
 	s.LoadPoll, s.MaxBackoff = 10*time.Millisecond, 10*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
@@ -937,5 +938,30 @@ func TestPermsThroughSymlinkedDir(t *testing.T) {
 	f := writeFile(t, filepath.Join(real, "m.gguf"), "w")
 	if _, err := checkPerms("model", filepath.Join(link, "m.gguf"), f, ""); err != nil {
 		t.Fatalf("a symlinked directory refused: %v", err)
+	}
+}
+
+// Every hop of a symlink chain is checked: a link that goes through a directory others may write is refused,
+// also when the final file is fine.
+func TestPermsEveryHop(t *testing.T) {
+	d, _ := filepath.EvalSymlinks(t.TempDir())
+	real := writeFile(t, filepath.Join(d, "real.gguf"), "w")
+	open := filepath.Join(d, "open")
+	os.Mkdir(open, 0o777)
+	os.Chmod(open, 0o777)
+	if err := os.Symlink(real, filepath.Join(open, "hop")); err != nil {
+		t.Fatal(err)
+	}
+	first := filepath.Join(d, "first")
+	if err := os.Symlink(filepath.Join(open, "hop"), first); err != nil {
+		t.Fatal(err)
+	}
+	_, err := checkPerms("model", first, real, "")
+	if !isRefused(err) || !strings.Contains(err.Error(), open) {
+		t.Fatalf("a hop through %s: %v", open, err)
+	}
+	hops, _ := resolveHops(first)
+	if !slices.Contains(hops, filepath.Join(open, "hop")) || !slices.Contains(hops, real) {
+		t.Errorf("hops %v", hops)
 	}
 }

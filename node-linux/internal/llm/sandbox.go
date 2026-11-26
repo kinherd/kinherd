@@ -36,8 +36,10 @@ type SandboxStatus struct {
 	// are configured but cannot be confirmed from outside. Missing are those that are not in place, with the reason.
 	Active  []string `json:"active,omitempty"`
 	Missing []string `json:"missing,omitempty"`
-	// Checked is true once the running process was checked (Linux: its namespaces, flags and mounts).
-	Checked bool `json:"checked,omitempty"`
+	// Checked is true once the running process was checked (Linux: its namespaces, flags and mounts); Failed are
+	// the gaps that check found that "require" refuses (and that make the model serve only its owner).
+	Checked bool     `json:"checked,omitempty"`
+	Failed  []string `json:"failed,omitempty"`
 }
 
 func (c Config) sandboxMode() string {
@@ -260,7 +262,7 @@ func systemdProps(p sandboxPlan, v int) (props, active, missing []string) {
 		{"MountAPIVFS=yes", 0, ""},
 		// systemd binds the journal's sockets into a replaced root unless told not to; llama-server logs to its pipe
 		{"BindLogSockets=no", 257, ""},
-		{"PrivateTmp=yes", 0, "private /tmp (set)"},
+		{"TemporaryFileSystem=/tmp:ro", 0, "empty read-only /tmp (set)"},
 		{"NoNewPrivileges=yes", 0, ""},
 		{"RestrictSUIDSGID=yes", 0, ""},
 		{"LockPersonality=yes", 0, ""},
@@ -285,7 +287,8 @@ func systemdProps(p sandboxPlan, v int) (props, active, missing []string) {
 		{"PrivateDevices=yes", 0, ""},
 	}
 	// PrivateDevices= binds the host's /dev/pts, so it is replaced by an empty one (llama-server needs no terminal)
-	list = append(list, systemdProp{"TemporaryFileSystem=/dev/pts:ro", 0, ""},
+	// and MountAPIVFS= mounts a writable /run: an empty read-only one instead
+	list = append(list, systemdProp{"TemporaryFileSystem=/dev/pts:ro /run:ro", 0, ""},
 		// on top of @system-service: other processes' memory, keyrings, io_uring and the like are refused; Landlock
 		// stays allowed for the start helper
 		systemdProp{"SystemCallFilter=landlock_create_ruleset landlock_add_rule landlock_restrict_self", 0, ""},

@@ -57,10 +57,13 @@ func TestPrintSandbox(t *testing.T) {
 }
 
 func TestSandboxWarnings(t *testing.T) {
-	got := sandboxWarnings([]llm.Status{{ID: "a", Sandbox: &llm.SandboxStatus{Kind: llm.KindNone, Mode: llm.SandboxAuto}},
-		{ID: "b", Sandbox: &llm.SandboxStatus{Kind: llm.KindSystemd}}, {ID: "c"}, {ID: "d", Sandbox: &llm.SandboxStatus{Kind: llm.KindNone, Mode: llm.SandboxOff}}})
-	if len(got) != 2 || !strings.HasPrefix(got[0], "WARNING:  chat model a runs WITHOUT A SANDBOX (no sandbox works") ||
-		!strings.Contains(got[1], "chat model d") || !strings.Contains(got[1], "sandbox off") {
+	got := sandboxWarnings([]llm.Status{
+		{ID: "a", OwnerOnly: "llama-server runs without a sandbox", Sandbox: &llm.SandboxStatus{Kind: llm.KindNone, Mode: llm.SandboxAuto}},
+		{ID: "b", Sandbox: &llm.SandboxStatus{Kind: llm.KindSystemd, Checked: true, Socket: true}},
+		{ID: "c", OwnerOnly: "llama-server has not started yet"},
+		{ID: "d", OwnerOnly: "llama-server shares the host's network (no unix socket support)", Sandbox: &llm.SandboxStatus{Kind: llm.KindBwrap}}})
+	if len(got) != 2 || !strings.HasPrefix(got[0], "WARNING:  chat model a runs WITHOUT A SANDBOX") ||
+		!strings.Contains(got[1], "chat model d is not fully sandboxed (llama-server shares the host's network") {
 		t.Fatalf("%q", got)
 	}
 }

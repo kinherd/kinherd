@@ -220,6 +220,7 @@ func TestChatAgainstExternalServer(t *testing.T) {
 	up := httptest.NewServer(fakeLlama("m", &loading))
 	defer up.Close()
 	s := New(Config{ID: "m", URL: up.URL + "/v1"}, quiet())
+	s.OtherOwner = ownJobs
 	s.LoadPoll, s.HealthEvery = 10*time.Millisecond, 50*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -354,6 +355,7 @@ func TestManagedProcessRestartsAfterCrash(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := New(Config{ID: "m", Model: model, Binary: exe}, quiet())
+	s.OtherOwner = ownJobs
 	s.LoadPoll, s.HealthEvery, s.MaxBackoff = 20*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -406,6 +408,7 @@ func TestChatToolCalls(t *testing.T) {
 	up := httptest.NewServer(fakeLlama("m", nil))
 	defer up.Close()
 	s := New(Config{ID: "m", URL: up.URL, Tools: true}, quiet())
+	s.OtherOwner = ownJobs
 	s.LoadPoll, s.HealthEvery = 10*time.Millisecond, 50*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

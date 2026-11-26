@@ -313,34 +313,53 @@ func permProblem(fi os.FileInfo, uid int) (refuse, warn string) {
 	return "", ""
 }
 
-// checkPerms checks path, every directory above it, and the directories above from (the path as named, through
-// symlinks) with permProblem, like ssh's StrictModes. It returns the warnings. With strict (why) group-writable is
-// refused too, with why as the advice.
+// checkPerms checks path, every directory above it, and every hop on the way to it from from (the path as named:
+// each symlink, each directory a symlink's target is resolved in, one component at a time) with permProblem,
+// like ssh's StrictModes. It returns the warnings. With strict (why) group-writable is refused too, with why as
+// the advice.
 func checkPerms(role, from, path, strict string) ([]string, error) {
 	uid := os.Getuid()
 	var warns []string
-	walk := func(start string, file bool) error {
-		for p := start; ; file = false {
-			fi, err := os.Lstat(p)
-			if err != nil {
-				return fmt.Errorf("%s: %w", role, err)
-			}
-			what := p // by its real path, so warnings about one directory reached two ways are one
+	seen := map[string]bool{}
+	judge := func(p string) error {
+		if seen[p] {
+			return nil
+		}
+		seen[p] = true
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return fmt.Errorf("%s: %w", role, err)
+		}
+		what := p // by its real path, so warnings about one directory reached two ways are one
+		switch {
+		case fi.Mode()&os.ModeSymlink != 0:
+			what = "symlink " + p // the symlink itself, not where it points
+		case fi.IsDir():
 			if r, err := filepath.EvalSymlinks(p); err == nil {
 				what = r
 			}
-			if fi.IsDir() {
-				what = "directory " + what
+			what = "directory " + what
+		default:
+			if r, err := filepath.EvalSymlinks(p); err == nil {
+				what = r
 			}
-			r, w := permProblem(fi, uid)
-			if r != "" {
-				return refused("%s: %s %s; refusing to start llama-server", role, what, r)
-			}
-			if w != "" && strict != "" {
-				return refused("%s: %s %s; %s", role, what, w, strict)
-			}
-			if w != "" {
-				warns = append(warns, what+" "+w)
+		}
+		r, w := permProblem(fi, uid)
+		if r != "" {
+			return refused("%s: %s %s; refusing to start llama-server", role, what, r)
+		}
+		if w != "" && strict != "" {
+			return refused("%s: %s %s; %s", role, what, w, strict)
+		}
+		if w != "" {
+			warns = append(warns, what+" "+w)
+		}
+		return nil
+	}
+	up := func(p string) error { // p and every directory above it
+		for {
+			if err := judge(p); err != nil {
+				return err
 			}
 			parent := filepath.Dir(p)
 			if parent == p {
@@ -349,15 +368,61 @@ func checkPerms(role, from, path, strict string) ([]string, error) {
 			p = parent
 		}
 	}
-	if err := walk(path, true); err != nil {
+	if err := up(path); err != nil {
 		return nil, err
 	}
 	if from != "" && from != path {
-		if err := walk(filepath.Dir(from), false); err != nil {
-			return nil, err
+		hops, err := resolveHops(from)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", role, err)
+		}
+		for _, h := range hops {
+			if err := up(h); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return warns, nil
+}
+
+// resolveHops resolves p one component at a time and returns every path it looks at: each prefix, each symlink
+// and each target a symlink is followed to (at most 40 symlinks).
+func resolveHops(p string) ([]string, error) {
+	var hops []string
+	links := 0
+	var walk func(cur string, rest []string) (string, error)
+	walk = func(cur string, rest []string) (string, error) {
+		for len(rest) > 0 {
+			next := filepath.Join(cur, rest[0])
+			rest = rest[1:]
+			hops = append(hops, next)
+			fi, err := os.Lstat(next)
+			if err != nil {
+				return "", err
+			}
+			if fi.Mode()&os.ModeSymlink == 0 {
+				cur = next
+				continue
+			}
+			if links++; links > 40 {
+				return "", fmt.Errorf("%s: too many symlinks", p)
+			}
+			t, err := os.Readlink(next)
+			if err != nil {
+				return "", err
+			}
+			start := cur
+			if filepath.IsAbs(t) {
+				start = "/"
+			}
+			if cur, err = walk(start, strings.Split(strings.Trim(filepath.Clean(t), "/"), "/")); err != nil {
+				return "", err
+			}
+		}
+		return cur, nil
+	}
+	_, err := walk("/", strings.Split(strings.Trim(filepath.Clean(p), "/"), "/"))
+	return hops, err
 }
 
 // Verify checks the model (every shard), the mmproj, the llama-server binary bin and the files it loads

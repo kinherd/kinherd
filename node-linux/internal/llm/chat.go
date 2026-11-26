@@ -149,6 +149,19 @@ func (s *Server) Chat(ctx context.Context, body []byte, queue int, emit func(chu
 }
 
 func (s *Server) do(ctx context.Context, base string, req map[string]json.RawMessage, emit func(json.RawMessage) error) Answer {
+	// decided now that the slot is taken, for the engine that runs now (it may have restarted while the request
+	// waited, also without its sandbox); the dialler refuses another engine than this one
+	s.mu.Lock()
+	state, gen, why := s.state, s.gen, s.ownerOnlyLocked()
+	base = s.base
+	s.mu.Unlock()
+	if state != StateLoaded {
+		return errAnswer(503, "unavailable", "model "+s.ID+" is not available right now", 10)
+	}
+	if why != "" && s.otherOwner(ctx) {
+		return errAnswer(503, "unavailable", "model "+s.ID+" serves only its owner on this node: "+why, 60)
+	}
+	ctx = context.WithValue(ctx, engineGen{}, gen)
 	timeout := time.Duration(s.RequestTimeoutSec) * time.Second
 	if timeout <= 0 {
 		timeout = 10 * time.Minute

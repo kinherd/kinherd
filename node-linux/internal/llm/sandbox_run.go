@@ -374,8 +374,7 @@ func hiddenDirs(extra ...string) []string {
 func gpuDevices() []string {
 	r, _ := filepath.Glob("/dev/dri/renderD*") // render nodes only: no display (card*) control
 	m, _ := filepath.Glob("/dev/nvidia*")
-	c, _ := filepath.Glob("/dev/nvidia-caps/*")
-	return keepGPU(append(append(append(r, "/dev/kfd"), m...), c...))
+	return keepGPU(append(append(r, "/dev/kfd"), m...)) // not /dev/nvidia-caps: MIG configuration and monitoring
 }
 
 // keepGPU are the device nodes of d a sandbox may have: no directories, no display mode setting
@@ -686,12 +685,35 @@ func verifyLinux(pid int, sb SandboxStatus, p sandboxPlan, hidden []string) (act
 			active = append(active, "private "+d+" (checked)")
 		}
 	}
-	socks, abstract := socketsReachable(proc+"/root", p.Socket)
-	for _, k := range socks {
+	socks, abstract, relative := socketsReachable(proc+"/root", p.Socket)
+	files, complete := socketFiles(proc+"/root", p.Socket, walkedDirs(p))
+	for _, k := range append(socks, files...) {
 		gap(k+" (a socket) is reachable by llama-server", true)
 	}
-	if len(socks) == 0 {
-		active = append(active, "no other unix socket of the host reachable (checked against "+netUnix+")")
+	if !complete {
+		gap("the walk for socket files in "+strings.Join(walkedDirs(p), " ")+" did not finish", true)
+	}
+	if relative > 0 {
+		gap(fmt.Sprintf("%d sockets of the host were bound by a relative name and cannot be checked", relative), true)
+	}
+	if len(socks)+len(files) == 0 && complete && relative == 0 {
+		active = append(active, "no socket of the host's "+netUnix+" in its root, and no socket file in "+strings.Join(walkedDirs(p), " ")+" (checked)")
+	}
+	if ents, err := os.ReadDir(proc + "/root"); err != nil {
+		gap("its root cannot be listed: "+err.Error(), true)
+	} else {
+		want := rootEntries(p)
+		var extra []string
+		for _, e := range ents {
+			if !want[e.Name()] {
+				extra = append(extra, "/"+e.Name())
+			}
+		}
+		if len(extra) > 0 {
+			gap("its root has entries outside the allow-list: "+strings.Join(extra, " "), true)
+		} else {
+			active = append(active, "root: only the allow-list's top-level entries (checked)")
+		}
 	}
 	if !sb.Socket && abstract > 0 { // a shared network namespace reaches the host's abstract sockets
 		gap(fmt.Sprintf("%d abstract unix sockets of the host are reachable (TCP mode shares the network namespace)", abstract), false)
@@ -713,11 +735,12 @@ func verifyLinux(pid int, sb SandboxStatus, p sandboxPlan, hidden []string) (act
 var netUnix = "/proc/self/net/unix"
 
 // socketsReachable are the path sockets in netUnix that exist as sockets in the file system seen at root
-// (/proc/<pid>/root), other than own, and the number of abstract (@) sockets in it.
-func socketsReachable(root, own string) (found []string, abstract int) {
+// (/proc/<pid>/root), by their names as bound and as they resolve now, other than own; the number of abstract (@)
+// sockets in it; and the number bound by a relative name (which cannot be checked).
+func socketsReachable(root, own string) (found []string, abstract, relative int) {
 	b, err := os.ReadFile(netUnix)
 	if err != nil {
-		return []string{netUnix + " cannot be read: " + err.Error()}, 0
+		return []string{netUnix + " cannot be read: " + err.Error()}, 0, 0
 	}
 	seen := map[string]bool{}
 	for i, l := range strings.Split(string(b), "\n") {
@@ -729,16 +752,88 @@ func socketsReachable(root, own string) (found []string, abstract int) {
 		switch {
 		case strings.HasPrefix(path, "@"):
 			abstract++
-		case !strings.HasPrefix(path, "/") || path == own || seen[path]:
+		case !strings.HasPrefix(path, "/"):
+			relative++
+		case path == own || seen[path]:
 		default:
 			seen[path] = true
-			if fi, err := os.Lstat(root + path); err == nil && fi.Mode()&os.ModeSocket != 0 {
-				found = append(found, path)
+			names := []string{path}
+			if r, err := filepath.EvalSymlinks(path); err == nil && r != path && r != own {
+				names = append(names, r) // bound through a symlink: where it is now
+			}
+			for _, n := range names {
+				if fi, err := os.Lstat(root + n); err == nil && fi.Mode()&os.ModeSocket != 0 {
+					found = append(found, n)
+				}
 			}
 		}
 	}
 	slices.Sort(found)
-	return found, abstract
+	return slices.Compact(found), abstract, relative
+}
+
+// socketFiles walks dirs (in the file system seen at root) for socket files other than own, at most 8 levels and
+// 20000 entries; complete is false when the walk could not finish.
+func socketFiles(root, own string, dirs []string) (found []string, complete bool) {
+	n := 0
+	complete = true
+	for _, d := range dirs {
+		base := root + d
+		err := filepath.WalkDir(base, func(path string, e os.DirEntry, err error) error {
+			if err != nil {
+				if path == base && errors.Is(err, os.ErrNotExist) {
+					return nil // not in its root
+				}
+				complete = false
+				return nil
+			}
+			if n++; n > 20000 {
+				complete = false
+				return filepath.SkipAll
+			}
+			rel := strings.TrimPrefix(path, root)
+			if e.IsDir() && strings.Count(strings.TrimPrefix(rel, d), "/") > 8 {
+				complete = false
+				return filepath.SkipDir
+			}
+			if e.Type()&os.ModeSocket != 0 && rel != own {
+				found = append(found, rel)
+			}
+			return nil
+		})
+		if err != nil {
+			complete = false
+		}
+	}
+	return found, complete
+}
+
+// walkedDirs are the parts of llama-server's root that no distribution package fills: /usr/local, the root's
+// directories outside /usr and /lib*, sandboxReadPaths, and the scanned llama.cpp directories.
+func walkedDirs(p sandboxPlan) []string {
+	out := []string{"/usr/local"}
+	for _, r := range append(slices.Clone(p.Root), p.ReadDirs...) {
+		if fi, err := os.Stat(r); err == nil && fi.IsDir() && !slices.ContainsFunc(systemRoots, func(s string) bool { return within(r, s) }) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// rootEntries are the top-level names llama-server's root may have: those of its allow-list and own paths, the
+// API file systems, /tmp, and what systemd creates (run, var).
+func rootEntries(p sandboxPlan) map[string]bool {
+	ok := map[string]bool{"proc": true, "sys": true, "dev": true, "tmp": true, "run": true, "var": true}
+	paths := append(append(append(append(append(slices.Clone(p.Root), p.ReadDirs...), p.ReadFiles...), p.Write...), p.Devices...), p.Dir)
+	for _, l := range p.RootLinks {
+		paths = append(paths, l[0])
+	}
+	for _, x := range paths {
+		if t := strings.SplitN(strings.TrimPrefix(x, "/"), "/", 2)[0]; t != "" {
+			ok[t] = true
+		}
+	}
+	return ok
 }
 
 // apiDevices are the /dev entries every sandbox may have (systemd's PrivateDevices=, bwrap's --dev).
@@ -746,20 +841,29 @@ var apiDevices = map[string]bool{"null": true, "zero": true, "full": true, "rand
 	"ptmx": true, "pts": true, "shm": true, "mqueue": true, "fd": true, "stdin": true, "stdout": true, "stderr": true,
 	"core": true, "hugepages": true, "log": true, "char": true}
 
-// rootReadOnly reports whether the "/" mount in mountinfo is read-only.
+// rootReadOnly reports whether the "/" mount in mountinfo, and /tmp, /run and /var/tmp when they are mounts of
+// their own, are read-only.
 func rootReadOnly(mountinfo string) bool {
 	b, err := os.ReadFile(mountinfo)
 	if err != nil {
 		return false
 	}
-	ro := false
-	for _, l := range strings.Split(string(b), "\n") { // the last "/" mount is the one on top
+	ro := map[string]bool{}
+	for _, l := range strings.Split(string(b), "\n") { // the last mount at a point is the one on top
 		f := strings.Fields(l)
-		if len(f) > 5 && f[4] == "/" {
-			ro = slices.Contains(strings.Split(f[5], ","), "ro")
+		if len(f) > 5 && slices.Contains([]string{"/", "/tmp", "/run", "/var/tmp"}, f[4]) {
+			ro[f[4]] = slices.Contains(strings.Split(f[5], ","), "ro")
 		}
 	}
-	return ro
+	if len(ro) == 0 || !ro["/"] {
+		return false
+	}
+	for _, v := range ro {
+		if !v {
+			return false
+		}
+	}
+	return true
 }
 
 // hiddenProbes are paths a sandboxed llama-server must not see: the node's files (pins, the API key, the env
@@ -852,20 +956,24 @@ func startStamp(pid int) string {
 // upgrade while a killed node's engine kept running), it is left alone, the record kept, and the returned warning
 // says so (for the status).
 func stopLeftover(base, id, bin string) (warning string) {
+	kept := keptFile(base, id)
+	if w := stillKept(kept); w != "" { // one kept earlier: as long as it runs, say so
+		warning = w
+	}
 	b, err := os.ReadFile(runFile(base, id))
 	if err != nil {
-		return ""
+		return warning
 	}
 	l := strings.Split(string(b), "\n")
 	if len(l) < 4 {
 		os.Remove(runFile(base, id))
-		return ""
+		return warning
 	}
 	pid, _ := strconv.Atoi(l[0])
 	alive := pid > 1 && l[1] != "" && l[3] != "" && runsExecutable(pid, l[1]) && startStamp(pid) == l[3]
-	if alive && l[1] != bin {
-		return fmt.Sprintf("a llama-server a previous node started still runs (pid %d, %s), and it is not this model's "+
-			"llama-server: the node leaves it alone; stop it yourself (record: %s)", pid, l[1], runFile(base, id))
+	if alive && l[1] != bin { // kept under its own name: the next start's record does not overwrite it
+		_ = os.Rename(runFile(base, id), kept)
+		return stillKept(kept)
 	}
 	if alive {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
@@ -874,7 +982,30 @@ func stopLeftover(base, id, bin string) (warning string) {
 	if tmp := l[2]; tmp != "" && strings.HasPrefix(filepath.Base(tmp), "kn-llm-") {
 		os.RemoveAll(tmp)
 	}
-	return ""
+	return warning
+}
+
+// keptFile is where stopLeftover keeps the record of a previous node's llama-server it left alone.
+func keptFile(base, id string) string { return filepath.Join(base, "llm-"+id+".kept.run") }
+
+// stillKept is the warning for the kept record at path while its process still runs; the record goes away when
+// it does not.
+func stillKept(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	l := strings.Split(string(b), "\n")
+	pid := 0
+	if len(l) >= 4 {
+		pid, _ = strconv.Atoi(l[0])
+	}
+	if pid <= 1 || !runsExecutable(pid, l[1]) || startStamp(pid) != l[3] {
+		os.Remove(path)
+		return ""
+	}
+	return fmt.Sprintf("a llama-server a previous node started still runs (pid %d, %s), and it is not this model's "+
+		"llama-server: the node leaves it alone; stop it yourself (record: %s)", pid, l[1], path)
 }
 
 // runsExecutable reports whether process pid runs the file bin.
@@ -999,9 +1130,9 @@ var rootFixed = []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/
 var rootEtc = []string{"/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d", "/etc/localtime", "/etc/alternatives",
 	"/etc/OpenCL", "/etc/vulkan", "/etc/glvnd", "/etc/egl", "/etc/nvidia"}
 
-// loaderDirs are the directories, outside the fixed root, that the loader needs for files (the pinned binary and
-// libraries): each linked library's directory as the loader finds it and its real one, and the ELF interpreter's.
-func loaderDirs(files []string) []string {
+// loaderFiles are the files the loader opens for files (the pinned binary and libraries): each linked library as
+// the loader finds it and its real file, and the ELF interpreter (as named and real).
+func loaderFiles(files []string) []string {
 	var out []string
 	seen := map[string]bool{}
 	var walk func(file, exe string, exeRpaths []string, depth int)
@@ -1016,9 +1147,9 @@ func loaderDirs(files []string) []string {
 					b := make([]byte, p.Filesz)
 					if _, err := p.ReadAt(b, 0); err == nil {
 						i := strings.TrimRight(string(b), "\x00")
-						out = append(out, filepath.Dir(i))
+						out = append(out, i)
 						if r, err := filepath.EvalSymlinks(i); err == nil {
-							out = append(out, filepath.Dir(r))
+							out = append(out, r)
 						}
 					}
 				}
@@ -1037,12 +1168,12 @@ func loaderDirs(files []string) []string {
 			if found == "" {
 				continue
 			}
-			out = append(out, filepath.Dir(found))
+			out = append(out, found)
 			real, err := filepath.EvalSymlinks(found)
 			if err != nil {
 				continue
 			}
-			out = append(out, filepath.Dir(real))
+			out = append(out, real)
 			walk(real, exe, exeRpaths, depth+1)
 		}
 	}
@@ -1052,10 +1183,15 @@ func loaderDirs(files []string) []string {
 	return out
 }
 
+// systemRoots are where whole directories of the loader's files may be shown: the distribution's library trees.
+var systemRoots = []string{"/usr", "/lib", "/lib64", "/lib32", "/libx32"}
+
 // rootPaths is the allow-list a Linux sandbox shows read-only besides p's own paths: binds are directories and
-// files, links the fixed root's symlinks (a merged /lib) with their targets. extra are llm[].sandboxReadPaths.
+// files, links the fixed root's symlinks (a merged /lib) with their targets. The loader's files outside /usr and
+// /lib* come one by one (their directory whole only when it holds nothing but llama.cpp's files and is not in or
+// above protected: home and node directories). extra are llm[].sandboxReadPaths (checked by checkReadPaths).
 // Paths inside another one are left out; nothing that does not exist is listed.
-func rootPaths(p sandboxPlan, extra []string) (binds []string, links [][2]string) {
+func rootPaths(p sandboxPlan, extra, protected []string) (binds []string, links [][2]string) {
 	var cand []string
 	for _, r := range rootFixed {
 		fi, err := os.Lstat(r)
@@ -1080,11 +1216,7 @@ func rootPaths(p sandboxPlan, extra []string) (binds []string, links [][2]string
 			elfFiles = append(elfFiles, f)
 		}
 	}
-	for _, d := range loaderDirs(elfFiles) {
-		if r, err := filepath.EvalSymlinks(d); err == nil && exists(r) {
-			cand = append(cand, d)
-		}
-	}
+	cand = append(cand, loaderBinds(loaderFiles(elfFiles), protected)...)
 	cand = append(cand, extra...)
 	// a path through a fixed symlink (/lib/x86_64-linux-gnu) is already there as its target (/usr/lib/…)
 	cand = slices.DeleteFunc(cand, func(c string) bool {
@@ -1103,4 +1235,78 @@ func rootPaths(p sandboxPlan, extra []string) (binds []string, links [][2]string
 		}
 	}
 	return binds, links
+}
+
+// readPathsDenied are the places sandboxReadPaths may not be in or above (tests replace it).
+var readPathsDenied = []string{"/dev", "/run", "/tmp", "/proc", "/sys", "/var/run", "/var/tmp", "/home", "/root"}
+
+// checkReadPaths checks llm[].sandboxReadPaths before a start: each must exist, be its own real path (no
+// symlink on the way), not be or hold /dev, /run, /tmp, /proc or /sys, not be in or above a protected directory
+// (home and node directories), and pass the pin permission check (owned by you or root, not writable by others).
+func checkReadPaths(paths, protected []string) error {
+	for _, p := range paths {
+		real, err := filepath.EvalSymlinks(p)
+		switch {
+		case err != nil:
+			return refused("sandboxReadPaths %s: %v", p, err)
+		case real != p:
+			return refused("sandboxReadPaths %s: resolves to %s; give the real path", p, real)
+		}
+		for _, bad := range readPathsDenied {
+			if within(p, bad) || within(bad, p) {
+				return refused("sandboxReadPaths %s: %s cannot be shown to llama-server", p, bad)
+			}
+		}
+		for _, h := range protected {
+			if h != "" && (within(p, h) || within(h, p)) {
+				return refused("sandboxReadPaths %s: in or above %s (your home or the node's files)", p, h)
+			}
+		}
+		if _, err := checkPerms("sandboxReadPaths", "", p, ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// protectedDirs are the directories no part of llama-server's root may be in or above: the home directory (as
+// named and real) and the node's own directories.
+func protectedDirs(nodeDirs []string) []string {
+	var out []string
+	add := func(d string) {
+		if d == "" || d == "/" {
+			return
+		}
+		out = append(out, filepath.Clean(d))
+		if r, err := filepath.EvalSymlinks(d); err == nil && r != d {
+			out = append(out, r)
+		}
+	}
+	if h, err := os.UserHomeDir(); err == nil {
+		add(h)
+	}
+	for _, d := range nodeDirs {
+		add(d)
+	}
+	return out
+}
+
+// loaderBinds are what files need bound: nothing inside /usr or /lib* (the fixed root has it), elsewhere each
+// file, or its directory when it holds nothing but llama.cpp's files and is not in or above protected.
+func loaderBinds(files, protected []string) []string {
+	near := func(d string) bool {
+		return slices.ContainsFunc(protected, func(h string) bool { return h != "" && (within(d, h) || within(h, d)) })
+	}
+	var out []string
+	for _, f := range files {
+		if slices.ContainsFunc(systemRoots, func(r string) bool { return within(f, r) }) {
+			continue
+		}
+		if d := filepath.Dir(f); dedicatedDir(d) && !near(d) {
+			out = append(out, d)
+		} else {
+			out = append(out, f)
+		}
+	}
+	return out
 }

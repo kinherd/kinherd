@@ -792,19 +792,20 @@ func cmdStatus(args []string) error {
 	return nil
 }
 
-// sandboxWarnings are the top-level status lines for chat models whose llama-server the node runs without a
-// sandbox (other owners' jobs are refused for them).
+// sandboxWarnings are the top-level status lines for chat models whose llama-server serves only its owner here:
+// no sandbox, a shared network namespace, a sandbox with gaps or not checked (other owners' jobs are refused).
 func sandboxWarnings(ms []llm.Status) []string {
 	var out []string
 	for _, m := range ms {
-		if m.Sandbox != nil && m.Sandbox.Kind == llm.KindNone {
-			why := "sandbox off in config.json"
-			if m.Sandbox.Mode != llm.SandboxOff {
-				why = "no sandbox works on this machine"
-			}
-			out = append(out, fmt.Sprintf("WARNING:  chat model %s runs WITHOUT A SANDBOX (%s): it can read your files and use the network; "+
-				"only you may use it, other owners' jobs are refused (docs/LLM.md, \"Sandbox\")", m.ID, why))
+		if m.OwnerOnly == "" || m.Sandbox == nil {
+			continue
 		}
+		head := "is not fully sandboxed"
+		if m.Sandbox.Kind == llm.KindNone {
+			head = "runs WITHOUT A SANDBOX"
+		}
+		out = append(out, fmt.Sprintf("WARNING:  chat model %s %s (%s): only you may use it, other owners' jobs are refused "+
+			"(docs/LLM.md, \"Sandbox\")", m.ID, head, m.OwnerOnly))
 	}
 	return out
 }

@@ -131,12 +131,12 @@ func testPlan() sandboxPlan {
 func TestSystemdProps(t *testing.T) {
 	p := testPlan()
 	props, active, missing := systemdProps(p, 257)
-	for _, want := range []string{"PrivateUsers=yes", "TemporaryFileSystem=/:ro", "MountAPIVFS=yes", "PrivateTmp=yes", "NoNewPrivileges=yes",
+	for _, want := range []string{"PrivateUsers=yes", "TemporaryFileSystem=/:ro", "MountAPIVFS=yes", "TemporaryFileSystem=/tmp:ro", "NoNewPrivileges=yes",
 		"PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX", "SystemCallFilter=@system-service", "LockPersonality=yes",
 		"RestrictNamespaces=yes", "ProtectProc=invisible", "PrivatePIDs=yes",
 		"NoExecPaths=/st/llama-config /st/llama-data /st/run", "PrivateDevices=yes",
 		"BindPaths=/dev/dri/renderD128", "DeviceAllow=/dev/dri/renderD128 rw", "TasksMax=512",
-		"TemporaryFileSystem=/dev/pts:ro", "SystemCallFilter=landlock_create_ruleset landlock_add_rule landlock_restrict_self",
+		"TemporaryFileSystem=/dev/pts:ro /run:ro", "SystemCallFilter=landlock_create_ruleset landlock_add_rule landlock_restrict_self",
 		"BindReadOnlyPaths=/etc/ld.so.cache /opt/rocm/lib /usr /opt/l/bin /data/m/a.gguf /lib", "BindPaths=/st/llama-config /st/llama-data /st/run",
 		"MemoryMax=6144M", "MemoryHigh=5120M", "MemorySwapMax=0", "BindsTo=kinherd-node.service"} {
 		if !slices.Contains(props, want) {
@@ -411,10 +411,11 @@ func TestStopLeftover(t *testing.T) {
 	stopLeftover(base, "m", exe)
 	notStopped("a process the record names another program for was stopped")
 	writeRunFile(base, "m", c.Process.Pid, exe, tmp) // the record is right, but this start runs another llama-server
-	if w := stopLeftover(base, "m", "/usr/bin/true"); !strings.Contains(w, "still runs") || !exists(runFile(base, "m")) {
+	if w := stopLeftover(base, "m", "/usr/bin/true"); !strings.Contains(w, "still runs") || !exists(keptFile(base, "m")) {
 		t.Errorf("not kept and said: %q", w)
 	}
 	notStopped("a process running another binary than this start's llama-server was stopped")
+	os.Remove(keptFile(base, "m"))
 	writeRunFile(base, "m", c.Process.Pid, exe, tmp)
 	stopLeftover(base, "m", exe)
 	select {
@@ -651,7 +652,7 @@ func TestSandboxContainsChild(t *testing.T) {
 		Write: []string{own}, Socket: sock, MemoryMB: 512, Devices: gpuDevices(), BindsTo: nodeUnit()}
 	if sandboxGOOS == "linux" { // through the start helper (this test binary), as the node does
 		p.Helper = exe
-		p.Root, p.RootLinks = rootPaths(p, nil)
+		p.Root, p.RootLinks = rootPaths(p, nil, protectedDirs([]string{outside}))
 	}
 	// paths a test machine planted (KINHERD_TEST_PLANTED: /run/media files, a nix-daemon socket, …): never reachable
 	planted := strings.FieldsFunc(os.Getenv("KINHERD_TEST_PLANTED"), func(r rune) bool { return r == ',' })
@@ -717,9 +718,7 @@ func TestSandboxContainsChild(t *testing.T) {
 	expect("write "+outside, false)
 	expect("write "+home, false)
 	expect("write "+filepath.Dir(own), false) // a mount point's parent on a tmpfs
-	if sandboxGOOS == "darwin" || sb.status.Kind == KindBwrap {
-		expect("write /tmp", false) // systemd gives a private writable /tmp
-	}
+	expect("write /tmp", false)               // empty and read-only (systemd and bwrap), denied (macOS)
 	expect("connect "+ln.Addr().String(), false)
 	for k := range res {
 		if strings.HasPrefix(k, "connect ") && !strings.Contains(k, "127.0.0.1") {
@@ -769,6 +768,14 @@ func TestSandboxContainsChild(t *testing.T) {
 		}
 		active, missing, failed := verifyLinux(pid, sb.status, p, append(hiddenProbes([]string{secret, filepath.Join(base, "llm-m.env")}, []string{outside}, p), home))
 		t.Logf("checked: active %v; missing %v", active, missing)
+		// a socket a test machine planted where the root shows it (KINHERD_TEST_EXPECT_SOCKET, e.g. one in /usr/local
+		// bound through a symlink): the check must find it
+		if want := os.Getenv("KINHERD_TEST_EXPECT_SOCKET"); want != "" {
+			if !slices.Contains(failed, want+" (a socket) is reachable by llama-server") {
+				t.Errorf("the planted socket %s was not found: %v", want, failed)
+			}
+			failed = slices.DeleteFunc(failed, func(f string) bool { return f == want+" (a socket) is reachable by llama-server" })
+		}
 		if len(failed) > 0 {
 			t.Errorf("the running sandbox is not complete: %v", failed)
 		}
@@ -833,6 +840,7 @@ func TestSandboxedLlamaServer(t *testing.T) {
 		mode = SandboxAuto // "require" needs a memory cap of its own (a user manager): bwrap alone runs under auto
 	}
 	s := New(Config{ID: "tiny", Model: model, Binary: bin, GPULayers: &ngl, ContextSize: 256, Sandbox: mode, StartTimeoutSec: 120}, quiet())
+	s.OtherOwner = ownJobs
 	s.PinFile = filepath.Join(d, "state", PinFileName)
 	s.LoadPoll = 100 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1242,9 +1250,24 @@ func TestSocketsReachable(t *testing.T) {
 	old := netUnix
 	defer func() { netUnix = old }()
 	netUnix = table
-	got, abstract := socketsReachable(root, "/run/own.sock")
-	if !slices.Equal(got, []string{"/nix/var/nix/daemon-socket/socket"}) || abstract != 1 {
-		t.Fatalf("%v %d", got, abstract)
+	got, abstract, relative := socketsReachable(root, "/run/own.sock")
+	if !slices.Equal(got, []string{"/nix/var/nix/daemon-socket/socket"}) || abstract != 1 || relative != 0 {
+		t.Fatalf("%v %d %d", got, abstract, relative)
+	}
+	os.WriteFile(table, []byte("Num RefCount Protocol Flags Type St Inode Path\n0000: 2 0 10000 1 1 7 relative.sock\n"), 0o600)
+	if _, _, relative := socketsReachable(root, ""); relative != 1 {
+		t.Fatal("a relative name is not counted")
+	}
+	// socket files the list does not name (bound in another network namespace, renamed): the walk finds them
+	found, complete := socketFiles(root, "/run/own.sock", []string{"/nix", "/var", "/missing"})
+	if !complete || !slices.Equal(found, []string{"/nix/var/nix/daemon-socket/socket"}) {
+		t.Fatalf("walk %v %v", found, complete)
+	}
+	locked := filepath.Join(root, "var", "locked")
+	os.Mkdir(locked, 0o000)
+	defer os.Chmod(locked, 0o700)
+	if _, complete := socketFiles(root, "", []string{"/var"}); complete && os.Getuid() != 0 {
+		t.Fatal("an unreadable directory counts as walked")
 	}
 }
 
@@ -1256,7 +1279,7 @@ func TestRootPaths(t *testing.T) {
 	}
 	exe, _ := os.Executable()
 	extra := t.TempDir()
-	binds, links := rootPaths(sandboxPlan{Bin: exe}, []string{extra, "/nonexistent-kn"})
+	binds, links := rootPaths(sandboxPlan{Bin: exe}, []string{extra, "/nonexistent-kn"}, nil)
 	if !slices.Contains(binds, "/usr") || !slices.Contains(binds, extra) || slices.Contains(binds, "/nonexistent-kn") {
 		t.Errorf("binds %v", binds)
 	}
@@ -1328,3 +1351,181 @@ func TestServerWritesRunFile(t *testing.T) {
 		t.Fatalf("run file %q for pid %d", b, st.PID)
 	}
 }
+
+// Loader files outside /usr and /lib* are bound one by one, a llama.cpp-only directory whole, but never one in or
+// above a home or node directory; files in /usr are the fixed root's.
+func TestLoaderBinds(t *testing.T) {
+	d, _ := filepath.EvalSymlinks(t.TempDir())
+	mixed, only, home := filepath.Join(d, "mixed"), filepath.Join(d, "only"), filepath.Join(d, "home")
+	for _, x := range []string{mixed, only, home} {
+		os.MkdirAll(x, 0o700)
+	}
+	lib := writeFile(t, filepath.Join(mixed, "libfoo.so.1"), "x")
+	writeFile(t, filepath.Join(mixed, "notes.txt"), "x")
+	gl := writeFile(t, filepath.Join(only, "libggml-cpu.so"), "x")
+	hl := writeFile(t, filepath.Join(home, "libllama.so"), "x")
+	got := loaderBinds([]string{lib, gl, hl, "/usr/lib/libc.so.6"}, []string{home})
+	if !slices.Equal(got, []string{lib, only, hl}) {
+		t.Fatalf("%v", got)
+	}
+}
+
+// sandboxReadPaths: real, existing paths away from /dev, /run, /tmp, home and node directories, with sane
+// permissions.
+func TestCheckReadPaths(t *testing.T) {
+	d, _ := filepath.EvalSymlinks(t.TempDir())
+	if within(d, "/tmp") { // the test's own directories may be in /tmp: refuse a stand-in instead
+		old := readPathsDenied
+		defer func() { readPathsDenied = old }()
+		readPathsDenied = slices.DeleteFunc(slices.Clone(old), func(x string) bool { return x == "/tmp" })
+		readPathsDenied = append(readPathsDenied, "/var/log")
+	}
+	ok := filepath.Join(d, "drivers")
+	os.MkdirAll(ok, 0o755)
+	link := filepath.Join(d, "link")
+	os.Symlink(ok, link)
+	node := filepath.Join(d, "node")
+	os.MkdirAll(filepath.Join(node, "state"), 0o700)
+	if err := checkReadPaths([]string{ok}, []string{filepath.Join(node, "state")}); err != nil {
+		t.Fatalf("ok path: %v", err)
+	}
+	for _, bad := range []string{link, filepath.Join(d, "missing"), "/dev", "/proc", node, filepath.Join(node, "state")} {
+		if err := checkReadPaths([]string{bad}, []string{filepath.Join(node, "state")}); !isRefused(err) {
+			t.Errorf("%s accepted: %v", bad, err)
+		}
+	}
+	open := filepath.Join(d, "open")
+	os.MkdirAll(open, 0o777)
+	os.Chmod(open, 0o777)
+	if err := checkReadPaths([]string{open}, nil); !isRefused(err) {
+		t.Errorf("a directory others may write accepted: %v", err)
+	}
+}
+
+// The root's top-level names: the allow-list's, its own paths', and the API file systems'.
+func TestRootEntries(t *testing.T) {
+	e := rootEntries(testPlan())
+	for _, want := range []string{"usr", "lib", "etc", "opt", "data", "st", "proc", "sys", "dev", "tmp"} {
+		if !e[want] {
+			t.Errorf("%s not expected", want)
+		}
+	}
+	for _, bad := range []string{"home", "root", "nix", "mnt", "media", "srv"} {
+		if e[bad] {
+			t.Errorf("%s expected", bad)
+		}
+	}
+}
+
+// rootReadOnly needs / read-only, and /tmp, /run, /var/tmp too when they are mounts of their own.
+func TestRootReadOnly(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "mountinfo")
+	line := func(point, opts string) string { return "1 0 0:1 / " + point + " " + opts + " - tmpfs tmpfs rw\n" }
+	os.WriteFile(f, []byte(line("/", "ro,nosuid")+line("/tmp", "ro")), 0o600)
+	if !rootReadOnly(f) {
+		t.Error("read-only / and /tmp")
+	}
+	os.WriteFile(f, []byte(line("/", "ro")+line("/tmp", "rw,nosuid")), 0o600)
+	if rootReadOnly(f) {
+		t.Error("a writable /tmp passed")
+	}
+	os.WriteFile(f, []byte(line("/", "rw")), 0o600)
+	if rootReadOnly(f) {
+		t.Error("a writable / passed")
+	}
+}
+
+// A model that is owner-only: no sandbox, a shared network namespace on Linux, gaps found, or not checked yet.
+func TestOwnerOnly(t *testing.T) {
+	old := sandboxGOOS
+	defer func() { sandboxGOOS = old }()
+	sandboxGOOS = "linux"
+	s := New(Config{ID: "m"}, quiet())
+	for _, c := range []struct {
+		sb   *SandboxStatus
+		want string
+	}{
+		{nil, "not started"},
+		{&SandboxStatus{Kind: KindNone}, "without a sandbox"},
+		{&SandboxStatus{Kind: KindBwrap, Checked: true}, "shares the host's network"},
+		{&SandboxStatus{Kind: KindSystemd, Socket: true, Checked: true, Failed: []string{"x"}}, "found gaps: x"},
+		{&SandboxStatus{Kind: KindSystemd, Socket: true}, "not checked"},
+		{&SandboxStatus{Kind: KindSystemd, Socket: true, Checked: true}, ""},
+	} {
+		s.sbox = c.sb
+		if got := s.ownerOnlyLocked(); (c.want == "" && got != "") || !strings.Contains(got, c.want) {
+			t.Errorf("%+v: %q, want %q", c.sb, got, c.want)
+		}
+	}
+	sandboxGOOS = "darwin"
+	s.sbox = &SandboxStatus{Kind: KindSandboxExec, Socket: true}
+	if got := s.ownerOnlyLocked(); got != "" {
+		t.Errorf("macOS sandbox-exec: %q", got)
+	}
+	if got := New(Config{ID: "u", URL: "http://127.0.0.1:1"}, quiet()).ownerOnlyLocked(); got != "" {
+		t.Errorf("url: %q", got) // not started by the node; the hub offers it to its owner only anyway
+	}
+}
+
+// The refusal happens in Chat, once the request holds a slot, for the engine running then: an unsandboxed model
+// refuses other owners (and unknown ones), serves its owner; a request admitted for an engine that was replaced
+// is not dialled to the new one.
+func TestChatOwnerOnly(t *testing.T) {
+	d := t.TempDir()
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	s, cancel := startFake(t, Config{ID: "m", Model: model, Sandbox: SandboxOff}, filepath.Join(d, "state", PinFileName))
+	defer cancel()
+	waitState(t, s, StateLoaded)
+	type ownerKey struct{}
+	s.OtherOwner = func(ctx context.Context) (bool, bool) { v, ok := ctx.Value(ownerKey{}).(bool); return v, ok }
+	body := []byte(`{"messages":[{"role":"user","content":"hi"}]}`)
+	for _, ctx := range []context.Context{context.WithValue(context.Background(), ownerKey{}, true), context.Background()} {
+		if a := s.Chat(ctx, body, 4, nil); a.Status != 503 || !strings.Contains(string(a.Body), "only its owner") {
+			t.Fatalf("other owner: %d %s", a.Status, a.Body)
+		}
+	}
+	if a := s.Chat(context.WithValue(context.Background(), ownerKey{}, false), body, 4, nil); a.Status != 200 {
+		t.Fatalf("owner: %d %s", a.Status, a.Body)
+	}
+	if st := s.Status(); !strings.Contains(st.OwnerOnly, "without a sandbox") {
+		t.Fatalf("status %q", st.OwnerOnly)
+	}
+	s.mu.Lock()
+	gen := s.gen
+	s.mu.Unlock()
+	req, _ := http.NewRequestWithContext(context.WithValue(context.Background(), engineGen{}, gen-1), http.MethodGet, fakeBase(s.Status().URL)+"/health", nil)
+	if _, err := s.client.Do(req); err == nil || !strings.Contains(err.Error(), "restarted") {
+		t.Fatalf("an old engine's request was dialled: %v", err)
+	}
+}
+
+// A kept leftover record has its own name: the next start's record does not overwrite it, and the warning stays
+// while that process runs.
+func TestKeptLeftoverRecord(t *testing.T) {
+	exe, _ := os.Executable()
+	exe, _ = filepath.EvalSymlinks(exe)
+	c := exec.Command(exe, "--host", filepath.Join(t.TempDir(), "s.sock"))
+	c.Env = append(os.Environ(), "AIGW_SANDBOX_PROBE=1")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { c.Process.Kill(); c.Wait() }()
+	time.Sleep(100 * time.Millisecond)
+	base := t.TempDir()
+	writeRunFile(base, "m", c.Process.Pid, exe, "")
+	if w := stopLeftover(base, "m", "/usr/bin/true"); !strings.Contains(w, "still runs") || !exists(keptFile(base, "m")) || exists(runFile(base, "m")) {
+		t.Fatalf("not kept apart: %q", w)
+	}
+	writeRunFile(base, "m", 999999, "/usr/bin/true", "") // this start's own record
+	if w := stopLeftover(base, "m", "/usr/bin/true"); !strings.Contains(w, "still runs") || !exists(keptFile(base, "m")) {
+		t.Fatalf("kept record lost: %q", w)
+	}
+	c.Process.Kill()
+	c.Wait()
+	if w := stopLeftover(base, "m", "/usr/bin/true"); w != "" || exists(keptFile(base, "m")) {
+		t.Fatalf("a gone process still kept: %q", w)
+	}
+}
+
+// ownJobs counts every job as the owner's (the tests' own requests).
+func ownJobs(context.Context) (bool, bool) { return false, true }

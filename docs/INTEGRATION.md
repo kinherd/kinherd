@@ -243,6 +243,7 @@ The hub pushes `{"type":"recipes","recipes":[…]}` after the hello and when rec
      token, trust or role;
    - the gateway reloads, then runs `verify.benchmark.model` 10 times (after one warm-up) on a generated
      640×480 probe image and compares `expect` (`p50InvokeMs`, `p50TotalMs`, any `pNN{Invoke,Total,Runner}Ms`);
+   the `recipeStatus` notes give the p50 of each stage (queue, render, pack, invoke, readout, postprocess);
 3. sends a `benchmark` frame (with `source: "recipe"`, `recipe`, `recipeVersion`, `p50InvokeMs`, `p50TotalMs`)
    and `{"type":"recipeStatus","recipe","version","status":"applied"|"failed"|"skipped","notes"}`. Frames wait in
    an outbox while the link is down (the reload drops it) and go out after the next welcome.

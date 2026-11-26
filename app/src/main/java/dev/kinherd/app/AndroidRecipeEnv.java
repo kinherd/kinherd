@@ -25,6 +25,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -112,20 +113,25 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
         ModelScheduler s = c.scheduler;
         if (!s.has(model)) throw new Exception("model " + model + " is not installed");
         double[] invoke = new double[runs], runner = new double[runs], total = new double[runs];
+        Map<String, double[]> stages = new LinkedHashMap<>();
+        for (String k : RecipeApplier.Bench.STAGES) stages.put(k, new double[runs]);
         for (int i = -warmup; i < runs; i++) {
             Timings t = new Timings();
+            Bitmap img = probe(i); // made before the clock starts: a real request's decode is not part of "total" either
             long t0 = System.nanoTime();
-            ModelScheduler.Outcome o = s.submit(model, probe(i), t).get(RUN_WAIT_S, TimeUnit.SECONDS);
+            ModelScheduler.Outcome o = s.submit(model, img, t).get(RUN_WAIT_S, TimeUnit.SECONDS);
             double wall = (System.nanoTime() - t0) / 1e6;
             if (i < 0) continue;
             Map<String, Double> ms = t.ms();
+            for (Map.Entry<String, double[]> e : stages.entrySet()) e.getValue()[i] = ms.getOrDefault(e.getKey(), 0.0);
             invoke[i] = ms.getOrDefault(Timings.INVOKE, 0.0);
-            runner[i] = ms.getOrDefault(Timings.RENDER, 0.0) + ms.getOrDefault(Timings.PACK, 0.0) + invoke[i] + ms.getOrDefault(Timings.POSTPROCESS, 0.0);
+            runner[i] = ms.getOrDefault(Timings.RENDER, 0.0) + ms.getOrDefault(Timings.PACK, 0.0) + invoke[i]
+                    + ms.getOrDefault(Timings.READOUT, 0.0) + ms.getOrDefault(Timings.POSTPROCESS, 0.0);
             total[i] = wall;
             if (o.backend == null) throw new Exception("no backend reported");
         }
         RunStats st = s.runStats(model);
-        return new RecipeApplier.Bench(st.version, st.backend, st.skipped, invoke, runner, total);
+        return new RecipeApplier.Bench(st.version, st.backend, st.skipped, invoke, runner, total, stages);
     }
 
     @Override public String benchmarkBlocked() {

@@ -50,11 +50,17 @@ public class RecipeApplyTest {
         }
         @Override public String mergeConfig(Recipe r) { calls.add("config " + r.config.length()); return "config memoryBudgetMB"; }
         @Override public void reload() { calls.add("reload"); }
+        boolean withStages;
         @Override public RecipeApplier.Bench benchmark(String model, int warmup, int runs) {
             calls.add("bench " + model + " " + warmup + "+" + runs);
             double[] inv = new double[runs], run = new double[runs], tot = new double[runs];
             for (int i = 0; i < runs; i++) { inv[i] = invoke + i * 0.1; run[i] = inv[i] + 5; tot[i] = inv[i] + 30; }
-            return new RecipeApplier.Bench("1", "nnapi:mtk-mdla_shim", List.of(), inv, run, tot);
+            if (!withStages) return new RecipeApplier.Bench("1", "nnapi:mtk-mdla_shim", List.of(), inv, run, tot);
+            java.util.Map<String, double[]> st = new java.util.LinkedHashMap<>();
+            double[] rd = new double[runs], q = new double[runs];
+            for (int i = 0; i < runs; i++) rd[i] = 1400 + i;
+            st.put("readout", rd); st.put("invoke", inv); st.put("queue", q); st.put("bogus", q);
+            return new RecipeApplier.Bench("1", "litert-gpu", List.of(), inv, run, tot, st);
         }
         @Override public String benchmarkBlocked() { return blocked; }
         @Override public void send(String frame) { sent.add(frame); }
@@ -73,6 +79,20 @@ public class RecipeApplyTest {
         assertTrue(o.notes, o.notes.contains("benchmark effnet postponed (paused: on battery)"));
         for (String c : env.calls) assertFalse("benchmarked while paused: " + env.calls, c.startsWith("bench"));
         assertEquals(null, env.sent("benchmark")); // nothing loaded, nothing reported
+    }
+
+    @Test public void notesBreakTheBenchmarkDownByStage() throws Exception {
+        FakeEnv env = new FakeEnv();
+        env.withStages = true;
+        RecipeApplier.Outcome o = new RecipeApplier(env).apply(signed(BODY));
+        assertEquals(o.notes, RecipeApplier.APPLIED, o.status);
+        // pipeline order whatever the env's order, unknown stages dropped
+        assertTrue(o.notes, o.notes.contains("(10 runs; p50 queue 0.0, invoke 21.4, readout 1404.0 ms)"));
+    }
+
+    @Test public void notesWithoutStagesKeepTheirShape() throws Exception {
+        RecipeApplier.Outcome o = new RecipeApplier(new FakeEnv()).apply(signed(BODY));
+        assertTrue(o.notes, o.notes.contains(" ms (10 runs)"));
     }
 
     @Test public void happyPathAppliesAndReports() throws Exception {

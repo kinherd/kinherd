@@ -19,7 +19,7 @@ by the nodes themselves: every node files what it measured.
 ## Where results come from
 
 - **Automatic (`source: auto`).** After a model's first five runs on its backend, a node sends a `benchmark` frame:
-  p50 and p95 of its last 64 runner times (render, pack, invoke, postprocess; no queueing or load), the backend and
+  p50 and p95 of its last 64 runner times (render, pack, invoke, readout, postprocess; no queueing or load), the backend and
   the status. At most every 6 h per model, and right after a model goes from failing to working.
 - **Curated (`source: manual`).** Measurements filed with the admin key, such as the seed results from the TV and the
   Pixel.

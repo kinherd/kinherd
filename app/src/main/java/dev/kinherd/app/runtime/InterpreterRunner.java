@@ -137,7 +137,7 @@ public final class InterpreterRunner implements ModelRunner {
             interp.run(in, out);
             m = t.since(Timings.INVOKE, m);
             views.add(readOutput());
-            m = t.since(Timings.POSTPROCESS, m);
+            m = t.since(Timings.READOUT, m);
         }
         RunResult r = decoder.decode(views);
         t.since(Timings.POSTPROCESS, m);

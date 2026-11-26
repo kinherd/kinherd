@@ -265,7 +265,7 @@ client's stream ends with an error event (`peer_unavailable`) and no `data: [DON
 ```
 
 - `p50ms` / `p95ms`: nearest-rank percentiles of the scheduler's last 64 runner times on that backend (render,
-  pack, invoke, postprocess: no queueing or load), 0.1 ms resolution.
+  pack, invoke, readout, postprocess: no queueing or load), 0.1 ms resolution.
 - `status`: `works` = loaded on the manifest's first-choice accelerator; `tweaks` = it loaded only after falling back
   (`notes` lists the skipped accelerators and why); `fails` = the model failed to load (`notes` has the error).
 - When: after a model has 5 runs on its backend (so after its first successful loads), and for a load failure;

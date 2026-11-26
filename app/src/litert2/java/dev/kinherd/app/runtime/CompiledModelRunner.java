@@ -65,8 +65,8 @@ public final class CompiledModelRunner implements ModelRunner {
             m = t.since(Timings.PACK, m);
             cm.run(ins, outs, 0);
             m = t.since(Timings.INVOKE, m);
-            views.add(outs.get(0).readFloat());
-            m = t.since(Timings.POSTPROCESS, m);
+            views.add(outs.get(0).readFloat()); // on the GPU this waits for the run to finish
+            m = t.since(Timings.READOUT, m);
         }
         RunResult r = decoder.decode(views);
         t.since(Timings.POSTPROCESS, m);

@@ -63,7 +63,8 @@ Answer:
 
 Embedding models answer `"output": {"embedding": [ … ]}` (L2-normalised unless the manifest says otherwise).
 `timings` (0.1 ms resolution) break down one run: `decode` (bytes → bitmap), `queue`, `load` (first run only),
-`render` (crop/letterbox), `pack` (pixels → tensor), `invoke` (the accelerator), `postprocess`, `total`.
+`render` (crop/letterbox), `pack` (pixels → tensor), `invoke` (the accelerator), `readout` (output back from the
+accelerator: on the GPU this is where the run finishes), `postprocess`, `total`.
 
 ## Errors
 

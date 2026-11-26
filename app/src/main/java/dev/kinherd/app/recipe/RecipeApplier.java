@@ -3,6 +3,7 @@
 package dev.kinherd.app.recipe;
 
 import dev.kinherd.app.node.NodeProtocol;
+import dev.kinherd.app.runtime.Timings;
 import dev.kinherd.app.trust.TrustedPublishers;
 
 import org.json.JSONArray;
@@ -11,6 +12,8 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -64,14 +67,29 @@ public final class RecipeApplier {
         void progress(Recipe r, String step);
     }
 
-    /** Timings of a benchmark: per run, the runner's invoke time, the runner total and the wall time. */
+    /**
+     * Timings of a benchmark: per run, the runner's invoke time, the runner total and the wall time, plus (when the
+     * env records them) each stage of {@link #STAGES}, so the status notes say where the wall time went.
+     */
     public static final class Bench {
+        /** Stages reported in the notes, in pipeline order ({@code readout} holds an asynchronous accelerator's wait). */
+        public static final List<String> STAGES = List.of(Timings.QUEUE, Timings.RENDER, Timings.PACK, Timings.INVOKE, Timings.READOUT,
+                Timings.POSTPROCESS);
         public final String version, backend;
         public final List<String> skipped;
         public final double[] invokeMs, runnerMs, totalMs;
+        /** Per-stage times (ms per run) keyed by {@link #STAGES} names; empty when not recorded. */
+        public final Map<String, double[]> stageMs;
         public Bench(String version, String backend, List<String> skipped, double[] invokeMs, double[] runnerMs, double[] totalMs) {
+            this(version, backend, skipped, invokeMs, runnerMs, totalMs, Map.of());
+        }
+        public Bench(String version, String backend, List<String> skipped, double[] invokeMs, double[] runnerMs, double[] totalMs,
+                     Map<String, double[]> stageMs) {
             this.version = version; this.backend = backend; this.skipped = skipped == null ? List.of() : List.copyOf(skipped);
             this.invokeMs = invokeMs.clone(); this.runnerMs = runnerMs.clone(); this.totalMs = totalMs.clone();
+            Map<String, double[]> m = new LinkedHashMap<>();
+            for (String k : STAGES) if (stageMs.containsKey(k)) m.put(k, stageMs.get(k).clone());
+            this.stageMs = Collections.unmodifiableMap(m);
         }
     }
 
@@ -145,11 +163,20 @@ public final class RecipeApplier {
         }
         env.send(NodeProtocol.benchmark(new JSONArray().put(result(r, b))));
         String bench = "benchmark " + r.benchmarkModel + " on " + b.backend + ": p50 invoke " + fmt(percentile(b.invokeMs, 50)) + " ms, total "
-                + fmt(percentile(b.totalMs, 50)) + " ms (" + b.totalMs.length + " runs)";
+                + fmt(percentile(b.totalMs, 50)) + " ms (" + b.totalMs.length + " runs" + stages(b) + ")";
         done.add(bench);
         if (!misses.isEmpty()) return fail("expectation not met: " + String.join(", ", misses), done);
         if (!seen.isEmpty()) done.add(String.join(", ", seen));
         return new Outcome(APPLIED, String.join("; ", done));
+    }
+
+    /** {@code ", p50 queue 0.1, render 2.0, … ms"}, or "" when the env did not record stages. */
+    private static String stages(Bench b) {
+        if (b.stageMs.isEmpty()) return "";
+        StringBuilder s = new StringBuilder();
+        for (Map.Entry<String, double[]> e : b.stageMs.entrySet())
+            s.append(s.length() == 0 ? "" : ", ").append(e.getKey()).append(' ').append(fmt(percentile(e.getValue(), 50)));
+        return "; p50 " + s + " ms";
     }
 
     private static Outcome fail(String why, List<String> done) {

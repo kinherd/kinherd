@@ -102,8 +102,9 @@ only to its hub (see *Hub and model nodes*).
 `state` is `unloaded`, `loading`, `loaded` or `error`. `ms` covers queueing, a lazy model load and inference.
 `timings` breaks one local run down in milliseconds (0.1 ms resolution): `decode` (image bytes → bitmap), `queue`
 (waiting for the model's worker), `load` (first run only), `render` (crop/letterbox into the model tile), `pack`
-(pixels → input tensor), `invoke` (the accelerator), `postprocess` (dequantise, softmax, top-K), `total` (decode to
-answer). Views of a two-view model are summed. Each run also logs it at debug level:
+(pixels → input tensor), `invoke` (the accelerator), `readout` (output tensor back to the app; an asynchronous
+accelerator such as the LiteRT GPU finishes its work here, so read `invoke` + `readout` as the model's time),
+`postprocess` (dequantise, softmax, top-K), `total` (decode to answer). Views of a two-view model are summed. Each run also logs it at debug level:
 `adb logcat -s aigateway:D`. A forwarded result carries the node's `timings`.
 `location` is `"local"` (installed here) or `"peer:<name>"` (forwarded to a node, see *Hub and model nodes*); `via` is present
 only on forwarded results. A token only sees the models in its scope, local or remote; other models answer 404 as

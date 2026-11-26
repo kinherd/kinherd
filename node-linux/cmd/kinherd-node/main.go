@@ -116,6 +116,8 @@ func main() {
 		err = cmdVerifySums(os.Args[2:])
 	case "gates":
 		err = cmdGates(os.Args[2:])
+	case "llm-exec": // inside llama-server's sandbox: OOM score, Landlock, then llama-server (docs/LLM.md, "Sandbox")
+		llm.ExecMain(os.Args[2:])
 	case "pin":
 		err = cmdPin(os.Args[2:])
 	case "version", "--version", "-v":

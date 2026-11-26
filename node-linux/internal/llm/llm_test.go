@@ -23,6 +23,10 @@ import (
 func TestMain(m *testing.M) {
 	testEnv = []string{"AIGW_FAKE_LLAMA=1"}                                         // the node passes llama-server only its allowlist
 	mappedFiles = func(context.Context, int) ([]mapping, error) { return nil, nil } // vmmap is slow; TestCheckMapped runs the real one
+	if len(os.Args) > 1 && os.Args[1] == "llm-exec" {                               // the start helper, as `kinherd-node llm-exec`
+		ExecMain(os.Args[2:])
+		return
+	}
 	if os.Getenv("AIGW_SANDBOX_PROBE") == "1" {
 		sandboxProbeMain()
 		return

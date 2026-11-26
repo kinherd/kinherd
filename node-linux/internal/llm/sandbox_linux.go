@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build linux
+
+package llm
+
+import (
+	"debug/elf"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
+)
+
+// peerPID is the process id of the other end of a unix socket connection (SO_PEERCRED), and its uid.
+func peerPID(c net.Conn) (pid, uid int, err error) {
+	uc, ok := c.(*net.UnixConn)
+	if !ok {
+		return 0, 0, errors.New("not a unix socket")
+	}
+	raw, err := uc.SyscallConn()
+	if err != nil {
+		return 0, 0, err
+	}
+	var cred *unix.Ucred
+	var cerr error
+	if err := raw.Control(func(fd uintptr) { cred, cerr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED) }); err != nil {
+		return 0, 0, err
+	}
+	if cerr != nil {
+		return 0, 0, cerr
+	}
+	return int(cred.Pid), int(cred.Uid), nil
+}
+
+// ---- seccomp (bwrap) ----
+
+// deniedSyscalls fail with EPERM in a bwrap sandbox: kernel interfaces llama-server never needs that widen an
+// attack (debugging other processes, mounts and namespaces, keyrings, BPF, perf, modules, kexec, …).
+var deniedSyscalls = []uintptr{unix.SYS_PTRACE, unix.SYS_PROCESS_VM_READV, unix.SYS_PROCESS_VM_WRITEV, unix.SYS_MOUNT,
+	unix.SYS_UMOUNT2, unix.SYS_PIVOT_ROOT, unix.SYS_UNSHARE, unix.SYS_SETNS, unix.SYS_KEYCTL, unix.SYS_ADD_KEY,
+	unix.SYS_REQUEST_KEY, unix.SYS_BPF, unix.SYS_PERF_EVENT_OPEN, unix.SYS_KEXEC_LOAD, unix.SYS_INIT_MODULE,
+	unix.SYS_FINIT_MODULE, unix.SYS_DELETE_MODULE, unix.SYS_USERFAULTFD, unix.SYS_ACCT, unix.SYS_SWAPON, unix.SYS_SWAPOFF,
+	unix.SYS_REBOOT, unix.SYS_OPEN_BY_HANDLE_AT, unix.SYS_NAME_TO_HANDLE_AT, unix.SYS_CHROOT, unix.SYS_SYSLOG,
+	unix.SYS_QUOTACTL, unix.SYS_FSOPEN, unix.SYS_FSMOUNT, unix.SYS_FSCONFIG, unix.SYS_MOVE_MOUNT, unix.SYS_OPEN_TREE,
+	unix.SYS_MOUNT_SETATTR, unix.SYS_PERSONALITY}
+
+// seccompProgram is the classic BPF filter for bwrap --seccomp: other architectures are killed, deniedSyscalls
+// get EPERM, everything else is allowed. ok is false on an architecture the node has no number table for.
+func seccompProgram() (prog []byte, ok bool) {
+	var arch uint32
+	switch runtime.GOARCH {
+	case "amd64":
+		arch = unix.AUDIT_ARCH_X86_64
+	case "arm64":
+		arch = unix.AUDIT_ARCH_AARCH64
+	default:
+		return nil, false
+	}
+	type insn struct {
+		code   uint16
+		jt, jf uint8
+		k      uint32
+	}
+	const (
+		ldAbs = unix.BPF_LD | unix.BPF_W | unix.BPF_ABS
+		jeq   = unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K
+		jge   = unix.BPF_JMP | unix.BPF_JGE | unix.BPF_K
+		ret   = unix.BPF_RET | unix.BPF_K
+	)
+	eperm := uint32(unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM))
+	p := []insn{{ldAbs, 0, 0, 4}, {jeq, 1, 0, arch}, {ret, 0, 0, unix.SECCOMP_RET_KILL_PROCESS}, {ldAbs, 0, 0, 0}}
+	if runtime.GOARCH == "amd64" { // x32 system calls
+		p = append(p, insn{jge, 0, 1, 0x40000000}, insn{ret, 0, 0, eperm})
+	}
+	for _, nr := range deniedSyscalls {
+		p = append(p, insn{jeq, 0, 1, uint32(nr)}, insn{ret, 0, 0, eperm})
+	}
+	p = append(p, insn{ret, 0, 0, unix.SECCOMP_RET_ALLOW})
+	b := make([]byte, 0, 8*len(p))
+	for _, i := range p {
+		b = binary.NativeEndian.AppendUint16(b, i.code)
+		b = append(b, i.jt, i.jf)
+		b = binary.NativeEndian.AppendUint32(b, i.k)
+	}
+	return b, true
+}
+
+// ---- the start helper: Landlock and the OOM score ----
+
+// ExecMain is `kinherd-node llm-exec -- BIN ARGS…`: it runs inside llama-server's sandbox, makes llama-server the
+// first process the kernel's OOM killer picks (oom_score_adj 1000), restricts which files may be executed to BIN
+// and its ELF interpreter with Landlock (when the kernel has it), says on stderr what it applied, and executes BIN.
+func ExecMain(args []string) {
+	if len(args) < 2 || args[0] != "--" {
+		fmt.Fprintln(os.Stderr, "usage: kinherd-node llm-exec -- BIN [ARGS…]")
+		os.Exit(2)
+	}
+	bin, argv := args[1], args[1:]
+	_ = os.WriteFile("/proc/self/oom_score_adj", []byte("1000"), 0)
+	if abi, err := landlockExecOnly(bin); err != nil {
+		fmt.Fprintln(os.Stderr, LandlockNo+err.Error())
+	} else {
+		fmt.Fprintf(os.Stderr, "%s%d\n", LandlockYes, abi)
+	}
+	err := syscall.Exec(bin, argv, os.Environ())
+	fmt.Fprintln(os.Stderr, "kinherd-node llm-exec:", err)
+	os.Exit(127)
+}
+
+// landlockExecOnly restricts executing files to bin and its interpreter for this process and what it executes.
+func landlockExecOnly(bin string) (int, error) {
+	abi, _, e := syscall.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, 0, 0, unix.LANDLOCK_CREATE_RULESET_VERSION)
+	if e != 0 {
+		return 0, fmt.Errorf("Landlock not available on this kernel (%v)", e)
+	}
+	handled := uint64(unix.LANDLOCK_ACCESS_FS_EXECUTE)
+	rfd, _, e := syscall.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, uintptr(unsafe.Pointer(&handled)), unsafe.Sizeof(handled), 0)
+	if e != 0 {
+		return 0, fmt.Errorf("landlock_create_ruleset: %v", e)
+	}
+	defer syscall.Close(int(rfd))
+	allow := []string{bin}
+	if f, err := elf.Open(bin); err == nil {
+		for _, p := range f.Progs {
+			if p.Type == elf.PT_INTERP {
+				b := make([]byte, p.Filesz)
+				if _, err := p.ReadAt(b, 0); err == nil {
+					allow = append(allow, string(b[:len(b)-1]))
+				}
+			}
+		}
+		f.Close()
+	}
+	for _, a := range allow {
+		real, err := filepath.EvalSymlinks(a)
+		if err != nil {
+			return 0, err
+		}
+		fd, err := syscall.Open(real, unix.O_PATH|syscall.O_CLOEXEC, 0)
+		if err != nil {
+			return 0, err
+		}
+		var attr [12]byte // struct landlock_path_beneath_attr { __u64 allowed_access; __s32 parent_fd; } __packed
+		binary.NativeEndian.PutUint64(attr[:8], handled)
+		binary.NativeEndian.PutUint32(attr[8:], uint32(fd))
+		_, _, e := syscall.Syscall6(unix.SYS_LANDLOCK_ADD_RULE, rfd, unix.LANDLOCK_RULE_PATH_BENEATH, uintptr(unsafe.Pointer(&attr[0])), 0, 0, 0)
+		syscall.Close(fd)
+		if e != 0 {
+			return 0, fmt.Errorf("landlock_add_rule %s: %v", real, e)
+		}
+	}
+	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+		return 0, err
+	}
+	if _, _, e := syscall.Syscall(unix.SYS_LANDLOCK_RESTRICT_SELF, rfd, 0, 0); e != 0 {
+		return 0, fmt.Errorf("landlock_restrict_self: %v", e)
+	}
+	return int(abi), nil
+}

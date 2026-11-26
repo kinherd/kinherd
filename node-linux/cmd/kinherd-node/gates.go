@@ -50,6 +50,8 @@ func cmdGates(args []string) error {
 	o := gates.Options{BaseURL: *base, Model: *model, ContextSize: *ctxSize, MinTPS: *minTPS, LoadWait: *wait, Timeout: *timeout}
 	var launchArgv []string
 	sandbox := "" // the node's llama-server's sandbox, when the node runs this model
+	var sbChecked bool
+	var sbMissing []string
 	var pins llm.Pins
 	llmKey := "" // the API key file of the node's own llama-server for this model
 	if *llmID != "" {
@@ -89,7 +91,7 @@ func cmdGates(args []string) error {
 					o.BaseURL = m.URL
 				}
 				if m.Sandbox != nil && (o.BaseURL == m.URL || strings.TrimSuffix(o.BaseURL, "/v1") == m.URL) {
-					sandbox = m.Sandbox.Kind
+					sandbox, sbChecked, sbMissing = m.Sandbox.Kind, m.Sandbox.Checked, m.Sandbox.Missing
 				}
 			}
 		}
@@ -150,7 +152,7 @@ func cmdGates(args []string) error {
 	case launchArgv != nil:
 		rec.LaunchSHA256 = gates.LaunchSHA256(launchArgv)
 	}
-	rec.Sandbox = sandbox
+	rec.Sandbox, rec.SandboxChecked, rec.SandboxMissing = sandbox, sbChecked, sbMissing
 	rec.ModelSHA256, rec.MMProjSHA256, rec.BinarySHA256, rec.LibrarySHA256 = pins.Model, pins.MMProj, pins.Binary, pins.Libraries
 	if !*noDevice {
 		p := paths()

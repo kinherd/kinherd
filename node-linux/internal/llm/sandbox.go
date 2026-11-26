@@ -47,12 +47,36 @@ func (c Config) sandboxMode() string {
 	return c.Sandbox
 }
 
-// engineMemoryMB is the memory cap of llama-server's own unit or scope (memoryMaxMB; default 6 GiB).
-func (c Config) engineMemoryMB() int {
+// engineMemoryMB is the memory cap of llama-server's own unit or scope: memoryMaxMB, else min(6144, the
+// machine's memory - the node's cap - 1024 MB for everything else), at least 512.
+func (c Config) engineMemoryMB(nodeMB int) int {
 	if c.MemoryMaxMB > 0 {
 		return c.MemoryMaxMB
 	}
-	return 6144
+	return defaultEngineMB(memTotalMB(), nodeMB)
+}
+
+func defaultEngineMB(totalMB, nodeMB int) int {
+	if totalMB <= 0 {
+		return 6144
+	}
+	return max(512, min(6144, totalMB-max(nodeMB, 512)-1024))
+}
+
+// memTotalMB is MemTotal from /proc/meminfo (0 when unknown).
+func memTotalMB() int {
+	b, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(l, "MemTotal:"); ok {
+			var kb int
+			fmt.Sscanf(strings.TrimSpace(v), "%d", &kb)
+			return kb / 1024
+		}
+	}
+	return 0
 }
 
 // sandboxPlan is what one sandboxed start needs: the command, and the paths llama-server may see.
@@ -72,9 +96,30 @@ type sandboxPlan struct {
 	Port      int
 	CPUOnly   bool     // gpuLayers 0: no GPU driver in the process
 	Hide      []string // directories with the user's or the node's files to hide besides the home directories (Linux)
-	Devices   []string // GPU device nodes to keep (Linux, bwrap)
-	MemoryMB  int      // the engine's memory cap
-	BindsTo   string   // the user manager unit the engine's unit is bound to ("" when the node is not in one)
+	Devices   []string // GPU device nodes to keep (Linux), those that exist
+	// Helper is the node's start helper (`kinherd-node llm-exec`, Linux): llama-server runs through it, so it gets
+	// the OOM score and the Landlock exec allow-list. "" runs llama-server directly.
+	Helper string
+	// Seccomp: bwrap gets the node's system call filter on file descriptor 3; NoUserns: bwrap 0.8+ forbids new
+	// user namespaces inside (--disable-userns).
+	Seccomp, NoUserns bool
+	MemoryMB          int    // the engine's memory cap
+	BindsTo           string // the user manager unit the engine's unit is bound to ("" when the node is not in one)
+}
+
+// Lines the start helper writes to stderr before it executes llama-server (ExecMain): Landlock applied, with
+// its ABI version, or not, with the reason.
+const (
+	LandlockYes = "kinherd-llm-exec: landlock abi "
+	LandlockNo  = "kinherd-llm-exec: no landlock: "
+)
+
+// engineArgv is llama-server's command line, through the start helper when there is one.
+func engineArgv(p sandboxPlan) []string {
+	if p.Helper != "" {
+		return append([]string{p.Helper, "llm-exec", "--", p.Bin}, p.Args...)
+	}
+	return append([]string{p.Bin}, p.Args...)
 }
 
 // dedicatedDir reports whether dir holds nothing but llama.cpp's files (its programs, libraries, plugins,
@@ -226,7 +271,24 @@ func systemdProps(p sandboxPlan, v int) (props, active, missing []string) {
 		{"ProtectProc=invisible", 0, ""},
 		{"PrivateIPC=yes", 0, ""},
 		{"PrivatePIDs=yes", 0, ""},
-		{"NoExecPaths=" + joinPaths(append(slices.Clone(p.Write), "/dev/shm")), 0, "its writable directories cannot run programs (set)"},
+		// not /dev/shm: NoExecPaths= there would bind the host's over the private one below
+		{"NoExecPaths=" + joinPaths(p.Write), 0, "its writable directories cannot run programs (set)"},
+		{"PrivateDevices=yes", 0, ""},
+	}
+	run := []string{"/run:ro"} // system and user sockets: D-Bus, resolved, docker, …
+	if fi, err := os.Lstat("/var/run"); err == nil && fi.Mode()&os.ModeSymlink == 0 {
+		run = append(run, "/var/run:ro")
+	}
+	list = append(list, systemdProp{"TemporaryFileSystem=" + strings.Join(run, " "), 0, ""})
+	if len(p.Devices) > 0 {
+		var allow []string
+		for _, d := range p.Devices {
+			allow = append(allow, "DeviceAllow="+d+" rw")
+		}
+		list = append(list, systemdProp{"BindPaths=" + joinPaths(p.Devices), 0, ""})
+		for _, a := range allow {
+			list = append(list, systemdProp{a, 0, ""})
+		}
 	}
 	shm := []string{"/dev/shm:noexec"}
 	if exists("/dev/mqueue") {
@@ -269,8 +331,10 @@ func systemdProps(p sandboxPlan, v int) (props, active, missing []string) {
 	}
 	props = append(props, scopeProps(p)...)
 	active = append(active, fmt.Sprintf("memory cap %d MB of its own unit (set)", p.MemoryMB))
-	missing = append(missing, "CapabilityBoundingSet: a user manager cannot change it",
-		"devices: /dev stays visible for the GPU")
+	missing = append(missing, "CapabilityBoundingSet: a user manager cannot change it")
+	if len(p.Devices) > 0 {
+		missing = append(missing, "devices: the GPU devices ("+strings.Join(p.Devices, " ")+") stay reachable")
+	}
 	if p.BindsTo == "" {
 		missing = append(missing, "lifetime: the node does not run in the user manager, so a llama-server left by a killed node runs until the node's next start")
 	}
@@ -282,7 +346,7 @@ func systemdProps(p sandboxPlan, v int) (props, active, missing []string) {
 func scopeProps(p sandboxPlan) []string {
 	mb := max(p.MemoryMB, 64)
 	props := []string{fmt.Sprintf("MemoryHigh=%dM", mb*5/6), fmt.Sprintf("MemoryMax=%dM", mb), "MemorySwapMax=0",
-		"CPUWeight=1", "IOWeight=1"}
+		"TasksMax=512", "CPUWeight=1", "IOWeight=1"}
 	if p.BindsTo != "" {
 		props = append(props, "BindsTo="+p.BindsTo, "After="+p.BindsTo)
 	}
@@ -290,7 +354,7 @@ func scopeProps(p sandboxPlan) []string {
 }
 
 // execProps are the priority properties of a service (a scope inherits them from the node).
-var execProps = []string{"Nice=19", "CPUSchedulingPolicy=idle", "IOSchedulingClass=idle"}
+var execProps = []string{"Nice=19", "CPUSchedulingPolicy=idle", "IOSchedulingClass=idle", "OOMScoreAdjust=1000"}
 
 // plainPath matches what may be written unquoted in a unit setting.
 var plainPath = regexp.MustCompile(`^/[A-Za-z0-9/._@,=+-]*$`)
@@ -319,7 +383,7 @@ func systemdRunArgv(p sandboxPlan, unit, envFile string, unset, props []string) 
 	for _, x := range append(slices.Clone(props), execProps...) {
 		a = append(a, "--property="+x)
 	}
-	return append(append(a, "--", p.Bin), p.Args...)
+	return append(append(a, "--"), engineArgv(p)...)
 }
 
 // scopeArgv is the systemd-run command line that runs argv in a transient scope (memory cap, weights) of the
@@ -361,6 +425,12 @@ func envFileContent(env []string) (content string, dropped []string) {
 func bwrapArgv(p sandboxPlan, homes []string, exists func(string) bool) []string {
 	a := []string{"--die-with-parent", "--new-session", "--unshare-user", "--unshare-ipc", "--unshare-pid",
 		"--unshare-uts", "--unshare-cgroup-try", "--as-pid-1"}
+	if p.NoUserns {
+		a = append(a, "--disable-userns", "--assert-userns-disabled")
+	}
+	if p.Seccomp {
+		a = append(a, "--seccomp", "3")
+	}
 	if p.Socket != "" {
 		a = append(a, "--unshare-net")
 	}
@@ -388,8 +458,8 @@ func bwrapArgv(p sandboxPlan, homes []string, exists func(string) bool) []string
 	for _, t := range tmpfs { // after the binds created their mount points on them
 		a = append(a, "--remount-ro", t)
 	}
-	a = append(a, "--chdir", p.Dir, "--cap-drop", "ALL", "--", p.Bin)
-	return append(a, p.Args...)
+	a = append(a, "--chdir", p.Dir, "--cap-drop", "ALL", "--")
+	return append(a, engineArgv(p)...)
 }
 
 // bwrapStatus describes bwrapArgv's protections before the check of the running process.
@@ -403,8 +473,20 @@ func bwrapStatus(p sandboxPlan, scope bool) (active, missing []string) {
 	if p.Socket == "" {
 		missing = append(missing, "network: this llama-server has no unix socket support, so it listens on TCP and keeps the host network")
 	}
-	missing = append(missing, "system call filter: bwrap has none of its own",
-		"its writable directories can run programs (bwrap cannot mount them noexec)", "devices: the GPU devices stay visible")
+	if p.Seccomp {
+		active = append(active, "system call filter: the node's, via bwrap --seccomp (set)")
+	} else {
+		missing = append(missing, "system call filter: none on this architecture")
+	}
+	if p.NoUserns {
+		active = append(active, "no new user namespaces (set)")
+	} else {
+		missing = append(missing, "new user namespaces: bwrap older than 0.8 cannot forbid them")
+	}
+	missing = append(missing, "its writable directories are not mounted noexec (bwrap cannot); only Landlock limits what it executes")
+	if len(p.Devices) > 0 {
+		missing = append(missing, "devices: the GPU devices ("+strings.Join(p.Devices, " ")+") stay reachable")
+	}
 	return active, missing
 }
 
@@ -470,6 +552,10 @@ func sbplProfile(p sandboxPlan) string {
 		fmt.Fprintf(&b, "(allow file-read* file-write* %s)\n", strings.Join(w, " "))
 	}
 	b.WriteString("(allow iokit-open (iokit-user-client-class \"AGXDeviceUserClient\") (iokit-user-client-class \"IOSurfaceRootUserClient\"))\n")
+	// system.sb's services that llama-server and Metal do not need: certificates, analytics, notifications
+	b.WriteString("(deny mach-lookup (global-name \"com.apple.trustd\") (global-name \"com.apple.trustd.agent\") " +
+		"(global-name \"com.apple.analyticsd\") (global-name \"com.apple.analyticsd.messagetracer\") " +
+		"(global-name \"com.apple.system.notification_center\"))\n")
 	b.WriteString("(allow mach-lookup (xpc-service-name \"com.apple.MTLCompilerService\") (global-name \"com.apple.MTLCompilerService\") (global-name \"com.apple.gpumemd.source\"))\n")
 	if p.Socket != "" {
 		fmt.Fprintf(&b, "(allow network-bind network-inbound (local unix-socket (path-literal %s)))\n", sbplQuote(p.Socket))
@@ -482,7 +568,7 @@ func sbplProfile(p sandboxPlan) string {
 // sandboxExecStatus describes sbplProfile's protections (sandbox-exec starts llama-server only after the kernel
 // took the profile).
 func sandboxExecStatus(p sandboxPlan) (active, missing []string) {
-	active = []string{"files: only the pinned files, system libraries and Homebrew's Cellar/opt/lib readable",
+	active = []string{"files: only the pinned files, their llama.cpp-only directories, system libraries and Homebrew's Cellar/opt/lib readable",
 		"writable: only its own directories", "no outbound network", "no new processes"}
 	if p.Socket != "" {
 		active = append(active, "listens only on its unix socket")

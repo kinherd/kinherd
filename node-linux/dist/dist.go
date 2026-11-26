@@ -24,6 +24,8 @@ func UnitFor(binary string, llm bool, nodeMB int) string {
 		nodeMB = max(nodeMB, 128)
 		u = strings.Replace(u, "MemoryHigh=1280M", fmt.Sprintf("MemoryHigh=%dM", nodeMB*5/6), 1)
 		u = strings.Replace(u, "MemoryMax=1536M", fmt.Sprintf("MemoryMax=%dM", nodeMB), 1)
+		// the node's own memory is reclaimed last: llama-server's engine units are pressed first
+		u = strings.Replace(u, "MemorySwapMax=0", fmt.Sprintf("MemorySwapMax=0\nMemoryLow=%dM", nodeMB/2), 1)
 	}
 	return u
 }

@@ -49,28 +49,33 @@ type Server struct {
 	// NodeDirs are the node's own directories (config, data, state): a Linux sandbox hides them, also when they are
 	// outside the home directory, and shows llama-server only its own directories in them.
 	NodeDirs []string
+	// NodeMemMB is the node's own memory cap (nodeMemoryMaxMB): the engine's default cap leaves room for it.
+	NodeMemMB int
 
 	client *http.Client
 	sem    chan struct{}
 	queued atomic.Int32
 
-	mu       sync.Mutex
-	active   bool
-	changed  chan struct{} // closed and replaced when active changes
-	state    string
-	err      string
-	backend  string
-	base     string
-	pid      int
-	restarts int
-	tail     []string // last lines of llama-server's output
-	pin      string   // PinConfig, PinFirstUse or PinNone
-	pins     *Pins    // the digests of the last successful check
-	warns    []string // permission warnings of the last check
-	runWarns []string // warnings of the running checks
-	apiKey   string   // the running llama-server's API key
-	sock     string   // the unix socket the running llama-server listens on ("" for TCP)
-	sbox     *SandboxStatus
+	mu        sync.Mutex
+	active    bool
+	changed   chan struct{} // closed and replaced when active changes
+	state     string
+	err       string
+	backend   string
+	base      string
+	pid       int
+	restarts  int
+	tail      []string // last lines of llama-server's output
+	pin       string   // PinConfig, PinFirstUse or PinNone
+	pins      *Pins    // the digests of the last successful check
+	warns     []string // permission warnings of the last check
+	runWarns  []string // warnings of the running checks
+	apiKey    string   // the running llama-server's API key
+	sock      string   // the unix socket the running llama-server listens on ("" for TCP)
+	enginePID int      // llama-server's process once known: the only peer the node talks to on the socket
+	helper    bool     // llama-server runs through the start helper
+	landlock  string   // what the start helper reported about Landlock (LandlockYes/LandlockNo line)
+	sbox      *SandboxStatus
 }
 
 // socketHost is the host name of requests to llama-server's unix socket (the client dials the socket for it).
@@ -91,12 +96,12 @@ func New(c Config, log *slog.Logger) *Server {
 			return dial.DialContext(ctx, network, addr)
 		}
 		s.mu.Lock()
-		sock := s.sock
+		sock, want := s.sock, s.enginePID
 		s.mu.Unlock()
 		if sock == "" {
 			return nil, errors.New("llama-server is not listening on a unix socket")
 		}
-		return dial.DialContext(ctx, "unix", sock)
+		return dialEngine(ctx, dial, sock, want)
 	}
 	s.client = &http.Client{Transport: tr}
 	return s
@@ -133,6 +138,15 @@ func (s *Server) Status() Status {
 	}
 	if s.sbox != nil {
 		c := *s.sbox
+		c.Active, c.Missing = slices.Clone(c.Active), slices.Clone(c.Missing)
+		switch l := s.landlock; {
+		case strings.HasPrefix(l, LandlockYes):
+			c.Active = append(c.Active, "executes only llama-server (Landlock ABI "+strings.TrimPrefix(l, LandlockYes)+", applied by the start helper)")
+		case strings.HasPrefix(l, LandlockNo):
+			c.Missing = append(c.Missing, "exec allow-list: "+strings.TrimPrefix(l, LandlockNo))
+		case sandboxGOOS == "linux" && c.Kind != KindNone && s.state == StateLoaded:
+			c.Missing = append(c.Missing, "exec allow-list: the start helper did not report Landlock")
+		}
 		st.Sandbox = &c
 	}
 	if s.URL == "" {
@@ -361,12 +375,12 @@ func (s *Server) prepare() (*launch, error) {
 		}
 		return filepath.EvalSymlinks(d) // a sandbox matches real paths (macOS: /var is /private/var)
 	}
-	cfgDir, err := fresh("llama-config")
+	cfgDir, err := fresh("llama-config-" + s.ID) // one per model: engines never share writable directories
 	if err != nil {
 		l.clean()
 		return nil, err
 	}
-	dataDir, err := fresh("llama-data")
+	dataDir, err := fresh("llama-data-" + s.ID)
 	if err != nil {
 		l.clean()
 		return nil, err
@@ -444,11 +458,16 @@ func (s *Server) process(ctx context.Context) error {
 		}
 	}
 	plan := sandboxPlan{Bin: l.bin, Args: args, Dir: filepath.Dir(l.bin), Write: l.write, Socket: l.sock, Port: port,
-		CPUOnly: s.GPULayers != nil && *s.GPULayers == 0, Hide: hiddenDirs(s.NodeDirs...), MemoryMB: s.engineMemoryMB()}
+		CPUOnly: s.GPULayers != nil && *s.GPULayers == 0, Hide: hiddenDirs(s.NodeDirs...), MemoryMB: s.engineMemoryMB(s.NodeMemMB)}
 	if sandboxGOOS == "linux" {
-		plan.Devices, plan.BindsTo = gpuDevices(), nodeUnit()
+		plan.Devices, plan.BindsTo, plan.Helper = gpuDevices(), nodeUnit(), execHelper()
+		if plan.Helper != "" {
+			plan.ReadFiles = append(plan.ReadFiles, plan.Helper)
+		}
 	}
-	plan.ReadFiles, plan.ReadDirs, plan.ListDirs = readSet(l.watch, l.bin, dedicatedDir)
+	var listed []string
+	listed, plan.ReadDirs, plan.ListDirs = readSet(l.watch, l.bin, dedicatedDir)
+	plan.ReadFiles = append(plan.ReadFiles, listed...)
 	sb, err := startSandbox(s, ctx, plan, l.env, l.base)
 	if err != nil {
 		return err
@@ -457,26 +476,34 @@ func (s *Server) process(ctx context.Context) error {
 	if sb.status.Kind == KindNone && s.sandboxMode() != SandboxOff {
 		s.Log.Warn("llama-server runs without a sandbox", "why", strings.Join(sb.status.Missing, "; "))
 	}
+	if sandboxGOOS == "linux" && !sb.scoped {
+		s.Log.Warn("llama-server has no memory cap of its own: no systemd user manager, it shares the node's cgroup")
+	}
 	pctx, stop := context.WithCancel(ctx)
 	defer stop()
 	var llamaPID atomic.Int64 // llama-server's own process (inside the sandbox), once found
 	cmd := exec.CommandContext(pctx, sb.argv[0], sb.argv[1:]...)
 	cmd.Cancel = func() error { return sb.stop(cmd, int(llamaPID.Load())) }
 	cmd.WaitDelay = 10 * time.Second
-	cmd.Env = l.env
-	if sb.status.Kind == KindSystemd { // systemd-run needs the user bus; llama-server gets l.env from its unit
-		cmd.Env = append(slices.Clone(l.env), userBusEnv()...)
-	}
+	cmd.Env = launchEnv(sb, l.env)
+	cmd.ExtraFiles = sb.files
 	cmd.Dir = filepath.Dir(l.bin) // ggml looks for backend plugins in the working directory too: the pinned one
 	out := &lineWriter{line: s.logLine}
 	cmd.Stdout, cmd.Stderr = out, out
 	sbs := sb.status
-	s.set(func() { s.tail, s.backend, s.runWarns, s.sbox = nil, "", nil, &sbs })
+	s.set(func() {
+		s.tail, s.backend, s.runWarns, s.sbox, s.landlock, s.enginePID, s.helper = nil, "", nil, &sbs, "", 0, plan.Helper != ""
+	})
 	if err := Changed(l.watch); err != nil { // a file or plugin directory changed since the check
 		return err
 	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("starting %s: %w", sb.argv[0], err)
+	}
+	if sb.status.Kind == KindNone || sb.status.Kind == KindSandboxExec { // llama-server runs as the started process
+		p := cmd.Process.Pid
+		llamaPID.Store(int64(p))
+		s.set(func() { s.enginePID = p })
 	}
 	watch, key, sock := l.watch, l.key, l.sock
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
@@ -499,8 +526,10 @@ func (s *Server) process(ctx context.Context) error {
 			}
 			if p := sb.pid(cmd); p > 0 {
 				llamaPID.Store(int64(p))
-				s.set(func() { s.pid = p })
-				writeRunFile(l.base, s.ID, p, l.bin, l.tmp)
+				s.set(func() { s.pid, s.enginePID = p, p })
+				if !sb.scoped { // a unit or scope is stopped by name
+					writeRunFile(l.base, s.ID, p, l.bin, l.tmp)
+				}
 				return p
 			}
 			if i >= 40 || ctx.Err() != nil {
@@ -531,7 +560,8 @@ func (s *Server) process(ctx context.Context) error {
 			}
 			return
 		}
-		ok, bad, failed := verifyRunning(pid, sb.status, hiddenProbes([]string{s.PinFile, KeyFile(l.base, s.ID), filepath.Join(l.base, "llm-"+s.ID+".env")}, plan))
+		ok, bad, failed := verifyRunning(pid, sb.status, plan, hiddenProbes([]string{s.PinFile, KeyFile(l.base, s.ID),
+			filepath.Join(l.base, "llm-"+s.ID+".env")}, s.NodeDirs, plan))
 		st := sb.status
 		st.Active = append(ok, slices.DeleteFunc(slices.Clone(st.Active), func(a string) bool { // a confirmed one replaces its "(set)"
 			return strings.HasSuffix(a, "(checked)") || slices.Contains(ok, strings.TrimSuffix(a, "(set)")+"(checked)")
@@ -570,6 +600,12 @@ func (s *Server) process(ctx context.Context) error {
 				checkDone <- verr
 				return
 			}
+			for _, d := range plan.ReadDirs { // shown whole only while it holds nothing but llama.cpp's files
+				if !dedicatedDir(d) {
+					checkDone <- &restartError{fmt.Errorf("%s now holds other files than llama.cpp's; restarting llama-server to show only its pinned files", d)}
+					return
+				}
+			}
 			err := Changed(watch)
 			if err == nil {
 				if pid := findPID(cctx); pid > 0 {
@@ -606,8 +642,9 @@ func (s *Server) process(ctx context.Context) error {
 		case err := <-checkDone:
 			checking = false
 			var re *RefusedError
+			var rs *restartError
 			switch {
-			case err != nil && errors.As(err, &re):
+			case err != nil && (errors.As(err, &re) || errors.As(err, &rs)):
 				halt()
 				return err
 			case err != nil && !loaded: // fail closed: what llama-server loaded is unknown
@@ -675,6 +712,12 @@ func (s *Server) logLine(l string) {
 	defer s.mu.Unlock()
 	if s.backend == "" {
 		s.backend = BackendFromLog(l)
+	}
+	if s.helper && (strings.HasPrefix(l, LandlockYes) || strings.HasPrefix(l, LandlockNo)) {
+		if s.landlock == "" { // the helper's line comes first; llama-server cannot print one before it
+			s.landlock = l
+		}
+		return
 	}
 	s.tail = append(s.tail, l)
 	if len(s.tail) > 8 {

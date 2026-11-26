@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,7 +28,19 @@ type sandboxed struct {
 	argv   []string // the command line to run; argv[0] is an absolute path
 	unit   string   // systemd: the transient service
 	bin    string
+	plan   sandboxPlan
+	scoped bool       // in a transient scope of its own (memory cap)
+	files  []*os.File // extra files for the command (fd 3, 4, …): bwrap's seccomp filter
 	clean  func()
+}
+
+// launchEnv is the environment of sb's command: llama-server's env, plus the user bus when systemd-run starts it
+// (a service gets env from its file; a scope passes it on, and the scope's env tool removes the bus again).
+func launchEnv(sb *sandboxed, env []string) []string {
+	if filepath.Base(sb.argv[0]) == "systemd-run" {
+		return append(slices.Clone(env), userBusEnv()...)
+	}
+	return env
 }
 
 // sandboxGOOS is runtime.GOOS; tests replace it.
@@ -66,8 +79,8 @@ func trustedTool(p string) bool {
 // host network), it returns a *RefusedError; with "auto" it returns KindNone and says why in Missing.
 func (s *Server) sandbox(ctx context.Context, p sandboxPlan, env []string, base string) (*sandboxed, error) {
 	mode := s.sandboxMode()
-	none := &sandboxed{status: SandboxStatus{Mode: mode, Kind: KindNone, Socket: p.Socket != ""}, argv: append([]string{p.Bin}, p.Args...),
-		bin: p.Bin, clean: func() {}}
+	none := &sandboxed{status: SandboxStatus{Mode: mode, Kind: KindNone, Socket: p.Socket != ""}, argv: engineArgv(p),
+		bin: p.Bin, plan: p, clean: func() {}}
 	if mode == SandboxOff {
 		none.status.Missing = []string{"sandbox off (config.json)"}
 		return s.inScope(ctx, p, none), nil
@@ -93,10 +106,19 @@ func (s *Server) sandbox(ctx context.Context, p sandboxPlan, env []string, base 
 			}
 			why = append(why, "systemd: "+err.Error())
 		}
-		sb, err := bwrapSandbox(ctx, p)
+		sb, err := bwrapSandbox(ctx, p, base)
+		if err == nil && mode == SandboxRequire && (!sb.plan.Seccomp || !sb.plan.NoUserns) {
+			sb.clean()
+			err = errors.New("no system call filter or no way to forbid user namespaces (bwrap 0.8+ needed), which \"require\" needs")
+		}
 		if err == nil {
 			sb.status.Mode = mode
-			return s.inScope(ctx, p, sb), nil
+			sb = s.inScope(ctx, p, sb)
+			if mode == SandboxRequire && !sb.scoped {
+				sb.clean()
+				return nil, refused("llm %s: sandbox \"require\": no systemd user manager, so llama-server would have no memory cap of its own", s.ID)
+			}
+			return sb, nil
 		}
 		why = append(why, "bwrap: "+err.Error())
 	case "darwin":
@@ -134,7 +156,7 @@ func (s *Server) inScope(ctx context.Context, p sandboxPlan, sb *sandboxed) *san
 	}
 	unit := "kinherd-llm-" + s.ID + ".scope"
 	stopUnit(sandboxTools("systemctl"), unit)
-	sb.argv = append([]string{run}, scopeArgv(p, unit, envTool, sb.argv)...)
+	sb.argv, sb.scoped = append([]string{run}, scopeArgv(p, unit, envTool, sb.argv)...), true
 	if sb.status.Kind == KindNone {
 		sb.status.Active = append(sb.status.Active, fmt.Sprintf("memory cap %d MB of its own scope (set)", p.MemoryMB))
 	} else {
@@ -224,7 +246,7 @@ func (s *Server) systemdSandbox(ctx context.Context, p sandboxPlan, env []string
 		return nil, errors.New("no /usr/bin/true for the start check")
 	}
 	probe := p
-	probe.Bin, probe.Args = tr, nil
+	probe.Bin, probe.Args, probe.Helper = tr, nil, ""
 	probeUnit := "kinherd-llm-probe-" + s.ID + ".service"
 	err := probeRun(ctx, append(childEnv(os.Environ()), userBusEnv()...), append([]string{um.run}, systemdRunArgv(probe, probeUnit, envFile, unset, props)...)...)
 	stopUnit(um.ctl, probeUnit)
@@ -233,7 +255,7 @@ func (s *Server) systemdSandbox(ctx context.Context, p sandboxPlan, env []string
 		return nil, fmt.Errorf("the sandboxed service does not start: %v", err)
 	}
 	return &sandboxed{status: SandboxStatus{Kind: KindSystemd, Socket: p.Socket != "", Active: active, Missing: missing},
-		argv: append([]string{um.run}, systemdRunArgv(p, unit, envFile, unset, props)...), unit: unit, bin: p.Bin,
+		argv: append([]string{um.run}, systemdRunArgv(p, unit, envFile, unset, props)...), unit: unit, bin: p.Bin, plan: p, scoped: true,
 		clean: func() { stopUnit(um.ctl, unit); os.Remove(envFile) }}, nil
 }
 
@@ -332,7 +354,7 @@ func hiddenDirs(extra ...string) []string {
 		h = slices.DeleteFunc(h, func(o string) bool { return within(o, d) })
 		h = append(h, d)
 	}
-	for _, d := range []string{"/mnt", "/media", "/srv", "/run/media"} {
+	for _, d := range []string{"/mnt", "/media", "/srv", "/run/media", "/var/snap"} {
 		add(d)
 	}
 	if home, err := os.UserHomeDir(); err == nil {
@@ -345,11 +367,10 @@ func hiddenDirs(extra ...string) []string {
 	return h
 }
 
-// gpuDevices are the GPU device nodes a bwrap sandbox keeps in its minimal /dev.
+// gpuDevices are the GPU device nodes a sandbox keeps in its private /dev, those that exist.
 func gpuDevices() []string {
-	d := []string{"/dev/dri", "/dev/kfd"}
 	m, _ := filepath.Glob("/dev/nvidia*")
-	return append(d, m...)
+	return slices.DeleteFunc(append([]string{"/dev/dri", "/dev/kfd"}, m...), func(d string) bool { return !exists(d) })
 }
 
 // userBusEnv are the variables systemd-run and systemctl need to reach the user manager.
@@ -365,7 +386,7 @@ func userBusEnv() []string {
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
-func bwrapSandbox(ctx context.Context, p sandboxPlan) (*sandboxed, error) {
+func bwrapSandbox(ctx context.Context, p sandboxPlan, base string) (*sandboxed, error) {
 	bw, tr := sandboxTools("bwrap"), sandboxTools("true")
 	if bw == "" {
 		return nil, errors.New("not installed (in /usr/bin, root-owned)")
@@ -373,15 +394,60 @@ func bwrapSandbox(ctx context.Context, p sandboxPlan) (*sandboxed, error) {
 	if tr == "" {
 		return nil, errors.New("no /usr/bin/true for the start check")
 	}
+	out, _ := exec.CommandContext(ctx, bw, "--version").Output()
+	p.NoUserns = bwrapAtLeast(string(out), 0, 8)
+	var filter *os.File
+	if prog, ok := seccompProgram(); ok {
+		f, err := os.CreateTemp(base, ".llm-seccomp-")
+		if err != nil {
+			return nil, err
+		}
+		os.Remove(f.Name()) // the open file is enough
+		if _, err := f.Write(prog); err != nil {
+			f.Close()
+			return nil, err
+		}
+		filter, p.Seccomp = f, true
+	}
+	rewound := func() []*os.File {
+		if filter == nil {
+			return nil
+		}
+		_, _ = filter.Seek(0, 0)
+		return []*os.File{filter}
+	}
+	closeFilter := func() {
+		if filter != nil {
+			filter.Close()
+		}
+	}
 	probe := p
-	probe.Bin, probe.Args = tr, nil
-	if err := probeRun(ctx, nil, append([]string{bw}, bwrapArgv(probe, homeDirs(), exists)...)...); err != nil {
-		return nil, fmt.Errorf("does not start: %v", err)
+	probe.Bin, probe.Args, probe.Helper = tr, nil, ""
+	pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	pc := exec.CommandContext(pctx, bw, bwrapArgv(probe, homeDirs(), exists)...)
+	pc.ExtraFiles = rewound()
+	if out, err := pc.CombinedOutput(); err != nil {
+		closeFilter()
+		return nil, fmt.Errorf("does not start: %v: %s", err, strings.TrimSpace(string(out)))
 	}
 	_, inScope := userManager(ctx)
 	active, missing := bwrapStatus(p, inScope == nil)
 	return &sandboxed{status: SandboxStatus{Kind: KindBwrap, Socket: p.Socket != "", Active: active, Missing: missing},
-		argv: append([]string{bw}, bwrapArgv(p, homeDirs(), exists)...), bin: p.Bin, clean: func() {}}, nil
+		argv: append([]string{bw}, bwrapArgv(p, homeDirs(), exists)...), bin: p.Bin, plan: p, files: rewound(), clean: closeFilter}, nil
+}
+
+// bwrapAtLeast reports whether `bwrap --version` output names version major.minor or later.
+func bwrapAtLeast(version string, major, minor int) bool {
+	f := strings.Fields(version)
+	if len(f) < 2 {
+		return false
+	}
+	var a, b int
+	if _, err := fmt.Sscanf(f[1], "%d.%d", &a, &b); err != nil {
+		return false
+	}
+	return a > major || (a == major && b >= minor)
 }
 
 // ---- macOS ----
@@ -406,7 +472,7 @@ func sandboxExec(ctx context.Context, p sandboxPlan, profileFile string) (*sandb
 	}
 	active, missing := sandboxExecStatus(p)
 	return &sandboxed{status: SandboxStatus{Kind: KindSandboxExec, Socket: p.Socket != "", Active: active, Missing: missing},
-		argv: append([]string{se, "-f", profileFile, p.Bin}, p.Args...), bin: p.Bin, clean: func() { os.Remove(profileFile) }}, nil
+		argv: append([]string{se, "-f", profileFile, p.Bin}, p.Args...), bin: p.Bin, plan: p, clean: func() { os.Remove(profileFile) }}, nil
 }
 
 // ---- the running process ----
@@ -512,18 +578,25 @@ var (
 
 // verifyLinux checks the running llama-server pid against what its sandbox should give it, from outside: its
 // namespaces differ from the node's, its flags (no new privileges, a system call filter, no capabilities), its
-// root file system is read-only, and the files in hidden (the node's key and pin files, entries of the home
-// directory) are not visible in its mount namespace. It returns the protections confirmed and those found
-// missing; failed are the missing ones that "require" refuses (namespaces, read-only root, a visible file).
-func verifyLinux(pid int, sb SandboxStatus, hidden []string) (active, missing, failed []string) {
+// root file system is read-only, its /dev holds only the API devices and the GPU nodes, its /dev/shm and
+// /dev/mqueue are not the host's, and the files in hidden (the node's files, entries of the home and hidden
+// directories, /run's sockets) are not visible in its mount namespace. It returns the protections confirmed and
+// those found missing; failed are the missing ones that "require" refuses: every gap the check finds, except a
+// shared network namespace for a TCP llama-server (which "require" refuses before the start).
+func verifyLinux(pid int, sb SandboxStatus, p sandboxPlan, hidden []string) (active, missing, failed []string) {
 	proc := fmt.Sprintf("/proc/%d", pid)
+	gap := func(m string, fatal bool) {
+		missing = append(missing, m)
+		if fatal {
+			failed = append(failed, m)
+		}
+	}
 	for _, n := range nsNames {
 		mine, err1 := os.Readlink("/proc/self/ns/" + n)
 		its, err2 := os.Readlink(proc + "/ns/" + n)
 		switch {
 		case err1 != nil || err2 != nil:
-			m := fmt.Sprintf("own %s namespace: cannot be checked (%v)", n, errors.Join(err1, err2))
-			missing, failed = append(missing, m), append(failed, m)
+			gap(fmt.Sprintf("own %s namespace: cannot be checked (%v)", n, errors.Join(err1, err2)), true)
 		case mine != its:
 			label := "own " + n + " namespace (checked)"
 			if n == "net" {
@@ -531,48 +604,87 @@ func verifyLinux(pid int, sb SandboxStatus, hidden []string) (active, missing, f
 			}
 			active = append(active, label)
 		default:
-			m := "own " + n + " namespace: not separate from the node's"
-			missing = append(missing, m)
-			if n == "user" || n == "mnt" || n == "pid" || (n == "net" && sb.Socket) {
-				failed = append(failed, m)
-			}
+			gap("own "+n+" namespace: not separate from the node's", n != "net" || sb.Socket)
 		}
 	}
-	if b, err := os.ReadFile(proc + "/status"); err == nil {
-		f := map[string]string{}
-		for _, l := range strings.Split(string(b), "\n") {
-			if k, v, ok := strings.Cut(l, ":"); ok {
-				f[k] = strings.TrimSpace(v)
-			}
+	b, err := os.ReadFile(proc + "/status")
+	f := map[string]string{}
+	for _, l := range strings.Split(string(b), "\n") {
+		if k, v, ok := strings.Cut(l, ":"); ok {
+			f[k] = strings.TrimSpace(v)
 		}
-		for _, x := range []struct{ key, want, label string }{{"NoNewPrivs", "1", "no new privileges"},
-			{"Seccomp", "2", "system call filter"}, {"CapEff", "0000000000000000", "no capabilities"}} {
-			if f[x.key] == x.want {
-				active = append(active, x.label+" (checked)")
-			} else if x.key != "Seccomp" || sb.Kind == KindSystemd {
-				missing = append(missing, fmt.Sprintf("%s: %s is %q", x.label, x.key, f[x.key]))
-			}
+	}
+	if err != nil {
+		gap("flags: "+proc+"/status cannot be read: "+err.Error(), true)
+	}
+	for _, x := range []struct{ key, want, label string }{{"NoNewPrivs", "1", "no new privileges"},
+		{"Seccomp", "2", "system call filter"}, {"CapEff", "0000000000000000", "no capabilities"}} {
+		switch {
+		case err != nil:
+		case f[x.key] == x.want:
+			active = append(active, x.label+" (checked)")
+		default:
+			gap(fmt.Sprintf("%s: %s is %q", x.label, x.key, f[x.key]), true)
 		}
 	}
 	if rootReadOnly(proc + "/mountinfo") {
 		active = append(active, "file system read-only (checked)")
 	} else {
-		m := "file system read-only: its root is mounted writable"
-		missing, failed = append(missing, m), append(failed, m)
+		gap("file system read-only: its root is mounted writable", true)
+	}
+	// /dev: nothing of the host's but the API devices and the GPU nodes; private shm and mqueue
+	devOK := true
+	if ents, err := os.ReadDir("/dev"); err == nil {
+		for _, e := range ents {
+			d := "/dev/" + e.Name()
+			if apiDevices[e.Name()] || slices.ContainsFunc(p.Devices, func(g string) bool { return within(d, g) || within(g, d) }) {
+				continue
+			}
+			if _, err := os.Lstat(proc + "/root" + d); err == nil {
+				gap(d+" is visible to llama-server", true)
+				devOK = false
+			}
+		}
+	}
+	if pts, _ := filepath.Glob("/dev/pts/[0-9]*"); len(pts) > 0 {
+		for _, t := range pts {
+			if _, err := os.Lstat(proc + "/root" + t); err == nil {
+				gap(t+" (a terminal) is visible to llama-server", true)
+				devOK = false
+			}
+		}
+	}
+	if devOK {
+		active = append(active, "devices: only the API devices and the GPU nodes (checked)")
+	}
+	for _, d := range []string{"/dev/shm", "/dev/mqueue"} {
+		host, err := os.Stat(d)
+		if err != nil {
+			continue
+		}
+		if its, err := os.Stat(proc + "/root" + d); err == nil && os.SameFile(host, its) {
+			gap(d+" is the host's", true)
+		} else if err == nil {
+			active = append(active, "private "+d+" (checked)")
+		}
 	}
 	visible := 0
 	for _, h := range hidden {
 		if _, err := os.Lstat(proc + "/root" + h); err == nil {
-			m := h + " is visible to llama-server"
-			missing, failed = append(missing, m), append(failed, m)
+			gap(h+" is visible to llama-server", true)
 			visible++
 		}
 	}
 	if visible == 0 && len(hidden) > 0 {
-		active = append(active, "home directory and the node's files hidden (checked)")
+		active = append(active, "home directory, /run and the node's files hidden (checked)")
 	}
 	return active, missing, failed
 }
+
+// apiDevices are the /dev entries every sandbox may have (systemd's PrivateDevices=, bwrap's --dev).
+var apiDevices = map[string]bool{"null": true, "zero": true, "full": true, "random": true, "urandom": true, "tty": true,
+	"ptmx": true, "pts": true, "shm": true, "mqueue": true, "fd": true, "stdin": true, "stdout": true, "stderr": true,
+	"core": true, "hugepages": true, "log": true, "char": true}
 
 // rootReadOnly reports whether the "/" mount in mountinfo is read-only.
 func rootReadOnly(mountinfo string) bool {
@@ -590,45 +702,90 @@ func rootReadOnly(mountinfo string) bool {
 	return ro
 }
 
-// hiddenProbes are paths a sandboxed llama-server must not see: the node's files (pins, the API key) and a few
-// entries of the home directory that are not on the way to a path it may see.
-func hiddenProbes(nodeFiles []string, p sandboxPlan) []string {
+// hiddenProbes are paths a sandboxed llama-server must not see: the node's files (pins, the API key, the env
+// file) and a few files of each of its directories (nodeDirs: config.json, the identity, …), entries of the home
+// directory and of every hidden directory that are not on the way to a path it may see, /run/user/<uid>, and
+// /run's system sockets (D-Bus, systemd, docker).
+func hiddenProbes(nodeFiles, nodeDirs []string, p sandboxPlan) []string {
+	seen := append(append(append(append(slices.Clone(p.ReadFiles), p.ReadDirs...), p.Write...), p.Dir), p.Devices...)
+	seen = slices.DeleteFunc(seen, func(s string) bool { return s == "" })
+	onPath := func(h string) bool {
+		return slices.ContainsFunc(seen, func(s string) bool { return within(s, h) || within(h, s) })
+	}
 	var out []string
-	for _, f := range nodeFiles {
-		if f != "" && exists(f) {
+	add := func(f string) {
+		if f != "" && exists(f) && !onPath(f) && !slices.Contains(out, f) {
 			out = append(out, f)
 		}
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return out
+	for _, f := range nodeFiles {
+		add(f)
 	}
-	home, _ = filepath.EvalSymlinks(home)
-	ents, _ := os.ReadDir(home)
-	seen := append(append(append(slices.Clone(p.ReadFiles), p.ReadDirs...), p.Write...), p.Dir)
-	n := 0
-	for _, e := range ents {
-		h := filepath.Join(home, e.Name())
-		if n >= 3 || slices.ContainsFunc(seen, func(s string) bool { return within(s, h) }) {
-			continue
+	entries := func(dir string, n int) {
+		ents, _ := os.ReadDir(dir)
+		for _, e := range ents {
+			if n == 0 {
+				return
+			}
+			if h := filepath.Join(dir, e.Name()); !onPath(h) {
+				add(h)
+				n--
+			}
 		}
-		out, n = append(out, h), n+1
+	}
+	for _, d := range nodeDirs {
+		entries(d, 4)
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if real, err := filepath.EvalSymlinks(home); err == nil {
+			entries(real, 3)
+		}
+	}
+	for _, h := range p.Hide {
+		entries(h, 2)
+	}
+	add(fmt.Sprintf("/run/user/%d", os.Getuid()))
+	for _, f := range []string{"/run/dbus", "/run/systemd", "/run/docker.sock", "/var/run/docker.sock", "/var/snap/lxd"} {
+		add(f)
 	}
 	return out
 }
 
 // ---- a llama-server left by a node that was killed ----
 
-// runFile records the running llama-server (pid, executable, a temporary directory) in the state directory, so
-// the next start can stop one a killed node left behind (macOS and unsandboxed Linux have no parent-death signal).
+// runFile records a running llama-server that no systemd unit or scope holds (pid, executable, start time, a
+// temporary directory) in the state directory, so the next start can stop one a killed node left behind (macOS
+// and unsandboxed or bwrap-only Linux have no parent-death signal for it). Units and scopes are stopped by name.
 func runFile(base, id string) string { return filepath.Join(base, "llm-"+id+".run") }
 
 func writeRunFile(base, id string, pid int, bin, tmp string) {
-	_ = WritePrivate(runFile(base, id), []byte(fmt.Sprintf("%d\n%s\n%s\n", pid, bin, tmp)))
+	_ = WritePrivate(runFile(base, id), []byte(fmt.Sprintf("%d\n%s\n%s\n%s\n", pid, bin, tmp, startStamp(pid))))
+}
+
+// startStamp identifies process pid's start: its start time (Linux: /proc/<pid>/stat field 22 and the boot id;
+// macOS: ps lstart). A reused pid has another one.
+func startStamp(pid int) string {
+	if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
+		i := bytes.LastIndexByte(b, ')')
+		f := strings.Fields(string(b[i+1:]))
+		boot, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
+		if len(f) > 19 {
+			return f[19] + "@" + strings.TrimSpace(string(boot))
+		}
+		return ""
+	}
+	if sandboxGOOS != "darwin" {
+		return ""
+	}
+	out, err := exec.Command("/bin/ps", "-o", "lstart=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.Join(strings.Fields(string(out)), " ")
 }
 
 // stopLeftover stops the llama-server a previous node recorded, when that process still runs the recorded
-// executable, and removes its temporary directory.
+// executable and has the recorded start time, and removes its temporary directory.
 func stopLeftover(base, id string) {
 	b, err := os.ReadFile(runFile(base, id))
 	if err != nil {
@@ -636,11 +793,11 @@ func stopLeftover(base, id string) {
 	}
 	defer os.Remove(runFile(base, id))
 	l := strings.Split(string(b), "\n")
-	if len(l) < 3 {
+	if len(l) < 4 {
 		return
 	}
 	pid, _ := strconv.Atoi(l[0])
-	if pid > 1 && l[1] != "" && runsExecutable(pid, l[1]) {
+	if pid > 1 && l[1] != "" && l[3] != "" && runsExecutable(pid, l[1]) && startStamp(pid) == l[3] {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 	}
 	if tmp := l[2]; tmp != "" && strings.HasPrefix(filepath.Base(tmp), "kn-llm-") {
@@ -666,6 +823,52 @@ func runsExecutable(pid int, bin string) bool {
 	}
 	fi, err := os.Stat(strings.TrimSpace(string(out)))
 	return err == nil && os.SameFile(fi, want)
+}
+
+// restartError stops llama-server so it starts again (with backoff) under a new plan.
+type restartError struct{ error }
+
+// execHelper is the start helper (this program, `kinherd-node llm-exec`), as a real path; "" when it cannot be
+// found. Tests replace it.
+var execHelper = func() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if exe, err = filepath.EvalSymlinks(exe); err != nil {
+		return ""
+	}
+	return exe
+}
+
+// dialEngine connects to llama-server's socket: it must be a socket of this user, not a symlink (llama-server
+// can write its directory), and the peer must be llama-server's process once it is known (want), else a process
+// of this user.
+func dialEngine(ctx context.Context, d *net.Dialer, sock string, want int) (net.Conn, error) {
+	fi, err := os.Lstat(sock)
+	if err != nil {
+		return nil, err
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); fi.Mode()&os.ModeSocket == 0 || !ok || int(st.Uid) != os.Getuid() {
+		return nil, fmt.Errorf("%s is not llama-server's socket", sock)
+	}
+	c, err := d.DialContext(ctx, "unix", sock)
+	if err != nil {
+		return nil, err
+	}
+	pid, uid, err := peerPID(c)
+	switch {
+	case err != nil:
+		c.Close()
+		return nil, fmt.Errorf("the peer of %s: %v", sock, err)
+	case want > 0 && pid != want:
+		c.Close()
+		return nil, fmt.Errorf("%s is served by process %d, not llama-server (%d)", sock, pid, want)
+	case uid != os.Getuid():
+		c.Close()
+		return nil, fmt.Errorf("%s is served by another user (%d)", sock, uid)
+	}
+	return c, nil
 }
 
 // socketCapable is socketSupport; tests replace it.

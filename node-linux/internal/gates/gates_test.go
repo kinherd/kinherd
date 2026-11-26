@@ -268,3 +268,16 @@ func TestLaunchSHA256(t *testing.T) {
 		t.Fatal(h, err)
 	}
 }
+
+// The proof record says whether the node checked the engine's sandbox and what was missing.
+func TestRecordSandboxFields(t *testing.T) {
+	b, err := json.Marshal(Record{Sandbox: "systemd", SandboxChecked: true, SandboxMissing: []string{"x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"sandbox":"systemd"`, `"sandboxChecked":true`, `"sandboxMissing":["x"]`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("%s lacks %s", b, want)
+		}
+	}
+}

@@ -16,6 +16,9 @@ func TestUnitFor(t *testing.T) {
 	if !strings.Contains(llm, "MemoryHigh=426M\n") || !strings.Contains(llm, "MemoryMax=512M\n") || strings.Contains(llm, "1536M") {
 		t.Fatalf("llm unit:\n%s", llm)
 	}
+	if !strings.Contains(llm, "MemoryLow=256M\n") || strings.Contains(plain, "MemoryLow") {
+		t.Fatalf("MemoryLow:\n%s", llm)
+	}
 	if u := UnitFor("/bin/kinherd-node", true, 2048); !strings.Contains(u, "MemoryMax=2048M\n") {
 		t.Fatalf("nodeMemoryMaxMB 2048:\n%s", u)
 	}

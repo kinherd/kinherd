@@ -5,6 +5,7 @@ package server
 import (
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -63,8 +64,10 @@ func TestAccountCreditsPageShowsOnlyTheOwnersData(t *testing.T) {
 			t.Errorf("page lacks %q", want)
 		}
 	}
+	// random 64-hex tokens (CSRF) contain "777" now and then; drop them before looking for leaks
+	scrubbed := regexp.MustCompile(`[0-9a-f]{64}`).ReplaceAllString(body, "")
 	for _, leak := range []string{"777", "bobs-private-model", "counterparty", "Counterparty", "private beta"} {
-		if strings.Contains(body, leak) {
+		if strings.Contains(scrubbed, leak) {
 			t.Errorf("page leaks %q", leak)
 		}
 	}

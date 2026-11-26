@@ -54,6 +54,7 @@ public final class ChatHost implements ChatModels {
     private final ExecutorService loader = Executors.newSingleThreadExecutor(r -> daemon(r, "chat-load"));
     private final ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor(r -> daemon(r, "chat-timeout"));
     private volatile LocalChatEndpoint endpoint;
+    private volatile String endpointProblem;
     private volatile boolean closed;
 
     /** Reflective entry point of {@link ChatModels#create}: loads the engines and starts the on-device endpoint. */
@@ -67,12 +68,14 @@ public final class ChatHost implements ChatModels {
             };
         });
         h.load();
+        if (h.slots.isEmpty()) return h; // no chat package: no endpoint
         try {
             h.endpoint = LocalChatEndpoint.start(h, opts.endpointPort, opts.privateDir);
-            log.line("chat: on-device endpoint on http://127.0.0.1:" + opts.endpointPort + "/v1 (bearer token in "
+            log.line("chat: on-device endpoint on http://127.0.0.1:" + opts.endpointPort + "/v1 (new bearer token in "
                     + LocalChatEndpoint.TOKEN_FILE + ")");
         } catch (IOException e) {
-            log.line("chat: on-device endpoint not started: " + e.getMessage());
+            h.endpointProblem = "chat endpoint: " + e.getMessage() + " (not started; its token file was removed)";
+            log.line(h.endpointProblem);
         }
         return h;
     }
@@ -123,6 +126,8 @@ public final class ChatHost implements ChatModels {
     /** Hub jobs waiting for the engine (tests). */
     int waiting() { return waiting.get(); }
 
+    @Override public String endpointProblem() { return endpointProblem; }
+
     @Override public boolean has(String id) { return id != null && slots.containsKey(id); }
 
     @Override public JSONArray models() {
@@ -153,6 +158,7 @@ public final class ChatHost implements ChatModels {
         String req;
         try { req = ChatRequest.engineBody(body, id, s.cfg.maxTokens); }
         catch (LlamaException e) { return error(e.status, e.code, e.getMessage(), 0); }
+        catch (StackOverflowError e) { return error(400, "bad_request", "body too deeply nested", 0); }
         boolean got = engineLock.tryAcquire();
         if (!got && queue) {
             if (waiting.incrementAndGet() > opts.queueSize) {

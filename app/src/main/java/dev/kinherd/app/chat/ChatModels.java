@@ -12,7 +12,7 @@ import java.util.List;
 
 /**
  * The node's chat (GGUF) models: run by the llama.cpp engine of the phone build ({@code litert2}), off unless
- * gateway.conf (or a recipe) sets {@code "chatEngine": true}. The TV build ({@code nnapi}) has no implementation:
+ * the owner's gateway.conf sets {@code "chatEngine": true} (a recipe cannot). The TV build ({@code nnapi}) has no implementation:
  * {@link #create} returns null there and chat packages stay unloaded.
  */
 public interface ChatModels {
@@ -55,6 +55,12 @@ public interface ChatModels {
 
     /** Runs one OpenAI chat completion body the hub relayed (blocking, no streaming). */
     Result run(String id, byte[] body);
+
+    /**
+     * Why the on-device endpoint is not running (e.g. "chat endpoint: port 8089 in use"; its token file is then
+     * removed), or null when it runs.
+     */
+    String endpointProblem();
 
     /** Stops the endpoint and frees the engines. */
     void close();

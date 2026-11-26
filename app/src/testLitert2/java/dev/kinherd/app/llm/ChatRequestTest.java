@@ -88,6 +88,25 @@ public class ChatRequestTest {
         bad("{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"logprobs\":true}", "logprobs");
     }
 
+    @Test public void boundsNestingStopsFormatsAndTools() throws Exception {
+        String deep = "[".repeat(40) + "]".repeat(40);
+        bad("{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"x\":" + deep + "}", "nested deeper than 32");
+        bad("{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"x\":" + "[".repeat(100000) + "}", "nested deeper");
+        // brackets inside strings do not count
+        map("{\"messages\":[{\"role\":\"user\",\"content\":\"" + "[{".repeat(100) + "\\\"]\"}]}", 64);
+        String msg = "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],";
+        bad(msg + "\"stop\":[\"a\",\"b\",\"c\",\"d\",\"e\"]}", "stop: at most 4 strings");
+        bad(msg + "\"stop\":\"" + "x".repeat(257) + "\"}", "stop: at most 256 characters");
+        bad(msg + "\"stop\":[\"" + "x".repeat(257) + "\"]}", "stop[0]: at most 256");
+        bad(msg + "\"stop\":[5]}", "stop[0]: must be a string");
+        bad(msg + "\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"schema\":{\"description\":\"" + "x".repeat(70000) + "\"}}}}", "response_format: larger than");
+        bad(msg + "\"response_format\":\"json\"}", "response_format: must be an object");
+        StringBuilder tools = new StringBuilder("[");
+        for (int i = 0; i < 129; i++) tools.append(i == 0 ? "" : ",").append("{\"type\":\"function\",\"function\":{\"name\":\"f").append(i).append("\"}}");
+        bad(msg + "\"tools\":" + tools + "]}", "tools: at most 128");
+        assertEquals(4, map(msg + "\"stop\":[\"a\",\"b\",\"c\",\"d\"]}", 64).getJSONArray("stop").length());
+    }
+
     @Test public void usageForTheResultFrame() {
         JSONObject u = ChatRequest.usage("{\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,\"total_tokens\":15}}");
         assertEquals(12, u.optInt("input_tokens"));

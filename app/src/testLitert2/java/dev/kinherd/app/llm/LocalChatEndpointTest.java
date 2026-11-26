@@ -45,7 +45,7 @@ public class LocalChatEndpointTest {
         host = new ChatHost(List.of(ChatHostTest.pkg(ChatPackageTest.chat())), new ChatModels.Options(1, 0, tmp.getRoot(), 60), s -> {}, (p, c) -> engine);
         host.load();
         host.awaitLoaded(5000);
-        token = LocalChatEndpoint.token(tmp.getRoot());
+        token = LocalChatEndpoint.newToken();
         ep = new LocalChatEndpoint(host, 0, token);
     }
 
@@ -61,14 +61,68 @@ public class LocalChatEndpointTest {
 
     static final String CHAT = "{\"model\":\"gemma-4-e4b-it\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}";
 
-    @Test public void tokenIsRandomPerInstallAndKept() throws Exception {
-        assertTrue(token.matches("[0-9a-f]{64}"));
-        assertEquals(token, LocalChatEndpoint.token(tmp.getRoot()));
+    static int freePort() throws Exception { try (ServerSocket s = new ServerSocket(0)) { return s.getLocalPort(); } }
+
+    @Test public void tokenRotatesOnEveryStartAndGoesWhenThePortIsTaken() throws Exception {
+        int port = freePort();
+        LocalChatEndpoint a = LocalChatEndpoint.start(host, port, tmp.getRoot());
+        String t1 = LocalChatEndpoint.readToken(tmp.getRoot());
+        a.stop();
+        LocalChatEndpoint b = LocalChatEndpoint.start(host, port, tmp.getRoot());
+        String t2 = LocalChatEndpoint.readToken(tmp.getRoot());
+        b.stop();
+        assertTrue(t1.matches("[0-9a-f]{64}"));
+        assertNotEquals("a new token on every start", t1, t2);
         File f = new File(tmp.getRoot(), LocalChatEndpoint.TOKEN_FILE);
-        assertEquals(token, new String(Files.readAllBytes(f.toPath()), StandardCharsets.US_ASCII).trim());
-        TemporaryFolder other = new TemporaryFolder(); other.create();
-        assertNotEquals(token, LocalChatEndpoint.token(other.getRoot()));
-        other.delete();
+        assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(f.toPath())));
+        try (ServerSocket squatter = new ServerSocket(port, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
+            try {
+                LocalChatEndpoint.start(host, port, tmp.getRoot()).stop();
+                org.junit.Assert.fail("started on a taken port");
+            } catch (java.io.IOException e) {
+                assertEquals("port " + port + " in use", e.getMessage());
+            }
+            assertTrue("the old token is not left for the squatter", !f.exists());
+        }
+    }
+
+    @Test public void boundedConnectionsAndAReadDeadline() throws Exception {
+        int port = freePort();
+        LocalChatEndpoint live = new LocalChatEndpoint(host, port, token, 2, 300);
+        live.start(5000, true);
+        List<java.net.Socket> idle = new java.util.ArrayList<>();
+        try {
+            for (int i = 0; i < 2; i++) {
+                java.net.Socket s = new java.net.Socket("127.0.0.1", port);
+                s.getOutputStream().write("GET /v1/models HTTP/1.1\r\n".getBytes(StandardCharsets.US_ASCII)); // headers never finish
+                idle.add(s);
+            }
+            long end = System.currentTimeMillis() + 2000;
+            while (live.runner.open() < 2 && System.currentTimeMillis() < end) Thread.sleep(5);
+            assertEquals(2, live.runner.open());
+            try (java.net.Socket third = new java.net.Socket("127.0.0.1", port)) {
+                third.setSoTimeout(2000);
+                assertEquals("a connection beyond the cap is closed at once", -1, third.getInputStream().read());
+            }
+            for (java.net.Socket s : idle) {
+                s.setSoTimeout(3000);
+                long t0 = System.currentTimeMillis();
+                int r;
+                try { r = s.getInputStream().read(); } catch (java.net.SocketException reset) { r = -1; }
+                assertEquals("a slow request is closed at the deadline", -1, r);
+                assertTrue(System.currentTimeMillis() - t0 < 2500);
+            }
+            end = System.currentTimeMillis() + 2000;
+            while (live.runner.open() > 0 && System.currentTimeMillis() < end) Thread.sleep(5);
+            assertEquals(0, live.runner.open());
+            // and a normal request still gets through afterwards
+            HttpURLConnection c = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/v1/models").openConnection();
+            c.setRequestProperty("Authorization", "Bearer " + token);
+            assertEquals(200, c.getResponseCode());
+        } finally {
+            for (java.net.Socket s : idle) s.close();
+            live.stop();
+        }
     }
 
     @Test public void refusesWithoutOrWithAWrongToken() throws Exception {

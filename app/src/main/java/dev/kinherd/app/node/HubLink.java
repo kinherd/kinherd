@@ -751,7 +751,7 @@ public final class HubLink {
         try {
             a = dev.kinherd.app.sealing.Sealing.isContentType(r.contentType) ? runSealed(r, hn, path)
                     : backend.run(hn, r.model, r.contentType, r.body, path, r.otherOwner);
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | StackOverflowError e) { // a hostile body (deeply nested chat JSON) never kills the node
             a = new Answer(500, null);
         }
         String frame = a.json == null ? NodeProtocol.error(r.id, 500, "internal", "job failed on the node")

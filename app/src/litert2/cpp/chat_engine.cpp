@@ -77,7 +77,7 @@ json diff_to_delta(const common_chat_msg_diff & diff) {
     return delta;
 }
 
-bool abort_cb(void * data) { return static_cast<std::atomic<bool> *>(data)->load(); }
+bool abort_cb(void * data) { return static_cast<const ChatEngine *>(data)->cancelled(); }
 
 } // namespace
 
@@ -120,7 +120,7 @@ std::unique_ptr<ChatEngine> ChatEngine::load(const std::string & path, const Eng
         e->kv_type_used_ = "f16";
     }
     if (!e->ctx_) throw EngineError(500, "unavailable", "cannot create the llama.cpp context");
-    llama_set_abort_callback(e->ctx_, abort_cb, &e->cancelled_);
+    llama_set_abort_callback(e->ctx_, abort_cb, e.get());
 
     try {
         e->tmpls_ = common_chat_templates_init(e->model_, "").release();
@@ -171,16 +171,17 @@ void ChatEngine::prefill(const std::vector<int32_t> & tokens) {
         if (rc != 0) {
             llama_memory_clear(mem, true);
             cached_.clear();
-            if (cancelled_.load()) throw EngineError(499, "cancelled", "cancelled");
+            if (cancelled()) throw EngineError(499, "cancelled", "cancelled");
             throw EngineError(500, "internal", "llama_decode failed on the prompt (" + std::to_string(rc) + ")");
         }
         cached_.insert(cached_.end(), tokens.begin() + (long) i, tokens.begin() + (long) (i + n));
     }
 }
 
-std::string ChatEngine::complete(const std::string & request_json, const ChunkSink * sink) {
+std::string ChatEngine::complete(const std::string & request_json, const ChunkSink * sink, int64_t ticket) {
     std::lock_guard<std::mutex> lock(run_mu_);
-    cancelled_.store(false);
+    ticket_.store(ticket);
+    if (cancelled()) throw EngineError(499, "cancelled", "cancelled"); // cancelled before it got here
     const auto t_start = std::chrono::steady_clock::now();
 
     json body;
@@ -277,7 +278,7 @@ std::string ChatEngine::complete(const std::string & request_json, const ChunkSi
         json c;
         c["id"] = id; c["object"] = "chat.completion.chunk"; c["created"] = created; c["model"] = model_name;
         c["choices"] = json::array({json{{"index", 0}, {"delta", delta}, {"finish_reason", finish}}});
-        if (!(*sink)(c.dump(-1, ' ', false, json::error_handler_t::replace))) cancelled_.store(true);
+        if (!(*sink)(c.dump(-1, ' ', false, json::error_handler_t::replace))) cancel(ticket);
     };
 
     // ---- prompt ----
@@ -300,7 +301,7 @@ std::string ChatEngine::complete(const std::string & request_json, const ChunkSi
     const int budget = std::min(max_tokens, n_ctx - (int) prompt.size());
     std::vector<int32_t> one(1);
     while (n_gen < budget) {
-        if (cancelled_.load()) throw EngineError(499, "cancelled", "cancelled");
+        if (cancelled()) throw EngineError(499, "cancelled", "cancelled");
         llama_token tok = common_sampler_sample(smpl.get(), ctx_, -1);
         common_sampler_accept(smpl.get(), tok, true);
         if (llama_vocab_is_eog(vocab, tok)) { finish = "stop"; break; }
@@ -340,12 +341,12 @@ std::string ChatEngine::complete(const std::string & request_json, const ChunkSi
         if (rc != 0) {
             llama_memory_clear(llama_get_memory(ctx_), true);
             cached_.clear();
-            if (cancelled_.load()) throw EngineError(499, "cancelled", "cancelled");
+            if (cancelled()) throw EngineError(499, "cancelled", "cancelled");
             throw EngineError(500, "internal", "llama_decode failed (" + std::to_string(rc) + ")");
         }
         cached_.push_back(tok);
     }
-    if (cancelled_.load()) throw EngineError(499, "cancelled", "cancelled");
+    if (cancelled()) throw EngineError(499, "cancelled", "cancelled");
     (void) fed;
 
     common_chat_msg msg;

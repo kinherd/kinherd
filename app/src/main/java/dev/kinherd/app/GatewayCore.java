@@ -505,9 +505,14 @@ final class GatewayCore {
             for (dev.kinherd.app.model.ModelPackage p : chats) notes.add("chat model " + p.id() + " not loaded: \"chatEngine\" is off");
             return null;
         }
+        if (chats.isEmpty()) { // no engine and no endpoint without a chat package
+            notes.add("\"chatEngine\" is on, but no chat package is installed");
+            return null;
+        }
         dev.kinherd.app.chat.ChatModels c = dev.kinherd.app.chat.ChatModels.create(chats,
                 new dev.kinherd.app.chat.ChatModels.Options(cfg.queueSize, cfg.chatEndpointPort, privateDir, CHAT_TIMEOUT_SECONDS), log::line);
         if (c == null) notes.add("\"chatEngine\": this build has no chat runtime (phone build only)");
+        else if (c.endpointProblem() != null) notes.add("chat engine: on (" + chats.size() + " model(s)); " + c.endpointProblem());
         else notes.add("chat engine: on (" + chats.size() + " model(s); on-device endpoint 127.0.0.1:" + cfg.chatEndpointPort + ")");
         return c;
     }

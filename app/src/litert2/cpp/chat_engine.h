@@ -5,6 +5,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -45,14 +46,21 @@ class ChatEngine {
     ~ChatEngine();
 
     /**
-     * Runs one OpenAI chat completion request (the body the hub relays: no stream fields). With a sink the answer
+     * Runs one OpenAI chat completion request, {@code ticket} being the caller's increasing request number (the body the hub relays: no stream fields). With a sink the answer
      * also goes out as chunks while it is generated. Returns the chat.completion object as JSON text. Throws
      * EngineError (status 400 for a bad request, 499 when cancelled, 500 for an engine failure).
      */
-    std::string complete(const std::string & request_json, const ChunkSink * sink);
+    std::string complete(const std::string & request_json, const ChunkSink * sink, int64_t ticket);
 
-    /** Stops the running request (from any thread); it ends with status 499. */
-    void cancel() { cancelled_.store(true); }
+    /**
+     * Cancels every request whose ticket is at most {@code upto} (from any thread), also one that has not reached
+     * the engine yet; it ends with status 499. Later tickets are not affected, so no flag has to be reset.
+     */
+    void cancel(int64_t upto) {
+        int64_t cur = cancel_upto_.load();
+        while (cur < upto && !cancel_upto_.compare_exchange_weak(cur, upto)) {}
+    }
+    bool cancelled() const { return ticket_.load() <= cancel_upto_.load(); }
 
     /** Model and engine facts as JSON text (context, KV type, threads, model description, llama.cpp version). */
     std::string info() const;
@@ -67,7 +75,8 @@ class ChatEngine {
     EngineConfig cfg_;
     std::string kv_type_used_;
     std::vector<int32_t> cached_;       // tokens in the KV cache (sequence 0), for prompt prefix reuse
-    std::atomic<bool> cancelled_{false};
+    std::atomic<int64_t> ticket_{0};        // ticket of the running request
+    std::atomic<int64_t> cancel_upto_{0};   // requests with a ticket up to this one are cancelled
     std::mutex run_mu_;                 // one request at a time
 };
 

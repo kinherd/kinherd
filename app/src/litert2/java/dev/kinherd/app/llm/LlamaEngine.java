@@ -54,9 +54,10 @@ public final class LlamaEngine implements Closeable {
     /** The JNI entry points (a seam so the Java side is testable on the JVM). */
     interface Native {
         long load(String path, int nCtx, int threads, int batch, String kvType, int maxTokens) throws LlamaException;
-        String complete(long h, String request, ChunkSink sink) throws LlamaException;
+        String complete(long h, String request, ChunkSink sink, long ticket) throws LlamaException;
         String info(long h);
-        void cancel(long h);
+        /** Cancels the requests with a ticket up to {@code upto}, also one that has not reached the engine yet. */
+        void cancel(long h, long upto);
         void free(long h);
     }
 
@@ -70,7 +71,8 @@ public final class LlamaEngine implements Closeable {
 
     private final Native nat;
     private long handle;
-    private int running; // complete() calls in native code; close() waits for them before it frees the engine
+    private int running; // native calls in flight; close() waits for them before it frees the engine
+    private long issued; // tickets handed to complete(); cancel() covers every ticket issued so far
 
     private LlamaEngine(Native nat, long handle) { this.nat = nat; this.handle = handle; }
 
@@ -105,29 +107,32 @@ public final class LlamaEngine implements Closeable {
      * engine refuses, 499 when cancelled, 500 when generation failed.
      */
     public String complete(String requestJson, ChunkSink sink) throws LlamaException {
-        long h;
+        long h, ticket;
         synchronized (this) {
-            if (handle == 0) throw new LlamaException(503, "unavailable", "chat engine closed");
-            h = handle;
-            running++;
+            h = enter();
+            ticket = ++issued;
         }
         try {
-            return nat.complete(h, requestJson, sink);
+            return nat.complete(h, requestJson, sink, ticket);
         } finally {
-            synchronized (this) { running--; notifyAll(); }
+            leave();
         }
     }
 
     /** Stops the running request from another thread; it then ends with status 499. */
-    public synchronized void cancel() { if (handle != 0) nat.cancel(handle); }
+    public synchronized void cancel() { if (handle != 0 && running > 0) nat.cancel(handle, issued); }
 
     /** Engine and model facts (JSON): llama.cpp version, model description, nCtx, kvType, threads, backend. */
-    public String info() throws LlamaException { return nat.info(live()); }
+    public String info() throws LlamaException {
+        long h;
+        synchronized (this) { h = enter(); }
+        try { return nat.info(h); } finally { leave(); }
+    }
 
     /** Cancels a running request, waits for it to return, then frees the model and context. */
     @Override public synchronized void close() {
         if (handle == 0) return;
-        nat.cancel(handle);
+        nat.cancel(handle, issued);
         boolean interrupted = false;
         while (running > 0) {
             try { wait(); } catch (InterruptedException e) { interrupted = true; }
@@ -137,10 +142,14 @@ public final class LlamaEngine implements Closeable {
         if (interrupted) Thread.currentThread().interrupt();
     }
 
-    private synchronized long live() throws LlamaException {
+    /** Holds the lock: the handle for a native call, counted in {@link #running} until {@link #leave}. */
+    private long enter() throws LlamaException {
         if (handle == 0) throw new LlamaException(503, "unavailable", "chat engine closed");
+        running++;
         return handle;
     }
+
+    private synchronized void leave() { running--; notifyAll(); }
 
     // ---- device and library ----
 
@@ -192,16 +201,18 @@ public final class LlamaEngine implements Closeable {
         @Override public long load(String path, int nCtx, int threads, int batch, String kvType, int maxTokens) throws LlamaException {
             return nativeLoad(path, nCtx, threads, batch, kvType, maxTokens);
         }
-        @Override public String complete(long h, String request, ChunkSink sink) throws LlamaException { return nativeComplete(h, request, sink); }
+        @Override public String complete(long h, String request, ChunkSink sink, long ticket) throws LlamaException {
+            return nativeComplete(h, request, sink, ticket);
+        }
         @Override public String info(long h) { return nativeInfo(h); }
-        @Override public void cancel(long h) { nativeCancel(h); }
+        @Override public void cancel(long h, long upto) { nativeCancel(h, upto); }
         @Override public void free(long h) { nativeFree(h); }
     };
 
     private static native String nativeVersion();
     private static native long nativeLoad(String path, int nCtx, int threads, int batch, String kvType, int maxTokens) throws LlamaException;
-    private static native String nativeComplete(long h, String request, ChunkSink sink) throws LlamaException;
+    private static native String nativeComplete(long h, String request, ChunkSink sink, long ticket) throws LlamaException;
     private static native String nativeInfo(long h);
-    private static native void nativeCancel(long h);
+    private static native void nativeCancel(long h, long upto);
     private static native void nativeFree(long h);
 }

@@ -45,6 +45,7 @@ public class ChatRoutingTest {
                 return new Result(200, "{\"object\":\"chat.completion\"}", new JSONObject().put("input_tokens", 5).put("output_tokens", 2), 0);
             } catch (Exception e) { throw new RuntimeException(e); }
         }
+        @Override public String endpointProblem() { return null; }
         @Override public void close() {}
     };
 

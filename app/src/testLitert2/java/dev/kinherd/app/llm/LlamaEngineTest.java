@@ -31,9 +31,10 @@ public class LlamaEngineTest {
             loaded.add(path + " ctx=" + nCtx + " t=" + threads + " b=" + batch + " kv=" + kvType + " max=" + maxTokens);
             return 42;
         }
-        @Override public String complete(long h, String request, LlamaEngine.ChunkSink sink) { return "{\"h\":" + h + "}"; }
+        final List<Long> tickets = new ArrayList<>(), cancels = new ArrayList<>();
+        @Override public String complete(long h, String request, LlamaEngine.ChunkSink sink, long ticket) { tickets.add(ticket); return "{\"h\":" + h + "}"; }
         @Override public String info(long h) { return "{}"; }
-        @Override public void cancel(long h) { cancelled++; }
+        @Override public void cancel(long h, long upto) { cancelled++; cancels.add(upto); }
         @Override public void free(long h) { freed++; }
     }
 
@@ -90,6 +91,19 @@ public class LlamaEngineTest {
         expect500(() -> LlamaEngine.open(f, good, new LlamaEngine.Config(4096, 64, 512, "q8_0", 4096), n, plainFiles()), "threads must be");
         expect500(() -> LlamaEngine.open(f, good, new LlamaEngine.Config(2048, 4, 512, "q8_0", 4096), n, plainFiles()), "maxTokens must be");
         assertTrue(n.loaded.isEmpty());
+    }
+
+    @Test public void ticketsIncreaseAndCloseCancelsEveryIssuedOne() throws Exception {
+        File f = gguf("GGUF");
+        FakeNative n = new FakeNative();
+        LlamaEngine e = LlamaEngine.open(f, GgufPin.sha256Hex(new FileInputStream(f)), LlamaEngine.Config.defaults(), n, plainFiles());
+        e.complete("{}", null);
+        e.complete("{}", null);
+        assertEquals(List.of(1L, 2L), n.tickets);
+        e.cancel(); // idle: nothing to cancel, so the next request is not hit
+        assertEquals(0, n.cancelled);
+        e.close();
+        assertEquals("close cancels up to the last issued ticket", List.of(2L), n.cancels);
     }
 
     @Test public void closedEngineRefusesRequests() throws Exception {

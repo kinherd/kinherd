@@ -72,7 +72,7 @@ public final class GatewayConfig {
     public final boolean direct;
     /**
      * Chat (GGUF) models on the phone build's llama.cpp engine and its on-device endpoint on 127.0.0.1
-     * ({@code "chatEngine"}, default false; a recipe may set it). Off: chat packages are installed but not loaded.
+     * ({@code "chatEngine"}, default false; the owner's gateway.conf only, never a recipe). Off: chat packages are installed but not loaded.
      */
     public final boolean chatEngine;
     /** Port of the on-device chat endpoint on 127.0.0.1 ({@code "chatEndpointPort"}, default 8089). */

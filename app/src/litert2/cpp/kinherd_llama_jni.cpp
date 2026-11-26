@@ -115,7 +115,7 @@ JNIEXPORT jstring JNICALL Java_dev_kinherd_app_llm_LlamaEngine_nativeInfo(JNIEnv
 }
 
 JNIEXPORT jstring JNICALL Java_dev_kinherd_app_llm_LlamaEngine_nativeComplete(JNIEnv * env, jclass, jlong h,
-        jstring request, jobject sink) {
+        jstring request, jobject sink, jlong ticket) {
     jmethodID on_chunk = nullptr;
     if (sink) {
         jclass cls = env->GetObjectClass(sink);
@@ -131,7 +131,7 @@ JNIEXPORT jstring JNICALL Java_dev_kinherd_app_llm_LlamaEngine_nativeComplete(JN
         return ok == JNI_TRUE;
     };
     try {
-        return jstr(env, engine(h)->complete(utf8(env, request), sink ? &cb : nullptr));
+        return jstr(env, engine(h)->complete(utf8(env, request), sink ? &cb : nullptr, (int64_t) ticket));
     } catch (const kinherd::EngineError & e) {
         throw_llama(env, e.status, e.code, e.what());
     } catch (const std::exception & e) {
@@ -140,8 +140,8 @@ JNIEXPORT jstring JNICALL Java_dev_kinherd_app_llm_LlamaEngine_nativeComplete(JN
     return nullptr;
 }
 
-JNIEXPORT void JNICALL Java_dev_kinherd_app_llm_LlamaEngine_nativeCancel(JNIEnv *, jclass, jlong h) {
-    engine(h)->cancel();
+JNIEXPORT void JNICALL Java_dev_kinherd_app_llm_LlamaEngine_nativeCancel(JNIEnv *, jclass, jlong h, jlong upto) {
+    engine(h)->cancel((int64_t) upto);
 }
 
 JNIEXPORT void JNICALL Java_dev_kinherd_app_llm_LlamaEngine_nativeFree(JNIEnv *, jclass, jlong h) {

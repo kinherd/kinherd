@@ -27,9 +27,13 @@ public final class ChatRequest {
             "top_k", "min_p", "presence_penalty", "frequency_penalty", "repeat_penalty", "seed", "stop", "response_format",
             "reasoning_effort");
     private static final Set<String> ROLES = Set.of("system", "developer", "user", "assistant", "tool");
+    /** Limits on what reaches the engine (also on the endpoint path, which the hub's own checks never see). */
+    static final int MAX_DEPTH = 32, MAX_STOPS = 4, MAX_STOP_CHARS = 256, MAX_TOOLS = 128;
+    static final int MAX_TOOLS_CHARS = 256 * 1024, MAX_FORMAT_CHARS = 64 * 1024;
 
     /** The engine body for {@code body} (UTF-8 JSON), or a 400 {@link LlamaException}. */
     public static String engineBody(byte[] body, String modelId, int maxTokensCap) throws LlamaException {
+        if (depth(body) > MAX_DEPTH) throw bad("body: JSON nested deeper than " + MAX_DEPTH + " levels");
         JSONObject in;
         try { in = new JSONObject(new String(body, StandardCharsets.UTF_8)); }
         catch (JSONException e) { throw bad("body must be a JSON object"); }
@@ -42,6 +46,7 @@ public final class ChatRequest {
                 String k = it.next();
                 if (PASSED.contains(k) && !in.isNull(k)) out.put(k, in.get(k));
             }
+            checkLimits(in);
             if (in.has("n") && !in.isNull("n") && in.optInt("n", 1) != 1) throw bad("n: only 1 is supported");
             if (in.optBoolean("logprobs", false)) throw bad("logprobs: not supported by this model");
             JSONObject kw = in.optJSONObject("chat_template_kwargs");
@@ -70,6 +75,48 @@ public final class ChatRequest {
             return new JSONObject().put("input_tokens", in).put("output_tokens", out);
         } catch (JSONException e) {
             return null;
+        }
+    }
+
+    /** Nesting depth of the JSON text (brackets outside strings), counted before any parser recurses into it. */
+    static int depth(byte[] b) {
+        int d = 0, max = 0;
+        boolean str = false, esc = false;
+        for (byte c : b) {
+            if (str) {
+                if (esc) esc = false;
+                else if (c == '\\') esc = true;
+                else if (c == '"') str = false;
+            } else if (c == '"') str = true;
+            else if (c == '{' || c == '[') { if (++d > max) max = d; }
+            else if (c == '}' || c == ']') d--;
+        }
+        return max;
+    }
+
+    private static void checkLimits(JSONObject in) throws LlamaException {
+        Object stop = in.opt("stop");
+        if (stop instanceof String) {
+            if (((String) stop).length() > MAX_STOP_CHARS) throw bad("stop: at most " + MAX_STOP_CHARS + " characters");
+        } else if (stop instanceof JSONArray) {
+            JSONArray a = (JSONArray) stop;
+            if (a.length() > MAX_STOPS) throw bad("stop: at most " + MAX_STOPS + " strings");
+            for (int i = 0; i < a.length(); i++) {
+                Object s = a.opt(i);
+                if (!(s instanceof String)) throw bad("stop[" + i + "]: must be a string");
+                if (((String) s).length() > MAX_STOP_CHARS) throw bad("stop[" + i + "]: at most " + MAX_STOP_CHARS + " characters");
+            }
+        } else if (stop != null && stop != JSONObject.NULL) throw bad("stop: must be a string or a list of strings");
+        Object rf = in.opt("response_format");
+        if (rf != null && rf != JSONObject.NULL) {
+            if (!(rf instanceof JSONObject)) throw bad("response_format: must be an object");
+            if (rf.toString().length() > MAX_FORMAT_CHARS) throw bad("response_format: larger than " + MAX_FORMAT_CHARS + " characters");
+        }
+        Object tools = in.opt("tools");
+        if (tools != null && tools != JSONObject.NULL) {
+            if (!(tools instanceof JSONArray)) throw bad("tools: must be a list");
+            if (((JSONArray) tools).length() > MAX_TOOLS) throw bad("tools: at most " + MAX_TOOLS);
+            if (tools.toString().length() > MAX_TOOLS_CHARS) throw bad("tools: larger than " + MAX_TOOLS_CHARS + " characters");
         }
     }
 

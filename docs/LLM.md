@@ -609,7 +609,10 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   Vulkan yet, always optimised (also in debug APKs).
 - **Pinning.** A model is opened only with its SHA-256 pin: the app hashes the file through an open descriptor and
   hands llama.cpp the same descriptor (`/proc/self/fd/N`), so a file swapped at the path after the check is never
-  loaded. A mismatch is refused before llama.cpp reads a byte.
+  loaded. A mismatch is refused before llama.cpp reads a byte. The guarantee holds at load time: llama.cpp maps the
+  file, so a change made to that same file while it is loaded is not detected until the next load. Packages pushed
+  into the app's external files directory (`…/files/models/`) can be rewritten by anyone with adb access; prefer
+  packages installed from the hub (app-internal storage).
 - **Settings.** The only knobs are `contextSize` (256-32768, default 4096), `threads` (1-8, default 4: the big
   cores), `batch` (32-2048, default 512), `kvType` (`q8_0` default, or `f16`; q8_0 turns flash attention on) and
   `maxTokens` (cap and default for one answer). A q8_0 KV cache the model cannot take falls back to f16, reported in
@@ -619,9 +622,10 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   `response_format`, `reasoning_effort`, `chat_template_kwargs.enable_thinking` and `max_tokens` /
   `max_completion_tokens` (capped) reach the engine. Images, audio, `n > 1` and `logprobs` are refused with 400;
   a prompt longer than the context is refused, not cut.
-- **Switch.** Off by default. `"chatEngine": true` in gateway.conf (or in a recipe's `node.config`) loads the
+- **Switch.** Off by default. `"chatEngine": true` in the owner's gateway.conf (a recipe cannot set it) loads the
   installed `chat` packages ([MODEL_PACKAGE.md](MODEL_PACKAGE.md#chat-packages)) and starts the on-device endpoint.
-  Without it, or on the TV build, chat packages stay installed and unloaded.
+  Without it, or on the TV build, chat packages stay installed and unloaded; with it but no chat package installed,
+  nothing starts.
 - **Hub jobs.** The node announces each chat model in hello / heartbeat (`task: "chat"`, backend `llama.cpp-cpu`,
   `state` loading / loaded / failed) without a package digest, so the hub offers it to its **owner only**; a job
   of another owner is refused (403). A `run` with `contentType: application/json` goes to the engine and the
@@ -630,11 +634,16 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   answer may take up to 600 s, then 504 `timeout`.
 - **On-device endpoint** (for `kinherd-node gates` and local tests). OpenAI-style `GET /v1/models` and
   `POST /v1/chat/completions` on **127.0.0.1:8089 only** (`chatEndpointPort`), never on the LAN. Every request needs
-  `Authorization: Bearer <token>`: a random token per install in the app's private storage,
-  `/data/data/dev.kinherd.app/files/chat-endpoint.token` (compared in constant time). Bodies at most 4 MiB, with a
-  Content-Length. One request at a time: while the engine answers anything else the endpoint says 503 `busy`
-  (Retry-After: 1). `"stream": true` is answered as server-sent events in one piece. From a computer with the phone on
-  USB (the token can be read with `run-as` only from a debuggable build, i.e. the debug APK):
+  `Authorization: Bearer <token>`: a new random token **every time the endpoint starts**, in the app's private
+  storage, `/data/data/dev.kinherd.app/files/chat-endpoint.token` (mode 0600, compared in constant time), so read it
+  fresh in each session. If the port is taken (another app listens on it) the endpoint does not start, the token
+  file is removed and the status screen and log say `chat endpoint: port 8089 in use`: do not send a token there.
+  Bodies at most 4 MiB, with a Content-Length; JSON nested at most 32 levels, at most 4 `stop` strings of 256
+  characters, `response_format` at most 64 KiB, at most 128 `tools` in 256 KiB (else 400). At most 4 connections at
+  once, one request each, whose headers and body must arrive within 10 s. One request at a time: while the engine
+  answers anything else the endpoint says 503 `busy` (Retry-After: 1). `"stream": true` is answered as server-sent
+  events in one piece. From a computer with the phone on USB (the token can be read with `run-as` only from a
+  debuggable build, i.e. the debug APK):
 
   ```sh
   adb shell run-as dev.kinherd.app cat files/chat-endpoint.token > chat.token

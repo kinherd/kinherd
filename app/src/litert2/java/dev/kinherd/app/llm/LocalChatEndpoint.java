@@ -24,14 +24,19 @@ import fi.iki.elonen.NanoHTTPD;
  * The on-device chat endpoint for {@code kinherd-node gates} and local tests: OpenAI-style {@code GET /v1/models} and
  * {@code POST /v1/chat/completions} on <b>127.0.0.1 only</b> (reach it with {@code adb forward}), running only while
  * {@code "chatEngine": true}. Every request needs {@code Authorization: Bearer <token>}; the token is random per
- * install, in {@link #TOKEN_FILE} of the app's private files directory, and compared in constant time. Bodies are at
- * most {@link #MAX_BODY} bytes with a Content-Length. One request at a time: a second one gets 503 {@code busy}.
+ * endpoint start (a new one each time the endpoint starts; removed when the port cannot be bound, so a token never
+ * goes to an app squatting on the port), in {@link #TOKEN_FILE} of the app's private files directory (owner-only),
+ * and compared in constant time. Bodies are at most {@link #MAX_BODY} bytes with a Content-Length. At most
+ * {@link #MAX_CONNECTIONS} connections at once (more are closed at once), each with one request whose headers and
+ * body must arrive within {@link #READ_DEADLINE_MS}. One request at a time: a second one gets 503 {@code busy}.
  * {@code "stream": true} is answered as server-sent events in one piece (the engine does not stream to callers yet).
  */
 public final class LocalChatEndpoint extends NanoHTTPD {
     public static final String HOST = "127.0.0.1";
     public static final String TOKEN_FILE = "chat-endpoint.token";
     static final int MAX_BODY = 4 * 1024 * 1024;
+    static final int MAX_CONNECTIONS = 4;
+    static final long READ_DEADLINE_MS = 10_000;
     private static final Pattern HEX64 = Pattern.compile("[0-9a-f]{64}");
 
     /** An answer of {@link #handle}. */
@@ -47,37 +52,113 @@ public final class LocalChatEndpoint extends NanoHTTPD {
     private final ChatHost host;
     private final byte[] token;
 
-    LocalChatEndpoint(ChatHost host, int port, String token) {
+    LocalChatEndpoint(ChatHost host, int port, String token) { this(host, port, token, MAX_CONNECTIONS, READ_DEADLINE_MS); }
+
+    LocalChatEndpoint(ChatHost host, int port, String token, int maxConnections, long readDeadlineMs) {
         super(HOST, port);
         this.host = host;
         this.token = ("Bearer " + token).getBytes(StandardCharsets.UTF_8);
+        setAsyncRunner(runner = new BoundedRunner(maxConnections, readDeadlineMs));
     }
 
-    /** Starts the endpoint on 127.0.0.1:{@code port} with the install's token (created on first use). */
+    final BoundedRunner runner;
+
+    /**
+     * Starts the endpoint on 127.0.0.1:{@code port} with a new token, written to the token file only once the port is
+     * bound. If the port is taken, the old token file is removed too and the IOException says "port N in use".
+     */
     static LocalChatEndpoint start(ChatHost host, int port, File privateDir) throws IOException {
-        LocalChatEndpoint ep = new LocalChatEndpoint(host, port, token(privateDir));
-        ep.start(NanoHTTPD.SOCKET_READ_TIMEOUT, true);
+        String t = newToken();
+        File f = new File(privateDir, TOKEN_FILE);
+        LocalChatEndpoint ep = new LocalChatEndpoint(host, port, t);
+        try {
+            ep.start(5_000, true);
+        } catch (IOException e) {
+            Files.deleteIfExists(f.toPath());
+            throw new IOException("port " + port + " in use", e);
+        }
+        try {
+            writeToken(privateDir, t);
+        } catch (IOException e) {
+            ep.stop();
+            Files.deleteIfExists(f.toPath());
+            throw e;
+        }
         return ep;
     }
 
-    /** The bearer token in {@code dir/chat-endpoint.token}: read, or created (32 random bytes, hex, owner-only). */
-    static String token(File dir) throws IOException {
+    /** The token file's content, or null (tests; the owner reads it with run-as). */
+    static String readToken(File dir) throws IOException {
         File f = new File(dir, TOKEN_FILE);
-        if (f.isFile()) {
-            String t = new String(Files.readAllBytes(f.toPath()), StandardCharsets.US_ASCII).trim();
-            if (HEX64.matcher(t).matches()) return t;
-        }
+        if (!f.isFile()) return null;
+        String t = new String(Files.readAllBytes(f.toPath()), StandardCharsets.US_ASCII).trim();
+        return HEX64.matcher(t).matches() ? t : null;
+    }
+
+    static String newToken() {
         byte[] b = new byte[32];
         new SecureRandom().nextBytes(b);
         StringBuilder sb = new StringBuilder(64);
         for (byte x : b) sb.append(Character.forDigit((x >> 4) & 0xf, 16)).append(Character.forDigit(x & 0xf, 16));
-        String t = sb.toString();
-        File tmp = new File(dir, TOKEN_FILE + ".tmp");
+        return sb.toString();
+    }
+
+    /** Writes {@code t} to {@code dir/chat-endpoint.token}, mode 0600 (created owner-only, then moved into place). */
+    static void writeToken(File dir, String t) throws IOException {
+        File f = new File(dir, TOKEN_FILE), tmp = new File(dir, TOKEN_FILE + ".tmp");
+        Files.deleteIfExists(tmp.toPath());
+        java.nio.file.attribute.FileAttribute<?> mode = java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+        try { Files.createFile(tmp.toPath(), mode); }
+        catch (UnsupportedOperationException e) { Files.createFile(tmp.toPath()); tmp.setReadable(false, false); tmp.setReadable(true, true); }
         Files.write(tmp.toPath(), (t + "\n").getBytes(StandardCharsets.US_ASCII));
-        tmp.setReadable(false, false); tmp.setReadable(true, true);
-        tmp.setWritable(false, false); tmp.setWritable(true, true);
-        if (!tmp.renameTo(f)) throw new IOException("cannot write " + f);
-        return t;
+        Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    /**
+     * NanoHTTPD's runner with a bound: at most {@code max} connections at once (more are closed at once), and a
+     * connection that has not delivered its request (headers and body) within {@code deadlineMs} is closed.
+     */
+    static final class BoundedRunner implements AsyncRunner {
+        private static final ThreadLocal<java.util.concurrent.ScheduledFuture<?>> DEADLINE = new ThreadLocal<>();
+        private final int max;
+        private final long deadlineMs;
+        private final java.util.Set<ClientHandler> running = new java.util.HashSet<>();
+        private final java.util.concurrent.ScheduledExecutorService timer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "chat-endpoint-deadline"); t.setDaemon(true); return t;
+        });
+
+        BoundedRunner(int max, long deadlineMs) { this.max = max; this.deadlineMs = deadlineMs; }
+
+        @Override public void exec(ClientHandler h) {
+            synchronized (this) {
+                if (running.size() >= max) { h.close(); return; }
+                running.add(h);
+            }
+            Thread t = new Thread(() -> {
+                DEADLINE.set(timer.schedule(h::close, deadlineMs, java.util.concurrent.TimeUnit.MILLISECONDS));
+                try { h.run(); }
+                finally { requestRead(); synchronized (this) { running.remove(h); } }
+            }, "chat-endpoint");
+            t.setDaemon(true);
+            t.start();
+        }
+
+        @Override public synchronized void closed(ClientHandler h) { running.remove(h); }
+
+        @Override public void closeAll() {
+            java.util.List<ClientHandler> all;
+            synchronized (this) { all = new java.util.ArrayList<>(running); }
+            for (ClientHandler h : all) h.close();
+        }
+
+        synchronized int open() { return running.size(); }
+
+        /** The request has been read: the read deadline no longer applies (generation may take minutes). */
+        static void requestRead() {
+            java.util.concurrent.ScheduledFuture<?> f = DEADLINE.get();
+            if (f != null) { f.cancel(false); DEADLINE.remove(); }
+        }
     }
 
     @Override protected boolean useGzipWhenAccepted(Response r) { return false; }
@@ -89,13 +170,13 @@ public final class LocalChatEndpoint extends NanoHTTPD {
             r = ip != null && (ip.equals("127.0.0.1") || ip.equals("::1") || ip.equals("0:0:0:0:0:0:0:1"))
                     ? handle(s.getMethod().name(), s.getUri(), s.getHeaders(), s.getInputStream())
                     : err(403, "forbidden", "loopback only", 0);
-        } catch (RuntimeException e) {
+        } catch (Throwable e) { // StackOverflowError and the like: a bad request never takes the process down
             r = err(500, "internal", e.getClass().getSimpleName(), 0);
         }
         Response out = newFixedLengthResponse(status(r.status), r.contentType, r.body);
         out.addHeader("Cache-Control", "no-store");
         if (r.retryAfter > 0) out.addHeader("Retry-After", String.valueOf(r.retryAfter));
-        if (r.status >= 400) out.closeConnection(true);
+        out.closeConnection(true); // one request per connection: the read deadline covers all of it
         return out;
     }
 
@@ -122,6 +203,7 @@ public final class LocalChatEndpoint extends NanoHTTPD {
         } catch (IOException e) {
             return err(400, "bad_request", "cannot read the body", 0);
         }
+        BoundedRunner.requestRead();
         String model;
         boolean stream;
         try {

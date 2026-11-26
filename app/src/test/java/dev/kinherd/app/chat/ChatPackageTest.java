@@ -76,7 +76,7 @@ public class ChatPackageTest {
         assertEquals(PackageInstaller.MAX_MODEL, PackageInstaller.maxModelBytes(img));
     }
 
-    @Test public void chatEngineIsOffByDefaultAndARecipeMayTurnItOn() throws Exception {
+    @Test public void chatEngineIsOffByDefaultAndOnlyTheOwnerTurnsItOn() throws Exception {
         JSONObject min = new JSONObject().put("keystore_password", "pw").put("tokens", new JSONObject().put("t".repeat(32), "mac"));
         GatewayConfig c = GatewayConfig.parse(min.toString(), "Pixel");
         assertFalse(c.chatEngine);
@@ -84,7 +84,7 @@ public class ChatPackageTest {
         GatewayConfig on = GatewayConfig.parse(min.put("chatEngine", true).put("chatEndpointPort", 18089).toString(), "Pixel");
         assertTrue(on.chatEngine);
         assertEquals(18089, on.chatEndpointPort);
-        assertTrue(ConfigEdits.RECIPE_KEYS.contains("chatEngine"));
+        assertFalse("a recipe may not turn the chat engine on", ConfigEdits.RECIPE_KEYS.contains("chatEngine"));
         assertFalse("the port is not a recipe key", ConfigEdits.RECIPE_KEYS.contains("chatEndpointPort"));
     }
 }

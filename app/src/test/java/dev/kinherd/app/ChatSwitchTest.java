@@ -41,6 +41,11 @@ public class ChatSwitchTest {
         assertEquals("image models stay with the scheduler, the chat package is set aside", List.of("clip"), new ArrayList<>(pkgs.keySet()));
         assertTrue(notes.toString(), notes.contains("chat model gemma-4-e4b-it not loaded: \"chatEngine\" is off"));
         assertTrue("no token file", !new File(tmp.getRoot(), "chat-endpoint.token").exists());
+        // on, but no chat package: still nothing
+        GatewayConfig on = GatewayConfig.parse(conf.put("chatEngine", true).toString(), "Pixel");
+        List<String> n2 = new ArrayList<>();
+        assertNull(GatewayCore.chatModels(on, pkgs, tmp.getRoot(), new GatewayLog(tmp.newFolder("log2")), n2));
+        assertTrue(n2.toString(), n2.contains("\"chatEngine\" is on, but no chat package is installed"));
         try (Socket s = new Socket()) {
             s.connect(new InetSocketAddress("127.0.0.1", 18089), 500);
             throw new AssertionError("something listens on the chat endpoint port");

@@ -1,9 +1,80 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import java.net.URI
+import java.security.MessageDigest
+
 plugins { id("com.android.application") }
+
+// llama.cpp (chat runtime of the litert2 flavor, app/src/litert2/cpp): built from the source tarball of one upstream
+// release tag. The tarball is downloaded once into Gradle's cache, its SHA-256 checked against the pin below before every
+// extraction, and CMake refuses a source tree whose stamp is not this digest. Upgrading = new tag + new digest here.
+val llamaCppTag = "v1.0.0"
+val llamaCppSha256 = "3f5f750e36326aea4d65c7623e7d597a33e395d65f4d76e5e0532171f252532b"
+val llamaCppUrl = "https://github.com/ggml-org/llama.cpp/archive/refs/tags/$llamaCppTag.tar.gz"
+val llamaCppSrc = layout.buildDirectory.dir("llama.cpp/src").get().asFile // the tarball's top directory is moved here
+// Tiny public GGUF for the instrumented JNI smoke test only (karpathy/tinyllamas stories260K via ggml-org/models, MIT);
+// never packaged in an app APK.
+val testGgufUrl = "https://huggingface.co/ggml-org/models/resolve/499bc8821c6b12b4e53c5bffcb21ec206f212d81/tinyllamas/stories260K.gguf"
+val testGgufSha256 = "270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d"
+
+fun sha256Hex(f: File): String {
+    val md = MessageDigest.getInstance("SHA-256")
+    f.inputStream().use { input -> val buf = ByteArray(1 shl 20); while (true) { val n = input.read(buf); if (n < 0) break; md.update(buf, 0, n) } }
+    return md.digest().joinToString("") { "%02x".format(it) }
+}
+
+/** Downloads [url] to [dest] unless it is already there with [sha256]; fails on any other digest. */
+fun fetchPinned(url: String, sha256: String, dest: File) {
+    if (dest.isFile && sha256Hex(dest) == sha256) return
+    dest.parentFile.mkdirs()
+    val tmp = File(dest.path + ".part")
+    URI(url).toURL().openStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+    val got = sha256Hex(tmp)
+    if (got != sha256) { tmp.delete(); throw GradleException("$url: sha256 $got, pinned $sha256") }
+    if (!tmp.renameTo(dest)) throw GradleException("cannot move $tmp to $dest")
+}
+
+val fetchLlamaCpp = tasks.register("fetchLlamaCpp") {
+    description = "Downloads and checks the pinned llama.cpp source tarball and extracts it for the litert2 native build."
+    val stamp = File(llamaCppSrc, ".kinherd-source-sha256")
+    inputs.property("sha256", llamaCppSha256)
+    outputs.file(stamp)
+    doLast {
+        val tarball = File(gradle.gradleUserHomeDir, "caches/kinherd/llama.cpp-$llamaCppTag.tar.gz")
+        fetchPinned(llamaCppUrl, llamaCppSha256, tarball)
+        if (stamp.isFile && stamp.readText().trim() == llamaCppSha256) return@doLast
+        val tmp = File(llamaCppSrc.parentFile, "extract")
+        delete(tmp, llamaCppSrc)
+        copy { from(tarTree(resources.gzip(tarball))); into(tmp) }
+        val top = tmp.listFiles()?.singleOrNull { it.isDirectory } ?: throw GradleException("$tarball: expected one top directory")
+        if (!top.renameTo(llamaCppSrc)) throw GradleException("cannot move $top to $llamaCppSrc")
+        delete(tmp)
+        stamp.writeText(llamaCppSha256 + "\n")
+    }
+}
+
+// The licence texts of what the litert2 library links (MIT: llama.cpp/ggml, nlohmann/json) go into the APK as assets.
+val llamaCppNotices = tasks.register<Copy>("llamaCppNotices") {
+    dependsOn(fetchLlamaCpp)
+    from(File(llamaCppSrc, "LICENSE")) { rename { "LICENSE-llama.cpp.txt" } }
+    from(File(llamaCppSrc, "licenses/LICENSE-jsonhpp")) { rename { "LICENSE-nlohmann-json.txt" } }
+    into(layout.buildDirectory.dir("generated/llamaNotices/licenses"))
+}
+
+val fetchTestGguf = tasks.register("fetchTestGguf") {
+    description = "Downloads and checks the tiny GGUF used by the litert2 instrumented JNI smoke test."
+    val out = layout.buildDirectory.file("generated/llamaTestAssets/stories260K.gguf").get().asFile
+    inputs.property("sha256", testGgufSha256)
+    outputs.file(out)
+    doLast { fetchPinned(testGgufUrl, testGgufSha256, out) }
+}
+
 android {
     namespace = "dev.kinherd.app"
     compileSdk = 36
+    // One pinned NDK and CMake for the litert2 llama.cpp build, locally and in CI (AGP installs them when missing).
+    ndkVersion = "29.0.14206865"
+    externalNativeBuild { cmake { path = file("src/litert2/cpp/CMakeLists.txt"); version = "3.31.6" } }
     defaultConfig {
         applicationId = "dev.kinherd.app"; minSdk = 30; targetSdk = 34
         // node-release.yml sets both from the tag node-vX.Y.Z (versionCode X*1000000 + Y*1000 + Z): the in-app updater
@@ -15,8 +86,21 @@ android {
     // One runtime per APK; both keep applicationId dev.kinherd.app (a device installs one flavor).
     flavorDimensions += "runtime"
     productFlavors {
-        create("litert2") { dimension = "runtime"; isDefault = true; versionNameSuffix = "-litert2" } // phone: CompiledModel GPU/NPU + CPU Interpreter
-        create("nnapi") { dimension = "runtime"; versionNameSuffix = "-nnapi" }                       // TV: classic Interpreter + NNAPI delegate
+        create("litert2") { // phone: CompiledModel GPU/NPU + CPU Interpreter, and the llama.cpp chat runtime (arm64 only)
+            dimension = "runtime"; isDefault = true; versionNameSuffix = "-litert2"
+            externalNativeBuild {
+                cmake {
+                    abiFilters += "arm64-v8a"
+                    // llama.cpp is always built optimised: a -O0 ggml is unusably slow, also in debug APKs
+                    arguments += listOf("-DCMAKE_BUILD_TYPE=Release", "-DANDROID_STL=c++_static",
+                        "-DKINHERD_LLAMA_SRC=${llamaCppSrc.absolutePath}", "-DKINHERD_LLAMA_SHA256=$llamaCppSha256")
+                }
+            }
+        }
+        create("nnapi") { // TV: classic Interpreter + NNAPI delegate; no native code of its own (the CMake project is empty)
+            dimension = "runtime"; versionNameSuffix = "-nnapi"
+            externalNativeBuild { cmake { abiFilters += "armeabi-v7a"; arguments += "-DKINHERD_NO_NATIVE=ON" } }
+        }
     }
     packaging { jniLibs { pickFirsts += "**/libc++_shared.so"; useLegacyPackaging = true } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
@@ -56,6 +140,18 @@ android {
         }
     }
     testOptions { unitTests.isReturnDefaultValues = true }
+    sourceSets {
+        getByName("litert2") { assets.directories.add(layout.buildDirectory.dir("generated/llamaNotices").get().asFile.path) }
+        getByName("androidTestLitert2") { assets.directories.add(layout.buildDirectory.dir("generated/llamaTestAssets").get().asFile.path) }
+    }
+    defaultConfig { testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+}
+// AGP names the CMake tasks by build type and ABI only, so they cannot be told apart by flavor: every CMake configure
+// waits for the pinned llama.cpp source (a cached download), and the nnapi flavor's configure stops early (no targets).
+tasks.configureEach {
+    if (name.startsWith("configureCMake") || name.startsWith("generateJsonModel")) dependsOn(fetchLlamaCpp)
+    if (name.startsWith("merge") && name.contains("Litert2") && name.endsWith("Assets")) dependsOn(llamaCppNotices)
+    if (name.startsWith("merge") && name.contains("AndroidTest") && name.endsWith("Assets")) dependsOn(fetchTestGguf)
 }
 dependencies {
     implementation(project(":bc-ed25519"))                                 // Ed25519 (BouncyCastle subset, shared with :client)
@@ -72,4 +168,6 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")                           // real org.json (android.jar's is stubbed)
     testImplementation("com.squareup.okhttp3:mockwebserver3:5.4.0")        // fake hub for package download / pairing tests
+    androidTestImplementation("androidx.test:runner:1.6.2")                // instrumented tests (litert2 llama.cpp JNI smoke test)
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

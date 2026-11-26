@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package dev.kinherd.app.llm;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
+import java.util.Set;
+
+/**
+ * Maps the chat completion body the hub relays (docs/NODE_PROTOCOL.md "Chat models and streaming": the client's
+ * OpenAI request without {@code stream}) to the body {@link LlamaEngine#complete} takes, and the engine's answer to the
+ * result frame's {@code usage}.
+ *
+ * <p>Only the fields below reach the engine; others are dropped (llama.cpp-specific knobs such as {@code grammar} or
+ * {@code n_predict} stay out, as the hub does not send them either). {@code model} becomes this node's model id and
+ * {@code max_tokens} is capped (and set when absent). Images, audio, {@code n > 1} and {@code logprobs} are refused
+ * with 400: the engine has no projector and answers one choice.
+ */
+public final class ChatRequest {
+    private ChatRequest() {}
+
+    static final Set<String> PASSED = Set.of("messages", "tools", "tool_choice", "parallel_tool_calls", "temperature", "top_p",
+            "top_k", "min_p", "presence_penalty", "frequency_penalty", "repeat_penalty", "seed", "stop", "response_format",
+            "reasoning_effort");
+    private static final Set<String> ROLES = Set.of("system", "developer", "user", "assistant", "tool");
+
+    /** The engine body for {@code body} (UTF-8 JSON), or a 400 {@link LlamaException}. */
+    public static String engineBody(byte[] body, String modelId, int maxTokensCap) throws LlamaException {
+        JSONObject in;
+        try { in = new JSONObject(new String(body, StandardCharsets.UTF_8)); }
+        catch (JSONException e) { throw bad("body must be a JSON object"); }
+        JSONObject out = new JSONObject();
+        try {
+            JSONArray msgs = in.optJSONArray("messages");
+            if (msgs == null || msgs.length() == 0) throw bad("messages: required, a non-empty array");
+            for (int i = 0; i < msgs.length(); i++) checkMessage(msgs.opt(i), i);
+            for (Iterator<String> it = in.keys(); it.hasNext(); ) {
+                String k = it.next();
+                if (PASSED.contains(k) && !in.isNull(k)) out.put(k, in.get(k));
+            }
+            if (in.has("n") && !in.isNull("n") && in.optInt("n", 1) != 1) throw bad("n: only 1 is supported");
+            if (in.optBoolean("logprobs", false)) throw bad("logprobs: not supported by this model");
+            JSONObject kw = in.optJSONObject("chat_template_kwargs");
+            if (kw != null && kw.has("enable_thinking")) {
+                Object v = kw.get("enable_thinking");
+                if (!(v instanceof Boolean)) throw bad("chat_template_kwargs.enable_thinking must be a boolean");
+                out.put("chat_template_kwargs", new JSONObject().put("enable_thinking", v));
+            }
+            int max = maxTokens(in, "max_completion_tokens");
+            if (max == 0) max = maxTokens(in, "max_tokens");
+            out.put("max_tokens", max == 0 ? maxTokensCap : Math.min(max, maxTokensCap));
+            out.put("model", modelId);
+        } catch (JSONException e) {
+            throw bad("body: " + e.getMessage());
+        }
+        return out.toString();
+    }
+
+    /** The result frame's {@code usage} ({@code input_tokens} / {@code output_tokens}) from a chat.completion, or null. */
+    public static JSONObject usage(String completionJson) {
+        try {
+            JSONObject u = new JSONObject(completionJson).optJSONObject("usage");
+            if (u == null) return null;
+            int in = u.optInt("prompt_tokens", -1), out = u.optInt("completion_tokens", -1);
+            if (in < 0 || out < 0) return null;
+            return new JSONObject().put("input_tokens", in).put("output_tokens", out);
+        } catch (JSONException e) {
+            return null;
+        }
+    }
+
+    private static int maxTokens(JSONObject in, String key) throws LlamaException {
+        if (!in.has(key) || in.isNull(key)) return 0;
+        Object v = in.opt(key);
+        if (!(v instanceof Number) || ((Number) v).doubleValue() != Math.floor(((Number) v).doubleValue()) || ((Number) v).longValue() < 1)
+            throw bad(key + ": must be a positive integer");
+        return (int) Math.min(Integer.MAX_VALUE, ((Number) v).longValue());
+    }
+
+    private static void checkMessage(Object o, int i) throws LlamaException {
+        if (!(o instanceof JSONObject)) throw bad("messages[" + i + "]: must be an object");
+        JSONObject m = (JSONObject) o;
+        String role = m.optString("role", "");
+        if (!ROLES.contains(role)) throw bad("messages[" + i + "].role: must be one of " + ROLES);
+        Object content = m.opt("content");
+        if (content instanceof JSONArray) {
+            JSONArray parts = (JSONArray) content;
+            for (int j = 0; j < parts.length(); j++) {
+                JSONObject p = parts.optJSONObject(j);
+                String type = p == null ? "" : p.optString("type", "");
+                if (!"text".equals(type)) throw bad("messages[" + i + "].content[" + j + "]: only text parts are supported by this model (got \"" + type + "\")");
+            }
+        } else if (content != null && content != JSONObject.NULL && !(content instanceof String)) {
+            throw bad("messages[" + i + "].content: must be a string or an array of text parts");
+        }
+    }
+
+    private static LlamaException bad(String msg) { return new LlamaException(400, "bad_request", msg); }
+}

@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "chat_engine.h"
+
+#include "chat.h"
+#include "common.h"
+#include "llama.h"
+#include "sampling.h"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <random>
+
+using json = nlohmann::ordered_json;
+
+namespace kinherd {
+namespace {
+
+std::string random_id(size_t n) {
+    static const char chars[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    thread_local std::mt19937_64 rng{std::random_device{}()};
+    std::uniform_int_distribution<size_t> pick(0, sizeof(chars) - 2);
+    std::string s(n, 'x');
+    for (auto & c : s) c = chars[pick(rng)];
+    return s;
+}
+
+/** Length of a trailing incomplete UTF-8 sequence in s (0 when s ends on a character boundary). */
+size_t utf8_incomplete_tail(const std::string & s) {
+    size_t n = s.size();
+    for (size_t back = 1; back <= 4 && back <= n; back++) {
+        unsigned char c = (unsigned char) s[n - back];
+        if ((c & 0xC0) == 0x80) continue; // continuation byte
+        size_t need = (c & 0x80) == 0 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 1;
+        return need > back ? back : 0;
+    }
+    return 0;
+}
+
+/** Longest suffix of text that is a proper prefix of one of the stop strings (held back while streaming). */
+size_t stop_prefix_tail(const std::string & text, const std::vector<std::string> & stops) {
+    size_t best = 0;
+    for (const auto & st : stops) {
+        for (size_t k = std::min(st.size() - 1, text.size()); k > best; k--) {
+            if (text.compare(text.size() - k, k, st, 0, k) == 0) { best = k; break; }
+        }
+    }
+    return best;
+}
+
+template <typename T> T opt(const json & o, const char * key, T def) {
+    auto it = o.find(key);
+    if (it == o.end() || it->is_null()) return def;
+    try { return it->get<T>(); } catch (const std::exception &) {
+        throw EngineError(400, "bad_request", std::string(key) + ": wrong type");
+    }
+}
+
+json diff_to_delta(const common_chat_msg_diff & diff) {
+    json delta = json::object();
+    if (!diff.reasoning_content_delta.empty()) delta["reasoning_content"] = diff.reasoning_content_delta;
+    if (!diff.content_delta.empty()) delta["content"] = diff.content_delta;
+    if (diff.tool_call_index != std::string::npos) {
+        json tc;
+        tc["index"] = diff.tool_call_index;
+        if (!diff.tool_call_delta.id.empty()) { tc["id"] = diff.tool_call_delta.id; tc["type"] = "function"; }
+        if (!diff.tool_call_delta.name.empty() || !diff.tool_call_delta.arguments.empty()) {
+            json fn = json::object();
+            if (!diff.tool_call_delta.name.empty()) fn["name"] = diff.tool_call_delta.name;
+            if (!diff.tool_call_delta.arguments.empty()) fn["arguments"] = diff.tool_call_delta.arguments;
+            tc["function"] = fn;
+        }
+        delta["tool_calls"] = json::array({tc});
+    }
+    return delta;
+}
+
+bool abort_cb(void * data) { return static_cast<std::atomic<bool> *>(data)->load(); }
+
+} // namespace
+
+std::unique_ptr<ChatEngine> ChatEngine::load(const std::string & path, const EngineConfig & cfg) {
+    if (cfg.n_ctx < 256 || cfg.n_ctx > 131072) throw EngineError(500, "unavailable", "n_ctx out of range");
+    if (cfg.n_threads < 1 || cfg.n_threads > 16) throw EngineError(500, "unavailable", "threads out of range");
+    std::unique_ptr<ChatEngine> e(new ChatEngine());
+    e->cfg_ = cfg;
+
+    llama_model_params mp = llama_model_default_params();
+    mp.n_gpu_layers = 0; // CPU backend
+    e->model_ = llama_model_load_from_file(path.c_str(), mp);
+    if (!e->model_) throw EngineError(500, "unavailable", "cannot load the model file");
+
+    auto make_ctx = [&](const std::string & kv) {
+        llama_context_params cp = llama_context_default_params();
+        cp.n_ctx = (uint32_t) cfg.n_ctx;
+        cp.n_batch = (uint32_t) cfg.n_batch;
+        cp.n_ubatch = (uint32_t) std::min(cfg.n_batch, 512);
+        cp.n_seq_max = 1;
+        cp.n_threads = cfg.n_threads;
+        cp.n_threads_batch = cfg.n_threads_batch;
+        cp.no_perf = false;
+        if (kv == "q8_0") {
+            cp.type_k = GGML_TYPE_Q8_0;
+            cp.type_v = GGML_TYPE_Q8_0;
+            cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED; // a quantised V cache needs flash attention
+        } else {
+            cp.type_k = GGML_TYPE_F16;
+            cp.type_v = GGML_TYPE_F16;
+            cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+        }
+        return llama_init_from_model(e->model_, cp);
+    };
+    if (cfg.kv_type != "q8_0" && cfg.kv_type != "f16") throw EngineError(500, "unavailable", "kv type must be q8_0 or f16");
+    e->ctx_ = make_ctx(cfg.kv_type);
+    e->kv_type_used_ = cfg.kv_type;
+    if (!e->ctx_ && cfg.kv_type == "q8_0") { // not supported for this model: plain f16, reported in info()
+        e->ctx_ = make_ctx("f16");
+        e->kv_type_used_ = "f16";
+    }
+    if (!e->ctx_) throw EngineError(500, "unavailable", "cannot create the llama.cpp context");
+    llama_set_abort_callback(e->ctx_, abort_cb, &e->cancelled_);
+
+    try {
+        e->tmpls_ = common_chat_templates_init(e->model_, "").release();
+    } catch (const std::exception & ex) {
+        throw EngineError(500, "unavailable", std::string("chat template: ") + ex.what());
+    }
+    if (!e->tmpls_) throw EngineError(500, "unavailable", "the model has no usable chat template");
+    return e;
+}
+
+ChatEngine::~ChatEngine() {
+    if (tmpls_) common_chat_templates_free(tmpls_);
+    if (ctx_) llama_free(ctx_);
+    if (model_) llama_model_free(model_);
+}
+
+std::string ChatEngine::info() const {
+    char desc[256] = {0};
+    llama_model_desc(model_, desc, sizeof(desc));
+    json o;
+    o["llamaCpp"] = llama_version();
+    o["model"] = desc;
+    o["params"] = llama_model_n_params(model_);
+    o["sizeBytes"] = llama_model_size(model_);
+    o["nCtx"] = llama_n_ctx(ctx_);
+    o["nCtxTrain"] = llama_model_n_ctx_train(model_);
+    o["kvType"] = kv_type_used_;
+    o["threads"] = cfg_.n_threads;
+    o["backend"] = "llama.cpp-cpu";
+    return o.dump();
+}
+
+void ChatEngine::prefill(const std::vector<int32_t> & tokens) {
+    auto * mem = llama_get_memory(ctx_);
+    // reuse the cached prefix; the last prompt token is always decoded again (its logits start the answer)
+    size_t keep = 0;
+    while (keep < cached_.size() && keep < tokens.size() && cached_[keep] == tokens[keep]) keep++;
+    if (keep >= tokens.size()) keep = tokens.size() - 1;
+    if (keep == 0 || !llama_memory_seq_rm(mem, 0, (llama_pos) keep, -1)) {
+        llama_memory_clear(mem, true);
+        keep = 0;
+    }
+    cached_.assign(tokens.begin(), tokens.begin() + (long) keep);
+    for (size_t i = keep; i < tokens.size(); i += (size_t) cfg_.n_batch) {
+        size_t n = std::min((size_t) cfg_.n_batch, tokens.size() - i);
+        llama_batch b = llama_batch_get_one(const_cast<int32_t *>(tokens.data() + i), (int32_t) n);
+        int rc = llama_decode(ctx_, b);
+        if (rc != 0) {
+            llama_memory_clear(mem, true);
+            cached_.clear();
+            if (cancelled_.load()) throw EngineError(499, "cancelled", "cancelled");
+            throw EngineError(500, "internal", "llama_decode failed on the prompt (" + std::to_string(rc) + ")");
+        }
+        cached_.insert(cached_.end(), tokens.begin() + (long) i, tokens.begin() + (long) (i + n));
+    }
+}
+
+std::string ChatEngine::complete(const std::string & request_json, const ChunkSink * sink) {
+    std::lock_guard<std::mutex> lock(run_mu_);
+    cancelled_.store(false);
+    const auto t_start = std::chrono::steady_clock::now();
+
+    json body;
+    try { body = json::parse(request_json); } catch (const std::exception &) {
+        throw EngineError(400, "bad_request", "body is not valid JSON");
+    }
+    if (!body.is_object()) throw EngineError(400, "bad_request", "body must be a JSON object");
+    if (!body.contains("messages") || !body["messages"].is_array() || body["messages"].empty())
+        throw EngineError(400, "bad_request", "messages: required, a non-empty array");
+
+    // ---- request -> template inputs (as llama-server's oaicompat_chat_params_parse) ----
+    common_chat_templates_inputs inputs;
+    common_chat_session session;
+    try {
+        auto caps = common_chat_templates_get_caps(tmpls_);
+        inputs.messages = common_chat_msgs_parse_oaicompat(common_json::parse(body["messages"].dump()));
+        json tools = body.contains("tools") && body["tools"].is_array() ? body["tools"] : json::array();
+        inputs.tools = common_chat_tools_parse_oaicompat(common_json::parse(tools.dump()));
+        std::string tool_choice = "auto";
+        if (body.contains("tool_choice") && body["tool_choice"].is_string()) tool_choice = body["tool_choice"].get<std::string>();
+        inputs.tool_choice = common_chat_tool_choice_parse_oaicompat(tool_choice);
+        inputs.parallel_tool_calls = opt<bool>(body, "parallel_tool_calls", caps.at("supports_parallel_tool_calls").get<bool>());
+        inputs.use_jinja = true;
+        inputs.add_generation_prompt = true;
+        inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
+        inputs.enable_thinking = true;
+        if (body.contains("response_format") && body["response_format"].is_object()) {
+            const json & rf = body["response_format"];
+            std::string type = opt<std::string>(rf, "type", "text");
+            json schema;
+            if (type == "json_object") schema = rf.contains("schema") ? rf["schema"] : json::object();
+            else if (type == "json_schema") schema = rf.contains("json_schema") ? rf["json_schema"].value("schema", json::object()) : rf.value("schema", json::object());
+            else if (type != "text") throw EngineError(400, "bad_request", "response_format.type must be text, json_object or json_schema");
+            if (schema.is_object() && schema.empty()) schema["type"] = "object";
+            if (!schema.is_null()) inputs.json_schema = schema.dump();
+        }
+        if (body.contains("chat_template_kwargs") && body["chat_template_kwargs"].is_object()) {
+            for (const auto & it : body["chat_template_kwargs"].items()) inputs.chat_template_kwargs[it.key()] = it.value().dump();
+        }
+        auto et = inputs.chat_template_kwargs.find("enable_thinking");
+        if (et != inputs.chat_template_kwargs.end()) {
+            if (et->second == "true") inputs.enable_thinking = true;
+            else if (et->second == "false") inputs.enable_thinking = false;
+            else throw EngineError(400, "bad_request", "chat_template_kwargs.enable_thinking must be a boolean");
+        }
+        if (body.contains("reasoning_effort") && body["reasoning_effort"].is_string()) {
+            std::string re = body["reasoning_effort"].get<std::string>();
+            if (re == "none") { inputs.enable_thinking = false; inputs.chat_template_kwargs.erase("reasoning_effort"); }
+            else if (!re.empty()) inputs.chat_template_kwargs["reasoning_effort"] = json(re).dump();
+        }
+        session = common_chat_session(tmpls_, llama_model_get_vocab(model_), inputs);
+    } catch (const EngineError &) {
+        throw;
+    } catch (const std::exception & ex) {
+        throw EngineError(400, "bad_request", std::string("messages: ") + ex.what());
+    }
+
+    const llama_vocab * vocab = llama_model_get_vocab(model_);
+    std::vector<int32_t> prompt = common_tokenize(vocab, session.prompt().str(), true, true);
+    const int n_ctx = (int) llama_n_ctx(ctx_);
+    if (prompt.empty()) throw EngineError(400, "bad_request", "empty prompt");
+    if ((int) prompt.size() >= n_ctx)
+        throw EngineError(400, "bad_request", "the prompt is " + std::to_string(prompt.size()) + " tokens, the context " + std::to_string(n_ctx));
+
+    int max_tokens = opt<int>(body, "max_completion_tokens", opt<int>(body, "max_tokens", cfg_.max_tokens));
+    if (max_tokens < 1) throw EngineError(400, "bad_request", "max_tokens must be at least 1");
+    max_tokens = std::min(max_tokens, cfg_.max_tokens);
+
+    std::vector<std::string> stops = session.additional_stops();
+    if (body.contains("stop")) {
+        const json & st = body["stop"];
+        if (st.is_string()) stops.push_back(st.get<std::string>());
+        else if (st.is_array()) for (const auto & s : st) if (s.is_string() && !s.get<std::string>().empty()) stops.push_back(s.get<std::string>());
+    }
+    stops.erase(std::remove_if(stops.begin(), stops.end(), [](const std::string & s) { return s.empty(); }), stops.end());
+
+    common_params_sampling sp;
+    sp.temp = opt<float>(body, "temperature", sp.temp);
+    sp.top_p = opt<float>(body, "top_p", sp.top_p);
+    sp.top_k = opt<int>(body, "top_k", sp.top_k);
+    sp.min_p = opt<float>(body, "min_p", sp.min_p);
+    sp.penalty_present = opt<float>(body, "presence_penalty", sp.penalty_present);
+    sp.penalty_freq = opt<float>(body, "frequency_penalty", sp.penalty_freq);
+    sp.penalty_repeat = opt<float>(body, "repeat_penalty", sp.penalty_repeat);
+    if (body.contains("seed") && body["seed"].is_number_integer()) sp.seed = (uint32_t) body["seed"].get<int64_t>();
+    session.apply_sampling(sp);
+    common_sampler_ptr smpl(common_sampler_init(model_, sp));
+    if (!smpl) throw EngineError(400, "bad_request", "cannot build the sampler (grammar)");
+
+    const std::string id = "chatcmpl-" + random_id(32);
+    const int64_t created = (int64_t) std::time(nullptr);
+    const std::string model_name = opt<std::string>(body, "model", "");
+    auto chunk = [&](const json & delta, const json & finish) {
+        json c;
+        c["id"] = id; c["object"] = "chat.completion.chunk"; c["created"] = created; c["model"] = model_name;
+        c["choices"] = json::array({json{{"index", 0}, {"delta", delta}, {"finish_reason", finish}}});
+        if (!(*sink)(c.dump(-1, ' ', false, json::error_handler_t::replace))) cancelled_.store(true);
+    };
+
+    // ---- prompt ----
+    llama_perf_context_reset(ctx_);
+    const auto t_prompt = std::chrono::steady_clock::now();
+    prefill(prompt);
+    const auto t_gen = std::chrono::steady_clock::now();
+    if (sink) chunk(json{{"role", "assistant"}, {"content", nullptr}}, nullptr);
+
+    // ---- generate ----
+    std::string text;               // everything generated (with preserved special tokens), for stop strings
+    common_chat_input pending;      // generated, not yet fed to the parser (held back: stop prefix, split UTF-8)
+    size_t fed = 0;                 // bytes of text fed to the parser
+    common_chat_msg prev;           // last parsed message (for stream diffs)
+    prev.role = "assistant";
+    std::vector<std::string> tool_ids;
+    auto with_ids = [&](common_chat_msg m) { m.set_tool_call_ids(tool_ids, [] { return random_id(24); }); return m; };
+    std::string finish = "length";
+    int n_gen = 0;
+    const int budget = std::min(max_tokens, n_ctx - (int) prompt.size());
+    std::vector<int32_t> one(1);
+    while (n_gen < budget) {
+        if (cancelled_.load()) throw EngineError(499, "cancelled", "cancelled");
+        llama_token tok = common_sampler_sample(smpl.get(), ctx_, -1);
+        common_sampler_accept(smpl.get(), tok, true);
+        if (llama_vocab_is_eog(vocab, tok)) { finish = "stop"; break; }
+        n_gen++;
+        bool special = sp.preserved_tokens.count(tok) > 0;
+        std::string piece = common_token_to_piece(ctx_, tok, special);
+        text += piece;
+        pending.append(piece, tok);
+
+        size_t stop_at = std::string::npos;
+        for (const auto & st : stops) {
+            size_t from = text.size() >= piece.size() + st.size() ? text.size() - piece.size() - st.size() + 1 : 0;
+            size_t p = text.find(st, from);
+            if (p != std::string::npos && p < stop_at) stop_at = p;
+        }
+        if (stop_at != std::string::npos) {
+            size_t drop = text.size() - stop_at;          // bytes of the stop string and after
+            pending.truncate(pending.size() > drop ? pending.size() - drop : 0);
+            text.resize(stop_at);
+            finish = "stop";
+            break;
+        }
+        if (sink) {
+            size_t hold = std::max(stop_prefix_tail(text, stops), utf8_incomplete_tail(text));
+            if (pending.size() > hold) {
+                size_t n = pending.size() - hold;
+                const common_chat_msg & cur = session.feed(pending.substr(0, n));
+                pending = pending.substr(n);
+                fed += n;
+                common_chat_msg msg = with_ids(cur);
+                for (const auto & d : common_chat_msg_diff::compute_diffs(prev, msg)) chunk(diff_to_delta(d), nullptr);
+                prev = msg;
+            }
+        }
+        one[0] = tok;
+        int rc = llama_decode(ctx_, llama_batch_get_one(one.data(), 1));
+        if (rc != 0) {
+            llama_memory_clear(llama_get_memory(ctx_), true);
+            cached_.clear();
+            if (cancelled_.load()) throw EngineError(499, "cancelled", "cancelled");
+            throw EngineError(500, "internal", "llama_decode failed (" + std::to_string(rc) + ")");
+        }
+        cached_.push_back(tok);
+    }
+    if (cancelled_.load()) throw EngineError(499, "cancelled", "cancelled");
+    (void) fed;
+
+    common_chat_msg msg;
+    try { msg = with_ids(session.finish(pending)); } catch (const std::exception & ex) {
+        throw EngineError(500, "internal", std::string("cannot parse the answer: ") + ex.what());
+    }
+    if (!msg.tool_calls.empty()) finish = "tool_calls";
+    if (sink) {
+        for (const auto & d : common_chat_msg_diff::compute_diffs(prev, msg)) chunk(diff_to_delta(d), nullptr);
+        chunk(json::object(), finish);
+    }
+    const auto t_end = std::chrono::steady_clock::now();
+    auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    const double prompt_ms = ms(t_prompt, t_gen), gen_ms = ms(t_gen, t_end);
+    const int n_prompt_eval = (int) prompt.size(); // prompt tokens of the request (llama-server's usage.prompt_tokens)
+
+    json message = json::parse(msg.to_json_oaicompat().dump());
+    json out;
+    out["id"] = id;
+    out["object"] = "chat.completion";
+    out["created"] = created;
+    out["model"] = model_name;
+    out["choices"] = json::array({json{{"index", 0}, {"message", message}, {"finish_reason", finish}}});
+    out["usage"] = json{{"prompt_tokens", n_prompt_eval}, {"completion_tokens", n_gen}, {"total_tokens", n_prompt_eval + n_gen}};
+    llama_perf_context_data perf = llama_perf_context(ctx_);
+    out["timings"] = json{
+        {"prompt_n", perf.n_p_eval}, {"prompt_ms", prompt_ms},
+        {"prompt_per_second", prompt_ms > 0 ? perf.n_p_eval * 1000.0 / prompt_ms : 0.0},
+        {"predicted_n", n_gen}, {"predicted_ms", gen_ms},
+        {"predicted_per_second", gen_ms > 0 ? n_gen * 1000.0 / gen_ms : 0.0},
+        {"total_ms", ms(t_start, t_end)}};
+    return out.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+} // namespace kinherd

@@ -43,6 +43,9 @@ NanoHTTPD                                          BSD-3-Clause
 zxing-android-embedded, ZXing core                 Apache-2.0
 Bouncy Castle bcprov (Ed25519 subset repacked at build time by bc-ed25519/)  Bouncy Castle licence (MIT-style)
 Kotlin standard library                            Apache-2.0
+llama.cpp / ggml v1.0.0 (built from source, statically linked into the litert2 APK's libkinherd_llama.so)  MIT
+nlohmann/json (vendored by llama.cpp, linked into libkinherd_llama.so)  MIT
+  (both licence texts ship in the litert2 APK under assets/licenses/)
 Gradle wrapper (gradle/wrapper/gradle-wrapper.jar) Apache-2.0
 
 == SDKs (sdk/js, sdk/python) ==
@@ -62,7 +65,7 @@ bundled build deps per TensorFlow 2.18 CMake (XNNPACK, ruy, gemmlowp, pthreadpoo
 Eigen (header-only, unmodified)                    MPL-2.0 (file-level copyleft; source at https://gitlab.com/libeigen/eigen)
 
 == Runtimes used but not bundled ==
-llama.cpp / ggml (llama-server, installed by the user, started by the node)  MIT
+llama.cpp / ggml (llama-server on Linux/macOS nodes, installed by the user)    MIT
 NNAPI (part of Android)                                                       no obligation
 
 == Models ==
@@ -70,7 +73,8 @@ No third-party model weights are included in this tree. The project's own genera
 (app/src/main/assets/refmodels/aigw-ref-*.tflite) are Apache-2.0. The website build downloads MobileNetV2
 int8 (ONNX Model Zoo, Apache-2.0) for its live demo. Models named in docs and the seed registry
 (EfficientNet-Lite and MobileNetV2: Apache-2.0; CLIP: MIT; the Qwen2.5-1.5B-Instruct chat example: Apache-2.0)
-are downloaded by the user under their own licences; none is bundled.
+are downloaded by the user under their own licences; none is bundled. The litert2 instrumented test downloads
+stories260K.gguf (karpathy/tinyllamas via ggml-org/models, MIT) into its test APK only.
 
 == Appendix: Go module requirements at export time (from go.mod) ==
 -- server

@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package dev.kinherd.app.llm;
+
+import android.os.Build;
+import android.os.ParcelFileDescriptor;
+
+import java.io.Closeable;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Arrays;
+
+/**
+ * llama.cpp chat engine in this process (litert2 flavor, arm64-v8a, CPU backend): one pinned GGUF, one context, one
+ * request at a time. No network listener and no separate binary: {@link #complete} takes the OpenAI chat completion
+ * body the hub relays ({@link ChatRequest#engineBody}) and returns the {@code chat.completion} JSON, optionally
+ * streaming {@code chat.completion.chunk} objects to a {@link ChunkSink} while it generates.
+ *
+ * <p>{@link #open} refuses a file whose SHA-256 is not the pin before llama.cpp reads it, and loads it through the same
+ * open descriptor it hashed ({@code /proc/self/fd/N}), so a file swapped at the path after the check is never loaded.
+ */
+public final class LlamaEngine implements Closeable {
+    /** Receives one {@code chat.completion.chunk} (JSON text); returning false cancels the request. */
+    public interface ChunkSink { boolean onChunk(String chunkJson); }
+
+    /**
+     * The engine's settings: the only knobs a recipe may set (the Android counterpart of the Linux node's args
+     * allowlist, docs/LLM.md "Extra arguments"). Defaults: 4096 context, 4 threads (the big cores), q8_0 KV cache.
+     */
+    public static final class Config {
+        public final int contextSize, threads, batch, maxTokens;
+        public final String kvType;
+
+        public Config(int contextSize, int threads, int batch, String kvType, int maxTokens) {
+            this.contextSize = contextSize; this.threads = threads; this.batch = batch; this.kvType = kvType; this.maxTokens = maxTokens;
+        }
+
+        public static Config defaults() { return new Config(4096, 4, 512, "q8_0", 4096); }
+
+        void validate() throws LlamaException {
+            String err = contextSize < 256 || contextSize > 32768 ? "contextSize must be 256..32768"
+                    : threads < 1 || threads > 8 ? "threads must be 1..8"
+                    : batch < 32 || batch > 2048 ? "batch must be 32..2048"
+                    : !"q8_0".equals(kvType) && !"f16".equals(kvType) ? "kvType must be q8_0 or f16"
+                    : maxTokens < 1 || maxTokens > contextSize ? "maxTokens must be 1..contextSize" : null;
+            if (err != null) throw new LlamaException(500, "unavailable", "chat engine config: " + err);
+        }
+    }
+
+    /** The JNI entry points (a seam so the Java side is testable on the JVM). */
+    interface Native {
+        long load(String path, int nCtx, int threads, int batch, String kvType, int maxTokens) throws LlamaException;
+        String complete(long h, String request, ChunkSink sink) throws LlamaException;
+        String info(long h);
+        void cancel(long h);
+        void free(long h);
+    }
+
+    /** An opened model file: hashed through {@link #stream}, loaded through {@link #loadPath}. */
+    interface Opened extends Closeable {
+        InputStream stream() throws IOException;
+        String loadPath();
+    }
+
+    interface Opener { Opened open(File f) throws IOException; }
+
+    private final Native nat;
+    private long handle;
+    private int running; // complete() calls in native code; close() waits for them before it frees the engine
+
+    private LlamaEngine(Native nat, long handle) { this.nat = nat; this.handle = handle; }
+
+    /**
+     * Checks {@code gguf} against {@code sha256}, then loads it. Throws {@link LlamaException} (status 500
+     * {@code unavailable}) for a wrong or unreadable file, an unsupported device or a bad config, before any model
+     * byte reaches llama.cpp.
+     */
+    public static LlamaEngine open(File gguf, String sha256, Config cfg) throws LlamaException {
+        if (!deviceSupported()) throw new LlamaException(500, "unavailable", "this device cannot run the llama.cpp engine (needs arm64 with dotprod and fp16)");
+        loadLibrary();
+        return open(gguf, sha256, cfg, JNI, LlamaEngine::openFd);
+    }
+
+    static LlamaEngine open(File gguf, String sha256, Config cfg, Native nat, Opener opener) throws LlamaException {
+        cfg.validate();
+        GgufPin.checkFormat(sha256);
+        if (!gguf.isFile()) throw new LlamaException(500, "unavailable", "model file missing: " + gguf.getName());
+        try (Opened o = opener.open(gguf)) {
+            GgufPin.verify(o.stream(), sha256);
+            long h = nat.load(o.loadPath(), cfg.contextSize, cfg.threads, cfg.batch, cfg.kvType, cfg.maxTokens);
+            if (h == 0) throw new LlamaException(500, "unavailable", "llama.cpp did not load the model");
+            return new LlamaEngine(nat, h);
+        } catch (IOException e) {
+            throw new LlamaException(500, "unavailable", "cannot read the model file: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Runs one chat completion ({@link ChatRequest#engineBody}). Blocking; one request at a time (a second caller
+     * waits). With a sink the answer also streams as chunks. Throws {@link LlamaException}: 400 for a request the
+     * engine refuses, 499 when cancelled, 500 when generation failed.
+     */
+    public String complete(String requestJson, ChunkSink sink) throws LlamaException {
+        long h;
+        synchronized (this) {
+            if (handle == 0) throw new LlamaException(503, "unavailable", "chat engine closed");
+            h = handle;
+            running++;
+        }
+        try {
+            return nat.complete(h, requestJson, sink);
+        } finally {
+            synchronized (this) { running--; notifyAll(); }
+        }
+    }
+
+    /** Stops the running request from another thread; it then ends with status 499. */
+    public synchronized void cancel() { if (handle != 0) nat.cancel(handle); }
+
+    /** Engine and model facts (JSON): llama.cpp version, model description, nCtx, kvType, threads, backend. */
+    public String info() throws LlamaException { return nat.info(live()); }
+
+    /** Cancels a running request, waits for it to return, then frees the model and context. */
+    @Override public synchronized void close() {
+        if (handle == 0) return;
+        nat.cancel(handle);
+        boolean interrupted = false;
+        while (running > 0) {
+            try { wait(); } catch (InterruptedException e) { interrupted = true; }
+        }
+        nat.free(handle);
+        handle = 0;
+        if (interrupted) Thread.currentThread().interrupt();
+    }
+
+    private synchronized long live() throws LlamaException {
+        if (handle == 0) throw new LlamaException(503, "unavailable", "chat engine closed");
+        return handle;
+    }
+
+    // ---- device and library ----
+
+    /** arm64 with the CPU features the library is built for (armv8.2-a dotprod + fp16). */
+    public static boolean deviceSupported() {
+        if (!Arrays.asList(Build.SUPPORTED_64_BIT_ABIS == null ? new String[0] : Build.SUPPORTED_64_BIT_ABIS).contains("arm64-v8a")) return false;
+        try {
+            return cpuHasFeatures(new String(Files.readAllBytes(new File("/proc/cpuinfo").toPath()), StandardCharsets.US_ASCII));
+        } catch (IOException | SecurityException e) {
+            return false;
+        }
+    }
+
+    /** True when every {@code Features} line of /proc/cpuinfo lists asimddp and asimdhp. */
+    static boolean cpuHasFeatures(String cpuinfo) {
+        boolean any = false;
+        for (String line : cpuinfo.split("\n")) {
+            if (!line.startsWith("Features")) continue;
+            any = true;
+            java.util.List<String> f = Arrays.asList(line.substring(line.indexOf(':') + 1).trim().split("\\s+"));
+            if (!f.contains("asimddp") || !f.contains("asimdhp")) return false;
+        }
+        return any;
+    }
+
+    private static boolean loaded;
+
+    private static synchronized void loadLibrary() throws LlamaException {
+        if (loaded) return;
+        try { System.loadLibrary("kinherd_llama"); }
+        catch (UnsatisfiedLinkError e) { throw new LlamaException(500, "unavailable", "llama.cpp library not in this build: " + e.getMessage()); }
+        loaded = true;
+    }
+
+    /** llama.cpp version and the pinned source tarball's SHA-256 the library was built from. */
+    public static String version() throws LlamaException { loadLibrary(); return nativeVersion(); }
+
+    private static Opened openFd(File f) throws IOException {
+        ParcelFileDescriptor pfd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
+        return new Opened() {
+            private final FileInputStream in = new FileInputStream(pfd.getFileDescriptor());
+            @Override public InputStream stream() { return in; }
+            @Override public String loadPath() { return "/proc/self/fd/" + pfd.getFd(); }
+            @Override public void close() throws IOException { pfd.close(); }
+        };
+    }
+
+    private static final Native JNI = new Native() {
+        @Override public long load(String path, int nCtx, int threads, int batch, String kvType, int maxTokens) throws LlamaException {
+            return nativeLoad(path, nCtx, threads, batch, kvType, maxTokens);
+        }
+        @Override public String complete(long h, String request, ChunkSink sink) throws LlamaException { return nativeComplete(h, request, sink); }
+        @Override public String info(long h) { return nativeInfo(h); }
+        @Override public void cancel(long h) { nativeCancel(h); }
+        @Override public void free(long h) { nativeFree(h); }
+    };
+
+    private static native String nativeVersion();
+    private static native long nativeLoad(String path, int nCtx, int threads, int batch, String kvType, int maxTokens) throws LlamaException;
+    private static native String nativeComplete(long h, String request, ChunkSink sink) throws LlamaException;
+    private static native String nativeInfo(long h);
+    private static native void nativeCancel(long h);
+    private static native void nativeFree(long h);
+}

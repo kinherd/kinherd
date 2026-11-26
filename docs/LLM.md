@@ -591,6 +591,37 @@ the hub, which cannot read a sealed body ([E2E.md](E2E.md) §6).
   `up` work the same as on Linux. It keeps the guest policy as configured; on a dedicated Mac you may set
   `"policy": {"requireIdle": false}` yourself.
 
+## Android phones (litert2 flavor, in progress)
+
+The phone APK (`litert2`, arm64-v8a) carries llama.cpp as a JNI library, `libkinherd_llama.so`; the TV APK (`nnapi`)
+carries none of it. The engine runs **in the app's process**: no `llama-server`, no separate binary and no network
+listener of its own. It takes the same OpenAI chat completion body the hub relays to a Linux node and answers the
+same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server style `timings`), and it can stream
+`chat.completion.chunk` objects.
+
+- **Source.** llama.cpp is built from the source tarball of one upstream release tag (`app/build.gradle.kts`:
+  `llamaCppTag`, `llamaCppSha256`). Gradle downloads the tarball once, checks its SHA-256 before every extraction,
+  and CMake refuses a tree whose stamp is not that digest. The library reports the tag and digest it was built from.
+  NDK and CMake are pinned (`ndkVersion`, `externalNativeBuild.cmake.version`); the Android Gradle plugin installs
+  them when they are missing and their licence is already accepted.
+- **Build.** Static llama.cpp, ggml CPU backend only (`armv8.2-a+dotprod+fp16`, the Tensor G2 baseline; the app
+  checks `/proc/cpuinfo` for `asimddp` and `asimdhp` before it loads the library), no OpenMP, no KleidiAI, no
+  Vulkan yet, always optimised (also in debug APKs).
+- **Pinning.** A model is opened only with its SHA-256 pin: the app hashes the file through an open descriptor and
+  hands llama.cpp the same descriptor (`/proc/self/fd/N`), so a file swapped at the path after the check is never
+  loaded. A mismatch is refused before llama.cpp reads a byte.
+- **Settings.** The only knobs are `contextSize` (256-32768, default 4096), `threads` (1-8, default 4: the big
+  cores), `batch` (32-2048, default 512), `kvType` (`q8_0` default, or `f16`; q8_0 turns flash attention on) and
+  `maxTokens` (cap and default for one answer). A q8_0 KV cache the model cannot take falls back to f16, reported in
+  the engine's info.
+- **Requests.** Only `messages`, `tools`, `tool_choice`, `parallel_tool_calls`, sampling (`temperature`, `top_p`,
+  `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`, `repeat_penalty`, `seed`), `stop`,
+  `response_format`, `reasoning_effort`, `chat_template_kwargs.enable_thinking` and `max_tokens` /
+  `max_completion_tokens` (capped) reach the engine. Images, audio, `n > 1` and `logprobs` are refused with 400;
+  a prompt longer than the context is refused, not cut.
+- **Not yet.** Serving it to the hub (a chat model package, a config switch that is off by default, the `run` and
+  `chunk` frames) and the phone's local endpoint for `kinherd-node gates` are the next stage.
+
 ## Without a node at hand
 
 The hub's test node has an echoing chat model that streams:

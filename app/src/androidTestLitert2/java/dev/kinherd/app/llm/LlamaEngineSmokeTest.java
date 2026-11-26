@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package dev.kinherd.app.llm;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+import android.content.Context;
+
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.BeforeClass;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * JNI smoke test on an arm64 device or emulator: the real libkinherd_llama.so with a tiny public GGUF (stories260K,
+ * pinned in app/build.gradle.kts). It checks the plumbing (pin, load, prompt, sampling, chunks, usage, cancel), not
+ * answer quality: the model is a 260K-parameter story generator.
+ */
+@RunWith(AndroidJUnit4.class)
+public class LlamaEngineSmokeTest {
+    static final String SHA = "270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d";
+    static File gguf;
+
+    @BeforeClass public static void copyModel() throws Exception {
+        Context test = InstrumentationRegistry.getInstrumentation().getContext();
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        gguf = new File(app.getCacheDir(), "stories260K.gguf");
+        try (InputStream in = test.getAssets().open("stories260K.gguf"); OutputStream out = new FileOutputStream(gguf)) {
+            byte[] b = new byte[1 << 16];
+            for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+        }
+    }
+
+    static LlamaEngine open() throws LlamaException {
+        return LlamaEngine.open(gguf, SHA, new LlamaEngine.Config(512, 2, 64, "q8_0", 64));
+    }
+
+    static String body(int maxTokens) throws Exception {
+        byte[] req = new JSONObject().put("model", "x").put("max_tokens", maxTokens).put("temperature", 0).put("seed", 1)
+                .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "Once upon a time")))
+                .toString().getBytes(StandardCharsets.UTF_8);
+        return ChatRequest.engineBody(req, "stories260k", 64);
+    }
+
+    @Test public void deviceAndLibrary() throws Exception {
+        assertTrue("emulator/device must have arm64 dotprod + fp16", LlamaEngine.deviceSupported());
+        String v = LlamaEngine.version();
+        assertTrue(v, v.endsWith(" 3f5f750e36326aea4d65c7623e7d597a33e395d65f4d76e5e0532171f252532b"));
+    }
+
+    @Test public void completesAndReportsUsage() throws Exception {
+        try (LlamaEngine e = open()) {
+            JSONObject info = new JSONObject(e.info());
+            assertEquals(512, info.getInt("nCtx"));
+            assertEquals("llama.cpp-cpu", info.getString("backend"));
+            assertEquals("q8_0 does not fit its head size 8: f16 fallback", "f16", info.getString("kvType"));
+            JSONObject r = new JSONObject(e.complete(body(16), null));
+            assertEquals("chat.completion", r.getString("object"));
+            assertEquals("stories260k", r.getString("model"));
+            JSONObject c = r.getJSONArray("choices").getJSONObject(0);
+            assertEquals("assistant", c.getJSONObject("message").getString("role"));
+            assertTrue(c.getString("finish_reason"), List.of("stop", "length").contains(c.getString("finish_reason")));
+            JSONObject u = r.getJSONObject("usage");
+            assertTrue(u.toString(), u.getInt("prompt_tokens") > 3);
+            assertTrue(u.toString(), u.getInt("completion_tokens") >= 1 && u.getInt("completion_tokens") <= 16);
+            assertEquals(u.getInt("prompt_tokens") + u.getInt("completion_tokens"), u.getInt("total_tokens"));
+            assertNotNull(r.getJSONObject("timings"));
+            assertEquals(u.getInt("prompt_tokens"), ChatRequest.usage(r.toString()).getInt("input_tokens"));
+
+            // the same request again: greedy, so the same answer (prompt prefix reuse must not change it)
+            JSONObject r2 = new JSONObject(e.complete(body(16), null));
+            assertEquals(c.getJSONObject("message").optString("content"),
+                    r2.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content"));
+        }
+    }
+
+    @Test public void streamsChunksThatAddUpToTheAnswer() throws Exception {
+        try (LlamaEngine e = open()) {
+            List<JSONObject> chunks = new ArrayList<>();
+            JSONObject r = new JSONObject(e.complete(body(16), c -> {
+                try { chunks.add(new JSONObject(c)); } catch (Exception ex) { throw new RuntimeException(ex); }
+                return true;
+            }));
+            assertTrue(chunks.size() >= 2);
+            StringBuilder text = new StringBuilder();
+            for (JSONObject ch : chunks) {
+                assertEquals("chat.completion.chunk", ch.getString("object"));
+                assertEquals(r.getString("id"), ch.getString("id"));
+                JSONObject d = ch.getJSONArray("choices").getJSONObject(0).getJSONObject("delta");
+                if (d.has("content") && !d.isNull("content")) text.append(d.getString("content"));
+            }
+            assertEquals("assistant", chunks.get(0).getJSONArray("choices").getJSONObject(0).getJSONObject("delta").getString("role"));
+            JSONObject last = chunks.get(chunks.size() - 1).getJSONArray("choices").getJSONObject(0);
+            assertEquals(r.getJSONArray("choices").getJSONObject(0).getString("finish_reason"), last.getString("finish_reason"));
+            assertEquals(r.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content"), text.toString());
+        }
+    }
+
+    @Test public void sinkCanCancel() throws Exception {
+        try (LlamaEngine e = open()) {
+            int[] n = {0};
+            try {
+                e.complete(body(64), c -> ++n[0] < 3);
+                fail("not cancelled");
+            } catch (LlamaException ex) {
+                assertEquals(499, ex.status);
+            }
+            // the engine still works after a cancel
+            assertEquals("chat.completion", new JSONObject(e.complete(body(4), null)).getString("object"));
+        }
+    }
+
+    @Test public void refusesAWrongPinAndABadRequest() throws Exception {
+        try {
+            LlamaEngine.open(gguf, "0".repeat(64), LlamaEngine.Config.defaults());
+            fail("loaded with a wrong pin");
+        } catch (LlamaException ex) {
+            assertEquals(500, ex.status);
+            assertTrue(ex.getMessage(), ex.getMessage().startsWith("model sha256 mismatch"));
+        }
+        try (LlamaEngine e = open()) {
+            try { e.complete("{\"messages\":[]}", null); fail(); } catch (LlamaException ex) { assertEquals(400, ex.status); }
+            // a prompt longer than the context is refused, not truncated
+            StringBuilder big = new StringBuilder();
+            for (int i = 0; i < 400; i++) big.append("Once upon a time there was a dog. ");
+            String req = new JSONObject().put("max_tokens", 4).put("messages",
+                    new JSONArray().put(new JSONObject().put("role", "user").put("content", big.toString()))).toString();
+            try { e.complete(req, null); fail(); } catch (LlamaException ex) { assertEquals(400, ex.status); }
+        }
+    }
+}

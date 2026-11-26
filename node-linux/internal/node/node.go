@@ -284,7 +284,7 @@ func (n *Node) Chat(ctx context.Context, model string, body []byte, emit func(js
 	}
 	// whether another owner may use it is decided by the chat model itself, once the request holds a slot, for
 	// the engine that runs then (llm.Server.Chat)
-	if st := l.Status(); st.OwnerOnly != "" && st.Sandbox != nil && n.unsandboxedWarned.CompareAndSwap(false, true) {
+	if st := l.Status(); st.OwnerOnly != "" && st.Sandbox != nil && st.State == llm.StateLoaded && n.unsandboxedWarned.CompareAndSwap(false, true) {
 		n.Log.Warn("chat model serves only its owner", "model", model, "why", st.OwnerOnly)
 	}
 	if len(body) == 0 {

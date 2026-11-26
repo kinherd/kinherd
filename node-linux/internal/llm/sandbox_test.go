@@ -1711,16 +1711,34 @@ func TestUsrLocalLoaderFile(t *testing.T) {
 // /usr/local in llama-server's root holds the bound loader files and the directories on their way, nothing else.
 func TestUsrLocalExtra(t *testing.T) {
 	root := t.TempDir()
-	os.MkdirAll(filepath.Join(root, "usr/local/cuda/lib64"), 0o700)
-	writeFile(t, filepath.Join(root, "usr/local/cuda/lib64/libcudart.so.12"), "x")
-	bound := []string{"/usr", "/usr/local/cuda/lib64/libcudart.so.12"}
-	if got := usrLocalExtra(root, bound); len(got) != 0 {
-		t.Fatalf("%v", got)
+	for _, d := range []string{"usr/local/cuda/lib64", "usr/local/bin", "usr/local/lib"} {
+		os.MkdirAll(filepath.Join(root, d), 0o700)
+	}
+	for _, f := range []string{"usr/local/cuda/lib64/libcudart.so.12", "usr/local/bin/llama-server", "usr/local/bin/kinherd-node",
+		"usr/local/lib/libggml-cuda.so"} {
+		writeFile(t, filepath.Join(root, f), "x")
+	}
+	// a llama-server installed by cmake in /usr/local/bin, its plugin in /usr/local/lib, the helper next to it
+	p := sandboxPlan{Bin: "/usr/local/bin/llama-server", Helper: "/usr/local/bin/kinherd-node", Dir: "/usr/local/bin",
+		ReadFiles: []string{"/usr/local/bin/llama-server", "/usr/local/bin/kinherd-node", "/usr/local/lib/libggml-cuda.so"},
+		Root:      []string{"/usr", "/usr/local/cuda/lib64/libcudart.so.12"}}
+	if got, err := usrLocalExtra(root, boundPaths(p)); len(got) != 0 || err != nil {
+		t.Fatalf("%v %v", got, err)
 	}
 	writeFile(t, filepath.Join(root, "usr/local/cuda/lib64/libother.so"), "x")
 	os.MkdirAll(filepath.Join(root, "usr/local/share"), 0o700)
-	if got := usrLocalExtra(root, bound); !slices.Equal(got, []string{"/usr/local/cuda/lib64/libother.so", "/usr/local/share"}) {
+	if got, _ := usrLocalExtra(root, boundPaths(p)); !slices.Equal(got, []string{"/usr/local/cuda/lib64/libother.so", "/usr/local/share"}) {
 		t.Fatalf("%v", got)
+	}
+	locked := filepath.Join(root, "usr/local/lib/locked") // unreadable: a gap, not a pass
+	os.MkdirAll(locked, 0o700)
+	p.ReadDirs = []string{"/usr/local/lib/locked"}
+	os.Chmod(locked, 0)
+	defer os.Chmod(locked, 0o700)
+	os.Chmod(filepath.Join(root, "usr/local/cuda/lib64"), 0)
+	defer os.Chmod(filepath.Join(root, "usr/local/cuda/lib64"), 0o700)
+	if _, err := usrLocalExtra(root, boundPaths(p)); err == nil && os.Getuid() != 0 {
+		t.Fatal("an unreadable /usr/local part passed")
 	}
 }
 
@@ -1729,21 +1747,22 @@ func TestMountPointsBelow(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux")
 	}
-	if m := mountPointsBelow("/"); !slices.Contains(m, "/proc") {
+	if m, _ := mountPointsBelow("/"); !slices.Contains(m, "/proc") {
 		t.Fatalf("%v", m)
 	}
-	if m := mountPointsBelow("/proc/self/fd"); len(m) != 0 {
+	if m, _ := mountPointsBelow("/proc/self/fd"); len(m) != 0 {
 		t.Fatalf("%v", m)
 	}
 }
 
-// Checks are single-flight: while one hangs, the next is a gap, and three in a row restart llama-server.
-func TestHungChecksRestart(t *testing.T) {
+// Checks are single-flight per model: while one hangs (a hung file system) no other starts, the model serves its
+// owner only, and under "auto" llama-server is not restarted (no restart loop, no thread per restart).
+func TestHungChecksOwnerOnly(t *testing.T) {
 	oldStart, oldChecks, oldVerify, oldTimeout := startSandbox, checksRunning, verifyRunning, checkTimeout
 	defer func() {
 		startSandbox, checksRunning, verifyRunning, checkTimeout = oldStart, oldChecks, oldVerify, oldTimeout
 	}()
-	startSandbox, checksRunning, checkTimeout = fakeSandbox, func(*sandboxed) bool { return true }, 100*time.Millisecond
+	startSandbox, checksRunning, checkTimeout = fakeSandbox, func(*sandboxed) bool { return true }, 50*time.Millisecond
 	hang := make(chan struct{})
 	defer close(hang)
 	var calls atomic.Int32
@@ -1756,14 +1775,107 @@ func TestHungChecksRestart(t *testing.T) {
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
 	defer cancel()
-	s.PinRecheck = 50 * time.Millisecond
-	for i := 0; i < 500 && s.Status().Restarts == 0; i++ {
-		time.Sleep(10 * time.Millisecond)
+	s.PinRecheck = 20 * time.Millisecond
+	waitState(t, s, StateLoaded)
+	time.Sleep(time.Second) // many pin ticks
+	st := s.Status()
+	if st.Restarts != 0 || st.State != StateLoaded || !strings.Contains(st.OwnerOnly, "pending") && !strings.Contains(st.OwnerOnly, "did not finish") {
+		t.Fatalf("%+v", st)
 	}
-	if s.Status().Restarts == 0 {
-		t.Fatalf("hung checks did not restart llama-server: %+v", s.Status())
+	if n := calls.Load(); n != 1 {
+		t.Errorf("%d checks started while one hung", n)
 	}
-	if n := calls.Load(); n > int32(s.Status().Restarts)+1 {
-		t.Errorf("%d checks ran for %d engines: not single-flight", n, s.Status().Restarts+1)
+}
+
+// A start whose planning hangs (a hung mount under sandboxReadPaths) is refused after the deadline, and a node
+// stop during it returns at once.
+func TestPlanDeadlineAndCancel(t *testing.T) {
+	oldHook, oldPlan := planHook, planTimeout
+	defer func() { planHook, planTimeout = oldHook, oldPlan }()
+	hang := make(chan struct{})
+	defer close(hang)
+	planHook, planTimeout = func() { <-hang }, 200*time.Millisecond
+	d := t.TempDir()
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
+	waitState(t, s, StateError)
+	if st := s.Status(); !strings.Contains(st.Error, "did not finish within") {
+		t.Fatalf("%+v", st)
+	}
+	cancel()
+	planTimeout = time.Hour
+	s = New(Config{ID: "m", Model: model, Binary: s.Binary}, quiet())
+	s.PinFile = filepath.Join(d, "state", PinFileName)
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	s.SetActive(true)
+	go func() { s.Run(ctx); close(done) }()
+	time.Sleep(300 * time.Millisecond)
+	stop()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not return on cancel during a hung plan")
+	}
+}
+
+// fsStep: finished, cancelled, timed out; a step given up on is cleaned up once it finishes.
+func TestFSStep(t *testing.T) {
+	if ok, err := fsStep(context.Background(), time.Second, "x", func() error { return nil }, nil); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	release := make(chan struct{})
+	cleaned := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if ok, err := fsStep(ctx, 0, "x", func() error { <-release; return nil }, func() { close(cleaned) }); ok || err != nil {
+		t.Fatal("cancel", ok, err)
+	}
+	close(release)
+	select {
+	case <-cleaned:
+	case <-time.After(time.Second):
+		t.Fatal("not cleaned up")
+	}
+	if ok, err := fsStep(context.Background(), 50*time.Millisecond, "x", func() error { time.Sleep(time.Second); return nil }, nil); ok || !isRefused(err) {
+		t.Fatal("timeout", ok, err)
+	}
+}
+
+// The node's directories must not be inside what the root shows; their files are always probed.
+func TestNodeDirsOutsideRoot(t *testing.T) {
+	if err := checkNodeDirsOutside([]string{"/usr/lib/kn/state"}, []string{"/usr"}); !isRefused(err) {
+		t.Error("a node dir in /usr accepted")
+	}
+	if err := checkNodeDirsOutside([]string{"/opt/drivers/kn"}, []string{"/usr", "/opt/drivers"}); !isRefused(err) {
+		t.Error("a node dir in a sandboxReadPath accepted")
+	}
+	if err := checkNodeDirsOutside([]string{"/usr/local/kn", "/home/u/.local/state/aigw-node"}, []string{"/usr", "/usr/local/cuda/lib64/x.so"}); err != nil {
+		t.Errorf("hidden /usr/local refused: %v", err)
+	}
+	d, _ := filepath.EvalSymlinks(t.TempDir())
+	key := writeFile(t, filepath.Join(d, "llm-m.key"), "k")
+	got := hiddenProbes([]string{key}, nil, sandboxPlan{ReadDirs: []string{d}, Root: []string{"/usr"}})
+	if !slices.Contains(got, key) {
+		t.Errorf("a node file next to a shown dir is not probed: %v", got)
+	}
+}
+
+// mountinfo's escapes are decoded; an unreadable mount table refuses sandboxReadPaths.
+func TestMountInfoParsing(t *testing.T) {
+	if got := unescapeMount(`/mnt/with\040space\134x`); got != `/mnt/with space\x` {
+		t.Fatalf("%q", got)
+	}
+	f := filepath.Join(t.TempDir(), "mountinfo")
+	os.WriteFile(f, []byte("1 0 0:1 / /data/with\\040space rw - ext4 /dev/x rw\n"), 0o600)
+	old := mountInfo
+	defer func() { mountInfo = old }()
+	mountInfo = f
+	if m, err := mountPointsBelow("/data"); err != nil || !slices.Equal(m, []string{"/data/with space"}) {
+		t.Fatalf("%v %v", m, err)
+	}
+	mountInfo = filepath.Join(t.TempDir(), "missing")
+	if _, err := mountPointsBelow("/data"); err == nil {
+		t.Fatal("an unreadable mount table passed")
 	}
 }

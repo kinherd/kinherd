@@ -80,8 +80,67 @@ type Server struct {
 	helper    bool     // llama-server runs through the start helper
 	leftover  string   // a previous node's llama-server that still runs and is not stopped (stopLeftover)
 	gen       int      // the engine generation: one per start of llama-server
-	landlock  string   // what the start helper reported about Landlock (LandlockYes/LandlockNo line)
-	sbox      *SandboxStatus
+	// checkPending: a sandbox check of this model is stuck (a hung file system); no other starts meanwhile, for
+	// any of its engines
+	checkPending atomic.Bool
+	landlock     string // what the start helper reported about Landlock (LandlockYes/LandlockNo line)
+	sbox         *SandboxStatus
+}
+
+// planHook runs at the start of planning; tests make it hang.
+var planHook func()
+
+// planTimeout bounds the file system calls of planning one start's sandbox; tests shorten it.
+var planTimeout = 60 * time.Second
+
+// fsStep runs f, which touches the file system: finished with f's error, or not finished with nil when ctx ends
+// first (the node stops or pauses) or with a refusal when it takes longer than limit (0: no limit). What f writes
+// may be read only when it finished. When the step is given up on, abandon runs once f has finished after all
+// (to clean up what it made).
+func fsStep(ctx context.Context, limit time.Duration, what string, f func() error, abandon func()) (bool, error) {
+	done := make(chan error, 1)
+	var mu sync.Mutex // the hand-over: f's result is sent, or cleaned up by abandon, never both, never neither
+	gaveUp := false
+	go func() {
+		err := f()
+		mu.Lock()
+		if gaveUp {
+			mu.Unlock()
+			if abandon != nil {
+				abandon()
+			}
+			return
+		}
+		done <- err
+		mu.Unlock()
+	}()
+	var timeout <-chan time.Time
+	if limit > 0 {
+		t := time.NewTimer(limit)
+		defer t.Stop()
+		timeout = t.C
+	}
+	select {
+	case err := <-done:
+		return true, err
+	case <-ctx.Done():
+	case <-timeout:
+	}
+	mu.Lock()
+	gaveUp = true
+	select {
+	case <-done: // it finished just before: clean up here
+		mu.Unlock()
+		if abandon != nil {
+			abandon()
+		}
+	default:
+		mu.Unlock()
+	}
+	if ctx.Err() != nil {
+		return false, nil
+	}
+	return false, refused("%s did not finish within %s (a hung file system?); restart the node to try again", what, limit)
 }
 
 // checkTimeout bounds one check of the running sandbox (a timeout is a gap); tests shorten it.
@@ -492,8 +551,27 @@ func (s *Server) prepare() (*launch, error) {
 // time or stops answering health checks (an error; it is stopped), or a pinned file changes or it loads a
 // library that is not pinned (a *RefusedError).
 func (s *Server) process(ctx context.Context) error {
-	l, err := s.prepare()
-	if err != nil {
+	// the start's file system steps end when the node stops or the model is paused
+	stepCtx, stepStop := context.WithCancel(ctx)
+	defer stepStop()
+	if _, changed := s.watch(); true {
+		go func() {
+			select {
+			case <-changed:
+				if active, _ := s.watch(); !active {
+					stepStop()
+				}
+			case <-stepCtx.Done():
+			}
+		}()
+	}
+	var l *launch // read here only when the step finished (fsStep's done)
+	finished, err := fsStep(stepCtx, 0, "checking llama-server's files", func() (err error) { l, err = s.prepare(); return err }, func() {
+		if l != nil {
+			l.clean() // a prepare that finished after the node gave up on it
+		}
+	})
+	if !finished || err != nil {
 		return err
 	}
 	defer l.clean()
@@ -523,15 +601,27 @@ func (s *Server) process(ctx context.Context) error {
 			plan.ReadFiles = append(plan.ReadFiles, plan.Helper)
 		}
 	}
-	var listed []string
-	listed, plan.ReadDirs, plan.ListDirs = readSet(l.watch, l.bin, dedicatedDir)
-	plan.ReadFiles = append(plan.ReadFiles, listed...)
-	if sandboxGOOS == "linux" {
+	// the sandbox's paths: file system calls on paths the user chose, under a deadline (a hung mount refuses this
+	// start rather than block it), and a node stop or pause never waits for them
+	finished, err = fsStep(stepCtx, planTimeout, "planning llama-server's sandbox", func() error {
+		if planHook != nil {
+			planHook()
+		}
+		var listed []string
+		listed, plan.ReadDirs, plan.ListDirs = readSet(l.watch, l.bin, dedicatedDir)
+		plan.ReadFiles = append(plan.ReadFiles, listed...)
+		if sandboxGOOS != "linux" {
+			return nil
+		}
 		protected := protectedDirs(s.NodeDirs)
 		if err := checkReadPaths(s.SandboxReadPaths, protected); err != nil {
 			return err
 		}
 		plan.Root, plan.RootLinks = rootPaths(plan, s.SandboxReadPaths, protected)
+		return checkNodeDirsOutside(s.NodeDirs, plan.Root)
+	}, nil)
+	if !finished || err != nil { // plan is not touched again by a step given up on: it is not used
+		return err
 	}
 	sb, err := startSandbox(s, ctx, plan, l.env, l.base)
 	if err != nil {
@@ -632,15 +722,11 @@ func (s *Server) process(ctx context.Context) error {
 	s.mu.Lock()
 	myGen := s.gen
 	s.mu.Unlock()
-	var pending atomic.Bool   // a check that timed out is still running (single flight: no second one meanwhile)
-	var timeouts atomic.Int32 // consecutive checks that did not finish
 	checkOnce := func(pid int) error {
 		type result struct{ ok, bad, failed []string }
-		if pending.Load() {
+		if s.checkPending.Load() { // at most one stuck check per model for the node's life: no second one meanwhile
 			m := "the previous check of the running sandbox is still pending (a hung file system?)"
-			if timeouts.Add(1) >= 3 {
-				return &restartError{errors.New(m + "; restarting llama-server")}
-			}
+			s.Log.Warn("sandbox check skipped: the previous one is still pending", "hint", "a hung file system")
 			st := sb.status
 			st.Checked, st.Failed, st.Missing = true, []string{m}, append([]string{m}, st.Missing...)
 			s.set(func() {
@@ -654,26 +740,22 @@ func (s *Server) process(ctx context.Context) error {
 			return nil
 		}
 		res := make(chan result, 1)
-		pending.Store(true)
+		s.checkPending.Store(true)
 		// a hung file system (NFS, FUSE) must not stop the checks: a deadline; a late answer only fills res (buffered),
 		// which nothing reads any more, so this goroutine is not waited for
 		go func() {
 			ok, bad, failed := verifyRunning(pid, sb.status, plan, hiddenProbes([]string{s.PinFile, KeyFile(l.base, s.ID),
 				filepath.Join(l.base, "llm-"+s.ID+".env")}, s.NodeDirs, plan))
-			pending.Store(false)
+			s.checkPending.Store(false)
 			res <- result{ok, bad, failed}
 		}()
 		var ok, bad, failed []string
 		select {
 		case r := <-res:
 			ok, bad, failed = r.ok, r.bad, r.failed
-			timeouts.Store(0)
-		case <-time.After(checkTimeout):
+		case <-time.After(checkTimeout): // a gap: "require" refuses, "auto" serves the owner only (no restart)
 			m := fmt.Sprintf("the check of the running sandbox did not finish within %s", checkTimeout)
 			bad, failed = []string{m}, []string{m}
-			if timeouts.Add(1) >= 3 {
-				return &restartError{errors.New(m + " three times in a row; restarting llama-server")}
-			}
 		}
 		st := sb.status
 		st.Active = append(ok, slices.DeleteFunc(slices.Clone(st.Active), func(a string) bool { // a confirmed one replaces its "(set)"
@@ -734,7 +816,7 @@ func (s *Server) process(ctx context.Context) error {
 	// and health checks never wait for them. The first one, once the model has loaded, must succeed before the
 	// model counts as loaded; a later one that cannot list the mapped files is a warning.
 	checkDone := make(chan error, 1)
-	checking, checkStarted := false, time.Time{}
+	checking, checkStarted, noAnswer := false, time.Time{}, false
 	startCheck := func() {
 		if checking {
 			return
@@ -797,9 +879,21 @@ func (s *Server) process(ctx context.Context) error {
 		_, changed := s.watch()
 		select {
 		case <-pinT.C:
-			if checking && time.Since(checkStarted) > 2*checkTimeout+90*time.Second { // a check that never answered
-				halt()
-				return &restartError{errors.New("the running checks of llama-server did not answer; restarting it")}
+			if checking && time.Since(checkStarted) > 2*checkTimeout+90*time.Second && !noAnswer { // never answered
+				noAnswer = true // owner only from now (no restart: a hung file system would loop)
+				m := "the running checks of llama-server do not answer (a hung file system?)"
+				s.Log.Warn(m)
+				s.set(func() {
+					if s.gen == myGen && s.sbox != nil {
+						c := *s.sbox
+						c.Failed, c.Missing = append(slices.Clone(c.Failed), m), append([]string{m}, c.Missing...)
+						s.sbox = &c
+					}
+				})
+				if s.sandboxMode() == SandboxRequire {
+					halt()
+					return refused("llm %s: sandbox \"require\", but %s", s.ID, m)
+				}
 			}
 			if loaded {
 				startCheck()

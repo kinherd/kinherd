@@ -709,8 +709,10 @@ func verifyLinux(pid int, sb SandboxStatus, p sandboxPlan, hidden []string) (act
 			missingBound++
 		}
 	}
-	if extra := usrLocalExtra(proc+"/root", p.Root); len(extra) > 0 {
-		gap("/usr/local holds more than the bound loader files: "+strings.Join(extra, " "), true)
+	if extra, err := usrLocalExtra(proc+"/root", boundPaths(p)); err != nil {
+		gap("/usr/local in its root cannot be walked: "+err.Error(), true)
+	} else if len(extra) > 0 {
+		gap("/usr/local holds more than the paths bound there: "+strings.Join(extra, " "), true)
 	} else if missingBound == 0 {
 		active = append(active, "the bound loader files are there, /usr/local holds nothing else (checked)")
 	}
@@ -888,7 +890,12 @@ func rootReadOnly(mountinfo string) bool {
 // directory and of every hidden directory that are not on the way to a path it may see, /run/user/<uid>, and
 // /run's system sockets (D-Bus, systemd, docker).
 func hiddenProbes(nodeFiles, nodeDirs []string, p sandboxPlan) []string {
-	seen := append(append(append(append(append(slices.Clone(p.ReadFiles), p.ReadDirs...), p.Write...), p.Dir), p.Devices...), p.Root...)
+	seen := append(append(append(append(slices.Clone(p.ReadFiles), p.ReadDirs...), p.Write...), p.Dir), p.Devices...)
+	for _, r := range p.Root { // only the root's non-system entries (sandboxReadPaths, llama.cpp dirs) count as seen
+		if !slices.ContainsFunc(systemRoots, func(sr string) bool { return within(r, sr) && !within(r, "/usr/local") }) && !slices.Contains(rootEtc, r) {
+			seen = append(seen, r)
+		}
+	}
 	seen = slices.DeleteFunc(seen, func(s string) bool { return s == "" })
 	onPath := func(h string) bool {
 		return slices.ContainsFunc(seen, func(s string) bool { return within(s, h) || within(h, s) })
@@ -899,8 +906,10 @@ func hiddenProbes(nodeFiles, nodeDirs []string, p sandboxPlan) []string {
 			out = append(out, f)
 		}
 	}
-	for _, f := range nodeFiles {
-		add(f)
+	for _, f := range nodeFiles { // always probed: the node's own files must never be in the root
+		if f != "" && exists(f) && !slices.Contains(out, f) {
+			out = append(out, f)
+		}
 	}
 	entries := func(dir string, n int) {
 		ents, _ := os.ReadDir(dir)
@@ -1290,8 +1299,14 @@ func checkReadPaths(paths, protected []string) error {
 		if _, err := checkPerms("sandboxReadPaths", "", p, "a path shown to llama-server may be writable by you or root only"); err != nil {
 			return err
 		}
-		if m := mountPointsBelow(p); len(m) > 0 { // another file system mounted inside: not what the path seemed to hold
-			return refused("sandboxReadPaths %s: has a mount point inside (%s); give the paths below it", p, strings.Join(m, " "))
+		if sandboxGOOS == "linux" {
+			m, err := mountPointsBelow(p)
+			if err != nil { // fail closed: what is mounted inside is unknown
+				return refused("sandboxReadPaths %s: the mount table cannot be read: %v", p, err)
+			}
+			if len(m) > 0 { // another file system mounted inside: not what the path seemed to hold
+				return refused("sandboxReadPaths %s: has a mount point inside (%s); give the paths below it", p, strings.Join(m, " "))
+			}
 		}
 		for d := p; ; d = filepath.Dir(d) { // a bind mount of a protected directory elsewhere is the same directory
 			if fi, err := os.Stat(d); err == nil {
@@ -1366,9 +1381,15 @@ func wholeLoaderDirs(p sandboxPlan, extra []string) []string {
 	return out
 }
 
+// boundPaths are all the paths a plan binds into llama-server's root.
+func boundPaths(p sandboxPlan) []string {
+	return append(append(append(append(append(slices.Clone(p.Root), p.ReadFiles...), p.ReadDirs...), p.Write...), p.Devices...), p.Dir, p.Bin, p.Helper)
+}
+
 // usrLocalExtra are the entries below root/usr/local that are neither a bound path (in root) nor a directory on
-// the way to one: the empty /usr/local holds only the loader's files bound there.
-func usrLocalExtra(root string, bound []string) []string {
+// the way to one: the empty /usr/local holds only what is bound there (loader files, a llama-server installed in
+// /usr/local/bin, its plugins, the node's start helper). An error is a walk that could not read part of it.
+func usrLocalExtra(root string, bound []string) ([]string, error) {
 	ok := map[string]bool{"/usr/local": true}
 	for _, b := range bound {
 		if !within(b, "/usr/local") {
@@ -1379,9 +1400,13 @@ func usrLocalExtra(root string, bound []string) []string {
 		}
 	}
 	var extra []string
+	var werr error
 	base := root + "/usr/local"
 	_ = filepath.WalkDir(base, func(path string, e os.DirEntry, err error) error {
 		if err != nil {
+			if !(path == base && errors.Is(err, os.ErrNotExist)) {
+				werr = err
+			}
 			return nil
 		}
 		rel := "/usr/local" + strings.TrimPrefix(path, base)
@@ -1400,20 +1425,70 @@ func usrLocalExtra(root string, bound []string) []string {
 		}
 		return nil
 	})
-	return extra
+	return extra, werr
 }
 
-// mountPointsBelow are the mount points of the node's mount namespace inside dir (dir itself excluded).
-func mountPointsBelow(dir string) []string {
-	b, err := os.ReadFile("/proc/self/mountinfo")
+// mountPointsBelow are the mount points of the node's mount namespace inside dir (dir itself excluded); an error
+// when the mount table cannot be read (the caller refuses then).
+func mountPointsBelow(dir string) ([]string, error) {
+	b, err := os.ReadFile(mountInfo)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var out []string
 	for _, l := range strings.Split(string(b), "\n") {
-		if f := strings.Fields(l); len(f) > 4 && f[4] != dir && within(f[4], dir) {
-			out = append(out, f[4])
+		if f := strings.Fields(l); len(f) > 4 {
+			if m := unescapeMount(f[4]); m != dir && within(m, dir) {
+				out = append(out, m)
+			}
 		}
 	}
-	return out
+	return out, nil
+}
+
+// mountInfo is the node's mount table; tests replace it.
+var mountInfo = "/proc/self/mountinfo"
+
+// unescapeMount decodes mountinfo's octal escapes (\040 for a space, \011, \012, \134).
+func unescapeMount(s string) string {
+	if !strings.Contains(s, "\\") {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+3 < len(s) {
+			if n, err := strconv.ParseUint(s[i+1:i+4], 8, 8); err == nil {
+				b.WriteByte(byte(n))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// checkNodeDirsOutside refuses a plan whose root would show one of the node's directories: one inside /usr (as
+// named or real) or inside a root path.
+func checkNodeDirsOutside(nodeDirs, root []string) error {
+	for _, d := range nodeDirs {
+		if d == "" {
+			continue
+		}
+		names := []string{filepath.Clean(d)}
+		if r, err := filepath.EvalSymlinks(d); err == nil {
+			names = append(names, r)
+		}
+		for _, n := range names {
+			if within(n, "/usr") && !within(n, "/usr/local") {
+				return refused("the node's directory %s is inside /usr, which llama-server's sandbox shows; move it (AIGW_NODE_HOME)", d)
+			}
+			for _, r := range root {
+				if within(n, r) && !(r == "/usr" && within(n, "/usr/local")) {
+					return refused("the node's directory %s is inside %s, which llama-server's sandbox shows; move it or change sandboxReadPaths", d, r)
+				}
+			}
+		}
+	}
+	return nil
 }

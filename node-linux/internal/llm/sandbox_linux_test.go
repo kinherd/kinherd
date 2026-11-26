@@ -5,16 +5,23 @@
 package llm
 
 import (
+	"encoding/binary"
+	"errors"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 // The bwrap system call filter is a well-formed classic BPF program: the architecture check first, one jump and
 // return per denied call, allow last.
 func TestSeccompProgram(t *testing.T) {
-	prog, ok := seccompProgram()
+	prog, ok := seccompProgram(false, true)
 	if !ok {
 		t.Skip("no syscall table for this architecture")
 	}
@@ -49,5 +56,130 @@ func TestExecHelperLandlock(t *testing.T) {
 	}
 	if b, _ := os.ReadFile("/proc/self/oom_score_adj"); strings.TrimSpace(string(b)) == "1000" {
 		t.Error("the helper changed the test's own OOM score")
+	}
+}
+
+// probeSyscall tries a call the sandbox should refuse (the child of TestSandboxContainsChild).
+func probeSyscall(name string) error {
+	var e syscall.Errno
+	switch name {
+	case "unshare-user":
+		_, _, e = syscall.RawSyscall(unix.SYS_UNSHARE, unix.CLONE_NEWUSER, 0, 0)
+	case "io_uring_setup":
+		var params [120]byte
+		_, _, e = syscall.RawSyscall(unix.SYS_IO_URING_SETUP, 1, uintptr(unsafe.Pointer(&params[0])), 0)
+	case "socket-inet":
+		fd, _, e1 := syscall.RawSyscall(unix.SYS_SOCKET, unix.AF_INET, unix.SOCK_STREAM, 0)
+		if e1 == 0 {
+			syscall.Close(int(fd))
+		}
+		e = e1
+	case "process_vm_readv":
+		_, _, e = syscall.RawSyscall6(unix.SYS_PROCESS_VM_READV, uintptr(os.Getppid()), 0, 0, 0, 0, 0)
+		if e == unix.EINVAL || e == unix.EFAULT { // the call ran (with no buffers): not refused
+			e = 0
+		}
+	case "clone-newnet":
+		pid, _, e1 := syscall.RawSyscall6(unix.SYS_CLONE, unix.CLONE_NEWNET|uintptr(syscall.SIGCHLD), 0, 0, 0, 0, 0)
+		if e1 == 0 {
+			if pid == 0 {
+				syscall.RawSyscall(unix.SYS_EXIT_GROUP, 0, 0, 0)
+			}
+			var ws syscall.WaitStatus
+			syscall.Wait4(int(pid), &ws, 0, nil)
+		}
+		e = e1
+	default:
+		return errors.New("unknown")
+	}
+	if e != 0 {
+		return e
+	}
+	return nil
+}
+
+// bpfRun interprets the subset of classic BPF seccompProgram emits, for a call nr with first argument a0 on arch.
+func bpfRun(t *testing.T, prog []byte, arch uint32, nr int, a0 uint64) uint32 {
+	t.Helper()
+	data := make([]byte, 64)
+	binary.NativeEndian.PutUint32(data[0:], uint32(nr))
+	binary.NativeEndian.PutUint32(data[4:], arch)
+	binary.NativeEndian.PutUint64(data[16:], a0)
+	var acc uint32
+	for pc := 0; pc*8 < len(prog); pc++ {
+		code := binary.NativeEndian.Uint16(prog[pc*8:])
+		jt, jf := prog[pc*8+2], prog[pc*8+3]
+		k := binary.NativeEndian.Uint32(prog[pc*8+4:])
+		switch code {
+		case unix.BPF_LD | unix.BPF_W | unix.BPF_ABS:
+			acc = binary.NativeEndian.Uint32(data[k:])
+		case unix.BPF_RET | unix.BPF_K:
+			return k
+		case unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, unix.BPF_JMP | unix.BPF_JGE | unix.BPF_K, unix.BPF_JMP | unix.BPF_JSET | unix.BPF_K:
+			var ok bool
+			switch code & 0xf0 {
+			case unix.BPF_JEQ:
+				ok = acc == k
+			case unix.BPF_JGE:
+				ok = acc >= k
+			case unix.BPF_JSET:
+				ok = acc&k != 0
+			}
+			if ok {
+				pc += int(jt)
+			} else {
+				pc += int(jf)
+			}
+		default:
+			t.Fatalf("unexpected instruction %#x at %d", code, pc)
+		}
+	}
+	t.Fatal("ran off the end")
+	return 0
+}
+
+// What the bwrap filter does with each kind of call.
+func TestSeccompSemantics(t *testing.T) {
+	var arch uint32
+	switch runtime.GOARCH {
+	case "amd64":
+		arch = unix.AUDIT_ARCH_X86_64
+	case "arm64":
+		arch = unix.AUDIT_ARCH_AARCH64
+	default:
+		t.Skip("no syscall table")
+	}
+	allow, eperm := uint32(unix.SECCOMP_RET_ALLOW), uint32(unix.SECCOMP_RET_ERRNO)|uint32(unix.EPERM)
+	enosys, eafno := uint32(unix.SECCOMP_RET_ERRNO)|uint32(unix.ENOSYS), uint32(unix.SECCOMP_RET_ERRNO)|uint32(unix.EAFNOSUPPORT)
+	sockProg, _ := seccompProgram(false, true)
+	tcpProg, _ := seccompProgram(true, false)
+	for _, c := range []struct {
+		name string
+		prog []byte
+		arch uint32
+		nr   int
+		a0   uint64
+		want uint32
+	}{
+		{"read", sockProg, arch, unix.SYS_READ, 0, allow},
+		{"other arch", sockProg, 0x40000003, unix.SYS_READ, 0, unix.SECCOMP_RET_KILL_PROCESS},
+		{"io_uring_setup", tcpProg, arch, unix.SYS_IO_URING_SETUP, 0, eperm},
+		{"process_vm_readv", tcpProg, arch, unix.SYS_PROCESS_VM_READV, 0, eperm},
+		{"kcmp", tcpProg, arch, unix.SYS_KCMP, 0, eperm},
+		{"memfd_create cpu-only", sockProg, arch, unix.SYS_MEMFD_CREATE, 0, eperm},
+		{"memfd_create gpu", tcpProg, arch, unix.SYS_MEMFD_CREATE, 0, allow},
+		{"clone3", sockProg, arch, unix.SYS_CLONE3, 0, enosys},
+		{"clone thread", sockProg, arch, unix.SYS_CLONE, unix.CLONE_VM | unix.CLONE_THREAD, allow},
+		{"clone newuser", sockProg, arch, unix.SYS_CLONE, unix.CLONE_NEWUSER, eperm},
+		{"clone newnet", sockProg, arch, unix.SYS_CLONE, unix.CLONE_NEWNET | unix.CLONE_VM, eperm},
+		{"socket unix", sockProg, arch, unix.SYS_SOCKET, unix.AF_UNIX, allow},
+		{"socket inet, socket mode", sockProg, arch, unix.SYS_SOCKET, unix.AF_INET, eafno},
+		{"socket netlink", tcpProg, arch, unix.SYS_SOCKET, unix.AF_NETLINK, eafno},
+		{"socket inet6, tcp mode", tcpProg, arch, unix.SYS_SOCKET, unix.AF_INET6, allow},
+		{"socket inet, tcp mode", tcpProg, arch, unix.SYS_SOCKET, unix.AF_INET, allow},
+	} {
+		if got := bpfRun(t, c.prog, c.arch, c.nr, c.a0); got != c.want {
+			t.Errorf("%s: %#x, want %#x", c.name, got, c.want)
+		}
 	}
 }

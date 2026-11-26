@@ -124,7 +124,7 @@ func testPlan() sandboxPlan {
 	return sandboxPlan{Bin: "/opt/l/bin/llama-server", Args: []string{"--model", "/data/m/a.gguf", "--host", "/st/run/llama.sock"},
 		Dir: "/opt/l/bin", ReadFiles: []string{"/data/m/a.gguf"}, ReadDirs: []string{"/opt/l/bin"},
 		Write: []string{"/st/llama-config", "/st/llama-data", "/st/run"}, Socket: "/st/run/llama.sock", Hide: []string{"/mnt", "/var/lib/kn"},
-		MemoryMB: 6144, BindsTo: "kinherd-node.service", Devices: []string{"/dev/dri"}}
+		MemoryMB: 6144, BindsTo: "kinherd-node.service", Devices: []string{"/dev/dri/renderD128"}}
 }
 
 func TestSystemdProps(t *testing.T) {
@@ -134,15 +134,27 @@ func TestSystemdProps(t *testing.T) {
 		"PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX", "SystemCallFilter=@system-service", "LockPersonality=yes",
 		"RestrictNamespaces=yes", "ProtectProc=invisible", "PrivatePIDs=yes", "TemporaryFileSystem=/mnt:ro /var/lib/kn:ro",
 		"NoExecPaths=/st/llama-config /st/llama-data /st/run", "PrivateDevices=yes",
-		"BindPaths=/dev/dri", "DeviceAllow=/dev/dri rw", "TasksMax=512",
+		"BindPaths=/dev/dri/renderD128", "DeviceAllow=/dev/dri/renderD128 rw", "TasksMax=512",
+		"TemporaryFileSystem=/run:ro /dev/pts:ro", "SystemCallFilter=landlock_create_ruleset landlock_add_rule landlock_restrict_self",
 		"BindReadOnlyPaths=/opt/l/bin /data/m/a.gguf", "BindPaths=/st/llama-config /st/llama-data /st/run",
 		"MemoryMax=6144M", "MemoryHigh=5120M", "MemorySwapMax=0", "BindsTo=kinherd-node.service"} {
 		if !slices.Contains(props, want) {
 			t.Errorf("missing %s in %v", want, props)
 		}
 	}
-	if !slices.ContainsFunc(props, func(x string) bool { return strings.HasPrefix(x, "TemporaryFileSystem=/run:ro") }) {
-		t.Errorf("/run not hidden: %v", props)
+	deny := ""
+	for _, x := range props {
+		if strings.HasPrefix(x, "SystemCallFilter=~") {
+			deny = x
+		}
+	}
+	for _, c := range []string{"io_uring_setup", "io_uring_enter", "io_uring_register", "process_vm_readv", "process_vm_writev", "keyctl"} {
+		if !strings.Contains(deny, c) {
+			t.Errorf("%s not refused: %q", c, deny)
+		}
+	}
+	if strings.Contains(deny, "memfd_create") {
+		t.Error("memfd_create refused for a GPU model")
 	}
 	if !slices.ContainsFunc(props, func(x string) bool { return strings.HasPrefix(x, "TemporaryFileSystem=/dev/shm:noexec") }) {
 		t.Errorf("no private /dev/shm: %v", props)
@@ -223,10 +235,10 @@ func TestBwrapArgv(t *testing.T) {
 	ex := func(d string) bool { return d != "/srv" }
 	a := strings.Join(bwrapArgv(p, []string{"/home", "/root"}, ex), " ")
 	for _, want := range []string{"--die-with-parent", "--unshare-user", "--unshare-pid", "--unshare-net", "--as-pid-1",
-		"--ro-bind / / --dev /dev --proc /proc --dev-bind-try /dev/dri /dev/dri --tmpfs /home --tmpfs /root --tmpfs /tmp --tmpfs /var/tmp --tmpfs /run --tmpfs /mnt --tmpfs /var/lib/kn",
+		"--ro-bind / / --dev /dev --proc /proc --dev-bind-try /dev/dri/renderD128 /dev/dri/renderD128 --tmpfs /home --tmpfs /root --tmpfs /mnt --tmpfs /var/lib/kn --tmpfs /tmp --tmpfs /var/tmp --tmpfs /run",
 		"--ro-bind /opt/l/bin /opt/l/bin --ro-bind /data/m/a.gguf /data/m/a.gguf",
 		"--bind /st/llama-config /st/llama-config --bind /st/llama-data /st/llama-data --bind /st/run /st/run",
-		"--remount-ro /home --remount-ro /root --remount-ro /tmp --remount-ro /var/tmp --remount-ro /run --remount-ro /mnt --remount-ro /var/lib/kn",
+		"--remount-ro /home --remount-ro /root --remount-ro /mnt --remount-ro /var/lib/kn --remount-ro /tmp --remount-ro /var/tmp --remount-ro /run",
 		"--chdir /opt/l/bin --cap-drop ALL -- /opt/l/bin/llama-server --model /data/m/a.gguf"} {
 		if !strings.Contains(a, want) {
 			t.Errorf("missing %q in %s", want, a)
@@ -388,15 +400,22 @@ func TestStopLeftover(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- c.Wait() }()
 	time.Sleep(100 * time.Millisecond)
-	writeRunFile(base, "m", c.Process.Pid, "/bin/sh", tmp) // another executable: not stopped
-	stopLeftover(base, "m")
-	select {
-	case <-done:
-		t.Fatal("a process running another program was stopped")
-	case <-time.After(200 * time.Millisecond):
+	notStopped := func(why string) {
+		t.Helper()
+		select {
+		case <-done:
+			t.Fatal(why)
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
+	writeRunFile(base, "m", c.Process.Pid, "/bin/sh", tmp) // the record names another program
+	stopLeftover(base, "m", exe)
+	notStopped("a process the record names another program for was stopped")
+	writeRunFile(base, "m", c.Process.Pid, exe, tmp) // the record is right, but this start runs another llama-server
+	stopLeftover(base, "m", "/usr/bin/true")
+	notStopped("a process running another binary than this start's llama-server was stopped")
 	writeRunFile(base, "m", c.Process.Pid, exe, tmp)
-	stopLeftover(base, "m")
+	stopLeftover(base, "m", exe)
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
@@ -502,6 +521,8 @@ func sandboxProbeMain() {
 			try("exec-copy "+v, err)
 		case "--host":
 			sock = v
+		case "--syscall":
+			try("syscall "+v, probeSyscall(v))
 		}
 	}
 	b, _ := json.Marshal(res)
@@ -600,6 +621,18 @@ func TestSandboxContainsChild(t *testing.T) {
 	if sh, err := exec.LookPath("sh"); err == nil {
 		args = append(args, "--exec", sh)
 	}
+	if sandboxGOOS == "linux" {
+		args = append(args, "--syscall", "unshare-user", "--syscall", "io_uring_setup", "--syscall", "socket-inet",
+			"--syscall", "process_vm_readv", "--syscall", "clone-newnet")
+		pt, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0) // a terminal of the host: never visible inside
+		if err != nil {
+			t.Fatalf("no pty to test with: %v", err)
+		}
+		defer pt.Close()
+		if m, _ := filepath.Glob("/dev/pts/[0-9]*"); len(m) == 0 {
+			t.Fatal("opening /dev/ptmx made no /dev/pts entry")
+		}
+	}
 	args = append(args, "--exec-copy", own, "--write", "/dev/shm", "--list", "/dev", "--read", "/run/dbus/system_bus_socket",
 		"--list", "/run")
 	mode := SandboxRequire
@@ -692,6 +725,14 @@ func TestSandboxContainsChild(t *testing.T) {
 		if strings.HasPrefix(k, "exec ") && (sb.status.Kind == KindSandboxExec || landlock) { // only llama-server may run
 			expect(k, false)
 		}
+	}
+	for _, k := range []string{"unshare-user", "io_uring_setup", "process_vm_readv", "clone-newnet"} {
+		if sandboxGOOS == "linux" {
+			expect("syscall "+k, false)
+		}
+	}
+	if sandboxGOOS == "linux" && sb.status.Socket {
+		expect("syscall socket-inet", false)
 	}
 	// no system sockets, no host /dev or /dev/shm
 	expect("read /run/dbus/system_bus_socket", false)
@@ -1003,21 +1044,26 @@ func TestDialEngine(t *testing.T) {
 	}()
 	dl := &net.Dialer{Timeout: 2 * time.Second}
 	ctx := context.Background()
-	if c, err := dialEngine(ctx, dl, sock, os.Getpid()); err != nil { // this process serves it
+	if _, err := dialEngine(ctx, dl, sock, nil, 0); err == nil { // the engine's process not known yet: no dial
+		t.Fatal("dialled before llama-server's process was known")
+	}
+	dir, _ := os.Open(d)
+	defer dir.Close()
+	if c, err := dialEngine(ctx, dl, sock, dir, os.Getpid()); err != nil { // this process serves it
 		t.Fatalf("own socket: %v", err)
 	} else {
 		c.Close()
 	}
-	if _, err := dialEngine(ctx, dl, sock, os.Getpid()+100000); err == nil || !strings.Contains(err.Error(), "not llama-server") {
-		t.Fatalf("another process: %v", err)
+	if _, err := dialEngine(ctx, dl, sock, dir, os.Getpid()+100000); err == nil || !strings.Contains(err.Error(), "not llama-server") {
+		t.Fatalf("another process: %v", err) // the same user is not enough
 	}
 	link := filepath.Join(d, "llama.sock")
 	os.Symlink(sock, link)
-	if _, err := dialEngine(ctx, dl, link, 0); err == nil {
+	if _, err := dialEngine(ctx, dl, link, dir, os.Getpid()); err == nil {
 		t.Fatal("a symlink was followed")
 	}
 	plain := writeFile(t, filepath.Join(d, "plain.sock"), "x")
-	if _, err := dialEngine(ctx, dl, plain, 0); err == nil {
+	if _, err := dialEngine(ctx, dl, plain, dir, os.Getpid()); err == nil {
 		t.Fatal("a regular file was dialled")
 	}
 }
@@ -1038,7 +1084,7 @@ func TestStopLeftoverReusedPID(t *testing.T) {
 	}
 	base := t.TempDir()
 	_ = WritePrivate(runFile(base, "m"), []byte(fmt.Sprintf("%d\n%s\n\n%s\n", c.Process.Pid, exe, "1@another-boot")))
-	stopLeftover(base, "m")
+	stopLeftover(base, "m", exe)
 	time.Sleep(200 * time.Millisecond)
 	if err := c.Process.Signal(syscall.Signal(0)); err != nil {
 		t.Fatal("a process with another start time was stopped")
@@ -1146,5 +1192,54 @@ func TestRequireRefusesWeakBwrap(t *testing.T) {
 	}
 	if _, err := New(Config{ID: "m", Sandbox: SandboxRequire}, quiet()).sandbox(context.Background(), p, nil, d); !isRefused(err) || !strings.Contains(err.Error(), want) {
 		t.Fatalf("bwrap without a user manager under require: %v", err)
+	}
+}
+
+// socketsVisible finds a unix socket in a walked tree, but not the engine's own.
+func TestSocketsVisible(t *testing.T) {
+	root, err := os.MkdirTemp("", "kn-sv-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	os.MkdirAll(filepath.Join(root, "var", "lib", "incus"), 0o700)
+	os.MkdirAll(filepath.Join(root, "run"), 0o700)
+	l1, err := net.Listen("unix", filepath.Join(root, "var", "lib", "incus", "unix.socket"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l1.Close()
+	l2, _ := net.Listen("unix", filepath.Join(root, "run", "own.sock"))
+	defer l2.Close()
+	got := socketsVisible(root, "/run/own.sock")
+	if !slices.Equal(got, []string{"/var/lib/incus/unix.socket"}) {
+		t.Fatalf("%v", got)
+	}
+}
+
+// Through the real start path, a llama-server that no unit or scope holds is recorded in llm-<id>.run (pid, the
+// pinned binary, its start time), so the next start can stop it after a killed node.
+func TestServerWritesRunFile(t *testing.T) {
+	d := t.TempDir()
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
+	defer cancel()
+	waitState(t, s, StateLoaded)
+	st := s.Status()
+	b, err := os.ReadFile(runFile(filepath.Join(d, "state"), "m"))
+	if st.Sandbox != nil && (st.Sandbox.Kind == KindSystemd || slices.ContainsFunc(st.Sandbox.Active, func(a string) bool { return strings.Contains(a, "own scope") })) {
+		if err == nil {
+			t.Fatalf("a unit or scope's engine recorded: %s", b)
+		}
+		t.Skip("held by a unit or scope: stopped by name")
+	}
+	if err != nil {
+		t.Fatalf("no run file (%+v): %v", st.Sandbox, err)
+	}
+	l := strings.Split(string(b), "\n")
+	exe, _ := os.Executable()
+	exe, _ = filepath.EvalSymlinks(exe)
+	if l[0] != fmt.Sprint(st.PID) || l[1] != exe || l[3] == "" || l[3] != startStamp(st.PID) {
+		t.Fatalf("run file %q for pid %d", b, st.PID)
 	}
 }

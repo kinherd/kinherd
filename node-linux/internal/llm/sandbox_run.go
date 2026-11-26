@@ -354,7 +354,9 @@ func hiddenDirs(extra ...string) []string {
 		h = slices.DeleteFunc(h, func(o string) bool { return within(o, d) })
 		h = append(h, d)
 	}
-	for _, d := range []string{"/mnt", "/media", "/srv", "/run/media", "/var/snap"} {
+	// /var: daemon sockets such as LXD's and incus's in /var/lib, /var/snap, a real /var/run (the node's state and
+	// models there come back through binds)
+	for _, d := range []string{"/mnt", "/media", "/srv", "/run/media", "/var"} {
 		add(d)
 	}
 	if home, err := os.UserHomeDir(); err == nil {
@@ -369,8 +371,10 @@ func hiddenDirs(extra ...string) []string {
 
 // gpuDevices are the GPU device nodes a sandbox keeps in its private /dev, those that exist.
 func gpuDevices() []string {
+	r, _ := filepath.Glob("/dev/dri/renderD*") // render nodes only: no display (card*) control
 	m, _ := filepath.Glob("/dev/nvidia*")
-	return slices.DeleteFunc(append([]string{"/dev/dri", "/dev/kfd"}, m...), func(d string) bool { return !exists(d) })
+	d := append(append(r, "/dev/kfd"), m...)
+	return slices.DeleteFunc(d, func(d string) bool { fi, err := os.Stat(d); return err != nil || fi.IsDir() })
 }
 
 // userBusEnv are the variables systemd-run and systemctl need to reach the user manager.
@@ -397,7 +401,7 @@ func bwrapSandbox(ctx context.Context, p sandboxPlan, base string) (*sandboxed, 
 	out, _ := exec.CommandContext(ctx, bw, "--version").Output()
 	p.NoUserns = bwrapAtLeast(string(out), 0, 8)
 	var filter *os.File
-	if prog, ok := seccompProgram(); ok {
+	if prog, ok := seccompProgram(p.Socket == "", p.CPUOnly); ok {
 		f, err := os.CreateTemp(base, ".llm-seccomp-")
 		if err != nil {
 			return nil, err
@@ -668,6 +672,13 @@ func verifyLinux(pid int, sb SandboxStatus, p sandboxPlan, hidden []string) (act
 			active = append(active, "private "+d+" (checked)")
 		}
 	}
+	if socks := socketsVisible(proc+"/root", p.Socket); len(socks) > 0 {
+		for _, k := range socks {
+			gap(k+" (a socket) is reachable by llama-server", true)
+		}
+	} else {
+		active = append(active, "no other sockets in "+strings.Join(socketRoots, " ")+" (checked)")
+	}
 	visible := 0
 	for _, h := range hidden {
 		if _, err := os.Lstat(proc + "/root" + h); err == nil {
@@ -679,6 +690,41 @@ func verifyLinux(pid int, sb SandboxStatus, p sandboxPlan, hidden []string) (act
 		active = append(active, "home directory, /run and the node's files hidden (checked)")
 	}
 	return active, missing, failed
+}
+
+// socketRoots are where daemons keep unix sockets; socketsVisible walks them in llama-server's mount namespace.
+var socketRoots = []string{"/var", "/run", "/tmp", "/etc", "/opt", "/usr/local", "/srv", "/mnt", "/media", "/home", "/root", "/dev"}
+
+// socketsVisible are the unix sockets below socketRoots in the file system seen at root (/proc/<pid>/root),
+// other than own, at most 8 levels deep and 50000 entries (an error past that is a found "socket" too: the walk
+// could not finish).
+func socketsVisible(root, own string) []string {
+	var found []string
+	n := 0
+	for _, r := range socketRoots {
+		base := root + r
+		_ = filepath.WalkDir(base, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil // unreadable or gone: nothing llama-server can use either
+			}
+			if n++; n > 50000 {
+				found = append(found, base+": too many entries to check")
+				return filepath.SkipAll
+			}
+			rel := strings.TrimPrefix(path, root)
+			if d.IsDir() && strings.Count(rel, "/") > 8 {
+				return filepath.SkipDir
+			}
+			if d.Type()&os.ModeSocket != 0 && rel != own {
+				found = append(found, rel)
+			}
+			if len(found) >= 8 {
+				return filepath.SkipAll
+			}
+			return nil
+		})
+	}
+	return found
 }
 
 // apiDevices are the /dev entries every sandbox may have (systemd's PrivateDevices=, bwrap's --dev).
@@ -784,9 +830,10 @@ func startStamp(pid int) string {
 	return strings.Join(strings.Fields(string(out)), " ")
 }
 
-// stopLeftover stops the llama-server a previous node recorded, when that process still runs the recorded
-// executable and has the recorded start time, and removes its temporary directory.
-func stopLeftover(base, id string) {
+// stopLeftover stops the llama-server a previous node recorded, only when the record names bin (the llama-server
+// this start runs, as pinned) and that process still runs it with the recorded start time (and boot id), and
+// removes its temporary directory. It never stops anything by name.
+func stopLeftover(base, id, bin string) {
 	b, err := os.ReadFile(runFile(base, id))
 	if err != nil {
 		return
@@ -797,7 +844,7 @@ func stopLeftover(base, id string) {
 		return
 	}
 	pid, _ := strconv.Atoi(l[0])
-	if pid > 1 && l[1] != "" && l[3] != "" && runsExecutable(pid, l[1]) && startStamp(pid) == l[3] {
+	if pid > 1 && bin != "" && l[1] == bin && l[3] != "" && runsExecutable(pid, bin) && startStamp(pid) == l[3] {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 	}
 	if tmp := l[2]; tmp != "" && strings.HasPrefix(filepath.Base(tmp), "kn-llm-") {
@@ -841,10 +888,13 @@ var execHelper = func() string {
 	return exe
 }
 
-// dialEngine connects to llama-server's socket: it must be a socket of this user, not a symlink (llama-server
-// can write its directory), and the peer must be llama-server's process once it is known (want), else a process
-// of this user.
-func dialEngine(ctx context.Context, d *net.Dialer, sock string, want int) (net.Conn, error) {
+// dialEngine connects to llama-server's socket once its process is known (want): the socket must be one of this
+// user's, not a symlink (llama-server can write its directory), dialled through the directory it is in (dir, an
+// open file of it, when the system can: Linux), and the process at the other end must be llama-server's own.
+func dialEngine(ctx context.Context, d *net.Dialer, sock string, dir *os.File, want int) (net.Conn, error) {
+	if want <= 0 {
+		return nil, errors.New("llama-server's process is not known yet")
+	}
 	fi, err := os.Lstat(sock)
 	if err != nil {
 		return nil, err
@@ -852,7 +902,11 @@ func dialEngine(ctx context.Context, d *net.Dialer, sock string, want int) (net.
 	if st, ok := fi.Sys().(*syscall.Stat_t); fi.Mode()&os.ModeSocket == 0 || !ok || int(st.Uid) != os.Getuid() {
 		return nil, fmt.Errorf("%s is not llama-server's socket", sock)
 	}
-	c, err := d.DialContext(ctx, "unix", sock)
+	path := sock
+	if dir != nil && sandboxGOOS == "linux" { // the directory as opened, whatever its path names now
+		path = fmt.Sprintf("/proc/self/fd/%d/%s", dir.Fd(), filepath.Base(sock))
+	}
+	c, err := d.DialContext(ctx, "unix", path)
 	if err != nil {
 		return nil, err
 	}
@@ -861,12 +915,9 @@ func dialEngine(ctx context.Context, d *net.Dialer, sock string, want int) (net.
 	case err != nil:
 		c.Close()
 		return nil, fmt.Errorf("the peer of %s: %v", sock, err)
-	case want > 0 && pid != want:
+	case pid != want || uid != os.Getuid():
 		c.Close()
-		return nil, fmt.Errorf("%s is served by process %d, not llama-server (%d)", sock, pid, want)
-	case uid != os.Getuid():
-		c.Close()
-		return nil, fmt.Errorf("%s is served by another user (%d)", sock, uid)
+		return nil, fmt.Errorf("%s is served by process %d (uid %d), not llama-server (%d)", sock, pid, uid, want)
 	}
 	return c, nil
 }

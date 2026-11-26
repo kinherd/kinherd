@@ -10,7 +10,7 @@ import (
 	"syscall"
 )
 
-func seccompProgram() ([]byte, bool) { return nil, false }
+func seccompProgram(tcp, noMemfd bool) ([]byte, bool) { return nil, false }
 
 // ExecMain is `kinherd-node llm-exec -- BIN ARGS…`; outside Linux it only executes BIN (macOS's profile already
 // allows executing nothing else).

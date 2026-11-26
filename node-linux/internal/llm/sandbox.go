@@ -275,11 +275,13 @@ func systemdProps(p sandboxPlan, v int) (props, active, missing []string) {
 		{"NoExecPaths=" + joinPaths(p.Write), 0, "its writable directories cannot run programs (set)"},
 		{"PrivateDevices=yes", 0, ""},
 	}
-	run := []string{"/run:ro"} // system and user sockets: D-Bus, resolved, docker, …
-	if fi, err := os.Lstat("/var/run"); err == nil && fi.Mode()&os.ModeSymlink == 0 {
-		run = append(run, "/var/run:ro")
-	}
-	list = append(list, systemdProp{"TemporaryFileSystem=" + strings.Join(run, " "), 0, ""})
+	// system and user sockets (D-Bus, resolved, docker in /run; LXD, incus in /var/lib, …): /var is in Hide;
+	// PrivateDevices= binds the host's /dev/pts, so it is replaced by an empty one (llama-server needs no terminal)
+	list = append(list, systemdProp{"TemporaryFileSystem=/run:ro /dev/pts:ro", 0, ""},
+		// on top of @system-service: other processes' memory, keyrings, io_uring and the like are refused; Landlock
+		// stays allowed for the start helper
+		systemdProp{"SystemCallFilter=landlock_create_ruleset landlock_add_rule landlock_restrict_self", 0, ""},
+		systemdProp{"SystemCallFilter=~" + strings.Join(systemdDenied(p.CPUOnly), " "), 0, "no io_uring, keyrings or other processes' memory (set)"})
 	if len(p.Devices) > 0 {
 		var allow []string
 		for _, d := range p.Devices {
@@ -339,6 +341,16 @@ func systemdProps(p sandboxPlan, v int) (props, active, missing []string) {
 		missing = append(missing, "lifetime: the node does not run in the user manager, so a llama-server left by a killed node runs until the node's next start")
 	}
 	return props, active, missing
+}
+
+// systemdDenied are the calls the unit refuses on top of @system-service (memfd_create for a CPU-only model).
+func systemdDenied(cpuOnly bool) []string {
+	d := []string{"io_uring_setup", "io_uring_enter", "io_uring_register", "process_vm_readv", "process_vm_writev",
+		"process_madvise", "keyctl", "add_key", "request_key", "kcmp", "pidfd_getfd"}
+	if cpuOnly {
+		d = append(d, "memfd_create")
+	}
+	return d
 }
 
 // scopeProps are the resource properties of the engine's own unit or scope: its memory cap and the node's
@@ -438,7 +450,7 @@ func bwrapArgv(p sandboxPlan, homes []string, exists func(string) bool) []string
 	for _, d := range p.Devices {
 		a = append(a, "--dev-bind-try", d, d)
 	}
-	hide := append(append(slices.Clone(homes), "/tmp", "/var/tmp", "/run"), p.Hide...)
+	hide := append(append(slices.Clone(homes), p.Hide...), "/tmp", "/var/tmp", "/run") // /var/tmp inside a hidden /var
 	var tmpfs []string
 	for _, h := range hide {
 		if exists(h) {
@@ -552,10 +564,13 @@ func sbplProfile(p sandboxPlan) string {
 		fmt.Fprintf(&b, "(allow file-read* file-write* %s)\n", strings.Join(w, " "))
 	}
 	b.WriteString("(allow iokit-open (iokit-user-client-class \"AGXDeviceUserClient\") (iokit-user-client-class \"IOSurfaceRootUserClient\"))\n")
-	// system.sb's services that llama-server and Metal do not need: certificates, analytics, notifications
+	// system.sb's services that llama-server and Metal do not need: certificates, analytics, notifications, the
+	// user and group directory, background activities
 	b.WriteString("(deny mach-lookup (global-name \"com.apple.trustd\") (global-name \"com.apple.trustd.agent\") " +
 		"(global-name \"com.apple.analyticsd\") (global-name \"com.apple.analyticsd.messagetracer\") " +
-		"(global-name \"com.apple.system.notification_center\"))\n")
+		"(global-name \"com.apple.system.notification_center\") (global-name \"com.apple.system.opendirectoryd.libinfo\") " +
+		"(global-name \"com.apple.system.opendirectoryd.membership\") (global-name \"com.apple.system.DirectoryService.libinfo_v1\") " +
+		"(global-name \"com.apple.xpc.activity.unmanaged\"))\n")
 	b.WriteString("(allow mach-lookup (xpc-service-name \"com.apple.MTLCompilerService\") (global-name \"com.apple.MTLCompilerService\") (global-name \"com.apple.gpumemd.source\"))\n")
 	if p.Socket != "" {
 		fmt.Fprintf(&b, "(allow network-bind network-inbound (local unix-socket (path-literal %s)))\n", sbplQuote(p.Socket))

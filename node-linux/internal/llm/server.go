@@ -73,6 +73,7 @@ type Server struct {
 	apiKey    string   // the running llama-server's API key
 	sock      string   // the unix socket the running llama-server listens on ("" for TCP)
 	enginePID int      // llama-server's process once known: the only peer the node talks to on the socket
+	sockDir   *os.File // the socket's directory, open (Linux dials through it)
 	helper    bool     // llama-server runs through the start helper
 	landlock  string   // what the start helper reported about Landlock (LandlockYes/LandlockNo line)
 	sbox      *SandboxStatus
@@ -96,12 +97,12 @@ func New(c Config, log *slog.Logger) *Server {
 			return dial.DialContext(ctx, network, addr)
 		}
 		s.mu.Lock()
-		sock, want := s.sock, s.enginePID
+		sock, want, dir := s.sock, s.enginePID, s.sockDir
 		s.mu.Unlock()
 		if sock == "" {
 			return nil, errors.New("llama-server is not listening on a unix socket")
 		}
-		return dialEngine(ctx, dial, sock, want)
+		return dialEngine(ctx, dial, sock, dir, want)
 	}
 	s.client = &http.Client{Transport: tr}
 	return s
@@ -141,7 +142,8 @@ func (s *Server) Status() Status {
 		c.Active, c.Missing = slices.Clone(c.Active), slices.Clone(c.Missing)
 		switch l := s.landlock; {
 		case strings.HasPrefix(l, LandlockYes):
-			c.Active = append(c.Active, "executes only llama-server (Landlock ABI "+strings.TrimPrefix(l, LandlockYes)+", applied by the start helper)")
+			c.Active = append(c.Active, "exec limited to llama-server and its ELF loader (Landlock ABI "+strings.TrimPrefix(l, LandlockYes)+
+				", applied by the start helper; programs can still be loaded through the loader, memfd or execveat)")
 		case strings.HasPrefix(l, LandlockNo):
 			c.Missing = append(c.Missing, "exec allow-list: "+strings.TrimPrefix(l, LandlockNo))
 		case sandboxGOOS == "linux" && c.Kind != KindNone && s.state == StateLoaded:
@@ -362,7 +364,8 @@ func (s *Server) prepare() (*launch, error) {
 		tmp := base
 		l.clean = func() { os.RemoveAll(tmp) }
 	}
-	stopLeftover(base, s.ID) // a llama-server a killed node left behind
+	pinnedBin, _, _ := RealFiles(watch)
+	stopLeftover(base, s.ID, pinnedBin) // a llama-server a killed node left behind, if it runs this pinned binary
 	prevClean := l.clean
 	l.clean = func() { prevClean(); os.Remove(runFile(base, s.ID)) }
 	fresh := func(name string) (string, error) {
@@ -504,6 +507,15 @@ func (s *Server) process(ctx context.Context) error {
 		p := cmd.Process.Pid
 		llamaPID.Store(int64(p))
 		s.set(func() { s.enginePID = p })
+		if !sb.scoped { // no unit or scope holds it: record it for the next start (stopLeftover)
+			writeRunFile(l.base, s.ID, p, l.bin, l.tmp)
+		}
+	}
+	if l.sock != "" {
+		if d, err := os.Open(filepath.Dir(l.sock)); err == nil {
+			s.set(func() { s.sockDir = d })
+			defer func() { s.set(func() { s.sockDir = nil }); d.Close() }()
+		}
 	}
 	watch, key, sock := l.watch, l.key, l.sock
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)

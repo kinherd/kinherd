@@ -236,9 +236,12 @@ type Status struct {
 	// SpecType is the speculative decoding type of the launch (--spec-type: none, ngram-mod or draft-mtp; draft-mtp
 	// is not bit-exact on every backend), Env its llm[].env pairs and Runtime the pinned binary's source label;
 	// empty for a url model.
-	SpecType string   `json:"specType,omitempty"`
-	Env      []string `json:"env,omitempty"`
-	Runtime  string   `json:"runtime,omitempty"`
+	// LastOutput are the last lines of llama-server's output (at most 8, each cut to 200 bytes), with the home
+	// directory as "~".
+	LastOutput []string `json:"lastOutput,omitempty"`
+	SpecType   string   `json:"specType,omitempty"`
+	Env        []string `json:"env,omitempty"`
+	Runtime    string   `json:"runtime,omitempty"`
 	// Warnings are permission warnings of the last check (a group-writable file or directory) and warnings of the
 	// checks while llama-server runs (the mapped files could not be listed).
 	Warnings []string `json:"warnings,omitempty"`
@@ -275,6 +278,7 @@ func (s *Server) Status() Status {
 	if s.URL == "" {
 		st.Pin, st.Pins = s.PinSource(s.PinFile), s.pins
 		st.SpecType, st.Env, st.Runtime = s.SpecType(), s.EnvPairs(), s.Runtime
+		st.LastOutput = RedactLines(s.tail, 200)
 		st.Warnings = append(slices.Clone(s.warns), s.runWarns...)
 		if s.leftover != "" {
 			st.Warnings = append(st.Warnings, s.leftover)

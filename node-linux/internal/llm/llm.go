@@ -275,6 +275,10 @@ func (c Config) args(port int) []string {
 	}
 	if c.Draft != "" {
 		a = append(a, "-md", c.Draft)
+		// the draft's layers go where the model's do, unless args say otherwise (llama.cpp's own default is auto)
+		if c.GPULayers != nil && !c.hasArg("--gpu-layers-draft") {
+			a = append(a, "--gpu-layers-draft", fmt.Sprint(*c.GPULayers))
+		}
 	}
 	if c.Tools && !slices.Contains(c.Args, "--jinja") {
 		a = append(a, "--jinja")

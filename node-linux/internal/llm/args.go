@@ -291,3 +291,14 @@ func (c Config) specTypeCount() int {
 	}
 	return n
 }
+
+// hasArg reports whether args set the allowedArgs flag key (in any spelling).
+func (c Config) hasArg(key string) bool {
+	ps, _ := c.parsed()
+	for _, p := range ps {
+		if p.key == key {
+			return true
+		}
+	}
+	return false
+}

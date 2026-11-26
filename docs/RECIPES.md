@@ -427,7 +427,8 @@ The record (schema 1):
 - `device` is the hello device facts (`kinherd-node probe -facts`; `-no-device` leaves it out).
 - `launchSha256` is the SHA-256 of the rendered llama-server command line, as the compact JSON array of its
   strings (no HTML escaping). The node renders it the same way on every machine: the binary and the `--model` /
-  `--mmproj` / `-md` (draft) values cut to their file names, and `--host 127.0.0.1 --port 0` (also when llama-server
+  `--mmproj` / `-md` (draft) values cut to their file names (with a draft and `gpuLayers`, the node adds
+  `--gpu-layers-draft <gpuLayers>` unless `args` set the draft's layers), and `--host 127.0.0.1 --port 0` (also when llama-server
   listens on a unix socket: the address is not part of it). A model with `env` ([LLM.md](LLM.md#llama-servers-environment))
   has its pairs first, sorted, as `KEY=VALUE` strings before the binary (as a shell writes them:
   `["GGML_METAL_PQ2_COEF=1", "llama-server", …]`); a model without `env` has none, so its hash is the same as
@@ -443,6 +444,10 @@ The record (schema 1):
 - `modelSha256` (one per shard), `mmprojSha256`, `draftSha256`, `binarySha256` and `librarySha256` (file name →
   digest) are the digests of the `-llm` model's files, checked against their pins in this run ([LLM.md](LLM.md#pinning)). The run
   stops when a pin does not match.
+- What the record takes from the running node's status (`sandboxMissing`, `engineTail`) has the user's home
+  directory replaced by `~`, so a record can be shared; the node's own status keeps the full paths.
+- `engineTail` is set only when the speed gate failed: the last lines (at most 8, each cut to about 200
+  bytes) of the node's llama-server output during the run, from its status (`lastOutput`).
 - `logSha256` is the SHA-256 of the file given with `-log` (llama-server's output during the run), so the log can
   be shown later and matched to the record.
 

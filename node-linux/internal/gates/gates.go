@@ -97,14 +97,27 @@ type Record struct {
 	// LibrarySHA256 are the pinned digests of llama-server's libraries and backend plugins (file name → digest).
 	LibrarySHA256 map[string]string `json:"librarySha256,omitempty"`
 	LogSHA256     string            `json:"logSha256,omitempty"`
-	Gates         []Result          `json:"gates"`
-	Passed        []string          `json:"passed"`
-	Failed        []string          `json:"failed"`
-	TPS           float64           `json:"tps"`
-	PrefillTPS    float64           `json:"prefillTps"`
-	MinTPS        float64           `json:"minTps"`
-	Result        string            `json:"result"` // "pass" when every gate passed, else "fail"
-	Harness       string            `json:"harness,omitempty"`
+	// EngineTail are the last lines (at most 8) of the node's llama-server output, only when the speed gate
+	// failed, with the home directory as "~".
+	EngineTail []string `json:"engineTail,omitempty"`
+	Gates      []Result `json:"gates"`
+	Passed     []string `json:"passed"`
+	Failed     []string `json:"failed"`
+	TPS        float64  `json:"tps"`
+	PrefillTPS float64  `json:"prefillTps"`
+	MinTPS     float64  `json:"minTps"`
+	Result     string   `json:"result"` // "pass" when every gate passed, else "fail"
+	Harness    string   `json:"harness,omitempty"`
+}
+
+// SpeedFailed reports whether the speed gate ran and failed.
+func (r *Record) SpeedFailed() bool {
+	for _, g := range r.Gates {
+		if g.Gate == "speed" && !g.Skipped && !g.Pass {
+			return true
+		}
+	}
+	return false
 }
 
 // OK reports whether every gate passed.

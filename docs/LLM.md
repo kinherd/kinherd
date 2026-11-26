@@ -107,7 +107,8 @@ or `systemctl --user restart kinherd-node`):
 
 `kinherd-node status` lists the chat models under *Chat* with their state, backend, pid, restarts, whether their
 files are pinned and how llama-server is sandboxed, and on a `launch:` line the speculative decoding type, the
-`env` pairs and the `runtime` when a model has them (status.json: `specType`, `env`, `runtime`, `pins.draft`).
+`env` pairs and the `runtime` when a model has them (status.json: `specType`, `env`, `runtime`, `pins.draft`, and
+`lastOutput`: llama-server's last 8 output lines, home directory as `~`).
 `kinherd-node gates -llm <id>` checks a configured model end to end (load, chat, reasoning, a tool call, a needle
 in 85 % of the context, a speed floor) and prints a proof record ([RECIPES.md](RECIPES.md#chat-recipe-gates)).
 
@@ -455,7 +456,8 @@ MCP, embeddings, the models router). The flags the node sets itself (`--model`, 
     output under greedy decoding is not bit-exact, so it is an opt-in per recipe with its own gate proof.
   - `none` (the default) is plain decoding.
 - **`draft`.** A separate drafter `.gguf` is pinned like the `mmproj` (`draftSha256`, first use, `pin --reset`, a
-  mismatch refuses the start; one file, not a split GGUF), resolved and passed by the node as `-md <path>`, shown read-only in the sandbox,
+  mismatch refuses the start; one file, not a split GGUF), resolved and passed by the node as `-md <path>` (with `gpuLayers` also `--gpu-layers-draft <gpuLayers>`, unless
+  `args` have `-ngld` or another spelling of it), shown read-only in the sandbox,
   watched by the running and mapped-file checks, and recorded in status (`pins.draft`) and proof records
   (`draftSha256`). It needs `--spec-type draft-mtp` in `args`; other draft types are refused, since llama.cpp would
   run the file as a full draft model.

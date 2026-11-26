@@ -52,6 +52,7 @@ func cmdGates(args []string) error {
 	sandbox := "" // the node's llama-server's sandbox, when the node runs this model
 	var sbChecked bool
 	var sbMissing []string
+	statusID := "" // the -llm model as the running node's status lists it
 	var pins llm.Pins
 	var cfg llm.Config // the -llm model
 	llmKey := ""       // the API key file of the node's own llama-server for this model
@@ -93,6 +94,9 @@ func cmdGates(args []string) error {
 				}
 				if m.Sandbox != nil && (o.BaseURL == m.URL || strings.TrimSuffix(o.BaseURL, "/v1") == m.URL) {
 					sandbox, sbChecked, sbMissing = m.Sandbox.Kind, m.Sandbox.Checked, m.Sandbox.Missing
+				}
+				if o.BaseURL == m.URL || strings.TrimSuffix(o.BaseURL, "/v1") == m.URL { // the run is against this engine
+					statusID = m.ID
 				}
 			}
 		}
@@ -157,7 +161,21 @@ func cmdGates(args []string) error {
 	case launchArgv != nil:
 		rec.LaunchSHA256 = gates.LaunchSHA256(launchArgv)
 	}
-	rec.Sandbox, rec.SandboxChecked, rec.SandboxMissing = sandbox, sbChecked, sbMissing
+	fromStatus(rec, sandbox, sbChecked, sbMissing, func() []string { // read now: the output of the run itself
+		if statusID == "" {
+			return nil
+		}
+		st, live := readStatus(paths())
+		if !live {
+			return nil
+		}
+		for _, m := range st.LLM {
+			if m.ID == statusID {
+				return m.LastOutput
+			}
+		}
+		return nil
+	})
 	rec.ModelSHA256, rec.MMProjSHA256, rec.BinarySHA256, rec.LibrarySHA256 = pins.Model, pins.MMProj, pins.Binary, pins.Libraries
 	rec.DraftSHA256 = pins.Draft
 	if launchArgv != nil {
@@ -190,6 +208,23 @@ func cmdGates(args []string) error {
 		return fmt.Errorf("gates failed: %s", strings.Join(rec.Failed, ", "))
 	}
 	return nil
+}
+
+// fromStatus puts what the record takes from the node's status into rec, with the home directory as "~" (the
+// record leaves the machine; the status keeps the paths): the sandbox, and after a failed speed gate the last
+// lines of llama-server's output (tail).
+func fromStatus(rec *gates.Record, sandbox string, checked bool, missing []string, tail func() []string) {
+	rec.Sandbox, rec.SandboxChecked, rec.SandboxMissing = sandbox, checked, llm.RedactLines(missing, 1024)
+	if rec.SpeedFailed() {
+		rec.EngineTail = llm.RedactLines(lastN(tail(), 8), 200)
+	}
+}
+
+func lastN(l []string, n int) []string {
+	if len(l) > n {
+		return l[len(l)-n:]
+	}
+	return l
 }
 
 func findLLM(list []llm.Config, id string) (llm.Config, bool) {

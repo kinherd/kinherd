@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS recipe_status (
   recipe_version INTEGER NOT NULL,
   node           TEXT NOT NULL,
   device_id      INTEGER REFERENCES devices(id),
-  status         TEXT NOT NULL CHECK (status IN ('applied','failed','skipped')),
+  status         TEXT NOT NULL CHECK (status IN ('applied','failed','skipped','revoked')),
   notes          TEXT NOT NULL DEFAULT '',
   created_at     INTEGER NOT NULL,
   UNIQUE (recipe_id, recipe_version, node)
@@ -161,9 +161,9 @@ type RecipeStatus struct {
 // given it is filed in the registry's device table, so "verified on N devices" counts distinct devices.
 func (s *Store) AddRecipeStatus(st RecipeStatus) error {
 	switch st.Status {
-	case "applied", "failed", "skipped":
+	case "applied", "failed", "skipped", "revoked": // revoked: a removed key or a revocation list (docs/REVOCATION.md)
 	default:
-		return errors.New(`status: applied, failed or skipped`)
+		return errors.New(`status: applied, failed, skipped or revoked`)
 	}
 	if len(st.Notes) > 2000 {
 		st.Notes = st.Notes[:2000]
@@ -237,8 +237,8 @@ func (s *Store) RecipeStatuses(id string, limit int) ([]RecipeStatus, error) {
 
 // RecipeCounts is how many distinct devices reported each status for a recipe (any version).
 type RecipeCounts struct {
-	Applied, Failed, Skipped int
-	Devices                  []Device // devices with an applied status (with their provenance)
+	Applied, Failed, Skipped, Revoked int
+	Devices                           []Device // devices with an applied status (with their provenance)
 }
 
 // RecipeStats returns the per-recipe device counts, by recipe id.
@@ -270,6 +270,8 @@ func (s *Store) RecipeStats() (map[string]*RecipeCounts, error) {
 			c.Failed++
 		case "skipped":
 			c.Skipped++
+		case "revoked":
+			c.Revoked++
 		}
 	}
 	return out, rows.Err()

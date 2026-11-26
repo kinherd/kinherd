@@ -94,7 +94,8 @@ func TestRecipesAndStatus(t *testing.T) {
 	for _, st := range []RecipeStatus{{Recipe: "tv", Version: 1, Node: "tv", Device: dev, Status: "failed"},
 		{Recipe: "tv", Version: 1, Node: "tv", Device: dev, Status: "applied", Notes: "p50 31 ms"}, // replaces the failure
 		{Recipe: "tv", Version: 1, Node: "tv2", Device: dev, Status: "applied"},                    // same device model: counted once
-		{Recipe: "tv", Version: 1, Node: "box", Device: &Device{Manufacturer: "X", Model: "Y"}, Status: "failed"}} {
+		{Recipe: "tv", Version: 1, Node: "box", Device: &Device{Manufacturer: "X", Model: "Y"}, Status: "failed"},
+		{Recipe: "tv", Version: 1, Node: "box2", Device: &Device{Manufacturer: "X", Model: "Z"}, Status: "revoked", Notes: "revoked by list serial 3"}} {
 		if err := s.AddRecipeStatus(st); err != nil {
 			t.Fatal(err)
 		}
@@ -103,11 +104,11 @@ func TestRecipesAndStatus(t *testing.T) {
 		t.Fatal("bad status accepted")
 	}
 	stats, _ := s.RecipeStats()
-	if c := stats["tv"]; c == nil || c.Applied != 1 || c.Failed != 1 || len(c.Devices) != 1 {
+	if c := stats["tv"]; c == nil || c.Applied != 1 || c.Failed != 1 || c.Revoked != 1 || len(c.Devices) != 1 {
 		t.Fatalf("stats: %+v", c)
 	}
 	list, _ := s.RecipeStatuses("tv", 0)
-	if len(list) != 3 {
+	if len(list) != 4 {
 		t.Fatalf("statuses: %+v", list)
 	}
 }

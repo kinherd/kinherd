@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
@@ -277,6 +278,9 @@ func migrate(db *sql.DB) error {
 	if err := usageOwnerKey(db); err != nil {
 		return fmt.Errorf("usage owner key: %w", err)
 	}
+	if err := recipeStatusRevoked(db); err != nil {
+		return fmt.Errorf("recipe status revoked: %w", err)
+	}
 	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS usage_daily_owner ON usage_daily(owner_id, day)`)
 	return err
 }
@@ -309,6 +313,53 @@ func backfillOwners(db *sql.DB) error {
 	}
 	if _, err := tx.Exec(`INSERT INTO meta(k,v) VALUES('migrate.owners','1')`); err != nil {
 		return err
+	}
+	return tx.Commit()
+}
+
+// recipeStatusRevoked lets recipe_status hold "revoked" (a removed key or a revocation list, docs/REVOCATION.md).
+// SQLite cannot change a CHECK constraint in place: the table is rebuilt once, in one transaction, from its own
+// definition with the wider check.
+func recipeStatusRevoked(db *sql.DB) error {
+	var def string
+	if err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name='recipe_status'`).Scan(&def); err != nil {
+		return err
+	}
+	const old, wide = `'applied','failed','skipped')`, `'applied','failed','skipped','revoked')`
+	if strings.Contains(def, wide) || !strings.Contains(def, old) {
+		return nil
+	}
+	rows, err := db.Query(`SELECT name FROM pragma_table_info('recipe_status')`)
+	if err != nil {
+		return err
+	}
+	var cols []string
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			rows.Close()
+			return err
+		}
+		cols = append(cols, c)
+	}
+	rows.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	list := strings.Join(cols, ",")
+	create := strings.Replace(strings.Replace(def, old, wide, 1), "recipe_status", "recipe_status_new", 1)
+	for _, q := range []string{
+		create,
+		`INSERT INTO recipe_status_new(` + list + `) SELECT ` + list + ` FROM recipe_status`,
+		`DROP TABLE recipe_status`,
+		`ALTER TABLE recipe_status_new RENAME TO recipe_status`,
+		`CREATE INDEX IF NOT EXISTS recipe_status_recipe ON recipe_status(recipe_id)`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

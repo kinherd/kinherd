@@ -40,6 +40,8 @@ type revocationState struct {
 	// sticky is the newest stored list when it is newer than the list in force (its signer was removed since it was
 	// stored, after a check at upload): its entries stay enforced until a fresh list is uploaded.
 	sticky *revocation.List
+	// broken: the newest stored list no longer parses (a damaged row): other owners are refused until a fresh upload
+	broken string
 }
 
 // refreshRevocations picks the effective list again (after an upload or a trust change).
@@ -56,10 +58,13 @@ func (s *Server) refreshRevocations() {
 		return
 	}
 	s.revs.published = len(rows) > 0
-	s.revs.list, s.revs.signer, s.revs.problem, s.revs.sticky = nil, "", "", nil
+	s.revs.list, s.revs.signer, s.revs.problem, s.revs.sticky, s.revs.broken = nil, "", "", nil, ""
 	if len(rows) > 0 { // checked when it was uploaded: removing its signer later must not un-revoke anything
 		if top, err := revocation.Parse([]byte(rows[0].Doc)); err == nil {
 			s.revs.sticky = top
+		} else {
+			s.revs.broken = fmt.Sprintf("the newest stored revocation list (serial %d) no longer parses (%v): upload a fresh list", rows[0].Serial, err)
+			slog.Error(s.revs.broken)
 		}
 	}
 	for _, row := range rows {
@@ -109,6 +114,10 @@ func (s *Server) revocationsStale(now time.Time) string {
 	switch {
 	case !s.revs.published:
 		return ""
+	case s.revs.broken != "":
+		return s.revs.broken
+	case s.revs.sticky != nil: // as nodes do: a list whose signer is no longer trusted is not current
+		return fmt.Sprintf("the newest revocation list (serial %d) is signed by a removed key: upload a fresh list now", s.revs.sticky.Serial)
 	case s.revs.list == nil:
 		return s.revs.problem
 	case s.revs.list.Expired(now):
@@ -221,18 +230,11 @@ func (s *Server) addRevocationList(body []byte) (*revocation.List, string, int, 
 	if err != nil {
 		return nil, kid, 0, err
 	}
-	top, err := s.st.RevocationLists(1)
-	if err != nil {
-		return nil, kid, 0, err
-	}
-	var cur int64
-	if len(top) > 0 {
-		cur = top[0].Serial
-	}
-	if l.Serial > cur+revocation.MaxStep {
-		return nil, kid, 0, fmt.Errorf("%w: serial %d jumps more than %d above the stored %d", revocation.ErrInvalid, l.Serial, revocation.MaxStep, cur)
-	}
-	if err := s.st.AddRevocationList(store.RevocationList{Serial: l.Serial, Doc: string(l.Canonical()), Signer: kid, NotAfter: l.NotAfter}); err != nil {
+	// the step cap and the insert in one transaction: two uploads cannot race past it
+	if err := s.st.AddRevocationListStep(store.RevocationList{Serial: l.Serial, Doc: string(l.Canonical()), Signer: kid, NotAfter: l.NotAfter}, revocation.MaxStep); err != nil {
+		if errors.Is(err, store.ErrRevocationStep) {
+			return nil, kid, 0, fmt.Errorf("%w: serial %d jumps more than %d above the stored one", revocation.ErrInvalid, l.Serial, revocation.MaxStep)
+		}
 		return nil, kid, 0, err
 	}
 	slog.Info("revocation list stored", "serial", l.Serial, "signer", kid, "packages", len(l.Packages), "recipes", len(l.Recipes),
@@ -278,7 +280,7 @@ func (s *Server) adminRevocations(w http.ResponseWriter, r *http.Request) {
 		}
 		if sticky != nil { // M3: still enforced
 			res["newestSignedByRemovedKey"] = revocationJSON(sticky, "", now)
-			res["warning"] = fmt.Sprintf("list in force signed by a removed key: the entries of list %d stay enforced until a fresh list from a trusted key is uploaded", sticky.Serial)
+			res["warning"] = fmt.Sprintf("list in force signed by a removed key: the entries of list %d stay enforced and other owners' jobs are refused until a fresh list from a trusted key is uploaded", sticky.Serial)
 		}
 		writeJSON(w, 200, res)
 	case http.MethodPost:

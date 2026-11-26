@@ -330,6 +330,9 @@ func TestRemovedSignerDoesNotUnrevoke(t *testing.T) {
 	if r := e.do("GET", "/v1/admin/revocations", adminKey, nil); !strings.Contains(string(r.body), "signed by a removed key") {
 		t.Fatalf("admin: %s", r.body)
 	}
+	if why := e.srv.revocationsStale(time.Now()); !strings.Contains(why, "upload a fresh list now") {
+		t.Fatalf("stale signer must fail closed for other owners: %q", why)
+	}
 	if r := e.do("POST", "/v1/admin/revocations", adminKey, revDoc(t, a, 3, now, now.Add(24*time.Hour), nil, nil)); r.status != 201 {
 		t.Fatal(r.status)
 	}
@@ -363,5 +366,37 @@ func TestOldNodesGetNoOtherOwnersOnceListsArePublished(t *testing.T) {
 	}
 	if offered(bob) != "" || offered(carol) != "carol.old" {
 		t.Fatalf("after: bob %q carol %q", offered(bob), offered(carol))
+	}
+}
+
+// A hub that starts with an unreadable trust chain still loads its stored lists: it enforces them and refuses other
+// owners (fail closed). A newest list that no longer parses fails closed too.
+func TestRevocationsAtStartWithBrokenTrustChain(t *testing.T) {
+	priv, trust := publisher(t)
+	e := newEnv(t, trust)
+	now := time.Now().UTC().Truncate(time.Second)
+	if r := e.do("POST", "/v1/admin/revocations", adminKey, revDoc(t, priv, 1, now, now.Add(24*time.Hour), []revocation.Package{{ID: "stub-embed", Version: "*"}}, nil)); r.status != 201 {
+		t.Fatal(r.status)
+	}
+	if _, err := e.st.DB().Exec(`ALTER TABLE trust_updates RENAME TO trust_updates_gone`); err != nil {
+		t.Fatal(err)
+	}
+	s2 := New(e.cfg, e.st, Build{Version: "test", Commit: "x"})
+	t.Cleanup(s2.Drain)
+	if !s2.revocationsPublished() || s2.revocationsStale(time.Now()) == "" {
+		t.Fatalf("published %v, stale %q", s2.revocationsPublished(), s2.revocationsStale(time.Now()))
+	}
+	if !s2.modelRevoked(protocol.Model{ID: "stub-embed", Version: "1"}) {
+		t.Fatal("stored list not enforced")
+	}
+	if _, err := e.st.DB().Exec(`ALTER TABLE trust_updates_gone RENAME TO trust_updates`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.DB().Exec(`UPDATE revocation_lists SET doc = '{broken' WHERE serial = 1`); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.refreshRevocations()
+	if why := e.srv.revocationsStale(time.Now()); !strings.Contains(why, "no longer parses") {
+		t.Fatalf("broken newest list: %q", why)
 	}
 }

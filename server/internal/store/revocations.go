@@ -4,6 +4,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -31,7 +32,14 @@ var ErrRevocationSerial = errors.New("a revocation list with this serial or a hi
 
 // AddRevocationList stores a verified list. Its serial must be above every stored serial; the check and the insert
 // run in one transaction, so two concurrent uploads cannot both land.
-func (s *Store) AddRevocationList(l RevocationList) error {
+func (s *Store) AddRevocationList(l RevocationList) error { return s.AddRevocationListStep(l, 0) }
+
+// ErrRevocationStep refuses a serial more than the allowed step above the stored top.
+var ErrRevocationStep = errors.New("revocation list serial jumps too far above the stored one")
+
+// AddRevocationListStep is AddRevocationList that also refuses, in the same transaction, a serial more than
+// maxStep above the stored top (0: no cap).
+func (s *Store) AddRevocationListStep(l RevocationList, maxStep int64) error {
 	if l.CreatedAt.IsZero() {
 		l.CreatedAt = time.Now()
 	}
@@ -46,6 +54,9 @@ func (s *Store) AddRevocationList(l RevocationList) error {
 	}
 	if l.Serial <= top {
 		return ErrRevocationSerial
+	}
+	if maxStep > 0 && l.Serial > top+maxStep {
+		return fmt.Errorf("%w: serial %d, stored %d, at most %d above", ErrRevocationStep, l.Serial, top, maxStep)
 	}
 	if _, err := tx.Exec(`INSERT INTO revocation_lists(serial,doc,signer,not_after,created_at) VALUES(?,?,?,?,?)`,
 		l.Serial, l.Doc, l.Signer, l.NotAfter.Unix(), l.CreatedAt.UnixMilli()); err != nil {

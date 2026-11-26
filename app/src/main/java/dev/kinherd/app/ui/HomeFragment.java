@@ -39,7 +39,7 @@ import dev.kinherd.app.R;
  * across updates so D-pad focus stays where it is.
  */
 public final class HomeFragment extends BaseFragment {
-    private View banner, update, connection, protections, models, recipes, direct, jobs, device, peers, notes;
+    private View banner, update, connection, protections, models, chat, recipes, direct, jobs, device, peers, notes;
     private final List<String> modelIds = new ArrayList<>();
     private final List<String> recipeIds = new ArrayList<>();
 
@@ -54,6 +54,7 @@ public final class HomeFragment extends BaseFragment {
         models = v.findViewById(R.id.card_models);
         recipes = v.findViewById(R.id.card_recipes);
         direct = v.findViewById(R.id.card_direct);
+        chat = v.findViewById(R.id.card_chat);
         jobs = v.findViewById(R.id.card_jobs);
         protections = v.findViewById(R.id.card_protections);
         device = v.findViewById(R.id.card_device);
@@ -73,6 +74,7 @@ public final class HomeFragment extends BaseFragment {
         mc.setContentPadding(0, mc.getContentPaddingTop(), 0, 0);
         Ui.card(recipes, R.drawable.ic_tune, getString(R.string.card_recipes));
         Ui.card(direct, R.drawable.ic_lan, getString(R.string.card_direct));
+        Ui.card(chat, R.drawable.ic_psychology, getString(R.string.card_chat));
         Ui.card(jobs, R.drawable.ic_schedule, getString(R.string.card_jobs));
         Ui.card(protections, R.drawable.ic_shield, getString(R.string.card_protections));
         protections.setOnClickListener(x -> nav().openSettings());
@@ -99,6 +101,7 @@ public final class HomeFragment extends BaseFragment {
         bindBanner(s);
         bindConnection(s.connection);
         bindModels(s);
+        bindChat(s.chat);
         bindRecipes(s);
         bindProtections(s.protections);
         bindDirect(s.direct);
@@ -308,6 +311,20 @@ public final class HomeFragment extends BaseFragment {
                 .add(getString(R.string.row_resumes_in), !p.serving && p.resumeMinutes > 0 ? Formatters.duration(p.resumeMinutes * 60) : null)
                 .add(getString(R.string.row_rules), Texts.protectionRules(requireContext(), p))
                 .done();
+    }
+
+    /** Chat models (llama.cpp, phone build): each model's state, context, last tok/s, and the on-device endpoint. */
+    private void bindChat(UiState.ChatCard k) {
+        Ui.visible(chat, k != null);
+        if (k == null) return;
+        boolean loaded = false;
+        for (UiState.ChatRow r : k.rows) loaded |= r.state == UiState.ChatState.LOADED;
+        Ui.chip(Ui.cardChip(chat), getString(k.engineOn ? R.string.value_on : R.string.value_off),
+                !k.engineOn ? UiState.Tone.NEUTRAL : loaded && k.endpoint != UiState.EndpointState.PORT_IN_USE ? UiState.Tone.GOOD : UiState.Tone.WARN, 0);
+        Ui.cardBody(chat, k.engineOn ? null : getString(R.string.chat_explainer_off));
+        Ui.Rows rows = new Ui.Rows(chat);
+        for (UiState.ChatRow r : k.rows) rows.add(r.id, Texts.chatRow(requireContext(), r));
+        rows.add(getString(R.string.row_chat_endpoint), Texts.chatEndpoint(requireContext(), k)).done();
     }
 
     private void bindDirect(UiState.DirectCard d) {

@@ -147,19 +147,108 @@ public class LocalChatEndpointTest {
         assertEquals(405, call("GET", "/v1/chat/completions", "Bearer " + token, null).status);
     }
 
-    @Test public void streamIsOnePieceOfServerSentEvents() throws Exception {
+    static String readAll(InputStream in) throws Exception {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] b = new byte[7]; // small reads: the stream hands out at most one event's bytes per read
+        for (int n; (n = in.read(b, 0, b.length)) >= 0; ) out.write(b, 0, n);
+        return out.toString("UTF-8");
+    }
+
+    @Test public void streamSendsTheEngineChunksThenUsageAndDone() throws Exception {
         LocalChatEndpoint.Reply r = call("POST", "/v1/chat/completions", "Bearer " + token,
                 "{\"stream\":true,\"stream_options\":{\"include_usage\":true},\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}");
         assertEquals(200, r.status);
         assertEquals("text/event-stream", r.contentType);
-        String[] ev = r.body.split("\n\n");
-        assertEquals(3, ev.length);
-        JSONObject one = new JSONObject(ev[0].substring("data: ".length()));
-        assertEquals("hello", one.getJSONArray("choices").getJSONObject(0).getJSONObject("delta").getString("content"));
-        assertEquals("stop", one.getJSONArray("choices").getJSONObject(0).getString("finish_reason"));
-        assertEquals(1, new JSONObject(ev[1].substring(6)).getJSONObject("usage").getInt("completion_tokens"));
-        assertEquals("data: [DONE]", ev[2]);
+        String[] ev = readAll(r.events).split("\n\n");
+        assertEquals(ChatHostTest.CHUNKS.length + 2, ev.length);
+        for (int i = 0; i < ChatHostTest.CHUNKS.length; i++) assertEquals("data: " + ChatHostTest.CHUNKS[i], ev[i]);
+        JSONObject usage = new JSONObject(ev[ChatHostTest.CHUNKS.length].substring(6));
+        assertEquals(0, usage.getJSONArray("choices").length());
+        assertEquals(1, usage.getJSONObject("usage").getInt("completion_tokens"));
+        assertEquals("data: [DONE]", ev[ev.length - 1]);
         assertTrue("stream fields never reach the engine", !new JSONObject(engine.requests.get(0)).has("stream"));
+        // without include_usage: no usage chunk
+        r = call("POST", "/v1/chat/completions", "Bearer " + token, "{\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}");
+        ev = readAll(r.events).split("\n\n");
+        assertEquals(ChatHostTest.CHUNKS.length + 1, ev.length);
+        assertEquals("data: [DONE]", ev[ev.length - 1]);
+    }
+
+    @Test public void aStreamRefusedBeforeItsFirstChunkIsAPlainHttpError() throws Exception {
+        engine.gate = new CountDownLatch(1);
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        Future<ChatModels.Result> hub = pool.submit(() -> host.run("gemma-4-e4b-it", CHAT.getBytes(StandardCharsets.UTF_8)));
+        assertTrue(engine.started.await(5, TimeUnit.SECONDS));
+        LocalChatEndpoint.Reply busy = call("POST", "/v1/chat/completions", "Bearer " + token,
+                "{\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}");
+        assertEquals(503, busy.status);
+        assertEquals("application/json", busy.contentType);
+        assertEquals(null, busy.events);
+        assertEquals(1, busy.retryAfter);
+        engine.gate.countDown();
+        assertEquals(200, hub.get(5, TimeUnit.SECONDS).status);
+        pool.shutdownNow();
+    }
+
+    @Test public void aFailureAfterTheFirstChunkEndsTheStreamWithAnErrorEvent() throws Exception {
+        LocalChatEndpoint.EventStream ev = new LocalChatEndpoint.EventStream(true);
+        assertTrue(ev.chunk(ChatHostTest.CHUNKS[0]));
+        org.junit.Assert.assertNull(ev.awaitStart());
+        ev.finish(ChatHost.error(504, "timeout", "too long", 0));
+        String[] got = readAll(ev).split("\n\n");
+        assertEquals(2, got.length);
+        assertEquals("timeout", new JSONObject(got[1].substring(6)).getJSONObject("error").getString("code"));
+    }
+
+    /** Over a socket: the first chunk arrives while the engine still generates, the rest as it goes on. */
+    @Test public void chunksArriveWhileTheEngineGenerates() throws Exception {
+        int port = freePort();
+        LocalChatEndpoint live = new LocalChatEndpoint(host, port, token);
+        live.start(5000, true);
+        engine.gate = new CountDownLatch(1);
+        try (java.net.Socket s = new java.net.Socket("127.0.0.1", port)) {
+            s.setSoTimeout(5000);
+            byte[] body = "{\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}".getBytes(StandardCharsets.UTF_8);
+            OutputStream o = s.getOutputStream();
+            o.write(("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + token
+                    + "\r\nContent-Type: application/json\r\nContent-Length: " + body.length + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            o.write(body);
+            o.flush();
+            InputStream in = s.getInputStream();
+            StringBuilder seen = new StringBuilder();
+            while (!seen.toString().contains("\"role\":\"assistant\"")) {
+                int c = in.read();
+                assertTrue("stream ended early: " + seen, c >= 0);
+                seen.append((char) c);
+            }
+            String head = seen.toString();
+            assertTrue(head, head.startsWith("HTTP/1.1 200"));
+            assertTrue(head, head.toLowerCase(java.util.Locale.ROOT).contains("transfer-encoding: chunked"));
+            assertTrue(head, head.contains("text/event-stream"));
+            assertEquals("the engine is still generating", 1, engine.gate.getCount());
+            engine.gate.countDown();
+            String rest = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(rest, rest.contains("\"content\":\"lo\"") && rest.contains("data: [DONE]") && rest.endsWith("0\r\n\r\n"));
+        } finally {
+            live.stop();
+        }
+    }
+
+    @Test public void closingTheStreamCancelsTheAnswer() throws Exception {
+        engine.gate = new CountDownLatch(1);
+        LocalChatEndpoint.Reply r = call("POST", "/v1/chat/completions", "Bearer " + token,
+                "{\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}");
+        assertEquals(200, r.status);
+        r.events.close(); // NanoHTTPD closes the body when a write to the client fails
+        long end = System.currentTimeMillis() + 5000;
+        while (!engine.cancelled && System.currentTimeMillis() < end) Thread.sleep(5);
+        assertTrue("a client that leaves cancels the answer", engine.cancelled);
+        assertEquals(-1, r.events.read());
+        end = System.currentTimeMillis() + 5000;
+        ChatModels.Result next;
+        do { next = host.run("gemma-4-e4b-it", CHAT.getBytes(StandardCharsets.UTF_8), false, null); Thread.sleep(5); }
+        while (next.status == 503 && System.currentTimeMillis() < end);
+        assertNotEquals("the engine is free again", 503, next.status);
     }
 
     @Test public void sizeLimits() throws Exception {

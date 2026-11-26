@@ -120,7 +120,32 @@ public class HubLinkTest {
         @Override public JSONObject protections() { return protections; }
         final List<String> contacts = Collections.synchronizedList(new ArrayList<>());
         @Override public void hubContact(boolean accepted, boolean publishes) { contacts.add(accepted + "/" + publishes); }
+        /** The chat engine has a model loaded (hello features chat-stream and cancel). */
+        volatile boolean streams;
+        final List<dev.kinherd.app.chat.ChatModels.Job> jobs = Collections.synchronizedList(new ArrayList<>());
+        @Override public boolean chatStream() { return streams; }
+        /** "gemma" streams "Hel", waits for the gate (or a cancel), then "lo"; other models answer as before. */
+        @Override public HubLink.Answer run(String hubName, String model, String ct, byte[] body, String path, Boolean otherOwner,
+                                            dev.kinherd.app.chat.ChatModels.Job job) {
+            jobs.add(job);
+            if (!model.equals("gemma")) return run(hubName, model, ct, body, path, otherOwner);
+            dev.kinherd.app.chat.ChatModels.Job.Sink sink = job.sink();
+            if (sink != null) sink.chunk(CHUNK_HEL);
+            CountDownLatch g = gate;
+            boolean[] stopped = {false};
+            if (!job.running(() -> { stopped[0] = true; if (g != null) g.countDown(); })) stopped[0] = true;
+            if (g != null && !stopped[0]) try { g.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            job.running(null);
+            if (stopped[0]) return new HubLink.Answer(499, "{\"error\":{\"code\":\"cancelled\",\"message\":\"cancelled\"}}");
+            if (sink != null) sink.chunk(CHUNK_LO);
+            calls.add(hubName + " " + model + " " + ct + " " + new String(body, StandardCharsets.UTF_8));
+            try { return new HubLink.Answer(200, "{\"object\":\"chat.completion\"}", 0, new JSONObject().put("input_tokens", 12).put("output_tokens", 3)); }
+            catch (Exception e) { throw new RuntimeException(e); }
+        }
     }
+
+    static final String CHUNK_HEL = "{\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hel\"},\"finish_reason\":null}]}";
+    static final String CHUNK_LO = "{\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo\"},\"finish_reason\":null}]}";
 
     final FakeBackend backend = new FakeBackend();
     ExecutorService pool;
@@ -474,6 +499,114 @@ public class HubLinkTest {
         assertEquals(3, r.getJSONObject("usage").getInt("output_tokens"));
         s.hub(run("req-i", "clip", "jpeg"));
         assertFalse("image results carry no usage", s.ofType("result").get(1).has("usage"));
+    }
+
+    static String chatRun(String id, boolean stream) throws Exception {
+        JSONObject o = new JSONObject(run(id, "gemma", "{\"messages\":[]}")).put("contentType", "application/json");
+        if (stream) o.put("stream", true);
+        return o.toString();
+    }
+
+    static List<String> features(FakeSocket s) throws Exception {
+        JSONObject h = s.ofType("hello").get(0);
+        List<String> out = new ArrayList<>();
+        org.json.JSONArray f = h.optJSONArray("features");
+        for (int i = 0; f != null && i < f.length(); i++) out.add(f.getString(i));
+        return out;
+    }
+
+    @Test public void helloAnnouncesChatStreamAndCancelOnlyWithALoadedChatEngine() throws Exception {
+        FakeSocket off = connected();
+        assertEquals(List.of("revocations"), features(off));
+        link.stop();
+        backend.streams = true;
+        FakeSocket on = connected();
+        assertEquals(List.of("chat-stream", "cancel", "revocations"), features(on));
+    }
+
+    @Test public void aStreamedChatRunSendsChunksThenItsResult() throws Exception {
+        backend.streams = true;
+        FakeSocket s = connected();
+        s.hub(chatRun("c1", true));
+        List<JSONObject> chunks = s.ofType("chunk");
+        assertEquals(2, chunks.size());
+        assertEquals("c1", chunks.get(0).getString("id"));
+        assertEquals("Hel", chunks.get(0).getJSONObject("data").getJSONArray("choices").getJSONObject(0).getJSONObject("delta").getString("content"));
+        assertEquals("lo", chunks.get(1).getJSONObject("data").getJSONArray("choices").getJSONObject(0).getJSONObject("delta").getString("content"));
+        JSONObject r = s.ofType("result").get(0);
+        assertEquals(200, r.getInt("status"));
+        assertEquals(3, r.getJSONObject("usage").getInt("output_tokens"));
+        int last = -1, firstResult = -1;
+        synchronized (s.sent) {
+            for (int i = 0; i < s.sent.size(); i++) {
+                String t = new JSONObject(s.sent.get(i)).getString("type");
+                if (t.equals("chunk")) last = i;
+                if (t.equals("result") && firstResult < 0) firstResult = i;
+            }
+        }
+        assertTrue("chunks before the result", last < firstResult);
+        // the same run without "stream": one piece
+        s.hub(chatRun("c2", false));
+        assertEquals(2, s.ofType("chunk").size());
+        assertEquals(200, s.ofType("result").get(1).getInt("status"));
+    }
+
+    @Test public void noChunksWhenTheHelloDidNotAnnounceChatStream() throws Exception {
+        FakeSocket s = connected();         // the engine was still loading at hello time
+        backend.streams = true;
+        s.hub(chatRun("c1", true));         // a hub that streams anyway gets one piece
+        assertTrue(s.ofType("chunk").isEmpty());
+        assertEquals(200, s.ofType("result").get(0).getInt("status"));
+        assertTrue(backend.jobs.get(0).sink() == null);
+    }
+
+    @Test public void aCancelFrameStopsTheRunWhichStillAnswers() throws Exception {
+        pool = Executors.newCachedThreadPool();
+        link = link(pool, 2);
+        backend.streams = true;
+        backend.gate = new CountDownLatch(1);
+        FakeSocket s = connected();
+        s.hub(chatRun("c1", true));
+        long end = System.currentTimeMillis() + 5_000;
+        while (s.ofType("chunk").isEmpty() && System.currentTimeMillis() < end) Thread.sleep(5);
+        s.hub("{\"type\":\"cancel\",\"id\":\"other\"}"); // unknown ids are ignored
+        s.hub("{\"type\":\"cancel\",\"id\":\"c1\"}");
+        while (s.ofType("result").isEmpty() && System.currentTimeMillis() < end) Thread.sleep(5);
+        JSONObject r = s.ofType("result").get(0);
+        assertEquals("c1", r.getString("id"));
+        assertEquals(499, r.getInt("status"));
+        assertEquals(1, s.ofType("chunk").size());
+        assertEquals(0, link.status().inFlight);
+    }
+
+    @Test public void aDroppedLinkCancelsItsRuns() throws Exception {
+        pool = Executors.newCachedThreadPool();
+        link = link(pool, 2);
+        backend.streams = true;
+        backend.gate = new CountDownLatch(1);
+        FakeSocket s = connected();
+        s.hub(chatRun("c1", true));
+        long end = System.currentTimeMillis() + 5_000;
+        while (backend.jobs.isEmpty() && System.currentTimeMillis() < end) Thread.sleep(5);
+        s.events.failed(s, "reset", 0);
+        while (!backend.jobs.get(0).cancelled() && System.currentTimeMillis() < end) Thread.sleep(5);
+        assertTrue(backend.jobs.get(0).cancelled());
+        assertTrue("its result is dropped", s.ofType("result").isEmpty());
+    }
+
+    @Test public void aChatEngineThatLoadsAfterTheHelloSaysSoInANewHelloWhenIdle() throws Exception {
+        FakeSocket s = connected();
+        assertFalse(features(s).contains("chat-stream"));
+        backend.streams = true;              // the model finished loading
+        timer.advance(30_000);               // next heartbeat: no job in flight, so a new hello
+        assertEquals(2, sockets.size());
+        assertEquals(Integer.valueOf(1000), s.closedWith);
+        FakeSocket again = sockets.get(1);
+        again.open();
+        assertEquals(List.of("chat-stream", "cancel", "revocations"), features(again));
+        again.hub("{\"type\":\"welcome\",\"hub\":\"home-hub\",\"heartbeatSec\":30}");
+        timer.advance(30_000);
+        assertEquals("no further reconnects", 2, sockets.size());
     }
 
     @Test public void malformedRunGetsA400AndUnknownMessagesAreIgnored() throws Exception {

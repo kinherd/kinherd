@@ -29,7 +29,10 @@ import fi.iki.elonen.NanoHTTPD;
  * and compared in constant time. Bodies are at most {@link #MAX_BODY} bytes with a Content-Length. At most
  * {@link #MAX_CONNECTIONS} connections at once (more are closed at once), each with one request whose headers and
  * body must arrive within {@link #READ_DEADLINE_MS}. One request at a time: a second one gets 503 {@code busy}.
- * {@code "stream": true} is answered as server-sent events in one piece (the engine does not stream to callers yet).
+ * {@code "stream": true} is answered as server-sent events while the engine generates (chunked transfer), one
+ * {@code chat.completion.chunk} per event, then a usage chunk when {@code stream_options.include_usage} asks for it, then
+ * {@code [DONE]}. A refusal before the first chunk (busy, loading, a bad body) is a plain HTTP error; a failure after
+ * it ends the stream with an error event and no {@code [DONE]}. A client that goes away cancels the answer.
  */
 public final class LocalChatEndpoint extends NanoHTTPD {
     public static final String HOST = "127.0.0.1";
@@ -39,13 +42,15 @@ public final class LocalChatEndpoint extends NanoHTTPD {
     static final long READ_DEADLINE_MS = 10_000;
     private static final Pattern HEX64 = Pattern.compile("[0-9a-f]{64}");
 
-    /** An answer of {@link #handle}. */
+    /** An answer of {@link #handle}: a whole body, or (a stream) server-sent events read from {@link #events}. */
     static final class Reply {
         final int status;
         final String contentType, body;
         final int retryAfter;
-        Reply(int status, String contentType, String body, int retryAfter) {
-            this.status = status; this.contentType = contentType; this.body = body; this.retryAfter = retryAfter;
+        final EventStream events;
+        Reply(int status, String contentType, String body, int retryAfter) { this(status, contentType, body, retryAfter, null); }
+        Reply(int status, String contentType, String body, int retryAfter, EventStream events) {
+            this.status = status; this.contentType = contentType; this.body = body; this.retryAfter = retryAfter; this.events = events;
         }
     }
 
@@ -173,7 +178,8 @@ public final class LocalChatEndpoint extends NanoHTTPD {
         } catch (Throwable e) { // StackOverflowError and the like: a bad request never takes the process down
             r = err(500, "internal", e.getClass().getSimpleName(), 0);
         }
-        Response out = newFixedLengthResponse(status(r.status), r.contentType, r.body);
+        Response out = r.events != null ? newChunkedResponse(status(r.status), r.contentType, r.events)
+                : newFixedLengthResponse(status(r.status), r.contentType, r.body);
         out.addHeader("Cache-Control", "no-store");
         if (r.retryAfter > 0) out.addHeader("Retry-After", String.valueOf(r.retryAfter));
         out.closeConnection(true); // one request per connection: the read deadline covers all of it
@@ -205,20 +211,134 @@ public final class LocalChatEndpoint extends NanoHTTPD {
         }
         BoundedRunner.requestRead();
         String model;
-        boolean stream;
+        boolean stream, includeUsage;
         try {
             JSONObject o = new JSONObject(new String(b, StandardCharsets.UTF_8));
             model = o.optString("model", "");
             stream = o.optBoolean("stream", false);
+            JSONObject so = o.optJSONObject("stream_options");
+            includeUsage = so != null && so.optBoolean("include_usage", false);
         } catch (JSONException e) {
             return err(400, "bad_request", "body must be a JSON object", 0);
         }
         java.util.List<String> ids = host.ids();
         if (model.isEmpty() && ids.size() == 1) model = ids.get(0);
         if (!host.has(model)) return err(404, "model_not_found", "no chat model \"" + model + "\" here", 0);
-        ChatModels.Result res = host.run(model, b, false);
+        if (stream) return streamed(model, b, includeUsage);
+        ChatModels.Result res = host.run(model, b, false, null);
         if (res.status != 200) return new Reply(res.status, "application/json", res.json, res.retryAfter);
-        return stream ? new Reply(200, "text/event-stream", onePieceStream(res.json), 0) : new Reply(200, "application/json", res.json, 0);
+        return new Reply(200, "application/json", res.json, 0);
+    }
+
+    /**
+     * {@code "stream": true}: the engine runs on its own thread and feeds an {@link EventStream}; this waits for the
+     * first chunk (or the answer), so a refusal before any chunk is still a plain HTTP error with its status.
+     */
+    private Reply streamed(String model, byte[] body, boolean includeUsage) {
+        EventStream ev = new EventStream(includeUsage);
+        ChatModels.Job job = new ChatModels.Job(ev::chunk);
+        ev.job = job;
+        Thread t = new Thread(() -> {
+            ChatModels.Result r;
+            try { r = host.run(model, body, false, job); }
+            catch (Throwable e) { r = ChatHost.error(500, "internal", e.getClass().getSimpleName(), 0); }
+            ev.finish(r);
+        }, "chat-endpoint-stream");
+        t.setDaemon(true);
+        t.start();
+        ChatModels.Result early = ev.awaitStart();
+        if (early != null) return new Reply(early.status, "application/json", early.json, early.retryAfter);
+        return new Reply(200, "text/event-stream", null, 0, ev);
+    }
+
+    /** Most bytes of events waiting for a slow client; beyond that the answer is cancelled. */
+    static final int MAX_PENDING_EVENTS = 8 * 1024 * 1024;
+
+    /**
+     * Server-sent events as an InputStream for NanoHTTPD's chunked response: the engine thread adds events
+     * ({@link #chunk}, {@link #finish}), the connection thread reads them as they come. Closing it (the client went
+     * away, NanoHTTPD closes the body after a failed write) cancels the answer.
+     */
+    static final class EventStream extends InputStream {
+        private static final byte[] END = new byte[0];
+        private final java.util.concurrent.LinkedBlockingQueue<byte[]> queue = new java.util.concurrent.LinkedBlockingQueue<>();
+        private final java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
+        private final java.util.concurrent.atomic.AtomicLong pending = new java.util.concurrent.atomic.AtomicLong();
+        private final boolean includeUsage;
+        volatile ChatModels.Job job;
+        private volatile boolean chunked, closed;
+        private volatile ChatModels.Result early;
+        private byte[] cur;
+        private int pos;
+
+        EventStream(boolean includeUsage) { this.includeUsage = includeUsage; }
+
+        /** One chat.completion.chunk from the engine; false (cancel) once the client is gone or too far behind. */
+        boolean chunk(String json) {
+            if (closed) return false;
+            if (pending.get() > MAX_PENDING_EVENTS) return false;
+            add("data: " + json + "\n\n");
+            chunked = true;
+            started.countDown();
+            return true;
+        }
+
+        /** The run's answer: usage chunk (when asked) and [DONE] after a 200, an error event after a failed stream. */
+        void finish(ChatModels.Result r) {
+            if (!chunked) {
+                if (r.status != 200) { early = r; started.countDown(); queue.add(END); return; }
+                add(onePieceEvents(r.json)); // an engine that answered without chunks
+            }
+            if (r.status == 200) {
+                if (includeUsage) add("data: " + usageChunk(r.json) + "\n\n");
+                add("data: [DONE]\n\n");
+            } else {
+                add("data: " + r.json + "\n\n"); // {"error":{…}}, then the stream ends without [DONE]
+            }
+            queue.add(END);
+            started.countDown();
+        }
+
+        /** Waits for the first event; returns the run's error answer when it failed before any chunk, else null. */
+        ChatModels.Result awaitStart() {
+            try { started.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); close(); return ChatHost.cancelled(); }
+            return early;
+        }
+
+        private void add(String event) {
+            byte[] b = event.getBytes(StandardCharsets.UTF_8);
+            pending.addAndGet(b.length);
+            queue.add(b);
+        }
+
+        @Override public int read() throws IOException {
+            byte[] one = new byte[1];
+            int n = read(one, 0, 1);
+            return n < 0 ? -1 : one[0] & 0xff;
+        }
+
+        /** Returns what one event holds (never waits to fill {@code len}), -1 at the end or once closed. */
+        @Override public int read(byte[] b, int off, int len) throws IOException {
+            if (len == 0) return 0;
+            while (cur == null || pos >= cur.length) {
+                if (closed) return -1;
+                try { cur = queue.take(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); close(); return -1; }
+                pos = 0;
+                if (cur == END) { queue.add(END); return -1; }
+                pending.addAndGet(-cur.length);
+            }
+            int n = Math.min(len, cur.length - pos);
+            System.arraycopy(cur, pos, b, off, n);
+            pos += n;
+            return n;
+        }
+
+        @Override public void close() {
+            if (closed) return;
+            closed = true;
+            ChatModels.Job j = job;
+            if (j != null) j.cancel();
+        }
     }
 
     private String modelList() {
@@ -234,8 +354,17 @@ public final class LocalChatEndpoint extends NanoHTTPD {
         } catch (JSONException e) { throw new IllegalStateException(e); }
     }
 
-    /** A chat.completion as server-sent events: one chunk with the whole message, a usage chunk, then [DONE]. */
-    static String onePieceStream(String completion) {
+    /** The usage chunk of a stream ({@code choices: []}, {@code usage}) for a chat.completion. */
+    static String usageChunk(String completion) {
+        try {
+            JSONObject c = new JSONObject(completion);
+            return new JSONObject().put("id", c.optString("id")).put("object", "chat.completion.chunk").put("created", c.optLong("created"))
+                    .put("model", c.optString("model")).put("choices", new JSONArray()).put("usage", c.optJSONObject("usage")).toString();
+        } catch (JSONException e) { throw new IllegalStateException(e); }
+    }
+
+    /** A chat.completion as one server-sent event with the whole message (an answer that came without chunks). */
+    static String onePieceEvents(String completion) {
         try {
             JSONObject c = new JSONObject(completion);
             JSONObject choice = c.getJSONArray("choices").getJSONObject(0);
@@ -250,8 +379,7 @@ public final class LocalChatEndpoint extends NanoHTTPD {
                     .put("created", c.optLong("created")).put("model", c.optString("model"));
             JSONObject one = new JSONObject(base.toString()).put("choices", new JSONArray().put(new JSONObject().put("index", 0)
                     .put("delta", delta).put("finish_reason", choice.opt("finish_reason"))));
-            JSONObject usage = new JSONObject(base.toString()).put("choices", new JSONArray()).put("usage", c.optJSONObject("usage"));
-            return "data: " + one + "\n\ndata: " + usage + "\n\ndata: [DONE]\n\n";
+            return "data: " + one + "\n\n";
         } catch (JSONException e) { throw new IllegalStateException(e); }
     }
 

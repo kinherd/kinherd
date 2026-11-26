@@ -32,7 +32,7 @@ public final class GatewayPresenter {
                 : banner == UiState.Banner.HUB_MODE || banner == UiState.Banner.LOCAL_ONLY ? in.lanAddress : null;
         return new UiState(screen, banner, tone(banner), banner == UiState.Banner.RECONNECTING && in.link != null ? in.link.backoffSeconds : 0, detail,
                 in.servingEnabled, conn, direct(in), models, recipes, in.link != null && !in.autoApplyRecipes, in.link != null, in.otherRecipes,
-                in.recipeError, device(in.device), new ArrayList<>(in.notes), peers, pairing, settings(in), protections(in), jobs(in));
+                in.recipeError, device(in.device), new ArrayList<>(in.notes), peers, pairing, settings(in), protections(in), jobs(in), chat(in));
     }
 
     /** Recent jobs shown on the dashboard. */
@@ -146,6 +146,39 @@ public final class GatewayPresenter {
         }
         d.relayed = in.link == null ? -1 : in.link.served;
         return d;
+    }
+
+    /** The chat models card: each package's state, context and last decode speed, and the endpoint; null without any. */
+    static UiState.ChatCard chat(GatewayInput in) {
+        if (in.chats.isEmpty()) return null;
+        UiState.ChatCard c = new UiState.ChatCard();
+        c.engineOn = in.chatEngine;
+        c.port = in.chatEndpointPort;
+        c.address = "127.0.0.1:" + in.chatEndpointPort;
+        c.endpoint = !in.chatEngine || in.chatEndpoint == null || "off".equals(in.chatEndpoint) ? UiState.EndpointState.OFF
+                : "port_in_use".equals(in.chatEndpoint) ? UiState.EndpointState.PORT_IN_USE : UiState.EndpointState.LISTENING;
+        c.rows = new ArrayList<>();
+        for (GatewayInput.Chat x : in.chats) {
+            UiState.ChatRow r = new UiState.ChatRow();
+            r.id = x.id; r.version = x.version; r.contextSize = x.contextSize;
+            r.state = in.chatEngine ? chatState(x.state) : UiState.ChatState.OFF;
+            r.error = r.state == UiState.ChatState.NOT_LOADED ? x.error : null;
+            r.tokensPerSecond = Double.isNaN(x.tokensPerSecond) || x.tokensPerSecond <= 0 ? null
+                    : String.format(Locale.ROOT, "%.1f", x.tokensPerSecond);
+            c.rows.add(r);
+        }
+        return c;
+    }
+
+    static UiState.ChatState chatState(String s) {
+        if (s == null) return UiState.ChatState.NOT_LOADED;
+        switch (s) {
+            case "off": return UiState.ChatState.OFF;
+            case "loading": return UiState.ChatState.LOADING;
+            case "loaded": return UiState.ChatState.LOADED;
+            case "revoked": return UiState.ChatState.REVOKED;
+            default: return UiState.ChatState.NOT_LOADED;
+        }
     }
 
     static UiState.ModelState modelState(String s) {

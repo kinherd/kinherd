@@ -254,4 +254,49 @@ public class GatewayPresenterTest {
         unpaired.noTrustedPublisher = true;
         assertFalse(GatewayPresenter.present(unpaired, PairingProgress.IDLE).settings.canAskHubForKeys);
     }
+
+    static GatewayInput.Chat chat(String id, String state, double tps) {
+        GatewayInput.Chat c = new GatewayInput.Chat();
+        c.id = id; c.version = "1"; c.state = state; c.contextSize = 4096; c.tokensPerSecond = tps;
+        return c;
+    }
+
+    @Test public void chatModelsCardShowsStateContextSpeedAndTheEndpoint() {
+        GatewayInput in = paired("CONNECTED", false);
+        assertNull("no chat package: no card", GatewayPresenter.present(in, PairingProgress.IDLE).chat);
+        in.chatEndpointPort = 8089;
+        in.chats.add(chat("gemma", "off", Double.NaN));
+        in.chatEndpoint = "off";
+        UiState.ChatCard off = GatewayPresenter.present(in, PairingProgress.IDLE).chat;
+        assertFalse(off.engineOn);
+        assertEquals(UiState.ChatState.OFF, off.rows.get(0).state);
+        assertEquals(UiState.EndpointState.OFF, off.endpoint);
+        assertEquals(4096, off.rows.get(0).contextSize);
+        assertNull(off.rows.get(0).tokensPerSecond);
+
+        in.chatEngine = true;
+        in.chats.clear();
+        in.chats.add(chat("gemma", "loaded", 12.345));
+        in.chats.add(chat("qwen", "loading", Double.NaN));
+        GatewayInput.Chat failed = chat("phi", "failed", Double.NaN);
+        failed.error = "model file missing";
+        in.chats.add(failed);
+        in.chats.add(chat("old", "revoked", 3.0));
+        in.chatEndpoint = "listening";
+        UiState.ChatCard on = GatewayPresenter.present(in, PairingProgress.IDLE).chat;
+        assertTrue(on.engineOn);
+        assertEquals(UiState.EndpointState.LISTENING, on.endpoint);
+        assertEquals("127.0.0.1:8089", on.address);
+        assertEquals(UiState.ChatState.LOADED, on.rows.get(0).state);
+        assertEquals("12.3", on.rows.get(0).tokensPerSecond);
+        assertEquals(UiState.ChatState.LOADING, on.rows.get(1).state);
+        assertEquals(UiState.ChatState.NOT_LOADED, on.rows.get(2).state);
+        assertEquals("model file missing", on.rows.get(2).error);
+        assertEquals(UiState.ChatState.REVOKED, on.rows.get(3).state);
+
+        in.chatEndpoint = "port_in_use";
+        UiState s = GatewayPresenter.present(in, PairingProgress.IDLE);
+        assertEquals(UiState.EndpointState.PORT_IN_USE, s.chat.endpoint);
+        assertNotEquals("the digest sees the chat card", GatewayPresenter.present(paired("CONNECTED", false), PairingProgress.IDLE).digest, s.digest);
+    }
 }

@@ -100,6 +100,7 @@ final class GatewayStatusSource implements StatusSource {
                 in.direct = d;
             }
             models(c, in);
+            chats(c, in);
             for (dev.kinherd.app.api.RecentJobs.Job j : c.api.recentJobs()) {
                 GatewayInput.JobIn x = new GatewayInput.JobIn();
                 x.atMs = j.atMs; x.ms = j.ms; x.model = j.model; x.status = j.status; x.path = j.path;
@@ -165,6 +166,27 @@ final class GatewayStatusSource implements StatusSource {
             }
             in.models.add(m);
         }
+    }
+
+    /** The chat packages and the on-device endpoint (phone build only: the TV build has no chat runtime). */
+    private static void chats(GatewayCore c, GatewayInput in) {
+        if (!dev.kinherd.app.chat.ChatModels.available() || c.chatPackages.isEmpty()) return;
+        in.chatEngine = c.config.chatEngine;
+        in.chatEndpointPort = c.config.chatEndpointPort;
+        dev.kinherd.app.chat.ChatModels ch = c.chat();
+        Map<String, dev.kinherd.app.chat.ChatModels.Status> live = new java.util.HashMap<>();
+        if (ch != null) for (dev.kinherd.app.chat.ChatModels.Status s : ch.status()) live.put(s.id, s);
+        for (dev.kinherd.app.model.ModelPackage p : c.chatPackages) {
+            GatewayInput.Chat x = new GatewayInput.Chat();
+            dev.kinherd.app.chat.ChatModels.Status s = live.get(p.id());
+            x.id = p.id(); x.version = p.manifest.version;
+            x.contextSize = s != null ? s.contextSize : p.manifest.llm != null && p.manifest.llm.contextSize > 0 ? p.manifest.llm.contextSize : 4096;
+            x.state = s != null ? s.state : "off";
+            x.error = s != null ? s.error : null;
+            x.tokensPerSecond = s != null ? s.lastTokensPerSecond : Double.NaN;
+            in.chats.add(x);
+        }
+        in.chatEndpoint = ch == null ? "off" : ch.endpointState() == dev.kinherd.app.chat.ChatModels.EndpointState.PORT_IN_USE ? "port_in_use" : "listening";
     }
 
     private void recipes(GatewayInput in) {

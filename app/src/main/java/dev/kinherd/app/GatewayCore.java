@@ -187,6 +187,8 @@ final class GatewayCore {
         Map<String, String> sums = new java.util.HashMap<>(); // manifest SHA-256 per model (chat packages too), for list entries that name one
         for (Map.Entry<String, dev.kinherd.app.model.ModelPackage> e : pkgs.entrySet()) sums.put(e.getKey(), dev.kinherd.app.model.KeyQuarantine.manifestSha256(e.getValue().dir));
         java.util.function.BiPredicate<String, String> revoked = revs == null ? null : (id, v) -> revs.revoked(id, v, sums.get(id));
+        List<dev.kinherd.app.model.ModelPackage> chatPkgs = new ArrayList<>();
+        for (dev.kinherd.app.model.ModelPackage p : pkgs.values()) if (p.manifest.isChat()) chatPkgs.add(p);
         dev.kinherd.app.chat.ChatModels chat = chatModels(cfg, pkgs, privateDir, log, notes, revoked); // takes the chat packages out of pkgs
         ModelScheduler sched = new ModelScheduler(pkgs, new RunnerSelector(factory),
                 new ModelScheduler.Options(cfg.queueSize, cfg.idleUnloadMs, cfg.memoryBudgetMB), Clock.SYSTEM, release,
@@ -255,6 +257,7 @@ final class GatewayCore {
         GatewayCore core = new GatewayCore(cfg, sched, api, metrics, peers, registrar, link, direct, transport, discovered, scan.rejected, notes);
         core.linkThreads.addAll(threads);
         core.chat = chat;
+        core.chatPackages = Collections.unmodifiableList(chatPkgs);
         core.quarantinedNow = movedNow;
         core.revocations = revs;
         core.lease = lease;
@@ -352,8 +355,13 @@ final class GatewayCore {
                 return run(hubName, model, contentType, body, path, Boolean.FALSE);
             }
             @Override public HubLink.Answer run(String hubName, String model, String contentType, byte[] body, String path, Boolean otherOwner) {
+                return run(hubName, model, contentType, body, path, otherOwner, null);
+            }
+            @Override public boolean chatStream() { return chat != null && chat.streams(); }
+            @Override public HubLink.Answer run(String hubName, String model, String contentType, byte[] body, String path, Boolean otherOwner,
+                                                dev.kinherd.app.chat.ChatModels.Job job) {
                 if (!gate.serving()) return new HubLink.Answer(503, pausedJson(gate), 60);
-                ApiResponse r = api.hubRun(hubName, model, contentType, body, path, otherOwner);
+                ApiResponse r = api.hubRun(hubName, model, contentType, body, path, otherOwner, job);
                 int retry = 0;
                 try { String ra = r.headers().get("Retry-After"); if (ra != null) retry = Integer.parseInt(ra.trim()); }
                 catch (NumberFormatException ignored) {}
@@ -489,6 +497,11 @@ final class GatewayCore {
     }
 
     private dev.kinherd.app.chat.ChatModels chat;
+    /** The installed chat packages, loaded or not (the status screen shows them as off without the engine). */
+    List<dev.kinherd.app.model.ModelPackage> chatPackages = Collections.emptyList();
+
+    /** The running chat models, or null (engine off, TV build, no chat package). */
+    dev.kinherd.app.chat.ChatModels chat() { return chat; }
 
     /**
      * Takes the chat packages out of {@code pkgs} and, with {@code "chatEngine": true} on a build that has the llama.cpp

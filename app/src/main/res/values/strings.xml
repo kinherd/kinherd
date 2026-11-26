@@ -222,6 +222,19 @@
     <string name="link_problem_other">The connection to the hub dropped.</string>
 
     <string name="card_direct">Direct LAN connections</string>
+    <string name="card_chat">Chat models</string>
+    <string name="chat_explainer_off">Installed but not loaded. The owner turns the chat engine on with "chatEngine": true in gateway.conf.</string>
+    <string name="chat_state_off">Off</string>
+    <string name="chat_state_not_loaded">Not loaded</string>
+    <string name="chat_state_loading">Loading</string>
+    <string name="chat_state_loaded">Loaded</string>
+    <string name="chat_state_revoked">Refused: revoked</string>
+    <string name="chat_context">context %1$s</string>
+    <string name="chat_tokens_per_second">%1$s\u00a0tok/\u2060s</string>
+    <string name="row_chat_endpoint">On-device endpoint</string>
+    <string name="chat_endpoint_off">Off</string>
+    <string name="chat_endpoint_listening">Listening on %1$s</string>
+    <string name="chat_endpoint_port_in_use">Port %1$s in use</string>
     <string name="card_protections">Owner protections</string>
     <string name="protections_serving">Serving</string>
     <string name="protections_paused">Paused</string>

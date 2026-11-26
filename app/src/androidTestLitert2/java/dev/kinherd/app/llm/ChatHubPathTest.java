@@ -105,6 +105,50 @@ public class ChatHubPathTest {
         assertEquals(403, api.hubRun("home-hub", "stories260k", "application/json", req(false), null, true).status);
     }
 
+    /** The body of a chunked HTTP/1.1 response. */
+    static String dechunk(String body) {
+        StringBuilder out = new StringBuilder();
+        int i = 0;
+        while (true) {
+            int eol = body.indexOf("\r\n", i);
+            int n = Integer.parseInt(body.substring(i, eol).trim(), 16);
+            if (n == 0) return out.toString();
+            out.append(body, eol + 2, eol + 2 + n); // ASCII-safe for these tests' token text
+            i = eol + 2 + n + 2;
+        }
+    }
+
+    @Test public void hubJobStreamsChunksThenAnswersWithUsage() throws Exception {
+        List<String> chunks = Collections.synchronizedList(new java.util.ArrayList<>());
+        ApiResponse r = api.hubRun("home-hub", "stories260k", "application/json", req(false), "hub-lan", false, new ChatModels.Job(chunks::add));
+        assertEquals(r.body, 200, r.status);
+        assertTrue(chunks.toString(), chunks.size() >= 3); // role, tokens, finish
+        StringBuilder text = new StringBuilder();
+        for (String c : chunks) {
+            JSONObject o = new JSONObject(c);
+            assertEquals("chat.completion.chunk", o.getString("object"));
+            JSONObject d = o.getJSONArray("choices").getJSONObject(0).getJSONObject("delta");
+            if (d.has("content") && !d.isNull("content")) text.append(d.getString("content"));
+        }
+        JSONObject c = new JSONObject(r.body);
+        assertEquals("the chunks add up to the answer", c.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content"), text.toString());
+        assertTrue(r.usage().getInt("output_tokens") >= 1);
+        assertTrue(chat.streams());
+        assertTrue(chat.status().get(0).lastTokensPerSecond > 0);
+    }
+
+    @Test public void hubCancelStopsAStreamedAnswer() throws Exception {
+        ChatModels.Job[] job = new ChatModels.Job[1];
+        int[] n = {0};
+        job[0] = new ChatModels.Job(c -> { if (++n[0] == 2) job[0].cancel(); return true; }); // the hub cancels after the first token
+        byte[] body = new JSONObject(new String(req(false), StandardCharsets.UTF_8)).put("max_tokens", 32).toString().getBytes(StandardCharsets.UTF_8);
+        ApiResponse r = api.hubRun("home-hub", "stories260k", "application/json", body, "hub-lan", false, job[0]);
+        assertEquals(r.body, 499, r.status);
+        assertTrue(r.body, r.body.contains("cancelled"));
+        assertTrue("stopped early: " + n[0], n[0] < 32);
+        assertEquals("the engine is free again", 200, api.hubRun("home-hub", "stories260k", "application/json", req(false), null, false).status);
+    }
+
     /** A raw HTTP/1.1 exchange (the app's network security config forbids cleartext for its own HTTP clients). */
     static String[] http(String method, String path, String token, byte[] body) throws Exception {
         try (Socket s = new Socket("127.0.0.1", PORT)) {
@@ -131,7 +175,17 @@ public class ChatHubPathTest {
         assertEquals("stories260k", new JSONObject(ok[1]).getJSONArray("data").getJSONObject(0).getString("id"));
         String[] sse = http("POST", "/v1/chat/completions", token, req(true));
         assertEquals(sse[1], "200", sse[0]);
-        assertTrue(sse[1], sse[1].startsWith("data: {") && sse[1].endsWith("data: [DONE]\n\n"));
+        String events = dechunk(sse[1]);
+        assertTrue(events, events.startsWith("data: {") && events.endsWith("data: [DONE]\n\n"));
+        int content = 0;
+        for (String ev : events.split("\n\n")) {
+            if (ev.equals("data: [DONE]")) continue;
+            JSONObject c = new JSONObject(ev.substring(6));
+            assertEquals("chat.completion.chunk", c.getString("object"));
+            JSONArray ch = c.getJSONArray("choices");
+            if (ch.length() > 0 && !ch.getJSONObject(0).getJSONObject("delta").optString("content", "").isEmpty()) content++;
+        }
+        assertTrue("streamed token by token: " + events, content >= 2);
         String[] plain = http("POST", "/v1/chat/completions", token, req(false));
         assertEquals("200", plain[0]);
         assertTrue(new JSONObject(plain[1]).getJSONObject("usage").getInt("prompt_tokens") > 3);

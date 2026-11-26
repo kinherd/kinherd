@@ -23,6 +23,12 @@ public final class UiState {
 
     public enum ModelState { LOADED, LOADING, UNLOADED, ERROR }
 
+    /** A chat model: engine off, failed to load, loading, loaded, or refused by the revocation list. */
+    public enum ChatState { OFF, NOT_LOADED, LOADING, LOADED, REVOKED }
+
+    /** The on-device chat endpoint (127.0.0.1 only). */
+    public enum EndpointState { OFF, LISTENING, PORT_IN_USE }
+
     /** "Local ✓" (never left the LAN), "Via cloud", or not known (an older hub did not say). */
     public enum JobPath { LOCAL, CLOUD, UNKNOWN }
 
@@ -44,6 +50,8 @@ public final class UiState {
     /** Owner protections card (hub-linked nodes), else null. */
     public final ProtectionsCard protections;
     public final List<ModelRow> models;
+    /** Chat models card (phone build with chat packages), else null. */
+    public final ChatCard chat;
     public final List<RecipeRow> recipes;
     public final boolean showEnableAutoApply, recipesVisible;
     public final int otherRecipes;
@@ -62,6 +70,15 @@ public final class UiState {
             DirectCard direct, List<ModelRow> models, List<RecipeRow> recipes, boolean showEnableAutoApply, boolean recipesVisible, int otherRecipes,
             String recipeError, DeviceCard device, List<String> notes, List<PeerRow> peers, PairingProgress pairing, SettingsState settings,
             ProtectionsCard protections, List<JobRow> jobs) {
+        this(screen, banner, tone, bannerSeconds, bannerDetail, servingEnabled, connection, direct, models, recipes, showEnableAutoApply,
+                recipesVisible, otherRecipes, recipeError, device, notes, peers, pairing, settings, protections, jobs, null);
+    }
+
+    UiState(Screen screen, Banner banner, Tone tone, long bannerSeconds, String bannerDetail, boolean servingEnabled, Connection connection,
+            DirectCard direct, List<ModelRow> models, List<RecipeRow> recipes, boolean showEnableAutoApply, boolean recipesVisible, int otherRecipes,
+            String recipeError, DeviceCard device, List<String> notes, List<PeerRow> peers, PairingProgress pairing, SettingsState settings,
+            ProtectionsCard protections, List<JobRow> jobs, ChatCard chat) {
+        this.chat = chat;
         this.protections = protections;
         this.jobs = Collections.unmodifiableList(jobs);
         this.screen = screen; this.banner = banner; this.tone = tone; this.bannerSeconds = bannerSeconds; this.bannerDetail = bannerDetail;
@@ -135,6 +152,23 @@ public final class UiState {
         public List<String> skipped, accelerators, knownIssues, recipeTitles;
         /** Applied recipe settings: {key, value} pairs. */
         public List<String[]> tweaks;
+    }
+
+    public static final class ChatCard {
+        public boolean engineOn;
+        public EndpointState endpoint;
+        /** "127.0.0.1:8089". */
+        public String address;
+        public int port;
+        public List<ChatRow> rows;
+    }
+
+    public static final class ChatRow {
+        public String id, version, error;
+        public ChatState state;
+        public int contextSize;
+        /** "12.3" tokens per second of the last answer, or null before one. */
+        public String tokensPerSecond;
     }
 
     public static final class RecipeRow {

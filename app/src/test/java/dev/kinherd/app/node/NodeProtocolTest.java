@@ -144,4 +144,20 @@ public class NodeProtocolTest {
         assertEquals("name", ((NodeProtocol.Run) NodeProtocol.parse(run + ",\"bind\":\"other\"}")).bind);
         assertEquals("[\"seal-alias\"]", new JSONObject(NodeProtocol.withFeatures("{\"type\":\"hello\"}", "seal-alias")).getJSONArray("features").toString());
     }
+
+    @Test public void streamedRunsCancelFramesAndChunks() throws Exception {
+        String run = "{\"type\":\"run\",\"id\":\"r1\",\"model\":\"gemma\",\"contentType\":\"application/json\",\"bodyB64\":\"e30=\"";
+        assertTrue(((NodeProtocol.Run) NodeProtocol.parse(run + ",\"stream\":true}")).stream);
+        assertTrue(!((NodeProtocol.Run) NodeProtocol.parse(run + "}")).stream);
+        NodeProtocol.Incoming c = NodeProtocol.parse("{\"type\":\"cancel\",\"id\":\"r1\"}");
+        assertEquals("r1", ((NodeProtocol.Cancel) c).id);
+        assertEquals("7", ((NodeProtocol.Cancel) NodeProtocol.parse("{\"type\":\"cancel\",\"id\":7}")).id);
+        assertTrue("a cancel without an id is ignored", NodeProtocol.parse("{\"type\":\"cancel\"}") instanceof NodeProtocol.Other);
+        JSONObject f = new JSONObject(NodeProtocol.chunk("r\"1", "{\"object\":\"chat.completion.chunk\",\"choices\":[]}"));
+        assertEquals("chunk", f.getString("type"));
+        assertEquals("r\"1", f.getString("id"));
+        assertEquals("chat.completion.chunk", f.getJSONObject("data").getString("object"));
+        assertEquals("chat-stream", NodeProtocol.FEATURE_CHAT_STREAM);
+        assertEquals("cancel", NodeProtocol.FEATURE_CANCEL);
+    }
 }

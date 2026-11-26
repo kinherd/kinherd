@@ -67,6 +67,8 @@
 
                 <include android:id="@+id/card_models" layout="@layout/card_rows" />
 
+                <include android:id="@+id/card_chat" layout="@layout/card_rows" android:visibility="gone" />
+
                 <include android:id="@+id/card_recipes" layout="@layout/card_rows" />
 
                 <include android:id="@+id/card_peers" layout="@layout/card_rows" />

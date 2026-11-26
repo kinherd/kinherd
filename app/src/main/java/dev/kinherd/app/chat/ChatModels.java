@@ -68,6 +68,81 @@ public interface ChatModels {
     Result run(String id, byte[] body);
 
     /**
+     * {@link #run(String, byte[])} with a live channel: {@code job}'s chunks (when it has a sink) and the hub's cancel.
+     * A cancelled job ends with 499 {@code cancelled}.
+     */
+    default Result run(String id, byte[] body, Job job) { return run(id, body); }
+
+    /**
+     * True when the hub path may stream: at least one chat model is loaded (the hello's {@code chat-stream} and
+     * {@code cancel} features, docs/NODE_PROTOCOL.md "Chat models and streaming").
+     */
+    default boolean streams() { return false; }
+
+    /** The models' facts for the status screen, in package order. */
+    default java.util.List<Status> status() { return java.util.Collections.emptyList(); }
+
+    /** The endpoint's state for the status screen. */
+    default EndpointState endpointState() { return endpointProblem() == null ? EndpointState.LISTENING : EndpointState.PORT_IN_USE; }
+
+    /** The on-device endpoint: listening on 127.0.0.1, or its port taken by another app. */
+    enum EndpointState { LISTENING, PORT_IN_USE }
+
+    /** One chat model for the status screen. */
+    final class Status {
+        /** loading, loaded, failed or revoked. */
+        public final String id, version, state, error;
+        public final int contextSize;
+        /** Decode speed of the last answer (tokens per second), or NaN before the first one. */
+        public final double lastTokensPerSecond;
+
+        public Status(String id, String version, String state, String error, int contextSize, double lastTokensPerSecond) {
+            this.id = id; this.version = version; this.state = state; this.error = error; this.contextSize = contextSize;
+            this.lastTokensPerSecond = lastTokensPerSecond;
+        }
+    }
+
+    /**
+     * A hub job's live channel: where its {@code chat.completion.chunk} objects go (null sink: the answer comes in one
+     * piece) and the hub's {@code cancel}. Thread-safe; a cancel before the run starts stops it before the engine.
+     */
+    final class Job {
+        /** Takes one chunk (JSON text); false stops the run (the link went away). */
+        public interface Sink { boolean chunk(String json); }
+
+        private final Sink sink;
+        private Runnable stop;
+        private boolean cancelled;
+
+        public Job(Sink sink) { this.sink = sink; }
+
+        /** The chunk sink, or null when the job does not stream. */
+        public Sink sink() { return sink; }
+
+        /**
+         * The hub cancelled the run: stops it if it runs, or keeps it from starting. Runs the stop action under this
+         * job's lock, so it never reaches a later request once {@link #running} cleared it.
+         */
+        public synchronized void cancel() {
+            if (cancelled) return;
+            cancelled = true;
+            if (stop != null) stop.run();
+        }
+
+        public synchronized boolean cancelled() { return cancelled; }
+
+        /**
+         * While the run holds the engine: what a cancel does ({@code stop}), or null when the run is done. Returns
+         * false (and keeps nothing) when the job was already cancelled.
+         */
+        public synchronized boolean running(Runnable stop) {
+            if (stop != null && cancelled) return false;
+            this.stop = stop;
+            return true;
+        }
+    }
+
+    /**
      * Why the on-device endpoint is not running (e.g. "chat endpoint: port 8089 in use"; its token file is then
      * removed), or null when it runs.
      */
@@ -78,6 +153,12 @@ public interface ChatModels {
 
     /** The implementation class of the phone build; absent from the TV build. */
     String IMPL = "dev.kinherd.app.llm.ChatHost";
+
+    /** True on a build with the chat runtime (the phone build, litert2). */
+    static boolean available() {
+        try { Class.forName(IMPL, false, ChatModels.class.getClassLoader()); return true; }
+        catch (ClassNotFoundException e) { return false; }
+    }
 
     /**
      * The chat models of this build for {@code pkgs} (chat packages only), or null when this build has no chat

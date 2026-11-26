@@ -292,6 +292,15 @@ public final class GatewayApi {
 
     /** {@link #hubRun(String, String, String, byte[], String)} for a job of another owner when {@code otherOwner}. */
     public ApiResponse hubRun(String hubName, String id, String contentType, byte[] body, String path, Boolean otherOwner) {
+        return hubRun(hubName, id, contentType, body, path, otherOwner, null);
+    }
+
+    /**
+     * {@link #hubRun(String, String, String, byte[], String, Boolean)} with a chat job's live channel (chunk sink and
+     * the hub's cancel), or null; other models ignore it.
+     */
+    public ApiResponse hubRun(String hubName, String id, String contentType, byte[] body, String path, Boolean otherOwner,
+                              dev.kinherd.app.chat.ChatModels.Job job) {
         Ctx c = new Ctx();
         c.path = RecentJobs.known(path);
         c.client = new ClientToken(hubName == null || hubName.isEmpty() ? "hub" : hubName, Collections.singleton(ClientToken.ALL_MODELS),
@@ -300,7 +309,7 @@ public final class GatewayApi {
         String endpoint = "/v1/models/" + (id != null && MODEL_ID.matcher(id).matches() ? id : "?") + "/run";
         return measured(c, HUB_LINK_IP, "WS", endpoint, x -> limited(x, () -> {
             dev.kinherd.app.chat.ChatModels ch = chat;
-            if (id != null && ch != null && ch.has(id)) return chatRun(x, ch, id, contentType, body, otherOwner);
+            if (id != null && ch != null && ch.has(id)) return chatRun(x, ch, id, contentType, body, otherOwner, job);
             if (id == null || !MODEL_ID.matcher(id).matches() || !sched.has(id))
                 return ApiError.MODEL_NOT_FOUND.response("no model \"" + (id == null ? "" : truncate(id, 64)) + "\" on this node");
             x.model = id;
@@ -320,7 +329,8 @@ public final class GatewayApi {
     public void chat(dev.kinherd.app.chat.ChatModels c) { chat = c; }
 
     /** Chat models are announced without a package digest, so they serve their owner only (docs/LLM.md, Android). */
-    private ApiResponse chatRun(Ctx x, dev.kinherd.app.chat.ChatModels ch, String id, String contentType, byte[] body, Boolean otherOwner) {
+    private ApiResponse chatRun(Ctx x, dev.kinherd.app.chat.ChatModels ch, String id, String contentType, byte[] body, Boolean otherOwner,
+                                dev.kinherd.app.chat.ChatModels.Job job) {
         x.model = id;
         ApiResponse refused = revocationRefusal(id, otherOwner); // a revoked chat package never runs (docs/REVOCATION.md)
         if (refused != null) return refused;
@@ -331,7 +341,7 @@ public final class GatewayApi {
             return ApiError.UNSUPPORTED_MEDIA_TYPE.response("a chat job is application/json");
         x.bytes = body.length;
         x.inference = true;
-        dev.kinherd.app.chat.ChatModels.Result r = ch.run(id, body);
+        dev.kinherd.app.chat.ChatModels.Result r = job == null ? ch.run(id, body) : ch.run(id, body, job);
         ApiResponse out = ApiResponse.json(r.status, r.json).usage(r.usage);
         if (r.retryAfter > 0) out.header("Retry-After", String.valueOf(r.retryAfter));
         return out;

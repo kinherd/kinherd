@@ -110,6 +110,19 @@ public final class HubLink {
             return run(hubName, model, contentType, body, path);
         }
         /**
+         * The same with the job's live channel ({@code job}: its chunk sink when the hub asked for a stream, and the
+         * hub's cancel); only chat models use it.
+         */
+        default Answer run(String hubName, String model, String contentType, byte[] body, String path, Boolean otherOwner,
+                           dev.kinherd.app.chat.ChatModels.Job job) {
+            return run(hubName, model, contentType, body, path, otherOwner);
+        }
+        /**
+         * Whether the hello announces {@code chat-stream} and {@code cancel}: the chat engine is on and has a model
+         * loaded (docs/NODE_PROTOCOL.md "Chat models and streaming").
+         */
+        default boolean chatStream() { return false; }
+        /**
          * The hub accepted this node (a welcome; {@code publishesRevocations}: its {@code "revocations"}) or refused
          * its key (HTTP 401/403, close 4401); {@code accepted} false then.
          */
@@ -214,6 +227,10 @@ public final class HubLink {
     private boolean routesOnServing;
     /** The current connection's seller alias (welcome {@code sealAlias}), or null. */
     private String sealAlias;
+    /** The current connection's hello announced {@code chat-stream} and {@code cancel}. */
+    private boolean helloStreams;
+    /** Jobs in flight by run id, for the hub's cancel frames. */
+    private final java.util.Map<String, dev.kinherd.app.chat.ChatModels.Job> runs = new java.util.HashMap<>();
     private Object network;
     private State state = State.STOPPED;
     private Socket socket;
@@ -449,10 +466,18 @@ public final class HubLink {
             if (s != socket) return;
         }
         dev.kinherd.app.sealing.NodeSealing sealing = backend.sealing();
+        boolean streams = backend.chatStream();
+        synchronized (this) {
+            if (s != socket) return;
+            helloStreams = streams;
+        }
         String hello = NodeProtocol.hello(name, appVersion, reportedModels(), device, backend.direct(), backend.probe(), backend.protections());
-        hello = sealing == null ? NodeProtocol.withFeatures(hello, NodeProtocol.FEATURE_REVOCATIONS)
-                : sealing.buyerKeys() == null ? NodeProtocol.withFeatures(hello, NodeProtocol.FEATURE_SEAL_ALIAS, NodeProtocol.FEATURE_REVOCATIONS)
-                : NodeProtocol.withFeatures(hello, NodeProtocol.FEATURE_SEAL_ALIAS, NodeProtocol.FEATURE_PER_BUYER_KEYS, NodeProtocol.FEATURE_REVOCATIONS);
+        List<String> features = new java.util.ArrayList<>();
+        if (streams) { features.add(NodeProtocol.FEATURE_CHAT_STREAM); features.add(NodeProtocol.FEATURE_CANCEL); }
+        if (sealing != null) features.add(NodeProtocol.FEATURE_SEAL_ALIAS);
+        if (sealing != null && sealing.buyerKeys() != null) features.add(NodeProtocol.FEATURE_PER_BUYER_KEYS);
+        features.add(NodeProtocol.FEATURE_REVOCATIONS);
+        hello = NodeProtocol.withFeatures(hello, features.toArray(new String[0]));
         s.send(NodeProtocol.withJobKey(hello, sealing == null ? null : sealing.bundle()));
     }
 
@@ -469,6 +494,11 @@ public final class HubLink {
         }
         if (m instanceof NodeProtocol.Welcome) welcome(s, (NodeProtocol.Welcome) m);
         else if (m instanceof NodeProtocol.Run) dispatch(s, (NodeProtocol.Run) m);
+        else if (m instanceof NodeProtocol.Cancel) {
+            dev.kinherd.app.chat.ChatModels.Job j;
+            synchronized (this) { j = s == socket && helloStreams ? runs.get(((NodeProtocol.Cancel) m).id) : null; }
+            if (j != null) j.cancel(); // unknown ids are ignored; the run still sends its result
+        }
         else if (m instanceof NodeProtocol.BenchmarkRequest) sendBenchmarks(true);
         else if (m instanceof NodeProtocol.TicketKeys) {
             boolean ok;
@@ -588,6 +618,7 @@ public final class HubLink {
             socket = null;
             welcomed = false;
             cancelTimers();
+            cancelRuns();
             boolean rejected = httpStatus == 401 || httpStatus == 403;
             if (httpStatus == 401) try { backend.hubContact(false, false); } catch (RuntimeException ignored) {} // 403 alone may be an older hub's refusal
             lastError = rejected ? "hub rejected the node token (HTTP " + httpStatus + ")"
@@ -694,6 +725,12 @@ public final class HubLink {
             String retry = sealing == null ? null : sealing.retryProof(); // a refused or unanswered proof, once
             if (retry != null) s.send(retry);
             sendBenchmarks(false);
+            boolean newFeatures;
+            synchronized (this) { newFeatures = socket == s && !helloStreams && inFlight == 0; }
+            if (newFeatures && backend.chatStream()) { // the chat engine finished loading after the hello: say so in a new one
+                rehello();
+                return;
+            }
             synchronized (this) { if (socket == s) scheduleHeartbeat(); }
         }, heartbeatSec * 1000L);
     }
@@ -704,7 +741,14 @@ public final class HubLink {
         socket = null;
         welcomed = false;
         cancelTimers();
+        cancelRuns();
         if (s != null) try { s.close(code, reason); } catch (RuntimeException ignored) {}
+    }
+
+    /** Lock held: the connection is gone, so its runs stop (the hub has already failed them). */
+    private void cancelRuns() {
+        for (dev.kinherd.app.chat.ChatModels.Job j : runs.values()) j.cancel();
+        runs.clear();
     }
 
     private void cancelTimers() {
@@ -721,6 +765,7 @@ public final class HubLink {
 
     private void dispatch(Socket s, NodeProtocol.Run r) {
         String hn, path;
+        dev.kinherd.app.chat.ChatModels.Job job;
         synchronized (this) {
             if (s != socket || !welcomed) {
                 if (s == socket) s.send(NodeProtocol.error(r.id, 503, "unavailable", "node has not been welcomed yet"));
@@ -733,24 +778,29 @@ public final class HubLink {
                 return;
             }
             inFlight++;
+            job = new dev.kinherd.app.chat.ChatModels.Job(r.stream && helloStreams ? chunk -> {
+                synchronized (this) { if (s != socket) return false; } // the hub has already failed this request
+                return s.send(NodeProtocol.chunk(r.id, chunk));         // false: the send buffer is full, stop
+            } : null);
+            runs.put(r.id, job);
             hn = hubName == null ? "hub" : hubName;
             // The hub says how the job got here; an older hub does not, but a link on the public URL is never local.
             path = r.path != null ? r.path : active == null || active == hub ? dev.kinherd.app.api.RecentJobs.HUB_PUBLIC : null;
         }
         String p = path;
         try {
-            jobs.execute(() -> runJob(s, r, hn, p));
+            jobs.execute(() -> runJob(s, r, hn, p, job));
         } catch (RejectedExecutionException e) {
-            synchronized (this) { inFlight--; rejectedBusy++; }
+            synchronized (this) { inFlight--; rejectedBusy++; if (runs.get(r.id) == job) runs.remove(r.id); }
             s.send(NodeProtocol.error(r.id, 429, "busy", "node is busy, retry shortly"));
         }
     }
 
-    private void runJob(Socket s, NodeProtocol.Run r, String hn, String path) {
+    private void runJob(Socket s, NodeProtocol.Run r, String hn, String path, dev.kinherd.app.chat.ChatModels.Job job) {
         Answer a;
         try {
-            a = dev.kinherd.app.sealing.Sealing.isContentType(r.contentType) ? runSealed(r, hn, path)
-                    : backend.run(hn, r.model, r.contentType, r.body, path, r.otherOwner);
+            a = dev.kinherd.app.sealing.Sealing.isContentType(r.contentType) ? runSealed(r, hn, path) // sealed: never streamed
+                    : backend.run(hn, r.model, r.contentType, r.body, path, r.otherOwner, job);
         } catch (RuntimeException | StackOverflowError e) { // a hostile body (deeply nested chat JSON) never kills the node
             a = new Answer(500, null);
         }
@@ -759,6 +809,7 @@ public final class HubLink {
         boolean sent;
         synchronized (this) {
             inFlight--;
+            if (runs.get(r.id) == job) runs.remove(r.id);
             if (a.status == 200) served++; else failed++;
             sent = s == socket;
         }

@@ -41,6 +41,13 @@ public final class GatewayInput {
     /** Owner protections of a hub-linked node, else null. */
     public Protections protections;
     public final List<Model> models = new ArrayList<>();
+    /** Installed chat packages (phone build only; empty on the TV build or without any). */
+    public final List<Chat> chats = new ArrayList<>();
+    /** gateway.conf {@code "chatEngine"}. */
+    public boolean chatEngine;
+    /** The on-device chat endpoint: "off", "listening" or "port_in_use". */
+    public String chatEndpoint;
+    public int chatEndpointPort;
     public final List<RecipeIn> recipes = new ArrayList<>();
     public int otherRecipes;
     public String recipeError;
@@ -88,6 +95,15 @@ public final class GatewayInput {
         public int ticketKeys, pendingUsage;
         /** Direct (LAN, ticketed) runs since start, and the 2xx ones. */
         public long served, servedOk;
+    }
+
+    /** One chat package and its engine. */
+    public static final class Chat {
+        /** state: off (engine off), loading, loaded, failed or revoked. */
+        public String id, version, state, error;
+        public int contextSize;
+        /** Decode tokens per second of the last answer, NaN before one. */
+        public double tokensPerSecond = Double.NaN;
     }
 
     public static final class Model {

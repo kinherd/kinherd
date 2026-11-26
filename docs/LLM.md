@@ -622,6 +622,9 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   file, so a change made to that same file while it is loaded is not detected until the next load. Packages pushed
   into the app's external files directory (`…/files/models/`) can be rewritten by anyone with adb access; prefer
   packages installed from the hub (app-internal storage).
+- **Status screen.** With chat packages installed, a *Chat models* card lists each one with its state (off, not
+  loaded, loading, loaded, refused: revoked), model id, context size and the decode speed of its last answer, and the
+  endpoint (off, listening on 127.0.0.1:8089, port in use). The TV build shows no such card.
 - **Settings.** The only knobs are `contextSize` (256-32768, default 4096), `threads` (1-8, default 4: the big
   cores), `batch` (32-2048, default 512), `kvType` (`q8_0` default, or `f16`; q8_0 turns flash attention on) and
   `maxTokens` (cap and default for one answer). A q8_0 KV cache the model cannot take falls back to f16, reported in
@@ -638,9 +641,15 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
 - **Hub jobs.** The node announces each chat model in hello / heartbeat (`task: "chat"`, backend `llama.cpp-cpu`,
   `state` loading / loaded / failed) without a package digest, so the hub offers it to its **owner only**; a job
   of another owner is refused (403). A `run` with `contentType: application/json` goes to the engine and the
-  `result` carries `usage` (`input_tokens`, `output_tokens`). No `chat-stream` yet: the hub turns the answer into
-  server-sent events. One request at a time on the device; up to `queueSize` hub jobs wait, then 429 `busy`. An
-  answer may take up to 600 s, then 504 `timeout`. The revocation list applies as to any package
+  `result` carries `usage` (`input_tokens`, `output_tokens`). **Streaming:** once a chat model is loaded, the hello
+  lists the `chat-stream` and `cancel` features ([NODE_PROTOCOL.md](NODE_PROTOCOL.md#chat-models-and-streaming)); a
+  run with `"stream": true` is answered with `chunk` frames as the engine generates, then the usual `result` with the
+  whole completion and its `usage`. A model that finishes loading after the hello is announced in a new hello at the
+  next heartbeat with no job running (the link reconnects once). A `cancel` frame (or the link dropping) stops the
+  answer, which ends with a 499 `cancelled` result (the hub then counts its own estimate). Sealed runs and runs
+  without `stream` answer in one piece, and the hub turns those into server-sent events itself. One request at a
+  time on the device; up to `queueSize` hub jobs wait, then 429 `busy`. An answer may take up to 600 s, then 504
+  `timeout`. The revocation list applies as to any package
   ([REVOCATION.md](REVOCATION.md)): every job is checked against it (with the chat package's manifest digest), and a
   chat model the list names is refused (503) and unloaded until the node restarts with a list that does not name it.
 - **On-device endpoint** (for `kinherd-node gates` and local tests). OpenAI-style `GET /v1/models` and
@@ -654,7 +663,10 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   characters, `response_format` at most 64 KiB, at most 128 `tools` in 256 KiB (else 400). At most 4 connections at
   once, one request each, whose headers and body must arrive within 10 s. One request at a time: while the engine
   answers anything else the endpoint says 503 `busy` (Retry-After: 1). `"stream": true` is answered as server-sent
-  events in one piece. From a computer with the phone on USB (the token can be read with `run-as` only from a
+  events while the engine generates (chunked transfer, one `chat.completion.chunk` per event), then a usage chunk when
+  `stream_options.include_usage` asks for it, then `data: [DONE]`; so `gates` measures the decode speed, not the
+  whole request. A refusal before the first chunk (busy, still loading, a bad body) is a plain HTTP error; a failure
+  after it ends the stream with an error event and no `[DONE]`; a client that disconnects cancels the answer. From a computer with the phone on USB (the token can be read with `run-as` only from a
   debuggable build, i.e. the debug APK):
 
   ```sh

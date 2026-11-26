@@ -31,7 +31,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class ChatHost implements ChatModels {
     /** The engine as the host uses it (a seam for tests). */
     interface Engine {
-        String complete(String body) throws LlamaException;
+        /** One answer; with a sink the chunks stream to it while it generates. */
+        String complete(String body, LlamaEngine.ChunkSink sink) throws LlamaException;
         void cancel();
         void close();
     }
@@ -43,6 +44,8 @@ public final class ChatHost implements ChatModels {
         final LlamaEngine.Config cfg;
         volatile String state = "loading", error;
         volatile Engine engine;
+        /** Decode tokens per second of the last answer (the engine's timings), NaN before the first. */
+        volatile double lastTps = Double.NaN;
         Slot(ModelPackage pkg, LlamaEngine.Config cfg) { this.pkg = pkg; this.cfg = cfg; }
     }
 
@@ -62,7 +65,7 @@ public final class ChatHost implements ChatModels {
         ChatHost h = new ChatHost(pkgs, opts, log, (p, c) -> {
             LlamaEngine e = LlamaEngine.open(p.modelFile, p.manifest.sha256, c);
             return new Engine() {
-                @Override public String complete(String body) throws LlamaException { return e.complete(body, null); }
+                @Override public String complete(String body, LlamaEngine.ChunkSink sink) throws LlamaException { return e.complete(body, sink); }
                 @Override public void cancel() { e.cancel(); }
                 @Override public void close() { e.close(); }
             };
@@ -162,10 +165,30 @@ public final class ChatHost implements ChatModels {
     /** Model ids, in package order (the endpoint's /v1/models). */
     List<String> ids() { return new java.util.ArrayList<>(slots.keySet()); }
 
-    @Override public Result run(String id, byte[] body) { return run(id, body, true); }
+    @Override public Result run(String id, byte[] body) { return run(id, body, true, null); }
 
-    /** One chat job. {@code queue}: wait for a busy engine (hub jobs) or answer 503 at once (the endpoint). */
-    Result run(String id, byte[] body, boolean queue) {
+    @Override public Result run(String id, byte[] body, Job job) { return run(id, body, true, job); }
+
+    @Override public boolean streams() {
+        for (Slot s : slots.values()) if ("loaded".equals(s.state) && s.engine != null) return true;
+        return false;
+    }
+
+    @Override public List<Status> status() {
+        List<Status> out = new java.util.ArrayList<>();
+        for (Slot s : slots.values())
+            out.add(new Status(s.pkg.id(), s.pkg.manifest.version, s.state, s.error, s.cfg.contextSize, s.lastTps));
+        return out;
+    }
+
+    /** How long a queued hub job sleeps between looks at its cancel flag. */
+    private static final long WAIT_SLICE_MS = 200;
+
+    /**
+     * One chat job. {@code queue}: wait for a busy engine (hub jobs) or answer 503 at once (the endpoint). {@code job}
+     * (or null): the chunk sink and the cancel; a cancelled job answers 499 {@code cancelled}.
+     */
+    Result run(String id, byte[] body, boolean queue, Job job) {
         Slot s = slots.get(id);
         if (s == null) return error(404, "model_not_found", "no chat model \"" + id + "\" on this node", 0);
         if (opts.revoked != null && opts.revoked.test(id, s.pkg.manifest.version)) revoke(s);
@@ -182,24 +205,34 @@ public final class ChatHost implements ChatModels {
                 waiting.decrementAndGet();
                 return error(429, "busy", "the chat engine is busy, retry shortly", 1);
             }
-            try { got = engineLock.tryAcquire(opts.timeoutSeconds, TimeUnit.SECONDS); }
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(opts.timeoutSeconds);
+            try {
+                while (!got && (job == null || !job.cancelled()) && System.nanoTime() < end)
+                    got = engineLock.tryAcquire(Math.min(WAIT_SLICE_MS, Math.max(1, TimeUnit.NANOSECONDS.toMillis(end - System.nanoTime()))), TimeUnit.MILLISECONDS);
+            }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             finally { waiting.decrementAndGet(); }
+            if (!got && job != null && job.cancelled()) return cancelled();
             if (!got) return error(429, "busy", "the chat engine is busy, retry shortly", 1);
         }
         if (!got) return error(503, "busy", "the chat engine is answering another request", 1);
         Engine e = s.engine;
+        if (job != null && !job.running(e::cancel)) { engineLock.release(); return cancelled(); }
         boolean[] timedOut = {false};
         ScheduledFuture<?> dog = watchdog.schedule(() -> { timedOut[0] = true; e.cancel(); }, opts.timeoutSeconds, TimeUnit.SECONDS);
+        Job.Sink sink = job == null ? null : job.sink();
         try {
             if (closed || e != s.engine || "revoked".equals(s.state)) return error(503, "unavailable", "chat engine closed", 0);
-            String out = e.complete(req);
+            String out = e.complete(req, sink == null ? null : sink::chunk);
+            s.lastTps = ChatRequest.decodeSpeed(out, s.lastTps);
             return new Result(200, out, ChatRequest.usage(out), 0);
         } catch (LlamaException ex) {
             if (ex.status == 499 && timedOut[0]) return error(504, "timeout", "the answer took longer than " + opts.timeoutSeconds + " s", 0);
+            if (ex.status == 499) return cancelled();
             return error(ex.status, ex.code, ex.getMessage(), ex.status == 503 ? 5 : 0);
         } finally {
             dog.cancel(false);
+            if (job != null) job.running(null); // a late cancel no longer reaches the engine (and the next request)
             engineLock.release();
         }
     }
@@ -218,6 +251,9 @@ public final class ChatHost implements ChatModels {
         }
         watchdog.shutdownNow();
     }
+
+    /** The answer of a run its caller cancelled (the hub's cancel frame, or the link or client went away). */
+    static Result cancelled() { return error(499, "cancelled", "cancelled", 0); }
 
     static Result error(int status, String code, String message, int retryAfter) {
         try {

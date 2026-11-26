@@ -29,18 +29,30 @@ import java.util.concurrent.TimeUnit;
 public class ChatHostTest {
     static final byte[] HI = "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}".getBytes(StandardCharsets.UTF_8);
     static final String ANSWER = "{\"object\":\"chat.completion\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"hello\"},"
-            + "\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":1,\"total_tokens\":10}}";
+            + "\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":1,\"total_tokens\":10},"
+            + "\"timings\":{\"predicted_n\":1,\"predicted_ms\":80,\"predicted_per_second\":12.5}}";
+    /** The chunks the fake engine streams to a sink, in order. */
+    static final String[] CHUNKS = {
+            "{\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null},\"finish_reason\":null}]}",
+            "{\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hel\"},\"finish_reason\":null}]}",
+            "{\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo\"},\"finish_reason\":null}]}",
+            "{\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}"};
 
-    /** A fake engine: records requests; blocks while {@code gate} is closed; cancel releases it with 499. */
+    /**
+     * A fake engine: records requests; with a sink streams {@link #CHUNKS} (the first before {@code gate}, the rest
+     * after); blocks while {@code gate} is closed; cancel (or a sink that says stop) ends it with 499.
+     */
     static final class FakeEngine implements ChatHost.Engine {
         final List<String> requests = Collections.synchronizedList(new ArrayList<>());
         volatile CountDownLatch gate, started = new CountDownLatch(1);
         volatile boolean cancelled, closed;
-        @Override public String complete(String body) throws LlamaException {
+        @Override public String complete(String body, LlamaEngine.ChunkSink sink) throws LlamaException {
             requests.add(body);
+            if (sink != null && !sink.onChunk(CHUNKS[0])) cancelled = true;
             started.countDown();
             CountDownLatch g = gate;
             if (g != null) try { g.await(10, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            for (int i = 1; sink != null && i < CHUNKS.length && !cancelled; i++) if (!sink.onChunk(CHUNKS[i])) cancelled = true;
             if (cancelled) throw new LlamaException(499, "cancelled", "cancelled");
             return ANSWER;
         }
@@ -111,7 +123,7 @@ public class ChatHostTest {
         engine.gate = new CountDownLatch(1);
         Future<ChatModels.Result> first = pool.submit(() -> host.run("gemma-4-e4b-it", HI));
         assertTrue(engine.started.await(5, TimeUnit.SECONDS));
-        ChatModels.Result local = host.run("gemma-4-e4b-it", HI, false);
+        ChatModels.Result local = host.run("gemma-4-e4b-it", HI, false, null);
         assertEquals(503, local.status);
         assertEquals(1, local.retryAfter);
         Future<ChatModels.Result> queued = pool.submit(() -> host.run("gemma-4-e4b-it", HI)); // waits (queueSize 1)
@@ -153,5 +165,76 @@ public class ChatHostTest {
         assertEquals(504, r.status);
         assertTrue(engine.cancelled);
         assertNull(r.usage);
+    }
+
+    @Test public void aJobStreamsItsChunksAndKeepsTheLastDecodeSpeed() throws Exception {
+        host(1, 60, (p, c) -> engine);
+        assertTrue(host.streams());
+        assertTrue(Double.isNaN(host.status().get(0).lastTokensPerSecond));
+        List<String> got = Collections.synchronizedList(new ArrayList<>());
+        ChatModels.Result r = host.run("gemma-4-e4b-it", HI, new ChatModels.Job(got::add));
+        assertEquals(200, r.status);
+        assertEquals(List.of(CHUNKS), got);
+        assertEquals(1, r.usage.getInt("output_tokens"));
+        ChatModels.Status st = host.status().get(0);
+        assertEquals("loaded", st.state);
+        assertEquals(4096, st.contextSize);
+        assertEquals(12.5, st.lastTokensPerSecond, 1e-9);
+        // without a sink: one piece, no chunks
+        assertEquals(200, host.run("gemma-4-e4b-it", HI, new ChatModels.Job(null)).status);
+    }
+
+    @Test public void aHubCancelStopsTheRunningAnswerWith499() throws Exception {
+        host(1, 60, (p, c) -> engine);
+        engine.gate = new CountDownLatch(1);
+        ChatModels.Job job = new ChatModels.Job(c -> true);
+        Future<ChatModels.Result> run = pool.submit(() -> host.run("gemma-4-e4b-it", HI, job));
+        assertTrue(engine.started.await(5, TimeUnit.SECONDS));
+        job.cancel();
+        ChatModels.Result r = run.get(5, TimeUnit.SECONDS);
+        assertEquals(499, r.status);
+        assertTrue(r.json, r.json.contains("cancelled"));
+        assertTrue(engine.cancelled);
+        engine.cancelled = false;
+        engine.gate = null;
+        ChatModels.Job done = new ChatModels.Job(null);
+        assertEquals("the engine is free again", 200, host.run("gemma-4-e4b-it", HI, done).status);
+        done.cancel(); // after its answer: never reaches the engine (or a later request)
+        assertTrue(!engine.cancelled);
+    }
+
+    @Test public void aSinkThatStopsCancelsTheAnswer() throws Exception {
+        host(1, 60, (p, c) -> engine);
+        int[] n = {0};
+        ChatModels.Result r = host.run("gemma-4-e4b-it", HI, new ChatModels.Job(c -> ++n[0] < 2));
+        assertEquals(499, r.status);
+        assertEquals(2, n[0]);
+    }
+
+    @Test public void aCancelledJobNeverReachesTheEngineAndAQueuedOneLeavesTheQueue() throws Exception {
+        host(1, 60, (p, c) -> engine);
+        ChatModels.Job early = new ChatModels.Job(null);
+        early.cancel();
+        assertEquals(499, host.run("gemma-4-e4b-it", HI, early).status);
+        assertTrue(engine.requests.isEmpty());
+        engine.gate = new CountDownLatch(1);
+        Future<ChatModels.Result> first = pool.submit(() -> host.run("gemma-4-e4b-it", HI));
+        assertTrue(engine.started.await(5, TimeUnit.SECONDS));
+        ChatModels.Job queued = new ChatModels.Job(null);
+        Future<ChatModels.Result> waits = pool.submit(() -> host.run("gemma-4-e4b-it", HI, queued));
+        long end = System.currentTimeMillis() + 5000;
+        while (host.waiting() < 1 && System.currentTimeMillis() < end) Thread.sleep(5);
+        queued.cancel();
+        assertEquals(499, waits.get(2, TimeUnit.SECONDS).status);
+        assertEquals(0, host.waiting());
+        engine.gate.countDown();
+        assertEquals(200, first.get(5, TimeUnit.SECONDS).status);
+        assertEquals(1, engine.requests.size());
+    }
+
+    @Test public void decodeSpeedComesFromTheTimings() {
+        assertEquals(12.5, ChatRequest.decodeSpeed(ANSWER, Double.NaN), 1e-9);
+        assertEquals(3.0, ChatRequest.decodeSpeed("{\"timings\":{\"predicted_n\":0,\"predicted_per_second\":0}}", 3.0), 1e-9);
+        assertEquals(3.0, ChatRequest.decodeSpeed("not json", 3.0), 1e-9);
     }
 }

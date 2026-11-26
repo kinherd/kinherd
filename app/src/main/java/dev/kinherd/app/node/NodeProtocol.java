@@ -145,6 +145,8 @@ public final class NodeProtocol {
         public final String buyer, alias;
         /** The job is for another owner than this node's ({@code "otherOwner"}, docs/REVOCATION.md). */
         public Boolean otherOwner; // null: the frame did not say
+        /** The hub asks for {@code chunk} frames before the result ({@link #FEATURE_CHAT_STREAM}, chat models only). */
+        public boolean stream;
         Run(String id, String model, String contentType, byte[] body) { this(id, model, contentType, body, null); }
         Run(String id, String model, String contentType, byte[] body, String path) { this(id, model, contentType, body, path, null); }
         Run(String id, String model, String contentType, byte[] body, String path, String bind) { this(id, model, contentType, body, path, bind, null, null); }
@@ -176,6 +178,12 @@ public final class NodeProtocol {
         TicketKeys(java.util.Map<String, byte[]> keys) { super("tickets"); this.keys = keys; }
     }
 
+    /** Hub → node {@code {"type":"cancel","id"}}: stop run {@code id} ({@link #FEATURE_CANCEL}). */
+    public static final class Cancel extends Incoming {
+        public final String id;
+        Cancel(String id) { super("cancel"); this.id = id; }
+    }
+
     /** Hub asks for benchmark results now (optional extension). */
     public static final class BenchmarkRequest extends Incoming {
         BenchmarkRequest() { super("benchmark"); }
@@ -196,6 +204,13 @@ public final class NodeProtocol {
      * that carry {@code "buyer"} with them, bound to the run's {@code "alias"} (docs/E2E.md §3, "Per-buyer keys").
      */
     public static final String FEATURE_PER_BUYER_KEYS = "per-buyer-keys";
+    /**
+     * Hello feature: a run with {@code "stream": true} for a chat model is answered with {@code chunk} frames before
+     * its result (docs/NODE_PROTOCOL.md "Chat models and streaming").
+     */
+    public static final String FEATURE_CHAT_STREAM = "chat-stream";
+    /** Hello feature: the node stops a run on the hub's {@code cancel} frame and still sends its result. */
+    public static final String FEATURE_CANCEL = "cancel";
     /** The node applies signed revocation lists and their max-age rule (docs/REVOCATION.md). */
     public static final String FEATURE_REVOCATIONS = "revocations";
     /** {@link Run#bind} values. */
@@ -234,7 +249,13 @@ public final class NodeProtocol {
                 Run r = new Run(id, model, o.optString("contentType", "application/octet-stream"), body, o.optString("path", null),
                         o.optString("bind", null), o.optString("buyer", null), o.optString("alias", null));
                 r.otherOwner = o.has("otherOwner") ? o.optBoolean("otherOwner", true) : null;
+                r.stream = o.optBoolean("stream", false);
                 return r;
+            }
+            case "cancel": {
+                Object rawId = o.opt("id");
+                String id = rawId instanceof String ? (String) rawId : rawId instanceof Number ? String.valueOf(rawId) : null;
+                return id == null || id.isEmpty() || id.length() > MAX_ID ? new Other(type) : new Cancel(id);
             }
             case "jobKeyFor": return new JobKeyFor(o.optString("buyer", ""), o.optString("nonce", ""));
             case "benchmark": return new BenchmarkRequest();
@@ -347,6 +368,14 @@ public final class NodeProtocol {
             if (usage != null) r.put("usage", usage);
             return r.toString();
         } catch (JSONException e) { throw new IllegalStateException(e); }
+    }
+
+    /**
+     * {@code {"type":"chunk","id","data"}}: one {@code chat.completion.chunk} of a streamed run. {@code chunkJson} is
+     * one JSON object (the engine's chunk), embedded as it is.
+     */
+    public static String chunk(String id, String chunkJson) {
+        return "{\"type\":\"chunk\",\"id\":" + JSONObject.quote(id) + ",\"data\":" + chunkJson + "}";
     }
 
     /** {@code {"error":{"code","message"}}} as a result body. */

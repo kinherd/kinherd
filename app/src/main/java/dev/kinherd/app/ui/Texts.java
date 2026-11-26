@@ -19,6 +19,36 @@ public final class Texts {
         return b.toString();
     }
 
+    /** A chat model's state: Off, Not loaded, Loading, Loaded, Refused: revoked. */
+    public static String chatState(Context c, UiState.ChatState s) {
+        switch (s) {
+            case OFF: return c.getString(R.string.chat_state_off);
+            case LOADING: return c.getString(R.string.chat_state_loading);
+            case LOADED: return c.getString(R.string.chat_state_loaded);
+            case REVOKED: return c.getString(R.string.chat_state_revoked);
+            default: return c.getString(R.string.chat_state_not_loaded);
+        }
+    }
+
+    /** The on-device chat endpoint: Off, Listening on 127.0.0.1:8089, Port 8089 in use. */
+    public static String chatEndpoint(Context c, UiState.ChatCard k) {
+        switch (k.endpoint) {
+            case LISTENING: return c.getString(R.string.chat_endpoint_listening, k.address);
+            case PORT_IN_USE: return c.getString(R.string.chat_endpoint_port_in_use, String.valueOf(k.port));
+            default: return c.getString(R.string.chat_endpoint_off);
+        }
+    }
+
+    /** One chat model row: "Loaded · context 4096 · 12.3 tok/s". */
+    public static String chatRow(Context c, UiState.ChatRow r) {
+        String dot = c.getString(R.string.separator_dot);
+        StringBuilder b = new StringBuilder(chatState(c, r.state));
+        if (r.error != null && !r.error.isEmpty()) b.append(dot).append(r.error);
+        b.append(dot).append(c.getString(R.string.chat_context, String.valueOf(r.contextSize)));
+        if (r.tokensPerSecond != null) b.append(dot).append(c.getString(R.string.chat_tokens_per_second, r.tokensPerSecond));
+        return b.toString();
+    }
+
     public static String hubLabel(Context c, String hubName, String host) {
         if (hubName != null && !hubName.isEmpty()) return hubName;
         if (host != null && !host.isEmpty()) return host;

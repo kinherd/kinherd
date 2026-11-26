@@ -82,6 +82,20 @@ public final class ChatRequest {
         }
     }
 
+    /**
+     * The decode speed of a chat.completion ({@code timings.predicted_per_second}, llama-server style), or
+     * {@code previous} when the answer has none (or generated nothing).
+     */
+    public static double decodeSpeed(String completionJson, double previous) {
+        try {
+            JSONObject t = new JSONObject(completionJson).optJSONObject("timings");
+            double tps = t == null || t.optInt("predicted_n", 0) <= 0 ? Double.NaN : t.optDouble("predicted_per_second", Double.NaN);
+            return Double.isNaN(tps) || Double.isInfinite(tps) || tps <= 0 ? previous : tps;
+        } catch (JSONException e) {
+            return previous;
+        }
+    }
+
     /** Nesting depth of the JSON text (brackets outside strings), counted before any parser recurses into it. */
     static int depth(byte[] b) {
         int d = 0, max = 0;

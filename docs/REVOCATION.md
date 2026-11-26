@@ -24,7 +24,7 @@ finer tool: one package version, one manifest, or one recipe.
 | Field | Rule |
 |---|---|
 | `type`, `schema` | `"revocations"`, `1`. Unknown fields are refused, at every level. |
-| `serial` | Integer ≥ 1. A list replaces every earlier one. The hub only stores a serial above its highest. A node never takes a serial below the one it has. |
+| `serial` | Integer ≥ 1. A list replaces every earlier one. The hub only stores a serial above its highest, and at most 1000 above it. A node never takes a serial below the one it has, nor more than 1000 above it (a node without a list takes any serial). So one list with a huge serial cannot lock every later list out. |
 | `issuedAt`, `notAfter` | UTC, `YYYY-MM-DDTHH:MM:SSZ`. `notAfter` is at most 31 days after `issuedAt`. A list is refused after `notAfter`, and when `issuedAt` is more than 5 minutes ahead of the reader's clock. |
 | `packages` | At most 256. `id`, `version` (a package version, or `"*"` for all), optional `manifestSha256` (the SHA-256 of one signed `manifest.json`). A model that does not report a manifest hash matches every entry for its id and version. |
 | `recipes` | At most 256. `id` and `version` (an integer, or `"*"`). |
@@ -63,7 +63,11 @@ the last one.
 | GET | `/v1/revocations` | node, admin | `{"published": bool, "list": <signed list or null>}`: what nodes poll |
 
 The hub's **current list** is the stored list with the highest serial whose signature verifies against the
-publisher keys it trusts now. If its key is removed, the next lower list signed by a trusted key counts.
+publisher keys it trusts now. If its key is removed, the next lower list signed by a trusted key counts. Removing a
+key never un-revokes: the newest stored list was checked when it was uploaded, so its entries stay enforced too
+until a fresh list from a trusted key is uploaded. `GET /v1/admin/revocations` then says *list in force signed by a
+removed key* (`warning`, `newestSignedByRemovedKey`). The hub loads its stored lists at start also when its trust
+chain cannot be read; no list verifies then, so it fails closed for other owners.
 
 While the current list names a package or recipe, the hub:
 
@@ -85,7 +89,13 @@ credits) while no current list exists or the current one is past its `notAfter`.
 running. `GET /v1/admin/revocations` and `kinherd revoke list` then say why in `otherOwnersRefused`. Upload a
 freshly signed list to end it.
 
-Every run frame and every ticket says `"otherOwner": true` when the job is for another owner than the node's.
+Every run frame and every ticket the hub issues says `"otherOwner"`, `true` or `false`; a node registered over
+HTTPS gets the header `X-Kinherd-Other-Owner: 1` or `0`. A node that holds a list (or whose hub publishes lists)
+treats a job that does not say as another owner's.
+
+**Old nodes.** Nodes that apply lists announce the hello feature `revocations`. Once the hub publishes lists, it
+offers other owners' jobs only to nodes that announced it. Older nodes, and nodes registered over HTTPS (they send
+no hello), keep serving their own owner only.
 
 ## Nodes
 
@@ -95,17 +105,21 @@ The Linux node and the app behave the same.
   every `revocationFetchMinutes` (default 15). The list must be signed by a publisher key the node trusts, not
   expired, and its serial not below the stored one. The same list again only confirms it. The list and its serial
   are stored (`<state>/revocations.json` on Linux, app-internal `revocations.json` on Android) per pairing: a node
-  paired with another hub starts over.
+  paired with another hub starts over. If the stored list no longer parses, its serial is kept.
+- **Android in HTTP registration mode** (a `hub` block without the WebSocket link) asks `GET /v1/revocations` with
+  its node token after each registration (every 30 s) and applies the list the same way. The hub's calls carry
+  `X-Kinherd-Other-Owner`.
 - **Applying it at once.** A loaded package it names stops serving, is unloaded and moved to the quarantine
   `<models>/.quarantine/<id>@<version>-<unix time>` with reason `revoked by list serial N`
   ([MODEL_PACKAGE.md](MODEL_PACKAGE.md), *When a publisher key is removed*). Copies on disk move too, also at the
-  next start. A chat model it names leaves the hub's list. A waiting recipe it names is dropped. An applied one is
+  next start. A chat model it names leaves the hub's list; on Linux its llama-server stops and stays off. A waiting recipe it names is dropped. An applied one is
   marked `revoked` and its model tweaks are dropped. A recipe it names is never chosen or applied, also when the
   list arrives while the recipe waits. The app reloads its core for this. The model leaves the list the hub routes
   to straight away.
 - **Max age.** Once the node holds a list, or a welcome said the hub publishes lists, it refuses jobs for other
   owners while the list is missing, past `notAfter`, no longer signed by a key it trusts, or not confirmed by the
-  hub for longer than `revocationMaxAgeHours` (default 24). That covers hub jobs and direct tickets with
+  hub for longer than `revocationMaxAgeHours` (default 24). A confirmation time in the future (a clock moved back,
+  an edited file) counts as stale. That covers hub jobs and direct tickets with
   `"otherOwner": true`. They get 503 `unavailable` with the reason. The owner's own jobs keep running.
   `kinherd-node status` and the app's home screen show the list and the warning.
 - **Direct tickets** ([DIRECT.md](DIRECT.md)) stay short (60 s). A node refuses a ticket for a model the list names,
@@ -130,13 +144,15 @@ per-start callback token. The hub cannot see or revoke these. So on a node paire
 - every accepted hub contact renews the lease for `localTokenHours` (default 24): a welcome, a 200 from
   `GET /v1/revocations` (every 15 minutes), an accepted node registration;
 - a refused contact ends it at once: HTTP 401 or 403, or close code 4401 (the hub revoked or unpaired this node);
-- until the first contact after pairing there is no lease. The lease is kept in app-internal `hub-lease.json`, so
-  a restart keeps what is left.
+- a welcome that says `pending` (not approved yet) does not renew it;
+- until the first contact after pairing there is no lease. The lease is kept in app-internal `hub-lease.json` with
+  the pairing it belongs to, so a restart keeps what is left and a new pairing starts with none. A confirmation
+  time in the future does not count.
 
 A node the hub switches off stops serving its LAN clients within one check. A node cut off from its hub stops
 after the lease runs out. Without a hub (standalone), tokens work as before. Any token may carry an expiry of its
 own: `"<token>": {"client": "ha", "expiresAt": "2026-12-31T00:00:00Z"}`. The home screen shows each token's age
-(from when this device first saw it) and when it expires.
+(from when this device first saw it) and when it expires, or *refused (no hub lease)*.
 
 ## Configuration
 
@@ -145,3 +161,12 @@ own: `"<token>": {"client": "ha", "expiresAt": "2026-12-31T00:00:00Z"}`. The hom
 | Linux `config.json` | `revocationMaxAgeHours`, `revocationFetchMinutes` | 24, 15 |
 | `gateway.conf` | `revocationMaxAgeHours`, `revocationFetchMinutes`, `localTokenHours` | 24, 15, 24 |
 | `gateway.conf` tokens | `"expiresAt"` per token | none |
+
+## Accepted limits
+
+- **One trust tier.** Any publisher key the hub and nodes trust can publish the next list. A trusted key can therefore
+  un-revoke something by publishing a list without it. Keep publisher keys few and offline.
+- **Nodes report their own models.** A dishonest node can misreport a model's version or manifest digest to slip
+  past an entry for one version or one manifest. Against a bad actor, revoke with `"version": "*"` and no
+  `manifestSha256`. Honest nodes also check what is on their disk.
+- **The hub labels jobs.** A node trusts the hub's `otherOwner` flag, as it trusts the hub's routing.

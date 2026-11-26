@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -400,7 +399,7 @@ func TestServerSurface(t *testing.T) {
 	defer cancel()
 	waitState(t, s, StateLoaded)
 	st := s.Status()
-	res, err := http.Get(st.URL + "/env")
+	res, err := fakeGet(s, "/env")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,11 +421,12 @@ func TestServerSurface(t *testing.T) {
 			cfg = v
 		}
 	}
-	if ents, err := os.ReadDir(cfg); err != nil || len(ents) != 0 || !strings.HasPrefix(cfg, filepath.Join(d, "state")) {
+	rd, _ := filepath.EvalSymlinks(d) // the node gives llama-server real paths (macOS: /var is /private/var)
+	if ents, err := os.ReadDir(cfg); err != nil || len(ents) != 0 || !strings.HasPrefix(cfg, filepath.Join(rd, "state")) {
 		t.Errorf("config dir %q %v %v", cfg, ents, err)
 	}
 	for _, want := range []string{"VK_LOADER_LAYERS_DISABLE=~implicit~", "XDG_DATA_DIRS=/usr/share",
-		"XDG_DATA_HOME=" + filepath.Join(d, "state", "llama-data"), "CUDA_CACHE_DISABLE=1"} {
+		"XDG_DATA_HOME=" + filepath.Join(rd, "state", "llama-data"), "CUDA_CACHE_DISABLE=1"} {
 		if !strings.Contains(env, want) {
 			t.Errorf("no %s", want)
 		}
@@ -440,7 +440,7 @@ func TestServerSurface(t *testing.T) {
 	if a := s.Chat(context.Background(), []byte(`{"messages":[{"role":"user","content":"hi"}]}`), 4, nil); a.Status != 200 {
 		t.Fatalf("chat with the API key: %d %s", a.Status, a.Body)
 	}
-	if r, _ := http.Post(st.URL+"/v1/chat/completions", "application/json", strings.NewReader(`{}`)); r == nil || r.StatusCode != 401 {
+	if r, _ := fakeClient(s).Post(fakeBase(st.URL)+"/v1/chat/completions", "application/json", strings.NewReader(`{}`)); r == nil || r.StatusCode != 401 {
 		t.Fatal("llama-server answered without the API key")
 	}
 	if b, err := os.ReadFile(KeyFile(filepath.Join(d, "state"), "m")); err != nil || !strings.Contains(env, "LLAMA_API_KEY="+strings.TrimSpace(string(b))) {
@@ -489,7 +489,7 @@ func TestServerSymlinksAndCleanup(t *testing.T) {
 	s.PinRecheck = 20 * time.Millisecond
 	defer cancel()
 	waitState(t, s, StateLoaded)
-	res, err := http.Get(s.Status().URL + "/env")
+	res, err := fakeGet(s, "/env")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -520,7 +520,7 @@ func TestServerSymlinksAndCleanup(t *testing.T) {
 	s2, cancel2 := startFake(t, Config{ID: "m2", Model: real}, "")
 	defer cancel2()
 	waitState(t, s2, StateLoaded)
-	res, err = http.Get(s2.Status().URL + "/env")
+	res, err = fakeGet(s2, "/env")
 	if err != nil {
 		t.Fatal(err)
 	}

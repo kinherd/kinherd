@@ -23,6 +23,10 @@ import (
 func TestMain(m *testing.M) {
 	testEnv = []string{"AIGW_FAKE_LLAMA=1"}                                         // the node passes llama-server only its allowlist
 	mappedFiles = func(context.Context, int) ([]mapping, error) { return nil, nil } // vmmap is slow; TestCheckMapped runs the real one
+	if os.Getenv("AIGW_SANDBOX_PROBE") == "1" {
+		sandboxProbeMain()
+		return
+	}
 	if os.Getenv("AIGW_FAKE_LLAMA") == "1" {
 		fakeLlamaMain()
 		return
@@ -30,8 +34,15 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// fakeHelp is in the fake's binary like llama-server's help text is in llama-server's: the node looks for it.
+const fakeHelp = "--host HOST: IP addresses to listen on, comma-separated, or UNIX socket paths ending in .sock"
+
 func fakeLlamaMain() {
-	port, alias := "", ""
+	if len(os.Args) > 1 && os.Args[1] == "--help" {
+		fmt.Println(fakeHelp)
+		return
+	}
+	port, alias, host := "", "", ""
 	for i, a := range os.Args {
 		if i+1 < len(os.Args) {
 			switch a {
@@ -39,11 +50,17 @@ func fakeLlamaMain() {
 				port = os.Args[i+1]
 			case "--alias":
 				alias = os.Args[i+1]
+			case "--host":
+				host = os.Args[i+1]
 			}
 		}
 	}
 	fmt.Fprintln(os.Stderr, "ggml_metal_init: found device: Fake GPU")
-	l, err := net.Listen("tcp", "127.0.0.1:"+port)
+	network, addr := "tcp", "127.0.0.1:"+port
+	if strings.HasSuffix(host, ".sock") { // like llama-server: a host ending in .sock is a unix socket
+		network, addr = "unix", host
+	}
+	l, err := net.Listen(network, addr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -340,13 +357,13 @@ func TestManagedProcessRestartsAfterCrash(t *testing.T) {
 	s.SetActive(true)
 	waitState(t, s, StateLoaded)
 	st := s.Status()
-	if st.Backend != "llama.cpp-metal" || st.PID == 0 || !strings.HasPrefix(st.URL, "http://127.0.0.1:") {
+	if st.Backend != "llama.cpp-metal" || st.PID == 0 || !strings.HasPrefix(st.URL, "unix:/") {
 		t.Fatalf("status %+v", st)
 	}
 	if a := s.Chat(ctx, []byte(`{"messages":[{"role":"user","content":"hi"}]}`), 4, nil); a.Status != 200 {
 		t.Fatalf("chat: %d %s", a.Status, a.Body)
 	}
-	_, _ = http.Get(st.URL + "/crash")
+	_, _ = fakeGet(s, "/crash")
 	for i := 0; i < 500 && s.Status().Restarts == 0; i++ {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -356,7 +373,7 @@ func TestManagedProcessRestartsAfterCrash(t *testing.T) {
 	}
 	s.SetActive(false)
 	waitState(t, s, StateUnloaded)
-	if _, err := http.Get(st.URL + "/health"); err == nil {
+	if _, err := fakeGetURL(s, st.URL, "/health"); err == nil {
 		t.Log("old port answered (another process may reuse it)")
 	}
 	cancel()

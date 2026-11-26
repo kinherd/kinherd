@@ -71,6 +71,9 @@ type Config struct {
 	// KeepLoadedWhenPaused keeps llama-server (and the model's memory) while the guest policy pauses the node.
 	// Default false: a paused node stops it, so the owner gets the RAM back, and starts it again on resume.
 	KeepLoadedWhenPaused bool `json:"keepLoadedWhenPaused,omitempty"`
+	// Sandbox is how llama-server is contained: "auto" (the default: the best sandbox available, a warning
+	// without one), "require" (refuse to start without one) or "off" (docs/LLM.md, "Sandbox").
+	Sandbox string `json:"sandbox,omitempty"`
 }
 
 // Check validates c.
@@ -80,6 +83,11 @@ func (c Config) Check() error {
 	}
 	if c.MaxTokens < 0 {
 		return errors.New("llm " + c.ID + ": negative maxTokens")
+	}
+	switch c.Sandbox {
+	case "", SandboxAuto, SandboxRequire, SandboxOff:
+	default:
+		return fmt.Errorf("llm %s: sandbox %q: auto, require or off", c.ID, c.Sandbox)
 	}
 	if c.URL != "" {
 		if !loopbackURL(c.URL) {

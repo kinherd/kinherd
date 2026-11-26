@@ -18,7 +18,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -67,15 +66,37 @@ type Server struct {
 	warns    []string // permission warnings of the last check
 	runWarns []string // warnings of the running checks
 	apiKey   string   // the running llama-server's API key
+	sock     string   // the unix socket the running llama-server listens on ("" for TCP)
+	sbox     *SandboxStatus
 }
+
+// socketHost is the host name of requests to llama-server's unix socket (the client dials the socket for it).
+const socketHost = "llama-server.socket"
 
 // New returns an inactive server for c.
 func New(c Config, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Server{Config: c, Log: log.With("llm", c.ID), client: &http.Client{}, sem: make(chan struct{}, c.parallel()),
+	s := &Server{Config: c, Log: log.With("llm", c.ID), sem: make(chan struct{}, c.parallel()),
 		changed: make(chan struct{}), state: StateUnloaded}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil // llama-server is local: never through a proxy
+	dial := &net.Dialer{Timeout: 30 * time.Second}
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != socketHost+":80" {
+			return dial.DialContext(ctx, network, addr)
+		}
+		s.mu.Lock()
+		sock := s.sock
+		s.mu.Unlock()
+		if sock == "" {
+			return nil, errors.New("llama-server is not listening on a unix socket")
+		}
+		return dial.DialContext(ctx, "unix", sock)
+	}
+	s.client = &http.Client{Transport: tr}
+	return s
 }
 
 // Status is a point-in-time view (status.json).
@@ -95,6 +116,8 @@ type Status struct {
 	// Warnings are permission warnings of the last check (a group-writable file or directory) and warnings of the
 	// checks while llama-server runs (the mapped files could not be listed).
 	Warnings []string `json:"warnings,omitempty"`
+	// Sandbox says how the last started llama-server is contained (docs/LLM.md, "Sandbox").
+	Sandbox *SandboxStatus `json:"sandbox,omitempty"`
 }
 
 // Status returns the current status.
@@ -102,6 +125,13 @@ func (s *Server) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := Status{ID: s.ID, State: s.state, Error: s.err, Backend: s.backendLocked(), URL: s.base, PID: s.pid, Restarts: s.restarts, Active: s.active}
+	if s.sock != "" {
+		st.URL = "unix:" + s.sock
+	}
+	if s.sbox != nil {
+		c := *s.sbox
+		st.Sandbox = &c
+	}
 	if s.URL == "" {
 		st.Pin, st.Pins = s.PinSource(s.PinFile), s.pins
 		st.Warnings = append(slices.Clone(s.warns), s.runWarns...)
@@ -275,8 +305,14 @@ type launch struct {
 	watch []Watch
 	env   []string
 	key   string
-	clean func() // removes the key file and temporary directories
+	clean func()   // removes the key file and temporary directories
+	base  string   // the state directory (or a temporary one)
+	write []string // llama-server's own directories: config, data and the socket's
+	sock  string   // the unix socket to listen on; "" for TCP
 }
+
+// maxSocketPath is the longest unix socket path the node uses (sun_path has 104 bytes on macOS, 108 on Linux).
+const maxSocketPath = 100
 
 // prepare checks everything before a start: no system llama.cpp config file (it would apply options the args
 // allowlist never saw), the pins, empty node-owned config and data directories for llama-server (where it would
@@ -313,7 +349,10 @@ func (s *Server) prepare() (*launch, error) {
 		if err := os.RemoveAll(d); err != nil {
 			return "", err
 		}
-		return d, os.MkdirAll(d, 0o700)
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return "", err
+		}
+		return filepath.EvalSymlinks(d) // a sandbox matches real paths (macOS: /var is /private/var)
 	}
 	cfgDir, err := fresh("llama-config")
 	if err != nil {
@@ -325,6 +364,12 @@ func (s *Server) prepare() (*launch, error) {
 		l.clean()
 		return nil, err
 	}
+	runDir, err := fresh("llama-run-" + s.ID)
+	if err != nil {
+		l.clean()
+		return nil, err
+	}
+	l.base, l.write = base, []string{cfgDir, dataDir, runDir}
 	var k [32]byte
 	_, _ = rand.Read(k[:])
 	l.key = hex.EncodeToString(k[:])
@@ -346,6 +391,23 @@ func (s *Server) prepare() (*launch, error) {
 		return nil, errors.New("internal: the checked files are missing") // cannot happen: Verify lists them
 	}
 	l.args = c.args(0)
+	if socketCapable(l.bin) { // listen on a unix socket in llama-server's own directory: no network needed
+		l.sock = filepath.Join(runDir, "llama.sock")
+		if len(l.sock) > maxSocketPath {
+			short, err := os.MkdirTemp("", "kn-llm-")
+			if err == nil {
+				short, err = filepath.EvalSymlinks(short)
+			}
+			if err != nil {
+				l.clean()
+				return nil, err
+			}
+			prev := l.clean
+			l.clean = func() { prev(); os.RemoveAll(short) }
+			l.sock = filepath.Join(short, "llama.sock")
+			l.write = append(l.write, short)
+		}
+	}
 	return l, nil
 }
 
@@ -359,40 +421,82 @@ func (s *Server) process(ctx context.Context) error {
 	}
 	defer l.clean()
 	port := s.Port
-	if port == 0 {
+	if port == 0 && l.sock == "" {
 		if port, err = freePort(); err != nil {
 			return err
 		}
 	}
 	args := slices.Clone(l.args)
 	for i := range args {
-		if i > 0 && args[i-1] == "--port" {
+		switch {
+		case i > 0 && args[i-1] == "--port":
 			args[i] = fmt.Sprint(port)
+		case i > 0 && args[i-1] == "--host" && l.sock != "":
+			args[i] = l.sock
 		}
+	}
+	plan := sandboxPlan{Bin: l.bin, Args: args, Dir: filepath.Dir(l.bin), Write: l.write, Socket: l.sock, Port: port,
+		CPUOnly: s.GPULayers != nil && *s.GPULayers == 0, Hide: hiddenDirs()}
+	plan.ReadFiles, plan.ReadDirs = readSet(l.watch, l.bin)
+	sb, err := s.sandbox(ctx, plan, l.env, filepath.Join(l.base, "llm-"+s.ID+".env"))
+	if err != nil {
+		return err
+	}
+	defer sb.clean()
+	if sb.status.Kind == KindNone && s.sandboxMode() != SandboxOff {
+		s.Log.Warn("llama-server runs without a sandbox", "why", strings.Join(sb.status.Missing, "; "))
 	}
 	pctx, stop := context.WithCancel(ctx)
 	defer stop()
-	cmd := exec.CommandContext(pctx, l.bin, args...)
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	var llamaPID atomic.Int64 // llama-server's own process (inside the sandbox), once found
+	cmd := exec.CommandContext(pctx, sb.argv[0], sb.argv[1:]...)
+	cmd.Cancel = func() error { return sb.stop(cmd, int(llamaPID.Load())) }
 	cmd.WaitDelay = 10 * time.Second
 	cmd.Env = l.env
+	if sb.status.Kind == KindSystemd { // systemd-run needs the user bus; llama-server gets l.env from its unit
+		cmd.Env = append(slices.Clone(l.env), userBusEnv()...)
+	}
 	cmd.Dir = filepath.Dir(l.bin) // ggml looks for backend plugins in the working directory too: the pinned one
 	out := &lineWriter{line: s.logLine}
 	cmd.Stdout, cmd.Stderr = out, out
-	s.set(func() { s.tail, s.backend, s.runWarns = nil, "", nil })
+	sbs := sb.status
+	s.set(func() { s.tail, s.backend, s.runWarns, s.sbox = nil, "", nil, &sbs })
 	if err := Changed(l.watch); err != nil { // a file or plugin directory changed since the check
 		return err
 	}
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("starting %s: %w", l.bin, err)
+		return fmt.Errorf("starting %s: %w", sb.argv[0], err)
 	}
-	watch, key := l.watch, l.key
+	watch, key, sock := l.watch, l.key, l.sock
 	base := fmt.Sprintf("http://127.0.0.1:%d", port)
-	s.set(func() { s.state, s.err, s.base, s.pid, s.apiKey = StateLoading, "", base, cmd.Process.Pid, key })
-	s.Log.Info("llama-server started", "pid", cmd.Process.Pid, "port", port, "model", s.Model)
+	if sock != "" {
+		base = "http://" + socketHost
+	}
+	s.set(func() {
+		s.state, s.err, s.base, s.pid, s.apiKey, s.sock = StateLoading, "", base, cmd.Process.Pid, key, sock
+	})
+	defer s.set(func() { s.sock = "" })
+	s.Log.Info("llama-server started", "pid", cmd.Process.Pid, "port", port, "socket", sock, "sandbox", sb.status.Kind, "model", s.Model)
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
 	halt := func() { stop(); <-exited }
+	// findPID looks for llama-server's own process (a sandbox wrapper runs it as another process) for a while
+	findPID := func(ctx context.Context) int {
+		for i := 0; ; i++ {
+			if p := llamaPID.Load(); p > 0 {
+				return int(p)
+			}
+			if p := sb.pid(cmd); p > 0 {
+				llamaPID.Store(int64(p))
+				s.set(func() { s.pid = p })
+				return p
+			}
+			if i >= 40 || ctx.Err() != nil {
+				return 0
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+	}
 
 	// The running checks (pinned files, plugin directories, mapped files) run off this loop, so pausing, stopping
 	// and health checks never wait for them. The first one, once the model has loaded, must succeed before the
@@ -404,13 +508,16 @@ func (s *Server) process(ctx context.Context) error {
 			return
 		}
 		checking = true
-		pid := cmd.Process.Pid
 		go func() {
 			cctx, cancel := context.WithTimeout(pctx, 90*time.Second)
 			defer cancel()
 			err := Changed(watch)
 			if err == nil {
-				err = checkMapped(cctx, pid, watch)
+				if pid := findPID(cctx); pid > 0 {
+					err = checkMapped(cctx, pid, watch)
+				} else {
+					err = errors.New("llama-server's process in the sandbox was not found")
+				}
 			}
 			checkDone <- err
 		}()

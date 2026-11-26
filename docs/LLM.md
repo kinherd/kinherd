@@ -234,10 +234,11 @@ outside its own directories, run other programs or reach the network.
   when they are directories), a few files of `/etc` (`ld.so.cache`, `ld.so.conf*`, `localtime`, `alternatives`,
   and the GPU registries `OpenCL`, `vulkan`, `glvnd`, `egl`, `nvidia` when present), the files the loader opens
   for the pinned binary and libraries outside `/usr` and `/lib*` or in `/usr/local` (each linked library as the
-  loader finds it and its real file, and the ELF interpreter), one by one: their directory comes whole only when it holds nothing but
-  llama.cpp's files and is not in or above your home or the node's directories. So a CUDA or ROCm tree in `/opt`
-  shows only the libraries llama.cpp links; a runtime that loads more (plugins, `dlopen`) needs
-  `sandboxReadPaths`. Also `/sys` (read-only), `/proc`, a minimal `/dev`, an empty read-only `/tmp` and `/run`,
+  loader finds it and its real file, and the ELF interpreter), one by one: their directory comes whole only when
+  it holds nothing but llama.cpp's files and is not in or above your home or the node's directories. So a CUDA
+  tree in `/usr/local/cuda` or a ROCm tree in `/opt` shows only the libraries llama.cpp links; what a runtime
+  loads more with `dlopen` (Vulkan ICDs, `cuda/compat`, plugins) needs `sandboxReadPaths`, which may also name
+  paths in `/usr/local` (a path with another file system mounted inside it is refused). Also `/sys` (read-only), `/proc`, a minimal `/dev`, an empty read-only `/tmp` and `/run`,
   and the paths below. Nothing else of the host: no
   `/home`, `/root`, `/var`, `/run`, `/srv`, `/mnt`, `/media`, `/nix`, `/opt` (other than the loader's directories),
   and no other `/etc` file. A GPU runtime that loads files from elsewhere (a driver plugin, an ICD the registry
@@ -323,15 +324,16 @@ outside its own directories, run other programs or reach the network.
   entry outside the allow-list, that no socket the node's `/proc/net/unix` lists (by its name as bound and as
   that name resolves now) exists in its mount namespace, that no socket file is in the parts of its root no
   distribution package fills (the root's directories outside `/usr` and `/lib*`: `sandboxReadPaths` and the
-  llama.cpp directories; a walk of at most 8 levels and 20000 entries: one that cannot finish is a gap, and fails
-  the check unless the tree belongs to root alone), and that the node's key,
+  llama.cpp directories; a walk of at most 8 levels and 20000 entries: one that cannot finish fails the check),
+  that the bound loader files are there and `/usr/local` holds nothing else, and that the node's key,
   pin, env, config and identity files,
   entries of your home directory and of every hidden directory, `/run/user/<uid>` and `/run`'s system sockets do
   not exist in its mount namespace. The status lists what was confirmed as *(checked)*; what is only configured is
   *(set)*. Sockets of the host bound by a relative name cannot be checked: they are listed, not counted as a
   gap (any local user could make one). Each check has a deadline (60 s; a hung file system): not finishing is a
-  gap. The check runs again with every pin check while llama-server runs; checks that stop answering restart
-  llama-server. Another owner whose request is refused gets a generic answer; the reason stays in the log and
+  gap, and only one check runs at a time (one still pending is a gap too). Under `require` such a gap stops the
+  model until the node restarts, like any other; under `auto` the model serves its owner only, and three checks
+  in a row that do not finish restart llama-server. Another owner whose request is refused gets a generic answer; the reason stays in the log and
   the status. With `require` every gap the
   check finds stops llama-server; with `auto` a gap makes the model serve only its owner. macOS has no such check: `sandbox-exec`
   starts llama-server only after the kernel took the profile.
@@ -356,9 +358,8 @@ outside its own directories, run other programs or reach the network.
   `systemd-analyze --user security kinherd-llm-<id>.service`. `kinherd-node gates -llm <id>` puts the kind, whether
   it was checked and the gaps in its proof record (`sandbox`, `sandboxChecked`, `sandboxMissing`).
 - **Limits.** Be clear about what this does not do:
-  - On Linux all of `/usr` (with `/usr/local`) and `/sys` are readable: installed software and kernel
-    information, not your files. A file you keep in `/usr/local` is visible. On macOS everything that is not
-    allowed above is denied.
+  - On Linux all of `/usr` (except `/usr/local`) and `/sys` are readable: installed software and kernel
+    information, not your files. On macOS everything that is not allowed above is denied.
   - The socket check is as good as its two sources: the node's `/proc/net/unix` (the host's network namespace),
     and the walk of the root's non-distribution parts. A socket another network namespace made inside `/usr`,
     or one root bound elsewhere and then renamed into `/usr` (`/proc/net/unix` keeps the old name), is in

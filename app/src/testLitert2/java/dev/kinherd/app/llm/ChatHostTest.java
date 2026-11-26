@@ -124,6 +124,28 @@ public class ChatHostTest {
         assertEquals(200, queued.get(5, TimeUnit.SECONDS).status);
     }
 
+    @Test public void aModelTheRevocationListNamesIsUnloadedAndRefused() throws Exception {
+        boolean[] listed = {false};
+        List<String> checked = Collections.synchronizedList(new ArrayList<>());
+        host = new ChatHost(List.of(pkg(ChatPackageTest.chat())), new ChatModels.Options(1, 18089, new File("/nope"), 60,
+                (id, v) -> { checked.add(id + " " + v); return listed[0]; }), log::add, (p, c) -> engine);
+        host.load();
+        host.awaitLoaded(5000);
+        assertEquals(200, host.run("gemma-4-e4b-it", HI).status);
+        listed[0] = true; // a newer list names it
+        ChatModels.Result r = host.run("gemma-4-e4b-it", HI);
+        assertEquals(503, r.status);
+        assertTrue(r.json, r.json.contains("revoked"));
+        assertEquals("revoked", host.models().getJSONObject(0).getString("state"));
+        long end = System.currentTimeMillis() + 5000;
+        while (!engine.closed && System.currentTimeMillis() < end) Thread.sleep(5);
+        assertTrue("the engine is unloaded", engine.closed);
+        listed[0] = false;
+        assertEquals("stays refused until a restart", 503, host.run("gemma-4-e4b-it", HI).status);
+        assertEquals(1, engine.requests.size());
+        assertEquals("gemma-4-e4b-it 1", checked.get(0));
+    }
+
     @Test public void aTooLongAnswerIsCancelledWith504() throws Exception {
         host(1, 1, (p, c) -> engine);
         engine.gate = new CountDownLatch(1);

@@ -39,9 +39,17 @@ public interface ChatModels {
         /** App-private directory for the endpoint's bearer token file. */
         public final File privateDir;
         public final int timeoutSeconds;
+        /**
+         * (id, version) → true when the node's current revocation list names the package (checked before every job; a
+         * revoked model is unloaded), or null without a list.
+         */
+        public final java.util.function.BiPredicate<String, String> revoked;
 
-        public Options(int queueSize, int endpointPort, File privateDir, int timeoutSeconds) {
+        public Options(int queueSize, int endpointPort, File privateDir, int timeoutSeconds) { this(queueSize, endpointPort, privateDir, timeoutSeconds, null); }
+
+        public Options(int queueSize, int endpointPort, File privateDir, int timeoutSeconds, java.util.function.BiPredicate<String, String> revoked) {
             this.queueSize = queueSize; this.endpointPort = endpointPort; this.privateDir = privateDir; this.timeoutSeconds = timeoutSeconds;
+            this.revoked = revoked;
         }
     }
 
@@ -49,6 +57,9 @@ public interface ChatModels {
 
     /** True when {@code id} is one of these chat models. */
     boolean has(String id);
+
+    /** The installed version of chat model {@code id}, or null. */
+    String version(String id);
 
     /** The models' hello / heartbeat entries ({@code task: "chat"}, backend, state). */
     JSONArray models();

@@ -77,6 +77,8 @@ json diff_to_delta(const common_chat_msg_diff & diff) {
     return delta;
 }
 
+constexpr int kMaxDepth = 32;
+
 bool abort_cb(void * data) { return static_cast<const ChatEngine *>(data)->cancelled(); }
 
 } // namespace
@@ -184,8 +186,18 @@ std::string ChatEngine::complete(const std::string & request_json, const ChunkSi
     if (cancelled()) throw EngineError(499, "cancelled", "cancelled"); // cancelled before it got here
     const auto t_start = std::chrono::steady_clock::now();
 
+    // Strict JSON only, and at most kMaxDepth levels: deeper documents are refused while parsing, before anything
+    // recursive (dump, the chat template) sees them. The Java side checks the same bound first.
     json body;
-    try { body = json::parse(request_json); } catch (const std::exception &) {
+    try {
+        json::parser_callback_t depth_cap = [](int depth, json::parse_event_t, json &) {
+            if (depth > kMaxDepth) throw EngineError(400, "bad_request", "body: JSON nested deeper than " + std::to_string(kMaxDepth) + " levels");
+            return true;
+        };
+        body = json::parse(request_json, depth_cap);
+    } catch (const EngineError &) {
+        throw;
+    } catch (const std::exception &) {
         throw EngineError(400, "bad_request", "body is not valid JSON");
     }
     if (!body.is_object()) throw EngineError(400, "bad_request", "body must be a JSON object");

@@ -94,6 +94,12 @@ public class ChatRequestTest {
         bad("{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"x\":" + "[".repeat(100000) + "}", "nested deeper");
         // brackets inside strings do not count
         map("{\"messages\":[{\"role\":\"user\",\"content\":\"" + "[{".repeat(100) + "\\\"]\"}]}", 64);
+        // single quotes hide the nesting from a byte scan that only knows '"'; the parsed tree still counts it
+        String sq = "{'messages':[{'role':'user','content':'\"'}],'x':" + "[".repeat(40) + "]".repeat(40) + "}";
+        assertTrue("the byte scan alone is fooled", ChatRequest.depth(sq.getBytes(StandardCharsets.UTF_8)) <= 32);
+        bad(sq, "nested deeper than 32");
+        bad("{messages:[{role:user,content:hi}],x:" + "{a:".repeat(40) + "1" + "}".repeat(40) + "}", "nested deeper than 32");
+        assertEquals(33, ChatRequest.treeDepth(new org.json.JSONArray("[".repeat(33) + "]".repeat(33))));
         String msg = "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],";
         bad(msg + "\"stop\":[\"a\",\"b\",\"c\",\"d\",\"e\"]}", "stop: at most 4 strings");
         bad(msg + "\"stop\":\"" + "x".repeat(257) + "\"}", "stop: at most 256 characters");

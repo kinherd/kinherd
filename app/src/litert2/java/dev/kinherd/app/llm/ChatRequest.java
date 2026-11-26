@@ -37,6 +37,10 @@ public final class ChatRequest {
         JSONObject in;
         try { in = new JSONObject(new String(body, StandardCharsets.UTF_8)); }
         catch (JSONException e) { throw bad("body must be a JSON object"); }
+        catch (StackOverflowError e) { throw bad("body: JSON nested too deeply"); }
+        // org.json also reads single-quoted and unquoted text, which the byte scan above cannot follow: the parsed tree
+        // decides (the engine gets it re-serialised as strict JSON of the same depth)
+        if (treeDepth(in) > MAX_DEPTH) throw bad("body: JSON nested deeper than " + MAX_DEPTH + " levels");
         JSONObject out = new JSONObject();
         try {
             JSONArray msgs = in.optJSONArray("messages");
@@ -90,6 +94,30 @@ public final class ChatRequest {
             } else if (c == '"') str = true;
             else if (c == '{' || c == '[') { if (++d > max) max = d; }
             else if (c == '}' || c == ']') d--;
+        }
+        return max;
+    }
+
+    /** Depth of a parsed JSON value, walked without recursion. */
+    static int treeDepth(Object root) {
+        java.util.ArrayDeque<Object[]> todo = new java.util.ArrayDeque<>();
+        todo.push(new Object[]{root, 1});
+        int max = 0;
+        while (!todo.isEmpty()) {
+            Object[] e = todo.pop();
+            Object v = e[0];
+            int d = (Integer) e[1];
+            if (v instanceof JSONObject) {
+                max = Math.max(max, d);
+                if (d > MAX_DEPTH) return d;
+                JSONObject o = (JSONObject) v;
+                for (Iterator<String> it = o.keys(); it.hasNext(); ) todo.push(new Object[]{o.opt(it.next()), d + 1});
+            } else if (v instanceof JSONArray) {
+                max = Math.max(max, d);
+                if (d > MAX_DEPTH) return d;
+                JSONArray a = (JSONArray) v;
+                for (int i = 0; i < a.length(); i++) todo.push(new Object[]{a.opt(i), d + 1});
+            }
         }
         return max;
     }

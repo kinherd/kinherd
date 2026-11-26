@@ -38,6 +38,7 @@ public class ChatRoutingTest {
 
     final ChatModels fake = new ChatModels() {
         @Override public boolean has(String id) { return "gemma".equals(id); }
+        @Override public String version(String id) { return "1"; }
         @Override public JSONArray models() { return new JSONArray(); }
         @Override public Result run(String id, byte[] body) {
             runs.add(id + " " + new String(body, StandardCharsets.UTF_8));
@@ -80,6 +81,20 @@ public class ChatRoutingTest {
         assertEquals(411, api.hubRun("home-hub", "gemma", "application/json", new byte[0], null, false).status);
         assertEquals(413, api.hubRun("home-hub", "gemma", "application/json", new byte[101], null, false).status);
         assertTrue(runs.isEmpty());
+    }
+
+    @Test public void aRevokedChatPackageNeverRuns() throws Exception {
+        api.chat(fake);
+        List<String> asked = new ArrayList<>();
+        api.revocations((model, version, otherOwner) -> {
+            asked.add(model + " " + version);
+            return "gemma".equals(model) ? "model gemma is revoked by list serial 7" : null;
+        });
+        ApiResponse r = api.hubRun("home-hub", "gemma", "application/json", body("{\"messages\":[]}"), null, false);
+        assertEquals(503, r.status);
+        assertTrue(r.body, r.body.contains("revoked by list serial 7"));
+        assertEquals("the chat package's version is what the list is checked against", List.of("gemma 1"), asked);
+        assertTrue("the engine never saw it", runs.isEmpty());
     }
 
     @Test public void withoutTheEngineAChatModelIsUnknown() throws Exception {

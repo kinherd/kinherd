@@ -130,6 +130,21 @@ public final class ChatHost implements ChatModels {
 
     @Override public boolean has(String id) { return id != null && slots.containsKey(id); }
 
+    @Override public String version(String id) { Slot s = id == null ? null : slots.get(id); return s == null ? null : s.pkg.manifest.version; }
+
+    /** Unloads a model the revocation list names; it stays refused until the node restarts with a list that does not. */
+    private void revoke(Slot s) {
+        if ("revoked".equals(s.state)) return;
+        s.state = "revoked";
+        s.error = "revoked by the hub's revocation list";
+        log.line("chat model " + s.pkg.id() + " revoked: unloading");
+        loader.execute(() -> { // after the running request, if any
+            engineLock.acquireUninterruptibly();
+            try { Engine e = s.engine; s.engine = null; if (e != null) e.close(); }
+            finally { engineLock.release(); }
+        });
+    }
+
     @Override public JSONArray models() {
         JSONArray a = new JSONArray();
         try {
@@ -153,6 +168,8 @@ public final class ChatHost implements ChatModels {
     Result run(String id, byte[] body, boolean queue) {
         Slot s = slots.get(id);
         if (s == null) return error(404, "model_not_found", "no chat model \"" + id + "\" on this node", 0);
+        if (opts.revoked != null && opts.revoked.test(id, s.pkg.manifest.version)) revoke(s);
+        if ("revoked".equals(s.state)) return error(503, "unavailable", "chat model " + id + " is revoked", 60);
         if ("loading".equals(s.state)) return error(503, "unavailable", "chat model " + id + " is still loading", 5);
         if (s.engine == null) return error(503, "unavailable", "chat model " + id + " failed to load: " + s.error, 0);
         String req;
@@ -175,7 +192,7 @@ public final class ChatHost implements ChatModels {
         boolean[] timedOut = {false};
         ScheduledFuture<?> dog = watchdog.schedule(() -> { timedOut[0] = true; e.cancel(); }, opts.timeoutSeconds, TimeUnit.SECONDS);
         try {
-            if (closed || e != s.engine) return error(503, "unavailable", "chat engine closed", 0);
+            if (closed || e != s.engine || "revoked".equals(s.state)) return error(503, "unavailable", "chat engine closed", 0);
             String out = e.complete(req);
             return new Result(200, out, ChatRequest.usage(out), 0);
         } catch (LlamaException ex) {

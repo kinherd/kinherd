@@ -631,14 +631,17 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   of another owner is refused (403). A `run` with `contentType: application/json` goes to the engine and the
   `result` carries `usage` (`input_tokens`, `output_tokens`). No `chat-stream` yet: the hub turns the answer into
   server-sent events. One request at a time on the device; up to `queueSize` hub jobs wait, then 429 `busy`. An
-  answer may take up to 600 s, then 504 `timeout`.
+  answer may take up to 600 s, then 504 `timeout`. The revocation list applies as to any package
+  ([REVOCATION.md](REVOCATION.md)): every job is checked against it (with the chat package's manifest digest), and a
+  chat model the list names is refused (503) and unloaded until the node restarts with a list that does not name it.
 - **On-device endpoint** (for `kinherd-node gates` and local tests). OpenAI-style `GET /v1/models` and
   `POST /v1/chat/completions` on **127.0.0.1:8089 only** (`chatEndpointPort`), never on the LAN. Every request needs
   `Authorization: Bearer <token>`: a new random token **every time the endpoint starts**, in the app's private
   storage, `/data/data/dev.kinherd.app/files/chat-endpoint.token` (mode 0600, compared in constant time), so read it
   fresh in each session. If the port is taken (another app listens on it) the endpoint does not start, the token
   file is removed and the status screen and log say `chat endpoint: port 8089 in use`: do not send a token there.
-  Bodies at most 4 MiB, with a Content-Length; JSON nested at most 32 levels, at most 4 `stop` strings of 256
+  Bodies at most 4 MiB, with a Content-Length; JSON nested at most 32 levels (checked on the parsed document, and
+  again by the engine's own parser), at most 4 `stop` strings of 256
   characters, `response_format` at most 64 KiB, at most 128 `tools` in 256 KiB (else 400). At most 4 connections at
   once, one request each, whose headers and body must arrive within 10 s. One request at a time: while the engine
   answers anything else the endpoint says 503 `busy` (Retry-After: 1). `"stream": true` is answered as server-sent

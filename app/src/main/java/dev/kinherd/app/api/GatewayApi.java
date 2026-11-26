@@ -188,8 +188,11 @@ public final class GatewayApi {
 
     private ApiResponse revocationRefusal(String id, Boolean otherOwner) {
         RevocationGate g = revocations;
-        if (g == null || id == null || !sched.has(id)) return null;
-        String why = g.refuse(id, sched.pkg(id).manifest.version, otherOwner);
+        if (g == null || id == null) return null;
+        dev.kinherd.app.chat.ChatModels ch = chat;
+        String version = sched.has(id) ? sched.pkg(id).manifest.version : ch != null && ch.has(id) ? ch.version(id) : null;
+        if (version == null) return null;
+        String why = g.refuse(id, version, otherOwner);
         return why == null ? null : ApiError.UNAVAILABLE.response(why).header("Retry-After", "60");
     }
 
@@ -319,6 +322,8 @@ public final class GatewayApi {
     /** Chat models are announced without a package digest, so they serve their owner only (docs/LLM.md, Android). */
     private ApiResponse chatRun(Ctx x, dev.kinherd.app.chat.ChatModels ch, String id, String contentType, byte[] body, Boolean otherOwner) {
         x.model = id;
+        ApiResponse refused = revocationRefusal(id, otherOwner); // a revoked chat package never runs (docs/REVOCATION.md)
+        if (refused != null) return refused;
         if (!Boolean.FALSE.equals(otherOwner)) return ApiError.FORBIDDEN.response("chat models on this node serve their owner only");
         if (body == null || body.length == 0) return ApiError.LENGTH_REQUIRED.response("the job has no body");
         if (body.length > cfg.maxBodyBytes) return ApiError.PAYLOAD_TOO_LARGE.response("body larger than " + cfg.maxBodyBytes / (1024 * 1024) + " MB");

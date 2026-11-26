@@ -184,7 +184,10 @@ final class GatewayCore {
             if (t != null) notes.add("model " + e.getKey() + " tweaks " + t);
         }
 
-        dev.kinherd.app.chat.ChatModels chat = chatModels(cfg, pkgs, privateDir, log, notes); // takes the chat packages out of pkgs
+        Map<String, String> sums = new java.util.HashMap<>(); // manifest SHA-256 per model (chat packages too), for list entries that name one
+        for (Map.Entry<String, dev.kinherd.app.model.ModelPackage> e : pkgs.entrySet()) sums.put(e.getKey(), dev.kinherd.app.model.KeyQuarantine.manifestSha256(e.getValue().dir));
+        java.util.function.BiPredicate<String, String> revoked = revs == null ? null : (id, v) -> revs.revoked(id, v, sums.get(id));
+        dev.kinherd.app.chat.ChatModels chat = chatModels(cfg, pkgs, privateDir, log, notes, revoked); // takes the chat packages out of pkgs
         ModelScheduler sched = new ModelScheduler(pkgs, new RunnerSelector(factory),
                 new ModelScheduler.Options(cfg.queueSize, cfg.idleUnloadMs, cfg.memoryBudgetMB), Clock.SYSTEM, release,
                 (id, msg) -> log.line("model " + id + " " + msg));
@@ -206,8 +209,6 @@ final class GatewayCore {
                         cfg.rateLimitPerMinute, cfg.role),
                 cfg.tokens, new RateLimiter(Clock.SYSTEM), sched, decoder, metrics, AuditLog.file(filesDir, cfg.auditMaxBytes),
                 Clock.SYSTEM, scan.rejected, hub ? new GatewayApi.Peering(peers, transport, encoder, discovered::json) : GatewayApi.Peering.NONE);
-        Map<String, String> sums = new java.util.HashMap<>(); // manifest SHA-256 per model, for list entries that name one
-        for (Map.Entry<String, dev.kinherd.app.model.ModelPackage> e : pkgs.entrySet()) sums.put(e.getKey(), dev.kinherd.app.model.KeyQuarantine.manifestSha256(e.getValue().dir));
         if (revs != null) api.revocations((model, version, otherOwner) -> {
             if (revs.revoked(model, version, sums.get(model))) return "model " + model + " is revoked by list serial " + revs.list().serial;
             String why = !Boolean.FALSE.equals(otherOwner) ? revs.otherOwnersRefused(cfg.trustedPublishers, System.currentTimeMillis(), cfg.revocationMaxAgeMs) : null;
@@ -496,6 +497,12 @@ final class GatewayCore {
      */
     static dev.kinherd.app.chat.ChatModels chatModels(GatewayConfig cfg, Map<String, dev.kinherd.app.model.ModelPackage> pkgs, File privateDir,
                                                       GatewayLog log, List<String> notes) {
+        return chatModels(cfg, pkgs, privateDir, log, notes, null);
+    }
+
+    /** As above; {@code revoked} (id, version) says whether the current revocation list names a package. */
+    static dev.kinherd.app.chat.ChatModels chatModels(GatewayConfig cfg, Map<String, dev.kinherd.app.model.ModelPackage> pkgs, File privateDir,
+                                                      GatewayLog log, List<String> notes, java.util.function.BiPredicate<String, String> revoked) {
         List<dev.kinherd.app.model.ModelPackage> chats = new ArrayList<>();
         for (java.util.Iterator<dev.kinherd.app.model.ModelPackage> it = pkgs.values().iterator(); it.hasNext(); ) {
             dev.kinherd.app.model.ModelPackage p = it.next();
@@ -510,7 +517,7 @@ final class GatewayCore {
             return null;
         }
         dev.kinherd.app.chat.ChatModels c = dev.kinherd.app.chat.ChatModels.create(chats,
-                new dev.kinherd.app.chat.ChatModels.Options(cfg.queueSize, cfg.chatEndpointPort, privateDir, CHAT_TIMEOUT_SECONDS), log::line);
+                new dev.kinherd.app.chat.ChatModels.Options(cfg.queueSize, cfg.chatEndpointPort, privateDir, CHAT_TIMEOUT_SECONDS, revoked), log::line);
         if (c == null) notes.add("\"chatEngine\": this build has no chat runtime (phone build only)");
         else if (c.endpointProblem() != null) notes.add("chat engine: on (" + chats.size() + " model(s)); " + c.endpointProblem());
         else notes.add("chat engine: on (" + chats.size() + " model(s); on-device endpoint 127.0.0.1:" + cfg.chatEndpointPort + ")");

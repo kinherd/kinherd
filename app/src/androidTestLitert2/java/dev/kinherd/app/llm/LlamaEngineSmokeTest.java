@@ -112,6 +112,16 @@ public class LlamaEngineSmokeTest {
         }
     }
 
+    @Test public void deepJsonIsRefusedInNativeCodeToo() throws Exception {
+        // straight to the engine, past the Java checks: the depth-capped parser refuses it, the process survives
+        try (LlamaEngine e = open()) {
+            String deep = "{\"messages\":" + "[".repeat(200_000) + "]".repeat(200_000) + "}";
+            try { e.complete(deep, null); fail("accepted"); }
+            catch (LlamaException ex) { assertEquals(400, ex.status); assertTrue(ex.getMessage(), ex.getMessage().contains("nested deeper")); }
+            assertEquals("chat.completion", new JSONObject(e.complete(body(4), null)).getString("object"));
+        }
+    }
+
     @Test public void sinkCanCancel() throws Exception {
         try (LlamaEngine e = open()) {
             int[] n = {0};

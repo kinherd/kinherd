@@ -80,12 +80,20 @@ type Server struct {
 	helper    bool     // llama-server runs through the start helper
 	leftover  string   // a previous node's llama-server that still runs and is not stopped (stopLeftover)
 	gen       int      // the engine generation: one per start of llama-server
-	// checkPending: a sandbox check of this model is stuck (a hung file system); no other starts meanwhile, for
-	// any of its engines
-	checkPending atomic.Bool
-	landlock     string // what the start helper reported about Landlock (LandlockYes/LandlockNo line)
-	sbox         *SandboxStatus
+	// checkPending: a sandbox check of this model has not returned yet (it may be stuck on a hung file system);
+	// while it is set no new sandbox check starts, for any engine of this model. pendingWarned: the log said so
+	// once for that check.
+	checkPending, pendingWarned atomic.Bool
+	landlock                    string // what the start helper reported about Landlock (LandlockYes/LandlockNo line)
+	sbox                        *SandboxStatus
 }
+
+// pinCheckHook runs before the running pin checks; tests make it hang. noAnswerGrace is added to twice the check
+// deadline before running checks that do not answer make the model owner-only (tests shorten it).
+var (
+	pinCheckHook  func()
+	noAnswerGrace = 90 * time.Second
+)
 
 // planHook runs at the start of planning; tests make it hang.
 var planHook func()
@@ -726,7 +734,9 @@ func (s *Server) process(ctx context.Context) error {
 		type result struct{ ok, bad, failed []string }
 		if s.checkPending.Load() { // at most one stuck check per model for the node's life: no second one meanwhile
 			m := "the previous check of the running sandbox is still pending (a hung file system?)"
-			s.Log.Warn("sandbox check skipped: the previous one is still pending", "hint", "a hung file system")
+			if s.pendingWarned.CompareAndSwap(false, true) { // once per stuck check, not every recheck
+				s.Log.Warn("sandbox check skipped: the previous one is still pending", "hint", "a hung file system")
+			}
 			st := sb.status
 			st.Checked, st.Failed, st.Missing = true, []string{m}, append([]string{m}, st.Missing...)
 			s.set(func() {
@@ -741,6 +751,7 @@ func (s *Server) process(ctx context.Context) error {
 		}
 		res := make(chan result, 1)
 		s.checkPending.Store(true)
+		s.pendingWarned.Store(false)
 		// a hung file system (NFS, FUSE) must not stop the checks: a deadline; a late answer only fills res (buffered),
 		// which nothing reads any more, so this goroutine is not waited for
 		go func() {
@@ -849,6 +860,9 @@ func (s *Server) process(ctx context.Context) error {
 					return
 				}
 			}
+			if pinCheckHook != nil {
+				pinCheckHook()
+			}
 			err := Changed(watch)
 			if err == nil {
 				if pid := findPID(cctx); pid > 0 {
@@ -879,7 +893,7 @@ func (s *Server) process(ctx context.Context) error {
 		_, changed := s.watch()
 		select {
 		case <-pinT.C:
-			if checking && time.Since(checkStarted) > 2*checkTimeout+90*time.Second && !noAnswer { // never answered
+			if checking && time.Since(checkStarted) > 2*checkTimeout+noAnswerGrace && !noAnswer { // this check never answered
 				noAnswer = true // owner only from now (no restart: a hung file system would loop)
 				m := "the running checks of llama-server do not answer (a hung file system?)"
 				s.Log.Warn(m)
@@ -891,15 +905,17 @@ func (s *Server) process(ctx context.Context) error {
 					}
 				})
 				if s.sandboxMode() == SandboxRequire {
+					err := refused("llm %s: sandbox \"require\", but %s", s.ID, m)
+					s.set(func() { s.state, s.err = StateError, err.Error() }) // at once: process waits for the stuck check a while
 					halt()
-					return refused("llm %s: sandbox \"require\", but %s", s.ID, m)
+					return err
 				}
 			}
 			if loaded {
 				startCheck()
 			}
 		case err := <-checkDone:
-			checking = false
+			checking, noAnswer = false, false // the next check that does not answer is flagged again
 			var re *RefusedError
 			var rs *restartError
 			switch {

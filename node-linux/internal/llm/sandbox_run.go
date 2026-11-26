@@ -1383,7 +1383,8 @@ func wholeLoaderDirs(p sandboxPlan, extra []string) []string {
 
 // boundPaths are all the paths a plan binds into llama-server's root.
 func boundPaths(p sandboxPlan) []string {
-	return append(append(append(append(append(slices.Clone(p.Root), p.ReadFiles...), p.ReadDirs...), p.Write...), p.Devices...), p.Dir, p.Bin, p.Helper)
+	// not p.Dir or p.Bin: the directory is only a mount point's parent, the binary is in ReadFiles
+	return append(append(append(append(slices.Clone(p.Root), p.ReadFiles...), p.ReadDirs...), p.Write...), p.Devices...)
 }
 
 // usrLocalExtra are the entries below root/usr/local that are neither a bound path (in root) nor a directory on

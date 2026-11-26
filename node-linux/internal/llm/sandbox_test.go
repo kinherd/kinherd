@@ -1085,13 +1085,19 @@ func TestDialEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	go func() {
+	go func() { // kept open: the peer is asked after the connection is made
+		var open []net.Conn
+		defer func() {
+			for _, c := range open {
+				c.Close()
+			}
+		}()
 		for {
 			c, err := l.Accept()
 			if err != nil {
 				return
 			}
-			c.Close()
+			open = append(open, c)
 		}
 	}()
 	dl := &net.Dialer{Timeout: 2 * time.Second}
@@ -1878,4 +1884,69 @@ func TestMountInfoParsing(t *testing.T) {
 	if _, err := mountPointsBelow("/data"); err == nil {
 		t.Fatal("an unreadable mount table passed")
 	}
+}
+
+// A file in /usr/local/bin next to a cmake-installed llama-server (the binary's directory is not bound whole) is
+// found, should /usr/local not be empty.
+func TestUsrLocalBinNeighbour(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "usr/local/bin"), 0o700)
+	writeFile(t, filepath.Join(root, "usr/local/bin/llama-server"), "x")
+	writeFile(t, filepath.Join(root, "usr/local/bin/other-tool"), "x")
+	p := sandboxPlan{Bin: "/usr/local/bin/llama-server", Dir: "/usr/local/bin", Helper: "/usr/local/bin/kinherd-node",
+		ReadFiles: []string{"/usr/local/bin/llama-server"}, Root: []string{"/usr"}}
+	if got, _ := usrLocalExtra(root, boundPaths(p)); !slices.Equal(got, []string{"/usr/local/bin/other-tool"}) {
+		t.Fatalf("%v", got)
+	}
+}
+
+// A flapping mount: running checks hang (owner only), recover (other owners again), hang again (owner only
+// again); under "require" a hang stops the model.
+func TestFlappingChecks(t *testing.T) {
+	oldStart, oldChecks, oldVerify, oldTimeout, oldGrace, oldHook := startSandbox, checksRunning, verifyRunning, checkTimeout, noAnswerGrace, pinCheckHook
+	defer func() {
+		startSandbox, checksRunning, verifyRunning, checkTimeout, noAnswerGrace, pinCheckHook = oldStart, oldChecks, oldVerify, oldTimeout, oldGrace, oldHook
+	}()
+	startSandbox, checksRunning, checkTimeout, noAnswerGrace = fakeSandbox, func(*sandboxed) bool { return true }, 20*time.Millisecond, 20*time.Millisecond
+	verifyRunning = func(int, SandboxStatus, sandboxPlan, []string) ([]string, []string, []string) { return nil, nil, nil }
+	var hang atomic.Bool
+	pinCheckHook = func() {
+		for hang.Load() {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	waitFor := func(s *Server, what string, ok func(Status) bool) {
+		t.Helper()
+		for i := 0; i < 400; i++ {
+			if ok(s.Status()) {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("%s: %+v", what, s.Status())
+	}
+	d := t.TempDir()
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
+	s.PinRecheck = 20 * time.Millisecond
+	waitFor(s, "loaded, shared", func(st Status) bool { return st.State == StateLoaded && st.OwnerOnly == "" })
+	hang.Store(true)
+	waitFor(s, "first hang: owner only", func(st Status) bool { return strings.Contains(st.OwnerOnly, "do not answer") })
+	hang.Store(false)
+	waitFor(s, "recovered: shared", func(st Status) bool { return st.OwnerOnly == "" })
+	hang.Store(true)
+	waitFor(s, "second hang: owner only again", func(st Status) bool { return strings.Contains(st.OwnerOnly, "do not answer") })
+	if st := s.Status(); st.Restarts != 0 || st.State != StateLoaded {
+		t.Fatalf("auto restarted or stopped: %+v", st)
+	}
+	hang.Store(false)
+	cancel()
+
+	s, cancel = startFake(t, Config{ID: "m", Model: model, Sandbox: SandboxRequire}, filepath.Join(d, "state", PinFileName))
+	defer cancel()
+	s.PinRecheck = 20 * time.Millisecond
+	waitFor(s, "require loaded", func(st Status) bool { return st.State == StateLoaded })
+	hang.Store(true)
+	defer hang.Store(false)
+	waitFor(s, "require: a hang stops it", func(st Status) bool { return st.State == StateError && strings.Contains(st.Error, "do not answer") })
 }

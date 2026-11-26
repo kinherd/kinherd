@@ -172,7 +172,7 @@ func TestLinkSealedAliasBinding(t *testing.T) {
 	go l.Run(ctx)
 	c := <-h.conns
 	hello := readJSON(t, c)
-	if fs, _ := hello["features"].([]any); len(fs) == 0 || fs[len(fs)-1] != FeatureSealAlias {
+	if fs, _ := hello["features"].([]any); len(fs) < 2 || fs[len(fs)-2] != FeatureSealAlias || fs[len(fs)-1] != FeatureRevocations {
 		t.Fatalf("hello features %v", hello["features"])
 	}
 	raw, _ := json.Marshal(hello["jobKey"])
@@ -245,7 +245,7 @@ func TestLinkPerBuyerKeys(t *testing.T) {
 	go l.Run(ctx)
 	c := <-h.conns
 	hello := readJSON(t, c)
-	if fs, _ := hello["features"].([]any); len(fs) < 2 || fs[len(fs)-2] != FeatureSealAlias || fs[len(fs)-1] != FeaturePerBuyerKeys {
+	if fs, _ := hello["features"].([]any); len(fs) < 3 || fs[len(fs)-3] != FeatureSealAlias || fs[len(fs)-2] != FeaturePerBuyerKeys || fs[len(fs)-1] != FeatureRevocations {
 		t.Fatalf("hello features %v", hello["features"])
 	}
 	write(t, c, map[string]any{"type": "welcome", "hub": "test-hub", "heartbeatSec": 30, "node": "alice.box", "sealAlias": "dev-abcdefghijklmnop"})

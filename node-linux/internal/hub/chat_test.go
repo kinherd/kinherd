@@ -43,7 +43,7 @@ func TestLinkChatStreamAndCancel(t *testing.T) {
 	go l.Run(ctx)
 	c := <-h.conns
 	hello := readJSON(t, c)
-	if f, _ := hello["features"].([]any); len(f) != 2 || f[0] != FeatureChatStream || f[1] != FeatureCancel {
+	if f, _ := hello["features"].([]any); len(f) != 3 || f[0] != FeatureChatStream || f[1] != FeatureCancel || f[2] != FeatureRevocations {
 		t.Fatalf("features %v", hello["features"])
 	}
 	write(t, c, map[string]any{"type": "welcome", "hub": "h", "heartbeatSec": 30})

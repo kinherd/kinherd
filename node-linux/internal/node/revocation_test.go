@@ -94,7 +94,7 @@ func (e *revEnv) start(t *testing.T) *Node {
 }
 
 func run(n *Node, model string, other bool) (int, string) {
-	st, body, _ := n.Run(hub.WithOtherOwner(context.Background(), other), model, "image/jpeg", []byte{1})
+	st, body, _ := n.Run(hub.WithOtherOwner(context.Background(), &other), model, "image/jpeg", []byte{1})
 	return st, string(body)
 }
 
@@ -241,6 +241,35 @@ func TestRevocationMaxAgeStopsOtherOwnersOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	blocked(true, "signer removed")
+	if err := n.Keys.Replace([]trust.Key{pubKey(e.a), pubKey(e.c)}); err != nil {
+		t.Fatal(err)
+	}
+	blocked(false, "signer back")
+	// a confirmation in the future (clock moved back, edited file) does not count
+	n.rev.file.CheckedAt = now.Add(time.Hour)
+	blocked(true, "confirmed in the future")
+	// a run frame without "otherOwner" counts as another owner's while the rule refuses them
+	if st, b, _ := n.Run(context.Background(), "pkg-a", "image/jpeg", []byte{1}); st != 503 || !strings.Contains(string(b), "other owners") {
+		t.Fatalf("missing otherOwner: %d %s", st, b)
+	}
+}
+
+// A list whose serial jumps more than RevMaxStep above the held one is refused; a node without a list takes any.
+func TestRevocationSerialStepIsCapped(t *testing.T) {
+	e := newRevEnv(t)
+	now := time.Now()
+	week := now.Add(7 * 24 * time.Hour)
+	if _, err := e.n.acceptRevocations(revList(t, e.a, 5000, now, week, nil, nil), now); err != nil {
+		t.Fatalf("first list, any serial: %v", err)
+	}
+	for _, s := range []int64{1 << 53, 6001} {
+		if _, err := e.n.acceptRevocations(revList(t, e.a, s, now, week, nil, nil), now); !errors.Is(err, trust.ErrRevInvalid) {
+			t.Fatalf("serial %d: %v", s, err)
+		}
+	}
+	if _, err := e.n.acceptRevocations(revList(t, e.a, 6000, now, week, nil, nil), now); err != nil {
+		t.Fatalf("6000: %v", err)
+	}
 }
 
 // The node asks GET /v1/revocations itself (after a welcome and every few minutes) with its node token.

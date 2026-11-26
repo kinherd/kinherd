@@ -40,6 +40,8 @@ const (
 	// pseudonym, and opens a sealed run that carries "buyer" with that buyer's keys, bound to the run's "alias"
 	// (docs/E2E.md §3, "Per-buyer keys").
 	FeaturePerBuyerKeys = "per-buyer-keys"
+	// FeatureRevocations: the node applies signed revocation lists and their max-age rule (docs/REVOCATION.md).
+	FeatureRevocations = "revocations"
 )
 
 // Sealed-run bindings (Run.Bind).
@@ -188,18 +190,25 @@ type Run struct {
 	Buyer string `json:"buyer,omitempty"`
 	Alias string `json:"alias,omitempty"`
 	// OtherOwner: the job comes from another owner (market, groups, credits; docs/REVOCATION.md).
-	OtherOwner bool `json:"otherOwner,omitempty"`
+	// A hub that publishes lists always sends it; a node with a list treats a missing field as true.
+	OtherOwner *bool `json:"otherOwner,omitempty"`
 }
 
 type otherOwnerKey struct{}
 
-// WithOtherOwner marks ctx as a job from another owner than the node's (the run frame's "otherOwner").
-func WithOtherOwner(ctx context.Context, other bool) context.Context {
+// WithOtherOwner marks ctx with the run frame's "otherOwner" (nil: the frame did not say).
+func WithOtherOwner(ctx context.Context, other *bool) context.Context {
 	return context.WithValue(ctx, otherOwnerKey{}, other)
 }
 
-// OtherOwner reports whether the job ctx belongs to is for another owner.
-func OtherOwner(ctx context.Context) bool { v, _ := ctx.Value(otherOwnerKey{}).(bool); return v }
+// OtherOwner reports whether the job ctx belongs to is for another owner; known is false when nobody said.
+func OtherOwner(ctx context.Context) (other, known bool) {
+	v, _ := ctx.Value(otherOwnerKey{}).(*bool)
+	if v == nil {
+		return false, false
+	}
+	return *v, true
+}
 
 // Revocations is the hub's revocations frame: the current signed list (null when it has none).
 type Revocations struct {

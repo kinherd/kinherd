@@ -407,6 +407,7 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 			hello.Features = append(hello.Features, FeaturePerBuyerKeys)
 		}
 	}
+	hello.Features = append(hello.Features, FeatureRevocations) // the node applies signed revocation lists
 	if l.Probe != nil {
 		hello.Probe = l.Probe()
 	}

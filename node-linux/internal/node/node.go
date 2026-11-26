@@ -516,8 +516,9 @@ func (n *Node) SetDecision(d guest.Decision) {
 	n.mu.Lock()
 	n.decision = d
 	n.mu.Unlock()
-	for _, l := range n.llms { // a paused node gives the model's memory back unless told to keep it
-		l.SetActive(d.Serving || l.KeepLoadedWhenPaused)
+	rl := n.revList()
+	for _, l := range n.llms { // a paused node gives the model's memory back unless told to keep it; a revoked one stays off
+		l.SetActive((d.Serving || l.KeepLoadedWhenPaused) && !rl.PackageRevoked(l.ID, llmVersion(l.Version), ""))
 	}
 	if n.serving.Swap(d.Serving) != d.Serving {
 		if d.Serving {

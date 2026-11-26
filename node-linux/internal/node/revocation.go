@@ -32,6 +32,9 @@ import (
 // (the run frame's "otherOwner") while the list is missing, expired, no longer signed by a trusted key, or not
 // confirmed by the hub for longer than revocationMaxAgeHours. Own-owner jobs keep running; status says why.
 
+// RevMaxStep is the largest serial jump a node takes from the list it holds (docs/REVOCATION.md).
+const RevMaxStep = 1000
+
 // revFile is <state>/revocations.json.
 type revFile struct {
 	PairedAt     string          `json:"pairedAt"`               // the pairing it belongs to
@@ -128,6 +131,9 @@ func (n *Node) sharedBlocked(now time.Time) string {
 	if l.Expired(now) {
 		return fmt.Sprintf("revocation list serial %d expired at %s", l.Serial, l.NotAfter.Format(time.RFC3339))
 	}
+	if f.CheckedAt.After(now.Add(trust.ClockSkew)) { // a clock moved back, or an edited file: not a confirmation
+		return fmt.Sprintf("revocation list serial %d was confirmed in the future (%s): check the clock", l.Serial, f.CheckedAt.Format(time.RFC3339))
+	}
 	if age, max := now.Sub(f.CheckedAt), n.Settings.RevocationMaxAge(); age > max {
 		return fmt.Sprintf("revocation list serial %d not confirmed by the hub for %s (max age %s)", l.Serial, age.Round(time.Minute), max)
 	}
@@ -185,15 +191,17 @@ func (n *Node) acceptRevocations(raw json.RawMessage, now time.Time) (bool, erro
 	canon, _ := trust.Canonical(l.Doc)
 	n.rev.mu.Lock()
 	defer n.rev.mu.Unlock()
-	cur := n.rev.file
-	if cur.PairedAt != n.pairedAt() {
-		cur = revFile{PairedAt: n.pairedAt(), HubPublishes: cur.HubPublishes && cur.PairedAt == n.pairedAt()}
+	cur, held := n.rev.file, n.rev.list
+	if cur.PairedAt != n.pairedAt() { // another pairing's list counts for nothing here
+		cur, held = revFile{PairedAt: n.pairedAt()}, nil
 	}
 	switch {
+	case cur.Serial > 0 && l.Serial > cur.Serial+RevMaxStep:
+		return false, fmt.Errorf("%w: serial %d jumps more than %d above %d", trust.ErrRevInvalid, l.Serial, RevMaxStep, cur.Serial)
 	case l.Serial < cur.Serial:
 		return false, fmt.Errorf("%w: serial %d, this node has %d", trust.ErrRevStale, l.Serial, cur.Serial)
-	case l.Serial == cur.Serial && n.rev.list != nil:
-		old, _ := trust.Canonical(n.rev.list.Doc)
+	case l.Serial == cur.Serial && held != nil:
+		old, _ := trust.Canonical(held.Doc)
 		if !bytes.Equal(old, canon) {
 			return false, fmt.Errorf("%w: a different list with serial %d", trust.ErrRevStale, l.Serial)
 		}
@@ -338,7 +346,8 @@ func (n *Node) enforceRevocationsLocked() []pkg.Quarantined {
 	n.dropRevokedRecipe(l, moved)
 	for _, c := range n.llms {
 		if l.PackageRevoked(c.ID, llmVersion(c.Version), "") {
-			n.Log.Warn("chat model no longer offered: "+reason, "model", c.ID)
+			c.SetActive(false) // llama-server stops and gives its memory back; SetDecision keeps it off
+			n.Log.Warn("chat model stopped: "+reason, "model", c.ID)
 		}
 	}
 	if n.link != nil {
@@ -383,7 +392,7 @@ func (n *Node) dropRevokedRecipe(l *trust.RevList, moved []pkg.Quarantined) {
 
 // otherOwnerBlocked: the job in ctx is for another owner and the max-age rule refuses it now ("" otherwise).
 func (n *Node) otherOwnerBlocked(ctx context.Context) string {
-	if !hub.OtherOwner(ctx) {
+	if other, known := hub.OtherOwner(ctx); known && !other { // unknown counts as another owner (fail closed)
 		return ""
 	}
 	if why := n.sharedBlocked(time.Now()); why != "" {

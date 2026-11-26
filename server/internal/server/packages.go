@@ -35,9 +35,7 @@ func (s *Server) pkgJSON(p *packages.Package) packageJSON {
 		u[f.Name] = "/v1/packages/" + p.ID + "/" + url.PathEscape(p.Version) + "/" + f.Name
 	}
 	j := packageJSON{Package: p, URLs: u, Revoked: !s.packageTrusted(p)}
-	if s.packageRevoked(p) {
-		j.RevokedBy = s.revList().Serial
-	}
+	j.RevokedBy = s.packageRevokedBy(p)
 	return j
 }
 
@@ -111,8 +109,8 @@ func (s *Server) packagesAPI(w http.ResponseWriter, r *http.Request, kind string
 		apierr.Write(w, apierr.Forbidden, "package "+id+" "+version+" is not signed by a publisher key this hub trusts ("+kid+")")
 		return
 	}
-	if s.packageRevoked(p) { // revocations.go
-		apierr.Write(w, apierr.Forbidden, fmt.Sprintf("package %s %s is revoked by revocation list %d", id, version, s.revList().Serial))
+	if n := s.packageRevokedBy(p); n > 0 { // revocations.go
+		apierr.Write(w, apierr.Forbidden, fmt.Sprintf("package %s %s is revoked by revocation list %d", id, version, n))
 		return
 	}
 	fh, f, err := st.Open(id, version, parts[2])

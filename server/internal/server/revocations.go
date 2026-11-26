@@ -37,6 +37,9 @@ type revocationState struct {
 	signer    string
 	published bool   // a list was ever stored (or the store could not be read)
 	problem   string // why there is no effective list although lists were published
+	// sticky is the newest stored list when it is newer than the list in force (its signer was removed since it was
+	// stored, after a check at upload): its entries stay enforced until a fresh list is uploaded.
+	sticky *revocation.List
 }
 
 // refreshRevocations picks the effective list again (after an upload or a trust change).
@@ -53,7 +56,12 @@ func (s *Server) refreshRevocations() {
 		return
 	}
 	s.revs.published = len(rows) > 0
-	s.revs.list, s.revs.signer, s.revs.problem = nil, "", ""
+	s.revs.list, s.revs.signer, s.revs.problem, s.revs.sticky = nil, "", "", nil
+	if len(rows) > 0 { // checked when it was uploaded: removing its signer later must not un-revoke anything
+		if top, err := revocation.Parse([]byte(rows[0].Doc)); err == nil {
+			s.revs.sticky = top
+		}
+	}
 	for _, row := range rows {
 		l, err := revocation.Parse([]byte(row.Doc))
 		if err != nil {
@@ -67,6 +75,12 @@ func (s *Server) refreshRevocations() {
 		}
 		s.revs.list, s.revs.signer = l, kid
 		break
+	}
+	if s.revs.sticky != nil && s.revs.list != nil && s.revs.list.Serial >= s.revs.sticky.Serial {
+		s.revs.sticky = nil
+	}
+	if s.revs.sticky != nil {
+		slog.Warn("the newest revocation list is signed by a removed key; its entries stay enforced until a fresh list is uploaded", "serial", s.revs.sticky.Serial)
 	}
 	if s.revs.published && s.revs.list == nil {
 		s.revs.problem = "no stored revocation list is signed by a publisher key this hub trusts now"
@@ -103,9 +117,32 @@ func (s *Server) revocationsStale(now time.Time) string {
 	return ""
 }
 
-// modelRevoked: a node's model the effective list names (nodes.Manager.Blocked).
+// enforced is the list in force and, when newer, the newest stored list (sticky): what both name is revoked.
+func (s *Server) enforced() []*revocation.List {
+	s.revs.mu.RLock()
+	defer s.revs.mu.RUnlock()
+	var out []*revocation.List
+	for _, l := range []*revocation.List{s.revs.list, s.revs.sticky} {
+		if l != nil {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// revokedBy is the serial of a list that names this package (0: none).
+func (s *Server) revokedBy(id, version, sha string) int64 {
+	for _, l := range s.enforced() {
+		if l.PackageRevoked(id, version, sha) {
+			return l.Serial
+		}
+	}
+	return 0
+}
+
+// modelRevoked: a node's model the enforced lists name (nodes.Manager.Blocked).
 func (s *Server) modelRevoked(mo protocol.Model) bool {
-	return s.revList().PackageRevoked(mo.ID, mo.Version, mo.ManifestSHA256)
+	return s.revokedBy(mo.ID, mo.Version, mo.ManifestSHA256) > 0
 }
 
 func storedManifestSum(p *packages.Package) string {
@@ -113,14 +150,21 @@ func storedManifestSum(p *packages.Package) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// packageRevoked: a stored package the effective list names.
-func (s *Server) packageRevoked(p *packages.Package) bool {
-	return s.revList().PackageRevoked(p.ID, p.Version, storedManifestSum(p))
+// packageRevoked: a stored package the enforced lists name.
+func (s *Server) packageRevoked(p *packages.Package) bool { return s.packageRevokedBy(p) > 0 }
+
+func (s *Server) packageRevokedBy(p *packages.Package) int64 {
+	return s.revokedBy(p.ID, p.Version, storedManifestSum(p))
 }
 
-// recipeRevoked: a recipe version the effective list names.
+// recipeRevoked: a recipe version the enforced lists name.
 func (s *Server) recipeRevoked(id string, version int) bool {
-	return s.revList().RecipeRevoked(id, int64(version))
+	for _, l := range s.enforced() {
+		if l.RecipeRevoked(id, int64(version)) {
+			return true
+		}
+	}
+	return false
 }
 
 // otherOwnerFn tells, for a node's key id, whether it belongs to another owner than the caller (the run frame's
@@ -177,6 +221,17 @@ func (s *Server) addRevocationList(body []byte) (*revocation.List, string, int, 
 	if err != nil {
 		return nil, kid, 0, err
 	}
+	top, err := s.st.RevocationLists(1)
+	if err != nil {
+		return nil, kid, 0, err
+	}
+	var cur int64
+	if len(top) > 0 {
+		cur = top[0].Serial
+	}
+	if l.Serial > cur+revocation.MaxStep {
+		return nil, kid, 0, fmt.Errorf("%w: serial %d jumps more than %d above the stored %d", revocation.ErrInvalid, l.Serial, revocation.MaxStep, cur)
+	}
 	if err := s.st.AddRevocationList(store.RevocationList{Serial: l.Serial, Doc: string(l.Canonical()), Signer: kid, NotAfter: l.NotAfter}); err != nil {
 		return nil, kid, 0, err
 	}
@@ -212,7 +267,7 @@ func (s *Server) adminRevocations(w http.ResponseWriter, r *http.Request) {
 		}
 		now := time.Now()
 		s.revs.mu.RLock()
-		cur, signer, published := s.revs.list, s.revs.signer, s.revs.published
+		cur, signer, published, sticky := s.revs.list, s.revs.signer, s.revs.published, s.revs.sticky
 		s.revs.mu.RUnlock()
 		if rows == nil {
 			rows = []store.RevocationList{}
@@ -220,6 +275,10 @@ func (s *Server) adminRevocations(w http.ResponseWriter, r *http.Request) {
 		res := map[string]any{"published": published, "current": revocationJSON(cur, signer, now), "lists": rows}
 		if why := s.revocationsStale(now); why != "" {
 			res["otherOwnersRefused"] = why
+		}
+		if sticky != nil { // M3: still enforced
+			res["newestSignedByRemovedKey"] = revocationJSON(sticky, "", now)
+			res["warning"] = fmt.Sprintf("list in force signed by a removed key: the entries of list %d stay enforced until a fresh list from a trusted key is uploaded", sticky.Serial)
 		}
 		writeJSON(w, 200, res)
 	case http.MethodPost:
@@ -254,4 +313,10 @@ func (s *Server) nodeRevocations(w http.ResponseWriter) {
 		raw = l.Canonical()
 	}
 	writeJSON(w, 200, map[string]any{"published": s.revocationsPublished(), "list": raw})
+}
+
+// revocationReady: once the hub publishes lists, other owners' jobs go only to nodes that apply them (hello feature
+// "revocations"); older nodes keep serving their own owner.
+func (s *Server) revocationReady(c nodes.Candidate) bool {
+	return c.Revocations || !s.revocationsPublished()
 }

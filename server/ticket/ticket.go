@@ -59,7 +59,9 @@ type Payload struct {
 	Rpk     string `json:"rpk,omitempty"`     // receipt public key (base64 Ed25519): every use needs a receipt signed by it
 	// OtherOwner: the client key belongs to another owner than the node (a group share or the market). A node whose
 	// revocation list is missing or stale refuses such tickets (docs/REVOCATION.md).
-	OtherOwner bool `json:"otherOwner,omitempty"`
+	// The hub always sets it (nil only in old tickets and the fixed vectors): a node with a list treats a missing
+	// field as true.
+	OtherOwner *bool `json:"otherOwner,omitempty"`
 }
 
 // MaxUses bounds a ticket's uses (what the Android node accepts; the hub issues at most direct.ticketUses ≤ 1000).

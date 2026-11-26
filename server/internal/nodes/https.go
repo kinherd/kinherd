@@ -210,6 +210,11 @@ func (t *httpsTransport) run(ctx context.Context, model, contentType string, bod
 	}
 	req.Header.Set("Authorization", "Bearer "+t.token)
 	req.Header.Set("X-Gateway-Hop", "1")
+	other := "0"
+	if runOtherOwner(ctx) {
+		other = "1"
+	}
+	req.Header.Set(HeaderOtherOwner, other) // docs/REVOCATION.md
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Accept", "application/json")
 	resp, err := t.client.Do(req)

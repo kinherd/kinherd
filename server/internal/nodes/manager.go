@@ -644,6 +644,14 @@ func WithOtherOwner(ctx context.Context, other func(keyID int64) bool) context.C
 	return context.WithValue(ctx, otherOwnerKey{}, other)
 }
 
+type runOtherKey struct{}
+
+// runOtherOwner is what RunSelect resolved for the node it chose: whether the job is for another owner.
+func runOtherOwner(ctx context.Context) bool { v, _ := ctx.Value(runOtherKey{}).(bool); return v }
+
+// HeaderOtherOwner tells a node registered over HTTPS whether a job is for another owner ("1" or "0", always sent).
+const HeaderOtherOwner = "X-Kinherd-Other-Owner"
+
 func otherOwnerOf(ctx context.Context, keyID int64) bool {
 	f, _ := ctx.Value(otherOwnerKey{}).(func(int64) bool)
 	return f != nil && f(keyID)
@@ -676,6 +684,8 @@ type Candidate struct {
 	// PerBuyer: the node announced protocol.FeaturePerBuyerKeys and protocol.FeatureSealAlias (it shows each buyer
 	// pseudonym its own job key, buyerkeys.go).
 	PerBuyer bool
+	// Revocations: the node announced protocol.FeatureRevocations (it applies signed revocation lists).
+	Revocations bool
 }
 
 // Candidates lists the routable nodes offering id, best first.
@@ -686,7 +696,7 @@ func (m *Manager) Candidates(id string) []Candidate {
 	for i, n := range m.candidatesLocked(id) {
 		mo, _ := hasModel(n, id)
 		out = append(out, Candidate{Name: n.Name, KeyID: n.KeyID, Rank: i, Model: mo, Device: n.Device, LatencyMS: n.ewma[id], Protected: n.protect != nil, LAN: n.LANLink,
-			SealAlias: n.HasFeature(protocol.FeatureSealAlias), PerBuyer: n.perBuyer()})
+			SealAlias: n.HasFeature(protocol.FeatureSealAlias), PerBuyer: n.perBuyer(), Revocations: n.HasFeature(protocol.FeatureRevocations)})
 	}
 	return out
 }
@@ -787,6 +797,7 @@ func (m *Manager) RunSelect(ctx context.Context, id, contentType string, body []
 				return fn(c)
 			})
 		}
+		rctx = context.WithValue(rctx, runOtherKey{}, otherOwnerOf(ctx, n.KeyID)) // the run frame's / header's otherOwner
 		a, err := n.t.run(rctx, id, contentType, body)
 		d := time.Since(start)
 		if err != nil && ctx.Err() != nil && !errors.Is(err, ErrTimeout) && !errors.Is(err, ErrCanceled) {
@@ -835,7 +846,8 @@ func (m *Manager) reserve(id string, tried map[*Node]bool, sel Selector) (n *Nod
 		byName := make(map[string]*Node, len(cands))
 		for i, c := range cands {
 			mo, _ := hasModel(c, id)
-			view[i] = Candidate{Name: c.Name, KeyID: c.KeyID, Rank: i, Model: mo, Device: c.Device, LatencyMS: c.ewma[id], Protected: c.protect != nil, LAN: c.LANLink}
+			view[i] = Candidate{Name: c.Name, KeyID: c.KeyID, Rank: i, Model: mo, Device: c.Device, LatencyMS: c.ewma[id], Protected: c.protect != nil, LAN: c.LANLink,
+				Revocations: c.HasFeature(protocol.FeatureRevocations)}
 			byName[c.Name] = c
 		}
 		cands = cands[:0:0]

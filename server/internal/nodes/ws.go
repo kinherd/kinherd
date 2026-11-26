@@ -428,7 +428,7 @@ func (s *wsSession) run(ctx context.Context, model, contentType string, body []b
 	}
 	frame, _ := json.Marshal(protocol.Run{Type: protocol.TypeRun, ID: id, Model: model, ContentType: contentType,
 		BodyB64: base64.StdEncoding.EncodeToString(body), Path: RunPath(clientLAN(ctx), s.node != nil && s.node.LANLink), Stream: stream, Bind: bind,
-		Buyer: buyer, Alias: alias, OtherOwner: s.node != nil && otherOwnerOf(ctx, s.node.KeyID)})
+		Buyer: buyer, Alias: alias, OtherOwner: runOtherOwner(ctx)})
 	if err := s.write(ctx, frame); err != nil {
 		if ctx.Err() != nil {
 			return Answer{}, ctxErr(ctx)

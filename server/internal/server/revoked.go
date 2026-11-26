@@ -290,6 +290,7 @@ func (s *Server) refreshTrust() []string {
 		s.trust.mu.Lock()
 		s.trust.chainErr, s.trust.broken = "the stored trust updates could not be read: "+err.Error(), true
 		s.trust.mu.Unlock()
+		s.refreshRevocations() // the stored lists still count (fail closed: none verifies against an empty set)
 		return nil
 	}
 	var rows []trustRow

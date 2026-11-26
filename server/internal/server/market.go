@@ -337,7 +337,7 @@ func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *
 			continue
 		}
 		o.own = o.seller == b.p.Owner
-		if !o.own && !s.shareable(c.Model) { // a chat model no signed package backs stays with its owner
+		if !o.own && (!s.shareable(c.Model) || !s.revocationReady(c)) { // a chat model no signed package backs stays with its owner
 			continue
 		}
 		if !o.own && b.p.Shared && c.Protected && s.groupsEnabled() { // trusted groups: free, after the buyer's own devices

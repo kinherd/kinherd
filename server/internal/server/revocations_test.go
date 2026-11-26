@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"kinherd.dev/hub/server/internal/auth"
+	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/fakenode"
 	"kinherd.dev/hub/server/internal/protocol"
@@ -207,7 +208,7 @@ func TestRevocationListExpiryFailsClosedForOtherOwners(t *testing.T) {
 			}
 			bob, carol := e.owner("bob"), e.owner("carol")
 			var f frames
-			e.chatNode(carol, "carol.box", f.opts(fakenode.Options{Models: fakenode.DefaultModels()}))
+			e.chatNode(carol, "carol.box", f.opts(fakenode.Options{Models: fakenode.DefaultModels(), Features: []string{protocol.FeatureRevocations}}))
 			e.list("carol.box", "stub-embed", 1000, store.VisibilityMarket)
 			if mode == "credits" {
 				e.grant(bob, "5")
@@ -273,5 +274,94 @@ func TestRevocationListExpiryFailsClosedForOtherOwners(t *testing.T) {
 				t.Fatalf("fresh: bob %q", offered(bob))
 			}
 		})
+	}
+}
+
+// A list whose serial jumps more than MaxStep above the stored one is refused, so one huge serial cannot lock every
+// later list out.
+func TestRevocationSerialStepIsCapped(t *testing.T) {
+	priv, trust := publisher(t)
+	e := newEnv(t, trust)
+	now := time.Now().UTC().Truncate(time.Second)
+	if r := e.do("POST", "/v1/admin/revocations", adminKey, revDoc(t, priv, 1<<53, now, now.Add(time.Hour), nil, nil)); r.status != 400 || !strings.Contains(string(r.body), "jumps more than 1000") {
+		t.Fatalf("2^53: %d %s", r.status, r.body)
+	}
+	if r := e.do("POST", "/v1/admin/revocations", adminKey, revDoc(t, priv, 1001, now, now.Add(time.Hour), nil, nil)); r.status != 400 {
+		t.Fatalf("1001 from 0: %d %s", r.status, r.body)
+	}
+	if r := e.do("POST", "/v1/admin/revocations", adminKey, revDoc(t, priv, 1000, now, now.Add(time.Hour), nil, nil)); r.status != 201 {
+		t.Fatalf("1000: %d %s", r.status, r.body)
+	}
+	if r := e.do("POST", "/v1/admin/revocations", adminKey, revDoc(t, priv, 2000, now, now.Add(time.Hour), nil, nil)); r.status != 201 {
+		t.Fatalf("2000 after 1000: %d %s", r.status, r.body)
+	}
+}
+
+// Removing the key that signed the newest list does not un-revoke: its entries stay enforced (with a warning) until a
+// fresh list from a trusted key is uploaded.
+func TestRemovedSignerDoesNotUnrevoke(t *testing.T) {
+	a, trustA := publisher(t)
+	b, trustB := publisher(t)
+	e := newEnv(t, func(c *config.Config) { trustA(c); trustB(c) })
+	if r := e.do("POST", "/v1/admin/packages", adminKey, tarBytes(pkgFiles(t, a, "pkg-a", "1", bytes.Repeat([]byte("m"), 100)))); r.status != 201 {
+		t.Fatalf("upload: %d %s", r.status, r.body)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	if r := e.do("POST", "/v1/admin/revocations", adminKey, revDoc(t, a, 1, now, now.Add(24*time.Hour), nil, nil)); r.status != 201 {
+		t.Fatal(r.status)
+	}
+	if r := e.do("POST", "/v1/admin/revocations", adminKey, revDoc(t, b, 2, now, now.Add(24*time.Hour), []revocation.Package{{ID: "pkg-a", Version: "1"}}, nil)); r.status != 201 {
+		t.Fatal(r.status)
+	}
+	node := e.key("pi", "node", nil, 0)
+	if r := e.do("GET", "/v1/packages/pkg-a/1/model.tflite", node, nil); r.status != 403 {
+		t.Fatalf("revoked: %d", r.status)
+	}
+	keys := e.srv.keys.Keys()
+	delete(keys, signing.KeyID(b.Public().(ed25519.PublicKey)))
+	e.srv.keys.Set(keys) // B is no longer trusted: list 1 (by A) is in force again
+	e.srv.refreshRevocations()
+	if l := e.srv.revList(); l == nil || l.Serial != 1 {
+		t.Fatalf("in force: %+v", l)
+	}
+	if r := e.do("GET", "/v1/packages/pkg-a/1/model.tflite", node, nil); r.status != 403 {
+		t.Fatalf("un-revoked by removing the signer: %d %s", r.status, r.body)
+	}
+	if r := e.do("GET", "/v1/admin/revocations", adminKey, nil); !strings.Contains(string(r.body), "signed by a removed key") {
+		t.Fatalf("admin: %s", r.body)
+	}
+	if r := e.do("POST", "/v1/admin/revocations", adminKey, revDoc(t, a, 3, now, now.Add(24*time.Hour), nil, nil)); r.status != 201 {
+		t.Fatal(r.status)
+	}
+	if r := e.do("GET", "/v1/packages/pkg-a/1/model.tflite", node, nil); r.status != 200 {
+		t.Fatalf("after a fresh list: %d", r.status)
+	}
+}
+
+// Once the hub publishes lists, other owners' jobs go only to nodes that announce the "revocations" feature.
+func TestOldNodesGetNoOtherOwnersOnceListsArePublished(t *testing.T) {
+	priv, trust := publisher(t)
+	e := newMarketEnv(t, trust)
+	bob, carol := e.owner("bob"), e.owner("carol")
+	e.chatNode(carol, "carol.old", fakenode.Options{Models: fakenode.DefaultModels()})
+	e.list("carol.old", "stub-embed", 1000, store.VisibilityMarket)
+	offered := func(owner int64) string {
+		p := &auth.Principal{Name: "k", Kind: store.KindClient, Owner: owner, Reach: store.ReachMarket}
+		os, _, _ := e.srv.offers(buyer{p: p, pref: store.RoutingBalanced}, "stub-embed", e.srv.nodes.Candidates("stub-embed"))
+		var n []string
+		for _, o := range os {
+			n = append(n, o.node)
+		}
+		return strings.Join(n, ",")
+	}
+	if offered(bob) != "carol.old" {
+		t.Fatalf("before: %q", offered(bob))
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	if r := e.do("POST", "/v1/admin/revocations", adminKey, revDoc(t, priv, 1, now, now.Add(24*time.Hour), nil, nil)); r.status != 201 {
+		t.Fatal(r.status)
+	}
+	if offered(bob) != "" || offered(carol) != "carol.old" {
+		t.Fatalf("after: bob %q carol %q", offered(bob), offered(carol))
 	}
 }

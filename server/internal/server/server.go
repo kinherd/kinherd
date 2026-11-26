@@ -139,6 +139,7 @@ func New(cfg config.Config, st *store.Store, build Build) *Server {
 	s.cfgKeys = configured.Keys()
 	s.keys = signing.NewKeyring() // the effective set: configured keys and the trust chain
 	s.refreshTrust()
+	s.refreshRevocations() // also when the trust chain could not be read (revocations.go)
 	dir := cfg.Packages.Dir
 	if dir == "" {
 		dir = filepath.Join(cfg.DataDir, "packages")

@@ -46,6 +46,9 @@ const (
 	// opens a sealed run that carries "buyer" with that buyer's derived job keys, bound to the run's "alias"
 	// (docs/E2E.md §3, "Per-buyer keys"). The hub uses it only together with FeatureSealAlias.
 	FeaturePerBuyerKeys = "per-buyer-keys"
+	// FeatureRevocations: the node applies signed revocation lists and their max-age rule (docs/REVOCATION.md). Once
+	// the hub publishes lists, other owners' jobs go only to nodes that announced it.
+	FeatureRevocations = "revocations"
 )
 
 // TaskChat is the model task of chat (LLM) models: run bodies are OpenAI chat completion requests
@@ -349,7 +352,7 @@ type Run struct {
 	Alias string `json:"alias,omitempty"`
 	// OtherOwner: the request comes from another owner than the node's (market, groups, credits). A node whose
 	// revocation list is missing or stale refuses such runs (docs/REVOCATION.md).
-	OtherOwner bool `json:"otherOwner,omitempty"`
+	OtherOwner bool `json:"otherOwner"` // always sent: a node that holds a list treats a missing field as true
 }
 
 // Sealed-run bindings (Run.Bind).

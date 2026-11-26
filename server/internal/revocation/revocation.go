@@ -29,6 +29,9 @@ const (
 	MaxValidity = 31 * 24 * time.Hour // notAfter − issuedAt
 	ClockSkew   = 5 * time.Minute     // issuedAt may be this far ahead of the reader's clock
 	MaxSerial   = 1 << 53
+	// MaxStep is the largest serial jump from the current list: a list with a huge serial cannot lock every later
+	// one out. A reader without a list takes any serial.
+	MaxStep     = 1000
 	MaxNoteLen  = 500
 	TimeLayout  = trustupdate.TimeLayout
 	DefaultDays = 7

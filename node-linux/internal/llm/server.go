@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -101,40 +102,18 @@ var (
 	noAnswerGrace = 90 * time.Second
 )
 
-// planHook runs at the start of planning, prepareHook at the start of preparing; tests make them hang.
-var planHook, prepareHook func()
+// planHook runs at the start of planning; tests make it hang.
+var planHook func()
 
-// The deadline of preparing a start (hashing the pinned files): hashBase plus a second per hashRate bytes of the
-// model, mmproj, draft and binary, at most hashCap. A hung file system refuses the start rather than keep the
-// model "loading"; tests shorten them.
-var (
-	hashBase       = 60 * time.Second
-	hashRate int64 = 20 << 20
-	hashCap        = 2 * time.Hour
-)
+// prepareHook runs at the start of preparing, with its progress; tests make it hang or crawl.
+var prepareHook func(*progress)
 
-// hashBudget is the deadline of preparing a start whose pinned files have size bytes.
-func hashBudget(size int64) time.Duration {
-	return min(hashBase+time.Duration(size/hashRate)*time.Second, hashCap)
-}
+// hashStall is how long checking a start's files (hashing them) may go without reading anything before the
+// start is refused (a hung file system); a slow disk that keeps reading has no deadline. Tests shorten it.
+var hashStall = 60 * time.Second
 
-// pinnedSize is the size of the large files a start hashes (missing ones count 0: prepare reports them).
-func (s *Server) pinnedSize() int64 {
-	files := append(ModelFiles(s.Model), s.MMProj, s.Draft)
-	if bin, err := s.ResolveBinary(); err == nil {
-		files = append(files, bin)
-	}
-	var n int64
-	for _, f := range files {
-		if f == "" {
-			continue
-		}
-		if fi, err := os.Stat(f); err == nil && fi.Mode().IsRegular() {
-			n += fi.Size()
-		}
-	}
-	return n
-}
+// errStalled ends a start's file check that made no progress for hashStall.
+var errStalled = errors.New("no progress")
 
 // planTimeout bounds the file system calls of planning one start's sandbox; tests shorten it.
 var planTimeout = 60 * time.Second
@@ -249,7 +228,18 @@ func New(c Config, log *slog.Logger) *Server {
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		s.mu.Lock()
 		sock, want, dir, gen := s.sock, s.enginePID, s.sockDir, s.gen
+		var dupErr error
+		if dir != nil { // a descriptor of its own, taken while process cannot close sockDir (it does so after clearing it)
+			var fd int
+			if fd, dupErr = syscall.Dup(int(dir.Fd())); dupErr == nil {
+				dir = os.NewFile(uintptr(fd), dir.Name())
+				defer dir.Close()
+			}
+		}
 		s.mu.Unlock()
+		if dupErr != nil {
+			return nil, dupErr
+		}
 		if g, ok := ctx.Value(engineGen{}).(int); ok && g != gen { // every dial, TCP too
 			return nil, errors.New("llama-server was restarted since the request was admitted")
 		}
@@ -515,7 +505,7 @@ const maxSocketPath = 100
 // look for a user config file, Vulkan layers and similar), and a new API key. my is this start's preparation
 // (prepGen): once a later start began, it changes nothing any more, and its clean removes only its own
 // temporary directories, never the later start's files at the same paths.
-func (s *Server) prepare(my int64) (*launch, error) {
+func (s *Server) prepare(ctx context.Context, pr *progress, my int64) (*launch, error) {
 	current := func() bool { return s.prepGen.Load() == my }
 	setIfCurrent := func(f func()) {
 		s.set(func() {
@@ -533,7 +523,7 @@ func (s *Server) prepare(my int64) (*launch, error) {
 			"remove it to serve chat models (docs/LLM.md)", systemConfigINI)
 	}
 	setIfCurrent(func() { s.state, s.err = StateLoading, "" })
-	pins, watch, warns, err := Verify(s.Config, bin, s.PinFile, s.Log)
+	pins, watch, warns, err := verifyStart(ctx, pr, s.Config, bin, s.PinFile, s.Log)
 	setIfCurrent(func() { s.warns = warns })
 	if err != nil {
 		return nil, err
@@ -657,28 +647,47 @@ func (s *Server) process(ctx context.Context) error {
 		}
 	}()
 	my := s.prepGen.Add(1) // a preparation of an earlier start that is still running changes nothing from now
-	var size int64
-	finished, err := fsStep(stepCtx, planTimeout, "reading the size of llama-server's files", func() error { size = s.pinnedSize(); return nil }, nil)
-	if !finished || err != nil {
-		return err
-	}
-	var l *launch // read here only when the step finished (fsStep's done)
-	budget := hashBudget(size)
-	prepHook := prepareHook // read here, not in the step's goroutine, which may outlive this start
-	finished, err = fsStep(stepCtx, budget, "checking llama-server's files", func() (err error) {
-		if prepHook != nil {
-			prepHook()
+	// checking the files (hashing them) has no deadline while it reads, only one for reading nothing (a hung file
+	// system); it ends with this start (a pause, a node stop), so an abandoned hash does not go on
+	prepCtx, endPrep := context.WithCancelCause(stepCtx)
+	defer endPrep(nil)
+	pr, stallAfter := &progress{}, hashStall // read here: the watchdog may outlive this start
+	pr.tick()
+	go func() {
+		t := time.NewTicker(stallAfter / 10)
+		defer t.Stop()
+		for {
+			select {
+			case <-prepCtx.Done():
+				return
+			case <-t.C:
+				if pr.stalled(stallAfter) {
+					endPrep(errStalled)
+					return
+				}
+			}
 		}
-		l, err = s.prepare(my)
+	}()
+	var l *launch           // read here only when the step finished (fsStep's done)
+	prepHook := prepareHook // read here, not in the step's goroutine, which may outlive this start
+	finished, err := fsStep(prepCtx, 0, "checking llama-server's files", func() (err error) {
+		if prepHook != nil {
+			prepHook(pr)
+		}
+		l, err = s.prepare(prepCtx, pr, my)
 		return err
 	}, func() {
 		if l != nil {
 			l.clean() // a prepare that finished after the node gave up on it: removes only what is still its own
 		}
 	})
+	if (!finished || err != nil) && errors.Is(context.Cause(prepCtx), errStalled) {
+		return refused("checking llama-server's files made no progress for %s (a hung file system?); restart the node to try again", stallAfter)
+	}
 	if !finished || err != nil {
 		return err
 	}
+	endPrep(nil) // the watchdog's job is done
 	defer l.clean()
 	port := s.Port
 	if port == 0 && l.sock == "" {
@@ -828,6 +837,21 @@ func (s *Server) process(ctx context.Context) error {
 	s.mu.Lock()
 	myGen := s.gen
 	s.mu.Unlock()
+	// The gaps the loop below finds (a check that does not answer, mapped files that could not be listed) hold
+	// until a check clears them, also across a status that checkOnce rebuilds; guarded by s.mu.
+	const noAnswerMsg = "the running checks of llama-server do not answer (a hung file system?)"
+	const unlistedMsg = "the files llama-server loaded could not be listed"
+	loopGaps := map[string]bool{}
+	applyGaps := func(c *SandboxStatus) { // with s.mu held
+		c.Failed, c.Missing = slices.Clone(c.Failed), slices.Clone(c.Missing)
+		for _, m := range []string{noAnswerMsg, unlistedMsg} {
+			c.Failed = slices.DeleteFunc(c.Failed, func(f string) bool { return f == m })
+			c.Missing = slices.DeleteFunc(c.Missing, func(f string) bool { return f == m })
+			if loopGaps[m] {
+				c.Failed, c.Missing = append(c.Failed, m), append([]string{m}, c.Missing...)
+			}
+		}
+	}
 	checkOnce := func(pid int) error {
 		type result struct{ ok, bad, failed []string }
 		id, claimed := s.claimCheck()
@@ -840,6 +864,7 @@ func (s *Server) process(ctx context.Context) error {
 			st.Checked, st.Failed, st.Missing = true, []string{m}, append([]string{m}, st.Missing...)
 			s.set(func() {
 				if s.gen == myGen {
+					applyGaps(&st)
 					s.sbox = &st
 				}
 			})
@@ -874,6 +899,7 @@ func (s *Server) process(ctx context.Context) error {
 		st.Missing, st.Checked, st.Failed = append(bad, st.Missing...), true, failed
 		s.set(func() {
 			if s.gen == myGen { // a late check of an earlier engine never overwrites the status of a later one
+				applyGaps(&st)
 				s.sbox = &st
 			}
 		})
@@ -935,23 +961,18 @@ func (s *Server) process(ctx context.Context) error {
 			stuckT.Stop()
 		}
 	}()
-	// gap puts m into the status's gaps once (on) or takes it out (off): a check that flaps does not grow the lists
+	// gap marks m as a gap of this engine (on) or not any more (off): kept here, not only in the status, so a
+	// rebuilt status (checkOnce) keeps it; once in the lists, so a check that flaps does not grow them
 	gap := func(m string, on bool) {
 		s.set(func() {
-			if s.gen != myGen || s.sbox == nil {
-				return
+			loopGaps[m] = on
+			if s.gen == myGen && s.sbox != nil {
+				c := *s.sbox
+				applyGaps(&c)
+				s.sbox = &c
 			}
-			c := *s.sbox
-			c.Failed = slices.DeleteFunc(slices.Clone(c.Failed), func(f string) bool { return f == m })
-			c.Missing = slices.DeleteFunc(slices.Clone(c.Missing), func(f string) bool { return f == m })
-			if on {
-				c.Failed, c.Missing = append(c.Failed, m), append([]string{m}, c.Missing...)
-			}
-			s.sbox = &c
 		})
 	}
-	const noAnswerMsg = "the running checks of llama-server do not answer (a hung file system?)"
-	const unlistedMsg = "the files llama-server loaded could not be listed"
 	startCheck := func() {
 		if checking {
 			return

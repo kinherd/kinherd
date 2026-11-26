@@ -142,11 +142,12 @@ The node checks the files llama-server runs before it starts it. A swapped file 
   change it.
 - **Fast restarts.** The pin file keeps each file's size, modification time, change time, device and inode. A
   first-use pinned file that has not changed is not hashed again; a changed one is.
-- **Deadline.** Checking the files before a start (the hashing included) has a deadline: 60 s plus one second
-  per 20 MiB of the model, mmproj, draft and binary, at most 2 hours (a 40 GB model gets about 33 minutes). A
-  hung file system that does not finish in time refuses that start until the node restarts instead of keeping
-  the model "loading"; a pause or a node stop never waits for it. A check given up on that finishes later
-  changes none of a newer start's files.
+- **Hung file systems.** Checking the files before a start (the hashing included) has no deadline while it
+  reads, so a large model on a slow disk takes as long as it takes; one that reads nothing for 60 s (a hung file
+  system) refuses that start until the node restarts ("no progress for 60 s") instead of keeping the model
+  "loading". The node hashes one model's files at a time (they often share a disk); waiting for another model
+  does not count. A pause or a node stop ends the check, and a check given up on that finishes later changes
+  none of a newer start's files.
 - **Before the start.** Right before it starts llama-server, the node compares the files and the scanned
   directories again: a new llama.cpp library or `.metallib` in one of them, or a changed one, stops the start.
   Every directory named in `libggml` that exists is scanned and watched (also an empty one). Directories it

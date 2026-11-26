@@ -3,6 +3,7 @@
 package llm
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -19,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -441,13 +443,48 @@ func resolveHops(p string) ([]string, error) {
 // mismatch is a *RefusedError. An empty stateFile checks only the digests in config.json. It returns the
 // digests, every file as checked, and the permission warnings.
 func Verify(c Config, bin, stateFile string, log *slog.Logger) (Pins, []Watch, []string, error) {
-	return verify(c, bin, stateFile, log, modeStart)
+	return verify(context.Background(), nil, c, bin, stateFile, log, modeStart)
+}
+
+// verifyStart is Verify for a start: it ends early when ctx ends (a pause, a later start, no progress), and it
+// reports its progress to pr.
+func verifyStart(ctx context.Context, pr *progress, c Config, bin, stateFile string, log *slog.Logger) (Pins, []Watch, []string, error) {
+	return verify(ctx, pr, c, bin, stateFile, log, modeStart)
+}
+
+// progress is how far a start's check of its files got: when it last read bytes or moved to the next file. It
+// is not stalled while it waits for another model's check (one hashes at a time per node: pinMu).
+type progress struct {
+	last    atomic.Int64 // unix nanoseconds
+	waiting atomic.Int32
+}
+
+func (p *progress) tick() {
+	if p != nil {
+		p.last.Store(time.Now().UnixNano())
+	}
+}
+
+// wait runs f, which waits for another check, without counting the wait as a stall.
+func (p *progress) wait(f func()) {
+	if p == nil {
+		f()
+		return
+	}
+	p.waiting.Add(1)
+	defer func() { p.tick(); p.waiting.Add(-1) }()
+	f()
+}
+
+// stalled reports whether nothing moved for d (not while waiting).
+func (p *progress) stalled(d time.Duration) bool {
+	return p.waiting.Load() == 0 && time.Since(time.Unix(0, p.last.Load())) > d
 }
 
 // VerifyReadOnly is Verify without taking first-use pins or writing the pin file: a file that is not pinned yet
 // is an error (`kinherd-node gates`).
 func VerifyReadOnly(c Config, bin, stateFile string) (Pins, error) {
-	p, _, _, err := verify(c, bin, stateFile, nil, modeReadOnly)
+	p, _, _, err := verify(context.Background(), nil, c, bin, stateFile, nil, modeReadOnly)
 	return p, err
 }
 
@@ -461,7 +498,7 @@ const (
 // replacing older ones; `kinherd-node up` and `kinherd-node pin --reset` use it.
 func PinNow(c Config, bin, stateFile string) (Pins, error) {
 	c.SHA256, c.MMProjSHA256, c.DraftSHA256, c.BinarySHA256, c.LibrarySHA256 = nil, "", "", "", nil
-	p, _, _, err := verify(c, bin, stateFile, nil, modeFresh)
+	p, _, _, err := verify(context.Background(), nil, c, bin, stateFile, nil, modeFresh)
 	return p, err
 }
 
@@ -474,7 +511,8 @@ func sameSource(e pinEntry, t pinTarget) bool {
 	return e.Config == t.cfg
 }
 
-func verify(c Config, bin, stateFile string, log *slog.Logger, mode int) (Pins, []Watch, []string, error) {
+func verify(ctx context.Context, pr *progress, c Config, bin, stateFile string, log *slog.Logger, mode int) (Pins, []Watch, []string, error) {
+	pr.tick()
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
@@ -483,11 +521,15 @@ func verify(c Config, bin, stateFile string, log *slog.Logger, mode int) (Pins, 
 	if err != nil {
 		return Pins{}, nil, nil, err
 	}
-	pinMu.Lock()
+	pr.wait(pinMu.Lock) // one model's files are hashed at a time: they often share a disk
 	defer pinMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Pins{}, nil, nil, err
+	}
 	doc := pinDoc{}
 	if stateFile != "" {
-		unlock, err := lockPins(stateFile)
+		var unlock func()
+		pr.wait(func() { unlock, err = lockPins(stateFile) })
 		if err != nil {
 			return Pins{}, nil, nil, err
 		}
@@ -547,6 +589,10 @@ func verify(c Config, bin, stateFile string, log *slog.Logger, mode int) (Pins, 
 	}
 	changed, unpinned := fresh, false
 	for _, t := range ts {
+		pr.tick()
+		if err := ctx.Err(); err != nil {
+			return Pins{}, nil, nil, err
+		}
 		e, had := old[t.role]
 		if had && !sameSource(e, t) {
 			had = false // config.json names another file now: pin that one
@@ -591,7 +637,7 @@ func verify(c Config, bin, stateFile string, log *slog.Logger, mode int) (Pins, 
 		case t.want == "" && had && known && e.Path == t.path && e.stamp == st:
 			got = e.SHA256
 		default:
-			if got, err = fileSHA256(t.path); err != nil {
+			if got, err = fileSHA256(ctx, pr, t.path); err != nil {
 				return Pins{}, nil, nil, fmt.Errorf("%s: %w", t.role, err)
 			}
 		}
@@ -849,15 +895,30 @@ func WritePrivate(path string, b []byte) error {
 	return nil
 }
 
-func fileSHA256(path string) (string, error) {
+// fileSHA256 hashes path, telling pr after every read; it stops when ctx ends.
+func fileSHA256(ctx context.Context, pr *progress, path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
+	buf := make([]byte, 1<<20)
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		n, err := f.Read(buf)
+		if n > 0 {
+			h.Write(buf[:n])
+			pr.tick()
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

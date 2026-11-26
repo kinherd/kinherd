@@ -1949,24 +1949,61 @@ func TestFlappingChecks(t *testing.T) {
 	waitFor(s, "require: a hang stops it", func(st Status) bool { return st.State == StateError && strings.Contains(st.Error, "do not answer") })
 }
 
-// Preparing a start (hashing the pinned files) has a deadline that grows with the files' size, capped: a hung
-// model file system refuses the start instead of keeping the model "loading".
-func TestPrepareDeadline(t *testing.T) {
-	oldBase, oldRate, oldCap, oldHook := hashBase, hashRate, hashCap, prepareHook
-	defer func() { hashBase, hashRate, hashCap, prepareHook = oldBase, oldRate, oldCap, oldHook }()
-	if hashBudget(0) != hashBase || hashBudget(1<<40) != hashCap || hashBudget(200<<20) != hashBase+10*time.Second {
-		t.Fatalf("budget %s %s %s", hashBudget(0), hashBudget(1<<40), hashBudget(200<<20))
+// Checking a start's files has no deadline while it reads (a slow disk), only one for reading nothing (a hung
+// file system): that refuses the start and says so.
+func TestPrepareStall(t *testing.T) {
+	oldStall, oldHook := hashStall, prepareHook
+	defer func() { hashStall, prepareHook = oldStall, oldHook }()
+	hashStall = 200 * time.Millisecond
+	prepareHook = func(pr *progress) { // a slow disk: reads for 5 x hashStall, a little at a time
+		for i := 0; i < 20; i++ {
+			time.Sleep(50 * time.Millisecond)
+			pr.tick()
+		}
 	}
-	hang := make(chan struct{})
-	defer close(hang)
-	hashBase, prepareHook = 200*time.Millisecond, func() { <-hang }
 	d := t.TempDir()
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
+	waitState(t, s, StateLoaded)
+	cancel()
+
+	hang := make(chan struct{})
+	defer close(hang)
+	prepareHook = func(*progress) { <-hang }
+	s, cancel = startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
 	defer cancel()
 	waitState(t, s, StateError)
-	if st := s.Status(); !strings.Contains(st.Error, "checking llama-server's files did not finish within") {
+	if st := s.Status(); !strings.Contains(st.Error, "no progress for") {
 		t.Fatalf("%+v", st)
+	}
+}
+
+// The hash ends when its start does; waiting for another model's check is not a stall.
+func TestHashCancelAndWait(t *testing.T) {
+	f := writeFile(t, filepath.Join(t.TempDir(), "m.gguf"), strings.Repeat("x", 3<<20))
+	if got, err := fileSHA256(context.Background(), nil, f); err != nil || got != digest(strings.Repeat("x", 3<<20)) {
+		t.Fatalf("%s %v", got, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := fileSHA256(ctx, nil, f); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cancelled hash went on: %v", err)
+	}
+	pr := &progress{}
+	pr.tick()
+	release := make(chan struct{})
+	go pr.wait(func() { <-release })
+	time.Sleep(30 * time.Millisecond)
+	if pr.stalled(10 * time.Millisecond) {
+		t.Fatal("waiting counted as a stall")
+	}
+	close(release)
+	for pr.waiting.Load() != 0 {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if !pr.stalled(10 * time.Millisecond) {
+		t.Fatal("no stall after the wait")
 	}
 }
 
@@ -2125,11 +2162,11 @@ func TestSupersededPrepare(t *testing.T) {
 	s := New(c, quiet())
 	s.PinFile = pf
 	old := s.prepGen.Add(1)
-	l1, err := s.prepare(old)
+	l1, err := s.prepare(context.Background(), nil, old)
 	if err != nil {
 		t.Fatal(err)
 	}
-	l2, err := s.prepare(s.prepGen.Add(1)) // a later start
+	l2, err := s.prepare(context.Background(), nil, s.prepGen.Add(1)) // a later start
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2140,7 +2177,7 @@ func TestSupersededPrepare(t *testing.T) {
 	if b, err := os.ReadFile(kf); err != nil || strings.TrimSpace(string(b)) != l2.key {
 		t.Fatalf("the later start's key file: %q %v", b, err)
 	}
-	if _, err := s.prepare(old); err == nil { // the earlier preparation finishing late
+	if _, err := s.prepare(context.Background(), nil, old); err == nil { // the earlier preparation finishing late
 		t.Fatal("a superseded preparation went on")
 	}
 	if _, err := os.Stat(marker); err != nil {
@@ -2159,7 +2196,7 @@ func TestPauseAfterResumeStopsPrepare(t *testing.T) {
 	hang := make(chan struct{})
 	defer close(hang)
 	entered := make(chan struct{}, 4)
-	prepareHook = func() { entered <- struct{}{}; <-hang }
+	prepareHook = func(*progress) { entered <- struct{}{}; <-hang }
 	d := t.TempDir()
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
@@ -2174,4 +2211,43 @@ func TestPauseAfterResumeStopsPrepare(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	s.SetActive(false)
 	waitState(t, s, StateUnloaded)
+}
+
+// The listing gap survives the sandbox recheck that rebuilds the status: the model stays owner only until a
+// listing succeeds.
+func TestUnlistedGapSurvivesRecheck(t *testing.T) {
+	oldMapped, oldStart, oldChecks, oldVerify, oldHook := mappedFiles, startSandbox, checksRunning, verifyRunning, pinCheckHook
+	defer func() {
+		mappedFiles, startSandbox, checksRunning, verifyRunning, pinCheckHook = oldMapped, oldStart, oldChecks, oldVerify, oldHook
+	}()
+	startSandbox, checksRunning = fakeSandbox, func(*sandboxed) bool { return true }
+	pinCheckHook = func() { time.Sleep(30 * time.Millisecond) } // between the rebuilt status and the listing
+	var rebuilt atomic.Int32
+	verifyRunning = func(int, SandboxStatus, sandboxPlan, []string) ([]string, []string, []string) {
+		rebuilt.Add(1)
+		return []string{"namespaces (checked)"}, nil, nil
+	}
+	var fail atomic.Bool
+	mappedFiles = func(context.Context, int) ([]mapping, error) {
+		if fail.Load() {
+			return nil, errNoMaps
+		}
+		return nil, nil
+	}
+	d := t.TempDir()
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName), fastRecheck)
+	defer cancel()
+	waitFor(t, s, "shared", func(st Status) bool { return st.State == StateLoaded && st.OwnerOnly == "" })
+	fail.Store(true)
+	waitFor(t, s, "owner only", func(st Status) bool { return strings.Contains(st.OwnerOnly, "could not be listed") })
+	n := rebuilt.Load()
+	for rebuilt.Load() < n+5 { // rechecks rebuild the status meanwhile
+		if st := s.Status(); !strings.Contains(st.OwnerOnly, "could not be listed") {
+			t.Fatalf("shared again after a recheck while the listing fails: %+v", st.Sandbox)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	fail.Store(false)
+	waitFor(t, s, "listed again: shared", func(st Status) bool { return st.OwnerOnly == "" })
 }

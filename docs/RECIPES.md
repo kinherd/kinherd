@@ -420,7 +420,8 @@ The record (schema 1):
   server you start yourself, pass `-launch-sha256`.
 - `sandbox` is what contained the node's own llama-server for the `-llm` model during the run (`systemd`,
   `bwrap`, `sandbox-exec` or `none`; [LLM.md](LLM.md#sandbox)), from the running node's status; absent when no node
-  runs the model or `-url` names another server.
+  runs the model or `-url` names another server. `sandboxChecked` says the node checked that sandbox on the
+  running process (Linux), and `sandboxMissing` lists the protections that were not in place.
 - `modelSha256` (one per shard), `mmprojSha256`, `binarySha256` and `librarySha256` (file name → digest) are the
   digests of the `-llm` model's files, checked against their pins in this run ([LLM.md](LLM.md#pinning)). The run
   stops when a pin does not match.

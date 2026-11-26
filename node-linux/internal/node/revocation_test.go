@@ -20,7 +20,9 @@ import (
 	"time"
 
 	"kinherd.dev/hub/node-linux/internal/config"
+	"kinherd.dev/hub/node-linux/internal/guest"
 	"kinherd.dev/hub/node-linux/internal/hub"
+	"kinherd.dev/hub/node-linux/internal/llm"
 	"kinherd.dev/hub/node-linux/internal/runtime"
 	"kinherd.dev/hub/node-linux/internal/trust"
 )
@@ -360,5 +362,36 @@ func TestRevokedRecipeNotApplied(t *testing.T) {
 	}
 	if rs := n.readRecipeState(); rs.ID != "w" || rs.Status != "revoked" {
 		t.Fatalf("state %+v", rs)
+	}
+}
+
+// A revoked chat model's llama-server is stopped and stays off when the node serves again.
+func TestRevokedChatModelStopsLlamaServer(t *testing.T) {
+	e := newRevEnv(t)
+	set := config.Defaults()
+	set.LLM = []llm.Config{{ID: "qwen-chat", URL: "http://127.0.0.1:1"}}
+	n, err := New(e.p, set, e.creds, e.log, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.SetDecision(guest.Decision{Serving: true})
+	if !n.llms[0].Active() {
+		t.Fatal("not active while serving")
+	}
+	now := time.Now()
+	if _, err := n.acceptRevocations(revList(t, e.a, 1, now.Add(-time.Minute), now.Add(time.Hour), []map[string]any{{"id": "qwen-chat", "version": "*"}}, nil), now); err != nil {
+		t.Fatal(err)
+	}
+	n.enforceRevocations()
+	if n.llms[0].Active() {
+		t.Fatal("llama-server still active")
+	}
+	n.SetDecision(guest.Decision{Serving: false})
+	n.SetDecision(guest.Decision{Serving: true})
+	if n.llms[0].Active() {
+		t.Fatal("re-activated after a pause")
+	}
+	if a := n.Chat(context.Background(), "qwen-chat", []byte(`{}`), nil); a.Status != 503 {
+		t.Fatalf("chat: %d", a.Status)
 	}
 }

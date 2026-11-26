@@ -135,6 +135,9 @@ func (s *Server) SetActive(on bool) {
 	s.changed = make(chan struct{})
 }
 
+// Active reports whether llama-server should run now (SetActive).
+func (s *Server) Active() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.active }
+
 func (s *Server) watch() (bool, <-chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

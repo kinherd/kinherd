@@ -331,9 +331,12 @@ outside its own directories, run other programs or reach the network.
   not exist in its mount namespace. The status lists what was confirmed as *(checked)*; what is only configured is
   *(set)*. Sockets of the host bound by a relative name cannot be checked: they are listed, not counted as a
   gap (any local user could make one). Each check has a deadline (60 s; a hung file system): not finishing is a
-  gap, and only one check runs at a time (one still pending is a gap too). Under `require` such a gap stops the
-  model until the node restarts, like any other; under `auto` the model serves its owner only, and three checks
-  in a row that do not finish restart llama-server. Another owner whose request is refused gets a generic answer; the reason stays in the log and
+  gap, and only one check per model runs at a time, also across restarts of llama-server (one still pending is
+  a gap too). Under `require` such a gap stops the model until the node restarts, like any other; under `auto`
+  the model serves its owner only and keeps running (no restart). Planning a start (the paths, the
+  `sandboxReadPaths` checks) has a deadline too (60 s): a hung mount refuses that start until the node restarts,
+  and a node stop or pause never waits for it. The node refuses to start llama-server when one of its own
+  directories (config, data, state) is inside `/usr` or inside a path the root shows. Another owner whose request is refused gets a generic answer; the reason stays in the log and
   the status. With `require` every gap the
   check finds stops llama-server; with `auto` a gap makes the model serve only its owner. macOS has no such check: `sandbox-exec`
   starts llama-server only after the kernel took the profile.

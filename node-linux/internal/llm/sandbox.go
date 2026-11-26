@@ -77,18 +77,37 @@ type sandboxPlan struct {
 	BindsTo   string   // the user manager unit the engine's unit is bound to ("" when the node is not in one)
 }
 
-// dedicatedDir reports whether every entry of dir is one of llama.cpp's files (its programs, libraries, plugins,
-// kernels, licences): such a directory can be shown whole. A directory with anything else (a home directory,
+// dedicatedDir reports whether dir holds nothing but llama.cpp's files (its programs, libraries, plugins,
+// licences, and a kernels/ directory of the same): such a directory can be shown whole. Only regular files count,
+// and symlinks to regular files in the same directory; anything else (a subdirectory named llama-…, a symlink
+// to $HOME, a device, a socket) makes it not dedicated. A directory with other entries (a home directory,
 // ~/.local/bin, /usr/bin) is shown only through its pinned files.
-func dedicatedDir(dir string) bool {
+func dedicatedDir(dir string) bool { return dedicated(dir, 0) }
+
+func dedicated(dir string, depth int) bool {
 	ents, err := os.ReadDir(dir)
 	if err != nil || len(ents) == 0 {
 		return false
 	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
 	for _, e := range ents {
 		n := e.Name()
+		if e.IsDir() {
+			if n != "kernels" || depth > 0 || !dedicated(filepath.Join(dir, n), depth+1) {
+				return false
+			}
+			continue
+		}
+		if !regularIn(filepath.Join(dir, n), real) {
+			return false
+		}
 		switch {
-		case e.IsDir() && n == "kernels":
+		case depth > 0 && strings.HasSuffix(n, ".metal"):
+		case depth > 0:
+			return false
 		case strings.HasPrefix(n, "llama-") || strings.HasPrefix(n, "llama_") || n == "rpc-server" || strings.HasPrefix(n, "test-"):
 		case isLlamaLib(n), strings.HasSuffix(n, ".metallib"), strings.HasSuffix(n, ".metal"):
 		case strings.HasPrefix(strings.ToUpper(n), "LICENSE"):
@@ -97,6 +116,26 @@ func dedicatedDir(dir string) bool {
 		}
 	}
 	return true
+}
+
+// regularIn reports whether p is a regular file, or a symlink that resolves to a regular file directly in dir.
+func regularIn(p, dir string) bool {
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return false
+	}
+	if fi.Mode().IsRegular() {
+		return true
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		return false
+	}
+	t, err := filepath.EvalSymlinks(p)
+	if err != nil || filepath.Dir(t) != dir {
+		return false
+	}
+	ti, err := os.Lstat(t)
+	return err == nil && ti.Mode().IsRegular()
 }
 
 // readSet splits a watch list into what llama-server may read: every pinned file, and the scanned directories

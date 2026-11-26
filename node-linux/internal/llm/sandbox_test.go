@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -78,9 +80,41 @@ func TestReadSet(t *testing.T) {
 	if !dedicatedDir(d) {
 		t.Error("a llama.cpp directory is not dedicated")
 	}
-	writeFile(t, filepath.Join(d, "notes.txt"), "x")
+	os.Symlink("libllama.so.1", filepath.Join(d, "libllama.so")) // a library's usual link
+	os.MkdirAll(filepath.Join(d, "kernels"), 0o700)
+	writeFile(t, filepath.Join(d, "kernels", "ggml-metal.metal"), "x")
+	if !dedicatedDir(d) {
+		t.Error("a llama.cpp directory with a library link and kernels/ is not dedicated")
+	}
+	// entries that only look like llama.cpp's
+	home, _ := os.UserHomeDir()
+	for name, make := range map[string]func(p string) error{
+		"llama-dir":      func(p string) error { return os.Mkdir(p, 0o700) },
+		"llama-home":     func(p string) error { return os.Symlink(home, p) },
+		"libggml-x.so":   func(p string) error { return os.Symlink(filepath.Join(home, ".bashrc"), p) }, // a file elsewhere
+		"llama-dangling": func(p string) error { return os.Symlink("/nonexistent-kn", p) },
+		"notes.txt":      func(p string) error { return os.WriteFile(p, nil, 0o600) },
+	} {
+		p := filepath.Join(d, name)
+		if err := make(p); err != nil {
+			t.Fatal(err)
+		}
+		if dedicatedDir(d) {
+			t.Errorf("dedicated with %s", name)
+		}
+		os.RemoveAll(p)
+	}
+	for name, body := range map[string]string{"secret.txt": "x", "llama-server": "x"} { // kernels/ follows the rules too
+		p := filepath.Join(d, "kernels", name)
+		writeFile(t, p, body)
+		if dedicatedDir(d) {
+			t.Errorf("dedicated with kernels/%s", name)
+		}
+		os.Remove(p)
+	}
+	os.Mkdir(filepath.Join(d, "kernels", "kernels"), 0o700)
 	if dedicatedDir(d) {
-		t.Error("a directory with other files is dedicated")
+		t.Error("dedicated with kernels/kernels")
 	}
 }
 
@@ -770,4 +804,69 @@ func TestEngineScope(t *testing.T) {
 	if env, _ := os.ReadFile(fmt.Sprintf("/proc/%d/environ", cmd.Process.Pid)); strings.Contains(string(env), "XDG_RUNTIME_DIR=") {
 		t.Error("the user bus reached the engine")
 	}
+}
+
+// The model never counts as loaded before the check of the running sandbox: with "require" a check that fails
+// late (after the engine already answers /health) stops it without it ever being loaded; with "auto" it is loaded
+// only once the check was recorded.
+func TestLoadedOnlyAfterSandboxCheck(t *testing.T) {
+	oldStart, oldChecks, oldVerify := startSandbox, checksRunning, verifyRunning
+	defer func() { startSandbox, checksRunning, verifyRunning = oldStart, oldChecks, oldVerify }()
+	startSandbox = func(s *Server, _ context.Context, p sandboxPlan, _ []string, _ string) (*sandboxed, error) {
+		return &sandboxed{status: SandboxStatus{Mode: s.sandboxMode(), Kind: "test", Socket: p.Socket != ""}, argv: append([]string{p.Bin}, p.Args...),
+			bin: p.Bin, clean: func() {}}, nil
+	}
+	checksRunning = func(*sandboxed) bool { return true }
+	verifyRunning = func(int, SandboxStatus, []string) ([]string, []string, []string) {
+		time.Sleep(30 * time.Millisecond) // the engine is up and healthy before this
+		return nil, []string{"own pid namespace: not separate from the node's"}, []string{"own pid namespace: not separate from the node's"}
+	}
+	d := t.TempDir()
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	exe, _ := os.Executable()
+	// the refusal and the loaded-files check end at about the same time: run it often enough to see either order
+	for round := 0; round < 12; round++ {
+		var logs strings.Builder
+		var mu sync.Mutex
+		s := New(Config{ID: "m", Model: model, Binary: exe, Sandbox: SandboxRequire}, slog.New(slog.NewTextHandler(lockedWriter{&mu, &logs}, nil)))
+		s.PinFile = filepath.Join(d, "state", PinFileName)
+		s.LoadPoll, s.MaxBackoff = 10*time.Millisecond, 10*time.Millisecond
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		s.SetActive(true)
+		go func() { s.Run(ctx); close(done) }()
+		waitState(t, s, StateError)
+		cancel()
+		<-done
+		mu.Lock()
+		l := logs.String()
+		mu.Unlock()
+		if strings.Contains(l, "chat model loaded") {
+			t.Fatalf("round %d: loaded before the sandbox check refused it", round)
+		}
+		if st := s.Status(); !strings.Contains(st.Error, "not contained") {
+			t.Fatalf("require: %+v", st)
+		}
+	}
+
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
+	defer cancel()
+	for i := 0; i < 400 && s.Status().State != StateLoaded; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	st := s.Status()
+	if st.State != StateLoaded || st.Sandbox == nil || !st.Sandbox.Checked || !slices.Contains(st.Sandbox.Missing, "own pid namespace: not separate from the node's") {
+		t.Fatalf("auto: %+v %+v", st, st.Sandbox)
+	}
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (l lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }

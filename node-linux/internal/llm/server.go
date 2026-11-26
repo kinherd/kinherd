@@ -449,7 +449,7 @@ func (s *Server) process(ctx context.Context) error {
 		plan.Devices, plan.BindsTo = gpuDevices(), nodeUnit()
 	}
 	plan.ReadFiles, plan.ReadDirs, plan.ListDirs = readSet(l.watch, l.bin, dedicatedDir)
-	sb, err := s.sandbox(ctx, plan, l.env, l.base)
+	sb, err := startSandbox(s, ctx, plan, l.env, l.base)
 	if err != nil {
 		return err
 	}
@@ -515,9 +515,10 @@ func (s *Server) process(ctx context.Context) error {
 	// of the node's files is not there. The model counts as loaded only after this check.
 	verified := make(chan error, 1)
 	vdone := make(chan struct{})
+	var verr error // the check's refusal; written before vdone closes, read after
 	go func() {
 		defer close(vdone)
-		if sandboxGOOS != "linux" || sb.status.Kind == KindNone {
+		if !checksRunning(sb) {
 			return
 		}
 		vctx, cancel := context.WithTimeout(pctx, 30*time.Second)
@@ -525,11 +526,12 @@ func (s *Server) process(ctx context.Context) error {
 		pid := findPID(vctx)
 		if pid <= 0 {
 			if s.sandboxMode() == SandboxRequire {
-				verified <- refused("llm %s: llama-server's process in the sandbox was not found, so its sandbox cannot be checked", s.ID)
+				verr = refused("llm %s: llama-server's process in the sandbox was not found, so its sandbox cannot be checked", s.ID)
+				verified <- verr
 			}
 			return
 		}
-		ok, bad, failed := verifyLinux(pid, sb.status, hiddenProbes([]string{s.PinFile, KeyFile(l.base, s.ID), filepath.Join(l.base, "llm-"+s.ID+".env")}, plan))
+		ok, bad, failed := verifyRunning(pid, sb.status, hiddenProbes([]string{s.PinFile, KeyFile(l.base, s.ID), filepath.Join(l.base, "llm-"+s.ID+".env")}, plan))
 		st := sb.status
 		st.Active = append(ok, slices.DeleteFunc(slices.Clone(st.Active), func(a string) bool { // a confirmed one replaces its "(set)"
 			return strings.HasSuffix(a, "(checked)") || slices.Contains(ok, strings.TrimSuffix(a, "(set)")+"(checked)")
@@ -539,7 +541,8 @@ func (s *Server) process(ctx context.Context) error {
 		if len(failed) > 0 {
 			s.Log.Warn("the sandbox of llama-server is not what it should be", "missing", strings.Join(failed, "; "))
 			if s.sandboxMode() == SandboxRequire {
-				verified <- refused("llm %s: sandbox \"require\", but the running llama-server is not contained: %s", s.ID, strings.Join(failed, "; "))
+				verr = refused("llm %s: sandbox \"require\", but the running llama-server is not contained: %s", s.ID, strings.Join(failed, "; "))
+				verified <- verr
 			}
 		}
 	}()
@@ -557,9 +560,15 @@ func (s *Server) process(ctx context.Context) error {
 		go func() {
 			cctx, cancel := context.WithTimeout(pctx, 90*time.Second)
 			defer cancel()
-			select { // the sandbox check first
+			select { // the sandbox check first: the model never counts as loaded before it
 			case <-vdone:
 			case <-cctx.Done():
+				checkDone <- errors.New("the check of llama-server's sandbox did not finish")
+				return
+			}
+			if verr != nil {
+				checkDone <- verr
+				return
 			}
 			err := Changed(watch)
 			if err == nil {

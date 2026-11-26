@@ -502,6 +502,14 @@ func childRunning(parent int, bin string) int {
 // nsNames are the namespaces compared with the node's own.
 var nsNames = []string{"user", "mnt", "pid", "net", "ipc", "uts"}
 
+// checksRunning reports whether the sandbox of a started llama-server is checked on the running process (Linux);
+// verifyRunning is that check. Tests replace both.
+var (
+	checksRunning = func(sb *sandboxed) bool { return sandboxGOOS == "linux" && sb.status.Kind != KindNone }
+	startSandbox  = (*Server).sandbox
+	verifyRunning = verifyLinux
+)
+
 // verifyLinux checks the running llama-server pid against what its sandbox should give it, from outside: its
 // namespaces differ from the node's, its flags (no new privileges, a system call filter, no capabilities), its
 // root file system is read-only, and the files in hidden (the node's key and pin files, entries of the home

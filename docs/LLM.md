@@ -146,7 +146,7 @@ The node checks the files llama-server runs before it starts it. A swapped file 
   reads, so a large model on a slow disk takes as long as it takes; one that reads nothing for 60 s (a hung file
   system) refuses that start until the node restarts ("no progress for 60 s") instead of keeping the model
   "loading". The node hashes one model's files at a time (they often share a disk); waiting for another model
-  does not count. A pause or a node stop ends the check, and a check given up on that finishes later changes
+  does not count, and status shows it ("waiting for <model>'s file check", status.json `waiting`). A pause or a node stop ends the check, and a check given up on that finishes later changes
   none of a newer start's files.
 - **Before the start.** Right before it starts llama-server, the node compares the files and the scanned
   directories again: a new llama.cpp library or `.metallib` in one of them, or a changed one, stops the start.

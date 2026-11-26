@@ -2007,6 +2007,35 @@ func TestHashCancelAndWait(t *testing.T) {
 	}
 }
 
+// A model that waits for another model's file check says so in its status; the wait changes nothing else.
+func TestStatusNamesTheFileCheckItWaitsFor(t *testing.T) {
+	pinMu.Lock()
+	other := "qwen"
+	pinHolder.Store(&other)
+	held := true
+	defer func() {
+		if held {
+			pinHolder.Store(nil)
+			pinMu.Unlock()
+		}
+	}()
+	d := t.TempDir()
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName), fastRecheck)
+	defer cancel()
+	waitFor(t, s, "waiting", func(st Status) bool { return st.Waiting == "waiting for qwen's file check" })
+	if st := s.Status(); st.State != StateLoading {
+		t.Fatalf("%+v", st)
+	}
+	pinHolder.Store(nil)
+	pinMu.Unlock()
+	held = false
+	waitState(t, s, StateLoaded)
+	if st := s.Status(); st.Waiting != "" {
+		t.Fatalf("still waiting after the check: %+v", st)
+	}
+}
+
 // A flapping check without a sandbox check of its own (macOS) flags and unflags its gap; the lists never grow.
 func TestFlappingGapsDoNotGrow(t *testing.T) {
 	oldTimeout, oldGrace, oldHook := checkTimeout, noAnswerGrace, pinCheckHook

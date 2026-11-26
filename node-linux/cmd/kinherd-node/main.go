@@ -771,6 +771,9 @@ func cmdStatus(args []string) error {
 		if m.Error != "" {
 			extra += " — " + m.Error
 		}
+		if m.Waiting != "" {
+			extra += " — " + m.Waiting
+		}
 		fmt.Printf("  %-28s %-8s %-16s%s\n", m.ID, m.State, m.Backend, extra)
 		if l := launchLine(m); l != "" {
 			fmt.Printf("    launch: %s\n", l)

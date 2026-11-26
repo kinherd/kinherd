@@ -69,18 +69,19 @@ type Server struct {
 	base      string
 	pid       int
 	restarts  int
-	tail      []string // last lines of llama-server's output
-	pin       string   // PinConfig, PinFirstUse or PinNone
-	pins      *Pins    // the digests of the last successful check
-	warns     []string // permission warnings of the last check
-	runWarns  []string // warnings of the running checks
-	apiKey    string   // the running llama-server's API key
-	sock      string   // the unix socket the running llama-server listens on ("" for TCP)
-	enginePID int      // llama-server's process once known: the only peer the node talks to on the socket
-	sockDir   *os.File // the socket's directory, open (Linux dials through it)
-	helper    bool     // llama-server runs through the start helper
-	leftover  string   // a previous node's llama-server that still runs and is not stopped (stopLeftover)
-	gen       int      // the engine generation: one per start of llama-server
+	tail      []string  // last lines of llama-server's output
+	pin       string    // PinConfig, PinFirstUse or PinNone
+	pins      *Pins     // the digests of the last successful check
+	warns     []string  // permission warnings of the last check
+	runWarns  []string  // warnings of the running checks
+	prog      *progress // the file check of the start in progress, nil outside it
+	apiKey    string    // the running llama-server's API key
+	sock      string    // the unix socket the running llama-server listens on ("" for TCP)
+	enginePID int       // llama-server's process once known: the only peer the node talks to on the socket
+	sockDir   *os.File  // the socket's directory, open (Linux dials through it)
+	helper    bool      // llama-server runs through the start helper
+	leftover  string    // a previous node's llama-server that still runs and is not stopped (stopLeftover)
+	gen       int       // the engine generation: one per start of llama-server
 	// checkOwner is the id of a sandbox check of this model that has not returned yet (0: none; it may be stuck on
 	// a hung file system); while it is set no new sandbox check starts, for any engine of this model, and only that
 	// check clears it. checkSeq numbers the checks. pendingWarned: the log said so once for that check.
@@ -287,6 +288,9 @@ type Status struct {
 	OwnerOnly string `json:"ownerOnly,omitempty"`
 	// Sandbox says how the last started llama-server is contained (docs/LLM.md, "Sandbox").
 	Sandbox *SandboxStatus `json:"sandbox,omitempty"`
+	// Waiting says what a loading model waits for, e.g. "waiting for qwen's file check" (one model's files are
+	// checked at a time per node).
+	Waiting string `json:"waiting,omitempty"`
 }
 
 // Status returns the current status.
@@ -297,6 +301,9 @@ func (s *Server) Status() Status {
 		OwnerOnly: s.ownerOnlyLocked()}
 	if s.sock != "" {
 		st.URL = "unix:" + s.sock
+	}
+	if h := s.prog.waitingFor(); h != "" && s.state == StateLoading {
+		st.Waiting = "waiting for " + h + "'s file check"
 	}
 	if s.sbox != nil {
 		c := *s.sbox
@@ -653,6 +660,12 @@ func (s *Server) process(ctx context.Context) error {
 	defer endPrep(nil)
 	pr, stallAfter := &progress{}, hashStall // read here: the watchdog may outlive this start
 	pr.tick()
+	s.set(func() { s.prog = pr })
+	defer s.set(func() {
+		if s.prog == pr {
+			s.prog = nil
+		}
+	})
 	go func() {
 		t := time.NewTicker(stallAfter / 10)
 		defer t.Stop()
@@ -688,6 +701,11 @@ func (s *Server) process(ctx context.Context) error {
 		return err
 	}
 	endPrep(nil) // the watchdog's job is done
+	s.set(func() {
+		if s.prog == pr {
+			s.prog = nil
+		}
+	})
 	defer l.clean()
 	port := s.Port
 	if port == 0 && l.sock == "" {

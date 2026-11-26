@@ -159,6 +159,9 @@ type pinDoc map[string]map[string]pinEntry
 
 var (
 	pinMu sync.Mutex // the pin file is shared by every chat model of the node (lockPins: also other processes)
+	// pinHolder is the id of the model whose check holds pinMu (nil when none): status names it to the models
+	// that wait for it.
+	pinHolder atomic.Pointer[string]
 	// hashedHere remembers the files this process hashed against a config.json digest: such a digest is checked
 	// by reading the file at least once per process, never only from the pin file's cache.
 	hashedHere = map[string]stamp{}
@@ -457,6 +460,18 @@ func verifyStart(ctx context.Context, pr *progress, c Config, bin, stateFile str
 type progress struct {
 	last    atomic.Int64 // unix nanoseconds
 	waiting atomic.Int32
+	onPinMu atomic.Bool // waiting for pinMu: another model's check holds it (pinHolder)
+}
+
+// waitingFor is the model whose file check this one waits for (pinMu), or "".
+func (p *progress) waitingFor() string {
+	if p == nil || !p.onPinMu.Load() {
+		return ""
+	}
+	if h := pinHolder.Load(); h != nil {
+		return *h
+	}
+	return ""
 }
 
 func (p *progress) tick() {
@@ -521,8 +536,17 @@ func verify(ctx context.Context, pr *progress, c Config, bin, stateFile string, 
 	if err != nil {
 		return Pins{}, nil, nil, err
 	}
-	pr.wait(pinMu.Lock) // one model's files are hashed at a time: they often share a disk
+	pr.wait(func() { // one model's files are hashed at a time: they often share a disk
+		if pr != nil {
+			pr.onPinMu.Store(true)
+			defer pr.onPinMu.Store(false)
+		}
+		pinMu.Lock()
+	})
 	defer pinMu.Unlock()
+	id := c.ID
+	pinHolder.Store(&id)
+	defer pinHolder.Store(nil)
 	if err := ctx.Err(); err != nil {
 		return Pins{}, nil, nil, err
 	}

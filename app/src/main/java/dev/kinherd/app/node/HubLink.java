@@ -778,10 +778,13 @@ public final class HubLink {
                 return;
             }
             inFlight++;
+            dev.kinherd.app.chat.ChatModels.Job[] self = new dev.kinherd.app.chat.ChatModels.Job[1];
             job = new dev.kinherd.app.chat.ChatModels.Job(r.stream && helloStreams ? chunk -> {
+                if (self[0].cancelled()) return false;                  // the hub cancelled: no chunk follows its cancel
                 synchronized (this) { if (s != socket) return false; } // the hub has already failed this request
                 return s.send(NodeProtocol.chunk(r.id, chunk));         // false: the send buffer is full, stop
             } : null);
+            self[0] = job;
             runs.put(r.id, job);
             hn = hubName == null ? "hub" : hubName;
             // The hub says how the job got here; an older hub does not, but a link on the public URL is never local.

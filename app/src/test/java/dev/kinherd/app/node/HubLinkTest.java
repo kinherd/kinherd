@@ -579,6 +579,23 @@ public class HubLinkTest {
         assertEquals(0, link.status().inFlight);
     }
 
+    @Test public void noChunkFollowsACancelFrame() throws Exception {
+        pool = Executors.newCachedThreadPool();
+        link = link(pool, 2);
+        backend.streams = true;
+        backend.gate = new CountDownLatch(1);
+        FakeSocket s = connected();
+        s.hub(chatRun("c1", true));
+        long end = System.currentTimeMillis() + 5_000;
+        while (s.ofType("chunk").isEmpty() && System.currentTimeMillis() < end) Thread.sleep(5);
+        dev.kinherd.app.chat.ChatModels.Job.Sink sink = backend.jobs.get(0).sink();
+        s.hub("{\"type\":\"cancel\",\"id\":\"c1\"}");
+        assertFalse("a chunk the engine had in hand after the cancel is not sent", sink.chunk(CHUNK_LO));
+        while (s.ofType("result").isEmpty() && System.currentTimeMillis() < end) Thread.sleep(5);
+        assertEquals(1, s.ofType("chunk").size());
+        assertEquals(499, s.ofType("result").get(0).getInt("status"));
+    }
+
     @Test public void aDroppedLinkCancelsItsRuns() throws Exception {
         pool = Executors.newCachedThreadPool();
         link = link(pool, 2);

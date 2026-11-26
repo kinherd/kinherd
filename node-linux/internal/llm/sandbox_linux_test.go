@@ -208,7 +208,7 @@ func TestLoaderLibUnderUsrLocal(t *testing.T) {
 		t.Fatalf("%s not in the root: %v", lib, p.Root)
 	}
 	s := New(Config{ID: "dyn"}, quiet())
-	sb, err := s.sandbox(context.Background(), p, childEnv(os.Environ()), t.TempDir())
+	sb, err := s.sandbox(context.Background(), p, childEnv(os.Environ()), tempDir(t))
 	if err != nil || sb.status.Kind == KindNone {
 		t.Skipf("no sandbox: %v %+v", err, sb)
 	}

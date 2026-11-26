@@ -21,7 +21,7 @@ func idOf(fi os.FileInfo) fileID {
 	if !ok {
 		return fileID{}
 	}
-	return fileID{Ctime: s.Ctim.Nano(), Dev: int64(s.Dev), Ino: int64(s.Ino), UID: int(s.Uid), ok: true}
+	return fileID{Ctime: s.Ctim.Nano(), Dev: int64(s.Dev), Ino: int64(s.Ino), UID: int(s.Uid), GID: int(s.Gid), ok: true}
 }
 
 // lockPins takes an exclusive lock on the pin file across processes (a node and `kinherd-node pin`), held until

@@ -76,7 +76,7 @@ func TestReadSet(t *testing.T) {
 		t.Error("within")
 	}
 	// dedicatedDir: llama.cpp's files only
-	d := t.TempDir()
+	d := tempDir(t)
 	for _, n := range []string{"llama-server", "libggml-cpu.so", "libllama.so.1", "LICENSE", "ggml-metal.metallib"} {
 		writeFile(t, filepath.Join(d, n), "x")
 	}
@@ -321,17 +321,17 @@ func TestSandboxModes(t *testing.T) {
 	for _, goos := range []string{"linux", "darwin", "plan9"} {
 		sandboxGOOS = goos
 		s := New(Config{ID: "m"}, quiet())
-		sb, err := s.sandbox(context.Background(), p, nil, t.TempDir())
+		sb, err := s.sandbox(context.Background(), p, nil, tempDir(t))
 		if err != nil || sb.status.Kind != KindNone || sb.status.Mode != SandboxAuto || !strings.HasPrefix(sb.status.Missing[0], "not sandboxed") ||
 			sb.argv[0] != p.Bin {
 			t.Fatalf("%s auto: %+v %v", goos, sb, err)
 		}
 		s.Sandbox = SandboxRequire
-		if _, err := s.sandbox(context.Background(), p, nil, t.TempDir()); !isRefused(err) {
+		if _, err := s.sandbox(context.Background(), p, nil, tempDir(t)); !isRefused(err) {
 			t.Fatalf("%s require: %v", goos, err)
 		}
 		s.Sandbox = SandboxOff
-		if sb, err := s.sandbox(context.Background(), p, nil, t.TempDir()); err != nil || sb.status.Kind != KindNone || sb.status.Missing[0] != "sandbox off (config.json)" {
+		if sb, err := s.sandbox(context.Background(), p, nil, tempDir(t)); err != nil || sb.status.Kind != KindNone || sb.status.Missing[0] != "sandbox off (config.json)" {
 			t.Fatalf("%s off: %+v %v", goos, sb, err)
 		}
 	}
@@ -340,7 +340,7 @@ func TestSandboxModes(t *testing.T) {
 	tcp := p
 	tcp.Socket = ""
 	s := New(Config{ID: "m", Sandbox: SandboxRequire}, quiet())
-	if _, err := s.sandbox(context.Background(), tcp, nil, t.TempDir()); !isRefused(err) || !strings.Contains(err.Error(), "unix socket") {
+	if _, err := s.sandbox(context.Background(), tcp, nil, tempDir(t)); !isRefused(err) || !strings.Contains(err.Error(), "unix socket") {
 		t.Fatalf("require with TCP on Linux: %v", err)
 	}
 	if (Config{ID: "m", Model: "/m.gguf", Sandbox: "maybe"}).Check() == nil {
@@ -356,7 +356,7 @@ func TestSandboxToolsTrusted(t *testing.T) {
 	if p := sandboxTools("sh"); p != "" && !strings.HasPrefix(p, "/usr/bin/") && !strings.HasPrefix(p, "/bin/") {
 		t.Errorf("sh from %s", p)
 	}
-	mine := writeFile(t, filepath.Join(t.TempDir(), "bwrap"), "#!/bin/sh\n")
+	mine := writeFile(t, filepath.Join(tempDir(t), "bwrap"), "#!/bin/sh\n")
 	os.Chmod(mine, 0o755)
 	if os.Getuid() != 0 && trustedTool(mine) {
 		t.Error("a file of mine is trusted")
@@ -378,7 +378,7 @@ func TestHiddenDirs(t *testing.T) {
 		t.Error("hidden on macOS (deny by default)")
 	}
 	sandboxGOOS = "linux"
-	d, _ := filepath.EvalSymlinks(t.TempDir())
+	d, _ := filepath.EvalSymlinks(tempDir(t))
 	state, cfg := filepath.Join(d, "state"), filepath.Join(d, "state", "sub")
 	os.MkdirAll(cfg, 0o700)
 	h := hiddenDirs(cfg, state, "/nonexistent-kn")
@@ -391,14 +391,14 @@ func TestHiddenDirs(t *testing.T) {
 // A llama-server recorded by a node that was killed is stopped at the next start, and its temporary socket
 // directory removed; a recorded pid that now runs another program is left alone.
 func TestStopLeftover(t *testing.T) {
-	base := t.TempDir()
+	base := tempDir(t)
 	tmp, err := os.MkdirTemp("", "kn-llm-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	exe, _ := os.Executable()
 	exe, _ = filepath.EvalSymlinks(exe)
-	c := exec.Command(exe, "--host", filepath.Join(t.TempDir(), "s.sock")) // a stand-in that stays up
+	c := exec.Command(exe, "--host", filepath.Join(tempDir(t), "s.sock")) // a stand-in that stays up
 	c.Env = append(os.Environ(), "AIGW_SANDBOX_PROBE=1")
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
@@ -441,8 +441,8 @@ func TestVerifyLinuxUnsandboxed(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux")
 	}
-	visible := writeFile(t, filepath.Join(t.TempDir(), "key"), "k")
-	table := filepath.Join(t.TempDir(), "unix") // a relative-name socket: said, never a reason to stop a model
+	visible := writeFile(t, filepath.Join(tempDir(t), "key"), "k")
+	table := filepath.Join(tempDir(t), "unix") // a relative-name socket: said, never a reason to stop a model
 	os.WriteFile(table, []byte("Num RefCount Protocol Flags Type St Inode Path\n0000: 2 0 10000 1 1 7 rel.sock\n"), 0o600)
 	oldNU := netUnix
 	defer func() { netUnix = oldNU }()
@@ -459,7 +459,7 @@ func TestVerifyLinuxUnsandboxed(t *testing.T) {
 	if !slices.Contains(failed, visible+" is visible to llama-server") || slices.ContainsFunc(active, func(a string) bool { return strings.Contains(a, "namespace") }) {
 		t.Errorf("active %v missing %v failed %v", active, missing, failed)
 	}
-	locked := filepath.Join(t.TempDir(), "locked") // a walk that cannot finish fails the check, whoever owns the tree
+	locked := filepath.Join(tempDir(t), "locked") // a walk that cannot finish fails the check, whoever owns the tree
 	os.MkdirAll(filepath.Join(locked, "in"), 0o700)
 	os.Chmod(filepath.Join(locked, "in"), 0)
 	defer os.Chmod(filepath.Join(locked, "in"), 0o700)
@@ -482,7 +482,7 @@ func TestServerSandboxRequireAndTCP(t *testing.T) {
 	oldOS, oldTools, oldSock := sandboxGOOS, sandboxTools, socketCapable
 	defer func() { sandboxGOOS, sandboxTools, socketCapable = oldOS, oldTools, oldSock }()
 	sandboxTools = func(string) string { return "" }
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	s, cancel := startFake(t, Config{ID: "m", Model: model, Sandbox: SandboxRequire}, filepath.Join(d, "state", PinFileName))
 	waitState(t, s, StateError)
@@ -592,7 +592,7 @@ func TestSandboxContainsChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	exe, _ = filepath.EvalSymlinks(exe)
-	base := t.TempDir()
+	base := tempDir(t)
 	if h, err := os.UserHomeDir(); err == nil && sandboxGOOS == "linux" && within(h, "/home") {
 		// on Linux plant in the real home too: the home directories are what is hidden (not /tmp's private copy)
 		if hb, err := os.MkdirTemp(h, ".kn-sbx-test-"); err == nil {
@@ -861,7 +861,7 @@ func TestSandboxedLlamaServer(t *testing.T) {
 	oldEnv := testEnv
 	testEnv = append(slices.Clone(oldEnv), "LLAMA_ARG_LOG_VERBOSITY=4") // the backend's init lines name the GPU; the fake ignores it
 	defer func() { testEnv = oldEnv }()
-	d := t.TempDir()
+	d := tempDir(t)
 	mode := SandboxRequire
 	if _, err := userManager(context.Background()); err != nil && sandboxGOOS == "linux" {
 		mode = SandboxAuto // "require" needs a memory cap of its own (a user manager): bwrap alone runs under auto
@@ -911,7 +911,7 @@ func TestSandboxOldSystemd(t *testing.T) {
 		return &manager{run: "/usr/bin/systemd-run", ctl: "/usr/bin/systemctl", version: 255}, nil
 	}
 	p := testPlan()
-	sb, err := New(Config{ID: "m"}, quiet()).sandbox(context.Background(), p, nil, t.TempDir())
+	sb, err := New(Config{ID: "m"}, quiet()).sandbox(context.Background(), p, nil, tempDir(t))
 	if err != nil || sb.status.Kind != KindNone || !slices.ContainsFunc(sb.status.Missing, func(m string) bool { return strings.Contains(m, "255 is older than 257") }) {
 		t.Fatalf("%+v %v", sb, err)
 	}
@@ -919,7 +919,7 @@ func TestSandboxOldSystemd(t *testing.T) {
 	if sb.argv[0] != "/usr/bin/systemd-run" || !slices.Contains(sb.argv, "--scope") || !slices.Contains(sb.argv, "--property=MemoryMax=6144M") {
 		t.Errorf("not in a scope: %v", sb.argv)
 	}
-	if _, err := New(Config{ID: "m", Sandbox: SandboxRequire}, quiet()).sandbox(context.Background(), p, nil, t.TempDir()); !isRefused(err) {
+	if _, err := New(Config{ID: "m", Sandbox: SandboxRequire}, quiet()).sandbox(context.Background(), p, nil, tempDir(t)); !isRefused(err) {
 		t.Fatalf("require with systemd 255 and no bwrap: %v", err)
 	}
 }
@@ -934,10 +934,10 @@ func TestEngineScope(t *testing.T) {
 		t.Skipf("no user manager: %v", err)
 	}
 	exe, _ := os.Executable()
-	sock := filepath.Join(t.TempDir(), "s.sock")
+	sock := filepath.Join(tempDir(t), "s.sock")
 	s := New(Config{ID: "scopetest", Sandbox: SandboxOff}, quiet())
 	p := sandboxPlan{Bin: exe, Args: []string{"--host", sock}, Dir: filepath.Dir(exe), MemoryMB: 300}
-	sb, err := s.sandbox(context.Background(), p, nil, t.TempDir())
+	sb, err := s.sandbox(context.Background(), p, nil, tempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -983,7 +983,7 @@ func TestLoadedOnlyAfterSandboxCheck(t *testing.T) {
 		time.Sleep(30 * time.Millisecond) // the engine is up and healthy before this
 		return nil, []string{"own pid namespace: not separate from the node's"}, []string{"own pid namespace: not separate from the node's"}
 	}
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	exe, _ := os.Executable()
 	// the refusal and the loaded-files check end at about the same time: run it often enough to see either order
@@ -1042,7 +1042,7 @@ func TestServerInScope(t *testing.T) {
 	if _, err := userManager(context.Background()); err != nil {
 		t.Skipf("no user manager: %v", err)
 	}
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	s, cancel := startFake(t, Config{ID: "scoped", Model: model, Sandbox: SandboxOff}, filepath.Join(d, "state", PinFileName))
 	defer cancel()
@@ -1130,7 +1130,7 @@ func TestDialEngine(t *testing.T) {
 func TestStopLeftoverReusedPID(t *testing.T) {
 	exe, _ := os.Executable()
 	exe, _ = filepath.EvalSymlinks(exe)
-	c := exec.Command(exe, "--host", filepath.Join(t.TempDir(), "s.sock"))
+	c := exec.Command(exe, "--host", filepath.Join(tempDir(t), "s.sock"))
 	c.Env = append(os.Environ(), "AIGW_SANDBOX_PROBE=1")
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
@@ -1140,7 +1140,7 @@ func TestStopLeftoverReusedPID(t *testing.T) {
 	if startStamp(c.Process.Pid) == "" {
 		t.Fatal("no start time")
 	}
-	base := t.TempDir()
+	base := tempDir(t)
 	_ = WritePrivate(runFile(base, "m"), []byte(fmt.Sprintf("%d\n%s\n\n%s\n", c.Process.Pid, exe, "1@another-boot")))
 	stopLeftover(base, "m", exe)
 	time.Sleep(200 * time.Millisecond)
@@ -1152,7 +1152,7 @@ func TestStopLeftoverReusedPID(t *testing.T) {
 // hiddenProbes looks for files in each of the node's directories, the hidden directories and /run, never on a
 // path llama-server may see.
 func TestHiddenProbes(t *testing.T) {
-	d, _ := filepath.EvalSymlinks(t.TempDir())
+	d, _ := filepath.EvalSymlinks(tempDir(t))
 	state, hide := filepath.Join(d, "state"), filepath.Join(d, "srv")
 	os.MkdirAll(filepath.Join(state, "llama-run-m"), 0o700)
 	os.MkdirAll(hide, 0o700)
@@ -1317,7 +1317,7 @@ func TestRootPaths(t *testing.T) {
 		t.Skip("Linux")
 	}
 	exe, _ := os.Executable()
-	extra := t.TempDir()
+	extra := tempDir(t)
 	binds, links := rootPaths(sandboxPlan{Bin: exe}, []string{extra, "/nonexistent-kn"}, nil)
 	if !slices.Contains(binds, "/usr") || !slices.Contains(binds, extra) || slices.Contains(binds, "/nonexistent-kn") {
 		t.Errorf("binds %v", binds)
@@ -1346,7 +1346,7 @@ func TestRootPaths(t *testing.T) {
 
 // GPU nodes: render and compute nodes, nvidia-caps files; not nvidia-modeset, nvidia-uvm-tools or directories.
 func TestKeepGPU(t *testing.T) {
-	d := t.TempDir()
+	d := tempDir(t)
 	for _, n := range []string{"renderD128", "nvidia0", "nvidia-modeset", "nvidia-uvm", "nvidia-uvm-tools", "cap1"} {
 		writeFile(t, filepath.Join(d, n), "")
 	}
@@ -1367,7 +1367,7 @@ func TestKeepGPU(t *testing.T) {
 // Through the real start path, a llama-server that no unit or scope holds is recorded in llm-<id>.run (pid, the
 // pinned binary, its start time), so the next start can stop it after a killed node.
 func TestServerWritesRunFile(t *testing.T) {
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
 	defer cancel()
@@ -1394,7 +1394,7 @@ func TestServerWritesRunFile(t *testing.T) {
 // Loader files outside /usr and /lib* are bound one by one, a llama.cpp-only directory whole, but never one in or
 // above a home or node directory; files in /usr are the fixed root's.
 func TestLoaderBinds(t *testing.T) {
-	d, _ := filepath.EvalSymlinks(t.TempDir())
+	d, _ := filepath.EvalSymlinks(tempDir(t))
 	mixed, only, home := filepath.Join(d, "mixed"), filepath.Join(d, "only"), filepath.Join(d, "home")
 	for _, x := range []string{mixed, only, home} {
 		os.MkdirAll(x, 0o700)
@@ -1412,7 +1412,7 @@ func TestLoaderBinds(t *testing.T) {
 // sandboxReadPaths: real, existing paths away from /dev, /run, /tmp, home and node directories, with sane
 // permissions.
 func TestCheckReadPaths(t *testing.T) {
-	d, _ := filepath.EvalSymlinks(t.TempDir())
+	d, _ := filepath.EvalSymlinks(tempDir(t))
 	if within(d, "/tmp") { // the test's own directories may be in /tmp: refuse a stand-in instead
 		old := readPathsDenied
 		defer func() { readPathsDenied = old }()
@@ -1469,7 +1469,7 @@ func TestRootEntries(t *testing.T) {
 
 // rootReadOnly needs / read-only, and /tmp, /run, /var/tmp too when they are mounts of their own.
 func TestRootReadOnly(t *testing.T) {
-	f := filepath.Join(t.TempDir(), "mountinfo")
+	f := filepath.Join(tempDir(t), "mountinfo")
 	line := func(point, opts string) string { return "1 0 0:1 / " + point + " " + opts + " - tmpfs tmpfs rw\n" }
 	os.WriteFile(f, []byte(line("/", "ro,nosuid")+line("/tmp", "ro")), 0o600)
 	if !rootReadOnly(f) {
@@ -1521,7 +1521,7 @@ func TestOwnerOnly(t *testing.T) {
 // refuses other owners (and unknown ones), serves its owner; a request admitted for an engine that was replaced
 // is not dialled to the new one.
 func TestChatOwnerOnly(t *testing.T) {
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	type ownerKey struct{}
 	s, cancel := startFake(t, Config{ID: "m", Model: model, Sandbox: SandboxOff}, filepath.Join(d, "state", PinFileName), func(s *Server) {
@@ -1559,14 +1559,14 @@ func TestChatOwnerOnly(t *testing.T) {
 func TestKeptLeftoverRecord(t *testing.T) {
 	exe, _ := os.Executable()
 	exe, _ = filepath.EvalSymlinks(exe)
-	c := exec.Command(exe, "--host", filepath.Join(t.TempDir(), "s.sock"))
+	c := exec.Command(exe, "--host", filepath.Join(tempDir(t), "s.sock"))
 	c.Env = append(os.Environ(), "AIGW_SANDBOX_PROBE=1")
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { c.Process.Kill(); c.Wait() }()
 	time.Sleep(100 * time.Millisecond)
-	base := t.TempDir()
+	base := tempDir(t)
 	writeRunFile(base, "m", c.Process.Pid, exe, "")
 	if w := stopLeftover(base, "m", "/usr/bin/true"); !strings.Contains(w, "still runs") || !exists(keptFile(base, "m")) || exists(runFile(base, "m")) {
 		t.Fatalf("not kept apart: %q", w)
@@ -1588,7 +1588,7 @@ func ownJobs(context.Context) (bool, bool) { return false, true }
 // Directories of the root bound whole as llama.cpp-only are rechecked; the fixed, /etc and sandboxReadPaths
 // entries are not.
 func TestWholeLoaderDirs(t *testing.T) {
-	d := t.TempDir()
+	d := tempDir(t)
 	p := sandboxPlan{Root: []string{"/usr", "/etc/ld.so.cache", d, "/opt/extra"}}
 	if got := wholeLoaderDirs(p, []string{"/opt/extra"}); !slices.Equal(got, []string{d}) {
 		t.Fatalf("%v", got)
@@ -1614,7 +1614,7 @@ func TestCheckDeadlineAndTCPGeneration(t *testing.T) {
 		<-hang // a hung file system
 		return nil, nil, nil
 	}
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	s, cancel := startFake(t, Config{ID: "m", Model: model, Sandbox: SandboxRequire}, filepath.Join(d, "state", PinFileName))
 	waitState(t, s, StateError)
@@ -1656,11 +1656,15 @@ func TestLateCheckDropped(t *testing.T) {
 		<-release
 		return []string{"late (checked)"}, nil, nil
 	}
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
 	defer cancel()
-	<-started
+	select { // the check starts only once llama-server has: a start that fails never gets here
+	case <-started:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("the check did not start: %+v", s.Status())
+	}
 	sentinel := &SandboxStatus{Kind: KindNone, Mode: "later engine"}
 	s.mu.Lock()
 	s.gen++ // a later engine has started meanwhile
@@ -1717,7 +1721,7 @@ func TestUsrLocalLoaderFile(t *testing.T) {
 
 // /usr/local in llama-server's root holds the bound loader files and the directories on their way, nothing else.
 func TestUsrLocalExtra(t *testing.T) {
-	root := t.TempDir()
+	root := tempDir(t)
 	for _, d := range []string{"usr/local/cuda/lib64", "usr/local/bin", "usr/local/lib"} {
 		os.MkdirAll(filepath.Join(root, d), 0o700)
 	}
@@ -1778,7 +1782,7 @@ func TestHungChecksOwnerOnly(t *testing.T) {
 		<-hang
 		return nil, nil, nil
 	}
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName), fastRecheck)
 	defer cancel()
@@ -1801,7 +1805,7 @@ func TestPlanDeadlineAndCancel(t *testing.T) {
 	hang := make(chan struct{})
 	defer close(hang)
 	planHook, planTimeout = func() { <-hang }, 200*time.Millisecond
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
 	waitState(t, s, StateError)
@@ -1859,7 +1863,7 @@ func TestNodeDirsOutsideRoot(t *testing.T) {
 	if err := checkNodeDirsOutside([]string{"/usr/local/kn", "/home/u/.local/state/aigw-node"}, []string{"/usr", "/usr/local/cuda/lib64/x.so"}); err != nil {
 		t.Errorf("hidden /usr/local refused: %v", err)
 	}
-	d, _ := filepath.EvalSymlinks(t.TempDir())
+	d, _ := filepath.EvalSymlinks(tempDir(t))
 	key := writeFile(t, filepath.Join(d, "llm-m.key"), "k")
 	got := hiddenProbes([]string{key}, nil, sandboxPlan{ReadDirs: []string{d}, Root: []string{"/usr"}})
 	if !slices.Contains(got, key) {
@@ -1872,7 +1876,7 @@ func TestMountInfoParsing(t *testing.T) {
 	if got := unescapeMount(`/mnt/with\040space\134x`); got != `/mnt/with space\x` {
 		t.Fatalf("%q", got)
 	}
-	f := filepath.Join(t.TempDir(), "mountinfo")
+	f := filepath.Join(tempDir(t), "mountinfo")
 	os.WriteFile(f, []byte("1 0 0:1 / /data/with\\040space rw - ext4 /dev/x rw\n"), 0o600)
 	old := mountInfo
 	defer func() { mountInfo = old }()
@@ -1880,7 +1884,7 @@ func TestMountInfoParsing(t *testing.T) {
 	if m, err := mountPointsBelow("/data"); err != nil || !slices.Equal(m, []string{"/data/with space"}) {
 		t.Fatalf("%v %v", m, err)
 	}
-	mountInfo = filepath.Join(t.TempDir(), "missing")
+	mountInfo = filepath.Join(tempDir(t), "missing")
 	if _, err := mountPointsBelow("/data"); err == nil {
 		t.Fatal("an unreadable mount table passed")
 	}
@@ -1889,7 +1893,7 @@ func TestMountInfoParsing(t *testing.T) {
 // A file in /usr/local/bin next to a cmake-installed llama-server (the binary's directory is not bound whole) is
 // found, should /usr/local not be empty.
 func TestUsrLocalBinNeighbour(t *testing.T) {
-	root := t.TempDir()
+	root := tempDir(t)
 	os.MkdirAll(filepath.Join(root, "usr/local/bin"), 0o700)
 	writeFile(t, filepath.Join(root, "usr/local/bin/llama-server"), "x")
 	writeFile(t, filepath.Join(root, "usr/local/bin/other-tool"), "x")
@@ -1925,7 +1929,7 @@ func TestFlappingChecks(t *testing.T) {
 		}
 		t.Fatalf("%s: %+v", what, s.Status())
 	}
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName), fastRecheck)
 	waitFor(s, "loaded, shared", func(st Status) bool { return st.State == StateLoaded && st.OwnerOnly == "" })
@@ -1961,7 +1965,7 @@ func TestPrepareStall(t *testing.T) {
 			pr.tick()
 		}
 	}
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
 	waitState(t, s, StateLoaded)
@@ -1980,7 +1984,7 @@ func TestPrepareStall(t *testing.T) {
 
 // The hash ends when its start does; waiting for another model's check is not a stall.
 func TestHashCancelAndWait(t *testing.T) {
-	f := writeFile(t, filepath.Join(t.TempDir(), "m.gguf"), strings.Repeat("x", 3<<20))
+	f := writeFile(t, filepath.Join(tempDir(t), "m.gguf"), strings.Repeat("x", 3<<20))
 	if got, err := fileSHA256(context.Background(), nil, f); err != nil || got != digest(strings.Repeat("x", 3<<20)) {
 		t.Fatalf("%s %v", got, err)
 	}
@@ -2019,7 +2023,7 @@ func TestStatusNamesTheFileCheckItWaitsFor(t *testing.T) {
 			pinMu.Unlock()
 		}
 	}()
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName), fastRecheck)
 	defer cancel()
@@ -2062,7 +2066,7 @@ func TestFlappingGapsDoNotGrow(t *testing.T) {
 		}
 		return n
 	}
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName), fastRecheck)
 	defer cancel()
@@ -2116,7 +2120,7 @@ func TestUnlistedMappedFilesGap(t *testing.T) {
 		}
 		return nil, nil
 	}
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	macLike(t)
 	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName), fastRecheck)
@@ -2150,7 +2154,7 @@ func TestStuckCheckFlaggedOnTime(t *testing.T) {
 	checkTimeout, noAnswerGrace = 20*time.Millisecond, 20*time.Millisecond
 	hang := make(chan struct{})
 	pinCheckHook = func() { <-hang }
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName), func(s *Server) { s.PinRecheck = time.Hour })
 	defer cancel()
@@ -2226,7 +2230,7 @@ func TestPauseAfterResumeStopsPrepare(t *testing.T) {
 	defer close(hang)
 	entered := make(chan struct{}, 4)
 	prepareHook = func(*progress) { entered <- struct{}{}; <-hang }
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
 	defer cancel()
@@ -2263,7 +2267,7 @@ func TestUnlistedGapSurvivesRecheck(t *testing.T) {
 		}
 		return nil, nil
 	}
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName), fastRecheck)
 	defer cancel()

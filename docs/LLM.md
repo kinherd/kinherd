@@ -169,7 +169,19 @@ The node checks the files llama-server runs before it starts it. A swapped file 
   time is up and cleared once it answers. The mapped-file check is best effort: it shows what llama-server loaded, it does not contain it.
 - **Permissions.** The node refuses a file, or a directory above it (also above the path through its symlinks),
   that belongs to another user than you or root, or that others may write. A root-owned sticky directory such as
-  `/tmp` is accepted. Group-writable is handled by what the file is:
+  `/tmp` is accepted. The node never changes the permissions of your files itself.
+- **Your private group.** Debian 13 and Ubuntu 24.04 give every user a group of their own and a umask of 0002, so
+  the files and directories you make are writable by that group. The node accepts group-write when the group is
+  the owner's private group: its gid is the owner's primary gid, its name is the owner's name, it has no members,
+  and no other account has it as its primary group. This applies to every check below (model, mmproj, draft,
+  `llama-server` and its libraries, plugin directories, the directories above them, `sandboxReadPaths`, the state
+  directory). The node reads the accounts from `/etc/passwd` and `/etc/group` only, whatever `nsswitch.conf`
+  says: a user or group that comes from LDAP or SSSD is not recognised, and its group-writable files are handled
+  as below (fail closed). Accounts from such a source that share the gid as their primary group are not seen
+  either. A file with NIS compat entries (`+` lines) means no group counts as private. On macOS the files' group
+  is `staff`, which has members, so nothing changes there.
+- **Any other group.** Group-writable is handled by what the file is; the message names the path and the group,
+  for example `/srv/models/m.gguf is writable by group staff (gid 20); run: chmod g-w /srv/models/m.gguf`:
   - **Code** (the `llama-server` binary, its libraries, the scanned plugin and backend directories, and the
     directories above them): refused unless `config.json` has `binarySha256` and `librarySha256`, whether or not
     a first-use pin exists. With those digests a group member's swap is still detected, but only when the node
@@ -180,7 +192,7 @@ The node checks the files llama-server runs before it starts it. A swapped file 
     the first hash), a warning once pinned or with digests in `config.json`.
 
   Warnings show in the log and in `kinherd-node status` (one per directory). macOS ACLs are not checked. The
-  state directory must belong to you and not be writable by group or others.
+  state directory must belong to you and not be writable by others, nor by a group other than your private group.
 - **Mismatch.** The node does not start llama-server, shows the error in `kinherd-node status`, and does not
   retry until it restarts.
 - **After an intended upgrade** (a new quantisation, a llama.cpp upgrade, another `llama-server` on `$PATH`):
@@ -194,8 +206,9 @@ The node checks the files llama-server runs before it starts it. A swapped file 
     llama-server loads. Remove one.
   - with `binarySha256` in `config.json`, every library the node finds must be in `librarySha256`, and every
     entry there must exist. Run `kinherd-node pin --reset` after adding or removing a backend.
-  - group-writable code without digests in `config.json`, or a group-writable model being pinned on first use:
-    run `kinherd-node pin --reset` (it writes the digests into `config.json`), or `chmod g-w`.
+  - group-writable code without digests in `config.json`, or a group-writable model being pinned on first use,
+    when the group is not your private group: `chmod g-w` the path the message names, or run
+    `kinherd-node pin --reset` (it writes the digests into `config.json`).
 - **Status.** `kinherd-node status` says *pinned (config.json)*, *pinned on first use* or *unpinned* (no digests
   and no state directory), with any permission warnings. `kinherd-node gates -llm <id>` checks the pins again without
   taking new ones (start the node first, or set the digests) and puts the digests in its proof record.

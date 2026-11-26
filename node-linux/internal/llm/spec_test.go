@@ -308,7 +308,7 @@ func TestEngineMemoryDefault(t *testing.T) {
 
 // A llama.cpp-only directory is shown whole only outside home and node directories.
 func TestWholeDirOK(t *testing.T) {
-	d := t.TempDir()
+	d := tempDir(t)
 	dir := filepath.Join(d, "build", "bin")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)

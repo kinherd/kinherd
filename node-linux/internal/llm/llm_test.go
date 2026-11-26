@@ -35,7 +35,26 @@ func TestMain(m *testing.M) {
 		fakeLlamaMain()
 		return
 	}
-	os.Exit(m.Run())
+	// no group counts as a private group: the tests' group-writable files are judged alike on every system
+	// (upg_test.go tests the rule)
+	accounts = func() (*accountDB, error) { return &accountDB{}, nil }
+	privateExe()
+	code := m.Run()
+	if d := os.Getenv("AIGW_TEST_PRIVATE_EXE"); d != "" {
+		os.RemoveAll(d)
+	}
+	os.Exit(code)
+}
+
+// tempDir is t.TempDir made 0700: the testing package makes it 0777 less the umask, group-writable under 0002,
+// and the node refuses or warns about group-writable directories.
+func tempDir(t *testing.T) string {
+	t.Helper()
+	d := t.TempDir()
+	if err := os.Chmod(d, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return d
 }
 
 // fakeHelp is in the fake's binary like llama-server's help text is in llama-server's: the node looks for it.
@@ -350,7 +369,7 @@ func TestManagedProcessRestartsAfterCrash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	model := filepath.Join(t.TempDir(), "m.gguf")
+	model := filepath.Join(tempDir(t), "m.gguf")
 	if err := os.WriteFile(model, []byte("weights"), 0o600); err != nil {
 		t.Fatal(err)
 	}

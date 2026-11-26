@@ -51,7 +51,8 @@ var sandboxGOOS = runtime.GOOS
 var toolDirs = []string{"/usr/bin", "/bin"}
 
 // sandboxTools is where a sandbox program (systemd-run, systemctl, bwrap, sandbox-exec, true, env) is: in a
-// toolDirs directory, owned by root and not writable by group or others; "" when there is none. Tests replace it.
+// toolDirs directory, owned by root and not writable by others, nor by its group unless that is root's private
+// group (groupWrite); "" when there is none. Tests replace it.
 var sandboxTools = func(name string) string {
 	for _, d := range toolDirs {
 		p := filepath.Join(d, name)
@@ -64,11 +65,15 @@ var sandboxTools = func(name string) string {
 
 func trustedTool(p string) bool {
 	fi, err := os.Stat(p)
-	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o022 != 0 || fi.Mode().Perm()&0o111 == 0 {
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o002 != 0 || fi.Mode().Perm()&0o111 == 0 {
 		return false
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
-	return ok && st.Uid == 0
+	if !ok || st.Uid != 0 {
+		return false
+	}
+	ok, _ = groupWrite(fi.Mode().Perm(), 0, int(st.Gid), p)
+	return ok
 }
 
 // sandbox picks how to run p under the model's sandbox mode. Linux: a transient systemd user service when a
@@ -1280,7 +1285,8 @@ var readPathsDenied = []string{"/dev", "/run", "/tmp", "/proc", "/sys", "/var/ru
 
 // checkReadPaths checks llm[].sandboxReadPaths before a start: each must exist, be its own real path (no
 // symlink on the way), not be or hold /dev, /run, /tmp, /proc or /sys, not be in or above a protected directory
-// (home and node directories), and pass the pin permission check (owned by you or root, not writable by others).
+// (home and node directories), and pass the pin permission check (owned by you or root, not writable by others,
+// nor by a group other than the owner's private group).
 func checkReadPaths(paths, protected []string) error {
 	for _, p := range paths {
 		real, err := filepath.EvalSymlinks(p)

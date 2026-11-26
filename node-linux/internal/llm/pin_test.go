@@ -30,7 +30,7 @@ func digest(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeT
 
 // pinFixture is a model, an mmproj, a "binary" with two libraries in bin/ and lib/, and a pin file.
 func pinFixture(t *testing.T) (Config, string, string) {
-	d := t.TempDir()
+	d := tempDir(t)
 	for _, sub := range []string{"bin", "lib", "state"} {
 		if err := os.Mkdir(filepath.Join(d, sub), 0o700); err != nil {
 			t.Fatal(err)
@@ -250,7 +250,7 @@ func TestVerifyPermissions(t *testing.T) {
 	}
 	_ = os.Chmod(dir, 0o700)
 	// a symlink in a directory others may write: the directory of the unresolved path counts too
-	open := filepath.Join(t.TempDir(), "open")
+	open := filepath.Join(tempDir(t), "open")
 	if err := os.Mkdir(open, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +313,7 @@ func TestChanged(t *testing.T) {
 }
 
 func TestPinNowAndShards(t *testing.T) {
-	d := t.TempDir()
+	d := tempDir(t)
 	first := writeFile(t, filepath.Join(d, "big-00001-of-00002.gguf"), "a")
 	writeFile(t, filepath.Join(d, "big-00002-of-00002.gguf"), "b")
 	if fs := ModelFiles(first); len(fs) != 2 || !strings.HasSuffix(fs[1], "big-00002-of-00002.gguf") {
@@ -389,7 +389,7 @@ func startFake(t *testing.T, c Config, pf string, opts ...func(*Server)) (*Serve
 
 // The server refuses to start llama-server for a swapped file, says so in its status and does not retry.
 func TestServerRefusesSwappedModel(t *testing.T) {
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	s, cancel := startFake(t, Config{ID: "m", Model: model, SHA256: Hashes{digest("other")}}, filepath.Join(d, "state", PinFileName))
 	defer cancel()
@@ -404,7 +404,7 @@ func TestServerRefusesSwappedModel(t *testing.T) {
 // llama-server gets an allowlisted environment, an empty config directory, --no-webui and an API key the node
 // sends; a system llama.cpp config file stops the start; a pinned file changed while it runs stops it.
 func TestServerSurface(t *testing.T) {
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	pf := filepath.Join(d, "state", PinFileName)
 	t.Setenv("LLAMA_ARG_HF_REPO", "org/repo")
@@ -495,7 +495,7 @@ func TestChildEnv(t *testing.T) {
 // another file (even with the same content) while it runs stops it; the key file goes away when it stops; without
 // a state directory the temporary directories go away too.
 func TestServerSymlinksAndCleanup(t *testing.T) {
-	d := t.TempDir()
+	d := tempDir(t)
 	real := writeFile(t, filepath.Join(d, "real.gguf"), "weights")
 	link := filepath.Join(d, "m.gguf")
 	if err := os.Symlink(real, link); err != nil {
@@ -565,7 +565,7 @@ func TestServerSymlinksAndCleanup(t *testing.T) {
 
 // The shards of a split model must resolve to one directory with their shard names.
 func TestShardsResolveTogether(t *testing.T) {
-	d, e := t.TempDir(), t.TempDir()
+	d, e := tempDir(t), tempDir(t)
 	first := writeFile(t, filepath.Join(d, "big-00001-of-00002.gguf"), "a")
 	writeFile(t, filepath.Join(e, "big-00002-of-00002.gguf"), "b")
 	if err := os.Symlink(filepath.Join(e, "big-00002-of-00002.gguf"), filepath.Join(d, "big-00002-of-00002.gguf")); err != nil {
@@ -583,7 +583,7 @@ func TestBinaryOnPathChanged(t *testing.T) {
 	if _, _, _, err := Verify(c, bin, pf, quiet()); err != nil {
 		t.Fatal(err)
 	}
-	other := t.TempDir()
+	other := tempDir(t)
 	bin2 := writeFile(t, filepath.Join(other, "llama-server"), "binary")
 	if _, _, _, err := Verify(c, bin2, pf, quiet()); !isRefused(err) || !strings.Contains(err.Error(), "pin --reset") {
 		t.Fatalf("%v", err)
@@ -597,7 +597,7 @@ func TestBinaryOnPathChanged(t *testing.T) {
 // What is pinned besides the binary's directory: llama.cpp's libraries in ../lib, Homebrew's ggml keg, a backend
 // directory named in libggml, Metal libraries and kernels.
 func TestRuntimeFiles(t *testing.T) {
-	root := t.TempDir()
+	root := tempDir(t)
 	bin := filepath.Join(root, "Cellar", "llama.cpp", "1", "bin")
 	plug := filepath.Join(root, "ggml-plugins")
 	for _, dir := range []string{bin, filepath.Join(bin, "kernels"), filepath.Join(root, "Cellar", "llama.cpp", "1", "lib"),
@@ -643,7 +643,7 @@ func TestDynDeps(t *testing.T) {
 	if runtime.GOOS == "linux" && kind != "elf" {
 		t.Fatalf("%s", kind)
 	}
-	d := t.TempDir()
+	d := tempDir(t)
 	lib := writeFile(t, filepath.Join(d, "libllama.dylib"), "x")
 	if got := resolveDep("@rpath/libllama.dylib", exe, filepath.Join(d, "llama-server"), []string{"/nope", "@executable_path"}, "macho"); got != lib {
 		t.Fatalf("@rpath: %q", got)
@@ -720,7 +720,7 @@ func TestServerMappedCheckFailClosed(t *testing.T) {
 	defer func() { mappedFiles = old }()
 	var calls atomic.Int32
 	mappedFiles = func(context.Context, int) ([]mapping, error) { calls.Add(1); return nil, errNoMaps }
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
 	waitState(t, s, StateError)
@@ -812,7 +812,7 @@ func TestVerifyReadOnly(t *testing.T) {
 
 // The pin file lock is held across processes; here: a second lock waits for the first.
 func TestLockPins(t *testing.T) {
-	pf := filepath.Join(t.TempDir(), PinFileName)
+	pf := filepath.Join(tempDir(t), PinFileName)
 	unlock, err := lockPins(pf)
 	if err != nil {
 		t.Fatal(err)
@@ -840,7 +840,7 @@ func TestLockPins(t *testing.T) {
 // libggml) are watched too: their appearance is a change.
 func TestAbsentPluginDirectories(t *testing.T) {
 	c, bin, pf := pinFixture(t)
-	backend := filepath.Join(t.TempDir(), "ggml-backends")
+	backend := filepath.Join(tempDir(t), "ggml-backends")
 	writeFile(t, filepath.Join(filepath.Dir(bin), "libggml-base.so"), "x\x00"+backend+"\x00/no/such/file.c\x00")
 	if present, absent := backendDirs(filepath.Join(filepath.Dir(bin), "libggml-base.so")); len(present) != 0 || !slices.Contains(absent, backend) ||
 		slices.Contains(absent, "/no/such/file.c") || len(absent) != 1 {
@@ -865,7 +865,7 @@ func TestAbsentPluginDirectories(t *testing.T) {
 
 // Files already pinned in a directory that became group-writable keep running, with a warning.
 func TestPinnedThenGroupWritable(t *testing.T) {
-	d := t.TempDir()
+	d := tempDir(t)
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	pf := filepath.Join(d, "state", PinFileName)
 	s, cancel := startFake(t, Config{ID: "m", Model: model}, pf)
@@ -928,7 +928,7 @@ func TestGroupWritableCode(t *testing.T) {
 
 // Every existing directory named in libggml is watched, also an empty one.
 func TestBackendDirsExisting(t *testing.T) {
-	d := t.TempDir()
+	d := tempDir(t)
 	empty := filepath.Join(d, "plugins")
 	if err := os.Mkdir(empty, 0o700); err != nil {
 		t.Fatal(err)
@@ -942,7 +942,7 @@ func TestBackendDirsExisting(t *testing.T) {
 // A symlink on the way (a /home that is a symlink, as on some distributions) is judged by its owner, not by its
 // mode bits, which are always 0777.
 func TestPermsThroughSymlinkedDir(t *testing.T) {
-	d, _ := filepath.EvalSymlinks(t.TempDir())
+	d, _ := filepath.EvalSymlinks(tempDir(t))
 	real := filepath.Join(d, "data-home")
 	os.MkdirAll(real, 0o755)
 	link := filepath.Join(d, "home")
@@ -958,7 +958,7 @@ func TestPermsThroughSymlinkedDir(t *testing.T) {
 // Every hop of a symlink chain is checked: a link that goes through a directory others may write is refused,
 // also when the final file is fine.
 func TestPermsEveryHop(t *testing.T) {
-	d, _ := filepath.EvalSymlinks(t.TempDir())
+	d, _ := filepath.EvalSymlinks(tempDir(t))
 	real := writeFile(t, filepath.Join(d, "real.gguf"), "w")
 	open := filepath.Join(d, "open")
 	os.Mkdir(open, 0o777)

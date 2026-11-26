@@ -126,7 +126,7 @@ func refused(format string, a ...any) error { return &RefusedError{fmt.Sprintf(f
 // fileID is filled in by idOf (fileid_*.go).
 type fileID struct {
 	Ctime, Dev, Ino int64
-	UID             int
+	UID, GID        int
 	ok              bool
 }
 
@@ -304,10 +304,11 @@ func hasPrefix(s string, ps []string) bool {
 	return false
 }
 
-// permProblem judges one file or directory: refused when it belongs to another user than this one or root, or
-// others may write it (a root-owned sticky directory such as /tmp excepted); a warning when its group may write
-// it (checkPerms refuses that too for a first-use pin).
-func permProblem(fi os.FileInfo, uid int) (refuse, warn string) {
+// permProblem judges one file or directory (path, as the messages name it): refused when it belongs to another
+// user than this one or root, or others may write it (a root-owned sticky directory such as /tmp excepted); a
+// warning when its group may write it and that group is not the owner's private group (groupWrite; checkPerms
+// refuses that too where it is strict).
+func permProblem(fi os.FileInfo, uid int, path string) (refuse, warn string) {
 	id := idOf(fi)
 	if !id.ok {
 		return "", "" // not known on this system
@@ -321,7 +322,9 @@ func permProblem(fi os.FileInfo, uid int) (refuse, warn string) {
 	case mode.Perm()&0o002 != 0 && !(fi.IsDir() && mode&os.ModeSticky != 0 && id.UID == 0):
 		return "is writable by others (chmod o-w)", ""
 	case mode.Perm()&0o020 != 0 && !(fi.IsDir() && mode&os.ModeSticky != 0 && id.UID == 0):
-		return "", "is writable by its group"
+		if ok, problem := groupWrite(mode.Perm(), id.UID, id.GID, path); !ok {
+			return "", problem
+		}
 	}
 	return "", ""
 }
@@ -343,21 +346,20 @@ func checkPerms(role, from, path, strict string) ([]string, error) {
 		if err != nil {
 			return fmt.Errorf("%s: %w", role, err)
 		}
-		what := p // by its real path, so warnings about one directory reached two ways are one
+		real := p // by its real path, so warnings about one directory reached two ways are one
+		if fi.Mode()&os.ModeSymlink == 0 {
+			if r, err := filepath.EvalSymlinks(p); err == nil {
+				real = r
+			}
+		}
+		what := real
 		switch {
 		case fi.Mode()&os.ModeSymlink != 0:
 			what = "symlink " + p // the symlink itself, not where it points
 		case fi.IsDir():
-			if r, err := filepath.EvalSymlinks(p); err == nil {
-				what = r
-			}
-			what = "directory " + what
-		default:
-			if r, err := filepath.EvalSymlinks(p); err == nil {
-				what = r
-			}
+			what = "directory " + real
 		}
-		r, w := permProblem(fi, uid)
+		r, w := permProblem(fi, uid, real)
 		if r != "" {
 			return refused("%s: %s %s; refusing to start llama-server", role, what, r)
 		}
@@ -592,8 +594,8 @@ func verify(ctx context.Context, pr *progress, c Config, bin, stateFile string, 
 	// swap is then caught, though only after llama-server may have run it. pin --reset writes them.
 	codeStrict := ""
 	if !fresh && c.BinarySHA256 == "" {
-		codeStrict = fmt.Sprintf("group-writable code needs its digests in config.json: run `kinherd-node pin --reset %s` "+
-			"(it writes them) or chmod g-w", c.ID)
+		codeStrict = fmt.Sprintf("group-writable code needs its digests in config.json otherwise: "+
+			"`kinherd-node pin --reset %s` writes them", c.ID)
 	}
 	for _, d := range dirs {
 		if d.Absent {
@@ -627,7 +629,7 @@ func verify(ctx context.Context, pr *progress, c Config, bin, stateFile string, 
 		if t.role != "llama-server" && !t.lib {
 			strict = ""
 			if !fresh && t.want == "" && stateFile != "" && !had {
-				strict = "refusing to pin it on first use. Set its digests in config.json (`kinherd-node pin --reset " + c.ID + "` writes them) or chmod g-w"
+				strict = "refusing to pin it on first use; or set its digests in config.json (`kinherd-node pin --reset " + c.ID + "` writes them)"
 			}
 		}
 		w, err := checkPerms(t.role, t.from, t.path, strict)
@@ -845,10 +847,25 @@ func checkStateDir(dir string) error {
 		return fmt.Errorf("%s is not a directory", dir)
 	case id.ok && id.UID != os.Getuid():
 		return fmt.Errorf("%s is owned by another user", dir)
-	case fi.Mode().Perm()&0o022 != 0:
-		return fmt.Errorf("%s is writable by group or others", dir)
+	case fi.Mode().Perm()&0o002 != 0:
+		return fmt.Errorf("%s is writable by others; run: chmod o-w %s", dir, shQuote(dir))
+	}
+	if ok, problem := groupWriteOf(fi, dir); !ok {
+		return fmt.Errorf("%s %s", dir, problem)
 	}
 	return nil
+}
+
+// groupWriteOf is groupWrite for fi; without owner and group (not known on this system) group-write is refused.
+func groupWriteOf(fi os.FileInfo, path string) (ok bool, problem string) {
+	id := idOf(fi)
+	if !id.ok {
+		if fi.Mode().Perm()&0o020 != 0 {
+			return false, "is writable by its group; run: chmod g-w " + shQuote(path)
+		}
+		return true, ""
+	}
+	return groupWrite(fi.Mode().Perm(), id.UID, id.GID, path)
 }
 
 func readPins(path string) (pinDoc, error) {
@@ -863,8 +880,11 @@ func readPins(path string) (pinDoc, error) {
 	if err := checkStateDir(filepath.Dir(path)); err != nil {
 		return nil, refused("chat model pins: %v; refusing to use %s", err, path)
 	}
-	if !fi.Mode().IsRegular() || (idOf(fi).ok && idOf(fi).UID != os.Getuid()) || fi.Mode().Perm()&0o022 != 0 {
+	if !fi.Mode().IsRegular() || (idOf(fi).ok && idOf(fi).UID != os.Getuid()) || fi.Mode().Perm()&0o002 != 0 {
 		return nil, refused("%s is not a regular file of this user, or others may write it; refusing to use it", path)
+	}
+	if ok, problem := groupWriteOf(fi, path); !ok {
+		return nil, refused("%s %s; refusing to use it", path, problem)
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {

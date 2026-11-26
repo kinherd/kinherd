@@ -84,6 +84,9 @@ type Server struct {
 	sbox      *SandboxStatus
 }
 
+// checkTimeout bounds one check of the running sandbox (a timeout is a gap); tests shorten it.
+var checkTimeout = 60 * time.Second
+
 // engineGen is the context key of the engine generation a request was admitted for.
 type engineGen struct{}
 
@@ -130,14 +133,14 @@ func New(c Config, log *slog.Logger) *Server {
 	tr.Proxy = nil // llama-server is local: never through a proxy
 	dial := &net.Dialer{Timeout: 30 * time.Second}
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if addr != socketHost+":80" {
-			return dial.DialContext(ctx, network, addr)
-		}
 		s.mu.Lock()
 		sock, want, dir, gen := s.sock, s.enginePID, s.sockDir, s.gen
 		s.mu.Unlock()
-		if g, ok := ctx.Value(engineGen{}).(int); ok && g != gen {
+		if g, ok := ctx.Value(engineGen{}).(int); ok && g != gen { // every dial, TCP too
 			return nil, errors.New("llama-server was restarted since the request was admitted")
+		}
+		if addr != socketHost+":80" {
+			return dial.DialContext(ctx, network, addr)
 		}
 		if sock == "" {
 			return nil, errors.New("llama-server is not listening on a unix socket")
@@ -544,6 +547,16 @@ func (s *Server) process(ctx context.Context) error {
 	pctx, stop := context.WithCancel(ctx)
 	defer stop()
 	var llamaPID atomic.Int64 // llama-server's own process (inside the sandbox), once found
+	var checks sync.WaitGroup // the check goroutines: process waits for them (bounded) before it returns
+	defer func() {
+		stop()
+		done := make(chan struct{})
+		go func() { checks.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(checkTimeout + 5*time.Second): // one stuck in a hung file system: its write is gen-tied
+		}
+	}()
 	cmd := exec.CommandContext(pctx, sb.argv[0], sb.argv[1:]...)
 	cmd.Cancel = func() error { return sb.stop(cmd, int(llamaPID.Load())) }
 	cmd.WaitDelay = 10 * time.Second
@@ -616,15 +629,37 @@ func (s *Server) process(ctx context.Context) error {
 	// of the node's files is not there. The model counts as loaded only after this check.
 	// checkOnce checks the running sandbox of pid and puts the result in the status; it returns the refusal
 	// "require" makes of a gap (nil under "auto": the gaps make the model serve only its owner)
+	s.mu.Lock()
+	myGen := s.gen
+	s.mu.Unlock()
 	checkOnce := func(pid int) error {
-		ok, bad, failed := verifyRunning(pid, sb.status, plan, hiddenProbes([]string{s.PinFile, KeyFile(l.base, s.ID),
-			filepath.Join(l.base, "llm-"+s.ID+".env")}, s.NodeDirs, plan))
+		type result struct{ ok, bad, failed []string }
+		res := make(chan result, 1)
+		// a hung file system (NFS, FUSE) must not stop the checks: a deadline; a late answer only fills res (buffered),
+		// which nothing reads any more, so this goroutine is not waited for
+		go func() {
+			ok, bad, failed := verifyRunning(pid, sb.status, plan, hiddenProbes([]string{s.PinFile, KeyFile(l.base, s.ID),
+				filepath.Join(l.base, "llm-"+s.ID+".env")}, s.NodeDirs, plan))
+			res <- result{ok, bad, failed}
+		}()
+		var ok, bad, failed []string
+		select {
+		case r := <-res:
+			ok, bad, failed = r.ok, r.bad, r.failed
+		case <-time.After(checkTimeout):
+			m := fmt.Sprintf("the check of the running sandbox did not finish within %s", checkTimeout)
+			bad, failed = []string{m}, []string{m}
+		}
 		st := sb.status
 		st.Active = append(ok, slices.DeleteFunc(slices.Clone(st.Active), func(a string) bool { // a confirmed one replaces its "(set)"
 			return strings.HasSuffix(a, "(checked)") || slices.Contains(ok, strings.TrimSuffix(a, "(set)")+"(checked)")
 		})...)
 		st.Missing, st.Checked, st.Failed = append(bad, st.Missing...), true, failed
-		s.set(func() { s.sbox = &st })
+		s.set(func() {
+			if s.gen == myGen { // a late check of an earlier engine never overwrites the status of a later one
+				s.sbox = &st
+			}
+		})
 		if len(failed) == 0 {
 			return nil
 		}
@@ -647,7 +682,9 @@ func (s *Server) process(ctx context.Context) error {
 	verified := make(chan error, 1)
 	vdone := make(chan struct{})
 	var verr error // the check's refusal; written before vdone closes, read after
+	checks.Add(1)
 	go func() {
+		defer checks.Done()
 		defer close(vdone)
 		if !checksRunning(sb) {
 			return
@@ -672,13 +709,15 @@ func (s *Server) process(ctx context.Context) error {
 	// and health checks never wait for them. The first one, once the model has loaded, must succeed before the
 	// model counts as loaded; a later one that cannot list the mapped files is a warning.
 	checkDone := make(chan error, 1)
-	checking := false
+	checking, checkStarted := false, time.Time{}
 	startCheck := func() {
 		if checking {
 			return
 		}
-		checking = true
+		checking, checkStarted = true, time.Now()
+		checks.Add(1)
 		go func() {
+			defer checks.Done()
 			cctx, cancel := context.WithTimeout(pctx, 90*time.Second)
 			defer cancel()
 			select { // the sandbox check first: the model never counts as loaded before it
@@ -697,7 +736,7 @@ func (s *Server) process(ctx context.Context) error {
 					return
 				}
 			}
-			for _, d := range plan.ReadDirs { // shown whole only while it holds nothing but llama.cpp's files
+			for _, d := range append(slices.Clone(plan.ReadDirs), wholeLoaderDirs(plan, s.SandboxReadPaths)...) { // shown whole only while llama.cpp-only
 				if !dedicatedDir(d) {
 					checkDone <- &restartError{fmt.Errorf("%s now holds other files than llama.cpp's; restarting llama-server to show only its pinned files", d)}
 					return
@@ -733,6 +772,10 @@ func (s *Server) process(ctx context.Context) error {
 		_, changed := s.watch()
 		select {
 		case <-pinT.C:
+			if checking && time.Since(checkStarted) > 2*checkTimeout+90*time.Second { // a check that never answered
+				halt()
+				return &restartError{errors.New("the running checks of llama-server did not answer; restarting it")}
+			}
 			if loaded {
 				startCheck()
 			}

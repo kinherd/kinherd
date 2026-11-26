@@ -288,7 +288,9 @@ func systemdProps(p sandboxPlan, v int) (props, active, missing []string) {
 	}
 	// PrivateDevices= binds the host's /dev/pts, so it is replaced by an empty one (llama-server needs no terminal)
 	// and MountAPIVFS= mounts a writable /run: an empty read-only one instead
-	list = append(list, systemdProp{"TemporaryFileSystem=/dev/pts:ro /run:ro", 0, ""},
+	// /usr/local holds what no package manages (and sockets of such software): empty; the loader's files there are
+	// bound one by one
+	list = append(list, systemdProp{"TemporaryFileSystem=/dev/pts:ro /run:ro /usr/local:ro", 0, ""},
 		// on top of @system-service: other processes' memory, keyrings, io_uring and the like are refused; Landlock
 		// stays allowed for the start helper
 		systemdProp{"SystemCallFilter=landlock_create_ruleset landlock_add_rule landlock_restrict_self", 0, ""},
@@ -453,6 +455,9 @@ func bwrapArgv(p sandboxPlan) []string {
 	// bwrap's root is an empty tmpfs: only the allow-list is bound into it, and it is made read-only at the end
 	for _, r := range p.Root {
 		a = append(a, "--ro-bind", r, r)
+		if r == "/usr" && localDir() { // /usr/local: empty (what no package manages); its loader files come one by one
+			a = append(a, "--tmpfs", "/usr/local")
+		}
 	}
 	for _, l := range p.RootLinks {
 		a = append(a, "--symlink", l[1], l[0])
@@ -469,6 +474,9 @@ func bwrapArgv(p sandboxPlan) []string {
 	}
 	for _, w := range p.Write {
 		a = append(a, "--bind", w, w)
+	}
+	if slices.Contains(p.Root, "/usr") && localDir() {
+		a = append(a, "--remount-ro", "/usr/local")
 	}
 	a = append(a, "--remount-ro", "/tmp", "--remount-ro", "/", "--chdir", p.Dir, "--cap-drop", "ALL", "--")
 	return append(a, engineArgv(p)...)
@@ -596,3 +604,6 @@ func sandboxExecStatus(p sandboxPlan) (active, missing []string) {
 	}
 	return active, missing
 }
+
+// localDir reports whether /usr/local exists (bwrap needs it to mount the empty tmpfs on); tests replace it.
+var localDir = func() bool { fi, err := os.Stat("/usr/local"); return err == nil && fi.IsDir() }

@@ -686,16 +686,19 @@ func verifyLinux(pid int, sb SandboxStatus, p sandboxPlan, hidden []string) (act
 		}
 	}
 	socks, abstract, relative := socketsReachable(proc+"/root", p.Socket)
-	files, complete := socketFiles(proc+"/root", p.Socket, walkedDirs(p))
-	for _, k := range append(socks, files...) {
+	files, unfinished := socketFiles(proc+"/root", p.Socket, walkedDirs(p))
+	all := append(slices.Clone(socks), files...)
+	slices.Sort(all)
+	for _, k := range slices.Compact(all) {
 		gap(k+" (a socket) is reachable by llama-server", true)
 	}
-	if !complete {
-		gap("the walk for socket files in "+strings.Join(walkedDirs(p), " ")+" did not finish", true)
+	for _, d := range unfinished { // an unfinished walk counts only where someone but root could have put a socket
+		gap("the walk for socket files in "+d+" did not finish (8 levels, 20000 entries)", !rootOnlyTree(d))
 	}
-	if relative > 0 {
-		gap(fmt.Sprintf("%d sockets of the host were bound by a relative name and cannot be checked", relative), true)
+	if relative > 0 { // any local user can bind one: not a reason to stop a model, but said
+		gap(fmt.Sprintf("%d sockets of the host were bound by a relative name and cannot be checked", relative), false)
 	}
+	complete := len(unfinished) == 0
 	if len(socks)+len(files) == 0 && complete && relative == 0 {
 		active = append(active, "no socket of the host's "+netUnix+" in its root, and no socket file in "+strings.Join(walkedDirs(p), " ")+" (checked)")
 	}
@@ -773,27 +776,27 @@ func socketsReachable(root, own string) (found []string, abstract, relative int)
 }
 
 // socketFiles walks dirs (in the file system seen at root) for socket files other than own, at most 8 levels and
-// 20000 entries; complete is false when the walk could not finish.
-func socketFiles(root, own string, dirs []string) (found []string, complete bool) {
+// 20000 entries; unfinished are the dirs whose walk could not finish.
+func socketFiles(root, own string, dirs []string) (found, unfinished []string) {
 	n := 0
-	complete = true
 	for _, d := range dirs {
 		base := root + d
+		done := true
 		err := filepath.WalkDir(base, func(path string, e os.DirEntry, err error) error {
 			if err != nil {
 				if path == base && errors.Is(err, os.ErrNotExist) {
 					return nil // not in its root
 				}
-				complete = false
+				done = false
 				return nil
 			}
 			if n++; n > 20000 {
-				complete = false
+				done = false
 				return filepath.SkipAll
 			}
 			rel := strings.TrimPrefix(path, root)
 			if e.IsDir() && strings.Count(strings.TrimPrefix(rel, d), "/") > 8 {
-				complete = false
+				done = false
 				return filepath.SkipDir
 			}
 			if e.Type()&os.ModeSocket != 0 && rel != own {
@@ -801,23 +804,43 @@ func socketFiles(root, own string, dirs []string) (found []string, complete bool
 			}
 			return nil
 		})
-		if err != nil {
-			complete = false
+		if err != nil || !done {
+			unfinished = append(unfinished, d)
 		}
 	}
-	return found, complete
+	return found, unfinished
 }
 
-// walkedDirs are the parts of llama-server's root that no distribution package fills: /usr/local, the root's
-// directories outside /usr and /lib*, sandboxReadPaths, and the scanned llama.cpp directories.
+// rootOnlyTree reports whether dir and the directories above it belong to root and only root may write them
+// (where an unfinished walk cannot hide a socket another user made).
+func rootOnlyTree(dir string) bool {
+	for d := dir; ; d = filepath.Dir(d) {
+		fi, err := os.Stat(d)
+		if err != nil {
+			return false
+		}
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if !ok || st.Uid != 0 || fi.Mode().Perm()&0o022 != 0 && fi.Mode()&os.ModeSticky == 0 {
+			return false
+		}
+		if d == "/" {
+			return true
+		}
+	}
+}
+
+// walkedDirs are the parts of llama-server's root that no distribution package fills: the root's directories
+// outside /usr and /lib* (dedicated llama.cpp directories, sandboxReadPaths) and the scanned llama.cpp
+// directories. /usr/local is not in the root (an empty tmpfs; the loader's files there come one by one).
 func walkedDirs(p sandboxPlan) []string {
-	out := []string{"/usr/local"}
+	var out []string
 	for _, r := range append(slices.Clone(p.Root), p.ReadDirs...) {
-		if fi, err := os.Stat(r); err == nil && fi.IsDir() && !slices.ContainsFunc(systemRoots, func(s string) bool { return within(r, s) }) {
+		if fi, err := os.Stat(r); err == nil && fi.IsDir() && !slices.ContainsFunc(systemRoots, func(s string) bool { return within(r, s) && !within(r, "/usr/local") }) {
 			out = append(out, r)
 		}
 	}
-	return out
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // rootEntries are the top-level names llama-server's root may have: those of its allow-list and own paths, the
@@ -1262,8 +1285,20 @@ func checkReadPaths(paths, protected []string) error {
 				return refused("sandboxReadPaths %s: in or above %s (your home or the node's files)", p, h)
 			}
 		}
-		if _, err := checkPerms("sandboxReadPaths", "", p, ""); err != nil {
+		if _, err := checkPerms("sandboxReadPaths", "", p, "a path shown to llama-server may be writable by you or root only"); err != nil {
 			return err
+		}
+		for d := p; ; d = filepath.Dir(d) { // a bind mount of a protected directory elsewhere is the same directory
+			if fi, err := os.Stat(d); err == nil {
+				for _, h := range protected {
+					if hi, err := os.Stat(h); err == nil && os.SameFile(fi, hi) {
+						return refused("sandboxReadPaths %s: %s is %s (your home or the node's files)", p, d, h)
+					}
+				}
+			}
+			if d == "/" {
+				break
+			}
 		}
 	}
 	return nil
@@ -1299,13 +1334,28 @@ func loaderBinds(files, protected []string) []string {
 	}
 	var out []string
 	for _, f := range files {
-		if slices.ContainsFunc(systemRoots, func(r string) bool { return within(f, r) }) {
-			continue
+		if slices.ContainsFunc(systemRoots, func(r string) bool { return within(f, r) }) && !within(f, "/usr/local") {
+			continue // the fixed root has it (/usr/local is hidden: its files come one by one)
 		}
 		if d := filepath.Dir(f); dedicatedDir(d) && !near(d) {
 			out = append(out, d)
 		} else {
 			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// wholeLoaderDirs are the root's directories bound whole as llama.cpp-only (loaderBinds), not fixed, /etc or
+// sandboxReadPaths entries: they are rechecked like the scanned directories.
+func wholeLoaderDirs(p sandboxPlan, extra []string) []string {
+	var out []string
+	for _, r := range p.Root {
+		if slices.Contains(rootFixed, r) || slices.Contains(rootEtc, r) || slices.Contains(extra, r) {
+			continue
+		}
+		if fi, err := os.Stat(r); err == nil && fi.IsDir() {
+			out = append(out, r)
 		}
 	}
 	return out

@@ -158,8 +158,9 @@ func (s *Server) do(ctx context.Context, base string, req map[string]json.RawMes
 	if state != StateLoaded {
 		return errAnswer(503, "unavailable", "model "+s.ID+" is not available right now", 10)
 	}
-	if why != "" && s.otherOwner(ctx) {
-		return errAnswer(503, "unavailable", "model "+s.ID+" serves only its owner on this node: "+why, 60)
+	if why != "" && s.otherOwner(ctx) { // the reason (host paths, gaps) stays in the log and the status
+		s.Log.Info("chat refused for another owner: the model serves only its owner", "why", why)
+		return errAnswer(503, "unavailable", "model "+s.ID+" is not available for this request", 60)
 	}
 	ctx = context.WithValue(ctx, engineGen{}, gen)
 	timeout := time.Duration(s.RequestTimeoutSec) * time.Second

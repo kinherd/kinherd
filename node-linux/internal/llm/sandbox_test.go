@@ -136,7 +136,7 @@ func TestSystemdProps(t *testing.T) {
 		"RestrictNamespaces=yes", "ProtectProc=invisible", "PrivatePIDs=yes",
 		"NoExecPaths=/st/llama-config /st/llama-data /st/run", "PrivateDevices=yes",
 		"BindPaths=/dev/dri/renderD128", "DeviceAllow=/dev/dri/renderD128 rw", "TasksMax=512",
-		"TemporaryFileSystem=/dev/pts:ro /run:ro", "SystemCallFilter=landlock_create_ruleset landlock_add_rule landlock_restrict_self",
+		"TemporaryFileSystem=/dev/pts:ro /run:ro /usr/local:ro", "SystemCallFilter=landlock_create_ruleset landlock_add_rule landlock_restrict_self",
 		"BindReadOnlyPaths=/etc/ld.so.cache /opt/rocm/lib /usr /opt/l/bin /data/m/a.gguf /lib", "BindPaths=/st/llama-config /st/llama-data /st/run",
 		"MemoryMax=6144M", "MemoryHigh=5120M", "MemorySwapMax=0", "BindsTo=kinherd-node.service"} {
 		if !slices.Contains(props, want) {
@@ -233,9 +233,15 @@ func TestSystemdRunArgv(t *testing.T) {
 
 func TestBwrapArgv(t *testing.T) {
 	p := testPlan()
+	oldLocal := localDir
+	defer func() { localDir = oldLocal }()
+	localDir = func() bool { return true }
 	a := strings.Join(bwrapArgv(p), " ")
+	if !strings.Contains(a, "--ro-bind /usr /usr --tmpfs /usr/local") || !strings.Contains(a, "--remount-ro /usr/local") {
+		t.Errorf("/usr/local not emptied: %s", a)
+	}
 	for _, want := range []string{"--die-with-parent", "--unshare-user", "--unshare-pid", "--unshare-net", "--as-pid-1",
-		"--ro-bind /etc/ld.so.cache /etc/ld.so.cache --ro-bind /opt/rocm/lib /opt/rocm/lib --ro-bind /usr /usr --symlink usr/lib /lib",
+		"--ro-bind /etc/ld.so.cache /etc/ld.so.cache --ro-bind /opt/rocm/lib /opt/rocm/lib --ro-bind /usr /usr --tmpfs /usr/local --symlink usr/lib /lib",
 		"--ro-bind /sys /sys --proc /proc --dev /dev --tmpfs /tmp --dev-bind-try /dev/dri/renderD128 /dev/dri/renderD128",
 		"--ro-bind /opt/l/bin /opt/l/bin --ro-bind /data/m/a.gguf /data/m/a.gguf",
 		"--bind /st/llama-config /st/llama-config --bind /st/llama-data /st/llama-data --bind /st/run /st/run",
@@ -435,6 +441,11 @@ func TestVerifyLinuxUnsandboxed(t *testing.T) {
 		t.Skip("Linux")
 	}
 	visible := writeFile(t, filepath.Join(t.TempDir(), "key"), "k")
+	table := filepath.Join(t.TempDir(), "unix") // a relative-name socket: said, never a reason to stop a model
+	os.WriteFile(table, []byte("Num RefCount Protocol Flags Type St Inode Path\n0000: 2 0 10000 1 1 7 rel.sock\n"), 0o600)
+	oldNU := netUnix
+	defer func() { netUnix = oldNU }()
+	netUnix = table
 	active, missing, failed := verifyLinux(os.Getpid(), SandboxStatus{Kind: KindBwrap, Socket: true}, sandboxPlan{}, []string{visible})
 	for _, n := range []string{"user", "mnt", "pid", "net"} {
 		if !slices.Contains(failed, "own "+n+" namespace: not separate from the node's") {
@@ -446,6 +457,10 @@ func TestVerifyLinuxUnsandboxed(t *testing.T) {
 	}
 	if !slices.Contains(failed, visible+" is visible to llama-server") || slices.ContainsFunc(active, func(a string) bool { return strings.Contains(a, "namespace") }) {
 		t.Errorf("active %v missing %v failed %v", active, missing, failed)
+	}
+	if !slices.ContainsFunc(missing, func(m string) bool { return strings.Contains(m, "relative name") }) ||
+		slices.ContainsFunc(failed, func(f string) bool { return strings.Contains(f, "relative name") }) {
+		t.Errorf("relative names: missing %v failed %v", missing, failed)
 	}
 	if !rootReadOnly("/proc/self/mountinfo") && !slices.ContainsFunc(failed, func(f string) bool { return strings.HasPrefix(f, "file system read-only") }) {
 		t.Errorf("writable root not reported: %v", failed)
@@ -616,7 +631,7 @@ func TestSandboxContainsChild(t *testing.T) {
 		}
 	}()
 	args := []string{"--read", pinned, "--read", secret, "--list", home, "--read", filepath.Join(base, "models", "other.txt"),
-		"--write", own, "--write", outside, "--write", "/tmp", "--write", home, "--write", filepath.Dir(own),
+		"--write", own, "--write", outside, "--write", "/tmp", "--write", "/run", "--write", home, "--write", filepath.Dir(own),
 		"--connect", ln.Addr().String(), "--host", sock}
 	ip := nonLoopbackIP()
 	if ip != "" {
@@ -719,6 +734,9 @@ func TestSandboxContainsChild(t *testing.T) {
 	expect("write "+home, false)
 	expect("write "+filepath.Dir(own), false) // a mount point's parent on a tmpfs
 	expect("write /tmp", false)               // empty and read-only (systemd and bwrap), denied (macOS)
+	if sandboxGOOS == "linux" {
+		expect("write /run", false) // systemd: TemporaryFileSystem=/run:ro over MountAPIVFS's writable /run
+	}
 	expect("connect "+ln.Addr().String(), false)
 	for k := range res {
 		if strings.HasPrefix(k, "connect ") && !strings.Contains(k, "127.0.0.1") {
@@ -1259,15 +1277,19 @@ func TestSocketsReachable(t *testing.T) {
 		t.Fatal("a relative name is not counted")
 	}
 	// socket files the list does not name (bound in another network namespace, renamed): the walk finds them
-	found, complete := socketFiles(root, "/run/own.sock", []string{"/nix", "/var", "/missing"})
-	if !complete || !slices.Equal(found, []string{"/nix/var/nix/daemon-socket/socket"}) {
-		t.Fatalf("walk %v %v", found, complete)
+	found, unfinished := socketFiles(root, "/run/own.sock", []string{"/nix", "/var", "/missing"})
+	if len(unfinished) != 0 || !slices.Equal(found, []string{"/nix/var/nix/daemon-socket/socket"}) {
+		t.Fatalf("walk %v %v", found, unfinished)
 	}
 	locked := filepath.Join(root, "var", "locked")
 	os.Mkdir(locked, 0o000)
 	defer os.Chmod(locked, 0o700)
-	if _, complete := socketFiles(root, "", []string{"/var"}); complete && os.Getuid() != 0 {
+	if _, unfinished := socketFiles(root, "", []string{"/var"}); len(unfinished) == 0 && os.Getuid() != 0 {
 		t.Fatal("an unreadable directory counts as walked")
+	}
+	// an unfinished walk is fatal only where others than root could have put a socket
+	if rootOnlyTree(root) || (runtime.GOOS == "linux" && !rootOnlyTree("/usr/share")) {
+		t.Error("rootOnlyTree")
 	}
 }
 
@@ -1364,8 +1386,8 @@ func TestLoaderBinds(t *testing.T) {
 	writeFile(t, filepath.Join(mixed, "notes.txt"), "x")
 	gl := writeFile(t, filepath.Join(only, "libggml-cpu.so"), "x")
 	hl := writeFile(t, filepath.Join(home, "libllama.so"), "x")
-	got := loaderBinds([]string{lib, gl, hl, "/usr/lib/libc.so.6"}, []string{home})
-	if !slices.Equal(got, []string{lib, only, hl}) {
+	got := loaderBinds([]string{lib, gl, hl, "/usr/lib/libc.so.6", "/usr/local/cuda/lib64/libcudart.so.12"}, []string{home})
+	if !slices.Equal(got, []string{lib, only, hl, "/usr/local/cuda/lib64/libcudart.so.12"}) { // /usr/local is empty: its files one by one
 		t.Fatalf("%v", got)
 	}
 }
@@ -1399,6 +1421,17 @@ func TestCheckReadPaths(t *testing.T) {
 	os.Chmod(open, 0o777)
 	if err := checkReadPaths([]string{open}, nil); !isRefused(err) {
 		t.Errorf("a directory others may write accepted: %v", err)
+	}
+	group := filepath.Join(d, "group")
+	os.MkdirAll(filepath.Join(group, "x"), 0o755)
+	os.Chmod(group, 0o775)
+	if err := checkReadPaths([]string{filepath.Join(group, "x")}, nil); !isRefused(err) {
+		t.Errorf("below a group-writable directory accepted: %v", err)
+	}
+	alias := filepath.Join(d, "alias") // the node's directory under another name (a bind mount, here a symlink)
+	os.Symlink(ok, alias)
+	if err := checkReadPaths([]string{ok}, []string{alias}); !isRefused(err) {
+		t.Errorf("an alias of a protected directory accepted: %v", err)
 	}
 }
 
@@ -1480,9 +1513,12 @@ func TestChatOwnerOnly(t *testing.T) {
 	s.OtherOwner = func(ctx context.Context) (bool, bool) { v, ok := ctx.Value(ownerKey{}).(bool); return v, ok }
 	body := []byte(`{"messages":[{"role":"user","content":"hi"}]}`)
 	for _, ctx := range []context.Context{context.WithValue(context.Background(), ownerKey{}, true), context.Background()} {
-		if a := s.Chat(ctx, body, 4, nil); a.Status != 503 || !strings.Contains(string(a.Body), "only its owner") {
+		if a := s.Chat(ctx, body, 4, nil); a.Status != 503 || !strings.Contains(string(a.Body), "not available for this request") {
 			t.Fatalf("other owner: %d %s", a.Status, a.Body)
 		}
+	}
+	if a := s.Chat(context.Background(), body, 4, nil); strings.Contains(string(a.Body), "sandbox") {
+		t.Fatalf("the reason reached another owner: %s", a.Body) // generic text; details in the log and status
 	}
 	if a := s.Chat(context.WithValue(context.Background(), ownerKey{}, false), body, 4, nil); a.Status != 200 {
 		t.Fatalf("owner: %d %s", a.Status, a.Body)
@@ -1529,3 +1565,94 @@ func TestKeptLeftoverRecord(t *testing.T) {
 
 // ownJobs counts every job as the owner's (the tests' own requests).
 func ownJobs(context.Context) (bool, bool) { return false, true }
+
+// Directories of the root bound whole as llama.cpp-only are rechecked; the fixed, /etc and sandboxReadPaths
+// entries are not.
+func TestWholeLoaderDirs(t *testing.T) {
+	d := t.TempDir()
+	p := sandboxPlan{Root: []string{"/usr", "/etc/ld.so.cache", d, "/opt/extra"}}
+	if got := wholeLoaderDirs(p, []string{"/opt/extra"}); !slices.Equal(got, []string{d}) {
+		t.Fatalf("%v", got)
+	}
+}
+
+func fakeSandbox(s *Server, _ context.Context, p sandboxPlan, _ []string, _ string) (*sandboxed, error) {
+	return &sandboxed{status: SandboxStatus{Mode: s.sandboxMode(), Kind: "test", Socket: p.Socket != ""}, argv: append([]string{p.Bin}, p.Args...),
+		bin: p.Bin, clean: func() {}}, nil
+}
+
+// A check that does not answer in time is a gap ("require" refuses, "auto" serves the owner only); every dial,
+// TCP too, carries the engine generation.
+func TestCheckDeadlineAndTCPGeneration(t *testing.T) {
+	oldStart, oldChecks, oldVerify, oldTimeout, oldSock := startSandbox, checksRunning, verifyRunning, checkTimeout, socketCapable
+	defer func() {
+		startSandbox, checksRunning, verifyRunning, checkTimeout, socketCapable = oldStart, oldChecks, oldVerify, oldTimeout, oldSock
+	}()
+	startSandbox, checksRunning, checkTimeout = fakeSandbox, func(*sandboxed) bool { return true }, 200*time.Millisecond
+	hang := make(chan struct{})
+	defer close(hang)
+	verifyRunning = func(int, SandboxStatus, sandboxPlan, []string) ([]string, []string, []string) {
+		<-hang // a hung file system
+		return nil, nil, nil
+	}
+	d := t.TempDir()
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	s, cancel := startFake(t, Config{ID: "m", Model: model, Sandbox: SandboxRequire}, filepath.Join(d, "state", PinFileName))
+	waitState(t, s, StateError)
+	if st := s.Status(); !strings.Contains(st.Error, "did not finish within") {
+		t.Fatalf("require with a hung check: %+v", st)
+	}
+	cancel()
+	s, cancel = startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
+	defer cancel()
+	waitState(t, s, StateLoaded)
+	if st := s.Status(); !strings.Contains(st.OwnerOnly, "did not finish") {
+		t.Fatalf("auto with a hung check: %q", st.OwnerOnly)
+	}
+	socketCapable = func(string) bool { return false }
+	s2, cancel2 := startFake(t, Config{ID: "t", Model: model, Sandbox: SandboxOff}, filepath.Join(d, "state2", PinFileName))
+	defer cancel2()
+	waitState(t, s2, StateLoaded)
+	s2.mu.Lock()
+	gen := s2.gen
+	s2.mu.Unlock()
+	req, _ := http.NewRequestWithContext(context.WithValue(context.Background(), engineGen{}, gen-1), http.MethodGet, s2.Status().URL+"/health", nil)
+	if _, err := s2.client.Do(req); err == nil || !strings.Contains(err.Error(), "restarted") {
+		t.Fatalf("TCP: an old engine's request was dialled: %v", err)
+	}
+}
+
+// A check that finishes after a later engine started does not overwrite that engine's status.
+func TestLateCheckDropped(t *testing.T) {
+	oldStart, oldChecks, oldVerify := startSandbox, checksRunning, verifyRunning
+	defer func() { startSandbox, checksRunning, verifyRunning = oldStart, oldChecks, oldVerify }()
+	startSandbox, checksRunning = fakeSandbox, func(*sandboxed) bool { return true }
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	verifyRunning = func(int, SandboxStatus, sandboxPlan, []string) ([]string, []string, []string) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		return []string{"late (checked)"}, nil, nil
+	}
+	d := t.TempDir()
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
+	defer cancel()
+	<-started
+	sentinel := &SandboxStatus{Kind: KindNone, Mode: "later engine"}
+	s.mu.Lock()
+	s.gen++ // a later engine has started meanwhile
+	s.sbox = sentinel
+	s.mu.Unlock()
+	close(release)
+	time.Sleep(200 * time.Millisecond)
+	s.mu.Lock()
+	got := s.sbox
+	s.mu.Unlock()
+	if got != sentinel {
+		t.Fatalf("a late check overwrote a later engine's status: %+v", got)
+	}
+}

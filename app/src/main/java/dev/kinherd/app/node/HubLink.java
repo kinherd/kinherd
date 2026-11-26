@@ -584,7 +584,7 @@ public final class HubLink {
             welcomed = false;
             cancelTimers();
             boolean rejected = httpStatus == 401 || httpStatus == 403;
-            if (rejected) try { backend.hubContact(false, false); } catch (RuntimeException ignored) {}
+            if (httpStatus == 401) try { backend.hubContact(false, false); } catch (RuntimeException ignored) {} // 403 alone may be an older hub's refusal
             lastError = rejected ? "hub rejected the node token (HTTP " + httpStatus + ")"
                     : httpStatus > 0 ? "hub refused the connection (HTTP " + httpStatus + "): " + error : error;
             if (viaLan && lastError != null) lastError = "LAN " + active.url + ": " + lastError;

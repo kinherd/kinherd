@@ -128,6 +128,31 @@ public final class Revocations {
                 + " package(s), " + l.recipes.size() + " recipe(s), until " + Instant.ofEpochMilli(l.notAfterMs));
     }
 
+    /** Whether the hub said it publishes lists. */
+    public synchronized boolean hubPublishes() { return hubPublishes; }
+
+    /**
+     * A {@code GET /v1/revocations} answer. 200 renews the local token lease and takes the list. 401 (the node key is
+     * refused) ends the lease. 403 ends it only when the hub said it publishes lists; from a hub that never did, 403
+     * and 404 mean it has no revocation lists (an older hub refuses the path for node keys), and nothing changes.
+     */
+    public Outcome answer(int status, String body, dev.kinherd.app.security.HubLease lease, TrustedPublishers trusted, long nowMs) {
+        if (status == 401 || (status == 403 && hubPublishes())) {
+            if (lease != null) lease.revoke();
+            return new Outcome(false, "the hub refused this node (HTTP " + status + ")", null);
+        }
+        if (status != 200 || body == null) return new Outcome(false, null, null); // 403/404: no list support; else offline
+        if (lease != null) lease.confirm(nowMs);
+        try {
+            JSONObject o = new JSONObject(body);
+            if (o.optBoolean("published", false)) setHubPublishes();
+            Object list = o.opt("list");
+            return accept(list == null || list == JSONObject.NULL ? null : list.toString(), trusted, nowMs);
+        } catch (JSONException e) {
+            return new Outcome(false, "bad answer: " + e.getMessage(), null);
+        }
+    }
+
     /** The entries of a list, to tell whether a new serial changed anything. */
     private static String entries(RevocationList l) {
         StringBuilder b = new StringBuilder();

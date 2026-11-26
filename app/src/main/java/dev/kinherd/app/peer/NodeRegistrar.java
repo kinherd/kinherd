@@ -58,10 +58,10 @@ public final class NodeRegistrar {
     /** Local tokens' lease (docs/REVOCATION.md): renewed by every accepted registration, ended by a 401/403. */
     public void lease(dev.kinherd.app.security.HubLease l) { lease = l; }
 
-    private volatile java.util.function.Consumer<String> revocations;
+    private volatile java.util.function.BiConsumer<Integer, String> revocations;
 
-    /** After each accepted registration, GET /v1/revocations goes to {@code c} (docs/REVOCATION.md). */
-    public void revocations(java.util.function.Consumer<String> c) { revocations = c; }
+    /** After each accepted registration, the GET /v1/revocations status and body go to {@code c} (docs/REVOCATION.md). */
+    public void revocations(java.util.function.BiConsumer<Integer, String> c) { revocations = c; }
 
     /** Registers once now. Returns true on success. Never throws. */
     public boolean register() {
@@ -81,7 +81,7 @@ public final class NodeRegistrar {
             PeerTransport.Response r = transport.send(hub, "POST", PATH, h, body.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8), TIMEOUT_MS);
             JSONObject o = r.body == null ? null : new JSONObject(r.body);
             dev.kinherd.app.security.HubLease l = lease;
-            if (l != null && (r.status == 401 || r.status == 403)) l.revoke();
+            if (l != null && r.status == 401) l.revoke(); // the node key is refused
             if (r.status == 200 && o != null) {
                 if (l != null) l.confirm(clock.nowMs());
                 hn = o.optString("hub", null);
@@ -99,13 +99,13 @@ public final class NodeRegistrar {
             error = err;
             if (err == null) { lastOkMs = clock.nowMs(); hubName = hn; nodeName = nn; }
         }
-        java.util.function.Consumer<String> rc = revocations;
+        java.util.function.BiConsumer<Integer, String> rc = revocations;
         if (err == null && rc != null) {
             try {
                 Map<String, String> h = new LinkedHashMap<>();
                 h.put("Accept", "application/json");
                 PeerTransport.Response r = transport.send(hub, "GET", "/v1/revocations", h, null, TIMEOUT_MS);
-                if (r.status == 200 && r.body != null) rc.accept(r.body);
+                rc.accept(r.status, r.status == 200 ? r.body : null);
             } catch (IOException | RuntimeException ignored) {} // offline: the max age decides
         }
         return err == null;

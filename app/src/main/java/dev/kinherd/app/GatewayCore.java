@@ -245,7 +245,7 @@ final class GatewayCore {
                 registrar = new NodeRegistrar(cfg.hub, transport, Clock.SYSTEM, cfg.name, appVersion, cb, () -> localModels(sched),
                         () -> capacity(sched, cfg));
                 registrar.lease(lease);
-                if (revs != null) registrar.revocations(text -> revocationsFetched(revs, cfg, text)); // HTTP mode: polled with each registration
+                if (revs != null) registrar.revocations((status, body) -> revocationsFetched(revs, cfg, lease, status, body)); // HTTP mode: polled with each registration
             }
         }
         for (String n : notes) log.line("note: " + n);
@@ -298,16 +298,10 @@ final class GatewayCore {
     static volatile Runnable revocationsReload;
 
     /** A GET /v1/revocations answer in HTTP registration mode: applied as in WebSocket mode. */
-    static void revocationsFetched(dev.kinherd.app.model.Revocations revs, GatewayConfig cfg, String body) {
-        try {
-            org.json.JSONObject o = new org.json.JSONObject(body);
-            if (o.optBoolean("published", false)) revs.setHubPublishes();
-            Object list = o.opt("list");
-            dev.kinherd.app.model.Revocations.Outcome r = revs.accept(list == null || list == org.json.JSONObject.NULL ? null : list.toString(),
-                    cfg.trustedPublishers, System.currentTimeMillis());
-            Runnable reload = revocationsReload;
-            if (r.changed && reload != null) reload.run();
-        } catch (org.json.JSONException ignored) {}
+    static void revocationsFetched(dev.kinherd.app.model.Revocations revs, GatewayConfig cfg, dev.kinherd.app.security.HubLease lease, int status, String body) {
+        dev.kinherd.app.model.Revocations.Outcome r = revs.answer(status, body, lease, cfg.trustedPublishers, System.currentTimeMillis());
+        Runnable reload = revocationsReload;
+        if (r.changed && reload != null) reload.run();
     }
 
     /** Threads of the hub link, shut down with the core. */

@@ -69,14 +69,10 @@ final class AndroidRevocations implements RecipeManager.RevocationHandler {
         Request req = new Request.Builder().url(h.httpBase() + "/v1/revocations").header("Authorization", "Bearer " + h.token)
                 .header("Accept", "application/json").build();
         try (Response r = OkHttpConnector.httpClient(h).newCall(req).execute()) {
-            if (r.code() == 401 || r.code() == 403) { if (c.lease != null) c.lease.revoke(); return; }
-            if (r.code() == 404) return; // a hub from before revocation lists
-            if (r.code() != 200) return;
-            if (c.lease != null) c.lease.confirm(System.currentTimeMillis());
-            JSONObject o = new JSONObject(HttpBodies.utf8(r.body(), HttpBodies.MAX_JSON));
-            if (o.optBoolean("published", false) && c.revocations != null) c.revocations.setHubPublishes();
-            Object list = o.opt("list");
-            take(list == null || list == JSONObject.NULL ? null : list.toString(), "fetched");
+            String body = r.code() == 200 ? HttpBodies.utf8(r.body(), HttpBodies.MAX_JSON) : null;
+            if (c.revocations == null) return;
+            Revocations.Outcome o = c.revocations.answer(r.code(), body, c.lease, c.config.trustedPublishers, System.currentTimeMillis());
+            applied(c, o, "fetched");
         } catch (Exception e) {
             // offline: the max age decides
         }
@@ -85,7 +81,10 @@ final class AndroidRevocations implements RecipeManager.RevocationHandler {
     private void take(String list, String how) {
         GatewayCore c = CoreHolder.current();
         if (c == null || c.revocations == null) return;
-        Revocations.Outcome o = c.revocations.accept(list, c.config.trustedPublishers, System.currentTimeMillis());
+        applied(c, c.revocations.accept(list, c.config.trustedPublishers, System.currentTimeMillis()), how);
+    }
+
+    private void applied(GatewayCore c, Revocations.Outcome o, String how) {
         GatewayLog log = CoreHolder.log(app);
         if (o.error != null) { log.line("revocation list (" + how + ") refused: " + o.error); return; }
         if (!o.changed) return;

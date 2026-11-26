@@ -115,7 +115,7 @@ func (s *Server) Chat(ctx context.Context, body []byte, queue int, emit func(chu
 		return errAnswer(503, "unavailable", "model "+s.ID+" is loading", 10)
 	default:
 		s.Log.Debug("chat refused: model not running", "state", state, "why", why)
-		return errAnswer(503, "unavailable", "model "+s.ID+" is not available right now", 30)
+		return s.notAvailable()
 	}
 	var req map[string]json.RawMessage
 	if err := json.Unmarshal(body, &req); err != nil || len(req["messages"]) == 0 {
@@ -156,11 +156,11 @@ func (s *Server) do(ctx context.Context, base string, req map[string]json.RawMes
 	base = s.base
 	s.mu.Unlock()
 	if state != StateLoaded {
-		return errAnswer(503, "unavailable", "model "+s.ID+" is not available right now", 10)
+		return s.notAvailable()
 	}
-	if why != "" && s.otherOwner(ctx) { // the reason (host paths, gaps) stays in the log and the status
+	if why != "" && s.otherOwner(ctx) { // the same answer as a model that is not running: the reason stays in the log and status
 		s.Log.Info("chat refused for another owner: the model serves only its owner", "why", why)
-		return errAnswer(503, "unavailable", "model "+s.ID+" is not available for this request", 60)
+		return s.notAvailable()
 	}
 	ctx = context.WithValue(ctx, engineGen{}, gen)
 	timeout := time.Duration(s.RequestTimeoutSec) * time.Second
@@ -353,4 +353,9 @@ func (s *Server) upstreamError(res *http.Response) Answer {
 		s.Log.Warn("model server error", "status", res.StatusCode, "message", msg)
 		return errAnswer(500, "internal", "inference failed", 0)
 	}
+}
+
+// notAvailable is the one answer for a model that may not serve this request now (not running, or owner-only).
+func (s *Server) notAvailable() Answer {
+	return errAnswer(503, "unavailable", "model "+s.ID+" is not available right now", 30)
 }

@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -457,6 +458,14 @@ func TestVerifyLinuxUnsandboxed(t *testing.T) {
 	}
 	if !slices.Contains(failed, visible+" is visible to llama-server") || slices.ContainsFunc(active, func(a string) bool { return strings.Contains(a, "namespace") }) {
 		t.Errorf("active %v missing %v failed %v", active, missing, failed)
+	}
+	locked := filepath.Join(t.TempDir(), "locked") // a walk that cannot finish fails the check, whoever owns the tree
+	os.MkdirAll(filepath.Join(locked, "in"), 0o700)
+	os.Chmod(filepath.Join(locked, "in"), 0)
+	defer os.Chmod(filepath.Join(locked, "in"), 0o700)
+	_, _, failed2 := verifyLinux(os.Getpid(), SandboxStatus{Kind: KindBwrap, Socket: true}, sandboxPlan{ReadDirs: []string{locked}}, nil)
+	if os.Getuid() != 0 && !slices.ContainsFunc(failed2, func(f string) bool { return strings.Contains(f, "did not finish") }) {
+		t.Errorf("an unfinished walk is not a failure: %v", failed2)
 	}
 	if !slices.ContainsFunc(missing, func(m string) bool { return strings.Contains(m, "relative name") }) ||
 		slices.ContainsFunc(failed, func(f string) bool { return strings.Contains(f, "relative name") }) {
@@ -1143,8 +1152,13 @@ func TestHiddenProbes(t *testing.T) {
 	os.MkdirAll(hide, 0o700)
 	cfg := writeFile(t, filepath.Join(state, "config.json"), "{}")
 	data := writeFile(t, filepath.Join(hide, "data.bin"), "x")
-	p := sandboxPlan{Write: []string{filepath.Join(state, "llama-run-m")}}
+	shown := filepath.Join(hide, "drivers") // a sandboxReadPaths entry inside a hidden place: shown, not probed
+	os.MkdirAll(shown, 0o700)
+	p := sandboxPlan{Write: []string{filepath.Join(state, "llama-run-m")}, Root: []string{shown}}
 	got := hiddenProbes(nil, []string{state, hide}, p)
+	if slices.Contains(got, shown) {
+		t.Errorf("a shown path is probed as hidden: %v", got)
+	}
 	if !slices.Contains(got, cfg) || slices.Contains(got, filepath.Join(state, "llama-run-m")) || (sandboxGOOS == "linux" && !slices.Contains(got, data)) {
 		t.Errorf("%v", got)
 	}
@@ -1287,10 +1301,7 @@ func TestSocketsReachable(t *testing.T) {
 	if _, unfinished := socketFiles(root, "", []string{"/var"}); len(unfinished) == 0 && os.Getuid() != 0 {
 		t.Fatal("an unreadable directory counts as walked")
 	}
-	// an unfinished walk is fatal only where others than root could have put a socket
-	if rootOnlyTree(root) || (runtime.GOOS == "linux" && !rootOnlyTree("/usr/share")) {
-		t.Error("rootOnlyTree")
-	}
+
 }
 
 // The allow-list root: the fixed system paths, the loader's directories of the pinned ELF files, sandboxReadPaths;
@@ -1513,11 +1524,12 @@ func TestChatOwnerOnly(t *testing.T) {
 	s.OtherOwner = func(ctx context.Context) (bool, bool) { v, ok := ctx.Value(ownerKey{}).(bool); return v, ok }
 	body := []byte(`{"messages":[{"role":"user","content":"hi"}]}`)
 	for _, ctx := range []context.Context{context.WithValue(context.Background(), ownerKey{}, true), context.Background()} {
-		if a := s.Chat(ctx, body, 4, nil); a.Status != 503 || !strings.Contains(string(a.Body), "not available for this request") {
+		if a := s.Chat(ctx, body, 4, nil); a.Status != 503 || !strings.Contains(string(a.Body), "not available right now") {
 			t.Fatalf("other owner: %d %s", a.Status, a.Body)
 		}
 	}
-	if a := s.Chat(context.Background(), body, 4, nil); strings.Contains(string(a.Body), "sandbox") {
+	if a := s.Chat(context.Background(), body, 4, nil); strings.Contains(string(a.Body), "sandbox") || string(a.Body) != string(s.notAvailable().Body) ||
+		a.RetryAfter != s.notAvailable().RetryAfter {
 		t.Fatalf("the reason reached another owner: %s", a.Body) // generic text; details in the log and status
 	}
 	if a := s.Chat(context.WithValue(context.Background(), ownerKey{}, false), body, 4, nil); a.Status != 200 {
@@ -1606,7 +1618,7 @@ func TestCheckDeadlineAndTCPGeneration(t *testing.T) {
 	s, cancel = startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
 	defer cancel()
 	waitState(t, s, StateLoaded)
-	if st := s.Status(); !strings.Contains(st.OwnerOnly, "did not finish") {
+	if st := s.Status(); !strings.Contains(st.OwnerOnly, "did not finish") && !strings.Contains(st.OwnerOnly, "still pending") {
 		t.Fatalf("auto with a hung check: %q", st.OwnerOnly)
 	}
 	socketCapable = func(string) bool { return false }
@@ -1654,5 +1666,104 @@ func TestLateCheckDropped(t *testing.T) {
 	s.mu.Unlock()
 	if got != sentinel {
 		t.Fatalf("a late check overwrote a later engine's status: %+v", got)
+	}
+}
+
+// A loader file in /usr/local (CUDA's libcudart) stays in the allow-list next to /usr, and is bound after the empty
+// /usr/local: bwrap after its tmpfs, systemd below its TemporaryFileSystem= (systemd mounts deeper paths later).
+func TestUsrLocalLoaderFile(t *testing.T) {
+	lib := "/usr/local/cuda/lib64/libcudart.so.12"
+	root := outermost([]string{"/usr/lib/x86_64-linux-gnu/libc.so.6", "/usr", lib, "/usr/local/cuda/lib64/libcudart.so.12", "/etc/ld.so.cache"})
+	if !slices.Equal(root, []string{"/etc/ld.so.cache", "/usr", lib}) {
+		t.Fatalf("%v", root)
+	}
+	oldLocal := localDir
+	defer func() { localDir = oldLocal }()
+	localDir = func() bool { return true }
+	p := testPlan()
+	p.Root = root
+	a := strings.Join(bwrapArgv(p), " ")
+	if i, j := strings.Index(a, "--tmpfs /usr/local"), strings.Index(a, "--ro-bind "+lib+" "+lib); i < 0 || j < i {
+		t.Fatalf("not bound after the tmpfs: %s", a)
+	}
+	props, _, _ := systemdProps(p, 257)
+	var tmp, ro string
+	for _, x := range props {
+		if strings.HasPrefix(x, "TemporaryFileSystem=/dev/pts") {
+			tmp = x
+		}
+		if strings.HasPrefix(x, "BindReadOnlyPaths=") {
+			ro = x
+		}
+	}
+	if !strings.Contains(tmp, "/usr/local:ro") || !strings.Contains(ro, lib) {
+		t.Fatalf("systemd: %q %q", tmp, ro)
+	}
+	localDir = func() bool { return false } // no /usr/local on this machine: no tmpfs for it
+	props, _, _ = systemdProps(p, 257)
+	for _, x := range props {
+		if strings.Contains(x, "/usr/local:ro") {
+			t.Fatalf("a tmpfs for a missing /usr/local: %s", x)
+		}
+	}
+}
+
+// /usr/local in llama-server's root holds the bound loader files and the directories on their way, nothing else.
+func TestUsrLocalExtra(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "usr/local/cuda/lib64"), 0o700)
+	writeFile(t, filepath.Join(root, "usr/local/cuda/lib64/libcudart.so.12"), "x")
+	bound := []string{"/usr", "/usr/local/cuda/lib64/libcudart.so.12"}
+	if got := usrLocalExtra(root, bound); len(got) != 0 {
+		t.Fatalf("%v", got)
+	}
+	writeFile(t, filepath.Join(root, "usr/local/cuda/lib64/libother.so"), "x")
+	os.MkdirAll(filepath.Join(root, "usr/local/share"), 0o700)
+	if got := usrLocalExtra(root, bound); !slices.Equal(got, []string{"/usr/local/cuda/lib64/libother.so", "/usr/local/share"}) {
+		t.Fatalf("%v", got)
+	}
+}
+
+// Mount points inside a path are found (sandboxReadPaths refuses them).
+func TestMountPointsBelow(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux")
+	}
+	if m := mountPointsBelow("/"); !slices.Contains(m, "/proc") {
+		t.Fatalf("%v", m)
+	}
+	if m := mountPointsBelow("/proc/self/fd"); len(m) != 0 {
+		t.Fatalf("%v", m)
+	}
+}
+
+// Checks are single-flight: while one hangs, the next is a gap, and three in a row restart llama-server.
+func TestHungChecksRestart(t *testing.T) {
+	oldStart, oldChecks, oldVerify, oldTimeout := startSandbox, checksRunning, verifyRunning, checkTimeout
+	defer func() {
+		startSandbox, checksRunning, verifyRunning, checkTimeout = oldStart, oldChecks, oldVerify, oldTimeout
+	}()
+	startSandbox, checksRunning, checkTimeout = fakeSandbox, func(*sandboxed) bool { return true }, 100*time.Millisecond
+	hang := make(chan struct{})
+	defer close(hang)
+	var calls atomic.Int32
+	verifyRunning = func(int, SandboxStatus, sandboxPlan, []string) ([]string, []string, []string) {
+		calls.Add(1)
+		<-hang
+		return nil, nil, nil
+	}
+	d := t.TempDir()
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
+	defer cancel()
+	s.PinRecheck = 50 * time.Millisecond
+	for i := 0; i < 500 && s.Status().Restarts == 0; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if s.Status().Restarts == 0 {
+		t.Fatalf("hung checks did not restart llama-server: %+v", s.Status())
+	}
+	if n := calls.Load(); n > int32(s.Status().Restarts)+1 {
+		t.Errorf("%d checks ran for %d engines: not single-flight", n, s.Status().Restarts+1)
 	}
 }

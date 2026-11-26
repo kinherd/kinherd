@@ -290,7 +290,11 @@ func systemdProps(p sandboxPlan, v int) (props, active, missing []string) {
 	// and MountAPIVFS= mounts a writable /run: an empty read-only one instead
 	// /usr/local holds what no package manages (and sockets of such software): empty; the loader's files there are
 	// bound one by one
-	list = append(list, systemdProp{"TemporaryFileSystem=/dev/pts:ro /run:ro /usr/local:ro", 0, ""},
+	tmp := "TemporaryFileSystem=/dev/pts:ro /run:ro"
+	if localDir() {
+		tmp += " /usr/local:ro"
+	}
+	list = append(list, systemdProp{tmp, 0, ""},
 		// on top of @system-service: other processes' memory, keyrings, io_uring and the like are refused; Landlock
 		// stays allowed for the start helper
 		systemdProp{"SystemCallFilter=landlock_create_ruleset landlock_add_rule landlock_restrict_self", 0, ""},

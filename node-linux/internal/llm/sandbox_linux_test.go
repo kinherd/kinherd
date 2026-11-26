@@ -5,14 +5,18 @@
 package llm
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -184,5 +188,56 @@ func TestSeccompSemantics(t *testing.T) {
 		if got := bpfRun(t, c.prog, c.arch, c.nr, c.a0); got != c.want {
 			t.Errorf("%s: %#x, want %#x", c.name, got, c.want)
 		}
+	}
+}
+
+// End to end with a dynamic program that links a library in /usr/local (KINHERD_TEST_DYN_BIN, its library
+// KINHERD_TEST_DYN_LIB, e.g. one moved to /usr/local/cuda/lib64 with an ld.so.conf entry): the library is in the
+// allow-list, bound under the empty /usr/local, the program runs in the sandbox, and the check finds it there.
+func TestLoaderLibUnderUsrLocal(t *testing.T) {
+	bin, lib := os.Getenv("KINHERD_TEST_DYN_BIN"), os.Getenv("KINHERD_TEST_DYN_LIB")
+	if bin == "" || lib == "" {
+		t.Skip("set KINHERD_TEST_DYN_BIN and KINHERD_TEST_DYN_LIB")
+	}
+	exe, _ := os.Executable()
+	exe, _ = filepath.EvalSymlinks(exe)
+	p := sandboxPlan{Bin: bin, Args: []string{"-c", "import pyexpat, time; print('ok', pyexpat.EXPAT_VERSION, flush=True); time.sleep(3)"},
+		Dir: "/", Helper: exe, MemoryMB: 512, ReadFiles: []string{exe}}
+	p.Root, p.RootLinks = rootPaths(p, nil, protectedDirs(nil))
+	if !slices.Contains(p.Root, lib) {
+		t.Fatalf("%s not in the root: %v", lib, p.Root)
+	}
+	s := New(Config{ID: "dyn"}, quiet())
+	sb, err := s.sandbox(context.Background(), p, childEnv(os.Environ()), t.TempDir())
+	if err != nil || sb.status.Kind == KindNone {
+		t.Skipf("no sandbox: %v %+v", err, sb)
+	}
+	defer sb.clean()
+	cmd := exec.Command(sb.argv[0], sb.argv[1:]...)
+	cmd.Env, cmd.ExtraFiles = launchEnv(sb, childEnv(os.Environ())), sb.files
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	b := make([]byte, 200)
+	n, _ := out.Read(b)
+	if !strings.HasPrefix(string(b[:n]), "ok") {
+		t.Fatalf("%s did not run with its library: %q %s", bin, b[:n], stderr.String())
+	}
+	pid := 0
+	for i := 0; i < 40 && pid <= 0; i++ {
+		if pid = sb.pid(cmd); pid <= 0 {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	active, missing, _ := verifyLinux(pid, sb.status, p, nil)
+	if !slices.Contains(active, "the bound loader files are there, /usr/local holds nothing else (checked)") {
+		t.Errorf("not confirmed: active %v missing %v", active, missing)
 	}
 }

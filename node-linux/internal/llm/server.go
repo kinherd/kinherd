@@ -632,23 +632,48 @@ func (s *Server) process(ctx context.Context) error {
 	s.mu.Lock()
 	myGen := s.gen
 	s.mu.Unlock()
+	var pending atomic.Bool   // a check that timed out is still running (single flight: no second one meanwhile)
+	var timeouts atomic.Int32 // consecutive checks that did not finish
 	checkOnce := func(pid int) error {
 		type result struct{ ok, bad, failed []string }
+		if pending.Load() {
+			m := "the previous check of the running sandbox is still pending (a hung file system?)"
+			if timeouts.Add(1) >= 3 {
+				return &restartError{errors.New(m + "; restarting llama-server")}
+			}
+			st := sb.status
+			st.Checked, st.Failed, st.Missing = true, []string{m}, append([]string{m}, st.Missing...)
+			s.set(func() {
+				if s.gen == myGen {
+					s.sbox = &st
+				}
+			})
+			if s.sandboxMode() == SandboxRequire {
+				return refused("llm %s: sandbox \"require\", but %s", s.ID, m)
+			}
+			return nil
+		}
 		res := make(chan result, 1)
+		pending.Store(true)
 		// a hung file system (NFS, FUSE) must not stop the checks: a deadline; a late answer only fills res (buffered),
 		// which nothing reads any more, so this goroutine is not waited for
 		go func() {
 			ok, bad, failed := verifyRunning(pid, sb.status, plan, hiddenProbes([]string{s.PinFile, KeyFile(l.base, s.ID),
 				filepath.Join(l.base, "llm-"+s.ID+".env")}, s.NodeDirs, plan))
+			pending.Store(false)
 			res <- result{ok, bad, failed}
 		}()
 		var ok, bad, failed []string
 		select {
 		case r := <-res:
 			ok, bad, failed = r.ok, r.bad, r.failed
+			timeouts.Store(0)
 		case <-time.After(checkTimeout):
 			m := fmt.Sprintf("the check of the running sandbox did not finish within %s", checkTimeout)
 			bad, failed = []string{m}, []string{m}
+			if timeouts.Add(1) >= 3 {
+				return &restartError{errors.New(m + " three times in a row; restarting llama-server")}
+			}
 		}
 		st := sb.status
 		st.Active = append(ok, slices.DeleteFunc(slices.Clone(st.Active), func(a string) bool { // a confirmed one replaces its "(set)"

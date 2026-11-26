@@ -4,6 +4,9 @@ package main
 
 import (
 	"bytes"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -65,5 +68,36 @@ func TestSandboxWarnings(t *testing.T) {
 	if len(got) != 2 || !strings.HasPrefix(got[0], "WARNING:  chat model a runs WITHOUT A SANDBOX") ||
 		!strings.Contains(got[1], "chat model d is not fully sandboxed (llama-server shares the host's network") {
 		t.Fatalf("%q", got)
+	}
+}
+
+// The gates send the engine's API key only to a unix socket of this user: not a plain file, not a symlink.
+func TestOwnSocket(t *testing.T) {
+	d, err := os.MkdirTemp("", "gs") // short: socket paths are limited to about 100 bytes
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(d)
+	sock := filepath.Join(d, "s")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := ownSocket(sock); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(d, "l")
+	if err := os.Symlink(sock, link); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(d, "f")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{link, file, filepath.Join(d, "missing")} {
+		if ownSocket(p) == nil {
+			t.Errorf("%s accepted", p)
+		}
 	}
 }

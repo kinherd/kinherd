@@ -97,8 +97,12 @@ func cmdGates(args []string) error {
 		}
 	}
 	if sock, ok := strings.CutPrefix(o.BaseURL, "unix:"); ok { // llama-server on a unix socket
+		sock = strings.TrimSuffix(sock, "/v1")
 		o.Client = &http.Client{Transport: &http.Transport{Proxy: nil, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", strings.TrimSuffix(sock, "/v1"))
+			if err := ownSocket(sock); err != nil { // the API key goes only to a socket of this user (no symlink)
+				return nil, err
+			}
+			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
 		}}}
 		o.BaseURL = "http://llama-server.socket/v1"
 	}
@@ -224,4 +228,16 @@ func isHex64(s string) bool {
 		}
 	}
 	return true
+}
+
+// ownSocket refuses anything at path that is not a unix socket owned by the current user (a symlink included).
+func ownSocket(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); fi.Mode()&os.ModeSocket == 0 || !ok || int(st.Uid) != os.Getuid() {
+		return fmt.Errorf("%s is not a unix socket of this user", path)
+	}
+	return nil
 }

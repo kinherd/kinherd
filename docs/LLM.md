@@ -218,7 +218,8 @@ outside its own directories, run other programs or reach the network.
   support (it would keep the host network), bubblewrap without a system call filter or older than 0.8 (it cannot
   forbid user namespaces), and a sandbox without a memory cap of its own (no systemd user manager). The error is
   in `kinherd-node status`, and the node does not retry until it restarts. `off` never sandboxes.
-- **Unix socket.** When llama-server can listen on a unix socket (its help text names `UNIX socket`, as the
+- **Unix socket.** When llama-server can listen on a unix socket (its binary holds the help text `UNIX socket`,
+  which the node looks for in the file's bytes, as the
   llama.cpp builds that take `--host PATH.sock` do), the node starts it with
   `--host <state>/llama-run-<id>/llama.sock` (a short temporary `kn-llm-*` directory when that path is too long
   for a socket) and talks to it there. llama-server then needs no network at all, and the sandboxes below give it
@@ -228,11 +229,12 @@ outside its own directories, run other programs or reach the network.
   the socket as the model's address (`unix:/…/llama.sock`); `kinherd-node gates -llm <id>` finds it, and
   `-url unix:/…/llama.sock` names one.
 - **The root (Linux).** llama-server's root file system is empty and read-only; only an allow-list is bound into it:
-  `/usr` (all of it, `/usr/local` included) and the merged `/bin`, `/sbin`, `/lib*` (as their symlinks, or bound
+  `/usr` (all of it, except `/usr/local`, which is an empty read-only directory: what no package manages, and
+  the sockets of such software) and the merged `/bin`, `/sbin`, `/lib*` (as their symlinks, or bound
   when they are directories), a few files of `/etc` (`ld.so.cache`, `ld.so.conf*`, `localtime`, `alternatives`,
   and the GPU registries `OpenCL`, `vulkan`, `glvnd`, `egl`, `nvidia` when present), the files the loader opens
-  for the pinned binary and libraries outside `/usr` and `/lib*` (each linked library as the loader finds it and
-  its real file, and the ELF interpreter), one by one: their directory comes whole only when it holds nothing but
+  for the pinned binary and libraries outside `/usr` and `/lib*` or in `/usr/local` (each linked library as the
+  loader finds it and its real file, and the ELF interpreter), one by one: their directory comes whole only when it holds nothing but
   llama.cpp's files and is not in or above your home or the node's directories. So a CUDA or ROCm tree in `/opt`
   shows only the libraries llama.cpp links; a runtime that loads more (plugins, `dlopen`) needs
   `sandboxReadPaths`. Also `/sys` (read-only), `/proc`, a minimal `/dev`, an empty read-only `/tmp` and `/run`,
@@ -320,13 +322,17 @@ outside its own directories, run other programs or reach the network.
   terminal open), that its `/dev/shm` and `/dev/mqueue` are not the host's, that its root has no top-level
   entry outside the allow-list, that no socket the node's `/proc/net/unix` lists (by its name as bound and as
   that name resolves now) exists in its mount namespace, that no socket file is in the parts of its root no
-  distribution package fills (`/usr/local`, the root's directories outside `/usr` and `/lib*`, `sandboxReadPaths`,
-  the llama.cpp directories; a walk of at most 8 levels and 20000 entries, which fails the check when it cannot
-  finish), that no host socket was bound by a relative name (which cannot be checked), and that the node's key,
+  distribution package fills (the root's directories outside `/usr` and `/lib*`: `sandboxReadPaths` and the
+  llama.cpp directories; a walk of at most 8 levels and 20000 entries: one that cannot finish is a gap, and fails
+  the check unless the tree belongs to root alone), and that the node's key,
   pin, env, config and identity files,
   entries of your home directory and of every hidden directory, `/run/user/<uid>` and `/run`'s system sockets do
   not exist in its mount namespace. The status lists what was confirmed as *(checked)*; what is only configured is
-  *(set)*. The check runs again with every pin check while llama-server runs. With `require` every gap the
+  *(set)*. Sockets of the host bound by a relative name cannot be checked: they are listed, not counted as a
+  gap (any local user could make one). Each check has a deadline (60 s; a hung file system): not finishing is a
+  gap. The check runs again with every pin check while llama-server runs; checks that stop answering restart
+  llama-server. Another owner whose request is refused gets a generic answer; the reason stays in the log and
+  the status. With `require` every gap the
   check finds stops llama-server; with `auto` a gap makes the model serve only its owner. macOS has no such check: `sandbox-exec`
   starts llama-server only after the kernel took the profile.
 - **Memory.** The node's service and each llama-server have separate caps: the service `nodeMemoryMaxMB` (for a
@@ -354,8 +360,9 @@ outside its own directories, run other programs or reach the network.
     information, not your files. A file you keep in `/usr/local` is visible. On macOS everything that is not
     allowed above is denied.
   - The socket check is as good as its two sources: the node's `/proc/net/unix` (the host's network namespace),
-    and the walk of the root's non-distribution parts. A socket another network namespace made inside `/usr`
-    outside `/usr/local` (where packages put files) is in neither. systemd's `RestrictAddressFamilies=` does not
+    and the walk of the root's non-distribution parts. A socket another network namespace made inside `/usr`,
+    or one root bound elsewhere and then renamed into `/usr` (`/proc/net/unix` keeps the old name), is in
+    neither; both need root. systemd's `RestrictAddressFamilies=` does not
     filter `socketpair` (which only makes unix socket pairs anyway).
   - The GPU nodes stay reachable, and GPU drivers are a large attack surface: a kernel or driver exploit is not
     contained.

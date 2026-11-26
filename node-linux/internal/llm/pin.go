@@ -303,6 +303,8 @@ func permProblem(fi os.FileInfo, uid int) (refuse, warn string) {
 	switch {
 	case id.UID != uid && id.UID != 0:
 		return fmt.Sprintf("is owned by another user (uid %d)", id.UID), ""
+	case mode&os.ModeSymlink != 0: // a symlink's own mode bits mean nothing (always 0777 on Linux); its directory decides
+		return "", ""
 	case mode.Perm()&0o002 != 0 && !(fi.IsDir() && mode&os.ModeSticky != 0 && id.UID == 0):
 		return "is writable by others (chmod o-w)", ""
 	case mode.Perm()&0o020 != 0 && !(fi.IsDir() && mode&os.ModeSticky != 0 && id.UID == 0):

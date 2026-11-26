@@ -94,8 +94,11 @@ type sandboxPlan struct {
 	Write     []string
 	Socket    string // the unix socket llama-server listens on; "" for TCP on 127.0.0.1:Port
 	Port      int
-	CPUOnly   bool     // gpuLayers 0: no GPU driver in the process
-	Hide      []string // directories with the user's or the node's files to hide besides the home directories (Linux)
+	CPUOnly   bool // gpuLayers 0: no GPU driver in the process
+	// Root and RootLinks are the read-only allow-list of system paths (Linux, rootPaths): directories and files,
+	// and the fixed root's symlinks with their targets.
+	Root      []string
+	RootLinks [][2]string
 	Devices   []string // GPU device nodes to keep (Linux), those that exist
 	// Helper is the node's start helper (`kinherd-node llm-exec`, Linux): llama-server runs through it, so it gets
 	// the OOM score and the Landlock exec allow-list. "" runs llama-server directly.
@@ -245,12 +248,18 @@ const systemdMinVersion = 257
 // active and missing describe the protections for the status; they are corrected by what the check of the
 // running process finds (verifyLinux).
 func systemdProps(p sandboxPlan, v int) (props, active, missing []string) {
-	ro := append(slices.Clone(p.ReadDirs), p.ReadFiles...)
+	ro := append(append(slices.Clone(p.Root), p.ReadDirs...), p.ReadFiles...)
+	for _, l := range p.RootLinks { // bound like their targets (a bind follows the symlink)
+		ro = append(ro, l[0])
+	}
 	list := []systemdProp{
 		// a user manager sets up the namespaces below in a user namespace that maps only the user
 		{"PrivateUsers=yes", 0, ""},
-		{"ProtectSystem=strict", 0, ""},
-		{"ProtectHome=tmpfs", 0, ""},
+		// an empty, read-only root: only the allow-list (BindReadOnlyPaths=) and the API file systems are in it
+		{"TemporaryFileSystem=/:ro", 0, "root: an allow-list of system paths and its own files only (set)"},
+		{"MountAPIVFS=yes", 0, ""},
+		// systemd binds the journal's sockets into a replaced root unless told not to; llama-server logs to its pipe
+		{"BindLogSockets=no", 257, ""},
 		{"PrivateTmp=yes", 0, "private /tmp (set)"},
 		{"NoNewPrivileges=yes", 0, ""},
 		{"RestrictSUIDSGID=yes", 0, ""},
@@ -275,9 +284,8 @@ func systemdProps(p sandboxPlan, v int) (props, active, missing []string) {
 		{"NoExecPaths=" + joinPaths(p.Write), 0, "its writable directories cannot run programs (set)"},
 		{"PrivateDevices=yes", 0, ""},
 	}
-	// system and user sockets (D-Bus, resolved, docker in /run; LXD, incus in /var/lib, …): /var is in Hide;
 	// PrivateDevices= binds the host's /dev/pts, so it is replaced by an empty one (llama-server needs no terminal)
-	list = append(list, systemdProp{"TemporaryFileSystem=/run:ro /dev/pts:ro", 0, ""},
+	list = append(list, systemdProp{"TemporaryFileSystem=/dev/pts:ro", 0, ""},
 		// on top of @system-service: other processes' memory, keyrings, io_uring and the like are refused; Landlock
 		// stays allowed for the start helper
 		systemdProp{"SystemCallFilter=landlock_create_ruleset landlock_add_rule landlock_restrict_self", 0, ""},
@@ -297,13 +305,6 @@ func systemdProps(p sandboxPlan, v int) (props, active, missing []string) {
 		shm = append(shm, "/dev/mqueue:noexec")
 	}
 	list = append(list, systemdProp{"TemporaryFileSystem=" + strings.Join(shm, " "), 0, "private /dev/shm (set)"})
-	if len(p.Hide) > 0 {
-		var t []string
-		for _, h := range p.Hide {
-			t = append(t, h+":ro")
-		}
-		list = append(list, systemdProp{"TemporaryFileSystem=" + strings.Join(t, " "), 0, ""})
-	}
 	if p.Socket != "" {
 		list = append(list, systemdProp{"PrivateNetwork=yes", 0, ""}, systemdProp{"RestrictAddressFamilies=AF_UNIX", 0, "only unix sockets (set)"})
 	} else {
@@ -434,7 +435,7 @@ func envFileContent(env []string) (content string, dropped []string) {
 // directories, /tmp, /run and Hide behind empty read-only tmpfs mounts, a minimal /dev with the GPU devices,
 // the pinned paths read-only and llama-server's own directories writable. exists reports whether a path exists
 // (tmpfs mounts on missing directories are skipped).
-func bwrapArgv(p sandboxPlan, homes []string, exists func(string) bool) []string {
+func bwrapArgv(p sandboxPlan) []string {
 	a := []string{"--die-with-parent", "--new-session", "--unshare-user", "--unshare-ipc", "--unshare-pid",
 		"--unshare-uts", "--unshare-cgroup-try", "--as-pid-1"}
 	if p.NoUserns {
@@ -446,17 +447,16 @@ func bwrapArgv(p sandboxPlan, homes []string, exists func(string) bool) []string
 	if p.Socket != "" {
 		a = append(a, "--unshare-net")
 	}
-	a = append(a, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc")
+	// bwrap's root is an empty tmpfs: only the allow-list is bound into it, and it is made read-only at the end
+	for _, r := range p.Root {
+		a = append(a, "--ro-bind", r, r)
+	}
+	for _, l := range p.RootLinks {
+		a = append(a, "--symlink", l[1], l[0])
+	}
+	a = append(a, "--ro-bind", "/sys", "/sys", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp")
 	for _, d := range p.Devices {
 		a = append(a, "--dev-bind-try", d, d)
-	}
-	hide := append(append(slices.Clone(homes), p.Hide...), "/tmp", "/var/tmp", "/run") // /var/tmp inside a hidden /var
-	var tmpfs []string
-	for _, h := range hide {
-		if exists(h) {
-			a = append(a, "--tmpfs", h)
-			tmpfs = append(tmpfs, h)
-		}
 	}
 	for _, d := range p.ReadDirs {
 		a = append(a, "--ro-bind", d, d)
@@ -467,16 +467,13 @@ func bwrapArgv(p sandboxPlan, homes []string, exists func(string) bool) []string
 	for _, w := range p.Write {
 		a = append(a, "--bind", w, w)
 	}
-	for _, t := range tmpfs { // after the binds created their mount points on them
-		a = append(a, "--remount-ro", t)
-	}
-	a = append(a, "--chdir", p.Dir, "--cap-drop", "ALL", "--")
+	a = append(a, "--remount-ro", "/tmp", "--remount-ro", "/", "--chdir", p.Dir, "--cap-drop", "ALL", "--")
 	return append(a, engineArgv(p)...)
 }
 
 // bwrapStatus describes bwrapArgv's protections before the check of the running process.
 func bwrapStatus(p sandboxPlan, scope bool) (active, missing []string) {
-	active = []string{"private /tmp, /run and /dev (set)", "no capabilities (set)"}
+	active = []string{"root: an allow-list of system paths and its own files only (set)", "private /tmp and /dev (set)", "no capabilities (set)"}
 	if scope {
 		active = append(active, fmt.Sprintf("memory cap %d MB of its own scope (set)", p.MemoryMB))
 	} else {

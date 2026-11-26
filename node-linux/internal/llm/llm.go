@@ -77,6 +77,9 @@ type Config struct {
 	// MemoryMaxMB caps llama-server's memory in its own systemd unit or scope (Linux with a user manager; default
 	// 6144). The node's own service has its own cap (nodeMemoryMaxMB).
 	MemoryMaxMB int `json:"memoryMaxMB,omitempty"`
+	// SandboxReadPaths are more paths a Linux sandbox shows read-only, for GPU runtimes or drivers outside the
+	// places the node derives (docs/LLM.md, "Sandbox"): absolute, existing directories or files.
+	SandboxReadPaths []string `json:"sandboxReadPaths,omitempty"`
 }
 
 // Check validates c.
@@ -91,6 +94,11 @@ func (c Config) Check() error {
 	case "", SandboxAuto, SandboxRequire, SandboxOff:
 	default:
 		return fmt.Errorf("llm %s: sandbox %q: auto, require or off", c.ID, c.Sandbox)
+	}
+	for _, p := range c.SandboxReadPaths {
+		if !filepath.IsAbs(p) || filepath.Clean(p) != p || p == "/" {
+			return fmt.Errorf("llm %s: sandboxReadPaths %q: an absolute, clean path other than /", c.ID, p)
+		}
 	}
 	if c.URL != "" {
 		if !loopbackURL(c.URL) {

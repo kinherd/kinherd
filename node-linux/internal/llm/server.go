@@ -75,6 +75,7 @@ type Server struct {
 	enginePID int      // llama-server's process once known: the only peer the node talks to on the socket
 	sockDir   *os.File // the socket's directory, open (Linux dials through it)
 	helper    bool     // llama-server runs through the start helper
+	leftover  string   // a previous node's llama-server that still runs and is not stopped (stopLeftover)
 	landlock  string   // what the start helper reported about Landlock (LandlockYes/LandlockNo line)
 	sbox      *SandboxStatus
 }
@@ -154,6 +155,9 @@ func (s *Server) Status() Status {
 	if s.URL == "" {
 		st.Pin, st.Pins = s.PinSource(s.PinFile), s.pins
 		st.Warnings = append(slices.Clone(s.warns), s.runWarns...)
+		if s.leftover != "" {
+			st.Warnings = append(st.Warnings, s.leftover)
+		}
 	}
 	return st
 }
@@ -365,7 +369,8 @@ func (s *Server) prepare() (*launch, error) {
 		l.clean = func() { os.RemoveAll(tmp) }
 	}
 	pinnedBin, _, _ := RealFiles(watch)
-	stopLeftover(base, s.ID, pinnedBin) // a llama-server a killed node left behind, if it runs this pinned binary
+	leftover := stopLeftover(base, s.ID, pinnedBin) // a llama-server a killed node left behind, if it runs this pinned binary
+	s.set(func() { s.leftover = leftover })
 	prevClean := l.clean
 	l.clean = func() { prevClean(); os.Remove(runFile(base, s.ID)) }
 	fresh := func(name string) (string, error) {
@@ -461,9 +466,12 @@ func (s *Server) process(ctx context.Context) error {
 		}
 	}
 	plan := sandboxPlan{Bin: l.bin, Args: args, Dir: filepath.Dir(l.bin), Write: l.write, Socket: l.sock, Port: port,
-		CPUOnly: s.GPULayers != nil && *s.GPULayers == 0, Hide: hiddenDirs(s.NodeDirs...), MemoryMB: s.engineMemoryMB(s.NodeMemMB)}
+		CPUOnly: s.GPULayers != nil && *s.GPULayers == 0, MemoryMB: s.engineMemoryMB(s.NodeMemMB)}
 	if sandboxGOOS == "linux" {
-		plan.Devices, plan.BindsTo, plan.Helper = gpuDevices(), nodeUnit(), execHelper()
+		plan.BindsTo, plan.Helper = nodeUnit(), execHelper()
+		if !plan.CPUOnly { // a CPU-only model gets no GPU device
+			plan.Devices = gpuDevices()
+		}
 		if plan.Helper != "" {
 			plan.ReadFiles = append(plan.ReadFiles, plan.Helper)
 		}
@@ -471,6 +479,9 @@ func (s *Server) process(ctx context.Context) error {
 	var listed []string
 	listed, plan.ReadDirs, plan.ListDirs = readSet(l.watch, l.bin, dedicatedDir)
 	plan.ReadFiles = append(plan.ReadFiles, listed...)
+	if sandboxGOOS == "linux" {
+		plan.Root, plan.RootLinks = rootPaths(plan, s.SandboxReadPaths)
+	}
 	sb, err := startSandbox(s, ctx, plan, l.env, l.base)
 	if err != nil {
 		return err

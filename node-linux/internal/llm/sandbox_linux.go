@@ -110,11 +110,14 @@ func seccompProgram(tcp, noMemfd bool) (prog []byte, ok bool) {
 	if tcp {
 		families = append(families, unix.AF_INET, unix.AF_INET6)
 	}
-	p = append(p, insn{jeq, 0, uint8(len(families) + 2), uint32(unix.SYS_SOCKET)}, insn{ldAbs, 0, 0, arg0})
+	p = append(p, insn{jeq, 0, uint8(len(families) + 3), uint32(unix.SYS_SOCKET)}, insn{ldAbs, 0, 0, arg0})
 	for i, f := range families {
 		p = append(p, insn{jeq, uint8(len(families) - i), 0, f})
 	}
-	p = append(p, insn{ret, 0, 0, errno(unix.EAFNOSUPPORT)})
+	p = append(p, insn{ret, 0, 0, errno(unix.EAFNOSUPPORT)}, insn{ret, 0, 0, unix.SECCOMP_RET_ALLOW})
+	// socketpair: AF_UNIX only
+	p = append(p, insn{jeq, 0, 3, uint32(unix.SYS_SOCKETPAIR)}, insn{ldAbs, 0, 0, arg0}, insn{jeq, 1, 0, unix.AF_UNIX},
+		insn{ret, 0, 0, errno(unix.EAFNOSUPPORT)})
 	p = append(p, insn{ret, 0, 0, unix.SECCOMP_RET_ALLOW})
 	b := make([]byte, 0, 8*len(p))
 	for _, i := range p {

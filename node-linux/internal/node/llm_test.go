@@ -80,3 +80,25 @@ func TestChatModelFollowsGuestPolicy(t *testing.T) {
 		t.Fatalf("unknown model %d", a.Status)
 	}
 }
+
+// A chat model whose llama-server runs without a sandbox serves its owner only: other owners' jobs, and jobs of
+// an unknown owner, are refused.
+func TestUnsandboxedChatModelNotShared(t *testing.T) {
+	none := llm.Status{ID: "m", Sandbox: &llm.SandboxStatus{Kind: llm.KindNone, Mode: llm.SandboxAuto}}
+	own, other := false, true
+	if why := unsandboxedShared(none, hub.WithOtherOwner(context.Background(), &own)); why != "" {
+		t.Fatalf("owner refused: %s", why)
+	}
+	for _, ctx := range []context.Context{hub.WithOtherOwner(context.Background(), &other), context.Background()} {
+		if why := unsandboxedShared(none, ctx); !strings.Contains(why, "without a sandbox") {
+			t.Fatalf("other or unknown owner served: %q", why)
+		}
+	}
+	sandboxed := llm.Status{ID: "m", Sandbox: &llm.SandboxStatus{Kind: llm.KindBwrap}}
+	if why := unsandboxedShared(sandboxed, hub.WithOtherOwner(context.Background(), &other)); why != "" {
+		t.Fatalf("sandboxed model refused: %s", why)
+	}
+	if why := unsandboxedShared(llm.Status{ID: "u"}, hub.WithOtherOwner(context.Background(), &other)); why != "" {
+		t.Fatalf("url model refused: %s", why)
+	}
+}

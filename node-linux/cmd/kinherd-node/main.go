@@ -745,6 +745,9 @@ func cmdStatus(args []string) error {
 	for d, why := range st.Rejected {
 		fmt.Printf("  rejected %s: %s\n", d, why)
 	}
+	for _, l := range sandboxWarnings(st.LLM) { // never a silent fallback: on top, not under the model
+		fmt.Println(l)
+	}
 	if len(st.LLM) > 0 {
 		fmt.Println("Chat:     llama-server models (docs/LLM.md)")
 	}
@@ -787,6 +790,23 @@ func cmdStatus(args []string) error {
 		}
 	}
 	return nil
+}
+
+// sandboxWarnings are the top-level status lines for chat models whose llama-server the node runs without a
+// sandbox (other owners' jobs are refused for them).
+func sandboxWarnings(ms []llm.Status) []string {
+	var out []string
+	for _, m := range ms {
+		if m.Sandbox != nil && m.Sandbox.Kind == llm.KindNone {
+			why := "sandbox off in config.json"
+			if m.Sandbox.Mode != llm.SandboxOff {
+				why = "no sandbox works on this machine"
+			}
+			out = append(out, fmt.Sprintf("WARNING:  chat model %s runs WITHOUT A SANDBOX (%s): it can read your files and use the network; "+
+				"only you may use it, other owners' jobs are refused (docs/LLM.md, \"Sandbox\")", m.ID, why))
+		}
+	}
+	return out
 }
 
 // printSandbox prints how a chat model's llama-server is contained (docs/LLM.md, "Sandbox").

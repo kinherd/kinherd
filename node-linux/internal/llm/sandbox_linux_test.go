@@ -177,6 +177,9 @@ func TestSeccompSemantics(t *testing.T) {
 		{"socket netlink", tcpProg, arch, unix.SYS_SOCKET, unix.AF_NETLINK, eafno},
 		{"socket inet6, tcp mode", tcpProg, arch, unix.SYS_SOCKET, unix.AF_INET6, allow},
 		{"socket inet, tcp mode", tcpProg, arch, unix.SYS_SOCKET, unix.AF_INET, allow},
+		{"socketpair unix", sockProg, arch, unix.SYS_SOCKETPAIR, unix.AF_UNIX, allow},
+		{"socketpair inet", tcpProg, arch, unix.SYS_SOCKETPAIR, unix.AF_INET, eafno},
+		{"write after the socket rules", tcpProg, arch, unix.SYS_WRITE, unix.AF_INET, allow},
 	} {
 		if got := bpfRun(t, c.prog, c.arch, c.nr, c.a0); got != c.want {
 			t.Errorf("%s: %#x, want %#x", c.name, got, c.want)

@@ -923,3 +923,19 @@ func TestBackendDirsExisting(t *testing.T) {
 		t.Fatalf("%v", present)
 	}
 }
+
+// A symlink on the way (a /home that is a symlink, as on some distributions) is judged by its owner, not by its
+// mode bits, which are always 0777.
+func TestPermsThroughSymlinkedDir(t *testing.T) {
+	d, _ := filepath.EvalSymlinks(t.TempDir())
+	real := filepath.Join(d, "data-home")
+	os.MkdirAll(real, 0o755)
+	link := filepath.Join(d, "home")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	f := writeFile(t, filepath.Join(real, "m.gguf"), "w")
+	if _, err := checkPerms("model", filepath.Join(link, "m.gguf"), f, ""); err != nil {
+		t.Fatalf("a symlinked directory refused: %v", err)
+	}
+}

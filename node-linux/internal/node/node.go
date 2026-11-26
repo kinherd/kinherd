@@ -58,6 +58,9 @@ type slot struct {
 
 // Node is the running node.
 type Node struct {
+	// unsandboxedWarned: the log said once that a chat model runs without a sandbox
+	unsandboxedWarned atomic.Bool
+
 	Paths    config.Paths
 	Settings config.Settings
 	Creds    *config.Credentials
@@ -238,6 +241,22 @@ func (n *Node) Models() []hub.Model {
 	return out
 }
 
+// unsandboxed reports whether the node started this chat model's llama-server without any sandbox (docs/LLM.md,
+// "Sandbox"): a url model, which the node does not start, is not counted.
+func unsandboxed(st llm.Status) bool { return st.Sandbox != nil && st.Sandbox.Kind == llm.KindNone }
+
+// unsandboxedShared refuses a job of another owner (or of an unknown one) on a chat model that runs without a
+// sandbox: only its owner uses it then, with a warning ("" when the job may run).
+func unsandboxedShared(st llm.Status, ctx context.Context) string {
+	if !unsandboxed(st) {
+		return ""
+	}
+	if other, known := hub.OtherOwner(ctx); known && !other {
+		return ""
+	}
+	return "model " + st.ID + " runs without a sandbox on this node: only its owner may use it"
+}
+
 // llm returns the chat model id, or nil.
 func (n *Node) llm(id string) *llm.Server {
 	for _, l := range n.llms {
@@ -275,6 +294,12 @@ func (n *Node) Chat(ctx context.Context, model string, body []byte, emit func(js
 	}
 	if why := n.otherOwnerBlocked(ctx); why != "" {
 		return hub.ChatAnswer{Status: 503, Body: hub.ErrorBody("unavailable", why), RetryAfter: 60}
+	}
+	if why := unsandboxedShared(l.Status(), ctx); why != "" {
+		return hub.ChatAnswer{Status: 503, Body: hub.ErrorBody("unavailable", why), RetryAfter: 60}
+	}
+	if st := l.Status(); unsandboxed(st) && n.unsandboxedWarned.CompareAndSwap(false, true) {
+		n.Log.Warn("chat model runs without a sandbox; serving its owner only", "model", model)
 	}
 	if len(body) == 0 {
 		return hub.ChatAnswer{Status: 411, Body: hub.ErrorBody("length_required", "empty body")}

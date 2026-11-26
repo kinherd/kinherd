@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"debug/elf"
 	"errors"
 	"fmt"
 	"io"
@@ -221,7 +222,7 @@ func systemdUserManager(ctx context.Context) (*manager, error) {
 }
 
 func (s *Server) systemdSandbox(ctx context.Context, p sandboxPlan, env []string, envFile string, um *manager) (*sandboxed, error) {
-	if bad := systemdUnsafe(append(append(append(append([]string{p.Bin, p.Dir, envFile}, p.ReadDirs...), p.ReadFiles...), p.Write...), p.Hide...)...); bad != "" {
+	if bad := systemdUnsafe(append(append(append(append([]string{p.Bin, p.Dir, envFile}, p.ReadDirs...), p.ReadFiles...), p.Write...), p.Root...)...); bad != "" {
 		return nil, fmt.Errorf("path %q would need quoting in a unit setting", bad)
 	}
 	for _, a := range p.Args {
@@ -373,8 +374,21 @@ func hiddenDirs(extra ...string) []string {
 func gpuDevices() []string {
 	r, _ := filepath.Glob("/dev/dri/renderD*") // render nodes only: no display (card*) control
 	m, _ := filepath.Glob("/dev/nvidia*")
-	d := append(append(r, "/dev/kfd"), m...)
-	return slices.DeleteFunc(d, func(d string) bool { fi, err := os.Stat(d); return err != nil || fi.IsDir() })
+	c, _ := filepath.Glob("/dev/nvidia-caps/*")
+	return keepGPU(append(append(append(r, "/dev/kfd"), m...), c...))
+}
+
+// keepGPU are the device nodes of d a sandbox may have: no directories, no display mode setting
+// (nvidia-modeset), no UVM debugging interface (nvidia-uvm-tools).
+func keepGPU(d []string) []string {
+	return slices.DeleteFunc(d, func(d string) bool {
+		// no display mode setting, no UVM debugging interface
+		if b := filepath.Base(d); b == "nvidia-modeset" || b == "nvidia-uvm-tools" {
+			return true
+		}
+		fi, err := os.Stat(d)
+		return err != nil || fi.IsDir()
+	})
 }
 
 // userBusEnv are the variables systemd-run and systemctl need to reach the user manager.
@@ -429,7 +443,7 @@ func bwrapSandbox(ctx context.Context, p sandboxPlan, base string) (*sandboxed, 
 	probe.Bin, probe.Args, probe.Helper = tr, nil, ""
 	pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	pc := exec.CommandContext(pctx, bw, bwrapArgv(probe, homeDirs(), exists)...)
+	pc := exec.CommandContext(pctx, bw, bwrapArgv(probe)...)
 	pc.ExtraFiles = rewound()
 	if out, err := pc.CombinedOutput(); err != nil {
 		closeFilter()
@@ -438,7 +452,7 @@ func bwrapSandbox(ctx context.Context, p sandboxPlan, base string) (*sandboxed, 
 	_, inScope := userManager(ctx)
 	active, missing := bwrapStatus(p, inScope == nil)
 	return &sandboxed{status: SandboxStatus{Kind: KindBwrap, Socket: p.Socket != "", Active: active, Missing: missing},
-		argv: append([]string{bw}, bwrapArgv(p, homeDirs(), exists)...), bin: p.Bin, plan: p, files: rewound(), clean: closeFilter}, nil
+		argv: append([]string{bw}, bwrapArgv(p)...), bin: p.Bin, plan: p, files: rewound(), clean: closeFilter}, nil
 }
 
 // bwrapAtLeast reports whether `bwrap --version` output names version major.minor or later.
@@ -672,12 +686,15 @@ func verifyLinux(pid int, sb SandboxStatus, p sandboxPlan, hidden []string) (act
 			active = append(active, "private "+d+" (checked)")
 		}
 	}
-	if socks := socketsVisible(proc+"/root", p.Socket); len(socks) > 0 {
-		for _, k := range socks {
-			gap(k+" (a socket) is reachable by llama-server", true)
-		}
-	} else {
-		active = append(active, "no other sockets in "+strings.Join(socketRoots, " ")+" (checked)")
+	socks, abstract := socketsReachable(proc+"/root", p.Socket)
+	for _, k := range socks {
+		gap(k+" (a socket) is reachable by llama-server", true)
+	}
+	if len(socks) == 0 {
+		active = append(active, "no other unix socket of the host reachable (checked against "+netUnix+")")
+	}
+	if !sb.Socket && abstract > 0 { // a shared network namespace reaches the host's abstract sockets
+		gap(fmt.Sprintf("%d abstract unix sockets of the host are reachable (TCP mode shares the network namespace)", abstract), false)
 	}
 	visible := 0
 	for _, h := range hidden {
@@ -692,39 +709,36 @@ func verifyLinux(pid int, sb SandboxStatus, p sandboxPlan, hidden []string) (act
 	return active, missing, failed
 }
 
-// socketRoots are where daemons keep unix sockets; socketsVisible walks them in llama-server's mount namespace.
-var socketRoots = []string{"/var", "/run", "/tmp", "/etc", "/opt", "/usr/local", "/srv", "/mnt", "/media", "/home", "/root", "/dev"}
+// netUnix is the node's list of unix sockets (its network namespace's, the host's for a node on the host).
+var netUnix = "/proc/self/net/unix"
 
-// socketsVisible are the unix sockets below socketRoots in the file system seen at root (/proc/<pid>/root),
-// other than own, at most 8 levels deep and 50000 entries (an error past that is a found "socket" too: the walk
-// could not finish).
-func socketsVisible(root, own string) []string {
-	var found []string
-	n := 0
-	for _, r := range socketRoots {
-		base := root + r
-		_ = filepath.WalkDir(base, func(path string, d os.DirEntry, err error) error {
-			if err != nil {
-				return nil // unreadable or gone: nothing llama-server can use either
-			}
-			if n++; n > 50000 {
-				found = append(found, base+": too many entries to check")
-				return filepath.SkipAll
-			}
-			rel := strings.TrimPrefix(path, root)
-			if d.IsDir() && strings.Count(rel, "/") > 8 {
-				return filepath.SkipDir
-			}
-			if d.Type()&os.ModeSocket != 0 && rel != own {
-				found = append(found, rel)
-			}
-			if len(found) >= 8 {
-				return filepath.SkipAll
-			}
-			return nil
-		})
+// socketsReachable are the path sockets in netUnix that exist as sockets in the file system seen at root
+// (/proc/<pid>/root), other than own, and the number of abstract (@) sockets in it.
+func socketsReachable(root, own string) (found []string, abstract int) {
+	b, err := os.ReadFile(netUnix)
+	if err != nil {
+		return []string{netUnix + " cannot be read: " + err.Error()}, 0
 	}
-	return found
+	seen := map[string]bool{}
+	for i, l := range strings.Split(string(b), "\n") {
+		f := strings.Fields(l)
+		if i == 0 || len(f) < 8 {
+			continue
+		}
+		path := strings.Join(f[7:], " ")
+		switch {
+		case strings.HasPrefix(path, "@"):
+			abstract++
+		case !strings.HasPrefix(path, "/") || path == own || seen[path]:
+		default:
+			seen[path] = true
+			if fi, err := os.Lstat(root + path); err == nil && fi.Mode()&os.ModeSocket != 0 {
+				found = append(found, path)
+			}
+		}
+	}
+	slices.Sort(found)
+	return found, abstract
 }
 
 // apiDevices are the /dev entries every sandbox may have (systemd's PrivateDevices=, bwrap's --dev).
@@ -787,7 +801,7 @@ func hiddenProbes(nodeFiles, nodeDirs []string, p sandboxPlan) []string {
 			entries(real, 3)
 		}
 	}
-	for _, h := range p.Hide {
+	for _, h := range hiddenDirs(nodeDirs...) { // places with users' files and daemon sockets: none of it is in the root
 		entries(h, 2)
 	}
 	add(fmt.Sprintf("/run/user/%d", os.Getuid()))
@@ -833,23 +847,34 @@ func startStamp(pid int) string {
 // stopLeftover stops the llama-server a previous node recorded, only when the record names bin (the llama-server
 // this start runs, as pinned) and that process still runs it with the recorded start time (and boot id), and
 // removes its temporary directory. It never stops anything by name.
-func stopLeftover(base, id, bin string) {
+//
+// When the recorded process still runs, with its start time, but the recorded binary is not this start's (an
+// upgrade while a killed node's engine kept running), it is left alone, the record kept, and the returned warning
+// says so (for the status).
+func stopLeftover(base, id, bin string) (warning string) {
 	b, err := os.ReadFile(runFile(base, id))
 	if err != nil {
-		return
+		return ""
 	}
-	defer os.Remove(runFile(base, id))
 	l := strings.Split(string(b), "\n")
 	if len(l) < 4 {
-		return
+		os.Remove(runFile(base, id))
+		return ""
 	}
 	pid, _ := strconv.Atoi(l[0])
-	if pid > 1 && bin != "" && l[1] == bin && l[3] != "" && runsExecutable(pid, bin) && startStamp(pid) == l[3] {
+	alive := pid > 1 && l[1] != "" && l[3] != "" && runsExecutable(pid, l[1]) && startStamp(pid) == l[3]
+	if alive && l[1] != bin {
+		return fmt.Sprintf("a llama-server a previous node started still runs (pid %d, %s), and it is not this model's "+
+			"llama-server: the node leaves it alone; stop it yourself (record: %s)", pid, l[1], runFile(base, id))
+	}
+	if alive {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 	}
+	os.Remove(runFile(base, id))
 	if tmp := l[2]; tmp != "" && strings.HasPrefix(filepath.Base(tmp), "kn-llm-") {
 		os.RemoveAll(tmp)
 	}
+	return ""
 }
 
 // runsExecutable reports whether process pid runs the file bin.
@@ -904,7 +929,12 @@ func dialEngine(ctx context.Context, d *net.Dialer, sock string, dir *os.File, w
 	}
 	path := sock
 	if dir != nil && sandboxGOOS == "linux" { // the directory as opened, whatever its path names now
-		path = fmt.Sprintf("/proc/self/fd/%d/%s", dir.Fd(), filepath.Base(sock))
+		fd, err := syscall.Dup(int(dir.Fd())) // its own descriptor: the node may close dir meanwhile
+		if err != nil {
+			return nil, err
+		}
+		defer syscall.Close(fd)
+		path = fmt.Sprintf("/proc/self/fd/%d/%s", fd, filepath.Base(sock))
 	}
 	c, err := d.DialContext(ctx, "unix", path)
 	if err != nil {
@@ -956,4 +986,121 @@ func containsStream(r io.Reader, needle []byte) bool {
 			return false
 		}
 	}
+}
+
+// ---- the allow-list root (Linux) ----
+
+// rootFixed are the system directories every Linux sandbox shows read-only: the installed software and the
+// loader's paths (a merged /bin, /lib… is shown as its symlink).
+var rootFixed = []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/libx32"}
+
+// rootEtc are the few files of /etc llama-server and the GPU runtimes read: the loader's cache and
+// configuration, the time zone, alternatives (library symlinks), and the GPU drivers' registries.
+var rootEtc = []string{"/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d", "/etc/localtime", "/etc/alternatives",
+	"/etc/OpenCL", "/etc/vulkan", "/etc/glvnd", "/etc/egl", "/etc/nvidia"}
+
+// loaderDirs are the directories, outside the fixed root, that the loader needs for files (the pinned binary and
+// libraries): each linked library's directory as the loader finds it and its real one, and the ELF interpreter's.
+func loaderDirs(files []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	var walk func(file, exe string, exeRpaths []string, depth int)
+	walk = func(file, exe string, exeRpaths []string, depth int) {
+		if depth > 8 || seen[file] {
+			return
+		}
+		seen[file] = true
+		if f, err := elf.Open(file); err == nil {
+			for _, p := range f.Progs {
+				if p.Type == elf.PT_INTERP && p.Filesz > 1 && p.Filesz < 4096 {
+					b := make([]byte, p.Filesz)
+					if _, err := p.ReadAt(b, 0); err == nil {
+						i := strings.TrimRight(string(b), "\x00")
+						out = append(out, filepath.Dir(i))
+						if r, err := filepath.EvalSymlinks(i); err == nil {
+							out = append(out, filepath.Dir(r))
+						}
+					}
+				}
+			}
+			f.Close()
+		}
+		needed, rpaths, kind := dynDeps(file)
+		if kind != "elf" {
+			return
+		}
+		if depth == 0 {
+			exeRpaths = rpaths
+		}
+		for _, n := range needed {
+			found := resolveDep(n, file, exe, append(slices.Clone(rpaths), exeRpaths...), kind)
+			if found == "" {
+				continue
+			}
+			out = append(out, filepath.Dir(found))
+			real, err := filepath.EvalSymlinks(found)
+			if err != nil {
+				continue
+			}
+			out = append(out, filepath.Dir(real))
+			walk(real, exe, exeRpaths, depth+1)
+		}
+	}
+	for _, f := range files {
+		walk(f, f, nil, 0)
+	}
+	return out
+}
+
+// rootPaths is the allow-list a Linux sandbox shows read-only besides p's own paths: binds are directories and
+// files, links the fixed root's symlinks (a merged /lib) with their targets. extra are llm[].sandboxReadPaths.
+// Paths inside another one are left out; nothing that does not exist is listed.
+func rootPaths(p sandboxPlan, extra []string) (binds []string, links [][2]string) {
+	var cand []string
+	for _, r := range rootFixed {
+		fi, err := os.Lstat(r)
+		switch {
+		case err != nil:
+		case fi.Mode()&os.ModeSymlink != 0:
+			if t, err := os.Readlink(r); err == nil {
+				links = append(links, [2]string{r, t})
+			}
+		case fi.IsDir():
+			cand = append(cand, r)
+		}
+	}
+	for _, e := range rootEtc {
+		if exists(e) {
+			cand = append(cand, e)
+		}
+	}
+	elfFiles := []string{p.Bin}
+	for _, f := range p.ReadFiles {
+		if b := filepath.Base(f); strings.Contains(b, ".so") || f == p.Helper {
+			elfFiles = append(elfFiles, f)
+		}
+	}
+	for _, d := range loaderDirs(elfFiles) {
+		if r, err := filepath.EvalSymlinks(d); err == nil && exists(r) {
+			cand = append(cand, d)
+		}
+	}
+	cand = append(cand, extra...)
+	// a path through a fixed symlink (/lib/x86_64-linux-gnu) is already there as its target (/usr/lib/…)
+	cand = slices.DeleteFunc(cand, func(c string) bool {
+		for _, l := range links {
+			if within(c, l[0]) {
+				return true
+			}
+		}
+		return !exists(c)
+	})
+	slices.Sort(cand)
+	cand = slices.Compact(cand)
+	for _, c := range cand {
+		if !slices.ContainsFunc(binds, func(b string) bool { return within(c, b) }) {
+			binds = append(binds, c)
+		}
+	}
+	return binds, links
 }

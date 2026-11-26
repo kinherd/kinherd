@@ -55,3 +55,12 @@ func TestPrintSandbox(t *testing.T) {
 		t.Error("nil printed")
 	}
 }
+
+func TestSandboxWarnings(t *testing.T) {
+	got := sandboxWarnings([]llm.Status{{ID: "a", Sandbox: &llm.SandboxStatus{Kind: llm.KindNone, Mode: llm.SandboxAuto}},
+		{ID: "b", Sandbox: &llm.SandboxStatus{Kind: llm.KindSystemd}}, {ID: "c"}, {ID: "d", Sandbox: &llm.SandboxStatus{Kind: llm.KindNone, Mode: llm.SandboxOff}}})
+	if len(got) != 2 || !strings.HasPrefix(got[0], "WARNING:  chat model a runs WITHOUT A SANDBOX (no sandbox works") ||
+		!strings.Contains(got[1], "chat model d") || !strings.Contains(got[1], "sandbox off") {
+		t.Fatalf("%q", got)
+	}
+}

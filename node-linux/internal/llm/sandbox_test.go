@@ -123,20 +123,21 @@ func TestReadSet(t *testing.T) {
 func testPlan() sandboxPlan {
 	return sandboxPlan{Bin: "/opt/l/bin/llama-server", Args: []string{"--model", "/data/m/a.gguf", "--host", "/st/run/llama.sock"},
 		Dir: "/opt/l/bin", ReadFiles: []string{"/data/m/a.gguf"}, ReadDirs: []string{"/opt/l/bin"},
-		Write: []string{"/st/llama-config", "/st/llama-data", "/st/run"}, Socket: "/st/run/llama.sock", Hide: []string{"/mnt", "/var/lib/kn"},
-		MemoryMB: 6144, BindsTo: "kinherd-node.service", Devices: []string{"/dev/dri/renderD128"}}
+		Write: []string{"/st/llama-config", "/st/llama-data", "/st/run"}, Socket: "/st/run/llama.sock", Root: []string{"/etc/ld.so.cache", "/opt/rocm/lib", "/usr"},
+		RootLinks: [][2]string{{"/lib", "usr/lib"}},
+		MemoryMB:  6144, BindsTo: "kinherd-node.service", Devices: []string{"/dev/dri/renderD128"}}
 }
 
 func TestSystemdProps(t *testing.T) {
 	p := testPlan()
 	props, active, missing := systemdProps(p, 257)
-	for _, want := range []string{"PrivateUsers=yes", "ProtectSystem=strict", "ProtectHome=tmpfs", "PrivateTmp=yes", "NoNewPrivileges=yes",
+	for _, want := range []string{"PrivateUsers=yes", "TemporaryFileSystem=/:ro", "MountAPIVFS=yes", "PrivateTmp=yes", "NoNewPrivileges=yes",
 		"PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX", "SystemCallFilter=@system-service", "LockPersonality=yes",
-		"RestrictNamespaces=yes", "ProtectProc=invisible", "PrivatePIDs=yes", "TemporaryFileSystem=/mnt:ro /var/lib/kn:ro",
+		"RestrictNamespaces=yes", "ProtectProc=invisible", "PrivatePIDs=yes",
 		"NoExecPaths=/st/llama-config /st/llama-data /st/run", "PrivateDevices=yes",
 		"BindPaths=/dev/dri/renderD128", "DeviceAllow=/dev/dri/renderD128 rw", "TasksMax=512",
-		"TemporaryFileSystem=/run:ro /dev/pts:ro", "SystemCallFilter=landlock_create_ruleset landlock_add_rule landlock_restrict_self",
-		"BindReadOnlyPaths=/opt/l/bin /data/m/a.gguf", "BindPaths=/st/llama-config /st/llama-data /st/run",
+		"TemporaryFileSystem=/dev/pts:ro", "SystemCallFilter=landlock_create_ruleset landlock_add_rule landlock_restrict_self",
+		"BindReadOnlyPaths=/etc/ld.so.cache /opt/rocm/lib /usr /opt/l/bin /data/m/a.gguf /lib", "BindPaths=/st/llama-config /st/llama-data /st/run",
 		"MemoryMax=6144M", "MemoryHigh=5120M", "MemorySwapMax=0", "BindsTo=kinherd-node.service"} {
 		if !slices.Contains(props, want) {
 			t.Errorf("missing %s in %v", want, props)
@@ -232,21 +233,19 @@ func TestSystemdRunArgv(t *testing.T) {
 
 func TestBwrapArgv(t *testing.T) {
 	p := testPlan()
-	ex := func(d string) bool { return d != "/srv" }
-	a := strings.Join(bwrapArgv(p, []string{"/home", "/root"}, ex), " ")
+	a := strings.Join(bwrapArgv(p), " ")
 	for _, want := range []string{"--die-with-parent", "--unshare-user", "--unshare-pid", "--unshare-net", "--as-pid-1",
-		"--ro-bind / / --dev /dev --proc /proc --dev-bind-try /dev/dri/renderD128 /dev/dri/renderD128 --tmpfs /home --tmpfs /root --tmpfs /mnt --tmpfs /var/lib/kn --tmpfs /tmp --tmpfs /var/tmp --tmpfs /run",
+		"--ro-bind /etc/ld.so.cache /etc/ld.so.cache --ro-bind /opt/rocm/lib /opt/rocm/lib --ro-bind /usr /usr --symlink usr/lib /lib",
+		"--ro-bind /sys /sys --proc /proc --dev /dev --tmpfs /tmp --dev-bind-try /dev/dri/renderD128 /dev/dri/renderD128",
 		"--ro-bind /opt/l/bin /opt/l/bin --ro-bind /data/m/a.gguf /data/m/a.gguf",
 		"--bind /st/llama-config /st/llama-config --bind /st/llama-data /st/llama-data --bind /st/run /st/run",
-		"--remount-ro /home --remount-ro /root --remount-ro /mnt --remount-ro /var/lib/kn --remount-ro /tmp --remount-ro /var/tmp --remount-ro /run",
-		"--chdir /opt/l/bin --cap-drop ALL -- /opt/l/bin/llama-server --model /data/m/a.gguf"} {
+		"--remount-ro /tmp --remount-ro / --chdir /opt/l/bin --cap-drop ALL -- /opt/l/bin/llama-server --model /data/m/a.gguf"} {
 		if !strings.Contains(a, want) {
 			t.Errorf("missing %q in %s", want, a)
 		}
 	}
-	// the binds come after the tmpfs mounts that hide their parents, the read-only remounts after the binds
-	if strings.Index(a, "--tmpfs /home") > strings.Index(a, "--bind /st/run") || strings.Index(a, "--bind /st/run") > strings.Index(a, "--remount-ro /home") {
-		t.Error("order")
+	if strings.Contains(a, "--ro-bind / /") || strings.Contains(a, "/home") {
+		t.Errorf("the host's root or home is bound: %s", a)
 	}
 	if strings.Contains(a, "--dev-bind /dev /dev") {
 		t.Error("the host /dev (with its shared /dev/shm) is bound")
@@ -255,7 +254,7 @@ func TestBwrapArgv(t *testing.T) {
 		t.Errorf("not asked for: %s", a)
 	}
 	p.NoUserns, p.Seccomp, p.Helper = true, true, "/h/kinherd-node"
-	a = strings.Join(bwrapArgv(p, nil, ex), " ")
+	a = strings.Join(bwrapArgv(p), " ")
 	if !strings.Contains(a, "--disable-userns --assert-userns-disabled --seccomp 3") || !strings.HasSuffix(a, "-- /h/kinherd-node llm-exec -- /opt/l/bin/llama-server --model /data/m/a.gguf --host /st/run/llama.sock") {
 		t.Errorf("hardened: %s", a)
 	}
@@ -269,7 +268,7 @@ func TestBwrapArgv(t *testing.T) {
 		t.Error("bwrapAtLeast")
 	}
 	p.Socket = ""
-	if a := strings.Join(bwrapArgv(p, nil, ex), " "); strings.Contains(a, "--unshare-net") {
+	if a := strings.Join(bwrapArgv(p), " "); strings.Contains(a, "--unshare-net") {
 		t.Errorf("tcp: %s", a)
 	}
 	if _, missing := bwrapStatus(p, false); !slices.ContainsFunc(missing, func(m string) bool { return strings.HasPrefix(m, "network:") }) ||
@@ -412,7 +411,9 @@ func TestStopLeftover(t *testing.T) {
 	stopLeftover(base, "m", exe)
 	notStopped("a process the record names another program for was stopped")
 	writeRunFile(base, "m", c.Process.Pid, exe, tmp) // the record is right, but this start runs another llama-server
-	stopLeftover(base, "m", "/usr/bin/true")
+	if w := stopLeftover(base, "m", "/usr/bin/true"); !strings.Contains(w, "still runs") || !exists(runFile(base, "m")) {
+		t.Errorf("not kept and said: %q", w)
+	}
 	notStopped("a process running another binary than this start's llama-server was stopped")
 	writeRunFile(base, "m", c.Process.Pid, exe, tmp)
 	stopLeftover(base, "m", exe)
@@ -521,6 +522,12 @@ func sandboxProbeMain() {
 			try("exec-copy "+v, err)
 		case "--host":
 			sock = v
+		case "--dial":
+			c, err := net.DialTimeout("unix", v, 2*time.Second)
+			if err == nil {
+				c.Close()
+			}
+			try("dial "+v, err)
 		case "--syscall":
 			try("syscall "+v, probeSyscall(v))
 		}
@@ -641,9 +648,15 @@ func TestSandboxContainsChild(t *testing.T) {
 	}
 	s := New(Config{ID: "m", Sandbox: mode}, quiet())
 	p := sandboxPlan{Bin: exe, Args: args, Dir: filepath.Dir(exe), ReadFiles: []string{pinned}, ReadDirs: []string{filepath.Dir(exe)},
-		Write: []string{own}, Socket: sock, Hide: hiddenDirs(outside), MemoryMB: 512, Devices: gpuDevices(), BindsTo: nodeUnit()}
+		Write: []string{own}, Socket: sock, MemoryMB: 512, Devices: gpuDevices(), BindsTo: nodeUnit()}
 	if sandboxGOOS == "linux" { // through the start helper (this test binary), as the node does
 		p.Helper = exe
+		p.Root, p.RootLinks = rootPaths(p, nil)
+	}
+	// paths a test machine planted (KINHERD_TEST_PLANTED: /run/media files, a nix-daemon socket, …): never reachable
+	planted := strings.FieldsFunc(os.Getenv("KINHERD_TEST_PLANTED"), func(r rune) bool { return r == ',' })
+	for _, f := range planted {
+		p.Args = append(p.Args, "--read", f, "--dial", f)
 	}
 	env := append(childEnv(os.Environ()), "AIGW_SANDBOX_PROBE=1", "HOME="+home)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -733,6 +746,10 @@ func TestSandboxContainsChild(t *testing.T) {
 	}
 	if sandboxGOOS == "linux" && sb.status.Socket {
 		expect("syscall socket-inet", false)
+	}
+	for _, f := range planted {
+		expect("read "+f, false)
+		expect("dial "+f, false)
 	}
 	// no system sockets, no host /dev or /dev/shm
 	expect("read /run/dbus/system_bus_socket", false)
@@ -1100,9 +1117,9 @@ func TestHiddenProbes(t *testing.T) {
 	os.MkdirAll(hide, 0o700)
 	cfg := writeFile(t, filepath.Join(state, "config.json"), "{}")
 	data := writeFile(t, filepath.Join(hide, "data.bin"), "x")
-	p := sandboxPlan{Write: []string{filepath.Join(state, "llama-run-m")}, Hide: []string{hide}}
-	got := hiddenProbes(nil, []string{state}, p)
-	if !slices.Contains(got, cfg) || !slices.Contains(got, data) || slices.Contains(got, filepath.Join(state, "llama-run-m")) {
+	p := sandboxPlan{Write: []string{filepath.Join(state, "llama-run-m")}}
+	got := hiddenProbes(nil, []string{state, hide}, p)
+	if !slices.Contains(got, cfg) || slices.Contains(got, filepath.Join(state, "llama-run-m")) || (sandboxGOOS == "linux" && !slices.Contains(got, data)) {
 		t.Errorf("%v", got)
 	}
 }
@@ -1195,25 +1212,93 @@ func TestRequireRefusesWeakBwrap(t *testing.T) {
 	}
 }
 
-// socketsVisible finds a unix socket in a walked tree, but not the engine's own.
-func TestSocketsVisible(t *testing.T) {
+// socketsReachable lists the host's path sockets (from /proc/net/unix) that exist as sockets under the engine's
+// root, but not its own, and counts abstract ones.
+func TestSocketsReachable(t *testing.T) {
 	root, err := os.MkdirTemp("", "kn-sv-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(root)
-	os.MkdirAll(filepath.Join(root, "var", "lib", "incus"), 0o700)
-	os.MkdirAll(filepath.Join(root, "run"), 0o700)
-	l1, err := net.Listen("unix", filepath.Join(root, "var", "lib", "incus", "unix.socket"))
-	if err != nil {
-		t.Fatal(err)
+	for _, d := range []string{"nix/var/nix/daemon-socket", "run", "var/lib/incus"} {
+		os.MkdirAll(filepath.Join(root, d), 0o700)
 	}
-	defer l1.Close()
-	l2, _ := net.Listen("unix", filepath.Join(root, "run", "own.sock"))
-	defer l2.Close()
-	got := socketsVisible(root, "/run/own.sock")
-	if !slices.Equal(got, []string{"/var/lib/incus/unix.socket"}) {
-		t.Fatalf("%v", got)
+	for _, f := range []string{"nix/var/nix/daemon-socket/socket", "run/own.sock"} {
+		l, err := net.Listen("unix", filepath.Join(root, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+	}
+	writeFile(t, filepath.Join(root, "var/lib/incus/unix.socket"), "a file, not a socket")
+	table := filepath.Join(root, "net-unix")
+	os.WriteFile(table, []byte("Num       RefCount Protocol Flags    Type St Inode Path\n"+
+		"0000: 00000002 00000000 00010000 0001 01 1 /nix/var/nix/daemon-socket/socket\n"+
+		"0000: 00000002 00000000 00010000 0001 01 2 /run/own.sock\n"+
+		"0000: 00000002 00000000 00010000 0001 01 3 /var/lib/incus/unix.socket\n"+
+		"0000: 00000002 00000000 00010000 0001 01 4 /run/not-there.sock\n"+
+		"0000: 00000002 00000000 00010000 0001 01 5 @/tmp/.X11-unix/X0\n"+
+		"0000: 00000003 00000000 00000000 0001 03 6\n"), 0o600)
+	old := netUnix
+	defer func() { netUnix = old }()
+	netUnix = table
+	got, abstract := socketsReachable(root, "/run/own.sock")
+	if !slices.Equal(got, []string{"/nix/var/nix/daemon-socket/socket"}) || abstract != 1 {
+		t.Fatalf("%v %d", got, abstract)
+	}
+}
+
+// The allow-list root: the fixed system paths, the loader's directories of the pinned ELF files, sandboxReadPaths;
+// a merged /lib as its symlink; nothing inside another entry; never /home, /var, /run, /etc as a whole.
+func TestRootPaths(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux")
+	}
+	exe, _ := os.Executable()
+	extra := t.TempDir()
+	binds, links := rootPaths(sandboxPlan{Bin: exe}, []string{extra, "/nonexistent-kn"})
+	if !slices.Contains(binds, "/usr") || !slices.Contains(binds, extra) || slices.Contains(binds, "/nonexistent-kn") {
+		t.Errorf("binds %v", binds)
+	}
+	for _, b := range binds {
+		for _, bad := range []string{"/home", "/var", "/run", "/etc", "/", "/root", "/nix", "/mnt", "/media"} {
+			if b == bad {
+				t.Errorf("%s bound whole", b)
+			}
+		}
+		if strings.HasPrefix(b, "/etc/") && !slices.Contains(rootEtc, b) {
+			t.Errorf("%s from /etc", b)
+		}
+	}
+	for _, l := range links {
+		if fi, err := os.Lstat(l[0]); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("%v is not a symlink", l)
+		}
+	}
+	if (Config{ID: "m", Model: "/m.gguf", SandboxReadPaths: []string{"rel/x"}}).Check() == nil ||
+		(Config{ID: "m", Model: "/m.gguf", SandboxReadPaths: []string{"/"}}).Check() == nil ||
+		(Config{ID: "m", Model: "/m.gguf", SandboxReadPaths: []string{"/opt/x"}}).Check() != nil {
+		t.Error("sandboxReadPaths check")
+	}
+}
+
+// GPU nodes: render and compute nodes, nvidia-caps files; not nvidia-modeset, nvidia-uvm-tools or directories.
+func TestKeepGPU(t *testing.T) {
+	d := t.TempDir()
+	for _, n := range []string{"renderD128", "nvidia0", "nvidia-modeset", "nvidia-uvm", "nvidia-uvm-tools", "cap1"} {
+		writeFile(t, filepath.Join(d, n), "")
+	}
+	os.Mkdir(filepath.Join(d, "nvidia-caps"), 0o700)
+	var in []string
+	for _, n := range []string{"renderD128", "nvidia0", "nvidia-modeset", "nvidia-uvm", "nvidia-uvm-tools", "cap1", "nvidia-caps", "gone"} {
+		in = append(in, filepath.Join(d, n))
+	}
+	var got []string
+	for _, g := range keepGPU(in) {
+		got = append(got, filepath.Base(g))
+	}
+	if strings.Join(got, " ") != "renderD128 nvidia0 nvidia-uvm cap1" {
+		t.Errorf("%v", got)
 	}
 }
 

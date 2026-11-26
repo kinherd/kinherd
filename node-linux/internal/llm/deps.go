@@ -161,7 +161,11 @@ func listing(d scanDir) (stamp, map[string]stamp, error) {
 }
 
 // linkedLlamaLibs are llama.cpp's libraries that exe links, directly or through another of them.
-func linkedLlamaLibs(exe string) []string {
+func linkedLlamaLibs(exe string) []string { return linkedLibs(exe, isLlamaLib) }
+
+// linkedLibs are the libraries exe links (those whose file name passes keep), directly or through another of
+// them, by their real paths.
+func linkedLibs(exe string, keep func(string) bool) []string {
 	seen := map[string]bool{}
 	var out []string
 	exeRpaths := []string(nil)
@@ -175,7 +179,7 @@ func linkedLlamaLibs(exe string) []string {
 			exeRpaths = rpaths
 		}
 		for _, n := range needed {
-			if !isLlamaLib(filepath.Base(n)) {
+			if !keep(filepath.Base(n)) {
 				continue
 			}
 			p := resolveDep(n, file, exe, append(append([]string{}, rpaths...), exeRpaths...), kind)

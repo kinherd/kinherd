@@ -189,7 +189,7 @@ journalctl --user -u kinherd-node -f
 
 The unit (`dist/kinherd-node.service`) runs `kinherd-node run` with `Nice=19`, `CPUSchedulingPolicy=idle`,
 `IOSchedulingClass=idle`, `CPUWeight=1`, `IOWeight=1`, `MemoryHigh=1280M`, `MemoryMax=1536M`, `MemorySwapMax=0`,
-`NoNewPrivileges=yes` (with chat models `MemoryMax` is `nodeMemoryMaxMB`, 512 MB by default, and each llama-server
+`NoNewPrivileges=yes` (with chat models `MemoryMax` is `nodeMemoryMaxMB`, by default max(512, `memoryLimitMB` + 256) MB when packaged models run in the node, else 512, and each llama-server
 has its own cap; [docs/LLM.md](../docs/LLM.md#sandbox)). A user service runs while you are logged in, which is what the idle detection needs on a
 laptop; on a headless box run `loginctl enable-linger $USER` so it starts at boot. `kinherd-node run` by hand does the
 same in the foreground (it lowers its own priority the same way: nice 19, SCHED_IDLE, idle I/O class, a Go heap
@@ -232,7 +232,7 @@ quiet period. Recipe installs and the start-up benchmark also wait until the mac
 | `name` | machine model | node label in `hello` |
 | `threads` | half the CPUs, ≤ 4 | interpreter threads per model (a recipe's `numThreads` tweak wins) |
 | `memoryLimitMB` | `1024` | budget for loaded models (`memoryMB` of each manifest) and the Go heap's soft limit; a model also needs `memoryMB` + 256 MB actually available |
-| `nodeMemoryMaxMB` | `512` | with chat models: the memory cap of the node's own service (`kinherd-node install` writes it); llama-server has its own (`llm[].memoryMaxMB`) |
+| `nodeMemoryMaxMB` | max(512, `memoryLimitMB` + 256) with packages in `models/`, else `512` | with chat models: the memory cap of the node's own service (`kinherd-node install` writes it); llama-server has its own (`llm[].memoryMaxMB`) |
 | `maxInFlight`, `queueSize` | `2`, `4` | jobs at once (the hub's `maxInFlight` may lower it); waiting jobs per model before 429 `busy` |
 | `requireSignature` | `true` | refuse unsigned or unknown-publisher packages, also when copied into `models/` by hand |
 | `autoApplyRecipes` | from pairing | apply recipes automatically (on when the publisher keys were confirmed) |

@@ -273,10 +273,11 @@ outside its own directories or reach the network.
   *(set)*. The model counts as loaded only after this check. With `require`, a shared user, mount or PID
   namespace (or network namespace with a unix socket), a writable root or a visible file stops llama-server.
   macOS has no such check: `sandbox-exec` starts llama-server only after the kernel took the profile.
-- **Memory.** The node's service and each llama-server have separate caps: the service `nodeMemoryMaxMB` (512 by
-  default, for a node with chat models), each llama-server `memoryMaxMB` (6144 by default) in its unit or scope.
-  Together a node may use their sum (512 + 6144 MB for one model by default). Without a user manager (bwrap or
-  no sandbox in a container) llama-server stays in the node's cgroup. macOS has no memory cap.
+- **Memory.** The node's service and each llama-server have separate caps: the service `nodeMemoryMaxMB` (for a
+  node with chat models; when it is not set, max(512, `memoryLimitMB` + 256) when models run inside the node (packages in its `models/` directory), else 512), each llama-server `memoryMaxMB` (6144 by default) in its
+  unit or scope. Together a node may use their sum: by default 1280 + 6144 MB for one chat model on a node that
+  also runs packaged models (`memoryLimitMB` 1024), 512 + 6144 MB on one that does not. Without a user manager
+  (bwrap or no sandbox in a container) llama-server stays in the node's cgroup. macOS has no memory cap.
 - **How to check.** `kinherd-node status` shows, under each chat model, `sandbox: <kind>, unix socket (mode …,
   checked on the running process)`, an `active:` line and a `not applied:` line for each protection that is not
   in place, with the reason. On Linux with systemd: `systemctl --user status kinherd-llm-<id>` and
@@ -441,9 +442,10 @@ the hub, which cannot read a sealed body ([E2E.md](E2E.md) §6).
   With `llm` entries llama-server runs in a unit or scope of its own with its own cap, `memoryMaxMB` per model
   (6144 by default; `MemoryHigh` is 5/6 of it, no swap), and `kinherd-node install` (and `kinherd-node up`, when
   it adds the first model; after adding one by hand run `kinherd-node install` again) caps the node's service at
-  `nodeMemoryMaxMB` (512 by default; raise it when the node also runs other models within `memoryLimitMB`). A node
-  with one chat model may so use 512 + 6144 MB by default ([Sandbox](#sandbox)). Without a user manager
-  llama-server stays in the node's cgroup. GPU memory is not covered by these limits.
+  `nodeMemoryMaxMB` (when it is not set, max(512, `memoryLimitMB` + 256) when models run inside the node
+  (packages in its `models/` directory when `install` runs; run it again after the first package), else 512).
+  A node with one chat model may so use 1280 + 6144 MB by default with packaged models, 512 + 6144 MB without ([Sandbox](#sandbox)). Without a user
+  manager llama-server stays in the node's cgroup. GPU memory is not covered by these limits.
 - **Hub limits.** A chat request is bounded by the hub's `openai.chatTimeoutSec` (300 s by default) and its
   `max_tokens` by `openai.maxTokens` (4096); the node also caps it with `maxTokens` per model.
 - **macOS.** `kinherd-node` builds and runs on macOS (`go build ./cmd/kinherd-node`) and the llama.cpp adapter is the

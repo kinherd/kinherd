@@ -200,6 +200,7 @@ func installService(noStart, restart bool) (started bool, err error) {
 		return false, err
 	}
 	llm := len(set.LLM) > 0
+	nodeMB := set.NodeMemoryMB(paths().ModelsInNode())
 	removeLegacyServices()
 	if goruntime.GOOS == "darwin" {
 		return installLaunchd(exe, noStart, restart)
@@ -208,14 +209,14 @@ func installService(noStart, restart bool) (started bool, err error) {
 	if strings.ContainsAny(bin, " \t") {
 		bin = `"` + bin + `"`
 	}
-	changed, err := writeIfChanged(unitPath(), []byte(dist.UnitFor(bin, llm, set.NodeMemoryMB())), 0o644)
+	changed, err := writeIfChanged(unitPath(), []byte(dist.UnitFor(bin, llm, nodeMB)), 0o644)
 	if err != nil {
 		return false, err
 	}
 	if changed {
 		fmt.Println("wrote", unitPath())
 		if llm {
-			fmt.Printf("chat models configured: the node's service is capped at %d MB (nodeMemoryMaxMB); each llama-server runs in its own unit or scope with its own cap (llm[].memoryMaxMB; docs/LLM.md)\n", set.NodeMemoryMB())
+			fmt.Printf("chat models configured: the node's service is capped at %d MB (nodeMemoryMaxMB); each llama-server runs in its own unit or scope with its own cap (llm[].memoryMaxMB; docs/LLM.md)\n", nodeMB)
 		}
 	} else {
 		fmt.Println("unchanged", unitPath())

@@ -84,17 +84,27 @@ type Settings struct {
 	RevocationFetchMinutes float64 `json:"revocationFetchMinutes,omitempty"`
 	// LLM are chat models served by llama.cpp's llama-server (docs/LLM.md).
 	LLM []llm.Config `json:"llm,omitempty"`
-	// NodeMemoryMaxMB is the memory cap of the node's own systemd service when it has chat models (default 512;
-	// each llama-server has its own cap, llm[].memoryMaxMB; docs/LLM.md).
+	// NodeMemoryMaxMB is the memory cap of the node's own systemd service when it has chat models (default
+	// NodeMemoryMB; each llama-server has its own cap, llm[].memoryMaxMB; docs/LLM.md).
 	NodeMemoryMaxMB int `json:"nodeMemoryMaxMB,omitempty"`
 }
 
-// NodeMemoryMB is NodeMemoryMaxMB (default 512).
-func (s Settings) NodeMemoryMB() int {
+// NodeMemoryMB is NodeMemoryMaxMB; when it is not set, max(512, memoryLimitMB + 256) when models run inside the
+// node (inNode: packages are installed), else 512.
+func (s Settings) NodeMemoryMB(inNode bool) int {
 	if s.NodeMemoryMaxMB > 0 {
 		return s.NodeMemoryMaxMB
 	}
+	if inNode {
+		return max(512, s.MemoryLimitMB+256)
+	}
 	return 512
+}
+
+// ModelsInNode reports whether models run inside the node: its models directory has packages.
+func (p Paths) ModelsInNode() bool {
+	ents, err := os.ReadDir(p.Models())
+	return err == nil && len(ents) > 0
 }
 
 // RevocationMaxAge is RevocationMaxAgeHours as a duration (default 24 h).

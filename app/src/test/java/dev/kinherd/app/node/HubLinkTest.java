@@ -596,6 +596,27 @@ public class HubLinkTest {
         assertEquals(499, s.ofType("result").get(0).getInt("status"));
     }
 
+    @Test public void aRepeatedRunIdIsRefusedAndTheRunningJobKeepsItsCancel() throws Exception {
+        pool = Executors.newCachedThreadPool();
+        link = link(pool, 4);
+        backend.streams = true;
+        backend.gate = new CountDownLatch(1);
+        FakeSocket s = connected();
+        s.hub(chatRun("c1", true));
+        long end = System.currentTimeMillis() + 5_000;
+        while (s.ofType("chunk").isEmpty() && System.currentTimeMillis() < end) Thread.sleep(5);
+        s.hub(chatRun("c1", true));
+        JSONObject dup = s.ofType("result").get(0);
+        assertEquals("c1", dup.getString("id"));
+        assertEquals(409, dup.getInt("status"));
+        assertEquals(1, backend.jobs.size());
+        assertEquals(1, link.status().inFlight);
+        s.hub("{\"type\":\"cancel\",\"id\":\"c1\"}"); // still reaches the first run
+        while (s.ofType("result").size() < 2 && System.currentTimeMillis() < end) Thread.sleep(5);
+        assertEquals(499, s.ofType("result").get(1).getInt("status"));
+        assertEquals(0, link.status().inFlight);
+    }
+
     @Test public void aDroppedLinkCancelsItsRuns() throws Exception {
         pool = Executors.newCachedThreadPool();
         link = link(pool, 2);

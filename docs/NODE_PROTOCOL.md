@@ -254,7 +254,8 @@ server-sent events itself, so clients can always stream.
 `{"type": "cancel", "id": "<request id>"}` to nodes that listed `cancel`; the node stops generating and should
 still send its `result` (any status, e.g. 499) with the `usage` spent so far: the hub waits up to 2 s for it and
 counts the larger of that report and its own estimate (also used when a node reports no usage at all, or a run is
-lost midway).
+lost midway). Request ids are unique among a node's running runs; the Android node refuses a `run` whose id is
+still running there with 409 `duplicate_run` (the running one keeps its cancel).
 
 **Disconnects.** A link that drops before the first chunk is a transport failure like any other (the hub retries
 another node with the model). After a chunk was relayed the hub does not retry (the answer would start over): the

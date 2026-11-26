@@ -771,6 +771,10 @@ public final class HubLink {
                 if (s == socket) s.send(NodeProtocol.error(r.id, 503, "unavailable", "node has not been welcomed yet"));
                 return;
             }
+            if (runs.containsKey(r.id)) { // a misbehaving hub: the running job keeps its entry (and its cancel)
+                s.send(NodeProtocol.error(r.id, 409, "duplicate_run", "a run with this id is already running on the node"));
+                return;
+            }
             int limit = hubLimit > 0 ? Math.min(hubLimit, maxInFlight) : maxInFlight;
             if (inFlight >= limit) {
                 rejectedBusy++;

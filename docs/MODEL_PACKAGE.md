@@ -59,10 +59,10 @@ A classifier:
 | `id` | yes | `[a-z0-9][a-z0-9._-]{0,63}`. Must equal the directory name. Used in API paths. |
 | `version` | yes | Non-empty string, reported in every response. |
 | `name` | no | Display name; defaults to `id`. |
-| `task` | yes | `image-embedding` (output must be `embedding`) or `image-classification` (output must be `labels`). |
-| `file` | yes | Plain file name ending in `.tflite`, no paths. |
+| `task` | yes | `image-embedding` (output must be `embedding`), `image-classification` (output must be `labels`), or `chat` (a GGUF chat model, [below](#chat-packages)). |
+| `file` | yes | Plain file name ending in `.tflite` (`.gguf` for `chat`), no paths. |
 | `sha256` | yes | Lowercase hex SHA-256 of `file`. Checked before the package is offered. |
-| `runtime` | yes | `litert` (the only runtime today). |
+| `runtime` | yes | `litert`; `llama.cpp` for `chat` (and only there). |
 | `accelerators` | yes | Ordered preference, from `gpu`, `npu`, `cpu`, no duplicates. The first that loads wins (see below). |
 | `input.kind` | yes | `image`. |
 | `input.size` | yes | Square side in pixels, 1–4096. |
@@ -250,3 +250,28 @@ from the public `openai/clip-vit-large-patch14-336` weights on Hugging Face.
   the package versions (2026-11-10) were not recorded. To rebuild: run the script, convert the weights to fp16, check
   the cosine similarity against the original model on a few images (expect ≥ 0.999), then package it as above. A
   rebuild will not reproduce the same sha256, so publish it as a new package version.
+
+## Chat packages
+
+A `chat` package carries one GGUF file for the phone build's llama.cpp engine ([LLM.md](LLM.md#android-phones-litert2-flavor)).
+It is signed and installed like any other package, with the same SHA-256 checks; the engine checks the pin again
+before every load. Its model file may be up to **8 GiB** (other packages: 4 GiB); the hub's package store must allow
+that size too (`packages.maxUploadMB`).
+
+```json
+{
+  "schema": 1, "id": "gemma-4-e4b-it", "version": "1", "name": "Gemma 4 E4B instruct Q4_0",
+  "task": "chat", "file": "gemma-4-E4B-it-Q4_0.gguf",
+  "sha256": "a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2",
+  "runtime": "llama.cpp", "accelerators": ["cpu"], "memoryMB": 5000,
+  "llm": {"contextSize": 4096, "threads": 4, "kvType": "q8_0", "maxTokens": 2048}
+}
+```
+
+- No `input`, `output` or `nnapiAccelerator`; `accelerators` must be `["cpu"]` for now.
+- `llm` (optional) holds the only engine settings a package may set: `contextSize` 256–32768 (default 4096),
+  `threads` 1–8 (default 4), `batch` 32–2048 (default 512), `kvType` `q8_0` (default) or `f16`, `maxTokens`
+  1–`contextSize` (default min(4096, contextSize)). Anything else in `llm` is refused.
+- The node loads chat packages only with `"chatEngine": true` in gateway.conf, and only in the phone build; otherwise
+  they stay installed and unloaded (the status screen says so).
+

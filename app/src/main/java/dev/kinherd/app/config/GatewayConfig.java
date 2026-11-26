@@ -70,6 +70,13 @@ public final class GatewayConfig {
      * HTTPS port ({@code "direct"}, default true for a websocket-linked node; always false otherwise).
      */
     public final boolean direct;
+    /**
+     * Chat (GGUF) models on the phone build's llama.cpp engine and its on-device endpoint on 127.0.0.1
+     * ({@code "chatEngine"}, default false; a recipe may set it). Off: chat packages are installed but not loaded.
+     */
+    public final boolean chatEngine;
+    /** Port of the on-device chat endpoint on 127.0.0.1 ({@code "chatEndpointPort"}, default 8089). */
+    public final int chatEndpointPort;
     /** Port of the direct listener ({@code "directPort"}, default 9443; 8443 clashes with Google Cast on TVs). */
     public final int directPort;
     /**
@@ -87,7 +94,7 @@ public final class GatewayConfig {
             "queueSize", "idleUnloadMinutes", "memoryBudgetMB", "maxBodyMB", "maxImageSide", "requestTimeoutSeconds",
             "keepAwake", "requireSignature", "defaultEmbeddingModel", "auditMaxMB", "peers", "nodes", "role", "hub", "listen",
             "trustedPublishers", "autoApplyRecipes", "headless", "direct", "directPort", "revocationMaxAgeHours", "revocationFetchMinutes",
-            "localTokenHours");
+            "localTokenHours", "chatEngine", "chatEndpointPort");
     private static final List<String> HUB_KEYS = List.of("url", "token", "certSha256", "transport");
 
     private GatewayConfig(JSONObject o, String defaultName, String vaultToken, String pin, List<String> warn) throws ConfigException {
@@ -126,6 +133,8 @@ public final class GatewayConfig {
         autoApplyRecipes = o.has("autoApplyRecipes") ? bool(o, "autoApplyRecipes") : false; // pairing sets it explicitly
         headless = bool(o, "headless");
         directPort = range(o, "directPort", 9443, 1024, 65535);
+        chatEngine = bool(o, "chatEngine");
+        chatEndpointPort = range(o, "chatEndpointPort", 8089, 1024, 65535);
         revocationMaxAgeMs = range(o, "revocationMaxAgeHours", 24, 1, 24 * 31) * 3600_000L;
         revocationFetchMs = range(o, "revocationFetchMinutes", 15, 1, 24 * 60) * 60_000L;
         localTokenMs = range(o, "localTokenHours", 24, 1, 24 * 31) * 3600_000L;

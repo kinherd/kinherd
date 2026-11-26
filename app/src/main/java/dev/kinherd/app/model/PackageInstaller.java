@@ -40,6 +40,11 @@ import okhttp3.ResponseBody;
  */
 public final class PackageInstaller {
     public static final long MAX_MANIFEST = 64 * 1024, MAX_LABELS = 8L * 1024 * 1024, MAX_MODEL = 4L * 1024 * 1024 * 1024;
+    /** Chat (GGUF) model files may be larger: an E4B-class model at Q4_0 is about 4.6 GB. Every other package keeps 4 GiB. */
+    public static final long MAX_CHAT_MODEL = 8L * 1024 * 1024 * 1024;
+
+    /** The download cap of the model file of {@code m}. */
+    public static long maxModelBytes(ModelManifest m) { return m.isChat() ? MAX_CHAT_MODEL : MAX_MODEL; }
     private static final Pattern HEX64 = Pattern.compile("[0-9a-f]{64}");
 
     private final OkHttpClient http;
@@ -88,9 +93,9 @@ public final class PackageInstaller {
         try {
             if (!dir.mkdirs()) throw new InstallException("cannot create " + dir);
             Files.write(new File(dir, ModelRegistry.MANIFEST).toPath(), mfBytes);
-            String got = download(id, version, m.file, new File(dir, m.file), MAX_MODEL, m.sha256);
+            String got = download(id, version, m.file, new File(dir, m.file), maxModelBytes(m), m.sha256);
             if (!got.equals(m.sha256)) throw new InstallException(m.file + ": sha256 mismatch (manifest " + abbrev(m.sha256) + ", downloaded " + abbrev(got) + ")");
-            if (m.output.labels != null) {
+            if (m.output != null && m.output.labels != null) {
                 String want = labelsSha(doc, m.output.labels);
                 // The label list must be covered by the publisher signature, exactly as the hub requires on upload.
                 if (want == null) throw new InstallException(m.output.labels + ": not covered by the signed manifest (needs output.labelsSha256 or a files[] entry)");

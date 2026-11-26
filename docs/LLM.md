@@ -591,7 +591,7 @@ the hub, which cannot read a sealed body ([E2E.md](E2E.md) §6).
   `up` work the same as on Linux. It keeps the guest policy as configured; on a dedicated Mac you may set
   `"policy": {"requireIdle": false}` yourself.
 
-## Android phones (litert2 flavor, in progress)
+## Android phones (litert2 flavor)
 
 The phone APK (`litert2`, arm64-v8a) carries llama.cpp as a JNI library, `libkinherd_llama.so`; the TV APK (`nnapi`)
 carries none of it. The engine runs **in the app's process**: no `llama-server`, no separate binary and no network
@@ -619,8 +619,30 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   `response_format`, `reasoning_effort`, `chat_template_kwargs.enable_thinking` and `max_tokens` /
   `max_completion_tokens` (capped) reach the engine. Images, audio, `n > 1` and `logprobs` are refused with 400;
   a prompt longer than the context is refused, not cut.
-- **Not yet.** Serving it to the hub (a chat model package, a config switch that is off by default, the `run` and
-  `chunk` frames) and the phone's local endpoint for `kinherd-node gates` are the next stage.
+- **Switch.** Off by default. `"chatEngine": true` in gateway.conf (or in a recipe's `node.config`) loads the
+  installed `chat` packages ([MODEL_PACKAGE.md](MODEL_PACKAGE.md#chat-packages)) and starts the on-device endpoint.
+  Without it, or on the TV build, chat packages stay installed and unloaded.
+- **Hub jobs.** The node announces each chat model in hello / heartbeat (`task: "chat"`, backend `llama.cpp-cpu`,
+  `state` loading / loaded / failed) without a package digest, so the hub offers it to its **owner only**; a job
+  of another owner is refused (403). A `run` with `contentType: application/json` goes to the engine and the
+  `result` carries `usage` (`input_tokens`, `output_tokens`). No `chat-stream` yet: the hub turns the answer into
+  server-sent events. One request at a time on the device; up to `queueSize` hub jobs wait, then 429 `busy`. An
+  answer may take up to 600 s, then 504 `timeout`.
+- **On-device endpoint** (for `kinherd-node gates` and local tests). OpenAI-style `GET /v1/models` and
+  `POST /v1/chat/completions` on **127.0.0.1:8089 only** (`chatEndpointPort`), never on the LAN. Every request needs
+  `Authorization: Bearer <token>`: a random token per install in the app's private storage,
+  `/data/data/dev.kinherd.app/files/chat-endpoint.token` (compared in constant time). Bodies at most 4 MiB, with a
+  Content-Length. One request at a time: while the engine answers anything else the endpoint says 503 `busy`
+  (Retry-After: 1). `"stream": true` is answered as server-sent events in one piece. From a computer with the phone on
+  USB (the token can be read with `run-as` only from a debuggable build, i.e. the debug APK):
+
+  ```sh
+  adb shell run-as dev.kinherd.app cat files/chat-endpoint.token > chat.token
+  adb forward tcp:8089 tcp:8089
+  curl -s -H "Authorization: Bearer $(cat chat.token)" http://127.0.0.1:8089/v1/models
+  kinherd-node gates -url http://127.0.0.1:8089/v1 -key-file chat.token -model gemma-4-e4b-it -ctx 4096 -min-tps 3
+  adb forward --remove tcp:8089
+  ```
 
 ## Without a node at hand
 

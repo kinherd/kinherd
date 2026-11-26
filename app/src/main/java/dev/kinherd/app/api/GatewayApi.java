@@ -296,6 +296,8 @@ public final class GatewayApi {
         c.limiterKey = "hub:" + c.client.client;
         String endpoint = "/v1/models/" + (id != null && MODEL_ID.matcher(id).matches() ? id : "?") + "/run";
         return measured(c, HUB_LINK_IP, "WS", endpoint, x -> limited(x, () -> {
+            dev.kinherd.app.chat.ChatModels ch = chat;
+            if (id != null && ch != null && ch.has(id)) return chatRun(x, ch, id, contentType, body, otherOwner);
             if (id == null || !MODEL_ID.matcher(id).matches() || !sched.has(id))
                 return ApiError.MODEL_NOT_FOUND.response("no model \"" + (id == null ? "" : truncate(id, 64)) + "\" on this node");
             x.model = id;
@@ -307,6 +309,27 @@ public final class GatewayApi {
             x.body = body;
             return decodeAndInfer(x, id, false);
         }));
+    }
+
+    private volatile dev.kinherd.app.chat.ChatModels chat;
+
+    /** The node's chat models (phone build with {@code "chatEngine": true}), or null. */
+    public void chat(dev.kinherd.app.chat.ChatModels c) { chat = c; }
+
+    /** Chat models are announced without a package digest, so they serve their owner only (docs/LLM.md, Android). */
+    private ApiResponse chatRun(Ctx x, dev.kinherd.app.chat.ChatModels ch, String id, String contentType, byte[] body, Boolean otherOwner) {
+        x.model = id;
+        if (!Boolean.FALSE.equals(otherOwner)) return ApiError.FORBIDDEN.response("chat models on this node serve their owner only");
+        if (body == null || body.length == 0) return ApiError.LENGTH_REQUIRED.response("the job has no body");
+        if (body.length > cfg.maxBodyBytes) return ApiError.PAYLOAD_TOO_LARGE.response("body larger than " + cfg.maxBodyBytes / (1024 * 1024) + " MB");
+        if (contentType == null || !contentType.toLowerCase(java.util.Locale.ROOT).startsWith("application/json"))
+            return ApiError.UNSUPPORTED_MEDIA_TYPE.response("a chat job is application/json");
+        x.bytes = body.length;
+        x.inference = true;
+        dev.kinherd.app.chat.ChatModels.Result r = ch.run(id, body);
+        ApiResponse out = ApiResponse.json(r.status, r.json).usage(r.usage);
+        if (r.retryAfter > 0) out.header("Retry-After", String.valueOf(r.retryAfter));
+        return out;
     }
 
     private static final Pattern DIRECT_RUN = Pattern.compile("/v1/models/([a-z0-9][a-z0-9._-]{0,63})/run");

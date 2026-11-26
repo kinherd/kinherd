@@ -37,6 +37,7 @@ public class LlamaEngineSmokeTest {
     static File gguf;
 
     @BeforeClass public static void copyModel() throws Exception {
+        if (gguf != null && gguf.isFile()) return;
         Context test = InstrumentationRegistry.getInstrumentation().getContext();
         Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
         gguf = new File(app.getCacheDir(), "stories260K.gguf");

@@ -83,7 +83,7 @@ public final class ModelRegistry {
         ModelManifest m = ModelManifest.parse(new String(Files.readAllBytes(mf.toPath()), StandardCharsets.UTF_8));
         if (!m.id.equals(dir.getName())) throw new ManifestException("id \"" + m.id + "\" must equal directory name \"" + dir.getName() + "\"");
         if (!new File(dir, m.file).isFile()) throw new ManifestException("model file missing: " + m.file);
-        ModelPackage pkg = new ModelPackage(m, dir, m.output.kind == ModelManifest.Output.Kind.LABELS ? labels(dir, m.output.labels) : null);
+        ModelPackage pkg = new ModelPackage(m, dir, m.output != null && m.output.kind == ModelManifest.Output.Kind.LABELS ? labels(dir, m.output.labels) : null);
         verifier.verify(pkg);
         return pkg;
     }

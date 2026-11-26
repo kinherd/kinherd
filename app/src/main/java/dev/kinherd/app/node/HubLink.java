@@ -144,8 +144,13 @@ public final class HubLink {
         public final String json;
         /** Retry-After in seconds (429 / 503), 0 = none. */
         public final int retryAfter;
+        /** Token usage for the result frame ({@code input_tokens} / {@code output_tokens}), or null. */
+        public final JSONObject usage;
         public Answer(int status, String json) { this(status, json, 0); }
-        public Answer(int status, String json, int retryAfter) { this.status = status; this.json = json; this.retryAfter = retryAfter; }
+        public Answer(int status, String json, int retryAfter) { this(status, json, retryAfter, null); }
+        public Answer(int status, String json, int retryAfter, JSONObject usage) {
+            this.status = status; this.json = json; this.retryAfter = retryAfter; this.usage = usage;
+        }
     }
 
     /** Hub close codes (docs/NODE_PROTOCOL.md) after which reconnecting quickly would not help. */
@@ -750,7 +755,7 @@ public final class HubLink {
             a = new Answer(500, null);
         }
         String frame = a.json == null ? NodeProtocol.error(r.id, 500, "internal", "job failed on the node")
-                : NodeProtocol.result(r.id, a.status, a.json, a.retryAfter);
+                : NodeProtocol.result(r.id, a.status, a.json, a.retryAfter, a.usage);
         boolean sent;
         synchronized (this) {
             inFlight--;

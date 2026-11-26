@@ -184,6 +184,7 @@ final class GatewayCore {
             if (t != null) notes.add("model " + e.getKey() + " tweaks " + t);
         }
 
+        dev.kinherd.app.chat.ChatModels chat = chatModels(cfg, pkgs, privateDir, log, notes); // takes the chat packages out of pkgs
         ModelScheduler sched = new ModelScheduler(pkgs, new RunnerSelector(factory),
                 new ModelScheduler.Options(cfg.queueSize, cfg.idleUnloadMs, cfg.memoryBudgetMB), Clock.SYSTEM, release,
                 (id, msg) -> log.line("model " + id + " " + msg));
@@ -215,6 +216,7 @@ final class GatewayCore {
         dev.kinherd.app.security.HubLease lease = !hub && (cfg.hubLink != null || cfg.hub != null)
                 ? new dev.kinherd.app.security.HubLease(new File(privateDir, "hub-lease.json"), cfg.localTokenMs, pairing) : null;
         api.lease(lease);
+        api.chat(chat);
         NodeRegistrar registrar = null;
         HubLink link = null;
         dev.kinherd.app.direct.DirectNode direct = null;
@@ -233,7 +235,7 @@ final class GatewayCore {
                             new dev.kinherd.app.direct.DirectUsage(new File(privateDir, "direct-usage.json"), Clock.WALL));
                     notes.add("direct connections: on, port " + cfg.directPort + " (Wi-Fi / Ethernet only; tickets from the hub)");
                 }
-                link = hubLink(threads, cfg, api, sched, appVersion, device == null ? null : device.get(), log, direct, new File(privateDir, LAN_FILE), revs, lease);
+                link = hubLink(threads, cfg, api, sched, chat, appVersion, device == null ? null : device.get(), log, direct, new File(privateDir, LAN_FILE), revs, lease);
                 self[0] = link;
                 api.servedName(() -> self[0] == null ? null : self[0].nodeName());
                 link.setExtension(recipes);
@@ -251,6 +253,7 @@ final class GatewayCore {
         for (String n : notes) log.line("note: " + n);
         GatewayCore core = new GatewayCore(cfg, sched, api, metrics, peers, registrar, link, direct, transport, discovered, scan.rejected, notes);
         core.linkThreads.addAll(threads);
+        core.chat = chat;
         core.quarantinedNow = movedNow;
         core.revocations = revs;
         core.lease = lease;
@@ -307,7 +310,8 @@ final class GatewayCore {
     /** Threads of the hub link, shut down with the core. */
     private final List<java.util.concurrent.ExecutorService> linkThreads = new ArrayList<>();
 
-    private static HubLink hubLink(List<java.util.concurrent.ExecutorService> threads, GatewayConfig cfg, GatewayApi api, ModelScheduler sched, String appVersion, org.json.JSONObject device,
+    private static HubLink hubLink(List<java.util.concurrent.ExecutorService> threads, GatewayConfig cfg, GatewayApi api, ModelScheduler sched,
+                                   dev.kinherd.app.chat.ChatModels chat, String appVersion, org.json.JSONObject device,
                                    GatewayLog log, dev.kinherd.app.direct.DirectNode direct, File lanFile,
                                    dev.kinherd.app.model.Revocations revs, dev.kinherd.app.security.HubLease lease) {
         dev.kinherd.app.lifecycle.ProtectionGate gate = dev.kinherd.app.lifecycle.ProtectionGate.NODE;
@@ -352,9 +356,13 @@ final class GatewayCore {
                 int retry = 0;
                 try { String ra = r.headers().get("Retry-After"); if (ra != null) retry = Integer.parseInt(ra.trim()); }
                 catch (NumberFormatException ignored) {}
-                return new HubLink.Answer(r.status, r.body, retry);
+                return new HubLink.Answer(r.status, r.body, retry, r.usage());
             }
-            @Override public org.json.JSONArray models() { return NodeProtocol.models(sched.snapshot()); }
+            @Override public org.json.JSONArray models() {
+                org.json.JSONArray a = NodeProtocol.models(sched.snapshot());
+                if (chat != null) { org.json.JSONArray c = chat.models(); for (int i = 0; i < c.length(); i++) a.put(c.opt(i)); }
+                return a;
+            }
             @Override public int queue() {
                 int q = 0;
                 for (ModelStatus s : sched.snapshot()) q += s.queueDepth;
@@ -367,7 +375,8 @@ final class GatewayCore {
             }
         };
         // Each model runs one job and queues queueSize more; more in flight than that would only be refused by the scheduler.
-        int max = Math.max(1, Math.min(64, sched.ids().size() * (cfg.queueSize + 1)));
+        int models = sched.ids().size() + (chat == null ? 0 : chat.models().length());
+        int max = Math.max(1, Math.min(64, models * (cfg.queueSize + 1)));
         ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "hub-link"); t.setDaemon(true); return t; });
         java.util.concurrent.ThreadPoolExecutor jobs = new java.util.concurrent.ThreadPoolExecutor(max, max, 30, TimeUnit.SECONDS,
                 new java.util.concurrent.LinkedBlockingQueue<>(), r -> { Thread t = new Thread(r, "hub-job"); t.setDaemon(true); return t; });
@@ -475,5 +484,34 @@ final class GatewayCore {
             if (poller != null) poller.shutdownNow();
         }
         scheduler.shutdown();
+        if (chat != null) chat.close();
     }
+
+    private dev.kinherd.app.chat.ChatModels chat;
+
+    /**
+     * Takes the chat packages out of {@code pkgs} and, with {@code "chatEngine": true} on a build that has the llama.cpp
+     * runtime (litert2), starts them and the on-device endpoint. Off (the default), or on the TV build: null, and the
+     * packages stay installed but unloaded, with a note.
+     */
+    static dev.kinherd.app.chat.ChatModels chatModels(GatewayConfig cfg, Map<String, dev.kinherd.app.model.ModelPackage> pkgs, File privateDir,
+                                                      GatewayLog log, List<String> notes) {
+        List<dev.kinherd.app.model.ModelPackage> chats = new ArrayList<>();
+        for (java.util.Iterator<dev.kinherd.app.model.ModelPackage> it = pkgs.values().iterator(); it.hasNext(); ) {
+            dev.kinherd.app.model.ModelPackage p = it.next();
+            if (p.manifest.isChat()) { chats.add(p); it.remove(); }
+        }
+        if (!cfg.chatEngine) {
+            for (dev.kinherd.app.model.ModelPackage p : chats) notes.add("chat model " + p.id() + " not loaded: \"chatEngine\" is off");
+            return null;
+        }
+        dev.kinherd.app.chat.ChatModels c = dev.kinherd.app.chat.ChatModels.create(chats,
+                new dev.kinherd.app.chat.ChatModels.Options(cfg.queueSize, cfg.chatEndpointPort, privateDir, CHAT_TIMEOUT_SECONDS), log::line);
+        if (c == null) notes.add("\"chatEngine\": this build has no chat runtime (phone build only)");
+        else notes.add("chat engine: on (" + chats.size() + " model(s); on-device endpoint 127.0.0.1:" + cfg.chatEndpointPort + ")");
+        return c;
+    }
+
+    /** One chat answer may take this long (as the Linux node's requestTimeoutSec default). */
+    static final int CHAT_TIMEOUT_SECONDS = 600;
 }

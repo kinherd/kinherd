@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package dev.kinherd.app.chat;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+import dev.kinherd.app.config.ConfigEdits;
+import dev.kinherd.app.config.GatewayConfig;
+import dev.kinherd.app.model.ManifestException;
+import dev.kinherd.app.model.ModelManifest;
+import dev.kinherd.app.model.PackageInstaller;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Test;
+
+/** Chat (GGUF) packages: the manifest, the download cap and the gateway.conf switch. */
+public class ChatPackageTest {
+    public static JSONObject chat() throws Exception {
+        return new JSONObject().put("schema", 1).put("id", "gemma-4-e4b-it").put("version", "1").put("task", "chat")
+                .put("file", "gemma-4-E4B-it-Q4_0.gguf").put("sha256", "a".repeat(64)).put("runtime", "llama.cpp")
+                .put("accelerators", new JSONArray().put("cpu")).put("memoryMB", 5000);
+    }
+
+    static String refused(JSONObject o) {
+        try { ModelManifest.parse(o.toString()); fail("accepted " + o); return null; }
+        catch (ManifestException e) { return e.getMessage(); }
+    }
+
+    @Test public void parsesAChatPackage() throws Exception {
+        ModelManifest m = ModelManifest.parse(chat().put("llm", new JSONObject().put("contextSize", 4096).put("threads", 4)
+                .put("kvType", "q8_0").put("maxTokens", 2048)).toString());
+        assertTrue(m.isChat());
+        assertEquals(ModelManifest.Task.CHAT, m.task);
+        assertEquals("llama.cpp", m.runtime);
+        assertNull(m.input);
+        assertNull(m.output);
+        assertEquals(4096, m.llm.contextSize);
+        assertEquals("q8_0", m.llm.kvType);
+        assertEquals(2048, m.llm.maxTokens);
+        assertEquals(0, m.llm.batch); // engine default
+        assertEquals("text", m.inputSummary());
+        assertEquals("chat", m.outputSummary());
+        assertEquals(ModelManifest.Llm.DEFAULTS, ModelManifest.parse(chat().toString()).llm);
+    }
+
+    @Test public void refusesWhatAChatPackageMayNotHave() throws Exception {
+        assertTrue(refused(chat().put("file", "m.tflite")).contains("a chat model must end in .gguf"));
+        assertTrue(refused(chat().put("runtime", "litert")).contains("a chat model needs \"llama.cpp\""));
+        assertTrue(refused(chat().put("accelerators", new JSONArray().put("gpu"))).contains("[\"cpu\"] only"));
+        assertTrue(refused(chat().put("input", new JSONObject())).contains("input: not used by a chat model"));
+        assertTrue(refused(chat().put("output", new JSONObject())).contains("output: not used by a chat model"));
+        assertTrue(refused(chat().put("llm", new JSONObject().put("contextSize", 65536))).contains("llm.contextSize: must be an integer 256..32768"));
+        assertTrue(refused(chat().put("llm", new JSONObject().put("kvType", "q4_0"))).contains("llm.kvType"));
+        assertTrue(refused(chat().put("llm", new JSONObject().put("args", "-ngl 99"))).contains("llm.args: unknown field"));
+        assertTrue(refused(chat().put("llm", new JSONObject().put("contextSize", 1024).put("maxTokens", 2048))).contains("at most contextSize"));
+        // the other way round: an image model keeps its rules
+        JSONObject img = new JSONObject(chat().toString()).put("task", "image-embedding").put("file", "m.gguf").put("runtime", "llama.cpp");
+        String e = refused(img);
+        assertTrue(e, e.contains("file: must end in .tflite") && e.contains("runtime: only \"litert\"") && e.contains("input: object required"));
+        assertTrue(refused(new JSONObject(chat().toString()).put("task", "image-embedding").put("llm", new JSONObject())).contains("llm: only for task \"chat\""));
+    }
+
+    @Test public void eightGiBCapForChatPackagesOnly() throws Exception {
+        assertEquals(8L << 30, PackageInstaller.maxModelBytes(ModelManifest.parse(chat().toString())));
+        ModelManifest img = ModelManifest.parse(new JSONObject().put("schema", 1).put("id", "clip").put("version", "1").put("task", "image-embedding")
+                .put("file", "m.tflite").put("sha256", "0".repeat(64)).put("runtime", "litert").put("accelerators", new JSONArray().put("gpu"))
+                .put("input", new JSONObject().put("kind", "image").put("size", 4).put("preprocess", "resize").put("layout", "NHWC")
+                        .put("dtype", "float32").put("mean", new JSONArray("[0,0,0]")).put("std", new JSONArray("[1,1,1]")))
+                .put("output", new JSONObject().put("kind", "embedding").put("dim", 2)).put("memoryMB", 10).toString());
+        assertEquals(4L << 30, PackageInstaller.maxModelBytes(img));
+        assertEquals(PackageInstaller.MAX_MODEL, PackageInstaller.maxModelBytes(img));
+    }
+
+    @Test public void chatEngineIsOffByDefaultAndARecipeMayTurnItOn() throws Exception {
+        JSONObject min = new JSONObject().put("keystore_password", "pw").put("tokens", new JSONObject().put("t".repeat(32), "mac"));
+        GatewayConfig c = GatewayConfig.parse(min.toString(), "Pixel");
+        assertFalse(c.chatEngine);
+        assertEquals(8089, c.chatEndpointPort);
+        GatewayConfig on = GatewayConfig.parse(min.put("chatEngine", true).put("chatEndpointPort", 18089).toString(), "Pixel");
+        assertTrue(on.chatEngine);
+        assertEquals(18089, on.chatEndpointPort);
+        assertTrue(ConfigEdits.RECIPE_KEYS.contains("chatEngine"));
+        assertFalse("the port is not a recipe key", ConfigEdits.RECIPE_KEYS.contains("chatEndpointPort"));
+    }
+}

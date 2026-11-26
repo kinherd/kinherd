@@ -20,7 +20,7 @@ import java.util.List;
 public final class ConfigEdits {
     /** Keys a recipe may set. Never the hub link, tokens, trust, role, automatic apply or TLS material. */
     public static final List<String> RECIPE_KEYS = List.of("listen", "memoryBudgetMB", "queueSize", "keepAwake",
-            "idleUnloadMinutes", "requestTimeoutSeconds", "maxImageSide");
+            "idleUnloadMinutes", "requestTimeoutSeconds", "maxImageSide", "chatEngine");
 
     private ConfigEdits() {}
 

@@ -494,6 +494,8 @@ Model node (the TV) of a LAN hub on the phone, self-registering over HTTPS:
 | `autoApplyRecipes` | false | Apply matching hub recipes without a tap, once per recipe version. The owner's choice (Settings in the app); pairing never turns it on, a re-pairing keeps it, and only a provisioning file that asks for it sets it true |
 | `direct` | true for a websocket-linked node, else false | Serve ticketed runs from LAN clients on the node's own HTTPS port (see *Direct connections*); only with a websocket `hub` link |
 | `directPort` | 9443 | 1024–65535, must differ from `port` when listening (8443 clashes with Google Cast on TVs) |
+| `chatEngine` | false | phone build (litert2) only: load chat (GGUF) packages on the in-app llama.cpp engine and start the on-device chat endpoint on 127.0.0.1 ([docs/LLM.md](docs/LLM.md#android-phones-litert2-flavor)); a recipe may set it |
+| `chatEndpointPort` | 8089 | port of that endpoint, on 127.0.0.1 only |
 | `headless` | false | No screen: pairing only by provisioning file or device authorization (also assumed when the device has no display) |
 | `defaultEmbeddingModel` | first embedding model | Model behind `/v1/embed` |
 | `auditMaxMB` | 5 | `audit.jsonl` size before it rotates to `audit.jsonl.1` |

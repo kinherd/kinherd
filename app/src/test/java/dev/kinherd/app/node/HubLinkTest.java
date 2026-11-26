@@ -95,6 +95,10 @@ public class HubLinkTest {
             calls.add(hubName + " " + model + " " + ct + " " + new String(body, StandardCharsets.UTF_8));
             CountDownLatch g = gate;
             if (g != null) try { g.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            if (model.equals("gemma")) { // a chat model: usage goes into the result frame
+                try { return new HubLink.Answer(200, "{\"object\":\"chat.completion\"}", 0, new JSONObject().put("input_tokens", 12).put("output_tokens", 3)); }
+                catch (Exception e) { throw new RuntimeException(e); }
+            }
             if (!model.equals("clip"))
                 return new HubLink.Answer(404, "{\"error\":{\"code\":\"model_not_found\",\"message\":\"no model\"}}");
             return new HubLink.Answer(200, "{\"model\":{\"id\":\"clip\",\"version\":\"1\"},\"output\":{\"embedding\":[0.6,0.8]},\"servedBy\":\"pixel\"}");
@@ -459,6 +463,17 @@ public class HubLinkTest {
         assertEquals("model_not_found", miss.getJSONObject("body").getJSONObject("error").getString("code"));
         assertEquals(1, link.status().served);
         assertEquals(1, link.status().failed);
+    }
+
+    @Test public void chatUsageGoesIntoTheResultFrame() throws Exception {
+        FakeSocket s = connected();
+        s.hub(run("req-c", "gemma", "{}"));
+        JSONObject r = s.ofType("result").get(0);
+        assertEquals(200, r.getInt("status"));
+        assertEquals(12, r.getJSONObject("usage").getInt("input_tokens"));
+        assertEquals(3, r.getJSONObject("usage").getInt("output_tokens"));
+        s.hub(run("req-i", "clip", "jpeg"));
+        assertFalse("image results carry no usage", s.ofType("result").get(1).has("usage"));
     }
 
     @Test public void malformedRunGetsA400AndUnknownMessagesAreIgnored() throws Exception {

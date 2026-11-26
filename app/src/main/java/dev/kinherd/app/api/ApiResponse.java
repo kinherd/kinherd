@@ -21,4 +21,11 @@ public final class ApiResponse {
     public ApiResponse header(String name, String value) { headers.put(name, value); return this; }
 
     public Map<String, String> headers() { return Collections.unmodifiableMap(headers); }
+
+    private org.json.JSONObject usage;
+
+    /** Token usage of a chat job ({@code input_tokens} / {@code output_tokens}), for the hub's result frame. */
+    public ApiResponse usage(org.json.JSONObject u) { usage = u; return this; }
+
+    public org.json.JSONObject usage() { return usage; }
 }

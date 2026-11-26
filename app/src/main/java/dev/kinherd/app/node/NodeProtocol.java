@@ -331,7 +331,10 @@ public final class NodeProtocol {
     public static String result(String id, int status, String bodyJson) { return result(id, status, bodyJson, 0); }
 
     /** As {@link #result(String, int, String)}; {@code retryAfterSec} > 0 adds the optional {@code "retryAfter"} (429/503). */
-    public static String result(String id, int status, String bodyJson, int retryAfterSec) {
+    public static String result(String id, int status, String bodyJson, int retryAfterSec) { return result(id, status, bodyJson, retryAfterSec, null); }
+
+    /** As above; {@code usage} ({@code input_tokens} / {@code output_tokens}, chat models) is added when non-null. */
+    public static String result(String id, int status, String bodyJson, int retryAfterSec, JSONObject usage) {
         try {
             JSONObject body;
             try { body = new JSONObject(bodyJson); }
@@ -341,6 +344,7 @@ public final class NodeProtocol {
             }
             JSONObject r = new JSONObject().put("type", "result").put("id", id).put("status", status).put("body", body);
             if (retryAfterSec > 0) r.put("retryAfter", retryAfterSec);
+            if (usage != null) r.put("usage", usage);
             return r.toString();
         } catch (JSONException e) { throw new IllegalStateException(e); }
     }

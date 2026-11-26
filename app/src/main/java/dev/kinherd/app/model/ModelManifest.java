@@ -26,7 +26,9 @@ public final class ModelManifest {
 
     /** What the model does; decides the output shape of the API response. */
     public enum Task {
-        IMAGE_EMBEDDING("image-embedding"), IMAGE_CLASSIFICATION("image-classification");
+        IMAGE_EMBEDDING("image-embedding"), IMAGE_CLASSIFICATION("image-classification"),
+        /** A GGUF chat model on the llama.cpp runtime (phone build only): no input / output, an optional {@code llm} block. */
+        CHAT("chat");
         public final String wire;
         Task(String wire) { this.wire = wire; }
     }
@@ -96,7 +98,25 @@ public final class ModelManifest {
         }
     }
 
+    /**
+     * The llama.cpp engine settings of a chat package ({@code "llm"}: contextSize, threads, batch, kvType, maxTokens;
+     * docs/MODEL_PACKAGE.md). Absent keys are 0 / null: the engine's defaults apply.
+     */
+    public static final class Llm {
+        public static final Llm DEFAULTS = new Llm(0, 0, 0, null, 0);
+        public final int contextSize, threads, batch, maxTokens;
+        public final String kvType;
+        Llm(int contextSize, int threads, int batch, String kvType, int maxTokens) {
+            this.contextSize = contextSize; this.threads = threads; this.batch = batch; this.kvType = kvType; this.maxTokens = maxTokens;
+        }
+    }
+
+    /** Runtime of a chat package. */
+    public static final String RUNTIME_LLAMA_CPP = "llama.cpp";
+
     public final String id, version, name, file, sha256, runtime;
+    /** Chat packages only (never null for them); null for image models. */
+    public final Llm llm;
     public final Task task;
     public final List<Accelerator> accelerators;
     public final Input input;
@@ -113,16 +133,20 @@ public final class ModelManifest {
         id = b.id; version = b.version; name = b.name; file = b.file; sha256 = b.sha256; runtime = b.runtime; task = b.task;
         accelerators = Collections.unmodifiableList(b.accelerators); input = b.input; output = b.output;
         memoryMB = b.memoryMB; publicKeyId = b.publicKeyId; sig = b.sig; signatureKeyId = b.signatureKeyId;
-        nnapiAccelerator = b.nnapiAccelerator;
+        nnapiAccelerator = b.nnapiAccelerator; llm = b.llm;
     }
+
+    public boolean isChat() { return task == Task.CHAT; }
 
     /** Short human summary for /v1/models, e.g. {@code "image 336 clip-two-view NCHW float32"}. */
     public String inputSummary() {
+        if (input == null) return "text";
         return "image " + input.size + " " + input.preprocess.wire + " " + input.layout + " " + input.dtype.wire;
     }
 
     /** Short human summary for /v1/models, e.g. {@code "embedding 768"} or {@code "labels top5"}. */
     public String outputSummary() {
+        if (output == null) return "chat";
         return output.kind == Output.Kind.EMBEDDING ? "embedding " + output.dim : "labels top" + output.topK;
     }
 
@@ -136,7 +160,7 @@ public final class ModelManifest {
     private static final class Builder {
         private static final List<String> KEYS = List.of("schema", "id", "version", "name", "task", "file", "sha256", "runtime",
                 "accelerators", "input", "output", "memoryMB", "publicKeyId", "sig", "license", "description", "nnapiAccelerator", "signature",
-                "files", "compute");
+                "files", "compute", "llm");
         private final JSONObject o;
         private final List<String> errs = new ArrayList<>();
         String id, version, name, file, sha256, runtime, publicKeyId, sig, nnapiAccelerator, signatureKeyId;
@@ -144,6 +168,7 @@ public final class ModelManifest {
         List<Accelerator> accelerators = new ArrayList<>();
         Input input;
         Output output;
+        Llm llm;
         int memoryMB;
 
         Builder(JSONObject o) { this.o = o; }
@@ -160,15 +185,27 @@ public final class ModelManifest {
             name = str(o, "name", false);
             if (name == null) name = id;
             task = enumOf(o, "task", Task.values(), t -> t.wire);
+            boolean chat = task == Task.CHAT;
             file = fileName(o, "file");
-            if (file != null && !file.endsWith(".tflite")) errs.add("file: must end in .tflite");
+            if (file != null && !chat && !file.endsWith(".tflite")) errs.add("file: must end in .tflite");
+            if (file != null && chat && !file.endsWith(".gguf")) errs.add("file: a chat model must end in .gguf");
             sha256 = str(o, "sha256", true);
             if (sha256 != null && !HEX64.matcher(sha256).matches()) errs.add("sha256: must be 64 lowercase hex chars");
             runtime = str(o, "runtime", true);
-            if (runtime != null && !"litert".equals(runtime)) errs.add("runtime: only \"litert\" is supported");
+            if (runtime != null && !chat && !"litert".equals(runtime)) errs.add("runtime: only \"litert\" is supported");
+            if (runtime != null && chat && !RUNTIME_LLAMA_CPP.equals(runtime)) errs.add("runtime: a chat model needs \"llama.cpp\"");
             accelerators();
-            input = input(o.optJSONObject("input"));
-            output = output(o.optJSONObject("output"));
+            if (chat) {
+                if (!accelerators.equals(List.of(Accelerator.CPU))) errs.add("accelerators: a chat model runs on [\"cpu\"] only for now");
+                if (o.has("input")) errs.add("input: not used by a chat model");
+                if (o.has("output")) errs.add("output: not used by a chat model");
+                if (o.has("nnapiAccelerator")) errs.add("nnapiAccelerator: not used by a chat model");
+                llm = llm(o.opt("llm"));
+            } else {
+                if (o.has("llm")) errs.add("llm: only for task \"chat\"");
+                input = input(o.optJSONObject("input"));
+                output = output(o.optJSONObject("output"));
+            }
             if (task != null && output != null) {
                 Output.Kind want = task == Task.IMAGE_EMBEDDING ? Output.Kind.EMBEDDING : Output.Kind.LABELS;
                 if (output.kind != want) errs.add("output.kind: task " + task.wire + " needs " + want.name().toLowerCase(Locale.ROOT));
@@ -221,6 +258,33 @@ public final class ModelManifest {
                 else if (accelerators.contains(acc)) errs.add("accelerators[" + i + "]: duplicate " + acc.wire);
                 else accelerators.add(acc);
             }
+        }
+
+        /** {@code llm}: the engine settings a chat package may set, each in the engine's own bounds (LlamaEngine.Config). */
+        private Llm llm(Object v) {
+            if (v == null) return Llm.DEFAULTS;
+            if (!(v instanceof JSONObject)) { errs.add("llm: must be an object"); return Llm.DEFAULTS; }
+            JSONObject l = (JSONObject) v;
+            for (Iterator<String> it = l.keys(); it.hasNext(); ) {
+                String k = it.next();
+                if (!List.of("contextSize", "threads", "batch", "kvType", "maxTokens").contains(k)) errs.add("llm." + k + ": unknown field");
+            }
+            int ctx = intIn(l, "contextSize", 256, 32768), th = intIn(l, "threads", 1, 8), batch = intIn(l, "batch", 32, 2048);
+            int max = intIn(l, "maxTokens", 1, 32768);
+            String kv = null;
+            if (l.has("kvType")) {
+                kv = l.optString("kvType");
+                if (!"q8_0".equals(kv) && !"f16".equals(kv)) { errs.add("llm.kvType: must be q8_0 or f16"); kv = null; }
+            }
+            if (ctx > 0 && max > ctx) errs.add("llm.maxTokens: at most contextSize");
+            return new Llm(ctx, th, batch, kv, max);
+        }
+
+        private int intIn(JSONObject l, String key, int lo, int hi) {
+            if (!l.has(key)) return 0;
+            Object v = l.opt(key);
+            if (!(v instanceof Integer) || (Integer) v < lo || (Integer) v > hi) { errs.add("llm." + key + ": must be an integer " + lo + ".." + hi); return 0; }
+            return (Integer) v;
         }
 
         private Input input(JSONObject in) {

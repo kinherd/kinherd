@@ -49,3 +49,9 @@
 -keep class **_Impl { <init>(); }
 -keep class androidx.room.util.KClassUtil { *; }
 -keep class androidx.room.Room { *; }
+
+# The litert2 chat runtime is found by name (dev.kinherd.app.chat.ChatModels.IMPL); its JNI throws LlamaException
+# and calls LlamaEngine.ChunkSink.onChunk by name.
+-keep class dev.kinherd.app.llm.ChatHost { public static ** create(...); }
+-keep class dev.kinherd.app.llm.LlamaException { <init>(int, java.lang.String, java.lang.String); }
+-keep interface dev.kinherd.app.llm.LlamaEngine$ChunkSink { *; }

@@ -271,10 +271,18 @@ public class GatewayPresenterTest {
     @Test public void chatModelsCardShowsStateContextSpeedAndTheEndpoint() {
         GatewayInput in = paired("CONNECTED", false);
         assertNull("no chat package: no card", GatewayPresenter.present(in, PairingProgress.IDLE).chat);
+        assertFalse(GatewayPresenter.onlyChatModels(GatewayPresenter.present(in, PairingProgress.IDLE)));
         in.chatEndpointPort = 8089;
         in.chats.add(chat("gemma", "off", Double.NaN));
         in.chatEndpoint = "off";
         UiState.ChatCard off = GatewayPresenter.present(in, PairingProgress.IDLE).chat;
+        assertTrue("only chat models: the Models card does not say \"No models yet\"",
+                GatewayPresenter.onlyChatModels(GatewayPresenter.present(in, PairingProgress.IDLE)));
+        GatewayInput.Model clip = new GatewayInput.Model();
+        clip.id = "clip"; clip.name = ""; clip.version = "1"; clip.state = "loaded";
+        in.models.add(clip);
+        assertFalse(GatewayPresenter.onlyChatModels(GatewayPresenter.present(in, PairingProgress.IDLE)));
+        in.models.clear();
         assertFalse(off.engineOn);
         assertEquals(UiState.ChatState.OFF, off.rows.get(0).state);
         assertEquals(UiState.EndpointState.OFF, off.endpoint);

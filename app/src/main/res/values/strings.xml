@@ -261,6 +261,7 @@
     <string name="section_models">Models</string>
     <string name="models_empty_title">No models yet</string>
     <string name="models_empty_body">Models arrive from your hub once a recipe for this device is applied.</string>
+    <string name="models_only_chat">Only chat models are installed. They are listed under Chat models.</string>
     <string name="models_empty_choose">Choose a recipe under Recipes to install models on this device.</string>
     <string name="models_not_running">Model status appears when serving is on.</string>
     <string name="model_state_loaded">Loaded</string>

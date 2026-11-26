@@ -182,7 +182,8 @@ public final class HomeFragment extends BaseFragment {
         for (int i = 0; i < s.models.size(); i++) bindModel(box.getChildAt(i), s.models.get(i));
         if (s.models.isEmpty()) {
             boolean running = s.banner != UiState.Banner.PAUSED && s.banner != UiState.Banner.STARTING && s.banner != UiState.Banner.START_FAILED;
-            Ui.cardBody(models, running ? getString(R.string.models_empty_title) + "\n"
+            Ui.cardBody(models, running && GatewayPresenter.onlyChatModels(s) ? getString(R.string.models_only_chat)
+                    : running ? getString(R.string.models_empty_title) + "\n"
                     + getString(GatewayPresenter.chooseRecipes(s) ? R.string.models_empty_choose : R.string.models_empty_body)
                     : getString(R.string.models_not_running));
         } else {

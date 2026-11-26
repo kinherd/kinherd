@@ -251,6 +251,11 @@ public final class GatewayPresenter {
      * off (as after a first pairing) and no recipe for this device is applied or on its way, so nothing is installed
      * until the owner taps Apply on one (or turns automatic recipes on).
      */
+    /** No model on the Models card, but chat models are installed (they have their own card): not "No models yet". */
+    public static boolean onlyChatModels(UiState s) {
+        return s.models.isEmpty() && s.chat != null && s.chat.rows != null && !s.chat.rows.isEmpty();
+    }
+
     public static boolean chooseRecipes(UiState s) {
         if (!s.recipesVisible || !s.showEnableAutoApply) return false;
         for (UiState.RecipeRow r : s.recipes) {

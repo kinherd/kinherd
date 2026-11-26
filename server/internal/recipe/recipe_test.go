@@ -114,6 +114,33 @@ func TestSpecificityAndVersions(t *testing.T) {
 	}
 }
 
+// match.minDiskReadMBps: a device that reads its model volume slower, or does not report the speed, does not match.
+func TestMinDiskReadMBps(t *testing.T) {
+	mac := "schema: 1\ntitle: t\nnode: {adapter: mac}\n"
+	fast := mk(t, mac+"id: big-mmap\nversion: 1\nmatch: {minRamMB: 24000, minDiskReadMBps: 1500}\n")
+	plain := mk(t, mac+"id: big\nversion: 1\nmatch: {minRamMB: 24000}\n")
+	onlyDisk := mk(t, mac+"id: disk\nversion: 1\nmatch: {minDiskReadMBps: 100}\n")
+	if onlyDisk.Match.MinDiskReadMBps != 100 {
+		t.Fatalf("%+v", onlyDisk.Match)
+	}
+	d := Device{Manufacturer: "Apple", Model: "Mac arm64", OS: "macOS", OSVersion: "26.1", RAMMB: 36864}
+	for _, x := range []struct {
+		mbps  int
+		first string
+		n     int
+	}{{0, "big", 1}, {800, "big", 2}, {1500, "big-mmap", 3}, {5000, "big-mmap", 3}} {
+		d.DiskReadMBps = x.mbps
+		r := Rank([]*Recipe{fast, plain, onlyDisk}, d)
+		if len(r) != x.n || r[0].Recipe.ID != x.first {
+			t.Errorf("%d MB/s: %+v", x.mbps, r)
+		}
+	}
+	d.DiskReadMBps = 1500
+	if fast.Score(d) != plain.Score(d)+1 {
+		t.Fatalf("score %d vs %d", fast.Score(d), plain.Score(d))
+	}
+}
+
 func TestConstraints(t *testing.T) {
 	cases := []struct {
 		c, v string
@@ -156,6 +183,8 @@ func TestValidation(t *testing.T) {
 		"verify model": base + "id: x\nversion: 1\nmatch: {model: m}\nmodels: [{id: a, version: '1'}]\nverify: {benchmark: {model: b, expect: {p50ms: '<1'}}}\n",
 		"expect":       base + "id: x\nversion: 1\nmatch: {model: m}\nmodels: [{id: a, version: '1'}]\nverify: {benchmark: {model: a, expect: {p50ms: 'fast'}}}\n",
 		"two docs":     base + "id: x\nversion: 1\nmatch: {model: m}\n---\nid: y\n",
+		"disk speed":   base + "id: x\nversion: 1\nmatch: {minDiskReadMBps: -1}\n",
+		"disk typo":    base + "id: x\nversion: 1\nmatch: {minDiskReadMBs: 100}\n",
 	}
 	for name, y := range bad {
 		if _, err := Parse([]byte(y)); err == nil {

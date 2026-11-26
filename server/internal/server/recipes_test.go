@@ -561,3 +561,10 @@ func TestDashboardDevKeyLabel(t *testing.T) {
 		}
 	}
 }
+
+// The hello's diskReadMBps reaches the recipe fingerprint (match.minDiskReadMBps).
+func TestFingerprintDiskReadMBps(t *testing.T) {
+	if f := fingerprint(protocol.Device{OS: "macOS", RAMMB: 8192, DiskReadMBps: 2100}); f.DiskReadMBps != 2100 || f.RAMMB != 8192 {
+		t.Fatalf("%+v", f)
+	}
+}

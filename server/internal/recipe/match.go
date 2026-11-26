@@ -22,6 +22,7 @@ type Device struct {
 	SDKInt       int      `json:"sdkInt,omitempty"`
 	ABI          []string `json:"abi,omitempty"`
 	RAMMB        int      `json:"ramMB"`
+	DiskReadMBps int      `json:"diskReadMBps,omitempty"`
 }
 
 var (
@@ -193,7 +194,8 @@ func globMatch(pattern, s string) bool {
 }
 
 // Score is how specifically r matches d: -1 when it does not match, else the weighted count of matched fields
-// (model 16, soc 8, manufacturer 4, os 2 per constraint, abi 2, minRamMB 1). Higher is more specific.
+// (model 16, soc 8, manufacturer 4, os 2 per constraint, abi 2, minRamMB 1, minDiskReadMBps 1). Higher is more
+// specific. A device that does not report diskReadMBps does not match a recipe with minDiskReadMBps.
 func (r *Recipe) Score(d Device) int {
 	m := r.Match
 	score := 0
@@ -257,6 +259,12 @@ func (r *Recipe) Score(d Device) int {
 	}
 	if m.MinRAMMB > 0 {
 		if d.RAMMB < m.MinRAMMB {
+			return -1
+		}
+		score++
+	}
+	if m.MinDiskReadMBps > 0 {
+		if d.DiskReadMBps < m.MinDiskReadMBps {
 			return -1
 		}
 		score++

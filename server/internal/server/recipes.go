@@ -120,7 +120,7 @@ func (s *Server) recipesChanged() {
 
 func fingerprint(d protocol.Device) recipe.Device {
 	return recipe.Device{Manufacturer: d.Manufacturer, Model: d.Model, SoC: d.SoC, OS: d.OS, OSVersion: d.OSVersion, SDKInt: d.SDKInt,
-		ABI: d.ABI, RAMMB: d.RAMMB}
+		ABI: d.ABI, RAMMB: d.RAMMB, DiskReadMBps: d.DiskReadMBps}
 }
 
 type matchJSON struct {

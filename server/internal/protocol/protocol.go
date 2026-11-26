@@ -92,7 +92,7 @@ type Model struct {
 	ManifestSHA256 string `json:"manifestSha256,omitempty"`
 }
 
-// Device describes the node's hardware. abi, osVersion, sdkInt and cpus are optional extras used to match recipes
+// Device describes the node's hardware. abi, osVersion, sdkInt, cpus and diskReadMBps are optional extras used to match recipes
 // (docs/RECIPES.md): abi is the primary ABI (Build.SUPPORTED_ABIS[0]) or the whole list, osVersion the OS release
 // ("14"), sdkInt the Android API level.
 type Device struct {
@@ -106,6 +106,8 @@ type Device struct {
 	OSVersion    string     `json:"osVersion,omitempty"`
 	SDKInt       int        `json:"sdkInt,omitempty"`
 	CPUs         int        `json:"cpus,omitempty"`
+	// DiskReadMBps (optional) is the sequential read speed of the volume of the node's model files (MB/s).
+	DiskReadMBps int `json:"diskReadMBps,omitempty"`
 }
 
 // StringList accepts a JSON string or an array of strings (and is written as an array).

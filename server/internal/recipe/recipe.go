@@ -45,6 +45,9 @@ type Match struct {
 	OS           OSMatch    `json:"os,omitempty"`
 	ABI          StringList `json:"abi,omitempty"`
 	MinRAMMB     int        `json:"minRamMB,omitempty"`
+	// MinDiskReadMBps is the slowest sequential read (MB/s) of the node's model volume the recipe allows (a model
+	// used through mmap pages from disk). Hubs before this field reject recipes that have it.
+	MinDiskReadMBps int `json:"minDiskReadMBps,omitempty"`
 }
 
 // OSMatch holds version constraints per OS family.
@@ -235,7 +238,7 @@ func (r *Recipe) Validate() error {
 		bad("title: required, at most 200 characters")
 	}
 	m := r.Match
-	if m.Manufacturer == "" && m.Model == "" && len(m.SoC) == 0 && m.OS.empty() && len(m.ABI) == 0 && m.MinRAMMB == 0 {
+	if m.Manufacturer == "" && m.Model == "" && len(m.SoC) == 0 && m.OS.empty() && len(m.ABI) == 0 && m.MinRAMMB == 0 && m.MinDiskReadMBps == 0 {
 		bad("match: at least one field is required")
 	}
 	for name, c := range map[string]string{"android": m.OS.Android, "sdk": m.OS.SDK, "linux": m.OS.Linux, "mac": m.OS.Mac} {
@@ -247,6 +250,9 @@ func (r *Recipe) Validate() error {
 	}
 	if m.MinRAMMB < 0 {
 		bad("match.minRamMB: must be ≥ 0")
+	}
+	if m.MinDiskReadMBps < 0 {
+		bad("match.minDiskReadMBps: must be ≥ 0")
 	}
 	if !adapters[r.Node.Adapter] {
 		bad("node.adapter: android, linux or mac")

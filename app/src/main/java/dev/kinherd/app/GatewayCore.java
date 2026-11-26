@@ -149,8 +149,9 @@ final class GatewayCore {
         }
 
         // a signed revocation list (docs/REVOCATION.md): what it names moves to quarantine before anything loads
-        dev.kinherd.app.model.Revocations revs = cfg.hubLink != null
-                ? dev.kinherd.app.model.Revocations.shared(new File(privateDir, "revocations.json"), cfg.hubLink.url) : null;
+        String pairing = pairingId(cfg, hubPin); // the list and the token lease belong to this pairing only
+        dev.kinherd.app.model.Revocations revs = pairing != null
+                ? dev.kinherd.app.model.Revocations.shared(new File(privateDir, "revocations.json"), pairing) : null;
         Map<String, String> failedMoves = new java.util.LinkedHashMap<>(quarantine.failed);
         List<dev.kinherd.app.model.KeyQuarantine.Entry> movedNow = new ArrayList<>(quarantine.moved);
         if (revs != null && revs.list() != null) {
@@ -208,11 +209,11 @@ final class GatewayCore {
         for (Map.Entry<String, dev.kinherd.app.model.ModelPackage> e : pkgs.entrySet()) sums.put(e.getKey(), dev.kinherd.app.model.KeyQuarantine.manifestSha256(e.getValue().dir));
         if (revs != null) api.revocations((model, version, otherOwner) -> {
             if (revs.revoked(model, version, sums.get(model))) return "model " + model + " is revoked by list serial " + revs.list().serial;
-            String why = otherOwner ? revs.otherOwnersRefused(cfg.trustedPublishers, System.currentTimeMillis(), cfg.revocationMaxAgeMs) : null;
+            String why = !Boolean.FALSE.equals(otherOwner) ? revs.otherOwnersRefused(cfg.trustedPublishers, System.currentTimeMillis(), cfg.revocationMaxAgeMs) : null;
             return why == null ? null : "jobs of other owners are refused: " + why;
         });
         dev.kinherd.app.security.HubLease lease = !hub && (cfg.hubLink != null || cfg.hub != null)
-                ? new dev.kinherd.app.security.HubLease(new File(privateDir, "hub-lease.json"), cfg.localTokenMs) : null;
+                ? new dev.kinherd.app.security.HubLease(new File(privateDir, "hub-lease.json"), cfg.localTokenMs, pairing) : null;
         api.lease(lease);
         NodeRegistrar registrar = null;
         HubLink link = null;
@@ -244,6 +245,7 @@ final class GatewayCore {
                 registrar = new NodeRegistrar(cfg.hub, transport, Clock.SYSTEM, cfg.name, appVersion, cb, () -> localModels(sched),
                         () -> capacity(sched, cfg));
                 registrar.lease(lease);
+                if (revs != null) registrar.revocations(text -> revocationsFetched(revs, cfg, text)); // HTTP mode: polled with each registration
             }
         }
         for (String n : notes) log.line("note: " + n);
@@ -274,6 +276,38 @@ final class GatewayCore {
             log.line("sealing: off (" + e.getMessage() + ")");
             return null;
         }
+    }
+
+    /**
+     * Which pairing this node is in (hub URL and a digest of its pin or token), or null without a hub: a new pairing
+     * starts with no revocation list and no token lease.
+     */
+    static String pairingId(GatewayConfig cfg, String hubPin) {
+        String url = cfg.hubLink != null ? cfg.hubLink.url : cfg.hub != null ? cfg.hub.url : null;
+        if (url == null) return null;
+        String secret = hubPin != null ? hubPin : cfg.hubLink != null ? cfg.hubLink.token : cfg.hub.token;
+        try {
+            byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(String.valueOf(secret).getBytes(StandardCharsets.UTF_8));
+            StringBuilder b = new StringBuilder(url).append('#');
+            for (int i = 0; i < 8; i++) b.append(String.format("%02x", h[i]));
+            return b.toString();
+        } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+    }
+
+    /** Set by the Android glue: reload the core after a newer list changed what is revoked. */
+    static volatile Runnable revocationsReload;
+
+    /** A GET /v1/revocations answer in HTTP registration mode: applied as in WebSocket mode. */
+    static void revocationsFetched(dev.kinherd.app.model.Revocations revs, GatewayConfig cfg, String body) {
+        try {
+            org.json.JSONObject o = new org.json.JSONObject(body);
+            if (o.optBoolean("published", false)) revs.setHubPublishes();
+            Object list = o.opt("list");
+            dev.kinherd.app.model.Revocations.Outcome r = revs.accept(list == null || list == org.json.JSONObject.NULL ? null : list.toString(),
+                    cfg.trustedPublishers, System.currentTimeMillis());
+            Runnable reload = revocationsReload;
+            if (r.changed && reload != null) reload.run();
+        } catch (org.json.JSONException ignored) {}
     }
 
     /** Threads of the hub link, shut down with the core. */
@@ -316,9 +350,9 @@ final class GatewayCore {
                 return run(hubName, model, contentType, body, null);
             }
             @Override public HubLink.Answer run(String hubName, String model, String contentType, byte[] body, String path) {
-                return run(hubName, model, contentType, body, path, false);
+                return run(hubName, model, contentType, body, path, Boolean.FALSE);
             }
-            @Override public HubLink.Answer run(String hubName, String model, String contentType, byte[] body, String path, boolean otherOwner) {
+            @Override public HubLink.Answer run(String hubName, String model, String contentType, byte[] body, String path, Boolean otherOwner) {
                 if (!gate.serving()) return new HubLink.Answer(503, pausedJson(gate), 60);
                 ApiResponse r = api.hubRun(hubName, model, contentType, body, path, otherOwner);
                 int retry = 0;

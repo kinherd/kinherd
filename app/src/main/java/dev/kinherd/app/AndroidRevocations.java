@@ -31,7 +31,8 @@ final class AndroidRevocations implements RecipeManager.RevocationHandler {
 
     private final Context app;
     private final ScheduledExecutorService worker;
-    private volatile long scheduledEveryMs;
+    private long scheduledEveryMs; // guarded by this
+    private java.util.concurrent.ScheduledFuture<?> schedule;
 
     AndroidRevocations(Context app, ScheduledExecutorService worker) { this.app = app; this.worker = worker; }
 
@@ -51,10 +52,12 @@ final class AndroidRevocations implements RecipeManager.RevocationHandler {
         try { worker.execute(this::fetch); } catch (java.util.concurrent.RejectedExecutionException ignored) {}
         GatewayCore c = CoreHolder.current();
         long every = c == null ? Revocations.DEFAULT_FETCH_MS : c.config.revocationFetchMs;
-        if (every != scheduledEveryMs) { // once per process (and again if the setting changes)
+        synchronized (this) {
+            if (every == scheduledEveryMs) return; // once per process, and again (the old one cancelled) when the setting changes
+            if (schedule != null) schedule.cancel(false);
             scheduledEveryMs = every;
-            try { worker.scheduleWithFixedDelay(this::fetch, every, every, TimeUnit.MILLISECONDS); }
-            catch (java.util.concurrent.RejectedExecutionException ignored) {}
+            try { schedule = worker.scheduleWithFixedDelay(this::fetch, every, every, TimeUnit.MILLISECONDS); }
+            catch (java.util.concurrent.RejectedExecutionException ignored) { schedule = null; }
         }
     }
 

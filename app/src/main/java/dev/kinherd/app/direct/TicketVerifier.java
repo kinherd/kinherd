@@ -81,7 +81,7 @@ public final class TicketVerifier {
         }
 
         /** The client key belongs to another owner ({@code "otherOwner"}, docs/REVOCATION.md): subject to the max-age rule. */
-        public boolean otherOwner;
+        public Boolean otherOwner; // null: the ticket did not say
         Ticket withSeq(int s) { Ticket t = new Ticket(kid, sub, cn, node, model, ver, jti, iat, exp, uses, s, rpk); t.otherOwner = otherOwner; return t; }
     }
 
@@ -208,7 +208,7 @@ public final class TicketVerifier {
             if (e != null && e[1] >= uses) throw new Rejected(uses == 1 ? "ticket already used" : "ticket used up");
         }
         Ticket t = new Ticket(kid, sub, str(o, "cn"), node, model, ver, jti, iat, exp, uses, 0, rpk);
-        t.otherOwner = o.optBoolean("otherOwner", false);
+        t.otherOwner = o.has("otherOwner") ? o.optBoolean("otherOwner", true) : null;
         return t;
     }
 

@@ -206,7 +206,7 @@ public class HubLinkSealedTest extends HubLinkTest {
     /** Without per-buyer keys the hello lists seal-alias only and a jobKeyFor is ignored (today's behaviour). */
     @Test public void withoutPerBuyerKeysNothingChanges() throws Exception {
         HubLinkTest.FakeSocket s = sealedNode();
-        assertEquals(1, s.ofType("hello").get(0).getJSONArray("features").length());
+        assertEquals(2, s.ofType("hello").get(0).getJSONArray("features").length()); // seal-alias, revocations
         int frames = s.sent.size();
         s.hub(new JSONObject().put("type", "jobKeyFor").put("buyer", "aaaaaaaaaaaaaaaaaaaaaaaaaa").put("nonce", "bm9uY2U=").toString());
         assertEquals(frames, s.sent.size());

@@ -205,6 +205,11 @@ final class CoreHolder {
                 recipes.setFetcher(env[0]::fetchRecipes);
                 recipes.setTrustHandler(text -> AndroidTrust.apply(app, text));
                 recipes.setRevocationHandler(new AndroidRevocations(app, worker)); // docs/REVOCATION.md
+                GatewayCore.revocationsReload = () -> { // HTTP registration mode: a newer list changed what is revoked
+                    GatewayCore c = current();
+                    if (c != null && c.revocations != null) recipes(app).store().dropRevoked(c.revocations.list(), System.currentTimeMillis());
+                    reload(app);
+                };
                 recipes.setRevokedCheck(r -> {
                     GatewayCore c = current();
                     dev.kinherd.app.trust.RevocationList l = c == null || c.revocations == null ? null : c.revocations.list();

@@ -144,7 +144,7 @@ public final class NodeProtocol {
          */
         public final String buyer, alias;
         /** The job is for another owner than this node's ({@code "otherOwner"}, docs/REVOCATION.md). */
-        public boolean otherOwner;
+        public Boolean otherOwner; // null: the frame did not say
         Run(String id, String model, String contentType, byte[] body) { this(id, model, contentType, body, null); }
         Run(String id, String model, String contentType, byte[] body, String path) { this(id, model, contentType, body, path, null); }
         Run(String id, String model, String contentType, byte[] body, String path, String bind) { this(id, model, contentType, body, path, bind, null, null); }
@@ -196,6 +196,8 @@ public final class NodeProtocol {
      * that carry {@code "buyer"} with them, bound to the run's {@code "alias"} (docs/E2E.md §3, "Per-buyer keys").
      */
     public static final String FEATURE_PER_BUYER_KEYS = "per-buyer-keys";
+    /** The node applies signed revocation lists and their max-age rule (docs/REVOCATION.md). */
+    public static final String FEATURE_REVOCATIONS = "revocations";
     /** {@link Run#bind} values. */
     public static final String BIND_NAME = "name", BIND_ALIAS = "alias";
 
@@ -231,7 +233,7 @@ public final class NodeProtocol {
                 catch (IllegalArgumentException e) { throw new ProtocolException("run: bodyB64 is not base64", id); }
                 Run r = new Run(id, model, o.optString("contentType", "application/octet-stream"), body, o.optString("path", null),
                         o.optString("bind", null), o.optString("buyer", null), o.optString("alias", null));
-                r.otherOwner = o.optBoolean("otherOwner", false);
+                r.otherOwner = o.has("otherOwner") ? o.optBoolean("otherOwner", true) : null;
                 return r;
             }
             case "jobKeyFor": return new JobKeyFor(o.optString("buyer", ""), o.optString("nonce", ""));

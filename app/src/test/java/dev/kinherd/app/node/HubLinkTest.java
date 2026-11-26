@@ -114,6 +114,8 @@ public class HubLinkTest {
         @Override public void approved() { approved.incrementAndGet(); }
         volatile JSONObject protections;
         @Override public JSONObject protections() { return protections; }
+        final List<String> contacts = Collections.synchronizedList(new ArrayList<>());
+        @Override public void hubContact(boolean accepted, boolean publishes) { contacts.add(accepted + "/" + publishes); }
     }
 
     final FakeBackend backend = new FakeBackend();
@@ -140,6 +142,21 @@ public class HubLinkTest {
     static String run(String id, String model, String body) throws Exception {
         return new JSONObject().put("type", "run").put("id", id).put("model", model).put("contentType", "image/jpeg")
                 .put("bodyB64", Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8))).toString();
+    }
+
+    /** The hub's vouching for the local token lease (docs/REVOCATION.md): a pending welcome does not count, a 4401 ends it. */
+    @Test public void hubContactForTheTokenLease() throws Exception {
+        link.start();
+        FakeSocket s = sockets.get(sockets.size() - 1);
+        s.open();
+        s.hub("{\"type\":\"welcome\",\"hub\":\"cell\",\"heartbeatSec\":30,\"pending\":true}");
+        assertEquals(List.of(), backend.contacts);
+        s.hub("{\"type\":\"welcome\",\"hub\":\"cell\",\"heartbeatSec\":30,\"revocations\":true}");
+        assertEquals(List.of("true/true"), backend.contacts);
+        org.json.JSONArray f = s.ofType("hello").get(0).getJSONArray("features");
+        assertEquals("revocations", f.getString(f.length() - 1));
+        s.events.closed(s, 4401, "node key revoked");
+        assertEquals(List.of("true/true", "false/false"), backend.contacts);
     }
 
     @Test public void runFramesCarryThePath() throws Exception {

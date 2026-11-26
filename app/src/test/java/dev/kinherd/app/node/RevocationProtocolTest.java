@@ -15,6 +15,7 @@ public class RevocationProtocolTest {
         assertFalse(((NodeProtocol.Welcome) NodeProtocol.parse("{\"type\":\"welcome\",\"hub\":\"h\",\"heartbeatSec\":30}")).revocations);
         NodeProtocol.Run r = (NodeProtocol.Run) NodeProtocol.parse("{\"type\":\"run\",\"id\":\"1\",\"model\":\"clip\",\"bodyB64\":\"AQ==\",\"otherOwner\":true}");
         assertTrue(r.otherOwner);
-        assertFalse(((NodeProtocol.Run) NodeProtocol.parse("{\"type\":\"run\",\"id\":\"1\",\"model\":\"clip\",\"bodyB64\":\"AQ==\"}")).otherOwner);
+        org.junit.Assert.assertNull("absent: the frame did not say", ((NodeProtocol.Run) NodeProtocol.parse("{\"type\":\"run\",\"id\":\"1\",\"model\":\"clip\",\"bodyB64\":\"AQ==\"}")).otherOwner);
+        assertFalse(((NodeProtocol.Run) NodeProtocol.parse("{\"type\":\"run\",\"id\":\"1\",\"model\":\"clip\",\"bodyB64\":\"AQ==\",\"otherOwner\":false}")).otherOwner);
     }
 }

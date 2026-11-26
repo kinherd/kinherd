@@ -58,6 +58,11 @@ public final class NodeRegistrar {
     /** Local tokens' lease (docs/REVOCATION.md): renewed by every accepted registration, ended by a 401/403. */
     public void lease(dev.kinherd.app.security.HubLease l) { lease = l; }
 
+    private volatile java.util.function.Consumer<String> revocations;
+
+    /** After each accepted registration, GET /v1/revocations goes to {@code c} (docs/REVOCATION.md). */
+    public void revocations(java.util.function.Consumer<String> c) { revocations = c; }
+
     /** Registers once now. Returns true on success. Never throws. */
     public boolean register() {
         String url, cert;
@@ -93,6 +98,15 @@ public final class NodeRegistrar {
         synchronized (this) {
             error = err;
             if (err == null) { lastOkMs = clock.nowMs(); hubName = hn; nodeName = nn; }
+        }
+        java.util.function.Consumer<String> rc = revocations;
+        if (err == null && rc != null) {
+            try {
+                Map<String, String> h = new LinkedHashMap<>();
+                h.put("Accept", "application/json");
+                PeerTransport.Response r = transport.send(hub, "GET", "/v1/revocations", h, null, TIMEOUT_MS);
+                if (r.status == 200 && r.body != null) rc.accept(r.body);
+            } catch (IOException | RuntimeException ignored) {} // offline: the max age decides
         }
         return err == null;
     }

@@ -176,7 +176,7 @@ public final class GatewayApi {
      * Signed revocation lists (docs/REVOCATION.md): why a run of {@code model} must be refused now ({@code otherOwner}:
      * the job is for another owner, subject to the max-age rule), or null.
      */
-    public interface RevocationGate { String refuse(String model, String version, boolean otherOwner); }
+    public interface RevocationGate { String refuse(String model, String version, Boolean otherOwner); }
 
     private volatile RevocationGate revocations;
     private volatile dev.kinherd.app.security.HubLease lease;
@@ -186,7 +186,7 @@ public final class GatewayApi {
     /** Node mode with a hub: local bearer tokens work only while {@code l} holds (docs/REVOCATION.md, *Local access*). */
     public void lease(dev.kinherd.app.security.HubLease l) { lease = l; }
 
-    private ApiResponse revocationRefusal(String id, boolean otherOwner) {
+    private ApiResponse revocationRefusal(String id, Boolean otherOwner) {
         RevocationGate g = revocations;
         if (g == null || id == null || !sched.has(id)) return null;
         String why = g.refuse(id, sched.pkg(id).manifest.version, otherOwner);
@@ -227,6 +227,8 @@ public final class GatewayApi {
         boolean inference;
         /** How the request reached this gateway ({@link RecentJobs#IPC}, …), null when unknown. */
         String path;
+        /** Whether the job is for another owner: false for own callers; from the hub's header in node mode (null = it did not say). */
+        Boolean otherOwner = Boolean.FALSE;
     }
 
     public ApiResponse handle(ApiRequest req) {
@@ -286,7 +288,7 @@ public final class GatewayApi {
     }
 
     /** {@link #hubRun(String, String, String, byte[], String)} for a job of another owner when {@code otherOwner}. */
-    public ApiResponse hubRun(String hubName, String id, String contentType, byte[] body, String path, boolean otherOwner) {
+    public ApiResponse hubRun(String hubName, String id, String contentType, byte[] body, String path, Boolean otherOwner) {
         Ctx c = new Ctx();
         c.path = RecentJobs.known(path);
         c.client = new ClientToken(hubName == null || hubName.isEmpty() ? "hub" : hubName, Collections.singleton(ClientToken.ALL_MODELS),
@@ -507,6 +509,10 @@ public final class GatewayApi {
         String noLease = l != null && node() ? l.refused(clock.nowMs()) : null;
         if (noLease != null) return ApiError.UNAUTHORIZED.response(noLease).header("WWW-Authenticate", "Bearer");
         c.limiterKey = c.client.client;
+        if (node() && c.client.hub) { // the hub calls this node over HTTPS (registration mode): it says whose job it is
+            String oo = req.header("x-kinherd-other-owner");
+            c.otherOwner = "0".equals(oo) ? Boolean.FALSE : "1".equals(oo) ? Boolean.TRUE : null;
+        }
         return limited(c, () -> routeAuthenticated(req, c, path, get, post));
     }
 
@@ -588,7 +594,7 @@ public final class GatewayApi {
 
     /** Decodes {@code c.body} (an image) and runs it. */
     private ApiResponse decodeAndInfer(Ctx c, String id, boolean legacy) throws Exception {
-        ApiResponse refused = revocationRefusal(id, false); // every HTTP path: a revoked model never runs
+        ApiResponse refused = revocationRefusal(id, c.otherOwner); // every HTTP path: a revoked model never runs
         if (refused != null) return refused;
         Timings t = new Timings();
         long t0 = Timings.now();

@@ -106,7 +106,7 @@ public final class HubLink {
          */
         default Answer run(String hubName, String model, String contentType, byte[] body, String path) { return run(hubName, model, contentType, body); }
         /** The same, saying whether the job is for another owner (the run frame's {@code "otherOwner"}). */
-        default Answer run(String hubName, String model, String contentType, byte[] body, String path, boolean otherOwner) {
+        default Answer run(String hubName, String model, String contentType, byte[] body, String path, Boolean otherOwner) {
             return run(hubName, model, contentType, body, path);
         }
         /**
@@ -445,8 +445,9 @@ public final class HubLink {
         }
         dev.kinherd.app.sealing.NodeSealing sealing = backend.sealing();
         String hello = NodeProtocol.hello(name, appVersion, reportedModels(), device, backend.direct(), backend.probe(), backend.protections());
-        if (sealing != null) hello = sealing.buyerKeys() == null ? NodeProtocol.withFeatures(hello, NodeProtocol.FEATURE_SEAL_ALIAS)
-                : NodeProtocol.withFeatures(hello, NodeProtocol.FEATURE_SEAL_ALIAS, NodeProtocol.FEATURE_PER_BUYER_KEYS);
+        hello = sealing == null ? NodeProtocol.withFeatures(hello, NodeProtocol.FEATURE_REVOCATIONS)
+                : sealing.buyerKeys() == null ? NodeProtocol.withFeatures(hello, NodeProtocol.FEATURE_SEAL_ALIAS, NodeProtocol.FEATURE_REVOCATIONS)
+                : NodeProtocol.withFeatures(hello, NodeProtocol.FEATURE_SEAL_ALIAS, NodeProtocol.FEATURE_PER_BUYER_KEYS, NodeProtocol.FEATURE_REVOCATIONS);
         s.send(NodeProtocol.withJobKey(hello, sealing == null ? null : sealing.bundle()));
     }
 
@@ -539,7 +540,7 @@ public final class HubLink {
             scheduleHeartbeat();
             scheduleFailback();
         }
-        try { backend.hubContact(true, w.revocations); } catch (RuntimeException ignored) {}
+        if (!w.pending) try { backend.hubContact(true, w.revocations); } catch (RuntimeException ignored) {} // pending: not vouched for yet
         if (approvedNow) try { backend.approved(); } catch (RuntimeException ignored) {}
         if (w.routesOnServing && !w.pending) {
             // the hello withheld the models while paused (the hub's kind was not known yet): this hub may have them

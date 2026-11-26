@@ -128,8 +128,8 @@ public final class TokenStore {
                 try { seen.put(id, first); changed = true; } catch (org.json.JSONException ignored) {}
             }
             long until = e.token.expiresAtMs;
-            if (leaseUntilMs >= 0 && (until == 0 || leaseUntilMs < until)) until = leaseUntilMs;
-            String exp = until == 0 ? "no expiry" : until <= nowMs ? "EXPIRED" : "expires in " + human(until - nowMs);
+            if (leaseUntilMs > 0 && (until == 0 || leaseUntilMs < until)) until = leaseUntilMs;
+            String exp = leaseUntilMs == 0 ? "refused (no hub lease)" : until == 0 ? "no expiry" : until <= nowMs ? "EXPIRED" : "expires in " + human(until - nowMs);
             out.add("Local token " + e.token.client + " (" + id + "): " + human(nowMs - first) + " old, " + exp);
         }
         if (changed && ages != null) {

@@ -34,11 +34,14 @@ public final class Revocations {
     private String hub = "";
     private RevocationList list;
     private long checkedAtMs;
+    private long serial; // the highest serial taken; kept even when the stored list no longer parses
     private boolean hubPublishes;
+    /** Largest serial jump from the held list (docs/REVOCATION.md); without a list any serial is taken. */
+    public static final long MAX_STEP = 1000, CLOCK_SKEW_MS = 5 * 60_000L;
 
     /** What {@link #accept} did. */
     public static final class Outcome {
-        /** The list in force changed (a newer serial): the core must apply it. */
+        /** What the list revokes changed: the core must apply it (a newer serial with the same entries only confirms). */
         public final boolean changed;
         public final String error, log;
         Outcome(boolean changed, String error, String log) { this.changed = changed; this.error = error; this.log = log; }
@@ -66,22 +69,24 @@ public final class Revocations {
             JSONObject o = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
             if (!forHub.equals(o.optString("hub", ""))) return; // another pairing
             hubPublishes = o.optBoolean("hubPublishes", false);
+            serial = o.optLong("serial", 0);
             String text = o.optString("list", "");
             if (!text.isEmpty()) {
                 list = RevocationList.parse(text);
                 checkedAtMs = o.optLong("checkedAtMs", 0);
             }
         } catch (IOException | JSONException | RevocationList.RefusedException e) {
-            hubPublishes = true; // fail closed: the rule applies until the hub sends its list again
+            hubPublishes = true; // fail closed: the rule applies until the hub sends its list again; the serial stays
             list = null;
         }
+        if (list != null) serial = Math.max(serial, list.serial);
     }
 
     /** The hub this store belongs to changed (a new pairing): start over. */
     public synchronized void forHub(String newHub) {
         String h = newHub == null ? "" : newHub;
         if (h.equals(hub)) return;
-        hub = h; list = null; checkedAtMs = 0; hubPublishes = false;
+        hub = h; list = null; checkedAtMs = 0; serial = 0; hubPublishes = false;
         save();
     }
 
@@ -106,22 +111,33 @@ public final class Revocations {
         } catch (RevocationList.RefusedException e) {
             return new Outcome(false, e.code + ": " + e.getMessage(), null);
         }
-        if (list != null && l.serial < list.serial)
-            return new Outcome(false, "stale: serial " + l.serial + ", this device has " + list.serial, null);
+        if (serial > 0 && l.serial > serial + MAX_STEP)
+            return new Outcome(false, "invalid: serial " + l.serial + " jumps more than " + MAX_STEP + " above " + serial, null);
+        if (l.serial < serial)
+            return new Outcome(false, "stale: serial " + l.serial + ", this device has " + serial, null);
         if (list != null && l.serial == list.serial) {
             if (!list.canonical().equals(l.canonical())) return new Outcome(false, "stale: a different list with serial " + l.serial, null);
             checkedAtMs = nowMs; // confirmed
             save();
             return new Outcome(false, null, null);
         }
-        list = l; checkedAtMs = nowMs; hubPublishes = true;
+        boolean same = list != null && entries(list).equals(entries(l));
+        list = l; serial = l.serial; checkedAtMs = nowMs; hubPublishes = true;
         save();
-        return new Outcome(true, null, "revocation list serial " + l.serial + " applied: signed by " + kid + ", " + l.packages.size()
+        return new Outcome(!same, null, "revocation list serial " + l.serial + " applied: signed by " + kid + ", " + l.packages.size()
                 + " package(s), " + l.recipes.size() + " recipe(s), until " + Instant.ofEpochMilli(l.notAfterMs));
     }
 
+    /** The entries of a list, to tell whether a new serial changed anything. */
+    private static String entries(RevocationList l) {
+        StringBuilder b = new StringBuilder();
+        for (RevocationList.Package p : l.packages) b.append('p').append(p.id).append('@').append(p.version).append('#').append(p.manifestSha256).append('\n');
+        for (RevocationList.Recipe r : l.recipes) b.append('r').append(r.id).append('@').append(r.version).append('\n');
+        return b.toString();
+    }
+
     /** Whether the rule applies at all (a list is held, or the hub publishes lists). */
-    public synchronized boolean active() { return list != null || hubPublishes; }
+    public synchronized boolean active() { return list != null || serial > 0 || hubPublishes; }
 
     /** Why jobs for other owners are refused now, or null when they are not. */
     public synchronized String otherOwnersRefused(TrustedPublishers trusted, long nowMs, long maxAgeMs) {
@@ -130,6 +146,7 @@ public final class Revocations {
         try { list.verify(trusted); }
         catch (RevocationList.RefusedException e) { return "revocation list serial " + list.serial + " is not signed by a publisher key this device trusts now"; }
         if (list.expired(nowMs)) return "revocation list serial " + list.serial + " expired at " + Instant.ofEpochMilli(list.notAfterMs);
+        if (checkedAtMs > nowMs + CLOCK_SKEW_MS) return "revocation list serial " + list.serial + " was confirmed in the future (check the clock)";
         long age = nowMs - checkedAtMs, max = maxAgeMs > 0 ? maxAgeMs : DEFAULT_MAX_AGE_MS;
         if (age > max) return "revocation list serial " + list.serial + " not confirmed by the hub for " + Duration.ofMillis(age).toMinutes() / 60 + " h (max age " + max / 3600_000 + " h)";
         return null;
@@ -156,7 +173,8 @@ public final class Revocations {
         if (file == null) return;
         try {
             JSONObject o = new JSONObject().put("hub", hub).put("hubPublishes", hubPublishes);
-            if (list != null) o.put("list", list.canonical()).put("serial", list.serial).put("checkedAtMs", checkedAtMs);
+            o.put("serial", serial);
+            if (list != null) o.put("list", list.canonical()).put("checkedAtMs", checkedAtMs);
             File dir = file.getAbsoluteFile().getParentFile();
             if (dir != null && !dir.isDirectory()) //noinspection ResultOfMethodCallIgnored
                 dir.mkdirs();

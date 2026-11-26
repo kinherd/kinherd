@@ -79,17 +79,18 @@ public class DirectRevocationTest {
     void gate(GatewayApi a) {
         a.revocations((model, version, other) -> {
             if (revs.revoked(model, version, null)) return "model " + model + " is revoked by list serial " + revs.list().serial;
-            String why = other ? revs.otherOwnersRefused(TestKeys.trusted(), now.get(), 24 * H) : null;
+            String why = !Boolean.FALSE.equals(other) ? revs.otherOwnersRefused(TestKeys.trusted(), now.get(), 24 * H) : null;
             return why == null ? null : "jobs of other owners are refused: " + why;
         });
     }
 
     @After public void tearDown() { sched.shutdown(); }
 
-    String ticket(boolean otherOwner) {
+    String ticket(Boolean otherOwner) {
         long iat = now.get() / 1000;
         return TicketVerifierTest.sign("{\"v\":1,\"kid\":\"" + TicketVerifierTest.KID + "\",\"sub\":\"7\",\"cn\":\"app\",\"node\":\"pixel-7-pro\",\"model\":\"clip\","
-                + "\"ver\":\"7\",\"jti\":\"" + String.format("%032x", ++jti) + "\",\"iat\":" + iat + ",\"exp\":" + (iat + 60) + (otherOwner ? ",\"otherOwner\":true" : "") + "}");
+                + "\"ver\":\"7\",\"jti\":\"" + String.format("%032x", ++jti) + "\",\"iat\":" + iat + ",\"exp\":" + (iat + 60)
+                + (otherOwner == null ? "" : ",\"otherOwner\":" + otherOwner) + "}");
     }
 
     ApiResponse direct(String tok) {
@@ -118,6 +119,8 @@ public class DirectRevocationTest {
         assertEquals(503, r.status);
         assertTrue(msg(r), msg(r).contains("jobs of other owners are refused"));
         assertTrue("own ticket still works", direct(ticket(false)).status != 503);
+        assertEquals("a ticket that does not say counts as another owner's", 503, direct(ticket(null)).status);
+        assertEquals(503, api.hubRun("hub", "clip", "image/jpeg", new byte[]{1}, null, null).status);
         assertEquals(503, api.hubRun("hub", "clip", "image/jpeg", new byte[]{1}, null, true).status);
         assertTrue(api.hubRun("hub", "clip", "image/jpeg", new byte[]{1}, null, false).status != 503);
         revs.accept(RevocationListTest.list(TestKeys.SEED, 1, now.get() - H, now.get() + 24 * H, "", ""), TestKeys.trusted(), now.get());
@@ -152,15 +155,36 @@ public class DirectRevocationTest {
         assertTrue(msg(r), msg(r).contains("revoked"));
     }
 
-    @Test public void leaseSurvivesARestart() throws Exception {
+    @Test public void leaseSurvivesARestartWithinItsPairing() throws Exception {
         java.io.File f = java.io.File.createTempFile("lease", ".json");
-        HubLease a = new HubLease(f, 24 * H);
+        HubLease a = new HubLease(f, 24 * H, "hub#1");
         a.confirm(now.get());
-        HubLease b = new HubLease(f, 24 * H);
+        HubLease b = new HubLease(f, 24 * H, "hub#1");
         assertEquals(now.get() + 24 * H, b.untilMs());
+        assertEquals("a new pairing starts without a lease", 0, new HubLease(f, 24 * H, "hub#2").untilMs());
         b.revoke();
-        assertEquals(0, new HubLease(f, 24 * H).untilMs());
+        assertEquals(0, new HubLease(f, 24 * H, "hub#1").untilMs());
+        HubLease c = new HubLease(null, 24 * H, "x");
+        c.confirm(now.get() + 2 * H); // a confirmation in the future (the clock moved back)
+        assertTrue(c.refused(now.get()).contains("future"));
         f.delete();
+    }
+
+    @Test public void httpRegisteredNodeReadsTheHubsOtherOwnerHeader() throws Exception {
+        GatewayApi node = api(Role.NODE, "{\"" + TOKEN + "\":{\"client\":\"hub\",\"hub\":true}}");
+        gate(node);
+        revs.setHubPublishes(); // no list yet: other owners refused
+        java.util.function.Function<String, Integer> run = oo -> {
+            Map<String, String> h = new HashMap<>();
+            h.put("authorization", "Bearer " + TOKEN);
+            h.put("content-type", "image/jpeg");
+            h.put("content-length", "3");
+            if (oo != null) h.put("x-kinherd-other-owner", oo);
+            return node.handle(new ApiRequest("POST", "/v1/models/clip/run", h, IP, new ByteArrayInputStream(new byte[]{1, 2, 3}))).status;
+        };
+        assertEquals(503, (int) run.apply("1"));
+        assertEquals("missing header counts as another owner", 503, (int) run.apply(null));
+        assertTrue(run.apply("0") != 503);
     }
 
     @Test public void standaloneTokensKeepWorkingUntilTheirOwnExpiry() throws Exception {

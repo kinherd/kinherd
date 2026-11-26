@@ -53,6 +53,26 @@ public class RevocationsTest {
         assertTrue(other.accept(list(1, "", ""), trusted, NOW).changed);
     }
 
+    @Test public void serialStepIsCappedAndKeptWhenTheListIsUnreadable() throws Exception {
+        File f = new File(tmp.getRoot(), "revocations.json");
+        Revocations r = new Revocations(f, "h");
+        assertTrue("no list: any serial", r.accept(list(5000, "", ""), trusted, NOW).changed);
+        assertTrue(r.accept(list(1L << 53, "", ""), trusted, NOW).error.startsWith("invalid"));
+        assertTrue(r.accept(list(6001, "", ""), trusted, NOW).error.startsWith("invalid"));
+        Revocations.Outcome same = r.accept(list(6000, "", ""), trusted, NOW);
+        assertNull(same.error);
+        assertFalse("same entries: no reload", same.changed);
+        assertTrue(r.accept(list(6001, "[{\"id\":\"x\",\"version\":\"*\"}]", ""), trusted, NOW).changed);
+        // a stored list that no longer parses keeps its serial
+        String text = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+        org.json.JSONObject o = new org.json.JSONObject(text).put("list", "{broken");
+        Files.write(f.toPath(), o.toString().getBytes(StandardCharsets.UTF_8));
+        Revocations again = new Revocations(f, "h");
+        assertNull(again.list());
+        assertTrue(again.accept(list(6000, "", ""), trusted, NOW).error.startsWith("stale"));
+        assertTrue(again.otherOwnersRefused(trusted, NOW, 24 * H) != null);
+    }
+
     @Test public void maxAgeStopsOtherOwnersOnlyOnceListsArePublished() throws Exception {
         Revocations r = new Revocations(null, "h");
         assertNull("no list, hub silent: no rule", r.otherOwnersRefused(trusted, NOW, 24 * H));
@@ -66,6 +86,7 @@ public class RevocationsTest {
         assertTrue(r.otherOwnersRefused(trusted, NOW + 49 * H, 72 * H).contains("expired"));
         assertTrue(r.otherOwnersRefused(TrustedPublishers.of(TestKeys.OTHER_PUBLIC), NOW, 24 * H).contains("not signed"));
         assertTrue(r.status(trusted, NOW + 25 * H, 24 * H).contains("your own jobs still run"));
+        assertTrue("a confirmation in the future", r.otherOwnersRefused(trusted, NOW - 2 * H, 24 * H).contains("future"));
     }
 
     @Test public void quarantinesWhatTheListNamesAndRevokesItsRecipes() throws Exception {

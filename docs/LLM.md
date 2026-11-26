@@ -216,9 +216,9 @@ outside its own directories, run other programs or reach the network.
   llama.cpp builds that take `--host PATH.sock` do), the node starts it with
   `--host <state>/llama-run-<id>/llama.sock` (a short temporary `kn-llm-*` directory when that path is too long
   for a socket) and talks to it there. llama-server then needs no network at all, and the sandboxes below give it
-  none. The node dials the socket only when it is a socket of yours (not a symlink: llama-server can write that
-  directory) and checks the process at the other end: llama-server's own once it is known, else one of your
-  processes. An older build listens on `127.0.0.1:<port>` as before (see *Limits*). `kinherd-node status` shows
+  none. The node dials the socket only once it knows llama-server's process, only when it is a socket of yours
+  (not a symlink: llama-server can write that directory), through the directory as the node opened it (Linux),
+  and only talks to it when the process at the other end is llama-server's own. An older build listens on `127.0.0.1:<port>` as before (see *Limits*). `kinherd-node status` shows
   the socket as the model's address (`unix:/…/llama.sock`); `kinherd-node gates -llm <id>` finds it, and
   `-url unix:/…/llama.sock` names one.
 - **What llama-server sees.** Read-only: the pinned files (model shards, mmproj, binary, libraries), the node's
@@ -233,21 +233,26 @@ outside its own directories, run other programs or reach the network.
   `/var/lib/…`).
 - **The start helper (Linux).** llama-server starts through `kinherd-node llm-exec -- llama-server …` inside the
   sandbox. The helper sets llama-server's OOM score to 1000 (the kernel kills it first, never the node) and, when
-  the kernel has Landlock, allows executing only llama-server and its ELF interpreter: no shell, no `/usr/bin`
-  program, no file llama-server wrote. Then it executes llama-server (the same process). It says on stderr what it
-  applied; the status shows it. Without Landlock (older kernels, or a kernel built without it) the status lists
+  the kernel has Landlock, limits `execve` to llama-server and its ELF loader: no shell or `/usr/bin` program can be
+  started directly. Programs can still be loaded through the loader (`ld.so FILE`), from `memfd_create` or with
+  `execveat` on an open file; Landlock does not stop that. Then it executes llama-server (the same process). It
+  says on stderr what it applied; the status shows it. Without Landlock (older kernels, or a kernel built without it) the status lists
   the exec allow-list as not applied; `require` does not refuse that alone.
 - **Linux: systemd.** When a systemd user manager of systemd 257 or later answers (`systemctl --user`),
   llama-server runs as the transient user service `kinherd-llm-<id>.service` (`systemd-run --user --pipe
   --wait`), with `PrivateUsers=yes`, `PrivatePIDs=yes` (its own process namespace and `/proc`: it cannot see or
   reach the node's processes), `ProtectSystem=strict`, `ProtectHome=tmpfs` (hides `/home`, `/root`, `/run/user`),
-  `TemporaryFileSystem=` over `/run` (and a real `/var/run`: no D-Bus, systemd, resolved or docker sockets), `/mnt`,
-  `/media`, `/srv`, `/run/media`, `/var/snap`, a `$HOME` outside `/home` and the node's directories,
-  `PrivateDevices=yes` with only the GPU nodes bound in (`/dev/dri`, `/dev/kfd`, `/dev/nvidia*`; `DeviceAllow=`
-  for each), a private `noexec` `/dev/shm` and `/dev/mqueue`, `BindReadOnlyPaths=` for the pinned paths,
+  read-only `TemporaryFileSystem=` over `/run` (no D-Bus, systemd, resolved or docker sockets), all of `/var` (no
+  LXD, incus or other daemon sockets in `/var/lib` or `/var/snap`; the node's state and models there come back
+  through binds), `/mnt`, `/media`, `/srv`, `/run/media`, a `$HOME` outside `/home` and the node's directories,
+  `PrivateDevices=yes` with only the GPU render and compute nodes bound in (`/dev/dri/renderD*`, `/dev/kfd`,
+  `/dev/nvidia*`, not the display nodes `card*`; `DeviceAllow=` for each) and an empty `/dev/pts` (systemd binds
+  the host's terminals there otherwise), a private `noexec` `/dev/shm` and `/dev/mqueue`, `BindReadOnlyPaths=` for the pinned paths,
   `BindPaths=` for its own directories, `NoExecPaths=` on them, `PrivateTmp=yes`, `NoNewPrivileges=yes`,
   `PrivateNetwork=yes` with `RestrictAddressFamilies=AF_UNIX` (unix socket), `SystemCallFilter=@system-service`
-  (refused calls fail with `EPERM`), `SystemCallArchitectures=native`, `LockPersonality=yes`,
+  without `io_uring_*`, `process_vm_readv`/`writev`, `process_madvise`, keyrings, `kcmp` and `pidfd_getfd` (and
+  `memfd_create` for a CPU-only model), with Landlock's calls for the start helper (refused calls fail with
+  `EPERM`), `SystemCallArchitectures=native`, `LockPersonality=yes`,
   `RestrictNamespaces=yes`, `RestrictRealtime=yes`, `RestrictSUIDSGID=yes`, `ProtectKernelTunables=`,
   `ProtectKernelModules=`, `ProtectKernelLogs=`, `ProtectControlGroups=`, `ProtectClock=`, `ProtectHostname=`,
   `ProtectProc=invisible`, `PrivateIPC=yes`, `KeyringMode=private`, `UMask=0077`, nice 19, `SCHED_IDLE`, the idle
@@ -263,11 +268,13 @@ outside its own directories, run other programs or reach the network.
 - **Linux: bubblewrap.** Otherwise, with a root-owned `/usr/bin/bwrap`: new user, PID, IPC, UTS and cgroup
   namespaces, llama-server as the first process of its PID namespace, a new network namespace with the unix
   socket, no new user namespaces inside (`--disable-userns`, bubblewrap 0.8 or later), the node's system call
-  filter (`--seccomp`: `EPERM` for `ptrace`, `process_vm_*`, mounts, `unshare`/`setns`, keyrings, `bpf`,
-  `perf_event_open`, module and kexec calls, `userfaultfd`, `personality` and similar; other architectures are
-  killed), the file system read-only with `/home`, `/root`, `/tmp`, `/var/tmp`, `/run`, `/mnt`, `/media`, `/srv`
-  and the node's directories behind empty tmpfs mounts that are made read-only once its directories are bound, a
-  minimal `/dev` (private `/dev/shm`) with the GPU nodes, the pinned paths read-only, its own directories
+  filter (`--seccomp`: `EPERM` for `ptrace`, `process_vm_*`, `process_madvise`, mounts, `unshare`/`setns`,
+  keyrings, `bpf`, `perf_event_open`, module and kexec calls, `io_uring_*`, `userfaultfd`, `kcmp`, `pidfd_getfd`,
+  `personality` and similar, `memfd_create` for a CPU-only model; `clone` with a `CLONE_NEW*` flag fails with
+  `EPERM` and `clone3` with `ENOSYS`; `socket` only for `AF_UNIX`, plus `AF_INET`/`AF_INET6` for a TCP
+  llama-server; other architectures are killed), the file system read-only with `/home`, `/root`, `/var`, `/tmp`,
+  `/run`, `/mnt`, `/media`, `/srv` and the node's directories behind empty tmpfs mounts that are made read-only once its directories are bound, a
+  minimal `/dev` (private `/dev/shm` and `/dev/pts`) with the GPU render and compute nodes, the pinned paths read-only, its own directories
   writable, no capabilities, `--die-with-parent`. Its writable directories are not `noexec` (bubblewrap cannot do
   that; only Landlock stops programs written there). With a user manager (an older systemd) it runs in the
   transient scope `kinherd-llm-<id>.scope` with its own memory cap and `TasksMax=512`; without one it stays in the
@@ -275,7 +282,8 @@ outside its own directories, run other programs or reach the network.
 - **macOS: sandbox-exec.** llama-server runs under `/usr/bin/sandbox-exec -f <state>/llm-<id>.sb`, a generated
   Seatbelt profile: everything denied except what Apple's `system.sb` allows every process (system frameworks and
   libraries, the dyld cache, basic system services), minus its blanket XPC service lookups and the certificate
-  (`trustd`), analytics and notification services, reading and mapping the pinned paths, their llama.cpp-only
+  (`trustd`), analytics, notification, user and group directory (`opendirectoryd`) and background activity
+  services, reading and mapping the pinned paths, their llama.cpp-only
   directories and Homebrew's `Cellar`, `opt` and `lib` directories (not its `var` or `etc`), writing its own
   directories, the Metal device (`AGXDeviceUserClient`, `IOSurfaceRootUserClient`, the Metal compiler service), and
   listening on its unix socket (or on its localhost port). No outbound network (also not to localhost), no new
@@ -287,8 +295,10 @@ outside its own directories, run other programs or reach the network.
 - **Checked on the running process (Linux).** Right after the start, and before the model counts as loaded, the
   node compares llama-server's namespaces (`/proc/<pid>/ns/{user,mnt,pid,net,ipc,uts}`) with its own, reads its
   flags (`NoNewPrivs` 1, `Seccomp` 2, `CapEff` 0) and its root mount (read-only), checks that its `/dev` holds
-  only the API devices and the GPU nodes (no sound, video, `hidraw`, input or terminal devices), that its
-  `/dev/shm` and `/dev/mqueue` are not the host's, and that the node's key, pin, env, config and identity files,
+  only the API devices and the GPU nodes (no sound, video, `hidraw`, input or terminal devices; checked with a
+  terminal open), that its `/dev/shm` and `/dev/mqueue` are not the host's, that no unix socket other than its own
+  is reachable below `/var`, `/run`, `/tmp`, `/etc`, `/opt`, `/usr/local`, `/srv`, `/mnt`, `/media`, `/home`,
+  `/root` and `/dev` (a bounded walk, 8 levels), and that the node's key, pin, env, config and identity files,
   entries of your home directory and of every hidden directory, `/run/user/<uid>` and `/run`'s system sockets do
   not exist in its mount namespace. The status lists what was confirmed as *(checked)*; what is only configured is
   *(set)*. With `require` every gap the check finds stops llama-server. macOS has no such check: `sandbox-exec`
@@ -302,9 +312,10 @@ outside its own directories, run other programs or reach the network.
   does not. Without a user manager (bubblewrap or no sandbox in a container) llama-server stays in the node's
   cgroup, with a warning. macOS has no memory cap.
 - **Leftovers.** A llama-server that no unit or scope holds (macOS, bubblewrap or no sandbox without a user
-  manager) is recorded in `llm-<id>.run` with its start time (and boot id on Linux); a node that was killed stops it
-  at its next start only when that process still runs the recorded binary with the recorded start time. Units and
-  scopes are stopped by name.
+  manager) is recorded in `llm-<id>.run` with its pid, binary and start time (and boot id on Linux). After a node
+  was killed, the next start stops it only when the recorded binary is the llama-server this start runs (as pinned)
+  and that process still runs it with the recorded start time. Units and scopes are stopped by their own names.
+  The node never stops a process by its name.
 - **How to check.** `kinherd-node status` shows, under each chat model, `sandbox: <kind>, unix socket (mode …,
   checked on the running process)`, an `active:` line and a `not applied:` line for each protection that is not
   in place, with the reason. On Linux with systemd: `systemctl --user status kinherd-llm-<id>` and
@@ -316,10 +327,11 @@ outside its own directories, run other programs or reach the network.
     instead of allowing a list. On macOS everything that is not allowed above is denied.
   - The GPU nodes stay reachable, and GPU drivers are a large attack surface: a kernel or driver exploit is not
     contained.
-  - Landlock limits `execve`, not code llama-server maps into memory itself; its ELF interpreter (`ld.so`) is
-    allowed (the kernel loads it for llama-server), so it can still run a library or a program through `ld.so`.
-    Without Landlock, Linux llama-server can run the programs installed on the system (inside the same sandbox);
-    with bubblewrap also programs it writes into its own directories.
+  - Landlock limits `execve`, not code llama-server maps into memory itself; its ELF loader (`ld.so`) must stay
+    executable (the kernel loads it for llama-server), so a program can still be loaded through `ld.so`, from a
+    `memfd` or with `execveat`. Without Landlock, Linux llama-server can run the programs installed on the system
+    (inside the same sandbox); with bubblewrap also programs it writes into its own directories, which bubblewrap
+    cannot mount `noexec`.
   - Without unix socket support, on Linux the network stays open (`require` refuses this): `IPAddressDeny=`
     needs cgroup BPF, which a systemd user manager cannot attach (it is silently not applied, so the node does
     not set it), and a network namespace would cut the node off from llama-server's port. macOS still allows

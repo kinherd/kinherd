@@ -1523,11 +1523,12 @@ func TestOwnerOnly(t *testing.T) {
 func TestChatOwnerOnly(t *testing.T) {
 	d := t.TempDir()
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
-	s, cancel := startFake(t, Config{ID: "m", Model: model, Sandbox: SandboxOff}, filepath.Join(d, "state", PinFileName))
+	type ownerKey struct{}
+	s, cancel := startFake(t, Config{ID: "m", Model: model, Sandbox: SandboxOff}, filepath.Join(d, "state", PinFileName), func(s *Server) {
+		s.OtherOwner = func(ctx context.Context) (bool, bool) { v, ok := ctx.Value(ownerKey{}).(bool); return v, ok }
+	})
 	defer cancel()
 	waitState(t, s, StateLoaded)
-	type ownerKey struct{}
-	s.OtherOwner = func(ctx context.Context) (bool, bool) { v, ok := ctx.Value(ownerKey{}).(bool); return v, ok }
 	body := []byte(`{"messages":[{"role":"user","content":"hi"}]}`)
 	for _, ctx := range []context.Context{context.WithValue(context.Background(), ownerKey{}, true), context.Background()} {
 		if a := s.Chat(ctx, body, 4, nil); a.Status != 503 || !strings.Contains(string(a.Body), "not available right now") {
@@ -1779,9 +1780,8 @@ func TestHungChecksOwnerOnly(t *testing.T) {
 	}
 	d := t.TempDir()
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
-	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName), fastRecheck)
 	defer cancel()
-	s.PinRecheck = 20 * time.Millisecond
 	waitState(t, s, StateLoaded)
 	time.Sleep(time.Second) // many pin ticks
 	st := s.Status()
@@ -1927,8 +1927,7 @@ func TestFlappingChecks(t *testing.T) {
 	}
 	d := t.TempDir()
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
-	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
-	s.PinRecheck = 20 * time.Millisecond
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName), fastRecheck)
 	waitFor(s, "loaded, shared", func(st Status) bool { return st.State == StateLoaded && st.OwnerOnly == "" })
 	hang.Store(true)
 	waitFor(s, "first hang: owner only", func(st Status) bool { return strings.Contains(st.OwnerOnly, "do not answer") })
@@ -1942,11 +1941,237 @@ func TestFlappingChecks(t *testing.T) {
 	hang.Store(false)
 	cancel()
 
-	s, cancel = startFake(t, Config{ID: "m", Model: model, Sandbox: SandboxRequire}, filepath.Join(d, "state", PinFileName))
+	s, cancel = startFake(t, Config{ID: "m", Model: model, Sandbox: SandboxRequire}, filepath.Join(d, "state", PinFileName), fastRecheck)
 	defer cancel()
-	s.PinRecheck = 20 * time.Millisecond
 	waitFor(s, "require loaded", func(st Status) bool { return st.State == StateLoaded })
 	hang.Store(true)
 	defer hang.Store(false)
 	waitFor(s, "require: a hang stops it", func(st Status) bool { return st.State == StateError && strings.Contains(st.Error, "do not answer") })
+}
+
+// Preparing a start (hashing the pinned files) has a deadline that grows with the files' size, capped: a hung
+// model file system refuses the start instead of keeping the model "loading".
+func TestPrepareDeadline(t *testing.T) {
+	oldBase, oldRate, oldCap, oldHook := hashBase, hashRate, hashCap, prepareHook
+	defer func() { hashBase, hashRate, hashCap, prepareHook = oldBase, oldRate, oldCap, oldHook }()
+	if hashBudget(0) != hashBase || hashBudget(1<<40) != hashCap || hashBudget(200<<20) != hashBase+10*time.Second {
+		t.Fatalf("budget %s %s %s", hashBudget(0), hashBudget(1<<40), hashBudget(200<<20))
+	}
+	hang := make(chan struct{})
+	defer close(hang)
+	hashBase, prepareHook = 200*time.Millisecond, func() { <-hang }
+	d := t.TempDir()
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
+	defer cancel()
+	waitState(t, s, StateError)
+	if st := s.Status(); !strings.Contains(st.Error, "checking llama-server's files did not finish within") {
+		t.Fatalf("%+v", st)
+	}
+}
+
+// A flapping check without a sandbox check of its own (macOS) flags and unflags its gap; the lists never grow.
+func TestFlappingGapsDoNotGrow(t *testing.T) {
+	oldTimeout, oldGrace, oldHook := checkTimeout, noAnswerGrace, pinCheckHook
+	defer func() { checkTimeout, noAnswerGrace, pinCheckHook = oldTimeout, oldGrace, oldHook }()
+	macLike(t)
+	checkTimeout, noAnswerGrace = 10*time.Millisecond, 10*time.Millisecond
+	var hang atomic.Bool
+	pinCheckHook = func() {
+		for hang.Load() {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	count := func(st Status) int {
+		if st.Sandbox == nil {
+			return 0
+		}
+		n := 0
+		for _, l := range [][]string{st.Sandbox.Failed, st.Sandbox.Missing} {
+			for _, m := range l {
+				if strings.Contains(m, "do not answer") {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	d := t.TempDir()
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName), fastRecheck)
+	defer cancel()
+	waitState(t, s, StateLoaded)
+	for round := 0; round < 4; round++ {
+		hang.Store(true)
+		waitFor(t, s, "hang", func(st Status) bool { return count(st) > 0 })
+		time.Sleep(100 * time.Millisecond) // pin ticks while it hangs
+		if n := count(s.Status()); n != 2 {
+			t.Fatalf("round %d: the gap is listed %d times: %+v", round, n, s.Status().Sandbox)
+		}
+		hang.Store(false)
+		waitFor(t, s, "recovered", func(st Status) bool { return count(st) == 0 })
+	}
+}
+
+// macLike makes the started llama-server look like macOS's: sandbox-exec, no check of the running sandbox (on
+// Linux the model then stays owner-only as not checked; the tests look at the gaps).
+func macLike(t *testing.T) {
+	oldStart, oldChecks := startSandbox, checksRunning
+	t.Cleanup(func() { startSandbox, checksRunning = oldStart, oldChecks })
+	checksRunning = func(*sandboxed) bool { return false }
+	startSandbox = func(s *Server, ctx context.Context, p sandboxPlan, env []string, base string) (*sandboxed, error) {
+		sb, err := fakeSandbox(s, ctx, p, env, base)
+		sb.status.Kind = KindSandboxExec
+		return sb, err
+	}
+}
+
+// waitFor waits until ok holds for s's status.
+func waitFor(t *testing.T, s *Server, what string, ok func(Status) bool) {
+	t.Helper()
+	for i := 0; i < 400; i++ {
+		if ok(s.Status()) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%s: %+v", what, s.Status())
+}
+
+// A check that cannot list the mapped files after the model loaded is a gap: "auto" serves the owner only (until a
+// check lists them again), "require" stops the model.
+func TestUnlistedMappedFilesGap(t *testing.T) {
+	old := mappedFiles
+	defer func() { mappedFiles = old }()
+	var fail atomic.Bool
+	mappedFiles = func(context.Context, int) ([]mapping, error) {
+		if fail.Load() {
+			return nil, errNoMaps
+		}
+		return nil, nil
+	}
+	d := t.TempDir()
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	macLike(t)
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName), fastRecheck)
+	unlisted := func(st Status) bool {
+		return st.Sandbox != nil && slices.ContainsFunc(st.Sandbox.Failed, func(f string) bool { return strings.Contains(f, "could not be listed") })
+	}
+	waitFor(t, s, "auto: loaded", func(st Status) bool { return st.State == StateLoaded && !unlisted(st) })
+	fail.Store(true)
+	waitFor(t, s, "auto: owner only", func(st Status) bool { return strings.Contains(st.OwnerOnly, "could not be listed") })
+	if st := s.Status(); st.State != StateLoaded || st.Restarts != 0 {
+		t.Fatalf("auto stopped: %+v", st)
+	}
+	fail.Store(false)
+	waitFor(t, s, "auto: listed again", func(st Status) bool { return !unlisted(st) })
+	cancel()
+
+	s, cancel = startFake(t, Config{ID: "m", Model: model, Sandbox: SandboxRequire}, filepath.Join(d, "state", PinFileName), fastRecheck)
+	defer cancel()
+	waitState(t, s, StateLoaded)
+	fail.Store(true)
+	waitFor(t, s, "require: stopped", func(st Status) bool {
+		return st.State == StateError && strings.Contains(st.Error, "could not be listed")
+	})
+}
+
+// A check that does not answer is flagged on its own timer, not only at the next pin check.
+func TestStuckCheckFlaggedOnTime(t *testing.T) {
+	oldTimeout, oldGrace, oldHook := checkTimeout, noAnswerGrace, pinCheckHook
+	defer func() { checkTimeout, noAnswerGrace, pinCheckHook = oldTimeout, oldGrace, oldHook }()
+	macLike(t)
+	checkTimeout, noAnswerGrace = 20*time.Millisecond, 20*time.Millisecond
+	hang := make(chan struct{})
+	pinCheckHook = func() { <-hang }
+	d := t.TempDir()
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName), func(s *Server) { s.PinRecheck = time.Hour })
+	defer cancel()
+	defer close(hang) // before the stop: Run then waits for the check, and the hooks are restored after it
+	waitFor(t, s, "flagged without a pin tick", func(st Status) bool { return strings.Contains(st.OwnerOnly, "do not answer") })
+}
+
+// Only the check that set the pending mark clears it: a late earlier check never clears a later one's.
+func TestCheckMarkOwnership(t *testing.T) {
+	s := New(Config{ID: "m"}, quiet())
+	a, ok := s.claimCheck()
+	if !ok {
+		t.Fatal("first claim refused")
+	}
+	if _, ok := s.claimCheck(); ok {
+		t.Fatal("a second check started while one is pending")
+	}
+	s.releaseCheck(a)
+	b, ok := s.claimCheck()
+	if !ok {
+		t.Fatal("claim after release refused")
+	}
+	s.releaseCheck(a) // a late answer of the earlier check
+	if _, ok := s.claimCheck(); ok {
+		t.Fatal("a late earlier check cleared the later one's mark")
+	}
+	s.releaseCheck(b)
+}
+
+// A preparation that a later start superseded neither makes nor removes the later start's files.
+func TestSupersededPrepare(t *testing.T) {
+	c, bin, pf := pinFixture(t)
+	c.MMProj = ""
+	c.Binary, c.BinarySHA256, c.LibrarySHA256 = bin, digest("binary"), libsOf()
+	if err := os.Chmod(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := New(c, quiet())
+	s.PinFile = pf
+	old := s.prepGen.Add(1)
+	l1, err := s.prepare(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l2, err := s.prepare(s.prepGen.Add(1)) // a later start
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l2.clean()
+	marker := writeFile(t, filepath.Join(l2.write[0], "mine"), "x")
+	kf := KeyFile(filepath.Dir(pf), c.ID)
+	l1.clean() // the earlier start's late cleanup
+	if b, err := os.ReadFile(kf); err != nil || strings.TrimSpace(string(b)) != l2.key {
+		t.Fatalf("the later start's key file: %q %v", b, err)
+	}
+	if _, err := s.prepare(old); err == nil { // the earlier preparation finishing late
+		t.Fatal("a superseded preparation went on")
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("a superseded preparation removed the later start's files: %v", err)
+	}
+	l2.clean()
+	if _, err := os.Stat(kf); !os.IsNotExist(err) {
+		t.Fatalf("the current start's cleanup left its key file: %v", err)
+	}
+}
+
+// A pause during a hung preparation stops it also after an earlier pause and resume.
+func TestPauseAfterResumeStopsPrepare(t *testing.T) {
+	oldHook := prepareHook
+	defer func() { prepareHook = oldHook }()
+	hang := make(chan struct{})
+	defer close(hang)
+	entered := make(chan struct{}, 4)
+	prepareHook = func() { entered <- struct{}{}; <-hang }
+	d := t.TempDir()
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
+	defer cancel()
+	<-entered
+	s.mu.Lock() // a pause and resume the watcher sees as one change, the model active again
+	s.active = false
+	close(s.changed)
+	s.active = true
+	s.changed = make(chan struct{})
+	s.mu.Unlock()
+	time.Sleep(50 * time.Millisecond)
+	s.SetActive(false)
+	waitState(t, s, StateUnloaded)
 }

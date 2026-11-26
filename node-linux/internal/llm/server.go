@@ -80,12 +80,18 @@ type Server struct {
 	helper    bool     // llama-server runs through the start helper
 	leftover  string   // a previous node's llama-server that still runs and is not stopped (stopLeftover)
 	gen       int      // the engine generation: one per start of llama-server
-	// checkPending: a sandbox check of this model has not returned yet (it may be stuck on a hung file system);
-	// while it is set no new sandbox check starts, for any engine of this model. pendingWarned: the log said so
-	// once for that check.
-	checkPending, pendingWarned atomic.Bool
-	landlock                    string // what the start helper reported about Landlock (LandlockYes/LandlockNo line)
-	sbox                        *SandboxStatus
+	// checkOwner is the id of a sandbox check of this model that has not returned yet (0: none; it may be stuck on
+	// a hung file system); while it is set no new sandbox check starts, for any engine of this model, and only that
+	// check clears it. checkSeq numbers the checks. pendingWarned: the log said so once for that check.
+	checkOwner, checkSeq atomic.Int64
+	pendingWarned        atomic.Bool
+	// prepGen numbers the starts' preparations; prepMu is held while one makes or removes its files (the fixed paths
+	// in the state directory): a preparation given up on (a pause, a hung file system) that finishes after a later
+	// start began neither makes nor removes them.
+	prepGen  atomic.Int64
+	prepMu   sync.Mutex
+	landlock string // what the start helper reported about Landlock (LandlockYes/LandlockNo line)
+	sbox     *SandboxStatus
 }
 
 // pinCheckHook runs before the running pin checks; tests make it hang. noAnswerGrace is added to twice the check
@@ -95,8 +101,40 @@ var (
 	noAnswerGrace = 90 * time.Second
 )
 
-// planHook runs at the start of planning; tests make it hang.
-var planHook func()
+// planHook runs at the start of planning, prepareHook at the start of preparing; tests make them hang.
+var planHook, prepareHook func()
+
+// The deadline of preparing a start (hashing the pinned files): hashBase plus a second per hashRate bytes of the
+// model, mmproj, draft and binary, at most hashCap. A hung file system refuses the start rather than keep the
+// model "loading"; tests shorten them.
+var (
+	hashBase       = 60 * time.Second
+	hashRate int64 = 20 << 20
+	hashCap        = 2 * time.Hour
+)
+
+// hashBudget is the deadline of preparing a start whose pinned files have size bytes.
+func hashBudget(size int64) time.Duration {
+	return min(hashBase+time.Duration(size/hashRate)*time.Second, hashCap)
+}
+
+// pinnedSize is the size of the large files a start hashes (missing ones count 0: prepare reports them).
+func (s *Server) pinnedSize() int64 {
+	files := append(ModelFiles(s.Model), s.MMProj, s.Draft)
+	if bin, err := s.ResolveBinary(); err == nil {
+		files = append(files, bin)
+	}
+	var n int64
+	for _, f := range files {
+		if f == "" {
+			continue
+		}
+		if fi, err := os.Stat(f); err == nil && fi.Mode().IsRegular() {
+			n += fi.Size()
+		}
+	}
+	return n
+}
 
 // planTimeout bounds the file system calls of planning one start's sandbox; tests shorten it.
 var planTimeout = 60 * time.Second
@@ -153,6 +191,15 @@ func fsStep(ctx context.Context, limit time.Duration, what string, f func() erro
 
 // checkTimeout bounds one check of the running sandbox (a timeout is a gap); tests shorten it.
 var checkTimeout = 60 * time.Second
+
+// claimCheck marks a sandbox check of this model as running; false when one is still pending (it may be stuck).
+func (s *Server) claimCheck() (int64, bool) {
+	id := s.checkSeq.Add(1)
+	return id, s.checkOwner.CompareAndSwap(0, id)
+}
+
+// releaseCheck clears the mark of check id once it returned: only its own, never a later check's.
+func (s *Server) releaseCheck(id int64) { s.checkOwner.CompareAndSwap(id, 0) }
 
 // engineGen is the context key of the engine generation a request was admitted for.
 type engineGen struct{}
@@ -465,8 +512,18 @@ const maxSocketPath = 100
 
 // prepare checks everything before a start: no system llama.cpp config file (it would apply options the args
 // allowlist never saw), the pins, empty node-owned config and data directories for llama-server (where it would
-// look for a user config file, Vulkan layers and similar), and a new API key.
-func (s *Server) prepare() (*launch, error) {
+// look for a user config file, Vulkan layers and similar), and a new API key. my is this start's preparation
+// (prepGen): once a later start began, it changes nothing any more, and its clean removes only its own
+// temporary directories, never the later start's files at the same paths.
+func (s *Server) prepare(my int64) (*launch, error) {
+	current := func() bool { return s.prepGen.Load() == my }
+	setIfCurrent := func(f func()) {
+		s.set(func() {
+			if current() {
+				f()
+			}
+		})
+	}
 	bin, err := s.ResolveBinary()
 	if err != nil {
 		return nil, err
@@ -475,14 +532,33 @@ func (s *Server) prepare() (*launch, error) {
 		return nil, refused("%s exists: llama-server would read options from it that the node does not check; "+
 			"remove it to serve chat models (docs/LLM.md)", systemConfigINI)
 	}
-	s.set(func() { s.state, s.err = StateLoading, "" })
+	setIfCurrent(func() { s.state, s.err = StateLoading, "" })
 	pins, watch, warns, err := Verify(s.Config, bin, s.PinFile, s.Log)
-	s.set(func() { s.warns = warns })
+	setIfCurrent(func() { s.warns = warns })
 	if err != nil {
 		return nil, err
 	}
+	// from here on the files at fixed paths: only while this is the latest start
+	s.prepMu.Lock()
+	defer s.prepMu.Unlock()
+	if !current() {
+		return nil, errors.New("a later start of llama-server began meanwhile")
+	}
 	s.set(func() { s.pins = &pins })
-	l := &launch{watch: watch, clean: func() {}}
+	l := &launch{watch: watch}
+	var shared []func() // removes what this start made at fixed paths
+	var own []string    // its temporary directories (unique names)
+	cleanUp := func() { // with prepMu held
+		if current() {
+			for _, f := range slices.Backward(shared) {
+				f()
+			}
+		}
+		for _, d := range own {
+			os.RemoveAll(d)
+		}
+	}
+	fail := func(err error) (*launch, error) { cleanUp(); return nil, err }
 	var base string
 	if s.PinFile != "" {
 		base = filepath.Dir(s.PinFile)
@@ -490,14 +566,12 @@ func (s *Server) prepare() (*launch, error) {
 		if base, err = os.MkdirTemp("", "llama-server-"); err != nil {
 			return nil, err
 		}
-		tmp := base
-		l.clean = func() { os.RemoveAll(tmp) }
+		own = append(own, base)
 	}
 	pinnedBin, _, _, _ := RealFiles(watch)
 	leftover := stopLeftover(base, s.ID, pinnedBin) // a llama-server a killed node left behind, if it runs this pinned binary
 	s.set(func() { s.leftover = leftover })
-	prevClean := l.clean
-	l.clean = func() { prevClean(); os.Remove(runFile(base, s.ID)) }
+	shared = append(shared, func() { os.Remove(runFile(base, s.ID)) })
 	fresh := func(name string) (string, error) {
 		d := filepath.Join(base, name)
 		if err := os.RemoveAll(d); err != nil {
@@ -510,18 +584,15 @@ func (s *Server) prepare() (*launch, error) {
 	}
 	cfgDir, err := fresh("llama-config-" + s.ID) // one per model: engines never share writable directories
 	if err != nil {
-		l.clean()
-		return nil, err
+		return fail(err)
 	}
 	dataDir, err := fresh("llama-data-" + s.ID)
 	if err != nil {
-		l.clean()
-		return nil, err
+		return fail(err)
 	}
 	runDir, err := fresh("llama-run-" + s.ID)
 	if err != nil {
-		l.clean()
-		return nil, err
+		return fail(err)
 	}
 	l.base, l.write = base, []string{cfgDir, dataDir, runDir}
 	var k [32]byte
@@ -529,11 +600,10 @@ func (s *Server) prepare() (*launch, error) {
 	l.key = hex.EncodeToString(k[:])
 	if s.PinFile != "" {
 		kf := KeyFile(base, s.ID)
+		shared = append(shared, func() { os.Remove(kf) })
 		if err := WritePrivate(kf, []byte(l.key+"\n")); err != nil {
-			return nil, fmt.Errorf("saving the llama-server API key: %w", err)
+			return fail(fmt.Errorf("saving the llama-server API key: %w", err))
 		}
-		withKey := l.clean
-		l.clean = func() { withKey(); os.Remove(kf) }
 	}
 	l.env = append(childEnv(os.Environ()), "XDG_CONFIG_HOME="+cfgDir, "XDG_DATA_HOME="+dataDir, "XDG_DATA_DIRS=/usr/share",
 		"VK_LOADER_LAYERS_DISABLE=~implicit~", "CUDA_CACHE_DISABLE=1", "LLAMA_API_KEY="+l.key)
@@ -543,8 +613,7 @@ func (s *Server) prepare() (*launch, error) {
 	c := s.Config
 	l.bin, c.Model, c.MMProj, c.Draft = RealFiles(watch)
 	if l.bin == "" || c.Model == "" {
-		l.clean()
-		return nil, errors.New("internal: the checked files are missing") // cannot happen: Verify lists them
+		return fail(errors.New("internal: the checked files are missing")) // cannot happen: Verify lists them
 	}
 	l.args = c.args(0)
 	if socketCapable(l.bin) { // listen on a unix socket in llama-server's own directory: no network needed
@@ -552,18 +621,17 @@ func (s *Server) prepare() (*launch, error) {
 		if len(l.sock) > maxSocketPath {
 			short, err := os.MkdirTemp("", "kn-llm-")
 			if err == nil {
+				own = append(own, short)
 				short, err = filepath.EvalSymlinks(short)
 			}
 			if err != nil {
-				l.clean()
-				return nil, err
+				return fail(err)
 			}
-			prev := l.clean
-			l.clean = func() { prev(); os.RemoveAll(short) }
 			l.sock, l.tmp = filepath.Join(short, "llama.sock"), short
 			l.write = append(l.write, short)
 		}
 	}
+	l.clean = func() { s.prepMu.Lock(); defer s.prepMu.Unlock(); cleanUp() }
 	return l, nil
 }
 
@@ -574,21 +642,38 @@ func (s *Server) process(ctx context.Context) error {
 	// the start's file system steps end when the node stops or the model is paused
 	stepCtx, stepStop := context.WithCancel(ctx)
 	defer stepStop()
-	if _, changed := s.watch(); true {
-		go func() {
+	go func() { // every pause, not only the first change (a pause and resume, then a pause)
+		for {
+			active, changed := s.watch()
+			if !active {
+				stepStop()
+				return
+			}
 			select {
 			case <-changed:
-				if active, _ := s.watch(); !active {
-					stepStop()
-				}
 			case <-stepCtx.Done():
+				return
 			}
-		}()
+		}
+	}()
+	my := s.prepGen.Add(1) // a preparation of an earlier start that is still running changes nothing from now
+	var size int64
+	finished, err := fsStep(stepCtx, planTimeout, "reading the size of llama-server's files", func() error { size = s.pinnedSize(); return nil }, nil)
+	if !finished || err != nil {
+		return err
 	}
 	var l *launch // read here only when the step finished (fsStep's done)
-	finished, err := fsStep(stepCtx, 0, "checking llama-server's files", func() (err error) { l, err = s.prepare(); return err }, func() {
+	budget := hashBudget(size)
+	prepHook := prepareHook // read here, not in the step's goroutine, which may outlive this start
+	finished, err = fsStep(stepCtx, budget, "checking llama-server's files", func() (err error) {
+		if prepHook != nil {
+			prepHook()
+		}
+		l, err = s.prepare(my)
+		return err
+	}, func() {
 		if l != nil {
-			l.clean() // a prepare that finished after the node gave up on it
+			l.clean() // a prepare that finished after the node gave up on it: removes only what is still its own
 		}
 	})
 	if !finished || err != nil {
@@ -745,7 +830,8 @@ func (s *Server) process(ctx context.Context) error {
 	s.mu.Unlock()
 	checkOnce := func(pid int) error {
 		type result struct{ ok, bad, failed []string }
-		if s.checkPending.Load() { // at most one stuck check per model for the node's life: no second one meanwhile
+		id, claimed := s.claimCheck()
+		if !claimed { // at most one stuck check per model for the node's life: no second one meanwhile
 			m := "the previous check of the running sandbox is still pending (a hung file system?)"
 			if s.pendingWarned.CompareAndSwap(false, true) { // once per stuck check, not every recheck
 				s.Log.Warn("sandbox check skipped: the previous one is still pending", "hint", "a hung file system")
@@ -763,7 +849,6 @@ func (s *Server) process(ctx context.Context) error {
 			return nil
 		}
 		res := make(chan result, 1)
-		s.checkPending.Store(true)
 		s.pendingWarned.Store(false)
 		// a hung file system (NFS, FUSE) must not stop the checks: a deadline; a late answer only fills res (buffered),
 		// which nothing reads any more, so this goroutine is not waited for
@@ -771,7 +856,7 @@ func (s *Server) process(ctx context.Context) error {
 		go func() {
 			ok, bad, failed := verify(pid, sb.status, plan, hiddenProbes([]string{s.PinFile, KeyFile(l.base, s.ID),
 				filepath.Join(l.base, "llm-"+s.ID+".env")}, s.NodeDirs, plan))
-			s.checkPending.Store(false)
+			s.releaseCheck(id)
 			res <- result{ok, bad, failed}
 		}()
 		var ok, bad, failed []string
@@ -839,14 +924,42 @@ func (s *Server) process(ctx context.Context) error {
 
 	// The running checks (pinned files, plugin directories, mapped files) run off this loop, so pausing, stopping
 	// and health checks never wait for them. The first one, once the model has loaded, must succeed before the
-	// model counts as loaded; a later one that cannot list the mapped files is a warning.
+	// model counts as loaded; a later one that cannot list the mapped files is a gap (owner only; "require" stops
+	// the model), as is one that does not answer within stuckAfter.
 	checkDone := make(chan error, 1)
-	checking, checkStarted, noAnswer := false, time.Time{}, false
+	checking, noAnswer := false, false
+	var stuck <-chan time.Time // fires when the running check is late (stuckAfter)
+	var stuckT *time.Timer
+	defer func() {
+		if stuckT != nil {
+			stuckT.Stop()
+		}
+	}()
+	// gap puts m into the status's gaps once (on) or takes it out (off): a check that flaps does not grow the lists
+	gap := func(m string, on bool) {
+		s.set(func() {
+			if s.gen != myGen || s.sbox == nil {
+				return
+			}
+			c := *s.sbox
+			c.Failed = slices.DeleteFunc(slices.Clone(c.Failed), func(f string) bool { return f == m })
+			c.Missing = slices.DeleteFunc(slices.Clone(c.Missing), func(f string) bool { return f == m })
+			if on {
+				c.Failed, c.Missing = append(c.Failed, m), append([]string{m}, c.Missing...)
+			}
+			s.sbox = &c
+		})
+	}
+	const noAnswerMsg = "the running checks of llama-server do not answer (a hung file system?)"
+	const unlistedMsg = "the files llama-server loaded could not be listed"
 	startCheck := func() {
 		if checking {
 			return
 		}
-		checking, checkStarted = true, time.Now()
+		checking = true
+		stuckT = time.NewTimer(2*checkTimeout + noAnswerGrace)
+		stuck = stuckT.C
+		hook := pinCheckHook // read here: the goroutine may outlive this start
 		checks.Add(1)
 		go func() {
 			defer checks.Done()
@@ -874,8 +987,8 @@ func (s *Server) process(ctx context.Context) error {
 					return
 				}
 			}
-			if pinCheckHook != nil {
-				pinCheckHook()
+			if hook != nil {
+				hook()
 			}
 			err := Changed(watch)
 			if err == nil {
@@ -906,30 +1019,30 @@ func (s *Server) process(ctx context.Context) error {
 	for {
 		_, changed := s.watch()
 		select {
-		case <-pinT.C:
-			if checking && time.Since(checkStarted) > 2*checkTimeout+noAnswerGrace && !noAnswer { // this check never answered
-				noAnswer = true // owner only from now (no restart: a hung file system would loop)
-				m := "the running checks of llama-server do not answer (a hung file system?)"
-				s.Log.Warn(m)
-				s.set(func() {
-					if s.gen == myGen && s.sbox != nil {
-						c := *s.sbox
-						c.Failed, c.Missing = append(slices.Clone(c.Failed), m), append([]string{m}, c.Missing...)
-						s.sbox = &c
-					}
-				})
+		case <-stuck: // this check did not answer in time (checked on its own timer, not at the next pin tick)
+			stuck = nil
+			if !noAnswer {
+				noAnswer = true // owner only until it answers (no restart: a hung file system would loop)
+				s.Log.Warn(noAnswerMsg)
+				gap(noAnswerMsg, true)
 				if s.sandboxMode() == SandboxRequire {
-					err := refused("llm %s: sandbox \"require\", but %s", s.ID, m)
+					err := refused("llm %s: sandbox \"require\", but %s", s.ID, noAnswerMsg)
 					s.set(func() { s.state, s.err = StateError, err.Error() }) // at once: process waits for the stuck check a while
 					halt()
 					return err
 				}
 			}
+		case <-pinT.C:
 			if loaded {
 				startCheck()
 			}
 		case err := <-checkDone:
-			checking, noAnswer = false, false // the next check that does not answer is flagged again
+			checking, noAnswer, stuck = false, false, nil // the next check that does not answer is flagged again
+			stuckT.Stop()
+			gap(noAnswerMsg, false)
+			if err == nil {
+				gap(unlistedMsg, false) // listed again: the next check decides
+			}
 			var re *RefusedError
 			var rs *restartError
 			switch {
@@ -939,9 +1052,14 @@ func (s *Server) process(ctx context.Context) error {
 			case err != nil && !loaded: // fail closed: what llama-server loaded is unknown
 				halt()
 				return refused("cannot check the files llama-server loaded (%v); stopped it. Restart the node to try again", err)
-			case err != nil:
+			case err != nil: // a gap like the sandbox check's: owner only, "require" stops the model
 				s.Log.Warn("cannot check the files llama-server loaded", "err", err)
 				s.addRunWarn("cannot check the files llama-server loaded: " + err.Error())
+				gap(unlistedMsg, true)
+				if s.sandboxMode() == SandboxRequire {
+					halt()
+					return refused("llm %s: sandbox \"require\", but %s (%v); stopped it", s.ID, unlistedMsg, err)
+				}
 			case !loaded:
 				loaded = true
 				s.set(func() { s.state = StateLoaded })

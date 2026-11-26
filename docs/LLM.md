@@ -142,6 +142,11 @@ The node checks the files llama-server runs before it starts it. A swapped file 
   change it.
 - **Fast restarts.** The pin file keeps each file's size, modification time, change time, device and inode. A
   first-use pinned file that has not changed is not hashed again; a changed one is.
+- **Deadline.** Checking the files before a start (the hashing included) has a deadline: 60 s plus one second
+  per 20 MiB of the model, mmproj, draft and binary, at most 2 hours (a 40 GB model gets about 33 minutes). A
+  hung file system that does not finish in time refuses that start until the node restarts instead of keeping
+  the model "loading"; a pause or a node stop never waits for it. A check given up on that finishes later
+  changes none of a newer start's files.
 - **Before the start.** Right before it starts llama-server, the node compares the files and the scanned
   directories again: a new llama.cpp library or `.metallib` in one of them, or a changed one, stops the start.
   Every directory named in `libggml` that exists is scanned and watched (also an empty one). Directories it
@@ -157,7 +162,10 @@ The node checks the files llama-server runs before it starts it. A swapped file 
 - **The first check must succeed.** The model counts as loaded only after the first check has passed. If the node
   cannot list the mapped files then (no `vmmap`, a timeout, `/proc` not readable), it stops llama-server with an
   error until the node restarts. A later check that cannot list them adds a warning to `kinherd-node status`
-  each time. The mapped-file check is best effort: it shows what llama-server loaded, it does not contain it.
+  each time and is a gap like the sandbox check's: with `sandbox` `require` it stops the model until the node
+  restarts, otherwise the model serves its owner only until a check lists them again. A running check that does
+  not answer within 210 s (twice the 60 s check deadline and a grace of 90 s) is a gap too, flagged when that
+  time is up and cleared once it answers. The mapped-file check is best effort: it shows what llama-server loaded, it does not contain it.
 - **Permissions.** The node refuses a file, or a directory above it (also above the path through its symlinks),
   that belongs to another user than you or root, or that others may write. A root-owned sticky directory such as
   `/tmp` is accepted. Group-writable is handled by what the file is:

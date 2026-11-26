@@ -353,7 +353,11 @@ func TestPinNowAndShards(t *testing.T) {
 	}
 }
 
-func startFake(t *testing.T, c Config, pf string) (*Server, context.CancelFunc) {
+// fastRecheck makes the running checks repeat every 20 ms.
+func fastRecheck(s *Server) { s.PinRecheck = 20 * time.Millisecond }
+
+// startFake starts a Server for c with the fake llama-server; opts set its fields before Run starts (no race).
+func startFake(t *testing.T, c Config, pf string, opts ...func(*Server)) (*Server, context.CancelFunc) {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
@@ -364,6 +368,9 @@ func startFake(t *testing.T, c Config, pf string) (*Server, context.CancelFunc) 
 	s.OtherOwner = ownJobs // the tests' requests are the owner's
 	s.PinFile = pf
 	s.LoadPoll, s.MaxBackoff = 10*time.Millisecond, 10*time.Millisecond
+	for _, o := range opts {
+		o(s)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.SetActive(true)
 	done := make(chan struct{})
@@ -405,8 +412,7 @@ func TestServerSurface(t *testing.T) {
 	t.Setenv("LD_PRELOAD", "/x.so")
 	t.Setenv("GGML_BACKEND_PATH", "/x.so")
 	t.Setenv("CUDA_VISIBLE_DEVICES", "1")
-	s, cancel := startFake(t, Config{ID: "m", Model: model}, pf)
-	s.PinRecheck = 20 * time.Millisecond
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, pf, fastRecheck)
 	defer cancel()
 	waitState(t, s, StateLoaded)
 	st := s.Status()
@@ -496,8 +502,7 @@ func TestServerSymlinksAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	pf := filepath.Join(d, "state", PinFileName)
-	s, cancel := startFake(t, Config{ID: "m", Model: link}, pf)
-	s.PinRecheck = 20 * time.Millisecond
+	s, cancel := startFake(t, Config{ID: "m", Model: link}, pf, fastRecheck)
 	defer cancel()
 	waitState(t, s, StateLoaded)
 	res, err := fakeGet(s, "/env")
@@ -730,8 +735,7 @@ func TestServerMappedCheckFailClosed(t *testing.T) {
 		}
 		return nil, nil
 	}
-	s2, cancel2 := startFake(t, Config{ID: "m2", Model: model}, filepath.Join(d, "state", PinFileName))
-	s2.PinRecheck = 20 * time.Millisecond
+	s2, cancel2 := startFake(t, Config{ID: "m2", Model: model}, filepath.Join(d, "state", PinFileName), fastRecheck)
 	defer cancel2()
 	waitState(t, s2, StateLoaded)
 	for i := 0; i < 300 && len(s2.Status().Warnings) < 2; i++ {

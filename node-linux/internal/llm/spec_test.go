@@ -155,7 +155,7 @@ func TestEnvInLaunch(t *testing.T) {
 	t.Setenv("GGML_METAL_SSM_CONV_ROWS", "1") // from the node's environment: never passed on
 	s := New(c, quiet())
 	s.PinFile = pf
-	l, err := s.prepare()
+	l, err := s.prepare(s.prepGen.Add(1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestDraftPins(t *testing.T) {
 	}
 	s := New(c, quiet())
 	s.PinFile = pf
-	l, err := s.prepare()
+	l, err := s.prepare(s.prepGen.Add(1))
 	if err != nil {
 		t.Fatal(err)
 	}

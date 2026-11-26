@@ -75,6 +75,9 @@ type Facts struct {
 	ABI          []string `json:"abi,omitempty"`
 	OSVersion    string   `json:"osVersion,omitempty"`
 	CPUs         int      `json:"cpus,omitempty"`
+	// DiskReadMBps is the sequential read speed of the volume of the node's chat model files (the slowest one;
+	// DiskReadMBps), 0 when not measured (no llm models).
+	DiskReadMBps int `json:"diskReadMBps,omitempty"`
 }
 
 // debArch is the Debian/Go name of a uname machine.

@@ -82,11 +82,18 @@ type Record struct {
 	// were not in place (docs/LLM.md, "Sandbox").
 	SandboxChecked bool     `json:"sandboxChecked,omitempty"`
 	SandboxMissing []string `json:"sandboxMissing,omitempty"`
-	// ModelSHA256 (one per shard), MMProjSHA256 and BinarySHA256 are the digests of the files the -llm model
+	// ModelSHA256 (one per shard), MMProjSHA256, DraftSHA256 and BinarySHA256 are the digests of the files the -llm model
 	// runs with, checked against their pins during this run (docs/LLM.md, "Pinning").
 	ModelSHA256  []string `json:"modelSha256,omitempty"`
 	MMProjSHA256 string   `json:"mmprojSha256,omitempty"`
+	DraftSHA256  string   `json:"draftSha256,omitempty"`
 	BinarySHA256 string   `json:"binarySha256,omitempty"`
+	// Runtime is the -llm model's llm[].runtime: where its pinned binary comes from ("PrismML-Eng/llama.cpp@<tag>").
+	Runtime string `json:"runtime,omitempty"`
+	// SpecType is the launch's speculative decoding type (none, ngram-mod, draft-mtp: draft-mtp is not bit-exact
+	// on every backend) and Env its llm[].env pairs (sorted KEY=VALUE, also in launchSha256).
+	SpecType string   `json:"specType,omitempty"`
+	Env      []string `json:"env,omitempty"`
 	// LibrarySHA256 are the pinned digests of llama-server's libraries and backend plugins (file name → digest).
 	LibrarySHA256 map[string]string `json:"librarySha256,omitempty"`
 	LogSHA256     string            `json:"logSha256,omitempty"`

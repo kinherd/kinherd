@@ -233,6 +233,12 @@ type Status struct {
 	// "first-use" or "unpinned"; empty for a url model. Pins are the digests of the last successful check.
 	Pin  string `json:"pin,omitempty"`
 	Pins *Pins  `json:"pins,omitempty"`
+	// SpecType is the speculative decoding type of the launch (--spec-type: none, ngram-mod or draft-mtp; draft-mtp
+	// is not bit-exact on every backend), Env its llm[].env pairs and Runtime the pinned binary's source label;
+	// empty for a url model.
+	SpecType string   `json:"specType,omitempty"`
+	Env      []string `json:"env,omitempty"`
+	Runtime  string   `json:"runtime,omitempty"`
 	// Warnings are permission warnings of the last check (a group-writable file or directory) and warnings of the
 	// checks while llama-server runs (the mapped files could not be listed).
 	Warnings []string `json:"warnings,omitempty"`
@@ -268,6 +274,7 @@ func (s *Server) Status() Status {
 	}
 	if s.URL == "" {
 		st.Pin, st.Pins = s.PinSource(s.PinFile), s.pins
+		st.SpecType, st.Env, st.Runtime = s.SpecType(), s.EnvPairs(), s.Runtime
 		st.Warnings = append(slices.Clone(s.warns), s.runWarns...)
 		if s.leftover != "" {
 			st.Warnings = append(st.Warnings, s.leftover)
@@ -482,7 +489,7 @@ func (s *Server) prepare() (*launch, error) {
 		tmp := base
 		l.clean = func() { os.RemoveAll(tmp) }
 	}
-	pinnedBin, _, _ := RealFiles(watch)
+	pinnedBin, _, _, _ := RealFiles(watch)
 	leftover := stopLeftover(base, s.ID, pinnedBin) // a llama-server a killed node left behind, if it runs this pinned binary
 	s.set(func() { s.leftover = leftover })
 	prevClean := l.clean
@@ -526,10 +533,11 @@ func (s *Server) prepare() (*launch, error) {
 	}
 	l.env = append(childEnv(os.Environ()), "XDG_CONFIG_HOME="+cfgDir, "XDG_DATA_HOME="+dataDir, "XDG_DATA_DIRS=/usr/share",
 		"VK_LOADER_LAYERS_DISABLE=~implicit~", "CUDA_CACHE_DISABLE=1", "LLAMA_API_KEY="+l.key)
+	l.env = append(l.env, s.EnvPairs()...) // only allowedEnv pairs, with a pinned binary (Check)
 	l.env = append(l.env, testEnv...)
-	// start what was checked: the real binary, model and mmproj, not paths whose symlinks could change meanwhile
+	// start what was checked: the real binary, model, mmproj and draft, not paths whose symlinks could change meanwhile
 	c := s.Config
-	l.bin, c.Model, c.MMProj = RealFiles(watch)
+	l.bin, c.Model, c.MMProj, c.Draft = RealFiles(watch)
 	if l.bin == "" || c.Model == "" {
 		l.clean()
 		return nil, errors.New("internal: the checked files are missing") // cannot happen: Verify lists them
@@ -617,7 +625,7 @@ func (s *Server) process(ctx context.Context) error {
 			hook()
 		}
 		var listed []string
-		listed, plan.ReadDirs, plan.ListDirs = readSet(l.watch, l.bin, dedicatedDir)
+		listed, plan.ReadDirs, plan.ListDirs = readSet(l.watch, l.bin, wholeDirOK(protectedDirs(s.NodeDirs)))
 		plan.ReadFiles = append(plan.ReadFiles, listed...)
 		if sandboxGOOS != "linux" {
 			return nil

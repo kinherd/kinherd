@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -15,7 +16,23 @@ type argSpec struct {
 	value bool     // takes one value
 	enum  []string // the value must be one of these
 	name  bool     // the value must be a short name (no template text, no path)
+	num   *bounds  // the value must be a number in these bounds (or one of words)
+	words []string // with num: words accepted besides a number
 }
+
+// bounds is a closed range of numbers; integer refuses fractions.
+type bounds struct {
+	min, max float64
+	integer  bool
+}
+
+func intIn(lo, hi int) *bounds       { return &bounds{float64(lo), float64(hi), true} }
+func floatIn(lo, hi float64) *bounds { return &bounds{lo, hi, false} }
+
+// SpecTypes are the --spec-type values args may use: none, ngram-mod (lossless, no other weights) and draft-mtp
+// (the model's own multi-token-prediction head, or the pinned draft file). ngram-cache reads and writes lookup
+// files; the other draft types load other weights that nothing pins.
+var SpecTypes = []string{"none", "ngram-mod", "draft-mtp"}
 
 var (
 	none     = argSpec{}
@@ -65,6 +82,16 @@ var allowedArgs = map[string]argSpec{
 	"--dry-base": val, "--dry-allowed-length": val, "--dry-penalty-last-n": val, "--dry-sequence-breaker": val,
 	"--dynatemp-range": val, "--dynatemp-exp": val, "--mirostat": val, "--mirostat-lr": val, "--mirostat-ent": val,
 	"--samplers": val, "--sampling-seq": val, "--ignore-eos": none, "--logit-bias": val,
+	// speculative decoding: only the types in SpecTypes, with bounded numbers; a draft model comes from the llm
+	// entry's draft key (the node adds -md), never from args
+	"--spec-type":              {value: true, enum: SpecTypes},
+	"--spec-ngram-mod-n-min":   {value: true, num: intIn(1, 1024)},
+	"--spec-ngram-mod-n-max":   {value: true, num: intIn(1, 1024)},
+	"--spec-ngram-mod-n-match": {value: true, num: intIn(1, 1024)},
+	"--spec-draft-n-min":       {value: true, num: intIn(0, 64)},
+	"--spec-draft-n-max":       {value: true, num: intIn(1, 64)},
+	"--spec-draft-p-min":       {value: true, num: floatIn(0, 1)},
+	"--gpu-layers-draft":       {value: true, num: intIn(0, 1000), words: []string{"auto", "all"}},
 }
 
 // argAliases maps other spellings llama-server accepts to the allowedArgs entry.
@@ -80,12 +107,15 @@ var argAliases = map[string]string{
 	"-ncmoe": "--n-cpu-moe", "-ncffn": "--n-cpu-ffn", "-fit": "--fit", "-fitt": "--fit-target", "-fitc": "--fit-ctx",
 	"-rea": "--reasoning", "-s": "--seed", "--temperature": "--temp", "--top-n-sigma": "--top-nsigma",
 	"--typical-p": "--typical", "--sampler-seq": "--sampling-seq", "-l": "--logit-bias",
+	"--draft-p-min": "--spec-draft-p-min", "-ngld": "--gpu-layers-draft", "--n-gpu-layers-draft": "--gpu-layers-draft",
+	"--spec-draft-ngl": "--gpu-layers-draft",
 }
 
 // nodeArgs are set by the node from config.json keys; args may not repeat them.
 var nodeArgs = map[string]string{
 	"--model": "model", "-m": "model", "--mmproj": "mmproj", "-mm": "mmproj", "--host": "", "--port": "", "--alias": "",
 	"-a": "", "--parallel": "parallel", "-np": "parallel", "--api-key": "", "--api-key-file": "", "--no-webui": "",
+	"--model-draft": "draft", "-md": "draft", "--spec-draft-model": "draft",
 }
 
 var (
@@ -123,7 +153,28 @@ func (c Config) launchArgs() []string {
 }
 
 func (c Config) parseArgs() ([]string, error) {
+	ps, err := c.parsed()
+	if err != nil {
+		return nil, err
+	}
 	var out []string
+	for _, p := range ps {
+		out = append(out, p.name)
+		if p.spec.value {
+			out = append(out, p.v)
+		}
+	}
+	return out, nil
+}
+
+// parsedArg is one flag of args: as written (name), its allowedArgs entry (key) and its value.
+type parsedArg struct {
+	name, key, v string
+	spec         argSpec
+}
+
+func (c Config) parsed() ([]parsedArg, error) {
+	var out []parsedArg
 	for i := 0; i < len(c.Args); i++ {
 		a := c.Args[i]
 		name, v, hasEq := strings.Cut(a, "=")
@@ -154,7 +205,7 @@ func (c Config) parseArgs() ([]string, error) {
 			if hasEq {
 				return nil, fmt.Errorf("llm %s: args: %s takes no value", c.ID, name)
 			}
-			out = append(out, name)
+			out = append(out, parsedArg{name: name, key: key, spec: spec})
 			continue
 		}
 		if !hasEq {
@@ -167,7 +218,7 @@ func (c Config) parseArgs() ([]string, error) {
 		if err := spec.check(v); err != nil {
 			return nil, fmt.Errorf("llm %s: args: %s: %v", c.ID, name, err)
 		}
-		out = append(out, name, v)
+		out = append(out, parsedArg{name: name, key: key, v: v, spec: spec})
 	}
 	return out, nil
 }
@@ -188,6 +239,45 @@ func (s argSpec) check(v string) error {
 		return fmt.Errorf("value must be one of %s", strings.Join(s.enum, ", "))
 	case s.name && !tmplName.MatchString(v):
 		return fmt.Errorf("only a built-in template name (letters, digits, '.', '_', '-'); template files are not allowed")
+	case s.num != nil && !slices.Contains(s.words, v):
+		return s.num.check(v, s.words)
 	}
 	return nil
+}
+
+func (b *bounds) check(v string, words []string) error {
+	var x float64
+	var err error
+	if b.integer {
+		var n int
+		n, err = strconv.Atoi(v)
+		x = float64(n)
+	} else {
+		x, err = strconv.ParseFloat(v, 64)
+	}
+	if err == nil && x >= b.min && x <= b.max {
+		return nil
+	}
+	what := "a number"
+	if b.integer {
+		what = "an integer"
+	}
+	msg := fmt.Sprintf("value must be %s from %g to %g", what, b.min, b.max)
+	if len(words) > 0 {
+		msg += " or " + strings.Join(words, ", ")
+	}
+	return fmt.Errorf("%s", msg)
+}
+
+// SpecType is the --spec-type of c's args ("none" without one; the last one when args repeat it, as llama-server
+// reads them). c must have passed Check.
+func (c Config) SpecType() string {
+	t := "none"
+	ps, _ := c.parsed()
+	for _, p := range ps {
+		if p.key == "--spec-type" {
+			t = p.v
+		}
+	}
+	return t
 }

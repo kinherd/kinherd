@@ -9,6 +9,7 @@ package llm
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"path/filepath"
@@ -35,6 +36,17 @@ type Config struct {
 	Binary        string            `json:"binary,omitempty"`
 	BinarySHA256  string            `json:"binarySha256,omitempty"`
 	LibrarySHA256 map[string]string `json:"librarySha256,omitempty"`
+	// Runtime names where the pinned binary comes from ("PrismML-Eng/llama.cpp@prism-b12178-03ec600"), for the
+	// status and proof records; it needs binarySha256 (the digest is what is checked; this is a label).
+	Runtime string `json:"runtime,omitempty"`
+	// Env are environment variables for llama-server: only the exact pairs of allowedEnv, and only with a pinned
+	// binary (binary and binarySha256), since they switch on code paths of a particular build (docs/LLM.md,
+	// "llama-server's environment").
+	Env map[string]string `json:"env,omitempty"`
+	// Draft is the draft (MTP head) GGUF for speculative decoding with --spec-type draft-mtp; the node passes it
+	// as -md. DraftSHA256 pins it.
+	Draft       string `json:"draft,omitempty"`
+	DraftSHA256 string `json:"draftSha256,omitempty"`
 	// MMProj is the multimodal projector GGUF of a vision model; with it the model takes image_url parts.
 	// MMProjSHA256 pins it.
 	MMProj       string `json:"mmproj,omitempty"`
@@ -100,6 +112,9 @@ func (c Config) Check() error {
 			return fmt.Errorf("llm %s: sandboxReadPaths %q: an absolute, clean path other than /", c.ID, p)
 		}
 	}
+	if c.URL != "" && (c.Draft != "" || len(c.Env) > 0) {
+		return fmt.Errorf("llm %s: draft and env are for a llama-server the node starts, not a url model", c.ID)
+	}
 	if c.URL != "" {
 		if !loopbackURL(c.URL) {
 			return fmt.Errorf("llm %s: url must be http://127.0.0.1:<port>, http://[::1]:<port> or http://localhost:<port> (path empty or /v1)", c.ID)
@@ -109,7 +124,7 @@ func (c Config) Check() error {
 	if err := c.checkArgs(); err != nil {
 		return err
 	}
-	hs := append(append([]string{}, c.SHA256...), c.MMProjSHA256, c.BinarySHA256)
+	hs := append(append([]string{}, c.SHA256...), c.MMProjSHA256, c.DraftSHA256, c.BinarySHA256)
 	for _, h := range c.LibrarySHA256 {
 		hs = append(hs, h)
 	}
@@ -127,6 +142,23 @@ func (c Config) Check() error {
 	if c.MMProjSHA256 != "" && c.MMProj == "" {
 		return fmt.Errorf("llm %s: mmprojSha256 without mmproj", c.ID)
 	}
+	if c.DraftSHA256 != "" && c.Draft == "" {
+		return fmt.Errorf("llm %s: draftSha256 without draft", c.ID)
+	}
+	if c.Draft != "" && c.SpecType() != "draft-mtp" {
+		return fmt.Errorf("llm %s: draft needs \"--spec-type\", \"draft-mtp\" in args (other draft types are not allowed)", c.ID)
+	}
+	if err := c.checkEnv(); err != nil {
+		return err
+	}
+	if c.Runtime != "" {
+		if !runtimeRe.MatchString(c.Runtime) {
+			return fmt.Errorf("llm %s: runtime %q: at most 128 of letters, digits and . _ - / @ + :", c.ID, c.Runtime)
+		}
+		if c.BinarySHA256 == "" {
+			return fmt.Errorf("llm %s: runtime names a pinned binary: it needs binarySha256", c.ID)
+		}
+	}
 	if c.Model == "" {
 		return fmt.Errorf("llm %s: model (the .gguf path) or url is required", c.ID)
 	}
@@ -134,6 +166,45 @@ func (c Config) Check() error {
 		return errors.New("llm " + c.ID + ": negative parallel, contextSize, port or memoryMaxMB")
 	}
 	return nil
+}
+
+var runtimeRe = regexp.MustCompile(`^[A-Za-z0-9._/@+:-]{1,128}$`)
+
+// allowedEnv are the only environment pairs llm[].env may set, each with its one value: the PrismML llama.cpp
+// fork's Metal kernels for PQ2_0 and its lean MTP prefill (docs/LLM.md, "llama-server's environment").
+var allowedEnv = map[string]string{
+	"GGML_METAL_PQ2_COEF":      "1",
+	"LLAMA_MTP_PREFILL_LEAN":   "1",
+	"GGML_METAL_SSM_CONV_ROWS": "1",
+}
+
+// checkEnv refuses every env pair that is not in allowedEnv, and env without a pinned binary.
+func (c Config) checkEnv() error {
+	if len(c.Env) == 0 {
+		return nil
+	}
+	if c.Binary == "" || c.BinarySHA256 == "" {
+		return fmt.Errorf("llm %s: env needs a pinned binary (binary and binarySha256)", c.ID)
+	}
+	for _, k := range slices.Sorted(maps.Keys(c.Env)) {
+		want, ok := allowedEnv[k]
+		switch {
+		case !ok:
+			return fmt.Errorf("llm %s: env %s is not allowed (only %s, docs/LLM.md)", c.ID, k, strings.Join(slices.Sorted(maps.Keys(allowedEnv)), ", "))
+		case c.Env[k] != want:
+			return fmt.Errorf("llm %s: env %s: only the value %q is allowed", c.ID, k, want)
+		}
+	}
+	return nil
+}
+
+// EnvPairs are c's env as sorted KEY=VALUE pairs (nil without env).
+func (c Config) EnvPairs() []string {
+	var out []string
+	for _, k := range slices.Sorted(maps.Keys(c.Env)) {
+		out = append(out, k+"="+c.Env[k])
+	}
+	return out
 }
 
 // loopbackURL accepts http://<loopback>:<port> with an empty or /v1 path and nothing else (no user info, query or
@@ -189,6 +260,9 @@ func (c Config) args(port int) []string {
 	if c.MMProj != "" {
 		a = append(a, "--mmproj", c.MMProj)
 	}
+	if c.Draft != "" {
+		a = append(a, "-md", c.Draft)
+	}
 	if c.Tools && !slices.Contains(c.Args, "--jinja") {
 		a = append(a, "--jinja")
 	}
@@ -196,19 +270,21 @@ func (c Config) args(port int) []string {
 }
 
 // LaunchArgv is the command line the node renders for this model, in a form that is the same on every machine:
-// the binary and the --model / --mmproj values cut to their file names and the port as 0. Its SHA-256 is a proof
-// record's launchSha256 (docs/RECIPES.md, "Chat recipe gates"). Nil for a url model, which the node does not start.
+// the binary and the --model / --mmproj / -md values cut to their file names and the port as 0, after the sorted
+// env pairs (KEY=VALUE, as a shell writes them; none without env, so such a launch keeps its hash). Its SHA-256 is
+// a proof record's launchSha256 (docs/RECIPES.md, "Chat recipe gates"). Nil for a url model, which the node does
+// not start.
 func (c Config) LaunchArgv() []string {
 	if c.URL != "" {
 		return nil
 	}
 	a := c.args(0)
 	for i := 0; i+1 < len(a); i++ {
-		if a[i] == "--model" || a[i] == "--mmproj" {
+		if a[i] == "--model" || a[i] == "--mmproj" || a[i] == "-md" {
 			a[i+1] = filepath.Base(a[i+1])
 		}
 	}
-	return append([]string{filepath.Base(c.binary())}, a...)
+	return append(append(c.EnvPairs(), filepath.Base(c.binary())), a...)
 }
 
 // BackendFromLog names the llama.cpp backend from llama-server's start-up output ("llama.cpp-metal",

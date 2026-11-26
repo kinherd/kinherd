@@ -292,7 +292,7 @@ func Pin(cfg *llm.Config, pinFile string) error {
 	if err != nil {
 		return fmt.Errorf("pinning %s: %w", cfg.ID, err)
 	}
-	cfg.SHA256, cfg.MMProjSHA256, cfg.BinarySHA256, cfg.LibrarySHA256 = p.Model, p.MMProj, p.Binary, p.Libraries
+	cfg.SHA256, cfg.MMProjSHA256, cfg.DraftSHA256, cfg.BinarySHA256, cfg.LibrarySHA256 = p.Model, p.MMProj, p.Draft, p.Binary, p.Libraries
 	return nil
 }
 

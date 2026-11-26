@@ -31,6 +31,7 @@ match:                              # every field given must match; at least one
   os: {android: ">=14"}             # android | sdk (API level) | linux | mac: version constraints
   abi: [armeabi-v7a]                # any entry equals one of the device's ABIs
   minRamMB: 2000
+  minDiskReadMBps: 1500             # optional: the node's model volume reads at least this fast (MB/s)
 node:
   adapter: android                  # android | linux | mac
   flavor: nnapi                     # android only: litert2 | nnapi (the APK to install)
@@ -55,12 +56,14 @@ signature: {keyId: 9f5f41fe560113f7, sig: "<base64>"}   # added by kinherd sign
 ```
 
 Unknown fields inside `match` are rejected (a typo would widen the match); elsewhere extra fields are kept, signed
-and passed to nodes. Recipes are at most 256 KB.
+and passed to nodes. Recipes are at most 256 KB. `minDiskReadMBps` is newer than the rest of `match`: hubs from
+before it reject a recipe that has it, so publish such recipes only to updated hubs.
 
 ### Device fingerprint and matching
 
 Recipes are matched against the node's hello `device` object ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)):
-`manufacturer`, `model`, `soc`, `os`, `ramMB`, and the optional `abi` (string or array), `osVersion`, `sdkInt`.
+`manufacturer`, `model`, `soc`, `os`, `ramMB`, and the optional `abi` (string or array), `osVersion`, `sdkInt`,
+`diskReadMBps`.
 When `osVersion` / `sdkInt` are missing, they are read from `os` (`"Android 14 (API 34)"`). The OS family
 (android / linux / mac) comes from `sdkInt` or `os`, and a recipe for another `adapter` never matches.
 
@@ -70,12 +73,19 @@ Linux nodes (node-linux/) send `os: "Linux <kernel> (<distro>)"`, `osVersion` = 
 Linux recipe (`node.adapter: linux`) applies `node.config` keys `queueSize`, `maxInFlight` and `threads`, and the
 model tweak `numThreads`; others are reported as ignored in the `recipeStatus` notes.
 
+`diskReadMBps` is the sequential read speed of the volume that holds the node's chat model files (the slowest one,
+when there are several): at its start the node reads up to 256 MB or 3 seconds of a model file, without writing,
+bypassing the page cache where the system allows it (macOS `F_NOCACHE`; Linux drops the cached pages of that range
+first), once per volume. A node without chat models, or with only small ones, does not send it, and then a recipe
+with `match.minDiskReadMBps` does not match: a model used through mmap (a large MoE) pages from disk and needs a
+fast one.
+
 **Version constraints** are comma-separated comparisons, all of which must hold: `>=14`, `<16`, `>=14,<16`,
 `14` / `=14` (prefix: 14, 14.0.1), `!=13`, `^6` (same major), `~6.1` (≥ 6.1, < 6.2). Versions are up to four
 numeric parts; the first number in the value is used (`"Android 14"` → 14).
 
 **Ranking:** only the highest version of each recipe id takes part. A matching recipe scores model 16, soc 8,
-manufacturer 4, each os constraint 2, abi 2, minRamMB 1; higher scores come first, then higher version, then id.
+manufacturer 4, each os constraint 2, abi 2, minRamMB 1, minDiskReadMBps 1; higher scores come first, then higher version, then id.
 The node applies the first one (it may skip a recipe it cannot apply and report `skipped`).
 
 ## Signing
@@ -407,6 +417,7 @@ The record (schema 1):
  "backend": "llama.cpp-vulkan", "contextSize": 4096,
  "launchSha256": "<64 hex>", "sandbox": "systemd", "logSha256": "<64 hex>",
  "modelSha256": ["<64 hex>"], "binarySha256": "<64 hex>", "librarySha256": {"libllama.so": "<64 hex>"},
+ "specType": "ngram-mod",
  "gates": [{"gate": "load", "pass": true, "ms": 12, "detail": "listed by /models"}, …],
  "passed": ["load", "chat", "reasoning", "tool", "needle", "speed"], "failed": [],
  "tps": 41.3, "prefillTps": 812.5, "minTps": 5, "result": "pass", "harness": "kinherd-node 0.1.0"}
@@ -415,15 +426,21 @@ The record (schema 1):
 - `device` is the hello device facts (`kinherd-node probe -facts`; `-no-device` leaves it out).
 - `launchSha256` is the SHA-256 of the rendered llama-server command line, as the compact JSON array of its
   strings (no HTML escaping). The node renders it the same way on every machine: the binary and the `--model` /
-  `--mmproj` values cut to their file names, and `--host 127.0.0.1 --port 0` (also when llama-server listens on
-  a unix socket: the address is not part of it). With `-llm` it is computed from `config.json`; for a
+  `--mmproj` / `-md` (draft) values cut to their file names, and `--host 127.0.0.1 --port 0` (also when llama-server
+  listens on a unix socket: the address is not part of it). A model with `env` ([LLM.md](LLM.md#llama-servers-environment))
+  has its pairs first, sorted, as `KEY=VALUE` strings before the binary (as a shell writes them:
+  `["GGML_METAL_PQ2_COEF=1", "llama-server", …]`); a model without `env` has none, so its hash is the same as
+  before the key existed. `runtime` is not part of it. With `-llm` it is computed from `config.json`; for a
   server you start yourself, pass `-launch-sha256`.
 - `sandbox` is what contained the node's own llama-server for the `-llm` model during the run (`systemd`,
   `bwrap`, `sandbox-exec` or `none`; [LLM.md](LLM.md#sandbox)), from the running node's status; absent when no node
   runs the model or `-url` names another server. `sandboxChecked` says the node checked that sandbox on the
   running process (Linux), and `sandboxMissing` lists the protections that were not in place.
-- `modelSha256` (one per shard), `mmprojSha256`, `binarySha256` and `librarySha256` (file name → digest) are the
-  digests of the `-llm` model's files, checked against their pins in this run ([LLM.md](LLM.md#pinning)). The run
+- `specType` is the launch's speculative decoding type (`none`, `ngram-mod`, `draft-mtp`; [LLM.md](LLM.md#speculative-decoding)):
+  `draft-mtp` is not bit-exact on every backend. `env` lists the model's env pairs and `runtime` its `runtime`
+  label (where the pinned binary comes from, such as `PrismML-Eng/llama.cpp@prism-b12178-03ec600`).
+- `modelSha256` (one per shard), `mmprojSha256`, `draftSha256`, `binarySha256` and `librarySha256` (file name →
+  digest) are the digests of the `-llm` model's files, checked against their pins in this run ([LLM.md](LLM.md#pinning)). The run
   stops when a pin does not match.
 - `logSha256` is the SHA-256 of the file given with `-log` (llama-server's output during the run), so the log can
   be shown later and matched to the record.

@@ -23,7 +23,7 @@ import (
 )
 
 // PinFileName is the file in the node's state directory that keeps the chat models' first-use pins: the SHA-256
-// of each model, mmproj, llama-server and library file, with the size, times, device and inode it had when it was
+// of each model, mmproj, draft, llama-server and library file, with the size, times, device and inode it had when it was
 // last hashed (so a restart does not hash a large file again).
 const PinFileName = "llm-pins.json"
 
@@ -89,6 +89,7 @@ var llamaLibs = []string{"libllama", "libggml", "libmtmd"}
 type Pins struct {
 	Model     []string          `json:"model,omitempty"` // one per shard
 	MMProj    string            `json:"mmproj,omitempty"`
+	Draft     string            `json:"draft,omitempty"`
 	Binary    string            `json:"binary,omitempty"`
 	Libraries map[string]string `json:"libraries,omitempty"` // file name → digest
 }
@@ -104,7 +105,7 @@ const (
 // its libraries through librarySha256) and the mmproj's; else first-use pins in stateFile.
 func (c Config) PinSource(stateFile string) string {
 	switch {
-	case len(c.SHA256) > 0 && c.BinarySHA256 != "" && (c.MMProj == "" || c.MMProjSHA256 != ""):
+	case len(c.SHA256) > 0 && c.BinarySHA256 != "" && (c.MMProj == "" || c.MMProjSHA256 != "") && (c.Draft == "" || c.DraftSHA256 != ""):
 		return PinConfig
 	case stateFile != "":
 		return PinFirstUse
@@ -189,9 +190,9 @@ func (c Config) ResolveBinary() (string, error) {
 	return filepath.Abs(bin)
 }
 
-// RealFiles are the resolved paths the node starts llama-server with: the binary, the model (its first shard)
-// and the mmproj ("" without one), from Verify's watch list.
-func RealFiles(ws []Watch) (bin, model, mmproj string) {
+// RealFiles are the resolved paths the node starts llama-server with: the binary, the model (its first shard),
+// the mmproj and the draft ("" without one), from Verify's watch list.
+func RealFiles(ws []Watch) (bin, model, mmproj, draft string) {
 	for _, w := range ws {
 		switch {
 		case w.Role == "llama-server":
@@ -200,9 +201,11 @@ func RealFiles(ws []Watch) (bin, model, mmproj string) {
 			model = w.Path
 		case w.Role == "mmproj":
 			mmproj = w.Path
+		case w.Role == "draft":
+			draft = w.Path
 		}
 	}
-	return bin, model, mmproj
+	return bin, model, mmproj, draft
 }
 
 func (c Config) pinTargets(bin string) ([]pinTarget, []scanDir, error) {
@@ -247,6 +250,11 @@ func (c Config) pinTargets(bin string) ([]pinTarget, []scanDir, error) {
 	}
 	if c.MMProj != "" {
 		if err := add("mmproj", c.MMProj, c.MMProj, c.MMProjSHA256); err != nil {
+			return nil, nil, err
+		}
+	}
+	if c.Draft != "" {
+		if err := add("draft", c.Draft, c.Draft, c.DraftSHA256); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -425,7 +433,7 @@ func resolveHops(p string) ([]string, error) {
 	return hops, err
 }
 
-// Verify checks the model (every shard), the mmproj, the llama-server binary bin and the files it loads
+// Verify checks the model (every shard), the mmproj, the draft, the llama-server binary bin and the files it loads
 // (runtimeFiles) against their pins before the node starts llama-server, and their permissions (checkPerms). A
 // digest in config.json is the pin; it is checked by reading the file once per process, then while the file keeps
 // its size, times, device and inode. Without one the digest taken at the first start is the pin (trust on first
@@ -452,7 +460,7 @@ const (
 // PinNow hashes the files of c as they are now and records them in stateFile (when not empty) as c.ID's pins,
 // replacing older ones; `kinherd-node up` and `kinherd-node pin --reset` use it.
 func PinNow(c Config, bin, stateFile string) (Pins, error) {
-	c.SHA256, c.MMProjSHA256, c.BinarySHA256, c.LibrarySHA256 = nil, "", "", nil
+	c.SHA256, c.MMProjSHA256, c.DraftSHA256, c.BinarySHA256, c.LibrarySHA256 = nil, "", "", "", nil
 	p, _, _, err := verify(c, bin, stateFile, nil, modeFresh)
 	return p, err
 }
@@ -543,7 +551,7 @@ func verify(c Config, bin, stateFile string, log *slog.Logger, mode int) (Pins, 
 		if had && !sameSource(e, t) {
 			had = false // config.json names another file now: pin that one
 		}
-		// a model or mmproj: group-writable is refused only while a pin is taken on first use (a group member could
+		// a model, mmproj or draft: group-writable is refused only while a pin is taken on first use (a group member could
 		// swap the file before the first hash); once pinned the digest catches a swap. Code: codeStrict.
 		strict := codeStrict
 		if t.role != "llama-server" && !t.lib {
@@ -617,6 +625,8 @@ func verify(c Config, bin, stateFile string, log *slog.Logger, mode int) (Pins, 
 		switch {
 		case t.role == "mmproj":
 			pins.MMProj = got
+		case t.role == "draft":
+			pins.Draft = got
 		case t.role == "llama-server":
 			pins.Binary = got
 		case t.lib:
@@ -710,6 +720,8 @@ func StoredPins(c Config, stateFile string) (Pins, error) {
 		switch {
 		case r == "mmproj":
 			p.MMProj = e.SHA256
+		case r == "draft":
+			p.Draft = e.SHA256
 		case r == "llama-server":
 			p.Binary = e.SHA256
 		case strings.HasPrefix(r, "library "):

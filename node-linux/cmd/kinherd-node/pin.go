@@ -49,7 +49,7 @@ func pinModels(w io.Writer, p config.Paths, list []llm.Config, id string, reset 
 		}
 		old := stored
 		if inConfig {
-			old = llm.Pins{Model: c.SHA256, MMProj: c.MMProjSHA256, Binary: c.BinarySHA256, Libraries: c.LibrarySHA256}
+			old = llm.Pins{Model: c.SHA256, MMProj: c.MMProjSHA256, Draft: c.DraftSHA256, Binary: c.BinarySHA256, Libraries: c.LibrarySHA256}
 		}
 		fmt.Fprintf(w, "%s (%s)\n", c.ID, c.PinSource(pf))
 		if !reset {
@@ -121,6 +121,9 @@ func printPins(w io.Writer, old, cur llm.Pins, reset bool) {
 	}
 	if old.MMProj != "" || cur.MMProj != "" {
 		line("mmproj", old.MMProj, cur.MMProj)
+	}
+	if old.Draft != "" || cur.Draft != "" {
+		line("draft", old.Draft, cur.Draft)
 	}
 	line("llama-server", old.Binary, cur.Binary)
 	names := map[string]bool{}

@@ -29,6 +29,14 @@ The node names the backend from `llama-server`'s start-up output (`llama.cpp-met
 `llama.cpp-vulkan`, `llama.cpp-rocm`, …; `llama.cpp-cpu` with `gpuLayers: 0`, plain `llama.cpp` when the output
 does not say) and reports it to the hub. Check what your build sees with `llama-server --list-devices`.
 
+**A fork as the pinned binary.** Default recipes use stock llama.cpp. A model type that only a fork knows (Ternary
+Bonsai's `PQ2_0` needs the PrismML fork, github.com/PrismML-Eng/llama.cpp) runs with that fork as `binary`: you
+build it from source and pin it with `binarySha256` (and `librarySha256`; `kinherd-node pin --reset` writes them).
+Set `runtime` to its source and tag (`PrismML-Eng/llama.cpp@prism-b12178-03ec600`) so status and proof records
+say what it is. Every rebuild changes the digest, so pin again after one; a fork built in your home directory is
+shown to the sandbox file by file, never as its whole build directory. Only such a pinned binary may get the
+fork's `env` pairs ([llama-server's environment](#llama-servers-environment)).
+
 Download a GGUF model yourself (for example a `Q4_K_M` quantisation of a small instruct model from Hugging Face)
 and keep it somewhere the node's user can read, e.g. `~/.local/share/aigw-node/gguf/`.
 
@@ -76,6 +84,10 @@ or `systemctl --user restart kinherd-node`):
 | `mmproj` | | the multimodal projector `.gguf` of a vision model; with it the model takes `image_url` parts |
 | `mmprojSha256` | pinned on first use | the SHA-256 of `mmproj` |
 | `vision` | `false` | the model takes images without `mmproj` (an external `url` server) |
+| `draft` | | the draft (MTP head) `.gguf` for speculative decoding: the node passes it as `-md`; needs `--spec-type draft-mtp` in `args` ([Speculative decoding](#speculative-decoding)) |
+| `draftSha256` | pinned on first use | the SHA-256 of `draft` |
+| `env` | | environment pairs for llama-server, only the fixed allowlist and only with `binary` + `binarySha256` ([llama-server's environment](#llama-servers-environment)) |
+| `runtime` | | where the pinned binary comes from (`PrismML-Eng/llama.cpp@prism-b12178-03ec600`); a label for status and proof records, needs `binarySha256` |
 | `contextSize` | `4096` | `--ctx-size` (shared by the slots) |
 | `parallel` | `1` | `--parallel` slots = requests the node runs at once on this model; `queueSize` more wait, then 429 `busy` |
 | `threads` | llama.cpp's | `--threads` |
@@ -85,16 +97,17 @@ or `systemctl --user restart kinherd-node`):
 | `port` | a free one | localhost port (only `127.0.0.1` is ever bound), for a llama-server without unix socket support ([Sandbox](#sandbox)) |
 | `url` | | use an OpenAI-compatible server you run yourself instead of starting one: `http://<loopback IP or localhost>:<port>`, path empty or `/v1`, no user info |
 | `maxTokens` | `4096` | cap on `max_tokens` of one request (set when absent; the hub caps it too, `openai.maxTokens`) |
-| `name`, `version`, `memoryMB` | | shown on the hub (`memoryMB` is informational; it is not part of `memoryLimitMB`) |
+| `name`, `version`, `memoryMB` | | shown on the hub (`memoryMB` is what the model needs, weights and KV cache; it is not part of `memoryLimitMB`, and on Linux it raises the default `memoryMaxMB`) |
 | `startTimeoutSec` | `300` | time to load the model before it counts as failed |
 | `requestTimeoutSec` | `600` | one request on the node |
 | `keepLoadedWhenPaused` | `false` | keep llama-server running while the guest policy pauses the node |
 | `sandbox` | `auto` | how llama-server is contained: `auto`, `require` or `off` ([Sandbox](#sandbox)) |
 | `sandboxReadPaths` | | more paths a Linux sandbox shows llama-server read-only (an odd GPU driver layout; [Sandbox](#sandbox)) |
-| `memoryMaxMB` | min(6144, RAM - node cap - 1024) | llama-server's memory cap in its own systemd unit or scope (Linux; [Sandbox](#sandbox)) |
+| `memoryMaxMB` | min(6144, RAM - node cap - 1024); with `memoryMB` at least `memoryMB` + max(1024, `memoryMB`/4) | llama-server's memory cap in its own systemd unit or scope (Linux; [Sandbox](#sandbox)) |
 
 `kinherd-node status` lists the chat models under *Chat* with their state, backend, pid, restarts, whether their
-files are pinned and how llama-server is sandboxed.
+files are pinned and how llama-server is sandboxed, and on a `launch:` line the speculative decoding type, the
+`env` pairs and the `runtime` when a model has them (status.json: `specType`, `env`, `runtime`, `pins.draft`).
 `kinherd-node gates -llm <id>` checks a configured model end to end (load, chat, reasoning, a tool call, a needle
 in 85 % of the context, a speed floor) and prints a proof record ([RECIPES.md](RECIPES.md#chat-recipe-gates)).
 
@@ -103,7 +116,7 @@ in 85 % of the context, a speed floor) and prints a proof record ([RECIPES.md](R
 The node checks the files llama-server runs before it starts it. A swapped file is refused.
 
 - **What is pinned.**
-  - the model (every shard of a split model), the `mmproj` and the `llama-server` binary;
+  - the model (every shard of a split model), the `mmproj`, the `draft` and the `llama-server` binary;
   - every `.so` / `.dylib` and `.metallib` in the binary's real directory, and `kernels/*.metal` there;
   - llama.cpp's own libraries (`libllama*`, `libggml*`, `libmtmd*`) that the binary links, followed through their
     own links: `LC_LOAD_DYLIB` with `LC_RPATH` on macOS, `DT_NEEDED` with `RUNPATH`/`RPATH`, `/etc/ld.so.conf` and
@@ -112,11 +125,11 @@ The node checks the files llama-server runs before it starts it. A swapped file 
     backend directory compiled into `libggml` when one is found in it, and in Homebrew's `ggml` keg.
 
   Other libraries (the C library, the CUDA or Vulkan runtime, system frameworks) are not pinned.
-- **Symlinks.** Paths are resolved before the check, and llama-server is started with the resolved binary, model
-  and mmproj. The shards of a split model must resolve to one directory with their shard names. llama-server runs
+- **Symlinks.** Paths are resolved before the check, and llama-server is started with the resolved binary, model,
+  mmproj and draft. The shards of a split model must resolve to one directory with their shard names. llama-server runs
   in the binary's real directory, so the backend plugins it finds there are the pinned ones.
-- **Digests in `config.json`.** `sha256`, `mmprojSha256`, `binarySha256` and `librarySha256` are the SHA-256 of
-  the files. A split model has a list with one digest per shard, in order. With `binarySha256`, `librarySha256` is
+- **Digests in `config.json`.** `sha256`, `mmprojSha256`, `draftSha256`, `binarySha256` and `librarySha256` are
+  the SHA-256 of the files. A split model has a list with one digest per shard, in order. With `binarySha256`, `librarySha256` is
   the whole set of libraries (by file name): one that is not listed, or listed but gone, is refused. `kinherd-node
   up` writes all of them for the models it adds. The node hashes a file with a `config.json` digest at least once
   after each node start.
@@ -153,7 +166,7 @@ The node checks the files llama-server runs before it starts it. A swapped file 
     compares again: before the next start, or after load while llama-server runs, so the swapped code may already
     have run. That is why group-writable code needs the digests in `config.json`. `kinherd-node pin --reset`
     writes them (Homebrew's directories are group-writable).
-  - **Model and mmproj**: refused while a pin is taken on first use (a group member could swap the file before
+  - **Model, mmproj and draft**: refused while a pin is taken on first use (a group member could swap the file before
     the first hash), a warning once pinned or with digests in `config.json`.
 
   Warnings show in the log and in `kinherd-node status` (one per directory). macOS ACLs are not checked. The
@@ -186,6 +199,13 @@ The node checks the files llama-server runs before it starts it. A swapped file 
   `GPU_DEVICE_ORDINAL`, `HSA_OVERRIDE_GFX_VERSION`, `ONEAPI_DEVICE_SELECTOR`, `ZE_AFFINITY_MASK`,
   `GGML_VK_VISIBLE_DEVICES`, `GGML_CUDA_DEVICES`, `GGML_METAL_DEVICES`, `GGML_OPENCL_DEVICE`). `LLAMA_*`,
   `LD_*`, `DYLD_*` and other `GGML_*` variables never reach it: they set options like flags or load other code.
+- **`env`.** An llm entry may add only these exact pairs: `GGML_METAL_PQ2_COEF=1`, `LLAMA_MTP_PREFILL_LEAN=1` and
+  `GGML_METAL_SSM_CONV_ROWS=1` (the PrismML llama.cpp fork's Metal kernels for its PQ2_0 type and its lean MTP
+  prefill). Any other key, or another value, is refused when the config is loaded, and so is `env` without a
+  pinned `binary` and `binarySha256`: the pairs switch on code paths of one particular build. The pairs go into
+  llama-server's environment after the filtered one (and into the systemd unit's environment file); the node's own
+  environment never supplies them. They are part of the launch hash ([RECIPES.md](RECIPES.md#chat-recipe-gates))
+  and shown in the status and proof records.
   The node adds `VK_LOADER_LAYERS_DISABLE=~implicit~` (no implicit Vulkan layers), `XDG_DATA_DIRS=/usr/share`,
   `XDG_DATA_HOME` in an empty directory of its own, and `CUDA_CACHE_DISABLE=1`: no CUDA kernel cache that
   something else could change. On a GPU whose kernels the build only has as PTX, CUDA then compiles them again at
@@ -245,12 +265,14 @@ outside its own directories, run other programs or reach the network.
   points outside these paths) needs `sandboxReadPaths`: absolute real paths (no symlink on the way), not in or
   above `/dev`, `/run`, `/tmp`, `/proc`, `/sys`, `/home`, `/root`, your home or the node's directories, and
   passing the same permission check as pinned files; shown read-only.
-- **What llama-server sees.** Read-only: the pinned files (model shards, mmproj, binary, libraries), the node's
-  start helper (Linux), and the library and plugin directories (and the binary's directory) only when they hold
+- **What llama-server sees.** Read-only: the pinned files (model shards, mmproj, draft, binary, libraries), the
+  node's start helper (Linux), and the library and plugin directories (and the binary's directory) only when they
+  are outside the home directories (`/home`, `/root`, `/Users`, your home) and the node's directories and hold
   nothing but llama.cpp's files: regular files with llama.cpp's names, symlinks to such files in the same
   directory, and a `kernels/` directory of `.metal` files. When such a directory later gets anything else, the
   node restarts llama-server, which then sees only the pinned files there. A binary in a directory with other
-  files (`~/bin`, `~/.local/bin`, `/usr/bin`) brings only its pinned files; on macOS ggml may still list the names
+  files (`~/bin`, `~/.local/bin`, `/usr/bin`), or a llama.cpp built in a home directory (such as a fork's
+  `~/src/llama.cpp/build/bin`), brings only its pinned files; on macOS ggml may still list the names
   in that directory. Not the other files next to the model. Writable: only its own empty `llama-config-<id>`,
   `llama-data-<id>` and `llama-run-<id>` directories in the state directory. On Linux the node's own config, data
   and state directories are hidden too, also when they are outside the home directory (`AIGW_NODE_HOME`,
@@ -344,9 +366,12 @@ outside its own directories, run other programs or reach the network.
   node with chat models; when it is not set, max(512, `memoryLimitMB` + 256) when models run inside the node
   (packages in its `models/` directory), else 512, with `MemoryLow=` at half of it so the node's memory is
   reclaimed last), each llama-server `memoryMaxMB` in its unit or scope (default: min(6144, the machine's memory -
-  the node's cap - 1024 MB), at least 512). Together a node may use their sum: on a 16 GB machine 1280 + 6144 MB
-  for one chat model on a node that also runs packaged models (`memoryLimitMB` 1024), 512 + 6144 MB on one that
-  does not. Without a user manager (bubblewrap or no sandbox in a container) llama-server stays in the node's
+  the node's cap - 1024 MB), at least 512; when the entry sets `memoryMB`, at least `memoryMB` + max(1024,
+  `memoryMB`/4), so `MemoryHigh` stays above what the model needs). Together a node may use their sum: on a 16 GB
+  machine 1280 + 6144 MB for one chat model on a node that also runs packaged models (`memoryLimitMB` 1024), 512 +
+  6144 MB on one that does not; a 13000 MB model (`memoryMB` 13000) gets 16250 MB, so the node and that engine
+  together may use 512 + 16250 MB. The cap also charges the model's mapped page cache: a cap below the model's size
+  means heavy paging. Set `memoryMaxMB` to choose the cap yourself (it always wins). Without a user manager (bubblewrap or no sandbox in a container) llama-server stays in the node's
   cgroup, with a warning. macOS has no memory cap.
 - **Leftovers.** A llama-server that no unit or scope holds (macOS, bubblewrap or no sandbox without a user
   manager) is recorded in `llm-<id>.run` with its pid, binary and start time (and boot id on Linux). After a node
@@ -409,14 +434,35 @@ Allowed:
 | RoPE / YaRN | `--rope-scaling`, `--rope-scale`, `--rope-freq-base`, `--rope-freq-scale`, `--yarn-orig-ctx`, `--yarn-ext-factor`, `--yarn-attn-factor`, `--yarn-beta-slow`, `--yarn-beta-fast` |
 | Chat format | `--jinja`, `--no-jinja` (not with `tools`), `--chat-template NAME` (a built-in name only, such as `chatml`), `--chat-template-kwargs`, `--reasoning-format`, `--reasoning-budget`, `-rea` `--reasoning` (`on`, `off` or `auto`), `--reasoning-effort`, `--prefill-assistant`, `--no-prefill-assistant` |
 | Sampling defaults | `-s` `--seed`, `--temp` `--temperature`, `--top-k`, `--top-p`, `--min-p`, `--top-nsigma` `--top-n-sigma`, `--typical` `--typical-p`, `--xtc-probability`, `--xtc-threshold`, `--repeat-last-n`, `--repeat-penalty`, `--presence-penalty`, `--frequency-penalty`, `--dry-multiplier`, `--dry-base`, `--dry-allowed-length`, `--dry-penalty-last-n`, `--dry-sequence-breaker`, `--dynatemp-range`, `--dynatemp-exp`, `--mirostat`, `--mirostat-lr`, `--mirostat-ent`, `--samplers`, `--sampling-seq` `--sampler-seq`, `--ignore-eos`, `-l` `--logit-bias` |
+| Speculative decoding | `--spec-type` (`none`, `ngram-mod` or `draft-mtp` only), `--spec-ngram-mod-n-min`, `--spec-ngram-mod-n-max`, `--spec-ngram-mod-n-match` (integers 1-1024), `--spec-draft-n-min` (0-64), `--spec-draft-n-max` (1-64), `--spec-draft-p-min` `--draft-p-min` (0-1), `-ngld` `--gpu-layers-draft` `--n-gpu-layers-draft` `--spec-draft-ngl` (0-1000, `auto` or `all`) |
 
 Everything else is refused. In particular: downloads (`-hf`, `--hf-repo`, `--hf-file`, `--hf-token`, `-mu`
 `--model-url`, `--mmproj-url`), network (`--rpc`, `--host`, `--port`, `--path`, `--api-prefix`, `--api-key*`,
-`--ssl-*`), other weights (`-m` `--model`, `--mmproj`, `--lora*`, `--control-vector*`, `-md` `--model-draft` and the
-other draft options), files (`--slot-save-path`, `--log-file`, `--chat-template-file`, `--grammar-file`,
+`--ssl-*`), other weights (`-m` `--model`, `--mmproj`, `--lora*`, `--control-vector*`, `-md` `--model-draft`
+`--spec-draft-model`, `-hfd` `--hf-repo-draft` and the other draft options; a draft comes from the `draft` key), files (`--slot-save-path`, `--log-file`, `--chat-template-file`, `--grammar-file`,
 `--json-schema-file`, lookup caches), and server features (the web UI, `--props`, `--metrics`, `--slots`, tools and
 MCP, embeddings, the models router). The flags the node sets itself (`--model`, `--mmproj`, `--host`, `--port`,
-`--alias`, `--parallel`, `--api-key`, `--no-webui`) are refused too; use the matching `config.json` keys.
+`--alias`, `--parallel`, `--api-key`, `--no-webui`, `-md`) are refused too; use the matching `config.json` keys.
+
+### Speculative decoding
+
+- **Types.** `--spec-type` takes one of three values; any other (`ngram-cache`, `draft-simple`, `draft-eagle3`,
+  `draft-dflash`, `draft-dspark`, the other `ngram-*` types, a comma list) is refused when the config is loaded:
+  - `ngram-mod` drafts from the text already in the context: no other weights, and lossless (greedy outputs are
+    the same as without it). The usual choice.
+  - `draft-mtp` uses a multi-token-prediction head: inside the model file (models published with an MTP head), or
+    a separate draft file set with `draft`. It can be much faster, but on some backends (Metal with Gemma 4) the
+    output under greedy decoding is not bit-exact, so it is an opt-in per recipe with its own gate proof.
+  - `none` (the default) is plain decoding.
+- **`draft`.** A separate drafter `.gguf` is pinned like the `mmproj` (`draftSha256`, first use, `pin --reset`, a
+  mismatch refuses the start), resolved and passed by the node as `-md <path>`, shown read-only in the sandbox,
+  watched by the running and mapped-file checks, and recorded in status (`pins.draft`) and proof records
+  (`draftSha256`). It needs `--spec-type draft-mtp` in `args`; other draft types are refused, since llama.cpp would
+  run the file as a full draft model.
+- **Visible.** The type is in `kinherd-node status` and status.json (`specType`) and in every proof record, so a
+  launch that is not bit-exact can be told apart.
+- Flag names were checked against llama.cpp `llama-server --help` (PrismML fork `prism-b12178-03ec600`, based on
+  upstream b12178). Older builds that lack a flag stop with an error.
 
 ## 3. What the node does
 
@@ -524,7 +570,8 @@ the hub, which cannot read a sealed body ([E2E.md](E2E.md) §6).
 
 - **systemd memory caps.** Without chat models the node's user unit has `MemoryHigh=1280M` / `MemoryMax=1536M`.
   With `llm` entries llama-server runs in a unit or scope of its own with its own cap, `memoryMaxMB` per model
-  (default min(6144, the machine's memory - the node's cap - 1024 MB); `MemoryHigh` is 5/6 of it, no swap,
+  (default min(6144, the machine's memory - the node's cap - 1024 MB), at least `memoryMB` + max(1024,
+  `memoryMB`/4) when `memoryMB` is set; `MemoryHigh` is 5/6 of it, no swap,
   `TasksMax=512`), and `kinherd-node install` (and `kinherd-node up`, when it adds the first model; after adding
   one by hand run `kinherd-node install` again) caps the node's service at `nodeMemoryMaxMB` (when it is not set,
   max(512, `memoryLimitMB` + 256) when models run inside the node (packages in its `models/` directory when

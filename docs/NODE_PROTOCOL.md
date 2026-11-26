@@ -47,7 +47,8 @@ Authorization: Bearer <node token>
   `Build.HARDWARE`. `accelerators` are those of the build flavor's runtime (`litert2`: gpu, npu, cpu;
   `nnapi`: npu, cpu). Optional extras, used to match recipes ([RECIPES.md](RECIPES.md)): `abi` (the primary ABI,
   `Build.SUPPORTED_ABIS[0]`, or the whole list as an array), `osVersion` (`Build.VERSION.RELEASE`, e.g. `"14"`),
-  `sdkInt` (`Build.VERSION.SDK_INT`), `cpus`.
+  `sdkInt` (`Build.VERSION.SDK_INT`), `cpus`, `diskReadMBps` (the read speed of the node's model volume in MB/s;
+  the Linux and macOS node send it when they have chat models).
   The Linux node sends `manufacturer`/`model` from DMI or the device tree (`Generic` / `Linux <arch>` when there is
   none), `soc` = the device-tree SoC and/or the CPU model, `os` = `"Linux <kernel> (<distro>)"`, `osVersion` = the
   kernel version, `abi` = `["aarch64","arm64"]` or `["x86_64","amd64"]`, `accelerators: ["cpu"]`

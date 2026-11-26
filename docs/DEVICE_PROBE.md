@@ -254,6 +254,7 @@ The probe also yields the `hello` `device` object recipes match on ([RECIPES.md]
 | `abi` | `[<os.arch>, <Debian arch>]`, e.g. `["aarch64", "arm64"]`, `["x86_64", "amd64"]` |
 | `ramMB`, `cpus` | `memory.totalMB`, `cpu.threads` |
 | `accelerators` | the node runtime's: `["cpu"]` today |
+| `diskReadMBps` | `kinherd-node run` only: the sequential read speed (MB/s) of the slowest volume with a chat model file, at most 256 MB or 3 s per volume, no writes; absent without chat models |
 
 `kinherd-node probe --facts` prints it.
 

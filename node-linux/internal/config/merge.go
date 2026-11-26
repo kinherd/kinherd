@@ -67,7 +67,7 @@ func AddLLM(p Paths, add []llm.Config, now time.Time) (added []llm.Config, backu
 }
 
 // SetLLMPins writes pins as the digests of chat model id in config.json (sha256, mmprojSha256 when it has an
-// mmproj, binarySha256, librarySha256), keeping every other field, with a backup like AddLLM.
+// mmproj, draftSha256 when it has a draft, binarySha256, librarySha256), keeping every other field, with a backup like AddLLM.
 func SetLLMPins(p Paths, id string, pins llm.Pins, now time.Time) (backup string, err error) {
 	d, err := readLLMDoc(p)
 	if err != nil {
@@ -95,6 +95,9 @@ func SetLLMPins(p Paths, id string, pins llm.Pins, now time.Time) (backup string
 		set("sha256", llm.Hashes(pins.Model))
 		if c.MMProj != "" {
 			set("mmprojSha256", pins.MMProj)
+		}
+		if c.Draft != "" {
+			set("draftSha256", pins.Draft)
 		}
 		set("binarySha256", pins.Binary)
 		libs := pins.Libraries

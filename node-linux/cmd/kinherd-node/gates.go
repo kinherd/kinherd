@@ -53,7 +53,8 @@ func cmdGates(args []string) error {
 	var sbChecked bool
 	var sbMissing []string
 	var pins llm.Pins
-	llmKey := "" // the API key file of the node's own llama-server for this model
+	var cfg llm.Config // the -llm model
+	llmKey := ""       // the API key file of the node's own llama-server for this model
 	if *llmID != "" {
 		s, err := config.LoadSettings(paths())
 		if err != nil {
@@ -69,7 +70,7 @@ func cmdGates(args []string) error {
 		if o.ContextSize == 0 {
 			o.ContextSize = perSlotContext(c)
 		}
-		launchArgv = c.LaunchArgv()
+		launchArgv, cfg = c.LaunchArgv(), c
 		if c.URL == "" { // the digests of the files as they are now, checked against their pins (none are taken here)
 			bin, err := c.ResolveBinary()
 			if err != nil {
@@ -158,6 +159,10 @@ func cmdGates(args []string) error {
 	}
 	rec.Sandbox, rec.SandboxChecked, rec.SandboxMissing = sandbox, sbChecked, sbMissing
 	rec.ModelSHA256, rec.MMProjSHA256, rec.BinarySHA256, rec.LibrarySHA256 = pins.Model, pins.MMProj, pins.Binary, pins.Libraries
+	rec.DraftSHA256 = pins.Draft
+	if launchArgv != nil {
+		rec.SpecType, rec.Env, rec.Runtime = cfg.SpecType(), cfg.EnvPairs(), cfg.Runtime
+	}
 	if !*noDevice {
 		p := paths()
 		s, _ := config.LoadSettings(p)

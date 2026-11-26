@@ -50,13 +50,23 @@ func (c Config) sandboxMode() string {
 }
 
 // engineMemoryMB is the memory cap of llama-server's own unit or scope: memoryMaxMB, else min(6144, the
-// machine's memory - the node's cap - 1024 MB for everything else), at least 512.
+// machine's memory - the node's cap - 1024 MB for everything else), at least 512; with memoryMB (what the model
+// needs, weights and KV cache) at least memoryMB + its headroom (memoryHeadroomMB), so a large model is not
+// capped below its size (the cap also charges its mapped page cache).
 func (c Config) engineMemoryMB(nodeMB int) int {
 	if c.MemoryMaxMB > 0 {
 		return c.MemoryMaxMB
 	}
-	return defaultEngineMB(memTotalMB(), nodeMB)
+	d := defaultEngineMB(memTotalMB(), nodeMB)
+	if c.MemoryMB > 0 {
+		d = max(d, c.MemoryMB+memoryHeadroomMB(c.MemoryMB))
+	}
+	return d
 }
+
+// memoryHeadroomMB is what the default cap adds to memoryMB: a quarter of it, at least 1024 MB, so MemoryHigh
+// (5/6 of the cap) stays above memoryMB and the model's pages are not reclaimed while it runs.
+func memoryHeadroomMB(memoryMB int) int { return max(1024, memoryMB/4) }
 
 func defaultEngineMB(totalMB, nodeMB int) int {
 	if totalMB <= 0 {
@@ -166,6 +176,20 @@ func dedicated(dir string, depth int) bool {
 		}
 	}
 	return true
+}
+
+// wholeDirOK is the dedicated test of readSet: a directory that holds only llama.cpp's files and is not in or
+// above protected (the home directory, the node's directories) nor in a home directory (homeDirs, /Users). A
+// llama.cpp built from source in a home directory (a fork such as PrismML's) is so shown only through its pinned
+// files, never as its whole build directory.
+func wholeDirOK(protected []string) func(string) bool {
+	homes := append(append(slices.Clone(protected), homeDirs()...), "/Users")
+	return func(d string) bool {
+		if slices.ContainsFunc(homes, func(h string) bool { return h != "" && (within(d, h) || within(h, d)) }) {
+			return false
+		}
+		return dedicatedDir(d)
+	}
 }
 
 // regularIn reports whether p is a regular file, or a symlink that resolves to a regular file directly in dir.

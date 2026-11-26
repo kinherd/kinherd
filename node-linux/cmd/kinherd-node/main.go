@@ -550,6 +550,7 @@ func cmdRun(args []string) error {
 		return err
 	}
 	n.Probe, n.Facts = &pr, probe.DeviceFacts(pr, []string{"cpu"})
+	n.Facts.DiskReadMBps = modelDiskMBps(s.LLM)
 	var up *update.Updater
 	if *trial == 0 {
 		var why string
@@ -771,6 +772,9 @@ func cmdStatus(args []string) error {
 			extra += " — " + m.Error
 		}
 		fmt.Printf("  %-28s %-8s %-16s%s\n", m.ID, m.State, m.Backend, extra)
+		if l := launchLine(m); l != "" {
+			fmt.Printf("    launch: %s\n", l)
+		}
 		printSandbox(os.Stdout, m.Sandbox)
 		for _, w := range m.Warnings {
 			fmt.Printf("    warning: %s\n", w)
@@ -790,6 +794,37 @@ func cmdStatus(args []string) error {
 		}
 	}
 	return nil
+}
+
+// modelDiskMBps is the read speed of the slowest volume that holds a chat model file the node starts
+// (probe.DiskReadMBps: a few seconds per volume at most, no writes), 0 when there is none or it is unknown.
+func modelDiskMBps(list []llm.Config) int {
+	slowest := 0
+	for _, c := range list {
+		if c.URL != "" || c.Model == "" {
+			continue
+		}
+		if v := probe.DiskReadMBps(c.Model); v > 0 && (slowest == 0 || v < slowest) {
+			slowest = v
+		}
+	}
+	return slowest
+}
+
+// launchLine is the speculative decoding type, env pairs and runtime of a chat model's launch, "" for a plain
+// launch (no spec type, env or runtime).
+func launchLine(m llm.Status) string {
+	var parts []string
+	if m.SpecType != "" && m.SpecType != "none" {
+		parts = append(parts, "speculative decoding "+m.SpecType)
+	}
+	if len(m.Env) > 0 {
+		parts = append(parts, "env "+strings.Join(m.Env, " "))
+	}
+	if m.Runtime != "" {
+		parts = append(parts, "runtime "+m.Runtime)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // sandboxWarnings are the top-level status lines for chat models whose llama-server serves only its owner here:

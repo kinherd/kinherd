@@ -34,6 +34,7 @@ func TestPrivateGroup(t *testing.T) {
 		{"macOS staff", accountDB{users: []account{{"ann", 501, 20}}, groups: []group{{"staff", 20, []string{"root"}}}}, 501, 20, false},
 		{"name mismatch", accountDB{users: []account{alice}, groups: []group{{"users", 1000, nil}}}, 1000, 1000, false},
 		{"gid not the primary", accountDB{users: []account{{"alice", 1000, 100}}, groups: []group{{"alice", 1000, nil}, {"users", 100, nil}}}, 1000, 1000, false},
+		{"same name, another uid, same primary gid", accountDB{users: []account{alice, {"alice", 1005, 1000}}, groups: []group{{"alice", 1000, nil}}}, 1000, 1000, false},
 		{"another account's primary too", accountDB{users: []account{alice, {"svc", 1001, 1000}}, groups: []group{{"alice", 1000, nil}}}, 1000, 1000, false},
 		{"another owner", accountDB{users: []account{alice, {"bob", 1001, 1001}}, groups: []group{{"alice", 1000, nil}, {"bob", 1001, nil}}}, 1000, 1001, false},
 		{"unknown user", accountDB{groups: []group{{"alice", 1000, nil}}}, 1000, 1000, false},
@@ -55,7 +56,7 @@ func TestReadAccounts(t *testing.T) {
 	d := tempDir(t)
 	pw := writeFile(t, filepath.Join(d, "passwd"), "# comment\nroot:x:0:0:root:/root:/bin/sh\n\nalice:x:1000:1000:Alice,,,:/home/alice:/bin/bash\nbad:x:nope:1:::\n")
 	gr := writeFile(t, filepath.Join(d, "group"), "root:x:0:\nstaff:x:50:alice,bob\nalice:x:1000:\n")
-	db, err := readAccounts(pw, gr)
+	db, err := readAccounts(pw, gr, filepath.Join(d, "no-nsswitch"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,15 +68,15 @@ func TestReadAccounts(t *testing.T) {
 		t.Fatalf("%+v", db)
 	}
 	writeFile(t, pw, "root:x:0:0:root:/root:/bin/sh\nalice:x:1000:1000::/home/alice:/bin/bash\n+::::::\n")
-	if db, err = readAccounts(pw, gr); err != nil || !db.incomplete || db.privateGroup(1000, 1000) {
+	if db, err = readAccounts(pw, gr, filepath.Join(d, "no-nsswitch")); err != nil || !db.incomplete || db.privateGroup(1000, 1000) {
 		t.Fatalf("NIS compat entry: %+v %v", db, err)
 	}
 	writeFile(t, pw, "alice:x:1000:1000::/home/alice:/bin/bash\n")
 	writeFile(t, gr, "alice:x:1000:\n+:::\n")
-	if db, err = readAccounts(pw, gr); err != nil || db.privateGroup(1000, 1000) {
+	if db, err = readAccounts(pw, gr, filepath.Join(d, "no-nsswitch")); err != nil || db.privateGroup(1000, 1000) {
 		t.Fatalf("NIS compat group entry: %+v %v", db, err)
 	}
-	if _, err := readAccounts(filepath.Join(d, "none"), gr); err == nil {
+	if _, err := readAccounts(filepath.Join(d, "none"), gr, filepath.Join(d, "no-nsswitch")); err == nil {
 		t.Fatal("missing passwd file read")
 	}
 }
@@ -100,5 +101,41 @@ func TestGroupWriteMessage(t *testing.T) {
 	defer func() { accounts = old }()
 	if ok, p := groupWrite(0o664, 1000, 1000, "/m"); ok || !strings.Contains(p, "chmod g-w /m") {
 		t.Fatalf("no account database: %v %q", ok, p)
+	}
+}
+
+// A directory source for passwd or group in nsswitch.conf means no group counts as private; local sources,
+// actions and a missing file do not.
+func TestNsswitch(t *testing.T) {
+	d := tempDir(t)
+	pw := writeFile(t, filepath.Join(d, "passwd"), "alice:x:1000:1000::/home/alice:/bin/sh\n")
+	gr := writeFile(t, filepath.Join(d, "group"), "alice:x:1000:\n")
+	ns := filepath.Join(d, "nsswitch.conf")
+	for _, c := range []struct {
+		conf    string
+		private bool
+	}{
+		{"", true},
+		{"passwd: files systemd\ngroup: files systemd\nhosts: files dns ldap\n", true},
+		{"passwd: compat\ngroup:compat # local\nshadow: files sss\n", true},
+		{"passwd: files [NOTFOUND=return] systemd\ngroup: files [ SUCCESS = return ] systemd\n", true},
+		{"passwd: files sss\ngroup: files sss\n", false},
+		{"passwd: files\ngroup: files ldap\n", false},
+		{"passwd: files winbind\ngroup: files\n", false},
+		{"group: files nis\n", false},
+		{"passwd: files [NOTFOUND=return\n", false},
+	} {
+		writeFile(t, ns, c.conf)
+		db, err := readAccounts(pw, gr, ns)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := db.privateGroup(1000, 1000); got != c.private {
+			t.Errorf("%q: private %v, want %v", c.conf, got, c.private)
+		}
+	}
+	db, err := readAccounts(pw, gr, filepath.Join(d, "missing"))
+	if err != nil || !db.privateGroup(1000, 1000) {
+		t.Fatalf("no nsswitch.conf (files): %+v %v", db, err)
 	}
 }

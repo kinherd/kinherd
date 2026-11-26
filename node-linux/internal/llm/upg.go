@@ -17,9 +17,13 @@ import (
 // group-writable file or directory is judged as before (a warning or, where the check is strict, a refusal),
 // with a message that names the group and the chmod that fixes it. The node never changes the files itself.
 //
-// The accounts are read from /etc/passwd and /etc/group only, whatever nsswitch.conf says (os/user without cgo
-// reads the same files): a user or group from LDAP or SSSD is not recognised, so its group-writable files stay
-// refused (fail closed). Accounts from such a source that share the gid as their primary group are not seen.
+// The accounts are read from /etc/passwd and /etc/group only (os/user without cgo reads the same files). When
+// /etc/nsswitch.conf names any other source than files, compat or systemd for passwd or group (sss, ldap,
+// winbind, nis, ...), no group counts as private: a directory group may reuse a local private group's gid and
+// have members, who get that gid at login (fail closed: the usual refusal with the chmod hint). A missing or
+// unreadable nsswitch.conf means files, as glibc assumes. Outside what the node can see, and so outside the
+// rule: a group password in /etc/gshadow (newgrp), a session that kept the gid of a member since removed, and a
+// setgid program the owner made; these are actions of the owner or root.
 
 type account struct {
 	name     string
@@ -33,7 +37,8 @@ type group struct {
 }
 
 // accountDB is what /etc/passwd and /etc/group say. incomplete is set when a file has NIS compat entries
-// ("+" or "-" lines): the files then do not list every account, and no group counts as private.
+// ("+" or "-" lines) or nsswitch.conf names a directory source: the files then do not list every account, and
+// no group counts as private.
 type accountDB struct {
 	users      []account
 	groups     []group
@@ -41,10 +46,12 @@ type accountDB struct {
 }
 
 // accounts reads the account database (tests replace it). An error means no group counts as private.
-var accounts = func() (*accountDB, error) { return readAccounts("/etc/passwd", "/etc/group") }
+var accounts = func() (*accountDB, error) {
+	return readAccounts("/etc/passwd", "/etc/group", "/etc/nsswitch.conf")
+}
 
-func readAccounts(passwd, groupFile string) (*accountDB, error) {
-	db := &accountDB{}
+func readAccounts(passwd, groupFile, nsswitch string) (*accountDB, error) {
+	db := &accountDB{incomplete: !filesOnly(nsswitch)}
 	err := eachLine(passwd, func(f []string) bool {
 		if len(f) < 4 {
 			return false
@@ -79,6 +86,43 @@ func readAccounts(passwd, groupFile string) (*accountDB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+// filesOnly says whether nsswitch.conf (path) has passwd and group read from local files only (files, compat,
+// systemd); true when it cannot be read, as glibc then uses files.
+func filesOnly(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return true
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if i := strings.IndexByte(l, '#'); i >= 0 {
+			l = l[:i]
+		}
+		db, srcs, ok := strings.Cut(l, ":")
+		if db = strings.TrimSpace(db); !ok || (db != "passwd" && db != "group") {
+			continue
+		}
+		for { // drop the actions such as [NOTFOUND=return]
+			i := strings.IndexByte(srcs, '[')
+			if i < 0 {
+				break
+			}
+			j := strings.IndexByte(srcs[i:], ']')
+			if j < 0 {
+				return false // unreadable: fail closed
+			}
+			srcs = srcs[:i] + " " + srcs[i+j+1:]
+		}
+		for _, src := range strings.Fields(srcs) {
+			switch src {
+			case "files", "compat", "systemd":
+			default:
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // eachLine calls add with the colon-separated fields of each entry of path. A compat entry or one add cannot
@@ -133,7 +177,7 @@ func (db *accountDB) privateGroup(uid, gid int) bool {
 		return false
 	}
 	for _, u := range db.users {
-		if u.gid == gid && u.name != owner.name {
+		if u.gid == gid && u.uid != uid {
 			return false // another account has it as its primary group
 		}
 	}

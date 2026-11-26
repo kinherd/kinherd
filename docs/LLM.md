@@ -175,11 +175,15 @@ The node checks the files llama-server runs before it starts it. A swapped file 
   the owner's private group: its gid is the owner's primary gid, its name is the owner's name, it has no members,
   and no other account has it as its primary group. This applies to every check below (model, mmproj, draft,
   `llama-server` and its libraries, plugin directories, the directories above them, `sandboxReadPaths`, the state
-  directory). The node reads the accounts from `/etc/passwd` and `/etc/group` only, whatever `nsswitch.conf`
-  says: a user or group that comes from LDAP or SSSD is not recognised, and its group-writable files are handled
-  as below (fail closed). Accounts from such a source that share the gid as their primary group are not seen
-  either. A file with NIS compat entries (`+` lines) means no group counts as private. On macOS the files' group
-  is `staff`, which has members, so nothing changes there.
+  directory). The node reads the accounts from `/etc/passwd` and `/etc/group` only. When `/etc/nsswitch.conf`
+  names any other source than `files`, `compat` or `systemd` for `passwd` or `group` (`sss`, `ldap`, `winbind`,
+  `nis`, ...), the exception is off and no group counts as private: a directory group could reuse a local
+  private group's gid and give its members that gid at login. Group-writable files are then handled as below
+  (fail closed). A missing `nsswitch.conf` means files, as glibc assumes. NIS compat entries (`+` lines) in
+  the files switch the exception off too. Outside what the node can see, and so outside the rule: a group
+  password in `/etc/gshadow` (`newgrp`), a session that kept the gid of a member removed since, and a setgid
+  program the owner made; these are actions of the owner or root. On macOS the files' group is `staff`, which
+  has members, so nothing changes there.
 - **Any other group.** Group-writable is handled by what the file is; the message names the path and the group,
   for example `/srv/models/m.gguf is writable by group staff (gid 20); run: chmod g-w /srv/models/m.gguf`:
   - **Code** (the `llama-server` binary, its libraries, the scanned plugin and backend directories, and the

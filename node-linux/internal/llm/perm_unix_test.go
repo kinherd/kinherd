@@ -107,7 +107,7 @@ func TestPermProblemPrivateGroup(t *testing.T) {
 func TestRealAccounts(t *testing.T) {
 	old := accounts
 	defer func() { accounts = old }()
-	accounts = func() (*accountDB, error) { return readAccounts("/etc/passwd", "/etc/group") }
+	accounts = func() (*accountDB, error) { return readAccounts("/etc/passwd", "/etc/group", "/etc/nsswitch.conf") }
 	f := writeFile(t, filepath.Join(tempDir(t), "m.gguf"), "weights")
 	if err := os.Chmod(f, 0o660); err != nil {
 		t.Fatal(err)

@@ -377,8 +377,8 @@ record**: six gates, run in order against any OpenAI-compatible endpoint (llama-
 `/openai/v1` with a client key). It exits 1 when a gate fails.
 
 ```sh
-# the node's own llama-server: its address is under *Chat* in `kinherd-node status`
-kinherd-node gates -llm qwen2.5-1.5b-instruct -url http://127.0.0.1:41234/v1 -recipe linux-qwen2.5-1.5b@1 -o proof.json
+# the node's own llama-server: -llm finds its address (a unix socket or a port, under *Chat* in `kinherd-node status`)
+kinherd-node gates -llm qwen2.5-1.5b-instruct -recipe linux-qwen2.5-1.5b@1 -o proof.json
 # through the hub, with a client key
 OPENAI_API_KEY=sk-aigw-… kinherd-node gates -url https://hub.example.com/openai/v1 -model qwen2.5-1.5b-instruct -ctx 4096 -min-tps 10
 ```
@@ -405,7 +405,7 @@ The record (schema 1):
  "recipe": "linux-qwen2.5-1.5b", "recipeVersion": 1, "model": "qwen2.5-1.5b-instruct",
  "at": "2026-11-24T12:00:00Z", "device": {"manufacturer": "…", "model": "…", "soc": "…", "os": "…", "ramMB": 16000},
  "backend": "llama.cpp-vulkan", "contextSize": 4096,
- "launchSha256": "<64 hex>", "logSha256": "<64 hex>",
+ "launchSha256": "<64 hex>", "sandbox": "systemd", "logSha256": "<64 hex>",
  "modelSha256": ["<64 hex>"], "binarySha256": "<64 hex>", "librarySha256": {"libllama.so": "<64 hex>"},
  "gates": [{"gate": "load", "pass": true, "ms": 12, "detail": "listed by /models"}, …],
  "passed": ["load", "chat", "reasoning", "tool", "needle", "speed"], "failed": [],
@@ -415,8 +415,12 @@ The record (schema 1):
 - `device` is the hello device facts (`kinherd-node probe -facts`; `-no-device` leaves it out).
 - `launchSha256` is the SHA-256 of the rendered llama-server command line, as the compact JSON array of its
   strings (no HTML escaping). The node renders it the same way on every machine: the binary and the `--model` /
-  `--mmproj` values cut to their file names, and `--port 0`. With `-llm` it is computed from `config.json`; for a
+  `--mmproj` values cut to their file names, and `--host 127.0.0.1 --port 0` (also when llama-server listens on
+  a unix socket: the address is not part of it). With `-llm` it is computed from `config.json`; for a
   server you start yourself, pass `-launch-sha256`.
+- `sandbox` is what contained the node's own llama-server for the `-llm` model during the run (`systemd`,
+  `bwrap`, `sandbox-exec` or `none`; [LLM.md](LLM.md#sandbox)), from the running node's status; absent when no node
+  runs the model or `-url` names another server.
 - `modelSha256` (one per shard), `mmprojSha256`, `binarySha256` and `librarySha256` (file name → digest) are the
   digests of the `-llm` model's files, checked against their pins in this run ([LLM.md](LLM.md#pinning)). The run
   stops when a pin does not match.

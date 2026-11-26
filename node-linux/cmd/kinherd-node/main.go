@@ -766,6 +766,7 @@ func cmdStatus(args []string) error {
 			extra += " — " + m.Error
 		}
 		fmt.Printf("  %-28s %-8s %-16s%s\n", m.ID, m.State, m.Backend, extra)
+		printSandbox(os.Stdout, m.Sandbox)
 		for _, w := range m.Warnings {
 			fmt.Printf("    warning: %s\n", w)
 		}
@@ -784,6 +785,27 @@ func cmdStatus(args []string) error {
 		}
 	}
 	return nil
+}
+
+// printSandbox prints how a chat model's llama-server is contained (docs/LLM.md, "Sandbox").
+func printSandbox(w io.Writer, sb *llm.SandboxStatus) {
+	if sb == nil {
+		return
+	}
+	how := sb.Kind
+	if sb.Socket {
+		how += ", unix socket"
+	}
+	if sb.Kind == llm.KindNone && sb.Mode != llm.SandboxOff {
+		how = "NONE (" + how + ")"
+	}
+	fmt.Fprintf(w, "    sandbox: %s (mode %s)\n", how, sb.Mode)
+	if len(sb.Active) > 0 {
+		fmt.Fprintf(w, "      active: %s\n", strings.Join(sb.Active, "; "))
+	}
+	for _, m := range sb.Missing {
+		fmt.Fprintf(w, "      not applied: %s\n", m)
+	}
 }
 
 func processAlive(pid int) bool {

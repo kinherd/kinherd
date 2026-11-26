@@ -7,6 +7,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -25,7 +27,8 @@ import (
 // (docs/RECIPES.md, "Chat recipe gates"). It exits 1 when a gate fails.
 func cmdGates(args []string) error {
 	fs := flag.NewFlagSet("gates", flag.ExitOnError)
-	base := fs.String("url", "http://127.0.0.1:8080/v1", "OpenAI-compatible API base: llama-server's /v1 or a hub's /openai/v1")
+	base := fs.String("url", "http://127.0.0.1:8080/v1", "OpenAI-compatible API base: llama-server's /v1 or a hub's /openai/v1, "+
+		"or unix:SOCKET for a llama-server on a unix socket (default with -llm: the node's own llama-server)")
 	model := fs.String("model", "", "model id as /models lists it (default: the -llm id)")
 	keyFile := fs.String("key-file", "", "file with the API key (default: with -llm the key of the node's own llama-server, else $OPENAI_API_KEY)")
 	llmID := fs.String("llm", "", "a chat model of this node's config.json: its id, context per slot and rendered launch")
@@ -46,6 +49,7 @@ func cmdGates(args []string) error {
 
 	o := gates.Options{BaseURL: *base, Model: *model, ContextSize: *ctxSize, MinTPS: *minTPS, LoadWait: *wait, Timeout: *timeout}
 	var launchArgv []string
+	sandbox := "" // the node's llama-server's sandbox, when the node runs this model
 	var pins llm.Pins
 	llmKey := "" // the API key file of the node's own llama-server for this model
 	if *llmID != "" {
@@ -74,6 +78,27 @@ func cmdGates(args []string) error {
 			}
 			llmKey = llm.KeyFile(paths().State, c.ID)
 		}
+		urlSet := false
+		fs.Visit(func(f *flag.Flag) { urlSet = urlSet || f.Name == "url" })
+		if st, live := readStatus(paths()); live { // the node's own llama-server: its address and sandbox
+			for _, m := range st.LLM {
+				if m.ID != c.ID || m.URL == "" {
+					continue
+				}
+				if !urlSet {
+					o.BaseURL = m.URL
+				}
+				if m.Sandbox != nil && (o.BaseURL == m.URL || strings.TrimSuffix(o.BaseURL, "/v1") == m.URL) {
+					sandbox = m.Sandbox.Kind
+				}
+			}
+		}
+	}
+	if sock, ok := strings.CutPrefix(o.BaseURL, "unix:"); ok { // llama-server on a unix socket
+		o.Client = &http.Client{Transport: &http.Transport{Proxy: nil, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", strings.TrimSuffix(sock, "/v1"))
+		}}}
+		o.BaseURL = "http://llama-server.socket/v1"
 	}
 	if o.Model == "" {
 		return errors.New("give -model (or -llm)")
@@ -125,6 +150,7 @@ func cmdGates(args []string) error {
 	case launchArgv != nil:
 		rec.LaunchSHA256 = gates.LaunchSHA256(launchArgv)
 	}
+	rec.Sandbox = sandbox
 	rec.ModelSHA256, rec.MMProjSHA256, rec.BinarySHA256, rec.LibrarySHA256 = pins.Model, pins.MMProj, pins.Binary, pins.Libraries
 	if !*noDevice {
 		p := paths()

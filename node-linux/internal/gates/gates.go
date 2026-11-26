@@ -75,6 +75,9 @@ type Record struct {
 	Backend       string `json:"backend,omitempty"`
 	ContextSize   int    `json:"contextSize"`
 	LaunchSHA256  string `json:"launchSha256,omitempty"`
+	// Sandbox is what contained the node's own llama-server for the -llm model during the run (systemd, bwrap,
+	// sandbox-exec or none; docs/LLM.md, "Sandbox"); empty when unknown (no running node, another server).
+	Sandbox string `json:"sandbox,omitempty"`
 	// ModelSHA256 (one per shard), MMProjSHA256 and BinarySHA256 are the digests of the files the -llm model
 	// runs with, checked against their pins during this run (docs/LLM.md, "Pinning").
 	ModelSHA256  []string `json:"modelSha256,omitempty"`

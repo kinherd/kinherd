@@ -3,6 +3,8 @@
 package main
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 
 	"kinherd.dev/hub/node-linux/internal/llm"
@@ -33,5 +35,23 @@ func TestPerSlotContext(t *testing.T) {
 	}
 	if isHex64("ABC") || !isHex64("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") {
 		t.Fatal("isHex64")
+	}
+}
+
+func TestPrintSandbox(t *testing.T) {
+	var b bytes.Buffer
+	printSandbox(&b, &llm.SandboxStatus{Mode: "auto", Kind: "systemd", Socket: true, Active: []string{"a", "b"}, Missing: []string{"c"}})
+	if got := b.String(); got != "    sandbox: systemd, unix socket (mode auto)\n      active: a; b\n      not applied: c\n" {
+		t.Errorf("%q", got)
+	}
+	b.Reset()
+	printSandbox(&b, &llm.SandboxStatus{Mode: "auto", Kind: "none", Missing: []string{"not sandboxed"}})
+	if !strings.HasPrefix(b.String(), "    sandbox: NONE (none) (mode auto)") {
+		t.Errorf("%q", b.String())
+	}
+	b.Reset()
+	printSandbox(&b, nil)
+	if b.Len() != 0 {
+		t.Error("nil printed")
 	}
 }

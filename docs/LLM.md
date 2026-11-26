@@ -90,6 +90,7 @@ or `systemctl --user restart kinherd-node`):
 | `requestTimeoutSec` | `600` | one request on the node |
 | `keepLoadedWhenPaused` | `false` | keep llama-server running while the guest policy pauses the node |
 | `sandbox` | `auto` | how llama-server is contained: `auto`, `require` or `off` ([Sandbox](#sandbox)) |
+| `memoryMaxMB` | `6144` | llama-server's memory cap in its own systemd unit or scope (Linux; [Sandbox](#sandbox)) |
 
 `kinherd-node status` lists the chat models under *Chat* with their state, backend, pid, restarts, whether their
 files are pinned and how llama-server is sandboxed.
@@ -204,77 +205,106 @@ The pins detect a swapped file. The sandbox limits what llama-server can do if i
 file that exploits a parser bug, a backdoored build that matches its pin): it should not read your files, write
 outside its own directories or reach the network.
 
-- **Setting.** `sandbox` per chat model: `auto` (default) uses the best sandbox that works on the machine and runs
-  llama-server unsandboxed with a warning (log and `kinherd-node status`) when none does; `require` refuses to
-  start llama-server without one (the error is in `kinherd-node status`, and the node does not retry until it
-  restarts); `off` never sandboxes.
+- **Setting.** `sandbox` per chat model: `auto` (default) uses the best sandbox that works on the machine; what it
+  could not apply is listed in `kinherd-node status`, and without any sandbox llama-server runs unsandboxed with a
+  warning (log and status). `require` refuses to start llama-server without a sandbox that was checked to work
+  (below); on Linux it also refuses a llama-server without unix socket support, which would keep the host
+  network. The error is in `kinherd-node status`, and the node does not retry until it restarts. `off` never
+  sandboxes.
 - **Unix socket.** When llama-server can listen on a unix socket (its help text names `UNIX socket`, as the
   llama.cpp builds that take `--host PATH.sock` do), the node starts it with
-  `--host <state>/llama-run-<id>/llama.sock` (a short temporary directory when that path is too long for a
-  socket) and talks to it there. llama-server then needs no network at all, and the sandboxes below give it none.
-  An older build listens on `127.0.0.1:<port>` as before; on Linux its network then stays open (see *Limits*).
-  `kinherd-node status` shows the socket as the model's address (`unix:/…/llama.sock`); `kinherd-node gates -llm
-  <id>` finds it, and `-url unix:/…/llama.sock` names one.
-- **What llama-server sees.** Read-only: the pinned files (model shards, mmproj, binary), the scanned library and
-  plugin directories and the binary's directory ([Pinning](#pinning)). Not the other files next to the model.
-  Writable: only its empty `llama-config`, `llama-data` and `llama-run-<id>` directories in the state directory.
-- **Linux: systemd.** When a systemd user manager answers (`systemctl --user`, systemd 242 or later), llama-server
-  runs as the transient user service `kinherd-llm-<id>.service` (`systemd-run --user --pipe --wait`), with
-  `PrivateUsers=yes`, `ProtectSystem=strict`, `ProtectHome=tmpfs` (hides `/home`, `/root`, `/run/user`),
-  `TemporaryFileSystem=` over `/mnt`, `/media`, `/srv`, `/run/media` and a `$HOME` outside `/home`,
-  `BindReadOnlyPaths=` for the pinned paths, `BindPaths=` for its own directories, `PrivateTmp=yes`,
-  `NoNewPrivileges=yes`, `PrivateNetwork=yes` with `RestrictAddressFamilies=AF_UNIX` (unix socket),
-  `SystemCallFilter=@system-service`, `SystemCallArchitectures=native`, `LockPersonality=yes`,
+  `--host <state>/llama-run-<id>/llama.sock` (a short temporary `kn-llm-*` directory when that path is too long
+  for a socket) and talks to it there. llama-server then needs no network at all, and the sandboxes below give it
+  none. An older build listens on `127.0.0.1:<port>` as before (see *Limits*). `kinherd-node status` shows the
+  socket as the model's address (`unix:/…/llama.sock`); `kinherd-node gates -llm <id>` finds it, and
+  `-url unix:/…/llama.sock` names one.
+- **What llama-server sees.** Read-only: the pinned files (model shards, mmproj, binary, libraries), and the
+  library and plugin directories (and the binary's directory) only when they hold nothing but llama.cpp's files.
+  A binary in a directory with other files (`~/bin`, `~/.local/bin`, `/usr/bin`) brings only its pinned files;
+  on macOS ggml may still list the names in that directory. Not the other files next to the model. Writable:
+  only its empty `llama-config`, `llama-data` and `llama-run-<id>` directories in the state directory. On Linux
+  the node's own config, data and state directories are hidden too, also when they are outside the home
+  directory (`AIGW_NODE_HOME`, `/var/lib/…`).
+- **Linux: systemd.** When a systemd user manager of systemd 257 or later answers (`systemctl --user`),
+  llama-server runs as the transient user service `kinherd-llm-<id>.service` (`systemd-run --user --pipe
+  --wait`), with `PrivateUsers=yes`, `PrivatePIDs=yes` (its own process namespace and `/proc`: it cannot see or
+  reach the node's processes), `ProtectSystem=strict`, `ProtectHome=tmpfs` (hides `/home`, `/root`, `/run/user`),
+  `TemporaryFileSystem=` over `/mnt`, `/media`, `/srv`, `/run/media`, a `$HOME` outside `/home` and the node's
+  directories, and over `/dev/shm` and `/dev/mqueue` (private, `noexec`), `BindReadOnlyPaths=` for the pinned
+  paths, `BindPaths=` for its own directories, `NoExecPaths=` on them, `PrivateTmp=yes`, `NoNewPrivileges=yes`,
+  `PrivateNetwork=yes` with `RestrictAddressFamilies=AF_UNIX` (unix socket), `SystemCallFilter=@system-service`
+  (refused calls fail with `EPERM`), `SystemCallArchitectures=native`, `LockPersonality=yes`,
   `RestrictNamespaces=yes`, `RestrictRealtime=yes`, `RestrictSUIDSGID=yes`, `ProtectKernelTunables=`,
   `ProtectKernelModules=`, `ProtectKernelLogs=`, `ProtectControlGroups=`, `ProtectClock=`, `ProtectHostname=`,
-  `ProtectProc=invisible`, `PrivateIPC=yes`, `PrivatePIDs=yes` (systemd 257), `KeyringMode=private`, `UMask=0077`,
-  nice 19, `SCHED_IDLE`, the idle I/O class, weights 1 and the node's memory limits. Options that need a newer
-  systemd are left out and named in the status. `MemoryDenyWriteExecute=yes` is set only for CPU-only models
-  (`gpuLayers` 0): GPU drivers may generate code. Its environment is the node's allowlist ([llama-server's
-  environment](#llama-servers-environment)), written to a 0600 file in the state directory; the variables of the
-  user manager's own environment are unset. When the node runs as its service, the unit is bound to it
-  (`BindsTo=`), so stopping the node stops llama-server; a unit left by a node that did not stop it is stopped
-  before the next start. Before each start the node starts `true` with the same properties: when that fails (no
-  user namespaces, a confined user manager), it tries bubblewrap.
-- **Linux: bubblewrap.** Without a working systemd user manager (containers, other init systems) and with `bwrap`
-  installed: new user, PID, IPC, UTS and cgroup namespaces, a new network namespace with the unix socket, the file
-  system read-only with `/home`, `/root`, `/tmp`, `/var/tmp`, `/run`, `/mnt`, `/media`, `/srv` behind empty tmpfs
-  mounts, the pinned paths bound read-only, its own directories writable, `/dev` for the GPU, no capabilities,
-  `--die-with-parent`. bubblewrap has no system call filter or memory limits of its own: llama-server stays in the
-  node's cgroup and under its limits.
-- **macOS: sandbox-exec.** llama-server runs under `/usr/bin/sandbox-exec` with a generated Seatbelt profile:
-  everything denied except what Apple's `system.sb` allows every process (system frameworks and libraries, the
-  dyld cache, basic system services), reading and mapping the pinned paths and Homebrew's `/opt/homebrew`,
-  `/usr/local/{Cellar,opt,lib}`, writing its own directories, the Metal device (`AGXDeviceUserClient`,
-  `IOSurfaceRootUserClient`, the Metal compiler service), and listening on its unix socket (or on its localhost
-  port). No outbound network (also not to localhost), no new processes, no access to your preferences. Metal works;
-  its shader cache in your user cache directory is not reachable, so Metal compiles llama.cpp's shaders at each
-  start (several seconds). Apple calls `sandbox-exec` deprecated; when it is missing, `auto` runs llama-server
-  unsandboxed with a warning.
-- **How to check.** `kinherd-node status` shows, under each chat model, `sandbox: <kind>, unix socket (mode …)`,
-  an `active:` line with the protections applied and a `not applied:` line for each one that is not, with the
-  reason. On Linux with systemd: `systemctl --user status kinherd-llm-<id>` and
+  `ProtectProc=invisible`, `PrivateIPC=yes`, `KeyringMode=private`, `UMask=0077`, nice 19, `SCHED_IDLE`, the idle
+  I/O class, weights 1 and its own memory cap (`memoryMaxMB`). `MemoryDenyWriteExecute=yes` is set only for
+  CPU-only models (`gpuLayers` 0): GPU drivers may generate code. Its environment is the node's allowlist
+  ([llama-server's environment](#llama-servers-environment)), written to a 0600 file in the state directory; the
+  variables of the user manager's own environment are unset. When the node runs in the user manager (as its
+  service, or in a scope it started), the unit is bound to it (`BindsTo=`), so stopping the node stops
+  llama-server; otherwise a llama-server left by a killed node runs until the node's next start, which stops it.
+  Before each start the node starts `/usr/bin/true` with the same properties; when that fails it tries
+  bubblewrap. An older systemd is not used for the sandbox: without `PrivatePIDs=` the engine would see the
+  node's processes and could reach the host through `/proc/<pid>/root`.
+- **Linux: bubblewrap.** Otherwise, with `/usr/bin/bwrap`: new user, PID, IPC, UTS and cgroup namespaces,
+  llama-server as the first process of its PID namespace, a new network namespace with the unix socket, the file
+  system read-only with `/home`, `/root`, `/tmp`, `/var/tmp`, `/run`, `/mnt`, `/media`, `/srv` and the node's
+  directories behind empty tmpfs mounts that are made read-only once its directories are bound, a minimal `/dev`
+  (private `/dev/shm`) with the GPU devices (`/dev/dri`, `/dev/kfd`, `/dev/nvidia*`), the pinned paths read-only,
+  its own directories writable, no capabilities, `--die-with-parent`. bubblewrap has no system call filter, and
+  its writable directories can run programs. With a user manager (an older systemd) it runs in the transient scope
+  `kinherd-llm-<id>.scope` with its own memory cap; without one it stays in the node's cgroup.
+- **macOS: sandbox-exec.** llama-server runs under `/usr/bin/sandbox-exec -f <state>/llm-<id>.sb`, a generated
+  Seatbelt profile: everything denied except what Apple's `system.sb` allows every process (system frameworks and
+  libraries, the dyld cache, basic system services), minus its blanket XPC service lookups, reading and mapping the
+  pinned paths and Homebrew's `Cellar`, `opt` and `lib` directories (not its `var` or `etc`), writing its own
+  directories, the Metal device (`AGXDeviceUserClient`, `IOSurfaceRootUserClient`, the Metal compiler service), and
+  listening on its unix socket (or on its localhost port). No outbound network (also not to localhost), no new
+  processes, no access to your preferences. Before each start the node runs `/usr/bin/true` under the same profile,
+  so a Mac where it does not apply (inside another sandbox) falls back as `auto` says. Metal works; its shader
+  cache in your user cache directory is not reachable, so Metal compiles llama.cpp's shaders at each start (several
+  seconds). Apple calls `sandbox-exec` deprecated; when it is missing, `auto` runs llama-server unsandboxed with a
+  warning. A llama-server left by a killed node is stopped at the node's next start (the node records it in
+  `llm-<id>.run`).
+- **Checked on the running process (Linux).** Right after the start the node compares llama-server's namespaces
+  (`/proc/<pid>/ns/{user,mnt,pid,net,ipc,uts}`) with its own, reads its flags (`NoNewPrivs`, `Seccomp`, `CapEff`)
+  and its root mount, and checks that the node's key and pin files and entries of your home directory do not
+  exist in its mount namespace. The status lists what was confirmed as *(checked)*; what is only configured is
+  *(set)*. The model counts as loaded only after this check. With `require`, a shared user, mount or PID
+  namespace (or network namespace with a unix socket), a writable root or a visible file stops llama-server.
+  macOS has no such check: `sandbox-exec` starts llama-server only after the kernel took the profile.
+- **Memory.** The node's service and each llama-server have separate caps: the service `nodeMemoryMaxMB` (512 by
+  default, for a node with chat models), each llama-server `memoryMaxMB` (6144 by default) in its unit or scope.
+  Together a node may use their sum (512 + 6144 MB for one model by default). Without a user manager (bwrap or
+  no sandbox in a container) llama-server stays in the node's cgroup. macOS has no memory cap.
+- **How to check.** `kinherd-node status` shows, under each chat model, `sandbox: <kind>, unix socket (mode …,
+  checked on the running process)`, an `active:` line and a `not applied:` line for each protection that is not
+  in place, with the reason. On Linux with systemd: `systemctl --user status kinherd-llm-<id>` and
   `systemd-analyze --user security kinherd-llm-<id>.service`. `kinherd-node gates -llm <id>` puts the kind in its
   proof record (`sandbox`).
 - **Limits.** Be clear about what this does not do:
   - On Linux the rest of the file system stays readable as for any process of yours: `/etc`, `/usr`, `/opt`,
-    `/var` and directories elsewhere (for example a `/data` disk) are not hidden. Only the home directories,
-    `/mnt`, `/media`, `/srv`, `/run/media`, `/tmp` and (bubblewrap) `/run` are. On macOS everything that is not
+    `/var` and directories elsewhere (for example a `/data` disk) are not hidden. On macOS everything that is not
     allowed above is denied.
-  - `/dev` (and `/sys`) stay visible for the GPU, and GPU drivers are a large attack surface: a kernel or driver
-    exploit is not contained.
-  - On Linux llama-server can still run the programs installed on the system (inside the same sandbox).
-  - Without unix socket support, on Linux the network stays open: `IPAddressDeny=` needs cgroup BPF, which a
-    systemd user manager cannot attach (it is silently not applied, so the node does not set it), and a network
-    namespace would cut the node off from llama-server's port. macOS still allows only the localhost port.
-  - A user manager cannot drop the capability bounding set (llama-server has no capabilities anyway) or filter
-    devices. On distributions that restrict unprivileged user namespaces (Ubuntu 24.04's AppArmor setting
-    `kernel.apparmor_restrict_unprivileged_userns`), the systemd properties may not apply: the start probe then
-    fails, the node falls back to bubblewrap or none, and the status says so.
+  - The GPU devices (Linux: all of `/dev` with systemd) stay reachable, and GPU drivers are a large attack
+    surface: a kernel or driver exploit is not contained.
+  - On Linux llama-server can still run the programs installed on the system (inside the same sandbox); with
+    bubblewrap also programs it writes into its own directories.
+  - Without unix socket support, on Linux the network stays open (`require` refuses this): `IPAddressDeny=`
+    needs cgroup BPF, which a systemd user manager cannot attach (it is silently not applied, so the node does
+    not set it), and a network namespace would cut the node off from llama-server's port. macOS still allows
+    only the localhost port.
+  - A user manager cannot drop the capability bounding set (the check confirms llama-server has no capabilities)
+    or filter devices. On distributions that restrict unprivileged user namespaces (Ubuntu 24.04's AppArmor
+    setting `kernel.apparmor_restrict_unprivileged_userns`), the systemd properties or bubblewrap may not apply:
+    the start probe then fails, the node falls back, and the status says so.
+  - The macOS profile is the only containment there; Mach services that `system.sb` allows every process stay
+    reachable.
   - A compromised llama-server still decides the answers it returns, and can use the CPU, GPU and memory it is
     given.
-  - Tested: macOS on Apple Silicon with Metal (sandbox-exec), and a systemd 257 user manager. bubblewrap, systemd
-    before 257 and GPU drivers on Linux were not tested with this sandbox.
+  - Tested: macOS on Apple Silicon with Metal (sandbox-exec), a systemd 257 user manager, and bubblewrap 0.9.
+    systemd before 257 (bubblewrap in a scope), Ubuntu 24.04's AppArmor setting and GPU drivers on Linux were not
+    tested with this sandbox.
 
 ### Extra arguments
 
@@ -407,14 +437,13 @@ the hub, which cannot read a sealed body ([E2E.md](E2E.md) §6).
 
 ## Memory, timeouts and macOS
 
-- **systemd memory cap.** The user unit caps the whole service. When llama-server runs in its own sandbox unit
-  ([Sandbox](#sandbox)), that unit gets the same `MemoryHigh` / `MemoryMax` / `MemorySwapMax` as the node's
-  service (read from its cgroup when llama-server starts), so the node and llama-server each have that cap; with
-  bubblewrap or no sandbox llama-server stays inside the node's service and shares its cap. Without chat
-  models it is `MemoryHigh=1280M` / `MemoryMax=1536M`; when `config.json` has `llm` entries, `kinherd-node
-  install` (and `kinherd-node up`) write `MemoryHigh=5G` / `MemoryMax=6G` instead (`up` does it when it adds the first model; after adding one by hand run `kinherd-node install` again). For
-  other numbers: `systemctl --user edit kinherd-node`, `[Service]` `MemoryHigh=…` `MemoryMax=…`, then restart. GPU
-  memory is not covered by these limits.
+- **systemd memory caps.** Without chat models the node's user unit has `MemoryHigh=1280M` / `MemoryMax=1536M`.
+  With `llm` entries llama-server runs in a unit or scope of its own with its own cap, `memoryMaxMB` per model
+  (6144 by default; `MemoryHigh` is 5/6 of it, no swap), and `kinherd-node install` (and `kinherd-node up`, when
+  it adds the first model; after adding one by hand run `kinherd-node install` again) caps the node's service at
+  `nodeMemoryMaxMB` (512 by default; raise it when the node also runs other models within `memoryLimitMB`). A node
+  with one chat model may so use 512 + 6144 MB by default ([Sandbox](#sandbox)). Without a user manager
+  llama-server stays in the node's cgroup. GPU memory is not covered by these limits.
 - **Hub limits.** A chat request is bounded by the hub's `openai.chatTimeoutSec` (300 s by default) and its
   `max_tokens` by `openai.maxTokens` (4096); the node also caps it with `maxTokens` per model.
 - **macOS.** `kinherd-node` builds and runs on macOS (`go build ./cmd/kinherd-node`) and the llama.cpp adapter is the

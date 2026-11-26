@@ -5,6 +5,7 @@ package dist
 
 import (
 	_ "embed"
+	"fmt"
 	"strings"
 )
 
@@ -14,19 +15,15 @@ var unit string
 // Unit is the systemd user unit with ExecStart pointing at binary.
 func Unit(binary string) string { return strings.ReplaceAll(unit, "@BINARY@", binary) }
 
-// LLM memory caps: llama-server runs inside the unit's cgroup, so a node with chat models (config.json "llm")
-// gets a larger cap (docs/LLM.md).
-const (
-	LLMMemoryHigh = "5G"
-	LLMMemoryMax  = "6G"
-)
-
-// UnitFor is Unit, with the LLM memory caps when the node runs chat models.
-func UnitFor(binary string, llm bool) string {
+// UnitFor is Unit, with the node's own memory cap when it runs chat models (config.json "llm"): llama-server then
+// runs in a unit or scope of its own with its own cap (llm[].memoryMaxMB), so the node's service needs only
+// nodeMB (nodeMemoryMaxMB; docs/LLM.md).
+func UnitFor(binary string, llm bool, nodeMB int) string {
 	u := Unit(binary)
 	if llm {
-		u = strings.Replace(u, "MemoryHigh=1280M", "MemoryHigh="+LLMMemoryHigh, 1)
-		u = strings.Replace(u, "MemoryMax=1536M", "MemoryMax="+LLMMemoryMax, 1)
+		nodeMB = max(nodeMB, 128)
+		u = strings.Replace(u, "MemoryHigh=1280M", fmt.Sprintf("MemoryHigh=%dM", nodeMB*5/6), 1)
+		u = strings.Replace(u, "MemoryMax=1536M", fmt.Sprintf("MemoryMax=%dM", nodeMB), 1)
 	}
 	return u
 }

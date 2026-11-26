@@ -208,14 +208,14 @@ func installService(noStart, restart bool) (started bool, err error) {
 	if strings.ContainsAny(bin, " \t") {
 		bin = `"` + bin + `"`
 	}
-	changed, err := writeIfChanged(unitPath(), []byte(dist.UnitFor(bin, llm)), 0o644)
+	changed, err := writeIfChanged(unitPath(), []byte(dist.UnitFor(bin, llm, set.NodeMemoryMB())), 0o644)
 	if err != nil {
 		return false, err
 	}
 	if changed {
 		fmt.Println("wrote", unitPath())
 		if llm {
-			fmt.Printf("chat models configured: memory cap raised to MemoryHigh=%s MemoryMax=%s (llama-server runs inside the unit; docs/LLM.md)\n", dist.LLMMemoryHigh, dist.LLMMemoryMax)
+			fmt.Printf("chat models configured: the node's service is capped at %d MB (nodeMemoryMaxMB); each llama-server runs in its own unit or scope with its own cap (llm[].memoryMaxMB; docs/LLM.md)\n", set.NodeMemoryMB())
 		}
 	} else {
 		fmt.Println("unchanged", unitPath())

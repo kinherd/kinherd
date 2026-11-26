@@ -8,13 +8,16 @@ import (
 )
 
 func TestUnitFor(t *testing.T) {
-	plain := UnitFor("/bin/kinherd-node", false)
+	plain := UnitFor("/bin/kinherd-node", false, 512)
 	if !strings.Contains(plain, "ExecStart=/bin/kinherd-node run") || !strings.Contains(plain, "MemoryMax=1536M") {
 		t.Fatalf("plain unit:\n%s", plain)
 	}
-	llm := UnitFor("/bin/kinherd-node", true)
-	if !strings.Contains(llm, "MemoryHigh="+LLMMemoryHigh+"\n") || !strings.Contains(llm, "MemoryMax="+LLMMemoryMax+"\n") || strings.Contains(llm, "1536M") {
+	llm := UnitFor("/bin/kinherd-node", true, 512)
+	if !strings.Contains(llm, "MemoryHigh=426M\n") || !strings.Contains(llm, "MemoryMax=512M\n") || strings.Contains(llm, "1536M") {
 		t.Fatalf("llm unit:\n%s", llm)
+	}
+	if u := UnitFor("/bin/kinherd-node", true, 2048); !strings.Contains(u, "MemoryMax=2048M\n") {
+		t.Fatalf("nodeMemoryMaxMB 2048:\n%s", u)
 	}
 }
 

@@ -799,7 +799,11 @@ func printSandbox(w io.Writer, sb *llm.SandboxStatus) {
 	if sb.Kind == llm.KindNone && sb.Mode != llm.SandboxOff {
 		how = "NONE (" + how + ")"
 	}
-	fmt.Fprintf(w, "    sandbox: %s (mode %s)\n", how, sb.Mode)
+	checked := ""
+	if sb.Checked {
+		checked = ", checked on the running process"
+	}
+	fmt.Fprintf(w, "    sandbox: %s (mode %s%s)\n", how, sb.Mode, checked)
 	if len(sb.Active) > 0 {
 		fmt.Fprintf(w, "      active: %s\n", strings.Join(sb.Active, "; "))
 	}

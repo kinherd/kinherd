@@ -168,8 +168,8 @@ Optional `buyer` and `alias` (only to nodes whose hello listed `per-buyer-keys`,
 alias for the node. The node opens it with that buyer's current or previous derived job key only and that name only
 (not the welcome's `sealAlias`, not its own job key); anything else is 409 `job_key_unknown` or 400
 `sealed_invalid`.
-`otherOwner` (always sent by hubs that publish revocation lists): `true` when the request comes from another owner
-than the node's (market, groups, credits). A node whose revocation list is missing or stale answers 503
+`otherOwner` (always sent, `true` or `false`, by hubs with revocation lists; older hubs omit it): `true` when the
+request comes from another owner than the node's (market, groups, credits). A node whose revocation list is missing or stale answers 503
 `unavailable`; once it holds a list, a run without the field counts as another owner's ([REVOCATION.md](REVOCATION.md)).
 The hello feature `revocations` says the node applies lists; once the hub publishes lists, only such nodes get
 other owners' jobs.

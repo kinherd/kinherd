@@ -24,7 +24,7 @@ finer tool: one package version, one manifest, or one recipe.
 | Field | Rule |
 |---|---|
 | `type`, `schema` | `"revocations"`, `1`. Unknown fields are refused, at every level. |
-| `serial` | Integer ≥ 1. A list replaces every earlier one. The hub only stores a serial above its highest, and at most 1000 above it. A node never takes a serial below the one it has, nor more than 1000 above it (a node without a list takes any serial). So one list with a huge serial cannot lock every later list out. |
+| `serial` | Integer ≥ 1. A list replaces every earlier one. The hub only stores a serial above its highest, and at most 1000 above it. A node never takes a serial below the one it has, nor more than 1000 above it (a node without a list takes any serial). So one list with a huge serial cannot lock every later list out. A node that fell more than 1000 serials behind (offline a long time while lists were published) refuses the hub's list: pair it again, or delete its `revocations.json` (Linux `<state>/revocations.json`, Android app data) so it takes the current list as its first. |
 | `issuedAt`, `notAfter` | UTC, `YYYY-MM-DDTHH:MM:SSZ`. `notAfter` is at most 31 days after `issuedAt`. A list is refused after `notAfter`, and when `issuedAt` is more than 5 minutes ahead of the reader's clock. |
 | `packages` | At most 256. `id`, `version` (a package version, or `"*"` for all), optional `manifestSha256` (the SHA-256 of one signed `manifest.json`). A model that does not report a manifest hash matches every entry for its id and version. |
 | `recipes` | At most 256. `id` and `version` (an integer, or `"*"`). |
@@ -65,8 +65,11 @@ the last one.
 The hub's **current list** is the stored list with the highest serial whose signature verifies against the
 publisher keys it trusts now. If its key is removed, the next lower list signed by a trusted key counts. Removing a
 key never un-revokes: the newest stored list was checked when it was uploaded, so its entries stay enforced too
-until a fresh list from a trusted key is uploaded. `GET /v1/admin/revocations` then says *list in force signed by a
-removed key* (`warning`, `newestSignedByRemovedKey`). The hub loads its stored lists at start also when its trust
+until a fresh list from a trusted key is uploaded. Until then the hub also counts itself stale and refuses other
+owners' jobs, as nodes do. `GET /v1/admin/revocations` then says *list in force signed by a removed key* (`warning`,
+`newestSignedByRemovedKey`). **A removed signer means: upload a fresh list now**, signed by a key the hub still
+trusts. A newest stored list that no longer parses (a damaged row) is logged as an error and fails closed the same
+way. The hub loads its stored lists at start also when its trust
 chain cannot be read; no list verifies then, so it fails closed for other owners.
 
 While the current list names a package or recipe, the hub:
@@ -113,7 +116,7 @@ The Linux node and the app behave the same.
   `<models>/.quarantine/<id>@<version>-<unix time>` with reason `revoked by list serial N`
   ([MODEL_PACKAGE.md](MODEL_PACKAGE.md), *When a publisher key is removed*). Copies on disk move too, also at the
   next start. A chat model it names leaves the hub's list; on Linux its llama-server stops and stays off. A waiting recipe it names is dropped. An applied one is
-  marked `revoked` and its model tweaks are dropped. A recipe it names is never chosen or applied, also when the
+  marked `revoked` (reported to the hub as recipe status `revoked`) and its model tweaks are dropped. A recipe it names is never chosen or applied, also when the
   list arrives while the recipe waits. The app reloads its core for this. The model leaves the list the hub routes
   to straight away.
 - **Max age.** Once the node holds a list, or a welcome said the hub publishes lists, it refuses jobs for other
@@ -143,7 +146,9 @@ per-start callback token. The hub cannot see or revoke these. So on a node paire
 
 - every accepted hub contact renews the lease for `localTokenHours` (default 24): a welcome, a 200 from
   `GET /v1/revocations` (every 15 minutes), an accepted node registration;
-- a refused contact ends it at once: HTTP 401 or 403, or close code 4401 (the hub revoked or unpaired this node);
+- a refused contact ends it at once: HTTP 401, or close code 4401 (the hub revoked or unpaired this node). A 403 on
+  `GET /v1/revocations` ends it only once the hub said it publishes lists; from a hub that never did, 403 and 404
+  mean it has no revocation lists (an older hub refuses the path for node keys), and the lease is kept;
 - a welcome that says `pending` (not approved yet) does not renew it;
 - until the first contact after pairing there is no lease. The lease is kept in app-internal `hub-lease.json` with
   the pairing it belongs to, so a restart keeps what is left and a new pairing starts with none. A confirmation

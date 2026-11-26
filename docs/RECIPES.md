@@ -366,7 +366,7 @@ can start from those numbers, and the node's `benchmark` frames then replace the
    manifest's signature and the files' SHA-256, installs them, applies `node.config` and the model tweaks,
    benchmarks `verify.benchmark.model`, and compares with `expect`.
 4. It sends the usual `benchmark` frame and `{"type":"recipeStatus","recipe":"<id>","version":<n>,
-   "status":"applied|failed|skipped","notes":"…"}`.
+   "status":"applied|failed|skipped|revoked","notes":"…"}`.
 5. The hub stores the latest status per recipe version and node, with the node's device in the registry's device
    table. "Verified on N devices" counts distinct devices (manufacturer, model, SoC, OS) with `applied`.
 

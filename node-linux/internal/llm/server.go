@@ -747,6 +747,7 @@ func (s *Server) process(ctx context.Context) error {
 		var listed []string
 		listed, plan.ReadDirs, plan.ListDirs = readSet(l.watch, l.bin, wholeDirOK(protectedDirs(s.NodeDirs)))
 		plan.ReadFiles = append(plan.ReadFiles, listed...)
+		plan.ReadLinks = pinnedLinks(l.watch, listed)
 		if sandboxGOOS != "linux" {
 			return nil
 		}

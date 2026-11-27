@@ -4,6 +4,7 @@ package llm
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -111,6 +112,10 @@ type sandboxPlan struct {
 	ReadFiles []string
 	ReadDirs  []string
 	ListDirs  []string
+	// ReadLinks are the symlinks next to a pinned file in ReadFiles that resolve to it, as {link, target}: the
+	// versioned names a shared llama.cpp build loads its libraries by (libllama.1.dylib -> libllama.1.1.0.dylib).
+	// llama-server sees each as a link to the pinned file it named when checked, never to another file.
+	ReadLinks [][2]string
 	Write     []string
 	Socket    string // the unix socket llama-server listens on; "" for TCP on 127.0.0.1:Port
 	Port      int
@@ -259,6 +264,87 @@ func readSet(ws []Watch, bin string, dedicated func(string) bool) (files, dirs, 
 	return files, top, list
 }
 
+// pinnedLinks are the symlinks in the scanned directories of ws (by their checked listing) that sit next to one of
+// files and resolve to it, as {link, target}; links to anything else, or to a file in another directory, are left
+// out. Changed reports a link that is added, removed or retargeted after the check, as for every listed entry.
+func pinnedLinks(ws []Watch, files []string) [][2]string {
+	pinned := map[string]bool{}
+	for _, f := range files {
+		pinned[f] = true
+	}
+	var out [][2]string
+	seen := map[string]bool{}
+	for _, w := range ws {
+		if !w.dir || w.absent {
+			continue
+		}
+		dir, err := filepath.EvalSymlinks(w.Path) // the path the loader looks in (the binary's real directory, …)
+		if err != nil {
+			continue
+		}
+		for _, n := range slices.Sorted(maps.Keys(w.entries)) {
+			l := filepath.Join(dir, n)
+			fi, err := os.Lstat(l)
+			if err != nil || fi.Mode()&os.ModeSymlink == 0 || seen[l] {
+				continue
+			}
+			t, ok := linkInDir(l, dir)
+			if !ok || !pinned[t] {
+				continue
+			}
+			seen[l] = true
+			out = append(out, [2]string{l, t})
+		}
+	}
+	slices.SortFunc(out, func(a, b [2]string) int { return strings.Compare(a[0], b[0]) })
+	return out
+}
+
+// madeLinks are the ReadLinks the Linux sandboxes create: not those inside a system path of Root, which is bound
+// with its own links already (a distribution's /usr/lib), except under /usr/local when that is an empty tmpfs.
+func (p sandboxPlan) madeLinks() [][2]string {
+	var out [][2]string
+	for _, l := range p.ReadLinks {
+		if !slices.ContainsFunc(p.Root, func(r string) bool {
+			return within(l[0], r) && !(r == "/usr" && within(l[0], "/usr/local") && localDir())
+		}) {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// linkInDir follows the symlink l one hop at a time and returns the regular file it ends at, when every hop stays
+// in dir: each target is a plain name there (or dir/name), never a path through another directory or "..". A
+// dangling link, a loop, or more than 8 hops is not followed.
+func linkInDir(l, dir string) (string, bool) {
+	p := l
+	for hop := 0; hop < 8; hop++ {
+		fi, err := os.Lstat(p)
+		switch {
+		case err != nil:
+			return "", false
+		case fi.Mode().IsRegular():
+			return p, hop > 0
+		case fi.Mode()&os.ModeSymlink == 0:
+			return "", false
+		}
+		to, err := os.Readlink(p)
+		if err != nil {
+			return "", false
+		}
+		switch { // raw, not cleaned: the kernel resolves "sub/../x" through sub, which may be a link elsewhere
+		case !filepath.IsAbs(to) && !strings.Contains(to, "/") && to != "." && to != "..":
+			to = dir + "/" + to
+		case filepath.IsAbs(to) && filepath.Clean(to) == to && filepath.Dir(to) == dir:
+		default:
+			return "", false
+		}
+		p = to
+	}
+	return "", false
+}
+
 // within reports whether path p is dir or below it.
 func within(p, dir string) bool {
 	return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/")
@@ -285,6 +371,9 @@ func systemdProps(p sandboxPlan, v int) (props, active, missing []string) {
 	ro := append(append(slices.Clone(p.Root), p.ReadDirs...), p.ReadFiles...)
 	for _, l := range p.RootLinks { // bound like their targets (a bind follows the symlink)
 		ro = append(ro, l[0])
+	}
+	for _, l := range p.madeLinks() { // the checked target, bound at the link's path (not whatever the link names now)
+		ro = append(ro, l[1]+":"+l[0])
 	}
 	list := []systemdProp{
 		// a user manager sets up the namespaces below in a user namespace that maps only the user
@@ -508,6 +597,9 @@ func bwrapArgv(p sandboxPlan) []string {
 	for _, f := range p.ReadFiles {
 		a = append(a, "--ro-bind", f, f)
 	}
+	for _, l := range p.madeLinks() { // a new link in the empty root, to the pinned file bound above
+		a = append(a, "--symlink", l[1], l[0])
+	}
 	for _, w := range p.Write {
 		a = append(a, "--bind", w, w)
 	}
@@ -574,6 +666,9 @@ func sbplProfile(p sandboxPlan) string {
 	}
 	for _, f := range p.ReadFiles {
 		read = append(read, "(literal "+sbplQuote(f)+")")
+	}
+	for _, l := range p.ReadLinks { // the link itself; what it resolves to must be allowed on its own
+		read = append(read, "(literal "+sbplQuote(l[0])+")")
 	}
 	var lib []string
 	for _, d := range macLibDirs {

@@ -227,7 +227,11 @@ func systemdUserManager(ctx context.Context) (*manager, error) {
 }
 
 func (s *Server) systemdSandbox(ctx context.Context, p sandboxPlan, env []string, envFile string, um *manager) (*sandboxed, error) {
-	if bad := systemdUnsafe(append(append(append(append([]string{p.Bin, p.Dir, envFile}, p.ReadDirs...), p.ReadFiles...), p.Write...), p.Root...)...); bad != "" {
+	paths := append(append(append(append([]string{p.Bin, p.Dir, envFile}, p.ReadDirs...), p.ReadFiles...), p.Write...), p.Root...)
+	for _, l := range p.ReadLinks {
+		paths = append(paths, l[0], l[1])
+	}
+	if bad := systemdUnsafe(paths...); bad != "" {
 		return nil, fmt.Errorf("path %q would need quoting in a unit setting", bad)
 	}
 	for _, a := range p.Args {
@@ -1394,7 +1398,11 @@ func wholeLoaderDirs(p sandboxPlan, extra []string) []string {
 // boundPaths are all the paths a plan binds into llama-server's root.
 func boundPaths(p sandboxPlan) []string {
 	// not p.Dir or p.Bin: the directory is only a mount point's parent, the binary is in ReadFiles
-	return append(append(append(append(slices.Clone(p.Root), p.ReadFiles...), p.ReadDirs...), p.Write...), p.Devices...)
+	out := append(append(append(append(slices.Clone(p.Root), p.ReadFiles...), p.ReadDirs...), p.Write...), p.Devices...)
+	for _, l := range p.madeLinks() {
+		out = append(out, l[0])
+	}
+	return out
 }
 
 // usrLocalExtra are the entries below root/usr/local that are neither a bound path (in root) nor a directory on

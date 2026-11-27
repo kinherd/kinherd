@@ -152,6 +152,9 @@ tasks.configureEach {
     if (name.startsWith("configureCMake") || name.startsWith("generateJsonModel")) dependsOn(fetchLlamaCpp)
     if (name.startsWith("merge") && name.contains("Litert2") && name.endsWith("Assets")) dependsOn(llamaCppNotices)
     if (name.startsWith("merge") && name.contains("AndroidTest") && name.endsWith("Assets")) dependsOn(fetchTestGguf)
+    // release builds run lint vital, which reads the asset directories too
+    if (name.contains("lint", ignoreCase = true) && name.contains("Litert2")) dependsOn(llamaCppNotices)
+    if (name.contains("lint", ignoreCase = true) && name.contains("AndroidTest") && name.contains("Litert2")) dependsOn(fetchTestGguf)
 }
 dependencies {
     implementation(project(":bc-ed25519"))                                 // Ed25519 (BouncyCastle subset, shared with :client)

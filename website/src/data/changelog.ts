@@ -50,6 +50,28 @@ export const AREA_LABEL: Record<Area, string> = {
 
 export const entries: ChangelogEntry[] = [
   {
+    date: '2026-11-27',
+    tag: 'node-v0.3.2',
+    published: false, // tagged; remove once the signed release is on the hub
+    title: 'Revocation lists, a sandboxed chat engine and chat on the phone',
+    areas: ['node', 'android', 'security'],
+    items: [
+      'Hubs can publish a signed revocation list: devices take a named model or recipe out of service at once, and stop serving other owners when their list is too old.',
+      'A publisher key that is no longer trusted takes effect at once: its models are unloaded and kept aside, and the hub stops offering them.',
+      'On a phone paired with a hub, local access tokens work only while the hub confirms the pairing (24 hours by default).',
+      'The Linux node pins llama-server, its libraries and every chat model file, and accepts only tuning flags in a chat model\'s arguments; after an intended upgrade run kinherd-node pin --reset.',
+      'On Linux and macOS llama-server runs in a sandbox on a private socket, with its own memory cap; a chat model whose sandbox cannot be confirmed serves only its owner.',
+      'Chat models can use speculative decoding with a pinned draft model, and recipes can ask for a minimum disk read speed.',
+      'The phone app can run chat models on the device with llama.cpp, streamed over the hub link and a local endpoint. It is off unless you turn it on; the TV app is unchanged.',
+      'Image recipes report where the time goes, stage by stage.',
+      // 0.3.1 was tagged but never distributed (its entry stays unpublished), so its changes are listed here too
+      'The home screen says "Paused" with the reason instead of a green "Serving" while the owner protections hold the device back, and trusting a publisher key is confirmed and saved.',
+      'Pairing again never turns automatic recipes on; a first pairing starts with them off and the app asks you to choose recipes. Errors about device limits, port clashes and failed recipes are in plain words.',
+      'Devices report their installed models while paused, and sealed answers no longer name the device that served them.',
+      'Self-hosted hubs and install.sh no longer trust the DEV publisher key by default; set AIGW_TRUST_DEV_KEY=true to keep it.',
+    ],
+  },
+  {
     date: '2026-11-25',
     tag: 'node-v0.3.1',
     published: false, // tagged; remove once the signed release is on the hub

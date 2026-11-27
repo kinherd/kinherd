@@ -92,6 +92,7 @@ type Pins struct {
 	Model     []string          `json:"model,omitempty"` // one per shard
 	MMProj    string            `json:"mmproj,omitempty"`
 	Draft     string            `json:"draft,omitempty"`
+	Lora      string            `json:"lora,omitempty"`
 	Binary    string            `json:"binary,omitempty"`
 	Libraries map[string]string `json:"libraries,omitempty"` // file name → digest
 }
@@ -107,7 +108,8 @@ const (
 // its libraries through librarySha256) and the mmproj's; else first-use pins in stateFile.
 func (c Config) PinSource(stateFile string) string {
 	switch {
-	case len(c.SHA256) > 0 && c.BinarySHA256 != "" && (c.MMProj == "" || c.MMProjSHA256 != "") && (c.Draft == "" || c.DraftSHA256 != ""):
+	case len(c.SHA256) > 0 && c.BinarySHA256 != "" && (c.MMProj == "" || c.MMProjSHA256 != "") && (c.Draft == "" || c.DraftSHA256 != "") &&
+		(c.Lora == "" || c.LoraSHA256 != ""):
 		return PinConfig
 	case stateFile != "":
 		return PinFirstUse
@@ -213,6 +215,16 @@ func RealFiles(ws []Watch) (bin, model, mmproj, draft string) {
 	return bin, model, mmproj, draft
 }
 
+// RealLora is the resolved path of the lora adapter from Verify's watch list ("" without one).
+func RealLora(ws []Watch) string {
+	for _, w := range ws {
+		if w.Role == "lora" {
+			return w.Path
+		}
+	}
+	return ""
+}
+
 func (c Config) pinTargets(bin string) ([]pinTarget, []scanDir, error) {
 	files := ModelFiles(c.Model)
 	if len(c.SHA256) > 0 && len(c.SHA256) != len(files) {
@@ -261,6 +273,14 @@ func (c Config) pinTargets(bin string) ([]pinTarget, []scanDir, error) {
 	if c.Draft != "" {
 		if err := add("draft", c.Draft, c.Draft, c.DraftSHA256); err != nil {
 			return nil, nil, err
+		}
+	}
+	if c.Lora != "" {
+		if err := add("lora", c.Lora, c.Lora, c.LoraSHA256); err != nil {
+			return nil, nil, err
+		}
+		if err := loraPathOK(c.ID, out[len(out)-1].path); err != nil { // the file llama-server gets is the resolved one
+			return nil, nil, refused("%v", err)
 		}
 	}
 	if err := add("llama-server", c.binary(), bin, c.BinarySHA256); err != nil {
@@ -514,7 +534,7 @@ const (
 // PinNow hashes the files of c as they are now and records them in stateFile (when not empty) as c.ID's pins,
 // replacing older ones; `kinherd-node up` and `kinherd-node pin --reset` use it.
 func PinNow(c Config, bin, stateFile string) (Pins, error) {
-	c.SHA256, c.MMProjSHA256, c.DraftSHA256, c.BinarySHA256, c.LibrarySHA256 = nil, "", "", "", nil
+	c.SHA256, c.MMProjSHA256, c.DraftSHA256, c.LoraSHA256, c.BinarySHA256, c.LibrarySHA256 = nil, "", "", "", "", nil
 	p, _, _, err := verify(context.Background(), nil, c, bin, stateFile, nil, modeFresh)
 	return p, err
 }
@@ -699,6 +719,8 @@ func verify(ctx context.Context, pr *progress, c Config, bin, stateFile string, 
 			pins.MMProj = got
 		case t.role == "draft":
 			pins.Draft = got
+		case t.role == "lora":
+			pins.Lora = got
 		case t.role == "llama-server":
 			pins.Binary = got
 		case t.lib:
@@ -794,6 +816,8 @@ func StoredPins(c Config, stateFile string) (Pins, error) {
 			p.MMProj = e.SHA256
 		case r == "draft":
 			p.Draft = e.SHA256
+		case r == "lora":
+			p.Lora = e.SHA256
 		case r == "llama-server":
 			p.Binary = e.SHA256
 		case strings.HasPrefix(r, "library "):

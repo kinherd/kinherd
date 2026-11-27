@@ -82,11 +82,12 @@ type Record struct {
 	// were not in place (docs/LLM.md, "Sandbox").
 	SandboxChecked bool     `json:"sandboxChecked,omitempty"`
 	SandboxMissing []string `json:"sandboxMissing,omitempty"`
-	// ModelSHA256 (one per shard), MMProjSHA256, DraftSHA256 and BinarySHA256 are the digests of the files the -llm model
+	// ModelSHA256 (one per shard), MMProjSHA256, DraftSHA256, LoraSHA256 and BinarySHA256 are the digests of the files the -llm model
 	// runs with, checked against their pins during this run (docs/LLM.md, "Pinning").
 	ModelSHA256  []string `json:"modelSha256,omitempty"`
 	MMProjSHA256 string   `json:"mmprojSha256,omitempty"`
 	DraftSHA256  string   `json:"draftSha256,omitempty"`
+	LoraSHA256   string   `json:"loraSha256,omitempty"`
 	BinarySHA256 string   `json:"binarySha256,omitempty"`
 	// Runtime is the -llm model's llm[].runtime: where its pinned binary comes from ("PrismML-Eng/llama.cpp@<tag>").
 	Runtime string `json:"runtime,omitempty"`

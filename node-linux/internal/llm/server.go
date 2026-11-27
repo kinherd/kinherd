@@ -609,10 +609,11 @@ func (s *Server) prepare(ctx context.Context, pr *progress, my int64) (*launch, 
 		"VK_LOADER_LAYERS_DISABLE=~implicit~", "CUDA_CACHE_DISABLE=1", "LLAMA_API_KEY="+l.key)
 	l.env = append(l.env, s.EnvPairs()...) // only allowedEnv pairs, with a pinned binary (Check)
 	l.env = append(l.env, testEnv...)
-	// start what was checked: the real binary, model, mmproj and draft, not paths whose symlinks could change meanwhile
+	// start what was checked: the real binary, model, mmproj, draft and lora, not paths whose symlinks could change meanwhile
 	c := s.Config
 	l.bin, c.Model, c.MMProj, c.Draft = RealFiles(watch)
-	if l.bin == "" || c.Model == "" {
+	c.Lora = RealLora(watch)
+	if l.bin == "" || c.Model == "" || (s.Lora != "") != (c.Lora != "") {
 		return fail(errors.New("internal: the checked files are missing")) // cannot happen: Verify lists them
 	}
 	l.args = c.args(0)

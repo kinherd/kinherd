@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -47,6 +48,12 @@ type Config struct {
 	// as -md. DraftSHA256 pins it.
 	Draft       string `json:"draft,omitempty"`
 	DraftSHA256 string `json:"draftSha256,omitempty"`
+	// Lora is a LoRA adapter GGUF applied to the model; the node passes it as --lora-scaled <file>:<scale> (the
+	// only way an adapter gets in: args refuse every adapter flag). LoraSHA256 pins it; LoraScale is its scale
+	// (0: 1), at most 2.
+	Lora       string  `json:"lora,omitempty"`
+	LoraSHA256 string  `json:"loraSha256,omitempty"`
+	LoraScale  float64 `json:"loraScale,omitempty"`
 	// MMProj is the multimodal projector GGUF of a vision model; with it the model takes image_url parts.
 	// MMProjSHA256 pins it.
 	MMProj       string `json:"mmproj,omitempty"`
@@ -112,8 +119,8 @@ func (c Config) Check() error {
 			return fmt.Errorf("llm %s: sandboxReadPaths %q: an absolute, clean path other than /", c.ID, p)
 		}
 	}
-	if c.URL != "" && (c.Draft != "" || len(c.Env) > 0) {
-		return fmt.Errorf("llm %s: draft and env are for a llama-server the node starts, not a url model", c.ID)
+	if c.URL != "" && (c.Draft != "" || len(c.Env) > 0 || c.Lora != "" || c.LoraSHA256 != "" || c.LoraScale != 0) {
+		return fmt.Errorf("llm %s: draft, lora and env are for a llama-server the node starts, not a url model", c.ID)
 	}
 	if c.URL != "" {
 		if !loopbackURL(c.URL) {
@@ -124,7 +131,7 @@ func (c Config) Check() error {
 	if err := c.checkArgs(); err != nil {
 		return err
 	}
-	hs := append(append([]string{}, c.SHA256...), c.MMProjSHA256, c.DraftSHA256, c.BinarySHA256)
+	hs := append(append([]string{}, c.SHA256...), c.MMProjSHA256, c.DraftSHA256, c.LoraSHA256, c.BinarySHA256)
 	for _, h := range c.LibrarySHA256 {
 		hs = append(hs, h)
 	}
@@ -154,6 +161,9 @@ func (c Config) Check() error {
 	if c.Draft != "" && c.SpecType() != "draft-mtp" {
 		return fmt.Errorf("llm %s: draft needs \"--spec-type\", \"draft-mtp\" in args (other draft types are not allowed)", c.ID)
 	}
+	if err := c.checkLora(); err != nil {
+		return err
+	}
 	if err := c.checkEnv(); err != nil {
 		return err
 	}
@@ -175,6 +185,51 @@ func (c Config) Check() error {
 		return fmt.Errorf("llm %s: memoryMB and memoryMaxMB: at most %d (16 TiB)", c.ID, maxMemoryMB)
 	}
 	return nil
+}
+
+// minLoraScale and maxLoraScale bound loraScale: llama.cpp parses it as a float (a tiny value fails its start)
+// and past 2 an adapter overrides the model.
+const (
+	minLoraScale = 0.01
+	maxLoraScale = 2
+)
+
+// checkLora checks the lora fields: a pinned file needs a file, a scale needs a file, the scale is in (0, 2], one
+// unsplit file, and a path llama-server's FNAME:SCALE,... list parses as exactly this one file.
+func (c Config) checkLora() error {
+	switch {
+	case c.Lora == "" && (c.LoraSHA256 != "" || c.LoraScale != 0):
+		return fmt.Errorf("llm %s: loraSha256 and loraScale without lora", c.ID)
+	case c.Lora == "":
+		return nil
+	case c.LoraScale != 0 && !(c.LoraScale >= minLoraScale && c.LoraScale <= maxLoraScale):
+		return fmt.Errorf("llm %s: loraScale %v: %v to %d (0 or unset: 1)", c.ID, c.LoraScale, minLoraScale, maxLoraScale)
+	case shardRe.MatchString(c.Lora):
+		return fmt.Errorf("llm %s: lora %q: a split GGUF is not supported as an adapter (only one file is pinned); merge it into one file", c.ID, c.Lora)
+	}
+	return loraPathOK(c.ID, c.Lora)
+}
+
+// loraPathOK refuses a lora path llama-server would not read as one file: its --lora-scaled value is a list
+// FNAME:SCALE,... split at ',' and ':'.
+func loraPathOK(id, path string) error {
+	if strings.ContainsAny(path, ",:") || strings.TrimSpace(path) != path {
+		return fmt.Errorf("llm %s: lora %q: the path must not contain ',' or ':' or begin or end with a space (llama-server reads FNAME:SCALE,...)", id, path)
+	}
+	return nil
+}
+
+// loraScale is the scale the node passes for the adapter (default 1).
+func (c Config) loraScale() float64 {
+	if c.LoraScale == 0 {
+		return 1
+	}
+	return c.LoraScale
+}
+
+// loraArg is --lora-scaled's value for file: FNAME:SCALE, the scale in its shortest form ("0.75", "1").
+func (c Config) loraArg(file string) string {
+	return file + ":" + strconv.FormatFloat(c.loraScale(), 'g', -1, 64)
 }
 
 // maxMemoryMB bounds memoryMB and memoryMaxMB (16 TiB): larger values are typing errors, and the cap's
@@ -280,6 +335,9 @@ func (c Config) args(port int) []string {
 			a = append(a, "--gpu-layers-draft", fmt.Sprint(*c.GPULayers))
 		}
 	}
+	if c.Lora != "" {
+		a = append(a, "--lora-scaled", c.loraArg(c.Lora))
+	}
 	if c.Tools && !slices.Contains(c.Args, "--jinja") {
 		a = append(a, "--jinja")
 	}
@@ -287,7 +345,8 @@ func (c Config) args(port int) []string {
 }
 
 // LaunchArgv is the command line the node renders for this model, in a form that is the same on every machine:
-// the binary and the --model / --mmproj / -md values cut to their file names and the port as 0, after the sorted
+// the binary and the --model / --mmproj / -md / --lora-scaled files cut to their file names (the lora's scale
+// stays) and the port as 0, after the sorted
 // env pairs (KEY=VALUE, as a shell writes them; none without env, so such a launch keeps its hash). Its SHA-256 is
 // a proof record's launchSha256 (docs/RECIPES.md, "Chat recipe gates"). Nil for a url model, which the node does
 // not start.
@@ -297,8 +356,11 @@ func (c Config) LaunchArgv() []string {
 	}
 	a := c.args(0)
 	for i := 0; i+1 < len(a); i++ {
-		if a[i] == "--model" || a[i] == "--mmproj" || a[i] == "-md" {
+		switch a[i] {
+		case "--model", "--mmproj", "-md":
 			a[i+1] = filepath.Base(a[i+1])
+		case "--lora-scaled":
+			a[i+1] = c.loraArg(filepath.Base(c.Lora))
 		}
 	}
 	return append(append(c.EnvPairs(), filepath.Base(c.binary())), a...)

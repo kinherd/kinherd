@@ -427,7 +427,8 @@ The record (schema 1):
 - `device` is the hello device facts (`kinherd-node probe -facts`; `-no-device` leaves it out).
 - `launchSha256` is the SHA-256 of the rendered llama-server command line, as the compact JSON array of its
   strings (no HTML escaping). The node renders it the same way on every machine: the binary and the `--model` /
-  `--mmproj` / `-md` (draft) values cut to their file names (with a draft and `gpuLayers`, the node adds
+  `--mmproj` / `-md` (draft) values and the `--lora-scaled` file cut to their file names (the adapter's
+  `:<scale>` stays; [LLM.md](LLM.md#lora-adapters)) (with a draft and `gpuLayers`, the node adds
   `--gpu-layers-draft <gpuLayers>` unless `args` set the draft's layers), and `--host 127.0.0.1 --port 0` (also when llama-server
   listens on a unix socket: the address is not part of it). A model with `env` ([LLM.md](LLM.md#llama-servers-environment))
   has its pairs first, sorted, as `KEY=VALUE` strings before the binary (as a shell writes them:
@@ -441,7 +442,7 @@ The record (schema 1):
 - `specType` is the launch's speculative decoding type (`none`, `ngram-mod`, `draft-mtp`; [LLM.md](LLM.md#speculative-decoding)):
   `draft-mtp` is not bit-exact on every backend. `env` lists the model's env pairs and `runtime` its `runtime`
   label (where the pinned binary comes from, such as `PrismML-Eng/llama.cpp@prism-b12178-03ec600`).
-- `modelSha256` (one per shard), `mmprojSha256`, `draftSha256`, `binarySha256` and `librarySha256` (file name →
+- `modelSha256` (one per shard), `mmprojSha256`, `draftSha256`, `loraSha256`, `binarySha256` and `librarySha256` (file name →
   digest) are the digests of the `-llm` model's files, checked against their pins in this run ([LLM.md](LLM.md#pinning)). The run
   stops when a pin does not match.
 - What the record takes from the running node's status (`sandboxMissing`, `engineTail`) has the user's home

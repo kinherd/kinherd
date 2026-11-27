@@ -176,7 +176,7 @@ func cmdGates(args []string) error {
 		return nil
 	})
 	rec.ModelSHA256, rec.MMProjSHA256, rec.BinarySHA256, rec.LibrarySHA256 = pins.Model, pins.MMProj, pins.Binary, pins.Libraries
-	rec.DraftSHA256 = pins.Draft
+	rec.DraftSHA256, rec.LoraSHA256 = pins.Draft, pins.Lora
 	if launchArgv != nil {
 		rec.SpecType, rec.Env, rec.Runtime = cfg.SpecType(), cfg.EnvPairs(), cfg.Runtime
 	}

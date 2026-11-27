@@ -99,6 +99,9 @@ func SetLLMPins(p Paths, id string, pins llm.Pins, now time.Time) (backup string
 		if c.Draft != "" {
 			set("draftSha256", pins.Draft)
 		}
+		if c.Lora != "" {
+			set("loraSha256", pins.Lora)
+		}
 		set("binarySha256", pins.Binary)
 		libs := pins.Libraries
 		if libs == nil {

@@ -222,18 +222,18 @@ func TestAddLLMKeepsCaseVariantKey(t *testing.T) {
 // SetLLMPins writes the digests into one llm entry and keeps everything else.
 func TestSetLLMPins(t *testing.T) {
 	p := testPaths(t)
-	orig := `{"name":"box","llm":[{"id":"a","model":"/m/a.gguf","mmproj":"/m/p.gguf","draft":"/m/d.gguf","args":["--spec-type","draft-mtp"],"someNewField":true},{"id":"b","model":"/m/b.gguf"}]}`
+	orig := `{"name":"box","llm":[{"id":"a","model":"/m/a.gguf","mmproj":"/m/p.gguf","draft":"/m/d.gguf","lora":"/m/l.gguf","loraScale":0.75,"args":["--spec-type","draft-mtp"],"someNewField":true},{"id":"b","model":"/m/b.gguf"}]}`
 	if err := WriteSecret(filepath.Join(p.Config, "config.json"), []byte(orig)); err != nil {
 		t.Fatal(err)
 	}
 	h := strings.Repeat("a", 64)
-	backup, err := SetLLMPins(p, "a", llm.Pins{Model: []string{h}, MMProj: h, Draft: h, Binary: h, Libraries: map[string]string{"libllama.so": h}}, time.Now())
+	backup, err := SetLLMPins(p, "a", llm.Pins{Model: []string{h}, MMProj: h, Draft: h, Lora: h, Binary: h, Libraries: map[string]string{"libllama.so": h}}, time.Now())
 	if err != nil || backup == "" {
 		t.Fatal(backup, err)
 	}
 	b, _ := os.ReadFile(filepath.Join(p.Config, "config.json"))
 	s, err := LoadSettings(p)
-	if err != nil || len(s.LLM) != 2 || s.LLM[0].BinarySHA256 != h || s.LLM[0].MMProjSHA256 != h || s.LLM[0].DraftSHA256 != h || s.LLM[1].DraftSHA256 != "" || s.LLM[0].LibrarySHA256["libllama.so"] != h ||
+	if err != nil || len(s.LLM) != 2 || s.LLM[0].BinarySHA256 != h || s.LLM[0].MMProjSHA256 != h || s.LLM[0].DraftSHA256 != h || s.LLM[1].DraftSHA256 != "" || s.LLM[0].LoraSHA256 != h || s.LLM[0].LoraScale != 0.75 || s.LLM[1].LoraSHA256 != "" || s.LLM[0].LibrarySHA256["libllama.so"] != h ||
 		len(s.LLM[0].SHA256) != 1 || s.LLM[1].BinarySHA256 != "" || !strings.Contains(string(b), "someNewField") || !strings.Contains(string(b), `"name": "box"`) {
 		t.Fatalf("%s %v", b, err)
 	}

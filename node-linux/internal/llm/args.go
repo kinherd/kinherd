@@ -115,7 +115,7 @@ var argAliases = map[string]string{
 var nodeArgs = map[string]string{
 	"--model": "model", "-m": "model", "--mmproj": "mmproj", "-mm": "mmproj", "--host": "", "--port": "", "--alias": "",
 	"-a": "", "--parallel": "parallel", "-np": "parallel", "--api-key": "", "--api-key-file": "", "--no-webui": "",
-	"--model-draft": "draft", "-md": "draft", "--spec-draft-model": "draft",
+	"--model-draft": "draft", "-md": "draft", "--spec-draft-model": "draft", "--lora": "lora", "--lora-scaled": "lora",
 }
 
 var (

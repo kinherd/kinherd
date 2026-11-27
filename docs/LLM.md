@@ -86,6 +86,9 @@ or `systemctl --user restart kinherd-node`):
 | `vision` | `false` | the model takes images without `mmproj` (an external `url` server) |
 | `draft` | | the draft (MTP head) `.gguf` for speculative decoding: the node passes it as `-md`; needs `--spec-type draft-mtp` in `args` ([Speculative decoding](#speculative-decoding)) |
 | `draftSha256` | pinned on first use | the SHA-256 of `draft` |
+| `lora` | | a LoRA adapter `.gguf` applied to the model: the node passes it as `--lora-scaled <file>:<scale>` ([LoRA adapters](#lora-adapters)) |
+| `loraSha256` | pinned on first use | the SHA-256 of `lora` |
+| `loraScale` | `1` | the adapter's scale, 0.01 to 2 |
 | `env` | | environment pairs for llama-server, only the fixed allowlist and only with `binary` + `binarySha256` ([llama-server's environment](#llama-servers-environment)) |
 | `runtime` | | where the pinned binary comes from (`PrismML-Eng/llama.cpp@prism-b12178-03ec600`); a label for status and proof records, needs `binarySha256` |
 | `contextSize` | `4096` | `--ctx-size` (shared by the slots) |
@@ -117,7 +120,7 @@ in 85 % of the context, a speed floor) and prints a proof record ([RECIPES.md](R
 The node checks the files llama-server runs before it starts it. A swapped file is refused.
 
 - **What is pinned.**
-  - the model (every shard of a split model), the `mmproj`, the `draft` and the `llama-server` binary;
+  - the model (every shard of a split model), the `mmproj`, the `draft`, the `lora` and the `llama-server` binary;
   - every `.so` / `.dylib` and `.metallib` in the binary's real directory, and `kernels/*.metal` there;
   - llama.cpp's own libraries (`libllama*`, `libggml*`, `libmtmd*`) that the binary links, followed through their
     own links: `LC_LOAD_DYLIB` with `LC_RPATH` on macOS, `DT_NEEDED` with `RUNPATH`/`RPATH`, `/etc/ld.so.conf` and
@@ -127,9 +130,9 @@ The node checks the files llama-server runs before it starts it. A swapped file 
 
   Other libraries (the C library, the CUDA or Vulkan runtime, system frameworks) are not pinned.
 - **Symlinks.** Paths are resolved before the check, and llama-server is started with the resolved binary, model,
-  mmproj and draft. The shards of a split model must resolve to one directory with their shard names. llama-server runs
+  mmproj, draft and lora. The shards of a split model must resolve to one directory with their shard names. llama-server runs
   in the binary's real directory, so the backend plugins it finds there are the pinned ones.
-- **Digests in `config.json`.** `sha256`, `mmprojSha256`, `draftSha256`, `binarySha256` and `librarySha256` are
+- **Digests in `config.json`.** `sha256`, `mmprojSha256`, `draftSha256`, `loraSha256`, `binarySha256` and `librarySha256` are
   the SHA-256 of the files. A split model has a list with one digest per shard, in order. With `binarySha256`, `librarySha256` is
   the whole set of libraries (by file name): one that is not listed, or listed but gone, is refused. `kinherd-node
   up` writes all of them for the models it adds. The node hashes a file with a `config.json` digest at least once
@@ -294,7 +297,7 @@ outside its own directories, run other programs or reach the network.
   points outside these paths) needs `sandboxReadPaths`: absolute real paths (no symlink on the way), not in or
   above `/dev`, `/run`, `/tmp`, `/proc`, `/sys`, `/home`, `/root`, your home or the node's directories, and
   passing the same permission check as pinned files; shown read-only.
-- **What llama-server sees.** Read-only: the pinned files (model shards, mmproj, draft, binary, libraries), the
+- **What llama-server sees.** Read-only: the pinned files (model shards, mmproj, draft, lora, binary, libraries), the
   node's start helper (Linux), and the library and plugin directories (and the binary's directory) only when they
   are outside the home directories (`/home`, `/root`, `/Users`, your home) and the node's directories and hold
   nothing but llama.cpp's files: regular files with llama.cpp's names, symlinks to such files in the same
@@ -467,11 +470,29 @@ Allowed:
 
 Everything else is refused. In particular: downloads (`-hf`, `--hf-repo`, `--hf-file`, `--hf-token`, `-mu`
 `--model-url`, `--mmproj-url`), network (`--rpc`, `--host`, `--port`, `--path`, `--api-prefix`, `--api-key*`,
-`--ssl-*`), other weights (`-m` `--model`, `--mmproj`, `--lora*`, `--control-vector*`, `-md` `--model-draft`
+`--ssl-*`), other weights (`-m` `--model`, `--mmproj`, `--lora*` (an adapter comes from the `lora` key), `--control-vector*`, `-md` `--model-draft`
 `--spec-draft-model`, `-hfd` `--hf-repo-draft` and the other draft options; a draft comes from the `draft` key), files (`--slot-save-path`, `--log-file`, `--chat-template-file`, `--grammar-file`,
 `--json-schema-file`, lookup caches), and server features (the web UI, `--props`, `--metrics`, `--slots`, tools and
 MCP, embeddings, the models router). The flags the node sets itself (`--model`, `--mmproj`, `--host`, `--port`,
-`--alias`, `--parallel`, `--api-key`, `--no-webui`, `-md`) are refused too; use the matching `config.json` keys.
+`--alias`, `--parallel`, `--api-key`, `--no-webui`, `-md`, `--lora-scaled`) are refused too; use the matching `config.json` keys.
+
+### LoRA adapters
+
+- **One pinned adapter per model.** `lora` names one `.gguf` LoRA adapter file (llama.cpp's format, not a split
+  GGUF; an MLX or PEFT adapter must be converted first). It is pinned like the `draft`: `loraSha256`, first use,
+  `pin --reset`, and a mismatch refuses the start. It is resolved and passed by the node as
+  `--lora-scaled <path>:<loraScale>`, shown read-only in the sandbox, watched by the running and mapped-file
+  checks, and recorded in status (`pins.lora`) and proof records (`loraSha256`).
+- **Only from config.json.** Every adapter flag in `args` is refused (`--lora`, `--lora-scaled`,
+  `--lora-init-without-apply`, `--control-vector*`). Requests cannot choose or change an adapter: llama-server's
+  `lora` request field is not passed on, and the node never calls `/lora-adapters`.
+- **Paths.** llama-server reads the value as a list `FNAME:SCALE,...`, so a `lora` path (also after its symlinks are
+  resolved) with `,` or `:` in it, or with a space at either end, is refused.
+- **Scale.** `loraScale` is 0.01 to 2 (unset: 1). The adapter's file name and scale are part of
+  `launchSha256`, so a proof for the base model never covers the adapted launch: gate the adapted model on its
+  own. An adapter is tuned for one base file; another quantisation of the same model can need a lower scale.
+- Needs a llama.cpp whose `--lora-scaled` takes `FNAME:SCALE` (checked: upstream v1.1.0 and the PrismML fork `prism-b12178-03ec600`); older builds
+  take two values and fail to start, which the start check reports.
 
 ### Speculative decoding
 

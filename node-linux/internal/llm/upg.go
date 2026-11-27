@@ -50,6 +50,9 @@ var accounts = func() (*accountDB, error) {
 	return readAccounts("/etc/passwd", "/etc/group", "/etc/nsswitch.conf")
 }
 
+// accountDBs are the nsswitch databases that decide who is in a group.
+var accountDBs = map[string]bool{"passwd": true, "group": true, "initgroups": true, "passwd_compat": true, "group_compat": true}
+
 func readAccounts(passwd, groupFile, nsswitch string) (*accountDB, error) {
 	db := &accountDB{incomplete: !filesOnly(nsswitch)}
 	err := eachLine(passwd, func(f []string) bool {
@@ -100,7 +103,9 @@ func filesOnly(path string) bool {
 			l = l[:i]
 		}
 		db, srcs, ok := strings.Cut(l, ":")
-		if db = strings.TrimSpace(db); !ok || (db != "passwd" && db != "group") {
+		// every database that feeds accounts or group membership (initgroups: supplementary groups; *_compat: the
+		// sources behind "compat")
+		if db = strings.TrimSpace(db); !ok || !accountDBs[db] {
 			continue
 		}
 		for { // drop the actions such as [NOTFOUND=return]

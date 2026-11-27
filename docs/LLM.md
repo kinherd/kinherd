@@ -176,7 +176,8 @@ The node checks the files llama-server runs before it starts it. A swapped file 
   and no other account has it as its primary group. This applies to every check below (model, mmproj, draft,
   `llama-server` and its libraries, plugin directories, the directories above them, `sandboxReadPaths`, the state
   directory). The node reads the accounts from `/etc/passwd` and `/etc/group` only. When `/etc/nsswitch.conf`
-  names any other source than `files`, `compat` or `systemd` for `passwd` or `group` (`sss`, `ldap`, `winbind`,
+  names any other source than `files`, `compat` or `systemd` for `passwd`, `group`, `initgroups`,
+  `passwd_compat` or `group_compat` (`sss`, `ldap`, `winbind`,
   `nis`, ...), the exception is off and no group counts as private: a directory group could reuse a local
   private group's gid and give its members that gid at login. Group-writable files are then handled as below
   (fail closed). A missing `nsswitch.conf` means files, as glibc assumes. NIS compat entries (`+` lines) in

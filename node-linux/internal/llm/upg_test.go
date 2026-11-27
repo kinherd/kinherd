@@ -123,6 +123,9 @@ func TestNsswitch(t *testing.T) {
 		{"passwd: files\ngroup: files ldap\n", false},
 		{"passwd: files winbind\ngroup: files\n", false},
 		{"group: files nis\n", false},
+		{"passwd: files\ngroup: files\ninitgroups: files sss\n", false},
+		{"passwd: compat\ngroup: compat\ngroup_compat: nis\n", false},
+		{"passwd: files\ngroup: files\ninitgroups: files systemd\n", true},
 		{"passwd: files [NOTFOUND=return\n", false},
 	} {
 		writeFile(t, ns, c.conf)

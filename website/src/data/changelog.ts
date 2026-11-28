@@ -52,7 +52,6 @@ export const entries: ChangelogEntry[] = [
   {
     date: '2026-11-27',
     tag: 'node-v0.3.2',
-    published: false, // tagged; remove once the signed release is on the hub
     title: 'Revocation lists, a sandboxed chat engine and chat on the phone',
     areas: ['node', 'android', 'security'],
     items: [

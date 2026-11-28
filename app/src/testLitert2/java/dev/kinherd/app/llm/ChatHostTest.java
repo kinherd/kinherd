@@ -107,6 +107,18 @@ public class ChatHostTest {
         assertEquals("llama.cpp-cpu", m.getString("backend"));
     }
 
+    @Test public void theAdapterComesFromThePackage() throws Exception {
+        assertEquals(null, ChatHost.adapter(pkg(ChatPackageTest.chat())));
+        JSONObject m = ChatPackageTest.chat().put("files", new org.json.JSONArray().put(new JSONObject().put("name", "ad.gguf").put("sha256", "c".repeat(64))))
+                .put("llm", new JSONObject().put("lora", "ad.gguf").put("loraScale", 0.5));
+        LlamaEngine.Adapter a = ChatHost.adapter(pkg(m));
+        assertEquals(new File("/x", "ad.gguf"), a.file);
+        assertEquals("c".repeat(64), a.sha256);
+        assertEquals(0.5f, a.scale, 0f);
+        m.getJSONObject("llm").remove("loraScale");
+        assertEquals(1f, ChatHost.adapter(pkg(m)).scale, 0f);
+    }
+
     @Test public void engineSettingsComeFromTheManifest() throws Exception {
         LlamaEngine.Config[] seen = new LlamaEngine.Config[1];
         host(2, 60, (p, c) -> { seen[0] = c; return engine; });

@@ -65,6 +65,35 @@ public class ChatPackageTest {
         assertTrue(refused(new JSONObject(chat().toString()).put("task", "image-embedding").put("llm", new JSONObject())).contains("llm: only for task \"chat\""));
     }
 
+    static JSONObject withLora(Object scale) throws Exception {
+        JSONObject llm = new JSONObject().put("lora", "ad.gguf");
+        if (scale != null) llm.put("loraScale", scale);
+        return chat().put("files", new JSONArray().put(new JSONObject().put("name", "ad.gguf").put("sha256", "b".repeat(64)))).put("llm", llm);
+    }
+
+    @Test public void parsesALoraAdapter() throws Exception {
+        ModelManifest.Llm l = ModelManifest.parse(withLora(0.75).toString()).llm;
+        assertEquals("ad.gguf", l.lora);
+        assertEquals("b".repeat(64), l.loraSha256); // from the signed files[] entry
+        assertEquals(0.75f, l.scale(), 0f);
+        assertEquals(1f, ModelManifest.parse(withLora(null).toString()).llm.scale(), 0f);
+        assertEquals(2f, ModelManifest.parse(withLora(2).toString()).llm.scale(), 0f);
+        assertNull(ModelManifest.parse(chat().toString()).llm.lora);
+    }
+
+    @Test public void refusesABadLoraAdapter() throws Exception {
+        assertTrue(refused(chat().put("llm", new JSONObject().put("lora", "ad.gguf"))).contains("llm.lora: ad.gguf must be listed in files[]"));
+        JSONObject notGguf = withLora(null); notGguf.getJSONObject("llm").put("lora", "ad.bin");
+        assertTrue(refused(notGguf).contains("llm.lora: must end in .gguf"));
+        JSONObject path = withLora(null); path.getJSONObject("llm").put("lora", "../ad.gguf");
+        assertTrue(refused(path).contains("llm.lora: must be a plain file name"));
+        JSONObject same = withLora(null); same.getJSONObject("llm").put("lora", "gemma-4-E4B-it-Q4_0.gguf");
+        assertTrue(refused(same).contains("llm.lora: must differ from file"));
+        for (Object bad : new Object[]{0, 0.001, 2.5, -1, "0.75", true})
+            assertTrue(bad.toString(), refused(withLora(bad)).contains("llm.loraScale: must be a number 0.01..2"));
+        assertTrue(refused(chat().put("llm", new JSONObject().put("loraScale", 0.5))).contains("llm.loraScale: only with llm.lora"));
+    }
+
     @Test public void eightGiBCapForChatPackagesOnly() throws Exception {
         assertEquals(8L << 30, PackageInstaller.maxModelBytes(ModelManifest.parse(chat().toString())));
         ModelManifest img = ModelManifest.parse(new JSONObject().put("schema", 1).put("id", "clip").put("version", "1").put("task", "image-embedding")

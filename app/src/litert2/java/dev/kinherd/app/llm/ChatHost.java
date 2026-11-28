@@ -63,7 +63,7 @@ public final class ChatHost implements ChatModels {
     /** Reflective entry point of {@link ChatModels#create}: loads the engines and starts the on-device endpoint. */
     public static ChatModels create(List<ModelPackage> pkgs, Options opts, Log log) {
         ChatHost h = new ChatHost(pkgs, opts, log, (p, c) -> {
-            LlamaEngine e = LlamaEngine.open(p.modelFile, p.manifest.sha256, c);
+            LlamaEngine e = LlamaEngine.open(p.modelFile, p.manifest.sha256, adapter(p), c);
             return new Engine() {
                 @Override public String complete(String body, LlamaEngine.ChunkSink sink) throws LlamaException { return e.complete(body, sink); }
                 @Override public void cancel() { e.cancel(); }
@@ -91,6 +91,12 @@ public final class ChatHost implements ChatModels {
     }
 
     private final Opener opener;
+
+    /** The package's LoRA adapter ({@code llm.lora}, pinned by its signed files[] hash), or null. */
+    static LlamaEngine.Adapter adapter(ModelPackage p) {
+        ModelManifest.Llm l = p.manifest.llm;
+        return l == null || l.lora == null ? null : new LlamaEngine.Adapter(new java.io.File(p.dir, l.lora), l.loraSha256, l.scale());
+    }
 
     /** The engine settings of a package: its {@code llm} block over the defaults (4096 ctx, 4 threads, q8_0). */
     static LlamaEngine.Config config(ModelManifest.Llm l) {

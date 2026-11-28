@@ -22,6 +22,7 @@ import java.util.Arrays;
  *
  * <p>{@link #open} refuses a file whose SHA-256 is not the pin before llama.cpp reads it, and loads it through the same
  * open descriptor it hashed ({@code /proc/self/fd/N}), so a file swapped at the path after the check is never loaded.
+ * An optional LoRA {@link Adapter} is pinned and loaded the same way.
  */
 public final class LlamaEngine implements Closeable {
     /** Receives one {@code chat.completion.chunk} (JSON text); returning false cancels the request. */
@@ -51,9 +52,28 @@ public final class LlamaEngine implements Closeable {
         }
     }
 
+    /** A LoRA adapter GGUF for the model: pinned by {@code sha256} like the model, applied with {@code scale}. */
+    public static final class Adapter {
+        public final File file;
+        public final String sha256;
+        public final float scale;
+
+        public Adapter(File file, String sha256, float scale) { this.file = file; this.sha256 = sha256; this.scale = scale; }
+
+        void validate() throws LlamaException {
+            if (!(scale >= MIN_SCALE && scale <= MAX_SCALE)) /* also NaN */ throw new LlamaException(500, "unavailable", "chat engine config: loraScale must be " + MIN_SCALE + ".." + MAX_SCALE);
+            try { GgufPin.checkFormat(sha256); }
+            catch (LlamaException e) { throw new LlamaException(e.status, e.code, "LoRA adapter pin: sha256 must be 64 lowercase hex characters"); }
+        }
+    }
+
+    /** Bounds of an adapter's scale (the Linux node's loraScale bounds). */
+    static final float MIN_SCALE = 0.01f, MAX_SCALE = 2f;
+
     /** The JNI entry points (a seam so the Java side is testable on the JVM). */
     interface Native {
-        long load(String path, int nCtx, int threads, int batch, String kvType, int maxTokens) throws LlamaException;
+        /** {@code loraPath} null: no adapter ({@code loraScale} is then ignored). */
+        long load(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens) throws LlamaException;
         String complete(long h, String request, ChunkSink sink, long ticket) throws LlamaException;
         String info(long h);
         /** Cancels the requests with a ticket up to {@code upto}, also one that has not reached the engine yet. */
@@ -70,35 +90,61 @@ public final class LlamaEngine implements Closeable {
     interface Opener { Opened open(File f) throws IOException; }
 
     private final Native nat;
+    private final Adapter lora; // null: none
     private long handle;
     private int running; // native calls in flight; close() waits for them before it frees the engine
     private long issued; // tickets handed to complete(); cancel() covers every ticket issued so far
 
-    private LlamaEngine(Native nat, long handle) { this.nat = nat; this.handle = handle; }
+    private LlamaEngine(Native nat, long handle, Adapter lora) { this.nat = nat; this.handle = handle; this.lora = lora; }
 
     /**
      * Checks {@code gguf} against {@code sha256}, then loads it. Throws {@link LlamaException} (status 500
      * {@code unavailable}) for a wrong or unreadable file, an unsupported device or a bad config, before any model
      * byte reaches llama.cpp.
      */
-    public static LlamaEngine open(File gguf, String sha256, Config cfg) throws LlamaException {
+    public static LlamaEngine open(File gguf, String sha256, Config cfg) throws LlamaException { return open(gguf, sha256, null, cfg); }
+
+    /**
+     * {@link #open(File, String, Config)} with a LoRA adapter ({@code lora} null: none): the adapter is checked against
+     * its pin too, before llama.cpp reads either file, and loaded through the descriptor it hashed.
+     */
+    public static LlamaEngine open(File gguf, String sha256, Adapter lora, Config cfg) throws LlamaException {
         if (!deviceSupported()) throw new LlamaException(500, "unavailable", "this device cannot run the llama.cpp engine (needs arm64 with dotprod and fp16)");
         loadLibrary();
-        return open(gguf, sha256, cfg, JNI, LlamaEngine::openFd);
+        return open(gguf, sha256, lora, cfg, JNI, LlamaEngine::openFd);
     }
 
     static LlamaEngine open(File gguf, String sha256, Config cfg, Native nat, Opener opener) throws LlamaException {
+        return open(gguf, sha256, null, cfg, nat, opener);
+    }
+
+    static LlamaEngine open(File gguf, String sha256, Adapter lora, Config cfg, Native nat, Opener opener) throws LlamaException {
         cfg.validate();
         GgufPin.checkFormat(sha256);
+        if (lora != null) lora.validate();
         if (!gguf.isFile()) throw new LlamaException(500, "unavailable", "model file missing: " + gguf.getName());
-        try (Opened o = opener.open(gguf)) {
+        if (lora != null && !lora.file.isFile()) throw new LlamaException(500, "unavailable", "LoRA adapter file missing: " + lora.file.getName());
+        String loraWhat = lora == null ? null : "LoRA adapter " + lora.file.getName();
+        try (Opened o = open(opener, gguf, "the model file " + gguf.getName());
+             Opened a = lora == null ? null : open(opener, lora.file, loraWhat)) {
             GgufPin.verify(o.stream(), sha256);
-            long h = nat.load(o.loadPath(), cfg.contextSize, cfg.threads, cfg.batch, cfg.kvType, cfg.maxTokens);
+            if (a != null) {
+                try { GgufPin.verify(a.stream(), lora.sha256); }
+                catch (LlamaException e) { throw new LlamaException(e.status, e.code, loraWhat + ": " + e.getMessage().replaceFirst("^model ", "").replaceFirst("^cannot read the model file: .*", "cannot read it")); }
+            }
+            long h = nat.load(o.loadPath(), a == null ? null : a.loadPath(), lora == null ? 0f : lora.scale,
+                    cfg.contextSize, cfg.threads, cfg.batch, cfg.kvType, cfg.maxTokens);
             if (h == 0) throw new LlamaException(500, "unavailable", "llama.cpp did not load the model");
-            return new LlamaEngine(nat, h);
-        } catch (IOException e) {
-            throw new LlamaException(500, "unavailable", "cannot read the model file: " + e.getMessage());
+            return new LlamaEngine(nat, h, lora);
+        } catch (IOException e) { // closing a descriptor; no path in the message (it names app-private storage)
+            throw new LlamaException(500, "unavailable", "cannot read the model files");
         }
+    }
+
+    /** Opens {@code f}; a failure names the file only (the exception's message carries its full app-private path). */
+    private static Opened open(Opener opener, File f, String what) throws LlamaException {
+        try { return opener.open(f); }
+        catch (IOException e) { throw new LlamaException(500, "unavailable", "cannot open " + what); }
     }
 
     /**
@@ -122,11 +168,20 @@ public final class LlamaEngine implements Closeable {
     /** Stops the running request from another thread; it then ends with status 499. */
     public synchronized void cancel() { if (handle != 0 && running > 0) nat.cancel(handle, issued); }
 
-    /** Engine and model facts (JSON): llama.cpp version, model description, nCtx, kvType, threads, backend. */
+    /**
+     * Engine and model facts (JSON): llama.cpp version, model description, nCtx, kvType, threads, backend, and with an
+     * adapter {@code lora} ({@code file}, {@code sha256} abbreviated) and {@code loraScale}.
+     */
     public String info() throws LlamaException {
         long h;
         synchronized (this) { h = enter(); }
-        try { return nat.info(h); } finally { leave(); }
+        String s;
+        try { s = nat.info(h); } finally { leave(); }
+        if (lora == null) return s;
+        try {
+            return new org.json.JSONObject(s).put("lora", new org.json.JSONObject().put("file", lora.file.getName())
+                    .put("sha256", lora.sha256.substring(0, 12))).toString();
+        } catch (org.json.JSONException e) { return s; }
     }
 
     /** Cancels a running request, waits for it to return, then frees the model and context. */
@@ -198,8 +253,8 @@ public final class LlamaEngine implements Closeable {
     }
 
     private static final Native JNI = new Native() {
-        @Override public long load(String path, int nCtx, int threads, int batch, String kvType, int maxTokens) throws LlamaException {
-            return nativeLoad(path, nCtx, threads, batch, kvType, maxTokens);
+        @Override public long load(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens) throws LlamaException {
+            return nativeLoad(path, loraPath, loraScale, nCtx, threads, batch, kvType, maxTokens);
         }
         @Override public String complete(long h, String request, ChunkSink sink, long ticket) throws LlamaException {
             return nativeComplete(h, request, sink, ticket);
@@ -210,7 +265,7 @@ public final class LlamaEngine implements Closeable {
     };
 
     private static native String nativeVersion();
-    private static native long nativeLoad(String path, int nCtx, int threads, int batch, String kvType, int maxTokens) throws LlamaException;
+    private static native long nativeLoad(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens) throws LlamaException;
     private static native String nativeComplete(long h, String request, ChunkSink sink, long ticket) throws LlamaException;
     private static native String nativeInfo(long h);
     private static native void nativeCancel(long h, long upto);

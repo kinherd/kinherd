@@ -27,8 +27,8 @@ public class LlamaEngineTest {
     static final class FakeNative implements LlamaEngine.Native {
         final List<String> loaded = new ArrayList<>();
         int freed, cancelled;
-        @Override public long load(String path, int nCtx, int threads, int batch, String kvType, int maxTokens) {
-            loaded.add(path + " ctx=" + nCtx + " t=" + threads + " b=" + batch + " kv=" + kvType + " max=" + maxTokens);
+        @Override public long load(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens) {
+            loaded.add(path + (loraPath == null ? "" : " lora=" + loraPath + ":" + loraScale) + " ctx=" + nCtx + " t=" + threads + " b=" + batch + " kv=" + kvType + " max=" + maxTokens);
             return 42;
         }
         final List<Long> tickets = new ArrayList<>(), cancels = new ArrayList<>();
@@ -63,6 +63,64 @@ public class LlamaEngineTest {
         }
         assertEquals(List.of(f.getPath() + " ctx=4096 t=4 b=512 kv=q8_0 max=4096"), n.loaded);
         assertEquals(1, n.freed);
+    }
+
+    File adapter(String content) throws IOException {
+        File f = tmp.newFile("ad.gguf");
+        Files.write(f.toPath(), content.getBytes(StandardCharsets.UTF_8));
+        return f;
+    }
+
+    static String sha(File f) throws IOException { try (InputStream in = new FileInputStream(f)) { return GgufPin.sha256Hex(in); } }
+
+    @Test public void loadsAPinnedLoraAdapterWithItsScale() throws Exception {
+        File f = gguf("GGUF test"), a = adapter("GGUF adapter");
+        FakeNative n = new FakeNative();
+        try (LlamaEngine e = LlamaEngine.open(f, sha(f), new LlamaEngine.Adapter(a, sha(a), 0.75f), LlamaEngine.Config.defaults(), n, plainFiles())) {
+            assertEquals("{\"h\":42}", e.complete("{}", null));
+        }
+        assertEquals(List.of(f.getPath() + " lora=" + a.getPath() + ":0.75 ctx=4096 t=4 b=512 kv=q8_0 max=4096"), n.loaded);
+        try (LlamaEngine e = LlamaEngine.open(f, sha(f), new LlamaEngine.Adapter(a, sha(a), 0.75f), LlamaEngine.Config.defaults(), new FakeNative(), plainFiles())) {
+            org.json.JSONObject lo = new org.json.JSONObject(e.info()).getJSONObject("lora");
+            assertEquals("ad.gguf", lo.getString("file"));
+            assertEquals(sha(a).substring(0, 12), lo.getString("sha256"));
+        }
+        // an adapter the opener cannot open: the error names the file, not its path
+        try {
+            LlamaEngine.open(f, sha(f), new LlamaEngine.Adapter(a, sha(a), 1f), LlamaEngine.Config.defaults(), new FakeNative(),
+                    x -> { if (x.equals(a)) throw new IOException(x.getPath() + ": open failed: EACCES"); return plainFiles().open(x); });
+            fail("opened");
+        } catch (LlamaException e) {
+            assertEquals("cannot open LoRA adapter ad.gguf", e.getMessage());
+        }
+    }
+
+    @Test public void refusesABadAdapterBeforeLlamaSeesIt() throws Exception {
+        File f = gguf("GGUF test"), a = adapter("GGUF swapped adapter");
+        String[][] cases = {
+                {SHA_GGUF, "0.75", "LoRA adapter ad.gguf: sha256 mismatch: pinned a0f4eb3d05d1"},
+                {null, "0", "loraScale must be 0.01..2"},
+                {null, "2.5", "loraScale must be 0.01..2"},
+                {null, "NaN", "loraScale must be 0.01..2"},
+                {null, "-1", "loraScale must be 0.01..2"},
+                {"nothex", "1", "LoRA adapter pin: sha256 must be 64 lowercase hex"},
+        };
+        for (String[] c : cases) {
+            FakeNative n = new FakeNative();
+            try {
+                LlamaEngine.open(f, sha(f), new LlamaEngine.Adapter(a, c[0] == null ? sha(a) : c[0], Float.parseFloat(c[1])), LlamaEngine.Config.defaults(), n, plainFiles());
+                fail("loaded with " + String.join(",", c[0] == null ? "pin" : c[0], c[1]));
+            } catch (LlamaException e) {
+                assertEquals(500, e.status);
+                assertTrue(e.getMessage(), e.getMessage().contains(c[2]));
+            }
+            assertTrue("llama.cpp must not be called", n.loaded.isEmpty());
+        }
+        assertTrue(a.delete());
+        FakeNative n = new FakeNative();
+        try { LlamaEngine.open(f, sha(f), new LlamaEngine.Adapter(a, SHA_GGUF, 1f), LlamaEngine.Config.defaults(), n, plainFiles()); fail("loaded without the adapter file"); }
+        catch (LlamaException e) { assertTrue(e.getMessage(), e.getMessage().contains("LoRA adapter file missing: ad.gguf")); }
+        assertTrue(n.loaded.isEmpty());
     }
 
     @Test public void refusesAFileWhoseShaDiffersBeforeLlamaSeesIt() throws Exception {

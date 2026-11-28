@@ -47,6 +47,60 @@ public class LlamaEngineSmokeTest {
         }
     }
 
+    // Adapters for stories260K made by ../lora/make_test_lora.py (deterministic; rerun it if the base changes)
+    static final String LORA_SHA = "5e8a4111392367d72fc7aae67b2e4a57cb8c262484fd564e9905df778e059f21";
+    static final String LORA_ARCH_SHA = "3983e9ad3bbba1b1a3ca2eddcf7a58efa389cc885eb68b290f3ab2e190bd6d10";
+    static final String ALORA_SHA = "b50fed1eb851fdbf7f593eea8fb04d6a2084a82a362a8a9bc5f445f7532124fd";
+    static final String LORA_SHAPE_SHA = "95a72b54c4c12cc21d3fe2497865f2737781c9eacb7d105368fe2518aabac1d4";
+
+    static File asset(String name) throws Exception {
+        Context test = InstrumentationRegistry.getInstrumentation().getContext();
+        File f = new File(InstrumentationRegistry.getInstrumentation().getTargetContext().getCacheDir(), name);
+        try (InputStream in = test.getAssets().open(name); OutputStream out = new FileOutputStream(f)) {
+            byte[] b = new byte[1 << 16];
+            for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+        }
+        return f;
+    }
+
+    static String content(LlamaEngine e) throws Exception {
+        return new JSONObject(e.complete(body(16), null)).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content");
+    }
+
+    @Test public void loraAdapterChangesTheAnswerAndBadOnesAreRefused() throws Exception {
+        String base, withLora;
+        try (LlamaEngine e = open()) { base = content(e); }
+        LlamaEngine.Config cfg = new LlamaEngine.Config(512, 2, 64, "q8_0", 64);
+        try (LlamaEngine e = LlamaEngine.open(gguf, SHA, new LlamaEngine.Adapter(asset("stories260K-lora.gguf"), LORA_SHA, 1f), cfg)) {
+            JSONObject info = new JSONObject(e.info());
+            assertEquals(1.0, info.getDouble("loraScale"), 1e-6);
+            assertEquals("stories260K-lora.gguf", info.getJSONObject("lora").getString("file"));
+            withLora = content(e);
+            assertTrue("greedy answer must change with the adapter: " + withLora, !base.equals(withLora));
+            assertEquals("greedy with the adapter is repeatable", withLora, content(e));
+        }
+        try (LlamaEngine e = LlamaEngine.open(gguf, SHA, new LlamaEngine.Adapter(asset("stories260K-lora.gguf"), LORA_SHA, 2f), cfg)) {
+            assertTrue("the scale reaches llama.cpp", !withLora.equals(content(e)));
+        }
+        String[][] bad = {
+                {"stories260K-lora-arch.gguf", LORA_ARCH_SHA, "does not fit this model"},
+                {"stories260K-lora-shape.gguf", LORA_SHAPE_SHA, "does not fit this model"},
+                {"stories260K-alora.gguf", ALORA_SHA, "aLoRA adapters are not supported"},
+                {"stories260K-lora.gguf", ALORA_SHA, "LoRA adapter stories260K-lora.gguf: sha256 mismatch"},
+        };
+        for (String[] c : bad) {
+            try {
+                LlamaEngine.open(gguf, SHA, new LlamaEngine.Adapter(asset(c[0]), c[1], 1f), cfg).close();
+                fail("loaded " + c[0]);
+            } catch (LlamaException ex) {
+                assertEquals(500, ex.status);
+                assertTrue(ex.getMessage(), ex.getMessage().contains(c[2]));
+            }
+        }
+        // the engine without an adapter still gives the base answer (nothing left over in the process)
+        try (LlamaEngine e = open()) { assertEquals(base, content(e)); }
+    }
+
     static LlamaEngine open() throws LlamaException {
         return LlamaEngine.open(gguf, SHA, new LlamaEngine.Config(512, 2, 64, "q8_0", 64));
     }

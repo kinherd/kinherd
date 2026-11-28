@@ -99,17 +99,30 @@ public final class ModelManifest {
     }
 
     /**
-     * The llama.cpp engine settings of a chat package ({@code "llm"}: contextSize, threads, batch, kvType, maxTokens;
-     * docs/MODEL_PACKAGE.md). Absent keys are 0 / null: the engine's defaults apply.
+     * The llama.cpp engine settings of a chat package ({@code "llm"}: contextSize, threads, batch, kvType, maxTokens,
+     * lora, loraScale; docs/MODEL_PACKAGE.md). Absent keys are 0 / null: the engine's defaults apply.
      */
     public static final class Llm {
-        public static final Llm DEFAULTS = new Llm(0, 0, 0, null, 0);
+        public static final Llm DEFAULTS = new Llm(0, 0, 0, null, 0, null, null, 0f);
         public final int contextSize, threads, batch, maxTokens;
         public final String kvType;
-        Llm(int contextSize, int threads, int batch, String kvType, int maxTokens) {
+        /**
+         * A LoRA adapter file of the package ({@code .gguf}, listed in the signed {@code files[]}), or null. {@link #loraSha256}
+         * is its signed hash from that entry; {@link #loraScale} its scale (0 = unset: 1).
+         */
+        public final String lora, loraSha256;
+        public final float loraScale;
+        Llm(int contextSize, int threads, int batch, String kvType, int maxTokens, String lora, String loraSha256, float loraScale) {
             this.contextSize = contextSize; this.threads = threads; this.batch = batch; this.kvType = kvType; this.maxTokens = maxTokens;
+            this.lora = lora; this.loraSha256 = loraSha256; this.loraScale = loraScale;
         }
+
+        /** The scale the engine applies: {@link #loraScale}, or 1 when unset. */
+        public float scale() { return loraScale > 0 ? loraScale : 1f; }
     }
+
+    /** Bounds of {@code llm.loraScale} (the Linux node's loraScale bounds, docs/LLM.md). */
+    public static final float MIN_LORA_SCALE = 0.01f, MAX_LORA_SCALE = 2f;
 
     /** Runtime of a chat package. */
     public static final String RUNTIME_LLAMA_CPP = "llama.cpp";
@@ -170,6 +183,8 @@ public final class ModelManifest {
         Output output;
         Llm llm;
         int memoryMB;
+        /** files[] name -> signed sha256 (valid entries only). */
+        final java.util.Map<String, String> fileSha = new java.util.HashMap<>();
 
         Builder(JSONObject o) { this.o = o; }
 
@@ -222,6 +237,11 @@ public final class ModelManifest {
                 else { signatureKeyId = so.optString("keyId"); }
             }
             if (o.has("files")) files(o.optJSONArray("files"));
+            if (llm != null && llm.lora != null) {
+                String ls = fileSha.get(llm.lora);
+                if (ls == null) errs.add("llm.lora: " + llm.lora + " must be listed in files[] with its sha256");
+                llm = new Llm(llm.contextSize, llm.threads, llm.batch, llm.kvType, llm.maxTokens, llm.lora, ls, llm.loraScale);
+            }
             // compute: estimator metadata for the hub (docs/MODEL_PACKAGE.md); the gateway only checks its shape.
             if (o.has("compute") && o.optJSONObject("compute") == null) errs.add("compute: must be an object");
             nnapiAccelerator = str(o, "nnapiAccelerator", false);
@@ -241,6 +261,7 @@ public final class ModelManifest {
                 if (n == null || n.isEmpty() || n.contains("/") || n.contains("\\") || n.startsWith(".")) { errs.add("files[" + i + "].name: a plain file name"); continue; }
                 if (s == null || !HEX64.matcher(s).matches()) { errs.add("files[" + i + "].sha256: must be 64 lowercase hex chars"); continue; }
                 if (!seen.add(n)) errs.add("files[" + i + "].name: listed twice");
+                else fileSha.put(n, s);
                 if (n.equals(o.optString("file")) && !s.equals(o.optString("sha256"))) errs.add("files[" + i + "]: hash differs from sha256");
                 JSONObject out = o.optJSONObject("output");
                 if (out != null && n.equals(out.optString("labels")) && out.has("labelsSha256") && !s.equals(out.optString("labelsSha256")))
@@ -267,7 +288,7 @@ public final class ModelManifest {
             JSONObject l = (JSONObject) v;
             for (Iterator<String> it = l.keys(); it.hasNext(); ) {
                 String k = it.next();
-                if (!List.of("contextSize", "threads", "batch", "kvType", "maxTokens").contains(k)) errs.add("llm." + k + ": unknown field");
+                if (!List.of("contextSize", "threads", "batch", "kvType", "maxTokens", "lora", "loraScale").contains(k)) errs.add("llm." + k + ": unknown field");
             }
             int ctx = intIn(l, "contextSize", 256, 32768), th = intIn(l, "threads", 1, 8), batch = intIn(l, "batch", 32, 2048);
             int max = intIn(l, "maxTokens", 1, 32768);
@@ -277,7 +298,21 @@ public final class ModelManifest {
                 if (!"q8_0".equals(kv) && !"f16".equals(kv)) { errs.add("llm.kvType: must be q8_0 or f16"); kv = null; }
             }
             if (ctx > 0 && max > ctx) errs.add("llm.maxTokens: at most contextSize");
-            return new Llm(ctx, th, batch, kv, max);
+            String lora = null;
+            if (l.has("lora")) {
+                lora = fileName(l, "lora", "llm.");
+                if (lora != null && !lora.endsWith(".gguf")) { errs.add("llm.lora: must end in .gguf"); lora = null; }
+                if (lora != null && lora.equals(o.optString("file"))) { errs.add("llm.lora: must differ from file"); lora = null; }
+            }
+            float scale = 0f;
+            if (l.has("loraScale")) {
+                Object sv = l.opt("loraScale");
+                double d = sv instanceof Number ? ((Number) sv).doubleValue() : Double.NaN;
+                if (!(d >= MIN_LORA_SCALE && d <= MAX_LORA_SCALE)) errs.add("llm.loraScale: must be a number " + MIN_LORA_SCALE + ".." + MAX_LORA_SCALE);
+                else scale = (float) d;
+                if (!l.has("lora")) errs.add("llm.loraScale: only with llm.lora");
+            }
+            return new Llm(ctx, th, batch, kv, max, lora, null, scale);
         }
 
         private int intIn(JSONObject l, String key, int lo, int hi) {

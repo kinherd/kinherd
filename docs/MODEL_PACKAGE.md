@@ -271,7 +271,12 @@ that size too (`packages.maxUploadMB`).
 - No `input`, `output` or `nnapiAccelerator`; `accelerators` must be `["cpu"]` for now.
 - `llm` (optional) holds the only engine settings a package may set: `contextSize` 256–32768 (default 4096),
   `threads` 1–8 (default 4), `batch` 32–2048 (default 512), `kvType` `q8_0` (default) or `f16`, `maxTokens`
-  1–`contextSize` (default min(4096, contextSize)). Anything else in `llm` is refused.
+  1–`contextSize` (default min(4096, contextSize)), and a LoRA adapter: `lora` (a `.gguf` file of the package, not
+  `file`) with `loraScale` 0.01–2 (default 1). Anything else in `llm` is refused.
+- The adapter must be listed in `files` with its `sha256`: that signed entry is its pin. The node downloads it with the
+  model (at most 1 GiB), refuses the package when it is missing or its hash no longer matches, and checks both hashes
+  again before llama.cpp reads either file. llama.cpp copies the adapter into memory: count it in `memoryMB`. llama.cpp refuses an adapter for another architecture or with other tensor shapes; aLoRA adapters are
+  refused. Example: `"files": [{"name": "ha-lora.gguf", "sha256": "…"}], "llm": {"lora": "ha-lora.gguf", "loraScale": 0.75}`.
 - The node loads chat packages only with `"chatEngine": true` in gateway.conf, and only in the phone build; otherwise
   they stay installed and unloaded (the status screen says so).
 

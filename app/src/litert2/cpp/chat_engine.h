@@ -15,6 +15,7 @@
 
 struct llama_model;
 struct llama_context;
+struct llama_adapter_lora;
 struct common_chat_templates;
 
 namespace kinherd {
@@ -34,6 +35,8 @@ struct EngineConfig {
     int n_batch = 512;         // prompt tokens per llama_decode
     std::string kv_type = "q8_0"; // "q8_0" or "f16"
     int max_tokens = 4096;     // cap on max_tokens of one request (and the default when it has none)
+    std::string lora_path;     // LoRA adapter GGUF (already checked against its pin by the caller); empty: none
+    float lora_scale = 1.0f;   // its scale, 0.01..2
 };
 
 /** Called with each chat.completion.chunk (JSON text). Returning false cancels the request. */
@@ -41,7 +44,10 @@ using ChunkSink = std::function<bool(const std::string &)>;
 
 class ChatEngine {
   public:
-    /** Loads a GGUF (already checked against its pinned SHA-256 by the caller). Throws EngineError. */
+    /**
+     * Loads a GGUF and, with cfg.lora_path, a LoRA adapter for it (both already checked against their pinned SHA-256
+     * by the caller). An adapter for another architecture or shape, or an aLoRA, is refused. Throws EngineError.
+     */
     static std::unique_ptr<ChatEngine> load(const std::string & path, const EngineConfig & cfg);
     ~ChatEngine();
 
@@ -71,6 +77,7 @@ class ChatEngine {
 
     llama_model * model_ = nullptr;
     llama_context * ctx_ = nullptr;
+    llama_adapter_lora * lora_ = nullptr; // freed with the model
     common_chat_templates * tmpls_ = nullptr;
     EngineConfig cfg_;
     std::string kv_type_used_;

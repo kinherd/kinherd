@@ -167,6 +167,47 @@ public class PackageInstallerTest {
         assertEquals(null, PackageInstaller.etag("\"v1\""));
     }
 
+    @Test public void installsAChatPackageWithItsLoraAdapter() throws Exception {
+        byte[] gguf = "GGUF base".getBytes(StandardCharsets.UTF_8), lora = "GGUF adapter".getBytes(StandardCharsets.UTF_8);
+        String mf = TestKeys.sign(new JSONObject().put("schema", 1).put("id", "chatlora").put("version", "1").put("task", "chat")
+                .put("file", "base.gguf").put("sha256", Hashing.sha256Hex(gguf)).put("runtime", "llama.cpp")
+                .put("accelerators", new org.json.JSONArray().put("cpu")).put("memoryMB", 3500)
+                .put("files", new org.json.JSONArray().put(new JSONObject().put("name", "ad.gguf").put("sha256", Hashing.sha256Hex(lora))))
+                .put("llm", new JSONObject().put("lora", "ad.gguf").put("loraScale", 0.75)).toString());
+        String p = "/v1/packages/chatlora/1/";
+        files.put(p + "manifest.json", mf.getBytes(StandardCharsets.UTF_8));
+        files.put(p + "base.gguf", gguf);
+        files.put(p + "ad.gguf", lora);
+        for (String k : new String[]{"manifest.json", "base.gguf", "ad.gguf"}) etags.put(p + k, Hashing.sha256Hex(files.get(p + k)));
+        assertTrue(installer(TOKEN).install("chatlora", "1").changed);
+        File dir = new File(root, "chatlora");
+        assertArrayEquals(lora, Files.readAllBytes(new File(dir, "ad.gguf").toPath()));
+        ModelPackage pkg = new ModelRegistry(new Sha256Verifier()).load(dir);
+        assertEquals(Hashing.sha256Hex(lora), pkg.manifest.llm.loraSha256);
+        assertEquals(0.75f, pkg.manifest.llm.scale(), 0f);
+        // a damaged adapter on disk: the registry refuses it, and installing the same version again downloads it again
+        Files.write(new File(dir, "ad.gguf").toPath(), "GGUF damaged, longer".getBytes(StandardCharsets.UTF_8)); // another size: the stamp cannot match on mtime alone
+        try { new ModelRegistry(new Sha256Verifier()).load(dir); fail("loaded a damaged adapter"); }
+        catch (PackageVerifier.VerificationException e) { assertTrue(e.getMessage(), e.getMessage().contains("LoRA adapter ad.gguf: sha256 mismatch")); }
+        assertTrue(installer(TOKEN).install("chatlora", "1").changed);
+        assertArrayEquals(lora, Files.readAllBytes(new File(root, "chatlora/ad.gguf").toPath()));
+        dir = new File(root, "chatlora");
+        // the registry refuses the package once its adapter is gone
+        assertTrue(new File(dir, "ad.gguf").delete());
+        try { new ModelRegistry(new Sha256Verifier()).load(dir); fail("loaded without its adapter"); }
+        catch (ManifestException e) { assertTrue(e.getMessage(), e.getMessage().contains("LoRA adapter file missing: ad.gguf")); }
+        // a swapped adapter on the hub is refused (version 2, so it downloads again), and nothing is left behind
+        String mf2 = mf.replace("\"version\":\"1\"", "\"version\":\"2\"");
+        String p2 = "/v1/packages/chatlora/2/";
+        files.put(p2 + "manifest.json", TestKeys.sign(new JSONObject(mf2).toString()).getBytes(StandardCharsets.UTF_8));
+        files.put(p2 + "base.gguf", gguf);
+        files.put(p2 + "ad.gguf", "GGUF other".getBytes(StandardCharsets.UTF_8));
+        for (String k : new String[]{"manifest.json", "base.gguf", "ad.gguf"}) etags.put(p2 + k, Hashing.sha256Hex(files.get(p2 + k)));
+        try { installer(TOKEN).install("chatlora", "2"); fail("installed a swapped adapter"); }
+        catch (PackageInstaller.InstallException e) { assertTrue(e.getMessage(), e.getMessage().contains("ad.gguf")); }
+        assertEquals(1, root.list().length);
+    }
+
     private void expectFailure(String why) {
         try { installer(TOKEN).install("effnet", "1"); fail("installed"); }
         catch (PackageInstaller.InstallException e) { assertTrue(e.getMessage(), e.getMessage().contains(why)); }

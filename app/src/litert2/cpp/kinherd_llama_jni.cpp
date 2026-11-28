@@ -91,8 +91,8 @@ JNIEXPORT jstring JNICALL Java_dev_kinherd_app_llm_LlamaEngine_nativeVersion(JNI
     return jstr(env, std::string(llama_version()) + " " + KINHERD_LLAMA_SHA256);
 }
 
-JNIEXPORT jlong JNICALL Java_dev_kinherd_app_llm_LlamaEngine_nativeLoad(JNIEnv * env, jclass, jstring path, jint n_ctx,
-        jint threads, jint batch, jstring kv_type, jint max_tokens) {
+JNIEXPORT jlong JNICALL Java_dev_kinherd_app_llm_LlamaEngine_nativeLoad(JNIEnv * env, jclass, jstring path, jstring lora_path,
+        jfloat lora_scale, jint n_ctx, jint threads, jint batch, jstring kv_type, jint max_tokens) {
     kinherd::EngineConfig cfg;
     cfg.n_ctx = n_ctx;
     cfg.n_threads = threads;
@@ -100,6 +100,7 @@ JNIEXPORT jlong JNICALL Java_dev_kinherd_app_llm_LlamaEngine_nativeLoad(JNIEnv *
     cfg.n_batch = batch;
     cfg.kv_type = str(env, kv_type);
     cfg.max_tokens = max_tokens;
+    if (lora_path) { cfg.lora_path = str(env, lora_path); cfg.lora_scale = lora_scale; }
     try {
         return reinterpret_cast<jlong>(kinherd::ChatEngine::load(str(env, path), cfg).release());
     } catch (const kinherd::EngineError & e) {

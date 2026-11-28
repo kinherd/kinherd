@@ -42,6 +42,8 @@ public final class PackageInstaller {
     public static final long MAX_MANIFEST = 64 * 1024, MAX_LABELS = 8L * 1024 * 1024, MAX_MODEL = 4L * 1024 * 1024 * 1024;
     /** Chat (GGUF) model files may be larger: an E4B-class model at Q4_0 is about 4.6 GB. Every other package keeps 4 GiB. */
     public static final long MAX_CHAT_MODEL = 8L * 1024 * 1024 * 1024;
+    /** A chat package's LoRA adapter ({@code llm.lora}): a rank-16 adapter of a 4B model in f32 is well under 1 GiB. */
+    public static final long MAX_LORA = 1L * 1024 * 1024 * 1024;
 
     /** The download cap of the model file of {@code m}. */
     public static long maxModelBytes(ModelManifest m) { return m.isChat() ? MAX_CHAT_MODEL : MAX_MODEL; }
@@ -101,6 +103,10 @@ public final class PackageInstaller {
                 if (want == null) throw new InstallException(m.output.labels + ": not covered by the signed manifest (needs output.labelsSha256 or a files[] entry)");
                 String gotLabels = download(id, version, m.output.labels, new File(dir, m.output.labels), MAX_LABELS, want);
                 if (!gotLabels.equals(want)) throw new InstallException(m.output.labels + ": sha256 mismatch (manifest " + abbrev(want) + ", downloaded " + abbrev(gotLabels) + ")");
+            }
+            if (m.isChat() && m.llm.lora != null) { // its signed hash is the files[] entry (ModelManifest checks it is there)
+                String gotLora = download(id, version, m.llm.lora, new File(dir, m.llm.lora), MAX_LORA, m.llm.loraSha256);
+                if (!gotLora.equals(m.llm.loraSha256)) throw new InstallException(m.llm.lora + ": sha256 mismatch (manifest " + abbrev(m.llm.loraSha256) + ", downloaded " + abbrev(gotLora) + ")");
             }
             File model = new File(dir, m.file);
             writeStamp(dir, model, got);

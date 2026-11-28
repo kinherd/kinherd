@@ -86,6 +86,7 @@ bool abort_cb(void * data) { return static_cast<const ChatEngine *>(data)->cance
 std::unique_ptr<ChatEngine> ChatEngine::load(const std::string & path, const EngineConfig & cfg) {
     if (cfg.n_ctx < 256 || cfg.n_ctx > 131072) throw EngineError(500, "unavailable", "n_ctx out of range");
     if (cfg.n_threads < 1 || cfg.n_threads > 16) throw EngineError(500, "unavailable", "threads out of range");
+    if (!cfg.lora_path.empty() && !(cfg.lora_scale >= 0.01f && cfg.lora_scale <= 2.0f)) throw EngineError(500, "unavailable", "LoRA scale out of range");
     std::unique_ptr<ChatEngine> e(new ChatEngine());
     e->cfg_ = cfg;
 
@@ -93,6 +94,12 @@ std::unique_ptr<ChatEngine> ChatEngine::load(const std::string & path, const Eng
     mp.n_gpu_layers = 0; // CPU backend
     e->model_ = llama_model_load_from_file(path.c_str(), mp);
     if (!e->model_) throw EngineError(500, "unavailable", "cannot load the model file");
+    if (!cfg.lora_path.empty()) {
+        // llama.cpp checks the adapter's type, architecture and every tensor's shape against the model; null on any mismatch
+        e->lora_ = llama_adapter_lora_init(e->model_, cfg.lora_path.c_str());
+        if (!e->lora_) throw EngineError(500, "unavailable", "the LoRA adapter does not fit this model (type, architecture or tensor shapes)");
+        if (llama_adapter_get_alora_n_invocation_tokens(e->lora_) > 0) throw EngineError(500, "unavailable", "aLoRA adapters are not supported");
+    }
 
     auto make_ctx = [&](const std::string & kv) {
         llama_context_params cp = llama_context_default_params();
@@ -122,6 +129,10 @@ std::unique_ptr<ChatEngine> ChatEngine::load(const std::string & path, const Eng
         e->kv_type_used_ = "f16";
     }
     if (!e->ctx_) throw EngineError(500, "unavailable", "cannot create the llama.cpp context");
+    if (e->lora_) {
+        float scale = cfg.lora_scale;
+        if (llama_set_adapters_lora(e->ctx_, &e->lora_, 1, &scale) != 0) throw EngineError(500, "unavailable", "cannot apply the LoRA adapter");
+    }
     llama_set_abort_callback(e->ctx_, abort_cb, e.get());
 
     try {
@@ -151,6 +162,7 @@ std::string ChatEngine::info() const {
     o["nCtxTrain"] = llama_model_n_ctx_train(model_);
     o["kvType"] = kv_type_used_;
     o["threads"] = cfg_.n_threads;
+    if (lora_) o["loraScale"] = cfg_.lora_scale;
     o["backend"] = "llama.cpp-cpu";
     return o.dump();
 }

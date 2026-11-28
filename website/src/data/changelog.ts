@@ -52,7 +52,6 @@ export const entries: ChangelogEntry[] = [
   {
     date: '2026-11-28', // the tag's date: git for-each-ref --format='%(creatordate:short)' refs/tags/node-v0.3.3
     tag: 'node-v0.3.3',
-    published: false, // tagged; remove once the signed release is on the hub
     title: 'LoRA adapters and a recipe\'s own task gate',
     areas: ['node'],
     items: [

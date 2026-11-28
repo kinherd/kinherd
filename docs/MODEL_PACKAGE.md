@@ -272,7 +272,11 @@ that size too (`packages.maxUploadMB`).
 - `llm` (optional) holds the only engine settings a package may set: `contextSize` 256–32768 (default 4096),
   `threads` 1–8 (default 4), `batch` 32–2048 (default 512), `kvType` `q8_0` (default) or `f16`, `maxTokens`
   1–`contextSize` (default min(4096, contextSize)), and a LoRA adapter: `lora` (a `.gguf` file of the package, not
-  `file`) with `loraScale` 0.01–2 (default 1). Anything else in `llm` is refused.
+  `file`) with `loraScale` 0.01–2 (default 1), and `cpuMask`: the CPUs the engine's threads run on, e.g. `"4-7"` (the
+  big cores of a Tensor G2) or `"6,7"` (CPUs 0–63, ascending; at least as many as `threads`). Without it the scheduler
+  decides. A mask that names a CPU the device does not have fails the load. The engine's worker threads take the mask
+  when they start; on Android kernels before 6.2 a later move of the app between cpusets (foreground and background)
+  can widen them again. Anything else in `llm` is refused.
 - The adapter must be listed in `files` with its `sha256`: that signed entry is its pin. The node downloads it with the
   model (at most 1 GiB), refuses the package when it is missing or its hash no longer matches, and checks both hashes
   again before llama.cpp reads either file. llama.cpp copies the adapter into memory: count it in `memoryMB`. llama.cpp refuses an adapter for another architecture or with other tensor shapes; aLoRA adapters are

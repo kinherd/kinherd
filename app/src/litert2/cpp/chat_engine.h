@@ -16,6 +16,7 @@
 struct llama_model;
 struct llama_context;
 struct llama_adapter_lora;
+struct ggml_threadpool;
 struct common_chat_templates;
 
 namespace kinherd {
@@ -35,9 +36,13 @@ struct EngineConfig {
     int n_batch = 512;         // prompt tokens per llama_decode
     std::string kv_type = "q8_0"; // "q8_0" or "f16"
     int max_tokens = 4096;     // cap on max_tokens of one request (and the default when it has none)
+    std::string cpu_mask;      // CPUs the engine's threads run on, e.g. "4-7" or "6,7"; empty: the scheduler decides
     std::string lora_path;     // LoRA adapter GGUF (already checked against its pin by the caller); empty: none
     float lora_scale = 1.0f;   // its scale, 0.01..2
 };
+
+/** Parses a CPU mask ("4-7", "6,7", "0-1,4-7": CPUs 0..63, ascending) into its CPUs. Throws EngineError. */
+std::vector<int> parse_cpu_mask(const std::string & s);
 
 /** Called with each chat.completion.chunk (JSON text). Returning false cancels the request. */
 using ChunkSink = std::function<bool(const std::string &)>;
@@ -78,6 +83,8 @@ class ChatEngine {
     llama_model * model_ = nullptr;
     llama_context * ctx_ = nullptr;
     llama_adapter_lora * lora_ = nullptr; // freed with the model
+    ggml_threadpool * pool_ = nullptr;    // with a cpu mask: the threads pinned to it (freed after the context)
+    std::vector<int> mask_;               // the mask's CPUs, sorted; empty: none
     common_chat_templates * tmpls_ = nullptr;
     EngineConfig cfg_;
     std::string kv_type_used_;

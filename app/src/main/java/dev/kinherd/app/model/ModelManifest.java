@@ -103,7 +103,9 @@ public final class ModelManifest {
      * lora, loraScale; docs/MODEL_PACKAGE.md). Absent keys are 0 / null: the engine's defaults apply.
      */
     public static final class Llm {
-        public static final Llm DEFAULTS = new Llm(0, 0, 0, null, 0, null, null, 0f);
+        public static final Llm DEFAULTS = new Llm(0, 0, 0, null, 0, null, null, 0f, null);
+        /** The engine's thread count when {@code threads} is unset (LlamaEngine.Config.defaults()). */
+        public static final int DEFAULT_THREADS = 4;
         public final int contextSize, threads, batch, maxTokens;
         public final String kvType;
         /**
@@ -112,9 +114,11 @@ public final class ModelManifest {
          */
         public final String lora, loraSha256;
         public final float loraScale;
-        Llm(int contextSize, int threads, int batch, String kvType, int maxTokens, String lora, String loraSha256, float loraScale) {
+        /** CPUs the engine's threads run on ({@link CpuMask}), or null: the scheduler decides. */
+        public final String cpuMask;
+        Llm(int contextSize, int threads, int batch, String kvType, int maxTokens, String lora, String loraSha256, float loraScale, String cpuMask) {
             this.contextSize = contextSize; this.threads = threads; this.batch = batch; this.kvType = kvType; this.maxTokens = maxTokens;
-            this.lora = lora; this.loraSha256 = loraSha256; this.loraScale = loraScale;
+            this.lora = lora; this.loraSha256 = loraSha256; this.loraScale = loraScale; this.cpuMask = cpuMask;
         }
 
         /** The scale the engine applies: {@link #loraScale}, or 1 when unset. */
@@ -240,7 +244,7 @@ public final class ModelManifest {
             if (llm != null && llm.lora != null) {
                 String ls = fileSha.get(llm.lora);
                 if (ls == null) errs.add("llm.lora: " + llm.lora + " must be listed in files[] with its sha256");
-                llm = new Llm(llm.contextSize, llm.threads, llm.batch, llm.kvType, llm.maxTokens, llm.lora, ls, llm.loraScale);
+                llm = new Llm(llm.contextSize, llm.threads, llm.batch, llm.kvType, llm.maxTokens, llm.lora, ls, llm.loraScale, llm.cpuMask);
             }
             // compute: estimator metadata for the hub (docs/MODEL_PACKAGE.md); the gateway only checks its shape.
             if (o.has("compute") && o.optJSONObject("compute") == null) errs.add("compute: must be an object");
@@ -288,7 +292,7 @@ public final class ModelManifest {
             JSONObject l = (JSONObject) v;
             for (Iterator<String> it = l.keys(); it.hasNext(); ) {
                 String k = it.next();
-                if (!List.of("contextSize", "threads", "batch", "kvType", "maxTokens", "lora", "loraScale").contains(k)) errs.add("llm." + k + ": unknown field");
+                if (!List.of("contextSize", "threads", "batch", "kvType", "maxTokens", "lora", "loraScale", "cpuMask").contains(k)) errs.add("llm." + k + ": unknown field");
             }
             int ctx = intIn(l, "contextSize", 256, 32768), th = intIn(l, "threads", 1, 8), batch = intIn(l, "batch", 32, 2048);
             int max = intIn(l, "maxTokens", 1, 32768);
@@ -312,7 +316,15 @@ public final class ModelManifest {
                 else scale = (float) d;
                 if (!l.has("lora")) errs.add("llm.loraScale: only with llm.lora");
             }
-            return new Llm(ctx, th, batch, kv, max, lora, null, scale);
+            String mask = null;
+            if (l.has("cpuMask")) {
+                Object mv = l.opt("cpuMask");
+                java.util.List<Integer> cpus = mv instanceof String ? CpuMask.cpus((String) mv) : null;
+                if (cpus == null) errs.add("llm.cpuMask: must look like \"4-7\" or \"6,7\" (CPUs 0..63, ascending)");
+                else if (cpus.size() < (th > 0 ? th : Llm.DEFAULT_THREADS)) errs.add("llm.cpuMask: fewer CPUs than threads (" + (th > 0 ? th : Llm.DEFAULT_THREADS) + ")");
+                else mask = (String) mv;
+            }
+            return new Llm(ctx, th, batch, kv, max, lora, null, scale, mask);
         }
 
         private int intIn(JSONObject l, String key, int lo, int hi) {

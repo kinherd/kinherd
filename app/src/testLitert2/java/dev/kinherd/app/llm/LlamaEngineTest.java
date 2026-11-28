@@ -27,8 +27,9 @@ public class LlamaEngineTest {
     static final class FakeNative implements LlamaEngine.Native {
         final List<String> loaded = new ArrayList<>();
         int freed, cancelled;
-        @Override public long load(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens) {
-            loaded.add(path + (loraPath == null ? "" : " lora=" + loraPath + ":" + loraScale) + " ctx=" + nCtx + " t=" + threads + " b=" + batch + " kv=" + kvType + " max=" + maxTokens);
+        @Override public long load(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens, String cpuMask) {
+            loaded.add(path + (loraPath == null ? "" : " lora=" + loraPath + ":" + loraScale) + " ctx=" + nCtx + " t=" + threads + " b=" + batch + " kv=" + kvType + " max=" + maxTokens
+                    + (cpuMask == null ? "" : " mask=" + cpuMask));
             return 42;
         }
         final List<Long> tickets = new ArrayList<>(), cancels = new ArrayList<>();
@@ -72,6 +73,19 @@ public class LlamaEngineTest {
     }
 
     static String sha(File f) throws IOException { try (InputStream in = new FileInputStream(f)) { return GgufPin.sha256Hex(in); } }
+
+    @Test public void theCpuMaskReachesTheEngineAndIsChecked() throws Exception {
+        File f = gguf("GGUF test");
+        FakeNative n = new FakeNative();
+        LlamaEngine.open(f, sha(f), new LlamaEngine.Config(4096, 2, 512, "q8_0", 4096, "6,7"), n, plainFiles()).close();
+        assertEquals(List.of(f.getPath() + " ctx=4096 t=2 b=512 kv=q8_0 max=4096 mask=6,7"), n.loaded);
+        for (String[] c : new String[][]{{"7-4", "cpuMask must look like"}, {"6,7", "cpuMask has fewer CPUs than threads"}}) {
+            FakeNative m = new FakeNative();
+            try { LlamaEngine.open(f, sha(f), new LlamaEngine.Config(4096, 4, 512, "q8_0", 4096, c[0]), m, plainFiles()); fail("opened with " + c[0]); }
+            catch (LlamaException e) { assertTrue(e.getMessage(), e.getMessage().contains(c[1])); }
+            assertTrue(m.loaded.isEmpty());
+        }
+    }
 
     @Test public void loadsAPinnedLoraAdapterWithItsScale() throws Exception {
         File f = gguf("GGUF test"), a = adapter("GGUF adapter");

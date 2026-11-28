@@ -101,6 +101,38 @@ public class LlamaEngineSmokeTest {
         try (LlamaEngine e = open()) { assertEquals(base, content(e)); }
     }
 
+    /** Cpus_allowed_list of one thread of this process. */
+    static String allowed(String tid) throws Exception {
+        for (String line : new String(java.nio.file.Files.readAllBytes(new File("/proc/self/task/" + tid + "/status").toPath()), StandardCharsets.US_ASCII).split("\n"))
+            if (line.startsWith("Cpus_allowed_list:")) return line.substring(line.indexOf(':') + 1).trim();
+        return null;
+    }
+
+    @Test public void cpuMaskPinsTheEngineThreadsButNotTheCaller() throws Exception {
+        String me = String.valueOf(android.os.Process.myTid()), before = allowed(me);
+        LlamaEngine.Config cfg = new LlamaEngine.Config(512, 2, 64, "q8_0", 64, "2-3");
+        try (LlamaEngine e = LlamaEngine.open(gguf, SHA, cfg)) {
+            assertEquals("2-3", new JSONObject(e.info()).getString("cpuMask"));
+            assertEquals("the loading thread gets its affinity back", before, allowed(me));
+            int pinned = 0;
+            for (String t : new File("/proc/self/task").list()) if (!t.equals(me) && "2-3".equals(allowed(t))) pinned++;
+            assertTrue("a ggml worker thread runs on 2-3", pinned >= 1);
+            String[] during = {null};
+            assertEquals("chat.completion", new JSONObject(e.complete(body(8), c -> {
+                try { if (during[0] == null) during[0] = allowed(me); } catch (Exception ex) { throw new RuntimeException(ex); }
+                return true;
+            })).getString("object"));
+            assertEquals("ggml's thread 0 (this thread) runs on the mask while it computes", "2-3", during[0]);
+            assertEquals("the answering thread gets its affinity back", before, allowed(me));
+        }
+        try {
+            LlamaEngine.open(gguf, SHA, new LlamaEngine.Config(512, 1, 64, "q8_0", 64, "40")).close();
+            fail("opened with a CPU the device does not have");
+        } catch (LlamaException ex) {
+            assertTrue(ex.getMessage(), ex.getMessage().contains("CPU 40 does not exist on this device"));
+        }
+    }
+
     static LlamaEngine open() throws LlamaException {
         return LlamaEngine.open(gguf, SHA, new LlamaEngine.Config(512, 2, 64, "q8_0", 64));
     }

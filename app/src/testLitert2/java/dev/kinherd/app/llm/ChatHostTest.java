@@ -119,6 +119,11 @@ public class ChatHostTest {
         assertEquals(1f, ChatHost.adapter(pkg(m)).scale, 0f);
     }
 
+    @Test public void theCpuMaskComesFromTheManifest() throws Exception {
+        assertEquals("4-7", ChatHost.config(ModelManifest.parse(ChatPackageTest.chat().put("llm", new JSONObject().put("cpuMask", "4-7")).toString()).llm).cpuMask);
+        assertEquals(null, ChatHost.config(ModelManifest.Llm.DEFAULTS).cpuMask);
+    }
+
     @Test public void engineSettingsComeFromTheManifest() throws Exception {
         LlamaEngine.Config[] seen = new LlamaEngine.Config[1];
         host(2, 60, (p, c) -> { seen[0] = c; return engine; });

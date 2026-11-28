@@ -94,6 +94,15 @@ public class ChatPackageTest {
         assertTrue(refused(chat().put("llm", new JSONObject().put("loraScale", 0.5))).contains("llm.loraScale: only with llm.lora"));
     }
 
+    @Test public void cpuMaskPinsTheEngineThreads() throws Exception {
+        assertEquals("4-7", ModelManifest.parse(chat().put("llm", new JSONObject().put("cpuMask", "4-7")).toString()).llm.cpuMask);
+        assertEquals("6,7", ModelManifest.parse(chat().put("llm", new JSONObject().put("cpuMask", "6,7").put("threads", 2)).toString()).llm.cpuMask);
+        assertNull(ModelManifest.parse(chat().toString()).llm.cpuMask);
+        assertTrue(refused(chat().put("llm", new JSONObject().put("cpuMask", "6,7"))).contains("llm.cpuMask: fewer CPUs than threads (4)"));
+        for (Object bad : new Object[]{"7-4", "4-7 ", "64", 47, "x"})
+            assertTrue(bad.toString(), refused(chat().put("llm", new JSONObject().put("cpuMask", bad))).contains("llm.cpuMask: must look like"));
+    }
+
     @Test public void eightGiBCapForChatPackagesOnly() throws Exception {
         assertEquals(8L << 30, PackageInstaller.maxModelBytes(ModelManifest.parse(chat().toString())));
         ModelManifest img = ModelManifest.parse(new JSONObject().put("schema", 1).put("id", "clip").put("version", "1").put("task", "image-embedding")

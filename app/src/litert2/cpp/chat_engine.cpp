@@ -3,6 +3,7 @@
 
 #include "chat.h"
 #include "common.h"
+#include "ggml-cpu.h"
 #include "llama.h"
 #include "sampling.h"
 
@@ -12,11 +13,58 @@
 #include <chrono>
 #include <cstdio>
 #include <random>
+#include <sched.h>
+#include <unistd.h>
 
 using json = nlohmann::ordered_json;
 
 namespace kinherd {
+
+/** Parses "4-7" / "6,7" / "0-1,4-7" (CPUs 0..63, ascending, no repeats) into its CPUs; throws EngineError. */
+std::vector<int> parse_cpu_mask(const std::string & s) {
+    std::vector<int> out;
+    auto bad = [&]() { return EngineError(500, "unavailable", "cpuMask must look like \"4-7\" or \"6,7\" (CPUs 0..63, ascending)"); };
+    if (s.empty() || s.size() > 64) throw bad();
+    size_t i = 0;
+    auto num = [&]() {
+        if (i >= s.size() || s[i] < '0' || s[i] > '9') throw bad();
+        int v = 0;
+        for (int d = 0; i < s.size() && s[i] >= '0' && s[i] <= '9'; i++, d++) { if (d >= 2) throw bad(); v = v * 10 + (s[i] - '0'); }
+        if (v > 63) throw bad();
+        return v;
+    };
+    while (true) {
+        int a = num(), b = a;
+        if (i < s.size() && s[i] == '-') { i++; b = num(); if (b <= a) throw bad(); }
+        if (!out.empty() && a <= out.back()) throw bad();
+        for (int c = a; c <= b; c++) out.push_back(c);
+        if (i == s.size()) break;
+        if (s[i] != ',') throw bad();
+        i++;
+    }
+    return out;
+}
+
 namespace {
+
+/**
+ * Runs the calling thread on {@code cpus} for its lifetime and gives it back its own affinity after: ggml's thread 0
+ * is the caller's thread (a Java thread of the app), which must not stay pinned.
+ */
+struct PinCaller {
+    cpu_set_t old;
+    bool restore = false;
+    explicit PinCaller(const std::vector<int> & cpus) {
+        if (cpus.empty() || sched_getaffinity(0, sizeof(old), &old) != 0) return;
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        for (int c : cpus) CPU_SET(c, &set);
+        restore = sched_setaffinity(0, sizeof(set), &set) == 0;
+    }
+    ~PinCaller() { if (restore) sched_setaffinity(0, sizeof(old), &old); }
+    PinCaller(const PinCaller &) = delete;
+    PinCaller & operator=(const PinCaller &) = delete;
+};
 
 std::string random_id(size_t n) {
     static const char chars[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
@@ -87,6 +135,16 @@ std::unique_ptr<ChatEngine> ChatEngine::load(const std::string & path, const Eng
     if (cfg.n_ctx < 256 || cfg.n_ctx > 131072) throw EngineError(500, "unavailable", "n_ctx out of range");
     if (cfg.n_threads < 1 || cfg.n_threads > 16) throw EngineError(500, "unavailable", "threads out of range");
     if (!cfg.lora_path.empty() && !(cfg.lora_scale >= 0.01f && cfg.lora_scale <= 2.0f)) throw EngineError(500, "unavailable", "LoRA scale out of range");
+    std::vector<int> mask;
+    if (!cfg.cpu_mask.empty()) {
+        mask = parse_cpu_mask(cfg.cpu_mask);
+        // the device's CPUs, not this thread's current affinity: that follows the app's cpuset (smaller in the background)
+        long n_cpus = sysconf(_SC_NPROCESSORS_CONF);
+        for (int c : mask)
+            if (n_cpus > 0 && c >= n_cpus) throw EngineError(500, "unavailable", "cpuMask " + cfg.cpu_mask + ": CPU " + std::to_string(c) + " does not exist on this device (" + std::to_string(n_cpus) + " CPUs)");
+        if ((int) mask.size() < std::max(cfg.n_threads, cfg.n_threads_batch))
+            throw EngineError(500, "unavailable", "cpuMask " + cfg.cpu_mask + " has fewer CPUs than threads");
+    }
     std::unique_ptr<ChatEngine> e(new ChatEngine());
     e->cfg_ = cfg;
 
@@ -129,6 +187,20 @@ std::unique_ptr<ChatEngine> ChatEngine::load(const std::string & path, const Eng
         e->kv_type_used_ = "f16";
     }
     if (!e->ctx_) throw EngineError(500, "unavailable", "cannot create the llama.cpp context");
+    if (!mask.empty()) {
+        ggml_threadpool_params tp = ggml_threadpool_params_default(std::max(cfg.n_threads, cfg.n_threads_batch));
+        for (int c : mask) tp.cpumask[c] = true;
+        // every thread may use any CPU of the mask; the scheduler places them within it. Workers apply it once, when they
+        // start: on kernels before 6.2 a later cpuset move of the app (foreground <-> background) can widen them again.
+        tp.strict_cpu = false;
+        cpu_set_t old; // ggml_threadpool_new pins the creating thread (the app's loader thread): give it back its affinity
+        bool saved = sched_getaffinity(0, sizeof(old), &old) == 0;
+        e->pool_ = ggml_threadpool_new(&tp);
+        if (saved) sched_setaffinity(0, sizeof(old), &old);
+        if (!e->pool_) throw EngineError(500, "unavailable", "cannot start the pinned threads");
+        llama_attach_threadpool(e->ctx_, e->pool_, e->pool_);
+        e->mask_ = mask;
+    }
     if (e->lora_) {
         float scale = cfg.lora_scale;
         if (llama_set_adapters_lora(e->ctx_, &e->lora_, 1, &scale) != 0) throw EngineError(500, "unavailable", "cannot apply the LoRA adapter");
@@ -147,6 +219,7 @@ std::unique_ptr<ChatEngine> ChatEngine::load(const std::string & path, const Eng
 ChatEngine::~ChatEngine() {
     if (tmpls_) common_chat_templates_free(tmpls_);
     if (ctx_) llama_free(ctx_);
+    if (pool_) ggml_threadpool_free(pool_);
     if (model_) llama_model_free(model_);
 }
 
@@ -163,6 +236,7 @@ std::string ChatEngine::info() const {
     o["kvType"] = kv_type_used_;
     o["threads"] = cfg_.n_threads;
     if (lora_) o["loraScale"] = cfg_.lora_scale;
+    if (!mask_.empty()) o["cpuMask"] = cfg_.cpu_mask;
     o["backend"] = "llama.cpp-cpu";
     return o.dump();
 }
@@ -194,6 +268,7 @@ void ChatEngine::prefill(const std::vector<int32_t> & tokens) {
 
 std::string ChatEngine::complete(const std::string & request_json, const ChunkSink * sink, int64_t ticket) {
     std::lock_guard<std::mutex> lock(run_mu_);
+    PinCaller pin(mask_); // ggml's thread 0 is this thread: on the mask while it computes, unpinned again after
     ticket_.store(ticket);
     if (cancelled()) throw EngineError(499, "cancelled", "cancelled"); // cancelled before it got here
     const auto t_start = std::chrono::steady_clock::now();

@@ -50,6 +50,18 @@ export const AREA_LABEL: Record<Area, string> = {
 
 export const entries: ChangelogEntry[] = [
   {
+    date: '2026-11-28', // the tag's date: git for-each-ref --format='%(creatordate:short)' refs/tags/node-v0.3.3
+    tag: 'node-v0.3.3',
+    published: false, // tagged; remove once the signed release is on the hub
+    title: 'LoRA adapters and a recipe\'s own task gate',
+    areas: ['node'],
+    items: [
+      'Chat models on the Linux and macOS node can load a LoRA adapter: lora, loraSha256 and loraScale in the model\'s config. The node pins the adapter file like the model and adds the flag itself.',
+      'kinherd-node gates can run a seventh gate, task: a recipe\'s own held-out prompts, scored strictly, with a floor per suite (gates -task). Proof records list the scores and the fixture\'s SHA-256.',
+      'The engine sandbox now shows the versioned links of pinned libraries, so a self-built llama.cpp with shared libraries starts in the sandbox.',
+    ],
+  },
+  {
     date: '2026-11-27',
     tag: 'node-v0.3.2',
     title: 'Revocation lists, a sandboxed chat engine and chat on the phone',

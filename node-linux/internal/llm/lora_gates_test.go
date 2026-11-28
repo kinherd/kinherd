@@ -62,18 +62,24 @@ func TestLoraGates(t *testing.T) {
 	if st.State != StateLoaded {
 		t.Fatalf("%+v %s", st, s.lastOutput())
 	}
-	sock, ok := strings.CutPrefix(st.URL, "unix:")
-	if !ok || st.Sandbox == nil || st.Sandbox.Kind == KindNone {
-		t.Fatalf("not sandboxed on a socket: %s %+v", st.URL, st.Sandbox)
+	if st.Sandbox == nil || st.Sandbox.Kind == KindNone {
+		t.Fatalf("not sandboxed: %s %+v", st.URL, st.Sandbox)
 	}
 	key, err := os.ReadFile(KeyFile(filepath.Dir(s.PinFile), c.ID))
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := &http.Client{Transport: &http.Transport{Proxy: nil, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", sock)
-	}}}
-	rec := gates.Run(context.Background(), gates.Options{BaseURL: "http://llama-server.socket/v1", APIKey: strings.TrimSpace(string(key)),
+	// a unix socket when the build takes one; otherwise the sandbox's TCP port on 127.0.0.1
+	client, host := &http.Client{Transport: &http.Transport{Proxy: nil}}, strings.TrimPrefix(st.URL, "http://")
+	if sock, ok := strings.CutPrefix(st.URL, "unix:"); ok {
+		host = "llama-server.socket"
+		client.Transport = &http.Transport{Proxy: nil, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+		}}
+	} else if !strings.HasPrefix(host, "127.0.0.1:") {
+		t.Fatalf("llama-server URL %s", st.URL)
+	}
+	rec := gates.Run(context.Background(), gates.Options{BaseURL: "http://" + host + "/v1", APIKey: strings.TrimSpace(string(key)),
 		Model: c.ID, ContextSize: c.ContextSize, MinTPS: 20, LoadWait: 5 * time.Minute, Timeout: 15 * time.Minute, Client: client})
 	rec.Backend, rec.LaunchSHA256, rec.Sandbox, rec.SandboxMissing = st.Backend, gates.LaunchSHA256(c.LaunchArgv()), st.Sandbox.Kind, st.Sandbox.Missing
 	if st.Pins != nil {
@@ -91,7 +97,7 @@ func TestLoraGates(t *testing.T) {
 		}
 		bearer := "Bearer " + strings.TrimSpace(string(key))
 		fwd := &httputil.ReverseProxy{Transport: client.Transport, Rewrite: func(r *httputil.ProxyRequest) {
-			r.Out.URL.Scheme, r.Out.URL.Host = "http", "llama-server.socket"
+			r.Out.URL.Scheme, r.Out.URL.Host = "http", host
 			r.Out.Header.Set("Authorization", bearer) // the eval scripts send no key
 		}}
 		hs := &http.Server{Handler: fwd}

@@ -384,7 +384,7 @@ can start from those numbers, and the node's `benchmark` frames then replace the
 ## Chat recipe gates
 
 `kinherd-node gates` checks that a llama.cpp chat model really works on this machine and prints a **proof
-record**: six gates, run in order against any OpenAI-compatible endpoint (llama-server's `/v1`, or a hub's
+record**: six gates (and a recipe's own task gate, below), run in order against any OpenAI-compatible endpoint (llama-server's `/v1`, or a hub's
 `/openai/v1` with a client key). It exits 1 when a gate fails.
 
 ```sh
@@ -451,6 +451,36 @@ The record (schema 1):
   bytes) of the node's llama-server output during the run, from its status (`lastOutput`).
 - `logSha256` is the SHA-256 of the file given with `-log` (llama-server's output during the run), so the log can
   be shown later and matched to the record.
+
+### Task gate
+
+A recipe for one job (a home assistant, a coding helper) can add a seventh gate, `task`: its own held-out prompts,
+scored strictly, with a floor per suite. The six gates say the model works; the task gate says it still does the
+job it was tuned for, and has not lost its general skills.
+
+```sh
+kinherd-node gates -llm home-assistant-e2b -task ha-task.jsonl -task-sha256 <64 hex> \
+  -task-min generic=0.93,conventions=0.70,general=0.93 -task-template-kwargs '{"enable_thinking":false}'
+```
+
+The fixture is JSON Lines, one row per prompt: `suite`, `messages` (sent as they are), optional `tools` and
+`maxTokens` (default 400), and `expect`. Every request uses `temperature: 0`. Unknown fields, a row without a
+suite or messages, and a suite without a floor (or a floor without rows) are refused before anything runs; the
+file must have the pinned SHA-256. `expect.kind` is one of:
+
+| Kind | Passes when |
+|---|---|
+| `call` | the first tool call is `name` with every `args` value: numbers equal (also when sent as strings), `true`/`false` as booleans, strings case- and space-insensitive and without a leading "the" or "my"; an argument listed in `fuzzy` passes when it has all the expected key words (stop words left out) |
+| `calls` | each of `calls` (`name`, `args`, `fuzzy`) is matched by a different returned call, and no call is left over; an empty list means no call |
+| `none` | no tool call |
+| `chat` | a non-empty answer without a tool call that does not contain `refusal` (when set) |
+| `followup` | no tool call, and the answer contains every `mustContain` (case-insensitive) |
+| `exact` | no tool call, and the answer without punctuation is `text` (case-insensitive) |
+| `reasoning` | no tool call, and the last integer in the answer (`1,234` counts) is `answer` |
+
+A failed request counts as a wrong answer. The gate passes when every suite's share of right answers reaches its
+floor; the record gets `task`: the fixture's digest and, per suite, `n`, `acc` (3 decimals), `min` and `pass`.
+Without `-task` there is no seventh gate and the record is as before.
 
 ## Dashboard
 

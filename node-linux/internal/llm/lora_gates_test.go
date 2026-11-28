@@ -19,11 +19,12 @@ import (
 	"kinherd.dev/hub/node-linux/internal/gates"
 )
 
-// The six recipe gates on a node launch with a pinned LoRA adapter, sandboxed on its unix socket: set
+// The six recipe gates on a node launch with a pinned LoRA adapter, sandboxed (a unix socket or 127.0.0.1): set
 // KINHERD_TEST_LLAMA_SERVER, KINHERD_TEST_GGUF (the base), KINHERD_TEST_LORA (the adapter),
 // KINHERD_TEST_LORA_SCALE (default 0.75) and KINHERD_TEST_LORA_OUT (where the proof record goes). GPU and minutes
 // of runtime: run it only on a machine set aside for it. KINHERD_TEST_LORA_EVAL is a command run afterwards with
-// KINHERD_EVAL_URL set: a loopback forwarder to the socket (http://127.0.0.1:<port>/v1) that adds the key.
+// KINHERD_EVAL_URL set: a loopback forwarder to the engine (http://127.0.0.1:<port>/v1) that adds the key.
+// KINHERD_TEST_TASK (a task gate fixture), KINHERD_TEST_TASK_SHA256 and KINHERD_TEST_TASK_MIN add the task gate.
 func TestLoraGates(t *testing.T) {
 	bin, model, lora, out := os.Getenv("KINHERD_TEST_LLAMA_SERVER"), os.Getenv("KINHERD_TEST_GGUF"), os.Getenv("KINHERD_TEST_LORA"), os.Getenv("KINHERD_TEST_LORA_OUT")
 	if bin == "" || model == "" || lora == "" || out == "" {
@@ -79,11 +80,26 @@ func TestLoraGates(t *testing.T) {
 	} else if !strings.HasPrefix(host, "127.0.0.1:") {
 		t.Fatalf("llama-server URL %s", st.URL)
 	}
-	rec := gates.Run(context.Background(), gates.Options{BaseURL: "http://" + host + "/v1", APIKey: strings.TrimSpace(string(key)),
-		Model: c.ID, ContextSize: c.ContextSize, MinTPS: 20, LoadWait: 5 * time.Minute, Timeout: 15 * time.Minute, Client: client})
+	o := gates.Options{BaseURL: "http://" + host + "/v1", APIKey: strings.TrimSpace(string(key)),
+		Model: c.ID, ContextSize: c.ContextSize, MinTPS: 20, LoadWait: 5 * time.Minute, Timeout: 15 * time.Minute, Client: client}
+	if f := os.Getenv("KINHERD_TEST_TASK"); f != "" { // the recipe's task gate: fixture, its pin, floors
+		if os.Getenv("KINHERD_TEST_TASK_SHA256") == "" {
+			t.Fatal("KINHERD_TEST_TASK needs KINHERD_TEST_TASK_SHA256")
+		}
+		if o.Task, err = gates.LoadTask(f, os.Getenv("KINHERD_TEST_TASK_SHA256"), os.Getenv("KINHERD_TEST_TASK_MIN"), `{"enable_thinking":false}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := gates.Run(context.Background(), o)
 	rec.Backend, rec.LaunchSHA256, rec.Sandbox, rec.SandboxMissing = st.Backend, gates.LaunchSHA256(c.LaunchArgv()), st.Sandbox.Kind, st.Sandbox.Missing
 	if st.Pins != nil {
 		rec.ModelSHA256, rec.LoraSHA256, rec.BinarySHA256, rec.LibrarySHA256 = st.Pins.Model, st.Pins.Lora, st.Pins.Binary, st.Pins.Libraries
+	}
+	// llama-server's resident memory after the needle and speed gates (the context filled): what memoryMB sizes
+	if pid := s.Status().EnginePID; pid > 0 {
+		if o, err := exec.Command("ps", "-o", "rss=", "-p", strconv.Itoa(pid)).Output(); err == nil {
+			t.Logf("rss %s MB (pid %d)", strconv.Itoa(atoiOr(strings.TrimSpace(string(o)))/1024), pid)
+		}
 	}
 	b, _ := json.MarshalIndent(rec, "", "  ")
 	if err := os.WriteFile(out, append(b, '\n'), 0o644); err != nil {
@@ -114,3 +130,5 @@ func TestLoraGates(t *testing.T) {
 		t.Fatalf("gates: %s", b)
 	}
 }
+
+func atoiOr(s string) int { n, _ := strconv.Atoi(s); return n }

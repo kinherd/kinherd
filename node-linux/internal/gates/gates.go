@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package gates runs the six functional gates of a chat recipe (load, chat, reasoning, tool, needle, speed)
-// against any OpenAI-compatible chat endpoint, a hub's /openai/v1 or llama-server's /v1, and builds the proof
+// Package gates runs the six functional gates of a chat recipe (load, chat, reasoning, tool, needle, speed),
+// and a recipe's own task gate when it has one, against any OpenAI-compatible chat endpoint, a hub's /openai/v1 or llama-server's /v1, and builds the proof
 // record that says what passed on this device (docs/RECIPES.md, "Chat recipe gates").
 package gates
 
@@ -20,6 +20,7 @@ import (
 	"math/big"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -52,6 +53,7 @@ type Options struct {
 	Client      *http.Client
 	Rand        io.Reader        // default crypto/rand
 	Now         func() time.Time // default time.Now
+	Task        *TaskOptions     // the task gate's fixture and floors; nil: no task gate (six gates)
 }
 
 // Result is one gate's outcome.
@@ -102,13 +104,15 @@ type Record struct {
 	// failed, with the home directory as "~".
 	EngineTail []string `json:"engineTail,omitempty"`
 	Gates      []Result `json:"gates"`
-	Passed     []string `json:"passed"`
-	Failed     []string `json:"failed"`
-	TPS        float64  `json:"tps"`
-	PrefillTPS float64  `json:"prefillTps"`
-	MinTPS     float64  `json:"minTps"`
-	Result     string   `json:"result"` // "pass" when every gate passed, else "fail"
-	Harness    string   `json:"harness,omitempty"`
+	// Task is the task gate's fixture digest and per-suite scores, when it ran.
+	Task       *TaskRecord `json:"task,omitempty"`
+	Passed     []string    `json:"passed"`
+	Failed     []string    `json:"failed"`
+	TPS        float64     `json:"tps"`
+	PrefillTPS float64     `json:"prefillTps"`
+	MinTPS     float64     `json:"minTps"`
+	Result     string      `json:"result"` // "pass" when every gate passed, else "fail"
+	Harness    string      `json:"harness,omitempty"`
 }
 
 // SpeedFailed reports whether the speed gate ran and failed.
@@ -180,8 +184,12 @@ func Run(ctx context.Context, o Options) *Record {
 	rec := &Record{Type: "recipeProof", Schema: 1, Model: o.Model, At: o.Now().UTC().Format(time.RFC3339),
 		ContextSize: o.ContextSize, MinTPS: o.MinTPS, Passed: []string{}, Failed: []string{}}
 	gates := []func(context.Context, *Record) (bool, string){r.load, r.chat, r.reasoning, r.tool, r.needle, r.speed}
+	names := Names
+	if o.Task != nil {
+		gates, names = append(gates, r.task), append(slices.Clone(Names), Task)
+	}
 	for i, g := range gates {
-		res := Result{Gate: Names[i]}
+		res := Result{Gate: names[i]}
 		if i > 0 && len(rec.Gates) > 0 && !rec.Gates[0].Pass {
 			res.Skipped, res.Detail = true, "load failed"
 		} else {
@@ -460,9 +468,29 @@ type toolCall struct {
 	ID       string `json:"id,omitempty"`
 	Type     string `json:"type,omitempty"`
 	Function struct {
-		Name      string `json:"name"`
-		Arguments string `json:"arguments"`
+		Name      string   `json:"name"`
+		Arguments argsText `json:"arguments"`
 	} `json:"function"`
+}
+
+// argsText is a tool call's arguments as JSON text: servers send a JSON string, some a JSON object.
+type argsText string
+
+func (a *argsText) UnmarshalJSON(b []byte) error {
+	if len(b) > 0 && b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		*a = argsText(s)
+		return nil
+	}
+	if string(b) == "null" {
+		*a = ""
+		return nil
+	}
+	*a = argsText(b)
+	return nil
 }
 
 type msg struct {

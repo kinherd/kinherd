@@ -42,12 +42,28 @@ func cmdGates(args []string) error {
 	wait := fs.Duration("wait", 0, "keep retrying the load gate this long while the model loads")
 	timeout := fs.Duration("timeout", 5*time.Minute, "time limit per request")
 	out := fs.String("o", "", "also write the record to this file")
+	taskFile := fs.String("task", "", "the recipe's task gate fixture (JSON Lines; docs/RECIPES.md, \"Task gate\"): runs it as a seventh gate")
+	taskSHA := fs.String("task-sha256", "", "the fixture's pinned SHA-256 (required with -task)")
+	taskMin := fs.String("task-min", "", "the task gate's floors, suite=fraction,… (required with -task)")
+	taskKwargs := fs.String("task-template-kwargs", "", `chat_template_kwargs for the task gate's requests, a JSON object ({"enable_thinking":false})`)
 	fs.Parse(args)
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 
 	o := gates.Options{BaseURL: *base, Model: *model, ContextSize: *ctxSize, MinTPS: *minTPS, LoadWait: *wait, Timeout: *timeout}
+	if *taskFile != "" {
+		if !isHex64(*taskSHA) || *taskMin == "" {
+			return errors.New("-task needs -task-sha256 (64 lower-case hex digits) and -task-min")
+		}
+		t, err := gates.LoadTask(*taskFile, *taskSHA, *taskMin, *taskKwargs)
+		if err != nil {
+			return err
+		}
+		o.Task = t
+	} else if *taskSHA != "" || *taskMin != "" || *taskKwargs != "" {
+		return errors.New("-task-sha256, -task-min and -task-template-kwargs need -task")
+	}
 	var launchArgv []string
 	sandbox := "" // the node's llama-server's sandbox, when the node runs this model
 	var sbChecked bool

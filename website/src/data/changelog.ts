@@ -89,7 +89,6 @@ export const entries: ChangelogEntry[] = [
   {
     date: '2026-11-22',
     tag: 'node-v0.3.0',
-    published: false, // tagged; remove once the signed release is on the hub
     title: 'Kinherd: the new name and a new release key',
     areas: ['node', 'android', 'security'],
     items: [

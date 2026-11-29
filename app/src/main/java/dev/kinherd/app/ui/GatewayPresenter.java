@@ -316,6 +316,8 @@ public final class GatewayPresenter {
         s.paired = in.configured && in.link != null;
         s.servingEnabled = in.servingEnabled;
         s.keepAwake = in.keepAwake;
+        s.chatEngine = in.chatEngine;
+        s.chatEngineAvailable = in.chatEngineAvailable;
         s.directEnabled = in.directConfigured;
         s.directPort = in.directPort;
         s.autoApply = in.autoApplyRecipes;

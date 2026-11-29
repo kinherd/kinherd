@@ -678,7 +678,8 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   `response_format`, `reasoning_effort`, `chat_template_kwargs.enable_thinking` and `max_tokens` /
   `max_completion_tokens` (capped) reach the engine. Images, audio, `n > 1` and `logprobs` are refused with 400;
   a prompt longer than the context is refused, not cut.
-- **Switch.** Off by default. `"chatEngine": true` in the owner's gateway.conf (a recipe cannot set it) loads the
+- **Switch.** Off by default. **Settings → Chat engine** in the app (the owner's; it writes `"chatEngine": true` to
+  gateway.conf, which a recipe cannot set) loads the
   installed `chat` packages ([MODEL_PACKAGE.md](MODEL_PACKAGE.md#chat-packages)) and starts the on-device endpoint.
   Without it, or on the TV build, chat packages stay installed and unloaded; with it but no chat package installed,
   nothing starts.

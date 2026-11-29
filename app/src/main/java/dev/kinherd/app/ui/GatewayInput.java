@@ -45,6 +45,8 @@ public final class GatewayInput {
     public final List<Chat> chats = new ArrayList<>();
     /** gateway.conf {@code "chatEngine"}. */
     public boolean chatEngine;
+    /** This build has a chat runtime (the phone build; the TV build has none), so Settings offers the switch. */
+    public boolean chatEngineAvailable;
     /** The on-device chat endpoint: "off", "listening" or "port_in_use". */
     public String chatEndpoint;
     public int chatEndpointPort;

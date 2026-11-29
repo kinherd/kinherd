@@ -195,7 +195,7 @@ public final class UiState {
     }
 
     public static final class SettingsState {
-        public boolean paired, servingEnabled, keepAwake, directEnabled, autoApply, canEditConfig, hasBattery, exempt;
+        public boolean paired, servingEnabled, keepAwake, directEnabled, autoApply, canEditConfig, hasBattery, exempt, chatEngine, chatEngineAvailable;
         public int directPort;
         /** Hub-offered publisher keys waiting for a decision / ignored (Settings row; dashboard reminder when pending). */
         public int keysPending, keysIgnored;

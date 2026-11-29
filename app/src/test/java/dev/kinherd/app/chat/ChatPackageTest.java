@@ -132,4 +132,15 @@ public class ChatPackageTest {
         assertFalse("a recipe may not turn the chat engine on", ConfigEdits.RECIPE_KEYS.contains("chatEngine"));
         assertFalse("the port is not a recipe key", ConfigEdits.RECIPE_KEYS.contains("chatEndpointPort"));
     }
+
+    @Test public void theSettingsSwitchWritesChatEngineAndKeepsTheRest() throws Exception {
+        JSONObject conf = new JSONObject().put("keystore_password", "pw").put("tokens", new JSONObject().put("t".repeat(32), "mac"))
+                .put("keepAwake", true).put("chatEndpointPort", 18089);
+        String on = ConfigEdits.set(conf.toString(), "chatEngine", true, null, "Pixel").text; // the edit Settings → Chat engine asks GatewayActions.setConfig for (the reload itself: emulator check)
+        GatewayConfig c = GatewayConfig.parse(on, "Pixel");
+        assertTrue(c.chatEngine);
+        assertTrue("other keys are kept", c.keepAwake);
+        assertEquals(18089, c.chatEndpointPort);
+        assertFalse(GatewayConfig.parse(ConfigEdits.set(on, "chatEngine", false, null, "Pixel").text, "Pixel").chatEngine);
+    }
 }

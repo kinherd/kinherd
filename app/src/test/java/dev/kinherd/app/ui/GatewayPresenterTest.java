@@ -268,6 +268,18 @@ public class GatewayPresenterTest {
         assertEquals("12 tokens/s, q8_0/f16", GatewayPresenter.fileNamesOnly("12 tokens/s, q8_0/f16"));
     }
 
+    @Test public void settingsShowsTheChatEngineSwitchOnlyWhereTheBuildHasOne() {
+        GatewayInput in = paired("CONNECTED", false);
+        UiState.SettingsState tv = GatewayPresenter.present(in, PairingProgress.IDLE).settings;
+        assertFalse("hidden unless the build reports a chat runtime (GatewayStatusSource sets it from ChatModels.available())", tv.chatEngineAvailable);
+        in.chatEngineAvailable = true;
+        UiState.SettingsState off = GatewayPresenter.present(in, PairingProgress.IDLE).settings;
+        assertTrue("phone build, even before a chat package is installed", off.chatEngineAvailable);
+        assertFalse(off.chatEngine);
+        in.chatEngine = true;
+        assertTrue(GatewayPresenter.present(in, PairingProgress.IDLE).settings.chatEngine);
+    }
+
     @Test public void chatModelsCardShowsStateContextSpeedAndTheEndpoint() {
         GatewayInput in = paired("CONNECTED", false);
         assertNull("no chat package: no card", GatewayPresenter.present(in, PairingProgress.IDLE).chat);

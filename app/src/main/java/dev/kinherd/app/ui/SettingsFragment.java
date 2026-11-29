@@ -31,7 +31,7 @@ import dev.kinherd.app.R;
  */
 public final class SettingsFragment extends BaseFragment {
     private View protSection, protCharging, protScreen, protIdle, protThermal, protMetered, protDefaults;
-    private View serve, keepAwake, battery, directRow, port, autoApply, pairedWith, offeredKeys, reset, share, version;
+    private View serve, keepAwake, chatEngine, battery, directRow, port, autoApply, pairedWith, offeredKeys, reset, share, version;
     private UiState.SettingsState last;
 
     @Override public View onCreateView(@NonNull LayoutInflater inf, @Nullable ViewGroup parent, @Nullable Bundle saved) {
@@ -44,6 +44,7 @@ public final class SettingsFragment extends BaseFragment {
         LinearLayout s1 = section(col[0], R.string.settings_section_serving);
         serve = row(s1, R.drawable.ic_play_circle, R.string.settings_serve, true);
         keepAwake = row(s1, R.drawable.ic_bolt, R.string.settings_keep_awake, true);
+        chatEngine = row(s1, R.drawable.ic_neurology, R.string.settings_chat_engine, true);
         battery = row(s1, R.drawable.ic_battery_full, R.string.settings_battery, false);
         LinearLayout sp = section(col[0], R.string.settings_section_protections);
         protSection = sp;
@@ -75,6 +76,7 @@ public final class SettingsFragment extends BaseFragment {
 
         summary(serve, getString(R.string.settings_serve_summary));
         summary(keepAwake, getString(R.string.settings_keep_awake_summary));
+        summary(chatEngine, getString(R.string.settings_chat_engine_summary));
         summary(directRow, getString(R.string.settings_direct_summary));
         summary(autoApply, getString(R.string.settings_auto_apply_summary));
         summary(reset, getString(R.string.settings_reset_summary));
@@ -94,6 +96,8 @@ public final class SettingsFragment extends BaseFragment {
         protDefaults.setOnClickListener(x -> { GatewayActions.resetProtections(requireContext()); snack(getString(R.string.settings_saved)); });
         serve.setOnClickListener(x -> { if (last != null) GatewayActions.setServing(requireContext(), !last.servingEnabled); });
         keepAwake.setOnClickListener(x -> { if (editable()) GatewayActions.setConfig(requireContext(), "keepAwake", !last.keepAwake, this::saved); });
+        // the owner's switch (a recipe cannot set chatEngine): loads the installed chat packages, or unloads them
+        chatEngine.setOnClickListener(x -> { if (editable()) GatewayActions.setConfig(requireContext(), "chatEngine", !last.chatEngine, this::saved); });
         battery.setOnClickListener(x -> {
             Intent i = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
             if (i.resolveActivity(requireContext().getPackageManager()) != null) startActivity(i);
@@ -232,6 +236,8 @@ public final class SettingsFragment extends BaseFragment {
         bindProtections(st.protections);
         toggle(keepAwake, st.keepAwake, st.canEditConfig);
         Ui.visible(keepAwake, st.hasBattery);
+        toggle(chatEngine, st.chatEngine, st.canEditConfig);
+        Ui.visible(chatEngine, st.chatEngineAvailable);
         Ui.visible(battery, st.hasBattery);
         summary(battery, getString(st.exempt ? R.string.settings_battery_exempt : R.string.settings_battery_restricted));
         toggle(directRow, st.directEnabled, st.canEditConfig);

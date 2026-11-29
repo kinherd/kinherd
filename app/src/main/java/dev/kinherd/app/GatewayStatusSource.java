@@ -78,6 +78,8 @@ final class GatewayStatusSource implements StatusSource {
         JSONArray tp = cf.optJSONArray("trustedPublishers");
         in.noTrustedPublisher = tp == null || tp.length() == 0;
         in.keepAwake = c != null ? c.config.keepAwake : cf.optBoolean("keepAwake", false);
+        in.chatEngineAvailable = dev.kinherd.app.chat.ChatModels.available(); // Settings offers the switch on the phone build
+        in.chatEngine = in.chatEngineAvailable && (c != null ? c.config.chatEngine : cf.optBoolean("chatEngine", false));
         in.directConfigured = c != null ? c.config.direct : cf.optBoolean("direct", false);
         in.directPort = c != null ? c.config.directPort : cf.optInt("directPort", 9443);
         if (c != null) {
@@ -171,7 +173,6 @@ final class GatewayStatusSource implements StatusSource {
     /** The chat packages and the on-device endpoint (phone build only: the TV build has no chat runtime). */
     private static void chats(GatewayCore c, GatewayInput in) {
         if (!dev.kinherd.app.chat.ChatModels.available() || c.chatPackages.isEmpty()) return;
-        in.chatEngine = c.config.chatEngine;
         in.chatEndpointPort = c.config.chatEndpointPort;
         dev.kinherd.app.chat.ChatModels ch = c.chat();
         Map<String, dev.kinherd.app.chat.ChatModels.Status> live = new java.util.HashMap<>();

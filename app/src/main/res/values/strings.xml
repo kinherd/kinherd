@@ -223,7 +223,7 @@
 
     <string name="card_direct">Direct LAN connections</string>
     <string name="card_chat">Chat models</string>
-    <string name="chat_explainer_off">Installed but not loaded. The owner turns the chat engine on with "chatEngine": true in gateway.conf.</string>
+    <string name="chat_explainer_off">Installed but not loaded. Turn on Chat engine in Settings.</string>
     <string name="chat_state_off">Off</string>
     <string name="chat_state_not_loaded">Not loaded</string>
     <string name="chat_state_loading">Loading</string>
@@ -431,6 +431,8 @@
     <string name="settings_section_serving">Serving</string>
     <string name="settings_serve">Serve jobs</string>
     <string name="settings_serve_summary">Pause to stop taking jobs. Pairing is kept.</string>
+    <string name="settings_chat_engine">Chat engine</string>
+    <string name="settings_chat_engine_summary">Load the chat models installed on this device and answer your own chats with them. Uses about 3 to 4 GB of memory while on.</string>
     <string name="settings_keep_awake">Stay awake on battery</string>
     <string name="settings_keep_awake_summary">Always stays awake while charging. Turn on to keep serving on battery too (uses more power).</string>
     <string name="settings_battery">Battery optimisation</string>

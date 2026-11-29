@@ -5,6 +5,7 @@ package dev.kinherd.app.recipe;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertNull;
 
 import dev.kinherd.app.trust.TestKeys;
 import dev.kinherd.app.trust.TrustedPublishers;
@@ -69,6 +70,94 @@ public class RecipeApplyTest {
             for (String s : sent) { JSONObject o = new JSONObject(s); if (type.equals(o.optString("type"))) return o; }
             return null;
         }
+    }
+
+    /** Provision requests (docs/PROVISION.md): an add-on recipe installs its packages but never merges node.config. */
+    @Test public void addOnRecipeSkipsTheNodeConfigAndNamesTheRequest() throws Exception {
+        FakeEnv env = new FakeEnv();
+        RecipeApplier.Outcome o = new RecipeApplier(env).apply(signed(BODY), "req-1");
+        assertEquals(o.notes, RecipeApplier.APPLIED, o.status);
+        assertTrue(env.calls.toString(), env.calls.contains("install effnet 1"));
+        for (String c : env.calls) assertFalse("config merged by an add-on: " + env.calls, c.startsWith("config"));
+        assertTrue(o.notes, o.notes.contains("node config not applied (add-on recipe)"));
+        assertTrue(o.notes, o.notes.contains("tweaks not applied (add-on recipe)"));
+        for (String c : env.calls) assertFalse("tweaks saved by an add-on: " + env.calls, c.startsWith("tweaks"));
+        assertEquals("req-1", env.sent("recipeStatus").getString("request"));
+        assertFalse(new RecipeApplier(new FakeEnv()).apply(signed(BODY)).notes.contains("add-on")); // a plain apply still merges
+    }
+
+    @Test public void provisionListAppliesAddOnsOnlyWithTheOwnersConsentOncePerRequest() throws Exception {
+        FakeEnv env = new FakeEnv();
+        ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
+        RecipeStore store = new RecipeStore(null);
+        RecipeManager m = new RecipeManager(store, () -> env, () -> false, worker, System::currentTimeMillis); // automatic recipes off
+        String phone = TestKeys.sign("{" + BODY.replace("\"id\":\"tv\"", "\"id\":\"phone\"").replace("MT9638", "Tensor") + "}");
+        String frame = "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{" + BODY + "}") + "," + phone + "],"
+                + "\"provision\":[{\"request\":\"req-1\",\"recipe\":\"tv\",\"version\":2},{\"request\":\"req-3\",\"recipe\":\"tv\",\"version\":2},"
+                + "{\"request\":\"req-2\",\"recipe\":\"phone\",\"version\":2},{\"request\":\"req-4\",\"recipe\":\"absent\",\"version\":1},"
+                + "{\"request\":\"bad id!\",\"recipe\":\"tv\",\"version\":2}]}";
+        m.message(null, "recipes", frame); // the hub alone: nothing is applied without the owner's opt-in on this device
+        drain(worker);
+        assertEquals(0, env.calls.size());
+        store.consent("req-1", "tv@2");
+        store.consent("req-3", "tv@2"); // a second request for the same recipe gets its own apply and status
+        store.consent("req-2", "phone@2");
+        store.consent("req-4", "absent@1");
+        store.consent("req-5", "tv@1"); // consented to another version: the hub's v2 is not it
+        m.message(null, "recipes", frame.replace("]}", ",{\"request\":\"req-5\",\"recipe\":\"tv\",\"version\":2}]}"));
+        drain(worker);
+        assertEquals(RecipeApplier.APPLIED, store.outcome(RecipeManager.addOnKey("req-1", "tv")).status);
+        assertEquals(RecipeApplier.APPLIED, store.outcome(RecipeManager.addOnKey("req-3", "tv")).status);
+        assertEquals(2, env.calls.stream().filter(c -> c.equals("install effnet 1")).count());
+        m.message(null, "recipes", frame); // pushed again after both completed: not applied again
+        drain(worker);
+        assertEquals(2, env.calls.stream().filter(c -> c.equals("install effnet 1")).count());
+        assertEquals(null, store.outcome("tv")); // the device's own recipe list is untouched (auto off)
+        assertEquals(null, store.outcome(RecipeManager.addOnKey("req-2", "phone"))); // does not match this device
+        assertEquals(null, store.outcome(RecipeManager.addOnKey("req-4", "absent"))); // not in the frame
+        assertEquals(null, store.outcome(RecipeManager.addOnKey("req-5", "tv")));
+        for (String c : env.calls) assertFalse("config or tweaks set by an add-on: " + env.calls, c.startsWith("config") || c.startsWith("tweaks"));
+        // a failed add-on is tried again at the next push; a withdrawn one never again
+        env.installError = new java.io.IOException("network down");
+        store.consent("req-6", "tv@2");
+        String f6 = "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{" + BODY + "}") + "],\"provision\":[{\"request\":\"req-6\",\"recipe\":\"tv\",\"version\":2}]}";
+        m.message(null, "recipes", f6);
+        drain(worker);
+        assertEquals(RecipeApplier.FAILED, store.outcome(RecipeManager.addOnKey("req-6", "tv")).status);
+        env.installError = null;
+        m.message(null, "recipes", f6);
+        drain(worker);
+        assertEquals(RecipeApplier.APPLIED, store.outcome(RecipeManager.addOnKey("req-6", "tv")).status);
+        // a permanent failure (here: the benchmark misses its expectation) is not retried at every push
+        env.invoke = 500;
+        store.consent("req-7", "tv@2");
+        String f7 = f6.replace("req-6", "req-7");
+        m.message(null, "recipes", f7);
+        drain(worker);
+        assertEquals(RecipeApplier.FAILED, store.outcome(RecipeManager.addOnKey("req-7", "tv")).status);
+        int benches = (int) env.calls.stream().filter(c -> c.startsWith("bench")).count();
+        m.message(null, "recipes", f7);
+        drain(worker);
+        assertEquals(benches, env.calls.stream().filter(c -> c.startsWith("bench")).count());
+        env.invoke = 21;
+        // withdrawn while queued: it never runs and leaves nothing behind
+        store.consent("req-8", "tv@2");
+        java.util.concurrent.CountDownLatch hold = new java.util.concurrent.CountDownLatch(1);
+        worker.execute(() -> { try { hold.await(); } catch (InterruptedException ignored) {} }); // the worker is busy
+        m.message(null, "recipes", f6.replace("req-6", "req-8"));
+        store.withdraw("req-8");
+        int calls = env.calls.size();
+        hold.countDown();
+        drain(worker);
+        assertEquals(calls, env.calls.size());
+        assertNull(store.outcome(RecipeManager.addOnKey("req-8", "tv")));
+        store.withdraw("req-6");
+        assertNull(store.outcome(RecipeManager.addOnKey("req-6", "tv")));
+        int before = env.calls.size();
+        m.message(null, "recipes", f6);
+        drain(worker);
+        assertEquals(before, env.calls.size());
+        worker.shutdownNow();
     }
 
     @Test public void pausedNodeAppliesWithoutBenchmarking() throws Exception {

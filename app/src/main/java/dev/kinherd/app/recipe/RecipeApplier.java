@@ -104,13 +104,20 @@ public final class RecipeApplier {
 
     public RecipeApplier(Env env) { this.env = env; }
 
-    public Outcome apply(Recipe r) {
-        Outcome o = run(r);
-        env.send(NodeProtocol.recipeStatus(r.id, r.version, o.status, o.notes));
+    public Outcome apply(Recipe r) { return apply(r, null); }
+
+    /**
+     * Applies {@code r}; with {@code provisionRequest} as an <b>add-on</b> for that provision request (docs/PROVISION.md):
+     * its packages are installed and its benchmark runs as usual, but its {@code node.config} is not merged, so it
+     * never changes the device's own recipe settings. The status names the request.
+     */
+    public Outcome apply(Recipe r, String provisionRequest) {
+        Outcome o = run(r, provisionRequest != null);
+        env.send(NodeProtocol.recipeStatus(r.id, r.version, o.status, o.notes, provisionRequest));
         return o;
     }
 
-    private Outcome run(Recipe r) {
+    private Outcome run(Recipe r, boolean addOn) {
         List<String> done = new ArrayList<>();
         env.progress(r, "checking signature");
         try { env.publishers().verify(r.doc); }
@@ -125,11 +132,15 @@ public final class RecipeApplier {
             try { done.add(env.install(m.id, m.version)); }
             catch (Exception e) { return fail("package " + m.id + " v" + m.version + ": " + msg(e), done); }
         }
-        try {
+        if (addOn) { // its tweaks could overwrite those the device's own recipe set for a shared model
+            if (!r.models.isEmpty()) done.add("tweaks not applied (add-on recipe)");
+        } else try {
             for (Recipe.ModelSpec m : r.models) env.saveTweaks(r, m);
             if (!r.models.isEmpty()) done.add("tweaks saved");
         } catch (Exception e) { return fail("tweaks: " + msg(e), done); }
-        if (r.config.length() > 0) {
+        if (r.config.length() > 0 && addOn) {
+            done.add("node config not applied (add-on recipe)");
+        } else if (r.config.length() > 0) {
             env.progress(r, "updating node config");
             try { done.add(env.mergeConfig(r)); }
             catch (Exception e) { return fail("config: " + msg(e), done); }

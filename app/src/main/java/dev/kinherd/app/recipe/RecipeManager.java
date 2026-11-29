@@ -175,9 +175,19 @@ public final class RecipeManager implements HubLink.Extension {
     /** Takes a recipes frame or {@code /v1/recipes/match} answer, re-matches locally and auto-applies what is due. */
     public void offer(String text) {
         List<Object> docs;
+        Map<String, List<String>> provision = new java.util.LinkedHashMap<>(); // "recipeId@version" -> provision request ids
         try {
             Object v = CanonicalJson.parse(text);
             Object list = v instanceof Map ? ((Map<?, ?>) v).get("recipes") : v;
+            Object pl = v instanceof Map ? ((Map<?, ?>) v).get("provision") : null;
+            if (pl instanceof List) for (Object p : (List<?>) pl) { // provision requests this node opted in to (docs/PROVISION.md)
+                if (!(p instanceof Map)) continue;
+                Object req = ((Map<?, ?>) p).get("request"), rid = ((Map<?, ?>) p).get("recipe"), ver = ((Map<?, ?>) p).get("version");
+                int version = ver instanceof CanonicalJson.Num && ((CanonicalJson.Num) ver).literal.matches("[1-9][0-9]{0,8}")
+                        ? Integer.parseInt(((CanonicalJson.Num) ver).literal) : -1; // the parser keeps numbers as literals
+                if (req instanceof String && PROVISION_ID.matcher((String) req).matches() && rid instanceof String && version > 0)
+                    provision.computeIfAbsent(rid + "@" + version, k -> new ArrayList<>()).add((String) req);
+            }
             if (!(list instanceof List)) throw new CanonicalJson.JsonException("no \"recipes\" list");
             @SuppressWarnings("unchecked") List<Object> l = (List<Object>) list;
             docs = l;
@@ -213,6 +223,76 @@ public final class RecipeManager implements HubLink.Extension {
             }
         }
         for (Recipe r : due) enqueue(r);
+        // add-on recipes of provision requests: applied only for requests the owner opted in to ON THIS DEVICE (the
+        // store's consent, never the hub's word alone), without autoApplyRecipes, once per request and version; a
+        // failed or interrupted one is tried again at the next push. Outcomes: "provision:<request>:<recipeId>".
+        for (Entry x : fresh) {
+            String ref = x.recipe.id + "@" + x.recipe.version;
+            List<String> reqs = provision.get(ref);
+            if (reqs == null || x.mismatch != null) continue;
+            for (String req : reqs) {
+                if (!ref.equals(store.consented(req))) continue;
+                RecipeStore.Outcome oc = store.outcome(addOnKey(req, x.recipe.id));
+                if (oc == null || oc.version != x.recipe.version || transientFailure(oc)) enqueueAddOn(x.recipe, req);
+            }
+        }
+    }
+
+    static String addOnKey(String request, String recipeId) { return PROVISION_PREFIX + request + ":" + recipeId; }
+
+    /**
+     * An add-on outcome worth another try at the next push: an apply that never finished ("applying" after a crash),
+     * no node yet, or a download / reload error. A missed benchmark expectation, a skip (adapter, flavor, device) or
+     * a signature failure stays as it is (trust changes retry those through {@link #trustChanged()}).
+     */
+    static boolean transientFailure(RecipeStore.Outcome o) {
+        if ("applying".equals(o.status)) return true;
+        if (!RecipeApplier.FAILED.equals(o.status) || o.notes == null) return false;
+        return o.notes.equals("node not ready") || o.notes.startsWith("package ") || o.notes.startsWith("reload: ");
+    }
+
+    /** Store key prefix of an add-on recipe's outcome. */
+    static final String PROVISION_PREFIX = "provision:";
+    private static final java.util.regex.Pattern PROVISION_ID = java.util.regex.Pattern.compile("[A-Za-z0-9_-]{1,64}");
+
+    private void enqueueAddOn(Recipe r, String request) {
+        String key = addOnKey(request, r.id);
+        synchronized (this) {
+            if (!queued.add(key)) return;
+            store.record(key, r.version, "applying", "", clock.getAsLong(), r.signedBy);
+        }
+        try {
+            worker.execute(() -> runAddOn(r, request));
+        } catch (RejectedExecutionException e) {
+            synchronized (this) { queued.remove(key); }
+        }
+    }
+
+    private void runAddOn(Recipe r, String request) {
+        String key = addOnKey(request, r.id);
+        if (!(r.id + "@" + r.version).equals(store.consented(request))) { // withdrawn while it waited: nothing runs
+            synchronized (this) { queued.remove(key); }
+            store.dropOutcome(key); // the "applying" its enqueue recorded
+            return;
+        }
+        RecipeApplier.Env e = env.get();
+        synchronized (this) { applying = key; step = "starting"; }
+        RecipeApplier.Outcome o = null;
+        String why = revoked.apply(r);
+        if (why == null) {
+            try { o = e == null ? null : new RecipeApplier(e).apply(r, request); }
+            catch (RuntimeException x) { synchronized (this) { lastError = key + ": " + x; } }
+        } else {
+            send(dev.kinherd.app.node.NodeProtocol.recipeStatus(r.id, r.version, RecipeStore.REVOKED, why, request));
+        }
+        synchronized (this) {
+            String status = why != null ? RecipeStore.REVOKED : o == null ? RecipeApplier.FAILED : o.status;
+            String notes = why != null ? why : o == null ? "node not ready" : o.notes;
+            store.record(key, r.version, status, notes, clock.getAsLong(), r.signedBy);
+            queued.remove(key);
+            applying = null;
+            step = null;
+        }
     }
 
     /** A failure only because the recipe's signing key was not trusted (yet): worth another try once trust changes. */

@@ -387,10 +387,15 @@ public final class NodeProtocol {
     }
 
     /** node → hub: the outcome of applying a recipe ({@code status}: applied | failed | skipped). */
-    public static String recipeStatus(String recipe, int version, String status, String notes) {
+    public static String recipeStatus(String recipe, int version, String status, String notes) { return recipeStatus(recipe, version, status, notes, null); }
+
+    /** As above; {@code request} names the provision request an add-on recipe was applied for (docs/PROVISION.md). */
+    public static String recipeStatus(String recipe, int version, String status, String notes, String request) {
         try {
-            return new JSONObject().put("type", "recipeStatus").put("recipe", recipe).put("version", version).put("status", status)
-                    .put("notes", notes == null ? "" : notes).toString();
+            JSONObject o = new JSONObject().put("type", "recipeStatus").put("recipe", recipe).put("version", version).put("status", status)
+                    .put("notes", notes == null ? "" : notes);
+            if (request != null) o.put("request", request);
+            return o.toString();
         } catch (JSONException e) { throw new IllegalStateException(e); }
     }
 

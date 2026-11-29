@@ -108,15 +108,17 @@ public class RevocationsTest {
 
         RecipeStore rs = new RecipeStore(null);
         rs.record("tv", 2, "applied", "", NOW, "k");
+        rs.record("provision:req-1:tv", 2, "applied", "", NOW, "k"); // an add-on of the same recipe (docs/PROVISION.md)
         rs.putTweaks("effnet", dev.kinherd.app.model.ModelTweaks.fromJson(new org.json.JSONObject().put("numThreads", 2)), "k", "tv");
         rs.putTweaks("other", dev.kinherd.app.model.ModelTweaks.fromJson(new org.json.JSONObject().put("numThreads", 2)), "k", "phone");
         rs.dropRevoked(l, NOW);
         assertEquals(RecipeStore.REVOKED, rs.outcome("tv").status);
         assertEquals("revoked by list serial 3", rs.outcome("tv").notes);
+        assertEquals(RecipeStore.REVOKED, rs.outcome("provision:req-1:tv").status); // add-on keys name their recipe
         assertFalse(rs.tweaks().containsKey("effnet"));
         assertTrue(rs.tweaks().containsKey("other"));
         // a later list that no longer names it: the recipe applies again
-        assertEquals(java.util.List.of("tv"), rs.dropRevoked(RevocationList.parse(list(4, "", "")), NOW));
+        assertEquals(java.util.List.of("tv", "provision:req-1:tv"), rs.dropRevoked(RevocationList.parse(list(4, "", "")), NOW)); // the add-on too
         assertNull(rs.outcome("tv"));
     }
 }

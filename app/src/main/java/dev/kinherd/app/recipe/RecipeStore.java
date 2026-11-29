@@ -28,6 +28,8 @@ public final class RecipeStore {
     private final Map<String, ModelTweaks> tweaks = new LinkedHashMap<>();
     private final Map<String, String> tweakSigners = new LinkedHashMap<>(); // model id → the recipe's publisher key
     private final Map<String, String> tweakRecipes = new LinkedHashMap<>(); // model id → the recipe id that set them
+    /** Provision requests the owner opted in to on this device (docs/PROVISION.md): request id → "recipeId@version". */
+    private final Map<String, String> consents = new LinkedHashMap<>();
 
     /** Outcome status of a recipe whose publisher key is no longer trusted. */
     public static final String REVOKED = "revoked";
@@ -66,6 +68,8 @@ public final class RecipeStore {
             if (ts != null) for (Iterator<String> it = ts.keys(); it.hasNext(); ) { String k = it.next(); tweakSigners.put(k, ts.optString(k, "")); }
             JSONObject tr = o.optJSONObject("tweakRecipes");
             if (tr != null) for (Iterator<String> it = tr.keys(); it.hasNext(); ) { String k = it.next(); tweakRecipes.put(k, tr.optString(k, "")); }
+            JSONObject pc = o.optJSONObject("provisionConsents");
+            if (pc != null) for (Iterator<String> it = pc.keys(); it.hasNext(); ) { String k = it.next(); consents.put(k, pc.optString(k, "")); }
         } catch (IOException | JSONException ignored) {
             // a corrupt file only means recipes are applied again
         }
@@ -147,6 +151,25 @@ public final class RecipeStore {
         save();
     }
 
+    /** The owner opted in on this device to provision request {@code request} for recipe {@code ref} ("id@version"). */
+    public synchronized void consent(String request, String ref) { consents.put(request, ref); save(); }
+
+    /** The owner withdrew from {@code request}: its add-on is no longer applied (and its outcome forgotten). */
+    public synchronized void withdraw(String request) {
+        consents.remove(request);
+        outcomes.keySet().removeIf(k -> k.startsWith("provision:" + request + ":"));
+        save();
+    }
+
+    /** Forgets one outcome (an add-on whose request was withdrawn before it ran). */
+    public synchronized void dropOutcome(String key) { if (outcomes.remove(key) != null) save(); }
+
+    /** The recipe ("id@version") the owner opted in to for {@code request}, or null. */
+    public synchronized String consented(String request) { return consents.get(request); }
+
+    /** The recipe id an outcome key belongs to: itself, or the recipe of a "provision:<request>:<recipeId>" add-on key. */
+    static String recipeOf(String key) { return key.startsWith("provision:") ? key.substring(key.lastIndexOf(':') + 1) : key; }
+
     /** Notes prefix of an outcome a signed revocation list caused. */
     public static final String REVOKED_BY_LIST = "revoked by list serial ";
 
@@ -163,7 +186,7 @@ public final class RecipeStore {
         java.util.Set<String> revoked = new java.util.HashSet<>();
         for (Map.Entry<String, Outcome> e : new java.util.ArrayList<>(outcomes.entrySet())) {
             Outcome o = e.getValue();
-            boolean named = list.recipeRevoked(e.getKey(), o.version);
+            boolean named = list.recipeRevoked(recipeOf(e.getKey()), o.version); // add-on keys name their recipe too
             if (named) revoked.add(e.getKey());
             if (named && !(REVOKED.equals(o.status) && o.notes.startsWith(REVOKED_BY_LIST + list.serial))) {
                 outcomes.put(e.getKey(), new Outcome(o.version, REVOKED, REVOKED_BY_LIST + list.serial, nowMs, o.signer));
@@ -197,11 +220,13 @@ public final class RecipeStore {
             for (Map.Entry<String, String> e : tweakSigners.entrySet()) ts.put(e.getKey(), e.getValue());
             JSONObject tr = new JSONObject();
             for (Map.Entry<String, String> e : tweakRecipes.entrySet()) tr.put(e.getKey(), e.getValue());
+            JSONObject pc = new JSONObject();
+            for (Map.Entry<String, String> e : consents.entrySet()) pc.put(e.getKey(), e.getValue());
             File dir = file.getAbsoluteFile().getParentFile();
             if (dir != null && !dir.isDirectory()) //noinspection ResultOfMethodCallIgnored
                 dir.mkdirs();
             File tmp = new File(file.getPath() + ".tmp");
-            Files.write(tmp.toPath(), new JSONObject().put("outcomes", oc).put("tweaks", tw).put("tweakSigners", ts).put("tweakRecipes", tr).toString(2).getBytes(StandardCharsets.UTF_8));
+            Files.write(tmp.toPath(), new JSONObject().put("outcomes", oc).put("tweaks", tw).put("tweakSigners", ts).put("tweakRecipes", tr).put("provisionConsents", pc).toString(2).getBytes(StandardCharsets.UTF_8));
             Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException | JSONException ignored) {
             // best effort: state is also kept in memory for this process

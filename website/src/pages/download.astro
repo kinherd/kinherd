@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import BaseLayout from '../layouts/BaseLayout.astro';
 import PageHeader from '../components/PageHeader.astro';
+import CodeBlock from '../components/CodeBlock.astro';
 import { site } from '../site.config';
+const install = `curl -fsSL ${site.repoUrl}/releases/latest/download/install.sh | sh -s -- --publisher <keyId>`;
 ---
 
 <BaseLayout title="Download" description={`Where to get a ${site.name} node: the Android app and the Linux installer.`} ogImage="default">
@@ -19,7 +21,7 @@ import { site } from '../site.config';
         Linux node (<code>kinherd-node-linux-amd64</code>, <code>-arm64</code>), the admin CLI for Linux and macOS,
         <code>release.json</code> and <code>SHA256SUMS</code>, all signed with the publisher key. Install a Linux node:
       </p>
-      <pre><code>curl -fsSL {`${site.repoUrl}/releases/latest/download/install.sh`} | sh -s -- --publisher &lt;keyId&gt;</code></pre>
+      <CodeBlock class="mt-3" lang="sh" code={install} title="Terminal" />
       <p>
         The installer checks the signed <code>SHA256SUMS</code> before it downloads a binary. The Android APK is not
         on GitHub: your hub serves it (signed with the certificate on the release keys page) and updates it in the app.

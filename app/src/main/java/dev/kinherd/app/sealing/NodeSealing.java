@@ -136,11 +136,18 @@ public final class NodeSealing implements Sealing.KeyRing {
         return null;
     }
 
-    /** A job's HTTP-style answer (status, JSON body, Retry-After seconds). */
+    /**
+     * A job's HTTP-style answer (status, JSON body, Retry-After seconds) and the token usage the node reports in the
+     * clear outside the ciphertext ({@code input_tokens} / {@code output_tokens}, or null; docs/E2E.md §6).
+     */
     public static final class Result {
         public final int status, retryAfter;
         public final String json;
-        public Result(int status, String json, int retryAfter) { this.status = status; this.json = json; this.retryAfter = retryAfter; }
+        public final org.json.JSONObject usage;
+        public Result(int status, String json, int retryAfter) { this(status, json, retryAfter, null); }
+        public Result(int status, String json, int retryAfter, org.json.JSONObject usage) {
+            this.status = status; this.json = json; this.retryAfter = retryAfter; this.usage = usage;
+        }
     }
 
     /** Runs the opened body through the node's normal path. */
@@ -182,7 +189,7 @@ public final class NodeSealing implements Sealing.KeyRing {
                 String code = e == null ? "" : e.optString("code", "");
                 ans.put("error", new JSONObject().put("code", code.isEmpty() ? "internal" : code).put("message", "sealed"));
             }
-            return new Result(r.status, ans.toString(), r.retryAfter);
+            return new Result(r.status, ans.toString(), r.retryAfter, r.usage); // token counts only, never content
         } catch (Sealing.SealingException | JSONException e) {
             return new Result(500, error("internal", "sealing the answer failed"), 0);
         }

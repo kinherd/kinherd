@@ -34,9 +34,15 @@ func (s *Server) runSealed(w http.ResponseWriter, r *http.Request, p *auth.Princ
 		apierr.Write(w, apierr.UnsupportedMediaType, "sealed bodies are accepted on POST /v1/models/{id}/run only")
 		return
 	}
-	if mo, _, ok := s.nodes.Model(id); ok && mo.Task == protocol.TaskChat { // sealed chat / streaming: future work
-		apierr.Write(w, apierr.UnsupportedMediaType, "sealed bodies are not accepted for chat models yet")
-		return
+	// A chat model takes a sealed OpenAI chat completion body (inner content type application/json) in one piece: the
+	// node opens it, runs it without streaming and seals the chat.completion answer (docs/E2E.md §6, "Sealed chat").
+	// Streaming sealed chat (per-chunk sealing) is future work; the OpenAI-compatible routes keep refusing sealed bodies.
+	chat := false
+	if mo, _, ok := s.nodes.Model(id); ok && mo.Task == protocol.TaskChat {
+		chat = true
+		ri.timeout = time.Duration(s.cfg.OpenAI.ChatTimeoutSec) * time.Second
+		// as on the plaintext chat path: the listener's writeSec must not cut an answer the route still waits for
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(ri.timeout + 10*time.Second))
 	}
 	body, ok := readBody(w, r, s.maxBody(), apierr.Write)
 	if !ok {
@@ -55,7 +61,7 @@ func (s *Server) runSealed(w http.ResponseWriter, r *http.Request, p *auth.Princ
 	}
 	ri.sealedTo = target
 	s.noteShown(ri, []offer{to}) // another account's device is named by its alias in every answer (alias.go)
-	if mo, _, ok := s.nodes.Model(id); ok && strings.HasPrefix(mo.Task, "text") {
+	if mo, _, ok := s.nodes.Model(id); ok && (chat || strings.HasPrefix(mo.Task, "text")) {
 		// Tokens apply but the hub cannot read the body: a run counts at least the floor, whatever the node reports
 		// (none, or 0/0), and a run that fails midway counts the floor as its estimate.
 		floor := int64(s.cfg.OpenAI.MinChatTokens)

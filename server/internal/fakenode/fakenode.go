@@ -301,7 +301,7 @@ func Run(ctx context.Context, o Options) error {
 			}
 			if o.Handle != nil {
 				res, ok = o.Handle(c, run)
-			} else if m := o.model(run.Model); m != nil && m.Task == protocol.TaskChat {
+			} else if m := o.model(run.Model); m != nil && m.Task == protocol.TaskChat && !sealing.IsContentType(run.ContentType) {
 				res, ok = o.chat(run, m, send)
 			} else {
 				res = o.stub(run)
@@ -433,7 +433,13 @@ func (o *Options) sealed(run protocol.Run, env []byte) protocol.Result {
 	}
 	inner := run
 	inner.ContentType, inner.BodyB64 = req.ContentType, base64.StdEncoding.EncodeToString(req.Body)
-	res := o.stub(inner)
+	var res protocol.Result
+	if m := o.model(run.Model); m != nil && m.Task == protocol.TaskChat { // sealed chat: one piece, never streamed
+		inner.Stream = false
+		res, _ = o.chat(inner, m, func(any) error { return nil })
+	} else {
+		res = o.stub(inner)
+	}
 	if (o.alias != "" || run.Buyer != "") && res.Status == 200 { // with the alias feature: servedBy is the name the request was bound to
 		var m map[string]any
 		if json.Unmarshal(res.Body, &m) == nil {

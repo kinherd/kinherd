@@ -293,9 +293,26 @@ func TestSealedRefusalsAtTheHub(t *testing.T) {
 	e.node("llm", fakenode.Options{JobKey: job, Models: []protocol.Model{{ID: "chatty", Version: "1", Task: protocol.TaskChat, State: "loaded"}}})
 	waitJobKey(t, e, "llm")
 	key := e.key("mac", "client", nil, 0)
-	env, _, _ := sealing.SealRequest(job.PublicKey().Bytes(), sealing.Binding{Node: "llm", Model: "chatty"}, "application/json", []byte(`{}`), time.Now())
-	if r := e.do("POST", "/v1/models/chatty/run", key, env, "Content-Type", sealing.ContentType); r.status != 415 {
+	// Sealed chat (docs/E2E.md §6): the inner body is an OpenAI chat request; the node answers a chat.completion in
+	// one piece, sealed, with the token usage outside the ciphertext.
+	env, pending, _ := sealing.SealRequest(job.PublicKey().Bytes(), sealing.Binding{Node: "llm", Model: "chatty"}, "application/json",
+		[]byte(`{"messages":[{"role":"user","content":"which archetype"}],"max_tokens":64,"stream":true}`), time.Now())
+	r := e.do("POST", "/v1/models/chatty/run", key, env, "Content-Type", sealing.ContentType)
+	if r.status != 200 {
 		t.Fatalf("sealed chat: %d %s", r.status, r.body)
+	}
+	out := r.json(t)
+	if out["servedBy"] != "llm" || out["usage"] == nil {
+		t.Fatalf("sealed chat metadata %v", out)
+	}
+	renv, _ := base64.StdEncoding.DecodeString(out["sealed"].(string))
+	ct, inner, err := pending.OpenResponse(renv)
+	if err != nil || ct != "application/json" || !strings.Contains(string(inner), `"chat.completion"`) || strings.Contains(string(inner), "chunk") {
+		t.Fatalf("sealed chat answer: %v %s %s", err, ct, inner)
+	}
+	// the OpenAI-compatible routes still refuse sealed bodies (the hub would need the plaintext)
+	if r := e.do("POST", "/openai/v1/chat/completions", key, env, "Content-Type", sealing.ContentType); r.status != 415 {
+		t.Fatalf("sealed body on /openai/v1: %d %s", r.status, r.body)
 	}
 	// Per-key rate: the third sealed request within a second is refused before it reaches any node.
 	codes := []int{}

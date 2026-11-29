@@ -91,6 +91,42 @@ public class HubLinkSealedTest extends HubLinkTest {
         assertEquals(400, s.last().getInt("status"));
     }
 
+    /** Sealed chat (docs/E2E.md §6): the inner chat request runs in one piece; token counts go out in the clear. */
+    @Test public void sealedChatCarriesTheTokenUsageOutsideTheCiphertext() throws Exception {
+        sealing = new NodeSealing(Sealing.ed25519Signer(new byte[32]), clock::get);
+        java.util.List<String> got = new java.util.ArrayList<>();
+        link = new HubLink(HubEndpoint.of("wss://hub.example.com", TOKEN, null), connector, new HubLink.Backend() {
+            @Override public HubLink.Answer run(String hubName, String model, String ct, byte[] body) { throw new AssertionError("4-arg run"); }
+            @Override public HubLink.Answer run(String hubName, String model, String ct, byte[] body, String path, Boolean otherOwner) {
+                got.add(model + " " + ct + " " + new String(body, StandardCharsets.UTF_8) + " other=" + otherOwner);
+                try {
+                    return new HubLink.Answer(200, "{\"object\":\"chat.completion\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"none\"}}]}",
+                            0, new JSONObject().put("input_tokens", 311).put("output_tokens", 10));
+                } catch (org.json.JSONException e) { throw new RuntimeException(e); }
+            }
+            @Override public org.json.JSONArray models() { return backend.models(); }
+            @Override public int queue() { return 0; }
+            @Override public java.util.List<dev.kinherd.app.sched.RunStats> stats() { return java.util.List.of(); }
+            @Override public NodeSealing sealing() { return sealing; }
+        }, timer, Runnable::run, 4, new Backoff(1_000, 60_000, () -> 0.0), now::get, "pixel-7-pro", "0.3", new JSONObject());
+        link.start();
+        HubLinkTest.FakeSocket s = sockets.get(sockets.size() - 1);
+        s.open();
+        s.hub("{\"type\":\"welcome\",\"hub\":\"cell\",\"heartbeatSec\":30,\"node\":\"pixel\",\"sealingNonce\":\"bm9uY2U=\"}");
+        Sealing.JobKey jk = Sealing.JobKey.parse(s.ofType("hello").get(0).getJSONObject("jobKey"));
+        String ask = "{\"messages\":[{\"role\":\"user\",\"content\":\"which archetype\"}],\"max_tokens\":256}";
+        Sealing.Sealed req = Sealing.sealRequest(jk.pub, new Sealing.Binding("pixel", "ygo101-e2b", ""), "application/json",
+                ask.getBytes(StandardCharsets.UTF_8), clock.get());
+        s.hub(new JSONObject(sealedRun("c1", "ygo101-e2b", req.envelope)).put("otherOwner", false).toString());
+        JSONObject res = s.last();
+        assertEquals(200, res.getInt("status"));
+        assertEquals(311, res.getJSONObject("usage").getInt("input_tokens"));
+        assertEquals(10, res.getJSONObject("usage").getInt("output_tokens"));
+        assertFalse(res.toString(), res.toString().contains("which archetype")); // the question never leaves sealed
+        assertEquals("chat.completion", req.pending.openAnswer(res.getJSONObject("body")).getString("object"));
+        assertEquals("ygo101-e2b application/json " + ask + " other=false", got.get(0));
+    }
+
     @Test public void rotationKeepsThePreviousKey() throws Exception {
         HubLinkTest.FakeSocket s = sealedNode();
         Sealing.JobKey first = Sealing.JobKey.parse(sealing.bundle());

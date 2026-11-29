@@ -869,7 +869,7 @@ The hub then never sees a payload: it authenticates, routes, counts and relays s
 | What | Hosted mode | Refusal |
 |---|---|---|
 | `POST /v1/models/{id}/run` with a plaintext body (images, text, chat) | off | 412 `sealing_required`, with a pointer to `GET /v1/sealing/keys` and the SDKs' sealing clients |
-| `POST /v1/models/{id}/run` with `Content-Type: application/aigw-sealed` | on (non-chat models; sealed chat is 415 as everywhere) | |
+| `POST /v1/models/{id}/run` with `Content-Type: application/aigw-sealed` | on (chat models too: a sealed OpenAI chat body, answered in one piece, [E2E.md](E2E.md) §6) | |
 | `POST /v1/embed` (plaintext only) | off | 412 `sealing_required` |
 | `/openai/v1/*` (chat, embeddings, responses, models) | off | 412 `sealing_required` (OpenAI error shape): use a local sealing proxy |
 | `/anthropic/v1/*` (messages, count_tokens, models) | off | 412 `sealing_required` (Anthropic error shape) |

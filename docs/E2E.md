@@ -375,7 +375,12 @@ hub     → client: {"sealed": "…", "servedBy", "via", "path", "price", "charg
   wrong binding, does not authenticate), 409 `job_key_unknown` (not the node's current or previous job key: fetch
   the keys again), 400 `sealed_stale`, 409 `sealed_replay`.
 - Errors produced by the hub (quota, budget, `busy`, `timeout`) are as today.
-- The hub refuses a sealed body for a chat model with 415 before anything reaches a node.
+- **Sealed chat** (non-streamed): for a chat model the inner content type is `application/json` and the inner body
+  an OpenAI chat completion request (`messages`, `max_tokens`, sampling, `chat_template_kwargs`; no `model`, which
+  the URL names; `stream` is ignored). The node runs it in one piece and seals its `chat.completion` answer; the
+  token counts go out in the clear in `result.usage`. The hub applies the chat timeout (`openai.chatTimeoutSec`)
+  and the token floor below. The node keeps its own chat rules (owner only for a chat model no signed package
+  backs, its `maxTokens` cap, revocation).
 - Token accounting: the hub cannot read a sealed body, so it counts the `usage` the node reports; for models that
   count tokens (text tasks) a sealed run counts at least `openai.minChatTokens` in total, whatever the node reports
   (none, or 0/0).
@@ -383,8 +388,8 @@ hub     → client: {"sealed": "…", "servedBy", "via", "path", "price", "charg
   endpoints and the Anthropic-compatible endpoints refuse them (415). The Anthropic Messages API (`/anthropic/v1/messages`)
   and the OpenAI Responses API (`/openai/v1/responses`) are translated to chat completions **on the hub**, which needs
   the plaintext, so a sealed body there is refused with 415 before anything is read or reaches a node (decided
-  2026-11-20; translating on the node instead would be the way to offer them sealed, together with sealed chat). Sealed chat/streaming is future work (per-chunk sealing with the HPKE sequence): until then a node answers a sealed
-  run for a chat model with 415, and sealed runs never produce `chunk` frames. Sealed relay to devices shared in a trusted
+  2026-11-20; translating on the node instead would be the way to offer them sealed, together with sealed chat). Sealed chat runs on the native run API in one piece (above); **streaming** it is future work (per-chunk sealing
+  with the HPKE sequence): sealed runs never produce `chunk` frames. Sealed relay to devices shared in a trusted
   group works like any other relay (shared devices are relay only); usage and limits count from the node-reported
   `usage` and `ms` outside the ciphertext, and the hub's own usage estimate does not apply (it cannot read the body).
 

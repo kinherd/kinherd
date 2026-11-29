@@ -831,13 +831,13 @@ public final class HubLink {
         String bound; // the one name the hub says this request is bound to, never a fallback (docs/E2E.md §3)
         synchronized (this) { bound = NodeProtocol.BIND_ALIAS.equals(r.bind) ? sealAlias : nodeName; } // no alias known: opens nothing
         dev.kinherd.app.sealing.NodeSealing.Inner inner = (ct, body) -> {
-            Answer a = backend.run(hn, r.model, ct, body, path, r.otherOwner);
-            return new dev.kinherd.app.sealing.NodeSealing.Result(a.status, a.json, a.retryAfter);
+            Answer a = backend.run(hn, r.model, ct, body, path, r.otherOwner); // a chat model: one piece, never streamed
+            return new dev.kinherd.app.sealing.NodeSealing.Result(a.status, a.json, a.retryAfter, a.usage);
         };
         dev.kinherd.app.sealing.NodeSealing.Result res = r.buyer == null ? sealing.serve(bound, r.model, "", r.body, inner)
                 : NodeProtocol.BIND_ALIAS.equals(r.bind) ? sealing.serveBuyer(r.buyer, r.alias, r.model, r.body, inner) // that buyer's keys and alias only
                 : new dev.kinherd.app.sealing.NodeSealing.Result(409, dev.kinherd.app.sealing.NodeSealing.error("job_key_unknown", "no per-buyer job key for this run"), 0);
-        return new Answer(res.status, res.json, res.retryAfter);
+        return new Answer(res.status, res.json, res.retryAfter, res.usage);
     }
 
     private void sendBenchmarks(boolean onDemand) {

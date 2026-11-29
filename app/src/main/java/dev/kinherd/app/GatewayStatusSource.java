@@ -36,6 +36,8 @@ import java.util.Map;
  * except gateway.conf, which is re-read only when its modification time changes.
  */
 final class GatewayStatusSource implements StatusSource {
+    /** in.configured when a core last ran (process-wide): bridges the moment of a core reload. */
+    private static volatile boolean lastConfigured;
     private final Context app;
     private JSONObject device;
     private String confStamp = "";
@@ -70,6 +72,10 @@ final class GatewayStatusSource implements StatusSource {
         boolean pinned = CoreHolder.vault(app).pin() != null; // plain preference read, no Keystore decrypt
         in.hubRole = c != null ? c.config.role == GatewayConfig.Role.HUB : "hub".equals(cf.optString("role"));
         in.configured = pinned || in.hubRole || cf.has("hubLink") || cf.has("hub") || (c != null && (c.hubLink != null || c.registrar != null));
+        // a core reload (a Settings switch, a recipe) leaves no core for a moment: keep the last configured answer, so the
+        // root screen does not flip to Welcome and back, which would pop the screen the owner is on (Settings)
+        if (c != null) lastConfigured = in.configured;
+        else if (lastConfigured && in.startError == null) in.configured = true;
         in.name = c != null ? c.config.name : cf.optString("name", "");
         in.autoApplyRecipes = c != null ? c.config.autoApplyRecipes : cf.optBoolean("autoApplyRecipes", false);
         dev.kinherd.app.pair.OfferedPublisherKeys offers = PublisherOffers.store(app); // read from disk once, then in memory

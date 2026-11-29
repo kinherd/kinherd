@@ -52,7 +52,6 @@ export const entries: ChangelogEntry[] = [
   {
     date: '2026-11-29', // the tag's date: git for-each-ref --format='%(creatordate:short)' refs/tags/node-v0.3.4
     tag: 'node-v0.3.4',
-    published: false, // tagged; remove once the signed release is on the hub
     title: 'LoRA adapters and CPU pinning for chat on the phone',
     areas: ['android'],
     items: [

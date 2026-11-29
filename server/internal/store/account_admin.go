@@ -113,7 +113,7 @@ var ErrConfirmHandle = errors.New("confirm: type the account's name exactly to d
 // DeleteAccount removes account uid in one transaction. confirm must equal its handle. Its keys are revoked (the
 // rows stay, so the request audit and usage keep their names), its devices are unpaired (pending approvals,
 // device requests and device probes go), and its passkeys, recovery codes, sessions, limits, teams, key limits,
-// budget alerts, groups, group memberships and shares, listings and the user row are deleted. The owner row stays,
+// budget alerts, groups, group memberships and shares, provision requests and opt-ins, listings and the user row are deleted. The owner row stays,
 // so the handle is never handed to someone else and every key and ledger row still names a valid owner. An
 // "account-deleted" event records who did it. It returns the deleted user and the ids of the keys it revoked.
 func (s *Store) DeleteAccount(uid int64, confirm, actor, ip string) (User, []int64, error) {
@@ -170,6 +170,8 @@ func (s *Store) DeleteAccount(uid int64, confirm, actor, ip string) (User, []int
 		{`DELETE FROM key_limits WHERE key_id IN ` + ownerKeys + ` OR team_id IN ` + ownerTeams, []any{owner, owner}},
 		{`DELETE FROM teams WHERE owner_id=?`, []any{owner}},
 		{`DELETE FROM alert_configs WHERE owner_id=?`, []any{owner}},
+		{`DELETE FROM provision_optins WHERE owner_id=? OR node_key_id IN ` + ownerKeys, []any{owner, owner}},
+		{`DELETE FROM provision_requests WHERE requester_id=? OR group_id IN ` + ownerGroups, []any{owner, owner}},
 		{`DELETE FROM group_shares WHERE key_id IN ` + ownerKeys + ` OR group_id IN ` + ownerGroups, []any{owner, owner}},
 		{`DELETE FROM group_members WHERE owner_id=? OR group_id IN ` + ownerGroups, []any{owner, owner}},
 		{`DELETE FROM groups_ WHERE owner_id=?`, []any{owner}},

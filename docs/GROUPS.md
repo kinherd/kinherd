@@ -36,3 +36,8 @@ keys.shared    the client key may use shared devices
 
 `groups.enabled` / `AIGW_GROUPS` (default true; needs `accounts.enabled`) turns the feature on or off. Every
 change is an account event (`group-created`, `group-invited`, `group-joined`, `group-shared`, …).
+
+## Provision requests
+
+A group's owner can ask the members to run one exact signed recipe on their devices; members opt their own devices
+in with their own limits. Off by default (`groups.provision`); see [PROVISION.md](PROVISION.md).

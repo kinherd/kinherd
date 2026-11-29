@@ -136,7 +136,7 @@ func Open(path, jsonlPath string) (*Store, error) {
 		return nil, fmt.Errorf("store: %w", err)
 	}
 	db.SetMaxOpenConns(8)
-	if _, err := db.Exec(schema + waitlistSchema + recipeSchema + pairingSchema + approvalSchema + ticketSchema + marketSchema + budgetSchema + probeSchema + trustSchema + revocationSchema + accountSchema + groupSchema + registryModSchema + eventsSchema + exportSchema + creditsSchema + creditPricesSchema); err != nil {
+	if _, err := db.Exec(schema + waitlistSchema + recipeSchema + pairingSchema + approvalSchema + ticketSchema + marketSchema + budgetSchema + probeSchema + trustSchema + revocationSchema + accountSchema + groupSchema + provisionSchema + registryModSchema + eventsSchema + exportSchema + creditsSchema + creditPricesSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: schema: %w", err)
 	}

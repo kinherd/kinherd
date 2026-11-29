@@ -414,6 +414,8 @@ type FooterLink struct {
 // Groups configures trusted groups (docs/GROUPS.md): accounts share devices with family and friends.
 type Groups struct {
 	Enabled bool `yaml:"enabled"`
+	// Provision turns on provision requests (docs/PROVISION.md): a group's owner asks members to run a signed recipe.
+	Provision bool `yaml:"provision"`
 }
 
 // AccountDefaults are a new account's limits.
@@ -747,6 +749,7 @@ func applyEnv(c *Config, env func(string) string) error {
 		}
 	}
 	boolean("AIGW_GROUPS", &c.Groups.Enabled)
+	boolean("AIGW_GROUPS_PROVISION", &c.Groups.Provision)
 	str("AIGW_SEED_PATH", &c.SeedPath)
 	str("AIGW_PACKAGES_DIR", &c.Packages.Dir)
 	num("AIGW_PACKAGES_MAX_UPLOAD_MB", &c.Packages.MaxUploadMB)

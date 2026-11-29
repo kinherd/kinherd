@@ -551,6 +551,8 @@ func (a *accounts) route(w http.ResponseWriter, r *http.Request) {
 		a.addKeyBegin(w, r, u)
 	case path == "/account/api/passkeys/finish" && post:
 		a.addKeyFinish(w, r, u, token)
+	case strings.HasPrefix(path, "/account/api/") && isProvisionPath(strings.TrimPrefix(path, "/account/api")): // provision.go
+		a.provisionAPI(w, r, path, sess, u)
 	default:
 		a.ownerRoute(w, r, path, sess, u, token)
 	}

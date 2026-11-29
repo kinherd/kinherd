@@ -185,8 +185,10 @@ func (s *Store) RemoveFromGroup(owner, group, member int64) error {
 	if !s.ownsGroup(owner, group) {
 		return ErrNoGroup
 	}
-	_, err := s.db.Exec(`DELETE FROM group_members WHERE group_id=? AND owner_id=?`, group, member)
-	return err
+	if _, err := s.db.Exec(`DELETE FROM group_members WHERE group_id=? AND owner_id=?`, group, member); err != nil {
+		return err
+	}
+	return withdrawMemberOptins(s.db, group, member, time.Now().UnixMilli()) // provision.go
 }
 
 // AnswerGroupInvite accepts (join) or declines (leave) an invite; leave also works for an active member.
@@ -204,6 +206,9 @@ func (s *Store) AnswerGroupInvite(member, group int64, join bool) error {
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNoGroup
+	}
+	if !join {
+		return withdrawMemberOptins(s.db, group, member, time.Now().UnixMilli()) // provision.go
 	}
 	return nil
 }

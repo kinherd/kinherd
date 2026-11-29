@@ -136,6 +136,20 @@ func TestMarketplaceFlag(t *testing.T) {
 	}
 }
 
+func TestGroupsProvisionFlag(t *testing.T) {
+	if c, err := Load("", envMap(nil)); err != nil || c.Groups.Provision || !c.Groups.Enabled {
+		t.Fatalf("defaults: %v %+v", err, c.Groups)
+	}
+	if c, err := Load("", envMap(map[string]string{"AIGW_GROUPS_PROVISION": "true"})); err != nil || !c.Groups.Provision {
+		t.Fatalf("env on: %v %+v", err, c.Groups)
+	}
+	p := filepath.Join(t.TempDir(), "g.yaml")
+	os.WriteFile(p, []byte("groups: {provision: true}\n"), 0o600)
+	if c, err := Load(p, envMap(nil)); err != nil || !c.Groups.Provision {
+		t.Fatalf("yaml on: %v %+v", err, c.Groups)
+	}
+}
+
 func TestAccountsRPID(t *testing.T) {
 	cases := []struct {
 		publicBase, rpID, want, err string

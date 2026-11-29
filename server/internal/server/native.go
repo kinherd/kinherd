@@ -327,6 +327,10 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.ownerBudgetAPI(w, r, p, path) // budget.go
 		return
 	}
+	if isProvisionPath(strings.TrimPrefix(strings.TrimSuffix(path, "/"), "/v1")) { // provision.go
+		s.provisionAPI(w, r, p)
+		return
+	}
 	if name, what, ok := nodeDevicePath(path); ok {
 		s.nodeDeviceAPI(w, r, p, name, what)
 		return

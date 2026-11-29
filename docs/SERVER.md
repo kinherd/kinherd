@@ -745,6 +745,7 @@ in the outbox that were never sent are delivered then.
 | `node.paired` | a node key became usable: pairing without approval, an approved pending node, a device-flow pairing, a node key the admin created | `node` (the node's key id), `nodes` (the owner's paired nodes now) |
 | `node.removed` | a paired node's key was revoked (by the admin, by its owner, or with its account) | `node`, `nodes` |
 | `quota.reached` | a request was refused by a daily quota (`cap: "dailyQuota"`, `scope` `key` or `account`), a budget (`cap: "budget"`, `scope` `key` or `team`), the account's monthly relayed bytes (`cap: "monthlyBytes"`, once per month) or its requests in flight (`cap: "maxInFlight"`, once per hour); once per cap and window | `cap`, `scope`, `id` (the key, owner or team id), `limit` (requests, credits for a budget, bytes, requests in flight), `resetsAt` (not for `maxInFlight`) |
+| `provision.requested`, `provision.closed`, `provision.optin`, `provision.withdrawn` | a provision request was created, closed (by its requester or the group's owner, or expired) or a device was opted in or withdrawn ([PROVISION.md](PROVISION.md); only with `groups.provision`) | `request`, `group`, `node` (opt-ins: the node's key id), `reason` (closed: `closed` or `expired`) |
 
 Every event has the same envelope; `owner` is the owner id (as in `/v1/admin/accounts` and `/v1/admin/owners`):
 

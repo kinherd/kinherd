@@ -185,30 +185,45 @@ func (s *Store) RemoveFromGroup(owner, group, member int64) error {
 	if !s.ownsGroup(owner, group) {
 		return ErrNoGroup
 	}
-	if _, err := s.db.Exec(`DELETE FROM group_members WHERE group_id=? AND owner_id=?`, group, member); err != nil {
-		return err
+	_, err := s.leaveGroup(group, member)
+	return err
+}
+
+// leaveGroup removes member from group and withdraws their provision opt-ins there, in one transaction; it
+// reports whether a membership row went.
+func (s *Store) leaveGroup(group, member int64) (bool, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
 	}
-	return withdrawMemberOptins(s.db, group, member, time.Now().UnixMilli()) // provision.go
+	defer tx.Rollback() //nolint:errcheck
+	res, err := tx.Exec(`DELETE FROM group_members WHERE group_id=? AND owner_id=?`, group, member)
+	if err != nil {
+		return false, err
+	}
+	if err := withdrawMemberOptins(tx, group, member, time.Now()); err != nil { // provision.go
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, tx.Commit()
 }
 
 // AnswerGroupInvite accepts (join) or declines (leave) an invite; leave also works for an active member.
 func (s *Store) AnswerGroupInvite(member, group int64, join bool) error {
-	var res sql.Result
-	var err error
-	if join {
-		res, err = s.db.Exec(`UPDATE group_members SET status=?, joined_at=? WHERE group_id=? AND owner_id=? AND status=?`,
-			MemberActive, time.Now().UnixMilli(), group, member, MemberInvited)
-	} else {
-		res, err = s.db.Exec(`DELETE FROM group_members WHERE group_id=? AND owner_id=?`, group, member)
+	if !join {
+		left, err := s.leaveGroup(group, member)
+		if err == nil && !left {
+			err = ErrNoGroup
+		}
+		return err
 	}
+	res, err := s.db.Exec(`UPDATE group_members SET status=?, joined_at=? WHERE group_id=? AND owner_id=? AND status=?`,
+		MemberActive, time.Now().UnixMilli(), group, member, MemberInvited)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNoGroup
-	}
-	if !join {
-		return withdrawMemberOptins(s.db, group, member, time.Now().UnixMilli()) // provision.go
 	}
 	return nil
 }

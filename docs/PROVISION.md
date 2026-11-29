@@ -17,6 +17,10 @@ turns the feature on. While it is off, every endpoint below answers 404.
   hub trusts and not be revoked. The request stores the recipe's digest (`recipeSha256`: SHA-256 of the recipe's
   canonical JSON, RFC 8785, signature included), so it pins one exact document. A changed recipe needs a new
   request; a published request cannot be edited (close it and create a new one).
+- **Revocation:** a request whose recipe version, recipe signer or one of the packages it names is revoked is
+  **closed** with `closedReason` `revoked` and its opt-ins are withdrawn. The hub checks when a revocation list or a
+  trust change is applied, at start-up, and again on details, the list and every opt-in (409 then). A recipe that
+  names a revoked package cannot be requested (400).
 - **Privacy class:** `public-content` ("requests contain public information only, no personal data"). `personal`
   needs sealed requests and is refused (400) in phase 1, as is any other value. The class is the requester's
   declaration; the hub does not inspect payloads.
@@ -27,8 +31,10 @@ turns the feature on. While it is off, every endpoint below answers 404.
 - **Limits:** at most 3 open requests per group and 1 open request per recipe id in a group.
 - **Opt-in:** by the group's owner or an active member, for an approved device (node key) of their own; it starts
   as `offered`. One opt-in per device and request; a withdrawn device may opt in again.
-- **Withdraw:** immediate (`withdrawn`, with `withdrawnAt`). Closing a request, its expiry, the member leaving or
-  being removed from the group, and deleting the account withdraw (or delete) the opt-ins too.
+- **Withdraw:** immediate (`withdrawn`, with `withdrawnAt`). Closing a request, its expiry or revocation, the member
+  leaving or being removed from the group, and revoking the device's key or rejecting its approval withdraw the
+  opt-ins too, in the same transaction, and tell each device's owner (events below). Deleting an account deletes
+  its opt-ins and requests.
 - **Visibility:** every member sees the open requests and the opt-in counts by state. Device and owner names are
   shown only to the requester (all opt-ins) and to each device's owner (their own opt-ins).
 
@@ -48,7 +54,7 @@ Each opt-in carries limits as JSON (unknown fields are refused):
 ```
 provision_requests  id, group_id, requester_id, recipe_id, recipe_version, recipe_sha256, models (id@version, …),
                     capacity_nodes, capacity_min_tps, privacy_class, credits_offered (0), note, valid_until,
-                    status open|closed|expired, created_at, closed_at
+                    status open|closed|expired, created_at, closed_at, closed_reason closed|expired|revoked
 provision_optins    request_id, owner_id, node_key_id, limits (JSON), status
                     offered|applying|gating|serving|paused|failed|withdrawn, gate_result, opted_in_at, updated_at,
                     withdrawn_at                                       (one row per request and node key)
@@ -89,4 +95,11 @@ requests, already opted in, the request is closed or expired).
 Every change is an account event (`provision-requested`, `provision-closed`, `provision-optin`,
 `provision-withdrawn`) and an event in the outbox (`provision.requested`, `provision.closed`, `provision.optin`,
 `provision.withdrawn`; [SERVER.md](SERVER.md#events-and-webhooks)) with ids only: `request`, `group`, `node` (the
-opted-in node's key id) and, for `provision.closed`, `reason` (`closed` or `expired`).
+opted-in node's key id) and `reason`:
+
+| event | reasons |
+|---|---|
+| `provision.closed` (to the requester or the closer) | `closed`, `expired`, `revoked` |
+| `provision.withdrawn` (to the device's owner) | `withdrawn` (by the owner), `closed`, `expired`, `revoked`, `left-group`, `device-removed` |
+
+Withdrawals the hub makes itself are recorded with the actor `system`.

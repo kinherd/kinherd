@@ -69,6 +69,7 @@ type Server struct {
 	regCache registryCache           // the built public benchmark registry (registry_public.go)
 
 	keys        *signing.Keyring             // trusted publisher keys (recipes, package manifests)
+	built       atomic.Bool                  // New has finished (stores and seed recipes are in place); set once in New
 	cfgKeys     map[string]ed25519.PublicKey // configured publisher keys; s.keys is the effective set (revoked.go)
 	trust       trustStatus
 	trustMu     sync.Mutex      // one refreshTrust at a time
@@ -157,6 +158,8 @@ func New(cfg config.Config, st *store.Store, build Build) *Server {
 		s.rels = nil
 	}
 	s.seedRecipes()
+	s.built.Store(true)
+	s.closeRevokedProvision() // provision.go: requests revoked while the hub was down
 	for _, p := range cfg.OpenAI.Providers {
 		s.upstream[p.Name] = upstreamClient(p)
 	}

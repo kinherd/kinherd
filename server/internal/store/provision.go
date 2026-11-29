@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -33,7 +34,8 @@ CREATE TABLE IF NOT EXISTS provision_requests (
   valid_until      INTEGER NOT NULL,
   status           TEXT NOT NULL CHECK (status IN ('open','closed','expired')),
   created_at       INTEGER NOT NULL,
-  closed_at        INTEGER
+  closed_at        INTEGER,
+  closed_reason    TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS provision_requests_group ON provision_requests(group_id, status);
 
@@ -81,6 +83,45 @@ const (
 	PrivacyPersonal      = "personal"
 )
 
+// Why a request closed or an opt-in was withdrawn (events and closedReason).
+const (
+	ReasonClosed        = "closed"         // the requester or the group's owner closed the request
+	ReasonExpired       = "expired"        // validUntil passed
+	ReasonRevoked       = "revoked"        // the recipe, a package it names or its signer is revoked
+	ReasonWithdrawn     = "withdrawn"      // the device's owner withdrew it
+	ReasonLeftGroup     = "left-group"     // the device's owner left or was removed from the group
+	ReasonDeviceRemoved = "device-removed" // the node key was revoked or its approval rejected
+)
+
+// Outbox event types of provision requests (docs/SERVER.md, "Events and webhooks"); the account events use the
+// same names with dashes.
+const (
+	EventProvisionRequested = "provision.requested"
+	EventProvisionClosed    = "provision.closed"
+	EventProvisionOptin     = "provision.optin"
+	EventProvisionWithdrawn = "provision.withdrawn"
+)
+
+// ProvisionEventData is the "data" of a provision event: ids only.
+type ProvisionEventData struct {
+	Request int64  `json:"request"`
+	Group   int64  `json:"group"`
+	Node    int64  `json:"node,omitempty"`   // the opted-in node's key id
+	Reason  string `json:"reason,omitempty"` // closed and withdrawn: why
+}
+
+// ProvisionEventDetail is the account event's detail for d.
+func ProvisionEventDetail(d ProvisionEventData) string {
+	detail := strconv.FormatInt(d.Request, 10) + " group " + strconv.FormatInt(d.Group, 10)
+	if d.Node != 0 {
+		detail += " node " + strconv.FormatInt(d.Node, 10)
+	}
+	if d.Reason != "" {
+		detail += " " + d.Reason
+	}
+	return detail
+}
+
 // Abuse limits (phase 1).
 const (
 	MaxOpenProvisionPerGroup  = 3
@@ -123,6 +164,7 @@ type ProvisionRequest struct {
 	Status         string     `json:"status"`
 	CreatedAt      time.Time  `json:"createdAt"`
 	ClosedAt       *time.Time `json:"closedAt,omitempty"`
+	ClosedReason   string     `json:"closedReason,omitempty"` // closed | expired | revoked
 }
 
 // NewProvisionRequest is what a requester submits; the server fills RecipeSHA256 and Models from the stored
@@ -209,7 +251,7 @@ type ProvisionOptin struct {
 }
 
 const provisionCols = `r.id,r.group_id,r.requester_id,o.name,r.recipe_id,r.recipe_version,r.recipe_sha256,r.models,r.capacity_nodes,
-	r.capacity_min_tps,r.privacy_class,r.credits_offered,r.note,r.valid_until,r.status,r.created_at,r.closed_at`
+	r.capacity_min_tps,r.privacy_class,r.credits_offered,r.note,r.valid_until,r.status,r.created_at,r.closed_at,r.closed_reason`
 
 func scanProvision(sc interface{ Scan(...any) error }, now time.Time) (ProvisionRequest, error) {
 	var p ProvisionRequest
@@ -217,7 +259,7 @@ func scanProvision(sc interface{ Scan(...any) error }, now time.Time) (Provision
 	var until, created int64
 	var closed sql.NullInt64
 	if err := sc.Scan(&p.ID, &p.Group, &p.Requester, &p.RequesterName, &p.RecipeID, &p.RecipeVersion, &p.RecipeSHA256, &models,
-		&p.CapacityNodes, &p.CapacityMinTPS, &p.PrivacyClass, &p.CreditsOffered, &p.Note, &until, &p.Status, &created, &closed); err != nil {
+		&p.CapacityNodes, &p.CapacityMinTPS, &p.PrivacyClass, &p.CreditsOffered, &p.Note, &until, &p.Status, &created, &closed, &p.ClosedReason); err != nil {
 		return ProvisionRequest{}, err
 	}
 	p.Models = []string{}
@@ -232,6 +274,7 @@ func scanProvision(sc interface{ Scan(...any) error }, now time.Time) (Provision
 	if p.Status == ProvisionOpen && !now.Before(p.ValidUntil) { // computed: expired before the next prune
 		p.Status = ProvisionExpired
 		p.ClosedAt = &p.ValidUntil
+		p.ClosedReason = ReasonExpired
 	}
 	return p, nil
 }
@@ -362,11 +405,45 @@ func (s *Store) OpenProvisionRequests(viewer, group int64, now time.Time) ([]Pro
 	return out, rows.Err()
 }
 
-// withdrawAll withdraws every opt-in of the requests selected by where (a condition on provision_requests).
-func withdrawAll(tx *sql.Tx, now int64, where string, args ...any) error {
-	_, err := tx.Exec(`UPDATE provision_optins SET status='withdrawn', withdrawn_at=?, updated_at=?
-		WHERE status!='withdrawn' AND request_id IN (SELECT id FROM provision_requests WHERE `+where+`)`, append([]any{now, now}, args...)...)
-	return err
+// withdrawTx withdraws the active opt-ins that where selects (a condition on provision_optins p and
+// provision_requests r) and tells each device's owner: a provision-withdrawn account event and a
+// provision.withdrawn outbox event per opt-in, in the same transaction. The caller wakes the event deliverer.
+func withdrawTx(tx *sql.Tx, now time.Time, reason, where string, args ...any) (int, error) {
+	rows, err := tx.Query(`SELECT p.request_id, r.group_id, p.owner_id, p.node_key_id FROM provision_optins p
+		JOIN provision_requests r ON r.id=p.request_id WHERE p.status!='withdrawn' AND (`+where+`)`, args...)
+	if err != nil {
+		return 0, err
+	}
+	type hit struct{ req, group, owner, node int64 }
+	var hits []hit
+	for rows.Next() {
+		var h hit
+		if err := rows.Scan(&h.req, &h.group, &h.owner, &h.node); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		hits = append(hits, h)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	ms := now.UnixMilli()
+	for _, h := range hits {
+		if _, err := tx.Exec(`UPDATE provision_optins SET status='withdrawn', withdrawn_at=?, updated_at=? WHERE request_id=? AND node_key_id=?`,
+			ms, ms, h.req, h.node); err != nil {
+			return 0, err
+		}
+		d := ProvisionEventData{Request: h.req, Group: h.group, Node: h.node, Reason: reason}
+		if _, err := tx.Exec(`INSERT INTO account_events(ts,owner_id,actor,event,ip,detail) VALUES(?,?,'system','provision-withdrawn','',?)`,
+			ms, h.owner, ProvisionEventDetail(d)); err != nil {
+			return 0, err
+		}
+		if _, err := addEventTx(tx, RandomEventID(), EventProvisionWithdrawn, h.owner, now, d); err != nil {
+			return 0, err
+		}
+	}
+	return len(hits), nil
 }
 
 // CloseProvisionRequest closes an open request; actor is its requester or the group's owner. Its opt-ins are
@@ -382,20 +459,30 @@ func (s *Store) CloseProvisionRequest(actor, id int64, now time.Time) (Provision
 	if p.Status != ProvisionOpen {
 		return ProvisionRequest{}, ErrProvisionNotOpen
 	}
+	return s.closeProvision(id, ReasonClosed, now)
+}
+
+// CloseRevokedProvision closes open request id because its recipe, a package it names or its signer is revoked
+// (closedReason "revoked"); its opt-ins are withdrawn. ErrProvisionNotOpen when it is no longer open.
+func (s *Store) CloseRevokedProvision(id int64, now time.Time) (ProvisionRequest, error) {
+	return s.closeProvision(id, ReasonRevoked, now)
+}
+
+func (s *Store) closeProvision(id int64, reason string, now time.Time) (ProvisionRequest, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return ProvisionRequest{}, err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	ms := now.UnixMilli()
-	res, err := tx.Exec(`UPDATE provision_requests SET status='closed', closed_at=? WHERE id=? AND status='open'`, ms, id)
+	res, err := tx.Exec(`UPDATE provision_requests SET status='closed', closed_at=?, closed_reason=? WHERE id=? AND status='open' AND valid_until>?`,
+		now.UnixMilli(), reason, id, now.UnixMilli())
 	if err != nil {
 		return ProvisionRequest{}, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ProvisionRequest{}, ErrProvisionNotOpen
 	}
-	if err := withdrawAll(tx, ms, `id=?`, id); err != nil {
+	if _, err := withdrawTx(tx, now, reason, `p.request_id=?`, id); err != nil {
 		return ProvisionRequest{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -404,12 +491,30 @@ func (s *Store) CloseProvisionRequest(actor, id int64, now time.Time) (Provision
 	return s.provisionRequest(id, now)
 }
 
+// AllOpenProvisionRequests lists every open request (for the revocation check).
+func (s *Store) AllOpenProvisionRequests(now time.Time) ([]ProvisionRequest, error) {
+	rows, err := s.db.Query(`SELECT `+provisionCols+` FROM provision_requests r JOIN owners o ON o.id=r.requester_id
+		WHERE r.status='open' AND r.valid_until>? ORDER BY r.id`, now.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ProvisionRequest
+	for rows.Next() {
+		p, err := scanProvision(rows, now)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // ExpireProvisionRequests writes the expired state of open requests whose validity ended and withdraws their
 // opt-ins; it returns the requests it expired (for their events).
 func (s *Store) ExpireProvisionRequests(now time.Time) ([]ProvisionRequest, error) {
-	ms := now.UnixMilli()
 	rows, err := s.db.Query(`SELECT `+provisionCols+` FROM provision_requests r JOIN owners o ON o.id=r.requester_id
-		WHERE r.status='open' AND r.valid_until<=?`, ms)
+		WHERE r.status='open' AND r.valid_until<=?`, now.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -433,16 +538,17 @@ func (s *Store) ExpireProvisionRequests(now time.Time) ([]ProvisionRequest, erro
 	defer tx.Rollback() //nolint:errcheck
 	var out []ProvisionRequest
 	for _, p := range due {
-		res, err := tx.Exec(`UPDATE provision_requests SET status='expired', closed_at=valid_until WHERE id=? AND status='open'`, p.ID)
+		res, err := tx.Exec(`UPDATE provision_requests SET status='expired', closed_at=valid_until, closed_reason=? WHERE id=? AND status='open'`,
+			ReasonExpired, p.ID)
 		if err != nil {
 			return nil, err
 		}
 		if n, _ := res.RowsAffected(); n == 1 {
 			out = append(out, p)
+			if _, err := withdrawTx(tx, now, ReasonExpired, `p.request_id=?`, p.ID); err != nil {
+				return nil, err
+			}
 		}
-	}
-	if err := withdrawAll(tx, ms, `status='expired' AND closed_at<=?`, ms); err != nil {
-		return nil, err
 	}
 	return out, tx.Commit()
 }
@@ -525,11 +631,14 @@ func (s *Store) WithdrawOptin(owner, id, keyID int64, now time.Time) (ProvisionO
 }
 
 // withdrawMemberOptins withdraws member's opt-ins in group's requests (they left or were removed).
-func withdrawMemberOptins(db interface {
-	Exec(string, ...any) (sql.Result, error)
-}, group, member int64, now int64) error {
-	_, err := db.Exec(`UPDATE provision_optins SET status='withdrawn', withdrawn_at=?, updated_at=?
-		WHERE owner_id=? AND status!='withdrawn' AND request_id IN (SELECT id FROM provision_requests WHERE group_id=?)`, now, now, member, group)
+func withdrawMemberOptins(tx *sql.Tx, group, member int64, now time.Time) error {
+	_, err := withdrawTx(tx, now, ReasonLeftGroup, `p.owner_id=? AND r.group_id=?`, member, group)
+	return err
+}
+
+// withdrawKeyOptins withdraws the opt-ins of node key keyID (revoked, or its approval rejected).
+func withdrawKeyOptins(tx *sql.Tx, keyID int64, now time.Time) error {
+	_, err := withdrawTx(tx, now, ReasonDeviceRemoved, `p.node_key_id=?`, keyID)
 	return err
 }
 

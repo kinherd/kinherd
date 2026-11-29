@@ -28,18 +28,13 @@ import (
 // Event types of the outbox (docs/SERVER.md, "Events and webhooks"); the account events use the same names with
 // dashes (provision-requested, …).
 const (
-	EventProvisionRequested = "provision.requested"
-	EventProvisionClosed    = "provision.closed"
-	EventProvisionOptin     = "provision.optin"
-	EventProvisionWithdrawn = "provision.withdrawn"
+	EventProvisionRequested = store.EventProvisionRequested
+	EventProvisionClosed    = store.EventProvisionClosed
+	EventProvisionOptin     = store.EventProvisionOptin
+	EventProvisionWithdrawn = store.EventProvisionWithdrawn
 )
 
-type provisionData struct {
-	Request int64  `json:"request"`
-	Group   int64  `json:"group"`
-	Node    int64  `json:"node,omitempty"`   // the opted-in node's key id
-	Reason  string `json:"reason,omitempty"` // closed: closed | expired
-}
+type provisionData = store.ProvisionEventData
 
 // maxProvisionBody bounds a provision API body.
 const maxProvisionBody = 16 << 10
@@ -91,18 +86,92 @@ func provStoreErr(err error) provisionResult {
 }
 
 // provisionEvent writes the account event and the outbox event of one change.
+// actor "system" when ip is "" (the hub itself: expiry, revocation).
 func (s *Server) provisionEvent(owner int64, typ, ip string, d provisionData) {
-	detail := strconv.FormatInt(d.Request, 10) + " group " + strconv.FormatInt(d.Group, 10)
-	if d.Node != 0 {
-		detail += " node " + strconv.FormatInt(d.Node, 10)
+	actor := "account"
+	if ip == "" {
+		actor = "system"
 	}
-	if d.Reason != "" {
-		detail += " " + d.Reason
-	}
-	if err := s.st.LogAccountEvent(owner, "account", strings.ReplaceAll(typ, ".", "-"), ip, detail); err != nil {
+	if err := s.st.LogAccountEvent(owner, actor, strings.ReplaceAll(typ, ".", "-"), ip, store.ProvisionEventDetail(d)); err != nil {
 		slog.Error("account event", "event", typ, "err", err)
 	}
 	s.emit("", typ, owner, d)
+}
+
+// nudgeEvents wakes the event deliverer after the store wrote events itself (automatic withdrawals).
+func (s *Server) nudgeEvents() {
+	if s.events != nil {
+		s.events.nudge()
+	}
+}
+
+// provisionRevoked: request p's recipe version, its signer or a package it names is revoked now.
+func (s *Server) provisionRevoked(p store.ProvisionRequest) bool {
+	if s.recipeRevoked(p.RecipeID, p.RecipeVersion) {
+		return true
+	}
+	// read the store, not the caches: this also runs while the server is being built (refreshRevocations)
+	if rows, err := s.st.RecipeVersions(p.RecipeID); err == nil {
+		for _, r := range rows {
+			if r.Version == p.RecipeVersion && s.keyRevoked(r.KeyID) {
+				return true
+			}
+		}
+	}
+	for _, m := range p.Models {
+		i := strings.LastIndex(m, "@")
+		if i <= 0 {
+			continue
+		}
+		id, version := m[:i], m[i+1:]
+		sha := "" // not stored (or no package store yet): any entry for id@version counts (fail closed)
+		if s.pkgs != nil {
+			sha, _ = s.storeManifest(id, version)
+		}
+		if s.revokedBy(id, version, sha) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// closeIfRevoked closes open request p when provisionRevoked (reason "revoked", opt-ins withdrawn) and returns it
+// as it is now.
+func (s *Server) closeIfRevoked(p store.ProvisionRequest, now time.Time) store.ProvisionRequest {
+	if p.Status != store.ProvisionOpen || !s.provisionRevoked(p) {
+		return p
+	}
+	c, err := s.st.CloseRevokedProvision(p.ID, now)
+	if err != nil {
+		if !errors.Is(err, store.ErrProvisionNotOpen) {
+			slog.Warn("closing a revoked provision request failed", "request", p.ID, "err", err)
+		}
+		if again, err := s.st.ProvisionRequestFor(p.Requester, p.ID, now); err == nil {
+			return again
+		}
+		return p
+	}
+	slog.Info("provision request closed: revoked", "request", p.ID, "recipe", p.RecipeID, "version", p.RecipeVersion)
+	s.provisionEvent(p.Requester, EventProvisionClosed, "", provisionData{Request: p.ID, Group: p.Group, Reason: store.ReasonRevoked})
+	s.nudgeEvents()
+	return c
+}
+
+// closeRevokedProvision closes every open request whose recipe or packages are revoked (after a revocation list
+// or a trust change is applied).
+func (s *Server) closeRevokedProvision() {
+	if !s.built.Load() { // New calls it once the package store and the recipes are in place
+		return
+	}
+	now := time.Now()
+	open, err := s.st.AllOpenProvisionRequests(now)
+	if err != nil {
+		slog.Warn("checking provision requests against revocations failed", "err", err)
+		return
+	}
+	for _, p := range open {
+		s.closeIfRevoked(p, now)
+	}
 }
 
 // expireProvision writes the expired state of requests past their validity (their opt-ins are withdrawn) and
@@ -114,7 +183,10 @@ func (s *Server) expireProvision(now time.Time) {
 		return
 	}
 	for _, p := range exp {
-		s.provisionEvent(p.Requester, EventProvisionClosed, "", provisionData{Request: p.ID, Group: p.Group, Reason: store.ProvisionExpired})
+		s.provisionEvent(p.Requester, EventProvisionClosed, "", provisionData{Request: p.ID, Group: p.Group, Reason: store.ReasonExpired})
+	}
+	if len(exp) > 0 {
+		s.nudgeEvents()
 	}
 }
 
@@ -234,6 +306,7 @@ func (s *Server) provision(c provisionCall) provisionResult {
 		if err != nil {
 			return provStoreErr(err)
 		}
+		p = s.closeIfRevoked(p, now)
 		v, err := s.provisionView(c, p)
 		if err != nil {
 			return provFail(http.StatusInternalServerError, "provision query failed")
@@ -245,7 +318,8 @@ func (s *Server) provision(c provisionCall) provisionResult {
 		if err != nil {
 			return provStoreErr(err)
 		}
-		s.provisionEvent(c.owner, EventProvisionClosed, c.ip, provisionData{Request: p.ID, Group: p.Group, Reason: store.ProvisionClosed})
+		s.provisionEvent(c.owner, EventProvisionClosed, c.ip, provisionData{Request: p.ID, Group: p.Group, Reason: store.ReasonClosed})
+		s.nudgeEvents()
 		return provisionResult{status: http.StatusOK, body: map[string]any{"request": p}}
 	case m[2] == "/optins" && c.method == http.MethodPost:
 		var in struct {
@@ -259,11 +333,17 @@ func (s *Server) provision(c provisionCall) provisionResult {
 		if err != nil {
 			return provFail(http.StatusBadRequest, err.Error())
 		}
+		p, err := s.st.ProvisionRequestFor(c.owner, id, now)
+		if err != nil {
+			return provStoreErr(err)
+		}
+		if p = s.closeIfRevoked(p, now); p.ClosedReason == store.ReasonRevoked {
+			return provFail(http.StatusConflict, "this provision request was closed: its recipe or a package it names is revoked")
+		}
 		x, err := s.st.OptIn(c.owner, id, in.NodeKeyID, l, now)
 		if err != nil {
 			return provStoreErr(err)
 		}
-		p, _ := s.st.ProvisionRequestFor(c.owner, id, now)
 		s.provisionEvent(c.owner, EventProvisionOptin, c.ip, provisionData{Request: id, Group: p.Group, Node: x.NodeKeyID})
 		x.Node = shortNameOf(c.handle, x.Node)
 		return provisionResult{status: http.StatusCreated, body: map[string]any{"optin": x}}
@@ -291,7 +371,7 @@ func (s *Server) provision(c provisionCall) provisionResult {
 				return provStoreErr(err)
 			}
 			p, _ := s.st.ProvisionRequestFor(c.owner, id, now)
-			s.provisionEvent(c.owner, EventProvisionWithdrawn, c.ip, provisionData{Request: id, Group: p.Group, Node: key})
+			s.provisionEvent(c.owner, EventProvisionWithdrawn, c.ip, provisionData{Request: id, Group: p.Group, Node: key, Reason: store.ReasonWithdrawn})
 		}
 		x.Node = shortNameOf(c.handle, x.Node)
 		return provisionResult{status: http.StatusOK, body: map[string]any{"optin": x}}
@@ -306,6 +386,9 @@ func (s *Server) provisionList(c provisionCall, g int64, now time.Time) provisio
 	}
 	out := make([]map[string]any, 0, len(list))
 	for _, p := range list {
+		if p = s.closeIfRevoked(p, now); p.Status != store.ProvisionOpen {
+			continue
+		}
 		v, err := s.provisionView(c, p)
 		if err != nil {
 			return provFail(http.StatusInternalServerError, "provision query failed")
@@ -354,6 +437,9 @@ func (s *Server) provisionCreate(c provisionCall, g int64, now time.Time) provis
 	models := make([]string, 0, len(r.Models))
 	for _, m := range r.Models {
 		models = append(models, m.ID+"@"+string(m.Version))
+	}
+	if s.provisionRevoked(store.ProvisionRequest{RecipeID: r.ID, RecipeVersion: r.Version, Models: models}) {
+		return provFail(http.StatusBadRequest, "a package this recipe names is revoked")
 	}
 	p, err := s.st.CreateProvisionRequest(store.NewProvisionRequest{Group: g, Requester: c.owner, RecipeID: r.ID, RecipeVersion: r.Version,
 		RecipeSHA256: digest, Models: models, CapacityNodes: nodes, CapacityMinTPS: minTPS, PrivacyClass: in.PrivacyClass,

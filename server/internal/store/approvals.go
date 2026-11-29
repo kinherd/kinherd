@@ -176,14 +176,25 @@ func (s *Store) DecideApproval(keyID int64, approve bool) error {
 	if approve {
 		st = ApprovalApproved
 	}
-	res, err := s.db.Exec(`UPDATE node_approvals SET status=?, decided_at=? WHERE key_id=? AND status='pending'`, st, time.Now().UnixMilli(), keyID)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	now := time.Now()
+	res, err := tx.Exec(`UPDATE node_approvals SET status=?, decided_at=? WHERE key_id=? AND status='pending'`, st, now.UnixMilli(), keyID)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		return sql.ErrNoRows
 	}
-	return nil
+	if !approve { // provision.go: a rejected device serves no request
+		if err := withdrawKeyOptins(tx, keyID, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // PendingApprovals lists the pending keys that are still active, oldest first.
@@ -437,6 +448,9 @@ func (s *Store) ApproveDeviceAuthReplacing(id, owner int64, maxNodes int, oldKey
 		return ErrReplacePending
 	}
 	if _, err := tx.Exec(`UPDATE keys SET enabled=0, revoked_at=? WHERE id=? AND revoked_at IS NULL`, now, oldKey); err != nil {
+		return err
+	}
+	if err := withdrawKeyOptins(tx, oldKey, time.UnixMilli(now)); err != nil { // provision.go: the replaced device's opt-ins
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM node_probes WHERE key_id=?`, oldKey); err != nil {

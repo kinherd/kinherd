@@ -340,12 +340,24 @@ func (s *Store) KeySeen(id int64, t time.Time) error {
 
 // RevokeKey disables a key for good. It returns sql.ErrNoRows if the key does not exist or is already revoked.
 func (s *Store) RevokeKey(id int64) error {
-	res, err := s.db.Exec(`UPDATE keys SET enabled=0, revoked_at=? WHERE id=? AND revoked_at IS NULL`, time.Now().UnixMilli(), id)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	now := time.Now()
+	res, err := tx.Exec(`UPDATE keys SET enabled=0, revoked_at=? WHERE id=? AND revoked_at IS NULL`, now.UnixMilli(), id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return sql.ErrNoRows
+	}
+	if err := withdrawKeyOptins(tx, id, now); err != nil { // provision.go: a removed device serves no request
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	_, _ = s.db.Exec(`DELETE FROM node_probes WHERE key_id=?`, id) // a revoked node's device probe goes with it
 	return nil

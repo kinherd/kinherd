@@ -44,8 +44,14 @@ type revocationState struct {
 	broken string
 }
 
-// refreshRevocations picks the effective list again (after an upload or a trust change).
+// refreshRevocations picks the effective list again (after an upload or a trust change) and closes the provision
+// requests it revokes (provision.go).
 func (s *Server) refreshRevocations() {
+	s.loadRevocations()
+	s.closeRevokedProvision()
+}
+
+func (s *Server) loadRevocations() {
 	rows, err := s.st.RevocationLists(revocationRows)
 	s.revs.mu.Lock()
 	defer s.revs.mu.Unlock()

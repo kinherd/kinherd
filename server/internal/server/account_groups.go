@@ -59,6 +59,7 @@ func (a *accounts) groups(w http.ResponseWriter, r *http.Request, path string, s
 			data["Error"] = err.Error()
 		} else {
 			a.event(u.Owner, event, r, strings.TrimSpace(strconv.FormatInt(gid, 10)+" "+detail))
+			a.s.nudgeEvents() // leaving or removing a member may have withdrawn provision opt-ins (store events)
 			to := "/account/groups"
 			if event == "group-deleted" {
 				to += "?notice=group-deleted"

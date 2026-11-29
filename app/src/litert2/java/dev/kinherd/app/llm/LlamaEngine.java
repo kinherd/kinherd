@@ -39,12 +39,18 @@ public final class LlamaEngine implements Closeable {
         public final String kvType;
         /** CPUs the engine's threads run on ({@code "4-7"}, {@code "6,7"}), or null: the scheduler decides. */
         public final String cpuMask;
+        /** Layers offloaded to the GPU (0: CPU only); more than 0 needs an engine built with a GPU backend. */
+        public final int gpuLayers;
 
         public Config(int contextSize, int threads, int batch, String kvType, int maxTokens) { this(contextSize, threads, batch, kvType, maxTokens, null); }
 
         public Config(int contextSize, int threads, int batch, String kvType, int maxTokens, String cpuMask) {
+            this(contextSize, threads, batch, kvType, maxTokens, cpuMask, 0);
+        }
+
+        public Config(int contextSize, int threads, int batch, String kvType, int maxTokens, String cpuMask, int gpuLayers) {
             this.contextSize = contextSize; this.threads = threads; this.batch = batch; this.kvType = kvType; this.maxTokens = maxTokens;
-            this.cpuMask = cpuMask;
+            this.cpuMask = cpuMask; this.gpuLayers = gpuLayers;
         }
 
         public static Config defaults() { return new Config(4096, dev.kinherd.app.model.ModelManifest.Llm.DEFAULT_THREADS, 512, "q8_0", 4096); }
@@ -56,7 +62,8 @@ public final class LlamaEngine implements Closeable {
                     : !"q8_0".equals(kvType) && !"f16".equals(kvType) ? "kvType must be q8_0 or f16"
                     : maxTokens < 1 || maxTokens > contextSize ? "maxTokens must be 1..contextSize"
                     : cpuMask != null && CpuMask.cpus(cpuMask) == null ? "cpuMask must look like \"4-7\" or \"6,7\" (CPUs 0..63, ascending)"
-                    : cpuMask != null && CpuMask.cpus(cpuMask).size() < threads ? "cpuMask has fewer CPUs than threads" : null;
+                    : cpuMask != null && CpuMask.cpus(cpuMask).size() < threads ? "cpuMask has fewer CPUs than threads"
+                    : gpuLayers < 0 || gpuLayers > 999 ? "gpuLayers must be 0..999" : null;
             if (err != null) throw new LlamaException(500, "unavailable", "chat engine config: " + err);
         }
     }
@@ -82,7 +89,7 @@ public final class LlamaEngine implements Closeable {
     /** The JNI entry points (a seam so the Java side is testable on the JVM). */
     interface Native {
         /** {@code loraPath} null: no adapter ({@code loraScale} is then ignored). */
-        long load(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens, String cpuMask) throws LlamaException;
+        long load(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens, String cpuMask, int gpuLayers) throws LlamaException;
         String complete(long h, String request, ChunkSink sink, long ticket) throws LlamaException;
         String info(long h);
         /** Cancels the requests with a ticket up to {@code upto}, also one that has not reached the engine yet. */
@@ -142,7 +149,7 @@ public final class LlamaEngine implements Closeable {
                 catch (LlamaException e) { throw new LlamaException(e.status, e.code, loraWhat + ": " + e.getMessage().replaceFirst("^model ", "").replaceFirst("^cannot read the model file: .*", "cannot read it")); }
             }
             long h = nat.load(o.loadPath(), a == null ? null : a.loadPath(), lora == null ? 0f : lora.scale,
-                    cfg.contextSize, cfg.threads, cfg.batch, cfg.kvType, cfg.maxTokens, cfg.cpuMask);
+                    cfg.contextSize, cfg.threads, cfg.batch, cfg.kvType, cfg.maxTokens, cfg.cpuMask, cfg.gpuLayers);
             if (h == 0) throw new LlamaException(500, "unavailable", "llama.cpp did not load the model");
             return new LlamaEngine(nat, h, lora);
         } catch (IOException e) { // closing a descriptor; no path in the message (it names app-private storage)
@@ -262,8 +269,9 @@ public final class LlamaEngine implements Closeable {
     }
 
     private static final Native JNI = new Native() {
-        @Override public long load(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens, String cpuMask) throws LlamaException {
-            return nativeLoad(path, loraPath, loraScale, nCtx, threads, batch, kvType, maxTokens, cpuMask);
+        @Override public long load(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens, String cpuMask,
+                                   int gpuLayers) throws LlamaException {
+            return nativeLoad(path, loraPath, loraScale, nCtx, threads, batch, kvType, maxTokens, cpuMask, gpuLayers);
         }
         @Override public String complete(long h, String request, ChunkSink sink, long ticket) throws LlamaException {
             return nativeComplete(h, request, sink, ticket);
@@ -274,7 +282,7 @@ public final class LlamaEngine implements Closeable {
     };
 
     private static native String nativeVersion();
-    private static native long nativeLoad(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens, String cpuMask) throws LlamaException;
+    private static native long nativeLoad(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens, String cpuMask, int gpuLayers) throws LlamaException;
     private static native String nativeComplete(long h, String request, ChunkSink sink, long ticket) throws LlamaException;
     private static native String nativeInfo(long h);
     private static native void nativeCancel(long h, long upto);

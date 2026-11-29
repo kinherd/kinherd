@@ -133,6 +133,23 @@ public class LlamaEngineSmokeTest {
         }
     }
 
+    /**
+     * The default build is CPU only: gpuLayers above 0 is refused before the model loads. A -PllamaVulkan=true build
+     * offloads when the device has a Vulkan GPU, and is refused the same way when it has none. gpuLayers 0 is the CPU.
+     */
+    @Test public void gpuLayersNeedAGpuBuild() throws Exception {
+        try (LlamaEngine e = LlamaEngine.open(gguf, SHA, new LlamaEngine.Config(512, 2, 64, "q8_0", 64, null, 1))) {
+            if (!dev.kinherd.app.BuildConfig.LLAMA_VULKAN) fail("a CPU-only engine accepted gpuLayers 1");
+            assertEquals("llama.cpp-vulkan", new JSONObject(e.info()).getString("backend"));
+            assertEquals(1, new JSONObject(e.info()).getInt("gpuLayers"));
+        } catch (LlamaException ex) {
+            assertTrue(ex.getMessage(), ex.getMessage().contains("no GPU backend"));
+        }
+        try (LlamaEngine e = LlamaEngine.open(gguf, SHA, new LlamaEngine.Config(512, 2, 64, "q8_0", 64, null, 0))) {
+            assertEquals("llama.cpp-cpu", new JSONObject(e.info()).getString("backend"));
+        }
+    }
+
     static LlamaEngine open() throws LlamaException {
         return LlamaEngine.open(gguf, SHA, new LlamaEngine.Config(512, 2, 64, "q8_0", 64));
     }

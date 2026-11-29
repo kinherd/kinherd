@@ -37,6 +37,7 @@ struct EngineConfig {
     std::string kv_type = "q8_0"; // "q8_0" or "f16"
     int max_tokens = 4096;     // cap on max_tokens of one request (and the default when it has none)
     std::string cpu_mask;      // CPUs the engine's threads run on, e.g. "4-7" or "6,7"; empty: the scheduler decides
+    int n_gpu_layers = 0;      // layers offloaded to the GPU; > 0 needs a build with a GPU backend (-PllamaVulkan=true)
     std::string lora_path;     // LoRA adapter GGUF (already checked against its pin by the caller); empty: none
     float lora_scale = 1.0f;   // its scale, 0.01..2
 };

@@ -94,6 +94,13 @@ public class ChatPackageTest {
         assertTrue(refused(chat().put("llm", new JSONObject().put("loraScale", 0.5))).contains("llm.loraScale: only with llm.lora"));
     }
 
+    @Test public void gpuLayersIsAnIntegerUpTo999() throws Exception {
+        assertEquals(99, ModelManifest.parse(chat().put("llm", new JSONObject().put("gpuLayers", 99)).toString()).llm.gpuLayers);
+        assertEquals(0, ModelManifest.parse(chat().toString()).llm.gpuLayers);
+        for (Object bad : new Object[]{-1, 1000, "99", 1.5})
+            assertTrue(bad.toString(), refused(chat().put("llm", new JSONObject().put("gpuLayers", bad))).contains("llm.gpuLayers: must be an integer 0..999"));
+    }
+
     @Test public void cpuMaskPinsTheEngineThreads() throws Exception {
         assertEquals("4-7", ModelManifest.parse(chat().put("llm", new JSONObject().put("cpuMask", "4-7")).toString()).llm.cpuMask);
         assertEquals("6,7", ModelManifest.parse(chat().put("llm", new JSONObject().put("cpuMask", "6,7").put("threads", 2)).toString()).llm.cpuMask);

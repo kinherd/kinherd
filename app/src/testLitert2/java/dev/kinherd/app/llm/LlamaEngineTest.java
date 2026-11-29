@@ -27,9 +27,9 @@ public class LlamaEngineTest {
     static final class FakeNative implements LlamaEngine.Native {
         final List<String> loaded = new ArrayList<>();
         int freed, cancelled;
-        @Override public long load(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens, String cpuMask) {
+        @Override public long load(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens, String cpuMask, int gpuLayers) {
             loaded.add(path + (loraPath == null ? "" : " lora=" + loraPath + ":" + loraScale) + " ctx=" + nCtx + " t=" + threads + " b=" + batch + " kv=" + kvType + " max=" + maxTokens
-                    + (cpuMask == null ? "" : " mask=" + cpuMask));
+                    + (cpuMask == null ? "" : " mask=" + cpuMask) + (gpuLayers == 0 ? "" : " ngl=" + gpuLayers));
             return 42;
         }
         final List<Long> tickets = new ArrayList<>(), cancels = new ArrayList<>();
@@ -73,6 +73,17 @@ public class LlamaEngineTest {
     }
 
     static String sha(File f) throws IOException { try (InputStream in = new FileInputStream(f)) { return GgufPin.sha256Hex(in); } }
+
+    @Test public void gpuLayersReachTheEngineAndAreChecked() throws Exception {
+        File f = gguf("GGUF test");
+        FakeNative n = new FakeNative();
+        LlamaEngine.open(f, sha(f), new LlamaEngine.Config(4096, 4, 512, "q8_0", 4096, null, 99), n, plainFiles()).close();
+        assertEquals(List.of(f.getPath() + " ctx=4096 t=4 b=512 kv=q8_0 max=4096 ngl=99"), n.loaded);
+        FakeNative m = new FakeNative();
+        try { LlamaEngine.open(f, sha(f), new LlamaEngine.Config(4096, 4, 512, "q8_0", 4096, null, 1000), m, plainFiles()); fail("opened with 1000"); }
+        catch (LlamaException e) { assertTrue(e.getMessage(), e.getMessage().contains("gpuLayers must be 0..999")); }
+        assertTrue(m.loaded.isEmpty());
+    }
 
     @Test public void theCpuMaskReachesTheEngineAndIsChecked() throws Exception {
         File f = gguf("GGUF test");

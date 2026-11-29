@@ -145,11 +145,17 @@ std::unique_ptr<ChatEngine> ChatEngine::load(const std::string & path, const Eng
         if ((int) mask.size() < std::max(cfg.n_threads, cfg.n_threads_batch))
             throw EngineError(500, "unavailable", "cpuMask " + cfg.cpu_mask + " has fewer CPUs than threads");
     }
+    if (cfg.n_gpu_layers < 0 || cfg.n_gpu_layers > 999) throw EngineError(500, "unavailable", "gpuLayers must be 0..999");
+    if (cfg.n_gpu_layers > 0 && !llama_supports_gpu_offload())
+        throw EngineError(500, "unavailable", "gpuLayers " + std::to_string(cfg.n_gpu_layers) + ": no GPU backend or no GPU device (a CPU-only build, or a Vulkan build on a device without one)");
     std::unique_ptr<ChatEngine> e(new ChatEngine());
     e->cfg_ = cfg;
 
     llama_model_params mp = llama_model_default_params();
-    mp.n_gpu_layers = 0; // CPU backend
+    mp.n_gpu_layers = cfg.n_gpu_layers; // 0: CPU backend only
+    // 0 in a GPU build: no GPU host (pinned) buffers either, so the weights get the CPU's own repacked buffers and mmap
+    // as in a CPU-only build (where there is no GPU host buffer anyway)
+    if (cfg.n_gpu_layers == 0) mp.no_host = true;
     e->model_ = llama_model_load_from_file(path.c_str(), mp);
     if (!e->model_) throw EngineError(500, "unavailable", "cannot load the model file");
     if (!cfg.lora_path.empty()) {
@@ -168,6 +174,9 @@ std::unique_ptr<ChatEngine> ChatEngine::load(const std::string & path, const Eng
         cp.n_threads = cfg.n_threads;
         cp.n_threads_batch = cfg.n_threads_batch;
         cp.no_perf = false;
+        // gpuLayers 0 in a GPU build: nothing on the GPU (no KV cache, no host-op offload of big prompt batches), so a
+        // CPU run of a Vulkan build measures the CPU
+        if (cfg.n_gpu_layers == 0) { cp.offload_kqv = false; cp.op_offload = false; }
         if (kv == "q8_0") {
             cp.type_k = GGML_TYPE_Q8_0;
             cp.type_v = GGML_TYPE_Q8_0;
@@ -237,7 +246,8 @@ std::string ChatEngine::info() const {
     o["threads"] = cfg_.n_threads;
     if (lora_) o["loraScale"] = cfg_.lora_scale;
     if (!mask_.empty()) o["cpuMask"] = cfg_.cpu_mask;
-    o["backend"] = "llama.cpp-cpu";
+    o["backend"] = cfg_.n_gpu_layers > 0 ? "llama.cpp-vulkan" : "llama.cpp-cpu";
+    if (cfg_.n_gpu_layers > 0) o["gpuLayers"] = cfg_.n_gpu_layers;
     return o.dump();
 }
 

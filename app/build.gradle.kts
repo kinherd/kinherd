@@ -53,6 +53,37 @@ val fetchLlamaCpp = tasks.register("fetchLlamaCpp") {
     }
 }
 
+// -PllamaVulkan=true (with the SDK's cmake/<version>/bin on PATH, for ninja): debug APKs only get llama.cpp's Vulkan backend (llm.gpuLayers > 0 on the Mali GPU), to measure it;
+// release APKs stay CPU only. Build-time headers only, from KhronosGroup at pinned release tags, checked like llama.cpp:
+// Vulkan-Headers (vulkan.hpp) and SPIRV-Headers (spirv.hpp), 1.3.275 like the NDK's Vulkan C headers and libvulkan.
+val llamaVulkan = project.findProperty("llamaVulkan") == "true"
+val vulkanHeaders = listOf(
+    Triple("vulkan-headers", "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.3.275.tar.gz",
+        "7161da645dbd33fd4ea61eec08e0d77389a640010acbf4afc00234f84df9b314"),
+    Triple("spirv-headers", "https://github.com/KhronosGroup/SPIRV-Headers/archive/refs/tags/vulkan-sdk-1.3.275.0.tar.gz",
+        "d46b261f1fbc5e85022cb2fada9a6facb5b0c9932b45007a77fe05639a605bd1"))
+val vulkanDir = layout.buildDirectory.dir("vulkan").get().asFile
+val fetchVulkanHeaders = tasks.register("fetchVulkanHeaders") {
+    description = "Downloads and checks the pinned Vulkan-Headers and SPIRV-Headers for a -PllamaVulkan=true debug build."
+    vulkanHeaders.forEach { (name, _, sha) -> inputs.property(name, sha); outputs.dir(File(vulkanDir, name)) }
+    doLast {
+        for ((name, url, sha) in vulkanHeaders) {
+            val dest = File(vulkanDir, name)
+            val stamp = File(dest, ".kinherd-source-sha256")
+            val tarball = File(gradle.gradleUserHomeDir, "caches/kinherd/$name-${url.substringAfterLast('/')}")
+            fetchPinned(url, sha, tarball)
+            if (stamp.isFile && stamp.readText().trim() == sha && File(dest, "include").isDirectory) continue
+            val tmp = File(vulkanDir, "extract-$name")
+            delete(tmp, dest)
+            copy { from(tarTree(resources.gzip(tarball))); into(tmp) }
+            val top = tmp.listFiles()?.singleOrNull { it.isDirectory } ?: throw GradleException("$tarball: expected one top directory")
+            if (!top.renameTo(dest)) throw GradleException("cannot move $top to $dest")
+            delete(tmp)
+            stamp.writeText(sha + "\n")
+        }
+    }
+}
+
 // The licence texts of what the litert2 library links (MIT: llama.cpp/ggml, nlohmann/json) go into the APK as assets.
 val llamaCppNotices = tasks.register<Copy>("llamaCppNotices") {
     dependsOn(fetchLlamaCpp)
@@ -129,12 +160,20 @@ android {
             // own data, own permission ${applicationId}.permission.USE_GATEWAY). Release builds keep dev.kinherd.app.
             // -PdebugSameAppId=true keeps dev.kinherd.app (replaces the release app): for the route bench's IPC path.
             if (project.findProperty("debugSameAppId") != "true") applicationIdSuffix = ".debug"
+            buildConfigField("boolean", "LLAMA_VULKAN", llamaVulkan.toString()) // the engine has a Vulkan backend
+            if (llamaVulkan) externalNativeBuild {
+                cmake {
+                    arguments += listOf("-DKINHERD_LLAMA_VULKAN=ON", "-DKINHERD_VULKAN_HEADERS=${File(vulkanDir, "vulkan-headers").absolutePath}",
+                        "-DKINHERD_SPIRV_HEADERS=${File(vulkanDir, "spirv-headers").absolutePath}")
+                }
+            }
             buildConfigField("boolean", "UI_PREVIEW", (project.findProperty("uiPreview") == "true").toString())
             // -PuiPreviewFontScale=1.3: the preview tour at a large font scale, without changing the device's settings
             buildConfigField("float", "UI_PREVIEW_FONT_SCALE", "${(project.findProperty("uiPreviewFontScale") as String?)?.toFloatOrNull() ?: 0f}f")
         }
         getByName("release") {
             buildConfigField("boolean", "UI_PREVIEW", "false")
+            buildConfigField("boolean", "LLAMA_VULKAN", "false")
             buildConfigField("float", "UI_PREVIEW_FONT_SCALE", "0f")
             // R8: shrink code and resources (keep rules in proguard-rules.pro).
             isMinifyEnabled = true
@@ -154,6 +193,8 @@ android {
 // waits for the pinned llama.cpp source (a cached download), and the nnapi flavor's configure stops early (no targets).
 tasks.configureEach {
     if (name.startsWith("configureCMake") || name.startsWith("generateJsonModel")) dependsOn(fetchLlamaCpp)
+    // (the litert2 CMake tasks are named Release[...] in every variant: CMAKE_BUILD_TYPE=Release is forced)
+    if (llamaVulkan && (name.startsWith("configureCMake") || name.startsWith("generateJsonModel"))) dependsOn(fetchVulkanHeaders)
     if (name.startsWith("merge") && name.contains("Litert2") && name.endsWith("Assets")) dependsOn(llamaCppNotices)
     if (name.startsWith("merge") && name.contains("AndroidTest") && name.endsWith("Assets")) dependsOn(fetchTestGguf)
     // release builds run lint vital, which reads the asset directories too

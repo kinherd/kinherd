@@ -667,7 +667,9 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   endpoint (off, listening on 127.0.0.1:8089, port in use). The TV build shows no such card.
 - **Settings.** The only knobs are `contextSize` (256-32768, default 4096), `threads` (1-8, default 4: the big
   cores), `batch` (32-2048, default 512), `kvType` (`q8_0` default, or `f16`; q8_0 turns flash attention on) and
-  `maxTokens` (cap and default for one answer). A q8_0 KV cache the model cannot take falls back to f16, reported in
+  `maxTokens` (cap and default for one answer), plus `cpuMask` and `gpuLayers` (0; above 0 only in a
+  `-PllamaVulkan=true` debug build, whose engine also has llama.cpp's Vulkan backend: build it with the Android SDK's
+  `cmake/<version>/bin` on PATH; Vulkan-Headers and SPIRV-Headers 1.3.275 are fetched pinned, build-time only). A q8_0 KV cache the model cannot take falls back to f16, reported in
   the engine's info.
 - **Requests.** Only `messages`, `tools`, `tool_choice`, `parallel_tool_calls`, sampling (`temperature`, `top_p`,
   `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`, `repeat_penalty`, `seed`), `stop`,

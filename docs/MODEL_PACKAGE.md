@@ -274,7 +274,9 @@ that size too (`packages.maxUploadMB`).
   1–`contextSize` (default min(4096, contextSize)), and a LoRA adapter: `lora` (a `.gguf` file of the package, not
   `file`) with `loraScale` 0.01–2 (default 1), and `cpuMask`: the CPUs the engine's threads run on, e.g. `"4-7"` (the
   big cores of a Tensor G2) or `"6,7"` (CPUs 0–63, ascending; at least as many as `threads`). Without it the scheduler
-  decides. A mask that names a CPU the device does not have fails the load. The engine's worker threads take the mask
+  decides. A mask that names a CPU the device does not have fails the load. `gpuLayers` (0-999, default 0) offloads that many
+  layers to the GPU; only a debug APK built with `-PllamaVulkan=true` (Vulkan, for measuring the Mali GPU) takes more
+  than 0, every other build refuses the load. The engine's worker threads take the mask
   when they start; on Android kernels before 6.2 a later move of the app between cpusets (foreground and background)
   can widen them again. Anything else in `llm` is refused.
 - The adapter must be listed in `files` with its `sha256`: that signed entry is its pin. The node downloads it with the

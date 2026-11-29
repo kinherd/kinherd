@@ -119,6 +119,11 @@ public class ChatHostTest {
         assertEquals(1f, ChatHost.adapter(pkg(m)).scale, 0f);
     }
 
+    @Test public void gpuLayersComeFromTheManifest() throws Exception {
+        assertEquals(99, ChatHost.config(ModelManifest.parse(ChatPackageTest.chat().put("llm", new JSONObject().put("gpuLayers", 99)).toString()).llm).gpuLayers);
+        assertEquals(0, ChatHost.config(ModelManifest.Llm.DEFAULTS).gpuLayers);
+    }
+
     @Test public void theCpuMaskComesFromTheManifest() throws Exception {
         assertEquals("4-7", ChatHost.config(ModelManifest.parse(ChatPackageTest.chat().put("llm", new JSONObject().put("cpuMask", "4-7")).toString()).llm).cpuMask);
         assertEquals(null, ChatHost.config(ModelManifest.Llm.DEFAULTS).cpuMask);

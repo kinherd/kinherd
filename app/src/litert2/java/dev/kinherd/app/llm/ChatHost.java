@@ -103,7 +103,7 @@ public final class ChatHost implements ChatModels {
         LlamaEngine.Config d = LlamaEngine.Config.defaults();
         int ctx = l.contextSize > 0 ? l.contextSize : d.contextSize;
         return new LlamaEngine.Config(ctx, l.threads > 0 ? l.threads : d.threads, l.batch > 0 ? l.batch : d.batch,
-                l.kvType != null ? l.kvType : d.kvType, l.maxTokens > 0 ? l.maxTokens : Math.min(d.maxTokens, ctx), l.cpuMask);
+                l.kvType != null ? l.kvType : d.kvType, l.maxTokens > 0 ? l.maxTokens : Math.min(d.maxTokens, ctx), l.cpuMask, l.gpuLayers);
     }
 
     /** Opens every engine, one after the other, on the loader thread. */

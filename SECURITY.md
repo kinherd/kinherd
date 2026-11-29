@@ -6,10 +6,9 @@ Please report security problems privately. Do not open a public issue, pull requ
 
 - **GitHub private vulnerability reporting** (preferred, planned for the public repository): open the repository's
   *Security* tab and choose *Report a vulnerability*. Only the maintainers see the report.
-- **The project website**: the contact form named in `/.well-known/security.txt` on the project site
-  (https://kinherd.dev/.well-known/security.txt, RFC 9116). The site's security page explains the form: start the message
-  with "Security", describe the issue briefly and leave an e-mail address for the reply. There is no public
-  security e-mail address.
+- **E-mail** (works today): hello@kinherd.com with the subject "Security", as named in
+  `/.well-known/security.txt` on the project site (https://kinherd.dev/.well-known/security.txt, RFC 9116) and on
+  its security page. Describe the issue briefly; you get a reply within a few days.
 
 Include what you can: the affected component and version (or commit), the steps or a proof of concept, the impact
 you expect, and whether the problem is already public. Do not include anyone else's data, keys or tokens, and do

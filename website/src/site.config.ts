@@ -59,8 +59,11 @@ export const site = {
   domain,
   /** What the project is, for the footer and legal notices ("… an open-source project"). PUBLIC_OPERATOR. */
   operator,
-  /** Where to report a problem (security.txt Contact): the security page; there is no public email address. */
+  /** Where to report a problem: the security page, which names the address below. */
   contactPath: '/security/',
+  /** Security reports by email until the repository is public (GitHub private reporting then): the maintainer's
+   * existing address, also used on kinherd.com. */
+  securityEmail: 'hello@kinherd.com',
   /** Source repository (placeholder until the open-source release). */
   repoUrl: '',
   /**

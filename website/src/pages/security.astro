@@ -3,6 +3,7 @@
 import BaseLayout from '../layouts/BaseLayout.astro';
 import PageHeader from '../components/PageHeader.astro';
 import Section from '../components/Section.astro';
+import { site } from '../site.config';
 
 const parts = [
   {
@@ -101,9 +102,11 @@ const siteItems = [
 
   <Section title="Reporting a vulnerability" class="border-t border-line">
     <p class="max-w-2xl">
-      Please report security problems privately, never in a public issue. Use GitHub’s private vulnerability reporting
-      on the project’s repository (Security tab, “Report a vulnerability”), once the repository is public; the policy is
-      in <code>SECURITY.md</code> in the source tree. Do not include anyone else’s data, keys or tokens, and do not test
+      Please report security problems privately, never in a public issue: email
+      <a class="link" href={`mailto:${site.securityEmail}?subject=Security`}>{site.securityEmail}</a> with the subject
+      “Security”. You get a reply within a few days. Once the repository is public, GitHub’s private vulnerability
+      reporting (Security tab, “Report a vulnerability”) works too; the policy is in <code>SECURITY.md</code> in the
+      source tree. Do not include anyone else’s data, keys or tokens, and do not test
       against hubs or devices you do not own.
       See also <a class="link" href="/.well-known/security.txt">security.txt</a>.
     </p>

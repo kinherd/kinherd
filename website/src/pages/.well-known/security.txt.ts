@@ -8,7 +8,7 @@ import { site as cfg } from '../../site.config';
 export const GET: APIRoute = ({ site }) => {
   const expires = new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString();
   return new Response(
-    `Contact: ${new URL(cfg.contactPath, site).href}\nExpires: ${expires}\nPreferred-Languages: en\nCanonical: ${new URL('/.well-known/security.txt', site).href}\nPolicy: ${new URL('/security/', site).href}\n`,
+    `Contact: mailto:${cfg.securityEmail}\nContact: ${new URL(cfg.contactPath, site).href}\nExpires: ${expires}\nPreferred-Languages: en\nCanonical: ${new URL('/.well-known/security.txt', site).href}\nPolicy: ${new URL('/security/', site).href}\n`,
     { headers: { 'Content-Type': 'text/plain; charset=utf-8' } },
   );
 };

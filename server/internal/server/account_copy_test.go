@@ -128,6 +128,21 @@ func TestAccountSignupURL(t *testing.T) {
 	}
 }
 
+func TestAccountFooterLinks(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) {
+		c.Accounts.FooterLinks = []config.FooterLink{{Label: "Kinherd Cloud", URL: "https://kinherd.example"}, {Label: "Privacy", URL: "https://kinherd.example/privacy.html"}}
+	})
+	_, body := e.acctBrowser().get("/account/signin")
+	for _, want := range []string{`href="https://kinherd.example">Kinherd Cloud</a>`, `href="https://kinherd.example/privacy.html">Privacy</a>`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("sign-in page lacks %s", want)
+		}
+	}
+	if _, body := accountEnv(t, nil).acctBrowser().get("/account/signin"); strings.Contains(body, `aria-label="Service"`) {
+		t.Error("footer links without config")
+	}
+}
+
 func TestAccountRegisterFormMatchesServerRule(t *testing.T) {
 	e := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
 	_, body := e.acctBrowser().get("/account/register")

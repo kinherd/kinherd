@@ -34,7 +34,7 @@
 {{with .Notice}}<p class="notice" role="status">{{.}}</p>{{end}}
 {{template "content" .}}
 </main>
-<footer class="muted">{{if not .Hosted}}{{.Brand}} core{{with .Commit}} {{.}}{{end}}{{end}}</footer>
+<footer class="muted">{{with .FooterLinks}}<nav aria-label="Service">{{range $i, $l := .}}{{if $i}} · {{end}}<a href="{{$l.URL}}">{{$l.Label}}</a>{{end}}</nav>{{end}}{{if not .Hosted}}{{.Brand}} core{{with .Commit}} {{.}}{{end}}{{end}}</footer>
 </body>
 </html>
 {{define "removeDevice"}}<details class="remove"><summary>Remove</summary>

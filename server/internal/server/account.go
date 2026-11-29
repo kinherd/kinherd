@@ -292,6 +292,7 @@ func (a *accounts) render(w http.ResponseWriter, r *http.Request, page string, d
 	data["Credits"] = a.s.creditsMode() // the nav link
 	data["Commit"] = shortCommit(a.s.build.Commit)
 	data["SignupURL"] = a.s.cfg.Accounts.SignupURL
+	data["FooterLinks"] = a.s.cfg.Accounts.FooterLinks
 	if _, ok := data["Notice"]; !ok {
 		if n, ok := accountNotices[r.URL.Query().Get("notice")]; ok { // fixed texts only: nothing from the URL is shown
 			data["Notice"] = n

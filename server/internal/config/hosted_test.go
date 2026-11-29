@@ -83,6 +83,18 @@ func TestHostedRefusesIncompatibleSettings(t *testing.T) {
 	}
 }
 
+func TestAccountsFooterLinks(t *testing.T) {
+	c, err := Load("", envMap(map[string]string{"AIGW_ACCOUNTS_FOOTER_LINKS": "Kinherd Cloud=https://kinherd.example, Privacy=https://kinherd.example/privacy.html"}))
+	if err != nil || len(c.Accounts.FooterLinks) != 2 || c.Accounts.FooterLinks[1] != (FooterLink{"Privacy", "https://kinherd.example/privacy.html"}) {
+		t.Fatalf("valid: %v %+v", err, c.Accounts.FooterLinks)
+	}
+	for _, bad := range []string{"Privacy=http://insecure.example", "=https://no-label.example", "Home", "A=https://a.example,B=https://b.example,C=https://c.example,D=https://d.example,E=https://e.example,F=https://f.example,G=https://g.example"} {
+		if _, err := Load("", envMap(map[string]string{"AIGW_ACCOUNTS_FOOTER_LINKS": bad})); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
 func TestAccountsSignupURL(t *testing.T) {
 	c, err := Load("", envMap(map[string]string{"AIGW_ACCOUNTS_SIGNUP_URL": " https://cloud.example.com/signup "}))
 	if err != nil || c.Accounts.SignupURL != "https://cloud.example.com/signup" {

@@ -398,8 +398,17 @@ type Accounts struct {
 	// SignupURL is where a person without an invite is sent to get one (a hosted service's public sign-up page).
 	// Empty: the account pages tell them to ask whoever runs the service.
 	SignupURL string `yaml:"signupURL"`
+	// FooterLinks are the operator's links in the footer of the account pages (sign-in included): the service's
+	// home, privacy and terms pages. https only, at most 6. Env: "Label=https://…,Label=https://…".
+	FooterLinks []FooterLink `yaml:"footerLinks"`
 	// Defaults are the limits a new account gets.
 	Defaults AccountDefaults `yaml:"defaults"`
+}
+
+// FooterLink is one operator link in the account pages' footer.
+type FooterLink struct {
+	Label string `yaml:"label"`
+	URL   string `yaml:"url"`
 }
 
 // Groups configures trusted groups (docs/GROUPS.md): accounts share devices with family and friends.
@@ -727,6 +736,16 @@ func applyEnv(c *Config, env func(string) string) error {
 	num("AIGW_ACCOUNTS_MAX", &c.Accounts.MaxAccounts)
 	str("AIGW_ACCOUNTS_RP_ID", &c.Accounts.RPID)
 	str("AIGW_ACCOUNTS_SIGNUP_URL", &c.Accounts.SignupURL)
+	if v := env("AIGW_ACCOUNTS_FOOTER_LINKS"); v != "" { // "Label=https://…,Label=https://…"
+		c.Accounts.FooterLinks = nil
+		for _, part := range strings.Split(v, ",") {
+			if part = strings.TrimSpace(part); part == "" {
+				continue
+			}
+			label, u, _ := strings.Cut(part, "=")
+			c.Accounts.FooterLinks = append(c.Accounts.FooterLinks, FooterLink{Label: strings.TrimSpace(label), URL: strings.TrimSpace(u)})
+		}
+	}
 	boolean("AIGW_GROUPS", &c.Groups.Enabled)
 	str("AIGW_SEED_PATH", &c.SeedPath)
 	str("AIGW_PACKAGES_DIR", &c.Packages.Dir)
@@ -965,6 +984,16 @@ func (c *Config) Validate(env func(string) string) error {
 	if c.Accounts.SignupURL = strings.TrimSpace(c.Accounts.SignupURL); c.Accounts.SignupURL != "" {
 		if u, err := url.Parse(c.Accounts.SignupURL); err != nil || u.Scheme != "https" || u.Host == "" {
 			bad("accounts.signupURL: an https URL such as https://example.com/signup")
+		}
+	}
+	if len(c.Accounts.FooterLinks) > 6 {
+		bad("accounts.footerLinks: at most 6 links")
+	}
+	for _, l := range c.Accounts.FooterLinks {
+		u, err := url.Parse(l.URL)
+		if l.Label == "" || len(l.Label) > 40 || err != nil || u.Scheme != "https" || u.Host == "" {
+			bad("accounts.footerLinks: each a label (1-40 characters) and an https URL, e.g. Privacy=https://example.com/privacy")
+			break
 		}
 	}
 	ad := c.Accounts.Defaults

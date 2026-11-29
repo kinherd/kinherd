@@ -50,6 +50,17 @@ export const AREA_LABEL: Record<Area, string> = {
 
 export const entries: ChangelogEntry[] = [
   {
+    date: '2026-11-29', // the tag's date: git for-each-ref --format='%(creatordate:short)' refs/tags/node-v0.3.4
+    tag: 'node-v0.3.4',
+    published: false, // tagged; remove once the signed release is on the hub
+    title: 'LoRA adapters and CPU pinning for chat on the phone',
+    areas: ['android'],
+    items: [
+      'Chat packages on the Android phone app can carry a LoRA adapter: llm.lora and llm.loraScale in the manifest. The adapter is part of the signed package and its hash is checked before every load.',
+      'Chat packages can pin the engine\'s threads to chosen CPUs with llm.cpuMask, for example the big cores. Without it the system decides, as before.',
+    ],
+  },
+  {
     date: '2026-11-28', // the tag's date: git for-each-ref --format='%(creatordate:short)' refs/tags/node-v0.3.3
     tag: 'node-v0.3.3',
     title: 'LoRA adapters and a recipe\'s own task gate',

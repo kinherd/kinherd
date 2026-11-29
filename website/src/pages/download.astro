@@ -8,14 +8,21 @@ import { site } from '../site.config';
 <BaseLayout title="Download" description={`Where to get a ${site.name} node: the Android app and the Linux installer.`} ogImage="default">
   <PageHeader
     title="Add a device as a node"
-    lead="The source and the releases are not public yet, so there is nothing to download from this site today."
+    lead="The Linux node, the admin CLI and the installer are signed GitHub releases of kinherd/kinherd. The Android app comes from your own hub."
   />
 
   <section class="container-page py-10" aria-labelledby="when-title">
     <div class="prose-page">
-      <h2 id="when-title" class="!mt-0">Where the downloads will be</h2>
+      <h2 id="when-title" class="!mt-0">Releases</h2>
       <p>
-        When the project is published, the Android APKs and <code>install.sh</code> will come from the GitHub releases of <code>kinherd/kinherd</code>, signed and checksummed. This page will then link to them.
+        Every release is on <a href={`${site.repoUrl}/releases`}>GitHub releases</a>: <code>install.sh</code>, the
+        Linux node (<code>kinherd-node-linux-amd64</code>, <code>-arm64</code>), the admin CLI for Linux and macOS,
+        <code>release.json</code> and <code>SHA256SUMS</code>, all signed with the publisher key. Install a Linux node:
+      </p>
+      <pre><code>curl -fsSL {`${site.repoUrl}/releases/latest/download/install.sh`} | sh -s -- --publisher &lt;keyId&gt;</code></pre>
+      <p>
+        The installer checks the signed <code>SHA256SUMS</code> before it downloads a binary. The Android APK is not
+        on GitHub: your hub serves it (signed with the certificate on the release keys page) and updates it in the app.
       </p>
       <h2>If you already run your own hub</h2>
       <p>

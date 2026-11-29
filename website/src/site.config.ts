@@ -64,8 +64,8 @@ export const site = {
   /** Security reports by email until the repository is public (GitHub private reporting then): the maintainer's
    * existing address, also used on kinherd.com. */
   securityEmail: 'hello@kinherd.com',
-  /** Source repository (placeholder until the open-source release). */
-  repoUrl: '',
+  /** Source repository (public since 2026-11-29). */
+  repoUrl: 'https://github.com/kinherd/kinherd',
   /**
    * Public base URL of the hub (no trailing slash). The site reads `GET {hubUrl}/public/v1/registry` and
    * `/public/v1/market` (relative paths when `siteOnHub` or the hub is the

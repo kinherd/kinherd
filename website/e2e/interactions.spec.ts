@@ -127,12 +127,12 @@ test('sandbox: the browser joins as a node and classifies a photo locally', asyn
   expect(external).toEqual([]);
 });
 
-test('download page offers no links or install commands before publication', async ({ page, problems }) => {
+test('download page links the signed GitHub releases and no APK', async ({ page, problems }) => {
   await gotoOk(page, '/download/');
-  await expect(page.getByText('not public yet').first()).toBeVisible();
-  await expect(page.locator('a[href*="/downloads/"], a[href$=".apk"]')).toHaveCount(0);
-  await expect(page.getByText('install.sh | sh')).toHaveCount(0);
-  await expect(page.getByText('kinherd-node pair')).toHaveCount(0);
+  await expect(page.locator('a[href="https://github.com/kinherd/kinherd/releases"]')).toHaveCount(1);
+  await expect(page.getByText('releases/latest/download/install.sh | sh')).toBeVisible();
+  await expect(page.locator('a[href$=".apk"]')).toHaveCount(0);
+  await expect(page.getByText('not public yet')).toHaveCount(0);
   await gotoOk(page, '/security/release-keys/');
   await expect(page.getByText('9f0a19140a5e6b4f').first()).toBeVisible();
   expect(problems).toEqual([]);

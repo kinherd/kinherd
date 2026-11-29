@@ -33,11 +33,11 @@ func TestEventsWebhookAllowPrivate(t *testing.T) {
 }
 
 func TestAdminAllowFrom(t *testing.T) {
-	c, err := Load("", envMap(map[string]string{"AIGW_ADMIN_ALLOW_FROM": "10.231.3.0/28, 192.0.2.7"}))
+	c, err := Load("", envMap(map[string]string{"AIGW_ADMIN_ALLOW_FROM": "10.0.0.0/28, 192.0.2.7"}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []netip.Prefix{netip.MustParsePrefix("10.231.3.0/28"), netip.MustParsePrefix("192.0.2.7/32")}
+	want := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/28"), netip.MustParsePrefix("192.0.2.7/32")}
 	if len(c.Admin.AllowPrefixes) != 2 || c.Admin.AllowPrefixes[0] != want[0] || c.Admin.AllowPrefixes[1] != want[1] {
 		t.Fatalf("prefixes %v", c.Admin.AllowPrefixes)
 	}

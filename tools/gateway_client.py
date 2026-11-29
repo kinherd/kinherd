@@ -58,7 +58,7 @@ def request(path, body=None, raw=False):
     req = urllib.request.Request(URL + path, data=body, method="POST" if body is not None else "GET",
                                  headers={"Authorization": "Bearer " + token, "Content-Type": "application/octet-stream",
                                           # Cloudflare's bot protection blocks the default "Python-urllib" agent.
-                                          "User-Agent": "iot-ai-gateway-client/0.2 (python)"})
+                                          "User-Agent": "kinherd-client/0.2 (python)"})
     try:
         with urllib.request.urlopen(req, context=ctx, timeout=120) as r:
             data = r.read()

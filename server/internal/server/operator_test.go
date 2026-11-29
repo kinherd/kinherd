@@ -99,9 +99,9 @@ func writeTemp(t *testing.T, v string) string {
 // like wrong keys and the dashboard is 404.
 func TestAdminAllowFrom(t *testing.T) {
 	e := operatorEnv(t, func(c *config.Config) {
-		c.Admin.AllowPrefixes = []netip.Prefix{netip.MustParsePrefix("10.231.3.0/28")}
+		c.Admin.AllowPrefixes = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/28")}
 	})
-	inside, outside := []string{"X-Forwarded-For", "10.231.3.2"}, []string{"X-Forwarded-For", "203.0.113.9"}
+	inside, outside := []string{"X-Forwarded-For", "10.0.0.2"}, []string{"X-Forwarded-For", "203.0.113.9"}
 	for _, k := range []string{adminKey, opKey} {
 		if r := e.do("GET", "/v1/admin/events", k, nil, inside...); r.status != 200 {
 			t.Errorf("inside: %d %s", r.status, r.body)

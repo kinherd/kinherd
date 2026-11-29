@@ -25,7 +25,7 @@ Until the AAR is published, include the module from a checkout:
 ```kotlin
 // settings.gradle.kts of the app
 include(":aigateway-client")
-project(":aigateway-client").projectDir = file("../iot-ai-gateway/client")
+project(":aigateway-client").projectDir = file("../kinherd/client")
 
 // app/build.gradle.kts
 dependencies { implementation(project(":aigateway-client")) }

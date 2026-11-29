@@ -13,3 +13,7 @@ server/internal/nodes/cancel_test.go:generic-api-key:48
 server/internal/server/events_test.go:generic-api-key:31
 server/scripts/e2e.sh:generic-api-key:20
 server/sealing/testdata/vectors.json:generic-api-key:16
+# HMAC domain label "kinherd-buyer-phase-v1" (a constant of the buyer-phase derivation, not a secret)
+app/src/main/java/dev/kinherd/app/sealing/BuyerKeys.java:generic-api-key:92
+node-linux/internal/sealing/buyer.go:generic-api-key:74
+server/sealing/buyer.go:generic-api-key:74

@@ -36,7 +36,7 @@ as attributes) and an event entity you can automate on.
 On the home server (next to Frigate / with access to the broker):
 
 ```sh
-cd iot-ai-gateway/mqtt-bridge
+cd kinherd/mqtt-bridge
 mkdir -p secrets && cp bridge.example.yaml bridge.yaml
 echo 'sk-aigw-…'           > secrets/hub.key
 echo '<mqtt password>'     > secrets/mqtt.password

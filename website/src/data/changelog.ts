@@ -154,7 +154,7 @@ export const entries: ChangelogEntry[] = [
     date: '2026-11-20',
     title: 'Free, with no paid tiers',
     areas: ['website'],
-    items: ['The pricing page now says what is true today: the hub and the nodes are free to run, and the software has no paid tiers. (The separate hosted service, Kinherd Cloud, is not part of the software.)'],
+    items: ['The website now says what is true today: the hub and the nodes are free to run, and the software has no paid tiers. (The separate hosted service, Kinherd Cloud, is not part of the software; the pricing page was removed later.)'],
   },
   {
     date: '2026-11-20',
@@ -300,7 +300,7 @@ export const entries: ChangelogEntry[] = [
     title: 'Public registry, waitlist and packaging',
     areas: ['hub'],
     items: [
-      'Public read-only registry (GET /public/v1/registry) and a waitlist endpoint, with a CORS allow-list and per-IP limits.',
+      'Public read-only registry (GET /public/v1/registry) and a waitlist endpoint, with a CORS allow-list and per-IP limits. (The website no longer has a waitlist.)',
       'GET /v1/nodes is redacted for non-admin keys; /metrics on the public port is admin-only.',
       'Distroless hub image, Docker Swarm stack and a deploy script that verifies the live commit.',
     ],

@@ -111,21 +111,21 @@ const useCases: UseCase[] = [
     link: { href: '/devices/', label: 'For device makers' },
   },
   {
-    id: 'earn',
-    title: 'Share your devices, maybe get paid',
-    tag: 'Planned, not available yet',
-    badge: 'Planned',
+    id: 'share',
+    title: 'Share your devices with people you know',
+    tag: 'Available, free',
+    badge: 'Available',
     problem:
-      'Model makers cannot test a model on hundreds of real phones, TVs and boxes with different chips, firmware and NPUs. Owners of those devices get nothing for their idle hardware.',
+      'A household or a group of friends has more devices than any one of them uses: an idle phone in a drawer, a TV, a small Linux box.',
     how: [
-      'Opt in, and your idle devices run real-device benchmarks for model makers: “test my model on 500 real devices”, like a device farm, but for AI.',
-      'Only while the device is idle (never while you watch), within the power and data budget you set; jobs are verified with spot checks.',
-      'Planned, not available yet: whoever uses your devices could pay you, with a small platform fee. Not built, not priced, no dates; today sharing is free and only within trusted groups.',
+      'Create a trusted group on your hub, invite people you know, and share some of your devices (optionally only some models) with them.',
+      'Your devices serve them only while your owner protections allow it (idle, charging, thermal limits), exactly as they serve you.',
+      'Sharing in a group is free: no money and no credits move. Your own devices always come first.',
     ],
     items: [
-      { status: 'Available', text: 'The pipeline it reuses: nodes, benchmarks and the registry' },
-      { status: 'Available', text: 'Trusted groups (free sharing with people you know), owner protections (idle-only, charging, thermal), end-to-end sealing' },
-      { status: 'Planned', text: 'Payment between users, metering, result verification' },
+      { status: 'Available', text: 'Trusted groups (free sharing with people you know), up to 20 members per group' },
+      { status: 'Available', text: 'Owner protections (idle-only, charging, thermal, data cap) and end-to-end sealing' },
+      { status: 'Available', text: 'Your devices’ real-device benchmarks in the public registry, if you choose to publish them' },
     ],
   },
 ];
@@ -199,21 +199,6 @@ const legend: [Status, string][] = [
               )}
             </div>
           </div>
-          {u.id === 'earn' && (
-            <div class="mt-8 max-w-2xl border-l-2 border-line-strong pl-4" data-testid="earn-honesty">
-              <h3 class="font-semibold">What a shared device is worth</h3>
-              <p class="mt-2 text-muted">
-                Honestly: not much per job. A TV is on a few hours a day and suspends shortly after it is switched off, and a
-                datacenter GPU does bulk inference very cheaply. Sharing makes sense where a datacenter cannot help: work that
-                must stay on real, local devices, and people who would rather use a friend's idle NPU than a cloud.
-              </p>
-              <p class="mt-2 text-muted">
-                What a datacenter cannot offer is <strong class="text-fg">real-device diversity</strong>: thousands of
-                different TVs, phones and boxes with different chips, firmware and NPUs. Testing a model on them could be useful to
-                model makers, app developers and chip and TV makers. Planned, not available yet.
-              </p>
-            </div>
-          )}
         </article>
       ))
     }

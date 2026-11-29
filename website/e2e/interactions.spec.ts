@@ -160,13 +160,14 @@ test('use cases page: reachable from nav and landing, badges, OEM link, sitemap'
     'Privacy-first consumer apps',
     'Office & edge fleets',
     'Retail “AI showroom”',
-    'Share your devices, maybe get paid',
+    'Share your devices with people you know',
   ]);
   const badges = await page.locator('article [data-badge]').evaluateAll((els) => els.map((e) => e.getAttribute('data-badge')));
-  expect(badges).toEqual(['Available', 'Pilot', 'Available', 'Available', 'Pilot', 'Planned']);
+  expect(badges).toEqual(['Available', 'Pilot', 'Available', 'Available', 'Pilot', 'Available']);
   await expect(page.locator('#smart-home')).toContainText('MQTT bridge');
   await expect(page.locator('#privacy-apps')).toContainText('cosine 1.000000');
-  await expect(page.getByTestId('earn-honesty')).toContainText('not much per job');
+  await expect(page.locator('#share')).toContainText('no money and no credits move');
+  await expect(page.locator('main')).not.toContainText(/get paid|platform fee/i);
   await page.getByRole('link', { name: 'AI-ready devices', exact: true }).click();
   await expect(page).toHaveURL(/\/devices\/$/);
   const sitemap = await (await request.get('/sitemap-0.xml')).text();

@@ -169,10 +169,14 @@ func (s *Server) do(ctx context.Context, base string, req map[string]json.RawMes
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	thinking := thinkingKwargs(req["chat_template_kwargs"])
 	for k := range req { // only documented OpenAI fields reach llama-server (no slots, grammars, n_probs, …)
 		if !allowedFields[k] {
 			delete(req, k)
 		}
+	}
+	if thinking != nil {
+		req["chat_template_kwargs"] = thinking
 	}
 	req["model"], _ = json.Marshal(s.ID)
 	limit := s.maxTokens()
@@ -324,6 +328,23 @@ var allowedFields = map[string]bool{
 	"stop": true, "seed": true, "presence_penalty": true, "frequency_penalty": true, "logit_bias": true, "logprobs": true,
 	"top_logprobs": true, "response_format": true, "tools": true, "tool_choice": true, "parallel_tool_calls": true,
 	"user": true, "n": true,
+}
+
+// thinkingKwargs keeps one chat template variable of a request, enable_thinking (a boolean): a client may switch a
+// model's thinking on or off per request, as on the Android engine. Every other template variable is dropped, so a
+// request cannot change the rest of the prompt the template builds. Nil when there is nothing to pass.
+func thinkingKwargs(raw json.RawMessage) json.RawMessage {
+	var kw map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &kw) != nil {
+		return nil
+	}
+	switch strings.TrimSpace(string(kw["enable_thinking"])) { // a JSON boolean only (null, strings, numbers: dropped)
+	case "true":
+		return json.RawMessage(`{"enable_thinking":true}`)
+	case "false":
+		return json.RawMessage(`{"enable_thinking":false}`)
+	}
+	return nil
 }
 
 // upstreamError maps llama-server's error answer to the node API's: a request error keeps llama-server's message

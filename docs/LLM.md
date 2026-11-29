@@ -530,9 +530,11 @@ MCP, embeddings, the models router). The flags the node sets itself (`--model`, 
   as it arrives (with `stream_options.include_usage`, so the final usage reaches the hub). Only documented OpenAI
   fields are passed on (`messages`, `max_tokens`, `temperature`, `top_p`, `stop`, `seed`, `presence_penalty`,
   `frequency_penalty`, `logit_bias`, `logprobs`, `top_logprobs`, `response_format`, `tools`, `tool_choice`,
-  `parallel_tool_calls`, `user`, `n`); llama.cpp extensions such as `id_slot`, `grammar`, `n_probs` or
-  `cache_prompt` are dropped, and `max_tokens` is capped at `maxTokens`. Images are inline data URLs; a model
-  without `mmproj`/`vision` refuses them with 400. A hub `cancel` (the client went away) aborts the upstream
+  `parallel_tool_calls`, `user`, `n`), plus one chat template variable: `chat_template_kwargs.enable_thinking`
+  (a JSON boolean; every other template variable is dropped), so a client can switch a model's thinking on or off
+  per request, also under a launch with `--reasoning off` (checked with llama.cpp v1.1.0); llama.cpp extensions
+  such as `id_slot`, `grammar`, `n_probs` or `cache_prompt` are dropped, and `max_tokens` is capped at
+  `maxTokens`. Images are inline data URLs; a model without `mmproj`/`vision` refuses them with 400. A hub `cancel` (the client went away) aborts the upstream
   request, which stops the generation, and the node still answers with the tokens streamed so far. Errors reach
   clients as generic messages (`model … is not available right now`, `inference failed`); llama-server's output and
   errors stay in the node's log and `kinherd-node status`.

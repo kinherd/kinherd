@@ -31,7 +31,7 @@ const today: [string, string, string][] = [
   [
     'Android app',
     'Turns a phone or TV into a node. LiteRT on the GPU or NPU for phones, an NNAPI build for TVs and 32-bit devices.',
-    'Android 11 or newer, installed from your own hub’s downloads (not the Play Store; public downloads are not published yet). No iOS. Image models only: no chat models on phones yet.',
+    'Android 11 or newer, installed from your own hub’s downloads (not the Play Store; public downloads are not published yet). No iOS. Phones also run chat models (GGUF, llama.cpp on the CPU, LoRA adapters) when the owner turns the chat engine on; the TV build runs image models only.',
   ],
   [
     'Linux and Mac node',
@@ -41,7 +41,7 @@ const today: [string, string, string][] = [
   [
     'APIs',
     'OpenAI-compatible (/openai/v1: models, embeddings, chat completions, Responses), Anthropic Messages (/anthropic/v1/messages) and a native API for raw image bytes.',
-    'Chat needs a Linux or Mac node. A cloud provider fallback exists but is off unless the operator configures one.',
+    'Chat runs on Linux and Mac nodes and on Android phones. A cloud provider fallback exists but is off unless the operator configures one.',
   ],
   [
     'Sealing',
@@ -191,7 +191,7 @@ vec = hub.embeddings.create(model="clip-l14-336", input=[img]).data[0].embedding
           alt="The Android app on a Pixel 7 Pro: status Serving, connected to home-hub, and the CLIP ViT-L/14-336 image encoder loaded on the GPU."
         />
         <figcaption>
-          The Android app (0.2.10) on a Pixel 7 Pro, serving CLIP ViT-L/14-336 on the GPU. The app’s p50 is the whole job on
+          The Android app on a Pixel 7 Pro (screenshot from an earlier version), serving CLIP ViT-L/14-336 on the GPU. The app’s p50 is the whole job on
           the phone, pre- and post-processing included; the registry’s 1.45 s is the model alone.
         </figcaption>
       </figure>

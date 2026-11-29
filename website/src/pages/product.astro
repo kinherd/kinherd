@@ -28,7 +28,7 @@ const hub: [string, string][] = [
 ];
 
 const nodes: [string, string, string][] = [
-  ['Android phones', 'LiteRT 2 on the GPU, NPU or CPU.', 'CLIP ViT-L/14-336 at about 1.45 s per image on a Pixel 7 Pro GPU.'],
+  ['Android phones', 'LiteRT 2 on the GPU, NPU or CPU for image models; llama.cpp on the CPU for GGUF chat models.', 'CLIP ViT-L/14-336 at about 1.45 s per image on a Pixel 7 Pro GPU.'],
   ['Android TVs and boxes', 'LiteRT 1.4 with NNAPI on the NPU; 32-bit builds included.', 'EfficientNet-Lite4 int8 at 22 ms on a MediaTek MDLA (TCL Google TV).'],
   ['Linux (amd64, arm64)', 'kinherd-node: TensorFlow Lite for image models, llama.cpp’s llama-server for GGUF chat models.', 'Installed with one command, as your own user.'],
   ['Mac', 'The same kinherd-node, built from source, as a launchd agent.', 'Chat models through llama.cpp on Apple Silicon.'],
@@ -76,7 +76,7 @@ curl -H "Authorization: Bearer $KEY" --data-binary @photo.jpg \\
         </tbody>
       </table>
     </div>
-    <p class="mt-4 max-w-2xl text-sm text-muted">No iOS node. Chat models run on Linux and Mac nodes, not on phones yet.</p>
+    <p class="mt-4 max-w-2xl text-sm text-muted">No iOS node. Chat models run on Linux and Mac nodes and on Android phones (on the CPU); TVs run image models only.</p>
     <ul class="mt-6 max-w-2xl list-disc space-y-1.5 pl-5">
       <li>No inbound port: with <code class="font-mono text-[0.9em]">"listen": false</code> a node has no network attack surface at all.</li>
       <li>Per-model queue, memory budget, lazy load and idle unload; a full queue answers 429 instead of piling up.</li>

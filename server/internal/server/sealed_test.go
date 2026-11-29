@@ -305,6 +305,15 @@ func TestSealedRefusalsAtTheHub(t *testing.T) {
 	if out["servedBy"] != "llm" || out["usage"] == nil {
 		t.Fatalf("sealed chat metadata %v", out)
 	}
+	// the node's own token counts pass through once they reach the floor (a node that reports none gets the floor)
+	long := strings.Repeat("card ", 40)
+	env2, _, _ := sealing.SealRequest(job.PublicKey().Bytes(), sealing.Binding{Node: "llm", Model: "chatty"}, "application/json",
+		[]byte(`{"messages":[{"role":"user","content":"`+long+`"}],"max_tokens":64}`), time.Now())
+	r2 := e.do("POST", "/v1/models/chatty/run", key, env2, "Content-Type", sealing.ContentType)
+	u2, _ := r2.json(t)["usage"].(map[string]any)
+	if r2.status != 200 || u2 == nil || u2["input_tokens"] != float64(40) || u2["output_tokens"].(float64) <= 0 {
+		t.Fatalf("sealed chat usage: %d %v", r2.status, u2)
+	}
 	renv, _ := base64.StdEncoding.DecodeString(out["sealed"].(string))
 	ct, inner, err := pending.OpenResponse(renv)
 	if err != nil || ct != "application/json" || !strings.Contains(string(inner), `"chat.completion"`) || strings.Contains(string(inner), "chunk") {

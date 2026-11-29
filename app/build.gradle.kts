@@ -189,6 +189,25 @@ android {
     }
     defaultConfig { testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
 }
+// Device tests run on EVERY attached device unless ANDROID_SERIAL names one: a physical phone on USB (someone's own
+// device) would get the test APKs installed, run and removed. Connected test tasks therefore refuse to start while a
+// physical device is attached and ANDROID_SERIAL is unset; set ANDROID_SERIAL=emulator-5554 (or the device you mean).
+val adbFile = androidComponents.sdkComponents.adb
+val connectedGuard = providers.environmentVariable("ANDROID_SERIAL").orNull
+tasks.configureEach {
+    if (name.startsWith("connected") && name.endsWith("AndroidTest")) doFirst {
+        if (connectedGuard.isNullOrBlank()) {
+            val out = try {
+                ProcessBuilder(adbFile.get().asFile.absolutePath, "devices").redirectErrorStream(true).start().inputStream.bufferedReader().readText()
+            } catch (e: Exception) { "" }
+            val physical = out.lines().drop(1).map { it.trim() }.filter { it.endsWith("\tdevice") && !it.startsWith("emulator-") }
+            if (physical.isNotEmpty())
+                throw GradleException("A physical device is attached and ANDROID_SERIAL is not set: device tests would run on it too. " +
+                    "Set ANDROID_SERIAL to the device to test (e.g. ANDROID_SERIAL=emulator-5554), or unplug the phone.")
+        }
+    }
+}
+
 // AGP names the CMake tasks by build type and ABI only, so they cannot be told apart by flavor: every CMake configure
 // waits for the pinned llama.cpp source (a cached download), and the nnapi flavor's configure stops early (no targets).
 tasks.configureEach {

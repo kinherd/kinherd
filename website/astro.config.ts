@@ -50,6 +50,10 @@ export default defineConfig({
           label: 'Reference',
           items: [
             { slug: 'docs/reference/model-package' },
+            { slug: 'docs/reference/chat-models' },
+            { slug: 'docs/reference/recipes' },
+            { slug: 'docs/reference/revocation' },
+            { slug: 'docs/reference/release-keys' },
             { slug: 'docs/reference/node-protocol' },
             { slug: 'docs/reference/security-model' },
             { slug: 'docs/reference/client-library' },

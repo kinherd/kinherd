@@ -66,10 +66,10 @@ A classifier:
 | `id` | yes | `[a-z0-9][a-z0-9._-]{0,63}`. Must equal the directory name. Used in API paths. |
 | `version` | yes | Non-empty string, reported in every response. |
 | `name` | no | Display name; defaults to `id`. |
-| `task` | yes | `image-embedding` (output must be `embedding`) or `image-classification` (output must be `labels`). |
-| `file` | yes | Plain file name ending in `.tflite`, no paths. |
+| `task` | yes | `image-embedding` (output must be `embedding`), `image-classification` (output must be `labels`), or `chat` (a GGUF chat model, [below](#chat-packages)). |
+| `file` | yes | Plain file name ending in `.tflite` (`.gguf` for `chat`), no paths. |
 | `sha256` | yes | Lowercase hex SHA-256 of `file`. Checked before the package is offered. |
-| `runtime` | yes | `litert` (the only runtime today). |
+| `runtime` | yes | `litert`; `llama.cpp` for `chat` (and only there). |
 | `accelerators` | yes | Ordered preference, from `gpu`, `npu`, `cpu`, no duplicates. The first that loads wins (see below). |
 | `input.kind` | yes | `image`. |
 | `input.size` | yes | Square side in pixels, 1–4096. |
@@ -180,13 +180,14 @@ A package meant for both devices can list `["gpu", "npu", "cpu"]`: the phone tak
 2. `SignatureVerifier`: `"signature": {"keyId", "sig"}` is a base64 Ed25519 signature over the canonical manifest
    (the JSON without `signature`, RFC 8785: keys sorted, no whitespace, JavaScript number form) by a key in
    gateway.conf `trustedPublishers`. Because the manifest holds `sha256`, the signature also covers the model file.
-   A package signed by a trusted key must verify; with `"requireSignature": true` unsigned, legacy
-   (`publicKeyId`/`sig`) and unknown-key packages are rejected too. Sign with `kinherd sign -key <publisher>.key
+   A package whose manifest has a `signature` must name a trusted key and verify, whatever `requireSignature`
+   says (a removed publisher key stops it); with `"requireSignature": true` unsigned and legacy
+   (`publicKeyId`/`sig`) packages are rejected too. Sign with `kinherd sign -key <publisher>.key
    manifest.json` (server/).
 
 Optional `output.labelsSha256` (64 hex) pins a classifier's label list inside the signed manifest, and `files`
 pins any other file. The hub's package store requires them: it refuses a signed upload whose labels file has no
-hash, or with a file that is unlisted, missing or has another SHA-256 (RECIPES.md, *Package store*).
+hash, or with a file that is unlisted, missing or has another SHA-256 ([RECIPES.md](/docs/reference/recipes/), *Package store*).
 
 ## Packages from the hub
 
@@ -197,6 +198,44 @@ checked as a package, and move into **app-internal** `files/models/<id>/` with o
 moved aside and deleted afterwards; an interrupted install is cleaned up on the next start). App-internal storage
 is scanned before the adb-pushed external directory and wins for the same id: the NNAPI vendor driver cannot read
 FUSE-backed external storage. Runners still map the model file rather than copy it.
+
+## When a publisher key is removed
+
+When a node stops trusting a publisher key (a signed trust update removes it, the node is paired again without it,
+or someone edits its trust; [RECIPES.md](/docs/reference/recipes/), *When a key is removed*), it acts at once:
+
+1. Every package whose manifest names that key in `signature.keyId` stops being offered and run, and is unloaded.
+   A job still running finishes; jobs queued for it get 503. The model leaves the list the hub sees. From now on
+   the package is refused when it is scanned, whatever `requireSignature` says, wherever it lies.
+2. The package directory moves to `.quarantine/<id>@<version>-<unix time>` under the same models root (Linux:
+   `<data>/models/.quarantine/`; Android: `files/models/.quarantine/` and, for adb-pushed packages, the external
+   `models/.quarantine/`). A `quarantine.json` beside the files records the id, version, key and time. Nothing
+   deletes it, and nothing scans it as an installed package, so it is never loaded again, also after a restart.
+3. Log and status: the Linux node logs `package quarantined` and `kinherd-node status` prints a `Quarantine:` line
+   per package (id, version, key, since, directory; also in `status --json` as `quarantined`). The app writes it to
+   gateway.log and shows a note on its home screen.
+
+The node records the keys it trusted in `publisher-keys.json` (Linux: the state directory; Android: app-internal
+storage). A key that was in the last record and is not trusted now counts as removed, so its packages are moved
+at the next start when the key was dropped while the node was off. The record only decides what is moved: when it
+is missing or corrupt (kept aside as `publisher-keys.json.bad`), or a move fails, the package stays in place but is
+still refused, and a failed move is listed as rejected (`kinherd-node status`, the app's notes). A Linux node
+whose `trust.json` is lost or unreadable at start after a trust update was applied trusts no key until the hub
+resends its chain, so no signed package loads in that window ([RECIPES.md](/docs/reference/recipes/), *When a key is
+removed*).
+
+**Recovering.** Install the package again from the hub, signed by a key the node trusts (a recipe that names it does
+this): it lands in `<models>/<id>/` as usual and the quarantined copy stays where it is. If the
+key was removed by mistake, trust it again (a later trust update that adds it back) and reinstall. Delete a
+quarantined directory by hand once you no longer need it. Moving it back into the models root by hand only works
+while its key is trusted again; otherwise the next start moves it straight back.
+
+## When a package is revoked
+
+A signed revocation list ([REVOCATION.md](/docs/reference/revocation/)) can switch off one package version, one manifest, or every
+version of a package, whoever signed it. Nodes treat it like a removed key: the package stops serving, is unloaded
+and moves to the same quarantine, with reason `revoked by list serial N` in `quarantine.json`. The hub stops serving
+its files. A newer list that no longer names it does not bring a quarantined copy back: install it again.
 
 ## Migration from the MVP
 
@@ -218,3 +257,39 @@ from the public `openai/clip-vit-large-patch14-336` weights on Hugging Face.
   the package versions (2026-11-10) were not recorded. To rebuild: run the script, convert the weights to fp16, check
   the cosine similarity against the original model on a few images (expect ≥ 0.999), then package it as above. A
   rebuild will not reproduce the same sha256, so publish it as a new package version.
+
+## Chat packages
+
+A `chat` package carries one GGUF file for the phone build's llama.cpp engine ([LLM.md](/docs/reference/chat-models/#android-phones-litert2-flavor)).
+It is signed and installed like any other package, with the same SHA-256 checks; the engine checks the pin again
+before every load. Its model file may be up to **8 GiB** (other packages: 4 GiB); the hub's package store must allow
+that size too (`packages.maxUploadMB`).
+
+```json
+{
+  "schema": 1, "id": "gemma-4-e4b-it", "version": "1", "name": "Gemma 4 E4B instruct Q4_0",
+  "task": "chat", "file": "gemma-4-E4B-it-Q4_0.gguf",
+  "sha256": "a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2",
+  "runtime": "llama.cpp", "accelerators": ["cpu"], "memoryMB": 5000,
+  "llm": {"contextSize": 4096, "threads": 4, "kvType": "q8_0", "maxTokens": 2048}
+}
+```
+
+- No `input`, `output` or `nnapiAccelerator`; `accelerators` must be `["cpu"]` for now.
+- `llm` (optional) holds the only engine settings a package may set: `contextSize` 256–32768 (default 4096),
+  `threads` 1–8 (default 4), `batch` 32–2048 (default 512), `kvType` `q8_0` (default) or `f16`, `maxTokens`
+  1–`contextSize` (default min(4096, contextSize)), and a LoRA adapter: `lora` (a `.gguf` file of the package, not
+  `file`) with `loraScale` 0.01–2 (default 1), and `cpuMask`: the CPUs the engine's threads run on, e.g. `"4-7"` (the
+  big cores of a Tensor G2) or `"6,7"` (CPUs 0–63, ascending; at least as many as `threads`). Without it the scheduler
+  decides. A mask that names a CPU the device does not have fails the load. `gpuLayers` (0-999, default 0) offloads that many
+  layers to the GPU; only a debug APK built with `-PllamaVulkan=true` (Vulkan, for measuring the Mali GPU) takes more
+  than 0, every other build refuses the load. The engine's worker threads take the mask
+  when they start; on Android kernels before 6.2 a later move of the app between cpusets (foreground and background)
+  can widen them again. Anything else in `llm` is refused.
+- The adapter must be listed in `files` with its `sha256`: that signed entry is its pin. The node downloads it with the
+  model (at most 1 GiB), refuses the package when it is missing or its hash no longer matches, and checks both hashes
+  again before llama.cpp reads either file. llama.cpp copies the adapter into memory: count it in `memoryMB`. llama.cpp refuses an adapter for another architecture or with other tensor shapes; aLoRA adapters are
+  refused. Example: `"files": [{"name": "ha-lora.gguf", "sha256": "…"}], "llm": {"lora": "ha-lora.gguf", "loraScale": 0.75}`.
+- The node loads chat packages only with `"chatEngine": true` in gateway.conf, and only in the phone build; otherwise
+  they stay installed and unloaded (the status screen says so).
+

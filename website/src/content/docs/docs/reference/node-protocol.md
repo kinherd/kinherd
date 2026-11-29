@@ -45,12 +45,17 @@ Authorization: Bearer <node token>
 ```
 
 - `models[]`: `id`, `version`, `task`, `backend` (null until the model has loaded), `state`
-  (`unloaded` | `loading` | `loaded` | `error`). Optional extras: `name`, `memoryMB`, `input`, `output`.
+  (`unloaded` | `loading` | `loaded` | `error`). Optional extras: `name`, `memoryMB`, `input`, `output`, `local` (`true`: served from a
+  local file that no signed package backs, such as a llama-server chat model), `manifestSha256` (the SHA-256 of
+  the signed `manifest.json` the model was loaded from; the hub offers a chat model to other owners only when it
+  equals the manifest of that id and version in its package store; it is the node's claim, not an attestation,
+  [LLM.md](/docs/reference/chat-models/#3-what-the-node-does)).
 - `device`: `soc` is `Build.SOC_MANUFACTURER + SOC_MODEL` (API 31+), else `ro.board.platform`, else
   `Build.HARDWARE`. `accelerators` are those of the build flavor's runtime (`litert2`: gpu, npu, cpu;
-  `nnapi`: npu, cpu). Optional extras, used to match recipes (RECIPES.md): `abi` (the primary ABI,
+  `nnapi`: npu, cpu). Optional extras, used to match recipes ([RECIPES.md](/docs/reference/recipes/)): `abi` (the primary ABI,
   `Build.SUPPORTED_ABIS[0]`, or the whole list as an array), `osVersion` (`Build.VERSION.RELEASE`, e.g. `"14"`),
-  `sdkInt` (`Build.VERSION.SDK_INT`), `cpus`.
+  `sdkInt` (`Build.VERSION.SDK_INT`), `cpus`, `diskReadMBps` (the read speed of the node's model volume in MB/s;
+  the Linux and macOS node send it when they have chat models).
   The Linux node sends `manufacturer`/`model` from DMI or the device tree (`Generic` / `Linux <arch>` when there is
   none), `soc` = the device-tree SoC and/or the CPU model, `os` = `"Linux <kernel> (<distro>)"`, `osVersion` = the
   kernel version, `abi` = `["aarch64","arm64"]` or `["x86_64","amd64"]`, `accelerators: ["cpu"]`
@@ -102,6 +107,8 @@ Optional `sealAlias` (only to a node that listed `seal-alias`): the opaque name 
 Optional `routesOnServing: true`: this hub routes jobs and lists market offers only to nodes whose `protections`
 say `serving: true` (*Owner protections* below), so a paused node may keep reporting its models. Older hubs do not
 send it and route to any node that lists a model.
+Optional `revocations: true`: this hub publishes signed revocation lists, so the node refuses jobs for other owners
+while its list is missing or stale ([REVOCATION.md](/docs/reference/revocation/)). Once sent, it is sent on every welcome.
 A node that gets no welcome within 20 s closes and reconnects. Runs that arrive before the welcome get a 503 result.
 
 ### hub → node `jobKeyFor` and node → hub `buyerJobKey` (feature `per-buyer-keys`)
@@ -169,6 +176,11 @@ Optional `buyer` and `alias` (only to nodes whose hello listed `per-buyer-keys`,
 alias for the node. The node opens it with that buyer's current or previous derived job key only and that name only
 (not the welcome's `sealAlias`, not its own job key); anything else is 409 `job_key_unknown` or 400
 `sealed_invalid`.
+`otherOwner` (always sent, `true` or `false`, by hubs with revocation lists; older hubs omit it): `true` when the
+request comes from another owner than the node's (market, groups, credits). A node whose revocation list is missing or stale answers 503
+`unavailable`; once it holds a list, a run without the field counts as another owner's ([REVOCATION.md](/docs/reference/revocation/)).
+The hello feature `revocations` says the node applies lists; once the hub publishes lists, only such nodes get
+other owners' jobs.
 
 ### node → hub `result` (one per run)
 
@@ -216,7 +228,7 @@ The hub lists it on `GET /openai/v1/models` and routes `POST /openai/v1/chat/com
 Tool calling is passed through: `tools` (at most 128, 256 KiB, checked by the hub), `tool_choice`,
 `parallel_tool_calls`, assistant `tool_calls` and `tool` messages arrive as the client sent them; the answer's
 `message.tool_calls` / streamed `delta.tool_calls` (with `index`) and `finish_reason: "tool_calls"` go back unchanged
-(LLM.md).
+([LLM.md](/docs/reference/chat-models/#tool-calls)).
 A node must not offer a model id that is one of the hub's OpenAI aliases (`openai.models`); the hub ignores it.
 Images are only inline `image_url` data URLs (`data:image/…;base64,…`); the hub refuses remote URLs, so a node never
 has to fetch anything.
@@ -249,7 +261,8 @@ server-sent events itself, so clients can always stream.
 `{"type": "cancel", "id": "<request id>"}` to nodes that listed `cancel`; the node stops generating and should
 still send its `result` (any status, e.g. 499) with the `usage` spent so far: the hub waits up to 2 s for it and
 counts the larger of that report and its own estimate (also used when a node reports no usage at all, or a run is
-lost midway).
+lost midway). Request ids are unique among a node's running runs; the Android node refuses a `run` whose id is
+still running there with 409 `duplicate_run` (the running one keeps its cancel).
 
 **Disconnects.** A link that drops before the first chunk is a transport failure like any other (the hub retries
 another node with the model). After a chunk was relayed the hub does not retry (the answer would start over): the
@@ -282,7 +295,7 @@ client's stream ends with an error event (`peer_unavailable`) and no `data: [DON
 
 The signed recipes that match the node's `device`, best match first (possibly empty), sent after the welcome and
 again whenever the hub's recipes change. Each element is the recipe document exactly as signed (canonical JSON);
-the node verifies it with its trusted publisher keys. Format and apply steps: RECIPES.md.
+the node verifies it with its trusted publisher keys. Format and apply steps: [RECIPES.md](/docs/reference/recipes/).
 
 ### hub → node `trust`
 
@@ -296,12 +309,23 @@ connected node when an admin uploads an update. A hub without updates sends no `
 know the frame ignore it. Pending nodes get it too: it carries no work, only keys.
 
 The node applies, in serial order, each update newer than the serial it has applied, under the rules in
-RECIPES.md (*Rotating the publisher key with a trust update*): prev chained to the applied serial (any
+[RECIPES.md](/docs/reference/recipes/) (*Rotating the publisher key with a trust update*): prev chained to the applied serial (any
 prev for a node that never applied one), inside `notBefore`/`notAfter`, signed by enough keys the node trusted
 before the update. It saves the new key set and serial together (atomically) before trusting them, logs every
 applied or refused update, and sends nothing back. Updates it has already applied are skipped silently; a frame
 with nothing new is a no-op. The same list is in the pairing answers (`trustUpdates`) and at `GET /v1/trust`
 (node key).
+
+### hub → node `revocations`
+
+```json
+{"type": "revocations", "list": {"type": "revocations", "schema": 1, "serial": 7, …, "signature": {"keyId": "…", "sig": "…"}}}
+```
+
+The hub's current signed revocation list (canonical JSON), or `"list": null`. Sent after the welcome (after `trust`,
+before `recipes`) once the hub publishes lists, and to every connected node after an upload. The node takes it under
+the rules in [REVOCATION.md](/docs/reference/revocation/) and sends nothing back. The same list is at `GET /v1/revocations` (node
+key), which nodes also poll.
 
 ### node → hub `recipeStatus`
 

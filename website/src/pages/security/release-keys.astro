@@ -27,7 +27,14 @@ const verifyApk = `apksigner verify --print-certs app-litert2-release.apk
       <dd><code class="break-all">9f0a19140a5e6b4f</code></dd>
       <dt class="font-semibold">Public key (base64)</dt>
       <dd><code class="break-all">pyLCPF8B4oOgjjC862jG9FvT3i1i/zNeVjBX8SnMIck=</code></dd>
+      <dt class="font-semibold">In use since</dt>
+      <dd>node-v0.3.0 (2026-11-22). It also signs the project’s recipes and model packages.</dd>
     </dl>
+    <p class="mt-4 max-w-2xl">
+      <strong>Rotation in 0.3.0:</strong> this key replaced the development key. Existing nodes learned to trust it
+      through a trust update signed by the key they already trusted, so they updated without being paired again
+      (<a class="link" href="/changelog/">changelog</a>, 2026-11-22).
+    </p>
   </Section>
 
   <Section title="Android APK signing certificate" class="border-t border-line">
@@ -44,6 +51,15 @@ const verifyApk = `apksigner verify --print-certs app-litert2-release.apk
     </p>
   </Section>
 
+  <Section title="Withdrawing a key, a package or a recipe" class="border-t border-line">
+    <p class="max-w-2xl">
+      Since node-v0.3.2 a hub can publish a signed <strong>revocation list</strong>: every node takes a named package or
+      recipe out of service at once, and a publisher key a node no longer trusts takes effect at once (its models are
+      unloaded and kept aside). A node whose list is too old stops serving other owners. Details:
+      <a class="link" href="/docs/reference/revocation/">Revocation lists</a> and
+      <a class="link" href="/docs/reference/release-keys/">Release keys</a> in the docs.
+    </p>
+  </Section>
   <Section title="How to verify" class="border-t border-line">
     <p class="max-w-2xl">Check a release manifest against the publisher key (the key id it reports must match the one above):</p>
     <CodeBlock class="mt-3 max-w-2xl" lang="sh" code={verifyRelease} title="Terminal" />

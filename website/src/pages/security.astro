@@ -29,6 +29,7 @@ const parts = [
       'Virtual keys are stored as HMAC-SHA256 with a server-side pepper; a copied database cannot test guessed keys.',
       'Client keys see only the models in their scope (others answer 404); node keys can only connect and report benchmarks.',
       'Per-key rate limits and daily quotas; revoking a node key disconnects it immediately.',
+      'Signed revocation lists withdraw a package, a recipe or a publisher key from every node at once (since node-v0.3.2).',
     ],
   },
   {

@@ -17,8 +17,9 @@ now, and a few identifiers keep the `aigw` prefix. It has three parts:
   node. It runs no models itself. Today the hub is a single Go binary in Docker.
 - **Nodes** are devices that run models. A node dials **out** to the hub over one WebSocket, announces its models and
   hardware, takes jobs, and benchmarks itself. Nodes open no inbound port, so they work behind NAT and on mobile data.
-  Today: Android phones (LiteRT 2, GPU/NPU/CPU), Android TVs (LiteRT 1.4 + NNAPI on the NPU) and Linux machines
-  (amd64/arm64, TensorFlow Lite + XNNPACK on the CPU).
+  Today: Android phones (LiteRT 2, GPU/NPU/CPU; chat models with llama.cpp on the CPU), Android TVs (LiteRT 1.4 +
+  NNAPI on the NPU), Linux machines (amd64/arm64, TensorFlow Lite + XNNPACK on the CPU, chat with llama.cpp) and Macs
+  (the same node, built from source, chat with llama.cpp on Apple Silicon).
 - **The compatibility registry** records which model runs on which device and accelerator, how fast, and with which
   tweak, or why it fails. Nodes fill it automatically; the router and the public [registry page](/registry/) use it.
 

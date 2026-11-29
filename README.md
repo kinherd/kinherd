@@ -561,7 +561,11 @@ listener's key and certificate) and `direct-usage.json` (direct usage not yet re
 ## Build variants
 
 The `runtime` flavor dimension picks the inference runtime. Both flavors share all core code, keep the applicationId
-`dev.kinherd.app` (install one per device) and ship armeabi-v7a + arm64-v8a native libraries.
+`dev.kinherd.app` (install one per device) and ship armeabi-v7a + arm64-v8a native libraries. Debug builds are
+`dev.kinherd.app.debug` (own data and USE_GATEWAY permission), so a debug APK installs next to the release app; the
+client library binds the release app only. adb commands for a debug build use that id and full class names, e.g.
+`am start -n dev.kinherd.app.debug/dev.kinherd.app.MainActivity` and `/sdcard/Android/data/dev.kinherd.app.debug/files/`
+(`-PdebugSameAppId=true` builds a debug APK that keeps `dev.kinherd.app`).
 
 | Flavor | For | Runtime | Accelerators | Build | APK |
 |---|---|---|---|---|---|

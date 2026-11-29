@@ -23,10 +23,10 @@ import java.nio.file.Files;
  * Debug builds only (src/debug): measures direct vs relay from this device with the real {@link GatewayClient}.
  *
  * <pre>
- * adb shell am start -n dev.kinherd.app/.debug.RouteBenchActivity --es model efficientnet-lite4-int8 --ei n 20 \
+ * adb shell am start -n dev.kinherd.app.debug/dev.kinherd.app.debug.RouteBenchActivity --es model efficientnet-lite4-int8 --ei n 20 \
  *     --es path auto|direct|relay --es key &lt;client API key&gt; [--es hub https://&lt;hub&gt;] [--es image /sdcard/x.jpg]
  *     [--es routing cheapest|fastest|balanced] [--ef maxPrice 0.02]
- * adb logcat -s aigw-bench ; adb pull /sdcard/Android/data/dev.kinherd.app/files/route-bench.json
+ * adb logcat -s aigw-bench ; adb pull /sdcard/Android/data/dev.kinherd.app.debug/files/route-bench.json
  * </pre>
  *
  * The key may instead be pushed to {@code files/bench.key}; the hub defaults to the paired hub from gateway.conf.
@@ -35,6 +35,9 @@ import java.nio.file.Files;
  * so a failure is recorded as an error. The image defaults to a synthetic 640×480 gradient. Direct requests also
  * record {@code routeMs} (hub route call; 0 with a cached multi-use ticket) and {@code callMs} (the node call), and the
  * summary their p50s next to {@code serverP50} (the gateway's own ms).
+ * Debug builds are {@code dev.kinherd.app.debug} (next to the release app), and the client library's IPC binds the release
+ * app {@code dev.kinherd.app}, which only takes callers with its signer: from a normal debug build {@code auto} goes
+ * direct/relay. To bench IPC, build with {@code -PdebugSameAppId=true} (debug keeps {@code dev.kinherd.app}).
  * Guarded by the DUMP permission: only adb can start it.
  */
 public final class RouteBenchActivity extends Activity {

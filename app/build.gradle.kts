@@ -83,7 +83,7 @@ android {
         versionName = (project.findProperty("aigwVersionName") as String?) ?: "0.2"
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") } // the TV is 32-bit only; the phone is arm64
     }
-    // One runtime per APK; both keep applicationId dev.kinherd.app (a device installs one flavor).
+    // One runtime per APK; both keep applicationId dev.kinherd.app (a device installs one flavor; debug builds: .debug).
     flavorDimensions += "runtime"
     productFlavors {
         create("litert2") { // phone: CompiledModel GPU/NPU + CPU Interpreter, and the llama.cpp chat runtime (arm64 only)
@@ -125,6 +125,10 @@ android {
         // Debug-only UI preview: `gradle -PuiPreview=true assembleLitert2Debug` builds an APK whose MainActivity cycles
         // through every screen with fake state (for screenshots without unpairing a device). Never set in release.
         getByName("debug") {
+            // dev.kinherd.app.debug: a debug build installs next to the release app instead of replacing it (other signer,
+            // own data, own permission ${applicationId}.permission.USE_GATEWAY). Release builds keep dev.kinherd.app.
+            // -PdebugSameAppId=true keeps dev.kinherd.app (replaces the release app): for the route bench's IPC path.
+            if (project.findProperty("debugSameAppId") != "true") applicationIdSuffix = ".debug"
             buildConfigField("boolean", "UI_PREVIEW", (project.findProperty("uiPreview") == "true").toString())
             // -PuiPreviewFontScale=1.3: the preview tour at a large font scale, without changing the device's settings
             buildConfigField("float", "UI_PREVIEW_FONT_SCALE", "${(project.findProperty("uiPreviewFontScale") as String?)?.toFloatOrNull() ?: 0f}f")

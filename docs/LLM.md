@@ -695,7 +695,7 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
 - **On-device endpoint** (for `kinherd-node gates` and local tests). OpenAI-style `GET /v1/models` and
   `POST /v1/chat/completions` on **127.0.0.1:8089 only** (`chatEndpointPort`), never on the LAN. Every request needs
   `Authorization: Bearer <token>`: a new random token **every time the endpoint starts**, in the app's private
-  storage, `/data/data/dev.kinherd.app/files/chat-endpoint.token` (mode 0600, compared in constant time), so read it
+  storage, `/data/data/<app id>/files/chat-endpoint.token` (mode 0600, compared in constant time), so read it
   fresh in each session. If the port is taken (another app listens on it) the endpoint does not start, the token
   file is removed and the status screen and log say `chat endpoint: port 8089 in use`: do not send a token there.
   Bodies at most 4 MiB, with a Content-Length; JSON nested at most 32 levels (checked on the parsed document, and
@@ -707,14 +707,17 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   `stream_options.include_usage` asks for it, then `data: [DONE]`; so `gates` measures the decode speed, not the
   whole request. A refusal before the first chunk (busy, still loading, a bad body) is a plain HTTP error; a failure
   after it ends the stream with an error event and no `[DONE]`; a client that disconnects cancels the answer, also before the first chunk (during prefill; a client that half-closes its side after the request counts as disconnected). From a computer with the phone on USB (the token can be read with `run-as` only from a
-  debuggable build, i.e. the debug APK):
+  debuggable build, i.e. the debug APK, app id `dev.kinherd.app.debug`: it installs next to the release app
+  `dev.kinherd.app` with its own data, gateway.conf (`/sdcard/Android/data/dev.kinherd.app.debug/files/`) and
+  packages; while the release app runs, give the debug app another `port` and `chatEndpointPort` in its gateway.conf):
 
   ```sh
-  adb shell run-as dev.kinherd.app cat files/chat-endpoint.token > chat.token
-  adb forward tcp:8089 tcp:8089
-  curl -s -H "Authorization: Bearer $(cat chat.token)" http://127.0.0.1:8089/v1/models
-  kinherd-node gates -url http://127.0.0.1:8089/v1 -key-file chat.token -model gemma-4-e4b-it -ctx 4096 -min-tps 3
-  adb forward --remove tcp:8089
+  adb shell run-as dev.kinherd.app.debug cat files/chat-endpoint.token > chat.token
+  P=8089   # the debug app's chatEndpointPort (another one while the release app's endpoint is on)
+  adb forward tcp:$P tcp:$P
+  curl -s -H "Authorization: Bearer $(cat chat.token)" http://127.0.0.1:$P/v1/models
+  kinherd-node gates -url http://127.0.0.1:$P/v1 -key-file chat.token -model gemma-4-e4b-it -ctx 4096 -min-tps 3
+  adb forward --remove tcp:$P
   ```
 
 ## Without a node at hand

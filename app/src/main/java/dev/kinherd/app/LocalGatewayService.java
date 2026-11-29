@@ -18,13 +18,14 @@ import java.nio.ByteBuffer;
 
 /**
  * Same-device API over Binder ({@link IGatewayService}). Exported, but only apps holding the signature permission
- * {@value #PERMISSION} can bind (enforced by the manifest and again per call); pixels are limited to
+ * {@link #PERMISSION} (dev.kinherd.app.permission.USE_GATEWAY in release builds) can bind (enforced by the manifest
+ * and again per call); pixels are limited to
  * {@value dev.kinherd.app.api.GatewayApi#MAX_LOCAL_SIDE} on each side. It shares the process's single
  * {@link GatewayCore} with {@link GatewayService} through {@link CoreHolder} and works without Wi-Fi: binding starts
  * the core without the HTTPS server. Requests are audited and counted under the calling app's package name.
  */
 public class LocalGatewayService extends Service {
-    public static final String PERMISSION = "dev.kinherd.app.permission.USE_GATEWAY";
+    public static final String PERMISSION = BuildConfig.APPLICATION_ID + ".permission.USE_GATEWAY"; // the manifest's ${applicationId}.permission.USE_GATEWAY
     /** How long a call waits for the core to finish starting (hashing models on first start can take a while). */
     private static final long START_WAIT_MS = 30_000;
     /** True while at least one app is bound, for the status screen. */

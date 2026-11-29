@@ -2,9 +2,10 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
-    <!-- Same-device apps signed with the gateway's key, or with a certificate listed in @array/aigw_known_signers
+    <!-- ${applicationId}.permission.USE_GATEWAY: dev.kinherd.app.permission.USE_GATEWAY in release builds (debug builds:
+         dev.kinherd.app.debug.…, so both can be installed). Same-device apps signed with the gateway's key, or with a certificate listed in @array/aigw_known_signers
          (knownSigner, API 31+; ignored on API 30), may bind LocalGatewayService (see README "Same-device IPC"). -->
-    <permission android:name="dev.kinherd.app.permission.USE_GATEWAY"
+    <permission android:name="${applicationId}.permission.USE_GATEWAY"
         android:protectionLevel="signature|knownSigner"
         android:knownCerts="@array/aigw_known_signers"
         android:label="Use Kinherd on this device"
@@ -41,7 +42,7 @@
                 android:value="Local-network AI inference gateway: serves on-device model results to the owner's home devices" />
         </service>
         <service android:name=".LocalGatewayService" android:exported="true"
-            android:permission="dev.kinherd.app.permission.USE_GATEWAY">
+            android:permission="${applicationId}.permission.USE_GATEWAY">
             <intent-filter><action android:name="dev.kinherd.app.BIND" /></intent-filter>
         </service>
         <!-- The ongoing notification's "Pause serving" action; only our own PendingIntent can reach it. -->

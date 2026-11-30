@@ -3,6 +3,10 @@
 <!-- Debug builds only: the route benchmark (docs/DIRECT.md), guarded by DUMP, which `adb shell` holds and ordinary
      apps cannot get, so only adb can start it; and StrictMode logging. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The micro-OS VM proof of concept (debug.MicroOsVm): development permissions, given only by
+         `adb shell pm grant`; an installed app never gets them. -->
+    <uses-permission android:name="android.permission.MANAGE_VIRTUAL_MACHINE" />
+    <uses-permission android:name="android.permission.USE_CUSTOM_VIRTUAL_MACHINE" />
     <application>
         <activity
             android:name=".debug.RouteBenchActivity"

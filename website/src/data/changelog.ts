@@ -50,6 +50,21 @@ export const AREA_LABEL: Record<Area, string> = {
 
 export const entries: ChangelogEntry[] = [
   {
+    date: '2026-11-30',
+    tag: 'node-v0.3.5',
+    published: false, // tagged; remove once the signed release is on the hub
+    title: 'Sealed chat, faster chat on phones, and the chat engine switch in Settings',
+    areas: ['android', 'node', 'hub', 'security'],
+    items: [
+      'Chat models answer end-to-end sealed requests: the app opens a sealed OpenAI chat request, runs it and seals the answer, so a hosted hub relays chat it cannot read. Answers come in one piece for now; the token counts travel in the clear.',
+      'Settings has a Chat engine switch: the owner turns the on-device chat engine on or off in the app instead of editing gateway.conf. A recipe still cannot turn it on.',
+      'The Linux and macOS node passes chat_template_kwargs.enable_thinking to llama-server, so a client can ask for thinking per request.',
+      'Chat on phones is faster: without a cpuMask the engine times a few thread and CPU choices at load, and again when Android moves the app between CPU sets, and keeps the fastest. On a Pixel 7 Pro serving with the screen off, answers come about twice as fast (4.8 to 9.6 tokens per second) and are the same.',
+      'Sealed chat answers carry the real token counts.',
+      'Hubs can show the operator’s home, privacy and terms links on every account page (accounts.footerLinks).',
+    ],
+  },
+  {
     date: '2026-11-29', // the tag's date: git for-each-ref --format='%(creatordate:short)' refs/tags/node-v0.3.4
     tag: 'node-v0.3.4',
     title: 'LoRA adapters and CPU pinning for chat on the phone',

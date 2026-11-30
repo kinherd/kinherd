@@ -106,6 +106,7 @@ class ChatEngine {
     EngineConfig cfg_;
     std::string kv_type_used_;
     std::vector<int32_t> cached_;       // tokens in the KV cache (sequence 0), for prompt prefix reuse
+    size_t public_cached_ = 0;          // how many of cached_ a shared request left (public): all a shared request may reuse
     std::atomic<int64_t> ticket_{0};        // ticket of the running request
     std::atomic<int64_t> cancel_upto_{0};   // requests with a ticket up to this one are cancelled
     std::mutex run_mu_;                 // one request at a time

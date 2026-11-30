@@ -687,9 +687,10 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
 - **KV cache between requests.** The engine keeps the last prompt in its KV cache and reuses the tokens the next
   prompt starts with. A hub job (it may come from anyone) reuses only the public part of its prompt: the chat
   template's header and the leading system messages, the instruction a service sends with every job. After the answer
-  the cache is cut back to that part, so the next job neither finds nor reuses this job's other messages. A job can
-  still tell whether the previous one had the same system messages (it starts faster). The owner's on-device endpoint
-  reuses the whole previous conversation. `timings.cache_n` is the number of reused tokens, `timings.prompt_n` the
+  the cache is cut back to that part, so the next job neither finds nor reuses this job's other messages, and a hub
+  job reuses only what an earlier hub job left: never the owner's conversation, whatever its own system messages
+  say. A job can still tell whether the previous hub job had the same system messages (it starts faster). The
+  owner's on-device endpoint reuses the whole previous conversation. `timings.cache_n` is the number of reused tokens, `timings.prompt_n` the
   ones read. Each model has its own engine and cache, so a model change starts empty.
 - **Requests.** Only `messages`, `tools`, `tool_choice`, `parallel_tool_calls`, sampling (`temperature`, `top_p`,
   `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`, `repeat_penalty`, `seed`), `stop`,

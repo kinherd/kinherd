@@ -210,11 +210,19 @@ public class LlamaEngineSmokeTest {
             JSONObject d = new JSONObject(e.complete(q1, null, false));
             assertEquals(d.getJSONObject("usage").getInt("prompt_tokens") - 1, d.getJSONObject("timings").getInt("cache_n"));
             assertEquals(fresh1, text(d.toString()));
-            // and a hub job after it finds only the public prefix of the owner's request
-            JSONObject f = new JSONObject(e.complete(q1, null, true));
-            assertEquals(pub, f.getJSONObject("timings").getInt("cache_n"));
-            assertEquals(d.getJSONObject("usage").getInt("prompt_tokens") - f.getJSONObject("timings").getInt("cache_n"),
-                    f.getJSONObject("timings").getInt("prompt_n"));
+            // a hub job after the owner's request reuses nothing of the owner's messages, even with the owner's text as
+            // its own system message: only the prefix an earlier hub job left
+            String probe = ask(SYS + " FACTS: a cat sat on a red mat. QUESTION: what sat on the mat?", "x");
+            JSONObject f = new JSONObject(e.complete(probe, null, true));
+            assertTrue("nothing of the owner's conversation: " + f, f.getJSONObject("timings").getInt("cache_n") <= pub);
+            // with only owner requests before it, a hub job reuses nothing at all
+            try (LlamaEngine o = open()) {
+                o.complete(q1, null, false);
+                assertEquals(0, new JSONObject(o.complete(probe, null, true)).getJSONObject("timings").getInt("cache_n"));
+            }
+            assertEquals(fresh1, text(e.complete(q1, null, true)));
+            // and after hub jobs again, the next one finds the public prefix
+            assertEquals(pub, new JSONObject(e.complete(q2, null, true)).getJSONObject("timings").getInt("cache_n"));
         }
     }
 

@@ -604,14 +604,20 @@ std::string ChatEngine::complete(const std::string & request_json, const ChunkSi
 
     // ---- prompt ----
     // a shared request reuses and leaves behind only the public part of its prompt (see complete() in the header)
+    // It may reuse only cached tokens that a shared request left (never the owner's conversation, whatever its own
+    // system messages say), and of those only its own public part.
     const size_t reusable = shared ? public_prefix(tmpls_, vocab, inputs, prompt) : prompt.size();
+    size_t reused = 0;
     struct Trim {
-        ChatEngine * e; size_t n; bool on;
-        ~Trim() { if (on) e->keep_only(n); }
-    } trim{this, reusable, shared};
+        ChatEngine * e; size_t n; bool shared; const size_t & reused;
+        ~Trim() {
+            if (shared) { e->keep_only(n); e->public_cached_ = e->cached_.size(); }
+            else e->public_cached_ = std::min({e->public_cached_, reused, e->cached_.size()}); // the rest is the owner's
+        }
+    } trim{this, reusable, shared, reused};
     llama_perf_context_reset(ctx_);
     const auto t_prompt = std::chrono::steady_clock::now();
-    const size_t reused = prefill(prompt, reusable);
+    reused = prefill(prompt, shared ? std::min({reusable, public_cached_, cached_.size()}) : prompt.size());
     const int n_prompt_decoded = (int) (prompt.size() - reused);
     const auto t_gen = std::chrono::steady_clock::now();
     if (sink) chunk(json{{"role", "assistant"}, {"content", nullptr}}, nullptr);

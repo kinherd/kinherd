@@ -35,6 +35,8 @@ public final class ChatHost implements ChatModels {
         String complete(String body, LlamaEngine.ChunkSink sink) throws LlamaException;
         void cancel();
         void close();
+        /** The engine's facts (JSON), or null when it has none. */
+        default String info() { return null; }
     }
 
     interface Opener { Engine open(ModelPackage pkg, LlamaEngine.Config cfg) throws LlamaException; }
@@ -68,6 +70,7 @@ public final class ChatHost implements ChatModels {
                 @Override public String complete(String body, LlamaEngine.ChunkSink sink) throws LlamaException { return e.complete(body, sink); }
                 @Override public void cancel() { e.cancel(); }
                 @Override public void close() { e.close(); }
+                @Override public String info() { try { return e.info(); } catch (LlamaException x) { return null; } }
             };
         });
         h.load();
@@ -116,13 +119,25 @@ public final class ChatHost implements ChatModels {
                 if (closed) { e.close(); return; }
                 s.engine = e;
                 s.state = "loaded";
-                log.line("chat model " + s.pkg.id() + " loaded in " + (System.currentTimeMillis() - t0) + " ms (llama.cpp, ctx " + s.cfg.contextSize + ")");
+                log.line("chat model " + s.pkg.id() + " loaded in " + (System.currentTimeMillis() - t0) + " ms (llama.cpp, ctx " + s.cfg.contextSize + threadsNote(e) + ")");
             } catch (LlamaException | RuntimeException e) {
                 s.state = "failed";
                 s.error = e.getMessage();
                 log.line("chat model " + s.pkg.id() + " failed to load: " + e.getMessage());
             }
         });
+    }
+
+    /** ", 2 threads on 6-7 (tuned, CPUs 0-7)": the start-up tuner's choice from the engine's info, or "". */
+    static String threadsNote(Engine e) {
+        try {
+            String i = e.info();
+            if (i == null) return "";
+            org.json.JSONObject t = new org.json.JSONObject(i).optJSONObject("tune");
+            return t == null ? "" : ", " + t.optString("chosen") + " (tuned, CPUs " + t.optString("allowedCpus") + ")";
+        } catch (org.json.JSONException | RuntimeException x) {
+            return "";
+        }
     }
 
     /** Waits until every engine has loaded or failed (tests). */

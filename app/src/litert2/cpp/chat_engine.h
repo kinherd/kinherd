@@ -40,6 +40,7 @@ struct EngineConfig {
     int n_gpu_layers = 0;      // layers offloaded to the GPU; > 0 needs a build with a GPU backend (-PllamaVulkan=true)
     std::string lora_path;     // LoRA adapter GGUF (already checked against its pin by the caller); empty: none
     float lora_scale = 1.0f;   // its scale, 0.01..2
+    bool tune = false;         // without cpu_mask: time a few thread / CPU choices at load and keep the fastest
 };
 
 /** Parses a CPU mask ("4-7", "6,7", "0-1,4-7": CPUs 0..63, ascending) into its CPUs. Throws EngineError. */
@@ -80,12 +81,15 @@ class ChatEngine {
   private:
     ChatEngine() = default;
     void prefill(const std::vector<int32_t> & tokens);
+    void tune();
 
     llama_model * model_ = nullptr;
     llama_context * ctx_ = nullptr;
     llama_adapter_lora * lora_ = nullptr; // freed with the model
     ggml_threadpool * pool_ = nullptr;    // with a cpu mask: the threads pinned to it (freed after the context)
     std::vector<int> mask_;               // the mask's CPUs, sorted; empty: none
+    int threads_ = 0;                     // decode and prompt threads in use (the configured ones, or the tuner's)
+    std::string tune_;                    // the tuner's report (JSON object text), empty when it did not run
     common_chat_templates * tmpls_ = nullptr;
     EngineConfig cfg_;
     std::string kv_type_used_;

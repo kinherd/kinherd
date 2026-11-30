@@ -42,7 +42,7 @@ public class ChatHostTest {
      * A fake engine: records requests; with a sink streams {@link #CHUNKS} (the first before {@code gate}, the rest
      * after); blocks while {@code gate} is closed; cancel (or a sink that says stop) ends it with 499.
      */
-    static final class FakeEngine implements ChatHost.Engine {
+    static class FakeEngine implements ChatHost.Engine {
         final List<String> requests = Collections.synchronizedList(new ArrayList<>());
         volatile CountDownLatch gate, started = new CountDownLatch(1);
         /** When set: the engine waits on it (or a cancel) before its first chunk, as in a long prefill. */
@@ -270,5 +270,15 @@ public class ChatHostTest {
         assertEquals(12.5, ChatRequest.decodeSpeed(ANSWER, Double.NaN), 1e-9);
         assertEquals(3.0, ChatRequest.decodeSpeed("{\"timings\":{\"predicted_n\":0,\"predicted_per_second\":0}}", 3.0), 1e-9);
         assertEquals(3.0, ChatRequest.decodeSpeed("not json", 3.0), 1e-9);
+    }
+
+    @Test public void theLoadLineNamesTheTunersChoice() {
+        ChatHost.Engine tuned = new FakeEngine() {
+            @Override public String info() { return "{\"threads\":2,\"tune\":{\"allowedCpus\":\"0-7\",\"chosen\":\"2 threads on 6-7\"}}"; }
+        };
+        assertEquals(", 2 threads on 6-7 (tuned, CPUs 0-7)", ChatHost.threadsNote(tuned));
+        assertEquals("", ChatHost.threadsNote(new FakeEngine()));
+        ChatHost.Engine broken = new FakeEngine() { @Override public String info() { return "not json"; } };
+        assertEquals("", ChatHost.threadsNote(broken));
     }
 }

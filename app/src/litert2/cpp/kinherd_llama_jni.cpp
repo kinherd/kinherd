@@ -102,6 +102,7 @@ JNIEXPORT jlong JNICALL Java_dev_kinherd_app_llm_LlamaEngine_nativeLoad(JNIEnv *
     cfg.kv_type = str(env, kv_type);
     cfg.max_tokens = max_tokens;
     cfg.cpu_mask = str(env, cpu_mask); // null: ""
+    cfg.tune = cfg.cpu_mask.empty();   // no package mask: the start-up tuner picks the threads and CPUs
     cfg.n_gpu_layers = gpu_layers;
     if (lora_path) { cfg.lora_path = str(env, lora_path); cfg.lora_scale = lora_scale; }
     try {

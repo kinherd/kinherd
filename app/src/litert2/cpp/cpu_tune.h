@@ -44,8 +44,9 @@ inline std::string variant_name(const TuneVariant & v) {
 /**
  * The variants for the CPUs this process may use (its cpuset: on a Pixel 7 Pro 0-7 for the app on screen, 0-5 for a
  * foreground service). First the configured thread count without pinning (what the engine did before the tuner),
- * then, when the CPUs have different clocks, all CPUs above the slowest cluster ("big") and the fastest cluster alone
- * ("prime"), one thread per CPU; with one clock, one thread per CPU (at most 8). Duplicates are dropped.
+ * then, when the CPUs have different clocks, all CPUs above the slowest cluster ("big"), the fastest cluster alone
+ * ("prime") and every allowed CPU ("all"), one thread per CPU; with one clock, one thread per CPU (at most 8).
+ * Duplicates are dropped.
  */
 inline std::vector<TuneVariant> tune_variants(std::vector<CpuFreq> cpus, int configured_threads) {
     std::vector<TuneVariant> out{{configured_threads, {}}};
@@ -68,6 +69,11 @@ inline std::vector<TuneVariant> tune_variants(std::vector<CpuFreq> cpus, int con
         }
         add(big);
         if (prime.size() < big.size()) add(prime);
+        // every allowed CPU, the slow cluster too: for prompt batches ggml hands matmul chunks out dynamically, so
+        // slow cores add throughput there (single-token decode waits for them, so the decode choice rarely keeps it)
+        std::vector<int> all;
+        for (const auto & c : cpus) all.push_back(c.cpu);
+        if (all.size() > big.size()) add(all);
     } else {
         std::vector<int> all;
         for (const auto & c : cpus) all.push_back(c.cpu);

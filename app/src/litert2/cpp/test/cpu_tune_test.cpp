@@ -23,17 +23,19 @@ int main() {
     CHECK(cpu_list({0, 1, 2, 3, 6, 7}) == "0-3,6-7");
     CHECK(cpu_list({2, 5}) == "2,5");
 
-    { // on screen (top-app, CPUs 0-7): configured, the big cores, the X1s
+    { // on screen (top-app, CPUs 0-7): configured, the big cores, the X1s, all
         auto v = tune_variants(pixel7pro(7), 4);
-        CHECK(v.size() == 3);
+        CHECK(v.size() == 4);
         CHECK(variant_name(v[0]) == "4 threads");
         CHECK(variant_name(v[1]) == "4 threads on 4-7");
         CHECK(variant_name(v[2]) == "2 threads on 6-7");
+        CHECK(variant_name(v[3]) == "8 threads on 0-7");
     }
     { // a foreground service (CPUs 0-5): the A78s are the big ones and the fastest at once
         auto v = tune_variants(pixel7pro(5), 4);
-        CHECK(v.size() == 2);
+        CHECK(v.size() == 3);
         CHECK(variant_name(v[1]) == "2 threads on 4-5");
+        CHECK(variant_name(v[2]) == "6 threads on 0-5"); // the A55s too: prompt batches
     }
     { // unknown clocks or one cluster: one thread per CPU, unless that is the configured count
         std::vector<CpuFreq> same{{0, 0}, {1, 0}, {2, 0}, {3, 0}};

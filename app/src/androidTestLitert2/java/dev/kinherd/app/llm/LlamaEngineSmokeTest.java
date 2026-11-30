@@ -176,6 +176,62 @@ public class LlamaEngineSmokeTest {
         return ChatRequest.engineBody(req, "stories260k", 64);
     }
 
+    static String ask(String system, String user) throws Exception {
+        JSONArray msgs = new JSONArray();
+        if (system != null) msgs.put(new JSONObject().put("role", "system").put("content", system));
+        msgs.put(new JSONObject().put("role", "user").put("content", user));
+        byte[] req = new JSONObject().put("model", "x").put("max_tokens", 12).put("temperature", 0).put("seed", 1).put("messages", msgs)
+                .toString().getBytes(StandardCharsets.UTF_8);
+        return ChatRequest.engineBody(req, "stories260k", 64);
+    }
+
+    static final String SYS = "You are a storyteller. Answer from the facts in the user's message only, in plain words.";
+
+    @Test public void sharedRequestsReuseOnlyThePublicPrefix() throws Exception {
+        String q1 = ask(SYS, "FACTS: a cat sat on a red mat. QUESTION: what sat on the mat?");
+        String q2 = ask(SYS, "FACTS: a dog ran to the big tree. QUESTION: where did the dog run?");
+        String fresh1, fresh2;
+        try (LlamaEngine e = open()) { fresh1 = text(e.complete(q1, null, true)); }
+        try (LlamaEngine e = open()) { fresh2 = text(e.complete(q2, null, true)); }
+        try (LlamaEngine e = open()) {
+            JSONObject a = new JSONObject(e.complete(q1, null, true)).getJSONObject("timings");
+            assertEquals("nothing cached at first", 0, a.getInt("cache_n"));
+            JSONObject b = new JSONObject(e.complete(q2, null, true));
+            int pub = b.getJSONObject("timings").getInt("cache_n");
+            assertTrue("the next job reuses the instruction prefix: " + b, pub > 10);
+            assertTrue("but not past it", pub < b.getJSONObject("usage").getInt("prompt_tokens") - 20);
+            assertEquals("greedy answers do not depend on the cache", fresh2, text(b.toString()));
+            // the very same job again: still only the public prefix (its facts and question were not kept)
+            JSONObject c = new JSONObject(e.complete(q2, null, true));
+            assertEquals(pub, c.getJSONObject("timings").getInt("cache_n"));
+            assertEquals(fresh2, text(c.toString()));
+            // the owner's endpoint keeps the whole conversation: the same request again reuses all but the last token
+            e.complete(q1, null, false);
+            JSONObject d = new JSONObject(e.complete(q1, null, false));
+            assertEquals(d.getJSONObject("usage").getInt("prompt_tokens") - 1, d.getJSONObject("timings").getInt("cache_n"));
+            assertEquals(fresh1, text(d.toString()));
+            // and a hub job after it finds only the public prefix of the owner's request
+            JSONObject f = new JSONObject(e.complete(q1, null, true));
+            assertEquals(pub, f.getJSONObject("timings").getInt("cache_n"));
+            assertEquals(d.getJSONObject("usage").getInt("prompt_tokens") - f.getJSONObject("timings").getInt("cache_n"),
+                    f.getJSONObject("timings").getInt("prompt_n"));
+        }
+    }
+
+    @Test public void withoutASystemMessageOnlyTheTemplateHeaderIsShared() throws Exception {
+        try (LlamaEngine e = open()) {
+            e.complete(ask(null, "a cat sat on a red mat"), null, true);
+            int other = new JSONObject(e.complete(ask(null, "the dog ran home"), null, true)).getJSONObject("timings").getInt("cache_n");
+            JSONObject same = new JSONObject(e.complete(ask(null, "the dog ran home"), null, true));
+            assertEquals("the same user text again reuses no more than another one: " + same, other, same.getJSONObject("timings").getInt("cache_n"));
+            assertTrue(other < same.getJSONObject("usage").getInt("prompt_tokens") - 5);
+        }
+    }
+
+    static String text(String completion) throws Exception {
+        return new JSONObject(completion).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content");
+    }
+
     @Test public void deviceAndLibrary() throws Exception {
         assertTrue("emulator/device must have arm64 dotprod + fp16", LlamaEngine.deviceSupported());
         String v = LlamaEngine.version();

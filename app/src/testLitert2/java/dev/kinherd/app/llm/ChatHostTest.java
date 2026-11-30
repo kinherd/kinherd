@@ -48,8 +48,10 @@ public class ChatHostTest {
         /** When set: the engine waits on it (or a cancel) before its first chunk, as in a long prefill. */
         volatile CountDownLatch prefill;
         volatile boolean cancelled, closed;
-        @Override public String complete(String body, LlamaEngine.ChunkSink sink) throws LlamaException {
+        final List<Boolean> shared = Collections.synchronizedList(new ArrayList<>());
+        @Override public String complete(String body, LlamaEngine.ChunkSink sink, boolean shared) throws LlamaException {
             requests.add(body);
+            this.shared.add(shared);
             CountDownLatch pf = prefill;
             if (pf != null) {
                 started.countDown();
@@ -105,6 +107,14 @@ public class ChatHostTest {
         assertEquals("chat", m.getString("task"));
         assertEquals("loaded", m.getString("state"));
         assertEquals("llama.cpp-cpu", m.getString("backend"));
+    }
+
+    @Test public void hubJobsAreSharedTheOwnersEndpointIsNot() throws Exception {
+        // a hub job may come from anyone: the engine keeps only the public prompt prefix; the endpoint is the owner's
+        host(2, 60, (p, c) -> engine);
+        assertEquals(200, host.run("gemma-4-e4b-it", HI).status);
+        assertEquals(200, host.run("gemma-4-e4b-it", HI, false, null).status);
+        assertEquals(java.util.Arrays.asList(true, false), engine.shared);
     }
 
     @Test public void theAdapterComesFromThePackage() throws Exception {

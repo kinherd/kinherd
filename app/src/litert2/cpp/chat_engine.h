@@ -62,8 +62,13 @@ class ChatEngine {
      * Runs one OpenAI chat completion request, {@code ticket} being the caller's increasing request number (the body the hub relays: no stream fields). With a sink the answer
      * also goes out as chunks while it is generated. Returns the chat.completion object as JSON text. Throws
      * EngineError (status 400 for a bad request, 499 when cancelled, 500 for an engine failure).
+     *
+     * {@code shared}: the request comes from someone other than the owner (a hub job). Then the KV cache is reused
+     * only for the public part of the prompt (the chat template's header and the leading system messages), and
+     * after the answer the cache is cut back to that part, so no later request finds or reuses this one's messages.
+     * The owner's own requests (the on-device endpoint) reuse the whole previous conversation.
      */
-    std::string complete(const std::string & request_json, const ChunkSink * sink, int64_t ticket);
+    std::string complete(const std::string & request_json, const ChunkSink * sink, int64_t ticket, bool shared = true);
 
     /**
      * Cancels every request whose ticket is at most {@code upto} (from any thread), also one that has not reached
@@ -80,7 +85,10 @@ class ChatEngine {
 
   private:
     ChatEngine() = default;
-    void prefill(const std::vector<int32_t> & tokens);
+    /** Puts tokens in the KV cache, reusing at most max_keep of the cached ones; returns how many were reused. */
+    size_t prefill(const std::vector<int32_t> & tokens, size_t max_keep);
+    /** Cuts the KV cache back to its first n tokens. */
+    void keep_only(size_t n);
     void tune();
 
     llama_model * model_ = nullptr;

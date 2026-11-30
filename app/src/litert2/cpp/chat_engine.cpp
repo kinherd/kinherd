@@ -189,6 +189,38 @@ ggml_threadpool * pinned_pool(int n, const std::vector<int> & cpus) {
 
 bool abort_cb(void * data) { return static_cast<const ChatEngine *>(data)->cancelled(); }
 
+/**
+ * How many leading tokens of prompt are public: the chat template's header and the leading system messages (the
+ * instruction a service sends with every job), up to where the first other message starts. The template is rendered
+ * twice with two different stand-in user messages; the tokens both share with the prompt cannot come from anything
+ * after the system messages. 0 when the template cannot be rendered that way.
+ */
+size_t public_prefix(const common_chat_templates * tmpls, const llama_vocab * vocab, const common_chat_templates_inputs & in,
+                     const std::vector<int32_t> & prompt) {
+    try {
+        common_chat_templates_inputs base = in;
+        base.messages.clear();
+        for (const auto & m : in.messages) {
+            if (m.role != "system") break;
+            base.messages.push_back(m);
+        }
+        auto render = [&](const char * text) {
+            common_chat_templates_inputs x = base;
+            common_chat_msg u;
+            u.role = "user";
+            u.content = text;
+            x.messages.push_back(u);
+            return common_tokenize(vocab, common_chat_session(tmpls, vocab, x).prompt().str(), true, true);
+        };
+        const std::vector<int32_t> a = render("A"), b = render("B");
+        size_t n = 0;
+        while (n < a.size() && n < b.size() && n < prompt.size() && a[n] == b[n] && a[n] == prompt[n]) n++;
+        return n;
+    } catch (const std::exception &) {
+        return 0;
+    }
+}
+
 } // namespace
 
 std::unique_ptr<ChatEngine> ChatEngine::load(const std::string & path, const EngineConfig & cfg) {
@@ -416,11 +448,11 @@ void ChatEngine::tune() {
     tune_ = rep.dump();
 }
 
-void ChatEngine::prefill(const std::vector<int32_t> & tokens) {
+size_t ChatEngine::prefill(const std::vector<int32_t> & tokens, size_t max_keep) {
     auto * mem = llama_get_memory(ctx_);
     // reuse the cached prefix; the last prompt token is always decoded again (its logits start the answer)
     size_t keep = 0;
-    while (keep < cached_.size() && keep < tokens.size() && cached_[keep] == tokens[keep]) keep++;
+    while (keep < max_keep && keep < cached_.size() && keep < tokens.size() && cached_[keep] == tokens[keep]) keep++;
     if (keep >= tokens.size()) keep = tokens.size() - 1;
     if (keep == 0 || !llama_memory_seq_rm(mem, 0, (llama_pos) keep, -1)) {
         llama_memory_clear(mem, true);
@@ -439,9 +471,22 @@ void ChatEngine::prefill(const std::vector<int32_t> & tokens) {
         }
         cached_.insert(cached_.end(), tokens.begin() + (long) i, tokens.begin() + (long) (i + n));
     }
+    return keep;
 }
 
-std::string ChatEngine::complete(const std::string & request_json, const ChunkSink * sink, int64_t ticket) {
+void ChatEngine::keep_only(size_t n) {
+    auto * mem = llama_get_memory(ctx_);
+    n = std::min(n, cached_.size());
+    if (n == cached_.size()) return;
+    if (n == 0 || !llama_memory_seq_rm(mem, 0, (llama_pos) n, -1)) {
+        llama_memory_clear(mem, true);
+        cached_.clear();
+    } else {
+        cached_.resize(n);
+    }
+}
+
+std::string ChatEngine::complete(const std::string & request_json, const ChunkSink * sink, int64_t ticket, bool shared) {
     std::lock_guard<std::mutex> lock(run_mu_);
     // the app moved between CPU sets (Android: foreground service 0-5 <-> on screen 0-7): time the choices again first
     if (tuning_ && allowed_cpu_ids() != tuned_for_) tune();
@@ -558,9 +603,16 @@ std::string ChatEngine::complete(const std::string & request_json, const ChunkSi
     };
 
     // ---- prompt ----
+    // a shared request reuses and leaves behind only the public part of its prompt (see complete() in the header)
+    const size_t reusable = shared ? public_prefix(tmpls_, vocab, inputs, prompt) : prompt.size();
+    struct Trim {
+        ChatEngine * e; size_t n; bool on;
+        ~Trim() { if (on) e->keep_only(n); }
+    } trim{this, reusable, shared};
     llama_perf_context_reset(ctx_);
     const auto t_prompt = std::chrono::steady_clock::now();
-    prefill(prompt);
+    const size_t reused = prefill(prompt, reusable);
+    const int n_prompt_decoded = (int) (prompt.size() - reused);
     const auto t_gen = std::chrono::steady_clock::now();
     if (sink) chunk(json{{"role", "assistant"}, {"content", nullptr}}, nullptr);
 
@@ -647,10 +699,9 @@ std::string ChatEngine::complete(const std::string & request_json, const ChunkSi
     out["model"] = model_name;
     out["choices"] = json::array({json{{"index", 0}, {"message", message}, {"finish_reason", finish}}});
     out["usage"] = json{{"prompt_tokens", n_prompt_eval}, {"completion_tokens", n_gen}, {"total_tokens", n_prompt_eval + n_gen}};
-    llama_perf_context_data perf = llama_perf_context(ctx_);
     out["timings"] = json{
-        {"prompt_n", perf.n_p_eval}, {"prompt_ms", prompt_ms},
-        {"prompt_per_second", prompt_ms > 0 ? perf.n_p_eval * 1000.0 / prompt_ms : 0.0},
+        {"cache_n", (int) reused}, {"prompt_n", n_prompt_decoded}, {"prompt_ms", prompt_ms},
+        {"prompt_per_second", prompt_ms > 0 ? n_prompt_decoded * 1000.0 / prompt_ms : 0.0},
         {"predicted_n", n_gen}, {"predicted_ms", gen_ms},
         {"predicted_per_second", gen_ms > 0 ? n_gen * 1000.0 / gen_ms : 0.0},
         {"total_ms", ms(t_start, t_end)}};

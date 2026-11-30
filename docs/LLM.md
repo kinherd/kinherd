@@ -675,14 +675,22 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   the engine's info.
 - **Thread tuner.** Without `cpuMask` the engine times a few thread and CPU choices (a 32-token prompt batch and six
   single-token steps each, two rounds in alternating order, about 5-10 s on a phone): `threads` unpinned (the earlier
-  behaviour), one thread per CPU above the slowest cluster, and the fastest cluster alone, all within the CPUs the app
-  may use. It keeps the fastest for decode and, on its own, for prompt batches; each must be 3% faster than plain
+  behaviour), one thread per CPU above the slowest cluster, the fastest cluster alone, and every allowed CPU (for
+  prompt batches the slow cores add throughput), all within the CPUs the app may use. It keeps the fastest for decode
+  and, on its own, for prompt batches; each must be 3% faster than plain
   `threads`, or plain `threads` stays. Android gives a foreground service a smaller CPU set than the app on screen
   (Tensor G2: CPUs 0-5, without the two X1 cores 6-7, against 0-7 on screen), so the engine times them at load and
   again before the first request after the set changed. Only thread counts and CPUs change, never the arithmetic, so
   answers are the same. The choice is in the engine's info (`tune`, `threads`, `promptThreads`) and in the app log
   line "chat model … loaded". A package with `cpuMask` is never tuned. Measured on a Pixel 7 Pro serving with the
   screen off: 4.8 -> 9.6 tok/s decode (E2B Q4_0), the same answers.
+- **KV cache between requests.** The engine keeps the last prompt in its KV cache and reuses the tokens the next
+  prompt starts with. A hub job (it may come from anyone) reuses only the public part of its prompt: the chat
+  template's header and the leading system messages, the instruction a service sends with every job. After the answer
+  the cache is cut back to that part, so the next job neither finds nor reuses this job's other messages. A job can
+  still tell whether the previous one had the same system messages (it starts faster). The owner's on-device endpoint
+  reuses the whole previous conversation. `timings.cache_n` is the number of reused tokens, `timings.prompt_n` the
+  ones read. Each model has its own engine and cache, so a model change starts empty.
 - **Requests.** Only `messages`, `tools`, `tool_choice`, `parallel_tool_calls`, sampling (`temperature`, `top_p`,
   `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`, `repeat_penalty`, `seed`), `stop`,
   `response_format`, `reasoning_effort`, `chat_template_kwargs.enable_thinking` and `max_tokens` /

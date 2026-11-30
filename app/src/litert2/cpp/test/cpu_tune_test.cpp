@@ -45,12 +45,16 @@ int main() {
         for (int c = 0; c < 12; c++) many.push_back({c, 3000000});
         CHECK(tune_variants(many, 4).back().threads == 8);
     }
-    { // pick: the fastest only when >= 3% better than the configured one
-        TuneSample base{10, 100}, a_bit{10, 98}, much{10, 80};
-        CHECK(tune_pick({{base, base}, {a_bit, a_bit}}) == 0);
-        CHECK(tune_pick({{base, base}, {much, much}, {a_bit}}) == 1);
-        CHECK(tune_pick({{base}, {}, {much}}) == 2);   // a variant that was not measured is skipped
-        CHECK(tune_pick({{}, {much}}) == 0);           // no baseline sample: keep the configured threads
+    { // pick per phase: the fastest only when >= 3% better than the configured one
+        TuneSample base{10, 100}, a_bit{10, 98}, much{10, 80}, fast_prompt{5, 120};
+        const auto D = &TuneSample::decode_ms, P = &TuneSample::prefill_ms;
+        CHECK(tune_pick({{base, base}, {a_bit, a_bit}}, D) == 0);
+        CHECK(tune_pick({{base, base}, {much, much}, {a_bit}}, D) == 1);
+        CHECK(tune_pick({{base}, {}, {much}}, D) == 2);   // a variant that was not measured is skipped
+        CHECK(tune_pick({{}, {much}}, D) == 0);           // no baseline sample: keep the configured threads
+        // decode and prompt can pick different variants (2 fast cores decode, more cores read the prompt)
+        CHECK(tune_pick({{base}, {much}, {fast_prompt}}, D) == 1);
+        CHECK(tune_pick({{base}, {much}, {fast_prompt}}, P) == 2);
     }
     if (fails) return 1;
     std::puts("cpu_tune_test: all passed");

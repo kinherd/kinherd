@@ -82,14 +82,12 @@ struct TuneSample {
     double decode_ms = 0;  // per generated token (median of the round's single-token steps)
 };
 
-/** The reference request the variants are scored on: a 300-token prompt and a 256-token answer. */
-inline double tune_score(const TuneSample & s) { return 300.0 * s.prefill_ms + 256.0 * s.decode_ms; }
-
 /**
- * Index of the variant to keep, from each variant's samples (one per round; a variant with none was not measured):
- * the lowest median score, but the first variant (the configured one) unless the winner is at least 3% faster.
+ * Index of the variant to keep for one phase (decode: &TuneSample::decode_ms, prompt: &TuneSample::prefill_ms), from
+ * each variant's samples (one per round; a variant with none was not measured): the lowest median, but the first
+ * variant (the configured one) unless the winner is at least 3% faster.
  */
-inline size_t tune_pick(const std::vector<std::vector<TuneSample>> & samples) {
+inline size_t tune_pick(const std::vector<std::vector<TuneSample>> & samples, double TuneSample::*phase) {
     auto median = [](std::vector<double> v) {
         std::sort(v.begin(), v.end());
         size_t n = v.size();
@@ -99,7 +97,7 @@ inline size_t tune_pick(const std::vector<std::vector<TuneSample>> & samples) {
     for (size_t i = 0; i < samples.size(); i++) {
         if (samples[i].empty()) continue;
         std::vector<double> v;
-        for (const auto & s : samples[i]) v.push_back(tune_score(s));
+        for (const auto & s : samples[i]) v.push_back(s.*phase);
         score[i] = median(v);
     }
     if (score.empty() || score[0] < 0) return 0;

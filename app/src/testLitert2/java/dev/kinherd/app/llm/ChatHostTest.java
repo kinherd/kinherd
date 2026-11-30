@@ -278,6 +278,10 @@ public class ChatHostTest {
         };
         assertEquals(", 2 threads on 6-7 (tuned, CPUs 0-7)", ChatHost.threadsNote(tuned));
         assertEquals("", ChatHost.threadsNote(new FakeEngine()));
+        ChatHost.Engine split = new FakeEngine() {
+            @Override public String info() { return "{\"tune\":{\"allowedCpus\":\"0-5\",\"chosen\":\"2 threads on 4-5\",\"chosenPrompt\":\"4 threads\"}}"; }
+        };
+        assertEquals(", 2 threads on 4-5, prompt 4 threads (tuned, CPUs 0-5)", ChatHost.threadsNote(split));
         ChatHost.Engine broken = new FakeEngine() { @Override public String info() { return "not json"; } };
         assertEquals("", ChatHost.threadsNote(broken));
     }

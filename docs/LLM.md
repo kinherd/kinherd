@@ -673,15 +673,16 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   `-PllamaVulkan=true` debug build, whose engine also has llama.cpp's Vulkan backend: build it with the Android SDK's
   `cmake/<version>/bin` on PATH; Vulkan-Headers and SPIRV-Headers 1.3.275 are fetched pinned, build-time only). A q8_0 KV cache the model cannot take falls back to f16, reported in
   the engine's info.
-- **Thread tuner.** Without `cpuMask` the engine times a few thread and CPU choices at load (a 32-token prompt batch
-  and six single-token steps each, two rounds in alternating order, about 5-10 s on a phone) and keeps the fastest:
-  `threads` unpinned (the earlier behaviour), one thread per CPU above the slowest cluster, and the fastest cluster
-  alone, all within the CPUs the app may use. Android gives a foreground service a smaller CPU set than the app on
-  screen (Tensor G2: CPUs 0-5, without the two X1 cores 6-7, against 0-7 on screen), so the choice depends on the
-  phone's state at load. A choice must be 3% faster on a 300-token prompt plus a 256-token answer than plain
-  `threads`, or plain `threads` stays. Only the thread count and the CPUs change, never the arithmetic, so answers
-  are the same. The choice is in the engine's info (`tune`) and in the app log line "chat model … loaded". A package
-  with `cpuMask` is never tuned.
+- **Thread tuner.** Without `cpuMask` the engine times a few thread and CPU choices (a 32-token prompt batch and six
+  single-token steps each, two rounds in alternating order, about 5-10 s on a phone): `threads` unpinned (the earlier
+  behaviour), one thread per CPU above the slowest cluster, and the fastest cluster alone, all within the CPUs the app
+  may use. It keeps the fastest for decode and, on its own, for prompt batches; each must be 3% faster than plain
+  `threads`, or plain `threads` stays. Android gives a foreground service a smaller CPU set than the app on screen
+  (Tensor G2: CPUs 0-5, without the two X1 cores 6-7, against 0-7 on screen), so the engine times them at load and
+  again before the first request after the set changed. Only thread counts and CPUs change, never the arithmetic, so
+  answers are the same. The choice is in the engine's info (`tune`, `threads`, `promptThreads`) and in the app log
+  line "chat model … loaded". A package with `cpuMask` is never tuned. Measured on a Pixel 7 Pro serving with the
+  screen off: 4.8 -> 9.6 tok/s decode (E2B Q4_0), the same answers.
 - **Requests.** Only `messages`, `tools`, `tool_choice`, `parallel_tool_calls`, sampling (`temperature`, `top_p`,
   `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`, `repeat_penalty`, `seed`), `stop`,
   `response_format`, `reasoning_effort`, `chat_template_kwargs.enable_thinking` and `max_tokens` /

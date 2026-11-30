@@ -88,8 +88,12 @@ class ChatEngine {
     llama_adapter_lora * lora_ = nullptr; // freed with the model
     ggml_threadpool * pool_ = nullptr;    // with a cpu mask: the threads pinned to it (freed after the context)
     std::vector<int> mask_;               // the mask's CPUs, sorted; empty: none
-    int threads_ = 0;                     // decode and prompt threads in use (the configured ones, or the tuner's)
+    int threads_ = 0;                     // decode threads in use (the configured ones, or the tuner's)
+    int threads_batch_ = 0;               // prompt threads in use
     std::string tune_;                    // the tuner's report (JSON object text), empty when it did not run
+    bool tuning_ = false;                 // the tuner runs at load and again when the allowed CPUs change
+    std::vector<int> tuned_for_;          // the allowed CPUs the current choice was timed on
+    std::vector<ggml_threadpool *> tune_pools_; // the chosen decode / prompt pools (freed after the context)
     common_chat_templates * tmpls_ = nullptr;
     EngineConfig cfg_;
     std::string kv_type_used_;

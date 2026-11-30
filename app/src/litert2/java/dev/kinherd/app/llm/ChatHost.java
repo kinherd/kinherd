@@ -128,13 +128,16 @@ public final class ChatHost implements ChatModels {
         });
     }
 
-    /** ", 2 threads on 6-7 (tuned, CPUs 0-7)": the start-up tuner's choice from the engine's info, or "". */
+    /** ", 2 threads on 4-5, prompt 4 threads (tuned, CPUs 0-5)": the tuner's choice from the engine's info, or "". */
     static String threadsNote(Engine e) {
         try {
             String i = e.info();
             if (i == null) return "";
             org.json.JSONObject t = new org.json.JSONObject(i).optJSONObject("tune");
-            return t == null ? "" : ", " + t.optString("chosen") + " (tuned, CPUs " + t.optString("allowedCpus") + ")";
+            if (t == null) return "";
+            String prompt = t.optString("chosenPrompt", "");
+            return ", " + t.optString("chosen") + (prompt.isEmpty() || prompt.equals(t.optString("chosen")) ? "" : ", prompt " + prompt)
+                    + " (tuned, CPUs " + t.optString("allowedCpus") + ")";
         } catch (org.json.JSONException | RuntimeException x) {
             return "";
         }

@@ -87,6 +87,17 @@ std::string random_id(size_t n) {
  * The CPUs the calling thread may run on (its affinity, which follows the app's cpuset: on a Pixel 7 Pro 0-7 for the
  * app on screen, 0-5 for a foreground service) with each one's highest clock from sysfs (0 when unreadable).
  */
+/** The CPUs the calling thread may run on, without clocks (cheap: one system call); empty on hosts without affinity. */
+std::vector<int> allowed_cpu_ids() {
+    std::vector<int> out;
+#if defined(__linux__)
+    cpu_set_t set;
+    if (sched_getaffinity(0, sizeof(set), &set) != 0) return out;
+    for (int c = 0; c < 64; c++) if (CPU_ISSET(c, &set)) out.push_back(c);
+#endif
+    return out;
+}
+
 std::vector<CpuFreq> allowed_cpus() {
     std::vector<CpuFreq> out;
 #if defined(__linux__)
@@ -264,7 +275,8 @@ std::unique_ptr<ChatEngine> ChatEngine::load(const std::string & path, const Eng
         throw EngineError(500, "unavailable", std::string("chat template: ") + ex.what());
     }
     if (!e->tmpls_) throw EngineError(500, "unavailable", "the model has no usable chat template");
-    if (cfg.tune && mask.empty() && cfg.n_gpu_layers == 0) e->tune();
+    e->threads_batch_ = cfg.n_threads_batch;
+    if (cfg.tune && mask.empty() && cfg.n_gpu_layers == 0) { e->tuning_ = true; e->tune(); }
     return e;
 }
 
@@ -272,6 +284,7 @@ ChatEngine::~ChatEngine() {
     if (tmpls_) common_chat_templates_free(tmpls_);
     if (ctx_) llama_free(ctx_);
     if (pool_) ggml_threadpool_free(pool_);
+    for (auto * p : tune_pools_) if (p) ggml_threadpool_free(p);
     if (model_) llama_model_free(model_);
 }
 
@@ -287,6 +300,7 @@ std::string ChatEngine::info() const {
     o["nCtxTrain"] = llama_model_n_ctx_train(model_);
     o["kvType"] = kv_type_used_;
     o["threads"] = threads_;
+    if (threads_batch_ != threads_) o["promptThreads"] = threads_batch_;
     if (lora_) o["loraScale"] = cfg_.lora_scale;
     if (!mask_.empty()) o["cpuMask"] = cpu_list(mask_);
     if (!tune_.empty()) o["tune"] = json::parse(tune_);
@@ -296,81 +310,91 @@ std::string ChatEngine::info() const {
 }
 
 /**
- * The start-up tuner: times each of tune_variants() on a short fixed workload (one 32-token prompt batch, then one
- * warm-up and six timed single-token steps) in two rounds after one untimed pass, the second in reverse order, and keeps the fastest
- * (tune_pick: 3% better than the configured threads, or those). Only the thread count and the CPUs change, never the
- * arithmetic, so answers stay the same. At most ~20 s; the KV cache is cleared after.
+ * The thread tuner: times each of tune_variants() on a short fixed workload (one 32-token prompt batch, then one
+ * warm-up and six timed single-token steps) in two rounds after one untimed pass, the second round in reverse order,
+ * and keeps the fastest for each phase on its own: decode (single tokens) and the prompt (batches), each 3% better
+ * than the configured threads or those (tune_pick). It runs at load and again before a request when the CPUs this
+ * thread may use have changed. Only thread counts and CPUs change, never the arithmetic, so answers stay the same.
+ * At most ~20 s; the KV cache is cleared after.
  */
 void ChatEngine::tune() {
     const auto t_begin = std::chrono::steady_clock::now();
+    tuned_for_ = allowed_cpu_ids();
     const std::vector<CpuFreq> cpus = allowed_cpus();
     const std::vector<TuneVariant> vs = tune_variants(cpus, cfg_.n_threads);
     std::vector<int> allowed;
     for (const auto & c : cpus) allowed.push_back(c.cpu);
     json rep;
     rep["allowedCpus"] = cpu_list(allowed);
-    if (vs.size() < 2) { rep["chosen"] = variant_name(vs[0]); tune_ = rep.dump(); return; }
 
+    // a pool per variant; the configured one unpinned (its threads go where the scheduler puts them, as before)
     std::vector<ggml_threadpool *> pools(vs.size(), nullptr);
-    for (size_t i = 1; i < vs.size(); i++) pools[i] = pinned_pool(vs[i].threads, vs[i].cpus);
+    for (size_t i = 0; i < vs.size(); i++) pools[i] = pinned_pool(vs[i].threads, vs[i].cpus);
+    auto * mem = llama_get_memory(ctx_);
+    auto apply = [&](size_t d, size_t p) {
+        if (pools[d] && pools[p]) llama_attach_threadpool(ctx_, pools[d], pools[p]);
+        else llama_detach_threadpool(ctx_);
+        llama_set_n_threads(ctx_, vs[d].threads, vs[p].threads);
+        mask_ = vs[d].cpus; // thread 0 (the caller) runs decode steps with the decode threads
+        threads_ = vs[d].threads;
+        threads_batch_ = vs[p].threads;
+    };
+    std::vector<std::vector<TuneSample>> samples(vs.size());
     const llama_vocab * vocab = llama_model_get_vocab(model_);
     std::vector<int32_t> toks = common_tokenize(vocab,
         "The quick brown fox jumps over the lazy dog while the five boxing wizards jump quickly; "
         "a journey of a thousand miles begins with a single step, and every step counts.", true, false);
     while (!toks.empty() && toks.size() < 40) toks.push_back(toks[toks.size() % 8]);
-    auto * mem = llama_get_memory(ctx_);
-    const int64_t saved_ticket = ticket_.exchange(INT64_MAX); // not cancelled while tuning (load has no ticket)
-
-    auto apply = [&](size_t i) {
-        if (i == 0) {
-            llama_detach_threadpool(ctx_);
-            llama_set_n_threads(ctx_, cfg_.n_threads, cfg_.n_threads_batch);
-            mask_.clear();
-            threads_ = cfg_.n_threads;
-        } else {
-            llama_attach_threadpool(ctx_, pools[i], pools[i]);
-            llama_set_n_threads(ctx_, vs[i].threads, vs[i].threads);
-            mask_ = vs[i].cpus;
-            threads_ = vs[i].threads;
-        }
-    };
     using ms = std::chrono::duration<double, std::milli>;
-    auto round = [&](size_t i, TuneSample & out) {
-        apply(i);
-        PinCaller pin(mask_);
-        llama_memory_clear(mem, true);
-        auto t0 = std::chrono::steady_clock::now();
-        if (llama_decode(ctx_, llama_batch_get_one(toks.data(), 32)) != 0) return false;
-        out.prefill_ms = ms(std::chrono::steady_clock::now() - t0).count() / 32;
-        std::vector<double> steps;
-        for (int k = 0; k < 7; k++) {
-            t0 = std::chrono::steady_clock::now();
-            if (llama_decode(ctx_, llama_batch_get_one(toks.data() + 32 + k, 1)) != 0) return false;
-            if (k > 0) steps.push_back(ms(std::chrono::steady_clock::now() - t0).count());
-        }
-        std::sort(steps.begin(), steps.end());
-        out.decode_ms = (steps[2] + steps[3]) / 2;
-        return true;
-    };
-    std::vector<std::vector<TuneSample>> samples(vs.size());
-    bool over = toks.size() < 40;
-    if (!over) { TuneSample warm; over = !round(0, warm); } // untimed: pages the mapped weights in for every variant
-    for (int r = 0; r < 2 && !over; r++) {
-        for (size_t k = 0; k < vs.size() && !over; k++) {
-            size_t i = r == 0 ? k : vs.size() - 1 - k;
-            if (i > 0 && !pools[i]) continue;
-            TuneSample s;
-            if (round(i, s)) samples[i].push_back(s);
-            over = ms(std::chrono::steady_clock::now() - t_begin).count() > 20000;
+    const int64_t saved_ticket = ticket_.exchange(INT64_MAX); // not cancelled while tuning
+    if (vs.size() >= 2 && toks.size() >= 40) {
+        auto round = [&](size_t i, TuneSample & out) {
+            apply(i, i);
+            PinCaller pin(mask_);
+            llama_memory_clear(mem, true);
+            auto t0 = std::chrono::steady_clock::now();
+            if (llama_decode(ctx_, llama_batch_get_one(toks.data(), 32)) != 0) return false;
+            out.prefill_ms = ms(std::chrono::steady_clock::now() - t0).count() / 32;
+            std::vector<double> steps;
+            for (int k = 0; k < 7; k++) {
+                t0 = std::chrono::steady_clock::now();
+                if (llama_decode(ctx_, llama_batch_get_one(toks.data() + 32 + k, 1)) != 0) return false;
+                if (k > 0) steps.push_back(ms(std::chrono::steady_clock::now() - t0).count());
+            }
+            std::sort(steps.begin(), steps.end());
+            out.decode_ms = (steps[2] + steps[3]) / 2;
+            return true;
+        };
+        bool over = false;
+        { TuneSample warm; over = !round(0, warm); } // untimed: pages the mapped weights in for every variant
+        for (int r = 0; r < 2 && !over; r++) {
+            for (size_t k = 0; k < vs.size() && !over; k++) {
+                size_t i = r == 0 ? k : vs.size() - 1 - k;
+                if (!pools[i]) continue;
+                TuneSample s;
+                if (round(i, s)) samples[i].push_back(s);
+                over = ms(std::chrono::steady_clock::now() - t_begin).count() > 20000;
+            }
         }
     }
-    const size_t best = tune_pick(samples);
-    apply(best);
-    for (size_t i = 1; i < pools.size(); i++) if (i != best && pools[i]) ggml_threadpool_free(pools[i]);
-    pool_ = best > 0 ? pools[best] : nullptr;
+    const size_t d = tune_pick(samples, &TuneSample::decode_ms), p = tune_pick(samples, &TuneSample::prefill_ms);
+    apply(d, p);
+    // ggml's CPU backend keeps the last pool it computed with and pauses it when it switches to another, so a pool
+    // may be freed only after the backend has moved off it: one single-token step on the chosen decode pool first
+    if (!toks.empty()) {
+        PinCaller pin(mask_);
+        llama_memory_clear(mem, true);
+        llama_decode(ctx_, llama_batch_get_one(toks.data(), 1));
+    }
+    ticket_.store(saved_ticket);
+    for (auto * old : tune_pools_) if (old) ggml_threadpool_free(old); // the previous choice (a re-tune)
+    tune_pools_.clear();
+    for (size_t i = 0; i < pools.size(); i++) {
+        if (i == d || i == p) tune_pools_.push_back(pools[i]);
+        else if (pools[i]) ggml_threadpool_free(pools[i]);
+    }
     llama_memory_clear(mem, true);
     cached_.clear();
-    ticket_.store(saved_ticket);
 
     json list = json::array();
     for (size_t i = 0; i < vs.size(); i++) {
@@ -378,15 +402,17 @@ void ChatEngine::tune() {
         v["variant"] = variant_name(vs[i]);
         if (!samples[i].empty()) {
             json pm = json::array(), dm = json::array();
-            for (const auto & s : samples[i]) { pm.push_back(std::round(s.prefill_ms * 100) / 100); dm.push_back(std::round(s.decode_ms * 100) / 100); }
+            for (const auto & sm : samples[i]) { pm.push_back(std::round(sm.prefill_ms * 100) / 100); dm.push_back(std::round(sm.decode_ms * 100) / 100); }
             v["prefillMsPerToken"] = pm;
             v["decodeMsPerToken"] = dm;
         }
         list.push_back(v);
     }
     rep["variants"] = list;
-    rep["chosen"] = variant_name(vs[best]);
+    rep["chosen"] = variant_name(vs[d]);
+    rep["chosenPrompt"] = variant_name(vs[p]);
     rep["ms"] = (int64_t) ms(std::chrono::steady_clock::now() - t_begin).count();
+    if (!tune_.empty()) rep["retunes"] = json::parse(tune_).value("retunes", 0) + 1;
     tune_ = rep.dump();
 }
 
@@ -417,6 +443,8 @@ void ChatEngine::prefill(const std::vector<int32_t> & tokens) {
 
 std::string ChatEngine::complete(const std::string & request_json, const ChunkSink * sink, int64_t ticket) {
     std::lock_guard<std::mutex> lock(run_mu_);
+    // the app moved between CPU sets (Android: foreground service 0-5 <-> on screen 0-7): time the choices again first
+    if (tuning_ && allowed_cpu_ids() != tuned_for_) tune();
     PinCaller pin(mask_); // ggml's thread 0 is this thread: on the mask while it computes, unpinned again after
     ticket_.store(ticket);
     if (cancelled()) throw EngineError(499, "cancelled", "cancelled"); // cancelled before it got here

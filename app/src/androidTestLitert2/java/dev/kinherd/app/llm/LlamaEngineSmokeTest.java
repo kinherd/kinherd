@@ -118,6 +118,8 @@ public class LlamaEngineSmokeTest {
             assertTrue("the allowed CPUs are reported: " + tune, !tune.getString("allowedCpus").isEmpty());
             assertEquals("the loading thread gets its affinity back", before, allowed(me));
             assertEquals("greedy answers do not depend on the threads", pinnedAnswer, content(e));
+            assertEquals("the same CPUs: no re-tune", pinnedAnswer, content(e));
+            assertTrue("no re-tune while the CPU set stays: " + e.info(), !new JSONObject(e.info()).getJSONObject("tune").has("retunes"));
         }
     }
 

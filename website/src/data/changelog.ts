@@ -52,7 +52,6 @@ export const entries: ChangelogEntry[] = [
   {
     date: '2026-11-30',
     tag: 'node-v0.3.5',
-    published: false, // tagged; remove once the signed release is on the hub
     title: 'Sealed chat, faster chat on phones, and the chat engine switch in Settings',
     areas: ['android', 'node', 'hub', 'security'],
     items: [

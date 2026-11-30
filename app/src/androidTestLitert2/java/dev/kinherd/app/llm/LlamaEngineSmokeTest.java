@@ -108,6 +108,19 @@ public class LlamaEngineSmokeTest {
         return null;
     }
 
+    @Test public void withoutACpuMaskTheTunerPicksAndTheAnswerStaysTheSame() throws Exception {
+        String me = String.valueOf(android.os.Process.myTid()), before = allowed(me);
+        String pinnedAnswer;
+        try (LlamaEngine e = LlamaEngine.open(gguf, SHA, new LlamaEngine.Config(512, 2, 64, "q8_0", 64, "0-1"))) { pinnedAnswer = content(e); } // a mask: not tuned
+        try (LlamaEngine e = open()) {
+            JSONObject tune = new JSONObject(e.info()).getJSONObject("tune");
+            assertTrue("a choice is reported: " + tune, tune.getString("chosen").contains("thread"));
+            assertTrue("the allowed CPUs are reported: " + tune, !tune.getString("allowedCpus").isEmpty());
+            assertEquals("the loading thread gets its affinity back", before, allowed(me));
+            assertEquals("greedy answers do not depend on the threads", pinnedAnswer, content(e));
+        }
+    }
+
     @Test public void cpuMaskPinsTheEngineThreadsButNotTheCaller() throws Exception {
         String me = String.valueOf(android.os.Process.myTid()), before = allowed(me);
         LlamaEngine.Config cfg = new LlamaEngine.Config(512, 2, 64, "q8_0", 64, "2-3");

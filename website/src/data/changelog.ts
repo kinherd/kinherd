@@ -52,7 +52,6 @@ export const entries: ChangelogEntry[] = [
   {
     date: '2026-12-01',
     tag: 'node-v0.3.6',
-    published: false, // tagged; remove once the signed release is on the hub
     title: 'Faster phone answers for hub requests, and a privacy fix in the chat cache',
     areas: ['android', 'security'],
     items: [

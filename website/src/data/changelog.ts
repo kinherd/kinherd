@@ -50,6 +50,17 @@ export const AREA_LABEL: Record<Area, string> = {
 
 export const entries: ChangelogEntry[] = [
   {
+    date: '2026-12-01',
+    tag: 'node-v0.3.6',
+    published: false, // tagged; remove once the signed release is on the hub
+    title: 'Faster phone answers for hub requests, and a privacy fix in the chat cache',
+    areas: ['android', 'security'],
+    items: [
+      'Fixed: in 0.3.5 a phone could reuse the cached start of the previous chat request for the next one, so how fast a hub request was answered could hint at how an earlier request, another person’s or the owner’s own, began. A hub request now reuses only the fixed instruction text that an earlier hub request left in the cache, never the owner’s own chats and never the question part.',
+      'Phones answer hub requests sooner: the shared instruction text at the start of a request is read once and kept, and the start-up thread tuner also tries every CPU the app may use for reading the prompt. On a Pixel 7 Pro serving with the screen off, a typical question is answered in about 5.2 instead of 6.5 seconds, with the same answers.',
+    ],
+  },
+  {
     date: '2026-11-30',
     tag: 'node-v0.3.5',
     title: 'Sealed chat, faster chat on phones, and the chat engine switch in Settings',

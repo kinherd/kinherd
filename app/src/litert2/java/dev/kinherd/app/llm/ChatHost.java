@@ -32,8 +32,8 @@ public final class ChatHost implements ChatModels {
     /** The engine as the host uses it (a seam for tests). */
     interface Engine {
         /** One answer; with a sink the chunks stream to it while it generates. */
-        /** {@code shared}: a hub job (see {@link LlamaEngine#complete(String, LlamaEngine.ChunkSink, boolean)}). */
-        String complete(String body, LlamaEngine.ChunkSink sink, boolean shared) throws LlamaException;
+        /** {@code scope}: whose KV cache (see {@link LlamaEngine#complete(String, LlamaEngine.ChunkSink, String)}). */
+        String complete(String body, LlamaEngine.ChunkSink sink, String scope) throws LlamaException;
         void cancel();
         void close();
         /** The engine's facts (JSON), or null when it has none. */
@@ -68,7 +68,7 @@ public final class ChatHost implements ChatModels {
         ChatHost h = new ChatHost(pkgs, opts, log, (p, c) -> {
             LlamaEngine e = LlamaEngine.open(p.modelFile, p.manifest.sha256, adapter(p), c);
             return new Engine() {
-                @Override public String complete(String body, LlamaEngine.ChunkSink sink, boolean shared) throws LlamaException { return e.complete(body, sink, shared); }
+                @Override public String complete(String body, LlamaEngine.ChunkSink sink, String scope) throws LlamaException { return e.complete(body, sink, scope); }
                 @Override public void cancel() { e.cancel(); }
                 @Override public void close() { e.close(); }
                 @Override public String info() { try { return e.info(); } catch (LlamaException x) { return null; } }
@@ -248,8 +248,20 @@ public final class ChatHost implements ChatModels {
         Job.Sink sink = job == null ? null : job.sink();
         try {
             if (closed || e != s.engine || "revoked".equals(s.state)) return error(503, "unavailable", "chat engine closed", 0);
-            String out = e.complete(req, sink == null ? null : sink::chunk, queue); // queued = a hub job: shared
+            // KV cache scope: the owner's endpoint; a sealed hub job with its cache ticket (a new one when it brings
+            // none that fits), which only the caller can read and send back; any other hub job none (public prefix only)
+            String ticket = null, scope;
+            if (!queue) scope = LlamaEngine.SCOPE_OWNER;
+            else if (job != null && job.sealed()) {
+                ticket = ChatRequest.cacheTicket(body);
+                if (ticket == null) ticket = ChatRequest.newCacheTicket();
+                scope = LlamaEngine.scopeOfTicket(ticket);
+            } else scope = LlamaEngine.SCOPE_NONE;
+            String out = e.complete(req, sink == null ? null : sink::chunk, scope);
             s.lastTps = ChatRequest.decodeSpeed(out, s.lastTps);
+            if (ticket != null) out = ChatRequest.withCacheTicket(out, ticket);
+            String line = ChatRequest.jobLine(out, !queue ? "owner" : ticket != null ? "sealed" : "hub");
+            if (line != null) log.line("chat job " + id + ": " + line);
             return new Result(200, out, ChatRequest.usage(out), 0);
         } catch (LlamaException ex) {
             if (ex.status == 499 && timedOut[0]) return error(504, "timeout", "the answer took longer than " + opts.timeoutSeconds + " s", 0);

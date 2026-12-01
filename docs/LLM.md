@@ -684,14 +684,24 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   answers are the same. The choice is in the engine's info (`tune`, `threads`, `promptThreads`) and in the app log
   line "chat model … loaded". A package with `cpuMask` is never tuned. Measured on a Pixel 7 Pro serving with the
   screen off: 4.8 -> 9.6 tok/s decode (E2B Q4_0), the same answers.
-- **KV cache between requests.** The engine keeps the last prompt in its KV cache and reuses the tokens the next
-  prompt starts with. A hub job (it may come from anyone) reuses only the public part of its prompt: the chat
-  template's header and the leading system messages, the instruction a service sends with every job. After the answer
-  the cache is cut back to that part, so the next job neither finds nor reuses this job's other messages, and a hub
-  job reuses only what an earlier hub job left: never the owner's conversation, whatever its own system messages
-  say. A job can still tell whether the previous hub job had the same system messages (it starts faster). The
-  owner's on-device endpoint reuses the whole previous conversation. `timings.cache_n` is the number of reused tokens, `timings.prompt_n` the
-  ones read. Each model has its own engine and cache, so a model change starts empty.
+- **KV cache between requests.** The engine keeps the last prompt in its KV cache (one per model) and reuses the
+  tokens the next prompt starts with, but only within one *scope*:
+  - **The owner** (the on-device endpoint) reuses the whole previous conversation, when the previous request was
+    the owner's too.
+  - **A sealed hub job's caller** gets a cache ticket: `cache_ticket` (22 characters, `[A-Za-z0-9_-]`) in the
+    sealed answer. Sent back as the top-level `cache_ticket` of its next sealed request, that request reuses the
+    whole common prefix with the caller's previous one (e.g. the same facts block, only the question differs).
+    The ticket travels only inside sealed messages, so neither the hub nor another caller can present it; a request
+    without a ticket that fits gets a new one. A ticket in an unsealed request is ignored.
+  - **Every other request** (another scope, an unsealed hub job) reuses only the public part of its prompt: the chat
+    template's header and the leading system messages, and only as far as an earlier hub job left them. So no
+    request reuses (or can time) the owner's conversation or another caller's messages, whatever its own system
+    messages say. After an unsealed hub job the cache is cut back to its public part.
+  The buyer pseudonym is not a scope: the hub makes it and holds the buyer job keys, so it could seal a request as
+  any buyer. What remains visible: a job can tell whether the previous hub job had the same system messages (it
+  starts faster). `timings.cache_n` is the number of reused tokens, `timings.prompt_n` the ones read,
+  `timings.ttft_ms` the time to the first answer token. Each finished job writes one line to the app log with these
+  numbers (never prompt or answer text). A model change starts empty.
 - **Requests.** Only `messages`, `tools`, `tool_choice`, `parallel_tool_calls`, sampling (`temperature`, `top_p`,
   `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`, `repeat_penalty`, `seed`), `stop`,
   `response_format`, `reasoning_effort`, `chat_template_kwargs.enable_thinking` and `max_tokens` /

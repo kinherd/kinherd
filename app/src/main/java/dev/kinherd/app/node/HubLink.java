@@ -831,7 +831,8 @@ public final class HubLink {
         String bound; // the one name the hub says this request is bound to, never a fallback (docs/E2E.md §3)
         synchronized (this) { bound = NodeProtocol.BIND_ALIAS.equals(r.bind) ? sealAlias : nodeName; } // no alias known: opens nothing
         dev.kinherd.app.sealing.NodeSealing.Inner inner = (ct, body) -> {
-            Answer a = backend.run(hn, r.model, ct, body, path, r.otherOwner); // a chat model: one piece, never streamed
+            // a chat model: one piece, never streamed; sealed, so its answer may carry the caller's cache ticket
+            Answer a = backend.run(hn, r.model, ct, body, path, r.otherOwner, new dev.kinherd.app.chat.ChatModels.Job(null, true));
             return new dev.kinherd.app.sealing.NodeSealing.Result(a.status, a.json, a.retryAfter, a.usage);
         };
         dev.kinherd.app.sealing.NodeSealing.Result res = r.buyer == null ? sealing.serve(bound, r.model, "", r.body, inner)

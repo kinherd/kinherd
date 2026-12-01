@@ -90,7 +90,7 @@ public final class LlamaEngine implements Closeable {
     interface Native {
         /** {@code loraPath} null: no adapter ({@code loraScale} is then ignored). */
         long load(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens, String cpuMask, int gpuLayers) throws LlamaException;
-        String complete(long h, String request, ChunkSink sink, long ticket, boolean shared) throws LlamaException;
+        String complete(long h, String request, ChunkSink sink, long ticket, String scope) throws LlamaException;
         String info(long h);
         /** Cancels the requests with a ticket up to {@code upto}, also one that has not reached the engine yet. */
         void cancel(long h, long upto);
@@ -166,23 +166,32 @@ public final class LlamaEngine implements Closeable {
     /**
      * Runs one chat completion ({@link ChatRequest#engineBody}). Blocking; one request at a time (a second caller
      * waits). With a sink the answer also streams as chunks. Throws {@link LlamaException}: 400 for a request the
-     * engine refuses, 499 when cancelled, 500 when generation failed. A shared request (as here) reuses and leaves in
-     * the KV cache only the public part of its prompt (the template header and the system messages).
+     * engine refuses, 499 when cancelled, 500 when generation failed. An unscoped request (as here, an anonymous hub
+     * job) reuses and leaves in the KV cache only the public part of its prompt (the template header and the system
+     * messages).
      */
-    public String complete(String requestJson, ChunkSink sink) throws LlamaException { return complete(requestJson, sink, true); }
+    public String complete(String requestJson, ChunkSink sink) throws LlamaException { return complete(requestJson, sink, SCOPE_NONE); }
+
+    /** No scope: an anonymous hub job (public prefix only). */
+    public static final String SCOPE_NONE = "";
+    /** The owner's own requests (the on-device endpoint). */
+    public static final String SCOPE_OWNER = "owner";
+    /** A caller's scope from its cache ticket (a sealed hub job). */
+    public static String scopeOfTicket(String ticket) { return "t:" + ticket; }
 
     /**
-     * {@link #complete(String, ChunkSink)}; {@code shared} false only for the owner's own requests (the on-device
-     * endpoint), which reuse the whole previous conversation from the KV cache.
+     * {@link #complete(String, ChunkSink)} in a KV cache scope: {@link #SCOPE_NONE}, {@link #SCOPE_OWNER} or
+     * {@link #scopeOfTicket}. A scoped request reuses the whole common prefix of the previous request when that one
+     * had the same scope, otherwise only public tokens a hub job left (native ChatEngine::complete).
      */
-    public String complete(String requestJson, ChunkSink sink, boolean shared) throws LlamaException {
+    public String complete(String requestJson, ChunkSink sink, String scope) throws LlamaException {
         long h, ticket;
         synchronized (this) {
             h = enter();
             ticket = ++issued;
         }
         try {
-            return nat.complete(h, requestJson, sink, ticket, shared);
+            return nat.complete(h, requestJson, sink, ticket, scope);
         } finally {
             leave();
         }
@@ -280,8 +289,8 @@ public final class LlamaEngine implements Closeable {
                                    int gpuLayers) throws LlamaException {
             return nativeLoad(path, loraPath, loraScale, nCtx, threads, batch, kvType, maxTokens, cpuMask, gpuLayers);
         }
-        @Override public String complete(long h, String request, ChunkSink sink, long ticket, boolean shared) throws LlamaException {
-            return nativeComplete(h, request, sink, ticket, shared);
+        @Override public String complete(long h, String request, ChunkSink sink, long ticket, String scope) throws LlamaException {
+            return nativeComplete(h, request, sink, ticket, scope);
         }
         @Override public String info(long h) { return nativeInfo(h); }
         @Override public void cancel(long h, long upto) { nativeCancel(h, upto); }
@@ -290,7 +299,7 @@ public final class LlamaEngine implements Closeable {
 
     private static native String nativeVersion();
     private static native long nativeLoad(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens, String cpuMask, int gpuLayers) throws LlamaException;
-    private static native String nativeComplete(long h, String request, ChunkSink sink, long ticket, boolean shared) throws LlamaException;
+    private static native String nativeComplete(long h, String request, ChunkSink sink, long ticket, String scope) throws LlamaException;
     private static native String nativeInfo(long h);
     private static native void nativeCancel(long h, long upto);
     private static native void nativeFree(long h);

@@ -120,7 +120,7 @@ JNIEXPORT jstring JNICALL Java_dev_kinherd_app_llm_LlamaEngine_nativeInfo(JNIEnv
 }
 
 JNIEXPORT jstring JNICALL Java_dev_kinherd_app_llm_LlamaEngine_nativeComplete(JNIEnv * env, jclass, jlong h,
-        jstring request, jobject sink, jlong ticket, jboolean shared) {
+        jstring request, jobject sink, jlong ticket, jstring scope) {
     jmethodID on_chunk = nullptr;
     if (sink) {
         jclass cls = env->GetObjectClass(sink);
@@ -136,7 +136,7 @@ JNIEXPORT jstring JNICALL Java_dev_kinherd_app_llm_LlamaEngine_nativeComplete(JN
         return ok == JNI_TRUE;
     };
     try {
-        return jstr(env, engine(h)->complete(utf8(env, request), sink ? &cb : nullptr, (int64_t) ticket, shared == JNI_TRUE));
+        return jstr(env, engine(h)->complete(utf8(env, request), sink ? &cb : nullptr, (int64_t) ticket, scope ? utf8(env, scope) : std::string()));
     } catch (const kinherd::EngineError & e) {
         throw_llama(env, e.status, e.code, e.what());
     } catch (const std::exception & e) {

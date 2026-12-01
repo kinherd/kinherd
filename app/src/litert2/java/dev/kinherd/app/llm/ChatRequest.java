@@ -7,6 +7,9 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.Base64;
+import java.util.Locale;
 import java.util.Iterator;
 import java.util.Set;
 
@@ -185,6 +188,54 @@ public final class ChatRequest {
             }
         } else if (content != null && content != JSONObject.NULL && !(content instanceof String)) {
             throw bad("messages[" + i + "].content: must be a string or an array of text parts");
+        }
+    }
+
+    /**
+     * A sealed hub job's KV cache ticket (docs/LLM.md "KV cache between requests"): the phone returns one inside
+     * the sealed answer ({@code cache_ticket}); a caller that sends it back inside its next sealed request reuses
+     * its own previous prompt (e.g. the same facts block), which no other caller and not the hub can do. The ticket
+     * from the request body, or null when it has none or not one of 22-64 of [A-Za-z0-9_-].
+     */
+    public static String cacheTicket(byte[] body) {
+        try {
+            Object t = new JSONObject(new String(body, StandardCharsets.UTF_8)).opt("cache_ticket");
+            return t instanceof String && TICKET.matcher((String) t).matches() ? (String) t : null;
+        } catch (JSONException | StackOverflowError e) {
+            return null;
+        }
+    }
+
+    private static final java.util.regex.Pattern TICKET = java.util.regex.Pattern.compile("[A-Za-z0-9_-]{22,64}");
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    /** A new ticket: 16 random bytes, base64url (22 characters). */
+    public static String newCacheTicket() {
+        byte[] b = new byte[16];
+        RANDOM.nextBytes(b);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(b);
+    }
+
+    /** The chat.completion with {@code cache_ticket} added (unchanged when it is not a JSON object). */
+    public static String withCacheTicket(String completionJson, String ticket) {
+        try { return new JSONObject(completionJson).put("cache_ticket", ticket).toString(); }
+        catch (JSONException e) { return completionJson; }
+    }
+
+    /**
+     * One log line for a finished job, from the engine's timings only (never prompt or answer text): "sealed,
+     * prompt 449 tok (cached 400, read 49 at 61.2 tok/s), first token 1.31 s, answer 120 tok at 9.1 tok/s, total
+     * 14.5 s"; null without timings.
+     */
+    public static String jobLine(String completionJson, String kind) {
+        try {
+            JSONObject o = new JSONObject(completionJson), t = o.optJSONObject("timings"), u = o.optJSONObject("usage");
+            if (t == null || u == null) return null;
+            return String.format(Locale.ROOT, "%s, prompt %d tok (cached %d, read %d at %.1f tok/s), first token %.2f s, answer %d tok at %.1f tok/s, total %.1f s",
+                    kind, u.optInt("prompt_tokens"), t.optInt("cache_n"), t.optInt("prompt_n"), t.optDouble("prompt_per_second", 0),
+                    t.optDouble("ttft_ms", 0) / 1000, t.optInt("predicted_n"), t.optDouble("predicted_per_second", 0), t.optDouble("total_ms", 0) / 1000);
+        } catch (JSONException e) {
+            return null;
         }
     }
 

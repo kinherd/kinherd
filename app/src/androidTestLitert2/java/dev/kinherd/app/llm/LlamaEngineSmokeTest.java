@@ -187,52 +187,83 @@ public class LlamaEngineSmokeTest {
 
     static final String SYS = "You are a storyteller. Answer from the facts in the user's message only, in plain words.";
 
-    @Test public void sharedRequestsReuseOnlyThePublicPrefix() throws Exception {
+    @Test public void unscopedHubJobsReuseOnlyThePublicPrefix() throws Exception {
         String q1 = ask(SYS, "FACTS: a cat sat on a red mat. QUESTION: what sat on the mat?");
         String q2 = ask(SYS, "FACTS: a dog ran to the big tree. QUESTION: where did the dog run?");
         String fresh1, fresh2;
-        try (LlamaEngine e = open()) { fresh1 = text(e.complete(q1, null, true)); }
-        try (LlamaEngine e = open()) { fresh2 = text(e.complete(q2, null, true)); }
+        try (LlamaEngine e = open()) { fresh1 = text(e.complete(q1, null, LlamaEngine.SCOPE_NONE)); }
+        try (LlamaEngine e = open()) { fresh2 = text(e.complete(q2, null, LlamaEngine.SCOPE_NONE)); }
         try (LlamaEngine e = open()) {
-            JSONObject a = new JSONObject(e.complete(q1, null, true)).getJSONObject("timings");
+            JSONObject a = new JSONObject(e.complete(q1, null, LlamaEngine.SCOPE_NONE)).getJSONObject("timings");
             assertEquals("nothing cached at first", 0, a.getInt("cache_n"));
-            JSONObject b = new JSONObject(e.complete(q2, null, true));
+            JSONObject b = new JSONObject(e.complete(q2, null, LlamaEngine.SCOPE_NONE));
             int pub = b.getJSONObject("timings").getInt("cache_n");
             assertTrue("the next job reuses the instruction prefix: " + b, pub > 10);
             assertTrue("but not past it", pub < b.getJSONObject("usage").getInt("prompt_tokens") - 20);
             assertEquals("greedy answers do not depend on the cache", fresh2, text(b.toString()));
             // the very same job again: still only the public prefix (its facts and question were not kept)
-            JSONObject c = new JSONObject(e.complete(q2, null, true));
+            JSONObject c = new JSONObject(e.complete(q2, null, LlamaEngine.SCOPE_NONE));
             assertEquals(pub, c.getJSONObject("timings").getInt("cache_n"));
             assertEquals(fresh2, text(c.toString()));
             // the owner's endpoint keeps the whole conversation: the same request again reuses all but the last token
-            e.complete(q1, null, false);
-            JSONObject d = new JSONObject(e.complete(q1, null, false));
+            e.complete(q1, null, LlamaEngine.SCOPE_OWNER);
+            JSONObject d = new JSONObject(e.complete(q1, null, LlamaEngine.SCOPE_OWNER));
             assertEquals(d.getJSONObject("usage").getInt("prompt_tokens") - 1, d.getJSONObject("timings").getInt("cache_n"));
             assertEquals(fresh1, text(d.toString()));
             // a hub job after the owner's request reuses nothing of the owner's messages, even with the owner's text as
             // its own system message: only the prefix an earlier hub job left
             String probe = ask(SYS + " FACTS: a cat sat on a red mat. QUESTION: what sat on the mat?", "x");
-            JSONObject f = new JSONObject(e.complete(probe, null, true));
+            JSONObject f = new JSONObject(e.complete(probe, null, LlamaEngine.SCOPE_NONE));
             assertTrue("nothing of the owner's conversation: " + f, f.getJSONObject("timings").getInt("cache_n") <= pub);
             // with only owner requests before it, a hub job reuses nothing at all
             try (LlamaEngine o = open()) {
-                o.complete(q1, null, false);
-                assertEquals(0, new JSONObject(o.complete(probe, null, true)).getJSONObject("timings").getInt("cache_n"));
+                o.complete(q1, null, LlamaEngine.SCOPE_OWNER);
+                assertEquals(0, new JSONObject(o.complete(probe, null, LlamaEngine.SCOPE_NONE)).getJSONObject("timings").getInt("cache_n"));
             }
-            assertEquals(fresh1, text(e.complete(q1, null, true)));
+            assertEquals(fresh1, text(e.complete(q1, null, LlamaEngine.SCOPE_NONE)));
             // and after hub jobs again, the next one finds the public prefix
-            assertEquals(pub, new JSONObject(e.complete(q2, null, true)).getJSONObject("timings").getInt("cache_n"));
+            assertEquals(pub, new JSONObject(e.complete(q2, null, LlamaEngine.SCOPE_NONE)).getJSONObject("timings").getInt("cache_n"));
         }
     }
 
     @Test public void withoutASystemMessageOnlyTheTemplateHeaderIsShared() throws Exception {
         try (LlamaEngine e = open()) {
-            e.complete(ask(null, "a cat sat on a red mat"), null, true);
-            int other = new JSONObject(e.complete(ask(null, "the dog ran home"), null, true)).getJSONObject("timings").getInt("cache_n");
-            JSONObject same = new JSONObject(e.complete(ask(null, "the dog ran home"), null, true));
+            e.complete(ask(null, "a cat sat on a red mat"), null, LlamaEngine.SCOPE_NONE);
+            int other = new JSONObject(e.complete(ask(null, "the dog ran home"), null, LlamaEngine.SCOPE_NONE)).getJSONObject("timings").getInt("cache_n");
+            JSONObject same = new JSONObject(e.complete(ask(null, "the dog ran home"), null, LlamaEngine.SCOPE_NONE));
             assertEquals("the same user text again reuses no more than another one: " + same, other, same.getJSONObject("timings").getInt("cache_n"));
             assertTrue(other < same.getJSONObject("usage").getInt("prompt_tokens") - 5);
+        }
+    }
+
+    @Test public void aCallerReusesItsOwnFactsAndNoOtherScopeDoes() throws Exception {
+        // a sealed caller with its cache ticket: the second ask on the same facts reuses them; another caller, the
+        // owner and an unscoped hub job find only the public prefix
+        String facts = "FACTS: a cat sat on a red mat by the door of the old house. ";
+        String q1 = ask(SYS, facts + "QUESTION: what sat on the mat?");
+        String q2 = ask(SYS, facts + "QUESTION: where was the mat?");
+        String a = LlamaEngine.scopeOfTicket(ChatRequest.newCacheTicket()), b = LlamaEngine.scopeOfTicket(ChatRequest.newCacheTicket());
+        String fresh2;
+        try (LlamaEngine e = open()) { fresh2 = text(e.complete(q2, null, a)); }
+        try (LlamaEngine e = open()) {
+            e.complete(q1, null, LlamaEngine.SCOPE_NONE);
+            int pub = new JSONObject(e.complete(q2, null, LlamaEngine.SCOPE_NONE)).getJSONObject("timings").getInt("cache_n");
+            assertTrue(pub > 10);
+            JSONObject first = new JSONObject(e.complete(q1, null, a));
+            assertEquals("a new scope finds the public prefix only", pub, first.getJSONObject("timings").getInt("cache_n"));
+            JSONObject warm = new JSONObject(e.complete(q2, null, a));
+            int same = warm.getJSONObject("timings").getInt("cache_n");
+            assertTrue("the same caller reuses its facts: " + warm, same > pub + 10);
+            assertEquals("greedy answers do not depend on the cache", fresh2, text(warm.toString()));
+            assertTrue("ttft_ms is reported", warm.getJSONObject("timings").getDouble("ttft_ms") > 0);
+            // another caller with the very same prompt: only the public part of it
+            JSONObject other = new JSONObject(e.complete(q2, null, b));
+            assertTrue("another caller does not reuse a's facts: " + other, other.getJSONObject("timings").getInt("cache_n") <= pub);
+            assertEquals(fresh2, text(other.toString()));
+            // b's cache now; the owner and an unscoped job find no more than the public part either
+            assertTrue(new JSONObject(e.complete(q2, null, LlamaEngine.SCOPE_OWNER)).getJSONObject("timings").getInt("cache_n") <= pub);
+            e.complete(q1, null, b);
+            assertTrue(new JSONObject(e.complete(q2, null, LlamaEngine.SCOPE_NONE)).getJSONObject("timings").getInt("cache_n") <= pub);
         }
     }
 

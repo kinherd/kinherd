@@ -111,10 +111,17 @@ public interface ChatModels {
         public interface Sink { boolean chunk(String json); }
 
         private final Sink sink;
+        private final boolean sealed;
         private Runnable stop;
         private boolean cancelled;
 
-        public Job(Sink sink) { this.sink = sink; }
+        public Job(Sink sink) { this(sink, false); }
+
+        /** {@code sealed}: the request was opened from a sealed run (only its caller reads the answer). */
+        public Job(Sink sink, boolean sealed) { this.sink = sink; this.sealed = sealed; }
+
+        /** True for a sealed run: the engine may then keep a cache scope for its caller (a cache ticket). */
+        public boolean sealed() { return sealed; }
 
         /** The chunk sink, or null when the job does not stream. */
         public Sink sink() { return sink; }

@@ -486,7 +486,7 @@ void ChatEngine::keep_only(size_t n) {
     }
 }
 
-std::string ChatEngine::complete(const std::string & request_json, const ChunkSink * sink, int64_t ticket, bool shared) {
+std::string ChatEngine::complete(const std::string & request_json, const ChunkSink * sink, int64_t ticket, const std::string & scope) {
     std::lock_guard<std::mutex> lock(run_mu_);
     // the app moved between CPU sets (Android: foreground service 0-5 <-> on screen 0-7): time the choices again first
     if (tuning_ && allowed_cpu_ids() != tuned_for_) tune();
@@ -603,23 +603,34 @@ std::string ChatEngine::complete(const std::string & request_json, const ChunkSi
     };
 
     // ---- prompt ----
-    // a shared request reuses and leaves behind only the public part of its prompt (see complete() in the header)
-    // It may reuse only cached tokens that a shared request left (never the owner's conversation, whatever its own
-    // system messages say), and of those only its own public part.
-    const size_t reusable = shared ? public_prefix(tmpls_, vocab, inputs, prompt) : prompt.size();
+    // KV reuse between requests by scope (see complete() in the header): the same scope reuses the whole common
+    // prefix; any other request only public tokens an earlier hub job left (never the owner's conversation or another
+    // caller's messages, whatever its own system messages say), and an unscoped hub job also leaves only those.
+    const bool owner = scope == "owner", hub = !owner, unscoped = scope.empty();
+    const bool same = !unscoped && scope == cache_scope_;
+    const size_t reusable = hub ? public_prefix(tmpls_, vocab, inputs, prompt) : prompt.size();
+    size_t max_keep;
+    if (same) max_keep = prompt.size();
+    else if (owner) max_keep = std::min(public_cached_, cached_.size());
+    else max_keep = std::min({reusable, public_cached_, cached_.size()});
     size_t reused = 0;
-    struct Trim {
-        ChatEngine * e; size_t n; bool shared; const size_t & reused;
-        ~Trim() {
-            if (shared) { e->keep_only(n); e->public_cached_ = e->cached_.size(); }
-            else e->public_cached_ = std::min({e->public_cached_, reused, e->cached_.size()}); // the rest is the owner's
+    struct After {
+        ChatEngine * e; size_t reusable; bool owner, unscoped; const size_t & reused; const std::string & scope;
+        ~After() {
+            if (unscoped) { e->keep_only(reusable); e->public_cached_ = e->cached_.size(); e->cache_scope_.clear(); return; }
+            // public_cached_ is never more than what a hub job left: the owner's tokens past the reused public part
+            // are not public; a caller's public part is this prompt's header and leading system messages
+            if (owner) e->public_cached_ = std::min({e->public_cached_, reused, e->cached_.size()});
+            else e->public_cached_ = std::min(reusable, e->cached_.size());
+            e->cache_scope_ = e->cached_.empty() ? std::string() : scope;
         }
-    } trim{this, reusable, shared, reused};
+    } after{this, reusable, owner, unscoped, reused, scope};
     llama_perf_context_reset(ctx_);
     const auto t_prompt = std::chrono::steady_clock::now();
-    reused = prefill(prompt, shared ? std::min({reusable, public_cached_, cached_.size()}) : prompt.size());
+    reused = prefill(prompt, max_keep);
     const int n_prompt_decoded = (int) (prompt.size() - reused);
     const auto t_gen = std::chrono::steady_clock::now();
+    auto t_first = t_gen; // when the first answer token was sampled (time to first token: t_start to here)
     if (sink) chunk(json{{"role", "assistant"}, {"content", nullptr}}, nullptr);
 
     // ---- generate ----
@@ -637,6 +648,7 @@ std::string ChatEngine::complete(const std::string & request_json, const ChunkSi
     while (n_gen < budget) {
         if (cancelled()) throw EngineError(499, "cancelled", "cancelled");
         llama_token tok = common_sampler_sample(smpl.get(), ctx_, -1);
+        if (n_gen == 0 && t_first == t_gen) t_first = std::chrono::steady_clock::now();
         common_sampler_accept(smpl.get(), tok, true);
         if (llama_vocab_is_eog(vocab, tok)) { finish = "stop"; break; }
         n_gen++;
@@ -710,6 +722,7 @@ std::string ChatEngine::complete(const std::string & request_json, const ChunkSi
         {"prompt_per_second", prompt_ms > 0 ? n_prompt_decoded * 1000.0 / prompt_ms : 0.0},
         {"predicted_n", n_gen}, {"predicted_ms", gen_ms},
         {"predicted_per_second", gen_ms > 0 ? n_gen * 1000.0 / gen_ms : 0.0},
+        {"ttft_ms", ms(t_start, t_first == t_gen ? t_end : t_first)},
         {"total_ms", ms(t_start, t_end)}};
     return out.dump(-1, ' ', false, json::error_handler_t::replace);
 }

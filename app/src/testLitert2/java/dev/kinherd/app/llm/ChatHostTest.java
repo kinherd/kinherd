@@ -3,6 +3,8 @@
 package dev.kinherd.app.llm;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -48,10 +50,10 @@ public class ChatHostTest {
         /** When set: the engine waits on it (or a cancel) before its first chunk, as in a long prefill. */
         volatile CountDownLatch prefill;
         volatile boolean cancelled, closed;
-        final List<Boolean> shared = Collections.synchronizedList(new ArrayList<>());
-        @Override public String complete(String body, LlamaEngine.ChunkSink sink, boolean shared) throws LlamaException {
+        final List<String> scopes = Collections.synchronizedList(new ArrayList<>());
+        @Override public String complete(String body, LlamaEngine.ChunkSink sink, String scope) throws LlamaException {
             requests.add(body);
-            this.shared.add(shared);
+            this.scopes.add(scope);
             CountDownLatch pf = prefill;
             if (pf != null) {
                 started.countDown();
@@ -109,12 +111,59 @@ public class ChatHostTest {
         assertEquals("llama.cpp-cpu", m.getString("backend"));
     }
 
-    @Test public void hubJobsAreSharedTheOwnersEndpointIsNot() throws Exception {
+    @Test public void hubJobsAreUnscopedTheOwnersEndpointHasItsOwnScope() throws Exception {
         // a hub job may come from anyone: the engine keeps only the public prompt prefix; the endpoint is the owner's
         host(2, 60, (p, c) -> engine);
         assertEquals(200, host.run("gemma-4-e4b-it", HI).status);
         assertEquals(200, host.run("gemma-4-e4b-it", HI, false, null).status);
-        assertEquals(java.util.Arrays.asList(true, false), engine.shared);
+        assertEquals(java.util.Arrays.asList(LlamaEngine.SCOPE_NONE, LlamaEngine.SCOPE_OWNER), engine.scopes);
+    }
+
+    static byte[] withTicket(String t) {
+        return ("{\"cache_ticket\":\"" + t + "\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}").getBytes(StandardCharsets.UTF_8);
+    }
+
+    @Test public void aSealedJobGetsACacheTicketAndItsCallerKeepsTheScopeWithIt() throws Exception {
+        host(2, 60, (p, c) -> engine);
+        ChatModels.Result first = host.run("gemma-4-e4b-it", HI, new ChatModels.Job(null, true));
+        assertEquals(200, first.status);
+        String t = new JSONObject(first.json).getString("cache_ticket");
+        assertTrue(t, t.matches("[A-Za-z0-9_-]{22}"));
+        assertEquals(LlamaEngine.scopeOfTicket(t), engine.scopes.get(0));
+        // the ticket is never passed to the engine
+        assertFalse(new JSONObject(engine.requests.get(0)).has("cache_ticket"));
+
+        ChatModels.Result again = host.run("gemma-4-e4b-it", withTicket(t), new ChatModels.Job(null, true));
+        assertEquals(t, new JSONObject(again.json).getString("cache_ticket"));
+        assertEquals(LlamaEngine.scopeOfTicket(t), engine.scopes.get(1));
+        assertFalse(new JSONObject(engine.requests.get(1)).has("cache_ticket"));
+
+        // a malformed ticket: a new one (a new scope)
+        ChatModels.Result bad = host.run("gemma-4-e4b-it", withTicket("short"), new ChatModels.Job(null, true));
+        String t2 = new JSONObject(bad.json).getString("cache_ticket");
+        assertNotEquals(t, t2);
+        assertEquals(LlamaEngine.scopeOfTicket(t2), engine.scopes.get(2));
+    }
+
+    @Test public void aTicketInAnUnsealedJobIsIgnored() throws Exception {
+        // the hub reads an unsealed request: a ticket there would let it reuse that caller's scope later
+        host(2, 60, (p, c) -> engine);
+        String t = ChatRequest.newCacheTicket();
+        ChatModels.Result r = host.run("gemma-4-e4b-it", withTicket(t), new ChatModels.Job(null));
+        assertEquals(200, r.status);
+        assertFalse(new JSONObject(r.json).has("cache_ticket"));
+        assertEquals(LlamaEngine.SCOPE_NONE, engine.scopes.get(0));
+        ChatModels.Result own = host.run("gemma-4-e4b-it", withTicket(t), false, null);
+        assertFalse(new JSONObject(own.json).has("cache_ticket"));
+        assertEquals(LlamaEngine.SCOPE_OWNER, engine.scopes.get(1));
+    }
+
+    @Test public void theJobLineHasOnlyTimings() {
+        String out = "{\"usage\":{\"prompt_tokens\":449,\"completion_tokens\":120},\"timings\":{\"cache_n\":400,\"prompt_n\":49,"
+                + "\"prompt_per_second\":61.24,\"ttft_ms\":1310,\"predicted_n\":120,\"predicted_per_second\":9.1,\"total_ms\":14512}}";
+        assertEquals("sealed, prompt 449 tok (cached 400, read 49 at 61.2 tok/s), first token 1.31 s, answer 120 tok at 9.1 tok/s, total 14.5 s",
+                ChatRequest.jobLine(out, "sealed"));
+        assertNull(ChatRequest.jobLine("{\"usage\":{\"prompt_tokens\":9}}", "hub"));
     }
 
     @Test public void theAdapterComesFromThePackage() throws Exception {

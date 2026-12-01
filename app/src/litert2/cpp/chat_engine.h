@@ -63,12 +63,17 @@ class ChatEngine {
      * also goes out as chunks while it is generated. Returns the chat.completion object as JSON text. Throws
      * EngineError (status 400 for a bad request, 499 when cancelled, 500 for an engine failure).
      *
-     * {@code shared}: the request comes from someone other than the owner (a hub job). Then the KV cache is reused
-     * only for the public part of the prompt (the chat template's header and the leading system messages), and
-     * after the answer the cache is cut back to that part, so no later request finds or reuses this one's messages.
-     * The owner's own requests (the on-device endpoint) reuse the whole previous conversation.
+     * {@code scope}: whose request this is, for the KV cache reuse between requests.
+     * - "" (an unscoped hub job): the cache is reused only for the public part of the prompt (the chat template's
+     *   header and the leading system messages) and only as far as an earlier hub job left it; after the answer the
+     *   cache is cut back to that part.
+     * - "owner" (the on-device endpoint), or a caller's own scope (a sealed hub job with a cache ticket, "t:<ticket>"):
+     *   the whole common prefix with the previous request is reused, but only when that request had the same scope;
+     *   otherwise only what an earlier hub job left of the public part (the owner) or of this prompt's public part
+     *   (a caller). The cache then keeps this request whole, for the next request of the same scope.
+     * A request never reuses (and so can never time) another scope's messages.
      */
-    std::string complete(const std::string & request_json, const ChunkSink * sink, int64_t ticket, bool shared = true);
+    std::string complete(const std::string & request_json, const ChunkSink * sink, int64_t ticket, const std::string & scope = "");
 
     /**
      * Cancels every request whose ticket is at most {@code upto} (from any thread), also one that has not reached
@@ -106,7 +111,8 @@ class ChatEngine {
     EngineConfig cfg_;
     std::string kv_type_used_;
     std::vector<int32_t> cached_;       // tokens in the KV cache (sequence 0), for prompt prefix reuse
-    size_t public_cached_ = 0;          // how many of cached_ a shared request left (public): all a shared request may reuse
+    size_t public_cached_ = 0;          // how many of cached_ a hub job left (public): all another scope may reuse
+    std::string cache_scope_;           // the scope of the request whose tokens fill cached_ ("": none / unscoped)
     std::atomic<int64_t> ticket_{0};        // ticket of the running request
     std::atomic<int64_t> cancel_upto_{0};   // requests with a ticket up to this one are cancelled
     std::mutex run_mu_;                 // one request at a time

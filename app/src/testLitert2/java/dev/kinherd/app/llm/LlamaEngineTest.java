@@ -33,7 +33,7 @@ public class LlamaEngineTest {
             return 42;
         }
         final List<Long> tickets = new ArrayList<>(), cancels = new ArrayList<>();
-        @Override public String complete(long h, String request, LlamaEngine.ChunkSink sink, long ticket, boolean shared) { tickets.add(ticket); return "{\"h\":" + h + "}"; }
+        @Override public String complete(long h, String request, LlamaEngine.ChunkSink sink, long ticket, String scope) { tickets.add(ticket); return "{\"h\":" + h + "}"; }
         @Override public String info(long h) { return "{}"; }
         @Override public void cancel(long h, long upto) { cancelled++; cancels.add(upto); }
         @Override public void free(long h) { freed++; }

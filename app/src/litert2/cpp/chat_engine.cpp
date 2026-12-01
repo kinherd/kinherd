@@ -426,7 +426,9 @@ void ChatEngine::tune() {
         else if (pools[i]) ggml_threadpool_free(pools[i]);
     }
     llama_memory_clear(mem, true);
-    cached_.clear();
+    cached_.clear(); // and nothing of it is public or anyone's any more
+    public_cached_ = 0;
+    cache_scope_.clear();
 
     json list = json::array();
     for (size_t i = 0; i < vs.size(); i++) {
@@ -604,8 +606,8 @@ std::string ChatEngine::complete(const std::string & request_json, const ChunkSi
 
     // ---- prompt ----
     // KV reuse between requests by scope (see complete() in the header): the same scope reuses the whole common
-    // prefix; any other request only public tokens an earlier hub job left (never the owner's conversation or another
-    // caller's messages, whatever its own system messages say), and an unscoped hub job also leaves only those.
+    // prefix; any other request only public tokens an earlier unscoped hub job left (never the owner's conversation
+    // or a sealed caller's messages, system messages included), and an unscoped hub job also leaves only those.
     const bool owner = scope == "owner", hub = !owner, unscoped = scope.empty();
     const bool same = !unscoped && scope == cache_scope_;
     const size_t reusable = hub ? public_prefix(tmpls_, vocab, inputs, prompt) : prompt.size();
@@ -615,16 +617,15 @@ std::string ChatEngine::complete(const std::string & request_json, const ChunkSi
     else max_keep = std::min({reusable, public_cached_, cached_.size()});
     size_t reused = 0;
     struct After {
-        ChatEngine * e; size_t reusable; bool owner, unscoped; const size_t & reused; const std::string & scope;
+        ChatEngine * e; size_t reusable; bool unscoped; const size_t & reused; const std::string & scope;
         ~After() {
             if (unscoped) { e->keep_only(reusable); e->public_cached_ = e->cached_.size(); e->cache_scope_.clear(); return; }
-            // public_cached_ is never more than what a hub job left: the owner's tokens past the reused public part
-            // are not public; a caller's public part is this prompt's header and leading system messages
-            if (owner) e->public_cached_ = std::min({e->public_cached_, reused, e->cached_.size()});
-            else e->public_cached_ = std::min(reusable, e->cached_.size());
+            // only an unscoped hub job (whose text the hub sees anyway) publishes a prefix: the owner's and a sealed
+            // caller's own system messages and tools never become public, so no later scope can time them
+            e->public_cached_ = std::min({e->public_cached_, reused, e->cached_.size()});
             e->cache_scope_ = e->cached_.empty() ? std::string() : scope;
         }
-    } after{this, reusable, owner, unscoped, reused, scope};
+    } after{this, reusable, unscoped, reused, scope};
     llama_perf_context_reset(ctx_);
     const auto t_prompt = std::chrono::steady_clock::now();
     reused = prefill(prompt, max_keep);

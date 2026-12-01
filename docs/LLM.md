@@ -688,20 +688,26 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   tokens the next prompt starts with, but only within one *scope*:
   - **The owner** (the on-device endpoint) reuses the whole previous conversation, when the previous request was
     the owner's too.
-  - **A sealed hub job's caller** gets a cache ticket: `cache_ticket` (22 characters, `[A-Za-z0-9_-]`) in the
+  - **A sealed hub job's caller** gets a cache ticket: `cache_ticket` (43 characters, `[A-Za-z0-9_-]`) in the
     sealed answer. Sent back as the top-level `cache_ticket` of its next sealed request, that request reuses the
     whole common prefix with the caller's previous one (e.g. the same facts block, only the question differs).
-    The ticket travels only inside sealed messages, so neither the hub nor another caller can present it; a request
-    without a ticket that fits gets a new one. A ticket in an unsealed request is ignored.
+    The ticket travels only inside sealed messages, so neither the hub nor another caller can present it. It is a
+    random value signed by a key the engine makes when it loads: a ticket the phone did not issue, or one from
+    before an engine reload, gets a new one (a new scope). A ticket in an unsealed request is ignored.
   - **Every other request** (another scope, an unsealed hub job) reuses only the public part of its prompt: the chat
-    template's header and the leading system messages, and only as far as an earlier hub job left them. So no
-    request reuses (or can time) the owner's conversation or another caller's messages, whatever its own system
-    messages say. After an unsealed hub job the cache is cut back to its public part.
+    template's header and the leading system messages, and only as far as an earlier *unsealed* hub job left them
+    (the hub reads those anyway). The owner's and a sealed caller's messages, their system messages and tools
+    included, never become public, so no request reuses (or can time) them, whatever its own messages say. After
+    an unsealed hub job the cache is cut back to its public part. A service that keeps static text in the system
+    message shares it only through unsealed jobs; within its own ticket it reuses everything anyway. Private data
+    belongs in user messages either way.
   The buyer pseudonym is not a scope: the hub makes it and holds the buyer job keys, so it could seal a request as
   any buyer. What remains visible: a job can tell whether the previous hub job had the same system messages (it
-  starts faster). `timings.cache_n` is the number of reused tokens, `timings.prompt_n` the ones read,
+  starts faster), and the hub, which sees how long a sealed answer takes, can tell that a request reused its
+  caller's previous prompt. `timings.cache_n` is the number of reused tokens, `timings.prompt_n` the ones read,
   `timings.ttft_ms` the time to the first answer token. Each finished job writes one line to the app log with these
-  numbers (never prompt or answer text). A model change starts empty.
+  numbers (never prompt or answer text); for a sealed job only the answer's tokens and speed and the total time,
+  since its prompt size and cache hits would tell the owner about the caller's prompt. A model change starts empty.
 - **Requests.** Only `messages`, `tools`, `tool_choice`, `parallel_tool_calls`, sampling (`temperature`, `top_p`,
   `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`, `repeat_penalty`, `seed`), `stop`,
   `response_format`, `reasoning_effort`, `chat_template_kwargs.enable_thinking` and `max_tokens` /

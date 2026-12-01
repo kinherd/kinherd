@@ -49,6 +49,8 @@ public final class ChatHost implements ChatModels {
         volatile Engine engine;
         /** Decode tokens per second of the last answer (the engine's timings), NaN before the first. */
         volatile double lastTps = Double.NaN;
+        /** Signs this engine's cache tickets; new with each engine load, so a reload ends every ticket. */
+        volatile byte[] ticketKey;
         Slot(ModelPackage pkg, LlamaEngine.Config cfg) { this.pkg = pkg; this.cfg = cfg; }
     }
 
@@ -118,6 +120,7 @@ public final class ChatHost implements ChatModels {
             try {
                 Engine e = opener.open(s.pkg, s.cfg);
                 if (closed) { e.close(); return; }
+                s.ticketKey = ChatRequest.newTicketKey();
                 s.engine = e;
                 s.state = "loaded";
                 log.line("chat model " + s.pkg.id() + " loaded in " + (System.currentTimeMillis() - t0) + " ms (llama.cpp, ctx " + s.cfg.contextSize + threadsNote(e) + ")");
@@ -221,7 +224,8 @@ public final class ChatHost implements ChatModels {
         if ("loading".equals(s.state)) return error(503, "unavailable", "chat model " + id + " is still loading", 5);
         if (s.engine == null) return error(503, "unavailable", "chat model " + id + " failed to load: " + s.error, 0);
         String req;
-        try { req = ChatRequest.engineBody(body, id, s.cfg.maxTokens); }
+        String[] presented = new String[1]; // the request's cache_ticket, from the same parse
+        try { req = ChatRequest.engineBody(body, id, s.cfg.maxTokens, presented); }
         catch (LlamaException e) { return error(e.status, e.code, e.getMessage(), 0); }
         catch (StackOverflowError e) { return error(400, "bad_request", "body too deeply nested", 0); }
         boolean got = engineLock.tryAcquire();
@@ -253,8 +257,9 @@ public final class ChatHost implements ChatModels {
             String ticket = null, scope;
             if (!queue) scope = LlamaEngine.SCOPE_OWNER;
             else if (job != null && job.sealed()) {
-                ticket = ChatRequest.cacheTicket(body);
-                if (ticket == null) ticket = ChatRequest.newCacheTicket();
+                byte[] key = s.ticketKey;
+                // only a ticket this engine issued: a made-up or shared-by-design one never joins another scope
+                ticket = ChatRequest.validCacheTicket(key, presented[0]) ? presented[0] : ChatRequest.newCacheTicket(key);
                 scope = LlamaEngine.scopeOfTicket(ticket);
             } else scope = LlamaEngine.SCOPE_NONE;
             String out = e.complete(req, sink == null ? null : sink::chunk, scope);

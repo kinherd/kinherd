@@ -242,7 +242,7 @@ public class LlamaEngineSmokeTest {
         String facts = "FACTS: a cat sat on a red mat by the door of the old house. ";
         String q1 = ask(SYS, facts + "QUESTION: what sat on the mat?");
         String q2 = ask(SYS, facts + "QUESTION: where was the mat?");
-        String a = LlamaEngine.scopeOfTicket(ChatRequest.newCacheTicket()), b = LlamaEngine.scopeOfTicket(ChatRequest.newCacheTicket());
+        String a = scope(), b = scope();
         String fresh2;
         try (LlamaEngine e = open()) { fresh2 = text(e.complete(q2, null, a)); }
         try (LlamaEngine e = open()) {
@@ -264,6 +264,42 @@ public class LlamaEngineSmokeTest {
             assertTrue(new JSONObject(e.complete(q2, null, LlamaEngine.SCOPE_OWNER)).getJSONObject("timings").getInt("cache_n") <= pub);
             e.complete(q1, null, b);
             assertTrue(new JSONObject(e.complete(q2, null, LlamaEngine.SCOPE_NONE)).getJSONObject("timings").getInt("cache_n") <= pub);
+        }
+    }
+
+    static String scope() { return LlamaEngine.scopeOfTicket(ChatRequest.newCacheTicket(ChatRequest.newTicketKey())); }
+
+    @Test public void aSealedCallersSystemTextIsNeverPublished() throws Exception {
+        // only an unscoped hub job (the hub reads its text anyway) leaves a public prefix; a sealed caller's system
+        // messages stay its own, so another caller, the owner or a hub job cannot confirm them by timing
+        String q1 = ask(SYS, "FACTS: a cat sat on a red mat. QUESTION: what sat on the mat?");
+        String q2 = ask(SYS, "FACTS: a dog ran to the big tree. QUESTION: where did the dog run?");
+        try (LlamaEngine e = open()) {
+            e.complete(q1, null, scope());
+            assertEquals("another caller", 0, new JSONObject(e.complete(q2, null, scope())).getJSONObject("timings").getInt("cache_n"));
+            e.complete(q1, null, scope());
+            assertEquals("the owner", 0, new JSONObject(e.complete(q2, null, LlamaEngine.SCOPE_OWNER)).getJSONObject("timings").getInt("cache_n"));
+            e.complete(q1, null, scope());
+            assertEquals("an unscoped hub job", 0, new JSONObject(e.complete(q2, null, LlamaEngine.SCOPE_NONE)).getJSONObject("timings").getInt("cache_n"));
+            // that unscoped job published its own public part
+            assertTrue(new JSONObject(e.complete(q1, null, LlamaEngine.SCOPE_NONE)).getJSONObject("timings").getInt("cache_n") > 10);
+        }
+    }
+
+    @Test public void aCallersCacheEndsWhenAnotherScopeRuns() throws Exception {
+        String facts = "FACTS: a cat sat on a red mat by the door of the old house. ";
+        String q1 = ask(SYS, facts + "QUESTION: what sat on the mat?"), q2 = ask(SYS, facts + "QUESTION: where was the mat?");
+        String a = scope();
+        try (LlamaEngine e = open()) {
+            e.complete(q1, null, LlamaEngine.SCOPE_NONE);
+            int pub = new JSONObject(e.complete(q2, null, LlamaEngine.SCOPE_NONE)).getJSONObject("timings").getInt("cache_n");
+            for (String between : new String[] {LlamaEngine.SCOPE_OWNER, LlamaEngine.SCOPE_NONE}) {
+                e.complete(q1, null, a);
+                assertTrue("a warm", new JSONObject(e.complete(q2, null, a)).getJSONObject("timings").getInt("cache_n") > pub + 10);
+                e.complete(q1, null, between);
+                int after = new JSONObject(e.complete(q2, null, a)).getJSONObject("timings").getInt("cache_n");
+                assertTrue("a after " + (between.isEmpty() ? "a hub job" : between) + ": " + after, after <= pub);
+            }
         }
     }
 

@@ -5,6 +5,7 @@ package dev.kinherd.app.llm;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -128,7 +129,7 @@ public class ChatHostTest {
         ChatModels.Result first = host.run("gemma-4-e4b-it", HI, new ChatModels.Job(null, true));
         assertEquals(200, first.status);
         String t = new JSONObject(first.json).getString("cache_ticket");
-        assertTrue(t, t.matches("[A-Za-z0-9_-]{22}"));
+        assertTrue(t, t.matches("[A-Za-z0-9_-]{43}"));
         assertEquals(LlamaEngine.scopeOfTicket(t), engine.scopes.get(0));
         // the ticket is never passed to the engine
         assertFalse(new JSONObject(engine.requests.get(0)).has("cache_ticket"));
@@ -143,12 +144,47 @@ public class ChatHostTest {
         String t2 = new JSONObject(bad.json).getString("cache_ticket");
         assertNotEquals(t, t2);
         assertEquals(LlamaEngine.scopeOfTicket(t2), engine.scopes.get(2));
+        // a well-formed ticket this engine did not issue (another key, or a fixed value two callers agreed on): a new one
+        String forged = ChatRequest.newCacheTicket(ChatRequest.newTicketKey());
+        ChatModels.Result f = host.run("gemma-4-e4b-it", withTicket(forged), new ChatModels.Job(null, true));
+        String t3 = new JSONObject(f.json).getString("cache_ticket");
+        assertNotEquals(forged, t3);
+        assertEquals(LlamaEngine.scopeOfTicket(t3), engine.scopes.get(3));
+        String fixed = "A".repeat(43);
+        ChatModels.Result g = host.run("gemma-4-e4b-it", withTicket(fixed), new ChatModels.Job(null, true));
+        assertNotEquals(fixed, new JSONObject(g.json).getString("cache_ticket"));
+    }
+
+    @Test public void ticketsAreSignedByTheEngineKey() {
+        byte[] k = ChatRequest.newTicketKey(), other = ChatRequest.newTicketKey();
+        String t = ChatRequest.newCacheTicket(k);
+        assertTrue(ChatRequest.validCacheTicket(k, t));
+        assertFalse(ChatRequest.validCacheTicket(other, t));
+        char[] c = t.toCharArray();
+        c[5] = c[5] == 'A' ? 'B' : 'A';
+        assertFalse("one changed character", ChatRequest.validCacheTicket(k, new String(c)));
+        assertFalse(ChatRequest.validCacheTicket(k, null));
+        assertFalse(ChatRequest.validCacheTicket(null, t));
+        assertFalse(ChatRequest.validCacheTicket(k, t + "x"));
+    }
+
+    @Test public void theLogLineOfASealedJobHasNoPromptFactsAndNoTicket() throws Exception {
+        host(2, 60, (p, c) -> engine);
+        ChatModels.Result r = host.run("gemma-4-e4b-it", HI, new ChatModels.Job(null, true));
+        String t = new JSONObject(r.json).getString("cache_ticket");
+        String line = null;
+        for (String l : log) if (l.startsWith("chat job ")) line = l;
+        assertNotNull("a line per job: " + log, line);
+        assertTrue(line, line.startsWith("chat job gemma-4-e4b-it: sealed, answer "));
+        assertFalse(line, line.contains("prompt") || line.contains("cached") || line.contains("first token") || line.contains(t));
+        host.run("gemma-4-e4b-it", HI, false, null);
+        assertTrue(log.get(log.size() - 1), log.get(log.size() - 1).contains("owner, prompt 9 tok"));
     }
 
     @Test public void aTicketInAnUnsealedJobIsIgnored() throws Exception {
         // the hub reads an unsealed request: a ticket there would let it reuse that caller's scope later
         host(2, 60, (p, c) -> engine);
-        String t = ChatRequest.newCacheTicket();
+        String t = ChatRequest.newCacheTicket(ChatRequest.newTicketKey());
         ChatModels.Result r = host.run("gemma-4-e4b-it", withTicket(t), new ChatModels.Job(null));
         assertEquals(200, r.status);
         assertFalse(new JSONObject(r.json).has("cache_ticket"));
@@ -161,8 +197,9 @@ public class ChatHostTest {
     @Test public void theJobLineHasOnlyTimings() {
         String out = "{\"usage\":{\"prompt_tokens\":449,\"completion_tokens\":120},\"timings\":{\"cache_n\":400,\"prompt_n\":49,"
                 + "\"prompt_per_second\":61.24,\"ttft_ms\":1310,\"predicted_n\":120,\"predicted_per_second\":9.1,\"total_ms\":14512}}";
-        assertEquals("sealed, prompt 449 tok (cached 400, read 49 at 61.2 tok/s), first token 1.31 s, answer 120 tok at 9.1 tok/s, total 14.5 s",
-                ChatRequest.jobLine(out, "sealed"));
+        assertEquals("hub, prompt 449 tok (cached 400, read 49 at 61.2 tok/s), first token 1.31 s, answer 120 tok at 9.1 tok/s, total 14.5 s",
+                ChatRequest.jobLine(out, "hub"));
+        assertEquals("sealed, answer 120 tok at 9.1 tok/s, total 14.5 s", ChatRequest.jobLine(out, "sealed"));
         assertNull(ChatRequest.jobLine("{\"usage\":{\"prompt_tokens\":9}}", "hub"));
     }
 

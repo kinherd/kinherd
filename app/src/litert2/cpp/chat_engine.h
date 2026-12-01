@@ -69,8 +69,9 @@ class ChatEngine {
      *   cache is cut back to that part.
      * - "owner" (the on-device endpoint), or a caller's own scope (a sealed hub job with a cache ticket, "t:<ticket>"):
      *   the whole common prefix with the previous request is reused, but only when that request had the same scope;
-     *   otherwise only what an earlier hub job left of the public part (the owner) or of this prompt's public part
-     *   (a caller). The cache then keeps this request whole, for the next request of the same scope.
+     *   otherwise only what an earlier unscoped hub job left of the public part (for a caller: of this prompt's
+     *   public part). The cache then keeps this request whole, for the next request of the same scope, and none of
+     *   it (not even its system messages) becomes public.
      * A request never reuses (and so can never time) another scope's messages.
      */
     std::string complete(const std::string & request_json, const ChunkSink * sink, int64_t ticket, const std::string & scope = "");
@@ -111,7 +112,7 @@ class ChatEngine {
     EngineConfig cfg_;
     std::string kv_type_used_;
     std::vector<int32_t> cached_;       // tokens in the KV cache (sequence 0), for prompt prefix reuse
-    size_t public_cached_ = 0;          // how many of cached_ a hub job left (public): all another scope may reuse
+    size_t public_cached_ = 0;          // how many of cached_ an unscoped hub job left (public): all another scope may reuse
     std::string cache_scope_;           // the scope of the request whose tokens fill cached_ ("": none / unscoped)
     std::atomic<int64_t> ticket_{0};        // ticket of the running request
     std::atomic<int64_t> cancel_upto_{0};   // requests with a ticket up to this one are cancelled

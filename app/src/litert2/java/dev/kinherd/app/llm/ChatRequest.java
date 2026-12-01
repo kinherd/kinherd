@@ -7,11 +7,15 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
-import java.util.Locale;
 import java.util.Iterator;
+import java.util.Locale;
 import java.util.Set;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Maps the chat completion body the hub relays (docs/NODE_PROTOCOL.md "Chat models and streaming": the client's
@@ -36,6 +40,11 @@ public final class ChatRequest {
 
     /** The engine body for {@code body} (UTF-8 JSON), or a 400 {@link LlamaException}. */
     public static String engineBody(byte[] body, String modelId, int maxTokensCap) throws LlamaException {
+        return engineBody(body, modelId, maxTokensCap, null);
+    }
+
+    /** {@link #engineBody(byte[], String, int)}; {@code ticket[0]} gets the body's {@code cache_ticket} string, if any. */
+    public static String engineBody(byte[] body, String modelId, int maxTokensCap, String[] ticket) throws LlamaException {
         if (depth(body) > MAX_DEPTH) throw bad("body: JSON nested deeper than " + MAX_DEPTH + " levels");
         JSONObject in;
         try { in = new JSONObject(new String(body, StandardCharsets.UTF_8)); }
@@ -66,6 +75,7 @@ public final class ChatRequest {
             if (max == 0) max = maxTokens(in, "max_tokens");
             out.put("max_tokens", max == 0 ? maxTokensCap : Math.min(max, maxTokensCap));
             out.put("model", modelId);
+            if (ticket != null) { Object t = in.opt("cache_ticket"); ticket[0] = t instanceof String ? (String) t : null; }
         } catch (JSONException e) {
             throw bad("body: " + e.getMessage());
         }
@@ -192,29 +202,50 @@ public final class ChatRequest {
     }
 
     /**
-     * A sealed hub job's KV cache ticket (docs/LLM.md "KV cache between requests"): the phone returns one inside
-     * the sealed answer ({@code cache_ticket}); a caller that sends it back inside its next sealed request reuses
-     * its own previous prompt (e.g. the same facts block), which no other caller and not the hub can do. The ticket
-     * from the request body, or null when it has none or not one of 22-64 of [A-Za-z0-9_-].
+     * A sealed hub job's KV cache ticket (docs/LLM.md "KV cache between requests"): the phone returns one inside the
+     * sealed answer ({@code cache_ticket}); a caller that sends it back inside its next sealed request reuses its own
+     * previous prompt (e.g. the same facts block), which no other caller and not the hub can do. A ticket is 16
+     * random bytes and an HMAC-SHA256 tag over them (first 16 bytes) with the engine's {@link #newTicketKey key},
+     * base64url (43 characters): the phone keeps no list, and a ticket it did not issue (or one from before an engine
+     * reload) is never accepted.
      */
-    public static String cacheTicket(byte[] body) {
+    public static String newCacheTicket(byte[] key) {
+        byte[] t = new byte[32];
+        RANDOM.nextBytes(t);
+        System.arraycopy(ticketTag(key, t), 0, t, 16, 16);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(t);
+    }
+
+    /** True when {@code ticket} is one {@link #newCacheTicket(byte[])} made with {@code key}. */
+    public static boolean validCacheTicket(byte[] key, String ticket) {
+        if (key == null || ticket == null || !TICKET.matcher(ticket).matches()) return false;
+        byte[] t;
+        try { t = Base64.getUrlDecoder().decode(ticket); } catch (IllegalArgumentException e) { return false; }
+        if (t.length != 32) return false;
+        return MessageDigest.isEqual(java.util.Arrays.copyOfRange(t, 16, 32), ticketTag(key, t));
+    }
+
+    /** A new random ticket key (32 bytes). */
+    public static byte[] newTicketKey() {
+        byte[] k = new byte[32];
+        RANDOM.nextBytes(k);
+        return k;
+    }
+
+    private static byte[] ticketTag(byte[] key, byte[] ticket) {
         try {
-            Object t = new JSONObject(new String(body, StandardCharsets.UTF_8)).opt("cache_ticket");
-            return t instanceof String && TICKET.matcher((String) t).matches() ? (String) t : null;
-        } catch (JSONException | StackOverflowError e) {
-            return null;
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key, "HmacSHA256"));
+            mac.update("kinherd-cache-ticket-v1\n".getBytes(StandardCharsets.UTF_8));
+            mac.update(ticket, 0, 16);
+            return java.util.Arrays.copyOf(mac.doFinal(), 16);
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException("HmacSHA256", e);
         }
     }
 
-    private static final java.util.regex.Pattern TICKET = java.util.regex.Pattern.compile("[A-Za-z0-9_-]{22,64}");
+    private static final java.util.regex.Pattern TICKET = java.util.regex.Pattern.compile("[A-Za-z0-9_-]{43}");
     private static final SecureRandom RANDOM = new SecureRandom();
-
-    /** A new ticket: 16 random bytes, base64url (22 characters). */
-    public static String newCacheTicket() {
-        byte[] b = new byte[16];
-        RANDOM.nextBytes(b);
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(b);
-    }
 
     /** The chat.completion with {@code cache_ticket} added (unchanged when it is not a JSON object). */
     public static String withCacheTicket(String completionJson, String ticket) {
@@ -223,14 +254,18 @@ public final class ChatRequest {
     }
 
     /**
-     * One log line for a finished job, from the engine's timings only (never prompt or answer text): "sealed,
-     * prompt 449 tok (cached 400, read 49 at 61.2 tok/s), first token 1.31 s, answer 120 tok at 9.1 tok/s, total
-     * 14.5 s"; null without timings.
+     * One log line for a finished job, from the engine's timings only (never prompt or answer text): "hub, prompt 449
+     * tok (cached 400, read 49 at 61.2 tok/s), first token 1.31 s, answer 120 tok at 9.1 tok/s, total 14.5 s". For a
+     * sealed job ({@code kind} "sealed") only the answer and the total: its prompt size and cache hits would tell
+     * the owner about the caller's prompt. Null without timings.
      */
     public static String jobLine(String completionJson, String kind) {
         try {
             JSONObject o = new JSONObject(completionJson), t = o.optJSONObject("timings"), u = o.optJSONObject("usage");
             if (t == null || u == null) return null;
+            if ("sealed".equals(kind))
+                return String.format(Locale.ROOT, "sealed, answer %d tok at %.1f tok/s, total %.1f s",
+                        t.optInt("predicted_n"), t.optDouble("predicted_per_second", 0), t.optDouble("total_ms", 0) / 1000);
             return String.format(Locale.ROOT, "%s, prompt %d tok (cached %d, read %d at %.1f tok/s), first token %.2f s, answer %d tok at %.1f tok/s, total %.1f s",
                     kind, u.optInt("prompt_tokens"), t.optInt("cache_n"), t.optInt("prompt_n"), t.optDouble("prompt_per_second", 0),
                     t.optDouble("ttft_ms", 0) / 1000, t.optInt("predicted_n"), t.optDouble("predicted_per_second", 0), t.optDouble("total_ms", 0) / 1000);

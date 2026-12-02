@@ -50,6 +50,19 @@ export const AREA_LABEL: Record<Area, string> = {
 
 export const entries: ChangelogEntry[] = [
   {
+    date: '2026-12-02',
+    tag: 'node-v0.3.7',
+    published: false, // tagged; remove once the signed release is on the hub
+    title: 'Much faster follow-up questions on phones, and faster answers with an optional drafter',
+    areas: ['android', 'security', 'node'],
+    items: [
+      'Follow-up questions to a phone answer much sooner. A sealed hub request gets a cache ticket back; a caller that sends it with its next sealed request reuses what it already sent (for example the same facts, only the question differs), so the phone reads only the new part. In a test with the phone engine on a Mac’s CPU, the first answer token came after 0.09 instead of 1.7 seconds, with the same answer. Only that caller can use its ticket: another caller, the owner or the hub never reuses it, and a reload of the model ends every ticket.',
+      'Privacy: a sealed caller’s own instructions (its system messages and tools) are never shared with later requests, and the phone’s log keeps only the answer size, speed and total time for a sealed request, not the size of its prompt or what was reused.',
+      'Model packages may ship an MTP drafter for their chat model (llm.mtp): the phone then drafts a few tokens at a time and the model checks them in one step, with the same answers. In tests on a Mac’s CPU answers came about 35-40% faster. It is off unless a package names a drafter, and no published package does yet.',
+      'Docs: a recipe for running the Linux node in a strictly sandboxed systemd unit (docs/NODE_SANDBOX.md), not yet tried on a machine.',
+    ],
+  },
+  {
     date: '2026-12-01',
     tag: 'node-v0.3.6',
     title: 'Faster phone answers for hub requests, and a privacy fix in the chat cache',

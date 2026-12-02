@@ -708,6 +708,20 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   `timings.ttft_ms` the time to the first answer token. Each finished job writes one line to the app log with these
   numbers (never prompt or answer text); for a sealed job only the answer's tokens and speed and the total time,
   since its prompt size and cache hits would tell the owner about the caller's prompt. A model change starts empty.
+- **MTP drafter (speculative decoding).** A package may ship a multi-token-prediction head for its model
+  (`llm.mtp`, e.g. ggml-org's `mtp-gemma-4-E2B-it-Q4_0.gguf`, pinned by its `files[]` hash like a LoRA adapter;
+  `llm.mtpDraft` 1-8 tokens per step, default 3). Off unless the package names one. The drafter runs in a second,
+  small llama.cpp context next to the model's and reads its hidden states; each step the model checks the last token
+  and the drafted ones in one batch and keeps the drafts its own sampler would have picked, so the answer does not
+  change. The drafter's cache follows the model's (prefix reuse, scopes and cut-backs as above). It costs about
+  150-200 MB more memory on E2B (its weights and buffers): when the phone has less than its size plus 512 MB
+  available at load, the app leaves it out and says so in the log; when llama.cpp cannot use it (another model, no
+  MTP head, a KV cache that cannot cut drafts, `gpuLayers` above 0), the engine runs without it and says why in its
+  info (`mtp`: "on" or "off: …") and the "chat model … loaded" line. `timings.draft_n` and
+  `timings.draft_n_accepted` count drafted and taken tokens; the job log line adds "drafts N of M taken" (not for a
+  sealed job). Gate on the host (gemma-4-E2B Q4_0, the app's llama.cpp, CPU, 4 threads, with and without a LoRA
+  adapter at 0.5): every answer byte-identical with and without the drafter, prefix reuse across scopes included;
+  decode +33-41%, the first token ~25 ms later on a warm cache. Not yet measured on a phone.
 - **Requests.** Only `messages`, `tools`, `tool_choice`, `parallel_tool_calls`, sampling (`temperature`, `top_p`,
   `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`, `repeat_penalty`, `seed`), `stop`,
   `response_format`, `reasoning_effort`, `chat_template_kwargs.enable_thinking` and `max_tokens` /

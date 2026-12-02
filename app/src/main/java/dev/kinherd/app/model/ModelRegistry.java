@@ -84,6 +84,7 @@ public final class ModelRegistry {
         if (!m.id.equals(dir.getName())) throw new ManifestException("id \"" + m.id + "\" must equal directory name \"" + dir.getName() + "\"");
         if (!new File(dir, m.file).isFile()) throw new ManifestException("model file missing: " + m.file);
         if (m.isChat() && m.llm.lora != null && !new File(dir, m.llm.lora).isFile()) throw new ManifestException("LoRA adapter file missing: " + m.llm.lora);
+        if (m.isChat() && m.llm.mtp != null && !new File(dir, m.llm.mtp).isFile()) throw new ManifestException("MTP drafter file missing: " + m.llm.mtp);
         ModelPackage pkg = new ModelPackage(m, dir, m.output != null && m.output.kind == ModelManifest.Output.Kind.LABELS ? labels(dir, m.output.labels) : null);
         verifier.verify(pkg);
         return pkg;

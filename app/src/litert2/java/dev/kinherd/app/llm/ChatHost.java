@@ -68,7 +68,10 @@ public final class ChatHost implements ChatModels {
     /** Reflective entry point of {@link ChatModels#create}: loads the engines and starts the on-device endpoint. */
     public static ChatModels create(List<ModelPackage> pkgs, Options opts, Log log) {
         ChatHost h = new ChatHost(pkgs, opts, log, (p, c) -> {
-            LlamaEngine e = LlamaEngine.open(p.modelFile, p.manifest.sha256, adapter(p), c);
+            String[] why = new String[1];
+            LlamaEngine.Drafter d = drafter(p, availableMB(), why);
+            if (why[0] != null) log.line("chat model " + p.id() + ": " + why[0]);
+            LlamaEngine e = LlamaEngine.open(p.modelFile, p.manifest.sha256, adapter(p), d, c);
             return new Engine() {
                 @Override public String complete(String body, LlamaEngine.ChunkSink sink, String scope) throws LlamaException { return e.complete(body, sink, scope); }
                 @Override public void cancel() { e.cancel(); }
@@ -104,6 +107,41 @@ public final class ChatHost implements ChatModels {
         return l == null || l.lora == null ? null : new LlamaEngine.Adapter(new java.io.File(p.dir, l.lora), l.loraSha256, l.scale());
     }
 
+    /** Free memory the drafter must leave besides itself (its context and compute buffers are a few MB). */
+    static final long MTP_HEADROOM_MB = 512;
+
+    /**
+     * The package's MTP drafter ({@code llm.mtp}, pinned by its signed files[] hash), or null: none in the package, or
+     * memory is tight ({@code availableMB} below the drafter's size plus {@link #MTP_HEADROOM_MB}; -1: unknown, then
+     * the drafter is tried and the engine runs without it if it cannot load). {@code why[0]}: the reason it is not used.
+     */
+    static LlamaEngine.Drafter drafter(ModelPackage p, long availableMB, String[] why) {
+        ModelManifest.Llm l = p.manifest.llm;
+        if (l == null || l.mtp == null) return null;
+        java.io.File f = new java.io.File(p.dir, l.mtp);
+        long needMB = (f.length() + (1 << 20) - 1) / (1 << 20) + MTP_HEADROOM_MB;
+        if (availableMB >= 0 && availableMB < needMB) {
+            why[0] = "MTP drafter off: memory is tight (" + availableMB + " MB available, it needs " + needMB + " MB)";
+            return null;
+        }
+        return new LlamaEngine.Drafter(f, l.mtpSha256, l.draft());
+    }
+
+    /** MemAvailable of /proc/meminfo in MB, or -1 when it cannot be read. */
+    static long availableMB() {
+        try { return memAvailableMB(new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get("/proc/meminfo")), java.nio.charset.StandardCharsets.US_ASCII)); }
+        catch (IOException | RuntimeException e) { return -1; }
+    }
+
+    static long memAvailableMB(String meminfo) {
+        for (String line : meminfo.split("\n")) {
+            if (!line.startsWith("MemAvailable:")) continue;
+            String[] f = line.substring(13).trim().split("\\s+");
+            try { return Long.parseLong(f[0]) / 1024; } catch (NumberFormatException e) { return -1; }
+        }
+        return -1;
+    }
+
     /** The engine settings of a package: its {@code llm} block over the defaults (4096 ctx, 4 threads, q8_0). */
     static LlamaEngine.Config config(ModelManifest.Llm l) {
         LlamaEngine.Config d = LlamaEngine.Config.defaults();
@@ -123,7 +161,7 @@ public final class ChatHost implements ChatModels {
                 s.ticketKey = ChatRequest.newTicketKey();
                 s.engine = e;
                 s.state = "loaded";
-                log.line("chat model " + s.pkg.id() + " loaded in " + (System.currentTimeMillis() - t0) + " ms (llama.cpp, ctx " + s.cfg.contextSize + threadsNote(e) + ")");
+                log.line("chat model " + s.pkg.id() + " loaded in " + (System.currentTimeMillis() - t0) + " ms (llama.cpp, ctx " + s.cfg.contextSize + threadsNote(e) + mtpNote(e) + ")");
             } catch (LlamaException | RuntimeException e) {
                 s.state = "failed";
                 s.error = e.getMessage();
@@ -143,6 +181,20 @@ public final class ChatHost implements ChatModels {
             return ", " + t.optString("chosen") + (prompt.isEmpty() || prompt.equals(t.optString("chosen")) ? "" : ", prompt " + prompt)
                     + " (tuned, CPUs " + t.optString("allowedCpus") + ")";
         } catch (org.json.JSONException | RuntimeException x) {
+            return "";
+        }
+    }
+
+    /** ", MTP draft 3" or ", MTP off: why" from the engine's info; "" without a drafter. */
+    static String mtpNote(Engine e) {
+        try {
+            String i = e.info();
+            if (i == null) return "";
+            JSONObject o = new JSONObject(i);
+            String m = o.optString("mtp", "");
+            if (m.isEmpty()) return "";
+            return m.equals("on") ? ", MTP draft " + o.optInt("mtpDraft") : ", MTP " + m;
+        } catch (JSONException | RuntimeException x) {
             return "";
         }
     }

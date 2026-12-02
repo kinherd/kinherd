@@ -283,6 +283,11 @@ that size too (`packages.maxUploadMB`).
   model (at most 1 GiB), refuses the package when it is missing or its hash no longer matches, and checks both hashes
   again before llama.cpp reads either file. llama.cpp copies the adapter into memory: count it in `memoryMB`. llama.cpp refuses an adapter for another architecture or with other tensor shapes; aLoRA adapters are
   refused. Example: `"files": [{"name": "ha-lora.gguf", "sha256": "…"}], "llm": {"lora": "ha-lora.gguf", "loraScale": 0.75}`.
+- `mtp` (optional): an MTP drafter `.gguf` for the model (a multi-token-prediction head, not `file` or `lora`), pinned
+  the same way by its `files` entry, and `mtpDraft` 1-8 (default 3, only with `mtp`): the tokens it proposes per
+  step. The phone engine then decodes speculatively; answers stay the same (docs/LLM.md, "MTP drafter"). Count the
+  drafter's memory in `memoryMB` (about 150-200 MB for gemma-4-E2B's). A drafter the engine cannot use leaves it
+  running without one. Example: `"files": [{"name": "mtp.gguf", "sha256": "…"}], "llm": {"mtp": "mtp.gguf"}`.
 - The node loads chat packages only with `"chatEngine": true` in gateway.conf, and only in the phone build; otherwise
   they stay installed and unloaded (the status screen says so).
 

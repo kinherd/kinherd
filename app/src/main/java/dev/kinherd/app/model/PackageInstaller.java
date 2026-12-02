@@ -44,6 +44,8 @@ public final class PackageInstaller {
     public static final long MAX_CHAT_MODEL = 8L * 1024 * 1024 * 1024;
     /** A chat package's LoRA adapter ({@code llm.lora}): a rank-16 adapter of a 4B model in f32 is well under 1 GiB. */
     public static final long MAX_LORA = 1L * 1024 * 1024 * 1024;
+    /** A chat package's MTP drafter ({@code llm.mtp}): one head over the model's own hidden states, ~60 MB for E2B Q4_0. */
+    public static final long MAX_MTP = 1L * 1024 * 1024 * 1024;
 
     /** The download cap of the model file of {@code m}. */
     public static long maxModelBytes(ModelManifest m) { return m.isChat() ? MAX_CHAT_MODEL : MAX_MODEL; }
@@ -107,6 +109,10 @@ public final class PackageInstaller {
             if (m.isChat() && m.llm.lora != null) { // its signed hash is the files[] entry (ModelManifest checks it is there)
                 String gotLora = download(id, version, m.llm.lora, new File(dir, m.llm.lora), MAX_LORA, m.llm.loraSha256);
                 if (!gotLora.equals(m.llm.loraSha256)) throw new InstallException(m.llm.lora + ": sha256 mismatch (manifest " + abbrev(m.llm.loraSha256) + ", downloaded " + abbrev(gotLora) + ")");
+            }
+            if (m.isChat() && m.llm.mtp != null) { // signed the same way: its files[] entry
+                String gotMtp = download(id, version, m.llm.mtp, new File(dir, m.llm.mtp), MAX_MTP, m.llm.mtpSha256);
+                if (!gotMtp.equals(m.llm.mtpSha256)) throw new InstallException(m.llm.mtp + ": sha256 mismatch (manifest " + abbrev(m.llm.mtpSha256) + ", downloaded " + abbrev(gotMtp) + ")");
             }
             File model = new File(dir, m.file);
             writeStamp(dir, model, got);

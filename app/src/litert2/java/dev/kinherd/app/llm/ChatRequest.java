@@ -255,7 +255,8 @@ public final class ChatRequest {
 
     /**
      * One log line for a finished job, from the engine's timings only (never prompt or answer text): "hub, prompt 449
-     * tok (cached 400, read 49 at 61.2 tok/s), first token 1.31 s, answer 120 tok at 9.1 tok/s, total 14.5 s". For a
+     * tok (cached 400, read 49 at 61.2 tok/s), first token 1.31 s, answer 120 tok at 9.1 tok/s, total 14.5 s" (with an
+     * MTP drafter also ", drafts 50 of 80 taken"). For a
      * sealed job ({@code kind} "sealed") only the answer and the total: its prompt size and cache hits would tell
      * the owner about the caller's prompt. Null without timings.
      */
@@ -268,7 +269,8 @@ public final class ChatRequest {
                         t.optInt("predicted_n"), t.optDouble("predicted_per_second", 0), t.optDouble("total_ms", 0) / 1000);
             return String.format(Locale.ROOT, "%s, prompt %d tok (cached %d, read %d at %.1f tok/s), first token %.2f s, answer %d tok at %.1f tok/s, total %.1f s",
                     kind, u.optInt("prompt_tokens"), t.optInt("cache_n"), t.optInt("prompt_n"), t.optDouble("prompt_per_second", 0),
-                    t.optDouble("ttft_ms", 0) / 1000, t.optInt("predicted_n"), t.optDouble("predicted_per_second", 0), t.optDouble("total_ms", 0) / 1000);
+                    t.optDouble("ttft_ms", 0) / 1000, t.optInt("predicted_n"), t.optDouble("predicted_per_second", 0), t.optDouble("total_ms", 0) / 1000)
+                    + (t.optInt("draft_n") > 0 ? String.format(Locale.ROOT, ", drafts %d of %d taken", t.optInt("draft_n_accepted"), t.optInt("draft_n")) : "");
         } catch (JSONException e) {
             return null;
         }

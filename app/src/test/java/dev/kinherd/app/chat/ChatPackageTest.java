@@ -94,6 +94,43 @@ public class ChatPackageTest {
         assertTrue(refused(chat().put("llm", new JSONObject().put("loraScale", 0.5))).contains("llm.loraScale: only with llm.lora"));
     }
 
+    static JSONObject withMtp(Object draft) throws Exception {
+        JSONObject llm = new JSONObject().put("mtp", "mtp.gguf");
+        if (draft != null) llm.put("mtpDraft", draft);
+        return chat().put("files", new JSONArray().put(new JSONObject().put("name", "mtp.gguf").put("sha256", "c".repeat(64)))).put("llm", llm);
+    }
+
+    @Test public void parsesAnMtpDrafter() throws Exception {
+        ModelManifest.Llm l = ModelManifest.parse(withMtp(2).toString()).llm;
+        assertEquals("mtp.gguf", l.mtp);
+        assertEquals("c".repeat(64), l.mtpSha256); // from the signed files[] entry
+        assertEquals(2, l.draft());
+        assertEquals(3, ModelManifest.parse(withMtp(null).toString()).llm.draft()); // the default
+        assertNull(ModelManifest.parse(chat().toString()).llm.mtp); // off unless the package names a drafter
+        // with an adapter as well: both pinned from files[]
+        JSONObject both = withLora(null);
+        both.getJSONArray("files").put(new JSONObject().put("name", "mtp.gguf").put("sha256", "c".repeat(64)));
+        both.getJSONObject("llm").put("mtp", "mtp.gguf");
+        ModelManifest.Llm b = ModelManifest.parse(both.toString()).llm;
+        assertEquals("b".repeat(64), b.loraSha256);
+        assertEquals("c".repeat(64), b.mtpSha256);
+    }
+
+    @Test public void refusesABadMtpDrafter() throws Exception {
+        assertTrue(refused(chat().put("llm", new JSONObject().put("mtp", "mtp.gguf"))).contains("llm.mtp: mtp.gguf must be listed in files[]"));
+        JSONObject notGguf = withMtp(null); notGguf.getJSONObject("llm").put("mtp", "mtp.bin");
+        assertTrue(refused(notGguf).contains("llm.mtp: must end in .gguf"));
+        JSONObject path = withMtp(null); path.getJSONObject("llm").put("mtp", "../mtp.gguf");
+        assertTrue(refused(path).contains("llm.mtp: must be a plain file name"));
+        JSONObject same = withMtp(null); same.getJSONObject("llm").put("mtp", "gemma-4-E4B-it-Q4_0.gguf");
+        assertTrue(refused(same).contains("llm.mtp: must differ from file and lora"));
+        JSONObject asLora = withLora(null); asLora.getJSONObject("llm").put("mtp", "ad.gguf");
+        assertTrue(refused(asLora).contains("llm.mtp: must differ from file and lora"));
+        for (Object bad : new Object[]{0, 9, -1, "3", 2.5, true})
+            assertTrue(bad.toString(), refused(withMtp(bad)).contains("llm.mtpDraft: must be an integer 1..8"));
+        assertTrue(refused(chat().put("llm", new JSONObject().put("mtpDraft", 3))).contains("llm.mtpDraft: only with llm.mtp"));
+    }
+
     @Test public void gpuLayersIsAnIntegerUpTo999() throws Exception {
         assertEquals(99, ModelManifest.parse(chat().put("llm", new JSONObject().put("gpuLayers", 99)).toString()).llm.gpuLayers);
         assertEquals(0, ModelManifest.parse(chat().toString()).llm.gpuLayers);

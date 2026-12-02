@@ -381,4 +381,50 @@ public class ChatHostTest {
         ChatHost.Engine broken = new FakeEngine() { @Override public String info() { return "not json"; } };
         assertEquals("", ChatHost.threadsNote(broken));
     }
+
+    @Test public void theLoadLineSaysWhetherTheDrafterRuns() {
+        ChatHost.Engine on = new FakeEngine() { @Override public String info() { return "{\"mtp\":\"on\",\"mtpDraft\":3}"; } };
+        assertEquals(", MTP draft 3", ChatHost.mtpNote(on));
+        ChatHost.Engine off = new FakeEngine() { @Override public String info() { return "{\"mtp\":\"off: the drafter does not fit this model\"}"; } };
+        assertEquals(", MTP off: the drafter does not fit this model", ChatHost.mtpNote(off));
+        assertEquals("", ChatHost.mtpNote(new FakeEngine()));
+    }
+
+    @Test public void theDrafterComesFromThePackageAndIsLeftOutWhenMemoryIsTight() throws Exception {
+        File dir = java.nio.file.Files.createTempDirectory("mtp").toFile();
+        File d = new File(dir, "mtp.gguf");
+        java.nio.file.Files.write(d.toPath(), new byte[3 << 20]); // 3 MB
+        JSONObject m = ChatPackageTest.chat().put("files", new org.json.JSONArray().put(new JSONObject().put("name", "mtp.gguf").put("sha256", "c".repeat(64))))
+                .put("llm", new JSONObject().put("mtp", "mtp.gguf").put("mtpDraft", 2));
+        ModelPackage p = new ModelPackage(ModelManifest.parse(m.toString()), dir, null);
+        String[] why = new String[1];
+        LlamaEngine.Drafter got = ChatHost.drafter(p, 4096, why);
+        assertEquals(d, got.file);
+        assertEquals("c".repeat(64), got.sha256);
+        assertEquals(2, got.draft);
+        assertNull(why[0]);
+        // the drafter's size plus the headroom must be free; unknown memory: try it (the engine falls back on its own)
+        assertNull(ChatHost.drafter(p, 3 + ChatHost.MTP_HEADROOM_MB - 1, why));
+        assertEquals("MTP drafter off: memory is tight (514 MB available, it needs 515 MB)", why[0]);
+        why[0] = null;
+        assertNotNull(ChatHost.drafter(p, 3 + ChatHost.MTP_HEADROOM_MB, why));
+        assertNotNull(ChatHost.drafter(p, -1, why));
+        assertNull(why[0]);
+        assertNull(ChatHost.drafter(pkg(ChatPackageTest.chat()), 4096, why)); // no drafter in the package
+        d.delete(); dir.delete();
+    }
+
+    @Test public void memAvailableComesFromProcMeminfo() {
+        assertEquals(2048, ChatHost.memAvailableMB("MemTotal:       11734380 kB\nMemFree:          300000 kB\nMemAvailable:    2097152 kB\n"));
+        assertEquals(-1, ChatHost.memAvailableMB("MemTotal: 1 kB\n"));
+        assertEquals(-1, ChatHost.memAvailableMB("MemAvailable: lots kB\n"));
+    }
+
+    @Test public void theJobLineCountsTakenDraftsButNotForASealedJob() {
+        String out = "{\"usage\":{\"prompt_tokens\":449},\"timings\":{\"cache_n\":400,\"prompt_n\":49,\"prompt_per_second\":61.24,\"ttft_ms\":1310,"
+                + "\"predicted_n\":120,\"predicted_per_second\":13.5,\"total_ms\":10512,\"draft_n\":90,\"draft_n_accepted\":54}}";
+        assertEquals("hub, prompt 449 tok (cached 400, read 49 at 61.2 tok/s), first token 1.31 s, answer 120 tok at 13.5 tok/s, total 10.5 s, drafts 54 of 90 taken",
+                ChatRequest.jobLine(out, "hub"));
+        assertEquals("sealed, answer 120 tok at 13.5 tok/s, total 10.5 s", ChatRequest.jobLine(out, "sealed"));
+    }
 }

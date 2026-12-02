@@ -18,6 +18,7 @@ struct llama_context;
 struct llama_adapter_lora;
 struct ggml_threadpool;
 struct common_chat_templates;
+struct common_speculative;
 
 namespace kinherd {
 
@@ -41,6 +42,8 @@ struct EngineConfig {
     std::string lora_path;     // LoRA adapter GGUF (already checked against its pin by the caller); empty: none
     float lora_scale = 1.0f;   // its scale, 0.01..2
     bool tune = false;         // without cpu_mask: time a few thread / CPU choices at load and keep the fastest
+    std::string mtp_path;      // MTP drafter GGUF for this model (already checked against its pin); empty: no drafting
+    int mtp_n_max = 3;         // tokens the drafter proposes per step, 1..8
 };
 
 /** Parses a CPU mask ("4-7", "6,7", "0-1,4-7": CPUs 0..63, ascending) into its CPUs. Throws EngineError. */
@@ -96,6 +99,12 @@ class ChatEngine {
     /** Cuts the KV cache back to its first n tokens. */
     void keep_only(size_t n);
     void tune();
+    /** Loads the MTP drafter of cfg_.mtp_path; on any failure the engine runs without it (mtp_ says why). */
+    void init_mtp();
+    /** Empties the KV cache (and the drafter's). */
+    void mem_clear();
+    /** Removes positions n.. from the KV cache (and the drafter's); false when that is not possible (then cleared). */
+    bool mem_rm(size_t n);
 
     llama_model * model_ = nullptr;
     llama_context * ctx_ = nullptr;
@@ -108,6 +117,10 @@ class ChatEngine {
     bool tuning_ = false;                 // the tuner runs at load and again when the allowed CPUs change
     std::vector<int> tuned_for_;          // the allowed CPUs the current choice was timed on
     std::vector<ggml_threadpool *> tune_pools_; // the chosen decode / prompt pools (freed after the context)
+    llama_model * model_dft_ = nullptr;   // the MTP drafter (null: no drafting)
+    llama_context * ctx_dft_ = nullptr;   // its context, paired with ctx_ (reads the target's hidden states)
+    common_speculative * spec_ = nullptr; // llama.cpp's speculative state for the drafter
+    std::string mtp_;                     // info(): "on" or why the drafter is off; empty when none was configured
     common_chat_templates * tmpls_ = nullptr;
     EngineConfig cfg_;
     std::string kv_type_used_;

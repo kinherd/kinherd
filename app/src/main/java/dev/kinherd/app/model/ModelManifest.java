@@ -100,10 +100,11 @@ public final class ModelManifest {
 
     /**
      * The llama.cpp engine settings of a chat package ({@code "llm"}: contextSize, threads, batch, kvType, maxTokens,
-     * lora, loraScale, cpuMask, gpuLayers; docs/MODEL_PACKAGE.md). Absent keys are 0 / null: the engine's defaults apply.
+     * lora, loraScale, cpuMask, gpuLayers, mtp, mtpDraft; docs/MODEL_PACKAGE.md). Absent keys are 0 / null: the engine's
+     * defaults apply.
      */
     public static final class Llm {
-        public static final Llm DEFAULTS = new Llm(0, 0, 0, null, 0, null, null, 0f, null, 0);
+        public static final Llm DEFAULTS = new Llm(0, 0, 0, null, 0, null, null, 0f, null, 0, null, null, 0);
         /** The engine's thread count when {@code threads} is unset (LlamaEngine.Config.defaults()). */
         public static final int DEFAULT_THREADS = 4;
         public final int contextSize, threads, batch, maxTokens;
@@ -121,11 +122,24 @@ public final class ModelManifest {
          * (debug APKs built with -PllamaVulkan=true) takes more than 0; any other engine refuses the load.
          */
         public final int gpuLayers;
+        /**
+         * An MTP drafter file of the package ({@code .gguf}, listed in the signed {@code files[]}), or null: no
+         * speculative decoding. {@link #mtpSha256} is its signed hash; {@link #mtpDraft} the tokens it proposes per step
+         * (0 = unset: {@link #DEFAULT_MTP_DRAFT}).
+         */
+        public final String mtp, mtpSha256;
+        public final int mtpDraft;
+        /** Drafted tokens per step when {@code mtpDraft} is unset. */
+        public static final int DEFAULT_MTP_DRAFT = 3;
         Llm(int contextSize, int threads, int batch, String kvType, int maxTokens, String lora, String loraSha256, float loraScale, String cpuMask,
-            int gpuLayers) {
+            int gpuLayers, String mtp, String mtpSha256, int mtpDraft) {
             this.contextSize = contextSize; this.threads = threads; this.batch = batch; this.kvType = kvType; this.maxTokens = maxTokens;
             this.lora = lora; this.loraSha256 = loraSha256; this.loraScale = loraScale; this.cpuMask = cpuMask; this.gpuLayers = gpuLayers;
+            this.mtp = mtp; this.mtpSha256 = mtpSha256; this.mtpDraft = mtpDraft;
         }
+
+        /** The drafted tokens per step the engine uses: {@link #mtpDraft}, or {@link #DEFAULT_MTP_DRAFT} when unset. */
+        public int draft() { return mtpDraft > 0 ? mtpDraft : DEFAULT_MTP_DRAFT; }
 
         /** The scale the engine applies: {@link #loraScale}, or 1 when unset. */
         public float scale() { return loraScale > 0 ? loraScale : 1f; }
@@ -247,10 +261,12 @@ public final class ModelManifest {
                 else { signatureKeyId = so.optString("keyId"); }
             }
             if (o.has("files")) files(o.optJSONArray("files"));
-            if (llm != null && llm.lora != null) {
-                String ls = fileSha.get(llm.lora);
-                if (ls == null) errs.add("llm.lora: " + llm.lora + " must be listed in files[] with its sha256");
-                llm = new Llm(llm.contextSize, llm.threads, llm.batch, llm.kvType, llm.maxTokens, llm.lora, ls, llm.loraScale, llm.cpuMask, llm.gpuLayers);
+            if (llm != null && (llm.lora != null || llm.mtp != null)) {
+                String ls = llm.lora == null ? null : fileSha.get(llm.lora), ms = llm.mtp == null ? null : fileSha.get(llm.mtp);
+                if (llm.lora != null && ls == null) errs.add("llm.lora: " + llm.lora + " must be listed in files[] with its sha256");
+                if (llm.mtp != null && ms == null) errs.add("llm.mtp: " + llm.mtp + " must be listed in files[] with its sha256");
+                llm = new Llm(llm.contextSize, llm.threads, llm.batch, llm.kvType, llm.maxTokens, llm.lora, ls, llm.loraScale, llm.cpuMask, llm.gpuLayers,
+                        llm.mtp, ms, llm.mtpDraft);
             }
             // compute: estimator metadata for the hub (docs/MODEL_PACKAGE.md); the gateway only checks its shape.
             if (o.has("compute") && o.optJSONObject("compute") == null) errs.add("compute: must be an object");
@@ -298,7 +314,8 @@ public final class ModelManifest {
             JSONObject l = (JSONObject) v;
             for (Iterator<String> it = l.keys(); it.hasNext(); ) {
                 String k = it.next();
-                if (!List.of("contextSize", "threads", "batch", "kvType", "maxTokens", "lora", "loraScale", "cpuMask", "gpuLayers").contains(k)) errs.add("llm." + k + ": unknown field");
+                if (!List.of("contextSize", "threads", "batch", "kvType", "maxTokens", "lora", "loraScale", "cpuMask", "gpuLayers", "mtp", "mtpDraft").contains(k))
+                    errs.add("llm." + k + ": unknown field");
             }
             int ctx = intIn(l, "contextSize", 256, 32768), th = intIn(l, "threads", 1, 8), batch = intIn(l, "batch", 32, 2048);
             int max = intIn(l, "maxTokens", 1, 32768), gpu = intIn(l, "gpuLayers", 0, 999);
@@ -330,7 +347,15 @@ public final class ModelManifest {
                 else if (cpus.size() < (th > 0 ? th : Llm.DEFAULT_THREADS)) errs.add("llm.cpuMask: fewer CPUs than threads (" + (th > 0 ? th : Llm.DEFAULT_THREADS) + ")");
                 else mask = (String) mv;
             }
-            return new Llm(ctx, th, batch, kv, max, lora, null, scale, mask, gpu);
+            String mtp = null;
+            if (l.has("mtp")) {
+                mtp = fileName(l, "mtp", "llm.");
+                if (mtp != null && !mtp.endsWith(".gguf")) { errs.add("llm.mtp: must end in .gguf"); mtp = null; }
+                if (mtp != null && (mtp.equals(o.optString("file")) || mtp.equals(lora))) { errs.add("llm.mtp: must differ from file and lora"); mtp = null; }
+            }
+            int draft = intIn(l, "mtpDraft", 1, 8);
+            if (l.has("mtpDraft") && !l.has("mtp")) errs.add("llm.mtpDraft: only with llm.mtp");
+            return new Llm(ctx, th, batch, kv, max, lora, null, scale, mask, gpu, mtp, null, draft);
         }
 
         private int intIn(JSONObject l, String key, int lo, int hi) {

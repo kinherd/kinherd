@@ -7,6 +7,7 @@
 #include "ggml-cpu.h"
 #include "llama.h"
 #include "sampling.h"
+#include "speculative.h"
 
 #include <nlohmann/json.hpp>
 
@@ -308,12 +309,92 @@ std::unique_ptr<ChatEngine> ChatEngine::load(const std::string & path, const Eng
     }
     if (!e->tmpls_) throw EngineError(500, "unavailable", "the model has no usable chat template");
     e->threads_batch_ = cfg.n_threads_batch;
+    if (!cfg.mtp_path.empty()) e->init_mtp();
     if (cfg.tune && mask.empty() && cfg.n_gpu_layers == 0) { e->tuning_ = true; e->tune(); }
     return e;
 }
 
+/**
+ * The MTP drafter (multi-token prediction head, e.g. ggml-org's mtp-gemma-4-E2B-it-Q4_0.gguf): a second, small
+ * context paired with ctx_ that reads the target's hidden states and proposes the next cfg_.mtp_n_max tokens; the
+ * target checks them in one batch and keeps those its own sampler would have picked, so answers do not change. Any
+ * failure leaves the engine as without a drafter, with the reason in info().mtp.
+ */
+void ChatEngine::init_mtp() {
+    // the checks below decode a few tokens: not cancelled meanwhile (no request has a ticket yet)
+    struct Uncancelled {
+        std::atomic<int64_t> & t; int64_t saved;
+        explicit Uncancelled(std::atomic<int64_t> & t) : t(t), saved(t.exchange(INT64_MAX)) {}
+        ~Uncancelled() { t.store(saved); }
+    } uncancelled(ticket_);
+    auto off = [&](const std::string & why) {
+        if (spec_) { common_speculative_free(spec_); spec_ = nullptr; }
+        if (ctx_dft_) { llama_free(ctx_dft_); ctx_dft_ = nullptr; }
+        if (model_dft_) { llama_model_free(model_dft_); model_dft_ = nullptr; }
+        mtp_ = "off: " + why;
+    };
+    if (cfg_.mtp_n_max < 1 || cfg_.mtp_n_max > 8) return off("draft size must be 1..8");
+    if (cfg_.n_gpu_layers > 0) return off("not with gpuLayers");
+    // drafts that are not taken are cut off the KV cache again: that needs partial removal
+    if (common_context_can_seq_rm(ctx_) != COMMON_CONTEXT_SEQ_RM_TYPE_PART) return off("the model's KV cache cannot cut drafts");
+    llama_model_params mp = llama_model_default_params();
+    mp.n_gpu_layers = 0;
+    mp.no_host = true;
+    model_dft_ = llama_model_load_from_file(cfg_.mtp_path.c_str(), mp);
+    if (!model_dft_) return off("cannot load the drafter file");
+    if (llama_model_n_embd_out(model_dft_) != llama_model_n_embd_out(model_) || !common_speculative_are_compatible(model_, model_dft_))
+        return off("the drafter does not fit this model");
+    llama_context_params cp = llama_context_default_params();
+    cp.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
+    cp.ctx_other = ctx_;
+    cp.n_ctx = llama_n_ctx(ctx_);
+    cp.n_batch = (uint32_t) cfg_.n_batch;
+    cp.n_ubatch = (uint32_t) std::min(cfg_.n_batch, 512);
+    cp.n_seq_max = 1;
+    cp.n_rs_seq = 0;
+    cp.n_threads = cfg_.n_threads;
+    cp.n_threads_batch = cfg_.n_threads_batch;
+    cp.offload_kqv = false;
+    cp.op_offload = false;
+    const bool q8 = kv_type_used_ == "q8_0";
+    cp.type_k = q8 ? GGML_TYPE_Q8_0 : GGML_TYPE_F16;
+    cp.type_v = q8 ? GGML_TYPE_Q8_0 : GGML_TYPE_F16;
+    cp.flash_attn_type = q8 ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_AUTO;
+    ctx_dft_ = llama_init_from_model(model_dft_, cp);
+    if (!ctx_dft_) return off("cannot create the drafter context");
+    if (common_context_can_seq_rm(ctx_dft_) != COMMON_CONTEXT_SEQ_RM_TYPE_PART) return off("the drafter's KV cache cannot cut drafts");
+    llama_set_abort_callback(ctx_dft_, abort_cb, this);
+    common_params_speculative ps;
+    ps.types = {COMMON_SPECULATIVE_TYPE_DRAFT_MTP};
+    ps.draft.n_max = cfg_.mtp_n_max;
+    ps.draft.n_min = 0;
+    ps.draft.p_min = 0.0f;
+    ps.draft.backend_sampling = false; // the CPU backend: the drafter samples on the host
+    ps.draft.ctx_tgt = ctx_;
+    ps.draft.ctx_dft = ctx_dft_;
+    spec_ = common_speculative_init(ps, 1);
+    if (!spec_) return off("llama.cpp refused the drafter");
+    mem_clear(); // the checks left tokens in both caches
+    mtp_ = "on";
+}
+
+void ChatEngine::mem_clear() {
+    llama_memory_clear(llama_get_memory(ctx_), true);
+    if (ctx_dft_) llama_memory_clear(llama_get_memory(ctx_dft_), true);
+}
+
+bool ChatEngine::mem_rm(size_t n) {
+    bool ok = n > 0 && llama_memory_seq_rm(llama_get_memory(ctx_), 0, (llama_pos) n, -1);
+    if (ok && ctx_dft_) ok = llama_memory_seq_rm(llama_get_memory(ctx_dft_), 0, (llama_pos) n, -1);
+    if (!ok) mem_clear();
+    return ok;
+}
+
 ChatEngine::~ChatEngine() {
     if (tmpls_) common_chat_templates_free(tmpls_);
+    if (spec_) common_speculative_free(spec_);
+    if (ctx_dft_) llama_free(ctx_dft_);
+    if (model_dft_) llama_model_free(model_dft_);
     if (ctx_) llama_free(ctx_);
     if (pool_) ggml_threadpool_free(pool_);
     for (auto * p : tune_pools_) if (p) ggml_threadpool_free(p);
@@ -338,6 +419,10 @@ std::string ChatEngine::info() const {
     if (!tune_.empty()) o["tune"] = json::parse(tune_);
     o["backend"] = cfg_.n_gpu_layers > 0 ? "llama.cpp-vulkan" : "llama.cpp-cpu";
     if (cfg_.n_gpu_layers > 0) o["gpuLayers"] = cfg_.n_gpu_layers;
+    if (!mtp_.empty()) {
+        o["mtp"] = mtp_;
+        if (spec_) o["mtpDraft"] = cfg_.mtp_n_max;
+    }
     return o.dump();
 }
 
@@ -367,6 +452,7 @@ void ChatEngine::tune() {
         if (pools[d] && pools[p]) llama_attach_threadpool(ctx_, pools[d], pools[p]);
         else llama_detach_threadpool(ctx_);
         llama_set_n_threads(ctx_, vs[d].threads, vs[p].threads);
+        if (ctx_dft_) llama_set_n_threads(ctx_dft_, vs[d].threads, vs[p].threads);
         mask_ = vs[d].cpus; // thread 0 (the caller) runs decode steps with the decode threads
         threads_ = vs[d].threads;
         threads_batch_ = vs[p].threads;
@@ -425,7 +511,7 @@ void ChatEngine::tune() {
         if (i == d || i == p) tune_pools_.push_back(pools[i]);
         else if (pools[i]) ggml_threadpool_free(pools[i]);
     }
-    llama_memory_clear(mem, true);
+    mem_clear();
     cached_.clear(); // and nothing of it is public or anyone's any more
     public_cached_ = 0;
     cache_scope_.clear();
@@ -451,22 +537,28 @@ void ChatEngine::tune() {
 }
 
 size_t ChatEngine::prefill(const std::vector<int32_t> & tokens, size_t max_keep) {
-    auto * mem = llama_get_memory(ctx_);
     // reuse the cached prefix; the last prompt token is always decoded again (its logits start the answer)
     size_t keep = 0;
     while (keep < max_keep && keep < cached_.size() && keep < tokens.size() && cached_[keep] == tokens[keep]) keep++;
     if (keep >= tokens.size()) keep = tokens.size() - 1;
-    if (keep == 0 || !llama_memory_seq_rm(mem, 0, (llama_pos) keep, -1)) {
-        llama_memory_clear(mem, true);
-        keep = 0;
-    }
+    if (!mem_rm(keep)) keep = 0;
     cached_.assign(tokens.begin(), tokens.begin() + (long) keep);
+    common_batch cb;
+    if (spec_) cb = common_batch(ctx_);
     for (size_t i = keep; i < tokens.size(); i += (size_t) cfg_.n_batch) {
         size_t n = std::min((size_t) cfg_.n_batch, tokens.size() - i);
-        llama_batch b = llama_batch_get_one(const_cast<int32_t *>(tokens.data() + i), (int32_t) n);
-        int rc = llama_decode(ctx_, b);
+        int rc;
+        if (spec_) { // the drafter follows every batch the target decodes (it reads the target's hidden states)
+            cb.clear();
+            for (size_t k = 0; k < n; k++) cb.add(tokens[i + k], (llama_pos) (i + k), 0, false);
+            rc = llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, cb.get());
+            if (rc == 0 && !common_speculative_process(spec_, cb)) rc = -100;
+        } else {
+            llama_batch b = llama_batch_get_one(const_cast<int32_t *>(tokens.data() + i), (int32_t) n);
+            rc = llama_decode(ctx_, b);
+        }
         if (rc != 0) {
-            llama_memory_clear(mem, true);
+            mem_clear();
             cached_.clear();
             if (cancelled()) throw EngineError(499, "cancelled", "cancelled");
             throw EngineError(500, "internal", "llama_decode failed on the prompt (" + std::to_string(rc) + ")");
@@ -477,15 +569,10 @@ size_t ChatEngine::prefill(const std::vector<int32_t> & tokens, size_t max_keep)
 }
 
 void ChatEngine::keep_only(size_t n) {
-    auto * mem = llama_get_memory(ctx_);
     n = std::min(n, cached_.size());
     if (n == cached_.size()) return;
-    if (n == 0 || !llama_memory_seq_rm(mem, 0, (llama_pos) n, -1)) {
-        llama_memory_clear(mem, true);
-        cached_.clear();
-    } else {
-        cached_.resize(n);
-    }
+    if (!mem_rm(n)) cached_.clear();
+    else cached_.resize(n);
 }
 
 std::string ChatEngine::complete(const std::string & request_json, const ChunkSink * sink, int64_t ticket, const std::string & scope) {
@@ -628,7 +715,9 @@ std::string ChatEngine::complete(const std::string & request_json, const ChunkSi
     } after{this, reusable, unscoped, reused, scope};
     llama_perf_context_reset(ctx_);
     const auto t_prompt = std::chrono::steady_clock::now();
-    reused = prefill(prompt, max_keep);
+    // with the drafter the last prompt token goes into the first draft check (it starts the answer there)
+    const bool mtp = spec_ && prompt.size() >= 2;
+    reused = mtp ? prefill(std::vector<int32_t>(prompt.begin(), prompt.end() - 1), max_keep) : prefill(prompt, max_keep);
     const int n_prompt_decoded = (int) (prompt.size() - reused);
     const auto t_gen = std::chrono::steady_clock::now();
     auto t_first = t_gen; // when the first answer token was sampled (time to first token: t_start to here)
@@ -645,13 +734,12 @@ std::string ChatEngine::complete(const std::string & request_json, const ChunkSi
     std::string finish = "length";
     int n_gen = 0;
     const int budget = std::min(max_tokens, n_ctx - (int) prompt.size());
-    std::vector<int32_t> one(1);
-    while (n_gen < budget) {
-        if (cancelled()) throw EngineError(499, "cancelled", "cancelled");
-        llama_token tok = common_sampler_sample(smpl.get(), ctx_, -1);
+    int n_drafted = 0, n_accepted = 0;
+    // one answer token, already sampled and accepted by the sampler: false when the answer ends at it (end of
+    // generation or a stop string; then it is not part of the answer)
+    auto emit = [&](llama_token tok) {
         if (n_gen == 0 && t_first == t_gen) t_first = std::chrono::steady_clock::now();
-        common_sampler_accept(smpl.get(), tok, true);
-        if (llama_vocab_is_eog(vocab, tok)) { finish = "stop"; break; }
+        if (llama_vocab_is_eog(vocab, tok)) { finish = "stop"; return false; }
         n_gen++;
         bool special = sp.preserved_tokens.count(tok) > 0;
         std::string piece = common_token_to_piece(ctx_, tok, special);
@@ -669,7 +757,7 @@ std::string ChatEngine::complete(const std::string & request_json, const ChunkSi
             pending.truncate(pending.size() > drop ? pending.size() - drop : 0);
             text.resize(stop_at);
             finish = "stop";
-            break;
+            return false;
         }
         if (sink) {
             size_t hold = std::max(stop_prefix_tail(text, stops), utf8_incomplete_tail(text));
@@ -683,15 +771,73 @@ std::string ChatEngine::complete(const std::string & request_json, const ChunkSi
                 prev = msg;
             }
         }
-        one[0] = tok;
-        int rc = llama_decode(ctx_, llama_batch_get_one(one.data(), 1));
-        if (rc != 0) {
-            llama_memory_clear(llama_get_memory(ctx_), true);
-            cached_.clear();
+        return true;
+    };
+    auto failed = [&](int rc, const char * what) {
+        mem_clear();
+        cached_.clear();
+        if (cancelled()) throw EngineError(499, "cancelled", "cancelled");
+        throw EngineError(500, "internal", std::string(what) + " failed (" + std::to_string(rc) + ")");
+    };
+    if (mtp) {
+        // speculative decoding: each step checks [last token, draft...] in one target batch; the target's sampler
+        // keeps the drafts it agrees with and adds one token of its own, so the answer is the one without drafts
+        llama_token id_last = prompt.back();
+        common_speculative_begin(spec_, 0, cached_);
+        common_batch bt(ctx_);
+        std::vector<llama_token> draft;
+        bool done = false;
+        while (!done && n_gen < budget) {
             if (cancelled()) throw EngineError(499, "cancelled", "cancelled");
-            throw EngineError(500, "internal", "llama_decode failed (" + std::to_string(rc) + ")");
+            const size_t n_past = cached_.size();
+            draft.clear();
+            int n_max = std::min({cfg_.mtp_n_max, budget - n_gen - 1, n_ctx - (int) n_past - 2});
+            if (n_max > 0) {
+                auto & dp = common_speculative_get_draft_params(spec_, 0);
+                dp = common_speculative_draft_params{};
+                dp.drafting = true;
+                dp.n_max = n_max;
+                dp.pos0 = (llama_pos) n_past;
+                dp.id_last = id_last;
+                dp.prompt = &cached_;
+                dp.result = &draft;
+                common_speculative_draft(spec_);
+                if (draft.size() > (size_t) n_max) draft.resize((size_t) n_max);
+                llama_memory_seq_rm(llama_get_memory(ctx_dft_), 0, (llama_pos) n_past, -1); // the drafter's own steps
+            }
+            bt.clear();
+            bt.add(id_last, (llama_pos) n_past, 0, true);
+            for (size_t k = 0; k < draft.size(); k++) bt.add(draft[k], (llama_pos) (n_past + 1 + k), 0, true);
+            int rc = llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, bt.get());
+            if (rc != 0) failed(rc, "llama_decode");
+            if (!common_speculative_process(spec_, bt)) failed(-100, "the drafter step");
+            std::vector<llama_token> ids = common_sampler_sample_and_accept_n(smpl.get(), ctx_, draft);
+            common_speculative_accept(spec_, 0, (uint16_t) (ids.size() - 1));
+            n_drafted += (int) draft.size();
+            n_accepted += (int) ids.size() - 1;
+            cached_.push_back(id_last); // decoded at n_past
+            for (size_t k = 0; k < ids.size(); k++) {
+                if (!emit(ids[k])) { done = true; break; }
+                if (k + 1 < ids.size()) cached_.push_back(ids[k]); // an accepted draft: already decoded
+                else id_last = ids[k];                              // the target's own token: decoded next step
+                if (n_gen >= budget) { done = true; break; }
+            }
+            if (!mem_rm(cached_.size())) cached_.clear(); // drop the drafts that were not taken
         }
-        cached_.push_back(tok);
+    } else {
+        std::vector<int32_t> one(1);
+        while (n_gen < budget) {
+            if (cancelled()) throw EngineError(499, "cancelled", "cancelled");
+            llama_token tok = common_sampler_sample(smpl.get(), ctx_, -1);
+            common_sampler_accept(smpl.get(), tok, true);
+            if (!emit(tok)) break;
+            one[0] = tok;
+            int rc = llama_decode(ctx_, llama_batch_get_one(one.data(), 1));
+            if (rc != 0) failed(rc, "llama_decode");
+            cached_.push_back(tok);
+        }
+        // the drafter did not follow these steps: its cache no longer matches the target's
+        if (spec_) { mem_clear(); cached_.clear(); }
     }
     if (cancelled()) throw EngineError(499, "cancelled", "cancelled");
     (void) fed;
@@ -723,6 +869,7 @@ std::string ChatEngine::complete(const std::string & request_json, const ChunkSi
         {"prompt_per_second", prompt_ms > 0 ? n_prompt_decoded * 1000.0 / prompt_ms : 0.0},
         {"predicted_n", n_gen}, {"predicted_ms", gen_ms},
         {"predicted_per_second", gen_ms > 0 ? n_gen * 1000.0 / gen_ms : 0.0},
+        {"draft_n", n_drafted}, {"draft_n_accepted", n_accepted},
         {"ttft_ms", ms(t_start, t_first == t_gen ? t_end : t_first)},
         {"total_ms", ms(t_start, t_end)}};
     return out.dump(-1, ' ', false, json::error_handler_t::replace);

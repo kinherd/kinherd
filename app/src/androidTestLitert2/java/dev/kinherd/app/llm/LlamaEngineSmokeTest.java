@@ -269,6 +269,34 @@ public class LlamaEngineSmokeTest {
         }
     }
 
+    @Test public void aDrafterThatDoesNotFitLeavesTheEngineAsWithout() throws Exception {
+        // stories260K has no MTP head and the LoRA adapter is no model: the engine loads, says why the drafter is off,
+        // and answers exactly as without one (the real drafter path is gated on the host with gemma-4-E2B + its MTP head)
+        String plain;
+        try (LlamaEngine e = open()) { plain = content(e); }
+        LlamaEngine.Config cfg = new LlamaEngine.Config(512, 2, 64, "q8_0", 64);
+        File notAModel = asset("stories260K-lora.gguf");
+        try (LlamaEngine e = LlamaEngine.open(gguf, SHA, null, new LlamaEngine.Drafter(notAModel, LORA_SHA, 3), cfg)) {
+            JSONObject info = new JSONObject(e.info());
+            assertTrue("drafter off: " + info, info.getString("mtp").startsWith("off: "));
+            assertEquals("stories260K-lora.gguf", info.getJSONObject("mtpFile").getString("file"));
+            assertEquals(plain, content(e));
+            assertEquals(0, new JSONObject(e.complete(body(16), null)).getJSONObject("timings").getInt("draft_n"));
+        }
+        try (LlamaEngine e = LlamaEngine.open(gguf, SHA, null, new LlamaEngine.Drafter(gguf, SHA, 3), cfg)) {
+            JSONObject info = new JSONObject(e.info());
+            assertTrue("a model without an MTP head is no drafter: " + info, info.getString("mtp").startsWith("off: "));
+            assertEquals(plain, content(e));
+        }
+        // a drafter that is not the pinned file never reaches llama.cpp
+        try {
+            LlamaEngine.open(gguf, SHA, null, new LlamaEngine.Drafter(notAModel, SHA, 3), cfg).close();
+            fail("opened a drafter that does not match its pin");
+        } catch (LlamaException ex) {
+            assertTrue(ex.getMessage(), ex.getMessage().startsWith("MTP drafter stories260K-lora.gguf: "));
+        }
+    }
+
     static String scope() { return LlamaEngine.scopeOfTicket(ChatRequest.newCacheTicket(ChatRequest.newTicketKey())); }
 
     @Test public void aSealedCallersSystemTextIsNeverPublished() throws Exception {

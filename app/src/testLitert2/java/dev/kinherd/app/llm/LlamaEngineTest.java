@@ -27,9 +27,10 @@ public class LlamaEngineTest {
     static final class FakeNative implements LlamaEngine.Native {
         final List<String> loaded = new ArrayList<>();
         int freed, cancelled;
-        @Override public long load(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens, String cpuMask, int gpuLayers) {
+        @Override public long load(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens, String cpuMask, int gpuLayers,
+                                   String mtpPath, int mtpDraft) {
             loaded.add(path + (loraPath == null ? "" : " lora=" + loraPath + ":" + loraScale) + " ctx=" + nCtx + " t=" + threads + " b=" + batch + " kv=" + kvType + " max=" + maxTokens
-                    + (cpuMask == null ? "" : " mask=" + cpuMask) + (gpuLayers == 0 ? "" : " ngl=" + gpuLayers));
+                    + (cpuMask == null ? "" : " mask=" + cpuMask) + (gpuLayers == 0 ? "" : " ngl=" + gpuLayers) + (mtpPath == null ? "" : " mtp=" + mtpPath + ":" + mtpDraft));
             return 42;
         }
         final List<Long> tickets = new ArrayList<>(), cancels = new ArrayList<>();
@@ -118,6 +119,33 @@ public class LlamaEngineTest {
         } catch (LlamaException e) {
             assertEquals("cannot open LoRA adapter ad.gguf", e.getMessage());
         }
+    }
+
+    @Test public void loadsAPinnedMtpDrafterAndRefusesABadOneBeforeLlamaSeesIt() throws Exception {
+        File f = gguf("GGUF test"), d = tmp.newFile("mtp.gguf");
+        Files.write(d.toPath(), "GGUF drafter".getBytes(StandardCharsets.UTF_8));
+        FakeNative n = new FakeNative();
+        try (LlamaEngine e = LlamaEngine.open(f, sha(f), null, new LlamaEngine.Drafter(d, sha(d), 3), LlamaEngine.Config.defaults(), n, plainFiles())) {
+            org.json.JSONObject mo = new org.json.JSONObject(e.info()).getJSONObject("mtpFile");
+            assertEquals("mtp.gguf", mo.getString("file"));
+            assertEquals(sha(d).substring(0, 12), mo.getString("sha256"));
+        }
+        assertEquals(List.of(f.getPath() + " ctx=4096 t=4 b=512 kv=q8_0 max=4096 mtp=" + d.getPath() + ":3"), n.loaded);
+        // a drafter that is not the pinned one, a bad pin, or a draft size out of bounds: nothing reaches llama.cpp
+        FakeNative m = new FakeNative();
+        String other = "0000000000000000000000000000000000000000000000000000000000000000";
+        for (LlamaEngine.Drafter bad : new LlamaEngine.Drafter[] {new LlamaEngine.Drafter(d, other, 3), new LlamaEngine.Drafter(d, "nothex", 3),
+                new LlamaEngine.Drafter(d, sha(d), 0), new LlamaEngine.Drafter(d, sha(d), 9), new LlamaEngine.Drafter(new File(d.getParent(), "gone.gguf"), sha(d), 3)}) {
+            try {
+                LlamaEngine.open(f, sha(f), null, bad, LlamaEngine.Config.defaults(), m, plainFiles()).close();
+                fail("opened with " + bad.file.getName() + " " + bad.sha256 + " " + bad.draft);
+            } catch (LlamaException e) {
+                assertEquals(500, e.status);
+                assertTrue(e.getMessage(), e.getMessage().contains("MTP drafter") || e.getMessage().contains("mtpDraft"));
+                assertFalse(e.getMessage(), e.getMessage().contains(d.getParent()));
+            }
+        }
+        assertEquals(List.of(), m.loaded);
     }
 
     @Test public void refusesABadAdapterBeforeLlamaSeesIt() throws Exception {

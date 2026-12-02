@@ -246,9 +246,11 @@ public class LlamaEngineSmokeTest {
         String fresh2;
         try (LlamaEngine e = open()) { fresh2 = text(e.complete(q2, null, a)); }
         try (LlamaEngine e = open()) {
+            String before = e.info();
             e.complete(q1, null, LlamaEngine.SCOPE_NONE);
             int pub = new JSONObject(e.complete(q2, null, LlamaEngine.SCOPE_NONE)).getJSONObject("timings").getInt("cache_n");
-            assertTrue(pub > 10);
+            // a re-tune between the two jobs (the app moved to another CPU set) clears the cache: the engine info says so
+            assertTrue("an earlier hub job leaves its public prefix: cache_n " + pub + ", engine before " + before + ", after " + e.info(), pub > 10);
             JSONObject first = new JSONObject(e.complete(q1, null, a));
             assertEquals("a new scope finds the public prefix only", pub, first.getJSONObject("timings").getInt("cache_n"));
             JSONObject warm = new JSONObject(e.complete(q2, null, a));

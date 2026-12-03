@@ -12,9 +12,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -58,6 +61,9 @@ func tempDir(t *testing.T) string {
 }
 
 // fakeHelp is in the fake's binary like llama-server's help text is in llama-server's: the node looks for it.
+// fakeMaxLife bounds a fake llama-server's life: longer than any test, short of a forgotten process.
+const fakeMaxLife = 15 * time.Minute
+
 const fakeHelp = "--host HOST: IP addresses to listen on, comma-separated, or UNIX socket paths ending in .sock"
 
 func fakeLlamaMain() {
@@ -78,6 +84,16 @@ func fakeLlamaMain() {
 			}
 		}
 	}
+	// The fake never outlives its test: a test binary that dies without running its defers (a go test timeout, a
+	// kill) cannot stop it, so it exits once its parent is gone, and after fakeMaxLife in any case.
+	go func(parent int) {
+		for start := time.Now(); time.Since(start) < fakeMaxLife; time.Sleep(200 * time.Millisecond) {
+			if p := os.Getppid(); p != parent || p == 1 { // 1: adopted by init/launchd
+				os.Exit(4)
+			}
+		}
+		os.Exit(5)
+	}(os.Getppid())
 	fmt.Fprintln(os.Stderr, "ggml_metal_init: found device: Fake GPU")
 	network, addr := "tcp", "127.0.0.1:"+port
 	if strings.HasSuffix(host, ".sock") { // like llama-server: a host ending in .sock is a unix socket
@@ -559,4 +575,30 @@ func TestLaunchArgv(t *testing.T) {
 	if (Config{ID: "x", URL: "http://127.0.0.1:8080"}).LaunchArgv() != nil {
 		t.Fatal("a url model has no launch")
 	}
+}
+
+// A fake llama-server whose parent is gone exits by itself (rule: no test leaves a process behind).
+func TestFakeLlamaExitsWhenOrphaned(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(tempDir(t), "o.sock")
+	// sh starts the fake in the background and exits at once, so the fake's parent is gone
+	out, err := exec.Command("sh", "-c", `AIGW_FAKE_LLAMA=1 "$0" --host "$1" --port 0 </dev/null >/dev/null 2>&1 & echo $!`, exe, sock).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 50; i++ {
+		if syscall.Kill(pid, 0) != nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	t.Fatalf("the orphaned fake (pid %d) was still running after 5 s", pid)
 }

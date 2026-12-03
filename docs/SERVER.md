@@ -1069,6 +1069,7 @@ tag (`AIGW_BACKUP_KEEP`), and fewer while the archives plus the package mirror u
 | Package blobs | a mirror next to the archives, checked against `.index.json`. Each immutable version is copied once and dropped when no kept archive lists it. With `AIGW_BACKUP_PACKAGES_INLINE=1` the blobs also go into every archive; leave it off when packages hold models (GB each, incompressible) |
 | Space | before it writes anything, the run estimates its size (snapshot, new package versions, inline blobs). If less than `AIGW_BACKUP_FLOOR_GB` (default 10) would be left free, it keeps only the newest archive; if that is still not enough, it writes nothing and fails with exit 5. It never deletes the last archive to make room |
 | Failures | the `.part` file and the staging directory are removed (also after a signal; leftovers of a killed run go at the next start). The reason goes to `<backups>/.last-failure` and to the journal at priority err, and `AIGW_BACKUP_ALERT_CMD` runs as `bash -c "$CMD" alert <message>` (for example a `curl` to a push service) |
+| Growth alarm | an archive more than twice the size of the previous one (over 1 MB) fails the run (exit 6, alert) and prunes nothing, so the last good archive stays. If the growth is meant, re-run with `AIGW_BACKUP_ACCEPT_GROWTH=1` |
 | Health | `<backups>/.last-success` holds the epoch of the last good run |
 | Off-site | set `AIGW_BACKUP_OFFSITE_CMD`. It runs as `bash -c "$CMD" offsite <archive> <packages-dir>`, must encrypt first (age), and a failure fails the run |
 

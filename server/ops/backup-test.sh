@@ -134,5 +134,16 @@ ok "inline archive holds the blobs" '[ $rc = 0 ] && tar -tzf "$BDIR"/ai-gateway-
 run
 ok "second nightly the same day is a no-op" '[ $rc = 0 ] && grep -q "nothing to do" /t/out.log && [ "$(count)" = 1 ]'
 
+# 10. growth alarm: a new archive over 2x the previous (> 1 MB) one fails with exit 6 and prunes nothing
+reset; s=/t/big; rm -rf $s; mkdir -p $s; printf 'a/1\nb/2\n' > $s/packages.txt; head -c 1100000 /dev/urandom > $s/hub.db
+tar -czf "$BDIR/ai-gateway-nightly-20261101-010000.tar.gz" -C $s packages.txt hub.db
+head -c 3000000 /dev/urandom > /data/packages/a/1/blob.bin   # the new archive inlines a 3 MB blob
+printf '{"files":[{"name":"blob.bin","sha256":"%s"}]}' "$(sha256sum /data/packages/a/1/blob.bin | cut -d' ' -f1)" > /data/packages/a/1/.index.json
+AIGW_BACKUP_PACKAGES_INLINE=1 AIGW_BACKUP_KEEP=1 run
+ok "growth over 2x fails with exit 6" '[ $rc = 6 ] && grep -q "more than 2x" /t/alerts.log'
+ok "growth alarm keeps the previous and the new archive" '[ "$(count)" = 2 ] && [ ! -f "$BDIR/.last-success" ]'
+AIGW_BACKUP_PACKAGES_INLINE=1 AIGW_BACKUP_KEEP=1 AIGW_BACKUP_ACCEPT_GROWTH=1 run --force
+ok "accepted growth prunes as usual" '[ $rc = 0 ] && [ "$(count)" = 1 ]'
+
 echo "backup.sh: $pass passed, $fail failed"
 [ "$fail" = 0 ] || { echo "--- last output"; cat /t/out.log; exit 1; }

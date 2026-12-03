@@ -22,6 +22,9 @@
 #     archives plus the mirror use more than AIGW_BACKUP_MAX_GB (default 8). In a tight run keep 1. The newest
 #     archive is always kept. Then drop mirrored packages that no kept archive needs. Other files in $BACKUP_DIR
 #     (for example the manual hub-*.db copies) are left alone.
+#     Growth alarm first: when the new archive is more than twice the size of the previous one (and that one is
+#     over 1 MB), nothing is pruned and the run fails (exit 6) with an alert; the new archive stays. Check what
+#     got in, then re-run with AIGW_BACKUP_ACCEPT_GROWTH=1 (e.g. --force) if the growth is meant.
 #  5. Run the OFF-SITE HOOK (AIGW_BACKUP_OFFSITE_CMD), if set.
 # On any failure (also a stop by signal) the .part file and the staging directory are removed, the reason goes to
 # $BACKUP_DIR/.last-failure and to the journal at priority err, and AIGW_BACKUP_ALERT_CMD runs, if set:
@@ -48,6 +51,7 @@ MAX_GB=${AIGW_BACKUP_MAX_GB:-8}
 FLOOR_GB=${AIGW_BACKUP_FLOOR_GB:-10}
 PACKAGES_INLINE=${AIGW_BACKUP_PACKAGES_INLINE:-0}
 ALERT_CMD=${AIGW_BACKUP_ALERT_CMD:-}
+ACCEPT_GROWTH=${AIGW_BACKUP_ACCEPT_GROWTH:-0}
 HUB_UID=65532                                   # the hub image's nonroot user; owns every file in the volume
 # ---- OFF-SITE HOOK (target not decided yet: NAS, R2 or B2) ------------------------------------------------------
 # A shell command run as: bash -c "$AIGW_BACKUP_OFFSITE_CMD" offsite <archive> <packages-mirror-dir>
@@ -81,6 +85,7 @@ log() { echo "ai-gateway-backup[$TAG]: $*"; }
 FAIL_MSG=""
 die() { FAIL_MSG="$*"; echo "ai-gateway-backup[$TAG]: FAILED: $*" >&2; exit 1; }
 die5() { FAIL_MSG="$*"; echo "ai-gateway-backup[$TAG]: FAILED: $*" >&2; exit 5; }
+die6() { FAIL_MSG="$*"; echo "ai-gateway-backup[$TAG]: FAILED: $*" >&2; exit 6; }
 
 STAGE=""; OUT=""
 on_exit() {
@@ -273,7 +278,15 @@ $DOCKER run --rm -i --network none --tmpfs /work:rw,size=2g "$TOOLS_IMAGE" sh -e
 ' < "$OUT" || { mv "$OUT" "$OUT.bad"; die "archive verification failed (kept as $OUT.bad)"; }
 log "wrote $OUT ($(du -h "$OUT" | cut -f1)), verified"
 
-# 4. Retention across both tags (1 in a tight run), the size cap, then mirrored versions nothing needs.
+# 4. Growth alarm (the 30 Nov jump from 0.58 to 5.75 GB), then retention across both tags (1 in a tight run), the
+#    size cap, and mirrored versions nothing needs.
+PREV=$(archives | grep -vxF "$OUT" | head -1 || true)
+if [ -n "$PREV" ] && [ "$ACCEPT_GROWTH" != 1 ]; then
+  new=$(stat -c %s "$OUT"); old=$(stat -c %s "$PREV")
+  if [ "$old" -gt $((1024 * 1024)) ] && [ "$new" -gt $((2 * old)) ]; then
+    die6 "archive grew from $((old / 1024 / 1024)) MB ($(basename "$PREV")) to $((new / 1024 / 1024)) MB, more than 2x; nothing pruned. Check what got in (MANIFEST.txt, packages.txt), then re-run with AIGW_BACKUP_ACCEPT_GROWTH=1 if it is meant"
+  fi
+fi
 if [ "$TIGHT" = 1 ]; then retain 1; else retain "$KEEP"; fi
 log "backups now use $(( $(used) / 1024 / 1024 )) MB; $(( $(avail) / 1024 / 1024 )) MB free"
 

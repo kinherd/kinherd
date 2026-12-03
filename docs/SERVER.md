@@ -1059,13 +1059,16 @@ are verified against the seed keys whatever this setting says.
 ## Backup and restore
 
 `server/ops/backup.sh` runs on the Docker host, by a systemd timer or cron, and before every update. It writes
-`ai-gateway-{nightly,predeploy}-<UTC yyyymmdd-hhmmss>.tar.gz` (mode 0600) and keeps the newest 14 nightly and 5
-predeploy archives.
+`ai-gateway-{nightly,predeploy}-<UTC yyyymmdd-hhmmss>.tar.gz` (mode 0600). It keeps the newest 3 archives of either
+tag (`AIGW_BACKUP_KEEP`), and fewer while the archives plus the package mirror use more than 8 GB
+(`AIGW_BACKUP_MAX_GB`); the newest one always stays.
 
 | What | Details |
 |---|---|
 | Contents | `hub.db` (a `VACUUM INTO` snapshot, `integrity_check` = ok), `audit.jsonl` (only if `AIGW_AUDIT_JSONL` is set), `packages.txt`, `packages-meta/<id>/<version>/{manifest.json,.index.json}`, `MANIFEST.txt` |
-| Package blobs | a mirror next to the archives, checked against `.index.json`. Each immutable version is copied once and dropped when no kept archive lists it. With `AIGW_BACKUP_PACKAGES_INLINE=1` the blobs also go into every archive |
+| Package blobs | a mirror next to the archives, checked against `.index.json`. Each immutable version is copied once and dropped when no kept archive lists it. With `AIGW_BACKUP_PACKAGES_INLINE=1` the blobs also go into every archive; leave it off when packages hold models (GB each, incompressible) |
+| Space | before it writes anything, the run estimates its size (snapshot, new package versions, inline blobs). If less than `AIGW_BACKUP_FLOOR_GB` (default 10) would be left free, it keeps only the newest archive; if that is still not enough, it writes nothing and fails with exit 5. It never deletes the last archive to make room |
+| Failures | the `.part` file and the staging directory are removed (also after a signal; leftovers of a killed run go at the next start). The reason goes to `<backups>/.last-failure` and to the journal at priority err, and `AIGW_BACKUP_ALERT_CMD` runs as `bash -c "$CMD" alert <message>` (for example a `curl` to a push service) |
 | Health | `<backups>/.last-success` holds the epoch of the last good run |
 | Off-site | set `AIGW_BACKUP_OFFSITE_CMD`. It runs as `bash -c "$CMD" offsite <archive> <packages-dir>`, must encrypt first (age), and a failure fails the run |
 

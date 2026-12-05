@@ -257,6 +257,8 @@ func hubForDevice(t *testing.T) (*httptest.Server, *store.Store) {
 }
 
 func TestDeviceAddApprovesOnlyTheMatchingKey(t *testing.T) {
+	defer func(d time.Duration) { devicePollEvery = d }(devicePollEvery)
+	devicePollEvery = 20 * time.Millisecond
 	ts, st := hubForDevice(t)
 	dir := t.TempDir()
 	adbPath := fakeADB(t, dir)
@@ -274,7 +276,7 @@ func TestDeviceAddApprovesOnlyTheMatchingKey(t *testing.T) {
 	// The real device: its key, and only its key, is approved.
 	_ = os.Remove(filepath.Join(dir, "am.txt"))
 	go redeemFromAm(t, dir, ts.URL, `{"manufacturer":"TCL","model":"Smart TV Pro","soc":"mt5879","abi":"armeabi-v7a"}`)
-	out, err = aigw(t, "device", "add", "-adb", "tv1", "-adb-path", adbPath, "-no-install", "-name", "tv", "-wait", "3s")
+	out, err = aigw(t, "device", "add", "-adb", "tv1", "-adb-path", adbPath, "-no-install", "-name", "tv", "-wait", "1s")
 	if !strings.Contains(out, "approved  key") {
 		t.Fatalf("matching device not approved: %v\n%s", err, out)
 	}
@@ -296,7 +298,7 @@ func TestDeviceAddApprovesOnlyTheMatchingKey(t *testing.T) {
 	// -intent: the payload goes in the intent extra.
 	_ = os.Remove(filepath.Join(dir, "am.txt"))
 	go redeemFromAm(t, dir, ts.URL, `{"manufacturer":"TCL","model":"Smart TV Pro","soc":"mt5879","abi":"armeabi-v7a"}`)
-	out, _ = aigw(t, "device", "add", "-adb", "tv1", "-adb-path", adbPath, "-no-install", "-name", "tv3", "-intent", "-wait", "3s")
+	out, _ = aigw(t, "device", "add", "-adb", "tv1", "-adb-path", adbPath, "-no-install", "-name", "tv3", "-intent", "-wait", "1s")
 	if !strings.Contains(out, "confirm the pairing on the device") || !strings.Contains(out, "approved  key") {
 		t.Fatalf("-intent: %s", out)
 	}

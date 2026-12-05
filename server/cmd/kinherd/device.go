@@ -30,6 +30,10 @@ type adbDevice struct {
 	RAMMB        int      `json:"ramMB"`
 }
 
+// devicePollEvery is how often device add asks the hub whether the app redeemed the code and came online; tests
+// shorten it.
+var devicePollEvery = 2 * time.Second
+
 var propRe = regexp.MustCompile(`^\[([^\]]+)\]: \[(.*)\]$`)
 
 // parseGetprop reads `adb shell getprop` output.
@@ -284,7 +288,7 @@ func deviceAdd(args []string, stdout, stderr io.Writer) error {
 		if st.Status == "expired" || time.Now().After(deadline) {
 			return fmt.Errorf("device add: the app did not redeem the pairing code (status %s); check the app's status screen", st.Status)
 		}
-		time.Sleep(2 * time.Second)
+		time.Sleep(devicePollEvery)
 	}
 	fmt.Fprintf(stdout, "redeemed  by key %d as node %q\n", st.RedeemedKeyID, st.NodeName)
 	if problems := fingerprintMismatch(dev, st.DeviceFingerprint); len(problems) > 0 {
@@ -320,7 +324,7 @@ func deviceAdd(args []string, stdout, stderr io.Writer) error {
 				}
 			}
 		}
-		time.Sleep(2 * time.Second)
+		time.Sleep(devicePollEvery)
 	}
 	return fmt.Errorf("device add: %s did not come online within %s (check the app's status screen)", st.NodeName, *wait)
 }

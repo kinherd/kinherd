@@ -10,8 +10,10 @@ import (
 )
 
 // ReplayGuard enforces freshness (|now − iat| ≤ MaxSkew, and iat ≥ NotBefore) and refuses a request whose
-// encapsulated key it has already seen, remembering each until iat + 2·MaxSkew (docs/E2E.md §4). Entries expire in
-// order (a min-heap on the expiry), so a full guard never scans. Safe for concurrent use.
+// encapsulated key it has already seen, remembering each until iat + 2·MaxSkew (docs/E2E.md §4). That lifetime is
+// counted on the monotonic clock from the moment the request was accepted, so a step of the wall clock (NTP, a bad
+// RTC) neither forgets an entry early nor keeps it longer. Entries expire in order (a min-heap on the expiry), so a
+// full guard never scans. Safe for concurrent use.
 type ReplayGuard struct {
 	// NotBefore, if set, refuses requests issued before it: a node whose job key could outlive a process sets it to
 	// its start time, because the previous process's cache is gone.
@@ -19,19 +21,23 @@ type ReplayGuard struct {
 
 	mu   sync.Mutex
 	max  int
-	seen map[[32]byte]time.Time // enc → forget after
+	seen map[[32]byte]time.Duration // enc → forget once elapsed reaches this
 	exp  expiryHeap
+	born time.Time
+	// elapsed is the time since born at now: monotonic when now carries a monotonic reading (time.Now()), else
+	// the wall difference (times built in tests). Tests replace it to step the wall clock alone.
+	elapsed func(now time.Time) time.Duration
 }
 
 type expiry struct {
-	until time.Time
+	until time.Duration
 	enc   [32]byte
 }
 
 type expiryHeap []expiry
 
 func (h expiryHeap) Len() int           { return len(h) }
-func (h expiryHeap) Less(i, j int) bool { return h[i].until.Before(h[j].until) }
+func (h expiryHeap) Less(i, j int) bool { return h[i].until < h[j].until }
 func (h expiryHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
 func (h *expiryHeap) Push(x any)        { *h = append(*h, x.(expiry)) }
 func (h *expiryHeap) Pop() any {
@@ -49,7 +55,9 @@ func NewReplayGuard(max int) *ReplayGuard {
 	if max <= 0 {
 		max = DefaultReplayEntries
 	}
-	return &ReplayGuard{max: max, seen: map[[32]byte]time.Time{}}
+	g := &ReplayGuard{max: max, seen: map[[32]byte]time.Duration{}, born: time.Now()}
+	g.elapsed = func(now time.Time) time.Duration { return now.Sub(g.born) }
+	return g
 }
 
 // Check accepts r once (ErrStale, ErrReplay, or ErrBusy when full of live entries).
@@ -65,19 +73,20 @@ func (g *ReplayGuard) Check(r *Request, now time.Time) error {
 	copy(k[:], r.Enc)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for len(g.exp) > 0 && !now.Before(g.exp[0].until) { // drop expired entries, oldest first
+	el := g.elapsed(now)
+	for len(g.exp) > 0 && el >= g.exp[0].until { // drop expired entries, oldest first
 		e := heap.Pop(&g.exp).(expiry)
-		if g.seen[e.enc].Equal(e.until) {
+		if g.seen[e.enc] == e.until {
 			delete(g.seen, e.enc)
 		}
 	}
-	if until, ok := g.seen[k]; ok && now.Before(until) {
+	if until, ok := g.seen[k]; ok && el < until {
 		return fmt.Errorf("%w: this request was already received", ErrReplay)
 	}
 	if len(g.seen) >= g.max {
 		return fmt.Errorf("%w: too many sealed requests in the replay window", ErrBusy)
 	}
-	until := r.IssuedAt.Add(2 * MaxSkew)
+	until := el + r.IssuedAt.Add(2*MaxSkew).Sub(now) // iat + 2·MaxSkew, as time left from now
 	g.seen[k] = until
 	heap.Push(&g.exp, expiry{until, k})
 	return nil

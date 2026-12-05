@@ -20,10 +20,24 @@ public final class HubPin {
     public final String pairOrigin, linkOrigin;
     /** SHA-256 of the hub's leaf certificate when the link pins it, else null. */
     public final String certSha256;
+    /**
+     * A stored pin that cannot be read (not JSON, or without its origins): the node is paired with some hub, but
+     * which one is lost, so it allows no hub at all until the pairing is reset locally (as the Linux node, which
+     * refuses to start pairing when its credentials do not load).
+     */
+    public final boolean unreadable;
 
     public HubPin(String pairOrigin, String linkOrigin, String certSha256) {
-        this.pairOrigin = origin(pairOrigin); this.linkOrigin = origin(linkOrigin); this.certSha256 = certSha256;
+        this(pairOrigin, linkOrigin, certSha256, false);
     }
+
+    private HubPin(String pairOrigin, String linkOrigin, String certSha256, boolean unreadable) {
+        this.pairOrigin = origin(pairOrigin); this.linkOrigin = origin(linkOrigin); this.certSha256 = certSha256;
+        this.unreadable = unreadable;
+    }
+
+    private static final String UNREADABLE = "this node's stored hub pin cannot be read, so it will not pair with or link to any hub "
+            + "until the pairing is reset on the device (Reset pairing, or a pairing-reset file and an app restart)";
 
     /** Thrown when a pairing or config would move the node to another hub. */
     public static final class RepointException extends Exception {
@@ -60,6 +74,7 @@ public final class HubPin {
     public static void checkRepoint(String pinJson, String hubUrl, String hubCertSha256) throws RepointException {
         HubPin p = fromJson(pinJson);
         if (p == null) return;
+        if (p.unreadable) throw new RepointException(UNREADABLE);
         if (!p.allows(hubUrl))
             throw new RepointException("this node is paired with " + p.pairOrigin + "; it will not switch to " + origin(hubUrl)
                     + " until the pairing is reset on the device (Reset pairing, or a pairing-reset file and an app restart)");
@@ -76,6 +91,7 @@ public final class HubPin {
      */
     public static void checkAnswer(String pinJson, String payloadHub, String wsUrl) throws RepointException {
         HubPin p = fromJson(pinJson);
+        if (p != null && p.unreadable) throw new RepointException(UNREADABLE);
         String want = p != null ? p.linkOrigin : origin(payloadHub), got = origin(wsUrl);
         if (got == null || !got.equals(want))
             throw new RepointException("the hub's answer points the node at " + got + ", not at " + want + "; refused");
@@ -101,6 +117,7 @@ public final class HubPin {
     public static void checkLink(String pinJson, String linkUrl, String certSha256) throws RepointException {
         HubPin p = fromJson(pinJson);
         if (p == null) return;
+        if (p.unreadable) throw new RepointException(UNREADABLE);
         String o = origin(linkUrl);
         if (o == null || !o.equals(p.linkOrigin))
             throw new RepointException("hub.url " + o + " is not the paired hub " + p.linkOrigin + " (reset the pairing to change hubs)");
@@ -116,14 +133,19 @@ public final class HubPin {
         } catch (JSONException e) { throw new IllegalStateException(e); }
     }
 
+    /**
+     * The stored pin: null when there is none (not paired), and an {@link #unreadable} pin, which allows no hub,
+     * when the stored text does not parse or lacks either origin. A damaged pin never reads as "not paired".
+     */
     public static HubPin fromJson(String s) {
         if (s == null || s.isEmpty()) return null;
         try {
             JSONObject o = new JSONObject(s);
             String c = o.optString("certSha256", "");
-            return new HubPin(o.optString("pair", null), o.optString("link", null), c.isEmpty() ? null : c);
+            HubPin p = new HubPin(o.optString("pair", null), o.optString("link", null), c.isEmpty() ? null : c);
+            return p.pairOrigin == null || p.linkOrigin == null ? new HubPin(null, null, null, true) : p;
         } catch (JSONException e) {
-            return null;
+            return new HubPin(null, null, null, true);
         }
     }
 }

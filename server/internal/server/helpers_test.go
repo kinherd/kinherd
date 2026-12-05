@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -46,10 +45,7 @@ func newEnv(t *testing.T, mut func(*config.Config)) *env {
 	if mut != nil {
 		mut(&cfg)
 	}
-	st, err := store.Open(filepath.Join(t.TempDir(), "hub.db"), "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	st := migratedStore(t)
 	if _, err := st.Seed(seed.Registry); err != nil {
 		t.Fatal(err)
 	}

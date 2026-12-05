@@ -26,6 +26,8 @@ var (
 	shaRe      = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	nameRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 	relRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
+	// versionRe is the hub's (server/internal/releases): a manifest version the hub would refuse is refused here.
+	versionRe = regexp.MustCompile(`^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})(-[0-9A-Za-z.-]{1,32})?$`)
 )
 
 // Artifact is one file of a release.
@@ -86,14 +88,17 @@ func Verify(b []byte, keys *trust.Keyring) (*Manifest, error) {
 		return nil, fmt.Errorf("%w: version %q", ErrInvalid, m.Version)
 	}
 	for _, a := range m.Artifacts {
-		if !nameRe.MatchString(a.Name) || !shaRe.MatchString(a.SHA256) || a.Size < 0 || a.URL != "/downloads/"+m.Release+"/"+a.Name {
+		if !nameRe.MatchString(a.Name) || !shaRe.MatchString(a.SHA256) || a.Size < 0 || a.URL != "/downloads/"+m.Release+"/"+a.Name ||
+			(a.MinVersion != "" && !validVersion(a.MinVersion)) {
 			return nil, fmt.Errorf("%w: artifact %q", ErrInvalid, a.Name)
 		}
 	}
 	return &m, nil
 }
 
-func validVersion(v string) bool { _, ok := parse(v); return ok }
+// validVersion is the hub's rule for a manifest version: MAJOR.MINOR.PATCH without leading zeros or a "v", and an
+// optional non-empty pre-release. Compare stays lenient, since it also orders the node's own version.
+func validVersion(v string) bool { return versionRe.MatchString(v) }
 
 type ver struct {
 	n   [3]int

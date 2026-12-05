@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"kinherd.dev/hub/node-linux/internal/hub"
@@ -387,7 +388,20 @@ func (u *Updater) Trial(ctx context.Context, s *Staged, o TrialOptions) error {
 	}
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
+	// The trial and every process it starts share their own process group: a stop or a timeout kills the whole
+	// group, and so does the end of the trial, so a child that keeps the output pipe neither holds Trial up nor
+	// outlives it. WaitDelay bounds the wait for the pipe after the trial has exited; ErrWaitDelay means the trial
+	// itself exited 0 and only a child still held the pipe, which is a passed trial.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 500 * time.Millisecond
 	err := cmd.Run()
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // leftovers of the group; ESRCH when there are none
+	}
+	if errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil {
+		err = nil
+	}
 	if err != nil {
 		tail := out.String()
 		if len(tail) > 1500 {

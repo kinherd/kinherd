@@ -233,18 +233,63 @@ func (k *Keyring) Len() int {
 	return len(k.keys)
 }
 
-// Decode parses JSON into a generic tree (objects map[string]any, numbers json.Number) for Canonical.
+// Decode parses JSON into a generic tree (objects map[string]any, numbers json.Number) for Canonical. A duplicate
+// key is refused, as on the node (trust.ParseObject) and in the app (CanonicalJson): with last-wins parsing,
+// {"id":"evil","id":"good",…} would canonicalise to the signed bytes of {"id":"good",…} while a first-wins reader
+// saw "evil" under the same signature.
 func Decode(b []byte) (any, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
+	v, err := decodeValue(dec)
+	if err != nil {
 		return nil, err
 	}
 	if dec.More() {
 		return nil, errors.New("trailing data after the JSON value")
 	}
 	return v, nil
+}
+
+func decodeValue(dec *json.Decoder) (any, error) {
+	t, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	d, ok := t.(json.Delim)
+	if !ok {
+		return t, nil // string, json.Number, bool, nil
+	}
+	switch d {
+	case '{':
+		m := map[string]any{}
+		for dec.More() {
+			kt, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			k, _ := kt.(string)
+			if _, dup := m[k]; dup {
+				return nil, fmt.Errorf("duplicate key %q", k)
+			}
+			if m[k], err = decodeValue(dec); err != nil {
+				return nil, err
+			}
+		}
+		_, err := dec.Token() // '}'
+		return m, err
+	case '[':
+		a := []any{}
+		for dec.More() {
+			v, err := decodeValue(dec)
+			if err != nil {
+				return nil, err
+			}
+			a = append(a, v)
+		}
+		_, err := dec.Token() // ']'
+		return a, err
+	}
+	return nil, fmt.Errorf("unexpected %v", d)
 }
 
 // Canonical serialises a generic tree (from Decode, or from YAML converted with Normalize) canonically.

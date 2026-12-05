@@ -421,12 +421,6 @@ func payload(doc map[string]any) ([]byte, *Signature, error) {
 	return c, sig, err
 }
 
-// Payload is the canonical bytes a signature covers (the document without "signature").
-func Payload(doc map[string]any) ([]byte, error) {
-	c, _, err := payload(doc)
-	return c, err
-}
-
 // Sign sets doc["signature"] for priv and returns the signature.
 func Sign(doc map[string]any, priv ed25519.PrivateKey) (Signature, error) {
 	c, _, err := payload(doc)

@@ -164,22 +164,6 @@ func isNull(raw json.RawMessage) bool {
 	return len(t) == 0 || string(t) == "null"
 }
 
-// stringOrList reads a string or an array of strings.
-func stringOrList(raw json.RawMessage) ([]string, bool) {
-	if isNull(raw) {
-		return nil, true
-	}
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		return []string{s}, true
-	}
-	var l []string
-	if json.Unmarshal(raw, &l) == nil {
-		return l, true
-	}
-	return nil, false
-}
-
 func mustJSON(v any) []byte {
 	b, _ := json.Marshal(v)
 	return b

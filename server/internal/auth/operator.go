@@ -122,6 +122,3 @@ func routeMatch(pattern, path string) bool {
 	}
 	return true
 }
-
-// IsOperatorScope reports whether s is a known operator scope.
-func IsOperatorScope(s string) bool { _, ok := OperatorScopes[s]; return ok }

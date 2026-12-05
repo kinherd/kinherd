@@ -35,16 +35,22 @@ func pairWithCode(t *testing.T, e *env, name string) pairAnswer {
 	return a
 }
 
+// waitFor polls cond until it holds. The budget is generous because CI runs these tests under -race on a small
+// runner, where a background step (a webhook attempt behind the delivery loop's first pass) took over 5 s; a test
+// that passes returns as soon as cond holds, so only a real failure waits the whole budget.
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	for i := 0; i < 500; i++ {
+	for deadline := time.Now().Add(waitForBudget); ; time.Sleep(10 * time.Millisecond) {
 		if cond() {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s (%s)", what, waitForBudget)
+		}
 	}
-	t.Fatalf("timed out waiting for %s", what)
 }
+
+const waitForBudget = 20 * time.Second
 
 func TestPendingNodeApproveAndReject(t *testing.T) {
 	e := newEnv(t, trustSeedKeys) // the seed recipes: only trusted signers' recipes are pushed

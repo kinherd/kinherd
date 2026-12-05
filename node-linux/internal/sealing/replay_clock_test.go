@@ -4,6 +4,7 @@ package sealing
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -33,8 +34,30 @@ func TestReplayGuardSurvivesWallClockSteps(t *testing.T) {
 	}
 }
 
-// An entry is still forgotten once its lifetime has passed in real time, whatever the wall clock says.
-func TestReplayGuardForgetsAfterRealLifetime(t *testing.T) {
+// The whole lifetime counts, not just MaxSkew: a request issued just under MaxSkew ahead of the node's clock is
+// remembered for almost 3·MaxSkew, even when the wall clock jumps forward after MaxSkew of real time.
+func TestReplayGuardKeepsTheFullLifetime(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	g := NewReplayGuard(0)
+	var real time.Duration
+	g.elapsed = func(time.Time) time.Duration { return real }
+	victim := &Request{IssuedAt: t0.Add(MaxSkew - time.Second), Enc: make([]byte, 32)}
+	if err := g.Check(victim, t0); err != nil {
+		t.Fatal(err)
+	}
+	real = MaxSkew + 30*time.Second
+	jumped := t0.Add(2 * time.Hour)
+	if err := g.Check(&Request{IssuedAt: jumped, Enc: append(make([]byte, 31), 1)}, jumped); err != nil {
+		t.Fatal(err)
+	}
+	real = MaxSkew + time.Minute // corrected: the victim is fresh again
+	if err := g.Check(victim, t0.Add(MaxSkew+time.Minute)); !errors.Is(err, ErrReplay) {
+		t.Fatalf("accepted again within its lifetime: %v, want ErrReplay", err)
+	}
+}
+
+// An entry is forgotten once its lifetime has passed on both clocks, and not before.
+func TestReplayGuardForgetsAfterBothClocks(t *testing.T) {
 	t0 := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	g := NewReplayGuard(1)
 	var real time.Duration
@@ -42,14 +65,36 @@ func TestReplayGuardForgetsAfterRealLifetime(t *testing.T) {
 	if err := g.Check(&Request{IssuedAt: t0, Enc: make([]byte, 32)}, t0); err != nil {
 		t.Fatal(err)
 	}
-	next := &Request{IssuedAt: t0, Enc: append(make([]byte, 31), 1)}
-	real = 2*MaxSkew - time.Second
-	if err := g.Check(next, t0); !errors.Is(err, ErrBusy) { // the wall clock stood still; the entry is live
-		t.Fatalf("before its lifetime: %v, want ErrBusy", err)
+	at := func(now time.Time) error { // a new request issued at now
+		return g.Check(&Request{IssuedAt: now, Enc: append(make([]byte, 31), byte(now.Unix()))}, now)
 	}
-	real = 2 * MaxSkew
-	if err := g.Check(next, t0); err != nil {
-		t.Fatalf("after its lifetime in real time: %v", err)
+	real = 2*MaxSkew - time.Second
+	if err := at(t0.Add(2*MaxSkew - time.Second)); !errors.Is(err, ErrBusy) {
+		t.Fatalf("before its lifetime on both clocks: %v, want ErrBusy (the entry is live)", err)
+	}
+	real = 3 * MaxSkew // real time is past the lifetime, the wall clock is not: kept
+	if err := at(t0.Add(time.Minute)); !errors.Is(err, ErrBusy) {
+		t.Fatalf("wall clock behind: %v, want ErrBusy (the entry is kept)", err)
+	}
+	real = 6 * MaxSkew // both clocks past it
+	if err := at(t0.Add(2 * MaxSkew)); err != nil {
+		t.Fatalf("after its lifetime on both clocks: %v", err)
+	}
+}
+
+// F1, the other way: the real lifetime has passed, but the wall clock was set back so the request is fresh again.
+func TestReplayGuardSurvivesClockSetBackAfterLifetime(t *testing.T) {
+	t0 := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	g := NewReplayGuard(0)
+	var real time.Duration
+	g.elapsed = func(time.Time) time.Duration { return real }
+	victim := &Request{IssuedAt: t0, Enc: make([]byte, 32)}
+	if err := g.Check(victim, t0); err != nil {
+		t.Fatal(err)
+	}
+	real = 2*MaxSkew + time.Hour // an hour later in real time; the node's clock now reads t0 + 1 min
+	if err := g.Check(victim, t0.Add(time.Minute)); !errors.Is(err, ErrReplay) {
+		t.Fatalf("replayed after the clock was set back: %v, want ErrReplay", err)
 	}
 }
 
@@ -59,6 +104,9 @@ func TestReplayGuardDefaultClockIsMonotonic(t *testing.T) {
 	now := time.Now()
 	if d := g.elapsed(now.Add(time.Hour)) - g.elapsed(now); d != time.Hour {
 		t.Fatalf("elapsed over an hour: %s", d)
+	}
+	if !strings.Contains(g.born.String(), " m=") {
+		t.Fatalf("the guard's start time has no monotonic reading: %s", g.born)
 	}
 	if g.elapsed(now) < 0 || g.elapsed(now) > time.Minute {
 		t.Fatalf("elapsed since the guard was made: %s", g.elapsed(now))

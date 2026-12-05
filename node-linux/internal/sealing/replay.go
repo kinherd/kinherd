@@ -10,10 +10,11 @@ import (
 )
 
 // ReplayGuard enforces freshness (|now − iat| ≤ MaxSkew, and iat ≥ NotBefore) and refuses a request whose
-// encapsulated key it has already seen, remembering each until iat + 2·MaxSkew (docs/E2E.md §4). That lifetime is
-// counted on the monotonic clock from the moment the request was accepted, so a step of the wall clock (NTP, a bad
-// RTC) neither forgets an entry early nor keeps it longer. Entries expire in order (a min-heap on the expiry), so a
-// full guard never scans. Safe for concurrent use.
+// encapsulated key it has already seen, remembering each until iat + 2·MaxSkew (docs/E2E.md §4). An entry is
+// forgotten only once that lifetime has passed on both clocks: on the monotonic one, counted from the moment the
+// request was accepted, so a forward step of the wall clock (NTP, a bad RTC) does not sweep it; and on the wall clock,
+// so a clock set back keeps it while it could pass the freshness check again. Entries expire in order (a min-heap
+// on the expiry), so a full guard never scans. Safe for concurrent use.
 type ReplayGuard struct {
 	// NotBefore, if set, refuses requests issued before it: a node whose job key could outlive a process sets it to
 	// its start time, because the previous process's cache is gone.
@@ -30,7 +31,8 @@ type ReplayGuard struct {
 }
 
 type expiry struct {
-	until time.Duration
+	until time.Duration // on the guard's elapsed clock
+	wall  time.Time     // iat + 2·MaxSkew
 	enc   [32]byte
 }
 
@@ -76,18 +78,26 @@ func (g *ReplayGuard) Check(r *Request, now time.Time) error {
 	el := g.elapsed(now)
 	for len(g.exp) > 0 && el >= g.exp[0].until { // drop expired entries, oldest first
 		e := heap.Pop(&g.exp).(expiry)
-		if g.seen[e.enc] == e.until {
-			delete(g.seen, e.enc)
+		if g.seen[e.enc] != e.until {
+			continue // superseded
 		}
+		if left := e.wall.Sub(now); left > 0 { // the wall clock is behind: keep it until it is past iat + 2·MaxSkew
+			e.until = el + left
+			g.seen[e.enc] = e.until
+			heap.Push(&g.exp, e)
+			continue
+		}
+		delete(g.seen, e.enc)
 	}
-	if until, ok := g.seen[k]; ok && el < until {
+	if _, ok := g.seen[k]; ok {
 		return fmt.Errorf("%w: this request was already received", ErrReplay)
 	}
 	if len(g.seen) >= g.max {
 		return fmt.Errorf("%w: too many sealed requests in the replay window", ErrBusy)
 	}
-	until := el + r.IssuedAt.Add(2*MaxSkew).Sub(now) // iat + 2·MaxSkew, as time left from now
+	wall := r.IssuedAt.Add(2 * MaxSkew)
+	until := el + wall.Sub(now) // iat + 2·MaxSkew, as time left from now
 	g.seen[k] = until
-	heap.Push(&g.exp, expiry{until, k})
+	heap.Push(&g.exp, expiry{until, wall, k})
 	return nil
 }

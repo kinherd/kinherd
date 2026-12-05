@@ -36,7 +36,7 @@ type fakeHub struct {
 
 func script(version string) []byte {
 	return []byte("#!/bin/sh\nif [ \"$1\" = version ]; then echo " + version + "; exit 0; fi\n" +
-		"echo \"$@\" > \"$(dirname \"$0\")/trial-args\"\n[ -z \"$TRIAL_SLEEP\" ] || sleep \"$TRIAL_SLEEP\"\nexit ${TRIAL_EXIT:-0}\n")
+		"echo \"$@\" > \"$(dirname \"$0\")/trial-args\"\n[ -z \"$TRIAL_SLEEP\" ] || exec sleep \"$TRIAL_SLEEP\"\nexit ${TRIAL_EXIT:-0}\n")
 }
 
 func sum(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }

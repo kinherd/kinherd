@@ -3,7 +3,8 @@
 #   kinherd-node-linux-{amd64,arm64}               Linux node (CGO-free)
 #   libtensorflowlite_c-linux-{amd64,arm64}.so  TFLite C library (node-linux/release/build-tflite.sh, cached)
 #   kinherd-{linux,darwin}-{amd64,arm64}           admin CLI (keys, signing, pairing codes)
-#   app-{litert2,nnapi}-{release,debug}.apk     Android node app (distributed here, not on the Play Store)
+#   app-{litert2,nnapi}-release.apk             Android node app (distributed here, not on the Play Store); release
+#                                               builds only: debug APKs are never part of a release
 #   install.sh                                  the one-command Linux installer
 #   release.json                                the UNSIGNED update manifest (docs/UPDATES.md): the publisher key never
 #                                               enters CI; tools/release-to-hub.sh signs it on the publisher's machine
@@ -159,7 +160,7 @@ jobs:
           AIGW_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
           AIGW_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
           AIGW_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
-        run: ./gradlew --no-daemon -PaigwRequireReleaseKey=true -PaigwVersionName="$AIGW_VERSION_NAME" -PaigwVersionCode="$AIGW_VERSION_CODE" :app:assembleLitert2Release :app:assembleNnapiRelease :app:assembleLitert2Debug :app:assembleNnapiDebug
+        run: ./gradlew --no-daemon -PaigwRequireReleaseKey=true -PaigwVersionName="$AIGW_VERSION_NAME" -PaigwVersionCode="$AIGW_VERSION_CODE" :app:assembleLitert2Release :app:assembleNnapiRelease
       - name: Check the release APK signer
         if: steps.key.outputs.build == 'true'
         run: |
@@ -170,7 +171,7 @@ jobs:
         if: steps.key.outputs.build == 'true'
         run: |
           mkdir -p out
-          for f in litert2/release/app-litert2-release litert2/debug/app-litert2-debug nnapi/release/app-nnapi-release nnapi/debug/app-nnapi-debug; do
+          for f in litert2/release/app-litert2-release nnapi/release/app-nnapi-release; do
             cp "app/build/outputs/apk/$f.apk" out/
           done
       - if: steps.key.outputs.build == 'true'

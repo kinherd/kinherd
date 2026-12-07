@@ -29,8 +29,10 @@ import java.util.regex.Pattern;
  * {@code "uses": N}, 1..{@link #MAX_USES}; absent = 1, a single-use ticket). Each accepted use gets its sequence
  * number {@link Ticket#seq} (1..N), which the usage report carries so the hub counts every use once.
  *
- * <p>Replay cache: every used jti is kept until its ticket's {@code exp + 30 s}, and only then purged (in expiry
- * order). A live jti is <b>never</b> evicted early: when {@link #DEFAULT_MAX_SEEN} live jtis are held, new tickets are
+ * <p>Replay cache: every used jti is kept until its ticket's {@code exp + 30 s} has passed on both clocks, and only then
+ * purged (in expiry order): on the monotonic clock, counted from its first use, so a forward step of the wall clock
+ * does not sweep it, and on the wall clock, so a clock set back keeps it while the ticket could pass the expiry check
+ * again (the hub's server/sealing/replay.go does the same for sealed requests). A live jti is <b>never</b> evicted early: when {@link #DEFAULT_MAX_SEEN} live jtis are held, new tickets are
  * refused ({@link Rejected#capacity}, 503 {@code too_many_outstanding_tickets}) until some expire. Ticket lifetime is
  * capped at {@link #MAX_LIFETIME_MS} for single-use tickets (the hub issues {@code exp = iat + 60}), so an entry lives
  * at most about 2 minutes and the bound holds for ~165 tickets/s sustained; a multi-use ticket may live up to
@@ -86,32 +88,55 @@ public final class TicketVerifier {
     }
 
     private final Clock clock;
+    /** Monotonic clock for the replay cache's expiry; never compared with ticket times. */
+    private final Clock mono;
     private final Supplier<String> nodeName;
     private volatile Map<String, byte[]> keys = Collections.emptyMap();
-    /** jti → {expiry ms, uses so far}. Guarded by itself. */
+    /** jti → {wall expiry ms (exp), uses so far, monotonic purge time ms}. Guarded by itself. */
     private final java.util.HashMap<String, long[]> seen = new java.util.HashMap<>();
-    /** The same entries ordered by expiry, for purging. Guarded by {@code seen}. */
+    /** The same entries ordered by monotonic purge time. Guarded by {@code seen}. */
     private final java.util.PriorityQueue<Object[]> byExpiry = new java.util.PriorityQueue<>((a, b) -> Long.compare((Long) a[0], (Long) b[0]));
     private final int maxSeen;
 
-    /** @param nodeName this node's name as the hub knows it (the welcome's {@code node}, else gateway.conf's name) */
-    public TicketVerifier(Clock clock, Supplier<String> nodeName) { this(clock, nodeName, DEFAULT_MAX_SEEN); }
+    /**
+     * @param clock    the wall clock (Unix ms): ticket times are compared with it
+     * @param nodeName this node's name as the hub knows it (the welcome's {@code node}, else gateway.conf's name)
+     */
+    public TicketVerifier(Clock clock, Supplier<String> nodeName) { this(clock, Clock.SYSTEM, nodeName, DEFAULT_MAX_SEEN); }
 
     /** As above with a replay-cache capacity (tests). */
-    public TicketVerifier(Clock clock, Supplier<String> nodeName, int maxSeen) {
-        this.clock = clock; this.nodeName = nodeName; this.maxSeen = Math.max(1, maxSeen);
+    public TicketVerifier(Clock clock, Supplier<String> nodeName, int maxSeen) { this(clock, Clock.SYSTEM, nodeName, maxSeen); }
+
+    /** @param mono a monotonic clock (ms, any origin) for the replay cache's expiry; on Android elapsedRealtime. */
+    public TicketVerifier(Clock clock, Clock mono, Supplier<String> nodeName) { this(clock, mono, nodeName, DEFAULT_MAX_SEEN); }
+
+    /** As above with a replay-cache capacity (tests). */
+    public TicketVerifier(Clock clock, Clock mono, Supplier<String> nodeName, int maxSeen) {
+        this.clock = clock; this.mono = mono; this.nodeName = nodeName; this.maxSeen = Math.max(1, maxSeen);
     }
 
     /** Used jtis currently remembered. */
     public int seenCount() { synchronized (seen) { purge(clock.nowMs()); return seen.size(); } }
 
-    /** Lock on {@code seen} held: drops jtis whose ticket can no longer pass the expiry check. */
+    /**
+     * Lock on {@code seen} held: drops jtis whose ticket can no longer pass the expiry check ({@code now ≤ exp + 30 s})
+     * on either clock. An entry whose monotonic time is up while the wall clock is still behind is kept for the wall
+     * time it has left.
+     */
     private void purge(long now) {
+        long el = mono.nowMs();
         Object[] e;
-        while ((e = byExpiry.peek()) != null && (Long) e[0] + SKEW_MS < now) {
+        while ((e = byExpiry.peek()) != null && el >= (Long) e[0]) {
             byExpiry.poll();
             long[] cur = seen.get((String) e[1]);
-            if (cur != null && cur[0] == (Long) e[0]) seen.remove((String) e[1]);
+            if (cur == null || cur[2] != (Long) e[0]) continue; // superseded
+            long left = cur[0] + SKEW_MS + 1 - now;
+            if (left > 0) {
+                cur[2] = el + left;
+                byExpiry.add(new Object[]{cur[2], e[1]});
+                continue;
+            }
+            seen.remove((String) e[1]);
         }
     }
 
@@ -238,8 +263,9 @@ public final class TicketVerifier {
                 throw Rejected.receipt("receipt seq " + expectSeq + " is not the next use of this ticket (" + next + ")");
             if (e == null) {
                 if (seen.size() >= maxSeen) throw new Rejected("too many outstanding tickets on this node, retry shortly", true);
-                seen.put(t.jti, new long[]{expMs, 1});
-                byExpiry.add(new Object[]{expMs, t.jti});
+                long until = mono.nowMs() + (expMs + SKEW_MS + 1 - now); // exp + 30 s, as time left from now
+                seen.put(t.jti, new long[]{expMs, 1, until});
+                byExpiry.add(new Object[]{until, t.jti});
             } else {
                 e[1]++;
             }

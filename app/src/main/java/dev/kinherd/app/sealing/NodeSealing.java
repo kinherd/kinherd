@@ -21,15 +21,25 @@ public final class NodeSealing implements Sealing.KeyRing {
 
     private final Sealing.DeviceSigner device;
     private final LongSupplier nowSec;
-    private final Sealing.ReplayGuard replay = new Sealing.ReplayGuard(0);
+    private final Sealing.ReplayGuard replay;
     private byte[] curSk, prevSk;
     private long curIat, curExp, prevExp;
     private JSONObject bundle;
     private volatile BuyerKeys buyers;
 
     public NodeSealing(Sealing.DeviceSigner device, LongSupplier nowSec) throws GeneralSecurityException {
+        this(device, nowSec, () -> System.nanoTime() / 1_000_000L);
+    }
+
+    /**
+     * @param nowSec    the wall clock in Unix seconds (freshness, job key times)
+     * @param elapsedMs a monotonic clock in ms for the replay guard's expiry (on Android: SystemClock.elapsedRealtime,
+     *                  which also counts deep sleep)
+     */
+    public NodeSealing(Sealing.DeviceSigner device, LongSupplier nowSec, LongSupplier elapsedMs) throws GeneralSecurityException {
         this.device = device;
         this.nowSec = nowSec;
+        this.replay = new Sealing.ReplayGuard(0, elapsedMs);
         newKey();
     }
 

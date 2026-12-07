@@ -231,7 +231,7 @@ final class GatewayCore {
                 HubLink[] self = new HubLink[1];
                 if (cfg.direct) {
                     direct = new dev.kinherd.app.direct.DirectNode(cfg.directPort,
-                            new dev.kinherd.app.direct.TicketVerifier(Clock.WALL, () -> {
+                            new dev.kinherd.app.direct.TicketVerifier(Clock.WALL, android.os.SystemClock::elapsedRealtime, () -> {
                                 String n = self[0] == null ? null : self[0].nodeName();
                                 return n != null ? n : cfg.name;
                             }),
@@ -269,7 +269,8 @@ final class GatewayCore {
     private static dev.kinherd.app.sealing.NodeSealing sealing(File privateDir, GatewayLog log) {
         try {
             dev.kinherd.app.sealing.Sealing.DeviceSigner device = dev.kinherd.app.sealing.DeviceKeys.load(privateDir);
-            dev.kinherd.app.sealing.NodeSealing s = new dev.kinherd.app.sealing.NodeSealing(device, () -> System.currentTimeMillis() / 1000);
+            dev.kinherd.app.sealing.NodeSealing s = new dev.kinherd.app.sealing.NodeSealing(device, () -> System.currentTimeMillis() / 1000,
+                    android.os.SystemClock::elapsedRealtime);
             log.line("sealing: on, device key " + s.shortFingerprint() + " (compare with the hub before pinning)");
             dev.kinherd.app.sealing.BuyerKeys.Secret buyers = dev.kinherd.app.sealing.DeviceKeys.buyerSecret(privateDir, device);
             if (buyers != null) {

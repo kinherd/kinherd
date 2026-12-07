@@ -145,7 +145,7 @@ public class TicketVerifierTest {
     static String withJti(int i) { return sign(V1_PAYLOAD.replace("00112233445566778899aabbccddeeff", String.format("%032x", i))); }
 
     TicketVerifier small(int cap) {
-        TicketVerifier t = new TicketVerifier(now::get, node::get, cap);
+        TicketVerifier t = new TicketVerifier(now::get, now::get, node::get, cap); // monotonic = wall: no clock steps
         t.setKeys(Map.of(KID, Base64.getDecoder().decode(PUB_B64)));
         return t;
     }
@@ -216,5 +216,43 @@ public class TicketVerifierTest {
         catch (TicketVerifier.Rejected e) { fail(e.getMessage()); }              // multi-use: up to 10 min
         rejected(sign(V1_PAYLOAD.replace("1767225660", String.valueOf(1767225600L + 601)).replace(",\"iat\"", ",\"uses\":50,\"iat\"")),
                 "clip-l14-336", "1", "lifetime");
+    }
+
+    // F1 (as server/sealing/replay_clock_test.go): a step of the wall clock does not let a used ticket through again.
+    // The wall clock jumps past the ticket's exp + 30 s, an unrelated verify purges, and the clock is corrected while
+    // only seconds of real time have passed.
+    @Test public void aWallClockStepDoesNotForgetAUsedTicket() throws Exception {
+        for (long jump : new long[]{2 * 3_600_000L, 91_000L, 86_400_000L}) {
+            now.set(1767225600_000L);
+            AtomicLong real = new AtomicLong(0);
+            TicketVerifier t = new TicketVerifier(now::get, real::get, node::get, 10);
+            t.setKeys(Map.of(KID, Base64.getDecoder().decode(PUB_B64)));
+            t.verify(V1, "clip-l14-336", "1");
+            real.set(5_000);
+            now.addAndGet(jump);
+            assertEquals(1, t.seenCount());                 // the jump alone does not purge it
+            real.set(10_000);
+            now.set(1767225610_000L);                       // corrected: V1 would pass the expiry check again
+            try { t.verify(V1, "clip-l14-336", "1"); fail("jump " + jump + ": a used ticket was accepted again"); }
+            catch (TicketVerifier.Rejected e) { assertTrue(e.getMessage().contains("already used")); }
+        }
+    }
+
+    // F1, the other way: real time is past the entry's lifetime, but the wall clock was set back, so the ticket could
+    // pass the expiry check again: it stays remembered until both clocks are past exp + 30 s.
+    @Test public void aClockSetBackKeepsAUsedTicket() throws Exception {
+        now.set(1767225600_000L);
+        AtomicLong real = new AtomicLong(0);
+        TicketVerifier t = new TicketVerifier(now::get, real::get, node::get, 10);
+        t.setKeys(Map.of(KID, Base64.getDecoder().decode(PUB_B64)));
+        t.verify(V1, "clip-l14-336", "1");
+        real.set(3_600_000);                                // an hour later in real time; the wall clock reads iat + 20 s
+        now.set(1767225620_000L);
+        try { t.verify(V1, "clip-l14-336", "1"); fail("replayed after the clock was set back"); }
+        catch (TicketVerifier.Rejected e) { assertTrue(e.getMessage().contains("already used")); }
+        now.set(1767225690_001L);                           // the wall clock is past exp + 30 s, the kept 70 s are not
+        assertEquals(1, t.seenCount());
+        real.set(3_600_000 + 70_001);                       // both clocks past it: forgotten
+        assertEquals(0, t.seenCount());
     }
 }

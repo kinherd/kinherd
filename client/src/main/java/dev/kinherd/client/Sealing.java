@@ -340,31 +340,52 @@ public final class Sealing {
 
     /**
      * Freshness (|now − iat| ≤ 300 s, and iat ≥ {@link #notBefore}) and one use per encapsulated key until iat + 600 s.
-     * Entries expire in order (a priority queue on the expiry), so a full guard never scans. Thread-safe.
+     * An entry is forgotten only once that lifetime has passed on both clocks: on the guard's own monotonic clock,
+     * counted from the moment the request was accepted, so a forward step of the wall clock (NTP, a bad RTC) does not
+     * sweep it; and on the wall clock ({@code nowSec}), so a clock set back keeps it while it could pass the freshness
+     * check again (the hub's server/sealing/replay.go). Entries expire in order (a priority queue on the monotonic
+     * expiry), so a full guard never scans. Thread-safe.
      */
     public static final class ReplayGuard {
         private final int max;
-        private final Map<String, Long> seen = new HashMap<>();
+        /** enc → {monotonic expiry ms, wall expiry s}. */
+        private final Map<String, long[]> seen = new HashMap<>();
         private final java.util.PriorityQueue<Object[]> expiry = new java.util.PriorityQueue<>((a, b) -> Long.compare((Long) a[0], (Long) b[0]));
+        private final java.util.function.LongSupplier elapsedMs;
         /** Requests issued before this (unix seconds) are stale; 0 = no bound. */
         public volatile long notBefore;
-        public ReplayGuard(int max) { this.max = max > 0 ? max : 65536; }
+        public ReplayGuard(int max) { this(max, () -> System.nanoTime() / 1_000_000L); }
+
+        /** @param elapsedMs a monotonic clock in ms (any origin); never the wall clock. On Android: elapsedRealtime. */
+        public ReplayGuard(int max, java.util.function.LongSupplier elapsedMs) {
+            this.max = max > 0 ? max : 65536;
+            this.elapsedMs = elapsedMs;
+        }
 
         public synchronized void check(Request r, long nowSec) throws SealingException {
             long d = nowSec - r.issuedAt;
             if (d > MAX_SKEW_SECONDS || d < -MAX_SKEW_SECONDS) throw new SealingException("sealed_stale", "request issued " + d + " s from the node's clock");
             if (notBefore > 0 && r.issuedAt < notBefore) throw new SealingException("sealed_stale", "request issued before this node started");
-            while (!expiry.isEmpty() && nowSec >= (Long) expiry.peek()[0]) {
+            long el = elapsedMs.getAsLong();
+            while (!expiry.isEmpty() && el >= (Long) expiry.peek()[0]) {
                 Object[] e = expiry.poll();
-                if (e[0].equals(seen.get((String) e[1]))) seen.remove((String) e[1]);
+                long[] cur = seen.get((String) e[1]);
+                if (cur == null || cur[0] != (Long) e[0]) continue; // superseded
+                long leftMs = (cur[1] - nowSec) * 1000;
+                if (leftMs > 0) { // the wall clock is behind: keep it until it is past iat + 600 s
+                    cur[0] = el + leftMs;
+                    expiry.add(new Object[]{cur[0], e[1]});
+                    continue;
+                }
+                seen.remove((String) e[1]);
             }
             String k = hex(r.enc);
-            Long until = seen.get(k);
-            if (until != null && nowSec < until) throw new SealingException("sealed_replay", "this request was already received");
+            if (seen.containsKey(k)) throw new SealingException("sealed_replay", "this request was already received");
             if (seen.size() >= max) throw new SealingException("busy", "too many sealed requests in the replay window");
-            long u = r.issuedAt + 2 * MAX_SKEW_SECONDS;
-            seen.put(k, u);
-            expiry.add(new Object[]{u, k});
+            long wall = r.issuedAt + 2 * MAX_SKEW_SECONDS;
+            long until = el + (wall - nowSec) * 1000; // iat + 600 s, as time left from now
+            seen.put(k, new long[]{until, wall});
+            expiry.add(new Object[]{until, k});
         }
     }
 

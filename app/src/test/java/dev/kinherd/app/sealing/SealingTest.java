@@ -188,7 +188,8 @@ public class SealingTest {
         byte[] sk = Sealing.newX25519Key();
         Sealing.Binding b = new Sealing.Binding("n", "m", "");
         long now = 1798761600;
-        Sealing.ReplayGuard g = new Sealing.ReplayGuard(3);
+        long[] real = {240_000}; // the guard's monotonic clock, ms since now (the wall clock never steps here)
+        Sealing.ReplayGuard g = new Sealing.ReplayGuard(3, () -> real[0]);
         java.util.function.LongFunction<Sealing.Request> open = iat -> {
             try { return Sealing.openRequest(ring(sk), b, Sealing.sealRequest(Sealing.x25519Public(sk), b, "text/plain", new byte[0], iat).envelope); }
             catch (Sealing.SealingException e) { throw new RuntimeException(e); }
@@ -196,10 +197,44 @@ public class SealingTest {
         for (int i = 0; i < 3; i++) g.check(open.apply(now + 60L * i), now + 240);
         fails("busy", () -> g.check(open.apply(now + 240), now + 240));
         long at = now + 601;
+        real[0] = 601_000;
         g.check(open.apply(at), at); // exactly the first entry expired
         fails("busy", () -> g.check(open.apply(at), at));
         Sealing.ReplayGuard g2 = new Sealing.ReplayGuard(0);
         g2.notBefore = now;
         fails("sealed_stale", () -> g2.check(open.apply(now - 1), now));
+    }
+
+    // F1: a step of the wall clock does not let a sealed request through twice (server/sealing/replay_clock_test.go).
+    @Test public void replayGuardSurvivesWallClockSteps() throws Exception {
+        byte[] sk = Sealing.newX25519Key();
+        Sealing.Binding b = new Sealing.Binding("n", "m", "");
+        long t0 = 1798761600;
+        for (long jump : new long[]{7200, 601, 86400, -7200}) {
+            long[] real = {0};
+            Sealing.ReplayGuard g = new Sealing.ReplayGuard(0, () -> real[0]);
+            Sealing.Request victim = Sealing.openRequest(ring(sk), b, Sealing.sealRequest(Sealing.x25519Public(sk), b, "text/plain", new byte[0], t0).envelope);
+            g.check(victim, t0);
+            real[0] = 30_000; // the wall clock steps by jump; a request issued at the stepped time arrives
+            g.check(Sealing.openRequest(ring(sk), b, Sealing.sealRequest(Sealing.x25519Public(sk), b, "text/plain", new byte[0], t0 + jump).envelope), t0 + jump);
+            real[0] = 60_000; // the clock is corrected
+            fails("sealed_replay", () -> g.check(victim, t0 + 60));
+        }
+    }
+
+    // F1, the other way: the real lifetime has passed, but the wall clock was set back so the request is fresh again.
+    @Test public void replayGuardSurvivesClockSetBackAfterLifetime() throws Exception {
+        byte[] sk = Sealing.newX25519Key();
+        Sealing.Binding b = new Sealing.Binding("n", "m", "");
+        long t0 = 1798761600;
+        long[] real = {0};
+        Sealing.ReplayGuard g = new Sealing.ReplayGuard(1, () -> real[0]);
+        Sealing.Request victim = Sealing.openRequest(ring(sk), b, Sealing.sealRequest(Sealing.x25519Public(sk), b, "text/plain", new byte[0], t0).envelope);
+        g.check(victim, t0);
+        real[0] = 600_000 + 3_600_000; // an hour past its lifetime in real time; the node's clock reads t0 + 60
+        fails("sealed_replay", () -> g.check(victim, t0 + 60));
+        real[0] = 2 * 3_600_000; // both clocks past it: forgotten, the slot is free
+        long late = t0 + 601;
+        g.check(Sealing.openRequest(ring(sk), b, Sealing.sealRequest(Sealing.x25519Public(sk), b, "text/plain", new byte[0], late).envelope), late);
     }
 }

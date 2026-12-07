@@ -345,3 +345,21 @@ func TestCompareVersions(t *testing.T) {
 		}
 	}
 }
+
+// F3: an empty pre-release or a signed part does not parse, so it sorts before every release instead of comparing
+// equal to one. The lenient forms the node's own version may use ("v" prefix, leading zeros) still parse. The node
+// (internal/update) and the hub (internal/releases) share this table.
+func TestCompareLooseForms(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want int
+	}{
+		{"1.2.3-", "1.2.3", -1}, {"1.2.3-", "0.0.0", -1}, {"+1.2.3", "0.0.0", -1}, {"1.+2.3", "0.0.0", -1},
+		{"1.2.+3", "0.0.0", -1}, {"1.-0.3", "0.0.0", -1}, {"1..3", "0.0.0", -1}, {"0.0.0", "1.2.3-", 1},
+		{"v1.2.3", "1.2.3", 0}, {"01.2.3", "1.2.3", 0}, {"1.2.3-rc.1", "1.2.3", -1}, {"1.2.3-0", "1.2.3-", 1},
+	} {
+		if got := CompareVersions(c.a, c.b); got != c.want {
+			t.Errorf("CompareVersions(%q, %q) = %d, want %d", c.a, c.b, got, c.want)
+		}
+	}
+}

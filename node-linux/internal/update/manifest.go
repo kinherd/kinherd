@@ -107,7 +107,10 @@ type ver struct {
 
 func parse(s string) (ver, bool) {
 	var v ver
-	core, pre, _ := strings.Cut(strings.TrimPrefix(s, "v"), "-")
+	core, pre, dash := strings.Cut(strings.TrimPrefix(s, "v"), "-")
+	if dash && pre == "" {
+		return v, false // "1.2.3-" is not "1.2.3"
+	}
 	v.pre = pre
 	parts := strings.Split(core, ".")
 	if len(parts) != 3 {
@@ -115,7 +118,7 @@ func parse(s string) (ver, bool) {
 	}
 	for i, p := range parts {
 		n, err := strconv.Atoi(p)
-		if err != nil || n < 0 {
+		if err != nil || n < 0 || !allDigits(p) { // Atoi also takes "+2" and "-0"
 			return v, false
 		}
 		v.n[i] = n
@@ -152,4 +155,13 @@ func Compare(a, b string) int {
 		return -1
 	}
 	return strings.Compare(pa.pre, pb.pre)
+}
+
+func allDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return s != ""
 }

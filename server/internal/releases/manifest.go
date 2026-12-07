@@ -258,7 +258,10 @@ type ver struct {
 func splitVersion(s string) (ver, bool) {
 	var v ver
 	s = strings.TrimPrefix(s, "v")
-	core, pre, _ := strings.Cut(s, "-")
+	core, pre, dash := strings.Cut(s, "-")
+	if dash && pre == "" {
+		return v, false // "1.2.3-" is not "1.2.3"
+	}
 	v.pre = pre
 	parts := strings.Split(core, ".")
 	if len(parts) != 3 {
@@ -266,10 +269,19 @@ func splitVersion(s string) (ver, bool) {
 	}
 	for i, p := range parts {
 		n, err := strconv.Atoi(p)
-		if err != nil || n < 0 {
+		if err != nil || n < 0 || !allDigits(p) { // Atoi also takes "+2" and "-0"
 			return v, false
 		}
 		v.n[i] = n
 	}
 	return v, true
+}
+
+func allDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return s != ""
 }

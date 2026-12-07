@@ -25,9 +25,9 @@ type ReplayGuard struct {
 	seen map[[32]byte]time.Duration // enc → forget once elapsed reaches this
 	exp  expiryHeap
 	born time.Time
-	// elapsed is the time since born at now: monotonic when now carries a monotonic reading (time.Now()), else
-	// the wall difference (times built in tests). Tests replace it to step the wall clock alone.
-	elapsed func(now time.Time) time.Duration
+	// elapsed is the guard's own monotonic time since born. It never reads the caller's now, so a now without a
+	// monotonic reading (t.UTC(), t.Round(0), a parsed or built time) cannot step it. Tests replace it.
+	elapsed func() time.Duration
 }
 
 type expiry struct {
@@ -58,7 +58,7 @@ func NewReplayGuard(max int) *ReplayGuard {
 		max = DefaultReplayEntries
 	}
 	g := &ReplayGuard{max: max, seen: map[[32]byte]time.Duration{}, born: time.Now()}
-	g.elapsed = func(now time.Time) time.Duration { return now.Sub(g.born) }
+	g.elapsed = func() time.Duration { return time.Since(g.born) }
 	return g
 }
 
@@ -75,7 +75,7 @@ func (g *ReplayGuard) Check(r *Request, now time.Time) error {
 	copy(k[:], r.Enc)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	el := g.elapsed(now)
+	el := g.elapsed()
 	for len(g.exp) > 0 && el >= g.exp[0].until { // drop expired entries, oldest first
 		e := heap.Pop(&g.exp).(expiry)
 		if g.seen[e.enc] != e.until {

@@ -20,6 +20,7 @@ func TestReplayGuardModel(t *testing.T) {
 	for seed := uint64(1); seed <= runs; seed++ {
 		r := rand.New(rand.NewPCG(seed, 0x5eed))
 		g := NewReplayGuard(max)
+		check := wallClock(g, base)
 		until := map[[32]byte]time.Time{} // the model: enc → forget after
 		var used [][32]byte
 		now := base
@@ -35,7 +36,7 @@ func TestReplayGuardModel(t *testing.T) {
 				}
 				used = append(used, enc)
 			}
-			err := g.Check(&Request{IssuedAt: iat, Enc: enc[:]}, now)
+			err := check(&Request{IssuedAt: iat, Enc: enc[:]}, now)
 
 			live := 0
 			for _, u := range until {

@@ -188,32 +188,33 @@ func TestRoundTripAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := NewReplayGuard(2)
-	if err := g.Check(r, now.Add(10*time.Second)); err != nil {
+	check := wallClock(g, now)
+	if err := check(r, now.Add(10*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.Check(r, now.Add(20*time.Second)); !errors.Is(err, ErrReplay) || Code(err) != "sealed_replay" {
+	if err := check(r, now.Add(20*time.Second)); !errors.Is(err, ErrReplay) || Code(err) != "sealed_replay" {
 		t.Fatalf("replay: %v", err)
 	}
-	if err := g.Check(r, now.Add(301*time.Second)); !errors.Is(err, ErrStale) || Status(err) != 400 {
+	if err := check(r, now.Add(301*time.Second)); !errors.Is(err, ErrStale) || Status(err) != 400 {
 		t.Fatalf("stale: %v", err)
 	}
-	if err := g.Check(r, now.Add(-301*time.Second)); !errors.Is(err, ErrStale) {
+	if err := check(r, now.Add(-301*time.Second)); !errors.Is(err, ErrStale) {
 		t.Fatalf("future: %v", err)
 	}
 	for range 2 { // fill the guard with live entries
 		e, _, _ := SealRequest(job.PublicKey().Bytes(), b, "image/png", nil, now)
 		r2, _ := OpenRequest(SingleKey{job}, b, e)
-		_ = g.Check(r2, now)
+		_ = check(r2, now)
 	}
 	e, _, _ := SealRequest(job.PublicKey().Bytes(), b, "image/png", nil, now)
 	r3, _ := OpenRequest(SingleKey{job}, b, e)
-	if err := g.Check(r3, now); !errors.Is(err, ErrBusy) {
+	if err := check(r3, now); !errors.Is(err, ErrBusy) {
 		t.Fatalf("full: %v", err)
 	}
 	later := now.Add(2 * MaxSkew)
 	e4, _, _ := SealRequest(job.PublicKey().Bytes(), b, "image/png", nil, later)
 	r4, _ := OpenRequest(SingleKey{job}, b, e4)
-	if err := g.Check(r4, later); err != nil { // the old ones expired
+	if err := check(r4, later); err != nil { // the old ones expired
 		t.Fatalf("after expiry: %v", err)
 	}
 	resp, _ := r.SealResponse("application/json", []byte("{}"))
@@ -331,6 +332,7 @@ func TestReplayGuardExpiresInOrder(t *testing.T) {
 	b := Binding{"n", "m", ""}
 	g := NewReplayGuard(3)
 	now := time.Unix(1798761600, 0)
+	check := wallClock(g, now)
 	open := func(iat time.Time) *Request {
 		e, _, _ := SealRequest(job.PublicKey().Bytes(), b, "text/plain", nil, iat)
 		r, err := OpenRequest(SingleKey{job}, b, e)
@@ -340,19 +342,19 @@ func TestReplayGuardExpiresInOrder(t *testing.T) {
 		return r
 	}
 	for i := range 3 {
-		if err := g.Check(open(now.Add(time.Duration(i)*time.Minute)), now.Add(4*time.Minute)); err != nil {
+		if err := check(open(now.Add(time.Duration(i)*time.Minute)), now.Add(4*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := g.Check(open(now.Add(4*time.Minute)), now.Add(4*time.Minute)); !errors.Is(err, ErrBusy) {
+	if err := check(open(now.Add(4*time.Minute)), now.Add(4*time.Minute)); !errors.Is(err, ErrBusy) {
 		t.Fatalf("full: %v", err)
 	}
 	// 10 min after the first: exactly one slot frees.
 	at := now.Add(2*MaxSkew + time.Second)
-	if err := g.Check(open(at), at); err != nil {
+	if err := check(open(at), at); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.Check(open(at), at); !errors.Is(err, ErrBusy) {
+	if err := check(open(at), at); !errors.Is(err, ErrBusy) {
 		t.Fatalf("only one slot should have freed: %v", err)
 	}
 	g2 := NewReplayGuard(0)

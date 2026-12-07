@@ -17,7 +17,7 @@ func TestReplayGuardSurvivesWallClockSteps(t *testing.T) {
 	for _, jump := range []time.Duration{2 * time.Hour, 2*MaxSkew + time.Second, 24 * time.Hour, -2 * time.Hour} {
 		g := NewReplayGuard(0)
 		var real time.Duration // monotonic time since t0
-		g.elapsed = func(time.Time) time.Duration { return real }
+		g.elapsed = func() time.Duration { return real }
 		victim := &Request{IssuedAt: t0, Enc: make([]byte, 32)}
 		if err := g.Check(victim, t0); err != nil {
 			t.Fatal(err)
@@ -40,7 +40,7 @@ func TestReplayGuardKeepsTheFullLifetime(t *testing.T) {
 	t0 := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	g := NewReplayGuard(0)
 	var real time.Duration
-	g.elapsed = func(time.Time) time.Duration { return real }
+	g.elapsed = func() time.Duration { return real }
 	victim := &Request{IssuedAt: t0.Add(MaxSkew - time.Second), Enc: make([]byte, 32)}
 	if err := g.Check(victim, t0); err != nil {
 		t.Fatal(err)
@@ -61,7 +61,7 @@ func TestReplayGuardForgetsAfterBothClocks(t *testing.T) {
 	t0 := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	g := NewReplayGuard(1)
 	var real time.Duration
-	g.elapsed = func(time.Time) time.Duration { return real }
+	g.elapsed = func() time.Duration { return real }
 	if err := g.Check(&Request{IssuedAt: t0, Enc: make([]byte, 32)}, t0); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestReplayGuardSurvivesClockSetBackAfterLifetime(t *testing.T) {
 	t0 := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	g := NewReplayGuard(0)
 	var real time.Duration
-	g.elapsed = func(time.Time) time.Duration { return real }
+	g.elapsed = func() time.Duration { return real }
 	victim := &Request{IssuedAt: t0, Enc: make([]byte, 32)}
 	if err := g.Check(victim, t0); err != nil {
 		t.Fatal(err)
@@ -98,17 +98,48 @@ func TestReplayGuardSurvivesClockSetBackAfterLifetime(t *testing.T) {
 	}
 }
 
-// In production the guard's clock is monotonic: time.Now() values compare on it.
+// In production the guard's clock is its own monotonic one: it starts with a monotonic reading and never reads the
+// caller's now.
 func TestReplayGuardDefaultClockIsMonotonic(t *testing.T) {
 	g := NewReplayGuard(0)
-	now := time.Now()
-	if d := g.elapsed(now.Add(time.Hour)) - g.elapsed(now); d != time.Hour {
-		t.Fatalf("elapsed over an hour: %s", d)
-	}
 	if !strings.Contains(g.born.String(), " m=") {
 		t.Fatalf("the guard's start time has no monotonic reading: %s", g.born)
 	}
-	if g.elapsed(now) < 0 || g.elapsed(now) > time.Minute {
-		t.Fatalf("elapsed since the guard was made: %s", g.elapsed(now))
+	a := g.elapsed()
+	b := g.elapsed()
+	if a < 0 || b < a || b > time.Minute {
+		t.Fatalf("elapsed since the guard was made: %s then %s", a, b)
 	}
+}
+
+// F1, the caller's clock: expiry must not follow the now the caller passes. A now without a monotonic reading
+// (t.UTC(), t.Round(0), a parsed or built time) jumps forward by two hours and is then corrected; with the default
+// clock only a moment of real time has passed, so the first request is still remembered.
+func TestReplayGuardIgnoresTheCallersClock(t *testing.T) {
+	for _, base := range []time.Time{
+		time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC),
+		time.Now().UTC(),
+		time.Now().Round(0),
+	} {
+		g := NewReplayGuard(0)
+		victim := &Request{IssuedAt: base, Enc: make([]byte, 32)}
+		if err := g.Check(victim, base); err != nil {
+			t.Fatal(err)
+		}
+		jumped := base.Add(2 * time.Hour)
+		if err := g.Check(&Request{IssuedAt: jumped, Enc: append(make([]byte, 31), 1)}, jumped); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Check(victim, base.Add(time.Minute)); !errors.Is(err, ErrReplay) {
+			t.Fatalf("base %s: the same sealed request was accepted twice after the caller's clock stepped back (%v)", base, err)
+		}
+	}
+}
+
+// wallClock makes g's elapsed clock follow the wall times a test passes to the returned check, as if the node's clock
+// never stepped: tests that drive expiry through now use it, since the guard's own clock is the real monotonic one.
+func wallClock(g *ReplayGuard, start time.Time) func(*Request, time.Time) error {
+	cur := start
+	g.elapsed = func() time.Duration { return cur.Sub(start) }
+	return func(r *Request, now time.Time) error { cur = now; return g.Check(r, now) }
 }

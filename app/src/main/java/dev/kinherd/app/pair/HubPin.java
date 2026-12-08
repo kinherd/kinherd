@@ -113,6 +113,22 @@ public final class HubPin {
         return p != null && p.certSha256 != null ? p.certSha256 : payloadCert;
     }
 
+    /**
+     * The pin to store once the hub answered a pairing ({@code wsUrl}), from the stored pin ({@code oldPin}, null = not
+     * paired) and the payload's hub and certificate. Re-pairing keeps the pinned link origin ({@link #checkAnswer})
+     * and the pinned certificate ({@link #certFor}). A first pairing at a discovered hub's LAN listener may name the
+     * public {@code wss://} URL ({@link #checkDiscoveredAnswer}); that link then uses system trust. The caller ran
+     * {@link #checkRepoint} before contacting the hub.
+     */
+    public static String pinAfter(String oldPin, String payloadHub, String payloadCert, boolean discovered, String wsUrl) throws RepointException {
+        String cert = certFor(oldPin, payloadCert);
+        if (discovered && oldPin == null) {
+            checkDiscoveredAnswer(wsUrl); // authenticated by the pinned LAN connection: may name the public wss:// URL
+            if (!java.util.Objects.equals(origin(wsUrl), origin(payloadHub))) cert = null; // the public link: system trust
+        } else checkAnswer(oldPin, payloadHub, wsUrl);
+        return new HubPin(payloadHub, wsUrl, cert).toJson();
+    }
+
     /** Refuses a hub link (from gateway.conf) that is not the pinned hub, so the token never goes elsewhere. */
     public static void checkLink(String pinJson, String linkUrl, String certSha256) throws RepointException {
         HubPin p = fromJson(pinJson);

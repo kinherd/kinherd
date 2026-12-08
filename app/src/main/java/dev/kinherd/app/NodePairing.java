@@ -117,11 +117,9 @@ final class NodePairing {
             say(app, "pairing with " + p.hub + "…");
             r = new PairingClient(http(p, cert)).pair(p, name, NodeDevice.json(app));
         }
-        String linkCert = cert;
-        if (p.discovered && oldPin == null) {
-            HubPin.checkDiscoveredAnswer(r.wsUrl); // authenticated by the pinned LAN connection: may name the public wss:// URL
-            if (!java.util.Objects.equals(HubPin.origin(r.wsUrl), HubPin.origin(p.hub))) linkCert = null; // the public link: system trust
-        } else HubPin.checkAnswer(oldPin, p.hub, r.wsUrl); // the answer cannot send the node (and its token) to another host
+        // The answer cannot send the node (and its token) to another host, and a pinned certificate is never dropped.
+        String newPin = HubPin.pinAfter(oldPin, p.hub, p.hubCertSha256, p.discovered, r.wsUrl);
+        String linkCert = HubPin.fromJson(newPin).certSha256;
 
         // Keys from the hub's answer, and from a provisioning file, count only when the payload lists their keyId.
         JSONArray offered = new JSONArray();
@@ -133,7 +131,7 @@ final class NodePairing {
         final boolean[] autoOut = new boolean[1];
         final String linkCertF = linkCert, nodeToken = r.nodeToken, wsUrl = r.wsUrl, hubName = r.hubName;
         CoreHolder.vault(app).put(r.nodeToken);
-        CoreHolder.vault(app).setPin(new HubPin(p.hub, r.wsUrl, linkCert).toJson());
+        CoreHolder.vault(app).setPin(newPin);
         ConfFile.edit(confFile(app), now -> { // the file as it is now: a Trust or recipe edit since the start is kept
             JSONObject o;
             try { o = now.isEmpty() ? new JSONObject() : new JSONObject(now); } catch (Exception x) { o = new JSONObject(); }

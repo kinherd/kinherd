@@ -152,6 +152,13 @@ func TestLANFirstThenPublicFallbackAndFailback(t *testing.T) {
 	if e := learned.Load().([]Endpoint); e[0] != ep {
 		t.Fatalf("learned %+v (the ws:// entry must be dropped)", e)
 	}
+	go func() { // keep reading like a hub, so the node's polite close on failback is answered, not waited out (5 s)
+		for {
+			if _, _, err := c.Read(ctx); err != nil {
+				return
+			}
+		}
+	}()
 
 	// 3. the LAN listener is back: the link fails back to it on its own
 	before := lan.conns.Load()

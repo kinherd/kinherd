@@ -792,9 +792,13 @@ func (m *Manager) RunSelect(ctx context.Context, id, contentType string, body []
 	tried := map[*Node]bool{}
 	var lastErr string
 	var lastNode string
+	var busy *Routed // a node's own 429/503 answer, kept while another free node is tried
 	deadline := m.now().Add(m.cfg.QueueWait)
 	for {
 		n, wait, found := m.reserve(id, tried, sel)
+		if n == nil && busy != nil {
+			return *busy, nil // no other node is free right now: the node's answer, as before
+		}
 		if n == nil {
 			if !found {
 				if len(tried) > 0 {
@@ -851,6 +855,11 @@ func (m *Manager) RunSelect(ctx context.Context, id, contentType string, body []
 		}
 		worked := Routed{Answer: Answer{Usage: a.Usage}, Node: n.Name, Duration: d, Path: RunPath(clientLAN(ctx), n.LANLink)}
 		switch {
+		case err == nil && (a.Status == 429 || a.Status == 503) && delivered.Load() == 0 && !sealing.IsContentType(contentType):
+			// The node is full (or cannot serve now) and sent nothing: another free node may take the request. Never
+			// for sealed runs, whose body only the node it was sealed to can open.
+			tried[n] = true
+			busy = &Routed{Answer: a, Node: n.Name, Duration: d, Path: RunPath(clientLAN(ctx), n.LANLink)}
 		case err == nil:
 			return Routed{Answer: a, Node: n.Name, Duration: d, Path: RunPath(clientLAN(ctx), n.LANLink)}, nil
 		// The node worked on these (Routed names it, with any usage it reported), so the caller can count them.

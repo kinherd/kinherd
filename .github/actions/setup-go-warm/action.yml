@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+# Go toolchain plus a build cache that belongs to ONE job.
+#
+# setup-go's own cache has one key per go.sum, shared by all jobs of a module, and a key is written only once: the
+# fastest job (govulncheck) wrote it, so the race jobs restored a cache without a single race-built package and
+# compiled everything again on every run. Here each job has its own key, and every run on main writes a fresh one.
+# Pull requests only read (their caches would push main's out of the repository's 10 GB).
+name: setup-go-warm
+description: Go toolchain with a per-job build cache
+inputs:
+  module:
+    description: directory of the Go module (go.mod, go.sum)
+    required: true
+  job:
+    description: name of the cache; one per job, because the jobs build different things
+    required: true
+outputs:
+  key:
+    description: cache key for the save step at the end of the job
+    value: ${{ steps.restore.outputs.cache-primary-key }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: ${{ inputs.module }}/go.mod
+        cache: false
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/go/pkg/mod
+        key: go-${{ runner.os }}-${{ inputs.module }}-${{ inputs.job }}-${{ hashFiles(format('{0}/go.mod', inputs.module), format('{0}/go.sum', inputs.module)) }}-${{ github.sha }}
+        restore-keys: |
+          go-${{ runner.os }}-${{ inputs.module }}-${{ inputs.job }}-${{ hashFiles(format('{0}/go.mod', inputs.module), format('{0}/go.sum', inputs.module)) }}-
+          go-${{ runner.os }}-${{ inputs.module }}-${{ inputs.job }}-

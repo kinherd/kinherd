@@ -8,6 +8,7 @@ on:
     tags: ["v*", "node-v*"] # release tags run every job (path filters do not apply to tags)
     paths: &paths
       - node-linux/**
+      - .github/actions/setup-go-warm/**
       - .github/workflows/node-linux.yml
   pull_request:
     paths: *paths
@@ -27,7 +28,7 @@ defaults:
     working-directory: node-linux
 
 jobs:
-  test:
+  lint:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -35,27 +36,81 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - id: go
+        uses: ./.github/actions/setup-go-warm
         with:
-          go-version-file: node-linux/go.mod
-          cache-dependency-path: node-linux/go.sum
+          module: node-linux
+          job: lint
       - run: make vet
       - name: shellcheck the installer and the release scripts
         run: shellcheck -s sh install/install.sh release/build-tflite.sh && shellcheck test/install-e2e.sh test/e2e.sh
-      # Debian 13 and Ubuntu 24.04 default to umask 0002 (user private groups): the tests must pass under both.
-      # -count=1 on the second run: the test cache does not key on the umask.
-      - name: go test -race (umask 0022)
-        run: umask 0022 && go test -race ./...
-      - name: go test -race (umask 0002)
-        run: umask 0002 && go test -race -count=1 ./...
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go.outputs.key }}
+
+  # Debian 13 and Ubuntu 24.04 default to umask 0002 (user private groups): the tests must pass under both.
+  test:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        umask: ["0022", "0002"]
+    name: test -race (umask ${{ matrix.umask }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: go
+        uses: ./.github/actions/setup-go-warm
+        with:
+          module: node-linux
+          job: race-${{ matrix.umask }}
+      # -count=1: every test really runs, also when the restored cache holds a pass for the same code
+      - env:
+          UMASK: ${{ matrix.umask }}
+        run: umask "$UMASK" && go test -race -count=1 ./...
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go.outputs.key }}
+
+  build:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: go
+        uses: ./.github/actions/setup-go-warm
+        with:
+          module: node-linux
+          job: build
       - name: Cross-build linux/amd64 and linux/arm64
-        run: make amd64 arm64 VERSION="0.0.0-ci.${GITHUB_SHA::12}"
+        run: make -j2 amd64 arm64 VERSION="0.0.0-ci.${GITHUB_SHA::12}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kinherd-node-linux
           path: node-linux/dist/kinherd-node-linux-*
           retention-days: 7
           if-no-files-found: error
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go.outputs.key }}
 
   govulncheck:
     runs-on: ubuntu-latest

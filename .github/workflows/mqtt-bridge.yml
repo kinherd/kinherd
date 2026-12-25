@@ -8,6 +8,7 @@ on:
     tags: ["v*", "node-v*"] # release tags run every job (path filters do not apply to tags)
     paths: &paths
       - mqtt-bridge/**
+      - .github/actions/setup-go-warm/**
       - .github/workflows/mqtt-bridge.yml
   pull_request:
     paths: *paths
@@ -35,18 +36,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - id: go
+        uses: ./.github/actions/setup-go-warm
         with:
-          go-version-file: mqtt-bridge/go.mod
-          cache-dependency-path: mqtt-bridge/go.sum
+          module: mqtt-bridge
+          job: test
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
-      - run: go test -race ./...
+      - run: go test -race -count=1 ./...
       - name: Cross-build linux/amd64 and linux/arm64
         run: |
           for a in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -trimpath -o /dev/null ./cmd/kinherd-mqtt-bridge
           done
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go.outputs.key }}
 
   govulncheck:
     runs-on: ubuntu-latest

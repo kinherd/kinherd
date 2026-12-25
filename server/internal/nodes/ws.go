@@ -66,8 +66,9 @@ func (m *Manager) ServeWS(ctx context.Context, w http.ResponseWriter, r *http.Re
 type wsSession struct {
 	c       *websocket.Conn
 	node    *Node
-	mu      sync.Mutex
+	mu      sync.Mutex // guards pending only, so the read loop never waits for a write
 	pending map[string]*pendingRun
+	wmu     sync.Mutex // serialises writes (write); never taken by the read loop
 	closed  chan struct{}
 	once    sync.Once
 	last    atomic.Int64  // unix nanos of the last frame or pong
@@ -383,8 +384,8 @@ func (s *wsSession) watchdog(ctx context.Context, cancel context.CancelFunc, eve
 func (s *wsSession) write(ctx context.Context, b []byte) error {
 	wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
 	return s.c.Write(wctx, websocket.MessageText, b)
 }
 

@@ -3,6 +3,7 @@
 package store
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -160,5 +161,35 @@ func TestMigrateAddsColumns(t *testing.T) {
 	u, err := s.UsageSince(Day(time.Now()))
 	if err != nil || len(u) != 1 || u[0].Direct != 1 || u[0].Requests != 1 {
 		t.Fatalf("usage after migration %+v %v", u, err)
+	}
+}
+
+// A database from before keys had owners opens, and gains the owner and direct-use indexes after the columns.
+func TestMigrateIndexesOnOldKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE keys (id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('client','node')),
+		prefix TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL, rate_per_min INTEGER NOT NULL DEFAULT 0,
+		daily_quota INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, last_used_at INTEGER, revoked_at INTEGER);
+		INSERT INTO keys(name,kind,prefix,hash,scopes,created_at) VALUES('old','client','p','h','*',1)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	s, err := Open(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, ix := range []string{"keys_owner", "direct_uses_at"} {
+		var n int
+		if err := s.DB().QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, ix).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("index %s: %d %v", ix, n, err)
+		}
+	}
+	if n, err := s.ActiveKeyCount(HomeOwner, KindClient); err != nil || n != 1 {
+		t.Fatalf("old key after migration: %d %v", n, err)
 	}
 }

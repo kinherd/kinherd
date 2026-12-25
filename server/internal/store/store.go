@@ -281,8 +281,19 @@ func migrate(db *sql.DB) error {
 	if err := recipeStatusRevoked(db); err != nil {
 		return fmt.Errorf("recipe status revoked: %w", err)
 	}
-	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS usage_daily_owner ON usage_daily(owner_id, day)`)
-	return err
+	// Indexes on columns the list above adds: created here, after the columns exist, never in the schema strings
+	// (an older database would fail to open). keys_owner serves the owner-scoped key reads (some run under the
+	// authenticator's lock), direct_uses_at the hourly prune of direct uses.
+	for _, q := range []string{
+		`CREATE INDEX IF NOT EXISTS usage_daily_owner ON usage_daily(owner_id, day)`,
+		`CREATE INDEX IF NOT EXISTS keys_owner ON keys(owner_id, kind)`,
+		`CREATE INDEX IF NOT EXISTS direct_uses_at ON direct_uses(at)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ownerOfName is the owner of the key a usage or audit row names, used only by the one-time backfill: the owner

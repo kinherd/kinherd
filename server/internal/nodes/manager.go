@@ -493,6 +493,11 @@ const idleSlowerMax = 2.0
 // routeOrderLocked is candidatesLocked for routing: when the best node is busy and an idle node of the same load
 // state is at most idleSlowerMax times slower, that idle node goes first (the rest keep their order). A second
 // request then runs at once on a free node instead of queuing behind the first on the busy one.
+//
+// With a market Selector this order reaches routing only through Candidate.Rank: it decides for "fastest", for
+// "cheapest" ties and for "balanced" at equal prices; "balanced" over nodes at different prices orders by latency
+// x quote, so a busy faster node still wins there. The promotion is also decided over all candidates before the
+// buyer's filter, so when the best node is one this buyer may not use, nothing is promoted.
 func (m *Manager) routeOrderLocked(id string) []*Node {
 	c := m.candidatesLocked(id)
 	if len(c) < 2 || c[0].inflight == 0 {

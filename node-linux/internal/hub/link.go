@@ -152,9 +152,13 @@ type Link struct {
 
 	mu sync.Mutex
 	// failbackWait is the current interval of the LAN failback check: FailbackEvery, doubled after every round in
-	// which no LAN endpoint answered, up to FailbackMax; a changed LAN list or a switch starts it again.
+	// which no LAN endpoint answered, up to FailbackMax; a changed LAN list or a switch starts it again. failbackTry:
+	// the public link was dropped for a LAN endpoint whose health check answered and no LAN connection has been
+	// welcomed since; if the round ends on the public URL again, that failback failed and the interval doubles too
+	// (a LAN endpoint whose /healthz answers but whose WebSocket fails must not drop the public link every 2 min).
 	failbackWait time.Duration
 	failbackLAN  string
+	failbackTry  bool
 	st           LinkStatus
 	hubLimit     int
 	sealAlias    string // the welcome's sealAlias (FeatureSealAlias), guarded by mu
@@ -228,8 +232,25 @@ func (l *Link) nextFailback(failed bool) time.Duration {
 
 func (l *Link) resetFailback() {
 	l.mu.Lock()
-	l.failbackWait = 0
+	l.failbackWait, l.failbackTry = 0, false
 	l.mu.Unlock()
+}
+
+// tryFailback records that the public link is being dropped for a LAN endpoint that answered its health check.
+func (l *Link) tryFailback() {
+	l.mu.Lock()
+	l.failbackTry = true
+	l.mu.Unlock()
+}
+
+// firstFailback is the first LAN check's wait on a new public-URL connection: backed off when this connection
+// exists because the last failback to the LAN did not get a LAN welcome.
+func (l *Link) firstFailback() time.Duration {
+	l.mu.Lock()
+	failed := l.failbackTry
+	l.failbackTry = false
+	l.mu.Unlock()
+	return l.nextFailback(failed)
 }
 
 // errFailback ends a public-URL connection because a LAN endpoint answers again.
@@ -479,6 +500,9 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 	defer func() { l.mu.Lock(); l.nudge = nil; l.mu.Unlock() }()
 	l.Log.Info("connected to hub", "hub", w.Hub, "as", w.Node, "pending", w.Pending, "heartbeatSec", w.HeartbeatSec, "url", ep.URL, "via", via(lan))
 	l.learnLAN(w)
+	if lan {
+		l.resetFailback() // on the LAN: a later fallback to the public URL starts the failback interval again
+	}
 	l.Backend.Welcomed(w)
 	l.proveJobKey(w, hello.JobKey, send)
 
@@ -494,7 +518,13 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 	go func() { // heartbeats, nudges, keep-alive pings and (on the public URL) LAN failback checks
 		hb := time.NewTicker(time.Duration(w.HeartbeatSec) * time.Second)
 		ping := time.NewTicker(l.PingEvery)
-		fb := time.NewTimer(l.nextFailback(false))
+		var first time.Duration
+		if lan {
+			first = l.nextFailback(false)
+		} else {
+			first = l.firstFailback()
+		}
+		fb := time.NewTimer(first)
 		defer hb.Stop()
 		defer ping.Stop()
 		defer fb.Stop()
@@ -512,7 +542,7 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 					fb.Reset(l.nextFailback(tried))
 					continue
 				}
-				l.resetFailback()
+				l.tryFailback() // the interval starts again only once the LAN welcomes this node
 				failback.Store(true)
 				c.Close(websocket.StatusNormalClosure, "switching to the LAN endpoint")
 				ccancel()

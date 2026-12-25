@@ -29,9 +29,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Three jobs that share almost no work, side by side: the litert2 flavor compiles llama.cpp once for its debug and
+  # once for its release APK (the native build is most of the time), and the nnapi flavor has no native code.
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: litert2-debug
+            native: true
+            tasks: ":client:test :app:testLitert2DebugUnitTest :app:assembleLitert2Debug"
+          - part: litert2-release
+            native: true
+            tasks: ":app:assembleLitert2Release"
+          - part: nnapi
+            native: false
+            tasks: ":app:testNnapiDebugUnitTest :app:assembleNnapiDebug :app:assembleNnapiRelease"
+    name: build (${{ matrix.part }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,28 +59,47 @@ jobs:
           java-version: "25" # AGP 9.5 needs JDK 17+; sources target Java 17
       - uses: gradle/actions/setup-gradle@7296c772c13d12d9871528814b51fb2143c138ef # v6.4.1
         with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch' }}
+      # llama.cpp's CMake uses ccache when it finds one. A changed source, flag or compiler is a miss, so the result is
+      # the same as without it.
+      - name: Install ccache
+        if: matrix.native
+        run: command -v ccache || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ccache; }
+      - id: ccache
+        if: matrix.native
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ matrix.part }}-${{ hashFiles('app/build.gradle.kts', 'app/src/litert2/cpp/**') }}
+          restore-keys: ccache-${{ matrix.part }}-
       - name: Test and assemble
-        run: >-
-          ./gradlew --no-daemon
-          :client:test
-          :app:testLitert2DebugUnitTest
-          :app:testNnapiDebugUnitTest
-          :app:assembleLitert2Debug
-          :app:assembleNnapiDebug
-          :app:assembleLitert2Release
-          :app:assembleNnapiRelease
+        env:
+          TASKS: ${{ matrix.tasks }}
+          CCACHE_COMPILERCHECK: content # the NDK compiler itself, not its unpack time
+          CCACHE_MAXSIZE: 500M
+        run: |
+          read -ra tasks <<< "$TASKS"
+          ./gradlew --no-daemon --parallel --build-cache "${tasks[@]}"
+      - name: ccache statistics
+        if: matrix.native
+        run: ccache --show-stats
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.native && steps.ccache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        with:
+          path: ~/.cache/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: test-reports
+          name: test-reports-${{ matrix.part }}
           path: |
             app/build/reports/tests/
             client/build/reports/tests/
           retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.part != 'litert2-release'
         with:
-          name: debug-apks
+          name: debug-apks-${{ matrix.part }}
           path: app/build/outputs/apk/*/debug/*.apk
           retention-days: 7
           if-no-files-found: error

@@ -164,6 +164,4 @@ public final class HubPin {
             return new HubPin(null, null, null, true);
         }
     }
-
-    static int ciProbe() { return 1; }
 }

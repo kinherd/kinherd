@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Static, non-root image: the bridge binary on distroless/static. No volume: the bridge keeps no state on disk.
 #   docker build --build-arg VERSION=$(git describe --always) -t kinherd-mqtt-bridge:local mqtt-bridge/
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS build
 # The target platform comes from the builder (BuildKit sets TARGETOS and TARGETARCH from --platform, the local
 # engine's by default). A default value here would override it and build an amd64 binary into an arm64 image.
 # The legacy builder leaves both empty, and Go then builds for the build container's own platform.

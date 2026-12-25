@@ -8,6 +8,7 @@ on:
     paths: &paths
       - server/**
       - scripts/race-shard.sh
+      - .github/actions/setup-go-warm/**
       - .github/workflows/hub.yml
   pull_request:
     paths: *paths
@@ -35,15 +36,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - id: go
+        uses: ./.github/actions/setup-go-warm
         with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
+          module: server
+          job: test
       - run: go vet ./...
-      - run: go test ./...
+      - run: go test -count=1 ./...
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go.outputs.key }}
 
-  # The race detector makes internal/server about 15x slower, so -race runs in parallel shards: every other
-  # package, and internal/server's tests in three groups (scripts/race-shard.sh; together they are all its tests).
+  # The race detector makes the tests about 15x slower, so -race runs in parallel shards: internal/server in three
+  # groups, internal/store in two, and every other package (scripts/race-shard.sh; together they are all the tests).
   race:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
@@ -51,21 +60,35 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ["rest", "server 1 3", "server 2 3", "server 3 3"]
+        include:
+          - { shard: "rest", key: race-rest }
+          - { shard: "store 1 2", key: race-store-1 }
+          - { shard: "store 2 2", key: race-store-2 }
+          - { shard: "server 1 3", key: race-server-1 }
+          - { shard: "server 2 3", key: race-server-2 }
+          - { shard: "server 3 3", key: race-server-3 }
     name: race (${{ matrix.shard }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - id: go
+        uses: ./.github/actions/setup-go-warm
         with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
+          module: server
+          job: ${{ matrix.key }}
       - env:
           SHARD: ${{ matrix.shard }}
         run: |
           read -ra args <<< "$SHARD"
-          bash ../scripts/race-shard.sh "${args[@]}"
+          bash ../scripts/race-shard.sh "${args[@]}" -count=1
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go.outputs.key }}
 
   # Deployments build this image; .dockerignore admits only listed directories, so a new
   # top-level package can pass `go test` here and still break the image.

@@ -1,4 +1,5 @@
-# Website and docs portal (website/): astro check, unit tests, build, link check and Playwright e2e (pnpm verify).
+# Website and docs portal (website/): astro check, unit tests, build, link check and Playwright e2e
+# (the steps of `pnpm verify`, in two jobs side by side).
 # GitHub registers a workflow only after an event triggers it; path filters include this file.
 name: website
 
@@ -25,9 +26,9 @@ defaults:
     working-directory: website
 
 jobs:
-  verify:
+  test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,12 +45,35 @@ jobs:
           cache: pnpm
           cache-dependency-path: website/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm run check
+      - run: pnpm run test
+
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@9bbca1e9dc2902adb87e8780fe5c98796985a62d # v6.1.1
+        with:
+          package_json_file: website/package.json # version from "packageManager"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.23.4" # matches engines.node
+          cache: pnpm
+          cache-dependency-path: website/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      # Headless tests need only the headless shell. No --with-deps: the runner image has Chrome and its libraries, and
+      # the apt mirror took up to four minutes for them.
+      - run: pnpm exec playwright install --only-shell chromium
       # The repository ships placeholder hostnames (no deployment's own hub URL), so CI verifies the build with the
       # placeholder guard as warnings; a deployment sets PUBLIC_HUB_URL and SITE_URL and the guard fails its build.
-      - run: pnpm run verify
+      - run: pnpm run build
         env:
           SITE_ALLOW_PLACEHOLDERS: "1"
+      - run: pnpm run links
+      - run: pnpm run test:e2e --workers=4 # Playwright's default is half the runner's 4 cores
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

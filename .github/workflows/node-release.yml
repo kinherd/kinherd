@@ -1,7 +1,7 @@
 # Node release: on a tag node-vX.Y.Z, builds everything a user downloads to add a node and publishes it as a GitHub
 # Release with a SHA256SUMS file (docs/QUICKSTART.md, node-linux/install/install.sh):
 #   kinherd-node-linux-{amd64,arm64}               Linux node (CGO-free)
-#   libtensorflowlite_c-linux-{amd64,arm64}.so  TFLite C library (node-linux/release/build-tflite.sh, cached)
+#   libtensorflowlite_c-linux-{amd64,arm64}.so  TFLite C library (tflite.yml, cached)
 #   kinherd-{linux,darwin}-{amd64,arm64}           admin CLI (keys, signing, pairing codes)
 #   app-{litert2,nnapi}-release.apk             Android node app (distributed here, not on the Play Store); release
 #                                               builds only: debug APKs are never part of a release
@@ -30,46 +30,13 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  TFLITE_VERSION: "2.18.0"
-  # ubuntu:22.04 (glibc 2.35): the library then loads on Ubuntu 22.04+, Debian 12+, Raspberry Pi OS 12
-  TFLITE_IMAGE: ubuntu:22.04@sha256:9abcaffc92a5279fff3a6a41635c0800ea33e528425fb389658806476e7defde
+  TFLITE_VERSION: "2.18.0" # for the release notes; the build reads it in tflite.yml: change both
 
 jobs:
-  tflite:
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    strategy:
-      matrix:
-        arch: [amd64, arm64] # arm64 is cross-compiled on the amd64 runner
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.tag || github.ref }}
-      - id: cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: out/libtensorflowlite_c-linux-${{ matrix.arch }}.so
-          key: tflite-${{ env.TFLITE_VERSION }}-${{ matrix.arch }}-${{ hashFiles('node-linux/release/build-tflite.sh') }}
-      - name: Build libtensorflowlite_c.so
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p out
-          docker run --rm -e APT=1 -e WORK=/work -e TFLITE_VERSION \
-            -v "$PWD/node-linux/release:/rel:ro" -v "$PWD/out:/out" "$TFLITE_IMAGE" \
-            /rel/build-tflite.sh "${{ matrix.arch }}" /out
-      - name: Check the C API symbols the node loads
-        # readelf reads any ELF architecture (the runner's nm cannot read the cross-compiled arm64 library)
-        run: |
-          set -o pipefail
-          readelf --dyn-syms -W "out/libtensorflowlite_c-linux-${{ matrix.arch }}.so" | awk '$7 != "UND" { sub(/@.*/, "", $8); print $8 }' > syms
-          for s in TfLiteInterpreterCreate TfLiteVersion; do grep -qx "$s" syms || { echo "missing $s" >&2; exit 1; }; done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tflite-${{ matrix.arch }}
-          path: out/libtensorflowlite_c-linux-${{ matrix.arch }}.so
-          retention-days: 7
-          if-no-files-found: error
+  tflite: # from the cache of main, or built here (tflite.yml)
+    uses: ./.github/workflows/tflite.yml
+    with:
+      ref: ${{ inputs.tag || github.ref }}
 
   binaries:
     runs-on: ubuntu-latest

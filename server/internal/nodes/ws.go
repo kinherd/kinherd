@@ -66,9 +66,9 @@ func (m *Manager) ServeWS(ctx context.Context, w http.ResponseWriter, r *http.Re
 type wsSession struct {
 	c       *websocket.Conn
 	node    *Node
-	mu      sync.Mutex // guards pending only, so the read loop never waits for a write
+	mu      sync.Mutex // guards pending only, so result and chunk frames never wait for a write
 	pending map[string]*pendingRun
-	wmu     sync.Mutex // serialises writes (write); never taken by the read loop
+	wmu     sync.Mutex // serialises writes (write); the read loop takes it only to answer a JobKeyProof (<= 10 s)
 	closed  chan struct{}
 	once    sync.Once
 	last    atomic.Int64  // unix nanos of the last frame or pong
@@ -326,6 +326,7 @@ func (m *Manager) handleFrame(n *Node, s *wsSession, data []byte) {
 		var p protocol.JobKeyProof
 		if json.Unmarshal(data, &p) == nil {
 			b, _ := json.Marshal(m.proveJobKey(n, p))
+			// Written from the read loop, under wmu: the only write that can hold up reading.
 			wctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			_ = s.write(wctx, b)
 			cancel()

@@ -206,8 +206,7 @@ func cmdUpdate(args []string) error {
 	}
 	_, rterr := runtime.Info()
 	fmt.Println("Trial run of the new version (connects to the hub)…")
-	if err := up.Trial(ctx, staged, update.TrialOptions{Args: []string{"--always"}, RequireRuntime: rterr == nil}); err != nil {
-		up.MarkBad(c.Manifest.Version, err.Error())
+	if err := trialFailed(up, c.Manifest.Version, up.Trial(ctx, staged, update.TrialOptions{Args: []string{"--always"}, RequireRuntime: rterr == nil})); err != nil {
 		return err
 	}
 	if err := up.Install(staged); err != nil {
@@ -215,6 +214,20 @@ func cmdUpdate(args []string) error {
 	}
 	fmt.Printf("Updated to %s (the previous binary is kept as %s.prev). Restart the service: systemctl --user restart %s\n", c.Manifest.Version, up.Exe, config.ServiceName)
 	return nil
+}
+
+// trialFailed records the outcome of a hand-run update trial: a failed trial marks the version bad, but a trial
+// that Ctrl-C or SIGTERM interrupted marks nothing (as applyUpdate), so the release is offered again.
+func trialFailed(up *update.Updater, version string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, update.ErrTrialInterrupted) {
+		fmt.Println("Trial interrupted; nothing changed. Run `kinherd-node update` again to retry.")
+		return err
+	}
+	up.MarkBad(version, err.Error())
+	return err
 }
 
 func runningNode(p config.Paths) (node.Status, bool) {

@@ -14,7 +14,7 @@ on:
         type: string
         required: false
   push:
-    branches: [main, ci/tflite-cache] # the second one only to measure this pull request
+    branches: [main]
     paths:
       - node-linux/release/build-tflite.sh
       - .github/workflows/tflite.yml

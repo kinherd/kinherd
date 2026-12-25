@@ -486,6 +486,36 @@ func (m *Manager) candidatesLocked(id string) []*Node {
 	return c
 }
 
+// idleSlowerMax bounds how much slower (latency EWMA) an idle node may be than a busy best node and still go first:
+// a request waits behind the whole run of a busy node, but a far slower node can take longer than that wait.
+const idleSlowerMax = 2.0
+
+// routeOrderLocked is candidatesLocked for routing: when the best node is busy and an idle node of the same load
+// state is at most idleSlowerMax times slower, that idle node goes first (the rest keep their order). A second
+// request then runs at once on a free node instead of queuing behind the first on the busy one.
+func (m *Manager) routeOrderLocked(id string) []*Node {
+	c := m.candidatesLocked(id)
+	if len(c) < 2 || c[0].inflight == 0 {
+		return c
+	}
+	m0, _ := hasModel(c[0], id)
+	e0 := c[0].ewma[id]
+	for j := 1; j < len(c); j++ {
+		mj, _ := hasModel(c[j], id)
+		if (mj.State == "loaded") != (m0.State == "loaded") {
+			break // sorted: no node of the same load state follows
+		}
+		if c[j].inflight != 0 || c[j].ewma[id] > idleSlowerMax*e0 {
+			continue
+		}
+		idle := c[j]
+		copy(c[1:j+1], c[:j])
+		c[0] = idle
+		break
+	}
+	return c
+}
+
 // Has reports whether an online node offers id.
 func (m *Manager) Has(id string) bool {
 	m.mu.Lock()
@@ -693,7 +723,7 @@ func (m *Manager) Candidates(id string) []Candidate {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []Candidate
-	for i, n := range m.candidatesLocked(id) {
+	for i, n := range m.routeOrderLocked(id) {
 		mo, _ := hasModel(n, id)
 		out = append(out, Candidate{Name: n.Name, KeyID: n.KeyID, Rank: i, Model: mo, Device: n.Device, LatencyMS: n.ewma[id], Protected: n.protect != nil, LAN: n.LANLink,
 			SealAlias: n.HasFeature(protocol.FeatureSealAlias), PerBuyer: n.perBuyer(), Revocations: n.HasFeature(protocol.FeatureRevocations)})
@@ -840,7 +870,7 @@ func (m *Manager) RunSelect(ctx context.Context, id, contentType string, body []
 func (m *Manager) reserve(id string, tried map[*Node]bool, sel Selector) (n *Node, wait <-chan struct{}, found bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	cands := m.candidatesLocked(id)
+	cands := m.routeOrderLocked(id)
 	if sel != nil {
 		view := make([]Candidate, len(cands))
 		byName := make(map[string]*Node, len(cands))

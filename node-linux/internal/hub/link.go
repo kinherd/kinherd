@@ -12,10 +12,10 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
@@ -84,28 +84,27 @@ type LinkStatus struct {
 	Sealing   string    `json:"sealing,omitempty"` // "pending proof", "active" or "refused: …" (docs/E2E.md §2)
 	Since     time.Time `json:"since"`
 	RetryAt   time.Time `json:"retryAt,omitzero"`
-	// ReachedHub: a dial of the public URL got past the network (a TLS handshake, an HTTP answer other than a
-	// proxy's 502/503/504, or a connection). False while every public dial failed at the network level (DNS,
-	// refused, unreachable, connect timeout): an update trial then failed because the hub could not be reached.
+	// ReachedHub: a dial got past the network to the hub: on the public URL a completed TCP connect that was not
+	// answered by a gateway's "hub down" (dialUnreachable); on a LAN endpoint a pinned TLS answer. False while every
+	// dial failed at the network level (DNS, refused, unreachable, connect timeout, gateway 502-504/520-524/530): an
+	// update trial then failed because the hub could not be reached.
 	ReachedHub bool `json:"reachedHub,omitempty"`
 }
 
-// dialUnreachable reports whether a failed dial never reached the hub: a DNS failure, a refused or unreachable
-// address, a connect timeout, or a proxy's 502/503/504 (the hub behind it is down). TLS and pin failures, other HTTP
-// answers and anything unknown count as reached.
-func dialUnreachable(err error, resp *http.Response) bool {
+// dialUnreachable reports whether a failed dial never reached the hub: the TCP connect never completed (DNS, refused,
+// unreachable, a connect that timed out: tcpUp false), or a gateway in front of the hub answered that the hub is
+// down (502/503/504, and a CDN's origin-down codes 520-524 and 530; never the hub's own answer to a node). Once TCP
+// connected, TLS and pin failures, other HTTP answers and anything unknown count as reached.
+func dialUnreachable(resp *http.Response, tcpUp bool) bool {
 	if resp != nil {
-		return resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504
+		return gatewayDown(resp.StatusCode)
 	}
-	var dns *net.DNSError
-	if errors.As(err, &dns) {
-		return true
-	}
-	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) {
-		return true
-	}
-	var op *net.OpError
-	return errors.As(err, &op) && op.Op == "dial" // the TCP connect itself failed (incl. its timeout)
+	return !tcpUp
+}
+
+// gatewayDown: an HTTP status a proxy or CDN answers when the hub behind it cannot be reached.
+func gatewayDown(code int) bool {
+	return code == 502 || code == 503 || code == 504 || code >= 520 && code <= 524 || code == 530
 }
 
 // Link keeps one outbound WebSocket to the hub (docs/NODE_PROTOCOL.md).
@@ -140,6 +139,7 @@ type Link struct {
 	Discover      func(ctx context.Context) []Endpoint
 	DiscoverEvery time.Duration
 	lastDiscover  time.Time
+	dial          func(ctx context.Context, network, addr string) (net.Conn, error) // tests: replaces the TCP dial
 
 	// HandshakeTimeout is the time from dialing to the welcome (default 20 s; LANHandshakeTimeout, default 5 s,
 	// for a LAN endpoint); PingEvery the keep-alive (20 s); FailbackEvery how often a link on the public URL
@@ -395,9 +395,21 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 	}
 	dctx, cancel := context.WithTimeout(ctx, hs)
 	defer cancel()
-	opts := &websocket.DialOptions{HTTPHeader: h, HTTPClient: HTTPClient(ep.CertSHA256, 0)}
-	c, resp, err := websocket.Dial(dctx, ep.URL, opts)
-	if !lan && (err == nil || !dialUnreachable(err, resp)) {
+	hc := HTTPClient(ep.CertSHA256, 0)
+	if l.dial != nil {
+		hc.Transport.(*http.Transport).DialContext = l.dial
+	}
+	opts := &websocket.DialOptions{HTTPHeader: h, HTTPClient: hc}
+	var tcpUp atomic.Bool // a TCP connect completed (the request ctx may end before the transport's own dial timeout)
+	tctx := httptrace.WithClientTrace(dctx, &httptrace.ClientTrace{ConnectDone: func(_, _ string, err error) {
+		if err == nil {
+			tcpUp.Store(true)
+		}
+	}})
+	c, resp, err := websocket.Dial(tctx, ep.URL, opts)
+	// ReachedHub: the public URL past the network; a LAN endpoint only with a pinned TLS answer (a connection, or an
+	// HTTP answer that is not a gateway's "down"), so a stale LAN address that fails the pin does not count
+	if (!lan && (err == nil || !dialUnreachable(resp, tcpUp.Load()))) || (lan && (err == nil || resp != nil && !gatewayDown(resp.StatusCode))) {
 		l.set(func(s *LinkStatus) { s.ReachedHub = true })
 	}
 	if err != nil {

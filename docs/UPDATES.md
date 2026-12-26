@@ -336,8 +336,9 @@ match its sha256 or size (400), when `SHA256SUMS.sig` is present but not signed 
    same directory), and the node re-execs itself (same PID under systemd).
 5. **Rollback**: a failed download check, version check or trial leaves everything as it was and marks the version
    bad in `~/.local/state/aigw-node/update.json`; it is never retried (a newer release is). One exception: a trial
-   that never got past the network to the hub's public URL (DNS, refused, unreachable, connect timeout, a proxy's
-   502/503/504: a hub or network outage, exit code 4) is tried again after 1 h and then 4 h; the third such failure
+   that never got past the network to the hub (DNS, refused, unreachable, a TCP connect that never completed, a
+   proxy's 502/503/504 or a CDN's origin-down 520-524/530: a hub or network outage, exit code 4; on a LAN endpoint
+   only a pinned TLS answer counts as reaching the hub) is tried again after 1 h and then 4 h; the third such failure
    marks the version bad. TLS, pin, handshake or protocol failures, a missing model or runtime and any other exit
    code mark it bad at once. `kinherd-node status` shows when the next try is. A swapped-in version that starts three
    times without reaching the hub puts `.prev` back.

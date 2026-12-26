@@ -335,8 +335,12 @@ match its sha256 or size (400), when `SHA256SUMS.sig` is present but not signed 
 4. **Swap**: the current binary (and library) become `<path>.prev`, the new ones are renamed into place (atomic,
    same directory), and the node re-execs itself (same PID under systemd).
 5. **Rollback**: a failed download check, version check or trial leaves everything as it was and marks the version
-   bad in `~/.local/state/aigw-node/update.json`; it is never retried (a newer release is). A swapped-in version
-   that starts three times without reaching the hub puts `.prev` back.
+   bad in `~/.local/state/aigw-node/update.json`; it is never retried (a newer release is). One exception: a trial
+   that never got past the network to the hub's public URL (DNS, refused, unreachable, connect timeout, a proxy's
+   502/503/504: a hub or network outage, exit code 4) is tried again after 1 h and then 4 h; the third such failure
+   marks the version bad. TLS, pin, handshake or protocol failures, a missing model or runtime and any other exit
+   code mark it bad at once. `kinherd-node status` shows when the next try is. A swapped-in version that starts three
+   times without reaching the hub puts `.prev` back.
 
 `kinherd-node update --check` shows what the hub offers; `kinherd-node update` installs it (or asks the running node to);
 `kinherd-node status` shows `Updates: channel stable, automatic on, last check …` and the last result. A binary in a

@@ -78,7 +78,33 @@ type State struct {
 	Notes      string            `json:"notes,omitempty"`
 	Installed  *Installed        `json:"installed,omitempty"` // the last update applied
 	Bad        map[string]string `json:"bad,omitempty"`       // version → why it was rolled back (never retried)
+	// Retry: versions whose trial could not reach the hub at all (a hub or network outage, not the release): tried
+	// again after RetryWait, at most MaxUnreachableTrials times in all, then marked bad.
+	Retry map[string]Retry `json:"retry,omitempty"`
 }
+
+// Retry is a version whose trial could not reach the hub.
+type Retry struct {
+	Count int       `json:"count"`
+	Last  time.Time `json:"last"`
+	Why   string    `json:"why"`
+}
+
+// MaxUnreachableTrials is how many trials of one version may fail only because the hub could not be reached before
+// it is marked bad (each costs up to the trial's 3 minutes offline on the service path).
+const MaxUnreachableTrials = 3
+
+// RetryWait is the wait before the next trial after count unreachable ones: 1 h, then 4 h (about 5 h in all).
+func RetryWait(count int) time.Duration {
+	if count <= 1 {
+		return time.Hour
+	}
+	return 4 * time.Hour
+}
+
+// TrialExitUnreachable is the trial run's exit code when it never got past the network to the hub (the trial child
+// sets it; any other non-zero code is a failed release).
+const TrialExitUnreachable = 4
 
 // Installed is a version this updater put in place.
 type Installed struct {
@@ -200,6 +226,12 @@ func (u *Updater) check(ctx context.Context, st State) (*Candidate, error) {
 		}
 		if why, bad := st.Bad[m.Version]; bad {
 			return nil, fmt.Errorf("%s was rolled back here before (%s); waiting for a newer release", m.Version, why)
+		}
+		if r, ok := st.Retry[m.Version]; ok {
+			if next := r.Last.Add(RetryWait(r.Count)); u.now().Before(next) {
+				return nil, fmt.Errorf("%s could not reach the hub in its trial (%d of %d: %s); trying again after %s",
+					m.Version, r.Count, MaxUnreachableTrials, r.Why, next.Local().Format("2006-01-02 15:04"))
+			}
 		}
 		node, ok := m.Find("node", u.Platform)
 		if !ok {
@@ -362,6 +394,9 @@ type TrialOptions struct {
 // update check tries it again.
 var ErrTrialInterrupted = errors.New("update trial interrupted")
 
+// ErrTrialUnreachable: the trial run could not reach the hub at all (exit TrialExitUnreachable).
+var ErrTrialUnreachable = errors.New("update trial could not reach the hub")
+
 // Trial runs `<new> run --update-trial …` with the node's own credentials: it exits 0 once it is connected to
 // the hub (and has loaded a model / the runtime when the running node had). The running node must have closed
 // its hub link first.
@@ -410,6 +445,10 @@ func (u *Updater) Trial(ctx context.Context, s *Staged, o TrialOptions) error {
 		if ctx.Err() != nil {
 			return fmt.Errorf("%w: trial run of %s stopped (%v)", ErrTrialInterrupted, s.Manifest.Version, err)
 		}
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == TrialExitUnreachable {
+			return fmt.Errorf("%w: trial run of %s: %s", ErrTrialUnreachable, s.Manifest.Version, strings.TrimSpace(tail))
+		}
 		return fmt.Errorf("trial run of %s failed (%v): %s", s.Manifest.Version, err, strings.TrimSpace(tail))
 	}
 	return nil
@@ -446,6 +485,7 @@ func (u *Updater) Install(s *Staged) error {
 		lib = true
 	}
 	st := u.load()
+	delete(st.Retry, s.Manifest.Version)
 	st.Installed = &Installed{Version: s.Manifest.Version, Release: s.Manifest.Release, Previous: u.Version, At: u.now().UTC(), Lib: lib}
 	st.Available, st.Notes = "", ""
 	st.LastResult = "installed " + s.Manifest.Version + " (was " + u.Version + ")"
@@ -507,12 +547,46 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	return os.Chmod(dst, mode)
 }
 
+// TrialFailed records a failed trial of version: a trial that could not reach the hub at all
+// (ErrTrialUnreachable) is retried after RetryWait, up to MaxUnreachableTrials in all; any other failure, and the
+// last unreachable one, marks the version bad.
+func (u *Updater) TrialFailed(version string, err error) {
+	if !errors.Is(err, ErrTrialUnreachable) {
+		u.MarkBad(version, err.Error())
+		return
+	}
+	st := u.load()
+	r := st.Retry[version]
+	r.Count++
+	r.Last = u.now().UTC()
+	r.Why = err.Error()
+	if len(r.Why) > 300 {
+		r.Why = r.Why[:300] + "…"
+	}
+	if r.Count >= MaxUnreachableTrials {
+		u.MarkBad(version, fmt.Sprintf("%d trials could not reach the hub; last: %s", r.Count, r.Why))
+		return
+	}
+	if st.Retry == nil {
+		st.Retry = map[string]Retry{}
+	}
+	st.Retry[version] = r
+	st.Available, st.Notes = "", ""
+	st.LastResult = fmt.Sprintf("update to %s could not reach the hub in its trial (%d of %d); trying again after %s",
+		version, r.Count, MaxUnreachableTrials, r.Last.Add(RetryWait(r.Count)).Local().Format("2006-01-02 15:04"))
+	_ = os.RemoveAll(filepath.Join(u.StateDir, "update"))
+	if err := u.save(st); err != nil {
+		u.Log.Warn("saving update.json failed", "err", err)
+	}
+}
+
 // MarkBad records a version that failed (its trial, or its starts after the swap) so it is never retried.
 func (u *Updater) MarkBad(version, why string) {
 	st := u.load()
 	if st.Bad == nil {
 		st.Bad = map[string]string{}
 	}
+	delete(st.Retry, version)
 	if len(why) > 300 {
 		why = why[:300] + "…"
 	}

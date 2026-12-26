@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
@@ -82,6 +84,28 @@ type LinkStatus struct {
 	Sealing   string    `json:"sealing,omitempty"` // "pending proof", "active" or "refused: …" (docs/E2E.md §2)
 	Since     time.Time `json:"since"`
 	RetryAt   time.Time `json:"retryAt,omitzero"`
+	// ReachedHub: a dial of the public URL got past the network (a TLS handshake, an HTTP answer other than a
+	// proxy's 502/503/504, or a connection). False while every public dial failed at the network level (DNS,
+	// refused, unreachable, connect timeout): an update trial then failed because the hub could not be reached.
+	ReachedHub bool `json:"reachedHub,omitempty"`
+}
+
+// dialUnreachable reports whether a failed dial never reached the hub: a DNS failure, a refused or unreachable
+// address, a connect timeout, or a proxy's 502/503/504 (the hub behind it is down). TLS and pin failures, other HTTP
+// answers and anything unknown count as reached.
+func dialUnreachable(err error, resp *http.Response) bool {
+	if resp != nil {
+		return resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		return true
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) {
+		return true
+	}
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial" // the TCP connect itself failed (incl. its timeout)
 }
 
 // Link keeps one outbound WebSocket to the hub (docs/NODE_PROTOCOL.md).
@@ -373,6 +397,9 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 	defer cancel()
 	opts := &websocket.DialOptions{HTTPHeader: h, HTTPClient: HTTPClient(ep.CertSHA256, 0)}
 	c, resp, err := websocket.Dial(dctx, ep.URL, opts)
+	if !lan && (err == nil || !dialUnreachable(err, resp)) {
+		l.set(func(s *LinkStatus) { s.ReachedHub = true })
+	}
 	if err != nil {
 		if resp != nil && (resp.StatusCode == 401 || resp.StatusCode == 403) {
 			return false, true, fmt.Errorf("hub rejected the node token (HTTP %d)", resp.StatusCode)

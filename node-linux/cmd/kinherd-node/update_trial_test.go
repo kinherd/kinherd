@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"testing"
 
+	"kinherd.dev/hub/node-linux/internal/hub"
 	"kinherd.dev/hub/node-linux/internal/update"
 )
 
@@ -29,5 +30,23 @@ func TestHandRunTrialInterruptMarksNothing(t *testing.T) {
 	}
 	if _, ok := update.LoadState(dir).Bad["0.3.9"]; !ok {
 		t.Fatalf("failed trial not marked bad: %v", update.LoadState(dir).Bad)
+	}
+}
+
+// Only a trial that never reached the hub's public URL at the network level exits with the retryable code.
+func TestTrialExitCodes(t *testing.T) {
+	cases := []struct {
+		link hub.LinkStatus
+		want int
+	}{
+		{hub.LinkStatus{State: hub.StateBackoff, LastError: "cannot connect: dial tcp: connection refused"}, update.TrialExitUnreachable},
+		{hub.LinkStatus{State: hub.StateBackoff, LastError: "cannot connect: tls: pin mismatch", ReachedHub: true}, 3},
+		{hub.LinkStatus{State: hub.StateConnected, ReachedHub: true}, 3}, // connected, but no model or runtime
+		{hub.LinkStatus{State: hub.StateConnecting}, 3},                  // nothing known yet: not an outage
+	}
+	for i, c := range cases {
+		if got := trialExit(c.link); got != c.want {
+			t.Errorf("case %d %+v: exit %d, want %d", i, c.link, got, c.want)
+		}
 	}
 }

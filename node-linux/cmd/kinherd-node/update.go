@@ -103,7 +103,7 @@ func applyUpdate(ctx context.Context, up *update.Updater, r readyUpdate, args []
 			return
 		}
 		log.Error("update: the new version failed its trial; staying on this one", "version", v, "err", err)
-		up.MarkBad(v, err.Error())
+		up.TrialFailed(v, err) // marked bad, or retried later when it could not reach the hub
 		reexec(up.Exe, log)
 	}
 	if err := up.Install(r.staged); err != nil {
@@ -114,10 +114,12 @@ func applyUpdate(ctx context.Context, up *update.Updater, r readyUpdate, args []
 	reexec(up.Exe, log)
 }
 
-// trialWatch ends a trial run: exit 0 once connected (with a model / the runtime when required), 3 at the deadline.
+// trialWatch ends a trial run: exit 0 once connected (with a model / the runtime when required); at the deadline
+// trialExit's code: update.TrialExitUnreachable when the hub could not be reached at all, 3 for any other failure.
 func trialWatch(ctx context.Context, n *node.Node, deadline time.Duration, needModel, needRuntime bool, log *slog.Logger) {
 	end := time.Now().Add(deadline)
 	why := ""
+	var link hub.LinkStatus
 	for time.Now().Before(end) && ctx.Err() == nil {
 		st := n.Status()
 		loaded := 0
@@ -127,6 +129,7 @@ func trialWatch(ctx context.Context, n *node.Node, deadline time.Duration, needM
 			}
 		}
 		_, rterr := runtime.Info()
+		link = st.Link
 		switch {
 		case st.Link.State != hub.StateConnected:
 			why = "not connected to the hub (" + string(st.Link.State) + " " + st.Link.LastError + ")"
@@ -142,7 +145,18 @@ func trialWatch(ctx context.Context, n *node.Node, deadline time.Duration, needM
 		time.Sleep(time.Second)
 	}
 	fmt.Fprintln(os.Stderr, "update trial failed:", why)
-	os.Exit(3)
+	os.Exit(trialExit(link))
+}
+
+// trialExit is a failed trial's exit code. Only a trial that never got past the network to the hub's public URL
+// (DNS, refused, unreachable, connect timeout, a proxy's 502/503/504: hub.LinkStatus.ReachedHub false) and failed
+// for that reason gets update.TrialExitUnreachable, which the updater may retry later; anything else (TLS, pin,
+// handshake, protocol, no model or runtime) is 3, and the version is marked bad at once.
+func trialExit(link hub.LinkStatus) int {
+	if link.State != hub.StateConnected && !link.ReachedHub && link.LastError != "" {
+		return update.TrialExitUnreachable
+	}
+	return 3
 }
 
 func modelsLoaded(n *node.Node) bool {
@@ -226,7 +240,7 @@ func trialFailed(up *update.Updater, version string, err error) error {
 		fmt.Println("Trial interrupted; nothing changed. Run `kinherd-node update` again to retry.")
 		return err
 	}
-	up.MarkBad(version, err.Error())
+	up.TrialFailed(version, err)
 	return err
 }
 

@@ -148,10 +148,11 @@ func trialWatch(ctx context.Context, n *node.Node, deadline time.Duration, needM
 	os.Exit(trialExit(link))
 }
 
-// trialExit is a failed trial's exit code. Only a trial that never got past the network to the hub's public URL
-// (DNS, refused, unreachable, connect timeout, a proxy's 502/503/504: hub.LinkStatus.ReachedHub false) and failed
-// for that reason gets update.TrialExitUnreachable, which the updater may retry later; anything else (TLS, pin,
-// handshake, protocol, no model or runtime) is 3, and the version is marked bad at once.
+// trialExit is a failed trial's exit code. Only a trial that never reached the hub (hub.LinkStatus.ReachedHub
+// false: on the public URL a TCP connect that never completed, DNS, refused, unreachable, or a gateway answer
+// 502/503/504, 520-524 or 530; and no LAN address that answered over TLS with the right pin) and failed for that
+// reason gets update.TrialExitUnreachable, which the updater may retry later; anything else (TLS, pin, handshake,
+// protocol, no model or runtime) is 3, and the version is marked bad at once.
 func trialExit(link hub.LinkStatus) int {
 	if link.State != hub.StateConnected && !link.ReachedHub && link.LastError != "" {
 		return update.TrialExitUnreachable

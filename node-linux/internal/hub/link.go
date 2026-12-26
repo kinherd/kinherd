@@ -434,6 +434,11 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 		l.set(func(s *LinkStatus) { s.ReachedHub = true })
 	}
 	if err != nil {
+		if lan && resp != nil {
+			// Only the public URL's answer is authoritative for the token or the hub's limits: a LAN listener or a
+			// LAN proxy (both hold the pinned certificate) that refuses must not keep the node off the public URL.
+			return false, false, fmt.Errorf("LAN endpoint refused the connection (HTTP %d)", resp.StatusCode)
+		}
 		if resp != nil && (resp.StatusCode == 401 || resp.StatusCode == 403) {
 			return false, true, fmt.Errorf("hub rejected the node token (HTTP %d)", resp.StatusCode)
 		}

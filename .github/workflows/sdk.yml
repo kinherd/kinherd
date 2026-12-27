@@ -1,0 +1,62 @@
+# Client SDKs (sdk/): the Python sealing implementation and helpers, and the JavaScript helpers. They read the hub's
+# shared fixtures (sdk/testdata, sdk/python/testdata); the hub's own tests check those copies against the hub.
+# GitHub registers a workflow only after an event triggers it; path filters include this file.
+name: sdk
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*", "node-v*"] # release tags run every job (path filters do not apply to tags)
+    paths: &paths
+      - sdk/**
+      - .github/workflows/sdk.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    runs-on: ubuntu-latest # ships python3
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the test dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check openai pytest cryptography
+      - name: Sealing vectors
+        working-directory: sdk/python
+        run: |
+          . "$RUNNER_TEMP/venv/bin/activate"
+          python -m unittest -v test_aigw_sealing
+      - name: Helpers
+        working-directory: sdk/python
+        run: |
+          . "$RUNNER_TEMP/venv/bin/activate"
+          python -m pytest tests
+
+  js:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.23.4" # same Node as the website jobs (the package needs >=18)
+      - name: Install the test dependency
+        working-directory: sdk/js
+        run: npm install --no-save --no-package-lock --no-audit --no-fund openai
+      - name: Tests
+        working-directory: sdk/js
+        run: node --test

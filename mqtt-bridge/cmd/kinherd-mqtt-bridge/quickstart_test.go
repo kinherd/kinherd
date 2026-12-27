@@ -33,5 +33,12 @@ func TestQuickstartSecretsReadableByImageUser(t *testing.T) {
 		if !strings.Contains(s, "chgrp "+gid+" secrets/*") || !strings.Contains(s, "chmod 640 secrets/*") {
 			t.Errorf("%s: the quickstart must give group %s read access (chgrp %s, chmod 640)", f, gid, gid)
 		}
+		// with umask 077 the directory is 700: the files are readable, but the group cannot reach them
+		if !strings.Contains(s, "chgrp "+gid+" secrets &&") || !strings.Contains(s, "chmod 750 secrets") {
+			t.Errorf("%s: the quickstart must let group %s enter the secrets directory (chgrp %s secrets, chmod 750)", f, gid, gid)
+		}
+		if !strings.Contains(s, "rootless") || !strings.Contains(s, "userns-remap") {
+			t.Errorf("%s: no note that rootless Docker/Podman and userns-remap map the gid differently", f)
+		}
 	}
 }

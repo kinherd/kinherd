@@ -41,8 +41,11 @@ mkdir -p secrets && cp bridge.example.yaml bridge.yaml
 echo 'sk-aigw-…'           > secrets/hub.key
 echo '<mqtt password>'     > secrets/mqtt.password
 # The container runs as uid:gid 65532:65532 (Dockerfile USER) and bind mounts keep the host owner:
-# let group 65532 read the secrets, nobody else (chmod 600 would make them unreadable for the bridge).
+# let group 65532 enter the directory and read the secrets, nobody else (chmod 600 would make them
+# unreadable for the bridge; with umask 077 the directory itself is 700 and blocks the group too).
+sudo chgrp 65532 secrets && chmod 750 secrets
 sudo chgrp 65532 secrets/* && chmod 640 secrets/*
+# With rootless Docker, Podman or userns-remap the container gid maps to another host gid: use that one instead.
 $EDITOR bridge.yaml        # hub.url, mqtt.url, models, frigate.url + rules
 docker compose run --rm mqtt-bridge -check   # → config ok
 docker compose up -d --build

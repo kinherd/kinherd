@@ -87,6 +87,9 @@ type FrigateConfig struct {
 	Topic      string        `yaml:"topic"`      // default frigate/events
 	TimeoutSec int           `yaml:"timeoutSec"` // snapshot fetch (default 10)
 	Rules      []FrigateRule `yaml:"rules"`
+	// AllowedPaths adds Frigate paths that {"url": …} requests may fetch, beyond the event snapshot
+	// (/api/events/*/snapshot.jpg); "*" is one id segment, e.g. /api/events/*/thumbnail.jpg, /api/*/latest.jpg.
+	AllowedPaths []string `yaml:"allowedPaths"`
 }
 
 // FrigateRule runs Model on the snapshot of every Frigate event that matches, once per event id.
@@ -112,7 +115,7 @@ type HealthConfig struct {
 const DefaultHealthListen = "127.0.0.1:9101"
 
 type FetchConfig struct {
-	AllowHosts []string `yaml:"allowHosts"` // host[:port] allowed in {"url": …} requests; the Frigate host is always allowed
+	AllowHosts []string `yaml:"allowHosts"` // host[:port] allowed in {"url": …} requests; the Frigate host is always allowed (frigate.allowedPaths)
 }
 
 var (
@@ -326,6 +329,16 @@ func (c *Config) validate() error {
 		}
 	} else if len(c.Frigate.Rules) > 0 {
 		bad("frigate.rules need frigate.url")
+	} else if len(c.Frigate.AllowedPaths) > 0 {
+		bad("frigate.allowedPaths need frigate.url")
+	}
+	if len(c.Frigate.AllowedPaths) > 32 {
+		bad("frigate.allowedPaths: at most 32")
+	}
+	for _, p := range c.Frigate.AllowedPaths {
+		if !frigatePatternOK(p) {
+			bad("frigate.allowedPaths: %q is not a path like /api/events/*/thumbnail.jpg (segments of [A-Za-z0-9._-] or *, no query, no . or ..)", p)
+		}
 	}
 	seen := map[string]bool{}
 	for i, r := range c.Frigate.Rules {
@@ -377,6 +390,19 @@ func loopback(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// frigatePatternOK accepts /seg/seg/… where each segment is * or a literal name (not . or ..).
+func frigatePatternOK(p string) bool {
+	if !strings.HasPrefix(p, "/") || len(p) > 256 {
+		return false
+	}
+	for _, s := range strings.Split(p[1:], "/") {
+		if s != "*" && (s == "." || s == ".." || !pathSegmentRe.MatchString(s)) {
+			return false
+		}
+	}
+	return true
 }
 
 func topicSegmentsOK(t string) bool {

@@ -175,7 +175,7 @@ the full output. A sensor for a model without labels (an embedding) has the stat
 | Own nodes only | `hub.ownNodesOnly: true` (default) sends `X-Max-Price: 0` on every run. Market listings cost at least `market.minPrice` (> 0) while the key owner's own nodes are free, so a 0 ceiling means only the owner's devices ever serve the bridge — and camera snapshots never reach a stranger's node, even if the market is switched on later. |
 | Key scope | Create the key with `scopes` = exactly the models the bridge uses, a `ratePerMinute` and a `dailyQuota` ([SERVER.md](SERVER.md#keys)). A leaked bridge key can then run those models at that rate, nothing else. |
 | Bridge → broker | MQTT v5. `mqtt://` on the Docker network, or `mqtts://` / `wss://` with TLS ≥ 1.2, system roots or `mqtt.caFile`, optional client certificate (`certFile`/`keyFile`). Username plus `passwordFile` (env `AIGW_BRIDGE_MQTT_PASSWORD_FILE`). Give the bridge its own broker user with an ACL: subscribe `aigw/request/+`, `frigate/events`, `homeassistant/status`; publish `aigw/#` and `homeassistant/+/aigw/#`. |
-| Bridge → Frigate | `frigate.url` (the internal API port on the Docker network). The fetcher only talks to the Frigate host and `fetch.allowHosts` (below). |
+| Bridge → Frigate | `frigate.url` (the internal API port on the Docker network). The fetcher only talks to the Frigate host and `fetch.allowHosts` (below), and on the Frigate host only to the event snapshot path (below). |
 | Secrets in URLs | `hub.url`, `mqtt.url` and `frigate.url` with `user:password@` are rejected at start (use the key and password files). Logs show only scheme and host of each URL; network errors published to MQTT carry neither URL nor address. |
 
 ## Limits, backpressure, retries, idempotency
@@ -236,6 +236,14 @@ the full output. A sensor for a model without labels (an embedding) has the stat
 - `{"url": …}` requests can only fetch from the Frigate host and `fetch.allowHosts` (`http`/`https`, no userinfo,
   redirects only to allowed hosts): a message on the broker cannot make the bridge probe the LAN or cloud metadata
   endpoints (SSRF).
+- On the Frigate host (its host name, any port) only `/api/events/<id>/snapshot.jpg` may be fetched, by the bridge
+  itself and by `{"url": …}` requests: Frigate's internal port serves every camera's recordings, clips and its
+  configuration without authentication. `frigate.allowedPaths` adds patterns (`*` is one id segment), for example
+  `/api/events/*/thumbnail.jpg` or `/api/*/latest.jpg`. The parsed path is matched segment by segment: any
+  percent-encoding in the path, empty, `.` or `..` segments, and a query other than `bbox`, `crop`, `timestamp`,
+  `h`, `quality` (each once, a number) are refused with `403 url_not_allowed`; so are redirects to such a path.
+  Do not list the Frigate host under another name or address in `fetch.allowHosts`: the rule follows
+  `frigate.url`'s host name.
 - Runs stay on the owner's own nodes (`X-Max-Price: 0`), so data stays in the house when the hub and nodes are.
   (With a cloud-hosted hub the snapshot still transits the hub over TLS.)
 
@@ -290,6 +298,7 @@ all problems are reported at once. Annotated example with every default:
 | `frigate.topic` | `frigate/events` | |
 | `frigate.timeoutSec` | 10 | snapshot fetch |
 | `frigate.rules[]` | — | `name`, `model`, `labels`, `cameras`, `zones`, `minScore`, `on`, `crop` (true), `height` |
+| `frigate.allowedPaths` | none | Frigate paths `{"url": …}` requests may fetch beyond `/api/events/*/snapshot.jpg` (`*` = one segment) |
 | `fetch.allowHosts` | none | extra hosts for `{"url": …}` requests |
 | `health.listen` | `127.0.0.1:9101` | health endpoint for the healthcheck (`off` disables); inside the container only, not published |
 | `logLevel` | `info` | JSON logs on stdout |
@@ -340,6 +349,7 @@ on `127.0.0.1:0`, an `httptest` hub and an `httptest` Frigate, and the bridge be
 | `TestRetrySameIDAfterHubFailure`, `TestRetrySameIDAfterFailureBeforeHub` | a retry after a hub error gets the first (error) answer, also on its own response topic with its correlation data, without a second hub call; a retry after a failure before the hub runs |
 | `TestConstantCorrelationData`, `TestReqStore` | the same correlation data on every request: each runs and is answered; the id store's TTL, byte caps and bound (running ids are never dropped) |
 | `TestRequestRefusals`, `TestRequestByAllowedURL` | model not in the list, URL outside the allow-list (metadata IP), bad id, bad JSON; URL on the Frigate host works |
+| `TestFrigateURLPathsRestricted`, `TestFrigateRedirectToRefusedPath`, `TestFrigateAllowedPathsWiden` | on the Frigate host only the snapshot path: config, clips, `..`, encoded or double-encoded paths, extra query keys, a forged event id `..` and redirects are refused; `frigate.allowedPaths` widens it |
 | `TestQueueFullBusy` | 1 running + 16 queued → the 18th gets `busy` |
 | `TestBrokerCredentials` | broker with an auth ledger; username + password file |
 | `TestResponseTopicRestricted` | response topics outside `<p>/response/` (discovery, status, request, wildcards) are not published to; a valid one gets the result and correlation id |

@@ -99,7 +99,7 @@ Cloudflare waits at most 100 s for the origin. The hub's defaults stay below tha
 | `AIGW_TRUSTED_PROXIES` | none | addresses whose `X-Forwarded-*` are believed |
 | `AIGW_PUBLIC_ORIGINS` | none | CORS allow-list for `/public/v1` |
 | `AIGW_PUBLISHER_KEYS` | none | publisher public keys whose signed packages and recipes the hub accepts |
-| `AIGW_TRUST_DEV_KEY` | `true` | also trust the repository's DEV publisher key; `false` on a hub you rely on |
+| `AIGW_TRUST_DEV_KEY` | `false` | also trust the repository's DEV publisher key; only for a test hub |
 | `AIGW_REQUIRE_NODE_APPROVAL` | `true` | nodes paired with a code wait for approval on *Nodes* |
 | `AIGW_MARKETPLACE` | `off` | the credits marketplace (frozen) |
 | `METRICS_ADDR` | none | separate, never-published `/metrics` listener |

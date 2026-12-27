@@ -299,6 +299,10 @@ missing:
 | `no-cloud` | the model is a cloud-provider alias (`/openai/v1/chat/completions`, an embeddings alias with no node) |
 | `direct-lan` | `/v1/route` only: no direct LAN endpoint near the client either, so nothing local is left |
 
+The refusal also carries `X-Should-Retry: false`: the same request gets the same answer, and the official OpenAI
+SDKs (Python, Node), which retry every 409 twice by default, read this header and raise the error after one try.
+Clients that do not know the header see the same status and body as before.
+
 On `/v1/route` a local-only key gets only direct candidates whose endpoint is a private address, and the relay
 candidate only when the route call itself came over the LAN and a node is linked over the LAN; the route call may
 itself come over the public URL (it carries no image), so a phone on the LAN with the hub's public URL still gets

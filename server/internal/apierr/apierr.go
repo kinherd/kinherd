@@ -90,13 +90,27 @@ func JSON(c Code, msg string) []byte {
 	return b
 }
 
+// HeaderShouldRetry is the response header the official OpenAI SDKs (Python, Node) read before their status-based
+// retry rule: "false" stops the retry. Sent on answers that repeating the same request cannot change.
+const HeaderShouldRetry = "X-Should-Retry"
+
+// noRetry marks the answers that are the same however often they are sent. 409 not_local is the only one: the
+// SDKs retry every 409 by default (max_retries 2), so a local-only refusal would otherwise be sent three times.
+func noRetry(w http.ResponseWriter, c Code) {
+	if c == NotLocal {
+		w.Header().Set(HeaderShouldRetry, "false")
+	}
+}
+
 // Write sends the error. Extra headers (Retry-After, Allow, WWW-Authenticate) are set by the caller first.
 func Write(w http.ResponseWriter, c Code, msg string) {
+	noRetry(w, c)
 	writeRaw(w, c.Status, JSON(c, msg))
 }
 
 // WriteOpenAI sends the error with OpenAI's extra "type" field, so OpenAI SDKs show the message.
 func WriteOpenAI(w http.ResponseWriter, c Code, msg string) {
+	noRetry(w, c)
 	writeRaw(w, c.Status, OpenAIJSON(c, msg))
 }
 
@@ -155,6 +169,7 @@ var all = []Code{BadRequest, Unauthorized, Forbidden, ModelForbidden, NotFound, 
 // WriteAnthropic sends the error in the Anthropic API's shape ({"type":"error","error":{"type","message"}}), for
 // the Anthropic-compatible routes (/anthropic/v1/…), so Anthropic SDKs and other Messages API clients show the message.
 func WriteAnthropic(w http.ResponseWriter, c Code, msg string) {
+	noRetry(w, c)
 	writeRaw(w, c.Status, AnthropicJSON(c, msg))
 }
 

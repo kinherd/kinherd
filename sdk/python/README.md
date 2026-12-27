@@ -42,7 +42,8 @@ vec = client.embeddings.create(model="clip-l14-336", input=[aigateway.image_part
 raw = client.embeddings.with_raw_response.create(model="stub-text", input="hello")
 print(aigateway.path_of(raw).local)
 
-# a local-only key refused off the LAN says what was missing
+# a local-only key refused off the LAN says what was missing (raised after one try: the hub sends
+# X-Should-Retry: false, which the openai package obeys)
 import openai
 try:
     client.chat.completions.create(model="qwen2.5-1.5b-instruct", messages=[{"role": "user", "content": "hi"}])

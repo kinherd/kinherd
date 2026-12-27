@@ -1,0 +1,10 @@
+{
+  "comment": "The hub's answer to a local-only key on /openai/v1/chat/completions through the public URL. server/internal/server/noretry_test.go checks it against the hub; the SDK tests serve it.",
+  "status": 409,
+  "headers": {
+    "Content-Type": "application/json",
+    "X-AIGW-Path-Missing": "client-lan",
+    "X-Should-Retry": "false"
+  },
+  "body": {"error":{"code":"not_local","message":"this key is local only: the request reached the hub over the public URL (Cloudflare or a public address), not the LAN; call the hub's LAN address from the owner's network","type":"invalid_request_error"}}
+}

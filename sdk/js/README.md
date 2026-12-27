@@ -37,7 +37,8 @@ const seen = await chat(ai, "qwen2.5-vl-3b", [{ role: "user", content: [
 const { response } = await ai.embeddings.create({ model: "stub-text", input: "hello" }).withResponse();
 console.log(pathOf(response));
 
-// a local-only key refused off the LAN says what was missing
+// a local-only key refused off the LAN says what was missing (raised after one try: the hub sends
+// X-Should-Retry: false, which the openai package obeys)
 try {
   await ai.chat.completions.create({ model: "qwen2.5-1.5b-instruct", messages: [{ role: "user", content: "hi" }] });
 } catch (e) {

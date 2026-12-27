@@ -87,8 +87,7 @@ kinherd recipe push recipe.yaml
 # → stored    linux-cpu-efficientnet v1 (keyId 5fc1404cb1ab66a5), pushed to 0 connected nodes
 ```
 
-The repository is private for now: until it (or a release mirror) is public, download the package with
-`gh release download models-v1 -R kinherd/kinherd`. To package your own
+Download the package from the repository's releases (`gh release download models-v1 -R kinherd/kinherd`). To package your own
 `.tflite` model, see [MODEL_PACKAGE.md](MODEL_PACKAGE.md).
 
 ## 4. Add a node
@@ -140,8 +139,7 @@ so; start the node with `kinherd-node run` under whatever supervises processes t
 `curl -fsSL …/install.sh | sh -s -- --uninstall` (stops the node, removes the binary, runtime, token, models and
 the unit; reject the node on the dashboard afterwards).
 
-**While the repository is private** the `releases/latest/download` URLs need a GitHub login, so `curl | sh` works
-only once the repository (or a release mirror) is public. Until then, as a collaborator:
+To install from files you downloaded first (an offline or mirrored copy), fetch them with `gh` and point the installer at the folder:
 
 ```sh
 mkdir aigw-release && cd aigw-release

@@ -73,9 +73,8 @@ curl -fsSL …/install.sh | sh -s -- --uninstall
 [`install/install.sh`](install/install.sh) `--help` lists the options (`--code`, `--name`, `--cert-sha256`,
 `--version`, `--no-pair`, `--no-service`; `AIGW_RELEASE_URL` points it at another copy of the release, `file://`
 included). The prebuilt runtime needs glibc 2.35 or newer; on older systems the script installs the node and says
-to build the runtime as below. The repository is private for now, so these URLs work for strangers only once it (or
-a release mirror) is public; collaborators can `gh release download` the files and run `AIGW_RELEASE_URL=file://$PWD
-sh install.sh`.
+to build the runtime as below. To install from files you downloaded first, use `gh release download` and run
+`AIGW_RELEASE_URL=file://$PWD sh install.sh`.
 
 **From your hub** (no GitHub access needed): `curl -fsSL https://<hub>/install.sh | sh` installs the hub's latest
 release and pairs with that hub; the node then **updates itself** from the hub (signed manifest, trial run, rollback;

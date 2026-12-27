@@ -167,10 +167,10 @@ class RelayHelper(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(b)
 
-            def _raw(self):
-                if test.raw is None:
+            def _raw(self, raw):
+                if raw is None:
                     return False
-                st, b, hdrs = test.raw
+                st, b, hdrs = raw
                 self.send_response(st)
                 for k, v in hdrs.items():
                     self.send_header(k, v)
@@ -180,13 +180,15 @@ class RelayHelper(unittest.TestCase):
                 return True
 
             def do_GET(self):
-                if self._raw():
+                if self._raw(test.raw):
                     return
                 self._send(200, {"model": "m", "keys": test.keys})
 
             def do_POST(self):
                 env = self.rfile.read(int(self.headers["Content-Length"]))
                 test.seen.append((self.headers["Content-Type"], env))
+                if self._raw(test.raw_post):
+                    return
                 if test.answer is not None:
                     return self._send(*test.answer)
                 o = s.open_request(job_sk, s.Binding("tv", "m"), env)
@@ -200,7 +202,8 @@ class RelayHelper(unittest.TestCase):
         self.jk = jk
         self.keys = [{"node": "tv", "jobKey": jk}]
         self.answer = None
-        self.raw = None
+        self.raw = None  # served on GET (the keys)
+        self.raw_post = None  # served on POST (the run)
 
     def tearDown(self):
         self.srv.shutdown()
@@ -293,11 +296,26 @@ class RelayHelper(unittest.TestCase):
 
     def test_non_json_error_body_is_sealing_error(self):
         self.raw = (502, b"<html>Bad gateway</html>", {"Content-Type": "text/html"})
-        with self.assertRaises(s.SealingError):
+        with self.assertRaises(s.SealingError) as c:
             s.run_sealed(self.url, "k", "m", "text/plain", b"x", {"tv": self.fp})
+        self.assertEqual(c.exception.code, "unavailable")  # a proxy page, not a tampered answer
+        self.assertIn("502", str(c.exception))
         self.raw = (200, b"not json", {})
-        with self.assertRaises(s.SealingError):
+        with self.assertRaises(s.SealingError) as c:
             s.run_sealed(self.url, "k", "m", "text/plain", b"x", {"tv": self.fp})
+        self.assertEqual(c.exception.code, "sealed_invalid")
+
+    def test_non_json_run_answer(self):
+        self.raw_post = (504, b"<html>Gateway timeout</html>", {"Content-Type": "text/html"})
+        with self.assertRaises(s.SealingError) as c:
+            s.run_sealed(self.url, "k", "m", "text/plain", b"x", {"tv": self.fp})
+        self.assertEqual(c.exception.code, "unavailable")
+        self.assertIn("504", str(c.exception))
+        self.assertEqual(len(self.seen), 1)
+        self.raw_post = (200, b"<html>ok</html>", {"Content-Type": "text/html"})
+        with self.assertRaises(s.SealingError) as c:
+            s.run_sealed(self.url, "k", "m", "text/plain", b"x", {"tv": self.fp})
+        self.assertEqual(c.exception.code, "sealed_invalid")  # a 2xx must carry a sealed JSON answer
 
     def test_oversized_answer_is_refused(self):
         old = s.MAX_ENVELOPE

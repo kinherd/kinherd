@@ -434,7 +434,8 @@ def run_sealed(hub: str, api_key: str, model: str, content_type: str, body: byte
     closed (job_key_unpinned). A caller that holds pins should keep TOFU off: a hub that hides every pinned node
     would otherwise push it to a key of the hub's choosing. Returns (status, the hub's clear metadata, the node's opened JSON body, or None for an
     error before the node opened the request). A 2xx without a sealed body, or an unsealed error code that only a
-    node could produce, raises sealed_invalid.
+    node could produce, raises sealed_invalid. A non-2xx answer whose body is not a JSON object (a proxy's error
+    page) raises unavailable, with the status in the message.
     """
     import urllib.error
     import urllib.parse
@@ -461,12 +462,15 @@ def run_sealed(hub: str, api_key: str, model: str, content_type: str, body: byte
             st, raw = e.code, e.read(cap + 1)
         if len(raw) > cap:
             raise SealingError("sealed_invalid", f"{method} {path}: the answer is larger than {cap} bytes")
+        # A non-2xx answer that is not a JSON object is a proxy or gateway page (502, 504, ...), not a hub
+        # answer: unavailable. On a 2xx it can only be a broken or tampered answer: sealed_invalid.
+        bad = "sealed_invalid" if 200 <= st < 300 else "unavailable"
         try:
             obj = json.loads(raw or b"{}")
         except ValueError:
-            raise SealingError("sealed_invalid", f"{method} {path}: HTTP {st} with a body that is not JSON")
+            raise SealingError(bad, f"{method} {path}: HTTP {st} with a body that is not JSON")
         if not isinstance(obj, dict):
-            raise SealingError("sealed_invalid", f"{method} {path}: HTTP {st} with a body that is not a JSON object")
+            raise SealingError(bad, f"{method} {path}: HTTP {st} with a body that is not a JSON object")
         return st, obj
 
     st, keys = call("GET", "/v1/sealing/keys?model=" + urllib.parse.quote(model))

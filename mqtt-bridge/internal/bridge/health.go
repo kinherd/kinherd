@@ -22,7 +22,7 @@ import (
 // by default and says nothing secret: connected or not, and the queue length.
 
 type healthStatus struct {
-	Status string `json:"status"` // ok | disconnected
+	Status string `json:"status"` // ok | disconnected | subscription_refused
 	MQTT   bool   `json:"mqtt"`   // connected and subscribed
 	Queue  int    `json:"queue"`  // jobs waiting
 }
@@ -36,6 +36,9 @@ func (b *Bridge) healthHandler(w http.ResponseWriter, r *http.Request) {
 	code := http.StatusOK
 	if !st.MQTT {
 		st.Status, code = "disconnected", http.StatusServiceUnavailable
+		if b.subFailed.Load() {
+			st.Status = "subscription_refused" // connected; the log names the topic
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")

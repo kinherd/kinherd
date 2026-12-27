@@ -4,6 +4,7 @@ package bridge
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -39,8 +40,11 @@ type Bridge struct {
 	closed bool
 
 	cm         atomic.Pointer[autopaho.ConnectionManager]
-	up         atomic.Bool  // connected and subscribed (health)
-	healthAddr atomic.Value // string, the health endpoint's bound address
+	up         atomic.Bool   // connected and subscribed (health)
+	subFailed  atomic.Bool   // connected, but a subscription was refused (health says why)
+	conns      atomic.Int64  // counts connection ups and downs; a resubscribe loop stops when it changes
+	subRetry   time.Duration // first resubscribe delay (0: 5 s)
+	healthAddr atomic.Value  // string, the health endpoint's bound address
 
 	emu     sync.Mutex
 	dynamic map[string]entity // entities found at run time (Frigate cameras not listed in a rule)
@@ -52,7 +56,8 @@ type Bridge struct {
 	amu                    sync.Mutex // re-announce on Home Assistant's birth: at most one running, one pending
 	announcing, annPending bool
 
-	// Ready is closed once the first connection has subscribed and announced itself (tests, health).
+	// Ready is closed once the first connection has subscribed (or had a subscription refused) and announced
+	// itself (tests).
 	Ready     chan struct{}
 	readyOnce sync.Once
 }
@@ -157,6 +162,7 @@ func (b *Bridge) Run(ctx context.Context, drain time.Duration) error {
 
 	<-ctx.Done()
 	b.up.Store(false)
+	b.conns.Add(1) // ends a resubscribe loop
 	b.log.Info("shutting down")
 	b.qmu.Lock()
 	b.closed = true
@@ -238,7 +244,9 @@ func (b *Bridge) mqttConfig() (autopaho.ClientConfig, error) {
 			go b.onUp(cm)
 		},
 		OnConnectionDown: func() bool {
+			b.conns.Add(1)
 			b.up.Store(false)
+			b.subFailed.Store(false)
 			b.log.Warn("mqtt connection lost")
 			return true // keep reconnecting
 		},
@@ -258,9 +266,71 @@ func (b *Bridge) mqttConfig() (autopaho.ClientConfig, error) {
 }
 
 // onUp subscribes, marks the bridge online and (re)announces every entity. Runs on every (re)connect.
+//
+// A refused subscription (SUBACK reason >= 0x80, usually a broker ACL without that topic) or a SUBACK
+// timeout does not keep the bridge offline: the granted topics work, so it still publishes online and
+// announces, logs each refused topic as an error, reports unhealthy (health 503 "subscription_refused")
+// and subscribes to the refused topics again with backoff (5 s doubling to 5 min) until they are granted
+// or the connection changes.
 func (b *Bridge) onUp(cm *autopaho.ConnectionManager) {
+	conn := b.conns.Add(1)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	failed := b.subscribe(ctx, cm, b.subscriptions())
+	b.subFailed.Store(len(failed) > 0)
+	b.up.Store(len(failed) == 0)
+	if err := b.publish(ctx, message{topic: b.statusTopic(), payload: []byte("online"), retain: true}); err != nil {
+		b.log.Warn("publishing status", "err", err.Error())
+	}
+	b.announceAll(ctx)
+	b.readyOnce.Do(func() { close(b.Ready) })
+	if len(failed) > 0 {
+		go b.resubscribe(cm, conn, failed)
+	}
+}
+
+// resubscribe retries refused subscriptions while connection conn lasts.
+func (b *Bridge) resubscribe(cm *autopaho.ConnectionManager, conn int64, subs []paho.SubscribeOptions) {
+	wait := cmp.Or(b.subRetry, 5*time.Second)
+	for len(subs) > 0 {
+		t := time.NewTimer(wait)
+		<-t.C
+		if b.conns.Load() != conn {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		subs = b.subscribe(ctx, cm, subs)
+		cancel()
+		wait = min(2*wait, 5*time.Minute)
+	}
+	if b.conns.Load() == conn {
+		b.log.Info("mqtt subscriptions complete")
+		b.subFailed.Store(false)
+		b.up.Store(true)
+	}
+}
+
+// subscribe returns the subscriptions that were not granted, logging each.
+func (b *Bridge) subscribe(ctx context.Context, cm *autopaho.ConnectionManager, subs []paho.SubscribeOptions) []paho.SubscribeOptions {
+	sa, err := cm.Subscribe(ctx, &paho.Subscribe{Subscriptions: subs})
+	if err == nil {
+		return nil
+	}
+	if sa == nil || len(sa.Reasons) != len(subs) { // no usable SUBACK (timeout, connection lost): all failed
+		b.log.Error("mqtt subscribe failed", "err", err.Error())
+		return subs
+	}
+	var failed []paho.SubscribeOptions
+	for i, r := range sa.Reasons {
+		if r >= 0x80 {
+			b.log.Error("mqtt subscription refused, check the broker ACL for this topic", "topic", subs[i].Topic, "reason", r)
+			failed = append(failed, subs[i])
+		}
+	}
+	return failed
+}
+
+func (b *Bridge) subscriptions() []paho.SubscribeOptions {
 	subs := []paho.SubscribeOptions{{Topic: b.requestPrefix() + "+", QoS: b.qos()}}
 	if b.cfg.Frigate.URL != "" {
 		subs = append(subs, paho.SubscribeOptions{Topic: b.cfg.Frigate.Topic, QoS: b.qos()})
@@ -268,16 +338,7 @@ func (b *Bridge) onUp(cm *autopaho.ConnectionManager) {
 	if *b.cfg.Discovery.Enabled {
 		subs = append(subs, paho.SubscribeOptions{Topic: b.cfg.Discovery.Prefix + "/status", QoS: b.qos()})
 	}
-	if _, err := cm.Subscribe(ctx, &paho.Subscribe{Subscriptions: subs}); err != nil {
-		b.log.Error("mqtt subscribe failed", "err", err.Error())
-		return
-	}
-	b.up.Store(true)
-	if err := b.publish(ctx, message{topic: b.statusTopic(), payload: []byte("online"), retain: true}); err != nil {
-		b.log.Warn("publishing status", "err", err.Error())
-	}
-	b.announceAll(ctx)
-	b.readyOnce.Do(func() { close(b.Ready) })
+	return subs
 }
 
 func (b *Bridge) announceAll(ctx context.Context) {

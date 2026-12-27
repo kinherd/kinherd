@@ -54,6 +54,8 @@ type opts struct {
 	yaml    string           // extra config lines (top level)
 	hub     http.HandlerFunc // default: classify OK
 	ledger  *auth.Ledger     // broker auth; nil = allow all
+	hook    mqtt.Hook        // broker auth hook instead of ledger
+	tweak   func(*Bridge)    // runs after New, before Run
 	mqttCfg string           // extra lines under mqtt:
 	limits  string           // extra lines under limits:
 	hubURL  string           // instead of the fake hub's
@@ -82,7 +84,11 @@ func newEnv(t *testing.T, o opts) *env {
 	e := &env{t: t, msgs: make(chan msg, 1000), fetches: map[string]*atomic.Int32{}}
 
 	broker := mqtt.New(&mqtt.Options{InlineClient: true, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
-	if o.ledger != nil {
+	if o.hook != nil {
+		if err := broker.AddHook(o.hook, nil); err != nil {
+			t.Fatal(err)
+		}
+	} else if o.ledger != nil {
 		if err := broker.AddHook(new(auth.Hook), &auth.Options{Ledger: o.ledger}); err != nil {
 			t.Fatal(err)
 		}
@@ -182,6 +188,9 @@ health:
 		t.Fatal(err)
 	}
 	e.b = b
+	if o.tweak != nil {
+		o.tweak(b)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = b.Run(ctx, 2*time.Second); close(done) }()

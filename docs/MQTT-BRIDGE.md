@@ -213,6 +213,7 @@ the full output. A sensor for a model without labels (an embedding) has the stat
 | Situation | Behaviour |
 |---|---|
 | Broker down / restart | autopaho reconnects (2 s delay); on reconnect the bridge resubscribes, publishes `online`, announces discovery again. The Last Will marks entities unavailable meanwhile. Results finishing while disconnected wait up to 10 s for the connection, then are dropped (logged). |
+| Broker refuses a subscription | Usually an ACL without `homeassistant/status` or `frigate/events`. The error log names the topic; the granted topics keep working, so the bridge still publishes `online` and announces, but `/healthz` answers 503 `subscription_refused` (container unhealthy) and the bridge subscribes to the refused topics again (5 s, doubling to 5 min) until the ACL allows them. |
 | Hub unreachable | retries, then an error result `hub_unavailable` / `hub_timeout`; the sensor keeps its last value, the event entity fires `error`. |
 | Hub answers 5xx / node busy | retried with backoff / `Retry-After`, then the hub's error code is published. |
 | Node offline / model not on any own node | the hub answers `404 model_not_found` (or `503`) → published as is, not retried. Note that out-of-scope models also look like `model_not_found`. |
@@ -268,7 +269,7 @@ all problems are reported at once. Annotated example with every default:
   with `read_only`, `cap_drop: ALL`, `no-new-privileges`. Put it on the same Docker network as Mosquitto and Frigate.
   **Healthcheck:** the image has no shell or curl, so the binary checks itself: `kinherd-mqtt-bridge healthcheck`
   (Dockerfile `HEALTHCHECK`, compose `healthcheck:`) reads `health.listen` from the config (no secrets needed) and
-  asks `GET /healthz`: 200 `{"status":"ok","mqtt":true,"queue":n}` while connected and subscribed, else 503.
+  asks `GET /healthz`: 200 `{"status":"ok","mqtt":true,"queue":n}` while connected and subscribed, else 503 (`disconnected`, or `subscription_refused` when the broker refused a topic).
   For Docker Swarm, add a service next to the hub's with the key and the MQTT password as swarm secrets.
 - **Binary** (for development): `go run ./cmd/kinherd-mqtt-bridge -config bridge.yaml`.
 

@@ -294,6 +294,10 @@ all problems are reported at once. Annotated example with every default:
 | `health.listen` | `127.0.0.1:9101` | health endpoint for the healthcheck (`off` disables); inside the container only, not published |
 | `logLevel` | `info` | JSON logs on stdout |
 
+**Upgrading:** a bridge now refuses an `http://` hub URL on a host that is not loopback. An existing config with
+`hub.url: http://hub:8080` (the hub on the same Docker network) stops at start with exit code 2 until you add
+`hub.allowPlainHTTP: true`, or switch to the hub's `https://` address.
+
 ## How it runs
 
 - **Docker on the home server** (now): `mqtt-bridge/Dockerfile` builds a static binary on distroless/static, uid

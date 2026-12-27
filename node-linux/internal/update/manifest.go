@@ -154,7 +154,53 @@ func Compare(a, b string) int {
 	case pb.pre == "":
 		return -1
 	}
-	return strings.Compare(pa.pre, pb.pre)
+	return comparePre(pa.pre, pb.pre)
+}
+
+// comparePre orders two pre-release strings by SemVer 2.0 rule 11: dot-separated identifiers left to right; numeric
+// ones (digits only) compare as numbers, leading zeros ignored, and sort before alphanumeric ones, which compare in
+// ASCII order; when one runs out first it sorts first. Same code as the hub's (server/internal/releases), checked by
+// TestComparePreIsTheHubs.
+func comparePre(a, b string) int {
+	for {
+		x, ra, mx := strings.Cut(a, ".")
+		y, rb, my := strings.Cut(b, ".")
+		xn, yn := allDigits(x), allDigits(y)
+		switch {
+		case xn && yn:
+			x, y = strings.TrimLeft(x, "0"), strings.TrimLeft(y, "0") // as digit strings: no overflow
+			if len(x) != len(y) {
+				return cmpInt(len(x), len(y))
+			}
+			if c := strings.Compare(x, y); c != 0 {
+				return c
+			}
+		case xn:
+			return -1
+		case yn:
+			return 1
+		default:
+			if c := strings.Compare(x, y); c != 0 {
+				return c
+			}
+		}
+		switch {
+		case !mx && !my:
+			return 0
+		case !mx:
+			return -1
+		case !my:
+			return 1
+		}
+		a, b = ra, rb
+	}
+}
+
+func cmpInt(a, b int) int {
+	if a < b {
+		return -1
+	}
+	return 1
 }
 
 func allDigits(s string) bool {

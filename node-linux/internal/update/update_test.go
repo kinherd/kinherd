@@ -240,6 +240,20 @@ func TestRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	t.Run("older pre-release (rc.9 on rc.10)", func(t *testing.T) {
+		f := setup(t, "0.3.8-rc.10")
+		f.serve(newFakeHub(t, f.priv, "0.3.8-rc.9", map[string][]byte{"kinherd-node-linux-amd64": script("0.3.8-rc.9")}, nil))
+		if _, err := f.u.Check(ctx); !errors.Is(err, ErrUpToDate) {
+			t.Fatal(err)
+		}
+	})
+	t.Run("newer pre-release (rc.10 on rc.9) is offered", func(t *testing.T) {
+		f := setup(t, "0.3.8-rc.9")
+		f.serve(newFakeHub(t, f.priv, "0.3.8-rc.10", map[string][]byte{"kinherd-node-linux-amd64": script("0.3.8-rc.10")}, nil))
+		if c, err := f.u.Check(ctx); err != nil || c.Manifest.Version != "0.3.8-rc.10" {
+			t.Fatal(c, err)
+		}
+	})
 	t.Run("untrusted signer", func(t *testing.T) {
 		f := setup(t, "0.1.0")
 		_, other, _ := ed25519.GenerateKey(rand.Reader)

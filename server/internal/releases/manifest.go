@@ -218,8 +218,8 @@ func Verify(keys *signing.Keyring, b []byte) (*Manifest, string, error) {
 	return m, kid, nil
 }
 
-// CompareVersions orders MAJOR.MINOR.PATCH[-pre] versions (a pre-release sorts before its release; pre-release
-// identifiers compare as strings). Unparseable versions sort first.
+// CompareVersions orders MAJOR.MINOR.PATCH[-pre] versions (a pre-release sorts before its release; pre-releases
+// by comparePre, so rc.10 sorts after rc.9). Unparseable versions sort first.
 func CompareVersions(a, b string) int {
 	pa, oka := splitVersion(a)
 	pb, okb := splitVersion(b)
@@ -247,7 +247,52 @@ func CompareVersions(a, b string) int {
 	case pb.pre == "":
 		return -1
 	}
-	return strings.Compare(pa.pre, pb.pre)
+	return comparePre(pa.pre, pb.pre)
+}
+
+// comparePre orders two pre-release strings by SemVer 2.0 rule 11: dot-separated identifiers left to right; numeric
+// ones (digits only) compare as numbers, leading zeros ignored, and sort before alphanumeric ones, which compare in
+// ASCII order; when one runs out first it sorts first. The node (node-linux/internal/update) keeps an identical copy.
+func comparePre(a, b string) int {
+	for {
+		x, ra, mx := strings.Cut(a, ".")
+		y, rb, my := strings.Cut(b, ".")
+		xn, yn := allDigits(x), allDigits(y)
+		switch {
+		case xn && yn:
+			x, y = strings.TrimLeft(x, "0"), strings.TrimLeft(y, "0") // as digit strings: no overflow
+			if len(x) != len(y) {
+				return cmpInt(len(x), len(y))
+			}
+			if c := strings.Compare(x, y); c != 0 {
+				return c
+			}
+		case xn:
+			return -1
+		case yn:
+			return 1
+		default:
+			if c := strings.Compare(x, y); c != 0 {
+				return c
+			}
+		}
+		switch {
+		case !mx && !my:
+			return 0
+		case !mx:
+			return -1
+		case !my:
+			return 1
+		}
+		a, b = ra, rb
+	}
+}
+
+func cmpInt(a, b int) int {
+	if a < b {
+		return -1
+	}
+	return 1
 }
 
 type ver struct {

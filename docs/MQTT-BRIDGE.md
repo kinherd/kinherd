@@ -243,7 +243,9 @@ the full output. A sensor for a model without labels (an embedding) has the stat
   percent-encoding in the path, empty, `.` or `..` segments, and a query other than `bbox`, `crop`, `timestamp`,
   `h`, `quality` (each once, a number) are refused with `403 url_not_allowed`; so are redirects to such a path.
   Do not list the Frigate host under another name or address in `fetch.allowHosts`: the rule follows
-  `frigate.url`'s host name.
+  `frigate.url`'s host name. When `frigate.url` has a path (a reverse proxy, e.g. `https://nvr.lan/frigate` or
+  `http://ha:8123/api/frigate`), the paths and patterns apply below it, and nothing outside it may be fetched
+  from that host.
 - Runs stay on the owner's own nodes (`X-Max-Price: 0`), so data stays in the house when the hub and nodes are.
   (With a cloud-hosted hub the snapshot still transits the hub over TLS.)
 
@@ -294,7 +296,7 @@ all problems are reported at once. Annotated example with every default:
 | `topK` | 5 | labels kept per result |
 | `discovery.enabled` / `prefix` / `nodeId` | `true` / `homeassistant` / `aigw` | |
 | `discovery.maxDynamic` | 16 | entities created at run time for cameras a rule does not list (`-1` = none) |
-| `frigate.url` | none (Frigate off) | Frigate API base |
+| `frigate.url` | none (Frigate off) | Frigate API base; may carry a reverse proxy path prefix (`https://nvr.lan/frigate`) |
 | `frigate.topic` | `frigate/events` | |
 | `frigate.timeoutSec` | 10 | snapshot fetch |
 | `frigate.rules[]` | — | `name`, `model`, `labels`, `cameras`, `zones`, `minScore`, `on`, `crop` (true), `height` |

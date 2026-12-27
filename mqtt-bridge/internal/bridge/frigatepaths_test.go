@@ -119,3 +119,63 @@ func TestFrigateAllowedPathsValidated(t *testing.T) {
 		t.Errorf("valid pattern: %v", err)
 	}
 }
+
+// frigate.url behind a reverse proxy carries a path prefix: the patterns apply below it, and nothing outside
+// it may be fetched from that host.
+func TestFrigatePathsBelowURLPrefix(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/ha/api/frigate/api/events/e1/snapshot.jpg" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte("jpeg"))
+	}))
+	defer srv.Close()
+	base := srv.URL + "/ha/api/frigate"
+	f := newFetcher(nil, 1<<20, time.Second, base, []string{"/api/*/latest.jpg"})
+	rule := FrigateRule{Crop: new(bool)}
+	*rule.Crop = true
+	b, err := f.Get(t.Context(), rule.snapshotURL(base, "e1"))
+	if err != nil || string(b) != "jpeg" {
+		t.Fatalf("the bridge's own snapshot fetch: %q, %v", b, err)
+	}
+	for raw, ok := range map[string]bool{
+		base + "/api/events/e1/snapshot.jpg?crop=1":             true, // a {"url": …} request
+		base + "/api/garden/latest.jpg?h=480":                   true,
+		srv.URL + "/api/events/e1/snapshot.jpg?crop=1":          false, // outside the prefix
+		srv.URL + "/ha/api/events/e1/snapshot.jpg":              false,
+		srv.URL + "/ha/api/frigatex/api/events/e1/snapshot.jpg": false,
+		base + "/api/config":                                    false,
+		base + "/../frigate/api/events/e1/snapshot.jpg":         false,
+		srv.URL + "/ha/api/states":                              false,
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := f.check(u) == nil; got != ok {
+			t.Errorf("%s: allowed %v, want %v", raw, got, ok)
+		}
+	}
+}
+
+func TestFrigateURLPrefixValidated(t *testing.T) {
+	kf := keyFile(t)
+	base := "hub: {url: https://h, keyFile: " + kf + "}\nmqtt: {url: mqtt://b}\n"
+	for u, ok := range map[string]bool{
+		"http://f:5000":               true,
+		"http://f:5000/":              true,
+		"https://nvr.lan/frigate":     true,
+		"http://ha:8123/api/frigate/": true,
+		"http://ha:8123/api/../x":     false,
+		"http://ha:8123/api/%2e%2e":   false,
+		"http://ha:8123/api/*":        false,
+		"http://ha:8123/frigate?x=1":  false,
+		"http://ha:8123//frigate":     false,
+	} {
+		_, err := ParseConfig([]byte(base + "frigate: {url: '" + u + "', rules: [{name: x, model: m}]}"))
+		if (err == nil) != ok {
+			t.Errorf("%s: err %v, want ok=%v", u, err, ok)
+		}
+	}
+}

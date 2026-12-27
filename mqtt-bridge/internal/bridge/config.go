@@ -318,6 +318,8 @@ func (c *Config) validate() error {
 			bad("frigate.url: an http(s) URL")
 		} else if u.User != nil {
 			bad("frigate.url: no credentials in the URL")
+		} else if !frigateBaseOK(u) {
+			bad("frigate.url: the path may only be a plain prefix like /frigate (segments of [A-Za-z0-9._-], no query)")
 		} else {
 			c.Frigate.URL = strings.TrimRight(c.Frigate.URL, "/")
 		}
@@ -392,13 +394,28 @@ func loopback(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// frigateBaseOK accepts a frigate.url whose path is empty or a plain prefix (a reverse proxy path).
+func frigateBaseOK(u *url.URL) bool {
+	if u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" || strings.ContainsAny(u.Path, "%\\") {
+		return false
+	}
+	p := strings.TrimSuffix(u.Path, "/")
+	if p == "" {
+		return true
+	}
+	return frigatePatternSegs(p, false)
+}
+
 // frigatePatternOK accepts /seg/seg/… where each segment is * or a literal name (not . or ..).
-func frigatePatternOK(p string) bool {
+func frigatePatternOK(p string) bool { return frigatePatternSegs(p, true) }
+
+// frigatePatternSegs accepts /seg/seg/… of literal names (not . or ..), and * segments when wildcard is set.
+func frigatePatternSegs(p string, wildcard bool) bool {
 	if !strings.HasPrefix(p, "/") || len(p) > 256 {
 		return false
 	}
 	for _, s := range strings.Split(p[1:], "/") {
-		if s != "*" && (s == "." || s == ".." || !pathSegmentRe.MatchString(s)) {
+		if (s != "*" || !wildcard) && (s == "." || s == ".." || !pathSegmentRe.MatchString(s)) {
 			return false
 		}
 	}

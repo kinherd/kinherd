@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,9 +25,10 @@ type fetcher struct {
 
 	// On Frigate's host (any port) only these paths may be fetched: its internal API port serves every
 	// camera's media and its configuration without authentication.
-	frigateHost  string     // lower-case host name of frigate.url, "" when Frigate is off
-	frigatePaths [][]string // path patterns split into segments; "*" is one id segment
-	frigateList  string     // the patterns, for the error message
+	frigateHost   string     // lower-case host name of frigate.url, "" when Frigate is off
+	frigatePrefix []string   // path segments of frigate.url (a reverse proxy prefix); patterns apply below it
+	frigatePaths  [][]string // path patterns split into segments; "*" is one id segment
+	frigateList   string     // the patterns, for the error message
 }
 
 // defaultFrigatePaths is what the bridge itself fetches from Frigate (frigate.go snapshotURL); clips and the
@@ -49,12 +51,21 @@ func newFetcher(allowHosts []string, max int64, timeout time.Duration, frigateUR
 		if u, err := url.Parse(frigateURL); err == nil {
 			f.frigateHost = hostName(u)
 			f.allow[strings.ToLower(u.Host)] = true
+			if p := strings.Trim(u.Path, "/"); p != "" {
+				f.frigatePrefix = strings.Split(p, "/")
+			}
 		}
 		ps := append(append([]string(nil), defaultFrigatePaths...), frigatePaths...)
+		prefix := ""
+		if len(f.frigatePrefix) > 0 {
+			prefix = "/" + strings.Join(f.frigatePrefix, "/")
+		}
+		var list []string
 		for _, p := range ps {
 			f.frigatePaths = append(f.frigatePaths, strings.Split(strings.TrimPrefix(p, "/"), "/"))
+			list = append(list, prefix+p)
 		}
-		f.frigateList = strings.Join(ps, ", ")
+		f.frigateList = strings.Join(list, ", ")
 	}
 	f.http = &http.Client{CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if len(via) >= 3 {
@@ -108,6 +119,10 @@ func (f *fetcher) frigatePathOK(u *url.URL) bool {
 			return false
 		}
 	}
+	if len(segs) < len(f.frigatePrefix) || !slices.Equal(segs[:len(f.frigatePrefix)], f.frigatePrefix) {
+		return false
+	}
+	segs = segs[len(f.frigatePrefix):]
 	for _, p := range f.frigatePaths {
 		if len(p) == len(segs) && segmentsMatch(p, segs) {
 			return true

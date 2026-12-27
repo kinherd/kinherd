@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+// Vitest runs from website/. The built-in publisher key lives in server/seed/keys; the key id is the first 8 bytes of
+// the SHA-256 of the raw public key. Every hand-typed copy must agree with it.
+const repo = join(process.cwd(), '..');
+const pubFile = join(repo, 'server/seed/keys/kinherd-release.pub');
+const read = (p: string) => readFileSync(join(process.cwd(), p), 'utf8');
+
+describe.skipIf(!existsSync(pubFile))('release key copies agree with the built-in key', () => {
+  const b64 = readFileSync(pubFile, 'utf8').trim();
+  const keyId = createHash('sha256').update(Buffer.from(b64, 'base64')).digest('hex').slice(0, 16);
+
+  it('the download page install command uses the built-in key id', () => {
+    expect(read('src/pages/download.astro')).toContain(`--publisher ${keyId}`);
+  });
+
+  it('the release-keys page shows the key id and public key', () => {
+    const page = read('src/pages/security/release-keys.astro');
+    expect(page).toContain(keyId);
+    expect(page).toContain(b64);
+  });
+
+  it('docs/RELEASE-KEYS.md and docs/UPDATES.md name the key id', () => {
+    expect(readFileSync(join(repo, 'docs/RELEASE-KEYS.md'), 'utf8')).toContain(`\`${keyId}\``);
+    expect(readFileSync(join(repo, 'docs/UPDATES.md'), 'utf8')).toContain(`\`${keyId}\``);
+  });
+
+  it('the APK certificate digest is the same on the page and in docs/RELEASE-KEYS.md', () => {
+    const digest = /Certificate SHA-256 \| `([0-9a-f]{64})`/.exec(readFileSync(join(repo, 'docs/RELEASE-KEYS.md'), 'utf8'))?.[1];
+    expect(digest).toBeDefined();
+    expect(read('src/pages/security/release-keys.astro')).toContain(digest!);
+  });
+});

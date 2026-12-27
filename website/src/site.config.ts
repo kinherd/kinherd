@@ -49,6 +49,8 @@ export const site = {
   shortName: 'Kinherd',
   /** One-line value proposition. */
   tagline: 'A self-hosted AI API that runs models on the phones, TVs and computers you already own.',
+  /** The home page <title> (kept under about 60 characters so search results do not cut it). */
+  homeTitle: 'Kinherd: self-hosted AI on your own devices',
   /** Positioning shorthand used in hero eyebrows and meta descriptions. */
   positioning: 'A self-hosted AI gateway for the devices you already own',
   description:

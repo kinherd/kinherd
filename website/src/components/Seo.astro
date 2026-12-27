@@ -12,7 +12,7 @@ interface Props {
 }
 
 const { title, description = site.description, ogImage = 'default', noindex = false, jsonLd = [] } = Astro.props;
-const fullTitle = title === site.name ? `${site.name}: ${site.tagline}` : `${title} · ${site.name}`;
+const fullTitle = title === site.name ? site.homeTitle : `${title} · ${site.name}`;
 const canonical = new URL(Astro.url.pathname, Astro.site ?? site.url).href;
 const image = new URL(`/og/${ogImage}.png`, Astro.site ?? site.url).href;
 
@@ -28,7 +28,7 @@ const app = {
   '@type': 'SoftwareApplication',
   name: site.name,
   applicationCategory: 'DeveloperApplication',
-  operatingSystem: 'Linux (Docker), Android',
+  operatingSystem: 'Linux (Docker), macOS, Android',
   description: site.description,
   url: Astro.site?.href ?? site.url,
   offers: { '@type': 'Offer', price: '0', priceCurrency: 'EUR', description: 'Free, self-hosted software' },

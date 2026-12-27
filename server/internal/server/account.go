@@ -915,11 +915,10 @@ func (a *accounts) recover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h, err := store.NormalizeHandle(handle); err == nil {
-		// per handle and address, so wrong codes from others do not lock the owner out (a code has 80 bits); the
-		// per-handle backstop stays far above what an owner needs
-		okIP, _ := a.lim.allow("acct-recover-day|"+h+"|"+ip, 10, 24*time.Hour)
-		okAll, _ := a.lim.allow("acct-recover-day|"+h, 1000, 24*time.Hour)
-		if !okIP || !okAll {
+		// per handle and address, so wrong codes from others do not lock the owner out: a limit shared by all
+		// addresses would be used up by whoever holds enough of them (a code has 80 bits, and each address is held to
+		// 5 attempts per 15 minutes above)
+		if okIP, _ := a.lim.allow("acct-recover-day|"+h+"|"+ip, 10, 24*time.Hour); !okIP {
 			data["RecoverError"] = "Too many attempts for this account today; ask the hub operator."
 			a.render(w, r, "signin", data, http.StatusTooManyRequests)
 			return

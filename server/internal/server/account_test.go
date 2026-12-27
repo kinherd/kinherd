@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -1321,7 +1322,18 @@ func TestAccountRecoveryDailyLimitPerAddress(t *testing.T) {
 			t.Fatalf("6th attempt from %s: %d", ip, st)
 		}
 	}
+	// Many addresses of one holder (200 IPv6 /64s of one /56, 5 wrong codes each) must not use up a limit the
+	// owner shares with them.
+	mallory := e.acctBrowser()
+	for i := 0; i < 200; i++ {
+		ip := fmt.Sprintf("2001:db8:0:%x::1", i)
+		for j := 0; j < 5; j++ {
+			if st := try(mallory, ip, "AAAA-BBBB-CCCC-DDDD"); st != http.StatusUnauthorized {
+				t.Fatalf("wrong code %d from %s: %d", j, ip, st)
+			}
+		}
+	}
 	if st := try(e.acctBrowser(), "203.0.113.7", codes[0]); st != http.StatusSeeOther {
-		t.Fatalf("the owner's recovery after 10 wrong codes from others: %d", st)
+		t.Fatalf("the owner's recovery after wrong codes from many addresses: %d", st)
 	}
 }

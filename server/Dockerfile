@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # SPDX-License-Identifier: Apache-2.0
-# Static, non-root image: the Go binary (pure-Go SQLite, CGO_ENABLED=0) on distroless/static. ~15 MB.
+# Static, non-root image: the Go binary (pure-Go SQLite, CGO_ENABLED=0) on distroless/static. The stripped linux/arm64 binary alone is 19.8 MB.
 #   docker build --build-arg COMMIT=$(git rev-parse --short=12 HEAD) -t kinherd-hub:local server/
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS build
 # The target platform comes from the builder (BuildKit sets TARGETOS and TARGETARCH from --platform, the local

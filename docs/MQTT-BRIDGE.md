@@ -223,7 +223,7 @@ the full output. A sensor for a model without labels (an embedding) has the stat
 | Flood of events | bounded queue → `busy`; rate limit protects the hub; `expired` for jobs that waited too long. |
 | HA restarted | HA's birth message → discovery republished; retained state and status are still on the broker. HA restores each event entity's last state, coming from `unavailable`: a state trigger on it fires again unless it has `not_from: unavailable` (the examples in HOME-ASSISTANT.md do). Same when the bridge reconnects. |
 | Bridge stuck / disconnected | `GET /healthz` on `health.listen` answers 503; the container HEALTHCHECK (`kinherd-mqtt-bridge healthcheck`) turns the container unhealthy. |
-| Bridge SIGTERM | stops taking new jobs, finishes running ones (up to 20 s), publishes `offline`, disconnects. |
+| Bridge SIGTERM | stops taking new jobs, finishes running ones (up to 20 s), publishes `offline`, disconnects. The compose file sets `stop_grace_period: 25s` so Docker (default 10 s) does not kill it during the drain; keep that when you run the image another way. |
 | Bad config or unreadable secret | exits 2 at start with every problem listed (`-check` validates without connecting). |
 
 ## Configuration

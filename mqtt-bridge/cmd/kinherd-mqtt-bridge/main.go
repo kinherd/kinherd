@@ -25,6 +25,9 @@ import (
 
 var version = "dev"
 
+// drainTimeout is how long a SIGTERM waits for running jobs (docker-compose.yml stop_grace_period is longer).
+const drainTimeout = 20 * time.Second
+
 func main() {
 	envcompat.Apply() // KINHERD_* over AIGW_*; the AIGW_* names keep working
 	envcompat.Deprecated("aigw-mqtt-bridge", "kinherd-mqtt-bridge")
@@ -59,7 +62,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	log.Info("starting", "version", version, "hub", host(cfg.Hub.URL), "broker", host(cfg.MQTT.URL))
-	if err := b.Run(ctx, 20*time.Second); err != nil {
+	if err := b.Run(ctx, drainTimeout); err != nil {
 		log.Error("bridge stopped", "err", err.Error())
 		os.Exit(1)
 	}

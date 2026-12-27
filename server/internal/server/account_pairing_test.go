@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/store"
@@ -230,5 +231,30 @@ func TestAccountPairingCodeCountsApprovedDeviceRequests(t *testing.T) {
 	// the approved device still collects its key
 	if r := poll(e, d); r.status != 200 {
 		t.Fatalf("device collects: %d %s", r.status, r.body)
+	}
+}
+
+// A node paired with an operator code does not take a name inside an account's namespace (as the device flow):
+// "bob.pixel" from a device of the operator becomes "bob-pixel", and the node is not bob's.
+func TestOperatorPairingCodeStaysOutOfAccountNamespace(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	bob := e.acctBrowser()
+	bob.register(newAuthenticator(), "bob", "")
+	_, code, err := e.st.CreatePairing(e.cfg.KeyPepper, "", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := redeem(e, code, "bob.pixel")
+	if r.status != 201 || !strings.Contains(string(r.body), `"name":"bob-pixel"`) {
+		t.Fatalf("operator code named into an account: %d %s", r.status, r.body)
+	}
+	users, _ := e.st.Users()
+	if o, _ := e.st.NodeOwner("bob-pixel"); o == users[0].Owner {
+		t.Fatalf("the operator's node is owned by bob (%d)", o)
+	}
+	// a dotted name outside any account's namespace stays as it is
+	_, code, _ = e.st.CreatePairing(e.cfg.KeyPepper, "", time.Hour)
+	if r := redeem(e, code, "attic.pi"); r.status != 201 || !strings.Contains(string(r.body), `"name":"attic.pi"`) {
+		t.Fatalf("operator code, no account namespace: %d %s", r.status, r.body)
 	}
 }

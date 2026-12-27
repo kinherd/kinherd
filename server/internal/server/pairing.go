@@ -399,6 +399,9 @@ func (s *Server) nodePair(w http.ResponseWriter, r *http.Request) {
 			name = name[:60]
 		}
 	}
+	if p.Owner == 0 && s.st.HandleOf(name) != "" { // the operator's device must not sit in an account's namespace (as nodePairDeviceToken)
+		name = strings.ReplaceAll(name, ".", "-")
+	}
 	name = s.freeKeyName(name)
 	k, secret, pending, err := s.createPairedKey(store.PairedKey{Name: name, Source: "code", Device: deviceJSON(req.Device), IP: s.storedIP(ri.ip),
 		PairingID: p.ID, Owner: p.Owner, MaxNodes: maxNodes}, p.Owner > 0)

@@ -59,7 +59,7 @@ workers).
 
 | Topic | Direction | Retained | Content |
 |---|---|---|---|
-| `<p>/request/<model>` | in | no | raw image bytes (JPEG/PNG/WebP/…; the hub sniffs), or JSON `{"id"?, "image": "<base64 or data: URL>"}` or `{"id"?, "url": "http://allowed-host/…"}` |
+| `<p>/request/<model>` | in | no | raw image bytes (JPEG/PNG/WebP/…; the hub sniffs), or JSON `{"id"?, "image": "<base64 or data: URL>"}` (standard or URL alphabet; line breaks, spaces and tabs are ignored, so wrapped `base64` output works) or `{"id"?, "url": "http://allowed-host/…"}` |
 | `<p>/result/<model>/<id>` | out | no | the result for one request or Frigate event (below), success or error |
 | `<p>/response/…` (MQTT v5 response topic) | out | no | the same result, with the request's correlation data, when the request set a response topic **under `<p>/response/`**; any other response topic (discovery, status, state, request, wildcards, other prefixes) is ignored, so a requester cannot make the bridge publish with its broker rights where it could not (confused deputy) |
 | `<p>/state/model/<model>` | out | **yes** | the last *successful* request result for that model (HA sensor state + attributes) |
@@ -169,7 +169,7 @@ the full output. A sensor for a model without labels (an embedding) has the stat
 ## Limits, backpressure, retries, idempotency
 
 - **Payload limit** `limits.maxPayloadKB` (default 8192; keep it ≤ the hub's `maxBodyMB`): raw requests, decoded
-  base64 (the JSON is pre-checked at 4/3 of the limit) and fetched snapshots (`Content-Length` and a hard read
+  base64 (the JSON is pre-checked at 4/3 of the limit plus room for line breaks) and fetched snapshots (`Content-Length` and a hard read
   limit). Oversize → `413 payload_too_large`, no hub call. At the protocol level the bridge announces an MQTT v5
   *Maximum Packet Size* of 2 × limit + 64 KB, so the broker never even delivers a huge publish.
 - **Bounded queue** `limits.queueSize` (16) and `limits.workers` (2, matching the hub's per-node in-flight default).

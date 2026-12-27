@@ -497,7 +497,9 @@ func (b *Bridge) onRequest(p *paho.Publish) {
 	payload := p.Payload
 	var reqErr *apiError
 	if t := bytes.TrimLeft(payload, " \t\r\n"); len(t) > 0 && t[0] == '{' {
-		if int64(len(payload)) > max*4/3+4096 {
+		// base64 is 4/3 of the image, plus a line break per 76 characters (MIME, GNU base64): CRLF escaped in
+		// JSON is 4 bytes.
+		if lim := max * 4 / 3; int64(len(payload)) > lim+lim/19+4096 {
 			reqErr = tooLarge(max)
 		} else {
 			var rb requestBody
@@ -565,6 +567,14 @@ func decodeImage(s string) ([]byte, error) {
 		if i := strings.Index(s, ","); i > 0 {
 			s = s[i+1:]
 		}
+	}
+	if strings.ContainsAny(s, " \t\r\n") { // line-wrapped (GNU base64, MIME): the breaks are not data
+		s = strings.Map(func(r rune) rune {
+			if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+				return -1
+			}
+			return r
+		}, s)
 	}
 	s = strings.TrimRight(s, "=")
 	if b, err := base64.RawStdEncoding.DecodeString(s); err == nil {

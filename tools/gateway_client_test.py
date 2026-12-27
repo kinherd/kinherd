@@ -74,6 +74,38 @@ class GatewayClientTest(unittest.TestCase):
         self.assertEqual(e.exception.code, "no_token")
         self.assertEqual(Handler.seen, [])
 
+    def test_plain_http_only_for_localhost(self):
+        for url in ("http://hub.example:8080", "http://127.0.0.1.example", "ftp://hub.example", "http://localhost@hub.example"):
+            m = load({"GATEWAY_URL": url, "GATEWAY_CERT": ""})
+            with self.assertRaises(m.GatewayError) as e:
+                m.request("/livez")
+            self.assertEqual(e.exception.code, "plain_http", url)
+        self.assertEqual(Handler.seen, [])
+
+    def test_redirect_is_not_followed(self):
+        class Redirect(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", self.server.target)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+        other = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        first = http.server.HTTPServer(("127.0.0.1", 0), Redirect)
+        first.target = f"http://127.0.0.1:{other.server_address[1]}/stolen"
+        for srv in (other, first):
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+        tok = os.path.join(HERE, "redirect.token")
+        with open(tok, "w") as f:
+            f.write("secret-token")
+        try:
+            m = load({"GATEWAY_URL": f"http://127.0.0.1:{first.server_address[1]}", "GATEWAY_CERT": "", "GATEWAY_TOKEN_FILE": tok})
+            with self.assertRaises(m.GatewayError):
+                m.request("/health")
+        finally:
+            os.unlink(tok)
+            first.shutdown(); other.shutdown()
+        self.assertEqual(Handler.seen, [])
+
     def test_unreachable_is_a_gateway_error(self):
         s = http.server.HTTPServer(("127.0.0.1", 0), Handler)
         port = s.server_address[1]

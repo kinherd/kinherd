@@ -18,7 +18,7 @@ GATEWAY_EMBED_MODEL (model for embed/similar; default: the gateway's default emb
 "served" is "Local ✓" when it never left the LAN, else "Via cloud" (docs/SERVER.md, "Local only and the path
 indicator"). A local-only key that cannot be served locally fails with 409 not_local and says what was missing.
 """
-import json, math, os, ssl, sys, urllib.error, urllib.request
+import ipaddress, json, math, os, ssl, sys, urllib.error, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 URL = os.environ.get("GATEWAY_URL", "")
@@ -51,7 +51,25 @@ NO_TOKEN_PATHS = ("/livez",)
 def _base_url():
     if not URL:
         raise GatewayError(0, "no_url", "set GATEWAY_URL to the hub, e.g. GATEWAY_URL=https://hub.example:8443")
+    u = urllib.parse.urlsplit(URL)
+    host = u.hostname or ""
+    if u.scheme != "https" and not (u.scheme == "http" and _loopback(host)):
+        raise GatewayError(0, "plain_http", f"GATEWAY_URL {URL!r}: the token is only sent over https:// (http:// only for localhost)")
     return URL.rstrip("/")
+
+
+def _loopback(host):
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None   # an answer that redirects is an error: the token is not forwarded
 
 
 def _context():
@@ -92,7 +110,7 @@ def request(path, body=None, raw=False):
         headers["Authorization"] = "Bearer " + _token_value()
     req = urllib.request.Request(base + path, data=body, method="POST" if body is not None else "GET", headers=headers)
     try:
-        with urllib.request.urlopen(req, context=ctx, timeout=120) as r:
+        with urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _NoRedirect).open(req, timeout=120) as r:
             data = r.read()
             last_path = r.headers.get("X-AIGW-Path-Detail")
     except urllib.error.HTTPError as e:

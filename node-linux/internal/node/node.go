@@ -81,6 +81,7 @@ type Node struct {
 	pendingRc  []byte // a recipe waiting until the node may work (serving)
 	recipeSend func(any) error
 	quarFailed map[string]string // package dirs whose quarantine move failed: never loaded
+	keysState  string            // how Serve's jobkey.Open went (SealingKeys)
 
 	enforceMu   sync.Mutex // serialises recipe installs with trust enforcement (quarantine.go)
 	trustStamp  string     // trust.json size and mtime last applied (reloadTrust)
@@ -625,6 +626,26 @@ func (n *Node) Status() Status {
 
 // ---- run ----
 
+// Sealing key states (SealingKeys).
+const (
+	KeysOpen = "open"
+	KeysOff  = "off (AIGW_SEALING=off)"
+)
+
+// SealingKeys says how Serve's jobkey.Open went: "" before Serve got to it, KeysOpen, KeysOff, or "unavailable: "
+// and the error.
+func (n *Node) SealingKeys() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.keysState
+}
+
+func (n *Node) setKeysState(s string) {
+	n.mu.Lock()
+	n.keysState = s
+	n.mu.Unlock()
+}
+
 // Serve runs until ctx ends: guest policy loop, hub link, status file.
 func (n *Node) Serve(ctx context.Context) error {
 	if n.Creds == nil || n.Creds.Token == "" {
@@ -641,12 +662,16 @@ func (n *Node) Serve(ctx context.Context) error {
 		Device: n.Facts, Backend: n, MaxInFlight: n.Settings.MaxInFlight, Log: n.Log, LAN: n.Creds.LAN}
 	if !strings.EqualFold(os.Getenv("AIGW_SEALING"), "off") { // end-to-end sealing (docs/E2E.md)
 		if keys, err := jobkey.Open(n.Paths.Config); err != nil {
+			n.setKeysState("unavailable: " + err.Error())
 			n.Log.Warn("sealing keys unavailable; sealed jobs will be refused", "err", err)
 		} else {
 			defer keys.Close() // an update trial starts once Serve returns and must open the same keys
 			n.link.JobKeys = keys
+			n.setKeysState(KeysOpen)
 			n.Log.Info("sealing enabled", "kid", keys.Bundle().KID, "device", sealing.Short(keys.Fingerprint()))
 		}
+	} else {
+		n.setKeysState(KeysOff)
 	}
 	if !strings.EqualFold(os.Getenv("AIGW_MDNS"), "off") {
 		// a stale remembered LAN list: look for the hub on the LAN before falling back to the public URL

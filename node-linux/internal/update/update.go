@@ -386,8 +386,16 @@ type TrialOptions struct {
 	Timeout        time.Duration // default 3 minutes
 	RequireModel   bool          // the running node had a model loaded
 	RequireRuntime bool          // the running node had the TFLite runtime
+	RequireKeys    bool          // the running node had its sealing keys open (TrialKeysEnv)
 	Env            []string
 }
+
+// TrialKeysEnv set to "1" tells the trial run that the running node had its sealing keys open: the trial then passes
+// only when it opens them too. An environment variable, not a flag: a version that does not know it ignores it,
+// while an unknown flag ends its trial with a usage error and marks the release bad. So the first release that reads
+// it is tried by an older node that does not set it (the trial checks what it did before), and a downgrade to an
+// older version that does not read it is tried as before.
+const TrialKeysEnv = "AIGW_UPDATE_TRIAL_KEYS"
 
 // ErrTrialInterrupted: the trial run was cut short because the running node is stopping (its context ended: a
 // service stop or restart), not because the new version failed. Such a version is not marked bad; the next
@@ -398,8 +406,8 @@ var ErrTrialInterrupted = errors.New("update trial interrupted")
 var ErrTrialUnreachable = errors.New("update trial could not reach the hub")
 
 // Trial runs `<new> run --update-trial …` with the node's own credentials: it exits 0 once it is connected to
-// the hub (and has loaded a model / the runtime when the running node had). The running node must have closed
-// its hub link first.
+// the hub (and has loaded a model / the runtime / its sealing keys when the running node had). The running node
+// must have closed its hub link and released its sealing keys first.
 func (u *Updater) Trial(ctx context.Context, s *Staged, o TrialOptions) error {
 	if o.Timeout <= 0 {
 		o.Timeout = 3 * time.Minute
@@ -415,7 +423,11 @@ func (u *Updater) Trial(ctx context.Context, s *Staged, o TrialOptions) error {
 	cctx, cancel := context.WithTimeout(ctx, o.Timeout+30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, s.Bin, args...)
-	cmd.Env = append(os.Environ(), o.Env...)
+	keys := ""
+	if o.RequireKeys {
+		keys = "1"
+	}
+	cmd.Env = append(append(os.Environ(), TrialKeysEnv+"="+keys), o.Env...) // set either way: never inherited
 	if s.LibF != "" {
 		cmd.Env = append(cmd.Env, "AIGW_TFLITE_LIB="+s.LibF)
 	} else if u.Lib != "" {

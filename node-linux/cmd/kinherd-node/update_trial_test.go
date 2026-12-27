@@ -5,9 +5,11 @@ package main
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"kinherd.dev/hub/node-linux/internal/hub"
+	"kinherd.dev/hub/node-linux/internal/node"
 	"kinherd.dev/hub/node-linux/internal/update"
 )
 
@@ -47,6 +49,41 @@ func TestTrialExitCodes(t *testing.T) {
 	for i, c := range cases {
 		if got := trialExit(c.link); got != c.want {
 			t.Errorf("case %d %+v: exit %d, want %d", i, c.link, got, c.want)
+		}
+	}
+}
+
+// The trial requires the sealing keys only when the running node had them open (update.TrialKeysEnv); then keys that
+// did not open fail it at once with exit 3, even when the hub is not reachable: a defect of the new version, marked
+// bad, not an outage to retry.
+func TestTrialCheckSealingKeys(t *testing.T) {
+	up := node.Status{Link: hub.LinkStatus{State: hub.StateConnected, ReachedHub: true}}
+	down := node.Status{Link: hub.LinkStatus{State: hub.StateBackoff, LastError: "cannot connect: dial tcp: connection refused"}}
+	held := "unavailable: sealing keys in use by another kinherd-node process (resource temporarily unavailable)"
+	keys := trialNeeds{keys: true}
+	cases := []struct {
+		name  string
+		st    node.Status
+		keys  string
+		need  trialNeeds
+		ok    bool
+		fatal bool
+	}{
+		{"keys opened", up, node.KeysOpen, keys, true, false},
+		{"keys did not open", up, held, keys, false, true},
+		{"keys did not open, hub unreachable", down, held, keys, false, true},
+		{"sealing off in the trial", up, node.KeysOff, keys, false, true},
+		{"keys not tried yet", up, "", keys, false, false},
+		{"running node had no keys", up, held, trialNeeds{}, true, false},
+		{"keys opened, not connected", down, node.KeysOpen, keys, false, false},
+	}
+	for _, c := range cases {
+		why, fatal := trialCheck(c.st, c.keys, nil, c.need)
+		if (why == "") != c.ok || fatal != c.fatal {
+			t.Errorf("%s: why %q fatal %v, want ok %v fatal %v", c.name, why, fatal, c.ok, c.fatal)
+		}
+		if c.fatal && !strings.Contains(why, "sealing keys did not open") {
+			t.Errorf("%s: message %q", c.name, why)
 		}
 	}
 }

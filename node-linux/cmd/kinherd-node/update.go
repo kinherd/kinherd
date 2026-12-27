@@ -89,6 +89,7 @@ type readyUpdate struct {
 	staged         *update.Staged
 	requireModel   bool
 	requireRuntime bool
+	requireKeys    bool // the running node had its sealing keys open
 }
 
 // applyUpdate is called with the node stopped: trial run of the new version, then swap and restart into it; on
@@ -96,8 +97,10 @@ type readyUpdate struct {
 // (SIGTERM, interrupt) interrupts the trial: then nothing is marked and it returns so the node exits.
 func applyUpdate(ctx context.Context, up *update.Updater, r readyUpdate, args []string, log *slog.Logger) {
 	v := r.staged.Manifest.Version
-	log.Info("update: trial run of the new version", "version", v, "requireModel", r.requireModel, "requireRuntime", r.requireRuntime)
-	if err := up.Trial(ctx, r.staged, update.TrialOptions{Args: args, RequireModel: r.requireModel, RequireRuntime: r.requireRuntime}); err != nil {
+	log.Info("update: trial run of the new version", "version", v, "requireModel", r.requireModel, "requireRuntime", r.requireRuntime,
+		"requireKeys", r.requireKeys)
+	if err := up.Trial(ctx, r.staged, update.TrialOptions{Args: args, RequireModel: r.requireModel, RequireRuntime: r.requireRuntime,
+		RequireKeys: r.requireKeys}); err != nil {
 		if errors.Is(err, update.ErrTrialInterrupted) {
 			log.Warn("update: the trial was interrupted by a stop; the update is tried again after the next start", "version", v)
 			return
@@ -114,38 +117,64 @@ func applyUpdate(ctx context.Context, up *update.Updater, r readyUpdate, args []
 	reexec(up.Exe, log)
 }
 
-// trialWatch ends a trial run: exit 0 once connected (with a model / the runtime when required); at the deadline
-// trialExit's code: update.TrialExitUnreachable when the hub could not be reached at all, 3 for any other failure.
-func trialWatch(ctx context.Context, n *node.Node, deadline time.Duration, needModel, needRuntime bool, log *slog.Logger) {
+// trialNeeds is what the running node had, so the trial must show it too.
+type trialNeeds struct{ model, runtime, keys bool }
+
+// trialWatch ends a trial run: exit 0 once trialCheck finds it healthy; at once with exit 3 when the sealing keys
+// did not open although the running version had them open (a defect of the new version: marked bad, not retried);
+// at the deadline trialExit's code: update.TrialExitUnreachable when the hub could not be reached at all, 3 for any
+// other failure.
+func trialWatch(ctx context.Context, n *node.Node, deadline time.Duration, need trialNeeds, log *slog.Logger) {
 	end := time.Now().Add(deadline)
 	why := ""
 	var link hub.LinkStatus
 	for time.Now().Before(end) && ctx.Err() == nil {
 		st := n.Status()
-		loaded := 0
-		for _, m := range st.Models {
-			if m.State == "loaded" {
-				loaded++
-			}
-		}
 		_, rterr := runtime.Info()
 		link = st.Link
-		switch {
-		case st.Link.State != hub.StateConnected:
-			why = "not connected to the hub (" + string(st.Link.State) + " " + st.Link.LastError + ")"
-		case needRuntime && rterr != nil:
-			why = "no inference runtime: " + rterr.Error()
-		case needModel && loaded == 0:
-			why = "no model loaded"
-		default:
-			log.Info("update trial: healthy", "version", Version, "models", loaded)
+		w, fatal := trialCheck(st, n.SealingKeys(), rterr, need)
+		if fatal {
+			fmt.Fprintln(os.Stderr, "update trial failed:", w)
+			os.Exit(3)
+		}
+		if w == "" {
+			log.Info("update trial: healthy", "version", Version, "models", loadedModels(st), "sealingKeys", n.SealingKeys())
 			fmt.Fprintln(os.Stderr, "UPDATE TRIAL OK")
 			os.Exit(0)
 		}
+		why = w
 		time.Sleep(time.Second)
 	}
 	fmt.Fprintln(os.Stderr, "update trial failed:", why)
 	os.Exit(trialExit(link))
+}
+
+// trialCheck is one look at a trial run: "" when it is healthy, else why not. fatal: waiting cannot help, the
+// sealing keys did not open (keys is node.SealingKeys).
+func trialCheck(st node.Status, keys string, rterr error, need trialNeeds) (why string, fatal bool) {
+	switch {
+	case need.keys && keys != "" && keys != node.KeysOpen:
+		return "sealing keys did not open (the running version had them open): " + keys, true
+	case st.Link.State != hub.StateConnected:
+		return "not connected to the hub (" + string(st.Link.State) + " " + st.Link.LastError + ")", false
+	case need.runtime && rterr != nil:
+		return "no inference runtime: " + rterr.Error(), false
+	case need.model && loadedModels(st) == 0:
+		return "no model loaded", false
+	case need.keys && keys == "":
+		return "sealing keys not opened yet", false
+	}
+	return "", false
+}
+
+func loadedModels(st node.Status) int {
+	loaded := 0
+	for _, m := range st.Models {
+		if m.State == "loaded" {
+			loaded++
+		}
+	}
+	return loaded
 }
 
 // trialExit is a failed trial's exit code. Only a trial that never reached the hub (hub.LinkStatus.ReachedHub

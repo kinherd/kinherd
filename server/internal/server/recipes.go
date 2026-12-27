@@ -31,15 +31,6 @@ type recipeCache struct {
 	ok   bool
 }
 
-func devKeyring() *signing.Keyring {
-	k, err := signing.ParsePublic(seed.DevPublisherKey)
-	if err != nil {
-		slog.Error("embedded DEV publisher key is invalid", "err", err)
-		return signing.NewKeyring()
-	}
-	return signing.NewKeyring(k)
-}
-
 // seedKeyring holds every embedded seed key (seed.SeedKeys: the DEV key and a release key added next to it).
 func seedKeyring() *signing.Keyring {
 	kr := signing.NewKeyring()

@@ -27,6 +27,16 @@ import (
 	"kinherd.dev/hub/server/seed"
 )
 
+// devKeyID is the key id of the embedded DEV publisher key.
+func devKeyID(t *testing.T) string {
+	t.Helper()
+	k, err := signing.ParsePublic(seed.DevPublisherKey)
+	if err != nil {
+		t.Fatalf("embedded DEV publisher key is invalid: %v", err)
+	}
+	return signing.NewKeyring(k).IDs()[0]
+}
+
 // publisher makes a test publisher key that the hub trusts.
 func publisher(t *testing.T) (ed25519.PrivateKey, func(*config.Config)) {
 	t.Helper()
@@ -109,7 +119,7 @@ func TestPairing(t *testing.T) {
 		Publishers []string
 	}
 	if err := json.Unmarshal([]byte(pc.QR), &qr); err != nil || qr.V != 1 || qr.Code != pc.Code || qr.Hub != e.ts.URL || len(pc.Code) != 8 ||
-		len(qr.Publishers) != 1 || qr.Publishers[0] != devKeyring().IDs()[0] || strings.Contains(pc.QR, "hubCertSha256") ||
+		len(qr.Publishers) != 1 || qr.Publishers[0] != devKeyID(t) || strings.Contains(pc.QR, "hubCertSha256") ||
 		time.Until(pc.ExpiresAt) < 14*time.Minute {
 		t.Fatalf("pairing: %+v %+v", pc, qr)
 	}

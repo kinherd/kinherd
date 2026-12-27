@@ -260,7 +260,7 @@ func (b *Bridge) mqttConfig() (autopaho.ClientConfig, error) {
 		OnConnectionUp: func(cm *autopaho.ConnectionManager, _ *paho.Connack) {
 			b.cm.Store(cm) // may run before NewConnection returns
 			b.log.Info("mqtt connected", "broker", u.Host)
-			go b.onUp(cm)
+			go b.onUp(cm, b.conns.Add(1)) // number taken here, so a late goroutine cannot take a newer one
 		},
 		OnConnectionDown: func() bool {
 			b.connDown()
@@ -289,8 +289,7 @@ func (b *Bridge) mqttConfig() (autopaho.ClientConfig, error) {
 // announces, logs each refused topic as an error, reports unhealthy (health 503 "subscription_refused")
 // and subscribes to the refused topics again with backoff (5 s doubling to 5 min) until they are granted
 // or the connection changes.
-func (b *Bridge) onUp(cm *autopaho.ConnectionManager) {
-	conn := b.conns.Add(1)
+func (b *Bridge) onUp(cm *autopaho.ConnectionManager, conn int64) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	failed := b.subscribe(ctx, cm, b.subscriptions())

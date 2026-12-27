@@ -306,9 +306,20 @@ all problems are reported at once. Annotated example with every default:
 | `health.listen` | `127.0.0.1:9101` | health endpoint for the healthcheck (`off` disables); inside the container only, not published |
 | `logLevel` | `info` | JSON logs on stdout |
 
-**Upgrading:** a bridge now refuses an `http://` hub URL on a host that is not loopback. An existing config with
-`hub.url: http://hub:8080` (the hub on the same Docker network) stops at start with exit code 2 until you add
-`hub.allowPlainHTTP: true`, or switch to the hub's `https://` address.
+**Upgrading:** a bridge now checks its config more strictly. An existing config stops at start with exit code 2, and the
+message names the setting, when:
+- `hub.url` is an `http://` address on a host that is not loopback (for example `http://hub:8080`, the hub on the same
+  Docker network): add `hub.allowPlainHTTP: true`, or use the hub's `https://` address;
+- TLS files are set (`mqtt.caFile`, certificate or key) with an `mqtt://`, `tcp://` or `ws://` broker URL: use
+  `mqtts://`, or remove the TLS files;
+- a Frigate rule has a `height` outside 1-99999.
+
+The Frigate path rule fails later, at run time, not at start: a `{"url": …}` request, or the bridge's own fetch, for a
+Frigate path other than `/api/events/*/snapshot.jpg` (clips, the event list, other cameras) is answered with
+`url_not_allowed`. Add the paths you need to `frigate.allowedPaths`.
+
+If the hub runs from `server/docker-compose.yml`, it now listens on `127.0.0.1:8080` only. A bridge or a LAN client
+that reaches it as `http://<host LAN address>:8080` also needs `AIGW_LISTEN=:8080` in the hub's `.env`.
 
 ## How it runs
 

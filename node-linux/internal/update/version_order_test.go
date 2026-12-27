@@ -3,6 +3,7 @@
 package update
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -59,6 +60,32 @@ func TestComparePreIsTheHubs(t *testing.T) {
 		}
 		if string(h) != string(n) {
 			t.Errorf("func %s differs from the hub's:\nnode:\n%s\nhub:\n%s", name, n, h)
+		}
+	}
+}
+
+// TestCompareIsTheHubs: Compare and parse (and their ver type) are the hub's CompareVersions and splitVersion, code
+// for code, once the hub's names are read as the node's. The order table covers valid versions only; this also
+// covers the loose and unparseable forms.
+func TestCompareIsTheHubs(t *testing.T) {
+	hub, err := os.ReadFile(filepath.Join(hubReleases, "manifest.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := os.ReadFile("manifest.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub = bytes.ReplaceAll(hub, []byte("splitVersion("), []byte("parse("))
+	hub = bytes.ReplaceAll(hub, []byte("CompareVersions("), []byte("Compare("))
+	for _, head := range []string{"func Compare(", "func parse(", "type ver "} {
+		re := regexp.MustCompile(`(?ms)^` + regexp.QuoteMeta(head) + `.*?^}$`)
+		h, n := re.Find(hub), re.Find(node)
+		if h == nil || n == nil {
+			t.Fatalf("%s not found (hub %t, node %t)", head, h != nil, n != nil)
+		}
+		if string(h) != string(n) {
+			t.Errorf("%s differs from the hub's:\nnode:\n%s\nhub:\n%s", head, n, h)
 		}
 	}
 }

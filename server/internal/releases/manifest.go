@@ -300,10 +300,10 @@ type ver struct {
 	pre string
 }
 
+// splitVersion is the node's parse (node-linux/internal/update), checked by its TestCompareIsTheHubs.
 func splitVersion(s string) (ver, bool) {
 	var v ver
-	s = strings.TrimPrefix(s, "v")
-	core, pre, dash := strings.Cut(s, "-")
+	core, pre, dash := strings.Cut(strings.TrimPrefix(s, "v"), "-")
 	if dash && pre == "" {
 		return v, false // "1.2.3-" is not "1.2.3"
 	}

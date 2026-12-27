@@ -10,7 +10,7 @@
 #                                               enters CI; tools/release-to-hub.sh signs it on the publisher's machine
 #                                               and pushes the release to a hub, which then distributes installs and
 #                                               updates itself (GET /install.sh, /downloads/…, /updates/manifest.json)
-# The repository is private: until it (or a release mirror) is public, only collaborators can download these.
+# A tag release is published only after the hub, node-linux, android, sdk and public-hygiene checks of the same commit passed.
 name: node-release
 
 on:
@@ -149,8 +149,47 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # A tag publishes only when the checks of the tag's own push passed: the workflows below also run on every node-v* tag
+  # (their path filters do not apply to tags), so this job waits for those runs of the same commit and fails when one
+  # failed. It does not wait for itself or for anything this workflow starts, so there is no cycle. A manual run
+  # (workflow_dispatch) only creates a draft, so it skips the gate.
+  gate:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 130
+    permissions:
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      SHA: ${{ github.sha }}
+      REQUIRED: "hub node-linux android sdk public-hygiene"
+    steps:
+      - name: Wait for the checks of this tag
+        run: |
+          start=$SECONDS
+          while :; do
+            pending=""
+            for wf in $REQUIRED; do
+              st=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$SHA&per_page=100" \
+                --jq "[.workflow_runs[] | select(.head_branch == env.TAG and .name == \"$wf\")] | sort_by(.created_at) | last | \"\(.status) \(.conclusion)\"")
+              case "$st" in
+                "completed success") echo "$wf: passed" ;;
+                completed*) echo "::error::$wf finished with: ${st#completed }; the release is not published" >&2; exit 1 ;;
+                *) pending="$pending $wf" ;;
+              esac
+            done
+            [ -z "$pending" ] && break
+            # a workflow that never started (the tag run is created within a minute or two) counts as pending, but not forever
+            if [ $((SECONDS - start)) -gt 7000 ]; then echo "::error::still waiting for:$pending" >&2; exit 1; fi
+            echo "waiting for:$pending"
+            sleep 60
+          done
+
   release:
-    needs: [tflite, binaries, apk]
+    needs: [tflite, binaries, apk, gate]
+    # gate is skipped for a manual (draft) run; every other need must have succeeded
+    if: ${{ !cancelled() && needs.tflite.result == 'success' && needs.binaries.result == 'success' && needs.apk.result == 'success' && (needs.gate.result == 'success' || needs.gate.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

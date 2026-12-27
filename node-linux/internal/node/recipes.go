@@ -76,10 +76,19 @@ type recipe struct {
 }
 
 func (n *Node) autoApply() bool {
-	if n.Settings.AutoApplyRecipes != nil {
-		return *n.Settings.AutoApplyRecipes && n.Keys.Len() > 0
+	return AutoApplyRecipes(n.Settings, n.Creds, n.Keys.Len())
+}
+
+// AutoApplyRecipes is whether signed recipes are applied without asking: config.json "autoApplyRecipes" when set,
+// else on when the publisher keys were verified at pairing; never without a trusted publisher key.
+func AutoApplyRecipes(s config.Settings, c *config.Credentials, keys int) bool {
+	if keys == 0 {
+		return false
 	}
-	return n.Creds.KeysVerified && n.Keys.Len() > 0
+	if s.AutoApplyRecipes != nil {
+		return *s.AutoApplyRecipes
+	}
+	return c != nil && c.KeysVerified
 }
 
 // onRecipes verifies the pushed recipes and takes the best one for this adapter; it is applied when the node

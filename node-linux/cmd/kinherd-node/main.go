@@ -676,7 +676,8 @@ func cmdStatus(args []string) error {
 		}
 		fmt.Printf("Pairing:  %s as %q via %s%s\n", creds.HubName, creds.NodeName, creds.WSURL, pend)
 		ts := node.LoadTrust(p, creds, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		fmt.Printf("Trust:    %d publisher key(s) (trust update serial %d), automatic recipes %v\n", len(ts.Keys), ts.Serial, creds.KeysVerified)
+		set, _ := config.LoadSettings(p) // a config.json that does not parse: the node does not start; show the defaults
+		fmt.Printf("Trust:    %d publisher key(s) (trust update serial %d), automatic recipes %v\n", len(ts.Keys), ts.Serial, node.AutoApplyRecipes(set, creds, len(ts.Keys)))
 	}
 	for _, q := range pkg.ListQuarantine(p.Models()) { // docs/MODEL_PACKAGE.md, *When a publisher key is removed*
 		why := "signed by removed publisher key " + q.KeyID

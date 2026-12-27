@@ -10,7 +10,8 @@
   python3 gateway_client.py similar a.jpg b.jpg            -> cosine similarity of two photos
   python3 gateway_client.py metrics                        -> Prometheus text
 
-Env: GATEWAY_URL (default https://192.168.77.78:8443), GATEWAY_TOKEN_FILE, GATEWAY_CERT (pinned self-signed cert),
+Env: GATEWAY_URL (required, e.g. https://hub.example:8443), GATEWAY_TOKEN_FILE, GATEWAY_CERT (pinned self-signed
+cert; set it empty, GATEWAY_CERT=, to use the system CA store for a hub with a public certificate),
 GATEWAY_EMBED_MODEL (model for embed/similar; default: the gateway's default embedding model via /v1/embed).
 
 "path" is how the hub served the run (X-AIGW-Path-Detail: hub-lan, hub-public, direct-lan, cloud-provider, ...) and
@@ -20,7 +21,7 @@ indicator"). A local-only key that cannot be served locally fails with 409 not_l
 import json, math, os, ssl, sys, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-URL = os.environ.get("GATEWAY_URL", "https://192.168.77.78:8443")
+URL = os.environ.get("GATEWAY_URL", "")
 EMBED_MODEL = os.environ.get("GATEWAY_EMBED_MODEL")
 _token = None
 _ctx = None
@@ -44,21 +45,52 @@ class GatewayError(Exception):
         self.status, self.code, self.message, self.missing = status, code, message, missing
 
 
-def _auth():
-    global _token, _ctx
+NO_TOKEN_PATHS = ("/livez",)
+
+
+def _base_url():
+    if not URL:
+        raise GatewayError(0, "no_url", "set GATEWAY_URL to the hub, e.g. GATEWAY_URL=https://hub.example:8443")
+    return URL.rstrip("/")
+
+
+def _context():
+    global _ctx
+    if _ctx is None:
+        cert = os.environ.get("GATEWAY_CERT", os.path.join(HERE, "secrets", "gateway.crt"))
+        try:
+            _ctx = ssl.create_default_context(cafile=cert or None)
+        except (OSError, ssl.SSLError) as e:
+            raise GatewayError(0, "bad_cert", f"cannot load GATEWAY_CERT {cert!r}: {e}") from None
+    return _ctx
+
+
+def _token_value():
+    global _token
     if _token is None:
-        _token = open(os.environ.get("GATEWAY_TOKEN_FILE", os.path.join(HERE, "secrets", "mac.token"))).read().strip()
-        _ctx = ssl.create_default_context(cafile=os.environ.get("GATEWAY_CERT", os.path.join(HERE, "secrets", "gateway.crt")))
-    return _token, _ctx
+        path = os.environ.get("GATEWAY_TOKEN_FILE", os.path.join(HERE, "secrets", "mac.token"))
+        try:
+            with open(path) as f:
+                _token = f.read().strip()
+        except OSError as e:
+            raise GatewayError(0, "no_token", f"cannot read GATEWAY_TOKEN_FILE {path!r}: {e.strerror}") from None
+    return _token
+
+
+def _auth():
+    return _token_value(), _context()
 
 
 def request(path, body=None, raw=False):
     global last_path
-    token, ctx = _auth()
-    req = urllib.request.Request(URL + path, data=body, method="POST" if body is not None else "GET",
-                                 headers={"Authorization": "Bearer " + token, "Content-Type": "application/octet-stream",
-                                          # Cloudflare's bot protection blocks the default "Python-urllib" agent.
-                                          "User-Agent": "kinherd-client/0.2 (python)"})
+    base = _base_url()
+    ctx = _context()
+    headers = {"Content-Type": "application/octet-stream",
+               # Cloudflare's bot protection blocks the default "Python-urllib" agent.
+               "User-Agent": "kinherd-client/0.2 (python)"}
+    if path not in NO_TOKEN_PATHS:
+        headers["Authorization"] = "Bearer " + _token_value()
+    req = urllib.request.Request(base + path, data=body, method="POST" if body is not None else "GET", headers=headers)
     try:
         with urllib.request.urlopen(req, context=ctx, timeout=120) as r:
             data = r.read()
@@ -70,6 +102,8 @@ def request(path, body=None, raw=False):
             raise GatewayError(e.code, err.get("code"), err.get("message"), e.headers.get("X-AIGW-Path-Missing")) from None
         except (ValueError, KeyError, TypeError):
             raise GatewayError(e.code, "http_error", e.reason) from None
+    except urllib.error.URLError as e:
+        raise GatewayError(0, "unreachable", f"{base}: {e.reason}") from None
     return data.decode() if raw else json.loads(data)
 
 

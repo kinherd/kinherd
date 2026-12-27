@@ -108,7 +108,7 @@ final class DirectClient implements Router.DirectPath {
 
     interface Encoder { byte[] jpeg(Bitmap b) throws IOException; }
 
-    /** The device's LAN addresses ({@code 192.168.77.78}) and prefixes ({@code 192.168.77.0/24}); empty off the LAN. */
+    /** The device's LAN addresses ({@code 192.0.2.78}) and prefixes ({@code 192.0.2.0/24}); empty off the LAN. */
     static final class LocalNet {
         static final LocalNet NONE = new LocalNet(Collections.emptyList(), Collections.emptyList());
         final List<String> addrs, subnets;

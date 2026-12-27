@@ -146,6 +146,8 @@ curl --cacert $CRT -H "Authorization: Bearer $TOK" $GW/metrics
 ### Python
 
 ```sh
+export GATEWAY_URL=https://hub.example:8443   # required; GATEWAY_CERT= (empty) uses the system CA store
+python3 tools/gateway_client.py livez          # no token needed
 python3 tools/gateway_client.py health | models | metrics
 python3 tools/gateway_client.py run clip-l14-336 photo.jpg
 python3 tools/gateway_client.py embed photo.jpg

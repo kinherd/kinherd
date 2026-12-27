@@ -36,7 +36,7 @@ jobs:
   tflite: # from the cache of main, or built here (tflite.yml)
     uses: ./.github/workflows/tflite.yml
     with:
-      ref: ${{ inputs.tag || github.ref }}
+      ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
 
   binaries:
     runs-on: ubuntu-latest
@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: node-linux/go.mod
@@ -87,7 +87,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
       - uses: gradle/actions/wrapper-validation@7296c772c13d12d9871528814b51fb2143c138ef # v6.4.1
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -151,22 +151,29 @@ jobs:
 
   # A tag publishes only when the checks of the tag's own push passed: the workflows below also run on every node-v* tag
   # (their path filters do not apply to tags), so this job waits for those runs of the same commit and fails when one
-  # failed. It does not wait for itself or for anything this workflow starts, so there is no cycle. A manual run
-  # (workflow_dispatch) only creates a draft, so it skips the gate.
+  # failed. It does not wait for itself or for anything this workflow starts, so there is no cycle. Manual runs are
+  # gated too (the commit is the one the tag points to). Every job builds the gated commit, and the release job checks
+  # that the tag still points to it.
   gate:
-    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 130
     permissions:
       actions: read
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: ${{ github.ref_name }}
-      SHA: ${{ github.sha }}
+      TAG: ${{ inputs.tag || github.ref_name }}
+      PUSH_SHA: ${{ github.sha }}
       REQUIRED: "hub node-linux android sdk public-hygiene"
+    outputs:
+      sha: ${{ steps.wait.outputs.sha }}
     steps:
       - name: Wait for the checks of this tag
+        id: wait
         run: |
+          if [ "${{ github.event_name }}" = push ]; then SHA=$PUSH_SHA
+          else SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha); fi
+          echo "gated commit: $SHA"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           start=$SECONDS
           while :; do
             pending=""
@@ -188,13 +195,19 @@ jobs:
 
   release:
     needs: [tflite, binaries, apk, gate]
-    # gate is skipped for a manual (draft) run; every other need must have succeeded
-    if: ${{ !cancelled() && needs.tflite.result == 'success' && needs.binaries.result == 'success' && needs.apk.result == 'success' && (needs.gate.result == 'success' || needs.gate.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write # create the release
     steps:
+      - name: The tag still points to the gated commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          GATED: ${{ needs.gate.outputs.sha }}
+        run: |
+          now=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha) # a commit, also for an annotated tag
+          [ -n "$GATED" ] && [ "$now" = "$GATED" ] || { echo "::error::$TAG points to $now, the checks and the build were for $GATED" >&2; exit 1; }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
@@ -232,6 +245,8 @@ jobs:
           flags="--latest"
           [ "$DRAFT" = true ] && flags="--draft"
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # never overwrite the assets of a release that is already published
+            [ "$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true ] || { echo "::error::release $TAG is already published" >&2; exit 1; }
             gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber -- *
           else
             # shellcheck disable=SC2086

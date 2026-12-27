@@ -200,8 +200,10 @@ the full output. A sensor for a model without labels (an embedding) has the stat
   - after the first finished: the first's answer, byte for byte, the same `ok`/`error`, `ts` included. Answers are
     kept up to 64 KB each and 8 MB in all, oldest dropped first; when it is no longer kept:
     `409 duplicate_request_done` (send a new id);
-  - the same id with a different payload (another request reusing the id): `409 duplicate_request_mismatch`,
-    again only on the duplicate's own response topic, else only logged (so a publish under someone else's id
+  - the same id with a different payload (another request reusing the id): `409 duplicate_request_mismatch`.
+    "The same payload" means byte for byte: other whitespace, another key order or an extra field such as a
+    timestamp makes it a different payload, so a client that resends must send the identical bytes. This 409 goes
+    only to the duplicate's own response topic, else it is only logged (so a publish under someone else's id
     cannot put an error on that id's result topic).
 
   A job that failed before the hub was called (`busy`, `expired`, a failed or refused image fetch, shutting down)

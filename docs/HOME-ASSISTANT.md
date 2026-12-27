@@ -40,7 +40,9 @@ cd kinherd/mqtt-bridge
 mkdir -p secrets && cp bridge.example.yaml bridge.yaml
 echo 'sk-aigw-…'           > secrets/hub.key
 echo '<mqtt password>'     > secrets/mqtt.password
-chmod 600 secrets/*
+# The container runs as uid:gid 65532:65532 (Dockerfile USER) and bind mounts keep the host owner:
+# let group 65532 read the secrets, nobody else (chmod 600 would make them unreadable for the bridge).
+sudo chgrp 65532 secrets/* && chmod 640 secrets/*
 $EDITOR bridge.yaml        # hub.url, mqtt.url, models, frigate.url + rules
 docker compose run --rm mqtt-bridge -check   # → config ok
 docker compose up -d --build

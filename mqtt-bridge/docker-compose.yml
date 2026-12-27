@@ -2,7 +2,8 @@
 # The bridge next to Mosquitto / Frigate on the home server (docs/HOME-ASSISTANT.md).
 #   mkdir -p secrets && cp bridge.example.yaml bridge.yaml        # edit hub/mqtt/frigate
 #   echo 'sk-aigw-…' > secrets/hub.key && echo '<mqtt password>' > secrets/mqtt.password
-#   chmod 600 secrets/* && docker compose up -d --build
+#   sudo chgrp 65532 secrets/* && chmod 640 secrets/*  # the image runs as 65532:65532; bind mounts keep the host owner
+#   docker compose up -d --build
 services:
   mqtt-bridge:
     build:

@@ -19,7 +19,7 @@ What is real today, so you are not surprised later:
 | Marketplace | **off** and frozen; your keys only reach your own nodes | opt-in, once its privacy design is done |
 | Android APK | from GitHub Releases (no Play Store) | |
 
-You need: Docker with Compose, `curl`, `openssl`, and the small `kinherd` admin CLI: download `aigw-<os>-<arch>` from
+You need: Docker with Compose, `curl`, `openssl`, and the small `kinherd` admin CLI: download `kinherd-<os>-<arch>` (for example `kinherd-linux-amd64`) from
 the latest `node-v*` release (with `SHA256SUMS`), or build it with Go 1.27 or newer as below. Commands
 are for macOS or Linux.
 
@@ -106,8 +106,8 @@ curl -fsSLk https://<hub LAN address>:8443/install.sh | sh -s -- --cert-sha256 <
 Or straight from a GitHub release:
 
 ```sh
-TAG=node-v0.2.0   # the release you want
-curl -fsSL https://raw.githubusercontent.com/kinherd/kinherd/$TAG/node-linux/install/install.sh | sh -s -- --version $TAG --publisher <your keyId> --publisher-key 9f5f41fe560113f7=w2K7P2iEDPRSk15vmvGaP4vsqtpaXJ/7cWLUjeb/hNI=
+TAG=node-vX.Y.Z   # the release you want (see the Releases page)
+curl -fsSL https://raw.githubusercontent.com/kinherd/kinherd/$TAG/node-linux/install/install.sh | sh -s -- --version $TAG --publisher <your keyId>
 # a hub that is not on this network:  … | sh -s -- --hub https://<hub-host> --publisher <your keyId>
 ```
 
@@ -145,16 +145,13 @@ To install from files you downloaded first (an offline or mirrored copy), fetch 
 mkdir aigw-release && cd aigw-release
 gh release download -R kinherd/kinherd --pattern 'install.sh' --pattern 'SHA256SUMS*' \
   --pattern "kinherd-node-linux-*" --pattern "libtensorflowlite_c-linux-*"      # latest node-v* release
-AIGW_RELEASE_URL=file://$PWD sh install.sh --version node-vX.Y.Z --publisher <your keyId> \
-  --publisher-key 9f5f41fe560113f7=w2K7P2iEDPRSk15vmvGaP4vsqtpaXJ/7cWLUjeb/hNI=
+AIGW_RELEASE_URL=file://$PWD sh install.sh --version node-vX.Y.Z --publisher <your keyId>
 ```
 
 `--publisher` is the key your node will trust for recipes and packages (yours); it also limits which keys may sign
-the release, so `--publisher-key` adds the key that signs releases (the project's DEV publisher key,
-`server/seed/keys/dev-publisher.pub`, until the production key: [UPDATES.md](UPDATES.md#publisher-key-rotation)).
-A release signed with the project's release key takes `--publisher-key
-9f0a19140a5e6b4f=pyLCPF8B4oOgjjC862jG9FvT3i1i/zNeVjBX8SnMIck=` instead ([RELEASE-KEYS.md](RELEASE-KEYS.md)). The DEV
-key is never trusted unless you pass it like this: the hub does not trust it by default either
+the release. The project's release key (keyId `9f0a19140a5e6b4f`, [RELEASE-KEYS.md](RELEASE-KEYS.md)) is built into
+`install.sh`; a release signed by another key needs `--publisher-key KEYID=BASE64` for that key. The old DEV key is
+never trusted unless you pass it explicitly: the hub does not trust it by default either
 (`AIGW_TRUST_DEV_KEY`, [SERVER.md](SERVER.md#upgrade-note-dev-key-off)).
 A release location given by hand needs `--version` (the release you expect there).
 

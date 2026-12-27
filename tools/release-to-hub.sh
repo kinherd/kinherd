@@ -75,7 +75,7 @@ if [ "$push" = 1 ]; then
   case $hub in
     https://*) ;;
     http://*)
-      hostport=${hub#http://}; hostport=${hostport%%/*}; hostport=${hostport##*@}
+      hostport=${hub#http://}; hostport=${hostport%%/*}; hostport=${hostport%%\?*}; hostport=${hostport%%\#*}; hostport=${hostport##*@}
       loopback_host "$hostport" || die "refusing to send the admin key over plain http to $hostport: use --hub https://$hostport (http:// only for localhost)"
       ;;
     *) die "hub URL $hub must start with https:// (http:// only for localhost)" ;;

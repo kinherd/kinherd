@@ -230,7 +230,10 @@ final class DirectClient implements Router.DirectPath {
                     rethrowInterrupt(e);
                     reuse.remove(key, r);
                     attempts.add("direct " + c.node + " " + c.url + " (cached ticket): " + reason(e));
-                    if (e instanceof OutcomeUnknownException) throw e;   // it may have run: no other node, no relay
+                    if (e instanceof OutcomeUnknownException) {          // it may have run: no other node, no relay
+                        skip(key, now + missSkipMs(miss(key, gen)), "no answer from " + c.node, gen);
+                        throw e;
+                    }
                 }
             }
         }
@@ -284,7 +287,10 @@ final class DirectClient implements Router.DirectPath {
             } catch (IOException e) {
                 rethrowInterrupt(e);
                 attempts.add("direct " + c.node + " " + c.url + ": " + reason(e));
-                if (e instanceof OutcomeUnknownException) throw e;       // it may have run: no other node, no relay
+                if (e instanceof OutcomeUnknownException) {              // it may have run: no other node, no relay
+                    skip(key, now + missSkipMs(miss(key, gen)), "no answer from " + c.node, gen);
+                    throw e;
+                }
                 if (e instanceof GatewayException && ((GatewayException) e).status > 0) { spent.add(id); answered = true; }
             }
         }

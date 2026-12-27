@@ -25,6 +25,8 @@ refused http://192.0.2.10:8080
 refused http://hub.example
 refused http://user@hub.example:8080/x
 refused http://localhost.example:8080
+refused 'http://hub.example?@localhost'
+refused 'http://hub.example#@localhost'
 refused http://127.0.0.1.example
 refused ftp://hub.example
 accepted https://192.0.2.10:8443

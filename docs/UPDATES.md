@@ -283,6 +283,7 @@ releases that clients accept, which is the reason to finish the rotation instead
    ```sh
    AIGW_ADMIN_KEY_FILE=~/path/to/hub-admin-key tools/release-to-hub.sh node-v0.2.0
    # the hub: --hub URL or AIGW_HUB (required, no default); its LAN address is best for large uploads
+   # https:// only (the admin key travels with it); plain http:// is refused except for localhost
    # default key: tools/secrets/dev-publisher.key; --key for another
    ```
 

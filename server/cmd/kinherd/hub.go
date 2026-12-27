@@ -10,7 +10,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -45,8 +47,39 @@ func hubFlags(fs *flag.FlagSet) func() (*hubClient, error) {
 		if key == "" {
 			return nil, errors.New("no admin key: set AIGW_ADMIN_KEY or -admin-key-file")
 		}
+		if err := checkAdminURL(*hub); err != nil {
+			return nil, err
+		}
 		return &hubClient{base: strings.TrimRight(*hub, "/"), key: key, http: &http.Client{Timeout: 0}}, nil
 	}
+}
+
+// checkAdminURL refuses to send the admin key in clear text: an http:// hub URL is accepted only for a loopback
+// host (localhost, 127.0.0.0/8, ::1), where the request never leaves the machine.
+func checkAdminURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("hub URL %q is not a URL like https://hub.example", raw)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		if isLoopbackHost(u.Hostname()) {
+			return nil
+		}
+		return fmt.Errorf("refusing to send the admin key over plain http to %s: use https://%s (or an SSH tunnel to http://localhost)", u.Host, u.Host)
+	default:
+		return fmt.Errorf("hub URL %q: scheme must be https (http only for localhost)", raw)
+	}
+}
+
+func isLoopbackHost(h string) bool {
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 type apiError struct {

@@ -3,7 +3,7 @@
 # Publish a GitHub node release to a hub, which then distributes installs and updates itself (docs/UPDATES.md):
 #
 #   AIGW_HUB=https://hub.example.com tools/release-to-hub.sh node-v0.2.0   download, sign, push to $AIGW_HUB
-#   tools/release-to-hub.sh node-v0.2.0 --hub http://<hub LAN address>:8080
+#   tools/release-to-hub.sh node-v0.2.0 --hub https://<hub LAN address>:8443
 #   tools/release-to-hub.sh --dir ./rel node-v0.2.0         use files already in ./rel (no download)
 #
 # Steps: gh release download TAG (the files node-release.yml built, with an UNSIGNED release.json) → check SHA256SUMS
@@ -13,7 +13,9 @@
 #
 # Options / environment:
 #   --hub URL              AIGW_HUB                hub admin API, required (no default). A CDN may cap a request
-#                                                  (Cloudflare: 100 MB), so push to the hub's LAN address when you can
+#                                                  (Cloudflare: 100 MB), so push to the hub's LAN address when you can.
+#                                                  It must be https:// (the admin key is sent with it); http:// only
+#                                                  for localhost / 127.0.0.0/8 / ::1, e.g. through an SSH tunnel
 #   --key FILE             AIGW_PUBLISHER_KEY_FILE publisher private key (default tools/secrets/dev-publisher.key): signs
 #                                                  release.json and SHA256SUMS
 #   --cosign-key FILE                              also sign SHA256SUMS with this key (repeatable): the dual-signing period
@@ -59,6 +61,26 @@ done
 [ -n "$tag" ] || die "usage: release-to-hub.sh [options] node-vX.Y.Z"
 [ -n "$hub" ] || [ "$push" = 0 ] || die "no hub: pass --hub URL or set AIGW_HUB"
 [[ $tag =~ ^node-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "tag $tag is not node-vX.Y.Z"
+# The admin key goes with the push: never in clear text over the network (kinherd's CLI refuses this as well).
+loopback_host() {
+  local h=$1
+  case $h in
+    \[*\]*) h=${h#[}; h=${h%%]*} ;;
+    *) h=${h%%:*} ;;
+  esac
+  h=$(printf '%s' "$h" | tr '[:upper:]' '[:lower:]')
+  [ "$h" = localhost ] || [ "$h" = ::1 ] || [[ $h =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]
+}
+if [ "$push" = 1 ]; then
+  case $hub in
+    https://*) ;;
+    http://*)
+      hostport=${hub#http://}; hostport=${hostport%%/*}; hostport=${hostport##*@}
+      loopback_host "$hostport" || die "refusing to send the admin key over plain http to $hostport: use --hub https://$hostport (http:// only for localhost)"
+      ;;
+    *) die "hub URL $hub must start with https:// (http:// only for localhost)" ;;
+  esac
+fi
 [ -f "$key" ] || die "no publisher key at $key (--key)"
 for k in ${cosign[@]+"${cosign[@]}"}; do [ -f "$k" ] || die "no key at $k (--cosign-key)"; done
 version=${tag#node-v}

@@ -6,7 +6,7 @@ hub:
   # caFile: /run/secrets/aigw/hub-ca.pem # only for a hub with a private CA / self-signed certificate
   ownNodesOnly: true                     # X-Max-Price: 0 → only your own (free) nodes; never the market
   timeoutSec: 30                         # per attempt
-  retries: 2                             # on 429 busy, 502/503/504 and network errors; honours Retry-After
+  retries: 2                             # on 429 busy, 502/503/504 and network errors (not timeouts); honours Retry-After
 
 mqtt:
   url: mqtt://core-mosquitto:1883        # mqtts://host:8883 for TLS, ws:// / wss:// also work (MQTT v5 broker)

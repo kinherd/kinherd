@@ -88,6 +88,8 @@ func New(cfg *Config, version string, log *slog.Logger) (*Bridge, error) {
 	if err != nil {
 		return nil, err
 	}
+	lim := newLimiter(cfg.Limits.RatePerMinute)
+	h.wait = lim.Wait
 	allow := append([]string(nil), cfg.Fetch.AllowHosts...)
 	if cfg.Frigate.URL != "" {
 		u, _ := url.Parse(cfg.Frigate.URL)
@@ -97,7 +99,7 @@ func New(cfg *Config, version string, log *slog.Logger) (*Bridge, error) {
 		cfg: cfg, version: version, log: log, hub: h,
 		fetch:   newFetcher(allow, cfg.maxPayload(), time.Duration(cfg.Frigate.TimeoutSec)*time.Second),
 		seen:    newDedupe(time.Duration(cfg.Limits.DedupeTTLMin)*time.Minute, cfg.Limits.DedupeMax),
-		lim:     newLimiter(cfg.Limits.RatePerMinute),
+		lim:     lim,
 		jobs:    make(chan *job, cfg.Limits.QueueSize),
 		dynamic: map[string]entity{},
 		bg:      make(chan func(), bgQueue),

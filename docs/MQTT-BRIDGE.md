@@ -179,13 +179,14 @@ the full output. A sensor for a model without labels (an embedding) has the stat
   `queueSize + workers` (at least 16), so the broker holds back further QoS 1 messages instead of the client
   buffering up to 65535 of them. With the queue full the request is answered
   `429 busy` at once (through the same background publisher) and its id is forgotten, so a later redelivery or Frigate update can try again.
-- **Rate limit** `limits.ratePerMinute` (30, `-1` = unlimited; small burst allowed): workers wait for a slot, so a
-  burst fills the queue and the overflow is refused — the hub never sees more than the configured rate. Keep it at
+- **Rate limit** `limits.ratePerMinute` (30, `-1` = unlimited; small burst allowed): workers wait for a slot before
+  every hub call, retries included, so a burst fills the queue and the overflow is refused — the hub never sees more than the configured rate. Keep it at
   or below the key's `ratePerMinute`.
 - **Staleness** `limits.maxQueueWaitSec` (30): a job that waited longer is answered `504 expired` instead of
   classifying a minutes-old doorbell snapshot after a hub outage.
 - **Retries** `hub.retries` (2) on `429` (except `quota_exceeded`), `502`, `503`, `504` and network errors: backoff
-  0.5 s, 1 s, … or the hub's `Retry-After` (capped at 10 s). Other errors (404 not found / out of scope, 400, 413,
+  0.5 s, 1 s, … or the hub's `Retry-After` (capped at 10 s), then a rate-limit slot. A `hub_timeout` (no answer
+  within `hub.timeoutSec`) is not retried: the node may still be running the job. Other errors (404 not found / out of scope, 400, 413,
   415) fail at once. Each attempt has `hub.timeoutSec` (30). Every attempt of one job carries the same
   `X-Request-ID`, so the hub's audit log shows them together.
 - **Idempotency.** Ids are remembered for `limits.dedupeTTLMin` (10 min, at most `dedupeMax` = 10 000): a request id
@@ -214,7 +215,7 @@ the full output. A sensor for a model without labels (an embedding) has the stat
 |---|---|
 | Broker down / restart | autopaho reconnects (2 s delay); on reconnect the bridge resubscribes, publishes `online`, announces discovery again. The Last Will marks entities unavailable meanwhile. Results finishing while disconnected wait up to 10 s for the connection, then are dropped (logged). |
 | Broker refuses a subscription | Usually an ACL without `homeassistant/status` or `frigate/events`. The error log names the topic; the granted topics keep working, so the bridge still publishes `online` and announces, but `/healthz` answers 503 `subscription_refused` (container unhealthy) and the bridge subscribes to the refused topics again (5 s, doubling to 5 min) until the ACL allows them. |
-| Hub unreachable | retries, then an error result `hub_unavailable` / `hub_timeout`; the sensor keeps its last value, the event entity fires `error`. |
+| Hub unreachable | retries (not after a timeout), then an error result `hub_unavailable` / `hub_timeout`; the sensor keeps its last value, the event entity fires `error`. |
 | Hub answers 5xx / node busy | retried with backoff / `Retry-After`, then the hub's error code is published. |
 | Node offline / model not on any own node | the hub answers `404 model_not_found` (or `503`) → published as is, not retried. Note that out-of-scope models also look like `model_not_found`. |
 | Daily quota used up | `429 quota_exceeded`, not retried. |

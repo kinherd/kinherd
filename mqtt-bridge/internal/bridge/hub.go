@@ -59,6 +59,7 @@ type hubClient struct {
 	http    *http.Client
 	ua      string
 	sleep   func(context.Context, time.Duration) error // replaced in tests
+	wait    func(context.Context) error                // the bridge's rate limiter, taken before every retry
 }
 
 func newHubClient(c HubConfig, version string) (*hubClient, error) {
@@ -95,6 +96,7 @@ func newHubClient(c HubConfig, version string) (*hubClient, error) {
 }
 
 // Run sends one image to a model, retrying transient failures (429, 502, 503, 504, network) with backoff.
+// The caller takes a rate-limit slot for the first attempt; each retry takes its own (h.wait).
 func (h *hubClient) Run(ctx context.Context, model string, image []byte) (*runResult, error) {
 	reqID := newID()
 	var last error
@@ -107,6 +109,11 @@ func (h *hubClient) Run(ctx context.Context, model string, image []byte) (*runRe
 			}
 			if err := h.sleep(ctx, d); err != nil {
 				return nil, last
+			}
+			if h.wait != nil {
+				if err := h.wait(ctx); err != nil {
+					return nil, last
+				}
 			}
 		}
 		r, err := h.once(ctx, model, image, reqID)
@@ -129,8 +136,8 @@ func retryable(err error) bool {
 			return ae.Code != "quota_exceeded" // a daily quota does not recover within a retry
 		case 502, 503, 504:
 			return true
-		case 0: // network
-			return true
+		case 0: // network; not a timeout: the node may still be running the job, so sending it again doubles the work
+			return ae.Code != "hub_timeout"
 		}
 	}
 	return false

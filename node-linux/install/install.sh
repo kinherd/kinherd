@@ -343,6 +343,25 @@ has_systemd_user() {
   command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1
 }
 
+replaces() { # replaces OLD NEW: prints 1 when OLD exists and NEW differs from it, else 0
+  if [ -f "$1" ] && [ "$(sha256_of "$1")" != "$(sha256_of "$2")" ]; then echo 1; else echo 0; fi
+}
+
+service_step() { # service_step BIN REPLACED: install (or refresh) the user service; restart it when REPLACED=1
+  if has_systemd_user; then
+    step "Installing the systemd user service"
+    if [ "$2" = 1 ]; then
+      say "    new files installed: restarting the node so the new version runs"
+      "$1" install-service --restart </dev/null
+    else
+      "$1" install-service </dev/null
+    fi
+  else
+    step "No systemd user session here: run the node yourself"
+    say "    $1 run          (foreground; e.g. under your init system, tmux or a container entrypoint)"
+  fi
+}
+
 # ---- main ----
 
 main() {
@@ -513,6 +532,10 @@ main() {
 
   step "Installing into $prefix"
   mkdir -p "$bindir" "$libdir"
+  # an upgrade over a running node: the service has to be restarted to run the new files (install-service alone
+  # restarts only when the unit file changed)
+  replaced=$(replaces "$bin" "$tmp/$node_asset")
+  if [ $runtime = 1 ] && [ "$replaced" = 0 ]; then replaced=$(replaces "$libdir/libtensorflowlite_c.so" "$tmp/$lib_asset"); fi
   chmod 0755 "$tmp/$node_asset"
   mv -f "$tmp/$node_asset" "$bin.new" && mv -f "$bin.new" "$bin"
   say "    $bin"
@@ -560,15 +583,7 @@ main() {
     fi
   fi
 
-  if [ $do_service = 1 ]; then
-    if has_systemd_user; then
-      step "Installing the systemd user service"
-      "$bin" install-service </dev/null
-    else
-      step "No systemd user session here: run the node yourself"
-      say "    $bin run          (foreground; e.g. under your init system, tmux or a container entrypoint)"
-    fi
-  fi
+  [ $do_service = 0 ] || service_step "$bin" "$replaced"
 
   step "Status"
   "$bin" status 2>/dev/null || say "    (no status yet: the node writes it once it runs)"

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 # Re-running install.sh over a running node restarts the service only when it replaced the binary or the
 # library (install-service alone restarts only when the unit file changed). Runs install.sh's functions with
 # stubs: no network, no systemd.

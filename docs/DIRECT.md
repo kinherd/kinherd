@@ -175,10 +175,12 @@ one (401 `invalid_receipt`). The client pins
 sealed to that key, binding node, model and the ticket's `jti`; the node answers `{"sealed": "…"}`. The receipt's
 body hash is the SHA-256 of the envelope, so receipts and `directUsage` work unchanged over ciphertext.
 
-**Client behaviour** (the client library): try the candidates in order with a **300 ms connect timeout**; on
-**any** failure of a direct candidate (connect or TLS error, timeout, 401 `invalid_ticket`, or any other non-200
-answer from the node, including the node's own error answers) fall through to the next candidate and finally to
-the relay, whose answer is final. **Reuse** a ticket (`reusable: true`) for up to `uses` requests to the same
+**Client behaviour** (the client library): try the candidates in order with a **300 ms connect timeout**; on a
+failure of a direct candidate before the node got the request (connect or TLS error, connect timeout) or on an error
+answer (401 `invalid_ticket`, or any other non-200 answer from the node, including the node's own error answers)
+fall through to the next candidate and finally to the relay, whose answer is final. When the request was sent but no
+usable answer came back (read timeout, dropped connection), the node may have run and billed it: the client tries
+no other node and not the relay (only the app's local fallback). **Reuse** a ticket (`reusable: true`) for up to `uses` requests to the same
 node and model, keeping the TLS connection alive, until `expiresAt` (minus a few seconds of margin) or until the
 node answers 401 `invalid_ticket` ("ticket used up"); then ask `/v1/route` again. A single-use ticket (no
 `uses`) is good for one request.

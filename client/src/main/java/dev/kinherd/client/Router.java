@@ -29,11 +29,23 @@ import java.util.function.LongSupplier;
  *       every transport that lists it on one of its peers (the gateway forwards);</li>
  *   <li>the app's {@link Fallback};</li>
  * </ol>
- * and otherwise throws {@link GatewayUnavailableException} with one reason per path. A required version filters
+ * and otherwise throws {@link GatewayUnavailableException} with one reason per path.
+ *
+ * <p>A required version filters
  * listings and is re-checked on each result. Model listings are cached ({@code listTtlMs}, failures for
  * {@code failTtlMs} so an unreachable gateway does not cost a connect timeout on every call), and the chosen path for
  * {@code chosenTtlMs} so a nearer path that appears later is picked up. {@link #invalidateAll} (network change)
  * clears everything; results of requests that started before it are not cached. Thread-safe; runs are not serialised.
+ *
+ * <p><b>One logical request.</b> Every remote attempt of one {@link #run} call carries the same {@code X-Request-ID}
+ * ({@link Transport#run(String, Bitmap, String)}), so a hub that already ran it (the same hub under a second URL)
+ * answers 409 {@code duplicate_request} instead of running and charging it again. When a request was sent but no
+ * usable answer came back ({@link OutcomeUnknownException}: read timeout, dropped connection, that 409), the run may
+ * have happened, so no other remote path is tried: the call goes to the {@link Fallback} (local) or fails. The relay
+ * waits longer than the hub's own request limit ({@link GatewayClient#RELAY_READ_MS}), so its answer is final.
+ *
+ * <p><b>Deadline.</b> No attempt starts after {@code callDeadlineMs} from the start of the call, and a transport whose
+ * worst case ({@link Transport#maxAttemptMs()}) would end after it is skipped; the fallback still runs.
  */
 final class Router {
     /** The direct LAN path ({@link DirectClient}). */
@@ -41,7 +53,8 @@ final class Router {
         /**
          * Runs {@code modelId} directly on a nearby node; null when no direct path worked (reasons appended to
          * {@code attempts}; a hub that refused for credits / price sets {@code pay[0]}, thrown when no other path
-         * serves the call). Throws only for a thread interrupt.
+         * serves the call). Throws only for a thread interrupt, and {@link OutcomeUnknownException} when a node got
+         * the request but gave no usable answer (it may have run it).
          */
         Result run(String modelId, String version, Bitmap bitmap, List<String> attempts, PaymentRequiredException[] pay) throws IOException;
         /** Forgets cached routes (network change). */
@@ -73,6 +86,18 @@ final class Router {
     private final AtomicLong generation = new AtomicLong();
     private final DirectPath direct;
     private final PathChooser chooser = new PathChooser();
+    private final long callDeadlineMs;
+
+    /** Default {@code callDeadlineMs}: an IPC timeout (30 s), direct, then one full relay wait still fit. */
+    static final long DEFAULT_CALL_DEADLINE_MS = 150_000;
+
+    /** One {@link #run} call: its request id (shared by every attempt) and its deadline on {@link #clock}. */
+    private static final class Call {
+        final String requestId;
+        final long deadline;
+
+        Call(String requestId, long deadline) { this.requestId = requestId; this.deadline = deadline; }
+    }
 
     /** The latency statistics behind the direct / relay choice (read-only use: status screens, tests). */
     PathChooser chooser() { return chooser; }
@@ -84,6 +109,13 @@ final class Router {
 
     Router(List<Transport> transports, DirectPath direct, Fallback fallback, Map<String, String> requiredVersions, LongSupplier clock,
            long listTtlMs, long failTtlMs, long chosenTtlMs) {
+        this(transports, direct, fallback, requiredVersions, clock, listTtlMs, failTtlMs, chosenTtlMs, DEFAULT_CALL_DEADLINE_MS);
+    }
+
+    Router(List<Transport> transports, DirectPath direct, Fallback fallback, Map<String, String> requiredVersions, LongSupplier clock,
+           long listTtlMs, long failTtlMs, long chosenTtlMs, long callDeadlineMs) {
+        if (callDeadlineMs <= 0) throw new IllegalArgumentException("callDeadlineMs must be positive");
+        this.callDeadlineMs = callDeadlineMs;
         this.direct = direct;
         this.transports = Collections.unmodifiableList(new ArrayList<>(transports));
         this.fallback = fallback;
@@ -93,19 +125,39 @@ final class Router {
     }
 
     Result run(String modelId, Bitmap bitmap) throws IOException {
+        return run(modelId, bitmap, java.util.UUID.randomUUID().toString());
+    }
+
+    /** {@link #run(String, Bitmap)} with a given request id (the same for every attempt of this call). */
+    Result run(String modelId, Bitmap bitmap, String requestId) throws IOException {
         if (modelId == null || modelId.isEmpty()) throw new IllegalArgumentException("modelId is required");
         long gen = generation.get();
         List<String> attempts = new ArrayList<>();
         Set<Transport> tried = new HashSet<>();
         PaymentRequiredException[] pay = new PaymentRequiredException[1];
+        Call call = new Call(requestId, clock.getAsLong() + callDeadlineMs);
+        try {
+            Result r = runPaths(modelId, bitmap, gen, tried, attempts, pay, call);
+            if (r != null) return r;
+        } catch (OutcomeUnknownException e) {
+            // the request may have run: never send it to another remote path, only the local fallback
+            attempts.add("not sent elsewhere: the outcome on " + e.where + " is unknown");
+            return fallback(modelId, bitmap, attempts, pay, e);
+        }
+        return fallback(modelId, bitmap, attempts, pay, null);
+    }
+
+    /** IPC, then direct and relay; null when none served it. */
+    private Result runPaths(String modelId, Bitmap bitmap, long gen, Set<Transport> tried, List<String> attempts,
+                            PaymentRequiredException[] pay, Call call) throws IOException {
 
         // 1. same-device IPC (cached, then any IPC gateway with the model installed)
         Choice c = chosen.get(modelId);
         if (c != null && c.transport.path() == Path.IPC) {
-            Result r = tryCached(modelId, bitmap, c, tried, attempts, pay);
+            Result r = tryCached(modelId, bitmap, c, tried, attempts, pay, call);
             if (r != null) return r.because("ipc: same device");
         }
-        Result r = tryTransports(modelId, bitmap, gen, tried, attempts, true, pay);
+        Result r = tryTransports(modelId, bitmap, gen, tried, attempts, true, pay, call);
         if (r != null) return r.because("ipc: same device");
 
         // 2. direct and relay, faster first (PathChooser)
@@ -113,29 +165,37 @@ final class Router {
         for (Transport t : transports) if (t.path() != Path.IPC) relayUsable = true;
         PathChooser.Decision d = chooser.choose(modelId, direct != null, relayUsable, clock.getAsLong());
         if (d.directFirst) {
-            r = runDirect(modelId, bitmap, attempts, pay);
+            r = runDirect(modelId, bitmap, attempts, pay, call);
             if (r != null) return r.because(d.reason);
             if (!attempts.isEmpty()) log(modelId + ": falling back to relay after " + attempts);
-            r = runRelay(modelId, bitmap, gen, tried, attempts, pay);
+            r = runRelay(modelId, bitmap, gen, tried, attempts, pay, call);
             if (r != null) return r.because(direct == null ? d.reason : "relay: direct did not work");
         } else {
-            r = runRelay(modelId, bitmap, gen, tried, attempts, pay);
+            r = runRelay(modelId, bitmap, gen, tried, attempts, pay, call);
             if (r != null) return r.because(d.reason);
-            r = runDirect(modelId, bitmap, attempts, pay);
+            r = runDirect(modelId, bitmap, attempts, pay, call);
             if (r != null) return r.because("direct: relay did not work");
         }
+        return null;
+    }
 
+    /** The app's fallback, else the error: {@code unknown} set when a remote run may have happened. */
+    private Result fallback(String modelId, Bitmap bitmap, List<String> attempts, PaymentRequiredException[] pay,
+                            OutcomeUnknownException unknown) throws IOException {
         if (fallback == null) {
             attempts.add("fallback: none set");
-            if (pay[0] != null) throw pay[0];               // the hub would run it, but not for this wallet / maxPrice
-            throw new GatewayUnavailableException(modelId, attempts);
+            if (unknown == null && pay[0] != null) throw pay[0];   // the hub would run it, but not for this wallet / maxPrice
+            GatewayUnavailableException x = new GatewayUnavailableException(modelId, attempts);
+            if (unknown != null) x.initCause(unknown);
+            throw x;
         }
         long t0 = clock.getAsLong();
         try {
             Result f = fallback.run(modelId, bitmap);
             if (f == null) throw new IOException("fallback returned null");
-            return f.on(Path.FALLBACK, "fallback", clock.getAsLong() - t0)
-                    .because(pay[0] != null ? "fallback: " + pay[0].code : "fallback: no gateway could run it");
+            String why = unknown != null ? "fallback: outcome unknown on " + unknown.where
+                    : pay[0] != null ? "fallback: " + pay[0].code : "fallback: no gateway could run it";
+            return f.on(Path.FALLBACK, "fallback", clock.getAsLong() - t0).because(why);
         } catch (Exception e) {
             if (e instanceof IOException) rethrowInterrupt((IOException) e);
             attempts.add("fallback: " + reason(e));
@@ -145,8 +205,18 @@ final class Router {
         }
     }
 
-    private Result runDirect(String modelId, Bitmap bitmap, List<String> attempts, PaymentRequiredException[] pay) throws IOException {
+    /** True (and noted in {@code attempts}) when an attempt of up to {@code worstMs} would end after the deadline. */
+    private boolean pastDeadline(Call call, long worstMs, String what, List<String> attempts) {
+        long now = clock.getAsLong();
+        if (now + Math.max(0, worstMs) <= call.deadline && now < call.deadline) return false;
+        attempts.add(what + ": skipped, the call's " + callDeadlineMs / 1000 + " s deadline leaves too little time");
+        return true;
+    }
+
+    private Result runDirect(String modelId, Bitmap bitmap, List<String> attempts, PaymentRequiredException[] pay, Call call)
+            throws IOException {
         if (direct == null) return null;
+        if (pastDeadline(call, 0, "direct", attempts)) return null;
         long t0 = clock.getAsLong();
         Result d = direct.run(modelId, requiredVersions.get(modelId), bitmap, attempts, pay);
         if (d == null) return null;
@@ -160,13 +230,13 @@ final class Router {
         }
     }
 
-    private Result runRelay(String modelId, Bitmap bitmap, long gen, Set<Transport> tried, List<String> attempts, PaymentRequiredException[] pay)
-            throws IOException {
+    private Result runRelay(String modelId, Bitmap bitmap, long gen, Set<Transport> tried, List<String> attempts, PaymentRequiredException[] pay,
+                            Call call) throws IOException {
         long t0 = clock.getAsLong();
         Result r = null;
         Choice c = chosen.get(modelId);
-        if (c != null && !tried.contains(c.transport)) r = tryCached(modelId, bitmap, c, tried, attempts, pay);
-        if (r == null) r = tryTransports(modelId, bitmap, gen, tried, attempts, false, pay);
+        if (c != null && !tried.contains(c.transport)) r = tryCached(modelId, bitmap, c, tried, attempts, pay, call);
+        if (r == null) r = tryTransports(modelId, bitmap, gen, tried, attempts, false, pay, call);
         if (r != null && r.path() == Path.RELAY) chooser.record(modelId, Path.RELAY, clock.getAsLong() - t0, clock.getAsLong());
         return r;
     }
@@ -177,16 +247,18 @@ final class Router {
     }
 
     private Result tryCached(String modelId, Bitmap bitmap, Choice c, Set<Transport> tried, List<String> attempts,
-                             PaymentRequiredException[] pay) throws IOException {
+                             PaymentRequiredException[] pay, Call call) throws IOException {
         if (clock.getAsLong() - c.at >= chosenTtlMs) return null;
+        if (pastDeadline(call, c.transport.maxAttemptMs(), c.transport.label(), attempts)) return null;
         tried.add(c.transport);
         try {
-            return accept(modelId, c.transport.run(modelId, bitmap));
+            return accept(modelId, c.transport.run(modelId, bitmap, call.requestId));
         } catch (IOException e) {
             rethrowInterrupt(e);
             if (e instanceof PaymentRequiredException) pay[0] = (PaymentRequiredException) e;
             attempts.add(c.transport.label() + ": " + reason(e));
             forget(modelId, c.transport);
+            if (e instanceof OutcomeUnknownException) throw e;
             return null;
         }
     }
@@ -196,7 +268,7 @@ final class Router {
      * ({@code ipcOnly}, pass 0 only) or over all transports not tried yet.
      */
     private Result tryTransports(String modelId, Bitmap bitmap, long gen, Set<Transport> tried, List<String> attempts, boolean ipcOnly,
-                                 PaymentRequiredException[] pay) throws IOException {
+                                 PaymentRequiredException[] pay, Call call) throws IOException {
         for (int pass = 0; pass < (ipcOnly ? 1 : 2); pass++) {
             for (Transport t : transports) {
                 if (tried.contains(t) || (ipcOnly && t.path() != Path.IPC)) continue;
@@ -214,8 +286,9 @@ final class Router {
                     continue;
                 }
                 tried.add(t);
+                if (pastDeadline(call, t.maxAttemptMs(), t.label(), attempts)) continue;
                 try {
-                    Result r = accept(modelId, t.run(modelId, bitmap));
+                    Result r = accept(modelId, t.run(modelId, bitmap, call.requestId));
                     if (generation.get() == gen) chosen.put(modelId, new Choice(t, clock.getAsLong()));
                     return r;
                 } catch (IOException e) {
@@ -223,6 +296,7 @@ final class Router {
                     if (e instanceof PaymentRequiredException) pay[0] = (PaymentRequiredException) e;
                     attempts.add(t.label() + ": " + reason(e));
                     listings.remove(t);
+                    if (e instanceof OutcomeUnknownException) { forget(modelId, t); throw e; }
                 }
             }
         }

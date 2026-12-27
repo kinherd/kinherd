@@ -62,10 +62,18 @@ it in the route answer. `Result.isLocal()` is true for the first three ("Local â
 local only on the hub (docs/SERVER.md) is refused with 409 `not_local` (a `GatewayException`) instead of going via
 the cloud.
 
+**One request, one charge.** Each `run` call gets one `X-Request-ID`, sent on every relay attempt of that call
+(fail-over hubs included), so a hub that already has it answers 409 `duplicate_request` instead of running it
+again; the client never retries under a new id. A relayed run waits `GatewayClient.RELAY_READ_MS` (100 s, longer
+than the hub's own 60 s request limit, whatever `.timeouts()` says), so the hub's answer is final. When a request
+was sent but no usable answer came back (read timeout, dropped connection, that 409), it may have run and been
+charged: the client tries no other hub or node and goes to the fallback, or throws `GatewayUnavailableException`
+with an `OutcomeUnknownException` as its cause. `.callDeadline(ms)` (default 150 s) bounds a call: no attempt
+starts that could end after it.
+
 **Marketplace.** `.routing("cheapest" | "fastest" | "balanced")`
 and `.maxPrice(credits)` are sent as `preference` / `maxPrice` on `/v1/route` and as `X-Routing` / `X-Max-Price` on
-relayed runs (each relayed run also gets a fresh `X-Request-ID`; a 409 `duplicate_request` is retried once with a
-new one). `Result.price()` is the price per use (credits) of the node that served it, `Result.charged()` what the
+relayed runs. `Result.price()` is the price per use (credits) of the node that served it, `Result.charged()` what the
 hub charged for a relayed run. A 402 (`insufficient_credits`, `max_price_exceeded`) becomes a
 `PaymentRequiredException` when no other path (IPC, fallback) can serve the call. Current hubs issue direct tickets for your own
 devices only (free, no receipt). **Priced direct tickets** from older hubs come with a per-ticket `receiptKey`; the client signs every use (`X-Use-Receipt: <seq>.<Ed25519 signature over

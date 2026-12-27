@@ -75,17 +75,20 @@ final class DirectHttps implements DirectClient.NodeCaller {
         c.setRequestProperty("Authorization", "Ticket " + ticket);
         if (receipt != null) c.setRequestProperty(UseReceipts.HEADER, receipt);
         c.setRequestProperty("Accept", "application/json");
-        boolean ok = false;
+        boolean ok = false, sent = false;
         try {
             c.setRequestMethod("POST");
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "image/jpeg");
             c.setFixedLengthStreamingMode(jpeg.length);
             try (OutputStream out = c.getOutputStream()) { out.write(jpeg); }
+            sent = true;
             int status = c.getResponseCode();
             String body = HttpsTransport.read(c, status);  // reads to the end and closes: the connection goes back to the pool
             ok = status == 200;
             return Json.result(body, status, Path.DIRECT, base);
+        } catch (IOException e) {
+            throw sent ? OutcomeUnknownException.afterSend(base, e) : e;   // the node may have run (and billed) it
         } finally {
             if (!ok) c.disconnect();                         // errors close the connection anyway; drop it
         }

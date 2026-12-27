@@ -42,6 +42,19 @@ import java.util.Objects;
  * </pre>
  */
 public final class GatewayClient implements Closeable {
+    /**
+     * The hub's own limit on one relayed run, routing included: {@code timeouts.requestSec}, 60 s by default
+     * (docs/SERVER.md). After it the hub answers with an error and refunds; it cannot answer later than its
+     * {@code timeouts.writeSec} (95 s by default, below Cloudflare's 100 s).
+     */
+    public static final int HUB_REQUEST_TIMEOUT_MS = 60_000;
+    /**
+     * Read timeout of a relayed run (at least this, whatever {@link Builder#timeouts} says): longer than the hub's
+     * request limit with a margin that also covers its write limit, so the client always gets the hub's final answer
+     * instead of giving up while the hub is still running (and may charge) the request.
+     */
+    public static final int RELAY_READ_MS = HUB_REQUEST_TIMEOUT_MS + 40_000;
+
     private final Router router;
     private final ConnectivityManager cm;
     private final ConnectivityManager.NetworkCallback netCallback;
@@ -130,6 +143,7 @@ public final class GatewayClient implements Closeable {
         private boolean ipc = true;
         private final List<String> signerPins = new ArrayList<>();
         private int connectMs = 3_000, readMs = 30_000, directConnectMs = 300;
+        private long callDeadlineMs = Router.DEFAULT_CALL_DEADLINE_MS;
         private boolean direct = true;
         private String routing;
         private Double maxPrice;
@@ -191,7 +205,10 @@ public final class GatewayClient implements Closeable {
         /** Use the same-device gateway app (default true). */
         public Builder ipc(boolean enabled) { this.ipc = enabled; return this; }
 
-        /** Connect (and IPC bind) timeout and read (and IPC call) timeout. Defaults 3 s and 30 s. */
+        /**
+         * Connect (and IPC bind) timeout and read (IPC call, direct node) timeout. Defaults 3 s and 30 s. A relayed run
+         * waits at least {@link #RELAY_READ_MS} for the hub's answer, whatever {@code readMs} is.
+         */
         public Builder timeouts(int connectMs, int readMs) {
             if (connectMs <= 0 || readMs <= 0) throw new IllegalArgumentException("timeouts must be positive");
             this.connectMs = connectMs; this.readMs = readMs;
@@ -227,6 +244,17 @@ public final class GatewayClient implements Closeable {
             return this;
         }
 
+        /**
+         * Overall limit of one {@link GatewayClient#run} call (default 150 s): no remote attempt starts that could end
+         * after it; the fallback still runs. Must leave room for one relayed run (connect timeout plus
+         * {@link #RELAY_READ_MS}).
+         */
+        public Builder callDeadline(long ms) {
+            if (ms <= 0) throw new IllegalArgumentException("deadline must be positive");
+            this.callDeadlineMs = ms;
+            return this;
+        }
+
         /** Connect timeout per direct candidate (default 300 ms: a LAN node answers far sooner, a blocked one never). */
         public Builder directConnectTimeout(int ms) {
             if (ms <= 0) throw new IllegalArgumentException("timeout must be positive");
@@ -234,8 +262,10 @@ public final class GatewayClient implements Closeable {
             return this;
         }
 
-        /** @throws IllegalArgumentException for a bad URL, short token or unparsable certificate */
+        /** @throws IllegalArgumentException for a bad URL, short token, unparsable certificate or too short a deadline */
         public GatewayClient build() {
+            if (!lans.isEmpty() && callDeadlineMs < (long) connectMs + RELAY_READ_MS)
+                throw new IllegalArgumentException("callDeadline must be at least connect timeout + " + RELAY_READ_MS / 1000 + " s (one relayed run)");
             List<Transport> ts = new ArrayList<>();
             if (ipc) ts.add(new IpcTransport(ctx, new ArrayList<>(signerPins), connectMs, readMs));
             List<DirectClient.Hub> hubs = new ArrayList<>();
@@ -252,7 +282,7 @@ public final class GatewayClient implements Closeable {
             DirectClient dc = direct && !hubs.isEmpty()
                     ? new DirectClient(hubs, new DirectHttps(), HttpsTransport::jpeg, lan::get, System::currentTimeMillis, directConnectMs, readMs,
                     new DirectClient.Market(routing, maxPrice)) : null;
-            Router r = new Router(ts, dc, fallback, versions, System::currentTimeMillis, 30_000, 30_000, 5 * 60_000);
+            Router r = new Router(ts, dc, fallback, versions, System::currentTimeMillis, 30_000, 30_000, 5 * 60_000, callDeadlineMs);
             return new GatewayClient(r, ctx.getSystemService(ConnectivityManager.class), lan);
         }
     }

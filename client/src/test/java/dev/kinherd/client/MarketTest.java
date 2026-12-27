@@ -9,10 +9,8 @@ import static org.junit.Assert.fail;
 
 import org.junit.Test;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** Marketplace answers and errors on the relay, and the latency-aware direct / relay choice. */
@@ -40,22 +38,6 @@ public class MarketTest {
                 assertEquals(code.startsWith("insufficient"), ((PaymentRequiredException) e).insufficientCredits());
             }
         }
-    }
-
-    @Test public void duplicateRequestIsRetriedOnceWithANewId() throws Exception {
-        List<String> ids = new ArrayList<>();
-        AtomicInteger n = new AtomicInteger();
-        Result ok = HttpsTransport.withRequestId(id -> {
-            ids.add(id);
-            if (ids.size() == 1) throw new GatewayException("duplicate_request", 409, "seen");
-            return Json.result(ANSWER, 200, Path.RELAY, "h");
-        }, () -> "id-" + n.incrementAndGet());
-        assertEquals(List.of("id-1", "id-2"), ids);
-        assertEquals("tv", ok.servedBy());
-        try {
-            HttpsTransport.withRequestId(id -> { throw new GatewayException("duplicate_request", 409, "seen"); }, () -> "x");
-            fail();
-        } catch (GatewayException e) { assertEquals(409, e.status); }   // only once
     }
 
     @Test public void routerSurfacesPaymentErrorsOrUsesTheFallback() throws Exception {

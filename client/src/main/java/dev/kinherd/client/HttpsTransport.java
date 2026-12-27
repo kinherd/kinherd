@@ -30,6 +30,8 @@ final class HttpsTransport implements Transport {
     /** The hub's path indicator header (docs/SERVER.md, "Local only and the path indicator"). */
     static final String PATH_DETAIL_HEADER = "X-AIGW-Path-Detail";
     private static final Pattern MODEL_ID = Pattern.compile("[a-z0-9][a-z0-9._-]{0,63}");
+    /** What the hub accepts as {@code X-Request-ID} (server.go requestID: 8 to 64 of A-Z a-z 0-9 . _ -; anything else is replaced). */
+    static final Pattern REQUEST_ID = Pattern.compile("[A-Za-z0-9._-]{8,64}");
     private static final int MAX_ANSWER_BYTES = 4 * 1024 * 1024;
 
     private final String base, token;
@@ -72,6 +74,8 @@ final class HttpsTransport implements Transport {
     @Override public String label() { return base; }
 
     @Override public String unavailableReason() { return null; }
+
+    @Override public long maxAttemptMs() { return (long) connectMs + relayReadMs(readMs); }
 
     @Override public List<ModelInfo> models() throws IOException {
         HttpsURLConnection c = open("/v1/models");
@@ -116,30 +120,29 @@ final class HttpsTransport implements Transport {
     /** Marketplace preferences for relayed runs ({@code X-Routing}, {@code X-Max-Price}); null = the key's defaults. */
     void market(String routing, Double maxPrice) { this.routing = routing; this.maxPrice = maxPrice; }
 
-    /** One relayed attempt with a given request id. */
-    interface Attempt { Result run(String requestId) throws IOException; }
-
-    /**
-     * Runs {@code a} with a fresh {@code X-Request-ID}; a 409 {@code duplicate_request} (that id was already charged or is
-     * running) is retried once with a new id, since this call is a new request.
-     */
-    static Result withRequestId(Attempt a, java.util.function.Supplier<String> ids) throws IOException {
-        try {
-            return a.run(ids.get());
-        } catch (GatewayException e) {
-            if (e.status == 409 && "duplicate_request".equals(e.code)) return a.run(ids.get());
-            throw e;
-        }
-    }
+    /** Read timeout of a relayed run: {@link GatewayClient#RELAY_READ_MS} or more, whatever was configured. */
+    static int relayReadMs(int readMs) { return Math.max(readMs, GatewayClient.RELAY_READ_MS); }
 
     @Override public Result run(String modelId, Bitmap bitmap) throws IOException {
+        return run(modelId, bitmap, java.util.UUID.randomUUID().toString());
+    }
+
+    /**
+     * One relayed run with {@code requestId} as {@code X-Request-ID}. A 409 {@code duplicate_request} (that id was
+     * already charged or is still running) is never retried under a new id; like a missing answer after the body was
+     * sent, it ends as an {@link OutcomeUnknownException}.
+     */
+    @Override public Result run(String modelId, Bitmap bitmap, String requestId) throws IOException {
         if (modelId == null || !MODEL_ID.matcher(modelId).matches()) throw new IllegalArgumentException("bad model id: " + modelId);
+        if (requestId == null || !REQUEST_ID.matcher(requestId).matches()) throw new IllegalArgumentException("bad request id");
         byte[] body = jpeg(bitmap);
-        return withRequestId(id -> post(modelId, body, id), () -> java.util.UUID.randomUUID().toString());
+        return post(modelId, body, requestId);
     }
 
     private Result post(String modelId, byte[] body, String requestId) throws IOException {
         HttpsURLConnection c = open("/v1/models/" + modelId + "/run");
+        c.setReadTimeout(relayReadMs(readMs));   // longer than the hub's own request limit: its answer is final
+        boolean sent = false;
         try {
             c.setRequestMethod("POST");
             c.setDoOutput(true);
@@ -151,8 +154,11 @@ final class HttpsTransport implements Transport {
             if (mp != null) c.setRequestProperty("X-Max-Price", java.math.BigDecimal.valueOf(mp).toPlainString());
             c.setFixedLengthStreamingMode(body.length);
             try (OutputStream out = c.getOutputStream()) { out.write(body); }
+            sent = true;
             int status = c.getResponseCode();
             return Json.result(read(c, status), status, Path.RELAY, base).servedOn(c.getHeaderField(PATH_DETAIL_HEADER));
+        } catch (IOException e) {
+            throw sent ? OutcomeUnknownException.afterSend(base, e) : e;
         } finally {
             c.disconnect();
         }

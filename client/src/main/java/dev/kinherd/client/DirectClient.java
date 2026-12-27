@@ -26,8 +26,11 @@ import java.util.function.Supplier;
 /**
  * The direct LAN path (docs/DIRECT.md): asks the hub where to run a model ({@code POST /v1/route} with the client's
  * own LAN addresses), then tries the hub's {@code "direct"} candidates in order, each with a short connect timeout and
- * TLS pinned to the node's {@code certSha256}, presenting the candidate's ticket. The first answer wins; on any
- * failure the next candidate is tried, and when none works the caller ({@link Router}) moves on to the relay.
+ * TLS pinned to the node's {@code certSha256}, presenting the candidate's ticket. The first answer wins; on a
+ * failure before the node got the whole request, or on an error answer, the next candidate is tried, and when none
+ * works the caller ({@link Router}) moves on to the relay. When the request was sent but no usable answer came back
+ * (read timeout, dropped connection: {@link OutcomeUnknownException}) the node may have run and billed it, so nothing
+ * else is tried and the exception goes to the caller.
  *
  * <ul>
  *   <li><b>Ticket reuse:</b> a single-use ticket (no {@code "uses"}) means a fresh route for every call. A multi-use
@@ -227,6 +230,7 @@ final class DirectClient implements Router.DirectPath {
                     rethrowInterrupt(e);
                     reuse.remove(key, r);
                     attempts.add("direct " + c.node + " " + c.url + " (cached ticket): " + reason(e));
+                    if (e instanceof OutcomeUnknownException) throw e;   // it may have run: no other node, no relay
                 }
             }
         }
@@ -280,6 +284,7 @@ final class DirectClient implements Router.DirectPath {
             } catch (IOException e) {
                 rethrowInterrupt(e);
                 attempts.add("direct " + c.node + " " + c.url + ": " + reason(e));
+                if (e instanceof OutcomeUnknownException) throw e;       // it may have run: no other node, no relay
                 if (e instanceof GatewayException && ((GatewayException) e).status > 0) { spent.add(id); answered = true; }
             }
         }

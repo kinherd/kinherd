@@ -37,9 +37,15 @@ docker compose up -d --build
 curl -s localhost:8080/healthz                     # {"name":"home-hub","ok":true,…}
 ```
 
-The hub runs with host networking so it can see your LAN and announce itself to nodes (API and dashboard on
-port 8080, the TLS node endpoint on 8443). On Docker Desktop (macOS, Windows) turn on host networking in its settings
-(*Resources → Network*), or follow the comment in `docker-compose.yml` to publish the ports instead.
+The hub runs with host networking so it can see your LAN and announce itself to nodes (the TLS node endpoint on
+8443). The API and dashboard (plain http, port 8080) listen on `127.0.0.1` only. To use them from other machines,
+put a TLS reverse proxy in front (set `AIGW_TRUSTED_PROXIES=127.0.0.1` in `.env` for a proxy on the same machine;
+[SERVER.md](SERVER.md) "Reverse proxy"), or, on a trusted home LAN only, set `AIGW_LISTEN=:8080` in `.env` (the
+marked line in `docker-compose.yml`). For a server on the internet use [deploy/](../deploy/README.md) instead. The
+container runs read-only, without extra privileges, with memory, CPU and process limits and restarts by itself.
+Every line of `.env` is passed to the hub, so any setting from SERVER.md's configuration reference can go there.
+On Docker Desktop (macOS, Windows) turn on host networking in its settings (*Resources → Network*), or follow the
+comment in `docker-compose.yml` to publish the ports instead.
 
 `kinherd keygen` prints your key's **keyId** (16 hex characters, e.g. `5fc1404cb1ab66a5`). Note it: nodes trust
 exactly the publisher keys you name when you pair them. `~/.aigw/publisher.key` is the secret half; keep it out of
@@ -134,7 +140,8 @@ curl -s -X POST -H "Authorization: Bearer $AIGW_ADMIN_KEY" $AIGW_HUB/v1/admin/de
 ```
 
 If pairing stops with `--hub https://<hub> is required`, that node build predates LAN discovery: run the installer
-again with `--hub http://<hub-address>:8080`. Without systemd (containers, some minimal systems) the installer says
+again with `--hub http://<hub-address>:8080` (this needs the API reachable from the node: `AIGW_LISTEN=:8080`
+or a reverse proxy, see step 1). Without systemd (containers, some minimal systems) the installer says
 so; start the node with `kinherd-node run` under whatever supervises processes there. Uninstall with
 `curl -fsSL …/install.sh | sh -s -- --uninstall` (stops the node, removes the binary, runtime, token, models and
 the unit; reject the node on the dashboard afterwards).

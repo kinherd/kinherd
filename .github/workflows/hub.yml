@@ -18,6 +18,8 @@ on:
       - app/src/main/java/dev/kinherd/app/sealing/Sealing.java
       - node-linux/internal/sealing/**
       - node-linux/internal/trust/testdata/**
+      - deploy/docker-compose*.yml # internal/config compares them with the settings the hub reads
+      - deploy/.env.example
       - scripts/race-shard.sh
       - .github/actions/setup-go-warm/**
       - .github/workflows/hub.yml

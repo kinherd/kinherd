@@ -10,7 +10,7 @@ describe('hub config table', () => {
     const doc = readFileSync(join(process.cwd(), 'src/content/docs/docs/getting-started/hub.mdx'), 'utf8');
     const row = doc.split('\n').find((l) => l.startsWith('| `AIGW_TRUST_DEV_KEY`'));
     expect(row).toBeDefined();
-    expect(row!.split('|')[2].trim()).toBe('`false`');
+    expect((row ?? '').split('|')[2]?.trim()).toBe('`false`');
     const code = readFileSync(join(process.cwd(), '../server/internal/config/config.go'), 'utf8');
     expect(code).toMatch(/DevKey\s+bool.*default off/);
   });

@@ -171,7 +171,7 @@ the full output. A sensor for a model without labels (an embedding) has the stat
 
 | Link | How |
 |---|---|
-| Bridge → hub | `Authorization: Bearer <client key>` read from `hub.keyFile` (env `AIGW_BRIDGE_HUB_KEY_FILE`), never from the YAML itself, never logged. HTTPS with the system trust store (the hub has a public certificate), or `hub.caFile` for a private CA. Redirects are not followed (the key would travel with them). |
+| Bridge → hub | `Authorization: Bearer <client key>` read from `hub.keyFile` (env `AIGW_BRIDGE_HUB_KEY_FILE`), never from the YAML itself, never logged. HTTPS with the system trust store (the hub has a public certificate), or `hub.caFile` for a private CA. Redirects are not followed (the key would travel with them). An `http://` URL is refused unless the host is loopback or `hub.allowPlainHTTP: true` is set; `mqtt.caFile`/`certFile`/`keyFile` with `mqtt://` or `ws://` are refused too (they would be ignored and the password sent in cleartext). |
 | Own nodes only | `hub.ownNodesOnly: true` (default) sends `X-Max-Price: 0` on every run. Market listings cost at least `market.minPrice` (> 0) while the key owner's own nodes are free, so a 0 ceiling means only the owner's devices ever serve the bridge — and camera snapshots never reach a stranger's node, even if the market is switched on later. |
 | Key scope | Create the key with `scopes` = exactly the models the bridge uses, a `ratePerMinute` and a `dailyQuota` ([SERVER.md](SERVER.md#keys)). A leaked bridge key can then run those models at that rate, nothing else. |
 | Bridge → broker | MQTT v5. `mqtt://` on the Docker network, or `mqtts://` / `wss://` with TLS ≥ 1.2, system roots or `mqtt.caFile`, optional client certificate (`certFile`/`keyFile`). Username plus `passwordFile` (env `AIGW_BRIDGE_MQTT_PASSWORD_FILE`). Give the bridge its own broker user with an ACL: subscribe `aigw/request/+`, `frigate/events`, `homeassistant/status`; publish `aigw/#` and `homeassistant/+/aigw/#`. |
@@ -269,6 +269,7 @@ all problems are reported at once. Annotated example with every default:
 | `hub.caFile` | system roots | private CA for the hub |
 | `hub.ownNodesOnly` | `true` | `X-Max-Price: 0` |
 | `hub.timeoutSec` / `hub.retries` | 30 / 2 | per attempt / extra attempts |
+| `hub.allowPlainHTTP` | false | allow an `http://` hub URL on a host that is not loopback (a trusted Docker network); otherwise refused, since the key would travel in cleartext |
 | `mqtt.url` | — | `mqtt://`, `mqtts://`, `ws://`, `wss://` |
 | `mqtt.clientId` | `kinherd-mqtt-bridge` | must be unique on the broker |
 | `mqtt.username`, `mqtt.passwordFile` | none | broker credentials (env `AIGW_BRIDGE_MQTT_PASSWORD_FILE`) |
@@ -355,7 +356,7 @@ scopes `clip-l14-336` and `efficientnet-lite4-int8`, revoked afterwards). Result
   not in `models`: all as specified. `clip-l14-336` ran on the phone (1.5–17 s; the first call loads the model).
 - Frigate `new` + `update` of one event → one snapshot fetch (`crop=1`), one run; `efficientnet-lite4-int8` with
   the TV asleep → `model_not_found` error event → the error automation fired.
-- Hub over its LAN address (`http://<LAN>:<port>`) and over `https://<public host>` both worked from the bridge.
+- Hub over its LAN address (`http://<LAN>:<port>`) and over `https://<public host>` both worked from the bridge (an `http://` LAN URL now needs `hub.allowPlainHTTP: true`).
 - Bridge stop → entities `unavailable` (Last Will / `offline`); restart → `online`, re-announced.
 
 Bugs found and fixed: HA's recorder refused the sensor attributes of an embedding model (> 16 KB) and the sensor

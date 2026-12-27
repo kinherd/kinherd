@@ -151,3 +151,31 @@ func TestExampleConfigParses(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TLS files with a cleartext broker scheme, or a cleartext hub URL to a remote host, are refused: the broker
+// password or the hub key would cross the network unencrypted.
+func TestConfigRefusesCleartextWithSecrets(t *testing.T) {
+	kf := keyFile(t)
+	for name, tc := range map[string]struct{ yaml, want string }{
+		"caFile with mqtt://": {"hub: {url: https://h, keyFile: " + kf + "}\nmqtt: {url: 'mqtt://b:8883', caFile: /ca.pem}", "use mqtts:// or wss://"},
+		"certFile with ws://": {"hub: {url: https://h, keyFile: " + kf + "}\nmqtt: {url: 'ws://b', certFile: /c, keyFile: /k}", "use mqtts:// or wss://"},
+		"http hub, remote":    {"hub: {url: 'http://hub.example', keyFile: " + kf + "}\nmqtt: {url: mqtt://b}", "hub.allowPlainHTTP"},
+		"http hub, LAN name":  {"hub: {url: 'http://hub:8080', keyFile: " + kf + "}\nmqtt: {url: mqtt://b}", "use https://"},
+	} {
+		_, err := ParseConfig([]byte(tc.yaml))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err %v, want %q", name, err, tc.want)
+		}
+	}
+	for name, y := range map[string]string{
+		"http loopback":     "hub: {url: 'http://127.0.0.1:8080', keyFile: " + kf + "}\nmqtt: {url: mqtt://b}",
+		"http localhost":    "hub: {url: 'http://localhost:8080', keyFile: " + kf + "}\nmqtt: {url: mqtt://b}",
+		"http ::1":          "hub: {url: 'http://[::1]:8080', keyFile: " + kf + "}\nmqtt: {url: mqtt://b}",
+		"http allowed":      "hub: {url: 'http://hub:8080', keyFile: " + kf + ", allowPlainHTTP: true}\nmqtt: {url: mqtt://b}",
+		"mqtts with caFile": "hub: {url: https://h, keyFile: " + kf + "}\nmqtt: {url: 'mqtts://b:8883', caFile: /ca.pem}",
+	} {
+		if _, err := ParseConfig([]byte(y)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

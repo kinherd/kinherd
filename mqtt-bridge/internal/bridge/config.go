@@ -41,6 +41,9 @@ type HubConfig struct {
 	OwnNodesOnly *bool  `yaml:"ownNodesOnly"` // default true: X-Max-Price: 0, so only the key owner's (free) nodes serve
 	TimeoutSec   int    `yaml:"timeoutSec"`   // per attempt (default 30)
 	Retries      *int   `yaml:"retries"`      // extra attempts on 429/502/503/504/network errors (default 2)
+	// AllowPlainHTTP permits an http:// hub URL on a host that is not loopback (the key then crosses the
+	// network in cleartext: only for a trusted network such as a Docker network). Default false.
+	AllowPlainHTTP bool `yaml:"allowPlainHTTP"`
 
 	key string
 }
@@ -224,6 +227,8 @@ func (c *Config) validate() error {
 		bad("hub.url: an http(s) URL is required")
 	} else if u.User != nil {
 		bad("hub.url: no credentials in the URL (the key goes in hub.keyFile)")
+	} else if u.Scheme == "http" && !c.Hub.AllowPlainHTTP && !loopback(u.Hostname()) {
+		bad("hub.url: http:// would send the client key in cleartext; use https://, a loopback address, or set hub.allowPlainHTTP: true for a trusted network")
 	} else {
 		c.Hub.URL = strings.TrimRight(c.Hub.URL, "/")
 	}
@@ -247,7 +252,11 @@ func (c *Config) validate() error {
 		bad("mqtt.url: no credentials in the URL (use mqtt.username and mqtt.passwordFile)")
 	} else {
 		switch u.Scheme {
-		case "mqtt", "tcp", "mqtts", "ssl", "tls", "ws", "wss":
+		case "mqtts", "ssl", "tls", "wss":
+		case "mqtt", "tcp", "ws":
+			if c.MQTT.CAFile != "" || c.MQTT.CertFile != "" || c.MQTT.KeyFile != "" {
+				bad("mqtt.caFile/certFile/keyFile are set but mqtt.url is %s:// (no TLS, the password would go in cleartext): use mqtts:// or wss://, or remove the TLS files", u.Scheme)
+			}
 		default:
 			bad("mqtt.url: scheme %q not supported", u.Scheme)
 		}
@@ -359,6 +368,15 @@ func (c *Config) validate() error {
 		bad("logLevel: debug, info, warn or error")
 	}
 	return errors.Join(errs...)
+}
+
+// loopback reports whether host is localhost or a loopback IP.
+func loopback(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func topicSegmentsOK(t string) bool {

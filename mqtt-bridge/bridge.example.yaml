@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # kinherd-mqtt-bridge configuration (docs/MQTT-BRIDGE.md). Unknown keys are rejected; `-check` validates.
 hub:
-  url: https://ai.example.com           # the hub's public URL (or http://hub:8080 on the same Docker network)
+  url: https://ai.example.com           # the hub's public URL (or http://hub:8080 on the same Docker network,
+  # allowPlainHTTP: true                 #   which needs this: http:// to a non-loopback host sends the key in cleartext)
   keyFile: /run/secrets/aigw/hub.key     # client key, scoped to the models below (env AIGW_BRIDGE_HUB_KEY_FILE)
   # caFile: /run/secrets/aigw/hub-ca.pem # only for a hub with a private CA / self-signed certificate
   ownNodesOnly: true                     # X-Max-Price: 0 → only your own (free) nodes; never the market

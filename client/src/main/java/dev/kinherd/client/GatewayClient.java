@@ -205,7 +205,7 @@ public final class GatewayClient implements Closeable {
         public Builder direct(boolean enabled) { this.direct = enabled; return this; }
 
         /**
-         * Marketplace preference for the hub's choice of node (docs/MARKETPLACE.md): {@code "cheapest"},
+         * Marketplace preference for the hub's choice of node: {@code "cheapest"},
          * {@code "fastest"} or {@code "balanced"}. Sent as {@code preference} on {@code /v1/route} and {@code X-Routing}
          * on relayed runs. Default: the key's own setting.
          */

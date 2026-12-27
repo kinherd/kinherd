@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Measured numbers used in marketing copy. Every number here comes from docs/CONCEPT.md, the README or the
+ * Measured numbers used in marketing copy. Every number here comes from the README or the
  * registry seed (server/seed/registry.json), measured on the owner's own devices in November 2026. Do not add a
  * number that has not been measured.
  */

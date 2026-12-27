@@ -717,7 +717,7 @@ func TestMarketVisibilityOfNodesAndModels(t *testing.T) {
 
 // The device class of a suggestion comes from the live backend, else the registry result's backend for that
 // device, else the device's accelerators: the TV's NNAPI NPU and the phone's GPU are not priced as CPUs while
-// their models are unloaded (no live backend), and the suggestions match the docs/MARKETPLACE.md examples.
+// their models are unloaded (no live backend), and the suggestions match the documented examples.
 func TestListingsDeviceClass(t *testing.T) {
 	e := newMarketEnv(t, nil)
 	tvDev := protocol.Device{Manufacturer: "TCL", Model: "Smart TV Pro", SoC: "Mediatek MT9689", Accelerators: []string{"npu", "cpu"}}

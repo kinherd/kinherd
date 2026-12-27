@@ -212,7 +212,7 @@ var addedColumns = []struct{ table, column, def string }{
 	{"account_sessions", "reauth_at", "INTEGER NOT NULL DEFAULT 0"},
 	{"keys", "routing", "TEXT NOT NULL DEFAULT 'balanced'"},
 	{"keys", "max_price", "INTEGER"},
-	// Key reach (docs/MARKETPLACE.md): every existing key is limited to its owner's own nodes.
+	// Key reach: every existing key is limited to its owner's own nodes.
 	{"keys", "reach", "TEXT NOT NULL DEFAULT 'own'"},
 	// Local only (docs/SERVER.md): existing keys keep every path (off).
 	{"keys", "local", "INTEGER NOT NULL DEFAULT 0"},

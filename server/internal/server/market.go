@@ -30,7 +30,7 @@ import (
 	"kinherd.dev/hub/server/ticket"
 )
 
-// The credits marketplace (docs/MARKETPLACE.md): which listings a buyer may use and at what price, reserving and
+// The credits marketplace: which listings a buyer may use and at what price, reserving and
 // settling credits around relayed runs, and the owner-scoped API.
 
 // ScopeListingsWrite lets a client key change its owner's listings.

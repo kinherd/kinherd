@@ -3,7 +3,7 @@
 package dev.kinherd.client;
 
 /**
- * The hub refused to run the model for money (HTTP 402, docs/MARKETPLACE.md): {@link #INSUFFICIENT_CREDITS} (the
+ * The hub refused to run the model for money (HTTP 402): {@link #INSUFFICIENT_CREDITS} (the
  * wallet cannot cover any eligible listing) or {@link #MAX_PRICE_EXCEEDED} (every listing costs more than
  * {@code maxPrice}). Thrown by {@link GatewayClient#run} when no other path (IPC, fallback) could serve the call.
  */

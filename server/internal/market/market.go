@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package market holds the marketplace's pure logic (docs/MARKETPLACE.md): the suggested price of a listing and
+// Package market holds the marketplace's pure logic: the suggested price of a listing and
 // the order in which a buyer's routing preference tries the eligible listings.
 package market
 

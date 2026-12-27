@@ -40,7 +40,7 @@ type Key struct {
 	CreatedAt  time.Time  `json:"createdAt"`
 	LastUsedAt *time.Time `json:"lastUsedAt"`
 	RevokedAt  *time.Time `json:"revokedAt"`
-	// Marketplace (docs/MARKETPLACE.md): the owner the key belongs to, and a client key's default buyer controls.
+	// Marketplace: the owner the key belongs to, and a client key's default buyer controls.
 	Owner    int64          `json:"owner"`
 	Routing  string         `json:"routing"`
 	MaxPrice *credits.Micro `json:"maxPrice"` // nil = no limit

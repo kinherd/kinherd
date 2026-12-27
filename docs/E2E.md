@@ -2,8 +2,7 @@
 
 A client can **seal** a job to the node that will run it, so the hub, any reverse proxy or CDN in front of it and anyone on a
 plain-HTTP hop relay only ciphertext. Only the node app opens it; its answer is sealed back to a one-time key
-that only this request's client holds. This is roadmap item 7 and the design of
-MARKETPLACE-PRIVACY.md §4, made concrete. It matters most for **trusted groups**
+that only this request's client holds. This is roadmap item 7, made concrete. It matters most for **trusted groups**
 ([GROUPS.md](GROUPS.md)): a family member's job runs on someone else's device through a hub neither of them may
 want to trust with the content.
 
@@ -36,7 +35,7 @@ trust_on_first_use=False)`. The Java client library has the primitives (`Sealing
   crypto extensions; ChaCha20 is fast and constant-time in plain software, AES-GCM without hardware support is
   slow or leaks through cache timing. It is in Go's `crypto/hpke`, in Android's Conscrypt (API 28+,
   `ChaCha20/Poly1305/NoPadding`) and the JDK (`ChaCha20-Poly1305`, 11+), and in `cryptography`.
-- **Base mode** (no PSK, no sender auth): the client is anonymous to the node by design (MARKETPLACE-PRIVACY.md §2),
+- **Base mode** (no PSK, no sender auth): the client is anonymous to the node by design,
   so there is nothing to authenticate the sender with; the hub authenticates the client's key as today.
 - **No suite negotiation.** The envelope version fixes the suite. A new suite is a new version, never a field.
 
@@ -52,7 +51,7 @@ key schedule (~100 lines each) on audited primitives and are checked against the
 | **Response key** | the client | one request | X25519, fresh per request, carried *inside* the sealed request |
 | HPKE ephemeral keys | the sender | one message | discarded after sealing |
 
-A software job key is acceptable (MARKETPLACE-PRIVACY.md §4): a device that can extract it can read the plaintext
+A software job key is acceptable: a device that can extract it can read the plaintext
 in memory anyway. What clients pin is the **device key**, which outlives job-key rotation.
 
 ### Job key bundle
@@ -346,8 +345,7 @@ hub's own (`rate_limited`, `quota_exceeded`, `busy`, `timeout`, `unavailable`, `
 - A changed device key (reinstall, factory reset, a hub routing to a different device) means the pin fails:
   clients **refuse** (`job_key_mismatch`) and say so; they never re-pin silently.
 
-The hub decides which node a client talks to; pinning is what makes "the right node" checkable (MARKETPLACE-PRIVACY.md
-§4 *Limits*, §12).
+The hub decides which node a client talks to; pinning is what makes "the right node" checkable.
 
 ## 6. Wire flow
 
@@ -406,8 +404,7 @@ carries that hash.
 
 A sealed request for a model whose nodes advertise no job key gets 409 `job_key_unknown`; the hub never forwards a
 sealed body to a node that did not advertise the kid. Unsealed requests keep working everywhere: sealing is opt-in
-per request. A later hub setting (`sealingRequired`, default true for cross-owner listings, MARKETPLACE-PRIVACY.md
-§10) will refuse unsealed jobs to other owners' nodes with 412 `sealing_required`.
+per request. A later hub setting (`sealingRequired`, default true for cross-owner listings) will refuse unsealed jobs to other owners' nodes with 412 `sealing_required`.
 
 ## 7. Error codes
 
@@ -456,8 +453,8 @@ not verify; a wrong pin is refused; no pin is refused unless TOFU is requested e
 
 The hooks exist, nothing verifies them yet:
 - Android generates the device key in the Keystore with an attestation challenge (the key id), and can add the
-  chain as `device.attestation`. The hub will verify it against Google's roots and record `integrity`
-  (MARKETPLACE-PRIVACY.md §5); clients will verify it themselves instead of trusting the hub's verdict.
+  chain as `device.attestation`. The hub will verify it against Google's roots and record `integrity`;
+  clients will verify it themselves instead of trusting the hub's verdict.
 - Linux nodes have no attestation: their device key is trusted because their owner is (pinning).
 - Until then the bundle proves only "the holder of this device key", and pinning is the only defence against a hub
   that routes to a node of its choosing.

@@ -46,7 +46,7 @@ import java.util.function.Supplier;
  *       everything.</li>
  *   <li>No Wi-Fi / Ethernet address (mobile data): direct is not tried at all.</li>
  * </ul>
- * <b>Priced tickets</b> (marketplace, docs/MARKETPLACE.md) come with a {@code "receiptKey"}: every call then carries
+ * <b>Priced tickets</b> (marketplace) come with a {@code "receiptKey"}: every call then carries
  * {@code X-Use-Receipt} for its use number ({@link UseReceipts}); the key stays in memory with the cached ticket only.
  * Concurrent calls on one cached priced ticket claim consecutive seqs; if they reach the node out of order, the later
  * one is refused, the ticket is dropped and the next call fetches a new route.

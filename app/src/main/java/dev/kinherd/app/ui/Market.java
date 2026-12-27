@@ -14,7 +14,7 @@ import java.util.Map;
 
 /**
  * This node's marketplace listings and today's sales, as read from the hub with the node key
- * ({@code GET /v1/listings}, {@code GET /v1/earnings?days=1}; docs/MARKETPLACE.md "API"): pure parsing, the
+ * ({@code GET /v1/listings}, {@code GET /v1/earnings?days=1}): pure parsing, the
  * per-model card model and credit formatting, so all of it is unit tested. Credit amounts are kept as integer
  * micro-credits (1 credit = 1 000 000), like the hub.
  */

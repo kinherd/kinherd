@@ -69,7 +69,7 @@ Authorization: Bearer <client key>
   client's own interface addresses, up to 16), `client.subnets` (optional, up to 16 prefixes, IPv4 /16 or
   longer and IPv6 /48 or longer, else 400; accepted for diagnostics but never used to select a node).
 - `preference` (`cheapest` | `fastest` | `balanced`) and `maxPrice` (credits per request) are optional per-call
-  overrides of the key's marketplace defaults (MARKETPLACE.md); `X-Max-Price` works too.
+  overrides of the key's marketplace defaults; `X-Max-Price` works too.
 - Client keys only (admin and node keys: 403). The key's rate limit and daily quota apply as to any request
   (429 `rate_limited` / `quota_exceeded`): **the route call is one request, and every use of a ticket that the
   node reports is one more.** Tickets are **multi-use**: each is good for up to `uses` requests within its 60 s
@@ -206,7 +206,7 @@ base64url is RFC 4648 §5 **without padding**. Tokens are at most 2048 character
 | `iat` | int | issued at, unix seconds |
 | `exp` | int | expires, unix seconds (`iat + 60`) |
 | `uses` | int, optional | requests the ticket is good for (1–10000 accepted by nodes; the hub issues at most `direct.ticketUses` ≤ 1000). Absent = 1 |
-| `price` | int, optional | agreed price per use in micro-credits (credits × 10⁶) when the buyer pays a market listing (MARKETPLACE.md) |
+| `price` | int, optional | agreed price per use in micro-credits (credits × 10⁶) when the buyer pays a market listing |
 | `listing` | int, optional | the listing id that price comes from |
 | `otherOwner` | bool, optional | the client key belongs to another owner than the node; such a ticket follows the revocation max-age rule ([REVOCATION.md](REVOCATION.md)). The hub issues tickets for the caller's own devices only, so it is false today |
 | `rpk` | string, optional | receipt public key: standard base64 of a raw 32-byte Ed25519 key (priced tickets). When present, every use needs an `X-Use-Receipt` signed by it (§5) |
@@ -325,13 +325,13 @@ whatever is left before closing):
   request in the key's rate window and daily quota (and adds to `requests` in the usage table, so it survives a
   restart; reservations themselves live in memory and are dropped by a restart). The usage page shows relay requests (requests − routes − direct),
   tickets and direct uses apart.
-- **Credits** (priced tickets, MARKETPLACE.md; this hub issues none, but it still settles the ones an older hub
+- **Credits** (priced tickets; this hub issues none, but it still settles the ones an older hub
   issued before an upgrade, and nodes keep the receipt checks below): issuing reserves `uses × price`; each reported
   use **with a valid receipt** and a 2xx status captures the agreed price (plus any per-second price for its `ms`, never more than the
   ticket's `price`), a failed use captures nothing, and what is left is refunded once every use was reported or
   when the hold expires (`exp` + `market.holdGraceSeconds`, default 120 s; swept at hub start and every 30 s). A use
   reported after that is still recorded and counted, and is charged afresh from the buyer's wallet only if its
-  receipt verifies, it succeeded and the wallet covers it (MARKETPLACE.md, *Guarantees*).
+  receipt verifies, it succeeded and the wallet covers it.
 
 ### Receipts
 

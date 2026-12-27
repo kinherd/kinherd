@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * The hub's public market summary, `GET {hub}/public/v1/market` (docs/MARKETPLACE.md).
+ * The hub's public market summary, `GET {hub}/public/v1/market`.
  *
  * While the cross-owner marketplace is off (AIGW_MARKETPLACE=off, the default) the hub answers
  * `403 {"error":{"code":"market_disabled",...}}`. That is a state, not an error: the site shows "not open yet".

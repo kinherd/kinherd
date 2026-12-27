@@ -54,7 +54,7 @@ type Payload struct {
 	Exp   int64  `json:"exp"`   // expires, unix seconds (iat + 60)
 	// Optional (absent in single-use, unpriced tickets; verifiers ignore fields they do not know):
 	Uses    int    `json:"uses,omitempty"`    // requests the ticket is good for within its lifetime (absent = 1)
-	Price   int64  `json:"price,omitempty"`   // agreed price per use in micro-credits (docs/MARKETPLACE.md)
+	Price   int64  `json:"price,omitempty"`   // agreed price per use in micro-credits
 	Listing int64  `json:"listing,omitempty"` // the marketplace listing the price comes from
 	Rpk     string `json:"rpk,omitempty"`     // receipt public key (base64 Ed25519): every use needs a receipt signed by it
 	// OtherOwner: the client key belongs to another owner than the node (a group share or the market). A node whose

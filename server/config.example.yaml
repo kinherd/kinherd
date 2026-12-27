@@ -78,7 +78,7 @@ direct:                        # direct connections: POST /v1/route issues ticke
   maxNodes: 3                  # direct nodes per route answer (1-16)                            AIGW_DIRECT_MAX_NODES
   allowCrossSite: false        # also offer subnet matches from another public IP (e.g. VPN)    AIGW_DIRECT_ALLOW_CROSS_SITE
   ticketUses: 100              # requests one ticket is good for within 60 s (1-1000)            AIGW_DIRECT_TICKET_USES
-market:                        # credits marketplace (docs/MARKETPLACE.md); prices in credits per request, 6 decimals
+market:                        # credits marketplace; prices in credits per request, 6 decimals
   enabled: false               # off (default): own nodes only, market endpoints 403 market_disabled   AIGW_MARKETPLACE=on|off
   feePercent: 15               # platform fee on every sale (PUT /v1/admin/market overrides)    AIGW_MARKET_FEE_PERCENT
   minPrice: 0.0001             # platform floor for market listings                             AIGW_MARKET_MIN_PRICE

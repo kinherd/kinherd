@@ -261,7 +261,7 @@ func (s *Server) catalogue(installed []protocol.Model, owner int64) []estimate.M
 	return out
 }
 
-// estimatePrice prices a model with the marketplace's suggestion code (docs/MARKETPLACE.md): the predicted latency
+// estimatePrice prices a model with the marketplace's suggestion code: the predicted latency
 // and device class, and the other listings of the model.
 func (s *Server) estimatePrice(node string) func(model, class string, p50 float64, source string) *market.Suggestion {
 	mkt, _ := s.st.MarketListings()

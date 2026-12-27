@@ -153,7 +153,7 @@ func TestHostedTruncatesStoredIPs(t *testing.T) {
 	}
 }
 
-// The canary of docs/MARKETPLACE-PRIVACY.md §3 in hosted mode: a plaintext body with a unique marker is refused
+// The canary in hosted mode: a plaintext body with a unique marker is refused
 // and the marker is in no table and no file of the hub's data directory.
 func TestHostedCanary(t *testing.T) {
 	e := hostedEnv(t)

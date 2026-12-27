@@ -41,7 +41,7 @@ func TestClassOf(t *testing.T) {
 	}
 }
 
-// The worked examples of docs/MARKETPLACE.md with the default config.
+// The worked examples with the default config.
 func TestSuggestDocExamples(t *testing.T) {
 	cfg := config.Default().Market
 	// TV NPU, EfficientNet-Lite4 at 22 ms: 0.022 s × 0.01 × 0.6 = 0.000132 compute; 2 W × 0.022 s = 0.044 J

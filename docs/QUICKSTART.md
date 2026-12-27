@@ -16,7 +16,7 @@ What is real today, so you are not surprised later:
 | OpenAI-compatible API (`/openai/v1`) | `GET /models`, `POST /embeddings` (image and text embedding models), `POST /chat/completions` | more endpoints as nodes gain model types |
 | Chat (`/chat/completions`) | chat models on your own nodes: a Linux or macOS node runs llama.cpp's `llama-server` for a GGUF model ([LLM.md](LLM.md)); streaming, inline images for vision models, token usage. Optional pass-through to a cloud provider you configure (`openai.providers`) | chat on Android nodes |
 | Native API (`/v1/models/{id}/run`) | every model a node runs: classification, embeddings | |
-| Marketplace | **off** and frozen; your keys only reach your own nodes | opt-in, after its privacy design (MARKETPLACE-PRIVACY.md) |
+| Marketplace | **off** and frozen; your keys only reach your own nodes | opt-in, once its privacy design is done |
 | Android APK | from GitHub Releases (no Play Store) | |
 
 You need: Docker with Compose, `curl`, `openssl`, and the small `kinherd` admin CLI: download `aigw-<os>-<arch>` from

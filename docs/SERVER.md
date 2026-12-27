@@ -205,7 +205,7 @@ cannot be used to test guessed keys without the pepper.
 | `ratePerMinute` | sliding one-minute window; 0 = `defaultRatePerMinute` (120) |
 | `dailyQuota` | requests per UTC day, 0 = unlimited; counted from the usage table, so it survives restarts |
 | `enabled`, `createdAt`, `lastUsedAt`, `revokedAt` | |
-| `owner` | the owner (account) the key belongs to; default 1 ("home", the operator). Keys from before owners were moved to owner 1 (MARKETPLACE.md) |
+| `owner` | the owner (account) the key belongs to; default 1 ("home", the operator). Keys from before owners were moved to owner 1 |
 | `routing`, `maxPrice` | client keys: default buyer controls on the credits market (`balanced`, no limit); change with `PATCH /v1/admin/keys/{id}` |
 | `local` | `true` = **local only**: served only on a path that never leaves the owner's LAN, refused with 409 `not_local` otherwise (default `false`; set at creation or with `PATCH /v1/admin/keys/{id}` `{"local":true}`, or the dashboard's *Local only* box) ([Local only and the path indicator](#local-only-and-the-path-indicator)) |
 | `maxBudget`, `budgetPeriod`, `tpmLimit`, `team` | optional spend cap (credits, per `none`/`daily`/`weekly`/`monthly` UTC window), tokens per minute and team; shown as `limits`, changed with `PUT /v1/admin/keys/{id}/limits` ([Budgets, teams and alerts](#budgets-teams-and-alerts)) |
@@ -316,7 +316,7 @@ All endpoints need `Authorization: Bearer <key>` (on `/anthropic/v1` also `x-api
 page, and `/public/v1/*`. Errors always use the phone hub's schema `{"error":{"code","message"}}` (README, *API*).
 New codes: `429 quota_exceeded` (daily quota), and for the credits market `402 insufficient_credits`,
 `402 max_price_exceeded`, `409 duplicate_request` and `403 market_disabled` (a marketplace-only endpoint while
-`market.enabled` is off; a policy refusal like `forbidden`, not worth retrying) (MARKETPLACE.md),
+`market.enabled` is off; a policy refusal like `forbidden`, not worth retrying),
 and `409 not_local` (a local-only key on a path that is not local; [Local only](#local-only-and-the-path-indicator)). On `/openai/v1` the error object also carries OpenAI's
 `"type"`; on `/anthropic/v1` errors use Anthropic's shape ([Anthropic Messages API compatibility](#anthropic-messages-api-compatibility-anthropic)).
 
@@ -468,7 +468,7 @@ Pending (unapproved) node keys may only connect; everything else answers 403 `no
 
 ### Credits marketplace
 
-Details, pricing formula and examples: MARKETPLACE.md. **Off by default and frozen**
+**Off by default and frozen**
 (`market.enabled` / `AIGW_MARKETPLACE`): while off, keys only reach their own owner's nodes and
 `/public/v1/market` and `/v1/earnings` answer 403 `market_disabled`. With it on, a key also needs
 `"reach": "market"` (default `own`) to use other owners' listings. With `market.priceTable` on as well (credits
@@ -647,7 +647,7 @@ and `aigateway_tokens_total{node,kind}` (tokens nodes reported, `input` | `outpu
 
 ## Budgets, teams and alerts
 
-LiteLLM-style spend control on top of the credits marketplace (MARKETPLACE.md). Everything is
+LiteLLM-style spend control on top of the credits marketplace. Everything is
 optional: a key without limits behaves exactly as before.
 
 **Per-key spend cap.** `maxBudget` (credits) and `budgetPeriod` (`none` | `daily` | `weekly` | `monthly`) on a key.
@@ -1003,8 +1003,8 @@ are verified against the seed keys whatever this setting says.
 | `direct.maxNodes` | `AIGW_DIRECT_MAX_NODES` | `3` | direct nodes per route answer (1–16) |
 | `direct.allowCrossSite` | `AIGW_DIRECT_ALLOW_CROSS_SITE` | `false` | offer subnet matches to clients whose public IP differs from the node's |
 | `direct.ticketUses` | `AIGW_DIRECT_TICKET_USES` | `100` | requests one ticket is good for within its 60 s (1–1000; lowered per ticket to the key's rate/quota headroom) |
-| `market.enabled` | `AIGW_MARKETPLACE` (`on` \| `off`) | `false` (off) | cross-owner marketplace (MARKETPLACE.md). Off: relay, `/v1/route` (relay and direct candidates) and the OpenAI-compatible API only ever use nodes of the calling key's owner; `/public/v1/market` and `/v1/earnings` answer 403 `market_disabled`; own listings stay readable and editable but are not offered. On: keys with `reach: market` (per key, default `own`) may also use other owners' enabled market listings. The admin key is never limited. Credits and the ledger are kept either way |
-| `market.feePercent` | `AIGW_MARKET_FEE_PERCENT` | `15` | platform fee on every sale (MARKETPLACE.md); the admin can change it at runtime (`PUT /v1/admin/market`), which wins |
+| `market.enabled` | `AIGW_MARKETPLACE` (`on` \| `off`) | `false` (off) | cross-owner marketplace. Off: relay, `/v1/route` (relay and direct candidates) and the OpenAI-compatible API only ever use nodes of the calling key's owner; `/public/v1/market` and `/v1/earnings` answer 403 `market_disabled`; own listings stay readable and editable but are not offered. On: keys with `reach: market` (per key, default `own`) may also use other owners' enabled market listings. The admin key is never limited. Credits and the ledger are kept either way |
+| `market.feePercent` | `AIGW_MARKET_FEE_PERCENT` | `15` | platform fee on every sale; the admin can change it at runtime (`PUT /v1/admin/market`), which wins |
 | `market.minPrice` / `market.maxPrice` | `AIGW_MARKET_MIN_PRICE` / `AIGW_MARKET_MAX_PRICE` | `0.0001` / `1` | platform price range per request, credits (a market listing must be ≥ min; every price ≤ max) |
 | `market.modelLimits` | | none | per model id `{min, max}` overrides |
 | `market.creditsPerSecond` | | `0.01` | suggested price: credits per second of device time at class factor 1 |
@@ -1013,7 +1013,7 @@ are verified against the seed keys whatever this setting says.
 | `market.eurPerKWh` | `AIGW_MARKET_EUR_PER_KWH` | `0.25` | electricity price |
 | `market.creditsPerEuro` | | `100` | converts the energy cost to credits (1 credit ≈ €0.01) |
 | `market.priceTable`, `market.earnPendingHours`, `market.earnPendingYoungDays`, `market.youngAccountDays`, `market.maxEarnPerDay`, `market.pairSharePercent`, `market.nodeInFlight`, `market.requireSealAlias`, `market.perBuyerKeys`, `market.requirePerBuyerKeys`, `market.perBuyerCache`, `market.perBuyerTimeoutMs` | `AIGW_MARKET_PRICE_TABLE`, `AIGW_MARKET_EARN_PENDING_HOURS`, … | off / `0` | credits mode: prices from the pushed table, pending earnings, earn caps and the per-node in-flight cap; seller privacy: seal aliases and per-buyer keys (off by default; cache 1024, timeout 3000 ms) ([CREDITS.md](CREDITS.md), "Configuration", [E2E.md](E2E.md) §3); `market.priceTable` is required for the market in hosted mode |
-| `market.holdGraceSeconds` | `AIGW_MARKET_HOLD_GRACE_SECONDS` | `120` | the unused rest of a direct-ticket hold is refunded this long after the ticket expires (30 s – 48 h; replaces `holdGraceHours`); later usage reports are charged afresh only if verified and covered (MARKETPLACE.md) |
+| `market.holdGraceSeconds` | `AIGW_MARKET_HOLD_GRACE_SECONDS` | `120` | the unused rest of a direct-ticket hold is refunded this long after the ticket expires (30 s – 48 h; replaces `holdGraceHours`); later usage reports are charged afresh only if verified and covered |
 | `tokens.maxPerRequest` | `AIGW_TOKENS_MAX_PER_REQUEST` | `32768` | most tokens one node usage report counts against token limits (1–100000000) |
 | `alerts.allowPrivateWebhooks` | `AIGW_ALERTS_ALLOW_PRIVATE_WEBHOOKS` | `false` | development only: budget alert webhooks and the events webhook may use `http` and private/loopback hosts (SSRF risk in production: any account could aim its alerts at internal services) |
 | `events.webhook.url` | `AIGW_EVENTS_WEBHOOK_URL` | none | receiver of signed events ([Events and webhooks](#events-and-webhooks)); `https`, no credentials in the URL; without it events are recorded for the pull feed only |

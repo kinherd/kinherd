@@ -2,7 +2,7 @@
 
 *Design and reference, Nov 2026. Code: [`mqtt-bridge/`](../mqtt-bridge/). How-to: [HOME-ASSISTANT.md](HOME-ASSISTANT.md).*
 
-One example of integrating the general gateway with an IoT system, from CONCEPT.md (*IoT and edge*):
+One example of integrating the general gateway with an IoT system:
 an MQTT message triggers a model on the owner's nodes, and the result goes back to MQTT. Home Assistant and Frigate
 are the worked example because they are common at home; anything that speaks MQTT (Node-RED, Zigbee2MQTT scripts,
 industrial brokers) uses the same request/result topics. The bridge is a small process between a broker and
@@ -172,7 +172,7 @@ the full output. A sensor for a model without labels (an embedding) has the stat
 | Link | How |
 |---|---|
 | Bridge → hub | `Authorization: Bearer <client key>` read from `hub.keyFile` (env `AIGW_BRIDGE_HUB_KEY_FILE`), never from the YAML itself, never logged. HTTPS with the system trust store (the hub has a public certificate), or `hub.caFile` for a private CA. Redirects are not followed (the key would travel with them). |
-| Own nodes only | `hub.ownNodesOnly: true` (default) sends `X-Max-Price: 0` on every run. Market listings cost at least `market.minPrice` (> 0) while the key owner's own nodes are free (MARKETPLACE.md), so a 0 ceiling means only the owner's devices ever serve the bridge — and camera snapshots never reach a stranger's node, even if the market is switched on later. |
+| Own nodes only | `hub.ownNodesOnly: true` (default) sends `X-Max-Price: 0` on every run. Market listings cost at least `market.minPrice` (> 0) while the key owner's own nodes are free, so a 0 ceiling means only the owner's devices ever serve the bridge — and camera snapshots never reach a stranger's node, even if the market is switched on later. |
 | Key scope | Create the key with `scopes` = exactly the models the bridge uses, a `ratePerMinute` and a `dailyQuota` ([SERVER.md](SERVER.md#keys)). A leaked bridge key can then run those models at that rate, nothing else. |
 | Bridge → broker | MQTT v5. `mqtt://` on the Docker network, or `mqtts://` / `wss://` with TLS ≥ 1.2, system roots or `mqtt.caFile`, optional client certificate (`certFile`/`keyFile`). Username plus `passwordFile` (env `AIGW_BRIDGE_MQTT_PASSWORD_FILE`). Give the bridge its own broker user with an ACL: subscribe `aigw/request/+`, `frigate/events`, `homeassistant/status`; publish `aigw/#` and `homeassistant/+/aigw/#`. |
 | Bridge → Frigate | `frigate.url` (the internal API port on the Docker network). The fetcher only talks to the Frigate host and `fetch.allowHosts` (below). |
@@ -237,7 +237,7 @@ the full output. A sensor for a model without labels (an embedding) has the stat
   redirects only to allowed hosts): a message on the broker cannot make the bridge probe the LAN or cloud metadata
   endpoints (SSRF).
 - Runs stay on the owner's own nodes (`X-Max-Price: 0`), so data stays in the house when the hub and nodes are.
-  (With a cloud-hosted hub the snapshot still transits the hub over TLS; see the deployment modes in CONCEPT.md.)
+  (With a cloud-hosted hub the snapshot still transits the hub over TLS.)
 
 ## Failure modes
 

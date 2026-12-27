@@ -16,7 +16,7 @@ import java.util.List;
 import java.util.Map;
 
 public class MarketTest {
-    // Shapes from docs/MARKETPLACE.md "API" (GET /v1/listings, GET /v1/earnings?days=1).
+    // Shapes of the hub's market API (GET /v1/listings, GET /v1/earnings?days=1).
     static final String LISTINGS = "{\"owner\":2,\"feePercent\":15,\"listings\":["
             + "{\"node\":\"tv\",\"model\":\"clip\",\"version\":\"1\",\"online\":true,\"class\":\"npu\",\"listing\":{\"id\":3,\"price\":0.0025},"
             + "\"price\":0.0025,\"pricePerSecond\":0.01,\"enabled\":true,\"visibility\":\"market\","

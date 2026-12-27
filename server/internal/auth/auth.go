@@ -28,7 +28,7 @@ type Principal struct {
 	Scopes     []string
 	RatePerMin int // 0 = unlimited (admin)
 	DailyQuota int // 0 = unlimited
-	// Marketplace (docs/MARKETPLACE.md).
+	// Marketplace.
 	Owner    int64          // owning account (store.HomeOwner for the admin key)
 	Routing  string         // client keys: cheapest | fastest | balanced
 	MaxPrice *credits.Micro // client keys: default price ceiling per request (nil = none)

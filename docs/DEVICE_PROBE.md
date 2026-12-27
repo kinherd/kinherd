@@ -417,7 +417,7 @@ seed's and the operator's):
 5. `scaled-benchmark`: another model's benchmark on the same backend class (this node or the same device model),
    scaled by the two models' operations per request and ×/÷ 2 between integer and float weights (`low`).
 
-The **price** is the marketplace's own suggestion (MARKETPLACE.md) for the predicted p50 and
+The **price** is the marketplace's own suggestion for the predicted p50 and
 device class (`latencySource: "estimate"`, or `"registry"` when measured), against the other listings of the model.
 
 **Without a probe** (today's Android nodes) the estimate uses the hello facts (`ramMB`, `accelerators`) and the

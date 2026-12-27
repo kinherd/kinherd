@@ -668,7 +668,7 @@ type routed struct {
 // route sends one body to a node and turns its answer into what the client gets, like the phone hub's peerAnswer:
 // 200 → the node's JSON with servedBy=<node> and via=<hub>; the node's own errors pass through unchanged, except
 // 401/403 (the hub's credentials for the node, not the client's) and non-JSON answers, which become 502.
-// route runs one request among the listings the caller may use (docs/MARKETPLACE.md), holding credits around it.
+// route runs one request among the listings the caller may use, holding credits around it.
 func (s *Server) route(ctx context.Context, ri *reqInfo, id, ct string, body []byte) (routed, *apierr.Code, string, int) {
 	ri.inference = true
 	return s.routeMarket(nodes.WithClientLAN(ctx, ri.lan), ri, id, ct, body)

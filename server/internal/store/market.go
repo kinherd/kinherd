@@ -12,7 +12,7 @@ import (
 	"kinherd.dev/hub/server/internal/credits"
 )
 
-// The credits marketplace (docs/MARKETPLACE.md): owners (accounts inside the hub), listings (an owner's price for one
+// The credits marketplace: owners (accounts inside the hub), listings (an owner's price for one
 // model on one of its nodes) and a double-entry, append-only ledger with holds.
 //
 // Ledger accounts: one wallet per owner, the platform fee account, the holds account (credits reserved for requests

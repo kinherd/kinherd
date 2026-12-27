@@ -30,7 +30,7 @@ import (
 //	GET    /v1/admin/releases, POST|DELETE /{release}, POST /{release}/latest                     (docs/UPDATES.md)
 //	GET    /v1/admin/pairings, POST {"name"?,"ttlMin"?}, DELETE /{id}                          (docs/PAIRING.md)
 //	GET    /v1/admin/approvals, POST /{keyId}/approve|reject; GET /v1/admin/device-auth?userCode=, POST /{id}/approve|deny
-//	PATCH  /v1/admin/keys/{id}            {"owner"?,"routing"?,"maxPrice"?,"clearMaxPrice"?}           (docs/MARKETPLACE.md)
+//	PATCH  /v1/admin/keys/{id}            {"owner"?,"routing"?,"maxPrice"?,"clearMaxPrice"?}
 //	GET    /v1/admin/owners, POST {"name"}, GET /{id}, POST /{id}/grant {"credits","memo"?,"ref"?}, POST /{id}/keys
 //	GET    /v1/admin/market, PUT {"feePercent"}
 //	*      /v1/admin/accounts[/policy|/invites[/{id}]|/{id}[/limits|/disable|/enable|/export|/enrolment]] (account_admin.go)

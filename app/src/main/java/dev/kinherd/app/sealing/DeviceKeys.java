@@ -22,7 +22,7 @@ import java.security.spec.ECGenParameterSpec;
  * {@code device.attestation} and verified by the hub and clients. P-256 signing keys are in the Keystore on every API
  * level we support (minSdk 30); the job key itself stays a software X25519 key, because Keystore X25519 agreement
  * needs API 31+ and KeyMint 2 (Android 13 devices), and a key the app can use for agreement in its own process gives
- * no more protection than one in memory (MARKETPLACE-PRIVACY.md §4).
+ * no more protection than one in memory.
  *
  * <p>Fallback, only when the Keystore key was never created (no Keystore at all, or generating the key failed on
  * first use, as on some TV boxes): an Ed25519 seed in the app's private storage ({@code sealing-device.key}, readable

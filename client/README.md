@@ -62,7 +62,7 @@ it in the route answer. `Result.isLocal()` is true for the first three ("Local â
 local only on the hub (docs/SERVER.md) is refused with 409 `not_local` (a `GatewayException`) instead of going via
 the cloud.
 
-**Marketplace** (docs/MARKETPLACE.md). `.routing("cheapest" | "fastest" | "balanced")`
+**Marketplace.** `.routing("cheapest" | "fastest" | "balanced")`
 and `.maxPrice(credits)` are sent as `preference` / `maxPrice` on `/v1/route` and as `X-Routing` / `X-Max-Price` on
 relayed runs (each relayed run also gets a fresh `X-Request-ID`; a 409 `duplicate_request` is retried once with a
 new one). `Result.price()` is the price per use (credits) of the node that served it, `Result.charged()` what the

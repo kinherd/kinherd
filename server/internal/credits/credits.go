@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package credits is the marketplace's unit of account (docs/MARKETPLACE.md): an amount of credits with exactly six
+// Package credits is the marketplace's unit of account: an amount of credits with exactly six
 // decimal places, stored and computed as an integer number of micro-credits so sums never drift.
 package credits
 

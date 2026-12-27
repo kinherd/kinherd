@@ -156,7 +156,7 @@ func (s *Server) cors(w http.ResponseWriter, r *http.Request, methods string) bo
 //	GET  /public/v1/registry/recipes   latest version of each recipe with "verified on N devices"
 //	GET  /public/v1/registry/probes    anonymous device-class aggregate of node probes (k-anonymous, docs/DEVICE_PROBE.md)
 //	POST /public/v1/estimate           "check my device": a probe → what it can run (nothing stored)
-//	GET  /public/v1/market             models on the credits market: price ranges, device classes (docs/MARKETPLACE.md)
+//	GET  /public/v1/market             models on the credits market: price ranges, device classes
 //	POST /public/v1/waitlist  {"email","name"?,"company"?,"useCase"?,"consent":true,"website":""(honeypot)}
 func (s *Server) public(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimSuffix(r.URL.Path, "/")

@@ -95,9 +95,9 @@ type Direct struct {
 	TicketUses int `yaml:"ticketUses"`
 }
 
-// Market configures the credits marketplace (docs/MARKETPLACE.md). Prices are in credits (six decimals).
+// Market configures the credits marketplace. Prices are in credits (six decimals).
 type Market struct {
-	// Enabled turns the cross-owner marketplace on (docs/MARKETPLACE.md). Off (the default): requests only ever
+	// Enabled turns the cross-owner marketplace on. Off (the default): requests only ever
 	// reach the caller's own owner's nodes, nothing is offered to other owners and the market endpoints answer
 	// 403 market_disabled. Credits, listings and the ledger are kept either way.
 	Enabled     bool                  `yaml:"enabled"`
@@ -112,7 +112,7 @@ type Market struct {
 	EurPerKWh        float64            `yaml:"eurPerKWh"`
 	CreditsPerEuro   float64            `yaml:"creditsPerEuro"`
 	// HoldGraceSeconds: the unused rest of a direct ticket's hold goes back to the buyer this long after the ticket
-	// expires (late usage reports still settle, against a fresh charge; docs/MARKETPLACE.md).
+	// expires (late usage reports still settle, against a fresh charge).
 	HoldGraceSeconds int `yaml:"holdGraceSeconds"`
 
 	// Credits (docs/CREDITS.md). PriceTable: prices come from the table the operator pushes (PUT

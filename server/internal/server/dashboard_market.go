@@ -14,7 +14,7 @@ import (
 	"kinherd.dev/hub/server/internal/store"
 )
 
-// Marketplace pages of the dashboard (docs/MARKETPLACE.md): "My devices & prices", "Earnings", "Wallet & spend"
+// Marketplace pages of the dashboard: "My devices & prices", "Earnings", "Wallet & spend"
 // for any owner (?owner=, default 1 "home"), and "Owners" (create, top up, platform fee).
 
 var adminPrincipal = &auth.Principal{Name: "admin", Kind: auth.KindAdmin, Owner: store.HomeOwner}

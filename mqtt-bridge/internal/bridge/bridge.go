@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -32,7 +33,8 @@ type Bridge struct {
 	log     *slog.Logger
 	hub     *hubClient
 	fetch   *fetcher
-	seen    *dedupe
+	seen    *dedupe   // Frigate event ids per rule
+	reqs    *reqStore // client request ids per model
 	lim     *limiter
 
 	qmu    sync.RWMutex // guards jobs against a send after close
@@ -74,6 +76,10 @@ type job struct {
 	entity entity
 	key    string // dedupe key, "" when the client gave no id
 
+	owner     bool // a request that holds its id in b.reqs (cleared when it gives the id back)
+	hubCalled bool // the hub was called for this job (it may have run the model)
+	sum       [32]byte
+
 	camera, rule, frigateLabel string
 
 	responseTopic string
@@ -102,6 +108,7 @@ func New(cfg *Config, version string, log *slog.Logger) (*Bridge, error) {
 		cfg: cfg, version: version, log: log, hub: h,
 		fetch:   newFetcher(allow, cfg.maxPayload(), time.Duration(cfg.Frigate.TimeoutSec)*time.Second),
 		seen:    newDedupe(time.Duration(cfg.Limits.DedupeTTLMin)*time.Minute, cfg.Limits.DedupeMax),
+		reqs:    newReqStore(time.Duration(cfg.Limits.DedupeTTLMin)*time.Minute, cfg.Limits.DedupeMax, maxStoredAnswers, maxStoredAnswer),
 		lim:     lim,
 		jobs:    make(chan *job, cfg.Limits.QueueSize),
 		dynamic: map[string]entity{},
@@ -489,6 +496,8 @@ func (b *Bridge) onRequest(p *paho.Publish) {
 				b.log.Warn("response topic outside " + b.responsePrefix() + " ignored")
 			}
 		}
+		// Correlation data names the answer; it is not an idempotency key: clients often send the same
+		// value with every request.
 		if c := string(p.Properties.CorrelationData); idRe.MatchString(c) {
 			j.id = c
 		}
@@ -496,6 +505,7 @@ func (b *Bridge) onRequest(p *paho.Publish) {
 	max := b.cfg.maxPayload()
 	payload := p.Payload
 	var reqErr *apiError
+	bodyID := false
 	if t := bytes.TrimLeft(payload, " \t\r\n"); len(t) > 0 && t[0] == '{' {
 		// base64 is 4/3 of the image, plus a line break per 76 characters (MIME, GNU base64): CRLF escaped in
 		// JSON is 4 bytes.
@@ -508,7 +518,7 @@ func (b *Bridge) onRequest(p *paho.Publish) {
 			} else {
 				if rb.ID != "" {
 					if idRe.MatchString(rb.ID) {
-						j.id = rb.ID
+						j.id, bodyID = rb.ID, true
 					} else {
 						reqErr = errorf(400, "bad_request", "id must be [A-Za-z0-9._-]{1,64}")
 					}
@@ -541,7 +551,8 @@ func (b *Bridge) onRequest(p *paho.Publish) {
 	}
 	if j.id == "" {
 		j.id = newID()
-	} else {
+	}
+	if bodyID {
 		j.key = "req:" + model + ":" + j.id
 	}
 	if reqErr == nil && !b.cfg.modelAllowed(model) {
@@ -555,11 +566,66 @@ func (b *Bridge) onRequest(p *paho.Publish) {
 		}
 		return
 	}
-	if j.key != "" && !b.seen.First(j.key) {
-		b.log.Debug("duplicate request ignored", "model", model, "id", j.id)
-		return
+	if j.key != "" {
+		j.sum = sha256.Sum256(payload)
+		kind, answer := b.reqs.begin(j.key, j.sum)
+		if kind != dupNew {
+			b.duplicate(j, kind, answer)
+			return
+		}
+		j.owner = true
 	}
 	b.enqueue(j)
+}
+
+// duplicate answers a request whose id is already known, without running it: with the first answer when the
+// first finished and the answer is still kept, else 409. The answer goes to the duplicate's MQTT v5 response
+// topic if it set one (so whoever waits for the first is not disturbed), else to the result topic.
+func (b *Bridge) duplicate(j *job, kind dupKind, answer []byte) {
+	j.image = nil
+	b.log.Info("duplicate request id", "model", j.model, "id", j.id, "first", kind.String())
+	body := answer
+	if body == nil {
+		ttl := b.cfg.Limits.DedupeTTLMin
+		var e *apiError
+		switch kind {
+		case dupRunning:
+			e = errorf(409, "duplicate_request_running", "a request with id %s is still running; its result follows on %s", j.id, b.resultTopic(j))
+		case dupMismatch:
+			e = errorf(409, "duplicate_request_mismatch", "id %s was used for a different request in the last %d min; send a new id", j.id, ttl)
+		default:
+			e = errorf(409, "duplicate_request_done", "a request with id %s already ran in the last %d min and its answer is no longer kept; send a new id", j.id, ttl)
+		}
+		body, _ = json.Marshal(b.buildResult(j, nil, e))
+	}
+	if !b.offload(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if j.responseTopic != "" {
+			b.publishResponse(ctx, j, body)
+			return
+		}
+		if err := b.publish(ctx, message{topic: b.resultTopic(j), payload: body}); err != nil {
+			b.log.Warn("publishing result", "topic", b.resultTopic(j), "err", err.Error())
+		}
+	}) {
+		b.log.Warn("publisher busy, duplicate answer not published", "model", j.model, "id", j.id)
+	}
+}
+
+// release gives a job's dedupe key back, so a later redelivery, retry or Frigate update may run it.
+func (b *Bridge) release(j *job) {
+	switch {
+	case j.source == "frigate" && j.key != "":
+		b.seen.Forget(j.key)
+	case j.owner:
+		b.reqs.forget(j.key)
+		j.owner = false
+	}
+}
+
+func (b *Bridge) resultTopic(j *job) string {
+	return b.cfg.MQTT.TopicPrefix + "/result/" + j.model + "/" + j.id
 }
 
 func decodeImage(s string) ([]byte, error) {
@@ -617,14 +683,13 @@ func (b *Bridge) enqueue(j *job) {
 	b.qmu.RLock()
 	defer b.qmu.RUnlock()
 	if b.closed {
+		b.release(j)
 		return
 	}
 	select {
 	case b.jobs <- j:
 	default:
-		if j.key != "" {
-			b.seen.Forget(j.key) // a later redelivery or Frigate update may try again
-		}
+		b.release(j) // a later redelivery, retry or Frigate update may try again
 		j.image = nil
 		b.log.Warn("queue full", "model", j.model, "id", j.id)
 		if !b.offload(func() {
@@ -669,6 +734,7 @@ func (b *Bridge) process(ctx context.Context, j *job) {
 		j.image = img
 	}
 	start := time.Now()
+	j.hubCalled = true
 	r, err := b.hub.Run(ctx, j.model, j.image)
 	if err != nil {
 		b.log.Info("run failed", "model", j.model, "id", j.id, "source", j.source, "err", err.Error())
@@ -777,6 +843,16 @@ func (b *Bridge) buildResult(j *job, r *runResult, e *apiError) Result {
 func (b *Bridge) finish(ctx context.Context, j *job, r *runResult, e *apiError) {
 	res := b.buildResult(j, r, e)
 	body, _ := json.Marshal(res)
+	if j.owner {
+		// Before publishing, so a retry right after the answer finds it. A job that never reached the hub did
+		// not run the model: its id is given back and a retry runs; otherwise a retry gets this answer.
+		if j.hubCalled {
+			b.reqs.finish(j.key, body)
+			j.owner = false
+		} else {
+			b.release(j)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	// Home Assistant gets a compact copy: its state attributes are capped (the recorder drops attributes over
@@ -797,21 +873,27 @@ func (b *Bridge) finish(ctx context.Context, j *job, r *runResult, e *apiError) 
 	}
 	ev, _ := json.Marshal(ha)
 	msgs = append(msgs, message{topic: j.entity.eventTopic, payload: ev},
-		message{topic: b.cfg.MQTT.TopicPrefix + "/result/" + j.model + "/" + j.id, payload: body})
+		message{topic: b.resultTopic(j), payload: body})
 	for _, m := range msgs {
 		if err := b.publish(ctx, m); err != nil {
 			b.log.Warn("publishing result", "topic", m.topic, "err", err.Error())
 		}
 	}
 	if j.responseTopic != "" {
-		cm := b.cm.Load()
-		if cm != nil {
-			_, err := cm.Publish(ctx, &paho.Publish{Topic: j.responseTopic, QoS: b.qos(), Payload: body,
-				Properties: &paho.PublishProperties{CorrelationData: j.correlation, ContentType: "application/json"}})
-			if err != nil {
-				b.log.Warn("publishing response", "err", err.Error())
-			}
-		}
+		b.publishResponse(ctx, j, body)
+	}
+}
+
+// publishResponse sends body to the request's MQTT v5 response topic with its correlation data.
+func (b *Bridge) publishResponse(ctx context.Context, j *job, body []byte) {
+	cm := b.cm.Load()
+	if cm == nil {
+		return
+	}
+	_, err := cm.Publish(ctx, &paho.Publish{Topic: j.responseTopic, QoS: b.qos(), Payload: body,
+		Properties: &paho.PublishProperties{CorrelationData: j.correlation, ContentType: "application/json"}})
+	if err != nil {
+		b.log.Warn("publishing response", "err", err.Error())
 	}
 }
 

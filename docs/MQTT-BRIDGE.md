@@ -72,7 +72,8 @@ workers).
 **Request id.** `id` from the JSON body, else the MQTT v5 correlation data if it is a valid id, else a random one.
 Ids are `[A-Za-z0-9._-]{1,64}` so they are safe as a topic level; anything else is a `bad_request`. Raw-bytes
 requests without correlation data therefore get a generated id, and the caller subscribes to
-`<p>/result/<model>/+` or uses a v5 response topic.
+`<p>/result/<model>/+` or uses a v5 response topic. Only a JSON `id` is an idempotency key (below); correlation
+data only names the answer, because many clients send the same correlation data with every request.
 
 **Model.** Only models listed in `models` are accepted on the request topic (`"*"` accepts any; the hub key's
 scopes still apply). Others get `404 model_not_allowed` without a hub call.
@@ -189,10 +190,20 @@ the full output. A sensor for a model without labels (an embedding) has the stat
   within `hub.timeoutSec`) is not retried: the node may still be running the job. Other errors (404 not found / out of scope, 400, 413,
   415) fail at once. Each attempt has `hub.timeoutSec` (30). Every attempt of one job carries the same
   `X-Request-ID`, so the hub's audit log shows them together.
-- **Idempotency.** Ids are remembered for `limits.dedupeTTLMin` (10 min, at most `dedupeMax` = 10 000): a request id
-  per model (QoS 1 redeliveries, a script sending twice) and a Frigate event id per rule run the model once.
-  Generated ids are not remembered (each raw publish is its own request). Memory only: after a restart, a redelivered
-  message may run again — harmless, the result is the same. A Frigate run that fails (snapshot fetch, hub error,
+- **Idempotency.** Ids are remembered for `limits.dedupeTTLMin` (10 min, at most `dedupeMax` = 10 000): a JSON
+  request `id` per model (QoS 1 redeliveries, a script sending twice, a retry after an error) and a Frigate event id
+  per rule run the model once. A request with an id that is already known is never run again; it is answered
+  (on its own v5 response topic if it set one, else on `<p>/result/<model>/<id>`, never on the HA topics):
+  - while the first still runs: `409 duplicate_request_running` (the first's result follows on the result topic);
+  - after the first finished: the first's answer, byte for byte, the same `ok`/`error`, `ts` included. Answers are
+    kept up to 64 KB each and 8 MB in all, oldest dropped first; when it is no longer kept:
+    `409 duplicate_request_done` (send a new id);
+  - the same id with a different payload (another request reusing the id): `409 duplicate_request_mismatch`.
+
+  A job that failed before the hub was called (`busy`, `expired`, a failed or refused image fetch, shutting down)
+  did not run the model; its id is given back, so a retry with the same id runs. Correlation data and generated
+  ids are not remembered (each such publish is its own request). Memory only: after a restart, or once an id is
+  older than `dedupeTTLMin` or pushed out by `dedupeMax` newer ids, the same id runs again. A Frigate run that fails (snapshot fetch, hub error,
   `expired`) is run again on the event's next `update`, at most 3 runs per event and rule in all.
 - **QoS.** Subscriptions and publishes use `mqtt.qos` (default 1). Sessions are clean (no broker-side queue while the
   bridge is down): stale camera events are not worth replaying.
@@ -300,7 +311,9 @@ on `127.0.0.1:0`, an `httptest` hub and an `httptest` Frigate, and the bridge be
 | `TestDiscovery` | status `online`, sensor and event configs (unique ids, topics, availability, device), lazy camera announce, re-announce on HA birth |
 | `TestOversizePayloadRejected` | raw and base64 over the limit → `payload_too_large`, error event, no hub call, state untouched |
 | `TestHubErrorResult`, `TestHubDown` | 503 → retried then the hub's code; 404 not retried; unreachable hub → `hub_unavailable` without the address |
-| `TestDuplicateRequestIDIgnored` | same request id twice → one run |
+| `TestDuplicateRequestIDRunsOnce`, `TestDuplicateWhileRunning` | same request id twice → one run; the duplicate gets `409 duplicate_request_running`, then the stored answer; another payload with that id gets `409 duplicate_request_mismatch` |
+| `TestRetrySameIDAfterHubFailure`, `TestRetrySameIDAfterFailureBeforeHub` | a retry after a hub error gets the first (error) answer, also on its own response topic with its correlation data, without a second hub call; a retry after a failure before the hub runs |
+| `TestConstantCorrelationData`, `TestReqStore` | the same correlation data on every request: each runs and is answered; the id store's TTL, byte caps and bound (running ids are never dropped) |
 | `TestRequestRefusals`, `TestRequestByAllowedURL` | model not in the list, URL outside the allow-list (metadata IP), bad id, bad JSON; URL on the Frigate host works |
 | `TestQueueFullBusy` | 1 running + 16 queued → the 18th gets `busy` |
 | `TestBrokerCredentials` | broker with an auth ledger; username + password file |

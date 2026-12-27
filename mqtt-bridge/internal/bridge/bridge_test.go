@@ -38,6 +38,7 @@ var jpeg = append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte("img"), 10
 type msg struct {
 	topic   string
 	payload []byte
+	corr    []byte // MQTT v5 correlation data
 }
 
 type env struct {
@@ -105,7 +106,7 @@ func newEnv(t *testing.T, o opts) *env {
 	go func() { _ = broker.Serve() }()
 	t.Cleanup(func() { _ = broker.Close() })
 	if err := broker.Subscribe("#", 1, func(_ *mqtt.Client, _ packets.Subscription, pk packets.Packet) {
-		e.msgs <- msg{pk.TopicName, append([]byte(nil), pk.Payload...)}
+		e.msgs <- msg{pk.TopicName, append([]byte(nil), pk.Payload...), append([]byte(nil), pk.Properties.CorrelationData...)}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -514,17 +515,25 @@ func TestHubDown(t *testing.T) {
 	}
 }
 
-func TestDuplicateRequestIDIgnored(t *testing.T) {
+func TestDuplicateRequestIDRunsOnce(t *testing.T) {
 	e := newEnv(t, opts{})
 	img := base64.StdEncoding.EncodeToString(jpeg)
 	e.publish("aigw/request/bird", []byte(`{"id":"dup","image":"`+img+`"}`))
 	e.publish("aigw/request/bird", []byte(`{"id":"dup","image":"`+img+`"}`))
 	e.publish("aigw/request/bird", []byte(`{"id":"after","image":"`+img+`"}`))
-	if m := e.next("aigw/result/bird/"); m.topic != "aigw/result/bird/dup" {
-		t.Fatal(m.topic)
+	// The duplicate is answered (409 running, or the first answer once it is done), never run.
+	dup := 0
+	for range 3 {
+		switch m := e.next("aigw/result/bird/"); m.topic {
+		case "aigw/result/bird/dup":
+			dup++
+		case "aigw/result/bird/after":
+		default:
+			t.Fatal(m.topic)
+		}
 	}
-	if m := e.next("aigw/result/bird/"); m.topic != "aigw/result/bird/after" {
-		t.Fatalf("got %s, the duplicate must be ignored", m.topic)
+	if dup != 2 {
+		t.Fatalf("%d results for dup, want 2 (the run and the duplicate's answer)", dup)
 	}
 	if n := e.hubHits.Load(); n != 2 {
 		t.Fatalf("hub hits %d", n)

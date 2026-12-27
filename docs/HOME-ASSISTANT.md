@@ -178,6 +178,7 @@ mode: single
 | Errors `model_not_found` | the model is not on an online node of yours, or not in the key's `scopes` (both look the same) |
 | Errors `busy` / `expired` | too many events: raise `limits.queueSize`/`workers`, narrow the Frigate rule (`labels`, `zones`, `minScore`) |
 | Errors `image_not_found` / `fetch_failed` | `frigate.url` reachable from the container? Snapshots enabled for that camera in Frigate? |
+| Errors `duplicate_request_running` / `duplicate_request_done` / `duplicate_request_mismatch` | the request reused a JSON `id` seen in the last `limits.dedupeTTLMin` minutes: the model runs once per id ([MQTT-BRIDGE.md](MQTT-BRIDGE.md#limits-backpressure-retries-idempotency)); send a new id per request |
 | `quota_exceeded` | the key's `dailyQuota`; raise it on the hub |
 | Container *unhealthy* | not connected to the broker: `docker compose logs` (`mqtt connect failed`, `mqtt connection lost`) |
 | An automation fires again after an HA restart | its state trigger lacks `not_from: unavailable` (section 4) |

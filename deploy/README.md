@@ -69,7 +69,7 @@ connections with Docker Desktop, rootless Docker or the userland proxy. The gate
   log's `"ip"` must show the real client, not the proxy or the gateway.
 - **The hub warns when the setting looks wrong** (it still starts): a WARN log line, at most once an hour, and a
   box on the dashboard overview, when a request carries `X-Forwarded-For` but its TCP peer is not in
-  `AIGW_TRUSTED_PROXIES` (a proxy is in front but not trusted; the line names the peer address), and at startup
+  `AIGW_TRUSTED_PROXIES` (a proxy is in front but not trusted; the line names the peer address, a public one only as its /24 or /48 network), and at startup
   when `PUBLIC_BASE` is https, the hub serves plain http and `AIGW_TRUSTED_PROXIES` is empty. It cannot tell a
   trusted address that no longer matches any proxy; the request log check above covers that.
 - **Trusting the gateway is right only while the API port is bound to loopback** (or the proxy is the only thing

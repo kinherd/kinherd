@@ -67,3 +67,30 @@ func TestStartupProxyWarning(t *testing.T) {
 		t.Errorf("hub terminates TLS itself: %q", w)
 	}
 }
+
+// The warning keeps a private or loopback peer whole and shortens a public one to its network, like the hub's
+// other address records.
+func TestProxyHintPeerAddress(t *testing.T) {
+	for _, c := range []struct{ peer, want, not string }{
+		{"203.0.113.9", "203.0.113.0/24", "203.0.113.9"},
+		{"2001:db8:1:2::5", "2001:db8:1::/48", "2001:db8:1:2::5"},
+		{"192.168.1.40", "192.168.1.40", "192.168.1.0/24"},
+	} {
+		e := newEnv(t, nil)
+		var buf bytes.Buffer
+		old := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		r := httptest.NewRequest("GET", "/livez", nil)
+		r.RemoteAddr = netip.AddrPortFrom(netip.MustParseAddr(c.peer), 40000).String()
+		r.Header.Set("X-Forwarded-For", "198.51.100.1")
+		e.srv.Handler().ServeHTTP(httptest.NewRecorder(), r)
+		slog.SetDefault(old)
+		logged, shown := buf.String(), e.srv.proxyWarning()
+		if !strings.Contains(logged, `"peer":"`+c.want+`"`) || !strings.Contains(shown, c.want) {
+			t.Errorf("%s: want %s in log and dashboard: %s / %s", c.peer, c.want, logged, shown)
+		}
+		if strings.Contains(logged, c.not) || strings.Contains(shown, c.not) {
+			t.Errorf("%s: %q must not appear: %s / %s", c.peer, c.not, logged, shown)
+		}
+	}
+}

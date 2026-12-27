@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -56,13 +57,14 @@ func (s *Server) noteForwarded(r *http.Request, ci clientip.Info) {
 	if ci.Proxy || r.Header.Get("X-Forwarded-For") == "" {
 		return
 	}
+	peer := s.hintIP(ci.IP)
 	now := time.Now()
 	h := &s.proxyHint
 	h.mu.Lock()
 	if h.since.IsZero() {
 		h.since = now
 	}
-	h.peer = ci.IP
+	h.peer = peer
 	log := h.logged.IsZero() || now.Sub(h.logged) >= proxyHintEvery
 	if log {
 		h.logged = now
@@ -71,9 +73,19 @@ func (s *Server) noteForwarded(r *http.Request, ci clientip.Info) {
 	if log {
 		slog.Warn("X-Forwarded-For arrived from an address not in AIGW_TRUSTED_PROXIES: clients behind that proxy get its "+
 			"address, which also decides local-only, lock-outs and limits; add it to AIGW_TRUSTED_PROXIES if it is your "+
-			"reverse proxy (deploy/README.md \"Client addresses and local-only\")", "peer", ci.IP,
+			"reverse proxy (deploy/README.md \"Client addresses and local-only\")", "peer", peer,
 			"trustedProxies", strings.Join(s.cfg.TrustedProxies, ","))
 	}
+}
+
+// hintIP is the peer address as the warning logs and shows it: the hub's stored form (storedIP), and a public
+// address only as its /24 or /48 network. A private or loopback proxy address stays whole (outside hosted mode).
+func (s *Server) hintIP(ip string) string {
+	v := s.storedIP(ip)
+	if a, err := netip.ParseAddr(v); err == nil && !clientip.PrivateAddr(a) {
+		return clientip.Truncate(v)
+	}
+	return v
 }
 
 // proxyWarning is the text for the dashboard overview, or "".
@@ -88,7 +100,7 @@ func (s *Server) proxyWarning() string {
 	if h.peer != "" {
 		out = append(out, fmt.Sprintf("Since %s, requests from %s carry X-Forwarded-For, but %s is not in AIGW_TRUSTED_PROXIES: "+
 			"the clients behind it all get that address. If it is your reverse proxy, add it (deploy/README.md, \"Client "+
-			"addresses and local-only\"); then restart the hub.", h.since.UTC().Format(time.RFC3339), h.peer, h.peer))
+			"addresses and local-only\"); then restart the hub. A public address is shown as its /24 or /48 network.", h.since.UTC().Format(time.RFC3339), h.peer, h.peer))
 	}
 	return strings.Join(out, " ")
 }

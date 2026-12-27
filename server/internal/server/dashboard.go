@@ -493,6 +493,7 @@ func (d *dashboard) overview(w http.ResponseWriter, r *http.Request, data map[st
 	data["Hosted"] = d.s.hostedFeatures() // hosted.go
 	data["TrustedKeys"] = d.s.keys.IDs()
 	data["TrustChainError"] = d.s.trustChainError()
+	data["ProxyWarning"] = d.s.proxyWarning() // proxyhint.go
 	d.render(w, "overview", data)
 }
 

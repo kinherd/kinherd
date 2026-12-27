@@ -10,6 +10,10 @@
   <h2>DEV publisher key trusted</h2>
   <p>This hub trusts the repository's DEV publisher key <code>{{.}}</code> (<code>AIGW_TRUST_DEV_KEY=true</code>). It is for development only and off by default: anything signed with it is accepted here and offered to nodes that pair. Remove the setting once your content is signed with your own or the project's release key (docs/RELEASE-KEYS.md).</p>
 </section>{{end}}
+{{with .ProxyWarning}}<section class="card warnbox">
+  <h2>Client addresses: check the trusted-proxy setting</h2>
+  <p>{{.}}</p>
+</section>{{end}}
 {{if not .NodesTotal}}
 <section class="card pendingbox">
   <h2>Get started</h2>

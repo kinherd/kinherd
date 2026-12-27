@@ -433,12 +433,14 @@ func stripTrial(args []string) []string {
 // into place (same directory, so the rename is atomic).
 func (u *Updater) Install(s *Staged) error {
 	if err := swapIn(s.Bin, u.Exe, 0o755); err != nil {
+		_ = os.RemoveAll(filepath.Join(u.StateDir, "update")) // Prepare stages again anyway; free the space now
 		return fmt.Errorf("installing the binary: %w", err)
 	}
 	lib := false
 	if s.LibF != "" && u.Lib != "" {
 		if err := swapIn(s.LibF, u.Lib, 0o644); err != nil {
 			_ = restore(u.Exe)
+			_ = os.RemoveAll(filepath.Join(u.StateDir, "update"))
 			return fmt.Errorf("installing the TFLite library: %w", err)
 		}
 		lib = true
@@ -455,6 +457,7 @@ func (u *Updater) Install(s *Staged) error {
 func swapIn(src, dst string, mode os.FileMode) error {
 	tmp := dst + ".new"
 	if err := copyFile(src, tmp, mode); err != nil {
+		os.Remove(tmp) // a partial copy (full disk) must not stay next to dst
 		return err
 	}
 	if _, err := os.Stat(dst); err == nil {
@@ -466,7 +469,11 @@ func swapIn(src, dst string, mode os.FileMode) error {
 			}
 		}
 	}
-	return os.Rename(tmp, dst)
+	if err := os.Rename(tmp, dst); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func restore(dst string) error {

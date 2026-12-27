@@ -49,6 +49,9 @@ type Bridge struct {
 	// camera). One goroutine sends them in order; when it falls behind, new ones are dropped, not queued.
 	bg chan func()
 
+	amu                    sync.Mutex // re-announce on Home Assistant's birth: at most one running, one pending
+	announcing, annPending bool
+
 	// Ready is closed once the first connection has subscribed and announced itself (tests, health).
 	Ready     chan struct{}
 	readyOnce sync.Once
@@ -346,6 +349,33 @@ func (b *Bridge) ensureEntity(e entity) <-chan struct{} {
 	return done
 }
 
+// reannounce runs announceAll on its own goroutine; births that arrive meanwhile collapse into one more run.
+func (b *Bridge) reannounce() {
+	b.amu.Lock()
+	if b.announcing {
+		b.annPending = true
+		b.amu.Unlock()
+		return
+	}
+	b.announcing = true
+	b.amu.Unlock()
+	go func() {
+		for {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			b.announceAll(ctx)
+			cancel()
+			b.amu.Lock()
+			if !b.annPending {
+				b.announcing = false
+				b.amu.Unlock()
+				return
+			}
+			b.annPending = false
+			b.amu.Unlock()
+		}
+	}()
+}
+
 // offload hands f to the background publisher without waiting; false when its queue is full.
 func (b *Bridge) offload(f func()) bool {
 	select {
@@ -362,11 +392,7 @@ func (b *Bridge) onMessage(p *paho.Publish) {
 	switch {
 	case *b.cfg.Discovery.Enabled && p.Topic == b.cfg.Discovery.Prefix+"/status":
 		if string(p.Payload) == "online" { // Home Assistant restarted: announce again
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancel()
-				b.announceAll(ctx)
-			}()
+			b.reannounce()
 		}
 	case b.cfg.Frigate.URL != "" && p.Topic == b.cfg.Frigate.Topic:
 		b.onFrigate(p.Payload)
@@ -525,7 +551,11 @@ func (b *Bridge) enqueue(j *job) {
 		}
 		j.image = nil
 		b.log.Warn("queue full", "model", j.model, "id", j.id)
-		go b.finish(context.Background(), j, nil, errorf(429, "busy", "the bridge's queue is full; try again later"))
+		if !b.offload(func() {
+			b.finish(context.Background(), j, nil, errorf(429, "busy", "the bridge's queue is full; try again later"))
+		}) {
+			b.log.Debug("publisher busy, busy answer not published", "model", j.model, "id", j.id)
+		}
 	}
 }
 

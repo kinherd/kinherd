@@ -12,6 +12,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -102,5 +104,38 @@ func TestReceiveMaximumSet(t *testing.T) {
 	}
 	if p.Properties.ReceiveMaximum == nil || *p.Properties.ReceiveMaximum != 43 {
 		t.Fatalf("ReceiveMaximum = %v, want queueSize+workers (43)", p.Properties.ReceiveMaximum)
+	}
+}
+
+// A flood of busy refusals or Home Assistant birth messages must not start a goroutine per message while the
+// broker is slow (each would wait up to 10–15 s for acknowledgements).
+func TestFloodGoroutinesBounded(t *testing.T) {
+	var hits atomic.Int32
+	release := make(chan struct{})
+	b := newOffline(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}, "")
+	t.Cleanup(func() { close(release) })
+	b.onMessage(&paho.Publish{Topic: "aigw/request/bird", Payload: jpeg}) // the worker takes it and waits on the hub
+	for deadline := time.Now().Add(5 * time.Second); hits.Load() == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("hub not called")
+		}
+	}
+	b.onMessage(&paho.Publish{Topic: "aigw/request/bird", Payload: jpeg}) // fills the queue (queueSize 1)
+	before := runtime.NumGoroutine()
+	for range 200 {
+		b.onMessage(&paho.Publish{Topic: "aigw/request/bird", Payload: jpeg}) // busy
+	}
+	for range 200 {
+		b.onMessage(&paho.Publish{Topic: "homeassistant/status", Payload: []byte("online")})
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := runtime.NumGoroutine() - before; n > 20 {
+		t.Fatalf("%d goroutines started for 400 messages", n)
 	}
 }

@@ -565,6 +565,11 @@ func TestQueueFullBusy(t *testing.T) {
 	// workers: 1, queueSize: 16 → 1 running + 16 queued; the 18th is busy.
 	for i := range 18 {
 		e.publish("aigw/request/bird", []byte(fmt.Sprintf(`{"id":"q%d","image":"%s"}`, i, img)))
+		for deadline := time.Now().Add(5 * time.Second); i == 0 && e.hubHits.Load() == 0; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) { // q0 must be running before the queue fills
+				t.Fatal("hub not called")
+			}
+		}
 	}
 	r := decode(t, e.next("aigw/result/bird/").payload)
 	if r.ID != "q17" || r.Error == nil || r.Error.Code != "busy" {

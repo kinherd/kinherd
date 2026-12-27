@@ -67,7 +67,7 @@ workers).
 | `<p>/event/model/<model>`, `<p>/event/frigate/<rule>/<camera>` | out | no | every result and error, with `"event_type": "result"\|"error"` (HA event entity) |
 | `<p>/bridge/status` | out | **yes** | `online` / `offline` (Last Will), HA availability |
 | `frigate/events` (`frigate.topic`) | in | — | Frigate's event stream |
-| `homeassistant/status` | in | — | HA's birth message; `online` → the bridge announces again |
+| `homeassistant/status` | in | — | HA's birth message; `online` → the bridge announces again (one run at a time; births during a run add at most one more) |
 
 **Request id.** `id` from the JSON body, else the MQTT v5 correlation data if it is a valid id, else a random one.
 Ids are `[A-Za-z0-9._-]{1,64}` so they are safe as a topic level; anything else is a `bad_request`. Raw-bytes
@@ -178,7 +178,7 @@ the full output. A sensor for a model without labels (an embedding) has the stat
   log line (and the camera is announced on its next event). The bridge sets the MQTT v5 *Receive Maximum* to
   `queueSize + workers` (at least 16), so the broker holds back further QoS 1 messages instead of the client
   buffering up to 65535 of them. With the queue full the request is answered
-  `429 busy` at once and its id is forgotten, so a later redelivery or Frigate update can try again.
+  `429 busy` at once (through the same background publisher) and its id is forgotten, so a later redelivery or Frigate update can try again.
 - **Rate limit** `limits.ratePerMinute` (30, `-1` = unlimited; small burst allowed): workers wait for a slot, so a
   burst fills the queue and the overflow is refused — the hub never sees more than the configured rate. Keep it at
   or below the key's `ratePerMinute`.

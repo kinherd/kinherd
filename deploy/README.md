@@ -36,8 +36,14 @@ curl -s localhost:8080/healthz
   `AIGW_HOST_ADDRS`; there is no all-interfaces default).
 - Every line of `.env` is passed to the hub (`env_file:`), so any setting from the configuration reference, such
   as `AIGW_ADMIN_ALLOW_FROM`, can go there. The fixed values in the compose file's `environment:` win over `.env`.
+  `COMPOSE_FILE`, `AIGW_IMAGE`, `AIGW_HTTP_PUBLISH`, `AIGW_SUBNET`, `AIGW_GATEWAY` and `AIGW_LAN_PUBLISH` are
+  read by Compose itself, not by the hub.
+- **Upgrade note:** lines in an existing `.env` that used to be ignored now apply, for example
+  `AIGW_ADMIN_ALLOW_FROM`, `AIGW_LISTEN`, `AIGW_DATA_DIR` or `AIGW_LOG_LEVEL`. Check yours before you update, and
+  remove what you do not want.
 - With an override, put `COMPOSE_FILE=docker-compose.yml:docker-compose.host.yml` (or `...:docker-compose.lan.yml`)
-  in `.env`; then the plain `docker compose` commands below keep it.
+  in `.env`; then the plain `docker compose` commands below keep it. The `:` separator is for Linux and macOS; on
+  Windows use `;`, or set `COMPOSE_PATH_SEPARATOR`.
 - Updates, after a backup, with the same files you started with:
   `docker compose -f docker-compose.yml -f docker-compose.host.yml build --pull` and
   `docker compose -f docker-compose.yml -f docker-compose.host.yml up -d` (host networking; drop the second `-f`
@@ -81,8 +87,8 @@ connections with Docker Desktop, rootless Docker or the userland proxy. The gate
   `X-Forwarded-For`; if it is not trusted, every client, from the internet too, looks like a private address.
 - **If the proxy setting is wrong, local-only is wrong.** With `AIGW_TRUSTED_PROXIES` empty or not matching, every
   proxied request carries the proxy's or the gateway's private address: internet clients are classified as LAN
-  clients, a `"local": true` key is served to them, and all clients share one login lock-out and one pairing limit. With the
-  proxy trusted, a request that came from the internet shows its public address and is never local.
+  clients, a `"local": true` key is served to them, and all clients share one login lock-out and one pairing
+  limit. With the proxy trusted, a request that came from the internet shows its public address and is never local.
 - **LAN listener behind port forwarding** (`docker-compose.lan.yml`): if Docker replaces the peer address, every
   connection looks private, so "private peers only" and the node's LAN classification hold only because the port
   is published on the LAN address alone. Keep `8443` closed on the router and the host firewall. Host networking

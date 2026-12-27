@@ -58,8 +58,10 @@ curl -s localhost:8080/healthz                     # {"name":"home-hub","ok":tru
 export AIGW_HUB=http://localhost:8080 AIGW_ADMIN_KEY=$(grep ^AIGW_ADMIN_KEY .env | cut -d= -f2)
 ```
 
-The hub runs with host networking so it can see your LAN and announce itself to nodes (API and dashboard on
-port 8080, the TLS node endpoint on 8443). On Docker Desktop (macOS, Windows) turn on host networking in its settings
+The hub runs with host networking so it can see your LAN and announce itself to nodes (the TLS node endpoint on
+8443). The API and dashboard (plain http, port 8080) listen on `127.0.0.1` only: put a TLS reverse proxy in front
+to use them from other machines, or, on a trusted home LAN only, set `AIGW_LISTEN=:8080` in `.env` (also the way
+to keep the behaviour of older versions). On Docker Desktop (macOS, Windows) turn on host networking in its settings
 (*Resources → Network*), or follow the comment in `docker-compose.yml` to publish the ports instead.
 
 `kinherd keygen` prints your key's **keyId** (16 hex characters). Nodes trust exactly the publisher keys you name when

@@ -47,6 +47,13 @@ Every line of `.env` is passed to the hub, so any setting from SERVER.md's confi
 On Docker Desktop (macOS, Windows) turn on host networking in its settings (*Resources → Network*), or follow the
 comment in `docker-compose.yml` to publish the ports instead.
 
+**Upgrade note (server/docker-compose.yml):** the API and dashboard now listen on `127.0.0.1:8080` only, and
+every line of `.env` reaches the hub. To keep the old all-interfaces behaviour, set `AIGW_LISTEN=:8080` in `.env`
+(trusted LAN only). You need it for LAN clients and SDKs on `http://<hub>:8080`, the dashboard from another
+machine on the LAN, and installing or pairing a node with `--hub http://<hub LAN address>:8080`. Nodes that are
+already connected keep working over the LAN listener on 8443. Lines in `.env` that used to be ignored now apply
+(for example `AIGW_ADMIN_ALLOW_FROM`, `AIGW_LISTEN`, `AIGW_DATA_DIR`): check yours.
+
 `kinherd keygen` prints your key's **keyId** (16 hex characters, e.g. `5fc1404cb1ab66a5`). Note it: nodes trust
 exactly the publisher keys you name when you pair them. `~/.aigw/publisher.key` is the secret half; keep it out of
 git and backups you share.

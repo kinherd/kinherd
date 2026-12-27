@@ -270,6 +270,38 @@ func TestPin(t *testing.T) {
 	}
 }
 
+// TestCheckAnswerKeepsTLS: a code redeemed over https:// is refused a ws:// answer for the same origin, which would
+// send the node token in clear text; a plain http:// hub (LAN or dev) may still answer ws://. Pins made before keep
+// matching: Origin and the stored pin are unchanged.
+func TestCheckAnswerKeepsTLS(t *testing.T) {
+	p := &Pin{Pair: "https://10.0.0.2:8095", Link: "https://ai.example.org"}
+	for _, c := range []struct {
+		pin       *Pin
+		hub, ws   string
+		wantError bool
+	}{
+		{nil, "https://h", "ws://h/v1/nodes/connect", true},
+		{nil, "https://h:8095", "ws://h:8095/v1/nodes/connect", true},
+		{nil, "HTTPS://h", "WS://h/v1/nodes/connect", true},
+		{p, "https://10.0.0.2:8095", "ws://ai.example.org/v1/nodes/connect", true},
+		{nil, "https://h", "wss://h/v1/nodes/connect", false},
+		{nil, "http://h:8095", "ws://h:8095/v1/nodes/connect", false},
+		{nil, "http://h:8095", "wss://h:8095/v1/nodes/connect", false},
+		{p, "http://10.0.0.2:8095", "wss://ai.example.org/v1/nodes/connect", false},
+	} {
+		if err := CheckAnswer(c.pin, c.hub, c.ws); (err != nil) != c.wantError {
+			t.Errorf("CheckAnswer(%v, %s, %s) = %v, want error %t", c.pin, c.hub, c.ws, err, c.wantError)
+		}
+	}
+	// a pin stored by an earlier pairing (https:// hub, wss:// link) still matches its hub on re-pair and connect
+	old := Pin{Pair: "https://ai.example.org", Link: "https://ai.example.org"}
+	if Origin("https://ai.example.org") != old.Pair || old.CheckRepoint("https://ai.example.org", "") != nil ||
+		CheckAnswer(&old, "https://ai.example.org", "wss://ai.example.org/v1/nodes/connect") != nil ||
+		old.CheckLink("wss://ai.example.org/v1/nodes/connect", "") != nil {
+		t.Error("an existing pin no longer matches its hub")
+	}
+}
+
 func TestDeviceFlow(t *testing.T) {
 	var polls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -7,6 +7,10 @@
 //
 // Private infrastructure details (the owner's host names and LAN addresses) are replaced with placeholders.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+
+// `--check` compares instead of writing and exits 1 when a committed page differs from a fresh import.
+const check = process.argv.includes('--check');
+let drift = 0;
 import { fileURLToPath } from 'node:url';
 
 const root = new URL('../../docs/', import.meta.url);
@@ -48,6 +52,15 @@ for (const p of pages) {
   }
   const body = scrub(readFileSync(src, 'utf8')).replace(/^# .*\n+/, ''); // the title comes from front matter
   const fm = `---\ntitle: ${JSON.stringify(p.title)}\ndescription: ${JSON.stringify(p.description)}\n---\n\n:::note[Generated page]\nImported from \`docs/${p.src}\` in the repository by \`pnpm sync:docs\`. Edit the source, not this page.\n:::\n\n`;
-  writeFileSync(new URL(p.dst, out), fm + body);
+  const dst = new URL(p.dst, out);
+  if (check) {
+    if (!existsSync(dst) || readFileSync(dst, 'utf8') !== fm + body) {
+      console.error(`sync-docs: reference/${p.dst} differs from docs/${p.src}; run pnpm sync:docs`);
+      drift++;
+    }
+    continue;
+  }
+  writeFileSync(dst, fm + body);
   console.log(`sync-docs: docs/${p.src} → reference/${p.dst}`);
 }
+if (drift) process.exit(1);

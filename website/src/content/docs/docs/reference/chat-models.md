@@ -680,6 +680,55 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   `-PllamaVulkan=true` debug build, whose engine also has llama.cpp's Vulkan backend: build it with the Android SDK's
   `cmake/<version>/bin` on PATH; Vulkan-Headers and SPIRV-Headers 1.3.275 are fetched pinned, build-time only). A q8_0 KV cache the model cannot take falls back to f16, reported in
   the engine's info.
+- **Thread tuner.** Without `cpuMask` the engine times a few thread and CPU choices (a 32-token prompt batch and six
+  single-token steps each, two rounds in alternating order, about 5-10 s on a phone): `threads` unpinned (the earlier
+  behaviour), one thread per CPU above the slowest cluster, the fastest cluster alone, and every allowed CPU (for
+  prompt batches the slow cores add throughput), all within the CPUs the app may use. It keeps the fastest for decode
+  and, on its own, for prompt batches; each must be 3% faster than plain
+  `threads`, or plain `threads` stays. Android gives a foreground service a smaller CPU set than the app on screen
+  (Tensor G2: CPUs 0-5, without the two X1 cores 6-7, against 0-7 on screen), so the engine times them at load and
+  again before the first request after the set changed. Only thread counts and CPUs change, never the arithmetic, so
+  answers are the same. The choice is in the engine's info (`tune`, `threads`, `promptThreads`) and in the app log
+  line "chat model … loaded". A package with `cpuMask` is never tuned. Measured on a Pixel 7 Pro serving with the
+  screen off: 4.8 -> 9.6 tok/s decode (E2B Q4_0), the same answers.
+- **KV cache between requests.** The engine keeps the last prompt in its KV cache (one per model) and reuses the
+  tokens the next prompt starts with, but only within one *scope*:
+  - **The owner** (the on-device endpoint) reuses the whole previous conversation, when the previous request was
+    the owner's too.
+  - **A sealed hub job's caller** gets a cache ticket: `cache_ticket` (43 characters, `[A-Za-z0-9_-]`) in the
+    sealed answer. Sent back as the top-level `cache_ticket` of its next sealed request, that request reuses the
+    whole common prefix with the caller's previous one (e.g. the same facts block, only the question differs).
+    The ticket travels only inside sealed messages, so neither the hub nor another caller can present it. It is a
+    random value signed by a key the engine makes when it loads: a ticket the phone did not issue, or one from
+    before an engine reload, gets a new one (a new scope). A ticket in an unsealed request is ignored.
+  - **Every other request** (another scope, an unsealed hub job) reuses only the public part of its prompt: the chat
+    template's header and the leading system messages, and only as far as an earlier *unsealed* hub job left them
+    (the hub reads those anyway). The owner's and a sealed caller's messages, their system messages and tools
+    included, never become public, so no request reuses (or can time) them, whatever its own messages say. After
+    an unsealed hub job the cache is cut back to its public part. A service that keeps static text in the system
+    message shares it only through unsealed jobs; within its own ticket it reuses everything anyway. Private data
+    belongs in user messages either way.
+  The buyer pseudonym is not a scope: the hub makes it and holds the buyer job keys, so it could seal a request as
+  any buyer. What remains visible: a job can tell whether the previous hub job had the same system messages (it
+  starts faster), and the hub, which sees how long a sealed answer takes, can tell that a request reused its
+  caller's previous prompt. `timings.cache_n` is the number of reused tokens, `timings.prompt_n` the ones read,
+  `timings.ttft_ms` the time to the first answer token. Each finished job writes one line to the app log with these
+  numbers (never prompt or answer text); for a sealed job only the answer's tokens and speed and the total time,
+  since its prompt size and cache hits would tell the owner about the caller's prompt. A model change starts empty.
+- **MTP drafter (speculative decoding).** A package may ship a multi-token-prediction head for its model
+  (`llm.mtp`, e.g. ggml-org's `mtp-gemma-4-E2B-it-Q4_0.gguf`, pinned by its `files[]` hash like a LoRA adapter;
+  `llm.mtpDraft` 1-8 tokens per step, default 3). Off unless the package names one. The drafter runs in a second,
+  small llama.cpp context next to the model's and reads its hidden states; each step the model checks the last token
+  and the drafted ones in one batch and keeps the drafts its own sampler would have picked, so the answer does not
+  change. The drafter's cache follows the model's (prefix reuse, scopes and cut-backs as above). It costs about
+  150-200 MB more memory on E2B (its weights and buffers): when the phone has less than its size plus 512 MB
+  available at load, the app leaves it out and says so in the log; when llama.cpp cannot use it (another model, no
+  MTP head, a KV cache that cannot cut drafts, `gpuLayers` above 0), the engine runs without it and says why in its
+  info (`mtp`: "on" or "off: …") and the "chat model … loaded" line. `timings.draft_n` and
+  `timings.draft_n_accepted` count drafted and taken tokens; the job log line adds "drafts N of M taken" (not for a
+  sealed job). Gate on the host (gemma-4-E2B Q4_0, the app's llama.cpp, CPU, 4 threads, with and without a LoRA
+  adapter at 0.5): every answer byte-identical with and without the drafter, prefix reuse across scopes included;
+  decode +33-41%, the first token ~25 ms later on a warm cache. Not yet measured on a phone.
 - **Requests.** Only `messages`, `tools`, `tool_choice`, `parallel_tool_calls`, sampling (`temperature`, `top_p`,
   `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`, `repeat_penalty`, `seed`), `stop`,
   `response_format`, `reasoning_effort`, `chat_template_kwargs.enable_thinking` and `max_tokens` /

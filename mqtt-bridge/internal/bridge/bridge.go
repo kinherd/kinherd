@@ -154,7 +154,12 @@ func (b *Bridge) Run(ctx context.Context, drain time.Duration) error {
 	}
 
 	bgStop := make(chan struct{})
-	defer close(bgStop)
+	defer func() {
+		close(bgStop)
+		if n := b.dropBackground(); n > 0 {
+			b.log.Warn("shutting down, dropping queued background publishes", "count", n)
+		}
+	}()
 	go func() {
 		for {
 			select {
@@ -470,6 +475,19 @@ func (b *Bridge) reannounce() {
 			b.amu.Unlock()
 		}
 	}()
+}
+
+// dropBackground empties the background publisher's queue and returns how many publishes it dropped.
+func (b *Bridge) dropBackground() int {
+	n := 0
+	for {
+		select {
+		case <-b.bg:
+			n++
+		default:
+			return n
+		}
+	}
 }
 
 // offload hands f to the background publisher without waiting; false when its queue is full.

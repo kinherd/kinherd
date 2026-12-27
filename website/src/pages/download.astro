@@ -4,7 +4,7 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import PageHeader from '../components/PageHeader.astro';
 import CodeBlock from '../components/CodeBlock.astro';
 import { site } from '../site.config';
-const install = `curl -fsSL ${site.repoUrl}/releases/latest/download/install.sh | sh -s -- --publisher <keyId>`;
+const install = `curl -fsSL ${site.repoUrl}/releases/latest/download/install.sh | sh -s -- --publisher 9f0a19140a5e6b4f`;
 ---
 
 <BaseLayout title="Download" description={`Where to get a ${site.name} node: the Android app and the Linux installer.`} ogImage="default">
@@ -19,7 +19,7 @@ const install = `curl -fsSL ${site.repoUrl}/releases/latest/download/install.sh 
       <p>
         Every release is on <a href={`${site.repoUrl}/releases`}>GitHub releases</a>: <code>install.sh</code>, the
         Linux node (<code>kinherd-node-linux-amd64</code>, <code>-arm64</code>), the admin CLI for Linux and macOS,
-        <code>release.json</code> and <code>SHA256SUMS</code>, all signed with the publisher key. Install a Linux node:
+        <code>release.json</code> and <code>SHA256SUMS</code>, all signed with the publisher key (key id <code>9f0a19140a5e6b4f</code>, see <a href="/security/release-keys/">Release keys</a>). Install a Linux node:
       </p>
       <CodeBlock class="mt-3" lang="sh" code={install} title="Terminal" />
       <p>

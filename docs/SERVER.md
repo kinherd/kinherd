@@ -85,7 +85,7 @@ The image is about 17 MB. Build it from `server/Dockerfile` (`docker build -t ki
 | LAN listener | `8443`, also in host mode, plus `AIGW_HOST_ADDRS` (the host's addresses) | LAN-first node links ([Connecting nodes](#connecting-nodes)) |
 | Metrics | `METRICS_ADDR=:9102`, never published | scrape it over an internal network only |
 | Volume | one volume → `/data` | `hub.db` (keys, audit, usage, registry, waitlist, recipes, pairings) and `packages/` |
-| Health | `["CMD","/server","-healthcheck"]` | the binary probes its own `/healthz` |
+| Health | `["CMD","/server","-healthcheck"]` | the binary probes its own `/healthz`, which answers while the process runs and does not look at the database (`/readyz` does) |
 | Limits | 1 CPU, 256 MB is plenty | |
 
 ### Secrets
@@ -1071,6 +1071,11 @@ are verified against the seed keys whatever this setting says.
 
 ## Backup and restore
 
+Which part applies to you: the script `server/ops/backup.sh` and the restore commands below are written for the **Docker
+Swarm** install (service `ai-gateway_hub`, volume `ai-gateway_ai-gateway-data`). A **Compose** install
+([`deploy/`](../deploy/README.md)) can use the same script with the variables listed next, and a **systemd** install
+has no script: see [Compose and systemd installs](#backup-compose-systemd).
+
 `server/ops/backup.sh` runs on the Docker host, by a systemd timer or cron, and before every update. It writes
 `ai-gateway-{nightly,predeploy}-<UTC yyyymmdd-hhmmss>.tar.gz` (mode 0600). It keeps the newest 3 archives of either
 tag (`AIGW_BACKUP_KEEP`), and fewer while the archives plus the package mirror use more than 8 GB
@@ -1096,7 +1101,7 @@ signing private key, so treat it as a secret.
 `hub.db` is useless (all clients and nodes would need new keys), and a swarm secret cannot be read back. Keep both
 values in a password manager, created with the commands in [Secrets](#secrets).
 
-**Restore** (on the Docker host; the service and volume names are examples):
+**Restore** (Swarm; on the Docker host; the service and volume names are examples):
 
 ```sh
 A=ai-gateway-nightly-<stamp>.tar.gz
@@ -1118,6 +1123,27 @@ curl -fsS http://<hub LAN address>:8080/healthz
 
 On a new server, recreate the two secrets first, then deploy the image named in `MANIFEST.txt` (or a newer one)
 and restore as above. Run a restore drill now and then into a scratch volume and check that `/admin` lists the keys.
+
+<a id="backup-compose-systemd"></a>
+**Compose and systemd installs.** The script reads these variables (from the environment, or from the file named by
+`AIGW_BACKUP_CONF`, default `~/.config/ai-gateway/backup.env`): `AIGW_BACKUP_DIR` (default `~/ai-gateway/backups`),
+`AIGW_BACKUP_VOLUME` (default `ai-gateway_ai-gateway-data`), `AIGW_BACKUP_SERVICE` (default `ai-gateway_hub`), plus
+`AIGW_BACKUP_KEEP`, `AIGW_BACKUP_MAX_GB`, `AIGW_BACKUP_FLOOR_GB`, `AIGW_BACKUP_PACKAGES_INLINE`, `AIGW_BACKUP_ALERT_CMD`,
+`AIGW_BACKUP_ACCEPT_GROWTH` and `AIGW_BACKUP_OFFSITE_CMD` described above.
+
+- **Compose** (`deploy/`): the data volume is `aigw_hub-data` (project `aigw`, volume `hub-data`; check with
+  `docker volume ls`). Run `AIGW_BACKUP_VOLUME=aigw_hub-data server/ops/backup.sh`. The script finds the hub image and
+  `AIGW_AUDIT_JSONL` through `docker service inspect`, which a Compose install does not have: the archive then
+  says the image is unknown and **leaves out `audit.jsonl`**, so copy that file yourself if you set it. To restore, stop
+  the container (`docker compose stop hub`), replace `hub.db` in the volume as in the Swarm commands (same alpine
+  container, volume `aigw_hub-data`, remove the old `-wal` and `-shm` files), and start it again.
+- **systemd** (`deploy/systemd/`, no Docker): nothing in `server/ops` applies. The state is `/var/lib/kinherd-hub`
+  (`hub.db`, `packages/`, `releases/`, and the audit file if configured). Take a snapshot while the hub runs, as root:
+  `sqlite3 /var/lib/kinherd-hub/hub.db "VACUUM INTO '/backups/hub-$(date -u +%Y%m%d).db'"`, then check it with
+  `sqlite3 <file> 'PRAGMA integrity_check'` and copy `packages/` and `releases/` with `rsync -a`. To restore, stop the
+  service, move `hub.db`, `hub.db-wal` and `hub.db-shm` aside, put the snapshot in place as `hub.db` and start the
+  service (systemd sets the owner of the state directory at start). The admin key and pepper are not in the state
+  directory: keep them as described in [Secrets](#secrets).
 
 ## Code layout
 

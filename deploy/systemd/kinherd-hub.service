@@ -56,6 +56,8 @@ ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectProc=invisible
+# If the LAN listener binds or announces docker0, VPN or other-VLAN addresses on this host, remove the next line: the
+# hub finds the default route interface by reading /proc/net/route, which ProcSubset=pid hides (not tested on Linux).
 ProcSubset=pid
 RestrictNamespaces=yes
 RestrictRealtime=yes

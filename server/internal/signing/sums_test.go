@@ -173,11 +173,11 @@ func TestSumsVector(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	have, err := os.ReadFile(p)
-	if errors.Is(err, os.ErrNotExist) {
-		t.Skip("no node-linux checkout beside server/")
-	}
+	have, err := os.ReadFile(p) // node-linux is in this repo: a missing vector fails, it does not skip
 	if err != nil || !bytes.Equal(have, b) {
-		t.Fatalf("%s is stale (AIGW_UPDATE_VECTORS=1 go test ./internal/signing): %v", p, err)
+		if err != nil {
+			t.Fatalf("%s is missing or unreadable: %v", p, err)
+		}
+		t.Fatalf("%s is stale (AIGW_UPDATE_VECTORS=1 go test ./internal/signing)", p)
 	}
 }

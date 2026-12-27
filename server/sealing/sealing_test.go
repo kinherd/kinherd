@@ -286,36 +286,55 @@ func TestJobKeys(t *testing.T) {
 }
 
 // TestCopiesIdentical: node-linux and the client libraries carry copies of the vectors (and node-linux of this
-// package); they must not drift.
+// package); they must not drift. Every copy lives in this repo and CI checks out all of it, so a missing copy
+// (renamed, moved, split) fails the test instead of switching the check off.
 func TestCopiesIdentical(t *testing.T) {
-	want, _ := os.ReadFile("testdata/vectors.json")
 	root := filepath.Join("..", "..")
+	copiesIdentical(t, root)
+}
+
+// TestCopiesIdenticalMissingCopyFails: a root without the copies must fail the check, not pass it.
+func TestCopiesIdenticalMissingCopyFails(t *testing.T) {
+	rec := &failRecorder{TB: t}
+	copiesIdentical(rec, t.TempDir())
+	if rec.fails != 4+4+2 {
+		t.Fatalf("missing copies gave %d failures, want 10 (4 vectors, 4 Go files, 2 Java files)", rec.fails)
+	}
+}
+
+type failRecorder struct {
+	testing.TB
+	fails int
+}
+
+func (r *failRecorder) Errorf(string, ...any) { r.fails++ }
+func (r *failRecorder) Error(...any)          { r.fails++ }
+
+func copiesIdentical(t testing.TB, root string) {
+	read := func(p string) []byte {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Errorf("copy check: %v", err)
+		}
+		return b
+	}
+	want := read("testdata/vectors.json")
 	for _, p := range []string{"node-linux/internal/sealing/testdata/vectors.json", "client/src/test/resources/sealing_vectors.json",
 		"app/src/test/resources/sealing_vectors.json", "sdk/python/testdata/sealing_vectors.json"} {
-		got, err := os.ReadFile(filepath.Join(root, p))
-		if errors.Is(err, os.ErrNotExist) {
-			t.Logf("%s: not present", p)
-			continue
-		}
-		if !bytes.Equal(got, want) {
+		if got := read(filepath.Join(root, p)); got != nil && !bytes.Equal(got, want) {
 			t.Errorf("%s differs from server/sealing/testdata/vectors.json", p)
 		}
 	}
 	for _, f := range []string{"sealing.go", "jobkey.go", "replay.go", "buyer.go"} {
-		want, _ := os.ReadFile(f)
-		got, err := os.ReadFile(filepath.Join(root, "node-linux/internal/sealing", f))
-		if errors.Is(err, os.ErrNotExist) {
-			t.Logf("node-linux copy of %s: not present", f)
-			continue
-		}
-		if !bytes.Equal(got, want) {
+		want := read(f)
+		if got := read(filepath.Join(root, "node-linux/internal/sealing", f)); got != nil && !bytes.Equal(got, want) {
 			t.Errorf("node-linux/internal/sealing/%s differs from server/sealing/%s", f, f)
 		}
 	}
 	// The Java copies (client library, app) differ only in their package line.
-	cl, err1 := os.ReadFile(filepath.Join(root, "client/src/main/java/dev/kinherd/client/Sealing.java"))
-	ap, err2 := os.ReadFile(filepath.Join(root, "app/src/main/java/dev/kinherd/app/sealing/Sealing.java"))
-	if err1 == nil && err2 == nil {
+	cl := read(filepath.Join(root, "client/src/main/java/dev/kinherd/client/Sealing.java"))
+	ap := read(filepath.Join(root, "app/src/main/java/dev/kinherd/app/sealing/Sealing.java"))
+	if cl != nil && ap != nil {
 		cl = bytes.Replace(cl, []byte("package dev.kinherd.client;"), []byte("package dev.kinherd.app.sealing;"), 1)
 		if !bytes.Equal(cl, ap) {
 			t.Error("app/…/sealing/Sealing.java differs from client/…/client/Sealing.java beyond the package line")

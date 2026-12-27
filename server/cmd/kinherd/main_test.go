@@ -7,9 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -206,7 +208,9 @@ case "$1 $2" in
   '[ro.build.version.sdk]: [34]' '[ro.board.platform]: [mt5879]' '[ro.product.cpu.abilist]: [armeabi-v7a,armeabi]' ;;
 "shell cat") echo 'MemTotal: 2517000 kB' ;;
 "shell mkdir") echo "$@" >> "` + dir + `/log.txt" ;;
-"shell am") echo "$@" >> "` + dir + `/log.txt"; case "$*" in *"--es pair"*) echo "$@" > "` + dir + `/am.txt" ;; esac ;;
+"shell am") echo "$@" >> "` + dir + `/log.txt"; case "$*" in *"--es pair"*) echo "$@" > "` + dir + `/am.txt" ;; esac
+  # With a redeemer waiting (redeemOnAm): tell it the payload is in place, then wait until it has redeemed.
+  case "$*" in *"am start"*) if [ -p "` + dir + `/req.fifo" ]; then echo go > "` + dir + `/req.fifo"; cat "` + dir + `/ack.fifo" > /dev/null; fi ;; esac ;;
 push*) echo "$@" >> "` + dir + `/log.txt"; cp "$2" "` + dir + `/am.txt" ;;
 esac
 `
@@ -217,26 +221,66 @@ esac
 	return p
 }
 
-// redeemFromAm waits for the recorded am start, then redeems its pairing code with the given device.
-func redeemFromAm(t *testing.T, dir, hub, device string) {
-	for i := 0; i < 500; i++ {
-		b, err := os.ReadFile(filepath.Join(dir, "am.txt"))
-		if err == nil && strings.Contains(string(b), "}") {
-			s := string(b)
-			var payload struct{ Code string }
-			if err := json.Unmarshal([]byte(s[strings.Index(s, "{"):strings.LastIndex(s, "}")+1]), &payload); err != nil {
-				t.Errorf("payload: %v in %s", err, s)
-				return
-			}
-			res, err := http.Post(hub+"/v1/nodes/pair", "application/json", strings.NewReader(`{"code":"`+payload.Code+`","name":"tv","device":`+device+`}`))
-			if err != nil || res.StatusCode != 201 {
-				t.Errorf("redeem: %v %v", err, res)
-			}
+// redeemOnAm plays the app for the fake adb. The stand-in's "am start" tells it through req.fifo that the pairing
+// payload is in place and then waits on ack.fifo; so the code is redeemed before device add asks the hub about it,
+// however slow the machine is (no polling for a file, no wall-clock window). before delays the redeem, to force a
+// slow app. The returned channel closes when the redeem is done.
+func redeemOnAm(t *testing.T, dir, hub, device string, before time.Duration) <-chan struct{} {
+	t.Helper()
+	for _, f := range []string{"req.fifo", "ack.fifo"} {
+		_ = os.Remove(filepath.Join(dir, f))
+		if out, err := exec.Command("mkfifo", filepath.Join(dir, f)).CombinedOutput(); err != nil {
+			t.Fatalf("mkfifo: %v %s", err, out)
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req, err := os.Open(filepath.Join(dir, "req.fifo")) // blocks until the stand-in's "am start" writes
+		if err != nil {
+			t.Errorf("req.fifo: %v", err)
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		_, _ = io.ReadAll(req)
+		_ = req.Close()
+		// Whatever happens below, release the stand-in.
+		defer func() {
+			ack, err := os.OpenFile(filepath.Join(dir, "ack.fifo"), os.O_WRONLY, 0)
+			if err == nil {
+				_ = ack.Close()
+			}
+		}()
+		b, err := os.ReadFile(filepath.Join(dir, "am.txt"))
+		if err != nil {
+			t.Errorf("am.txt: %v", err)
+			return
+		}
+		s := string(b)
+		var payload struct{ Code string }
+		if err := json.Unmarshal([]byte(s[strings.Index(s, "{"):strings.LastIndex(s, "}")+1]), &payload); err != nil {
+			t.Errorf("payload: %v in %s", err, s)
+			return
+		}
+		time.Sleep(before)
+		res, err := http.Post(hub+"/v1/nodes/pair", "application/json", strings.NewReader(`{"code":"`+payload.Code+`","name":"tv","device":`+device+`}`))
+		if err != nil || res.StatusCode != 201 {
+			t.Errorf("redeem: %v %v", err, res)
+		}
+		if res != nil {
+			res.Body.Close()
+		}
+	}()
+	return done
+}
+
+// waitRedeemed fails the test when the stand-in never asked for a redeem (device add stopped before "am start").
+func waitRedeemed(t *testing.T, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("device add never reached the adb stand-in's am start")
 	}
-	t.Error("am start never ran")
 }
 
 func hubForDevice(t *testing.T) (*httptest.Server, *store.Store) {
@@ -265,8 +309,9 @@ func TestDeviceAddApprovesOnlyTheMatchingKey(t *testing.T) {
 	pendingOf := func() []store.Approval { a, _ := st.PendingApprovals(); return a }
 
 	// A rogue device redeems the code first: nothing is approved.
-	go redeemFromAm(t, dir, ts.URL, `{"manufacturer":"Evil","model":"Box","soc":"x","abi":"arm64-v8a"}`)
+	done := redeemOnAm(t, dir, ts.URL, `{"manufacturer":"Evil","model":"Box","soc":"x","abi":"arm64-v8a"}`, 0)
 	out, err := aigw(t, "device", "add", "-adb", "tv1", "-adb-path", adbPath, "-no-install", "-name", "tv", "-wait", "10s")
+	waitRedeemed(t, done)
 	if err == nil || !strings.Contains(out, "WARNING") || !strings.Contains(out, "NOT approving") {
 		t.Fatalf("rogue redeem approved? %v\n%s", err, out)
 	}
@@ -275,8 +320,9 @@ func TestDeviceAddApprovesOnlyTheMatchingKey(t *testing.T) {
 	}
 	// The real device: its key, and only its key, is approved.
 	_ = os.Remove(filepath.Join(dir, "am.txt"))
-	go redeemFromAm(t, dir, ts.URL, `{"manufacturer":"TCL","model":"Smart TV Pro","soc":"mt5879","abi":"armeabi-v7a"}`)
+	done = redeemOnAm(t, dir, ts.URL, `{"manufacturer":"TCL","model":"Smart TV Pro","soc":"mt5879","abi":"armeabi-v7a"}`, 0)
 	out, err = aigw(t, "device", "add", "-adb", "tv1", "-adb-path", adbPath, "-no-install", "-name", "tv", "-wait", "1s")
+	waitRedeemed(t, done)
 	if !strings.Contains(out, "approved  key") {
 		t.Fatalf("matching device not approved: %v\n%s", err, out)
 	}
@@ -297,10 +343,33 @@ func TestDeviceAddApprovesOnlyTheMatchingKey(t *testing.T) {
 	}
 	// -intent: the payload goes in the intent extra.
 	_ = os.Remove(filepath.Join(dir, "am.txt"))
-	go redeemFromAm(t, dir, ts.URL, `{"manufacturer":"TCL","model":"Smart TV Pro","soc":"mt5879","abi":"armeabi-v7a"}`)
+	done = redeemOnAm(t, dir, ts.URL, `{"manufacturer":"TCL","model":"Smart TV Pro","soc":"mt5879","abi":"armeabi-v7a"}`, 0)
 	out, _ = aigw(t, "device", "add", "-adb", "tv1", "-adb-path", adbPath, "-no-install", "-name", "tv3", "-intent", "-wait", "1s")
+	waitRedeemed(t, done)
 	if !strings.Contains(out, "confirm the pairing on the device") || !strings.Contains(out, "approved  key") {
 		t.Fatalf("-intent: %s", out)
+	}
+}
+
+// The old test redeemed from a goroutine that polled for the adb stand-in's file for 5 s, and device add's -wait of
+// 1 s began after its adb calls: on a busy machine either window closed first ("am start never ran", or "did not
+// redeem"). This forces the slow order: the app redeems 1.5 s after the payload is in place, with a 1 s wait. The
+// old test, given the same 1.5 s before its redeem, fails with "did not redeem the pairing code". Here the code is
+// redeemed before device add asks the hub, so the wait only has to cover the approval.
+func TestDeviceAddWithSlowApp(t *testing.T) {
+	defer func(d time.Duration) { devicePollEvery = d }(devicePollEvery)
+	devicePollEvery = 20 * time.Millisecond
+	ts, st := hubForDevice(t)
+	dir := t.TempDir()
+	adbPath := fakeADB(t, dir)
+	done := redeemOnAm(t, dir, ts.URL, `{"manufacturer":"TCL","model":"Smart TV Pro","soc":"mt5879","abi":"armeabi-v7a"}`, 1500*time.Millisecond)
+	out, _ := aigw(t, "device", "add", "-adb", "tv1", "-adb-path", adbPath, "-no-install", "-name", "tv", "-wait", "1s")
+	waitRedeemed(t, done)
+	if !strings.Contains(out, "approved  key") {
+		t.Fatalf("slow app: not approved:\n%s", out)
+	}
+	if p, _ := st.PendingApprovals(); len(p) != 0 {
+		t.Fatalf("approved key still pending: %+v", p)
 	}
 }
 

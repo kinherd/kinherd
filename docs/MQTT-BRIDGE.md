@@ -61,6 +61,7 @@ workers).
 |---|---|---|---|
 | `<p>/request/<model>` | in | no | raw image bytes (JPEG/PNG/WebP/…; the hub sniffs), or JSON `{"id"?, "image": "<base64 or data: URL>"}` (standard or URL alphabet; line breaks, spaces and tabs are ignored, so wrapped `base64` output works) or `{"id"?, "url": "http://allowed-host/…"}` |
 | `<p>/result/<model>/<id>` | out | no | the result for one request or Frigate event (below), success or error |
+| `<p>/rejected/<model>/<id>` | out | no | a request refused because its id is taken (`409 duplicate_request_running` or `duplicate_request_mismatch`) and it set no response topic; carries the refused payload's `payloadSha256` |
 | `<p>/response/…` (MQTT v5 response topic) | out | no | the same result, with the request's correlation data, when the request set a response topic **under `<p>/response/`**; any other response topic (discovery, status, state, request, wildcards, other prefixes) is ignored, so a requester cannot make the bridge publish with its broker rights where it could not (confused deputy) |
 | `<p>/state/model/<model>` | out | **yes** | the last *successful* request result for that model (HA sensor state + attributes) |
 | `<p>/state/frigate/<rule>/<camera>` | out | **yes** | the last successful Frigate result for that rule and camera |
@@ -75,6 +76,12 @@ requests without correlation data therefore get a generated id, and the caller s
 `<p>/result/<model>/+` or uses a v5 response topic. Only a JSON `id` is an idempotency key (below); correlation
 data only names the answer, because many clients send the same correlation data with every request.
 
+**Payload digest.** Every result for a request carries `payloadSha256`, the hex SHA-256 of the request payload
+it answers (the bytes as published). Anyone allowed to publish on the request topic can send an id first, so a
+client without a v5 response topic should use unguessable ids (16+ random characters), subscribe to
+`<p>/rejected/<model>/<id>` as well as the result topic, and check that a result's `payloadSha256` is the digest
+of its own payload; a message on the rejected topic with its digest means the id was taken.
+
 **Model.** Only models listed in `models` are accepted on the request topic (`"*"` accepts any; the hub key's
 scopes still apply). Others get `404 model_not_allowed` without a hub call.
 
@@ -88,7 +95,8 @@ scopes still apply). Others get `404 model_not_allowed` without a hub call.
 ```
 
 `labels` are sorted by score and cut to `topK` (default 5); `label`/`score` are the top one. Model outputs other
-than labels (an `embedding`, …) are passed through under `output`. Errors:
+than labels (an `embedding`, …) are passed through under `output`. A request's result (not a Frigate one) also
+carries `"payloadSha256": "<hex>"` (see **Payload digest**). Errors:
 
 ```json
 {"ok": false, "id": "r-1", "model": "bird-classifier", "source": "request",
@@ -195,16 +203,17 @@ the full output. A sensor for a model without labels (an embedding) has the stat
   per rule run the model once. A request with an id that is already known is never run again; it is answered
   (on its own v5 response topic if it set one, else on `<p>/result/<model>/<id>`, never on the HA topics):
   - while the first still runs: `409 duplicate_request_running` (the first's result follows on the result topic);
-    only on the duplicate's own response topic: without one, nothing is published (the bridge logs it), since a
-    409 on the result topic would reach whoever waits there for the first request;
+    on the duplicate's own response topic, or without one on `<p>/rejected/<model>/<id>` (never on the result
+    topic, where it would reach whoever waits there for the first request as its answer);
   - after the first finished: the first's answer, byte for byte, the same `ok`/`error`, `ts` included. Answers are
     kept up to 64 KB each and 8 MB in all, oldest dropped first; when it is no longer kept:
     `409 duplicate_request_done` (send a new id);
   - the same id with a different payload (another request reusing the id): `409 duplicate_request_mismatch`.
     "The same payload" means byte for byte: other whitespace, another key order or an extra field such as a
     timestamp makes it a different payload, so a client that resends must send the identical bytes. This 409 goes
-    only to the duplicate's own response topic, else it is only logged (so a publish under someone else's id
-    cannot put an error on that id's result topic).
+    to the duplicate's own response topic, or without one to `<p>/rejected/<model>/<id>` with the refused
+    payload's `payloadSha256` (so a publish under someone else's id cannot put an error on that id's result
+    topic, and the owner of the id still sees that it was taken; see **Payload digest** above).
 
   A job that failed before the hub was called (`busy`, `expired`, a failed or refused image fetch, shutting down)
   did not run the model; its id is given back, so a retry with the same id runs. Correlation data and generated
@@ -318,6 +327,7 @@ on `127.0.0.1:0`, an `httptest` hub and an `httptest` Frigate, and the bridge be
 | `TestOversizePayloadRejected` | raw and base64 over the limit → `payload_too_large`, error event, no hub call, state untouched |
 | `TestHubErrorResult`, `TestHubDown` | 503 → retried then the hub's code; 404 not retried; unreachable hub → `hub_unavailable` without the address |
 | `TestDuplicateRequestIDRunsOnce`, `TestDuplicateWhileRunning` | same request id twice → one run; a duplicate while it runs gets `409 duplicate_request_running` on its response topic only (nothing on the result topic without one), then the stored answer; another payload with that id gets `409 duplicate_request_mismatch` on its response topic only |
+| `TestSquattedIDIsReportedOnRejectedTopic` | an id sent first by someone else: the real request gets `409 duplicate_request_mismatch` on `<p>/rejected/<model>/<id>` with its digest, nothing on the first requester's result topic, and every request result carries `payloadSha256` |
 | `TestRetrySameIDAfterHubFailure`, `TestRetrySameIDAfterFailureBeforeHub` | a retry after a hub error gets the first (error) answer, also on its own response topic with its correlation data, without a second hub call; a retry after a failure before the hub runs |
 | `TestConstantCorrelationData`, `TestReqStore` | the same correlation data on every request: each runs and is answered; the id store's TTL, byte caps and bound (running ids are never dropped) |
 | `TestRequestRefusals`, `TestRequestByAllowedURL` | model not in the list, URL outside the allow-list (metadata IP), bad id, bad JSON; URL on the Frigate host works |

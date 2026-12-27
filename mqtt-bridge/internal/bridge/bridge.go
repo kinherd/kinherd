@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -545,6 +546,7 @@ func (b *Bridge) onRequest(p *paho.Publish) {
 	}
 	max := b.cfg.maxPayload()
 	payload := p.Payload
+	j.sum = sha256.Sum256(payload)
 	var reqErr *apiError
 	bodyID := false
 	if t := bytes.TrimLeft(payload, " \t\r\n"); len(t) > 0 && t[0] == '{' {
@@ -608,7 +610,6 @@ func (b *Bridge) onRequest(p *paho.Publish) {
 		return
 	}
 	if j.key != "" {
-		j.sum = sha256.Sum256(payload)
 		kind, answer := b.reqs.begin(j.key, j.sum)
 		if kind != dupNew {
 			b.duplicate(j, kind, answer)
@@ -621,15 +622,18 @@ func (b *Bridge) onRequest(p *paho.Publish) {
 
 // duplicate answers a request whose id is already known, without running it: with the first answer when the
 // first finished and the answer is still kept, else 409. The answer goes to the duplicate's MQTT v5 response
-// topic if it set one (so whoever waits for the first is not disturbed). Without one, only a kept answer or the
-// 409 for a finished run goes to the result topic: a 409 for a running or a different request there would
-// reach whoever waits for the first request as its answer, so those are only logged.
+// topic if it set one (so whoever waits for the first is not disturbed). Without one, a kept answer or the 409
+// for a finished run goes to the result topic, and a 409 for a running or a different first request goes to
+// <prefix>/rejected/<model>/<id> with the refused payload's digest.
 func (b *Bridge) duplicate(j *job, kind dupKind, answer []byte) {
 	j.image = nil
 	b.log.Info("duplicate request id", "model", j.model, "id", j.id, "first", kind.String())
+	// Without a response topic, a 409 for a running or different first request goes to the rejected topic: on
+	// the result topic it would reach whoever waits for the first request as its answer.
+	topic := b.resultTopic(j)
 	if answer == nil && j.responseTopic == "" && (kind == dupRunning || kind == dupMismatch) {
-		b.log.Warn("duplicate request id without a response topic, not answered", "model", j.model, "id", j.id, "first", kind.String())
-		return
+		topic = b.cfg.MQTT.TopicPrefix + "/rejected/" + j.model + "/" + j.id
+		b.log.Warn("duplicate request id without a response topic, refused on the rejected topic", "model", j.model, "id", j.id, "first", kind.String())
 	}
 	body := answer
 	if body == nil {
@@ -652,8 +656,8 @@ func (b *Bridge) duplicate(j *job, kind dupKind, answer []byte) {
 			b.publishResponse(ctx, j, body)
 			return
 		}
-		if err := b.publish(ctx, message{topic: b.resultTopic(j), payload: body}); err != nil {
-			b.log.Warn("publishing result", "topic", b.resultTopic(j), "err", err.Error())
+		if err := b.publish(ctx, message{topic: topic, payload: body}); err != nil {
+			b.log.Warn("publishing result", "topic", topic, "err", err.Error())
 		}
 	}) {
 		b.log.Warn("publisher busy, duplicate answer not published", "model", j.model, "id", j.id)
@@ -835,29 +839,33 @@ type labelScore struct {
 // Result is the JSON published for every job (result topic, response topic, event entity, and — on
 // success — the retained state topic).
 type Result struct {
-	OK           bool                       `json:"ok"`
-	ID           string                     `json:"id"`
-	Model        string                     `json:"model"`
-	Source       string                     `json:"source"`
-	Label        string                     `json:"label,omitempty"`
-	Score        *float64                   `json:"score,omitempty"`
-	Labels       []labelScore               `json:"labels,omitempty"`
-	Output       map[string]json.RawMessage `json:"output,omitempty"` // other model outputs (embedding, …)
-	Version      string                     `json:"version,omitempty"`
-	Ms           float64                    `json:"ms,omitempty"`
-	Backend      string                     `json:"backend,omitempty"`
-	ServedBy     string                     `json:"servedBy,omitempty"`
-	Camera       string                     `json:"camera,omitempty"`
-	Rule         string                     `json:"rule,omitempty"`
-	FrigateLabel string                     `json:"frigateLabel,omitempty"`
-	Error        *apiError                  `json:"error,omitempty"`
-	Time         string                     `json:"ts"`
-	EventType    string                     `json:"event_type,omitempty"` // only on the event entity's topic
+	OK            bool                       `json:"ok"`
+	ID            string                     `json:"id"`
+	Model         string                     `json:"model"`
+	Source        string                     `json:"source"`
+	Label         string                     `json:"label,omitempty"`
+	Score         *float64                   `json:"score,omitempty"`
+	Labels        []labelScore               `json:"labels,omitempty"`
+	Output        map[string]json.RawMessage `json:"output,omitempty"` // other model outputs (embedding, …)
+	Version       string                     `json:"version,omitempty"`
+	Ms            float64                    `json:"ms,omitempty"`
+	Backend       string                     `json:"backend,omitempty"`
+	ServedBy      string                     `json:"servedBy,omitempty"`
+	Camera        string                     `json:"camera,omitempty"`
+	Rule          string                     `json:"rule,omitempty"`
+	FrigateLabel  string                     `json:"frigateLabel,omitempty"`
+	Error         *apiError                  `json:"error,omitempty"`
+	PayloadSHA256 string                     `json:"payloadSha256,omitempty"` // hex sha256 of the request payload this answers
+	Time          string                     `json:"ts"`
+	EventType     string                     `json:"event_type,omitempty"` // only on the event entity's topic
 }
 
 func (b *Bridge) buildResult(j *job, r *runResult, e *apiError) Result {
 	res := Result{OK: e == nil, ID: j.id, Model: j.model, Source: j.source, Camera: j.camera, Rule: j.rule,
 		FrigateLabel: j.frigateLabel, Error: e, Time: time.Now().UTC().Format(time.RFC3339Nano)}
+	if j.source == "request" {
+		res.PayloadSHA256 = hex.EncodeToString(j.sum[:])
+	}
 	if r == nil {
 		return res
 	}

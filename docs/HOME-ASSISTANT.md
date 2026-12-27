@@ -16,7 +16,9 @@ as attributes) and an event entity you can automate on.
 - **A broker user for the bridge.** Mosquitto add-on → Configuration → `logins`:
   `- username: aigw` / `password: <long random>`. (Or create a Home Assistant user `aigw`; the add-on accepts HA
   users too.) Restrict it if you use an ACL: subscribe `aigw/request/+`, `frigate/events`, `homeassistant/status`;
-  publish `aigw/#` and `homeassistant/+/aigw/#`.
+  publish `aigw/#` and `homeassistant/+/aigw/#`. A client that sends requests publishes `aigw/request/<model>` and
+  subscribes `aigw/result/<model>/+` and `aigw/rejected/<model>/+` (or uses a v5 response topic under
+  `aigw/response/`).
 - **A hub client key, scoped to your models.** The bridge only ever uses your own nodes (it sends
   `X-Max-Price: 0`, so the marketplace is never used), but scope the key anyway:
 

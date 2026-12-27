@@ -936,7 +936,7 @@ are verified against the seed keys whatever this setting says.
 | `name` | `AIGW_NAME` | `aigateway-hub` | `[A-Za-z0-9._-]{1,64}`; `via` / `servedBy`, `welcome.hub` |
 | `listen` | `AIGW_LISTEN` | `:8080` | public listener |
 | `tls.cert`, `tls.key` | `AIGW_TLS_CERT`, `AIGW_TLS_KEY` | none | HTTPS on `listen` (direct use without a proxy) |
-| `lan.listen` | `AIGW_LAN_LISTEN` | auto (hosted: off) | auto: `:8443`, else the remembered/next free port, bound to the detected LAN addresses only; `off`; or a fixed `host:port` (bound as given, no fallback). TLS only; serves `/healthz`, `/livez`, `/readyz`, pairing and node-key paths (no dashboard or client API); refuses non-private peers |
+| `lan.listen` | `AIGW_LAN_LISTEN` | auto (hosted: off) | auto: `:8443`, else the remembered/next free port, bound to the detected LAN addresses only; `off`; or a fixed `host:port` (bound as given, no fallback). TLS only; serves `/healthz`, `/livez`, `/readyz`, pairing and node-key paths (no dashboard or client API); refuses non-private peers. It also serves `/install.sh`, `/downloads` and `/updates` from the release store |
 | `lan.cert`, `lan.key` | `AIGW_LAN_TLS_CERT`, `AIGW_LAN_TLS_KEY` | self-signed in `<dataDir>/lan-tls/` | the LAN listener's certificate |
 | `lan.hostAddrs` | `AIGW_HOST_ADDRS` (comma/space list) | none | addresses or names (optional `:port`) to advertise first: for a bridge/overlay container that cannot see the host's interfaces (a Swarm deployment fills it from the host) |
 | `lan.allInterfaces` | `AIGW_LAN_ALL_INTERFACES` | false | by default only the addresses of the interface with the default route are detected and advertised (`server -lan-addrs` prints them; `-lan-all` for every interface): a host in two VLANs is usually reachable from other subnets only on that one (asymmetric routing) |
@@ -996,6 +996,15 @@ are verified against the seed keys whatever this setting says.
 | `web.siteOnlyHosts` | `AIGW_SITE_ONLY_HOSTS` (comma list) | none | host names (no port) that get only the website and the public endpoints it calls (`/public/v1/waitlist`, `estimate`, `registry`, `market`, `/public/registry`); the API, node connections, `/admin`, `/account`, downloads and health answer the site's 404 page there. Defence in depth next to a proxy rule; a site file never shadows a hub route on these hosts |
 | `packages.dir` | `AIGW_PACKAGES_DIR` | `<dataDir>/packages` | model package store |
 | `packages.maxUploadMB` | `AIGW_PACKAGES_MAX_UPLOAD_MB` | 4096 | per file |
+| `groups.enabled` | `AIGW_GROUPS` | `true` | trusted groups ([GROUPS.md](GROUPS.md)): accounts share devices with family and friends |
+| `groups.provision` | `AIGW_GROUPS_PROVISION` | `false` | provision requests: a group's owner asks members to run a signed recipe ([PROVISION.md](PROVISION.md)) |
+| `releases.dir` | `AIGW_RELEASES_DIR` | `<dataDir>/releases` | release store behind `/install.sh`, `/downloads` and `/updates` ([UPDATES.md](UPDATES.md)) |
+| `releases.maxFileMB` | `AIGW_RELEASES_MAX_FILE_MB` | `1024` | per file of a release upload (1–65536) |
+| `releases.maxTotalMB` | `AIGW_RELEASES_MAX_TOTAL_MB` | `4096` | per release upload (1–262144) |
+| `releases.downloadsPer10Min` | | `120` | per client IP: `/downloads` and `/install.sh` (1–1000000) |
+| `releases.manifestPer10Min` | | `120` | per client IP: `/updates/manifest.json` (1–1000000) |
+| `sealing.ratePerSec` | `AIGW_SEALING_RATE_PER_SEC` | `30` | sealed requests per key and second (1–100000); each fills a slot in the node's replay cache for 10 min ([E2E.md](E2E.md)) |
+| `sealing.nodeRatePerSec` | `AIGW_SEALING_NODE_RATE_PER_SEC` | `80` | sealed requests per node and second, all keys together (1–100000) |
 | `trust.publisherKeys` | `AIGW_PUBLISHER_KEYS` (comma list) | none | base64 Ed25519 keys accepted on recipes and manifests |
 | `trust.devKey` | `AIGW_TRUST_DEV_KEY` | `false` | also trust the repository's DEV publisher key `9f5f41fe560113f7` (development only; the dashboard labels it and warns while it is on). Off by default since this release: a hub that relies on DEV-signed content sets it to `true` explicitly ([upgrade note](#upgrade-note-dev-key-off)) |
 | `requireNodeApproval` | `AIGW_REQUIRE_NODE_APPROVAL` | `true` | paired nodes start pending |

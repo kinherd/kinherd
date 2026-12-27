@@ -65,6 +65,18 @@ public:                        # unauthenticated /public/v1 endpoints for the pr
 packages:                      # signed model packages served to nodes (docs/RECIPES.md)
   dir: ""                      # default <dataDir>/packages                                      AIGW_PACKAGES_DIR
   maxUploadMB: 4096            # per file                                                        AIGW_PACKAGES_MAX_UPLOAD_MB
+releases:                      # release store behind /install.sh, /downloads and /updates (docs/UPDATES.md)
+  dir: ""                      # default <dataDir>/releases                                      AIGW_RELEASES_DIR
+  maxFileMB: 1024              # per file of an upload                                           AIGW_RELEASES_MAX_FILE_MB
+  maxTotalMB: 4096             # per upload                                                      AIGW_RELEASES_MAX_TOTAL_MB
+  downloadsPer10Min: 120       # per client IP: /downloads, /install.sh
+  manifestPer10Min: 120        # per client IP: /updates/manifest.json
+groups:                        # trusted groups (docs/GROUPS.md)
+  enabled: true                #                                                                 AIGW_GROUPS
+  provision: false             # provision requests (docs/PROVISION.md)                          AIGW_GROUPS_PROVISION
+sealing:                       # end-to-end sealed requests (docs/E2E.md)
+  ratePerSec: 30               # per key                                                         AIGW_SEALING_RATE_PER_SEC
+  nodeRatePerSec: 80           # per node, all keys together                                     AIGW_SEALING_NODE_RATE_PER_SEC
 trust:                         # publisher keys accepted on recipes and package manifests
   publisherKeys: []            # base64 Ed25519 public keys (kinherd keygen → *.pub)                AIGW_PUBLISHER_KEYS (comma list)
   devKey: false                # also trust the DEV seed key seed/keys/dev-publisher.pub (development only; default off)  AIGW_TRUST_DEV_KEY

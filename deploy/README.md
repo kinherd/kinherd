@@ -68,10 +68,13 @@ connections with Docker Desktop, rootless Docker or the userland proxy. The gate
   The compose file refuses to start without it (`.env.example` leaves it empty on purpose). Check it: the request
   log's `"ip"` must show the real client, not the proxy or the gateway.
 - **The hub warns when the setting looks wrong** (it still starts): a WARN log line, at most once an hour, and a
-  box on the dashboard overview, when a request carries `X-Forwarded-For` but its TCP peer is not in
-  `AIGW_TRUSTED_PROXIES` (a proxy is in front but not trusted; the line names the peer address, a public one only as its /24 or /48 network), and at startup
-  when `PUBLIC_BASE` is https, the hub serves plain http and `AIGW_TRUSTED_PROXIES` is empty. It cannot tell a
-  trusted address that no longer matches any proxy; the request log check above covers that.
+  box on the dashboard overview, when a request carries `X-Forwarded-For` from a private or loopback TCP peer
+  that is not in `AIGW_TRUSTED_PROXIES` (a reverse proxy is in front but not trusted; the line names that peer).
+  Add your reverse proxy's own address, as the hub sees it. Public peers (clients behind a forward proxy or VPN)
+  and a hub that terminates TLS itself are not checked; the box clears a day after the last such request. At
+  startup it also warns when `PUBLIC_BASE` is https, the hub serves plain http and `AIGW_TRUSTED_PROXIES` is
+  empty. It cannot tell a trusted address that no longer matches any proxy; the request log check above covers
+  that.
 - **Trusting the gateway is right only while the API port is bound to loopback** (or the proxy is the only thing
   that can reach it). Anything that reaches the published port through Docker's forwarding then shares the
   gateway's address: if the port is reachable by others and the gateway is trusted, they can set their own

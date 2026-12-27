@@ -45,7 +45,9 @@ describe('open-source site: no sales pages', () => {
   });
 
   const dist = join(root, 'dist');
-  it.skipIf(!existsSync(dist))('built pages never link to the removed pages, and show the cloud link at most once', () => {
+  // The dist-level check needs a build. Locally it is skipped without one; with CI_REQUIRE_DIST=1 a missing dist is a
+  // failure instead of a skip. The job that builds the site runs: CI_REQUIRE_DIST=1 pnpm exec vitest run tests/links.test.ts
+  it.skipIf(!existsSync(dist) && !process.env.CI_REQUIRE_DIST)('built pages never link to the removed pages, and show the cloud link at most once', () => {
     const pages = walk(dist, /\.html$/);
     expect(pages.length).toBeGreaterThan(10);
     const linksRemoved: string[] = [];

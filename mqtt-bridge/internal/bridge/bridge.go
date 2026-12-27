@@ -596,7 +596,7 @@ func (b *Bridge) onRequest(p *paho.Publish) {
 		j.id = newID()
 	}
 	if bodyID {
-		j.key = "req:" + model + ":" + j.id
+		j.key = reqKey(model, j.id)
 	}
 	if reqErr == nil && !b.cfg.modelAllowed(model) {
 		reqErr = errorf(404, "model_not_allowed", "model %s is not in the bridge's models list", model)
@@ -632,7 +632,7 @@ func (b *Bridge) duplicate(j *job, kind dupKind, answer []byte) {
 	// the result topic it would reach whoever waits for the first request as its answer.
 	topic := b.resultTopic(j)
 	if answer == nil && j.responseTopic == "" && (kind == dupRunning || kind == dupMismatch) {
-		topic = b.cfg.MQTT.TopicPrefix + "/rejected/" + j.model + "/" + j.id
+		topic = b.rejectedTopic(j)
 		b.log.Warn("duplicate request id without a response topic, refused on the rejected topic", "model", j.model, "id", j.id, "first", kind.String())
 	}
 	body := answer
@@ -673,6 +673,12 @@ func (b *Bridge) release(j *job) {
 		b.reqs.forget(j.key)
 		j.owner = false
 	}
+}
+
+func reqKey(model, id string) string { return "req:" + model + ":" + id }
+
+func (b *Bridge) rejectedTopic(j *job) string {
+	return b.cfg.MQTT.TopicPrefix + "/rejected/" + j.model + "/" + j.id
 }
 
 func (b *Bridge) resultTopic(j *job) string {
@@ -898,6 +904,16 @@ func (b *Bridge) buildResult(j *job, r *runResult, e *apiError) Result {
 func (b *Bridge) finish(ctx context.Context, j *job, r *runResult, e *apiError) {
 	res := b.buildResult(j, r, e)
 	body, _ := json.Marshal(res)
+	// A request that does not own its id (a malformed request or a correlation-data id that reuses an id another
+	// request holds) must not answer on that id's result topic, where the other requester waits.
+	resultTopic := b.resultTopic(j)
+	if j.source == "request" && !j.owner && b.reqs.held(reqKey(j.model, j.id)) {
+		resultTopic = b.rejectedTopic(j)
+		if j.responseTopic != "" {
+			resultTopic = ""
+		}
+		b.log.Warn("request id held by another request, not answered on its result topic", "model", j.model, "id", j.id)
+	}
 	if j.owner {
 		// Before publishing, so a retry right after the answer finds it. A job that never reached the hub did
 		// not run the model: its id is given back and a retry runs; otherwise a retry gets this answer.
@@ -927,8 +943,10 @@ func (b *Bridge) finish(ctx context.Context, j *job, r *runResult, e *apiError) 
 		ha.EventType = "error"
 	}
 	ev, _ := json.Marshal(ha)
-	msgs = append(msgs, message{topic: j.entity.eventTopic, payload: ev},
-		message{topic: b.resultTopic(j), payload: body})
+	msgs = append(msgs, message{topic: j.entity.eventTopic, payload: ev})
+	if resultTopic != "" {
+		msgs = append(msgs, message{topic: resultTopic, payload: body})
+	}
 	for _, m := range msgs {
 		if err := b.publish(ctx, m); err != nil {
 			b.log.Warn("publishing result", "topic", m.topic, "err", err.Error())

@@ -80,7 +80,10 @@ data only names the answer, because many clients send the same correlation data 
 it answers (the bytes as published). Anyone allowed to publish on the request topic can send an id first, so a
 client without a v5 response topic should use unguessable ids (16+ random characters), subscribe to
 `<p>/rejected/<model>/<id>` as well as the result topic, and check that a result's `payloadSha256` is the digest
-of its own payload; a message on the rejected topic with its digest means the id was taken.
+of its own payload; a message on the rejected topic with its digest means the id was taken. The same holds for
+every other answer under an id that another request holds (running, or finished within `dedupeTTLMin`): a
+malformed request with that JSON id, or a request whose id comes from correlation data, is answered on its own
+response topic if it set one, else on `<p>/rejected/<model>/<id>`, never on that id's result topic.
 
 **Model.** Only models listed in `models` are accepted on the request topic (`"*"` accepts any; the hub key's
 scopes still apply). Others get `404 model_not_allowed` without a hub call.
@@ -327,6 +330,7 @@ on `127.0.0.1:0`, an `httptest` hub and an `httptest` Frigate, and the bridge be
 | `TestOversizePayloadRejected` | raw and base64 over the limit → `payload_too_large`, error event, no hub call, state untouched |
 | `TestHubErrorResult`, `TestHubDown` | 503 → retried then the hub's code; 404 not retried; unreachable hub → `hub_unavailable` without the address |
 | `TestDuplicateRequestIDRunsOnce`, `TestDuplicateWhileRunning` | same request id twice → one run; a duplicate while it runs gets `409 duplicate_request_running` on its response topic only (nothing on the result topic without one), then the stored answer; another payload with that id gets `409 duplicate_request_mismatch` on its response topic only |
+| `TestReusedIDOnOtherPathsNotOnResultTopic` | a malformed request and a correlation-data request that reuse a held id answer on their response topic or the rejected topic, nothing on the holder's result topic; a free id still answers on the result topic |
 | `TestSquattedIDIsReportedOnRejectedTopic` | an id sent first by someone else: the real request gets `409 duplicate_request_mismatch` on `<p>/rejected/<model>/<id>` with its digest, nothing on the first requester's result topic, and every request result carries `payloadSha256` |
 | `TestRetrySameIDAfterHubFailure`, `TestRetrySameIDAfterFailureBeforeHub` | a retry after a hub error gets the first (error) answer, also on its own response topic with its correlation data, without a second hub call; a retry after a failure before the hub runs |
 | `TestConstantCorrelationData`, `TestReqStore` | the same correlation data on every request: each runs and is answered; the id store's TTL, byte caps and bound (running ids are never dropped) |

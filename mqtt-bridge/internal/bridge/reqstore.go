@@ -114,6 +114,14 @@ func (s *reqStore) finish(key string, answer []byte) {
 	}
 }
 
+// held reports whether key belongs to a request that is running or finished within the ttl.
+func (s *reqStore) held(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.m[key]
+	return ok && (e.running || s.now().Sub(e.at) < s.ttl)
+}
+
 // forget drops key: the job never reached the hub, so the same id may run.
 func (s *reqStore) forget(key string) {
 	s.mu.Lock()

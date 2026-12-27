@@ -308,6 +308,7 @@ on `127.0.0.1:0`, an `httptest` hub and an `httptest` Frigate, and the bridge be
 | `TestDynamicEntitiesCapped` | forged Frigate cameras past `discovery.maxDynamic` get results but no discovery config |
 | `TestEmbeddingCompactForHomeAssistant` | a 768-float embedding stays whole on the result topic, is summarised (`omitted`, `length`) on the state and event topics, small outputs pass |
 | `TestHealthEndpoint`, `TestHealthOffAndNothingListening`, `TestHealthListenFromConfig`, `TestHealthListenValidated` | `/healthz` 200 while connected, 503 when not; `off`; the healthcheck reads only `health.listen` (no secrets); validation |
+| `TestHealthcheckCommand` (cmd) | the `healthcheck` subcommand: exit 0 healthy, 1 unhealthy / `off` / missing config / nothing listening, 2 bad flag; reads only `health.listen` |
 | config/unit tests | defaults, every validation error, example config parses, Retry-After honoured, `quota_exceeded` not retried, dedupe TTL and bound, limiter spacing, snapshot URL |
 
 ## Live test (Nov 2026)

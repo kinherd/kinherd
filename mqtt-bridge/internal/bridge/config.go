@@ -339,7 +339,7 @@ func (c *Config) validate() error {
 	}
 	for _, p := range c.Frigate.AllowedPaths {
 		if !frigatePatternOK(p) {
-			bad("frigate.allowedPaths: %q is not a path like /api/events/*/thumbnail.jpg (segments of [A-Za-z0-9._-] or *, no query, no . or ..)", p)
+			bad("frigate.allowedPaths: %q is not a path like /api/events/*/thumbnail.jpg (segments of [A-Za-z0-9._-] or *, the last one an image file name ending in .jpg, .jpeg, .png or .webp; no query, no . or ..)", p)
 		}
 	}
 	seen := map[string]bool{}
@@ -407,7 +407,14 @@ func frigateBaseOK(u *url.URL) bool {
 }
 
 // frigatePatternOK accepts /seg/seg/… where each segment is * or a literal name (not . or ..).
-func frigatePatternOK(p string) bool { return frigatePatternSegs(p, true) }
+//
+// The last segment must be a literal image file name (.jpg, .jpeg, .png, .webp): a pattern ending in * would
+// also match Frigate's JSON API (/api/config, /api/events, …), which the allow-list exists to keep closed.
+func frigatePatternOK(p string) bool {
+	return frigatePatternSegs(p, true) && imageNameRe.MatchString(p[strings.LastIndex(p, "/")+1:])
+}
+
+var imageNameRe = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*\.(jpg|jpeg|png|webp)$`)
 
 // frigatePatternSegs accepts /seg/seg/… of literal names (not . or ..), and * segments when wildcard is set.
 func frigatePatternSegs(p string, wildcard bool) bool {

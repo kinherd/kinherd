@@ -239,7 +239,8 @@ the full output. A sensor for a model without labels (an embedding) has the stat
 - On the Frigate host (its host name, any port) only `/api/events/<id>/snapshot.jpg` may be fetched, by the bridge
   itself and by `{"url": …}` requests: Frigate's internal port serves every camera's recordings, clips and its
   configuration without authentication. `frigate.allowedPaths` adds patterns (`*` is one id segment), for example
-  `/api/events/*/thumbnail.jpg` or `/api/*/latest.jpg`. The parsed path is matched segment by segment: any
+  `/api/events/*/thumbnail.jpg` or `/api/*/latest.jpg`; the last segment must be an image file name ending in
+  `.jpg`, `.jpeg`, `.png` or `.webp` (so `/api/*` or `/*/*/*` are refused at start: they would open `/api/config`). The parsed path is matched segment by segment: any
   percent-encoding in the path, empty, `.` or `..` segments, and a query other than `bbox`, `crop`, `timestamp`,
   `h`, `quality` (each once, a number) are refused with `403 url_not_allowed`; so are redirects to such a path.
   Do not list the Frigate host under another name or address in `fetch.allowHosts`: the rule follows
@@ -300,7 +301,7 @@ all problems are reported at once. Annotated example with every default:
 | `frigate.topic` | `frigate/events` | |
 | `frigate.timeoutSec` | 10 | snapshot fetch |
 | `frigate.rules[]` | — | `name`, `model`, `labels`, `cameras`, `zones`, `minScore`, `on`, `crop` (true), `height` |
-| `frigate.allowedPaths` | none | Frigate paths `{"url": …}` requests may fetch beyond `/api/events/*/snapshot.jpg` (`*` = one segment) |
+| `frigate.allowedPaths` | none | Frigate paths `{"url": …}` requests may fetch beyond `/api/events/*/snapshot.jpg` (`*` = one segment; the last segment a literal `.jpg`/`.jpeg`/`.png`/`.webp` name) |
 | `fetch.allowHosts` | none | extra hosts for `{"url": …}` requests |
 | `health.listen` | `127.0.0.1:9101` | health endpoint for the healthcheck (`off` disables); inside the container only, not published |
 | `logLevel` | `info` | JSON logs on stdout |

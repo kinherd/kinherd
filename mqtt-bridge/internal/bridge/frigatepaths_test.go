@@ -106,7 +106,9 @@ func TestFrigateAllowedPathsWiden(t *testing.T) {
 func TestFrigateAllowedPathsValidated(t *testing.T) {
 	kf := keyFile(t)
 	base := "hub: {url: https://h, keyFile: " + kf + "}\nmqtt: {url: mqtt://b}\n"
-	for _, p := range []string{"api/x", "/api/../x", "/api//x", "/api/x?h=1", "/api/%2e/x", "/api/**/x"} {
+	for _, p := range []string{"api/x", "/api/../x", "/api//x", "/api/x?h=1", "/api/%2e/x", "/api/**/x",
+		// these would reopen /api/config and other JSON: the last segment must be an image file name
+		"/*", "/api/*", "/api/*/*", "/*/*/*", "/api/config", "/api/events/*/clip.mp4", "/api/*/latest.jpg/*", "/api/.jpg"} {
 		y := base + "frigate: {url: 'http://f:5000', rules: [{name: x, model: m}], allowedPaths: ['" + p + "']}"
 		if _, err := ParseConfig([]byte(y)); err == nil || !strings.Contains(err.Error(), "frigate.allowedPaths") {
 			t.Errorf("%q: err %v", p, err)
@@ -115,7 +117,7 @@ func TestFrigateAllowedPathsValidated(t *testing.T) {
 	if _, err := ParseConfig([]byte(base + "frigate: {allowedPaths: ['/api/*/latest.jpg']}")); err == nil || !strings.Contains(err.Error(), "need frigate.url") {
 		t.Errorf("without frigate.url: %v", err)
 	}
-	if _, err := ParseConfig([]byte(base + "frigate: {url: 'http://f:5000', rules: [{name: x, model: m}], allowedPaths: ['/api/*/latest.jpg']}")); err != nil {
+	if _, err := ParseConfig([]byte(base + "frigate: {url: 'http://f:5000', rules: [{name: x, model: m}], allowedPaths: ['/api/*/latest.jpg', '/api/*/latest.webp', '/api/events/*/thumbnail.png', '/clips/*/a.jpeg']}")); err != nil {
 		t.Errorf("valid pattern: %v", err)
 	}
 }

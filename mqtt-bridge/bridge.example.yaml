@@ -54,7 +54,8 @@ frigate:
       crop: true
       height: 0              # snapshot height (0 = Frigate's default)
   # On the Frigate host only /api/events/<id>/snapshot.jpg may be fetched ({"url": …} requests included); add
-  # more paths here, "*" = one id or camera name:
+  # more paths here, "*" = one id or camera name; the last segment must be an image file name (.jpg, .jpeg,
+  # .png, .webp):
   # allowedPaths: [/api/events/*/thumbnail.jpg, /api/*/latest.jpg]
 
 fetch:

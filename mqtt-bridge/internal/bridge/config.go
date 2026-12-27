@@ -366,6 +366,9 @@ func (c *Config) validate() error {
 		if r.MinScore < 0 || r.MinScore > 1 {
 			bad("frigate.rules[%d].minScore: 0–1", i)
 		}
+		if r.Height < 0 || r.Height > 99999 {
+			bad("frigate.rules[%d].height: 1–99999 px, or 0 for Frigate's default", i)
+		}
 	}
 	for _, h := range c.Fetch.AllowHosts {
 		if h == "" || strings.ContainsAny(h, "/*") {

@@ -181,3 +181,15 @@ func TestFrigateURLPrefixValidated(t *testing.T) {
 		}
 	}
 }
+
+// The snapshot query takes at most 5 digits per value: a larger height would make the bridge refuse its own fetch.
+func TestFrigateRuleHeightBounded(t *testing.T) {
+	kf := keyFile(t)
+	base := "hub: {url: https://h, keyFile: " + kf + "}\nmqtt: {url: mqtt://b}\n"
+	for h, ok := range map[string]bool{"0": true, "1": true, "99999": true, "100000": false, "-1": false} {
+		_, err := ParseConfig([]byte(base + "frigate: {url: 'http://f:5000', rules: [{name: x, model: m, height: " + h + "}]}"))
+		if (err == nil) != ok || err != nil && !strings.Contains(err.Error(), "height") {
+			t.Errorf("height %s: err %v, want ok=%v", h, err, ok)
+		}
+	}
+}

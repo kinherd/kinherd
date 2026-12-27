@@ -52,7 +52,7 @@ frigate:
       minScore: 0.6
       on: [new, update]      # the first matching message per event id runs the model
       crop: true
-      height: 0              # snapshot height (0 = Frigate's default)
+      height: 0              # snapshot height, 1-99999 px (0 = Frigate's default)
   # On the Frigate host only /api/events/<id>/snapshot.jpg may be fetched ({"url": …} requests included); add
   # more paths here, "*" = one id or camera name; the last segment must be an image file name (.jpg, .jpeg,
   # .png, .webp):

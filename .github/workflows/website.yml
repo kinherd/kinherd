@@ -9,6 +9,11 @@ on:
     tags: ["v*", "node-v*"] # release tags run every job (path filters do not apply to tags)
     paths: &paths
       - website/**
+      # files the website's tests and the docs sync read from outside website/
+      - docs/*.md
+      - server/seed/**
+      - server/internal/config/config.go
+      - node-linux/README.md
       - .github/workflows/website.yml
   pull_request:
     paths: *paths

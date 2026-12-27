@@ -7,6 +7,17 @@ on:
     tags: ["v*", "node-v*"] # release tags run every job (path filters do not apply to tags)
     paths: &paths
       - server/**
+      # files the hub's tests read from outside server/ (docs, schemas, copies kept in step with the hub's own)
+      - docs/DIRECT.md
+      - docs/schema/**
+      - sdk/testdata/**
+      - sdk/python/testdata/**
+      - client/src/test/resources/sealing_vectors.json
+      - client/src/main/java/dev/kinherd/client/Sealing.java
+      - app/src/test/resources/sealing_vectors.json
+      - app/src/main/java/dev/kinherd/app/sealing/Sealing.java
+      - node-linux/internal/sealing/**
+      - node-linux/internal/trust/testdata/**
       - scripts/race-shard.sh
       - .github/actions/setup-go-warm/**
       - .github/workflows/hub.yml

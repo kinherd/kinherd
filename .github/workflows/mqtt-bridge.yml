@@ -8,6 +8,7 @@ on:
     tags: ["v*", "node-v*"] # release tags run every job (path filters do not apply to tags)
     paths: &paths
       - mqtt-bridge/**
+      - docs/HOME-ASSISTANT.md # read by the quickstart test
       - .github/actions/setup-go-warm/**
       - .github/workflows/mqtt-bridge.yml
   pull_request:

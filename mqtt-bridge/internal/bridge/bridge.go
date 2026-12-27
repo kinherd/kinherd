@@ -41,12 +41,14 @@ type Bridge struct {
 	jobs   chan *job
 	closed bool
 
-	cm         atomic.Pointer[autopaho.ConnectionManager]
-	up         atomic.Bool   // connected and subscribed (health)
-	subFailed  atomic.Bool   // connected, but a subscription was refused (health says why)
-	conns      atomic.Int64  // counts connection ups and downs; a resubscribe loop stops when it changes
-	subRetry   time.Duration // first resubscribe delay (0: 5 s)
-	healthAddr atomic.Value  // string, the health endpoint's bound address
+	cm             atomic.Pointer[autopaho.ConnectionManager]
+	up             atomic.Bool   // connected and subscribed (health)
+	subFailed      atomic.Bool   // connected, but a subscription was refused (health says why)
+	conns          atomic.Int64  // counts connection ups and downs; a resubscribe loop stops when it changes
+	smu            sync.Mutex    // orders conns changes on a disconnect with the up/subFailed writes
+	subRetry       time.Duration // first resubscribe delay (0: 5 s)
+	afterSubscribe func()        // tests: runs in onUp between subscribing and setting the state
+	healthAddr     atomic.Value  // string, the health endpoint's bound address
 
 	emu     sync.Mutex
 	dynamic map[string]entity // entities found at run time (Frigate cameras not listed in a rule)
@@ -173,8 +175,7 @@ func (b *Bridge) Run(ctx context.Context, drain time.Duration) error {
 	b.cm.Store(cm)
 
 	<-ctx.Done()
-	b.up.Store(false)
-	b.conns.Add(1) // ends a resubscribe loop
+	b.connDown() // ends a resubscribe loop
 	b.log.Info("shutting down")
 	b.qmu.Lock()
 	b.closed = true
@@ -256,9 +257,7 @@ func (b *Bridge) mqttConfig() (autopaho.ClientConfig, error) {
 			go b.onUp(cm)
 		},
 		OnConnectionDown: func() bool {
-			b.conns.Add(1)
-			b.up.Store(false)
-			b.subFailed.Store(false)
+			b.connDown()
 			b.log.Warn("mqtt connection lost")
 			return true // keep reconnecting
 		},
@@ -289,8 +288,12 @@ func (b *Bridge) onUp(cm *autopaho.ConnectionManager) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	failed := b.subscribe(ctx, cm, b.subscriptions())
-	b.subFailed.Store(len(failed) > 0)
-	b.up.Store(len(failed) == 0)
+	if b.afterSubscribe != nil {
+		b.afterSubscribe()
+	}
+	if !b.setState(conn, len(failed) == 0) {
+		return // a newer connection owns the state now
+	}
 	if err := b.publish(ctx, message{topic: b.statusTopic(), payload: []byte("online"), retain: true}); err != nil {
 		b.log.Warn("publishing status", "err", err.Error())
 	}
@@ -315,11 +318,31 @@ func (b *Bridge) resubscribe(cm *autopaho.ConnectionManager, conn int64, subs []
 		cancel()
 		wait = min(2*wait, 5*time.Minute)
 	}
-	if b.conns.Load() == conn {
+	if b.setState(conn, true) {
 		b.log.Info("mqtt subscriptions complete")
-		b.subFailed.Store(false)
-		b.up.Store(true)
 	}
+}
+
+// connDown marks the bridge disconnected and ends what the current connection still runs.
+func (b *Bridge) connDown() {
+	b.smu.Lock()
+	defer b.smu.Unlock()
+	b.conns.Add(1)
+	b.up.Store(false)
+	b.subFailed.Store(false)
+}
+
+// setState sets the health state for connection conn if it is still the current one, and reports whether
+// it was. A stale onUp or resubscribe loop changes nothing.
+func (b *Bridge) setState(conn int64, subscribed bool) bool {
+	b.smu.Lock()
+	defer b.smu.Unlock()
+	if b.conns.Load() != conn {
+		return false
+	}
+	b.subFailed.Store(!subscribed)
+	b.up.Store(subscribed)
+	return true
 }
 
 // subscribe returns the subscriptions that were not granted, logging each.

@@ -4,6 +4,7 @@ package bridge
 
 import (
 	"bytes"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -56,4 +57,50 @@ func TestSubscriptionRefused(t *testing.T) {
 	e.drain()
 	e.publish("homeassistant/status", []byte("online"))
 	e.next("homeassistant/sensor/")
+}
+
+// A connection's onUp that finishes after a newer connection's onUp must not change the health state.
+func TestStaleOnUpKeepsState(t *testing.T) {
+	h := &denyRead{topic: "homeassistant/status"}
+	var block atomic.Bool
+	entered, release := make(chan struct{}), make(chan struct{})
+	e := newEnv(t, opts{hook: h, tweak: func(b *Bridge) {
+		b.subRetry = time.Hour
+		b.afterSubscribe = func() {
+			if block.CompareAndSwap(true, false) {
+				close(entered)
+				<-release
+			}
+		}
+	}})
+	kick := func() {
+		cl, ok := e.broker.Clients.Get("kinherd-mqtt-bridge")
+		if !ok {
+			t.Fatal("bridge client not connected")
+		}
+		cl.Stop(errors.New("test"))
+	}
+	waitUp := func(want bool) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); e.b.up.Load() != want; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("up = %v, want %v", !want, want)
+			}
+		}
+	}
+	waitUp(true)
+
+	h.deny.Store(true)
+	block.Store(true)
+	kick() // this connection's subscription is refused, and its onUp stops before setting the state
+	<-entered
+	h.deny.Store(false)
+	kick() // the next connection subscribes fully
+	waitUp(true)
+
+	close(release) // the stale onUp finishes now
+	time.Sleep(300 * time.Millisecond)
+	if !e.b.up.Load() || e.b.subFailed.Load() {
+		t.Fatalf("stale onUp changed the state: up=%v subFailed=%v", e.b.up.Load(), e.b.subFailed.Load())
+	}
 }

@@ -167,7 +167,21 @@ class RelayHelper(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(b)
 
+            def _raw(self):
+                if test.raw is None:
+                    return False
+                st, b, hdrs = test.raw
+                self.send_response(st)
+                for k, v in hdrs.items():
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+                return True
+
             def do_GET(self):
+                if self._raw():
+                    return
                 self._send(200, {"model": "m", "keys": test.keys})
 
             def do_POST(self):
@@ -186,6 +200,7 @@ class RelayHelper(unittest.TestCase):
         self.jk = jk
         self.keys = [{"node": "tv", "jobKey": jk}]
         self.answer = None
+        self.raw = None
 
     def tearDown(self):
         self.srv.shutdown()
@@ -246,6 +261,54 @@ class RelayHelper(unittest.TestCase):
         self.keys = [{"node": "x", "jobKey": {"v": 1}}, {"node": "tv", "jobKey": self.jk}]
         st, _, _ = s.run_sealed(self.url, "k", "m", "text/plain", b"x", {"tv": self.fp})
         self.assertEqual(st, 200)
+
+
+    def test_redirect_does_not_carry_authorization(self):
+        import http.server
+        import threading
+        got = []
+
+        class Other(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                got.append(self.headers.get("Authorization"))
+                b = b'{"keys": []}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+
+        other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Other)
+        threading.Thread(target=other.serve_forever, daemon=True).start()
+        try:
+            self.raw = (302, b"", {"Location": f"http://localhost:{other.server_address[1]}/x"})
+            with self.assertRaises(s.SealingError):
+                s.run_sealed(self.url, "secret-key", "m", "text/plain", b"x", {"tv": self.fp})
+            self.assertEqual(got, [])
+        finally:
+            other.shutdown()
+            other.server_close()
+
+    def test_non_json_error_body_is_sealing_error(self):
+        self.raw = (502, b"<html>Bad gateway</html>", {"Content-Type": "text/html"})
+        with self.assertRaises(s.SealingError):
+            s.run_sealed(self.url, "k", "m", "text/plain", b"x", {"tv": self.fp})
+        self.raw = (200, b"not json", {})
+        with self.assertRaises(s.SealingError):
+            s.run_sealed(self.url, "k", "m", "text/plain", b"x", {"tv": self.fp})
+
+    def test_oversized_answer_is_refused(self):
+        old = s.MAX_ENVELOPE
+        s.MAX_ENVELOPE = 1024
+        try:
+            self.raw = (200, b'{"keys": [], "pad": "' + b"a" * 4096 + b'"}', {})
+            with self.assertRaises(s.SealingError) as c:
+                s.run_sealed(self.url, "k", "m", "text/plain", b"x", {"tv": self.fp})
+            self.assertIn("larger", str(c.exception))
+        finally:
+            s.MAX_ENVELOPE = old
 
 
 if __name__ == "__main__":

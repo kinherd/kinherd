@@ -440,16 +440,34 @@ def run_sealed(hub: str, api_key: str, model: str, content_type: str, body: byte
     import urllib.parse
     import urllib.request
 
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+
+    opener = urllib.request.build_opener(_NoRedirect)
+    cap = 2 * MAX_ENVELOPE
+
     def call(method, path, data=None, ctype=None):
         hdrs = {"Authorization": "Bearer " + api_key}
         if ctype:
             hdrs["Content-Type"] = ctype
         req = urllib.request.Request(hub.rstrip("/") + path, data=data, method=method, headers=hdrs)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                return r.status, json.loads(r.read())
+            with opener.open(req, timeout=timeout) as r:
+                st, raw = r.status, r.read(cap + 1)
         except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read() or b"{}")
+            if 300 <= e.code < 400:
+                raise SealingError("sealed_invalid", f"{method} {path}: the hub answered with a redirect ({e.code})")
+            st, raw = e.code, e.read(cap + 1)
+        if len(raw) > cap:
+            raise SealingError("sealed_invalid", f"{method} {path}: the answer is larger than {cap} bytes")
+        try:
+            obj = json.loads(raw or b"{}")
+        except ValueError:
+            raise SealingError("sealed_invalid", f"{method} {path}: HTTP {st} with a body that is not JSON")
+        if not isinstance(obj, dict):
+            raise SealingError("sealed_invalid", f"{method} {path}: HTTP {st} with a body that is not a JSON object")
+        return st, obj
 
     st, keys = call("GET", "/v1/sealing/keys?model=" + urllib.parse.quote(model))
     if st != 200:

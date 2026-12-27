@@ -173,7 +173,11 @@ the full output. A sensor for a model without labels (an embedding) has the stat
   limit). Oversize → `413 payload_too_large`, no hub call. At the protocol level the bridge announces an MQTT v5
   *Maximum Packet Size* of 2 × limit + 64 KB, so the broker never even delivers a huge publish.
 - **Bounded queue** `limits.queueSize` (16) and `limits.workers` (2, matching the hub's per-node in-flight default).
-  The MQTT receive path never blocks: it parses, checks and enqueues. With the queue full the request is answered
+  The MQTT receive path never blocks: it parses, checks and enqueues. Refusals and the discovery of a new camera
+  are published by one background publisher with a queue of 64; when that is full, the refusal is dropped with a
+  log line (and the camera is announced on its next event). The bridge sets the MQTT v5 *Receive Maximum* to
+  `queueSize + workers` (at least 16), so the broker holds back further QoS 1 messages instead of the client
+  buffering up to 65535 of them. With the queue full the request is answered
   `429 busy` at once and its id is forgotten, so a later redelivery or Frigate update can try again.
 - **Rate limit** `limits.ratePerMinute` (30, `-1` = unlimited; small burst allowed): workers wait for a slot, so a
   burst fills the queue and the overflow is refused — the hub never sees more than the configured rate. Keep it at

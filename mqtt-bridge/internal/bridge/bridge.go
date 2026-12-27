@@ -45,6 +45,10 @@ type Bridge struct {
 	emu     sync.Mutex
 	dynamic map[string]entity // entities found at run time (Frigate cameras not listed in a rule)
 
+	// bg holds publishes that must not run on the MQTT receive goroutine (refusals, discovery of a new
+	// camera). One goroutine sends them in order; when it falls behind, new ones are dropped, not queued.
+	bg chan func()
+
 	// Ready is closed once the first connection has subscribed and announced itself (tests, health).
 	Ready     chan struct{}
 	readyOnce sync.Once
@@ -64,7 +68,11 @@ type job struct {
 	responseTopic string
 	correlation   []byte
 	enqueued      time.Time
+	announced     <-chan struct{} // closed once the entity's discovery is out (a new camera); nil: nothing to wait for
 }
+
+// bgQueue is the number of refusals and announces waiting for the background publisher.
+const bgQueue = 64
 
 // New checks the configuration's secrets and files; Run connects.
 func New(cfg *Config, version string, log *slog.Logger) (*Bridge, error) {
@@ -84,6 +92,7 @@ func New(cfg *Config, version string, log *slog.Logger) (*Bridge, error) {
 		lim:     newLimiter(cfg.Limits.RatePerMinute),
 		jobs:    make(chan *job, cfg.Limits.QueueSize),
 		dynamic: map[string]entity{},
+		bg:      make(chan func(), bgQueue),
 		Ready:   make(chan struct{}),
 	}, nil
 }
@@ -121,6 +130,19 @@ func (b *Bridge) Run(ctx context.Context, drain time.Duration) error {
 			}
 		})
 	}
+
+	bgStop := make(chan struct{})
+	defer close(bgStop)
+	go func() {
+		for {
+			select {
+			case f := <-b.bg:
+				f()
+			case <-bgStop:
+				return
+			}
+		}
+	}()
 
 	connCtx, stopConn := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopConn()
@@ -185,6 +207,9 @@ func (b *Bridge) mqttConfig() (autopaho.ClientConfig, error) {
 	// Refuse packets far beyond the image limit at the protocol level (the broker drops them), so a huge
 	// publish cannot exhaust memory; up to that, oversize requests get a payload_too_large result.
 	maxPacket := uint32(min(2*b.cfg.maxPayload()+64*1024, 256<<20))
+	// The broker sends at most this many unacknowledged QoS 1 messages: about what the queue and the workers
+	// can hold, instead of paho's default of 65535 buffered publishes.
+	recvMax := uint16(min(max(b.cfg.Limits.QueueSize+b.cfg.Limits.Workers, 16), 65535))
 	mc := autopaho.ClientConfig{
 		ServerUrls:                    []*url.URL{u},
 		TlsCfg:                        tlsCfg,
@@ -201,6 +226,7 @@ func (b *Bridge) mqttConfig() (autopaho.ClientConfig, error) {
 				p.Properties = &paho.ConnectProperties{}
 			}
 			p.Properties.MaximumPacketSize = &maxPacket
+			p.Properties.ReceiveMaximum = &recvMax
 			return p, nil
 		},
 		OnConnectionUp: func(cm *autopaho.ConnectionManager, _ *paho.Connack) {
@@ -275,9 +301,10 @@ func (b *Bridge) announce(ctx context.Context, e entity) {
 }
 
 // ensureEntity announces a Frigate rule × camera the first time it is seen, if the rule lists no cameras.
-func (b *Bridge) ensureEntity(e entity) {
+// The announce runs on the background publisher; the returned channel (nil: none) closes when it is done.
+func (b *Bridge) ensureEntity(e entity) <-chan struct{} {
 	if !*b.cfg.Discovery.Enabled {
-		return
+		return nil
 	}
 	b.emu.Lock()
 	_, known := b.dynamic[e.objectID]
@@ -298,17 +325,39 @@ func (b *Bridge) ensureEntity(e entity) {
 	if full {
 		// Results are still published; only the HA entity is not created. List cameras in the rule instead.
 		b.log.Warn("discovery.maxDynamic reached, camera not announced", "entity", e.objectID)
-		return
+		return nil
 	}
-	if !known {
+	if known {
+		return nil
+	}
+	done := make(chan struct{})
+	if !b.offload(func() {
+		defer close(done)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		b.announce(ctx, e)
+	}) {
+		b.emu.Lock()
+		delete(b.dynamic, e.objectID) // a later event announces it
+		b.emu.Unlock()
+		b.log.Warn("publisher busy, camera announced later", "entity", e.objectID)
+		return nil
+	}
+	return done
+}
+
+// offload hands f to the background publisher without waiting; false when its queue is full.
+func (b *Bridge) offload(f func()) bool {
+	select {
+	case b.bg <- f:
+		return true
+	default:
+		return false
 	}
 }
 
 // onMessage runs on the MQTT client's receive goroutine: it must not block, so it only parses, checks and
-// enqueues.
+// enqueues. Refusals and new-camera announces go to the background publisher (b.bg).
 func (b *Bridge) onMessage(p *paho.Publish) {
 	switch {
 	case *b.cfg.Discovery.Enabled && p.Topic == b.cfg.Discovery.Prefix+"/status":
@@ -407,7 +456,9 @@ func (b *Bridge) onRequest(p *paho.Publish) {
 	if reqErr != nil {
 		b.log.Info("request refused", "model", model, "id", j.id, "code", reqErr.Code)
 		j.image = nil
-		b.finish(context.Background(), j, nil, reqErr)
+		if !b.offload(func() { b.finish(context.Background(), j, nil, reqErr) }) {
+			b.log.Warn("publisher busy, refusal not published", "model", model, "id", j.id)
+		}
 		return
 	}
 	if j.key != "" && !b.seen.First(j.key) {
@@ -449,8 +500,8 @@ func (b *Bridge) onFrigate(payload []byte) {
 			continue // this event already ran for this rule (idempotent on Frigate's event id)
 		}
 		e := b.frigateEntity(r, ev.After.Camera)
-		b.ensureEntity(e)
-		b.enqueue(&job{
+		announced := b.ensureEntity(e)
+		b.enqueue(&job{announced: announced,
 			id: ev.After.ID, model: r.Model, source: "frigate", entity: e, key: key,
 			url:    r.snapshotURL(b.cfg.Frigate.URL, ev.After.ID),
 			camera: ev.After.Camera, rule: r.Name, frigateLabel: ev.After.Label,
@@ -480,6 +531,13 @@ func (b *Bridge) enqueue(j *job) {
 
 func (b *Bridge) process(ctx context.Context, j *job) {
 	defer func() { j.image = nil }() // nothing keeps the image after the job
+	// A new camera's discovery goes out before its first result.
+	if j.announced != nil {
+		select {
+		case <-j.announced:
+		case <-ctx.Done():
+		}
+	}
 	if time.Since(j.enqueued) > b.cfg.maxQueueWait() {
 		b.finish(ctx, j, nil, errorf(504, "expired", "waited longer than %s in the queue", b.cfg.maxQueueWait()))
 		return

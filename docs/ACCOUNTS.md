@@ -73,7 +73,7 @@ the operator can change any account's limits later.
 | What | Limit |
 |---|---|
 | sign-in ceremonies (begin + finish) | 20 per 10 min per IP |
-| recovery-code attempts | 5 per 15 min per IP and 10 per day per account; then the account needs the operator |
+| recovery-code attempts | 5 per 15 min per IP, 10 per day per account and IP, 1000 per day per account; then the account needs the operator |
 | registrations | 5 per hour per IP; global cap `maxAccounts` |
 | invite lookups | 20 per 10 min per IP (invites are 128-bit; this only stops noise) |
 | device-flow approvals | 10 per 10 min per account |

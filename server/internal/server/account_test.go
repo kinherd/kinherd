@@ -1297,3 +1297,31 @@ func lookupDeviceAuth(t *testing.T, e *env, userCode string) int64 {
 	}
 	return d.ID
 }
+
+// Wrong recovery codes for a handle from other addresses do not lock its owner out of recovery for the day: the
+// daily limit counts per handle and address (a recovery code has 80 bits; the per-address limit stays).
+func TestAccountRecoveryDailyLimitPerAddress(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	codes := e.acctBrowser().register(newAuthenticator(), "frank", "")
+	try := func(b *acctBrowser, ip, code string) int {
+		tok := b.csrf("/account/signin")
+		v := url.Values{"handle": {"frank"}, "code": {code}, "csrf": {tok}}
+		res, _ := b.do(http.MethodPost, "/account/recover", "application/x-www-form-urlencoded", strings.NewReader(v.Encode()),
+			map[string]string{"X-Forwarded-For": ip})
+		return res.StatusCode
+	}
+	for _, ip := range []string{"198.51.100.1", "198.51.100.2"} {
+		mallory := e.acctBrowser()
+		for i := 0; i < 5; i++ {
+			if st := try(mallory, ip, "AAAA-BBBB-CCCC-DDDD"); st != http.StatusUnauthorized {
+				t.Fatalf("wrong code %d from %s: %d", i, ip, st)
+			}
+		}
+		if st := try(mallory, ip, "AAAA-BBBB-CCCC-DDDD"); st != http.StatusTooManyRequests {
+			t.Fatalf("6th attempt from %s: %d", ip, st)
+		}
+	}
+	if st := try(e.acctBrowser(), "203.0.113.7", codes[0]); st != http.StatusSeeOther {
+		t.Fatalf("the owner's recovery after 10 wrong codes from others: %d", st)
+	}
+}

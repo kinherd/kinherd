@@ -192,7 +192,8 @@ the full output. A sensor for a model without labels (an embedding) has the stat
 - **Idempotency.** Ids are remembered for `limits.dedupeTTLMin` (10 min, at most `dedupeMax` = 10 000): a request id
   per model (QoS 1 redeliveries, a script sending twice) and a Frigate event id per rule run the model once.
   Generated ids are not remembered (each raw publish is its own request). Memory only: after a restart, a redelivered
-  message may run again — harmless, the result is the same.
+  message may run again — harmless, the result is the same. A Frigate run that fails (snapshot fetch, hub error,
+  `expired`) is run again on the event's next `update`, at most 3 runs per event and rule in all.
 - **QoS.** Subscriptions and publishes use `mqtt.qos` (default 1). Sessions are clean (no broker-side queue while the
   bridge is down): stale camera events are not worth replaying.
 

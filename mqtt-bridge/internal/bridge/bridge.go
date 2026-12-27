@@ -56,6 +56,9 @@ type Bridge struct {
 	amu                    sync.Mutex // re-announce on Home Assistant's birth: at most one running, one pending
 	announcing, annPending bool
 
+	fmu   sync.Mutex
+	fails map[string]int // failed runs per Frigate event key, while it may still be retried
+
 	// Ready is closed once the first connection has subscribed (or had a subscription refused) and announced
 	// itself (tests).
 	Ready     chan struct{}
@@ -622,6 +625,10 @@ func (b *Bridge) enqueue(j *job) {
 	}
 }
 
+// frigateAttempts is how many times one Frigate event runs per rule when its runs fail (a later update of
+// the event tries again).
+const frigateAttempts = 3
+
 func (b *Bridge) process(ctx context.Context, j *job) {
 	defer func() { j.image = nil }() // nothing keeps the image after the job
 	// A new camera's discovery goes out before its first result.
@@ -631,18 +638,22 @@ func (b *Bridge) process(ctx context.Context, j *job) {
 		case <-ctx.Done():
 		}
 	}
+	fail := func(ctx context.Context, e *apiError) {
+		b.frigateFailed(j)
+		b.finish(ctx, j, nil, e)
+	}
 	if time.Since(j.enqueued) > b.cfg.maxQueueWait() {
-		b.finish(ctx, j, nil, errorf(504, "expired", "waited longer than %s in the queue", b.cfg.maxQueueWait()))
+		fail(ctx, errorf(504, "expired", "waited longer than %s in the queue", b.cfg.maxQueueWait()))
 		return
 	}
 	if err := b.lim.Wait(ctx); err != nil {
-		b.finish(context.Background(), j, nil, errorf(503, "shutting_down", "the bridge is stopping"))
+		fail(context.Background(), errorf(503, "shutting_down", "the bridge is stopping"))
 		return
 	}
 	if j.url != "" {
 		img, err := b.fetch.Get(ctx, j.url)
 		if err != nil {
-			b.finish(ctx, j, nil, asAPIError(err))
+			fail(ctx, asAPIError(err))
 			return
 		}
 		j.image = img
@@ -651,11 +662,38 @@ func (b *Bridge) process(ctx context.Context, j *job) {
 	r, err := b.hub.Run(ctx, j.model, j.image)
 	if err != nil {
 		b.log.Info("run failed", "model", j.model, "id", j.id, "source", j.source, "err", err.Error())
-		b.finish(ctx, j, nil, asAPIError(err))
+		fail(ctx, asAPIError(err))
 		return
 	}
 	b.log.Info("run", "model", j.model, "id", j.id, "source", j.source, "node", r.ServedBy, "ms", time.Since(start).Milliseconds())
+	if j.source == "frigate" {
+		b.fmu.Lock()
+		delete(b.fails, j.key)
+		b.fmu.Unlock()
+	}
 	b.finish(ctx, j, r, nil)
+}
+
+// frigateFailed lets a later update of a Frigate event run it again, until frigateAttempts runs failed;
+// after that the event stays marked done (for limits.dedupeTTLMin).
+func (b *Bridge) frigateFailed(j *job) {
+	if j.source != "frigate" || j.key == "" {
+		return
+	}
+	b.fmu.Lock()
+	n := b.fails[j.key] + 1
+	if n >= frigateAttempts {
+		delete(b.fails, j.key)
+		b.fmu.Unlock()
+		b.log.Info("frigate event failed, not retried again", "rule", j.rule, "id", j.id, "attempts", n)
+		return
+	}
+	if b.fails == nil || len(b.fails) >= b.cfg.Limits.DedupeMax {
+		b.fails = map[string]int{} // bounded like the dedupe set
+	}
+	b.fails[j.key] = n
+	b.fmu.Unlock()
+	b.seen.Forget(j.key) // before the result is published, so an update right after it runs again
 }
 
 func asAPIError(err error) *apiError {

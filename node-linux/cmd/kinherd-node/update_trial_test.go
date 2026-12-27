@@ -76,6 +76,11 @@ func TestTrialCheckSealingKeys(t *testing.T) {
 		{"keys not tried yet", up, "", keys, false, false},
 		{"running node had no keys", up, held, trialNeeds{}, true, false},
 		{"keys opened, not connected", down, node.KeysOpen, keys, false, false},
+		{"malformed key file", up, node.KeysUnavailable + "/c/sealing.json: malformed", keys, false, true},
+		{"disk full: passes on the other checks", up, node.KeysUnprovable + "write /c/.sealing.json.1: no space left on device", keys, true, false},
+		{"read-only: passes on the other checks", up, node.KeysUnprovable + "open /c/sealing.lock: read-only file system", keys, true, false},
+		{"lock busy: passes on the other checks", up, node.KeysUnprovable + "sealing keys in use by another kinherd-node process", keys, true, false},
+		{"disk full, not connected: not fatal", down, node.KeysUnprovable + "no space left on device", keys, false, false},
 	}
 	for _, c := range cases {
 		why, fatal := trialCheck(c.st, c.keys, nil, c.need)
@@ -84,6 +89,23 @@ func TestTrialCheckSealingKeys(t *testing.T) {
 		}
 		if c.fatal && !strings.Contains(why, "sealing keys did not open") {
 			t.Errorf("%s: message %q", c.name, why)
+		}
+	}
+}
+
+// The two ends of the keys requirement: the running node asks only when its keys are open, and the trial reads the
+// variable Trial sets.
+func TestTrialKeysWiring(t *testing.T) {
+	for state, want := range map[string]bool{node.KeysOpen: true, "": false, node.KeysOff: false,
+		node.KeysUnprovable + "x": false, node.KeysUnavailable + "x": false} {
+		if got := keysRequired(state); got != want {
+			t.Errorf("keysRequired(%q) = %v, want %v", state, got, want)
+		}
+	}
+	for v, want := range map[string]bool{"1": true, "": false, "0": false} {
+		t.Setenv(update.TrialKeysEnv, v)
+		if got := trialNeedsKeys(); got != want {
+			t.Errorf("%s=%q: trialNeedsKeys %v, want %v", update.TrialKeysEnv, v, got, want)
 		}
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -149,9 +150,21 @@ func trialWatch(ctx context.Context, n *node.Node, deadline time.Duration, need 
 	os.Exit(trialExit(link))
 }
 
+// trialNeedsKeys: the running node asked this trial to open its sealing keys (update.TrialKeysEnv).
+func trialNeedsKeys() bool { return os.Getenv(update.TrialKeysEnv) == "1" }
+
+// keysRequired: a running node whose keys are in this SealingKeys state asks its update trial to open them too.
+func keysRequired(state string) bool { return state == node.KeysOpen }
+
 // trialCheck is one look at a trial run: "" when it is healthy, else why not. fatal: waiting cannot help, the
-// sealing keys did not open (keys is node.SealingKeys).
+// sealing keys did not open because of this version (keys is node.SealingKeys). Keys that could not be opened
+// because of the machine (node.KeysUnprovable: lock held elsewhere, full or read-only disk, no permission) prove
+// nothing either way: the trial then passes on its other checks, as it did before it required keys, so a full disk
+// never marks a release bad.
 func trialCheck(st node.Status, keys string, rterr error, need trialNeeds) (why string, fatal bool) {
+	if need.keys && strings.HasPrefix(keys, node.KeysUnprovable) {
+		need.keys = false
+	}
 	switch {
 	case need.keys && keys != "" && keys != node.KeysOpen:
 		return "sealing keys did not open (the running version had them open): " + keys, true

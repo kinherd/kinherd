@@ -334,7 +334,10 @@ match its sha256 or size (400), when `SHA256SUMS.sig` is present but not signed 
    library); the trial must connect to the hub, and load a model and the runtime when the running node had them.
    When the running node had its sealing keys open it sets `AIGW_UPDATE_TRIAL_KEYS=1` for the trial, which then
    fails at once (marked bad, not retried) if it cannot open them. An environment variable, not a flag, so an older
-   version that does not know it runs its trial as before instead of stopping on an unknown flag.
+   version that does not know it runs its trial as before instead of stopping on an unknown flag. Keys that cannot
+   be opened because of the machine (lock held by another process, full or read-only disk, no permission) prove
+   nothing: the trial then passes on its other checks. Opening the keys rewrites `sealing.json` with a fresh job key,
+   also in a trial that fails (the device key is kept; any restart does the same).
 4. **Swap**: the current binary (and library) become `<path>.prev`, the new ones are renamed into place (atomic,
    same directory), and the node re-execs itself (same PID under systemd).
 5. **Rollback**: a failed download check, version check or trial leaves everything as it was and marks the version

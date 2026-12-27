@@ -4,7 +4,13 @@ package node
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"kinherd.dev/hub/node-linux/internal/hub"
@@ -62,8 +68,29 @@ func TestServeReportsSealingKeys(t *testing.T) {
 	}
 	defer other.Close()
 	serve(held)
-	if got := held.SealingKeys(); !strings.HasPrefix(got, "unavailable: ") {
-		t.Fatalf("held keys: %q, want unavailable", got)
+	if got := held.SealingKeys(); !strings.HasPrefix(got, KeysUnprovable) {
+		t.Fatalf("held keys: %q, want %q…", got, KeysUnprovable)
+	}
+
+	bad := testNode(t) // a key file this version cannot use: a defect
+	if err := os.WriteFile(filepath.Join(bad.Paths.Config, jobkey.FileName), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	serve(bad)
+	if got := bad.SealingKeys(); !strings.HasPrefix(got, KeysUnavailable) {
+		t.Fatalf("malformed key file: %q, want %q…", got, KeysUnavailable)
+	}
+
+	if os.Geteuid() != 0 { // root ignores the mode
+		ro := testNode(t) // the config directory is not writable: the machine, not the binary
+		if err := os.Chmod(ro.Paths.Config, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(ro.Paths.Config, 0o700) })
+		serve(ro)
+		if got := ro.SealingKeys(); !strings.HasPrefix(got, KeysUnprovable) {
+			t.Fatalf("read-only config dir: %q, want %q…", got, KeysUnprovable)
+		}
 	}
 
 	t.Setenv("AIGW_SEALING", "off")
@@ -71,5 +98,29 @@ func TestServeReportsSealingKeys(t *testing.T) {
 	serve(off)
 	if got := off.SealingKeys(); got != KeysOff {
 		t.Fatalf("sealing off: %q, want %q", got, KeysOff)
+	}
+}
+
+// Errors of the machine (lock held elsewhere, disk full, read-only, quota, permission) are told apart from the rest
+// however jobkey wraps them.
+func TestKeysFailedClasses(t *testing.T) {
+	path := func(e error) error {
+		return fmt.Errorf("sealing: %w", &fs.PathError{Op: "write", Path: "/c/.sealing.json.1", Err: e})
+	}
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{path(syscall.ENOSPC), KeysUnprovable},
+		{path(syscall.EROFS), KeysUnprovable},
+		{path(syscall.EDQUOT), KeysUnprovable},
+		{path(syscall.EACCES), KeysUnprovable},
+		{fmt.Errorf("sealing keys in use by another kinherd-node process (%w)", syscall.EWOULDBLOCK), KeysUnprovable},
+		{errors.New("/c/sealing.json: malformed (delete it to create new sealing keys; clients must re-pin the node)"), KeysUnavailable},
+		{path(syscall.EINVAL), KeysUnavailable},
+	} {
+		if got := keysFailed(c.err); !strings.HasPrefix(got, c.want) || !strings.HasSuffix(got, c.err.Error()) {
+			t.Errorf("%v: %q, want %q…", c.err, got, c.want)
+		}
 	}
 }

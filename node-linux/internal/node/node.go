@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"kinherd.dev/hub/node-linux/internal/config"
@@ -630,10 +631,27 @@ func (n *Node) Status() Status {
 const (
 	KeysOpen = "open"
 	KeysOff  = "off (AIGW_SEALING=off)"
+	// KeysUnprovable prefixes a failure that says nothing about this binary: the lock is held by another process or
+	// the key file could not be written or read here (full disk, read-only or no permission, quota, I/O error).
+	KeysUnprovable = "not provable here: "
+	// KeysUnavailable prefixes any other failure (a key file this binary cannot use): a defect of this version.
+	KeysUnavailable = "unavailable: "
 )
 
-// SealingKeys says how Serve's jobkey.Open went: "" before Serve got to it, KeysOpen, KeysOff, or "unavailable: "
-// and the error.
+// keysFailed is the SealingKeys state of a failed jobkey.Open. jobkey.Open takes a lock and rewrites the key file,
+// so its errors include ones of the machine, not of the binary.
+func keysFailed(err error) string {
+	for _, e := range []syscall.Errno{syscall.EAGAIN, syscall.EWOULDBLOCK, syscall.ENOSPC, syscall.EDQUOT, syscall.EROFS,
+		syscall.EACCES, syscall.EPERM, syscall.EIO, syscall.EMFILE, syscall.ENFILE} {
+		if errors.Is(err, e) {
+			return KeysUnprovable + err.Error()
+		}
+	}
+	return KeysUnavailable + err.Error()
+}
+
+// SealingKeys says how Serve's jobkey.Open went: "" before Serve got to it, KeysOpen, KeysOff, or KeysUnprovable /
+// KeysUnavailable and the error.
 func (n *Node) SealingKeys() string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -662,7 +680,7 @@ func (n *Node) Serve(ctx context.Context) error {
 		Device: n.Facts, Backend: n, MaxInFlight: n.Settings.MaxInFlight, Log: n.Log, LAN: n.Creds.LAN}
 	if !strings.EqualFold(os.Getenv("AIGW_SEALING"), "off") { // end-to-end sealing (docs/E2E.md)
 		if keys, err := jobkey.Open(n.Paths.Config); err != nil {
-			n.setKeysState("unavailable: " + err.Error())
+			n.setKeysState(keysFailed(err))
 			n.Log.Warn("sealing keys unavailable; sealed jobs will be refused", "err", err)
 		} else {
 			defer keys.Close() // an update trial starts once Serve returns and must open the same keys

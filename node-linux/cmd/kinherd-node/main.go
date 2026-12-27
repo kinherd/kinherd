@@ -895,7 +895,7 @@ func cmdUninstall(args []string) error {
 	fmt.Println("This stops the node and deletes:")
 	fmt.Printf("  %s\n  %s (token, settings)\n  %s (models, cache)\n  %s (status)\n", unitPath(), p.Config, p.Data, p.State)
 	if removeBin {
-		fmt.Printf("  %s\n", exe)
+		fmt.Printf("  %s (and %s.prev, kept by updates)\n  %s (TFLite library)\n", exe, exe, filepath.Join(home, ".local", "lib", config.App))
 	}
 	if !*yes {
 		fmt.Print("Continue? [y/N] ")
@@ -922,19 +922,30 @@ func cmdUninstall(args []string) error {
 		}
 	}
 	if removeBin {
-		_ = os.Remove(exe)
-		// the old name aigw-node: a link to this binary that the installer keeps for the transition
-		if alias := filepath.Join(filepath.Dir(exe), "aigw-node"); alias != exe {
-			if t, err := filepath.EvalSymlinks(alias); err != nil || t == exe {
-				_ = os.Remove(alias)
-			}
-		}
+		removeBinary(exe, home)
 	}
 	fmt.Println("Removed.")
 	if creds != nil {
 		fmt.Printf("The hub still lists node %q: reject or revoke it on %s (Nodes / Keys); its token is gone from this machine.\n", creds.NodeName, creds.Hub)
 	}
 	return nil
+}
+
+// removeBinary deletes the installed binary and what the installer and the updater keep next to it: <exe>.prev and
+// <exe>.new (updater), the aigw-node link (old name) and the TFLite library dir ~/.local/lib/aigw-node.
+func removeBinary(exe, home string) {
+	for _, f := range []string{exe, exe + ".prev", exe + ".new"} {
+		_ = os.Remove(f)
+	}
+	// the old name aigw-node: a link to this binary that the installer keeps for the transition
+	if alias := filepath.Join(filepath.Dir(exe), "aigw-node"); alias != exe {
+		if t, err := filepath.EvalSymlinks(alias); err != nil || t == exe {
+			_ = os.Remove(alias)
+		}
+	}
+	if home != "" && filepath.IsAbs(home) && config.App != "" {
+		_ = os.RemoveAll(filepath.Join(home, ".local", "lib", config.App))
+	}
 }
 
 func cmdReset(args []string) error {

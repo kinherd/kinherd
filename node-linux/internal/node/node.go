@@ -643,6 +643,7 @@ func (n *Node) Serve(ctx context.Context) error {
 		if keys, err := jobkey.Open(n.Paths.Config); err != nil {
 			n.Log.Warn("sealing keys unavailable; sealed jobs will be refused", "err", err)
 		} else {
+			defer keys.Close() // an update trial starts once Serve returns and must open the same keys
 			n.link.JobKeys = keys
 			n.Log.Info("sealing enabled", "kid", keys.Bundle().KID, "device", sealing.Short(keys.Fingerprint()))
 		}

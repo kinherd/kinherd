@@ -21,7 +21,7 @@ describe('nginx cache headers', () => {
   });
 
   it('no long-lived location covers /pagefind/', () => {
-    const long = [...conf.matchAll(/location\s+~\s+(\S+)\s*\{/g)].filter((m) => /pagefind/.test(m[1]));
+    const long = [...conf.matchAll(/location\s+~\s+(\S+)\s*\{/g)].filter((m) => /pagefind/.test(m[1] ?? ''));
     expect(long.map((m) => m[1])).toEqual([]);
   });
 });

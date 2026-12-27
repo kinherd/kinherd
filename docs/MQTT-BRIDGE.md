@@ -195,10 +195,14 @@ the full output. A sensor for a model without labels (an embedding) has the stat
   per rule run the model once. A request with an id that is already known is never run again; it is answered
   (on its own v5 response topic if it set one, else on `<p>/result/<model>/<id>`, never on the HA topics):
   - while the first still runs: `409 duplicate_request_running` (the first's result follows on the result topic);
+    only on the duplicate's own response topic: without one, nothing is published (the bridge logs it), since a
+    409 on the result topic would reach whoever waits there for the first request;
   - after the first finished: the first's answer, byte for byte, the same `ok`/`error`, `ts` included. Answers are
     kept up to 64 KB each and 8 MB in all, oldest dropped first; when it is no longer kept:
     `409 duplicate_request_done` (send a new id);
-  - the same id with a different payload (another request reusing the id): `409 duplicate_request_mismatch`.
+  - the same id with a different payload (another request reusing the id): `409 duplicate_request_mismatch`,
+    again only on the duplicate's own response topic, else only logged (so a publish under someone else's id
+    cannot put an error on that id's result topic).
 
   A job that failed before the hub was called (`busy`, `expired`, a failed or refused image fetch, shutting down)
   did not run the model; its id is given back, so a retry with the same id runs. Correlation data and generated
@@ -311,7 +315,7 @@ on `127.0.0.1:0`, an `httptest` hub and an `httptest` Frigate, and the bridge be
 | `TestDiscovery` | status `online`, sensor and event configs (unique ids, topics, availability, device), lazy camera announce, re-announce on HA birth |
 | `TestOversizePayloadRejected` | raw and base64 over the limit → `payload_too_large`, error event, no hub call, state untouched |
 | `TestHubErrorResult`, `TestHubDown` | 503 → retried then the hub's code; 404 not retried; unreachable hub → `hub_unavailable` without the address |
-| `TestDuplicateRequestIDRunsOnce`, `TestDuplicateWhileRunning` | same request id twice → one run; the duplicate gets `409 duplicate_request_running`, then the stored answer; another payload with that id gets `409 duplicate_request_mismatch` |
+| `TestDuplicateRequestIDRunsOnce`, `TestDuplicateWhileRunning` | same request id twice → one run; a duplicate while it runs gets `409 duplicate_request_running` on its response topic only (nothing on the result topic without one), then the stored answer; another payload with that id gets `409 duplicate_request_mismatch` on its response topic only |
 | `TestRetrySameIDAfterHubFailure`, `TestRetrySameIDAfterFailureBeforeHub` | a retry after a hub error gets the first (error) answer, also on its own response topic with its correlation data, without a second hub call; a retry after a failure before the hub runs |
 | `TestConstantCorrelationData`, `TestReqStore` | the same correlation data on every request: each runs and is answered; the id store's TTL, byte caps and bound (running ids are never dropped) |
 | `TestRequestRefusals`, `TestRequestByAllowedURL` | model not in the list, URL outside the allow-list (metadata IP), bad id, bad JSON; URL on the Frigate host works |

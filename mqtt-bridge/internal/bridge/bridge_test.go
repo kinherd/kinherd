@@ -521,19 +521,41 @@ func TestDuplicateRequestIDRunsOnce(t *testing.T) {
 	e.publish("aigw/request/bird", []byte(`{"id":"dup","image":"`+img+`"}`))
 	e.publish("aigw/request/bird", []byte(`{"id":"dup","image":"`+img+`"}`))
 	e.publish("aigw/request/bird", []byte(`{"id":"after","image":"`+img+`"}`))
-	// The duplicate is answered (409 running, or the first answer once it is done), never run.
-	dup := 0
-	for range 3 {
+	// The duplicate is never run. While the first runs it gets no answer (no response topic: a 409 on the
+	// result topic would reach whoever waits for the first); once the first is done it gets the same answer.
+	var dups [][]byte
+	after := false
+	for !after || len(dups) == 0 {
 		switch m := e.next("aigw/result/bird/"); m.topic {
 		case "aigw/result/bird/dup":
-			dup++
+			dups = append(dups, m.payload)
 		case "aigw/result/bird/after":
+			after = true
 		default:
 			t.Fatal(m.topic)
 		}
 	}
-	if dup != 2 {
-		t.Fatalf("%d results for dup, want 2 (the run and the duplicate's answer)", dup)
+	for wait := time.After(200 * time.Millisecond); ; {
+		select {
+		case m := <-e.msgs:
+			e.pending = append(e.pending, m)
+			continue
+		case <-wait:
+		}
+		break
+	}
+	for _, m := range e.pending {
+		if m.topic == "aigw/result/bird/dup" {
+			dups = append(dups, m.payload)
+		}
+	}
+	for _, d := range dups {
+		if r := decode(t, d); !r.OK || !bytes.Equal(d, dups[0]) {
+			t.Fatalf("dup results %q, want only the run's answer", dups)
+		}
+	}
+	if len(dups) > 2 {
+		t.Fatalf("%d results for dup", len(dups))
 	}
 	if n := e.hubHits.Load(); n != 2 {
 		t.Fatalf("hub hits %d", n)

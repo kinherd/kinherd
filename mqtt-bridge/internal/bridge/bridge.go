@@ -621,10 +621,16 @@ func (b *Bridge) onRequest(p *paho.Publish) {
 
 // duplicate answers a request whose id is already known, without running it: with the first answer when the
 // first finished and the answer is still kept, else 409. The answer goes to the duplicate's MQTT v5 response
-// topic if it set one (so whoever waits for the first is not disturbed), else to the result topic.
+// topic if it set one (so whoever waits for the first is not disturbed). Without one, only a kept answer or the
+// 409 for a finished run goes to the result topic: a 409 for a running or a different request there would
+// reach whoever waits for the first request as its answer, so those are only logged.
 func (b *Bridge) duplicate(j *job, kind dupKind, answer []byte) {
 	j.image = nil
 	b.log.Info("duplicate request id", "model", j.model, "id", j.id, "first", kind.String())
+	if answer == nil && j.responseTopic == "" && (kind == dupRunning || kind == dupMismatch) {
+		b.log.Warn("duplicate request id without a response topic, not answered", "model", j.model, "id", j.id, "first", kind.String())
+		return
+	}
 	body := answer
 	if body == nil {
 		ttl := b.cfg.Limits.DedupeTTLMin

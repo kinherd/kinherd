@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -47,6 +48,31 @@ func TestRetrySameIDAfterHubFailure(t *testing.T) {
 	}
 }
 
+// silent fails if a message on prefix arrives within d.
+func (e *env) silent(prefix string, d time.Duration) {
+	e.t.Helper()
+	for _, m := range e.pending {
+		if strings.HasPrefix(m.topic, prefix) {
+			e.t.Fatalf("unexpected %s: %s", m.topic, m.payload)
+		}
+	}
+	deadline := time.After(d)
+	for {
+		select {
+		case m := <-e.msgs:
+			if strings.HasPrefix(m.topic, prefix) {
+				e.t.Fatalf("unexpected %s: %s", m.topic, m.payload)
+			}
+			e.pending = append(e.pending, m)
+		case <-deadline:
+			return
+		}
+	}
+}
+
+// A duplicate without a response topic must not put a 409 on the shared result topic: whoever waits there for
+// the first request would take it as that request's answer, and with a different payload anyone allowed to
+// publish could put an error under someone else's id. Only a kept answer is published again.
 func TestDuplicateWhileRunning(t *testing.T) {
 	release := make(chan struct{})
 	var once sync.Once
@@ -62,22 +88,31 @@ func TestDuplicateWhileRunning(t *testing.T) {
 		}
 	}
 	e.publish("aigw/request/bird", imgReq("r1", jpeg))
-	r := decode(t, e.next("aigw/result/bird/r1").payload)
-	if r.OK || r.Error.Status != 409 || r.Error.Code != "duplicate_request_running" || r.ID != "r1" {
-		t.Fatalf("duplicate while running: %+v", r)
+	e.publish("aigw/request/bird", imgReq("r1", append(jpeg, 'z')))
+	e.silent("aigw/result/bird/r1", 300*time.Millisecond)
+	// with a response topic the 409 goes there, and only there
+	e.b.onRequest(&paho.Publish{Topic: "aigw/request/bird", Payload: imgReq("r1", jpeg),
+		Properties: &paho.PublishProperties{ResponseTopic: "aigw/response/me", CorrelationData: []byte("c1")}})
+	m := e.next("aigw/response/me")
+	if r := decode(t, m.payload); r.OK || r.Error.Status != 409 || r.Error.Code != "duplicate_request_running" || string(m.corr) != "c1" {
+		t.Fatalf("duplicate with a response topic: %+v corr %q", r, m.corr)
 	}
+	e.silent("aigw/result/bird/r1", 100*time.Millisecond)
+
 	once.Do(func() { close(release) })
 	done := e.next("aigw/result/bird/r1").payload
 	if r := decode(t, done); !r.OK {
-		t.Fatalf("first run %s", done)
+		t.Fatalf("the first request's result is not the run's answer: %s", done)
 	}
 	e.publish("aigw/request/bird", imgReq("r1", jpeg))
 	if again := e.next("aigw/result/bird/r1").payload; !bytes.Equal(again, done) {
 		t.Fatalf("after the run: %s, want %s", again, done)
 	}
-	// Same id, other image: not the same request; refused, not run and not answered with the first result.
 	e.publish("aigw/request/bird", imgReq("r1", append(jpeg, 'x')))
-	if r := decode(t, e.next("aigw/result/bird/r1").payload); r.Error == nil || r.Error.Code != "duplicate_request_mismatch" || r.Error.Status != 409 {
+	e.silent("aigw/result/bird/r1", 300*time.Millisecond)
+	e.b.onRequest(&paho.Publish{Topic: "aigw/request/bird", Payload: imgReq("r1", append(jpeg, 'x')),
+		Properties: &paho.PublishProperties{ResponseTopic: "aigw/response/me", CorrelationData: []byte("c2")}})
+	if r := decode(t, e.next("aigw/response/me").payload); r.Error == nil || r.Error.Code != "duplicate_request_mismatch" || r.Error.Status != 409 {
 		t.Fatalf("other request with the same id: %+v", r)
 	}
 	if n := e.hubHits.Load(); n != 1 {
@@ -85,8 +120,6 @@ func TestDuplicateWhileRunning(t *testing.T) {
 	}
 }
 
-// Clients that send the same correlation data with every request (a constant "1") get each request run and
-// answered: correlation data names the answer, it is not an idempotency key.
 func TestConstantCorrelationData(t *testing.T) {
 	e := newEnv(t, opts{})
 	for _, img := range [][]byte{jpeg, append(jpeg, 'y')} {

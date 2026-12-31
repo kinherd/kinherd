@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { site } from '../site.config';
+
 /** Site navigation, shared by the marketing header/footer and the docs header. */
 export interface NavLink {
   href: string;
@@ -13,10 +15,14 @@ export const mainNav: NavLink[] = [
   { href: '/sandbox/', label: 'Live demo' },
   { href: '/docs/getting-started/introduction/', label: 'Docs' },
   { href: '/download/', label: 'Download' },
+  { href: site.repoUrl, label: 'GitHub' },
 ];
 
-/** The one pointer to the hosted service: a single small line in the footer (marketing and docs). */
+/** The way across to the hosted service: in the header, in the footer and once in the home page's first screen. */
 export const cloudLink: NavLink = { href: 'https://kinherd.com', label: 'Kinherd Cloud' };
+
+/** The one sentence for the difference between the two, the same everywhere (README.md too: tests/claims.test.ts). */
+export const cloudDifference = 'With Kinherd you run the hub yourself; Kinherd Cloud runs it for you.';
 
 export const footerNav: { title: string; links: NavLink[] }[] = [
   {
@@ -26,7 +32,7 @@ export const footerNav: { title: string; links: NavLink[] }[] = [
       { href: '/use-cases/', label: 'Use cases' },
       { href: '/registry/', label: 'Compatibility registry' },
       { href: '/sandbox/', label: 'Live demo' },
-      { href: '/devices/', label: 'AI-ready devices (OEM)' },
+      { href: '/devices/', label: 'For device makers' },
       { href: '/changelog/', label: 'Changelog' },
     ],
   },
@@ -48,7 +54,8 @@ export const footerNav: { title: string; links: NavLink[] }[] = [
     links: [
       { href: '/about/', label: 'About' },
       { href: '/security/', label: 'Security & privacy' },
-      { href: '/open-source/', label: 'Open source & community' },
+      { href: '/open-source/', label: 'Open source and our promise' },
+      { href: site.repoUrl, label: 'Source on GitHub' },
     ],
   },
   {

@@ -1,16 +1,17 @@
 ---
 // SPDX-License-Identifier: Apache-2.0
-import { footerNav, cloudLink } from '../lib/nav';
+import { cloudDifference, cloudLink, footerNav } from '../lib/nav';
 import { site } from '../site.config';
 import Logo from './Logo.astro';
 const year = new Date().getFullYear();
+const [before, after] = cloudDifference.split(cloudLink.label);
 ---
 
 <footer class="mt-16 border-t border-line">
   <div class="container-page grid gap-8 py-10 sm:grid-cols-2 lg:grid-cols-[1.3fr_repeat(4,1fr)]">
     <div class="max-w-xs text-sm text-muted">
       <p class="text-fg"><Logo height={22} /></p>
-      <p class="mt-2">{site.tagline}</p>
+      <p class="mt-2">{site.tagline}.</p>
       <p class="mt-2">No analytics, tracking cookies or third-party scripts on this site.</p>
     </div>
     {
@@ -34,7 +35,7 @@ const year = new Date().getFullYear();
     <div class="container-page flex flex-col gap-1 py-5 text-xs text-muted sm:flex-row sm:justify-between">
       <p>© {year} {site.name}, {site.operator}.{site.workingName && ` ${site.name} is a working name.`}</p>
       <p>
-        Don’t want to host it yourself? <a href={cloudLink.href} class="underline hover:text-fg">{cloudLink.label} →</a>
+        {before}<a href={cloudLink.href} class="underline hover:text-fg">{cloudLink.label}</a>{after}
       </p>
     </div>
   </div>

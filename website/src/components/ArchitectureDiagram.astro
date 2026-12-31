@@ -3,6 +3,7 @@
 /**
  * Hub ↔ nodes ↔ clients, as inline SVG. Two layouts: horizontal (≥ md) and vertical (phones), so text stays legible.
  * Colours come from the theme tokens, so it works in light and dark. Flow lines animate unless reduced motion is set.
+ * The styles are inline because a separate file would be one more request on the home page for 300 bytes.
  */
 interface Props {
   class?: string;
@@ -14,7 +15,7 @@ const { class: className = '', animate = true, uid = 'arch' } = Astro.props;
 const id = (s: string) => `${uid}-${s}`;
 
 const clients = [
-  { t: 'Your apps', s: 'OpenAI SDK · Android client' },
+  { t: 'Your apps', s: 'OpenAI SDK · Android library' },
   { t: 'Home Assistant', s: 'Frigate · automations' },
   { t: 'Scripts & services', s: 'curl · Python · cron' },
 ];
@@ -23,18 +24,18 @@ const nodes = [
   { t: 'Living-room TV', s: 'NPU · EfficientNet 22 ms' },
   { t: 'Linux box · Mac', s: 'CPU · llama.cpp chat models' },
 ];
-const hubRows = ['OpenAI-compatible API', 'Keys · scopes · quotas', 'Audit log · metrics', 'Hardware-aware router'];
+const hubRows = ['OpenAI-compatible API', 'Keys and limits', 'Request log · metrics', 'Picks the device'];
 const flow = animate ? 'diagram-flow' : '';
 ---
 
 <figure class:list={['diagram', className]}>
   {/* Horizontal layout */}
   <svg viewBox="0 0 1000 470" class="hidden w-full md:block" role="img" aria-labelledby={`${id('h-title')} ${id('h-desc')}`}>
-    <title id={id('h-title')}>How it works: clients call the hub, the hub routes to your devices</title>
+    <title id={id('h-title')}>How it works: your apps call the hub, the hub sends each request to one of your devices</title>
     <desc id={id('h-desc')}>
-      Apps, Home Assistant and scripts send requests with an API key to one hub. The hub checks the key, quota and
-      audit log, then routes each job to the best node: a Pixel phone GPU, a TV NPU, or a Linux or Mac computer. Nodes connect
-      outbound to the hub over a WebSocket, so no ports are opened at home.
+      Apps, Home Assistant and scripts send requests with an API key to one hub. The hub checks the key and
+      its limits, logs the request and sends it to a node that has the model: a Pixel phone GPU, a TV NPU, or a Linux or
+      Mac computer. Nodes connect out to the hub over a WebSocket, so nothing is opened on the router.
     </desc>
     <defs>
       <marker id={id('arrow-h')} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -42,7 +43,7 @@ const flow = animate ? 'diagram-flow' : '';
       </marker>
     </defs>
     <rect x="12" y="40" width="976" height="418" rx="22" fill="none" stroke="var(--c-line-strong)" stroke-dasharray="6 6"></rect>
-    <text x="36" y="30" class="dg-label">YOUR NETWORK · DATA STAYS HERE</text>
+    <text x="36" y="30" class="dg-label">YOUR NETWORK</text>
 
     <text x="160" y="92" text-anchor="middle" class="dg-label">CLIENTS</text>
     {
@@ -55,7 +56,7 @@ const flow = animate ? 'diagram-flow' : '';
         </g>
       ))
     }
-    <text x="322" y="132" text-anchor="middle" class="dg-s">HTTPS + key</text>
+    <text x="322" y="132" text-anchor="middle" class="dg-s">one key each</text>
 
     <rect x="380" y="96" width="240" height="320" rx="18" class="dg-hub"></rect>
     <text x="500" y="136" text-anchor="middle" class="dg-hub-t">Hub</text>
@@ -69,7 +70,7 @@ const flow = animate ? 'diagram-flow' : '';
       ))
     }
 
-    <text x="840" y="92" text-anchor="middle" class="dg-label">MODEL NODES</text>
+    <text x="840" y="92" text-anchor="middle" class="dg-label">YOUR DEVICES (NODES)</text>
     {
       nodes.map((n, i) => (
         <g>
@@ -80,16 +81,16 @@ const flow = animate ? 'diagram-flow' : '';
         </g>
       ))
     }
-    <text x="676" y="132" text-anchor="middle" class="dg-s">dial out (wss)</text>
-    <text x="500" y="444" text-anchor="middle" class="dg-s">Nodes connect outbound. Nothing listens at home; every call is checked and audited.</text>
+    <text x="676" y="132" text-anchor="middle" class="dg-s">connect out</text>
+    <text x="500" y="444" text-anchor="middle" class="dg-s">Nodes connect out to the hub. Every request is checked and logged.</text>
   </svg>
 
   {/* Vertical layout for narrow screens */}
   <svg viewBox="0 0 360 760" class="w-full md:hidden" role="img" aria-labelledby={`${id('v-title')} ${id('v-desc')}`}>
-    <title id={id('v-title')}>How it works: clients call the hub, the hub routes to your devices</title>
+    <title id={id('v-title')}>How it works: your apps call the hub, the hub sends each request to one of your devices</title>
     <desc id={id('v-desc')}>
-      Clients send requests with an API key to the hub. The hub checks keys, quotas and the audit log and routes each
-      job to the best node. Nodes connect outbound, so no ports are opened at home.
+      Clients send requests with an API key to the hub. The hub checks the key and its limits, logs the request and
+      sends it to a node that has the model. Nodes connect out to the hub, so nothing is opened on the router.
     </desc>
     <defs>
       <marker id={id('arrow-v')} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -97,7 +98,7 @@ const flow = animate ? 'diagram-flow' : '';
       </marker>
     </defs>
     <rect x="4" y="22" width="352" height="732" rx="18" fill="none" stroke="var(--c-line-strong)" stroke-dasharray="6 6"></rect>
-    <text x="18" y="14" class="dg-label">YOUR NETWORK · DATA STAYS HERE</text>
+    <text x="18" y="14" class="dg-label">YOUR NETWORK</text>
     {
       clients.map((c, i) => (
         <g>
@@ -108,7 +109,7 @@ const flow = animate ? 'diagram-flow' : '';
       ))
     }
     <path d="M180 236 V 272" class={`dg-line ${flow}`} marker-end={`url(#${id('arrow-v')})`}></path>
-    <text x="192" y="260" class="dg-s">HTTPS + key</text>
+    <text x="192" y="260" class="dg-s">one key each</text>
     <rect x="24" y="276" width="312" height="200" rx="16" class="dg-hub"></rect>
     <text x="180" y="308" text-anchor="middle" class="dg-hub-t">Hub</text>
     {
@@ -120,7 +121,7 @@ const flow = animate ? 'diagram-flow' : '';
       ))
     }
     <path d="M180 520 V 480" class={`dg-line ${flow}`} marker-end={`url(#${id('arrow-v')})`}></path>
-    <text x="192" y="506" class="dg-s">nodes dial out (wss)</text>
+    <text x="192" y="506" class="dg-s">nodes connect out</text>
     {
       nodes.map((n, i) => (
         <g>
@@ -133,53 +134,50 @@ const flow = animate ? 'diagram-flow' : '';
   </svg>
 </figure>
 
-<style>
-  .diagram :global(.dg-box) {
+<style is:inline>
+  .diagram .dg-box {
     fill: var(--c-elevated);
     stroke: var(--c-line-strong);
   }
-  .diagram :global(.dg-dim) {
-    stroke-dasharray: 4 4;
-  }
-  .diagram :global(.dg-hub) {
+  .diagram .dg-hub {
     fill: var(--c-elevated);
     stroke: var(--brand-accent);
     stroke-width: 2;
   }
-  .diagram :global(.dg-row) {
+  .diagram .dg-row {
     fill: var(--brand-accent-low);
   }
-  .diagram :global(.dg-row-t) {
+  .diagram .dg-row-t {
     fill: var(--brand-accent-high);
     font-size: 13px;
     font-weight: 600;
   }
-  .diagram :global(.dg-t) {
+  .diagram .dg-t {
     fill: var(--c-fg);
     font-size: 15px;
     font-weight: 600;
   }
-  .diagram :global(.dg-hub-t) {
+  .diagram .dg-hub-t {
     fill: var(--c-fg);
     font-size: 22px;
     font-weight: 700;
   }
-  .diagram :global(.dg-s) {
+  .diagram .dg-s {
     fill: var(--c-muted);
     font-size: 12.5px;
   }
-  .diagram :global(.dg-label) {
+  .diagram .dg-label {
     fill: var(--c-muted);
     font-size: 11px;
     letter-spacing: 0.12em;
     font-family: var(--font-mono);
   }
-  .diagram :global(.dg-line) {
+  .diagram .dg-line {
     fill: none;
     stroke: var(--c-muted);
     stroke-width: 1.6;
   }
-  .diagram :global(.diagram-flow) {
+  .diagram .diagram-flow {
     stroke-dasharray: 6 6;
     animation: dg-flow 1.4s linear infinite;
   }
@@ -189,7 +187,7 @@ const flow = animate ? 'diagram-flow' : '';
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    .diagram :global(.diagram-flow) {
+    .diagram .diagram-flow {
       animation: none;
     }
   }

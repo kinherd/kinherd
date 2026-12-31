@@ -3,7 +3,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { androidApp, included, network, promise } from '../src/lib/facts';
+import { androidApp, included, network, pauses, promise } from '../src/lib/facts';
 import { cloudDifference } from '../src/lib/nav';
 import { site } from '../src/site.config';
 
@@ -26,6 +26,7 @@ describe('claims that were wrong once do not come back', () => {
     expect(text).not.toMatch(/Android app \(\d+\.\d+(\.\d+)?\)/); // versions live in the changelog
     expect(text).not.toMatch(/no port at all|open no port|no network attack surface|nothing listens|adds no listening port/i);
     expect(text).not.toMatch(/router uses (it|the registry)|only way to run it|self-hosted edition|no hosted (hub|version)/i);
+    expect(text).not.toMatch(/devices? works? for (the hub|them) only when/i); // a TV also works while people watch
     expect(text).not.toMatch(/marketplace|waitlist|\bcredits?\b/i); // this site is about the free software only
     expect(text).not.toMatch(/the gateway|gateway app|virtual key/i); // hub, node, Kinherd app, key
     expect(text).not.toMatch(/[\w,:;.)]\n\s*<(a|code|strong|em)[ >]/); // the build drops this line break: "email" + link became one word
@@ -52,6 +53,16 @@ describe('facts match the code', () => {
     const listens = go.flatMap((f) => [...code(`node-linux/${f}`).matchAll(/net\.Listen\((.*)\)/g)].map((m) => m[1]));
     expect(listens.length).toBeGreaterThan(0);
     expect(listens.filter((a) => a !== '"tcp", "127.0.0.1:0"')).toEqual([]);
+  });
+  it('when a phone, a TV and a computer work for the hub', () => {
+    const android = code('app/src/main/java/dev/kinherd/app/lifecycle/OwnerProtections.java');
+    // charging, screen off, idle minutes, pause at this heat, metered data allowed
+    expect(android).toContain('if (television || !hasBattery) return new Rules(true, false, 0, THERMAL_SEVERE, false);');
+    expect(android).toContain('return new Rules(true, true, 5, THERMAL_MODERATE, false);');
+    expect(pauses.phone).toContain('screen has been off for 5 minutes');
+    expect(pauses.tv).toContain('also works while somebody is watching');
+    expect(code('node-linux/internal/guest/guest.go')).toContain('Policy{RequireAC: true, RequireIdle: true, IdleMinutes: 10,');
+    expect(pauses.computer).toContain('unused for 10 minutes');
   });
   it('Android 11 is the oldest version', () => {
     expect(code('app/build.gradle.kts')).toContain('minSdk = 30'); // API level 30 = Android 11

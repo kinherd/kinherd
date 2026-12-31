@@ -15,6 +15,13 @@ export const network = {
   computer: 'A Linux or Mac node opens no network port.',
 };
 
+/** When a device works for the hub, by default (app OwnerProtections.java, node-linux/internal/guest/guest.go). */
+export const pauses = {
+  phone: 'By default a phone works for the hub only while it is charging, its screen has been off for 5 minutes, and it is not warm or on mobile data.',
+  computer: 'A computer works only while it is plugged in and has been unused for 10 minutes.',
+  tv: 'A TV or box also works while somebody is watching; it pauses when it gets too hot or is on mobile data.',
+};
+
 /** Where the Android app comes from today. */
 export const androidApp =
   'The Android app is not in the public releases or the Play Store. Build it from source, or install it from a hub that already has it. It needs Android 11 or newer.';

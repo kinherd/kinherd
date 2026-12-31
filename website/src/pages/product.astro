@@ -5,7 +5,7 @@ import PageHeader from '../components/PageHeader.astro';
 import Section from '../components/Section.astro';
 import CodeBlock from '../components/CodeBlock.astro';
 import ArchitectureDiagram from '../components/ArchitectureDiagram.astro';
-import { androidApp, included, network, repoDoc } from '../lib/facts';
+import { androidApp, included, network, pauses, repoDoc } from '../lib/facts';
 import { cloudDifference } from '../lib/nav';
 
 const toc: [string, string][] = [
@@ -78,10 +78,8 @@ curl -H "Authorization: Bearer $KEY" --data-binary @photo.jpg \\
         </div>
         <ul class="mt-6 max-w-2xl list-disc space-y-1.5 pl-5">
           <li>{network.outbound} {network.android} {network.computer}</li>
-          <li>
-            A device works for the hub only when you do not need it. A phone: charging, screen off for 5 minutes, not hot, not on
-            mobile data. A computer: plugged in and unused for 10 minutes. You can change these rules.
-          </li>
+          <li>{pauses.phone} {pauses.computer}</li>
+          <li>{pauses.tv} You can change these rules.</li>
           <li>Models are loaded when they are needed and unloaded when idle. A full queue answers “busy” (429) instead of piling up.</li>
           <li>Apps on the same phone can use its models without any network, if they are signed with the same key as the Kinherd app.</li>
         </ul>

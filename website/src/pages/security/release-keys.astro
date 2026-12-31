@@ -4,9 +4,11 @@ import BaseLayout from '../../layouts/BaseLayout.astro';
 import PageHeader from '../../components/PageHeader.astro';
 import Section from '../../components/Section.astro';
 import CodeBlock from '../../components/CodeBlock.astro';
+import { site } from '../../site.config';
 
-const verifyRelease = `# release.json (the signed release manifest)
-kinherd verify release.json`;
+// The flags are those of server/cmd/kinherd/release.go (tests/release-keys.test.ts).
+const verifyRelease = `# DIR holds SHA256SUMS, SHA256SUMS.sig and the files you want to check
+kinherd release verify-sums -release node-vX.Y.Z -pub pyLCPF8B4oOgjjC862jG9FvT3i1i/zNeVjBX8SnMIck= DIR`;
 const verifyApk = `apksigner verify --print-certs app-litert2-release.apk
 # the line "Signer #1 certificate SHA-256 digest" must equal the value above`;
 ---
@@ -51,23 +53,27 @@ const verifyApk = `apksigner verify --print-certs app-litert2-release.apk
     </p>
   </Section>
 
-  <Section title="Withdrawing a key, a package or a recipe" class="border-t border-line">
+  <Section title="Withdrawing a key, a model or a recipe" class="border-t border-line">
     <p class="max-w-2xl">
       Since node-v0.3.2 a hub can publish a signed <strong>revocation list</strong>: every node takes a named package or
-      recipe out of service at once, and a publisher key a node no longer trusts takes effect at once (its models are
-      unloaded and kept aside). A node whose list is too old stops serving other owners. Details:
-      <a class="link" href="/docs/reference/revocation/">Revocation lists</a> and
+      recipe out of service at once. When a node stops trusting a publisher key, it unloads that key’s models at once and
+      keeps them aside. A node whose list is too old stops serving other owners. Details:{' '}
+      <a class="link" href="/docs/reference/revocation/">Revocation lists</a> and{' '}
       <a class="link" href="/docs/reference/release-keys/">Release keys</a> in the docs.
     </p>
   </Section>
   <Section title="How to verify" class="border-t border-line">
-    <p class="max-w-2xl">Check a release manifest against the publisher key (the key id it reports must match the one above):</p>
+    <p class="max-w-2xl">Check the signed list of checksums, and the files against it. The key id it reports must be the one above:</p>
     <CodeBlock class="mt-3 max-w-2xl" lang="sh" code={verifyRelease} title="Terminal" />
     <p class="mt-6 max-w-2xl">Check an APK against the signing certificate (Android SDK build-tools):</p>
     <CodeBlock class="mt-3 max-w-2xl" lang="sh" code={verifyApk} title="Terminal" />
     <p class="mt-6 max-w-2xl">
-      Releases are on GitHub; see <a class="link" href="/download/">Download</a>. If a fingerprint you are shown
-      differs from the ones on this page, do not install it, and report it as described on the <a class="link" href="/security/">security page</a>.
+      The signature file comes from a hub that has the signed release, at <code>/downloads/latest/SHA256SUMS.sig</code>.
+      The releases on <a class="link" href={`${site.repoUrl}/releases`}>GitHub</a> up to node-v0.3.7 do not have it, so this
+      check does not work on them.
+    </p>
+    <p class="mt-4 max-w-2xl">
+      If a fingerprint you are shown differs from the ones on this page, do not install it, and report it as described on the <a class="link" href="/security/">security page</a>.
     </p>
   </Section>
 </BaseLayout>

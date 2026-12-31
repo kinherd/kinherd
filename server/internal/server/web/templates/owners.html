@@ -18,7 +18,7 @@
   <h2>Create an owner</h2>
   <form method="post" action="/admin/owners" class="inline">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label>Name <input name="name" required pattern="[A-Za-z0-9._-]{1,64}" placeholder="alice"></label>
+    <label>Name <input name="name" required pattern="[A-Za-z0-9._\-]{1,64}" placeholder="alice"></label>
     <button type="submit">Create</button>
   </form>
 </section>

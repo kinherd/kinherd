@@ -244,7 +244,7 @@ func (s *Server) sealingKeysAPI(w http.ResponseWriter, r *http.Request, p *auth.
 	}
 	ri := info(r)
 	if !p.Allows(id) || !s.nodes.Has(id) || !s.visibleTo(p, id) {
-		apierr.Write(w, apierr.ModelNotFound, fmt.Sprintf("no model %q available to this token", id))
+		apierr.Write(w, apierr.ModelNotFound, fmt.Sprintf("no model %q available to this token; list the models this key can use with GET /v1/models", id))
 		return
 	}
 	ri.model = id

@@ -770,7 +770,7 @@ func (m *Manager) RunSelect(ctx context.Context, id, contentType string, body []
 			}
 			left := deadline.Sub(m.Now())
 			if left <= 0 {
-				return Routed{}, &RunError{Code: apierr.Busy, RetryAfter: 1, Message: fmt.Sprintf("model %s is busy on every node (%d in flight each), retry shortly", id, m.cfg.MaxInFlight)}
+				return Routed{}, &RunError{Code: apierr.Busy, RetryAfter: 1, Message: fmt.Sprintf("model %s is busy on every node (each node serves %d requests at once, nodes.maxInFlight), retry in a moment", id, m.cfg.MaxInFlight)}
 			}
 			t := time.NewTimer(left)
 			select {
@@ -826,7 +826,7 @@ func (m *Manager) RunSelect(ctx context.Context, id, contentType string, body []
 			return worked, &RunError{Code: apierr.Timeout, Node: n.Name, Message: fmt.Sprintf("node %s did not answer in time", n.Name)}
 		case delivered.Load() > 0:
 			// Part of the answer already went to the caller: another node would start over, so this is final.
-			return worked, &RunError{Code: apierr.PeerUnavailable, Node: n.Name, Message: fmt.Sprintf("node %s failed mid-stream: %v", n.Name, err)}
+			return worked, &RunError{Code: apierr.PeerUnavailable, Node: n.Name, Message: fmt.Sprintf("node %s failed mid-stream: %v; the answer is incomplete, send the request again", n.Name, err)}
 		default:
 			tried[n] = true
 			lastErr, lastNode = err.Error(), n.Name

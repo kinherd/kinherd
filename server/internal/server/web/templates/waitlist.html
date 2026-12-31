@@ -6,6 +6,6 @@
   <thead><tr><th>Date</th><th>Email</th><th>Name</th><th>Company</th><th>Use case</th></tr></thead>
   <tbody>{{range .Waitlist}}
     <tr><td class="nowrap">{{date .CreatedAt}}</td><td>{{.Email}}</td><td>{{.Name}}</td><td>{{.Company}}</td><td>{{.UseCase}}</td></tr>
-  {{else}}<tr><td colspan="5" class="muted">No sign-ups yet.</td></tr>{{end}}</tbody>
+  {{else}}<tr><td colspan="5" class="muted">No sign-ups yet. They arrive from the product website's sign-up form; use the CSV link above to export them.</td></tr>{{end}}</tbody>
 </table></div>
 {{end}}

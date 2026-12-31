@@ -60,7 +60,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, p *auth.Principal)
 	}
 	if len(s.cfg.OpenAI.Providers) == 0 {
 		info(r).model = trunc(model, 64)
-		apierr.WriteOpenAI(w, apierr.ModelNotFound, fmt.Sprintf("no node offers the chat model %q to this key, and chat completions to cloud providers are not configured on this hub (openai.providers)", trunc(model, 64)))
+		apierr.WriteOpenAI(w, apierr.ModelNotFound, fmt.Sprintf("no node offers the chat model %q to this key, and chat completions to cloud providers are not configured on this hub (openai.providers). List the models this key can use with GET /v1/models", trunc(model, 64)))
 		return
 	}
 	s.proxy(w, r, p, "/chat/completions", body)

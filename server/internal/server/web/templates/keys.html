@@ -17,7 +17,7 @@
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label>Name <input name="name" required pattern="[A-Za-z0-9._\-]{1,64}" placeholder="homeassistant"></label>
     <label>Kind <select name="kind"><option value="client">client</option><option value="node">node</option></select></label>
-    <label>Model scopes <input name="scopes" placeholder="* or clip-*, mobilenet-v2-int8"></label>
+    <label>Model scopes <input name="scopes" placeholder="* or clip-*, mobilenet-v2-int8"> <span class="muted small">Blank means every model (*). Name models to narrow the key; a daily quota of 0 means no limit.</span></label>
     <label>Requests / min <input name="rate" type="number" min="0" max="100000" placeholder="0 = hub default"></label>
     <label>Daily quota <input name="quota" type="number" min="0" placeholder="0 = unlimited"></label>
     <label class="check"><input type="checkbox" name="local" value="1"> Local only <span class="muted small">(never via Cloudflare / the public URL or a cloud provider)</span></label>

@@ -14,7 +14,7 @@
     <thead><tr><th>Day</th><th>Node</th><th>Model</th><th>Requests</th><th>Gross</th><th>Fee</th><th>Net</th></tr></thead>
     <tbody>{{range .Rows}}<tr><td class="nowrap">{{.Day}}</td><td>{{.Node}}</td><td>{{.Model}}</td><td class="num">{{.Requests}}</td>
       <td class="num">{{.Gross}}</td><td class="num">{{.Fee}}</td><td class="num">{{.Net}}</td></tr>
-    {{else}}<tr><td colspan="7" class="muted">No sales yet.</td></tr>{{end}}</tbody>
+    {{else}}<tr><td colspan="7" class="muted">No sales yet. Sales appear when other owners' paid requests run on this owner's nodes; the marketplace is off by default.</td></tr>{{end}}</tbody>
   </table></div>
 </section>
 {{end}}

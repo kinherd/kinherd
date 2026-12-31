@@ -360,6 +360,7 @@ devices) and the account events log.
 | `404 model_not_found` … `no node offers the chat model … and chat completions to cloud providers are not configured` | No node offers that chat model to this key (and no cloud provider is configured). Check `GET /openai/v1/models`; on the node, `kinherd-node status` shows the *Chat* models and why one is not loaded ([LLM.md](LLM.md)). |
 | Browser `fetch` fails with a CORS error | `/v1` and `/openai/v1` send no CORS headers on purpose: call the hub from your backend, never put a client key in a web page. Only the public, key-less `/public/v1/*` endpoints allow the origins listed in `AIGW_PUBLIC_ORIGINS`. |
 | `kinherd-node up` says *Paused by the guest policy* | The node is online but serves (and loads chat models) only on mains power after the machine has been idle (`idleMinutes`); leave it alone and it starts by itself, or see the `policy` note above for a dedicated box. |
+| A streamed answer ends with an error event `peer_unavailable` (no `[DONE]`) | The node went offline while it was answering, so the answer is incomplete. Send the request again; if it keeps failing, check the node with `kinherd-node status`. |
 | `401 unauthorized` | Wrong or revoked key, or a node key used as a client key (node keys only connect nodes). |
 | Phone: "That hub address doesn't look right" | The app needs an `https://` hub. Pair it from the QR code on the same network (LAN endpoint), or give the hub a public HTTPS address. |
 

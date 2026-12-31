@@ -306,7 +306,7 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 		ok = false
 	}
 	if !ok {
-		apierr.Write(w, apierr.ModelNotFound, fmt.Sprintf("no model %q available to this token", id))
+		apierr.Write(w, apierr.ModelNotFound, fmt.Sprintf("no model %q available to this token; list the models this key can use with GET /v1/models", id))
 		return
 	}
 

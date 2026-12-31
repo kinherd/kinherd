@@ -18,6 +18,7 @@
   --color-elevated: var(--c-elevated);
   --color-line: var(--c-line);
   --color-line-strong: var(--c-line-strong);
+  --color-control: var(--c-control);
   --color-fg: var(--c-fg);
   --color-muted: var(--c-muted);
 
@@ -27,6 +28,11 @@
   --color-works-bg: var(--c-works-bg);
   --color-tweaks-bg: var(--c-tweaks-bg);
   --color-fails-bg: var(--c-fails-bg);
+
+  --color-code-bg: var(--c-code-bg);
+  --color-code-line: var(--c-code-line);
+  --color-code-fg: var(--c-code-fg);
+  --color-code-muted: var(--c-code-muted);
 
   --animate-flow: flow 1.2s linear infinite;
   @keyframes flow {
@@ -41,16 +47,9 @@
     background: var(--c-bg);
     color: var(--c-fg);
     font-family: var(--font-sans);
-    font-size: 17px;
+    font-size: 106.25%; /* 17px, scaled with the reader's own font size */
     line-height: 1.6;
     scroll-padding-top: 5rem;
-    color-scheme: light dark;
-  }
-  :root[data-theme='light'] {
-    color-scheme: light;
-  }
-  :root[data-theme='dark'] {
-    color-scheme: dark;
   }
   body {
     min-height: 100dvh;
@@ -67,6 +66,16 @@
   }
   a {
     text-underline-offset: 3px;
+  }
+  p,
+  li,
+  dd,
+  th,
+  td,
+  h1,
+  h2,
+  h3 {
+    overflow-wrap: break-word;
   }
   code,
   kbd,
@@ -148,7 +157,10 @@
     color: var(--brand-accent);
     text-decoration: underline;
   }
-  .prose-page :where(code) {
+  .prose-page :where(figure) {
+    margin-bottom: 1rem;
+  }
+  .prose-page :where(:not(pre) > code) {
     font-size: 0.875em;
     padding: 0.1em 0.35em;
     border-radius: 0.25rem;
@@ -194,12 +206,16 @@
   }
   /* On a phone a stack-table shows each row as a block: the first cell as its heading, then "label: value" lines. */
   @media (max-width: 639px) {
-    .stack-table thead {
+    .stack-table thead,
+    .stack-head thead {
       position: absolute;
       width: 1px;
       height: 1px;
       overflow: hidden;
       clip: rect(0 0 0 0);
+    }
+    .stack-table thead :where(a, button) {
+      visibility: hidden; /* no focus stop outside the screen */
     }
     .stack-table :where(tr) {
       display: block;
@@ -242,6 +258,9 @@
     margin-top: 0.5rem;
     font-size: 0.875rem;
     color: var(--c-muted);
+  }
+  .js-off {
+    display: none;
   }
   .skip-link {
     position: absolute;
@@ -316,6 +335,11 @@
   font-size: 12.5px;
   font-family: var(--font-mono);
 }
+@media (max-width: 639px) {
+  .sandbox-flow .sf-s {
+    font-size: 14px;
+  }
+}
 .sandbox-flow .sf-s-dim {
   fill: var(--c-fails);
 }
@@ -337,4 +361,50 @@
 .sandbox-flow .sf-node:focus-visible .sf-box {
   stroke: var(--brand-accent);
   stroke-width: 3;
+}
+
+/* Without JavaScript: no controls that do nothing, and the phone menu is simply open. */
+@media (scripting: none) {
+  .js-off {
+    display: inline !important;
+  }
+  .needs-js,
+  [data-theme-toggle],
+  [data-menu-toggle] {
+    display: none !important;
+  }
+  @media (max-width: 767px) {
+    [data-menu] {
+      display: block !important;
+    }
+  }
+}
+
+@media print {
+  header nav,
+  header button,
+  footer nav,
+  .skip-link,
+  .needs-js {
+    display: none !important;
+  }
+  .js-off {
+    display: inline !important;
+  }
+  main a[href^='http']::after {
+    content: ' (' attr(href) ')';
+    font-size: 0.8em;
+    overflow-wrap: anywhere;
+  }
+  pre,
+  pre * {
+    color: var(--c-code-fg) !important;
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere;
+  }
+  figure,
+  tr,
+  .card {
+    break-inside: avoid;
+  }
 }

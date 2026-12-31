@@ -19,8 +19,8 @@ const { lines, caption, label = 'Terminal', class: className = '' } = Astro.prop
 
 <figure class:list={['shot min-w-0', className]}>
   <pre
-    class="overflow-x-auto rounded-md border border-zinc-800 bg-[#121211] p-4 font-mono text-[0.8125rem] leading-relaxed text-zinc-300"
+    class="overflow-x-auto rounded-md border border-code-line bg-code-bg p-4 font-mono text-[0.8125rem] leading-relaxed text-code-fg"
     aria-label={label}
-    tabindex="0"><code>{lines.map((l) => (l.cmd !== undefined ? <><span class="select-none text-zinc-500">$ </span><span class="text-zinc-50">{l.cmd}</span>{'\n'}</> : <span class="text-zinc-400">{l.out}{'\n'}</span>))}</code></pre>
+    tabindex="0"><code>{lines.map((l) => (l.cmd !== undefined ? <><span class="select-none text-code-muted">$ </span><span class="text-code-fg">{l.cmd}</span>{'\n'}</> : <span class="text-code-muted">{l.out}{'\n'}</span>))}</code></pre>
   <figcaption>{caption}</figcaption>
 </figure>

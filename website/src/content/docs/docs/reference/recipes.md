@@ -3,14 +3,12 @@ title: "Recipes"
 description: "Signed device recipes: format, matching, signing, the recipe flow on the node link and chat recipe gates."
 ---
 
-:::note[Generated page]
-Imported from `docs/RECIPES.md` in the repository by `pnpm sync:docs`. Edit the source, not this page.
-:::
+<!-- Imported from docs/RECIPES.md by pnpm sync:docs. Edit the source. -->
 
 A **recipe** says, for one kind of device, which node build and settings work, which signed model packages to
 install with which tweaks, how to check that it worked, and what goes wrong. The hub keeps recipes and model
 packages, pushes matching recipes to each node after it connects, serves the packages, and counts on how many
-devices each recipe was verified. Pairing new devices is in PAIRING.md.
+devices each recipe was verified. Pairing new devices is in [PAIRING.md](https://github.com/kinherd/kinherd/blob/main/docs/PAIRING.md).
 
 ```
  kinherd sign ──▶ recipe.yaml / manifest.json (signed, Ed25519)
@@ -68,7 +66,7 @@ before it reject a recipe that has it, so publish such recipes only to updated h
 
 ### Device fingerprint and matching
 
-Recipes are matched against the node's hello `device` object ([Node protocol](/docs/reference/node-protocol/)):
+Recipes are matched against the node's hello `device` object ([NODE_PROTOCOL.md](/docs/reference/node-protocol/)):
 `manufacturer`, `model`, `soc`, `os`, `ramMB`, and the optional `abi` (string or array), `osVersion`, `sdkInt`,
 `diskReadMBps`.
 When `osVersion` / `sdkInt` are missing, they are read from `os` (`"Android 14 (API 34)"`). The OS family
@@ -76,7 +74,7 @@ When `osVersion` / `sdkInt` are missing, they are read from `os` (`"Android 14 (
 
 Linux nodes (node-linux/) send `os: "Linux <kernel> (<distro>)"`, `osVersion` = the kernel version, `abi` =
 `["aarch64","arm64"]` or `["x86_64","amd64"]`, `soc` = the device-tree SoC and/or the CPU model, and
-`manufacturer`/`model` from DMI or the device tree (DEVICE_PROBE.md, *Hello device facts*). A
+`manufacturer`/`model` from DMI or the device tree ([DEVICE_PROBE.md](https://github.com/kinherd/kinherd/blob/main/docs/DEVICE_PROBE.md), *Hello device facts*). A
 Linux recipe (`node.adapter: linux`) applies `node.config` keys `queueSize`, `maxInFlight` and `threads`, and the
 model tweak `numThreads`; others are reported as ignored in the `recipeStatus` notes.
 
@@ -106,7 +104,7 @@ The node applies the first one (it may skip a recipe it cannot apply and report 
   ECMAScript form (`1.0` → `1`, `1e21` → `1e+21`, `1e-7`). YAML is converted to that JSON first, so comments and
   layout are not signed, and a YAML recipe and its JSON form share one signature.
 - **Field:** `"signature": {"keyId": "<16 hex>", "sig": "<standard base64 of the 64-byte signature>"}`.
-- **Model package manifests** carry the same field ([Model package format](/docs/reference/model-package/)); because the manifest
+- **Model package manifests** carry the same field ([MODEL_PACKAGE.md](/docs/reference/model-package/)); because the manifest
   holds the model file's `sha256`, the signature covers the model too.
 - **Trust:** the hub accepts recipes and packages only from `trust.publisherKeys` (`AIGW_PUBLISHER_KEYS`), plus
   the DEV seed key while `trust.devKey` is true. Nodes keep their own list of trusted publisher keys, learn the
@@ -130,7 +128,7 @@ go run ./cmd/kinherd verify -pub ~/secure/aigw/publisher.pub my-recipe.yaml mode
 # hub: AIGW_PUBLISHER_KEYS=$(cat ~/secure/aigw/publisher.pub) and AIGW_TRUST_DEV_KEY=false
 ```
 
-`trust.devKey` is off by default (SERVER.md): the hub refuses anything
+`trust.devKey` is off by default ([SERVER.md](https://github.com/kinherd/kinherd/blob/main/docs/SERVER.md#upgrade-note-dev-key-off)): the hub refuses anything
 signed with the DEV key unless `AIGW_TRUST_DEV_KEY=true` is set, which is for development, or for a hub still
 moving off DEV-signed content (below). Seed recipes are embedded in the binary and always verified against the
 seed keys (`server/seed/keys/*.pub`), whatever `trust.devKey` says.
@@ -190,8 +188,8 @@ trust (*The hub's trusted keys*, below).
 | `signatures` | `[{keyId, sig}]`, each an Ed25519 signature of the canonical JSON (as in *Signing*) of the document **without `signatures`**. A node counts only the distinct keys it trusts **before** the update, and it needs at least its current threshold. A signature by a key the update adds never counts, so an update signed only by its new key is refused as self-escalating. A trusted key's signature that fails to verify rejects the whole document. Signatures by keys the node doesn't know are ignored, so one document can serve nodes with different key sets. |
 
 **Delivery.** The hub sends the whole chain as a `trust` frame after every welcome, before `recipes`, and again to
-every connected node after an upload ([Node protocol](/docs/reference/node-protocol/)). The chain is also in both pairing
-answers (`trustUpdates`, PAIRING.md) and at `GET /v1/trust`. Each node applies the newer updates in
+every connected node after an upload ([NODE_PROTOCOL.md](/docs/reference/node-protocol/)). The chain is also in both pairing
+answers (`trustUpdates`, [PAIRING.md](https://github.com/kinherd/kinherd/blob/main/docs/PAIRING.md)) and at `GET /v1/trust`. Each node applies the newer updates in
 serial order. It writes the new key set and serial together before it trusts them: Linux in `trust.json` beside
 `credentials.json` (a new pairing starts over from the keys pinned then), Android in `gateway.conf`
 (`trustedPublishers` plus `"_trust": {"serial"}`, followed by a core reload). Each node logs every applied update
@@ -315,7 +313,7 @@ key's packages are still refused.
 - **Nodes** refuse every package and recipe whose manifest names a key they do not trust, whatever
   `requireSignature` says (an unsigned package, with no key named, keeps the old rule). A loaded package whose key
   is removed stops being offered and run at once, is unloaded, and is moved to the quarantine,
-  `<models>/.quarantine/<id>@<version>-<unix time>` ([Model package format](/docs/reference/model-package/), *When a publisher key
+  `<models>/.quarantine/<id>@<version>-<unix time>` ([MODEL_PACKAGE.md](/docs/reference/model-package/), *When a publisher key
   is removed*). If the move fails the package stays where it is, is listed as rejected, and is not loaded. The model
   leaves the list the hub routes to straight away: the Linux node sends a heartbeat, and the app's core reload
   sends a new hello. A recipe signed by the key stops applying: a waiting one is dropped, an applied one is marked
@@ -342,12 +340,12 @@ place: the manifest's signature against the trusted keys, `schema`, `id`, `versi
 and every file's SHA-256 against the signed manifest (`sha256` for the model, `output.labelsSha256` for the
 labels, `files[]` for anything else; a labels file without a hash, an unlisted file or a missing listed file is
 refused). Versions are immutable unless `?replace=1`. An optional manifest `compute` object (operations per
-invoke, invokes per request, weight dtype, peak activations, delegates; [Model package format](/docs/reference/model-package/)) is
+invoke, invokes per request, weight dtype, peak activations, delegates; [MODEL_PACKAGE.md](/docs/reference/model-package/)) is
 validated too; the hub's estimator prefers it over the seeded catalogue's entry for the same model.
 
 **Choosing a recipe for a new device.** Before a recipe exists, `GET /v1/nodes/{name}/estimate` (and the
 dashboard's node page) predicts from the node's device probe which catalogue models it can run, on which backend
-and how fast (DEVICE_PROBE.md, *Estimates*); a recipe's `models` and `verify.benchmark.expect`
+and how fast ([DEVICE_PROBE.md](https://github.com/kinherd/kinherd/blob/main/docs/DEVICE_PROBE.md), *Estimates*); a recipe's `models` and `verify.benchmark.expect`
 can start from those numbers, and the node's `benchmark` frames then replace them.
 
 ## API

@@ -8,7 +8,7 @@
 //  3. Pre-compressed .gz (and .br) copies of text assets for nginx gzip_static and the hub.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, gzipSync, constants } from 'node:zlib';
@@ -97,8 +97,8 @@ writeFileSync(join(buildDir, 'csp.txt'), csp + '\n');
 // The same policy for the hub, which serves dist/ itself (server/internal/server/site.go): a dotfile, never served.
 writeFileSync(join(dist, '.site-csp.txt'), csp + '\n');
 
-// 3. Pre-compressed copies: .gz for nginx gzip_static and the hub, .br (files up to 4 MB) for the hub.
-const compressible = new Set(['.html', '.css', '.js', '.mjs', '.json', '.svg', '.txt', '.xml', '.wasm', '.md', '.webmanifest']);
+// 3. Pre-compressed copies: .gz for nginx gzip_static and the hub, .br for the hub (copy-ort.mjs already made the runtime's).
+const compressible = new Set(['.html', '.css', '.js', '.mjs', '.json', '.svg', '.txt', '.xml', '.bin', '.md', '.webmanifest']);
 let gz = 0;
 let br = 0;
 for (const f of files) {
@@ -107,7 +107,7 @@ for (const f of files) {
   if (buf.length < 1024) continue;
   writeFileSync(f + '.gz', gzipSync(buf, { level: constants.Z_BEST_COMPRESSION }));
   gz++;
-  if (buf.length <= 4 << 20) {
+  if (!existsSync(f + '.br')) {
     writeFileSync(
       f + '.br',
       brotliCompressSync(buf, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: buf.length } }),

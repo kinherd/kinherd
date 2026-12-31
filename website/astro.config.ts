@@ -15,6 +15,8 @@ const siteUrl = site.url;
 export default defineConfig({
   site: siteUrl,
   output: 'static',
+  // Astro's default drops a line break between a word and a tag, and the words run together.
+  compressHTML: true,
   trailingSlash: 'ignore',
   build: { format: 'directory', inlineStylesheets: 'never' },
   // Prefetch only on hover/focus of links that opt in; no speculative traffic.

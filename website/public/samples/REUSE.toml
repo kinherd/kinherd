@@ -1,0 +1,8 @@
+# Third-party sample photos: CC0, sources and authors in ATTRIBUTION.txt.
+version = 1
+
+[[annotations]]
+path = ["*.webp"]
+precedence = "override"
+SPDX-FileCopyrightText = "NOASSERTION"
+SPDX-License-Identifier = "CC0-1.0"

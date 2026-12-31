@@ -8,27 +8,35 @@ sidebar:
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 import { site } from '../../../../site.config';
 
-{site.name} turns devices you already own (phones, TVs, set-top boxes, Linux machines such as a Pi or a mini PC, and Macs) into one
-private AI server. It was formerly called IoT AI Gateway; the old command names (such as `aigw-node`) keep working as aliases for
-now, and a few identifiers keep the `aigw` prefix. It has three parts:
+{site.name} is free, open-source software that lets your apps use AI models running on the phones, TVs and computers you
+already own, through one small server you run yourself. It has three parts:
 
-- **The hub** is the one address clients know. It exposes an OpenAI-compatible API and a native API, checks virtual
-  keys, scopes, rate limits and daily quotas, writes an audit entry for every request, and routes each job to the best
-  node. It runs no models itself. Today the hub is a single Go binary in Docker.
-- **Nodes** are devices that run models. A node dials **out** to the hub over one WebSocket, announces its models and
-  hardware, takes jobs, and benchmarks itself. Nodes open no inbound port, so they work behind NAT and on mobile data.
-  Today: Android phones (LiteRT 2, GPU/NPU/CPU; chat models with llama.cpp on the CPU), Android TVs (LiteRT 1.4 +
-  NNAPI on the NPU), Linux machines (amd64/arm64, TensorFlow Lite + XNNPACK on the CPU, chat with llama.cpp) and Macs
-  (the same node, built from source, chat with llama.cpp on Apple Silicon).
-- **The compatibility registry** records which model runs on which device and accelerator, how fast, and with which
-  tweak, or why it fails. Nodes fill it automatically; the router and the public [registry page](/registry/) use it.
+- **The hub** is that server and the one address your apps know. It answers the OpenAI and Anthropic APIs and one of its own,
+  checks keys, limits and quotas, writes down who asked for what (never the content), and sends each request to one of your
+  devices. It runs no models itself.
+- **Nodes** are the devices that run models. A node dials **out** to the hub over one connection, says which models it has, and
+  takes requests, so you open nothing on your router. It can be an Android phone, an Android TV, a Linux computer or a Mac.
+- **The compatibility registry** is the list of which model runs on which device, how fast, and with which setting, or why it
+  fails. Nodes fill it by themselves, and the public [registry page](/registry/) shows it.
 
 ```
- clients (apps, OpenAI SDKs, Home Assistant, scripts)        nodes (phone, TV, …)
-        │ HTTPS + virtual key                                  │ outbound WebSocket (wss://<hub-host>/v1/nodes/connect)
-        ▼                                                      │
-      hub  ── keys · quotas · audit · router ◀─────────────────┘
+ apps, OpenAI SDKs, scripts           nodes (phone, TV, computer)
+        │ client key                          │ WebSocket, dialled out
+        ▼                                     │
+       hub ── keys · limits · audit · router ◀┘
 ```
+
+| Device | Image models | Chat models |
+|---|---|---|
+| Android phone | LiteRT on the GPU, NPU or CPU | llama.cpp on the CPU |
+| Android TV | LiteRT on the NPU or CPU | no |
+| Linux computer (amd64, arm64) | TensorFlow Lite on the CPU | llama.cpp |
+| Mac | no | llama.cpp, on the GPU of Apple Silicon |
+
+:::note[Old names]
+{site.name} was called IoT AI Gateway before. Some names still carry that: the `AIGW_*` settings, the `~/.aigw` and
+`~/.config/aigw-node` folders, keys that start with `sk-aigw-`, and command names such as `aigw-node`, which still work.
+:::
 
 ## Measured so far
 
@@ -44,9 +52,9 @@ original at cosine 1.000.
 ## Where to start
 
 <CardGrid>
-  <LinkCard title="Quickstart" href="/docs/getting-started/quickstart/" description="Hub, model, node and first request in about 10 minutes." />
-  <LinkCard title="Run a hub" href="/docs/getting-started/hub/" description="Docker Compose locally, or a Docker Swarm stack behind a CDN and a reverse proxy." />
-  <LinkCard title="Add nodes" href="/docs/getting-started/nodes/" description="Linux machines, Android phones and TVs: pairing, approval, build flavors." />
-  <LinkCard title="Your first request" href="/docs/getting-started/first-request/" description="curl and the OpenAI Python SDK." />
+  <LinkCard title="Quickstart" href="/docs/getting-started/quickstart/" description="Start a hub, connect one computer and get a first answer from a chat model." />
+  <LinkCard title="Run a hub" href="/docs/getting-started/hub/" description="Reach it from other devices, put it on a server with https, give your family accounts." />
+  <LinkCard title="Add nodes" href="/docs/getting-started/nodes/" description="Another computer, an Android phone or a TV: get the program, pair, approve." />
+  <LinkCard title="Your first request" href="/docs/getting-started/first-request/" description="curl and the OpenAI SDKs." />
   <LinkCard title="Concepts" href="/docs/concepts/hub/" description="Hub, nodes, routing, registry, model packages." />
 </CardGrid>

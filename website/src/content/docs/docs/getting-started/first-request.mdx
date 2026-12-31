@@ -1,54 +1,93 @@
 ---
 title: "Your first request"
-description: "Create a client key and call the hub with curl or the OpenAI Python SDK."
+description: "Create a client key and call your hub with curl or an OpenAI SDK."
 sidebar:
   order: 5
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Create a client key scoped to the models it needs (here: every CLIP model, 30 requests per minute, 5000 per day):
+You need a hub with a chat model on one of your devices ([Quickstart](/docs/getting-started/quickstart/)).
+
+## Make a key for the app
+
+On the dashboard choose **Keys**. Give each app a key of its own; you can narrow it to some models (`clip-*`), limit its
+requests and revoke it without touching the others. The secret is shown once.
+
+From a script, with the admin key:
 
 ```sh
-curl -H "Authorization: Bearer $ADMIN" \
-  -d '{"name":"homeassistant","scopes":["clip-*"],"ratePerMinute":30,"dailyQuota":5000}' \
-  https://<hub-host>/v1/admin/keys
-# → 201 {"key":{…,"prefix":"sk-aigw-Ab12"},"secret":"sk-aigw-…"}   (the secret is shown once)
+curl -s -H "Authorization: Bearer $AIGW_ADMIN_KEY" \
+  -d '{"name":"homeassistant","scopes":["*"],"ratePerMinute":30,"dailyQuota":5000}' \
+  http://localhost:8080/v1/admin/keys
+# → 201 {"key":{…,"prefix":"sk-aigw-Ab12"},"secret":"sk-aigw-…"}
 ```
 
-Then call the hub. It routes to whichever node has the model. `/openai/v1` covers `models` and `embeddings`
-(embedding models only); every model, classifiers included, runs through the native `POST /v1/models/{id}/run`.
-Call the hub from your backend: `/v1` and `/openai/v1` send no CORS headers, and a client key does not belong in a
-web page.
+## Chat
+
+Any OpenAI SDK works: set its base URL to your hub's address with `/openai/v1` and its key to the client key.
 
 <Tabs>
-<TabItem label="curl (native)">
+<TabItem label="curl">
 ```sh
-KEY=sk-aigw-…
-curl -H "Authorization: Bearer $KEY" https://<hub-host>/v1/models
-curl -H "Authorization: Bearer $KEY" --data-binary @photo.jpg https://<hub-host>/v1/models/clip-l14-336/run
+export AIGW_KEY=sk-aigw-...
+curl -s -H "Authorization: Bearer $AIGW_KEY" http://localhost:8080/openai/v1/models      # the models you can name
+curl -s http://localhost:8080/openai/v1/chat/completions \
+  -H "Authorization: Bearer $AIGW_KEY" -H 'Content-Type: application/json' \
+  -d '{"model":"qwen2.5-1.5b-instruct-q4_k_m","messages":[{"role":"user","content":"Say hi in Portuguese"}]}'
 ```
 </TabItem>
-<TabItem label="Python (OpenAI SDK)">
+<TabItem label="Python">
 ```python
+# pip install openai
+import os
 from openai import OpenAI
-import base64
 
-hub = OpenAI(base_url="https://<hub-host>/openai/v1", api_key="sk-aigw-…")
-img = "data:image/jpeg;base64," + base64.b64encode(open("photo.jpg", "rb").read()).decode()
-vec = hub.embeddings.create(model="clip-l14-336", input=[img]).data[0].embedding
-print(len(vec))  # 768
+hub = OpenAI(base_url="http://localhost:8080/openai/v1", api_key=os.environ["AIGW_KEY"])
+for chunk in hub.chat.completions.create(
+    model="qwen2.5-1.5b-instruct-q4_k_m",
+    messages=[{"role": "user", "content": "A haiku about routers"}],
+    stream=True,
+):
+    if chunk.choices:
+        print(chunk.choices[0].delta.content or "", end="", flush=True)
 ```
 </TabItem>
-<TabItem label="curl (OpenAI)">
-```sh
-curl -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
-  -d "{\"model\":\"clip-l14-336\",\"input\":[\"data:image/jpeg;base64,$(base64 < photo.jpg | tr -d '\n')\"]}" \
-  https://<hub-host>/openai/v1/embeddings
+<TabItem label="JavaScript">
+```js
+// npm install openai, then: node chat.mjs
+import OpenAI from 'openai';
+
+const hub = new OpenAI({ baseURL: 'http://localhost:8080/openai/v1', apiKey: process.env.AIGW_KEY });
+const answer = await hub.chat.completions.create({
+  model: 'qwen2.5-1.5b-instruct-q4_k_m',
+  messages: [{ role: 'user', content: 'A haiku about routers' }],
+});
+console.log(answer.choices[0].message.content);
 ```
 </TabItem>
 </Tabs>
 
-Every answer says where it ran: `servedBy` is the node, `via` is the hub, and native answers carry a `timings` breakdown
-(`decode`, `queue`, `load`, `render`, `pack`, `invoke`, `readout`, `postprocess`, `total`). Every request also lands in the
-audit log under the key's name.
+Call the hub from a program or a server, not from a web page: it answers no requests from other websites (no CORS headers), and
+a key in a web page is public.
+
+## Images
+
+Image models ([how to run one](/docs/getting-started/image-models/)) take the picture itself:
+
+```sh
+curl -s -H "Authorization: Bearer $AIGW_KEY" --data-binary @photo.jpg \
+  http://localhost:8080/v1/models/<model id>/run
+```
+
+Models that turn an image or a text into a vector also answer at `/openai/v1/embeddings`
+([OpenAI-compatible API](/docs/api/openai/#embeddings)).
+
+## Where did it run?
+
+- **Every answer** carries the header `X-AIGW-Path`: `local` when neither the request nor the way to the device left your
+  home network, `cloud` when it went over the internet. `X-AIGW-Path-Detail` says which way.
+- **Answers of the native API** (`/v1/models/…/run`) also name the device (`servedBy`), the hub (`via`) and the time of each stage
+  (`timings`). Answers of the OpenAI-compatible API do not: they keep OpenAI's format.
+- **The audit log** on the dashboard lists every request under the key's name, with the device that ran it, but never the
+  content.

@@ -1,19 +1,30 @@
 ---
 title: "Admin API"
-description: "Create, list and revoke virtual keys; read usage and the audit log."
+description: "Manage keys, devices, accounts, packages and recipes, and read usage and the audit log."
 sidebar:
   order: 3
 ---
 
-All `/v1/admin/*` endpoints need the admin key (`AIGW_ADMIN_KEY`). The dashboard at `/admin` offers the same.
+All `/v1/admin/*` endpoints need the admin key (`AIGW_ADMIN_KEY`). The dashboard at `/admin` does the
+everyday part of it.
 
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/v1/admin/keys` | active keys (`?all=1` includes revoked) |
 | POST | `/v1/admin/keys` | `{"name","kind":"client"\|"node","scopes":[…],"ratePerMinute","dailyQuota"}` → 201 with the secret, shown once |
 | DELETE | `/v1/admin/keys/{id}` | revoke (also `POST …/{id}/revoke`); a node key's sessions close at once (4401) |
-| GET | `/v1/admin/usage` | requests per key per day |
+| PATCH | `/v1/admin/keys/{id}` | change a key's `owner` or `routing` |
+| GET | `/v1/admin/usage` | per day, key and model (`?days=7`), or per account (`&by=owner`) |
 | GET | `/v1/admin/audit` | paged audit entries, filter by key or model |
+| GET | `/v1/admin/events` | account, key and device events, to poll |
+| GET, POST | `/v1/admin/approvals`, `/v1/admin/device-auth` | devices that wait for approval; `POST …/{id}/approve` lets one in |
+| GET, POST, DELETE | `/v1/admin/pairings` | pairing codes |
+| GET, POST, PUT | `/v1/admin/accounts` | accounts, invites, limits, disable, export |
+| POST | `/v1/admin/import` | an account's export file from another hub ([Move between hubs](/docs/getting-started/move-between-hubs/)) |
+| GET, POST, DELETE | `/v1/admin/packages`, `/v1/admin/recipes` | signed model packages and recipes |
+| GET, POST, DELETE | `/v1/admin/releases` | signed releases that the hub hands out to nodes |
+
+All of it, with fields and answers: [the API part of the server documentation](https://github.com/kinherd/kinherd/blob/main/docs/SERVER.md#api).
 
 ```sh
 curl -H "Authorization: Bearer $ADMIN" \

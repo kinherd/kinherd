@@ -6,7 +6,8 @@ sidebar:
 ---
 
 The registry answers "does model X run on device Y, on which accelerator, how fast, and with which fix?". It is filled
-by the nodes themselves: every node files what it measured.
+by the nodes themselves: every node files what it measured. It is for people to read; the hub does not use it to
+[choose a device](/docs/concepts/routing/).
 
 ## Status
 

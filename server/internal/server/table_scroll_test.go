@@ -35,11 +35,13 @@ func TestAdminTablesSitInScrollBoxes(t *testing.T) {
 }
 
 func TestScrollBoxIsPositioned(t *testing.T) {
-	css, err := os.ReadFile(filepath.Join("web", "static", "style.css"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !regexp.MustCompile(`\.scroll \{[^}]*position: relative`).Match(css) {
-		t.Error(".scroll in style.css must be position: relative, so the visually hidden labels in its tables stay inside it")
+	for _, name := range []string{"style.css", "account.css"} {
+		css, err := os.ReadFile(filepath.Join("web", "static", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !regexp.MustCompile(`\.scroll \{[^}]*position: relative`).Match(css) {
+			t.Errorf("%s: .scroll must be position: relative, so the visually hidden labels in its tables stay inside it", name)
+		}
 	}
 }

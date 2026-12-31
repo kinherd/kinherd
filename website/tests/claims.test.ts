@@ -27,6 +27,7 @@ describe('claims that were wrong once do not come back', () => {
     expect(text).not.toMatch(/no port at all|open no port|no network attack surface|nothing listens|adds no listening port/i);
     expect(text).not.toMatch(/router uses (it|the registry)|only way to run it|self-hosted edition|no hosted (hub|version)/i);
     expect(text).not.toMatch(/devices? works? for (the hub|them) only when/i); // a TV also works while people watch
+    expect(text).not.toMatch(/list can withdraw[^.]*\bkey|updates are installed[^.]*\. A bad one can be withdrawn/i); // it names models and recipes only
     expect(text).not.toMatch(/marketplace|waitlist|\bcredits?\b/i); // this site is about the free software only
     expect(text).not.toMatch(/the gateway|gateway app|virtual key/i); // hub, node, Kinherd app, key
     expect(text).not.toMatch(/[\w,:;.)]\n\s*<(a|code|strong|em)[ >]/); // the build drops this line break: "email" + link became one word
@@ -63,6 +64,11 @@ describe('facts match the code', () => {
     expect(pauses.tv).toContain('also works while somebody is watching');
     expect(code('node-linux/internal/guest/guest.go')).toContain('Policy{RequireAC: true, RequireIdle: true, IdleMinutes: 10,');
     expect(pauses.computer).toContain('unused for 10 minutes');
+  });
+  it('a revocation list names models and recipes, and only a trust update removes a key', () => {
+    const top = code('server/internal/revocation/revocation.go').match(/topKeys\s*=\s*map\[string\]bool\{(.*)\}/)![1]!;
+    expect([...top.matchAll(/"(\w+)": true/g)].map((m) => m[1])).toEqual(['type', 'schema', 'serial', 'issuedAt', 'notAfter', 'packages', 'recipes', 'note']);
+    expect(code('docs/RECIPES.md')).toContain('| `remove` | keyIds.');
   });
   it('Android 11 is the oldest version', () => {
     expect(code('app/build.gradle.kts')).toContain('minSdk = 30'); // API level 30 = Android 11

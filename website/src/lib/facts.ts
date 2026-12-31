@@ -52,6 +52,6 @@ export const included: { name: string; text: string; doc: string }[] = [
   { name: 'Limits and teams', text: 'Requests per minute and per day, tokens per minute, and teams of keys that share limits.', doc: 'docs/SERVER.md' },
   { name: 'Monitoring', text: 'Dashboard, request log, usage, Prometheus metrics and signed webhooks.', doc: 'docs/SERVER.md' },
   { name: 'Device check', text: 'A command that says what a computer has, and an estimate of which models fit it.', doc: 'docs/DEVICE_PROBE.md' },
-  { name: 'Signed models and updates', text: 'Models from the hub and updates are installed only with a signature you trust. A bad one can be withdrawn from every node.', doc: '/docs/reference/revocation/' },
+  { name: 'Signed models and updates', text: 'Models from the hub and updates are installed only with a signature you trust. A bad model can be withdrawn from every node.', doc: '/docs/reference/revocation/' },
   { name: 'Client code', text: 'An Android library, and small helpers for JavaScript and Python.', doc: '/docs/reference/client-library/' },
 ];

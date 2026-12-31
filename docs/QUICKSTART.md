@@ -20,7 +20,7 @@ What is real today, so you are not surprised later:
 | Android APK | from GitHub Releases (no Play Store) | |
 
 You need: Docker with Compose, `curl`, `openssl`, and the small `kinherd` admin CLI: download `kinherd-<os>-<arch>` (for example `kinherd-linux-amd64`) from
-the latest `node-v*` release (with `SHA256SUMS`), or build it with Go 1.27 or newer as below. Commands
+the latest `node-v*` release (with `SHA256SUMS`), or build it with Go 1.27.1 or newer as below. Commands
 are for macOS or Linux.
 
 ## 1. Run the hub
@@ -357,7 +357,7 @@ devices) and the account events log.
 | `404 model_not_found` | No online, approved, serving node has that model, or the key's `scopes` do not cover it (out-of-scope models look absent on purpose). Check `GET /v1/models` with the same key. On a Linux node, `kinherd-node status` shows whether the recipe was applied and why not. |
 | Recipe `skipped` or packages refused on the node | The node does not trust the key that signed them: pair with `--publisher <your keyId>` (`kinherd-node reset`, then `pair` again), and make sure the hub has the key in `AIGW_PUBLISHER_KEYS`. |
 | `400 … is a image-classification model, not an embedding model` | `/openai/v1/embeddings` only takes embedding models; call classifiers through `POST /v1/models/{id}/run`. |
-| `404 … chat completions are not configured` | No node offers that chat model to this key (and no cloud provider is configured). Check `GET /openai/v1/models`; on the node, `kinherd-node status` shows the *Chat* models and why one is not loaded ([LLM.md](LLM.md)). |
+| `404 model_not_found` … `no node offers the chat model … and chat completions to cloud providers are not configured` | No node offers that chat model to this key (and no cloud provider is configured). Check `GET /openai/v1/models`; on the node, `kinherd-node status` shows the *Chat* models and why one is not loaded ([LLM.md](LLM.md)). |
 | Browser `fetch` fails with a CORS error | `/v1` and `/openai/v1` send no CORS headers on purpose: call the hub from your backend, never put a client key in a web page. Only the public, key-less `/public/v1/*` endpoints allow the origins listed in `AIGW_PUBLIC_ORIGINS`. |
 | `kinherd-node up` says *Paused by the guest policy* | The node is online but serves (and loads chat models) only on mains power after the machine has been idle (`idleMinutes`); leave it alone and it starts by itself, or see the `policy` note above for a dedicated box. |
 | `401 unauthorized` | Wrong or revoked key, or a node key used as a client key (node keys only connect nodes). |

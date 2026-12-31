@@ -42,7 +42,7 @@ h2 { font-size: 1.1rem; margin: 0 0 .75rem; }
 .stat .n { font-size: 1.8rem; font-weight: 700; }
 .stat .n small { font-size: 1rem; color: var(--muted); }
 .stat.bad .n { color: var(--bad); } .stat.warn .n { color: var(--warn); }
-.scroll { overflow-x: auto; }
+.scroll { overflow-x: auto; position: relative; }
 table { width: 100%; border-collapse: collapse; background: var(--card); }
 th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { font-size: 12px; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); font-weight: 600; }

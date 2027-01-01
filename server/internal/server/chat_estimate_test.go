@@ -4,6 +4,8 @@ package server
 
 import (
 	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"runtime"
 	"strings"
 	"testing"
@@ -144,12 +146,63 @@ func TestChatEstimateMemory(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		var a, b runtime.MemStats
-		runtime.ReadMemStats(&a)
-		newChatEstimate(o, 0)
-		runtime.ReadMemStats(&b)
-		if x := (b.TotalAlloc - a.TotalAlloc) / size; x > 10 {
+		if x := allocated(func() { newChatEstimate(o, 0) }) / size; x > 10 {
 			t.Errorf("%s: %d times the size of the body", name, x)
 		}
 	}
+}
+
+// The check of the messages takes memory in proportion to their JSON too, whether many objects or many fields.
+func TestChatCheckMemory(t *testing.T) {
+	const size = 2 << 20
+	many := func(v string) string { return v + strings.Repeat(","+v, size/(len(v)+1)) }
+	var fields strings.Builder
+	for i := 0; fields.Len() < size; i++ {
+		fmt.Fprintf(&fields, `"%x":0,`, i)
+	}
+	for name, messages := range map[string]string{
+		"messages":            `[` + many(`{"role":"u"}`) + `]`,
+		"parts":               `[{"role":"user","content":[` + many(`{"type":"text"}`) + `]}]`,
+		"fields of a message": `[{` + fields.String() + `"role":"user","content":"x"}]`,
+		"fields of a part":    `[{"role":"user","content":[{` + fields.String() + `"type":"text","text":"x"}]}]`,
+	} {
+		var err error
+		if x := allocated(func() { err = checkChatMessages(json.RawMessage(messages)) }) / size; x > 12 {
+			t.Errorf("%s: %d times the size of the messages", name, x)
+		}
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// What is no list, or holds something else than objects, is refused with the text that says so.
+func TestChatCheckOfLists(t *testing.T) {
+	const list, role = "messages: required, an array of {role, content}", "messages[0].role: required"
+	const empty, parts = "messages: must not be empty", "messages[0].content: a string or an array of content parts"
+	const typ = `messages[0].content[0].type: "" is not supported (use "text" or "image_url")`
+	content := func(c string) string { return `[{"role":"user","content":` + c + `}]` }
+	for messages, want := range map[string]string{
+		``: list, `{}`: list, `"x"`: list, `1`: list, `[1]`: list, `[{"role":"user"},[]]`: list,
+		`null`: empty, ` [ ] `: empty, `[null]`: role, `[{}]`: role, `[{"Role":"user"}]`: role,
+		content(`{}`): parts, content(`1`): parts, content(`["x"]`): parts, content(`[null]`): typ, content(`[{}]`): typ,
+		content(`null`): "", content(`[]`): "", content(`"x"`): "", content(`[{"type":"text","text":"x"}]`): "",
+	} {
+		got := ""
+		if err := checkChatMessages(json.RawMessage(messages)); err != nil {
+			got = err.Error()
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", messages, got, want)
+		}
+	}
+}
+
+// allocated is the memory f takes in all, freed or not.
+func allocated(f func()) uint64 {
+	var a, b runtime.MemStats
+	runtime.ReadMemStats(&a)
+	f()
+	runtime.ReadMemStats(&b)
+	return b.TotalAlloc - a.TotalAlloc
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -70,16 +71,22 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, p *auth.Principal)
 // checkChatMessages validates messages: a non-empty array of {role, content}, where content is a string, null, or
 // an array of "text" and "image_url" parts; images must be inline data URLs (the hub never fetches a URL). It reads the
 // exact field names: the messages go to the model server unchanged, and "Content" is another field than "content" there.
+// Messages and parts are read one at a time: all at once, as Go maps, they take some forty times the size of their JSON.
 func checkChatMessages(raw json.RawMessage) error {
-	var msgs []map[string]json.RawMessage
-	if len(raw) == 0 || json.Unmarshal(raw, &msgs) != nil {
-		return fmt.Errorf("messages: required, an array of {role, content}")
+	errType := fmt.Errorf("messages: required, an array of {role, content}")
+	msgs := json.NewDecoder(bytes.NewReader(raw))
+	if t, err := msgs.Token(); err != nil || (t != nil && t != json.Delim('[')) {
+		return errType
 	}
-	if len(msgs) == 0 {
+	if !msgs.More() { // null too
 		return fmt.Errorf("messages: must not be empty")
 	}
 	images := 0
-	for i, m := range msgs {
+	m, pt, obj := map[string]json.RawMessage{}, map[string]json.RawMessage{}, map[string]json.RawMessage{}
+	for i := 0; msgs.More(); i++ {
+		if !readFields(msgs, m, "role", "tool_call_id", "tool_calls", "content") {
+			return errType
+		}
 		var role string
 		if json.Unmarshal(m["role"], &role) != nil || role == "" {
 			return fmt.Errorf("messages[%d].role: required", i)
@@ -97,11 +104,15 @@ func checkChatMessages(raw json.RawMessage) error {
 		if len(c) == 0 || c[0] == '"' || string(c) == "null" {
 			continue
 		}
-		var parts []map[string]json.RawMessage
-		if json.Unmarshal(c, &parts) != nil {
-			return fmt.Errorf("messages[%d].content: a string or an array of content parts", i)
+		errType := fmt.Errorf("messages[%d].content: a string or an array of content parts", i)
+		parts := json.NewDecoder(bytes.NewReader(c))
+		if t, err := parts.Token(); err != nil || t != json.Delim('[') {
+			return errType
 		}
-		for j, pt := range parts {
+		for j := 0; parts.More(); j++ {
+			if !readFields(parts, pt, "type", "image_url") {
+				return errType
+			}
 			var typ string
 			_ = json.Unmarshal(pt["type"], &typ)
 			switch typ {
@@ -109,8 +120,7 @@ func checkChatMessages(raw json.RawMessage) error {
 			case "image_url":
 				var url string
 				if json.Unmarshal(pt["image_url"], &url) != nil {
-					var obj map[string]json.RawMessage
-					if json.Unmarshal(pt["image_url"], &obj) != nil || json.Unmarshal(obj["url"], &url) != nil {
+					if !readFields(json.NewDecoder(bytes.NewReader(pt["image_url"])), obj, "url") || json.Unmarshal(obj["url"], &url) != nil {
 						return fmt.Errorf("messages[%d].content[%d].image_url: {\"url\":\"data:image/…;base64,…\"}", i, j)
 					}
 				}
@@ -126,6 +136,34 @@ func checkChatMessages(raw json.RawMessage) error {
 		}
 	}
 	return nil
+}
+
+// readFields reads the next value of dec, an object or null, and leaves in fields those with the given names (the exact
+// names; the last one counts when a name comes twice). The others are read and dropped. false: it is another value.
+func readFields(dec *json.Decoder, fields map[string]json.RawMessage, names ...string) bool {
+	clear(fields)
+	t, err := dec.Token()
+	if t != json.Delim('{') {
+		return err == nil && t == nil
+	}
+	var dropped json.RawMessage // one buffer for all of them
+	for dec.More() {
+		key, _ := dec.Token()
+		name, _ := key.(string)
+		if !slices.Contains(names, name) {
+			if dec.Decode(&dropped) != nil {
+				return false
+			}
+			continue
+		}
+		var v json.RawMessage
+		if dec.Decode(&v) != nil {
+			return false
+		}
+		fields[name] = v
+	}
+	_, err = dec.Token() // the closing bracket
+	return err == nil
 }
 
 // checkToolCalls validates an assistant message's tool_calls: absent, null or an array of at most MaxChatTools

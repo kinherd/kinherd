@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"kinherd.dev/hub/server/internal/config"
+	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/fakenode"
+	"kinherd.dev/hub/server/sealing"
 )
 
 // slowly is a body of which half comes only after pause.
@@ -72,6 +74,33 @@ func TestListenerSlowUpload(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A priced sealed run whose upload was slow is charged once, and its buyer gets the answer.
+func TestListenerSlowSealedUpload(t *testing.T) {
+	e, l := marketCreditsEnv(t, slowLimits)
+	bob, carol := e.owner("bob"), e.owner("carol")
+	key := e.ownerKey("bob-app", "client", bob)
+	job, _ := e.sealedNode(carol, "carol.tv", fakenode.Options{Latency: slowRun})
+	e.share("carol.tv", "stub-embed")
+	e.grant(bob, "20")
+	before := e.balance(bob)
+	for i, h2 := range []bool{false, true} {
+		ts := e.listener(h2)
+		sealed, _, err := sealing.SealRequest(job.PublicKey().Bytes(), sealing.Binding{Node: "carol.tv", Model: "stub-embed"}, "image/jpeg", jpegBytes(t), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, body, err := upload(ts, "/v1/models/stub-embed/run", key, sealing.ContentType, sealed, slowUpload)
+		if err != nil || res.StatusCode != 200 || (res.ProtoMajor == 2) != h2 || !strings.Contains(body, `"charged":1`) {
+			t.Errorf("h2 %v: %v %q", h2, err, body)
+		}
+		n := i + 1
+		if holds, settles, releases := l.counts(); holds != n || settles != n || releases != 0 || e.balance(bob) != before-credits.Micro(n)*credits.Unit {
+			t.Errorf("h2 %v: %d holds, %d settled, %d released, balance %s of %s", h2, holds, settles, releases, e.balance(bob), before)
+		}
+	}
+	e.creditsOK()
 }
 
 // slowLink is the address of a link to the hub at hubURL that carries perSec bytes a second towards the node.

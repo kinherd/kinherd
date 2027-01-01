@@ -1,57 +1,70 @@
 ---
 title: "Run a hub"
-description: "Run the hub locally with Docker Compose, or as a Docker Swarm stack behind a CDN and a reverse proxy."
+description: "Run the hub with Docker Compose on your own computer or server, reach it over https, and give your family accounts."
 sidebar:
   order: 3
 ---
 
 import { Steps, Aside } from '@astrojs/starlight/components';
 
-The hub is one static Go binary (pure-Go SQLite, no CGO) on a distroless, non-root image of about 17 MB. It keeps its
-state (keys, audit, usage, registry, waitlist) in one SQLite file under `/data`.
+The hub is one program with one data folder. In Docker that folder is `/data`: the database `hub.db` with keys, accounts,
+usage and the audit log, the model packages and releases you pushed, and the certificate for the home network. Back it up as
+described in [Backup and restore](https://github.com/kinherd/kinherd/blob/main/docs/SERVER.md#backup-and-restore); do not
+copy `hub.db` while the hub runs.
 
-## Locally with Docker Compose
+## On your own computer
 
-The [Quickstart](/docs/getting-started/quickstart/) walks through this with a model and a node. In short:
+The [Quickstart](/docs/getting-started/quickstart/) starts a hub with Docker Compose from the `server/` folder, step by step.
+Open the dashboard at `http://localhost:8080/admin` on the computer that runs the hub.
+
+## Reach it from other devices
+
+- **Models on your home network.** Devices find the hub by themselves and use its https address for the home network
+  (port 8443). There is nothing to set.
+- **Apps on your home network.** With the Compose file in `server/`, port 8080 is open to your whole network: the API answers
+  at `http://<hub LAN address>:8080/openai/v1`, and the dashboard's sign-in page is there too. It is plain http, so keys and
+  requests cross the network unencrypted. Run it this way only on a network you trust, never on a server with a public address.
+  To keep the port to the hub's own computer, add `AIGW_LISTEN: "127.0.0.1:8080"` under `environment:` in
+  `server/docker-compose.yml` and run `docker compose up -d`.
+- **The dashboard from another computer.** Without https the browser does not stay signed in. Run
+  `ssh -L 8080:localhost:8080 <hub computer>` and open `http://localhost:8080/admin`.
+- **From anywhere, and accounts for other people.** The hub needs a public https address; see the next section.
+
+If your devices sit in separate networks (VLANs), see
+[Connecting nodes](https://github.com/kinherd/kinherd/blob/main/docs/SERVER.md#connecting-nodes).
+
+## On a server with an https address
+
+The files are in the repository's [`deploy/`](https://github.com/kinherd/kinherd/tree/main/deploy) folder, with a README that
+explains each setting:
+
+| File | For |
+|---|---|
+| `docker-compose.yml` | Docker Compose, the API on `127.0.0.1:8080` for a reverse proxy on the same machine |
+| `docker-compose.host.yml` | added to it: devices on the same network connect to the hub directly (Linux) |
+| `docker-compose.lan.yml` | added to it: the same, without host networking |
+| `systemd/kinherd-hub.service` | no Docker: the hub as a systemd service |
 
 ```sh
-cd server
-cp .env.example .env          # AIGW_ADMIN_KEY=$(openssl rand -hex 32), AIGW_KEY_PEPPER=$(openssl rand -hex 32),
-                              # AIGW_PUBLISHER_KEYS=<your publisher public key> (kinherd keygen)
+cd deploy
+cp .env.example .env && chmod 600 .env
+# set AIGW_ADMIN_KEY and AIGW_KEY_PEPPER (openssl rand -hex 32 each), PUBLIC_BASE and AIGW_TRUSTED_PROXIES
 docker compose up -d --build
-curl -s localhost:8080/healthz   # {"ok":true,"name":…,"version":…,"commit":…,"uptimeSec":…}
+curl -s localhost:8080/healthz
 ```
 
-Create a node key and a client key with the admin key (each secret is shown once):
+The reverse proxy in front of it ends https. It must pass WebSockets (nodes connect to `/v1/nodes/connect`) and keep
+them open, for example `timeout tunnel 1h` in HAProxy.
 
-```sh
-ADMIN=$(grep ^AIGW_ADMIN_KEY .env | cut -d= -f2)
-curl -s -H "Authorization: Bearer $ADMIN" -d '{"name":"tv","kind":"node"}' localhost:8080/v1/admin/keys
-curl -s -H "Authorization: Bearer $ADMIN" -d '{"name":"mac","scopes":["*"]}' localhost:8080/v1/admin/keys
-```
+<Aside type="caution" title="Set AIGW_TRUSTED_PROXIES to the proxy's address">
+The hub uses the visitor's address for rate limits, for locking out password guessing and for keys that work only at home. It
+believes the address the proxy passes on only if the proxy is listed here. If it is wrong, every visitor looks like the
+proxy, and people on the internet can count as people at home.
+</Aside>
 
-No phone at hand? Start the stub node, which speaks the real protocol with fake models:
+### Behind Cloudflare, with Docker Swarm
 
-```sh
-go run ./cmd/fakenode -hub ws://localhost:8080 -token <node secret> &
-curl -s -H "Authorization: Bearer <client secret>" localhost:8080/v1/models
-```
-
-The dashboard is at `http://localhost:8080/admin` (sign in with the admin key). Without Docker: `go run ./cmd/server`.
-
-## In production: Docker Swarm behind a CDN and a reverse proxy
-
-One way to run it: a single-node Docker Swarm on a Linux server, published through a CDN such as Cloudflare (TLS,
-WAF, rate limits) and a reverse proxy.
-
-```
- clients ──https──▶ CDN (TLS, WAF, rate limits, access control for /admin)
-                        │
-                        ▼
-                    reverse proxy ── X-Forwarded-For ──▶ container :8080 (one swarm service)
- nodes ──wss://<hub-host>/v1/nodes/connect──┘       ├─ SQLite on a volume (/data)
-                                                     └─ :9102 /metrics, internal network only
-```
+Another way to run it: one Docker Swarm service behind Cloudflare and a reverse proxy.
 
 <Steps>
 
@@ -66,11 +79,11 @@ WAF, rate limits) and a reverse proxy.
 
 2. **Deploy** a stack with one replica and `stop-first` updates (SQLite has one writer), the container port 8080
    published in host mode so the hub sees real client addresses, the secrets mounted under `/run/secrets/`, and a
-   volume on `/data` (docs/SERVER.md, *Deploy with Docker*). After an update, wait until `/healthz` reports the new
+   volume on `/data` ([Deploy with Docker](https://github.com/kinherd/kinherd/blob/main/docs/SERVER.md#deploy-with-docker)). After an update, wait until `/healthz` reports the new
    commit.
 
 3. **Cloudflare:** a proxied DNS record for the hub host, **WebSockets on** (for `/v1/nodes/connect`), and rate-limiting
-   rules for `/public/v1/waitlist`, the dashboard login and the API. Put Cloudflare Access in front of `/admin` only,
+   rules for the dashboard login and the API. Put Cloudflare Access in front of `/admin` only,
    never in front of `/v1`, `/openai`, `/public` or `/v1/nodes/connect` (those use bearer keys).
 
 4. **Reverse proxy:** a backend pointing at the hub with `option httpchk GET /livez`, `timeout server 100s` and
@@ -80,14 +93,27 @@ WAF, rate limits) and a reverse proxy.
    `AIGW_TRUST_CF_CONNECTING_IP=true` if Cloudflare is in front. The hub believes `CF-Connecting-IP` only when the hop
    before the proxy is a Cloudflare address.
 
-6. **Allow the website:** add the website's origin to `AIGW_PUBLIC_ORIGINS` so its registry page can
-   call `/public/v1/*` (CORS is an exact-origin allow-list).
+6. **Only if you publish a copy of this website:** add its origin to `AIGW_PUBLIC_ORIGINS`, so that its registry page
+   can call `/public/v1/*` (CORS is an exact-origin allow-list).
 
 </Steps>
 
 <Aside type="caution">
 Cloudflare waits at most 100 s for the origin. The hub's defaults stay below that (inference 60 s, write 95 s).
 </Aside>
+
+## Accounts for your family
+
+Other people can use your hub without your admin key. This needs `PUBLIC_BASE` set to the hub's https address with a domain
+name, because people sign in with a passkey (their fingerprint, face or a security key) and passkeys do not work on an IP address.
+
+1. On the dashboard open **Accounts**, create an invite, and send the person the link.
+2. They open it, choose an account name, create a passkey and save the recovery codes.
+3. At `/account` they create their own keys and add their own devices. Their keys reach only those devices, and the devices
+   that people in a shared group offer them.
+
+You can set limits, or disable an account, under **Accounts**. To move an account to another hub, see
+[Move between hubs](/docs/getting-started/move-between-hubs/).
 
 ## Configuration essentials
 
@@ -101,9 +127,11 @@ Cloudflare waits at most 100 s for the origin. The hub's defaults stay below tha
 | `AIGW_PUBLISHER_KEYS` | none | publisher public keys whose signed packages and recipes the hub accepts |
 | `AIGW_TRUST_DEV_KEY` | `false` | also trust the repository's DEV publisher key; only for a test hub |
 | `AIGW_REQUIRE_NODE_APPROVAL` | `true` | nodes paired with a code wait for approval on *Nodes* |
-| `AIGW_MARKETPLACE` | `off` | the credits marketplace (frozen) |
+| `AIGW_MARKETPLACE` | `off` | Credits: off. Every key reaches only its owner's devices and devices shared in a group |
 | `METRICS_ADDR` | none | separate, never-published `/metrics` listener |
 | `AIGW_MAX_BODY_MB` | 10 | request body limit |
+| `AIGW_WAITLIST_ENABLED` | `true` | the public sign-up list at `POST /public/v1/waitlist`; `false` closes it |
 
-Every option is also available in a YAML config file (`-config`); unknown keys are rejected and all problems are
-reported at once.
+With Docker Compose, a setting that the Compose file does not name under `environment:` has to be added there too.
+Every option, also as a YAML config file (`-config`), is in the
+[configuration reference](https://github.com/kinherd/kinherd/blob/main/docs/SERVER.md#configuration-reference).

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, type PathLike } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { cloudLink, footerNav, mainNav } from '../src/lib/nav';
+import { addressesIn, deadOwnAddress } from '../scripts/check-links.mjs';
 
 // Vitest runs from website/.
 const root = process.cwd();
@@ -61,5 +62,28 @@ describe('open-source site: no sales pages', () => {
     expect(tooMany).toEqual([]);
     expect(existsSync(join(dist, 'pricing'))).toBe(false);
     expect(existsSync(join(dist, 'waitlist'))).toBe(false);
+  });
+});
+
+describe('link check of the sources', () => {
+  it('finds complete addresses, in code blocks too, and leaves out placeholders', () => {
+    const text = 'See (https://a.dev/x#y).\n```sh\ncurl -L https://b.dev/f.gguf -o f\ncurl https://b.dev/$TAG/f https://<hub-host>/v1 https://c.dev/…\n```\n<a href="https://d.dev/">d</a>';
+    expect(addressesIn(text)).toEqual(['https://a.dev/x#y', 'https://b.dev/f.gguf', 'https://d.dev/']);
+  });
+
+  it.each([
+    ['blob/main/docs/SERVER.md#backup-and-restore', null],
+    ['blob/main/docs/SERVER.md#no-such-heading', 'no such heading in the file'],
+    ['blob/main/docs/GONE.md', 'no such file in the repository'],
+    ['tree/main/deploy', null],
+    ['releases', null],
+  ])('checks %s against the checkout', (path, problem) => {
+    expect(deadOwnAddress(`https://github.com/kinherd/kinherd/${path}`)).toBe(problem);
+  });
+
+  it('checks addresses of this site against the built pages', () => {
+    const built = (path: PathLike) => String(path).endsWith('/dist/docs/');
+    expect(deadOwnAddress('https://kinherd.dev/docs/', built)).toBe(null);
+    expect(deadOwnAddress('https://kinherd.dev/gone/', built)).toBe('no such page on the site');
   });
 });

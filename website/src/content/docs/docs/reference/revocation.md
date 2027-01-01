@@ -3,9 +3,7 @@ title: "Revocation lists"
 description: "Signed lists that withdraw packages, recipes and keys from every node: format, delivery and what a node does."
 ---
 
-:::note[Generated page]
-Imported from `docs/REVOCATION.md` in the repository by `pnpm sync:docs`. Edit the source, not this page.
-:::
+<!-- Imported from docs/REVOCATION.md by pnpm sync:docs. Edit the source. -->
 
 A revocation list switches a model or recipe off everywhere. A publisher signs it. The hub stores it, stops
 offering what it names, and sends it to every node. Each node unloads what it names and moves it to the
@@ -88,7 +86,7 @@ While the current list names a package or recipe, the hub:
   on the admin recipe list.
 
 After an upload the hub sends `{"type":"revocations","list":…}` to every connected node, then their recipes again.
-After every welcome it sends the trust chain, then the list, then the recipes ([Node protocol](/docs/reference/node-protocol/)).
+After every welcome it sends the trust chain, then the list, then the recipes ([NODE_PROTOCOL.md](/docs/reference/node-protocol/)).
 
 **The switch.** A hub that never stored a list changes nothing: no list, no rule. Once a list is stored, the hub
 *publishes lists*: every welcome carries `"revocations": true`, and that never goes back. From then on, nodes and
@@ -121,7 +119,7 @@ The Linux node and the app behave the same.
   `X-Kinherd-Other-Owner`.
 - **Applying it at once.** A loaded package it names stops serving, is unloaded and moved to the quarantine
   `<models>/.quarantine/<id>@<version>-<unix time>` with reason `revoked by list serial N`
-  ([Model package format](/docs/reference/model-package/), *When a publisher key is removed*). Copies on disk move too, also at the
+  ([MODEL_PACKAGE.md](/docs/reference/model-package/), *When a publisher key is removed*). Copies on disk move too, also at the
   next start. A chat model it names leaves the hub's list; on Linux its llama-server stops and stays off. A waiting recipe it names is dropped. An applied one is
   marked `revoked` (reported to the hub as recipe status `revoked`) and its model tweaks are dropped. A recipe it names is never chosen or applied, also when the
   list arrives while the recipe waits. The app reloads its core for this. The model leaves the list the hub routes
@@ -132,7 +130,7 @@ The Linux node and the app behave the same.
   an edited file) counts as stale. That covers hub jobs and direct tickets with
   `"otherOwner": true`. They get 503 `unavailable` with the reason. The owner's own jobs keep running.
   `kinherd-node status` and the app's home screen show the list and the warning.
-- **Direct tickets** (DIRECT.md) stay short (60 s). A node refuses a ticket for a model the list names,
+- **Direct tickets** ([DIRECT.md](https://github.com/kinherd/kinherd/blob/main/docs/DIRECT.md)) stay short (60 s). A node refuses a ticket for a model the list names,
   or one it does not serve, and a ticket for another owner follows the max-age rule.
 
 ## Cadence

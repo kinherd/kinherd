@@ -3,9 +3,7 @@ title: "Node protocol"
 description: "The WebSocket protocol between model nodes and the hub: frames, close codes, reconnect and the hub side."
 ---
 
-:::note[Generated page]
-Imported from `docs/NODE_PROTOCOL.md` in the repository by `pnpm sync:docs`. Edit the source, not this page.
-:::
+<!-- Imported from docs/NODE_PROTOCOL.md by pnpm sync:docs. Edit the source. -->
 
 A **model node** (the phone, the TV) connects **outbound** to the **hub** (usually a server behind a CDN
 and a reverse proxy) over one persistent WebSocket and receives jobs on it. Nodes may be behind NAT or on
@@ -13,7 +11,7 @@ mobile data; they open no inbound port. This is the default node transport (`"hu
 the older HTTPS self-registration (`"transport": "https"`, the hub calls the node back) is described in the README.
 
 Implemented by the Android node in `app/src/main/java/dev/kinherd/app/node/`, the Linux node in
-`node-linux/internal/hub` (node-linux/README.md), and by the hub in
+`node-linux/internal/hub` ([node-linux/README.md](https://github.com/kinherd/kinherd/blob/main/node-linux/README.md)), and by the hub in
 `server/internal/protocol` and `server/internal/nodes`.
 
 ## Connection
@@ -59,17 +57,17 @@ Authorization: Bearer <node token>
   The Linux node sends `manufacturer`/`model` from DMI or the device tree (`Generic` / `Linux <arch>` when there is
   none), `soc` = the device-tree SoC and/or the CPU model, `os` = `"Linux <kernel> (<distro>)"`, `osVersion` = the
   kernel version, `abi` = `["aarch64","arm64"]` or `["x86_64","amd64"]`, `accelerators: ["cpu"]`
-  (DEVICE_PROBE.md, *Hello device facts*).
-- `probe` (optional): the node's full device probe, DEVICE_PROBE.md (`probeVersion`, OS, CPU
+  ([DEVICE_PROBE.md](https://github.com/kinherd/kinherd/blob/main/docs/DEVICE_PROBE.md), *Hello device facts*).
+- `probe` (optional): the node's full device probe, [DEVICE_PROBE.md](https://github.com/kinherd/kinherd/blob/main/docs/DEVICE_PROBE.md) (`probeVersion`, OS, CPU
   and ISA extensions, memory, GPUs/NPUs, usable compute APIs, power, thermal, micro-benchmarks). Sent by the Linux
   node in `hello` only (not in heartbeats); a few KB. It carries no host name, user, serial numbers or addresses.
   The hub validates and sanitises it (≤ 64 KB, `probeVersion` 1, unknown fields dropped), keeps the latest per
-  node for its estimator and the anonymous registry aggregate (DEVICE_PROBE.md, *Hub*); a bad
+  node for its estimator and the anonymous registry aggregate ([DEVICE_PROBE.md](https://github.com/kinherd/kinherd/blob/main/docs/DEVICE_PROBE.md), *Hub*); a bad
   probe is logged and ignored, never a reason to refuse the hello. Older hubs ignore the field. `device` stays the
   matching fingerprint, the probe is extra detail.
 - `direct` (optional): the node's LAN HTTPS endpoints for direct connections,
   `{"endpoints":["https://192.0.2.2:9443"],"certSha256":"<64 hex of the DER cert>","subnets":["192.0.2.0/24"]}`
-  (DIRECT.md).
+  ([DIRECT.md](https://github.com/kinherd/kinherd/blob/main/docs/DIRECT.md)).
 - `protections` (optional): the owner protections this node enforces and whether it serves now, see *Owner
   protections* below. Older hubs ignore it; a hub with the marketplace on offers a node's listings to other owners
   only when its hello carried this object.
@@ -77,12 +75,12 @@ Authorization: Bearer <node token>
   and streaming* below). A hub uses a feature only with nodes that list it; older hubs ignore the field and older
   nodes simply do not send it. `seal-alias`: the node opens a sealed run bound to the welcome's `sealAlias`
   when the run's `bind` is `"alias"`, and to its `node` otherwise, never trying the other name, and reports the
-  bound name as `servedBy` inside sealed answers (E2E.md §3, *Seller alias*). `per-buyer-keys` (with
+  bound name as `servedBy` inside sealed answers ([E2E.md](https://github.com/kinherd/kinherd/blob/main/docs/E2E.md) §3, *Seller alias*). `per-buyer-keys` (with
   `seal-alias`): the node answers `jobKeyFor` with a job key and device key derived for that buyer pseudonym, and
   opens a sealed run that carries `buyer` with that buyer's keys only, bound to the run's `alias` only
-  (E2E.md §3, *Per-buyer keys*).
+  ([E2E.md](https://github.com/kinherd/kinherd/blob/main/docs/E2E.md) §3, *Per-buyer keys*).
 - `jobKey` (optional): the node's current job key for end-to-end sealing, signed by its device key
-  (`{"v":1,"kid","pub","iat","exp","device":{"alg","pub"},"sig"}`, E2E.md §2). The hub verifies it and
+  (`{"v":1,"kid","pub","iat","exp","device":{"alg","pub"},"sig"}`, [E2E.md](https://github.com/kinherd/kinherd/blob/main/docs/E2E.md) §2). The hub verifies it and
   ignores an invalid one; only nodes with a valid job key get sealed runs. Older hubs ignore it. The welcome then
   carries `sealingNonce`; the node answers `{"type":"jobKeyProof","kid","sig"}` (its device key's signature over
   the welcome's hub name, the nonce and the kid, E2E.md §2) and the hub replies
@@ -96,14 +94,14 @@ Authorization: Bearer <node token>
 
 `heartbeatSec` is clamped by the node to 5–300 (default 30). Optional: `node` (the name the hub registered the node
 under, shown on the node's status screen) and `maxInFlight` (the node then runs at most that many jobs at once).
-Optional `pending: true`: the node was paired but an admin has not approved it (PAIRING.md); it gets
+Optional `pending: true`: the node was paired but an admin has not approved it ([PAIRING.md](https://github.com/kinherd/kinherd/blob/main/docs/PAIRING.md)); it gets
 no runs and no recipes until the hub sends `{"type": "approval", "status": "approved"}`.
 Optional `tickets` (`{"keyId","publicKey":"<base64>"}`, the key that signs direct-connection tickets now) and
-`ticketKeys` (every ticket key to accept, active first); absent when direct connections are off (DIRECT.md).
+`ticketKeys` (every ticket key to accept, active first); absent when direct connections are off ([DIRECT.md](https://github.com/kinherd/kinherd/blob/main/docs/DIRECT.md)).
 Optional `lan` (`[{"url":"wss://<lan-ip>:8443/v1/nodes/connect","certSha256":"<64 hex>"}]`, at most 4): the
 hub's LAN endpoints, see *LAN-first* below. Absent = the hub advertises none (a node then forgets any it saved).
 Optional `sealAlias` (only to a node that listed `seal-alias`): the opaque name other accounts know this node by
-(E2E.md §3, *Seller alias*); the node never shows it as its own name.
+([E2E.md](https://github.com/kinherd/kinherd/blob/main/docs/E2E.md) §3, *Seller alias*); the node never shows it as its own name.
 Optional `routesOnServing: true`: this hub routes jobs and lists market offers only to nodes whose `protections`
 say `serving: true` (*Owner protections* below), so a paused node may keep reporting its models. Older hubs do not
 send it and route to any node that lists a model.
@@ -127,7 +125,7 @@ exp`) signed by the device key the node derived for that pseudonym, and `sig` th
 `"aigw-buyer-pop-v1\n" hub "\n" nonce "\n" buyer "\n" kid` (*hub* = the welcome's hub name). The hub refuses a
 bundle that is not v2, does not verify, or reuses the node's own or another buyer's kid or device key; an
 unanswered request times out (`market.perBuyerTimeoutMs`) and the node is then left out of that buyer's key list.
-Derivation, lifetimes and caching: E2E.md §3, *Per-buyer keys*.
+Derivation, lifetimes and caching: [E2E.md](https://github.com/kinherd/kinherd/blob/main/docs/E2E.md) §3, *Per-buyer keys*.
 
 ### node → hub `heartbeat` (every `heartbeatSec`)
 
@@ -155,12 +153,12 @@ Optional `jobKey` as in `hello`: missing = unchanged; a node sends it when it ro
 Optional `path` (hubs with the path indicator): how the request reached this node, `"hub-lan"` (the client reached
 the hub over the LAN and this node's link is on the LAN, e.g. through the LAN listener) or `"hub-public"` (either
 half used the public URL / Cloudflare). Purely informational, for a "Local ✓ / Via cloud" display; nodes ignore
-unknown values (SERVER.md). A link through the LAN listener is what
+unknown values ([SERVER.md](https://github.com/kinherd/kinherd/blob/main/docs/SERVER.md#local-only-and-the-path-indicator)). A link through the LAN listener is what
 makes relayed jobs eligible for *local only* keys.
 Optional `stream: true`: only to nodes whose hello listed `chat-stream`, for a chat model; the node answers with
 `chunk` frames and then the usual `result` (*Chat models and streaming*).
 
-**Sealed runs** (E2E.md): `contentType` `application/aigw-sealed` means `bodyB64` is a sealed request
+**Sealed runs** ([E2E.md](https://github.com/kinherd/kinherd/blob/main/docs/E2E.md)): `contentType` `application/aigw-sealed` means `bodyB64` is a sealed request
 envelope addressed to the node's job key (the hub sends these only to the node whose advertised `kid` it names).
 The node opens it with the binding (its own name, `model`, empty jti), checks freshness and replay, runs the inner
 body as usual, and answers `body: {"sealed": "<base64 response envelope>"}`; on an error after opening it answers
@@ -360,7 +358,7 @@ before serving (401 `invalid_receipt` otherwise) and the hub charges a priced us
 Each `(jti, seq)` is recorded once, so a batch may be resent after a reconnect. An item may carry the same optional
 `usage` object as a `result`; its tokens count against the key's token limits. `bytes` is the size of the request
 body; the optional `bytesOut` the size of the response body the node sent. Both count in the owner's usage
-(`directBytesIn`, `directBytesOut`). Details: DIRECT.md §5.
+(`directBytesIn`, `directBytesOut`). Details: [DIRECT.md](https://github.com/kinherd/kinherd/blob/main/docs/DIRECT.md) §5.
 
 ## Close codes (hub)
 
@@ -502,7 +500,7 @@ When nodes live on another VLAN or subnet than the hub (an IoT VLAN, a guest net
 
 ## Hub side (server edition)
 
-What `server/` does with this protocol (deployment: [Run a hub](/docs/getting-started/hub/)):
+What `server/` does with this protocol (deployment: [SERVER.md](/docs/getting-started/hub/)):
 
 - **URLs:** `wss://<hub-host>/v1/nodes/connect` from anywhere, or `ws://<hub LAN address>:8080/v1/nodes/connect`
   on the LAN. Node tokens are virtual keys with `"kind": "node"` (dashboard *Keys*, or
@@ -530,15 +528,15 @@ What `server/` does with this protocol (deployment: [Run a hub](/docs/getting-st
 - **Recipes:** after the welcome (and after every recipe upload or delete) the hub sends `recipes`;
   `recipeStatus` is recorded per recipe version and node, and counted per device on the public registry.
 - **Pending nodes:** keys created by pairing start pending when `requireNodeApproval` is on; they connect but are
-  never routed (PAIRING.md).
+  never routed ([PAIRING.md](https://github.com/kinherd/kinherd/blob/main/docs/PAIRING.md)).
 - **Revocation:** revoking a node key closes its sessions with 4401 at once, including one still in its handshake,
   and live sessions are re-checked against the key store every 60 s.
 - **Direct connections:** `direct` advertisements are kept per node (admin-only in `GET /v1/nodes` and the
   dashboard), the welcome carries the ticket keys, and `directUsage` items go into the audit log and usage with
-  `source: "direct"` (DIRECT.md).
+  `source: "direct"` ([DIRECT.md](https://github.com/kinherd/kinherd/blob/main/docs/DIRECT.md)).
 - **Chat:** `task: "chat"` models are served on `/openai/v1/chat/completions` (nodes first, then any configured
   cloud provider), and, translated by the hub to the same chat run, on `/openai/v1/responses` and
-  `/anthropic/v1/messages` (the node sees an ordinary chat request); chunks are relayed to the client as they arrive (SERVER.md).
+  `/anthropic/v1/messages` (the node sees an ordinary chat request); chunks are relayed to the client as they arrive ([SERVER.md](https://github.com/kinherd/kinherd/blob/main/docs/SERVER.md#openai-compatible-api-base_url--httpshubexamplecomopenaiv1)).
 - **Test node:** `server/cmd/fakenode` speaks this protocol with stub models (`-models stub-llm:chat` adds an echoing chat model that
   streams; `-seal` advertises a job key and proves a device key, so sealed runs reach it; `-device-key FILE` keeps
   that device key in a file, created with mode 0600 when missing, so the node keeps its fingerprint across restarts

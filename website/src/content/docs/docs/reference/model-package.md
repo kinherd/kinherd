@@ -3,9 +3,7 @@ title: "Model package format"
 description: "Model package schema 1: manifest fields, preprocessing, accelerator selection and signatures."
 ---
 
-:::note[Generated page]
-Imported from `docs/MODEL_PACKAGE.md` in the repository by `pnpm sync:docs`. Edit the source, not this page.
-:::
+<!-- Imported from docs/MODEL_PACKAGE.md by pnpm sync:docs. Edit the source. -->
 
 A model package is a directory on the gateway:
 
@@ -98,7 +96,7 @@ reported at once, e.g. `input.size: must be 1..4096; accelerators[1]: duplicate 
 ### Compute metadata (`compute`)
 
 Optional. It tells the hub what one request costs, so it can estimate how a device it has never run the model on
-would do (DEVICE_PROBE.md, *Estimates*). Every field is optional; absent means unknown.
+would do ([DEVICE_PROBE.md](https://github.com/kinherd/kinherd/blob/main/docs/DEVICE_PROBE.md), *Estimates*). Every field is optional; absent means unknown.
 
 ```json
 "compute": {

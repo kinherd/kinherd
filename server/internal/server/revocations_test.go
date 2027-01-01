@@ -218,7 +218,7 @@ func TestRevocationListExpiryFailsClosedForOtherOwners(t *testing.T) {
 			offered := func(owner int64) string {
 				t.Helper()
 				p := &auth.Principal{Name: "k", Kind: store.KindClient, Owner: owner, Reach: store.ReachMarket}
-				os, _, _ := e.srv.offers(buyer{p: p, pref: store.RoutingBalanced}, "stub-embed", e.srv.nodes.Candidates("stub-embed"))
+				os, _ := e.srv.offers(buyer{p: p, pref: store.RoutingBalanced}, "stub-embed", e.srv.nodes.Candidates("stub-embed"))
 				var names []string
 				for _, o := range os {
 					names = append(names, o.node)
@@ -350,7 +350,7 @@ func TestOldNodesGetNoOtherOwnersOnceListsArePublished(t *testing.T) {
 	e.list("carol.old", "stub-embed", 1000, store.VisibilityMarket)
 	offered := func(owner int64) string {
 		p := &auth.Principal{Name: "k", Kind: store.KindClient, Owner: owner, Reach: store.ReachMarket}
-		os, _, _ := e.srv.offers(buyer{p: p, pref: store.RoutingBalanced}, "stub-embed", e.srv.nodes.Candidates("stub-embed"))
+		os, _ := e.srv.offers(buyer{p: p, pref: store.RoutingBalanced}, "stub-embed", e.srv.nodes.Candidates("stub-embed"))
 		var n []string
 		for _, o := range os {
 			n = append(n, o.node)

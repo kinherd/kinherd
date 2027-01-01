@@ -306,30 +306,23 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 		ok = false
 	}
 	if !ok {
-		apierr.Write(w, apierr.ModelNotFound, fmt.Sprintf("no model %q available to this token; list the models this key can use with GET /v1/models", id))
+		apierr.Write(w, apierr.ModelNotFound, noModel(id))
 		return
 	}
 
 	// The marketplace view: only listings this key may use, within its maxPrice, in its preference order.
 	b := s.buyerOf(ri)
-	offers, code, msg := s.offers(b, id, s.nodes.Candidates(id))
-	if code != nil {
-		apierr.Write(w, *code, msg)
-		return
-	}
-	offers, _, code, msg = s.affordable(b, offers)
-	if code != nil {
-		apierr.Write(w, *code, msg)
-		return
+	offers, f := s.offers(b, id, s.nodes.Candidates(id))
+	if f == nil {
+		offers, f = s.affordable(b, offers)
 	}
 	// Budgets (budget.go): priced offers beyond what the key's and team's caps leave are dropped. Only the relay
 	// candidate can be priced (tickets are for the caller's own devices, which are free).
-	offers, _, _, code, msg, retry := s.withinBudget(b, offers)
-	if code != nil {
-		if retry > 0 {
-			apierr.RetryAfter(w, retry)
-		}
-		apierr.Write(w, *code, msg)
+	if f == nil {
+		offers, f = s.withinBudget(b, offers)
+	}
+	if f != nil {
+		fail(w, ri, f, apierr.Write)
 		return
 	}
 	byNode := map[string]offer{}
@@ -453,7 +446,7 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 	hasDirect := len(candidates) > 0
 	relay := offers
 	if p.Local { // local only: the relay only when the client is on the LAN and a node is linked over the LAN
-		relay, _, _ = localRelayOffers(ri, id, offers)
+		relay, _ = localRelayOffers(ri, id, offers)
 	}
 	if len(relay) > 0 {
 		price := relay[0].priceJSON()
@@ -569,7 +562,7 @@ func (s *Server) ingestDirectUsage(n *nodes.Node, u protocol.DirectUsage) {
 		s.metrics.Direct(n.Name, t.Model, it.Status, time.Duration(ms)*time.Millisecond)
 		if kp := s.auth.PrincipalOf(t.KeyID); kp != nil {
 			s.auth.UseReported(kp, t.Jti)
-			if it.Usage.Valid() { // tokens count, bounded, against the key's and team's token limits (budget.go)
+			if it.Usage.Valid() { // tokens count, bounded, against the key's and team's token limits (limits.go)
 				s.auth.RecordTokens(kp, s.tokensToCount(kp, s.ownerOfKey(n.KeyID), it.Usage))
 				s.metrics.Tokens(n.Name, it.Usage)
 			}

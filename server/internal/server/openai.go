@@ -29,6 +29,9 @@ import (
 // MaxEmbeddingInputs bounds one /embeddings request.
 const MaxEmbeddingInputs = 64
 
+// embeddingsAtOnce is how many inputs of one request run at the same time.
+const embeddingsAtOnce = 4
+
 func (s *Server) openAI(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
 	path := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/openai/v1"), "/")
 	switch {
@@ -242,7 +245,7 @@ func (s *Server) embeddings(w http.ResponseWriter, r *http.Request, p *auth.Prin
 		apierr.WriteOpenAI(w, apierr.BadRequest, `encoding_format: "float" or "base64"`)
 		return
 	}
-	mo, _, ok := s.nodes.Model(req.Model)
+	mo, _, ok := s.visibleModel(p, req.Model)
 	if !ok {
 		apierr.WriteOpenAI(w, apierr.ModelNotFound, fmt.Sprintf("the model %q does not exist or this key may not use it", trunc(req.Model, 64)))
 		return
@@ -260,7 +263,7 @@ func (s *Server) embeddings(w http.ResponseWriter, r *http.Request, p *auth.Prin
 		if in.image == nil && mo.Task != "text-embedding" {
 			hint := "no node offers a text-embedding model"
 			for _, e := range s.nodes.Catalog() {
-				if e.Model.Task == "text-embedding" && p.Allows(e.Model.ID) {
+				if e.Model.Task == "text-embedding" && p.Allows(e.Model.ID) && s.visibleTo(p, e.Model.ID) {
 					hint = "use a text-embedding model such as " + e.Model.ID
 					break
 				}
@@ -275,18 +278,17 @@ func (s *Server) embeddings(w http.ResponseWriter, r *http.Request, p *auth.Prin
 		}
 	}
 	type one struct {
-		vec    []float64
-		status int
-		obj    *jsonobj.Object
-		code   *apierr.Code
-		msg    string
-		retry  int
-		in     int64 // tokens the node reported (budget.go)
-		total  int64
+		vec   []float64
+		f     *apierr.Failure
+		in    int64 // tokens the node reported (limits.go)
+		total int64
 	}
 	res := make([]one, len(inputs))
+	// the listener's writeSec must not cut a batch whose runs are each inside timeouts.requestSec
+	rounds := (len(inputs) + embeddingsAtOnce - 1) / embeddingsAtOnce
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Duration(rounds*s.cfg.Timeouts.RequestSec+10) * time.Second))
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, 4)
+	sem := make(chan struct{}, embeddingsAtOnce)
 	var mu sync.Mutex
 	for i, in := range inputs {
 		wg.Add(1)
@@ -299,7 +301,10 @@ func (s *Server) embeddings(w http.ResponseWriter, r *http.Request, p *auth.Prin
 			if data == nil {
 				data, ct = []byte(in.text), "text/plain; charset=utf-8"
 			}
-			out, code, msg, retry := s.route(r.Context(), sub, req.Model, ct, data)
+			out, f := s.route(r.Context(), sub, req.Model, ct, data)
+			if f == nil {
+				f = out.failure()
+			}
 			mu.Lock()
 			if sub.node != "" {
 				ri.node = sub.node
@@ -311,14 +316,13 @@ func (s *Server) embeddings(w http.ResponseWriter, r *http.Request, p *auth.Prin
 				}
 			}
 			mu.Unlock()
-			res[i] = one{status: out.status, obj: out.obj, code: code, msg: msg, retry: retry}
-			if code == nil && out.status == 200 {
+			res[i] = one{f: f}
+			if f == nil {
 				var o struct {
 					Embedding []float64 `json:"embedding"`
 				}
 				if !out.obj.Get("output", &o) || len(o.Embedding) == 0 {
-					c := apierr.PeerUnavailable
-					res[i].code, res[i].msg = &c, "node answered without output.embedding"
+					res[i].f = apierr.Fail(apierr.PeerUnavailable, "node answered without output.embedding")
 					return
 				}
 				res[i].vec = o.Embedding
@@ -334,25 +338,9 @@ func (s *Server) embeddings(w http.ResponseWriter, r *http.Request, p *auth.Prin
 	ri.bytesIn = int64(len(body))
 	writePathHeaders(w, ri) // OpenAI answers carry the path as headers only (the body keeps OpenAI's schema)
 	for i, x := range res {
-		if x.code != nil {
-			if x.retry > 0 {
-				apierr.RetryAfter(w, x.retry)
-			}
-			apierr.WriteOpenAI(w, *x.code, fmt.Sprintf("input[%d]: %s", i, x.msg))
-			return
-		}
-		if x.status != 200 {
-			var e struct{ Code, Message string }
-			x.obj.Get("error", &e)
-			c, ok := apierr.ByName(e.Code)
-			if !ok {
-				c = apierr.Code{Status: x.status, Name: e.Code}
-			}
-			c.Status = x.status
-			if x.retry > 0 {
-				apierr.RetryAfter(w, x.retry)
-			}
-			apierr.WriteOpenAI(w, c, fmt.Sprintf("input[%d]: %s", i, e.Message))
+		if x.f != nil {
+			x.f.Message = fmt.Sprintf("input[%d]: %s", i, x.f.Message)
+			fail(w, ri, x.f, apierr.WriteOpenAI)
 			return
 		}
 		if req.Dimensions != nil && *req.Dimensions != len(x.vec) {
@@ -421,9 +409,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 		return
 	}
 	if p.Local { // a cloud provider is never local (local.go)
-		code, msg := notLocal(ri, "model "+trunc(model, 64)+" is served by the cloud provider "+prov.Name+", which is never local", missingNoCloud)
-		writePathHeaders(w, ri)
-		apierr.WriteOpenAI(w, *code, msg)
+		fail(w, ri, notLocal(ri, "model "+trunc(model, 64)+" is served by the cloud provider "+prov.Name+", which is never local", missingNoCloud), apierr.WriteOpenAI)
 		return
 	}
 	ri.node = "provider:" + prov.Name
@@ -473,7 +459,8 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 	}
 	stream := strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")
 	rc := http.NewResponseController(w)
-	_ = rc.SetWriteDeadline(time.Now().Add(time.Duration(prov.TimeoutSec+10) * time.Second))
+	until := time.Now().Add(time.Duration(prov.TimeoutSec+10) * time.Second)
+	_ = rc.SetWriteDeadline(until)
 	if stream {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("X-Accel-Buffering", "no")
@@ -499,12 +486,20 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 	}
 	w.WriteHeader(resp.StatusCode)
 	br := bufio.NewReaderSize(resp.Body, 64<<10)
-	skip := false // the blank line after a dropped event
+	x := &sse{w: w, rc: rc, ri: ri, until: until, started: true}
+	skip := false              // the blank line after a dropped event
+	open, done := false, false // inside an event; [DONE] relayed
 	for {
 		line, rerr := br.ReadBytes('\n')
+		data, isData := bytes.CutPrefix(line, []byte("data:"))
+		done = done || isData && string(bytes.TrimSpace(data)) == "[DONE]"
+		cut := rerr != nil && !done && (rerr != io.EOF || len(line) > 0)
+		if cut {
+			line = nil // half a line
+		}
 		if len(line) > 0 {
 			keep := true
-			if data, ok := bytes.CutPrefix(line, []byte("data:")); ok && bytes.Contains(data, []byte(`"usage"`)) {
+			if isData && bytes.Contains(data, []byte(`"usage"`)) {
 				var ev struct {
 					Choices []json.RawMessage `json:"choices"`
 					Usage   *providerUsage    `json:"usage"`
@@ -519,16 +514,32 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 				keep, skip = false, false
 			}
 			if keep {
-				if _, werr := w.Write(line); werr != nil {
+				if x.write(line) != nil {
+					ri.failed = apierr.ClientClosed.Status
 					return
 				}
-				_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
-				_ = rc.Flush()
+				open = len(bytes.TrimSpace(line)) > 0
 			}
 		}
-		if rerr != nil {
-			return // EOF, or the upstream broke: the client sees the stream end
+		if rerr == nil {
+			continue
 		}
+		switch {
+		case done || !cut && !open: // complete; a provider may leave out [DONE]
+		case r.Context().Err() != nil:
+			ri.failed = apierr.ClientClosed.Status
+		default: // without an error event the answer would look complete
+			c := apierr.PeerUnavailable
+			if ctx.Err() != nil {
+				c = apierr.Timeout
+			}
+			ri.failed = c.Status
+			if open { // end the event that was cut, so the error is an event of its own
+				_ = x.write([]byte("\n"))
+			}
+			x.fail(c, "provider "+prov.Name+" ended the stream early; the answer is incomplete, send the request again")
+		}
+		return
 	}
 }
 

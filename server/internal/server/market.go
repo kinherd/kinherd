@@ -4,19 +4,15 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
-	"strings"
-	"sync"
 	"time"
 
 	"kinherd.dev/hub/server/internal/apierr"
@@ -24,7 +20,6 @@ import (
 	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/market"
 	"kinherd.dev/hub/server/internal/nodes"
-	"kinherd.dev/hub/server/internal/packages"
 	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
 	"kinherd.dev/hub/server/ticket"
@@ -46,169 +41,8 @@ func (s *Server) feeBps() int64 {
 	return int64(math.Round(s.cfg.Market.FeePercent * 100))
 }
 
-// marketCache keeps short-lived lookups off the request path: key → owner and the registry's p50 per model.
-type marketCache struct {
-	mu       sync.Mutex
-	owners   map[int64]ownerEntry
-	registry map[string]registryEntry
-	// The price table in force (credits_prices.go), read again after pricesExp.
-	prices    credits.PriceTable
-	pricesOK  bool
-	pricesExp time.Time
-	// inFlight counts other owners' credit requests per node (market.nodeInFlight, credits_market.go).
-	inFlight map[string]int
-	// manifests: id@version → the SHA-256 of its manifest in the package store ("" = not there), for shareable.
-	manifests map[string]manifestEntry
-	// manifestGen counts invalidations: a lookup that raced with one is not cached.
-	manifestGen uint64
-}
-
-type manifestEntry struct {
-	sha256, task string
-	exp          time.Time
-}
-
-type ownerEntry struct {
-	owner int64
-	exp   time.Time
-}
-
-type registryEntry struct {
-	results []store.Result
-	exp     time.Time
-}
-
-// ownerOfKey returns the owner of a node's key (HomeOwner for key 0). On a database error it returns -1, an owner
-// nobody is, so the node is left out rather than attributed to the operator.
-func (s *Server) ownerOfKey(id int64) int64 {
-	now := time.Now()
-	s.mcache.mu.Lock()
-	if e, ok := s.mcache.owners[id]; ok && now.Before(e.exp) {
-		s.mcache.mu.Unlock()
-		return e.owner
-	}
-	s.mcache.mu.Unlock()
-	o, err := s.st.KeyOwner(id)
-	if err != nil {
-		return -1 // not cached: the next lookup tries again
-	}
-	s.mcache.mu.Lock()
-	if s.mcache.owners == nil || len(s.mcache.owners) > 10000 {
-		s.mcache.owners = map[int64]ownerEntry{}
-	}
-	s.mcache.owners[id] = ownerEntry{o, now.Add(5 * time.Second)}
-	s.mcache.mu.Unlock()
-	return o
-}
-
-func (s *Server) invalidateMarketCache() {
-	s.mcache.mu.Lock()
-	s.mcache.owners, s.mcache.registry, s.mcache.manifests = nil, nil, nil
-	s.mcache.manifestGen++
-	s.mcache.mu.Unlock()
-}
-
-// afterManifestRead runs between a store read and caching its result (tests).
-var afterManifestRead func()
-
-// storeManifest is the SHA-256 and task of id@version's manifest in the package store, "" when it is not there
-// (cached for a minute; package uploads and deletes clear the cache).
-func (s *Server) storeManifest(id, version string) (string, string) {
-	k, now := id+"@"+version, time.Now()
-	s.mcache.mu.Lock()
-	if e, ok := s.mcache.manifests[k]; ok && now.Before(e.exp) {
-		s.mcache.mu.Unlock()
-		return e.sha256, e.task
-	}
-	gen := s.mcache.manifestGen
-	s.mcache.mu.Unlock()
-	var e manifestEntry
-	if s.pkgs != nil {
-		p, err := s.pkgs.Get(id, version)
-		switch {
-		case err == nil && !s.packageTrusted(p): // not signed by a key the hub trusts now: not there for sharing
-		case err == nil:
-			sum := sha256.Sum256(p.Manifest)
-			e.sha256, e.task = hex.EncodeToString(sum[:]), p.Task
-		case !errors.Is(err, packages.ErrNotFound):
-			return "", "" // a read error: not shared now, and not cached
-		}
-	}
-	e.exp = now.Add(time.Minute)
-	if afterManifestRead != nil {
-		afterManifestRead()
-	}
-	s.mcache.mu.Lock()
-	if gen == s.mcache.manifestGen { // no upload or delete meanwhile: the answer is still the store's
-		if s.mcache.manifests == nil || len(s.mcache.manifests) > 10000 {
-			s.mcache.manifests = map[string]manifestEntry{}
-		}
-		s.mcache.manifests[k] = e
-	}
-	s.mcache.mu.Unlock()
-	return e.sha256, e.task
-}
-
-// registryP50 is the newest benchmark p50 of model on a device like dev ("works" or "tweaks"), 0 when none.
-func (s *Server) registryP50(model string, dev protocol.Device) float64 {
-	p, _ := s.registryOf(model, dev)
-	return p
-}
-
-// registryOf is the registry's latest benchmark of model on this device (manufacturer and model): its p50 (0 when
-// none) and the backend it ran on ("" when none).
-func (s *Server) registryOf(model string, dev protocol.Device) (float64, string) {
-	now := time.Now()
-	s.mcache.mu.Lock()
-	e, ok := s.mcache.registry[model]
-	s.mcache.mu.Unlock()
-	if !ok || now.After(e.exp) {
-		res, _ := s.st.Results(store.Filter{Model: model, Latest: true, Limit: 2000})
-		e = registryEntry{res, now.Add(time.Minute)}
-		s.mcache.mu.Lock()
-		if s.mcache.registry == nil {
-			s.mcache.registry = map[string]registryEntry{}
-		}
-		s.mcache.registry[model] = e
-		s.mcache.mu.Unlock()
-	}
-	p50, backend := 0.0, ""
-	for _, r := range e.results {
-		if r.Status == "fails" || !strings.EqualFold(r.Device.Manufacturer, dev.Manufacturer) || !strings.EqualFold(r.Device.Model, dev.Model) {
-			continue
-		}
-		if r.P50MS != nil && p50 == 0 {
-			p50 = *r.P50MS
-			if r.Backend != "" {
-				backend = r.Backend // the backend of the result whose latency is used
-			}
-		}
-		if backend == "" {
-			backend = r.Backend
-		}
-	}
-	return p50, backend
-}
-
-// latencyOf is the best p50 estimate for model on a node: live EWMA, else the registry, else 0.
-func (s *Server) latencyOf(model string, live float64, dev protocol.Device) (float64, string) {
-	if live > 0 {
-		return live, "live"
-	}
-	if p := s.registryP50(model, dev); p > 0 {
-		return p, "registry"
-	}
-	return 0, "default"
-}
-
 // marketEnabled reports whether the cross-owner marketplace is on (market.enabled / AIGW_MARKETPLACE).
 func (s *Server) marketEnabled() bool { return s.cfg.Market.Enabled }
-
-// crossOwner reports whether p's requests may run on other owners' nodes: only with the marketplace on and a key
-// whose reach is "market". The admin key is the hub operator and is never limited (it is not a market buyer).
-func (s *Server) crossOwner(p *auth.Principal) bool {
-	return s.marketEnabled() && p.Reach == store.ReachMarket
-}
 
 // marketDisabled answers a market-only endpoint while the marketplace is off; true when it did.
 func (s *Server) marketDisabled(w http.ResponseWriter) bool {
@@ -217,30 +51,6 @@ func (s *Server) marketDisabled(w http.ResponseWriter) bool {
 	}
 	apierr.Write(w, apierr.MarketDisabled, "the marketplace is off on this hub (market.enabled / AIGW_MARKETPLACE); requests only run on your own nodes")
 	return true
-}
-
-// offer is one listing a buyer may use.
-type offer struct {
-	node      string
-	seller    int64
-	listing   *store.Listing // nil: implicit private listing (the owner's own keys, free)
-	own       bool           // the buyer's own node, or one shared with the buyer in a trusted group: never charged
-	shared    bool           // a device another account shares with the buyer's owner (docs/GROUPS.md)
-	quote     credits.Micro  // most the buyer pays per request (0 when own)
-	latency   float64
-	rank      int
-	modelVer  string
-	modelInfo protocol.Model
-	lan       bool  // the node's link to the hub is on the LAN (nodes.Candidate.LAN)
-	keyID     int64 // the node's key id
-	tier      int   // credits mode: tierOwn, tierShared or tierPriced (credits_market.go); 0 otherwise
-	sealAlias bool  // the node opens requests bound to its alias (protocol.FeatureSealAlias; alias.go)
-	// pseudo: with per-buyer keys, the buyer's pseudonym for another account's device that offers them: the buyer
-	// gets that device's per-buyer bundle and alias (alias.go). "" otherwise.
-	pseudo string
-	// named: the buyer knows this device by its real name (its own, or shared with the buyer's account in a
-	// trusted group for any model), so every answer to the buyer names it so (alias.go)
-	named bool
 }
 
 func (o offer) listingID() any {
@@ -281,144 +91,6 @@ func chargeOf(base, perSec credits.Micro, d time.Duration, quote credits.Micro) 
 	return min(c, quote)
 }
 
-// buyer is who pays and how they choose.
-type buyer struct {
-	p        *auth.Principal
-	pref     string
-	maxPrice *credits.Micro
-	ip       string // the client's address: priced devices on the same network are not offered (credits_market.go)
-}
-
-func (s *Server) buyerOf(ri *reqInfo) buyer {
-	b := buyer{p: ri.principal, pref: ri.pref, maxPrice: ri.maxPrice, ip: ri.ip}
-	if b.p == nil {
-		b.p = &auth.Principal{Name: "admin", Kind: auth.KindAdmin, Owner: store.HomeOwner}
-	}
-	if b.pref == "" {
-		b.pref = b.p.Routing
-	}
-	if b.pref == "" {
-		b.pref = store.RoutingBalanced
-	}
-	if b.maxPrice == nil {
-		b.maxPrice = b.p.MaxPrice
-	}
-	return b
-}
-
-// offers lists the buyer's eligible listings for model id among cands (the hub's ranking), best first for the
-// buyer's preference. It fails with model_not_found when the buyer may use none, max_price_exceeded when every
-// visible one costs more than maxPrice.
-func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *apierr.Code, string) {
-	if s.creditsMode() {
-		return s.creditOffers(b, id, cands) // credits_market.go: own, group-shared, then priced from the table
-	}
-	ls, err := s.st.ListingsForModel(id)
-	if err != nil {
-		c := apierr.Unavailable
-		return nil, &c, "could not read the listings; try again"
-	}
-	byNode := map[string]*store.Listing{}
-	for i := range ls {
-		byNode[ls[i].Node] = &ls[i]
-	}
-	// The admin key is the operator's: it reaches the operator's own nodes, and other owners' nodes only through
-	// their market listings like any buyer. Accounts' devices never get the operator's traffic by default
-	// (docs/ACCOUNTS.md).
-	cross := s.crossOwner(b.p)
-	var visible, out []offer
-	for _, c := range cands {
-		o := offer{node: c.Name, seller: s.ownerOfKey(c.KeyID), keyID: c.KeyID, rank: c.Rank, modelInfo: c.Model, lan: c.LAN, sealAlias: c.SealAlias}
-		o.latency, _ = s.latencyOf(id, c.LatencyMS, c.Device)
-		if l := byNode[c.Name]; l != nil && l.Owner == o.seller { // a listing left over from a previous owner is void
-			o.listing = l
-		}
-		if o.listing != nil && !o.listing.Enabled {
-			continue
-		}
-		o.own = o.seller == b.p.Owner
-		if !o.own && (!s.shareable(c.Model) || !s.revocationReady(c)) { // a chat model no signed package backs stays with its owner
-			continue
-		}
-		if !o.own && b.p.Shared && c.Protected && s.groupsEnabled() { // trusted groups: free, after the buyer's own devices
-			if ok, err := s.st.SharedWith(b.p.Owner, c.KeyID, id); err == nil && ok {
-				o.own, o.shared = true, true
-			}
-		}
-		o.named = o.own || s.knowsDevice(b.p.Owner, c.KeyID)
-		if !o.own && (!cross || o.listing == nil || o.listing.Visibility != store.VisibilityMarket) {
-			continue
-		}
-		if !o.own && !c.Protected { // a node that reports no owner protections is never offered to other owners
-			continue
-		}
-		if !o.own && s.cfg.Market.RequireSealAlias && !c.SealAlias { // alias.go: it could only be named by its real name
-			continue
-		}
-		if !o.own && !s.perBuyerOffer(&o, b, c) { // alias.go: market.requirePerBuyerKeys
-			continue
-		}
-		if !o.own {
-			o.quote = s.quoteOf(*o.listing, o.latency)
-		}
-		visible = append(visible, o)
-	}
-	if len(visible) == 0 {
-		c := apierr.ModelNotFound
-		return nil, &c, fmt.Sprintf("no model %q available to this token", id)
-	}
-	for _, o := range visible {
-		if b.maxPrice == nil || o.quote <= *b.maxPrice {
-			out = append(out, o)
-		}
-	}
-	if len(out) == 0 {
-		c := apierr.MaxPriceExceeded
-		return nil, &c, fmt.Sprintf("every listing of %s costs more than maxPrice %s per request (cheapest %s)", id, *b.maxPrice, cheapest(visible))
-	}
-	return ownFirst(orderOffers(b.pref, out)), nil, ""
-}
-
-// shareable reports whether mo may serve another owner's job (through trusted groups or the market). Every
-// task but chat may. A chat model needs positive evidence that it is a signed package: the node reports the
-// SHA-256 of the signed manifest it loaded, and it equals the manifest of id@version in the hub's package store,
-// a chat package. Without it (a GGUF file on the owner's disk, an older node, another model under a package's
-// name) it is for its owner only (docs/LLM.md, "Shared serving"). The digest is the node's claim that it runs
-// the signed package, not an attestation: a dishonest node can repeat a digest it read from the store.
-func (s *Server) shareable(mo protocol.Model) bool {
-	if s.revocationsStale(time.Now()) != "" || s.modelRevoked(mo) { // revocations.go: fail closed for other owners
-		return false
-	}
-	if mo.Task != protocol.TaskChat {
-		return true
-	}
-	if mo.Local || mo.ManifestSHA256 == "" {
-		return false
-	}
-	sum, task := s.storeManifest(mo.ID, mo.Version)
-	return sum != "" && task == protocol.TaskChat && subtle.ConstantTimeCompare([]byte(sum), []byte(mo.ManifestSHA256)) == 1
-}
-
-// ownFirst keeps the order but moves devices shared through trusted groups after the buyer's own and listed ones,
-// so a shared device is only used when nothing of the buyer's own can serve.
-func ownFirst(os []offer) []offer {
-	out := make([]offer, 0, len(os))
-	for _, o := range os {
-		if !o.shared {
-			out = append(out, o)
-		}
-	}
-	for _, o := range os {
-		if o.shared {
-			out = append(out, o)
-		}
-	}
-	return out
-}
-
-// groupsEnabled: trusted groups need accounts (docs/GROUPS.md).
-func (s *Server) groupsEnabled() bool { return s.cfg.Accounts.Enabled && s.cfg.Groups.Enabled }
-
 func cheapest(os []offer) credits.Micro {
 	c := os[0].quote
 	for _, o := range os {
@@ -427,93 +99,91 @@ func cheapest(os []offer) credits.Micro {
 	return c
 }
 
-func orderOffers(pref string, os []offer) []offer {
-	opts := make([]market.Option, len(os))
-	byNode := map[string]offer{}
-	for i, o := range os {
-		opts[i] = market.Option{Node: o.node, Quote: o.quote, LatencyMS: o.latency, Rank: o.rank}
-		byNode[o.node] = o
+// affordable drops priced offers the buyer's available balance cannot cover; insufficient_credits when nothing
+// is left.
+func (s *Server) affordable(b buyer, os []offer) ([]offer, *apierr.Failure) {
+	if !anyPriced(os) {
+		return os, nil
 	}
-	out := make([]offer, 0, len(os))
-	for _, x := range market.Order(pref, opts) {
-		out = append(out, byNode[x.Node])
+	bal, err := s.st.Balance(b.p.Owner)
+	if err != nil {
+		return nil, apierr.Fail(apierr.Unavailable, "could not read the wallet; try again")
+	}
+	out := upTo(os, bal)
+	if len(out) == 0 {
+		return nil, apierr.Fail(apierr.InsufficientCredits, "this request costs %s credits; the wallet has %s available", cheapest(os), bal)
+	}
+	return out, nil
+}
+
+func anyPriced(os []offer) bool {
+	return slices.ContainsFunc(os, func(o offer) bool { return o.quote > 0 })
+}
+
+// upTo keeps the offers that cost at most limit.
+func upTo(os []offer, limit credits.Micro) (out []offer) {
+	for _, o := range os {
+		if o.quote <= limit {
+			out = append(out, o)
+		}
 	}
 	return out
 }
 
-// affordable drops priced offers the buyer's available balance cannot cover; insufficient_credits when nothing
-// is left.
-func (s *Server) affordable(b buyer, os []offer) ([]offer, credits.Micro, *apierr.Code, string) {
-	priced := false
-	for _, o := range os {
-		if o.quote > 0 {
-			priced = true
+// holdRef is the hold's ref for this request: the key and the request id, so a retry of a request that was served
+// (or is still running) is refused instead of charged twice, and a retry after a failure (refunded) runs as a new
+// attempt.
+func (s *Server) holdRef(b buyer, ri *reqInfo) (ref, base string, f *apierr.Failure) {
+	base = fmt.Sprintf("r:%d:%s", b.p.KeyID, ri.id)
+	if h, err := s.st.LatestHold(base); err == nil && h.State != store.HoldRefunded {
+		return "", "", apierr.Fail(apierr.DuplicateRequest, "a request with this X-Request-ID was already charged or is still running; send a new X-Request-ID")
+	}
+	if n, _ := s.st.CountHolds(base); n > 0 {
+		return fmt.Sprintf("%s#%d", base, n+1), base, nil
+	}
+	return base, base, nil
+}
+
+// reserveFailure explains a refused reservation (nil when it was made); insufficient is the 402 message.
+func (s *Server) reserveFailure(b buyer, err error, insufficient func() string) *apierr.Failure {
+	var be *store.BudgetError
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, store.ErrBudgetExceeded): // budget.go: a key's or team's spend cap
+		if errors.As(err, &be) {
+			s.budgetReached(b.p.Owner, be.Scope, be.ID, be.Limit, &be.ResetAt)
 		}
+		return apierr.Fail(apierr.BudgetExceeded, "%s", err).Retry(s.budgetRetry(b.p))
+	case errors.Is(err, store.ErrInsufficient):
+		return apierr.Fail(apierr.InsufficientCredits, "%s", insufficient())
+	case errors.Is(err, store.ErrDuplicate):
+		return apierr.Fail(apierr.DuplicateRequest, "a request with this X-Request-ID is already running")
 	}
-	if !priced {
-		return os, 0, nil, ""
-	}
-	bal, err := s.st.Balance(b.p.Owner)
-	if err != nil {
-		c := apierr.Unavailable
-		return nil, 0, &c, "could not read the wallet; try again"
-	}
-	var out []offer
-	for _, o := range os {
-		if o.quote <= bal {
-			out = append(out, o)
-		}
-	}
-	if len(out) == 0 {
-		c := apierr.InsufficientCredits
-		return nil, bal, &c, fmt.Sprintf("this request costs %s credits; the wallet has %s available", cheapest(os), bal)
-	}
-	return out, bal, nil, ""
+	slog.Error("reserving credits failed", "err", err)
+	return apierr.Fail(apierr.Unavailable, "could not reserve credits; try again")
 }
 
 // relayHold reserves the most any eligible offer can cost before a relayed run. It returns "" when nothing is
-// priced. The hold's ref is the key and the request id, so a retry of a request that was served (or is still
-// running) is refused instead of charged twice, and a retry after a failure (refunded) runs as a new attempt.
-func (s *Server) relayHold(b buyer, ri *reqInfo, id string, os []offer) (string, *apierr.Code, string) {
+// priced.
+func (s *Server) relayHold(b buyer, ri *reqInfo, id string, os []offer) (string, *apierr.Failure) {
 	var amount credits.Micro
 	for _, o := range os {
 		amount = max(amount, o.quote)
 	}
 	if amount == 0 {
-		return "", nil, ""
+		return "", nil
 	}
-	base := fmt.Sprintf("r:%d:%s", b.p.KeyID, ri.id)
-	if h, err := s.st.LatestHold(base); err == nil && h.State != store.HoldRefunded {
-		c := apierr.DuplicateRequest
-		return "", &c, "a request with this X-Request-ID was already charged or is still running; send a new X-Request-ID"
-	}
-	ref := base
-	if n, _ := s.st.CountHolds(base); n > 0 {
-		ref = fmt.Sprintf("%s#%d", base, n+1)
+	ref, base, f := s.holdRef(b, ri)
+	if f != nil {
+		return "", f
 	}
 	_, err := s.st.Reserve(store.HoldRequest{Ref: ref, BaseRef: base, Buyer: b.p.Owner, KeyID: b.p.KeyID, KeyName: b.p.Name, Model: id,
 		Source: store.HoldRelay, Amount: amount, FeeBps: s.feeBps(),
 		ExpiresAt: time.Now().Add(time.Duration(s.cfg.Timeouts.RequestSec)*time.Second + time.Hour)})
-	switch {
-	case errors.Is(err, store.ErrBudgetExceeded): // budget.go: a key's or team's spend cap
-		var be *store.BudgetError
-		if errors.As(err, &be) {
-			s.budgetReached(b.p.Owner, be.Scope, be.ID, be.Limit, &be.ResetAt)
-		}
-		c := apierr.BudgetExceeded
-		return "", &c, err.Error()
-	case errors.Is(err, store.ErrInsufficient):
-		c := apierr.InsufficientCredits
-		return "", &c, fmt.Sprintf("this request reserves up to %s credits; the wallet does not cover it", amount)
-	case errors.Is(err, store.ErrDuplicate):
-		c := apierr.DuplicateRequest
-		return "", &c, "a request with this X-Request-ID is already running"
-	case err != nil:
-		slog.Error("reserving credits failed", "err", err)
-		c := apierr.Unavailable
-		return "", &c, "could not reserve credits; try again"
-	}
-	return ref, nil, ""
+	return ref, s.reserveFailure(b, err, func() string {
+		return fmt.Sprintf("this request reserves up to %s credits; the wallet does not cover it", amount)
+	})
 }
 
 // settleRelay captures the served offer's price (or refunds on failure) and returns what was charged.
@@ -536,76 +206,6 @@ func (s *Server) settleRelay(ref string, served *offer, ok bool, d time.Duration
 	}
 	s.metrics.Charged(h.Model, h.Captured)
 	return h.Captured
-}
-
-// routeMarket is route() with the marketplace: eligible listings only, credits held around the run.
-func (s *Server) routeMarket(ctx context.Context, ri *reqInfo, id, ct string, body []byte) (routed, *apierr.Code, string, int) {
-	if s.creditsMode() {
-		return s.routeCredits(ctx, ri, id, ct, body) // credits_market.go
-	}
-	b := s.buyerOf(ri)
-	os, code, msg := s.offers(b, id, s.nodes.Candidates(id))
-	if code != nil {
-		return routed{}, code, msg, 0
-	}
-	local := b.p.Local
-	if local { // local only (local.go): the client and the node must both be on the LAN
-		if os, code, msg = localRelayOffers(ri, id, os); code != nil {
-			return routed{}, code, msg, 0
-		}
-	}
-	if os, _, code, msg = s.affordable(b, os); code != nil {
-		return routed{}, code, msg, 0
-	}
-	var retry int
-	if os, _, _, code, msg, retry = s.withinBudget(b, os); code != nil { // budget.go
-		return routed{}, code, msg, retry
-	}
-	s.noteShown(ri, os) // alias.go: answers name other accounts' devices by their alias
-	ref, code, msg := s.relayHold(b, ri, id, os)
-	if code != nil {
-		return routed{}, code, msg, s.budgetRetry(b.p, code)
-	}
-	names := make([]string, len(os))
-	byNode := map[string]*offer{}
-	for i := range os {
-		names[i] = os[i].node
-		byNode[os[i].node] = &os[i]
-	}
-	out, res, code, msg, retry := s.runOn(ctx, ri, id, ct, body, func(cs []nodes.Candidate) []string {
-		if !local {
-			return names
-		}
-		lan := map[string]bool{} // the link may have changed since the offers: check it again under the lock
-		for _, c := range cs {
-			lan[c.Name] = c.LAN
-		}
-		var keep []string
-		for _, n := range names {
-			if lan[n] {
-				keep = append(keep, n)
-			}
-		}
-		return keep
-	})
-	served := byNode[res.Node]
-	nodeOwner := int64(-1)
-	if served != nil {
-		nodeOwner = served.seller
-	}
-	if code == nil {
-		s.countUsage(b.p, nodeOwner, ri, res, &out) // tokens (budget.go)
-	} else if res.Node != "" {
-		s.countPartialUsage(b.p, nodeOwner, ri, res) // cancelled, timed out or lost midway: the node still worked
-	}
-	charged := s.settleRelay(ref, served, code == nil && out.status == 200, res.Duration)
-	if code == nil {
-		if served != nil {
-			out.obj.Set("price", served.priceJSON())
-		}
-		out.obj.Set("charged", charged)
-	}
-	return out, code, msg, retry
 }
 
 // expireHolds refunds holds nobody settled (the unused rest of direct tickets at expiry + holdGraceSeconds,
@@ -637,46 +237,7 @@ func (s *Server) sweepHolds(now time.Time) int {
 	return n
 }
 
-// parseBuyerHeaders reads the per-call overrides X-Max-Price (credits) and X-Routing.
-func parseBuyerHeaders(r *http.Request, ri *reqInfo) string {
-	if v := strings.TrimSpace(r.Header.Get("X-Max-Price")); v != "" {
-		m, err := credits.Parse(v)
-		if err != nil || m < 0 {
-			return "X-Max-Price: credits per request, a decimal with at most 6 decimals"
-		}
-		ri.maxPrice = &m
-	}
-	if v := strings.TrimSpace(r.Header.Get("X-Routing")); v != "" {
-		if !store.ValidRouting(v) {
-			return `X-Routing: "cheapest", "fastest" or "balanced"`
-		}
-		ri.pref = v
-	}
-	return ""
-}
-
 // --- owner-scoped API ---
-
-// ownerScope is the owner whose data a call reads: the key's owner, or ?owner= for the admin key (default 1).
-func (s *Server) ownerScope(w http.ResponseWriter, r *http.Request, p *auth.Principal) (int64, bool) {
-	o := p.Owner
-	if p.Kind == auth.KindAdmin {
-		o = store.HomeOwner
-		if v := r.URL.Query().Get("owner"); v != "" {
-			n, err := strconv.ParseInt(v, 10, 64)
-			if err != nil {
-				apierr.Write(w, apierr.BadRequest, "owner: an owner id")
-				return 0, false
-			}
-			o = n
-		}
-	}
-	if _, err := s.st.Owner(o); err != nil {
-		apierr.Write(w, apierr.NotFound, "no such owner")
-		return 0, false
-	}
-	return o, true
-}
 
 // listingRow is one node × model of an owner, with its listing (explicit or implicit) and the suggestion.
 type listingRow struct {
@@ -849,15 +410,6 @@ func (s *Server) applyListing(p *auth.Principal, in listingInput) (store.Listing
 	return l, nil, ""
 }
 
-func hasScope(p *auth.Principal, scope string) bool {
-	for _, sc := range p.Scopes {
-		if sc == scope {
-			return true
-		}
-	}
-	return false
-}
-
 func daysParam(r *http.Request) (int, time.Time) {
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
 	if days <= 0 || days > 366 {
@@ -998,131 +550,6 @@ func (s *Server) marketAPI(w http.ResponseWriter, r *http.Request, p *auth.Princ
 
 // --- admin ---
 
-// adminMarket serves /v1/admin/owners… and /v1/admin/market.
-func (s *Server) adminMarket(w http.ResponseWriter, r *http.Request, path string) {
-	switch {
-	case path == "/market":
-		switch r.Method {
-		case http.MethodGet:
-		case http.MethodPut:
-			body, ok := readBody(w, r, 4<<10, apierr.Write)
-			if !ok {
-				return
-			}
-			var in struct {
-				FeePercent *float64 `json:"feePercent"`
-			}
-			if err := json.Unmarshal(body, &in); err != nil || in.FeePercent == nil || *in.FeePercent < 0 || *in.FeePercent > 100 {
-				apierr.Write(w, apierr.BadRequest, `body: {"feePercent": 0..100}`)
-				return
-			}
-			if err := s.st.SetMeta(metaFeeBps, strconv.FormatInt(int64(math.Round(*in.FeePercent*100)), 10)); err != nil {
-				apierr.Write(w, apierr.Internal, "saving the fee failed")
-				return
-			}
-		default:
-			notAllowed(w, "GET, PUT", false)
-			return
-		}
-		writeJSON(w, 200, s.marketStatus())
-	case path == "/owners":
-		switch r.Method {
-		case http.MethodGet:
-			os, err := s.st.Owners()
-			if err != nil {
-				apierr.Write(w, apierr.Internal, "owners query failed")
-				return
-			}
-			writeJSON(w, 200, map[string]any{"owners": os})
-		case http.MethodPost:
-			body, ok := readBody(w, r, 4<<10, apierr.Write)
-			if !ok {
-				return
-			}
-			var in struct {
-				Name string `json:"name"`
-			}
-			if err := json.Unmarshal(body, &in); err != nil {
-				apierr.Write(w, apierr.BadRequest, `body: {"name"}`)
-				return
-			}
-			o, err := s.st.CreateOwner(in.Name)
-			if errors.Is(err, store.ErrOwnerExists) {
-				apierr.Write(w, apierr.Conflict, err.Error())
-				return
-			}
-			if err != nil {
-				apierr.Write(w, apierr.BadRequest, err.Error())
-				return
-			}
-			writeJSON(w, 201, map[string]any{"owner": o})
-		default:
-			notAllowed(w, "GET, POST", false)
-		}
-	case strings.HasPrefix(path, "/owners/"):
-		idStr, action, _ := strings.Cut(strings.TrimPrefix(path, "/owners/"), "/")
-		id, err := strconv.ParseInt(idStr, 10, 64)
-		if err != nil {
-			apierr.Write(w, apierr.NotFound, "unknown endpoint "+trunc(r.URL.Path, 80))
-			return
-		}
-		o, err := s.st.Owner(id)
-		if err != nil {
-			apierr.Write(w, apierr.NotFound, "no owner with id "+idStr)
-			return
-		}
-		switch {
-		case action == "" && r.Method == http.MethodGet:
-			writeJSON(w, 200, map[string]any{"owner": o})
-		case action == "grant" && r.Method == http.MethodPost:
-			body, ok := readBody(w, r, 4<<10, apierr.Write)
-			if !ok {
-				return
-			}
-			var in struct {
-				Credits credits.Micro `json:"credits"`
-				Memo    string        `json:"memo"`
-				Ref     string        `json:"ref"`
-			}
-			if err := json.Unmarshal(body, &in); err != nil || in.Credits <= 0 || len(in.Memo) > 200 || len(in.Ref) > 64 {
-				apierr.Write(w, apierr.BadRequest, `body: {"credits": more than 0, "memo"?, "ref"? (idempotency key)}`)
-				return
-			}
-			if in.Ref == "" {
-				in.Ref = randomToken()[:32]
-			}
-			if in.Memo == "" {
-				in.Memo = "admin top-up"
-			}
-			err := s.st.Grant(id, in.Credits, in.Ref, in.Memo)
-			if err != nil && !errors.Is(err, store.ErrDuplicate) {
-				apierr.Write(w, apierr.BadRequest, err.Error())
-				return
-			}
-			o, _ = s.st.Owner(id)
-			writeJSON(w, 200, map[string]any{"owner": o, "duplicate": errors.Is(err, store.ErrDuplicate)})
-		case action == "keys" && r.Method == http.MethodPost:
-			body, ok := readBody(w, r, 64<<10, apierr.Write)
-			if !ok {
-				return
-			}
-			var nk store.NewKey
-			dec := json.NewDecoder(strings.NewReader(string(body)))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&nk); err != nil {
-				apierr.Write(w, apierr.BadRequest, "body: "+err.Error())
-				return
-			}
-			nk.Owner = id
-			s.createKey(w, nk)
-		default:
-			apierr.Write(w, apierr.NotFound, "unknown endpoint "+trunc(r.URL.Path, 80))
-		}
-	default:
-		apierr.Write(w, apierr.NotFound, "unknown endpoint "+trunc(r.URL.Path, 80))
-	}
-}
-
 func (s *Server) marketStatus() map[string]any {
 	plat, _ := s.st.PlatformBalance()
 	check := "ok"
@@ -1215,72 +642,4 @@ func (s *Server) publicMarket() any {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Model < out[j].Model })
 	return map[string]any{"models": out, "feePercent": float64(s.feeBps()) / 100, "currency": "credits"}
-}
-
-// visibleTo reports whether the buyer may use model id on any node (for model listings).
-func (s *Server) visibleTo(p *auth.Principal, id string) bool {
-	if p.Kind == auth.KindAdmin {
-		return true
-	}
-	return len(s.visibleNodes(p, id)) > 0
-}
-
-// visibleNodes maps the routable nodes on which p may use model id (its owner's own nodes and enabled market
-// listings, whatever the price) to the name p sees (alias.go: another account's device by its alias); nil for the
-// admin, who sees every node.
-func (s *Server) visibleNodes(p *auth.Principal, id string) map[string]string {
-	if p.Kind == auth.KindAdmin {
-		return nil
-	}
-	os, _, _ := s.offers(buyer{p: p, pref: store.RoutingBalanced}, id, s.nodes.Candidates(id))
-	out := map[string]string{}
-	for _, o := range os {
-		out[o.node] = s.shownName(o)
-	}
-	return out
-}
-
-// visibleModel is model id as p may see it: the description from the best node p may use and the names of those
-// nodes as p sees them (another account's device by its alias); false when there is none.
-func (s *Server) visibleModel(p *auth.Principal, id string) (protocol.Model, []string, bool) {
-	if p.Kind == auth.KindAdmin {
-		return s.nodes.Model(id)
-	}
-	vis := s.visibleNodes(p, id)
-	var mo protocol.Model
-	names := []string{}
-	for _, c := range s.nodes.Candidates(id) {
-		if shown, ok := vis[c.Name]; ok {
-			if len(names) == 0 {
-				mo = c.Model
-			}
-			names = append(names, shown)
-		}
-	}
-	return mo, names, len(names) > 0
-}
-
-// listingIndex maps node + "\x00" + model to its listing.
-func (s *Server) listingIndex() map[string]store.Listing {
-	ls, _ := s.st.AllListings()
-	m := make(map[string]store.Listing, len(ls))
-	for _, l := range ls {
-		m[l.Node+"\x00"+l.Model] = l
-	}
-	return m
-}
-
-// nodeModelVisible reports whether p may see model id on a node of owner (any state: also offline or busy
-// nodes): the owner's own nodes unless the listing is paused, other owners' nodes only with an enabled market
-// listing.
-func (s *Server) nodeModelVisible(p *auth.Principal, node string, owner int64, mo protocol.Model, listings map[string]store.Listing) bool {
-	id := mo.ID
-	if p.Kind == auth.KindAdmin { // the operator sees every node (management view); routing is limited in offers()
-		return true
-	}
-	l, listed := listings[node+"\x00"+id]
-	if owner == p.Owner {
-		return !listed || l.Owner != owner || l.Enabled // a paused listing hides it from its owner too
-	}
-	return s.crossOwner(p) && listed && l.Owner == owner && l.Enabled && l.Visibility == store.VisibilityMarket && s.shareable(mo)
 }

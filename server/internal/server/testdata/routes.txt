@@ -1,0 +1,253 @@
+# none | client | node | pending | operator | admin
+GET /v1/nodes/pair: 405 method_not_allowed
+PUT /v1/nodes/pair: 405 method_not_allowed
+DELETE /v1/nodes/pair: 405 method_not_allowed
+POST /v1/nodes/pair: 400 bad_request
+GET /v1/nodes/pair/device: 405 method_not_allowed
+PUT /v1/nodes/pair/device: 405 method_not_allowed
+DELETE /v1/nodes/pair/device: 405 method_not_allowed
+POST /v1/nodes/pair/device: 200
+GET /v1/nodes/pair/device/token: 405 method_not_allowed
+PUT /v1/nodes/pair/device/token: 405 method_not_allowed
+DELETE /v1/nodes/pair/device/token: 405 method_not_allowed
+POST /v1/nodes/pair/device/token: 400 bad_request
+GET /v1/estimate: 405 method_not_allowed
+PUT /v1/estimate: 405 method_not_allowed
+DELETE /v1/estimate: 405 method_not_allowed
+POST /v1/estimate: 400 bad_request
+GET /health: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /health: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /health: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /health: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /metrics: 401 unauthorized | 403 forbidden | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /metrics: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /metrics: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /metrics: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/models: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /v1/models: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/models: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/models: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/models/: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /v1/models/: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/models/: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/models/: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/models/stub-embed: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /v1/models/stub-embed: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/models/stub-embed: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/models/stub-embed: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/models/stub-embed/run: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+PUT /v1/models/stub-embed/run: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/models/stub-embed/run: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/models/stub-embed/run: 401 unauthorized | 411 length_required | 403 forbidden | 403 node_pending | 403 forbidden | 411 length_required
+GET /v1/models/none: 401 unauthorized | 404 model_not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 model_not_found
+PUT /v1/models/none: 401 unauthorized | 404 model_not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 model_not_found
+DELETE /v1/models/none: 401 unauthorized | 404 model_not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 model_not_found
+POST /v1/models/none: 401 unauthorized | 404 model_not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 model_not_found
+GET /v1/models/none/run: 401 unauthorized | 404 model_not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 model_not_found
+PUT /v1/models/none/run: 401 unauthorized | 404 model_not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 model_not_found
+DELETE /v1/models/none/run: 401 unauthorized | 404 model_not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 model_not_found
+POST /v1/models/none/run: 401 unauthorized | 404 model_not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 model_not_found
+GET /v1/embed: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+PUT /v1/embed: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/embed: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/embed: 401 unauthorized | 411 length_required | 403 forbidden | 403 node_pending | 403 forbidden | 411 length_required
+GET /v1/nodes: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /v1/nodes: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/nodes: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/nodes: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/nodes/: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /v1/nodes/: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/nodes/: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/nodes/: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/peers: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /v1/peers: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/peers: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/peers: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/peers/: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /v1/peers/: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/peers/: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/peers/: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/nodes/refresh: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+PUT /v1/nodes/refresh: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/nodes/refresh: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/nodes/refresh: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
+GET /v1/peers/refresh: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+PUT /v1/peers/refresh: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/peers/refresh: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/peers/refresh: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
+GET /v1/nodes/register: 401 unauthorized | 403 forbidden | 405 method_not_allowed | 403 node_pending | 403 forbidden | 403 forbidden
+PUT /v1/nodes/register: 401 unauthorized | 403 forbidden | 405 method_not_allowed | 403 node_pending | 403 forbidden | 403 forbidden
+DELETE /v1/nodes/register: 401 unauthorized | 403 forbidden | 405 method_not_allowed | 403 node_pending | 403 forbidden | 403 forbidden
+POST /v1/nodes/register: 401 unauthorized | 403 forbidden | 411 length_required | 403 node_pending | 403 forbidden | 403 forbidden
+GET /v1/nodes/connect: 401 unauthorized | 403 forbidden | 400 bad_request | 400 bad_request | 403 forbidden | 403 forbidden
+PUT /v1/nodes/connect: 401 unauthorized | 403 forbidden | 405 method_not_allowed | 405 method_not_allowed | 403 forbidden | 403 forbidden
+DELETE /v1/nodes/connect: 401 unauthorized | 403 forbidden | 405 method_not_allowed | 405 method_not_allowed | 403 forbidden | 403 forbidden
+POST /v1/nodes/connect: 401 unauthorized | 403 forbidden | 405 method_not_allowed | 405 method_not_allowed | 403 forbidden | 403 forbidden
+GET /v1/nodes/tv/probe: 401 unauthorized | 404 not_found | 404 not_found | 403 node_pending | 403 forbidden | 404 not_found
+PUT /v1/nodes/tv/probe: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/nodes/tv/probe: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/nodes/tv/probe: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/nodes/tv/estimate: 401 unauthorized | 200 | 404 not_found | 403 node_pending | 403 forbidden | 200
+PUT /v1/nodes/tv/estimate: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/nodes/tv/estimate: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/nodes/tv/estimate: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/registry: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /v1/registry: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/registry: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/registry: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/registry/: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /v1/registry/: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/registry/: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/registry/: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/registry/devices: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /v1/registry/devices: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/registry/devices: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/registry/devices: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/registry/models: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /v1/registry/models: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/registry/models: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/registry/models: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/registry/results: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+PUT /v1/registry/results: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/registry/results: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/registry/results: 401 unauthorized | 403 forbidden | 400 bad_request | 403 node_pending | 403 forbidden | 400 bad_request
+GET /v1/registry/probes: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /v1/registry/probes: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/registry/probes: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/registry/probes: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/route: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+PUT /v1/route: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/route: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/route: 401 unauthorized | 400 bad_request | 403 forbidden | 403 node_pending | 403 forbidden | 403 forbidden
+GET /v1/sealing/keys: 401 unauthorized | 400 bad_request | 403 forbidden | 403 node_pending | 403 forbidden | 400 bad_request
+PUT /v1/sealing/keys: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/sealing/keys: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/sealing/keys: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/listings: 401 unauthorized | 200 | 200 | 403 node_pending | 403 forbidden | 200
+PUT /v1/listings: 401 unauthorized | 400 bad_request | 400 bad_request | 403 node_pending | 403 forbidden | 400 bad_request
+DELETE /v1/listings: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/listings: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/wallet: 401 unauthorized | 200 | 200 | 403 node_pending | 403 forbidden | 200
+PUT /v1/wallet: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/wallet: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/wallet: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/earnings: 401 unauthorized | 403 market_disabled | 403 market_disabled | 403 node_pending | 403 forbidden | 403 market_disabled
+PUT /v1/earnings: 401 unauthorized | 403 market_disabled | 403 market_disabled | 403 node_pending | 403 forbidden | 403 market_disabled
+DELETE /v1/earnings: 401 unauthorized | 403 market_disabled | 403 market_disabled | 403 node_pending | 403 forbidden | 403 market_disabled
+POST /v1/earnings: 401 unauthorized | 403 market_disabled | 403 market_disabled | 403 node_pending | 403 forbidden | 403 market_disabled
+GET /v1/spend: 401 unauthorized | 200 | 200 | 403 node_pending | 403 forbidden | 200
+PUT /v1/spend: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/spend: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/spend: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/credits: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+PUT /v1/credits: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+DELETE /v1/credits: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+POST /v1/credits: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+GET /v1/credits/history: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+PUT /v1/credits/history: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+DELETE /v1/credits/history: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+POST /v1/credits/history: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+GET /v1/credits/daily: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+PUT /v1/credits/daily: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+DELETE /v1/credits/daily: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+POST /v1/credits/daily: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+GET /v1/teams: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /v1/teams: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/teams: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/teams: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/budget: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /v1/budget: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/budget: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/budget: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/provision/requests: 401 unauthorized | 404 not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+PUT /v1/provision/requests: 401 unauthorized | 404 not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+DELETE /v1/provision/requests: 401 unauthorized | 404 not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+POST /v1/provision/requests: 401 unauthorized | 404 not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+GET /v1/publishers: 401 unauthorized | 403 forbidden | 200 | 403 node_pending | 403 forbidden | 200
+PUT /v1/publishers: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/publishers: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/publishers: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/trust: 401 unauthorized | 403 forbidden | 200 | 403 node_pending | 403 forbidden | 200
+PUT /v1/trust: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/trust: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/trust: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/revocations: 401 unauthorized | 403 forbidden | 200 | 403 node_pending | 403 forbidden | 200
+PUT /v1/revocations: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/revocations: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/revocations: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/recipes/match: 401 unauthorized | 403 forbidden | 200 | 403 node_pending | 403 forbidden | 200
+PUT /v1/recipes/match: 401 unauthorized | 403 forbidden | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/recipes/match: 401 unauthorized | 403 forbidden | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/recipes/match: 401 unauthorized | 403 forbidden | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/packages: 401 unauthorized | 403 forbidden | 200 | 403 node_pending | 403 forbidden | 200
+PUT /v1/packages: 401 unauthorized | 403 forbidden | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/packages: 401 unauthorized | 403 forbidden | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/packages: 401 unauthorized | 403 forbidden | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/packages/none/1/manifest.json: 401 unauthorized | 403 forbidden | 404 not_found | 403 node_pending | 403 forbidden | 403 forbidden
+PUT /v1/packages/none/1/manifest.json: 401 unauthorized | 403 forbidden | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/packages/none/1/manifest.json: 401 unauthorized | 403 forbidden | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/packages/none/1/manifest.json: 401 unauthorized | 403 forbidden | 405 method_not_allowed | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/admin/probes: 401 unauthorized | 403 forbidden | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /v1/admin/probes: 401 unauthorized | 403 forbidden | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/admin/probes: 401 unauthorized | 403 forbidden | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/admin/probes: 401 unauthorized | 403 forbidden | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/admin/events: 401 unauthorized | 403 forbidden | 403 forbidden | 403 node_pending | 200 | 200
+PUT /v1/admin/events: 401 unauthorized | 403 forbidden | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/admin/events: 401 unauthorized | 403 forbidden | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/admin/events: 401 unauthorized | 403 forbidden | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /v1/admin/keys: 401 unauthorized | 403 forbidden | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /v1/admin/keys: 401 unauthorized | 403 forbidden | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /v1/admin/keys: 401 unauthorized | 403 forbidden | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /v1/admin/keys: 401 unauthorized | 403 forbidden | 403 forbidden | 403 node_pending | 403 forbidden | 400 bad_request
+GET /v1/admin/none: 401 unauthorized | 403 forbidden | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+PUT /v1/admin/none: 401 unauthorized | 403 forbidden | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+DELETE /v1/admin/none: 401 unauthorized | 403 forbidden | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+POST /v1/admin/none: 401 unauthorized | 403 forbidden | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+GET /v1/none: 401 unauthorized | 404 not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+PUT /v1/none: 401 unauthorized | 404 not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+DELETE /v1/none: 401 unauthorized | 404 not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+POST /v1/none: 401 unauthorized | 404 not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+GET /openai/v1/models: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /openai/v1/models: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /openai/v1/models: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /openai/v1/models: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /openai/v1/models/none: 401 unauthorized | 404 model_not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 model_not_found
+PUT /openai/v1/models/none: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /openai/v1/models/none: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /openai/v1/models/none: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /openai/v1/embeddings: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+PUT /openai/v1/embeddings: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /openai/v1/embeddings: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /openai/v1/embeddings: 401 unauthorized | 400 bad_request | 403 forbidden | 403 node_pending | 403 forbidden | 400 bad_request
+GET /openai/v1/chat/completions: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+PUT /openai/v1/chat/completions: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /openai/v1/chat/completions: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /openai/v1/chat/completions: 401 unauthorized | 400 bad_request | 403 forbidden | 403 node_pending | 403 forbidden | 400 bad_request
+GET /openai/v1/responses: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+PUT /openai/v1/responses: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /openai/v1/responses: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /openai/v1/responses: 401 unauthorized | 400 bad_request | 403 forbidden | 403 node_pending | 403 forbidden | 400 bad_request
+GET /openai/v1/none: 401 unauthorized | 404 not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+PUT /openai/v1/none: 401 unauthorized | 404 not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+DELETE /openai/v1/none: 401 unauthorized | 404 not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+POST /openai/v1/none: 401 unauthorized | 404 not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+GET /anthropic/v1/models: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
+PUT /anthropic/v1/models: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /anthropic/v1/models: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /anthropic/v1/models: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+GET /anthropic/v1/messages: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+PUT /anthropic/v1/messages: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /anthropic/v1/messages: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /anthropic/v1/messages: 401 unauthorized | 400 bad_request | 403 forbidden | 403 node_pending | 403 forbidden | 400 bad_request
+GET /anthropic/v1/messages/count_tokens: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+PUT /anthropic/v1/messages/count_tokens: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+DELETE /anthropic/v1/messages/count_tokens: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
+POST /anthropic/v1/messages/count_tokens: 401 unauthorized | 400 bad_request | 403 forbidden | 403 node_pending | 403 forbidden | 400 bad_request
+GET /anthropic/v1/none: 401 unauthorized | 404 not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+PUT /anthropic/v1/none: 401 unauthorized | 404 not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+DELETE /anthropic/v1/none: 401 unauthorized | 404 not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+POST /anthropic/v1/none: 401 unauthorized | 404 not_found | 403 forbidden | 403 node_pending | 403 forbidden | 404 not_found
+GET /v1/nodes/unpair: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 405 method_not_allowed | 403 forbidden | 405 method_not_allowed
+PUT /v1/nodes/unpair: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 405 method_not_allowed | 403 forbidden | 405 method_not_allowed
+DELETE /v1/nodes/unpair: 401 unauthorized | 405 method_not_allowed | 405 method_not_allowed | 405 method_not_allowed | 403 forbidden | 405 method_not_allowed
+POST /v1/nodes/unpair: 401 unauthorized | 403 forbidden | 200 | 200 | 403 forbidden | 403 forbidden

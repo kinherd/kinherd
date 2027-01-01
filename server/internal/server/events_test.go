@@ -163,6 +163,30 @@ func TestEventWebhookRetryAndIdempotency(t *testing.T) {
 	}
 }
 
+// While a receiver does not answer, the loop waits for the delivery's end instead of reading the outbox again and again;
+// a retry that is scheduled for later still wakes it in time.
+func TestEventLoopWaitsForARunningDelivery(t *testing.T) {
+	hook := httptest.NewServer(&eventSink{block: true})
+	defer hook.Close()
+	defer hook.CloseClientConnections()
+	e := newEnv(t, withWebhook(hook.URL))
+	ev := e.srv.events
+	if p := ev.pause(); p != ev.poll {
+		t.Fatalf("empty outbox: pause %v, want %v", p, ev.poll)
+	}
+	e.srv.emit("", EventAccountEnabled, 2, accountData{Account: 1})
+	waitFor(t, "the delivery starts", func() bool { ev.mu.Lock(); defer ev.mu.Unlock(); return len(ev.inflight) == 1 })
+	if p := ev.pause(); p != ev.poll {
+		t.Fatalf("delivery running: pause %v, want %v", p, ev.poll)
+	}
+	if err := e.st.EventRetry(outbox(t, e.st)[0].Seq, 503, time.Now().Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if p := ev.pause(); p <= 0 || p > 5*time.Second {
+		t.Fatalf("retry in 5 s: pause %v", p)
+	}
+}
+
 // A 4xx answer (other than 408/429) is final: the event is marked failed and stays in the pull feed.
 func TestEventWebhookPermanentFailure(t *testing.T) {
 	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))

@@ -6,20 +6,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"sort"
-	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"kinherd.dev/hub/server/internal/store"
+	"kinherd.dev/hub/server/internal/webhook"
 )
 
 // Budget alerts (docs/SERVER.md, "Budgets, teams and alerts"). Every reservation of a key (and every refusal by a
@@ -42,7 +38,7 @@ type alerter struct {
 
 func newAlerter(s *Server) *alerter {
 	a := &alerter{s: s, ch: make(chan int64, 1024), queued: map[int64]bool{}, sem: make(chan struct{}, 4), backoff: time.Second, retries: 3}
-	a.client = webhookClient(s.cfg.Alerts.AllowPrivateWebhooks)
+	a.client = webhook.Client(s.cfg.Alerts.AllowPrivateWebhooks)
 	return a
 }
 
@@ -198,7 +194,7 @@ func (a *alerter) deliver(ctx context.Context, u string, body []byte) {
 		retryable := err != nil || status == 429 || status >= 500
 		if !retryable || attempt >= a.retries {
 			a.s.metrics.Webhook("failed")
-			slog.Warn("budget alert webhook failed", "host", hostOf(u), "status", status, "attempts", attempt, "err", errString(err))
+			slog.Warn("budget alert webhook failed", "host", webhook.HostOf(u), "status", status, "attempts", attempt, "err", webhook.ErrString(err))
 			return
 		}
 		select {
@@ -211,26 +207,6 @@ func (a *alerter) deliver(ctx context.Context, u string, body []byte) {
 	}
 }
 
-// errString is err without the request URL: *url.Error embeds the full webhook URL, whose path is a secret
-// (Slack incoming webhooks), so only the underlying error is logged.
-func errString(err error) string {
-	if err == nil {
-		return ""
-	}
-	var ue *url.Error
-	if errors.As(err, &ue) {
-		err = ue.Err
-	}
-	return err.Error()
-}
-
-func hostOf(u string) string {
-	if p, err := url.Parse(u); err == nil {
-		return p.Host
-	}
-	return ""
-}
-
 func webhookBody(format string, e alertEvent) ([]byte, error) {
 	if format == store.AlertSlack {
 		return json.Marshal(map[string]string{"text": e.text()})
@@ -239,99 +215,6 @@ func webhookBody(format string, e alertEvent) ([]byte, error) {
 	return json.Marshal(map[string]any{"type": "budget_alert", "at": e.At, "owner": map[string]any{"id": e.Owner.ID, "name": e.Owner.Name},
 		"scope": st.Scope, "id": st.ID, "name": st.Name, "threshold": e.Threshold, "percent": st.Percent, "spent": st.Spent,
 		"maxBudget": st.MaxBudget, "budgetPeriod": st.Period, "windowStart": st.WindowStart, "resetAt": st.ResetAt, "message": e.text()})
-}
-
-// --- SSRF protection ---
-
-var nonPublic = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"), // carrier-grade NAT
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("64:ff9b::/96"), // NAT64 can reach IPv4 private space
-	netip.MustParsePrefix("2001:db8::/32"),
-}
-
-// publicAddr reports whether ip is a globally routable unicast address (not loopback, private, link-local,
-// multicast, unspecified or reserved).
-func publicAddr(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	if !ip.IsValid() || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() ||
-		ip.IsUnspecified() || ip.IsInterfaceLocalMulticast() || !ip.IsGlobalUnicast() {
-		return false
-	}
-	for _, p := range nonPublic {
-		if p.Contains(ip) {
-			return false
-		}
-	}
-	return true
-}
-
-// validateWebhookURL accepts https URLs whose host resolves only to public addresses. allowPrivate (the
-// alerts.allowPrivateWebhooks dev flag) also accepts http and private or loopback hosts.
-func validateWebhookURL(ctx context.Context, raw string, allowPrivate bool) error {
-	if len(raw) > 2048 {
-		return errors.New("at most 2048 characters")
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.Opaque != "" {
-		return errors.New("not an absolute URL")
-	}
-	if u.User != nil {
-		return errors.New("credentials in the URL are not allowed")
-	}
-	if u.Scheme != "https" && !(allowPrivate && u.Scheme == "http") {
-		return errors.New("must use https")
-	}
-	if allowPrivate {
-		return nil
-	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if ip, err := netip.ParseAddr(host); err == nil {
-		if !publicAddr(ip) {
-			return errors.New("private, loopback and reserved addresses are not allowed")
-		}
-		return nil
-	}
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") ||
-		strings.HasSuffix(host, ".lan") || strings.HasSuffix(host, ".home.arpa") || !strings.Contains(host, ".") {
-		return errors.New("internal host names are not allowed")
-	}
-	lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	addrs, err := net.DefaultResolver.LookupNetIP(lctx, "ip", host)
-	if err != nil || len(addrs) == 0 {
-		return errors.New("host does not resolve")
-	}
-	for _, a := range addrs {
-		if !publicAddr(a) {
-			return errors.New("host resolves to a private, loopback or reserved address")
-		}
-	}
-	return nil
-}
-
-// webhookClient refuses, at connect time, any address that is not public (unless allowPrivate), so DNS changes
-// after validation (rebinding) cannot reach internal services; it never follows redirects.
-func webhookClient(allowPrivate bool) *http.Client {
-	d := &net.Dialer{Timeout: 5 * time.Second}
-	if !allowPrivate {
-		d.Control = func(network, address string, _ syscall.RawConn) error {
-			ap, err := netip.ParseAddrPort(address)
-			if err != nil || !publicAddr(ap.Addr()) {
-				return errors.New("webhook address not allowed")
-			}
-			return nil
-		}
-	}
-	return &http.Client{Transport: &http.Transport{DialContext: d.DialContext, TLSHandshakeTimeout: 5 * time.Second,
-		ResponseHeaderTimeout: 5 * time.Second, MaxIdleConnsPerHost: 2, IdleConnTimeout: 30 * time.Second, ForceAttemptHTTP2: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 // maskURL shows scheme and host of a webhook URL and hides the rest (Slack webhook paths are secrets).

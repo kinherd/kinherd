@@ -56,6 +56,12 @@ func notAllowed(w http.ResponseWriter, allow string, openai bool) {
 	apierr.Write(w, apierr.MethodNotAllowed, "use "+allow)
 }
 
+// noModel is the one message for a model that does not exist and one this key may not use, so keys cannot probe what
+// exists.
+func noModel(id string) string {
+	return fmt.Sprintf("no model %q available to this token; list the models this key can use with GET /v1/models", id)
+}
+
 // api authenticates and dispatches every /v1, /openai/v1, /anthropic/v1, /health and /metrics request.
 func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
@@ -324,7 +330,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.creditsAPI(w, r, p, path) // credits_api.go
 		return
 	case "/v1/teams", "/v1/budget":
-		s.ownerBudgetAPI(w, r, p, path) // budget.go
+		s.ownerBudgetAPI(w, r, p, path) // limits.go
 		return
 	}
 	if isProvisionPath(strings.TrimPrefix(strings.TrimSuffix(path, "/"), "/v1")) { // provision.go
@@ -411,7 +417,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	id, isRun := m[1], m[2] != ""
 	if !p.Allows(id) || !s.nodes.Has(id) || !s.visibleTo(p, id) {
 		// Out-of-scope models look the same as missing ones, so keys cannot probe what exists.
-		apierr.Write(w, apierr.ModelNotFound, fmt.Sprintf("no model %q available to this token; list the models this key can use with GET /v1/models", id))
+		apierr.Write(w, apierr.ModelNotFound, noModel(id))
 		return
 	}
 	ri.model = id
@@ -429,7 +435,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	}
 	mo, names, ok := s.visibleModel(p, id)
 	if !ok {
-		apierr.Write(w, apierr.ModelNotFound, fmt.Sprintf("no model %q available to this token; list the models this key can use with GET /v1/models", id))
+		apierr.Write(w, apierr.ModelNotFound, noModel(id))
 		return
 	}
 	writeJSON(w, 200, s.modelJSON(mo, names))
@@ -606,7 +612,7 @@ func (s *Server) runModel(w http.ResponseWriter, r *http.Request, p *auth.Princi
 	ri.model = id
 	mo, _, ok := s.nodes.Model(id)
 	if !ok || !p.Allows(id) {
-		apierr.Write(w, apierr.ModelNotFound, fmt.Sprintf("no model %q available to this token; list the models this key can use with GET /v1/models", id))
+		apierr.Write(w, apierr.ModelNotFound, noModel(id))
 		return
 	}
 	if sealing.IsContentType(r.Header.Get("Content-Type")) {
@@ -632,20 +638,12 @@ func (s *Server) runModel(w http.ResponseWriter, r *http.Request, p *auth.Princi
 		apierr.Write(w, apierr.UnsupportedMediaType, "body is not a JPEG, PNG, WebP, GIF, BMP, HEIF or AVIF image")
 		return
 	}
-	out, code, msg, retry := s.route(r.Context(), ri, id, ct, body)
-	writePathHeaders(w, ri)
-	if code != nil {
-		if retry > 0 {
-			apierr.RetryAfter(w, retry)
-		}
-		apierr.Write(w, *code, msg)
-		return
-	}
+	out, f := s.route(r.Context(), ri, id, ct, body)
 	if legacy {
 		var output struct {
 			Embedding json.RawMessage `json:"embedding"`
 		}
-		if out.status == 200 && out.obj.Get("output", &output) && len(output.Embedding) > 0 {
+		if f == nil && out.status == 200 && out.obj.Get("output", &output) && len(output.Embedding) > 0 {
 			var v []json.RawMessage
 			if json.Unmarshal(output.Embedding, &v) == nil {
 				out.obj.Set("dim", len(v))
@@ -653,29 +651,59 @@ func (s *Server) runModel(w http.ResponseWriter, r *http.Request, p *auth.Princi
 			}
 		}
 	}
+	answer(w, ri, out, f)
+}
+
+// answer sends a run's outcome on the native API: the node's own answer unchanged, or the failure.
+func answer(w http.ResponseWriter, ri *reqInfo, out routed, f *apierr.Failure) {
+	if f != nil {
+		fail(w, ri, f, apierr.Write)
+		return
+	}
+	writePathHeaders(w, ri)
 	if out.retryAfter > 0 {
 		apierr.RetryAfter(w, out.retryAfter)
 	}
 	writeJSON(w, out.status, out.obj)
 }
 
+// fail sends f in the shape of the API that write belongs to, with the path and Retry-After headers.
+func fail(w http.ResponseWriter, ri *reqInfo, f *apierr.Failure, write func(http.ResponseWriter, apierr.Code, string)) {
+	writePathHeaders(w, ri)
+	if f.RetryAfter > 0 {
+		apierr.RetryAfter(w, f.RetryAfter)
+	}
+	write(w, f.Code, f.Message)
+}
+
 type routed struct {
 	status     int
 	obj        *jsonobj.Object
 	retryAfter int
+	took       time.Duration // the node's time
+}
+
+// failure is the node's own error answer as a Failure, for the APIs that translate it; nil for a 200.
+func (out routed) failure() *apierr.Failure {
+	if out.status == 200 {
+		return nil
+	}
+	var e struct{ Code, Message string }
+	out.obj.Get("error", &e)
+	return &apierr.Failure{Code: apierr.Code{Status: out.status, Name: e.Code}, Message: e.Message, RetryAfter: out.retryAfter}
 }
 
 // route sends one body to a node and turns its answer into what the client gets, like the phone hub's peerAnswer:
 // 200 → the node's JSON with servedBy=<node> and via=<hub>; the node's own errors pass through unchanged, except
 // 401/403 (the hub's credentials for the node, not the client's) and non-JSON answers, which become 502.
 // route runs one request among the listings the caller may use, holding credits around it.
-func (s *Server) route(ctx context.Context, ri *reqInfo, id, ct string, body []byte) (routed, *apierr.Code, string, int) {
+func (s *Server) route(ctx context.Context, ri *reqInfo, id, ct string, body []byte) (routed, *apierr.Failure) {
 	ri.inference = true
 	return s.routeMarket(nodes.WithClientLAN(ctx, ri.lan), ri, id, ct, body)
 }
 
 // runOn sends the request to the best node sel allows and turns its answer into a routed answer.
-func (s *Server) runOn(ctx context.Context, ri *reqInfo, id, ct string, body []byte, sel nodes.Selector) (routed, nodes.Routed, *apierr.Code, string, int) {
+func (s *Server) runOn(ctx context.Context, ri *reqInfo, id, ct string, body []byte, sel nodes.Selector) (routed, nodes.Routed, *apierr.Failure) {
 	timeout := time.Duration(s.cfg.Timeouts.RequestSec) * time.Second
 	if ri.timeout > 0 { // chat (openai.chatTimeoutSec)
 		timeout = ri.timeout
@@ -685,8 +713,7 @@ func (s *Server) runOn(ctx context.Context, ri *reqInfo, id, ct string, body []b
 	if ri.sealedTo != "" {
 		sel = onlySealedNode(sel, ri.sealedTo) // sealed.go
 	} else if s.cfg.Hosted { // hosted.go: every relayed body passes here, so no route can relay plaintext
-		c := apierr.SealingRequired
-		return routed{}, nodes.Routed{}, &c, "unsealed relay is off: " + sealingPointer, 0
+		return routed{}, nodes.Routed{}, apierr.Fail(apierr.SealingRequired, "unsealed relay is off: %s", sealingPointer)
 	}
 	ctx = nodes.WithOtherOwner(ctx, s.otherOwnerFn(ri)) // the run frame's "otherOwner" (revocations.go)
 	res, err := s.nodes.RunSelect(ctx, id, ct, body, sel)
@@ -694,15 +721,13 @@ func (s *Server) runOn(ctx context.Context, ri *reqInfo, id, ct string, body []b
 		var re *nodes.RunError
 		if errors.As(err, &re) {
 			ri.node = re.Node
-			return routed{}, res, &re.Code, ri.redactNodes(re.Message), re.RetryAfter
+			return routed{}, res, &apierr.Failure{Code: re.Code, Message: ri.redactNodes(re.Message), RetryAfter: re.RetryAfter}
 		}
-		c := apierr.Internal
-		return routed{}, res, &c, "routing failed", 0
+		return routed{}, res, apierr.Fail(apierr.Internal, "routing failed")
 	}
 	ri.node, ri.path = res.Node, res.Path
-	bad := func(msg string) (routed, nodes.Routed, *apierr.Code, string, int) {
-		c := apierr.PeerUnavailable
-		return routed{}, res, &c, ri.redactNodes(msg), 0
+	bad := func(msg string) (routed, nodes.Routed, *apierr.Failure) {
+		return routed{}, res, apierr.Fail(apierr.PeerUnavailable, "%s", ri.redactNodes(msg))
 	}
 	if res.Body == nil {
 		return bad(fmt.Sprintf("node %s answered %d without JSON", res.Node, res.Status))
@@ -715,7 +740,7 @@ func (s *Server) runOn(ctx context.Context, ri *reqInfo, id, ct string, body []b
 		o.Set("servedBy", ri.shownNode(res.Node)) // another account's device: its alias (alias.go)
 		o.Set("via", s.cfg.Name)
 		o.Set("path", res.Path)
-		return routed{status: 200, obj: o}, res, nil, "", 0
+		return routed{status: 200, obj: o, took: res.Duration}, res, nil
 	}
 	var e struct {
 		Code string `json:"code"`
@@ -734,7 +759,7 @@ func (s *Server) runOn(ctx context.Context, ri *reqInfo, id, ct string, body []b
 	if ra == 0 && (res.Status == 429 || res.Status == 503) {
 		ra = 1
 	}
-	return routed{status: res.Status, obj: o, retryAfter: ra}, res, nil, "", 0
+	return routed{status: res.Status, obj: o, retryAfter: ra, took: res.Duration}, res, nil
 }
 
 func secondsAgo(now, t time.Time) any {

@@ -134,6 +134,51 @@ market:
 	}
 }
 
+// NaN passes every range check (each comparison is false) and infinity those without an upper bound.
+func TestNumbersMustBeFinite(t *testing.T) {
+	dir := t.TempDir()
+	for key, yaml := range map[string]string{
+		"market.feePercent":          "market: {feePercent: %s}",
+		"market.minPrice":            "market: {minPrice: %s}",
+		"market.maxPrice":            "market: {maxPrice: %s}",
+		"market.modelLimits[m].min":  "market: {modelLimits: {m: {min: %s}}}",
+		"market.modelLimits[m].max":  "market: {modelLimits: {m: {max: %s}}}",
+		"market.creditsPerSecond":    "market: {creditsPerSecond: %s}",
+		"market.classFactors.npu":    "market: {classFactors: {npu: %s}}",
+		"market.classFactors.custom": "market: {classFactors: {custom: %s}}",
+		"market.watts.gpu":           "market: {watts: {gpu: %s}}",
+		"market.eurPerKWh":           "market: {eurPerKWh: %s}",
+		"market.creditsPerEuro":      "market: {creditsPerEuro: %s}",
+		"market.maxEarnPerDay":       "market: {maxEarnPerDay: %s}",
+	} {
+		for _, v := range []string{".nan", ".inf"} {
+			p := filepath.Join(dir, "c.yaml")
+			os.WriteFile(p, []byte(strings.Replace(yaml, "%s", v, 1)), 0o600)
+			if _, err := Load(p, envMap(nil)); err == nil || !strings.Contains(err.Error(), key+": not a finite number") {
+				t.Errorf("%s %s: %v", key, v, err)
+			}
+		}
+	}
+	if _, err := Load("", envMap(map[string]string{"AIGW_MARKET_FEE_PERCENT": "NaN"})); err == nil || !strings.Contains(err.Error(), "market.feePercent") {
+		t.Errorf("AIGW_MARKET_FEE_PERCENT=NaN: %v", err)
+	}
+}
+
+// A site-only host serves the website alone, so the hub's own address cannot be one.
+func TestSiteOnlyHostIsNotThePublicHost(t *testing.T) {
+	for base, refused := range map[string]bool{
+		"https://hub.example.org":       true,
+		"https://HUB.example.org.:8443": true,
+		"https://example.org":           false,
+		"":                              false,
+	} {
+		_, err := Load("", envMap(map[string]string{"PUBLIC_BASE": base, "AIGW_SITE_ONLY_HOSTS": "www.example.org, Hub.Example.org"}))
+		if got := err != nil && strings.Contains(err.Error(), "web.siteOnlyHosts"); got != refused {
+			t.Errorf("publicBase %q: %v", base, err)
+		}
+	}
+}
+
 func TestMarketplaceFlag(t *testing.T) {
 	if c, err := Load("", envMap(nil)); err != nil || c.Market.Enabled {
 		t.Fatalf("default must be off: %v %v", err, c.Market.Enabled)

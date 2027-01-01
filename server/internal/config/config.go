@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -1060,6 +1062,10 @@ func (c *Config) Validate(env func(string) string) error {
 	if c.PublicBase != "" && !strings.HasPrefix(c.PublicBase, "https://") && !strings.HasPrefix(c.PublicBase, "http://") {
 		bad("publicBase: must be an http(s) URL")
 	}
+	if u, err := url.Parse(c.PublicBase); err == nil && u.Hostname() != "" &&
+		slices.Contains(c.Web.SiteOnlyHosts, strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")) {
+		bad("web.siteOnlyHosts: %s is publicBase's host; the hub would answer 404 on its own address", u.Hostname())
+	}
 	if err := c.validRPID(); err != nil {
 		bad("%v", err)
 	}
@@ -1073,6 +1079,24 @@ func (c *Config) Validate(env func(string) string) error {
 	rng("direct.maxNodes", c.Direct.MaxNodes, 1, 16)
 	rng("direct.ticketUses", c.Direct.TicketUses, 1, 1000)
 	mk := c.Market
+	finite := func(name string, v float64) { // the range checks below let NaN through
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			bad("%s: not a finite number", name)
+		}
+	}
+	finite("market.feePercent", mk.FeePercent)
+	finite("market.minPrice", mk.MinPrice)
+	finite("market.maxPrice", mk.MaxPrice)
+	finite("market.creditsPerSecond", mk.CreditsPerSecond)
+	finite("market.eurPerKWh", mk.EurPerKWh)
+	finite("market.creditsPerEuro", mk.CreditsPerEuro)
+	finite("market.maxEarnPerDay", mk.MaxEarnPerDay)
+	for cl, v := range mk.ClassFactors {
+		finite("market.classFactors."+cl, v)
+	}
+	for cl, v := range mk.Watts {
+		finite("market.watts."+cl, v)
+	}
 	if mk.FeePercent < 0 || mk.FeePercent > 100 {
 		bad("market.feePercent: 0..100")
 	}
@@ -1080,6 +1104,8 @@ func (c *Config) Validate(env func(string) string) error {
 		bad("market.minPrice/maxPrice: 0.000001 <= minPrice <= maxPrice <= 1000000")
 	}
 	for id, l := range mk.ModelLimits {
+		finite("market.modelLimits["+id+"].min", l.Min)
+		finite("market.modelLimits["+id+"].max", l.Max)
 		lo, hi := mk.Limits(id)
 		if l.Min < 0 || l.Max < 0 || hi < lo {
 			bad("market.modelLimits[%s]: 0 <= min <= max", id)

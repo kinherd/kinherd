@@ -48,7 +48,7 @@ HEADER_LEN = 46  # magic 4, version 1, kind 1, kid 8, enc 32
 TAG_LEN = 16
 MAX_SKEW = 300  # seconds a request's iat may differ from the node's clock
 MAX_ENVELOPE = 64 << 20
-ENVELOPE_ROOM = 256  # what a request envelope may add to its body: 104 bytes and the content type (docs/E2E.md §3)
+REQUEST_OVERHEAD = HEADER_LEN + 42 + TAG_LEN  # what a request envelope adds to its content type and body (docs/E2E.md §3)
 
 INFO_REQUEST = b"aigw-sealed-v1 request"
 INFO_RESPONSE = b"aigw-sealed-v1 response"
@@ -453,7 +453,7 @@ def run_sealed(hub: str, api_key: str, model: str, content_type: str, body: byte
 
     path = "/v1/sealing/keys?model=" + urllib.parse.quote(model)
     if body:  # where a run's price depends on its size, the hub names the nodes within the key's limit for it
-        path += f"&bytes={len(body) + ENVELOPE_ROOM}"
+        path += f"&bytes={REQUEST_OVERHEAD + len(content_type) + len(body)}"
     st, keys = call("GET", path)
     if st == 402 and isinstance(keys.get("error"), dict):  # too dear, or too few credits: the hub says which
         raise SealingError(str(keys["error"].get("code") or "internal"), str(keys["error"].get("message") or f"HTTP {st}"), st)

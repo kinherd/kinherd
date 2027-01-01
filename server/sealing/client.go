@@ -79,8 +79,8 @@ func (e *KeysError) Error() string {
 	return fmt.Sprintf("GET /v1/sealing/keys: %d %s", e.Status, bytes.TrimSpace(e.Body))
 }
 
-// envelopeRoom is what a request envelope may add to its body: 104 bytes and the content type (docs/E2E.md §3).
-const envelopeRoom = 256
+// RequestSize is the size of the envelope that SealRequest makes of n bytes of media type contentType (docs/E2E.md §3).
+func RequestSize(contentType string, n int) int { return MinRequest + len(contentType) + n }
 
 // KeyEntry is one element of GET /v1/sealing/keys.
 type KeyEntry struct {
@@ -139,20 +139,12 @@ func (c *Client) Keys(ctx context.Context, model string) ([]KeyEntry, error) {
 	return c.KeysFor(ctx, model, 0)
 }
 
-// KeysFor is Keys for a run with a body of size bytes: where a run's price depends on its size, the hub then names the
-// nodes within the key's limit for it. 0: a small one.
+// KeysFor is Keys for a run with an envelope of size bytes (RequestSize): where a run's price depends on its size, the hub
+// then names the nodes within the key's limit for it. 0: a small one.
 func (c *Client) KeysFor(ctx context.Context, model string, size int) ([]KeyEntry, error) {
-	if size > 0 {
-		size += envelopeRoom
-	}
-	return c.keys(ctx, model, size)
-}
-
-// keys asks for the keys for an envelope of n bytes, 0 for one of unknown size.
-func (c *Client) keys(ctx context.Context, model string, n int) ([]KeyEntry, error) {
 	path := "/v1/sealing/keys?model=" + url.QueryEscape(model)
-	if n > 0 {
-		path += "&bytes=" + strconv.Itoa(n)
+	if size > 0 {
+		path += "&bytes=" + strconv.Itoa(size)
 	}
 	res, b, err := c.do(ctx, http.MethodGet, path, "", nil)
 	if err != nil {
@@ -247,7 +239,7 @@ func (c *Client) Pinned() map[string]string {
 // again, once) and unsupported_media_type without a sealed body (a node that cannot open sealed chat). Every other answer
 // and error is returned as it is: the request may have run. Several runs on one model: see Batch.
 func (c *Client) Run(ctx context.Context, model, contentType string, body []byte) (*Answer, error) {
-	b, err := c.Batch(ctx, model, len(body))
+	b, err := c.Batch(ctx, model, RequestSize(contentType, len(body)))
 	if err != nil {
 		return nil, err
 	}

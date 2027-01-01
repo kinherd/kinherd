@@ -259,7 +259,7 @@ func TestBatchOfMixedSizes(t *testing.T) {
 			h.mu.Lock()
 			b.rotate(time.Now())
 			h.devices = []*device{a, b}
-			if r.URL.Query().Get("bytes") == "107" {
+			if r.URL.Query().Get("bytes") == "117" {
 				h.devices = []*device{d, b}
 			}
 			h.mu.Unlock()
@@ -268,7 +268,7 @@ func TestBatchOfMixedSizes(t *testing.T) {
 	}))
 	defer front.Close()
 	c.Hub = front.URL
-	mixed, err := c.Batch(t.Context(), "m", 2<<20, 3, 70_000)
+	mixed, err := c.Batch(t.Context(), "m", 2<<20, 117, 70_000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +278,7 @@ func TestBatchOfMixedSizes(t *testing.T) {
 		}
 	}
 	together(t, mixed, 20)
-	both := "model=m&bytes=2097408 model=m&bytes=107"
+	both := "model=m&bytes=2097152 model=m&bytes=117"
 	if got := strings.Join(h.lists, " "); got != both+" "+both || h.charged["b 10"] != 20 || len(h.charged) != 1 {
 		t.Errorf("lists %s, charged %v", got, h.charged)
 	}
@@ -381,8 +381,7 @@ func TestBatchWaitsNoLongerThanItsContext(t *testing.T) {
 	}
 }
 
-// The hub is told the size of the largest body and what the envelope may add, in every list of a batch; without a size the
-// question is the old one.
+// The hub is told the size of the largest envelope, in every list of a batch; without a size the question is the old one.
 func TestKeysForASize(t *testing.T) {
 	h, c := newPriceHub(t, "a=10", "b")
 	keys, err := c.Keys(t.Context(), "m")
@@ -395,12 +394,14 @@ func TestKeysForASize(t *testing.T) {
 	b, _ := c.Batch(t.Context(), "m", 1000)
 	h.told = nil
 	_, _ = b.Run(t.Context(), "text/plain", []byte("1"))
-	if got := strings.Join(h.lists, " "); got != "model=m model=m&bytes=261 model=m model=m&bytes=1256 model=m&bytes=1256" {
+	if got := strings.Join(h.lists, " "); got != "model=m model=m&bytes=119 model=m&bytes=114 model=m&bytes=1000 model=m&bytes=1000" {
 		t.Error(got)
 	}
 	pub, _ := keys[0].JobKey.PublicKey()
-	env, _, err := SealRequest(pub, Binding{Node: "a", Model: "m"}, "application/vnd.openxmlformats-officedocument.wordprocessingml.document; charset=utf-8", nil, time.Now())
-	if err != nil || len(env) > envelopeRoom {
-		t.Errorf("an envelope adds %d bytes: %v", len(env), err)
+	for _, ct := range []string{"a", "text/plain; charset=utf-8", strings.Repeat("x", 255)} {
+		env, _, err := SealRequest(pub, Binding{Node: "a", Model: "m"}, ct, []byte("12345"), time.Now())
+		if err != nil || len(env) != RequestSize(ct, 5) {
+			t.Errorf("%d bytes, not %d: %v", len(env), RequestSize(ct, 5), err)
+		}
 	}
 }

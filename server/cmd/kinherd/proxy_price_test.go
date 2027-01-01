@@ -287,6 +287,7 @@ func TestProxyTooDear(t *testing.T) {
 // none, the answer comes before anything is sent.
 func TestProxyBatchOfMixedSizes(t *testing.T) {
 	const small, medium, large = 4, 100 << 10, 1<<20 + 1
+	largestSmall := credits.SmallMax - sealing.RequestSize("image/png", 0)
 	h := newCreditHub(t)
 	_, tv := h.device(h.carol, "carol.tv")
 	_, pc := h.device(h.carol, "carol.pc")
@@ -306,7 +307,9 @@ func TestProxyBatchOfMixedSizes(t *testing.T) {
 		{"a limit that only tv keeps for the large one", 4, 10, 70, []string{tv, pc}, []int{small, large, small}, 200, 72, 2},
 		{"a limit that no device keeps for the large one", 4, 10, 50, []string{tv, pc}, []int{small, large, small}, 402, 0, 1},
 		{"one size class", 12, 10, 0, []string{tv, pc}, []int{small, small + 1, 60 << 10}, 200, 30, 1},
-		{"just below the next class", 12, 10, 0, []string{tv, pc}, []int{1<<20 - 200}, 200, 40, 2},
+		{"just below the next class", 12, 10, 0, []string{tv, pc}, []int{1<<20 - 200}, 200, 40, 1},
+		{"the largest small one, at the limit for it", 12, 10, 10, []string{tv, pc}, []int{largestSmall}, 200, 10, 1},
+		{"a byte more", 12, 10, 10, []string{tv, pc}, []int{largestSmall + 1}, 402, 0, 1},
 	} {
 		key := h.buyer(fmt.Sprint("app", i), tc.limit) // a new one: what it was told before would count
 		h.ask("carol.tv", tc.tv)

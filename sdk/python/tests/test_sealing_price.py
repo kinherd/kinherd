@@ -20,10 +20,10 @@ def test_size():
     with serve(lambda path: (200, {}, json.dumps({"keys": []}))) as (url, seen):
         refusal(url)
         refusal(url, b"")
-    assert [path for _, path, _, _ in seen] == ["/v1/sealing/keys?model=m&bytes=261", "/v1/sealing/keys?model=m"]
-    long = "application/vnd.openxmlformats-officedocument.wordprocessingml.document; charset=utf-8"
-    env, _ = sealing.seal_request(sealing.x25519_public(bytes(range(32))), sealing.Binding("tv", "m"), long, b"")
-    assert len(env) <= sealing.ENVELOPE_ROOM
+    assert [path for _, path, _, _ in seen] == ["/v1/sealing/keys?model=m&bytes=119", "/v1/sealing/keys?model=m"]
+    for ct in "text/plain", "x" * 255:
+        env, _ = sealing.seal_request(sealing.x25519_public(bytes(range(32))), sealing.Binding("tv", "m"), ct, b"12345")
+        assert len(env) == sealing.REQUEST_OVERHEAD + len(ct) + 5
 
 
 @pytest.mark.parametrize("code", ["max_price_exceeded", "insufficient_credits"])

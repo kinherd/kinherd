@@ -24,7 +24,8 @@ type Batch struct {
 	last    *Answer         // the last refusal: the answer when no device is left
 }
 
-// Batch fetches the job keys for runs on model with bodies of these sizes; the smallest and the largest are enough.
+// Batch fetches the job keys for runs on model with envelopes of these sizes (RequestSize); the smallest and the largest
+// are enough.
 func (c *Client) Batch(ctx context.Context, model string, sizes ...int) (*Batch, error) {
 	b := &Batch{c: c, model: model, turn: make(chan struct{}, 1), list: 1, refused: map[string]bool{}, again: map[string]int{}}
 	if len(sizes) > 0 {
@@ -43,12 +44,11 @@ func (c *Client) Batch(ctx context.Context, model string, sizes ...int) (*Batch,
 // one whose order tells the prices apart.
 func (b *Batch) fetch(ctx context.Context) ([]KeyEntry, error) {
 	keys, err := b.c.KeysFor(ctx, b.model, b.largest)
-	small := b.smallest + MinRequest
-	if err != nil || credits.ClassOf(small) == credits.ClassOf(b.largest+envelopeRoom) ||
+	if err != nil || credits.ClassOf(b.smallest) == credits.ClassOf(b.largest) ||
 		!slices.ContainsFunc(keys, func(k KeyEntry) bool { return len(k.Price.Credits) > 0 }) {
 		return keys, err
 	}
-	both, err := b.c.keys(ctx, b.model, small)
+	both, err := b.c.KeysFor(ctx, b.model, b.smallest)
 	return slices.DeleteFunc(both, func(k KeyEntry) bool {
 		return !slices.ContainsFunc(keys, func(l KeyEntry) bool { return l.Node == k.Node })
 	}), err

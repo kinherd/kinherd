@@ -420,7 +420,7 @@ func (p *proxy) embeddings(ctx context.Context, w http.ResponseWriter, o *jsonob
 		if types[i], bodies[i], err = embeddingInput(in); err != nil {
 			return &proxyError{Code: apierr.BadRequest, message: fmt.Sprintf("input[%d]: %v", i, err)}
 		}
-		sizes[i] = len(bodies[i])
+		sizes[i] = sealing.RequestSize(types[i], len(bodies[i]))
 	}
 	batch, err := p.client.Batch(ctx, model, sizes...)
 	if err != nil {

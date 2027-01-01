@@ -7,7 +7,8 @@
 // which case the hub calls the node back over HTTPS pinned to the certificate it reported.
 //
 // Routing: among online nodes that offer the model, prefer state "loaded", then the lowest EWMA latency for that
-// model, then the fewest requests in flight; a node never has more than MaxInFlight requests at once (callers wait
+// model, then the fewest requests in flight; nodes that fail on the model (state "error", or a 500 or 502 in the last
+// failedFor) come last. A node never has more than MaxInFlight requests at once (callers wait
 // up to QueueWait for a free slot, then get 429 busy). Only transport failures (connection lost, unreachable) are
 // retried, once per other node; a node's own answer, even an error, is final.
 package nodes
@@ -96,6 +97,7 @@ type Node struct {
 	queue         int
 	inflight      int
 	ewma          map[string]float64
+	failed        map[string]time.Time // model → until when the node is tried last for it (failedFor)
 	lastSeen      time.Time
 	served        int64
 	failures      int64
@@ -201,6 +203,8 @@ type Manager struct {
 	// OnSeen, if set, records when a keyed node was last seen (called outside the lock): on attach, on detach and
 	// at most once per seenEvery on heartbeats, so the time outlives the live registry.
 	OnSeen func(keyID int64, t time.Time)
+
+	writeStall, writeMax time.Duration // limits of one message to a node (wsSession.write); tests shorten them
 }
 
 // NewManager returns an empty manager.
@@ -218,7 +222,8 @@ func NewManager(cfg Config) *Manager {
 		cfg.QueueWait = 10 * time.Second
 	}
 	m := &Manager{cfg: cfg, now: time.Now, nodes: map[string]*Node{}, changed: make(chan struct{}), revoked: map[int64]bool{},
-		pending: map[*wsSession]int64{}, kidIdx: map[string]keyOwner{}, devIdx: map[string]keyOwner{}}
+		pending: map[*wsSession]int64{}, kidIdx: map[string]keyOwner{}, devIdx: map[string]keyOwner{},
+		writeStall: 30 * time.Second, writeMax: 2 * time.Minute}
 	m.SetLAN(cfg.LAN)
 	return m
 }
@@ -455,6 +460,21 @@ func hasModel(n *Node, id string) (protocol.Model, bool) {
 	return protocol.Model{}, false
 }
 
+// failedFor is how long a node that answered 500 or 502 for a model is tried last for it.
+const failedFor = 30 * time.Second
+
+// tier orders the candidates for mo before their latency: loaded, not loaded, and last those that fail on it, which
+// would otherwise look fast for ever (latency is learned from successes only).
+func (n *Node) tier(mo protocol.Model, now time.Time) int {
+	switch {
+	case mo.State == "error" || now.Before(n.failed[mo.ID]):
+		return 2
+	case mo.State != "loaded":
+		return 1
+	}
+	return 0
+}
+
 // candidatesLocked returns online nodes offering id, best first.
 func (m *Manager) candidatesLocked(id string) []*Node {
 	m.pruneLocked()
@@ -472,8 +492,8 @@ func (m *Manager) candidatesLocked(id string) []*Node {
 		a, b := c[i], c[j]
 		ma, _ := hasModel(a, id)
 		mb, _ := hasModel(b, id)
-		if (ma.State == "loaded") != (mb.State == "loaded") {
-			return ma.State == "loaded"
+		if ta, tb := a.tier(ma, now), b.tier(mb, now); ta != tb {
+			return ta < tb
 		}
 		if a.ewma[id] != b.ewma[id] {
 			return a.ewma[id] < b.ewma[id]
@@ -639,7 +659,7 @@ type otherOwnerKey struct{}
 
 // WithOtherOwner records in ctx how to tell whether a node (by its key id) belongs to another owner than the
 // caller: the run frame then says "otherOwner": true, so a node whose revocation list is stale can refuse it
-// (docs/REVOCATION.md).
+// (docs/REVOCATION.md). Every run needs it: without it the job counts as another owner's.
 func WithOtherOwner(ctx context.Context, other func(keyID int64) bool) context.Context {
 	return context.WithValue(ctx, otherOwnerKey{}, other)
 }
@@ -647,14 +667,17 @@ func WithOtherOwner(ctx context.Context, other func(keyID int64) bool) context.C
 type runOtherKey struct{}
 
 // runOtherOwner is what RunSelect resolved for the node it chose: whether the job is for another owner.
-func runOtherOwner(ctx context.Context) bool { v, _ := ctx.Value(runOtherKey{}).(bool); return v }
+func runOtherOwner(ctx context.Context) bool {
+	v, ok := ctx.Value(runOtherKey{}).(bool)
+	return v || !ok
+}
 
 // HeaderOtherOwner tells a node registered over HTTPS whether a job is for another owner ("1" or "0", always sent).
 const HeaderOtherOwner = "X-Kinherd-Other-Owner"
 
 func otherOwnerOf(ctx context.Context, keyID int64) bool {
 	f, _ := ctx.Value(otherOwnerKey{}).(func(int64) bool)
-	return f != nil && f(keyID)
+	return f == nil || f(keyID)
 }
 
 // RunPath is the path of a relayed run: hub-lan only when the client reached the hub over the LAN and the node's
@@ -688,6 +711,12 @@ type Candidate struct {
 	Revocations bool
 }
 
+// candidateOf is node n offering mo, at place rank. Called under Manager.mu.
+func candidateOf(n *Node, mo protocol.Model, rank int) Candidate {
+	return Candidate{Name: n.Name, KeyID: n.KeyID, Rank: rank, Model: mo, Device: n.Device, LatencyMS: n.ewma[mo.ID], Protected: n.protect != nil, LAN: n.LANLink,
+		SealAlias: n.HasFeature(protocol.FeatureSealAlias), PerBuyer: n.perBuyer(), Revocations: n.HasFeature(protocol.FeatureRevocations)}
+}
+
 // Candidates lists the routable nodes offering id, best first.
 func (m *Manager) Candidates(id string) []Candidate {
 	m.mu.Lock()
@@ -695,8 +724,7 @@ func (m *Manager) Candidates(id string) []Candidate {
 	var out []Candidate
 	for i, n := range m.candidatesLocked(id) {
 		mo, _ := hasModel(n, id)
-		out = append(out, Candidate{Name: n.Name, KeyID: n.KeyID, Rank: i, Model: mo, Device: n.Device, LatencyMS: n.ewma[id], Protected: n.protect != nil, LAN: n.LANLink,
-			SealAlias: n.HasFeature(protocol.FeatureSealAlias), PerBuyer: n.perBuyer(), Revocations: n.HasFeature(protocol.FeatureRevocations)})
+		out = append(out, candidateOf(n, mo, i))
 	}
 	return out
 }
@@ -754,6 +782,7 @@ func (m *Manager) Run(ctx context.Context, id, contentType string, body []byte) 
 
 // RunSelect is Run among the candidates sel allows, in its order.
 func (m *Manager) RunSelect(ctx context.Context, id, contentType string, body []byte, sel Selector) (Routed, error) {
+	waited := false // for a slot on a node that had the model
 	tried := map[*Node]bool{}
 	var lastErr string
 	var lastNode string
@@ -766,12 +795,17 @@ func (m *Manager) RunSelect(ctx context.Context, id, contentType string, body []
 					return Routed{}, &RunError{Code: apierr.Unavailable, RetryAfter: 5, Node: lastNode,
 						Message: fmt.Sprintf("no node could serve model %s (last error: %s)", id, lastErr)}
 				}
+				if waited {
+					return Routed{}, &RunError{Code: apierr.Unavailable, RetryAfter: 5,
+						Message: fmt.Sprintf("the node with model %s went away while this request waited for it, retry in a moment", id)}
+				}
 				return Routed{}, &RunError{Code: apierr.ModelNotFound, Message: fmt.Sprintf("no model %q available to this key", id)}
 			}
 			left := deadline.Sub(m.Now())
 			if left <= 0 {
 				return Routed{}, &RunError{Code: apierr.Busy, RetryAfter: 1, Message: fmt.Sprintf("model %s is busy on every node (each node serves %d requests at once, nodes.maxInFlight), retry in a moment", id, m.cfg.MaxInFlight)}
 			}
+			waited = true
 			t := time.NewTimer(left)
 			select {
 			case <-wait:
@@ -846,8 +880,7 @@ func (m *Manager) reserve(id string, tried map[*Node]bool, sel Selector) (n *Nod
 		byName := make(map[string]*Node, len(cands))
 		for i, c := range cands {
 			mo, _ := hasModel(c, id)
-			view[i] = Candidate{Name: c.Name, KeyID: c.KeyID, Rank: i, Model: mo, Device: c.Device, LatencyMS: c.ewma[id], Protected: c.protect != nil, LAN: c.LANLink,
-				Revocations: c.HasFeature(protocol.FeatureRevocations)}
+			view[i] = candidateOf(c, mo, i)
 			byName[c.Name] = c
 		}
 		cands = cands[:0:0]
@@ -880,6 +913,7 @@ func (m *Manager) release(n *Node, id string, a Answer, err error, d time.Durati
 	switch {
 	case err == nil && a.Status == 200:
 		n.served++
+		delete(n.failed, id)
 		ms := float64(d.Microseconds()) / 1000
 		if old, ok := n.ewma[id]; ok && old > 0 {
 			n.ewma[id] = ewmaAlpha*ms + (1-ewmaAlpha)*old
@@ -896,6 +930,12 @@ func (m *Manager) release(n *Node, id string, a Answer, err error, d time.Durati
 		}
 	default:
 		n.failures++
+		if a.Status == 500 || a.Status == 502 {
+			if n.failed == nil {
+				n.failed = map[string]time.Time{}
+			}
+			n.failed[id] = m.now().Add(failedFor)
+		}
 	}
 	m.signal()
 }
@@ -903,7 +943,9 @@ func (m *Manager) release(n *Node, id string, a Answer, err error, d time.Durati
 // ErrNotConnected is returned by Send for a node without a live WebSocket session.
 var ErrNotConnected = errors.New("node not connected over WebSocket")
 
-// Send writes one hub → node frame to the named WebSocket node.
+// Send writes one hub → node frame to the named WebSocket node. These frames carry state (trust, revocations, recipes,
+// approval, ticket keys) that the node would otherwise miss until its next welcome, so ctx bounds only how long the
+// caller waits: the frame keeps its place behind the messages before it, and arrives or the session ends (write).
 func (m *Manager) Send(ctx context.Context, name string, frame []byte) error {
 	m.mu.Lock()
 	n := m.nodes[name]
@@ -915,7 +957,14 @@ func (m *Manager) Send(ctx context.Context, name string, frame []byte) error {
 	if !ok {
 		return ErrNotConnected
 	}
-	return ws.send(ctx, frame)
+	sent := make(chan error, 1)
+	go func() { sent <- ws.send(ws.ctx, frame) }()
+	select {
+	case err := <-sent:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // WSNodes returns the WebSocket-connected nodes (name and device).
@@ -943,16 +992,19 @@ func (m *Manager) Device(name string) (protocol.Device, bool) {
 	return n.Device, true
 }
 
-// CloseAll disconnects every WebSocket node (hub shutdown).
+// CloseAll disconnects every node and every session still in its handshake (hub shutdown).
 func (m *Manager) CloseAll(code int, reason string) {
 	m.mu.Lock()
-	ns := make([]*Node, 0, len(m.nodes))
+	ts := make([]transport, 0, len(m.nodes)+len(m.pending))
 	for _, n := range m.nodes {
-		ns = append(ns, n)
+		ts = append(ts, n.t)
+	}
+	for s := range m.pending { // attached ones a second time, which does nothing
+		ts = append(ts, s)
 	}
 	m.mu.Unlock()
-	for _, n := range ns {
-		n.t.close(code, reason)
+	for _, t := range ts {
+		t.close(code, reason)
 	}
 }
 
@@ -1039,10 +1091,14 @@ func (m *Manager) StartRevalidation(ctx context.Context, every time.Duration, va
 	}
 }
 
-// WaitSessions waits up to d for every WebSocket session to end (after CloseAll), so nothing a session does on its
-// way out (detach, OnSeen) runs after the caller closes the store. It reports whether all ended.
+// maxSessionWait bounds WaitSessions: a node that does not answer the close must not use up the time the hub has to
+// stop (30 s before it is killed, in a container or under systemd).
+const maxSessionWait = 2 * time.Second
+
+// WaitSessions waits up to d, at most maxSessionWait, for every WebSocket session to end (after CloseAll), so nothing
+// a session does on its way out (detach, OnSeen) runs after the caller closes the store. It reports whether all ended.
 func (m *Manager) WaitSessions(d time.Duration) bool {
-	deadline := time.Now().Add(d)
+	deadline := time.Now().Add(min(d, maxSessionWait))
 	for {
 		m.mu.Lock()
 		n := len(m.pending)

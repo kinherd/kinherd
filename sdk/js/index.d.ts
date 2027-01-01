@@ -27,6 +27,30 @@ export declare function chat(
   messages: string | ChatCompletionMessageParam[],
   params?: Omit<ChatCompletionCreateParamsNonStreaming, "model" | "messages">,
 ): Promise<{ completion: ChatCompletion; path: Path }>;
+/** The hub refused a request, or gave no usable answer. */
+export declare class HubError extends Error {
+  constructor(code: string, message: string, options?: { status?: number; headers?: Headers; cause?: unknown });
+  /** the hub's error code, or `unavailable`, `outcome_unknown` (it may have run), `protocol` */
+  code: string;
+  /** the HTTP status, 0 without an answer */
+  status: number;
+  headers: Headers;
+}
+export interface RunResult {
+  /** of a classifier, best first */
+  labels?: { label: string; score: number }[];
+  /** of an embedding model */
+  embedding?: number[];
+  /** the whole JSON answer: model, output, backend, ms, servedBy, timings, … */
+  raw: Record<string, any>;
+  path: Path;
+}
+/** An image or embedding model on the hub's native API. `input`: image bytes, a file path (Node.js), or `{ text }`. */
+export declare function run(
+  model: string,
+  input: Uint8Array | string | { text: string },
+  options?: { hub?: string; key?: string; timeout?: number },
+): Promise<RunResult>;
 export declare function imagePart(bytes: Uint8Array, mime?: string): { type: "image_url"; image_url: { url: string } };
 export declare function imagePartFromFile(file: string, mime?: string): Promise<{ type: "image_url"; image_url: { url: string } }>;
 export { OpenAI };
@@ -37,5 +61,7 @@ declare const _default: {
   chat: typeof chat;
   imagePart: typeof imagePart;
   imagePartFromFile: typeof imagePartFromFile;
+  run: typeof run;
+  HubError: typeof HubError;
 };
 export default _default;

@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import OpenAI from "openai";
-import { baseURL, client, pathOf, chat, imagePart } from "../index.js";
+import { baseURL, client, pathOf, chat, imagePart, HubError } from "../index.js";
 
 for (const name of ["KINHERD_HUB", "KINHERD_KEY", "AIGW_HUB", "AIGW_KEY"]) delete process.env[name];
 
@@ -48,6 +48,13 @@ test("KINHERD_ names win over the old ones", () => {
   const c = client();
   assert.deepEqual([c.baseURL, c.apiKey], ["http://new:1/openai/v1", "new-key"]);
   for (const name of ["KINHERD_HUB", "KINHERD_KEY", "AIGW_HUB", "AIGW_KEY"]) delete process.env[name];
+});
+
+test("chat answered by a web page", async () => {
+  const page = async () => new Response("<html>welcome</html>", { headers: { "Content-Type": "text/html" } });
+  const c = client({ hub: "http://hub.lan:8080", key: "k", fetch: page });
+  await assert.rejects(chat(c, "llm", "hello"), (e) => e instanceof HubError && e.code === "protocol" && e.status === 200
+    && e.message.includes("is http://hub.lan:8080/openai/v1 the hub's address?"));
 });
 
 test("chat returns the completion and the path", async () => {

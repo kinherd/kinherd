@@ -113,8 +113,12 @@ public final class Texts {
 
     /** The banner for a screen reader: as shown, but without the seconds to the next attempt. */
     public static String bannerDescription(Context c, UiState s) {
-        String detail = s.banner == UiState.Banner.RECONNECTING ? reconnectReason(c, s) : bannerDetail(c, s);
-        return bannerTitle(c, s) + ". " + (detail == null ? "" : detail);
+        return bannerDescription(s.banner, bannerTitle(c, s), bannerDetail(c, s), reconnectReason(c, s));
+    }
+
+    static String bannerDescription(UiState.Banner b, String title, String detail, String reconnectReason) {
+        String d = b == UiState.Banner.RECONNECTING ? reconnectReason : detail;
+        return title + ". " + (d == null ? "" : d);
     }
 
     public static int bannerIcon(UiState.Banner b) {

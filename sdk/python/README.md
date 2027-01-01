@@ -83,7 +83,8 @@ from kinherd.sealing import chat_sealed, run_sealed
 
 pins = {"my-phone": "7c1e 0a59 d3b2 6f84 91ac"}   # the fingerprint the node itself shows (app: status screen; kinherd-node status)
 status, meta, answer = run_sealed(hub, key, "clip-l14-336", "image/jpeg", open("photo.jpg", "rb").read(), pins)
-completion, meta = chat_sealed(hub, key, "qwen2.5-1.5b-instruct", "Say hello", pins, max_tokens=50)
+llm = "qwen2.5-1.5b-instruct"
+completion, meta = chat_sealed(hub, key, llm, "Say hello", pins, max_tokens=50)
 ```
 
 `run_sealed` returns error answers of the hub and the node; `chat_sealed` raises `SealingError` for them. Without a pin

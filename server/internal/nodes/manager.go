@@ -774,6 +774,7 @@ func (m *Manager) Run(ctx context.Context, id, contentType string, body []byte) 
 
 // RunSelect is Run among the candidates sel allows, in its order.
 func (m *Manager) RunSelect(ctx context.Context, id, contentType string, body []byte, sel Selector) (Routed, error) {
+	waited := false // for a slot on a node that had the model
 	tried := map[*Node]bool{}
 	var lastErr string
 	var lastNode string
@@ -786,12 +787,17 @@ func (m *Manager) RunSelect(ctx context.Context, id, contentType string, body []
 					return Routed{}, &RunError{Code: apierr.Unavailable, RetryAfter: 5, Node: lastNode,
 						Message: fmt.Sprintf("no node could serve model %s (last error: %s)", id, lastErr)}
 				}
+				if waited {
+					return Routed{}, &RunError{Code: apierr.Unavailable, RetryAfter: 5,
+						Message: fmt.Sprintf("the node with model %s went away while this request waited for it, retry in a moment", id)}
+				}
 				return Routed{}, &RunError{Code: apierr.ModelNotFound, Message: fmt.Sprintf("no model %q available to this key", id)}
 			}
 			left := deadline.Sub(m.Now())
 			if left <= 0 {
 				return Routed{}, &RunError{Code: apierr.Busy, RetryAfter: 1, Message: fmt.Sprintf("model %s is busy on every node (each node serves %d requests at once, nodes.maxInFlight), retry in a moment", id, m.cfg.MaxInFlight)}
 			}
+			waited = true
 			t := time.NewTimer(left)
 			select {
 			case <-wait:

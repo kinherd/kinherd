@@ -714,6 +714,9 @@ func cmdStatus(args []string) error {
 	if !st.Policy.Serving && !st.Policy.ResumeAt.IsZero() {
 		fmt.Printf("          earliest resume %s if nothing changes\n", st.Policy.ResumeAt.Format("15:04:05"))
 	}
+	if st.Policy.CPUHidden {
+		fmt.Println("          CPU load is not visible on this system: other programs' work does not pause the node")
+	}
 	l := st.Link
 	line := string(l.State)
 	if line == "" {

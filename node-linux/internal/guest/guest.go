@@ -35,7 +35,7 @@ type Sample struct {
 	Power string // "ac" | "battery" | "unknown"
 	// LastInput is the most recent user activity any signal saw; zero = no signal available (headless).
 	LastInput time.Time
-	// InputSignals names the signals that were available ("logind", "interrupts").
+	// InputSignals names the signals that were available ("logind", "interrupts", "hid").
 	InputSignals []string
 	// OtherCPUPercent is the CPU use of all other processes over the last period (0–100 of all CPUs); < 0 unknown.
 	OtherCPUPercent float64
@@ -49,6 +49,8 @@ type Decision struct {
 	QuietAt  time.Time `json:"quietSince"`        // start of the current quiet period
 	Since    time.Time `json:"since"`             // when Serving last changed
 	ResumeAt time.Time `json:"resumeAt,omitzero"` // earliest resume if nothing changes
+	// CPUHidden: the policy asks for an idle machine, but the CPU use of other processes cannot be read here.
+	CPUHidden bool `json:"cpuHidden,omitempty"`
 }
 
 // Guard turns samples into serve / pause decisions.
@@ -82,6 +84,7 @@ func (g *Guard) Update(now time.Time, s Sample) (d Decision, changed bool) {
 		if !g.started && !s.LastInput.IsZero() && s.LastInput.Before(g.quiet) {
 			g.quiet = s.LastInput // already idle before the node started
 		}
+		g.dec.CPUHidden = g.started && s.OtherCPUPercent < 0 // the first sample never has a rate
 		busy := s.OtherCPUPercent > g.P.MaxOtherCPUPercent
 		if busy {
 			g.quiet = now

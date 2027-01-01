@@ -34,8 +34,9 @@ type fakeRuntime struct {
 
 func fakeModels(t *testing.T) *fakeRuntime {
 	f := &fakeRuntime{ms: 5}
-	oldLoad, oldRun := loadModel, runModel
-	t.Cleanup(func() { loadModel, runModel = oldLoad, oldRun })
+	oldLoad, oldRun, oldRAM := loadModel, runModel, availableMB
+	t.Cleanup(func() { loadModel, runModel, availableMB = oldLoad, oldRun, oldRAM })
+	availableMB = func() int { return 1 << 20 }
 	loadModel = func(p *pkg.Package, o runtime.LoadOptions) (*runtime.Model, error) {
 		f.loads++
 		if f.loadErr != nil {
@@ -148,8 +149,9 @@ func (p *pushes) push(n *Node, docs ...json.RawMessage) {
 
 func settle(n *Node) {
 	for range 1000 {
+		on, up := n.connection()
 		n.mu.Lock()
-		busy := n.applying != "" || n.pendingRc != nil && n.serving.Load() && !time.Now().Before(n.recipeAt)
+		busy := n.applying != "" || n.pendingRc != nil && n.serving.Load() && up && on.Equal(n.recipesOn) && !time.Now().Before(n.recipeAt)
 		n.mu.Unlock()
 		if !busy && n.applyMu.TryLock() {
 			n.applyMu.Unlock()
@@ -553,6 +555,33 @@ func TestRecipeLoadFails(t *testing.T) {
 	}
 	if code, body := run(n, "pkg-c", false); code != 503 {
 		t.Errorf("run = %d %s", code, body)
+	}
+}
+
+// Too little free RAM passes: the recipe is tried again. The node's own memory budget does not change by itself.
+func TestRecipeWaitsForRAM(t *testing.T) {
+	n, _ := recipeNode(t)
+	fakeModels(t)
+	free := availableMB
+	availableMB = func() int { return 10 }
+	var p pushes
+	p.push(n, signRecipe(t, seedKey(200), goodRecipe))
+	if m := n.Status().Recipe; !strings.Contains(m, "only 10 MB of RAM available") || !strings.Contains(m, "next try") {
+		t.Errorf("status %q", m)
+	}
+	availableMB = free
+	due(n)
+	n.startRecipe()
+	settle(n)
+	if got := p.statuses(); !slices.Equal(got, []string{"r failed", "r applied"}) {
+		t.Errorf("with free RAM: sent %v", got)
+	}
+
+	n, _ = recipeNode(t)
+	n.Settings.MemoryLimitMB = 0
+	p.push(n, signRecipe(t, seedKey(200), goodRecipe))
+	if m := n.Status().Recipe; !strings.Contains(m, "memory budget") || !strings.Contains(m, "not tried again") {
+		t.Errorf("over the budget: status %q", m)
 	}
 }
 

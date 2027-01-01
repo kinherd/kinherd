@@ -42,8 +42,8 @@ type recipeTry struct {
 	Basis string    `json:"basis"` // what the node was then (recipeBasis): after a change it starts over
 	Count int       `json:"count"`
 	At    time.Time `json:"at"`
-	// Again: the download or the hub failed, the hub does not have a package (yet), or the try did not end (the node
-	// stopped): tried again after recipeWaits. Anything else would fail again.
+	// Again: the download or the hub failed, the hub does not have a package (yet), too little RAM was free, or the try
+	// did not end (the node stopped): tried again after recipeWaits. Anything else would fail again.
 	Again bool `json:"again"`
 }
 
@@ -196,8 +196,9 @@ func (n *Node) onRecipes(data []byte, send func(any) error) {
 		chosen, r = raw, rc
 		break
 	}
+	on, _ := n.connection()
 	n.mu.Lock()
-	n.recipeSend = send
+	n.recipeSend, n.recipesOn = send, on
 	applying := chosen != nil && n.applying == r.doc
 	n.pendingRc, n.listed = nil, r.doc // the frame is the whole list: what waited is chosen again below, or gone from the hub
 	n.mu.Unlock()
@@ -237,7 +238,7 @@ func (n *Node) onRecipes(data []byte, send func(any) error) {
 
 func (r recipe) key() string { return fmt.Sprintf("%s v%d", r.ID, r.Version) }
 
-// queueRecipe keeps raw until the node serves and the wait after its last try (nil: none) is over.
+// queueRecipe keeps raw until the node serves, the hub is there and the wait after its last try (nil: none) is over.
 func (n *Node) queueRecipe(raw []byte, try *recipeTry) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -247,12 +248,24 @@ func (n *Node) queueRecipe(raw []byte, try *recipeTry) {
 	}
 }
 
-// startRecipe applies the waiting recipe when it is due and the node serves.
+// connection tells the link's connections apart; up: it is connected, or there is no link yet (before Serve).
+func (n *Node) connection() (since time.Time, up bool) {
+	l := n.link.Load()
+	if l == nil {
+		return time.Time{}, true
+	}
+	st := l.Status()
+	return st.Since, st.State == hub.StateConnected
+}
+
+// startRecipe applies the waiting recipe when it is due, the node serves and does not stop, and the hub is there and
+// has sent its lists on this connection (they start with the trust updates and the revocations), as in the app.
 func (n *Node) startRecipe() {
+	on, up := n.connection()
 	n.mu.Lock()
-	due := n.pendingRc != nil && n.applying == "" && !time.Now().Before(n.recipeAt)
+	due := up && on.Equal(n.recipesOn) && n.pendingRc != nil && n.applying == "" && !time.Now().Before(n.recipeAt)
 	n.mu.Unlock()
-	if due && n.serving.Load() {
+	if due && n.serving.Load() && !n.stopping.Load() {
 		go n.applyPendingRecipe()
 	}
 }
@@ -279,7 +292,7 @@ func (n *Node) noteRecipe(r recipe, status, notes string, send func(any) error) 
 func failedMsg(r recipe, notes string, t *recipeTry) string {
 	next := "not tried again before the recipe, the trusted publisher keys or the node change"
 	if t.Again {
-		next = "next try " + t.next().Format(time.RFC3339)
+		next = "next try not before " + t.next().Format(time.RFC3339)
 	}
 	return fmt.Sprintf("%s failed: %s (%s)", r.key(), notes, next)
 }
@@ -407,7 +420,7 @@ func (n *Node) applyPendingRecipe() {
 }
 
 // apply installs the recipe's packages, loads them with its tweaks, applies node.config and runs the verify
-// benchmark. again: it failed because of the download or the hub, so a later try can succeed.
+// benchmark. again: it failed because of the download, the hub or the free RAM, so a later try can succeed.
 func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.LoadOptions, again bool) {
 	var log []string
 	for k, v := range r.Node.Config {
@@ -472,7 +485,7 @@ func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.
 		s := n.slots[m.ID]
 		n.mu.Unlock()
 		if s.state != "loaded" {
-			return "failed", strings.Join(append(log, m.ID+": "+s.err), "; "), tweaks, false
+			return "failed", strings.Join(append(log, m.ID+": "+s.err), "; "), tweaks, s.lowRAM
 		}
 		if s.model.Notes != "" {
 			log = append(log, m.ID+": "+s.model.Notes)

@@ -40,10 +40,11 @@ const MaxBody = 10 << 20
 // statsWindow: benchmark percentiles use the last 64 runner times.
 const statsWindow = 64
 
-// loadModel and runModel are the inference runtime; tests replace them.
+// loadModel and runModel are the inference runtime, availableMB is the free RAM (0: not known); tests replace them.
 var (
-	loadModel = runtime.LoadModel
-	runModel  = (*runtime.Model).Run
+	loadModel   = runtime.LoadModel
+	runModel    = (*runtime.Model).Run
+	availableMB = func() int { return probe.MemoryNow(probe.LiveEnv("")).AvailableMB }
 )
 
 // slot is one model package on this node.
@@ -52,6 +53,7 @@ type slot struct {
 	model   *runtime.Model
 	state   string // loaded | error | unloaded
 	err     string
+	lowRAM  bool // unloaded because other programs used the RAM just then
 	opts    runtime.LoadOptions
 	sem     chan struct{} // one runner per model
 	waiting atomic.Int32
@@ -89,6 +91,7 @@ type Node struct {
 	pendingRc  []byte            // a recipe waiting until the node may work (serving)
 	recipeAt   time.Time         // pendingRc waits at least until then (its last try failed)
 	recipeSend func(any) error   // the newest link's
+	recipesOn  time.Time         // the connection (LinkStatus.Since) the hub's newest list came on
 	applying   string            // digest of the recipe that is being applied
 	listed     string            // digest of the recipe chosen from the hub's newest list, "" for none
 	noted      map[string]bool   // recipes the log and the hub heard about once (noteRecipe)
@@ -205,12 +208,12 @@ func (n *Node) install(p *pkg.Package, o runtime.LoadOptions) {
 		<-old.sem
 	}
 	need := p.Manifest.MemoryMB
-	avail := probe.MemoryNow(probe.LiveEnv("")).AvailableMB
+	avail := availableMB()
 	switch {
 	case int(n.usedMemMB.Load())+need > n.Settings.MemoryLimitMB:
 		s.state, s.err = "unloaded", fmt.Sprintf("memory budget: needs %d MB, %d of %d MB in use (memoryLimitMB)", need, n.usedMemMB.Load(), n.Settings.MemoryLimitMB)
 	case avail > 0 && avail < need+256:
-		s.state, s.err = "unloaded", fmt.Sprintf("only %d MB of RAM available, the model needs %d MB plus 256 MB headroom", avail, need)
+		s.state, s.lowRAM, s.err = "unloaded", true, fmt.Sprintf("only %d MB of RAM available, the model needs %d MB plus 256 MB headroom", avail, need)
 	default:
 		m, err := loadModel(p, o)
 		if err != nil {
@@ -613,7 +616,9 @@ func (n *Node) Frame(typ string, data []byte, send func(any) error) {
 // SetDecision applies a guest-policy decision; a serve/pause change goes to the hub at once.
 func (n *Node) SetDecision(d guest.Decision) {
 	n.mu.Lock()
-	n.decision = d
+	if !n.stopping.Load() { // else it stays what finishJobs made it
+		n.decision = d
+	}
 	n.mu.Unlock()
 	rl := n.revList()
 	for _, l := range n.llms { // a paused node gives the model's memory back unless told to keep it; a revoked one stays off
@@ -908,10 +913,14 @@ func sampleEvery(check time.Duration, serving bool) time.Duration {
 // finishMax is how long a stopping node waits for its running jobs (a chat answer takes up to 10 minutes).
 const finishMax = 10 * time.Minute
 
-// finishJobs tells the hub that the node has no models any more and returns a channel that closes once no job runs,
-// after finishMax, or when Hurry says so.
+// finishJobs tells the hub that the node has no models and does not serve any more, and returns a channel that
+// closes once no job runs, after finishMax, or when Hurry says so.
 func (n *Node) finishJobs() <-chan struct{} {
+	n.mu.Lock()
 	n.stopping.Store(true)
+	d := &n.decision // for the status and the hub; n.serving stays the policy's, for the jobs that still run
+	d.Serving, d.Reason, d.Since, d.ResumeAt = false, "stopping once the running jobs are done", time.Now(), time.Time{}
+	n.mu.Unlock()
 	n.nudge()
 	link, done := n.link.Load(), make(chan struct{})
 	go func() {
@@ -950,7 +959,7 @@ func (n *Node) llmLoading() bool {
 // summary changes when status.json is worth writing at once: the link, the policy's verdict, a model or the recipe.
 func (n *Node) summary() string {
 	ls := n.link.Load().Status()
-	s := fmt.Sprintln(ls.State, ls.URL, ls.Pending, ls.LastError, ls.Sealing, n.serving.Load())
+	s := fmt.Sprintln(ls.State, ls.URL, ls.Pending, ls.LastError, ls.RetryAt, ls.Sealing, n.serving.Load(), n.stopping.Load())
 	for _, l := range n.llms {
 		st := l.Status()
 		s += fmt.Sprintln(st.ID, st.State, st.PID, st.Error, st.Waiting)

@@ -88,5 +88,17 @@ for change in lost other; do
   [[ $out == *"is not the signed set"* ]] || { echo "FAIL: $change file on GitHub: $out"; fail=1; }
 done
 
+# The last line names an address the next node can reach: localhost is the other end of a tunnel.
+mkdir "$W/nobuild" "$W/ready"
+printf '#!/bin/sh\nprintf "#!/bin/sh\\n" >"$3"; chmod +x "$3"\n' >"$W/nobuild/go" # a kinherd that does nothing
+chmod +x "$W/nobuild/go"
+echo '{}' >"$W/ready/release.json"
+(cd "$W/ready" && shasum -a 256 release.json >SHA256SUMS)
+for hub in http://localhost:8080 http://127.0.0.1:8080/ "http://[::1]:8080" https://hub.example; do
+  out=$(PATH=$W/nobuild:$PATH bash "$here/release-to-hub.sh" --hub "$hub" --dir "$W/ready" --key "$W/test.key" node-v0.0.1 2>&1)
+  case $hub in https://hub.example) want="curl -fsSL https://hub.example/install.sh" ;; *) want="curl -fsSL <address of your hub>/install.sh" ;; esac
+  [[ $out == *"$want"* ]] || { echo "FAIL: last line after a push to $hub: $out"; fail=1; }
+done
+
 [ $fail = 0 ] && echo "release-to-hub_test: ok"
 exit $fail

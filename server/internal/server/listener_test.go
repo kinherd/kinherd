@@ -184,6 +184,41 @@ func TestPanicIsRecordedAsError(t *testing.T) {
 	}
 }
 
+// panicAt panics at the nth Write.
+type panicAt struct {
+	*httptest.ResponseRecorder
+	n int
+}
+
+func (w *panicAt) Write(b []byte) (int, error) {
+	if w.n--; w.n == 0 {
+		panic("test")
+	}
+	return w.ResponseRecorder.Write(b)
+}
+
+// A stream that a panic ends says so in the API's own error event.
+func TestPanicEndsTheStreamWithAnError(t *testing.T) {
+	e := newEnv(t, nil)
+	e.node("mac", fakenode.Options{Models: []protocol.Model{fakenode.ChatModel("llm")}})
+	key := e.key("app", "client", nil, 0)
+	for path, c := range map[string]struct{ body, want string }{
+		"/openai/v1/chat/completions": {`{"model":"llm","stream":true,"messages":[{"role":"user","content":"one two three"}]}`, `data: {"error":{`},
+		"/openai/v1/responses":        {`{"model":"llm","stream":true,"input":"one two three"}`, "event: response.failed\n"},
+		"/anthropic/v1/messages":      {`{"model":"llm","stream":true,"max_tokens":50,"messages":[{"role":"user","content":"one two three"}]}`, "event: error\n"},
+	} {
+		w := &panicAt{httptest.NewRecorder(), 2}
+		r := httptest.NewRequest("POST", path, strings.NewReader(c.body))
+		r.Header.Set("Authorization", "Bearer "+key)
+		r.Header.Set("Content-Type", "application/json")
+		e.srv.Handler().ServeHTTP(w, r)
+		events := strings.Split(strings.TrimSpace(w.Body.String()), "\n\n")
+		if last := events[len(events)-1]; w.Code != 200 || len(events) != 2 || !strings.HasPrefix(last, c.want) || !strings.Contains(last, "internal error") {
+			t.Errorf("%s: %d %q", path, w.Code, events)
+		}
+	}
+}
+
 // A stream that began with a keep-alive and is then cut names the node that had begun to answer in the audit log.
 func TestStreamCutAfterKeepAliveNamesTheNode(t *testing.T) {
 	set(t, &sseKeepAlive, 50*time.Millisecond)

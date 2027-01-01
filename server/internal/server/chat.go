@@ -414,6 +414,14 @@ func (s *Server) runNodeChat(w http.ResponseWriter, r *http.Request, p *auth.Pri
 	est := newChatEstimate(o, s.cfg.OpenAI.MinChatTokens)
 	ri.estimate = est.usage
 	out := &sse{w: w, rc: http.NewResponseController(w), ri: ri, until: until}
+	defer func() {
+		if p := recover(); p != nil { // wrapWith answers it and records it, but not in a stream that has begun
+			if out.started && p != http.ErrAbortHandler {
+				f.streamFail(out, apierr.Internal, "internal error")
+			}
+			panic(p)
+		}
+	}()
 	ctx := r.Context()
 	stop := func() {}
 	if stream {

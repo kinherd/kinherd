@@ -55,10 +55,13 @@ echo "$EMB"
 echo "$EMB" | grep -q '"object":"embedding"' || { echo "FAIL: no embedding"; exit 1; }
 
 echo "== text input is a clear 400"
-curl -sS -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $CLIENT_KEY" -d '{"model":"stub-embed","input":"a cat"}' "$BASE/openai/v1/embeddings"
+CODE=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $CLIENT_KEY" -d '{"model":"stub-embed","input":"a cat"}' "$BASE/openai/v1/embeddings")
+echo "$CODE"
+[ "$CODE" = 400 ] || { echo "FAIL: text input is not refused with 400"; exit 1; }
 
 echo "== registry has the fake node's benchmark"
-curl -fsS -H "Authorization: Bearer $CLIENT_KEY" "$BASE/v1/registry?model=stub-embed" | grep -q '"submittedBy":"fake-tv"' && echo ok
+REG=$(curl -fsS -H "Authorization: Bearer $CLIENT_KEY" "$BASE/v1/registry?model=stub-embed")
+echo "$REG" | grep -q '"submittedBy":"fake-tv"' || { echo "FAIL: no benchmark of the fake node"; exit 1; }
 
 echo "== metrics on the separate listener"
 curl -fsS "http://127.0.0.1:$((PORT + 1))/metrics" | grep -E '^aigateway_(nodes_online|requests_total)' | head -5

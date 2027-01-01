@@ -2,6 +2,8 @@
 
 package dev.kinherd.app.ui;
 
+import dev.kinherd.app.R;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -43,8 +45,17 @@ public final class Market {
         public String visibility = "private";
         /** The hub's suggested price, or -1. */
         public long suggested = -1, low = -1, high = -1;
+        /** The lowest and the highest price the hub allows, or -1. */
+        public long min = -1, max = -1;
+        /** What the suggestion was measured from ("live", "registry", "default"); empty: nothing, it is a price from the hub's table. */
+        public String latencySource = "";
         public String explanation;
         public boolean market() { return "market".equals(visibility); }
+        /**
+         * Whether this device's own price for a small request counts, 0 meaning the suggested one. Such a hub suggests the
+         * price of its table. An older hub with a table takes no own price, and always names a latency source.
+         */
+        public boolean ownPrice() { return suggested > 0 && max > 0 && latencySource.isEmpty(); }
     }
 
     /** Today's (UTC) sales of one model on this node to other owners, from {@code GET /v1/earnings?days=1}. */
@@ -110,12 +121,27 @@ public final class Market {
                 l.suggested = s.has("price") ? micro(s.opt("price")) : -1;
                 l.low = s.has("low") ? micro(s.opt("low")) : -1;
                 l.high = s.has("high") ? micro(s.opt("high")) : -1;
+                l.min = s.has("platformMin") ? micro(s.opt("platformMin")) : -1;
+                l.max = s.has("platformMax") ? micro(s.opt("platformMax")) : -1;
+                l.latencySource = s.optString("latencySource", "");
                 String e = s.optString("explanation", "");
                 l.explanation = e.isEmpty() ? null : e;
+                if (l.ownPrice()) l.perSecond = 0; // such a hub charges per request only
             }
             out.put(l.model, l);
         }
         return out;
+    }
+
+    /** The answer of {@code PUT /v1/listings} for one model → the price the hub keeps now, or {@code sent} when it does not say. */
+    static long storedPrice(String json, long sent) {
+        try {
+            JSONArray rows = new JSONObject(json).optJSONArray("listings");
+            JSONObject r = rows == null ? null : rows.optJSONObject(0);
+            return r == null || !r.has("price") ? sent : micro(r.opt("price"));
+        } catch (JSONException e) {
+            return sent;
+        }
     }
 
     /** {@code GET /v1/earnings?days=1} → this node's sales by model id (summed over the rows, i.e. today). */
@@ -181,6 +207,38 @@ public final class Market {
         return BigDecimal.valueOf(micro, 6).stripTrailingZeros().toPlainString();
     }
 
+    /** A string of the app and the values in it: which one is chosen here, and so unit tested. */
+    public static final class Text {
+        public final int id;
+        public final Object[] args;
+        Text(int id, Object... args) { this.id = id; this.args = args; }
+    }
+
+    // ---- "Edit price" ----
+
+    /** What the dialog shows for a listing, and what it sends. */
+    static final class PriceForm {
+        final Text title, hint, helper, enabled, invalid;
+        /** The field's text at first. */
+        final String price;
+        private final boolean own;
+
+        PriceForm(Listing l, String model) {
+            own = l.ownPrice();
+            title = own ? new Text(R.string.market_own_title) : new Text(R.string.market_edit_title, model);
+            hint = new Text(own ? R.string.market_own_hint : R.string.market_edit_price_hint);
+            enabled = new Text(own ? R.string.section_model_jobs : R.string.market_edit_enabled);
+            invalid = new Text(own ? R.string.market_own_invalid : R.string.market_edit_invalid);
+            price = own && l.price == 0 ? "" : amount(l.price);
+            helper = own ? new Text(R.string.market_own_helper, amount(l.suggested), amount(Math.max(0, l.min)), amount(l.max))
+                    : l.suggested > 0 ? new Text(R.string.market_edit_suggested, amount(l.suggested), amount(Math.max(0, l.low)), amount(Math.max(0, l.high)))
+                    : null;
+        }
+
+        /** The price to send for what was typed, or -1: not an amount. Nothing typed: 0, the suggested price. */
+        long parse(String typed) { return own && typed.trim().isEmpty() ? 0 : parseCredits(typed); }
+    }
+
     // ---- the card ----
 
     /** What the model-detail card / dashboard chip shows for one model. */
@@ -200,8 +258,27 @@ public final class Market {
         public String hubBase;
         /** The hub answered and did not say that it has no marketplace: the card may speak of one. */
         public boolean marketplace;
-        /** Free for everybody but the owner's own keys (private, price 0): the chip says "Private". */
-        public boolean free() { return listing != null && listing.price == 0 && listing.perSecond == 0; }
+        /** Nobody pays for it: price 0, and not shared for credits. */
+        public boolean free() { return listing != null && !priced() && !(marketplace && listing.market()); }
+
+        private boolean priced() { return listing.price > 0 || listing.perSecond > 0; }
+
+        /** What a request costs. Names no number that the hub would not charge. */
+        public Text price() {
+            Listing l = listing;
+            if (free()) return new Text(R.string.market_free);
+            if (!l.ownPrice()) return priced() ? new Text(R.string.market_price_value, amount(l.price)) : new Text(R.string.market_price_by_hub);
+            return l.price == 0 ? new Text(R.string.market_price_suggested, amount(l.suggested))
+                    : new Text(R.string.market_amount, amount(Math.min(Math.max(l.price, l.min), l.max))); // the limits may be newer than the price
+        }
+
+        /** What the hub suggests, or null: nothing, or {@link #price} says it, or the hub sets the price itself. */
+        public Text suggestion() {
+            Listing l = listing;
+            if (l.suggested <= 0 || !priced() && !free()) return null;
+            return l.ownPrice() ? new Text(R.string.market_amount, amount(l.suggested))
+                    : new Text(R.string.market_suggested_range, amount(l.suggested), amount(Math.max(0, l.low)), amount(Math.max(0, l.high)));
+        }
     }
 
     /** The dashboard model row's chip. */

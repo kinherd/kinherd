@@ -72,10 +72,11 @@ public final class ModelDetailFragment extends BaseFragment {
 
     @Override protected boolean pullToRefresh() { return true; }
 
-    /** The outcome of a change on the hub: null, "FORBIDDEN" or the hub's reason. */
+    /** The outcome of a change on the hub, as {@link MarketRepository#update} names it. */
     private void saved(String err) {
-        Snackbar.make(requireView(), err == null ? getString(R.string.market_saved) : "FORBIDDEN".equals(err)
-                ? getString(R.string.market_save_forbidden) : getString(R.string.settings_failed, err), Snackbar.LENGTH_LONG).show();
+        Snackbar.make(requireView(), err == null ? getString(R.string.market_saved)
+                : MarketRepository.FORBIDDEN.equals(err) ? getString(R.string.market_save_forbidden)
+                : MarketRepository.FIXED_PRICES.equals(err) ? getString(R.string.market_fixed_prices) : getString(R.string.settings_failed, err), Snackbar.LENGTH_LONG).show();
     }
 
     /**
@@ -128,7 +129,8 @@ public final class ModelDetailFragment extends BaseFragment {
                                 : k == Market.Chip.MARKET ? R.string.market_chip_market : R.string.market_chip_private),
                         k == Market.Chip.PAUSED ? UiState.Tone.WARN : k == Market.Chip.MARKET ? UiState.Tone.GOOD : UiState.Tone.NEUTRAL,
                         k == Market.Chip.MARKET ? R.drawable.ic_payments : k == Market.Chip.PAUSED ? R.drawable.ic_pause_circle : R.drawable.ic_lock);
-                String price = c.free() ? getString(R.string.market_free) : getString(R.string.market_price_value, Market.amount(l.price))
+                Market.Text cost = c.price(), suggested = c.suggestion();
+                String price = getString(cost.id, cost.args)
                         + (l.perSecond > 0 ? "\n" + getString(R.string.market_price_per_second, Market.amount(l.perSecond)) : "");
                 String fee = Market.percent(st == null ? 0 : st.feePercent);
                 rows.add(getString(R.string.market_row_price), price)
@@ -137,8 +139,7 @@ public final class ModelDetailFragment extends BaseFragment {
                                 ? getString(R.string.market_sold_unverified, Formatters.count(c.today.requests), Formatters.count(c.today.unverified))
                                 : getString(R.string.market_sold, Formatters.count(c.today.requests)) : null)
                         .add(getString(R.string.market_row_earned_today), l.market() || c.today.net > 0 ? getString(R.string.market_earned, Market.amount(c.today.net), fee) : null)
-                        .add(getString(R.string.market_row_suggested), l.suggested > 0 ? getString(R.string.market_suggested_range,
-                                Market.amount(l.suggested), Market.amount(Math.max(0, l.low)), Market.amount(Math.max(0, l.high))) : null);
+                        .add(getString(R.string.market_row_suggested), suggested == null ? null : getString(suggested.id, suggested.args));
                 body = stale != null ? stale : !l.enabled ? getString(R.string.market_paused_body) : l.market() ? null : getString(R.string.market_private_body);
                 Ui.action(market, R.id.action_primary, R.layout.button_tonal, getString(R.string.market_edit), R.drawable.ic_payments,
                         x -> PriceDialog.show(this, id, title, l, st == null ? 0 : st.feePercent));

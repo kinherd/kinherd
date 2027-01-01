@@ -10,11 +10,18 @@ import static org.junit.Assert.assertTrue;
 
 import org.json.JSONObject;
 import org.junit.Test;
+import org.w3c.dom.NodeList;
 
+import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+
+import javax.xml.parsers.DocumentBuilderFactory;
+
+import dev.kinherd.app.R;
 
 public class MarketTest {
     // Shapes of the hub's market API (GET /v1/listings, GET /v1/earnings?days=1).
@@ -271,5 +278,173 @@ public class MarketTest {
         assertEquals(5, new JSONObject(h.sent).length());
         h.node = null;
         assertEquals("not connected to the hub", MarketRepository.put(h, "clip", -1, null, true));
+    }
+
+    // ---- who sets the price: answers recorded from hubs of this and the last version ----
+
+    /** The hub's price table says 10; the owner of the device may ask 1 to 100. */
+    static final String TABLE = "{\"price\":10,\"low\":10,\"high\":10,\"cost\":0,\"energy\":0,\"marketMedian\":null,\"marketListings\":0,\"latencyMs\":0,"
+            + "\"latencySource\":\"\",\"class\":\"\",\"platformMin\":1,\"platformMax\":100,\"explanation\":\"the price list of this hub\"}";
+    /** The same hub, for a model that its table does not name. */
+    static final String NOT_IN_TABLE = TABLE.replace("\"price\":10,\"low\":10,\"high\":10", "\"price\":0,\"low\":0,\"high\":0");
+    /** The last version with the same table: it suggests from the latency and charges the table's price, 10. */
+    static final String OLD = "{\"price\":1,\"low\":1,\"high\":2,\"cost\":0.005017,\"energy\":0.000017,\"marketMedian\":null,\"marketListings\":0,\"latencyMs\":500,"
+            + "\"latencySource\":\"default\",\"class\":\"gpu\",\"platformMin\":1,\"platformMax\":100,\"explanation\":\"500 ms p50 (default) on gpu × 1 → 0.005 compute + "
+            + "0.000017 energy (5 W, €0.25/kWh); clamped to the platform range 1–100 = suggested 1, typical 1–2\"}";
+    /** And while two other devices share the model: its three numbers are equal by chance. */
+    static final String OLD_EQUAL = OLD.replace("\"high\":2", "\"high\":1").replace("\"marketMedian\":null,\"marketListings\":0", "\"marketMedian\":0,\"marketListings\":2")
+            .replace("; clamped", "; market median 0 over 2 listing(s) → (0.005017 + 0) / 2; clamped").replace("typical 1–2", "typical 1–1");
+    /** A hub without credits. */
+    static final String NO_CREDITS = "{\"price\":0.005017,\"low\":0.002508,\"high\":0.010034,\"cost\":0.005017,\"energy\":0.000017,\"marketMedian\":null,"
+            + "\"marketListings\":0,\"latencyMs\":500,\"latencySource\":\"default\",\"class\":\"gpu\",\"platformMin\":0.0001,\"platformMax\":1,\"explanation\":\"500 ms p50 "
+            + "(default) on gpu × 1 → 0.005 compute + 0.000017 energy (5 W, €0.25/kWh) = suggested 0.005017, typical 0.002508–0.010034\"}";
+
+    private static String kept(String price, String visibility) {
+        return "{\"id\":1,\"owner\":2,\"node\":\"tv\",\"model\":\"clip\",\"price\":" + price + ",\"pricePerSecond\":0,\"enabled\":true,\"visibility\":\""
+                + visibility + "\",\"updatedAt\":\"2027-01-01T21:05:14.389Z\"}";
+    }
+
+    /** The card of a device on a hub that answers with this price and suggestion. */
+    private static Market.Card on(String price, String visibility, String suggestion, boolean marketEnabled) {
+        FakeHub h = new FakeHub();
+        h.answers.add(new MarketRepository.Response(200, "{\"feePercent\":15,\"listings\":[{\"node\":\"tv\",\"model\":\"clip\",\"version\":\"1\",\"online\":true,"
+                + "\"class\":\"gpu\",\"listing\":" + kept(price, visibility) + ",\"price\":" + price + ",\"pricePerSecond\":0,\"enabled\":true,\"visibility\":\"" + visibility
+                + "\",\"suggestion\":" + suggestion + "}],\"marketEnabled\":" + marketEnabled + ",\"owner\":2}"));
+        h.answers.add(new MarketRepository.Response(200, "{\"days\":1,\"earnings\":[],\"owner\":2,\"total\":{}}"));
+        Market.State s = MarketRepository.fetch(h, null);
+        return Market.card(s, "clip", s.fetchedAtMs);
+    }
+
+    private static Market.PriceForm form(Market.Card c) { return new Market.PriceForm(c.listing, "CLIP"); }
+
+    /** What the person reads: the string of strings.xml with its values. */
+    private static String read(Market.Text t) throws Exception {
+        if (t == null) return null;
+        String name = null;
+        for (Field f : R.string.class.getFields()) if (f.getInt(null) == t.id) name = f.getName();
+        File here = new File("src/main/res/values/strings.xml");
+        NodeList l = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(here.isFile() ? here : new File("app", here.getPath())).getElementsByTagName("string");
+        for (int i = 0; i < l.getLength(); i++)
+            if (l.item(i).getAttributes().getNamedItem("name").getNodeValue().equals(name))
+                return String.format(l.item(i).getTextContent().replace("\\u00A0", " ").replace("\\'", "'"), t.args);
+        throw new AssertionError("no string " + name);
+    }
+
+    /** Saves what was typed on a hub that answers so: what {@link MarketRepository#put} says, and the price that was sent. */
+    private static String save(Market.Card c, String typed, int code, String answer) throws Exception {
+        FakeHub h = new FakeHub();
+        h.answers.add(new MarketRepository.Response(code, answer));
+        String said = MarketRepository.put(h, "clip", form(c).parse(typed), "market", true);
+        return new JSONObject(h.sent).get("price") + " -> " + said;
+    }
+
+    private static String saved(String price) { return "{\"listings\":[" + kept(price, "market") + "]}"; }
+
+    @Test public void whereOwnersSetPricesTheSuggestedOneCountsUntilTheyDo() throws Exception {
+        Market.Card c = on("0", "market", TABLE, true);
+        assertTrue(c.listing.ownPrice());
+        assertFalse(c.free());
+        assertEquals("10 credits (suggested)", read(c.price()));
+        assertNull(c.suggestion()); // said already
+        Market.PriceForm f = form(c);
+        assertEquals("Price for a small request", read(f.title));
+        assertEquals("Your price", read(f.hint));
+        assertEquals("", f.price);
+        assertEquals("Suggested: 10. Allowed: 1 to 100. Empty: follow the suggested price.", read(f.helper));
+        assertEquals("0 -> null", save(c, "", 200, saved("0")));
+        assertEquals("0 -> null", save(c, " ", 200, saved("0")));
+        assertEquals("4.5 -> null", save(c, "4,5", 200, saved("4.5")));
+        assertEquals("12 -> null", save(c, "12", 200, saved("12")));
+        assertEquals(-1, f.parse("ten"));
+        assertEquals("Write the price as a number, such as 10 or 4.5.", read(f.invalid));
+
+        Market.Card own = on("12", "market", TABLE, true);
+        assertEquals("12 credits", read(own.price()));
+        assertEquals("10 credits", read(own.suggestion()));
+        assertEquals("12", form(own).price);
+        assertEquals("0 -> null", save(own, "", 200, saved("0"))); // back to the suggested price
+
+        // A price per second left from the older mode is not charged, so nobody sees it.
+        Map<String, Market.Listing> m = Market.parseListings("{\"listings\":[{\"node\":\"tv\",\"model\":\"clip\",\"price\":0,\"pricePerSecond\":3,\"suggestion\":" + TABLE + "}]}", "tv");
+        assertEquals(0, m.get("clip").perSecond);
+
+        Market.Card notShared = on("0", "private", TABLE, true);
+        assertTrue(notShared.free());
+        assertEquals("Free", read(notShared.price()));
+        assertEquals("10 credits", read(notShared.suggestion()));
+    }
+
+    @Test public void aRefusedPriceIsExplainedByTheHub() throws Exception {
+        String why = "price: 1 to 100 credits for a small request of clip-l14-336, with at most two digits that count, such as 12 or 4.5 (suggested: 10)";
+        String answer = "{\"error\":{\"code\":\"bad_request\",\"message\":\"listings[0]: " + why + "\"}}";
+        Market.Card c = on("0", "market", TABLE, true);
+        assertEquals("101 -> " + why, save(c, "101", 400, answer));
+        assertEquals("7.31 -> " + why, save(c, "7,31", 400, answer));
+        assertEquals("12 -> HTTP 400: ", save(c, "12", 400, "{}"));
+        assertEquals("12 -> HTTP 503: try again", save(c, "12", 503, "{\"error\":{\"message\":\"try again\"}}"));
+    }
+
+    /** Limits that are newer than the price: the nearest allowed price is charged, and the card names that one. */
+    @Test public void aPriceOutsideNewLimitsShowsWhatIsCharged() throws Exception {
+        Market.Card c = on("60", "market", TABLE.replace("\"platformMax\":100", "\"platformMax\":50"), true);
+        assertEquals("50 credits", read(c.price()));
+        assertEquals("60", form(c).price);
+        assertEquals("4 credits", read(on("2", "market", TABLE.replace("\"platformMin\":1,", "\"platformMin\":4,"), true).price()));
+    }
+
+    @Test public void aModelTheTableDoesNotNameHasNoSuggestion() throws Exception {
+        Market.Card c = on("0", "private", NOT_IN_TABLE, true);
+        assertFalse(c.listing.ownPrice());
+        assertEquals("Free", read(c.price()));
+        assertNull(c.suggestion());
+        assertNull(form(c).helper);
+        String why = "clip has no price in this hub's price table; it can only be shared for credits once it has one";
+        assertEquals("0 -> " + why, save(c, "0", 400, "{\"error\":{\"code\":\"bad_request\",\"message\":\"listings[0]: " + why + "\"}}"));
+    }
+
+    @Test public void anOlderHubWithAPriceTableSetsThePriceItself() throws Exception {
+        for (String suggestion : List.of(OLD, OLD_EQUAL)) {
+            Market.Card c = on("0", "market", suggestion, true);
+            assertFalse(c.listing.ownPrice());
+            assertFalse(c.free());
+            assertEquals("Price set by the hub", read(c.price()));
+            assertNull(c.suggestion()); // 1 is not what this hub charges
+            Market.PriceForm f = form(c);
+            assertEquals("Price for CLIP", read(f.title));
+            assertEquals("Price per request", read(f.hint));
+            assertEquals("0", f.price);
+            assertEquals("Hub suggests 1 (typical 1–" + (suggestion.equals(OLD) ? "2)" : "1)"), read(f.helper));
+            assertEquals(-1, f.parse(""));
+            assertEquals("Enter an amount like 0.0025 (up to 6 decimals)", read(f.invalid));
+            assertEquals("0 -> null", save(c, f.price, 200, saved("0")));
+            assertEquals("12 -> " + MarketRepository.FIXED_PRICES, save(c, "12", 200, saved("0")));
+            assertEquals("Free", read(on("0", "private", suggestion, true).price()));
+        }
+        assertEquals("This hub has fixed prices.", read(new Market.Text(R.string.market_fixed_prices)));
+    }
+
+    /** The older mode without a price table: the price per request and per second, as before. */
+    @Test public void anOlderHubWithoutAPriceTableKeepsItsTexts() throws Exception {
+        Market.Card c = Market.card(ok(1), "clip", 1);
+        assertEquals("0.0025 credits per request", read(c.price()));
+        assertEquals(10_000, c.listing.perSecond);
+        assertEquals("0.000132 credits (typical 0.0001–0.000264)", read(c.suggestion()));
+        assertEquals("0.0025", form(c).price);
+        assertEquals("Hub suggests 0.000132 (typical 0.0001–0.000264)", read(form(c).helper));
+        assertEquals("0.003 -> null", save(c, "0,003", 200, saved("0.003")));
+    }
+
+    @Test public void aHubWithoutCreditsHasNoPrice() throws Exception {
+        for (String visibility : List.of("private", "market")) {
+            Market.Card c = on("0", visibility, NO_CREDITS, false);
+            assertEquals(Market.Card.Kind.SWITCH, c.kind); // on / off, and no dialog
+            assertTrue(c.free());
+            assertEquals("Free", read(c.price()));
+            assertFalse(c.listing.ownPrice());
+        }
+        FakeHub h = new FakeHub();
+        h.answers.add(new MarketRepository.Response(200, saved("0.5")));
+        assertNull(MarketRepository.put(h, "clip", -1, null, false)); // the switch sends no price and compares none
+        assertFalse(new JSONObject(h.sent).has("price"));
     }
 }

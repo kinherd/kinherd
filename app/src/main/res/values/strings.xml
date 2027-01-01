@@ -394,6 +394,8 @@
     <string name="market_amount">%1$s\u00A0credits</string>
     <string name="market_price_value">%1$s\u00A0credits per request</string>
     <string name="market_price_per_second">+ %1$s\u00A0credits per second</string>
+    <string name="market_price_suggested">%1$s\u00A0credits (suggested)</string>
+    <string name="market_price_by_hub">Price set by the hub</string>
     <string name="market_free">Free</string>
     <string name="market_row_price">Price</string>
     <string name="market_row_visibility">Who can use it</string>
@@ -427,12 +429,18 @@
     <string name="market_edit_price_hint">Price per request</string>
     <string name="market_edit_suggested">Hub suggests %1$s (typical %2$s–%3$s)</string>
     <string name="market_edit_invalid">Enter an amount like 0.0025 (up to 6 decimals)</string>
+    <!-- The same dialog on a hub where the owner of a device sets its price -->
+    <string name="market_own_title">Price for a small request</string>
+    <string name="market_own_hint">Your price</string>
+    <string name="market_own_helper">Suggested: %1$s. Allowed: %2$s to %3$s. Empty: follow the suggested price.</string>
+    <string name="market_own_invalid">Write the price as a number, such as 10 or 4.5.</string>
     <string name="market_edit_on_market">On the marketplace</string>
     <string name="market_edit_on_market_body">Other owners\' apps may use this model and pay for it in credits. Your own apps never pay.</string>
     <string name="market_edit_enabled">Listing enabled</string>
     <string name="market_edit_enabled_body">Off pauses this model on this device for everyone.</string>
     <string name="market_edit_fee">The hub keeps a %1$s fee of every sale.</string>
     <string name="market_saved">Saved</string>
+    <string name="market_fixed_prices">This hub has fixed prices.</string>
     <string name="market_save_forbidden">Your hub doesn\'t let this device change this. Use the hub dashboard instead.</string>
     <string name="model_error_title">Couldn\'t load this model</string>
 

@@ -133,15 +133,17 @@ public final class MarketRepository extends LiveData<Market.State> {
     /**
      * {@code PUT /v1/listings} for this node × {@code model} (the node's own key may change its listings), then a
      * refresh. Only what is given changes: a price of -1 and null leave the rest as it is. {@code done} gets null on
-     * success, else the hub's reason; it runs on the worker thread.
+     * success, {@link #FORBIDDEN}, {@link #FIXED_PRICES} (saved, without the price) or the hub's reason; it runs on the worker thread.
      */
     public void update(String model, long priceMicro, String visibility, Boolean enabled, Consumer<String> done) {
         worker.post(() -> {
             String err = fixed != null ? null : put(hub, model, priceMicro, visibility, enabled); // preview: pretend
             done.accept(err);
-            if (err == null && fixed == null) tick();
+            if ((err == null || FIXED_PRICES.equals(err)) && fixed == null) tick();
         });
     }
+
+    static final String FORBIDDEN = "FORBIDDEN", FIXED_PRICES = "FIXED_PRICES";
 
     static String put(Hub h, String model, long priceMicro, String visibility, Boolean enabled) {
         if (h == null || h.base() == null || h.node() == null) return "not connected to the hub";
@@ -151,7 +153,11 @@ public final class MarketRepository extends LiveData<Market.State> {
             if (visibility != null) b.put("visibility", visibility);
             if (enabled != null) b.put("enabled", enabled.booleanValue());
             Response r = h.put("/v1/listings", b.toString());
-            return r.code == 200 ? null : r.code == 401 || r.code == 403 ? "FORBIDDEN" : "HTTP " + r.code + ": " + error(r);
+            if (r.code == 200) return priceMicro >= 0 && Market.storedPrice(r.body, priceMicro) != priceMicro ? FIXED_PRICES : null;
+            if (r.code == 401 || r.code == 403) return FORBIDDEN;
+            String why = error(r);
+            // A refusal is the hub's own sentence, without the place in the list that was sent.
+            return r.code == 400 && !why.isEmpty() ? why.replaceFirst("^listings\\[0]: ", "") : "HTTP " + r.code + ": " + why;
         } catch (IOException | JSONException e) {
             return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
         }

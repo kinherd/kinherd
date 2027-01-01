@@ -59,7 +59,7 @@ async function sha256Hex(buf: Uint8Array): Promise<string> {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** Load runtime + model + labels, verify the model's SHA-256 (like the gateway does) and warm up. */
+/** Load runtime + model + labels, verify the model's SHA-256 (like a node does) and warm up. */
 export async function loadClassifier(onProgress: (p: LoadProgress) => void = () => {}): Promise<{ backend: string; p50ms: number }> {
   if (session && labels) return { backend: backendName, p50ms: median(warmMs) };
   const total = __ORT_BYTES__ + meta.sizeBytes;

@@ -14,8 +14,9 @@ const oneLine = (s: string) => s.replace(/^\s*[-*>]\s+/gm, '').replace(/\*\*/g, 
 
 // The pages about the software (the changelog is history, the legal notices are separate).
 const pages = [
-  ...readdirSync('src/pages').filter((f) => f.endsWith('.astro') && !['changelog.astro', 'download.astro', 'sandbox.astro'].includes(f)).map((f) => `src/pages/${f}`),
+  ...readdirSync('src/pages').filter((f) => f.endsWith('.astro') && f !== 'changelog.astro').map((f) => `src/pages/${f}`),
   'src/pages/security/release-keys.astro',
+  'src/pages/registry/index.astro',
   'src/components/ArchitectureDiagram.astro',
   'src/lib/facts.ts',
 ].map((p) => [p, readFileSync(p, 'utf8')] as const);

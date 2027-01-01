@@ -41,7 +41,7 @@ ${note ? `<p class="mt-2 max-w-md text-xs leading-relaxed text-muted">${r.tweaks
 <td ${td} text-muted max-lg:hidden">${esc(r.soc) || '–'}</td>
 <td ${td} max-sm:order-2 max-sm:text-right">
 <div class="font-medium">${r.accelerator}</div>
-<div class="mt-0.5 font-mono text-xs break-all text-muted">${esc(r.backend) || 'n/a'}</div>
+<div class="mt-0.5 font-mono text-xs break-words text-muted">${esc(r.backend).replace(':', ':<wbr>') || 'n/a'}</div>
 </td>
 <td ${td} max-sm:order-1">
 <span class="inline-flex items-center gap-1.5 rounded px-2 py-0.5 text-xs font-medium whitespace-nowrap ${colours}"><span aria-hidden="true">${icon}</span>${STATUS_LABEL[r.status]}</span>

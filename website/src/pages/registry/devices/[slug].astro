@@ -11,6 +11,7 @@ export function getStaticPaths() {
 }
 const { device } = Astro.props as { device: Device };
 const rows = sortRows(toRows(snapshot).filter((r) => r.device === device.name), 'status');
+const count = rows.length === 1 ? '1 result' : `${rows.length} results`;
 const specs: [string, string][] = [
   ['Manufacturer', device.manufacturer],
   ['SoC', device.soc],
@@ -22,7 +23,7 @@ const specs: [string, string][] = [
 
 <BaseLayout
   title={`${device.name}: AI model compatibility`}
-  description={`Which AI models run on the ${device.name} (${device.soc}), on which accelerator and how fast. ${rows.length} measured results.`}
+  description={`Which AI models run on the ${device.name} (${device.soc}), on which accelerator and how fast. ${count}.`}
   ogImage="registry"
 >
   <PageHeader
@@ -35,7 +36,7 @@ const specs: [string, string][] = [
     </dl>
   </PageHeader>
   <section aria-labelledby="dev-results" class="container-page py-12 sm:py-14">
-    <h2 id="dev-results" class="text-2xl font-semibold tracking-tight">{rows.length} results</h2>
+    <h2 id="dev-results" class="text-2xl font-semibold tracking-tight">{count}</h2>
     <div class="mt-6"><ResultList rows={rows} show="model" /></div>
     <p class="mt-6 text-sm text-muted"><a class="link" href={`/registry/?device=${encodeURIComponent(device.name)}`}>Show in the table of all results</a></p>
   </section>

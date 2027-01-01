@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -216,7 +215,7 @@ case "$1 $2" in
 "shell mkdir") echo "$@" >> "` + dir + `/log.txt" ;;
 "shell am") echo "$@" >> "` + dir + `/log.txt"; case "$*" in *"--es pair"*) echo "$@" > "` + dir + `/am.txt" ;; esac
   # With a redeemer waiting (redeemOnAm): tell it the payload is in place, then wait until it has redeemed.
-  case "$*" in *"am start"*) if [ -p "` + dir + `/req.fifo" ]; then echo go > "` + dir + `/req.fifo"; cat "` + dir + `/ack.fifo" > /dev/null; fi ;; esac ;;
+  case "$*" in *"am start"*) if [ -p "` + dir + `/req.fifo" ]; then echo go > "` + dir + `/req.fifo"; read x < "` + dir + `/ack.fifo"; fi ;; esac ;;
 push*) echo "$@" >> "` + dir + `/log.txt"; cp "$2" "` + dir + `/am.txt" ;;
 esac
 `
@@ -230,32 +229,32 @@ esac
 // redeemOnAm plays the app for the fake adb. The stand-in's "am start" tells it through req.fifo that the pairing
 // payload is in place and then waits on ack.fifo; so the code is redeemed before device add asks the hub about it,
 // however slow the machine is (no polling for a file, no wall-clock window). before delays the redeem, to force a
-// slow app. The returned channel closes when the redeem is done.
+// slow app. The returned channel closes when the redeem is done. Both pipes are open here, for reading and writing,
+// before the command starts: an open that waits for its other end can miss one that opens, writes and closes at once.
 func redeemOnAm(t *testing.T, dir, hub, device string, before time.Duration) <-chan struct{} {
 	t.Helper()
-	for _, f := range []string{"req.fifo", "ack.fifo"} {
-		_ = os.Remove(filepath.Join(dir, f))
-		if out, err := exec.Command("mkfifo", filepath.Join(dir, f)).CombinedOutput(); err != nil {
+	pipe := func(name string) *os.File {
+		p := filepath.Join(dir, name)
+		_ = os.Remove(p)
+		if out, err := exec.Command("mkfifo", p).CombinedOutput(); err != nil {
 			t.Fatalf("mkfifo: %v %s", err, out)
 		}
+		f, err := os.OpenFile(p, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.Close() })
+		return f
 	}
+	req, ack := pipe("req.fifo"), pipe("ack.fifo")
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		req, err := os.Open(filepath.Join(dir, "req.fifo")) // blocks until the stand-in's "am start" writes
-		if err != nil {
+		if _, err := req.Read(make([]byte, 8)); err != nil { // waits until the stand-in's "am start" writes
 			t.Errorf("req.fifo: %v", err)
 			return
 		}
-		_, _ = io.ReadAll(req)
-		_ = req.Close()
-		// Whatever happens below, release the stand-in.
-		defer func() {
-			ack, err := os.OpenFile(filepath.Join(dir, "ack.fifo"), os.O_WRONLY, 0)
-			if err == nil {
-				_ = ack.Close()
-			}
-		}()
+		defer func() { _, _ = ack.WriteString("done\n") }() // whatever happens below, release the stand-in
 		b, err := os.ReadFile(filepath.Join(dir, "am.txt"))
 		if err != nil {
 			t.Errorf("am.txt: %v", err)

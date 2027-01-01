@@ -8,10 +8,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"kinherd.dev/hub/node-linux/internal/config"
+	"kinherd.dev/hub/node-linux/internal/guest"
 	"kinherd.dev/hub/node-linux/internal/hub"
 	"kinherd.dev/hub/node-linux/internal/llm"
+	"kinherd.dev/hub/node-linux/internal/node"
 	"kinherd.dev/hub/node-linux/internal/setup"
 )
 
@@ -169,6 +172,33 @@ func TestUpWarnsAboutMemory(t *testing.T) {
 	var err error
 	out := captureStdout(t, func() { err = cmdUp([]string{"--yes", "--no-service", "--no-wait"}) })
 	if err != nil || !strings.Contains(out, "warning: the 2 configured chat models need about") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+// A node that runs since before a chat model came into config.json never loads it: `up` says so and does not wait.
+func TestUpAsksForARestart(t *testing.T) {
+	p := pairedHome(t)
+	s := config.Defaults()
+	s.LLM = []llm.Config{{ID: "old", Model: "/m/old.gguf"}, {ID: "new", Model: "/m/new.gguf"}}
+	if err := config.SaveSettings(p, s); err != nil {
+		t.Fatal(err)
+	}
+	st := node.Status{PID: os.Getppid(), Version: Version, StartedAt: time.Now().Add(-time.Hour), UpdatedAt: time.Now(), Link: hub.LinkStatus{State: hub.StateConnected},
+		Policy: guest.Decision{Serving: true, Reason: "serving"}, LLM: []llm.Status{{ID: "old", State: llm.StateLoaded}}}
+	up := func() (string, error) {
+		if err := config.WriteJSON(filepath.Join(p.State, "status.json"), st); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		out := captureStdout(t, func() { err = cmdUp([]string{"--yes", "--no-service", "--timeout", "1s"}) })
+		return out, err
+	}
+	if out, err := up(); err != nil || !strings.Contains(out, "does not know new yet") || strings.Contains(out, "waiting for") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	st.LLM = append(st.LLM, llm.Status{ID: "new", State: llm.StateLoaded}) // after the restart
+	if out, err := up(); err != nil || strings.Contains(out, "does not know") || !strings.Contains(out, "Serving: new (chat), old (chat)") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }

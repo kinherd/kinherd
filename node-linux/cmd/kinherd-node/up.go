@@ -127,11 +127,14 @@ func cmdUp(args []string) error {
 	if !*noService {
 		if err := serviceAvailable(); err != nil {
 			fmt.Printf("%v: the node is not started as a service. Run it yourself: kinherd-node run\n", err)
-			if _, running := readStatus(p); running && len(added) > 0 {
-				fmt.Println("A node is running by hand: restart it so it loads the new chat models.")
-			}
 		} else if started, err = installService(false, len(added) > 0 || stale); err != nil {
 			return err
+		}
+	}
+	if st, running := readStatus(p); running && !started && !stale { // a stale one starts itself again
+		if ids := setup.NotConfigured(st, want); len(ids) > 0 {
+			fmt.Printf("The running node does not know %s yet, it reads config.json when it starts. Restart it: Ctrl-C and `kinherd-node run` again, or `kinherd-node install --restart` for the service.\n", strings.Join(ids, ", "))
+			return nil
 		}
 	}
 	if *noWait {

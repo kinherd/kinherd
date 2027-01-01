@@ -28,7 +28,9 @@ func TestMain(m *testing.M) {
 	testEnv = []string{"AIGW_FAKE_LLAMA=1"}                                         // the node passes llama-server only its allowlist
 	mappedFiles = func(context.Context, int) ([]mapping, error) { return nil, nil } // the fake maps nothing of llama.cpp's; mapped_unix_test.go runs the real one
 	if len(os.Args) > 1 && os.Args[1] == "llm-exec" {                               // the start helper, as `kinherd-node llm-exec`
-		taken := make(chan bool) // another goroutine takes this thread now, unless the helper holds it
+		// leave the first thread, which alone has the parent-death signal that bwrap or the node set: the helper has to
+		// set it again, as after a change of the AppArmor profile
+		taken := make(chan bool)
 		go func() { runtime.LockOSThread(); taken <- true; select {} }()
 		<-taken
 		ExecMain(os.Args[2:])
@@ -47,7 +49,7 @@ func TestMain(m *testing.M) {
 	accounts = func() (*accountDB, error) { return &accountDB{}, nil }
 	privateExe()
 	if d := os.Getenv("AIGW_TEST_NODE"); d != "" {
-		nodeMain(d)
+		nodeMain(d, os.Args[1])
 		return
 	}
 	code := m.Run()

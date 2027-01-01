@@ -263,7 +263,7 @@ func TestBwrapArgv(t *testing.T) {
 	}
 	p.NoUserns, p.Seccomp, p.Helper = true, true, "/h/kinherd-node"
 	a = strings.Join(bwrapArgv(p), " ")
-	if !strings.Contains(a, "--disable-userns --assert-userns-disabled --seccomp 3") || !strings.HasSuffix(a, "-- /h/kinherd-node llm-exec -- /opt/l/bin/llama-server --model /data/m/a.gguf --host /st/run/llama.sock") {
+	if !strings.Contains(a, "--disable-userns --assert-userns-disabled --seccomp 3") || !strings.HasSuffix(a, "-- /h/kinherd-node llm-exec --die-with-parent -- /opt/l/bin/llama-server --model /data/m/a.gguf --host /st/run/llama.sock") {
 		t.Errorf("hardened: %s", a)
 	}
 	if active, missing := bwrapStatus(p, true); !slices.Contains(active, "system call filter: the node's, via bwrap --seccomp (set)") ||
@@ -844,12 +844,19 @@ func TestSandboxContainsChild(t *testing.T) {
 	}
 }
 
-// nodeMain is the node that TestSandboxEndsWithTheNode kills: it prints llama-server's pid once the model in d is
-// loaded, and waits.
-func nodeMain(d string) {
+// nodeMain is the node that TestSandboxEndsWithTheNode kills: it goes without what machine says, prints llama-server's
+// pid once the model in d is loaded, and waits.
+func nodeMain(d, machine string) {
 	testEnv = []string{"AIGW_SANDBOX_PROBE=1"} // the fake llama-server would end by itself
 	exe, _ := os.Executable()
-	s := New(Config{ID: "ends", Model: filepath.Join(d, "m.gguf"), Binary: exe}, quiet())
+	c := Config{ID: "ends", Model: filepath.Join(d, "m.gguf"), Binary: exe}
+	if strings.Contains(machine, "no sandbox") {
+		c.Sandbox = SandboxOff
+	}
+	if strings.Contains(machine, "no user manager") {
+		userManager = func(context.Context) (*manager, error) { return nil, errors.New("none here") }
+	}
+	s := New(c, quiet())
 	s.PinFile, s.LoadPoll = filepath.Join(d, "state", PinFileName), 10*time.Millisecond
 	s.SetActive(true)
 	go s.Run(context.Background())
@@ -857,40 +864,45 @@ func nodeMain(d string) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	st := s.Status()
-	fmt.Fprintf(os.Stderr, "%s, sandbox %+v, %s\n", st.State, st.Sandbox, st.Error)
+	profile, _ := os.ReadFile(fmt.Sprintf("/proc/%d/attr/current", st.EnginePID))
+	fmt.Fprintf(os.Stderr, "%s: %s, sandbox %+v, AppArmor or SELinux %q, %s\n", machine, st.State, st.Sandbox, profile, st.Error)
 	fmt.Println(st.EnginePID)
 	time.Sleep(time.Minute)
 }
 
-// A node that is killed leaves no llama-server behind, whatever sandbox it runs in.
+// A node that is killed leaves no llama-server behind, with and without a sandbox and a user manager.
 func TestSandboxEndsWithTheNode(t *testing.T) {
 	if sandboxGOOS != "linux" {
 		t.Skip("Linux: macOS has no parent-death signal")
 	}
-	d := tempDir(t)
-	writeFile(t, filepath.Join(d, "m.gguf"), "weights")
-	exe, _ := os.Executable()
-	node := exec.Command(exe)
-	node.Env, node.Stderr = append(os.Environ(), "AIGW_TEST_NODE="+d), os.Stderr
-	out, err := node.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := node.Start(); err != nil {
-		t.Fatal(err)
-	}
-	pid := 0
-	_, err = fmt.Fscan(out, &pid)
-	_ = node.Process.Kill()
-	_ = node.Wait()
-	if err != nil || pid <= 0 {
-		t.Fatalf("llama-server did not start: pid %d, %v", pid, err)
-	}
-	for end := time.Now().Add(12 * time.Second); runsExecutable(pid, exe); time.Sleep(50 * time.Millisecond) { // systemd kills it after 10 s
-		if time.Now().After(end) {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-			t.Fatal("llama-server outlived the node")
-		}
+	for _, machine := range []string{"as it is", "no user manager", "no sandbox", "no sandbox, no user manager"} {
+		t.Run(machine, func(t *testing.T) {
+			d := tempDir(t)
+			writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+			exe, _ := os.Executable()
+			node := exec.Command(exe, machine)
+			node.Env, node.Stderr = append(os.Environ(), "AIGW_TEST_NODE="+d), os.Stderr
+			out, err := node.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := node.Start(); err != nil {
+				t.Fatal(err)
+			}
+			pid := 0
+			_, err = fmt.Fscan(out, &pid)
+			_ = node.Process.Kill()
+			_ = node.Wait()
+			if err != nil || pid <= 0 {
+				t.Fatalf("llama-server did not start: pid %d, %v", pid, err)
+			}
+			for end := time.Now().Add(12 * time.Second); runsExecutable(pid, exe); time.Sleep(50 * time.Millisecond) { // systemd kills it after 10 s
+				if time.Now().After(end) {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+					t.Fatal("llama-server outlived the node")
+				}
+			}
+		})
 	}
 }
 
@@ -979,6 +991,7 @@ func TestSandboxOldSystemd(t *testing.T) {
 		return &manager{run: "/usr/bin/systemd-run", ctl: "/usr/bin/systemctl", version: 255}, nil
 	}
 	p := testPlan()
+	p.Helper = "/h/kinherd-node"
 	sb, err := New(Config{ID: "m"}, quiet()).sandbox(context.Background(), p, nil, tempDir(t))
 	if err != nil || sb.status.Kind != KindNone || !slices.ContainsFunc(sb.status.Missing, func(m string) bool { return strings.Contains(m, "255 is older than 257") }) {
 		t.Fatalf("%+v %v", sb, err)
@@ -986,6 +999,9 @@ func TestSandboxOldSystemd(t *testing.T) {
 	// still in a scope of its own, for the memory cap
 	if sb.argv[0] != "/usr/bin/systemd-run" || !slices.Contains(sb.argv, "--scope") || !slices.Contains(sb.argv, "--property=MemoryMax=6144M") {
 		t.Errorf("not in a scope: %v", sb.argv)
+	}
+	if !strings.Contains(strings.Join(sb.argv, " "), " /h/kinherd-node llm-exec --die-with-parent -- /opt/l/bin/llama-server ") {
+		t.Errorf("does not end with the node: %v", sb.argv)
 	}
 	if _, err := New(Config{ID: "m", Sandbox: SandboxRequire}, quiet()).sandbox(context.Background(), p, nil, tempDir(t)); !isRefused(err) {
 		t.Fatalf("require with systemd 255 and no bwrap: %v", err)

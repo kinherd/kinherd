@@ -82,7 +82,7 @@ func trustedTool(p string) bool {
 // host network), it returns a *RefusedError; with "auto" it returns KindNone and says why in Missing.
 func (s *Server) sandbox(ctx context.Context, p sandboxPlan, env []string, base string) (*sandboxed, error) {
 	mode := s.sandboxMode()
-	none := &sandboxed{status: SandboxStatus{Mode: mode, Kind: KindNone, Socket: p.Socket != ""}, argv: engineArgv(p),
+	none := &sandboxed{status: SandboxStatus{Mode: mode, Kind: KindNone, Socket: p.Socket != ""}, argv: engineArgv(p, dieWithParent),
 		bin: p.Bin, plan: p, clean: func() {}}
 	if mode == SandboxOff {
 		none.status.Missing = []string{"sandbox off (config.json)"}

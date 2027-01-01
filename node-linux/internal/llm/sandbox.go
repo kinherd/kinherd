@@ -133,7 +133,7 @@ type sandboxPlan struct {
 	RootLinks [][2]string
 	Devices   []string // GPU device nodes to keep (Linux), those that exist
 	// Helper is the node's start helper (`kinherd-node llm-exec`, Linux): llama-server runs through it, so it gets
-	// the OOM score and the Landlock exec allow-list. "" runs llama-server directly.
+	// the OOM score, the parent-death signal and the Landlock exec allow-list. "" runs llama-server directly.
 	Helper string
 	// Seccomp: bwrap gets the node's system call filter on file descriptor 3; NoUserns: bwrap 0.8+ forbids new
 	// user namespaces inside (--disable-userns).
@@ -148,12 +148,17 @@ const (
 	LandlockNo  = "kinherd-llm-exec: no landlock: "
 )
 
-// engineArgv is llama-server's command line, through the start helper when there is one.
-func engineArgv(p sandboxPlan) []string {
+// dieWithParent asks the start helper to have the kernel kill llama-server when its parent dies: the node or bwrap.
+// Not for a systemd service, where the process that starts it ends at once.
+const dieWithParent = "--die-with-parent"
+
+// engineArgv is llama-server's command line, through the start helper (with these options) when there is one.
+func engineArgv(p sandboxPlan, helper ...string) []string {
+	var a []string
 	if p.Helper != "" {
-		return append([]string{p.Helper, "llm-exec", "--", p.Bin}, p.Args...)
+		a = append(append([]string{p.Helper, "llm-exec"}, helper...), "--")
 	}
-	return append([]string{p.Bin}, p.Args...)
+	return append(append(a, p.Bin), p.Args...)
 }
 
 // dedicatedDir reports whether dir holds nothing but llama.cpp's files (its programs, libraries, plugins,
@@ -611,7 +616,7 @@ func bwrapArgv(p sandboxPlan) []string {
 		a = append(a, "--remount-ro", "/usr/local")
 	}
 	a = append(a, "--remount-ro", "/tmp", "--remount-ro", "/", "--chdir", p.Dir, "--cap-drop", "ALL", "--")
-	return append(a, engineArgv(p)...)
+	return append(a, engineArgv(p, dieWithParent)...)
 }
 
 // bwrapStatus describes bwrapArgv's protections before the check of the running process.

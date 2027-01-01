@@ -91,10 +91,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: # the two sandboxes that Linux nodes use: a transient service needs systemd 257
-          - { os: ubuntu-26.04, sandbox: systemd }
-          - { os: ubuntu-24.04, sandbox: bwrap }
-    name: service (${{ matrix.sandbox }})
+        include: # the sandboxes that Linux nodes get: a transient service needs systemd 257 and free user namespaces
+          - { name: systemd, os: ubuntu-26.04, sandbox: systemd, restrict: 0 }
+          - { name: "bwrap, AppArmor", os: ubuntu-26.04, sandbox: bwrap, restrict: 1 } # as Ubuntu comes
+          - { name: bwrap, os: ubuntu-24.04, sandbox: bwrap, restrict: 0 }
+    name: service (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     defaults:
@@ -114,7 +115,7 @@ jobs:
           sudo loginctl enable-linger "$USER"
           dir=/run/user/$(id -u)
           printf '%s\n' "XDG_RUNTIME_DIR=$dir" "DBUS_SESSION_BUS_ADDRESS=unix:path=$dir/bus" >>"$GITHUB_ENV"
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=${{ matrix.restrict }}
       - if: matrix.sandbox == 'bwrap'
         run: sudo apt-get update -q && sudo apt-get install -qy bubblewrap
       - name: The sandbox, as the node starts it

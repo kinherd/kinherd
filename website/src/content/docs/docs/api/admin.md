@@ -40,5 +40,5 @@ curl -H "Authorization: Bearer $ADMIN" \
 | `name` | `[A-Za-z0-9._-]{1,64}`, unique among active keys; shown in audit and usage; a node key's name is the node's name |
 | `kind` | `client` or `node` |
 | `scopes` | model globs (`*`, `clip-*`, `openai/*`); `nodes:read` also shows full node details |
-| `ratePerMinute` | sliding one-minute window; 0 = the default (120) |
-| `dailyQuota` | requests per UTC day; 0 = unlimited |
+| `ratePerMinute` | sliding one-minute window; 0 = the account's own limit for a key of an account, else the default (120) |
+| `dailyQuota` | requests per UTC day; 0 = no limit of the key's own (an account's limit still counts) |

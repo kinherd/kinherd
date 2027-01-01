@@ -228,6 +228,32 @@ func TestEventWebhookPausesWhenTheOutcomeIsNotStored(t *testing.T) {
 	}
 }
 
+// A quota.reached that could not be stored (a full disk) is recorded at the next refusal, once.
+func TestQuotaReachedIsTriedAgainAfterAFailedWrite(t *testing.T) {
+	e := newEnv(t, nil)
+	exec := func(q string) {
+		t.Helper()
+		if _, err := e.st.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refuse := func() {
+		e.srv.quotaReached(2, quotaData{Cap: "monthlyBytes", Scope: "account", ID: 2, Limit: 1}, "2026-11")
+	}
+	exec(`CREATE TRIGGER full BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	refuse()
+	if evs := outbox(t, e.st); len(evs) != 0 {
+		t.Fatalf("recorded on a full disk: %+v", evs)
+	}
+	exec(`DROP TRIGGER full`)
+	for range 5 {
+		refuse()
+	}
+	if evs := outbox(t, e.st); len(evs) != 1 || evs[0].Type != EventQuotaReached {
+		t.Fatalf("%d events after the disk had room again, want 1", len(evs))
+	}
+}
+
 // logCount counts the log lines that contain text.
 type logCount struct {
 	text string

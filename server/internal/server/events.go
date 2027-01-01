@@ -120,20 +120,21 @@ func newEventer(s *Server) *eventer {
 	return e
 }
 
-// emit records an event and wakes the deliverer. A failure to record is logged, never returned: the action that
-// caused the event has already happened.
-func (s *Server) emit(id, typ string, owner int64, data any) {
+// emit records an event and wakes the deliverer. It reports whether the event is in the outbox. A failure is logged and
+// stops nothing: the action that caused the event has already happened.
+func (s *Server) emit(id, typ string, owner int64, data any) bool {
 	if s.events == nil {
-		return
+		return false
 	}
 	if id == "" {
 		id = store.RandomEventID()
 	}
 	if _, err := s.st.AddEvent(id, typ, owner, s.events.now(), data); err != nil {
 		slog.Error("recording an event failed", "type", typ, "owner", owner, "err", err)
-		return
+		return false
 	}
 	s.events.nudge()
+	return true
 }
 
 func (e *eventer) nudge() {
@@ -366,7 +367,8 @@ func (s *Server) nodePaired(id int64) {
 	}
 }
 
-// quotaReached emits quota.reached once per cap and window: the id derives from them.
+// quotaReached emits quota.reached once per cap and window: the id derives from them. When it could not be stored, the
+// next refusal tries again.
 func (s *Server) quotaReached(owner int64, q quotaData, window string) {
 	if s.events == nil {
 		return
@@ -383,7 +385,11 @@ func (s *Server) quotaReached(owner int64, q quotaData, window string) {
 	}
 	e.seen[id] = true
 	e.mu.Unlock()
-	s.emit(id, EventQuotaReached, owner, q)
+	if !s.emit(id, EventQuotaReached, owner, q) {
+		e.mu.Lock()
+		delete(e.seen, id)
+		e.mu.Unlock()
+	}
 }
 
 // capReached is quota.reached for a request refused by a daily quota, the account's monthly relayed-bytes cap or

@@ -130,12 +130,14 @@ func Open(path, jsonlPath string) (*Store, error) {
 	// _txlock=immediate: transactions take the write lock at BEGIN (waiting up to busy_timeout). A deferred
 	// transaction that reads and then writes fails at once with SQLITE_BUSY when another connection wrote in
 	// between (WAL snapshot upgrade), which dropped ledger settlements of direct uses under load.
-	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
+	// journal_size_limit: after a large write or a backup the WAL file shrinks back to 64 MB at the next checkpoint.
+	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=journal_size_limit(67108864)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("store: %w", err)
 	}
 	db.SetMaxOpenConns(8)
+	db.SetMaxIdleConns(8) // a new connection sets its pragmas and reads the schema: keep them (Go's default is 2)
 	if _, err := db.Exec(schema + waitlistSchema + recipeSchema + pairingSchema + approvalSchema + ticketSchema + ownerSchema + listingSchema + marketSchema + teamSchema + budgetSchema + probeSchema + trustSchema + revocationSchema + accountSchema + groupSchema + provisionSchema + registryModSchema + eventsSchema + exportSchema + creditsSchema + creditPricesSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: schema: %w", err)

@@ -155,10 +155,14 @@ func scanOutbox(rows *sql.Rows) ([]OutboxEvent, error) {
 	return out, rows.Err()
 }
 
-// DueEvents returns up to limit undelivered events whose next attempt is due at now, oldest first.
+// dueEvents is in the order of the index on waiting events, so the delivered ones are not read at all.
+const dueEvents = `SELECT ` + outboxCols + ` FROM events WHERE delivered_at IS NULL AND failed_at IS NULL AND next_at<=?
+	ORDER BY next_at, seq LIMIT ?`
+
+// DueEvents returns up to limit undelivered events whose next attempt is due at now: new ones first, in the order
+// they were recorded, then retries by the time they fell due.
 func (s *Store) DueEvents(now time.Time, limit int) ([]OutboxEvent, error) {
-	rows, err := s.db.Query(`SELECT `+outboxCols+` FROM events WHERE delivered_at IS NULL AND failed_at IS NULL AND next_at<=?
-		ORDER BY seq LIMIT ?`, now.UnixMilli(), limit)
+	rows, err := s.db.Query(dueEvents, now.UnixMilli(), limit)
 	if err != nil {
 		return nil, err
 	}

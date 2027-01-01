@@ -807,7 +807,11 @@ func cmdStatus(args []string) error {
 			_, off = newUpdater(goruntime.GOOS, p, set, creds, slog.New(slog.DiscardHandler))
 		}
 		printUpdateStatus(os.Stdout, p, set, off)
-		if w := slotsWarning(set); w != "" {
+		inForce := 0
+		if running {
+			inForce = st.Link.Limit
+		}
+		if w := slotsWarning(set, inForce); w != "" {
 			fmt.Println(w)
 		}
 	}
@@ -918,8 +922,8 @@ func cmdStatus(args []string) error {
 }
 
 // slotsWarning says when the chat models have more slots than the node runs jobs at once, "" when they do not. The hub
-// has the same limit on its side (nodes.maxInFlight); the lower one counts.
-func slotsWarning(s config.Settings) string {
+// has the same limit on its side (nodes.maxInFlight); the lower one counts: inForce, when the node runs (0: unknown).
+func slotsWarning(s config.Settings, inForce int) string {
 	slots := 0
 	for _, c := range s.LLM {
 		slots += max(c.Parallel, 1)
@@ -927,6 +931,9 @@ func slotsWarning(s config.Settings) string {
 	limit := s.MaxInFlight
 	if limit <= 0 {
 		limit = config.Defaults().MaxInFlight
+	}
+	if inForce > 0 {
+		limit = inForce
 	}
 	if slots <= limit {
 		return ""

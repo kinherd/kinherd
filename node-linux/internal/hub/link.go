@@ -78,6 +78,7 @@ type LinkStatus struct {
 	Failed    int64     `json:"failed"`
 	Busy      int64     `json:"refusedBusy"`
 	InFlight  int       `json:"inFlight"`
+	Limit     int       `json:"maxInFlight,omitempty"` // jobs at once: the lower of the node's limit and the hub's
 	LastError string    `json:"lastError,omitempty"`
 	Sealing   string    `json:"sealing,omitempty"` // "pending proof", "active" or "refused: …" (docs/E2E.md §2)
 	Since     time.Time `json:"since"`
@@ -146,7 +147,16 @@ func (l *Link) Status() LinkStatus {
 	if s.URL == "" {
 		s.URL = l.URL
 	}
+	s.Limit = l.limitLocked()
 	return s
+}
+
+// limitLocked is how many jobs run at once.
+func (l *Link) limitLocked() int {
+	if l.hubLimit > 0 {
+		return min(l.MaxInFlight, l.hubLimit)
+	}
+	return l.MaxInFlight
 }
 
 // Idle reports whether no job runs and every result was sent.
@@ -236,10 +246,10 @@ func (l *Link) Run(ctx context.Context) {
 	if l.FailbackEvery <= 0 {
 		l.FailbackEvery = 2 * time.Minute
 	}
+	l.mu.Lock()
 	if l.MaxInFlight <= 0 {
 		l.MaxInFlight = 2
 	}
-	l.mu.Lock()
 	l.LAN = CleanLAN(l.LAN)
 	l.mu.Unlock()
 	attempts := 0
@@ -595,11 +605,7 @@ func (l *Link) dispatch(ctx context.Context, data []byte, send func(any) error) 
 		return
 	}
 	l.mu.Lock()
-	limit := l.MaxInFlight
-	if l.hubLimit > 0 {
-		limit = min(limit, l.hubLimit)
-	}
-	if l.st.InFlight >= limit {
+	if l.st.InFlight >= l.limitLocked() {
 		l.st.Busy++
 		n := l.st.InFlight
 		l.mu.Unlock()

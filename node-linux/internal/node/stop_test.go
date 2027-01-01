@@ -357,6 +357,9 @@ func TestStatusFileWrites(t *testing.T) {
 		return st
 	}
 	wait(t, "connected in status.json", func() bool { return read().Link.State == hub.StateConnected })
+	if l := read().Link.Limit; l != 1 {
+		t.Errorf("jobs at once: %d, the hub allows 1", l)
+	}
 	at := read().UpdatedAt
 	time.Sleep(lookEvery + time.Second/2)
 	if now := read().UpdatedAt; !now.Equal(at) {

@@ -80,6 +80,18 @@ func TestStatusWarnsAboutSlots(t *testing.T) {
 	}
 }
 
+// The hub's limit counts while the node runs, not config.json alone.
+func TestSlotsWarningInForce(t *testing.T) {
+	s := config.Defaults()
+	s.MaxInFlight = 4
+	s.LLM = []llm.Config{{ID: "m", Parallel: 4}}
+	for inForce, warn := range map[int]bool{0: false, 4: false, 2: true} {
+		if got := slotsWarning(s, inForce); (got != "") != warn {
+			t.Errorf("in force %d: %q", inForce, got)
+		}
+	}
+}
+
 func TestStatusShowsBrokenConfig(t *testing.T) {
 	p := pairedHome(t)
 	if out := status(t); strings.Contains(out, "Config:") || !strings.Contains(out, "Updates:") {

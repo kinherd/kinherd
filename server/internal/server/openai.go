@@ -29,6 +29,9 @@ import (
 // MaxEmbeddingInputs bounds one /embeddings request.
 const MaxEmbeddingInputs = 64
 
+// embeddingsAtOnce is how many inputs of one request run at the same time.
+const embeddingsAtOnce = 4
+
 func (s *Server) openAI(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
 	path := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/openai/v1"), "/")
 	switch {
@@ -281,8 +284,11 @@ func (s *Server) embeddings(w http.ResponseWriter, r *http.Request, p *auth.Prin
 		total int64
 	}
 	res := make([]one, len(inputs))
+	// the listener's writeSec must not cut a batch whose runs are each inside timeouts.requestSec
+	rounds := (len(inputs) + embeddingsAtOnce - 1) / embeddingsAtOnce
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Duration(rounds*s.cfg.Timeouts.RequestSec+10) * time.Second))
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, 4)
+	sem := make(chan struct{}, embeddingsAtOnce)
 	var mu sync.Mutex
 	for i, in := range inputs {
 		wg.Add(1)
@@ -453,7 +459,8 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 	}
 	stream := strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")
 	rc := http.NewResponseController(w)
-	_ = rc.SetWriteDeadline(time.Now().Add(time.Duration(prov.TimeoutSec+10) * time.Second))
+	until := time.Now().Add(time.Duration(prov.TimeoutSec+10) * time.Second)
+	_ = rc.SetWriteDeadline(until)
 	if stream {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("X-Accel-Buffering", "no")
@@ -479,12 +486,20 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 	}
 	w.WriteHeader(resp.StatusCode)
 	br := bufio.NewReaderSize(resp.Body, 64<<10)
-	skip := false // the blank line after a dropped event
+	x := &sse{w: w, rc: rc, ri: ri, until: until, started: true}
+	skip := false              // the blank line after a dropped event
+	open, done := false, false // inside an event; [DONE] relayed
 	for {
 		line, rerr := br.ReadBytes('\n')
+		data, isData := bytes.CutPrefix(line, []byte("data:"))
+		done = done || isData && string(bytes.TrimSpace(data)) == "[DONE]"
+		cut := rerr != nil && !done && (rerr != io.EOF || len(line) > 0)
+		if cut {
+			line = nil // half a line
+		}
 		if len(line) > 0 {
 			keep := true
-			if data, ok := bytes.CutPrefix(line, []byte("data:")); ok && bytes.Contains(data, []byte(`"usage"`)) {
+			if isData && bytes.Contains(data, []byte(`"usage"`)) {
 				var ev struct {
 					Choices []json.RawMessage `json:"choices"`
 					Usage   *providerUsage    `json:"usage"`
@@ -499,16 +514,32 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 				keep, skip = false, false
 			}
 			if keep {
-				if _, werr := w.Write(line); werr != nil {
+				if x.write(line) != nil {
+					ri.failed = apierr.ClientClosed.Status
 					return
 				}
-				_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
-				_ = rc.Flush()
+				open = len(bytes.TrimSpace(line)) > 0
 			}
 		}
-		if rerr != nil {
-			return // EOF, or the upstream broke: the client sees the stream end
+		if rerr == nil {
+			continue
 		}
+		switch {
+		case done || !cut && !open: // complete; a provider may leave out [DONE]
+		case r.Context().Err() != nil:
+			ri.failed = apierr.ClientClosed.Status
+		default: // without an error event the answer would look complete
+			c := apierr.PeerUnavailable
+			if ctx.Err() != nil {
+				c = apierr.Timeout
+			}
+			ri.failed = c.Status
+			if open { // end the event that was cut, so the error is an event of its own
+				_ = x.write([]byte("\n"))
+			}
+			x.fail(c, "provider "+prov.Name+" ended the stream early; the answer is incomplete, send the request again")
+		}
+		return
 	}
 }
 

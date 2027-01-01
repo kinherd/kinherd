@@ -226,6 +226,7 @@ type reqInfo struct {
 	shown map[string]string
 	// tokenFloor: the least a successful run counts against token limits (sealed text runs: the hub cannot read them)
 	tokenFloor int64
+	failed     int  // the error status of a stream that had already begun with 200: what the audit and the metrics record
 	site       bool // served by the static website (site.go): not audited
 }
 
@@ -392,6 +393,9 @@ func (s *Server) wrapWith(next http.Handler, ips *clientip.Resolver) http.Handle
 func (s *Server) finish(r *http.Request, sw *statusWriter, ri *reqInfo, start time.Time) {
 	if sw.status == 0 {
 		sw.status = http.StatusOK
+	}
+	if ri.failed != 0 {
+		sw.status = ri.failed
 	}
 	ms := time.Since(start).Milliseconds()
 	path := r.URL.Path

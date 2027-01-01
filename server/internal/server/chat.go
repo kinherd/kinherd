@@ -199,7 +199,19 @@ type sse struct {
 	w       http.ResponseWriter
 	rc      *http.ResponseController
 	ri      *reqInfo
+	until   time.Time // the write deadline between events: the end of the run, not the last event's (HTTP/2 resets a stream when it passes)
 	started bool
+}
+
+// write sends b within sseWriteTimeout.
+func (x *sse) write(b []byte) error {
+	_ = x.rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+	defer func() { _ = x.rc.SetWriteDeadline(x.until) }()
+	x.start()
+	if _, err := x.w.Write(b); err != nil {
+		return err
+	}
+	return x.rc.Flush()
 }
 
 func (x *sse) start() {
@@ -225,25 +237,15 @@ func (x *sse) event(data []byte) error {
 		}
 		data = b.Bytes()
 	}
-	_ = x.rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
-	x.start()
-	if _, err := x.w.Write([]byte("data: " + string(data) + "\n\n")); err != nil {
-		return err
-	}
-	return x.rc.Flush()
+	return x.write([]byte("data: " + string(data) + "\n\n"))
+}
+
+// named sends an event with an event name ("event: …"), as the Messages API and Responses streams do.
+func (x *sse) named(event string, data []byte) error {
+	return x.write([]byte("event: " + event + "\ndata: " + string(data) + "\n\n"))
 }
 
 // fail ends a stream with an OpenAI error event (the HTTP status is already 200); OpenAI SDKs raise it.
-// named sends an event with an event name ("event: …"), as the Messages API and Responses streams do.
-func (x *sse) named(event string, data []byte) error {
-	_ = x.rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
-	x.start()
-	if _, err := x.w.Write([]byte("event: " + event + "\ndata: " + string(data) + "\n\n")); err != nil {
-		return err
-	}
-	return x.rc.Flush()
-}
-
 func (x *sse) fail(c apierr.Code, msg string) {
 	_ = x.event(apierr.OpenAIJSON(c, msg))
 }
@@ -366,10 +368,11 @@ func (s *Server) runNodeChat(w http.ResponseWriter, r *http.Request, p *auth.Pri
 	}
 	ri.timeout = timeout
 	rc := http.NewResponseController(w)
-	_ = rc.SetWriteDeadline(time.Now().Add(timeout + 10*time.Second)) // the listener's writeSec must not cut a long answer
+	until := time.Now().Add(timeout + 10*time.Second)
+	_ = rc.SetWriteDeadline(until) // the listener's writeSec must not cut a long answer
 	est := newChatEstimate(o, s.cfg.OpenAI.MinChatTokens)
 	ri.estimate = est.usage
-	out := &sse{w: w, rc: rc, ri: ri}
+	out := &sse{w: w, rc: rc, ri: ri, until: until}
 	ctx := r.Context()
 	if stream {
 		ctx = nodes.WithStream(ctx, func(c nodes.StreamChunk) error {
@@ -389,6 +392,7 @@ func (s *Server) runNodeChat(w http.ResponseWriter, r *http.Request, p *auth.Pri
 	}
 	if rf != nil {
 		if out.started {
+			ri.failed = rf.Status
 			f.streamFail(out, rf.Code, rf.Message)
 			return
 		}

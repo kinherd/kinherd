@@ -25,7 +25,7 @@ import (
 // The test binary doubles as a fake llama-server: with AIGW_FAKE_LLAMA=1 it serves fakeLlama on --port.
 func TestMain(m *testing.M) {
 	testEnv = []string{"AIGW_FAKE_LLAMA=1"}                                         // the node passes llama-server only its allowlist
-	mappedFiles = func(context.Context, int) ([]mapping, error) { return nil, nil } // vmmap is slow; TestCheckMapped runs the real one
+	mappedFiles = func(context.Context, int) ([]mapping, error) { return nil, nil } // the fake maps nothing of llama.cpp's; mapped_unix_test.go runs the real one
 	if len(os.Args) > 1 && os.Args[1] == "llm-exec" {                               // the start helper, as `kinherd-node llm-exec`
 		ExecMain(os.Args[2:])
 		return

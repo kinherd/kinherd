@@ -5,7 +5,7 @@ app/src/test/resources/sealing_vectors.json:generic-api-key:16
 client/src/test/resources/sealing_vectors.json:generic-api-key:16
 node-linux/internal/sealing/testdata/vectors.json:generic-api-key:16
 node-linux/test/e2e.sh:generic-api-key:75
-sdk/python/aigw_sealing.py:generic-api-key:51
+sdk/python/src/kinherd/sealing.py:generic-api-key:54
 sdk/python/testdata/sealing_vectors.json:generic-api-key:16
 server/internal/nodes/cancel_test.go:generic-api-key:48
 server/internal/server/events_test.go:generic-api-key:31

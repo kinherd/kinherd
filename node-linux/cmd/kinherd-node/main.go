@@ -1046,8 +1046,7 @@ func cmdReset(args []string) error {
 	fs := flag.NewFlagSet("reset", flag.ExitOnError)
 	fs.Parse(args)
 	p := paths()
-	path := filepath.Join(p.Config, "credentials.json")
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := config.RemoveCredentials(p); err != nil {
 		return err
 	}
 	fmt.Println("Pairing forgotten (token and hub pin removed). Installed models are kept. Pair again with `kinherd-node pair`.")

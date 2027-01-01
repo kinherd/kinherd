@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"kinherd.dev/hub/node-linux/internal/guest"
@@ -200,12 +201,53 @@ func LoadCredentials(p Paths) (*Credentials, error) {
 
 // SaveCredentials writes credentials.json (0600).
 func SaveCredentials(p Paths, c *Credentials) error {
+	defer lockCredentials(p)()
+	return saveCredentials(p, c)
+}
+
+func saveCredentials(p Paths, c *Credentials) error {
 	b, _ := json.MarshalIndent(c, "", "  ")
 	return WriteSecret(filepath.Join(p.Config, "credentials.json"), append(b, '\n'))
 }
 
-// WriteSecret writes a file 0600 in a 0700 directory, atomically (temp file + rename).
-func WriteSecret(path string, b []byte) error {
+// UpdateCredentials changes credentials.json with f while it still belongs to the pairing with token. After a new
+// pairing or a reset it writes nothing: a node that still runs with the old token never puts that one back.
+func UpdateCredentials(p Paths, token string, f func(*Credentials)) error {
+	defer lockCredentials(p)()
+	c, err := LoadCredentials(p)
+	if err != nil || c == nil || c.Token != token {
+		return err
+	}
+	f(c)
+	return saveCredentials(p, c)
+}
+
+// RemoveCredentials deletes credentials.json.
+func RemoveCredentials(p Paths) error {
+	defer lockCredentials(p)()
+	if err := os.Remove(filepath.Join(p.Config, "credentials.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// lockCredentials keeps the other writers of credentials.json out (the running node, `pair` and `reset`) until the
+// returned function runs. Where the file system has no locks the write goes on without one.
+func lockCredentials(p Paths) (unlock func()) {
+	f, err := os.OpenFile(filepath.Join(p.Config, "credentials.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}
+	}
+	for err = syscall.EINTR; err == syscall.EINTR; {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+	}
+	return func() { f.Close() } // closing releases the lock
+}
+
+// WriteSecret writes a file 0600 in a 0700 directory, atomically (temp file + rename), and waits until it is on disk.
+func WriteSecret(path string, b []byte) error { return write(path, b, true) }
+
+func write(path string, b []byte, sync bool) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -223,9 +265,11 @@ func WriteSecret(path string, b []byte) error {
 		tmp.Close()
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
+	if sync {
+		if err := tmp.Sync(); err != nil {
+			tmp.Close()
+			return err
+		}
 	}
 	if err := tmp.Close(); err != nil {
 		return err

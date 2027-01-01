@@ -510,9 +510,22 @@ func (n *Node) Welcomed(w hub.Welcome) {
 	case n.welcomed <- struct{}{}:
 	default:
 	}
-	if n.Creds.Pending != w.Pending || (w.Node != "" && n.Creds.NodeName != w.Node) {
-		n.Creds.Pending, n.Creds.NodeName = w.Pending, w.Node
-		_ = config.SaveCredentials(n.Paths, n.Creds)
+	n.mu.Lock()
+	changed := n.Creds.Pending != w.Pending || (w.Node != "" && n.Creds.NodeName != w.Node)
+	n.mu.Unlock()
+	if changed {
+		n.updateCreds(func(c *config.Credentials) { c.Pending, c.NodeName = w.Pending, w.Node })
+	}
+}
+
+// updateCreds changes what the hub tells about this pairing (never the token, the pin or the keys), here and in
+// credentials.json.
+func (n *Node) updateCreds(f func(*config.Credentials)) {
+	n.mu.Lock()
+	f(n.Creds)
+	n.mu.Unlock()
+	if err := config.UpdateCredentials(n.Paths, n.Creds.Token, f); err != nil {
+		n.Log.Warn("cannot update credentials.json", "err", err)
 	}
 }
 
@@ -520,8 +533,7 @@ func (n *Node) Welcomed(w hub.Welcome) {
 func (n *Node) Frame(typ string, data []byte, send func(any) error) {
 	switch typ {
 	case hub.TypeApproval:
-		n.Creds.Pending = false
-		_ = config.SaveCredentials(n.Paths, n.Creds)
+		n.updateCreds(func(c *config.Credentials) { c.Pending = false })
 	case hub.TypeRecipes:
 		n.onRecipes(data, send)
 	case hub.TypeTrust:
@@ -661,10 +673,7 @@ func (n *Node) Serve(ctx context.Context) error {
 		n.link.Discover = discover.Endpoints(discover.MDNS, 2*time.Second)
 	}
 	n.link.OnLAN = func(eps []hub.Endpoint) { // kept so the next start reaches the hub on the LAN without the internet
-		n.Creds.LAN = eps
-		if err := config.SaveCredentials(n.Paths, n.Creds); err != nil {
-			n.Log.Warn("saving the hub's LAN endpoints failed", "err", err)
-		}
+		n.updateCreds(func(c *config.Credentials) { c.LAN = eps })
 	}
 	jobDone := make(chan struct{}, 1) // a job finished: write status.json now, so `status` shows the counters
 	n.link.OnJob = func() {

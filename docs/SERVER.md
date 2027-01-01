@@ -66,10 +66,11 @@ curl -s -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
 ```
 
 The dashboard is at <http://localhost:8080/admin> (sign in with the admin key), in Safari too: the session cookie goes
-without `Secure` when the hub is opened over plain http on `localhost` or a loopback address and the request carries no
-proxy header, and with it in every other case. For another plain-http host set `AIGW_COOKIE_SECURE=false`, and only
-there. A reverse proxy on the hub's own machine must send `X-Forwarded-For` (or another `X-Forwarded-*` header, `Via`
-or `Forwarded`), as the setups in this document do.
+without `Secure` when the hub is opened over plain http on `localhost` or a loopback address and the request carries
+no proxy header, and with it in every other case. A browser that still holds an older sign-in cookie for
+`https://localhost` (Safari) cannot sign in over http until that cookie is deleted. For another plain-http host set
+`AIGW_COOKIE_SECURE=false`, and only there. A reverse proxy on the hub's own machine must send `X-Forwarded-For` (or
+another `X-Forwarded-*` header, `Via` or `Forwarded`), as the setups in this document do.
 
 Without Docker: `go run ./cmd/server` (defaults: `:8080`, `./data`), or `go build -o server ./cmd/server`.
 
@@ -712,8 +713,10 @@ of the hub must keep the query string in its key.
 `aigateway_models_available`, `aigateway_audit_dropped_total`, `aigateway_build_info{version,commit}`,
 `aigateway_direct_requests_total{node,model,status}` and `aigateway_direct_seconds_total{node,model}` (requests
 nodes served directly, as reported), `aigateway_tickets_issued_total{model}`, `aigateway_budget_alerts_total{scope,threshold}`,
-`aigateway_budget_alert_webhooks_total{result}` (`ok` | `failed` | `dropped`), `aigateway_budget_denied_total{scope}`
-and `aigateway_tokens_total{node,kind}` (tokens nodes reported, `input` | `output`).
+`aigateway_budget_alert_webhooks_total{result}` (`ok` | `failed` | `dropped`), `aigateway_budget_denied_total{scope}`,
+`aigateway_tokens_total{node,kind}` (`input` | `output`; tokens as nodes and cloud providers reported them, or as the hub
+[estimated](LLM.md#tool-calls) them when there is no report or the run ended midway; a provider's `node` is
+`provider:<name>`) and `aigateway_tokens_estimated_total{node,kind}` (the estimated part of it).
 
 ## Budgets, teams and alerts
 

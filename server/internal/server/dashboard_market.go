@@ -141,10 +141,22 @@ func (d *dashboard) pricesPage(w http.ResponseWriter, r *http.Request, data map[
 		en := r.PostFormValue("enabled") != ""
 		in.Enabled = &en
 		var err error
-		for _, f := range []struct {
+		type field struct {
 			name string
 			dst  **credits.Micro
-		}{{"price", &in.Price}, {"pricePerSecond", &in.PerSecond}} {
+		}
+		fields := []field{{"price", &in.Price}, {"pricePerSecond", &in.PerSecond}}
+		if d.s.creditsMode() {
+			fields = nil
+			if r.PostForm.Has("price") { // here an empty field follows the suggested price
+				p, perr := typedPrice(r.PostFormValue("price"))
+				if perr != nil {
+					err = errors.New(priceNotANumber)
+				}
+				in.Price = &p
+			}
+		}
+		for _, f := range fields {
 			if v := strings.TrimSpace(r.PostFormValue(f.name)); v != "" {
 				m, perr := credits.Parse(v)
 				if perr != nil {
@@ -171,5 +183,6 @@ func (d *dashboard) pricesPage(w http.ResponseWriter, r *http.Request, data map[
 		return
 	}
 	data["Title"], data["Rows"], data["FeePercent"] = "My devices & prices", rows, float64(d.s.feeBps())/100
+	data["CreditsMode"] = d.s.creditsMode()
 	d.render(w, "prices", data)
 }

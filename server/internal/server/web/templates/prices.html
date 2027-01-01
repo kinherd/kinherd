@@ -6,21 +6,24 @@
   <button type="submit">Show</button>
 </form>
 {{with .Error}}<p class="error">{{.}}</p>{{end}}
-<p class="muted small">Prices are credits per request (six decimals). <strong>private</strong>: only this owner's keys, always free for
-  them. <strong>market</strong>: any owner's client keys pay the price; the platform keeps {{.FeePercent}}%. The suggestion comes from
-  the measured latency, the device class, the energy used and other market listings of the same model.</p>
+<p class="muted small">{{if .CreditsMode}}Prices are credits for a small request; 0 or empty: the suggested price.{{else}}Prices are credits per request (six decimals).{{end}} <strong>private</strong>: only this owner's keys, always free for
+  them. <strong>market</strong>: any owner's client keys pay the price; the platform keeps {{.FeePercent}}%. {{if .CreditsMode}}The suggestion is
+  the price in this hub's price table.{{else}}The suggestion comes from
+  the measured latency, the device class, the energy used and other market listings of the same model.{{end}}</p>
 <div class="scroll"><table>
   <thead><tr><th>Node</th><th>Model</th><th>Class</th><th>Current</th><th>Suggested</th><th>Set</th></tr></thead>
   <tbody>{{range .Rows}}
   <tr><td><strong>{{.Node}}</strong>{{if not .Online}} <span class="badge fails">offline</span>{{end}}</td><td>{{.Model}}{{with .Version}} <span class="muted">v{{.}}</span>{{end}}</td>
     <td>{{.Class}}</td>
-    <td class="nowrap">{{if .Listing}}{{.Price}}{{if .PerSecond}} + {{.PerSecond}}/s{{end}} · {{.Visibility}}{{if not .Enabled}} · <span class="badge fails">paused</span>{{end}}{{else}}<span class="muted">not listed (private, free)</span>{{end}}</td>
-    <td><strong>suggested {{.Suggestion.Price}}</strong>, typical {{.Suggestion.Low}}–{{.Suggestion.High}}<br><span class="muted small">{{.Suggestion.Explanation}}</span></td>
+    <td class="nowrap">{{if .Listing}}{{if and $.CreditsMode (not .Price)}}suggested price{{else}}{{.Price}}{{end}}{{if and .PerSecond (not $.CreditsMode)}} + {{.PerSecond}}/s{{end}} · {{.Visibility}}{{if not .Enabled}} · <span class="badge fails">paused</span>{{end}}{{else}}<span class="muted">not listed (private, free)</span>{{end}}</td>
+    <td>{{if not $.CreditsMode}}<strong>suggested {{.Suggestion.Price}}</strong>, typical {{.Suggestion.Low}}–{{.Suggestion.High}}<br><span class="muted small">{{.Suggestion.Explanation}}</span>
+      {{- else if .Suggestion.Price}}<strong>suggested {{.Suggestion.Price}}</strong>{{else}}<span class="muted">not in the price table</span>{{end}}</td>
     <td><form method="post" action="/admin/prices?owner={{$.Owner}}" class="inline">
       <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="node" value="{{.Node}}"><input type="hidden" name="model" value="{{.Model}}">
-      <input name="price" size="9" value="{{if .Listing}}{{.Price}}{{else}}{{.Suggestion.Price}}{{end}}" aria-label="price per request">
+      {{if $.CreditsMode}}<input name="price" size="9" inputmode="decimal" autocomplete="off" value="{{if .Price}}{{.Price}}{{end}}"{{if .Suggestion.Price}} placeholder="{{.Suggestion.Price}}"{{end}} aria-label="price of a small request; empty: the suggested price">
+      {{else}}<input name="price" size="9" value="{{if .Listing}}{{.Price}}{{else}}{{.Suggestion.Price}}{{end}}" aria-label="price per request">
       <input name="pricePerSecond" size="7" value="{{.PerSecond}}" aria-label="price per second">
-      <select name="visibility"><option value="private" {{if eq .Visibility "private"}}selected{{end}}>private</option><option value="market" {{if eq .Visibility "market"}}selected{{end}}>market</option></select>
+      {{end}}<select name="visibility"><option value="private" {{if eq .Visibility "private"}}selected{{end}}>private</option><option value="market" {{if eq .Visibility "market"}}selected{{end}}>market</option></select>
       <label class="small"><input type="checkbox" name="enabled" {{if .Enabled}}checked{{end}}> enabled</label>
       <button type="submit" class="small">Save</button></form></td></tr>
   {{else}}<tr><td colspan="6" class="muted">No nodes of this owner are connected.</td></tr>{{end}}</tbody>

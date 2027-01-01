@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+
+	"kinherd.dev/hub/server/internal/credits"
+	"kinherd.dev/hub/server/internal/fakenode"
+	"kinherd.dev/hub/server/internal/protocol"
+	"kinherd.dev/hub/server/internal/store"
+)
+
+// /admin/prices in credits mode: one price, and an empty field follows the suggestion.
+func TestDashboardPricesWithCredits(t *testing.T) {
+	e, _ := marketCreditsEnv(t, nil)
+	owner := e.owner("carol")
+	e.pushTable(`{"version":"t2","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"stub-embed":10}}`)
+	e.sealedNode(owner, "carol.tv", fakenode.Options{Models: []protocol.Model{{ID: "stub-embed", Version: "1", Task: "text-embedding", Backend: "stub-cpu", State: "loaded"},
+		{ID: "unknown", Version: "1", Task: "text-embedding", Backend: "stub-cpu", State: "loaded"}}})
+	path := "/admin/prices?owner=" + itoa64(owner)
+	b := login(t, e)
+	_, page, _ := b.get(path)
+	lacks(t, "page", text(page), "Prices are credits for a small request; 0 or empty: the suggested price.", "The suggestion is the price in this hub's price table.",
+		"suggested 10 private", "not in the price table")
+	lacks(t, "page", page, `placeholder="10"`)
+	for _, gone := range []string{"latency", "energy", "typical", "pricePerSecond", "six decimals"} {
+		if strings.Contains(page, gone) {
+			t.Errorf("the page says %q", gone)
+		}
+	}
+	tok := csrfOf(t, page)
+	save := func(price ...string) (int, string) {
+		t.Helper()
+		f := url.Values{"csrf": {tok}, "node": {"carol.tv"}, "model": {"stub-embed"}, "visibility": {"market"}, "enabled": {"on"}}
+		if price != nil {
+			f["price"] = price
+		}
+		code, body, _ := b.post(path, f)
+		return code, body
+	}
+	stored := func() credits.Micro {
+		ls, err := e.st.ListingsForOwner(owner)
+		if err != nil || len(ls) != 1 {
+			t.Fatalf("%v %v", ls, err)
+		}
+		return ls[0].Price
+	}
+	for _, c := range []struct {
+		typed string
+		want  credits.Micro
+	}{{"12", 12_000_000}, {"", 0}, {"4,5", 4_500_000}, {"0", 0}, {"7", 7_000_000}} {
+		if code, body := save(c.typed); code != http.StatusSeeOther || stored() != c.want {
+			t.Errorf("%q: %d, stored %s: %s", c.typed, code, stored(), text(body))
+		}
+		_, page, _ := b.get(path)
+		now := "suggested price · market"
+		if c.want > 0 {
+			now = c.want.String() + " · market"
+		}
+		lacks(t, c.typed, text(page), now)
+	}
+	if code, _ := save(); code != http.StatusSeeOther || stored() != 7_000_000 {
+		t.Errorf("a form without the field: %d, stored %s", code, stored())
+	}
+	for typed, want := range map[string]string{"1,000.5": "Write the price as a number, such as 10 or 4.5.", "101": "price: 1 to 100 credits"} {
+		if code, body := save(typed); code != http.StatusBadRequest || !strings.Contains(text(body), want) || stored() != 7_000_000 {
+			t.Errorf("%q: %d, stored %s", typed, code, stored())
+		}
+	}
+}
+
+// Without credits the page is the older market's: two prices, and an empty field changes nothing.
+func TestDashboardPricesWithoutCredits(t *testing.T) {
+	e := newMarketEnv(t, nil)
+	owner := e.owner("carol")
+	e.directNode("carol.tv", e.ownerKey("carol.tv", store.KindNode, owner), fakenode.Options{Name: "carol.tv"})
+	e.list("carol.tv", "stub-embed", 300, store.VisibilityPrivate)
+	path := "/admin/prices?owner=" + itoa64(owner)
+	b := login(t, e)
+	_, page, _ := b.get(path)
+	lacks(t, "page", text(page), "Prices are credits per request (six decimals).", "the measured latency, the device class, the energy used and other market listings of the same model.")
+	if !regexp.MustCompile(`suggested [\d.]+ , typical [\d.]+–[\d.]+ `).MatchString(text(page)) || !strings.Contains(page, `name="price" size="9" value="0.0003" aria-label="price per request"`) ||
+		!strings.Contains(page, `name="pricePerSecond"`) {
+		t.Errorf("page: %s", text(page))
+	}
+	for typed, want := range map[string]int{"": 303, "4,5": 400} {
+		code, body, _ := b.post(path, url.Values{"csrf": {csrfOf(t, page)}, "node": {"carol.tv"}, "model": {"stub-embed"}, "price": {typed}, "visibility": {"private"}, "enabled": {"on"}})
+		ls, _ := e.st.ListingsForOwner(owner)
+		if code != want || len(ls) != 1 || ls[0].Price != 300 {
+			t.Errorf("%q: %d %v %s", typed, code, ls, text(body))
+		}
+	}
+}

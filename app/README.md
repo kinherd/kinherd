@@ -49,7 +49,7 @@ storage, CN = node name, SAN = LAN IP, re-made when the address changes).
 - **Accepts only** `POST /v1/models/{id}/run` with `Authorization: Ticket <ticket>` (same limits, decode, queue and
   timings as any run) and `GET /livez`. Everything else is 404; API tokens are never accepted (401 `invalid_ticket`).
 - **Tickets** are issued by the hub (`POST /v1/route`): Ed25519-signed, bound to one node, model and version. A ticket
-  is good for one run within 60 s, or for the number of runs it names (`uses`) within 10 minutes. The node trusts only
+  is good for about 60 s and for the number of runs it names (`uses`; one when it names none). The node trusts only
   ticket keys from its authenticated, pinned hub link (`welcome`, `tickets` frame), allows ±30 s clock skew and counts
   the uses of each ticket until it expires (a full list refuses new tickets with 503 `too_many_outstanding_tickets`; it
   never forgets a live one).

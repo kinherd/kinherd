@@ -39,6 +39,7 @@ public class PackageInstallerTest {
     final Map<String, byte[]> files = new HashMap<>();
     final Map<String, String> etags = new HashMap<>();
     File root;
+    volatile java.util.function.Consumer<String> onRequest = path -> {}; // called with each path before it is answered
 
     static final byte[] MODEL = "not really a tflite model, but bytes".getBytes(StandardCharsets.UTF_8);
     static final byte[] LABELS = "cat\ndog\n".getBytes(StandardCharsets.UTF_8);
@@ -66,6 +67,7 @@ public class PackageInstallerTest {
             @Override public MockResponse dispatch(RecordedRequest r) {
                 if (!("Bearer " + TOKEN).equals(r.getHeaders().get("Authorization"))) return new MockResponse.Builder().code(401).build();
                 String path = r.getUrl().encodedPath();
+                onRequest.accept(path);
                 byte[] b = files.get(path);
                 if (b == null) return new MockResponse.Builder().code(404).build();
                 return new MockResponse.Builder().code(200).addHeader("ETag", "\"" + etags.get(path) + "\"").body(new Buffer().write(b)).build();
@@ -165,6 +167,19 @@ public class PackageInstallerTest {
         assertEquals(1, root.list().length);
         assertEquals("ab".repeat(32), PackageInstaller.etag("W/\"" + "AB".repeat(32) + "\""));
         assertEquals(null, PackageInstaller.etag("\"v1\""));
+    }
+
+    /** A core that starts while a download runs (a trust update, a setting) must not take its files for leftovers. */
+    @Test public void recoverLeavesARunningInstallAlone() throws Exception {
+        publish("1", TestKeys.sign(manifest("1", MODEL)), MODEL, LABELS);
+        onRequest = path -> { if (!path.endsWith("manifest.json")) PackageInstaller.recover(root); };
+        assertTrue(installer(TOKEN).install("effnet", "1").changed);
+        assertArrayEquals(MODEL, Files.readAllBytes(new File(root, "effnet/model.tflite").toPath()));
+        // between the two renames of a replacement: the package moved aside stays where the install can put it back from
+        File old = new File(root, ".old-effnet-5"), staging = new File(root, ".staging-effnet-5");
+        assertTrue(old.mkdir() && staging.mkdir());
+        PackageInstaller.recover(root);
+        assertTrue(old.isDirectory() && staging.isDirectory());
     }
 
     @Test public void installsAChatPackageWithItsLoraAdapter() throws Exception {

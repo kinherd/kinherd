@@ -16,9 +16,11 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import okhttp3.HttpUrl;
@@ -76,6 +78,7 @@ public final class PackageInstaller {
     }
 
     public Result install(String id, String version) throws InstallException {
+        recover(root); // before this install has anything a later clean-up could take for a leftover
         byte[] mfBytes = fetchSmall(id, version, ModelRegistry.MANIFEST, MAX_MANIFEST);
         String mfText = new String(mfBytes, StandardCharsets.UTF_8);
         Map<String, Object> doc;
@@ -127,12 +130,17 @@ public final class PackageInstaller {
         }
     }
 
+    /** Roots already cleaned up in this process; guarded by the class. */
+    private static final Set<String> RECOVERED = new HashSet<>();
+
     /**
      * Cleans up after an install that was interrupted (process killed): staging directories are deleted, and a
-     * package moved aside ({@code .old-<id>-*}) is put back if the new one never arrived. Call before scanning.
+     * package moved aside ({@code .old-<id>-*}) is put back if the new one never arrived. Call before scanning. Only
+     * the first call for {@code root} in a process does anything: what is there later belongs to an install that runs.
      */
-    public static void recover(File root) {
-        File[] kids = root == null ? null : root.listFiles(File::isDirectory);
+    public static synchronized void recover(File root) {
+        if (root == null || !RECOVERED.add(root.getAbsolutePath())) return;
+        File[] kids = root.listFiles(File::isDirectory);
         if (kids == null) return;
         for (File k : kids) {
             String n = k.getName();

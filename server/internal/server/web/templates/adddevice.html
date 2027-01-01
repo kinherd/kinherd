@@ -1,5 +1,6 @@
 {{/* SPDX-License-Identifier: Apache-2.0 */ -}}
 {{define "content"}}
+{{$hub := or .InstallBase .HubBase -}}
 <h1>Add device</h1>
 <p class="muted">Pick the kind of device, then follow its steps. A phone or tablet scans a code; a computer runs the node program; a box
   without a screen or camera shows a code you approve on <a href="/admin/pair">Approve a device</a>.
@@ -34,7 +35,7 @@
   <h2>On this network</h2>
   <p>{{if $.MDNS}}Nodes on the same network find this hub by themselves (<code>{{$.Hub}}</code>). {{end}}Before pairing, check that the device
     shows this fingerprint, all of it: <strong><code>{{.}}</code></strong>. A different fingerprint is not this hub: do not enter
-    the code. (<code>kinherd-node pair --fingerprint</code> takes the same value.)</p>
+    the code.{{if $.MDNS}} (<code>kinherd-node pair --fingerprint</code> takes the same value.){{end}}</p>
   {{with $.LANURLs}}<p class="muted small">LAN endpoints: {{range $i, $u := .}}{{if $i}}, {{end}}<code>{{$u}}</code>{{end}}</p>{{end}}
 </section>
 {{end}}
@@ -51,17 +52,18 @@
     <li>The node then shows on <a href="/admin/nodes">Nodes</a>.</li>
   </ol>
   <p class="muted small">Installs release {{.Release}} from this hub.</p>
-  {{else}}<p>This hub has no release to hand out yet. <a href="https://kinherd.dev/docs/getting-started/nodes/#build-the-node-for-a-computer">Build the node</a>, run
-    <code>kinherd-node pair {{.HubBase}}</code> on the computer and enter the code it shows on <a href="/admin/pair">Approve a device</a>.</p>
+  {{else}}<p>This hub has no release to hand out yet. <a href="https://kinherd.dev/docs/getting-started/nodes/#build-the-node-for-a-computer">Build the node</a>, then run on the computer:</p>
+  <pre class="cmd"><code>kinherd-node pair {{$hub}}{{with .InstallPin}} --cert-sha256 {{.}}{{end}}</code></pre>
+  <p>Enter the code it shows on <a href="/admin/pair">Approve a device</a>.</p>
   <p class="muted small">Once you push a release (<code>kinherd release push</code>), this card shows one line that installs it.</p>{{end}}
 </section>
 <section class="card">
   <h2>Add a Mac</h2>
   <p><a href="https://kinherd.dev/docs/getting-started/nodes/#build-the-node-for-a-computer">Build the node</a> on the Mac (there is no installer for it). Then run there:</p>
-  <pre class="cmd"><code>kinherd-node pair {{.HubBase}}
+  <pre class="cmd"><code>kinherd-node pair {{$hub}}{{with .InstallPin}} --cert-sha256 {{.}}{{end}}
 kinherd-node install
 kinherd-node up</code></pre>
-  <p class="muted small"><code>pair</code> shows a code: enter it on <a href="/admin/pair">Approve a device</a>.{{if .OnlyHere}} This address works only on the hub's own computer.{{else if .InstallBase}} On another computer leave the address out: the node finds this hub on the network.{{end}}</p>
+  <p class="muted small"><code>pair</code> shows a code: enter it on <a href="/admin/pair">Approve a device</a>.{{if .OnlyHere}} This address works only on the hub's own computer.{{end}}</p>
 </section>
 <section class="card">
   <h2>New pairing code (phone, tablet or TV)</h2>
@@ -72,7 +74,7 @@ kinherd-node up</code></pre>
     <label>Valid for (minutes) <input name="ttl" type="number" min="1" max="1440" value="15"></label>
     <button type="submit">Create code</button>
   </form>
-  <p class="muted small">The device gets its own key from the code and then connects to <code>{{.HubBase}}</code> like any node. Each code works once.</p>
+  <p class="muted small">The device gets its own key from the code and then connects to <code>{{$hub}}</code> like any node. Each code works once.</p>
 </section>
 <div class="scroll"><table>
   <thead><tr><th>Created</th><th>Name</th><th>Expires</th><th>Result</th><th><span class="sr">Actions</span></th></tr></thead>

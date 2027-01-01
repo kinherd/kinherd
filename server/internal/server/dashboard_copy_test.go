@@ -53,18 +53,20 @@ func TestAdminAddDeviceSteps(t *testing.T) {
 	for _, c := range []struct {
 		name      string
 		base      string
-		lan       bool
+		lan, mdns bool
 		release   bool
 		want, not []string
 	}{
-		{"no release", "https://ai.example.org", false, false, []string{"no release to hand out", "kinherd-node pair https://ai.example.org", "has none to download"}, []string{"install.sh", "releases/latest"}},
-		{"release", "https://ai.example.org", false, true, []string{"curl -fsSL https://ai.example.org/install.sh | sh<", `href="/downloads/latest/app-litert2-release.apk"`},
+		{"no release", "https://ai.example.org", false, false, false, []string{"no release to hand out", "kinherd-node pair https://ai.example.org", "has none to download"}, []string{"install.sh", "releases/latest"}},
+		{"release", "https://ai.example.org", false, false, true, []string{"curl -fsSL https://ai.example.org/install.sh | sh<", `href="/downloads/latest/app-litert2-release.apk"`},
 			[]string{"only on the hub", "no release", "-fsSLk"}},
-		{"home network", "", true, true, []string{"curl -fsSLk https://192.168.20.20:8443/install.sh | sh -s -- --cert-sha256 " + pin, "leave the address out"}, []string{"works only on the hub"}},
-		{"this computer only", "", false, true, []string{"This line works only on the hub"}, []string{"-fsSLk"}},
+		{"home network", "", true, true, true, []string{"curl -fsSLk https://192.168.20.20:8443/install.sh | sh -s -- --cert-sha256 " + pin, "kinherd-node pair https://192.168.20.20:8443 --cert-sha256 " + pin + "\n", "by themselves", "--fingerprint", "connects to <code>https://192.168.20.20:8443<"}, []string{"works only on the hub", "kinherd-node pair http://"}},
+		{"home network without mDNS", "", true, false, true, []string{"kinherd-node pair https://192.168.20.20:8443 --cert-sha256 " + pin + "\n"}, []string{"by themselves", "--fingerprint", "leave the address out"}},
+		{"home network, no release", "", true, true, false, []string{"<code>kinherd-node pair https://192.168.20.20:8443 --cert-sha256 " + pin + "</code>"}, []string{"kinherd-node pair http://"}},
+		{"this computer only", "", false, false, true, []string{"This line works only on the hub"}, []string{"-fsSLk"}},
 	} {
 		e, priv := releaseEnv(t, func(cfg *config.Config) {
-			cfg.PublicBase = c.base
+			cfg.PublicBase, cfg.LAN.MDNS = c.base, c.mdns
 			if c.lan {
 				cfg.LAN.URLs, cfg.LAN.CertSha256 = []string{"wss://192.168.20.20:8443/v1/nodes/connect"}, pin
 			}

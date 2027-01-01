@@ -16,9 +16,10 @@ import base64
 import mimetypes
 import os
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping, Optional, Union
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, Optional, Union
 
-import openai
+if TYPE_CHECKING:
+    import openai  # at run time only inside client() and async_client(): kinherd.sealing works without it
 
 __all__ = ["client", "async_client", "base_url", "Path", "path_of", "chat", "image_part", "HEADER_PATH",
            "HEADER_PATH_DETAIL", "HEADER_PATH_MISSING", "DEFAULT_HUB"]
@@ -46,11 +47,13 @@ def _key(key: Optional[str]) -> str:
 
 def client(hub: Optional[str] = None, key: Optional[str] = None, **kwargs: Any) -> openai.OpenAI:
     """An ``openai.OpenAI`` client for the hub. Extra keyword arguments go to ``openai.OpenAI``."""
+    import openai
     return openai.OpenAI(base_url=base_url(hub), api_key=_key(key), **kwargs)
 
 
 def async_client(hub: Optional[str] = None, key: Optional[str] = None, **kwargs: Any) -> openai.AsyncOpenAI:
     """An ``openai.AsyncOpenAI`` client for the hub."""
+    import openai
     return openai.AsyncOpenAI(base_url=base_url(hub), api_key=_key(key), **kwargs)
 
 

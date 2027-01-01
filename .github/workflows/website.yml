@@ -10,10 +10,18 @@ on:
     paths: &paths
       - website/**
       # files the website's tests and the docs sync read from outside website/
+      - README.md
       - docs/*.md
       - server/seed/**
+      - server/cmd/kinherd/release.go
       - server/internal/config/config.go
-      - node-linux/README.md
+      - server/internal/revocation/revocation.go
+      - server/internal/server/web/**
+      - node-linux/**
+      - app/build.gradle.kts
+      - app/src/main/java/dev/kinherd/app/config/GatewayConfig.java
+      - app/src/main/java/dev/kinherd/app/lifecycle/OwnerProtections.java
+      - app/src/main/res/values/strings.xml
       - .github/workflows/website.yml
   pull_request:
     paths: *paths

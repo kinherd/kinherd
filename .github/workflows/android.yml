@@ -72,6 +72,10 @@ jobs:
           path: ~/.cache/ccache
           key: ccache-${{ matrix.part }}-${{ hashFiles('app/build.gradle.kts', 'app/src/litert2/cpp/**') }}
           restore-keys: ccache-${{ matrix.part }}-
+      - name: Test the start-up tuner (C++)
+        if: matrix.part == 'litert2-debug'
+        working-directory: app/src/litert2/cpp/test
+        run: c++ -std=c++17 -I.. cpu_tune_test.cpp -o "$RUNNER_TEMP/cpu_tune_test" && "$RUNNER_TEMP/cpu_tune_test"
       - name: Test and assemble
         env:
           TASKS: ${{ matrix.tasks }}

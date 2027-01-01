@@ -156,7 +156,7 @@ func TestDashboardOverviewDoesNotCountItself(t *testing.T) {
 	}
 }
 
-// The checklist follows what is stored: steps get ticked off, and it does not come back when the devices sleep.
+// The checklist follows what is stored: each step gets ticked off, and it goes after the first answer.
 func TestDashboardGetStarted(t *testing.T) {
 	e := newEnv(t, nil)
 	b := login(t, e)
@@ -179,13 +179,24 @@ func TestDashboardGetStarted(t *testing.T) {
 	}
 }
 
-// Paired devices that are not connected are offline, not missing.
+// Paired devices that are not connected are offline, not missing: their step stays ticked off, and a finished
+// checklist does not come back.
 func TestDashboardDevicesOffline(t *testing.T) {
 	e := newEnv(t, nil)
 	e.key("tv", "node", nil, 0)
-	_, p, _ := login(t, e).get("/admin")
+	b := login(t, e)
+	_, p, _ := b.get("/admin")
 	if !strings.Contains(p, "<strong>Your devices are offline.</strong> 1 paired") || !strings.Contains(p, "<small>/1</small>") || strings.Contains(p, "No device yet") {
 		t.Errorf("a sleeping device looks like none: %s", p)
+	}
+	if !strings.Contains(p, `<span class="badge works">done</span> <strong>Add a device.</strong>`) {
+		t.Errorf("a sleeping device is not ticked off: %s", p)
+	}
+	e.key("app", "client", nil, 0)
+	e.st.Record(store.Entry{Time: time.Now(), Key: "app", Method: "POST", Endpoint: "/v1/models/m/run", Model: "m", Status: 200})
+	e.st.Flush()
+	if _, p, _ = b.get("/admin"); strings.Contains(p, "Get started") || !strings.Contains(p, "Your devices are offline.") {
+		t.Errorf("the finished checklist came back: %s", p)
 	}
 }
 

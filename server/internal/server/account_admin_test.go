@@ -135,6 +135,28 @@ func TestAdminAccountsAPIBadInput(t *testing.T) {
 	}
 }
 
+// The caps a request leaves out keep their stored value. When that cannot be read the change is refused; it does not
+// store them as 0, which means no cap.
+func TestAdminAccountsAPILimitsUnreadable(t *testing.T) {
+	e := accountEnv(t, nil)
+	alice := e.mkAccount("alice")
+	if _, err := e.st.DB().Exec(`UPDATE account_limits SET monthly_bytes='x', max_in_flight=4 WHERE owner_id=?`, alice.Owner); err != nil {
+		t.Fatal(err)
+	}
+	r := e.do("PUT", ownerPath(alice, "/limits"), adminKey, []byte(`{"maxKeys":1,"maxNodes":1,"ratePerMin":1,"dailyQuota":1}`))
+	if r.status != 500 || errCode(t, r) != "internal" {
+		t.Errorf("unreadable limits: %d %s", r.status, r.body)
+	}
+	var keys, inFlight int
+	var month string
+	if err := e.st.DB().QueryRow(`SELECT max_keys,monthly_bytes,max_in_flight FROM account_limits WHERE owner_id=?`, alice.Owner).Scan(&keys, &month, &inFlight); err != nil {
+		t.Fatal(err)
+	}
+	if keys != 5 || month != "x" || inFlight != 4 {
+		t.Errorf("the refused request changed the limits: %d keys, %s bytes, %d in flight", keys, month, inFlight)
+	}
+}
+
 func TestAdminAccountsAPINotFoundAndOtherOwners(t *testing.T) {
 	e := accountEnv(t, nil)
 	alice := e.mkAccount("alice")

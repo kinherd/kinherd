@@ -154,6 +154,9 @@ func TestChatEstimateMemory(t *testing.T) {
 
 // The check of the messages takes memory in proportion to their JSON too, whether many objects or many fields.
 func TestChatCheckMemory(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector changes what is allocated")
+	}
 	const size = 2 << 20
 	many := func(v string) string { return v + strings.Repeat(","+v, size/(len(v)+1)) }
 	var fields strings.Builder

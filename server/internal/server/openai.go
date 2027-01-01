@@ -245,7 +245,7 @@ func (s *Server) embeddings(w http.ResponseWriter, r *http.Request, p *auth.Prin
 		apierr.WriteOpenAI(w, apierr.BadRequest, `encoding_format: "float" or "base64"`)
 		return
 	}
-	mo, _, ok := s.nodes.Model(req.Model)
+	mo, _, ok := s.visibleModel(p, req.Model)
 	if !ok {
 		apierr.WriteOpenAI(w, apierr.ModelNotFound, fmt.Sprintf("the model %q does not exist or this key may not use it", trunc(req.Model, 64)))
 		return
@@ -263,7 +263,7 @@ func (s *Server) embeddings(w http.ResponseWriter, r *http.Request, p *auth.Prin
 		if in.image == nil && mo.Task != "text-embedding" {
 			hint := "no node offers a text-embedding model"
 			for _, e := range s.nodes.Catalog() {
-				if e.Model.Task == "text-embedding" && p.Allows(e.Model.ID) {
+				if e.Model.Task == "text-embedding" && p.Allows(e.Model.ID) && s.visibleTo(p, e.Model.ID) {
 					hint = "use a text-embedding model such as " + e.Model.ID
 					break
 				}

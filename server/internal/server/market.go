@@ -364,7 +364,7 @@ func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *
 		visible = append(visible, o)
 	}
 	if len(visible) == 0 {
-		return nil, apierr.Fail(apierr.ModelNotFound, "no model %q available to this token", id)
+		return nil, apierr.Fail(apierr.ModelNotFound, "%s", noModel(id))
 	}
 	for _, o := range visible {
 		if b.maxPrice == nil || o.quote <= *b.maxPrice {

@@ -105,7 +105,7 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 		tiers[tierPriced] = append(tiers[tierPriced], o)
 	}
 	if len(tiers[tierOwn])+len(tiers[tierShared])+len(tiers[tierPriced]) == 0 {
-		return nil, apierr.Fail(apierr.ModelNotFound, "no model %q available to this token", id)
+		return nil, apierr.Fail(apierr.ModelNotFound, "%s", noModel(id))
 	}
 	if b.maxPrice != nil {
 		var keep []offer

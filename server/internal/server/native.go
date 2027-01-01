@@ -56,6 +56,12 @@ func notAllowed(w http.ResponseWriter, allow string, openai bool) {
 	apierr.Write(w, apierr.MethodNotAllowed, "use "+allow)
 }
 
+// noModel is the one message for a model that does not exist and one this key may not use, so keys cannot probe what
+// exists.
+func noModel(id string) string {
+	return fmt.Sprintf("no model %q available to this token; list the models this key can use with GET /v1/models", id)
+}
+
 // api authenticates and dispatches every /v1, /openai/v1, /anthropic/v1, /health and /metrics request.
 func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
@@ -411,7 +417,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	id, isRun := m[1], m[2] != ""
 	if !p.Allows(id) || !s.nodes.Has(id) || !s.visibleTo(p, id) {
 		// Out-of-scope models look the same as missing ones, so keys cannot probe what exists.
-		apierr.Write(w, apierr.ModelNotFound, fmt.Sprintf("no model %q available to this token; list the models this key can use with GET /v1/models", id))
+		apierr.Write(w, apierr.ModelNotFound, noModel(id))
 		return
 	}
 	ri.model = id
@@ -429,7 +435,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	}
 	mo, names, ok := s.visibleModel(p, id)
 	if !ok {
-		apierr.Write(w, apierr.ModelNotFound, fmt.Sprintf("no model %q available to this token; list the models this key can use with GET /v1/models", id))
+		apierr.Write(w, apierr.ModelNotFound, noModel(id))
 		return
 	}
 	writeJSON(w, 200, s.modelJSON(mo, names))
@@ -606,7 +612,7 @@ func (s *Server) runModel(w http.ResponseWriter, r *http.Request, p *auth.Princi
 	ri.model = id
 	mo, _, ok := s.nodes.Model(id)
 	if !ok || !p.Allows(id) {
-		apierr.Write(w, apierr.ModelNotFound, fmt.Sprintf("no model %q available to this token; list the models this key can use with GET /v1/models", id))
+		apierr.Write(w, apierr.ModelNotFound, noModel(id))
 		return
 	}
 	if sealing.IsContentType(r.Header.Get("Content-Type")) {

@@ -146,6 +146,9 @@ func Summary(p Probe) string {
 			apis = append(apis, a.n)
 		}
 	}
+	if m := p.Compute.Metal; m != nil && m.Usable {
+		apis = append(apis, "metal")
+	}
 	fmt.Fprintf(&b, "usable compute APIs: %s\n", strings.Join(apis, ", "))
 	return b.String()
 }

@@ -123,6 +123,9 @@ func TestMacAppleSilicon(t *testing.T) {
 		!p.GPUs[0].Unified || p.GPUs[0].Kind != "integrated" || p.GPUs[0].Metal != "metal4" {
 		t.Errorf("gpus: %+v", p.GPUs)
 	}
+	if s := Summary(p); !strings.Contains(s, "usable compute APIs: metal") {
+		t.Errorf("summary leaves out Metal:\n%s", s)
+	}
 	if m := p.Compute.Metal; m == nil || !m.Usable || m.Version != "metal4" || len(m.Devices) != 1 {
 		t.Errorf("metal: %+v", m)
 	}

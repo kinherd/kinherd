@@ -3,7 +3,7 @@ title: "Client library (Android)"
 description: "Run a model from an Android app: on the same phone, on a device nearby, through the hub, or with your own code."
 ---
 
-`:client` (`dev.kinherd.client`, Java, minSdk 30, AAR) runs a model on the **nearest** gateway and falls back
+`:client` (`dev.kinherd.client`, Java, minSdk 30, AAR) runs a model on the **nearest** gateway (the library's word for a node) and falls back
 to the app's own code when none is available. Build it with `./gradlew :client:assembleRelease`.
 
 ## Path selection

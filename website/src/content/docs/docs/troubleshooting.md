@@ -139,7 +139,7 @@ address.
 HAL read app files on shared storage (FUSE): on the tested TCL TV, `mtk_hal_neuralnetworks` was denied `fuse` reads.
 NNAPI then **silently** runs the model on its in-process CPU reference path.
 
-**Fix:** load delegated models from a memory-mapped buffer, not by path (the gateway does this). To confirm, look for
+**Fix:** load delegated models from a memory-mapped buffer, not by path (the Kinherd app does this). To confirm, look for
 `avc: denied` lines naming the model file:
 
 ```sh
@@ -150,7 +150,7 @@ The registry records this as a *works with tweaks* result for `efficientnet-lite
 
 ### The TV node will not start listening: port already in use
 
-**Symptom:** a TV node configured with `"port": 8443` fails to bind, or answers with something that is not the gateway.
+**Symptom:** a TV node configured with `"port": 8443` fails to bind, or answers with something that is not the node.
 
 **Cause:** on Google TV, port 8443 is already used by the system (Google Cast). The phone's default port clashes on
 the TV.
@@ -160,7 +160,7 @@ listen (HTTPS self-registration), pick another free port. Not `9443`: direct req
 
 ### The TV stops answering a few minutes after power-off
 
-**Symptom:** the TV node goes offline about 3 minutes after the screen is switched off, even though the gateway holds
+**Symptom:** the TV node goes offline about 3 minutes after the screen is switched off, even though the Kinherd app holds
 a wake lock.
 
 **Cause:** TVs enter a low-power standby that suspends apps and networking regardless of wake locks. Depending on the

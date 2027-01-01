@@ -10,7 +10,7 @@ chat) and, for classifiers, `labels.txt`.
 
 - The **manifest** declares the task (`image-embedding`, `image-classification` or `chat`), the input (size, preprocessing,
   layout, dtype, normalisation), the output, an ordered list of accelerators, the memory it needs and its licence.
-- The gateway **verifies the SHA-256** of the model file before serving it, and caches the check so a 600 MB model is
+- The node **verifies the SHA-256** of the model file before serving it, and caches the check so a 600 MB model is
   hashed once. Unknown manifest fields are rejected, so a typo fails loudly.
 - **Accelerator selection** walks the list in order: a package with `["gpu", "npu", "cpu"]` runs on the phone's GPU
   and the TV's NPU.

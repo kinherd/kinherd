@@ -465,6 +465,7 @@ func (s *Server) wrapWith(next http.Handler, ips *clientip.Resolver) http.Handle
 				if sw.status == 0 {
 					apierr.Write(sw, apierr.Internal, "internal error")
 				}
+				ri.failed = apierr.Internal.Status // also when the answer had begun with 200
 			}
 			s.finish(r, sw, ri, start)
 		}()

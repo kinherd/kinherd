@@ -380,6 +380,25 @@ func TestProxyWaitsForTheHubsPace(t *testing.T) {
 // oneDevice is a hub that names one device with a valid key and answers every run with run.
 func oneDevice(t *testing.T, run http.HandlerFunc) (url, pin string) {
 	job, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	return deviceWith(t, job, run)
+}
+
+// sealedDevice is oneDevice with a device that seals answer to every run.
+func sealedDevice(t *testing.T, answer string) (url, pin string) {
+	job, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	return deviceWith(t, job, func(w http.ResponseWriter, r *http.Request) {
+		env, _ := io.ReadAll(r.Body)
+		req, err := sealing.OpenRequest(sealing.SingleKey{Priv: job}, sealing.Binding{Node: "phone", Model: "llm"}, env)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		sealed, _ := req.SealResponse("application/json", []byte(answer))
+		_ = json.NewEncoder(w).Encode(map[string]any{"sealed": sealed})
+	})
+}
+
+func deviceWith(t *testing.T, job *ecdh.PrivateKey, run http.HandlerFunc) (url, pin string) {
 	_, dev, _ := ed25519.GenerateKey(rand.Reader)
 	k := sealing.SignEd25519(job.PublicKey(), dev, time.Now(), time.Now().Add(time.Hour))
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -426,6 +445,24 @@ func TestProxyRepeatsNothingThatMayHaveRun(t *testing.T) {
 			if runs.Load() != 1 || res.StatusCode != c.status || !strings.Contains(body, `"code":"`+c.code+`"`) || res.Header.Get("X-Should-Retry") != c.retry || res.Header.Get("Retry-After") != c.retryAfter {
 				t.Errorf("%s %s: %d runs, %d %s %v", c.name, call[0], runs.Load(), res.StatusCode, body, res.Header)
 			}
+		}
+	}
+}
+
+// An answer that cannot be turned into a stream is an error of the device, and the app's SDK is told not to run it again.
+func TestProxyUnreadableAnswer(t *testing.T) {
+	for _, answer := range []string{
+		`[]`,
+		`{"choices":[null]}`,
+		`{"choices":[{"index":0,"message":null}]}`,
+		`{"choices":[{"index":0,"message":{"role":"assistant","tool_calls":[null]}}]}`,
+		`{"choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"a"},null]}}]}`,
+	} {
+		hub, pin := sealedDevice(t, answer)
+		base, _ := startProxy(t, hub, "k", "-pin", pin)
+		res, body := ask(t, "POST", base+"/chat/completions", hello+`,"stream":true}`)
+		if res.StatusCode != 502 || !strings.Contains(body, "no readable answer") || res.Header.Get("X-Should-Retry") != "false" {
+			t.Errorf("%s: %d %s %v", answer, res.StatusCode, body, res.Header)
 		}
 	}
 }

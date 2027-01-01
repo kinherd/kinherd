@@ -345,7 +345,7 @@ func (p *proxy) chat(ctx context.Context, w http.ResponseWriter, o *jsonobj.Obje
 	}
 	for i, raw := range choices {
 		if choices[i], err = chunkChoice(raw); err != nil {
-			return &proxyError{Code: apierr.PeerUnavailable, message: "the device sent no readable answer"}
+			return errUnreadable
 		}
 	}
 	c.Set("choices", choices)
@@ -369,6 +369,9 @@ func chunkChoice(raw json.RawMessage) (json.RawMessage, error) {
 	var calls []map[string]json.RawMessage
 	if delta.Get("tool_calls", &calls) && len(calls) > 0 {
 		for i, call := range calls {
+			if call == nil {
+				return nil, errors.New("a tool call is null")
+			}
 			call["index"] = json.RawMessage(strconv.Itoa(i))
 		}
 		delta.Set("tool_calls", calls)
@@ -529,6 +532,9 @@ type proxyError struct {
 
 func (e *proxyError) Error() string { return e.message }
 
+// errUnreadable: the device ran the request, so an app's SDK must not repeat it.
+var errUnreadable = &proxyError{Code: apierr.PeerUnavailable, message: "the device sent no readable answer", final: true}
+
 // relayed is an error answer of the hub or of a device, {"error":{"code","message"}}.
 func relayed(status int, retryAfter string, body []byte) *proxyError {
 	var e struct {
@@ -552,7 +558,7 @@ func opened(a *sealing.Answer) (*jsonobj.Object, error) {
 	}
 	o, err := jsonobj.Parse(b)
 	if err != nil {
-		return nil, &proxyError{Code: apierr.PeerUnavailable, message: "the device sent no readable answer"}
+		return nil, errUnreadable
 	}
 	return o, nil
 }

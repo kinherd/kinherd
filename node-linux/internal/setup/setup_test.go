@@ -131,11 +131,11 @@ func TestProposeAndFits(t *testing.T) {
 	if err := c.Check(); err != nil {
 		t.Fatal(err)
 	}
-	if c.ID != "phi-3-mini-q4_k_m" || c.Binary != "/opt/homebrew/bin/llama-server" || c.ContextSize != 8192 || c.Parallel != 2 ||
+	if c.ID != "phi-3-mini-q4_k_m" || c.Binary != "/opt/homebrew/bin/llama-server" || c.ContextSize != 16384 || c.Parallel != 2 ||
 		c.GPULayers == nil || *c.GPULayers != 99 || c.KeepLoadedWhenPaused || c.Name != "Phi-3-mini-Q4_K_M" || len(c.Args) != 1 || c.Args[0] != "--jinja" {
 		t.Fatalf("mac proposal %+v", c)
 	}
-	if c.MemoryMB < 2300 || c.MemoryMB > 4000 {
+	if c.MemoryMB != 2300+1600+256 {
 		t.Fatalf("memory estimate %d", c.MemoryMB)
 	}
 	pi := Machine{RAMMB: 8192, GOOS: "linux", GOARCH: "arm64"}
@@ -151,6 +151,48 @@ func TestProposeAndFits(t *testing.T) {
 	}
 	if _, ok := pi.Best([]Candidate{big}); ok {
 		t.Fatal("nothing fits")
+	}
+}
+
+// One conversation never gets less context on a machine with more RAM, and the second slot never costs a model: what
+// fits is judged with one slot.
+func TestProposeContextPerConversation(t *testing.T) {
+	for _, c := range []struct{ ramGB, sizeMB, ctx, slots int }{
+		{8, 2300, 4096, 1},
+		{12, 2300, 8192, 1}, {12, 5088, 8192, 1},
+		{16, 2300, 16384, 2}, {16, 6336, 16384, 2}, {16, 6337, 8192, 1}, {16, 7136, 8192, 1},
+		{24, 2300, 16384, 2}, {24, 10432, 16384, 2}, {24, 10433, 8192, 1}, {24, 11232, 8192, 1},
+		{32, 2300, 32768, 2}, {32, 12928, 32768, 2}, {32, 14528, 16384, 1},
+	} {
+		m := Machine{RAMMB: c.ramGB * 1024, GOOS: "linux", GOARCH: "amd64"}
+		p := m.Propose(Candidate{Path: "/m/a.gguf", Size: int64(c.sizeMB) * mb}, "/usr/bin/llama-server", nil)
+		if p.ContextSize != c.ctx || p.Parallel != c.slots {
+			t.Errorf("%d GB, model %d MB: context %d with %d slot(s), want %d with %d", c.ramGB, c.sizeMB, p.ContextSize, p.Parallel, c.ctx, c.slots)
+		}
+		if !m.Fits(int64(c.sizeMB)*mb) || p.MemoryMB > m.RAMMB/2 {
+			t.Errorf("%d GB, model %d MB: fits %v, %d MB", c.ramGB, c.sizeMB, m.Fits(int64(c.sizeMB)*mb), p.MemoryMB)
+		}
+	}
+	// the largest model each machine is offered
+	for ramGB, sizeMB := range map[int]int64{12: 5088, 16: 7136, 24: 11232, 32: 14528} {
+		m := Machine{RAMMB: ramGB * 1024}
+		if !m.Fits(sizeMB*mb) || m.Fits((sizeMB+1)*mb) {
+			t.Errorf("%d GB: the limit is no longer %d MB", ramGB, sizeMB)
+		}
+	}
+}
+
+func TestTotalMemoryMB(t *testing.T) {
+	d := t.TempDir()
+	sparse(t, filepath.Join(d, "big-00001-of-00002.gguf"), 300*mb)
+	sparse(t, filepath.Join(d, "big-00002-of-00002.gguf"), 200*mb)
+	got, n := TotalMemoryMB([]llm.Config{
+		{ID: "a", MemoryMB: 1000},
+		{ID: "b", Model: filepath.Join(d, "big-00001-of-00002.gguf"), ContextSize: 8192}, // 500 + 800 + 256
+		{ID: "elsewhere", URL: "http://127.0.0.1:9", MemoryMB: 5000},
+	})
+	if got != 2556 || n != 2 {
+		t.Fatalf("%d MB of %d models", got, n)
 	}
 }
 

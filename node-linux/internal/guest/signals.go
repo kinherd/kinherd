@@ -19,13 +19,15 @@ import (
 //   - user input from systemd-logind's IdleHint/IdleSinceHint for this user (set by GNOME, KDE and other
 //     desktops after their own idle delay, and derived from TTY activity for text sessions), and from the
 //     counters of keyboard/touchpad/mouse interrupt lines in /proc/interrupts (i8042, i2c-hid, …);
+//   - on macOS user input from the HID system's idle time (ioreg); CPU use by other processes is not read there;
 //   - CPU use by other processes from /proc/stat minus this process's own time (/proc/self/stat) and that of
 //     its helper processes (Helpers: llama-server), so the jobs the node runs never count as "the user is busy".
 type Sampler struct {
 	Env probe.Env
-	// ReadFile and Loginctl are replaceable for tests.
+	// ReadFile, Loginctl and HIDIdle are replaceable for tests. HIDIdle is nil except on macOS.
 	ReadFile func(string) ([]byte, error)
 	Loginctl func() (string, error)
+	HIDIdle  func() (string, error)
 	// Helpers, if set, lists the PIDs of processes the node runs for its jobs (llama-server); their CPU time counts
 	// as the node's own.
 	Helpers func() []int
@@ -38,14 +40,27 @@ type Sampler struct {
 
 // NewSampler samples the running system.
 func NewSampler(env probe.Env) *Sampler {
-	return &Sampler{Env: env, ReadFile: os.ReadFile, Loginctl: func() (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		out, err := exec.CommandContext(ctx, "loginctl", "show-user", strconv.Itoa(os.Getuid()),
-			"--property=IdleHint", "--property=IdleSinceHint").Output()
-		return string(out), err
+	s := &Sampler{Env: env, ReadFile: os.ReadFile, Loginctl: func() (string, error) {
+		return output(3*time.Second, "loginctl", "show-user", strconv.Itoa(os.Getuid()), "--property=IdleHint", "--property=IdleSinceHint")
 	}}
+	if env.GOOS == "darwin" {
+		s.HIDIdle = func() (string, error) {
+			return output(time.Second, "ioreg", "-c", "IOHIDSystem", "-r", "-k", "HIDIdleTime", "-d", "1")
+		}
+	}
+	return s
 }
+
+// output is what a helper tool prints within limit.
+func output(limit time.Duration, name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, name, args...).Output()
+	return string(out), err
+}
+
+// hidIdle matches the nanoseconds since the last keyboard, mouse or trackpad input in ioreg's output.
+var hidIdle = regexp.MustCompile(`"HIDIdleTime" = (\d+)`)
 
 // inputIRQ matches /proc/interrupts lines of human input devices.
 var inputIRQ = regexp.MustCompile(`(?i)\b(i8042|keyboard|mouse|touchpad|trackpad|hid|elan|syna|alps|wacom)`)
@@ -73,6 +88,18 @@ func (s *Sampler) Sample(now time.Time) Sample {
 					}
 				} else {
 					out.LastInput = now // not idle (yet) in the desktop's view
+				}
+			}
+		}
+	}
+
+	// macOS HID idle time
+	if s.HIDIdle != nil {
+		if txt, err := s.HIDIdle(); err == nil {
+			if m := hidIdle.FindStringSubmatch(txt); m != nil {
+				if ns, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+					out.InputSignals = append(out.InputSignals, "hid")
+					out.LastInput = now.Add(-time.Duration(ns))
 				}
 			}
 		}

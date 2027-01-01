@@ -24,8 +24,11 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
+	goruntime "runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -215,7 +218,7 @@ func cmdPair(args []string) error {
 	code := fs.String("code", "", "pairing code from the dashboard (Add device); without it the device flow is used")
 	payload := fs.String("payload", "", "the pairing QR payload JSON (hub, code, publishers, hubCertSha256)")
 	var pubs multi
-	fs.Var(&pubs, "publisher", "trusted publisher keyId learned out of band (repeatable; the dashboard's Add device page shows them)")
+	fs.Var(&pubs, "publisher", "trusted publisher keyId learned out of band (repeatable; the dashboard's Recipes page lists them)")
 	cert := fs.String("cert-sha256", "", "pin the hub's TLS certificate (SHA-256 of the DER, hex) for a self-signed hub")
 	name := fs.String("name", "", "node name to suggest to the hub (default: the machine model)")
 	trustOffered := fs.Bool("trust-offered-keys", false, "trust the publisher keys the hub offers without out-of-band confirmation")
@@ -248,7 +251,10 @@ func cmdPair(args []string) error {
 	} else if old != nil && !*again && *payload == "" && (*hubURL == "" || pairedWith(old, *hubURL)) {
 		// idempotent: a second `pair` (or the installer run again) keeps the pairing it has
 		fmt.Printf("Already paired with %s as %q (%s).\n", old.HubName, old.NodeName, old.Hub)
-		fmt.Println("`kinherd-node pair --again` pairs anew with the same hub; `kinherd-node reset` forgets the pairing.")
+		if err := publishersAdded(p, old, pubs); err != nil {
+			return err
+		}
+		fmt.Printf("`%s` pairs anew with the same hub; `kinherd-node reset` forgets the pairing.\n", pairAgain(old))
 		fmt.Println("Next: kinherd-node install   then   kinherd-node up")
 		return nil
 	}
@@ -389,13 +395,51 @@ func cmdPair(args []string) error {
 		}
 		fmt.Printf("Trusting publisher key(s) %s; recipes are applied automatically.\n", strings.Join(ids, ", "))
 	default:
-		fmt.Println("No publisher key is trusted: signed packages and recipes are refused until you pair again with --publisher <keyId>.")
+		fmt.Printf("No publisher key is trusted: signed packages and recipes are refused. To trust one, run `%s --publisher <keyId>` "+
+			"(the Recipes page of the hub's dashboard lists the keys); the hub must then approve this machine again, as a new node.\n", pairAgain(creds))
 	}
 	if len(missing) > 0 {
 		fmt.Printf("The hub did not offer publisher key(s) %s.\n", strings.Join(missing, ", "))
 	}
 	fmt.Println("Next: kinherd-node install   (the service; or: kinherd-node run)   then   kinherd-node up   (chat models, wait until online)")
 	return nil
+}
+
+// pairAgain is the command that pairs anew with the hub of c: at the public address when the node found the hub on the
+// LAN and was sent there, and with the certificate pin when there is one.
+func pairAgain(c *config.Credentials) string {
+	url := c.Hub
+	if c.Pin.Pair != c.Pin.Link {
+		url = c.Pin.Link
+	}
+	cmd := "kinherd-node pair " + url
+	if c.Pin.CertSHA256 != "" {
+		cmd += " --cert-sha256 " + c.Pin.CertSHA256
+	}
+	return cmd + " --again"
+}
+
+// publishersAdded is an error when wanted names a publisher key this paired node does not trust. An existing pairing
+// never gains a key; the error names the command for a new one, which starts over from the keys it names.
+func publishersAdded(p config.Paths, c *config.Credentials, wanted []string) error {
+	cmd := pairAgain(c)
+	trusted := map[string]bool{}
+	for _, k := range node.LoadTrust(p, c, slog.New(slog.NewTextHandler(io.Discard, nil))).Keys {
+		trusted[strings.ToLower(k.KeyID)] = true
+		cmd += " --publisher " + k.KeyID
+	}
+	var missing []string
+	for _, w := range wanted {
+		if !trusted[strings.ToLower(w)] {
+			missing = append(missing, w)
+			cmd += " --publisher " + w
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("publisher key(s) %s are not trusted here and were not added; run `%s`, the hub must then approve this machine again, as a new node",
+		strings.Join(missing, ", "), cmd)
 }
 
 // pairedWith reports whether creds are a pairing with the hub at url (the address it was paired at, or its node
@@ -488,7 +532,7 @@ func confirmKeys(keys []trust.Key) bool {
 	for _, k := range keys {
 		fmt.Printf("    keyId %s  (public key %s)\n", k.KeyID, k.PublicKey)
 	}
-	fmt.Print("Compare them with the hub's dashboard (Add device). Trust them? [y/N] ")
+	fmt.Print("Compare each keyId with the \"Trusted publisher keys\" on the Recipes page of the hub's dashboard (its admin can open it). Trust them? [y/N] ")
 	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 	return strings.EqualFold(strings.TrimSpace(line), "y") || strings.EqualFold(strings.TrimSpace(line), "yes")
 }
@@ -663,7 +707,11 @@ func cmdStatus(args []string) error {
 		return printJSON(os.Stdout, map[string]any{"running": running, "paired": creds != nil, "status": st})
 	}
 	svc := serviceState()
+	set, serr := config.LoadSettings(p)
 	fmt.Printf("kinherd-node %s\n", Version)
+	if serr != nil {
+		fmt.Printf("Config:   error: %v (%s; the node does not start until this is fixed)\n", serr, filepath.Join(p.Config, "config.json"))
+	}
 	switch {
 	case cerr != nil:
 		fmt.Printf("Pairing:  error: %v\n", cerr)
@@ -676,8 +724,11 @@ func cmdStatus(args []string) error {
 		}
 		fmt.Printf("Pairing:  %s as %q via %s%s\n", creds.HubName, creds.NodeName, creds.WSURL, pend)
 		ts := node.LoadTrust(p, creds, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		set, _ := config.LoadSettings(p) // a config.json that does not parse: the node does not start; show the defaults
-		fmt.Printf("Trust:    %d publisher key(s) (trust update serial %d), automatic recipes %v\n", len(ts.Keys), ts.Serial, node.AutoApplyRecipes(set, creds, len(ts.Keys)))
+		auto := ""
+		if serr == nil {
+			auto = fmt.Sprintf(", automatic recipes %v", node.AutoApplyRecipes(set, creds, len(ts.Keys)))
+		}
+		fmt.Printf("Trust:    %d publisher key(s) (trust update serial %d)%s\n", len(ts.Keys), ts.Serial, auto)
 	}
 	for _, q := range pkg.ListQuarantine(p.Models()) { // docs/MODEL_PACKAGE.md, *When a publisher key is removed*
 		why := "signed by removed publisher key " + q.KeyID
@@ -694,8 +745,11 @@ func cmdStatus(args []string) error {
 		}
 		fmt.Printf("Sealing:  device key %s%s (compare with the hub's Nodes page before trusting this node)\n", sealing.Short(fp), state)
 	}
-	if set, err := config.LoadSettings(p); err == nil {
+	if serr == nil {
 		printUpdateStatus(os.Stdout, p, set)
+		if w := slotsWarning(set); w != "" {
+			fmt.Println(w)
+		}
 	}
 	if !running {
 		if haveStatus {
@@ -713,6 +767,9 @@ func cmdStatus(args []string) error {
 	fmt.Printf("Policy:   %s (since %s)\n", state, st.Policy.Since.Format("15:04:05"))
 	if !st.Policy.Serving && !st.Policy.ResumeAt.IsZero() {
 		fmt.Printf("          earliest resume %s if nothing changes\n", st.Policy.ResumeAt.Format("15:04:05"))
+	}
+	if st.Policy.CPUHidden {
+		fmt.Println("          CPU load is not visible on this system: other programs' work does not pause the node")
 	}
 	l := st.Link
 	line := string(l.State)
@@ -798,6 +855,24 @@ func cmdStatus(args []string) error {
 		}
 	}
 	return nil
+}
+
+// slotsWarning says when the chat models have more slots than the node runs jobs at once, "" when they do not. The hub
+// has the same limit on its side (nodes.maxInFlight); the lower one counts.
+func slotsWarning(s config.Settings) string {
+	slots := 0
+	for _, c := range s.LLM {
+		slots += max(c.Parallel, 1)
+	}
+	limit := s.MaxInFlight
+	if limit <= 0 {
+		limit = config.Defaults().MaxInFlight
+	}
+	if slots <= limit {
+		return ""
+	}
+	return fmt.Sprintf("WARNING:  the chat models have %d slots together (llm[].parallel), but this node runs at most %d jobs at once: raise maxInFlight in "+
+		"config.json and nodes.maxInFlight on the hub (default 2 each, the lower one counts), or lower parallel", slots, limit)
 }
 
 // modelDiskMBps is the read speed of the slowest volume that holds a chat model file the node starts
@@ -910,7 +985,7 @@ func cmdUninstall(args []string) error {
 	// a node started by hand (`kinherd-node run`)
 	var st node.Status
 	if b, err := os.ReadFile(filepath.Join(p.State, "status.json")); err == nil && json.Unmarshal(b, &st) == nil && st.PID != os.Getpid() && processAlive(st.PID) {
-		if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", st.PID)); err == nil && (strings.Contains(string(b), "kinherd-node") || strings.Contains(string(b), "aigw-node")) {
+		if nodeRun.MatchString(commandLine(st.PID)) {
 			_ = syscall.Kill(st.PID, syscall.SIGTERM)
 			for i := 0; i < 50 && processAlive(st.PID); i++ {
 				time.Sleep(100 * time.Millisecond)
@@ -930,6 +1005,19 @@ func cmdUninstall(args []string) error {
 		fmt.Printf("The hub still lists node %q: reject or revoke it on %s (Nodes / Keys); its token is gone from this machine.\n", creds.NodeName, creds.Hub)
 	}
 	return nil
+}
+
+// nodeRun matches the command line of a node (`kinherd-node run`), not of another program that names one of its files.
+var nodeRun = regexp.MustCompile(`^(\S.*/)?(kinherd-node|aigw-node)[^/ ]* run( |$)`)
+
+// commandLine is the command line of process pid, "" when there is none.
+func commandLine(pid int) string {
+	if goruntime.GOOS == "linux" {
+		b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+		return strings.TrimSpace(strings.ReplaceAll(string(b), "\x00", " "))
+	}
+	b, _ := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "command=").Output()
+	return strings.TrimSpace(string(b))
 }
 
 // removeBinary deletes the installed binary and what the installer and the updater keep next to it: <exe>.prev and

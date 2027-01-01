@@ -155,15 +155,10 @@ func FindGGUF(dirs []string) []Candidate {
 			if !strings.HasSuffix(name, ".gguf") || strings.Contains(name, "mmproj") || strings.HasPrefix(name, "ggml-vocab") {
 				return nil
 			}
-			size := int64(0)
-			if m := shard.FindStringSubmatch(name); m != nil {
-				if m[1] != "00001" {
-					return nil
-				}
-				size = shardsSize(path, m[2])
-			} else if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() { // follows the HF cache's symlinks
-				size = st.Size()
+			if m := shard.FindStringSubmatch(name); m != nil && m[1] != "00001" {
+				return nil
 			}
+			size := modelSize(path)
 			if size < MinModelBytes {
 				return nil
 			}
@@ -181,6 +176,18 @@ func FindGGUF(dirs []string) []Candidate {
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Size > out[j].Size })
 	return out
+}
+
+// modelSize is the size of a model file, of every shard when path is the first of a split model; 0 when it (or a
+// shard) is missing.
+func modelSize(path string) int64 {
+	if m := shard.FindStringSubmatch(strings.ToLower(path)); m != nil && m[1] == "00001" {
+		return shardsSize(path, m[2])
+	}
+	if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() { // follows the HF cache's symlinks
+		return st.Size()
+	}
+	return 0
 }
 
 func shardsSize(first, of string) int64 {
@@ -206,11 +213,16 @@ type Machine struct {
 }
 
 // Fits reports whether a model of size bytes leaves the owner most of the machine: the weights plus the KV cache
-// and llama-server itself must stay within half of the RAM (the node is a guest; docs/LLM.md).
+// and llama-server itself, with one slot, must stay within half of the RAM (the node is a guest; docs/LLM.md).
 func (m Machine) Fits(size int64) bool {
-	return m.RAMMB > 0 && memoryMB(size, m.contextSize()) <= m.RAMMB/2
+	return m.fits(size, m.contextSize())
 }
 
+func (m Machine) fits(size int64, ctx int) bool {
+	return m.RAMMB > 0 && memoryMB(size, ctx) <= m.RAMMB/2
+}
+
+// contextSize is the context of one conversation.
 func (m Machine) contextSize() int {
 	switch {
 	case m.RAMMB >= 32*1024:
@@ -222,8 +234,10 @@ func (m Machine) contextSize() int {
 	}
 }
 
-func (m Machine) parallel() int {
-	if m.RAMMB >= 16*1024 {
+// parallel is the slot count for a model of size bytes: 2 from 16 GB when it still fits with a whole context for each
+// slot, else 1 (llama-server divides --ctx-size by its slots).
+func (m Machine) parallel(size int64) int {
+	if m.RAMMB >= 16*1024 && m.fits(size, 2*m.contextSize()) {
 		return 2
 	}
 	return 1
@@ -233,6 +247,27 @@ func (m Machine) parallel() int {
 // context for the small models a guest node runs, and 256 MB for the server itself.
 func memoryMB(size int64, ctx int) int {
 	return int(size>>20) + ctx/1024*100 + 256
+}
+
+// TotalMemoryMB adds up the memory of the chat models the node starts (entries with a url run elsewhere): memoryMB,
+// or the estimate from the file and context when an entry has none. n is how many there are.
+func TotalMemoryMB(list []llm.Config) (mb, n int) {
+	for _, c := range list {
+		if c.URL != "" {
+			continue
+		}
+		n++
+		if c.MemoryMB > 0 {
+			mb += c.MemoryMB
+			continue
+		}
+		ctx := c.ContextSize
+		if ctx == 0 {
+			ctx = 4096
+		}
+		mb += memoryMB(modelSize(c.Model), ctx)
+	}
+	return mb, n
 }
 
 var notID = regexp.MustCompile(`[^a-z0-9._-]+`)
@@ -258,17 +293,18 @@ func ModelID(path string, taken map[string]bool) string {
 }
 
 // Propose is the llm entry `kinherd-node up` adds for c: an id from the file name, the absolute llama-server path,
-// a context size and slot count from the RAM, the whole model on the GPU on Apple Silicon (Metal; elsewhere
+// a slot count and a whole context for each slot from the RAM, the whole model on the GPU on Apple Silicon (Metal; elsewhere
 // llama.cpp's own default), --jinja so the model's chat template handles tool calls, and the estimated memory.
 // Nothing about the guest policy: keepLoadedWhenPaused stays off, so a paused node gives the memory back.
 func (m Machine) Propose(c Candidate, binary string, taken map[string]bool) llm.Config {
-	ctx := m.contextSize()
+	slots := m.parallel(c.Size)
+	ctx := slots * m.contextSize()
 	cfg := llm.Config{
 		ID:          ModelID(c.Path, taken),
 		Model:       c.Path,
 		Binary:      binary,
 		ContextSize: ctx,
-		Parallel:    m.parallel(),
+		Parallel:    slots,
 		Args:        []string{"--jinja"},
 		Name:        strings.TrimSuffix(shard.ReplaceAllString(filepath.Base(c.Path), ".gguf"), ".gguf"),
 		MemoryMB:    memoryMB(c.Size, ctx),

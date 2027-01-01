@@ -138,6 +138,41 @@ func TestChooseModelsExplicit(t *testing.T) {
 	}
 }
 
+func TestMemoryWarning(t *testing.T) {
+	m := setup.Machine{RAMMB: 16384}
+	a, b := llm.Config{ID: "a", MemoryMB: 5000}, llm.Config{ID: "b", MemoryMB: 3192}
+	if w := memoryWarning(m, []llm.Config{a, b}); w != "" {
+		t.Errorf("exactly half: %s", w)
+	}
+	b.MemoryMB++
+	if w := memoryWarning(m, []llm.Config{a, b}); !strings.Contains(w, "2 configured chat models need about 8193 MB") || !strings.Contains(w, "16384 MB") {
+		t.Errorf("over half: %q", w)
+	}
+	if w := memoryWarning(m, []llm.Config{{ID: "big", MemoryMB: 9000}}); w != "" {
+		t.Errorf("one model: %s", w)
+	}
+	if w := memoryWarning(setup.Machine{}, []llm.Config{a, b}); w != "" {
+		t.Errorf("unknown RAM: %s", w)
+	}
+}
+
+// `up` says so when the models already configured need too much together.
+func TestUpWarnsAboutMemory(t *testing.T) {
+	p := pairedHome(t)
+	s := config.Defaults()
+	for _, id := range []string{"a", "b"} {
+		s.LLM = append(s.LLM, llm.Config{ID: id, Model: "/m/" + id + ".gguf", MemoryMB: 1 << 23})
+	}
+	if err := config.SaveSettings(p, s); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	out := captureStdout(t, func() { err = cmdUp([]string{"--yes", "--no-service", "--no-wait"}) })
+	if err != nil || !strings.Contains(out, "warning: the 2 configured chat models need about") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
 // quiet runs f with stdout discarded and fails the test on an error.
 func quiet(t *testing.T, f func() error) {
 	t.Helper()

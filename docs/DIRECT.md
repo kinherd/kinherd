@@ -181,10 +181,10 @@ failure of a direct candidate before the node got the request (connect or TLS er
 answer (401 `invalid_ticket`, or any other non-200 answer from the node, including the node's own error answers)
 fall through to the next candidate and finally to the relay, whose answer is final. When the request was sent but no
 usable answer came back (read timeout, dropped connection), the node may have run and billed it: the client tries
-no other node and not the relay (only the app's local fallback). **Reuse** a ticket (`reusable: true`) for up to `uses` requests to the same
-node and model, keeping the TLS connection alive, until `expiresAt` (minus a few seconds of margin) or until the
-node answers 401 `invalid_ticket` ("ticket used up"); then ask `/v1/route` again. A single-use ticket (no
-`uses`) is good for one request.
+no other node and not the relay (only the app's local fallback; older libraries went on with the next candidate).
+**Reuse** a ticket (`reusable: true`) for up to `uses` requests to the same node and model, keeping the TLS connection
+alive, until `expiresAt` (minus a few seconds of margin) or until the node answers 401 `invalid_ticket` ("ticket used
+up"); then ask `/v1/route` again. A single-use ticket (no `uses`) is good for one request.
 
 ## 4. Ticket format
 

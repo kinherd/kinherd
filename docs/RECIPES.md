@@ -379,13 +379,17 @@ can start from those numbers, and the node's `benchmark` frames then replace the
    benchmarks `verify.benchmark.model`, and compares with `expect`.
 4. It sends the usual `benchmark` frame and `{"type":"recipeStatus","recipe":"<id>","version":<n>,
    "status":"applied|failed|skipped|revoked","notes":"…"}`.
-5. When a try fails for a reason that may pass (the hub was not reached or answered 5xx, the download was cut, the app
-   did not survive the apply), the Android app tries the recipe again after 1, 5, 30, 120 and 360 minutes. A refusal
+5. From version 0.3.8 a node tries a recipe again by itself when a try failed for a reason that may pass. Before, the
+   Android app waited for **Apply** or a new version, and the Linux and Mac node tried again each time the hub sent its
+   recipes, whatever the reason was.
+
+   The Android app does so when the hub was not reached or answered 5xx, the download was cut or the app did not survive
+   the apply: after 1, 5, 30, 120 and 360 minutes. A refusal
    (a signature, a digest, a recipe that does not fit) is not repeated; **Apply** in the app or a new version starts it
    again. After each welcome the app starts nothing by itself until the trust updates, the revocation list and the
    recipes of that welcome are in.
 
-   From version 0.3.8 the Linux and Mac node does the same after 1, 5, 30, 120 and then every 360 minutes, also when a
+   The Linux and Mac node does the same after 1, 5, 30, 120 and then every 360 minutes, also when a
    package is not on the hub yet (404), so a recipe may be pushed before its package. It stops when the hub no longer
    lists the recipe. Any other failure, such as a wrong digest or signature or a failed benchmark, is not repeated until
    the recipe (also under the same version, `kinherd recipe push -replace`), the trusted publisher keys, the pairing or

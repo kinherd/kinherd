@@ -118,9 +118,9 @@ it in the route answer. `Result.isLocal()` is true for the first three ("Local â
 local only on the hub (docs/SERVER.md) is refused with 409 `not_local` (a `GatewayException`) instead of going via
 the cloud.
 
-**One request, one charge.** Each `run` call gets one `X-Request-ID`, sent on every relay attempt of that call
-(fail-over hubs included), so a hub that already has it answers 409 `duplicate_request` instead of running it
-again; the client never retries under a new id. A relayed run waits `GatewayClient.RELAY_READ_MS` (100 s, longer
+**One request, one charge** (from version 0.3.8). Each `run` call gets one `X-Request-ID`, sent on every relay attempt
+of that call (fail-over hubs included), so a hub that already has it answers 409 `duplicate_request` instead of running
+it again; the client never retries under a new id. A relayed run waits `GatewayClient.RELAY_READ_MS` (100 s, longer
 than the hub's own 60 s request limit, whatever `.timeouts()` says), so the hub's answer is final. When a request
 was sent but no usable answer came back (read timeout, dropped connection, that 409), it may have run and been
 charged: the client tries no other hub or node and goes to the fallback, or throws `GatewayUnavailableException`

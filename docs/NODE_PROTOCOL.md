@@ -205,9 +205,11 @@ The job goes through the node's normal API path: model id check (404 `model_not_
 load failures (503 `unavailable`), `requestTimeoutSeconds` (504), metrics and the audit log (client = the hub's name
 from `welcome`, ip `hub-link`, method `WS`). The node runs several jobs concurrently, up to
 `models × (queueSize + 1)` (capped at 64, and at the welcome's `maxInFlight`); beyond that it answers 429 `busy` at
-once. The Linux node refuses a photo that would need more than 400 MB of memory once decoded: about 100 megapixels at
-8 bit, 50 at 16 bit, and for a progressive JPEG about 53 (4:2:0) or 26 (4:4:4). A malformed run whose `id` is readable gets a 400 `bad_request` result; without an id it is dropped. Results
-for a connection that has since dropped are discarded (the hub has already failed those requests).
+once. The Linux node refuses a photo that is too large to decode. From version 0.3.8 it answers 413, and the limit
+is 400 MB of memory: about 100 megapixels at 8 bit, 50 at 16 bit, and for a progressive JPEG about 53 (4:2:0) or 26
+(4:4:4). Before, it was 100 megapixels for every photo, answered with 500. A malformed run whose `id` is readable gets a
+400 `bad_request` result; without an id it is dropped. Results for a connection that has since dropped are discarded
+(the hub has already failed those requests).
 
 ### Chat models and streaming
 
@@ -475,8 +477,8 @@ Swarm stack, or the binary on a host) needs no address, port or firewall setting
   certificate the hub already advertised** over the authenticated link (a hub that moved to another address or
   port). With no known pin nothing found is dialled.
 - **Failback.** While connected over the public URL, every 2 min (doubling after each round in which no LAN
-  endpoint answered and after each switch that did not end in a welcome on the LAN, up to 30 min; a new LAN list or a
-  welcome on the LAN starts at 2 min again) the node checks `GET https://<lan>/healthz` (TLS
+  endpoint answered and, from version 0.3.8, after each switch that did not end in a welcome on the LAN, up to 30 min; a
+  new LAN list or a welcome on the LAN starts at 2 min again) the node checks `GET https://<lan>/healthz` (TLS
   against the pin, **no token**). When a LAN endpoint answers 200 and no job is running, the node closes the public
   connection (1000) and reconnects, LAN first. A job in flight postpones the switch to the next check.
 - **Security.** LAN endpoints must be `wss://`; `ws://` entries are ignored by nodes and refused by the hub's

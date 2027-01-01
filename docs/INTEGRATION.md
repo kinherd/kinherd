@@ -155,7 +155,8 @@ On by default (`GatewayClient.Builder.direct(false)` turns it off). For each run
    timeout (`directConnectTimeout`), and TLS that trusts **only** the certificate with that SHA-256. No CA and no
    host-name check: the pin came over the authenticated hub connection and is the node's identity.
 4. A node that cannot be reached or answers with an error leads to the next candidate, then to the relay. When the
-   request was sent but no answer came back, it may have run: then no other node is tried, only the app's fallback.
+   request was sent but no answer came back, it may have run: then, from version 0.3.8 of the library, no other node is
+   tried, only the app's fallback.
 5. The client keeps the ticket for the next runs of the same model and asks for a new one when it is used up or old.
 
 The result has `path() == Path.DIRECT` and `gateway()` = the node's URL. The node reports each ticketed run to the
@@ -219,9 +220,9 @@ reboot with the gateway enabled); `GatewayService` itself is not exported, so th
 **Hub pin.** Once paired the node refuses to be re-pointed — by a new QR code, intent, provisioning file or an
 edited `hub.url` / `hub.certSha256` in `gateway.conf` — until the pairing is reset on the device: **Reset pairing**
 in the app, or `adb shell touch /sdcard/Android/data/dev.kinherd.app/files/pairing-reset` and an app restart.
-Re-pairing with the *same* hub (a new token) is allowed. A `gateway.conf` that no pairing can be written into is refused
-before the code is spent; **Reset pairing** moves it to `gateway.conf.bad` and starts a new one, which still requires
-signatures unless the old file said `"requireSignature": false` or nothing about it.
+Re-pairing with the *same* hub (a new token) is allowed. From version 0.3.8 a `gateway.conf` that no pairing can be
+written into is refused before the code is spent; **Reset pairing** moves it to `gateway.conf.bad` and starts a new one,
+which still requires signatures unless the old file said `"requireSignature": false` or nothing about it.
 
 **Approval.** A node paired by code is usually **pending** on the hub until an admin approves it: its `welcome`
 carries `"pending": true` and the status screen says *connected to <hub> · waiting for approval on the hub* until
@@ -253,10 +254,11 @@ The hub pushes `{"type":"recipes","recipes":[…]}` after the hello and when rec
    and `{"type":"recipeStatus","recipe","version","status":"applied"|"failed"|"skipped"|"revoked","notes"}`. Frames wait
    in an outbox while the link is down (the reload drops it) and go out after the next welcome.
 
-After a welcome nothing starts by itself until the trust update, the revocation list and the recipes that belong to it
-are in. A try that failed for a passing reason (the hub could not be reached or answered with an error of its own, a
-download was cut, the app was stopped while it applied the recipe) is repeated after 1, 5, 30, 120 and 360 minutes. A
-refusal, for example a wrong signature or another flavor, is not repeated until the recipe has a new version.
+From version 0.3.8, after a welcome nothing starts by itself until the trust update, the revocation list and the recipes
+that belong to it are in, and a try that failed for a passing reason (the hub could not be reached or answered with an
+error of its own, a download was cut, the app was stopped while it applied the recipe) is repeated after 1, 5, 30, 120
+and 360 minutes. A refusal, for example a wrong signature or another flavor, is not repeated until the recipe has a new
+version.
 
 `autoApplyRecipes` is the owner's choice, and pairing never switches it on: a first pairing starts with it off, a
 re-pairing (also after **Reset pairing**, which keeps it) keeps the previous value, and only a provisioning file

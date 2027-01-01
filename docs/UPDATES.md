@@ -342,16 +342,17 @@ when:
    version (catches a wrong architecture or a binary that does not start).
 3. **Trial**: the node stops serving and runs `<new> run --update-trial 3m` with its own credentials (and the new
    library); the trial must connect to the hub, and load a model and the runtime when the running node had them.
-   When the running node had its sealing keys open it sets `AIGW_UPDATE_TRIAL_KEYS=1` for the trial, which then
-   fails at once (marked bad, not retried) if it cannot open them. An environment variable, not a flag, so an older
-   version that does not know it runs its trial as before instead of stopping on an unknown flag. Keys that cannot
-   be opened because of the machine (lock held by another process, full or read-only disk, no permission) prove
-   nothing: the trial then passes on its other checks. Opening the keys rewrites `sealing.json` with a fresh job key,
-   also in a trial that fails (the device key is kept; any restart does the same).
+   From version 0.3.8, when the running node had its sealing keys open, it sets `AIGW_UPDATE_TRIAL_KEYS=1` for the
+   trial, which then fails at once (marked bad, not retried) if it cannot open them. An environment variable, not a
+   flag, so an older version that does not know it runs its trial as before instead of stopping on an unknown flag. Keys
+   that cannot be opened because of the machine (lock held by another process, full or read-only disk, no permission)
+   prove nothing: the trial then passes on its other checks. Opening the keys rewrites `sealing.json` with a fresh job
+   key, also in a trial that fails (the device key is kept; any restart does the same).
 4. **Swap**: the current binary (and library) become `<path>.prev`, the new ones are renamed into place (atomic,
    same directory), and the node re-execs itself (same PID under systemd).
 5. **Rollback**: a failed download check, version check or trial leaves everything as it was and marks the version
-   bad in `~/.local/state/aigw-node/update.json`; it is never retried (a newer release is). One exception: a trial
+   bad in `~/.local/state/aigw-node/update.json`; it is never retried (a newer release is). One exception, when the
+   running node has version 0.3.8 or newer: a trial
    that never got past the network to the hub (DNS, refused, unreachable, a TCP connect that never completed, a
    proxy's 502/503/504 or a CDN's origin-down 520-524/530: a hub or network outage, exit code 4; on a LAN endpoint
    only a pinned TLS answer counts as reaching the hub) is tried again after 1 h and then 4 h; the third such failure

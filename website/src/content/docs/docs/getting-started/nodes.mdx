@@ -82,9 +82,9 @@ Then, on the computer that becomes a node, as your own user (never `sudo`):
 changes it, and you can run it again at any time. More: [Chat models](/docs/reference/chat-models/).
 
 <Aside type="tip" title="A guest on your computer">
-A computer serves only on mains power and after nobody has used it for 10 minutes. `kinherd-node status` says
-when it is paused and why. On a computer that only serves models, set `"idleMinutes": 0` in the `policy` part of
-`~/.config/aigw-node/config.json` and run `kinherd-node install --restart`.
+A computer serves only on mains power and after nobody has used it for 10 minutes (a Mac notices your keyboard, mouse and
+trackpad from version 0.3.8). `kinherd-node status` says when it is paused and why. On a computer that only serves models,
+set `"idleMinutes": 0` in the `policy` part of `~/.config/aigw-node/config.json` and run `kinherd-node install --restart`.
 </Aside>
 
 `kinherd-node uninstall` removes the node and everything it installed.

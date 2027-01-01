@@ -134,4 +134,8 @@ func TestConnectionsAreKept(t *testing.T) {
 	if err := s.DB().QueryRow(`PRAGMA journal_size_limit`).Scan(&limit); err != nil || limit != 64<<20 {
 		t.Errorf("journal_size_limit %d %v", limit, err)
 	}
+	var temp int // 2 = memory: a read-only container has no folder for temporary files
+	if err := s.DB().QueryRow(`PRAGMA temp_store`).Scan(&temp); err != nil || temp != 2 {
+		t.Errorf("temp_store %d %v, want 2", temp, err)
+	}
 }

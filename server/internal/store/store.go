@@ -146,7 +146,9 @@ func Open(path, jsonlPath string, opts ...Option) (*Store, error) {
 	// transaction that reads and then writes fails at once with SQLITE_BUSY when another connection wrote in
 	// between (WAL snapshot upgrade), which dropped ledger settlements of direct uses under load.
 	// journal_size_limit: after a large write or a backup the WAL file shrinks back to 64 MB at the next checkpoint.
-	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=journal_size_limit(67108864)&_txlock=immediate"
+	// temp_store(2): sorts stay in memory. A large one (a new index, a year of usage) otherwise needs a temporary
+	// file, and in a read-only container only /data is writable, which SQLite does not try.
+	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=journal_size_limit(67108864)&_pragma=temp_store(2)&_txlock=immediate"
 	db, err := sql.Open(o.driver, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("store: %w", err)

@@ -48,15 +48,20 @@ describe('open-source site: no sales pages', () => {
   const dist = join(root, 'dist');
   // The dist-level check needs a build. Locally it is skipped without one; with CI_REQUIRE_DIST=1 a missing dist is a
   // failure instead of a skip. The job that builds the site runs: CI_REQUIRE_DIST=1 pnpm exec vitest run tests/links.test.ts
-  it.skipIf(!existsSync(dist) && !process.env.CI_REQUIRE_DIST)('built pages never link to the removed pages, and show the cloud link at most once', () => {
+  it.skipIf(!existsSync(dist) && !process.env.CI_REQUIRE_DIST)('built pages never link to the removed pages, and show the cloud link only where it belongs', () => {
     const pages = walk(dist, /\.html$/);
     expect(pages.length).toBeGreaterThan(10);
     const linksRemoved: string[] = [];
     const tooMany: string[] = [];
     for (const f of pages) {
-      const h = hrefs(readFileSync(f, 'utf8'));
+      const html = readFileSync(f, 'utf8');
+      const h = hrefs(html);
       if (h.some((x) => removed.test(x))) linksRemoved.push(f.slice(dist.length));
-      if (h.filter(isCloud).length > 1) tooMany.push(f.slice(dist.length));
+      // Once in the header, once in the footer, and on the home page once in the first screen.
+      const places = [/<header\b[\s\S]*?<\/header>/g, /<footer\b[\s\S]*?<\/footer>/g];
+      if (f === join(dist, 'index.html')) places.push(/<main\b[\s\S]*?<\/section>/g);
+      const inPlace = places.filter((p) => hrefs((html.match(p) ?? []).join('')).some(isCloud)).length;
+      if (h.filter(isCloud).length > inPlace) tooMany.push(f.slice(dist.length));
     }
     expect(linksRemoved).toEqual([]);
     expect(tooMany).toEqual([]);

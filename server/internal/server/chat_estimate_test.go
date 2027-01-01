@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"strings"
+	"testing"
+
+	"kinherd.dev/hub/server/internal/jsonobj"
+)
+
+// What of an answer counts towards the hub's estimate: the text, never role, names or ids. Each row is a stream's delta
+// and a whole answer's message alike.
+func TestChatEstimateOfAnAnswer(t *testing.T) {
+	x := strings.Repeat("x", 400) // 100 tokens
+	for _, c := range []struct {
+		name, delta string
+		want        int64
+	}{
+		{"content", `{"content":"` + x + `"}`, 100},
+		{"reasoning_content", `{"reasoning_content":"` + x + `"}`, 100},
+		{"reasoning", `{"reasoning":"` + x + `"}`, 100},
+		{"the same reasoning under both names", `{"reasoning":"` + x + `","reasoning_content":"` + x + `"}`, 100},
+		{"refusal", `{"refusal":"` + x + `"}`, 100},
+		{"arguments of tool calls", `{"tool_calls":[{"index":0,"function":{"arguments":"` + x + `"}},{"index":1,"function":{"arguments":"` + x + `"}}]}`, 200},
+		{"arguments of a function call", `{"function_call":{"arguments":"` + x + `"}}`, 100},
+		{"all", `{"content":"` + x + `","reasoning":"` + x + `","refusal":"` + x + `","function_call":{"arguments":"` + x + `"}}`, 400},
+		{"role", `{"role":"` + x + `","content":""}`, 0},
+		{"names and ids", `{"name":"` + x + `","tool_calls":[{"index":0,"id":"` + x + `","type":"function","function":{"name":"` + x + `"}}],"function_call":{"name":"` + x + `"}}`, 0},
+		{"null", `{"content":null,"reasoning_content":null,"refusal":null,"tool_calls":null,"function_call":null}`, 0},
+		{"a field of another type next to text", `{"content":"` + x + `","reasoning":{"effort":"low"},"refusal":false,"tool_calls":"none"}`, 100},
+	} {
+		prompt, _ := jsonobj.Parse([]byte(`{"messages":[]}`))
+		e := newChatEstimate(prompt, 0)
+		e.delivered([]byte(`{"id":"` + x + `","model":"m","choices":[{"index":0,"delta":` + c.delta + `}]}`))
+		if u := e.usage(nil); u.OutputTokens != c.want {
+			t.Errorf("delta, %s: %d tokens, want %d", c.name, u.OutputTokens, c.want)
+		}
+		whole, _ := jsonobj.Parse([]byte(`{"choices":[{"index":0,"message":` + c.delta + `}]}`))
+		if u := newChatEstimate(prompt, 0).usage(whole); u.OutputTokens != c.want {
+			t.Errorf("message, %s: %d tokens, want %d", c.name, u.OutputTokens, c.want)
+		}
+	}
+}
+
+// What of a request counts: everything that becomes part of the prompt, inline data like an image.
+func TestChatEstimateOfAPrompt(t *testing.T) {
+	x, data := strings.Repeat("x", 4000), strings.Repeat("QUJD", 250_000) // 1000 tokens; a million characters of base64
+	part := func(p string) string { return `{"messages":[{"role":"user","content":[` + p + `]}]}` }
+	for _, c := range []struct {
+		name, body string
+		min, max   int64 // the JSON around a part may count, up to 30 tokens
+	}{
+		{"text", `{"messages":[{"role":"user","content":"` + x + `"}]}`, 1001, 1001},
+		{"text part", part(`{"type":"text","text":"` + x + `"}`), 1001, 1001},
+		{"image", part(`{"type":"image_url","image_url":{"url":"data:image/png;base64,` + data + `"}}`), 257, 257},
+		{"file by id", part(`{"type":"file","file":{"file_id":"` + x + `"}}`), 1001, 1030},
+		{"file, inline", part(`{"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,` + data + `"}}`), 257, 290},
+		{"input_audio", part(`{"type":"input_audio","input_audio":{"data":"` + data + `","format":"wav"}}`), 257, 290},
+		{"video, inline", part(`{"type":"video_url","video_url":{"url":"data:video/mp4;base64,` + data + `"}}`), 257, 290},
+		{"another part with text and an image", part(`{"type":"document","text":"` + x + `","preview":["data:image/png;base64,` + data + `"]}`), 1257, 1290},
+		{"tool calls of a message", `{"messages":[{"role":"assistant","tool_calls":[{"function":{"name":"f","arguments":"` + x + `"}}]}]}`, 1001, 1002},
+		{"function call of a message", `{"messages":[{"role":"assistant","function_call":{"name":"f","arguments":"` + x + `"}}]}`, 1001, 1002},
+		{"tools", `{"messages":[],"tools":[{"type":"function","function":{"name":"f","description":"` + x + `"}}]}`, 1000, 1030},
+		{"functions", `{"messages":[],"functions":[{"name":"f","description":"` + x + `"}]}`, 1000, 1030},
+		{"response_format", `{"messages":[],"response_format":{"type":"json_schema","json_schema":{"name":"` + x + `"}}}`, 1000, 1030},
+		{"null", `{"messages":[],"tools":null,"functions":null,"response_format":null}`, 0, 0},
+		{"fields that are no prompt", `{"messages":[],"user":"` + x + `","metadata":{"a":"` + x + `"}}`, 0, 0},
+	} {
+		o, err := jsonobj.Parse([]byte(c.body))
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if n := newChatEstimate(o, 0).prompt; n < c.min || n > c.max {
+			t.Errorf("%s: %d tokens, want %d to %d", c.name, n, c.min, c.max)
+		}
+	}
+}

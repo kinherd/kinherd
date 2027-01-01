@@ -33,7 +33,7 @@ SPDX-License-Identifier = "LicenseRef-AllRightsReserved"
 
 # Third-party sample photos (CC0, see website/public/samples/ATTRIBUTION.txt)
 [[annotations]]
-path = ["website/public/samples/*.jpg"]
+path = ["website/public/samples/*.webp"]
 precedence = "override"
 SPDX-FileCopyrightText = "NOASSERTION"
 SPDX-License-Identifier = "CC0-1.0"

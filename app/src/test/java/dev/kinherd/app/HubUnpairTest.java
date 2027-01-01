@@ -86,6 +86,7 @@ public class HubUnpairTest {
 
     Hub hub, home;
     File lan;
+    String conf = "";
 
     @Before public void setUp() throws Exception {
         hub = new Hub("hub");
@@ -109,7 +110,7 @@ public class HubUnpairTest {
     }
 
     HubUnpair forget() {
-        HubUnpair old = HubUnpair.forget(vault, lan);
+        HubUnpair old = HubUnpair.forget(vault, lan, conf);
         assertNull(vault.get());
         assertNull(vault.pin());
         return old;
@@ -194,6 +195,28 @@ public class HubUnpairTest {
 
     @Test public void withoutAPairingThereIsNothingToAsk() {
         vault.clear();
-        assertNull(HubUnpair.forget(vault, lan));
+        assertNull(HubUnpair.forget(vault, lan, ""));
+        assertNull(HubUnpair.forget(vault, lan, "{\"role\": \"node\", \"hub\": {\"url\": \"wss://hub.example\"}}"));
+        assertNull(HubUnpair.forget(vault, lan, "{not json"));
+    }
+
+    @Test public void aKeyWrittenIntoTheFileIsLeftForThePersonToRemove() {
+        for (String transport : new String[]{"websocket", "https"}) {
+            conf = "{\"role\": \"node\", \"hub\": {\"url\": \"" + home.origin() + "\", \"transport\": \"" + transport + "\", \"token\": \"" + "w".repeat(40) + "\"}}";
+            vault.clear();
+            HubUnpair.Answer a = forget().ask(PATIENT);
+            assertEquals(HubUnpair.Result.UNCONFIRMED, a.result);
+            assertFalse(a.why, a.why.contains("www"));
+        }
+        assertEquals(List.of(), hub.requests);
+        pair(hub.certSha256); // next to a pairing: that key is removed, the other one is still left
+        answers(HubUnpair.Result.UNCONFIRMED, PATIENT);
+        assertEquals(List.of(ASKED), hub.requests);
+        assertEquals(List.of(), home.requests);
+    }
+
+    @Test public void thePairedKeyWrittenIntoTheFileTooIsOneKey() {
+        conf = "{\"hub\": {\"token\": \"" + TOKEN + "\"}}";
+        answers(HubUnpair.Result.REMOVED, PATIENT);
     }
 }

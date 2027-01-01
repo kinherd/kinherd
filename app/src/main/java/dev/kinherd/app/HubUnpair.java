@@ -2,6 +2,7 @@
 
 package dev.kinherd.app;
 
+import dev.kinherd.app.config.ConfigEdits;
 import dev.kinherd.app.node.HubEndpoint;
 import dev.kinherd.app.node.NodeProtocol;
 import dev.kinherd.app.node.OkHttpConnector;
@@ -45,16 +46,24 @@ final class HubUnpair {
 
     private final String token, pin;
     private final List<NodeProtocol.LanEndpoint> lan;
+    /** gateway.conf had a key of its own, written by hand. No hub is asked about it: the pin says nothing about its hub. */
+    private final boolean handWritten;
 
-    private HubUnpair(String token, String pin, List<NodeProtocol.LanEndpoint> lan) { this.token = token; this.pin = pin; this.lan = lan; }
+    private HubUnpair(String token, String pin, List<NodeProtocol.LanEndpoint> lan, boolean handWritten) {
+        this.token = token; this.pin = pin; this.lan = lan; this.handWritten = handWritten;
+    }
 
-    /** Forgets token and pin on this device; returns what to tell the hub afterwards, or null when there was no pairing. */
-    static HubUnpair forget(TokenVault vault, File lanFile) {
-        String token = vault.get(), pin = vault.pin();
+    /**
+     * Forgets token and pin on this device; returns what to tell the hub afterwards, or null when neither the vault nor
+     * {@code conf}, the text of gateway.conf before the reset, had a key.
+     */
+    static HubUnpair forget(TokenVault vault, File lanFile, String conf) {
+        String token = vault.get(), pin = vault.pin(), own = ConfigEdits.hubToken(conf);
+        boolean handWritten = own != null && !own.equals(token);
         vault.clear();
-        if (token == null && pin == null) return null;
+        if (token == null && pin == null && !handWritten) return null;
         HubEndpoint hub = hub(token, pin);
-        return new HubUnpair(token, pin, hub == null ? new ArrayList<>() : GatewayCore.loadLan(lanFile, hub.url));
+        return new HubUnpair(token, pin, hub == null ? new ArrayList<>() : GatewayCore.loadLan(lanFile, hub.url), handWritten);
     }
 
     /** The pinned hub, or null when the key or the pin cannot be read. */
@@ -66,6 +75,11 @@ final class HubUnpair {
 
     /** Asks the hub; never throws. Blocking, up to {@code timeoutMs} for each address. */
     Answer ask(long timeoutMs) {
+        Answer a = token == null && pin == null ? null : askPinned(timeoutMs);
+        return handWritten ? new Answer(Result.UNCONFIRMED, "gateway.conf had a key of its own, which no hub was asked about") : a;
+    }
+
+    private Answer askPinned(long timeoutMs) {
         HubEndpoint hub = hub(token, pin);
         if (hub == null) return new Answer(Result.UNCONFIRMED, "the old key cannot be read");
         List<HubEndpoint> addresses = new ArrayList<>(List.of(hub));

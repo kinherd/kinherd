@@ -223,13 +223,15 @@ final class NodePairing {
      * Local reset ("Reset pairing" or a pairing-reset file): forgets token, pin and hub link, keeps the owner's
      * automatic-recipes choice; {@code forgetPublishers} also drops the trusted publisher keys. A broken gateway.conf
      * is moved aside, and the person is told on the screen and in the log. Does not reload. Returns the old pairing for
-     * {@link #unpair}, null when there was none.
+     * {@link #unpair}, null when there was no key.
      */
     static HubUnpair reset(Context ctx, String why) { return reset(ctx, why, false); }
 
     static HubUnpair reset(Context ctx, String why, boolean forgetPublishers) {
         Context app = ctx.getApplicationContext();
-        HubUnpair old = HubUnpair.forget(CoreHolder.vault(app), new File(app.getFilesDir(), GatewayCore.LAN_FILE));
+        String conf = "";
+        try { conf = readConf(app); } catch (java.io.IOException ignored) {} // the edit below says so
+        HubUnpair old = HubUnpair.forget(CoreHolder.vault(app), new File(app.getFilesDir(), GatewayCore.LAN_FILE), conf);
         PublisherOffers.store(app).clear(); // offered publisher keys belong to the old pairing
         GatewayActions.pairingReset(); // the next hub is asked for its publisher keys afresh
         String moved = null;

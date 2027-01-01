@@ -256,7 +256,8 @@ A node that cannot reach the hub resets locally anyway; the hub then keeps the o
 In the app, *Reset pairing* and a pairing-reset file forget the token and the hub's pin first, then ask the pinned hub to
 remove the old key: at the address of the hub link, then at the LAN addresses it last gave, up to 10 seconds each. When the
 hub does not confirm it, the app says that the device may still be listed there and has to be removed by hand; a device
-without a screen writes that to its log.
+without a screen writes that to its log. A node token written into `gateway.conf` by hand is deleted with the hub block,
+but no hub is asked about it, and the app says the same.
 
 On a computer, `kinherd-node reset` (or `unpair`, the same command) forgets the token and the hub's pin, keeps the models
 and has the hub remove the old key. `kinherd-node pair --again` has the hub remove the old key too, but only once the new

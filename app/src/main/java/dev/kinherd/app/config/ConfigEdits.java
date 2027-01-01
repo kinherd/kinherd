@@ -125,6 +125,15 @@ public final class ConfigEdits {
         try { return o.toString(2); } catch (JSONException e) { throw new IllegalStateException(e); }
     }
 
+    /** The token written into {@code conf}'s hub block by hand, or null: pairing leaves it out. */
+    public static String hubToken(String conf) {
+        try {
+            JSONObject hub = parse(conf).optJSONObject("hub");
+            String token = hub == null ? "" : hub.optString("token", "");
+            return token.isEmpty() ? null : token;
+        } catch (ConfigException e) { return null; }
+    }
+
     /** Throws with the reason when a pairing could not be written into {@code conf}: asked before the code is spent. */
     public static void checkPairable(String conf, String defaultName) throws ConfigException {
         paired(conf, "wss://hub.example", null, "hub", null, false, "x".repeat(32), defaultName);

@@ -140,10 +140,10 @@ public class MarketTest {
             return (MarketRepository.Response) a;
         }
         @Override public MarketRepository.Response put(String path, String body) throws IOException {
-            sent = new JSONObject(body);
+            sent = body;
             return get(path);
         }
-        JSONObject sent;
+        String sent;
     }
 
     @Test public void fetchReadsListingsThenEarnings() {
@@ -256,18 +256,19 @@ public class MarketTest {
         assertFalse(Market.card(MarketRepository.fetch(h, null), "clip", 0).marketplace);
     }
 
-    @Test public void theSwitchChangesNothingElse() {
+    @Test public void theSwitchChangesNothingElse() throws Exception {
         FakeHub h = new FakeHub();
         h.answers.add(new MarketRepository.Response(200, "{}"));
         assertNull(MarketRepository.put(h, "clip", -1, null, false));
         assertEquals("[/v1/listings]", h.paths.toString());
-        assertEquals(3, h.sent.length());
-        assertEquals("tv clip false", h.sent.get("node") + " " + h.sent.get("model") + " " + h.sent.get("enabled"));
+        JSONObject sent = new JSONObject(h.sent);
+        assertEquals(3, sent.length());
+        assertEquals("tv clip false", sent.get("node") + " " + sent.get("model") + " " + sent.get("enabled"));
         h.answers.add(new MarketRepository.Response(403, "{}"));
         assertEquals("FORBIDDEN", MarketRepository.put(h, "clip", -1, null, true));
         h.answers.add(new IOException("timeout"));
         assertEquals("timeout", MarketRepository.put(h, "clip", 2500, "market", true));
-        assertEquals(5, h.sent.length());
+        assertEquals(5, new JSONObject(h.sent).length());
         h.node = null;
         assertEquals("not connected to the hub", MarketRepository.put(h, "clip", -1, null, true));
     }

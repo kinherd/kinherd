@@ -297,7 +297,7 @@ func (s *Server) adminRevocations(w http.ResponseWriter, r *http.Request) {
 		l, kid, pushed, err := s.addRevocationList(body)
 		switch {
 		case err == nil:
-			s.st.Record(store.Entry{Time: time.Now().UTC(), Key: "admin", IP: info(r).ip, Method: "REVOCATIONS", Endpoint: fmt.Sprintf("stored revocation list %d signed by %s", l.Serial, kid), Status: 201})
+			s.st.Record(store.Entry{Time: time.Now().UTC(), Key: "admin", IP: s.storedIP(info(r).ip), Method: "REVOCATIONS", Endpoint: fmt.Sprintf("stored revocation list %d signed by %s", l.Serial, kid), Status: 201})
 			writeJSON(w, 201, map[string]any{"list": map[string]any{"serial": l.Serial, "signer": kid, "notAfter": l.NotAfter.Format(revocation.TimeLayout)}, "pushedTo": pushed})
 		case errors.Is(err, store.ErrRevocationSerial):
 			apierr.Write(w, apierr.Conflict, err.Error()+": raise serial")

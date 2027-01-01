@@ -195,7 +195,7 @@ func (s *Server) adminTrustRepair(w http.ResponseWriter, r *http.Request) {
 		willTrust = s.chainAddedIfReset()
 	}
 	audit := func(what string) {
-		s.st.Record(store.Entry{Time: time.Now().UTC(), Key: "admin", IP: info(r).ip, Method: "TRUST-REPAIR", Endpoint: what, Status: 200})
+		s.st.Record(store.Entry{Time: time.Now().UTC(), Key: "admin", IP: s.storedIP(info(r).ip), Method: "TRUST-REPAIR", Endpoint: what, Status: 200})
 	}
 	var deleted int64
 	if req.FromSerial > 0 {

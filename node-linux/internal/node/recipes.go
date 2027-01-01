@@ -42,8 +42,8 @@ type recipeTry struct {
 	Basis string    `json:"basis"` // what the node was then (recipeBasis): after a change it starts over
 	Count int       `json:"count"`
 	At    time.Time `json:"at"`
-	// Again: the download or the hub failed, or the try did not end (the node stopped): tried again after
-	// recipeWaits. Anything else would fail again.
+	// Again: the download or the hub failed, the hub does not have a package (yet), or the try did not end (the node
+	// stopped): tried again after recipeWaits. Anything else would fail again.
 	Again bool `json:"again"`
 }
 

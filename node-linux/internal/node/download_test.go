@@ -29,6 +29,7 @@ type slowHub struct {
 	silent bool
 	etag   string
 	plain  bool     // no Range
+	gone   bool     // 404 after the first request
 	down   int      // this many requests after the first fail
 	asked  []string // the Range of every request
 }
@@ -38,6 +39,9 @@ func (h *slowHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	if len(h.asked) > 1 && h.down > 0 {
 		h.down--
 		return nil, errors.New("connection refused")
+	}
+	if len(h.asked) > 1 && h.gone {
+		return &http.Response{StatusCode: 404, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
 	}
 	res := &http.Response{StatusCode: 200, Header: http.Header{"Etag": {h.etag}}, Request: r}
 	from := 0
@@ -147,7 +151,7 @@ func TestDownloadFails(t *testing.T) {
 			t.Errorf("gave up after %s", took)
 		}
 	})
-	for _, h := range []*slowHub{{etag: `"x"`, plain: true}, {}} {
+	for _, h := range []*slowHub{{etag: `"x"`, plain: true}, {etag: `"x"`, gone: true}, {}} {
 		synctest.Test(t, func(t *testing.T) {
 			h.file, h.chunk, h.pause, h.cutAt = testFile(1000), 100, time.Second, 400
 			if b, d, err := h.get(); err == nil || !d.again || len(b) != 400 {

@@ -29,7 +29,7 @@ type downloads struct {
 	endpoints func() []hub.Endpoint              // the hub's addresses, in the order to try them
 	transport func(pin string) http.RoundTripper // for an address with this certificate pin
 	wait      func(func())                       // runs one wait for the network
-	again     bool                               // the last request failed for a cause that passes: the network or a hub that is down
+	again     bool                               // the last request failed for a cause that passes: the network, a hub that is down or does not have the file yet
 }
 
 // newDownloads is the transport for one recipe. While it waits for the network it lets go of enforceMu, which its
@@ -74,13 +74,13 @@ func (d *downloads) RoundTrip(req *http.Request) (res *http.Response, err error)
 		d.again = true
 		return nil, err
 	}
-	d.again = passes(res.StatusCode)
+	d.again = passes(res.StatusCode) || res.StatusCode == http.StatusNotFound
 	b.size, b.etag = res.ContentLength, res.Header.Get("ETag")
 	res.Body = b
 	return res, nil
 }
 
-// passes reports whether a hub's answer may be another one later.
+// passes reports whether a hub's answer may be another one within the same download.
 func passes(code int) bool { return code >= 500 || code == http.StatusTooManyRequests }
 
 // download is the body of one file.
@@ -204,6 +204,7 @@ func (b *download) resume() (final bool, err error) {
 		return false, fmt.Errorf("hub answered HTTP %d", res.StatusCode)
 	}
 	b.cut()
-	b.d.again = res.StatusCode == http.StatusOK // the whole file, not the rest: start over later
+	// the whole file, not the rest, or no file any more: start over later
+	b.d.again = res.StatusCode == http.StatusOK || res.StatusCode == http.StatusNotFound
 	return true, fmt.Errorf("the connection broke and the hub answered HTTP %d for the rest", res.StatusCode)
 }

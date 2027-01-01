@@ -420,12 +420,37 @@ func TestRecipeWaitsForTheHub(t *testing.T) {
 	if got := p.statuses(); got[len(got)-1] != "r applied" || wait() != 0 {
 		t.Errorf("sent %v, next in %s", got, wait())
 	}
-	// the package is not on the hub: asking again does not help
+	// the recipe is there before its package: the same wait, and the upload helps without a new version
 	n, h = recipeNode(t)
-	h.set(404)
+	p = pushes{}
+	store := h.files
+	h.files = nil
 	p.push(n, r)
-	if wait() != 0 || n.readRecipeState().Try.Again {
-		t.Error("a 404 is tried again")
+	if m := n.Status().Recipe; wait() != time.Minute || !strings.Contains(m, "package not on the hub") || !strings.Contains(m, "next try") {
+		t.Errorf("without its package: next in %s, status %q", wait(), m)
+	}
+	due(n)
+	n.startRecipe()
+	settle(n)
+	if wait() != 5*time.Minute {
+		t.Errorf("still without its package: next in %s", wait())
+	}
+	h.mu.Lock()
+	h.files = store
+	h.mu.Unlock()
+	due(n)
+	n.startRecipe()
+	settle(n)
+	if got := p.statuses(); !slices.Equal(got, []string{"r failed", "r failed", "r applied"}) {
+		t.Errorf("with its package: sent %v", got)
+	}
+	// a file that is not the signed one: asking again does not help
+	n, h = recipeNode(t)
+	h.files = testPackageModel(t, "pkg-c", "another build", seedKey(200))
+	h.files["m.tflite"] = []byte("another file")
+	p.push(n, r)
+	if m := n.Status().Recipe; wait() != 0 || !strings.Contains(m, "sha256 mismatch") || !strings.Contains(m, "not tried again") {
+		t.Errorf("a wrong digest: next in %s, status %q", wait(), m)
 	}
 	// gone from the hub's list: no longer waiting
 	n, h = recipeNode(t)

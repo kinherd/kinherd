@@ -659,7 +659,7 @@ type otherOwnerKey struct{}
 
 // WithOtherOwner records in ctx how to tell whether a node (by its key id) belongs to another owner than the
 // caller: the run frame then says "otherOwner": true, so a node whose revocation list is stale can refuse it
-// (docs/REVOCATION.md).
+// (docs/REVOCATION.md). Every run needs it: without it the job counts as another owner's.
 func WithOtherOwner(ctx context.Context, other func(keyID int64) bool) context.Context {
 	return context.WithValue(ctx, otherOwnerKey{}, other)
 }
@@ -667,14 +667,17 @@ func WithOtherOwner(ctx context.Context, other func(keyID int64) bool) context.C
 type runOtherKey struct{}
 
 // runOtherOwner is what RunSelect resolved for the node it chose: whether the job is for another owner.
-func runOtherOwner(ctx context.Context) bool { v, _ := ctx.Value(runOtherKey{}).(bool); return v }
+func runOtherOwner(ctx context.Context) bool {
+	v, ok := ctx.Value(runOtherKey{}).(bool)
+	return v || !ok
+}
 
 // HeaderOtherOwner tells a node registered over HTTPS whether a job is for another owner ("1" or "0", always sent).
 const HeaderOtherOwner = "X-Kinherd-Other-Owner"
 
 func otherOwnerOf(ctx context.Context, keyID int64) bool {
 	f, _ := ctx.Value(otherOwnerKey{}).(func(int64) bool)
-	return f != nil && f(keyID)
+	return f == nil || f(keyID)
 }
 
 // RunPath is the path of a relayed run: hub-lan only when the client reached the hub over the LAN and the node's
@@ -708,6 +711,12 @@ type Candidate struct {
 	Revocations bool
 }
 
+// candidateOf is node n offering mo, at place rank. Called under Manager.mu.
+func candidateOf(n *Node, mo protocol.Model, rank int) Candidate {
+	return Candidate{Name: n.Name, KeyID: n.KeyID, Rank: rank, Model: mo, Device: n.Device, LatencyMS: n.ewma[mo.ID], Protected: n.protect != nil, LAN: n.LANLink,
+		SealAlias: n.HasFeature(protocol.FeatureSealAlias), PerBuyer: n.perBuyer(), Revocations: n.HasFeature(protocol.FeatureRevocations)}
+}
+
 // Candidates lists the routable nodes offering id, best first.
 func (m *Manager) Candidates(id string) []Candidate {
 	m.mu.Lock()
@@ -715,8 +724,7 @@ func (m *Manager) Candidates(id string) []Candidate {
 	var out []Candidate
 	for i, n := range m.candidatesLocked(id) {
 		mo, _ := hasModel(n, id)
-		out = append(out, Candidate{Name: n.Name, KeyID: n.KeyID, Rank: i, Model: mo, Device: n.Device, LatencyMS: n.ewma[id], Protected: n.protect != nil, LAN: n.LANLink,
-			SealAlias: n.HasFeature(protocol.FeatureSealAlias), PerBuyer: n.perBuyer(), Revocations: n.HasFeature(protocol.FeatureRevocations)})
+		out = append(out, candidateOf(n, mo, i))
 	}
 	return out
 }
@@ -872,8 +880,7 @@ func (m *Manager) reserve(id string, tried map[*Node]bool, sel Selector) (n *Nod
 		byName := make(map[string]*Node, len(cands))
 		for i, c := range cands {
 			mo, _ := hasModel(c, id)
-			view[i] = Candidate{Name: c.Name, KeyID: c.KeyID, Rank: i, Model: mo, Device: c.Device, LatencyMS: c.ewma[id], Protected: c.protect != nil, LAN: c.LANLink,
-				Revocations: c.HasFeature(protocol.FeatureRevocations)}
+			view[i] = candidateOf(c, mo, i)
 			byName[c.Name] = c
 		}
 		cands = cands[:0:0]

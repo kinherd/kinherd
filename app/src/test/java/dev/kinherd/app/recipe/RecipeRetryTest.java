@@ -157,7 +157,27 @@ public class RecipeRetryTest {
         assertTrue(manager.apply("tv"));
         RecipeApplyTest.drain(worker);
         assertEquals(1, env.installs());
+        start(); // who started it survives the process
         assertEquals(2, pushAfter(1));
+        assertEquals(3, pushAfter(5));
+    }
+
+    /** A failed and an interrupted try alike; switched on again, both go on. */
+    @Test public void switchingAutomaticRecipesOffEndsTheTriesTheyStarted() throws Exception {
+        for (boolean killed : new boolean[]{false, true}) {
+            assertTrue(!file.exists() || file.delete());
+            env.calls.clear();
+            auto = true;
+            env.installError = new IOException("connection reset");
+            env.duringInstall = () -> { if (killed) throw new Error("killed"); };
+            start();
+            assertEquals(1, pushAfter(0));
+            auto = false;
+            start();
+            assertEquals(1, pushAfter(100_000));
+            auto = true;
+            assertEquals(2, pushAfter(0));
+        }
     }
 
     @Test public void aClockSetBackDoesNotStretchTheWait() throws Exception {

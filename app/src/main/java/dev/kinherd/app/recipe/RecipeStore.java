@@ -44,10 +44,12 @@ public final class RecipeStore {
         public final int tries;
         /** When a failure that may pass (the hub not reached, a cut download) is tried again; 0 = not by itself. */
         public final long retryAtMs;
-        Outcome(int version, String status, String notes, long atMs, String signer) { this(version, status, notes, atMs, signer, 0, 0); }
-        Outcome(int version, String status, String notes, long atMs, String signer, int tries, long retryAtMs) {
+        /** A tap on Apply started it: its further tries do not need automatic recipes. */
+        public final boolean tapped;
+        Outcome(int version, String status, String notes, long atMs, String signer) { this(version, status, notes, atMs, signer, 0, 0, false); }
+        Outcome(int version, String status, String notes, long atMs, String signer, int tries, long retryAtMs, boolean tapped) {
             this.version = version; this.status = status; this.notes = notes; this.atMs = atMs; this.signer = signer == null ? "" : signer;
-            this.tries = tries; this.retryAtMs = retryAtMs;
+            this.tries = tries; this.retryAtMs = retryAtMs; this.tapped = tapped;
         }
     }
 
@@ -65,7 +67,7 @@ public final class RecipeStore {
                 String k = it.next();
                 JSONObject x = oc.optJSONObject(k);
                 if (x != null) outcomes.put(k, new Outcome(x.optInt("version"), x.optString("status"), x.optString("notes"), x.optLong("atMs"), x.optString("signer", ""),
-                        x.optInt("tries"), x.optLong("retryAtMs")));
+                        x.optInt("tries"), x.optLong("retryAtMs"), x.optBoolean("tapped")));
             }
             if (tw != null) for (Iterator<String> it = tw.keys(); it.hasNext(); ) {
                 String k = it.next();
@@ -90,12 +92,16 @@ public final class RecipeStore {
 
     /** Records an outcome with the recipe's publisher key ({@code signer}, a keyId). */
     public synchronized void record(String recipeId, int version, String status, String notes, long atMs, String signer) {
-        record(recipeId, version, status, notes, atMs, signer, 0, 0);
+        record(recipeId, version, status, notes, atMs, signer, 0, 0, false);
     }
 
-    /** As above, with the tries so far and when the next one is due (0 = none); false when it could not be saved. */
-    public synchronized boolean record(String recipeId, int version, String status, String notes, long atMs, String signer, int tries, long retryAtMs) {
-        outcomes.put(recipeId, new Outcome(version, status, notes, atMs, signer, tries, retryAtMs));
+    /**
+     * As above, with the tries so far, when the next one is due (0 = none) and whether a tap started them; false when it
+     * could not be saved.
+     */
+    public synchronized boolean record(String recipeId, int version, String status, String notes, long atMs, String signer, int tries, long retryAtMs,
+                                       boolean tapped) {
+        outcomes.put(recipeId, new Outcome(version, status, notes, atMs, signer, tries, retryAtMs, tapped));
         return save();
     }
 
@@ -238,7 +244,8 @@ public final class RecipeStore {
             for (Map.Entry<String, Outcome> e : outcomes.entrySet())
                 oc.put(e.getKey(), new JSONObject().put("version", e.getValue().version).put("status", e.getValue().status)
                         .put("notes", e.getValue().notes).put("atMs", e.getValue().atMs).put("signer", e.getValue().signer)
-                        .put("tries", e.getValue().tries).put("retryAtMs", e.getValue().retryAtMs));
+                        .put("tries", e.getValue().tries).put("retryAtMs", e.getValue().retryAtMs)
+                        .put("tapped", e.getValue().tapped));
             for (Map.Entry<String, ModelTweaks> e : tweaks.entrySet()) tw.put(e.getKey(), e.getValue().toJson());
             JSONObject ts = new JSONObject();
             for (Map.Entry<String, String> e : tweakSigners.entrySet()) ts.put(e.getKey(), e.getValue());

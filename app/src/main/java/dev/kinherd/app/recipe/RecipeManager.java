@@ -261,11 +261,11 @@ public final class RecipeManager implements HubLink.Extension {
 
     /**
      * Starts what is due, on the lists thread, and sets the timer for what is due later: matching recipes with
-     * {@code autoApplyRecipes} on, once per version, and the add-on recipes of provision requests. Those are applied
-     * only for requests the owner opted in to ON THIS DEVICE (the store's consent, never the hub's word alone), without
-     * autoApplyRecipes, once per request and version. Outcomes: "provision:<request>:<recipeId>". Runs again after
-     * every push, recipe and retry wait; between a welcome and its recipes it does nothing, as the lists of that
-     * welcome may still be on their way.
+     * {@code autoApplyRecipes} on, once per version; further tries of a recipe a tap started; and the add-on recipes of
+     * provision requests. Those are applied only for requests the owner opted in to ON THIS DEVICE (the store's consent,
+     * never the hub's word alone), without autoApplyRecipes, once per request and version. Outcomes:
+     * "provision:<request>:<recipeId>". Runs again after every push, recipe and retry wait; between a welcome and its
+     * recipes it does nothing, as the lists of that welcome may still be on their way.
      */
     private void applyDue() {
         boolean auto = autoApply.getAsBoolean();
@@ -295,11 +295,12 @@ public final class RecipeManager implements HubLink.Extension {
     private long startIfDue(String key, Recipe r, String request, boolean auto) {
         synchronized (this) { if (queued.contains(key)) return NEVER; }
         RecipeStore.Outcome o = store.outcome(key);
-        int tries = o == null || o.version != r.version ? 0 : o.tries;
+        boolean same = o != null && o.version == r.version, tapped = same && o.tapped;
+        int tries = same ? o.tries : 0;
         long now = clock.getAsLong();
         if (tries >= MAX_TRIES && "applying".equals(o.status)) { // it never got to record how it ended
             String why = "the app stopped " + tries + " times while applying it";
-            store.record(key, r.version, RecipeApplier.FAILED, why, now, r.signedBy, tries, 0);
+            store.record(key, r.version, RecipeApplier.FAILED, why, now, r.signedBy, tries, 0, tapped);
             send(NodeProtocol.recipeStatus(r.id, r.version, RecipeApplier.FAILED, why, request));
             return NEVER;
         }
@@ -311,13 +312,15 @@ public final class RecipeManager implements HubLink.Extension {
             synchronized (this) { waiting = blocked; }
             return now + RECHECK_MS;
         }
-        if (claim(key, r, tries)) start(key, r, request);
+        if (claim(key, r, tries, tapped)) start(key, r, request);
         return NEVER;
     }
 
     /** When {@code r} starts by itself after the outcome {@code o}: a time up to {@code now} = at once. */
     private static long dueAt(RecipeStore.Outcome o, Recipe r, boolean auto, long now) {
-        if (o == null || o.version != r.version) return auto ? now : NEVER;
+        boolean same = o != null && o.version == r.version;
+        if (!auto && !(same && o.tapped)) return NEVER; // the owner's switch also ends what it had started
+        if (!same) return now;
         long at = "applying".equals(o.status) ? o.atMs + (o.tries == 0 ? 0 : waitMs(o.tries)) : o.retryAtMs > 0 ? o.retryAtMs : NEVER;
         return at != NEVER && o.atMs > now ? now : at; // the clock was set back: do not wait for it to catch up
     }
@@ -358,14 +361,14 @@ public final class RecipeManager implements HubLink.Extension {
         synchronized (this) { for (Entry e : entries) if (e.recipe.id.equals(recipeId)) r = e.recipe; }
         if (r == null) return false;
         Recipe x = r;
-        if (claim(x.id, x, 0)) lists.execute(() -> start(x.id, x, null)); // behind any trust frame that came before the tap
+        if (claim(x.id, x, 0, true)) lists.execute(() -> start(x.id, x, null)); // behind any trust frame that came before the tap
         return true;
     }
 
     /** Marks {@code key} as queued; false when it already is. */
-    private synchronized boolean claim(String key, Recipe r, int tries) {
+    private synchronized boolean claim(String key, Recipe r, int tries, boolean tapped) {
         if (!queued.add(key)) return false;
-        store.record(key, r.version, "applying", "", clock.getAsLong(), r.signedBy, tries, 0); // so a reconnect during the apply does not start it again
+        store.record(key, r.version, "applying", "", clock.getAsLong(), r.signedBy, tries, 0, tapped); // so a reconnect during the apply does not start it again
         return true;
     }
 
@@ -388,8 +391,9 @@ public final class RecipeManager implements HubLink.Extension {
         synchronized (this) { applying = key; step = "starting"; }
         RecipeStore.Outcome before = store.outcome(key);
         int tries = before == null ? 1 : before.tries + 1;
+        boolean tapped = before != null && before.tapped;
         // counted on disk before anything happens: a recipe that takes the app down with it stops after MAX_TRIES
-        boolean counted = store.record(key, r.version, "applying", "", clock.getAsLong(), r.signedBy, tries, 0);
+        boolean counted = store.record(key, r.version, "applying", "", clock.getAsLong(), r.signedBy, tries, 0, tapped);
         RecipeApplier.Outcome o = null;
         if (!counted) o = new RecipeApplier.Outcome(RecipeApplier.FAILED, "cannot write recipes.json");
         else try { o = e == null ? null : new RecipeApplier(e, revoked).apply(r, request); }
@@ -402,7 +406,7 @@ public final class RecipeManager implements HubLink.Extension {
         if (wait > 0) notes += " (trying again in " + wait / 60_000 + " min)";
         synchronized (this) {
             long now = clock.getAsLong();
-            store.record(key, r.version, status, notes, now, r.signedBy, tries, wait == 0 ? 0 : now + wait);
+            store.record(key, r.version, status, notes, now, r.signedBy, tries, wait == 0 ? 0 : now + wait, tapped);
             // A list or key change that comes after this point finds the outcome in the store and changes it there; one
             // that came while the recipe applied is seen here: such a recipe is never left recorded as applied, nor as
             // refused for a key that is trusted by now.

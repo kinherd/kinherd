@@ -183,3 +183,38 @@ func TestClientAnswers(t *testing.T) {
 		t.Fatalf("bad key: %v", err)
 	}
 }
+
+func TestClientRefusesRedirects(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	_, hub := newFakeHub(t, "tv", now)
+	var got atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.Add(1)
+		hub.Config.Handler.ServeHTTP(w, r) // it would serve the run
+	}))
+	defer other.Close()
+	for _, where := range []string{"/v1/sealing/keys", "/v1/models/m/run"} {
+		for _, status := range []int{302, 307, 308} {
+			first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == where {
+					http.Redirect(w, r, other.URL+r.URL.RequestURI(), status)
+					return
+				}
+				hub.Config.Handler.ServeHTTP(w, r)
+			}))
+			for _, h := range []*http.Client{nil, first.Client()} {
+				c := &Client{Hub: first.URL, Key: "client-key", HTTP: h, TrustOnFirstUse: true, Now: func() time.Time { return now }}
+				if _, err := c.Run(t.Context(), "m", "text/plain", []byte("x")); !errors.Is(err, ErrInvalid) {
+					t.Errorf("%s %d: err = %v, want ErrInvalid", where, status, err)
+				}
+				if h != nil && h.CheckRedirect != nil {
+					t.Error("the caller's client was changed")
+				}
+			}
+			first.Close()
+		}
+	}
+	if n := got.Load(); n != 0 {
+		t.Errorf("the second address got %d requests", n)
+	}
+}

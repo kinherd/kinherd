@@ -65,9 +65,7 @@ async function crawl() {
       checkFragments: true,
       concurrency: 16,
       timeout: 15000,
-      // The hub is a runtime dependency, not a link: it serves this site and owns these paths on the same origin
-      // (server/internal/server/server.go Handler), so they do not exist in dist/.
-      linksToSkip: ['^(?!http://127\\.0\\.0\\.1)', `^${base}(downloads|updates|public|admin|account|v1|openai)(/|$)`, `^${base}install\\.sh`],
+      linksToSkip: ['^(?!http://127\\.0\\.0\\.1)'],
     });
     return res.links;
   } finally {

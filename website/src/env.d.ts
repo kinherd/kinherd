@@ -3,8 +3,6 @@
 /// <reference types="astro/client" />
 
 interface ImportMetaEnv {
-  readonly PUBLIC_HUB_URL?: string;
-  readonly PUBLIC_SITE_ON_HUB?: string;
   readonly PUBLIC_SITE_URL?: string;
   readonly PUBLIC_BRAND_NAME?: string;
   readonly PUBLIC_BRAND_WORKING_NAME?: string;

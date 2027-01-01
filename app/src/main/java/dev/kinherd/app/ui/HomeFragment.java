@@ -213,7 +213,7 @@ public final class HomeFragment extends BaseFragment {
     }
 
     /**
-     * The model row's compact marketplace chips: "0.0025 credits" (+ "+0.31 today" when it earned today), "Private"
+     * The model row's compact marketplace chips: "12 credits" (+ "+0.31 today" when it earned today), "Private"
      * or "Paused". Two short chips rather than one long one, so they wrap instead of being cut at large font sizes.
      * Returns their text (for the row's description) or null.
      */
@@ -224,7 +224,7 @@ public final class HomeFragment extends BaseFragment {
         String text;
         if (k == Market.Chip.PAUSED) text = getString(R.string.market_chip_paused);
         else if (k == Market.Chip.PRIVATE) text = getString(R.string.market_chip_private);
-        else text = getString(R.string.market_amount, Market.amount(c.listing.price));
+        else { Market.Text p = c.shortPrice(); text = getString(p.id, p.args); }
         Ui.chip(chip, text, k == Market.Chip.MARKET ? UiState.Tone.GOOD : k == Market.Chip.PAUSED ? UiState.Tone.WARN : UiState.Tone.NEUTRAL,
                 k == Market.Chip.MARKET ? R.drawable.ic_payments : k == Market.Chip.PAUSED ? R.drawable.ic_pause_circle : R.drawable.ic_lock);
         if (c.today.net > 0) {

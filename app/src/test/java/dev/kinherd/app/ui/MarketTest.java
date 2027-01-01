@@ -345,10 +345,12 @@ public class MarketTest {
         assertTrue(c.listing.ownPrice());
         assertFalse(c.free());
         assertEquals("10 credits (suggested)", read(c.price()));
+        assertEquals("10 credits (suggested)", read(c.shortPrice()));
         assertNull(c.suggestion()); // said already
         Market.PriceForm f = form(c);
         assertEquals("Price for a small request", read(f.title));
         assertEquals("Your price", read(f.hint));
+        assertEquals("Jobs for this model on this device", read(f.enabled));
         assertEquals("", f.price);
         assertEquals("Suggested: 10. Allowed: 1 to 100. Empty: follow the suggested price.", read(f.helper));
         assertEquals("0 -> null", save(c, "", 200, saved("0")));
@@ -392,6 +394,21 @@ public class MarketTest {
         assertEquals("4 credits", read(on("2", "market", TABLE.replace("\"platformMin\":1,", "\"platformMin\":4,"), true).price()));
     }
 
+    /** The hub's limits leave one price: the dialog shows it, and saving the switches sends the price the hub has, which it always takes. */
+    @Test public void aFixedPriceIsShownAndNotAsked() throws Exception {
+        String fixed = TABLE.replace("\"platformMin\":1,", "\"platformMin\":10,").replace("\"platformMax\":100", "\"platformMax\":10");
+        for (String price : List.of("0", "60")) {
+            Market.Card c = on(price, "market", fixed, true);
+            assertEquals(price.equals("0") ? "10 credits (suggested)" : "10 credits", read(c.price()));
+            Market.PriceForm f = form(c);
+            assertTrue(f.fixed);
+            assertEquals("10", f.price);
+            assertEquals("The price is fixed on this hub.", read(f.helper));
+            assertEquals(price + " -> null", save(c, f.price, 200, saved(price)));
+        }
+        assertFalse(form(on("0", "market", TABLE, true)).fixed);
+    }
+
     @Test public void aModelTheTableDoesNotNameHasNoSuggestion() throws Exception {
         Market.Card c = on("0", "private", NOT_IN_TABLE, true);
         assertFalse(c.listing.ownPrice());
@@ -408,10 +425,12 @@ public class MarketTest {
             assertFalse(c.listing.ownPrice());
             assertFalse(c.free());
             assertEquals("Price set by the hub", read(c.price()));
+            assertEquals("Price set by the hub", read(c.shortPrice()));
             assertNull(c.suggestion()); // 1 is not what this hub charges
             Market.PriceForm f = form(c);
             assertEquals("Price for CLIP", read(f.title));
             assertEquals("Price per request", read(f.hint));
+            assertEquals("Listing enabled", read(f.enabled));
             assertEquals("0", f.price);
             assertEquals("Hub suggests 1 (typical 1–" + (suggestion.equals(OLD) ? "2)" : "1)"), read(f.helper));
             assertEquals(-1, f.parse(""));
@@ -427,6 +446,7 @@ public class MarketTest {
     @Test public void anOlderHubWithoutAPriceTableKeepsItsTexts() throws Exception {
         Market.Card c = Market.card(ok(1), "clip", 1);
         assertEquals("0.0025 credits per request", read(c.price()));
+        assertEquals("0.0025 credits", read(c.shortPrice()));
         assertEquals(10_000, c.listing.perSecond);
         assertEquals("0.000132 credits (typical 0.0001–0.000264)", read(c.suggestion()));
         assertEquals("0.0025", form(c).price);

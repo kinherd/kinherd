@@ -61,6 +61,7 @@ public final class PriceDialog extends DialogFragment {
         }
         layout.setHint(text(form.hint));
         if (form.helper != null) layout.setHelperText(text(form.helper));
+        layout.setEnabled(!form.fixed);
         enabled.setText(text(form.enabled));
         TextView fee = v.findViewById(R.id.fee_text);
         fee.setText(getString(R.string.market_edit_fee, Market.percent(a.getDouble(FEE))));

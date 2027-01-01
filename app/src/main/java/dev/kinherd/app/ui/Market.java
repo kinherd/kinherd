@@ -56,6 +56,8 @@ public final class Market {
          * price of its table. An older hub with a table takes no own price, and always names a latency source.
          */
         public boolean ownPrice() { return suggested > 0 && max > 0 && latencySource.isEmpty(); }
+        /** Where {@link #ownPrice} counts, what the hub charges for a small request: its limits may be newer than the price. */
+        long charged() { return price == 0 ? suggested : Math.min(Math.max(price, min), max); }
     }
 
     /** Today's (UTC) sales of one model on this node to other owners, from {@code GET /v1/earnings?days=1}. */
@@ -221,22 +223,28 @@ public final class Market {
         final Text title, hint, helper, enabled, invalid;
         /** The field's text at first. */
         final String price;
+        /** The hub's limits leave one price: the field shows it and takes no other, and saving keeps the price as it is. */
+        final boolean fixed;
         private final boolean own;
+        private final long kept;
 
         PriceForm(Listing l, String model) {
             own = l.ownPrice();
+            fixed = own && l.min == l.max;
+            kept = l.price;
             title = own ? new Text(R.string.market_own_title) : new Text(R.string.market_edit_title, model);
             hint = new Text(own ? R.string.market_own_hint : R.string.market_edit_price_hint);
             enabled = new Text(own ? R.string.section_model_jobs : R.string.market_edit_enabled);
             invalid = new Text(own ? R.string.market_own_invalid : R.string.market_edit_invalid);
-            price = own && l.price == 0 ? "" : amount(l.price);
-            helper = own ? new Text(R.string.market_own_helper, amount(l.suggested), amount(Math.max(0, l.min)), amount(l.max))
+            price = fixed ? amount(l.charged()) : own && l.price == 0 ? "" : amount(l.price);
+            helper = fixed ? new Text(R.string.market_own_fixed)
+                    : own ? new Text(R.string.market_own_helper, amount(l.suggested), amount(Math.max(0, l.min)), amount(l.max))
                     : l.suggested > 0 ? new Text(R.string.market_edit_suggested, amount(l.suggested), amount(Math.max(0, l.low)), amount(Math.max(0, l.high)))
                     : null;
         }
 
         /** The price to send for what was typed, or -1: not an amount. Nothing typed: 0, the suggested price. */
-        long parse(String typed) { return own && typed.trim().isEmpty() ? 0 : parseCredits(typed); }
+        long parse(String typed) { return fixed ? kept : own && typed.trim().isEmpty() ? 0 : parseCredits(typed); }
     }
 
     // ---- the card ----
@@ -268,8 +276,13 @@ public final class Market {
             Listing l = listing;
             if (free()) return new Text(R.string.market_free);
             if (!l.ownPrice()) return priced() ? new Text(R.string.market_price_value, amount(l.price)) : new Text(R.string.market_price_by_hub);
-            return l.price == 0 ? new Text(R.string.market_price_suggested, amount(l.suggested))
-                    : new Text(R.string.market_amount, amount(Math.min(Math.max(l.price, l.min), l.max))); // the limits may be newer than the price
+            return new Text(l.price == 0 ? R.string.market_price_suggested : R.string.market_amount, amount(l.charged()));
+        }
+
+        /** {@link #price} for the small label on the home screen. */
+        public Text shortPrice() {
+            Text p = price();
+            return p.id == R.string.market_price_value ? new Text(R.string.market_amount, p.args) : p;
         }
 
         /** What the hub suggests, or null: nothing, or {@link #price} says it, or the hub sets the price itself. */

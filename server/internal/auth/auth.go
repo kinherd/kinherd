@@ -126,6 +126,7 @@ type Authenticator struct {
 
 	mu    sync.Mutex
 	cache map[string]cached
+	gen   uint64 // raised by Invalidate: a lookup that began before is not cached
 	rate  map[string][]time.Time
 	quota map[string]*dayCount
 	bytes map[int64]*monthCount // relayed bytes per account and UTC month (caps.go)
@@ -206,6 +207,7 @@ func (a *Authenticator) Authenticate(token string) *Principal {
 		a.mu.Unlock()
 		return c.p
 	}
+	gen := a.gen
 	a.mu.Unlock()
 	k, err := a.st.KeyByHash(h)
 	var p *Principal
@@ -213,17 +215,21 @@ func (a *Authenticator) Authenticate(token string) *Principal {
 		p = a.principal(k)
 	}
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.gen != gen { // the key may have been revoked or changed since it was read
+		return p
+	}
 	if len(a.cache) > 10000 {
 		a.cache = map[string]cached{}
 	}
 	a.cache[h] = cached{p, now.Add(cacheTTL)}
-	a.mu.Unlock()
 	return p
 }
 
-// Invalidate forgets cached lookups, so a revoked key stops working immediately.
+// Invalidate forgets cached lookups and those still running, so a revoked key stops working immediately.
 func (a *Authenticator) Invalidate() {
 	a.mu.Lock()
+	a.gen++
 	a.cache = map[string]cached{}
 	a.mu.Unlock()
 }

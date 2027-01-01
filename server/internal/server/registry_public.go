@@ -308,7 +308,7 @@ func (s *Server) publicRegistryHTML(w http.ResponseWriter, r *http.Request, path
 		notAllowed(w, "GET", false)
 		return
 	}
-	if ok, wait := s.pubLimit.allow("reg:"+info(r).ip, s.cfg.Public.RegistryPerMinute, time.Minute); !ok {
+	if ok, wait := s.pubLimit.allow("reg:"+ipBucket(info(r).ip), s.cfg.Public.RegistryPerMinute, time.Minute); !ok {
 		apierr.RetryAfter(w, wait)
 		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 		return

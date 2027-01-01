@@ -3,6 +3,9 @@
 package server
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -169,5 +172,28 @@ func TestWaitlistFormWithoutJavaScript(t *testing.T) {
 	r = e.do("POST", "/public/v1/waitlist", "", []byte(`{"email":"json@example.com","consent":true}`), "Content-Type", "application/json")
 	if r.status != 202 || !strings.HasPrefix(r.header.Get("Content-Type"), "application/json") {
 		t.Fatalf("json: %d %v", r.status, r.header)
+	}
+}
+
+// One host usually holds a whole IPv6 /64: its addresses share one limit; the next /64 has its own.
+func TestPublicLimitsCountAnIPv6NetworkOnce(t *testing.T) {
+	for path, method := range map[string]string{"/public/v1/estimate": "POST", "/public/v1/registry": "GET", "/public/registry": "GET"} {
+		h := newEnv(t, func(c *config.Config) { c.Public.EstimatePerMinute, c.Public.RegistryPerMinute = 3, 3 }).srv.Handler()
+		ask := func(addr string) int {
+			r := httptest.NewRequest(method, path, strings.NewReader("{}"))
+			r.RemoteAddr = "[" + addr + "]:40000"
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			return w.Code
+		}
+		limited := 0
+		for i := range 20 {
+			if ask(fmt.Sprintf("2001:4860:1:2::%x", i+1)) == http.StatusTooManyRequests {
+				limited++
+			}
+		}
+		if limited != 17 || ask("2001:4860:1:3::1") == http.StatusTooManyRequests {
+			t.Errorf("%s: %d of 20 addresses of one /64 refused, want 17; or the next /64 is refused too", path, limited)
+		}
 	}
 }

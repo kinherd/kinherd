@@ -197,11 +197,9 @@ func parseDataURL(u string) (embInput, error) {
 	if !ok || !strings.HasSuffix(meta, ";base64") {
 		return embInput{}, fmt.Errorf("data URL must be base64 (data:image/jpeg;base64,…)")
 	}
-	b, err := base64.StdEncoding.DecodeString(data)
-	if err != nil {
-		if b, err = base64.RawStdEncoding.DecodeString(data); err != nil {
-			return embInput{}, fmt.Errorf("data URL: invalid base64")
-		}
+	b, ok := decodeBase64(data)
+	if !ok {
+		return embInput{}, fmt.Errorf("data URL: invalid base64")
 	}
 	mime, ok := imageType(b)
 	if !ok {

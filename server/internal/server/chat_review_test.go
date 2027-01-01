@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -171,6 +172,18 @@ func TestChatUsageWithoutReportOrMidway(t *testing.T) {
 	}
 	if n := e.srv.Auth().TokensLastMinute("est"); n != 102 {
 		t.Fatalf("estimate counted %d", n)
+	}
+
+	// a picture counts 256 tokens whatever its label says: the key is not at its limit after one
+	jpeg := base64.StdEncoding.EncodeToString(append([]byte("\xff\xd8\xff"), make([]byte, 300<<10)...))
+	for i, label := range []string{"image/jpeg", "", "application/octet-stream"} {
+		_, key := e.adminKeyFor(store.HomeOwner, fmt.Sprintf(`{"name":"pic%d","tpmLimit":30000}`, i))
+		body := []byte(`{"model":"quiet","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:` + label + `;base64,` + jpeg + `"}}]}]}`)
+		for range 2 {
+			if r := e.do("POST", "/openai/v1/chat/completions", key, body); r.status != 200 || !strings.Contains(string(r.body), `"prompt_tokens":257`) {
+				t.Fatalf("picture labelled %q: %d %s", label, r.status, r.body)
+			}
+		}
 	}
 
 	// lost mid-stream: the delivered text and the prompt are counted (at least the floor)

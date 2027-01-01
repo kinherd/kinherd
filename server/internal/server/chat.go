@@ -642,43 +642,47 @@ func valueChars(parent, key string, v any) (n int64) {
 // mediaChars, another file its decoded size.
 func stringChars(parent, key, s string) int64 {
 	size := int64(len(s))
+	label, data, _ := strings.Cut(s, ",")
+	isURL := strings.HasPrefix(label, "data:") && strings.HasSuffix(label, ";base64")
+	sound := parent == "input_audio" && key == "data" // base64, with some providers as a data URL
+	media := key == "url" && (parent == "audio_url" || parent == "video_url")
+	image := key == "url" && parent == "image_url" || key == "image_url"
 	switch {
-	case parent == "input_audio" && key == "data":
-		if _, ok := base64Size(s); ok {
-			return mediaChars
-		}
-		return size
-	case key == "url" && (parent == "image_url" || parent == "audio_url" || parent == "video_url"), key == "image_url":
-		if strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://") { // the provider fetches it
-			return mediaChars
-		}
-	case key == "file_data":
+	case (media || image) && (strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://")): // the provider fetches it
+		return mediaChars
+	case sound && !isURL:
+		data = s
+	case isURL && (sound || media || image || key == "file_data"):
 	default:
 		return size
 	}
-	meta, data, _ := strings.Cut(s, ",")
-	if !strings.HasPrefix(meta, "data:") || !strings.HasSuffix(meta, ";base64") {
-		return size
-	}
-	n, ok := base64Size(data)
+	b, ok := decodeBase64(data)
 	if !ok {
 		return size
 	}
-	switch kind, _, _ := strings.Cut(meta[len("data:"):], "/"); strings.ToLower(kind) {
+	if sound || media {
+		return mediaChars
+	}
+	switch kind, _, _ := strings.Cut(label[len("data:"):], "/"); strings.ToLower(kind) {
 	case "image", "audio", "video":
 		return mediaChars
 	}
-	return n
-}
-
-// base64Size is the decoded size of s; false: s is no base64.
-func base64Size(s string) (int64, bool) {
-	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
-		if b, err := enc.DecodeString(s); err == nil {
-			return int64(len(b)), true
+	if image { // the label may be missing or wrong: parseDataURL looks at the bytes too
+		if _, ok := imageType(b); ok {
+			return mediaChars
 		}
 	}
-	return 0, false
+	return int64(len(b))
+}
+
+// decodeBase64 is s decoded, with or without padding; false: s is no base64.
+func decodeBase64(s string) ([]byte, bool) {
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
+		if b, err := enc.DecodeString(s); err == nil {
+			return b, true
+		}
+	}
+	return nil, false
 }
 
 // textLen is the length of a JSON string, 0 for anything else.

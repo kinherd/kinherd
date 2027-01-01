@@ -215,9 +215,9 @@ func (a *accounts) loadUser(u store.User) (*waUser, error) {
 	return w, nil
 }
 
-func (a *accounts) cookie(name, value string, maxAge int) *http.Cookie {
+func (a *accounts) cookie(r *http.Request, name, value string, maxAge int) *http.Cookie {
 	return &http.Cookie{Name: name, Value: value, Path: "/account", MaxAge: maxAge, HttpOnly: true,
-		Secure: a.s.cfg.Admin.CookieSecure, SameSite: http.SameSiteStrictMode}
+		Secure: a.s.secureCookies(r), SameSite: http.SameSiteStrictMode}
 }
 
 func (a *accounts) handler() http.Handler {
@@ -363,7 +363,7 @@ func (a *accounts) preCSRF(w http.ResponseWriter, r *http.Request) string {
 		return c.Value
 	}
 	t := store.RandomToken(32)
-	http.SetCookie(w, a.cookie(preCSRFCookie, t, 3600))
+	http.SetCookie(w, a.cookie(r, preCSRFCookie, t, 3600))
 	return t
 }
 
@@ -496,7 +496,7 @@ func (a *accounts) route(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, signinURL(safeNext(r.URL.RequestURI())), http.StatusSeeOther) // back here after signing in
 	case path == "/account/signout" && post:
 		_ = a.s.st.DeleteSession(token)
-		http.SetCookie(w, a.cookie(accountCookie, "", -1))
+		http.SetCookie(w, a.cookie(r, accountCookie, "", -1))
 		a.event(u.Owner, "sign-out", r, "")
 		http.Redirect(w, r, "/account/signin", http.StatusSeeOther)
 	case path == "/account/sessions/signout-others" && post:
@@ -577,7 +577,7 @@ func (a *accounts) reauthBegin(w http.ResponseWriter, r *http.Request, u store.U
 		jsonError(w, http.StatusInternalServerError, "could not start the confirmation")
 		return
 	}
-	a.newCeremony(w, &ceremony{kind: "reauth", data: *data, uid: u.ID})
+	a.newCeremony(w, r, &ceremony{kind: "reauth", data: *data, uid: u.ID})
 	jsonOK(w, opts)
 }
 
@@ -639,7 +639,7 @@ func (a *accounts) registerPage(w http.ResponseWriter, r *http.Request) {
 	a.render(w, r, "register", data, http.StatusOK)
 }
 
-func (a *accounts) newCeremony(w http.ResponseWriter, c *ceremony) {
+func (a *accounts) newCeremony(w http.ResponseWriter, r *http.Request, c *ceremony) {
 	id := store.RandomToken(32)
 	c.exp = time.Now().Add(ceremonyTTL)
 	a.mu.Lock()
@@ -656,7 +656,7 @@ func (a *accounts) newCeremony(w http.ResponseWriter, c *ceremony) {
 	}
 	a.ceremonies[id] = c
 	a.mu.Unlock()
-	http.SetCookie(w, a.cookie(ceremonyCookie, id, int(ceremonyTTL.Seconds())))
+	http.SetCookie(w, a.cookie(r, ceremonyCookie, id, int(ceremonyTTL.Seconds())))
 }
 
 // takeCeremony returns the request's ceremony of kind and forgets it (each works once).
@@ -665,7 +665,7 @@ func (a *accounts) takeCeremony(w http.ResponseWriter, r *http.Request, kind str
 	if err != nil {
 		return nil
 	}
-	http.SetCookie(w, a.cookie(ceremonyCookie, "", -1))
+	http.SetCookie(w, a.cookie(r, ceremonyCookie, "", -1))
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	cer := a.ceremonies[c.Value]
@@ -743,7 +743,7 @@ func (a *accounts) registerBegin(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusInternalServerError, "could not start the passkey registration")
 		return
 	}
-	a.newCeremony(w, &ceremony{kind: "register", data: *data, handle: h, display: display, invite: in.Invite, wid: wid})
+	a.newCeremony(w, r, &ceremony{kind: "register", data: *data, handle: h, display: display, invite: in.Invite, wid: wid})
 	jsonOK(w, opts)
 }
 
@@ -861,8 +861,8 @@ func (a *accounts) startSession(w http.ResponseWriter, r *http.Request, u store.
 		slog.Error("account session", "err", err)
 		return ""
 	}
-	http.SetCookie(w, a.cookie(accountCookie, tok, int(accountAbsolute.Seconds())))
-	http.SetCookie(w, a.cookie(preCSRFCookie, "", -1))
+	http.SetCookie(w, a.cookie(r, accountCookie, tok, int(accountAbsolute.Seconds())))
+	http.SetCookie(w, a.cookie(r, preCSRFCookie, "", -1))
 	return tok
 }
 
@@ -872,7 +872,7 @@ func (a *accounts) signinBegin(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusInternalServerError, "could not start the sign-in")
 		return
 	}
-	a.newCeremony(w, &ceremony{kind: "signin", data: *data})
+	a.newCeremony(w, r, &ceremony{kind: "signin", data: *data})
 	jsonOK(w, opts)
 }
 
@@ -959,7 +959,7 @@ func (a *accounts) addKeyBegin(w http.ResponseWriter, r *http.Request, u store.U
 		jsonError(w, http.StatusInternalServerError, "could not start the passkey registration")
 		return
 	}
-	a.newCeremony(w, &ceremony{kind: "addkey", data: *data, uid: u.ID})
+	a.newCeremony(w, r, &ceremony{kind: "addkey", data: *data, uid: u.ID})
 	jsonOK(w, opts)
 }
 

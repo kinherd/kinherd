@@ -40,8 +40,8 @@ the operator can change any account's limits later.
   it later means everyone registers a new passkey (recovery codes still work). Allowed origins: `publicBase` plus
   `accounts.extraOrigins`. WebAuthn does not accept IP addresses as an RP ID, so the LAN listener
   (`https://192.168.x.y:8443`) cannot offer passkey sign-in. Sign-in happens on the public URL, or on `localhost`
-  for a hub on the same machine (`PUBLIC_BASE=http://localhost:8080`, not in Safari; pairing codes and links then name
-  `localhost` too). A hub without a domain of its own therefore has no accounts for other people; its
+  for a hub on the same machine (`PUBLIC_BASE=http://localhost:8080`; pairing codes and links then name `localhost`
+  too). A hub without a domain of its own therefore has no accounts for other people; its
   operator uses the dashboard and the admin key.
 - Resident keys (discoverable credentials) are preferred, so sign-in is "Sign in with a passkey" with no username;
   user verification is required. Attestation: `none` (we do not restrict authenticators).
@@ -55,7 +55,8 @@ the operator can change any account's limits later.
 
 - The session token is 256 bits from `crypto/rand`, stored hashed (SHA-256) in `account_sessions`, so a hub
   restart or redeploy does not sign people out and a database leak does not hand out sessions.
-- Cookie `aigw_account`: `Secure; HttpOnly; SameSite=Strict; Path=/account`. 12 h idle timeout, 30 days absolute.
+- Cookie `aigw_account`: `Secure; HttpOnly; SameSite=Strict; Path=/account`; without `Secure` only over plain http on
+  `localhost` or a loopback address and without a proxy header. 12 h idle timeout, 30 days absolute.
   The token rotates on sign-in and on every privilege change (adding a passkey, using a recovery code).
 - CSRF: every request with a method other than GET and HEAD must carry the session's CSRF token (a separate 256-bit
   value, compared in constant time) and pass the same-origin check (Origin/Referer must be the hub); `/admin` has the

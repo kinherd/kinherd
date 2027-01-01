@@ -65,8 +65,11 @@ curl -s -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
   localhost:8080/openai/v1/embeddings
 ```
 
-The dashboard is at <http://localhost:8080/admin> (sign in with the admin key). Browsers accept the `Secure` session
-cookie on `localhost`; for another plain-http host set `AIGW_COOKIE_SECURE=false`, and only there.
+The dashboard is at <http://localhost:8080/admin> (sign in with the admin key), in Safari too: the session cookie goes
+without `Secure` when the hub is opened over plain http on `localhost` or a loopback address and the request carries no
+proxy header, and with it in every other case. For another plain-http host set `AIGW_COOKIE_SECURE=false`, and only
+there. A reverse proxy on the hub's own machine must send `X-Forwarded-For` (or another `X-Forwarded-*` header, `Via`
+or `Forwarded`), as the setups in this document do.
 
 Without Docker: `go run ./cmd/server` (defaults: `:8080`, `./data`), or `go build -o server ./cmd/server`.
 
@@ -690,10 +693,10 @@ model of an owner with its price, the suggested price, range and explanation, vi
 (balance, holds, spend, history) and Owners (create, top up, platform fee, ledger check).
 
 Login uses the admin key. It creates a random session (memory only, so a restart signs you out) in a cookie
-`aigw_session` with `Secure; HttpOnly; SameSite=Strict; Path=/admin`. Every form carries the session's CSRF token,
-and every request but GET and HEAD without it, or whose `Origin`/`Referer` names another host, is refused. After 10 failed logins in 15 minutes an IP is
-locked out. A strict CSP is sent (`default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'`),
-with `no-store`.
+`aigw_session` with `Secure; HttpOnly; SameSite=Strict; Path=/admin` (no `Secure` over plain http on this machine, see
+above). Every form carries the session's CSRF token, and every request but GET and HEAD without it, or whose
+`Origin`/`Referer` names another host, is refused. After 10 failed logins in 15 minutes an IP is locked out. A strict
+CSP is sent (`default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'`), with `no-store`.
 
 The files under `/admin/static/` and `/account/static/` are linked with `?v=<hash of the file>` and may be cached for a
 year under that address; with another `v` or none they are checked on every use (`no-cache`, `ETag`). A cache in front
@@ -1044,7 +1047,7 @@ are verified against the seed keys whatever this setting says.
 | `audit.accountEventsDays` | `AIGW_ACCOUNT_EVENTS_RETENTION_DAYS` | 0 = keep (hosted: 365) | account events older than this are pruned |
 | `hosted` | `AIGW_HOSTED` | false | [hosted mode](#hosted-mode): sealed relay only, no plaintext OpenAI/Anthropic APIs, no LAN listener or mDNS, truncated IPs, short retention |
 | `log.level` | `AIGW_LOG_LEVEL` | `info` | JSON logs on stdout |
-| `admin.cookieSecure` | `AIGW_COOKIE_SECURE` | true | |
+| `admin.cookieSecure` | `AIGW_COOKIE_SECURE` | true | false: no cookie is `Secure`, for plain http on another host than this machine |
 | `admin.sessionHours` | | 12 | |
 | `accounts.enabled` | `AIGW_ACCOUNTS` | true | self-service accounts at `/account` ([ACCOUNTS.md](ACCOUNTS.md)); passkeys need `publicBase` with a domain |
 | `accounts.registration` | `AIGW_ACCOUNTS_REGISTRATION` | invite | `invite`, `open` or `closed`; the operator's choice in the dashboard wins |

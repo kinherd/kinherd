@@ -39,7 +39,7 @@ type exportGrant struct {
 }
 
 // grantExport remembers a download grant for uid and sets its cookie.
-func (a *accounts) grantExport(w http.ResponseWriter, uid int64) {
+func (a *accounts) grantExport(w http.ResponseWriter, r *http.Request, uid int64) {
 	tok := store.RandomToken(32)
 	a.mu.Lock()
 	for k, g := range a.exports {
@@ -52,7 +52,7 @@ func (a *accounts) grantExport(w http.ResponseWriter, uid int64) {
 	}
 	a.exports[store.TokenHash(tok)] = exportGrant{uid: uid, exp: time.Now().Add(exportTTL)}
 	a.mu.Unlock()
-	http.SetCookie(w, a.cookie(exportCookie, tok, int(exportTTL.Seconds())))
+	http.SetCookie(w, a.cookie(r, exportCookie, tok, int(exportTTL.Seconds())))
 }
 
 // takeExport returns the account of the request's download grant and forgets it (each works once).
@@ -61,7 +61,7 @@ func (a *accounts) takeExport(w http.ResponseWriter, r *http.Request) (int64, bo
 	if err != nil {
 		return 0, false
 	}
-	http.SetCookie(w, a.cookie(exportCookie, "", -1))
+	http.SetCookie(w, a.cookie(r, exportCookie, "", -1))
 	h := store.TokenHash(c.Value)
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -79,7 +79,7 @@ func (a *accounts) exportBegin(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusInternalServerError, "could not start the confirmation")
 		return
 	}
-	a.newCeremony(w, &ceremony{kind: "export", data: *data})
+	a.newCeremony(w, r, &ceremony{kind: "export", data: *data})
 	jsonOK(w, opts)
 }
 
@@ -116,7 +116,7 @@ func (a *accounts) exportFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	raw, _ := json.Marshal(cred)
 	_ = a.s.st.PasskeyUsed(found.u.ID, cred.ID, raw)
-	a.grantExport(w, found.u.ID)
+	a.grantExport(w, r, found.u.ID)
 	jsonOK(w, map[string]string{"redirect": "/account/export"})
 }
 
@@ -187,7 +187,7 @@ func (a *accounts) enrolBegin(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusInternalServerError, "could not start the passkey registration")
 		return
 	}
-	a.newCeremony(w, &ceremony{kind: "enrol", data: *data, uid: u.ID, code: in.Code})
+	a.newCeremony(w, r, &ceremony{kind: "enrol", data: *data, uid: u.ID, code: in.Code})
 	jsonOK(w, opts)
 }
 

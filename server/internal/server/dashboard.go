@@ -52,8 +52,8 @@ type session struct {
 }
 
 // dashboard is the server-rendered /admin UI. Login with the admin key creates a random session id (memory only)
-// in a Secure, HttpOnly, SameSite=Strict cookie scoped to /admin; every form carries the session's CSRF token, and
-// changes with a foreign Origin are refused (changes.go).
+// in a Secure (cookies.go), HttpOnly, SameSite=Strict cookie scoped to /admin; every form carries the session's
+// CSRF token, and changes with a foreign Origin are refused (changes.go).
 type dashboard struct {
 	s     *Server
 	pages map[string]*template.Template
@@ -212,8 +212,8 @@ func (d *dashboard) handler() http.Handler {
 	})
 }
 
-func (d *dashboard) cookie(name, value string, maxAge int) *http.Cookie {
-	return &http.Cookie{Name: name, Value: value, Path: "/admin", MaxAge: maxAge, HttpOnly: true, Secure: d.s.cfg.Admin.CookieSecure,
+func (d *dashboard) cookie(r *http.Request, name, value string, maxAge int) *http.Cookie {
+	return &http.Cookie{Name: name, Value: value, Path: "/admin", MaxAge: maxAge, HttpOnly: true, Secure: d.s.secureCookies(r),
 		SameSite: http.SameSiteStrictMode}
 }
 
@@ -280,8 +280,8 @@ func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
 			}
 			d.sessions[id] = &session{csrf: randomToken(), exp: time.Now().Add(time.Duration(hours) * time.Hour)}
 			d.mu.Unlock()
-			http.SetCookie(w, d.cookie(sessionCookie, id, hours*3600))
-			http.SetCookie(w, d.cookie(loginCookie, "", -1))
+			http.SetCookie(w, d.cookie(r, sessionCookie, id, hours*3600))
+			http.SetCookie(w, d.cookie(r, loginCookie, "", -1))
 			info(r).principal = &auth.Principal{Name: "admin", Kind: auth.KindAdmin}
 			slog.Info("dashboard login", "ip", d.s.storedIP(ip))
 			http.Redirect(w, r, "/admin", http.StatusSeeOther)
@@ -296,7 +296,7 @@ func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
 	// a page that waited, or was opened in a second tab, still takes the key.
 	if tok == "" {
 		tok = randomToken()
-		http.SetCookie(w, d.cookie(loginCookie, tok, 0))
+		http.SetCookie(w, d.cookie(r, loginCookie, tok, 0))
 	}
 	data["CSRF"] = tok
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -440,7 +440,7 @@ func (d *dashboard) route(w http.ResponseWriter, r *http.Request, sess *session)
 			delete(d.sessions, c.Value)
 			d.mu.Unlock()
 		}
-		http.SetCookie(w, d.cookie(sessionCookie, "", -1))
+		http.SetCookie(w, d.cookie(r, sessionCookie, "", -1))
 		http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
 	default:
 		if !d.marketRoute(w, r, path, data) {

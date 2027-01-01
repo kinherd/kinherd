@@ -75,7 +75,7 @@ func TestDashboardSignInAfterAnExpiredSession(t *testing.T) {
 func TestDashboardLoginCookieLastsWithThePage(t *testing.T) {
 	_, _, h := newBrowser(newEnv(t, nil)).get("/admin/login")
 	c := cookieOf(h, loginCookie)
-	if c == nil || c.MaxAge != 0 || !c.Expires.IsZero() || !c.Secure || !c.HttpOnly {
+	if c == nil || c.MaxAge != 0 || !c.Expires.IsZero() || !c.HttpOnly {
 		t.Errorf("sign-in cookie %v", c)
 	}
 }

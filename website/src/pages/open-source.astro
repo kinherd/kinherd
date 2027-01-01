@@ -39,7 +39,8 @@ import { site } from '../site.config';
         <strong>From {site.name} Cloud, or from any other hub, to your own hub.</strong> Download your account on its Security
         page. Import the file on your hub with <code>kinherd import</code>. You then get a link to set up a new passkey, your
         app keys come back with new secrets, and you pair your devices again. Your past usage stays in the file; the hub does
-        not import it. For the passkey your hub needs an https address, or you open it on the computer it runs on.
+        not import it. For the passkey your hub needs an https address with a domain name. Without one it works only in a browser on the
+        hub's own computer, with <code>PUBLIC_BASE=http://localhost:8080</code> set (not in Safari).
       </p>
       <p>
         <strong>From your own hub to {site.name} Cloud.</strong> An account cannot be imported there yet. You would start with a

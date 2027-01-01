@@ -103,6 +103,9 @@ Cloudflare waits at most 100 s for the origin. The hub's defaults stay below tha
 Other people can use your hub without your admin key. This needs `PUBLIC_BASE` set to the hub's https address with a domain
 name, because people sign in with a passkey (their fingerprint, face or a security key) and passkeys do not work on an IP address.
 
+Without such an address, accounts work only in a browser on the hub's own computer (not in Safari): set
+`PUBLIC_BASE=http://localhost:8080`. Pairing codes and links then name `localhost` too, so other devices cannot use them.
+
 1. On the dashboard open **Accounts**, create an invite, and send the person the link.
 2. They open it, choose an account name, create a passkey and save the recovery codes.
 3. At `/account` they create their own keys and add their own devices. Their keys reach only those devices, and the devices

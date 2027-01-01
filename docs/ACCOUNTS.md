@@ -40,7 +40,8 @@ the operator can change any account's limits later.
   it later means everyone registers a new passkey (recovery codes still work). Allowed origins: `publicBase` plus
   `accounts.extraOrigins`. WebAuthn does not accept IP addresses as an RP ID, so the LAN listener
   (`https://192.168.x.y:8443`) cannot offer passkey sign-in. Sign-in happens on the public URL, or on `localhost`
-  for a hub on the same machine. A hub without a domain of its own therefore has no accounts for other people; its
+  for a hub on the same machine (`PUBLIC_BASE=http://localhost:8080`, not in Safari; pairing codes and links then name
+  `localhost` too). A hub without a domain of its own therefore has no accounts for other people; its
   operator uses the dashboard and the admin key.
 - Resident keys (discoverable credentials) are preferred, so sign-in is "Sign in with a passkey" with no username;
   user verification is required. Attestation: `none` (we do not restrict authenticators).

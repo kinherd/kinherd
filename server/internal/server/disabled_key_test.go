@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -191,4 +192,47 @@ func TestDisableRacesTheConnect(t *testing.T) {
 	}
 	sayHello(t, c)
 	waitFor(t, "the device after the last round", func() bool { return online(e, id) })
+}
+
+// A registration whose body arrives after its account was switched off does not put the device online; it may register
+// again once the account is on.
+func TestRegistrationOfADisabledDevice(t *testing.T) {
+	e, u, _, token := deviceOfAccount(t)
+	body := `{"name":"tv","url":"https://127.0.0.1:9443","certSha256":"` + strings.Repeat("a", 64) + `","callbackToken":"` + strings.Repeat("c", 40) +
+		`","models":[{"id":"yolo","version":"2","task":"image-classification","state":"loaded"}]}`
+	half := make(chan struct{})
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = io.WriteString(pw, body[:10])
+		<-half
+		_, _ = io.WriteString(pw, body[10:])
+		_ = pw.Close()
+	}()
+	req, _ := http.NewRequest("POST", e.ts.URL+"/v1/nodes/register", pr)
+	req.ContentLength = int64(len(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	status := make(chan int, 1)
+	go func() {
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			status <- 0
+			return
+		}
+		_ = res.Body.Close()
+		status <- res.StatusCode
+	}()
+	time.Sleep(200 * time.Millisecond) // the request is past its authentication
+	if _, _, err := e.srv.setAccountEnabled("", u.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	close(half)
+	if st := <-status; st != 403 || e.srv.nodes.Has("yolo") {
+		t.Errorf("switched off: %d, online %v", st, e.srv.nodes.Has("yolo"))
+	}
+	if _, _, err := e.srv.setAccountEnabled("", u.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.do("POST", "/v1/nodes/register", token, []byte(body)); r.status != 200 || !e.srv.nodes.Has("yolo") {
+		t.Errorf("switched on again: %d %s", r.status, r.body)
+	}
 }

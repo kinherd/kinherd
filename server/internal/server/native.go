@@ -956,6 +956,7 @@ func (s *Server) registerNode(w http.ResponseWriter, r *http.Request, p *auth.Pr
 		return
 	}
 	ri.node = p.Name
+	reg.KeyState = s.keyActive
 	ans, rerr := s.nodes.Register(p.Name, p.KeyID, ri.ip, reg)
 	if rerr != nil {
 		apierr.Write(w, rerr.Code, rerr.Message)

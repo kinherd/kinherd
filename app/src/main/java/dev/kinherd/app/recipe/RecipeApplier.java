@@ -130,7 +130,9 @@ public final class RecipeApplier {
      * never changes the device's own recipe settings. The status names the request.
      */
     public Outcome apply(Recipe r, String provisionRequest) {
-        Outcome o = run(r, provisionRequest != null);
+        Outcome o;
+        try { o = run(r, provisionRequest != null); }
+        catch (OutOfMemoryError e) { o = new Outcome(FAILED, "not enough memory", new IOException("not enough memory")); } // may fit next time
         env.send(NodeProtocol.recipeStatus(r.id, r.version, o.status, o.notes, provisionRequest));
         return o;
     }

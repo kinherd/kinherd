@@ -3,6 +3,7 @@
 package dev.kinherd.app.recipe;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import dev.kinherd.app.trust.TestKeys;
@@ -91,6 +92,17 @@ public class RecipeRetryTest {
         assertEquals(1, pushAfter(0));
         assertEquals(0, store.outcome("tv").retryAtMs);
         assertEquals(1, pushAfter(100_000));
+    }
+
+    @Test public void outOfMemoryIsTriedAgain() throws Exception {
+        env.duringBenchmark = () -> { throw new OutOfMemoryError("injected"); };
+        assertEquals(1, pushAfter(0));
+        assertFalse(manager.busy());
+        assertEquals("not enough memory (trying again in 1 min)", store.outcome("tv").notes);
+        assertEquals("not enough memory", env.sent("recipeStatus").getString("notes")); // the hub hears of it too
+        env.duringBenchmark = () -> {};
+        assertEquals(2, pushAfter(1));
+        assertEquals(RecipeApplier.APPLIED, store.outcome("tv").status);
     }
 
     /** An Error takes the worker's task away before anything is recorded, as the end of the process does. */

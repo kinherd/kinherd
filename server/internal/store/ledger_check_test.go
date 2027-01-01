@@ -103,3 +103,48 @@ func TestReverseEarnRefusesDamagedSettlement(t *testing.T) {
 		})
 	}
 }
+
+// Requests that reserve and settle while the checks read are no damage.
+func TestLedgerChecksUnderLoad(t *testing.T) {
+	s := open(t)
+	f := &creditFix{t: t, s: s, now: time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)}
+	f.buyer, f.seller = f.owner("buyer"), f.owner("seller")
+	f.node = f.nodeKey("tv", f.seller)
+	f.grant(f.buyer, 100000*c1)
+	stop, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+			ref := fmt.Sprintf("r:%d:a", i)
+			_, err := s.Reserve(f.req(ref, c1))
+			if err == nil {
+				_, err = s.SettleHold(ref, f.settlement(c1), credits.EarnPolicy{Pending: time.Hour}, f.now)
+			}
+			if err != nil {
+				done <- err
+				return
+			}
+		}
+	}()
+	alarms := 0
+	for range 150 {
+		if s.LedgerCheck() != nil {
+			alarms++
+		}
+		if s.CreditCheck() != nil {
+			alarms++
+		}
+	}
+	close(stop)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if alarms > 0 {
+		t.Errorf("%d of 300 checks saw damage that is not there", alarms)
+	}
+}

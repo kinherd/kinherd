@@ -3,6 +3,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -188,6 +189,16 @@ func (s *Store) ledgerTx(f func(tx *sql.Tx) error) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// readTx runs f on one snapshot of the database without taking the write lock.
+func (s *Store) readTx(f func(tx *sql.Tx) error) error {
+	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	return f(tx)
 }
 
 // Grant tops up an owner's wallet from the issuance account (admin, no payment). ref makes it idempotent: a
@@ -840,39 +851,42 @@ func (s *Store) Spend(owner int64, since time.Time) ([]SpendRow, error) {
 }
 
 // LedgerCheck verifies the ledger's invariants: every transaction sums to zero, every account balance equals the
-// sum of its entries, no account but issuance is negative, and the holds account equals the open holds.
-func (s *Store) LedgerCheck() error {
+// sum of its entries, no account but issuance is negative, and the holds account equals the open holds. It reads
+// one snapshot, so requests settled meanwhile are no false alarm.
+func (s *Store) LedgerCheck() error { return s.readTx(ledgerCheck) }
+
+func ledgerCheck(tx *sql.Tx) error {
 	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM (SELECT tx_id FROM ledger_entries GROUP BY tx_id HAVING SUM(amount)<>0)`).Scan(&n); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM (SELECT tx_id FROM ledger_entries GROUP BY tx_id HAVING SUM(amount)<>0)`).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
 		return fmt.Errorf("ledger: %d unbalanced transactions", n)
 	}
 	var total int64
-	if err := s.db.QueryRow(`SELECT COALESCE(SUM(amount),0) FROM ledger_entries`).Scan(&total); err != nil {
+	if err := tx.QueryRow(`SELECT COALESCE(SUM(amount),0) FROM ledger_entries`).Scan(&total); err != nil {
 		return err
 	}
 	if total != 0 {
 		return fmt.Errorf("ledger: entries sum to %d", total)
 	}
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM ledger_accounts a WHERE a.balance <> COALESCE((SELECT SUM(amount) FROM ledger_entries e WHERE e.account_id=a.id),0)`).Scan(&n); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM ledger_accounts a WHERE a.balance <> COALESCE((SELECT SUM(amount) FROM ledger_entries e WHERE e.account_id=a.id),0)`).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
 		return fmt.Errorf("ledger: %d account balances differ from their entries", n)
 	}
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM ledger_accounts WHERE kind<>'issuance' AND balance<0`).Scan(&n); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM ledger_accounts WHERE kind<>'issuance' AND balance<0`).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
 		return fmt.Errorf("ledger: %d negative balances", n)
 	}
 	var holds, open int64
-	if err := s.db.QueryRow(`SELECT balance FROM ledger_accounts WHERE kind='holds'`).Scan(&holds); err != nil {
+	if err := tx.QueryRow(`SELECT balance FROM ledger_accounts WHERE kind='holds'`).Scan(&holds); err != nil {
 		return err
 	}
-	if err := s.db.QueryRow(`SELECT COALESCE(SUM(amount-captured),0) FROM holds WHERE state='held'`).Scan(&open); err != nil {
+	if err := tx.QueryRow(`SELECT COALESCE(SUM(amount-captured),0) FROM holds WHERE state='held'`).Scan(&open); err != nil {
 		return err
 	}
 	if holds != open {

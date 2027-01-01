@@ -1193,11 +1193,13 @@ func (s *Store) MaturePending(now time.Time, limit int) (int, error) {
 // CreditCheck verifies the credits ledger against the double-entry ledger: LedgerCheck, then for every owner the
 // sum of its entries equals available + held + pending + frozen, the platform's entries (fees, less reversed
 // fees) equal the platform account, and every owner's open lots equal its pending account.
-func (s *Store) CreditCheck() error {
-	if err := s.LedgerCheck(); err != nil {
+func (s *Store) CreditCheck() error { return s.readTx(creditCheck) }
+
+func creditCheck(tx *sql.Tx) error {
+	if err := ledgerCheck(tx); err != nil {
 		return err
 	}
-	rows, err := s.db.Query(`SELECT o.id, ` + balanceCols + `, ` + entriesCol + ` FROM (SELECT id FROM owners UNION SELECT owner_id FROM credit_entries WHERE owner_id<>0
+	rows, err := tx.Query(`SELECT o.id, ` + balanceCols + `, ` + entriesCol + ` FROM (SELECT id FROM owners UNION SELECT owner_id FROM credit_entries WHERE owner_id<>0
 		UNION SELECT owner_id FROM ledger_accounts WHERE kind IN ('wallet','pending') UNION SELECT buyer_owner FROM holds WHERE state='held') o ORDER BY o.id`)
 	if err != nil {
 		return err
@@ -1221,7 +1223,7 @@ func (s *Store) CreditCheck() error {
 		return fmt.Errorf("credits: %d owners differ from their entries (%s)", len(bad), strings.Join(bad[:min(len(bad), 5)], "; "))
 	}
 	var plat, fees int64
-	if err := s.db.QueryRow(`SELECT COALESCE((SELECT balance FROM ledger_accounts WHERE kind='platform' AND owner_id=0),0),
+	if err := tx.QueryRow(`SELECT COALESCE((SELECT balance FROM ledger_accounts WHERE kind='platform' AND owner_id=0),0),
 		COALESCE((SELECT SUM(amount) FROM credit_entries WHERE owner_id=0),0)`).Scan(&plat, &fees); err != nil {
 		return err
 	}
@@ -1229,7 +1231,7 @@ func (s *Store) CreditCheck() error {
 		return fmt.Errorf("credits: platform account %s, platform entries %s", credits.Micro(plat), credits.Micro(fees))
 	}
 	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM (SELECT owner_id FROM credit_pending UNION SELECT owner_id FROM ledger_accounts WHERE kind='pending') o
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM (SELECT owner_id FROM credit_pending UNION SELECT owner_id FROM ledger_accounts WHERE kind='pending') o
 		WHERE COALESCE((SELECT SUM(amount) FROM credit_pending p WHERE p.owner_id=o.owner_id AND p.state IN ('pending','frozen')),0)
 		   <> COALESCE((SELECT balance FROM ledger_accounts a WHERE a.kind='pending' AND a.owner_id=o.owner_id),0)`).Scan(&n); err != nil {
 		return err
@@ -1237,7 +1239,7 @@ func (s *Store) CreditCheck() error {
 	if n > 0 {
 		return fmt.Errorf("credits: %d owners' open lots differ from their pending account", n)
 	}
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM (SELECT entry_id FROM credit_pending p LEFT JOIN credit_entries e ON e.id=p.entry_id
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM (SELECT entry_id FROM credit_pending p LEFT JOIN credit_entries e ON e.id=p.entry_id
 		WHERE e.id IS NULL OR e.kind<>'earn' OR e.amount<>p.amount OR e.owner_id<>p.owner_id)`).Scan(&n); err != nil {
 		return err
 	}

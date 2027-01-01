@@ -487,7 +487,7 @@ func TestMarketRandom(t *testing.T) {
 		prices string    // of tell
 	}
 	said := map[string]int{}
-	for seed := range uint64(3) {
+	for seed := uint64(4); seed < 7; seed++ { // 4: a run on a free list older than 15 minutes, after an earlier price
 		rnd := rand.New(rand.NewPCG(seed, 2))
 		h, share := newGroupHub(t)
 		one := func(of ...string) string { return of[rnd.IntN(len(of))] }
@@ -568,9 +568,7 @@ func TestMarketRandom(t *testing.T) {
 				var last told
 				wasFree, low := false, credits.Max
 				for _, x := range hist[key] {
-					if x.prices != "free" {
-						last = x
-					}
+					last = x
 					if now.Sub(x.at) < shownFor { // it still counted when the hub decided
 						wasFree = wasFree || x.prices == "free"
 						low = min(low, at(x.prices, c))
@@ -585,7 +583,7 @@ func TestMarketRandom(t *testing.T) {
 						t.Fatalf("seed %d: a free run: %s", seed, got)
 					}
 				case got == "409 job_key_unknown":
-					if !wasFree && last.prices != "" && (now.Sub(last.at) < shownFor || asks <= at(last.prices, c)) {
+					if last.prices != "" && last.prices != "free" && !wasFree && (now.Sub(last.at) < shownFor || asks <= at(last.prices, c)) {
 						t.Fatalf("seed %d: refused at %s, told %v", seed, asks, last)
 					}
 				case got == "402 max_price_exceeded":
@@ -594,8 +592,8 @@ func TestMarketRandom(t *testing.T) {
 					}
 				default:
 					p := micro(got)
-					if wasFree || p > low || p > asks || p > most || p <= 0 {
-						t.Fatalf("seed %d: %s paid %s; asked %s, told %s (free %v), limit %s", seed, c, p, asks, low, wasFree, most)
+					if last.prices == "" || wasFree || p > at(last.prices, c) || p > low || p > asks || p > most || p <= 0 {
+						t.Fatalf("seed %d: %s paid %s; asked %s, told %s (free %v, last %v), limit %s", seed, c, p, asks, low, wasFree, last, most)
 					}
 					spent += p
 					said["run paid"]++
@@ -765,6 +763,26 @@ func TestToldFreeIsNotCharged(t *testing.T) {
 
 // Random histories of one device and two keys, with free spells: no sealed run costs more than anything the key was
 // told in the last 15 minutes, or than the device asks now, and it is refused only when the key was told too little.
+func TestFreeListIsNotAnOlderPrice(t *testing.T) {
+	h, share := newGroupHub(t)
+	h.want("list", h.tell(h.app, ""), "10 40 100")
+	h.later(24 * time.Hour)
+	share("stub-embed,another")
+	h.want("shared", h.tell(h.app, ""), "free")
+	h.want("run", h.pay(h.app, "S"), "0")
+	before := h.balance(h.bob)
+	share("another")
+	h.want("the share ended", h.pay(h.app, "S"), "409 job_key_unknown")
+	h.later(16 * time.Minute)
+	h.want("16 minutes later", h.pay(h.app, "S"), "409 job_key_unknown")
+	if holds, _, _ := h.l.counts(); holds != 0 || h.balance(h.bob) != before {
+		t.Errorf("%d holds, balance %s of %s", holds, h.balance(h.bob), before)
+	}
+	h.want("list", h.tell(h.app, ""), "10 40 100")
+	h.want("run", h.pay(h.app, "S"), "10")
+	h.creditsOK()
+}
+
 func TestToldPricesRandom(t *testing.T) {
 	sizes := credits.SizeClasses
 	paid, refused := 0, 0
@@ -808,11 +826,11 @@ func TestToldPricesRandom(t *testing.T) {
 				free, last := false, told{}
 				for _, x := range hist[key] {
 					fresh := now.Sub(x.at) < shownFor
+					last = x
 					if x.prices == nil {
 						free = free || fresh
 						continue
 					}
-					last = x
 					if ok && fresh && got[c] > x.prices[c] {
 						t.Fatalf("seed %d: pays %d, was told %d %s ago", seed, got[c], x.prices[c], now.Sub(x.at))
 					}

@@ -54,10 +54,10 @@ func (b buyer) limitWords(limit credits.Micro) string {
 }
 
 // A key that GET /v1/sealing/keys told a device's prices pays at most these for shownFor, whatever happens to the price
-// meanwhile, and a device it was told is free is not for sale to it for as long. The memory is the hub's own: after a
-// restart, or when it was emptied at shownMax, a sealed run is refused until the key has fetched the keys again. Two
-// programs that share a key are safe as long as the hub remembers; after that only the key's limit protects the one
-// that still holds the older list.
+// meanwhile, and a device it was told is free is not for sale to it for as long, nor after that until a list names its
+// price. The memory is the hub's own: after a restart, or when it was emptied at shownMax, a sealed run is refused until
+// the key has fetched the keys again. Two programs that share a key are safe as long as the hub remembers; after that only
+// the key's limit protects the one that still holds the older list.
 const (
 	shownFor = 15 * time.Minute // longer than any client uses one list (kinherd proxy: 10 minutes)
 	shownMax = 100_000
@@ -82,7 +82,7 @@ func (s *Server) noteShownPrice(key int64, model string, o offer, now time.Time)
 	k := shownKey{key, o.keyID, model}
 	e, known := m.shown[k]
 	if o.tier != tierPriced {
-		e.free = now.Add(shownFor)
+		e = shownPrices{free: now.Add(shownFor)} // a price told earlier is not what this list says
 	} else {
 		if fresh := e.at.Add(shownFor); now.Before(fresh) && !maps.Equal(e.now, o.prices) {
 			low := maps.Clone(e.now)

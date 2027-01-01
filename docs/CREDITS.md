@@ -150,7 +150,7 @@ whatever its owner, the operator or a new table changes meanwhile. A lower price
 | the price rose, and the list is less than 15 minutes old | the price it was told, also when the new one is above the key's limit |
 | the price rose, and the list is older | `409 job_key_unknown`: nothing is held or charged, fetch the keys again |
 | the key never fetched the keys, or the hub was restarted | the same 409 |
-| the device was free for this key (a [group](GROUPS.md) share that ended) | the same code for 15 minutes, and the device is not in the key's list; after that it is listed with its price |
+| the device was free for this key (a [group](GROUPS.md) share that ended) | the same 409, however old the list is. For 15 minutes the device is not in the key's list either; after that it is listed with its price |
 
 Clients that fetch the keys for each request, or again after a `job_key_unknown`, need to do nothing. Several answers
 within 15 minutes may name different prices to one key; the lowest of them counts.

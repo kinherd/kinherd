@@ -86,7 +86,7 @@ func (s *Server) nodePairDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ri := info(r)
-	if ok, wait := s.pubLimit.allow("pair:"+ri.ip, s.cfg.Pairing.AttemptsPer10Min, 10*time.Minute); !ok {
+	if ok, wait := s.pubLimit.allow("pair:"+ipBucket(ri.ip), s.cfg.Pairing.AttemptsPer10Min, 10*time.Minute); !ok {
 		apierr.RetryAfter(w, wait)
 		apierr.Write(w, apierr.RateLimited, "too many pairing attempts from this address; try again later")
 		return
@@ -136,7 +136,7 @@ func (s *Server) nodePairDeviceToken(w http.ResponseWriter, r *http.Request) {
 	}
 	ri := info(r)
 	// Polls are guarded by the 256-bit device code and the interval; this only stops floods.
-	if ok, wait := s.pubLimit.allow("pairpoll:"+ri.ip, 600, 10*time.Minute); !ok {
+	if ok, wait := s.pubLimit.allow("pairpoll:"+ipBucket(ri.ip), 600, 10*time.Minute); !ok {
 		apierr.RetryAfter(w, wait)
 		apierr.Write(w, apierr.RateLimited, "too many polls from this address")
 		return

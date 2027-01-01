@@ -350,7 +350,7 @@ func (s *Server) nodePair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ri := info(r)
-	if ok, wait := s.pubLimit.allow("pair:"+ri.ip, s.cfg.Pairing.AttemptsPer10Min, 10*time.Minute); !ok {
+	if ok, wait := s.pubLimit.allow("pair:"+ipBucket(ri.ip), s.cfg.Pairing.AttemptsPer10Min, 10*time.Minute); !ok {
 		apierr.RetryAfter(w, wait)
 		apierr.Write(w, apierr.RateLimited, "too many pairing attempts from this address; try again later")
 		return

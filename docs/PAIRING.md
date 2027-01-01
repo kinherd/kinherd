@@ -68,7 +68,8 @@ approval works exactly as below. Discovery stays on the local segment: across VL
    The code is case-insensitive; spaces and dashes are ignored. The key is named after the pairing's name, else
    after the node's `name` (sanitised to `[A-Za-z0-9._-]`), with `-2`, `-3` … when taken. The token is shown
    once. Unknown, used, expired or cancelled codes all answer the same 403. Attempts are limited per client IP
-   (`pairing.attemptsPer10Min`, 10), shared with the device flow's start.
+   (`pairing.attemptsPer10Min`, 10), shared with the device flow's start. An IPv6 network (/64) counts as one address,
+   here and for the polls of the device flow.
 5. The node stores the token and connects to `wsUrl`. With `pending: true` it waits for approval (below). On a computer
    `kinherd-node pair` writes the token and starts nothing. From version 0.3.8 a node that already runs notices it (also
    after `pair --again`), finishes its jobs and starts itself again with the new pairing, within half a minute when it

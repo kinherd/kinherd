@@ -205,7 +205,7 @@ func TestEachDeviceHasItsPrice(t *testing.T) {
 	h.list("carol.tv", "stub-embed", 9*credits.Unit, store.VisibilityMarket)
 	h.list("dan.pc", "stub-embed", 4_500_000, store.VisibilityMarket)
 	h.list("eve.pc", "stub-embed", 16*credits.Unit, store.VisibilityMarket) // more than an owner may earn in a day
-	r := h.do("GET", "/v1/sealing/keys?model=stub-embed", h.app, nil, "X-Routing", "cheapest")
+	r := h.do("GET", "/v1/sealing/keys?model=stub-embed", h.app, nil, "X-Routing", "cheapest", "X-Max-Price", "100")
 	var out struct{ Keys []keyBundle }
 	if json.Unmarshal(r.body, &out) != nil || len(out.Keys) != 2 || fmt.Sprint(out.Keys[0].Price, out.Keys[1].Price) != "map[credits:map[L:72 M:18 S:4.5]] map[credits:map[L:100 M:36 S:9]]" {
 		t.Errorf("list: %s", r.body)

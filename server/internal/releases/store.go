@@ -69,9 +69,16 @@ func New(dir string, keys *signing.Keyring, maxFile, maxTotal int64) (*Store, er
 	if err := os.MkdirAll(filepath.Join(dir, ".tmp"), 0o750); err != nil {
 		return nil, fmt.Errorf("releases: %w", err)
 	}
+	// Leftovers of interrupted uploads. A release set aside by an interrupted replace goes back (CommitNamed).
 	if ents, err := os.ReadDir(filepath.Join(dir, ".tmp")); err == nil {
 		for _, e := range ents {
-			_ = os.RemoveAll(filepath.Join(dir, ".tmp", e.Name()))
+			tmp := filepath.Join(dir, ".tmp", e.Name())
+			if name, ok := strings.CutPrefix(e.Name(), "old@"); ok {
+				if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrExist) {
+					continue // kept for the next start
+				}
+			}
+			_ = os.RemoveAll(tmp)
 		}
 	}
 	return &Store{dir: dir, keys: keys, maxFile: maxFile, maxTotal: maxTotal, cache: map[string]*Release{}}, nil
@@ -260,13 +267,10 @@ func (u *Upload) CommitNamed(name string, replace, latest bool) (*Release, error
 		if !replace {
 			return nil, ErrExists
 		}
-		old := filepath.Join(s.dir, ".tmp", "old-"+filepath.Base(u.tmp))
-		if err := os.Rename(dst, old); err != nil {
+		if err := swap(u.tmp, dst, filepath.Join(s.dir, ".tmp", "old@"+m.Release)); err != nil {
 			return nil, err
 		}
-		defer os.RemoveAll(old)
-	}
-	if err := os.Rename(u.tmp, dst); err != nil {
+	} else if err := os.Rename(u.tmp, dst); err != nil {
 		return nil, err
 	}
 	delete(s.cache, m.Release)
@@ -281,6 +285,19 @@ func (u *Upload) CommitNamed(name string, replace, latest bool) (*Release, error
 		return rel, err
 	}
 	return rel, nil
+}
+
+// swap puts the directory tmp in the place of dst, which waits at old meanwhile. When tmp cannot be moved, dst comes back.
+func swap(tmp, dst, old string) error {
+	_ = os.RemoveAll(old)
+	if err := os.Rename(dst, old); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		return errors.Join(err, os.Rename(old, dst))
+	}
+	_ = os.RemoveAll(old)
+	return nil
 }
 
 func (s *Store) channels() (map[string]string, error) {

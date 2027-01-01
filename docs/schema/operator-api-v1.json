@@ -1,0 +1,1577 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Kinherd hub: operator API",
+    "version": "1",
+    "description": "What a service that manages accounts on a hub may rely on. Explained in docs/OPERATOR-API.md; checked against a running hub by server/internal/server/operator_contract_test.go.",
+    "license": {"name": "Apache-2.0", "identifier": "Apache-2.0"}
+  },
+  "servers": [{"url": "https://hub.example.com"}],
+  "paths": {
+    "/v1/admin/accounts/policy": {
+      "get": {
+        "summary": "Who may register, and how many",
+        "security": [{"adminKey": []}],
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Policy"}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "put": {
+        "summary": "Change it; it stays when the hub starts again and wins over the settings",
+        "security": [{"adminKey": []}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PolicyInput"}}}},
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Policy"}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/admin/accounts": {"get": {
+      "summary": "The accounts, a page at a time",
+      "security": [{"adminKey": []}, {"operatorKey": ["accounts:read"]}],
+      "parameters": [
+        {"name": "limit", "in": "query", "schema": {"type": "integer", "description": "1 to 1000 (100)"}},
+        {"name": "offset", "in": "query", "schema": {"type": "integer"}}
+      ],
+      "responses": {
+        "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AccountPage"}}}},
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/accounts/invites": {
+      "get": {
+        "summary": "Every invite ever made",
+        "security": [{"adminKey": []}, {"operatorKey": ["accounts:invites"]}],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {"application/json": {"schema": {
+              "type": "object",
+              "required": ["invites"],
+              "properties": {"invites": {"type": "array", "items": {"$ref": "#/components/schemas/Invite"}}}
+            }}}
+          },
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "post": {
+        "summary": "Make an invite for one registration",
+        "security": [{"adminKey": []}, {"operatorKey": ["accounts:invites"]}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/InviteInput"}}}},
+        "responses": {
+          "201": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NewInvite"}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/admin/accounts/invites/{id}": {"delete": {
+      "summary": "Revoke an invite",
+      "security": [{"adminKey": []}, {"operatorKey": ["accounts:invites"]}],
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+      "responses": {
+        "200": {
+          "description": "OK",
+          "content": {"application/json": {"schema": {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}}}}
+        },
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/accounts/{id}/limits": {"put": {
+      "summary": "Set an account's limits; its keys have them at once",
+      "security": [{"adminKey": []}, {"operatorKey": ["accounts:limits"]}],
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+      "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LimitsInput"}}}},
+      "responses": {
+        "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AccountLimits"}}}},
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/accounts/{id}/disable": {"post": {
+      "summary": "Sign it out everywhere, turn its keys off, disconnect its devices. Its owner can still export it",
+      "security": [{"adminKey": []}, {"operatorKey": ["accounts:disable"]}],
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+      "responses": {
+        "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AccountKeys"}}}},
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/accounts/{id}/enable": {"post": {
+      "summary": "Undo a disable: the keys it turned off work again",
+      "security": [{"adminKey": []}, {"operatorKey": ["accounts:enable"]}],
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+      "responses": {
+        "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AccountKeys"}}}},
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/accounts/{id}/export": {"get": {
+      "summary": "The account's file, for a move to another hub (ACCOUNTS.md, \"Export and import\")",
+      "security": [{"adminKey": []}],
+      "parameters": [
+        {"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}},
+        {"name": "history", "in": "query", "schema": {"type": "string", "description": "0 leaves out usage and events"}}
+      ],
+      "responses": {
+        "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "aigw-export-v1.schema.json"}}}},
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/accounts/{id}/enrolment": {"post": {
+      "summary": "A new link to register a passkey; older ones stop working",
+      "security": [{"adminKey": []}],
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+      "responses": {
+        "201": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NewEnrolment"}}}},
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/accounts/{id}": {"delete": {
+      "summary": "Delete an account and revoke its keys. Cannot be undone; its handle stays taken",
+      "security": [{"adminKey": []}],
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+      "requestBody": {
+        "required": true,
+        "content": {"application/json": {"schema": {"type": "object", "required": ["confirm"], "properties": {"confirm": {"type": "string", "description": "the account's handle"}}}}}
+      },
+      "responses": {
+        "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Deleted"}}}},
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/import": {"post": {
+      "summary": "Create an account from an export. 409 when the handle is taken",
+      "security": [{"adminKey": []}],
+      "parameters": [
+        {
+          "name": "keepLimits",
+          "in": "query",
+          "schema": {"type": "string", "description": "1 keeps the file's limits instead of this hub's for a new account: only for a file you trust"}
+        }
+      ],
+      "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "aigw-export-v1.schema.json"}}}},
+      "responses": {
+        "201": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Imported"}}}},
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/owners": {"post": {
+      "summary": "An owner without a sign-in, for a service of your own",
+      "security": [{"adminKey": []}],
+      "requestBody": {
+        "required": true,
+        "content": {"application/json": {"schema": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string", "description": "1 to 64 of A-Z a-z 0-9 . _ -"}}}}}
+      },
+      "responses": {
+        "201": {
+          "description": "OK",
+          "content": {"application/json": {"schema": {"type": "object", "required": ["owner"], "properties": {"owner": {"$ref": "#/components/schemas/Owner"}}}}}
+        },
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/owners/{id}/keys": {"post": {
+      "summary": "A key for an owner",
+      "security": [{"adminKey": []}],
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+      "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/KeyInput"}}}},
+      "responses": {
+        "201": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NewKey"}}}},
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/keys/{id}": {"delete": {
+      "summary": "Revoke a key",
+      "security": [{"adminKey": []}],
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+      "responses": {
+        "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RevokedKey"}}}},
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/usage": {"get": {
+      "summary": "Requests and bytes per day, newest first",
+      "security": [{"adminKey": []}, {"operatorKey": ["usage:read"]}],
+      "parameters": [
+        {
+          "name": "by",
+          "in": "query",
+          "schema": {"type": "string", "description": "owner: one row per owner and day. Absent: per key, model and day", "enum": ["owner"]}
+        },
+        {"name": "days", "in": "query", "schema": {"type": "integer", "description": "1 to 366 (7)"}},
+        {"name": "owner", "in": "query", "schema": {"type": "integer", "description": "only this owner"}}
+      ],
+      "responses": {
+        "200": {
+          "description": "OK",
+          "content": {"application/json": {"schema": {"type": "object", "required": ["usage"], "properties": {"usage": {"type": "array", "items": {"$ref": "#/components/schemas/Usage"}}}}}}
+        },
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/events": {"get": {
+      "summary": "What happened, oldest first: the feed",
+      "security": [{"adminKey": []}, {"operatorKey": ["events:read"]}],
+      "parameters": [
+        {"name": "after", "in": "query", "schema": {"type": "string", "description": "the last answer's next"}},
+        {"name": "limit", "in": "query", "schema": {"type": "integer", "description": "1 to 1000 (100)"}},
+        {"name": "owner", "in": "query", "schema": {"type": "integer", "description": "only this owner"}}
+      ],
+      "responses": {
+        "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EventPage"}}}},
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/credits": {"get": {
+      "summary": "The state of the ledger",
+      "security": [{"adminKey": []}, {"operatorKey": ["credits:read"]}],
+      "responses": {
+        "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreditsStatus"}}}},
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/credits/prices": {
+      "get": {
+        "summary": "The price table in force",
+        "security": [{"adminKey": []}, {"operatorKey": ["credits:read"]}],
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PriceTable"}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "put": {
+        "summary": "Store a price table. Also while credits are off",
+        "security": [{"adminKey": []}, {"operatorKey": ["credits:prices"]}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PriceTableInput"}}}},
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/StoredPrices"}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/admin/credits/entries": {"get": {
+      "summary": "The ledger",
+      "security": [{"adminKey": []}, {"operatorKey": ["credits:read"]}],
+      "parameters": [
+        {"name": "after", "in": "query", "schema": {"type": "integer", "description": "the last answer's next"}},
+        {"name": "limit", "in": "query", "schema": {"type": "integer", "description": "1 to 1000 (500)"}},
+        {"name": "owner", "in": "query", "schema": {"type": "integer", "description": "only this owner; 0 is the platform"}}
+      ],
+      "responses": {
+        "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EntryPage"}}}},
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/credits/balances": {"get": {
+      "summary": "Every balance, by owner id",
+      "security": [{"adminKey": []}, {"operatorKey": ["credits:read"]}],
+      "parameters": [
+        {"name": "after", "in": "query", "schema": {"type": "integer", "description": "the last answer's next"}},
+        {"name": "limit", "in": "query", "schema": {"type": "integer", "description": "1 to 1000 (500)"}}
+      ],
+      "responses": {
+        "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/BalancePage"}}}},
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/credits/grants": {"post": {
+      "summary": "Give credits",
+      "security": [{"adminKey": []}, {"operatorKey": ["credits:write"]}],
+      "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/GrantInput"}}}},
+      "responses": {
+        "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Granted"}}}},
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/credits/adjustments": {"post": {
+      "summary": "Correct a balance",
+      "security": [{"adminKey": []}, {"operatorKey": ["credits:write"]}],
+      "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdjustmentInput"}}}},
+      "responses": {
+        "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Adjusted"}}}},
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/credits/reversals": {"post": {
+      "summary": "Take an earning back and return it to the buyer",
+      "security": [{"adminKey": []}, {"operatorKey": ["credits:write"]}],
+      "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReversalInput"}}}},
+      "responses": {
+        "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Adjusted"}}}},
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/credits/freezes": {
+      "get": {
+        "summary": "Freezes",
+        "security": [{"adminKey": []}, {"operatorKey": ["credits:read"]}],
+        "parameters": [
+          {"name": "active", "in": "query", "schema": {"type": "string", "description": "1: only those not lifted"}},
+          {"name": "limit", "in": "query", "schema": {"type": "integer", "description": "1 to 1000 (100)"}}
+        ],
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Freezes"}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "post": {
+        "summary": "Hold back a device's or an owner's pending earnings",
+        "security": [{"adminKey": []}, {"operatorKey": ["credits:write"]}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/FreezeInput"}}}},
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NewFreeze"}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/admin/credits/freezes/{id}/lift": {"post": {
+      "summary": "Lift a freeze",
+      "security": [{"adminKey": []}, {"operatorKey": ["credits:write"]}],
+      "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+      "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LiftInput"}}}},
+      "responses": {
+        "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LiftedFreeze"}}}},
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
+    "/v1/admin/credits/canary": {
+      "get": {
+        "summary": "Results of probes",
+        "security": [{"adminKey": []}, {"operatorKey": ["credits:read"]}],
+        "parameters": [{"name": "limit", "in": "query", "schema": {"type": "integer", "description": "1 to 1000 (100)"}}],
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Canaries"}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "post": {
+        "summary": "Report the result of a probe",
+        "security": [{"adminKey": []}, {"operatorKey": ["credits:canary"]}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CanaryInput"}}}},
+        "responses": {
+          "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NewCanary"}}}},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/account/signin": {"get": {
+      "summary": "Where people sign in",
+      "security": [],
+      "responses": {"200": {"description": "OK", "content": {"text/html; charset=utf-8": {"schema": {"type": "string", "description": "a page for people"}}}}}
+    }},
+    "/account/register": {"get": {
+      "summary": "Where an invite link leads",
+      "security": [],
+      "parameters": [{"name": "invite", "in": "query", "schema": {"type": "string", "description": "the code"}}],
+      "responses": {"200": {"description": "OK", "content": {"text/html; charset=utf-8": {"schema": {"type": "string", "description": "a page for people"}}}}}
+    }},
+    "/account/enrol": {"get": {
+      "summary": "Where an enrolment link leads",
+      "security": [],
+      "parameters": [{"name": "code", "in": "query", "schema": {"type": "string", "description": "the code"}}],
+      "responses": {"200": {"description": "OK", "content": {"text/html; charset=utf-8": {"schema": {"type": "string", "description": "a page for people"}}}}}
+    }},
+    "/healthz": {"get": {
+      "summary": "200 while the hub runs",
+      "security": [],
+      "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}}}
+    }},
+    "/readyz": {"get": {
+      "summary": "200 while it can also read its database",
+      "security": [],
+      "responses": {"200": {
+        "description": "OK",
+        "content": {"application/json": {"schema": {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}, "x-more": true}}}
+      }}
+    }}
+  },
+  "webhooks": {
+    "usage.daily": {"post": {
+      "summary": "Once per owner with requests, 15 minutes after a UTC day ends",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/UsageDaily"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "account.created": {"post": {
+      "summary": "A person registered, or an import made the account",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/AccountEvent"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "account.disabled": {"post": {
+      "summary": "account.disabled",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/AccountEvent"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "account.enabled": {"post": {
+      "summary": "account.enabled",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/AccountEvent"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "account.deleted": {"post": {
+      "summary": "account.deleted",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/AccountEvent"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "node.paired": {"post": {
+      "summary": "A device of the owner can work now",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/NodeEvent"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "node.removed": {"post": {
+      "summary": "node.removed",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/NodeEvent"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "quota.reached": {"post": {
+      "summary": "A request was refused by a limit",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/QuotaReached"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "provision.requested": {"post": {
+      "summary": "PROVISION.md",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/ProvisionEvent"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "provision.closed": {"post": {
+      "summary": "provision.closed",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/ProvisionEvent"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "provision.optin": {"post": {
+      "summary": "provision.optin",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/ProvisionEvent"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "provision.withdrawn": {"post": {
+      "summary": "provision.withdrawn",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/ProvisionEvent"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "credits.settled": {"post": {
+      "summary": "Owner: the buyer",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/CreditsSettled"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "credits.released": {"post": {
+      "summary": "A hold was given back in full",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/CreditsReleased"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "credits.granted": {"post": {
+      "summary": "credits.granted",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/CreditsGranted"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "credits.adjusted": {"post": {
+      "summary": "An adjustment or a reversal",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/CreditsAdjusted"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "credits.available": {"post": {
+      "summary": "A pending earning can be spent",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/CreditsAvailable"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "credits.frozen": {"post": {
+      "summary": "credits.frozen",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/CreditsFreeze"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "credits.unfrozen": {"post": {
+      "summary": "credits.unfrozen",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/CreditsFreeze"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "credits.canary": {"post": {
+      "summary": "Owner: the device's owner",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/CreditsCanary"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "credits.prices": {"post": {
+      "summary": "Owner 0",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/CreditsPrices"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }}
+  },
+  "components": {
+    "securitySchemes": {
+      "adminKey": {"type": "http", "scheme": "bearer", "description": "the hub's admin key"},
+      "operatorKey": {"type": "http", "scheme": "bearer", "description": "an operator key (setting operatorKeys) with the scope named in the operation"}
+    },
+    "responses": {"Error": {"description": "Refused", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}},
+    "parameters": {
+      "WebhookId": {"name": "Webhook-Id", "in": "header", "required": true, "description": "the event's id", "schema": {"type": "string"}},
+      "WebhookTimestamp": {
+        "name": "Webhook-Timestamp",
+        "in": "header",
+        "required": true,
+        "description": "Unix seconds of this attempt; refuse one more than 5 minutes off",
+        "schema": {"type": "string"}
+      },
+      "WebhookSignature": {
+        "name": "Webhook-Signature",
+        "in": "header",
+        "required": true,
+        "description": "v1,<base64 HMAC-SHA256 of \"<Webhook-Id>.<Webhook-Timestamp>.<body>\">; take a list separated by spaces",
+        "schema": {"type": "string"}
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {"error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "properties": {
+            "code": {
+              "type": "string",
+              "description": "for programs: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, insufficient_credits, market_disabled, internal, unavailable"
+            },
+            "message": {"type": "string", "description": "for people; its words may change"}
+          }
+        }}
+      },
+      "Health": {
+        "type": "object",
+        "required": ["ok", "name", "version"],
+        "properties": {
+          "ok": {"type": "boolean"},
+          "name": {"type": "string", "description": "the setting name"},
+          "version": {"type": "string", "description": "the hub's version"}
+        },
+        "x-more": true
+      },
+      "Credits": {"type": "number", "description": "An amount of credits, a decimal with at most six places. Read it as a decimal, not as a binary float."},
+      "CreditsInput": {"type": ["number", "string"], "description": "the same, as a number or as a string that holds one"},
+      "Limits": {
+        "type": "object",
+        "description": "0 is no cap.",
+        "required": ["maxKeys", "maxNodes", "ratePerMin", "dailyQuota", "monthlyBytes", "maxInFlight"],
+        "properties": {
+          "maxKeys": {"type": "integer", "description": "client keys"},
+          "maxNodes": {"type": "integer", "description": "devices"},
+          "ratePerMin": {"type": "integer", "description": "requests per minute, all client keys together"},
+          "dailyQuota": {"type": "integer", "description": "requests per UTC day, all client keys together"},
+          "monthlyBytes": {"type": "integer", "description": "bytes the hub relays per UTC month"},
+          "maxInFlight": {"type": "integer", "description": "requests running at once"}
+        }
+      },
+      "LimitsInput": {
+        "type": "object",
+        "description": "A limit that is left out keeps its value.",
+        "required": ["maxKeys", "maxNodes", "ratePerMin", "dailyQuota"],
+        "properties": {
+          "maxKeys": {"type": "integer", "description": "client keys"},
+          "maxNodes": {"type": "integer", "description": "devices"},
+          "ratePerMin": {"type": "integer", "description": "requests per minute, all client keys together"},
+          "dailyQuota": {"type": "integer", "description": "requests per UTC day, all client keys together"},
+          "monthlyBytes": {"type": "integer", "description": "bytes the hub relays per UTC month"},
+          "maxInFlight": {"type": "integer", "description": "requests running at once"}
+        }
+      },
+      "Policy": {
+        "type": "object",
+        "required": ["registration", "maxAccounts", "accounts"],
+        "properties": {
+          "registration": {"type": "string", "description": "who may register", "enum": ["invite", "open", "closed"]},
+          "maxAccounts": {"type": "integer", "description": "accounts the hub takes at most"},
+          "accounts": {"type": "integer", "description": "accounts now"}
+        }
+      },
+      "PolicyInput": {
+        "type": "object",
+        "description": "At least one of the two.",
+        "properties": {"registration": {"type": "string", "enum": ["invite", "open", "closed"]}, "maxAccounts": {"type": "integer"}}
+      },
+      "AccountRef": {
+        "type": "object",
+        "required": ["id", "owner", "handle"],
+        "properties": {
+          "id": {"type": "integer", "description": "the account id, as in the events"},
+          "owner": {"type": "integer", "description": "the owner id: {id} in the paths, owner in events, usage and credits. Never used again after a delete"},
+          "handle": {"type": "string", "description": "the sign-in name: 3 to 32 of a-z 0-9 _ -, starting with a letter or digit"}
+        }
+      },
+      "Account": {
+        "allOf": [
+          {"$ref": "#/components/schemas/AccountRef"},
+          {
+            "type": "object",
+            "required": ["displayName", "status", "createdAt", "passkeys"],
+            "properties": {
+              "displayName": {"type": "string"},
+              "status": {"type": "string", "enum": ["active", "disabled"]},
+              "createdAt": {"type": "string", "format": "date-time"},
+              "passkeys": {"type": "integer", "description": "passkeys it can sign in with"}
+            }
+          }
+        ]
+      },
+      "ListedAccount": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Account"},
+          {
+            "type": "object",
+            "required": ["keys", "nodes", "limits"],
+            "properties": {
+              "lastSeen": {"type": "string", "description": "latest sign-in or key use; absent when there was none", "format": "date-time"},
+              "keys": {"type": "integer", "description": "active client keys"},
+              "nodes": {"type": "integer", "description": "paired devices"},
+              "limits": {"$ref": "#/components/schemas/Limits"}
+            }
+          }
+        ]
+      },
+      "AccountPage": {
+        "type": "object",
+        "required": ["accounts", "total", "limit", "offset"],
+        "properties": {
+          "accounts": {"type": "array", "items": {"$ref": "#/components/schemas/ListedAccount"}},
+          "total": {"type": "integer", "description": "accounts on the hub"},
+          "limit": {"type": "integer"},
+          "offset": {"type": "integer"}
+        }
+      },
+      "Invite": {
+        "type": "object",
+        "required": ["id", "note", "createdAt", "expiresAt", "usesLeft", "state"],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "rises by every invite; never used again, and no invite is ever deleted. account.created names it as data.invite"
+          },
+          "note": {"type": "string"},
+          "createdAt": {"type": "string", "format": "date-time"},
+          "expiresAt": {"type": "string", "format": "date-time"},
+          "usesLeft": {"type": "integer"},
+          "revokedAt": {"type": "string", "format": "date-time"},
+          "handle": {"type": "string", "description": "the only handle the invite registers; absent: any"},
+          "state": {"type": "string", "enum": ["active", "used", "revoked", "expired"]}
+        }
+      },
+      "InviteInput": {
+        "type": "object",
+        "properties": {
+          "note": {"type": "string", "description": "for the operator, at most 120 characters"},
+          "days": {"type": "integer", "description": "valid for 1 to 90 days (7)"},
+          "handle": {"type": "string", "description": "the only handle it may register. 409 when it is taken or reserved"}
+        }
+      },
+      "NewInvite": {
+        "type": "object",
+        "required": ["invite", "code", "link", "note"],
+        "properties": {
+          "invite": {"$ref": "#/components/schemas/Invite"},
+          "code": {"type": "string", "description": "shown once: the hub keeps only its hash"},
+          "link": {"type": "string", "description": "<publicBase>/account/register?invite=<code>; empty without publicBase"},
+          "note": {"type": "string", "description": "for people"}
+        }
+      },
+      "AccountKeys": {
+        "type": "object",
+        "required": ["account", "keys"],
+        "properties": {"account": {"$ref": "#/components/schemas/Account"}, "keys": {"type": "integer", "description": "keys turned off, or back on"}}
+      },
+      "AccountLimits": {
+        "type": "object",
+        "required": ["account", "limits"],
+        "properties": {"account": {"$ref": "#/components/schemas/Account"}, "limits": {"$ref": "#/components/schemas/Limits"}}
+      },
+      "Deleted": {
+        "type": "object",
+        "required": ["ok", "account", "revokedKeys"],
+        "properties": {"ok": {"type": "boolean"}, "account": {"$ref": "#/components/schemas/AccountRef"}, "revokedKeys": {"type": "integer"}}
+      },
+      "Enrolment": {
+        "type": "object",
+        "description": "Lets the account's owner register one passkey.",
+        "required": ["code", "expiresAt", "singleUse", "note"],
+        "properties": {
+          "code": {"type": "string", "description": "shown once"},
+          "link": {"type": "string", "description": "<publicBase>/account/enrol?code=<code>; absent without publicBase"},
+          "expiresAt": {"type": "string", "description": "a day after it was made", "format": "date-time"},
+          "singleUse": {"type": "boolean"},
+          "note": {"type": "string", "description": "for people"}
+        }
+      },
+      "NewEnrolment": {
+        "type": "object",
+        "required": ["account", "enrolment"],
+        "properties": {"account": {"$ref": "#/components/schemas/Account"}, "enrolment": {"$ref": "#/components/schemas/Enrolment"}}
+      },
+      "Imported": {
+        "type": "object",
+        "required": ["account", "keys", "enrolment", "nodesAwaitingPairing", "teams", "groups", "membersInvited", "notes", "note"],
+        "properties": {
+          "account": {"$ref": "#/components/schemas/Account"},
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "name", "secret"],
+              "properties": {"id": {"type": "integer"}, "name": {"type": "string"}, "secret": {"type": "string", "description": "shown once"}}
+            },
+            "description": "the client keys, issued anew"
+          },
+          "enrolment": {"$ref": "#/components/schemas/Enrolment"},
+          "nodesAwaitingPairing": {"type": "integer", "description": "devices that have to pair again"},
+          "teams": {"type": "integer"},
+          "groups": {"type": "integer"},
+          "membersInvited": {"type": "integer"},
+          "notes": {"type": ["array", "null"], "items": {"type": "string"}, "description": "what was left out or changed, for people"},
+          "note": {"type": "string", "description": "for people"}
+        }
+      },
+      "Owner": {
+        "type": "object",
+        "required": ["id", "name", "createdAt", "balance", "held", "keys"],
+        "properties": {
+          "id": {"type": "integer"},
+          "name": {"type": "string"},
+          "createdAt": {"type": "string", "format": "date-time"},
+          "balance": {"$ref": "#/components/schemas/Credits"},
+          "held": {"$ref": "#/components/schemas/Credits"},
+          "keys": {"type": "integer"}
+        }
+      },
+      "Key": {
+        "type": "object",
+        "description": "A key has more fields, for its own limits and routing (SERVER.md, \"Keys\"). They are not part of this contract.",
+        "required": ["id", "name", "kind", "prefix", "scopes", "ratePerMinute", "dailyQuota", "enabled", "createdAt", "lastUsedAt", "revokedAt", "owner"],
+        "properties": {
+          "id": {"type": "integer"},
+          "name": {"type": "string"},
+          "kind": {"type": "string", "enum": ["client", "node"]},
+          "prefix": {"type": "string", "description": "the first characters of the secret"},
+          "scopes": {"type": "array", "items": {"type": "string"}},
+          "ratePerMinute": {"type": "integer"},
+          "dailyQuota": {"type": "integer"},
+          "enabled": {"type": "boolean"},
+          "createdAt": {"type": "string", "format": "date-time"},
+          "lastUsedAt": {"type": ["string", "null"], "format": "date-time"},
+          "revokedAt": {"type": ["string", "null"], "format": "date-time"},
+          "owner": {"type": "integer"}
+        },
+        "x-more": true
+      },
+      "KeyInput": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": {"type": "string", "description": "unique on the hub"},
+          "kind": {"type": "string", "description": "client (the default) or node", "enum": ["client", "node"]},
+          "scopes": {"type": "array", "items": {"type": "string"}, "description": "model ids or patterns a client key may use"},
+          "ratePerMinute": {"type": "integer"},
+          "dailyQuota": {"type": "integer"}
+        }
+      },
+      "NewKey": {
+        "type": "object",
+        "required": ["key", "secret", "note"],
+        "properties": {
+          "key": {"$ref": "#/components/schemas/Key"},
+          "secret": {"type": "string", "description": "shown once"},
+          "note": {"type": "string", "description": "for people"}
+        }
+      },
+      "RevokedKey": {"type": "object", "required": ["ok", "key"], "properties": {"ok": {"type": "boolean"}, "key": {"$ref": "#/components/schemas/Key"}}},
+      "Usage": {
+        "type": "object",
+        "required": [
+          "day",
+          "owner",
+          "requests",
+          "errors",
+          "routes",
+          "tickets",
+          "bytesIn",
+          "bytesOut",
+          "direct",
+          "directErrors",
+          "directBytesIn",
+          "directBytesOut"
+        ],
+        "properties": {
+          "day": {"type": "string", "description": "UTC day, YYYY-MM-DD"},
+          "owner": {"type": "integer"},
+          "requests": {"type": "integer", "description": "relayed requests + routes + direct"},
+          "errors": {"type": "integer"},
+          "routes": {"type": "integer", "description": "route calls"},
+          "tickets": {"type": "integer", "description": "tickets those calls gave out for direct requests"},
+          "bytesIn": {"type": "integer", "description": "request bodies through the hub"},
+          "bytesOut": {"type": "integer", "description": "answer bodies through the hub"},
+          "direct": {"type": "integer", "description": "requests devices served directly, as they report them"},
+          "directErrors": {"type": "integer"},
+          "directBytesIn": {"type": "integer"},
+          "directBytesOut": {"type": "integer"},
+          "key": {"type": "string", "description": "only without by=owner, like the next three"},
+          "model": {"type": "string"},
+          "avgMs": {"type": "integer"},
+          "directAvgMs": {"type": "integer"}
+        }
+      },
+      "Event": {
+        "type": "object",
+        "required": ["id", "type", "timestamp", "owner", "data"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "the same on every attempt and in the feed; never used again. Skip an id you have seen",
+            "pattern": "^evt_[0-9a-f]{32}$"
+          },
+          "type": {"type": "string"},
+          "timestamp": {"type": "string", "format": "date-time"},
+          "owner": {"type": "integer", "description": "the owner it is about; 0 is the hub itself"},
+          "data": {"type": "object", "description": "see webhooks; ids, counts, amounts and times, never content, names, addresses or secrets"}
+        }
+      },
+      "EventPage": {
+        "type": "object",
+        "required": ["events", "next", "more"],
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["seq", "event", "delivery"],
+              "properties": {
+                "seq": {"type": "integer", "description": "position in the feed: rises, and is never used again"},
+                "event": {"$ref": "#/components/schemas/Event"},
+                "delivery": {
+                  "type": "object",
+                  "required": ["state", "attempts"],
+                  "properties": {
+                    "state": {"type": "string", "description": "pending also without a webhook", "enum": ["pending", "delivered", "failed"]},
+                    "attempts": {"type": "integer"},
+                    "lastStatus": {"type": "integer", "description": "the receiver's last HTTP status"}
+                  }
+                }
+              }
+            }
+          },
+          "next": {"type": "string", "description": "pass it as after next time; the same as before when nothing is new"},
+          "more": {"type": "boolean", "description": "true: ask again now"}
+        }
+      },
+      "UsageDaily": {
+        "type": "object",
+        "required": [
+          "day",
+          "requests",
+          "errors",
+          "relayed",
+          "routes",
+          "tickets",
+          "direct",
+          "directErrors",
+          "bytesIn",
+          "bytesOut",
+          "directBytesIn",
+          "directBytesOut",
+          "nodes"
+        ],
+        "properties": {
+          "day": {"type": "string", "description": "the UTC day that ended"},
+          "requests": {"type": "integer"},
+          "errors": {"type": "integer"},
+          "relayed": {"type": "integer", "description": "requests through the hub"},
+          "routes": {"type": "integer"},
+          "tickets": {"type": "integer"},
+          "direct": {"type": "integer"},
+          "directErrors": {"type": "integer"},
+          "bytesIn": {"type": "integer"},
+          "bytesOut": {"type": "integer"},
+          "directBytesIn": {"type": "integer"},
+          "directBytesOut": {"type": "integer"},
+          "nodes": {"type": "integer", "description": "the owner's paired devices"}
+        }
+      },
+      "AccountEvent": {
+        "type": "object",
+        "required": ["account"],
+        "properties": {
+          "account": {"type": "integer", "description": "the account id"},
+          "keys": {"type": "integer", "description": "disabled, enabled: keys turned off or on; deleted: keys revoked"},
+          "invite": {"type": "integer", "description": "created: the id of the invite that let it in; absent without one"}
+        }
+      },
+      "NodeEvent": {
+        "type": "object",
+        "required": ["node", "nodes"],
+        "properties": {
+          "node": {"type": "integer", "description": "the device's key id"},
+          "nodes": {"type": "integer", "description": "the owner's paired devices now"}
+        }
+      },
+      "QuotaReached": {
+        "type": "object",
+        "description": "Once per cap and window.",
+        "required": ["cap", "scope", "id", "limit"],
+        "properties": {
+          "cap": {"type": "string", "enum": ["dailyQuota", "budget", "monthlyBytes", "maxInFlight"]},
+          "scope": {"type": "string", "enum": ["key", "account", "team"]},
+          "id": {"type": "integer", "description": "the key, owner or team"},
+          "limit": {"type": "number", "description": "requests, credits (budget) or bytes"},
+          "resetsAt": {"type": "string", "description": "absent for maxInFlight", "format": "date-time"}
+        }
+      },
+      "ProvisionEvent": {
+        "type": "object",
+        "required": ["request", "group"],
+        "properties": {
+          "request": {"type": "integer"},
+          "group": {"type": "integer"},
+          "node": {"type": "integer", "description": "the device's key id"},
+          "reason": {"type": "string", "description": "closed and withdrawn: why"}
+        }
+      },
+      "LedgerLine": {
+        "type": "object",
+        "required": ["id", "kind", "owner", "amount"],
+        "properties": {
+          "id": {"type": "integer"},
+          "kind": {"type": "string"},
+          "owner": {"type": "integer", "description": "0 for fees"},
+          "amount": {"$ref": "#/components/schemas/Credits"},
+          "pending": {"type": "boolean", "description": "an earning that cannot be spent yet"}
+        }
+      },
+      "CreditsSettled": {
+        "type": "object",
+        "required": ["hold", "holdId", "source", "model", "sizeClass", "priceVersion", "price", "earn", "fee", "buyer", "seller", "node", "entries", "settledAt"],
+        "properties": {
+          "hold": {"type": "string"},
+          "holdId": {"type": "integer"},
+          "source": {"type": "string", "enum": ["relay", "direct"]},
+          "model": {"type": "string"},
+          "sizeClass": {"type": "string", "enum": ["S", "M", "L"]},
+          "priceVersion": {"type": "string"},
+          "price": {"$ref": "#/components/schemas/Credits"},
+          "earn": {"$ref": "#/components/schemas/Credits"},
+          "fee": {"$ref": "#/components/schemas/Credits"},
+          "buyer": {"type": "integer"},
+          "seller": {"type": "integer"},
+          "node": {"type": "integer"},
+          "pendingUntil": {"type": "string", "format": "date-time"},
+          "entries": {"type": "array", "items": {"$ref": "#/components/schemas/LedgerLine"}},
+          "settledAt": {"type": "string", "format": "date-time"}
+        }
+      },
+      "CreditsReleased": {
+        "type": "object",
+        "required": ["hold", "holdId", "model", "sizeClass", "amount", "buyer", "reason", "releasedAt"],
+        "properties": {
+          "hold": {"type": "string"},
+          "holdId": {"type": "integer"},
+          "model": {"type": "string"},
+          "sizeClass": {"type": "string"},
+          "amount": {"$ref": "#/components/schemas/Credits"},
+          "buyer": {"type": "integer"},
+          "reason": {"type": "string"},
+          "releasedAt": {"type": "string", "format": "date-time"}
+        }
+      },
+      "CreditsGranted": {
+        "type": "object",
+        "required": ["entry", "ref", "tag", "memo", "actor", "expiresAt"],
+        "properties": {
+          "entry": {"$ref": "#/components/schemas/LedgerLine"},
+          "ref": {"type": "string", "description": "the ref of the request; welcome:<owner> for what a new account gets"},
+          "tag": {"type": "string"},
+          "memo": {"type": "string"},
+          "actor": {"type": "string"},
+          "expiresAt": {"type": ["string", "null"], "format": "date-time", "description": "always null for now"}
+        }
+      },
+      "CreditsAdjusted": {
+        "type": "object",
+        "required": ["ref", "reason", "actor", "entries"],
+        "properties": {
+          "ref": {"type": "string"},
+          "reason": {"type": "string"},
+          "actor": {"type": "string"},
+          "reverses": {"type": "integer", "description": "the earning it takes back"},
+          "entries": {"type": "array", "items": {"$ref": "#/components/schemas/LedgerLine"}}
+        }
+      },
+      "CreditsAvailable": {
+        "type": "object",
+        "required": ["entry", "amount", "availableAt"],
+        "properties": {"entry": {"type": "integer"}, "amount": {"$ref": "#/components/schemas/Credits"}, "availableAt": {"type": "string", "format": "date-time"}}
+      },
+      "CreditsFreeze": {
+        "type": "object",
+        "required": ["freeze", "ref", "reason", "actor", "lots", "amount", "at"],
+        "properties": {
+          "freeze": {"type": "integer"},
+          "ref": {"type": "string"},
+          "node": {"type": "integer", "description": "absent: every device of the owner"},
+          "reason": {"type": "string"},
+          "actor": {"type": "string"},
+          "lots": {"type": "integer", "description": "pending earnings it covers"},
+          "amount": {"$ref": "#/components/schemas/Credits", "description": "their sum"},
+          "at": {"type": "string", "format": "date-time"}
+        }
+      },
+      "CreditsCanary": {
+        "type": "object",
+        "required": ["result", "node", "model", "ok", "latencyMs"],
+        "properties": {
+          "result": {"type": "integer"},
+          "node": {"type": "integer"},
+          "model": {"type": "string"},
+          "ok": {"type": "boolean"},
+          "latencyMs": {"type": "number"},
+          "reason": {"type": "string"},
+          "freeze": {"type": "integer", "description": "the freeze a failed probe placed"}
+        }
+      },
+      "CreditsPrices": {
+        "type": "object",
+        "required": ["version", "effectiveAt", "models", "welcomeGrant"],
+        "properties": {
+          "version": {"type": "string"},
+          "effectiveAt": {"type": "string", "format": "date-time"},
+          "models": {"type": "integer", "description": "how many"},
+          "welcomeGrant": {"$ref": "#/components/schemas/Credits"}
+        }
+      },
+      "CreditsStatus": {
+        "type": "object",
+        "required": ["enabled", "priceTable", "priceVersion", "feePercent", "platform", "issued", "held", "pending", "ledger", "policy"],
+        "properties": {
+          "enabled": {"type": "boolean"},
+          "priceTable": {"type": "boolean", "description": "a price table is in force"},
+          "priceVersion": {"type": "string"},
+          "feePercent": {"type": "number"},
+          "platform": {"$ref": "#/components/schemas/Credits", "description": "the fees"},
+          "issued": {"$ref": "#/components/schemas/Credits"},
+          "held": {"$ref": "#/components/schemas/Credits"},
+          "pending": {"$ref": "#/components/schemas/Credits"},
+          "ledger": {"type": "string", "description": "ok, or what does not add up"},
+          "policy": {
+            "type": "object",
+            "required": ["pendingHours", "pendingYoungDays", "youngAccountDays", "maxEarnPerDay", "pairSharePercent", "nodeInFlight"],
+            "properties": {
+              "pendingHours": {"type": "integer"},
+              "pendingYoungDays": {"type": "integer"},
+              "youngAccountDays": {"type": "integer"},
+              "maxEarnPerDay": {"$ref": "#/components/schemas/Credits"},
+              "pairSharePercent": {"type": "integer"},
+              "nodeInFlight": {"type": "integer"}
+            }
+          }
+        }
+      },
+      "PriceTableInput": {
+        "type": "object",
+        "required": ["version", "sizeMultipliers", "maxPrice", "welcomeGrant", "models"],
+        "properties": {
+          "version": {"type": "string", "description": "new for every new content"},
+          "effectiveAt": {"type": "string", "description": "now when left out", "format": "date-time"},
+          "sizeMultipliers": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "S, M and L"},
+          "maxPrice": {"$ref": "#/components/schemas/CreditsInput"},
+          "welcomeGrant": {"$ref": "#/components/schemas/CreditsInput", "description": "what a new account gets"},
+          "models": {"type": "object", "additionalProperties": {"$ref": "#/components/schemas/CreditsInput"}, "description": "a model's price for size S"}
+        }
+      },
+      "PriceTable": {
+        "type": "object",
+        "required": ["version", "effectiveAt", "sizeMultipliers", "maxPrice", "welcomeGrant", "models", "prices", "tables"],
+        "properties": {
+          "version": {"type": "string"},
+          "effectiveAt": {"type": "string", "format": "date-time"},
+          "sizeMultipliers": {"type": "object", "additionalProperties": {"type": "integer"}},
+          "maxPrice": {"$ref": "#/components/schemas/Credits"},
+          "welcomeGrant": {"$ref": "#/components/schemas/Credits"},
+          "models": {"type": "object", "additionalProperties": {"$ref": "#/components/schemas/Credits"}},
+          "prices": {
+            "type": "object",
+            "additionalProperties": {"type": "object", "additionalProperties": {"$ref": "#/components/schemas/Credits"}},
+            "description": "per model and size class"
+          },
+          "tables": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["version", "effectiveAt"],
+              "properties": {"version": {"type": "string"}, "effectiveAt": {"type": "string", "format": "date-time"}}
+            },
+            "description": "the last ten"
+          }
+        }
+      },
+      "StoredPrices": {
+        "type": "object",
+        "required": ["version", "effectiveAt", "duplicate", "prices"],
+        "properties": {
+          "version": {"type": "string"},
+          "effectiveAt": {"type": "string", "format": "date-time"},
+          "duplicate": {"type": "boolean", "description": "true: this very table was stored before"},
+          "prices": {"type": "object", "additionalProperties": {"type": "object", "additionalProperties": {"$ref": "#/components/schemas/Credits"}}}
+        }
+      },
+      "Entry": {
+        "type": "object",
+        "required": ["id", "ref", "kind", "owner", "amount", "at"],
+        "properties": {
+          "id": {"type": "integer", "description": "rises; never used again"},
+          "ref": {
+            "type": "string",
+            "description": "grant:<ref>, adjust:<ref>:<n> or reverse:<ref>:<n> with the ref of the request, settle:<hold>:<kind> for a sale"
+          },
+          "kind": {"type": "string", "enum": ["grant", "spend", "earn", "fee", "adjustment", "expiry"]},
+          "owner": {"type": "integer"},
+          "amount": {"$ref": "#/components/schemas/Credits", "description": "signed"},
+          "counterparty": {"type": "integer"},
+          "model": {"type": "string"},
+          "sizeClass": {"type": "string"},
+          "nodeKey": {"type": "integer"},
+          "node": {"type": "string"},
+          "holdId": {"type": "integer"},
+          "priceVersion": {"type": "string"},
+          "tag": {"type": "string"},
+          "memo": {"type": "string"},
+          "reason": {"type": "string"},
+          "actor": {"type": "string"},
+          "reverses": {"type": "integer"},
+          "at": {"type": "string", "format": "date-time"},
+          "state": {"type": "string", "description": "an earning"},
+          "availableAt": {"type": "string", "description": "an earning", "format": "date-time"}
+        }
+      },
+      "EntryPage": {
+        "type": "object",
+        "required": ["entries", "next"],
+        "properties": {
+          "entries": {"type": "array", "items": {"$ref": "#/components/schemas/Entry"}, "description": "oldest first"},
+          "next": {"type": ["integer", "null"], "description": "pass it as after; null when the page is empty"}
+        }
+      },
+      "BalancePage": {
+        "type": "object",
+        "required": ["balances", "next"],
+        "properties": {
+          "balances": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["owner", "available", "held", "pending", "frozen", "entries"],
+              "properties": {
+                "owner": {"type": "integer", "description": "0 is the platform"},
+                "available": {"$ref": "#/components/schemas/Credits"},
+                "held": {"$ref": "#/components/schemas/Credits"},
+                "pending": {"$ref": "#/components/schemas/Credits"},
+                "frozen": {"$ref": "#/components/schemas/Credits"},
+                "entries": {"$ref": "#/components/schemas/Credits", "description": "the sum of the owner's entries: the other four together"}
+              }
+            }
+          },
+          "next": {"type": ["integer", "null"]}
+        }
+      },
+      "GrantInput": {
+        "type": "object",
+        "required": ["owner", "credits", "ref", "actor"],
+        "properties": {
+          "owner": {"type": "integer"},
+          "credits": {"$ref": "#/components/schemas/CreditsInput", "description": "more than 0"},
+          "ref": {"type": "string", "description": "1 to 128 characters. The same ref again changes nothing and answers duplicate: true"},
+          "tag": {"type": "string", "description": "at most 32 characters (operator)"},
+          "memo": {"type": "string", "description": "at most 200 characters"},
+          "actor": {"type": "string", "description": "who or what did it, 1 to 200 characters"}
+        }
+      },
+      "Granted": {
+        "type": "object",
+        "required": ["entry", "duplicate"],
+        "properties": {"entry": {"$ref": "#/components/schemas/Entry"}, "duplicate": {"type": "boolean"}}
+      },
+      "AdjustmentInput": {
+        "type": "object",
+        "required": ["owner", "credits", "reason", "actor", "ref"],
+        "properties": {
+          "owner": {"type": "integer"},
+          "credits": {"$ref": "#/components/schemas/CreditsInput", "description": "signed, not 0"},
+          "reason": {"type": "string"},
+          "actor": {"type": "string"},
+          "ref": {"type": "string"}
+        }
+      },
+      "ReversalInput": {
+        "type": "object",
+        "required": ["entry", "reason", "actor", "ref"],
+        "properties": {
+          "entry": {"type": "integer", "description": "an earn entry"},
+          "reason": {"type": "string"},
+          "actor": {"type": "string"},
+          "ref": {"type": "string"}
+        }
+      },
+      "Adjusted": {
+        "type": "object",
+        "required": ["entries", "duplicate"],
+        "properties": {"entries": {"type": "array", "items": {"$ref": "#/components/schemas/Entry"}}, "duplicate": {"type": "boolean"}}
+      },
+      "FreezeInput": {
+        "type": "object",
+        "required": ["owner", "reason", "actor", "ref"],
+        "properties": {
+          "owner": {"type": "integer"},
+          "node": {"type": "string", "description": "a device's name; absent: every device of the owner"},
+          "reason": {"type": "string"},
+          "actor": {"type": "string"},
+          "ref": {"type": "string"}
+        }
+      },
+      "LiftInput": {"type": "object", "required": ["actor"], "properties": {"actor": {"type": "string"}}},
+      "Freeze": {
+        "type": "object",
+        "required": ["id", "ref", "owner", "reason", "actor", "createdAt"],
+        "properties": {
+          "id": {"type": "integer"},
+          "ref": {"type": "string"},
+          "owner": {"type": "integer"},
+          "nodeKey": {"type": "integer"},
+          "node": {"type": "string"},
+          "reason": {"type": "string"},
+          "actor": {"type": "string"},
+          "createdAt": {"type": "string", "format": "date-time"},
+          "liftedAt": {"type": "string", "format": "date-time"},
+          "liftedBy": {"type": "string"}
+        }
+      },
+      "NewFreeze": {
+        "type": "object",
+        "required": ["freeze", "duplicate"],
+        "properties": {"freeze": {"$ref": "#/components/schemas/Freeze"}, "duplicate": {"type": "boolean"}}
+      },
+      "LiftedFreeze": {"type": "object", "required": ["freeze"], "properties": {"freeze": {"$ref": "#/components/schemas/Freeze"}}},
+      "Freezes": {
+        "type": "object",
+        "required": ["freezes"],
+        "properties": {"freezes": {"type": "array", "items": {"$ref": "#/components/schemas/Freeze"}, "description": "newest first"}}
+      },
+      "CanaryInput": {
+        "type": "object",
+        "required": ["node", "model", "ok", "ref"],
+        "properties": {
+          "node": {"type": "string", "description": "the device's name"},
+          "model": {"type": "string"},
+          "ok": {"type": "boolean"},
+          "latencyMs": {"type": "number"},
+          "reason": {"type": "string"},
+          "ref": {"type": "string"}
+        }
+      },
+      "Canary": {
+        "type": "object",
+        "required": ["id", "ref", "nodeKey", "node", "owner", "model", "ok", "latencyMs", "at"],
+        "properties": {
+          "id": {"type": "integer"},
+          "ref": {"type": "string"},
+          "nodeKey": {"type": "integer"},
+          "node": {"type": "string"},
+          "owner": {"type": "integer"},
+          "model": {"type": "string"},
+          "ok": {"type": "boolean"},
+          "latencyMs": {"type": "number"},
+          "reason": {"type": "string"},
+          "freeze": {"type": "integer"},
+          "at": {"type": "string", "format": "date-time"}
+        }
+      },
+      "NewCanary": {
+        "type": "object",
+        "required": ["result", "freeze", "duplicate"],
+        "properties": {
+          "result": {"$ref": "#/components/schemas/Canary"},
+          "freeze": {"type": ["integer", "null"], "description": "the freeze it placed"},
+          "duplicate": {"type": "boolean"}
+        }
+      },
+      "Canaries": {
+        "type": "object",
+        "required": ["results"],
+        "properties": {"results": {"type": "array", "items": {"$ref": "#/components/schemas/Canary"}, "description": "newest first"}}
+      }
+    }
+  },
+  "x-webhook-vector": {
+    "description": "The key is the base64 after whsec_; any other secret is used as it is.",
+    "secret": "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw",
+    "id": "msg_p5jXN8AQM9LWM0D4loKWxJek",
+    "timestamp": "1614265330",
+    "body": "{\"test\": 2432232314}",
+    "signature": "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE="
+  },
+  "x-settings": [
+    {
+      "key": "hosted",
+      "example": true,
+      "env": "AIGW_HOSTED",
+      "envExample": "true",
+      "description": "privacy mode for a hub whose accounts are other people's: sealed requests only, short addresses, short retention"
+    },
+    {"key": "name", "example": "cell-1", "env": "AIGW_NAME", "envExample": "cell-1", "description": "the hub's name in its answers"},
+    {"key": "brandName", "example": "Example", "env": "AIGW_BRAND_NAME", "envExample": "Example", "description": "the name on the account pages"},
+    {
+      "key": "publicBase",
+      "example": "https://hub.example.com",
+      "env": "AIGW_PUBLIC_BASE",
+      "envExample": "https://hub.example.com",
+      "description": "the address people use; invite and enrolment links begin with it"
+    },
+    {"key": "listen", "example": ":9090", "env": "AIGW_LISTEN", "envExample": ":9090", "description": "address of the listener"},
+    {"key": "dataDir", "example": "/data", "env": "AIGW_DATA_DIR", "envExample": "/data", "description": "where hub.db and the packages live"},
+    {"key": "log.level", "example": "warn", "env": "AIGW_LOG_LEVEL", "envExample": "warn"},
+    {
+      "key": "metricsAddr",
+      "example": ":9102",
+      "env": "AIGW_METRICS_ADDR",
+      "envExample": ":9102",
+      "description": "metrics, without a key: never publish it"
+    },
+    {
+      "key": "adminKey",
+      "example": "a-key-of-at-least-32-characters-000",
+      "env": "AIGW_ADMIN_KEY",
+      "envExample": "a-key-of-at-least-32-characters-000",
+      "description": "or AIGW_ADMIN_KEY_FILE, a file that holds it"
+    },
+    {
+      "key": "keyPepper",
+      "example": "a-pepper-of-at-least-32-characters-0",
+      "env": "AIGW_KEY_PEPPER",
+      "envExample": "a-pepper-of-at-least-32-characters-0",
+      "description": "or AIGW_KEY_PEPPER_FILE. A new one makes every key invalid"
+    },
+    {
+      "key": "admin.allowFrom",
+      "example": ["10.0.0.0/8"],
+      "env": "AIGW_ADMIN_ALLOW_FROM",
+      "envExample": "10.0.0.0/8",
+      "description": "networks the admin key, the operator keys and the dashboard work from"
+    },
+    {
+      "key": "operatorKeys",
+      "example": [{"name": "billing", "keyFile": "/run/secrets/billing", "scopes": ["events:read", "usage:read"]}],
+      "env": "AIGW_OPERATOR_KEYS",
+      "envExample": "billing=events:read+usage:read@/run/secrets/billing",
+      "description": "keys with scopes: {name, keyFile, scopes}"
+    },
+    {
+      "key": "trustedProxies",
+      "example": ["10.0.0.1"],
+      "env": "AIGW_TRUSTED_PROXIES",
+      "envExample": "10.0.0.1",
+      "description": "proxies whose X-Forwarded-For counts"
+    },
+    {"key": "trustCFConnectingIP", "example": true, "env": "AIGW_TRUST_CF_CONNECTING_IP", "envExample": "true"},
+    {"key": "lan.listen", "example": ":9443", "env": "AIGW_LAN_LISTEN", "envExample": ":9443", "description": "off on a hosted hub"},
+    {"key": "lan.mdns", "example": false, "env": "AIGW_MDNS", "envExample": "off", "description": "off on a hosted hub"},
+    {"key": "accounts.enabled", "example": false, "env": "AIGW_ACCOUNTS", "envExample": "false"},
+    {
+      "key": "accounts.registration",
+      "example": "closed",
+      "env": "AIGW_ACCOUNTS_REGISTRATION",
+      "envExample": "closed",
+      "description": "invite, open or closed, until the policy is set"
+    },
+    {"key": "accounts.maxAccounts", "example": 500, "env": "AIGW_ACCOUNTS_MAX", "envExample": "500", "description": "until the policy is set"},
+    {
+      "key": "accounts.rpID",
+      "example": "example.com",
+      "env": "AIGW_ACCOUNTS_RP_ID",
+      "envExample": "example.com",
+      "description": "the domain passkeys belong to. Set it before people register"
+    },
+    {
+      "key": "accounts.signupURL",
+      "example": "https://example.com/start",
+      "env": "AIGW_ACCOUNTS_SIGNUP_URL",
+      "envExample": "https://example.com/start",
+      "description": "where somebody without an invite gets one"
+    },
+    {
+      "key": "accounts.footerLinks",
+      "example": [{"label": "Terms", "url": "https://example.com/terms"}],
+      "env": "AIGW_ACCOUNTS_FOOTER_LINKS",
+      "envExample": "Terms=https://example.com/terms",
+      "description": "links on every account page: {label, url}"
+    },
+    {"key": "accounts.defaults.maxKeys", "example": 5, "description": "limits of a new account"},
+    {"key": "accounts.defaults.maxNodes", "example": 7},
+    {"key": "accounts.defaults.ratePerMin", "example": 61},
+    {"key": "accounts.defaults.dailyQuota", "example": 1001},
+    {"key": "requireNodeApproval", "example": false, "env": "AIGW_REQUIRE_NODE_APPROVAL", "envExample": "false"},
+    {"key": "nodes.maxNodes", "example": 77, "env": "AIGW_NODES_MAX", "envExample": "77", "description": "devices connected at once"},
+    {
+      "key": "trust.publisherKeys",
+      "example": ["11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="],
+      "env": "AIGW_PUBLISHER_KEYS",
+      "envExample": "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+      "description": "who may sign recipes, packages and releases"
+    },
+    {"key": "trust.devKey", "example": true, "env": "AIGW_TRUST_DEV_KEY", "envExample": "true", "description": "for a test stand"},
+    {"key": "packages.maxUploadMB", "example": 100, "env": "AIGW_PACKAGES_MAX_UPLOAD_MB", "envExample": "100"},
+    {"key": "groups.enabled", "example": false, "env": "AIGW_GROUPS", "envExample": "false"},
+    {"key": "public.waitlistEnabled", "example": false, "env": "AIGW_WAITLIST_ENABLED", "envExample": "false"},
+    {
+      "key": "events.webhook.url",
+      "example": "https://example.com/hook",
+      "env": "AIGW_EVENTS_WEBHOOK_URL",
+      "envExample": "https://example.com/hook",
+      "description": "the receiver"
+    },
+    {
+      "key": "events.webhook.secretFile",
+      "example": "/run/secrets/webhook",
+      "env": "AIGW_EVENTS_WEBHOOK_SECRET_FILE",
+      "envExample": "/run/secrets/webhook",
+      "description": "a file that holds the signing secret"
+    },
+    {
+      "key": "events.webhook.allowPrivate",
+      "example": true,
+      "env": "AIGW_EVENTS_WEBHOOK_ALLOW_PRIVATE",
+      "envExample": "true",
+      "description": "the receiver is on your own network"
+    },
+    {
+      "key": "events.retentionDays",
+      "example": 60,
+      "env": "AIGW_EVENTS_RETENTION_DAYS",
+      "envExample": "60",
+      "description": "how long the feed goes back"
+    },
+    {
+      "key": "market.enabled",
+      "example": true,
+      "env": "AIGW_MARKETPLACE",
+      "envExample": "true",
+      "description": "credits; the variable also takes on and off"
+    },
+    {
+      "key": "market.priceTable",
+      "example": true,
+      "env": "AIGW_MARKET_PRICE_TABLE",
+      "envExample": "true",
+      "description": "prices come from the pushed table"
+    },
+    {"key": "market.feePercent", "example": 10, "env": "AIGW_MARKET_FEE_PERCENT", "envExample": "10"},
+    {"key": "market.minPrice", "example": 0.5, "env": "AIGW_MARKET_MIN_PRICE", "envExample": "0.5", "description": "a pushed price is at least this"},
+    {"key": "market.maxPrice", "example": 50, "env": "AIGW_MARKET_MAX_PRICE", "envExample": "50", "description": "and at most this"},
+    {"key": "market.earnPendingHours", "example": 73, "env": "AIGW_MARKET_EARN_PENDING_HOURS", "envExample": "73"},
+    {"key": "market.earnPendingYoungDays", "example": 31, "env": "AIGW_MARKET_EARN_PENDING_YOUNG_DAYS", "envExample": "31"},
+    {"key": "market.youngAccountDays", "example": 62, "env": "AIGW_MARKET_YOUNG_ACCOUNT_DAYS", "envExample": "62"},
+    {"key": "market.maxEarnPerDay", "example": 1500, "env": "AIGW_MARKET_MAX_EARN_PER_DAY", "envExample": "1500"},
+    {"key": "market.pairSharePercent", "example": 40, "env": "AIGW_MARKET_PAIR_SHARE_PERCENT", "envExample": "40"},
+    {"key": "market.nodeInFlight", "example": 3, "env": "AIGW_MARKET_NODE_IN_FLIGHT", "envExample": "3"}
+  ]
+}

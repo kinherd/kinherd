@@ -10,12 +10,16 @@ on:
       - server/**
       # files the hub's tests read from outside server/ (docs, schemas, copies kept in step with the hub's own)
       - docs/DIRECT.md
+      - docs/OPERATOR-API.md
       - docs/schema/**
+      - testdata/protocol/**
+      - node-linux/internal/envcompat/**
+      - mqtt-bridge/internal/envcompat/**
       - sdk/testdata/**
       - sdk/python/testdata/**
       - client/src/test/resources/sealing_vectors.json
       - client/src/main/java/dev/kinherd/client/Sealing.java
-      - app/src/test/resources/sealing_vectors.json
+      - app/src/test/resources/*.json
       - app/src/main/java/dev/kinherd/app/sealing/Sealing.java
       - node-linux/internal/sealing/**
       - node-linux/internal/trust/testdata/**

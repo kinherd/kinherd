@@ -130,6 +130,9 @@ type GPU struct {
 	VRAMMB     int    `json:"vramMB,omitempty"`
 	RenderNode bool   `json:"renderNode"`
 	Accessible bool   `json:"accessible"`
+	Cores      int    `json:"cores,omitempty"`
+	Metal      string `json:"metalFamily,omitempty"`
+	Unified    bool   `json:"unifiedMemory,omitempty"`
 }
 
 type NPU struct {
@@ -148,6 +151,7 @@ type Compute struct {
 	ROCm     API  `json:"rocm"`
 	OpenVINO API  `json:"openvino"`
 	NNAPI    *API `json:"nnapi,omitempty"`
+	Metal    *API `json:"metal,omitempty"` // macOS
 }
 
 type API struct {
@@ -297,7 +301,7 @@ var (
 	ISAVocab = []string{"sse4.2", "avx", "avx2", "fma", "f16c", "avx-vnni", "avx-vnni-int8", "avx-ifma", "avx512f", "avx512bw",
 		"avx512dq", "avx512vl", "avx512cd", "avx512vbmi", "avx512-vnni", "avx512-bf16", "avx512-fp16", "avx10", "amx-tile", "amx-int8",
 		"amx-bf16", "amx-fp16", "neon", "fp16", "dotprod", "i8mm", "bf16", "fhm", "sve", "sve2", "sme", "sme2"}
-	families     = []string{"linux", "android"}
+	families     = []string{"linux", "android", "macos"}
 	chassisVocab = []string{"laptop", "desktop", "server", "tablet", "embedded", "other", "phone", "tv"}
 	gpuVendors   = []string{"intel", "amd", "nvidia", "arm", "qualcomm", "broadcom", "apple", "imagination", "vivante", "virtio", "other"}
 	gpuKinds     = []string{"integrated", "discrete", "unknown"}
@@ -454,7 +458,8 @@ func (p *Probe) sanitize() {
 	for i := range p.GPUs {
 		g := &p.GPUs[i]
 		*g = GPU{Vendor: oneOf(g.Vendor, gpuVendors), VendorID: match(pciRe, g.VendorID), DeviceID: match(pciRe, g.DeviceID), Name: text(g.Name, 96),
-			Driver: token(g.Driver), Kind: oneOf(g.Kind, gpuKinds), VRAMMB: nonneg(g.VRAMMB, 1<<22), RenderNode: g.RenderNode, Accessible: g.Accessible}
+			Driver: token(g.Driver), Kind: oneOf(g.Kind, gpuKinds), VRAMMB: nonneg(g.VRAMMB, 1<<22), RenderNode: g.RenderNode, Accessible: g.Accessible,
+			Cores: nonneg(g.Cores, 4096), Metal: token(g.Metal), Unified: g.Unified}
 	}
 	if p.GPUs == nil {
 		p.GPUs = []GPU{}
@@ -469,7 +474,8 @@ func (p *Probe) sanitize() {
 	if p.NPUs == nil {
 		p.NPUs = []NPU{}
 	}
-	for _, a := range []*API{&p.Compute.TFLite, &p.Compute.Vulkan, &p.Compute.OpenCL, &p.Compute.CUDA, &p.Compute.ROCm, &p.Compute.OpenVINO, p.Compute.NNAPI} {
+	for _, a := range []*API{&p.Compute.TFLite, &p.Compute.Vulkan, &p.Compute.OpenCL, &p.Compute.CUDA, &p.Compute.ROCm, &p.Compute.OpenVINO, p.Compute.NNAPI,
+		p.Compute.Metal} {
 		if a != nil {
 			a.sanitize()
 		}

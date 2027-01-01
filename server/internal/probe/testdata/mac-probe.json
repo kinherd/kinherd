@@ -1,0 +1,121 @@
+{
+  "probeVersion": 1,
+  "agent": {
+    "name": "kinherd-node",
+    "version": "0.3.8"
+  },
+  "takenAt": "2026-11-18T14:00Z",
+  "os": {
+    "family": "macos",
+    "kernel": "25.6.0",
+    "kernelVersion": "25.6.0",
+    "distroId": "macos",
+    "distroVersionId": "15.3.1",
+    "distroName": "macOS 15.3.1",
+    "arch": "arm64"
+  },
+  "device": {
+    "vendor": "Apple",
+    "product": "MacBook Pro",
+    "board": "Mac15,6",
+    "chassis": "laptop",
+    "soc": "Apple M3 Pro"
+  },
+  "cpu": {
+    "arch": "arm64",
+    "vendor": "Apple",
+    "model": "Apple M3 Pro",
+    "sockets": 1,
+    "cores": 11,
+    "threads": 11,
+    "clusters": [
+      {
+        "model": "Apple M3 Pro",
+        "threads": 5,
+        "type": "performance"
+      },
+      {
+        "model": "Apple M3 Pro",
+        "threads": 6,
+        "type": "efficiency"
+      }
+    ],
+    "isa": [
+      "neon",
+      "fp16",
+      "dotprod",
+      "i8mm",
+      "bf16",
+      "fhm"
+    ]
+  },
+  "memory": {
+    "totalMB": 36864,
+    "availableMB": 13886,
+    "swapTotalMB": 14336,
+    "swapFreeMB": 1537
+  },
+  "storage": {
+    "dataDirFreeMB": 51200,
+    "dataDirTotalMB": 204800
+  },
+  "gpus": [
+    {
+      "vendor": "apple",
+      "name": "Apple M3 Pro",
+      "kind": "integrated",
+      "renderNode": false,
+      "accessible": true,
+      "cores": 14,
+      "metalFamily": "metal4",
+      "unifiedMemory": true
+    }
+  ],
+  "npus": [],
+  "compute": {
+    "tflite": {
+      "usable": false,
+      "present": false,
+      "notes": "no LiteRT/TFLite C library found"
+    },
+    "vulkan": {
+      "usable": false,
+      "present": false
+    },
+    "opencl": {
+      "usable": false,
+      "present": false
+    },
+    "cuda": {
+      "usable": false,
+      "present": false
+    },
+    "rocm": {
+      "usable": false,
+      "present": false
+    },
+    "openvino": {
+      "usable": false,
+      "present": false
+    },
+    "metal": {
+      "usable": true,
+      "present": true,
+      "version": "metal4",
+      "via": "system_profiler",
+      "devices": [
+        {
+          "name": "Apple M3 Pro",
+          "type": "integrated-gpu"
+        }
+      ],
+      "notes": "unified memory: the GPU shares system RAM"
+    }
+  },
+  "power": {
+    "source": "ac",
+    "batteryPresent": true,
+    "batteryPercent": 100
+  },
+  "thermal": {}
+}

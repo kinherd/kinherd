@@ -10,6 +10,7 @@ on:
       - app/**
       - client/**
       - bc-ed25519/**
+      - testdata/protocol/** # read by the app's tests
       - gradle/**
       - gradlew
       - gradlew.bat

@@ -328,6 +328,26 @@ func (r *Recipe) Validate() error {
 	return nil
 }
 
+// CheckNew reports what an upload may not have although stored recipes may: a model version written as a number that
+// is not a whole one. 1.10 is the number 1.1, and 2.0 is 2: other versions.
+func (r *Recipe) CheckNew() error {
+	models, _ := r.Doc["models"].([]any)
+	for i, m := range models {
+		m, _ := m.(map[string]any)
+		switch v := m["version"].(type) {
+		case json.Number:
+			if !strings.ContainsAny(v.String(), ".eE") {
+				continue
+			}
+		case float64: // from YAML, which reads whole numbers as integers
+		default:
+			continue
+		}
+		return fmt.Errorf("recipe: models[%d].version: write it in quotes; as a number it is %v", i, r.Models[i].Version)
+	}
+	return nil
+}
+
 // Canonical is the recipe document in canonical JSON (signature included when present): the stored form.
 func (r *Recipe) Canonical() []byte {
 	b, _ := signing.Canonical(r.Doc)

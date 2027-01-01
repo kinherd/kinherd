@@ -54,6 +54,15 @@ public class PausedBannerTest {
         assertEquals(UiState.Banner.SERVING, GatewayPresenter.banner(none));
     }
 
+    /** The detail counts down each second; a screen reader gets the reason instead. */
+    @Test public void theReconnectSecondsAreNotReadOut() {
+        for (String detail : new String[]{"The hub is offline. Next try in 12 s.", "The hub is offline. Next try in 11 s."})
+            assertEquals("Reconnecting. The hub is offline.",
+                    Texts.bannerDescription(UiState.Banner.RECONNECTING, "Reconnecting", detail, "The hub is offline."));
+        assertEquals("Serving. For home-hub.", Texts.bannerDescription(UiState.Banner.SERVING, "Serving", "For home-hub.", ""));
+        assertEquals("Local. ", Texts.bannerDescription(UiState.Banner.LOCAL_ONLY, "Local", null, ""));
+    }
+
     @Test public void reasonCodesFollowTheDecision() {
         OwnerProtections.Rules phone = OwnerProtections.defaults(false, true);
         OwnerProtections.Decision d = OwnerProtections.decide(phone, new OwnerProtections.Sample(true, false, true, 0, 0, true), 10_000);

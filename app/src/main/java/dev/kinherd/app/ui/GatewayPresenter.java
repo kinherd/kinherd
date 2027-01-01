@@ -38,7 +38,7 @@ public final class GatewayPresenter {
     /** Recent jobs shown on the dashboard. */
     static final int MAX_JOBS = 8;
 
-    /** The recent-jobs rows: "Local ✓" for ipc / direct-lan / hub-lan, "Via cloud" for any other known path. */
+    /** The recent-jobs rows: "Local ✓" for ipc / direct-lan / hub-lan, "Not on your network" for any other known path. */
     static List<UiState.JobRow> jobs(GatewayInput in) {
         List<UiState.JobRow> out = new ArrayList<>();
         for (GatewayInput.JobIn j : in.jobs) {
@@ -55,6 +55,16 @@ public final class GatewayPresenter {
     static UiState.JobPath jobPath(String path) {
         if (path == null || path.isEmpty()) return UiState.JobPath.UNKNOWN;
         return dev.kinherd.app.api.RecentJobs.isLocal(path) ? UiState.JobPath.LOCAL : UiState.JobPath.CLOUD;
+    }
+
+    /** What the recent jobs have in common: CLOUD when any came from outside the network, LOCAL only when all are known to be local. */
+    static UiState.JobPath overall(List<UiState.JobRow> jobs) {
+        UiState.JobPath all = UiState.JobPath.LOCAL;
+        for (UiState.JobRow j : jobs) {
+            if (j.path == UiState.JobPath.CLOUD) return UiState.JobPath.CLOUD;
+            if (j.path == UiState.JobPath.UNKNOWN) all = UiState.JobPath.UNKNOWN;
+        }
+        return all;
     }
 
     /** Which top-level screen: onboarding, the device-flow code, waiting for approval, or the dashboard. */

@@ -85,7 +85,7 @@ public final class HomeFragment extends BaseFragment {
         Ui.visible(update, false);
         AppUpdater.get(requireContext()).state().observe(getViewLifecycleOwner(), this::bindUpdate);
         ConfirmDialog.onReset(this);
-        ConfirmDialog.onAutoApply(this, err -> snack(err == null ? getString(R.string.recipes_auto_enabled) : getString(R.string.settings_failed, err)));
+        ConfirmDialog.onAutoApply(this, whileShown(err -> snack(err == null ? getString(R.string.recipes_auto_enabled) : getString(R.string.settings_failed, err))));
         MarketRepository.get().observe(getViewLifecycleOwner(), m -> {
             refreshDone();
             if (last != null && getView() != null) bindModels(last); // price chips
@@ -115,7 +115,8 @@ public final class HomeFragment extends BaseFragment {
         int[] c = Ui.toneColors(banner, s.tone);
         ((MaterialCardView) banner).setCardBackgroundColor(c[0]);
         TextView title = banner.findViewById(R.id.banner_title), detail = banner.findViewById(R.id.banner_detail);
-        title.setText(Texts.bannerTitle(requireContext(), s));
+        String t = Texts.bannerTitle(requireContext(), s);
+        if (!t.contentEquals(title.getText())) title.setText(t); // a live region: set again, it would be read out again
         title.setTextColor(c[1]);
         String d = Texts.bannerDetail(requireContext(), s);
         detail.setText(d);
@@ -142,7 +143,7 @@ public final class HomeFragment extends BaseFragment {
         } else {
             action.setVisibility(View.GONE);
         }
-        banner.setContentDescription(title.getText() + ". " + (d == null ? "" : d));
+        banner.setContentDescription(Texts.bannerDescription(requireContext(), s));
     }
 
     private void bindConnection(UiState.Connection k) {
@@ -345,14 +346,16 @@ public final class HomeFragment extends BaseFragment {
                 .done();
     }
 
-    /** Recent jobs with "Local ✓ / Via cloud" each (docs/SERVER.md, "Local only and the path indicator"). */
+    /** Recent jobs with "Local ✓ / Not on your network" each (docs/SERVER.md, "Local only and the path indicator"). */
     private void bindJobs(UiState s) {
         Ui.visible(jobs, !s.jobs.isEmpty());
         if (s.jobs.isEmpty()) return;
         int cloud = 0;
         for (UiState.JobRow j : s.jobs) if (j.path == UiState.JobPath.CLOUD) cloud++;
-        Ui.chip(Ui.cardChip(jobs), cloud == 0 ? getString(R.string.jobs_all_local) : getString(R.string.jobs_some_cloud, cloud),
-                cloud == 0 ? UiState.Tone.GOOD : UiState.Tone.WARN, 0);
+        UiState.JobPath all = GatewayPresenter.overall(s.jobs);
+        if (all == UiState.JobPath.UNKNOWN) Ui.visible(Ui.cardChip(jobs), false); // each row says what is known
+        else Ui.chip(Ui.cardChip(jobs), all == UiState.JobPath.LOCAL ? getString(R.string.jobs_all_local) : getString(R.string.jobs_some_cloud, cloud),
+                all == UiState.JobPath.LOCAL ? UiState.Tone.GOOD : UiState.Tone.WARN, 0);
         Ui.cardBody(jobs, getString(R.string.jobs_explainer));
         java.text.DateFormat time = android.text.format.DateFormat.getTimeFormat(requireContext());
         Ui.Rows rows = new Ui.Rows(jobs);

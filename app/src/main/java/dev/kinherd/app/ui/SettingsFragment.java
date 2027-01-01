@@ -95,36 +95,36 @@ public final class SettingsFragment extends BaseFragment {
         protMetered.setOnClickListener(x -> GatewayActions.setProtections(requireContext(), rules().withMetered(!rules().allowMetered)));
         protDefaults.setOnClickListener(x -> { GatewayActions.resetProtections(requireContext()); snack(getString(R.string.settings_saved)); });
         serve.setOnClickListener(x -> { if (last != null) GatewayActions.setServing(requireContext(), !last.servingEnabled); });
-        keepAwake.setOnClickListener(x -> { if (editable()) GatewayActions.setConfig(requireContext(), "keepAwake", !last.keepAwake, this::saved); });
+        keepAwake.setOnClickListener(x -> { if (editable()) GatewayActions.setConfig(requireContext(), "keepAwake", !last.keepAwake, whileShown(this::saved)); });
         // the owner's switch (a recipe cannot set chatEngine): loads the installed chat packages, or unloads them
-        chatEngine.setOnClickListener(x -> { if (editable()) GatewayActions.setConfig(requireContext(), "chatEngine", !last.chatEngine, this::saved); });
+        chatEngine.setOnClickListener(x -> { if (editable()) GatewayActions.setConfig(requireContext(), "chatEngine", !last.chatEngine, whileShown(this::saved)); });
         battery.setOnClickListener(x -> {
             Intent i = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
             if (i.resolveActivity(requireContext().getPackageManager()) != null) startActivity(i);
         });
-        directRow.setOnClickListener(x -> { if (editable()) GatewayActions.setConfig(requireContext(), "direct", !last.directEnabled, this::saved); });
+        directRow.setOnClickListener(x -> { if (editable()) GatewayActions.setConfig(requireContext(), "direct", !last.directEnabled, whileShown(this::saved)); });
         port.setOnClickListener(x -> { if (editable()) ConfirmDialog.editPort(this, last.directPort); });
         getChildFragmentManager().setFragmentResultListener(ConfirmDialog.PORT, getViewLifecycleOwner(),
-                (k, b) -> GatewayActions.setConfig(requireContext(), "directPort", ConfirmDialog.value(b), this::saved));
+                (k, b) -> GatewayActions.setConfig(requireContext(), "directPort", ConfirmDialog.value(b), whileShown(this::saved)));
         autoApply.setOnClickListener(x -> {
             if (!editable()) return;
-            if (last.autoApply) GatewayActions.setAutoApply(requireContext(), false, this::saved); // off: no confirmation needed
+            if (last.autoApply) GatewayActions.setAutoApply(requireContext(), false, whileShown(this::saved)); // off: no confirmation needed
             else ConfirmDialog.confirmAutoApply(this);
         });
-        ConfirmDialog.onAutoApply(this, this::saved);
+        ConfirmDialog.onAutoApply(this, whileShown(this::saved));
         pairedWith.setOnClickListener(x -> { if (last != null && !last.paired) nav().openPair(); });
         // the fingerprint prompt again for every offered key (pending and ignored): trusting stays the person's decision
         offeredKeys.setOnClickListener(x -> {
-            if (last != null && last.canAskHubForKeys) GatewayActions.askHubForPublisherKeys(requireContext(), this::askedHub);
+            if (last != null && last.canAskHubForKeys) GatewayActions.askHubForPublisherKeys(requireContext(), whileShown(this::askedHub));
             else GatewayActions.reviewPublisherKeys(requireContext(), true);
         });
         reset.setOnClickListener(x -> ConfirmDialog.resetPairing(this));
         ConfirmDialog.onReset(this);
-        share.setOnClickListener(x -> GatewayActions.diagnostics(requireContext(), text -> {
+        share.setOnClickListener(x -> GatewayActions.diagnostics(requireContext(), whileShown(text -> {
             Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
                     .putExtra(Intent.EXTRA_SUBJECT, getString(R.string.settings_share_subject, getString(R.string.brand_name)));
             startActivity(Intent.createChooser(send, getString(R.string.settings_share_chooser)));
-        }));
+        })));
         licences.setOnClickListener(x -> nav().openLicences());
         // "Version": checks the hub for an app update now (the automatic check runs at most once a day)
         version.setOnClickListener(x -> { checking = true; snack(getString(R.string.update_checking)); AppUpdater.get(requireContext()).check(); });

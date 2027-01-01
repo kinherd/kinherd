@@ -222,6 +222,11 @@ public class GatewayPresenterTest {
         assertEquals(UiState.JobPath.CLOUD, s.jobs.get(5).path);
         assertTrue(s.jobs.get(1).ok);
 
+        // "All local" is said only when it is known of every job
+        assertEquals(UiState.JobPath.CLOUD, GatewayPresenter.overall(s.jobs));
+        assertEquals(UiState.JobPath.LOCAL, GatewayPresenter.overall(s.jobs.subList(1, 4)));
+        assertEquals(UiState.JobPath.UNKNOWN, GatewayPresenter.overall(s.jobs.subList(1, 5)));
+
         // the digest notices a new job, and the list is capped
         GatewayInput more = paired("CONNECTED", false);
         for (int i = 0; i < 20; i++) more.jobs.add(job("clip", "hub-lan", 200, i));

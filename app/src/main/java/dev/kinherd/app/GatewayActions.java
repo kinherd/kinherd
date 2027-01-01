@@ -23,7 +23,9 @@ import dev.kinherd.app.peer.PeerDirectory;
 import dev.kinherd.app.sched.ModelStatus;
 import dev.kinherd.app.ui.GatewayMonitor;
 import dev.kinherd.app.ui.PairingProgress;
+import dev.kinherd.app.ui.Problems;
 import dev.kinherd.app.ui.Prompt;
+import dev.kinherd.app.ui.ScreenCallback;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -32,6 +34,7 @@ import java.io.File;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
@@ -39,7 +42,8 @@ import java.util.function.Consumer;
 
 /**
  * Everything the UI can ask of the gateway, as one facade over the package-private core ({@link NodePairing},
- * {@link CoreHolder}, gateway.conf). All work runs on a background thread; results come back on the main thread.
+ * {@link CoreHolder}, gateway.conf). All work runs on a background thread; a screen gets its result through a
+ * {@link ScreenCallback}, so one that is gone by then is left alone.
  *
  * <p>Pairing security is unchanged from the original control screen: a pairing from the {@code pair} intent extra or
  * a provisioning file runs only after the user confirms a {@link Prompt.Kind#CONFIRM_PAIR} prompt; a provisioned reset
@@ -49,8 +53,13 @@ import java.util.function.Consumer;
 public final class GatewayActions {
     private GatewayActions() {}
 
-    private static final ExecutorService IO = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "ui-actions"); t.setDaemon(true); return t; });
+    private static final ExecutorService IO = daemon("ui-actions");
+    private static final HubAsk HUB = new HubAsk(daemon("ui-hub"), IO);
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    private static ExecutorService daemon(String name) {
+        return Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, name); t.setDaemon(true); return t; });
+    }
 
     // ---- prompts (decisions for the person at the screen) ----
 
@@ -136,7 +145,7 @@ public final class GatewayActions {
                     CoreHolder.log(app).line("pairing: " + keys.length() + " publisher key(s) offered by the hub still wait for confirmation");
                     confirmKeys(keys);
                 }
-                recoverPublisherKeys(app, false, trusted);
+                recoverPublisherKeys(app, false, res -> GatewayMonitor.get().refresh());
             } catch (Exception e) {
                 CoreHolder.log(app).line("pairing: cannot re-offer publisher keys: " + e.getMessage());
             }
@@ -147,27 +156,47 @@ public final class GatewayActions {
     /** Set once the hub answered a recovery request in this process (offline attempts do not count). */
     private static final java.util.concurrent.atomic.AtomicBoolean RECOVERY_TRIED = new java.util.concurrent.atomic.AtomicBoolean();
 
+    /** Whether to ask the hub for its publisher keys ({@link PublisherRecovery#shouldFetch}), as things stand now. */
+    private static boolean wantsPublisherKeys(Context app, boolean linked, boolean force) {
+        return PublisherRecovery.shouldFetch(NodePairing.isPaired(app), NodePairing.headless(app, null), linked, PublisherOffers.trusted(app).size(),
+                PublisherOffers.store(app).entries().size(), RECOVERY_TRIED.get(), force);
+    }
+
     /**
      * Paired before offers were persisted (node-v0.2.3): no trusted publisher and nothing on record, so the offer from
      * pairing is gone. Asks the hub again ({@code GET /v1/publishers}, node key over the pinned hub client) and queues
-     * each key as a pending TRUST_KEY prompt; never trusts by itself. Runs on {@link #IO}.
+     * each key as a pending TRUST_KEY prompt; never trusts by itself. Called on {@link #IO}, and {@code done} runs there.
      */
-    private static PublisherRecovery.Result recoverPublisherKeys(Context app, boolean force, java.util.List<String> trusted) {
-        OfferedPublisherKeys store = PublisherOffers.store(app);
+    private static void recoverPublisherKeys(Context app, boolean force, Consumer<PublisherRecovery.Result> done) {
         GatewayCore c = CoreHolder.current();
         boolean linked = c != null && c.config.hubLink != null;
         if (linked && c.hubLink != null && c.hubLink.status().pending) { // asked again by linkApproved()
             CoreHolder.log(app).line("pairing: no trusted publisher; asking the hub for its keys once it approves this device");
-            return PublisherRecovery.Result.PENDING_APPROVAL;
+            done.accept(PublisherRecovery.Result.PENDING_APPROVAL);
+            return;
         }
-        if (!PublisherRecovery.shouldFetch(NodePairing.isPaired(app), NodePairing.headless(app, null), linked, trusted.size(),
-                store.entries().size(), RECOVERY_TRIED.get(), force)) return PublisherRecovery.Result.SKIPPED;
-        HubHttp.Answer r;
-        try { r = HubHttp.of(c).get(PublisherRecovery.PATH); }
-        catch (java.io.IOException e) {
-            CoreHolder.log(app).line("pairing: no trusted publisher; cannot ask the hub for its keys now: " + e.getMessage());
+        if (!wantsPublisherKeys(app, linked, force)) { done.accept(PublisherRecovery.Result.SKIPPED); return; }
+        String hub = PublisherOffers.pairedHub(app);
+        HUB.ask(() -> HubHttp.of(c).get(PublisherRecovery.PATH), (answer, failed) -> {
+            PublisherRecovery.Result res;
+            try { // reset, paired with another hub or keys on record since the request went out: its answer no longer counts
+                res = Objects.equals(hub, PublisherOffers.pairedHub(app)) && wantsPublisherKeys(app, true, force)
+                        ? publisherKeys(app, hub, answer, failed) : PublisherRecovery.Result.SKIPPED;
+            } catch (Exception e) {
+                CoreHolder.log(app).line("pairing: cannot take the hub's publisher keys: " + e.getMessage());
+                res = PublisherRecovery.Result.REFUSED;
+            }
+            done.accept(res);
+        });
+    }
+
+    /** The hub's answer: records the offered keys and queues their prompts. Runs on {@link #IO}. */
+    private static PublisherRecovery.Result publisherKeys(Context app, String hub, HubHttp.Answer r, Exception failed) throws Exception {
+        if (failed instanceof java.io.IOException) {
+            CoreHolder.log(app).line("pairing: no trusted publisher; cannot ask the hub for its keys now: " + failed.getMessage());
             return PublisherRecovery.Result.OFFLINE; // tried again at the next start
         }
+        if (failed != null) throw failed;
         if (PublisherRecovery.pendingApproval(r.code, r.body)) { // not counted: asked again by linkApproved()
             CoreHolder.log(app).line("pairing: no trusted publisher; the hub has not approved this device yet, asking again once it does");
             return PublisherRecovery.Result.PENDING_APPROVAL;
@@ -185,9 +214,10 @@ public final class GatewayActions {
             CoreHolder.log(app).line("pairing: no trusted publisher, and the hub offers none");
             return PublisherRecovery.Result.NONE_OFFERED;
         }
-        store.offered(PublisherOffers.pairedHub(app), keys, new JSONArray(), System.currentTimeMillis());
+        OfferedPublisherKeys store = PublisherOffers.store(app);
+        store.offered(hub, keys, new JSONArray(), System.currentTimeMillis());
         JSONArray ask = new JSONArray();
-        for (OfferedPublisherKeys.Entry e : store.toReoffer(trusted, queuedKeyIds())) ask.put(e.key());
+        for (OfferedPublisherKeys.Entry e : store.toReoffer(PublisherOffers.trusted(app), queuedKeyIds())) ask.put(e.key());
         CoreHolder.log(app).line("pairing: no trusted publisher; the hub offers " + keys.length() + " key(s), asking for confirmation");
         confirmKeys(ask);
         return PublisherRecovery.Result.OFFERED;
@@ -206,17 +236,15 @@ public final class GatewayActions {
 
     /**
      * Settings, with nothing trusted and no offer on record: asks the hub for its publisher keys now (even if it was
-     * asked since this start) and opens the fingerprint prompt for each. {@code done} gets the outcome (main thread).
+     * asked since this start) and opens the fingerprint prompt for each. {@code done} gets the outcome.
      */
-    public static void askHubForPublisherKeys(Context ctx, Consumer<PublisherRecovery.Result> done) {
+    public static void askHubForPublisherKeys(Context ctx, ScreenCallback<PublisherRecovery.Result> done) {
         Context app = ctx.getApplicationContext();
         if (preview) return;
         IO.execute(() -> {
-            PublisherRecovery.Result res;
-            try { res = recoverPublisherKeys(app, true, PublisherOffers.trusted(app)); }
-            catch (Exception e) { res = PublisherRecovery.Result.REFUSED; }
-            PublisherRecovery.Result fr = res;
-            MAIN.post(() -> { if (done != null) done.accept(fr); GatewayMonitor.get().refresh(); });
+            Consumer<PublisherRecovery.Result> then = res -> { done.accept(res); GatewayMonitor.get().refresh(); };
+            try { recoverPublisherKeys(app, true, then); }
+            catch (Exception e) { then.accept(PublisherRecovery.Result.REFUSED); }
         });
     }
 
@@ -351,8 +379,8 @@ public final class GatewayActions {
         pair(ctx.getApplicationContext(), PairingPayload.discovered(h, code), NodePairing.Source.IN_APP);
     }
 
-    /** Browses the LAN for hubs ({@code done} on any thread). */
-    public static void findHubs(Context ctx, long timeoutMs, java.util.function.Consumer<java.util.List<dev.kinherd.app.pair.DiscoveredHub>> done) {
+    /** Browses the LAN for hubs ({@code done} gets them). */
+    public static void findHubs(Context ctx, long timeoutMs, ScreenCallback<java.util.List<dev.kinherd.app.pair.DiscoveredHub>> done) {
         new NsdHubDiscovery(ctx, CoreHolder.log(ctx)).browse(timeoutMs, done);
     }
 
@@ -509,7 +537,7 @@ public final class GatewayActions {
      * Sets one gateway.conf key (keepAwake, direct, directPort), validated like any config edit, then reloads the core.
      * {@code done} receives null on success, else the reason.
      */
-    public static void setConfig(Context ctx, String key, Object value, Consumer<String> done) {
+    public static void setConfig(Context ctx, String key, Object value, ScreenCallback<String> done) {
         Context app = ctx.getApplicationContext();
         if (preview) return;
         IO.execute(() -> {
@@ -520,23 +548,23 @@ public final class GatewayActions {
                 CoreHolder.log(app).line("settings: " + key + " = " + value + " (in the app)");
                 CoreHolder.reload(app);
             } catch (Exception e) {
-                err = e.getMessage() == null ? e.toString() : e.getMessage();
+                err = Problems.reason(e);
             }
-            String r = err;
-            MAIN.post(() -> { if (done != null) done.accept(r); GatewayMonitor.get().refresh(); });
+            done.accept(err);
+            GatewayMonitor.get().refresh();
         });
     }
 
     /** The owner turned automatic recipes on (after the confirmation) or off. {@code done}: null on success, else why. */
-    public static void setAutoApply(Context ctx, boolean on, Consumer<String> done) {
+    public static void setAutoApply(Context ctx, boolean on, ScreenCallback<String> done) {
         Context app = ctx.getApplicationContext();
         if (preview) return;
         IO.execute(() -> {
             String err = null;
             try { NodePairing.setAutoApply(app, on); NodePairing.say(app, "automatic recipes " + (on ? "on" : "off") + " (in the app)"); }
-            catch (Exception e) { err = e.getMessage(); NodePairing.say(app, "could not turn automatic recipes " + (on ? "on" : "off") + ": " + err); }
-            String r = err;
-            MAIN.post(() -> { if (done != null) done.accept(r); GatewayMonitor.get().refresh(); });
+            catch (Exception e) { err = Problems.reason(e); NodePairing.say(app, "could not turn automatic recipes " + (on ? "on" : "off") + ": " + err); }
+            done.accept(err);
+            GatewayMonitor.get().refresh();
         });
     }
 
@@ -558,7 +586,7 @@ public final class GatewayActions {
     // ---- diagnostics ----
 
     /** Plain-text report for "Share diagnostics": versions, status, notes, recipes, the end of gateway.log. No secrets. */
-    public static void diagnostics(Context ctx, Consumer<String> done) {
+    public static void diagnostics(Context ctx, ScreenCallback<String> done) {
         Context app = ctx.getApplicationContext();
         IO.execute(() -> {
             StringBuilder b = new StringBuilder();
@@ -571,8 +599,7 @@ public final class GatewayActions {
             b.append(describe(c));
             if (c != null && c.hubLink != null) b.append("\nRecipes from the hub\n").append(CoreHolder.recipes(app).describe());
             b.append("\n--- gateway.log (last lines) ---\n").append(tail(new File(app.getExternalFilesDir(null), "gateway.log"), 48 * 1024));
-            String r = b.toString();
-            MAIN.post(() -> done.accept(r));
+            done.accept(b.toString());
         });
     }
 

@@ -65,7 +65,7 @@ public final class ConfirmDialog extends DialogFragment {
                 .show(host.getChildFragmentManager(), AUTO);
     }
 
-    static void onAutoApply(Fragment host, java.util.function.Consumer<String> done) {
+    static void onAutoApply(Fragment host, ScreenCallback<String> done) {
         host.getChildFragmentManager().setFragmentResultListener(AUTO, host.getViewLifecycleOwner(),
                 (k, b) -> GatewayActions.setAutoApply(host.requireContext(), true, done));
     }

@@ -17,6 +17,9 @@ public final class Problems {
     /** Pairing outcomes worth explaining. */
     public enum Pairing { NONE, CODE_REJECTED, RATE_LIMITED, UNREACHABLE, DENIED, DEVICE_LIMIT, EXPIRED, OTHER_HUB, INVALID_HUB, EXAMPLE_HUB, INVALID_CODE, CANCELLED, DECLINED, OTHER }
 
+    /** Why an action failed, never null: null means that it worked. */
+    public static String reason(Exception e) { return e.getMessage() == null ? e.toString() : e.getMessage(); }
+
     public static Link link(String raw) {
         if (raw == null || raw.trim().isEmpty()) return Link.NONE;
         String s = raw.toLowerCase(Locale.ROOT);

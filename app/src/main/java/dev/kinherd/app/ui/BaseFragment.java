@@ -3,6 +3,8 @@
 package dev.kinherd.app.ui;
 
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 
 import androidx.annotation.NonNull;
@@ -13,6 +15,8 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import com.google.android.material.appbar.MaterialToolbar;
 
+import java.util.function.Consumer;
+
 import dev.kinherd.app.R;
 
 /**
@@ -21,6 +25,8 @@ import dev.kinherd.app.R;
  * latest value to the new view).
  */
 public abstract class BaseFragment extends Fragment {
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
     protected Navigator nav() { return (Navigator) requireActivity(); }
 
     protected boolean tv() { return Ui.isTv(requireContext()); }
@@ -47,6 +53,11 @@ public abstract class BaseFragment extends Fragment {
                 });
             }
         }
+    }
+
+    /** For a result that comes later: {@code then} runs on the main thread, and only while this screen has its view. */
+    protected final <T> ScreenCallback<T> whileShown(Consumer<T> then) {
+        return new ScreenCallback<>(MAIN::post, () -> isAdded() && getView() != null, then);
     }
 
     private static final long REFRESH_TIMEOUT_MS = 15_000;

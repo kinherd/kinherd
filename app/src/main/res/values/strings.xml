@@ -29,7 +29,7 @@
     <string name="welcome_feature_signed_title">Only signed software</string>
     <string name="welcome_feature_signed_body">Models and tuning recipes are installed only when signed by a publisher you trust.</string>
     <string name="welcome_cta">Pair with your hub</string>
-    <string name="welcome_footnote">You need a pairing code. Home hub: open Add device on its dashboard. Kinherd Cloud: open Devices and choose Pair a device.</string>
+    <string name="welcome_footnote">You need a pairing code. Home hub: open Add device on its dashboard. Kinherd Cloud: open Devices and choose Pair with a QR code.</string>
 
     <!-- Pair -->
     <string name="pair_title">Pair with your hub</string>
@@ -52,7 +52,7 @@
     <string name="pair_find_confirm_title">Is this your hub?</string>
     <string name="pair_find_confirm_body">Compare every group of this fingerprint with the hub\'s dashboard (Add device). Pair only if all of it matches.</string>
     <string name="pair_find_confirm_yes">It matches</string>
-    <string name="pair_find_chosen">Pairing with the hub at %1$s (fingerprint confirmed). Enter the code, or choose Show me a code.</string>
+    <string name="pair_find_chosen">Pairing with the hub at %1$s (fingerprint confirmed). Enter the code, or choose Show me a code instead.</string>
     <string name="pair_device_code_title">No code? Show one here</string>
     <string name="pair_device_code_body">This device shows a short code. You approve it on your hub or in your Kinherd Cloud account.</string>
     <string name="pair_device_code_button">Show me a code instead</string>
@@ -238,7 +238,7 @@
     <string name="card_protections">Owner protections</string>
     <string name="protections_serving">Serving</string>
     <string name="protections_paused">Paused</string>
-    <string name="protections_explainer">The hub gets jobs only while these rules are met, so lending the device never costs you battery, speed, heat or mobile data. Change them in Settings.</string>
+    <string name="protections_explainer">This device gets jobs only while these rules are met, so lending it never costs you battery, speed, heat or mobile data. Change them in Settings.</string>
     <string name="row_paused_because">Paused because</string>
     <string name="row_resumes_in">Resumes in</string>
     <string name="row_rules">Rules</string>
@@ -377,20 +377,25 @@
     <string name="tweak_source">From recipe</string>
     <string name="section_known_issues">Known issues</string>
     <string name="known_issues_none">None reported for this device.</string>
+    <!-- The model's card on a hub without a marketplace: on / off -->
+    <string name="section_model_jobs">Jobs for this model on this device</string>
+    <string name="model_jobs_on">Your hub sends this device jobs for this model.</string>
+    <string name="model_jobs_turn_off">Turn off jobs for this model</string>
+    <string name="model_jobs_turn_on">Turn on jobs for this model</string>
     <string name="section_marketplace">Marketplace</string>
     <!-- Marketplace card (model detail) and chip (dashboard). Amounts are in the hub's currency, credits. -->
     <string name="market_currency" translatable="false">credits</string>
     <string name="market_amount">%1$s\u00A0credits</string>
     <string name="market_price_value">%1$s\u00A0credits per request</string>
     <string name="market_price_per_second">+ %1$s\u00A0credits per second</string>
-    <string name="market_free">Free (your own apps only)</string>
+    <string name="market_free">Free</string>
     <string name="market_row_price">Price</string>
     <string name="market_row_visibility">Who can use it</string>
     <string name="market_row_sold_today">Sold today</string>
     <string name="market_row_earned_today">Earned today</string>
     <string name="market_row_suggested">Hub suggests</string>
     <string name="market_visibility_market">Anyone on the hub\'s marketplace</string>
-    <string name="market_visibility_private">Only your own devices and apps</string>
+    <string name="market_visibility_private">You and the groups you share this device with</string>
     <string name="market_sold">%1$s requests</string>
     <string name="market_sold_unverified">%1$s requests · %2$s unverified</string>
     <string name="market_earned">%1$s\u00A0credits after the %2$s fee</string>
@@ -400,15 +405,15 @@
     <string name="market_chip_paused">Paused</string>
     <string name="market_chip_offline">Offline</string>
     <string name="market_chip_earned_today">+%1$s today</string>
-    <string name="market_private_body">Only your own keys use this model, free of charge. Put it on the market to earn credits when other owners\' apps use it.</string>
-    <string name="market_paused_body">This listing is paused: nobody, not even your own apps, gets jobs for this model on this device.</string>
-    <string name="market_stale">Couldn\'t reach the hub. Showing prices from %1$s ago.</string>
-    <string name="market_stale_now">Couldn\'t reach the hub. Showing the last prices it sent.</string>
-    <string name="market_loading">Loading prices from the hub…</string>
+    <string name="market_private_body">Only you and the groups you share this device with use this model, free of charge. Put it on the market to earn credits when other owners\' apps use it.</string>
+    <string name="market_paused_body">Paused: your hub sends this device no jobs for this model, not even from your own apps.</string>
+    <string name="market_stale">Couldn\'t reach the hub. Showing what it sent %1$s ago.</string>
+    <string name="market_stale_now">Couldn\'t reach the hub. Showing what it sent last.</string>
+    <string name="market_loading">Asking the hub about this model…</string>
     <string name="market_unavailable">The hub hasn\'t listed this model for this device yet. It appears once the hub has seen the model here.</string>
-    <string name="market_offline">Couldn\'t reach the hub. Prices and earnings show when it is reachable again.</string>
-    <string name="market_forbidden">This device can\'t read its prices from the hub. Manage prices on your hub dashboard: %1$s</string>
-    <string name="market_dashboard_hint">Prices, earnings and payouts in credits are also on your hub dashboard: %1$s</string>
+    <string name="market_offline">Couldn\'t reach the hub. This shows when it is reachable again.</string>
+    <string name="market_forbidden">The hub doesn\'t let this device read this. Manage it on your hub dashboard: %1$s</string>
+    <string name="market_dashboard_hint">Prices and earnings in credits are also on your hub dashboard: %1$s</string>
     <string name="market_edit">Edit price</string>
     <string name="market_refresh">Refresh</string>
     <string name="market_open_dashboard">Open hub dashboard</string>
@@ -417,13 +422,12 @@
     <string name="market_edit_suggested">Hub suggests %1$s (typical %2$s–%3$s)</string>
     <string name="market_edit_invalid">Enter an amount like 0.0025 (up to 6 decimals)</string>
     <string name="market_edit_on_market">On the marketplace</string>
-    <string name="market_edit_on_market_body">Other owners\' apps may use this model and pay you. Your own apps never pay.</string>
+    <string name="market_edit_on_market_body">Other owners\' apps may use this model and pay for it in credits. Your own apps never pay.</string>
     <string name="market_edit_enabled">Listing enabled</string>
     <string name="market_edit_enabled_body">Off pauses this model on this device for everyone.</string>
     <string name="market_edit_fee">The hub keeps a %1$s fee of every sale.</string>
-    <string name="market_saved">Price saved</string>
-    <string name="market_save_failed">Couldn\'t save the price: %1$s</string>
-    <string name="market_save_forbidden">Your hub doesn\'t let this device change its prices. Use the hub dashboard instead.</string>
+    <string name="market_saved">Saved</string>
+    <string name="market_save_forbidden">Your hub doesn\'t let this device change this. Use the hub dashboard instead.</string>
     <string name="model_error_title">Couldn\'t load this model</string>
 
     <!-- Settings -->
@@ -491,11 +495,11 @@
     <!-- Recent jobs card: how each job reached this device (docs/SERVER.md, "Local only and the path indicator") -->
     <string name="card_jobs">Recent jobs</string>
     <string name="job_local">Local ✓</string>
-    <string name="job_cloud">Via cloud</string>
+    <string name="job_cloud">Not on your network</string>
     <string name="job_unknown">Path unknown</string>
     <string name="jobs_all_local">All local</string>
-    <string name="jobs_some_cloud">%1$d via cloud</string>
-    <string name="jobs_explainer">Local ✓: the request never left your network (same device, direct LAN, or the hub over the LAN). Via cloud: it went through the public URL (Cloudflare).</string>
+    <string name="jobs_some_cloud">%1$d not on your network</string>
+    <string name="jobs_explainer">Local ✓: the request never left your network (same device, direct LAN, or the hub over the LAN). Not on your network: it came over the internet or a VPN, for example through your hub\'s public address.</string>
     <string name="job_failed">failed (%1$d)</string>
     <!-- Direct card: jobs since the gateway started, direct vs relayed through the hub -->
     <string name="row_direct_jobs">Jobs since start</string>

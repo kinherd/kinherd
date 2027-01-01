@@ -33,11 +33,11 @@ import dev.kinherd.app.R;
  * type hub address and code with the remote, or switch to the device flow ("show me a code").
  */
 public final class PairFragment extends BaseFragment {
+    private static final String FORM = "form";
     private TextInputLayout hubLayout, codeLayout;
     private TextInputEditText hub, code;
     private View progressRow, problem, pairButton, deviceButton, findButton;
-    /** A hub picked from mDNS discovery whose full fingerprint the user confirmed; null when the address was typed. */
-    private dev.kinherd.app.pair.DiscoveredHub chosen;
+    private PairForm form = new PairForm();
     private TextView progressText;
 
     private final ActivityResultLauncher<ScanOptions> scanner = registerForActivityResult(new ScanContract(), r -> {
@@ -54,36 +54,50 @@ public final class PairFragment extends BaseFragment {
         }
     });
 
-    /** The action waiting for the notification permission answer (whatever it is, the action goes ahead). */
-    private Runnable afterNotifications;
-
     private final ActivityResultLauncher<String> notificationPermission = registerForActivityResult(new ActivityResultContracts.RequestPermission(), ok -> {
-        Runnable r = afterNotifications;
-        afterNotifications = null;
-        if (r != null) r.run();
+        PairForm.Action a = form.takeWaiting();
+        if (a != null) run(a);
     });
 
     /**
      * Android 13+ phones and tablets: asks for notifications once, at the first pairing action and with its reason
-     * (serving status, and the pairing code while you approve), then runs {@code next}. TVs and earlier versions: at once.
+     * (serving status, and the pairing code while you approve), then runs {@code a}. TVs and earlier versions: at once.
      */
-    private void withNotifications(Runnable next) {
+    private void withNotifications(PairForm.Action a) {
         android.content.SharedPreferences prefs = requireContext().getSharedPreferences("ui", android.content.Context.MODE_PRIVATE);
         boolean need = android.os.Build.VERSION.SDK_INT >= 33 && !tv() && !prefs.getBoolean("notificationsAsked", false)
                 && requireContext().checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED;
-        if (!need) { next.run(); return; }
+        if (!need) { run(a); return; }
         prefs.edit().putBoolean("notificationsAsked", true).apply();
         new MaterialAlertDialogBuilder(requireContext())
                 .setIcon(R.drawable.ic_stat_gateway)
                 .setTitle(R.string.notifications_rationale_title)
                 .setMessage(R.string.notifications_rationale_body)
                 .setPositiveButton(R.string.camera_rationale_allow, (d, w) -> {
-                    afterNotifications = next;
+                    form.waiting = a;
                     notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS);
                 })
-                .setNegativeButton(R.string.notifications_rationale_skip, (d, w) -> next.run())
-                .setOnCancelListener(d -> next.run())
+                .setNegativeButton(R.string.notifications_rationale_skip, (d, w) -> run(a))
+                .setOnCancelListener(d -> run(a))
                 .show();
+    }
+
+    private void run(PairForm.Action a) {
+        switch (a) {
+            case SCAN: askCamera(); break;
+            case CODE: submit(); break;
+            default: deviceFlow();
+        }
+    }
+
+    @Override public void onCreate(@Nullable Bundle saved) {
+        super.onCreate(saved);
+        if (saved != null) form = PairForm.restore(saved.getString(FORM));
+    }
+
+    @Override public void onSaveInstanceState(@NonNull Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString(FORM, form.save());
     }
 
     @Override public View onCreateView(@NonNull LayoutInflater inf, @Nullable ViewGroup parent, @Nullable Bundle saved) {
@@ -101,17 +115,18 @@ public final class PairFragment extends BaseFragment {
         pairButton = v.findViewById(R.id.pair_button);
         deviceButton = v.findViewById(R.id.device_code_button);
         findButton = v.findViewById(R.id.find_hub_button);
+        form.searching = false; // a search of an earlier view answers without it
         super.onViewCreated(v, saved); // the hub field starts empty (an example only as placeholder, never as text)
 
         View scan = v.findViewById(R.id.scan_card);
         if (scan != null) {
             boolean camera = requireContext().getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY);
             Ui.visible(scan, camera);
-            scan.setOnClickListener(x -> withNotifications(this::askCamera));
+            scan.setOnClickListener(x -> withNotifications(PairForm.Action.SCAN));
             Ui.focusable(scan);
         }
-        pairButton.setOnClickListener(x -> withNotifications(this::submit));
-        deviceButton.setOnClickListener(x -> withNotifications(this::deviceFlow));
+        pairButton.setOnClickListener(x -> withNotifications(PairForm.Action.CODE));
+        deviceButton.setOnClickListener(x -> withNotifications(PairForm.Action.DEVICE_CODE));
         if (findButton != null) findButton.setOnClickListener(x -> findHubs());
         v.findViewById(R.id.progress_cancel).setOnClickListener(x -> GatewayActions.cancelPairing());
         code.setOnEditorActionListener((t, action, ev) -> {
@@ -150,12 +165,12 @@ public final class PairFragment extends BaseFragment {
 
     /** Browses the LAN; the user picks a hub and confirms its full fingerprint before it is used. */
     private void findHubs() {
-        findButton.setEnabled(false);
+        form.searching = true;
+        findButton.setEnabled(form.canFind());
         Snackbar.make(requireView(), R.string.pair_find_searching, Snackbar.LENGTH_SHORT).show();
-        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
-        GatewayActions.findHubs(requireContext(), 3_000, hubs -> main.post(() -> {
-            if (!isAdded() || getView() == null) return;
-            findButton.setEnabled(true);
+        GatewayActions.findHubs(requireContext(), 3_000, whileShown(hubs -> {
+            form.searching = false;
+            findButton.setEnabled(form.canFind());
             if (hubs.isEmpty()) { Snackbar.make(requireView(), R.string.pair_find_none, Snackbar.LENGTH_LONG).show(); return; }
             CharSequence[] items = new CharSequence[hubs.size()];
             for (int i = 0; i < items.length; i++) items[i] = HubChoice.item(hubs.get(i)); // plain text, never HTML
@@ -172,7 +187,7 @@ public final class PairFragment extends BaseFragment {
                 .setTitle(R.string.pair_find_confirm_title)
                 .setMessage(HubChoice.confirmation(h, getString(R.string.pair_find_confirm_body)))
                 .setPositiveButton(R.string.pair_find_confirm_yes, (d, w) -> {
-                    chosen = h;
+                    form.chosen = h;
                     hub.setText(h.pairUrl());
                     Snackbar.make(requireView(), getString(R.string.pair_find_chosen, h.pairUrl()), Snackbar.LENGTH_LONG).show();
                     code.requestFocus();
@@ -181,15 +196,10 @@ public final class PairFragment extends BaseFragment {
                 .show();
     }
 
-    /** The confirmed discovered hub, if the hub field still shows its address. */
-    private dev.kinherd.app.pair.DiscoveredHub chosenHub() {
-        return chosen != null && chosen.pairUrl().equals(text(hub)) ? chosen : null;
-    }
-
     private void submit() {
         String c = text(code);
         if (c.isEmpty()) { codeLayout.setError(getString(R.string.pair_code_required)); code.requestFocus(); return; }
-        dev.kinherd.app.pair.DiscoveredHub d = chosenHub();
+        dev.kinherd.app.pair.DiscoveredHub d = form.hubAt(text(hub));
         if (d != null && !c.startsWith("{")) {
             try { GatewayActions.pairWithDiscovered(requireContext(), d, c); }
             catch (IllegalArgumentException e) { showInputError(e.getMessage()); }
@@ -200,7 +210,7 @@ public final class PairFragment extends BaseFragment {
     }
 
     private void deviceFlow() {
-        dev.kinherd.app.pair.DiscoveredHub d = chosenHub();
+        dev.kinherd.app.pair.DiscoveredHub d = form.hubAt(text(hub));
         if (d != null) {
             try { GatewayActions.pairWithDiscovered(requireContext(), d, null); }
             catch (IllegalArgumentException e) { showInputError(e.getMessage()); }
@@ -231,11 +241,11 @@ public final class PairFragment extends BaseFragment {
 
     @Override protected void render(UiState s) {
         PairingProgress p = s.pairing;
-        boolean busy = p.phase == PairingProgress.Phase.CONTACTING;
+        boolean busy = form.busy = p.phase == PairingProgress.Phase.CONTACTING;
         Ui.visible(progressRow, busy);
         if (busy) progressText.setText(getString(R.string.pair_contacting, Formatters.host(p.hub)));
         hub.setEnabled(!busy); code.setEnabled(!busy); pairButton.setEnabled(!busy); deviceButton.setEnabled(!busy);
-        if (findButton != null && busy) findButton.setEnabled(false);
+        if (findButton != null) findButton.setEnabled(form.canFind());
         if (p.phase == PairingProgress.Phase.FAILED && !p.deviceFlow) {
             Problems.Pairing k = Problems.pairing(p.error);
             if (k != Problems.Pairing.CANCELLED) showProblem(Texts.pairingProblem(requireContext(), k), p.error);

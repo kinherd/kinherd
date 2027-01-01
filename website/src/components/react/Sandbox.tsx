@@ -236,7 +236,7 @@ export default function Sandbox({ registry, samples, skipModel = false }: Sandbo
             onClick={send}
             disabled={running || !ready}
             data-testid="sandbox-send"
-            className={`mt-3 inline-flex h-11 w-full items-center justify-center rounded-md bg-accent px-5 text-sm font-semibold text-on-accent transition-opacity hover:bg-accent-high ${DIMMED}`}
+            className={`mt-3 inline-flex h-11 w-full items-center justify-center rounded-md bg-accent px-5 text-sm font-semibold text-on-accent hover:bg-accent-high ${DIMMED}`}
           >
             {running ? 'Routing…' : <ButtonText ready={ready}>Send through the hub</ButtonText>}
           </button>

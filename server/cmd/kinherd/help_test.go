@@ -6,6 +6,9 @@ import (
 	"bytes"
 	"errors"
 	"flag"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -63,5 +66,34 @@ func TestHelp(t *testing.T) {
 	}
 	if _, err := aigw(t, "nope", "-h"); err == nil || !strings.Contains(err.Error(), "unknown command") {
 		t.Errorf("unknown command: %v", err)
+	}
+}
+
+// Words behind the command change nothing: help never runs it, so no hub call and no file.
+func TestHelpRunsNothing(t *testing.T) {
+	useHub(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("hub call %s %s", r.Method, r.URL.Path) })
+	dir := t.TempDir()
+	t.Chdir(dir)
+	file := filepath.Join(t.TempDir(), "u.json")
+	if err := os.WriteFile(file, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"keygen", "sign", "verify", "package push", "recipe push", "recipe match", "trust new", "trust sign", "trust verify",
+		"trust push", "trust list", "revoke new", "revoke sign", "revoke verify", "revoke push", "revoke list", "release manifest", "release sign-sums",
+		"release verify-sums", "release push", "release list", "pair", "device add", "export", "import"} {
+		words := strings.Fields(cmd)
+		want, err := aigw(t, append([]string{"help"}, words...)...)
+		if err != nil {
+			t.Fatalf("help %s: %v", cmd, err)
+		}
+		for _, args := range [][]string{append(append([]string{"help"}, words...), file), append(append([]string{}, words...), file, "-h"),
+			append(append([]string{"help"}, words...), "-name", "x", file)} {
+			if out, err := aigw(t, args...); err != nil || out != want {
+				t.Errorf("%v: %v\n%s", args, err, out)
+			}
+		}
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) > 0 {
+		t.Errorf("files written: %v %v", left, err)
 	}
 }

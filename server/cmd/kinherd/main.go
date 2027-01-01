@@ -86,22 +86,30 @@ func run(args []string, stdout, stderr io.Writer) error {
 		fmt.Fprint(stderr, usage)
 		return flag.ErrHelp
 	}
+	help := slices.ContainsFunc(args[1:], isHelp)
 	if args[0] == "help" && len(args) > 1 {
-		args = append(slices.Clone(args[1:]), "-h")
+		args, help = args[1:], true
 	}
 	if args[0] == "help" || isHelp(args[0]) {
 		fmt.Fprint(stdout, usage)
 		return nil
 	}
-	if !slices.ContainsFunc(args[1:], isHelp) {
+	if !help {
 		return command(args[0], args[1:], stdout, stderr)
 	}
-	// Help that was asked for is the command's output, not an error.
-	if err := command(args[0], args[1:], stdout, stdout); !errors.Is(err, flag.ErrHelp) {
+	// Only the command's own words stay: behind a file name -h would be one more file, and the command would run.
+	n := 1
+	if slices.Contains(groups, args[0]) {
+		n = min(2, len(args))
+	}
+	if err := command(args[0], append(slices.Clone(args[1:n]), "-h"), stdout, stdout); !errors.Is(err, flag.ErrHelp) {
 		return err
 	}
 	return nil
 }
+
+// groups are the commands with subcommands.
+var groups = []string{"package", "recipe", "trust", "revoke", "release", "device"}
 
 func isHelp(arg string) bool { return arg == "-h" || arg == "-help" || arg == "--help" }
 

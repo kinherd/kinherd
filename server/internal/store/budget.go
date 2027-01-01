@@ -275,26 +275,65 @@ func (s *Store) KeyBudget(id int64, name string, now time.Time) (BudgetState, *B
 	if err != nil {
 		return BudgetState{}, nil, err
 	}
-	start, reset := PeriodWindow(l.BudgetPeriod, now)
-	spent, err := s.KeySpend(id, start)
+	ks, err := s.keyState(id, name, l, now)
 	if err != nil {
 		return BudgetState{}, nil, err
 	}
-	ks := state("key", id, name, l.MaxBudget, l.BudgetPeriod, spent, start, reset)
-	ks.Team = l.Team
-	if l.Team == 0 {
-		return ks, nil, nil
-	}
-	o, err := s.KeyOwner(id)
-	if err != nil {
+	t, ok, err := s.teamOf(id, l)
+	if err != nil || !ok {
 		return ks, nil, err
-	}
-	t, err := s.Team(o, l.Team)
-	if err != nil {
-		return ks, nil, nil
 	}
 	ts, err := s.teamState(t, now, "")
 	return ks, &ts, err
+}
+
+// KeyCaps is KeyBudget for the request path: only the caps that exist, nil for a key or team without one. Spend is
+// a sum over the window's holds (for period none: every hold the key ever had), so it is not computed for nothing.
+func (s *Store) KeyCaps(id int64, name string, now time.Time) (key, team *BudgetState, err error) {
+	l, err := keyLimits(s.db, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if l.MaxBudget != nil {
+		ks, err := s.keyState(id, name, l, now)
+		if err != nil {
+			return nil, nil, err
+		}
+		key = &ks
+	}
+	t, ok, err := s.teamOf(id, l)
+	if err != nil || !ok || t.MaxBudget == nil {
+		return key, nil, err
+	}
+	ts, err := s.teamState(t, now, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	return key, &ts, nil
+}
+
+func (s *Store) keyState(id int64, name string, l KeyLimits, now time.Time) (BudgetState, error) {
+	start, reset := PeriodWindow(l.BudgetPeriod, now)
+	spent, err := s.KeySpend(id, start)
+	st := state("key", id, name, l.MaxBudget, l.BudgetPeriod, spent, start, reset)
+	st.Team = l.Team
+	return st, err
+}
+
+// teamOf is the team of key id (ok false when it has none, or the team was deleted meanwhile).
+func (s *Store) teamOf(id int64, l KeyLimits) (t Team, ok bool, err error) {
+	if l.Team == 0 {
+		return t, false, nil
+	}
+	o, err := s.KeyOwner(id)
+	if err != nil {
+		return t, false, err
+	}
+	t, err = s.Team(o, l.Team)
+	if errors.Is(err, ErrTeamNotFound) {
+		return t, false, nil
+	}
+	return t, err == nil, err
 }
 
 // TeamBudget returns the state of team t's cap in its current window.

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -72,6 +73,8 @@ type Server struct {
 	pid       int
 	restarts  int
 	tail      []string  // last lines of llama-server's output
+	served    bool      // this llama-server was loaded: its output can quote chats (withoutText)
+	quoting   bool      // the last line was cut: the next ones can belong to it
 	pin       string    // PinConfig, PinFirstUse or PinNone
 	pins      *Pins     // the digests of the last successful check
 	warns     []string  // permission warnings of the last check
@@ -853,6 +856,7 @@ func (s *Server) process(ctx context.Context) error {
 	sbs := sb.status
 	s.set(func() {
 		s.tail, s.backend, s.runWarns, s.sbox, s.landlock, s.enginePID, s.helper = nil, "", nil, &sbs, "", 0, plan.Helper != ""
+		s.served, s.quoting = false, false
 		s.gen++
 	})
 	if err := Changed(l.watch); err != nil { // a file or plugin directory changed since the check
@@ -1171,7 +1175,7 @@ func (s *Server) process(ctx context.Context) error {
 				}
 			case !loaded:
 				loaded = true
-				s.set(func() { s.state = StateLoaded })
+				s.set(func() { s.state, s.served = StateLoaded, true })
 				s.Log.Info("chat model loaded", "backend", s.Status().Backend)
 				t.Reset(s.HealthEvery)
 			}
@@ -1217,7 +1221,48 @@ func (s *Server) addRunWarn(w string) {
 	})
 }
 
+// What llama-server prints while it serves can quote a chat, also over several lines: "got exception: {…}", "unparsed …
+// output: …", the prompt after a grammar error. lineStamp starts each of its own lines, lineFrom names their function,
+// ggmlFrom those of the libraries that never see text.
+var (
+	lineStamp = regexp.MustCompile(`^\d+\.\d\d\.\d{3}\.\d{3} [A-Z] `)
+	lineFrom  = regexp.MustCompile(`^(?:(?:srv|slot|que) +\S+|\w*_\w+): `)
+	ggmlFrom  = regexp.MustCompile(`^(?:ggml|llama)_\w+: `)
+	lineText  = regexp.MustCompile(`:(?: |$)`)
+)
+
+// withoutText is a line of a serving llama-server without what can quote a chat: everything after the first colon of its
+// message, and the lines that follow until the next stamped one (ok false). A build that prints no stamps is not heard
+// again after the first such line.
+func (s *Server) withoutText(l string) (string, bool) {
+	stamp := lineStamp.FindString(l)
+	if s.quoting && stamp == "" {
+		return "", false
+	}
+	s.quoting = false
+	msg := l[len(stamp):]
+	if ggmlFrom.MatchString(msg) {
+		return l, true
+	}
+	from := lineFrom.FindString(msg)
+	if i := lineText.FindStringIndex(msg[len(from):]); i != nil {
+		s.quoting = true
+		return l[:len(stamp)+len(from)+i[0]], true
+	}
+	return l, true
+}
+
+// logLine keeps one line of llama-server's output for the log and Status.
 func (s *Server) logLine(l string) {
+	s.mu.Lock()
+	ok := true
+	if s.served {
+		l, ok = s.withoutText(l)
+	}
+	s.mu.Unlock()
+	if !ok {
+		return
+	}
 	s.Log.Debug("llama-server", "out", l)
 	s.mu.Lock()
 	defer s.mu.Unlock()

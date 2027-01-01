@@ -37,7 +37,10 @@ func (c *slowConn) Write(b []byte) (int, error) {
 }
 
 // slowBackend answers the runs "large" and "large2" with 8 MB and holds the others until block is closed.
-type slowBackend struct{ *fakeBackend }
+type slowBackend struct {
+	*fakeBackend
+	chunk chan struct{} // closed when the chat "story" has its chunk ready
+}
 
 func (b slowBackend) Run(_ context.Context, _, _ string, body []byte) (int, json.RawMessage, int) {
 	if strings.HasPrefix(string(body), "large") {
@@ -47,10 +50,21 @@ func (b slowBackend) Run(_ context.Context, _, _ string, body []byte) (int, json
 	return 200, json.RawMessage(`{}`), 0
 }
 
+func (b slowBackend) IsChat(model string) bool { return model == "story" }
+
+// Chat streams one chunk and says so right before.
+func (b slowBackend) Chat(_ context.Context, _ string, _ []byte, emit func(json.RawMessage) error) ChatAnswer {
+	close(b.chunk)
+	if err := emit(json.RawMessage(`"once upon a time"`)); err != nil {
+		return ChatAnswer{Status: 499, Body: ErrorBody("canceled", "stopped")}
+	}
+	return ChatAnswer{Status: 200, Body: json.RawMessage(`{}`)}
+}
+
 // slowLink is a connected node that uploads rate bytes a second. The result of its run "large" is on its way.
 func slowLink(t *testing.T, rate int, set func(*Link)) (h *fakeHub, c *websocket.Conn, finish func()) {
 	h = newHub(t)
-	be := slowBackend{&fakeBackend{block: make(chan struct{})}}
+	be := slowBackend{&fakeBackend{block: make(chan struct{})}, make(chan struct{})}
 	finish = sync.OnceFunc(func() { close(be.block) })
 	l := &Link{URL: h.url(), Token: "t", Backend: be, MaxInFlight: 2}
 	var sent atomic.Int64
@@ -180,6 +194,63 @@ func TestCanceledLargeResult(t *testing.T) {
 	}
 	if s := fmt.Sprint(got); s != "map[large:200 true large2:499 false other:200 false]" {
 		t.Error(s)
+	}
+}
+
+// A chunk of a stream that the hub cancelled while the chunk waited behind a large result stays on the node too.
+func TestCanceledChunk(t *testing.T) {
+	t.Parallel()
+	var l *Link
+	_, c, _ := slowLink(t, 4<<20, func(x *Link) { l = x })
+	write(t, c, map[string]any{"type": TypeRun, "id": "story", "model": "story", "contentType": "application/json", "bodyB64": "e30=", "stream": true})
+	<-l.Backend.(slowBackend).chunk
+	time.Sleep(50 * time.Millisecond) // the chunk waits now; the large result takes 2 s
+	write(t, c, Cancel{Type: TypeCancel, ID: json.RawMessage(`"story"`)})
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	var got []string
+	for len(got) < 2 {
+		_, b, err := c.Read(ctx)
+		if err != nil {
+			t.Fatalf("after %v: %v", got, err)
+		}
+		var f struct {
+			Type, ID string
+			Status   int
+		}
+		if json.Unmarshal(b, &f) == nil && f.ID != "" {
+			got = append(got, fmt.Sprint(f.Type, " ", f.ID, " ", f.Status))
+		}
+	}
+	if s := fmt.Sprint(got); s != "[result large 200 result story 499]" {
+		t.Error(s)
+	}
+}
+
+// A node on the public URL does not go back to the LAN while a result is still on its way: that would lose it.
+func TestNoReturnToTheLANDuringAResult(t *testing.T) {
+	t.Parallel()
+	var l *Link
+	_, c, _ := slowLink(t, 8<<20, func(x *Link) { l = x })
+	l.mu.Lock()
+	l.LAN = []Endpoint{{URL: "wss://127.0.0.1:1/v1/nodes/connect"}}
+	l.mu.Unlock()
+	if s := l.Status(); s.InFlight != 0 || s.Served != 1 {
+		t.Fatalf("the job should be over and its result on its way: %+v", s)
+	}
+	if _, tried := l.lanBack(context.Background()); tried {
+		t.Error("the node looks for the LAN while its result is on its way")
+	}
+	if r := readJSON(t, c); r["id"] != "large" {
+		t.Fatalf("%v", r["id"])
+	}
+	for end := time.Now().Add(10 * time.Second); !l.Idle(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("still not idle")
+		}
+	}
+	if _, tried := l.lanBack(context.Background()); !tried {
+		t.Error("the node does not look for the LAN afterwards")
 	}
 }
 

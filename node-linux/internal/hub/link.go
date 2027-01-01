@@ -498,7 +498,9 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 		wmu.Lock()
 		defer wmu.Unlock()
 		if f, ok := v.(func() any); ok {
-			v = f() // it may have waited behind a large message: the frame as it should be now
+			if v = f(); v == nil { // it may have waited behind a large message: the frame as it should be now, or none
+				return nil
+			}
 		}
 		b, err := json.Marshal(v)
 		if err != nil {
@@ -709,13 +711,13 @@ func (l *Link) write(ctx context.Context, c *websocket.Conn, b []byte) error {
 	return w.Close()
 }
 
-// lanBack reports whether a LAN endpoint answers while no job runs (switching drops the connection).
-// lanBack reports whether a LAN endpoint answers; tried is false when no check ran (busy, or no endpoints).
+// lanBack reports whether a LAN endpoint answers; tried is false when no check ran: no endpoints, or a job runs or its
+// result is still going out (switching drops the connection).
 func (l *Link) lanBack(ctx context.Context) (back, tried bool) {
 	l.mu.Lock()
-	eps, busy := append([]Endpoint(nil), l.LAN...), l.st.InFlight > 0
+	eps := append([]Endpoint(nil), l.LAN...)
 	l.mu.Unlock()
-	if busy || len(eps) == 0 {
+	if len(eps) == 0 || !l.Idle() {
 		return false, false
 	}
 	for _, e := range eps {
@@ -793,7 +795,17 @@ func (l *Link) dispatch(ctx context.Context, data []byte, send func(any) error) 
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
-					return send(Chunk{Type: TypeChunk, ID: r.ID, Data: c})
+					late := false // cancelled while the chunk waited for its turn: nobody reads it any more
+					err := send(func() any {
+						if late = ctx.Err() != nil; late {
+							return nil
+						}
+						return Chunk{Type: TypeChunk, ID: r.ID, Data: c}
+					})
+					if late {
+						return ctx.Err()
+					}
+					return err
 				}
 			}
 			a := cb.Chat(ctx, r.Model, body, emit)

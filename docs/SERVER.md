@@ -1035,7 +1035,7 @@ are verified against the seed keys whatever this setting says.
 | `trustCFConnectingIP` | `AIGW_TRUST_CF_CONNECTING_IP` | `false` | see *Reverse proxy* |
 | `cloudflarePrefixes` | `AIGW_CLOUDFLARE_PREFIXES` | Cloudflare's ranges | |
 | `maxBodyMB` | `AIGW_MAX_BODY_MB` | 10 | 1–100; JSON bodies (base64 images) count too |
-| `defaultRatePerMinute` | `AIGW_DEFAULT_RATE_PER_MINUTE` | 120 | for keys with `ratePerMinute: 0` |
+| `defaultRatePerMinute` | `AIGW_DEFAULT_RATE_PER_MINUTE` | 120 | for keys with `ratePerMinute: 0` that belong to no account; an account's key has the account's `ratePerMin` |
 | `defaultEmbeddingModel` | `AIGW_DEFAULT_EMBEDDING_MODEL` | first image-embedding model | `/v1/embed` |
 | `seedPath` | `AIGW_SEED_PATH` | embedded | registry seed |
 | `timeouts.readHeaderSec` / `readSec` / `writeSec` / `idleSec` | | 10 / 60 / 95 / 120 | HTTP server; `writeSec` < 100 for Cloudflare (WebSockets and runs have their own limits: a run's time starts after the upload, and the hub still answers up to 2 minutes later when a large body is on its way to a node with a slow link) |

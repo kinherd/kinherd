@@ -30,7 +30,7 @@ trustedProxies: []             # IPs/CIDRs allowed to set X-Forwarded-For / -Pro
 trustCFConnectingIP: false     # honour CF-Connecting-IP when the hop before them is Cloudflare  AIGW_TRUST_CF_CONNECTING_IP
 cloudflarePrefixes: []         # empty = Cloudflare's published ranges (built in)                AIGW_CLOUDFLARE_PREFIXES
 maxBodyMB: 10                  # request body limit, 1..100                                      AIGW_MAX_BODY_MB
-defaultRatePerMinute: 120      # for keys created with ratePerMinute 0                           AIGW_DEFAULT_RATE_PER_MINUTE
+defaultRatePerMinute: 120      # for keys with ratePerMinute 0 that belong to no account         AIGW_DEFAULT_RATE_PER_MINUTE
 defaultEmbeddingModel: ""      # model behind /v1/embed; empty = first image-embedding model     AIGW_DEFAULT_EMBEDDING_MODEL
 seedPath: ""                   # registry seed file; empty = the embedded seed/registry.json     AIGW_SEED_PATH
 timeouts:                      # seconds; keep requestSec < writeSec < 100 (Cloudflare)

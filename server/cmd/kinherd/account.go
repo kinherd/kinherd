@@ -12,7 +12,7 @@ import (
 )
 
 // kinherd export --owner ID [-no-history] > file   the account's aigw-export-v1 file (docs/ACCOUNTS.md)
-// kinherd import FILE                               create the account on this hub; prints its new keys and enrolment link
+// kinherd import [-keep-limits] FILE                create the account on this hub; prints its new keys and enrolment link
 func exportCmd(args []string, stdout, stderr io.Writer) error {
 	fs := flags("export", stderr)
 	client := hubFlags(fs)
@@ -44,6 +44,7 @@ func exportCmd(args []string, stdout, stderr io.Writer) error {
 func importCmd(args []string, stdout, stderr io.Writer) error {
 	fs := flags("import", stderr)
 	client := hubFlags(fs)
+	keep := fs.Bool("keep-limits", false, "keep the account limits of the file (only for a file you trust); default: this hub's limits for a new account")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -78,7 +79,11 @@ func importCmd(args []string, stdout, stderr io.Writer) error {
 		Nodes int      `json:"nodesAwaitingPairing"`
 		Notes []string `json:"notes"`
 	}
-	if err := c.do("POST", "/v1/admin/import", "application/json", bytes.NewReader(body), &out); err != nil {
+	path := "/v1/admin/import"
+	if *keep {
+		path += "?keepLimits=1"
+	}
+	if err := c.do("POST", path, "application/json", bytes.NewReader(body), &out); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "account   %s (owner %d)\n", out.Account.Handle, out.Account.Owner)

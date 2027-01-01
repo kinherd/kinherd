@@ -14,7 +14,7 @@
 //	kinherd pair     [-name NAME] [-ttl 15]                      create a pairing code, print it with a terminal QR
 //	kinherd device   add -adb SERIAL -apk PATH|URL [-name NAME]  fingerprint, install the right flavor, pair, wait online
 //	kinherd export   -owner ID [-no-history] > FILE              an account's aigw-export-v1 file (docs/ACCOUNTS.md)
-//	kinherd import   FILE                                        create the account from a file on this hub
+//	kinherd import   [-keep-limits] FILE                         create the account from a file on this hub
 //	kinherd version                                              the version and commit of this binary
 //
 // Hub commands use -hub (env AIGW_HUB, default http://localhost:8080) and the admin key from -admin-key-file or
@@ -73,7 +73,7 @@ const usage = `usage: kinherd <command> [flags]
   pair     [-name NAME] [-ttl MIN]               create a one-time pairing code and print its QR
   device   add -adb SERIAL -apk PATH|URL [...]   pair an Android device end to end (see docs/PAIRING.md)
   export   -owner ID [-no-history] > FILE        an account's aigw-export-v1 file (keys without secrets, devices, groups, …)
-  import   FILE                                  create the account from a file: new key secrets and a passkey enrolment link
+  import   [-keep-limits] FILE                   create the account from a file: new key secrets and a passkey enrolment link
   version                                        this binary's version and commit
 
 kinherd help <command>, or -h after a command, lists its flags.

@@ -61,3 +61,17 @@ func TestHubErrorText(t *testing.T) {
 		}
 	}
 }
+
+func TestImportKeepLimits(t *testing.T) {
+	var query string
+	useHub(t, func(w http.ResponseWriter, r *http.Request) { query = r.URL.RawQuery; fmt.Fprint(w, "{}") })
+	file := filepath.Join(t.TempDir(), "a.json")
+	if err := os.WriteFile(file, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for want, args := range map[string][]string{"": {"import", file}, "keepLimits=1": {"import", "-keep-limits", file}} {
+		if _, err := aigw(t, args...); err != nil || query != want {
+			t.Errorf("%v: %v, query %q, want %q", args, err, query, want)
+		}
+	}
+}

@@ -31,7 +31,7 @@ func TestHelp(t *testing.T) {
 		"package push":     {"package  push", "-replace"},
 		"recipe match":     {"recipe   match", "-adb"},
 		"device add":       {"device   add", "-apk"},
-		"import":           {"import   FILE", "-hub string"},
+		"import":           {"import   [-keep-limits] FILE", "-keep-limits"},
 	} {
 		words := strings.Fields(cmd)
 		first := ""

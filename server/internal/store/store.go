@@ -24,6 +24,8 @@ type Store struct {
 
 	ledgerMu sync.Mutex // serialises ledger transactions in this process (SQLite has one writer anyway)
 
+	listCache listingCache // ListingsForModel (listings.go)
+
 	// BudgetHook, when set, is called after every reservation of a key (placed, or refused by a budget) so budget
 	// alerts can be checked. It must not block.
 	BudgetHook func(keyID int64)

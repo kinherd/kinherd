@@ -193,7 +193,9 @@ func (s *Store) DeleteAccount(uid int64, confirm, actor, ip string) (User, []int
 			return User{}, nil, fmt.Errorf("delete account: %w", err)
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	err = tx.Commit()
+	s.listCache.drop() // the account's listings are gone
+	if err != nil {
 		return User{}, nil, err
 	}
 	return u, revoked, nil

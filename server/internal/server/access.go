@@ -188,6 +188,9 @@ func (s *Server) buyerOf(ri *reqInfo) buyer {
 // buyer's preference. It fails with model_not_found when the buyer may use none, max_price_exceeded when every
 // visible one costs more than maxPrice.
 func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *apierr.Failure) {
+	if len(cands) == 0 {
+		return nil, apierr.Fail(apierr.ModelNotFound, "%s", noModel(id))
+	}
 	if s.creditsMode() {
 		return s.creditOffers(b, id, cands) // credits_market.go: own, group-shared, then priced from the table
 	}

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Command kinherd (old name: aigw) is the Kinherd hub operator CLI: publisher keys, signing and verifying recipes and model package
+// Command kinherd (old name: aigw) is the Kinherd hub operator CLI, and the proxy that seals an app's requests: publisher keys, signing and verifying recipes and model package
 // manifests, pushing packages and recipes to a hub, pairing codes, and adding an Android device over adb.
 // See docs/RECIPES.md and docs/PAIRING.md.
 //
@@ -15,10 +15,11 @@
 //	kinherd device   add -adb SERIAL -apk PATH|URL [-name NAME]  fingerprint, install the right flavor, pair, wait online
 //	kinherd export   -owner ID [-no-history] > FILE              an account's aigw-export-v1 file (docs/ACCOUNTS.md)
 //	kinherd import   [-keep-limits] FILE                         create the account from a file on this hub
+//	kinherd proxy    -pin NAME=FINGERPRINT…                       an OpenAI API on this computer that seals for a hub (docs/PROXY.md)
 //	kinherd version                                              the version and commit of this binary
 //
 // Hub commands use -hub (env AIGW_HUB, default http://localhost:8080) and the admin key from -admin-key-file or
-// env AIGW_ADMIN_KEY / AIGW_ADMIN_KEY_FILE.
+// env AIGW_ADMIN_KEY / AIGW_ADMIN_KEY_FILE; proxy uses a client key.
 package main
 
 import (
@@ -74,6 +75,8 @@ const usage = `usage: kinherd <command> [flags]
   device   add -adb SERIAL -apk PATH|URL [...]   pair an Android device end to end (see docs/PAIRING.md)
   export   -owner ID [-no-history] > FILE        an account's aigw-export-v1 file (keys without secrets, devices, groups, …)
   import   [-keep-limits] FILE                   create the account from a file: new key secrets and a passkey enrolment link
+  proxy    -pin NAME=FINGERPRINT… [-hub URL] [-key-file FILE] [-port N]
+                                                 an OpenAI API on this computer that seals each request for a hub (docs/PROXY.md)
   version                                        this binary's version and commit
 
 kinherd help <command>, or -h after a command, lists its flags.
@@ -202,6 +205,8 @@ func command(cmd string, rest []string, stdout, stderr io.Writer) error {
 		return exportCmd(rest, stdout, stderr)
 	case "import":
 		return importCmd(rest, stdout, stderr)
+	case "proxy":
+		return proxyCmd(rest, stdout, stderr)
 	case "device":
 		s, r, err := sub()
 		if err != nil {

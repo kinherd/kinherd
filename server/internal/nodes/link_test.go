@@ -121,12 +121,11 @@ func TestCancelWhileWaitingToWriteKeepsLink(t *testing.T) {
 		link := m.WSNodes()[0].t.(*wsSession)
 		waitFor(t, "the large write", func() bool { return len(link.wmu) == 1 })
 		sent := make(chan error, 1)
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-			defer cancel()
-			sent <- link.send(ctx, []byte(`{"type":"x"}`))
-		}()
-		time.Sleep(40 * time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		defer cancel()
+		go func() { sent <- link.send(ctx, []byte(`{"type":"x"}`)) }()
+		<-ctx.Done() // only now does the node read, however late the sender started
+		time.Sleep(30 * time.Millisecond)
 		go func() { n.answer(n.run()); n.run() }()
 		if o := <-b; o.err != nil || o.r.Status != 200 {
 			dead++

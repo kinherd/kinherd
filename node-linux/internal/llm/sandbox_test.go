@@ -843,6 +843,73 @@ func TestSandboxContainsChild(t *testing.T) {
 	}
 }
 
+// nodeMain is the node that TestSandboxEndsWithTheNode kills: it prints llama-server's pid once the model in d is
+// loaded, and waits.
+func nodeMain(d string) {
+	testEnv = []string{"AIGW_SANDBOX_PROBE=1"} // the fake llama-server would end by itself
+	exe, _ := os.Executable()
+	s := New(Config{ID: "ends", Model: filepath.Join(d, "m.gguf"), Binary: exe}, quiet())
+	s.PinFile, s.LoadPoll = filepath.Join(d, "state", PinFileName), 10*time.Millisecond
+	s.SetActive(true)
+	go s.Run(context.Background())
+	for i := 0; i < 3000 && s.Status().State != StateLoaded; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	st := s.Status()
+	fmt.Fprintf(os.Stderr, "%s, sandbox %+v, %s\n", st.State, st.Sandbox, st.Error)
+	fmt.Println(st.EnginePID)
+	time.Sleep(time.Minute)
+}
+
+// A node that is killed leaves no llama-server behind, whatever sandbox it runs in.
+func TestSandboxEndsWithTheNode(t *testing.T) {
+	if sandboxGOOS != "linux" {
+		t.Skip("Linux: macOS has no parent-death signal")
+	}
+	d := tempDir(t)
+	writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	exe, _ := os.Executable()
+	node := exec.Command(exe)
+	node.Env, node.Stderr = append(os.Environ(), "AIGW_TEST_NODE="+d), os.Stderr
+	out, err := node.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := node.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := 0
+	_, err = fmt.Fscan(out, &pid)
+	_ = node.Process.Kill()
+	_ = node.Wait()
+	if err != nil || pid <= 0 {
+		t.Fatalf("llama-server did not start: pid %d, %v", pid, err)
+	}
+	for end := time.Now().Add(12 * time.Second); runsExecutable(pid, exe); time.Sleep(50 * time.Millisecond) { // systemd kills it after 10 s
+		if time.Now().After(end) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatal("llama-server outlived the node")
+		}
+	}
+}
+
+// On Linux llama-server is not in the node's process group: a Ctrl-C in the node's terminal is for the node, which
+// stops it after its last answer. On macOS it is: launchd ends by that group what a dead node leaves.
+func TestSandboxProcessGroup(t *testing.T) {
+	d := tempDir(t)
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	s, cancel := startFake(t, Config{ID: "group", Model: model}, filepath.Join(d, "state", PinFileName))
+	defer cancel()
+	waitState(t, s, StateLoaded)
+	group, err := syscall.Getpgid(s.Status().EnginePID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shared := group == syscall.Getpgrp(); shared != (sandboxGOOS != "linux") {
+		t.Errorf("in the node's process group: %v", shared)
+	}
+}
+
 // End to end with a real llama-server (KINHERD_TEST_LLAMA_SERVER) and a GGUF (KINHERD_TEST_GGUF): it starts in
 // the sandbox, on its unix socket, with the GPU when KINHERD_TEST_GPU=1, passes the mapped-file check and answers
 // a chat through the node's Server.

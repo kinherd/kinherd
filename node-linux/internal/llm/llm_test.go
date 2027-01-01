@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -27,6 +28,9 @@ func TestMain(m *testing.M) {
 	testEnv = []string{"AIGW_FAKE_LLAMA=1"}                                         // the node passes llama-server only its allowlist
 	mappedFiles = func(context.Context, int) ([]mapping, error) { return nil, nil } // the fake maps nothing of llama.cpp's; mapped_unix_test.go runs the real one
 	if len(os.Args) > 1 && os.Args[1] == "llm-exec" {                               // the start helper, as `kinherd-node llm-exec`
+		taken := make(chan bool) // another goroutine takes this thread now, unless the helper holds it
+		go func() { runtime.LockOSThread(); taken <- true; select {} }()
+		<-taken
 		ExecMain(os.Args[2:])
 		return
 	}
@@ -42,6 +46,10 @@ func TestMain(m *testing.M) {
 	// (upg_test.go tests the rule)
 	accounts = func() (*accountDB, error) { return &accountDB{}, nil }
 	privateExe()
+	if d := os.Getenv("AIGW_TEST_NODE"); d != "" {
+		nodeMain(d)
+		return
+	}
 	code := m.Run()
 	if d := os.Getenv("AIGW_TEST_PRIVATE_EXE"); d != "" {
 		os.RemoveAll(d)

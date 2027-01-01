@@ -1,4 +1,4 @@
-# Linux node (node-linux/): vet, race tests and amd64/arm64 cross-builds.
+# Linux node (node-linux/): vet, race tests, the service on a real systemd and amd64/arm64 cross-builds.
 # GitHub registers a workflow only after an event triggers it; path filters include this file.
 name: node-linux
 
@@ -12,6 +12,7 @@ on:
       - server/internal/releases/**
       - server/internal/signing/**
       - server/sealing/**
+      - scripts/service-test.sh
       - .github/actions/setup-go-warm/**
       - .github/workflows/node-linux.yml
   pull_request:
@@ -44,7 +45,7 @@ jobs:
           job: lint
       - run: make vet
       - name: shellcheck the installer and the release scripts
-        run: shellcheck -s sh install/install.sh release/build-tflite.sh && shellcheck test/install-e2e.sh test/e2e.sh && shellcheck -x -s sh test/install-restart.sh
+        run: shellcheck -s sh install/install.sh release/build-tflite.sh && shellcheck test/install-e2e.sh test/e2e.sh && shellcheck -x -s sh test/install-restart.sh && shellcheck ../scripts/service-test.sh
       - name: installer restarts the service after an upgrade
         run: sh test/install-restart.sh
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -79,6 +80,51 @@ jobs:
         run: umask "$UMASK" && go test -race -count=1 ./...
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: matrix.umask == '0022' && steps.go.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go.outputs.key }}
+
+  # A real systemd with a user manager: what a stop, a restart and a crash do to a chat answer and to llama-server.
+  service:
+    strategy:
+      fail-fast: false
+      matrix:
+        include: # the two sandboxes that Linux nodes use: a transient service needs systemd 257
+          - { os: ubuntu-26.04, sandbox: systemd }
+          - { os: ubuntu-24.04, sandbox: bwrap }
+    name: service (${{ matrix.sandbox }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: go
+        uses: ./.github/actions/setup-go-warm
+        with:
+          module: node-linux
+          job: service
+      - name: User manager, and user namespaces for the sandboxes
+        run: |
+          sudo loginctl enable-linger "$USER"
+          dir=/run/user/$(id -u)
+          printf '%s\n' "XDG_RUNTIME_DIR=$dir" "DBUS_SESSION_BUS_ADDRESS=unix:path=$dir/bus" >>"$GITHUB_ENV"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: matrix.sandbox == 'bwrap'
+        run: sudo apt-get update -q && sudo apt-get install -qy bubblewrap
+      - name: The sandbox, as the node starts it
+        run: CGO_ENABLED=0 go test -count=1 -v -run 'Sandbox|Scope' ./internal/llm
+        working-directory: node-linux
+      - name: Stop, restart and crash with a chat answer under way
+        if: success() || failure()
+        run: bash scripts/service-test.sh ${{ matrix.sandbox }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.sandbox == 'systemd' && steps.go.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         with:
           path: |
             ~/.cache/go-build

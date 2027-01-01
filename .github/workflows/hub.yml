@@ -19,11 +19,11 @@ on:
       - app/src/main/java/dev/kinherd/app/sealing/Sealing.java
       - node-linux/internal/sealing/**
       - node-linux/internal/trust/testdata/**
-      - app/src/main/res/values/strings.xml
-      - sdk/python/src/kinherd/sealing.py
       - scripts/race-shard.sh
       - .github/actions/setup-go-warm/**
       - .github/workflows/hub.yml
+      - app/src/main/res/values/strings.xml
+      - sdk/python/src/kinherd/sealing.py
   pull_request:
     paths: *paths
   schedule:

@@ -248,26 +248,14 @@ func (n *Node) fetchRevocations(ctx context.Context) error {
 	if n.Creds == nil || n.Creds.Token == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpBase(n.Creds.WSURL)+"/v1/revocations", nil)
-	if err != nil {
-		return err
+	var b []byte
+	var err error
+	for _, e := range n.hubEndpoints() {
+		if b, err = n.getRevocations(ctx, e); err == nil {
+			break
+		}
 	}
-	req.Header.Set("Authorization", "Bearer "+n.Creds.Token)
-	res, err := hub.HTTPClient(n.Creds.Pin.CertSHA256, 30*time.Second).Do(req)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-	if res.StatusCode == http.StatusNotFound {
-		return nil // a hub from before revocation lists
-	}
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET /v1/revocations: %s", res.Status)
-	}
-	b, err := io.ReadAll(io.LimitReader(res.Body, trust.RevMaxBytes+4096))
-	if err != nil {
+	if err != nil || b == nil {
 		return err
 	}
 	var out struct {
@@ -282,6 +270,29 @@ func (n *Node) fetchRevocations(ctx context.Context) error {
 	}
 	n.takeRevocations(out.List)
 	return nil
+}
+
+// getRevocations asks one address of the hub; nil: a hub from before revocation lists.
+func (n *Node) getRevocations(ctx context.Context, e hub.Endpoint) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpBase(e.URL)+"/v1/revocations", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+n.Creds.Token)
+	res, err := hub.HTTPClient(e.CertSHA256, 30*time.Second).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		return nil, nil
+	}
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GET /v1/revocations: %s", res.Status)
+	}
+	return io.ReadAll(io.LimitReader(res.Body, trust.RevMaxBytes+4096))
 }
 
 // revocationLoop fetches the list every revocationFetchMinutes, and right after each welcome.

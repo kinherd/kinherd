@@ -1,0 +1,429 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package node
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"kinherd.dev/hub/node-linux/internal/config"
+	"kinherd.dev/hub/node-linux/internal/guest"
+	"kinherd.dev/hub/node-linux/internal/hub"
+	"kinherd.dev/hub/node-linux/internal/llm"
+	"kinherd.dev/hub/node-linux/internal/runtime"
+)
+
+// linkHub is a hub's node link: it welcomes every node with a token it knows, and keeps what the node sends.
+type linkHub struct {
+	*httptest.Server
+	t      *testing.T
+	frames chan map[string]any
+	conns  chan *websocket.Conn
+	files  map[string][]byte // packages
+
+	mu    sync.Mutex
+	token string
+	dials []string // the token of each dial
+	gets  []string // other requests
+}
+
+func newLinkHub(t *testing.T, tls bool) *linkHub {
+	h := &linkHub{t: t, token: "sk-node", frames: make(chan map[string]any, 1000), conns: make(chan *websocket.Conn, 10)}
+	f := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		h.mu.Lock()
+		ok := token == h.token
+		if strings.HasSuffix(r.URL.Path, "/connect") {
+			h.dials = append(h.dials, token)
+		} else {
+			h.gets = append(h.gets, r.URL.Path)
+		}
+		h.mu.Unlock()
+		if !ok {
+			http.Error(w, `{"error":{"code":"unauthorized"}}`, 401)
+			return
+		}
+		if !strings.HasSuffix(r.URL.Path, "/connect") {
+			if b := h.files[path.Base(r.URL.Path)]; b != nil {
+				_, _ = w.Write(b)
+				return
+			}
+			http.NotFound(w, r)
+			return
+		}
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		c.SetReadLimit(1 << 20)
+		for first := true; ; first = false {
+			_, b, err := c.Read(r.Context())
+			if err != nil {
+				return
+			}
+			var m map[string]any
+			_ = json.Unmarshal(b, &m)
+			h.frames <- m
+			if first {
+				h.send(c, `{"type":"welcome","hub":"hub","heartbeatSec":30,"node":"box","maxInFlight":1}`)
+				h.conns <- c
+			}
+		}
+	})
+	if tls {
+		h.Server = httptest.NewTLSServer(f)
+	} else {
+		h.Server = httptest.NewServer(f)
+	}
+	t.Cleanup(h.Close)
+	return h
+}
+
+func (h *linkHub) send(c *websocket.Conn, frame string) {
+	if err := c.Write(context.Background(), websocket.MessageText, []byte(frame)); err != nil {
+		h.t.Errorf("hub: %v", err)
+	}
+}
+
+// next is the node's next frame that ok accepts.
+func (h *linkHub) next(what string, ok func(map[string]any) bool) map[string]any {
+	h.t.Helper()
+	late := time.After(10 * time.Second)
+	for {
+		select {
+		case m := <-h.frames:
+			if ok(m) {
+				return m
+			}
+		case <-late:
+			h.t.Fatalf("no %s from the node", what)
+		}
+	}
+}
+
+func noModels(m map[string]any) bool {
+	models, _ := m["models"].([]any)
+	return m["type"] == "heartbeat" && len(models) == 0
+}
+
+// servingNode is twoKeyNode with a policy that always serves, paired with h and its pairing on disk.
+func servingNode(t *testing.T, h *linkHub) *Node {
+	t.Helper()
+	t.Setenv("AIGW_MDNS", "off")
+	t.Setenv("AIGW_SEALING", "off")
+	n, p, creds := twoKeyNode(t)
+	creds.WSURL = "ws" + strings.TrimPrefix(h.URL, "http") + "/v1/nodes/connect"
+	creds.Pin.Link = hub.Origin(creds.WSURL)
+	n.Settings.Policy = guest.Policy{MaxOtherCPUPercent: 1e6, CheckSeconds: 0.5}
+	if err := config.SaveCredentials(p, creds); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// serve runs n until the test ends; the channel gets what Serve returned.
+func serve(t *testing.T, n *Node) (stop func(), ended <-chan error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done, c := make(chan struct{}), make(chan error, 1)
+	go func() {
+		defer close(done)
+		c <- n.Serve(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			t.Error("the node does not stop")
+		}
+	})
+	return cancel, c
+}
+
+func wait(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for range 1000 {
+		if ok() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out: %s", what)
+}
+
+// blockedRun makes runs of a model wait until release is closed; started gets one entry per run.
+func blockedRun(t *testing.T) (started chan struct{}, release chan struct{}) {
+	fakeModels(t)
+	started, release = make(chan struct{}, 10), make(chan struct{})
+	run := runModel
+	runModel = func(m *runtime.Model, ctx context.Context, b []byte) (*runtime.Result, error) {
+		started <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return run(m, ctx, b)
+	}
+	return started, release
+}
+
+func job(id string) string {
+	return `{"type":"run","id":"` + id + `","model":"pkg-c","contentType":"image/jpeg","bodyB64":"` + base64.StdEncoding.EncodeToString([]byte{1}) + `"}`
+}
+
+// A node that is told to stop says so, and ends when its running job has answered.
+func TestStopLetsTheJobFinish(t *testing.T) {
+	h := newLinkHub(t, false)
+	n := servingNode(t, h)
+	started, release := blockedRun(t)
+	stop, ended := serve(t, n)
+	c := <-h.conns
+	h.send(c, job("j1"))
+	<-started
+	stop()
+	h.next("empty model list", noModels)
+	select {
+	case err := <-ended:
+		t.Fatalf("stopped with a running job: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	if m := h.next("result", func(m map[string]any) bool { return m["id"] == "j1" }); m["status"] != 200.0 {
+		t.Errorf("result %v", m)
+	}
+	if err := <-ended; err != nil {
+		t.Error(err)
+	}
+	var st Status
+	b, _ := os.ReadFile(filepath.Join(n.Paths.State, "status.json"))
+	if json.Unmarshal(b, &st) != nil || st.Link.State != hub.StateStopped || st.Link.Served != 1 {
+		t.Errorf("status.json %s", b)
+	}
+}
+
+// Hurry ends the wait; without a job there is none.
+func TestStopInAHurry(t *testing.T) {
+	h := newLinkHub(t, false)
+	n := servingNode(t, h)
+	hurry := make(chan struct{})
+	n.Hurry = hurry
+	started, _ := blockedRun(t)
+	stop, ended := serve(t, n)
+	c := <-h.conns
+	h.send(c, job("j1"))
+	<-started
+	stop()
+	h.next("empty model list", noModels)
+	close(hurry)
+	select {
+	case <-ended:
+	case <-time.After(8 * time.Second):
+		t.Fatal("still waiting for the job")
+	}
+}
+
+// Another pairing on disk ends Serve, so the node starts again with it; the node does not write its old one back.
+func TestNewPairingEndsServe(t *testing.T) {
+	h := newLinkHub(t, false)
+	h.token = "sk-new" // the hub has revoked the old one
+	n := servingNode(t, h)
+	n.WatchPairing = true
+	_, ended := serve(t, n)
+	wait(t, "the refused dial", func() bool { h.mu.Lock(); defer h.mu.Unlock(); return len(h.dials) > 0 })
+	creds := *n.Creds
+	creds.Token = "sk-new"
+	if err := config.SaveCredentials(n.Paths, &creds); err != nil {
+		t.Fatal(err)
+	}
+	n.updateCreds(func(c *config.Credentials) { c.NodeName = "old" }) // a late frame for the old pairing
+	select {
+	case err := <-ended:
+		if !errors.Is(err, ErrRepaired) {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the node goes on with the old pairing")
+	}
+	got, err := config.LoadCredentials(n.Paths)
+	if err != nil || got.Token != "sk-new" || got.NodeName == "old" {
+		t.Fatalf("credentials.json %+v, %v", got, err)
+	}
+	n2, err := New(n.Paths, n.Settings, got, n.Log, "test") // as the process does then
+	if err != nil {
+		t.Fatal(err)
+	}
+	serve(t, n2)
+	<-h.conns
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if last := h.dials[len(h.dials)-1]; last != "sk-new" {
+		t.Errorf("dials %v", h.dials)
+	}
+}
+
+// A reset ends Serve; a file that cannot be read, or one look, does not, and an update trial never looks.
+func TestPairingChange(t *testing.T) {
+	n := servingNode(t, newLinkHub(t, false))
+	file := filepath.Join(n.Paths.Config, "credentials.json")
+	good, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	look := func(want ...error) {
+		t.Helper()
+		for i, w := range want {
+			if got := n.pairingChange(); got != w {
+				t.Fatalf("look %d: %v, want %v", i+1, got, w)
+			}
+		}
+	}
+	write := func(b string) {
+		if err := os.WriteFile(file, []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	look(nil, nil)
+	write("{")
+	look(nil, nil, nil)
+	write(`{"wsUrl":"ws://x"}`) // no token
+	look(nil, nil, nil)
+	write(strings.Replace(string(good), "sk-node", "sk-b", 1))
+	look(nil)
+	write(string(good))
+	look(nil, nil)
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	look(nil, ErrReset)
+
+	h := newLinkHub(t, false)
+	n = servingNode(t, h)
+	stop, ended := serve(t, n) // WatchPairing is off, as in an update trial
+	<-h.conns
+	if err := config.RemoveCredentials(n.Paths); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-ended:
+		t.Fatalf("ended: %v", err)
+	case <-time.After(1500 * time.Millisecond):
+	}
+	stop()
+	if err := <-ended; err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(n.Paths.Config, "credentials.json")); !os.IsNotExist(err) {
+		t.Errorf("the pairing is back: %v", err)
+	}
+}
+
+// A paused node looks at the machine less often, a serving one as often as the policy says.
+func TestSampleEvery(t *testing.T) {
+	for _, x := range []struct {
+		check   time.Duration
+		serving bool
+		want    time.Duration
+	}{{2 * time.Second, true, 2 * time.Second}, {2 * time.Second, false, pausedEvery}, {time.Minute, false, time.Minute}} {
+		if got := sampleEvery(x.check, x.serving); got != x.want {
+			t.Errorf("sampleEvery(%s, %v) = %s", x.check, x.serving, got)
+		}
+	}
+}
+
+// status.json follows the link at once, and is otherwise written every statusEvery.
+func TestStatusFileWrites(t *testing.T) {
+	h := newLinkHub(t, false)
+	n := servingNode(t, h)
+	n.Settings.Policy.CheckSeconds = 60
+	fakeModels(t)
+	serve(t, n)
+	c := <-h.conns
+	read := func() (st Status) {
+		b, _ := os.ReadFile(filepath.Join(n.Paths.State, "status.json"))
+		_ = json.Unmarshal(b, &st)
+		return st
+	}
+	wait(t, "connected in status.json", func() bool { return read().Link.State == hub.StateConnected })
+	if l := read().Link.Limit; l != 1 {
+		t.Errorf("jobs at once: %d, the hub allows 1", l)
+	}
+	at := read().UpdatedAt
+	time.Sleep(lookEvery + time.Second/2)
+	if now := read().UpdatedAt; !now.Equal(at) {
+		t.Errorf("written again after %s without a change", now.Sub(at))
+	}
+	h.send(c, job("j1"))
+	wait(t, "the job in status.json", func() bool { return read().Link.Served == 1 })
+}
+
+// The hub hears at once that a chat model has loaded, not at the next look around.
+func TestLoadedChatModelIsToldAtOnce(t *testing.T) {
+	h := newLinkHub(t, false)
+	up := make(chan struct{})
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-up
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	defer engine.Close()
+	old := servingNode(t, h)
+	old.Settings.LLM = []llm.Config{{ID: "chat", URL: engine.URL}}
+	n, err := New(old.Paths, old.Settings, old.Creds, old.Log, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.Settings.Policy.CheckSeconds = 60
+	serve(t, n)
+	<-h.conns
+	close(up)
+	start := time.Now()
+	h.next("chat model", func(m map[string]any) bool {
+		b, _ := json.Marshal(m["models"])
+		return strings.Contains(string(b), `"chat"`)
+	})
+	if took := time.Since(start); took > lookEvery*3/4 {
+		t.Errorf("after %s", took)
+	}
+}
+
+// On the LAN link, packages and the revocation list come from there too: nothing asks the public address.
+func TestLANServesPackages(t *testing.T) {
+	lan, public := newLinkHub(t, true), newLinkHub(t, false)
+	n := servingNode(t, public)
+	fakeModels(t)
+	on := true
+	n.Settings.AutoApplyRecipes = &on
+	lan.files = testPackage(t, "pkg-c", seedKey(200))
+	pin := sha256.Sum256(lan.Certificate().Raw)
+	n.Creds.LAN = []hub.Endpoint{{URL: "wss" + strings.TrimPrefix(lan.URL, "https") + "/v1/nodes/connect", CertSHA256: hex.EncodeToString(pin[:])}}
+	serve(t, n)
+	c := <-lan.conns
+	recipe, _ := json.Marshal(map[string]any{"type": "recipes", "recipes": []json.RawMessage{signRecipe(t, seedKey(200), goodRecipe)}})
+	lan.send(c, string(recipe))
+	if m := lan.next("recipe status", func(m map[string]any) bool { return m["type"] == "recipeStatus" }); m["status"] != "applied" {
+		t.Errorf("recipe status %v", m)
+	}
+	lan.mu.Lock()
+	defer lan.mu.Unlock()
+	public.mu.Lock()
+	defer public.mu.Unlock()
+	if !slices.Contains(lan.gets, "/v1/revocations") || !slices.Contains(lan.gets, "/v1/packages/pkg-c/1.0/manifest.json") || len(public.dials)+len(public.gets) != 0 {
+		t.Errorf("LAN %v; public %v %v", lan.gets, public.dials, public.gets)
+	}
+}

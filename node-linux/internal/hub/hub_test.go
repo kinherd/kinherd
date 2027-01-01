@@ -325,6 +325,29 @@ func TestDeviceFlow(t *testing.T) {
 	}
 }
 
+// A gateway's answer while the hub restarts does not end the pairing; the request's end still does.
+func TestDeviceFlowSurvivesGatewayErrors(t *testing.T) {
+	var polls atomic.Int32
+	down := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if polls.Add(1) < 3 || !down {
+			http.Error(w, "<html>bad gateway</html>", http.StatusBadGateway)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"nodeToken": "sk-aigw-x", "wsUrl": "ws://hub/v1/nodes/connect"})
+	}))
+	defer srv.Close()
+	p := &Pairer{HTTP: srv.Client(), Hub: srv.URL, Sleep: func(context.Context, time.Duration) error { return nil }}
+	a := &DeviceAuth{DeviceCode: strings.Repeat("d", 64), Interval: 5, ExpiresIn: 900}
+	if r, err := p.PollDevice(context.Background(), a, nil); err != nil || r.NodeToken != "sk-aigw-x" || polls.Load() != 3 {
+		t.Fatalf("after %d polls: %+v, %v", polls.Load(), r, err)
+	}
+	down, a.ExpiresIn = false, 0
+	if _, err := p.PollDevice(context.Background(), a, nil); !errors.Is(err, ErrExpired) {
+		t.Fatalf("a hub that stays down: %v", err)
+	}
+}
+
 func TestSelectPublishers(t *testing.T) {
 	pub, _, _ := ed25519.GenerateKey(nil)
 	good := trust.Key{KeyID: trust.KeyID(pub), PublicKey: base64.StdEncoding.EncodeToString(pub)}

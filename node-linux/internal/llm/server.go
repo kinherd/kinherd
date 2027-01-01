@@ -509,6 +509,9 @@ func (s *Server) external(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-changed:
+			if !s.Active() { // paused: no health check first, a hanging server would hold the pause up
+				return nil
+			}
 		case <-t.C:
 		}
 	}

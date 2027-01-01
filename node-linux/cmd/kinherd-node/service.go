@@ -54,6 +54,22 @@ func launchctl(args ...string) error {
 
 func launchdTarget() string { return fmt.Sprintf("gui/%d", os.Getuid()) }
 
+// restartCommand restarts the node's service by hand.
+func restartCommand() string {
+	if goruntime.GOOS == "darwin" {
+		return "launchctl kickstart -k " + launchdTarget() + "/" + dist.LaunchdLabel
+	}
+	return "systemctl --user restart " + config.ServiceName
+}
+
+// restartService restarts the node's service as it is installed.
+func restartService() error {
+	args := strings.Fields(restartCommand())
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
 // serviceKind names the service manager for messages.
 func serviceKind() string {
 	if goruntime.GOOS == "darwin" {

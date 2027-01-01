@@ -72,7 +72,8 @@ Set up a node in three commands:  kinherd-node pair [HUB]  ·  kinherd-node inst
   status           show pairing, policy (serving / paused and why), models, jobs
   uninstall        stop and remove the service and all of the node's files
   reset            forget the pairing (token and hub pin) on this machine
-  update           install the hub's newer version now (--check: only look)
+  update           install the hub's newer version now (--check: only look; --rollback: back to the version before;
+                   --unblock: allow versions again that failed here)
   gates            run the six chat recipe gates against an OpenAI-compatible endpoint, print the proof record
   pin              show the chat models' pinned file digests (pin --reset [ID]: pin the files as they are now)
   verify-sums      check a release's SHA256SUMS.sig with this node's publisher keys (install.sh uses it)
@@ -401,8 +402,20 @@ func cmdPair(args []string) error {
 	if len(missing) > 0 {
 		fmt.Printf("The hub did not offer publisher key(s) %s.\n", strings.Join(missing, ", "))
 	}
+	if st, ok := runningNode(p); ok {
+		fmt.Println(restartNote(st, "restarts with the new pairing"))
+	}
 	fmt.Println("Next: kinherd-node install   (the service; or: kinherd-node run)   then   kinherd-node up   (chat models, wait until online)")
 	return nil
+}
+
+// restartNote says what a node that is already running does after `pair` or `reset`: by itself (node.WatchPairing), or
+// only after a restart when it is another version, which may not look at the pairing.
+func restartNote(st node.Status, does string) string {
+	if st.Version != Version {
+		return fmt.Sprintf("The running node (pid %d) is version %s: restart it now (the service: %s).", st.PID, st.Version, restartCommand())
+	}
+	return fmt.Sprintf("The running node (pid %d) finishes its jobs and %s, within half a minute when it has none.", st.PID, does)
 }
 
 // pairAgain is the command that pairs anew with the hub of c: at the public address when the node found the hub on the
@@ -593,12 +606,16 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return err
 	}
+	exe, err := nodeBinary()
+	if err != nil {
+		return err
+	}
 	n.Probe, n.Facts = &pr, probe.DeviceFacts(pr, []string{"cpu"})
 	n.Facts.DiskReadMBps = modelDiskMBps(s.LLM)
 	var up *update.Updater
 	if *trial == 0 {
 		var why string
-		if up, why = newUpdater(p, s, creds, log); up == nil {
+		if up, why = newUpdater(goruntime.GOOS, p, s, creds, log); up == nil {
 			log.Info("self-update off", "reason", why)
 		} else if rolled, err := up.Started(); err != nil {
 			log.Error("update bookkeeping failed", "err", err)
@@ -608,8 +625,9 @@ func cmdRun(args []string) error {
 		}
 	}
 	n.LoadInstalled()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
+	n.Hurry = stopSignals(stop)
 	if cached == nil && s.BenchBudgetSec > 0 {
 		go func() { // benchmark once the machine is idle (it is CPU-heavy); used from the next hello on
 			for ctx.Err() == nil && !n.Serving() {
@@ -664,7 +682,18 @@ func cmdRun(args []string) error {
 				stopNode()
 			})
 	}
+	n.WatchPairing = true
 	err = n.Serve(nodeCtx)
+	switch {
+	case ctx.Err() != nil: // told to stop meanwhile
+		if errors.Is(err, node.ErrRepaired) || errors.Is(err, node.ErrReset) {
+			return nil
+		}
+	case errors.Is(err, node.ErrRepaired):
+		reexec(exe, log)
+	case errors.Is(err, node.ErrReset): // no error: the service manager restarts only after one
+		return nil
+	}
 	select {
 	case r := <-readyc:
 		if ctx.Err() == nil {
@@ -673,6 +702,33 @@ func cmdRun(args []string) error {
 	default:
 	}
 	return err
+}
+
+// stopSignals calls stop at the first SIGTERM or interrupt and returns a channel that closes when the node must not
+// wait for its running jobs any longer: stopGrace after that, or at the second signal.
+func stopSignals(stop func()) <-chan struct{} {
+	sig := make(chan os.Signal, 2)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	hurry := make(chan struct{})
+	go func() {
+		<-sig
+		stop()
+		select {
+		case <-sig:
+		case <-time.After(stopGrace()):
+		}
+		close(hurry)
+	}()
+	return hurry
+}
+
+// stopGrace is how long running jobs may take after a SIGTERM: short enough that the node then still stops its
+// llama-servers before the service manager kills it (launchd after 5 s, systemd after 90 s).
+func stopGrace() time.Duration {
+	if goruntime.GOOS == "darwin" {
+		return 3 * time.Second
+	}
+	return 20 * time.Second
 }
 
 // loadCachedBench returns the cached benchmarks when they are from this hardware and under 7 days old.
@@ -746,8 +802,16 @@ func cmdStatus(args []string) error {
 		fmt.Printf("Sealing:  device key %s%s (compare with the hub's Nodes page before trusting this node)\n", sealing.Short(fp), state)
 	}
 	if serr == nil {
-		printUpdateStatus(os.Stdout, p, set)
-		if w := slotsWarning(set); w != "" {
+		off := ""
+		if creds != nil {
+			_, off = newUpdater(goruntime.GOOS, p, set, creds, slog.New(slog.DiscardHandler))
+		}
+		printUpdateStatus(os.Stdout, p, set, off)
+		inForce := 0
+		if running {
+			inForce = st.Link.Limit
+		}
+		if w := slotsWarning(set, inForce); w != "" {
 			fmt.Println(w)
 		}
 	}
@@ -858,8 +922,8 @@ func cmdStatus(args []string) error {
 }
 
 // slotsWarning says when the chat models have more slots than the node runs jobs at once, "" when they do not. The hub
-// has the same limit on its side (nodes.maxInFlight); the lower one counts.
-func slotsWarning(s config.Settings) string {
+// has the same limit on its side (nodes.maxInFlight); the lower one counts: inForce, when the node runs (0: unknown).
+func slotsWarning(s config.Settings, inForce int) string {
 	slots := 0
 	for _, c := range s.LLM {
 		slots += max(c.Parallel, 1)
@@ -867,6 +931,9 @@ func slotsWarning(s config.Settings) string {
 	limit := s.MaxInFlight
 	if limit <= 0 {
 		limit = config.Defaults().MaxInFlight
+	}
+	if inForce > 0 {
+		limit = inForce
 	}
 	if slots <= limit {
 		return ""
@@ -986,8 +1053,10 @@ func cmdUninstall(args []string) error {
 	var st node.Status
 	if b, err := os.ReadFile(filepath.Join(p.State, "status.json")); err == nil && json.Unmarshal(b, &st) == nil && st.PID != os.Getpid() && processAlive(st.PID) {
 		if nodeRun.MatchString(commandLine(st.PID)) {
-			_ = syscall.Kill(st.PID, syscall.SIGTERM)
-			for i := 0; i < 50 && processAlive(st.PID); i++ {
+			for i := 0; i < 100 && processAlive(st.PID); i++ {
+				if i%50 == 0 { // the second one ends its wait for running jobs (stopSignals)
+					_ = syscall.Kill(st.PID, syscall.SIGTERM)
+				}
 				time.Sleep(100 * time.Millisecond)
 			}
 		}
@@ -1041,10 +1110,12 @@ func cmdReset(args []string) error {
 	fs := flag.NewFlagSet("reset", flag.ExitOnError)
 	fs.Parse(args)
 	p := paths()
-	path := filepath.Join(p.Config, "credentials.json")
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := config.RemoveCredentials(p); err != nil {
 		return err
 	}
 	fmt.Println("Pairing forgotten (token and hub pin removed). Installed models are kept. Pair again with `kinherd-node pair`.")
+	if st, ok := runningNode(p); ok {
+		fmt.Println(restartNote(st, "stops"))
+	}
 	return nil
 }

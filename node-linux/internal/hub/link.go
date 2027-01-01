@@ -78,6 +78,7 @@ type LinkStatus struct {
 	Failed    int64     `json:"failed"`
 	Busy      int64     `json:"refusedBusy"`
 	InFlight  int       `json:"inFlight"`
+	Limit     int       `json:"maxInFlight,omitempty"` // jobs at once: the lower of the node's limit and the hub's
 	LastError string    `json:"lastError,omitempty"`
 	Sealing   string    `json:"sealing,omitempty"` // "pending proof", "active" or "refused: …" (docs/E2E.md §2)
 	Since     time.Time `json:"since"`
@@ -133,7 +134,8 @@ type Link struct {
 	failbackLAN  string
 	st           LinkStatus
 	hubLimit     int
-	sealAlias    string // the welcome's sealAlias (FeatureSealAlias), guarded by mu
+	endpoint     Endpoint // where the last welcome came from
+	sealAlias    string   // the welcome's sealAlias (FeatureSealAlias), guarded by mu
 	nudge        chan struct{}
 	runs         map[string]context.CancelFunc // jobs in flight by id, for cancel frames
 }
@@ -146,7 +148,30 @@ func (l *Link) Status() LinkStatus {
 	if s.URL == "" {
 		s.URL = l.URL
 	}
+	s.Limit = l.limitLocked()
 	return s
+}
+
+// limitLocked is how many jobs run at once.
+func (l *Link) limitLocked() int {
+	if l.hubLimit > 0 {
+		return min(l.MaxInFlight, l.hubLimit)
+	}
+	return l.MaxInFlight
+}
+
+// Endpoint is the hub's address the link is on; false while it is not connected.
+func (l *Link) Endpoint() (Endpoint, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.endpoint, l.st.State == StateConnected
+}
+
+// Idle reports whether no job runs and every result was sent.
+func (l *Link) Idle() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.st.InFlight == 0 && len(l.runs) == 0
 }
 
 func (l *Link) set(f func(s *LinkStatus)) {
@@ -229,10 +254,10 @@ func (l *Link) Run(ctx context.Context) {
 	if l.FailbackEvery <= 0 {
 		l.FailbackEvery = 2 * time.Minute
 	}
+	l.mu.Lock()
 	if l.MaxInFlight <= 0 {
 		l.MaxInFlight = 2
 	}
-	l.mu.Lock()
 	l.LAN = CleanLAN(l.LAN)
 	l.mu.Unlock()
 	attempts := 0
@@ -432,7 +457,7 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 	w.HeartbeatSec = max(5, min(300, w.HeartbeatSec))
 	nudge := make(chan struct{}, 1)
 	l.mu.Lock()
-	l.hubLimit = w.MaxInFlight
+	l.hubLimit, l.endpoint = w.MaxInFlight, ep
 	l.sealAlias = w.SealAlias
 	l.nudge = nudge
 	l.st.State, l.st.HubName, l.st.NodeName, l.st.Pending, l.st.LastError, l.st.Since = StateConnected, w.Hub, w.Node, w.Pending, "", time.Now()
@@ -588,11 +613,7 @@ func (l *Link) dispatch(ctx context.Context, data []byte, send func(any) error) 
 		return
 	}
 	l.mu.Lock()
-	limit := l.MaxInFlight
-	if l.hubLimit > 0 {
-		limit = min(limit, l.hubLimit)
-	}
-	if l.st.InFlight >= limit {
+	if l.st.InFlight >= l.limitLocked() {
 		l.st.Busy++
 		n := l.st.InFlight
 		l.mu.Unlock()

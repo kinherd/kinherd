@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -16,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,11 +29,16 @@ import (
 	"kinherd.dev/hub/node-linux/internal/update"
 )
 
-// newUpdater is the node's updater, or nil (with the reason) when this install cannot update itself.
-func newUpdater(p config.Paths, s config.Settings, creds *config.Credentials, log *slog.Logger) (*update.Updater, string) {
+// newUpdater is the node's updater on goos, or nil (with the reason) when this install cannot update itself.
+func newUpdater(goos string, p config.Paths, s config.Settings, creds *config.Credentials, log *slog.Logger) (*update.Updater, string) {
 	if creds == nil {
 		return nil, "not paired"
 	}
+	if goos != "linux" {
+		return nil, "releases have no node for " + goos + ": build the new version from source"
+	}
+	own := *creds // the running node changes its copy
+	creds = &own
 	exe, err := os.Executable()
 	if err == nil {
 		exe, err = filepath.EvalSymlinks(exe)
@@ -48,7 +55,7 @@ func newUpdater(p config.Paths, s config.Settings, creds *config.Credentials, lo
 			lib = l
 		}
 	}
-	return &update.Updater{StateDir: p.State, Exe: exe, Lib: lib, Version: Version, Channel: s.Channel(), Platform: "linux-" + goruntime.GOARCH, Log: log,
+	return &update.Updater{StateDir: p.State, Exe: exe, Lib: lib, Version: Version, Channel: s.Channel(), Platform: goos + "-" + goruntime.GOARCH, Log: log,
 		Keys: func() *trust.Keyring {
 			k, err := trust.NewKeyring(node.LoadTrust(p, creds, log).Keys)
 			if err != nil {
@@ -157,6 +164,8 @@ func modelsLoaded(n *node.Node) bool {
 func cmdUpdate(args []string) error {
 	fs := flag.NewFlagSet("update", flag.ExitOnError)
 	check := fs.Bool("check", false, "only check whether the hub offers a newer version")
+	back := fs.Bool("rollback", false, "go back to the version before the last update; the newer one is not installed again")
+	unblock := fs.Bool("unblock", false, "allow the versions again that failed or were rolled back here, then update")
 	fs.Parse(args)
 	p := paths()
 	s, err := config.LoadSettings(p)
@@ -168,9 +177,23 @@ func cmdUpdate(args []string) error {
 		return err
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	up, why := newUpdater(p, s, creds, log)
+	up, why := newUpdater(goruntime.GOOS, p, s, creds, log)
 	if up == nil {
 		return errors.New("updates unavailable: " + why)
+	}
+	if *back {
+		var restart func() error
+		if serviceState() == "active" {
+			restart = restartService
+		}
+		return rollback(os.Stdout, up, restart)
+	}
+	if *unblock {
+		versions, err := up.Unblock()
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Allowed again: %s\n", cmp.Or(strings.Join(versions, ", "), "no version was blocked"))
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -213,7 +236,24 @@ func cmdUpdate(args []string) error {
 	if err := up.Install(staged); err != nil {
 		return err
 	}
-	fmt.Printf("Updated to %s (the previous binary is kept as %s.prev). Restart the service: systemctl --user restart %s\n", c.Manifest.Version, up.Exe, config.ServiceName)
+	fmt.Printf("Updated to %s (the previous binary is kept as %s.prev). Restart the service: %s\n", c.Manifest.Version, up.Exe, restartCommand())
+	return nil
+}
+
+// rollback puts the version before the last update back; restart restarts the service (nil: it does not run).
+func rollback(w io.Writer, up *update.Updater, restart func() error) error {
+	in := update.LoadState(up.StateDir).Installed
+	if in == nil {
+		return errors.New("nothing to go back to: no update was installed since the last rollback")
+	}
+	if err := up.Rollback("by hand"); err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "Back to %s; %s is not installed again (`kinherd-node update --unblock` allows it).\n", in.Previous, in.Version)
+	if restart != nil {
+		return restart()
+	}
+	fmt.Fprintf(w, "A node that is running keeps the newer version until you restart it (the service: %s).\n", restartCommand())
 	return nil
 }
 
@@ -226,7 +266,12 @@ func runningNode(p config.Paths) (node.Status, bool) {
 	return st, st.PID != os.Getpid() && st.Link.State != hub.StateStopped && time.Since(st.UpdatedAt) < 30*time.Second && processAlive(st.PID)
 }
 
-func printUpdateStatus(w io.Writer, p config.Paths, s config.Settings) {
+// printUpdateStatus prints the update lines of `status`; off says why this install cannot update itself ("": it can).
+func printUpdateStatus(w io.Writer, p config.Paths, s config.Settings, off string) {
+	if off != "" {
+		fmt.Fprintf(w, "Updates:  off: %s\n", off)
+		return
+	}
 	st := update.LoadState(p.State)
 	auto := "on"
 	if !s.AutoUpdateOn() {
@@ -239,5 +284,10 @@ func printUpdateStatus(w io.Writer, p config.Paths, s config.Settings) {
 	fmt.Fprintln(w, line)
 	if st.LastResult != "" {
 		fmt.Fprintf(w, "          %s\n", st.LastResult)
+	}
+	for _, v := range st.Blocked() {
+		if !strings.Contains(st.LastResult, v) {
+			fmt.Fprintf(w, "          not installed again: %s (%s); `kinherd-node update --unblock` allows it\n", v, st.Bad[v])
+		}
 	}
 }

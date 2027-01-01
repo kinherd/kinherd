@@ -12,15 +12,18 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
+	"kinherd.dev/hub/node-linux/internal/config"
 	"kinherd.dev/hub/node-linux/internal/hub"
 	"kinherd.dev/hub/node-linux/internal/trust"
 )
@@ -133,16 +136,9 @@ func LoadState(stateDir string) State {
 
 func (u *Updater) load() State { return LoadState(u.StateDir) }
 
+// save writes update.json; it reaches the disk before the rename, so a power cut never loses what was marked bad.
 func (u *Updater) save(s State) error {
-	if err := os.MkdirAll(u.StateDir, 0o700); err != nil {
-		return err
-	}
-	b, _ := json.MarshalIndent(s, "", "  ")
-	tmp := u.statePath() + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, u.statePath())
+	return config.WriteJSON(u.statePath(), s)
 }
 
 // Candidate is a verified newer release for this node.
@@ -199,7 +195,7 @@ func (u *Updater) check(ctx context.Context, st State) (*Candidate, error) {
 			return nil, ErrUpToDate
 		}
 		if why, bad := st.Bad[m.Version]; bad {
-			return nil, fmt.Errorf("%s was rolled back here before (%s); waiting for a newer release", m.Version, why)
+			return nil, fmt.Errorf("%s was rolled back here before (%s); waiting for a newer release (`kinherd-node update --unblock` allows it again)", m.Version, why)
 		}
 		node, ok := m.Find("node", u.Platform)
 		if !ok {
@@ -277,6 +273,9 @@ func (u *Updater) Prepare(ctx context.Context, c *Candidate) (*Staged, error) {
 	vctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(vctx, s.Bin, "version").Output()
+	if errors.Is(err, syscall.ENOEXEC) {
+		return nil, fmt.Errorf("%w: the new binary is for another system than %s: not installed", ErrBroken, u.Platform)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: the new binary does not start here (%v): not installed", ErrBroken, err)
 	}
@@ -545,6 +544,22 @@ func (u *Updater) Rollback(why string) error {
 	st.Installed = nil
 	st.LastResult = "rolled back " + in.Version + " to " + in.Previous + ": " + why
 	return u.save(st)
+}
+
+// Blocked are the versions that failed or were rolled back here, sorted.
+func (s State) Blocked() []string { return slices.Sorted(maps.Keys(s.Bad)) }
+
+// Unblock forgets which versions failed or were rolled back here, so the next check offers them again. It returns
+// those versions.
+func (u *Updater) Unblock() ([]string, error) {
+	st := u.load()
+	versions := st.Blocked()
+	if len(versions) == 0 {
+		return nil, nil
+	}
+	st.Bad = nil
+	st.LastResult = "allowed again: " + strings.Join(versions, ", ")
+	return versions, u.save(st)
 }
 
 // Started is called when a node starts: it counts the starts of a freshly installed version that has not yet

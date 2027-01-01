@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -37,6 +38,12 @@ const MaxBody = 10 << 20
 
 // statsWindow: benchmark percentiles use the last 64 runner times.
 const statsWindow = 64
+
+// loadModel and runModel are the inference runtime; tests replace them.
+var (
+	loadModel = runtime.LoadModel
+	runModel  = (*runtime.Model).Run
+)
 
 // slot is one model package on this node.
 type slot struct {
@@ -78,10 +85,14 @@ type Node struct {
 	decision   guest.Decision
 	nodeName   string
 	recipeMsg  string
-	pendingRc  []byte // a recipe waiting until the node may work (serving)
-	recipeSend func(any) error
+	pendingRc  []byte            // a recipe waiting until the node may work (serving)
+	recipeAt   time.Time         // pendingRc waits at least until then (its last try failed)
+	recipeSend func(any) error   // the newest link's
+	applying   string            // digest of the recipe that is being applied
+	noted      map[string]bool   // recipes the log and the hub heard about once (noteRecipe)
 	quarFailed map[string]string // package dirs whose quarantine move failed: never loaded
 
+	applyMu     sync.Mutex // one recipe at a time; taken before enforceMu
 	enforceMu   sync.Mutex // serialises recipe installs with trust enforcement (quarantine.go)
 	trustStamp  string     // trust.json size and mtime last applied (reloadTrust)
 	trustSerial int64      // the trust update serial the keyring holds
@@ -91,7 +102,17 @@ type Node struct {
 	rev      revState      // the signed revocation list (revocation.go)
 	welcomed chan struct{} // a welcome arrived: fetch the revocation list
 
+	goos string          // runtime.GOOS; tests set it
+	work context.Context // ends when Serve stops for good, after the running jobs
+
+	// WatchPairing makes Serve end with ErrRepaired or ErrReset when credentials.json becomes another pairing's or
+	// goes away. Hurry, when it closes, ends the wait for running jobs of a node that stops.
+	WatchPairing bool
+	Hurry        <-chan struct{}
+	pairingSeen  error // what the last look at credentials.json said (pairingChange)
+
 	serving   atomic.Bool
+	stopping  atomic.Bool // Serve lets the running jobs end: no models for the hub any more
 	usedMemMB atomic.Int64
 	started   time.Time
 	prioIssue []string
@@ -105,7 +126,8 @@ func New(paths config.Paths, s config.Settings, creds *config.Credentials, log *
 		return nil, fmt.Errorf("trusted publishers: %w", err)
 	}
 	n := &Node{Paths: paths, Settings: s, Creds: creds, Keys: keys, Log: log, Version: version, slots: map[string]*slot{},
-		rejected: map[string]string{}, quarFailed: map[string]string{}, started: time.Now()}
+		rejected: map[string]string{}, quarFailed: map[string]string{}, noted: map[string]bool{}, started: time.Now(),
+		goos: goruntime.GOOS, work: context.Background()}
 	n.trustStamp, n.trustSerial = trustStamp(paths), ts.Serial
 	n.welcomed = make(chan struct{}, 1)
 	n.loadRevocations()
@@ -187,7 +209,7 @@ func (n *Node) install(p *pkg.Package, o runtime.LoadOptions) {
 	case avail > 0 && avail < need+256:
 		s.state, s.err = "unloaded", fmt.Sprintf("only %d MB of RAM available, the model needs %d MB plus 256 MB headroom", avail, need)
 	default:
-		m, err := runtime.LoadModel(p, o)
+		m, err := loadModel(p, o)
 		if err != nil {
 			s.state, s.err = "error", err.Error()
 		} else {
@@ -208,9 +230,9 @@ func (n *Node) install(p *pkg.Package, o runtime.LoadOptions) {
 
 // ---- hub.Backend ----
 
-// Models are the loaded models, or none while paused (so the hub routes elsewhere).
+// Models are the loaded models, or none while paused or stopping (so the hub routes elsewhere).
 func (n *Node) Models() []hub.Model {
-	if !n.serving.Load() {
+	if !n.serving.Load() || n.stopping.Load() {
 		return []hub.Model{}
 	}
 	n.mu.Lock()
@@ -403,10 +425,13 @@ func (n *Node) Run(ctx context.Context, model, contentType string, body []byte) 
 		return apiErr(503, "unavailable", "model "+model+" was unloaded", 30)
 	}
 	queueMs := float64(time.Since(queued).Microseconds()) / 1000
-	res, err := s.model.Run(tctx, body)
+	res, err := runModel(s.model, tctx, body)
 	if err != nil {
 		if errors.Is(err, runtime.ErrDecode) {
 			return apiErr(415, "unsupported_media_type", err.Error(), 0)
+		}
+		if errors.Is(err, runtime.ErrTooLarge) {
+			return apiErr(413, "payload_too_large", err.Error(), 0)
 		}
 		if tctx.Err() != nil {
 			return apiErr(504, "timeout", "request timed out", 0)
@@ -501,18 +526,56 @@ func (n *Node) Welcomed(w hub.Welcome) {
 	case n.welcomed <- struct{}{}:
 	default:
 	}
-	if n.Creds.Pending != w.Pending || (w.Node != "" && n.Creds.NodeName != w.Node) {
-		n.Creds.Pending, n.Creds.NodeName = w.Pending, w.Node
-		_ = config.SaveCredentials(n.Paths, n.Creds)
+	n.mu.Lock()
+	changed := n.Creds.Pending != w.Pending || (w.Node != "" && n.Creds.NodeName != w.Node)
+	n.mu.Unlock()
+	if changed {
+		n.updateCreds(func(c *config.Credentials) { c.Pending, c.NodeName = w.Pending, w.Node })
 	}
+}
+
+// updateCreds changes what the hub tells about this pairing (never the token, the pin or the keys), here and in
+// credentials.json.
+func (n *Node) updateCreds(f func(*config.Credentials)) {
+	n.mu.Lock()
+	f(n.Creds)
+	n.mu.Unlock()
+	if err := config.UpdateCredentials(n.Paths, n.Creds.Token, f); err != nil {
+		n.Log.Warn("cannot update credentials.json", "err", err)
+	}
+}
+
+// ErrRepaired and ErrReset end Serve (WatchPairing): this machine was paired again, or its pairing was forgotten.
+var (
+	ErrRepaired = errors.New("this machine was paired again")
+	ErrReset    = errors.New("the pairing was forgotten on this machine")
+)
+
+// pairingChange looks at credentials.json. A change counts once two looks in a row see it (`pair` writes more files
+// right after this one); a file that cannot be read is no change.
+func (n *Node) pairingChange() error {
+	c, err := config.LoadCredentials(n.Paths)
+	var now error
+	switch {
+	case err != nil:
+	case c == nil:
+		now = ErrReset
+	case c.Token != "" && c.Token != n.Creds.Token:
+		now = ErrRepaired
+	}
+	last := n.pairingSeen
+	n.pairingSeen = now
+	if now != last {
+		return nil
+	}
+	return now
 }
 
 // Frame handles recipes and approval.
 func (n *Node) Frame(typ string, data []byte, send func(any) error) {
 	switch typ {
 	case hub.TypeApproval:
-		n.Creds.Pending = false
-		_ = config.SaveCredentials(n.Paths, n.Creds)
+		n.updateCreds(func(c *config.Credentials) { c.Pending = false })
 	case hub.TypeRecipes:
 		n.onRecipes(data, send)
 	case hub.TypeTrust:
@@ -543,7 +606,7 @@ func (n *Node) SetDecision(d guest.Decision) {
 			n.link.Nudge()
 		}
 		if d.Serving {
-			go n.applyPendingRecipe()
+			n.startRecipe()
 		}
 	}
 }
@@ -567,7 +630,7 @@ type ModelStatus struct {
 	SignedBy string  `json:"signedBy,omitempty"`
 }
 
-// Status is state/status.json, written every few seconds by `run` and read by `status`.
+// Status is state/status.json, written by `run` on a change and every statusEvery, and read by `status` and `up`.
 type Status struct {
 	PID       int               `json:"pid"`
 	Version   string            `json:"version"`
@@ -652,10 +715,7 @@ func (n *Node) Serve(ctx context.Context) error {
 		n.link.Discover = discover.Endpoints(discover.MDNS, 2*time.Second)
 	}
 	n.link.OnLAN = func(eps []hub.Endpoint) { // kept so the next start reaches the hub on the LAN without the internet
-		n.Creds.LAN = eps
-		if err := config.SaveCredentials(n.Paths, n.Creds); err != nil {
-			n.Log.Warn("saving the hub's LAN endpoints failed", "err", err)
-		}
+		n.updateCreds(func(c *config.Credentials) { c.LAN = eps })
 	}
 	jobDone := make(chan struct{}, 1) // a job finished: write status.json now, so `status` shows the counters
 	n.link.OnJob = func() {
@@ -685,53 +745,155 @@ func (n *Node) Serve(ctx context.Context) error {
 	sampler.Helpers = n.llmPIDs
 	g := guest.NewGuard(n.Settings.Policy, time.Now())
 	every := time.Duration(max(0.5, n.Settings.Policy.CheckSeconds) * float64(time.Second))
-	d, _ := g.Update(time.Now(), sampler.Sample(time.Now()))
+	work, stopWork := context.WithCancel(context.WithoutCancel(ctx)) // goes on after ctx until the jobs are done
+	defer stopWork()
+	n.work = work
+	sampled := time.Now()
+	d, _ := g.Update(sampled, sampler.Sample(sampled))
 	n.SetDecision(d)
 
 	var wg sync.WaitGroup
 	for _, l := range n.llms {
 		wg.Add(1)
-		go func() { defer wg.Done(); l.Run(ctx) }()
+		go func() { defer wg.Done(); l.Run(work) }()
 	}
 	wg.Add(1)
-	go func() { defer wg.Done(); n.link.Run(ctx) }()
+	go func() { defer wg.Done(); n.link.Run(work) }()
 	wg.Add(1)
-	go func() { defer wg.Done(); n.revocationLoop(ctx, n.welcomed) }() // revocation.go
-	ready := n.llmReady()
+	go func() { defer wg.Done(); n.revocationLoop(work, n.welcomed) }() // revocation.go
 	statusPath := filepath.Join(n.Paths.State, "status.json")
-	tick := time.NewTicker(every)
+	look := min(every, lookEvery)
+	tick := time.NewTicker(look)
 	defer tick.Stop()
-	_ = config.WriteJSON(statusPath, n.Status())
-	lastWrite := time.Now()
+	loading := time.NewTicker(loadingEvery)
+	defer loading.Stop()
+	ready, said, written := n.llmReady(), "", time.Time{}
+	write := func(st Status) {
+		if err := config.WriteSnapshot(statusPath, st); err != nil {
+			n.Log.Warn("cannot write status", "err", err)
+		}
+		written = time.Now()
+	}
+	stop := ctx.Done()
+	var result error
+	var idle <-chan struct{} // closed when a stopping node may end
 	for {
+		var load <-chan time.Time
+		if n.llmLoading() { // asked before llmReady: one that loads in between is seen at the next look
+			load = loading.C
+		}
+		if r := n.llmReady(); r != ready { // a chat model finished loading or went away: tell the hub now
+			ready = r
+			n.link.Nudge()
+		}
+		if s := n.summary(); s != said || time.Since(written) >= statusEvery {
+			said = s
+			write(n.Status())
+		}
 		select {
-		case <-ctx.Done():
+		case <-stop:
+			stop, idle = nil, n.finishJobs()
+		case <-idle:
+			stopWork()
 			wg.Wait()
 			st := n.Status()
 			st.Link.State = hub.StateStopped
-			_ = config.WriteJSON(statusPath, st)
-			return nil
+			write(st)
+			return result
 		case <-jobDone:
-			if err := config.WriteJSON(statusPath, n.Status()); err != nil {
-				n.Log.Warn("cannot write status", "err", err)
-			}
-			lastWrite = time.Now()
+			written = time.Time{}
+		case <-load:
 		case now := <-tick.C:
-			d, changed := g.Update(now, sampler.Sample(now))
-			n.SetDecision(d)
-			if r := n.llmReady(); r != ready { // a chat model finished loading or went away: tell the hub now
-				ready, changed = r, true
-				n.link.Nudge()
+			if now.Sub(sampled) >= sampleEvery(every, n.serving.Load())-look/2 {
+				sampled = now
+				d, _ := g.Update(now, sampler.Sample(now))
+				n.SetDecision(d)
 			}
 			n.reloadTrust() // trust.json edited while running
-			if changed || now.Sub(lastWrite) >= 5*time.Second {
-				if err := config.WriteJSON(statusPath, n.Status()); err != nil {
-					n.Log.Warn("cannot write status", "err", err)
+			n.startRecipe() // one that waits for its next try
+			if stop != nil && n.WatchPairing {
+				if result = n.pairingChange(); result != nil {
+					n.Log.Info("stopping: " + result.Error())
+					stop, idle = nil, n.finishJobs()
 				}
-				lastWrite = now
 			}
 		}
 	}
+}
+
+const (
+	// statusEvery is how often status.json is written when nothing changes; its readers take up to 30 s as alive.
+	statusEvery = 15 * time.Second
+	// lookEvery is how often the node looks for changes: the link, the pairing, trust.json, a recipe that is due.
+	lookEvery = 2 * time.Second
+	// pausedEvery is how often a paused node looks whether it may serve: each look starts a program (loginctl, or
+	// pmset and ioreg). A serving node looks every policy.checkSeconds, so it still pauses at once.
+	pausedEvery = 10 * time.Second
+	// loadingEvery is how often the node looks at a chat model that loads.
+	loadingEvery = 250 * time.Millisecond
+)
+
+// sampleEvery is how often the guest policy looks at the machine.
+func sampleEvery(check time.Duration, serving bool) time.Duration {
+	if serving {
+		return check
+	}
+	return max(check, pausedEvery)
+}
+
+// finishMax is how long a stopping node waits for its running jobs (a chat answer takes up to 10 minutes).
+const finishMax = 10 * time.Minute
+
+// finishJobs tells the hub that the node has no models any more and returns a channel that closes once no job runs,
+// after finishMax, or when Hurry says so.
+func (n *Node) finishJobs() <-chan struct{} {
+	n.stopping.Store(true)
+	n.link.Nudge()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if n.link.Idle() {
+			return
+		}
+		n.Log.Info("stopping once the running jobs are done")
+		end := time.NewTimer(finishMax)
+		defer end.Stop()
+		look := time.NewTicker(50 * time.Millisecond)
+		defer look.Stop()
+		for !n.link.Idle() {
+			select {
+			case <-n.Hurry:
+				return
+			case <-end.C:
+				return
+			case <-look.C:
+			}
+		}
+	}()
+	return done
+}
+
+// llmLoading reports whether a chat model is on its way to serve.
+func (n *Node) llmLoading() bool {
+	for _, l := range n.llms {
+		if l.Active() && !l.Ready() {
+			return true
+		}
+	}
+	return false
+}
+
+// summary changes when status.json is worth writing at once: the link, the policy's verdict, a model or the recipe.
+func (n *Node) summary() string {
+	ls := n.link.Status()
+	s := fmt.Sprintln(ls.State, ls.URL, ls.Pending, ls.LastError, ls.Sealing, n.serving.Load())
+	for _, l := range n.llms {
+		st := l.Status()
+		s += fmt.Sprintln(st.ID, st.State, st.PID, st.Error, st.Waiting)
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return s + n.recipeMsg
 }
 
 func trunc(s string, n int) string {

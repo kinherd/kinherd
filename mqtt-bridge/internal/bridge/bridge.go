@@ -49,6 +49,8 @@ type Bridge struct {
 	conns          atomic.Int64  // counts connection ups and downs; a resubscribe loop stops when it changes
 	smu            sync.Mutex    // orders conns changes on a disconnect with the up/subFailed writes
 	subRetry       time.Duration // first resubscribe delay (0: 5 s)
+	connectedAt    time.Time     // last connection up; only autopaho's connection goroutine
+	reconnectWait  time.Duration // last wait after a short connection; only autopaho's connection goroutine
 	afterSubscribe func()        // tests: runs in onUp between subscribing and setting the state
 	healthAddr     atomic.Value  // string, the health endpoint's bound address
 
@@ -257,7 +259,7 @@ func (b *Bridge) mqttConfig() (autopaho.ClientConfig, error) {
 		KeepAlive:                     uint16(c.KeepAliveSec),
 		CleanStartOnInitialConnection: true,
 		SessionExpiryInterval:         0,
-		ConnectRetryDelay:             2 * time.Second,
+		ReconnectBackoff:              b.reconnectDelay,
 		ConnectTimeout:                10 * time.Second,
 		ConnectUsername:               c.Username,
 		ConnectPassword:               []byte(c.password),
@@ -272,6 +274,7 @@ func (b *Bridge) mqttConfig() (autopaho.ClientConfig, error) {
 		},
 		OnConnectionUp: func(cm *autopaho.ConnectionManager, _ *paho.Connack) {
 			b.cm.Store(cm) // may run before NewConnection returns
+			b.connectedAt = time.Now()
 			b.log.Info("mqtt connected", "broker", u.Host)
 			go b.onUp(cm, b.conns.Add(1)) // number taken here, so a late goroutine cannot take a newer one
 		},
@@ -291,12 +294,35 @@ func (b *Bridge) mqttConfig() (autopaho.ClientConfig, error) {
 				func(pr paho.PublishReceived) (bool, error) { b.onMessage(pr.Packet); return true, nil },
 			},
 			OnClientError: func(err error) { b.log.Warn("mqtt client error", "err", err.Error()) },
+			OnServerDisconnect: func(d *paho.Disconnect) {
+				if d.ReasonCode == packets.DisconnectSessionTakenOver {
+					b.log.Error("mqtt session taken over: another client uses the same mqtt.clientId, give each bridge its own", "clientId", c.ClientID)
+					return
+				}
+				b.log.Warn("mqtt broker closed the connection", "reason", fmt.Sprintf("0x%02X", d.ReasonCode))
+			},
 		},
 	}
 	if c.Username == "" {
 		mc.ConnectUsername, mc.ConnectPassword = "", nil
 	}
 	return mc, nil
+}
+
+// reconnectDelay is the wait before connection attempt n (0 = the first one after a connection was lost). A failed
+// attempt is repeated after 2 s. The first one starts at once, unless the lost connection lasted under 30 s: then it
+// waits 2 s, doubling to 1 min. Two bridges with one client id end each other's connection, and would otherwise do
+// that without a pause.
+func (b *Bridge) reconnectDelay(attempt int) time.Duration {
+	if attempt > 0 {
+		return 2 * time.Second
+	}
+	if time.Since(b.connectedAt) >= 30*time.Second {
+		b.reconnectWait = 0
+	} else {
+		b.reconnectWait = min(max(2*b.reconnectWait, 2*time.Second), time.Minute)
+	}
+	return b.reconnectWait
 }
 
 // onUp subscribes, marks the bridge online and (re)announces every entity. Runs on every (re)connect.

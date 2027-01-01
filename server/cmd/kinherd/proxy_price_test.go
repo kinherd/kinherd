@@ -152,15 +152,30 @@ func (h *creditHub) buyer(name string, limit int64) string {
 // the hub does then.
 func (h *creditHub) embed(base string, n int, at int32, then func()) (status int, body string, paid credits.Micro) {
 	h.t.Helper()
-	before, err := h.st.Balance(h.bob)
-	if err != nil {
-		h.t.Fatal(err)
-	}
 	inputs := make([]string, n)
 	for i := range inputs {
 		inputs[i] = fmt.Sprint("text ", i)
 	}
-	in, _ := json.Marshal(map[string]any{"model": "text", "input": inputs})
+	return h.request(base, "text", inputs, at, then)
+}
+
+// pictures sends one picture of each size as one request of an app, as embed does with texts.
+func (h *creditHub) pictures(base string, sizes ...int) (status int, body string, paid credits.Micro) {
+	h.t.Helper()
+	inputs := make([]string, len(sizes))
+	for i, n := range sizes {
+		inputs[i] = "data:image/png;base64," + base64.StdEncoding.EncodeToString(make([]byte, n))
+	}
+	return h.request(base, "image", inputs, 0, nil)
+}
+
+func (h *creditHub) request(base, model string, inputs []string, at int32, then func()) (status int, body string, paid credits.Micro) {
+	h.t.Helper()
+	before, err := h.st.Balance(h.bob)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	in, _ := json.Marshal(map[string]any{"model": model, "input": inputs})
 	h.lists.Store(0)
 	h.sent.Store(0)
 	h.at, h.then = at, then
@@ -243,15 +258,54 @@ func TestProxyTooDear(t *testing.T) {
 		!strings.Contains(body, "text costs 12 credits") || paid != 0 || h.sent.Load() != 0 {
 		t.Errorf("no limit: %d %s, paid %s, %d runs", status, body, paid, h.sent.Load())
 	}
-	before, _ := h.st.Balance(h.bob)
-	large := base64.StdEncoding.EncodeToString(make([]byte, 1<<20+1))
-	res, body := ask(t, "POST", base+"/embeddings", `{"model":"image","input":["data:image/png;base64,`+large+`"]}`)
-	if after, _ := h.st.Balance(h.bob); res.StatusCode != 200 || before-after != 100*credits.Unit {
-		t.Errorf("a large picture: %d %.300s, paid %s", res.StatusCode, body, before-after)
+	if status, body, paid := h.pictures(base, 1<<20+1); status != 200 || paid != 100*credits.Unit {
+		t.Errorf("a large picture: %d %.300s, paid %s", status, body, paid)
 	}
 	base, _ = startProxy(t, h.url, h.buyer("rich", 12), "-pin", "tv="+pin)
 	if status, body, paid := h.embed(base, 3, 0, nil); status != 200 || paid != 36*credits.Unit {
 		t.Errorf("limit 12: %d %s, paid %s", status, body, paid)
+	}
+}
+
+// Every input of a batch goes to a device that is within the limit for all of them, whatever the sizes. Where there is
+// none, the answer comes before anything is sent.
+func TestProxyBatchOfMixedSizes(t *testing.T) {
+	const small, medium, large = 4, 100 << 10, 1<<20 + 1
+	h := newCreditHub(t)
+	_, tv := h.device(h.carol, "carol.tv")
+	_, pc := h.device(h.carol, "carol.pc")
+	for i, tc := range []struct {
+		name   string
+		tv, pc int64
+		limit  int64
+		pins   []string
+		sizes  []int
+		status int
+		paid   credits.Micro
+		lists  int32
+	}{
+		{"no limit, tv above the suggestion", 12, 10, 0, []string{tv, pc}, []int{large, small, large, small, medium, small}, 200, 270, 2},
+		{"no limit, pc above the suggestion", 10, 12, 0, []string{tv, pc}, []int{large, small, large, small, medium, small}, 200, 270, 2},
+		{"no limit, only the dear one is pinned", 12, 12, 0, []string{tv}, []int{large, large, small}, 402, 0, 2},
+		{"a limit that only tv keeps for the large one", 4, 10, 70, []string{tv, pc}, []int{small, large, small}, 200, 72, 2},
+		{"a limit that no device keeps for the large one", 4, 10, 50, []string{tv, pc}, []int{small, large, small}, 402, 0, 1},
+		{"one size class", 12, 10, 0, []string{tv, pc}, []int{small, small + 1, 60 << 10}, 200, 30, 1},
+		{"just below the next class", 12, 10, 0, []string{tv, pc}, []int{1<<20 - 200}, 200, 40, 2},
+	} {
+		key := h.buyer(fmt.Sprint("app", i), tc.limit) // a new one: what it was told before would count
+		h.ask("carol.tv", tc.tv)
+		h.ask("carol.pc", tc.pc)
+		args := []string{}
+		for j, p := range tc.pins {
+			args = append(args, "-pin", fmt.Sprint("d", j, "=", p))
+		}
+		base, _ := startProxy(t, h.url, key, args...)
+		for range 3 {
+			status, body, paid := h.pictures(base, tc.sizes...)
+			if status != tc.status || paid != tc.paid*credits.Unit || h.lists.Load() != tc.lists || status != 200 && h.sent.Load() != 0 {
+				t.Errorf("%s: %d %.300s, paid %s, %d lists, %d runs", tc.name, status, body, paid, h.lists.Load(), h.sent.Load())
+			}
+		}
 	}
 }
 

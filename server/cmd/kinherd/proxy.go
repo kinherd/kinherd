@@ -414,15 +414,15 @@ func (p *proxy) embeddings(ctx context.Context, w http.ResponseWriter, o *jsonob
 	if len(inputs) == 0 || len(inputs) > proxyInputs {
 		return &proxyError{Code: apierr.BadRequest, message: fmt.Sprintf("input: 1 to %d items", proxyInputs)}
 	}
-	bodies, types, largest := make([][]byte, len(inputs)), make([]string, len(inputs)), 0
+	bodies, types, sizes := make([][]byte, len(inputs)), make([]string, len(inputs)), make([]int, len(inputs))
 	for i, in := range inputs {
 		var err error
 		if types[i], bodies[i], err = embeddingInput(in); err != nil {
 			return &proxyError{Code: apierr.BadRequest, message: fmt.Sprintf("input[%d]: %v", i, err)}
 		}
-		largest = max(largest, len(bodies[i]))
+		sizes[i] = len(bodies[i])
 	}
-	batch, err := p.client.Batch(ctx, model, largest)
+	batch, err := p.client.Batch(ctx, model, sizes...)
 	if err != nil {
 		return err
 	}

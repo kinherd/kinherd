@@ -262,14 +262,14 @@ func (s *Server) catalogue(installed []protocol.Model, owner int64) []estimate.M
 	return out
 }
 
-// ownersSetPrices reports whether the market runs without a price table: only there is a price suggested from a device's
+// suggestsFromSpeed reports whether the market runs without a price table: only there is a price suggested from a device's
 // speed. In credits mode the table suggests one, whatever the device.
-func (s *Server) ownersSetPrices() bool { return s.marketEnabled() && !s.creditsMode() }
+func (s *Server) suggestsFromSpeed() bool { return s.marketEnabled() && !s.creditsMode() }
 
 // estimatePrice prices a model with the marketplace's suggestion code: the predicted latency and device class, and
 // the other listings of the model. It is nil, and estimates name no price, where nobody sets one.
 func (s *Server) estimatePrice(node string) func(model, class string, p50 float64, source string) *market.Suggestion {
-	if !s.ownersSetPrices() {
+	if !s.suggestsFromSpeed() {
 		return nil
 	}
 	mkt, _ := s.st.MarketListings()

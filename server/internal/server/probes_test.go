@@ -173,7 +173,8 @@ func TestBadProbeIgnored(t *testing.T) {
 	}
 }
 
-// A hub where no owner sets a price names none: neither in the estimates, nor on the node's page.
+// Only a market without a price table suggests prices from a device's speed. Any other hub names none, neither in the
+// estimates nor on the node's page.
 func TestEstimateNamesAPriceOnlyInTheMarketplace(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -181,8 +182,8 @@ func TestEstimateNamesAPriceOnlyInTheMarketplace(t *testing.T) {
 		want bool
 	}{
 		{"plain hub", nil, false},
-		{"marketplace", func(c *config.Config) { c.Market.Enabled = true }, true},
-		{"fixed prices", func(c *config.Config) { c.Market.Enabled, c.Market.PriceTable = true, true }, false},
+		{"market without a price table", func(c *config.Config) { c.Market.Enabled = true }, true},
+		{"credits", func(c *config.Config) { c.Market.Enabled, c.Market.PriceTable = true, true }, false},
 	} {
 		e := newEnv(t, c.mut)
 		e.probeNode("pi", store.HomeOwner, fixture(t, "rpi5-probe.json"), protocol.Device{Manufacturer: "Raspberry Pi", Model: "Raspberry Pi 5 Model B Rev 1.0",

@@ -71,7 +71,7 @@ func TestHostedRefusesIncompatibleSettings(t *testing.T) {
 			t.Errorf("%v: want a hosted %s error, got %v", tc.env, tc.want, err)
 		}
 	}
-	// The credits market (docs/CREDITS.md) is the one market a hosted hub may run: fixed prices, sealed only.
+	// The credits market (docs/CREDITS.md) is the one market a hosted hub may run: with a price table, sealed only.
 	c, err := Load("", envMap(map[string]string{"AIGW_HOSTED": "true", "AIGW_MARKETPLACE": "on", "AIGW_MARKET_PRICE_TABLE": "1"}))
 	if err != nil || !c.Market.Enabled || !c.Market.PriceTable {
 		t.Fatalf("hosted credits market: %v", err)

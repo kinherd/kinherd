@@ -10,6 +10,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -50,7 +51,10 @@ public final class RecipeApplier {
         String flavor();
         DeviceFacts device();
         TrustedPublishers publishers();
-        /** Downloads, verifies and installs one package; returns a short note ("installed x v1" / "already installed"). */
+        /**
+         * Downloads, verifies and installs one package; returns a short note ("installed x v1" / "already installed").
+         * An IOException is worth another try (the hub was not reached, a download was cut), anything else is not.
+         */
         String install(String id, String version) throws Exception;
         void saveTweaks(Recipe r, Recipe.ModelSpec m) throws Exception;
         /** Merges node.config; returns the keys changed (and notes ignored ones in the text it returns). */
@@ -63,6 +67,8 @@ public final class RecipeApplier {
          * or null. A recipe applied while paused is applied without its benchmark, so no model is loaded for it.
          */
         default String benchmarkBlocked() { return null; }
+        /** Why a recipe that starts by itself should not download packages now (no hub, a metered network), or null. */
+        default String downloadBlocked() { return null; }
         /** Sends a frame to the hub now or as soon as the link is back. */
         void send(String frame);
         /** Progress for the status screen. */
@@ -98,7 +104,10 @@ public final class RecipeApplier {
     /** The final status and notes, as sent to the hub. */
     public static final class Outcome {
         public final String status, notes;
-        Outcome(String status, String notes) { this.status = status; this.notes = notes; }
+        /** What made a failure that another try may get past; null when it would end the same way. */
+        public final IOException passing;
+        Outcome(String status, String notes) { this(status, notes, null); }
+        Outcome(String status, String notes, IOException passing) { this.status = status; this.notes = notes; this.passing = passing; }
         @Override public String toString() { return status + (notes.isEmpty() ? "" : ": " + notes); }
     }
 
@@ -136,7 +145,10 @@ public final class RecipeApplier {
         for (Recipe.ModelSpec m : r.models) {
             env.progress(r, "installing " + m.id + " v" + m.version);
             try { done.add(env.install(m.id, m.version)); }
-            catch (Exception e) { return fail("package " + m.id + " v" + m.version + ": " + msg(e), done); }
+            catch (Exception e) {
+                Outcome o = fail("package " + m.id + " v" + m.version + ": " + msg(e), done);
+                return e instanceof IOException ? new Outcome(o.status, o.notes, (IOException) e) : o;
+            }
         }
         no = refused(r); // again: a download takes long enough for a key or the recipe to be revoked meanwhile
         if (no != null) return no;

@@ -2,6 +2,7 @@
 
 package dev.kinherd.app.recipe;
 
+import dev.kinherd.app.model.PackageInstaller;
 import dev.kinherd.app.node.HubLink;
 import dev.kinherd.app.node.NodeProtocol;
 import dev.kinherd.app.trust.CanonicalJson;
@@ -17,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
@@ -27,7 +29,7 @@ import java.util.function.Supplier;
  * causes). Receives {@code {"type":"recipes","recipes":[…]}} (pushed by the hub after hello and on changes, or fetched
  * from {@code GET /v1/recipes/match}), keeps the ones whose {@code match} fits this device for the status screen,
  * and applies them one at a time on its worker: automatically ({@code autoApplyRecipes}) once per recipe version,
- * or on a tap. Signed trust updates and revocation lists have their own thread, in the order they came, so a running
+ * or on a tap; a try that failed for a passing reason, or that the app did not survive, is repeated a few times. Signed trust updates and revocation lists have their own thread, in the order they came, so a running
  * download does not hold them up; a recipe starts only after the ones that came before it. Frames for the hub
  * ({@code recipeStatus}, {@code benchmark}) wait in an outbox while the link is down (e.g. during the reload) and go
  * out after the next {@code welcome}.
@@ -36,6 +38,10 @@ public final class RecipeManager implements HubLink.Extension {
     /** Seconds after a welcome without a recipes push before the node asks {@code GET /v1/recipes/match} itself. */
     public static final int FETCH_AFTER_SEC = 15;
     private static final int OUTBOX = 64;
+    /** Minutes to wait after each failed or interrupted try that may pass; after one more the recipe stays as it is. */
+    private static final int[] WAIT_MIN = {1, 5, 30, 120, 360};
+    static final int MAX_TRIES = WAIT_MIN.length + 1;
+    private static final long NO_SPACE_WAIT_MS = 2 * 3600_000L, RECHECK_MS = 15 * 60_000L, NEVER = Long.MAX_VALUE;
 
     /** {@code GET /v1/recipes/match} body: {@code {"recipes":[…]}} or a bare array. */
     public interface Fetcher { String fetch() throws Exception; }
@@ -73,7 +79,8 @@ public final class RecipeManager implements HubLink.Extension {
     private final Set<String> queued = new LinkedHashSet<>();
     private final Deque<String> outbox = new ArrayDeque<>();
     private HubLink link;
-    private String applying, step, lastError;
+    private String applying, step, lastError, waiting; // waiting: why what is due does not start
+    private ScheduledFuture<?> timer;
     private long pushes, welcomes;
 
     public RecipeManager(RecipeStore store, Supplier<RecipeApplier.Env> env, BooleanSupplier autoApply, ScheduledExecutorService worker,
@@ -117,6 +124,7 @@ public final class RecipeManager implements HubLink.Extension {
             w = ++welcomes;
         }
         flush();
+        try { lists.execute(this::applyDue); } catch (RejectedExecutionException ignored) {} // what waited for the hub
         RevocationHandler rh = revocationHandler;
         if (rh != null) try { rh.welcomed(l); } catch (RuntimeException ignored) {}
         if (fetcher != null) try {
@@ -234,42 +242,66 @@ public final class RecipeManager implements HubLink.Extension {
     }
 
     /**
-     * Starts what is due, on the lists thread: matching recipes with {@code autoApplyRecipes} on, once per version, and
-     * the add-on recipes of provision requests. Those are applied only for requests the owner opted in to ON THIS
-     * DEVICE (the store's consent, never the hub's word alone), without autoApplyRecipes, once per request and version;
-     * a failed or interrupted one is tried again at the next push. Outcomes: "provision:<request>:<recipeId>".
+     * Starts what is due, on the lists thread, and sets the timer for what is due later: matching recipes with
+     * {@code autoApplyRecipes} on, once per version, and the add-on recipes of provision requests. Those are applied
+     * only for requests the owner opted in to ON THIS DEVICE (the store's consent, never the hub's word alone), without
+     * autoApplyRecipes, once per request and version. Outcomes: "provision:<request>:<recipeId>". Runs again after
+     * every push, welcome, recipe and retry wait.
      */
     private void applyDue() {
         boolean auto = autoApply.getAsBoolean();
         List<Entry> all;
         Map<String, List<String>> reqs;
-        synchronized (this) { all = new ArrayList<>(entries); reqs = provision; }
+        synchronized (this) { all = new ArrayList<>(entries); reqs = provision; waiting = null; }
+        long next = NEVER;
         for (Entry x : all) {
             if (x.mismatch != null) continue;
             Recipe r = x.recipe;
-            if (auto) startIfDue(r.id, r, null);
+            next = Math.min(next, startIfDue(r.id, r, null, auto));
             for (String req : reqs.getOrDefault(r.ref(), List.of()))
-                if (r.ref().equals(store.consented(req))) startIfDue(addOnKey(req, r.id), r, req);
+                if (r.ref().equals(store.consented(req))) next = Math.min(next, startIfDue(addOnKey(req, r.id), r, req, true));
+        }
+        synchronized (this) {
+            if (timer != null) timer.cancel(false);
+            timer = next == NEVER ? null : lists.schedule(this::applyDue, Math.max(0, next - clock.getAsLong()), TimeUnit.MILLISECONDS);
         }
     }
 
-    private void startIfDue(String key, Recipe r, String request) {
-        RecipeStore.Outcome oc = store.outcome(key);
-        if (oc == null || oc.version != r.version || request != null && transientFailure(oc)) { if (claim(key, r)) start(key, r, request); }
+    /** Starts {@code r} when it is due; else when to look again ({@link #NEVER}: something else will call). */
+    private long startIfDue(String key, Recipe r, String request, boolean auto) {
+        synchronized (this) { if (queued.contains(key)) return NEVER; }
+        RecipeStore.Outcome o = store.outcome(key);
+        int tries = o == null || o.version != r.version ? 0 : o.tries;
+        long now = clock.getAsLong();
+        if (tries >= MAX_TRIES && "applying".equals(o.status)) { // it never got to record how it ended
+            String why = "the app stopped " + tries + " times while applying it";
+            store.record(key, r.version, RecipeApplier.FAILED, why, now, r.signedBy, tries, 0);
+            send(NodeProtocol.recipeStatus(r.id, r.version, RecipeApplier.FAILED, why, request));
+            return NEVER;
+        }
+        long at = dueAt(o, r, auto, now);
+        if (at > now) return at;
+        RecipeApplier.Env e = env.get();
+        String blocked = e == null || r.models.isEmpty() ? null : e.downloadBlocked();
+        if (blocked != null) {
+            synchronized (this) { waiting = blocked; }
+            return now + RECHECK_MS;
+        }
+        if (claim(key, r, tries)) start(key, r, request);
+        return NEVER;
     }
+
+    /** When {@code r} starts by itself after the outcome {@code o}: a time up to {@code now} = at once. */
+    private static long dueAt(RecipeStore.Outcome o, Recipe r, boolean auto, long now) {
+        if (o == null || o.version != r.version) return auto ? now : NEVER;
+        long at = "applying".equals(o.status) ? o.atMs + (o.tries == 0 ? 0 : waitMs(o.tries)) : o.retryAtMs > 0 ? o.retryAtMs : NEVER;
+        return at != NEVER && o.atMs > now ? now : at; // the clock was set back: do not wait for it to catch up
+    }
+
+    /** The wait after try number {@code tries}. */
+    private static long waitMs(int tries) { return WAIT_MIN[Math.min(tries, WAIT_MIN.length) - 1] * 60_000L; }
 
     static String addOnKey(String request, String recipeId) { return PROVISION_PREFIX + request + ":" + recipeId; }
-
-    /**
-     * An add-on outcome worth another try at the next push: an apply that never finished ("applying" after a crash),
-     * no node yet, or a download / reload error. A missed benchmark expectation, a skip (adapter, flavor, device) or
-     * a signature failure stays as it is (trust changes retry those through {@link #trustChanged()}).
-     */
-    static boolean transientFailure(RecipeStore.Outcome o) {
-        if ("applying".equals(o.status)) return true;
-        if (!RecipeApplier.FAILED.equals(o.status) || o.notes == null) return false;
-        return o.notes.equals("node not ready") || o.notes.startsWith("package ") || o.notes.startsWith("reload: ");
-    }
 
     /** Store key prefix of an add-on recipe's outcome. */
     static final String PROVISION_PREFIX = "provision:";
@@ -302,14 +334,14 @@ public final class RecipeManager implements HubLink.Extension {
         synchronized (this) { for (Entry e : entries) if (e.recipe.id.equals(recipeId)) r = e.recipe; }
         if (r == null) return false;
         Recipe x = r;
-        if (claim(x.id, x)) lists.execute(() -> start(x.id, x, null)); // behind any trust frame that came before the tap
+        if (claim(x.id, x, 0)) lists.execute(() -> start(x.id, x, null)); // behind any trust frame that came before the tap
         return true;
     }
 
     /** Marks {@code key} as queued; false when it already is. */
-    private synchronized boolean claim(String key, Recipe r) {
+    private synchronized boolean claim(String key, Recipe r, int tries) {
         if (!queued.add(key)) return false;
-        store.record(key, r.version, "applying", "", clock.getAsLong(), r.signedBy); // so a reconnect during the apply does not start it again
+        store.record(key, r.version, "applying", "", clock.getAsLong(), r.signedBy, tries, 0); // so a reconnect during the apply does not start it again
         return true;
     }
 
@@ -330,12 +362,23 @@ public final class RecipeManager implements HubLink.Extension {
         }
         RecipeApplier.Env e = env.get();
         synchronized (this) { applying = key; step = "starting"; }
+        RecipeStore.Outcome before = store.outcome(key);
+        int tries = before == null ? 1 : before.tries + 1;
+        // counted on disk before anything happens: a recipe that takes the app down with it stops after MAX_TRIES
+        boolean counted = store.record(key, r.version, "applying", "", clock.getAsLong(), r.signedBy, tries, 0);
         RecipeApplier.Outcome o = null;
-        try { o = e == null ? null : new RecipeApplier(e, revoked).apply(r, request); }
+        if (!counted) o = new RecipeApplier.Outcome(RecipeApplier.FAILED, "cannot write recipes.json");
+        else try { o = e == null ? null : new RecipeApplier(e, revoked).apply(r, request); }
         catch (RuntimeException x) { synchronized (this) { lastError = key + ": " + x; } }
-        String status = o == null ? RecipeApplier.FAILED : o.status, why;
+        String status = o == null ? RecipeApplier.FAILED : o.status, notes = o == null ? "node not ready" : o.notes, why;
+        long wait = 0;
+        if (o != null && o.passing instanceof PackageInstaller.NoSpaceException) { tries--; wait = NO_SPACE_WAIT_MS; } // not a try
+        else if (o != null && o.passing != null && tries < MAX_TRIES) wait = waitMs(tries);
+        else if (o != null && o.passing != null) notes += " (after " + tries + " tries)";
+        if (wait > 0) notes += " (trying again in " + wait / 60_000 + " min)";
         synchronized (this) {
-            store.record(key, r.version, status, o == null ? "node not ready" : o.notes, clock.getAsLong(), r.signedBy);
+            long now = clock.getAsLong();
+            store.record(key, r.version, status, notes, now, r.signedBy, tries, wait == 0 ? 0 : now + wait);
             // A list or key change that comes after this point finds the outcome in the store and changes it there; one
             // that came while the recipe applied is seen here: such a recipe is never left recorded as applied, nor as
             // refused for a key that is trusted by now.
@@ -344,16 +387,16 @@ public final class RecipeManager implements HubLink.Extension {
             if (why == null && !trusted && RecipeApplier.APPLIED.equals(status))
                 why = "signed by publisher key " + r.signedBy + ", which this device no longer trusts";
             if (why != null) {
-                store.record(key, r.version, RecipeStore.REVOKED, why, clock.getAsLong(), r.signedBy);
+                store.record(key, r.version, RecipeStore.REVOKED, why, now, r.signedBy);
                 if (request == null) store.dropTweaksOf(r.id);
             } else if (trusted && untrustedKey(store.outcome(key))) {
                 store.dropOutcome(key);
-                lists.execute(this::applyDue);
             }
             queued.remove(key);
             applying = null;
             step = null;
         }
+        try { lists.execute(this::applyDue); } catch (RejectedExecutionException ignored) {} // sets the timer for the next try
         if (why != null && !RecipeStore.REVOKED.equals(status)) send(NodeProtocol.recipeStatus(r.id, r.version, RecipeStore.REVOKED, why, request));
     }
 
@@ -403,6 +446,8 @@ public final class RecipeManager implements HubLink.Extension {
                 if (o != null) b.append("    last: ").append(o.status).append(" (v").append(o.version).append(')')
                         .append(o.notes.isEmpty() ? "" : ": " + o.notes).append('\n');
                 else b.append("    not applied yet").append(autoApply.getAsBoolean() ? "" : " (tap Apply)").append('\n');
+                if (waiting != null && !r.models.isEmpty() && dueAt(o, r, autoApply.getAsBoolean(), clock.getAsLong()) <= clock.getAsLong())
+                    b.append("    waiting: ").append(waiting).append(" (Apply starts it now)\n");
             }
         }
         if (other > 0) b.append("• ").append(other).append(" recipe(s) from the hub do not match this device\n");

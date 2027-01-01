@@ -84,7 +84,7 @@ public final class PackageInstaller {
 
     /** Not enough free space for the download now. */
     public static final class NoSpaceException extends IOException {
-        NoSpaceException(String msg) { super(msg); }
+        public NoSpaceException(String msg) { super(msg); }
     }
 
     /** One file of a package, with its signed SHA-256. */

@@ -4,10 +4,12 @@ package dev.kinherd.app;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.net.ConnectivityManager;
 
 import dev.kinherd.app.config.ConfFile;
 import dev.kinherd.app.config.ConfigEdits;
 import dev.kinherd.app.model.PackageInstaller;
+import dev.kinherd.app.node.HubLink;
 import dev.kinherd.app.recipe.DeviceFacts;
 import dev.kinherd.app.recipe.Recipe;
 import dev.kinherd.app.recipe.RecipeApplier;
@@ -42,7 +44,7 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
     /** The running core; waits while one is starting (a trust update or a list may reload it at any time). */
     private static GatewayCore core() throws Exception {
         GatewayCore c = CoreHolder.await(RELOAD_WAIT_MS);
-        if (c == null) throw new Exception("gateway is not running");
+        if (c == null) throw new IOException("gateway is not running");
         return c;
     }
 
@@ -131,6 +133,12 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
     @Override public String benchmarkBlocked() {
         try { return dev.kinherd.app.lifecycle.ProtectionGate.NODE.backgroundWorkBlocked(60_000); }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); return "interrupted"; }
+    }
+
+    @Override public String downloadBlocked() {
+        GatewayCore c = CoreHolder.current();
+        if (c == null || c.hubLink == null || c.hubLink.status().state != HubLink.State.CONNECTED) return "no connection to the hub";
+        return app.getSystemService(ConnectivityManager.class).isActiveNetworkMetered() ? "the network is metered" : null;
     }
 
     /** A 640×480 colour gradient with a moving bar, so successive runs do not see identical pixels. */

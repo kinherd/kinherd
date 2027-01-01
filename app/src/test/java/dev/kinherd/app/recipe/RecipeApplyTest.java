@@ -70,6 +70,9 @@ public class RecipeApplyTest {
             return new RecipeApplier.Bench("1", "litert-gpu", List.of(), inv, run, tot, st);
         }
         @Override public String benchmarkBlocked() { return blocked; }
+        volatile String noDownload; // downloadBlocked()
+        @Override public String downloadBlocked() { return noDownload; }
+        long installs() { return calls.stream().filter(c -> c.equals("install effnet 1")).count(); }
         Runnable onSend = () -> {};
         @Override public void send(String frame) { sent.add(frame); onSend.run(); }
         @Override public void progress(Recipe r, String step) {}
@@ -97,7 +100,8 @@ public class RecipeApplyTest {
         FakeEnv env = new FakeEnv();
         ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
         RecipeStore store = new RecipeStore(null);
-        RecipeManager m = new RecipeManager(store, () -> env, () -> false, worker, System::currentTimeMillis); // automatic recipes off
+        long[] now = {1_000_000};
+        RecipeManager m = new RecipeManager(store, () -> env, () -> false, worker, () -> now[0]); // automatic recipes off
         String phone = TestKeys.sign("{" + BODY.replace("\"id\":\"tv\"", "\"id\":\"phone\"").replace("MT9638", "Tensor") + "}");
         String frame = "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{" + BODY + "}") + "," + phone + "],"
                 + "\"provision\":[{\"request\":\"req-1\",\"recipe\":\"tv\",\"version\":2},{\"request\":\"req-3\",\"recipe\":\"tv\",\"version\":2},"
@@ -124,7 +128,7 @@ public class RecipeApplyTest {
         assertEquals(null, store.outcome(RecipeManager.addOnKey("req-4", "absent"))); // not in the frame
         assertEquals(null, store.outcome(RecipeManager.addOnKey("req-5", "tv")));
         for (String c : env.calls) assertFalse("config or tweaks set by an add-on: " + env.calls, c.startsWith("config") || c.startsWith("tweaks"));
-        // a failed add-on is tried again at the next push; a withdrawn one never again
+        // a failed add-on is tried again after a wait; a withdrawn one never again
         env.installError = new java.io.IOException("network down");
         store.consent("req-6", "tv@2");
         String f6 = "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{" + BODY + "}") + "],\"provision\":[{\"request\":\"req-6\",\"recipe\":\"tv\",\"version\":2}]}";
@@ -132,6 +136,10 @@ public class RecipeApplyTest {
         drain(worker);
         assertEquals(RecipeApplier.FAILED, store.outcome(RecipeManager.addOnKey("req-6", "tv")).status);
         env.installError = null;
+        m.message(null, "recipes", f6);
+        drain(worker);
+        assertEquals(RecipeApplier.FAILED, store.outcome(RecipeManager.addOnKey("req-6", "tv")).status);
+        now[0] += 60_000;
         m.message(null, "recipes", f6);
         drain(worker);
         assertEquals(RecipeApplier.APPLIED, store.outcome(RecipeManager.addOnKey("req-6", "tv")).status);

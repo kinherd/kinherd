@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package dev.kinherd.app.recipe;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
+import dev.kinherd.app.trust.TestKeys;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+
+/** When a recipe that did not get through is tried again, and when it is not. */
+public class RecipeRetryTest {
+    @Rule public TemporaryFolder tmp = new TemporaryFolder();
+    final RecipeApplyTest.FakeEnv env = new RecipeApplyTest.FakeEnv();
+    ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
+    File file;
+    RecipeStore store;
+    RecipeManager manager;
+    String frame;
+    volatile long now = 1_000_000_000;
+    boolean auto = true;
+
+    @Before public void setUp() throws Exception {
+        file = new File(tmp.getRoot(), "recipes.json");
+        frame = "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{" + RecipeApplyTest.BODY + "}") + "]}";
+        start();
+    }
+
+    @After public void tearDown() { worker.shutdownNow(); }
+
+    /** A new process: what is not in the file is gone. */
+    private void start() {
+        worker.shutdownNow();
+        worker = Executors.newSingleThreadScheduledExecutor();
+        store = new RecipeStore(file);
+        manager = new RecipeManager(store, () -> env, () -> auto, worker, () -> now);
+    }
+
+    /** A push {@code minutes} later; the number of downloads started so far. */
+    private long pushAfter(int minutes) throws Exception {
+        now += minutes * 60_000L;
+        manager.message(null, "recipes", frame);
+        RecipeApplyTest.drain(worker);
+        return env.installs();
+    }
+
+    @Test public void aCutDownloadIsTriedAgainWithGrowingWaitsAndThenLeft() throws Exception {
+        env.installError = new IOException("connection reset");
+        assertEquals(1, pushAfter(0));
+        int tries = 1;
+        for (int wait : new int[]{1, 5, 30, 120, 360}) {
+            assertEquals(tries, store.outcome("tv").tries);
+            assertEquals(tries, pushAfter(wait - 1)); // too early
+            start(); // the wait survives the process
+            assertEquals(++tries, pushAfter(1));
+        }
+        assertEquals(RecipeManager.MAX_TRIES, tries);
+        assertEquals(tries, pushAfter(100_000));
+        assertTrue(store.outcome("tv").notes, store.outcome("tv").notes.endsWith("connection reset (after 6 tries)"));
+        env.installError = null;
+        assertTrue(manager.apply("tv")); // a tap always starts it
+        RecipeApplyTest.drain(worker);
+        assertEquals(RecipeApplier.APPLIED, store.outcome("tv").status);
+    }
+
+    @Test public void waitingForFreeSpaceIsNotATry() throws Exception {
+        env.installError = new dev.kinherd.app.model.PackageInstaller.NoSpaceException("model.tflite: needs 900 MB free, the device has 300 MB");
+        assertEquals(1, pushAfter(0));
+        for (int i = 2; i < 12; i++) {
+            assertEquals(i - 1, pushAfter(119));
+            assertEquals(i, pushAfter(1));
+        }
+        assertEquals(0, store.outcome("tv").tries);
+    }
+
+    @Test public void aRefusalIsNotTriedAgain() throws Exception {
+        env.installError = new dev.kinherd.app.model.PackageInstaller.InstallException("model.tflite: hub answered HTTP 404 (package not on the hub)");
+        assertEquals(1, pushAfter(0));
+        assertEquals(0, store.outcome("tv").retryAtMs);
+        assertEquals(1, pushAfter(100_000));
+    }
+
+    /** An Error takes the worker's task away before anything is recorded, as the end of the process does. */
+    @Test public void aRecipeTheAppDoesNotSurviveStopsAfterTheLimit() throws Exception {
+        env.duringInstall = () -> { throw new Error("killed"); };
+        for (int i = 1; i <= RecipeManager.MAX_TRIES; i++) {
+            assertEquals(i, pushAfter(400));
+            assertEquals("applying", new RecipeStore(file).outcome("tv").status);
+            assertEquals(i, new RecipeStore(file).outcome("tv").tries); // on disk before it started
+            start();
+            if (i < RecipeManager.MAX_TRIES) assertEquals(i, pushAfter(0)); // not in a tight loop
+        }
+        assertEquals(RecipeManager.MAX_TRIES, pushAfter(0));
+        assertEquals("the app stopped 6 times while applying it", store.outcome("tv").notes);
+        assertEquals(RecipeApplier.FAILED, store.outcome("tv").status);
+        assertEquals(RecipeManager.MAX_TRIES, pushAfter(100_000));
+    }
+
+    @Test public void nothingStartsWhenTheTryCannotBeCounted() throws Exception {
+        assertTrue(new File(file.getPath() + ".tmp").mkdir()); // the store cannot be written
+        assertEquals(0, pushAfter(0));
+        assertEquals("cannot write recipes.json", store.outcome("tv").notes);
+    }
+
+    @Test public void aMeteredNetworkHoldsAutomaticDownloadsButNotATap() throws Exception {
+        env.noDownload = "the network is metered";
+        assertEquals(0, pushAfter(0));
+        assertTrue(manager.describe(), manager.describe().contains("waiting: the network is metered"));
+        env.noDownload = null;
+        manager.welcomed(null); // the link came back, on Wi-Fi
+        RecipeApplyTest.drain(worker);
+        assertEquals(1, env.installs());
+        env.noDownload = "the network is metered";
+        assertTrue(manager.apply("tv"));
+        RecipeApplyTest.drain(worker);
+        assertEquals(2, env.installs());
+    }
+
+    @Test public void aTappedDownloadGoesOnWithoutAutomaticRecipes() throws Exception {
+        auto = false;
+        env.installError = new IOException("connection reset");
+        assertEquals(0, pushAfter(0));
+        assertTrue(manager.apply("tv"));
+        RecipeApplyTest.drain(worker);
+        assertEquals(1, env.installs());
+        assertEquals(2, pushAfter(1));
+    }
+
+    @Test public void aClockSetBackDoesNotStretchTheWait() throws Exception {
+        env.installError = new IOException("connection reset");
+        assertEquals(1, pushAfter(0));
+        assertEquals(2, pushAfter(-10_000));
+    }
+
+    /** No push comes: the timer starts the next try. Time runs 1000 times faster here. */
+    @Test(timeout = 20_000) public void theTimerStartsTheNextTry() throws Exception {
+        worker.shutdownNow();
+        long began = System.nanoTime();
+        worker = new ScheduledThreadPoolExecutor(1) {
+            @Override public ScheduledFuture<?> schedule(Runnable r, long delay, TimeUnit u) { return super.schedule(r, u.toMicros(delay) / 1000, TimeUnit.MICROSECONDS); }
+        };
+        manager = new RecipeManager(store, () -> env, () -> true, worker, () -> now + (System.nanoTime() - began) / 1000);
+        env.installError = new IOException("connection reset");
+        manager.message(null, "recipes", frame);
+        while (env.installs() < 3) Thread.sleep(5);
+        env.installError = null;
+        while (!RecipeApplier.APPLIED.equals(store.outcome("tv").status)) Thread.sleep(5);
+    }
+}

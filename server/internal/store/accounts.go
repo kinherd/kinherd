@@ -684,7 +684,8 @@ func (s *Store) DeleteSessions(uid int64, keep string) (int, error) {
 const signinStep = 1000
 
 // PruneSignins deletes what sign-in and pairing leave behind, days after it stopped working: sessions (idle is how long
-// one lasts unused), pairing codes, device requests, account enrolment codes and used recovery codes. Invites stay.
+// one lasts unused), pairing codes, device requests, account enrolment codes and used recovery codes. Invites stay, and so
+// do the newest pairing code and device request: SQLite would give their number, which people and tools ask by, again.
 func (s *Store) PruneSignins(days int, idle time.Duration, now time.Time) (int64, error) {
 	before := now.AddDate(0, 0, -days)
 	var total int64
@@ -692,14 +693,15 @@ func (s *Store) PruneSignins(days int, idle time.Duration, now time.Time) (int64
 	for _, t := range []struct {
 		table, column string
 		before        time.Time
+		and           string
 	}{
-		{"account_sessions", "last_seen", before.Add(-idle)},
-		{"pairings", "expires_at", before},
-		{"device_auth", "expires_at", before},
-		{"account_enrolments", "expires_at", before},
-		{"recovery_codes", "used_at", before},
+		{"account_sessions", "last_seen", before.Add(-idle), ""},
+		{"pairings", "expires_at", before, "AND id<(SELECT MAX(id) FROM pairings)"},
+		{"device_auth", "expires_at", before, "AND id<(SELECT MAX(id) FROM device_auth)"},
+		{"account_enrolments", "expires_at", before, ""},
+		{"recovery_codes", "used_at", before, ""},
 	} {
-		n, err := s.pruneBy(signinStep, t.table, t.column, t.before.UnixMilli())
+		n, err := s.pruneBy(signinStep, t.table, t.column, t.and, t.before.UnixMilli())
 		total += n
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", t.table, err))

@@ -172,17 +172,23 @@ func TestPruneOldDeletesEndedSessions(t *testing.T) {
 	}
 }
 
-// The record of a pairing code goes 30 days after its end, as docs/PAIRING.md says.
+// The record of a pairing code goes 30 days after its end, as docs/PAIRING.md says; that of the newest one stays.
 func TestOldPairingIsGone(t *testing.T) {
 	e := newEnv(t, nil)
-	p, _, err := e.st.CreatePairing(e.cfg.KeyPepper, "tv", 15*time.Minute)
-	if err != nil {
-		t.Fatal(err)
+	var ids [2]int64
+	for i := range ids {
+		p, _, err := e.st.CreatePairing(e.cfg.KeyPepper, "tv", 15*time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = p.ID
 	}
-	for _, c := range []struct{ days, status int }{{30, 200}, {31, 404}} {
+	for _, c := range []struct{ days, first, newest int }{{30, 200, 200}, {31, 404, 200}} {
 		e.srv.pruneOld(time.Now().AddDate(0, 0, c.days))
-		if r := e.do("GET", "/v1/admin/pairings/"+itoa64(p.ID), adminKey, nil); r.status != c.status {
-			t.Errorf("after %d days: %d %s, want %d", c.days, r.status, r.body, c.status)
+		for i, want := range []int{c.first, c.newest} {
+			if r := e.do("GET", "/v1/admin/pairings/"+itoa64(ids[i]), adminKey, nil); r.status != want {
+				t.Errorf("code %d after %d days: %d %s, want %d", i+1, c.days, r.status, r.body, want)
+			}
 		}
 	}
 }

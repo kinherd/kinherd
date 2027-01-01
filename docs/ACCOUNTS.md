@@ -57,12 +57,14 @@ the operator can change any account's limits later.
   restart or redeploy does not sign people out and a database leak does not hand out sessions.
 - Cookie `aigw_account`: `Secure; HttpOnly; SameSite=Strict; Path=/account`; without `Secure` only over plain http on
   `localhost` or a loopback address, without a proxy header and without an `https://` `PUBLIC_BASE`. 12 h idle
-  timeout, 30 days absolute. The token rotates on sign-in and on every privilege change (adding a passkey, using a recovery code).
+  timeout, 30 days absolute. The token rotates on sign-in and on every privilege change (adding a passkey, using a
+  recovery code).
 - **Clean-up.** At the start and every 6 hours the hub deletes what stopped working more than 30 days ago: ended
-  sessions, pairing codes, device requests, enrolment codes and used recovery codes. Invites are kept for good, and the
-  account's activity follows `audit.accountEventsDays`. Failed dashboard sign-ins are held in memory only, for the 15
-  minutes they count. The operator's list takes an account's last activity from its sessions, passkeys and keys, so
-  for an account unused for longer than that it shows the last sign-in or key use.
+  sessions, pairing codes, device requests, enrolment codes and used recovery codes (the newest pairing code and device
+  request [stay](PAIRING.md)). Invites are kept for good, and the account's activity follows
+  `audit.accountEventsDays`. Failed dashboard sign-ins are held in memory only, for the 15 minutes they count. The
+  operator's list takes an account's last activity from its sessions, passkeys and keys, so for an account unused for
+  longer than that it shows the last sign-in or key use.
 - CSRF: every request with a method other than GET and HEAD must carry the session's CSRF token (a separate 256-bit
   value, compared in constant time) and pass the same-origin check (Origin/Referer must be the hub); `/admin` has the
   same rule. WebAuthn ceremonies are JSON POSTs with the token in a header. A form whose token no longer matches (a tab left

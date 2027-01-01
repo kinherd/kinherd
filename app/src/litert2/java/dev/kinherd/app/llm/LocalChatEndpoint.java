@@ -176,6 +176,12 @@ public final class LocalChatEndpoint extends NanoHTTPD {
 
     @Override protected boolean useGzipWhenAccepted(Response r) { return false; }
 
+    /** Each token is its own small write: send it at once. */
+    @Override protected ClientHandler createClientHandler(java.net.Socket s, InputStream in) {
+        try { s.setTcpNoDelay(true); } catch (java.net.SocketException ignored) {} // slower, not broken
+        return super.createClientHandler(s, in);
+    }
+
     @Override public Response serve(IHTTPSession s) {
         Reply r;
         try {

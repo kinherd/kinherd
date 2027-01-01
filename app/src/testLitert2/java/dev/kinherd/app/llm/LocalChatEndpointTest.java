@@ -219,6 +219,13 @@ public class LocalChatEndpointTest {
         assertEquals(before, deadlineThreads());
     }
 
+    @Test public void tokensAreSentAtOnce() {
+        boolean[] noDelay = {false};
+        ep.createClientHandler(new java.net.Socket() { @Override public void setTcpNoDelay(boolean on) { noDelay[0] = on; } },
+                new java.io.ByteArrayInputStream(new byte[0]));
+        assertTrue(noDelay[0]);
+    }
+
     /** Over a socket: the first chunk arrives while the engine still generates, the rest as it goes on. */
     @Test public void chunksArriveWhileTheEngineGenerates() throws Exception {
         int port = freePort();

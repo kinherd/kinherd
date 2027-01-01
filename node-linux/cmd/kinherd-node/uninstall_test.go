@@ -5,8 +5,10 @@ package main
 import (
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -50,8 +52,19 @@ func TestRemoveBinaryLeavesNoUpdaterFiles(t *testing.T) {
 
 // The test binary started with this variable set only waits: a process with the command line the test gives it.
 func init() {
-	if os.Getenv("KINHERD_TEST_WAIT") != "" {
+	if w := os.Getenv("KINHERD_TEST_WAIT"); w != "" {
+		if w == "busy" { // as a node with a running job: the second SIGTERM ends it
+			c := make(chan os.Signal, 2)
+			signal.Notify(c, syscall.SIGTERM)
+			<-c
+			<-c
+			os.Exit(0)
+		}
 		time.Sleep(time.Minute)
+		os.Exit(0)
+	}
+	if os.Getenv("KINHERD_TEST_MAIN") != "" { // … or with this one is the program itself
+		main()
 		os.Exit(0)
 	}
 }
@@ -104,5 +117,34 @@ func TestUninstallStopsOnlyTheNode(t *testing.T) {
 				t.Fatalf("%s is still there", p.Config)
 			}
 		})
+	}
+}
+
+// A node that lets a job finish is told twice, so it is gone before its directories are deleted.
+func TestUninstallDoesNotWaitForJobs(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := pairedHome(t)
+	cmd := &exec.Cmd{Path: exe, Args: []string{"kinherd-node", "run"}, Env: append(os.Environ(), "KINHERD_TEST_WAIT=busy")}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	gone := make(chan error, 1)
+	go func() { gone <- cmd.Wait() }()
+	defer cmd.Process.Kill()
+	time.Sleep(time.Second) // until it listens for the signal
+	if err := config.WriteJSON(filepath.Join(p.State, "status.json"), node.Status{PID: cmd.Process.Pid, UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	quiet(t, func() error { return cmdUninstall([]string{"--yes"}) })
+	select {
+	case err := <-gone:
+		if err != nil {
+			t.Errorf("exit: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Error("the node still runs")
 	}
 }

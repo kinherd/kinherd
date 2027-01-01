@@ -149,6 +149,13 @@ func (l *Link) Status() LinkStatus {
 	return s
 }
 
+// Idle reports whether no job runs and every result was sent.
+func (l *Link) Idle() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.st.InFlight == 0 && len(l.runs) == 0
+}
+
 func (l *Link) set(f func(s *LinkStatus)) {
 	l.mu.Lock()
 	f(&l.st)

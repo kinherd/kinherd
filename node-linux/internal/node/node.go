@@ -97,7 +97,13 @@ type Node struct {
 	rev      revState      // the signed revocation list (revocation.go)
 	welcomed chan struct{} // a welcome arrived: fetch the revocation list
 
+	work context.Context // ends when Serve stops for good, after the running jobs
+
+	// Hurry, when it closes, ends the wait for running jobs of a node that stops.
+	Hurry <-chan struct{}
+
 	serving   atomic.Bool
+	stopping  atomic.Bool // Serve lets the running jobs end: no models for the hub any more
 	usedMemMB atomic.Int64
 	started   time.Time
 	prioIssue []string
@@ -111,7 +117,8 @@ func New(paths config.Paths, s config.Settings, creds *config.Credentials, log *
 		return nil, fmt.Errorf("trusted publishers: %w", err)
 	}
 	n := &Node{Paths: paths, Settings: s, Creds: creds, Keys: keys, Log: log, Version: version, slots: map[string]*slot{},
-		rejected: map[string]string{}, quarFailed: map[string]string{}, started: time.Now()}
+		rejected: map[string]string{}, quarFailed: map[string]string{}, started: time.Now(),
+		work: context.Background()}
 	n.trustStamp, n.trustSerial = trustStamp(paths), ts.Serial
 	n.welcomed = make(chan struct{}, 1)
 	n.loadRevocations()
@@ -214,9 +221,9 @@ func (n *Node) install(p *pkg.Package, o runtime.LoadOptions) {
 
 // ---- hub.Backend ----
 
-// Models are the loaded models, or none while paused (so the hub routes elsewhere).
+// Models are the loaded models, or none while paused or stopping (so the hub routes elsewhere).
 func (n *Node) Models() []hub.Model {
-	if !n.serving.Load() {
+	if !n.serving.Load() || n.stopping.Load() {
 		return []hub.Model{}
 	}
 	n.mu.Lock()
@@ -703,27 +710,35 @@ func (n *Node) Serve(ctx context.Context) error {
 	sampler.Helpers = n.llmPIDs
 	g := guest.NewGuard(n.Settings.Policy, time.Now())
 	every := time.Duration(max(0.5, n.Settings.Policy.CheckSeconds) * float64(time.Second))
+	work, stopWork := context.WithCancel(context.WithoutCancel(ctx)) // goes on after ctx until the jobs are done
+	defer stopWork()
+	n.work = work
 	d, _ := g.Update(time.Now(), sampler.Sample(time.Now()))
 	n.SetDecision(d)
 
 	var wg sync.WaitGroup
 	for _, l := range n.llms {
 		wg.Add(1)
-		go func() { defer wg.Done(); l.Run(ctx) }()
+		go func() { defer wg.Done(); l.Run(work) }()
 	}
 	wg.Add(1)
-	go func() { defer wg.Done(); n.link.Run(ctx) }()
+	go func() { defer wg.Done(); n.link.Run(work) }()
 	wg.Add(1)
-	go func() { defer wg.Done(); n.revocationLoop(ctx, n.welcomed) }() // revocation.go
+	go func() { defer wg.Done(); n.revocationLoop(work, n.welcomed) }() // revocation.go
 	ready := n.llmReady()
 	statusPath := filepath.Join(n.Paths.State, "status.json")
 	tick := time.NewTicker(every)
 	defer tick.Stop()
 	_ = config.WriteJSON(statusPath, n.Status())
 	lastWrite := time.Now()
+	stop := ctx.Done()
+	var idle <-chan struct{} // closed when a stopping node may end
 	for {
 		select {
-		case <-ctx.Done():
+		case <-stop:
+			stop, idle = nil, n.finishJobs()
+		case <-idle:
+			stopWork()
 			wg.Wait()
 			st := n.Status()
 			st.Link.State = hub.StateStopped
@@ -750,6 +765,38 @@ func (n *Node) Serve(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// finishMax is how long a stopping node waits for its running jobs (a chat answer takes up to 10 minutes).
+const finishMax = 10 * time.Minute
+
+// finishJobs tells the hub that the node has no models any more and returns a channel that closes once no job runs,
+// after finishMax, or when Hurry says so.
+func (n *Node) finishJobs() <-chan struct{} {
+	n.stopping.Store(true)
+	n.link.Nudge()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if n.link.Idle() {
+			return
+		}
+		n.Log.Info("stopping once the running jobs are done")
+		end := time.NewTimer(finishMax)
+		defer end.Stop()
+		look := time.NewTicker(50 * time.Millisecond)
+		defer look.Stop()
+		for !n.link.Idle() {
+			select {
+			case <-n.Hurry:
+				return
+			case <-end.C:
+				return
+			case <-look.C:
+			}
+		}
+	}()
+	return done
 }
 
 func trunc(s string, n int) string {

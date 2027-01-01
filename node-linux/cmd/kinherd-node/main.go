@@ -609,8 +609,9 @@ func cmdRun(args []string) error {
 		}
 	}
 	n.LoadInstalled()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
+	n.Hurry = stopSignals(stop)
 	if cached == nil && s.BenchBudgetSec > 0 {
 		go func() { // benchmark once the machine is idle (it is CPU-heavy); used from the next hello on
 			for ctx.Err() == nil && !n.Serving() {
@@ -674,6 +675,33 @@ func cmdRun(args []string) error {
 	default:
 	}
 	return err
+}
+
+// stopSignals calls stop at the first SIGTERM or interrupt and returns a channel that closes when the node must not
+// wait for its running jobs any longer: stopGrace after that, or at the second signal.
+func stopSignals(stop func()) <-chan struct{} {
+	sig := make(chan os.Signal, 2)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	hurry := make(chan struct{})
+	go func() {
+		<-sig
+		stop()
+		select {
+		case <-sig:
+		case <-time.After(stopGrace()):
+		}
+		close(hurry)
+	}()
+	return hurry
+}
+
+// stopGrace is how long running jobs may take after a SIGTERM: short enough that the node then still stops its
+// llama-servers before the service manager kills it (launchd after 5 s, systemd after 90 s).
+func stopGrace() time.Duration {
+	if goruntime.GOOS == "darwin" {
+		return 3 * time.Second
+	}
+	return 20 * time.Second
 }
 
 // loadCachedBench returns the cached benchmarks when they are from this hardware and under 7 days old.
@@ -991,8 +1019,10 @@ func cmdUninstall(args []string) error {
 	var st node.Status
 	if b, err := os.ReadFile(filepath.Join(p.State, "status.json")); err == nil && json.Unmarshal(b, &st) == nil && st.PID != os.Getpid() && processAlive(st.PID) {
 		if nodeRun.MatchString(commandLine(st.PID)) {
-			_ = syscall.Kill(st.PID, syscall.SIGTERM)
-			for i := 0; i < 50 && processAlive(st.PID); i++ {
+			for i := 0; i < 100 && processAlive(st.PID); i++ {
+				if i%50 == 0 { // the second one ends its wait for running jobs (stopSignals)
+					_ = syscall.Kill(st.PID, syscall.SIGTERM)
+				}
 				time.Sleep(100 * time.Millisecond)
 			}
 		}

@@ -602,7 +602,7 @@ func TestMarketListingsAPIAndDashboard(t *testing.T) {
 
 	// Dashboard pages.
 	b := login(t, e)
-	for path, want := range map[string]string{"/admin/prices?owner=2": "bob-tv", "/admin/earnings": "Earnings", "/admin/wallet?owner=2": "Wallet",
+	for path, want := range map[string]string{"/admin/prices?owner=2": "bob-tv", "/admin/earnings": "Earnings", "/admin/wallet?owner=2": "Wallet", "/admin/wallet?owner=999": "Wallet",
 		"/admin/owners": "bob"} {
 		if code, page, _ := b.get(path); code != 200 || !strings.Contains(page, want) {
 			t.Fatalf("%s: %d %s", path, code, page)

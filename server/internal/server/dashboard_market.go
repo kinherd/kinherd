@@ -3,6 +3,7 @@
 package server
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -60,7 +61,7 @@ func (d *dashboard) marketRoute(w http.ResponseWriter, r *http.Request, path str
 		o, err := d.ownerParam(r, data)
 		days, since := daysParam(r)
 		ow, err2 := d.s.st.Owner(o)
-		if errors.Is(err2, store.ErrNoOwner) { // ?owner= names nobody: an empty wallet, as before
+		if errors.Is(err2, sql.ErrNoRows) { // ?owner= names nobody: an empty wallet, as before
 			err2 = nil
 		}
 		hist, err3 := d.s.st.WalletHistory(o, 100)

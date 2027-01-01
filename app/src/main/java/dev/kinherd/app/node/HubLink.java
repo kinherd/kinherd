@@ -54,6 +54,8 @@ public final class HubLink {
      * or a LAN welcome starts again at {@link #FAILBACK_MS}.
      */
     public static final long FAILBACK_MAX_MS = 30 * 60_000;
+    /** How long {@link #rehelloWhenIdle} waits for running jobs. */
+    public static final long REHELLO_MAX_MS = 10 * 60_000;
     /** At most one LAN discovery (mDNS) per this interval, and how long one may take. */
     public static final long DISCOVER_EVERY_MS = 60_000, DISCOVER_TIMEOUT_MS = 5_000;
 
@@ -240,6 +242,7 @@ public final class HubLink {
     private State state = State.STOPPED;
     private Socket socket;
     private Cancellable retry, heartbeat, handshake, failback, discoverTimeout;
+    private Cancellable rehello; // not null: this connection ends for a new hello once no job runs
     private int discoverGen;
     private long lastDiscoverMs = Long.MIN_VALUE / 2;
     private List<HubEndpoint> lan = new java.util.ArrayList<>();
@@ -370,14 +373,32 @@ public final class HubLink {
 
     /** Closes the connection and connects again at once, so the hub gets a fresh hello (e.g. a new device probe). */
     public void rehello() {
+        synchronized (this) { redial(); }
+        fire();
+    }
+
+    /** As {@link #rehello}, after the running jobs have sent their results, or after {@link #REHELLO_MAX_MS}. */
+    public void rehelloWhenIdle() {
         synchronized (this) {
-            if (!running || socket == null) return;
-            drop(1000, "new hello");
-            attempts = 0;
-            cand = 0;
-            if (networkUp) connect();
+            if (inFlight == 0) redial();
+            else if (socket != null && rehello == null) {
+                final Socket s = socket;
+                rehello = timer.schedule(() -> {
+                    synchronized (this) { if (s == socket) redial(); }
+                    fire();
+                }, REHELLO_MAX_MS);
+            }
         }
         fire();
+    }
+
+    /** Lock held. */
+    private void redial() {
+        if (!running || socket == null) return;
+        drop(1000, "new hello");
+        attempts = 0;
+        cand = 0;
+        if (networkUp) connect();
     }
 
     /** Closes the connection and stops reconnecting. */
@@ -776,6 +797,7 @@ public final class HubLink {
     }
 
     private void cancelTimers() {
+        if (rehello != null) { rehello.cancel(); rehello = null; } // the next connection says hello anyway
         if (failback != null) { failback.cancel(); failback = null; }
         if (heartbeat != null) { heartbeat.cancel(); heartbeat = null; }
         if (handshake != null) { handshake.cancel(); handshake = null; }
@@ -837,14 +859,13 @@ public final class HubLink {
         }
         String frame = a.json == null ? NodeProtocol.error(r.id, 500, "internal", "job failed on the node")
                 : NodeProtocol.result(r.id, a.status, a.json, a.retryAfter, a.usage);
-        boolean sent;
         synchronized (this) {
             inFlight--;
             if (runs.get(r.id) == job) runs.remove(r.id);
             if (a.status == 200) served++; else failed++;
-            sent = s == socket;
+            if (s == socket) s.send(frame); // a result for a dead socket is dropped: the hub has already failed that request
+            if (rehello != null && inFlight == 0) redial(); // after the send, in one block: no result is cut off
         }
-        if (sent) s.send(frame); // a result for a dead socket is dropped: the hub has already failed that request
         fire();
     }
 

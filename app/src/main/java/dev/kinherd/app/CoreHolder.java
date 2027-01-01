@@ -107,13 +107,13 @@ final class CoreHolder {
         }
     }
 
-    /** Benchmarks for the device probe when due (low priority, background); a new probe is sent with a fresh hello. */
+    /** Benchmarks for the device probe when due (low priority, background); a new probe is sent with a fresh hello, when no job runs. */
     private static void startProbe(Context app, GatewayCore c) {
         Thread t = new Thread(() -> {
             try { Thread.sleep(15_000); } catch (InterruptedException e) { return; } // let models load first
             if (dev.kinherd.app.probe.DeviceProbe.benchIfDue(app, appVersion(app), log::line) && c.hubLink != null) {
                 synchronized (LOCK) { if (core != c) return; }
-                c.hubLink.rehello();
+                c.hubLink.rehelloWhenIdle();
             }
         }, "device-probe");
         t.setDaemon(true);

@@ -605,9 +605,9 @@ func (u *providerUsage) usage() *protocol.Usage {
 }
 
 // countProviderUsage counts a provider's reported usage, or the hub's estimate of it, against the key's and team's token
-// limits (the provider's report is trusted like the owner's own node, capped by tokens.maxPerRequest). false: u is none.
+// limits (the provider's report is trusted like the owner's own node, capped by tokens.maxPerRequest). false: u is none, or 0/0.
 func (s *Server) countProviderUsage(p *auth.Principal, prov *config.Provider, u *protocol.Usage, estimated bool) bool {
-	if !u.Valid() {
+	if !u.Valid() || u.Total() == 0 {
 		return false
 	}
 	s.auth.RecordTokens(p, s.tokensToCount(p, p.Owner, u))

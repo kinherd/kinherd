@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/store"
@@ -49,6 +50,22 @@ func TestKeysFollowTheAccountsLimits(t *testing.T) {
 	operator("rate", `,"ratePerMinute":10`)
 	operator("none", ``)
 
+	// The name of a revoked key from the account page, given again by an operator: the old entry is not this key's.
+	_, page = alice.form("/account/keys", alice.csrf("/account"), url.Values{"name": {"again"}})
+	if secretRE.FindString(page) == "" {
+		t.Fatal("no key named again")
+	}
+	keys, _ := e.st.ListKeys(false)
+	for _, k := range keys {
+		if k.Name == "alice.again" {
+			if err := e.st.RevokeKey(k.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	time.Sleep(2 * time.Millisecond) // entries and keys are dated to the millisecond
+	operator("again", `,"ratePerMinute":10,"dailyQuota":100`)
+
 	type lim struct{ rate, day int }
 	check := func(step string, want map[string]lim) {
 		t.Helper()
@@ -70,14 +87,14 @@ func TestKeysFollowTheAccountsLimits(t *testing.T) {
 		}
 	}
 	same, small := lim{60, 1000}, lim{10, 100}
-	check("before", map[string]lim{"new": {60, 1000}, "none": {60, 1000}, "old": {60, 1000}, "older": {30, 500}, "same": same, "small": small, "rate": {10, 1000}})
+	check("before", map[string]lim{"new": {60, 1000}, "none": {60, 1000}, "old": {60, 1000}, "older": {30, 500}, "same": same, "small": small, "again": small, "rate": {10, 1000}})
 	for _, c := range []lim{{600, 20000}, {120, 2000}, {600, 20000}, {30, 50}} {
 		set(c.rate, c.day)
-		check(fmt.Sprintf("%d/min, %d/day", c.rate, c.day), map[string]lim{"new": c, "none": c, "old": c, "older": c, "same": same, "small": small, "rate": {10, c.day}})
+		check(fmt.Sprintf("%d/min, %d/day", c.rate, c.day), map[string]lim{"new": c, "none": c, "old": c, "older": c, "same": same, "small": small, "again": small, "rate": {10, c.day}})
 	}
 	set(0, 0) // no cap: the hub's default rate for each key
 	all := lim{e.cfg.DefaultRatePerMinute, 0}
-	check("no cap", map[string]lim{"new": all, "none": all, "old": all, "older": all, "same": same, "small": small, "rate": {10, 0}})
+	check("no cap", map[string]lim{"new": all, "none": all, "old": all, "older": all, "same": same, "small": small, "again": small, "rate": {10, 0}})
 }
 
 // A key of an account whose limits cannot be read is refused, not let in without them.

@@ -27,6 +27,8 @@ func TestProviderStreamWithoutUsageCounts(t *testing.T) {
 	const prompt = 1000 // 4000 characters
 	text := `data: {"choices":[{"index":0,"delta":{"content":"` + strings.Repeat("x", 400) + `"}}]}` + "\n\n"
 	const usage, done = `data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3}}` + "\n\n", "data: [DONE]\n\n"
+	const zero = `"usage":{"prompt_tokens":0,"completion_tokens":0}}`
+	text0 := strings.Replace(text, "]}\n", "],"+zero+"\n", 1)
 	for _, c := range []struct {
 		name  string
 		parts []string
@@ -38,6 +40,10 @@ func TestProviderStreamWithoutUsageCounts(t *testing.T) {
 		{"no usage", []string{text, text, done}, "close", prompt + 201},
 		{"no usage, no [DONE]", []string{text}, "close", prompt + 101},
 		{"usage that cannot be", []string{text, strings.Replace(usage, "7", "-7", 1), done}, "close", prompt + 101},
+		{"0/0 at the end", []string{text, `data: {"choices":[],` + zero + "\n\n", done}, "close", prompt + 101},
+		{"0/0 in each chunk", []string{text0, text0, done}, "close", prompt + 201},
+		{"0/0 until the last chunk", []string{text0, usage, done}, "close", 10},
+		{"empty usage", []string{text, `data: {"choices":[],"usage":{}}` + "\n\n", done}, "close", prompt + 101},
 		{"cut", []string{text, text}, "cut", prompt + 201},
 		{"cut inside a line", []string{text, `data: {"choices":[{"ind`}, "cut", prompt + 101},
 		{"timed out", []string{text}, "hang", prompt + 101},
@@ -106,11 +112,15 @@ func TestProviderStreamClientGoneCounts(t *testing.T) {
 // An answer whose usage is the hub's estimate says so in every API; one with the node's report does not.
 func TestEstimatedUsageIsMarked(t *testing.T) {
 	e := newEnv(t, nil)
-	e.node("quiet", fakenode.Options{Models: []protocol.Model{fakenode.ChatModel("quiet")}, Handle: func(*websocket.Conn, protocol.Run) (protocol.Result, bool) {
-		return protocol.Result{Status: 200, Body: json.RawMessage(`{"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}`)}, true
-	}})
+	for name, usage := range map[string]*protocol.Usage{"quiet": nil, "zero": {}} {
+		e.node(name, fakenode.Options{Models: []protocol.Model{fakenode.ChatModel(name)}, Handle: func(*websocket.Conn, protocol.Run) (protocol.Result, bool) {
+			return protocol.Result{Status: 200, Usage: usage, Body: json.RawMessage(`{"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}`)}, true
+		}})
+	}
 	e.node("exact", fakenode.Options{Models: []protocol.Model{fakenode.ChatModel("exact")}, Features: streaming})
 	key := e.key("app", "client", nil, 0)
+	keyOf := map[string]string{"quiet": key, "exact": key}
+	_, keyOf["zero"] = e.adminKeyFor(store.HomeOwner, `{"name":"counted","tpmLimit":1000}`)
 	const chat = `"messages":[{"role":"user","content":"hi"}]`
 	for _, c := range []struct{ name, path, body string }{
 		{"chat", "/openai/v1/chat/completions", chat},
@@ -120,13 +130,17 @@ func TestEstimatedUsageIsMarked(t *testing.T) {
 		{"messages", "/anthropic/v1/messages", chat + `,"max_tokens":9`},
 		{"messages stream", "/anthropic/v1/messages", chat + `,"max_tokens":9,"stream":true`},
 	} {
-		for model, want := range map[string]bool{"quiet": true, "exact": false} {
-			r := e.do("POST", c.path, key, []byte(`{"model":"`+model+`",`+c.body+`}`))
+		for model, want := range map[string]bool{"quiet": true, "zero": true, "exact": false} {
+			before := e.srv.Auth().TokensLastMinute("counted")
+			r := e.do("POST", c.path, keyOf[model], []byte(`{"model":"`+model+`",`+c.body+`}`))
 			if r.status != 200 || !strings.Contains(string(r.body), `"usage":{`) {
 				t.Errorf("%s, %s: %d %s", c.name, model, r.status, r.body)
 			}
 			if got := strings.Contains(string(r.body), `"estimated":true`); got != want {
 				t.Errorf("%s, %s: marked as an estimate: %v\n%s", c.name, model, got, r.body)
+			}
+			if n := e.srv.Auth().TokensLastMinute("counted") - before; model == "zero" && n != 16 { // openai.minChatTokens
+				t.Errorf("%s: a report of 0/0 counted %d tokens, want the estimate, 16", c.name, n)
 			}
 		}
 	}

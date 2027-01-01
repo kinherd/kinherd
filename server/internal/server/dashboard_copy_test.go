@@ -49,9 +49,41 @@ func TestAdminShellNavigation(t *testing.T) {
 }
 
 func TestAdminAddDeviceSteps(t *testing.T) {
-	e := newEnv(t, nil)
-	_, body, _ := login(t, e).get("/admin/devices/add")
-	if !strings.Contains(body, "install.sh | sh") || strings.Contains(body, "POST /v1/nodes/pair") {
-		t.Fatalf("add device copy: %s", body)
+	pin := strings.Repeat("cd", 32)
+	for _, c := range []struct {
+		name      string
+		base      string
+		lan       bool
+		release   bool
+		want, not []string
+	}{
+		{"no release", "https://ai.example.org", false, false, []string{"no release to hand out", "kinherd-node pair https://ai.example.org", "has none to download"}, []string{"install.sh", "releases/latest"}},
+		{"release", "https://ai.example.org", false, true, []string{"curl -fsSL https://ai.example.org/install.sh | sh<", `href="/downloads/latest/app-litert2-release.apk"`},
+			[]string{"only on the hub", "no release", "-fsSLk"}},
+		{"home network", "", true, true, []string{"curl -fsSLk https://192.168.20.20:8443/install.sh | sh -s -- --cert-sha256 " + pin, "leave the address out"}, []string{"works only on the hub"}},
+		{"this computer only", "", false, true, []string{"This line works only on the hub"}, []string{"-fsSLk"}},
+	} {
+		e, priv := releaseEnv(t, func(cfg *config.Config) {
+			cfg.PublicBase = c.base
+			if c.lan {
+				cfg.LAN.URLs, cfg.LAN.CertSha256 = []string{"wss://192.168.20.20:8443/v1/nodes/connect"}, pin
+			}
+		})
+		if c.release {
+			if r := e.do("POST", "/v1/admin/releases/node-v0.1.0", adminKey, releaseTar(t, priv, "node-v0.1.0", "0.1.0", false)); r.status != 201 {
+				t.Fatalf("upload: %d %s", r.status, r.body)
+			}
+		}
+		_, body, _ := login(t, e).get("/admin/devices/add")
+		for _, want := range append(c.want, "Add a Linux computer", "Add a Mac", "kinherd-node up") {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s: lacks %q", c.name, want)
+			}
+		}
+		for _, not := range append(c.not, "POST /v1/nodes/pair", "Linux or Mac") {
+			if strings.Contains(body, not) {
+				t.Errorf("%s: shows %q", c.name, not)
+			}
+		}
 	}
 }

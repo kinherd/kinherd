@@ -8,6 +8,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,10 +62,11 @@ func (d *dashboard) addDevice(w http.ResponseWriter, r *http.Request, data map[s
 	data["HubBase"] = d.s.hubBase(r)
 	data["RequireApproval"] = d.s.cfg.RequireNodeApproval
 	data["MDNS"] = d.s.cfg.LAN.MDNS
-	if d.s.rels != nil {
-		if rel, err := d.s.rels.Latest(defaultChannel); err == nil {
-			data["Release"] = rel.Release
-		}
+	data["Release"], data["AppURL"] = d.s.latestRelease()
+	if base, pin, lan := d.s.pairingHub(r); lan { // plain http here: another computer installs over the pinned LAN address
+		data["InstallBase"], data["InstallPin"] = base, pin
+	} else {
+		data["OnlyHere"] = loopbackURL(base)
 	}
 	if d.s.cfg.LAN.CertSha256 != "" {
 		data["LANFingerprint"], data["LANCertSHA256"] = lan.Fingerprint(d.s.cfg.LAN.CertSha256), d.s.cfg.LAN.CertSha256
@@ -78,6 +81,16 @@ func (d *dashboard) addDevice(w http.ResponseWriter, r *http.Request, data map[s
 
 // readUploadForm reads the remaining parts of a dashboard multipart form: text fields into fields, and the
 // content of file parts into files (each up to limit bytes).
+// loopbackURL reports whether only this machine can reach base.
+func loopbackURL(base string) bool {
+	u, err := url.Parse(base)
+	if err != nil {
+		return false
+	}
+	ip, err := netip.ParseAddr(u.Hostname())
+	return (err == nil && ip.IsLoopback()) || strings.EqualFold(u.Hostname(), "localhost")
+}
+
 func readUploadForm(r *http.Request, limit int64) (fields map[string]string, files map[string][]byte, err error) {
 	mr := multipartOf(r)
 	if mr == nil {

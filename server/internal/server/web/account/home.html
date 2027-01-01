@@ -43,7 +43,7 @@
       <span class="dot">{{if .StepDevice}}&#10003;{{else}}1{{end}}</span>
       <div class="body"><h3>Add your first device</h3>
         {{if .StepDevice}}<p class="state">Done: you have a device.</p>
-        {{else}}<p class="muted">Install the app on a phone or computer and pair it with a code. <a href="https://kinherd.dev/download">Get the Android app or the Linux node</a>.</p><p><a class="button" href="/account/devices">Add a device</a></p>{{end}}</div>
+        {{else}}<p class="muted"><a href="/account/devices#get">Get the app or the node</a>, then pair the device with a code.</p><p><a class="button" href="/account/devices">Add a device</a></p>{{end}}</div>
     </li>
     <li class="{{if .StepKey}}done{{else if .StepDevice}}next{{end}}">
       <span class="dot">{{if .StepKey}}&#10003;{{else}}2{{end}}</span>

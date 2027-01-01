@@ -157,8 +157,12 @@ func (a *accounts) home(w http.ResponseWriter, r *http.Request, sess store.Accou
 		a.homeWith(w, r, sess, u, nil, http.StatusOK)
 		return
 	}
-	a.homeWith(w, r, sess, u, map[string]any{"Secret": f.secret, "NewKey": f.name, "NewMarket": f.market, "NewShared": f.shared,
-		"OpenAIURL": a.s.cfg.PublicBase + "/openai/v1"}, http.StatusOK)
+	if !a.homeWith(w, r, sess, u, map[string]any{"Secret": f.secret, "NewKey": f.name, "NewMarket": f.market, "NewShared": f.shared,
+		"OpenAIURL": a.s.cfg.PublicBase + "/openai/v1"}, http.StatusOK) { // not shown yet: the next load shows it
+		a.mu.Lock()
+		a.keyFlash[store.TokenHash(token)] = f
+		a.mu.Unlock()
+	}
 }
 
 type acctNode struct {
@@ -179,14 +183,15 @@ type acctKey struct {
 	Requests, Errors, Avg int64
 }
 
-func (a *accounts) homeWith(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User, extra map[string]any, status int) {
+// homeWith shows the overview with extra on it; false when the account could not be read.
+func (a *accounts) homeWith(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User, extra map[string]any, status int) bool {
 	data := map[string]any{"Title": "Overview", "CSRF": sess.CSRF, "User": u}
 	for k, v := range extra {
 		data[k] = v
 	}
 	if err := a.overview(data, u); err != nil {
 		a.unreadable(w, r, sess, u, err)
-		return
+		return false
 	}
 	if a.s.creditsMode() {
 		if sum, err := a.s.led().CreditSummary(u.Owner, a.s.earnPolicy(), time.Now()); err == nil {
@@ -205,6 +210,7 @@ func (a *accounts) homeWith(w http.ResponseWriter, r *http.Request, sess store.A
 			"  -d '{\"model\":\"YOUR_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}'"
 	}
 	a.render(w, r, "home", data, status)
+	return true
 }
 
 // overview fills the home page with the owner's nodes, client keys, usage over the last 7 days and limits.
@@ -314,6 +320,8 @@ func (a *accounts) devicesPage(w http.ResponseWriter, r *http.Request, data map[
 		return
 	}
 	data["PairCodes"] = codes
+	data["BaseURL"] = a.s.hubBase(r)
+	data["Release"], data["AppURL"] = a.s.latestRelease()
 	a.render(w, r, "devices", data, status)
 }
 

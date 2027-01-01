@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -246,5 +247,46 @@ func TestAccountRequestLimitsText(t *testing.T) {
 		if !strings.Contains(body, c.want) || (c.want == "" && strings.Contains(body, "keys together")) {
 			t.Errorf("%d/min, %d/day: %q is missing", c.rate, c.day, c.want)
 		}
+	}
+}
+
+// The devices page offers the Android app and the Linux installer only when this hub has them.
+func TestAccountDevicesDownloads(t *testing.T) {
+	e, priv := releaseEnv(t, func(c *config.Config) {
+		c.PublicBase = testOrigin
+		c.Accounts.Registration = store.RegistrationOpen
+	})
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	if _, home := alice.get("/account"); !strings.Contains(home, `href="/account/devices#get"`) || strings.Contains(home, "kinherd.dev/download") {
+		t.Error("the guide's app link does not lead to the devices page")
+	}
+	const app, install = `href="/downloads/latest/app-litert2-release.apk"`, "curl -fsSL " + testOrigin + "/install.sh | sh"
+	_, body := alice.get("/account/devices")
+	if strings.Contains(body, app) || strings.Contains(body, install) || !strings.Contains(body, `id="get"`) || !strings.Contains(body, "no app to download here") {
+		t.Error("without a release: offers a download that answers 404")
+	}
+	if r := e.do("POST", "/v1/admin/releases/node-v0.1.0", adminKey, releaseTar(t, priv, "node-v0.1.0", "0.1.0", false)); r.status != 201 {
+		t.Fatalf("upload: %d %s", r.status, r.body)
+	}
+	if _, body = alice.get("/account/devices"); !strings.Contains(body, app) || !strings.Contains(body, install) {
+		t.Error("with a release: no download")
+	}
+}
+
+// Each button of the app that the devices page names exists in the app.
+func TestAccountDevicesNamesRealButtons(t *testing.T) {
+	strs, err := os.ReadFile("../../../app/src/main/res/values/strings.xml")
+	if err != nil {
+		t.Skip("no app sources here")
+	}
+	page, _ := webFS.ReadFile("web/account/devices.html")
+	for _, label := range []string{"Scan QR code", "Show me a code instead"} {
+		if !strings.Contains(string(page), label) || !strings.Contains(string(strs), ">"+label+"<") {
+			t.Errorf("%q is not on the page or not in the app", label)
+		}
+	}
+	if m := regexp.MustCompile(`app's <em>([^<]+)</em>`).FindAllStringSubmatch(string(page), -1); len(m) != 2 {
+		t.Errorf("the page names other buttons: %v", m)
 	}
 }

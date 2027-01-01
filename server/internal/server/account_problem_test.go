@@ -177,3 +177,28 @@ func TestAccountQuotaBoundsTicketsOfAllKeys(t *testing.T) {
 		t.Fatalf("want one ticket for one use: %d %s", r.status, r.body)
 	}
 }
+
+// A new key's secret survives a page that could not be read: the next load still shows it, once.
+func TestAccountSecretSurvivesAFailedRead(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	alice.do(http.MethodPost, "/account/keys", "application/x-www-form-urlencoded",
+		strings.NewReader(url.Values{"name": {"laptop"}, "csrf": {alice.csrf("/account")}}.Encode()), nil)
+	rename := func(from, to string) {
+		if _, err := e.st.DB().Exec("ALTER TABLE " + from + " RENAME TO " + to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename("usage_daily", "gone")
+	if res, body := alice.get("/account"); res.StatusCode != http.StatusServiceUnavailable || secretRE.MatchString(body) {
+		t.Fatalf("unreadable: %d", res.StatusCode)
+	}
+	rename("gone", "usage_daily")
+	if _, body := alice.get("/account"); !secretRE.MatchString(body) {
+		t.Error("the secret is lost")
+	}
+	if _, body := alice.get("/account"); secretRE.MatchString(body) {
+		t.Error("the secret shows twice")
+	}
+}

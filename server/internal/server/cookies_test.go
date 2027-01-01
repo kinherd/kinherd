@@ -116,3 +116,38 @@ func TestCookiesSecure(t *testing.T) {
 		}
 	}
 }
+
+// A hub with an https address keeps its cookies Secure for requests to localhost too: with the default settings of some
+// proxies nothing in the request tells that it came through one.
+func TestCookiesSecureBehindAQuietProxy(t *testing.T) {
+	e := newEnv(t, nil)
+	for base, secure := range map[string]bool{"https://hub.example": true, "": false, "http://localhost:8080": false} {
+		e.srv.cfg.PublicBase = base
+		for _, host := range []string{"127.0.0.1:8080", "localhost:8080"} {
+			ask := func(method string, form url.Values, cookies ...*http.Cookie) *http.Cookie {
+				t.Helper()
+				r := httptest.NewRequest(method, "/admin/login", strings.NewReader(form.Encode()))
+				r.Host = host
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				if method == "POST" {
+					r.Header.Set("Origin", "null") // what the hub's own referrer policy makes of it
+				}
+				for _, c := range cookies {
+					r.AddCookie(c)
+				}
+				w := httptest.NewRecorder()
+				e.srv.Handler().ServeHTTP(w, r)
+				got := w.Result().Cookies()
+				if len(got) == 0 {
+					t.Fatalf("%q, %s %s: no cookie, %d", base, method, host, w.Code)
+				}
+				return got[0]
+			}
+			login := ask("GET", nil)
+			session := ask("POST", url.Values{"csrf": {login.Value}, "key": {adminKey}}, login)
+			if session.Name != sessionCookie || login.Secure != secure || session.Secure != secure {
+				t.Errorf("publicBase %q, asked for %s: want Secure %v, got %s and %s", base, host, secure, login, session)
+			}
+		}
+	}
+}

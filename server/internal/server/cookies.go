@@ -11,9 +11,10 @@ import (
 )
 
 // secureCookies reports whether the cookies of r's answer are Secure: always, except for a page this machine opened
-// over plain http, because Safari keeps no Secure cookie for http://localhost, or when admin.cookieSecure is off.
+// over plain http, because Safari keeps no Secure cookie for http://localhost, or when admin.cookieSecure is off. A hub
+// whose public address is https has no such exception: a proxy may ask for localhost and add no header at all.
 func (s *Server) secureCookies(r *http.Request) bool {
-	return s.cfg.Admin.CookieSecure && !plainLocal(r)
+	return s.cfg.Admin.CookieSecure && (strings.HasPrefix(s.cfg.PublicBase, "https://") || !plainLocal(r))
 }
 
 // plainLocal reports whether r came over plain http to a loopback name or address, without any sign of a proxy. A

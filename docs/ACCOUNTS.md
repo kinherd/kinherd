@@ -56,8 +56,8 @@ the operator can change any account's limits later.
 - The session token is 256 bits from `crypto/rand`, stored hashed (SHA-256) in `account_sessions`, so a hub
   restart or redeploy does not sign people out and a database leak does not hand out sessions.
 - Cookie `aigw_account`: `Secure; HttpOnly; SameSite=Strict; Path=/account`; without `Secure` only over plain http on
-  `localhost` or a loopback address and without a proxy header. 12 h idle timeout, 30 days absolute.
-  The token rotates on sign-in and on every privilege change (adding a passkey, using a recovery code).
+  `localhost` or a loopback address, without a proxy header and without an `https://` `PUBLIC_BASE`. 12 h idle
+  timeout, 30 days absolute. The token rotates on sign-in and on every privilege change (adding a passkey, using a recovery code).
 - **Clean-up.** At the start and every 6 hours the hub deletes what stopped working more than 30 days ago: ended
   sessions, pairing codes, device requests, enrolment codes and used recovery codes. Invites are kept for good, and the
   account's activity follows `audit.accountEventsDays`. Failed dashboard sign-ins are held in memory only, for the 15

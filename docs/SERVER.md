@@ -67,10 +67,12 @@ curl -s -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
 
 The dashboard is at <http://localhost:8080/admin> (sign in with the admin key), in Safari too: the session cookie goes
 without `Secure` when the hub is opened over plain http on `localhost` or a loopback address and the request carries
-no proxy header, and with it in every other case. A browser that still holds an older sign-in cookie for
-`https://localhost` (Safari) cannot sign in over http until that cookie is deleted. For another plain-http host set
+no proxy header, and with it in every other case. With an `https://` `PUBLIC_BASE` it always has `Secure`, so Safari
+then cannot sign in on `http://localhost`. A browser that still holds an older sign-in cookie for `https://localhost`
+(Safari) cannot sign in over http until that cookie is deleted. For another plain-http host set
 `AIGW_COOKIE_SECURE=false`, and only there. A reverse proxy on the hub's own machine must send `X-Forwarded-For` (or
-another `X-Forwarded-*` header, `Via` or `Forwarded`), as the setups in this document do.
+another `X-Forwarded-*` header, `Via` or `Forwarded`), as the setups in this document do; set `PUBLIC_BASE` to its
+`https://` address too.
 
 Without Docker: `go run ./cmd/server` (defaults: `:8080`, `./data`), or `go build -o server ./cmd/server`.
 

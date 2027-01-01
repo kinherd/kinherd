@@ -22,6 +22,13 @@ import (
 	"kinherd.dev/hub/server/seed"
 )
 
+// setBackoff changes the first retry delay.
+func (e *eventer) setBackoff(d time.Duration) {
+	e.mu.Lock()
+	e.backoff = d
+	e.mu.Unlock()
+}
+
 // The Standard Webhooks reference vector, and one with a plain-text secret (checked with openssl dgst -hmac).
 func TestWebhookSignatureVectors(t *testing.T) {
 	key, err := config.WebhookKey("whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw")

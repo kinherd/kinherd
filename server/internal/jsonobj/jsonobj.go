@@ -58,9 +58,6 @@ func (o *Object) Has(k string) bool { _, ok := o.vals[k]; return ok }
 // Raw returns the raw value of k (nil when absent).
 func (o *Object) Raw(k string) json.RawMessage { return o.vals[k] }
 
-// Keys returns the keys in order.
-func (o *Object) Keys() []string { return append([]string(nil), o.keys...) }
-
 // SetRaw sets k to an already-encoded value, keeping k's position if it exists.
 func (o *Object) SetRaw(k string, v json.RawMessage) {
 	if _, ok := o.vals[k]; !ok {

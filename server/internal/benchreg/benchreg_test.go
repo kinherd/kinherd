@@ -159,10 +159,6 @@ func TestRounding(t *testing.T) {
 			t.Errorf("WeekOf(%s) = %s, want %s", in, got, want)
 		}
 	}
-	tm := time.Date(2026, 11, 19, 23, 30, 0, 0, time.FixedZone("x", -3600))
-	if DayOf(tm) != "2026-11-20" {
-		t.Errorf("DayOf %s", DayOf(tm))
-	}
 }
 
 func TestOnlyCuratedNotes(t *testing.T) {

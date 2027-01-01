@@ -145,7 +145,6 @@ type offer struct {
 	quote     credits.Micro  // most the buyer pays per request (0 when own)
 	latency   float64
 	rank      int
-	modelVer  string
 	modelInfo protocol.Model
 	lan       bool  // the node's link to the hub is on the LAN (nodes.Candidate.LAN)
 	keyID     int64 // the node's key id

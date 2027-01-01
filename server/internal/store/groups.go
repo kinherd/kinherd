@@ -364,37 +364,6 @@ func (s *Store) GroupsOf(viewer int64) ([]Group, error) {
 	return out, nil
 }
 
-// SharedWith reports whether node key keyID may serve model for buyer: some group shares it with the model, and
-// buyer is an active member of that group, and the node's owner and the buyer are both active accounts.
-func (s *Store) SharedWith(buyer, keyID int64, model string) (bool, error) {
-	rows, err := s.db.Query(`SELECT gs.models FROM group_shares gs
-		JOIN groups_ g ON g.id=gs.group_id
-		JOIN group_members m ON m.group_id=gs.group_id AND m.owner_id=? AND m.status='active'
-		JOIN keys k ON k.id=gs.key_id AND k.owner_id=g.owner_id AND k.revoked_at IS NULL AND k.enabled=1
-		JOIN users ou ON ou.owner_id=g.owner_id AND ou.status='active'
-		JOIN users bu ON bu.owner_id=m.owner_id AND bu.status='active'
-		WHERE gs.key_id=?`, buyer, keyID)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var models string
-		if err := rows.Scan(&models); err != nil {
-			return false, err
-		}
-		for _, m := range strings.Split(models, ",") {
-			if m == "*" || m == model {
-				return true, nil
-			}
-			if ok, _ := path.Match(m, model); ok {
-				return true, nil
-			}
-		}
-	}
-	return false, rows.Err()
-}
-
 // SharesDeviceWith reports whether node key keyID is shared with account buyer in any of the buyer's active
 // groups, for any model: the buyer's group pages then name the device, so answers to the buyer may too.
 func (s *Store) SharesDeviceWith(buyer, keyID int64) (bool, error) {

@@ -108,13 +108,6 @@ func (e *eventer) firstBackoff() time.Duration {
 	return e.backoff
 }
 
-// setBackoff changes the first retry delay (tests).
-func (e *eventer) setBackoff(d time.Duration) {
-	e.mu.Lock()
-	e.backoff = d
-	e.mu.Unlock()
-}
-
 func newEventer(s *Server) *eventer {
 	w := s.cfg.Events.Webhook
 	e := &eventer{s: s, url: w.URL, key: w.Secret, allowPrivate: s.cfg.Alerts.AllowPrivateWebhooks || w.AllowPrivate, wake: make(chan struct{}, 1),

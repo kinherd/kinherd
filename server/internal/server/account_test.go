@@ -1156,7 +1156,7 @@ func TestTrustedGroupsShareDevices(t *testing.T) {
 	}
 	// bob removes alice: access ends at once
 	bob.form("/account/groups/remove", btok, url.Values{"group": {gid}, "member": {itoa64(owner["alice"])}})
-	if ok, _ := e.st.SharedWith(owner["alice"], keys[0].ID, "m1"); ok {
+	if sh, err := e.st.SharesFor(owner["alice"]); err != nil || sh.Model(keys[0].ID, "m1") {
 		t.Fatal("removed member still shares")
 	}
 	// the operator's admin key never uses group devices

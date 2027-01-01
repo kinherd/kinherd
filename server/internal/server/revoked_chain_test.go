@@ -23,6 +23,14 @@ func keyOf(p ed25519.PublicKey) trustupdate.Key {
 	return trustupdate.Key{KeyID: signing.KeyID(p), PublicKey: signing.EncodePublic(p)}
 }
 
+// deleteMeta loses the hub setting k, as a damaged database does.
+func deleteMeta(t *testing.T, e *env, k string) {
+	t.Helper()
+	if _, err := e.st.DB().Exec(`DELETE FROM meta WHERE k=?`, k); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // restartWith stands in for a restart with these configured keys (cfgKeys is what New reads from the config).
 func restartWith(e *env, keys ...ed25519.PublicKey) {
 	e.srv.cfgKeys = map[string]ed25519.PublicKey{}
@@ -102,9 +110,7 @@ func TestLostConfiguredRecordFailsClosed(t *testing.T) {
 	if r := e.do("POST", "/v1/admin/trust", adminKey, trustDoc(t, 1, 0, []trustupdate.Key{keyOf(nPub)}, nil, []byte(signing.EncodePrivate(aPriv)))); r.status != 201 {
 		t.Fatalf("u1: %d %s", r.status, r.body)
 	}
-	if err := e.st.DeleteMeta(metaConfigured); err != nil {
-		t.Fatal(err)
-	}
+	deleteMeta(t, e, metaConfigured)
 	e.srv.refreshTrust()
 	if e.srv.keys.Has(signing.KeyID(nPub)) || !e.srv.keys.Has(signing.KeyID(pubOf(aPriv))) {
 		t.Errorf("trusted with the record lost: %v", e.srv.keys.IDs())
@@ -376,8 +382,8 @@ func TestRecordUpgradeNeedsOneReset(t *testing.T) {
 	if r := e.do("POST", "/v1/admin/trust", adminKey, trustDoc(t, 1, 0, []trustupdate.Key{keyOf(nPub)}, nil, []byte(signing.EncodePrivate(aPriv)))); r.status != 201 {
 		t.Fatalf("u1: %d %s", r.status, r.body)
 	}
-	e.st.DeleteMeta(metaConfigured) // a hub from before this version, with one chain row
-	for i := 0; i < 2; i++ {        // and it stays so across refreshes (restarts)
+	deleteMeta(t, e, metaConfigured) // a hub from before this version, with one chain row
+	for i := 0; i < 2; i++ {         // and it stays so across refreshes (restarts)
 		e.srv.refreshTrust()
 		if e.srv.keys.Has(signing.KeyID(nPub)) || !strings.Contains(e.srv.trustChainError(), "missing") {
 			t.Fatalf("no record: %v %q", e.srv.keys.IDs(), e.srv.trustChainError())
@@ -578,7 +584,7 @@ func TestRepairRecordsFirst(t *testing.T) {
 		t.Errorf("early record wiped: %q", v)
 	}
 	// a damaged row 2 after a valid row 1; the applied serial is unreadable: repair refuses and deletes nothing
-	e.st.DeleteMeta(metaEarly)
+	deleteMeta(t, e, metaEarly)
 	doc := trustupdate.New(1, 0, time.Now().Add(-time.Minute), time.Now().Add(24*time.Hour), []trustupdate.Key{keyOf(pubOf(aPriv))}, nil, 0, "rename")
 	trustupdate.Sign(doc, aPriv)
 	b, _ := signing.Canonical(doc)
@@ -611,7 +617,7 @@ func TestFallbacksOnlyShrink(t *testing.T) {
 			}
 			switch mode {
 			case "record missing":
-				e.st.DeleteMeta(metaConfigured)
+				deleteMeta(t, e, metaConfigured)
 			case "record bad":
 				e.st.SetMeta(metaConfigured, "{bad")
 			case "applied bad":

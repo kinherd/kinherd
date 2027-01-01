@@ -154,16 +154,6 @@ type Hello struct {
 	JobKey *sealing.JobKey `json:"jobKey,omitempty"`
 }
 
-// HasFeature reports whether the hello announced f.
-func (h Hello) HasFeature(f string) bool {
-	for _, x := range h.Features {
-		if x == f {
-			return true
-		}
-	}
-	return false
-}
-
 // Protections describes when a node pauses serving to protect its owner's device, and whether it serves now.
 // Every field is optional; a node reports the rules it actually enforces.
 type Protections struct {

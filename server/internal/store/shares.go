@@ -10,8 +10,9 @@ import (
 // Shares is what trusted groups share with one account: a node's key id and the model patterns of each share.
 type Shares map[int64][]string
 
-// SharesFor reads the shares of account buyer in one query: what SharedWith and SharesDeviceWith answer for one device,
-// for every device.
+// SharesFor reads the shares of account buyer in one query: what SharesDeviceWith answers for one device, for every
+// device. A share counts while buyer is an active member of the group, and the node's owner and buyer are both active
+// accounts.
 func (s *Store) SharesFor(buyer int64) (Shares, error) {
 	rows, err := s.db.Query(`SELECT gs.key_id, gs.models FROM group_members m
 		JOIN groups_ g ON g.id=m.group_id

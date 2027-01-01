@@ -35,15 +35,12 @@ const (
 	MaxNoteLen  = 500
 	TimeLayout  = trustupdate.TimeLayout
 	DefaultDays = 7
-	// DefaultMaxAge is how long a node may go without hearing from its hub before the list counts as stale.
-	DefaultMaxAge = 24 * time.Hour
 	// Any matches every version.
 	Any = "*"
 )
 
 var (
 	ErrInvalid   = errors.New("invalid revocation list")
-	ErrStale     = errors.New("revocation list is not newer than the current one (replay or rollback)")
 	ErrExpired   = errors.New("revocation list has expired (notAfter)")
 	ErrNotYet    = errors.New("revocation list is issued in the future (issuedAt)")
 	ErrUntrusted = errors.New("revocation list is not signed by a trusted publisher key")

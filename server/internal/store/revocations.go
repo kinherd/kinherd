@@ -30,15 +30,11 @@ type RevocationList struct {
 // ErrRevocationSerial refuses a list whose serial is not above every stored one.
 var ErrRevocationSerial = errors.New("a revocation list with this serial or a higher one is already stored")
 
-// AddRevocationList stores a verified list. Its serial must be above every stored serial; the check and the insert
-// run in one transaction, so two concurrent uploads cannot both land.
-func (s *Store) AddRevocationList(l RevocationList) error { return s.AddRevocationListStep(l, 0) }
-
 // ErrRevocationStep refuses a serial more than the allowed step above the stored top.
 var ErrRevocationStep = errors.New("revocation list serial jumps too far above the stored one")
 
-// AddRevocationListStep is AddRevocationList that also refuses, in the same transaction, a serial more than
-// maxStep above the stored top (0: no cap).
+// AddRevocationListStep stores a verified list. Its serial must be above every stored serial, by at most maxStep (0: no
+// cap); the check and the insert run in one transaction, so two concurrent uploads cannot both land.
 func (s *Store) AddRevocationListStep(l RevocationList, maxStep int64) error {
 	if l.CreatedAt.IsZero() {
 		l.CreatedAt = time.Now()

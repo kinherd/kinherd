@@ -384,9 +384,6 @@ type Usage struct {
 	DirectAvgMS    int64 `json:"directAvgMs"`
 }
 
-// UsageSince returns aggregates from day (YYYY-MM-DD) on, newest day first.
-func (s *Store) UsageSince(day string) ([]Usage, error) { return s.UsageOf(day, AllOwners) }
-
 // AllOwners selects the usage of every owner (UsageOf, OwnerUsageSince).
 const AllOwners int64 = -1
 
@@ -487,12 +484,6 @@ func (s *Store) OwnerRequestsOnDay(owner int64, day string) (int64, error) {
 	var n sql.NullInt64
 	err := s.db.QueryRow(`SELECT SUM(u.requests) FROM usage_daily u WHERE u.day=?1 AND u.owner_id=?2 AND u.key_name IN (SELECT name FROM keys WHERE owner_id=?2 AND kind='client')`, day, owner).Scan(&n)
 	return n.Int64, err
-}
-
-// Counts returns requests and errors (status ≥ 400) since t.
-func (s *Store) Counts(since time.Time) (requests, errors int64, err error) {
-	err = s.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(status>=400),0) FROM audit WHERE ts>=?`, since.UnixMilli()).Scan(&requests, &errors)
-	return
 }
 
 // PruneAudit deletes audit rows older than days (0 = keep forever); usage aggregates are kept.

@@ -35,12 +35,6 @@ func (s *Store) LookupMeta(k string) (v string, found bool, err error) {
 	return v, err == nil, err
 }
 
-// DeleteMeta removes a hub setting.
-func (s *Store) DeleteMeta(k string) error {
-	_, err := s.db.Exec(`DELETE FROM meta WHERE k=?`, k)
-	return err
-}
-
 func (s *Store) meta(k string) string {
 	var v string
 	_ = s.db.QueryRow(`SELECT v FROM meta WHERE k=?`, k).Scan(&v)

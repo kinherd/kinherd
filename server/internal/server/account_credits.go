@@ -102,7 +102,7 @@ func (a *accounts) creditsPage(w http.ResponseWriter, r *http.Request, sess stor
 		return
 	}
 	data["Available"], data["Held"], data["Pending"], data["Frozen"] = sum.Available.String(), sum.Held.String(), sum.Pending.String(), sum.Frozen.String()
-	data["HasHeld"], data["HasPending"], data["HasFrozen"] = sum.Held > 0, sum.Pending > 0, sum.Frozen > 0
+	data["HasFrozen"] = sum.Frozen > 0
 	if sum.NextAvailableAt != nil && sum.Pending > 0 {
 		data["NextAt"] = sum.NextAvailableAt.UTC().Format("2006-01-02 15:04") + " UTC"
 	}

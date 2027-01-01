@@ -148,7 +148,9 @@
     <string name="keys_ask_skipped">Nothing to ask the hub right now</string>
 
     <string name="reset_title">Reset pairing?</string>
-    <string name="reset_body">This device forgets its hub, token and pinned certificate, and stops serving until it is paired again. Your automatic-recipes choice is kept. Choose Reset and forget keys to also stop trusting the old hub\'s publisher keys. The hub (or your account\'s Devices page) keeps this device listed until you remove it there.</string>
+    <string name="reset_body">This device forgets its hub, token and pinned certificate, and stops serving until it is paired again. Your automatic-recipes choice is kept. Choose Reset and forget keys to also stop trusting the old hub\'s publisher keys. The hub is asked to remove this device; you are told if you have to remove it there yourself.</string>
+    <string name="unpair_unconfirmed">The hub did not confirm that it removed this device. If it is still listed there (Nodes page, or Devices in your account), remove it yourself.</string>
+    <string name="unpair_refused">The hub does not accept this device\'s old key any more. If the device is still listed there (Nodes page, or Devices in your account), remove it yourself.</string>
     <string name="reset_accept">Reset pairing</string>
     <string name="reset_done">Pairing reset</string>
     <string name="reset_done_keys">Pairing reset; trusted publisher keys forgotten</string>

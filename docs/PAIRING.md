@@ -252,6 +252,11 @@ the device no longer counts against the device limit. The answer is `200 {"ok":t
 only remove itself (any other kind of key gets 403), and a key that is revoked, or whose account is disabled, gets 401.
 A node that cannot reach the hub resets locally anyway; the hub then keeps the old device until someone removes it.
 
+In the app, *Reset pairing* and a pairing-reset file forget the token and the hub's pin first, then ask the pinned hub to
+remove the old key: at the address of the hub link, then at the LAN addresses it last gave, up to 10 seconds each. When the
+hub does not confirm it, the app says that the device may still be listed there and has to be removed by hand; a device
+without a screen writes that to its log.
+
 On a computer, `kinherd-node reset` (or `unpair`, the same command) forgets the token and the hub's pin, keeps the models
 and has the hub remove the old key. `kinherd-node pair --again` has the hub remove the old key too, but only once the new
 one is saved. When the hub cannot be reached or does not know the request (404), both commands go on and say which node

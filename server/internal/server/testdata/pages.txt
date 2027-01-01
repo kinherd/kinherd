@@ -1,0 +1,324 @@
+# method path: signed out | signed in without the token | from another site | from the page
+GET /account: 303 /account/signin | 200 | 200 | 200
+HEAD /account: 303 /account/signin | 404 | 404 | 404
+POST /account: 303 /account/signin | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /account: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/api/1: 401 | 404 | 404 | 404
+POST /account/api/1: 403 | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /account/api/1: 401 | 404 | 404 | 404
+GET,HEAD /account/api/enrol/begin: 401 | 404 | 404 | 404
+POST /account/api/enrol/begin: 403 | 403 | 403 | 403
+PUT,PATCH,DELETE,OPTIONS /account/api/enrol/begin: 401 | 404 | 404 | 404
+GET,HEAD /account/api/enrol/finish: 401 | 404 | 404 | 404
+POST /account/api/enrol/finish: 403 | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /account/api/enrol/finish: 401 | 404 | 404 | 404
+GET,HEAD /account/api/export/begin: 401 | 404 | 404 | 404
+POST /account/api/export/begin: 403 | 403 | 403 | 200
+PUT,PATCH,DELETE,OPTIONS /account/api/export/begin: 401 | 404 | 404 | 404
+GET,HEAD /account/api/export/finish: 401 | 404 | 404 | 404
+POST /account/api/export/finish: 403 | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /account/api/export/finish: 401 | 404 | 404 | 404
+GET /account/api/groups/1/provision-requests: 401 | 404 | 404 | 404
+HEAD /account/api/groups/1/provision-requests: 401 | 403 | 403 | 405
+POST /account/api/groups/1/provision-requests: 403 | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /account/api/groups/1/provision-requests: 401 | 403 | 403 | 405
+GET,HEAD /account/api/passkeys/begin: 401 | 404 | 404 | 404
+POST /account/api/passkeys/begin: 403 | 403 | 403 | 200
+PUT,PATCH,DELETE,OPTIONS /account/api/passkeys/begin: 401 | 404 | 404 | 404
+GET,HEAD /account/api/passkeys/finish: 401 | 404 | 404 | 404
+POST /account/api/passkeys/finish: 403 | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /account/api/passkeys/finish: 401 | 404 | 404 | 404
+GET /account/api/provision-requests/1: 401 | 404 | 404 | 404
+HEAD /account/api/provision-requests/1: 401 | 403 | 403 | 405
+POST /account/api/provision-requests/1: 403 | 403 | 403 | 405
+PUT,PATCH,DELETE,OPTIONS /account/api/provision-requests/1: 401 | 403 | 403 | 405
+GET /account/api/provision-requests/1/close: 401 | 405 | 405 | 405
+HEAD /account/api/provision-requests/1/close: 401 | 403 | 403 | 405
+POST /account/api/provision-requests/1/close: 403 | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /account/api/provision-requests/1/close: 401 | 403 | 403 | 405
+GET /account/api/provision-requests/1/optins: 401 | 405 | 405 | 405
+HEAD /account/api/provision-requests/1/optins: 401 | 403 | 403 | 405
+POST /account/api/provision-requests/1/optins: 403 | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /account/api/provision-requests/1/optins: 401 | 403 | 403 | 405
+GET /account/api/provision-requests/1/optins/1: 401 | 405 | 405 | 405
+HEAD /account/api/provision-requests/1/optins/1: 401 | 403 | 403 | 405
+POST /account/api/provision-requests/1/optins/1: 403 | 403 | 403 | 405
+PUT /account/api/provision-requests/1/optins/1: 401 | 403 | 403 | 405
+PATCH,DELETE /account/api/provision-requests/1/optins/1: 401 | 403 | 403 | 404
+OPTIONS /account/api/provision-requests/1/optins/1: 401 | 403 | 403 | 405
+GET,HEAD /account/api/reauth/begin: 401 | 404 | 404 | 404
+POST /account/api/reauth/begin: 403 | 403 | 403 | 200
+PUT,PATCH,DELETE,OPTIONS /account/api/reauth/begin: 401 | 404 | 404 | 404
+GET,HEAD /account/api/reauth/finish: 401 | 404 | 404 | 404
+POST /account/api/reauth/finish: 403 | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /account/api/reauth/finish: 401 | 404 | 404 | 404
+GET,HEAD /account/api/register/begin: 401 | 404 | 404 | 404
+POST /account/api/register/begin: 403 | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /account/api/register/begin: 401 | 404 | 404 | 404
+GET,HEAD /account/api/register/finish: 401 | 404 | 404 | 404
+POST /account/api/register/finish: 403 | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /account/api/register/finish: 401 | 404 | 404 | 404
+GET,HEAD /account/api/signin/begin: 401 | 404 | 404 | 404
+POST /account/api/signin/begin: 403 | 403 | 403 | 200
+PUT,PATCH,DELETE,OPTIONS /account/api/signin/begin: 401 | 404 | 404 | 404
+GET,HEAD /account/api/signin/finish: 401 | 404 | 404 | 404
+POST /account/api/signin/finish: 403 | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /account/api/signin/finish: 401 | 404 | 404 | 404
+GET /account/credits: 303 /account/signin | 200 | 200 | 200
+HEAD /account/credits: 303 /account/signin | 404 | 404 | 404
+POST /account/credits: 303 /account/signin | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /account/credits: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/credits/1: 303 /account/signin | 404 | 404 | 404
+POST /account/credits/1: 303 /account/signin | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /account/credits/1: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/credits/keys/1/reach: 303 /account/signin | 404 | 404 | 404
+POST /account/credits/keys/1/reach: 303 /account/signin | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /account/credits/keys/1/reach: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/credits/share: 303 /account/signin | 404 | 404 | 404
+POST /account/credits/share: 303 /account/signin | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /account/credits/share: 303 /account/signin | 404 | 404 | 404
+GET /account/devices: 303 /account/signin | 200 | 200 | 200
+HEAD /account/devices: 303 /account/signin | 404 | 404 | 404
+POST /account/devices: 303 /account/signin | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /account/devices: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/devices/pair: 303 /account/signin | 404 | 404 | 404
+POST /account/devices/pair: 303 /account/signin | 403 | 403 | 200
+PUT,PATCH,DELETE,OPTIONS /account/devices/pair: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/devices/pair/1/cancel: 303 /account/signin | 404 | 404 | 404
+POST /account/devices/pair/1/cancel: 303 /account/signin | 403 | 403 | 303 /account/devices
+PUT,PATCH,DELETE,OPTIONS /account/devices/pair/1/cancel: 303 /account/signin | 404 | 404 | 404
+GET /account/enrol: 200 | 200 | 200 | 200
+HEAD /account/enrol: 303 /account/signin | 404 | 404 | 404
+POST /account/enrol: 303 /account/signin | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /account/enrol: 303 /account/signin | 404 | 404 | 404
+GET /account/export: 303 /account/signin | 200 | 200 | 200
+HEAD /account/export: 303 /account/signin | 404 | 404 | 404
+POST /account/export: 303 /account/signin | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /account/export: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/groups: 303 /account/signin | 200 | 200 | 200
+POST /account/groups: 303 /account/signin | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /account/groups: 303 /account/signin | 200 | 200 | 200
+GET,HEAD /account/groups/1: 303 /account/signin | 404 | 404 | 404
+POST /account/groups/1: 303 /account/signin | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /account/groups/1: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/groups/create: 303 /account/signin | 404 | 404 | 404
+POST /account/groups/create: 303 /account/signin | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /account/groups/create: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/groups/delete: 303 /account/signin | 404 | 404 | 404
+POST /account/groups/delete: 303 /account/signin | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /account/groups/delete: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/groups/invite: 303 /account/signin | 404 | 404 | 404
+POST /account/groups/invite: 303 /account/signin | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /account/groups/invite: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/groups/join: 303 /account/signin | 404 | 404 | 404
+POST /account/groups/join: 303 /account/signin | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /account/groups/join: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/groups/leave: 303 /account/signin | 404 | 404 | 404
+POST /account/groups/leave: 303 /account/signin | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /account/groups/leave: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/groups/remove: 303 /account/signin | 404 | 404 | 404
+POST /account/groups/remove: 303 /account/signin | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /account/groups/remove: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/groups/share: 303 /account/signin | 404 | 404 | 404
+POST /account/groups/share: 303 /account/signin | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /account/groups/share: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/groups/unshare: 303 /account/signin | 404 | 404 | 404
+POST /account/groups/unshare: 303 /account/signin | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /account/groups/unshare: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/keys: 303 /account/signin | 404 | 404 | 404
+POST /account/keys: 303 /account/signin | 403 | 403 | 303 /account
+PUT,PATCH,DELETE,OPTIONS /account/keys: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/keys/: 303 /account/signin | 404 | 404 | 404
+POST /account/keys/: 303 /account/signin | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /account/keys/: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/keys/1/revoke: 303 /account/signin | 404 | 404 | 404
+POST /account/keys/1/revoke: 303 /account/signin | 403 | 403 | 303 /account
+PUT,PATCH,DELETE,OPTIONS /account/keys/1/revoke: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/none: 303 /account/signin | 404 | 404 | 404
+POST /account/none: 303 /account/signin | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /account/none: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/passkeys/1/remove: 303 /account/signin | 404 | 404 | 404
+POST /account/passkeys/1/remove: 303 /account/signin | 403 | 403 | 303 /account/security
+PUT,PATCH,DELETE,OPTIONS /account/passkeys/1/remove: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/recover: 303 /account/signin | 404 | 404 | 404
+POST /account/recover: 303 /account/signin | 303 /account/signin | 403 | 401
+PUT,PATCH,DELETE,OPTIONS /account/recover: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/recovery/regenerate: 303 /account/signin | 404 | 404 | 404
+POST /account/recovery/regenerate: 303 /account/signin | 403 | 403 | 200
+PUT,PATCH,DELETE,OPTIONS /account/recovery/regenerate: 303 /account/signin | 404 | 404 | 404
+GET /account/register: 200 | 303 /account | 303 /account | 303 /account
+HEAD /account/register: 303 /account/signin | 404 | 404 | 404
+POST /account/register: 303 /account/signin | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /account/register: 303 /account/signin | 404 | 404 | 404
+GET /account/security: 303 /account/signin | 200 | 200 | 200
+HEAD /account/security: 303 /account/signin | 404 | 404 | 404
+POST /account/security: 303 /account/signin | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /account/security: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/sessions/signout-others: 303 /account/signin | 404 | 404 | 404
+POST /account/sessions/signout-others: 303 /account/signin | 403 | 403 | 303 /account/security
+PUT,PATCH,DELETE,OPTIONS /account/sessions/signout-others: 303 /account/signin | 404 | 404 | 404
+GET /account/signin: 200 | 303 /account | 303 /account | 303 /account
+HEAD /account/signin: 303 /account/signin | 404 | 404 | 404
+POST /account/signin: 303 /account/signin | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /account/signin: 303 /account/signin | 404 | 404 | 404
+GET,HEAD /account/signout: 303 /account/signin | 404 | 404 | 404
+POST /account/signout: 303 /account/signin | 403 | 403 | 303 /account/signin
+PUT,PATCH,DELETE,OPTIONS /account/signout: 303 /account/signin | 404 | 404 | 404
+GET /account/welcome: 303 /account/signin | 303 /account | 303 /account | 303 /account
+HEAD /account/welcome: 303 /account/signin | 404 | 404 | 404
+POST /account/welcome: 303 /account/signin | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /account/welcome: 303 /account/signin | 404 | 404 | 404
+GET /admin: 303 /admin/login | 200 | 200 | 200
+HEAD /admin: 303 /admin/login | 404 | 404 | 404
+POST /admin: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/accounts: 303 /admin/login | 200 | 200 | 200
+POST /admin/accounts: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/accounts: 303 /admin/login | 200 | 200 | 200
+GET,HEAD /admin/accounts/1: 303 /admin/login | 404 | 404 | 404
+POST /admin/accounts/1: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/accounts/1: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/accounts/1/delete: 303 /admin/login | 404 | 404 | 404
+POST /admin/accounts/1/delete: 303 /admin/login | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /admin/accounts/1/delete: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/accounts/1/disable: 303 /admin/login | 404 | 404 | 404
+POST /admin/accounts/1/disable: 303 /admin/login | 403 | 403 | 303 /admin/accounts
+PUT,PATCH,DELETE,OPTIONS /admin/accounts/1/disable: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/accounts/1/enable: 303 /admin/login | 404 | 404 | 404
+POST /admin/accounts/1/enable: 303 /admin/login | 403 | 403 | 303 /admin/accounts
+PUT,PATCH,DELETE,OPTIONS /admin/accounts/1/enable: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/accounts/1/limits: 303 /admin/login | 404 | 404 | 404
+POST /admin/accounts/1/limits: 303 /admin/login | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /admin/accounts/1/limits: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/accounts/invites: 303 /admin/login | 404 | 404 | 404
+POST /admin/accounts/invites: 303 /admin/login | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /admin/accounts/invites: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/accounts/invites/1/revoke: 303 /admin/login | 404 | 404 | 404
+POST /admin/accounts/invites/1/revoke: 303 /admin/login | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /admin/accounts/invites/1/revoke: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/accounts/policy: 303 /admin/login | 404 | 404 | 404
+POST /admin/accounts/policy: 303 /admin/login | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /admin/accounts/policy: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/approvals/1: 303 /admin/login | 404 | 404 | 404
+POST /admin/approvals/1: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/approvals/1: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/approvals/1/approve: 303 /admin/login | 404 | 404 | 404
+POST /admin/approvals/1/approve: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/approvals/1/approve: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/approvals/1/reject: 303 /admin/login | 404 | 404 | 404
+POST /admin/approvals/1/reject: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/approvals/1/reject: 303 /admin/login | 404 | 404 | 404
+GET /admin/audit: 303 /admin/login | 200 | 200 | 200
+HEAD /admin/audit: 303 /admin/login | 404 | 404 | 404
+POST /admin/audit: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/audit: 303 /admin/login | 404 | 404 | 404
+GET /admin/devices/add: 303 /admin/login | 200 | 200 | 200
+HEAD /admin/devices/add: 303 /admin/login | 404 | 404 | 404
+POST /admin/devices/add: 303 /admin/login | 403 | 403 | 200
+PUT,PATCH,DELETE,OPTIONS /admin/devices/add: 303 /admin/login | 404 | 404 | 404
+GET /admin/earnings: 303 /admin/login | 200 | 200 | 200
+HEAD /admin/earnings: 303 /admin/login | 404 | 404 | 404
+POST /admin/earnings: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/earnings: 303 /admin/login | 404 | 404 | 404
+GET /admin/keys: 303 /admin/login | 200 | 200 | 200
+HEAD /admin/keys: 303 /admin/login | 404 | 404 | 404
+POST /admin/keys: 303 /admin/login | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /admin/keys: 303 /admin/login | 404 | 404 | 404
+GET /admin/keys/: 303 /admin/login | 200 | 200 | 200
+HEAD /admin/keys/: 303 /admin/login | 404 | 404 | 404
+POST /admin/keys/: 303 /admin/login | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /admin/keys/: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/keys/1/revoke: 303 /admin/login | 404 | 404 | 404
+POST /admin/keys/1/revoke: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/keys/1/revoke: 303 /admin/login | 404 | 404 | 404
+GET /admin/login: 200 | 200 | 200 | 200
+HEAD /admin/login: 405 | 405 | 405 | 405
+POST /admin/login: 200 | 200 | 403 | 401
+PUT,PATCH,DELETE,OPTIONS /admin/login: 405 | 405 | 405 | 405
+GET,HEAD /admin/logout: 303 /admin/login | 404 | 404 | 404
+POST /admin/logout: 303 /admin/login | 403 | 403 | 303 /admin/login
+PUT,PATCH,DELETE,OPTIONS /admin/logout: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/market/fee: 303 /admin/login | 404 | 404 | 404
+POST /admin/market/fee: 303 /admin/login | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /admin/market/fee: 303 /admin/login | 404 | 404 | 404
+GET /admin/models: 303 /admin/login | 200 | 200 | 200
+HEAD /admin/models: 303 /admin/login | 404 | 404 | 404
+POST /admin/models: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/models: 303 /admin/login | 404 | 404 | 404
+GET /admin/nodes: 303 /admin/login | 200 | 200 | 200
+HEAD /admin/nodes: 303 /admin/login | 404 | 404 | 404
+POST /admin/nodes: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/nodes: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/nodes/1: 303 /admin/login | 404 | 404 | 404
+POST /admin/nodes/1: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/nodes/1: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/none: 303 /admin/login | 404 | 404 | 404
+POST /admin/none: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/none: 303 /admin/login | 404 | 404 | 404
+GET /admin/owners: 303 /admin/login | 200 | 200 | 200
+HEAD /admin/owners: 303 /admin/login | 404 | 404 | 404
+POST /admin/owners: 303 /admin/login | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /admin/owners: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/owners/1/grant: 303 /admin/login | 404 | 404 | 404
+POST /admin/owners/1/grant: 303 /admin/login | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /admin/owners/1/grant: 303 /admin/login | 404 | 404 | 404
+GET /admin/packages: 303 /admin/login | 200 | 200 | 200
+HEAD /admin/packages: 303 /admin/login | 404 | 404 | 404
+POST /admin/packages: 303 /admin/login | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /admin/packages: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/packages/1/delete: 303 /admin/login | 404 | 404 | 404
+POST /admin/packages/1/delete: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/packages/1/delete: 303 /admin/login | 404 | 404 | 404
+GET /admin/pair: 303 /admin/login | 200 | 200 | 200
+HEAD /admin/pair: 303 /admin/login | 404 | 404 | 404
+POST /admin/pair: 303 /admin/login | 403 | 403 | 200
+PUT,PATCH,DELETE,OPTIONS /admin/pair: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/pair/1: 303 /admin/login | 404 | 404 | 404
+POST /admin/pair/1: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/pair/1: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/pair/1/approve: 303 /admin/login | 404 | 404 | 404
+POST /admin/pair/1/approve: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/pair/1/approve: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/pair/1/reject: 303 /admin/login | 404 | 404 | 404
+POST /admin/pair/1/reject: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/pair/1/reject: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/pairings/1/cancel: 303 /admin/login | 404 | 404 | 404
+POST /admin/pairings/1/cancel: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/pairings/1/cancel: 303 /admin/login | 404 | 404 | 404
+GET /admin/prices: 303 /admin/login | 200 | 200 | 200
+HEAD /admin/prices: 303 /admin/login | 404 | 404 | 404
+POST /admin/prices: 303 /admin/login | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /admin/prices: 303 /admin/login | 404 | 404 | 404
+GET /admin/recipes: 303 /admin/login | 200 | 200 | 200
+HEAD /admin/recipes: 303 /admin/login | 404 | 404 | 404
+POST /admin/recipes: 303 /admin/login | 403 | 403 | 400
+PUT,PATCH,DELETE,OPTIONS /admin/recipes: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/recipes/1: 303 /admin/login | 404 | 404 | 404
+POST /admin/recipes/1: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/recipes/1: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/recipes/1/delete: 303 /admin/login | 404 | 404 | 404
+POST /admin/recipes/1/delete: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/recipes/1/delete: 303 /admin/login | 404 | 404 | 404
+GET /admin/registry: 303 /admin/login | 200 | 200 | 200
+HEAD /admin/registry: 303 /admin/login | 404 | 404 | 404
+POST /admin/registry: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/registry: 303 /admin/login | 404 | 404 | 404
+GET,HEAD /admin/registry/1: 303 /admin/login | 404 | 404 | 404
+POST /admin/registry/1: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/registry/1: 303 /admin/login | 404 | 404 | 404
+GET /admin/usage: 303 /admin/login | 200 | 200 | 200
+HEAD /admin/usage: 303 /admin/login | 404 | 404 | 404
+POST /admin/usage: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/usage: 303 /admin/login | 404 | 404 | 404
+GET /admin/waitlist: 303 /admin/login | 200 | 200 | 200
+HEAD /admin/waitlist: 303 /admin/login | 404 | 404 | 404
+POST /admin/waitlist: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/waitlist: 303 /admin/login | 404 | 404 | 404
+GET /admin/waitlist.csv: 303 /admin/login | 200 | 200 | 200
+HEAD /admin/waitlist.csv: 303 /admin/login | 404 | 404 | 404
+POST /admin/waitlist.csv: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/waitlist.csv: 303 /admin/login | 404 | 404 | 404
+GET /admin/wallet: 303 /admin/login | 200 | 200 | 200
+HEAD /admin/wallet: 303 /admin/login | 404 | 404 | 404
+POST /admin/wallet: 303 /admin/login | 403 | 403 | 404
+PUT,PATCH,DELETE,OPTIONS /admin/wallet: 303 /admin/login | 404 | 404 | 404

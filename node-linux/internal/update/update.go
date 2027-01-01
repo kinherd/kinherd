@@ -649,9 +649,15 @@ func (u *Updater) Unblock() ([]string, error) {
 }
 
 // Started is called when a node starts: it counts the starts of a freshly installed version that has not yet
-// reached the hub; past MaxStarts it rolls back (true: the previous binary is in place, re-exec it).
+// reached the hub; past MaxStarts it rolls back (true: the previous binary is in place, re-exec it). A version that was
+// rolled back and runs again was installed by hand: it is not blocked any more.
 func (u *Updater) Started() (rolledBack bool, err error) {
 	st := u.load()
+	if _, bad := st.Bad[u.Version]; bad {
+		delete(st.Bad, u.Version)
+		st.LastResult = "running " + u.Version
+		return false, u.save(st)
+	}
 	in := st.Installed
 	if in == nil || in.Healthy || in.Version != u.Version {
 		return false, nil

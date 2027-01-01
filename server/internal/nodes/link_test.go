@@ -15,6 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"kinherd.dev/hub/server/internal/fakenode"
 	"kinherd.dev/hub/server/internal/protocol"
 )
 
@@ -311,6 +312,27 @@ func TestStateFrameArrivesOrLinkEnds(t *testing.T) {
 		}
 		waitFor(t, "the end of the session", func() bool { return pendingCount(m) == 0 && !m.Has("m") })
 	})
+}
+
+// What was meant for a connection that has ended does not go to the node's next one, which gets its own lists.
+func TestNodeSendStaysOnItsConnection(t *testing.T) {
+	m := NewManager(Config{HubName: "hub"})
+	srv := hub(t, m)
+	startNode(t, srv, fakenode.Options{Token: "tv"})
+	waitFor(t, "the node", func() bool { return len(m.WSNodes()) == 1 })
+	old := m.WSNodes()[0]
+	got := make(chan string, 8)
+	startNode(t, srv, fakenode.Options{Token: "tv", OnFrame: func(typ string, _ []byte) { got <- typ }})
+	waitFor(t, "the next connection", func() bool { ns := m.WSNodes(); return len(ns) == 1 && ns[0] != old })
+	if err := old.Send(context.Background(), []byte(`{"type":"old"}`)); err == nil {
+		t.Error("sent on a connection that has ended")
+	}
+	if err := m.Send(context.Background(), "tv", []byte(`{"type":"new"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if typ := <-got; typ != "new" {
+		t.Errorf("the next connection got the frame %q", typ)
+	}
 }
 
 // A message that takes too long, or a link that stands still, ends the session wherever in the message it happens: a

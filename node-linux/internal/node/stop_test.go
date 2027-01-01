@@ -28,6 +28,7 @@ import (
 	"kinherd.dev/hub/node-linux/internal/guest"
 	"kinherd.dev/hub/node-linux/internal/hub"
 	"kinherd.dev/hub/node-linux/internal/llm"
+	"kinherd.dev/hub/node-linux/internal/pkg"
 	"kinherd.dev/hub/node-linux/internal/runtime"
 )
 
@@ -41,9 +42,10 @@ type linkHub struct {
 
 	mu    sync.Mutex
 	token string
-	dials []string // the token of each dial
-	gets  []string // other requests
-	down  bool     // a proxy answers for it
+	dials []string        // the token of each dial
+	gets  []string        // other requests
+	down  bool            // a proxy answers for it
+	dead  *websocket.Conn // what comes over it is lost
 }
 
 func newLinkHub(t *testing.T, tls bool) *linkHub {
@@ -89,6 +91,12 @@ func newLinkHub(t *testing.T, tls bool) *linkHub {
 			}
 			var m map[string]any
 			_ = json.Unmarshal(b, &m)
+			h.mu.Lock()
+			lost := h.dead == c
+			h.mu.Unlock()
+			if lost {
+				continue
+			}
 			h.frames <- m
 			if first {
 				h.send(c, `{"type":"welcome","hub":"hub","heartbeatSec":30,"node":"box","maxInFlight":1}`)
@@ -655,7 +663,55 @@ func TestRecipeWaitsForTheLink(t *testing.T) {
 	wait(t, "the link", func() bool { return n.link.Load().Status().State == hub.StateConnected })
 	look("before the hub's lists")
 	h.send(c, recipesFrame(t, goodRecipe))
-	if m := h.next("recipe status", status); m["status"] != "applied" {
-		t.Errorf("recipe status %v", m)
+	for _, want := range []string{"failed", "applied"} { // the last status again, then the new one
+		if m := h.next("recipe status", status); m["status"] != want {
+			t.Errorf("recipe status %v, want %s", m, want)
+		}
+	}
+}
+
+// The link is lost while a recipe applies, and the node notices at once or only later: the hub hears how it ended with
+// the next connection, and hears it once.
+func TestRecipeStatusAfterTheLinkWasDown(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("noticed late %v", late), func(t *testing.T) {
+			h := newLinkHub(t, false)
+			h.files = testPackage(t, "pkg-c", seedKey(200))
+			n := servingNode(t, h)
+			on := true
+			n.Settings.AutoApplyRecipes = &on
+			fakeModels(t)
+			c, load := (*websocket.Conn)(nil), loadModel
+			loadModel = func(p *pkg.Package, o runtime.LoadOptions) (*runtime.Model, error) {
+				if late {
+					h.mu.Lock()
+					h.dead = c
+					h.mu.Unlock()
+				} else {
+					h.set(true, nil)
+					c.CloseNow()
+					wait(t, "the lost link", func() bool { return n.link.Load().Status().State == hub.StateBackoff })
+				}
+				return load(p, o)
+			}
+			serve(t, n)
+			c = <-h.conns
+			h.send(c, recipesFrame(t, goodRecipe))
+			wait(t, "the end of the try", func() bool { return n.readRecipeState().Status == "applied" })
+			settle(n)
+			h.set(false, nil)
+			c.CloseNow()
+			c = <-h.conns
+			h.send(c, recipesFrame(t, goodRecipe))
+			status := func(m map[string]any) bool { return m["type"] == "recipeStatus" }
+			if m := h.next("recipe status", status); m["recipe"] != "r" || m["status"] != "applied" || !strings.Contains(fmt.Sprint(m["notes"]), "p50 invoke") {
+				t.Errorf("recipe status %v", m)
+			}
+			h.send(c, recipesFrame(t, goodRecipe))
+			h.send(c, job("j1"))
+			if m := h.next("answer", func(m map[string]any) bool { return status(m) || m["id"] == "j1" }); status(m) {
+				t.Errorf("told again: %v", m)
+			}
+		})
 	}
 }

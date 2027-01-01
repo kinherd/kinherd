@@ -120,6 +120,12 @@ type Node struct {
 	seenSaved     time.Time              // when lastSeen was last handed to OnSeen
 
 	pendingFlag atomic.Bool // the same, readable without the manager's lock
+
+	// PushMu is held while the hub builds one of its lists (trust updates, revocations, recipes) for this connection and
+	// sends it, so that an older list never arrives last.
+	PushMu sync.Mutex
+	// RecipesOwed (guarded by PushMu): the hub could not read its recipes for this connection and tries again.
+	RecipesOwed bool
 }
 
 // HasFeature reports whether the node announced protocol feature f in its hello.
@@ -1030,6 +1036,11 @@ func (m *Manager) Send(ctx context.Context, name string, frame []byte) error {
 	if n == nil {
 		return ErrNotConnected
 	}
+	return n.Send(ctx, frame)
+}
+
+// Send is Manager.Send for this connection of the node only, not for a later one of the same name.
+func (n *Node) Send(ctx context.Context, frame []byte) error {
 	ws, ok := n.t.(*wsSession)
 	if !ok {
 		return ErrNotConnected
@@ -1042,6 +1053,14 @@ func (m *Manager) Send(ctx context.Context, name string, frame []byte) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// Done is closed when this connection of the node has ended; nil for an HTTPS node.
+func (n *Node) Done() <-chan struct{} {
+	if ws, ok := n.t.(*wsSession); ok {
+		return ws.ctx.Done()
+	}
+	return nil
 }
 
 // WSNodes returns the WebSocket-connected nodes (name and device).

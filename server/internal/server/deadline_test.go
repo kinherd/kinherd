@@ -16,6 +16,7 @@ import (
 	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/fakenode"
+	"kinherd.dev/hub/server/internal/nodes"
 	"kinherd.dev/hub/server/sealing"
 )
 
@@ -139,8 +140,26 @@ func slowLink(t *testing.T, hubURL string, perSec int) string {
 	return "http://" + l.Addr().String()
 }
 
-// A message to a node that has begun is finished after the run's time is up (nodes.WriteMax). The caller waits for
-// that, longer than the listener's writeSec here, and still gets its 504.
+// deadlineWriter keeps the write deadline an answer got.
+type deadlineWriter struct {
+	http.ResponseWriter
+	at time.Time
+}
+
+func (w *deadlineWriter) SetWriteDeadline(t time.Time) error { w.at = t; return nil }
+
+// The time to answer covers the run and, after it, the longest write to a node: a caller waits for a message that has begun.
+func TestAnswerAfterCoversTheWriteToANode(t *testing.T) {
+	w := &deadlineWriter{ResponseWriter: httptest.NewRecorder()}
+	start := time.Now()
+	until := answerAfter(w, time.Minute)
+	if !w.at.Equal(until) || until.Sub(start) <= time.Minute+nodes.WriteMax {
+		t.Errorf("deadline %v after the start, returned %v", w.at.Sub(start), until.Sub(start))
+	}
+}
+
+// A message to a node that has begun is finished after the run's time is up. The caller waits for that, longer than the
+// listener's writeSec here, and still gets its 504. How long that may take: TestAnswerAfterCoversTheWriteToANode.
 func TestListenerSlowNodeLink(t *testing.T) {
 	e := newEnv(t, func(c *config.Config) { c.Timeouts.RequestSec, c.Timeouts.WriteSec = 1, 2 })
 	ctx, cancel := context.WithCancel(context.Background())

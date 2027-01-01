@@ -72,6 +72,45 @@ func TestPauseRightAfterStart(t *testing.T) {
 	waitFor(t, s, "stopped", func(st Status) bool { return !st.Active && st.State == StateUnloaded && st.PID == 0 })
 }
 
+// Once the node stops, llama-server runs on for the jobs, but when it ends no second one starts, also after the next look of
+// the policy; and one whose sandbox is still set up does not start at all.
+func TestStartNoMore(t *testing.T) {
+	macLike(t)
+	inner := startSandbox
+	entered, goOn := make(chan struct{}, 8), make(chan struct{})
+	startSandbox = func(s *Server, ctx context.Context, p sandboxPlan, env []string, base string) (*sandboxed, error) {
+		entered <- struct{}{}
+		<-goOn
+		return inner(s, ctx, p, env, base)
+	}
+	d := tempDir(t)
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	s, cancel := startFake(t, Config{ID: "m", Model: model}, filepath.Join(d, "state", PinFileName))
+	defer cancel()
+	<-entered
+	s.StartNoMore()
+	s.SetActive(true)
+	close(goOn)
+	waitFor(t, s, "off", func(st Status) bool { return !st.Active && st.State == StateUnloaded })
+
+	s, cancel2 := startFake(t, Config{ID: "n", Model: model}, filepath.Join(d, "state", PinFileName))
+	defer cancel2()
+	<-entered
+	waitState(t, s, StateLoaded)
+	s.StartNoMore()
+	s.SetActive(true)
+	if _, err := fakeGet(s, "/health"); err != nil || !s.Ready() {
+		t.Errorf("the model that served is gone: %v", err)
+	}
+	_, _ = fakeGet(s, "/crash")
+	waitFor(t, s, "off", func(st Status) bool { return !st.Active && st.State == StateUnloaded })
+	s.SetActive(true)
+	time.Sleep(100 * time.Millisecond) // the restart would come after 10 ms
+	if st := s.Status(); st.Active || len(entered) != 0 {
+		t.Errorf("started again: %+v", st)
+	}
+}
+
 // A pause that arrives during a health check of a url model is not lost.
 func TestPauseDuringHealthCheck(t *testing.T) {
 	var s *Server

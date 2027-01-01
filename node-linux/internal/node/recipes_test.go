@@ -545,6 +545,68 @@ func TestRecipeTryCountsFromItsStart(t *testing.T) {
 	}
 }
 
+// reconnected makes the next list the first one of a new connection.
+func reconnected(n *Node) {
+	n.mu.Lock()
+	n.recipesOn = time.Unix(1, 0)
+	n.mu.Unlock()
+}
+
+// What the hub hears with the first list of a connection: the last status, then why the other recipes are not for this
+// node, so that the newest report of a recipe stays the one for its refused version.
+func TestRecipeStatusWithEachConnection(t *testing.T) {
+	n, _ := recipeNode(t)
+	fakeModels(t)
+	var p pushes
+	good := signRecipe(t, seedKey(200), goodRecipe)
+	newer := signRecipe(t, seedKey(200), `{"schema":2,"id":"r","version":2}`)
+	for i, want := range [][]string{{"r skipped", "r applied"}, {"r applied", "r skipped"}} {
+		p = pushes{}
+		reconnected(n)
+		p.push(n, newer, good)
+		p.push(n, newer, good)
+		if got := p.statuses(); !slices.Equal(got, want) {
+			t.Errorf("connection %d: sent %v, want %v", i+1, got, want)
+		}
+	}
+
+	again := func(what string) {
+		t.Helper()
+		p = pushes{}
+		reconnected(n)
+		p.push(n)
+		if got := p.statuses(); len(got) != 0 {
+			t.Errorf("%s: sent %v", what, got)
+		}
+	}
+	st := n.readRecipeState()
+	n.Creds.PairedAt = time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
+	again("paired anew since")
+	n.Creds.PairedAt = ""
+	st.Status = "unknown-signer"
+	n.saveRecipeState(st)
+	again("a status the hub does not know")
+}
+
+// A new connection's first list comes while the status goes out over the old, dead one.
+func TestRecipeStatusWhileTheLinkChanges(t *testing.T) {
+	n, _ := recipeNode(t)
+	fakeModels(t)
+	frame, _ := json.Marshal(map[string]any{"type": "recipes", "recipes": []json.RawMessage{signRecipe(t, seedKey(200), goodRecipe)}})
+	var p pushes
+	n.Frame(hub.TypeRecipes, frame, func(v any) error {
+		if _, ok := v.(hub.RecipeStatus); ok {
+			reconnected(n)
+			n.Frame(hub.TypeRecipes, frame, p.send)
+		}
+		return nil
+	})
+	settle(n)
+	if got := p.statuses(); !slices.Equal(got, []string{"r applied"}) {
+		t.Errorf("sent %v", got)
+	}
+}
+
 // A model that does not load fails the recipe and answers 503.
 func TestRecipeLoadFails(t *testing.T) {
 	n, _ := recipeNode(t)

@@ -21,6 +21,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** When a recipe that did not get through is tried again, and when it is not. */
 public class RecipeRetryTest {
@@ -157,6 +158,21 @@ public class RecipeRetryTest {
         assertEquals(1, store.outcome("second").tries);
     }
 
+    /** Two recipes: one waits for the network, the other for its next try. */
+    @Test public void onlyWhatIsDueWaitsForSomething() throws Exception {
+        env.installError = new IOException("connection reset");
+        assertEquals(1, pushAfter(0));
+        String second = RecipeApplyTest.BODY.replace("\"id\":\"tv\"", "\"id\":\"second\"");
+        frame = frame.replace("]}", "," + TestKeys.sign("{" + second + "}") + "]}");
+        env.noDownload = RecipeApplier.METERED;
+        assertEquals(1, pushAfter(0));
+        assertEquals(RecipeApplier.METERED, manager.waitingFor("second"));
+        assertEquals(null, manager.waitingFor("tv"));
+        assertTrue(manager.retries("tv"));
+        now += 60_000;
+        assertEquals(RecipeApplier.METERED, manager.waitingFor("tv"));
+    }
+
     /** Offline, the node cannot know what was revoked meanwhile; that holds for a recipe without packages too. */
     @Test public void nothingStartsByItselfWithoutTheHub() throws Exception {
         frame = "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{\"schema\":1,\"id\":\"tv\",\"version\":2,\"title\":\"TV\","
@@ -218,13 +234,38 @@ public class RecipeRetryTest {
         assertEquals(2, pushAfter(-10_000));
     }
 
+    /** A worker whose waits are 1000 times shorter. */
+    private static ScheduledExecutorService fast() {
+        return new ScheduledThreadPoolExecutor(1) {
+            @Override public ScheduledFuture<?> schedule(Runnable r, long delay, TimeUnit u) { return super.schedule(r, u.toMicros(delay) / 1000, TimeUnit.MICROSECONDS); }
+        };
+    }
+
+    /** A hub that cannot read its recipes sends none after a welcome: the app asks, also when an earlier welcome had them. */
+    @Test(timeout = 20_000) public void aWelcomeWithoutRecipesIsFollowedByAQuestion() throws Exception {
+        worker.shutdownNow();
+        worker = fast();
+        manager = new RecipeManager(store, () -> env, () -> auto, worker, () -> now);
+        AtomicInteger asked = new AtomicInteger();
+        manager.setFetcher(() -> { asked.incrementAndGet(); return frame; });
+        env.installError = new IOException("connection reset");
+        manager.welcomed(null);
+        assertEquals(1, pushAfter(0));
+        Thread.sleep(100); // the question would come after 15 ms
+        assertEquals(0, asked.get());
+        env.installError = null;
+        manager.welcomed(null);
+        now += 3600_000;
+        while (!RecipeApplier.APPLIED.equals(store.outcome("tv").status)) Thread.sleep(5);
+        assertEquals(1, asked.get());
+        assertEquals(2, env.installs());
+    }
+
     /** No push comes: the timer starts the next try. Time runs 1000 times faster here. */
     @Test(timeout = 20_000) public void theTimerStartsTheNextTry() throws Exception {
         worker.shutdownNow();
         long began = System.nanoTime();
-        worker = new ScheduledThreadPoolExecutor(1) {
-            @Override public ScheduledFuture<?> schedule(Runnable r, long delay, TimeUnit u) { return super.schedule(r, u.toMicros(delay) / 1000, TimeUnit.MICROSECONDS); }
-        };
+        worker = fast();
         manager = new RecipeManager(store, () -> env, () -> true, worker, () -> now + (System.nanoTime() - began) / 1000);
         env.installError = new IOException("connection reset");
         manager.message(null, "recipes", frame);

@@ -47,8 +47,9 @@ the operator can change any account's limits later.
   user verification is required. Attestation: `none` (we do not restrict authenticators).
 - An account may hold several passkeys (phone, laptop, security key) and name and remove them; removing the last one
   is refused unless unused recovery codes remain.
-- The sign counter and backup flags are stored and updated; a counter that goes backwards on a non-synced credential
-  is refused and audited.
+- The sign counter and backup flags are stored and updated. A counter that does not go up is a sign of a copied
+  passkey: the sign-in, confirmation or export is refused (401, with the reason on the page), with one log line and one
+  entry in the account's activity. Passkeys that always report 0, as synced ones do, are not affected.
 
 ## Sessions and CSRF
 

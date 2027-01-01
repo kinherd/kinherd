@@ -105,9 +105,13 @@ func (a *accounts) exportFinish(w http.ResponseWriter, r *http.Request) {
 		return found, err
 	}
 	cred, err := a.wa.ValidateDiscoverableLogin(handler, cer.data, parsed)
-	if err != nil || found == nil || cred.Authenticator.CloneWarning {
+	if err != nil {
 		a.event(0, "export-refused", r, protocolDetail(err))
 		jsonError(w, http.StatusUnauthorized, "this passkey is not registered on this hub")
+		return
+	}
+	if cred.Authenticator.CloneWarning {
+		a.refuseCopied(w, r, found.u, "export-refused")
 		return
 	}
 	raw, _ := json.Marshal(cred)

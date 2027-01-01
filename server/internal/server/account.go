@@ -620,9 +620,13 @@ func (a *accounts) reauthFinish(w http.ResponseWriter, r *http.Request, u store.
 		return
 	}
 	cred, err := a.wa.ValidateLogin(wu, cer.data, parsed)
-	if err != nil || cred.Authenticator.CloneWarning {
+	if err != nil {
 		a.event(u.Owner, "reauth-failed", r, protocolDetail(err))
 		jsonError(w, http.StatusUnauthorized, "this passkey could not confirm it is you")
+		return
+	}
+	if cred.Authenticator.CloneWarning {
+		a.refuseCopied(w, r, u, "reauth-failed")
 		return
 	}
 	raw, _ := json.Marshal(cred)
@@ -860,6 +864,15 @@ func protocolDetail(err error) string {
 	return err.Error()
 }
 
+// refuseCopied answers a passkey whose sign counter did not go up, which happens when a copy of it was used: one log
+// line, and event in the account's activity.
+func (a *accounts) refuseCopied(w http.ResponseWriter, r *http.Request, u store.User, event string) {
+	slog.Warn("passkey refused: its sign counter went backwards, it may have been copied", "account", u.ID, "event", event,
+		"ip", a.s.storedIP(info(r).ip), "requestId", info(r).id)
+	a.event(u.Owner, event, r, "sign counter went backwards (possible cloned authenticator)")
+	jsonError(w, http.StatusUnauthorized, "this passkey reported an old sign counter; use another passkey or sign in with a recovery code")
+}
+
 // startSession signs u in on a fresh token (rotation: any old cookie is replaced).
 func (a *accounts) startSession(w http.ResponseWriter, r *http.Request, u store.User) string {
 	if c, err := r.Cookie(accountCookie); err == nil {
@@ -912,8 +925,7 @@ func (a *accounts) signinFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cred.Authenticator.CloneWarning {
-		a.event(found.u.Owner, "sign-in-refused", r, "sign counter went backwards (possible cloned authenticator)")
-		jsonError(w, http.StatusUnauthorized, "this passkey reported an old sign counter; sign in with another passkey or a recovery code")
+		a.refuseCopied(w, r, found.u, "sign-in-refused")
 		return
 	}
 	raw, _ := json.Marshal(cred)

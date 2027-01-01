@@ -11,6 +11,7 @@ import (
 	"kinherd.dev/hub/server/internal/apierr"
 	"kinherd.dev/hub/server/internal/auth"
 	"kinherd.dev/hub/server/internal/credits"
+	"kinherd.dev/hub/server/internal/jsonobj"
 	"kinherd.dev/hub/server/internal/store"
 	"kinherd.dev/hub/server/internal/webhook"
 )
@@ -125,7 +126,7 @@ func (s *Server) alertsAPI(w http.ResponseWriter, r *http.Request, owner int64) 
 			Format     *string `json:"format"`
 			Enabled    *bool   `json:"enabled"`
 		}
-		if err := decodeStrict(body, &in); err != nil {
+		if err := jsonobj.DecodeStrict(body, &in); err != nil {
 			apierr.Write(w, apierr.BadRequest, "body: "+err.Error())
 			return
 		}

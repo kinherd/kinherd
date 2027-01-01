@@ -4,7 +4,6 @@ package server
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"kinherd.dev/hub/server/internal/apierr"
+	"kinherd.dev/hub/server/internal/jsonobj"
 	"kinherd.dev/hub/server/internal/store"
 )
 
@@ -79,9 +79,7 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			var nk store.NewKey
-			dec := json.NewDecoder(strings.NewReader(string(body)))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&nk); err != nil {
+			if err := jsonobj.DecodeStrict(body, &nk); err != nil {
 				apierr.Write(w, apierr.BadRequest, "body: "+err.Error())
 				return
 			}
@@ -104,9 +102,7 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var u store.KeyMarket
-		dec := json.NewDecoder(strings.NewReader(string(body)))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&u); err != nil {
+		if err := jsonobj.DecodeStrict(body, &u); err != nil {
 			apierr.Write(w, apierr.BadRequest, "body: "+err.Error())
 			return
 		}

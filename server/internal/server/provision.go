@@ -17,6 +17,7 @@ import (
 
 	"kinherd.dev/hub/server/internal/apierr"
 	"kinherd.dev/hub/server/internal/auth"
+	"kinherd.dev/hub/server/internal/jsonobj"
 	"kinherd.dev/hub/server/internal/recipe"
 	"kinherd.dev/hub/server/internal/signing"
 	"kinherd.dev/hub/server/internal/store"
@@ -326,7 +327,7 @@ func (s *Server) provision(c provisionCall) provisionResult {
 			NodeKeyID int64           `json:"nodeKeyId"`
 			Limits    json.RawMessage `json:"limits"`
 		}
-		if err := decodeStrict(c.body, &in); err != nil {
+		if err := jsonobj.DecodeStrict(c.body, &in); err != nil {
 			return provFail(http.StatusBadRequest, "body: {nodeKeyId, limits}")
 		}
 		l, err := store.ParseProvisionLimits(in.Limits)
@@ -355,7 +356,7 @@ func (s *Server) provision(c provisionCall) provisionResult {
 			var in struct {
 				Limits json.RawMessage `json:"limits"`
 			}
-			if err := decodeStrict(c.body, &in); err != nil {
+			if err := jsonobj.DecodeStrict(c.body, &in); err != nil {
 				return provFail(http.StatusBadRequest, "body: {limits}")
 			}
 			l, err := store.ParseProvisionLimits(in.Limits)
@@ -412,7 +413,7 @@ func (s *Server) provisionCreate(c provisionCall, g int64, now time.Time) provis
 		ValidUntil     time.Time `json:"validUntil"`
 		Note           string    `json:"note"`
 	}
-	if err := decodeStrict(c.body, &in); err != nil {
+	if err := jsonobj.DecodeStrict(c.body, &in); err != nil {
 		return provFail(http.StatusBadRequest, "body: {recipeId, recipeVersion, capacity: {nodes, minTps}, privacyClass, creditsOffered, validUntil, note}")
 	}
 	// the group checks come first, so a member learns nothing about recipes and an outsider nothing at all

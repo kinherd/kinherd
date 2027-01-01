@@ -21,6 +21,7 @@ import (
 	"kinherd.dev/hub/server/internal/auth"
 	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/devclass"
+	"kinherd.dev/hub/server/internal/jsonobj"
 	"kinherd.dev/hub/server/internal/nodes"
 	"kinherd.dev/hub/server/internal/packages"
 	"kinherd.dev/hub/server/internal/protocol"
@@ -544,9 +545,7 @@ func (s *Server) adminMarket(w http.ResponseWriter, r *http.Request, path string
 				return
 			}
 			var nk store.NewKey
-			dec := json.NewDecoder(strings.NewReader(string(body)))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&nk); err != nil {
+			if err := jsonobj.DecodeStrict(body, &nk); err != nil {
 				apierr.Write(w, apierr.BadRequest, "body: "+err.Error())
 				return
 			}

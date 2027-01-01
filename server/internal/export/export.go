@@ -10,12 +10,13 @@
 package export
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"time"
+
+	"kinherd.dev/hub/server/internal/jsonobj"
 )
 
 // Format is the value of "format" in every file of this version.
@@ -224,14 +225,9 @@ func Decode(r io.Reader) (*File, error) {
 	if probe.Format != Format {
 		return nil, ErrVersion
 	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
 	var f File
-	if err := dec.Decode(&f); err != nil {
+	if err := jsonobj.DecodeStrict(b, &f); err != nil {
 		return nil, fmt.Errorf("export file: %w", err)
-	}
-	if dec.More() {
-		return nil, errors.New("export file: one JSON object only")
 	}
 	if err := f.Validate(); err != nil {
 		return nil, err

@@ -3,13 +3,13 @@
 package credits
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"sort"
 	"time"
+
+	"kinherd.dev/hub/server/internal/jsonobj"
 )
 
 // Price tables (docs/CREDITS.md, "Prices"): a hub in price-table mode (market.priceTable) does not let sellers set
@@ -124,13 +124,8 @@ func ParseTable(body []byte, lo, hi Micro, now time.Time) (PriceTable, error) {
 		return bad("at most %d bytes", MaxTableBody)
 	}
 	var in TableJSON
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil {
+	if err := jsonobj.DecodeStrict(body, &in); err != nil {
 		return bad("%v", err)
-	}
-	if dec.More() {
-		return bad("one JSON object")
 	}
 	if !versionRE.MatchString(in.Version) {
 		return bad("version: 1-64 characters from A-Z a-z 0-9 . _ -")

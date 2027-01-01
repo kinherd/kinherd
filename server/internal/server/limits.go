@@ -4,7 +4,6 @@ package server
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -156,12 +155,6 @@ func budgetPath(path string) bool {
 	return false
 }
 
-func decodeStrict(body []byte, v any) error {
-	dec := json.NewDecoder(strings.NewReader(string(body)))
-	dec.DisallowUnknownFields()
-	return dec.Decode(v)
-}
-
 // adminBudget serves:
 //
 //	GET, POST          /v1/admin/owners/{id}/teams
@@ -214,7 +207,7 @@ func (s *Server) adminBudget(w http.ResponseWriter, r *http.Request, path string
 				return
 			}
 			var in store.TeamInput
-			if err := decodeStrict(body, &in); err != nil {
+			if err := jsonobj.DecodeStrict(body, &in); err != nil {
 				apierr.Write(w, apierr.BadRequest, "body: "+err.Error())
 				return
 			}
@@ -260,7 +253,7 @@ func (s *Server) adminBudget(w http.ResponseWriter, r *http.Request, path string
 				return
 			}
 			var in store.TeamInput
-			if err := decodeStrict(body, &in); err != nil {
+			if err := jsonobj.DecodeStrict(body, &in); err != nil {
 				apierr.Write(w, apierr.BadRequest, "body: "+err.Error())
 				return
 			}
@@ -357,7 +350,7 @@ func (s *Server) keyLimitsAPI(w http.ResponseWriter, r *http.Request, id int64) 
 			return
 		}
 		var in store.KeyLimitsInput
-		if err := decodeStrict(body, &in); err != nil {
+		if err := jsonobj.DecodeStrict(body, &in); err != nil {
 			apierr.Write(w, apierr.BadRequest, "body: "+err.Error())
 			return
 		}

@@ -425,6 +425,17 @@ func TestClientFetchesKeysAgain(t *testing.T) {
 	if a, err := c.Run(t.Context(), "m", "text/plain", nil); err != nil || string(a.Body) != "ran on b" || h.ran() != "? b" || h.keys != 2 {
 		t.Errorf("stale list: %+v %v, runs %v, key lists %d", a, err, h.ran(), h.keys)
 	}
+
+	// A hub whose every list names a new key that nobody holds: one new list, then the refusal.
+	h, c = newDeviceHub(t, now, "a")
+	h.onKeys = func(n int) {
+		if n < 5 {
+			h.devices[0].rotate(now)
+		}
+	}
+	if a, err := c.Run(t.Context(), "m", "text/plain", nil); err != nil || a.Code() != "job_key_unknown" || h.ran() != "? ?" || h.keys != 2 {
+		t.Errorf("always a new key: %+v %v, runs %v, key lists %d", a, err, h.ran(), h.keys)
+	}
 }
 
 func TestClientErrorsSayWhetherItRan(t *testing.T) {

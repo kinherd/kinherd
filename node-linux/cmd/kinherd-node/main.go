@@ -149,7 +149,7 @@ func paths() config.Paths {
 
 // ---- probe ----
 
-// cachedProbe is data/probe.json: the last full probe including benchmarks.
+// probeCachePath is data/probe.json: the last full probe including benchmarks.
 func probeCachePath(p config.Paths) string { return filepath.Join(p.Data, "probe.json") }
 
 func collect(ctx context.Context, p config.Paths, s config.Settings, bench time.Duration) probe.Probe {

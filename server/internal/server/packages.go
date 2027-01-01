@@ -146,7 +146,7 @@ func (s *Server) packagesAPI(w http.ResponseWriter, r *http.Request, kind string
 	http.ServeContent(w, r, f.Name, fi.ModTime(), fh)
 }
 
-// storePackageStatus maps package store errors to HTTP answers.
+// writePackageErr maps package store errors to HTTP answers.
 func writePackageErr(w http.ResponseWriter, err error) {
 	var mbe *http.MaxBytesError
 	switch {

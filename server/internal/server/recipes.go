@@ -280,7 +280,7 @@ func (s *Server) recipeSummaries() []recipeSummary {
 	return out
 }
 
-// deviceFromRequest reads {"device":{…}} (or the device object itself) for the admin match endpoint.
+// deviceFromBody reads {"device":{…}} (or the device object itself) for the admin match endpoint.
 func deviceFromBody(b []byte) (protocol.Device, error) {
 	var wrapped struct {
 		Device *protocol.Device `json:"device"`

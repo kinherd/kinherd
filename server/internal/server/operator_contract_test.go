@@ -405,7 +405,7 @@ func TestOperatorContract(t *testing.T) {
 	owner := whole(alice["owner"])
 	c.call("PUT", accounts+id(owner)+"/limits", `{"maxKeys":3,"maxNodes":2,"ratePerMin":120,"dailyQuota":2000,"monthlyBytes":5000000,"maxInFlight":4}`)
 
-	// 0 is none for keys and devices and no cap for the rest; a key keeps the quota it was made with.
+	// 0 is none for keys and devices and no cap for the rest; a key made on the account page has no numbers of its own.
 	bob := e.acctBrowser()
 	bob.register(newAuthenticator(), "bob", c.call("POST", accounts+"/invites", `{"note":"for bob"}`)["code"].(string))
 	c.narrows(accounts, "accounts", "limit=1", nil)
@@ -421,7 +421,7 @@ func TestOperatorContract(t *testing.T) {
 	if res, _ := bob.form("/account/devices/pair", tok, url.Values{}); res.StatusCode != 409 {
 		t.Errorf("a device with maxNodes 0: %d", res.StatusCode)
 	}
-	if ks, err := e.st.OwnerKeys(bobs, false); err != nil || len(ks) != 1 || ks[0].DailyQuota != 7 {
+	if ks, err := e.st.OwnerKeys(bobs, false); err != nil || len(ks) != 1 || ks[0].RatePerMin != 0 || ks[0].DailyQuota != 0 {
 		t.Errorf("bob's key after the change: %+v %v", ks, err)
 	}
 

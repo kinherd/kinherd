@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"fmt"
+	"net/url"
+	"testing"
+
+	"kinherd.dev/hub/server/internal/config"
+	"kinherd.dev/hub/server/internal/store"
+)
+
+// Keys of an account follow its limits up and down when they have none of their own. Keys that an earlier hub made on
+// the account page, with a copy of the limits of that day, begin to at the next change; a value an operator chose stays,
+// also when it is the same number.
+func TestKeysFollowTheAccountsLimits(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) {
+		c.Accounts.Registration = store.RegistrationOpen
+		c.Accounts.Defaults = config.AccountDefaults{MaxKeys: 20, MaxNodes: 5, RatePerMin: 60, DailyQuota: 1000}
+	})
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	us, _ := e.st.Users()
+	u := us[0]
+	_, page := alice.form("/account/keys", alice.csrf("/account"), url.Values{"name": {"new"}})
+	secrets := map[string]string{"new": secretRE.FindString(page)}
+	// As an earlier hub stored a key from the account page: the limits of the day, and an entry in the account's log.
+	old := func(name string, rate, day int) {
+		t.Helper()
+		_, s, err := e.st.CreateOwnerKey(e.cfg.KeyPepper, store.NewKey{Name: "alice." + name, Owner: u.Owner, RatePerMin: rate, DailyQuota: day}, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.st.LogAccountEvent(u.Owner, "account", "key-created", "", name); err != nil {
+			t.Fatal(err)
+		}
+		secrets[name] = s
+	}
+	old("old", 60, 1000)
+	old("older", 30, 500) // made before an earlier change of the limits
+	operator := func(name, limits string) {
+		_, secrets[name] = e.adminKeyFor(u.Owner, `{"name":"alice.`+name+`"`+limits+`}`)
+	}
+	operator("same", `,"ratePerMinute":60,"dailyQuota":1000`)
+	operator("small", `,"ratePerMinute":10,"dailyQuota":100`)
+	operator("rate", `,"ratePerMinute":10`)
+	operator("none", ``)
+
+	type lim struct{ rate, day int }
+	check := func(step string, want map[string]lim) {
+		t.Helper()
+		for name, secret := range secrets {
+			p := e.srv.Auth().Authenticate(secret)
+			if p == nil {
+				t.Fatalf("%s: key %s refused", step, name)
+			}
+			if got := (lim{p.RatePerMin, p.DailyQuota}); got != want[name] {
+				t.Errorf("%s: key %-5s has %d/min %d/day, want %d/min %d/day", step, name, got.rate, got.day, want[name].rate, want[name].day)
+			}
+		}
+	}
+	set := func(rate, day int) {
+		t.Helper()
+		body := fmt.Sprintf(`{"maxKeys":20,"maxNodes":5,"ratePerMin":%d,"dailyQuota":%d}`, rate, day)
+		if r := e.do("PUT", fmt.Sprintf("/v1/admin/accounts/%d/limits", u.Owner), adminKey, []byte(body)); r.status != 200 {
+			t.Fatalf("limits: %d %s", r.status, r.body)
+		}
+	}
+	same, small := lim{60, 1000}, lim{10, 100}
+	check("before", map[string]lim{"new": {60, 1000}, "none": {60, 1000}, "old": {60, 1000}, "older": {30, 500}, "same": same, "small": small, "rate": {10, 1000}})
+	for _, c := range []lim{{600, 20000}, {120, 2000}, {600, 20000}, {30, 50}} {
+		set(c.rate, c.day)
+		check(fmt.Sprintf("%d/min, %d/day", c.rate, c.day), map[string]lim{"new": c, "none": c, "old": c, "older": c, "same": same, "small": small, "rate": {10, c.day}})
+	}
+	set(0, 0) // no cap: the hub's default rate for each key
+	all := lim{e.cfg.DefaultRatePerMinute, 0}
+	check("no cap", map[string]lim{"new": all, "none": all, "old": all, "older": all, "same": same, "small": small, "rate": {10, 0}})
+}
+
+// A key of an account whose limits cannot be read is refused, not let in without them.
+func TestKeyWithUnreadableAccountLimits(t *testing.T) {
+	e := accountEnv(t, nil)
+	u := e.mkAccount("alice")
+	_, secret := e.adminKeyFor(u.Owner, `{"name":"alice.app"}`)
+	_, service := e.adminKeyFor(e.owner("service"), `{"name":"service"}`) // an owner without account limits
+	if p := e.srv.Auth().Authenticate(service); p == nil || p.RatePerMin != e.cfg.DefaultRatePerMinute || p.DailyQuota != 0 {
+		t.Fatalf("owner without limits: %+v", p)
+	}
+	if _, err := e.st.DB().Exec(`ALTER TABLE account_limits RENAME TO gone`); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.Auth().Invalidate()
+	if p := e.srv.Auth().Authenticate(secret); p != nil {
+		t.Errorf("let in with %+v", p)
+	}
+}

@@ -131,8 +131,17 @@ an account's devices.
 
 An account's `ratePerMin` and `dailyQuota` cap **all of its client keys together** (and each key on its own), so
 revoking a key and creating another does not reset them. Uses through direct tickets ([DIRECT.md](DIRECT.md)) count
-too: the uses a ticket still holds are taken off what the account's other keys may do. `maxKeys` and `maxNodes` cap active keys and devices
-(approved device requests not yet redeemed count too, and redemption checks again). Two more caps, off (0) by
+too: the uses a ticket still holds are taken off what the account's other keys may do. `maxKeys` and `maxNodes` cap
+active keys and devices (approved device requests not yet redeemed count too, and redemption checks again).
+
+A key made on the account page has no rate or quota of its own (0 in the API): the account's hold for it, always the
+present ones. An operator can give a key smaller ones when making it; those stay whatever happens to the account's.
+Hubs up to version 0.3.8 copied the account's limits into each key made on the page. Such a key follows the account
+from the next time the operator saves the account's limits, the same numbers included; the hub knows these keys by
+their `key-created` entry in the account events. A key without that entry (made by the operator, imported, or older
+than `audit.accountEventsDays`) keeps its numbers, and the person can make a new one.
+
+Two more caps, off (0) by
 default: `monthlyBytes`, the request and response bytes the hub relays for the account in a UTC month (429
 `quota_exceeded`), and `maxInFlight`, its requests running at once (429 `busy`). Both emit `quota.reached`; details
 and timing in [SERVER.md](SERVER.md#per-account-caps). A node key has one live connection at a time: a second one

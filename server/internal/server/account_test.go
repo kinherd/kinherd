@@ -564,7 +564,7 @@ func TestAccountKeysAndDevices(t *testing.T) {
 			client = x
 		}
 	}
-	if client.Name != "alice.laptop" || client.Reach != store.ReachOwn || client.RatePerMin != 60 {
+	if client.Name != "alice.laptop" || client.Reach != store.ReachOwn || client.RatePerMin != 0 || client.DailyQuota != 0 {
 		t.Fatalf("key %+v", client)
 	}
 	// the key reaches alice's device and never the operator's

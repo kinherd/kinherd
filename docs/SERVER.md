@@ -236,8 +236,8 @@ cannot be used to test guessed keys without the pepper.
 | `name` | `[A-Za-z0-9._-]{1,64}`, unique among active keys; shown in audit, usage and as the node name |
 | `kind` | `client` (API callers) or `node` (a device): only `/v1/nodes/connect`, `/v1/nodes/register`, `/v1/nodes/unpair`, `POST /v1/registry/results`, its own `/v1/nodes/{name}/probe` and `…/estimate`, what a device needs to read (`/v1/packages`, `/v1/recipes/match`, `/v1/publishers`, `/v1/trust`, `/v1/revocations`), and its owner's `/v1/listings` (it changes only its own), `/v1/wallet`, `/v1/earnings`, `/v1/spend` |
 | `scopes` | model globs (`*`, `clip-*`, `openai/*`); out-of-scope models answer 404 as if absent. `nodes:read` also shows full node details on `GET /v1/nodes` |
-| `ratePerMinute` | sliding one-minute window; 0 = `defaultRatePerMinute` (120) |
-| `dailyQuota` | requests per UTC day, 0 = unlimited; counted from the usage table, so it survives restarts |
+| `ratePerMinute` | sliding one-minute window; 0 = the account's `ratePerMin` for an account's key, else `defaultRatePerMinute` (120) |
+| `dailyQuota` | requests per UTC day, 0 = the account's `dailyQuota` for an account's key, else unlimited; counted from the usage table, so it survives restarts |
 | `enabled`, `createdAt`, `lastUsedAt`, `revokedAt` | |
 | `owner` | the owner (account) the key belongs to; default 1 ("home", the operator). Keys from before owners were moved to owner 1 |
 | `routing`, `maxPrice` | client keys: preference and price limit for priced requests (`balanced`, no limit); the price limit matters only with [credits](#credits); change with `PATCH /v1/admin/keys/{id}` |

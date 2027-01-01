@@ -24,13 +24,9 @@ type tokenUse struct {
 func teamBucket(id int64) string { return "\x00team:" + strconv.FormatInt(id, 10) }
 
 // principal builds the principal of key k, with its limits and team. nil when the limits cannot be read (fail
-// closed: a team's model allow-list must never be skipped).
+// closed: a team's model allow-list and an account's limits must never be skipped).
 func (a *Authenticator) principal(k store.Key) *Principal {
-	rate := k.RatePerMin
-	if rate == 0 {
-		rate = a.defaultRate
-	}
-	p := &Principal{KeyID: k.ID, Name: k.Name, Kind: k.Kind, Scopes: k.Scopes, RatePerMin: rate, DailyQuota: k.DailyQuota,
+	p := &Principal{KeyID: k.ID, Name: k.Name, Kind: k.Kind, Scopes: k.Scopes, RatePerMin: k.RatePerMin, DailyQuota: k.DailyQuota,
 		Owner: k.Owner, Routing: k.Routing, MaxPrice: k.MaxPrice, Reach: k.Reach, Local: k.Local, Shared: k.Shared}
 	l, err := a.st.KeyLimitsOf(k.ID)
 	if err != nil {
@@ -38,10 +34,23 @@ func (a *Authenticator) principal(k store.Key) *Principal {
 	}
 	p.TPMLimit = l.TPMLimit
 	if k.Owner > store.HomeOwner && k.Kind == store.KindClient { // a self-service account (docs/ACCOUNTS.md): its limits cap all of its keys together
-		if al, ok := a.st.AccountLimits(k.Owner); ok {
+		al, ok, err := a.st.ReadAccountLimits(k.Owner)
+		if err != nil {
+			return nil
+		}
+		if ok {
 			p.AccountRatePerMin, p.AccountDailyQuota = al.RatePerMin, al.DailyQuota
 			p.AccountMonthlyBytes, p.AccountMaxInFlight = al.MonthlyBytes, al.MaxInFlight
+			if p.RatePerMin == 0 { // no value of its own: the account's, always the present one
+				p.RatePerMin = al.RatePerMin
+			}
+			if p.DailyQuota == 0 {
+				p.DailyQuota = al.DailyQuota
+			}
 		}
+	}
+	if p.RatePerMin == 0 {
+		p.RatePerMin = a.defaultRate
 	}
 	if l.Team != 0 {
 		t, err := a.st.Team(k.Owner, l.Team)

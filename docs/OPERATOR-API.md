@@ -123,9 +123,9 @@ curl -H "Authorization: Bearer $KEY" -X POST "$HUB/v1/admin/accounts/2/disable"
 
 - **Limits** replace the old ones at once. `monthlyBytes` and `maxInFlight` keep their value when you leave them out. 0 in
   `maxKeys` or `maxNodes` allows none: no new key, no new device. In the other four 0 is no cap.
-- **A key has limits of its own**: the `ratePerMin` and `dailyQuota` its account had when the key was made, and for a
-  `ratePerMin` of 0 the hub's `defaultRatePerMinute` (120). A lower limit therefore holds for every key at once; for a
-  higher one people make a new key.
+- **Keys follow the account**: a new `ratePerMin` or `dailyQuota` holds at once for every key that has none of its own, as
+  all keys made on the account page ([what happens to keys of older hubs](ACCOUNTS.md#limits)). With a `ratePerMin` of 0
+  each key has the hub's `defaultRatePerMinute` (120).
 - **Disable** signs the account out everywhere, turns its keys off and disconnects its devices. **Enable** turns back on
   what disable turned off. Repeating either is harmless and sends its event again. Somebody whose account is disabled can
   still download their data.

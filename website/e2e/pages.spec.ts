@@ -104,6 +104,21 @@ test('security headers are set', async ({ request }) => {
   expect(h['x-content-type-options']).toBe('nosniff');
 });
 
+test('text in the architecture diagram is at least 14 px as shown', async ({ page }) => {
+  for (const width of [320, 390, 768, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    for (const path of ['/', '/product/']) {
+      await gotoOk(page, path);
+      const sizes = await page
+        .locator('.diagram text')
+        .filter({ visible: true })
+        .evaluateAll((els) => els.map((el) => parseFloat(getComputedStyle(el).fontSize) * (el as SVGTextElement).getScreenCTM()!.a));
+      expect(sizes.length).toBeGreaterThan(10);
+      expect(Math.min(...sizes), `${path} at ${width} px`).toBeGreaterThanOrEqual(14);
+    }
+  }
+});
+
 for (const colorScheme of ['light', 'dark'] as const) {
   test(`screenshots in ${colorScheme}: one is shown, with size, alt text and a caption`, async ({ page }) => {
     await page.emulateMedia({ colorScheme });

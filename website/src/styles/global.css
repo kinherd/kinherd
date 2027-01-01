@@ -322,9 +322,6 @@
   font-size: 14px;
   font-weight: 600;
 }
-.sandbox-flow .sf-t-sm {
-  font-size: 12.5px;
-}
 .sandbox-flow .sf-hub-t {
   fill: var(--c-fg);
   font-size: 20px;
@@ -335,7 +332,7 @@
   font-size: 12.5px;
   font-family: var(--font-mono);
 }
-@media (max-width: 639px) {
+@media (max-width: 767px) {
   .sandbox-flow .sf-s {
     font-size: 14px;
   }

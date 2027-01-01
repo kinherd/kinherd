@@ -187,6 +187,33 @@ func TestUploadRefusals(t *testing.T) {
 	}
 }
 
+// As in the package store: a replace that fails or is cut off keeps the old release.
+func TestReplaceKeepsTheOldRelease(t *testing.T) {
+	s, priv := newStore(t)
+	const name = "node-v0.1.0"
+	_, files := Fixture(t, priv, name, "0.1.0", nil)
+	if _, err := upload(t, s, files, name, false); err != nil {
+		t.Fatal(err)
+	}
+	dst, old := filepath.Join(s.dir, name), filepath.Join(s.dir, ".tmp", "old@"+name)
+	if err := swap(filepath.Join(s.dir, ".tmp", "gone"), dst, old); err == nil {
+		t.Fatal("a missing new release was moved")
+	}
+	if _, err := s.Get(name); err != nil {
+		t.Fatalf("after the failed replace: %v", err)
+	}
+	if err := os.Rename(dst, old); err != nil { // the hub stopped here
+		t.Fatal(err)
+	}
+	s, err := New(s.dir, s.keys, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(name); err != nil {
+		t.Fatalf("after the next start: %v", err)
+	}
+}
+
 func TestSizeLimits(t *testing.T) {
 	pub, priv, _ := signing.GenerateKey()
 	s, _ := New(t.TempDir(), signing.NewKeyring(pub), 16, 1<<20)

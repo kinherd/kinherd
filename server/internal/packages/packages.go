@@ -101,10 +101,16 @@ func New(dir string, keys *signing.Keyring, maxFileBytes int64) (*Store, error) 
 	if err := os.MkdirAll(filepath.Join(dir, ".tmp"), 0o750); err != nil {
 		return nil, fmt.Errorf("packages: %w", err)
 	}
-	// Leftovers of interrupted uploads.
+	// Leftovers of interrupted uploads. A version set aside by an interrupted replace goes back (Commit).
 	if ents, err := os.ReadDir(filepath.Join(dir, ".tmp")); err == nil {
 		for _, e := range ents {
-			_ = os.RemoveAll(filepath.Join(dir, ".tmp", e.Name()))
+			tmp := filepath.Join(dir, ".tmp", e.Name())
+			if f := strings.Split(e.Name(), "@"); len(f) == 3 && f[0] == "old" {
+				if err := os.Rename(tmp, filepath.Join(dir, f[1], f[2])); err != nil && !errors.Is(err, os.ErrExist) {
+					continue // kept for the next start
+				}
+			}
+			_ = os.RemoveAll(tmp)
 		}
 	}
 	return &Store{dir: dir, keys: keys, maxFile: maxFileBytes}, nil
@@ -317,11 +323,10 @@ func (u *Upload) Commit(replace bool) (*Package, error) {
 		if !replace {
 			return nil, ErrExists
 		}
-		old := filepath.Join(u.s.dir, ".tmp", "old-"+filepath.Base(u.tmp))
-		if err := os.Rename(dst, old); err != nil {
+		if err := swap(u.tmp, dst, filepath.Join(u.s.dir, ".tmp", "old@"+m.ID+"@"+m.Version)); err != nil {
 			return nil, err
 		}
-		defer os.RemoveAll(old)
+		return p, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
 		return nil, err
@@ -330,6 +335,19 @@ func (u *Upload) Commit(replace bool) (*Package, error) {
 		return nil, err
 	}
 	return p, nil
+}
+
+// swap puts the directory tmp in the place of dst, which waits at old meanwhile. When tmp cannot be moved, dst comes back.
+func swap(tmp, dst, old string) error {
+	_ = os.RemoveAll(old)
+	if err := os.Rename(dst, old); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		return errors.Join(err, os.Rename(old, dst))
+	}
+	_ = os.RemoveAll(old)
+	return nil
 }
 
 type indexFile struct {

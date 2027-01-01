@@ -13,6 +13,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -120,6 +122,39 @@ func TestCommitVerifyListOpenDelete(t *testing.T) {
 	}
 	if list, _ := s.List(); len(list) != 0 {
 		t.Fatal("not deleted")
+	}
+}
+
+// A replace that cannot put the new version in place leaves the old one there; one cut off in between is undone at
+// the next start.
+func TestReplaceKeepsTheOldVersion(t *testing.T) {
+	s, priv := newStore(t)
+	if _, err := commit(t, s, Fixture(t, priv, "m", "1", []byte("old"), true), false); err != nil {
+		t.Fatal(err)
+	}
+	dst, old := filepath.Join(s.dir, "m", "1"), filepath.Join(s.dir, ".tmp", "old@m@1")
+	if err := swap(filepath.Join(s.dir, ".tmp", "gone"), dst, old); err == nil {
+		t.Fatal("a missing new version was moved")
+	}
+	if p, err := s.Get("m", "1"); err != nil || len(p.Files) != 3 {
+		t.Fatalf("after the failed replace: %v", err)
+	}
+	if err := os.Rename(dst, old); err != nil { // the hub stopped here
+		t.Fatal(err)
+	}
+	if s, err := New(s.dir, s.keys, 0); err != nil {
+		t.Fatal(err)
+	} else if p, err := s.Get("m", "1"); err != nil || len(p.Files) != 3 {
+		t.Fatalf("after the next start: %v", err)
+	}
+	if err := os.MkdirAll(old, 0o750); err != nil { // the hub stopped after the new version was in place
+		t.Fatal(err)
+	}
+	if _, err := New(s.dir, s.keys, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("the replaced version is still there: %v", err)
 	}
 }
 

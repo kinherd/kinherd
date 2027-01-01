@@ -37,7 +37,8 @@ export KINHERD_HUB=https://<hub-host> KINHERD_KEY_FILE=~/.config/kinherd/client.
 kinherd proxy
 ```
 
-It names the devices your key can use, each with its fingerprint, and ends. It leaves out a device whose name has other
+It names the devices your key can use, each with its fingerprint (on a hub with credits also with the price of
+each model), and ends. It leaves out a device whose name has other
 characters than letters, digits, `.`, `_` and `-`. Compare the fingerprint with the one the
 device itself shows: in the app on the status screen ("Sealing key"), on a computer with `kinherd-node status`
 ("Sealing"). Then start the proxy with the devices you trust:
@@ -98,6 +99,19 @@ What to know:
 - **Which devices answer chats.** An Android phone that offers a chat model does. A Linux or Mac node does not open sealed
   chats yet and answers 415; it does open sealed texts and images for embeddings. Phones take no pictures in a chat.
 - The Responses API, the Anthropic API and other OpenAI routes answer 404.
+
+## What it costs
+
+Nothing, unless the hub uses [credits](https://github.com/kinherd/kinherd/blob/main/docs/CREDITS.md). There your own devices come first, then those of your
+[groups](https://github.com/kinherd/kinherd/blob/main/docs/GROUPS.md), both free, and then devices of other accounts, which cost credits. Their owners set the prices.
+
+- Without a limit your key pays at most the price the hub suggests for the model and the size of the request. To pay less
+  or more, give the key a limit: the proxy never goes above it, and sends no limit of its own. When every device is too
+  dear, the answer is `max_price_exceeded` with the price.
+- Each input of an embeddings request is a request of its own: 64 inputs cost 64 times the price.
+- A price that rises while a request of your app is on its way does not count for it. When a device stops being free, the
+  proxy goes on with the next device you have pinned, free ones first.
+- A pin comes before the price. To take the cheapest device each time, start with empty pins.
 
 ## When something fails
 

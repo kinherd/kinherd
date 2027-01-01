@@ -65,7 +65,8 @@ came back and the request may have run; `run()` never sends twice) and `protocol
 because the address is a website). A chat model answers with a hint to use `chat()`.
 
 This package does not seal requests, so a hub in hosted mode refuses its calls (412). The Python package can
-([sdk/python](../python/README.md)).
+([sdk/python](../python/README.md)). To use other accounts' devices, run
+[`kinherd proxy`](../../docs/PROXY.md) and call that.
 
 ## The hub's address
 

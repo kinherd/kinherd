@@ -110,8 +110,8 @@ on the hub's LAN), `"hub-public"` (relayed over the public URL), `"direct-public
 `"cloud-provider"`; the hub reports it in `X-AIGW-Path-Detail` and the native `"path"` field, direct candidates carry
 it in the route answer. `Result.isLocal()` is true for the first three ("Local ✓"), `Result.locality()` is
 `"local"`, `"cloud"` or null (unknown: the app's own fallback, or a hub from before the indicator). A key set to
-local only on the hub (docs/SERVER.md) is refused with 409 `not_local` (a `GatewayException`) instead of going via
-the cloud.
+local only on the hub (docs/SERVER.md) is refused with 409 `not_local` (a `GatewayException`) instead of leaving
+your network.
 
 **One request, one charge** (from version 0.3.8). Each `run` call gets one `X-Request-ID`, sent on every relay attempt
 of that call (fail-over hubs included), so a hub that already has it answers 409 `duplicate_request` instead of running
@@ -122,7 +122,7 @@ charged: the client tries no other hub or node and goes to the fallback, or thro
 with an `OutcomeUnknownException` as its cause. `.callDeadline(ms)` (default 150 s) bounds a call: no attempt
 starts that could end after it.
 
-**Credits.** Credits are an optional module of the hub, off by default; the older mode where sellers set prices is
+**Credits.** Credits are an optional module of the hub, off by default; the older mode without a price table is
 paused ([docs/CREDITS.md](../docs/CREDITS.md)). Without them every price is 0 and this paragraph does not concern you.
 On a hub that uses them, `.maxPrice(credits)` caps what one run may cost (0 = only devices that cost nothing) and
 `.routing("cheapest" | "fastest" | "balanced")` sets the preference; they are sent as `maxPrice` / `preference` on
@@ -130,7 +130,8 @@ On a hub that uses them, `.maxPrice(credits)` caps what one run may cost (0 = on
 served the run, `Result.charged()` what the hub charged for a relayed run. A 402 (`insufficient_credits`,
 `max_price_exceeded`) becomes a `PaymentRequiredException` when no other path (IPC, fallback) can serve the call. Direct
 runs are always free: the hub issues tickets for your own devices only. (For hubs from before that rule the client still
-signs a receipt per use, [docs/DIRECT.md](../docs/DIRECT.md) §5.)
+signs a receipt per use, [docs/DIRECT.md](../docs/DIRECT.md) §5.) Other accounts' devices take sealed requests only,
+which this client does not send: to use them, run [`kinherd proxy`](../docs/PROXY.md) on a computer.
 
 **Size.** The only dependency is `:bc-ed25519`, the ~0.6 MB static closure of `org.bouncycastle.math.ec.rfc8032.Ed25519`
 from bcprov-jdk18on 1.86 (the same subset the gateway app ships, so an app using both carries it once); R8 shrinks

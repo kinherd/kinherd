@@ -91,6 +91,11 @@ completion, meta = chat_sealed(hub, key, llm, "Say hello", pins, max_tokens=50)
 both refuse, unless you pass `trust_on_first_use=True` and keep `pins` afterwards. Sealed chat comes in one piece (no
 streaming) and needs a node that accepts it; others answer 415 `unsupported_media_type`.
 
+On a hub with [credits](../../docs/CREDITS.md) a key without a limit pays at most the suggested price on another
+account's device, and `meta["charged"]` is what a run cost. When every device is too dear, both functions raise
+`max_price_exceeded` with the hub's reason. A pin comes before the price. To take the cheapest device each time, start
+with empty pins.
+
 ## The hub's address
 
 The examples call a hub on the same machine. The compose files and the systemd unit of this repository let the API

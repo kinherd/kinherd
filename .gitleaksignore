@@ -18,3 +18,6 @@ server/sealing/buyer.go:generic-api-key:74
 # The project's public release key (key id and Ed25519 public key, also in docs/RELEASE-KEYS.md) in an install command
 website/src/content/docs/docs/getting-started/nodes.mdx:generic-api-key:122
 website/src/pages/download.astro:generic-api-key:10
+# Two lines in the history that only look like keys: the arguments of an example call, and the name of a signing context
+0bfa003735a007181ab45b81fe624dc4ecfbdb82:sdk/python/README.md:generic-api-key:86
+eab819c17be119e781cf7ac4025c64e2d47c902b:sdk/python/src/kinherd/sealing.py:generic-api-key:51

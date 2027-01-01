@@ -46,4 +46,5 @@ print(m.content[0].text)
 ```
 
 Sealed (end-to-end encrypted) bodies are not accepted here: the hub would have to read a request to translate it.
-Use the native run API for sealed requests.
+Use the native run API for sealed requests. [`kinherd proxy`](/docs/api/proxy/) seals for apps that speak the OpenAI API, not
+for this one.

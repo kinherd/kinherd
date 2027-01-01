@@ -10,6 +10,9 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 Base URL: `https://<hub-host>/openai/v1`, API key: a client key (`sk-aigw-…`). Existing OpenAI clients work by
 changing `base_url`.
 
+A hub that takes sealed requests only answers 412 here. Your apps reach it through [`kinherd proxy`](/docs/api/proxy/), which
+runs on your computer and has the same API.
+
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/models`, `/models/{id}` | `{"object":"list","data":[{"id","object":"model","created","owned_by","task"}]}`: node models plus configured chat aliases |
@@ -79,9 +82,12 @@ answer = hub.chat.completions.create(
 print(answer.choices[0].message.content)
 ```
 
-- `stream: true` sends the answer piece by piece.
+- `stream: true` sends the answer piece by piece. If nothing has come for 45 seconds, for example during a long prompt, the
+  hub sends the comment line `: keep-alive`, which clients ignore. After that the status is already 200, so a failure arrives as
+  an error event in the stream.
 - Images for a vision model on a computer go inline as `data:` URLs; the hub never fetches an address.
-- The answer keeps OpenAI's format. Whether it stayed at home is in the header `X-AIGW-Path` (`local` or `cloud`).
+- The answer keeps OpenAI's format. Whether it stayed at home is in the header `X-AIGW-Path` (`local` or `cloud`). It is
+  missing only on a stream that began with a keep-alive line.
 - Errors use the same codes as the [native API](/docs/api/native/#errors), plus OpenAI's `"type"` field.
 
 ## Responses API

@@ -49,7 +49,7 @@ const lessons: [string, string][] = [
     <dl class="max-w-3xl divide-y divide-line border-y border-line">
       {lessons.map(([t, b]) => <div class="grid gap-1 py-3 sm:grid-cols-[11rem_1fr] sm:gap-6"><dt class="font-semibold">{t}</dt><dd class="text-muted">{b}</dd></div>)}
     </dl>
-    <p class="mt-5 max-w-2xl">{network.outbound} {network.android}</p>
+    <p class="mt-5 max-w-2xl">{network.outbound} <a href="/security/" class="link">What is open on your network</a>.</p>
   </Section>
 
   <Section title="Building it into a device" class="border-t border-line">

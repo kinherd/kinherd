@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Thin helpers for calling an AI gateway hub with the official `openai` package: the base URL
+// Thin helpers for calling a Kinherd hub with the official `openai` package: the base URL
 // (<hub>/openai/v1), the key from the environment, inline images, and the X-AIGW-Path headers.
 import OpenAI from "openai";
 
@@ -9,19 +9,27 @@ export const HEADER_PATH = "X-AIGW-Path"; // local | cloud
 export const HEADER_PATH_DETAIL = "X-AIGW-Path-Detail"; // ipc | direct-lan | hub-lan | hub-public | direct-public | cloud-provider
 export const HEADER_PATH_MISSING = "X-AIGW-Path-Missing"; // on a local-only refusal: client-lan, node-lan, no-cloud
 
-const env = (k) => (typeof process !== "undefined" && process.env ? process.env[k] : undefined);
+/** $KINHERD_<name>, or $AIGW_<name>, its name before Kinherd. */
+function env(name) {
+  const e = (typeof process !== "undefined" && process.env) || {};
+  return e["KINHERD_" + name] || e["AIGW_" + name];
+}
 
-/** The OpenAI base URL of a hub: `<hub>/openai/v1` (`hub` defaults to $AIGW_HUB, then localhost:8080). */
+/** The OpenAI base URL of a hub: `<hub>/openai/v1` (`hub` defaults to $KINHERD_HUB, then localhost:8080). */
 export function baseURL(hub) {
-  const h = (hub || env("AIGW_HUB") || DEFAULT_HUB).replace(/\/+$/, "");
+  const h = (hub || env("HUB") || DEFAULT_HUB).replace(/\/+$/, "");
   return h.endsWith("/openai/v1") ? h : h + "/openai/v1";
+}
+
+function needKey(key) {
+  const k = key || env("KEY");
+  if (!k) throw new Error("no client key: pass { key } or set KINHERD_KEY, formerly AIGW_KEY (a hub client key, sk-aigw-…)");
+  return k;
 }
 
 /** An `OpenAI` client for the hub. Other options go to the OpenAI constructor. */
 export function client({ hub, key, ...options } = {}) {
-  const apiKey = key || env("AIGW_KEY");
-  if (!apiKey) throw new Error("no client key: pass { key } or set AIGW_KEY (a hub client key, sk-aigw-…)");
-  return new OpenAI({ baseURL: baseURL(hub), apiKey, ...options });
+  return new OpenAI({ baseURL: baseURL(hub), apiKey: needKey(key), ...options });
 }
 
 /**

@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 import OpenAI from "openai";
 import { baseURL, client, pathOf, chat, imagePart } from "../index.js";
 
+for (const name of ["KINHERD_HUB", "KINHERD_KEY", "AIGW_HUB", "AIGW_KEY"]) delete process.env[name];
+
 const seen = [];
 
 async function fakeHub(url, init) {
@@ -29,15 +31,23 @@ async function fakeHub(url, init) {
 const c = () => client({ hub: "http://hub.lan:8080/", key: "sk-aigw-test", fetch: fakeHub, maxRetries: 0 });
 
 test("baseURL", () => {
-  delete process.env.AIGW_HUB;
   assert.equal(baseURL(), "http://localhost:8080/openai/v1");
   assert.equal(baseURL("https://ai.example.org/"), "https://ai.example.org/openai/v1");
   assert.equal(baseURL("https://ai.example.org/openai/v1"), "https://ai.example.org/openai/v1");
 });
 
 test("a key is required", () => {
-  delete process.env.AIGW_KEY;
-  assert.throws(() => client(), /AIGW_KEY/);
+  assert.throws(() => client(), /KINHERD_KEY.*AIGW_KEY/);
+});
+
+test("KINHERD_ names win over the old ones", () => {
+  Object.assign(process.env, { AIGW_HUB: "http://old:1", AIGW_KEY: "old-key" });
+  const old = client();
+  assert.deepEqual([old.baseURL, old.apiKey], ["http://old:1/openai/v1", "old-key"]);
+  Object.assign(process.env, { KINHERD_HUB: "http://new:1", KINHERD_KEY: "new-key" });
+  const c = client();
+  assert.deepEqual([c.baseURL, c.apiKey], ["http://new:1/openai/v1", "new-key"]);
+  for (const name of ["KINHERD_HUB", "KINHERD_KEY", "AIGW_HUB", "AIGW_KEY"]) delete process.env[name];
 });
 
 test("chat returns the completion and the path", async () => {

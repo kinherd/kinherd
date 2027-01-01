@@ -608,7 +608,8 @@ func (s *Server) prepare(ctx context.Context, pr *progress, my int64) (*launch, 
 		}
 	}
 	l.env = append(childEnv(os.Environ()), "XDG_CONFIG_HOME="+cfgDir, "XDG_DATA_HOME="+dataDir, "XDG_DATA_DIRS=/usr/share",
-		"VK_LOADER_LAYERS_DISABLE=~implicit~", "CUDA_CACHE_DISABLE=1", "LLAMA_API_KEY="+l.key)
+		"VK_LOADER_LAYERS_DISABLE=~implicit~", "CUDA_CACHE_DISABLE=1", "LLAMA_API_KEY="+l.key,
+		fmt.Sprintf("LLAMA_ARG_CACHE_RAM=%d", promptCacheMB))
 	l.env = append(l.env, s.EnvPairs()...) // only allowedEnv pairs, with a pinned binary (Check)
 	l.env = append(l.env, testEnv...)
 	// start what was checked: the real binary, model, mmproj, draft and lora, not paths whose symlinks could change meanwhile
@@ -1191,7 +1192,8 @@ func (s *Server) lastOutput() string {
 }
 
 // childEnvKeep are the variables llama-server gets from the node's environment: the basics, and GPU device
-// selection. Everything else stays out: LLAMA_ARG_* and LLAMA_* set options like flags (past the args allowlist),
+// selection. Everything else stays out: LLAMA_ARG_* and LLAMA_* set options like flags (past the args allowlist;
+// prepare sets its own),
 // LD_* and DYLD_* load other code, and other GGML_* variables change the backends.
 var childEnvKeep = []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "TZ",
 	"CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL",

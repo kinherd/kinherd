@@ -52,8 +52,9 @@ func (c Config) sandboxMode() string {
 
 // engineMemoryMB is the memory cap of llama-server's own unit or scope: memoryMaxMB, else min(6144, the
 // machine's memory - the node's cap - 1024 MB for everything else), at least 512; with memoryMB (what the model
-// needs, weights and KV cache) at least memoryMB + its headroom (memoryHeadroomMB), so a large model is not
-// capped below its size (the cap also charges its mapped page cache), but never above the machine's memory.
+// needs, weights and KV cache) at least memoryMB and the prompt cache + their headroom (memoryHeadroomMB), so a
+// large model is not capped below its size (the cap also charges its mapped page cache), but never above the
+// machine's memory.
 func (c Config) engineMemoryMB(nodeMB int) int {
 	if c.MemoryMaxMB > 0 {
 		return c.MemoryMaxMB
@@ -65,7 +66,8 @@ func (c Config) engineMemoryMB(nodeMB int) int {
 func (c Config) defaultCapMB(totalMB, nodeMB int) int {
 	d := defaultEngineMB(totalMB, nodeMB)
 	if c.MemoryMB > 0 {
-		d = max(d, c.MemoryMB+memoryHeadroomMB(c.MemoryMB))
+		need := c.MemoryMB + promptCacheMB
+		d = max(d, need+memoryHeadroomMB(need))
 		if totalMB > 0 {
 			d = min(d, totalMB)
 		}
@@ -73,9 +75,14 @@ func (c Config) defaultCapMB(totalMB, nodeMB int) int {
 	return d
 }
 
-// memoryHeadroomMB is what the default cap adds to memoryMB: a quarter of it, at least 1024 MB, so MemoryHigh
-// (5/6 of the cap) stays above memoryMB and the model's pages are not reclaimed while it runs.
-func memoryHeadroomMB(memoryMB int) int { return max(1024, memoryMB/4) }
+// promptCacheMB bounds llama-server's cache of earlier conversations in memory (its own default is 8192 MB): enough
+// for one long conversation. The node sets it in llama-server's environment: a build that does not know it ignores
+// it, and --cache-ram in args wins. It is not part of memoryMB.
+const promptCacheMB = 1024
+
+// memoryHeadroomMB is what the default cap adds to needMB: a quarter of it, at least 1024 MB, so MemoryHigh (5/6
+// of the cap) stays above it and the model's pages are not reclaimed while it runs.
+func memoryHeadroomMB(needMB int) int { return max(1024, needMB/4) }
 
 func defaultEngineMB(totalMB, nodeMB int) int {
 	if totalMB <= 0 {

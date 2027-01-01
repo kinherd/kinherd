@@ -1,16 +1,38 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for aigw_sealing against the shared vectors (python3 -m unittest test_aigw_sealing)."""
+"""Tests for kinherd.sealing against the shared vectors (python3 -m unittest test_aigw_sealing)."""
 
 import copy
 import json
 import os
+import subprocess
+import sys
 import unittest
 
-import aigw_sealing as s
-
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "src"))
+import kinherd.sealing as s  # noqa: E402
+
 V = json.load(open(os.path.join(HERE, "testdata", "sealing_vectors.json")))
 h = bytes.fromhex
+
+
+class OldPath(unittest.TestCase):
+    def test_loads_by_path_without_openai(self):
+        code = """
+import importlib.util, sys
+sys.modules["openai"] = None  # importing it fails
+path = list(sys.path)
+spec = importlib.util.spec_from_file_location("aigw_sealing", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+assert sys.path == path
+from kinherd import sealing
+assert m.run_sealed is sealing.run_sealed and m.SealingError is sealing.SealingError and m._pin_for is sealing._pin_for
+print(m.CONTENT_TYPE)
+"""
+        r = subprocess.run([sys.executable, "-c", code, os.path.join(HERE, "aigw_sealing.py")], cwd=os.sep,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "application/aigw-sealed"), r.stderr)
 
 
 class RFC9180(unittest.TestCase):

@@ -7,7 +7,8 @@
 // which case the hub calls the node back over HTTPS pinned to the certificate it reported.
 //
 // Routing: among online nodes that offer the model, prefer state "loaded", then the lowest EWMA latency for that
-// model, then the fewest requests in flight; a node never has more than MaxInFlight requests at once (callers wait
+// model, then the fewest requests in flight; nodes that fail on the model (state "error", or a 500 or 502 in the last
+// failedFor) come last. A node never has more than MaxInFlight requests at once (callers wait
 // up to QueueWait for a free slot, then get 429 busy). Only transport failures (connection lost, unreachable) are
 // retried, once per other node; a node's own answer, even an error, is final.
 package nodes
@@ -96,6 +97,7 @@ type Node struct {
 	queue         int
 	inflight      int
 	ewma          map[string]float64
+	failed        map[string]time.Time // model → until when the node is tried last for it (failedFor)
 	lastSeen      time.Time
 	served        int64
 	failures      int64
@@ -458,6 +460,21 @@ func hasModel(n *Node, id string) (protocol.Model, bool) {
 	return protocol.Model{}, false
 }
 
+// failedFor is how long a node that answered 500 or 502 for a model is tried last for it.
+const failedFor = 30 * time.Second
+
+// tier orders the candidates for mo before their latency: loaded, not loaded, and last those that fail on it, which
+// would otherwise look fast for ever (latency is learned from successes only).
+func (n *Node) tier(mo protocol.Model, now time.Time) int {
+	switch {
+	case mo.State == "error" || now.Before(n.failed[mo.ID]):
+		return 2
+	case mo.State != "loaded":
+		return 1
+	}
+	return 0
+}
+
 // candidatesLocked returns online nodes offering id, best first.
 func (m *Manager) candidatesLocked(id string) []*Node {
 	m.pruneLocked()
@@ -475,8 +492,8 @@ func (m *Manager) candidatesLocked(id string) []*Node {
 		a, b := c[i], c[j]
 		ma, _ := hasModel(a, id)
 		mb, _ := hasModel(b, id)
-		if (ma.State == "loaded") != (mb.State == "loaded") {
-			return ma.State == "loaded"
+		if ta, tb := a.tier(ma, now), b.tier(mb, now); ta != tb {
+			return ta < tb
 		}
 		if a.ewma[id] != b.ewma[id] {
 			return a.ewma[id] < b.ewma[id]
@@ -883,6 +900,7 @@ func (m *Manager) release(n *Node, id string, a Answer, err error, d time.Durati
 	switch {
 	case err == nil && a.Status == 200:
 		n.served++
+		delete(n.failed, id)
 		ms := float64(d.Microseconds()) / 1000
 		if old, ok := n.ewma[id]; ok && old > 0 {
 			n.ewma[id] = ewmaAlpha*ms + (1-ewmaAlpha)*old
@@ -899,6 +917,12 @@ func (m *Manager) release(n *Node, id string, a Answer, err error, d time.Durati
 		}
 	default:
 		n.failures++
+		if a.Status == 500 || a.Status == 502 {
+			if n.failed == nil {
+				n.failed = map[string]time.Time{}
+			}
+			n.failed[id] = m.now().Add(failedFor)
+		}
 	}
 	m.signal()
 }

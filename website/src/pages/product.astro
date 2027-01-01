@@ -4,7 +4,6 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import PageHeader from '../components/PageHeader.astro';
 import Section from '../components/Section.astro';
 import CodeBlock from '../components/CodeBlock.astro';
-import ArchitectureDiagram from '../components/ArchitectureDiagram.astro';
 import { androidApp, included, network, pauses, repoDoc } from '../lib/facts';
 import { cloudDifference } from '../lib/nav';
 
@@ -62,7 +61,6 @@ curl -H "Authorization: Bearer $KEY" --data-binary @photo.jpg \\
     <dl class="max-w-3xl divide-y divide-line border-y border-line">
       {hub.map(([t, b]) => <div class="grid gap-1 py-3 sm:grid-cols-[12rem_1fr] sm:gap-6"><dt class="font-semibold">{t}</dt><dd class="text-muted">{b}</dd></div>)}
     </dl>
-    <div class="mt-10 max-w-4xl"><ArchitectureDiagram uid="product" animate={false} /></div>
   </Section>
 
   <Section id="nodes" title="Nodes" lead="A node is one of your devices with the Kinherd app or kinherd-node on it. It connects out to the hub, says which models it has, and runs the requests it is given." class="border-t border-line">

@@ -3,17 +3,10 @@
 /**
  * Hub ↔ nodes ↔ clients, as inline SVG. Two layouts, horizontal (≥ lg) and vertical, so that text is never shown smaller
  * than 14 px: the vertical one is 286 px wide on a 320 px phone (× 0.92), the horizontal one 952 px at most (× 0.95).
- * Colours come from the theme tokens, so it works in light and dark. Flow lines animate unless reduced motion is set.
+ * Colours come from the theme tokens, so it works in light and dark.
  * The styles are inline because a separate file would be one more request on the home page for 300 bytes.
  */
-interface Props {
-  class?: string;
-  animate?: boolean;
-  /** Unique id prefix when the diagram appears more than once on a page. */
-  uid?: string;
-}
-const { class: className = '', animate = true, uid = 'arch' } = Astro.props;
-const id = (s: string) => `${uid}-${s}`;
+const id = (s: string) => `arch-${s}`;
 
 const clients = [
   { t: 'Your apps', s: 'OpenAI SDK · Android library' },
@@ -26,10 +19,9 @@ const nodes = [
   { t: 'Linux box · Mac', s: 'CPU · llama.cpp chat models' },
 ];
 const hubRows = ['OpenAI-compatible API', 'Keys and limits', 'Request log · metrics', 'Picks the device'];
-const flow = animate ? 'diagram-flow' : '';
 ---
 
-<figure class:list={['diagram', className]}>
+<figure class="diagram">
   {/* Horizontal layout */}
   <svg viewBox="0 0 1000 470" class="hidden w-full lg:block" role="img" aria-labelledby={`${id('h-title')} ${id('h-desc')}`}>
     <title id={id('h-title')}>How it works: your apps call the hub, the hub sends each request to one of your devices</title>
@@ -46,18 +38,18 @@ const flow = animate ? 'diagram-flow' : '';
     <rect x="12" y="40" width="976" height="418" rx="22" fill="none" stroke="var(--c-line-strong)" stroke-dasharray="6 6"></rect>
     <text x="36" y="30" class="dg-label">YOUR NETWORK</text>
 
-    <text x="155" y="92" text-anchor="middle" class="dg-label">CLIENTS</text>
+    <text x="148" y="92" text-anchor="middle" class="dg-label">CLIENTS</text>
     {
       clients.map((c, i) => (
         <g>
-          <rect x="30" y={112 + i * 104} width="250" height="72" rx="12" class="dg-box" />
+          <rect x="30" y={112 + i * 104} width="236" height="72" rx="12" class="dg-box" />
           <text x="46" y={142 + i * 104} class="dg-t">{c.t}</text>
           <text x="46" y={165 + i * 104} class="dg-s">{c.s}</text>
-          <path d={`M282 ${148 + i * 104} C 320 ${148 + i * 104}, 330 250, 378 250`} class={`dg-line ${flow}`} marker-end={`url(#${id('arrow-h')})`} />
+          <path d={`M268 ${148 + i * 104} C 312 ${148 + i * 104}, 322 250, 378 250`} class="dg-line" marker-end={`url(#${id('arrow-h')})`} />
         </g>
       ))
     }
-    <text x="330" y="132" text-anchor="middle" class="dg-s">one key each</text>
+    <text x="323" y="132" text-anchor="middle" class="dg-s">one key each</text>
 
     <rect x="380" y="96" width="240" height="320" rx="18" class="dg-hub"></rect>
     <text x="500" y="136" text-anchor="middle" class="dg-hub-t">Hub</text>
@@ -71,18 +63,18 @@ const flow = animate ? 'diagram-flow' : '';
       ))
     }
 
-    <text x="845" y="92" text-anchor="middle" class="dg-label">YOUR DEVICES (NODES)</text>
+    <text x="852" y="92" text-anchor="middle" class="dg-label">YOUR DEVICES (NODES)</text>
     {
       nodes.map((n, i) => (
         <g>
-          <rect x="720" y={112 + i * 104} width="250" height="72" rx="12" class="dg-box" />
-          <text x="736" y={142 + i * 104} class="dg-t">{n.t}</text>
-          <text x="736" y={165 + i * 104} class="dg-s">{n.s}</text>
-          <path d={`M718 ${148 + i * 104} C 680 ${148 + i * 104}, 670 250, 622 250`} class={`dg-line ${flow}`} marker-end={`url(#${id('arrow-h')})`} />
+          <rect x="734" y={112 + i * 104} width="236" height="72" rx="12" class="dg-box" />
+          <text x="750" y={142 + i * 104} class="dg-t">{n.t}</text>
+          <text x="750" y={165 + i * 104} class="dg-s">{n.s}</text>
+          <path d={`M732 ${148 + i * 104} C 688 ${148 + i * 104}, 678 250, 622 250`} class="dg-line" marker-end={`url(#${id('arrow-h')})`} />
         </g>
       ))
     }
-    <text x="670" y="132" text-anchor="middle" class="dg-s">connect out</text>
+    <text x="677" y="132" text-anchor="middle" class="dg-s">connect out</text>
     <text x="500" y="444" text-anchor="middle" class="dg-s">Nodes connect out to the hub. Every request is checked and logged.</text>
   </svg>
 
@@ -109,7 +101,7 @@ const flow = animate ? 'diagram-flow' : '';
         </g>
       ))
     }
-    <path d="M156 232 V 268" class={`dg-line ${flow}`} marker-end={`url(#${id('arrow-v')})`}></path>
+    <path d="M156 232 V 268" class="dg-line" marker-end={`url(#${id('arrow-v')})`}></path>
     <text x="168" y="256" class="dg-s">one key each</text>
     <rect x="12" y="272" width="288" height="206" rx="16" class="dg-hub"></rect>
     <text x="156" y="304" text-anchor="middle" class="dg-hub-t">Hub</text>
@@ -121,7 +113,7 @@ const flow = animate ? 'diagram-flow' : '';
         </g>
       ))
     }
-    <path d="M156 520 V 482" class={`dg-line ${flow}`} marker-end={`url(#${id('arrow-v')})`}></path>
+    <path d="M156 520 V 482" class="dg-line" marker-end={`url(#${id('arrow-v')})`}></path>
     <text x="168" y="507" class="dg-s">nodes connect out</text>
     {
       nodes.map((n, i) => (
@@ -177,19 +169,5 @@ const flow = animate ? 'diagram-flow' : '';
     fill: none;
     stroke: var(--c-muted);
     stroke-width: 1.6;
-  }
-  .diagram .diagram-flow {
-    stroke-dasharray: 6 6;
-    animation: dg-flow 1.4s linear infinite;
-  }
-  @keyframes dg-flow {
-    to {
-      stroke-dashoffset: -24;
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .diagram .diagram-flow {
-      animation: none;
-    }
   }
 </style>

@@ -107,15 +107,13 @@ test('security headers are set', async ({ request }) => {
 test('text in the architecture diagram is at least 14 px as shown', async ({ page }) => {
   for (const width of [320, 390, 768, 1280]) {
     await page.setViewportSize({ width, height: 800 });
-    for (const path of ['/', '/product/']) {
-      await gotoOk(page, path);
-      const sizes = await page
-        .locator('.diagram text')
-        .filter({ visible: true })
-        .evaluateAll((els) => els.map((el) => parseFloat(getComputedStyle(el).fontSize) * (el as SVGTextElement).getScreenCTM()!.a));
-      expect(sizes.length).toBeGreaterThan(10);
-      expect(Math.min(...sizes), `${path} at ${width} px`).toBeGreaterThanOrEqual(14);
-    }
+    await gotoOk(page, '/');
+    const sizes = await page
+      .locator('.diagram text')
+      .filter({ visible: true })
+      .evaluateAll((els) => els.map((el) => parseFloat(getComputedStyle(el).fontSize) * (el as SVGTextElement).getScreenCTM()!.a));
+    expect(sizes.length).toBeGreaterThan(10);
+    expect(Math.min(...sizes), `at ${width} px`).toBeGreaterThanOrEqual(14);
   }
 });
 

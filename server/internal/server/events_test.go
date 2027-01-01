@@ -270,10 +270,9 @@ func (c *logCount) Write(b []byte) (int, error) {
 // When the outbox cannot be read, the loop waits before it reads it again, although an event is due.
 func TestEventLoopPausesWhenTheOutboxCannotBeRead(t *testing.T) {
 	e := newEnv(t, withWebhook("http://127.0.0.1:1/"))
-	if _, err := e.st.AddEvent("evt_damaged", EventAccountEnabled, 2, time.Now(), accountData{Account: 1}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.st.DB().Exec(`UPDATE events SET attempts='damaged'`); err != nil {
+	// Damaged from the start: the loop runs already and would deliver a sound event.
+	if _, err := e.st.DB().Exec(`INSERT INTO events(id,type,owner_id,created_at,body,attempts) VALUES('evt_damaged',?,2,?,'{}','damaged')`,
+		EventAccountEnabled, time.Now().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := e.st.NextEventDue(); !ok {

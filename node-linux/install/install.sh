@@ -574,7 +574,7 @@ main() {
       [ -z "$cert" ] || set -- "$@" --cert-sha256 "$cert"
       [ -n "$hub" ] || [ -z "$fingerprint" ] || set -- "$@" --fingerprint "$fingerprint"
       if [ -z "$publishers" ]; then
-        say "    no --publisher given: the node will show the hub's publisher keys and ask (compare them with the dashboard)"
+        say "    no --publisher given: the node will show the hub's publisher keys and ask (compare them with the Recipes page of the dashboard)"
       fi
       if ! "$bin" pair "$@" <"$tty"; then
         [ -n "$hub" ] || say "    no hub found on this network: run the installer again with --hub URL"

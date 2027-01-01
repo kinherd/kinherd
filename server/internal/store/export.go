@@ -557,9 +557,9 @@ func (s *Store) ImportAccount(pepper string, f *export.File, o ImportOptions) (I
 	}
 	shares, skippedGroups, skippedInvites := 0, 0, 0
 	for i, g := range f.Groups {
-		name := strings.TrimSpace(g.Name)
-		if !validName(name) {
-			return Imported{}, importError("groups[%d]: name: 1-64 characters from A-Z a-z 0-9 . _ -", i)
+		name, err := cleanGroupName(g.Name)
+		if err != nil {
+			return Imported{}, importError("groups[%d]: %v", i, err)
 		}
 		if out.Groups >= MaxGroupsPerAccount { // the same cap as CreateGroup
 			skippedGroups++

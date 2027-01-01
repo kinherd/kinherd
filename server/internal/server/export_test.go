@@ -624,3 +624,38 @@ func TestImportKeyLimitHintAndDuplicateMembers(t *testing.T) {
 		t.Fatalf("duplicate skipped member: %d %s", r.status, r.body)
 	}
 }
+
+// A group keeps the name its owner gave it, spaces and accents included, through an export and an import.
+func TestImportKeepsGroupNames(t *testing.T) {
+	a := newHubA(t)
+	for _, n := range []string{"My family", "Família", strings.Repeat("x", 64)} {
+		if _, err := a.e.st.CreateGroup(a.aliceOwner, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := a.e.do("GET", ownerPath(a.aliceUser, "/export"), adminKey, nil).body
+	hb := accountEnv(t, nil)
+	if r := hb.do("POST", "/v1/admin/import", adminKey, file); r.status != 201 {
+		t.Fatalf("import: %d %s", r.status, r.body)
+	}
+	var names string
+	if err := hb.st.DB().QueryRow(`SELECT group_concat(name,'|') FROM (SELECT name FROM groups_ ORDER BY id)`).Scan(&names); err != nil {
+		t.Fatal(err)
+	}
+	if want := "family|My family|Família|" + strings.Repeat("x", 64); names != want {
+		t.Fatalf("groups %q, want %q", names, want)
+	}
+	for _, n := range []string{" ", "<b>", "a\"b", strings.Repeat("x", 65)} {
+		if _, err := hb.st.CreateGroup(2, n); err == nil || !strings.Contains(err.Error(), "name:") {
+			t.Errorf("a group called %q: %v", n, err)
+		}
+		var f map[string]any
+		_ = json.Unmarshal(file, &f)
+		f["account"].(map[string]any)["handle"] = "carol"
+		f["groups"] = []any{map[string]any{"name": n}}
+		bad, _ := json.Marshal(f)
+		if r := hb.do("POST", "/v1/admin/import", adminKey, bad); r.status != 400 || !strings.Contains(string(r.body), "groups[0]") {
+			t.Errorf("imported a group called %q: %d %s", n, r.status, r.body)
+		}
+	}
+}

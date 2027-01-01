@@ -85,6 +85,15 @@ var (
 	ErrNotYourNode = errors.New("only your own devices can be shared")
 )
 
+// cleanGroupName trims and checks a group's name, which people choose freely (spaces, accents).
+func cleanGroupName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || len(name) > 64 || strings.ContainsAny(name, "<>\"\x00") {
+		return "", errors.New(`name: 1-64 bytes, without < > and "`)
+	}
+	return name, nil
+}
+
 // CreateGroup creates a group owned by owner.
 func (s *Store) CreateGroup(owner int64, name string) (Group, error) {
 	if _, err := s.UserByOwner(owner); err != nil {
@@ -97,9 +106,9 @@ func (s *Store) CreateGroup(owner int64, name string) (Group, error) {
 	if owned >= MaxGroupsPerAccount {
 		return Group{}, errors.New("you have the maximum number of groups")
 	}
-	name = strings.TrimSpace(name)
-	if name == "" || len(name) > 60 || strings.ContainsAny(name, "<>\"\x00") {
-		return Group{}, errors.New("name: 1-60 characters")
+	name, err := cleanGroupName(name)
+	if err != nil {
+		return Group{}, err
 	}
 	res, err := s.db.Exec(`INSERT INTO groups_(owner_id,name,created_at) VALUES(?,?,?)`, owner, name, time.Now().UnixMilli())
 	if err != nil {

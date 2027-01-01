@@ -619,7 +619,7 @@ func (s *Server) prepare(ctx context.Context, pr *progress, my int64) (*launch, 
 		return fail(errors.New("internal: the checked files are missing")) // cannot happen: Verify lists them
 	}
 	l.args = c.args(0)
-	if socketCapable(l.bin) { // listen on a unix socket in llama-server's own directory: no network needed
+	if takesSocket(l.bin, watch) { // listen on a unix socket in llama-server's own directory: no network needed
 		l.sock = filepath.Join(runDir, "llama.sock")
 		if len(l.sock) > maxSocketPath {
 			short, err := os.MkdirTemp("", "kn-llm-")

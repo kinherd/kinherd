@@ -1122,13 +1122,25 @@ func dialEngine(ctx context.Context, d *net.Dialer, sock string, dir *os.File, w
 // cannot tell).
 func PeerPID(c net.Conn) (pid, uid int, err error) { return peerPID(c) }
 
+// takesSocket reports whether the llama-server at bin can listen on a unix socket (`--host PATH.sock`): its help
+// text says so. A build with shared libraries has that text in libllama-common, so the pinned libllama* libraries
+// (watch) that the binary links count too; one that only lies in the same directory does not.
+func takesSocket(bin string, watch []Watch) bool {
+	if socketCapable(bin) {
+		return true
+	}
+	return slices.ContainsFunc(linkedLlamaLibs(bin), func(l string) bool {
+		return strings.HasPrefix(filepath.Base(l), "libllama") &&
+			slices.ContainsFunc(watch, func(w Watch) bool { return w.Path == l && !w.dir }) && socketCapable(l)
+	})
+}
+
 // socketCapable is socketSupport; tests replace it.
 var socketCapable = socketSupport
 
-// socketSupport reports whether the llama-server binary at bin can listen on a unix socket (`--host
-// PATH.sock`): its help text says so.
-func socketSupport(bin string) bool {
-	f, err := os.Open(bin)
+// socketSupport reports whether the program or library file holds llama-server's help text for unix sockets.
+func socketSupport(file string) bool {
+	f, err := os.Open(file)
 	if err != nil {
 		return false
 	}

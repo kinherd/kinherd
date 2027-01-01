@@ -73,12 +73,15 @@ func trustedTool(p string) bool {
 	return ok
 }
 
-// sandbox is pickSandbox, asked once more before "auto" runs llama-server without a sandbox: a check can also fail
-// because its program was ended (a stop of the node reaches it too) or the computer was too busy.
+// sandbox is pickSandbox, asked once more before "auto" runs llama-server without a sandbox or "require" refuses it for
+// good: a check can also fail because its program was ended (a stop of the node reaches it too) or the computer was too
+// busy.
 func (s *Server) sandbox(ctx context.Context, p sandboxPlan, env []string, base string) (*sandboxed, error) {
 	sb, err := s.pickSandbox(ctx, p, env, base)
-	if err == nil && sb.status.Kind == KindNone && s.sandboxMode() == SandboxAuto {
-		sb.clean()
+	if s.sandboxMode() != SandboxOff && (err != nil || sb.status.Kind == KindNone) {
+		if sb != nil {
+			sb.clean()
+		}
 		sb, err = s.pickSandbox(ctx, p, env, base)
 	}
 	return sb, err

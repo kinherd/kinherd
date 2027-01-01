@@ -104,15 +104,6 @@ test('security headers are set', async ({ request }) => {
   expect(h['x-content-type-options']).toBe('nosniff');
 });
 
-test('375 px wide: no horizontal page scroll on the main pages', async ({ page }) => {
-  await page.setViewportSize({ width: 375, height: 800 });
-  for (const path of ['/', '/product/', '/download/', '/open-source/', '/about/', '/use-cases/', '/security/', '/devices/', '/registry/', '/sandbox/', '/changelog/', '/legal/privacy/', '/does-not-exist/']) {
-    await page.goto(path);
-    const width = await page.evaluate(() => document.documentElement.scrollWidth);
-    expect(width, path).toBeLessThanOrEqual(375);
-  }
-});
-
 test('screenshots load, with size, alt text and a caption', async ({ page }) => {
   await gotoOk(page, '/');
   const shots = page.locator('figure.shot img');

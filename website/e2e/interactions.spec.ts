@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import type { Page } from '@playwright/test';
 import { test, expect, gotoOk, hubApi } from './fixtures';
 
 test('header navigation works', async ({ page }) => {
@@ -38,22 +39,69 @@ test('theme toggle switches and is shared with the docs', async ({ page }) => {
   await expect(html).toHaveAttribute('data-theme', 'dark');
 });
 
-test('registry filters and sort', async ({ page }) => {
+test('registry filters, search and sort', async ({ page }) => {
   await gotoOk(page, '/registry/');
   const count = page.getByTestId('result-count');
   await expect(count).toHaveText('11 of 11 results');
   await expect(page.getByText(/not reachable right now/)).toBeVisible();
-  await page.getByLabel('Status').selectOption('fails');
+  await page.getByRole('combobox', { name: 'Status' }).selectOption('fails');
   await expect(count).toHaveText('3 of 11 results');
   await expect(page).toHaveURL(/status=fails/);
-  await page.getByLabel('Accelerator').selectOption('GPU');
+  await page.getByRole('combobox', { name: 'Accelerator' }).selectOption('GPU');
   await expect(count).toHaveText('1 of 11 results');
+  await page.reload(); // the address keeps the filters
+  await expect(count).toHaveText('1 of 11 results');
+  await expect(page.getByRole('combobox', { name: 'Accelerator' })).toHaveValue('GPU');
+  await page.getByRole('searchbox', { name: 'Search' }).fill('no such thing');
+  await expect(page.getByText('No results match these filters.')).toBeVisible();
   await page.getByRole('button', { name: 'Clear filters' }).click();
-  await page.getByLabel('Search').fill('SELinux');
+  await expect(count).toHaveText('11 of 11 results');
+  await expect(page).toHaveURL(/\/registry\/$/);
+
+  const latency = page.getByRole('columnheader', { name: 'Latency' });
+  const first = page.getByRole('table', { name: 'Model and device compatibility' }).getByRole('row').nth(1);
+  await latency.getByRole('button').click();
+  await expect(latency).toHaveAttribute('aria-sort', 'ascending');
+  await expect(first).toContainText('0.78 ms');
+  await latency.getByRole('button').click();
+  await expect(latency).toHaveAttribute('aria-sort', 'descending');
+  await expect(first).toContainText('1.45 s');
+
+  await page.getByRole('searchbox', { name: 'Search' }).fill('SELinux');
   await expect(count).toHaveText('1 of 11 results');
   await page.getByRole('link', { name: 'efficientnet-lite4-int8' }).first().click();
   await expect(page).toHaveURL(/\/registry\/models\/efficientnet-lite4-int8\/$/);
   await expect(page.getByText(/memory-mapped buffer/)).toBeVisible();
+});
+
+test('registry on a phone: status and latency in view, filters and sorting at hand @mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await gotoOk(page, '/registry/');
+  const row = page.getByRole('table', { name: 'Model and device compatibility' }).getByRole('row').filter({ hasText: 'clip-l14-336' }).first();
+  for (const cell of [row.getByRole('cell', { name: 'Works' }), row.getByRole('cell', { name: '1.45 s' })]) {
+    const box = (await cell.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(320);
+  }
+  const status = page.getByRole('combobox', { name: 'Status' });
+  await expect(status).toBeHidden();
+  await page.getByRole('button', { name: 'Filters' }).click();
+  await status.selectOption('fails');
+  await expect(page.getByTestId('result-count')).toHaveText('3 of 11 results');
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await page.getByRole('combobox', { name: 'Sort by' }).selectOption('Latency (p50), descending');
+  await expect(page.locator('[data-registry] tbody tr').first()).toContainText('1.45 s');
+});
+
+test.describe('without JavaScript', () => {
+  test.use({ javaScriptEnabled: false });
+
+  test('the registry is a plain table, and the phone menu is open @mobile', async ({ page, isMobile }) => {
+    await gotoOk(page, '/registry/');
+    await expect(page.locator('[data-registry] tbody tr')).toHaveCount(11);
+    await expect(page.locator('main').locator('button, input, select').filter({ visible: true })).toHaveCount(0);
+    if (isMobile) await expect(page.getByRole('navigation', { name: 'Mobile' }).getByRole('link', { name: 'Download' })).toBeVisible();
+  });
 });
 
 test('registry shows live data from the hub when it answers', async ({ page }) => {
@@ -66,6 +114,7 @@ test('registry shows live data from the hub when it answers', async ({ page }) =
   await gotoOk(page, '/registry/');
   await expect(page.getByText('Live from the hub’s public registry')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole('link', { name: 'live-only-model' })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Device' }).locator('option')).toHaveText(['All', 'Acme Box']);
 });
 
 test('product page: the marketplace reads "not open yet" when the hub answers 403 market_disabled', async ({ page }) => {
@@ -91,8 +140,14 @@ test('product page: the marketplace status says so when the hub cannot be reache
   await expect(status).toContainText('could not check the live status');
 });
 
-test('sandbox: simulated route through the hub, with failover', async ({ page }) => {
+/** Open the demo and wait for its script: a click on the server-rendered button before that does nothing. */
+async function openDemo(page: Page) {
   await gotoOk(page, '/sandbox/');
+  await expect(page.locator('astro-island[ssr]')).toHaveCount(0);
+}
+
+test('sandbox: simulated route through the hub, with failover', async ({ page }) => {
+  await openDemo(page);
   await expect(page.getByText('Your photo never leaves this browser.')).toBeVisible();
   const explanation = page.getByTestId('sandbox-explanation');
   await expect(explanation).toContainText('Living Room TV · NPU chosen: efficientnet-lite4-int8 works with tweaks');
@@ -115,7 +170,7 @@ test('sandbox: the browser joins as a node and classifies a photo locally', asyn
     if (u.hostname !== '127.0.0.1') external.push(r.url());
     if (r.method() !== 'GET') external.push(`${r.method()} ${r.url()}`);
   });
-  await gotoOk(page, '/sandbox/');
+  await openDemo(page);
   await page.getByTestId('join-node').click();
   await expect(page.getByTestId('join-status')).toContainText('This browser is a node', { timeout: 30_000 });
   await page.getByTestId('sandbox-send').click();
@@ -125,6 +180,18 @@ test('sandbox: the browser joins as a node and classifies a photo locally', asyn
   await expect(labels.locator('li')).toHaveCount(5);
   // the photo never left the browser: no request to another host, no upload
   expect(external).toEqual([]);
+});
+
+test('sandbox: a failed download says so, and trying again works', async ({ page }) => {
+  test.skip(process.env['E2E_SKIP_MODEL'] === '1', 'E2E_SKIP_MODEL=1: in-browser model test skipped');
+  const runtime = /\/ort\/[\d.]+\/ort\.bin$/;
+  await page.route(runtime, (r) => r.fulfill({ status: 503 }));
+  await openDemo(page);
+  await page.getByTestId('join-node').click();
+  await expect(page.getByTestId('join-card').getByRole('alert')).toContainText('HTTP 503');
+  await page.unroute(runtime);
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.getByTestId('join-status')).toContainText('This browser is a node', { timeout: 30_000 });
 });
 
 test('download page links the signed GitHub releases and no APK', async ({ page, problems }) => {

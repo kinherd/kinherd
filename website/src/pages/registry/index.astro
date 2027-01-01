@@ -2,11 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import PageHeader from '../../components/PageHeader.astro';
-import RegistryExplorer from '../../components/react/RegistryExplorer.tsx';
 import StatusBadge from '../../components/StatusBadge.astro';
 import { snapshot, snapshotDate } from '../../lib/snapshot';
-import { HUB_BASE } from '../../lib/env';
 import { stats, toRows, STATUS_ORDER, formatMs, type Row } from '../../lib/registry';
+import Explorer from './_Explorer.astro';
 
 const s = stats(snapshot);
 const rows = toRows(snapshot);
@@ -41,33 +40,33 @@ const best = (m: string, d: string): Row | undefined =>
       Filters are kept in the URL, so a filtered view can be shared.
     </p>
     <div class="mt-6">
-      <RegistryExplorer client:load initial={snapshot} snapshotDate={snapshotDate} hub={HUB_BASE} />
+      <Explorer />
     </div>
   </section>
 
   <section aria-labelledby="matrix-title" class="container-page pb-6">
     <h2 id="matrix-title" class="text-2xl font-semibold tracking-tight">Model × device matrix</h2>
     <p class="mt-2 text-sm text-muted">Best result per pair, from the {snapshotDate} snapshot.</p>
-    <div class="table-wrap mt-6 rounded-md border border-line">
-      <table class="w-full min-w-[36rem] text-left text-sm">
+    <div class="table-wrap mt-6 rounded-md border border-line max-sm:px-4">
+      <table class="stack-table w-full text-left text-sm sm:min-w-[36rem]">
         <caption class="sr-only">Best result for each model on each device</caption>
         <thead class="bg-subtle text-xs text-muted">
           <tr>
-            <th scope="col" class="px-4 py-3 font-medium">Model</th>
-            {devices.map((d) => <th scope="col" class="px-4 py-3 font-medium"><a href={`/registry/devices/${d.slug}/`} class="hover:text-fg">{d.name}</a></th>)}
+            <th scope="col" class="sm:px-4 sm:py-3 font-medium">Model</th>
+            {devices.map((d) => <th scope="col" class="sm:px-4 sm:py-3 font-medium"><a href={`/registry/devices/${d.slug}/`} class="hover:text-fg">{d.name}</a></th>)}
           </tr>
         </thead>
-        <tbody class="divide-y divide-line">
+        <tbody class="sm:divide-y sm:divide-line">
           {
             models.map((m) => (
-              <tr>
-                <th scope="row" class="px-4 py-3 font-mono font-semibold">
+              <tr class="max-sm:last:border-b-0">
+                <th scope="row" class="sm:px-4 sm:py-3 font-mono font-semibold">
                   <a href={`/registry/models/${m}/`} class="hover:text-accent">{m}</a>
                 </th>
                 {devices.map((d) => {
                   const r = best(m, d.name);
                   return (
-                    <td class="px-4 py-3">
+                    <td class="sm:px-4 sm:py-3" data-label={d.name}>
                       {r ? (
                         <span class="inline-flex flex-wrap items-center gap-2">
                           <StatusBadge status={r.status} />

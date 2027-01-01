@@ -15,6 +15,7 @@ import {
   stats,
   toRows,
 } from '../src/lib/registry';
+import { rowHtml } from '../src/pages/registry/_table';
 
 const reg = normalizeRegistry(seed);
 const rows = toRows(reg);
@@ -109,6 +110,22 @@ describe('sortRows', () => {
     const before = rows.map((r) => r.model);
     sortRows(rows, 'model', 'desc');
     expect(rows.map((r) => r.model)).toEqual(before);
+  });
+});
+
+describe('rowHtml', () => {
+  it('shows model, device, accelerator, status and latency', () => {
+    const tr = document.createElement('tbody');
+    tr.innerHTML = rowHtml(rows.find((r) => r.model === 'efficientnet-lite4-int8')!);
+    expect(tr.querySelectorAll('td')).toHaveLength(6);
+    for (const text of ['efficientnet-lite4-int8', 'TCL Smart TV Pro', 'NPU', 'Works with tweaks', '22 ms', 'Tweak: ']) expect(tr).toHaveTextContent(text);
+  });
+  it('writes what a hub sends as text, never as markup', () => {
+    const evil = '"><img src=x onerror=alert(1)>';
+    const tbody = document.createElement('tbody');
+    tbody.innerHTML = rowHtml({ ...rows[0]!, model: evil, device: evil, deviceSlug: evil, soc: evil, backend: evil, task: evil, tweaks: evil, notes: evil });
+    expect(tbody.querySelector('img')).toBeNull();
+    expect(tbody.querySelector('a')).toHaveTextContent(evil);
   });
 });
 

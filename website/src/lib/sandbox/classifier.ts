@@ -11,6 +11,10 @@ import { centerSquare, median, softmax, toNchw, topK, type Label } from './prepr
 type Ort = typeof import('onnxruntime-web/wasm');
 type Session = import('onnxruntime-web/wasm').InferenceSession;
 
+/** The runtime's version and the size of its WebAssembly file (astro.config.ts; copied to /ort/ by scripts/copy-ort.mjs). */
+declare const __ORT_VERSION__: string;
+declare const __ORT_BYTES__: number;
+
 export interface Classification {
   labels: Label[];
   /** Pre-processing (canvas → tensor), ms. */
@@ -20,40 +24,33 @@ export interface Classification {
   totalMs: number;
 }
 
-export interface LoadProgress {
-  stage: 'runtime' | 'model' | 'warmup' | 'ready';
-  loaded?: number;
-  total?: number;
-}
+/** `loaded` of `total` bytes: runtime and model together, both uncompressed. */
+export type LoadProgress = { stage: 'download'; loaded: number; total: number } | { stage: 'warmup' };
 
 export const MODEL = meta;
 
-let ortP: Promise<Ort> | null = null;
+let ort: Ort | null = null;
 let session: Session | null = null;
 let labels: string[] | null = null;
 let backendName = 'onnxruntime-web (wasm)';
 let warmMs: number[] = [];
 
-async function fetchWithProgress(url: string, onProgress: (loaded: number, total: number) => void): Promise<Uint8Array> {
-  const res = await fetch(url, { credentials: 'omit' });
-  if (!res.ok || !res.body) throw new Error(`could not download the model (HTTP ${res.status})`);
-  const total = Number(res.headers.get('Content-Length')) || meta.sizeBytes;
+/** Download a file of a known size. (Content-Length would be the compressed size.) */
+async function download(url: string, size: number, signal: AbortSignal, onBytes: (n: number) => void): Promise<Uint8Array> {
+  const res = await fetch(url, { credentials: 'omit', signal });
+  if (!res.ok || !res.body) throw new Error(`could not download ${url} (HTTP ${res.status})`);
+  const buf = new Uint8Array(size);
   const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
   let loaded = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    chunks.push(value);
+    if (loaded + value.length > size) throw new Error(`${url} is larger than expected`);
+    buf.set(value, loaded);
     loaded += value.length;
-    onProgress(loaded, total);
+    onBytes(value.length);
   }
-  const buf = new Uint8Array(loaded);
-  let off = 0;
-  for (const c of chunks) {
-    buf.set(c, off);
-    off += c.length;
-  }
+  if (loaded !== size) throw new Error(`the download of ${url} was cut off`);
   return buf;
 }
 
@@ -65,22 +62,36 @@ async function sha256Hex(buf: Uint8Array): Promise<string> {
 /** Load runtime + model + labels, verify the model's SHA-256 (like the gateway does) and warm up. */
 export async function loadClassifier(onProgress: (p: LoadProgress) => void = () => {}): Promise<{ backend: string; p50ms: number }> {
   if (session && labels) return { backend: backendName, p50ms: median(warmMs) };
-  onProgress({ stage: 'runtime' });
-  ortP ??= import('onnxruntime-web/wasm');
-  const ort = await ortP;
-  ort.env.wasm.wasmPaths = '/ort/';
-  ort.env.wasm.numThreads = 1; // no cross-origin isolation needed; keeps the page's CSP and headers simple
-  ort.env.wasm.proxy = false;
-  const [model, lbl] = await Promise.all([
-    fetchWithProgress(`/models/${meta.file}`, (loaded, total) => onProgress({ stage: 'model', loaded, total })),
+  const total = __ORT_BYTES__ + meta.sizeBytes;
+  let loaded = 0;
+  const onBytes = (n: number) => {
+    loaded += n;
+    onProgress({ stage: 'download', loaded, total });
+  };
+  onBytes(0);
+  const folder = `/ort/${__ORT_VERSION__}/`;
+  const abort = new AbortController();
+  const [runtime, wasm, model, lbl] = await Promise.all([
+    import('onnxruntime-web/wasm'),
+    download(`${folder}ort.bin`, __ORT_BYTES__, abort.signal, onBytes),
+    download(`/models/${meta.file}`, meta.sizeBytes, abort.signal, onBytes),
     import('../../data/imagenet-labels.json').then((m) => m.default as string[]),
-  ]);
+  ]).catch((e: unknown) => {
+    abort.abort(); // the other download must not go on reporting progress
+    throw e;
+  });
   const digest = await sha256Hex(model);
   if (digest !== meta.sha256) throw new Error('the downloaded model does not match its pinned SHA-256; refusing to run it');
+  ort = runtime;
+  ort.env.wasm.wasmBinary = wasm;
+  ort.env.wasm.wasmPaths = folder; // the small .mjs loader next to it
+  ort.env.wasm.numThreads = 1; // no cross-origin isolation needed; keeps the page's CSP and headers simple
+  ort.env.wasm.proxy = false;
+  onProgress({ stage: 'warmup' });
   labels = lbl;
   session = await ort.InferenceSession.create(model, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+  delete ort.env.wasm.wasmBinary; // compiled by now: let go of the 14 MB
   backendName = 'onnxruntime-web (wasm, 1 thread)';
-  onProgress({ stage: 'warmup' });
   // Benchmark like a real node does: a few runs on a neutral image, p50 of the runner time.
   const size = meta.inputSize;
   const grey = new Uint8ClampedArray(size * size * 4).fill(128);
@@ -91,15 +102,13 @@ export async function loadClassifier(onProgress: (p: LoadProgress) => void = () 
     warmMs.push(performance.now() - t0);
   }
   warmMs.shift(); // the first run includes kernel set-up
-  onProgress({ stage: 'ready' });
   return { backend: backendName, p50ms: median(warmMs) };
 }
 
 async function runTensor(data: Float32Array): Promise<Float32Array> {
-  const ort = await ortP!;
   const s = session!;
   const size = meta.inputSize;
-  const input = new ort.Tensor('float32', data, [1, 3, size, size]);
+  const input = new ort!.Tensor('float32', data, [1, 3, size, size]);
   const out = await s.run({ [s.inputNames[0]!]: input });
   const t = out[s.outputNames[0]!];
   if (!t) throw new Error('model returned no output');

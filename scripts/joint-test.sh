@@ -35,7 +35,7 @@ echo "== build"
 (cd "$repo/server" && CGO_ENABLED=0 go build -o "$W/hub" ./cmd/server)
 (cd "$repo/node-linux" && CGO_ENABLED=0 go build -o "$W/node" ./cmd/kinherd-node)
 
-# a chat model that repeats the last message, whole or as a stream of words
+# a chat model that repeats the last message, whole or as a stream of two pieces
 cat >"$W/stub.py" <<'P'
 import json, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -63,7 +63,7 @@ class Stub(BaseHTTPRequestHandler):
         def chunk(delta, finish=None, **more):
             return "data: " + json.dumps({"id": "c", "object": "chat.completion.chunk", "choices": [
                 {"index": 0, "delta": delta, "finish_reason": finish}], **more}) + "\n\n"
-        body = "".join(chunk({"content": w + " "}) for w in text.split()) + chunk({}, "stop", usage=USAGE)
+        body = chunk({"content": text[:4]}) + chunk({"content": text[4:]}) + chunk({}, "stop", usage=USAGE)
         self.send((body + "data: [DONE]\n\n").encode(), "text/event-stream")
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), Stub)
@@ -93,6 +93,12 @@ admin() { curl -fsS -H "Authorization: Bearer $ADMIN" "$@"; }
 client() { curl -sS --max-time 30 -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' "$@"; }
 listed() { client "$BASE/v1/models" | grep -q '"joint-chat"'; }
 chat() { client -d '{"model":"joint-chat","messages":[{"role":"user","content":"hello"}]'"${1:-}"'}' "$BASE/openai/v1/chat/completions"; }
+# the pieces of text in a stream and its end, one after the other with | between them
+pieces() {
+  python3 -I -c 'import json, sys
+data = [l[6:].strip() for l in sys.stdin if l.startswith("data: ")]
+print(*(t for d in data for t in ([d] if d == "[DONE]" else [c["delta"].get("content") for c in json.loads(d)["choices"]]) if t), sep="|")'
+}
 answers() { [[ $(chat) == *'"content":"echo hello"'* ]]; }
 
 echo "== pair"
@@ -116,7 +122,7 @@ answers || fail "chat: $(chat)"
 
 echo "== streamed chat"
 chat ',"stream":true' >"$W/stream"
-if [ "$(grep -c '"content":"' "$W/stream")" -lt 2 ] || ! grep -q '^data: \[DONE\]' "$W/stream"; then fail "stream: $(cat "$W/stream")"; fi
+[ "$(pieces <"$W/stream")" = "echo| hello|[DONE]" ] || fail "stream: $(cat "$W/stream")"
 
 echo "== hub restart"
 kill -TERM "$HUB"

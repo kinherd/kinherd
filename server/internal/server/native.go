@@ -330,7 +330,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.creditsAPI(w, r, p, path) // credits_api.go
 		return
 	case "/v1/teams", "/v1/budget":
-		s.ownerBudgetAPI(w, r, p, path) // budget.go
+		s.ownerBudgetAPI(w, r, p, path) // limits.go
 		return
 	}
 	if isProvisionPath(strings.TrimPrefix(strings.TrimSuffix(path, "/"), "/v1")) { // provision.go

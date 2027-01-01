@@ -562,7 +562,7 @@ func (s *Server) ingestDirectUsage(n *nodes.Node, u protocol.DirectUsage) {
 		s.metrics.Direct(n.Name, t.Model, it.Status, time.Duration(ms)*time.Millisecond)
 		if kp := s.auth.PrincipalOf(t.KeyID); kp != nil {
 			s.auth.UseReported(kp, t.Jti)
-			if it.Usage.Valid() { // tokens count, bounded, against the key's and team's token limits (budget.go)
+			if it.Usage.Valid() { // tokens count, bounded, against the key's and team's token limits (limits.go)
 				s.auth.RecordTokens(kp, s.tokensToCount(kp, s.ownerOfKey(n.KeyID), it.Usage))
 				s.metrics.Tokens(n.Name, it.Usage)
 			}

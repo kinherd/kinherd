@@ -349,7 +349,7 @@ func (s *Server) routeMarket(ctx context.Context, ri *reqInfo, id, ct string, bo
 }
 
 // runOffers runs the request on the best free node of os and counts its tokens, also when the run ended midway
-// (budget.go). served is the offer that answered or was working when it ended.
+// (limits.go). served is the offer that answered or was working when it ended.
 func (s *Server) runOffers(ctx context.Context, ri *reqInfo, b buyer, id, ct string, body []byte, os []offer) (out routed, served *offer, f *apierr.Failure) {
 	names := make([]string, len(os))
 	for i := range os {

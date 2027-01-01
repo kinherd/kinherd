@@ -280,7 +280,7 @@ func (s *Server) embeddings(w http.ResponseWriter, r *http.Request, p *auth.Prin
 	type one struct {
 		vec   []float64
 		f     *apierr.Failure
-		in    int64 // tokens the node reported (budget.go)
+		in    int64 // tokens the node reported (limits.go)
 		total int64
 	}
 	res := make([]one, len(inputs))

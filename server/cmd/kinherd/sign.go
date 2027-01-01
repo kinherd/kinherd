@@ -95,7 +95,11 @@ func sign(args []string, stdout, stderr io.Writer) error {
 				return fmt.Errorf("%s: refusing to sign: %w", f, err)
 			}
 		} else if filepath.Base(f) != "manifest.json" {
-			if _, err := recipe.Parse(b); err != nil {
+			r, err := recipe.Parse(b)
+			if err == nil {
+				err = r.CheckNew() // as the hub at the upload
+			}
+			if err != nil {
 				return fmt.Errorf("%s: %w", f, err)
 			}
 		} else if *hash {

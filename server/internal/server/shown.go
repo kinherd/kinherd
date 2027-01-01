@@ -7,10 +7,32 @@ import (
 	"time"
 
 	"kinherd.dev/hub/server/internal/credits"
+	"kinherd.dev/hub/server/internal/store"
 )
 
-// What other accounts' devices ask in credits mode, and what a key was told they ask (docs/CREDITS.md, "What a key was
-// told holds").
+// What other accounts' devices ask in credits mode, and what a key was told they ask (docs/CREDITS.md, "Who sets the
+// price" and "What a key was told holds").
+
+// pricesOf is what the device of listing l asks: its owner's price for a small request, moved into the hub's bounds, or
+// the suggested price of the table when the owner set none.
+func (s *Server) pricesOf(t credits.PriceTable, l store.Listing) credits.Prices {
+	base := t.Models[l.Model]
+	if l.Price > 0 && base > 0 {
+		lo, hi := s.priceBounds(t, l.Model)
+		base = min(max(l.Price, lo), hi)
+	}
+	return t.PricesAt(base)
+}
+
+// priceBounds are the lowest and the highest price an owner may ask for a small request of model.
+func (s *Server) priceBounds(t credits.PriceTable, model string) (lo, hi credits.Micro) {
+	l, h := s.cfg.Market.Limits(model)
+	lo, hi = credits.FromFloat(l), credits.FromFloat(h)
+	if t.Max > 0 {
+		hi = min(hi, t.Max)
+	}
+	return min(lo, hi), hi
+}
 
 // A key that GET /v1/sealing/keys told a device's prices pays at most these for shownFor, whatever happens to the price
 // meanwhile, and a device it was told is free is not for sale to it for as long. The memory is the hub's own: after a

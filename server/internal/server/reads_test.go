@@ -32,10 +32,10 @@ import (
 // What one request reads from the database. Counts, not times, so the tests say the same on a busy machine.
 
 // MayEarn asks the fake's CanEarn for each node (the embedded store knows nothing of the test's freezes and caps).
-func (l *marketLedger) MayEarn(buyer int64, at []store.SellerNode, amount credits.Micro, pol credits.EarnPolicy, now time.Time) ([]bool, error) {
+func (l *marketLedger) MayEarn(buyer int64, at []store.SellerNode, amounts []credits.Micro, pol credits.EarnPolicy, now time.Time) ([]bool, error) {
 	out := make([]bool, len(at))
 	for i, n := range at {
-		out[i], _, _ = l.CanEarn(n.Seller, buyer, n.NodeKey, amount, pol, now)
+		out[i], _, _ = l.CanEarn(n.Seller, buyer, n.NodeKey, amounts[i], pol, now)
 	}
 	return out, nil
 }

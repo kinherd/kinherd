@@ -154,6 +154,35 @@ func TestToldPriceOutlivesTheTable(t *testing.T) {
 	h.creditsOK()
 }
 
+// Every device asks its own price: in the key list, in the order of the cheapest, against its owner's earn cap and in
+// the ledger.
+func TestEachDeviceHasItsPrice(t *testing.T) {
+	h := newPriceHub(t, "10", func(c *config.Config) { c.Market.MaxEarnPerDay, c.Market.PairSharePercent = 15, 100 })
+	h.srv.setLedger(h.st) // with the real caps
+	dan := h.owner("dan")
+	job, _ := h.sealedNode(dan, "dan.pc", fakenode.Options{})
+	h.sealedNode(h.owner("eve"), "eve.pc", fakenode.Options{})
+	h.list("carol.tv", "stub-embed", 9*credits.Unit, store.VisibilityMarket)
+	h.list("dan.pc", "stub-embed", 4_500_000, store.VisibilityMarket)
+	h.list("eve.pc", "stub-embed", 16*credits.Unit, store.VisibilityMarket) // more than an owner may earn in a day
+	r := h.do("GET", "/v1/sealing/keys?model=stub-embed", h.app, nil, "X-Routing", "cheapest")
+	var out struct{ Keys []keyBundle }
+	if json.Unmarshal(r.body, &out) != nil || len(out.Keys) != 2 || fmt.Sprint(out.Keys[0].Price, out.Keys[1].Price) != "map[credits:map[L:72 M:18 S:4.5]] map[credits:map[L:100 M:36 S:9]]" {
+		t.Errorf("list: %s", r.body)
+	}
+	before := h.balance(h.bob)
+	h.want("carol", h.pay(h.app, "S"), "9")
+	h.node, h.job = "dan.pc", job
+	h.want("dan", h.pay(h.app, "S"), "4.5")
+	if paid := before - h.balance(h.bob); paid != 13_500_000 {
+		t.Errorf("bob paid %s", paid)
+	}
+	if got := h.balance(dan); got != 3_825_000 { // 85 %
+		t.Errorf("dan got %s", got)
+	}
+	h.creditsOK()
+}
+
 // groupHub is a priceHub whose device also belongs to a trusted group with the buyer.
 func newGroupHub(t *testing.T) (h *priceHub, shareModels func(string)) {
 	t.Helper()

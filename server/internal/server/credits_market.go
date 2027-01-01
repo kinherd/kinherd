@@ -23,7 +23,7 @@ import (
 	"kinherd.dev/hub/server/sealing"
 )
 
-// The sealed-only market with fixed prices (docs/CREDITS.md, "Routing"): own devices first, then devices shared
+// The sealed-only market with prices per request (docs/CREDITS.md, "Routing"): own devices first, then devices shared
 // in trusted groups, both free, then other owners' priced listings on this hub, with a hold reserved atomically
 // with dispatch.
 
@@ -34,7 +34,7 @@ func (s *Server) creditsMode() bool { return s.cfg.Market.Enabled && s.cfg.Marke
 const (
 	tierOwn    = 1 // the buyer's own devices: free
 	tierShared = 2 // devices shared with the buyer in a trusted group: free
-	tierPriced = 3 // other owners' market listings with a table price: priced
+	tierPriced = 3 // other owners' market listings of a model the table has a price for: priced
 )
 
 // creditOffers is offers() in credits mode: tier 1, then tier 2, then tier 3, each in the buyer's preference
@@ -96,14 +96,14 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 		if s.sameNetwork(b.ip, c.Name) { // it would earn nothing (same_network): not offered, so it never works for free
 			continue
 		}
-		o.tier, o.prices = tierPriced, table.PricesAt(table.Models[id])
+		o.tier, o.prices = tierPriced, s.pricesOf(table, *o.listing)
 		if b.run {
 			o.prices, o.told = s.agreedPrices(b.p.KeyID, id, o, class, now)
 		}
 		o.quote = o.prices[class]
 		tiers[tierPriced] = append(tiers[tierPriced], o)
 	}
-	tiers[tierPriced] = s.mayEarn(b.p.Owner, tiers[tierPriced], table.Models[id], now)
+	tiers[tierPriced] = s.mayEarn(b.p.Owner, tiers[tierPriced], now)
 	if len(tiers[tierOwn])+len(tiers[tierShared])+len(tiers[tierPriced]) == 0 {
 		return nil, apierr.Fail(apierr.ModelNotFound, "%s", noModel(id))
 	}
@@ -127,17 +127,17 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 	return out, nil
 }
 
-// mayEarn keeps the offers whose node may take one more priced request from buyer: not frozen and under the earn
-// caps. A ledger error leaves all of them out.
-func (s *Server) mayEarn(buyer int64, os []offer, amount credits.Micro, now time.Time) []offer {
+// mayEarn keeps the offers whose node may take one more small request from buyer at its price: not frozen and under the
+// earn caps. A ledger error leaves all of them out.
+func (s *Server) mayEarn(buyer int64, os []offer, now time.Time) []offer {
 	if len(os) == 0 {
 		return nil
 	}
-	at := make([]store.SellerNode, len(os))
+	at, amounts := make([]store.SellerNode, len(os)), make([]credits.Micro, len(os))
 	for i, o := range os {
-		at[i] = store.SellerNode{Seller: o.seller, NodeKey: o.keyID}
+		at[i], amounts[i] = store.SellerNode{Seller: o.seller, NodeKey: o.keyID}, o.prices[credits.SizeS]
 	}
-	may, err := s.led().MayEarn(buyer, at, amount, s.earnPolicy(), now)
+	may, err := s.led().MayEarn(buyer, at, amounts, s.earnPolicy(), now)
 	if err != nil {
 		return nil
 	}

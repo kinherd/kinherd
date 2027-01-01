@@ -505,7 +505,7 @@ func indexToolCalls(delta *jsonobj.Object) {
 		return
 	}
 	for i, c := range calls {
-		if _, ok := c["index"]; !ok {
+		if _, ok := c["index"]; !ok && c != nil { // nil: the node sent null
 			c["index"], _ = json.Marshal(i)
 		}
 	}

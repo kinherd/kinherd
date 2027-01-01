@@ -141,6 +141,28 @@ func TestFailureAfterKeepAlive(t *testing.T) {
 	}
 }
 
+// A null among the tool calls of an answer in one piece does not end the stream, before a keep-alive or after one.
+func TestStreamOfNullToolCall(t *testing.T) {
+	set(t, &sseKeepAlive, 50*time.Millisecond)
+	e := newEnv(t, nil)
+	for model, silent := range map[string]time.Duration{"quick": 0, "slow": 200 * time.Millisecond} {
+		e.node(model, fakenode.Options{Models: []protocol.Model{fakenode.ChatModel(model)}, Handle: func(*websocket.Conn, protocol.Run) (protocol.Result, bool) {
+			time.Sleep(silent)
+			return protocol.Result{Status: 200, Body: json.RawMessage(`{"choices":[{"index":0,"finish_reason":"tool_calls",
+				"message":{"role":"assistant","content":null,"tool_calls":[null,{"id":"call_1","type":"function","function":{"name":"find","arguments":"{}"}}]}}]}`)}, true
+		}})
+	}
+	key := e.key("app", "client", nil, 0)
+	for _, model := range []string{"quick", "slow"} {
+		for _, api := range streamAPIs {
+			r := e.do("POST", api[0], key, []byte(fmt.Sprintf(api[1], model)))
+			if b := string(r.body); r.status != 200 || !strings.Contains(b, `"find"`) || !strings.Contains(b, api[2]) || strings.HasPrefix(b, comment) != (model == "slow") {
+				t.Errorf("%s, %s: %d %q", api[0], model, r.status, b)
+			}
+		}
+	}
+}
+
 // A stream that began with a keep-alive and is then cut names the node that had begun to answer in the audit log.
 func TestStreamCutAfterKeepAliveNamesTheNode(t *testing.T) {
 	set(t, &sseKeepAlive, 50*time.Millisecond)

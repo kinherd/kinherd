@@ -83,10 +83,13 @@ async function allPages(request: APIRequestContext) {
   return [...paths, '/404.html'];
 }
 
-async function auditSite(page: Page) {
+async function auditSite(page: Page, scripts = true) {
   const found: Record<string, string[]> = {};
   for (const path of await allPages(page.request)) {
     await page.goto(path);
+    // The demo's buttons wait for its script, and one that was just enabled is still on the way to its full colour.
+    if (scripts) await expect(page.locator('main button:disabled')).toHaveCount(0);
+    await page.evaluate(() => Promise.allSettled(document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished)));
     const problems = await page.evaluate(audit);
     if (problems.length) found[path] = problems;
   }
@@ -116,7 +119,7 @@ test.describe('without JavaScript', () => {
 
   test('every page is readable', async ({ page }) => {
     test.setTimeout(180_000);
-    await auditSite(page);
+    await auditSite(page, false);
   });
 });
 

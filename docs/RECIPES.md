@@ -42,7 +42,7 @@ prerequisites:                      # manual steps the node shows to the user
     steps: ["Settings → System → Power and energy: turn off Low Power Standby"]
 models:
   - id: efficientnet-lite4-int8     # a package in the store
-    version: 1.0.0
+    version: 1.0.0                  # in quotes when it looks like a decimal number: "1.10"
     accelerators: [npu, cpu]        # optional override of the manifest's order
     nnapiAccelerator: mtk-mdla_shim # optional override
     tweaks: {mmapModel: true, allowFp16: true, numThreads: 2}   # booleans / integer 1..64; others passed through
@@ -334,7 +334,8 @@ SHA-256 per file, signer, upload time). Nothing else is accepted. An upload is c
 place: the manifest's signature against the trusted keys, `schema`, `id`, `version` (a safe directory name),
 and every file's SHA-256 against the signed manifest (`sha256` for the model, `output.labelsSha256` for the
 labels, `files[]` for anything else; a labels file without a hash, an unlisted file or a missing listed file is
-refused). Versions are immutable unless `?replace=1`. An optional manifest `compute` object (operations per
+refused). From version 0.3.8 the hub, and `kinherd sign` before it, also refuse a manifest that no node would take, for
+example without `task`, `runtime` or `memoryMB` ([MODEL_PACKAGE.md](MODEL_PACKAGE.md#fields)); what is stored already stays. Versions are immutable unless `?replace=1`. An optional manifest `compute` object (operations per
 invoke, invokes per request, weight dtype, peak activations, delegates; [MODEL_PACKAGE.md](MODEL_PACKAGE.md)) is
 validated too; the hub's estimator prefers it over the seeded catalogue's entry for the same model.
 
@@ -383,6 +384,13 @@ can start from those numbers, and the node's `benchmark` frames then replace the
    (a signature, a digest, a recipe that does not fit) is not repeated; **Apply** in the app or a new version starts it
    again. After each welcome the app starts nothing by itself until the trust updates, the revocation list and the
    recipes of that welcome are in.
+
+   From version 0.3.8 the Linux and Mac node does the same after 1, 5, 30, 120 and then every 360 minutes, also when a
+   package is not on the hub yet (404), so a recipe may be pushed before its package. It stops when the hub no longer
+   lists the recipe. Any other failure, such as a wrong digest or signature or a failed benchmark, is not repeated until
+   the recipe (also under the same version, `kinherd recipe push -replace`), the trusted publisher keys, the pairing or
+   the node's version changes. A recipe that was applied is applied again only for a new version, so raise `version` for
+   every change.
 6. The hub stores the latest status per recipe version and node, with the node's device in the registry's device
    table. "Verified on N devices" counts distinct devices (manufacturer, model, SoC, OS) with `applied`.
 
@@ -499,7 +507,7 @@ Without `-task` there is no seventh gate and the record is as before.
 go build -o kinherd ./cmd/kinherd
 export AIGW_HUB=https://hub.example.com AIGW_ADMIN_KEY_FILE=path/to/admin.key
 kinherd keygen -out DIR -name publisher                    # Ed25519 key pair
-kinherd sign -key publisher.key recipe.yaml manifest.json  # in place; YAML keeps comments; -o OUT for one file
+kinherd sign -key publisher.key recipe.yaml manifest.json  # in place; YAML keeps comments; -o OUT for one file; refuses what the hub would refuse
 kinherd sign -hash -key publisher.key models/x/manifest.json  # first fill sha256, output.labelsSha256, files[] from disk
 kinherd verify -pub publisher.pub [-dev] FILE…             # also checks a manifest's model sha256 when the file is beside it
 kinherd recipe push [-replace] recipe.yaml…

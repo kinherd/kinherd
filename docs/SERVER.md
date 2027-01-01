@@ -189,8 +189,10 @@ Any HTTP reverse proxy works (nginx, Caddy, Traefik, …). What the hub needs fr
 2. On the node (the Android app's `gateway.conf`), set the hub:
    - from anywhere: `wss://hub.example.com/v1/nodes/connect` (public certificate, no pin needed);
    - on the LAN: `ws://<hub LAN address>:8080/v1/nodes/connect` (plain WebSocket inside the LAN; the node key is
-     still required). With `server/docker-compose.yml` this needs `AIGW_LISTEN=:8080` in `.env`, as the API
-     listens on `127.0.0.1` by default.
+     still required). The Compose files and the systemd example keep port 8080 on `127.0.0.1`. To open it, set
+     `AIGW_LISTEN=:8080` in `.env` (`server/docker-compose.yml`) or `hub.env` (systemd), or
+     `AIGW_HTTP_PUBLISH=0.0.0.0:8080` in `.env` for `deploy/docker-compose.yml`; its override
+     `docker-compose.host.yml` fixes the port to `127.0.0.1`.
 
    Better, and the default: keep the public URL and let nodes find the LAN themselves (*LAN-first*,
    [NODE_PROTOCOL.md](NODE_PROTOCOL.md)). The hub starts a TLS listener on **8443** (or the next free port) that

@@ -505,8 +505,9 @@ When nodes live on another VLAN or subnet than the hub (an IoT VLAN, a guest net
 What `server/` does with this protocol (deployment: [SERVER.md](SERVER.md)):
 
 - **URLs:** `wss://hub.example.com/v1/nodes/connect` from anywhere, or on the LAN
-  `wss://<hub LAN address>:8443/v1/nodes/connect` with the hub's certificate pinned. (`ws://` on port 8080 works from
-  another computer only with `AIGW_LISTEN=:8080`; the Compose files listen on `127.0.0.1`.) Node tokens are virtual keys with `"kind": "node"` (dashboard *Keys*, or
+  `wss://<hub LAN address>:8443/v1/nodes/connect` with the hub's certificate pinned. The plain `ws://` port 8080
+  answers only on the hub's own computer as the Compose files set it up; [SERVER.md](SERVER.md#connecting-nodes) says
+  how to open it on a LAN you trust. Node tokens are virtual keys with `"kind": "node"` (dashboard *Keys*, or
   `POST /v1/admin/keys {"name":"tv","kind":"node"}`); the key's name becomes the node's name. Before the upgrade
   the hub answers 401 (bad key), 403 (not a node key) or 429 in the usual error schema.
 - **Limits:** the hello must arrive within 15 s; frames from a node up to 16 MiB (`run` frames the hub sends are at most

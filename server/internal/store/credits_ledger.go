@@ -231,8 +231,7 @@ func earnCapped(tx interface {
 	day := Day(now)
 	var heldAll, heldPair credits.Micro
 	if heldExcept >= 0 && (pol.MaxPerDay > 0 || pol.PairCap() > 0) {
-		rows, err := tx.Query(`SELECT buyer_owner, amount, fee_bps FROM `+openHolds+` WHERE state='held' AND size_class<>'' AND seller_owner=? AND id<>?`,
-			seller, heldExcept)
+		rows, err := tx.Query(sellerOpenHolds, seller, heldExcept)
 		if err != nil {
 			return false, err
 		}
@@ -481,6 +480,8 @@ const balanceCols = `COALESCE((SELECT balance FROM ledger_accounts a WHERE a.kin
 
 const entriesCol = `COALESCE((SELECT SUM(amount) FROM credit_entries e WHERE e.owner_id=o.id),0)`
 
+const balanceSelect = `SELECT o.id, ` + balanceCols + `, 0 FROM owners o WHERE o.id=?`
+
 func scanBalance(row interface{ Scan(...any) error }) (CreditBalance, error) {
 	var b CreditBalance
 	var av, held, pend, fr, ent int64
@@ -493,7 +494,7 @@ func scanBalance(row interface{ Scan(...any) error }) (CreditBalance, error) {
 
 // CreditSummary is owner's balance at now; sql.ErrNoRows when there is no such owner.
 func (s *Store) CreditSummary(owner int64, pol credits.EarnPolicy, now time.Time) (CreditSummary, error) {
-	b, err := scanBalance(s.db.QueryRow(`SELECT o.id, `+balanceCols+`, 0 FROM owners o WHERE o.id=?`, owner))
+	b, err := scanBalance(s.db.QueryRow(balanceSelect, owner))
 	if err != nil {
 		return CreditSummary{Owner: owner}, err
 	}

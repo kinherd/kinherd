@@ -3,16 +3,19 @@
 package store
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"kinherd.dev/hub/server/internal/credits"
 )
 
 // plan is SQLite's query plan, one step per line.
-func plan(t *testing.T, s *Store, q string, args ...any) string {
+func plan(t *testing.T, s *Store, q string) string {
 	t.Helper()
-	rows, err := s.DB().Query(`EXPLAIN QUERY PLAN `+q, args...)
+	rows, err := s.DB().Query(`EXPLAIN QUERY PLAN `+q, make([]any, strings.Count(q, "?"))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,23 +37,55 @@ func TestOpenHoldsReadTheOpenIndex(t *testing.T) {
 	s := open(t)
 	for name, q := range map[string]string{
 		"owner":   ownerSelect + ` WHERE o.id=?`,
-		"balance": `SELECT o.id, ` + balanceCols + `, 0 FROM owners o WHERE o.id=?`,
-		"buyer":   `SELECT ` + holdCols + ` FROM ` + openHolds + ` WHERE buyer_owner=? AND state='held' ORDER BY id DESC LIMIT 100`,
-		"seller":  `SELECT buyer_owner FROM ` + openHolds + ` WHERE state='held' AND size_class<>'' AND seller_owner=?`,
+		"balance": balanceSelect,
+		"buyer":   buyerOpenHolds,
+		"seller":  sellerOpenHolds,
 	} {
-		if p := plan(t, s, q, 1); !strings.Contains(p, "holds_open") || strings.Contains(p, "holds_buyer") || strings.Contains(p, "holds_seller") {
+		if p := plan(t, s, q); !strings.Contains(p, "holds_open") || strings.Contains(p, "holds_buyer") || strings.Contains(p, "holds_seller") {
 			t.Errorf("%s:\n%s", name, p)
 		}
 	}
-	if p := plan(t, s, `SELECT o.id, `+balanceCols+`, 0 FROM owners o WHERE o.id=?`, 1); strings.Contains(p, "credit_entries") {
+	if p := plan(t, s, balanceSelect); strings.Contains(p, "credit_entries") {
 		t.Errorf("the balance reads every entry:\n%s", p)
+	}
+}
+
+// Without pending credits the next release is not looked up. The answer is the same either way, so the test adds a lot
+// of 0 credits, which the schema refuses: only that query would find it.
+func TestNoPendingCreditsNoReleaseLookup(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	c, err := s.DB().Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	add := func(entry, amount int) {
+		t.Helper()
+		if _, err := c.ExecContext(ctx, `INSERT INTO credit_pending(entry_id,owner_id,amount,release_at,state) VALUES(?,?,?,1000,'pending')`,
+			entry, HomeOwner, amount); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.ExecContext(ctx, `PRAGMA ignore_check_constraints=ON; PRAGMA foreign_keys=OFF`); err != nil {
+		t.Fatal(err)
+	}
+	add(1, 0)
+	sum, err := s.CreditSummary(HomeOwner, credits.EarnPolicy{}, time.Now())
+	if err != nil || sum.NextAvailableAt != nil {
+		t.Fatalf("looked up with nothing pending: %v %v", sum.NextAvailableAt, err)
+	}
+	add(2, 5)
+	sum, err = s.CreditSummary(HomeOwner, credits.EarnPolicy{}, time.Now())
+	if err != nil || sum.Pending != 5 || sum.NextAvailableAt == nil {
+		t.Fatalf("5 pending: %+v %v", sum, err)
 	}
 }
 
 // The deliverer reads the waiting events only: new ones in order, then retries by due time.
 func TestDueEventsOrderAndIndex(t *testing.T) {
 	s := open(t)
-	if p := plan(t, s, dueEvents, 1, 10); !strings.Contains(p, "events_due") || strings.Contains(p, "SCAN events") {
+	if p := plan(t, s, dueEvents); !strings.Contains(p, "events_due") || strings.Contains(p, "SCAN events") {
 		t.Errorf("plan:\n%s", p)
 	}
 	now := time.Now()

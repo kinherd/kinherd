@@ -281,6 +281,11 @@ func (h Hold) Remaining() credits.Micro { return h.Amount - h.Captured }
 // otherwise take the one on the buyer or the seller and read every hold that owner ever had.
 const openHolds = `holds h INDEXED BY holds_open`
 
+const (
+	buyerOpenHolds  = `SELECT ` + holdCols + ` FROM ` + openHolds + ` WHERE buyer_owner=? AND state='held' ORDER BY id DESC LIMIT ?`
+	sellerOpenHolds = `SELECT buyer_owner, amount, fee_bps FROM ` + openHolds + ` WHERE state='held' AND size_class<>'' AND seller_owner=? AND id<>?`
+)
+
 const holdCols = `id,ref,base_ref,buyer_owner,key_id,key_name,model,source,amount,fee_bps,state,created_at,expires_at,settled_at,seller_owner,node,
 	listing_id,base_price,per_sec,captured,fee,uses,unit,consumed,charged_uses,unverified,size_class,price_version,node_key`
 
@@ -768,7 +773,7 @@ func (s *Store) OpenHolds(owner int64, limit int) ([]Hold, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 100
 	}
-	rows, err := s.db.Query(`SELECT `+holdCols+` FROM `+openHolds+` WHERE buyer_owner=? AND state='held' ORDER BY id DESC LIMIT ?`, owner, limit)
+	rows, err := s.db.Query(buyerOpenHolds, owner, limit)
 	if err != nil {
 		return nil, err
 	}

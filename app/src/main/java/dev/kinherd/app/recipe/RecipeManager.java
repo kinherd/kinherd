@@ -29,10 +29,12 @@ import java.util.function.Supplier;
  * causes). Receives {@code {"type":"recipes","recipes":[…]}} (pushed by the hub after hello and on changes, or fetched
  * from {@code GET /v1/recipes/match}), keeps the ones whose {@code match} fits this device for the status screen,
  * and applies them one at a time on its worker: automatically ({@code autoApplyRecipes}) once per recipe version,
- * or on a tap; a try that failed for a passing reason, or that the app did not survive, is repeated a few times. Signed trust updates and revocation lists have their own thread, in the order they came, so a running
- * download does not hold them up; a recipe starts only after the ones that came before it. Frames for the hub
- * ({@code recipeStatus}, {@code benchmark}) wait in an outbox while the link is down (e.g. during the reload) and go
- * out after the next {@code welcome}.
+ * or on a tap; a try that failed for a passing reason, or that the app did not survive, is repeated a few times.
+ * Signed trust updates and revocation lists have their own thread, in the order they came, so a running download does
+ * not hold them up; a recipe starts only after the ones that came before it. The hub sends them, then its recipes,
+ * after every welcome: until those recipes are in, nothing starts by itself. Frames for the hub ({@code recipeStatus},
+ * {@code benchmark}) wait in an outbox while the link is down (e.g. during the reload) and go out after the next
+ * {@code welcome}.
  */
 public final class RecipeManager implements HubLink.Extension {
     /** Seconds after a welcome without a recipes push before the node asks {@code GET /v1/recipes/match} itself. */
@@ -74,6 +76,7 @@ public final class RecipeManager implements HubLink.Extension {
 
     // guarded by this
     private final List<Entry> entries = new ArrayList<>();
+    private List<Entry> arrived = List.of(); // the entries whose turn has come on the lists thread
     private final List<String> invalid = new ArrayList<>();
     private Map<String, List<String>> provision = Map.of(); // "recipeId@version" → provision request ids
     private final Set<String> queued = new LinkedHashSet<>();
@@ -81,7 +84,7 @@ public final class RecipeManager implements HubLink.Extension {
     private HubLink link;
     private String applying, step, lastError, waiting; // waiting: why what is due does not start
     private ScheduledFuture<?> timer;
-    private long pushes, welcomes;
+    private long pushes, welcomes, listed; // listed: the welcome that arrived came after
 
     public RecipeManager(RecipeStore store, Supplier<RecipeApplier.Env> env, BooleanSupplier autoApply, ScheduledExecutorService worker,
                          LongSupplier clock) {
@@ -124,7 +127,6 @@ public final class RecipeManager implements HubLink.Extension {
             w = ++welcomes;
         }
         flush();
-        try { lists.execute(this::applyDue); } catch (RejectedExecutionException ignored) {} // what waited for the hub
         RevocationHandler rh = revocationHandler;
         if (rh != null) try { rh.welcomed(l); } catch (RuntimeException ignored) {}
         if (fetcher != null) try {
@@ -188,7 +190,9 @@ public final class RecipeManager implements HubLink.Extension {
         if (f == null) return;
         try {
             lists.execute(() -> {
-                try { offer(f.fetch()); }
+                long w;
+                synchronized (this) { w = welcomes; }
+                try { offer(f.fetch(), w); }
                 catch (Exception e) { synchronized (this) { lastError = "fetching recipes: " + e.getMessage(); } }
             });
         } catch (RejectedExecutionException ignored) {}
@@ -196,6 +200,12 @@ public final class RecipeManager implements HubLink.Extension {
 
     /** Takes a recipes frame or {@code /v1/recipes/match} answer, re-matches locally and auto-applies what is due. */
     public void offer(String text) {
+        long w;
+        synchronized (this) { w = welcomes; }
+        offer(text, w);
+    }
+
+    private void offer(String text, long welcome) {
         List<Object> docs;
         Map<String, List<String>> provision = new java.util.LinkedHashMap<>(); // "recipeId@version" -> provision request ids
         try {
@@ -235,10 +245,18 @@ public final class RecipeManager implements HubLink.Extension {
             entries.addAll(fresh);
             invalid.clear();
             invalid.addAll(bad);
-            this.provision = provision;
             lastError = null;
         }
-        try { lists.execute(this::applyDue); } catch (RejectedExecutionException ignored) {}
+        try {
+            lists.execute(() -> { // what still runs there before a trust frame must not see the recipes after it
+                synchronized (this) {
+                    arrived = fresh;
+                    this.provision = provision;
+                    listed = welcome;
+                }
+                applyDue();
+            });
+        } catch (RejectedExecutionException ignored) {}
     }
 
     /**
@@ -246,13 +264,19 @@ public final class RecipeManager implements HubLink.Extension {
      * {@code autoApplyRecipes} on, once per version, and the add-on recipes of provision requests. Those are applied
      * only for requests the owner opted in to ON THIS DEVICE (the store's consent, never the hub's word alone), without
      * autoApplyRecipes, once per request and version. Outcomes: "provision:<request>:<recipeId>". Runs again after
-     * every push, welcome, recipe and retry wait.
+     * every push, recipe and retry wait; between a welcome and its recipes it does nothing, as the lists of that
+     * welcome may still be on their way.
      */
     private void applyDue() {
         boolean auto = autoApply.getAsBoolean();
         List<Entry> all;
         Map<String, List<String>> reqs;
-        synchronized (this) { all = new ArrayList<>(entries); reqs = provision; waiting = null; }
+        synchronized (this) {
+            if (listed != welcomes) return;
+            all = arrived;
+            reqs = provision;
+            waiting = null;
+        }
         long next = NEVER;
         for (Entry x : all) {
             if (x.mismatch != null) continue;
@@ -282,7 +306,7 @@ public final class RecipeManager implements HubLink.Extension {
         long at = dueAt(o, r, auto, now);
         if (at > now) return at;
         RecipeApplier.Env e = env.get();
-        String blocked = e == null || r.models.isEmpty() ? null : e.downloadBlocked();
+        String blocked = e == null ? null : e.startBlocked(!r.models.isEmpty());
         if (blocked != null) {
             synchronized (this) { waiting = blocked; }
             return now + RECHECK_MS;
@@ -446,7 +470,7 @@ public final class RecipeManager implements HubLink.Extension {
                 if (o != null) b.append("    last: ").append(o.status).append(" (v").append(o.version).append(')')
                         .append(o.notes.isEmpty() ? "" : ": " + o.notes).append('\n');
                 else b.append("    not applied yet").append(autoApply.getAsBoolean() ? "" : " (tap Apply)").append('\n');
-                if (waiting != null && !r.models.isEmpty() && dueAt(o, r, autoApply.getAsBoolean(), clock.getAsLong()) <= clock.getAsLong())
+                if (waiting != null && dueAt(o, r, autoApply.getAsBoolean(), clock.getAsLong()) <= clock.getAsLong())
                     b.append("    waiting: ").append(waiting).append(" (Apply starts it now)\n");
             }
         }

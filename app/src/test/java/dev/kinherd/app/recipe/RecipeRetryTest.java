@@ -121,12 +121,25 @@ public class RecipeRetryTest {
         assertTrue(manager.describe(), manager.describe().contains("waiting: the network is metered"));
         env.noDownload = null;
         manager.welcomed(null); // the link came back, on Wi-Fi
-        RecipeApplyTest.drain(worker);
-        assertEquals(1, env.installs());
+        assertEquals(1, pushAfter(0));
         env.noDownload = "the network is metered";
         assertTrue(manager.apply("tv"));
         RecipeApplyTest.drain(worker);
         assertEquals(2, env.installs());
+    }
+
+    /** Offline, the node cannot know what was revoked meanwhile; that holds for a recipe without packages too. */
+    @Test public void nothingStartsByItselfWithoutTheHub() throws Exception {
+        frame = "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{\"schema\":1,\"id\":\"tv\",\"version\":2,\"title\":\"TV\","
+                + "\"match\":{\"soc\":\"MT9638\"},\"node\":{\"adapter\":\"android\",\"config\":{\"memoryBudgetMB\":800}}}") + "]}";
+        env.noDownload = "the network is metered"; // nothing to download: does not matter
+        env.offline = "no connection to the hub";
+        pushAfter(0);
+        assertTrue(env.calls.toString(), env.calls.isEmpty());
+        assertTrue(manager.describe(), manager.describe().contains("waiting: no connection to the hub"));
+        env.offline = null;
+        pushAfter(0);
+        assertEquals(java.util.List.of("config 1", "reload"), env.calls);
     }
 
     @Test public void servingTurnedOffDuringTheReloadIsTriedAgain() throws Exception {

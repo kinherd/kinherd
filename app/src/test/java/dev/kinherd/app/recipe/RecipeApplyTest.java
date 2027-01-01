@@ -71,8 +71,8 @@ public class RecipeApplyTest {
             return new RecipeApplier.Bench("1", "litert-gpu", List.of(), inv, run, tot, st);
         }
         @Override public String benchmarkBlocked() { return blocked; }
-        volatile String noDownload; // downloadBlocked()
-        @Override public String downloadBlocked() { return noDownload; }
+        volatile String noDownload, offline; // startBlocked()
+        @Override public String startBlocked(boolean downloads) { return offline != null ? offline : downloads ? noDownload : null; }
         long installs() { return calls.stream().filter(c -> c.equals("install effnet 1")).count(); }
         Runnable onSend = () -> {};
         @Override public void send(String frame) { sent.add(frame); onSend.run(); }
@@ -379,6 +379,63 @@ public class RecipeApplyTest {
         assertEquals(RecipeApplier.APPLIED, store.outcome("tv").status);
         lists.shutdownNow();
         worker.shutdownNow();
+    }
+
+    /** After every welcome the hub sends trust, lists, recipes: a retry that is due waits for all three. */
+    @Test(timeout = 20_000) public void aRetryThatIsDueWaitsForTheListsOfANewWelcome() throws Exception {
+        for (boolean byKey : new boolean[]{true, false}) {
+            FakeEnv env = new FakeEnv();
+            long[] now = {1_000_000_000};
+            ScheduledExecutorService lists = Executors.newSingleThreadScheduledExecutor(), worker = Executors.newSingleThreadScheduledExecutor();
+            RecipeStore store = new RecipeStore(null);
+            AtomicReference<String> revoked = new AtomicReference<>();
+            RecipeManager m = new RecipeManager(store, () -> env, () -> true, lists, worker, () -> now[0]);
+            m.setRevokedCheck(r -> revoked.get());
+            m.setTrustHandler(t -> { if (byKey) env.trusting = false; });
+            m.setRevocationHandler(t -> { if (!byKey) revoked.set(RecipeStore.REVOKED_BY_LIST + 4); });
+            String recipes = "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{" + BODY + "}") + "]}";
+            env.installError = new java.io.IOException("connection reset");
+            m.welcomed(null);
+            m.message(null, "recipes", recipes);
+            settle(lists, worker);
+            assertEquals(1, env.installs());
+            env.installError = null;
+            env.calls.clear();
+            now[0] += 3600_000;
+            m.welcomed(null);
+            m.trustChanged(); // whatever else looks for due recipes now
+            settle(lists, worker);
+            assertEquals(List.of(), env.calls);
+            m.message(null, "trust", "{}");
+            m.message(null, "revocations", "{}");
+            m.message(null, "recipes", recipes);
+            settle(lists, worker);
+            assertEquals(List.of(), env.calls); // no install, no tweaks, no config
+            lists.shutdownNow();
+            worker.shutdownNow();
+        }
+    }
+
+    /** The lists thread is behind: what it still has to do before a trust frame does not see the recipes after it. */
+    @Test(timeout = 20_000) public void recipesAreNotSeenBeforeTheTrustFrameAheadOfThem() throws Exception {
+        FakeEnv env = new FakeEnv();
+        ScheduledExecutorService lists = Executors.newSingleThreadScheduledExecutor(), worker = Executors.newSingleThreadScheduledExecutor();
+        RecipeManager m = new RecipeManager(new RecipeStore(null), () -> env, () -> true, lists, worker, System::currentTimeMillis);
+        CountDownLatch busy = new CountDownLatch(1);
+        m.setTrustHandler(t -> { try { drain(worker); } catch (Exception e) { throw new IllegalStateException(e); } env.trusting = false; });
+        lists.execute(() -> await(busy));
+        m.trustChanged();
+        m.message(null, "trust", "{}");
+        m.message(null, "recipes", "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{" + BODY + "}") + "]}");
+        busy.countDown();
+        settle(lists, worker);
+        assertEquals(List.of(), env.calls);
+        lists.shutdownNow();
+        worker.shutdownNow();
+    }
+
+    private static void settle(ScheduledExecutorService lists, ScheduledExecutorService worker) throws Exception {
+        for (int i = 0; i < 2; i++) { drain(lists); drain(worker); }
     }
 
     /** What changes after the last check before the tweaks is seen when the outcome is recorded. */

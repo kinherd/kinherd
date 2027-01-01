@@ -67,8 +67,8 @@ public final class RecipeApplier {
          * or null. A recipe applied while paused is applied without its benchmark, so no model is loaded for it.
          */
         default String benchmarkBlocked() { return null; }
-        /** Why a recipe that starts by itself should not download packages now (no hub, a metered network), or null. */
-        default String downloadBlocked() { return null; }
+        /** Why a recipe should not start by itself now (no hub; with {@code downloads} also a metered network), or null. */
+        default String startBlocked(boolean downloads) { return null; }
         /** Sends a frame to the hub now or as soon as the link is back. */
         void send(String frame);
         /** Progress for the status screen. */

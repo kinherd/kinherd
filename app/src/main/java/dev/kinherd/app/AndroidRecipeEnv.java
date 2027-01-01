@@ -131,10 +131,10 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
         catch (InterruptedException e) { Thread.currentThread().interrupt(); return "interrupted"; }
     }
 
-    @Override public String downloadBlocked() {
+    @Override public String startBlocked(boolean downloads) {
         GatewayCore c = CoreHolder.current();
         if (c == null || c.hubLink == null || c.hubLink.status().state != HubLink.State.CONNECTED) return "no connection to the hub";
-        return app.getSystemService(ConnectivityManager.class).isActiveNetworkMetered() ? "the network is metered" : null;
+        return downloads && app.getSystemService(ConnectivityManager.class).isActiveNetworkMetered() ? "the network is metered" : null;
     }
 
     /** A 640×480 colour gradient with a moving bar, so successive runs do not see identical pixels. */

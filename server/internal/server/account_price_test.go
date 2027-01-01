@@ -290,6 +290,7 @@ func TestAccountPriceAndSwitchAreApart(t *testing.T) {
 
 func TestAccountPriceOutsideTheBounds(t *testing.T) {
 	p := newPricePage(t, nil)
+	p.list("alice.tv", "clip-l14-336", 0, store.VisibilityMarket)
 	p.save("60")
 	p.srv.cfg.Market.MaxPrice = 50
 	b := p.show(p.block)
@@ -310,6 +311,26 @@ func TestAccountPriceOutsideTheBounds(t *testing.T) {
 		t.Errorf("12 for a fixed price: %d", res.StatusCode)
 	}
 	lacks(t, "12 for a fixed price", text(body), "Price: this hub fixes a small request of clip-l14-336 at 10 credits (suggested: 10).")
+}
+
+// A number that the hub stored before it had credits is not the owner's price: the page does not show it, and the switch
+// shares the device at the suggested one.
+func TestAccountPriceFromBeforeCredits(t *testing.T) {
+	p := newPricePage(t, nil)
+	p.list("alice.tv", "clip-l14-336", 7514, store.VisibilityPrivate)
+	for _, state := range []string{"Private", "Shared now"} {
+		b := p.show(p.block)
+		lacks(t, state, text(b), state, "Others pay 10 small (up to 64 KB), 40 medium")
+		if v := valueRE.FindStringSubmatch(b); v[1] != "" || strings.Contains(b, "This hub allows") {
+			t.Errorf("%s: the field shows %q: %s", state, v[1], text(b))
+		}
+		if res, body := p.b.form("/account/credits/share", p.tok, url.Values{"node": {"alice.tv"}, "model": {"clip-l14-336"}, "on": {"0", "1"}}); res.StatusCode != http.StatusSeeOther {
+			t.Fatalf("switch: %d %s", res.StatusCode, text(body))
+		}
+	}
+	if l := p.listing(); l.Price != 0 || l.Visibility != store.VisibilityMarket {
+		t.Errorf("stored: %+v", l)
+	}
 }
 
 // A price saved while the device was there stays on the page when it is away.

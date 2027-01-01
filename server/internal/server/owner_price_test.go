@@ -521,6 +521,40 @@ func TestBoundsChangeLater(t *testing.T) {
 	h.want("bounds above the table's cap", h.tell(h.app, ""), "100 100 100")
 }
 
+// A price that the hub stored before it had credits and that no owner could set now gives way to the suggested one when the
+// device goes on the market without a word about its price. One that an owner can set, or that is above the highest, stays.
+func TestPriceFromBeforeCredits(t *testing.T) {
+	h := newPriceHub(t, "10", nil)
+	h.limit("100")
+	for _, c := range []struct {
+		stored credits.Micro
+		price  string
+		list   string
+	}{
+		{7_514, "0", "10 40 100"}, {100, "0", "10 40 100"}, {7_514_000, "0", "10 40 100"},
+		{10 * credits.Unit, "10", "10 40 100"}, {4_500_000, "4.5", "4.5 18 72"}, {credits.Unit, "1", "1 4 16"}, {120 * credits.Unit, "120", "100 100 100"},
+	} {
+		for _, share := range []string{`"visibility":"market"`, `"visibility":"market","enabled":true`} {
+			h.list(h.node, "stub-embed", c.stored, store.VisibilityPrivate)
+			for range 2 { // the second time it is shared already
+				if r := h.put(share); r.status != 200 || !strings.Contains(string(r.body), `"price":`+c.price+`,`) {
+					t.Errorf("%s: %d %s", c.stored, r.status, r.body)
+				}
+			}
+			h.forget()
+			h.want(c.stored.String(), h.tell(h.app, ""), c.list)
+		}
+	}
+	// One that is on the market already, a paused one that goes on again, and one whose owner names the number.
+	h.list(h.node, "stub-embed", 7_514, store.VisibilityMarket)
+	for _, x := range [][2]string{{`"enabled":true`, "0.007514"}, {`"enabled":false`, "0.007514"}, {`"enabled":true,"price":0.007514`, "0.007514"},
+		{`"enabled":false`, "0.007514"}, {`"enabled":true`, "0"}} {
+		if r := h.put(x[0]); r.status != 200 || !strings.Contains(string(r.body), `"price":`+x[1]+`,`) {
+			t.Errorf("%s: %d %s", x[0], r.status, r.body)
+		}
+	}
+}
+
 // A model that leaves the price table is not for sale; when it comes back, its owner's price counts again.
 func TestModelLeavesTheTable(t *testing.T) {
 	h := newPriceHub(t, "10", nil)

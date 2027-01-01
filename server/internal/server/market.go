@@ -378,7 +378,7 @@ func (s *Server) applyListing(p *auth.Principal, in listingInput) (store.Listing
 			}
 		}
 	}
-	was := cur.Price
+	was := cur
 	if in.Price != nil {
 		cur.Price = *in.Price
 	}
@@ -403,7 +403,10 @@ func (s *Server) applyListing(p *auth.Principal, in listingInput) (store.Listing
 		}
 		// A price that stays as it is always passes: the bounds may have changed since, and its owner must still be able to
 		// switch the device off.
-		if p := cur.Price; p != was && p != 0 && p != suggested {
+		if in.Price == nil && !offered(was) && offered(cur) && s.leftover(t, cur) {
+			cur.Price = 0
+		}
+		if p := cur.Price; p != was.Price && p != 0 && p != suggested {
 			if lo, hi := s.priceBounds(t, in.Model); p < lo || p > hi || !p.TwoDigits() {
 				msg := fmt.Sprintf("price: %s to %s credits for a small request of %s, with at most two digits that count, such as 12 or 4.5", lo, hi, in.Model)
 				if lo == hi {

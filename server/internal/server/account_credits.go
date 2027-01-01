@@ -281,7 +281,6 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 	for _, l := range ls {
 		listings[l.Node+"\x00"+l.Model] = l
 	}
-	shared := func(l store.Listing) bool { return l.Enabled && l.Visibility == store.VisibilityMarket }
 	live := map[int64][]string{}
 	online := map[int64]bool{}
 	pausedWhy := map[int64]string{}
@@ -332,7 +331,7 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 			}
 		}
 		for _, l := range ls { // a model shared or given a price earlier can be changed while its device is away
-			if l.Node == k.Name && !have[l.Model] && (shared(l) || l.Price > 0) {
+			if l.Node == k.Name && !have[l.Model] && (offered(l) || l.Price > 0) {
 				have[l.Model] = true
 				ids = append(ids, l.Model)
 			}
@@ -347,9 +346,12 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 			// listed from a recipe or an earlier share but not in the current report, or the device is paused:
 			// shared or not, nobody can use it right now
 			l := listings[k.Name+"\x00"+id]
-			m := creditModel{ID: shareBlock(k.ID, id), Model: id, Shared: shared(l), Serving: d.Online && d.Paused == "" && reported[id]}
+			m := creditModel{ID: shareBlock(k.ID, id), Model: id, Shared: offered(l), Serving: d.Online && d.Paused == "" && reported[id]}
 			if havePrices {
 				l.Model = id
+				if !m.Shared && a.s.leftover(table, l) { // what the switch will do
+					l.Price = 0
+				}
 				a.s.showPrice(&m, table, l)
 			}
 			d.Models = append(d.Models, m)

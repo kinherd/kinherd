@@ -36,6 +36,19 @@ func (s *Server) priceBounds(t credits.PriceTable, model string) (lo, hi credits
 	return min(lo, hi), hi
 }
 
+// offered reports whether l is on the market.
+func offered(l store.Listing) bool { return l.Enabled && l.Visibility == store.VisibilityMarket }
+
+// leftover reports whether the price of l, which is not on offer, gives way to the suggested one when l goes on the market:
+// an owner could not set it now, because it is too low or has more than two digits that count. A hub without credits stored
+// such numbers, and nobody was ever charged them; the lowest allowed price would give the device away. One above the
+// highest price stays, and the highest applies.
+func (s *Server) leftover(t credits.PriceTable, l store.Listing) bool {
+	suggested, priced := t.Price(l.Model, credits.SizeS)
+	lo, _ := s.priceBounds(t, l.Model)
+	return priced && l.Price > 0 && l.Price != suggested && (l.Price < lo || !l.Price.TwoDigits())
+}
+
 // limit is the most the buyer pays for a request of class c on model: what its key or its program allow, or the suggested
 // price, so a program that knows nothing of owners' prices never meets a dearer device.
 func (b buyer) limit(t credits.PriceTable, model string, c credits.SizeClass) credits.Micro {

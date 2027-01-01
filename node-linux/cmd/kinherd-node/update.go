@@ -296,6 +296,7 @@ func cmdUpdate(args []string) error {
 }
 
 // rollback puts the version before the last update back; restart restarts the service (nil: it does not run).
+// What it prints must work with the older binary, which may not have --unblock.
 func rollback(w io.Writer, up *update.Updater, restart func() error) error {
 	in := update.LoadState(up.StateDir).Installed
 	if in == nil {
@@ -304,7 +305,7 @@ func rollback(w io.Writer, up *update.Updater, restart func() error) error {
 	if err := up.Rollback("by hand"); err != nil {
 		return err
 	}
-	fmt.Fprintf(w, "Back to %s; %s is not installed again (`kinherd-node update --unblock` allows it).\n", in.Previous, in.Version)
+	fmt.Fprintf(w, "Back to %s; %s is not installed again by itself. To get it back, run the hub's install.sh; or wait for a newer release.\n", in.Previous, in.Version)
 	if restart != nil {
 		return restart()
 	}

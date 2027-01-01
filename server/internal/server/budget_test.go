@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +20,7 @@ import (
 	"kinherd.dev/hub/server/internal/fakenode"
 	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
+	"kinherd.dev/hub/server/internal/webhook"
 	"kinherd.dev/hub/server/ticket"
 )
 
@@ -274,11 +274,11 @@ func TestWebhookErrorsHideURL(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	u := srv.URL + "/services/T000/B000/secret-token"
 	srv.Close() // connection refused
-	_, err := webhookClient(true).Post(u, "application/json", strings.NewReader("{}"))
+	_, err := webhook.Client(true).Post(u, "application/json", strings.NewReader("{}"))
 	if err == nil || !strings.Contains(err.Error(), "secret-token") {
 		t.Fatalf("expected a url.Error with the URL: %v", err)
 	}
-	if s := errString(err); s == "" || strings.Contains(s, "secret-token") || strings.Contains(s, "/services/") {
+	if s := webhook.ErrString(err); s == "" || strings.Contains(s, "secret-token") || strings.Contains(s, "/services/") {
 		t.Fatalf("logged error leaks the webhook URL: %q", s)
 	}
 	if m := maskURL(u); strings.Contains(m, "secret") || strings.Contains(m, "T000") {
@@ -375,7 +375,7 @@ func TestBudgetAlerts(t *testing.T) {
 		t.Fatalf("audit: %+v", en)
 	}
 	// Alert entries never count as requests.
-	u, _ := e.st.UsageSince(store.Day(time.Now()))
+	u, _ := e.st.UsageOf(store.Day(time.Now()), store.AllOwners)
 	for _, x := range u {
 		if x.Model == "" && x.Key == "bob-app" {
 			t.Fatalf("alert counted as usage: %+v", x)
@@ -412,14 +412,8 @@ func TestWebhookURLValidation(t *testing.T) {
 			t.Errorf("%q refused: %d %s", u, r.status, r.body)
 		}
 	}
-	for a, want := range map[string]bool{"8.8.8.8": true, "2606:4700::1111": true, "::ffff:10.0.0.1": false, "192.168.1.1": false, "0.0.0.0": false,
-		"224.0.0.1": false, "fe80::1": false} {
-		if publicAddr(netip.MustParseAddr(a)) != want {
-			t.Errorf("publicAddr(%s) != %v", a, want)
-		}
-	}
 	// The delivery client refuses private addresses at connect time too (DNS rebinding).
-	c := webhookClient(false)
+	c := webhook.Client(false)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer srv.Close()
 	if _, err := c.Post(srv.URL, "application/json", strings.NewReader("{}")); err == nil {

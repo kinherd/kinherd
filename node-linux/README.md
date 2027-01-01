@@ -245,8 +245,8 @@ quiet period. Recipe installs and the start-up benchmark also wait until the mac
   resumes on the first quiet sample (one every 10 s while paused).
 - **CPU load is measured from `/proc/stat` without steal time**, so in a VM the hypervisor running other VMs does
   not count as load.
-- **`kinherd-node status`** reads `status.json`, which `run` rewrites after every job, on every serve/pause change and
-  otherwise every 15 s.
+- **`kinherd-node status`** reads `status.json`, which `run` rewrites on every serve/pause change, within 2 s after a
+  job (at most once a second) and otherwise every 15 s.
 
 `kinherd-node run --always` ignores the policy (dedicated machines, tests); `--idle-minutes N` overrides it once.
 

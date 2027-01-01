@@ -463,6 +463,41 @@ func TestStatusFileWrites(t *testing.T) {
 	wait(t, "the job in status.json", func() bool { return read().Link.Served == 1 })
 }
 
+// Many quick jobs write status.json a few times, not once each, and the last counters still get into it.
+func TestManyJobsFewStatusWrites(t *testing.T) {
+	const jobs = 200
+	h := newLinkHub(t, false)
+	n := servingNode(t, h)
+	n.Settings.Policy.CheckSeconds = 60
+	fakeModels(t)
+	serve(t, n)
+	c := <-h.conns
+	file := filepath.Join(n.Paths.State, "status.json")
+	read := func() (st Status) {
+		b, _ := os.ReadFile(file)
+		_ = json.Unmarshal(b, &st)
+		return st
+	}
+	wait(t, "connected in status.json", func() bool { return read().Link.State == hub.StateConnected })
+	last, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes, start := 0, time.Now()
+	for i := range jobs {
+		id := fmt.Sprint("j", i)
+		h.send(c, job(id))
+		h.next("result", func(m map[string]any) bool { return m["type"] == "result" && m["id"] == id })
+		if now, err := os.Stat(file); err == nil && !os.SameFile(now, last) { // each write is a new file
+			writes, last = writes+1, now
+		}
+	}
+	if most := 2 + int(time.Since(start)/jobsEvery); writes > most {
+		t.Errorf("%d jobs in %s wrote status.json %d times, want at most %d", jobs, time.Since(start), writes, most)
+	}
+	wait(t, "the last job in status.json", func() bool { return read().Link.Served == jobs })
+}
+
 // A node that serves whether or not somebody uses the machine starts no program to find out.
 func TestNoIdleCheckWithoutRequireIdle(t *testing.T) {
 	bin := t.TempDir()

@@ -46,6 +46,43 @@ func TestUpdateStatus(t *testing.T) {
 	}
 }
 
+// After a rollback and a new install of the same version by hand, status does not call the version that runs blocked.
+func TestUpdateStatusInstalledAgain(t *testing.T) {
+	p := pairedHome(t)
+	up := &update.Updater{StateDir: p.State, Exe: filepath.Join(t.TempDir(), "kinherd-node"), Version: "0.3.8", Log: slog.New(slog.DiscardHandler)}
+	if err := os.WriteFile(up.Exe+".prev", []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st := update.State{Bad: map[string]string{"0.3.6": "did not start"}, Installed: &update.Installed{Version: "0.3.8", Previous: "0.3.7", Healthy: true}}
+	if err := config.WriteJSON(filepath.Join(p.State, "update.json"), st); err != nil {
+		t.Fatal(err)
+	}
+	if err := rollback(&bytes.Buffer{}, up, nil); err != nil {
+		t.Fatal(err)
+	}
+	show := func() string {
+		var b bytes.Buffer
+		printUpdateStatus(&b, p, config.Defaults(), "")
+		return b.String()
+	}
+	older := *up
+	older.Version = "0.3.7"
+	for _, x := range []struct {
+		u    *update.Updater
+		want string
+	}{{&older, "rolled back 0.3.8 to 0.3.7"}, {up, "running 0.3.8\n"}} {
+		if rolled, err := x.u.Started(); rolled || err != nil {
+			t.Fatalf("%s started: %v %v", x.u.Version, rolled, err)
+		}
+		if got := show(); !strings.Contains(got, x.want) {
+			t.Errorf("%s runs:\n%s", x.u.Version, got)
+		}
+	}
+	if bad := update.LoadState(p.State).Blocked(); len(bad) != 1 || bad[0] != "0.3.6" {
+		t.Errorf("blocked: %v", bad)
+	}
+}
+
 // update --rollback puts the kept binary back and restarts the service when it runs.
 func TestUpdateRollback(t *testing.T) {
 	dir := t.TempDir()

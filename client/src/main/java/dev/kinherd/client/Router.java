@@ -63,10 +63,16 @@ final class Router {
 
     private static final class Listing {
         final List<ModelInfo> models;
-        final String error;
+        final IOException error;
         final long at;
 
-        Listing(List<ModelInfo> models, String error, long at) { this.models = models; this.error = error; this.at = at; }
+        Listing(List<ModelInfo> models, IOException error, long at) { this.models = models; this.error = error; this.at = at; }
+
+        /** The line for {@code attempts}: an error answer is "refused", anything else "unreachable". */
+        String why() {
+            boolean answered = error instanceof GatewayException && ((GatewayException) error).status > 0;
+            return (answered ? "refused (" : "unreachable (") + reason(error) + ")";
+        }
     }
 
     private static final class Choice {
@@ -91,12 +97,18 @@ final class Router {
     /** Default {@code callDeadlineMs}: an IPC timeout (30 s), direct, then one full relay wait still fit. */
     static final long DEFAULT_CALL_DEADLINE_MS = 150_000;
 
-    /** One {@link #run} call: its request id (shared by every attempt) and its deadline on {@link #clock}. */
+    /**
+     * One {@link #run} call: its request id (shared by every attempt), its deadline on {@link #clock} and the last
+     * error answer of a gateway.
+     */
     private static final class Call {
         final String requestId;
         final long deadline;
+        GatewayException refusal;
 
         Call(String requestId, long deadline) { this.requestId = requestId; this.deadline = deadline; }
+
+        void failed(IOException e) { if (e instanceof GatewayException) refusal = (GatewayException) e; }
     }
 
     /** The latency statistics behind the direct / relay choice (read-only use: status screens, tests). */
@@ -142,9 +154,9 @@ final class Router {
         } catch (OutcomeUnknownException e) {
             // the request may have run: never send it to another remote path, only the local fallback
             attempts.add("not sent elsewhere: the outcome on " + e.where + " is unknown");
-            return fallback(modelId, bitmap, attempts, pay, e);
+            return fallback(modelId, bitmap, attempts, pay, call, e);
         }
-        return fallback(modelId, bitmap, attempts, pay, null);
+        return fallback(modelId, bitmap, attempts, pay, call, null);
     }
 
     /** IPC, then direct and relay; null when none served it. */
@@ -181,13 +193,14 @@ final class Router {
 
     /** The app's fallback, else the error: {@code unknown} set when a remote run may have happened. */
     private Result fallback(String modelId, Bitmap bitmap, List<String> attempts, PaymentRequiredException[] pay,
-                            OutcomeUnknownException unknown) throws IOException {
+                            Call call, OutcomeUnknownException unknown) throws IOException {
+        // an earlier refusal says nothing about a run whose outcome is unknown: then only that run's own answer counts
+        GatewayException refusal = pay[0] != null ? pay[0] : call.refusal;
+        if (unknown != null) refusal = unknown.getCause() instanceof GatewayException ? (GatewayException) unknown.getCause() : null;
         if (fallback == null) {
             attempts.add("fallback: none set");
             if (unknown == null && pay[0] != null) throw pay[0];   // the hub would run it, but not for this wallet / maxPrice
-            GatewayUnavailableException x = new GatewayUnavailableException(modelId, attempts);
-            if (unknown != null) x.initCause(unknown);
-            throw x;
+            throw new GatewayUnavailableException(modelId, attempts, refusal, unknown != null ? unknown : refusal);
         }
         long t0 = clock.getAsLong();
         try {
@@ -199,8 +212,8 @@ final class Router {
         } catch (Exception e) {
             if (e instanceof IOException) rethrowInterrupt((IOException) e);
             attempts.add("fallback: " + reason(e));
-            GatewayUnavailableException x = new GatewayUnavailableException(modelId, attempts);
-            x.initCause(e);
+            GatewayUnavailableException x = new GatewayUnavailableException(modelId, attempts, refusal, unknown != null ? unknown : e);
+            if (unknown != null) x.addSuppressed(e);
             throw x;
         }
     }
@@ -225,6 +238,7 @@ final class Router {
             chooser.record(modelId, Path.DIRECT, clock.getAsLong() - t0, clock.getAsLong());
             return ok;
         } catch (GatewayException e) {
+            call.failed(e);
             attempts.add("direct " + d.gateway() + ": " + reason(e));
             return null;
         }
@@ -255,6 +269,7 @@ final class Router {
             return accept(modelId, c.transport.run(modelId, bitmap, call.requestId));
         } catch (IOException e) {
             rethrowInterrupt(e);
+            call.failed(e);
             if (e instanceof PaymentRequiredException) pay[0] = (PaymentRequiredException) e;
             attempts.add(c.transport.label() + ": " + reason(e));
             forget(modelId, c.transport);
@@ -275,7 +290,7 @@ final class Router {
                 String why = t.unavailableReason();
                 if (why != null) { tried.add(t); attempts.add(t.label() + ": " + why); continue; }
                 Listing l = listing(t, gen);
-                if (l.error != null) { tried.add(t); attempts.add(t.label() + ": unreachable (" + l.error + ")"); continue; }
+                if (l.error != null) { tried.add(t); call.failed(l.error); attempts.add(t.label() + ": " + l.why()); continue; }
                 ModelInfo m = find(l.models, modelId);
                 if (m == null) { tried.add(t); attempts.add(t.label() + ": model not available"); continue; }
                 if (pass == 0 && !m.isLocal()) continue;
@@ -293,6 +308,7 @@ final class Router {
                     return r;
                 } catch (IOException e) {
                     rethrowInterrupt(e);
+                    call.failed(e);
                     if (e instanceof PaymentRequiredException) pay[0] = (PaymentRequiredException) e;
                     attempts.add(t.label() + ": " + reason(e));
                     listings.remove(t);
@@ -312,12 +328,17 @@ final class Router {
         Map<String, ModelInfo> out = new LinkedHashMap<>();
         List<ModelInfo> forwarded = new ArrayList<>();
         List<String> attempts = new ArrayList<>();
+        GatewayException refusal = null;
         boolean answered = false;
         for (Transport t : transports) {
             String why = t.unavailableReason();
             if (why != null) { attempts.add(t.label() + ": " + why); continue; }
             Listing l = listing(t, gen);
-            if (l.error != null) { attempts.add(t.label() + ": unreachable (" + l.error + ")"); continue; }
+            if (l.error != null) {
+                if (l.error instanceof GatewayException) refusal = (GatewayException) l.error;
+                attempts.add(t.label() + ": " + l.why());
+                continue;
+            }
             answered = true;
             for (ModelInfo m : l.models) {
                 if (m.isLocal()) out.putIfAbsent(m.id, m);
@@ -325,7 +346,7 @@ final class Router {
             }
         }
         for (ModelInfo m : forwarded) out.putIfAbsent(m.id, m);
-        if (!answered && !transports.isEmpty()) throw new GatewayUnavailableException("*", attempts);
+        if (!answered && !transports.isEmpty()) throw new GatewayUnavailableException("*", attempts, refusal, refusal);
         return Collections.unmodifiableList(new ArrayList<>(out.values()));
     }
 
@@ -359,7 +380,7 @@ final class Router {
         try {
             l = new Listing(t.models(), null, now);
         } catch (IOException e) {
-            l = new Listing(null, reason(e), now);
+            l = new Listing(null, e, now);
         }
         if (generation.get() == gen) listings.put(t, l);
         return l;

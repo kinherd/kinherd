@@ -95,12 +95,32 @@ public class OutcomeUnknownTest {
         assertEquals(0, b.runs.get());
     }
 
+    @Test public void anUnknownOutcomeStaysTheCauseWhenTheFallbackFails() throws Exception {
+        Hub a = new Hub("https://hub-a.example"), b = new Hub("https://hub-b.example");
+        a.error = new GatewayException("busy", 429, "queue full");
+        b.error = readTimeout("https://hub-b.example");
+        IllegalStateException broken = new IllegalStateException("no local model");
+        for (Fallback fb : new Fallback[]{null, (id, bmp) -> { throw broken; }}) {
+            try { router(List.of(a, b), null, fb, Router.DEFAULT_CALL_DEADLINE_MS).run("clip", null); fail(); }
+            catch (GatewayUnavailableException e) {
+                assertSame(b.error, e.getCause());
+                assertEquals(null, e.code());       // not "busy": hub b may have run it
+                assertEquals(0, e.status());
+                if (fb != null) assertSame(broken, e.getSuppressed()[0]);
+            }
+        }
+    }
+
     @Test public void duplicateRequestIsNeverRetriedUnderANewId() throws Exception {
         // the same hub under a second URL already has this id: it ran (or runs) there, so nothing else is tried
         Hub a = new Hub("https://hub.example"), b = new Hub("https://192.0.2.10:8443");
         a.error = OutcomeUnknownException.afterSend("https://hub.example", new GatewayException("duplicate_request", 409, "seen"));
         try { router(List.of(a, b), null, null, Router.DEFAULT_CALL_DEADLINE_MS).run("clip", null); fail(); }
-        catch (GatewayUnavailableException e) { assertTrue(e.getCause() instanceof OutcomeUnknownException); }
+        catch (GatewayUnavailableException e) {
+            assertTrue(e.getCause() instanceof OutcomeUnknownException);
+            assertEquals("duplicate_request", e.code());
+            assertEquals(409, e.status());
+        }
         assertEquals(1, a.ids.size());
         assertEquals(0, b.runs.get());
     }

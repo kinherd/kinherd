@@ -15,11 +15,14 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 
@@ -88,6 +91,36 @@ public final class ModelScheduler {
         int mem() { return pkg.manifest.memoryMB; }
     }
 
+    /**
+     * One submitted run. Either the worker takes it, and the image is released after the run, or the task ends before
+     * that (cancelled after the caller's timeout, refused at shutdown): then it leaves the queue and the image is
+     * released at once. {@link #taken} decides between the two, so the image is never released twice or during a run.
+     */
+    private final class Task extends FutureTask<Outcome> {
+        private final Slot slot;
+        private final Bitmap image;
+        private final AtomicBoolean taken = new AtomicBoolean(), released = new AtomicBoolean();
+
+        Task(Slot slot, Bitmap image, Callable<Outcome> run) { super(run); this.slot = slot; this.image = image; }
+
+        @Override public void run() {
+            if (!taken.compareAndSet(false, true)) return;
+            try { super.run(); } finally { releaseImage(); } // here when a cancel came between the two lines
+        }
+
+        @Override protected void done() {
+            if (!taken.compareAndSet(false, true)) return;
+            slot.worker.remove(this);
+            releaseImage();
+        }
+
+        // released before the caller gets the answer
+        @Override protected void set(Outcome o) { releaseImage(); super.set(o); }
+        @Override protected void setException(Throwable t) { releaseImage(); super.setException(t); }
+
+        void releaseImage() { if (released.compareAndSet(false, true)) release.accept(image); }
+    }
+
     /** How many recent run times each model keeps for {@link #runStats}. */
     public static final int RECENT_RUNS = 64;
 
@@ -118,7 +151,8 @@ public final class ModelScheduler {
 
     /**
      * Queues one inference. The returned future fails with {@link SchedulerException} (load / budget problems) or the
-     * runner's exception. {@code image} is handed to {@code release} when done, including when this method throws.
+     * runner's exception. {@code image} is handed to {@code release} when done, including when this method throws, when
+     * the future is cancelled while it waits and when the scheduler shuts down.
      */
     public Future<Outcome> submit(String id, Bitmap image) throws SchedulerException { return submit(id, image, new Timings()); }
 
@@ -126,18 +160,20 @@ public final class ModelScheduler {
     public Future<Outcome> submit(String id, Bitmap image, Timings t) throws SchedulerException {
         Slot s = slots.get(id);
         if (s == null) { release.accept(image); throw new SchedulerException(SchedulerException.Reason.UNKNOWN_MODEL, "unknown model: " + id); }
-        if (shutdown) { release.accept(image); throw new SchedulerException(SchedulerException.Reason.SHUTDOWN, "gateway is stopping"); }
+        if (shutdown) { release.accept(image); throw stopping(); }
         long t0 = clock.nowMs(), q0 = Timings.now();
+        Task task = new Task(s, image, () -> runOn(s, image, t0, q0, t));
         try {
-            return s.worker.submit(() -> {
-                try { return runOn(s, image, t0, q0, t); } finally { release.accept(image); }
-            });
+            s.worker.execute(task);
+            return task;
         } catch (RejectedExecutionException e) {
-            release.accept(image);
-            if (shutdown) throw new SchedulerException(SchedulerException.Reason.SHUTDOWN, "gateway is stopping");
+            task.releaseImage();
+            if (shutdown) throw stopping();
             throw new SchedulerException(SchedulerException.Reason.QUEUE_FULL, "model " + id + " is busy (queue of " + opts.queueSize + " full), retry shortly");
         }
     }
+
+    private static SchedulerException stopping() { return new SchedulerException(SchedulerException.Reason.SHUTDOWN, "gateway is stopping"); }
 
     private Outcome runOn(Slot s, Bitmap image, long t0, long q0, Timings t) throws Exception {
         s.lock.lock();
@@ -276,10 +312,11 @@ public final class ModelScheduler {
         return null;
     }
 
-    /** Stops accepting work, waits briefly for running inferences and unloads everything. */
+    /** Stops accepting work, refuses what waits, waits briefly for running inferences and unloads everything. */
     public void shutdown() {
         shutdown = true;
-        for (Slot s : slots.values()) s.worker.shutdownNow();
+        for (Slot s : slots.values())
+            for (Runnable waiting : s.worker.shutdownNow()) ((Task) waiting).setException(stopping());
         for (Slot s : slots.values()) {
             try { s.worker.awaitTermination(5, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             s.lock.lock();

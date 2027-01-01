@@ -791,4 +791,61 @@ public class HubLinkTest {
         assertFalse(link.status().pending);
         assertEquals("connected to home-hub", link.status().headline());
     }
+
+    // ---- a new hello (a fresh device probe) ----
+
+    @Test public void aNewHelloWaitsForTheRunningJobsAndTheirResults() throws Exception {
+        List<Runnable> jobs = new ArrayList<>();
+        link = link(jobs::add, 4);
+        FakeSocket s = connected();
+        s.hub(run("a", "clip", "1"));
+        s.hub(run("b", "clip", "2"));
+        link.rehelloWhenIdle();
+        link.rehelloWhenIdle();                             // asked twice: still one
+        assertNull(s.closedWith);
+        jobs.get(0).run();
+        assertNull(s.closedWith);
+        jobs.get(1).run();
+        assertEquals(2, s.ofType("result").size());         // both were sent before the close
+        assertEquals(Integer.valueOf(1000), s.closedWith);
+        assertEquals(2, sockets.size());
+        sockets.get(1).open();
+        assertEquals(1, sockets.get(1).ofType("hello").size());
+        timer.advance(HubLink.REHELLO_MAX_MS);
+        assertEquals("the time limit is gone with the wait", 0, sockets.stream().skip(1).filter(x -> Integer.valueOf(1000).equals(x.closedWith)).count());
+    }
+
+    @Test public void aNewHelloWaitsTenMinutesAtMostAndNotAtAllWhenIdle() throws Exception {
+        link = link(r -> {}, 4);                            // a job that never ends
+        FakeSocket s = connected();
+        s.hub(run("a", "clip", "1"));
+        link.rehelloWhenIdle();
+        timer.advance(HubLink.REHELLO_MAX_MS - 1);
+        assertNull(s.closedWith);
+        timer.advance(1);
+        assertEquals(Integer.valueOf(1000), s.closedWith);
+
+        link.stop();
+        link = link(Runnable::run, 4);
+        FakeSocket idle = connected();
+        link.rehelloWhenIdle();
+        assertEquals(Integer.valueOf(1000), idle.closedWith);
+    }
+
+    @Test public void aReconnectMeanwhileIsTheNewHello() throws Exception {
+        List<Runnable> jobs = new ArrayList<>();
+        link = link(jobs::add, 4);
+        FakeSocket s = connected();
+        s.hub(run("a", "clip", "1"));
+        link.rehelloWhenIdle();
+        s.events.closed(s, 1006, "");
+        timer.advance(1_000);
+        FakeSocket next = sockets.get(1);
+        next.open();
+        next.hub("{\"type\":\"welcome\",\"hub\":\"home-hub\",\"heartbeatSec\":30}");
+        jobs.get(0).run();
+        timer.advance(HubLink.REHELLO_MAX_MS);
+        assertNull(next.closedWith);
+        assertEquals(2, sockets.size());
+    }
 }

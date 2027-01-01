@@ -38,6 +38,12 @@ final class GatewayServer extends NanoHTTPD {
      */
     @Override protected boolean useGzipWhenAccepted(Response r) { return false; }
 
+    /** Headers and body are separate writes: the second does not wait for the client's acknowledgement of the first. */
+    @Override protected ClientHandler createClientHandler(java.net.Socket s, java.io.InputStream in) {
+        try { s.setTcpNoDelay(true); } catch (java.net.SocketException ignored) {} // slower, not broken
+        return super.createClientHandler(s, in);
+    }
+
     @Override public Response serve(IHTTPSession s) {
         ApiResponse r;
         CountingInput body = new CountingInput(s.getInputStream());

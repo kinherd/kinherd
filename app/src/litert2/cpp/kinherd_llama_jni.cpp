@@ -106,6 +106,10 @@ JNIEXPORT jlong JNICALL Java_dev_kinherd_app_llm_LlamaEngine_nativeLoad(JNIEnv *
     cfg.n_gpu_layers = gpu_layers;
     if (lora_path) { cfg.lora_path = str(env, lora_path); cfg.lora_scale = lora_scale; }
     if (mtp_path) { cfg.mtp_path = str(env, mtp_path); cfg.mtp_n_max = mtp_draft; }
+    jclass thread_cls = env->FindClass("java/lang/Thread");
+    jobject thread = env->CallStaticObjectMethod(thread_cls, env->GetStaticMethodID(thread_cls, "currentThread", "()Ljava/lang/Thread;"));
+    jmethodID interrupted = env->GetMethodID(thread_cls, "isInterrupted", "()Z");
+    cfg.stop = [=]() { return env->CallBooleanMethod(thread, interrupted) == JNI_TRUE; }; // an interrupt ends the load
     try {
         return reinterpret_cast<jlong>(kinherd::ChatEngine::load(str(env, path), cfg).release());
     } catch (const kinherd::EngineError & e) {
@@ -117,7 +121,12 @@ JNIEXPORT jlong JNICALL Java_dev_kinherd_app_llm_LlamaEngine_nativeLoad(JNIEnv *
 }
 
 JNIEXPORT jstring JNICALL Java_dev_kinherd_app_llm_LlamaEngine_nativeInfo(JNIEnv * env, jclass, jlong h) {
-    return jstr(env, engine(h)->info());
+    try {
+        return jstr(env, engine(h)->info());
+    } catch (const std::exception & e) {
+        throw_llama(env, 500, "internal", e.what());
+    }
+    return nullptr;
 }
 
 JNIEXPORT jstring JNICALL Java_dev_kinherd_app_llm_LlamaEngine_nativeComplete(JNIEnv * env, jclass, jlong h,

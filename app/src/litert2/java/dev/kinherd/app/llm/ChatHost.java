@@ -157,12 +157,16 @@ public final class ChatHost implements ChatModels {
             long t0 = System.currentTimeMillis();
             try {
                 Engine e = opener.open(s.pkg, s.cfg);
-                if (closed) { e.close(); return; }
-                s.ticketKey = ChatRequest.newTicketKey();
-                s.engine = e;
-                s.state = "loaded";
-                log.line("chat model " + s.pkg.id() + " loaded in " + (System.currentTimeMillis() - t0) + " ms (llama.cpp, ctx " + s.cfg.contextSize + threadsNote(e) + mtpNote(e) + ")");
+                String notes = threadsNote(e) + mtpNote(e); // before the first request: one may tune the threads again
+                synchronized (s) {
+                    if (closed || "revoked".equals(s.state)) { e.close(); return; }
+                    s.ticketKey = ChatRequest.newTicketKey();
+                    s.engine = e;
+                    s.state = "loaded";
+                }
+                log.line("chat model " + s.pkg.id() + " loaded in " + (System.currentTimeMillis() - t0) + " ms (llama.cpp, ctx " + s.cfg.contextSize + notes + ")");
             } catch (LlamaException | RuntimeException e) {
+                if (closed) return; // close() stopped the load
                 s.state = "failed";
                 s.error = e.getMessage();
                 log.line("chat model " + s.pkg.id() + " failed to load: " + e.getMessage());
@@ -217,8 +221,10 @@ public final class ChatHost implements ChatModels {
 
     /** Unloads a model the revocation list names; it stays refused until the node restarts with a list that does not. */
     private void revoke(Slot s) {
-        if ("revoked".equals(s.state)) return;
-        s.state = "revoked";
+        synchronized (s) {
+            if ("revoked".equals(s.state)) return;
+            s.state = "revoked";
+        }
         s.error = "revoked by the hub's revocation list";
         log.line("chat model " + s.pkg.id() + " revoked: unloading");
         loader.execute(() -> { // after the running request, if any
@@ -297,13 +303,13 @@ public final class ChatHost implements ChatModels {
             if (!got) return error(429, "busy", "the chat engine is busy, retry shortly", 1);
         }
         if (!got) return error(503, "busy", "the chat engine is answering another request", 1);
-        Engine e = s.engine;
+        Engine e = s.engine; // null: closed or revoked while this job waited
+        if (closed || e == null || "revoked".equals(s.state)) { engineLock.release(); return error(503, "unavailable", "chat engine closed", 0); }
         if (job != null && !job.running(e::cancel)) { engineLock.release(); return cancelled(); }
         boolean[] timedOut = {false};
         ScheduledFuture<?> dog = watchdog.schedule(() -> { timedOut[0] = true; e.cancel(); }, opts.timeoutSeconds, TimeUnit.SECONDS);
         Job.Sink sink = job == null ? null : job.sink();
         try {
-            if (closed || e != s.engine || "revoked".equals(s.state)) return error(503, "unavailable", "chat engine closed", 0);
             // KV cache scope: the owner's endpoint; a sealed hub job with its cache ticket (a new one when it brings
             // none that fits), which only the caller can read and send back; any other hub job none (public prefix only)
             String ticket = null, scope;
@@ -331,12 +337,17 @@ public final class ChatHost implements ChatModels {
         }
     }
 
+    /** How long {@link #close} waits for a load in progress; below the time the next core waits for this one. */
+    private static final long LOAD_STOP_S = 45;
+
+    /** Stops the loads and the running answer and returns when both have ended, so the next host never loads beside this one. */
     @Override public void close() {
         closed = true;
         LocalChatEndpoint ep = endpoint;
         if (ep != null) ep.stop();
         loader.shutdownNow();
         for (Slot s : slots.values()) { Engine e = s.engine; if (e != null) e.cancel(); }
+        try { loader.awaitTermination(LOAD_STOP_S, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         engineLock.acquireUninterruptibly(); // the running request returns before its engine goes away
         try {
             for (Slot s : slots.values()) { Engine e = s.engine; s.engine = null; if (e != null) e.close(); }

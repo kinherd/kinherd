@@ -94,7 +94,10 @@ public class ChatHostTest {
         return host;
     }
 
-    @After public void tearDown() { if (host != null) host.close(); pool.shutdownNow(); }
+    @After public void tearDown() throws Exception {
+        try { if (host != null) pool.submit(host::close).get(20, TimeUnit.SECONDS); } // a lost engine lock fails the test instead of hanging it
+        finally { pool.shutdownNow(); }
+    }
 
     @Test public void answersWithUsageAndTheMappedBody() throws Exception {
         host(2, 60, (p, c) -> engine);
@@ -286,6 +289,82 @@ public class ChatHostTest {
         assertEquals("stays refused until a restart", 503, host.run("gemma-4-e4b-it", HI).status);
         assertEquals(1, engine.requests.size());
         assertEquals("gemma-4-e4b-it 1", checked.get(0));
+    }
+
+    static ModelPackage pkg(String id) throws Exception { return pkg(ChatPackageTest.chat().put("id", id)); }
+
+    /** A hub job waits behind another one when the list names its model: it is refused, and the engine lock is free after it. */
+    @Test public void aJobWaitingWhenItsModelIsRevokedLeavesTheEngineToTheOthers() throws Exception {
+        boolean[] listed = {false};
+        FakeEngine other = new FakeEngine();
+        host = new ChatHost(List.of(pkg("m"), pkg("other")), new ChatModels.Options(1, 18089, new File("/nope"), 60,
+                (id, v) -> listed[0] && id.equals("m")), log::add, (p, c) -> p.id().equals("m") ? engine : other);
+        host.load();
+        host.awaitLoaded(5000);
+        engine.gate = new CountDownLatch(1);
+        Future<ChatModels.Result> first = pool.submit(() -> host.run("m", HI, new ChatModels.Job(null)));
+        assertTrue(engine.started.await(5, TimeUnit.SECONDS));
+        Future<ChatModels.Result> waiting = pool.submit(() -> host.run("m", HI, new ChatModels.Job(null)));
+        while (host.waiting() < 1) Thread.sleep(5);
+        listed[0] = true;
+        assertEquals(503, host.run("m", HI, false, null).status); // queues the unload
+        Thread.sleep(500); // the waiting job asks for the lock in slices, so the unload is now ahead of it
+        engine.gate.countDown();
+        assertEquals(200, first.get(5, TimeUnit.SECONDS).status);
+        assertEquals(503, waiting.get(5, TimeUnit.SECONDS).status);
+        assertEquals(200, host.run("other", HI, false, null).status);
+        pool.submit(host::close).get(5, TimeUnit.SECONDS);
+        assertTrue(other.closed);
+    }
+
+    /** Settings changed twice while a model loads, by a load that does not look at the interrupt: still one at a time. */
+    @Test public void closeWaitsForALoadInProgress() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger loading = new java.util.concurrent.atomic.AtomicInteger(), most = new java.util.concurrent.atomic.AtomicInteger();
+        for (int i = 0; i < 3; i++) {
+            FakeEngine e = new FakeEngine();
+            CountDownLatch began = new CountDownLatch(1);
+            host = new ChatHost(List.of(pkg("m")), new ChatModels.Options(1, 18089, new File("/nope"), 60), log::add, (p, c) -> {
+                most.accumulateAndGet(loading.incrementAndGet(), Math::max);
+                began.countDown();
+                long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(300);
+                while (System.nanoTime() < end) try { Thread.sleep(10); } catch (InterruptedException x) { /* goes on */ }
+                loading.decrementAndGet();
+                return e;
+            });
+            host.load();
+            assertTrue(began.await(5, TimeUnit.SECONDS));
+            host.close();
+            assertTrue("an engine that came too late is closed", e.closed);
+        }
+        assertEquals(1, most.get());
+        assertTrue(log.toString(), log.isEmpty()); // neither loaded nor failed
+    }
+
+    @Test public void aModelRevokedWhileItLoadsStaysRevoked() throws Exception {
+        CountDownLatch began = new CountDownLatch(1), go = new CountDownLatch(1);
+        host = new ChatHost(List.of(pkg("m")), new ChatModels.Options(1, 18089, new File("/nope"), 60, (id, v) -> true), log::add, (p, c) -> {
+            began.countDown();
+            try { go.await(); } catch (InterruptedException x) { throw new IllegalStateException(x); }
+            return engine;
+        });
+        host.load();
+        assertTrue(began.await(5, TimeUnit.SECONDS));
+        assertEquals(503, host.run("m", HI).status);
+        go.countDown();
+        for (int i = 0; i < 1000 && !engine.closed; i++) Thread.sleep(5);
+        assertTrue(engine.closed);
+        assertEquals("revoked", host.status().get(0).state);
+    }
+
+    /** The engine's facts are read for the log before a request can reach it (one may change them while it runs). */
+    @Test public void theLoadLineIsReadBeforeTheModelServes() throws Exception {
+        List<String> states = Collections.synchronizedList(new ArrayList<>());
+        host(1, 60, (p, c) -> new FakeEngine() {
+            @Override public String info() { states.add(host.status().get(0).state); return null; }
+        });
+        for (int i = 0; i < 1000 && log.isEmpty(); i++) Thread.sleep(5);
+        assertTrue(log.get(0), log.get(0).startsWith("chat model gemma-4-e4b-it loaded in "));
+        assertEquals(java.util.Arrays.asList("loading", "loading"), states);
     }
 
     @Test public void aTooLongAnswerIsCancelledWith504() throws Exception {

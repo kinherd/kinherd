@@ -44,6 +44,7 @@ struct EngineConfig {
     bool tune = false;         // without cpu_mask: time a few thread / CPU choices at load and keep the fastest
     std::string mtp_path;      // MTP drafter GGUF for this model (already checked against its pin); empty: no drafting
     int mtp_n_max = 3;         // tokens the drafter proposes per step, 1..8
+    std::function<bool()> stop; // asked on the loading thread while load() runs: true gives the load up; empty: never
 };
 
 /** Parses a CPU mask ("4-7", "6,7", "0-1,4-7": CPUs 0..63, ascending) into its CPUs. Throws EngineError. */
@@ -56,7 +57,8 @@ class ChatEngine {
   public:
     /**
      * Loads a GGUF and, with cfg.lora_path, a LoRA adapter for it (both already checked against their pinned SHA-256
-     * by the caller). An adapter for another architecture or shape, or an aLoRA, is refused. Throws EngineError.
+     * by the caller). An adapter for another architecture or shape, or an aLoRA, is refused. Throws EngineError
+     * (status 499 when cfg.stop ended it).
      */
     static std::unique_ptr<ChatEngine> load(const std::string & path, const EngineConfig & cfg);
     ~ChatEngine();
@@ -98,7 +100,8 @@ class ChatEngine {
     size_t prefill(const std::vector<int32_t> & tokens, size_t max_keep);
     /** Cuts the KV cache back to its first n tokens. */
     void keep_only(size_t n);
-    void tune();
+    /** Times the thread choices; when stop says so it ends early, on the configured threads, and runs again next time. */
+    void tune(const std::function<bool()> & stop);
     /** Loads the MTP drafter of cfg_.mtp_path; on any failure the engine runs without it (mtp_ says why). */
     void init_mtp();
     /** Empties the KV cache (and the drafter's). */

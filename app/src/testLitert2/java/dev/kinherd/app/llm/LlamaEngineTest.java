@@ -86,6 +86,17 @@ public class LlamaEngineTest {
         assertTrue(m.loaded.isEmpty());
     }
 
+    @Test public void anInterruptStopsTheLoadBeforeLlamaCppReadsTheFile() throws Exception {
+        File f = gguf("GGUF test");
+        String pin = sha(f);
+        FakeNative n = new FakeNative();
+        Thread.currentThread().interrupt();
+        try { LlamaEngine.open(f, pin, LlamaEngine.Config.defaults(), n, plainFiles()); fail("loaded"); }
+        catch (LlamaException e) { assertTrue(e.getMessage(), e.getMessage().contains("stopped")); }
+        finally { Thread.interrupted(); }
+        assertTrue(n.loaded.isEmpty());
+    }
+
     @Test public void theCpuMaskReachesTheEngineAndIsChecked() throws Exception {
         File f = gguf("GGUF test");
         FakeNative n = new FakeNative();

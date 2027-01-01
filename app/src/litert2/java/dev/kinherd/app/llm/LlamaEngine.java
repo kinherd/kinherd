@@ -114,7 +114,7 @@ public final class LlamaEngine implements Closeable {
         long load(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens, String cpuMask, int gpuLayers,
                   String mtpPath, int mtpDraft) throws LlamaException;
         String complete(long h, String request, ChunkSink sink, long ticket, String scope) throws LlamaException;
-        String info(long h);
+        String info(long h) throws LlamaException;
         /** Cancels the requests with a ticket up to {@code upto}, also one that has not reached the engine yet. */
         void cancel(long h, long upto);
         void free(long h);
@@ -140,7 +140,7 @@ public final class LlamaEngine implements Closeable {
     /**
      * Checks {@code gguf} against {@code sha256}, then loads it. Throws {@link LlamaException} (status 500
      * {@code unavailable}) for a wrong or unreadable file, an unsupported device or a bad config, before any model
-     * byte reaches llama.cpp.
+     * byte reaches llama.cpp. An interrupt of the calling thread stops the load, which then fails as well.
      */
     public static LlamaEngine open(File gguf, String sha256, Config cfg) throws LlamaException { return open(gguf, sha256, null, cfg); }
 
@@ -335,7 +335,7 @@ public final class LlamaEngine implements Closeable {
         @Override public String complete(long h, String request, ChunkSink sink, long ticket, String scope) throws LlamaException {
             return nativeComplete(h, request, sink, ticket, scope);
         }
-        @Override public String info(long h) { return nativeInfo(h); }
+        @Override public String info(long h) throws LlamaException { return nativeInfo(h); }
         @Override public void cancel(long h, long upto) { nativeCancel(h, upto); }
         @Override public void free(long h) { nativeFree(h); }
     };
@@ -344,7 +344,7 @@ public final class LlamaEngine implements Closeable {
     private static native long nativeLoad(String path, String loraPath, float loraScale, int nCtx, int threads, int batch, String kvType, int maxTokens, String cpuMask, int gpuLayers,
                                           String mtpPath, int mtpDraft) throws LlamaException;
     private static native String nativeComplete(long h, String request, ChunkSink sink, long ticket, String scope) throws LlamaException;
-    private static native String nativeInfo(long h);
+    private static native String nativeInfo(long h) throws LlamaException;
     private static native void nativeCancel(long h, long upto);
     private static native void nativeFree(long h);
 }

@@ -19,7 +19,8 @@ import java.util.concurrent.RejectedExecutionException;
  *
  * <ul>
  *   <li><b>Reconnect:</b> after a failure or close, {@link Backoff} (1 s → 60 s, jittered); the attempt counter resets
- *       once the hub's {@code welcome} arrives. A token the hub rejects (HTTP 401/403) retries at the slowest rate.</li>
+ *       once the hub's {@code welcome} arrives. A token the hub's public URL rejects (HTTP 401/403) retries at the slowest
+ *       rate; a LAN endpoint that refuses (a proxy in front of it may) only leads to the next candidate.</li>
  *   <li><b>Network:</b> {@link #network} pauses on "no network" and reconnects at once (backoff reset) when the
  *       default network comes back or changes, since a socket on the old network would only time out.</li>
  *   <li><b>Jobs:</b> up to {@code maxInFlight} at a time on {@code jobs}; beyond that, or when the executor refuses,
@@ -29,8 +30,8 @@ import java.util.concurrent.RejectedExecutionException;
  *   <li><b>LAN-first:</b> the hub's LAN endpoints (from its welcome, saved by the backend and restored with
  *       {@link #setLan}) are dialled before the public URL; a dial that fails before the welcome moves to the next
  *       candidate at once, and only when every candidate failed does the link back off. While on the public URL it
- *       asks {@link Connector#probe} every {@value #FAILBACK_MS} ms (doubling after each round without an answer, up
- *       to {@value #FAILBACK_MAX_MS} ms) whether a LAN endpoint answers again (no token
+ *       asks {@link Connector#probe} every {@value #FAILBACK_MS} ms (doubling after each round without an answer, and
+ *       after a switch that did not end in a LAN welcome, up to {@value #FAILBACK_MAX_MS} ms) whether a LAN endpoint answers again (no token
  *       is sent) and, when no job runs, switches back. LAN endpoints are {@code wss://} only and pinned to the
  *       certificate the welcome named, so a LAN never sees the token in clear and a foreign network with the same
  *       address cannot take it.</li>
@@ -48,9 +49,13 @@ public final class HubLink {
     /**
      * After every round in which no LAN endpoint answered, the next check waits twice as long, up to this (a LAN
      * endpoint that cannot be reached from this network, e.g. across VLANs without a firewall rule, is otherwise
-     * probed every two minutes forever). A new LAN list or a successful switch starts again at {@link #FAILBACK_MS}.
+     * probed every two minutes forever). The same after a switch that ended on the public URL again: an endpoint whose
+     * health check answers but whose WebSocket does not must not cost the public link every two minutes. A new LAN list
+     * or a LAN welcome starts again at {@link #FAILBACK_MS}.
      */
     public static final long FAILBACK_MAX_MS = 30 * 60_000;
+    /** How long {@link #rehelloWhenIdle} waits for running jobs. */
+    public static final long REHELLO_MAX_MS = 10 * 60_000;
     /** At most one LAN discovery (mDNS) per this interval, and how long one may take. */
     public static final long DISCOVER_EVERY_MS = 60_000, DISCOVER_TIMEOUT_MS = 5_000;
 
@@ -237,10 +242,13 @@ public final class HubLink {
     private State state = State.STOPPED;
     private Socket socket;
     private Cancellable retry, heartbeat, handshake, failback, discoverTimeout;
+    private Cancellable rehello; // not null: this connection ends for a new hello once no job runs
     private int discoverGen;
     private long lastDiscoverMs = Long.MIN_VALUE / 2;
     private List<HubEndpoint> lan = new java.util.ArrayList<>();
+    private List<HubEndpoint> hubLan = lan; // as the hub last named them: lan without what a discovery added
     private long failbackMs = FAILBACK_MS; // lock held: the current failback interval (doubles on failed rounds)
+    private boolean failbackTried; // lock held: the public link was dropped for a LAN endpoint, no welcome since
     /** Index of the candidate being dialled or used: 0..lan.size()-1 a LAN endpoint, lan.size() the public URL. */
     private int cand;
     private HubEndpoint active;
@@ -302,7 +310,7 @@ public final class HubLink {
     public synchronized boolean viaLan() { return active != null && active != hub; }
 
     /** The LAN endpoints to dial first (e.g. restored from the last welcome); takes effect on the next dial. */
-    public synchronized void setLan(List<NodeProtocol.LanEndpoint> eps) { lan = endpoints(eps); failbackMs = FAILBACK_MS; }
+    public synchronized void setLan(List<NodeProtocol.LanEndpoint> eps) { lan = hubLan = endpoints(eps); failbackMs = FAILBACK_MS; }
 
     private List<HubEndpoint> endpoints(List<NodeProtocol.LanEndpoint> eps) {
         List<HubEndpoint> out = new java.util.ArrayList<>();
@@ -365,14 +373,32 @@ public final class HubLink {
 
     /** Closes the connection and connects again at once, so the hub gets a fresh hello (e.g. a new device probe). */
     public void rehello() {
+        synchronized (this) { redial(); }
+        fire();
+    }
+
+    /** As {@link #rehello}, after the running jobs have sent their results, or after {@link #REHELLO_MAX_MS}. */
+    public void rehelloWhenIdle() {
         synchronized (this) {
-            if (!running || socket == null) return;
-            drop(1000, "new hello");
-            attempts = 0;
-            cand = 0;
-            if (networkUp) connect();
+            if (inFlight == 0) redial();
+            else if (socket != null && rehello == null) {
+                final Socket s = socket;
+                rehello = timer.schedule(() -> {
+                    synchronized (this) { if (s == socket) redial(); }
+                    fire();
+                }, REHELLO_MAX_MS);
+            }
         }
         fire();
+    }
+
+    /** Lock held. */
+    private void redial() {
+        if (!running || socket == null) return;
+        drop(1000, "new hello");
+        attempts = 0;
+        cand = 0;
+        if (networkUp) connect();
     }
 
     /** Closes the connection and stops reconnecting. */
@@ -559,9 +585,13 @@ public final class HubLink {
         synchronized (this) {
             if (s != socket) return;
             welcomed = true;
+            if (active != hub) failbackMs = FAILBACK_MS;
+            else if (failbackTried) backOffFailback();
+            failbackTried = false;
             List<HubEndpoint> eps = endpoints(w.lan); // the next dial starts over (cand = 0) with this list
-            if (!sameUrls(eps, lan)) {
-                lan = eps;
+            boolean news = !sameUrls(eps, hubLan);
+            lan = hubLan = eps;
+            if (news) {
                 learned = lan();
                 failbackMs = FAILBACK_MS; // a new list: check it soon
             }
@@ -629,13 +659,14 @@ public final class HubLink {
             welcomed = false;
             cancelTimers();
             cancelRuns();
-            boolean rejected = httpStatus == 401 || httpStatus == 403;
+            boolean rejected = !viaLan && (httpStatus == 401 || httpStatus == 403); // only the public URL's word is final
             if (httpStatus == 401) try { backend.hubContact(false, false); } catch (RuntimeException ignored) {} // 403 alone may be an older hub's refusal
             lastError = rejected ? "hub rejected the node token (HTTP " + httpStatus + ")"
+                    : viaLan && httpStatus > 0 ? "hub refused the connection (" + httpStatus + ")" // no word of the token
                     : httpStatus > 0 ? "hub refused the connection (HTTP " + httpStatus + "): " + error : error;
             if (viaLan && lastError != null) lastError = "LAN " + active.url + ": " + lastError;
             if (rejected) attempts = Math.max(attempts, backoff.maxAttempt());
-            if (running && networkUp && viaLan && !wasWelcomed && !rejected && !slow) {
+            if (running && networkUp && viaLan && !wasWelcomed && !slow) {
                 cand++; // the next candidate at once: another LAN endpoint, or the public URL
                 connect();
             } else if (running && networkUp) {
@@ -652,6 +683,7 @@ public final class HubLink {
             List<NodeProtocol.LanEndpoint> extra = discovered(found, known);
             if (!extra.isEmpty()) {
                 lastError = "remembered LAN endpoints failed; found the hub on the LAN at " + extra.get(0).url;
+                lan = new java.util.ArrayList<>(lan);
                 lan.addAll(endpoints(extra)); // the next welcome replaces the list with the hub's own
             }
             connect(); // cand == the old lan.size(): the first discovered endpoint, else the public URL
@@ -682,10 +714,13 @@ public final class HubLink {
         }, failbackMs);
     }
 
+    /** Lock held. */
+    private void backOffFailback() { failbackMs = Math.min(failbackMs * 2, FAILBACK_MAX_MS); }
+
     private void probeNext(Socket s, List<HubEndpoint> eps, int i) {
         if (i >= eps.size()) { // no LAN endpoint answered: back off
             synchronized (this) {
-                failbackMs = Math.min(failbackMs * 2, FAILBACK_MAX_MS);
+                backOffFailback();
                 if (socket == s) scheduleFailback();
             }
             return;
@@ -696,7 +731,7 @@ public final class HubLink {
                 synchronized (this) {
                     if (socket != s || !running || inFlight > 0) { if (socket == s) scheduleFailback(); return; }
                     drop(1000, "switching to the hub's LAN endpoint");
-                    failbackMs = FAILBACK_MS;
+                    failbackTried = true;
                     attempts = 0;
                     cand = 0;
                     connect();
@@ -762,6 +797,7 @@ public final class HubLink {
     }
 
     private void cancelTimers() {
+        if (rehello != null) { rehello.cancel(); rehello = null; } // the next connection says hello anyway
         if (failback != null) { failback.cancel(); failback = null; }
         if (heartbeat != null) { heartbeat.cancel(); heartbeat = null; }
         if (handshake != null) { handshake.cancel(); handshake = null; }
@@ -823,14 +859,13 @@ public final class HubLink {
         }
         String frame = a.json == null ? NodeProtocol.error(r.id, 500, "internal", "job failed on the node")
                 : NodeProtocol.result(r.id, a.status, a.json, a.retryAfter, a.usage);
-        boolean sent;
         synchronized (this) {
             inFlight--;
             if (runs.get(r.id) == job) runs.remove(r.id);
             if (a.status == 200) served++; else failed++;
-            sent = s == socket;
+            if (s == socket) s.send(frame); // a result for a dead socket is dropped: the hub has already failed that request
+            if (rehello != null && inFlight == 0) redial(); // after the send, in one block: no result is cut off
         }
-        if (sent) s.send(frame); // a result for a dead socket is dropped: the hub has already failed that request
         fire();
     }
 

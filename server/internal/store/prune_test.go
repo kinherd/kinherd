@@ -3,8 +3,12 @@
 package store
 
 import (
+	"database/sql/driver"
+	"fmt"
 	"testing"
 	"time"
+
+	"modernc.org/sqlite"
 )
 
 // Every retention deletes what is older than its limit, also more than one step of it, and nothing else.
@@ -46,35 +50,45 @@ func TestPruneInSteps(t *testing.T) {
 	}
 }
 
-// A prune leaves the write lock to others between its steps.
+func init() {
+	sqlite.MustRegisterScalarFunction("sleep_ms", 1, func(_ *sqlite.FunctionContext, a []driver.Value) (driver.Value, error) {
+		time.Sleep(time.Duration(a[0].(int64)) * time.Millisecond)
+		return nil, nil
+	})
+}
+
+// A prune leaves the write lock to others after each step, also where a step takes long.
 func TestPruneLetsOthersWrite(t *testing.T) {
 	s := open(t)
+	const steps = 10
 	if _, err := s.DB().Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
-		INSERT INTO audit(ts,ip,method,endpoint,status,ms,bytes_in,bytes_out) SELECT i,'','','',200,0,0,0 FROM n`, 20*pruneStep); err != nil {
+		INSERT INTO audit(ts,ip,method,endpoint,status,ms,bytes_in,bytes_out) SELECT i,'','','',200,0,0,0 FROM n`, steps*pruneStep); err != nil {
 		t.Fatal(err)
 	}
-	// A write that comes in while the prune runs is stored before the prune is through.
-	if _, err := s.DB().Exec(`CREATE TABLE seen(left_over INTEGER)`); err != nil {
+	if _, err := s.DB().Exec(fmt.Sprintf(`CREATE TABLE seen(left_over INTEGER);
+		CREATE TRIGGER slow_step AFTER DELETE ON audit WHEN old.id%%%d=0 BEGIN SELECT sleep_ms(90); END`, pruneStep)); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
 	go func() { _, err := s.PruneAudit(1); done <- err }()
-	for {
-		if _, err := s.DB().Exec(`INSERT INTO seen SELECT COUNT(*) FROM audit`); err != nil {
-			t.Fatal(err)
-		}
-		var mid, left int
-		if err := s.DB().QueryRow(`SELECT COUNT(CASE WHEN left_over BETWEEN 1 AND ? THEN 1 END), MIN(left_over) FROM seen`, 20*pruneStep-1).Scan(&mid, &left); err != nil {
-			t.Fatal(err)
-		}
-		if mid > 0 {
-			break
-		}
-		if left == 0 {
-			t.Fatal("no write got in before the prune had deleted everything")
+	for running := true; running; {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			running = false
+		default:
+			if _, err := s.DB().Exec(`INSERT INTO seen SELECT COUNT(*) FROM audit`); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-	if err := <-done; err != nil {
+	var pauses int
+	if err := s.DB().QueryRow(`SELECT COUNT(DISTINCT left_over) FROM seen WHERE left_over BETWEEN 1 AND ?`, steps*pruneStep-1).Scan(&pauses); err != nil {
 		t.Fatal(err)
+	}
+	if pauses < steps/2 {
+		t.Errorf("another writer got in after %d of %d steps", pauses, steps)
 	}
 }

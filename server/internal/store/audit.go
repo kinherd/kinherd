@@ -507,10 +507,12 @@ func (s *Store) PruneAudit(days int) (int64, error) {
 const pruneStep = 5000
 
 // prune deletes the rows of table whose column is below before, in steps that leave the write lock to others in
-// between: one DELETE of a day's audit log would hold it for seconds.
+// between: one DELETE of a day's audit log would hold it for seconds. The pause is as long as the step, so that a
+// writer gets in on a slow disk too: SQLite asks for the lock only every 100 ms after a while.
 func (s *Store) prune(table, column string, before any) (int64, error) {
 	q := fmt.Sprintf(`DELETE FROM %[1]s WHERE rowid IN (SELECT rowid FROM %[1]s WHERE %[2]s<? ORDER BY %[2]s LIMIT %[3]d)`, table, column, pruneStep)
-	for total := int64(0); ; time.Sleep(10 * time.Millisecond) {
+	for total := int64(0); ; {
+		start := time.Now()
 		res, err := s.db.Exec(q, before)
 		if err != nil {
 			return total, err
@@ -520,5 +522,6 @@ func (s *Store) prune(table, column string, before any) (int64, error) {
 		if err != nil || n < pruneStep {
 			return total, err
 		}
+		time.Sleep(max(10*time.Millisecond, time.Since(start)))
 	}
 }

@@ -32,5 +32,7 @@ describe('Sandbox', () => {
     render(<Sandbox registry={reg} samples={[{ src: '/samples/dog.webp', alt: 'dog' }]} skipModel />);
     await user.click(screen.getByRole('button', { name: /Living Room TV · NPU .*take offline/ }));
     expect(screen.getByTestId('sandbox-explanation')).toHaveTextContent(/No online node can run efficientnet-lite4-int8/);
+    await user.click(screen.getByTestId('sandbox-send'));
+    expect(await screen.findByText(/^404 .*"model_not_found"/, {}, { timeout: 4000 })).toBeInTheDocument();
   });
 });

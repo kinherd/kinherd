@@ -119,6 +119,9 @@ func cmdUp(args []string) error {
 		fmt.Println(w)
 	}
 
+	paired, _ := time.Parse(time.RFC3339, creds.PairedAt) // zero: unknown
+	old, running := readStatus(p)
+	stale := running && old.StartedAt.Before(paired) // it still runs with the pairing before this one
 	before := time.Now()
 	started := false // the service (re)started the node just now
 	if !*noService {
@@ -127,7 +130,7 @@ func cmdUp(args []string) error {
 			if _, running := readStatus(p); running && len(added) > 0 {
 				fmt.Println("A node is running by hand: restart it so it loads the new chat models.")
 			}
-		} else if started, err = installService(false, len(added) > 0); err != nil {
+		} else if started, err = installService(false, len(added) > 0 || stale); err != nil {
 			return err
 		}
 	}
@@ -139,6 +142,9 @@ func cmdUp(args []string) error {
 		return nil
 	}
 	since := waitSince(started, before)
+	if stale && !started {
+		since = paired
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	fmt.Printf("waiting for %s to report the node online (up to %s; Ctrl-C stops waiting, the node keeps running)…\n", creds.HubName, *timeout)

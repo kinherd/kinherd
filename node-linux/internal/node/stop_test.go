@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -231,5 +232,100 @@ func TestStopInAHurry(t *testing.T) {
 	case <-ended:
 	case <-time.After(8 * time.Second):
 		t.Fatal("still waiting for the job")
+	}
+}
+
+// Another pairing on disk ends Serve, so the node starts again with it; the node does not write its old one back.
+func TestNewPairingEndsServe(t *testing.T) {
+	h := newLinkHub(t, false)
+	h.token = "sk-new" // the hub has revoked the old one
+	n := servingNode(t, h)
+	n.WatchPairing = true
+	_, ended := serve(t, n)
+	wait(t, "the refused dial", func() bool { h.mu.Lock(); defer h.mu.Unlock(); return len(h.dials) > 0 })
+	creds := *n.Creds
+	creds.Token = "sk-new"
+	if err := config.SaveCredentials(n.Paths, &creds); err != nil {
+		t.Fatal(err)
+	}
+	n.updateCreds(func(c *config.Credentials) { c.NodeName = "old" }) // a late frame for the old pairing
+	select {
+	case err := <-ended:
+		if !errors.Is(err, ErrRepaired) {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the node goes on with the old pairing")
+	}
+	got, err := config.LoadCredentials(n.Paths)
+	if err != nil || got.Token != "sk-new" || got.NodeName == "old" {
+		t.Fatalf("credentials.json %+v, %v", got, err)
+	}
+	n2, err := New(n.Paths, n.Settings, got, n.Log, "test") // as the process does then
+	if err != nil {
+		t.Fatal(err)
+	}
+	serve(t, n2)
+	<-h.conns
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if last := h.dials[len(h.dials)-1]; last != "sk-new" {
+		t.Errorf("dials %v", h.dials)
+	}
+}
+
+// A reset ends Serve; a file that cannot be read, or one look, does not, and an update trial never looks.
+func TestPairingChange(t *testing.T) {
+	n := servingNode(t, newLinkHub(t, false))
+	file := filepath.Join(n.Paths.Config, "credentials.json")
+	good, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	look := func(want ...error) {
+		t.Helper()
+		for i, w := range want {
+			if got := n.pairingChange(); got != w {
+				t.Fatalf("look %d: %v, want %v", i+1, got, w)
+			}
+		}
+	}
+	write := func(b string) {
+		if err := os.WriteFile(file, []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	look(nil, nil)
+	write("{")
+	look(nil, nil, nil)
+	write(`{"wsUrl":"ws://x"}`) // no token
+	look(nil, nil, nil)
+	write(strings.Replace(string(good), "sk-node", "sk-b", 1))
+	look(nil)
+	write(string(good))
+	look(nil, nil)
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	look(nil, ErrReset)
+
+	h := newLinkHub(t, false)
+	n = servingNode(t, h)
+	stop, ended := serve(t, n) // WatchPairing is off, as in an update trial
+	<-h.conns
+	if err := config.RemoveCredentials(n.Paths); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-ended:
+		t.Fatalf("ended: %v", err)
+	case <-time.After(1500 * time.Millisecond):
+	}
+	stop()
+	if err := <-ended; err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(n.Paths.Config, "credentials.json")); !os.IsNotExist(err) {
+		t.Errorf("the pairing is back: %v", err)
 	}
 }

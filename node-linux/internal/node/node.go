@@ -99,8 +99,11 @@ type Node struct {
 
 	work context.Context // ends when Serve stops for good, after the running jobs
 
-	// Hurry, when it closes, ends the wait for running jobs of a node that stops.
-	Hurry <-chan struct{}
+	// WatchPairing makes Serve end with ErrRepaired or ErrReset when credentials.json becomes another pairing's or
+	// goes away. Hurry, when it closes, ends the wait for running jobs of a node that stops.
+	WatchPairing bool
+	Hurry        <-chan struct{}
+	pairingSeen  error // what the last look at credentials.json said (pairingChange)
 
 	serving   atomic.Bool
 	stopping  atomic.Bool // Serve lets the running jobs end: no models for the hub any more
@@ -536,6 +539,32 @@ func (n *Node) updateCreds(f func(*config.Credentials)) {
 	}
 }
 
+// ErrRepaired and ErrReset end Serve (WatchPairing): this machine was paired again, or its pairing was forgotten.
+var (
+	ErrRepaired = errors.New("this machine was paired again")
+	ErrReset    = errors.New("the pairing was forgotten on this machine")
+)
+
+// pairingChange looks at credentials.json. A change counts once two looks in a row see it (`pair` writes more files
+// right after this one); a file that cannot be read is no change.
+func (n *Node) pairingChange() error {
+	c, err := config.LoadCredentials(n.Paths)
+	var now error
+	switch {
+	case err != nil:
+	case c == nil:
+		now = ErrReset
+	case c.Token != "" && c.Token != n.Creds.Token:
+		now = ErrRepaired
+	}
+	last := n.pairingSeen
+	n.pairingSeen = now
+	if now != last {
+		return nil
+	}
+	return now
+}
+
 // Frame handles recipes and approval.
 func (n *Node) Frame(typ string, data []byte, send func(any) error) {
 	switch typ {
@@ -732,6 +761,7 @@ func (n *Node) Serve(ctx context.Context) error {
 	_ = config.WriteJSON(statusPath, n.Status())
 	lastWrite := time.Now()
 	stop := ctx.Done()
+	var result error
 	var idle <-chan struct{} // closed when a stopping node may end
 	for {
 		select {
@@ -743,7 +773,7 @@ func (n *Node) Serve(ctx context.Context) error {
 			st := n.Status()
 			st.Link.State = hub.StateStopped
 			_ = config.WriteJSON(statusPath, st)
-			return nil
+			return result
 		case <-jobDone:
 			if err := config.WriteJSON(statusPath, n.Status()); err != nil {
 				n.Log.Warn("cannot write status", "err", err)
@@ -762,6 +792,12 @@ func (n *Node) Serve(ctx context.Context) error {
 					n.Log.Warn("cannot write status", "err", err)
 				}
 				lastWrite = now
+			}
+			if stop != nil && n.WatchPairing {
+				if result = n.pairingChange(); result != nil {
+					n.Log.Info("stopping: " + result.Error())
+					stop, idle = nil, n.finishJobs()
+				}
 			}
 		}
 	}

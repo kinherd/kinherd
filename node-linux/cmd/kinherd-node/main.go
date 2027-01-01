@@ -402,8 +402,20 @@ func cmdPair(args []string) error {
 	if len(missing) > 0 {
 		fmt.Printf("The hub did not offer publisher key(s) %s.\n", strings.Join(missing, ", "))
 	}
+	if st, ok := runningNode(p); ok {
+		fmt.Println(restartNote(st, "restarts with the new pairing"))
+	}
 	fmt.Println("Next: kinherd-node install   (the service; or: kinherd-node run)   then   kinherd-node up   (chat models, wait until online)")
 	return nil
+}
+
+// restartNote says what a node that is already running does after `pair` or `reset`: by itself (node.WatchPairing), or
+// only after a restart when it is another version, which may not look at the pairing.
+func restartNote(st node.Status, does string) string {
+	if st.Version != Version {
+		return fmt.Sprintf("The running node (pid %d) is version %s: restart it now (the service: %s).", st.PID, st.Version, restartCommand())
+	}
+	return fmt.Sprintf("The running node (pid %d) finishes its jobs and %s, within half a minute when it has none.", st.PID, does)
 }
 
 // pairAgain is the command that pairs anew with the hub of c: at the public address when the node found the hub on the
@@ -594,6 +606,10 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return err
 	}
+	exe, err := nodeBinary()
+	if err != nil {
+		return err
+	}
 	n.Probe, n.Facts = &pr, probe.DeviceFacts(pr, []string{"cpu"})
 	n.Facts.DiskReadMBps = modelDiskMBps(s.LLM)
 	var up *update.Updater
@@ -666,7 +682,18 @@ func cmdRun(args []string) error {
 				stopNode()
 			})
 	}
+	n.WatchPairing = true
 	err = n.Serve(nodeCtx)
+	switch {
+	case ctx.Err() != nil: // told to stop meanwhile
+		if errors.Is(err, node.ErrRepaired) || errors.Is(err, node.ErrReset) {
+			return nil
+		}
+	case errors.Is(err, node.ErrRepaired):
+		reexec(exe, log)
+	case errors.Is(err, node.ErrReset): // no error: the service manager restarts only after one
+		return nil
+	}
 	select {
 	case r := <-readyc:
 		if ctx.Err() == nil {
@@ -1080,5 +1107,8 @@ func cmdReset(args []string) error {
 		return err
 	}
 	fmt.Println("Pairing forgotten (token and hub pin removed). Installed models are kept. Pair again with `kinherd-node pair`.")
+	if st, ok := runningNode(p); ok {
+		fmt.Println(restartNote(st, "stops"))
+	}
 	return nil
 }

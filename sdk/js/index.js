@@ -19,14 +19,14 @@ function env(name) {
 
 /** The OpenAI base URL of a hub: `<hub>/openai/v1` (`hub` defaults to $KINHERD_HUB, then localhost:8080). */
 export function baseURL(hub) {
-  const h = (hub || env("HUB") || DEFAULT_HUB).replace(/\/+$/, "");
+  const h = (hub || env("HUB") || DEFAULT_HUB).trim().replace(/\/+$/, "");
   return h.endsWith("/openai/v1") ? h : h + "/openai/v1";
 }
 
 function needKey(key) {
-  const k = key || env("KEY");
+  const k = (key || env("KEY") || "").trim();
   if (!k) throw new Error("no client key: pass { key } or set KINHERD_KEY, formerly AIGW_KEY (a hub client key, sk-aigw-…)");
-  if (!/^[\x20-\x7e]*$/.test(k.trim())) throw new Error("the client key has a character that no key has, such as … or a line break: copy the whole key");
+  if (!/^[\x20-\x7e]*$/.test(k)) throw new Error("the client key has a character that no key has, such as … or a line break: copy the whole key");
   return k;
 }
 
@@ -108,9 +108,9 @@ export async function imagePartFromFile(file, mime) {
 }
 
 /** Refuses an address that fetch would refuse: fetch's error for it looks like one for a lost answer. */
-function checkAddress(root) {
+function checkAddress(root, path) {
   let u;
-  try { u = new URL(root); } catch { /* below */ }
+  try { u = new URL(root + path); } catch { /* below */ }
   if (!/^https?:$/.test(u?.protocol)) {
     throw new HubError("unavailable", `${root} is not the address of a hub, which looks like ${DEFAULT_HUB} or https://hub.example.com`);
   }
@@ -125,7 +125,7 @@ async function call(root, key, method, path, { body, type, timeout }) {
   const what = `${method} ${path}`;
   const headers = { Authorization: `Bearer ${key}`, "User-Agent": USER_AGENT };
   if (type) headers["Content-Type"] = type;
-  checkAddress(root);
+  checkAddress(root, path);
   const signal = AbortSignal.timeout(timeout);
   let res, text;
   try {

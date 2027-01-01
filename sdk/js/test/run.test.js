@@ -109,6 +109,7 @@ test("an address that cannot be a hub's is not reported as sent", async () => {
     ["localhost:8080", /localhost:8080 is not the address of a hub, which looks like http:\/\/localhost:8080 or https:/],
     ["http://127.0.0.1:port", /is not the address of a hub/],
     ["http://me:secret@127.0.0.1:9", /must not have a user name or password/],
+    ["http://127.0.0.1:9 /openai/v1", /is not the address of a hub/], // valid only without the path behind it
     ["http://127.0.0.1:6000", /cannot reach the hub at http:\/\/127\.0\.0\.1:6000: bad port/], // fetch blocks this port
   ]) {
     const e = await refused(hub, "cls", PNG);
@@ -125,7 +126,16 @@ test("a key or timeout that cannot be used is a plain error, nothing is sent", (
   }
   await assert.rejects(run("cls", PNG, { hub: url, key: "k", timeout: -1 }), RangeError);
   assert.deepEqual(seen, []);
-  await run("cls", PNG, { hub: url, key: "k\n" }); // from a file: fetch drops the line end
+}));
+
+test("blanks and line breaks around the address and the key are dropped", () => serve(hub, async (url, seen) => {
+  await run("cls", PNG, { hub: url + " ", key: "k\n" });
+  await run("cls", PNG, { hub: `\n${url}/ `, key: "\n k" });
+  await run("cls", PNG, { hub: url, key: "\ufeffk" });
+  assert.deepEqual(seen.map((s) => [s.path, s.headers.authorization]), Array(3).fill(["/v1/models/cls/run", "Bearer k"]));
+  const c = client({ hub: url + " ", key: "\nk" });
+  assert.deepEqual([c.baseURL, c.apiKey], [url + "/openai/v1", "k"]);
+  assert.throws(() => client({ hub: url, key: " \n" }), /no client key/);
 }));
 
 test("no answer after the request was sent", () => serve(() => null, async (url, seen) => {

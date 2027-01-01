@@ -64,7 +64,7 @@ Authorization: Bearer <node token>
   `{"endpoints":["https://192.0.2.2:9443"],"certSha256":"<64 hex of the DER cert>","subnets":["192.0.2.0/24"]}`
   ([DIRECT.md](DIRECT.md)).
 - `protections` (optional): the owner protections this node enforces and whether it serves now, see *Owner
-  protections* below. Older hubs ignore it; a hub with the marketplace on offers a node's listings to other owners
+  protections* below. Older hubs ignore it; a hub with the credits module on offers a node's models to other owners
   only when its hello carried this object.
 - `features` (optional): protocol extensions the node supports, e.g. `["chat-stream","cancel"]` (see *Chat models
   and streaming* below). A hub uses a feature only with nodes that list it; older hubs ignore the field and older
@@ -170,9 +170,9 @@ alias for the node. The node opens it with that buyer's current or previous deri
 (not the welcome's `sealAlias`, not its own job key); anything else is 409 `job_key_unknown` or 400
 `sealed_invalid`.
 `otherOwner` (always sent, `true` or `false`, by hubs with revocation lists; older hubs omit it): `true` when the
-request comes from another owner than the node's (market, groups, credits). A node whose revocation list is missing or stale answers 503
-`unavailable`; once it holds a list, a run without the field counts as another owner's ([REVOCATION.md](REVOCATION.md)).
-The hello feature `revocations` says the node applies lists; once the hub publishes lists, only such nodes get
+request comes from another owner than the node's (groups, credits), or when the hub cannot tell whose it is. A node
+whose revocation list is missing or stale answers 503 `unavailable`; once it holds a list, a run without the field
+counts as another owner's ([REVOCATION.md](REVOCATION.md)). The hello feature `revocations` says the node applies lists; once the hub publishes lists, only such nodes get
 other owners' jobs.
 
 ### node → hub `result` (one per run)
@@ -204,7 +204,8 @@ The job goes through the node's normal API path: model id check (404 `model_not_
 load failures (503 `unavailable`), `requestTimeoutSeconds` (504), metrics and the audit log (client = the hub's name
 from `welcome`, ip `hub-link`, method `WS`). The node runs several jobs concurrently, up to
 `models × (queueSize + 1)` (capped at 64, and at the welcome's `maxInFlight`); beyond that it answers 429 `busy` at
-once. A malformed run whose `id` is readable gets a 400 `bad_request` result; without an id it is dropped. Results
+once. The Linux node refuses a photo that would need more than 400 MB of memory once decoded: about 100 megapixels at
+8 bit, 50 at 16 bit, and for a progressive JPEG about 53 (4:2:0) or 26 (4:4:4). A malformed run whose `id` is readable gets a 400 `bad_request` result; without an id it is dropped. Results
 for a connection that has since dropped are discarded (the hub has already failed those requests).
 
 ### Chat models and streaming
@@ -327,8 +328,10 @@ key), which nodes also poll.
 {"type": "recipeStatus", "recipe": "tcl-smart-tv-pro-mt9689", "version": 1, "status": "applied", "notes": "p50 invoke 31 ms"}
 ```
 
-`status`: `applied` (installed, configured, and the verify benchmark met its expectations), `failed`, or `skipped`
-(the node chose not to apply it). Send the usual `benchmark` frame as well.
+`status`: `applied` (installed, configured, and the verify benchmark met its expectations), `failed`, `skipped`
+(the node chose not to apply it), or `revoked` (the recipe, a package it names or its signer is no longer trusted,
+[REVOCATION.md](REVOCATION.md)). Send the usual `benchmark` frame as well. The Android app adds `request`, the id of the
+[provision request](PROVISION.md) the recipe was installed for; the hub does not read it.
 
 ### hub → node `approval`
 
@@ -365,7 +368,7 @@ body; the optional `bytesOut` the size of the response body the node sent. Both 
 | 4408 | no traffic for the hub's offline period | reconnect with backoff |
 | 4409 | the same node connected again; this connection is superseded | slowest backoff |
 | 4429 | node limit reached | slowest backoff |
-| 4401 | the node token was revoked (also mid-handshake) | slowest backoff; a new token is needed |
+| 4401 | the node token was revoked (also mid-handshake) | slowest backoff (the Android app tries once more and then slows down on the 401); a new token is needed |
 
 ## Reconnect
 
@@ -502,8 +505,13 @@ What `server/` does with this protocol (deployment: [SERVER.md](SERVER.md)):
   on the LAN. Node tokens are virtual keys with `"kind": "node"` (dashboard *Keys*, or
   `POST /v1/admin/keys {"name":"tv","kind":"node"}`); the key's name becomes the node's name. Before the upgrade
   the hub answers 401 (bad key), 403 (not a node key) or 429 in the usual error schema.
-- **Limits:** the hello must arrive within 15 s; frames from a node up to 16 MiB (`run` frames the hub sends are
-  at most ~13.4 MiB, a 10 MB image in base64, so a node's read limit must be at least that); no compression.
+- **Limits:** the hello must arrive within 15 s; frames from a node up to 16 MiB (`run` frames the hub sends are at most
+  ~13.4 MiB, a 10 MB image in base64, so a node's read limit must be at least that); no compression. The hub sends a
+  message over 64 KB as a fragmented WebSocket message, in pieces of 64 KB, so a node needs a client library that joins
+  fragments, as the usual ones do.
+- **Slow links:** the hub ends a connection when a message to the node makes no progress for 30 s or takes longer than
+  2 minutes in total. The state frames (`trust`, `revocations`, `recipes`, `approval`, `tickets`) go out in order
+  after the message in progress; when the connection ends first, the next one brings the current state.
 - **Liveness:** the hub pings every 20 s and closes with 4408 after 90 s without frames or pongs.
 - **Routing:** among online nodes with the model: `state` `loaded` first, then the lowest EWMA round-trip latency for
   that model, then the fewest jobs in flight; at most `maxInFlight` (default 2) jobs per node, further requests wait
@@ -518,7 +526,7 @@ What `server/` does with this protocol (deployment: [SERVER.md](SERVER.md)):
   replaces the older one. `manufacturer` and `model` in `device` are required for this. The estimator
   (`GET /v1/nodes/{name}/estimate`) uses a node's own results first, then those of the same device model. The hub does not send the
   optional on-demand `{"type":"benchmark"}` request yet.
-- **Owner protections:** kept per node from `hello` and heartbeats. With the marketplace on, listings of nodes that
+- **Owner protections:** kept per node from `hello` and heartbeats. With the credits module on, the models of nodes that
   reported none (older apps) are not offered to other owners (routing, `/v1/route`, `/public/v1/market`); their
   own owner keeps using them.
 - **Recipes:** after the welcome (and after every recipe upload or delete) the hub sends `recipes`;

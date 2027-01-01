@@ -38,6 +38,12 @@ const MaxBody = 10 << 20
 // statsWindow: benchmark percentiles use the last 64 runner times.
 const statsWindow = 64
 
+// loadModel and runModel are the inference runtime; tests replace them.
+var (
+	loadModel = runtime.LoadModel
+	runModel  = (*runtime.Model).Run
+)
+
 // slot is one model package on this node.
 type slot struct {
 	pkg     *pkg.Package
@@ -187,7 +193,7 @@ func (n *Node) install(p *pkg.Package, o runtime.LoadOptions) {
 	case avail > 0 && avail < need+256:
 		s.state, s.err = "unloaded", fmt.Sprintf("only %d MB of RAM available, the model needs %d MB plus 256 MB headroom", avail, need)
 	default:
-		m, err := runtime.LoadModel(p, o)
+		m, err := loadModel(p, o)
 		if err != nil {
 			s.state, s.err = "error", err.Error()
 		} else {
@@ -403,10 +409,13 @@ func (n *Node) Run(ctx context.Context, model, contentType string, body []byte) 
 		return apiErr(503, "unavailable", "model "+model+" was unloaded", 30)
 	}
 	queueMs := float64(time.Since(queued).Microseconds()) / 1000
-	res, err := s.model.Run(tctx, body)
+	res, err := runModel(s.model, tctx, body)
 	if err != nil {
 		if errors.Is(err, runtime.ErrDecode) {
 			return apiErr(415, "unsupported_media_type", err.Error(), 0)
+		}
+		if errors.Is(err, runtime.ErrTooLarge) {
+			return apiErr(413, "payload_too_large", err.Error(), 0)
 		}
 		if tctx.Err() != nil {
 			return apiErr(504, "timeout", "request timed out", 0)

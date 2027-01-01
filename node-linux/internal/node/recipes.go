@@ -333,7 +333,7 @@ func (n *Node) verifyBench(model string, expect map[string]string) (string, erro
 			<-s.sem
 			return "", fmt.Errorf("verify: model %s was unloaded", model)
 		}
-		res, err := s.model.Run(context.Background(), img)
+		res, err := runModel(s.model, context.Background(), img)
 		<-s.sem
 		if err != nil {
 			return "", fmt.Errorf("verify: %w", err)

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -78,12 +79,22 @@ func (e *KeysError) Error() string {
 	return fmt.Sprintf("GET /v1/sealing/keys: %d %s", e.Status, bytes.TrimSpace(e.Body))
 }
 
+// envelopeRoom is what a request envelope may add to its body: 104 bytes and the content type (docs/E2E.md §3).
+const envelopeRoom = 256
+
 // KeyEntry is one element of GET /v1/sealing/keys.
 type KeyEntry struct {
 	Node        string `json:"node"`
 	JobKey      JobKey `json:"jobKey"`
 	Fingerprint string `json:"fingerprint"`
 	Short       string `json:"short"`
+	// Price is what a run costs there, on a hub with credits (docs/CREDITS.md): nothing on an own device or one shared in
+	// a group, else Credits per size class "S", "M" and "L". Empty on any other hub.
+	Price struct {
+		Own     bool                   `json:"own,omitempty"`
+		Shared  bool                   `json:"shared,omitempty"`
+		Credits map[string]json.Number `json:"credits,omitempty"`
+	} `json:"price,omitzero"`
 }
 
 func (c *Client) now() time.Time {
@@ -125,7 +136,17 @@ func (c *Client) do(ctx context.Context, method, path, ct string, body []byte) (
 
 // Keys fetches the job keys of the nodes this key may use for model.
 func (c *Client) Keys(ctx context.Context, model string) ([]KeyEntry, error) {
-	res, b, err := c.do(ctx, http.MethodGet, "/v1/sealing/keys?model="+url.QueryEscape(model), "", nil)
+	return c.KeysFor(ctx, model, 0)
+}
+
+// KeysFor is Keys for a run with a body of size bytes: where a run's price depends on its size, the hub then names the
+// nodes within the key's limit for it. 0: a small one.
+func (c *Client) KeysFor(ctx context.Context, model string, size int) ([]KeyEntry, error) {
+	path := "/v1/sealing/keys?model=" + url.QueryEscape(model)
+	if size > 0 {
+		path += "&bytes=" + strconv.Itoa(size+envelopeRoom)
+	}
+	res, b, err := c.do(ctx, http.MethodGet, path, "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -216,16 +237,16 @@ func (c *Client) Pinned() map[string]string {
 //
 // Two refusals come before anything ran and lead on to the next trusted key: job_key_unknown (after the keys were fetched
 // again, once) and unsupported_media_type without a sealed body (a node that cannot open sealed chat). Every other answer
-// and error is returned as it is: the request may have run.
+// and error is returned as it is: the request may have run. Several runs on one model: see Batch.
 func (c *Client) Run(ctx context.Context, model, contentType string, body []byte) (*Answer, error) {
-	keys, err := c.Keys(ctx, model)
+	b, err := c.Batch(ctx, model, len(body))
 	if err != nil {
 		return nil, err
 	}
-	return c.RunKeys(ctx, keys, model, contentType, body)
+	return b.Run(ctx, contentType, body)
 }
 
-// RunKeys is Run with the keys that Keys returned for model, for several runs in a row.
+// RunKeys is Run with the keys that Keys returned for model, for several runs in a row that learn nothing from each other.
 func (c *Client) RunKeys(ctx context.Context, keys []KeyEntry, model, contentType string, body []byte) (*Answer, error) {
 	refused := map[string]bool{}
 	var last *Answer

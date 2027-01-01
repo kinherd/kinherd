@@ -12,7 +12,8 @@ A model package is a directory on the gateway:
 ```
 
 The gateway scans `models/` when the service starts. A package that fails any check is skipped, and the reason
-shows in the app's status screen, in `gateway.log` and in `GET /v1/models` (`rejected`). A bad package never stops the
+shows in the app's status screen, in `gateway.log` and, when the device serves its own API, in its `GET /v1/models`
+(`rejected`; a hub does not list them). A bad package never stops the
 others from loading. To install or update a package: copy the directory, then Stop and Start the gateway.
 
 ## manifest.json

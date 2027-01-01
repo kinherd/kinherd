@@ -255,7 +255,8 @@ The hub pushes `{"type":"recipes","recipes":[…]}` after the hello and when rec
    in an outbox while the link is down (the reload drops it) and go out after the next welcome.
 
 From version 0.3.8, after a welcome nothing starts by itself until the trust update, the revocation list and the recipes
-that belong to it are in, and a try that failed for a passing reason (the hub could not be reached or answered with an
+that belong to it are in. A recipe with packages also waits while the network is metered (mobile data); **Apply recipe**
+starts it at once. A try that failed for a passing reason (the hub could not be reached or answered with an
 error of its own, a download was cut, the app was stopped while it applied the recipe) is repeated after 1, 5, 30, 120
 and 360 minutes. A refusal, for example a wrong signature or another flavor, is not repeated until the recipe has a new
 version.

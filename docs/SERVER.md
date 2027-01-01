@@ -158,7 +158,8 @@ backup before going back to the older one.
 7. **Waitlist:** it is on by default and stores the e-mail addresses people send to `/public/v1/waitlist`. If you do not
    use it, `AIGW_WAITLIST_ENABLED=false` closes it.
 8. **Caching:** `/public/v1/registry*` sends `Cache-Control: public, max-age=300` and an `ETag`; a Cache Rule
-   "eligible for cache" on that path lets Cloudflare serve it. Everything else is dynamic (`/admin` is `no-store`).
+   "eligible for cache" on that path lets Cloudflare serve it. Everything else is dynamic (the pages of `/admin` are
+   `no-store`; their static files carry a version in the address, [Dashboard](#dashboard-admin)).
 
 ## Reverse proxy
 
@@ -549,7 +550,9 @@ opens the list, the invites, the limits, disable and enable, each with its own s
 same between versions, with an OpenAPI file, is [OPERATOR-API.md](OPERATOR-API.md). Errors use the usual
 `{"error":{"code","message"}}` format. Bodies are JSON objects of at most 4 KiB; unknown fields are refused (400).
 `{id}` is the account's **owner id** (`owner` in the list), as in `/v1/admin/owners/{id}`; the operator (owner 1), an
-owner without a sign-in and a missing or deleted account all answer 404 `not_found`.
+owner without a sign-in and a missing or deleted account all answer 404 `not_found`. `PUT …/limits` answers 500 and
+changes nothing when the stored limits cannot be read. On the dashboard's page an action that was refused or failed
+answers 400, with the reason on the page.
 
 | Method | Path | Body → answer |
 |---|---|---|
@@ -691,6 +694,10 @@ Login uses the admin key. It creates a random session (memory only, so a restart
 and POSTs whose `Origin`/`Referer` names another host are refused. After 10 failed logins in 15 minutes an IP is
 locked out. A strict CSP is sent (`default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'`),
 with `no-store`.
+
+The files under `/admin/static/` and `/account/static/` are linked with `?v=<hash of the file>` and may be cached for a
+year under that address; with another `v` or none they are checked on every use (`no-cache`, `ETag`). A cache in front
+of the hub must keep the query string in its key.
 
 ### Metrics (`METRICS_ADDR`, e.g. `:9102`, no auth, never published)
 
@@ -1133,6 +1140,8 @@ are verified against the seed keys whatever this setting says.
 - **Backup:** nightly and before every deploy; see [Backup and restore](#backup-and-restore).
 - **Shutdown:** after SIGTERM `/readyz` fails and the hub takes no new connections. It lets running requests finish for up
   to `timeouts.shutdownSec` (25 s), then disconnects the nodes (1001) and ends within about 3 s more.
+- **Database:** only the hub may change `hub.db` while it runs. It keeps the `listings` table (paused models, prices) in
+  memory, so it does not see a change another program makes there until it starts again. Reading is fine.
 - **Upgrades:** `stop-first`: about 10 s of downtime; nodes reconnect on their own with backoff.
 
 ## Backup and restore

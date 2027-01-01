@@ -158,7 +158,7 @@ Any HTTP reverse proxy works (nginx, Caddy, Traefik, …). What the hub needs fr
 - Route the hub's host name to the container's `:8080`, health check `GET /livez`.
 - Pass WebSocket upgrades (`Connection: Upgrade`) and keep upgraded connections open for an hour or more (node
   sessions are kept alive by 20 s pings). Wait at least 100 s for an answer. Most answers start within 95 s; two kinds
-  can take longer: a chat answer that is not streamed (`openai.chatTimeoutSec`, 300 s) and a batch on
+  can take longer: a chat answer that is not streamed, as every sealed one is (`openai.chatTimeoutSec`, 300 s), and a batch on
   `/openai/v1/embeddings`, which runs 4 inputs at a time and may take `requestSec` for every 4 of them plus 10 s. Behind
   a proxy with a fixed limit of 100 s, stream long chats and send small batches.
 - Append the peer to `X-Forwarded-For` and set `X-Forwarded-Proto: https` when the visitor used https (behind a TLS
@@ -403,7 +403,7 @@ expose the `X-AIGW-Path` headers and have a `run()` for image models on the nati
 |---|---|---|
 | GET | `/models`, `/models/{id}` | `{"object":"list","data":[{"id","object":"model","created","owned_by","task"}]}`: node models (chat models have `task: "chat"`) plus configured chat aliases, only those the key may use |
 | POST | `/embeddings` | `model`, `input`: a string, or an array of up to 64 items, each a `data:image/…;base64,…` string, `{"type":"image_url","image_url":{"url":"data:…"}}` (or `"image_url":"data:…"`), or `{"type":"text","text":…}`. `encoding_format` `float` or `base64` (little-endian float32; the OpenAI SDKs' default). Remote `http(s)` image URLs are refused (the hub does not fetch). Text goes only to `text-embedding` models; text sent to an image model is a 400 that says so. `dimensions` must equal the model's size. `usage` is 0. |
-| POST | `/chat/completions` | **Node chat models first** (`task: "chat"`, e.g. llama.cpp on `kinherd-node`, [LLM.md](LLM.md)): `model`, `messages` (content a string or `text` / `image_url` parts; images only as `data:image/…;base64,…` URLs, at most 16, remote URLs refused), every other field (`temperature`, `tools`, `tool_choice`, …) passed to the node unchanged (tool calling: at most 128 tools / 256 KiB, `tool` messages need `tool_call_id`, answers keep `tool_calls` and `finish_reason: "tool_calls"`, [LLM.md](LLM.md#tool-calls)), except `max_tokens` / `max_completion_tokens`, capped at `openai.maxTokens` (4096; set when absent). `n` must be 1 (or absent) on node models: 400 otherwise; providers keep any `n` and count the usage they report. Answer: an OpenAI `chat.completion` with `usage` `{prompt_tokens, completion_tokens, total_tokens}` from the node's count, which also counts against `tpmLimit` ([Budgets](#budgets-teams-and-alerts)). When the node reports no usage, or the run is cancelled by the client, times out or is lost midway, the hub counts the node's late report (it asks for it with the cancel) or an estimate (about 4 characters per token of the messages and of the text already delivered, 256 per image, at least `openai.minChatTokens`), whichever is larger. Which node model a key gets is decided on what that key may see (its own nodes): another account's node never shadows a model, and nodes may not offer ids that are `openai.models` aliases (they are ignored). `stream: true` answers `text/event-stream` `data:` chunks ending with `data: [DONE]`, relayed as the node produces them (nodes with the `chat-stream` feature; others answer in one piece that the hub sends as chunks); `stream_options.include_usage` adds the usage chunk. A node lost mid-stream ends the stream with an error event and no `[DONE]`; so does a provider whose stream breaks off, is late or ends inside an event (`peer_unavailable` or `timeout`: the answer is incomplete, send the request again); a client that disconnects makes the hub cancel the node's run. Scopes, `reach` (own nodes only while the marketplace is off), `local` keys, rate and token limits, budgets, `X-AIGW-Path*` headers and the audit log apply as for every relayed run. The run is bounded by `openai.chatTimeoutSec` (300 s); the listener's `writeSec` does not cut it (the hub extends the write deadline for chat), while each streamed event must be written within 30 s, so a client that stops reading frees the node. Node chunks are compacted to one line each. **Otherwise** (no node the key may use offers the model): 404 unless `openai.providers` is configured; then passed through to the provider behind the alias (or `provider/model`), streaming SSE included. Providers serve the operator's keys (owner 1) and the admin key only, unless the provider sets `allowAccounts: true`. The provider's reported `usage` counts against `tpmLimit` (for streams the hub requests the usage chunk and drops it again when the client did not ask for it). Scopes apply to the alias name. A model alias also works on `/embeddings` |
+| POST | `/chat/completions` | **Node chat models first** (`task: "chat"`, e.g. llama.cpp on `kinherd-node`, [LLM.md](LLM.md)): `model`, `messages` (content a string or `text` / `image_url` parts; images only as `data:image/…;base64,…` URLs, at most 16, remote URLs refused), every other field (`temperature`, `tools`, `tool_choice`, …) passed to the node unchanged (tool calling: at most 128 tools / 256 KiB, `tool` messages need `tool_call_id`, answers keep `tool_calls` and `finish_reason: "tool_calls"`, [LLM.md](LLM.md#tool-calls)), except `max_tokens` / `max_completion_tokens`, capped at `openai.maxTokens` (4096; set when absent). `n` must be 1 (or absent) on node models: 400 otherwise; providers keep any `n` and count the usage they report. Answer: an OpenAI `chat.completion` with `usage` `{prompt_tokens, completion_tokens, total_tokens}` from the node's count, which also counts against `tpmLimit` ([Budgets](#budgets-teams-and-alerts)). When the node reports no usage, or the run is cancelled by the client, times out or is lost midway, the hub counts the node's late report (it asks for it with the cancel) or an estimate (about 4 characters per token of the messages and of the text already delivered, 256 per image, at least `openai.minChatTokens`), whichever is larger. Which node model a key gets is decided on what that key may see (its own nodes): another account's node never shadows a model, and nodes may not offer ids that are `openai.models` aliases (they are ignored). `stream: true` answers `text/event-stream` `data:` chunks ending with `data: [DONE]`, relayed as the node produces them (nodes with the `chat-stream` feature; others answer in one piece that the hub sends as chunks); `stream_options.include_usage` adds the usage chunk. A node lost mid-stream ends the stream with an error event and no `[DONE]`; so does a provider whose stream breaks off, is late or ends inside an event (`peer_unavailable` or `timeout`: the answer is incomplete, send the request again); a client that disconnects makes the hub cancel the node's run. Scopes, `reach` (own nodes, shared devices per `keys.shared`), `local` keys, rate and token limits, budgets, `X-AIGW-Path*` headers and the audit log apply as for every relayed run. The run is bounded by `openai.chatTimeoutSec` (300 s); the listener's `writeSec` does not cut it (the hub extends the write deadline for chat), while each streamed event must be written within 30 s, so a client that stops reading frees the node. Node chunks are compacted to one line each. **Otherwise** (no node the key may use offers the model): 404 unless `openai.providers` is configured; then passed through to the provider behind the alias (or `provider/model`), streaming SSE included. Providers serve the operator's keys (owner 1) and the admin key only, unless the provider sets `allowAccounts: true`. The provider's reported `usage` counts against `tpmLimit` (for streams the hub requests the usage chunk and drops it again when the client did not ask for it). Scopes apply to the alias name. A model alias also works on `/embeddings` |
 | POST | `/responses` | **The OpenAI Responses API on node chat models**, stateless. The hub translates the request to a chat completion and runs it exactly as `/chat/completions` on a node (every rule above: scopes, reach, `local` keys, rate and token limits, budgets, `openai.maxTokens`, `openai.chatTimeoutSec`, path headers, audit). `input` a string or items: `message` (roles `user`, `assistant`, `system`, `developer`; parts `input_text`, `input_image` with a `data:image/…;base64` `image_url`, `output_text`), `function_call`, `function_call_output` (`reasoning` items are dropped); `instructions` becomes the leading system message; `tools` of type `function` only; `tool_choice` (`auto`, `none`, `required`, `{type: "function", name}`), `parallel_tool_calls`, `max_output_tokens` (→ `max_tokens`, clamped), `temperature`, `top_p`, `text.format` (`json_object`, `json_schema`), `user` / `safety_identifier`. **Nothing is stored**: `store` is accepted and always answered as `false`; `previous_response_id`, `conversation`, `background: true` and `item_reference` items are 400s (send the whole conversation in `input`), and `GET /responses/{id}` is 404. Answer: a `response` object (`status` `completed`, or `incomplete` with `incomplete_details.reason` `max_output_tokens`), `output` `message` / `function_call` items, `usage` `{input_tokens, output_tokens, total_tokens}` (the hub's estimate when the node reports none). `stream: true`: `response.created`, `response.in_progress`, `response.output_item.added`, `response.content_part.added`, `response.output_text.delta`… / `response.function_call_arguments.delta`…, the matching `.done` events, `response.output_item.done`, then `response.completed` (or `response.incomplete`; `response.failed` when the node is lost midway); each event has `event:` and `sequence_number`. Built-in tools (web search, file search, computer use), file inputs and remote image URLs are refused. Only node models: cloud provider aliases are a 404 here (use `/chat/completions`). Sealed bodies: 415 ([E2E.md](E2E.md) §6) |
 
 ```python
@@ -534,10 +534,10 @@ owner without a sign-in and a missing or deleted account all answer 404 `not_fou
 | GET, PUT | `/v1/admin/accounts/policy` | `{"registration"?: "open"\|"invite"\|"closed", "maxAccounts"?: 1..100000}` → `{"registration","maxAccounts","accounts"}` |
 | GET, POST | `/v1/admin/accounts/invites` | list → `{"invites":[…]}` with `state` `active`/`used`/`revoked`/`expired`; create `{"note"?: ≤120 chars, "days"?: 1..90 (7), "handle"?}` → 201 `{"invite","code","link"}`, single use, the code shown once; with `handle` the invite registers exactly that handle (normal handle rules; 400 if malformed or reserved, 409 if taken; listed as `handle`) |
 | DELETE | `/v1/admin/accounts/invites/{id}` | revoke → `{"ok":true}` (404 if missing or already revoked) |
-| PUT | `/v1/admin/accounts/{id}/limits` | `{"maxKeys","maxNodes","ratePerMin","dailyQuota"}`, all four, 0..10⁹, and optionally `"monthlyBytes"` (0..2⁵⁰) and `"maxInFlight"` (0..10⁹), which keep their value when left out; 0 = no cap → `{"account","limits"}` |
+| PUT | `/v1/admin/accounts/{id}/limits` | `{"maxKeys","maxNodes","ratePerMin","dailyQuota"}`, all four, 0..10⁹, and optionally `"monthlyBytes"` (0..2⁵⁰) and `"maxInFlight"` (0..10⁹), which keep their value when left out; 0 keys or devices means none, 0 for the others no limit → `{"account","limits"}` |
 | GET | `/v1/admin/accounts/{id}/export` | → the account's `aigw-export-v1` file as a download (`?history=0` leaves out daily usage and account events); also for a disabled account |
 | POST | `/v1/admin/accounts/{id}/enrolment` | → 201 `{"account","enrolment":{"code","link","expiresAt","singleUse"}}`: a new passkey enrolment code (replaces unused ones), shown once |
-| POST | `/v1/admin/import` | an `aigw-export-v1` file (≤ 16 MiB); the account gets this hub's default limits, or with `?keepLimits=1` the ones in the file → 201 `{"account","keys":[{"id","name","secret"}],"enrolment","nodesAwaitingPairing","teams","groups","membersInvited","notes"}`; 409 when the handle is taken, 400 for an unknown version, unknown fields or a bad value, 413 when too large |
+| POST | `/v1/admin/import` | an `aigw-export-v1` file (≤ 16 MiB); the account gets this hub's default limits, or with `?keepLimits=1` (`kinherd import -keep-limits FILE`) the ones in the file → 201 `{"account","keys":[{"id","name","secret"}],"enrolment","nodesAwaitingPairing","teams","groups","membersInvited","notes"}`; 409 when the handle is taken, 400 for an unknown version, unknown fields or a bad value, 413 when too large |
 | POST | `/v1/admin/accounts/{id}/disable`, `…/enable` | → `{"account","keys"}` (keys turned off / back on) |
 | DELETE | `/v1/admin/accounts/{id}` | `{"confirm":"<handle>"}` → `{"ok":true,"account":{"id","owner","handle"},"revokedKeys"}` |
 
@@ -605,7 +605,7 @@ relative symlink); mount `<site>` read-only at `/site` with `AIGW_SITE_DIR=/site
 directory, not the symlink: Docker would resolve a mounted symlink once, at container start).
 
 `/downloads/latest/<file>[?channel=]` answers `302` to `/downloads/<release>/<file>` of the channel's latest release
-(`Cache-Control: public, max-age=60`), so the website can link to the current APKs and `SHA256SUMS`; `latest` is
+(`Cache-Control: no-store`), so the website can link to the current APKs and `SHA256SUMS`; `latest` is
 therefore a reserved release name.
 
 | Method | Path | Notes |
@@ -912,10 +912,10 @@ The hub then never sees a payload: it authenticates, routes, counts and relays s
 
 | What | Hosted mode | Refusal |
 |---|---|---|
-| `POST /v1/models/{id}/run` with a plaintext body (images, text, chat) | off | 412 `sealing_required`, with a pointer to `GET /v1/sealing/keys` and the SDKs' sealing clients |
+| `POST /v1/models/{id}/run` with a plaintext body (images, text, chat) | off | 412 `sealing_required`, with a pointer to `GET /v1/sealing/keys` and the clients that seal |
 | `POST /v1/models/{id}/run` with `Content-Type: application/aigw-sealed` | on (chat models too: a sealed OpenAI chat body, answered in one piece, [E2E.md](E2E.md) §6) | |
 | `POST /v1/embed` (plaintext only) | off | 412 `sealing_required` |
-| `/openai/v1/*` (chat, embeddings, responses, models) | off | 412 `sealing_required` (OpenAI error shape): use a local sealing proxy |
+| `/openai/v1/*` (chat, embeddings, responses, models) | off | 412 `sealing_required` (OpenAI error shape): apps use [`kinherd proxy`](PROXY.md) on their own computer |
 | `/anthropic/v1/*` (messages, count_tokens, models) | off | 412 `sealing_required` (Anthropic error shape) |
 | Upstream providers (`openai.providers`) | off for every key | 412; `allowAccounts: true` is refused at startup |
 | `POST /v1/route` and direct tickets | on: the body goes from the client to the node, never through the hub; tickets only for the account's own devices (group-shared and other accounts' devices go through the relay, in every market mode) | the `relay` candidate carries `"sealedOnly": true` |
@@ -924,7 +924,7 @@ The hub then never sees a payload: it authenticates, routes, counts and relays s
 | LAN listener, `lan.urls`, mDNS | off | startup refuses `lan.listen` other than `off`, `lan.urls`, `lan.mdns`; the LAN handler answers 404 |
 | Credits | optional, and only with one price table ([CREDITS.md](CREDITS.md)): sealed requests only, on this hub; plaintext never reaches another account's device | startup refuses `market.enabled` without `market.priceTable` |
 | `audit.jsonl` | off | startup refuses `audit.jsonlPath` |
-| Client IPs | stored as the /24 (IPv4) or /48 (IPv6) network in the audit log, account events, sessions, device requests and log lines | |
+| Client IPs | stored as the /24 (IPv4) or /48 (IPv6) network in the audit log, account events, sessions, device requests, the waitlist and log lines | |
 | LAN client detection | off: a request is never "client on the owner's LAN", whatever its address (a private address only means a path around the public front), so local-only keys are served on no path and the indicator never shows `hub-lan` | |
 | Retention | audit 14 days, daily usage 396 days, account events 365 days (defaults; `audit.retentionDays` 1..90, the others not 0) | startup refuses keep-forever |
 
@@ -952,7 +952,7 @@ network change is never locked out by its stale socket.
 ## Configuration reference
 
 YAML file (`-config` or `AIGW_CONFIG`), then environment overrides. Unknown keys are rejected, and all problems
-are reported at once. The annotated file with every option and its default is
+are reported at once. An `AIGW_` or `KINHERD_` variable that nothing uses gets a warning in the log. The annotated file with every option and its default is
 [`server/config.example.yaml`](../server/config.example.yaml).
 
 ### Upgrade note: DEV key off
@@ -1002,10 +1002,10 @@ are verified against the seed keys whatever this setting says.
 | `seedPath` | `AIGW_SEED_PATH` | embedded | registry seed |
 | `timeouts.readHeaderSec` / `readSec` / `writeSec` / `idleSec` | | 10 / 60 / 95 / 120 | HTTP server; `writeSec` < 100 for Cloudflare (WebSockets, chat answers and batches of embeddings have their own limits) |
 | `timeouts.requestSec` | `AIGW_REQUEST_TIMEOUT_SEC` | 60 | one inference incl. routing; must be < `writeSec` |
-| `timeouts.shutdownSec` | | 25 | graceful shutdown |
+| `timeouts.shutdownSec` | | 25 | how long running requests may finish after SIGTERM; the hub then needs up to about 3 s more, so give its container at least 3 s more to stop |
 | `nodes.maxInFlight` | `AIGW_NODE_MAX_INFLIGHT` | 2 | per node |
 | `nodes.heartbeatSec` / `pingSec` / `offlineSec` | | 30 / 20 / 90 | |
-| `nodes.maxNodes` | | 64 | |
+| `nodes.maxNodes` | `AIGW_NODES_MAX` | 64 | nodes connected at once, all accounts together |
 | `nodes.allowHTTPSNodes` | `AIGW_ALLOW_HTTPS_NODES` | true | accept `POST /v1/nodes/register` |
 | `nodes.revalidateSec` | | 60 | re-check live node sessions' keys |
 | `audit.jsonlPath` | `AIGW_AUDIT_JSONL` | none | also append audit entries as JSON lines |
@@ -1106,8 +1106,8 @@ are verified against the seed keys whatever this setting says.
   plus node connect/disconnect, benchmark ingest and warnings. `X-Request-ID` is accepted (8–64 safe characters)
   or generated, and returned.
 - **Backup:** nightly and before every deploy; see [Backup and restore](#backup-and-restore).
-- **Shutdown:** SIGTERM makes `/readyz` fail, closes node sockets (1001), drains HTTP for up to 25 s, and flushes
-  the audit writer.
+- **Shutdown:** after SIGTERM `/readyz` fails and the hub takes no new connections. It lets running requests finish for up
+  to `timeouts.shutdownSec` (25 s), then disconnects the nodes (1001) and ends within about 3 s more.
 - **Upgrades:** `stop-first`: about 10 s of downtime; nodes reconnect on their own with backoff.
 
 ## Backup and restore
@@ -1195,7 +1195,7 @@ and restore as above. Run a restore drill now and then into a scratch volume and
 |---|---|
 | `cmd/server` | the hub binary (`-config`, `-healthcheck`, `-version`) |
 | `cmd/fakenode` | stub node for local testing |
-| `cmd/kinherd` | operator CLI: keygen, sign, verify, package/recipe push, pair, device add |
+| `cmd/kinherd` | operator CLI: keygen, sign, verify, package/recipe push, pair, device add; `proxy` ([PROXY.md](PROXY.md)) |
 | `internal/signing` | canonical JSON, Ed25519 publisher keys |
 | `internal/recipe` | recipe parsing, validation, matching |
 | `internal/packages` | model package store |

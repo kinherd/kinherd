@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-:root { color-scheme: light dark; --fg: #1d1f23; --muted: #626872; --bg: #fbfbfa; --line: #dcdfe3; --accent: #1f5fbf;
-  --works: #1c7c3c; --tweaks: #9a6400; --fails: #b3261e; }
+/* The same colours as account.css (dashboard_style_test.go compares them). */
+:root { color-scheme: light dark;
+  --bg: #fbfaf8; --fg: #1b1b1a; --muted: #5a5954; --line: #e3e1dc; --accent: #0b6b61; --on-accent: #ffffff;
+  --works: #2f6b3a; --tweaks: #8a5a00; --fails: #a3302a; }
 @media (prefers-color-scheme: dark) {
-  :root { --fg: #e6e7ea; --muted: #9aa0a8; --bg: #15171a; --line: #2c3036; --accent: #7fb0ff;
-    --works: #5fcf86; --tweaks: #e3b04b; --fails: #ff8a80; }
+  :root { --bg: #161615; --fg: #ebeae6; --muted: #a5a49e; --line: #2f2f2d; --accent: #6cc3b6; --on-accent: #0e1716;
+    --works: #7cc68b; --tweaks: #d9b45a; --fails: #e58a80; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); }
@@ -26,6 +28,6 @@ th { font-weight: 600; font-size: 13px; color: var(--muted); }
 .tweak { font-size: 13px; color: var(--muted); margin-top: 2px; }
 .search { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; margin: 12px 0; }
 .search input { font: inherit; padding: 6px 8px; min-width: 260px; max-width: 100%; border: 1px solid var(--line); background: transparent; color: inherit; border-radius: 4px; }
-.search button { font: inherit; padding: 6px 12px; border-radius: 4px; border: 1px solid var(--accent); background: var(--accent); color: var(--bg); }
+.search button { font: inherit; padding: 6px 12px; border-radius: 4px; border: 1px solid var(--accent); background: var(--accent); color: var(--on-accent); }
 .models { padding-left: 18px; }
 code { font-size: 13px; }

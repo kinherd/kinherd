@@ -277,6 +277,30 @@ func TestRevocationListExpiryFailsClosedForOtherOwners(t *testing.T) {
 	}
 }
 
+// Two loads at once (an upload beside a trust refresh) do not put an older list back: each reads the stored lists only
+// when the other is done, so a list stored while it waits counts.
+func TestRevocationListsAreReadInTurn(t *testing.T) {
+	priv, trust := publisher(t)
+	e := newEnv(t, trust)
+	e.srv.revs.loading.Lock() // another load is under way
+	done := make(chan struct{})
+	go func() { defer close(done); e.srv.loadRevocations() }()
+	time.Sleep(100 * time.Millisecond) // long enough for a load that does not wait to have read the lists
+	now := time.Now().UTC().Truncate(time.Second)
+	l, err := revocation.Parse(revDoc(t, priv, 1, now, now.Add(time.Hour), nil, nil))
+	if err == nil {
+		err = e.st.AddRevocationListStep(store.RevocationList{Serial: l.Serial, Doc: string(l.Canonical()), NotAfter: l.NotAfter}, revocation.MaxStep)
+	}
+	e.srv.revs.loading.Unlock()
+	<-done
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur := e.srv.revList(); cur == nil || cur.Serial != 1 {
+		t.Fatalf("list in effect %+v, want the one stored meanwhile", cur)
+	}
+}
+
 // A list whose serial jumps more than MaxStep above the stored one is refused, so one huge serial cannot lock every
 // later list out.
 func TestRevocationSerialStepIsCapped(t *testing.T) {

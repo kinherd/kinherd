@@ -499,6 +499,43 @@ func (b *browser) postMultipart(path string, body []byte, ct string) (int, strin
 	return res.StatusCode, string(out)
 }
 
+// While the recipes cannot be read, a node is sent no list and a question for it gets an error: an empty list would tell
+// the node that the hub has none, and it would drop what it still has to apply.
+func TestUnreadableRecipesAreNotAnEmptyList(t *testing.T) {
+	e := newEnv(t, trustSeedKeys)
+	frames := make(chan protocol.Recipes, 8)
+	e.node("living-room", fakenode.Options{Device: tvDevice(), OnRecipes: func(rs protocol.Recipes) []protocol.RecipeStatus {
+		frames <- rs
+		return nil
+	}})
+	if first := <-frames; len(first.Recipes) != 1 {
+		t.Fatalf("%d recipes after the welcome", len(first.Recipes))
+	}
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := e.st.DB().Exec("ALTER TABLE " + from + " RENAME TO " + to); err != nil {
+			t.Fatal(err)
+		}
+		e.srv.recipesChanged()
+	}
+	n := e.srv.nodes.WSNodes()[0]
+	node := e.key("other-node", "node", nil, 0)
+	const match = "/v1/recipes/match?manufacturer=TCL&model=Smart+TV+Pro"
+	rename("recipes", "recipes_away")
+	e.srv.pushRecipes(n)
+	if r := e.do("GET", match, node, nil); r.status != 500 {
+		t.Errorf("match while the recipes cannot be read: %d %s", r.status, r.body)
+	}
+	rename("recipes_away", "recipes")
+	e.srv.pushRecipes(n)
+	if next := <-frames; len(next.Recipes) != 1 { // frames arrive in order: an empty one would be first
+		t.Errorf("the next frame has %d recipes, want 1", len(next.Recipes))
+	}
+	if r := e.do("GET", match, node, nil); r.status != 200 {
+		t.Errorf("match afterwards: %d %s", r.status, r.body)
+	}
+}
+
 func TestDashboardDevicesRecipesPackages(t *testing.T) {
 	priv, trust := publisher(t)
 	e := newEnv(t, trust)

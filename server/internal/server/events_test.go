@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -223,6 +225,69 @@ func TestEventWebhookPausesWhenTheOutcomeIsNotStored(t *testing.T) {
 	}
 	if n := len(sink.deliveries()); n != 1 {
 		t.Fatalf("%d deliveries of one event within a tenth of a second", n)
+	}
+}
+
+// A quota.reached that could not be stored (a full disk) is recorded at the next refusal, once.
+func TestQuotaReachedIsTriedAgainAfterAFailedWrite(t *testing.T) {
+	e := newEnv(t, nil)
+	exec := func(q string) {
+		t.Helper()
+		if _, err := e.st.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refuse := func() {
+		e.srv.quotaReached(2, quotaData{Cap: "monthlyBytes", Scope: "account", ID: 2, Limit: 1}, "2026-11")
+	}
+	exec(`CREATE TRIGGER full BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	refuse()
+	if evs := outbox(t, e.st); len(evs) != 0 {
+		t.Fatalf("recorded on a full disk: %+v", evs)
+	}
+	exec(`DROP TRIGGER full`)
+	for range 5 {
+		refuse()
+	}
+	if evs := outbox(t, e.st); len(evs) != 1 || evs[0].Type != EventQuotaReached {
+		t.Fatalf("%d events after the disk had room again, want 1", len(evs))
+	}
+}
+
+// logCount counts the log lines that contain text.
+type logCount struct {
+	text string
+	n    atomic.Int64
+}
+
+func (c *logCount) Write(b []byte) (int, error) {
+	if strings.Contains(string(b), c.text) {
+		c.n.Add(1)
+	}
+	return len(b), nil
+}
+
+// When the outbox cannot be read, the loop waits before it reads it again, although an event is due.
+func TestEventLoopPausesWhenTheOutboxCannotBeRead(t *testing.T) {
+	e := newEnv(t, withWebhook("http://127.0.0.1:1/"))
+	if _, err := e.st.AddEvent("evt_damaged", EventAccountEnabled, 2, time.Now(), accountData{Account: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.DB().Exec(`UPDATE events SET attempts='damaged'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := e.st.NextEventDue(); !ok {
+		t.Fatal("the damaged event is not due")
+	}
+	lines := &logCount{text: "reading the outbox failed"}
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(lines, nil)))
+	defer slog.SetDefault(old)
+	e.srv.events.nudge()
+	waitFor(t, "a failed read", func() bool { return lines.n.Load() > 0 })
+	time.Sleep(300 * time.Millisecond)
+	if n := lines.n.Load(); n > 2 { // one for the nudge, one if the loop had only just started
+		t.Fatalf("the outbox was read %d times in 0.3 s", n)
 	}
 }
 

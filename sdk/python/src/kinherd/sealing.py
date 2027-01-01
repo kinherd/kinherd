@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""End-to-end sealing for the Kinherd (docs/E2E.md), standalone.
+"""End-to-end sealing for Kinherd (docs/E2E.md).
 
 Seals a request to a node's job key so the hub and Cloudflare relay only ciphertext, and opens the node's sealed
 answer. HPKE (RFC 9180) base mode, DHKEM(X25519, HKDF-SHA256) / HKDF-SHA256 / ChaCha20-Poly1305, implemented on
@@ -28,6 +28,7 @@ import json
 import os
 import struct
 import time
+import urllib.parse
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
@@ -35,6 +36,8 @@ from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, x25519
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+
+from . import _http
 
 CONTENT_TYPE = "application/aigw-sealed"
 MAGIC = b"AIGW"
@@ -56,11 +59,12 @@ _HPKE_SUITE = b"HPKE" + struct.pack(">HHH", KEM_ID, KDF_ID, AEAD_ID)
 
 
 class SealingError(Exception):
-    """A seal, open or job-key check failed. ``code`` is the wire error code (docs/E2E.md §7)."""
+    """A seal, open or job-key check failed. ``code`` is the wire error code (docs/E2E.md §7), or ``unavailable`` /
+    ``outcome_unknown`` as in ``kinherd.HubError``. ``status`` is the HTTP status of the answer behind it, 0 without one."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, status: int = 0):
         super().__init__(f"{code}: {message}")
-        self.code = code
+        self.code, self.message, self.status = code, message, status
 
 
 # ---------------------------------------------------------------------------------------------------- HPKE base
@@ -434,48 +438,20 @@ def run_sealed(hub: str, api_key: str, model: str, content_type: str, body: byte
     closed (job_key_unpinned). A caller that holds pins should keep TOFU off: a hub that hides every pinned node
     would otherwise push it to a key of the hub's choosing. Returns (status, the hub's clear metadata, the node's opened JSON body, or None for an
     error before the node opened the request). A 2xx without a sealed body, or an unsealed error code that only a
-    node could produce, raises sealed_invalid. A non-2xx answer whose body is not a JSON object (a proxy's error
-    page) raises unavailable, with the status in the message.
+    node could produce, raises sealed_invalid. A hub that is not reached, and a non-2xx answer whose body is not a JSON
+    object (a proxy's error page), raise unavailable, with the status in the message. A request that was sent but got
+    no answer raises outcome_unknown: it may have run, so do not repeat it blindly.
     """
-    import urllib.error
-    import urllib.parse
-    import urllib.request
-
-    class _NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, *a, **k):
-            return None
-
-    opener = urllib.request.build_opener(_NoRedirect)
-    cap = 2 * MAX_ENVELOPE
-
     def call(method, path, data=None, ctype=None):
-        hdrs = {"Authorization": "Bearer " + api_key}
-        if ctype:
-            hdrs["Content-Type"] = ctype
-        req = urllib.request.Request(hub.rstrip("/") + path, data=data, method=method, headers=hdrs)
         try:
-            with opener.open(req, timeout=timeout) as r:
-                st, raw = r.status, r.read(cap + 1)
-        except urllib.error.HTTPError as e:
-            if 300 <= e.code < 400:
-                raise SealingError("sealed_invalid", f"{method} {path}: the hub answered with a redirect ({e.code})")
-            st, raw = e.code, e.read(cap + 1)
-        if len(raw) > cap:
-            raise SealingError("sealed_invalid", f"{method} {path}: the answer is larger than {cap} bytes")
-        # A non-2xx answer that is not a JSON object is a proxy or gateway page (502, 504, ...), not a hub
-        # answer: unavailable. On a 2xx it can only be a broken or tampered answer: sealed_invalid.
-        bad = "sealed_invalid" if 200 <= st < 300 else "unavailable"
-        try:
-            obj = json.loads(raw or b"{}")
-        except ValueError:
-            raise SealingError(bad, f"{method} {path}: HTTP {st} with a body that is not JSON")
-        if not isinstance(obj, dict):
-            raise SealingError(bad, f"{method} {path}: HTTP {st} with a body that is not a JSON object")
+            st, _, obj = _http.call(hub, api_key, method, path, data, ctype, timeout=timeout, cap=2 * MAX_ENVELOPE)
+        except _http.HubError as e:
+            raise SealingError("sealed_invalid" if e.code == "protocol" else e.code, e.message, e.status) from e
         return st, obj
 
     st, keys = call("GET", "/v1/sealing/keys?model=" + urllib.parse.quote(model))
     if st != 200:
-        raise SealingError("job_key_unknown", f"GET /v1/sealing/keys: {st} {keys}")
+        raise SealingError("job_key_unknown", f"GET /v1/sealing/keys: {st} {keys}", st)
     cands, last = [], None
     for k in keys.get("keys", []):
         try:
@@ -513,3 +489,23 @@ def run_sealed(hub: str, api_key: str, model: str, content_type: str, body: byte
         return st, ans, None
     _, inner = open_answer(pending, ans)
     return st, {k2: v for k2, v in ans.items() if k2 != "sealed"}, inner
+
+
+def chat_sealed(hub: str, api_key: str, model: str, messages, pins: dict, *, trust_on_first_use: bool = False,
+                timeout: float = 310.0, **params) -> Tuple[dict, dict]:
+    """One sealed chat completion: (the ``chat.completion`` object, the hub's clear metadata).
+
+    ``messages`` may be a string (one user message) or OpenAI messages; ``params`` (``max_tokens``, ``temperature``, …)
+    join them in the sealed body. The answer comes in one piece, never streamed. Pins work as in run_sealed(). Any
+    answer but a success raises SealingError with the hub's or the node's code, message and status.
+    """
+    if isinstance(messages, str):
+        messages = [{"role": "user", "content": messages}]
+    body = json.dumps({**params, "messages": list(messages)}).encode()
+    st, meta, inner = run_sealed(hub, api_key, model, "application/json", body, pins,
+                                 trust_on_first_use=trust_on_first_use, timeout=timeout)
+    if 200 <= st < 300 and isinstance(inner, dict):
+        return inner, meta
+    err = (inner if isinstance(inner, dict) else meta).get("error")
+    err = err if isinstance(err, dict) else {}
+    raise SealingError(str(err.get("code") or "internal"), str(err.get("message") or f"HTTP {st}"), st)

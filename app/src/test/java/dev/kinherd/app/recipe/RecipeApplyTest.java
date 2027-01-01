@@ -72,7 +72,12 @@ public class RecipeApplyTest {
         }
         @Override public String benchmarkBlocked() { return blocked; }
         volatile String noDownload, offline; // startBlocked()
-        @Override public String startBlocked(boolean downloads) { return offline != null ? offline : downloads ? noDownload : null; }
+        volatile Runnable duringCheck = () -> {}; // runs after startBlocked() has made up its mind
+        @Override public String startBlocked(boolean downloads) {
+            String s = offline != null ? offline : downloads ? noDownload : null;
+            duringCheck.run();
+            return s;
+        }
         long installs() { return calls.stream().filter(c -> c.equals("install effnet 1")).count(); }
         Runnable onSend = () -> {};
         @Override public void send(String frame) { sent.add(frame); onSend.run(); }
@@ -414,6 +419,74 @@ public class RecipeApplyTest {
             lists.shutdownNow();
             worker.shutdownNow();
         }
+    }
+
+    /** Two recipes are due and the link comes back while the first downloads: the second waits for the new lists. */
+    @Test(timeout = 20_000) public void aRecipeBehindADownloadWaitsForTheListsOfANewWelcome() throws Exception {
+        for (String change : new String[]{"key", "list", "none"}) {
+            FakeEnv env = new FakeEnv();
+            ScheduledExecutorService lists = Executors.newSingleThreadScheduledExecutor(), worker = Executors.newSingleThreadScheduledExecutor();
+            RecipeStore store = new RecipeStore(null);
+            AtomicReference<String> revoked = new AtomicReference<>();
+            RecipeManager m = new RecipeManager(store, () -> env, () -> true, lists, worker, System::currentTimeMillis);
+            m.setRevokedCheck(r -> r.id.equals("second") ? revoked.get() : null);
+            m.setTrustHandler(t -> { if (change.equals("key")) env.trusting = false; });
+            m.setRevocationHandler(t -> { if (change.equals("list")) revoked.set(RecipeStore.REVOKED_BY_LIST + 4); });
+            String recipes = "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{" + BODY + "}") + ","
+                    + TestKeys.sign("{" + BODY.replace("\"id\":\"tv\"", "\"id\":\"second\"") + "}") + "]}";
+            CountDownLatch downloading = new CountDownLatch(1), finish = new CountDownLatch(1);
+            env.duringInstall = () -> { downloading.countDown(); await(finish); };
+            m.welcomed(null);
+            m.message(null, "recipes", recipes);
+            await(downloading);
+            assertEquals("queued", m.activity("second"));
+            m.welcomed(null);
+            finish.countDown();
+            settle(lists, worker);
+            assertEquals(RecipeApplier.APPLIED, store.outcome("tv").status);
+            assertEquals(1, env.installs());
+            assertNull(store.outcome("second"));
+            assertNull(m.activity("second"));
+            env.calls.clear();
+            m.message(null, "trust", "{}");
+            m.message(null, "revocations", "{}");
+            m.message(null, "recipes", recipes);
+            settle(lists, worker);
+            assertEquals(change, change.equals("none") ? 1 : 0, env.installs());
+            if (change.equals("none")) assertEquals(RecipeApplier.APPLIED, store.outcome("second").status);
+            else assertEquals(List.of(), env.calls);
+            lists.shutdownNow();
+            worker.shutdownNow();
+        }
+    }
+
+    /** The lists come in just while the worker puts a recipe back: no later frame would start it. */
+    @Test(timeout = 20_000) public void aRecipePutBackWhileTheListsArriveIsStillApplied() throws Exception {
+        FakeEnv env = new FakeEnv();
+        ScheduledExecutorService lists = Executors.newSingleThreadScheduledExecutor(), worker = Executors.newSingleThreadScheduledExecutor();
+        RecipeStore store = new RecipeStore(null);
+        RecipeManager m = new RecipeManager(store, () -> env, () -> true, lists, worker, System::currentTimeMillis);
+        String recipes = "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{" + BODY + "}") + ","
+                + TestKeys.sign("{" + BODY.replace("\"id\":\"tv\"", "\"id\":\"second\"") + "}") + "]}";
+        CountDownLatch queued = new CountDownLatch(1);
+        env.duringInstall = () -> await(queued);
+        env.duringBenchmark = () -> {
+            env.duringBenchmark = () -> {};
+            env.offline = "no connection to the hub";
+            env.duringCheck = () -> {
+                env.duringCheck = () -> {};
+                env.offline = null;
+                m.message(null, "recipes", recipes);
+                try { drain(lists); } catch (Exception e) { throw new IllegalStateException(e); }
+            };
+        };
+        m.message(null, "recipes", recipes);
+        drain(lists);
+        queued.countDown();
+        settle(lists, worker);
+        assertEquals(RecipeApplier.APPLIED, store.outcome("second").status);
+        lists.shutdownNow();
+        worker.shutdownNow();
     }
 
     /** The lists thread is behind: what it still has to do before a trust frame does not see the recipes after it. */

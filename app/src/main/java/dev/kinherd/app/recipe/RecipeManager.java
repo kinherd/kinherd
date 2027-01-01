@@ -264,15 +264,13 @@ public final class RecipeManager implements HubLink.Extension {
      * {@code autoApplyRecipes} on, once per version; further tries of a recipe a tap started; and the add-on recipes of
      * provision requests. Those are applied only for requests the owner opted in to ON THIS DEVICE (the store's consent,
      * never the hub's word alone), without autoApplyRecipes, once per request and version. Outcomes:
-     * "provision:<request>:<recipeId>". Runs again after every push, recipe and retry wait; between a welcome and its
-     * recipes it does nothing, as the lists of that welcome may still be on their way.
+     * "provision:<request>:<recipeId>". Runs again after every push, recipe and retry wait.
      */
     private void applyDue() {
         boolean auto = autoApply.getAsBoolean();
         List<Entry> all;
         Map<String, List<String>> reqs;
         synchronized (this) {
-            if (listed != welcomes) return;
             all = arrived;
             reqs = provision;
             waiting = null;
@@ -306,14 +304,25 @@ public final class RecipeManager implements HubLink.Extension {
         }
         long at = dueAt(o, r, auto, now);
         if (at > now) return at;
+        String held = held(r);
+        synchronized (this) {
+            if (held != null) { waiting = held; return now + RECHECK_MS; }
+            if (!queued.add(key)) return NEVER;
+        }
+        start(key, r, request, false);
+        return NEVER;
+    }
+
+    /**
+     * Why {@code r} may not start by itself now, or null. Between a welcome and its recipes nothing does: the trust
+     * update and the lists of that welcome may still be on their way. The link is asked first: once it is ready, its
+     * welcome is counted here.
+     */
+    private String held(Recipe r) {
         RecipeApplier.Env e = env.get();
         String blocked = e == null ? null : e.startBlocked(!r.models.isEmpty());
-        if (blocked != null) {
-            synchronized (this) { waiting = blocked; }
-            return now + RECHECK_MS;
-        }
-        if (claim(key, r, tries, tapped)) start(key, r, request);
-        return NEVER;
+        if (blocked != null) return blocked;
+        synchronized (this) { return listed == welcomes ? null : "the hub has not sent its lists yet"; }
     }
 
     /** When {@code r} starts by itself after the outcome {@code o}: a time up to {@code now} = at once. */
@@ -361,37 +370,38 @@ public final class RecipeManager implements HubLink.Extension {
         synchronized (this) { for (Entry e : entries) if (e.recipe.id.equals(recipeId)) r = e.recipe; }
         if (r == null) return false;
         Recipe x = r;
-        if (claim(x.id, x, 0, true)) lists.execute(() -> start(x.id, x, null)); // behind any trust frame that came before the tap
+        synchronized (this) {
+            if (!queued.add(x.id)) return true;
+            store.record(x.id, x.version, "applying", "", clock.getAsLong(), x.signedBy, 0, 0, true); // the tap survives the process
+        }
+        lists.execute(() -> start(x.id, x, null, true)); // behind any trust frame that came before the tap
         return true;
     }
 
-    /** Marks {@code key} as queued; false when it already is. */
-    private synchronized boolean claim(String key, Recipe r, int tries, boolean tapped) {
-        if (!queued.add(key)) return false;
-        store.record(key, r.version, "applying", "", clock.getAsLong(), r.signedBy, tries, 0, tapped); // so a reconnect during the apply does not start it again
-        return true;
-    }
-
-    private void start(String key, Recipe r, String request) {
+    private void start(String key, Recipe r, String request, boolean tap) {
         try {
-            worker.execute(() -> run(key, r, request));
+            worker.execute(() -> run(key, r, request, tap));
         } catch (RejectedExecutionException e) {
             synchronized (this) { queued.remove(key); }
         }
     }
 
     /** Applies {@code r}; with {@code request} as the add-on of that provision request. */
-    private void run(String key, Recipe r, String request) {
+    private void run(String key, Recipe r, String request, boolean tap) {
         if (request != null && !r.ref().equals(store.consented(request))) { // withdrawn while it waited: nothing runs
             synchronized (this) { queued.remove(key); }
-            store.dropOutcome(key); // the "applying" it was queued with
+            return;
+        }
+        if (!tap && held(r) != null) { // it waited behind another recipe, and the link changed meanwhile
+            synchronized (this) { queued.remove(key); }
+            try { lists.execute(this::applyDue); } catch (RejectedExecutionException ignored) {} // the lists may be in by now
             return;
         }
         RecipeApplier.Env e = env.get();
         synchronized (this) { applying = key; step = "starting"; }
         RecipeStore.Outcome before = store.outcome(key);
-        int tries = before == null ? 1 : before.tries + 1;
-        boolean tapped = before != null && before.tapped;
+        boolean same = before != null && before.version == r.version, tapped = same && before.tapped;
+        int tries = same ? before.tries + 1 : 1;
         // counted on disk before anything happens: a recipe that takes the app down with it stops after MAX_TRIES
         boolean counted = store.record(key, r.version, "applying", "", clock.getAsLong(), r.signedBy, tries, 0, tapped);
         RecipeApplier.Outcome o = null;

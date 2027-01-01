@@ -128,6 +128,20 @@ public class RecipeRetryTest {
         assertEquals(2, env.installs());
     }
 
+    /** The network turns metered while another recipe downloads: the one behind it waits, and no try is counted. */
+    @Test public void aRecipeBehindAnotherAsksAgainBeforeItStarts() throws Exception {
+        String second = RecipeApplyTest.BODY.replace("\"id\":\"tv\"", "\"id\":\"second\"");
+        frame = frame.replace("]}", "," + TestKeys.sign("{" + second + "}") + "]}");
+        env.duringInstall = () -> env.noDownload = "the network is metered";
+        assertEquals(1, pushAfter(0));
+        assertEquals(RecipeApplier.APPLIED, store.outcome("tv").status);
+        assertEquals(null, store.outcome("second"));
+        assertTrue(manager.describe(), manager.describe().contains("waiting: the network is metered"));
+        env.noDownload = null;
+        assertEquals(2, pushAfter(0));
+        assertEquals(1, store.outcome("second").tries);
+    }
+
     /** Offline, the node cannot know what was revoked meanwhile; that holds for a recipe without packages too. */
     @Test public void nothingStartsByItselfWithoutTheHub() throws Exception {
         frame = "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{\"schema\":1,\"id\":\"tv\",\"version\":2,\"title\":\"TV\","

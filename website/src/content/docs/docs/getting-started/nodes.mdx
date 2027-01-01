@@ -152,7 +152,8 @@ The app needs Android 11 or newer. Build it on a computer with JDK 17 or newer a
    choose *It matches*. Then type the code and choose *Pair*. Type an address yourself only for a hub with a public https
    address: the app does not accept a home hub's own certificate for a typed address.
 
-   You can also set the device up from a computer: `kinherd device add -adb <ip>:5555 -apk <file>`.
+   You can also set the device up from a computer: `kinherd device add -adb <ip>:5555 -apk <file>`,
+   with the hub's address in `AIGW_HUB` and the admin key in `AIGW_ADMIN_KEY`.
 
 4. **Approve** the device on the dashboard's **Nodes** page. It gets no work before that.
 

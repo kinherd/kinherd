@@ -41,6 +41,7 @@ type linkHub struct {
 	token string
 	dials []string // the token of each dial
 	gets  []string // other requests
+	down  bool     // a proxy answers for it
 }
 
 func newLinkHub(t *testing.T, tls bool) *linkHub {
@@ -48,19 +49,26 @@ func newLinkHub(t *testing.T, tls bool) *linkHub {
 	f := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		h.mu.Lock()
-		ok := token == h.token
+		ok, down := token == h.token, h.down
 		if strings.HasSuffix(r.URL.Path, "/connect") {
 			h.dials = append(h.dials, token)
 		} else {
 			h.gets = append(h.gets, r.URL.Path)
 		}
 		h.mu.Unlock()
+		if down {
+			http.Error(w, "no hub", 503)
+			return
+		}
 		if !ok {
 			http.Error(w, `{"error":{"code":"unauthorized"}}`, 401)
 			return
 		}
 		if !strings.HasSuffix(r.URL.Path, "/connect") {
-			if b := h.files[path.Base(r.URL.Path)]; b != nil {
+			h.mu.Lock()
+			b := h.files[path.Base(r.URL.Path)]
+			h.mu.Unlock()
+			if b != nil {
 				_, _ = w.Write(b)
 				return
 			}
@@ -99,6 +107,13 @@ func (h *linkHub) send(c *websocket.Conn, frame string) {
 	if err := c.Write(context.Background(), websocket.MessageText, []byte(frame)); err != nil {
 		h.t.Errorf("hub: %v", err)
 	}
+}
+
+// set changes the hub's answers.
+func (h *linkHub) set(down bool, files map[string][]byte) {
+	h.mu.Lock()
+	h.down, h.files = down, files
+	h.mu.Unlock()
 }
 
 // next is the node's next frame that ok accepts.
@@ -425,5 +440,53 @@ func TestLANServesPackages(t *testing.T) {
 	defer public.mu.Unlock()
 	if !slices.Contains(lan.gets, "/v1/revocations") || !slices.Contains(lan.gets, "/v1/packages/pkg-c/1.0/manifest.json") || len(public.dials)+len(public.gets) != 0 {
 		t.Errorf("LAN %v; public %v %v", lan.gets, public.dials, public.gets)
+	}
+}
+
+func recipesFrame(t *testing.T, doc string) string {
+	b, _ := json.Marshal(map[string]any{"type": "recipes", "recipes": []json.RawMessage{signRecipe(t, seedKey(200), doc)}})
+	return string(b)
+}
+
+// A recipe that is due while the hub is away is not tried, so no try counts; it is applied once the hub is back and
+// has sent its lists.
+func TestRecipeWaitsForTheLink(t *testing.T) {
+	h := newLinkHub(t, false)
+	n := servingNode(t, h)
+	on := true
+	n.Settings.AutoApplyRecipes = &on
+	fakeModels(t)
+	serve(t, n)
+	c := <-h.conns
+	status := func(m map[string]any) bool { return m["type"] == "recipeStatus" }
+	h.send(c, recipesFrame(t, goodRecipe)) // before its package is there
+	if m := h.next("recipe status", status); m["status"] != "failed" {
+		t.Fatalf("recipe status %v", m)
+	}
+	settle(n)
+	st := n.readRecipeState() // as if that was long ago
+	st.Try.At = st.Try.At.Add(-time.Hour)
+	n.saveRecipeState(st)
+	look := func(when string) {
+		t.Helper()
+		due(n)
+		n.startRecipe()
+		time.Sleep(100 * time.Millisecond)
+		settle(n)
+		if got := n.readRecipeState().Try; got == nil || got.Count != 1 {
+			t.Errorf("%s: try %+v", when, got)
+		}
+	}
+	h.set(true, nil)
+	c.CloseNow()
+	wait(t, "the lost link", func() bool { return n.link.Load().Status().State == hub.StateBackoff })
+	look("without the hub")
+	h.set(false, testPackage(t, "pkg-c", seedKey(200)))
+	c = <-h.conns
+	wait(t, "the link", func() bool { return n.link.Load().Status().State == hub.StateConnected })
+	look("before the hub's lists")
+	h.send(c, recipesFrame(t, goodRecipe))
+	if m := h.next("recipe status", status); m["status"] != "applied" {
+		t.Errorf("recipe status %v", m)
 	}
 }

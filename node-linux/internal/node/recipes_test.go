@@ -148,8 +148,9 @@ func (p *pushes) push(n *Node, docs ...json.RawMessage) {
 
 func settle(n *Node) {
 	for range 1000 {
+		on, up := n.connection()
 		n.mu.Lock()
-		busy := n.applying != "" || n.pendingRc != nil && n.serving.Load() && !time.Now().Before(n.recipeAt)
+		busy := n.applying != "" || n.pendingRc != nil && n.serving.Load() && up && on.Equal(n.recipesOn) && !time.Now().Before(n.recipeAt)
 		n.mu.Unlock()
 		if !busy && n.applyMu.TryLock() {
 			n.applyMu.Unlock()

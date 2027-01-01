@@ -61,7 +61,7 @@ type Server struct {
 
 	ctx      context.Context // hub lifetime (WebSocket sessions)
 	cancel   context.CancelFunc
-	bg       sync.WaitGroup // background loops; Drain waits for them so the store can be closed safely
+	bg       sync.WaitGroup // background loops; Stop waits for them so the store can be closed safely
 	draining atomic.Bool
 
 	upstream map[string]*http.Client // provider name → client
@@ -174,6 +174,7 @@ func New(cfg config.Config, st *store.Store, build Build) *Server {
 		s.nodes.StartRevalidation(ctx, time.Duration(cfg.Nodes.RevalidateSec)*time.Second, s.keyActive)
 	})
 	s.goBG(func() { s.pruneTickets(ctx) })
+	s.goBG(func() { s.pruneLoop(ctx) })
 	s.goBG(func() { s.expireHolds(ctx) })
 	s.goBG(func() { s.alerts.run(ctx) })  // budget alerts (alerts.go)
 	s.goBG(func() { s.events.run(ctx) })  // events and webhooks (events.go)
@@ -187,15 +188,87 @@ func (s *Server) Nodes() *nodes.Manager { return s.nodes }
 // Auth exposes the authenticator (tests).
 func (s *Server) Auth() *auth.Authenticator { return s.auth }
 
-// Drain makes /readyz fail and disconnects nodes; call before http.Server.Shutdown.
-func (s *Server) Drain() {
+// stopWait bounds what Stop does after the grace period. A container is killed 30 s after SIGTERM and the grace is
+// 25 s by default, so this leaves the store time to write what it still holds.
+const stopWait = 3 * time.Second
+
+// Stop ends the hub so that running requests finish and nothing writes after it returns, when the store can be closed:
+// /readyz fails and servers (this hub's listeners) take no more connections, running requests get up to grace, then
+// the nodes are disconnected (requests that still wait for one fail), and last the background loops end.
+func (s *Server) Stop(grace time.Duration, servers ...*http.Server) {
 	s.draining.Store(true)
+	shutdown(grace, servers)
+	end := time.Now().Add(stopWait)
 	s.nodes.CloseAll(protocol.CloseHubStops, "hub shutting down")
+	if !s.nodes.WaitSessions(2 * time.Second) {
+		slog.Warn("a node did not answer the close")
+	}
+	shutdown(500*time.Millisecond, servers) // requests that ended with their node are still being answered and recorded
 	s.cancel()
-	s.bg.Wait()
+	done := make(chan struct{})
+	go func() {
+		s.nodes.WaitSessions(time.Until(end)) // cancel also ended the ones that did not answer
+		s.bg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Until(end)):
+		slog.Warn("background work did not end in time")
+	}
 }
 
-// goBG runs f as a background loop that Drain waits for.
+// Drain is Stop for a hub whose listeners are not its own (tests).
+func (s *Server) Drain() { s.Stop(0) }
+
+// shutdown closes the listeners of servers and waits up to d for their running requests.
+func shutdown(d time.Duration, servers []*http.Server) {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, srv := range servers {
+		wg.Go(func() {
+			if err := srv.Shutdown(ctx); err != nil {
+				slog.Warn("requests still running", "waited", d.String(), "err", err)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// pruneLoop applies the audit retention at the start and every 6 hours.
+func (s *Server) pruneLoop(ctx context.Context) {
+	tick := time.NewTicker(6 * time.Hour)
+	defer tick.Stop()
+	for {
+		s.pruneOld(time.Now())
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// pruneOld deletes audit rows, daily usage and account events older than the audit settings keep them.
+func (s *Server) pruneOld(now time.Time) {
+	a := s.cfg.Audit
+	report := func(what string, days int, n int64, err error) {
+		if err != nil {
+			slog.Error(what+" not pruned", "retentionDays", days, "err", err)
+		} else if n > 0 {
+			slog.Info(what+" pruned", "rows", n, "retentionDays", days)
+		}
+	}
+	n, err := s.st.PruneAudit(a.RetentionDays)
+	report("audit", a.RetentionDays, n, err)
+	n, err = s.st.PruneUsage(a.UsageDays, now)
+	report("daily usage", a.UsageDays, n, err)
+	n, err = s.st.PruneAccountEvents(a.AccountEventsDays, now)
+	report("account events", a.AccountEventsDays, n, err)
+}
+
+// goBG runs f as a background loop that Stop waits for.
 func (s *Server) goBG(f func()) {
 	s.bg.Add(1)
 	go func() { defer s.bg.Done(); f() }()

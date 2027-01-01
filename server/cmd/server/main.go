@@ -5,7 +5,6 @@
 package main
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -244,6 +243,7 @@ func run(cfg config.Config) error {
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
 	}
+	servers := []*http.Server{hs} // what Stop shuts down
 	errc := make(chan error, 3)
 	go func() {
 		slog.Info("listening", "addr", cfg.Listen, "tls", cfg.TLS.Cert != "", "name", cfg.Name, "version", version, "commit", commit)
@@ -257,13 +257,13 @@ func run(cfg config.Config) error {
 			errc <- err
 		}
 	}()
-	var ls *http.Server
 	stopLAN := make(chan struct{})
 	defer close(stopLAN)
 	if lanLn != nil {
 		first := lanNow
-		ls = &http.Server{Handler: srv.LANHandler(), ReadHeaderTimeout: hs.ReadHeaderTimeout, ReadTimeout: hs.ReadTimeout,
+		ls := &http.Server{Handler: srv.LANHandler(), ReadHeaderTimeout: hs.ReadHeaderTimeout, ReadTimeout: hs.ReadTimeout,
 			WriteTimeout: hs.WriteTimeout, IdleTimeout: hs.IdleTimeout, MaxHeaderBytes: hs.MaxHeaderBytes, ErrorLog: hs.ErrorLog}
+		servers = append(servers, ls)
 		go func() {
 			slog.Info("LAN listener (node endpoints only, TLS)", "addrs", lanLn.Addrs(), "urls", srv.LANEndpoints(),
 				"certSha256", cfg.LAN.CertSha256, "fingerprint", lan.Fingerprint(cfg.LAN.CertSha256), "mdns", mdnsAnn != nil && len(first.mdnsAddrs) > 0)
@@ -303,9 +303,9 @@ func run(cfg config.Config) error {
 			}
 		}()
 	}
-	var ms *http.Server
 	if cfg.MetricsAddr != "" {
-		ms = &http.Server{Addr: cfg.MetricsAddr, Handler: srv.MetricsHandler(), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second}
+		ms := &http.Server{Addr: cfg.MetricsAddr, Handler: srv.MetricsHandler(), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second}
+		servers = append(servers, ms)
 		go func() {
 			slog.Info("metrics listening", "addr", cfg.MetricsAddr)
 			if err := ms.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
@@ -313,49 +313,16 @@ func run(cfg config.Config) error {
 			}
 		}()
 	}
-	stopPrune := make(chan struct{})
-	go func() {
-		tick := time.NewTicker(6 * time.Hour)
-		defer tick.Stop()
-		for {
-			if n, err := st.PruneAudit(cfg.Audit.RetentionDays); err == nil && n > 0 {
-				slog.Info("audit pruned", "rows", n, "retentionDays", cfg.Audit.RetentionDays)
-			}
-			if n, err := st.PruneUsage(cfg.Audit.UsageDays, time.Now()); err == nil && n > 0 {
-				slog.Info("daily usage pruned", "rows", n, "retentionDays", cfg.Audit.UsageDays)
-			}
-			if n, err := st.PruneAccountEvents(cfg.Audit.AccountEventsDays, time.Now()); err == nil && n > 0 {
-				slog.Info("account events pruned", "rows", n, "retentionDays", cfg.Audit.AccountEventsDays)
-			}
-			select {
-			case <-stopPrune:
-				return
-			case <-tick.C:
-			}
-		}
-	}()
-
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	select {
 	case s := <-sig:
 		slog.Info("shutting down", "signal", s.String())
 	case err := <-errc:
+		srv.Stop(0, servers...)
 		return err
 	}
-	close(stopPrune)
-	srv.Drain()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(t.ShutdownSec)*time.Second)
-	defer cancel()
-	if err := hs.Shutdown(ctx); err != nil {
-		slog.Warn("shutdown incomplete", "err", err)
-	}
-	if ms != nil {
-		_ = ms.Shutdown(ctx)
-	}
-	if ls != nil {
-		_ = ls.Shutdown(ctx)
-	}
+	srv.Stop(time.Duration(t.ShutdownSec)*time.Second, servers...)
 	slog.Info("stopped")
 	return nil
 }

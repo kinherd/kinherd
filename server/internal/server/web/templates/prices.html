@@ -15,7 +15,7 @@
   <tbody>{{range .Rows}}
   <tr><td><strong>{{.Node}}</strong>{{if not .Online}} <span class="badge fails">offline</span>{{end}}</td><td>{{.Model}}{{with .Version}} <span class="muted">v{{.}}</span>{{end}}</td>
     <td>{{.Class}}</td>
-    <td class="nowrap">{{if .Listing}}{{if and $.CreditsMode (not .Price)}}suggested price{{else}}{{.Price}}{{end}}{{if and .PerSecond (not $.CreditsMode)}} + {{.PerSecond}}/s{{end}} · {{.Visibility}}{{if not .Enabled}} · <span class="badge fails">paused</span>{{end}}{{else}}<span class="muted">not listed (private, free)</span>{{end}}</td>
+    <td class="nowrap">{{if .Listing}}{{if and $.CreditsMode (not .Price)}}suggested price{{else}}{{.Price}}{{if and $.CreditsMode .Suggestion.Price}}{{if gt .Price .Suggestion.Max}}, {{.Suggestion.Max}} applies{{else if lt .Price .Suggestion.Min}}, {{.Suggestion.Min}} applies{{end}}{{end}}{{end}}{{if and .PerSecond (not $.CreditsMode)}} + {{.PerSecond}}/s{{end}} · {{.Visibility}}{{if not .Enabled}} · <span class="badge fails">paused</span>{{end}}{{else}}<span class="muted">not listed (private, free)</span>{{end}}</td>
     <td>{{if not $.CreditsMode}}<strong>suggested {{.Suggestion.Price}}</strong>, typical {{.Suggestion.Low}}–{{.Suggestion.High}}<br><span class="muted small">{{.Suggestion.Explanation}}</span>
       {{- else if .Suggestion.Price}}<strong>suggested {{.Suggestion.Price}}</strong>{{else}}<span class="muted">not in the price table</span>{{end}}</td>
     <td><form method="post" action="/admin/prices?owner={{$.Owner}}" class="inline">

@@ -3,6 +3,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -70,6 +71,31 @@ func TestDashboardPricesWithCredits(t *testing.T) {
 	for typed, want := range map[string]string{"1,000.5": "Write the price as a number, such as 10 or 4.5.", "101": "price: 1 to 100 credits"} {
 		if code, body := save(typed); code != http.StatusBadRequest || !strings.Contains(text(body), want) || stored() != 7_000_000 {
 			t.Errorf("%q: %d, stored %s", typed, code, stored())
+		}
+	}
+}
+
+// A stored price outside the bounds: the page names the one that applies beside it.
+func TestDashboardPriceOutsideTheBounds(t *testing.T) {
+	h := newPriceHub(t, "10", nil)
+	h.limit("100")
+	h.ask("60")
+	owner, err := h.st.NodeOwner(h.node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := login(t, h.env)
+	for _, c := range []struct {
+		min, max float64
+		want     string
+	}{{1, 100, "60 · market"}, {1, 60, "60 · market"}, {1, 50, "60, 50 applies · market"}, {70, 90, "60, 70 applies · market"}} {
+		h.srv.cfg.Market.MinPrice, h.srv.cfg.Market.MaxPrice = c.min, c.max
+		_, page, _ := b.get("/admin/prices?owner=" + itoa64(owner))
+		lacks(t, fmt.Sprint(c.min, " to ", c.max), text(page), " "+c.want)
+		h.forget()
+		asks, _, _ := strings.Cut(h.tell(h.app, ""), " ")
+		if _, applies, ok := strings.Cut(c.want, ", "); ok && applies != asks+" applies · market" || !ok && asks != "60" {
+			t.Errorf("the hub asks %s, the page says %s", asks, c.want)
 		}
 	}
 }

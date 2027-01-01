@@ -1,16 +1,11 @@
-# Linux node end-to-end test in Docker (hub container + node container with Debian's TFLite): heavy, so it runs
-# GitHub registers a workflow only after an event triggers it; path filters include this file.
-# nightly and on demand rather than on every push. The model package (models/efficientnet-lite4-int8, 14 MB) is not in
-# git: it is downloaded from the private repo's GitHub Release `models-v1` and checked against node-linux/test/models.sha256.
+# Linux node end-to-end test in Docker (hub container + node container with Debian's TFLite), with a real model. By hand:
+# the model package (efficientnet-lite4-int8, 14 MB) comes from this repository's release `models-v1`, which is not
+# published yet; it is checked against node-linux/test/models.sha256. joint.yml tests hub and node without a model, and
+# tflite.yml the library that the releases ship.
 name: node-linux-e2e
 
 on:
-  # The nightly schedule is off until the migration release: this job downloads the model package from the
-  # models-v1 release, which does not exist in this repository yet, so every scheduled run fails with
-  # "release not found". Manual runs stay available.
-  # TODO: re-enable the schedule (cron "41 3 * * *") once models-v1 is published in kinherd/kinherd.
-  # schedule:
-  #   - cron: "41 3 * * *"
+  # TODO: a schedule once models-v1 exists in kinherd/kinherd; until then every run ends with "release not found".
   workflow_dispatch:
 
 permissions:

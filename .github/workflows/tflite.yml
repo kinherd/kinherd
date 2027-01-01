@@ -17,6 +17,7 @@ on:
     branches: [main]
     paths:
       - node-linux/release/build-tflite.sh
+      - node-linux/internal/runtime/**
       - .github/workflows/tflite.yml
   schedule:
     - cron: "47 4 * * 1,4"
@@ -55,11 +56,29 @@ jobs:
             -v "$PWD/node-linux/release:/rel:ro" -v "$PWD/out:/out" "$TFLITE_IMAGE" \
             /rel/build-tflite.sh "${{ matrix.arch }}" /out
       - name: Check the C API symbols the node loads
-        # readelf reads any ELF architecture (the runner's nm cannot read the cross-compiled arm64 library)
+        # readelf reads any ELF architecture (the runner's nm cannot read the cross-compiled arm64 library); the names
+        # are the ones tflite_linux.go registers
         run: |
           set -o pipefail
           readelf --dyn-syms -W "out/libtensorflowlite_c-linux-${{ matrix.arch }}.so" | awk '$7 != "UND" { sub(/@.*/, "", $8); print $8 }' > syms
-          for s in TfLiteInterpreterCreate TfLiteVersion; do grep -qx "$s" syms || { echo "missing $s" >&2; exit 1; }; done
+          sed -n 's/^.*reg(&a\.[A-Za-z]*, "\(TfLite[A-Za-z]*\)").*/\1/p' node-linux/internal/runtime/tflite_linux.go > needed
+          [ "$(wc -l < needed)" -ge 20 ] || { echo "found only these names in tflite_linux.go:" >&2; cat needed >&2; exit 1; }
+          while read -r s; do grep -qx "$s" syms || { echo "missing $s" >&2; exit 1; }; done < needed
+      - if: matrix.arch == 'amd64' # the runner cannot load the arm64 library
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: node-linux/go.mod
+          cache-dependency-path: node-linux/go.sum
+      - name: The node loads this library and runs its reference models
+        if: matrix.arch == 'amd64'
+        working-directory: node-linux
+        env:
+          AIGW_TFLITE_LIB: ${{ github.workspace }}/out/libtensorflowlite_c-linux-amd64.so
+        run: |
+          set -o pipefail
+          go test ./internal/runtime -run '^TestRuntimeIntegration$' -count=1 -v | tee test.log
+          # without the library the test skips itself, and without the test nothing runs
+          grep -q -- '^--- PASS: TestRuntimeIntegration' test.log && ! grep -q -- '--- SKIP' test.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tflite-${{ matrix.arch }}

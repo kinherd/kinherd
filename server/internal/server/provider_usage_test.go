@@ -85,8 +85,9 @@ func TestProviderStreamClientGoneCounts(t *testing.T) {
 	defer silent.Close()
 	for _, c := range []struct {
 		name, url string
+		answers   bool
 		want      int64
-	}{{"after the first text", streamProvider(t, []string{aiChunk + "\n\n"}, 0, "hang"), 26}, {"before the answer", silent.URL, 25}} {
+	}{{"after the first text", streamProvider(t, []string{aiChunk + "\n\n"}, 0, "hang"), true, 26}, {"before the answer", silent.URL, false, 25}} {
 		t.Run(c.name, func(t *testing.T) {
 			e := providerEnv(t, c.url, false)
 			_, key := e.adminKeyFor(store.HomeOwner, `{"name":"gone","tpmLimit":1000}`)
@@ -95,11 +96,17 @@ func TestProviderStreamClientGoneCounts(t *testing.T) {
 			req, _ := http.NewRequestWithContext(ctx, "POST", e.ts.URL+"/openai/v1/chat/completions",
 				strings.NewReader(`{"model":"gpt-4o-mini","stream":true,"messages":[{"role":"user","content":"`+strings.Repeat("p", 96)+`"}]}`))
 			req.Header.Set("Authorization", "Bearer "+key)
-			go func() { <-asked; cancel() }()
-			if res, err := http.DefaultClient.Do(req); err == nil {
+			if !c.answers {
+				go func() { <-asked; cancel() }()
+			}
+			res, err := http.DefaultClient.Do(req)
+			if err == nil {
 				_, _ = bufio.NewReader(res.Body).ReadString('\n')
 				cancel()
 				res.Body.Close()
+			}
+			if (err == nil) != c.answers {
+				t.Fatalf("the hub answered: %v, want %v (%v)", err == nil, c.answers, err)
 			}
 			waitFor(t, "the estimate", func() bool { return e.srv.Auth().TokensLastMinute("gone") > 0 })
 			if n := e.srv.Auth().TokensLastMinute("gone"); n != c.want {

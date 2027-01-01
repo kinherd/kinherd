@@ -458,6 +458,7 @@ type AnthropicStream struct {
 	started   bool
 	open      bool   // a content block is open
 	kind      string // "text" or "tool_use"
+	tools     bool   // a tool_use block was opened, perhaps with text after it
 	tool      int    // the open tool_use block's chat tool_calls index
 	blocks    int    // content blocks started so far
 	finish    string
@@ -500,7 +501,7 @@ func (s *AnthropicStream) openBlock(kind string, block map[string]any) error {
 	if err := s.closeBlock(); err != nil {
 		return err
 	}
-	s.open, s.kind = true, kind
+	s.open, s.kind, s.tools = true, kind, s.tools || kind == "tool_use"
 	s.blocks++
 	return s.send("content_block_start", map[string]any{"index": s.blocks - 1, "content_block": block})
 }
@@ -570,7 +571,7 @@ func (s *AnthropicStream) End(u Usage) error {
 	if err := s.start(); err != nil {
 		return err
 	}
-	if s.kind == "tool_use" && (s.finish == "stop" || s.finish == "") {
+	if s.tools && (s.finish == "stop" || s.finish == "") {
 		s.finish = "tool_calls"
 	}
 	if err := s.closeBlock(); err != nil {

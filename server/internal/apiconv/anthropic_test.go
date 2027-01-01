@@ -248,15 +248,18 @@ func TestAnthropicStreamToolUse(t *testing.T) {
 	}
 }
 
-// Tool calls mean tool_use, also when the node names no finish_reason or "stop".
+// Tool calls mean tool_use, also when the node names no finish_reason or "stop", and when text follows them.
 func TestAnthropicStreamToolUseWithoutFinish(t *testing.T) {
 	for _, finish := range []string{"", "stop"} {
-		emit, evs := collect(t)
-		s := NewAnthropicStream("msg_1", "m", 1, emit)
-		_ = s.Chunk(chunkJSON(`{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"}}]}`, finish))
-		_ = s.End(Usage{1, 5})
-		if e := *evs; e[len(e)-2].data["delta"].(map[string]any)["stop_reason"] != "tool_use" {
-			t.Errorf("finish_reason %q: %v", finish, e[len(e)-2].data)
+		for _, after := range []string{"", "done"} {
+			emit, evs := collect(t)
+			s := NewAnthropicStream("msg_1", "m", 1, emit)
+			_ = s.Chunk(chunkJSON(`{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"}}]}`, ""))
+			_ = s.Chunk(chunkJSON(`{"content":"`+after+`"}`, finish))
+			_ = s.End(Usage{1, 5})
+			if e := *evs; e[len(e)-2].data["delta"].(map[string]any)["stop_reason"] != "tool_use" {
+				t.Errorf("finish_reason %q, text after the call %q: %v", finish, after, e[len(e)-2].data)
+			}
 		}
 	}
 }

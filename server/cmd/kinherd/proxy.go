@@ -153,10 +153,28 @@ func (p pinFlag) Set(v string) error {
 // pinArg is the -pin that keeps a device, to paste into a shell; "" for a name with characters that no hub gives to a
 // device: in a shell it could be a command.
 func pinArg(name, fingerprint string) string {
-	if strings.Trim(strings.ToLower(name), "abcdefghijklmnopqrstuvwxyz0123456789._-") != "" || name == "" {
+	if !plainName(name) {
 		return ""
 	}
 	return fmt.Sprintf("-pin %q", name+"="+sealing.Short(fingerprint))
+}
+
+func plainName(name string) bool {
+	return name != "" && strings.Trim(strings.ToLower(name), "abcdefghijklmnopqrstuvwxyz0123456789._-") == ""
+}
+
+// priceLine is what a request for model costs on the device of k, "" when the hub does not say.
+func priceLine(model string, k sealing.KeyEntry) string {
+	s, m, l := k.Price.Credits["S"], k.Price.Credits["M"], k.Price.Credits["L"]
+	switch {
+	case !plainName(model):
+		return ""
+	case k.Price.Own || k.Price.Shared:
+		return "      " + model + ": free\n"
+	case s != "" && m != "" && l != "":
+		return fmt.Sprintf("      %s: %s / %s / %s credits (small / medium / large)\n", model, s, m, l)
+	}
+	return ""
 }
 
 // noPin is the error of a start without a pin: what a pin is for, and the devices the hub names now.
@@ -165,7 +183,7 @@ func (p *proxy) noPin(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var lines []string
+	devices := map[string][]string{} // the -pin of each device, and a line for the price of each of its models
 	var refused error
 	for _, m := range models {
 		one, cancel := context.WithTimeout(ctx, p.hub.http.Timeout)
@@ -187,22 +205,24 @@ func (p *proxy) noPin(ctx context.Context) error {
 				refused = fmt.Errorf("proxy: the hub names a device %q; only letters, digits, dot, _ and - can be in a name", k.Node)
 				continue
 			}
-			if l := "  " + arg + "\n"; !slices.Contains(lines, l) {
-				lines = append(lines, l)
+			if l := priceLine(m.ID, k); !slices.Contains(devices[arg], l) {
+				devices[arg] = append(devices[arg], l)
 			}
 		}
 	}
-	if len(lines) == 0 && refused != nil {
+	if len(devices) == 0 && refused != nil {
 		return refused
 	}
-	slices.Sort(lines)
-	devices := "The hub names no device that takes sealed requests now. Is one online?\n"
-	if len(lines) > 0 {
-		devices = "The hub names these devices now. Compare each fingerprint with the one the device itself shows (the app's\n" +
-			"status screen, \"Sealing key\"; kinherd-node status, \"Sealing\"), then start the proxy with those you trust:\n\n" + strings.Join(lines, "")
+	list := "The hub names no device that takes sealed requests now. Is one online?\n"
+	if len(devices) > 0 {
+		list = "The hub names these devices now. Compare each fingerprint with the one the device itself shows (the app's\n" +
+			"status screen, \"Sealing key\"; kinherd-node status, \"Sealing\"), then start the proxy with those you trust:\n\n"
+		for _, arg := range slices.Sorted(maps.Keys(devices)) {
+			list += "  " + arg + "\n" + strings.Join(devices[arg], "")
+		}
 	}
 	return errors.New("proxy: no device is pinned\n\nA request is sealed to the device that runs it. The hub says which device that is: without a pin it could\n" +
-		"name a key of its own and read your requests.\n\n" + devices + "\nOr trust devices as the hub names them: -trust-first-use")
+		"name a key of its own and read your requests.\n\n" + list + "\nOr trust devices as the hub names them: -trust-first-use")
 }
 
 func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -394,14 +414,15 @@ func (p *proxy) embeddings(ctx context.Context, w http.ResponseWriter, o *jsonob
 	if len(inputs) == 0 || len(inputs) > proxyInputs {
 		return &proxyError{Code: apierr.BadRequest, message: fmt.Sprintf("input: 1 to %d items", proxyInputs)}
 	}
-	bodies, types := make([][]byte, len(inputs)), make([]string, len(inputs))
+	bodies, types, largest := make([][]byte, len(inputs)), make([]string, len(inputs)), 0
 	for i, in := range inputs {
 		var err error
 		if types[i], bodies[i], err = embeddingInput(in); err != nil {
 			return &proxyError{Code: apierr.BadRequest, message: fmt.Sprintf("input[%d]: %v", i, err)}
 		}
+		largest = max(largest, len(bodies[i]))
 	}
-	keys, err := p.client.Keys(ctx, model)
+	batch, err := p.client.Batch(ctx, model, largest)
 	if err != nil {
 		return err
 	}
@@ -418,7 +439,7 @@ func (p *proxy) embeddings(ctx context.Context, w http.ResponseWriter, o *jsonob
 				return
 			}
 			var err error
-			if out[i], err = p.embed(ctx, keys, model, types[i], bodies[i]); err != nil {
+			if out[i], err = p.embed(ctx, batch, model, types[i], bodies[i]); err != nil {
 				cancel(fmt.Errorf("input[%d]: %w", i, err)) // the first failure ends the others
 			}
 		})
@@ -454,9 +475,9 @@ type embedding struct {
 }
 
 // embed runs one input. A hub that takes no more requests this second refuses before the run, so it is asked again.
-func (p *proxy) embed(ctx context.Context, keys []sealing.KeyEntry, model, contentType string, body []byte) (embedding, error) {
+func (p *proxy) embed(ctx context.Context, batch *sealing.Batch, model, contentType string, body []byte) (embedding, error) {
 	for try := 1; ; try++ {
-		a, err := p.client.RunKeys(ctx, keys, model, contentType, body)
+		a, err := batch.Run(ctx, contentType, body)
 		if err != nil {
 			return embedding{}, err
 		}

@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"kinherd.dev/hub/server/internal/config"
+	"kinherd.dev/hub/server/internal/credits"
+	"kinherd.dev/hub/server/internal/fakenode"
+	"kinherd.dev/hub/server/internal/protocol"
+	"kinherd.dev/hub/server/internal/server"
+	"kinherd.dev/hub/server/internal/store"
+	"kinherd.dev/hub/server/sealing"
+)
+
+// creditHub is a hosted hub with credits, 10 for a small request as the suggested price: bob uses carol's devices.
+type creditHub struct {
+	*hostedHub
+	cfg        config.Config
+	bob, carol int64
+	lists      atomic.Int32 // key lists since the last reset
+	sent       atomic.Int32 // runs since then
+	at         int32        // before this run, when no other one is on its way,
+	then       func()       // this happens
+	idle       sync.RWMutex
+}
+
+func newCreditHub(t *testing.T) *creditHub {
+	h := &creditHub{}
+	h.hostedHub = newHostedHub(t, func(c *config.Config) {
+		c.Market.Enabled, c.Market.PriceTable, c.Market.MinPrice, c.Market.MaxPrice = true, true, 1, 100
+		c.Accounts.Enabled, c.Groups.Enabled = true, true
+		c.DefaultRatePerMinute, c.Sealing.RatePerSec, c.Sealing.NodeRatePerSec = 1_000_000, 0, 0
+		c.TrustedPrefixes = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
+		h.cfg = *c
+	})
+	front := httptest.NewServer(h)
+	t.Cleanup(front.Close)
+	h.url = front.URL
+	h.bob, h.carol = h.account("bob"), h.account("carol")
+	req, _ := http.NewRequest("PUT", h.url+"/v1/admin/credits/prices", strings.NewReader(
+		`{"version":"1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"text":10,"image":10}}`))
+	req.Header.Set("Authorization", "Bearer "+h.cfg.AdminKey)
+	if res, err := http.DefaultClient.Do(req); err != nil || res.StatusCode != 200 {
+		t.Fatalf("price table: %v %v", res, err)
+	}
+	if err := h.st.Grant(h.bob, 100_000*credits.Unit, "test", ""); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func (h *creditHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.URL.Path == "/v1/sealing/keys":
+		h.lists.Add(1)
+	case strings.HasSuffix(r.URL.Path, "/run"):
+		if h.sent.Add(1) == h.at {
+			h.idle.Lock()
+			h.then()
+			h.idle.Unlock()
+		}
+		h.idle.RLock()
+		defer h.idle.RUnlock()
+	}
+	h.srv.Handler().ServeHTTP(w, r)
+}
+
+func (h *creditHub) account(handle string) int64 {
+	h.t.Helper()
+	u, _, err := h.st.CreateAccount(store.NewAccount{Handle: handle, WebAuthnID: []byte(handle), Passkey: store.Passkey{CredentialID: []byte(handle), Data: []byte("{}")}})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return u.Owner
+}
+
+// device connects a node of owner, on another network than the buyer's, and connects it again when the hub restarts.
+func (h *creditHub) device(owner int64, name string) (keyID int64, fingerprint string) {
+	h.t.Helper()
+	k, secret, err := h.st.CreateKey(h.pep, store.NewKey{Name: name, Kind: store.KindNode, Owner: owner})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	o := fakenode.Options{HubURL: h.url, Token: secret, Features: []string{protocol.FeatureSealAlias}, Header: http.Header{"X-Forwarded-For": {"198.51.100.7"}},
+		Models: []protocol.Model{{ID: "text", Version: "1", Task: "text-embedding", State: "loaded"}, {ID: "image", Version: "1", Task: "image-embedding", State: "loaded"}}}
+	o.JobKey, _ = ecdh.X25519().GenerateKey(rand.Reader)
+	_, o.DeviceKey, _ = ed25519.GenerateKey(rand.Reader)
+	ctx, cancel := context.WithCancel(context.Background())
+	h.t.Cleanup(cancel)
+	go func() {
+		for ctx.Err() == nil {
+			_ = fakenode.Run(ctx, o)
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	h.connected(name)
+	return k.ID, h.srv.Nodes().JobKey(name).Fingerprint()
+}
+
+func (h *creditHub) connected(name string) {
+	h.t.Helper()
+	for i := 0; h.srv.Nodes().JobKey(name) == nil; i++ {
+		if i > 500 {
+			h.t.Fatalf("%s never proved its job key", name)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// ask puts a device of carol's on the market at price, 0 for the suggested one.
+func (h *creditHub) ask(name string, price int64) {
+	h.t.Helper()
+	for _, m := range []string{"text", "image"} {
+		if _, err := h.st.UpsertListing(store.Listing{Owner: h.carol, Node: name, Model: m, Price: credits.Micro(price) * credits.Unit, Enabled: true, Visibility: store.VisibilityMarket}); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+}
+
+// buyer is a key of bob's, with the most it pays for a request (0: no limit of its own).
+func (h *creditHub) buyer(name string, limit int64) string {
+	h.t.Helper()
+	nk := store.NewKey{Name: name, Kind: store.KindClient, Owner: h.bob, Reach: store.ReachMarket, Shared: true}
+	if limit > 0 {
+		m := credits.Micro(limit) * credits.Unit
+		nk.MaxPrice = &m
+	}
+	_, secret, err := h.st.CreateKey(h.pep, nk)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return secret
+}
+
+// embed sends n texts as one request of an app and returns the status, the body, and what bob paid. Before run number at
+// the hub does then.
+func (h *creditHub) embed(base string, n int, at int32, then func()) (status int, body string, paid credits.Micro) {
+	h.t.Helper()
+	before, err := h.st.Balance(h.bob)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	inputs := make([]string, n)
+	for i := range inputs {
+		inputs[i] = fmt.Sprint("text ", i)
+	}
+	in, _ := json.Marshal(map[string]any{"model": "text", "input": inputs})
+	h.lists.Store(0)
+	h.sent.Store(0)
+	h.at, h.then = at, then
+	res, body := ask(h.t, "POST", base+"/embeddings", string(in))
+	after, err := h.st.Balance(h.bob)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if at > 0 && h.sent.Load() < at {
+		h.t.Errorf("only %d runs", h.sent.Load())
+	}
+	return res.StatusCode, body, before - after
+}
+
+// A batch of an app goes on through what happens to prices and devices in its middle, and costs what the list said.
+func TestProxyBatchWithPrices(t *testing.T) {
+	const n = 64
+	h := newCreditHub(t)
+	tv, tvPin := h.device(h.carol, "carol.tv")
+	h.ask("carol.tv", 0)
+	base, _ := startProxy(t, h.url, h.buyer("app", 0), "-pin", "tv="+tvPin)
+
+	// The owner asks more than a key without a limit pays: this batch still pays the price it was told.
+	status, body, paid := h.embed(base, n, n/2, func() { h.ask("carol.tv", 12) })
+	if status != 200 || paid != n*10*credits.Unit || h.lists.Load() != 1 {
+		t.Errorf("a raise: %d %.300s, paid %s, %d lists", status, body, paid, h.lists.Load())
+	}
+
+	// A restarted hub does not know what it told.
+	h.ask("carol.tv", 9)
+	status, body, paid = h.embed(base, n, n/2, func() {
+		old := h.srv
+		h.srv = server.New(h.cfg, h.st, server.Build{Version: "t", Commit: "t"})
+		t.Cleanup(h.srv.Drain)
+		old.Drain()
+		h.connected("carol.tv")
+	})
+	if status != 200 || paid != n*9*credits.Unit || h.lists.Load() != 2 {
+		t.Errorf("a restart: %d %.300s, paid %s, %d lists", status, body, paid, h.lists.Load())
+	}
+
+	// Of two devices shared in a group the one in use stops being shared. The other one is free; nothing is charged.
+	pc, pcPin := h.device(h.carol, "carol.pc")
+	h.ask("carol.pc", 0)
+	g, err := h.st.CreateGroup(h.carol, "Family")
+	if err == nil {
+		err = h.st.InviteToGroup(h.carol, g.ID, "bob")
+	}
+	if err == nil {
+		err = h.st.AnswerGroupInvite(h.bob, g.ID, true)
+	}
+	share := func(id int64, models ...string) {
+		if err == nil {
+			err = h.st.ShareNode(h.carol, g.ID, id, models)
+		}
+	}
+	share(tv)
+	share(pc)
+	friend := h.buyer("friend", 0)
+	keys, e := (&sealing.Client{Hub: h.url, Key: friend}).Keys(t.Context(), "text")
+	if err != nil || e != nil || len(keys) != 2 || !keys[0].Price.Shared || !keys[1].Price.Shared {
+		t.Fatalf("shared devices: %v %v %+v", err, e, keys)
+	}
+	first := map[string]int64{"carol.tv": tv, "carol.pc": pc}[keys[0].Node]
+	base, _ = startProxy(t, h.url, friend, "-pin", "tv="+tvPin, "-pin", "pc="+pcPin)
+	status, body, paid = h.embed(base, n, n/2, func() { share(first, "image") })
+	if err != nil || status != 200 || paid != 0 || h.lists.Load() != 2 {
+		t.Errorf("a share ended: %d %.300s %v, paid %s, %d lists", status, body, err, paid, h.lists.Load())
+	}
+}
+
+// A device above what the key pays is refused with the hub's reason before anything is sent, unless the key allows it. The
+// hub is told the size: at the highest price a large request costs the same everywhere.
+func TestProxyTooDear(t *testing.T) {
+	h := newCreditHub(t)
+	_, pin := h.device(h.carol, "carol.tv")
+	h.ask("carol.tv", 12)
+	base, _ := startProxy(t, h.url, h.buyer("app", 0), "-pin", "tv="+pin)
+	if status, body, paid := h.embed(base, 3, 0, nil); status != 402 || !strings.Contains(body, `"code":"max_price_exceeded"`) ||
+		!strings.Contains(body, "text costs 12 credits") || paid != 0 || h.sent.Load() != 0 {
+		t.Errorf("no limit: %d %s, paid %s, %d runs", status, body, paid, h.sent.Load())
+	}
+	before, _ := h.st.Balance(h.bob)
+	large := base64.StdEncoding.EncodeToString(make([]byte, 1<<20+1))
+	res, body := ask(t, "POST", base+"/embeddings", `{"model":"image","input":["data:image/png;base64,`+large+`"]}`)
+	if after, _ := h.st.Balance(h.bob); res.StatusCode != 200 || before-after != 100*credits.Unit {
+		t.Errorf("a large picture: %d %.300s, paid %s", res.StatusCode, body, before-after)
+	}
+	base, _ = startProxy(t, h.url, h.buyer("rich", 12), "-pin", "tv="+pin)
+	if status, body, paid := h.embed(base, 3, 0, nil); status != 200 || paid != 36*credits.Unit {
+		t.Errorf("limit 12: %d %s, paid %s", status, body, paid)
+	}
+}
+
+// The start without a pin says under each device what its models cost. The -pin lines are those of a hub without prices.
+func TestProxyNamesPrices(t *testing.T) {
+	h := newCreditHub(t)
+	h.device(h.bob, "bob.mac")
+	h.device(h.carol, "carol.tv")
+	h.ask("carol.tv", 0)
+	t.Setenv("AIGW_HUB", h.url)
+	t.Setenv("AIGW_KEY", h.buyer("app", 0))
+	t.Setenv("AIGW_KEY_FILE", "")
+	_, err := aigw(t, "proxy")
+	if err == nil {
+		t.Fatal("started without a pin")
+	}
+	_, list, _ := strings.Cut(err.Error(), "those you trust:\n\n")
+	list, _, _ = strings.Cut(list, "\n\n")
+	blocks := strings.Split(list, "  -pin ")
+	if len(blocks) != 3 || blocks[0] != "" || strings.HasPrefix(blocks[1], `"carol`) || strings.HasPrefix(blocks[2], `"carol`) {
+		t.Fatalf("want two devices, carol's under another name:\n%s", list)
+	}
+	for _, b := range blocks[1:] {
+		pin, prices, _ := strings.Cut(b+"\n", "\n")
+		want := "      image: 10 / 40 / 100 credits (small / medium / large)\n      text: 10 / 40 / 100 credits (small / medium / large)"
+		if strings.HasPrefix(pin, `"bob.mac=`) {
+			want = "      image: free\n      text: free"
+		}
+		if strings.TrimRight(prices, "\n") != want {
+			t.Errorf("%s:\n%s\nwant\n%s", pin, prices, want)
+		}
+	}
+}
+
+// What a hub says is printed next to lines that are pasted into a shell: only plain names, and only whole prices.
+func TestPriceLine(t *testing.T) {
+	for _, c := range [][3]string{
+		{"m.1_a-B", `{"own":true}`, "      m.1_a-B: free\n"},
+		{"m", `{"shared":true}`, "      m: free\n"},
+		{"m", `{"credits":{"S":1.25,"M":5,"L":20}}`, "      m: 1.25 / 5 / 20 credits (small / medium / large)\n"},
+		{"m", `{"credits":{"S":1}}`, ""},
+		{"m", `{}`, ""},
+		{"m\n  -pin x", `{"own":true}`, ""},
+		{"$(touch x)", `{"own":true}`, ""},
+	} {
+		var k sealing.KeyEntry
+		if err := json.Unmarshal([]byte(`{"price":`+c[1]+`}`), &k); err != nil {
+			t.Fatal(err)
+		}
+		if got := priceLine(c[0], k); got != c[2] {
+			t.Errorf("%q %s: %q, want %q", c[0], c[1], got, c[2])
+		}
+	}
+}

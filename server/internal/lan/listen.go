@@ -5,6 +5,7 @@ package lan
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // DefaultPort is the LAN listener's port unless it is taken.
@@ -118,16 +120,33 @@ func newListener(port int, socks map[string]net.Listener) *Listener {
 	return l
 }
 
+// acceptRetry is the pause after an accept error that passes.
+const acceptRetry = 100 * time.Millisecond
+
 func (l *Listener) serve(addr string, s net.Listener) {
 	l.socks[addr] = s
 	go func() {
+		failing := false // logged once per series of errors
 		for {
 			c, err := s.Accept()
 			if err != nil {
 				var ne net.Error
-				if errors.As(err, &ne) && ne.Timeout() {
+				passes := errors.As(err, &ne) && ne.Temporary() // as net/http decides it: "too many open files" passes
+				if passes && !failing {
+					slog.Warn("LAN listener: accepting a connection failed, trying again", "addr", addr, "err", err)
+				}
+				failing = passes
+				select {
+				case <-l.done:
+					return
+				default:
+				}
+				if passes {
+					time.Sleep(acceptRetry)
 					continue
 				}
+				slog.Error("LAN listener stopped on this address, restart needed", "addr", addr, "err", err)
+				s.Close() // refuse connections nobody would answer
 				l.mu.Lock()
 				if l.socks[addr] == s {
 					delete(l.socks, addr)
@@ -135,6 +154,7 @@ func (l *Listener) serve(addr string, s net.Listener) {
 				l.mu.Unlock()
 				return
 			}
+			failing = false
 			if !Allowed(c.RemoteAddr()) {
 				c.Close()
 				continue

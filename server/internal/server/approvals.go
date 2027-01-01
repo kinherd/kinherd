@@ -45,7 +45,8 @@ func (s *Server) createPairedKey(pk store.PairedKey, preApproved bool) (store.Ke
 	return k, secret, pending, nil
 }
 
-// approveNode approves a pending key: its connected sessions start receiving jobs and recipes at once.
+// approveNode approves a pending key: its connected sessions start receiving jobs and recipes at once. The store comes
+// first: a session that attaches later reads the approval there (nodes.WSConfig.Approved).
 func (s *Server) approveNode(keyID int64) error {
 	if err := s.st.DecideApproval(keyID, true); err != nil {
 		return err

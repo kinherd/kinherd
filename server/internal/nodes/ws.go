@@ -30,6 +30,9 @@ type WSConfig struct {
 	HelloTimeout time.Duration
 	ReadLimit    int64
 	Pending      bool // the node key awaits admin approval: the node is connected but never routed
+	// Approved, if set, reads the approval of a Pending key again once the node is attached: one given since the request
+	// was checked reached only the nodes attached then. An error ends the session, so the node tries again.
+	Approved func() (bool, error)
 	// LAN: the node's link reached the hub over the owner's LAN (the LAN listener, or a private address without
 	// Cloudflare on the main listener); relayed runs on it can be local (docs/SERVER.md, "Local only").
 	LAN bool
@@ -196,8 +199,18 @@ func (m *Manager) session(parent context.Context, c *websocket.Conn, name string
 		o.t.close(protocol.CloseReplaced, "replaced by a new connection with the same node key")
 	}
 	defer m.detach(n)
+	if cfg.Pending && cfg.Approved != nil {
+		ok, err := cfg.Approved()
+		if err != nil {
+			s.close(int(websocket.StatusTryAgainLater), "could not check this node's approval; try again")
+			return
+		}
+		if ok {
+			m.Approve(keyID)
+		}
+	}
 	wf := protocol.Welcome{Type: protocol.TypeWelcome, Hub: m.cfg.HubName, HeartbeatSec: cfg.HeartbeatSec,
-		Node: name, MaxInFlight: m.cfg.MaxInFlight, Pending: cfg.Pending, LAN: m.LAN(), SealingNonce: nonce, RoutesOnServing: true}
+		Node: name, MaxInFlight: m.cfg.MaxInFlight, Pending: n.Pending(), LAN: m.LAN(), SealingNonce: nonce, RoutesOnServing: true}
 	if m.Revocations != nil {
 		wf.Revocations = m.Revocations()
 	}

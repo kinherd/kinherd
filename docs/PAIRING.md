@@ -220,7 +220,8 @@ whether it is connected now (and from where), and **Approve** / **Reject**. Admi
 `POST /v1/admin/approvals/{keyId}/approve` or `/reject`.
 
 - **Approve** takes effect at once: the hub sends `{"type":"approval","status":"approved"}`, starts routing to
-  the node and pushes its recipes. No reconnect needed.
+  the node and pushes its recipes. No reconnect needed. An approval given while the node is just connecting counts too:
+  its `welcome` then carries `"pending": false`.
 - **Reject** revokes the key: live sessions close with 4401 and the token never works again.
 
 Keys an admin creates by hand (*Keys*, `POST /v1/admin/keys`) are not pending: creating them is the decision.

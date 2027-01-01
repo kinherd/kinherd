@@ -145,14 +145,18 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pending := false
-	if p.Kind == "node" {
+	approved := func() (bool, error) {
 		st, err := s.st.ApprovalStatus(p.KeyID)
+		return err == nil && st == store.ApprovalApproved, err
+	}
+	if p.Kind == "node" {
+		ok, err := approved()
 		if err != nil { // fail closed: never treat an unreadable approval as approved
 			apierr.RetryAfter(w, 5)
 			fail(w, apierr.Unavailable, "could not check this node's approval; try again")
 			return
 		}
-		pending = st != store.ApprovalApproved
+		pending = !ok
 	}
 	switch {
 	case pending && path != "/v1/nodes/connect" && path != nodeUnpairPath: // a pending node may still withdraw itself
@@ -268,7 +272,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		}
 		ri.node = p.Name
 		s.nodes.ServeWS(s.ctx, w, r, p.Name, p.KeyID, ri.ip, nodes.WSConfig{HeartbeatSec: s.cfg.Nodes.HeartbeatSec,
-			Ping: time.Duration(s.cfg.Nodes.PingSec) * time.Second, Pending: pending, LAN: ri.lan})
+			Ping: time.Duration(s.cfg.Nodes.PingSec) * time.Second, Pending: pending, Approved: approved, LAN: ri.lan})
 		return
 	case "/v1/registry", "/v1/registry/":
 		if !get {

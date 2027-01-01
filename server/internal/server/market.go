@@ -133,13 +133,19 @@ func upTo(os []offer, limit credits.Micro) (out []offer) {
 
 // holdRef is the hold's ref for this request: the key and the request id, so a retry of a request that was served
 // (or is still running) is refused instead of charged twice, and a retry after a failure (refunded) runs as a new
-// attempt.
+// attempt. Of two requests with one id at the same moment both may get the same ref here; the ref is unique, so only one
+// of them can reserve it (reserveFailure answers the other).
 func (s *Server) holdRef(b buyer, ri *reqInfo) (ref, base string, f *apierr.Failure) {
 	base = fmt.Sprintf("r:%d:%s", b.p.KeyID, ri.id)
-	if h, err := s.st.LatestHold(base); err == nil && h.State != store.HoldRefunded {
+	n, live, err := s.st.Attempts(base)
+	if err != nil {
+		slog.Error("reading the holds of a request id failed", "err", err)
+		return "", "", apierr.Fail(apierr.Unavailable, "could not check this X-Request-ID; try again")
+	}
+	if live {
 		return "", "", apierr.Fail(apierr.DuplicateRequest, "a request with this X-Request-ID was already charged or is still running; send a new X-Request-ID")
 	}
-	if n, _ := s.st.CountHolds(base); n > 0 {
+	if n > 0 {
 		return fmt.Sprintf("%s#%d", base, n+1), base, nil
 	}
 	return base, base, nil

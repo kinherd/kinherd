@@ -315,16 +315,11 @@ func (s *Store) HoldByRef(ref string) (Hold, error) {
 	return scanHold(s.db.QueryRow(`SELECT `+holdCols+` FROM holds WHERE ref=?`, ref))
 }
 
-// LatestHold returns the newest attempt of base ref; sql.ErrNoRows when there is none.
-func (s *Store) LatestHold(base string) (Hold, error) {
-	return scanHold(s.db.QueryRow(`SELECT `+holdCols+` FROM holds WHERE base_ref=? ORDER BY id DESC LIMIT 1`, base))
-}
-
-// CountHolds returns how many attempts base ref has.
-func (s *Store) CountHolds(base string) (int, error) {
-	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM holds WHERE base_ref=?`, base).Scan(&n)
-	return n, err
+// Attempts returns how many holds base ref has and whether one of them is held or charged (not refunded). Both come from
+// one query: read one after the other, a hold reserved in between would look like a refunded attempt.
+func (s *Store) Attempts(base string) (n int, live bool, err error) {
+	err = s.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(state<>'refunded'),0) FROM holds WHERE base_ref=?`, base).Scan(&n, &live)
+	return n, live, err
 }
 
 // Reserve moves r.Amount from the buyer's wallet to the holds account. ErrInsufficient when the wallet does not

@@ -13,6 +13,8 @@ on:
       - docs/OPERATOR-API.md
       - docs/schema/**
       - testdata/protocol/**
+      - node-linux/internal/envcompat/**
+      - mqtt-bridge/internal/envcompat/**
       - sdk/testdata/**
       - sdk/python/testdata/**
       - client/src/test/resources/sealing_vectors.json
@@ -21,8 +23,6 @@ on:
       - app/src/main/java/dev/kinherd/app/sealing/Sealing.java
       - node-linux/internal/sealing/**
       - node-linux/internal/trust/testdata/**
-      - node-linux/internal/envcompat/**
-      - mqtt-bridge/internal/envcompat/**
       - scripts/race-shard.sh
       - .github/actions/setup-go-warm/**
       - .github/workflows/hub.yml

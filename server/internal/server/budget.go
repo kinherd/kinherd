@@ -12,6 +12,7 @@ import (
 	"kinherd.dev/hub/server/internal/auth"
 	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/store"
+	"kinherd.dev/hub/server/internal/webhook"
 )
 
 // Budgets, teams and token limits (docs/SERVER.md, "Budgets, teams and alerts"). The hard guarantee is in the
@@ -139,7 +140,7 @@ func (s *Server) alertsAPI(w http.ResponseWriter, r *http.Request, owner int64) 
 		if in.WebhookURL != nil {
 			u := strings.TrimSpace(*in.WebhookURL)
 			if u != "" {
-				if err := validateWebhookURL(r.Context(), u, s.cfg.Alerts.AllowPrivateWebhooks); err != nil {
+				if err := webhook.Validate(r.Context(), u, s.cfg.Alerts.AllowPrivateWebhooks); err != nil {
 					apierr.Write(w, apierr.BadRequest, "webhookUrl: "+err.Error())
 					return
 				}

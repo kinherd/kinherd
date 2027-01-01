@@ -20,6 +20,7 @@ import (
 	"kinherd.dev/hub/server/internal/auth"
 	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/store"
+	"kinherd.dev/hub/server/internal/webhook"
 )
 
 // Event types (docs/SERVER.md, "Events and webhooks"). Payloads carry ids, counts and timestamps only.
@@ -81,7 +82,7 @@ const (
 )
 
 // eventer records events in the outbox and delivers them to the signed webhook (events.webhook). Delivery reuses
-// the budget alert webhook machinery (alerts.go): https only, the SSRF guard on the URL and at connect time (lifted
+// the webhook package of the budget alerts: https only, the SSRF guard on the URL and at connect time (lifted
 // for this URL alone by events.webhook.allowPrivate, never for account alert webhooks), at
 // most eventsInFlight deliveries at once; retries are scheduled in the outbox so they survive a restart.
 type eventer struct {
@@ -117,7 +118,7 @@ func newEventer(s *Server) *eventer {
 	w := s.cfg.Events.Webhook
 	e := &eventer{s: s, url: w.URL, key: w.Secret, allowPrivate: s.cfg.Alerts.AllowPrivateWebhooks || w.AllowPrivate, wake: make(chan struct{}, 1),
 		sem: make(chan struct{}, eventsInFlight), inflight: map[int64]bool{}, seen: map[string]bool{}, backoff: 30 * time.Second, poll: 30 * time.Second, now: time.Now}
-	e.client = webhookClient(e.allowPrivate)
+	e.client = webhook.Client(e.allowPrivate)
 	if e.url != "" && len(e.key) == 0 {
 		slog.Error("events webhook disabled: no signing secret")
 		e.url = ""
@@ -273,7 +274,7 @@ func (e *eventer) deliver(ctx context.Context, ev store.OutboxEvent) {
 	retryable := err != nil || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500
 	if !retryable || ev.Attempts+1 >= eventsMaxAttempts {
 		_ = e.s.st.EventFailed(ev.Seq, status, now)
-		slog.Warn("event webhook failed", "host", hostOf(e.url), "event", ev.ID, "type", ev.Type, "status", status, "attempts", ev.Attempts+1, "err", errString(err))
+		slog.Warn("event webhook failed", "host", webhook.HostOf(e.url), "event", ev.ID, "type", ev.Type, "status", status, "attempts", ev.Attempts+1, "err", webhook.ErrString(err))
 		return
 	}
 	delay := e.firstBackoff() << min(ev.Attempts, 20)
@@ -281,11 +282,11 @@ func (e *eventer) deliver(ctx context.Context, ev store.OutboxEvent) {
 		delay = eventsMaxBackoff
 	}
 	_ = e.s.st.EventRetry(ev.Seq, status, now.Add(delay))
-	slog.Info("event webhook will retry", "host", hostOf(e.url), "event", ev.ID, "status", status, "in", delay.String(), "err", errString(err))
+	slog.Info("event webhook will retry", "host", webhook.HostOf(e.url), "event", ev.ID, "status", status, "in", delay.String(), "err", webhook.ErrString(err))
 }
 
 func (e *eventer) post(ctx context.Context, ev store.OutboxEvent) (int, error) {
-	if err := validateWebhookURL(ctx, e.url, e.allowPrivate); err != nil {
+	if err := webhook.Validate(ctx, e.url, e.allowPrivate); err != nil {
 		return 0, err
 	}
 	actx, cancel := context.WithTimeout(ctx, 10*time.Second)

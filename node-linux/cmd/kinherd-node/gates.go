@@ -289,7 +289,7 @@ func isHex64(s string) bool {
 // With engine (the node's own llama-server), the process at the other end must also be the one the node's status
 // names (want), as the node itself checks on every dial.
 func dialSocket(ctx context.Context, sock string, engine bool, want int) (net.Conn, error) {
-	if err := ownSocket(sock); err != nil {
+	if err := llm.OwnSocket(sock); err != nil {
 		return nil, err
 	}
 	if engine && want <= 0 {
@@ -309,16 +309,4 @@ func dialSocket(ctx context.Context, sock string, engine bool, want int) (net.Co
 		return nil, fmt.Errorf("%s is served by process %d (uid %d), not the node's llama-server (%d)", sock, pid, uid, want)
 	}
 	return c, nil
-}
-
-// ownSocket refuses anything at path that is not a unix socket owned by the current user (a symlink included).
-func ownSocket(path string) error {
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); fi.Mode()&os.ModeSocket == 0 || !ok || int(st.Uid) != os.Getuid() {
-		return fmt.Errorf("%s is not a unix socket of this user", path)
-	}
-	return nil
 }

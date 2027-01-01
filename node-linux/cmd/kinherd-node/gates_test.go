@@ -106,6 +106,13 @@ func TestDialSocketChecksTheEnginePeer(t *testing.T) {
 	} else {
 		c.Close()
 	}
+	link := filepath.Join(d, "l")
+	if err := os.Symlink(sock, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dialSocket(ctx, link, false, 0); err == nil {
+		t.Fatal("another server: dialled through a symlink")
+	}
 	if c, err := dialSocket(ctx, sock, true, os.Getpid()); err != nil { // the listener is this process
 		t.Fatal(err)
 	} else {
@@ -116,35 +123,5 @@ func TestDialSocketChecksTheEnginePeer(t *testing.T) {
 	}
 	if _, err := dialSocket(ctx, sock, true, 0); err == nil {
 		t.Fatal("accepted without a known engine process")
-	}
-}
-
-func TestOwnSocket(t *testing.T) {
-	d, err := os.MkdirTemp("", "gs") // short: socket paths are limited to about 100 bytes
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(d)
-	sock := filepath.Join(d, "s")
-	l, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	if err := ownSocket(sock); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(d, "l")
-	if err := os.Symlink(sock, link); err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(d, "f")
-	if err := os.WriteFile(file, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range []string{link, file, filepath.Join(d, "missing")} {
-		if ownSocket(p) == nil {
-			t.Errorf("%s accepted", p)
-		}
 	}
 }

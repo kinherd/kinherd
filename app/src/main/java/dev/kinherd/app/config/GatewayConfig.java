@@ -190,7 +190,7 @@ public final class GatewayConfig {
      */
     public static GatewayConfig parse(String json, String defaultName, String vaultToken, String pin) throws ConfigException {
         JSONObject o;
-        try { o = new JSONObject(json); } catch (JSONException e) { throw new ConfigException("gateway.conf is not valid JSON: " + e.getMessage()); }
+        try { o = new JSONObject(json); } catch (JSONException e) { throw ConfigException.notJson(e); }
         return new GatewayConfig(o, defaultName, vaultToken, pin, new ArrayList<>());
     }
 

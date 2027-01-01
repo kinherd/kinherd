@@ -10,6 +10,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -17,13 +18,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Applies one recipe, step by step, stopping at the first failure:
  * <ol>
- *   <li>signature: must verify against {@code trustedPublishers} → else <b>failed</b>;</li>
+ *   <li>signature: must verify against {@code trustedPublishers} → else <b>failed</b>, and the signed revocation list must
+ *       not name the recipe → else <b>revoked</b>; both are checked again after the packages arrived;</li>
  *   <li>match: re-checked against this device → else <b>skipped</b>; adapter must be {@code android} and
  *       {@code node.flavor} (if set) this build's flavor → else <b>skipped</b> ("needs flavor nnapi");</li>
  *   <li>packages: each {@code models[]} entry is downloaded, verified and installed ({@link Env#install});</li>
@@ -48,12 +51,15 @@ public final class RecipeApplier {
         String flavor();
         DeviceFacts device();
         TrustedPublishers publishers();
-        /** Downloads, verifies and installs one package; returns a short note ("installed x v1" / "already installed"). */
+        /**
+         * Downloads, verifies and installs one package; returns a short note ("installed x v1" / "already installed").
+         * An IOException is worth another try (the hub was not reached, a download was cut), anything else is not.
+         */
         String install(String id, String version) throws Exception;
         void saveTweaks(Recipe r, Recipe.ModelSpec m) throws Exception;
         /** Merges node.config; returns the keys changed (and notes ignored ones in the text it returns). */
         String mergeConfig(Recipe r) throws Exception;
-        /** Restarts the core and blocks until the new one is up. */
+        /** Restarts the core and blocks until the new one is up; an IOException when serving was turned off meanwhile. */
         void reload() throws Exception;
         Bench benchmark(String model, int warmup, int runs) throws Exception;
         /**
@@ -61,6 +67,11 @@ public final class RecipeApplier {
          * or null. A recipe applied while paused is applied without its benchmark, so no model is loaded for it.
          */
         default String benchmarkBlocked() { return null; }
+        /**
+         * Why a recipe should not start by itself now, or null: no hub link that is {@link dev.kinherd.app.node.HubLink#ready},
+         * or, with {@code downloads}, a metered network.
+         */
+        default String startBlocked(boolean downloads) { return null; }
         /** Sends a frame to the hub now or as soon as the link is back. */
         void send(String frame);
         /** Progress for the status screen. */
@@ -96,13 +107,20 @@ public final class RecipeApplier {
     /** The final status and notes, as sent to the hub. */
     public static final class Outcome {
         public final String status, notes;
-        Outcome(String status, String notes) { this.status = status; this.notes = notes; }
+        /** What made a failure that another try may get past; null when it would end the same way. */
+        public final IOException passing;
+        Outcome(String status, String notes) { this(status, notes, null); }
+        Outcome(String status, String notes, IOException passing) { this.status = status; this.notes = notes; this.passing = passing; }
         @Override public String toString() { return status + (notes.isEmpty() ? "" : ": " + notes); }
     }
 
     private final Env env;
+    private final Function<Recipe, String> revoked;
 
-    public RecipeApplier(Env env) { this.env = env; }
+    public RecipeApplier(Env env) { this(env, r -> null); }
+
+    /** @param revoked why the signed revocation list forbids a recipe, or null */
+    public RecipeApplier(Env env, Function<Recipe, String> revoked) { this.env = env; this.revoked = revoked; }
 
     public Outcome apply(Recipe r) { return apply(r, null); }
 
@@ -120,8 +138,8 @@ public final class RecipeApplier {
     private Outcome run(Recipe r, boolean addOn) {
         List<String> done = new ArrayList<>();
         env.progress(r, "checking signature");
-        try { env.publishers().verify(r.doc); }
-        catch (TrustedPublishers.SignatureException e) { return new Outcome(FAILED, SIGNATURE_NOTE + e.getMessage()); }
+        Outcome no = refused(r);
+        if (no != null) return no;
         String why = RecipeMatcher.mismatch(r, env.device());
         if (why != null) return new Outcome(SKIPPED, "does not match this device: " + why);
         if (!"android".equals(r.adapter)) return new Outcome(SKIPPED, "needs adapter " + r.adapter + " (this node is android)");
@@ -130,8 +148,10 @@ public final class RecipeApplier {
         for (Recipe.ModelSpec m : r.models) {
             env.progress(r, "installing " + m.id + " v" + m.version);
             try { done.add(env.install(m.id, m.version)); }
-            catch (Exception e) { return fail("package " + m.id + " v" + m.version + ": " + msg(e), done); }
+            catch (Exception e) { return fail("package " + m.id + " v" + m.version + ": " + msg(e), done, e); }
         }
+        no = refused(r); // again: a download takes long enough for a key or the recipe to be revoked meanwhile
+        if (no != null) return no;
         if (addOn) { // its tweaks could overwrite those the device's own recipe set for a shared model
             if (!r.models.isEmpty()) done.add("tweaks not applied (add-on recipe)");
         } else try {
@@ -147,7 +167,7 @@ public final class RecipeApplier {
         }
         env.progress(r, "reloading models");
         try { env.reload(); }
-        catch (Exception e) { return fail("reload: " + msg(e), done); }
+        catch (Exception e) { return fail("reload: " + msg(e), done, e); }
         if (r.benchmarkModel == null) return new Outcome(APPLIED, String.join("; ", done) + (done.isEmpty() ? "" : "; ") + "no benchmark in recipe");
         String blocked = env.benchmarkBlocked();
         if (blocked != null) {
@@ -181,6 +201,14 @@ public final class RecipeApplier {
         return new Outcome(APPLIED, String.join("; ", done));
     }
 
+    /** Why the signature or the revocation list forbids {@code r} now, or null. */
+    private Outcome refused(Recipe r) {
+        try { env.publishers().verify(r.doc); }
+        catch (TrustedPublishers.SignatureException e) { return new Outcome(FAILED, SIGNATURE_NOTE + e.getMessage()); }
+        String why = revoked.apply(r);
+        return why == null ? null : new Outcome(RecipeStore.REVOKED, why);
+    }
+
     /** {@code ", p50 queue 0.1, render 2.0, … ms"}, or "" when the env did not record stages. */
     private static String stages(Bench b) {
         if (b.stageMs.isEmpty()) return "";
@@ -192,6 +220,11 @@ public final class RecipeApplier {
 
     private static Outcome fail(String why, List<String> done) {
         return new Outcome(FAILED, why + (done.isEmpty() ? "" : " (done before: " + String.join("; ", done) + ")"));
+    }
+
+    private static Outcome fail(String why, List<String> done, Exception e) {
+        Outcome o = fail(why, done);
+        return e instanceof IOException ? new Outcome(o.status, o.notes, (IOException) e) : o;
     }
 
     private static String msg(Exception e) { return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(); }

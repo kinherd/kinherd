@@ -35,6 +35,9 @@ final class CoreHolder {
     private static GatewayLog log;
     private static RecipeManager recipes;
     private static KeystoreTokenVault vault;
+    // the last core's: what the lists thread and the recipe worker go by while the core is being replaced
+    private static volatile dev.kinherd.app.model.Revocations revocations;
+    private static volatile boolean autoApplyRecipes;
 
     private CoreHolder() {}
 
@@ -44,6 +47,13 @@ final class CoreHolder {
         synchronized (LOCK) {
             users++;
             log(app);
+            startIfNeeded(app);
+        }
+    }
+
+    /** Starts a core when there is none or the running one is stale; under LOCK. */
+    private static void startIfNeeded(Context app) {
+        synchronized (LOCK) {
             if (stale && core != null) { // reload requested: swap the running core for a new one
                 GatewayCore old = core;
                 core = null;
@@ -92,11 +102,11 @@ final class CoreHolder {
             }
             core = c;
             error = err;
+            if (c != null) { revocations = c.revocations; autoApplyRecipes = c.config.autoApplyRecipes; }
             LOCK.notifyAll();
         }
     }
 
-    /** Unregisters a user; the last one shuts the core down (on a background thread). */
     /** Benchmarks for the device probe when due (low priority, background); a new probe is sent with a fresh hello. */
     private static void startProbe(Context app, GatewayCore c) {
         Thread t = new Thread(() -> {
@@ -110,6 +120,7 @@ final class CoreHolder {
         t.start();
     }
 
+    /** Unregisters a user; the last one shuts the core down (on a background thread). */
     static void release() {
         GatewayCore c;
         synchronized (LOCK) {
@@ -126,28 +137,39 @@ final class CoreHolder {
     }
 
     /**
-     * Replaces the running core (after pairing or applying a recipe): the gateway service is restarted when it runs,
-     * otherwise a core kept alive by same-device apps is swapped directly. Non-blocking; see {@link #awaitReplaced}.
+     * Replaces the running core (after pairing or applying a recipe). A running gateway service stays up and lets go of
+     * the old core first; a core kept alive by same-device apps is swapped directly. Without either the service is
+     * started, when the owner left it on. False when nothing starts. Non-blocking; see {@link #awaitReplaced}.
      */
-    static void reload(Context ctx) {
+    static boolean reload(Context ctx) {
         Context app = ctx.getApplicationContext();
-        synchronized (LOCK) { stale = true; }
-        if (GatewayService.running) GatewayService.restart(app);
-        else {
-            boolean swap;
-            synchronized (LOCK) { swap = users > 0; }
-            if (swap) { acquire(app); release(); } // acquire swaps the stale core; the extra user is dropped again
-            else if (GatewayPrefs.enabled(app)) app.startForegroundService(new android.content.Intent(app, GatewayService.class));
+        synchronized (LOCK) {
+            stale = true;
+            if (users > 0 && core == null && error == null) { startIfNeeded(app); return true; } // still starting: again, with the new files
+        }
+        if (GatewayService.reload() || swapStale(app)) return true;
+        if (!GatewayPrefs.enabled(app)) return false;
+        app.startForegroundService(new android.content.Intent(app, GatewayService.class));
+        return true;
+    }
+
+    /** Replaces a core that {@link #reload} marked, if anyone uses it; false when nobody does. */
+    static boolean swapStale(Context ctx) {
+        synchronized (LOCK) {
+            if (users == 0) return false;
+            if (stale) startIfNeeded(ctx.getApplicationContext());
+            return true;
         }
     }
 
-    /** Waits until a core other than {@code old} is up; throws with the start-up error or on timeout. */
+    /** Waits until a core other than {@code old} is up; throws with the start-up error, when serving was turned off, or on timeout. */
     static GatewayCore awaitReplaced(GatewayCore old, long ms) throws Exception {
-        long deadline = System.currentTimeMillis() + ms;
+        long deadline = System.currentTimeMillis() + ms, off = System.currentTimeMillis() + Math.min(ms, 10_000); // a service being started has no user yet
         synchronized (LOCK) {
             while (true) {
-                if (core != null && core != old) return core;
-                if (core == null && error != null && initGeneration == generation) throw new Exception("gateway did not restart: " + error);
+                if (core != null && core != old && !stale) return core;
+                if (core == null && error != null && initGeneration == generation && !stale) throw new Exception("gateway did not restart: " + error);
+                if (users == 0 && System.currentTimeMillis() > off) throw new java.io.IOException("serving is turned off");
                 long left = deadline - System.currentTimeMillis();
                 if (left <= 0) throw new Exception("gateway did not restart within " + ms / 1000 + " s");
                 LOCK.wait(Math.min(left, 1000));
@@ -196,28 +218,31 @@ final class CoreHolder {
         Context app = ctx.getApplicationContext();
         synchronized (LOCK) {
             if (recipes == null) {
-                ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "recipes"); t.setDaemon(true); return t; });
+                ScheduledExecutorService lists = thread("lists"), worker = thread("recipes");
                 RecipeStore store = new RecipeStore(new File(app.getFilesDir(), "recipes.json"));
                 AndroidRecipeEnv[] env = new AndroidRecipeEnv[1];
-                recipes = new RecipeManager(store, () -> env[0], () -> { GatewayCore c = current(); return c != null && c.config.autoApplyRecipes; },
-                        worker, System::currentTimeMillis);
+                recipes = new RecipeManager(store, () -> env[0], () -> autoApplyRecipes, lists, worker, System::currentTimeMillis);
                 env[0] = new AndroidRecipeEnv(app, recipes);
                 recipes.setFetcher(env[0]::fetchRecipes);
                 recipes.setTrustHandler(text -> AndroidTrust.apply(app, text));
-                recipes.setRevocationHandler(new AndroidRevocations(app, worker)); // docs/REVOCATION.md
+                recipes.setRevocationHandler(new AndroidRevocations(app, lists)); // docs/REVOCATION.md
                 GatewayCore.revocationsReload = () -> { // HTTP registration mode: a newer list changed what is revoked
                     GatewayCore c = current();
                     if (c != null && c.revocations != null) recipes(app).store().dropRevoked(c.revocations.list(), System.currentTimeMillis());
                     reload(app);
                 };
                 recipes.setRevokedCheck(r -> {
-                    GatewayCore c = current();
-                    dev.kinherd.app.trust.RevocationList l = c == null || c.revocations == null ? null : c.revocations.list();
+                    dev.kinherd.app.model.Revocations rs = revocations;
+                    dev.kinherd.app.trust.RevocationList l = rs == null ? null : rs.list();
                     return l != null && l.recipeRevoked(r.id, r.version) ? dev.kinherd.app.recipe.RecipeStore.REVOKED_BY_LIST + l.serial : null;
                 });
             }
             return recipes;
         }
+    }
+
+    private static ScheduledExecutorService thread(String name) {
+        return Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, name); t.setDaemon(true); return t; });
     }
 
     private static void shutdownAsync(GatewayCore c) {

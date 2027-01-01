@@ -142,7 +142,7 @@ public final class Recipe {
             Integer threads = null;
             if (tw.has("numThreads")) {
                 int t = tw.optInt("numThreads", 0);
-                if (t < 1 || t > 16 || !(tw.opt("numThreads") instanceof Number)) errs.add(at + ".tweaks.numThreads: must be 1..16");
+                if (t < 1 || t > 64 || !(tw.opt("numThreads") instanceof Number)) errs.add(at + ".tweaks.numThreads: must be 1..64");
                 else threads = t;
             }
             List<String> acc = strings(x, "accelerators");

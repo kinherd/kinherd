@@ -13,7 +13,7 @@ import java.nio.file.Files;
 /**
  * Applies the hub's {@code {"type":"trust"}} frames (signed publisher key rotation, docs/RECIPES.md): the new
  * {@code trustedPublishers} and serial go into gateway.conf in one atomic write, then the core reloads so packages
- * and recipes are verified with the new keys. Runs on the recipe worker, before any recipe that follows the frame.
+ * and recipes are verified with the new keys. Runs on the lists thread, before any recipe that follows the frame.
  * Every applied or refused update is written to gateway.log.
  */
 final class AndroidTrust {
@@ -35,10 +35,9 @@ final class AndroidTrust {
             TrustEdits.Result r = res[0];
             for (String l : r.log) log.line(l);
             if (r.text == null) return;
-            CoreHolder.recipes(app).trustChanged(); // queued behind this frame on the recipe worker
+            CoreHolder.recipes(app).trustChanged(); // queued behind this frame on the lists thread
             GatewayCore old = CoreHolder.current();
-            CoreHolder.reload(app);
-            CoreHolder.awaitReplaced(old, RELOAD_WAIT_MS);
+            if (CoreHolder.reload(app)) CoreHolder.awaitReplaced(old, RELOAD_WAIT_MS);
         } catch (Exception e) {
             log.line("trust update not applied: " + e);
         }

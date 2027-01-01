@@ -3,6 +3,7 @@
 package dev.kinherd.app.config;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -39,7 +40,7 @@ public final class ConfFile {
             String cur = read(f);
             String next = e.edit(cur);
             if (next == null || next.equals(cur)) return cur;
-            writeAtomically(f, next);
+            writeAtomically(f, next, true);
             VERSION.incrementAndGet();
             return next;
         }
@@ -58,10 +59,16 @@ public final class ConfFile {
     /** Increments with every write through {@link #edit}. */
     public static long version() { return VERSION.get(); }
 
-    /** Write to {@code .tmp}, then rename over the file. */
-    public static void writeAtomically(File f, String text) throws IOException {
+    /**
+     * Write to {@code .tmp}, then rename over the file. {@code sync}: the bytes are on the disk before the rename, so a
+     * device that loses power keeps the old file or the new one; not needed for what the hub tells the node again.
+     */
+    public static void writeAtomically(File f, String text, boolean sync) throws IOException {
         File tmp = new File(f.getPath() + ".tmp");
-        Files.write(tmp.toPath(), text.getBytes(StandardCharsets.UTF_8));
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+            if (sync) out.getFD().sync();
+        }
         Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }
 }

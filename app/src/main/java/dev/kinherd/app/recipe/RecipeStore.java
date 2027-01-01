@@ -2,6 +2,7 @@
 
 package dev.kinherd.app.recipe;
 
+import dev.kinherd.app.config.ConfFile;
 import dev.kinherd.app.model.ModelTweaks;
 
 import org.json.JSONException;
@@ -11,7 +12,6 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -40,8 +40,16 @@ public final class RecipeStore {
         public final long atMs;
         /** The recipe's publisher key (keyId), "" when unknown (recorded before it was kept). */
         public final String signer;
-        Outcome(int version, String status, String notes, long atMs, String signer) {
+        /** How often this version was started, counting the one under way. */
+        public final int tries;
+        /** When a failure that may pass (the hub not reached, a cut download) is tried again; 0 = not by itself. */
+        public final long retryAtMs;
+        /** A tap on Apply started it: its further tries do not need automatic recipes. */
+        public final boolean tapped;
+        Outcome(int version, String status, String notes, long atMs, String signer) { this(version, status, notes, atMs, signer, 0, 0, false); }
+        Outcome(int version, String status, String notes, long atMs, String signer, int tries, long retryAtMs, boolean tapped) {
             this.version = version; this.status = status; this.notes = notes; this.atMs = atMs; this.signer = signer == null ? "" : signer;
+            this.tries = tries; this.retryAtMs = retryAtMs; this.tapped = tapped;
         }
     }
 
@@ -58,7 +66,8 @@ public final class RecipeStore {
             if (oc != null) for (Iterator<String> it = oc.keys(); it.hasNext(); ) {
                 String k = it.next();
                 JSONObject x = oc.optJSONObject(k);
-                if (x != null) outcomes.put(k, new Outcome(x.optInt("version"), x.optString("status"), x.optString("notes"), x.optLong("atMs"), x.optString("signer", "")));
+                if (x != null) outcomes.put(k, new Outcome(x.optInt("version"), x.optString("status"), x.optString("notes"), x.optLong("atMs"), x.optString("signer", ""),
+                        x.optInt("tries"), x.optLong("retryAtMs"), x.optBoolean("tapped")));
             }
             if (tw != null) for (Iterator<String> it = tw.keys(); it.hasNext(); ) {
                 String k = it.next();
@@ -83,8 +92,17 @@ public final class RecipeStore {
 
     /** Records an outcome with the recipe's publisher key ({@code signer}, a keyId). */
     public synchronized void record(String recipeId, int version, String status, String notes, long atMs, String signer) {
-        outcomes.put(recipeId, new Outcome(version, status, notes, atMs, signer));
-        save();
+        record(recipeId, version, status, notes, atMs, signer, 0, 0, false);
+    }
+
+    /**
+     * As above, with the tries so far, when the next one is due (0 = none) and whether a tap started them; false when it
+     * could not be saved.
+     */
+    public synchronized boolean record(String recipeId, int version, String status, String notes, long atMs, String signer, int tries, long retryAtMs,
+                                       boolean tapped) {
+        outcomes.put(recipeId, new Outcome(version, status, notes, atMs, signer, tries, retryAtMs, tapped));
+        return save();
     }
 
     /**
@@ -151,6 +169,16 @@ public final class RecipeStore {
         save();
     }
 
+    /** Drops the tweaks recipe {@code recipeId} set. */
+    public synchronized void dropTweaksOf(String recipeId) {
+        boolean changed = false;
+        for (String model : new java.util.ArrayList<>(tweaks.keySet())) if (recipeId.equals(tweakRecipes.get(model))) {
+            tweaks.remove(model); tweakSigners.remove(model); tweakRecipes.remove(model);
+            changed = true;
+        }
+        if (changed) save();
+    }
+
     /** The owner opted in on this device to provision request {@code request} for recipe {@code ref} ("id@version"). */
     public synchronized void consent(String request, String ref) { consents.put(request, ref); save(); }
 
@@ -208,13 +236,16 @@ public final class RecipeStore {
         return forgotten;
     }
 
-    private void save() {
-        if (file == null) return;
+    /** False when the file could not be written. */
+    private boolean save() {
+        if (file == null) return true;
         try {
             JSONObject oc = new JSONObject(), tw = new JSONObject();
             for (Map.Entry<String, Outcome> e : outcomes.entrySet())
                 oc.put(e.getKey(), new JSONObject().put("version", e.getValue().version).put("status", e.getValue().status)
-                        .put("notes", e.getValue().notes).put("atMs", e.getValue().atMs).put("signer", e.getValue().signer));
+                        .put("notes", e.getValue().notes).put("atMs", e.getValue().atMs).put("signer", e.getValue().signer)
+                        .put("tries", e.getValue().tries).put("retryAtMs", e.getValue().retryAtMs)
+                        .put("tapped", e.getValue().tapped));
             for (Map.Entry<String, ModelTweaks> e : tweaks.entrySet()) tw.put(e.getKey(), e.getValue().toJson());
             JSONObject ts = new JSONObject();
             for (Map.Entry<String, String> e : tweakSigners.entrySet()) ts.put(e.getKey(), e.getValue());
@@ -225,11 +256,10 @@ public final class RecipeStore {
             File dir = file.getAbsoluteFile().getParentFile();
             if (dir != null && !dir.isDirectory()) //noinspection ResultOfMethodCallIgnored
                 dir.mkdirs();
-            File tmp = new File(file.getPath() + ".tmp");
-            Files.write(tmp.toPath(), new JSONObject().put("outcomes", oc).put("tweaks", tw).put("tweakSigners", ts).put("tweakRecipes", tr).put("provisionConsents", pc).toString(2).getBytes(StandardCharsets.UTF_8));
-            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException | JSONException ignored) {
-            // best effort: state is also kept in memory for this process
+            ConfFile.writeAtomically(file, new JSONObject().put("outcomes", oc).put("tweaks", tw).put("tweakSigners", ts).put("tweakRecipes", tr).put("provisionConsents", pc).toString(2), true);
+            return true;
+        } catch (IOException | JSONException e) {
+            return false; // state is also kept in memory for this process
         }
     }
 }

@@ -4,13 +4,11 @@ package dev.kinherd.app;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.net.ConnectivityManager;
 
 import dev.kinherd.app.config.ConfFile;
 import dev.kinherd.app.config.ConfigEdits;
 import dev.kinherd.app.model.PackageInstaller;
-import dev.kinherd.app.net.HttpBodies;
-import dev.kinherd.app.node.HubEndpoint;
-import dev.kinherd.app.node.OkHttpConnector;
 import dev.kinherd.app.recipe.DeviceFacts;
 import dev.kinherd.app.recipe.Recipe;
 import dev.kinherd.app.recipe.RecipeApplier;
@@ -23,15 +21,9 @@ import dev.kinherd.app.trust.TrustedPublishers;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.Response;
 
 /**
  * The Android side of {@link RecipeApplier.Env}: packages from the hub into app-internal storage, tweaks into the
@@ -46,15 +38,11 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
 
     AndroidRecipeEnv(Context app, RecipeManager manager) { this.app = app; this.manager = manager; }
 
+    /** The running core; waits while one is starting (a trust update or a list may reload it at any time). */
     private static GatewayCore core() throws Exception {
-        GatewayCore c = CoreHolder.current();
-        if (c == null) throw new Exception("gateway is not running");
+        GatewayCore c = CoreHolder.await(RELOAD_WAIT_MS);
+        if (c == null) throw new IOException("gateway is not running");
         return c;
-    }
-
-    private static HubEndpoint hub(GatewayCore c) throws Exception {
-        if (c.config.hubLink == null) throw new Exception("not linked to a hub");
-        return c.config.hubLink;
     }
 
     @Override public String flavor() { return LiteRtRunnerFactory.flavor(); }
@@ -77,10 +65,7 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
     }
 
     @Override public String install(String id, String version) throws Exception {
-        GatewayCore c = core();
-        HubEndpoint h = hub(c);
-        OkHttpClient http = OkHttpConnector.httpClient(h).newBuilder().readTimeout(5, TimeUnit.MINUTES).build();
-        return new PackageInstaller(http, h.httpBase(), h.token, CoreHolder.installedModels(app), publishers()).install(id, version).note;
+        return new PackageInstaller(HubHttp.of(core()), CoreHolder.installedModels(app), this::publishers).install(id, version).note;
     }
 
     @Override public void saveTweaks(Recipe r, Recipe.ModelSpec m) {
@@ -100,16 +85,22 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
                 + (e.ignored.isEmpty() ? "" : " (ignored " + String.join(", ", e.ignored) + ")");
     }
 
-    static void writeAtomically(File f, String text) throws IOException { ConfFile.writeAtomically(f, text); }
-
     @Override public void reload() throws Exception {
         GatewayCore old = CoreHolder.current();
-        CoreHolder.reload(app);
+        if (!CoreHolder.reload(app)) throw new IOException("serving is turned off");
         CoreHolder.awaitReplaced(old, RELOAD_WAIT_MS);
     }
 
     @Override public RecipeApplier.Bench benchmark(String model, int warmup, int runs) throws Exception {
         GatewayCore c = core();
+        try { return benchmark(c, model, warmup, runs); }
+        catch (Exception e) {
+            if (CoreHolder.current() == c) throw e;
+            return benchmark(CoreHolder.awaitReplaced(c, RELOAD_WAIT_MS), model, warmup, runs); // a reload took the core away
+        }
+    }
+
+    private static RecipeApplier.Bench benchmark(GatewayCore c, String model, int warmup, int runs) throws Exception {
         ModelScheduler s = c.scheduler;
         if (!s.has(model)) throw new Exception("model " + model + " is not installed");
         double[] invoke = new double[runs], runner = new double[runs], total = new double[runs];
@@ -139,6 +130,12 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
         catch (InterruptedException e) { Thread.currentThread().interrupt(); return "interrupted"; }
     }
 
+    @Override public String startBlocked(boolean downloads) {
+        GatewayCore c = CoreHolder.current();
+        if (c == null || c.hubLink == null || !c.hubLink.ready()) return "no connection to the hub";
+        return downloads && app.getSystemService(ConnectivityManager.class).isActiveNetworkMetered() ? "the network is metered" : null;
+    }
+
     /** A 640×480 colour gradient with a moving bar, so successive runs do not see identical pixels. */
     private static Bitmap probe(int seed) {
         int w = 640, h = 480;
@@ -160,13 +157,8 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
 
     /** {@code GET {hub}/v1/recipes/match} with the node token. */
     String fetchRecipes() throws Exception {
-        GatewayCore c = core();
-        HubEndpoint h = hub(c);
-        Request req = new Request.Builder().url(h.httpBase() + "/v1/recipes/match").header("Authorization", "Bearer " + h.token)
-                .header("Accept", "application/json").build();
-        try (Response r = OkHttpConnector.httpClient(h).newCall(req).execute()) {
-            if (r.code() != 200) throw new Exception("hub answered HTTP " + r.code());
-            return HttpBodies.utf8(r.body(), HttpBodies.MAX_JSON);
-        }
+        HubHttp.Answer r = HubHttp.of(core()).get("/v1/recipes/match");
+        if (r.code != 200) throw new Exception("hub answered HTTP " + r.code);
+        return r.body;
     }
 }

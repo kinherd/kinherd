@@ -18,9 +18,11 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import mockwebserver3.Dispatcher;
@@ -28,7 +30,13 @@ import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import mockwebserver3.RecordedRequest;
 import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 import okio.Buffer;
+import okio.ForwardingSource;
+import okio.Okio;
+import okio.Source;
 
 /** Package download from a fake hub: signature and hash checks, ETags, atomic replacement, crash recovery. */
 public class PackageInstallerTest {
@@ -38,7 +46,10 @@ public class PackageInstallerTest {
     final MockWebServer hub = new MockWebServer();
     final Map<String, byte[]> files = new HashMap<>();
     final Map<String, String> etags = new HashMap<>();
+    final List<String> ranges = new java.util.concurrent.CopyOnWriteArrayList<>(); // "file bytes=from-" of each answer that went on there
     File root;
+    volatile java.util.function.Consumer<String> onRequest = path -> {}; // called with each path before it is answered
+    volatile dev.kinherd.app.trust.TrustedPublishers trusted = TestKeys.trusted();
 
     static final byte[] MODEL = "not really a tflite model, but bytes".getBytes(StandardCharsets.UTF_8);
     static final byte[] LABELS = "cat\ndog\n".getBytes(StandardCharsets.UTF_8);
@@ -66,9 +77,17 @@ public class PackageInstallerTest {
             @Override public MockResponse dispatch(RecordedRequest r) {
                 if (!("Bearer " + TOKEN).equals(r.getHeaders().get("Authorization"))) return new MockResponse.Builder().code(401).build();
                 String path = r.getUrl().encodedPath();
+                onRequest.accept(path);
                 byte[] b = files.get(path);
                 if (b == null) return new MockResponse.Builder().code(404).build();
-                return new MockResponse.Builder().code(200).addHeader("ETag", "\"" + etags.get(path) + "\"").body(new Buffer().write(b)).build();
+                String tag = "\"" + etags.get(path) + "\"", range = r.getHeaders().get("Range");
+                if (range == null || !tag.equals(r.getHeaders().get("If-Range")))
+                    return new MockResponse.Builder().code(200).addHeader("ETag", tag).body(new Buffer().write(b)).build();
+                int from = Integer.parseInt(range.substring("bytes=".length(), range.length() - 1));
+                ranges.add(path.substring(path.lastIndexOf('/') + 1) + " " + range);
+                if (from >= b.length) return new MockResponse.Builder().code(416).build();
+                return new MockResponse.Builder().code(206).addHeader("ETag", tag).addHeader("Content-Range", "bytes " + from + "-" + (b.length - 1) + "/" + b.length)
+                        .body(new Buffer().write(b, from, b.length - from)).build();
             }
         });
         hub.start();
@@ -77,7 +96,128 @@ public class PackageInstallerTest {
     @After public void tearDown() throws Exception { hub.close(); }
 
     PackageInstaller installer(String token) {
-        return new PackageInstaller(new OkHttpClient(), hub.url("/").toString().replaceAll("/$", ""), token, root, TestKeys.trusted());
+        return new PackageInstaller((path, from, etag) -> {
+            if (path.endsWith(unreachable)) throw new IOException("connection reset");
+            Request.Builder b = new Request.Builder().url(hub.url(path)).header("Authorization", "Bearer " + token);
+            if (from > 0) b.header("Range", "bytes=" + from + "-").header("If-Range", "\"" + etag + "\"");
+            Response r = new OkHttpClient().newCall(b.build()).execute();
+            return path.endsWith(".tflite") && r.isSuccessful() ? counted(r) : r;
+        }, root, () -> trusted);
+    }
+
+    String unreachable = "none"; // requests for this file fail
+    int cutAfter = Integer.MAX_VALUE, modelBytes; // of the model file: where the connection breaks, and how much came over it
+
+    /** {@code r} with a body that counts what is read and breaks after {@link #cutAfter} bytes. */
+    private Response counted(Response r) {
+        int limit = cutAfter;
+        long length = r.body().contentLength();
+        Source in = new ForwardingSource(r.body().source()) {
+            int read;
+            @Override public long read(Buffer sink, long n) throws IOException {
+                if (read >= limit) throw new IOException("connection reset");
+                long got = super.read(sink, Math.min(n, limit - read));
+                if (got > 0) { read += got; modelBytes += got; }
+                return got;
+            }
+        };
+        return r.newBuilder().body(ResponseBody.create(Okio.buffer(in), null, length)).build();
+    }
+
+    /** What the last install left of the model file, or null. */
+    private File modelPart() {
+        File[] f = new File(root, ".part").listFiles();
+        return f == null || f.length == 0 ? null : f[0];
+    }
+
+    private void expectCut(String version) throws Exception {
+        try { installer(TOKEN).install("effnet", version); fail("installed"); }
+        catch (IOException e) { assertTrue(e.getMessage(), e.getMessage().contains("connection reset")); }
+    }
+
+    static byte[] big(int seed) {
+        byte[] b = new byte[1_000_000];
+        new java.util.Random(seed).nextBytes(b);
+        return b;
+    }
+
+    @Test public void aDownloadCutAtNinetyPercentGoesOnThere() throws Exception {
+        byte[] model = big(1);
+        publish("1", TestKeys.sign(manifest("1", model)), model, LABELS);
+        cutAfter = 900_000;
+        expectCut("1");
+        assertFalse(new File(root, "effnet").exists());
+        assertEquals(900_000, modelPart().length());
+        PackageInstaller.recover(root); // the core restarts meanwhile
+        cutAfter = Integer.MAX_VALUE;
+        assertTrue(installer(TOKEN).install("effnet", "1").changed);
+        assertArrayEquals(model, Files.readAllBytes(new File(root, "effnet/model.tflite").toPath()));
+        assertEquals(List.of("model.tflite bytes=900000-"), ranges);
+        assertEquals(1_000_000, modelBytes); // every byte came once
+        assertEquals(1, root.list().length);
+    }
+
+    @Test public void aCompleteFileIsKeptWhenTheNextOneIsCut() throws Exception {
+        publish("1", TestKeys.sign(manifest("1", MODEL)), MODEL, LABELS);
+        unreachable = "labels.txt";
+        try { installer(TOKEN).install("effnet", "1"); fail("installed"); } catch (IOException expected) { }
+        unreachable = "none";
+        assertTrue(installer(TOKEN).install("effnet", "1").changed);
+        assertEquals(MODEL.length, modelBytes);
+    }
+
+    @Test public void aPartOfAnotherVersionOrAWeekOldIsDeleted() throws Exception {
+        byte[] model = big(1), v2 = big(2);
+        publish("1", TestKeys.sign(manifest("1", model)), model, LABELS);
+        publish("2", TestKeys.sign(manifest("2", v2)), v2, LABELS);
+        cutAfter = 900_000;
+        expectCut("1");
+        File one = modelPart();
+        expectCut("2");
+        assertFalse(one.exists());
+        File two = modelPart();
+        assertTrue(two.setLastModified(System.currentTimeMillis() - 6 * 24 * 3600_000L));
+        PackageInstaller.recover(root);
+        assertTrue(two.exists());
+        assertTrue(two.setLastModified(System.currentTimeMillis() - 8 * 24 * 3600_000L));
+        PackageInstaller.recover(root);
+        assertFalse(two.exists());
+    }
+
+    /** A part file that does not fit the hub's file (damaged by a power cut) costs one more try, not the package. */
+    @Test public void aDamagedPartStartsOver() throws Exception {
+        byte[] model = big(1);
+        publish("1", TestKeys.sign(manifest("1", model)), model, LABELS);
+        cutAfter = 900_000;
+        for (int size : new int[]{900_000, 1_000_000}) { // zeros at the end; and as long as the whole file
+            expectCut("1");
+            Files.write(modelPart().toPath(), new byte[size]);
+            int limit = cutAfter;
+            cutAfter = Integer.MAX_VALUE;
+            try { installer(TOKEN).install("effnet", "1"); fail("installed"); }
+            catch (IOException e) { assertTrue(e.getMessage(), e.getMessage().contains(size < 1_000_000 ? "sha256 mismatch" : "cannot go on")); }
+            assertEquals(null, modelPart());
+            cutAfter = limit;
+        }
+        cutAfter = Integer.MAX_VALUE;
+        assertTrue(installer(TOKEN).install("effnet", "1").changed);
+    }
+
+    @Test public void withoutFreeSpaceNothingIsDownloaded() throws Exception {
+        publish("1", TestKeys.sign(manifest("1", MODEL)), MODEL, LABELS);
+        PackageInstaller i = installer(TOKEN);
+        i.freeBytes = () -> PackageInstaller.RESERVE + MODEL.length - 1;
+        try { i.install("effnet", "1"); fail("installed"); } catch (PackageInstaller.NoSpaceException expected) { }
+        assertEquals(0, modelBytes);
+        i.freeBytes = () -> PackageInstaller.RESERVE + MODEL.length;
+        assertTrue(i.install("effnet", "1").changed);
+    }
+
+    @Test public void aServerErrorIsWorthAnotherTryAndA404IsNot() throws Exception {
+        try { installer(TOKEN).install("effnet", "9"); fail(); } catch (PackageInstaller.InstallException expected) { }
+        PackageInstaller busy = new PackageInstaller((path, from, etag) -> new Response.Builder().request(new Request.Builder().url("https://hub" + path).build())
+                .protocol(okhttp3.Protocol.HTTP_1_1).code(503).message("busy").body(ResponseBody.create("", null)).build(), root, () -> trusted);
+        try { busy.install("effnet", "1"); fail(); } catch (IOException e) { assertTrue(e.getMessage(), e.getMessage().contains("503")); }
     }
 
     @Test public void installsSignedPackageAtomically() throws Exception {
@@ -167,6 +307,26 @@ public class PackageInstallerTest {
         assertEquals(null, PackageInstaller.etag("\"v1\""));
     }
 
+    /** A core that starts while a download runs (a trust update, a setting) must not take its files for leftovers. */
+    @Test public void recoverLeavesARunningInstallAlone() throws Exception {
+        publish("1", TestKeys.sign(manifest("1", MODEL)), MODEL, LABELS);
+        onRequest = path -> { if (!path.endsWith("manifest.json")) PackageInstaller.recover(root); };
+        assertTrue(installer(TOKEN).install("effnet", "1").changed);
+        assertArrayEquals(MODEL, Files.readAllBytes(new File(root, "effnet/model.tflite").toPath()));
+        // between the two renames of a replacement: the package moved aside stays where the install can put it back from
+        File old = new File(root, ".old-effnet-5"), staging = new File(root, ".staging-effnet-5");
+        assertTrue(old.mkdir() && staging.mkdir());
+        PackageInstaller.recover(root);
+        assertTrue(old.isDirectory() && staging.isDirectory());
+    }
+
+    @Test public void aKeyRevokedDuringTheDownloadRefusesThePackage() throws Exception {
+        publish("1", TestKeys.sign(manifest("1", MODEL)), MODEL, LABELS);
+        onRequest = path -> { if (path.endsWith("labels.txt")) trusted = dev.kinherd.app.trust.TrustedPublishers.NONE; };
+        expectFailure("untrusted key");
+        assertFalse(new File(root, "effnet").exists());
+    }
+
     @Test public void installsAChatPackageWithItsLoraAdapter() throws Exception {
         byte[] gguf = "GGUF base".getBytes(StandardCharsets.UTF_8), lora = "GGUF adapter".getBytes(StandardCharsets.UTF_8);
         String mf = TestKeys.sign(new JSONObject().put("schema", 1).put("id", "chatlora").put("version", "1").put("task", "chat")
@@ -208,7 +368,7 @@ public class PackageInstallerTest {
         assertEquals(1, root.list().length);
     }
 
-    private void expectFailure(String why) {
+    private void expectFailure(String why) throws IOException {
         try { installer(TOKEN).install("effnet", "1"); fail("installed"); }
         catch (PackageInstaller.InstallException e) { assertTrue(e.getMessage(), e.getMessage().contains(why)); }
     }

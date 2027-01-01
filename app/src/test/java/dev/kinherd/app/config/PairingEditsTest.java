@@ -11,6 +11,7 @@ import dev.kinherd.app.trust.Ed25519;
 import dev.kinherd.app.trust.TestKeys;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.Rule;
 import org.junit.Test;
@@ -85,6 +86,68 @@ public class PairingEditsTest {
         assertTrue(forgot.getBoolean("autoApplyRecipes"));
     }
 
+    // ---- a gateway.conf nobody can read ----
+
+    /** The texts of Android's org.json: the whole file, or the value that has the wrong type. */
+    @Test public void aBrokenFileIsReportedWithoutItsText() {
+        String conf = "{\"hub\":{\"token\":\"" + TOKEN + "\",, }";
+        assertEquals("gateway.conf is not valid JSON (at character 62 of the file)",
+                ConfigException.notJson(new JSONException("Expected literal value at character 62 of " + conf)).getMessage());
+        assertEquals("gateway.conf is not valid JSON",
+                ConfigException.notJson(new JSONException("Value " + TOKEN + " of type java.lang.String cannot be converted to JSONObject")).getMessage());
+        List<String> said = new ArrayList<>();
+        for (java.util.concurrent.Callable<?> use : List.<java.util.concurrent.Callable<?>>of(() -> GatewayConfig.parse(conf, "TV", null, null),
+                () -> ConfigEdits.set(conf, "autoApplyRecipes", true, null, "TV"), () -> TrustEdits.apply(conf, "{}", 0, null, "TV"))) {
+            try { said.add("accepted: " + use.call()); } catch (Exception e) { said.add(e.getMessage()); }
+        }
+        assertEquals(java.util.Collections.nCopies(3, "gateway.conf is not valid JSON"), said); // all three ask notJson
+    }
+
+    /** Pairing asks this before it redeems the code; only a reset moves the file out of the way. */
+    @Test public void aBrokenFileStopsPairingAndOnlyAResetMovesItAside() throws Exception {
+        File f = tmp.newFile("gateway.conf"), bad = new File(tmp.getRoot(), "gateway.conf.bad");
+        for (String broken : new String[]{"{\"requireSignature\": true,, }", "{\"requireSignature\": true, \"memoryBudgetMB\": \"lots\"}"}) {
+            java.nio.file.Files.write(f.toPath(), broken.getBytes("UTF-8"));
+            try { ConfigEdits.checkPairable(ConfFile.read(f), "TV"); org.junit.Assert.fail("accepted " + broken); } catch (ConfigException expected) { }
+            assertEquals(broken, ConfFile.read(f));
+            String said = ConfigEdits.resetPairing(f, false, "TV");
+            assertTrue(said, said.contains("is now gateway.conf.bad") && said.contains("except \"requireSignature\": true"));
+            assertEquals(broken, ConfFile.read(bad)); // nothing the owner wrote is lost
+            JSONObject next = new JSONObject(ConfigEdits.paired(ConfFile.read(f), WS, null, "hub", null, false, TOKEN, "TV").text);
+            assertTrue(next.getBoolean("requireSignature"));
+            assertFalse(next.has("memoryBudgetMB"));
+        }
+    }
+
+    @Test public void onlyARequireSignatureThatIsNotFalseOutlivesABrokenFile() throws Exception {
+        File f = new File(tmp.getRoot(), "gateway.conf");
+        for (String rule : new String[]{"\"requireSignature\":true", "'requireSignature' : TRUE", "requireSignature = true", "\"requireSignature\": \"true\"",
+                "\"requireSignature\": tru", "\"requireSignature\": false, \"requireSignature\": true"}) {
+            java.nio.file.Files.write(f.toPath(), ("{" + rule + ",, \"port\": }").getBytes("UTF-8"));
+            ConfigEdits.resetPairing(f, true, "TV");
+            assertTrue(rule, new JSONObject(ConfFile.read(f)).getBoolean("requireSignature"));
+        }
+        for (String rule : new String[]{"\"requireSignature\":  false", "\"requireSignature\": \"false\"", "\"_requireSignature\": true", "\"port\": true"}) {
+            java.nio.file.Files.write(f.toPath(), ("{" + rule + ",, \"port\": }").getBytes("UTF-8"));
+            String said = ConfigEdits.resetPairing(f, false, "TV");
+            assertFalse(said, said.contains("except"));
+            assertFalse(rule, f.exists());
+        }
+    }
+
+    @Test public void aResetKeepsAFileThatCanBePairedAgain() throws Exception {
+        File f = tmp.newFile("gateway.conf");
+        for (String good : new String[]{"", "{}", new JSONObject(NODE).put("requireSignature", true).toString()}) {
+            java.nio.file.Files.write(f.toPath(), good.getBytes("UTF-8"));
+            ConfigEdits.checkPairable(good, "TV");
+            assertEquals(null, ConfigEdits.resetPairing(f, false, "TV"));
+            assertTrue(f.exists());
+            assertFalse(new JSONObject(ConfFile.read(f)).has("hub"));
+        }
+        assertTrue(new JSONObject(ConfFile.read(f)).getBoolean("requireSignature"));
+        assertFalse(new File(tmp.getRoot(), "gateway.conf.bad").exists());
+    }
+
     // ---- Trust (A3-01) ----
 
     @Test public void trustIsCheckedInTheWrittenConfig() throws Exception {
@@ -99,7 +162,7 @@ public class PairingEditsTest {
 
     @Test public void concurrentEditsLoseNothing() throws Exception {
         File f = tmp.newFile("gateway.conf");
-        ConfFile.writeAtomically(f, "{}");
+        ConfFile.writeAtomically(f, "{}", false);
         int n = 40;
         ExecutorService pool = Executors.newFixedThreadPool(4);
         CountDownLatch go = new CountDownLatch(1);
@@ -124,7 +187,7 @@ public class PairingEditsTest {
 
     @Test public void aTrustAndARecipeMergeBothSurvive() throws Exception {
         File f = tmp.newFile("gateway.conf");
-        ConfFile.writeAtomically(f, NODE);
+        ConfFile.writeAtomically(f, NODE, false);
         Thread trust = new Thread(() -> {
             try { ConfFile.edit(f, cur -> ConfigEdits.trustPublishers(cur, key(), TOKEN, "TV").text); }
             catch (Exception e) { throw new RuntimeException(e); }

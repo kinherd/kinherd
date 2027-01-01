@@ -26,7 +26,7 @@ public final class ModelTweaks {
     public final Boolean mmapModel;
     /** NNAPI fp16 relaxation (default true). */
     public final Boolean allowFp16;
-    /** CPU threads for the classic interpreter, 1..16. */
+    /** CPU threads for the classic interpreter, 1..64 as the recipe says. */
     public final Integer numThreads;
     /** Where these came from, e.g. "recipe tv-mt9638@3". */
     public final String source;
@@ -36,6 +36,11 @@ public final class ModelTweaks {
         this.accelerators = accelerators == null || accelerators.isEmpty() ? null : Collections.unmodifiableList(new ArrayList<>(accelerators));
         this.nnapiAccelerator = nnapiAccelerator; this.mmapModel = mmapModel; this.allowFp16 = allowFp16;
         this.numThreads = numThreads; this.source = source;
+    }
+
+    /** These, with no more threads than the {@code cpus} there are. */
+    ModelTweaks within(int cpus) {
+        return numThreads == null || numThreads <= cpus ? this : new ModelTweaks(accelerators, nnapiAccelerator, mmapModel, allowFp16, cpus, source);
     }
 
     public boolean isEmpty() {

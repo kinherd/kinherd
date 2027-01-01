@@ -26,7 +26,8 @@ public final class ModelPackage {
         this.tweaks = tweaks == null ? ModelTweaks.NONE : tweaks;
     }
 
-    public ModelPackage withTweaks(ModelTweaks t) { return new ModelPackage(manifest, dir, labels, t); }
+    /** With a recipe's tweaks; its thread count is capped at this device's cores. */
+    public ModelPackage withTweaks(ModelTweaks t) { return new ModelPackage(manifest, dir, labels, t.within(Runtime.getRuntime().availableProcessors())); }
 
     public String id() { return manifest.id; }
 

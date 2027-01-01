@@ -162,8 +162,8 @@ public final class GatewayActions {
         }
         if (!PublisherRecovery.shouldFetch(NodePairing.isPaired(app), NodePairing.headless(app, null), linked, trusted.size(),
                 store.entries().size(), RECOVERY_TRIED.get(), force)) return PublisherRecovery.Result.SKIPPED;
-        dev.kinherd.app.ui.MarketRepository.Response r;
-        try { r = new HubMarketClient().get(PublisherRecovery.PATH); }
+        HubHttp.Answer r;
+        try { r = HubHttp.of(c).get(PublisherRecovery.PATH); }
         catch (java.io.IOException e) {
             CoreHolder.log(app).line("pairing: no trusted publisher; cannot ask the hub for its keys now: " + e.getMessage());
             return PublisherRecovery.Result.OFFLINE; // tried again at the next start

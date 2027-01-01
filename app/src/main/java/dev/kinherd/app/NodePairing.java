@@ -10,6 +10,7 @@ import android.os.Build;
 import android.util.Log;
 
 import dev.kinherd.app.config.ConfFile;
+import dev.kinherd.app.config.ConfigException;
 import dev.kinherd.app.config.ConfigEdits;
 import dev.kinherd.app.node.HubEndpoint;
 import dev.kinherd.app.node.OkHttpConnector;
@@ -107,6 +108,10 @@ final class NodePairing {
         HubPin.checkRepoint(oldPin, p.hub, p.hubCertSha256); // refuses another hub, or a weaker / other certificate, while paired
         String cert = HubPin.certFor(oldPin, p.hubCertSha256);
         String text = readConf(app);
+        try { ConfigEdits.checkPairable(text, Build.MODEL); } // before the code is spent and the token is saved
+        catch (ConfigException e) {
+            throw new ConfigException("gateway.conf is broken: " + e.getMessage() + ". Correct it, or reset the pairing to start with a new one");
+        }
         JSONObject cur;
         try { cur = text.isEmpty() ? new JSONObject() : new JSONObject(text); } catch (Exception e) { cur = new JSONObject(); }
         String name = cur.optString("name", "").trim();
@@ -143,7 +148,7 @@ final class NodePairing {
         });
         boolean auto = autoOut[0];
         GatewayPrefs.setEnabled(app, true);
-        CoreHolder.reload(app); // restarts the service, or swaps a core held by same-device apps, or starts the service
+        CoreHolder.reload(app); // swaps the core of the running service, or swaps a core held by same-device apps, or starts the service
         if (!GatewayService.running) app.startForegroundService(new android.content.Intent(app, GatewayService.class));
         cancelNote(app);
 
@@ -216,7 +221,8 @@ final class NodePairing {
 
     /**
      * Local reset ("Reset pairing" or a pairing-reset file): forgets token, pin and hub link, keeps the owner's
-     * automatic-recipes choice; {@code forgetPublishers} also drops the trusted publisher keys. Does not reload.
+     * automatic-recipes choice; {@code forgetPublishers} also drops the trusted publisher keys. A broken gateway.conf
+     * is moved aside, and the person is told on the screen and in the log. Does not reload.
      */
     static void reset(Context ctx, String why) { reset(ctx, why, false); }
 
@@ -225,14 +231,16 @@ final class NodePairing {
         CoreHolder.vault(app).clear();
         PublisherOffers.store(app).clear(); // offered publisher keys belong to the old pairing
         GatewayActions.pairingReset(); // the next hub is asked for its publisher keys afresh
+        String moved = null;
         try {
             File f = confFile(app);
-            if (f.isFile()) ConfFile.edit(f, cur -> ConfigEdits.resetPairing(cur, forgetPublishers));
+            if (f.isFile()) moved = ConfigEdits.resetPairing(f, forgetPublishers, Build.MODEL);
         } catch (Exception e) {
             CoreHolder.log(app).line("pairing reset: cannot rewrite gateway.conf: " + e.getMessage());
         }
         ProvisioningFiles.writeStatus(app.getExternalFilesDir(null), "{\"state\":\"unpaired\"}");
-        say(app, "pairing reset (" + why + (forgetPublishers ? "; trusted publisher keys forgotten" : "") + ")");
+        say(app, "pairing reset (" + why + (forgetPublishers ? "; trusted publisher keys forgotten" : "") + ")" + (moved == null ? "" : ". " + moved));
+        if (moved != null) GatewayActions.notice(moved);
         PairingProgress.publish(PairingProgress.IDLE);
     }
 

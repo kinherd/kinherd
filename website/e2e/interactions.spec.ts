@@ -117,27 +117,14 @@ test('registry shows live data from the hub when it answers', async ({ page }) =
   await expect(page.getByRole('combobox', { name: 'Device' }).locator('option')).toHaveText(['All', 'Acme Box']);
 });
 
-test('product page: the marketplace reads "not open yet" when the hub answers 403 market_disabled', async ({ page }) => {
-  await page.route(hubApi('market$'), (r) =>
-    r.fulfill({
-      status: 403,
-      contentType: 'application/json',
-      body: JSON.stringify({ error: { code: 'market_disabled', message: 'the marketplace is off on this hub' } }),
-    }),
-  );
-  await gotoOk(page, '/product/#marketplace');
-  const status = page.getByTestId('market-status');
-  await expect(status).toHaveAttribute('data-state', 'disabled', { timeout: 15_000 });
-  await expect(status).toContainText('Marketplace not open yet');
-  await expect(status).toContainText('Confirmed by the hub');
-});
-
-test('product page: the marketplace status says so when the hub cannot be reached', async ({ page }) => {
-  await gotoOk(page, '/product/#marketplace');
-  const status = page.getByTestId('market-status');
-  await expect(status).toHaveAttribute('data-state', 'unavailable', { timeout: 15_000 });
-  await expect(status).toContainText('Marketplace not open yet');
-  await expect(status).toContainText('could not check the live status');
+test('product page: everything included, each with its documentation, and nothing for sale', async ({ page }) => {
+  await gotoOk(page, '/product/');
+  await page.getByRole('navigation', { name: 'On this page' }).getByRole('link', { name: 'Everything included' }).click();
+  await expect(page).toHaveURL(/#included$/);
+  const names = page.locator('#included dt');
+  expect(await names.count()).toBeGreaterThan(10);
+  await expect(names.getByRole('link')).toHaveCount(await names.count());
+  await expect(page.locator('main')).not.toContainText(/marketplace|credits|waitlist/i);
 });
 
 /** Open the demo and wait for its script: a click on the server-rendered button before that does nothing. */
@@ -213,29 +200,29 @@ test('docs search works (Pagefind under CSP)', async ({ page, problems }) => {
   expect(problems).toEqual([]);
 });
 
-test('use cases page: reachable from nav and landing, badges, OEM link, sitemap', async ({ page, request }) => {
+test('use cases page: reachable from nav and landing, a limit and a guide for each, OEM link, sitemap', async ({ page, request }) => {
   await gotoOk(page, '/');
   await page.getByRole('main').getByRole('link', { name: 'use cases' }).click();
   await expect(page).toHaveURL(/\/use-cases\/$/);
   await page.goto('/');
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Use cases' }).click();
   await expect(page).toHaveURL(/\/use-cases\/$/);
-  const titles = await page.locator('article h2').allTextContents();
-  expect(titles).toEqual([
-    'Smart home & cameras',
-    'Collector & scanner apps',
-    'Privacy-first consumer apps',
-    'Office & edge fleets',
-    'Retail “AI showroom”',
-    'Share your devices with people you know',
+  const cases = page.getByRole('article');
+  await expect(cases.getByRole('heading', { level: 2 })).toHaveText([
+    'Chat and coding tools',
+    'Smart home and cameras',
+    'Your own Android app',
+    'A small office',
+    'Share devices with people you know',
   ]);
-  const badges = await page.locator('article [data-badge]').evaluateAll((els) => els.map((e) => e.getAttribute('data-badge')));
-  expect(badges).toEqual(['Available', 'Pilot', 'Available', 'Available', 'Pilot', 'Available']);
+  for (const useCase of await cases.all()) {
+    await expect(useCase.getByText('Limit:')).toHaveCount(1);
+    await expect(useCase.getByRole('link')).toHaveCount(1);
+  }
   await expect(page.locator('#smart-home')).toContainText('MQTT bridge');
-  await expect(page.locator('#privacy-apps')).toContainText('cosine 1.000000');
-  await expect(page.locator('#share')).toContainText('no money and no credits move');
+  await expect(page.locator('#share')).toContainText('Sharing in a group is free');
   await expect(page.locator('main')).not.toContainText(/get paid|platform fee/i);
-  await page.getByRole('link', { name: 'AI-ready devices', exact: true }).click();
+  await page.getByRole('main').getByRole('link', { name: 'for device makers' }).click();
   await expect(page).toHaveURL(/\/devices\/$/);
   const sitemap = await (await request.get('/sitemap-0.xml')).text();
   expect(sitemap).toContain('/use-cases/');

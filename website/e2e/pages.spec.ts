@@ -3,14 +3,14 @@
 import { test, expect, gotoOk } from './fixtures';
 
 const pages: [string, RegExp][] = [
-  ['/', /A self-hosted AI API that runs models on the phones, TVs and computers you already own/],
+  ['/', /Run AI models on the phones, TVs and computers you already own/],
   ['/product/', /How the hub and the nodes fit together/],
   ['/use-cases/', /What you can run on it/],
   ['/registry/', /Compatibility registry/],
   ['/registry/devices/tcl-smart-tv-pro/', /TCL Smart TV Pro/],
   ['/registry/models/clip-l14-336/', /clip-l14-336/],
   ['/sandbox/', /Live demo: how the hub routes a request/],
-  ['/open-source/', /Open source and community/],
+  ['/open-source/', /Open source and our promise/],
   ['/devices/', /For TV, set-top box and router makers/],
   ['/security/', /Security and privacy/],
   ['/about/', /About this project/],
@@ -104,16 +104,28 @@ test('security headers are set', async ({ request }) => {
   expect(h['x-content-type-options']).toBe('nosniff');
 });
 
-test('screenshots load, with size, alt text and a caption', async ({ page }) => {
+for (const colorScheme of ['light', 'dark'] as const) {
+  test(`screenshots in ${colorScheme}: one is shown, with size, alt text and a caption`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    for (const path of ['/', '/product/']) {
+      await gotoOk(page, path);
+      const img = page.locator('figure.shot img').filter({ visible: true });
+      await expect(img).toHaveCount(1);
+      await img.scrollIntoViewIfNeeded();
+      await expect(img).toHaveAttribute('width', /^\d+$/);
+      await expect(img).toHaveAttribute('height', /^\d+$/);
+      expect((await img.getAttribute('alt'))?.length).toBeGreaterThan(20);
+      await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true);
+      await expect(img.locator('xpath=../figcaption')).not.toBeEmpty();
+    }
+  });
+}
+
+test('the home page loads only the picture of its theme', async ({ page }) => {
+  const loaded: string[] = [];
+  page.on('request', (r) => r.url().includes('/screens/') && loaded.push(new URL(r.url()).pathname));
+  await page.emulateMedia({ colorScheme: 'dark' });
   await gotoOk(page, '/');
-  const shots = page.locator('figure.shot img');
-  await expect(shots).toHaveCount(2);
-  for (const img of await shots.all()) {
-    await img.scrollIntoViewIfNeeded();
-    await expect(img).toHaveAttribute('width', /^\d+$/);
-    await expect(img).toHaveAttribute('height', /^\d+$/);
-    expect((await img.getAttribute('alt'))?.length).toBeGreaterThan(20);
-    expect(await img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true);
-    await expect(img.locator('xpath=following-sibling::figcaption')).not.toBeEmpty();
-  }
+  await page.waitForLoadState('networkidle');
+  expect(loaded).toEqual(['/screens/hub-overview-dark.webp']);
 });

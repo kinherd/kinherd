@@ -66,7 +66,11 @@ final class HubHttp implements PackageInstaller.Hub {
         return ask(path, new Request.Builder().put(RequestBody.create(json, JSON)), true, SMALL_READ_S, HubHttp::answer);
     }
 
-    @Override public Response open(String path) throws IOException { return ask(path, new Request.Builder(), true, STREAM_READ_S, r -> r); }
+    @Override public Response open(String path, long from, String etag) throws IOException {
+        Request.Builder b = new Request.Builder().header("Accept-Encoding", "identity"); // byte positions must be the file's
+        if (from > 0) b.header("Range", "bytes=" + from + "-").header("If-Range", "\"" + etag + "\"");
+        return ask(path, b, true, STREAM_READ_S, r -> r);
+    }
 
     /** GET of something the hub serves to anyone: the node token is not sent. */
     <T, X extends Exception> T getPublic(String path, Use<T, X> use) throws IOException, X {

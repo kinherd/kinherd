@@ -6,21 +6,23 @@ import dev.kinherd.app.trust.CanonicalJson;
 import dev.kinherd.app.trust.TrustedPublishers;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -33,8 +35,10 @@ import okhttp3.ResponseBody;
  * manifest.json first, whose publisher signature must verify against the trusted keys, then the model file
  * (checked against the signed {@code sha256}) and, for classifiers, the label list (checked against the signed
  * signed {@code output.labelsSha256} or its signed {@code files[]} entry; a label list covered by neither is refused).
- * Everything lands in a hidden staging directory under {@code root}, is validated as a package there and is then
- * moved into {@code root/<id>/} in one rename (the previous version, if any, is moved aside first and deleted
+ * Files come into {@code root/.part} first, named by their signed hash: a download that was cut goes on there where it
+ * stopped, until the hub's version changes or nobody asked for a week. Once all are complete they move to a hidden
+ * staging directory under {@code root}, are validated as a package there and then
+ * move into {@code root/<id>/} in one rename (the previous version, if any, is moved aside first and deleted
  * after), so the registry never sees a half-written package. {@code root} is app-internal storage
  * ({@code files/models}): the NNAPI vendor driver cannot read FUSE-backed external storage, and the runners still
  * map the file instead of copying it.
@@ -52,18 +56,42 @@ public final class PackageInstaller {
     public static long maxModelBytes(ModelManifest m) { return m.isChat() ? MAX_CHAT_MODEL : MAX_MODEL; }
     private static final Pattern HEX64 = Pattern.compile("[0-9a-f]{64}");
 
-    /** The hub's HTTPS side: GET of an (encoded) path with the node token. */
-    public interface Hub { Response open(String path) throws IOException; }
+    /** Left free on the disk after a download: the system and the other apps need some. */
+    static final long RESERVE = 256L * 1024 * 1024;
+    private static final String PARTS = ".part";
+    private static final long PART_MAX_AGE_MS = 7 * 24 * 3600_000L;
+
+    /** The hub's HTTPS side. */
+    public interface Hub {
+        /** GET of an (encoded) path with the node token; with {@code from} &gt; 0 only the bytes from there on, if its ETag still is {@code etag}. */
+        Response open(String path, long from, String etag) throws IOException;
+    }
 
     private final Hub hub;
     private final File root;
     private final Supplier<TrustedPublishers> trusted;
+    LongSupplier freeBytes; // tests set their own
 
     /** @param trusted the publisher keys now: asked before the download and again before the package goes live */
-    public PackageInstaller(Hub hub, File root, Supplier<TrustedPublishers> trusted) { this.hub = hub; this.root = root; this.trusted = trusted; }
+    public PackageInstaller(Hub hub, File root, Supplier<TrustedPublishers> trusted) {
+        this.hub = hub; this.root = root; this.trusted = trusted; this.freeBytes = root::getUsableSpace;
+    }
 
+    /** The package is refused, or the hub does not have it: another try gives the same answer. */
     public static final class InstallException extends Exception {
         public InstallException(String msg) { super(msg); }
+    }
+
+    /** Not enough free space for the download now. */
+    public static final class NoSpaceException extends IOException {
+        NoSpaceException(String msg) { super(msg); }
+    }
+
+    /** One file of a package, with its signed SHA-256. */
+    private static final class Wanted {
+        final String file, sha;
+        final long max;
+        Wanted(String file, String sha, long max) { this.file = file; this.sha = sha; this.max = max; }
     }
 
     /** What an install did. */
@@ -73,7 +101,8 @@ public final class PackageInstaller {
         Result(boolean changed, String note) { this.changed = changed; this.note = note; }
     }
 
-    public Result install(String id, String version) throws InstallException {
+    /** @throws IOException the hub could not be reached, failed (5xx) or the download was cut: worth another try, which goes on where this one stopped */
+    public Result install(String id, String version) throws InstallException, IOException {
         recover(root); // before this install has anything a later clean-up could take for a leftover
         byte[] mfBytes = fetchSmall(id, version, ModelRegistry.MANIFEST, MAX_MANIFEST);
         String mfText = new String(mfBytes, StandardCharsets.UTF_8);
@@ -89,40 +118,38 @@ public final class PackageInstaller {
         File target = new File(root, id);
         if (sameInstalled(target, doc)) return new Result(false, id + " v" + version + " already installed");
 
-        if (!root.isDirectory() && !root.mkdirs()) throw new InstallException("cannot create " + root);
+        List<Wanted> files = new ArrayList<>();
+        files.add(new Wanted(m.file, m.sha256, maxModelBytes(m)));
+        if (m.output != null && m.output.labels != null) {
+            String want = labelsSha(doc, m.output.labels);
+            // The label list must be covered by the publisher signature, exactly as the hub requires on upload.
+            if (want == null) throw new InstallException(m.output.labels + ": not covered by the signed manifest (needs output.labelsSha256 or a files[] entry)");
+            files.add(new Wanted(m.output.labels, want, MAX_LABELS));
+        }
+        if (m.isChat() && m.llm.lora != null) files.add(new Wanted(m.llm.lora, m.llm.loraSha256, MAX_LORA)); // signed: its files[] entry
+        if (m.isChat() && m.llm.mtp != null) files.add(new Wanted(m.llm.mtp, m.llm.mtpSha256, MAX_MTP)); // the same
+
         File staging = new File(root, ".staging-" + id + "-" + System.nanoTime());
         File dir = new File(staging, id);
         try {
-            if (!dir.mkdirs()) throw new InstallException("cannot create " + dir);
+            dropParts(id, files);
+            for (Wanted w : files) download(id, version, w);
+            if (!dir.mkdirs()) throw new IOException("cannot create " + dir);
             Files.write(new File(dir, ModelRegistry.MANIFEST).toPath(), mfBytes);
-            String got = download(id, version, m.file, new File(dir, m.file), maxModelBytes(m), m.sha256);
-            if (!got.equals(m.sha256)) throw new InstallException(m.file + ": sha256 mismatch (manifest " + abbrev(m.sha256) + ", downloaded " + abbrev(got) + ")");
-            if (m.output != null && m.output.labels != null) {
-                String want = labelsSha(doc, m.output.labels);
-                // The label list must be covered by the publisher signature, exactly as the hub requires on upload.
-                if (want == null) throw new InstallException(m.output.labels + ": not covered by the signed manifest (needs output.labelsSha256 or a files[] entry)");
-                String gotLabels = download(id, version, m.output.labels, new File(dir, m.output.labels), MAX_LABELS, want);
-                if (!gotLabels.equals(want)) throw new InstallException(m.output.labels + ": sha256 mismatch (manifest " + abbrev(want) + ", downloaded " + abbrev(gotLabels) + ")");
-            }
-            if (m.isChat() && m.llm.lora != null) { // its signed hash is the files[] entry (ModelManifest checks it is there)
-                String gotLora = download(id, version, m.llm.lora, new File(dir, m.llm.lora), MAX_LORA, m.llm.loraSha256);
-                if (!gotLora.equals(m.llm.loraSha256)) throw new InstallException(m.llm.lora + ": sha256 mismatch (manifest " + abbrev(m.llm.loraSha256) + ", downloaded " + abbrev(gotLora) + ")");
-            }
-            if (m.isChat() && m.llm.mtp != null) { // signed the same way: its files[] entry
-                String gotMtp = download(id, version, m.llm.mtp, new File(dir, m.llm.mtp), MAX_MTP, m.llm.mtpSha256);
-                if (!gotMtp.equals(m.llm.mtpSha256)) throw new InstallException(m.llm.mtp + ": sha256 mismatch (manifest " + abbrev(m.llm.mtpSha256) + ", downloaded " + abbrev(gotMtp) + ")");
-            }
-            File model = new File(dir, m.file);
-            writeStamp(dir, model, got);
+            for (Wanted w : files) move(part(id, w), new File(dir, w.file));
+            writeStamp(dir, new File(dir, m.file), m.sha256);
             try { new ModelRegistry(new Sha256Verifier()).load(dir); } // the same checks the registry will run
-            catch (ManifestException | PackageVerifier.VerificationException | IOException e) { throw new InstallException("package invalid: " + e.getMessage()); }
+            catch (ManifestException | PackageVerifier.VerificationException e) { throw new InstallException("package invalid: " + e.getMessage()); }
             verify(doc); // the key may have been revoked while the files came in
             swap(dir, target);
             return new Result(true, "installed " + id + " v" + version);
-        } catch (IOException e) {
-            throw new InstallException(id + " v" + version + ": " + e.getMessage());
+        } catch (InstallException e) {
+            dropParts(id, List.of());
+            throw e;
         } finally {
             deleteTree(staging);
+            //noinspection ResultOfMethodCallIgnored
+            new File(root, PARTS).delete(); // when empty
         }
     }
 
@@ -137,10 +164,15 @@ public final class PackageInstaller {
     /**
      * Cleans up after an install that was interrupted (process killed): staging directories are deleted, and a
      * package moved aside ({@code .old-<id>-*}) is put back if the new one never arrived. Call before scanning. Only
-     * the first call for {@code root} in a process does anything: what is there later belongs to an install that runs.
+     * the first call for {@code root} in a process does that: what is there later belongs to an install that runs.
+     * Downloads nobody went on with for a week are deleted at every call.
      */
     public static synchronized void recover(File root) {
-        if (root == null || !RECOVERED.add(root.getAbsolutePath())) return;
+        if (root == null) return;
+        File[] parts = new File(root, PARTS).listFiles();
+        if (parts != null) for (File p : parts) if (p.lastModified() < System.currentTimeMillis() - PART_MAX_AGE_MS) //noinspection ResultOfMethodCallIgnored
+            p.delete();
+        if (!RECOVERED.add(root.getAbsolutePath())) return;
         File[] kids = root.listFiles(File::isDirectory);
         if (kids == null) return;
         for (File k : kids) {
@@ -193,20 +225,20 @@ public final class PackageInstaller {
                 .addPathSegment(file).build().encodedPath();
     }
 
-    private Response get(String id, String version, String file) throws InstallException {
+    /** The answer with a body to read: 200, or for {@code from} &gt; 0 also 206 and 416 (nothing from there on). */
+    private Response get(String id, String version, String file, long from, String etag) throws InstallException, IOException {
         Response r;
-        try { r = hub.open(path(id, version, file)); }
-        catch (IOException e) { throw new InstallException(file + ": download failed: " + e.getMessage()); }
-        if (r.code() != 200) {
-            int code = r.code();
-            r.close();
-            throw new InstallException(file + ": hub answered HTTP " + code + (code == 404 ? " (package not on the hub)" : code == 401 || code == 403 ? " (node token refused)" : ""));
-        }
-        return r;
+        try { r = hub.open(path(id, version, file), from, etag); }
+        catch (IOException e) { throw new IOException(file + ": download failed: " + e.getMessage(), e); }
+        int code = r.code();
+        if (code == 200 || from > 0 && (code == 206 || code == 416)) return r;
+        r.close();
+        if (code >= 500) throw new IOException(file + ": hub answered HTTP " + code);
+        throw new InstallException(file + ": hub answered HTTP " + code + (code == 404 ? " (package not on the hub)" : code == 401 || code == 403 ? " (node token refused)" : ""));
     }
 
-    private byte[] fetchSmall(String id, String version, String file, long max) throws InstallException {
-        try (Response r = get(id, version, file); ResponseBody body = r.body()) {
+    private byte[] fetchSmall(String id, String version, String file, long max) throws InstallException, IOException {
+        try (Response r = get(id, version, file, 0, null); ResponseBody body = r.body()) {
             if (body.contentLength() > max) throw new InstallException(file + ": larger than " + max + " bytes");
             byte[] buf = new byte[(int) Math.min(max + 1, 1 << 16)];
             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
@@ -217,38 +249,72 @@ public final class PackageInstaller {
                 }
             }
             return out.toByteArray();
-        } catch (IOException e) {
-            throw new InstallException(file + ": download failed: " + e.getMessage());
         }
     }
 
+    private File part(String id, Wanted w) { return new File(new File(root, PARTS), id + "@" + w.sha); }
+
+    /** Deletes the downloads of {@code id} other than {@code keep} (those of another version). */
+    private void dropParts(String id, List<Wanted> keep) {
+        File[] parts = new File(root, PARTS).listFiles((d, n) -> n.startsWith(id + "@"));
+        if (parts == null) return;
+        Set<File> kept = new HashSet<>();
+        for (Wanted w : keep) kept.add(part(id, w));
+        for (File p : parts) if (!kept.contains(p)) //noinspection ResultOfMethodCallIgnored
+            p.delete();
+    }
+
     /**
-     * Streams {@code file} to {@code dest}, hashing on the way. Checks the hub's ETag (when it is a SHA-256) and
-     * {@code wantSha} (when given); for a file without a signed hash the ETag is required. Returns the SHA-256.
+     * Completes {@code w} in its part file and checks it against the signed hash. What an earlier try left there is
+     * kept and only the rest is asked for; the hub's ETag (when it is a SHA-256) tells a wrong file before its bytes do.
      */
-    private String download(String id, String version, String file, File dest, long max, String wantSha) throws InstallException, IOException {
+    private void download(String id, String version, Wanted w) throws InstallException, IOException {
+        File part = part(id, w), dir = part.getParentFile();
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
+        //noinspection ResultOfMethodCallIgnored
+        part.setLastModified(System.currentTimeMillis()); // in use: not a week old
         MessageDigest md = sha256();
-        String etag;
-        try (Response r = get(id, version, file); ResponseBody body = r.body(); InputStream in = body.byteStream();
-             OutputStream out = new FileOutputStream(dest)) {
-            etag = etag(r.header("ETag"));
-            if (body.contentLength() > max) throw new InstallException(file + ": larger than " + max + " bytes");
-            byte[] buf = new byte[1 << 16];
-            long total = 0;
-            for (int n; (n = in.read(buf)) > 0; ) {
-                total += n;
-                if (total > max) throw new InstallException(file + ": larger than " + max + " bytes");
-                md.update(buf, 0, n);
-                out.write(buf, 0, n);
-            }
-            out.flush();
-            ((FileOutputStream) out).getFD().sync();
+        long have = 0;
+        byte[] buf = new byte[1 << 16];
+        if (part.isFile()) try (InputStream in = new FileInputStream(part)) {
+            for (int n; (n = in.read(buf)) > 0; have += n) md.update(buf, 0, n);
         }
-        String got = Hashing.hex(md.digest());
-        if (etag != null && !etag.equals(got)) throw new InstallException(file + ": does not match the hub's ETag (" + abbrev(etag) + " vs " + abbrev(got) + ")");
-        if (wantSha != null && !wantSha.equals(got)) throw new InstallException(file + ": sha256 mismatch (signed " + abbrev(wantSha) + ", downloaded " + abbrev(got) + ")");
-        if (wantSha == null && etag == null) throw new InstallException(file + ": no checksum (neither a signed hash nor an ETag from the hub)");
-        return got;
+        if (have > 0 && digestSoFar(md).equals(w.sha)) return;
+        boolean resumed = have > 0;
+        try (Response r = get(id, version, w.file, have, w.sha); ResponseBody body = r.body()) {
+            if (r.code() == 416 || r.code() == 206 && !r.header("Content-Range", "").startsWith("bytes " + have + "-")) {
+                Files.delete(part.toPath()); // not the beginning of the hub's file: the next try starts over
+                throw new IOException(w.file + ": the hub cannot go on at byte " + have);
+            }
+            String etag = etag(r.header("ETag"));
+            if (etag != null && !etag.equals(w.sha))
+                throw new InstallException(w.file + ": sha256 mismatch (signed " + abbrev(w.sha) + ", the hub's ETag " + abbrev(etag) + ")");
+            if (r.code() == 200) { resumed = false; have = 0; md.reset(); }
+            long rest = Math.max(0, body.contentLength());
+            if (have + rest > w.max) throw new InstallException(w.file + ": larger than " + w.max + " bytes");
+            if (freeBytes.getAsLong() < rest + RESERVE)
+                throw new NoSpaceException(w.file + ": needs " + (rest + RESERVE) / 1_000_000 + " MB free, the device has " + freeBytes.getAsLong() / 1_000_000 + " MB");
+            try (InputStream in = body.byteStream(); FileOutputStream out = new FileOutputStream(part, resumed)) {
+                for (int n; (n = in.read(buf)) > 0; ) {
+                    have += n;
+                    if (have > w.max) throw new InstallException(w.file + ": larger than " + w.max + " bytes");
+                    md.update(buf, 0, n);
+                    out.write(buf, 0, n);
+                }
+                out.getFD().sync();
+            }
+        }
+        String got = digestSoFar(md);
+        if (got.equals(w.sha)) return;
+        Files.delete(part.toPath());
+        String why = w.file + ": sha256 mismatch (signed " + abbrev(w.sha) + ", downloaded " + abbrev(got) + ")";
+        if (resumed) throw new IOException(why); // perhaps only what the earlier try left: the next one starts over
+        throw new InstallException(why);
+    }
+
+    private static String digestSoFar(MessageDigest md) {
+        try { return Hashing.hex(((MessageDigest) md.clone()).digest()); }
+        catch (CloneNotSupportedException e) { throw new IllegalStateException(e); }
     }
 
     /** The SHA-256 inside an ETag ({@code "<hex>"}, {@code W/"<hex>"}, {@code sha256:<hex>}), or null. */

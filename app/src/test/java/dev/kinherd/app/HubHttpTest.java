@@ -41,6 +41,7 @@ public class HubHttpTest {
     /** One hub address: answers every request with {@code code} and {@code body}, one connection each. */
     final class Address {
         final List<String> requests = Collections.synchronizedList(new ArrayList<>()); // "GET /path" + " +token" when it came along
+        final List<String> last = Collections.synchronizedList(new ArrayList<>()); // the range and encoding headers
         final ServerSocket server;
         final String certSha256;
         volatile int code = 200, announce = -1; // announce: Content-Length, when it is not the body's
@@ -67,6 +68,7 @@ public class HubHttpTest {
                     String first = in.readLine(), auth = "";
                     for (String l; (l = in.readLine()) != null && !l.isEmpty(); )
                         if (l.equals("Authorization: Bearer " + TOKEN)) auth = " +token";
+                        else if (l.contains("Range: ") || l.contains("Accept-Encoding: ")) last.add(l);
                     requests.add(first.substring(0, first.lastIndexOf(' ')) + auth);
                     s.getOutputStream().write(("HTTP/1.1 " + code + " x\r\nConnection: close\r\nContent-Length: "
                             + (announce < 0 ? body.length() : announce) + "\r\n\r\n" + body).getBytes(StandardCharsets.US_ASCII));
@@ -117,6 +119,14 @@ public class HubHttpTest {
         assertEquals(403, http().get("/v1/revocations").code);
         online.stop();
         assertEquals(404, http().get("/v1/revocations").code);
+    }
+
+    @Test public void aDownloadGoesOnWhereItStopped() throws Exception {
+        try (Response r = http().open("/v1/packages/m/1/model.gguf", 900, "ab")) { assertEquals(200, r.code()); }
+        assertEquals(java.util.Set.of("Range: bytes=900-", "If-Range: \"ab\"", "Accept-Encoding: identity"), new java.util.HashSet<>(home.last));
+        home.last.clear();
+        try (Response r = http().open("/v1/packages/m/1/model.gguf", 0, null)) { assertEquals(200, r.code()); }
+        assertEquals(List.of("Accept-Encoding: identity"), home.last);
     }
 
     @Test public void anAddressWithAnotherCertificateGetsNoToken() throws Exception {

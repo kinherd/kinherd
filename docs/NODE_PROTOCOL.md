@@ -281,8 +281,8 @@ client's stream ends with an error event (`peer_unavailable`) and no `data: [DON
   (`notes` lists the skipped accelerators and why); `fails` = the model failed to load (`notes` has the error).
 - When: after a model has 5 runs on its backend (so after its first successful loads), and for a load failure;
   checked after the welcome and after every heartbeat. At most every 6 h per model, except straight after a model
-  goes from `fails` to working. A result that the Linux and Mac node could not send, because the connection was lost,
-  goes out after the next welcome. Optional extra: `samples`.
+  goes from `fails` to working. The last results are sent again after each welcome, because the earlier connection may
+  have been dead already. Optional extra: `samples`.
 - On demand: the hub may send `{"type": "benchmark"}` (hub → node, optional); the node answers with every model
   that has at least one run or a load failure, ignoring the 6 h limit.
 

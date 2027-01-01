@@ -36,7 +36,7 @@ public final class ConfigEdits {
 
     private static JSONObject parse(String conf) throws ConfigException {
         if (conf == null || conf.trim().isEmpty()) return new JSONObject();
-        try { return new JSONObject(conf); } catch (JSONException e) { throw new ConfigException("gateway.conf is not valid JSON: " + e.getMessage()); }
+        try { return new JSONObject(conf); } catch (JSONException e) { throw ConfigException.notJson(e); }
     }
 
     /**

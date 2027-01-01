@@ -47,7 +47,7 @@ public final class TrustEdits {
         List<String> log = new ArrayList<>();
         JSONObject o;
         try { o = conf == null || conf.trim().isEmpty() ? new JSONObject() : new JSONObject(conf); }
-        catch (JSONException e) { throw new ConfigException("gateway.conf is not valid JSON: " + e.getMessage()); }
+        catch (JSONException e) { throw ConfigException.notJson(e); }
         TrustUpdate.State st = state(o);
         List<TrustUpdate> ups = new ArrayList<>();
         try {

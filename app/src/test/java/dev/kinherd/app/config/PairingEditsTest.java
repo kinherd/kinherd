@@ -11,6 +11,7 @@ import dev.kinherd.app.trust.Ed25519;
 import dev.kinherd.app.trust.TestKeys;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.Rule;
 import org.junit.Test;
@@ -86,6 +87,21 @@ public class PairingEditsTest {
     }
 
     // ---- a gateway.conf nobody can read ----
+
+    /** The texts of Android's org.json: the whole file, or the value that has the wrong type. */
+    @Test public void aBrokenFileIsReportedWithoutItsText() {
+        String conf = "{\"hub\":{\"token\":\"" + TOKEN + "\",, }";
+        assertEquals("gateway.conf is not valid JSON (at character 62 of the file)",
+                ConfigException.notJson(new JSONException("Expected literal value at character 62 of " + conf)).getMessage());
+        assertEquals("gateway.conf is not valid JSON",
+                ConfigException.notJson(new JSONException("Value " + TOKEN + " of type java.lang.String cannot be converted to JSONObject")).getMessage());
+        List<String> said = new ArrayList<>();
+        for (java.util.concurrent.Callable<?> use : List.<java.util.concurrent.Callable<?>>of(() -> GatewayConfig.parse(conf, "TV", null, null),
+                () -> ConfigEdits.set(conf, "autoApplyRecipes", true, null, "TV"), () -> TrustEdits.apply(conf, "{}", 0, null, "TV"))) {
+            try { said.add("accepted: " + use.call()); } catch (Exception e) { said.add(e.getMessage()); }
+        }
+        assertEquals(java.util.Collections.nCopies(3, "gateway.conf is not valid JSON"), said); // all three ask notJson
+    }
 
     /** Pairing asks this before it redeems the code; only a reset moves the file out of the way. */
     @Test public void aBrokenFileStopsPairingAndOnlyAResetMovesItAside() throws Exception {

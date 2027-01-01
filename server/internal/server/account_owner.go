@@ -91,11 +91,15 @@ func keyPrefix(u store.User) string { return u.Handle + "." }
 func shortName(u store.User, name string) string { return strings.TrimPrefix(name, keyPrefix(u)) }
 
 func (a *accounts) createKey(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User) {
-	if a.limited(w, "acct-keys|"+strconv.FormatInt(u.ID, 10), 20, time.Hour) {
+	if a.limitedPage(w, r, sess, u, "acct-keys|"+strconv.FormatInt(u.ID, 10), 20, time.Hour) {
 		return
 	}
 	name := strings.TrimSpace(r.PostFormValue("name"))
-	l, _ := a.s.st.AccountLimits(u.Owner)
+	l, ok := a.s.st.AccountLimits(u.Owner)
+	if !ok {
+		a.unreadable(w, r, sess, u, errLimitsUnreadable)
+		return
+	}
 	var scopes []string
 	_ = r.ParseForm()
 	for _, v := range r.PostForm["scopes"] { // model chips and the free-text field; none picked = every model
@@ -180,7 +184,10 @@ func (a *accounts) homeWith(w http.ResponseWriter, r *http.Request, sess store.A
 	for k, v := range extra {
 		data[k] = v
 	}
-	a.overview(data, u)
+	if err := a.overview(data, u); err != nil {
+		a.unreadable(w, r, sess, u, err)
+		return
+	}
 	if a.s.creditsMode() {
 		if sum, err := a.s.led().CreditSummary(u.Owner, a.s.earnPolicy(), time.Now()); err == nil {
 			data["CreditsAvailable"] = sum.Available.String()
@@ -201,10 +208,20 @@ func (a *accounts) homeWith(w http.ResponseWriter, r *http.Request, sess store.A
 }
 
 // overview fills the home page with the owner's nodes, client keys, usage over the last 7 days and limits.
-func (a *accounts) overview(data map[string]any, u store.User) {
-	l, _ := a.s.st.AccountLimits(u.Owner)
+func (a *accounts) overview(data map[string]any, u store.User) error {
+	l, ok := a.s.st.AccountLimits(u.Owner)
+	if !ok {
+		return errLimitsUnreadable
+	}
 	data["Limits"] = l
-	keys, _ := a.s.st.OwnerKeys(u.Owner, false)
+	keys, err := a.s.st.OwnerKeys(u.Owner, false)
+	if err != nil {
+		return err
+	}
+	usage, err := a.s.st.UsageOf(store.Day(time.Now().AddDate(0, 0, -6)), u.Owner)
+	if err != nil {
+		return err
+	}
 	nodeKeys := map[int64]store.Key{}
 	byName := map[string]*acctKey{}
 	var clients []*acctKey
@@ -219,15 +236,13 @@ func (a *accounts) overview(data map[string]any, u store.User) {
 		byName[k.Name] = ak
 	}
 	var total, errs int64
-	if usage, err := a.s.st.UsageOf(store.Day(time.Now().AddDate(0, 0, -6)), u.Owner); err == nil {
-		for _, x := range usage {
-			if ak := byName[x.Key]; ak != nil {
-				ak.Avg = (ak.Avg*ak.Requests + x.AvgMS*x.Requests) / max64(ak.Requests+x.Requests, 1)
-				ak.Requests += x.Requests
-				ak.Errors += x.Errors
-				total += x.Requests
-				errs += x.Errors
-			}
+	for _, x := range usage {
+		if ak := byName[x.Key]; ak != nil {
+			ak.Avg = (ak.Avg*ak.Requests + x.AvgMS*x.Requests) / max64(ak.Requests+x.Requests, 1)
+			ak.Requests += x.Requests
+			ak.Errors += x.Errors
+			total += x.Requests
+			errs += x.Errors
 		}
 	}
 	var nodes []acctNode
@@ -283,12 +298,21 @@ func (a *accounts) overview(data map[string]any, u store.User) {
 	}
 	sort.Strings(models)
 	data["ModelChoices"] = models
+	return nil
 }
 
 // devicesPage renders /account/devices: the pairing form plus the account's devices.
 func (a *accounts) devicesPage(w http.ResponseWriter, r *http.Request, data map[string]any, u store.User, status int) {
-	a.overview(data, u)
-	codes, _ := a.s.st.OwnerLivePairings(u.Owner) // this account's live codes only, never the code itself (only its hash is kept)
+	err := a.overview(data, u)
+	var codes []store.Pairing
+	if err == nil {
+		codes, err = a.s.st.OwnerLivePairings(u.Owner) // this account's live codes only, never the code itself (only its hash is kept)
+	}
+	if err != nil {
+		csrf, _ := data["CSRF"].(string)
+		a.unreadable(w, r, store.AccountSession{CSRF: csrf}, u, err)
+		return
+	}
 	data["PairCodes"] = codes
 	a.render(w, r, "devices", data, status)
 }
@@ -317,10 +341,18 @@ func (a *accounts) deviceDecision(w http.ResponseWriter, r *http.Request, sess s
 		a.devicesPage(w, r, data, u, http.StatusNotFound)
 		return
 	}
-	old, hasOld := a.sameNameDevice(u, d.Name)
+	old, hasOld, err := a.sameNameDevice(u, d.Name)
+	if err != nil {
+		a.unreadable(w, r, sess, u, err)
+		return
+	}
 	switch r.PostFormValue("decision") {
 	case "approve":
-		l, _ := a.s.st.AccountLimits(u.Owner)
+		l, ok := a.s.st.AccountLimits(u.Owner)
+		if !ok {
+			a.unreadable(w, r, sess, u, errLimitsUnreadable)
+			return
+		}
 		replace := hasOld && r.PostFormValue("replace") == "1"
 		var err error
 		var oldNode store.Key
@@ -392,18 +424,18 @@ func (s *Server) keyOnline(id int64) bool {
 
 // sameNameDevice is the account's active device that a device-flow request named name would collide with (the poll
 // would otherwise name the new one name-2).
-func (a *accounts) sameNameDevice(u store.User, name string) (store.Key, bool) {
+func (a *accounts) sameNameDevice(u store.User, name string) (store.Key, bool, error) {
 	full := keyPrefix(u) + name
 	if len(full) > 60 {
 		full = full[:60]
 	}
-	ks, _ := a.s.st.OwnerKeys(u.Owner, false)
+	ks, err := a.s.st.OwnerKeys(u.Owner, false)
 	for _, k := range ks {
 		if k.Kind == store.KindNode && k.Name == full {
-			return k, true
+			return k, true, nil
 		}
 	}
-	return store.Key{}, false
+	return store.Key{}, false, err
 }
 
 // createPairingCode makes a one-time pairing code owned by this account and shows it once, as a QR code plus the
@@ -415,8 +447,16 @@ func (a *accounts) createPairingCode(w http.ResponseWriter, r *http.Request, ses
 		a.devicesPage(w, r, data, u, http.StatusTooManyRequests)
 		return
 	}
-	l, _ := a.s.st.AccountLimits(u.Owner)
-	if n, err := a.s.st.OwnerNodeSlots(u.Owner); err != nil || n >= l.MaxNodes { // devices plus approved, uncollected requests
+	l, ok := a.s.st.AccountLimits(u.Owner)
+	n, err := a.s.st.OwnerNodeSlots(u.Owner)
+	if !ok {
+		err = errLimitsUnreadable
+	}
+	if err != nil {
+		a.unreadable(w, r, sess, u, err)
+		return
+	}
+	if n >= l.MaxNodes { // devices plus approved, uncollected requests
 		data["Error"] = store.ErrNodeLimit.Error()
 		a.devicesPage(w, r, data, u, http.StatusConflict)
 		return

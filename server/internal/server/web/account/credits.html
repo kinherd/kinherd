@@ -33,6 +33,7 @@
 <section class="card" aria-labelledby="share-h">
   <h2 id="share-h">Share devices for credits</h2>
   <p class="muted">Turn a model on to let other accounts use it on your device for the price shown. Requests are sealed, so you never see what they send. Only models with a price can be shared.</p>
+  <p class="error" role="alert" data-role="error" hidden></p>
   {{if .Devices}}{{range .Devices}}{{$dev := .}}
   <h3>{{.Name}} {{if .Online}}<span class="badge on">online</span>{{else}}<span class="badge">offline</span>{{end}}</h3>
   {{with .Paused}}<p class="muted small">Not serving now: {{.}}. It serves again when its protections allow (for example while charging with the screen off).</p>{{end}}

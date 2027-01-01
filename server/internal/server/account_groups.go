@@ -21,7 +21,7 @@ func (a *accounts) groups(w http.ResponseWriter, r *http.Request, path string, s
 	data := map[string]any{"Title": "Groups", "CSRF": sess.CSRF, "User": u}
 	st := a.s.st
 	if r.Method == http.MethodPost {
-		if a.limited(w, "acct-groups|"+strconv.FormatInt(u.ID, 10), 60, time.Hour) {
+		if a.limitedPage(w, r, sess, u, "acct-groups|"+strconv.FormatInt(u.ID, 10), 60, time.Hour) {
 			return
 		}
 		gid, _ := strconv.ParseInt(r.PostFormValue("group"), 10, 64)
@@ -71,7 +71,11 @@ func (a *accounts) groups(w http.ResponseWriter, r *http.Request, path string, s
 		http.NotFound(w, r)
 		return
 	}
-	gs, _ := st.GroupsOf(u.Owner)
+	gs, err := st.GroupsOf(u.Owner)
+	if err != nil {
+		a.unreadable(w, r, sess, u, err)
+		return
+	}
 	var mine, joined, invited []store.Group
 	for _, g := range gs {
 		for i := range g.Shares {
@@ -86,7 +90,11 @@ func (a *accounts) groups(w http.ResponseWriter, r *http.Request, path string, s
 			invited = append(invited, g)
 		}
 	}
-	keys, _ := st.OwnerKeys(u.Owner, false)
+	keys, err := st.OwnerKeys(u.Owner, false)
+	if err != nil {
+		a.unreadable(w, r, sess, u, err)
+		return
+	}
 	var devices []acctKey
 	for _, k := range keys {
 		if k.Kind == store.KindNode {

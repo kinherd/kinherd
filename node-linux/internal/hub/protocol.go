@@ -29,6 +29,9 @@ const (
 	TypeCancel      = "cancel"      // hub → node, stop a run
 )
 
+// MaxFrame is the largest frame the hub takes from a node; a larger one ends the link (docs/NODE_PROTOCOL.md, "Limits").
+const MaxFrame = 16 << 20
+
 // Protocol features this node may announce in hello (docs/NODE_PROTOCOL.md, "Chat models and streaming").
 const (
 	FeatureChatStream = "chat-stream"

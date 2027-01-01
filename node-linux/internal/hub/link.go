@@ -149,6 +149,8 @@ type Link struct {
 	// checks whether a LAN endpoint is back (default 2 min; it switches only while no job runs).
 	HandshakeTimeout, LANHandshakeTimeout, PingEvery, FailbackEvery time.Duration
 
+	writeStall, writeMax time.Duration // limits of one message to the hub (write); tests shorten them
+
 	replayOnce sync.Once
 	replay     *sealing.ReplayGuard
 	proof      proofState // the job key proof of the current connection (sealed.go)
@@ -283,6 +285,12 @@ func (l *Link) firstFailback() time.Duration {
 // errFailback ends a public-URL connection because a LAN endpoint answers again.
 var errFailback = errors.New("a LAN endpoint is reachable again; switching to it")
 
+// errFrameTooLarge: a frame over MaxFrame was not sent; the link goes on.
+var errFrameTooLarge = errors.New("frame over the hub's limit")
+
+// answerTooLarge is the body of the 502 for a result that does not fit in a frame.
+func answerTooLarge() json.RawMessage { return ErrorBody("internal", "the answer is too large") }
+
 // Run connects and reconnects until ctx ends. Each round dials the LAN endpoints first and the public URL last,
 // moving to the next one at once when a dial fails before the welcome; only when all failed does it back off.
 func (l *Link) Run(ctx context.Context) {
@@ -300,6 +308,12 @@ func (l *Link) Run(ctx context.Context) {
 	}
 	if l.FailbackEvery <= 0 {
 		l.FailbackEvery = 2 * time.Minute
+	}
+	if l.writeStall <= 0 {
+		l.writeStall = 30 * time.Second
+	}
+	if l.writeMax <= 0 {
+		l.writeMax = 2 * time.Minute
 	}
 	l.mu.Lock()
 	if l.MaxInFlight <= 0 {
@@ -477,17 +491,29 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 	defer c.CloseNow()
 	c.SetReadLimit(64 << 20) // run frames carry up to ~13.4 MiB of base64
 
+	cctx, ccancel := context.WithCancel(ctx)
+	defer ccancel()
 	var wmu sync.Mutex
 	send := func(v any) error {
+		wmu.Lock()
+		defer wmu.Unlock()
+		if f, ok := v.(func() any); ok {
+			if v = f(); v == nil { // it may have waited behind a large message: the frame as it should be now, or none
+				return nil
+			}
+		}
 		b, err := json.Marshal(v)
 		if err != nil {
 			return err
 		}
-		wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		wmu.Lock()
-		defer wmu.Unlock()
-		return c.Write(wctx, websocket.MessageText, b)
+		if len(b) > MaxFrame {
+			return errFrameTooLarge
+		}
+		err = l.write(cctx, c, b)
+		if err != nil {
+			ccancel() // the message may be cut: the library would let nothing else follow it, while pings still pass
+		}
+		return err
 	}
 	hello := Hello{Type: TypeHello, Name: l.Name, AppVersion: l.AppVersion, Models: nonNil(l.Backend.Models()), Device: l.Device}
 	if _, ok := l.Backend.(ChatBackend); ok {
@@ -538,8 +564,6 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 	l.Backend.Welcomed(w)
 	l.proveJobKey(w, hello.JobKey, send)
 
-	cctx, ccancel := context.WithCancel(ctx)
-	defer ccancel()
 	sendBench := func(onDemand bool) {
 		if due := l.Backend.DueBenchmarks(onDemand); len(due) > 0 && send(Benchmark{Type: TypeBenchmark, Results: due}) != nil {
 			l.Backend.BenchmarksUnsent(due)
@@ -597,6 +621,10 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 				err := c.Ping(pctx)
 				pc()
 				if err != nil && cctx.Err() == nil {
+					if !wmu.TryLock() {
+						continue // a message is going out under its own limits, and the read loop may wait behind it (Frame)
+					}
+					wmu.Unlock()
 					l.Log.Warn("hub ping failed", "err", err)
 					c.Close(websocket.StatusGoingAway, "ping timeout")
 					ccancel()
@@ -651,13 +679,42 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 	}
 }
 
-// lanBack reports whether a LAN endpoint answers while no job runs (switching drops the connection).
-// lanBack reports whether a LAN endpoint answers; tried is false when no check ran (busy, or no endpoints).
+// writeFragment is the size of the pieces a large message is sent in, as the hub's: pings and pongs go out between them,
+// so a large answer on a slow link does not end the connection (the WebSocket library gives a pong 5 s).
+const writeFragment = 256 << 10
+
+// write sends one message; the caller holds the link's write lock. It fails when a piece makes no progress for
+// writeStall or the message takes longer than writeMax.
+func (l *Link) write(ctx context.Context, c *websocket.Conn, b []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, l.writeMax)
+	defer cancel()
+	stall := time.AfterFunc(l.writeStall, cancel)
+	defer stall.Stop()
+	if len(b) <= writeFragment {
+		return c.Write(ctx, websocket.MessageText, b)
+	}
+	w, err := c.Writer(ctx, websocket.MessageText)
+	if err != nil {
+		return err
+	}
+	for len(b) > 0 {
+		n := min(len(b), writeFragment)
+		if _, err := w.Write(b[:n]); err != nil {
+			return err
+		}
+		b = b[n:]
+		stall.Reset(l.writeStall)
+	}
+	return w.Close()
+}
+
+// lanBack reports whether a LAN endpoint answers; tried is false when no check ran: no endpoints, or a job runs or its
+// result is still going out (switching drops the connection).
 func (l *Link) lanBack(ctx context.Context) (back, tried bool) {
 	l.mu.Lock()
-	eps, busy := append([]Endpoint(nil), l.LAN...), l.st.InFlight > 0
+	eps := append([]Endpoint(nil), l.LAN...)
 	l.mu.Unlock()
-	if busy || len(eps) == 0 {
+	if len(eps) == 0 || !l.Idle() {
 		return false, false
 	}
 	for _, e := range eps {
@@ -675,17 +732,19 @@ func (l *Link) protections() *Protections {
 	return l.Protections()
 }
 
+// dispatch starts a run or refuses it. The read loop calls it, so it waits for no write: behind a large message the
+// loop would miss pings, pongs and cancels.
 func (l *Link) dispatch(ctx context.Context, data []byte, send func(any) error) {
 	var r Run
 	if err := json.Unmarshal(data, &r); err != nil || !validID(r.ID) {
 		if validID(r.ID) {
-			_ = send(Result{Type: TypeResult, ID: r.ID, Status: 400, Body: ErrorBody("bad_request", "malformed run frame")})
+			go send(Result{Type: TypeResult, ID: r.ID, Status: 400, Body: ErrorBody("bad_request", "malformed run frame")})
 		}
 		return
 	}
 	body, err := base64.StdEncoding.DecodeString(strings.NewReplacer("\n", "", "\r", "").Replace(r.BodyB64))
 	if err != nil {
-		_ = send(Result{Type: TypeResult, ID: r.ID, Status: 400, Body: ErrorBody("bad_request", "bodyB64 is not valid base64")})
+		go send(Result{Type: TypeResult, ID: r.ID, Status: 400, Body: ErrorBody("bad_request", "bodyB64 is not valid base64")})
 		return
 	}
 	l.mu.Lock()
@@ -696,7 +755,7 @@ func (l *Link) dispatch(ctx context.Context, data []byte, send func(any) error) 
 		if l.OnJob != nil {
 			l.OnJob()
 		}
-		_ = send(Result{Type: TypeResult, ID: r.ID, Status: 429, RetryAfter: 1,
+		go send(Result{Type: TypeResult, ID: r.ID, Status: 429, RetryAfter: 1,
 			Body: ErrorBody("busy", fmt.Sprintf("node is busy (%d jobs running), retry shortly", n))})
 		return
 	}
@@ -734,7 +793,17 @@ func (l *Link) dispatch(ctx context.Context, data []byte, send func(any) error) 
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
-					return send(Chunk{Type: TypeChunk, ID: r.ID, Data: c})
+					late := false // cancelled while the chunk waited for its turn: nobody reads it any more
+					err := send(func() any {
+						if late = ctx.Err() != nil; late {
+							return nil
+						}
+						return Chunk{Type: TypeChunk, ID: r.ID, Data: c}
+					})
+					if late {
+						return ctx.Err()
+					}
+					return err
 				}
 			}
 			a := cb.Chat(ctx, r.Model, body, emit)
@@ -757,9 +826,29 @@ func (l *Link) dispatch(ctx context.Context, data []byte, send func(any) error) 
 			l.OnJob()
 		}
 		// A result for a dead connection is dropped (the hub already failed it); a run the hub cancelled still
-		// answers, so the hub learns the tokens it used.
+		// answers, so the hub learns the tokens it used. Nobody takes the text of a cancelled run any more: a large one is
+		// not sent, and it is released at the cancel, not only when it is this result's turn.
 		if connCtx.Err() == nil {
-			_ = send(Result{Type: TypeResult, ID: r.ID, Status: status, Body: out, RetryAfter: retry, Usage: usage})
+			var mu sync.Mutex // for the two calls of shorten
+			res := Result{Type: TypeResult, ID: r.ID, Status: status, Body: out, RetryAfter: retry, Usage: usage}
+			shorten := func() {
+				mu.Lock()
+				defer mu.Unlock()
+				if len(res.Body) > writeFragment {
+					res.Status, res.Body, res.RetryAfter = 499, ErrorBody("canceled", "the hub stopped the run"), 0
+				}
+			}
+			stop := context.AfterFunc(ctx, shorten)
+			now := func() any {
+				if !stop() {
+					shorten() // cancelled; the other call may not have run yet
+				}
+				return res
+			}
+			if errors.Is(send(now), errFrameTooLarge) {
+				res.Status, res.Body, res.RetryAfter = 502, answerTooLarge(), 0
+				_ = send(res)
+			}
 		}
 	}()
 }

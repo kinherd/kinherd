@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -269,6 +270,39 @@ func TestStoppingNodeDoesNotServe(t *testing.T) {
 	if m := h.next("result", func(m map[string]any) bool { return m["id"] == "j1" }); m["status"] != 200.0 {
 		t.Errorf("result %v", m)
 	}
+	if err := <-ended; err != nil {
+		t.Error(err)
+	}
+}
+
+// A chat model that is still on its way when the node is told to stop does not start any more, also after the next
+// look at the machine; one that serves goes on for the running jobs.
+func TestStoppingNodeStartsNoModel(t *testing.T) {
+	h := newLinkHub(t, false)
+	n := servingNode(t, h)
+	health := func(code int) *llm.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }))
+		t.Cleanup(srv.Close)
+		return llm.New(llm.Config{ID: fmt.Sprint("m", code), URL: srv.URL}, n.Log)
+	}
+	loading, serving := health(503), health(200)
+	n.llms = []*llm.Server{loading, serving}
+	started, release := blockedRun(t)
+	stop, ended := serve(t, n)
+	c := <-h.conns
+	h.send(c, job("j1"))
+	<-started
+	wait(t, "the chat model that serves", serving.Ready)
+	if !loading.Active() {
+		t.Fatal("the other chat model is not on its way")
+	}
+	stop()
+	wait(t, "the end of the start", func() bool { return !loading.Active() })
+	n.SetDecision(guest.Decision{Serving: true, Reason: "serving"})
+	if loading.Active() || !serving.Active() {
+		t.Errorf("after the stop: loading model active %v, serving model active %v", loading.Active(), serving.Active())
+	}
+	close(release)
 	if err := <-ended; err != nil {
 		t.Error(err)
 	}

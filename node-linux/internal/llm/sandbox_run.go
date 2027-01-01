@@ -73,14 +73,25 @@ func trustedTool(p string) bool {
 	return ok
 }
 
-// sandbox picks how to run p under the model's sandbox mode. Linux: a transient systemd user service when a
+// sandbox is pickSandbox, asked once more before "auto" runs llama-server without a sandbox: a check can also fail
+// because its program was ended (a stop of the node reaches it too) or the computer was too busy.
+func (s *Server) sandbox(ctx context.Context, p sandboxPlan, env []string, base string) (*sandboxed, error) {
+	sb, err := s.pickSandbox(ctx, p, env, base)
+	if err == nil && sb.status.Kind == KindNone && s.sandboxMode() == SandboxAuto {
+		sb.clean()
+		sb, err = s.pickSandbox(ctx, p, env, base)
+	}
+	return sb, err
+}
+
+// pickSandbox picks how to run p under the model's sandbox mode. Linux: a transient systemd user service when a
 // user manager of systemd 257 or later answers and the properties work (checked by starting `true` with them);
 // else bubblewrap when it works, in a systemd scope of its own when a user manager runs; else none (also in a
 // scope, for the memory cap). macOS: sandbox-exec with the profile, checked by running `true` under it. The
 // environment file of the systemd service and the macOS profile are written to base (the state directory,
 // never visible to llama-server). With "require" and no sandbox, or on Linux a TCP llama-server (it keeps the
 // host network), it returns a *RefusedError; with "auto" it returns KindNone and says why in Missing.
-func (s *Server) sandbox(ctx context.Context, p sandboxPlan, env []string, base string) (*sandboxed, error) {
+func (s *Server) pickSandbox(ctx context.Context, p sandboxPlan, env []string, base string) (*sandboxed, error) {
 	mode := s.sandboxMode()
 	none := &sandboxed{status: SandboxStatus{Mode: mode, Kind: KindNone, Socket: p.Socket != ""}, argv: engineArgv(p, dieWithParent),
 		bin: p.Bin, plan: p, clean: func() {}}

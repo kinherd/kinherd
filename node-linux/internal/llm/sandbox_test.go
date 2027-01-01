@@ -1388,6 +1388,39 @@ func TestRequireRefusesWeakBwrap(t *testing.T) {
 	}
 }
 
+// A check of the sandbox that fails once (here: a signal ends its program) is made again before "auto" runs
+// llama-server without one.
+func TestSandboxCheckFailsOnce(t *testing.T) {
+	oldOS, oldTools, oldUM := sandboxGOOS, sandboxTools, userManager
+	defer func() { sandboxGOOS, sandboxTools, userManager = oldOS, oldTools, oldUM }()
+	sandboxGOOS = "linux"
+	userManager = func(context.Context) (*manager, error) { return nil, errors.New("none here") }
+	exe, _ := os.Executable()
+	exe, _ = filepath.EvalSymlinks(exe)
+	for cuts, kind := range []string{KindBwrap, KindBwrap, KindNone} {
+		d, err := os.MkdirTemp(filepath.Dir(exe), "kn-once-") // where programs can run (not a noexec /tmp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(d)
+		runs, fake := filepath.Join(d, "runs"), filepath.Join(d, "bwrap")
+		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = --version ]; then echo bubblewrap 0.9.0; exit 0; fi\n"+
+			"echo x >>'%s'\nif [ $(wc -l <'%s') -le %d ]; then kill -TERM $$; fi\nexit 0\n", runs, runs, cuts)
+		if err := os.WriteFile(fake, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sandboxTools = func(n string) string { return map[string]string{"bwrap": fake, "true": "/usr/bin/true"}[n] }
+		sb, err := New(Config{ID: "m"}, quiet()).sandbox(context.Background(), testPlan(), nil, d)
+		if err != nil || sb.status.Kind != kind {
+			t.Fatalf("%d checks cut off: %+v %v, want %s", cuts, sb, err, kind)
+		}
+		sb.clean()
+		if b, _ := os.ReadFile(runs); strings.Count(string(b), "x") != min(cuts+1, 2) {
+			t.Errorf("%d checks cut off: checked %d times", cuts, strings.Count(string(b), "x"))
+		}
+	}
+}
+
 // socketsReachable lists the host's path sockets (from /proc/net/unix) that exist as sockets under the engine's
 // root, but not its own, and counts abstract ones.
 func TestSocketsReachable(t *testing.T) {

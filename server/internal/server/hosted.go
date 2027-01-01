@@ -24,7 +24,7 @@ import (
 // with it too, when a request would run on another account's device.
 const sealingPointer = "fetch the node's job key (GET /v1/sealing/keys), seal the body to it and POST it to " +
 	"/v1/models/{id}/run with Content-Type " + sealing.ContentType + "; the Python client (kinherd.sealing) and the Go " +
-	"package sealing do this, see docs/E2E.md"
+	"package sealing do this, see docs/E2E.md; OpenAI apps go through kinherd proxy, see docs/PROXY.md"
 
 // hostedOnly is why a hosted hub refuses.
 const hostedOnly = "this hub runs in hosted mode and relays sealed requests only"

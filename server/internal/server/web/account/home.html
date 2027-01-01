@@ -8,7 +8,7 @@
   <h2>New key: {{$.NewKey}}</h2>
   <p>Copy the secret now. Only its hash is stored; it will not be shown again.</p>
   <pre class="copy">{{.}}</pre>
-  {{if $.Hosted}}<p class="small">A request is sealed on your computer before it is sent, so that {{$.Brand}} cannot read it. The <a href="https://github.com/kinherd/kinherd/tree/main/sdk/python#readme">Python client</a> does that (<code>kinherd.sealing</code>); ordinary OpenAI clients do not work here.</p>
+  {{if $.Hosted}}<p class="small">A request is sealed on your computer before it is sent, so that {{$.Brand}} cannot read it. The <a href="https://github.com/kinherd/kinherd/tree/main/sdk/python#readme">Python client</a> does that (<code>kinherd.sealing</code>). Ordinary OpenAI apps work through <a href="https://github.com/kinherd/kinherd/blob/main/docs/PROXY.md"><code>kinherd proxy</code></a> on your computer.</p>
   {{else}}<p class="small">OpenAI clients: <code>base_url={{$.OpenAIURL}}</code>, <code>api_key=&lt;secret&gt;</code>.</p>{{end}}
   <p class="small">{{if $.NewMarket}}Requests run on your own devices first. When none of them can serve, they run on devices other accounts share, for credits.{{else if $.NewShared}}Requests run on your own devices first. When none of them can serve, they run on devices that people in your groups share.{{else}}Requests run only on your own devices.{{end}}</p>
 </section>
@@ -57,7 +57,7 @@
         {{if .StepRequest}}<p class="state">Done: your key has been used.</p>
         {{else}}<p class="muted">Run this from a terminal, with your key in place of <code>YOUR_KEY</code>.</p>
         <pre>{{.TryCurl}}</pre>
-        {{if .SealedOnly}}<p class="muted small">It lists the models your key may use. A request to a model is sealed end to end, so {{$.Brand}} cannot read it: send it with the <a href="https://github.com/kinherd/kinherd/tree/main/sdk/python#readme">Python client</a> (<code>kinherd.sealing</code>).</p>{{end}}{{end}}</div>
+        {{if .SealedOnly}}<p class="muted small">It lists the models your key may use. A request to a model is sealed end to end, so {{$.Brand}} cannot read it: send it with the <a href="https://github.com/kinherd/kinherd/tree/main/sdk/python#readme">Python client</a> (<code>kinherd.sealing</code>), or through <a href="https://github.com/kinherd/kinherd/blob/main/docs/PROXY.md"><code>kinherd proxy</code></a>.</p>{{end}}{{end}}</div>
     </li>
   </ol>
 </section>

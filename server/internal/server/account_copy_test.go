@@ -199,8 +199,8 @@ func TestAccountSecurityPlainWords(t *testing.T) {
 	}
 }
 
-// What the pages and the 412 answer tell somebody to use exists: the JavaScript package does not seal, and there is
-// no proxy.
+// What the pages and the 412 answer tell somebody to use exists: the Python client and the proxy; the JavaScript
+// package does not seal.
 func TestAccountSealingAdviceIsTrue(t *testing.T) {
 	e := accountEnv(t, func(c *config.Config) {
 		c.Accounts.Registration = store.RegistrationOpen
@@ -216,17 +216,19 @@ func TestAccountSealingAdviceIsTrue(t *testing.T) {
 	}
 	_, admin := adminDashboard(t, e, "/admin")
 	for what, text := range map[string]string{"guide": guide, "new key": secret, "412": string(r.body)} {
-		if !strings.Contains(text, "kinherd.sealing") {
+		if !strings.Contains(text, "kinherd.sealing") || !strings.Contains(text, "kinherd proxy") {
 			t.Errorf("%s: does not say how to seal", what)
 		}
 	}
 	for what, text := range map[string]string{"guide": guide, "new key": secret, "412": string(r.body), "dashboard": admin} {
-		if strings.Contains(text, "JavaScript") || strings.Contains(text, "proxy") {
+		if strings.Contains(text, "JavaScript") {
 			t.Errorf("%s: names a client that does not exist", what)
 		}
 	}
-	if _, err := os.Stat("../../../sdk/python/src/kinherd/sealing.py"); err != nil {
-		t.Error(err)
+	for _, f := range []string{"sdk/python/src/kinherd/sealing.py", "server/cmd/kinherd/proxy.go", "docs/PROXY.md"} {
+		if _, err := os.Stat("../../../" + f); err != nil {
+			t.Error(err)
+		}
 	}
 }
 

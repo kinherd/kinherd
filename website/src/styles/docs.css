@@ -48,6 +48,11 @@
   background-color: var(--sl-color-accent-low);
 }
 
+/* A setting's name in a note's title may break: on a 320 px screen it does not fit in every system font. */
+.starlight-aside__title {
+  overflow-wrap: anywhere;
+}
+
 .sl-markdown-content table {
   font-size: 0.875rem;
 }

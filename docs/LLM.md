@@ -593,10 +593,10 @@ OpenAI tool calling works on node chat models end to end, streamed or not:
   node does work. The node checks only the `tools` array again (count, size, shape); a request sent to the node by
   anything other than the hub reaches llama-server with its `tool_calls` and `tool_call_id` unchecked. Tool definitions and tool calls count towards the hub's token estimate when the node reports no
   usage.
-- **Estimated usage**: when a node, or a provider's stream, ends without a usage part, the hub counts about 4 characters
-  per token of the messages and of the text already sent, 256 per image, and at least `openai.minChatTokens`. A `usage`
-  object with that estimate has `"estimated": true` (the field is missing otherwise), and the metric
-  `aigateway_tokens_estimated_total` has the estimated part of `aigateway_tokens_total`.
+- **Estimated usage**: when a node, or a provider's stream, ends without a usage part or reports 0 tokens, the hub
+  counts about 4 characters per token of the messages and of the text already sent, 256 per image, and at least
+  `openai.minChatTokens`. A `usage` object with that estimate has `"estimated": true` (the field is missing otherwise),
+  and the metric `aigateway_tokens_estimated_total` has the estimated part of `aigateway_tokens_total`.
 - **Everything else is unchanged**: keys, scopes, `local` keys, quotas, budgets, `openai.maxTokens`,
   `openai.chatTimeoutSec`, the audit log and `X-AIGW-Path*` apply as for any chat request. The tools themselves run
   on the client; neither the hub nor the node executes anything.

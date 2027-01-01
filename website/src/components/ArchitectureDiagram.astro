@@ -10,7 +10,7 @@ const id = (s: string) => `arch-${s}`;
 
 const clients = [
   { t: 'Your apps', s: 'OpenAI SDK · Android library' },
-  { t: 'Home Assistant', s: 'Frigate · automations' },
+  { t: 'Chat and coding tools', s: 'OpenAI or Anthropic API' },
   { t: 'Scripts & services', s: 'curl · Python · cron' },
 ];
 const nodes = [
@@ -26,7 +26,7 @@ const hubRows = ['OpenAI-compatible API', 'Keys and limits', 'Request log · met
   <svg viewBox="0 0 1000 470" class="hidden w-full lg:block" role="img" aria-labelledby={`${id('h-title')} ${id('h-desc')}`}>
     <title id={id('h-title')}>How it works: your apps call the hub, the hub sends each request to one of your devices</title>
     <desc id={id('h-desc')}>
-      Apps, Home Assistant and scripts send requests with an API key to one hub. The hub checks the key and
+      Apps, chat and coding tools and scripts send requests with an API key to one hub. The hub checks the key and
       its limits, logs the request and sends it to a node that has the model: a Pixel phone GPU, a TV NPU, or a Linux or
       Mac computer. Nodes connect out to the hub over a WebSocket, so nothing is opened on the router.
     </desc>

@@ -27,18 +27,6 @@ const useCases: UseCase[] = [
     link: { href: '/docs/reference/chat-models/', label: 'Chat models' },
   },
   {
-    id: 'smart-home',
-    title: 'Smart home and cameras',
-    problem: 'Camera pictures go to a cloud service to be recognised, and that stops when the internet does.',
-    how: [
-      'The MQTT bridge takes a Frigate event, or any MQTT message with a picture, and asks your hub.',
-      'The hub sends it to a device that has the model, for example a TV that runs EfficientNet-Lite4 in 22 ms.',
-      'The result appears in Home Assistant as a sensor and an event you can automate on.',
-    ],
-    limit: 'You build the bridge’s container from the source, and you bring a model for what you want to recognise.',
-    link: { href: repoDoc('docs/HOME-ASSISTANT.md'), label: 'Set up Home Assistant and Frigate' },
-  },
-  {
     id: 'apps',
     title: 'Your own Android app',
     problem: 'A photo app uploads your pictures to analyse them, or carries its own 582 MB model.',
@@ -79,10 +67,10 @@ const useCases: UseCase[] = [
 
 <BaseLayout
   title="Use cases"
-  description="What people can do with Kinherd today: chat and coding tools, smart home cameras, Android apps, a small office, and sharing devices with people they know."
+  description="What people can do with Kinherd today: chat and coding tools, Android apps, a small office, and sharing devices with people they know."
   ogImage="use-cases"
 >
-  <PageHeader title="What you can run on it" lead="Five examples that work today, each with its limit.">
+  <PageHeader title="What you can run on it" lead="Four examples that work today, each with its limit.">
     <nav aria-label="Use cases" class="mt-6 text-sm">
       <ul class="flex flex-wrap gap-x-4 gap-y-1">
         {useCases.map((u) => <li><a href={`#${u.id}`} class="link">{u.title}</a></li>)}

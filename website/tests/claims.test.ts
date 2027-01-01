@@ -114,7 +114,6 @@ const proof: Record<string, [string, RegExp]> = {
   'End-to-end sealing': ['sdk/python/src/kinherd/sealing.py', /def run_sealed/],
   Accounts: ['server/internal/config/config.go', /Accounts{Enabled: true/],
   Groups: ['server/internal/config/config.go', /Groups{Enabled: true}/],
-  'Home Assistant and MQTT': ['mqtt-bridge/docker-compose.yml', /mqtt-bridge/],
   'Limits and teams': ['docs/SERVER.md', /`tpmLimit`/],
   Monitoring: ['server/internal/server/server.go', /"\/metrics"/],
   'Device check': ['node-linux/cmd/kinherd-node/main.go', /case "probe"/],

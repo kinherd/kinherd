@@ -38,7 +38,7 @@ public final class GatewayPresenter {
     /** Recent jobs shown on the dashboard. */
     static final int MAX_JOBS = 8;
 
-    /** The recent-jobs rows: "Local ✓" for ipc / direct-lan / hub-lan, "Via cloud" for any other known path. */
+    /** The recent-jobs rows: "Local ✓" for ipc / direct-lan / hub-lan, "Not on your network" for any other known path. */
     static List<UiState.JobRow> jobs(GatewayInput in) {
         List<UiState.JobRow> out = new ArrayList<>();
         for (GatewayInput.JobIn j : in.jobs) {

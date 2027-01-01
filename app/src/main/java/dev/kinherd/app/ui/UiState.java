@@ -29,7 +29,7 @@ public final class UiState {
     /** The on-device chat endpoint (127.0.0.1 only). */
     public enum EndpointState { OFF, LISTENING, PORT_IN_USE }
 
-    /** "Local ✓" (never left the LAN), "Via cloud", or not known (an older hub did not say). */
+    /** "Local ✓" (never left the LAN), "Not on your network", or not known (an older hub did not say). */
     public enum JobPath { LOCAL, CLOUD, UNKNOWN }
 
     public enum RecipeChip { APPLIED, UPDATE, FAILED, APPLYING, QUEUED, NOT_APPLIED, SKIPPED, INTERRUPTED }

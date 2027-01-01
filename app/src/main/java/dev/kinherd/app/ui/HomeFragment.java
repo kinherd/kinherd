@@ -346,7 +346,7 @@ public final class HomeFragment extends BaseFragment {
                 .done();
     }
 
-    /** Recent jobs with "Local ✓ / Via cloud" each (docs/SERVER.md, "Local only and the path indicator"). */
+    /** Recent jobs with "Local ✓ / Not on your network" each (docs/SERVER.md, "Local only and the path indicator"). */
     private void bindJobs(UiState s) {
         Ui.visible(jobs, !s.jobs.isEmpty());
         if (s.jobs.isEmpty()) return;

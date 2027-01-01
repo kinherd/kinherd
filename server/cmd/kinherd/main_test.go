@@ -153,7 +153,9 @@ func TestHubCommands(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(pkg, "model.tflite"), model, 0o644)
 	_ = os.WriteFile(filepath.Join(pkg, ".verified"), []byte("cache"), 0o644) // hidden: not uploaded
 	mf := filepath.Join(pkg, "manifest.json")
-	_ = os.WriteFile(mf, []byte(`{"schema":1,"id":"cli-model","version":"2","file":"model.tflite","sha256":"`+hex.EncodeToString(sum[:])+`"}`), 0o644)
+	_ = os.WriteFile(mf, []byte(`{"schema":1,"id":"cli-model","version":"2","task":"image-embedding","file":"model.tflite","sha256":"`+hex.EncodeToString(sum[:])+`",
+		"runtime":"litert","accelerators":["cpu"],"memoryMB":40,"input":{"kind":"image","size":224,"preprocess":"center-crop","layout":"NHWC","dtype":"uint8"},
+		"output":{"kind":"embedding","dim":768}}`), 0o644)
 	_, _ = aigw(t, "sign", "-key", filepath.Join(dir, "pub.key"), mf)
 	if out, err := aigw(t, "package", "push", pkg); err != nil || !strings.Contains(out, "stored    cli-model 2 (2 files") {
 		t.Fatalf("package push: %v %s", err, out)

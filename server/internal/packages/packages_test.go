@@ -33,15 +33,15 @@ func hexSum(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(
 func fixture(t testing.TB, priv ed25519.PrivateKey, id, version string, model []byte, labels bool, edit func(m map[string]any, files map[string][]byte)) map[string][]byte {
 	t.Helper()
 	sum := sha256.Sum256(model)
-	m := map[string]any{"schema": 1, "id": id, "version": version, "task": "image-classification", "file": "model.tflite",
+	m := map[string]any{"schema": 1, "id": id, "version": version, "task": "image-embedding", "file": "model.tflite",
 		"sha256": hex.EncodeToString(sum[:]), "runtime": "litert", "accelerators": []any{"npu", "cpu"}, "memoryMB": 40,
 		"input":  map[string]any{"kind": "image", "size": 224, "preprocess": "center-crop", "layout": "NHWC", "dtype": "uint8"},
-		"output": map[string]any{"kind": "labels", "topK": 5}}
+		"output": map[string]any{"kind": "embedding", "dim": 768}}
 	files := map[string][]byte{"model.tflite": model}
 	if labels {
-		m["output"].(map[string]any)["labels"] = "labels.txt"
 		files["labels.txt"] = []byte("cat\ndog\n")
-		m["output"].(map[string]any)["labelsSha256"] = hexSum(files["labels.txt"])
+		m["task"] = "image-classification"
+		m["output"] = map[string]any{"kind": "labels", "topK": 5, "labels": "labels.txt", "labelsSha256": hexSum(files["labels.txt"])}
 	}
 	if edit != nil {
 		edit(m, files)

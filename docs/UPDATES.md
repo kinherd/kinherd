@@ -451,7 +451,6 @@ them, so they do not change. New formats are called `kinherd-…-v1`.
 | cookies | `aigw_*` |
 | mDNS service types | the hub `_aigw._tcp`; a phone on its own `_aigateway._tcp`, its nodes `_aigateway-node._tcp` |
 | node directories | `~/.config/aigw-node`, `~/.local/{share,state,lib}/aigw-node` |
-| MQTT defaults | topic prefix and discovery id `aigw` (`mqtt.topicPrefix`, `discovery.nodeId`) |
 | default hub name | `aigateway-hub` (set your own with `name` / `AIGW_NAME`) |
 
 ### New name, old one still accepted
@@ -463,13 +462,12 @@ them, so they do not change. New formats are called `kinherd-…-v1`.
 | systemd user unit | `aigw-node.service` | `kinherd-node.service` | `kinherd-node install` removes the old unit |
 | macOS launch agent | `dev.<name>.aigw-node` | `dev.kinherd.node` | `kinherd-node install` removes any `*.aigw-node` agent |
 | hub admin CLI | `aigw` (asset `aigw-OS-ARCH`) | `kinherd` (asset `kinherd-OS-ARCH`) | install a link `aigw` → `kinherd` if scripts call it; deprecation note |
-| MQTT bridge | `aigw-mqtt-bridge` (binary, image) | `kinherd-mqtt-bridge` | deprecation note when started under the old name |
 | Python package | `aigateway` | `kinherd` | `import aigateway` keeps working |
-| environment variables | `AIGW_*` | `KINHERD_*` | both work; a set `KINHERD_X` wins over `AIGW_X` (hub, CLI, node, bridge, install.sh) |
+| environment variables | `AIGW_*` | `KINHERD_*` | both work; a set `KINHERD_X` wins over `AIGW_X` (hub, CLI, node, install.sh) |
 | Android app (applicationId, package) | `dev.<name>.aigateway` | `dev.kinherd.app` | none: a new app; install it, pair again, uninstall the old app |
 | Android client library | `dev.<name>.aigateway.client` | `dev.kinherd.client` | none: apps rebuild against the new library |
 | same-device permission / bind action | `….aigateway.permission.USE_GATEWAY` / `….BIND` | `dev.kinherd.app.permission.USE_GATEWAY` / `dev.kinherd.app.BIND` | none (follows the app) |
-| Go modules | `dev.<name>/aigateway/{server,node-linux,mqtt-bridge}` | `kinherd.dev/hub/{server,node-linux,mqtt-bridge}` | none |
+| Go modules | `dev.<name>/aigateway/{server,node-linux}` | `kinherd.dev/hub/{server,node-linux}` | none |
 
 With Docker Compose, a few variables work only under their old name, because Compose itself reads them:
 `AIGW_ADMIN_KEY` and `AIGW_KEY_PEPPER` (required), in `deploy/` also `AIGW_TRUSTED_PROXIES` (required), `AIGW_IMAGE`,

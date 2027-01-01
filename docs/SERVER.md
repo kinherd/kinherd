@@ -7,7 +7,7 @@ It routes every inference to **model nodes** (a phone, a TV, a Pi) that connect 
 ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)). The hub itself runs no models.
 
 ```
- clients (laptop, Home Assistant, OpenAI SDKs, website)          nodes (phone, TV, Pi, …)
+ clients (laptop, chat app, OpenAI SDKs, website)                nodes (phone, TV, Pi, …)
         │ https://hub.example.com                                 │ wss://hub.example.com/v1/nodes/connect
         ▼                                                         │ or wss://<hub LAN address>:8443 (LAN-first)
  optional CDN / TLS terminating reverse proxy                     │

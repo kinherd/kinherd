@@ -22,7 +22,6 @@ In scope: the code in this repository.
 |---|---|
 | Hub (server, dashboard, APIs, registry, release distribution) | `server/` |
 | Linux and macOS node, its installer and updater | `node-linux/` |
-| MQTT bridge | `mqtt-bridge/` |
 | Android app (node and client UI) | `app/` |
 | Android client library | `client/`, `bc-ed25519/` |
 | SDKs, including end-to-end sealing | `sdk/js/`, `sdk/python/` |

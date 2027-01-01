@@ -79,8 +79,6 @@ func (d *dashboard) addDevice(w http.ResponseWriter, r *http.Request, data map[s
 	d.render(w, "adddevice", data)
 }
 
-// readUploadForm reads the remaining parts of a dashboard multipart form: text fields into fields, and the
-// content of file parts into files (each up to limit bytes).
 // loopbackURL reports whether only this machine can reach base.
 func loopbackURL(base string) bool {
 	u, err := url.Parse(base)
@@ -91,6 +89,8 @@ func loopbackURL(base string) bool {
 	return (err == nil && ip.IsLoopback()) || strings.EqualFold(u.Hostname(), "localhost")
 }
 
+// readUploadForm reads the remaining parts of a dashboard multipart form: text fields into fields, and the
+// content of file parts into files (each up to limit bytes).
 func readUploadForm(r *http.Request, limit int64) (fields map[string]string, files map[string][]byte, err error) {
 	mr := multipartOf(r)
 	if mr == nil {

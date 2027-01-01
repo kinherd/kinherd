@@ -195,9 +195,10 @@ func (s *Server) Auth() *auth.Authenticator { return s.auth }
 // 25 s by default, so this leaves the store time to write what it still holds.
 const stopWait = 3 * time.Second
 
-// Stop ends the hub so that running requests finish and nothing writes after it returns, when the store can be closed:
-// /readyz fails and servers (this hub's listeners) take no more connections, running requests get up to grace, then
-// the nodes are disconnected (requests that still wait for one fail), and last the background loops end.
+// Stop ends the hub so that running requests finish and the store can be closed when it returns: /readyz fails and
+// servers (this hub's listeners) take no more connections, running requests get up to grace, then the nodes are
+// disconnected (requests that still wait for one fail), and last the background loops end. A request that waits for
+// something else, such as a provider, and outlives the grace is logged and still running.
 func (s *Server) Stop(grace time.Duration, servers ...*http.Server) {
 	s.draining.Store(true)
 	shutdown(grace, servers)

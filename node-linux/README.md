@@ -187,7 +187,8 @@ approve. Approving a device request also approves the node; it connects without 
   (`kinherd-node pair ai.example.org --again --publisher <keyId>`). It trusts only the keys named or confirmed this
   time, the hub lists the machine as a new node that has to be approved, and the old entry stays on the hub until
   you revoke it. Without `--again`, `pair` on a paired machine changes nothing; when the command names a
-  `--publisher` key that is not trusted there, it says so and exits with 1.
+  `--publisher` key that is not trusted there, it says so and exits with 1. A running node follows within a few
+  seconds: after a new pairing it starts itself again with it, after `kinherd-node reset` it ends.
 - **Hub pin:** once paired the node refuses to talk to another hub (pairing again elsewhere, or a changed `wsUrl`)
   and never drops or swaps a pinned certificate; `kinherd-node reset` forgets the pairing first.
 - The token, the pin and the trusted keys are stored in `~/.config/aigw-node/credentials.json`, mode 0600 in a 0700
@@ -207,7 +208,8 @@ The unit (`dist/kinherd-node.service`) runs `kinherd-node run` with `Nice=19`, `
 has its own cap; [docs/LLM.md](../docs/LLM.md#sandbox)). A user service runs while you are logged in, which is what the idle detection needs on a
 laptop; on a headless box run `loginctl enable-linger $USER` so it starts at boot. `kinherd-node run` by hand does the
 same in the foreground (it lowers its own priority the same way: nice 19, SCHED_IDLE, idle I/O class, a Go heap
-limit of `memoryLimitMB`).
+limit of `memoryLimitMB`). A node that is stopped first lets running jobs of packaged models finish, for up to 20 s on
+Linux and 3 s on a Mac; a second signal ends the wait.
 
 ### Being a good guest (`config.json` → `policy`)
 
@@ -300,7 +302,10 @@ directory (containers, tests).
   recipe's tweaks, runs the verify benchmark (12 runs on a synthetic photo) against `expect`, then sends
   `benchmark` and `recipeStatus` (`applied` / `failed` / `skipped`, and `revoked` when its key or the
   recipe itself is no longer trusted). An applied recipe version is not re-applied on
-  reconnect.
+  reconnect. When the hub was not reached, answered 5xx or does not have a package yet, or the download was cut, the
+  node tries again after 1, 5, 30, 120 and then every 360 minutes, as long as the hub still lists the recipe. Any other
+  failure (a signature, a digest, the benchmark) is not repeated until the recipe, the trusted publisher keys, the
+  pairing or the node's version changes.
 
 - **chat models** (`llm` in `config.json`, [docs/LLM.md](../docs/LLM.md)): `llama-server` for a GGUF model as a
   managed subprocess on localhost (health-checked, restarted on crash, stopped while paused), advertised with

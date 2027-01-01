@@ -2084,7 +2084,8 @@ func TestFlappingChecks(t *testing.T) {
 	defer func() {
 		startSandbox, checksRunning, verifyRunning, checkTimeout, noAnswerGrace, pinCheckHook = oldStart, oldChecks, oldVerify, oldTimeout, oldGrace, oldHook
 	}()
-	startSandbox, checksRunning, checkTimeout, noAnswerGrace = fakeSandbox, func(*sandboxed) bool { return true }, 20*time.Millisecond, 20*time.Millisecond
+	// long enough for a check on a busy machine: one that is only slow is not one that hangs
+	startSandbox, checksRunning, checkTimeout, noAnswerGrace = fakeSandbox, func(*sandboxed) bool { return true }, 250*time.Millisecond, 250*time.Millisecond
 	verifyRunning = func(int, SandboxStatus, sandboxPlan, []string) ([]string, []string, []string) { return nil, nil, nil }
 	var hang atomic.Bool
 	pinCheckHook = func() {
@@ -2123,9 +2124,7 @@ func TestFlappingChecks(t *testing.T) {
 	waitFor(s, "require loaded", func(st Status) bool { return st.State == StateLoaded })
 	hang.Store(true)
 	defer hang.Store(false)
-	waitFor(s, "require: a hang stops it", func(st Status) bool { // on a busy machine a check that took too long can stop it first
-		return st.State == StateError && (strings.Contains(st.Error, "do not answer") || strings.Contains(st.Error, "could not be listed"))
-	})
+	waitFor(s, "require: a hang stops it", func(st Status) bool { return st.State == StateError && strings.Contains(st.Error, "do not answer") })
 }
 
 // Checking a start's files has no deadline while it reads (a slow disk), only one for reading nothing (a hung

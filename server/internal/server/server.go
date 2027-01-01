@@ -166,15 +166,16 @@ func New(cfg config.Config, st *store.Store, build Build) *Server {
 	s.dash = newDashboard(s)
 	s.acct = newAccounts(s)
 	s.site = newSite(cfg.Web.SiteDir)
+	// before the first background loop: the loops use them
+	s.alerts = newAlerter(s)
+	st.BudgetHook = s.alerts.enqueue
+	s.events = newEventer(s)
 	s.goBG(func() {
 		s.nodes.StartRevalidation(ctx, time.Duration(cfg.Nodes.RevalidateSec)*time.Second, s.keyActive)
 	})
 	s.goBG(func() { s.pruneTickets(ctx) })
 	s.goBG(func() { s.expireHolds(ctx) })
-	s.alerts = newAlerter(s)
-	st.BudgetHook = s.alerts.enqueue
-	s.goBG(func() { s.alerts.run(ctx) }) // budget alerts (alerts.go)
-	s.events = newEventer(s)
+	s.goBG(func() { s.alerts.run(ctx) })  // budget alerts (alerts.go)
 	s.goBG(func() { s.events.run(ctx) })  // events and webhooks (events.go)
 	s.goBG(func() { s.creditsLoop(ctx) }) // pending earnings (credits_ledger.go)
 	return s

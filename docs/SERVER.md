@@ -208,7 +208,7 @@ curl -X PUT -H "Authorization: Bearer $ADMIN" -d '{"node":"tv","model":"clip-l14
 ```
 
 From then on nobody gets that model from that device, neither its owner nor the members of a group it is shared with (a
-direct ticket handed out before works for at most one more minute). When no other device has the model, `GET /v1/models`
+direct ticket handed out before works for up to 90 seconds). When no other device has the model, `GET /v1/models`
 does not list it. `"enabled": true` brings it back. A pause survives restarts and works on every hub, with or without
 credits. The request needs the admin key, the device's own node key, or a client key of its owner with the scope
 `listings:write`. `GET /v1/listings` shows what is paused.

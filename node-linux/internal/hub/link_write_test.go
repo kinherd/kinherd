@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,11 +36,11 @@ func (c *slowConn) Write(b []byte) (int, error) {
 	return c.Conn.Write(b)
 }
 
-// slowBackend answers the run "large" with 8 MB and holds the others until block is closed.
+// slowBackend answers the runs "large" and "large2" with 8 MB and holds the others until block is closed.
 type slowBackend struct{ *fakeBackend }
 
 func (b slowBackend) Run(_ context.Context, _, _ string, body []byte) (int, json.RawMessage, int) {
-	if string(body) == "large" {
+	if strings.HasPrefix(string(body), "large") {
 		return 200, json.RawMessage(`"` + strings.Repeat("a", 8<<20) + `"`), 0
 	}
 	<-b.block
@@ -142,6 +143,98 @@ func TestPingDuringSlowResult(t *testing.T) {
 	}
 	if err := <-pings; err != nil {
 		t.Errorf("the hub's ping: %v", err)
+	}
+}
+
+// The large answer of a run the hub cancelled while it waited stays on the node: only a short result goes out, and the
+// answers of other callers do not wait for its megabytes.
+func TestCanceledLargeResult(t *testing.T) {
+	t.Parallel()
+	var l *Link
+	_, c, finish := slowLink(t, 2<<20, func(x *Link) { l = x })
+	startRun(t, c, "large2")
+	for end := time.Now().Add(3 * time.Second); l.Status().Served < 2; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the second answer was not ready in time")
+		}
+	}
+	write(t, c, Cancel{Type: TypeCancel, ID: json.RawMessage(`"large2"`)})
+	startRun(t, c, "other")
+	finish()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	got := map[string]string{}
+	for len(got) < 3 {
+		_, b, err := c.Read(ctx)
+		if err != nil {
+			t.Fatalf("after the results %v: %v", got, err)
+		}
+		var r struct {
+			ID     string
+			Status int
+			Body   json.RawMessage
+		}
+		if json.Unmarshal(b, &r) == nil && r.ID != "" {
+			got[r.ID] = fmt.Sprint(r.Status, len(r.Body) > 1<<20)
+		}
+	}
+	if s := fmt.Sprint(got); s != "map[large:200 true large2:499 false other:200 false]" {
+		t.Error(s)
+	}
+}
+
+// The large answers of runs the hub cancelled are released at the cancel, while another large result is still on its way
+// (the hub reads nothing until they are). Not parallel: it measures the heap.
+func TestCanceledResultsReleaseMemory(t *testing.T) {
+	var l *Link
+	_, c, _ := slowLink(t, 8<<20, func(x *Link) { l = x })
+	heap := func() int {
+		runtime.GC()
+		runtime.GC() // the second one empties the pools
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return int(m.HeapAlloc >> 20)
+	}
+	before := heap()
+	for i := range int64(4) { // 8 MB each; the hub wants only the first
+		id := fmt.Sprint("large", i)
+		startRun(t, c, id)
+		for end := time.Now().Add(10 * time.Second); l.Status().Served < i+2; time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("the answer %s was not ready in time", id)
+			}
+		}
+		if i > 0 {
+			write(t, c, Cancel{Type: TypeCancel, ID: json.RawMessage(`"` + id + `"`)})
+		}
+	}
+	got := heap()
+	for end := time.Now().Add(3 * time.Second); got > before+12 && time.Now().Before(end); got = heap() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got > before+12 {
+		t.Errorf("the heap grew from %d to %d MB, want at most 12 more", before, got)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	results := map[string]string{}
+	for len(results) < 5 {
+		_, b, err := c.Read(ctx)
+		if err != nil {
+			t.Fatalf("after the results %v: %v", results, err)
+		}
+		var r struct {
+			ID     string
+			Status int
+			Body   json.RawMessage
+		}
+		if json.Unmarshal(b, &r) == nil && r.ID != "" {
+			results[r.ID] = fmt.Sprint(r.Status, len(r.Body) > 1<<20)
+		}
+	}
+	if s := fmt.Sprint(results); s != "map[large:200 true large0:200 true large1:499 false large2:499 false large3:499 false]" {
+		t.Error(s)
 	}
 }
 

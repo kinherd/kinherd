@@ -495,6 +495,11 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 	defer ccancel()
 	var wmu sync.Mutex
 	send := func(v any) error {
+		wmu.Lock()
+		defer wmu.Unlock()
+		if f, ok := v.(func() any); ok {
+			v = f() // it may have waited behind a large message: the frame as it should be now
+		}
 		b, err := json.Marshal(v)
 		if err != nil {
 			return err
@@ -502,8 +507,6 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 		if len(b) > MaxFrame {
 			return errFrameTooLarge
 		}
-		wmu.Lock()
-		defer wmu.Unlock()
 		err = l.write(cctx, c, b)
 		if err != nil {
 			ccancel() // the message may be cut: the library would let nothing else follow it, while pings still pass
@@ -813,10 +816,26 @@ func (l *Link) dispatch(ctx context.Context, data []byte, send func(any) error) 
 			l.OnJob()
 		}
 		// A result for a dead connection is dropped (the hub already failed it); a run the hub cancelled still
-		// answers, so the hub learns the tokens it used.
+		// answers, so the hub learns the tokens it used. Nobody takes the text of a cancelled run any more: a large one is
+		// not sent, and it is released at the cancel, not only when it is this result's turn.
 		if connCtx.Err() == nil {
+			var mu sync.Mutex // for the two calls of shorten
 			res := Result{Type: TypeResult, ID: r.ID, Status: status, Body: out, RetryAfter: retry, Usage: usage}
-			if errors.Is(send(res), errFrameTooLarge) {
+			shorten := func() {
+				mu.Lock()
+				defer mu.Unlock()
+				if len(res.Body) > writeFragment {
+					res.Status, res.Body, res.RetryAfter = 499, ErrorBody("canceled", "the hub stopped the run"), 0
+				}
+			}
+			stop := context.AfterFunc(ctx, shorten)
+			now := func() any {
+				if !stop() {
+					shorten() // cancelled; the other call may not have run yet
+				}
+				return res
+			}
+			if errors.Is(send(now), errFrameTooLarge) {
 				res.Status, res.Body, res.RetryAfter = 502, answerTooLarge(), 0
 				_ = send(res)
 			}

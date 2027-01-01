@@ -95,14 +95,16 @@ suggestion. `M` and `L` cost as many times more as in the table, and never more 
 above, 12 for `clip-vit-b16` means 12, 48 and 100.
 
 - **Setting it:** `PUT /v1/listings` with `{"node", "model", "price"}` ([SERVER.md](SERVER.md#credits)), or the account
-  page. `0` follows the suggested price, also when the table changes later; it is where every listing starts.
-  `pricePerSecond` is not used in this mode and stored as 0. A price can be set before the device is shared.
+  page. `0` follows the suggested price, also when the table changes later; a new listing starts there. An old one may not
+  ("Prices stored before"). `pricePerSecond` is not used in this mode and stored as 0. A price can be set before the
+  device is shared.
 - **Bounds:** a new price must be 0, exactly the suggested one, or between the model's lowest and highest price
   (`market.modelLimits`, else `market.minPrice` and `market.maxPrice`; never above the table's `maxPrice`) with at most
   two digits that count: 12, 4.5, 0.03 and 100 are fine, 7.31 is not, because an odd number would make a device easy to
   recognise. Anything else is `400 bad_request` and changes nothing.
 - **Bounds that change later:** a stored price stays as it is, and the nearest allowed one applies. The device can still
-  be switched on and off.
+  be switched on and off; when it is switched on with a price below the lowest allowed one, it follows the suggested price
+  from then on.
 - **One fixed price for a model:** give it the same `min` and `max` in `market.modelLimits`, and make that number the
   table's price of a small request. The operator keeps the two equal.
 - `GET /v1/listings` says what the table suggests: `suggestion.price`, the bounds as `platformMin` and `platformMax`, and
@@ -162,6 +164,19 @@ still holds says, both with **two programs that share one key**: one of them use
 hub was restarted (or had to forget, at 100,000 entries) and the other program has fetched the new price since. The key's
 limit, or the suggested price, holds in both. To rule them out, give each program its own key, or send the price you
 saw as `X-Max-Price` with the run.
+
+### Prices stored before
+
+A hub without credits, one in the older mode, and a hub from before owners could set prices may hold numbers in `price`
+that nobody was charged on a hub with a price table. They count as soon as this hub has credits:
+
+- A device that goes on the market without a new price follows the suggested one when its number is below the lowest
+  allowed price or has more than two digits that count. Any other number counts as its owner's price.
+- For a device that is on the market already every number counts, and the nearest allowed price applies.
+
+So before you update a hub with credits, or turn credits on, read `GET /v1/listings?owner=<id>` for each account and set
+the prices nobody meant to 0 with `PUT /v1/listings`. While credits are off, a device that is on the market takes the 0
+only together with `"visibility": "private"`; its owner shares it again afterwards.
 
 ### Going back to an older hub
 

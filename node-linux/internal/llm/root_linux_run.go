@@ -3,7 +3,6 @@
 package llm
 
 import (
-	"debug/elf"
 	"errors"
 	"os"
 	"path/filepath"
@@ -34,20 +33,11 @@ func loaderFiles(files []string) []string {
 			return
 		}
 		seen[file] = true
-		if f, err := elf.Open(file); err == nil {
-			for _, p := range f.Progs {
-				if p.Type == elf.PT_INTERP && p.Filesz > 1 && p.Filesz < 4096 {
-					b := make([]byte, p.Filesz)
-					if _, err := p.ReadAt(b, 0); err == nil {
-						i := strings.TrimRight(string(b), "\x00")
-						out = append(out, i)
-						if r, err := filepath.EvalSymlinks(i); err == nil {
-							out = append(out, r)
-						}
-					}
-				}
+		if i := elfInterp(file); i != "" {
+			out = append(out, i)
+			if r, err := filepath.EvalSymlinks(i); err == nil {
+				out = append(out, r)
 			}
-			f.Close()
 		}
 		needed, rpaths, kind := dynDeps(file)
 		if kind != "elf" {

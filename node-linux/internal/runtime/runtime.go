@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strings"
 	"time"
@@ -142,7 +143,7 @@ func LoadModel(p *pkg.Package, o LoadOptions) (*Model, error) {
 
 // DefaultThreads is half the logical CPUs (at least 1, at most 4): a guest leaves room for its host.
 func DefaultThreads() int {
-	n := numCPU() / 2
+	n := goruntime.NumCPU() / 2
 	return max(1, min(4, n))
 }
 

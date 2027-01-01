@@ -246,6 +246,24 @@ func dynDeps(file string) (needed, rpaths []string, kind string) {
 	return needed, rpaths, "macho"
 }
 
+// elfInterp is the ELF interpreter (the dynamic loader) file names, "" when there is none.
+func elfInterp(file string) string {
+	f, err := elf.Open(file)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	for _, p := range f.Progs {
+		if p.Type == elf.PT_INTERP && p.Filesz > 1 && p.Filesz < 4096 {
+			b := make([]byte, p.Filesz)
+			if _, err := p.ReadAt(b, 0); err == nil {
+				return strings.TrimRight(string(b), "\x00")
+			}
+		}
+	}
+	return ""
+}
+
 // resolveDep finds dependency name of file the way the dynamic loader would, "" when it is not found.
 func resolveDep(name, file, exe string, rpaths []string, kind string) string {
 	exists := func(p string) bool { fi, err := os.Stat(p); return err == nil && fi.Mode().IsRegular() }

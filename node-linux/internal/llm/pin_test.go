@@ -167,12 +167,6 @@ func TestVerifyTrustOnFirstUse(t *testing.T) {
 	if _, _, _, err := Verify(c, bin, pf, quiet()); err != nil {
 		t.Fatalf("config digest after first use: %v", err)
 	}
-	if err := ForgetPins("m", pf); err != nil {
-		t.Fatal(err)
-	}
-	if sp, _ := StoredPins(c, pf); sp.Binary != "" {
-		t.Fatalf("forgotten pins: %+v", sp)
-	}
 	// no pin file: nothing to keep a first-use pin in
 	if (Config{ID: "m", Model: c.Model}).PinSource("") != PinNone {
 		t.Fatal("source without a pin file")
@@ -241,7 +235,7 @@ func TestVerifyPermissions(t *testing.T) {
 		t.Fatalf("own sticky world-writable directory: %v", err)
 	}
 	_ = os.Chmod(dir, 0o770) // a group-writable plugin directory: refused for first-use pins, a warning (once) with digests
-	_ = ForgetPins("m", pf)  // nothing pinned yet
+	_ = os.Remove(pf)        // nothing pinned yet
 	if _, _, _, err := Verify(c, bin, pf, quiet()); !isRefused(err) {
 		t.Fatalf("own group-writable directory, first use: %v", err)
 	}

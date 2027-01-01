@@ -849,26 +849,6 @@ func StoredPins(c Config, stateFile string) (Pins, error) {
 	return p, nil
 }
 
-// ForgetPins removes c's first-use pins from stateFile.
-func ForgetPins(id, stateFile string) error {
-	pinMu.Lock()
-	defer pinMu.Unlock()
-	unlock, err := lockPins(stateFile)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	doc, err := readPins(stateFile)
-	if err != nil {
-		return err
-	}
-	if _, ok := doc[id]; !ok {
-		return nil
-	}
-	delete(doc, id)
-	return writePins(stateFile, doc)
-}
-
 // checkStateDir refuses a state directory someone else could write to.
 func checkStateDir(dir string) error {
 	fi, err := os.Lstat(dir)

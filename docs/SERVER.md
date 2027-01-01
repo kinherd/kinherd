@@ -1019,7 +1019,7 @@ are verified against the seed keys whatever this setting says.
 | `lan.certSha256` | `AIGW_LAN_CERT_SHA256` | the LAN certificate's, else `tls.cert`'s | pin advertised with the URLs (set it when another TLS proxy serves them; empty with neither = nodes use system trust) |
 | `dataDir` | `AIGW_DATA_DIR` | `./data` (`/data` in the image) | database and generated pepper |
 | `dbPath` | `AIGW_DB_PATH` | `<dataDir>/hub.db` | |
-| `adminKey` | `AIGW_ADMIN_KEY`, `AIGW_ADMIN_KEY_FILE` | none (admin disabled) | ≥ 32 characters |
+| `adminKey` | `AIGW_ADMIN_KEY`, `AIGW_ADMIN_KEY_FILE` | none (admin disabled) | ≥ 32 characters. A `_FILE` that is missing, empty or cannot be read gives no key: the hub starts without the admin API and dashboard (or with the key of the config file), and a warning at the start names the file and the reason |
 | `admin.allowFrom` | `AIGW_ADMIN_ALLOW_FROM` (comma list) | none (anywhere) | IPs/CIDRs the admin key, operator keys and the dashboard work from ([Keys](#keys)) |
 | `operatorKeys[]` | `AIGW_OPERATOR_KEYS` (`<name>=<scope>[+<scope>…]@<keyfile>`, comma list) | none | `{name, keyFile, scopes}`: keys for part of the admin API ([Operator keys](#operator-keys)) |
 | `keyPepper` | `AIGW_KEY_PEPPER`, `AIGW_KEY_PEPPER_FILE` | generated into `<dataDir>/pepper` when neither is set | HMAC pepper for key hashes. A `_FILE` that cannot be read, or is empty, stops the start (before this check, an unreadable `_FILE` made the hub hash keys with the pepper from the config file or `<dataDir>/pepper`: if your hub has run like that, compare that pepper with the `_FILE` content before you fix the file, because a different pepper makes every key and node token stop matching) |

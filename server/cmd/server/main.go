@@ -154,6 +154,38 @@ func pepper(cfg config.Config) (string, error) {
 	return v, nil
 }
 
+// warnAdminKey says when the hub starts without an admin key, and why a configured key file gave none: config.Load
+// passes over a file it cannot use.
+func warnAdminKey(cfg config.Config, env func(string) string) {
+	var why []any
+	if file := env("AIGW_ADMIN_KEY_FILE"); file != "" && env("AIGW_ADMIN_KEY") == "" {
+		if reason := noSecret(file); reason != "" {
+			why = []any{"file", file, "reason", reason}
+		}
+	}
+	if cfg.AdminKey == "" {
+		slog.Warn("no admin key configured (AIGW_ADMIN_KEY): the dashboard and /v1/admin are disabled", why...)
+	} else if why != nil {
+		slog.Warn("the file AIGW_ADMIN_KEY_FILE names cannot be used: the admin key is the one in the config file", why...)
+	}
+}
+
+// noSecret is the reason why file holds no secret, "" when it does.
+func noSecret(file string) string {
+	fi, err := os.Stat(file)
+	if err == nil && !fi.Mode().IsRegular() && !fi.IsDir() {
+		return "" // a pipe gives its content only once, and config.Load has read it
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return err.Error()
+	}
+	if strings.TrimSpace(string(b)) == "" {
+		return "the file is empty"
+	}
+	return ""
+}
+
 func run(cfg config.Config) error {
 	var err error
 	if cfg.KeyPepper, err = pepper(cfg); err != nil {
@@ -163,9 +195,7 @@ func run(cfg config.Config) error {
 		slog.Info("hosted mode: sealed relay only, no plaintext OpenAI/Anthropic APIs, no LAN listener or mDNS, client IPs truncated",
 			"auditDays", cfg.Audit.RetentionDays, "usageDays", cfg.Audit.UsageDays, "accountEventsDays", cfg.Audit.AccountEventsDays)
 	}
-	if cfg.AdminKey == "" {
-		slog.Warn("no admin key configured (AIGW_ADMIN_KEY): the dashboard and /v1/admin are disabled")
-	}
+	warnAdminKey(cfg, os.Getenv)
 	dbPath := cfg.DBPath
 	if dbPath == "" {
 		dbPath = filepath.Join(cfg.DataDir, "hub.db")

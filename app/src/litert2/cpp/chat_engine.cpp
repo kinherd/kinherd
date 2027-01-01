@@ -241,6 +241,7 @@ std::unique_ptr<ChatEngine> ChatEngine::load(const std::string & path, const Eng
     if (cfg.n_gpu_layers < 0 || cfg.n_gpu_layers > 999) throw EngineError(500, "unavailable", "gpuLayers must be 0..999");
     if (cfg.n_gpu_layers > 0 && !llama_supports_gpu_offload())
         throw EngineError(500, "unavailable", "gpuLayers " + std::to_string(cfg.n_gpu_layers) + ": no GPU backend or no GPU device (a CPU-only build, or a Vulkan build on a device without one)");
+    auto stopped = [&]() { return cfg.stop && cfg.stop(); };
     std::unique_ptr<ChatEngine> e(new ChatEngine());
     e->cfg_ = cfg;
     e->threads_ = cfg.n_threads;
@@ -250,7 +251,10 @@ std::unique_ptr<ChatEngine> ChatEngine::load(const std::string & path, const Eng
     // 0 in a GPU build: no GPU host (pinned) buffers either, so the weights get the CPU's own repacked buffers and mmap
     // as in a CPU-only build (where there is no GPU host buffer anyway)
     if (cfg.n_gpu_layers == 0) mp.no_host = true;
+    mp.progress_callback = [](float, void * f) { return !(*static_cast<decltype(stopped) *>(f))(); };
+    mp.progress_callback_user_data = &stopped;
     e->model_ = llama_model_load_from_file(path.c_str(), mp);
+    if (stopped()) throw EngineError(499, "cancelled", "the load was stopped");
     if (!e->model_) throw EngineError(500, "unavailable", "cannot load the model file");
     if (!cfg.lora_path.empty()) {
         // llama.cpp checks the adapter's type, architecture and every tensor's shape against the model; null on any mismatch
@@ -310,7 +314,9 @@ std::unique_ptr<ChatEngine> ChatEngine::load(const std::string & path, const Eng
     if (!e->tmpls_) throw EngineError(500, "unavailable", "the model has no usable chat template");
     e->threads_batch_ = cfg.n_threads_batch;
     if (!cfg.mtp_path.empty()) e->init_mtp();
-    if (cfg.tune && mask.empty() && cfg.n_gpu_layers == 0) { e->tuning_ = true; e->tune(); }
+    if (cfg.tune && mask.empty() && cfg.n_gpu_layers == 0) { e->tuning_ = true; e->tune(cfg.stop); }
+    e->cfg_.stop = nullptr; // the caller's, for this load only
+    if (stopped()) throw EngineError(499, "cancelled", "the load was stopped");
     return e;
 }
 
@@ -432,9 +438,9 @@ std::string ChatEngine::info() const {
  * and keeps the fastest for each phase on its own: decode (single tokens) and the prompt (batches), each 3% better
  * than the configured threads or those (tune_pick). It runs at load and again before a request when the CPUs this
  * thread may use have changed. Only thread counts and CPUs change, never the arithmetic, so answers stay the same.
- * At most ~20 s; the KV cache is cleared after.
+ * At most ~20 s; the KV cache is cleared after. stop is asked before each timed step.
  */
-void ChatEngine::tune() {
+void ChatEngine::tune(const std::function<bool()> & stop) {
     const auto t_begin = std::chrono::steady_clock::now();
     tuned_for_ = allowed_cpu_ids();
     const std::vector<CpuFreq> cpus = allowed_cpus();
@@ -464,7 +470,8 @@ void ChatEngine::tune() {
         "a journey of a thousand miles begins with a single step, and every step counts.", true, false);
     while (!toks.empty() && toks.size() < 40) toks.push_back(toks[toks.size() % 8]);
     using ms = std::chrono::duration<double, std::milli>;
-    const int64_t saved_ticket = ticket_.exchange(INT64_MAX); // not cancelled while tuning
+    const int64_t saved_ticket = ticket_.exchange(INT64_MAX); // llama.cpp is not aborted while tuning: stop ends it between two steps
+    bool stopped = false;
     if (vs.size() >= 2 && toks.size() >= 40) {
         auto round = [&](size_t i, TuneSample & out) {
             apply(i, i);
@@ -475,6 +482,7 @@ void ChatEngine::tune() {
             out.prefill_ms = ms(std::chrono::steady_clock::now() - t0).count() / 32;
             std::vector<double> steps;
             for (int k = 0; k < 7; k++) {
+                if (stop && stop()) { stopped = true; return false; }
                 t0 = std::chrono::steady_clock::now();
                 if (llama_decode(ctx_, llama_batch_get_one(toks.data() + 32 + k, 1)) != 0) return false;
                 if (k > 0) steps.push_back(ms(std::chrono::steady_clock::now() - t0).count());
@@ -491,9 +499,13 @@ void ChatEngine::tune() {
                 if (!pools[i]) continue;
                 TuneSample s;
                 if (round(i, s)) samples[i].push_back(s);
-                over = ms(std::chrono::steady_clock::now() - t_begin).count() > 20000;
+                over = stopped || ms(std::chrono::steady_clock::now() - t_begin).count() > 20000;
             }
         }
+    }
+    if (stopped) { // half a comparison is none
+        for (auto & s : samples) s.clear();
+        tuned_for_.clear();
     }
     const size_t d = tune_pick(samples, &TuneSample::decode_ms), p = tune_pick(samples, &TuneSample::prefill_ms);
     apply(d, p);
@@ -578,7 +590,7 @@ void ChatEngine::keep_only(size_t n) {
 std::string ChatEngine::complete(const std::string & request_json, const ChunkSink * sink, int64_t ticket, const std::string & scope) {
     std::lock_guard<std::mutex> lock(run_mu_);
     // the app moved between CPU sets (Android: foreground service 0-5 <-> on screen 0-7): time the choices again first
-    if (tuning_ && allowed_cpu_ids() != tuned_for_) tune();
+    if (tuning_ && allowed_cpu_ids() != tuned_for_) tune([&]() { return ticket <= cancel_upto_.load(); });
     PinCaller pin(mask_); // ggml's thread 0 is this thread: on the mask while it computes, unpinned again after
     ticket_.store(ticket);
     if (cancelled()) throw EngineError(499, "cancelled", "cancelled"); // cancelled before it got here

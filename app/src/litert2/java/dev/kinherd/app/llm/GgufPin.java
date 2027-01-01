@@ -37,7 +37,10 @@ public final class GgufPin {
         MessageDigest md;
         try { md = MessageDigest.getInstance("SHA-256"); } catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
         byte[] buf = new byte[1 << 20];
-        for (int n; (n = in.read(buf)) > 0; ) md.update(buf, 0, n);
+        for (int n; (n = in.read(buf)) > 0; ) {
+            if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("stopped"); // a model is gigabytes
+            md.update(buf, 0, n);
+        }
         StringBuilder sb = new StringBuilder(64);
         for (byte x : md.digest()) sb.append(Character.forDigit((x >> 4) & 0xf, 16)).append(Character.forDigit(x & 0xf, 16));
         return sb.toString();

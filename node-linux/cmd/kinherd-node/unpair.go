@@ -8,7 +8,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"kinherd.dev/hub/node-linux/internal/config"
@@ -19,10 +22,21 @@ import (
 // Tests shorten them.
 var letGoTime, unpairTime = 30 * time.Second, 10 * time.Second
 
+// untilStopped is a context that ends at Ctrl-C, SIGTERM or when the terminal closes (not under nohup).
+func untilStopped() (context.Context, context.CancelFunc) {
+	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		signals = append(signals, syscall.SIGHUP)
+	}
+	return signal.NotifyContext(context.Background(), signals...)
+}
+
 // removeOldKey has the hub remove the key of old, a pairing this machine does not use any more, and returns what to
-// tell the person. It never fails: the pairing on this machine has changed already, whatever the hub says.
+// tell the person. It never fails: the pairing on this machine has changed already, whatever the hub says. The end of ctx
+// ends only the wait for a running node: the key is gone from this machine, so no later command could ask.
 func removeOldKey(ctx context.Context, p config.Paths, old *config.Credentials) string {
 	waitLetGo(ctx, p)
+	ctx = context.WithoutCancel(ctx)
 	left := fmt.Sprintf("If that node is still listed on %s (the dashboard's Nodes page, or Devices in your account), remove it there yourself.", old.Hub)
 	gone, err := unpair(ctx, old)
 	switch {

@@ -317,7 +317,7 @@ func cmdPair(args []string) error {
 	if *name == "" {
 		*name = facts.Model
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := untilStopped()
 	defer stop()
 	pairer := &hub.Pairer{HTTP: hub.HTTPClient(*cert, 30*time.Second), Hub: *hubURL}
 	var r *hub.PairResult
@@ -1122,6 +1122,8 @@ func cmdReset(args []string) error {
 	fs := flag.NewFlagSet("reset", flag.ExitOnError)
 	fs.Parse(args)
 	p := paths()
+	ctx, stop := untilStopped() // from here on: once the key is gone from the disk, only this command can still ask the hub
+	defer stop()
 	old, lerr := config.LoadCredentials(p)
 	if err := config.RemoveCredentials(p); err != nil {
 		return err
@@ -1134,8 +1136,6 @@ func cmdReset(args []string) error {
 	case lerr != nil:
 		fmt.Printf("The old key could not be read (%v): remove this node on the hub yourself (the dashboard's Nodes page, or Devices in your account).\n", lerr)
 	case old != nil:
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
 		fmt.Println(removeOldKey(ctx, p, old))
 	}
 	return nil

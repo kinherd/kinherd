@@ -266,7 +266,8 @@ the device on the dashboard.
 
 From version 0.3.8 a running node finishes its jobs after a `reset` and ends, and the service does not start it again;
 after the next `kinherd-node pair`, start it with `kinherd-node install --restart`. The hub closes the connection of a key
-it removes, so the command waits up to half a minute for the running jobs first.
+it removes, so the command waits up to half a minute for the running jobs first. Ctrl-C or a closed terminal ends only
+that wait: the hub is asked all the same.
 
 ## Threat model
 

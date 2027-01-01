@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -262,5 +264,29 @@ func TestResetWaitsForTheRunningNode(t *testing.T) {
 			}
 			<-ended
 		})
+	}
+}
+
+// A terminal that closes, or Ctrl-C, while `reset` waits for the running node ends the wait, not the request to the hub.
+func TestResetAsksTheHubWhenItIsStopped(t *testing.T) {
+	shortWaits(t)
+	letGoTime = time.Minute
+	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGINT} {
+		p := pairedHome(t)
+		h := newUnpairHub(t, p, false)
+		pairedAt(t, p, h)
+		st := node.Status{PID: os.Getppid(), Version: Version, StartedAt: time.Now().Add(-time.Hour), UpdatedAt: time.Now()} // goes on
+		if err := config.WriteJSON(filepath.Join(p.State, "status.json"), st); err != nil {
+			t.Fatal(err)
+		}
+		guard := make(chan os.Signal, 1) // without the repair the test fails instead of ending
+		signal.Notify(guard, sig)
+		time.AfterFunc(time.Second, func() { _ = syscall.Kill(os.Getpid(), sig) })
+		begin := time.Now()
+		out := captureStdout(t, func() { _ = cmdReset(nil) })
+		signal.Stop(guard)
+		if d := time.Since(begin); d > 20*time.Second || h.said() != "sk-old on disk none" || !strings.Contains(out, "The hub removed") {
+			t.Errorf("%v: after %s, unpair requests %q\n%s", sig, d, h.said(), out)
+		}
 	}
 }

@@ -163,11 +163,7 @@ func (e *eventer) run(ctx context.Context) {
 			lastPrune = now
 		}
 		e.dispatch(ctx)
-		wait := e.poll
-		if next, ok := e.s.st.NextEventDue(); ok && e.url != "" { // a scheduled retry before the next poll
-			wait = min(max(time.Until(next), 10*time.Millisecond), e.poll)
-		}
-		timer.Reset(wait)
+		timer.Reset(e.pause())
 		select {
 		case <-ctx.Done():
 			return
@@ -178,6 +174,23 @@ func (e *eventer) run(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// pause is how long run sleeps: until the next scheduled retry, at most the poll interval. An event that is still due
+// while a delivery runs is that delivery's own or waits for a free slot; the end of every delivery wakes run.
+func (e *eventer) pause() time.Duration {
+	next, ok := e.s.st.NextEventDue()
+	if !ok || e.url == "" {
+		return e.poll
+	}
+	e.mu.Lock()
+	delivering := len(e.inflight) > 0
+	e.mu.Unlock()
+	wait := time.Until(next)
+	if delivering && wait <= 0 {
+		return e.poll
+	}
+	return min(max(wait, 10*time.Millisecond), e.poll)
 }
 
 // usageDaily emits one usage.daily per owner for every UTC day that closed (plus the grace) since the last run.

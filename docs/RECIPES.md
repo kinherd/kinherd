@@ -184,8 +184,9 @@ trust (*The hub's trusted keys*, below).
 
 **Delivery.** The hub sends the whole chain as a `trust` frame after every welcome, before `recipes`, and again to
 every connected node after an upload ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)). The chain is also in both pairing
-answers (`trustUpdates`, [PAIRING.md](PAIRING.md)) and at `GET /v1/trust`. Each node applies the newer updates in
-serial order. It writes the new key set and serial together before it trusts them: Linux in `trust.json` beside
+answers (`trustUpdates`, [PAIRING.md](PAIRING.md)) and at `GET /v1/trust`. While the hub cannot read the chain it
+sends it later on the same connection, and `GET /v1/trust` answers 500, never an empty list. Each node applies the newer
+updates in serial order. It writes the new key set and serial together before it trusts them: Linux in `trust.json` beside
 `credentials.json` (a new pairing starts over from the keys pinned then), Android in `gateway.conf`
 (`trustedPublishers` plus `"_trust": {"serial"}`, followed by a core reload). Each node logs every applied update
 (`publisher trust updated`, with signers, added and removed keys) and every refused one, with the reason.
@@ -355,7 +356,7 @@ can start from those numbers, and the node's `benchmark` frames then replace the
 | GET | `/v1/publishers` | node, admin | `{"publishers":[{"keyId","publicKey"}]}` (the hub's trusted keys) |
 | GET | `/v1/revocations` | node, admin | `{"published","list":<signed revocation list or null>}` ([REVOCATION.md](REVOCATION.md)) |
 | POST, GET | `/v1/admin/revocations` | admin | upload a signed revocation list / show the current one ([REVOCATION.md](REVOCATION.md)) |
-| GET | `/v1/trust` | node, admin | `{"updates":[<signed trust update>…]}`, oldest first |
+| GET | `/v1/trust` | node, admin | `{"updates":[<signed trust update>…]}`, oldest first; 500 while they cannot be read |
 | GET | `/v1/admin/trust` | admin | `{"serial","trustedKeys","updates":[{"serial","prev","signers","createdAt","add","remove","notBefore","notAfter","doc"}]}` |
 | POST | `/v1/admin/trust` | admin | body: a signed trust update → 201 `{"update":{"serial","prev"},"pushedTo":N}`; 409 if `prev` is not the latest serial or the serial exists, 403 for an unsigned update, a bad signature, or no signature by a hub-trusted key or one the chain added, 400 if invalid or expired |
 | GET | `/v1/admin/recipes` | admin | latest version per id: `{"recipes":[{"id","version","title","adapter","flavor","keyId","source","createdAt","verifiedOn","failedOn","match","versions"}],"trustedKeys"}` |

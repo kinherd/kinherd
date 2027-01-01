@@ -143,7 +143,7 @@ active keys and devices (approved device requests not yet redeemed count too, an
 
 A key made on the account page has no rate or quota of its own (0 in the API): the account's hold for it, always the
 present ones. An operator can give a key smaller ones when making it; those stay whatever happens to the account's.
-Hubs up to version 0.3.8 copied the account's limits into each key made on the page. Such a key follows the account
+Hubs before version 0.3.8 copied the account's limits into each key made on the page. Such a key follows the account
 from the next time the operator saves the account's limits, the same numbers included; the hub knows these keys by
 their `key-created` entry in the account events. A key without that entry (made by the operator, imported, or older
 than `audit.accountEventsDays`) keeps its numbers, and the person can make a new one.

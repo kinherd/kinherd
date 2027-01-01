@@ -51,7 +51,8 @@ limits unless its operator keeps those of the file.
    ([Accounts for your family](/docs/getting-started/hub/#accounts-for-your-family)).
 3. **Open the link**, create a passkey and save the new recovery codes.
 4. **Pair each device again.** On a computer: `kinherd-node reset`, `kinherd-node pair <new hub>`, then
-   `kinherd-node install --restart`. In the app: *Reset pairing* in its settings, then *Pair with your hub*.
+   `kinherd-node install --restart`. In the app: *Reset pairing* in its settings, then *Pair with your hub*. The reset also
+   removes the device's old key on the old hub when that one can be reached (`kinherd-node uninstall` does not).
 5. **Try an app with its new key** before you delete the account on the old hub.
 
 <!-- Below: "Export and import" of docs/ACCOUNTS.md, imported by pnpm sync:docs. Edit the source. -->

@@ -306,7 +306,9 @@ the node verifies it with its trusted publisher keys. Format and apply steps: [R
 The hub's chain of signed publisher trust updates, oldest first, as stored (canonical JSON). The hub sends it right
 after the welcome, **before** `recipes` (so recipes signed by a key the chain adds verify), and again to every
 connected node when an admin uploads an update. A hub without updates sends no `trust` frame; nodes that do not
-know the frame ignore it. Pending nodes get it too: it carries no work, only keys.
+know the frame ignore it. Pending nodes get it too: it carries no work, only keys. When the hub cannot read its updates
+it sends none at first and tries again on the same connection, after 30 seconds and then up to every 5 minutes; then
+`revocations` and `recipes` follow once more, because a key in the updates may have signed them.
 
 The node applies, in serial order, each update newer than the serial it has applied, under the rules in
 [RECIPES.md](RECIPES.md) (*Rotating the publisher key with a trust update*): prev chained to the applied serial (any
@@ -373,7 +375,7 @@ body; the optional `bytesOut` the size of the response body the node sent. Both 
 | 4408 | no traffic for the hub's offline period | reconnect with backoff |
 | 4409 | the same node connected again; this connection is superseded | slowest backoff |
 | 4429 | node limit reached | slowest backoff |
-| 4401 | the node token was revoked (also mid-handshake) | slowest backoff (the Android app tries once more and then slows down on the 401); a new token is needed |
+| 4401 | the node token was revoked, or its key or account is switched off (also mid-handshake) | slowest backoff (the Android app tries once more and then slows down on the 401); a revoked token never works again, a new one is needed; a switched-off one works again once it is switched on |
 
 ## Reconnect
 

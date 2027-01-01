@@ -462,6 +462,62 @@ func TestRecipeWaitsForTheHub(t *testing.T) {
 	}
 }
 
+// What the hub lists while a try runs decides what comes after it: a recipe it took back is not tried again, a newer
+// one is kept, and one it took back again does not come after all.
+func TestRecipeListChangesWhileItApplies(t *testing.T) {
+	old := signRecipe(t, seedKey(200), goodRecipe)
+	newer := signRecipe(t, seedKey(200), strings.Replace(goodRecipe, `"version":1,`, `"version":2,`, 1))
+	for _, x := range []struct {
+		name    string
+		answer  int // to the download of old
+		lists   [][]json.RawMessage
+		waits   json.RawMessage
+		applied bool // old
+	}{
+		{"still there", 503, [][]json.RawMessage{{old}}, old, false},
+		{"taken back", 503, [][]json.RawMessage{{}}, nil, false},
+		{"taken back, no package", 404, [][]json.RawMessage{{}}, nil, false},
+		{"taken back and there again", 503, [][]json.RawMessage{{}, {old}}, old, false},
+		{"a newer one", 503, [][]json.RawMessage{{newer}}, newer, false},
+		{"a newer one, taken back", 503, [][]json.RawMessage{{newer}, {old}}, old, false},
+		{"a newer one, taken back, and the old one works", 0, [][]json.RawMessage{{newer}, {old}}, nil, true},
+	} {
+		n, h := recipeNode(t)
+		fakeModels(t)
+		h.set(x.answer)
+		var p pushes
+		frame := func(docs []json.RawMessage) {
+			b, _ := json.Marshal(map[string]any{"type": "recipes", "recipes": docs})
+			n.Frame(hub.TypeRecipes, b, p.send)
+		}
+		store, once := h.Config.Handler, sync.Once{}
+		h.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			once.Do(func() {
+				for _, l := range x.lists {
+					frame(l)
+				}
+			})
+			store.ServeHTTP(w, r)
+		})
+		n.serving.Store(false) // the newer one stays where it waits
+		frame([]json.RawMessage{old})
+		n.applyPendingRecipe()
+		want := "r failed"
+		if x.applied {
+			want = "r applied"
+		}
+		if got := p.statuses(); !slices.Equal(got, []string{want}) {
+			t.Errorf("%s: sent %v", x.name, got)
+		}
+		if string(n.pendingRc) != string(x.waits) {
+			t.Errorf("%s: waiting %q, want %q", x.name, n.pendingRc, x.waits)
+		}
+		if m := n.Status().Recipe; strings.Contains(m, "next try") != (string(x.waits) == string(old)) {
+			t.Errorf("%s: status %q", x.name, m)
+		}
+	}
+}
+
 // A try that never ended (the node was killed) counts, so a recipe that ends the node does not do so at every start.
 func TestRecipeTryCountsFromItsStart(t *testing.T) {
 	n, _ := recipeNode(t)

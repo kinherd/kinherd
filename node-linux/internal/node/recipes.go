@@ -199,9 +199,7 @@ func (n *Node) onRecipes(data []byte, send func(any) error) {
 	n.mu.Lock()
 	n.recipeSend = send
 	applying := chosen != nil && n.applying == r.doc
-	if !applying {
-		n.pendingRc = nil // the frame is the whole list: what waited is chosen again below, or gone from the hub
-	}
+	n.pendingRc, n.listed = nil, r.doc // the frame is the whole list: what waited is chosen again below, or gone from the hub
 	n.mu.Unlock()
 	if chosen == nil || applying {
 		return
@@ -393,17 +391,18 @@ func (n *Node) applyPendingRecipe() {
 	if status == "failed" {
 		try.At, try.Again = st.At, again
 		st.Try = &try
-		msg = failedMsg(r, notes, &try)
 	}
 	n.saveRecipeState(st)
-	n.setRecipeMsg(msg)
-	if status == "failed" && again {
-		n.mu.Lock()
-		if n.pendingRc == nil { // no newer one came meanwhile
+	n.mu.Lock()
+	n.applying = ""                              // from here on a list with r queues it by itself
+	if status == "failed" && n.listed == r.doc { // the hub neither took it back nor sent a newer one meanwhile
+		msg = failedMsg(r, notes, &try)
+		if again {
 			n.pendingRc, n.recipeAt = raw, try.next()
 		}
-		n.mu.Unlock()
 	}
+	n.recipeMsg = msg
+	n.mu.Unlock()
 	if n.link != nil {
 		n.link.Nudge() // new models
 	}

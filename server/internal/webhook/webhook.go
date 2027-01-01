@@ -99,7 +99,7 @@ var nonPublic = []netip.Prefix{
 // PublicAddr reports whether ip is a globally routable unicast address (not loopback, private, link-local,
 // multicast, unspecified or reserved).
 func PublicAddr(ip netip.Addr) bool {
-	ip = ip.Unmap()
+	ip = ip.Unmap().WithZone("") // no prefix contains an address with a zone
 	if !ip.IsValid() || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() ||
 		ip.IsUnspecified() || ip.IsInterfaceLocalMulticast() || !ip.IsGlobalUnicast() {
 		return false

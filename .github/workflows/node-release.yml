@@ -3,14 +3,15 @@
 #   kinherd-node-linux-{amd64,arm64}               Linux node (CGO-free)
 #   libtensorflowlite_c-linux-{amd64,arm64}.so  TFLite C library (tflite.yml, cached)
 #   kinherd-{linux,darwin}-{amd64,arm64}           admin CLI (keys, signing, pairing codes)
-#   app-{litert2,nnapi}-release.apk             Android node app (distributed here, not on the Play Store); release
-#                                               builds only: debug APKs are never part of a release
+#   app-{litert2,nnapi}-release.apk             Android node app, only when this repository holds the release keystore.
+#                                               It does not: the maintainer builds and signs the APKs outside CI and adds
+#                                               them together with the signatures. Debug APKs are never part of a release
 #   install.sh                                  the one-command Linux installer
 #   release.json                                the UNSIGNED update manifest (docs/UPDATES.md): the publisher key never
 #                                               enters CI; tools/release-to-hub.sh signs it on the publisher's machine
 #                                               and pushes the release to a hub, which then distributes installs and
 #                                               updates itself (GET /install.sh, /downloads/…, /updates/manifest.json)
-# A tag release is published only after the hub, node-linux, android, sdk and public-hygiene checks of the same commit passed.
+# A tag release is published only after the checks in REQUIRED (job gate) passed for the same commit.
 name: node-release
 
 on:
@@ -163,7 +164,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.tag || github.ref_name }}
       PUSH_SHA: ${{ github.sha }}
-      REQUIRED: "hub node-linux android sdk public-hygiene"
+      REQUIRED: "hub node-linux joint android sdk vuln public-hygiene"
     outputs:
       sha: ${{ steps.wait.outputs.sha }}
     steps:
@@ -177,9 +178,10 @@ jobs:
           start=$SECONDS
           while :; do
             pending=""
+            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$SHA&per_page=100") || { sleep 20; continue; }
             for wf in $REQUIRED; do
-              st=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$SHA&per_page=100" \
-                --jq "[.workflow_runs[] | select(.head_branch == env.TAG and .name == \"$wf\")] | sort_by(.created_at) | last | \"\(.status) \(.conclusion)\"")
+              st=$(jq -r --arg wf "$wf" '[.workflow_runs[] | select(.head_branch == env.TAG and .name == $wf)]
+                | sort_by(.created_at) | last | "\(.status) \(.conclusion)"' <<< "$runs")
               case "$st" in
                 "completed success") echo "$wf: passed" ;;
                 completed*) echo "::error::$wf finished with: ${st#completed }; the release is not published" >&2; exit 1 ;;
@@ -190,7 +192,7 @@ jobs:
             # a workflow that never started (the tag run is created within a minute or two) counts as pending, but not forever
             if [ $((SECONDS - start)) -gt 7000 ]; then echo "::error::still waiting for:$pending" >&2; exit 1; fi
             echo "waiting for:$pending"
-            sleep 60
+            sleep 20
           done
 
   release:
@@ -225,7 +227,7 @@ jobs:
           # a tag that predates `kinherd release manifest` gets none; tools/release-to-hub.sh generates it then
           if ./kinherd-linux-amd64 release manifest -release "$TAG" -version "$v" -channel stable \
             -version-code $((major * 1000000 + minor * 1000 + patch)) \
-            -notes "Linux node, TFLite ${TFLITE_VERSION} runtime, kinherd CLI and Android APKs ($TAG)." .; then
+            -notes "Linux node, TFLite ${TFLITE_VERSION} runtime and kinherd CLI ($TAG)." .; then
             cat release.json
           else
             echo "::warning::no release.json (the tag's kinherd CLI has no 'release manifest'); tools/release-to-hub.sh generates it"
@@ -237,11 +239,12 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
           DRAFT: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
-          notes="Linux node, TFLite ${TFLITE_VERSION} runtime, kinherd CLI and Android APKs. Publish to a hub (signs release.json
+          notes="Linux node, TFLite ${TFLITE_VERSION} runtime and kinherd CLI. The Android APKs and SHA256SUMS.sig are in this release
+          once the maintainer has signed them outside CI. Publish to a hub (signs release.json
           with your publisher key, uploads; the hub then serves installs and updates): tools/release-to-hub.sh ${TAG}
           Install a Linux node from that hub: curl -fsSL https://<hub>/install.sh | sh
           Or from GitHub (the script from the repository at this tag, not this release's install.sh asset): curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG}/node-linux/install/install.sh | sh -s -- --version ${TAG} --publisher <keyId>
-          Check downloads against SHA256SUMS (install.sh does). release.json and SHA256SUMS are unsigned until a publisher signs them (SHA256SUMS.sig, docs/UPDATES.md)."
+          Check downloads against SHA256SUMS (install.sh does). Until SHA256SUMS.sig is here, release.json and SHA256SUMS are unsigned and install.sh stops (docs/UPDATES.md)."
           flags="--latest"
           [ "$DRAFT" = true ] && flags="--draft"
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

@@ -220,7 +220,7 @@ Linux and 3 s on a Mac; a second signal ends the wait.
 | `idleMinutes` | `10` | the quiet period before serving |
 | `maxOtherCpuPercent` | `25` | other processes' share of all CPUs (the node's own jobs never count) above which the machine is busy |
 | `maxTempC` | `90` | pause while any thermal zone is this hot (0 = off) |
-| `checkSeconds` | `2` | sampling period: pausing happens within this time |
+| `checkSeconds` | `2` | sampling period while the node serves: pausing happens within this time. A paused node looks every 10 s, or this often when it is longer |
 
 On Linux user input comes from systemd-logind's idle hint for your sessions (GNOME, KDE and other desktops set it after
 their own idle delay; text sessions from TTY activity) and from the keyboard/touchpad/mouse interrupt counters in
@@ -238,11 +238,11 @@ quiet period. Recipe installs and the start-up benchmark also wait until the mac
 - **The CPU-busy check is part of `requireIdle`.** With `requireIdle: false` the node serves regardless of other
   processes' CPU load (only `requireAC` and `maxTempC` still pause it). To serve on an always-on box but still back
   off under load, keep `requireIdle: true` and set `idleMinutes: 0`: a busy CPU then pauses at once and the node
-  resumes on the first quiet sample.
+  resumes on the first quiet sample (one every 10 s while paused).
 - **CPU load is measured from `/proc/stat` without steal time**, so in a VM the hypervisor running other VMs does
   not count as load.
 - **`kinherd-node status`** reads `status.json`, which `run` rewrites after every job, on every serve/pause change and
-  otherwise every 5 s.
+  otherwise every 15 s.
 
 `kinherd-node run --always` ignores the policy (dedicated machines, tests); `--idle-minutes N` overrides it once.
 
@@ -302,8 +302,9 @@ directory (containers, tests).
   recipe's tweaks, runs the verify benchmark (12 runs on a synthetic photo) against `expect`, then sends
   `benchmark` and `recipeStatus` (`applied` / `failed` / `skipped`, and `revoked` when its key or the
   recipe itself is no longer trusted). An applied recipe version is not re-applied on
-  reconnect. When the hub was not reached, answered 5xx or does not have a package yet, the download was cut, or too little RAM was free for the model, the
-  node tries again after 1, 5, 30, 120 and then every 360 minutes, as long as the hub still lists the recipe; without a connection to the hub it does not try, and no try counts. Any other
+  reconnect. When the hub was not reached, answered 5xx or does not have a package yet, the download was cut, or
+  too little RAM was free for the model, the node tries again after 1, 5, 30, 120 and then every 360 minutes, as long
+  as the hub still lists the recipe; without a connection to the hub it does not try, and no try counts. Any other
   failure (a signature, a digest, the benchmark) is not repeated until the recipe, the trusted publisher keys, the
   pairing or the node's version changes.
 

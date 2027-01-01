@@ -258,8 +258,8 @@ func (n *Node) connection() (since time.Time, up bool) {
 	return st.Since, st.State == hub.StateConnected
 }
 
-// startRecipe applies the waiting recipe when it is due, the node serves and does not stop, and the hub is there and has sent its lists
-// on this connection (they start with the trust updates and the revocations), as in the app.
+// startRecipe applies the waiting recipe when it is due, the node serves and does not stop, and the hub is there and
+// has sent its lists on this connection (they start with the trust updates and the revocations), as in the app.
 func (n *Node) startRecipe() {
 	on, up := n.connection()
 	n.mu.Lock()

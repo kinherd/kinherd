@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -196,5 +197,41 @@ func TestSecondWebSocketPerNodeKey(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("%d live connections for one key", n)
+	}
+}
+
+// A key without limits of its own is refused by its account's: the answer and the event name the account.
+func TestAccountLimitIsReportedForTheAccount(t *testing.T) {
+	e, u, key := capsAccount(t, 0)
+	limits := func(rate, day int) {
+		t.Helper()
+		body := fmt.Sprintf(`{"maxKeys":5,"maxNodes":5,"ratePerMin":%d,"dailyQuota":%d}`, rate, day)
+		if r := e.do("PUT", ownerPath(u, "/limits"), adminKey, []byte(body)); r.status != 200 {
+			t.Fatalf("limits: %d %s", r.status, r.body)
+		}
+	}
+	img := jpegBytes(t)
+	three := func() {
+		t.Helper()
+		for i := range 3 {
+			if r := e.do("POST", "/v1/models/own-model/run", key, img); r.status != 200 {
+				t.Fatalf("run %d: %d %s", i, r.status, r.body)
+			}
+		}
+	}
+	limits(0, 3)
+	three()
+	r := e.do("POST", "/v1/models/own-model/run", key, img)
+	if r.status != http.StatusTooManyRequests || errCode(t, r) != "quota_exceeded" || !strings.Contains(string(r.body), "the account's daily quota of 3") {
+		t.Errorf("over the day's quota: %d %s", r.status, r.body)
+	}
+	if evs := quotaEvents(t, e, "dailyQuota"); len(evs) != 1 || evs[0]["scope"] != "account" || evs[0]["id"] != float64(u.Owner) || evs[0]["limit"] != float64(3) {
+		t.Errorf("quota.reached %v, want one for account %d", evs, u.Owner)
+	}
+	limits(3, 0)
+	three()
+	r = e.do("POST", "/v1/models/own-model/run", key, img)
+	if r.status != http.StatusTooManyRequests || errCode(t, r) != "rate_limited" || !strings.Contains(string(r.body), "the account's rate limit of 3") {
+		t.Errorf("over the rate limit: %d %s", r.status, r.body)
 	}
 }

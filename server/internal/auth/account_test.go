@@ -118,3 +118,20 @@ func TestReservedUsesHoldTheAccount(t *testing.T) {
 	now = now.Add(30 * time.Second)
 	left("tickets expired", 4)
 }
+
+// A key without a rate of its own hears when the account's window has room again, not a fixed minute.
+func TestAccountRateSaysWhenToComeBack(t *testing.T) {
+	st, a := setup(t)
+	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+	a.SetClock(func() time.Time { return now })
+	p := newPrincipal(t, st, a, store.NewKey{Name: "alice.a", Owner: account(t, st, store.Limits{RatePerMin: 2})})
+	for range 2 {
+		if d := a.Admit(p); d != nil {
+			t.Fatalf("refused: %+v", d)
+		}
+		now = now.Add(10 * time.Second)
+	}
+	if d := a.Admit(p); d == nil || d.Scope != ScopeAccount || d.RetryAfter != 40 {
+		t.Fatalf("third request in the minute: %+v", d)
+	}
+}

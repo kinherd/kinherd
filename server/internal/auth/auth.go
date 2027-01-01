@@ -26,8 +26,8 @@ type Principal struct {
 	Name       string
 	Kind       string // admin, operator, client or node
 	Scopes     []string
-	RatePerMin int // 0 = unlimited (admin)
-	DailyQuota int // 0 = unlimited
+	RatePerMin int // the key's own; 0 = none (admin, or only the account's below holds)
+	DailyQuota int // the key's own; 0 = none
 	// Marketplace.
 	Owner    int64          // owning account (store.HomeOwner for the admin key)
 	Routing  string         // client keys: cheapest | fastest | balanced
@@ -301,7 +301,8 @@ func (a *Authenticator) Admit(p *Principal) *Denial {
 			midnight := now.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
 			return &Denial{apierr.QuotaExceeded, "the account's daily quota of " + itoa(p.AccountDailyQuota) + " requests is used up; resets at 00:00 UTC", int(midnight.Sub(now).Seconds()) + 1, ScopeAccount, CapDailyQuota}
 		}
-		return &Denial{apierr.RateLimited, "the account's rate limit of " + itoa(p.AccountRatePerMin) + " requests/min is exceeded", 60, ScopeAccount, ""}
+		return &Denial{apierr.RateLimited, "the account's rate limit of " + itoa(p.AccountRatePerMin) + " requests/min is exceeded",
+			seconds(a.freesInLocked(p.accountBucket(), now)), ScopeAccount, ""}
 	}
 	if d := a.monthlyBytesDenialLocked(p, now); d != nil { // caps.go
 		return d
@@ -505,29 +506,46 @@ func (a *Authenticator) RetryAfter(p *Principal) time.Duration {
 	now := a.now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	var best time.Duration
-	pick := func(d time.Duration) {
-		if d > 0 && (best == 0 || d < best) {
-			best = d
-		}
-	}
 	buckets := []string{p.Name, p.accountBucket()}
 	if p.Team != nil {
 		buckets = append(buckets, teamBucket(p.Team.ID))
 	}
+	var best time.Duration
 	for _, b := range buckets {
-		for _, t := range a.rate[b] {
-			if d := time.Minute - now.Sub(t); d > 0 {
-				pick(d)
-				break // the window is in time order: the first live entry leaves first
-			}
-		}
-		for _, al := range a.outstanding[b] {
-			pick(al.exp.Sub(now))
+		best = sooner(best, a.freesInLocked(b, now))
+	}
+	return best
+}
+
+// freesInLocked is how long until the oldest request in b's rate window leaves it or the earliest ticket that holds uses
+// of b expires, whichever comes first (0: neither).
+func (a *Authenticator) freesInLocked(b string, now time.Time) time.Duration {
+	best := a.ticketEndsInLocked(b, now)
+	for _, t := range a.rate[b] {
+		if d := time.Minute - now.Sub(t); d > 0 {
+			return sooner(best, d) // the window is in time order: the first live entry leaves first
 		}
 	}
 	return best
 }
+
+func (a *Authenticator) ticketEndsInLocked(b string, now time.Time) (best time.Duration) {
+	for _, al := range a.outstanding[b] {
+		best = sooner(best, al.exp.Sub(now))
+	}
+	return best
+}
+
+// sooner is the shorter of two waits; one that is not positive is none.
+func sooner(a, b time.Duration) time.Duration {
+	if b <= 0 || a > 0 && a < b {
+		return a
+	}
+	return b
+}
+
+// seconds is a Retry-After: d in whole seconds, rounded up, at least 1.
+func seconds(d time.Duration) int { return max(int((d+time.Second-1)/time.Second), 1) }
 
 // UseReported turns one reserved use of ticket jti into a counted request (Consume).
 func (a *Authenticator) UseReported(p *Principal, jti string) {

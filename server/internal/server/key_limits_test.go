@@ -74,7 +74,14 @@ func TestKeysFollowTheAccountsLimits(t *testing.T) {
 			if p == nil {
 				t.Fatalf("%s: key %s refused", step, name)
 			}
-			if got := (lim{p.RatePerMin, p.DailyQuota}); got != want[name] {
+			got := lim{p.RatePerMin, p.DailyQuota}
+			if got.rate == 0 { // none of its own: the account's
+				got.rate = p.AccountRatePerMin
+			}
+			if got.day == 0 {
+				got.day = p.AccountDailyQuota
+			}
+			if got != want[name] {
 				t.Errorf("%s: key %-5s has %d/min %d/day, want %d/min %d/day", step, name, got.rate, got.day, want[name].rate, want[name].day)
 			}
 		}

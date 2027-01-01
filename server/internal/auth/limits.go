@@ -41,15 +41,9 @@ func (a *Authenticator) principal(k store.Key) *Principal {
 		if ok {
 			p.AccountRatePerMin, p.AccountDailyQuota = al.RatePerMin, al.DailyQuota
 			p.AccountMonthlyBytes, p.AccountMaxInFlight = al.MonthlyBytes, al.MaxInFlight
-			if p.RatePerMin == 0 { // no value of its own: the account's, always the present one
-				p.RatePerMin = al.RatePerMin
-			}
-			if p.DailyQuota == 0 {
-				p.DailyQuota = al.DailyQuota
-			}
 		}
 	}
-	if p.RatePerMin == 0 {
+	if p.RatePerMin == 0 && p.AccountRatePerMin == 0 { // a key without a value of its own is under its account's alone
 		p.RatePerMin = a.defaultRate
 	}
 	if l.Team != 0 {

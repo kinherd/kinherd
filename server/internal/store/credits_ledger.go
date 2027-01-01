@@ -4,6 +4,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -464,6 +465,67 @@ func (s *Store) CanEarn(seller, buyer, nodeKey int64, amount credits.Micro, pol 
 		return false, credits.ReleaseEarnCap, nil
 	}
 	return true, "", nil
+}
+
+// SellerNode is a seller's node in MayEarn.
+type SellerNode struct{ Seller, NodeKey int64 }
+
+const (
+	sellersEarned = `SELECT seller, SUM(earned), SUM(CASE WHEN buyer=? THEN earned ELSE 0 END) FROM credit_earn_daily
+		WHERE day=? AND seller IN (SELECT value FROM json_each(?)) GROUP BY seller`
+	// node key 0: every node of the owner
+	sellersFrozen = `SELECT owner_id, CASE WHEN ref LIKE 'canary:%' THEN 0 ELSE node_key END FROM credit_freezes
+		WHERE lifted_at IS NULL AND owner_id IN (SELECT value FROM json_each(?))`
+)
+
+// MayEarn is CanEarn for many nodes, with two queries however many there are; the answers are in the order of at. It
+// only chooses what is offered: Reserve checks the node again in its transaction.
+func (s *Store) MayEarn(buyer int64, at []SellerNode, amount credits.Micro, pol credits.EarnPolicy, now time.Time) ([]bool, error) {
+	ids := make([]int64, len(at))
+	for i, n := range at {
+		ids[i] = n.Seller
+	}
+	sellers, _ := json.Marshal(ids)
+	type sums struct{ total, pair credits.Micro }
+	earned, frozen := map[int64]sums{}, map[SellerNode]bool{}
+	rows, err := s.db.Query(sellersEarned, buyer, Day(now), string(sellers))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var seller, total, pair int64
+		if err := rows.Scan(&seller, &total, &pair); err != nil {
+			return nil, err
+		}
+		earned[seller] = sums{credits.Micro(total), credits.Micro(pair)}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	fr, err := s.db.Query(sellersFrozen, string(sellers))
+	if err != nil {
+		return nil, err
+	}
+	defer fr.Close()
+	for fr.Next() {
+		var n SellerNode
+		if err := fr.Scan(&n.Seller, &n.NodeKey); err != nil {
+			return nil, err
+		}
+		frozen[n] = true
+	}
+	if err := fr.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]bool, len(at))
+	pairCap := pol.PairCap()
+	for i, n := range at {
+		e := earned[n.Seller]
+		out[i] = !frozen[n] && !frozen[SellerNode{n.Seller, 0}] &&
+			(pol.MaxPerDay <= 0 || e.total+amount <= pol.MaxPerDay) && (pairCap <= 0 || e.pair+amount <= pairCap)
+	}
+	return out, nil
 }
 
 // Frozen reports whether the owner's earnings, or the node's, are under a freeze.

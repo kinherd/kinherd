@@ -25,11 +25,11 @@ func (s *Server) budgetLeft(p *auth.Principal) (left credits.Micro, limited bool
 	if p == nil || p.Kind == auth.KindAdmin || p.KeyID == 0 {
 		return 0, false, binding, nil
 	}
-	ks, ts, err := s.st.KeyBudget(p.KeyID, p.Name, time.Now())
+	ks, ts, err := s.st.KeyCaps(p.KeyID, p.Name, time.Now())
 	if err != nil {
 		return 0, false, binding, err
 	}
-	for _, st := range []*store.BudgetState{&ks, ts} {
+	for _, st := range []*store.BudgetState{ks, ts} {
 		if st == nil || st.Remaining == nil {
 			continue
 		}

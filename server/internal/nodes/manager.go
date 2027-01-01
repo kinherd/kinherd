@@ -316,7 +316,11 @@ var ErrRevoked = errors.New("node key revoked")
 // connection wins, so a node that reconnects after a network change is never locked out by its half-dead socket.
 func (m *Manager) attach(n *Node, models []protocol.Model) (old *Node, also []*Node, err error) {
 	var seenAt time.Time
+	full := false
 	defer func() { // after the unlock below
+		if full {
+			slog.Warn("node refused: the hub is at its cap of connected nodes (nodes.maxNodes, AIGW_NODES_MAX)", "node", n.Name, "maxNodes", m.cfg.MaxNodes)
+		}
 		if !seenAt.IsZero() {
 			m.seen(n.KeyID, seenAt)
 		}
@@ -340,6 +344,7 @@ func (m *Manager) attach(n *Node, models []protocol.Model) (old *Node, also []*N
 		for _, o := range also { // refused: the other sessions keep their place
 			m.nodes[o.Name] = o
 		}
+		full = true
 		return nil, nil, fmt.Errorf("too many nodes (%d)", m.cfg.MaxNodes)
 	}
 	n.models = models
@@ -721,12 +726,34 @@ func candidateOf(n *Node, mo protocol.Model, rank int) Candidate {
 func (m *Manager) Candidates(id string) []Candidate {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var out []Candidate
-	for i, n := range m.candidatesLocked(id) {
+	ns := m.candidatesLocked(id)
+	out := make([]Candidate, 0, len(ns))
+	for i, n := range ns {
 		mo, _ := hasModel(n, id)
 		out = append(out, candidateOf(n, mo, i))
 	}
 	return out
+}
+
+// RemoteIP is the address the named node connected from ("" when it is not connected).
+func (m *Manager) RemoteIP(name string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if n := m.nodes[name]; n != nil {
+		return n.RemoteIP
+	}
+	return ""
+}
+
+// NodeOfKid is the connected node that proved job key kid, its own or one for a buyer ("" when none did). Whether the
+// key is still valid, and for whom, HoldsJobKey and HoldsBuyerJobKey say.
+func (m *Manager) NodeOfKid(kid string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if o := m.kidIdx[kid]; m.liveLocked(o) {
+		return o.n.Name
+	}
+	return ""
 }
 
 // Selector restricts and orders the candidates of one run (the marketplace's buyer view): it returns the

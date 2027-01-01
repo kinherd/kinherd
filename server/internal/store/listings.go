@@ -4,6 +4,7 @@ package store
 
 import (
 	"errors"
+	"sync"
 	"time"
 
 	"kinherd.dev/hub/server/internal/credits"
@@ -75,9 +76,35 @@ func (s *Store) listings(where string, args ...any) ([]Listing, error) {
 	return out, rows.Err()
 }
 
-// ListingsForModel returns every listing of model id.
+// listingCache holds every listing by model: routing needs them for each request and they seldom change. Whoever writes
+// the table calls drop after the commit (UpsertListing and DeleteAccount; one process has the database open).
+type listingCache struct {
+	mu      sync.Mutex // also held while the table is read, so a slow read cannot bring back what drop removed
+	byModel map[string][]Listing
+}
+
+func (c *listingCache) drop() {
+	c.mu.Lock()
+	c.byModel = nil
+	c.mu.Unlock()
+}
+
+// ListingsForModel returns every listing of model id, from memory. The slice is shared: callers do not change it.
 func (s *Store) ListingsForModel(model string) ([]Listing, error) {
-	return s.listings(`model=?`, model)
+	c := &s.listCache
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.byModel == nil {
+		all, err := s.AllListings()
+		if err != nil {
+			return nil, err
+		}
+		c.byModel = map[string][]Listing{}
+		for _, l := range all {
+			c.byModel[l.Model] = append(c.byModel[l.Model], l)
+		}
+	}
+	return c.byModel[model], nil
 }
 
 // ListingsForOwner returns an owner's listings.
@@ -109,6 +136,7 @@ func (s *Store) UpsertListing(l Listing) (Listing, error) {
 		ON CONFLICT(node,model) DO UPDATE SET owner_id=excluded.owner_id, price=excluded.price, price_per_sec=excluded.price_per_sec,
 		enabled=excluded.enabled, visibility=excluded.visibility, updated_at=excluded.updated_at`,
 		l.Owner, l.Node, l.Model, int64(l.Price), int64(l.PerSecond), en, l.Visibility, time.Now().UnixMilli())
+	s.listCache.drop()
 	if err != nil {
 		return l, err
 	}

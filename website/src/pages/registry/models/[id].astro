@@ -30,7 +30,7 @@ const specs: [string, string][] = [
       {specs.map(([k, v]) => <><dt class="text-muted">{k}</dt><dd>{v}</dd></>)}
     </dl>
   </PageHeader>
-  <section aria-labelledby="model-results" class="container-page py-10">
+  <section aria-labelledby="model-results" class="container-page py-12 sm:py-14">
     <h2 id="model-results" class="text-2xl font-semibold tracking-tight">{rows.length === 0 ? 'No results yet' : `${rows.length} results`}</h2>
     {rows.length > 0 && <div class="mt-6"><ResultList rows={rows} show="device" /></div>}
     <p class="mt-6 text-sm text-muted"><a class="link" href={`/registry/?model=${encodeURIComponent(model.id)}`}>Show in the table of all results</a></p>

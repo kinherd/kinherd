@@ -16,7 +16,7 @@ const install = `curl -fsSL ${site.repoUrl}/releases/latest/download/install.sh 
     lead="Today you build the node program and the Android app yourself. A one-line install follows with the first signed release."
   />
 
-  <section class="container-page py-10" aria-labelledby="start-title">
+  <section class="container-page py-12 sm:py-14" aria-labelledby="start-title">
     <div class="prose-page">
       <h2 id="start-title" class="!mt-0">You have no hub yet</h2>
       <p>
@@ -41,23 +41,25 @@ const install = `curl -fsSL ${site.repoUrl}/releases/latest/download/install.sh 
     </div>
   </section>
 
-  <section class="container-page border-t border-line py-10" aria-labelledby="releases-title">
-    <div class="prose-page">
-      <h2 id="releases-title" class="!mt-0">Releases on GitHub</h2>
-      <p>
-        The <a href={`${site.repoUrl}/releases`}>releases</a> hold the Linux node, the <code>kinherd</code> admin command for Linux and
-        macOS, the installer and <code>SHA256SUMS</code>. They are not signed yet. The installer checks the signature and stops without
-        one, so this line works from the first signed release on:
-      </p>
-    </div>
-    <CodeBlock class="mb-4 max-w-2xl" lang="sh" code={install} title="Terminal, on Linux" />
-    <div class="prose-page">
-      <p>
-        Put the id of your own <a href="/docs/getting-started/image-models/#1-make-a-publisher-key">publisher key</a> in place of <code>YOUR_KEY_ID</code>: it says whose models the node may install. Without a key of your own, use <code>--publisher 9f0a19140a5e6b4f</code>. The second key is the project's release key; its fingerprint is on the <a href="/security/release-keys/">release keys page</a>.
-      </p>
-      <p>
-        If you run a hub, you can sign a release with your own key and let the hub hand it out: <a href="/docs/getting-started/nodes/#from-your-own-hub">From your own hub</a>.
-      </p>
+  <section class="border-t border-line py-12 sm:py-14" aria-labelledby="releases-title">
+    <div class="container-page">
+      <div class="prose-page">
+        <h2 id="releases-title" class="!mt-0">Releases on GitHub</h2>
+        <p>
+          The <a href={`${site.repoUrl}/releases`}>releases</a> hold the Linux node, the <code>kinherd</code> admin command for Linux and
+          macOS, the installer and <code>SHA256SUMS</code>. They are not signed yet. The installer checks the signature and stops without
+          one, so this line works from the first signed release on:
+        </p>
+      </div>
+      <CodeBlock class="mb-4 max-w-2xl" lang="sh" code={install} title="Terminal, on Linux" />
+      <div class="prose-page">
+        <p>
+          Put the id of your own <a href="/docs/getting-started/image-models/#1-make-a-publisher-key">publisher key</a> in place of <code>YOUR_KEY_ID</code>: it says whose models the node may install. Without a key of your own, use <code>--publisher 9f0a19140a5e6b4f</code>. The second key is the project's release key; its fingerprint is on the <a href="/security/release-keys/">release keys page</a>.
+        </p>
+        <p>
+          If you run a hub, you can sign a release with your own key and let the hub hand it out: <a href="/docs/getting-started/nodes/#from-your-own-hub">From your own hub</a>.
+        </p>
+      </div>
     </div>
   </section>
 </BaseLayout>

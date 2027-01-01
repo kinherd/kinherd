@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import PageHeader from '../../components/PageHeader.astro';
+import Section from '../../components/Section.astro';
 import StatusBadge from '../../components/StatusBadge.astro';
 import { repoDoc } from '../../lib/facts';
 import { snapshot, snapshotDate } from '../../lib/snapshot';
@@ -34,7 +35,7 @@ const best = (m: string, d: string): Row | undefined =>
     </p>
   </PageHeader>
 
-  <section aria-labelledby="results-title" class="container-page py-14">
+  <section aria-labelledby="results-title" class="container-page py-12 sm:py-14">
     <h2 id="results-title" class="text-2xl font-semibold tracking-tight">All results</h2>
     <p class="mt-2 max-w-3xl text-sm text-muted">
       Latency is the runner time on the accelerator (p50; no queueing or model load) unless the note says otherwise.
@@ -45,7 +46,7 @@ const best = (m: string, d: string): Row | undefined =>
     </div>
   </section>
 
-  <section aria-labelledby="matrix-title" class="container-page pb-6">
+  <section aria-labelledby="matrix-title" class="container-page pb-12 sm:pb-14">
     <h2 id="matrix-title" class="text-2xl font-semibold tracking-tight">Model × device matrix</h2>
     <p class="mt-2 text-sm text-muted">Best result per pair.</p>
     <div class="table-wrap mt-6 rounded-md border border-line max-sm:px-4">
@@ -87,9 +88,8 @@ const best = (m: string, d: string): Row | undefined =>
     </div>
   </section>
 
-  <section id="contribute" aria-labelledby="contribute-title" class="container-page mt-8 scroll-mt-6 border-t border-line py-10">
-    <h2 id="contribute-title" class="text-2xl font-semibold tracking-tight">Where the results come from</h2>
-    <div class="mt-3 max-w-2xl space-y-4">
+  <Section id="contribute" title="Where the results come from" class="border-t border-line">
+    <div class="max-w-2xl space-y-4">
       <p>
         The project measured them by hand. They are in the source as{' '}
         <a href={repoDoc('server/seed/registry.json')} class="link">server/seed/registry.json</a>, and every new hub starts with them.
@@ -109,5 +109,5 @@ const best = (m: string, d: string): Row | undefined =>
       <a href="/docs/concepts/registry/" class="link">How the registry works</a>
       <a href="/docs/reference/node-protocol/#node--hub-benchmark" class="link">The message a device sends</a>
     </p>
-  </section>
+  </Section>
 </BaseLayout>

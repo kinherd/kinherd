@@ -24,35 +24,37 @@ const samples = [
     title="Live demo: how the hub routes a request"
     lead="Pick a photo and see which node the hub would send it to: a phone GPU, a TV NPU or a Mac, using the latencies measured in the registry. Then let your own browser join as a node and classify the photo itself."
   />
-  <section class="container-page py-10" aria-label="Interactive demo">
+  <section class="container-page py-12 sm:py-14" aria-label="Interactive demo">
     <Sandbox client:visible registry={snapshot} samples={samples} skipModel={SKIP_MODEL} />
   </section>
-  <section class="container-page border-t border-line py-10" aria-labelledby="demo-how">
-    <div class="prose-page">
-      <h2 id="demo-how" class="!mt-0">What is simulated</h2>
-      <p>
-        The Pixel, TV and Mac nodes are simulated in this page. Their latencies are the measured numbers from the registry
-        (for example EfficientNet-Lite4 at 22 ms on the TV’s NPU). The routing rule is the hub’s: loaded first, then the
-        lowest measured latency, then the least busy; a model that fails on a device is never routed there.
-      </p>
-      <h2>What is real</h2>
-      <p>
-        “Join as a node” runs {model.name} with ONNX Runtime Web (WebAssembly) in this tab, on your CPU. The latency it shows
-        is your own device’s. Both the runtime and the model are served from this site; the model’s SHA-256 is checked before
-        it runs, as the gateway does.
-      </p>
-      <h2>What stays private</h2>
-      <p>
-        Everything. Your photo is read from a local file into a canvas and is never sent over the network, not to us and not
-        to a hub. This page sets no cookies and loads no third-party scripts.
-      </p>
-      <p class="text-sm text-muted">
-        Model: <a href="https://github.com/onnx/models/tree/main/validated/vision/classification/mobilenet"
-          >MobileNetV2 from the ONNX Model Zoo</a
-        >, {model.license}, {model.top1}. Sample photos: CC0, from Wikimedia Commons (<a href="/samples/ATTRIBUTION.txt"
-          >attribution</a
-        >).
-      </p>
+  <section class="border-t border-line py-12 sm:py-14" aria-labelledby="demo-how">
+    <div class="container-page">
+      <div class="prose-page">
+        <h2 id="demo-how" class="!mt-0">What is simulated</h2>
+        <p>
+          The Pixel, TV and Mac nodes are simulated in this page. Their latencies are the measured numbers from the registry
+          (for example EfficientNet-Lite4 at 22 ms on the TV’s NPU). The routing rule is the hub’s: loaded first, then the
+          lowest measured latency, then the least busy; a model that fails on a device is never routed there.
+        </p>
+        <h2>What is real</h2>
+        <p>
+          “Join as a node” runs {model.name} with ONNX Runtime Web (WebAssembly) in this tab, on your CPU. The latency it shows
+          is your own device’s. Both the runtime and the model are served from this site; the model’s SHA-256 is checked before
+          it runs, as the gateway does.
+        </p>
+        <h2>What stays private</h2>
+        <p>
+          Everything. Your photo is read from a local file into a canvas and is never sent over the network, not to us and not
+          to a hub. This page sets no cookies and loads no third-party scripts.
+        </p>
+        <p class="text-sm text-muted">
+          Model: <a href="https://github.com/onnx/models/tree/main/validated/vision/classification/mobilenet"
+            >MobileNetV2 from the ONNX Model Zoo</a
+          >, {model.license}, {model.top1}. Sample photos: CC0, from Wikimedia Commons (<a href="/samples/ATTRIBUTION.txt"
+            >attribution</a
+          >).
+        </p>
+      </div>
     </div>
   </section>
 </BaseLayout>

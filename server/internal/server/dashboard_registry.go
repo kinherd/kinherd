@@ -3,6 +3,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -27,16 +28,15 @@ import (
 // account events log (registry-trust / registry-untrust).
 
 // moderationData adds the outlier flags, the excluded nodes and the moderation log to the registry page.
-func (d *dashboard) moderationData(data map[string]any) {
-	all, _ := d.s.st.Results(store.Filter{Latest: true, PerNode: true, Moderation: true, Limit: 100000})
-	data["Outliers"] = benchreg.Outliers(all)
-	data["Excluded"], _ = d.s.st.ExcludedNodes()
-	data["ModLog"], _ = d.s.st.ModerationLog(50)
-	data["K"] = d.s.registryK()
-	data["RegOwners"], _ = d.s.st.RegistryOwners()
-	if reg, err := d.s.publicRegistry(); err == nil {
-		data["PublicCells"], data["Withheld"] = len(reg.Cells), reg.Withheld
-	}
+func (d *dashboard) moderationData(data map[string]any) error {
+	all, err := d.s.st.Results(store.Filter{Latest: true, PerNode: true, Moderation: true, Limit: 100000})
+	excluded, err2 := d.s.st.ExcludedNodes()
+	log, err3 := d.s.st.ModerationLog(50)
+	owners, err4 := d.s.st.RegistryOwners()
+	reg, err5 := d.s.publicRegistry()
+	data["Outliers"], data["Excluded"], data["ModLog"], data["RegOwners"] = benchreg.Outliers(all), excluded, log, owners
+	data["K"], data["PublicCells"], data["Withheld"] = d.s.registryK(), len(reg.Cells), reg.Withheld
+	return errors.Join(err, err2, err3, err4, err5)
 }
 
 func (d *dashboard) moderate(w http.ResponseWriter, r *http.Request, rest string) {

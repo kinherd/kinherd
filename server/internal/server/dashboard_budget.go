@@ -22,7 +22,7 @@ type keyBudgetView struct {
 }
 
 // keyBudgets computes the Keys page's budget column (client keys only; node keys never spend).
-func (d *dashboard) keyBudgets(keys []store.Key) map[int64]*keyBudgetView {
+func (d *dashboard) keyBudgets(keys []store.Key) (map[int64]*keyBudgetView, error) {
 	out := map[int64]*keyBudgetView{}
 	now := time.Now()
 	for _, k := range keys {
@@ -33,7 +33,7 @@ func (d *dashboard) keyBudgets(keys []store.Key) map[int64]*keyBudgetView {
 		}
 		ks, ts, err := d.s.st.KeyBudget(k.ID, k.Name, now)
 		if err != nil {
-			continue
+			return nil, err
 		}
 		v.Spent = ks.Spent.String()
 		if ks.MaxBudget != nil {
@@ -55,5 +55,5 @@ func (d *dashboard) keyBudgets(keys []store.Key) map[int64]*keyBudgetView {
 			}
 		}
 	}
-	return out
+	return out, nil
 }

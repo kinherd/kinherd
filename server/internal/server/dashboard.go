@@ -340,6 +340,15 @@ func (d *dashboard) render(w http.ResponseWriter, page string, data map[string]a
 	}
 }
 
+// unreadable answers a page whose data the database did not give: 503 and a page that says so, never an empty list,
+// which reads as "there is nothing".
+func (d *dashboard) unreadable(w http.ResponseWriter, data map[string]any, err error) {
+	slog.Error("dashboard: data not read", "err", err)
+	data["Title"] = "Not available right now"
+	w.WriteHeader(http.StatusServiceUnavailable)
+	d.render(w, "problem", data)
+}
+
 func (d *dashboard) route(w http.ResponseWriter, r *http.Request, sess *session) {
 	data := map[string]any{"CSRF": sess.csrf}
 	path := strings.TrimSuffix(r.URL.Path, "/")
@@ -398,7 +407,11 @@ func (d *dashboard) route(w http.ResponseWriter, r *http.Request, sess *session)
 	case strings.HasPrefix(path, "/admin/registry/") && r.Method == http.MethodPost:
 		d.moderate(w, r, strings.TrimPrefix(path, "/admin/registry/"))
 	case path == "/admin/waitlist" && get:
-		list, _ := d.s.st.Waitlist(1000)
+		list, err := d.s.st.Waitlist(1000)
+		if err != nil {
+			d.unreadable(w, data, err)
+			return
+		}
 		data["Title"], data["Waitlist"] = "Waitlist", list
 		d.render(w, "waitlist", data)
 	case path == "/admin/waitlist.csv" && get:
@@ -512,7 +525,11 @@ func (d *dashboard) models(w http.ResponseWriter, data map[string]any) {
 	for _, n := range snap {
 		lat[n.Name] = n.LatencyMS
 	}
-	results, _ := d.s.st.Results(store.Filter{Latest: true, Limit: 5000})
+	results, err := d.s.st.Results(store.Filter{Latest: true, Limit: 5000})
+	if err != nil {
+		d.unreadable(w, data, err)
+		return
+	}
 	counts := map[string][3]int{}
 	for _, res := range results {
 		c := counts[res.Model]
@@ -578,9 +595,18 @@ func (d *dashboard) keys(w http.ResponseWriter, r *http.Request, data map[string
 			data["OpenAIURL"] = d.publicBase(r) + "/openai/v1"
 		}
 	}
-	keys, _ := d.s.st.ListKeys(r.URL.Query().Get("all") == "1")
-	data["Title"], data["Keys"], data["ShowAll"] = "Keys", keys, r.URL.Query().Get("all") == "1"
-	data["Budgets"] = d.keyBudgets(keys) // dashboard_budget.go
+	keys, err := d.s.st.ListKeys(r.URL.Query().Get("all") == "1")
+	var budgets map[int64]*keyBudgetView
+	if err == nil {
+		budgets, err = d.keyBudgets(keys) // dashboard_budget.go
+	}
+	if err != nil && data["Secret"] == nil { // a new key's secret is shown only here, whatever else fails
+		d.unreadable(w, data, err)
+		return
+	} else if err != nil {
+		data["Error"] = "The list of keys could not be read just now."
+	}
+	data["Title"], data["Keys"], data["ShowAll"], data["Budgets"] = "Keys", keys, r.URL.Query().Get("all") == "1", budgets
 	d.render(w, "keys", data)
 }
 
@@ -628,7 +654,11 @@ func (d *dashboard) audit(w http.ResponseWriter, r *http.Request, data map[strin
 		page = 1
 	}
 	key, model := trunc(q.Get("key"), 64), trunc(q.Get("model"), 64)
-	entries, total, _ := d.s.st.AuditPage(auditPageSize, (page-1)*auditPageSize, key, model)
+	entries, total, err := d.s.st.AuditPage(auditPageSize, (page-1)*auditPageSize, key, model)
+	if err != nil {
+		d.unreadable(w, data, err)
+		return
+	}
 	pages := (total + auditPageSize - 1) / auditPageSize
 	filter := url.Values{}
 	if key != "" {
@@ -656,9 +686,16 @@ func (d *dashboard) registry(w http.ResponseWriter, r *http.Request, data map[st
 	q := r.URL.Query()
 	f := store.Filter{Model: trunc(q.Get("model"), 64), Device: trunc(q.Get("device"), 64), Status: q.Get("status"), Backend: trunc(q.Get("backend"), 64),
 		Latest: q.Get("all") != "1", PerNode: true, Moderation: true, Limit: 2000}
+	if _, ok := store.NormStatus(f.Status); !ok {
+		f.Status = ""
+	}
 	results, err := d.s.st.Results(f)
+	if err == nil {
+		err = d.moderationData(data)
+	}
 	if err != nil {
-		data["Error"] = err.Error()
+		d.unreadable(w, data, err)
+		return
 	}
 	// Matrix: model × device, best status over backends (works > tweaks > fails).
 	rank := map[string]int{"works": 3, "tweaks": 2, "fails": 1}
@@ -707,7 +744,6 @@ func (d *dashboard) registry(w http.ResponseWriter, r *http.Request, data map[st
 	}
 	data["Title"], data["Results"], data["F"], data["All"] = "Compatibility registry", results, f, q.Get("all") == "1"
 	data["Devices"], data["Matrix"] = devices, matrix
-	d.moderationData(data)
 	d.render(w, "registry", data)
 }
 

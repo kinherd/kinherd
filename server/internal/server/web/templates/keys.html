@@ -36,6 +36,6 @@
     {{else}}<td></td><td></td>{{end}}<td class="nowrap">{{date .CreatedAt}}</td><td>{{dateptr .LastUsedAt}}</td>
     <td>{{if .RevokedAt}}<span class="badge fails">revoked</span>{{else}}
       <form method="post" action="/admin/keys/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="danger small">Revoke</button></form>{{end}}</td></tr>
-  {{else}}<tr><td colspan="11" class="muted">No keys yet.</td></tr>{{end}}</tbody>
+  {{else}}<tr><td colspan="11" class="muted">{{if $.Error}}–{{else}}No keys yet.{{end}}</td></tr>{{end}}</tbody>
 </table></div>
 {{end}}

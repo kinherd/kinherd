@@ -13,7 +13,6 @@
   <label class="check"><input type="checkbox" name="all" value="1" {{if .All}}checked{{end}}> history</label>
   <button type="submit">Filter</button>
 </form>
-{{with .Error}}<p class="error">{{.}}</p>{{end}}
 <p class="muted small">Public registry (<a href="/public/registry">/public/registry</a>): {{.PublicCells}} device class × model × backend combinations public, {{.Withheld}} withheld (fewer than {{.K}} owners). Hidden results and excluded nodes are never aggregated or public.</p>
 {{if .Matrix}}
 <section class="card">

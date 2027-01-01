@@ -352,7 +352,7 @@ func TestAdminDashboardDeletesAccount(t *testing.T) {
 	if st, _, _ := admin.post("/admin/accounts/"+itoa64(alice.ID)+"/delete", url.Values{"confirm": {"alice"}}); st != http.StatusForbidden {
 		t.Fatalf("delete without csrf: %d", st)
 	}
-	if st, body, _ := admin.post("/admin/accounts/"+itoa64(alice.ID)+"/delete", url.Values{"csrf": {tok}, "confirm": {"bob"}}); st != 200 ||
+	if st, body, _ := admin.post("/admin/accounts/"+itoa64(alice.ID)+"/delete", url.Values{"csrf": {tok}, "confirm": {"bob"}}); st != 400 ||
 		!strings.Contains(body, "type the account") {
 		t.Fatalf("wrong confirm: %d", st)
 	}

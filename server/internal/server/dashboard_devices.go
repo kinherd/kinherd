@@ -41,7 +41,11 @@ func (d *dashboard) addDevice(w http.ResponseWriter, r *http.Request, data map[s
 			data["Code"] = pc.Code[:4] + "-" + pc.Code[4:]
 		}
 	}
-	ps, _ := d.s.st.Pairings()
+	ps, err := d.s.st.Pairings()
+	if err != nil && data["Pairing"] == nil { // a new code is shown only here
+		d.unreadable(w, data, err)
+		return
+	}
 	type row struct {
 		store.Pairing
 		Live bool
@@ -148,14 +152,22 @@ func (d *dashboard) recipesPage(w http.ResponseWriter, r *http.Request, data map
 
 // recipePage shows one recipe: its signed document, versions and node reports.
 func (d *dashboard) recipePage(w http.ResponseWriter, id string, data map[string]any) {
-	rows, _ := d.s.st.RecipeVersions(id)
+	rows, err := d.s.st.RecipeVersions(id)
+	if err != nil {
+		d.unreadable(w, data, err)
+		return
+	}
 	if len(rows) == 0 {
 		http.Error(w, "no such recipe", http.StatusNotFound)
 		return
 	}
 	var pretty bytes.Buffer
 	_ = json.Indent(&pretty, []byte(rows[0].Doc), "", "  ")
-	st, _ := d.s.st.RecipeStatuses(id, 200)
+	st, err := d.s.st.RecipeStatuses(id, 200)
+	if err != nil {
+		d.unreadable(w, data, err)
+		return
+	}
 	data["Title"], data["Recipe"], data["Versions"], data["Doc"], data["Status"] = rows[0].Title, rows[0], rows, pretty.String(), st
 	for _, sum := range d.s.recipeSummaries() {
 		if sum.ID == id {
@@ -204,7 +216,13 @@ type approvalRow struct {
 // nodesPage lists nodes and, first, the paired nodes waiting for approval.
 func (d *dashboard) nodesPage(w http.ResponseWriter, data map[string]any) {
 	snap := d.s.nodes.Snapshot()
-	list, _ := d.s.st.PendingApprovals()
+	list, err := d.s.st.PendingApprovals()
+	keys, err2 := d.s.st.ListKeys(false)
+	all, err3 := d.s.st.RecipeStatuses("", 1000)
+	if err = errors.Join(err, err2, err3); err != nil {
+		d.unreadable(w, data, err)
+		return
+	}
 	var rows []approvalRow
 	for _, a := range list {
 		row := approvalRow{Approval: a}
@@ -222,22 +240,20 @@ func (d *dashboard) nodesPage(w http.ResponseWriter, data map[string]any) {
 	// The latest report per recipe for each node, so a recipe the node refused shows next to the node.
 	byNode := map[string][]store.RecipeStatus{}
 	seen := map[string]bool{}
-	if all, err := d.s.st.RecipeStatuses("", 1000); err == nil {
-		for _, st := range all { // newest first
-			if k := st.Node + "\x00" + st.Recipe; !seen[k] {
-				seen[k] = true
-				byNode[st.Node] = append(byNode[st.Node], st)
-			}
+	for _, st := range all { // newest first
+		if k := st.Node + "\x00" + st.Recipe; !seen[k] {
+			seen[k] = true
+			byNode[st.Node] = append(byNode[st.Node], st)
 		}
 	}
 	data["Title"], data["Nodes"], data["Approvals"], data["NodeRecipes"] = "Nodes", snap, rows, byNode
-	data["Offline"] = d.offlineNodeKeys(snap, list)
+	data["Offline"] = offlineNodeKeys(keys, snap, list)
 	d.render(w, "nodes", data)
 }
 
 // offlineNodeKeys are the active node keys with no connected node and no pending approval: a device that was
 // reset or paired again (it came back under a new name) still has its old key, which only Keys showed.
-func (d *dashboard) offlineNodeKeys(snap []nodes.Info, pending []store.Approval) []store.Key {
+func offlineNodeKeys(ks []store.Key, snap []nodes.Info, pending []store.Approval) []store.Key {
 	live := map[int64]bool{}
 	for _, n := range snap {
 		live[n.KeyID] = true
@@ -245,7 +261,6 @@ func (d *dashboard) offlineNodeKeys(snap []nodes.Info, pending []store.Approval)
 	for _, a := range pending {
 		live[a.KeyID] = true
 	}
-	ks, _ := d.s.st.ListKeys(false)
 	var out []store.Key
 	for _, k := range ks {
 		if k.Kind == store.KindNode && !live[k.ID] {

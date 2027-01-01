@@ -88,9 +88,17 @@ func (d *dashboard) accounts(w http.ResponseWriter, r *http.Request, path string
 		http.NotFound(w, r)
 		return
 	}
-	users, _, _ := st.AccountsPage(maxAccountsPage, 0)
-	invites, _ := st.Invites()
-	events, _ := st.AccountEvents(0, 100)
+	users, _, err := st.AccountsPage(maxAccountsPage, 0)
+	invites, err2 := st.Invites()
+	events, err3 := st.AccountEvents(0, 100)
+	if err = errors.Join(err, err2, err3); err != nil && data["InviteLink"] == nil { // a new link is shown only here
+		d.unreadable(w, data, err)
+		return
+	} else if err != nil {
+		data["Error"] = "The lists on this page could not be read just now."
+	} else if data["Error"] != nil {
+		w.WriteHeader(http.StatusBadRequest)
+	}
 	data["Title"], data["Users"], data["Invites"], data["Events"] = "Accounts", users, invites, events
 	data["Policy"], data["MaxAccounts"] = s.accountPolicy()
 	data["Available"], data["Reason"] = s.acct.available(), s.acct.rpErr

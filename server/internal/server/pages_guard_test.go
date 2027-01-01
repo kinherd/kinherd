@@ -125,6 +125,15 @@ func TestPageRouteTable(t *testing.T) {
 				got = append(got, method+" "+path+": "+line)
 			}
 			last = line
+			if method == "GET" || method == "HEAD" {
+				continue
+			}
+			if foreign != "403" {
+				t.Errorf("%s %s from another site: %s, want 403", method, path, foreign)
+			}
+			if bare != "403" && !strings.HasPrefix(bare, "303 /account/signin") && path != "/admin/login" { // which shows its form again
+				t.Errorf("%s %s without the token: %s, want a refusal", method, path, bare)
+			}
 		}
 	}
 	old := strings.Split(strings.TrimSpace(string(want)), "\n")

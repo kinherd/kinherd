@@ -57,9 +57,9 @@ the operator can change any account's limits later.
   restart or redeploy does not sign people out and a database leak does not hand out sessions.
 - Cookie `aigw_account`: `Secure; HttpOnly; SameSite=Strict; Path=/account`. 12 h idle timeout, 30 days absolute.
   The token rotates on sign-in and on every privilege change (adding a passkey, using a recovery code).
-- CSRF: every state-changing request is a POST carrying the session's CSRF token (a separate 256-bit value, compared
-  in constant time) and must pass the same-origin check the admin dashboard uses (Origin/Referer must be the hub).
-  WebAuthn ceremonies are JSON POSTs with the token in a header. A form whose token no longer matches (a tab left
+- CSRF: every request with a method other than GET and HEAD must carry the session's CSRF token (a separate 256-bit
+  value, compared in constant time) and pass the same-origin check (Origin/Referer must be the hub); `/admin` has the
+  same rule. WebAuthn ceremonies are JSON POSTs with the token in a header. A form whose token no longer matches (a tab left
   open across a sign-out or a new sign-in) is refused with a page that links back to where it came from, or, with
   no session at all, with the sign-in page; API calls get a JSON error.
 - Return path: a signed-out visit to an account page (for example a device's `/account/devices?code=…` link) goes to

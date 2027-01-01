@@ -5,7 +5,6 @@ package server
 import (
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"embed"
 	"encoding/csv"
 	"encoding/hex"
@@ -54,7 +53,7 @@ type session struct {
 
 // dashboard is the server-rendered /admin UI. Login with the admin key creates a random session id (memory only)
 // in a Secure, HttpOnly, SameSite=Strict cookie scoped to /admin; every form carries the session's CSRF token, and
-// POSTs with a foreign Origin are refused.
+// changes with a foreign Origin are refused (changes.go).
 type dashboard struct {
 	s     *Server
 	pages map[string]*template.Template
@@ -174,7 +173,7 @@ func (d *dashboard) handler() http.Handler {
 			return
 		}
 		h.Set("Cache-Control", "no-store")
-		if r.Method == http.MethodPost && !d.sameOrigin(r) {
+		if changes(r) && !sentFrom(r, false, r.Host, urlHost(d.s.cfg.PublicBase)) {
 			http.Error(w, "cross-origin form post refused", http.StatusForbidden)
 			return
 		}
@@ -188,7 +187,7 @@ func (d *dashboard) handler() http.Handler {
 			return
 		}
 		info(r).principal = &auth.Principal{Name: "admin", Kind: auth.KindAdmin}
-		if r.Method == http.MethodPost {
+		if changes(r) {
 			if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "multipart/form-data" {
 				// Uploads are streamed, never buffered: the csrf field must be the form's first part.
 				mr, err := r.MultipartReader()
@@ -199,40 +198,18 @@ func (d *dashboard) handler() http.Handler {
 						tok, _ = io.ReadAll(io.LimitReader(part, 128))
 					}
 				}
-				if err != nil || subtle.ConstantTimeCompare(tok, []byte(sess.csrf)) != 1 {
+				if err != nil || !tokenOK(string(tok), sess.csrf) {
 					http.Error(w, "invalid or missing CSRF token; reload the page", http.StatusForbidden)
 					return
 				}
 				r = r.WithContext(context.WithValue(r.Context(), multipartKey{}, mr))
-			} else if err := r.ParseForm(); err != nil || subtle.ConstantTimeCompare([]byte(r.PostFormValue("csrf")), []byte(sess.csrf)) != 1 {
+			} else if err := r.ParseForm(); err != nil || !tokenOK(sentToken(r), sess.csrf) {
 				http.Error(w, "invalid or missing CSRF token; reload the page", http.StatusForbidden)
 				return
 			}
 		}
 		d.route(w, r, sess)
 	})
-}
-
-// sameOrigin refuses POSTs whose Origin (or Referer) names another host.
-func (d *dashboard) sameOrigin(r *http.Request) bool {
-	o := r.Header.Get("Origin")
-	if o == "" || o == "null" {
-		o = r.Header.Get("Referer")
-	}
-	if o == "" {
-		return true // SameSite=Strict and the CSRF token still apply
-	}
-	u, err := url.Parse(o)
-	if err != nil {
-		return false
-	}
-	if strings.EqualFold(u.Host, r.Host) {
-		return true
-	}
-	if pb, err := url.Parse(d.s.cfg.PublicBase); err == nil && pb.Host != "" && strings.EqualFold(u.Host, pb.Host) {
-		return true
-	}
-	return false
 }
 
 func (d *dashboard) cookie(name, value string, maxAge int) *http.Cookie {

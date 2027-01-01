@@ -691,7 +691,7 @@ model of an owner with its price, the suggested price, range and explanation, vi
 
 Login uses the admin key. It creates a random session (memory only, so a restart signs you out) in a cookie
 `aigw_session` with `Secure; HttpOnly; SameSite=Strict; Path=/admin`. Every form carries the session's CSRF token,
-and POSTs whose `Origin`/`Referer` names another host are refused. After 10 failed logins in 15 minutes an IP is
+and every request but GET and HEAD without it, or whose `Origin`/`Referer` names another host, is refused. After 10 failed logins in 15 minutes an IP is
 locked out. A strict CSP is sent (`default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'`),
 with `no-store`.
 

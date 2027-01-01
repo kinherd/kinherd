@@ -26,7 +26,7 @@ import (
 )
 
 // Self-service accounts at /account (docs/ACCOUNTS.md): passkey registration (by the operator's policy) and
-// sign-in, recovery codes, persistent hashed sessions, CSRF on every POST, per-IP rate limits and an events log.
+// sign-in, recovery codes, persistent hashed sessions, CSRF on every change, per-IP rate limits and an events log.
 // Everything an account page reads or writes is scoped to the session's owner.
 
 const (
@@ -239,7 +239,7 @@ func (a *accounts) handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if r.Method == http.MethodPost && !a.originOK(r) {
+		if changes(r) && !a.originOK(r) {
 			http.Error(w, "cross-origin request refused", http.StatusForbidden)
 			return
 		}
@@ -251,31 +251,13 @@ func (a *accounts) handler() http.Handler {
 	})
 }
 
-// originOK: POSTs must carry an Origin (or Referer) naming this hub; JSON ceremonies always need Origin.
+// originOK: a change must come from a page of this hub (changes.go); the API always needs the Origin.
 func (a *accounts) originOK(r *http.Request) bool {
-	o := r.Header.Get("Origin")
-	if o == "" || o == "null" {
-		if strings.HasPrefix(r.URL.Path, "/account/api/") {
-			return false
-		}
-		o = r.Header.Get("Referer")
-	}
-	if o == "" {
-		return true // forms: SameSite=Strict cookies and the CSRF token still apply
-	}
-	u, err := url.Parse(o)
-	if err != nil {
-		return false
-	}
-	if pb, err := url.Parse(a.s.cfg.PublicBase); err == nil && strings.EqualFold(u.Host, pb.Host) {
-		return true
-	}
+	hosts := []string{urlHost(a.s.cfg.PublicBase)}
 	for _, e := range a.s.cfg.Accounts.ExtraOrigins {
-		if eu, err := url.Parse(e); err == nil && strings.EqualFold(u.Host, eu.Host) {
-			return true
-		}
+		hosts = append(hosts, urlHost(e))
 	}
-	return false
+	return sentFrom(r, strings.HasPrefix(r.URL.Path, "/account/api/"), hosts...)
 }
 
 // onPublicHost: passkeys are bound to publicBase's host; on the LAN listener (an IP) the page points there instead.
@@ -389,13 +371,9 @@ func tokenOK(got, want string) bool {
 	return want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
-// csrfOK checks a POST: the session's token when signed in, else the pre-sign-in double-submit cookie. JSON
-// requests send it in X-CSRF-Token, forms in the csrf field.
+// csrfOK checks a change: the session's token when signed in, else the pre-sign-in double-submit cookie.
 func (a *accounts) csrfOK(r *http.Request, sess *store.AccountSession) bool {
-	got := r.Header.Get("X-CSRF-Token")
-	if got == "" {
-		got = r.PostFormValue("csrf")
-	}
+	got := sentToken(r)
 	if sess != nil {
 		return tokenOK(got, sess.CSRF)
 	}
@@ -421,7 +399,7 @@ func (a *accounts) route(w http.ResponseWriter, r *http.Request) {
 	ip := ipBucket(info(r).ip)
 	sess, u, token, signedIn := a.current(r)
 	get, post := r.Method == http.MethodGet, r.Method == http.MethodPost
-	if post {
+	if changes(r) {
 		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 			r.Body = http.MaxBytesReader(w, r.Body, maxCeremonyBody)
 			if err := r.ParseForm(); err != nil {

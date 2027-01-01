@@ -222,13 +222,14 @@ final class NodePairing {
     /**
      * Local reset ("Reset pairing" or a pairing-reset file): forgets token, pin and hub link, keeps the owner's
      * automatic-recipes choice; {@code forgetPublishers} also drops the trusted publisher keys. A broken gateway.conf
-     * is moved aside, and the person is told on the screen and in the log. Does not reload.
+     * is moved aside, and the person is told on the screen and in the log. Does not reload. Returns the old pairing for
+     * {@link #unpair}, null when there was none.
      */
-    static void reset(Context ctx, String why) { reset(ctx, why, false); }
+    static HubUnpair reset(Context ctx, String why) { return reset(ctx, why, false); }
 
-    static void reset(Context ctx, String why, boolean forgetPublishers) {
+    static HubUnpair reset(Context ctx, String why, boolean forgetPublishers) {
         Context app = ctx.getApplicationContext();
-        CoreHolder.vault(app).clear();
+        HubUnpair old = HubUnpair.forget(CoreHolder.vault(app), new File(app.getFilesDir(), GatewayCore.LAN_FILE));
         PublisherOffers.store(app).clear(); // offered publisher keys belong to the old pairing
         GatewayActions.pairingReset(); // the next hub is asked for its publisher keys afresh
         String moved = null;
@@ -242,6 +243,23 @@ final class NodePairing {
         say(app, "pairing reset (" + why + (forgetPublishers ? "; trusted publisher keys forgotten" : "") + ")" + (moved == null ? "" : ". " + moved));
         if (moved != null) GatewayActions.notice(moved);
         PairingProgress.publish(PairingProgress.IDLE);
+        return old;
+    }
+
+    /**
+     * After a {@link #reset}: has the hub remove the key of the old pairing. Returns what is left to do for the person,
+     * null when nothing is; the log has it too, for a device without a screen. Blocking; call off the main thread.
+     */
+    static String unpair(Context app, HubUnpair old) {
+        if (old == null) return null;
+        HubUnpair.Answer a = old.ask(HubUnpair.TIMEOUT_MS);
+        if (a.result == HubUnpair.Result.REMOVED) {
+            CoreHolder.log(app).line("pairing reset: the hub removed this device's old key");
+            return null;
+        }
+        String left = app.getString(a.result == HubUnpair.Result.REFUSED ? R.string.unpair_refused : R.string.unpair_unconfirmed);
+        CoreHolder.log(app).line("pairing reset: " + left + (a.why == null ? "" : " (" + a.why + ")"));
+        return left;
     }
 
     /** Records a failed or declined pairing in the status line, the log and pairing-status.json. */
@@ -282,7 +300,7 @@ final class NodePairing {
                 return;
             case RESET_THEN_PAIR:
                 ProvisioningFiles.takeReset(dir);
-                reset(app, "pairing-reset file with a new pairing request");
+                unpair(app, reset(app, "pairing-reset file with a new pairing request")); // first, so the hub can give the name again
                 break;
             default:
                 break;

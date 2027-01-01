@@ -456,6 +456,26 @@ func TestSessionLooksTheKeyUpAgain(t *testing.T) {
 	waitFor(t, "the node", func() bool { return m.Has("stub-embed") })
 }
 
+// The same for a registration: the node of a key disabled or revoked meanwhile does not stay, and a disabled one may
+// register again later.
+func TestRegisterLooksTheKeyUpAgain(t *testing.T) {
+	m := NewManager(Config{HubName: "hub", Offline: 90 * time.Second})
+	state := KeyActive
+	reg := Registration{URL: "https://127.0.0.1:9443", CertSha256: strings.Repeat("a", 64), CallbackToken: strings.Repeat("c", 40),
+		Models: []protocol.Model{{ID: "yolo", Version: "2", Task: "image-classification", State: "loaded"}}, KeyState: func(int64) KeyState { return state }}
+	for _, c := range []struct {
+		state KeyState
+		ok    bool
+	}{{KeyDisabled, false}, {KeyActive, true}, {KeyRevoked, false}, {KeyActive, false}} {
+		m.DisconnectKey(7) // what switching the account off does to the nodes attached before
+		state = c.state
+		_, e := m.Register("tv", 7, "127.0.0.1", reg)
+		if (e == nil) != c.ok || e != nil && e.Code != apierr.Forbidden || m.Has("yolo") != c.ok {
+			t.Errorf("state %d: %v, online %v", c.state, e, m.Has("yolo"))
+		}
+	}
+}
+
 // A key disconnected between a session's hello and its place among the nodes keeps that session out: it is being closed,
 // which takes seconds when the node does not answer. The next session of the key gets in.
 func TestDisconnectBeforeTheNodeIsAttached(t *testing.T) {

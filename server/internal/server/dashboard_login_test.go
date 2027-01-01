@@ -3,6 +3,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
@@ -103,6 +104,26 @@ func TestDashboardGuessingStaysLimited(t *testing.T) {
 	}
 }
 
+// The addresses of one IPv6 network (/64) share the ten wrong keys.
+func TestDashboardGuessingFromAnIPv6Network(t *testing.T) {
+	e := newEnv(t, nil)
+	try := func(key, ip string) int {
+		b := newBrowser(e)
+		st, _, _ := b.post("/admin/login", url.Values{"csrf": {b.loginPage()}, "key": {key}}, "X-Forwarded-For", ip)
+		return st
+	}
+	for i := range 10 {
+		if st := try("wrong-key", fmt.Sprintf("2001:db8:0:1:%x::1", i)); st != 401 {
+			t.Fatalf("wrong key %d: %d, want 401", i+1, st)
+		}
+	}
+	for ip, want := range map[string]int{"2001:db8:0:1:ffff::1": 429, "2001:db8:0:2::1": 303, "203.0.113.7": 303} {
+		if st := try(adminKey, ip); st != want {
+			t.Errorf("the right key from %s: %d, want %d", ip, st, want)
+		}
+	}
+}
+
 func cookieOf(h http.Header, name string) *http.Cookie {
 	for _, line := range h.Values("Set-Cookie") {
 		if c, err := http.ParseSetCookie(line); err == nil && c.Name == name {
@@ -144,8 +165,24 @@ func TestPruneOldDeletesEndedSessions(t *testing.T) {
 	}
 	for _, c := range []struct{ days, left int }{{30, 1}, {31, 0}} {
 		e.srv.pruneOld(time.Now().AddDate(0, 0, c.days))
-		if s, err := e.st.Sessions(u.ID); err != nil || len(s) != c.left {
-			t.Errorf("after %d days: %d sessions, %v, want %d", c.days, len(s), err, c.left)
+		var n int
+		if err := e.st.DB().QueryRow(`SELECT COUNT(*) FROM account_sessions`).Scan(&n); err != nil || n != c.left {
+			t.Errorf("after %d days: %d sessions, %v, want %d", c.days, n, err, c.left)
+		}
+	}
+}
+
+// The record of a pairing code goes 30 days after its end, as docs/PAIRING.md says.
+func TestOldPairingIsGone(t *testing.T) {
+	e := newEnv(t, nil)
+	p, _, err := e.st.CreatePairing(e.cfg.KeyPepper, "tv", 15*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ days, status int }{{30, 200}, {31, 404}} {
+		e.srv.pruneOld(time.Now().AddDate(0, 0, c.days))
+		if r := e.do("GET", "/v1/admin/pairings/"+itoa64(p.ID), adminKey, nil); r.status != c.status {
+			t.Errorf("after %d days: %d %s, want %d", c.days, r.status, r.body, c.status)
 		}
 	}
 }

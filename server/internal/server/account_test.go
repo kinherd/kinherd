@@ -441,6 +441,53 @@ func TestAccountRecoveryCodeAndPasskeys(t *testing.T) {
 	}
 }
 
+// The security page lists the browsers that are signed in, not those whose session ended and waits for the clean-up; one
+// that ends while the page is open changes nothing for "Sign out all other browsers".
+func TestSecurityPageListsLiveSessions(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	phone := newAuthenticator()
+	b := e.acctBrowser()
+	b.register(phone, "frank", "")
+	us, _ := e.st.Users()
+	add := func(ua string) {
+		t.Helper()
+		if _, _, err := e.st.CreateSession(us[0].ID, "", ua, accountAbsolute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	end := func(column string, ago time.Duration, ua string) {
+		t.Helper()
+		if _, err := e.st.DB().Exec(`UPDATE account_sessions SET `+column+`=? WHERE user_agent=?`, time.Now().Add(-ago).UnixMilli(), ua); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, ua := range []string{"idle", "almost idle", "expired"} {
+		add(ua)
+	}
+	end("last_seen", accountIdle+time.Minute, "idle")
+	end("last_seen", accountIdle-time.Minute, "almost idle")
+	end("expires_at", time.Minute, "expired")
+	listed := func() int {
+		t.Helper()
+		res, page := b.get("/account/security")
+		if res.StatusCode != 200 || !strings.Contains(page, "this one") {
+			t.Fatalf("security page: %d", res.StatusCode)
+		}
+		return strings.Count(page, "Last seen ")
+	}
+	if n := listed(); n != 2 {
+		t.Errorf("%d browsers listed, want 2", n)
+	}
+	tok := b.csrf("/account/security")
+	end("last_seen", accountIdle+time.Minute, "almost idle")
+	if res, _ := b.form("/account/sessions/signout-others", tok, url.Values{}); res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/account/security" {
+		t.Errorf("sign out the others: %d %s", res.StatusCode, res.Header.Get("Location"))
+	}
+	if n := listed(); n != 1 {
+		t.Errorf("%d browsers listed afterwards, want 1", n)
+	}
+}
+
 func TestAccountRecoveryRateLimit(t *testing.T) {
 	e := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
 	b := e.acctBrowser()

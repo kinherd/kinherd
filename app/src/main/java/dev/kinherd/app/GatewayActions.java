@@ -284,9 +284,10 @@ public final class GatewayActions {
             case CONFIRM_RESET: {
                 PairingPayload then = (PairingPayload) p.handle;
                 if (accepted) IO.execute(() -> {
-                    NodePairing.reset(app, "pairing-reset file, confirmed on screen");
+                    HubUnpair old = NodePairing.reset(app, "pairing-reset file, confirmed on screen");
                     if (then != null) confirmPairing(then, NodePairing.Source.FILE);
                     else CoreHolder.reload(app);
+                    unpair(app, old);
                 });
                 else IO.execute(() -> NodePairing.failed(app, "pairing-reset file declined on screen"));
                 break;
@@ -484,10 +485,16 @@ public final class GatewayActions {
         Context app = ctx.getApplicationContext();
         if (preview) { post(done); return; }
         IO.execute(() -> {
-            NodePairing.reset(app, "in the app", forgetKeys);
+            HubUnpair old = NodePairing.reset(app, "in the app", forgetKeys);
             CoreHolder.reload(app);
             post(done);
+            unpair(app, old);
         });
+    }
+
+    /** Has the hub remove the key of a pairing that was reset here; the person hears of it only when something is left to do. */
+    private static void unpair(Context app, HubUnpair old) {
+        HUB.ask(() -> NodePairing.unpair(app, old), (left, failed) -> { if (left != null) notice(left); });
     }
 
     // ---- serving and settings ----

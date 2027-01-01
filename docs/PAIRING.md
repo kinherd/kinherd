@@ -148,6 +148,10 @@ kinherd device add -adb 192.0.2.2:5555 -apk dist/app-{flavor}-release.apk   # or
    device used the code, so reject that node on *Nodes*. It never approves by node name.
 6. Waits for the node to come online.
 
+**How long the hub keeps codes.** 30 days after a pairing code or a device request has expired, used or not, the hub
+deletes its record (at the start and every 6 hours), and `GET /v1/admin/pairings/{id}` then answers 404. The device, its
+key and its approval stay.
+
 ## 2. Device authorization (no screen, no camera)
 
 ```
@@ -245,8 +249,13 @@ A node that resets its pairing (the app's *Reset pairing*, a node reset) should 
 `POST /v1/nodes/unpair` with its node key (also on the LAN listener, also while pending). The hub revokes that key,
 exactly as *Remove* on the dashboard or on the account's Devices page does: its sessions close, and on an account
 the device no longer counts against the device limit. The answer is `200 {"ok":true,"name":"<node>"}`; a key can
-only remove itself (any other kind of key gets 403), and a revoked key gets 401. A node that cannot reach the hub
-resets locally anyway; the hub then keeps the old device until someone removes it.
+only remove itself (any other kind of key gets 403), and a key that is revoked, or whose account is disabled, gets 401.
+A node that cannot reach the hub resets locally anyway; the hub then keeps the old device until someone removes it.
+
+In the app, *Reset pairing* and a pairing-reset file forget the token and the hub's pin first, then ask the pinned hub to
+remove the old key: at the address of the hub link, then at the LAN addresses it last gave, up to 10 seconds each. When the
+hub does not confirm it, the app says that the device may still be listed there and has to be removed by hand; a device
+without a screen writes that to its log.
 
 On a computer, `kinherd-node reset` (or `unpair`, the same command) forgets the token and the hub's pin, keeps the models
 and has the hub remove the old key. `kinherd-node pair --again` has the hub remove the old key too, but only once the new

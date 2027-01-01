@@ -87,6 +87,11 @@ Authorization: Bearer <client key>
   on listings the key may not use (another owner's private node) is 404 `model_not_found` (indistinguishable, as
   on `/v1/models/{id}`); every visible listing above `maxPrice` → 402 `max_price_exceeded`; none affordable →
   402 `insufficient_credits`.
+- On a hub with accounts the account's rate limit and daily quota hold for all its client keys together
+  ([ACCOUNTS.md](ACCOUNTS.md#limits)), for direct requests too: `uses` is lowered to what the account has left as well, the
+  uses that the tickets of one key hold are taken off what the account's other keys may do, and each reported use counts
+  for the account. A team's rate limit works the same way. The account's `monthlyBytes` and `maxInFlight` count only
+  requests through the hub.
 
 ```json
 {"model": {"id": "clip-l14-336", "version": "1"}, "reusable": true,
@@ -120,7 +125,7 @@ client can choose how long to skip direct:
 | `directUnavailable` | Meaning | Suggested client skip |
 |---|---|---|
 | `no_node_near` | no eligible node advertising `direct` is on this client's site / subnet (other network, the node's advertisement withdrawn, or the route request came from another public address than the node's hub connection) | back off over consecutive misses (the Android client: 5 s, 15 s, then 60 s; a direct answer resets it), because one answer can fall into the few seconds a node's listener restarts; re-route at once on a network change |
-| `quota_reserved` | a near node exists, but the key's rate-limit / daily-quota headroom is taken by requests and by uses reserved for tickets not yet reported | `directRetryAfter` seconds (when the oldest request leaves the rate window or the earliest reserved ticket expires; ≤ 90 s), else a few seconds |
+| `quota_reserved` | a near node exists, but the rate-limit / daily-quota headroom of the key, its team or its account is taken by requests and by uses reserved for tickets not yet reported | `directRetryAfter` seconds (when the oldest request leaves the rate window or the earliest reserved ticket expires; ≤ 90 s), else a few seconds |
 | `insufficient_credits` | older hubs only (before direct tickets became own-devices only): a near priced node exists, but the available balance (credits not held) cannot cover one use of any ticket | `directRetryAfter` seconds (when the buyer's earliest direct hold releases its unused rest, ≤ ~3 min), else until a top-up |
 | `disabled` | `direct.enabled` is off (or the hub has no ticket key) | long (minutes) |
 
@@ -325,7 +330,7 @@ whatever is left before closing):
   a node may safely resend a batch after a reconnect. A pending node's reports are ignored.
 - **Quotas:** the route call is one request (its audit entry has `source: "ticket"`; per-day usage adds one
   request, one *route* and the number of tickets issued). Each recorded use turns one reserved use into a counted
-  request in the key's rate window and daily quota (and adds to `requests` in the usage table, so it survives a
+  request in the rate window and daily quota of the key and its account (and adds to `requests` in the usage table, so it survives a
   restart; reservations themselves live in memory and are dropped by a restart). The usage page shows relay requests (requests − routes − direct),
   tickets and direct uses apart.
 - **Credits** (priced tickets; this hub issues none, but it still settles the ones an older hub
@@ -381,7 +386,7 @@ The same receipt for seq 2, another `jti`, another body hash or another key is r
 | Threat | Mitigation |
 |---|---|
 | Someone without a key gets tickets | `/v1/route` needs an authenticated, enabled client key with scope for the model; revoked keys stop at once. |
-| A key exceeds its limits through direct calls | the uses of a route call's tickets together never exceed the key's rate-limit and daily-quota headroom, and they are reserved atomically at issue (counted like requests until reported or expired), so concurrent route calls cannot mint more uses than the limits allow; every reported use is counted. Tickets are short-lived and bound to one node and one model. |
+| A key exceeds its limits through direct calls | the uses of a route call's tickets together never exceed the rate-limit and daily-quota headroom of the key, its team and its account, and they are reserved atomically at issue (counted like requests until reported or expired), so concurrent route calls cannot mint more uses than the limits allow; every reported use is counted. Tickets are short-lived and bound to one node and one model. |
 | A ticket is stolen (logs, shoulder-surfing a proxy) | it is good for **up to `uses`** requests (default 100) on **one** node for **one** model within ~60 s (+30 s skew), only from a network that can reach that node, and only while its legitimate holder has not used them up; a priced ticket is useless without its receipt key (the ticket only carries the public half), since the node refuses unreceipted calls. Lower `direct.ticketUses` to shrink this window. |
 | Replay of a captured ticket | the node counts uses per `jti` until it expires and refuses use `uses + 1`. |
 | A LAN attacker impersonates the node (ARP/DNS spoofing, rogue Wi-Fi) | the client pins `certSha256` from the hub (over the authenticated hub connection), so a different server's TLS handshake fails; the attacker could at most drop traffic, and the client falls back to the relay. |

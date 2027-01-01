@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -584,64 +585,128 @@ type chatEstimate struct {
 func newChatEstimate(o *jsonobj.Object, floor int) *chatEstimate {
 	e := &chatEstimate{floor: int64(max(floor, 0))}
 	var msgs []struct {
-		Content   json.RawMessage `json:"content"`
-		ToolCalls json.RawMessage `json:"tool_calls"`
+		Content json.RawMessage `json:"content"`
+		callText
 	}
 	o.Get("messages", &msgs)
-	var chars, images int64
-	if t := o.Raw("tools"); string(t) != "null" {
-		chars += int64(len(t)) // tool definitions are part of the prompt
+	var chars, inline int64
+	for _, k := range []string{"tools", "functions", "response_format"} { // part of the prompt
+		if t := o.Raw(k); string(t) != "null" {
+			chars += int64(len(t))
+		}
 	}
 	for _, m := range msgs {
-		var text string
-		chars += 4 + toolCallChars(m.ToolCalls) // role and framing
-		if json.Unmarshal(m.Content, &text) == nil {
-			chars += int64(len(text))
+		chars += 4 + m.chars(true) // role and framing
+		var parts []json.RawMessage
+		if json.Unmarshal(m.Content, &parts) != nil {
+			chars += textLen(m.Content)
 			continue
 		}
-		var parts []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		}
-		_ = json.Unmarshal(m.Content, &parts)
 		for _, pt := range parts {
-			if pt.Type == "image_url" {
-				images++
-			} else {
-				chars += int64(len(pt.Text))
-			}
+			c, n := partSize(pt)
+			chars, inline = chars+c, inline+n
 		}
 	}
-	e.prompt = (chars+3)/4 + images*256
+	e.prompt = (chars+3)/4 + inline*256
 	return e
 }
 
-// toolCallChars counts the names and arguments of tool calls (an assistant message's or a stream delta's).
-func toolCallChars(raw json.RawMessage) int64 {
+// partSize is the characters of a content part and its pieces of inline data, which count like an image: base64 says
+// little about tokens (a second of sound is some 40,000 characters and about ten tokens).
+func partSize(raw json.RawMessage) (chars, inline int64) {
+	var pt struct {
+		Type string          `json:"type"`
+		Text json.RawMessage `json:"text"`
+	}
+	_ = json.Unmarshal(raw, &pt)
+	switch pt.Type {
+	case "text":
+		return textLen(pt.Text), 0
+	case "image_url":
+		return 0, 1
+	}
+	chars = int64(len(raw))
+	var walk func(key string, v any)
+	walk = func(key string, v any) {
+		switch v := v.(type) {
+		case string:
+			if key == "data" || key == "file_data" || strings.HasPrefix(v, "data:") {
+				chars, inline = chars-int64(len(v)), inline+1
+			}
+		case []any:
+			for _, x := range v {
+				walk("", x)
+			}
+		case map[string]any:
+			for k, x := range v {
+				walk(k, x)
+			}
+		}
+	}
+	var v any
+	_ = json.Unmarshal(raw, &v)
+	walk("", v)
+	return max(chars, 0), inline
+}
+
+// textLen is the length of a JSON string, 0 for anything else.
+func textLen(raw json.RawMessage) int64 {
+	var t string
+	_ = json.Unmarshal(raw, &t)
+	return int64(len(t))
+}
+
+type calledFunction struct {
+	Name      json.RawMessage `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+// callText is the tool calls of a message or a stream delta; function_call is their older form.
+type callText struct {
+	ToolCalls    json.RawMessage `json:"tool_calls"`
+	FunctionCall json.RawMessage `json:"function_call"`
+}
+
+// chars counts the arguments and, in a prompt, the names.
+func (c callText) chars(names bool) int64 {
 	var calls []struct {
-		Function struct {
-			Name      string `json:"name"`
-			Arguments string `json:"arguments"`
-		} `json:"function"`
+		Function calledFunction `json:"function"`
 	}
-	if len(raw) == 0 || json.Unmarshal(raw, &calls) != nil {
-		return 0
+	_ = json.Unmarshal(c.ToolCalls, &calls)
+	var f calledFunction
+	_ = json.Unmarshal(c.FunctionCall, &f)
+	n := textLen(f.Arguments)
+	if names {
+		n += textLen(f.Name)
 	}
-	var n int64
-	for _, c := range calls {
-		n += int64(len(c.Function.Name) + len(c.Function.Arguments))
+	for _, t := range calls {
+		n += textLen(t.Function.Arguments)
+		if names {
+			n += textLen(t.Function.Name)
+		}
 	}
 	return n
 }
 
-// delivered adds the content of one chunk sent to the client.
+// answerText is the text of a stream delta or of an answer's message. Providers name the reasoning either way, and some
+// send the same text under both names.
+type answerText struct {
+	Content          json.RawMessage `json:"content"`
+	ReasoningContent json.RawMessage `json:"reasoning_content"`
+	Reasoning        json.RawMessage `json:"reasoning"`
+	Refusal          json.RawMessage `json:"refusal"`
+	callText
+}
+
+func (a answerText) chars() int64 {
+	return textLen(a.Content) + max(textLen(a.ReasoningContent), textLen(a.Reasoning)) + textLen(a.Refusal) + a.callText.chars(false)
+}
+
+// delivered adds the text of one chunk sent to the client.
 func (e *chatEstimate) delivered(chunk []byte) {
 	var c struct {
 		Choices []struct {
-			Delta struct {
-				Content   string          `json:"content"`
-				ToolCalls json.RawMessage `json:"tool_calls"`
-			} `json:"delta"`
+			Delta answerText `json:"delta"`
 		} `json:"choices"`
 	}
 	if json.Unmarshal(chunk, &c) != nil {
@@ -649,7 +714,7 @@ func (e *chatEstimate) delivered(chunk []byte) {
 	}
 	e.mu.Lock()
 	for _, ch := range c.Choices {
-		e.chars += int64(len(ch.Delta.Content)) + toolCallChars(ch.Delta.ToolCalls)
+		e.chars += ch.Delta.chars()
 	}
 	e.mu.Unlock()
 }
@@ -662,14 +727,11 @@ func (e *chatEstimate) usage(obj *jsonobj.Object) *protocol.Usage {
 	e.mu.Unlock()
 	if chars == 0 && obj != nil {
 		var choices []struct {
-			Message struct {
-				Content   string          `json:"content"`
-				ToolCalls json.RawMessage `json:"tool_calls"`
-			} `json:"message"`
+			Message answerText `json:"message"`
 		}
 		obj.Get("choices", &choices)
 		for _, ch := range choices {
-			chars += int64(len(ch.Message.Content)) + toolCallChars(ch.Message.ToolCalls)
+			chars += ch.Message.chars()
 		}
 	}
 	u := &protocol.Usage{InputTokens: e.prompt, OutputTokens: (chars + 3) / 4}

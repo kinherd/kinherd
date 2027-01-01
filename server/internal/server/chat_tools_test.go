@@ -173,11 +173,11 @@ func TestChatEstimateCountsTools(t *testing.T) {
 	if wt.prompt < p.prompt+int64(len(toolWeather))/4 || f.prompt < 100 {
 		t.Fatalf("prompt estimates: plain %d, tools %d, tool_calls %d", p.prompt, wt.prompt, f.prompt)
 	}
-	p.delivered([]byte(`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"get_weather","arguments":"` + strings.Repeat("y", 389) + `"}}]}}]}`))
+	p.delivered([]byte(`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"get_weather","arguments":"` + strings.Repeat("y", 400) + `"}}]}}]}`))
 	if u := p.usage(nil); u.OutputTokens != 100 {
 		t.Fatalf("streamed tool call estimate: %+v", u)
 	}
-	one, _ := jsonobj.Parse([]byte(`{"choices":[{"message":{"content":null,"tool_calls":[{"function":{"name":"abcd","arguments":"` + strings.Repeat("z", 396) + `"}}]}}]}`))
+	one, _ := jsonobj.Parse([]byte(`{"choices":[{"message":{"content":null,"tool_calls":[{"function":{"name":"abcd","arguments":"` + strings.Repeat("z", 400) + `"}}]}}]}`))
 	if u := newChatEstimate(plain, 0).usage(one); u.OutputTokens != 100 {
 		t.Fatalf("one-piece tool call estimate: %+v", u)
 	}

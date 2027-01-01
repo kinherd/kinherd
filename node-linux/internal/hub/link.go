@@ -815,7 +815,7 @@ func closeErr(err error) error {
 	case -1:
 		return err
 	case CloseRevoked:
-		return errors.New("hub revoked this node's token (4401); pair again")
+		return errors.New("hub does not accept this node's key (4401): if the node was removed there, pair again; if its account is switched off, the node connects again when it is on")
 	case CloseReplaced:
 		return errors.New("another connection with this node's token replaced this one (4409)")
 	case CloseBadHello:

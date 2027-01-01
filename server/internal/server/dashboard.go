@@ -60,7 +60,7 @@ type dashboard struct {
 
 	mu       sync.Mutex
 	sessions map[string]*session
-	fails    map[string][]time.Time // login failures per IP
+	fails    map[string][]time.Time // login failures per ipBucket
 }
 
 func newDashboard(s *Server) *dashboard {
@@ -266,6 +266,7 @@ func (d *dashboard) loginFailed(ip string) {
 
 func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
 	ip, status := info(r).ip, http.StatusOK
+	from := ipBucket(ip)
 	data := map[string]any{"Title": "Sign in", "NoAdmin": !d.s.auth.HasAdmin()}
 	tok := ""
 	if c, err := r.Cookie(loginCookie); err == nil && len(c.Value) == 64 {
@@ -276,10 +277,10 @@ func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case !tokenOK(r.PostFormValue("csrf"), tok):
 			data["Error"] = "The sign-in form expired; try again."
-		case !d.loginAllowed(ip):
+		case !d.loginAllowed(from):
 			data["Error"], status = "Too many failed attempts; wait 15 minutes.", http.StatusTooManyRequests
 		case !d.s.auth.IsAdminKey(strings.TrimSpace(r.PostFormValue("key"))):
-			d.loginFailed(ip)
+			d.loginFailed(from)
 			slog.Warn("dashboard login failed", "ip", d.s.storedIP(ip))
 			data["Error"], status = "Wrong admin key.", http.StatusUnauthorized
 		default:
@@ -627,13 +628,27 @@ func (d *dashboard) keys(w http.ResponseWriter, r *http.Request, data map[string
 	if err == nil {
 		budgets, err = d.keyBudgets(keys) // dashboard_budget.go
 	}
+	account := map[int64]store.Limits{} // by key: the account's limits, for the client keys of accounts
+	for _, k := range keys {
+		if err != nil {
+			break
+		}
+		if k.Owner > store.HomeOwner && k.Kind == store.KindClient {
+			var l store.Limits
+			var ok bool
+			if l, ok, err = d.s.st.ReadAccountLimits(k.Owner); ok {
+				account[k.ID] = l
+			}
+		}
+	}
 	if err != nil && data["Secret"] == nil { // a new key's secret is shown only here, whatever else fails
 		d.unreadable(w, data, err)
 		return
 	} else if err != nil {
-		data["Error"] = "The list of keys could not be read just now."
+		data["Error"], keys = "The list of keys could not be read just now.", nil
 	}
 	data["Title"], data["Keys"], data["ShowAll"], data["Budgets"] = "Keys", keys, r.URL.Query().Get("all") == "1", budgets
+	data["Account"] = account
 	d.render(w, "keys", data)
 }
 

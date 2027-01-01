@@ -5,6 +5,8 @@ package server
 import (
 	"fmt"
 	"net/url"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,5 +112,49 @@ func TestKeyWithUnreadableAccountLimits(t *testing.T) {
 	e.srv.Auth().Invalidate()
 	if p := e.srv.Auth().Authenticate(secret); p != nil {
 		t.Errorf("let in with %+v", p)
+	}
+}
+
+// The dashboard's list of keys says which limits hold: the key's own, its account's, or the hub's.
+func TestKeysPageNamesTheLimitThatHolds(t *testing.T) {
+	e := accountEnv(t, nil)
+	u := e.mkAccount("alice") // 60 a minute, 1000 a day
+	e.adminKeyFor(u.Owner, `{"name":"alice.app"}`)
+	e.adminKeyFor(u.Owner, `{"name":"alice.small","ratePerMinute":10,"dailyQuota":100}`)
+	e.adminKeyFor(u.Owner, `{"name":"alice.tv","kind":"node"}`)
+	e.adminKeyFor(e.owner("service"), `{"name":"service"}`)
+	b := login(t, e)
+	cells := func(page, name string) string {
+		t.Helper()
+		_, row, ok := strings.Cut(page, "<strong>"+name+"</strong>")
+		m := regexp.MustCompile(`<td class="num">([^<]*)</td>\s*<td class="num">([^<]*)</td>`).FindStringSubmatch(row)
+		if !ok || m == nil {
+			t.Fatalf("no row for %s", name)
+		}
+		return m[1] + ", " + m[2]
+	}
+	check := func(want map[string]string) {
+		t.Helper()
+		_, page, _ := b.get("/admin/keys")
+		for name, w := range want {
+			if got := cells(page, name); got != w {
+				t.Errorf("%s: %s, want %s", name, got, w)
+			}
+		}
+		if !strings.Contains(page, "It follows its account's") {
+			t.Error("the page does not explain it")
+		}
+	}
+	check(map[string]string{"alice.app": "account: 60, account: 1000", "alice.small": "10, 100", "alice.tv": "default, ∞", "service": "default, ∞"})
+	if err := e.st.SetAccountLimits(u.Owner, store.Limits{MaxKeys: 5, MaxNodes: 5}); err != nil {
+		t.Fatal(err)
+	}
+	check(map[string]string{"alice.app": "default, ∞"})
+
+	home := newEnv(t, nil)
+	home.key("app", "client", nil, 0)
+	_, page, _ := login(t, home).get("/admin/keys")
+	if got := cells(page, "app"); strings.Contains(got, "account") || strings.Contains(page, "its account's") {
+		t.Errorf("a hub without accounts: %s", got)
 	}
 }

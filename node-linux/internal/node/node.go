@@ -64,7 +64,7 @@ type slot struct {
 	runs       int
 	sentAt     time.Time
 	sentStatus string
-	unsent     bool // the result of sentAt did not reach the hub
+	unsent     bool // the result of sentAt may not have reached the hub
 }
 
 // Node is the running node.
@@ -501,7 +501,7 @@ func (s *slot) record(ms float64) {
 }
 
 // DueBenchmarks: a model with 5 runs on its backend, or a load failure; at most every 6 h per model, except right
-// after a model goes from fails to working or when the last result was lost. onDemand: every model with a run or a
+// after a model goes from fails to working or when the last result may be lost. onDemand: every model with a run or a
 // failure.
 func (n *Node) DueBenchmarks(onDemand bool) []hub.BenchResult {
 	n.mu.Lock()
@@ -553,10 +553,16 @@ func (n *Node) BenchmarksUnsent(lost []hub.BenchResult) {
 	}
 }
 
-// Welcomed records the hub's name for this node.
+// Welcomed records the hub's name for this node. The last benchmark results are due again: a link can be dead for a
+// while before the node notices, so one that was sent may not have arrived.
 func (n *Node) Welcomed(w hub.Welcome) {
 	n.mu.Lock()
 	n.nodeName = w.Node
+	for _, s := range n.slots {
+		s.mu.Lock()
+		s.unsent = !s.sentAt.IsZero()
+		s.mu.Unlock()
+	}
 	n.mu.Unlock()
 	if w.Pending {
 		n.Log.Info("waiting for an admin to approve this node on the hub (Nodes page)")

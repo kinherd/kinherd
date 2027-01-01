@@ -736,6 +736,13 @@ public class HubLinkTest {
         assertEquals(1, rs.length());                       // clip was sent < 6 h ago
         assertEquals("fails", rs.getJSONObject(0).getString("status"));
         assertTrue(rs.getJSONObject(0).getString("notes").contains("no accelerator"));
+        link.rehello();                                     // the old connection may have been dead: both again, once
+        FakeSocket next = sockets.get(1);
+        next.open();
+        next.hub("{\"type\":\"welcome\",\"hub\":\"home-hub\",\"heartbeatSec\":30}");
+        timer.advance(30_000);
+        assertEquals(1, next.ofType("benchmark").size());
+        assertEquals(2, next.ofType("benchmark").get(0).getJSONArray("results").length());
     }
 
     @Test public void describeShowsJobsAndLastError() throws Exception {

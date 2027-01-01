@@ -898,9 +898,15 @@ func (m *Manager) RunSelect(ctx context.Context, id, contentType string, body []
 		}
 		start := time.Now()
 		rctx, delivered := ctx, new(atomic.Int64)
+		var panicked any // in fn: it goes on once the node has stopped and its place is free
 		if fn := streamOf(ctx); fn != nil {
 			path := RunPath(clientLAN(ctx), n.LANLink)
-			rctx = WithStream(ctx, func(c StreamChunk) error {
+			rctx = WithStream(ctx, func(c StreamChunk) (err error) {
+				defer func() {
+					if panicked = recover(); panicked != nil {
+						err = ErrCanceled
+					}
+				}()
 				delivered.Add(1)
 				c.Node, c.Path = n.Name, path
 				return fn(c)
@@ -925,6 +931,9 @@ func (m *Manager) RunSelect(ctx context.Context, id, contentType string, body []
 				st = 0
 			}
 			m.OnRun(n.Name, id, st, d)
+		}
+		if panicked != nil {
+			panic(panicked)
 		}
 		worked := Routed{Answer: Answer{Usage: a.Usage}, Node: n.Name, Duration: d, Path: RunPath(clientLAN(ctx), n.LANLink)}
 		switch {

@@ -295,9 +295,9 @@ directory (containers, tests).
   the node, the model and no jti; 300 s freshness, replay cache), run as above, and answered
   `{"sealed": "…"}`. `kinherd-node status` shows the device key's short fingerprint to compare before pinning.
   `AIGW_SEALING=off` turns it off.
-- **benchmark** frames after 5 runs per model (and for load failures), at most every 6 h, or on the hub's request:
-  `works` when the manifest's (or recipe's) first accelerator loaded, `tweaks` when it fell back (notes say why,
-  e.g. `npu: no NPU backend in the Linux node yet`), `fails` with the error.
+- **benchmark** frames after 5 runs per model (and for load failures), at most every 6 h, again after each welcome,
+  or on the hub's request: `works` when the manifest's (or recipe's) first accelerator loaded, `tweaks` when it fell
+  back (notes say why, e.g. `npu: no NPU backend in the Linux node yet`), `fails` with the error.
 - **recipes**: verifies each signature with the trusted keys, takes the best one with `node.adapter: linux`, and —
   when the machine is idle — downloads and verifies the packages exactly like the Android `PackageInstaller`
   (signed manifest first; model against the signed `sha256`; labels against `output.labelsSha256` or their

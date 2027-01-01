@@ -18,8 +18,8 @@ import java.util.Map;
  * ({@link RunStats}): a model that loaded and has at least {@link #MIN_SAMPLES} runs on its backend reports p50/p95,
  * status {@code works} (first-preference accelerator) or {@code tweaks} (it fell back; notes say why); a model whose
  * load failed reports {@code fails} with the error in notes. Each model is reported at most every {@link #INTERVAL_MS}
- * (6 h), except right after it changes from {@code fails} to working, and except on demand (hub request), where any
- * model with one sample or a failure is reported. Thread-safe.
+ * (6 h), except right after it changes from {@code fails} to working, after each {@link #welcomed welcome}, and except on
+ * demand (hub request), where any model with one sample or a failure is reported. Thread-safe.
  */
 public final class BenchmarkTracker {
     public static final long INTERVAL_MS = 6 * 60 * 60_000L;
@@ -27,6 +27,9 @@ public final class BenchmarkTracker {
 
     private final Map<String, Long> lastSent = new HashMap<>();
     private final Map<String, String> lastStatus = new HashMap<>();
+
+    /** A new connection: everything is due again, as the one before may have been dead already when results were sent. */
+    public synchronized void welcomed() { lastSent.clear(); }
 
     /** Results due now (possibly empty); marks them sent. */
     public synchronized JSONArray due(List<RunStats> stats, long nowMs, boolean onDemand) {

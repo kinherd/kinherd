@@ -252,7 +252,8 @@ The hub pushes `{"type":"recipes","recipes":[…]}` after the hello and when rec
    the `recipeStatus` notes give the p50 of each stage (queue, render, pack, invoke, readout, postprocess);
 3. sends a `benchmark` frame (with `source: "recipe"`, `recipe`, `recipeVersion`, `p50InvokeMs`, `p50TotalMs`)
    and `{"type":"recipeStatus","recipe","version","status":"applied"|"failed"|"skipped"|"revoked","notes"}`. Frames wait
-   in an outbox while the link is down (the reload drops it) and go out after the next welcome.
+   in an outbox while the link is down (the reload drops it) and go out after the next welcome. The `recipeStatus` is
+   sent again with the first list of each connection ([RECIPES.md](RECIPES.md)).
 
 From version 0.3.8, after a welcome nothing starts by itself until the trust update, the revocation list and the recipes
 that belong to it are in. A recipe with packages also waits while the network is metered (mobile data); **Apply recipe**

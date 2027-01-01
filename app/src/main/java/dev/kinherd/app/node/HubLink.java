@@ -629,6 +629,7 @@ public final class HubLink {
             if (proof != null) send(proof);
         }
         fire();
+        bench.welcomed();
         sendBenchmarks(false);
         Extension x = extension;
         if (x != null) try { x.welcomed(this); } catch (RuntimeException ignored) {}

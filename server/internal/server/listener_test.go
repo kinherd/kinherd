@@ -197,10 +197,16 @@ func (w *panicAt) Write(b []byte) (int, error) {
 	return w.ResponseRecorder.Write(b)
 }
 
-// A stream that a panic ends says so in the API's own error event.
+// A stream that a panic ends says so in the API's own error event, and the node takes requests again: one that answers
+// in one piece and one that streams.
 func TestPanicEndsTheStreamWithAnError(t *testing.T) {
+	t.Run("one piece", func(t *testing.T) { testPanicEndsTheStream(t, nil) })
+	t.Run("streaming", func(t *testing.T) { testPanicEndsTheStream(t, streaming) })
+}
+
+func testPanicEndsTheStream(t *testing.T, features []string) {
 	e := newEnv(t, nil)
-	e.node("mac", fakenode.Options{Models: []protocol.Model{fakenode.ChatModel("llm")}})
+	e.node("mac", fakenode.Options{Models: []protocol.Model{fakenode.ChatModel("llm")}, Features: features})
 	key := e.key("app", "client", nil, 0)
 	for path, c := range map[string]struct{ body, want string }{
 		"/openai/v1/chat/completions": {`{"model":"llm","stream":true,"messages":[{"role":"user","content":"one two three"}]}`, `data: {"error":{`},
@@ -215,6 +221,9 @@ func TestPanicEndsTheStreamWithAnError(t *testing.T) {
 		events := strings.Split(strings.TrimSpace(w.Body.String()), "\n\n")
 		if last := events[len(events)-1]; w.Code != 200 || len(events) != 2 || !strings.HasPrefix(last, c.want) || !strings.Contains(last, "internal error") {
 			t.Errorf("%s: %d %q", path, w.Code, events)
+		}
+		if n := e.srv.nodes.Snapshot()[0].InFlight; n != 0 {
+			t.Errorf("%s: %d requests still count as running on the node", path, n)
 		}
 	}
 }

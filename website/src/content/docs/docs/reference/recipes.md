@@ -403,9 +403,9 @@ can start from those numbers, and the node's `benchmark` frames then replace the
    the node's version changes. A recipe that was applied is applied again only for a new version, so raise `version` for
    every change.
 
-   When the hub could not read the recipes in its database, it sends the list later on the same connection. The Linux and
-   Mac node sends its last `recipeStatus` again with the first list of each connection, because the earlier connection may
-   have been dead already when the recipe ended.
+   When the hub could not read the recipes in its database, it sends the list later on the same connection. With
+   the first list of each connection a node sends the last `recipeStatus` again, because the earlier connection may have
+   been dead already when the recipe ended: the app for every recipe on the list, the Linux and Mac node for its last one.
 6. The hub stores the latest status per recipe version and node, with the node's device in the registry's device
    table. "Verified on N devices" counts distinct devices (manufacturer, model, SoC, OS) with `applied`.
 

@@ -670,8 +670,8 @@ func TestRecipeWaitsForTheLink(t *testing.T) {
 	}
 }
 
-// The link is lost while a recipe applies, and the node notices at once or only later: the hub hears how it ended with
-// the next connection, and hears it once.
+// The link is lost while a recipe applies, and the node notices at once or only later: the hub hears how it ended, and
+// gets its benchmark, with the next connection, and hears it once.
 func TestRecipeStatusAfterTheLinkWasDown(t *testing.T) {
 	for _, late := range []bool{false, true} {
 		t.Run(fmt.Sprintf("noticed late %v", late), func(t *testing.T) {
@@ -702,6 +702,7 @@ func TestRecipeStatusAfterTheLinkWasDown(t *testing.T) {
 			h.set(false, nil)
 			c.CloseNow()
 			c = <-h.conns
+			h.next("benchmark", func(m map[string]any) bool { return m["type"] == "benchmark" }) // after the welcome
 			h.send(c, recipesFrame(t, goodRecipe))
 			status := func(m map[string]any) bool { return m["type"] == "recipeStatus" }
 			if m := h.next("recipe status", status); m["recipe"] != "r" || m["status"] != "applied" || !strings.Contains(fmt.Sprint(m["notes"]), "p50 invoke") {

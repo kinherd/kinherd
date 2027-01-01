@@ -261,6 +261,19 @@ public class RecipeRetryTest {
         assertEquals(2, env.installs());
     }
 
+    /** The hub pushes a new version while it still answers the app's question with the old one. */
+    @Test public void anAnswerOlderThanAPushIsDropped() throws Exception {
+        auto = false;
+        String newer = "{\"recipes\":[" + TestKeys.sign("{" + RecipeApplyTest.BODY.replace("\"version\":2", "\"version\":3") + "}") + "]}";
+        manager.setFetcher(() -> { manager.message(null, "recipes", newer); return frame; });
+        manager.refresh();
+        RecipeApplyTest.drain(worker);
+        assertEquals(3, manager.entries().get(0).recipe.version);
+        assertTrue(manager.apply("tv"));
+        RecipeApplyTest.drain(worker);
+        assertEquals(3, store.outcome("tv").version);
+    }
+
     /** No push comes: the timer starts the next try. Time runs 1000 times faster here. */
     @Test(timeout = 20_000) public void theTimerStartsTheNextTry() throws Exception {
         worker.shutdownNow();

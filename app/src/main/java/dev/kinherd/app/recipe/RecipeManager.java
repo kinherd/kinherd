@@ -149,8 +149,12 @@ public final class RecipeManager implements HubLink.Extension {
             return;
         }
         if (!"recipes".equals(type)) return;
-        synchronized (this) { pushes++; pushed = welcomes; }
-        offer(text);
+        long w, p;
+        synchronized (this) {
+            p = ++pushes;
+            w = pushed = welcomes;
+        }
+        offer(text, w, p);
     }
 
     /** Sends {@code frame} on the current link, or queues it until the next welcome. */
@@ -190,9 +194,12 @@ public final class RecipeManager implements HubLink.Extension {
         if (f == null) return;
         try {
             lists.execute(() -> {
-                long w;
-                synchronized (this) { w = welcomes; }
-                try { offer(f.fetch(), w); }
+                long w, p;
+                synchronized (this) {
+                    w = welcomes;
+                    p = pushes;
+                }
+                try { offer(f.fetch(), w, p); }
                 catch (Exception e) { synchronized (this) { lastError = "fetching recipes: " + e.getMessage(); } }
             });
         } catch (RejectedExecutionException ignored) {}
@@ -200,12 +207,16 @@ public final class RecipeManager implements HubLink.Extension {
 
     /** Takes a recipes frame or {@code /v1/recipes/match} answer, re-matches locally and auto-applies what is due. */
     public void offer(String text) {
-        long w;
-        synchronized (this) { w = welcomes; }
-        offer(text, w);
+        long w, p;
+        synchronized (this) {
+            w = welcomes;
+            p = pushes;
+        }
+        offer(text, w, p);
     }
 
-    private void offer(String text, long welcome) {
+    /** @param push how many pushes had come when {@code text} was sent or asked for: a list older than the newest push is dropped */
+    private void offer(String text, long welcome, long push) {
         List<Object> docs;
         Map<String, List<String>> provision = new java.util.LinkedHashMap<>(); // "recipeId@version" -> provision request ids
         try {
@@ -241,22 +252,41 @@ public final class RecipeManager implements HubLink.Extension {
             } catch (Recipe.RecipeException x) { bad.add(x.getMessage()); }
         }
         synchronized (this) {
+            if (pushes != push) return;
             entries.clear();
             entries.addAll(fresh);
             invalid.clear();
             invalid.addAll(bad);
             lastError = null;
+            try {
+                lists.execute(() -> { // what still runs there before a trust frame must not see the recipes after it
+                    boolean first;
+                    synchronized (this) {
+                        arrived = fresh;
+                        this.provision = provision;
+                        first = listed != welcome && welcome == welcomes;
+                        listed = welcome;
+                    }
+                    if (first) tellAgain(fresh);
+                    applyDue();
+                });
+            } catch (RejectedExecutionException ignored) {}
         }
-        try {
-            lists.execute(() -> { // what still runs there before a trust frame must not see the recipes after it
-                synchronized (this) {
-                    arrived = fresh;
-                    this.provision = provision;
-                    listed = welcome;
-                }
-                applyDue();
-            });
-        } catch (RejectedExecutionException ignored) {}
+    }
+
+    /**
+     * Tells the hub again how the listed recipes ended, with the first list of each connection: a link can be dead for a
+     * while before anybody notices, so a status that was sent may not have arrived. The hub keeps one status per recipe
+     * version, so only the newest goes out.
+     */
+    private void tellAgain(List<Entry> listed) {
+        for (Entry x : listed) synchronized (this) { // a status sent from now on waits for the lock, so it comes after this one
+            Map.Entry<String, RecipeStore.Outcome> last = store.newest(x.recipe.id, x.recipe.version);
+            if (link == null || last == null || "applying".equals(last.getValue().status)) continue;
+            String key = last.getKey(), request = key.startsWith(PROVISION_PREFIX) ? key.substring(PROVISION_PREFIX.length(), key.lastIndexOf(':')) : null;
+            String notes = last.getValue().notes.replaceFirst(" \\(trying again in \\d+ min\\)$", ""); // counted from then, not from now
+            link.send(NodeProtocol.recipeStatus(x.recipe.id, x.recipe.version, last.getValue().status, notes, request));
+        }
     }
 
     /**

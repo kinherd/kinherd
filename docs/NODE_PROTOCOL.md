@@ -103,7 +103,8 @@ say `serving: true` (*Owner protections* below), so a paused node may keep repor
 send it and route to any node that lists a model.
 Optional `revocations: true`: this hub publishes signed revocation lists, so the node refuses jobs for other owners
 while its list is missing or stale ([REVOCATION.md](REVOCATION.md)). Once sent, it is sent on every welcome.
-A node that gets no welcome within 20 s closes and reconnects. Runs that arrive before the welcome get a 503 result.
+A node that gets no welcome within 20 s closes and reconnects. The welcome is the first frame the
+hub sends on a connection; a node may end a connection that starts with anything else.
 
 ### hub → node `jobKeyFor` and node → hub `buyerJobKey` (feature `per-buyer-keys`)
 
@@ -281,8 +282,8 @@ client's stream ends with an error event (`peer_unavailable`) and no `data: [DON
   (`notes` lists the skipped accelerators and why); `fails` = the model failed to load (`notes` has the error).
 - When: after a model has 5 runs on its backend (so after its first successful loads), and for a load failure;
   checked after the welcome and after every heartbeat. At most every 6 h per model, except straight after a model
-  goes from `fails` to working. A result that the Linux and Mac node could not send, because the connection was lost,
-  goes out after the next welcome. Optional extra: `samples`.
+  goes from `fails` to working. The last results are sent again after each welcome, because the earlier connection may
+  have been dead already. Optional extra: `samples`.
 - On demand: the hub may send `{"type": "benchmark"}` (hub → node, optional); the node answers with every model
   that has at least one run or a load failure, ignoring the 6 h limit.
 

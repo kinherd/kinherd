@@ -33,7 +33,7 @@ and rules: [docs/NODE_PROTOCOL.md](../docs/NODE_PROTOCOL.md).
   30–60 s. After a reboot or app update the node reconnects when the service restarts (it remembers Start/Stop).
 - **Benchmarks:** after a model's first loads (5 runs on its backend) the node sends p50/p95 of its recent runner
   times with status `works` (first-choice accelerator), `tweaks` (fell back; notes say why) or `fails` (load error
-  in notes); at most every 6 h per model, and on the hub's request.
+  in notes); at most every 6 h per model, again after each welcome, and on the hub's request.
 - **Same-device apps keep IPC:** on the phone, `LocalGatewayService` still serves signed apps on the same device
   over Binder with the phone's own models (no forwarding; nodes never route).
 - **Status screen:** "hub link (websocket): connecting / connected to <hub> / backoff N s / no network", the hub URL

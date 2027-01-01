@@ -20,6 +20,8 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -38,6 +40,8 @@ public class RecipeLinkTest {
     HubLink link;
     HubLink.Socket socket;
     HubLink.Events hub;
+    final List<String> arrived = Collections.synchronizedList(new ArrayList<>()); // the recipeStatus frames the hub got
+    volatile boolean dead; // the link takes frames and loses them
     /** Runs between {@link HubLink.State#CONNECTED} and {@link HubLink.Extension#welcomed}. */
     volatile Runnable duringWelcome = () -> {};
 
@@ -50,7 +54,10 @@ public class RecipeLinkTest {
         HubLink.Connector connector = (ep, events) -> {
             hub = events;
             return socket = new HubLink.Socket() {
-                @Override public boolean send(String text) { return true; }
+                @Override public boolean send(String text) {
+                    if (!dead && text.contains("\"recipeStatus\"")) arrived.add(text);
+                    return true;
+                }
                 @Override public void close(int code, String reason) {}
             };
         };
@@ -105,6 +112,43 @@ public class RecipeLinkTest {
             settle();
             assertEquals(List.of(), env.calls);
         }
+    }
+
+    /** What the hub hears with a new connection, its welcome and the same list twice: "status notes request" of each report. */
+    private List<String> reconnect(String recipes) throws Exception {
+        arrived.clear();
+        link.rehello();
+        hub.text(socket, WELCOME);
+        for (int i = 0; i < 2; i++) { hub.text(socket, recipes); settle(); }
+        List<String> out = new ArrayList<>();
+        for (String s : arrived) { JSONObject o = new JSONObject(s); out.add(o.getString("status") + " " + o.getString("notes") + " " + o.optString("request")); }
+        return out;
+    }
+
+    /** A recipe ends while the link is dead and nobody has noticed: the hub hears of it with the next connection. */
+    @Test(timeout = 20_000) public void howARecipeEndedIsToldAgainWithEachConnection() throws Exception {
+        String recipes = "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{" + RecipeApplyTest.BODY + "}") + "]}";
+        env.onSend = () -> manager.send(env.sent.get(env.sent.size() - 1));
+        env.duringInstall = () -> dead = true;
+        hub.text(socket, WELCOME);
+        hub.text(socket, recipes);
+        settle();
+        assertEquals(RecipeApplier.APPLIED, store.outcome("tv").status);
+        assertEquals(List.of(), arrived);
+        dead = false;
+        env.duringInstall = () -> {};
+        for (int i = 0; i < 2; i++) assertEquals(List.of("applied " + store.outcome("tv").notes + " "), reconnect(recipes));
+        assertEquals(1, env.installs());
+
+        // the hub keeps one status per version: the newest, here that of an add-on
+        store.record(RecipeManager.addOnKey("req-1", "tv"), 2, RecipeApplier.FAILED, "cut (trying again in 5 min)", now + 1, "", 2, now + 300_000, false);
+        assertEquals(List.of("failed cut req-1"), reconnect(recipes));
+        store.record("tv", 2, RecipeApplier.SKIPPED, "no", now + 2);
+        assertEquals(List.of("skipped no "), reconnect(recipes));
+        store.record("tv", 1, RecipeApplier.APPLIED, "", now + 3); // of another version: the new one applies and tells its own
+        store.dropOutcome(RecipeManager.addOnKey("req-1", "tv"));
+        List<String> told = reconnect(recipes);
+        assertEquals(List.of("applied " + store.outcome("tv").notes + " "), told);
     }
 
     /** The end of a welcome whose connection is gone says nothing about the connection after it. */

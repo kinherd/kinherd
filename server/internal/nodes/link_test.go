@@ -3,8 +3,13 @@
 package nodes
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"net"
+	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -137,6 +142,67 @@ func TestCancelWhileWaitingToWriteKeepsLink(t *testing.T) {
 	}
 	if dead > 0 {
 		t.Errorf("the link was closed in %d of %d rounds", dead, rounds)
+	}
+}
+
+// recordedConn keeps what was read from it.
+type recordedConn struct {
+	net.Conn
+	got *bytes.Buffer
+}
+
+func (c recordedConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	c.got.Write(b[:n])
+	return n, err
+}
+
+// A large message goes out in pieces of 256 KB (docs/NODE_PROTOCOL.md): larger ones hold up a ping on a slow link,
+// smaller ones cost CPU for each.
+func TestLargeMessagePieces(t *testing.T) {
+	m := NewManager(Config{HubName: "hub"})
+	srv := hub(t, m)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var got bytes.Buffer
+	tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		return recordedConn{c, &got}, err
+	}}
+	c, _, err := websocket.Dial(ctx, "ws"+srv.URL[len("http"):], &websocket.DialOptions{HTTPClient: &http.Client{Transport: tr},
+		HTTPHeader: map[string][]string{"Authorization": {"Bearer slow"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	c.SetReadLimit(64 << 20)
+	n := &slowNode{t, c, ctx}
+	n.send(protocol.Hello{Type: protocol.TypeHello, Name: "slow", Models: []protocol.Model{{ID: "m", Version: "1", State: "loaded"}}})
+	if _, _, err := c.Read(ctx); err != nil { // welcome
+		t.Fatal(err)
+	}
+	b := startRun(ctx, m, make([]byte, 3<<20)) // 4 MB in base64
+	n.answer(n.run())
+	if o := <-b; o.err != nil {
+		t.Fatal(o.err)
+	}
+	_, frames, _ := bytes.Cut(got.Bytes(), []byte("\r\n\r\n"))
+	var pieces []int
+	for len(frames) > 1 { // the hub's frames have no mask
+		size, head := int(frames[1]), 2
+		switch size {
+		case 126:
+			size, head = int(binary.BigEndian.Uint16(frames[2:])), 4
+		case 127:
+			size, head = int(binary.BigEndian.Uint64(frames[2:])), 10
+		}
+		if size >= 64<<10 {
+			pieces = append(pieces, size)
+		}
+		frames = frames[min(len(frames), head+size):]
+	}
+	if len(pieces) < 16 || len(pieces) > 17 || slices.Max(pieces) != 256<<10 {
+		t.Errorf("pieces of %v bytes, want 256 KB each", pieces)
 	}
 }
 

@@ -389,8 +389,9 @@ func (s *wsSession) watchdog(ctx context.Context, cancel context.CancelFunc, eve
 }
 
 // writeFragment is the size of the pieces a large message is sent in. Pings and pongs go out between them, so a run
-// frame on a slow link does not end the connection (the WebSocket library gives a pong 5 s).
-const writeFragment = 64 << 10
+// frame on a slow link does not end the connection (the WebSocket library gives a pong 5 s, so a link needs about
+// 0.4 Mbit/s). Each piece costs CPU: with 64 KB a large image took the hub a good tenth more.
+const writeFragment = 256 << 10
 
 // write sends one message. ctx bounds only the wait for the link: the library closes the whole connection when the
 // context of a write ends, so a started message is finished under the session's own context, whatever happens to its

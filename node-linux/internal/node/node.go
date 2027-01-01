@@ -75,10 +75,10 @@ type Node struct {
 	Keys     *trust.Keyring
 	Log      *slog.Logger
 	Version  string
-	Probe    *probe.Probe
+	Probe    *probe.Probe // once Serve runs: SetProbe
 	Facts    probe.Facts
 
-	link *hub.Link
+	link atomic.Pointer[hub.Link] // set by Serve, once it is complete
 
 	mu         sync.Mutex
 	slots      map[string]*slot
@@ -225,10 +225,30 @@ func (n *Node) install(p *pkg.Package, o runtime.LoadOptions) {
 	} else {
 		n.Log.Info("model loaded", "model", p.Manifest.ID, "version", p.Manifest.Version, "backend", s.model.Backend, "threads", s.model.Threads)
 	}
+	issue := guest.LowerPriority() // the runtime's new threads
 	n.mu.Lock()
-	n.slots[p.Manifest.ID] = s
+	n.slots[p.Manifest.ID], n.prioIssue = s, issue
 	n.mu.Unlock()
-	n.prioIssue = guest.LowerPriority() // the runtime's new threads
+}
+
+// SetProbe replaces the probe result; the hub gets it with the next hello.
+func (n *Node) SetProbe(p *probe.Probe) {
+	n.mu.Lock()
+	n.Probe = p
+	n.mu.Unlock()
+}
+
+func (n *Node) lastProbe() *probe.Probe {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.Probe
+}
+
+// nudge makes the link tell the hub about the models again, if there is a link already.
+func (n *Node) nudge() {
+	if l := n.link.Load(); l != nil {
+		l.Nudge()
+	}
 }
 
 // ---- hub.Backend ----
@@ -605,9 +625,7 @@ func (n *Node) SetDecision(d guest.Decision) {
 		} else {
 			n.Log.Info("paused", "reason", d.Reason)
 		}
-		if n.link != nil {
-			n.link.Nudge()
-		}
+		n.nudge()
 		if d.Serving {
 			n.startRecipe()
 		}
@@ -658,14 +676,14 @@ type Status struct {
 // Status is the current status.
 func (n *Node) Status() Status {
 	st := Status{PID: os.Getpid(), Version: n.Version, StartedAt: n.started, UpdatedAt: time.Now(), Priority: guest.Priority(),
-		PrioIssue: n.prioIssue, MemoryMB: n.usedMemMB.Load()}
+		MemoryMB: n.usedMemMB.Load()}
 	if info, err := runtime.Info(); err == nil {
 		st.Runtime = fmt.Sprintf("tflite %s (%s, xnnpack %v)", info.Version, info.Library, info.XNNPACK)
 	} else {
 		st.Runtime = err.Error()
 	}
-	if n.link != nil {
-		st.Link = n.link.Status()
+	if l := n.link.Load(); l != nil {
+		st.Link = l.Status()
 	}
 	for _, l := range n.llms {
 		st.LLM = append(st.LLM, l.Status())
@@ -673,7 +691,7 @@ func (n *Node) Status() Status {
 	st.Quarantined = n.quarantined()
 	st.Revocations = n.revStatus(time.Now())
 	n.mu.Lock()
-	st.Policy, st.Rejected, st.Recipe = n.decision, n.rejected, n.recipeMsg
+	st.Policy, st.Rejected, st.Recipe, st.PrioIssue = n.decision, n.rejected, n.recipeMsg, n.prioIssue
 	for _, s := range n.sortedSlots() {
 		s.mu.Lock()
 		ms := ModelStatus{ID: s.pkg.Manifest.ID, Version: s.pkg.Manifest.Version, State: s.state, Error: s.err, Runs: s.runs,
@@ -740,7 +758,7 @@ func (n *Node) Serve(ctx context.Context) error {
 	if name == "" {
 		name = n.Facts.Model
 	}
-	n.link = &hub.Link{URL: n.Creds.WSURL, Token: n.Creds.Token, CertSHA256: n.Creds.Pin.CertSHA256, Name: name, AppVersion: n.Version,
+	link := &hub.Link{URL: n.Creds.WSURL, Token: n.Creds.Token, CertSHA256: n.Creds.Pin.CertSHA256, Name: name, AppVersion: n.Version,
 		Device: n.Facts, Backend: n, MaxInFlight: n.Settings.MaxInFlight, Log: n.Log, LAN: n.Creds.LAN}
 	if !strings.EqualFold(os.Getenv("AIGW_SEALING"), "off") { // end-to-end sealing (docs/E2E.md)
 		if keys, err := jobkey.Open(n.Paths.Config); err != nil {
@@ -748,7 +766,7 @@ func (n *Node) Serve(ctx context.Context) error {
 			n.Log.Warn("sealing keys unavailable; sealed jobs will be refused", "err", err)
 		} else {
 			defer keys.Close() // an update trial starts once Serve returns and must open the same keys
-			n.link.JobKeys = keys
+			link.JobKeys = keys
 			n.setKeysState(KeysOpen)
 			n.Log.Info("sealing enabled", "kid", keys.Bundle().KID, "device", sealing.Short(keys.Fingerprint()))
 		}
@@ -757,19 +775,19 @@ func (n *Node) Serve(ctx context.Context) error {
 	}
 	if !strings.EqualFold(os.Getenv("AIGW_MDNS"), "off") {
 		// a stale remembered LAN list: look for the hub on the LAN before falling back to the public URL
-		n.link.Discover = discover.Endpoints(discover.MDNS, 2*time.Second)
+		link.Discover = discover.Endpoints(discover.MDNS, 2*time.Second)
 	}
-	n.link.OnLAN = func(eps []hub.Endpoint) { // kept so the next start reaches the hub on the LAN without the internet
+	link.OnLAN = func(eps []hub.Endpoint) { // kept so the next start reaches the hub on the LAN without the internet
 		n.updateCreds(func(c *config.Credentials) { c.LAN = eps })
 	}
 	jobDone := make(chan struct{}, 1) // a job finished: write status.json now, so `status` shows the counters
-	n.link.OnJob = func() {
+	link.OnJob = func() {
 		select {
 		case jobDone <- struct{}{}:
 		default:
 		}
 	}
-	n.link.Protections = func() *hub.Protections {
+	link.Protections = func() *hub.Protections {
 		p := n.Settings.Policy
 		n.mu.Lock()
 		d := n.decision
@@ -781,9 +799,10 @@ func (n *Node) Serve(ctx context.Context) error {
 		}
 		return pr
 	}
-	if n.Settings.SendProbe && n.Probe != nil {
-		n.link.Probe = func() *probe.Probe { return n.Probe }
+	if n.Settings.SendProbe && n.lastProbe() != nil {
+		link.Probe = n.lastProbe
 	}
+	n.link.Store(link)
 
 	env := probe.LiveEnv(n.Paths.Data)
 	sampler := guest.NewSampler(env)
@@ -803,7 +822,7 @@ func (n *Node) Serve(ctx context.Context) error {
 		go func() { defer wg.Done(); l.Run(work) }()
 	}
 	wg.Add(1)
-	go func() { defer wg.Done(); n.link.Run(work) }()
+	go func() { defer wg.Done(); link.Run(work) }()
 	wg.Add(1)
 	go func() { defer wg.Done(); n.revocationLoop(work, n.welcomed) }() // revocation.go
 	statusPath := filepath.Join(n.Paths.State, "status.json")
@@ -829,7 +848,7 @@ func (n *Node) Serve(ctx context.Context) error {
 		}
 		if r := n.llmReady(); r != ready { // a chat model finished loading or went away: tell the hub now
 			ready = r
-			n.link.Nudge()
+			n.nudge()
 		}
 		if s := n.summary(); s != said || time.Since(written) >= statusEvery {
 			said = s
@@ -893,11 +912,11 @@ const finishMax = 10 * time.Minute
 // after finishMax, or when Hurry says so.
 func (n *Node) finishJobs() <-chan struct{} {
 	n.stopping.Store(true)
-	n.link.Nudge()
-	done := make(chan struct{})
+	n.nudge()
+	link, done := n.link.Load(), make(chan struct{})
 	go func() {
 		defer close(done)
-		if n.link.Idle() {
+		if link.Idle() {
 			return
 		}
 		n.Log.Info("stopping once the running jobs are done")
@@ -905,7 +924,7 @@ func (n *Node) finishJobs() <-chan struct{} {
 		defer end.Stop()
 		look := time.NewTicker(50 * time.Millisecond)
 		defer look.Stop()
-		for !n.link.Idle() {
+		for !link.Idle() {
 			select {
 			case <-n.Hurry:
 				return
@@ -930,7 +949,7 @@ func (n *Node) llmLoading() bool {
 
 // summary changes when status.json is worth writing at once: the link, the policy's verdict, a model or the recipe.
 func (n *Node) summary() string {
-	ls := n.link.Status()
+	ls := n.link.Load().Status()
 	s := fmt.Sprintln(ls.State, ls.URL, ls.Pending, ls.LastError, ls.Sealing, n.serving.Load())
 	for _, l := range n.llms {
 		st := l.Status()

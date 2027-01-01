@@ -403,9 +403,7 @@ func (n *Node) applyPendingRecipe() {
 	}
 	n.recipeMsg = msg
 	n.mu.Unlock()
-	if n.link != nil {
-		n.link.Nudge() // new models
-	}
+	n.nudge() // new models
 }
 
 // apply installs the recipe's packages, loads them with its tweaks, applies node.config and runs the verify

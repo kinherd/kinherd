@@ -276,10 +276,10 @@ func TestManifestComputeInCatalogue(t *testing.T) {
 	signed := func(id string, comp any) map[string][]byte {
 		model := bytes.Repeat([]byte("0123456789"), 500)
 		sum := sha256.Sum256(model)
-		m := map[string]any{"schema": 1, "id": id, "version": "2", "task": "image-classification", "file": "model.tflite",
+		m := map[string]any{"schema": 1, "id": id, "version": "2", "task": "image-embedding", "file": "model.tflite",
 			"sha256": hex.EncodeToString(sum[:]), "runtime": "litert", "accelerators": []any{"cpu"}, "memoryMB": 25,
 			"input":  map[string]any{"kind": "image", "size": 224, "preprocess": "center-crop", "layout": "NHWC", "dtype": "uint8"},
-			"output": map[string]any{"kind": "labels", "topK": 5}, "compute": comp}
+			"output": map[string]any{"kind": "embedding", "dim": 768}, "compute": comp}
 		doc, _ := signing.Normalize(m)
 		_, _ = signing.Sign(doc.(map[string]any), priv)
 		b, _ := json.Marshal(doc)

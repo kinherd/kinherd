@@ -57,10 +57,10 @@ func signedRecipe(t *testing.T, priv ed25519.PrivateKey, y string) []byte {
 func pkgFiles(t *testing.T, priv ed25519.PrivateKey, id, version string, model []byte) map[string][]byte {
 	t.Helper()
 	sum := sha256.Sum256(model)
-	m := map[string]any{"schema": 1, "id": id, "version": version, "task": "image-classification", "file": "model.tflite",
+	m := map[string]any{"schema": 1, "id": id, "version": version, "task": "image-embedding", "file": "model.tflite",
 		"sha256": hex.EncodeToString(sum[:]), "runtime": "litert", "accelerators": []any{"npu", "cpu"}, "memoryMB": 40,
 		"input":  map[string]any{"kind": "image", "size": 224, "preprocess": "center-crop", "layout": "NHWC", "dtype": "uint8"},
-		"output": map[string]any{"kind": "labels", "topK": 5}}
+		"output": map[string]any{"kind": "embedding", "dim": 768}}
 	doc, _ := signing.Normalize(m)
 	if priv != nil {
 		_, _ = signing.Sign(doc.(map[string]any), priv)

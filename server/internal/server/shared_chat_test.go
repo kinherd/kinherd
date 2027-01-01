@@ -26,7 +26,7 @@ func chatPkgFiles(t *testing.T, priv ed25519.PrivateKey, id, version string) map
 	model := []byte("gguf weights of " + id)
 	sum := sha256.Sum256(model)
 	m := map[string]any{"schema": 1, "id": id, "version": version, "task": protocol.TaskChat, "file": "model.gguf",
-		"sha256": hex.EncodeToString(sum[:]), "runtime": "llama.cpp", "memoryMB": 900}
+		"sha256": hex.EncodeToString(sum[:]), "runtime": "llama.cpp", "accelerators": []any{"cpu"}, "memoryMB": 900}
 	doc, _ := signing.Normalize(m)
 	_, _ = signing.Sign(doc.(map[string]any), priv)
 	b, _ := json.Marshal(doc)

@@ -33,15 +33,15 @@ func hexSum(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(
 func fixture(t testing.TB, priv ed25519.PrivateKey, id, version string, model []byte, labels bool, edit func(m map[string]any, files map[string][]byte)) map[string][]byte {
 	t.Helper()
 	sum := sha256.Sum256(model)
-	m := map[string]any{"schema": 1, "id": id, "version": version, "task": "image-classification", "file": "model.tflite",
+	m := map[string]any{"schema": 1, "id": id, "version": version, "task": "image-embedding", "file": "model.tflite",
 		"sha256": hex.EncodeToString(sum[:]), "runtime": "litert", "accelerators": []any{"npu", "cpu"}, "memoryMB": 40,
 		"input":  map[string]any{"kind": "image", "size": 224, "preprocess": "center-crop", "layout": "NHWC", "dtype": "uint8"},
-		"output": map[string]any{"kind": "labels", "topK": 5}}
+		"output": map[string]any{"kind": "embedding", "dim": 768}}
 	files := map[string][]byte{"model.tflite": model}
 	if labels {
-		m["output"].(map[string]any)["labels"] = "labels.txt"
 		files["labels.txt"] = []byte("cat\ndog\n")
-		m["output"].(map[string]any)["labelsSha256"] = hexSum(files["labels.txt"])
+		m["task"] = "image-classification"
+		m["output"] = map[string]any{"kind": "labels", "topK": 5, "labels": "labels.txt", "labelsSha256": hexSum(files["labels.txt"])}
 	}
 	if edit != nil {
 		edit(m, files)
@@ -206,6 +206,34 @@ func TestRejects(t *testing.T) {
 	}
 	if err := u.Add("big.bin", bytes.NewReader(make([]byte, 2<<20))); err == nil {
 		t.Error("file over the size limit accepted")
+	}
+}
+
+// A package that no node would take is refused at the upload, a replace included; one stored before that rule stays.
+func TestIncompletePackage(t *testing.T) {
+	s, priv := newStore(t)
+	model := []byte("model")
+	whole := Fixture(t, priv, "m", "1", model, false)
+	half := fixture(t, priv, "m", "1", model, false, func(m map[string]any, _ map[string][]byte) { delete(m, "input") })
+	if _, err := commit(t, s, half, false); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "input: object required") {
+		t.Fatalf("new: %v", err)
+	}
+	if _, err := commit(t, s, whole, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := commit(t, s, half, true); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("replace: %v", err)
+	}
+	if p, err := s.Get("m", "1"); err != nil || !bytes.Equal(p.Manifest, whole["manifest.json"]) {
+		t.Fatalf("after the refused replace: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(s.dir, "m", "1", ManifestName), half["manifest.json"], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.Get("m", "1"); err != nil || !bytes.Equal(p.Manifest, half["manifest.json"]) {
+		t.Fatalf("stored: %v", err)
+	} else if _, _, err := Verify(s.keys, p.Manifest); err != nil {
+		t.Fatalf("stored: %v", err)
 	}
 }
 

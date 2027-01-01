@@ -37,7 +37,7 @@ type operatorContract struct {
 	doc  object
 	e    *env
 	keys map[string]string // scope → operator key
-	seen map[string]bool   // operations, query parameters and fields that were used
+	seen map[string]bool   // operations, query parameters and fields that were used (a parameter: uses)
 }
 
 func readOperatorContract(t *testing.T) *operatorContract {
@@ -212,6 +212,7 @@ func (c *operatorContract) call(method, target, body string) object {
 	if op == nil {
 		c.t.Fatalf("%s %s is not in the contract", method, path)
 	}
+	first := !c.seen[name]
 	c.seen[name] = true
 	declared := map[string]bool{}
 	params, _ := op["parameters"].([]any)
@@ -226,7 +227,6 @@ func (c *operatorContract) call(method, target, body string) object {
 		if !declared[k] {
 			c.t.Errorf("%s: the parameter %s is not in the contract", name, k)
 		}
-		c.seen[name+"?"+k] = true
 	}
 	if s, ok := at(op, "requestBody", "content", "application/json", "schema").(object); ok {
 		var v any
@@ -234,6 +234,9 @@ func (c *operatorContract) call(method, target, body string) object {
 			c.t.Fatalf("%s: %v", name, err)
 		}
 		c.check(name+" body", name+" body", s, v)
+		if first && name != "POST /v1/admin/owners" { // the one that does not mind
+			c.refused(method, target, `{"unknownField":1,`+strings.TrimPrefix(body, "{"), 400)
+		}
 	} else if body != "" {
 		c.t.Errorf("%s takes no body", name)
 	}
@@ -247,7 +250,7 @@ func (c *operatorContract) call(method, target, body string) object {
 	if body != "" {
 		raw = []byte(body)
 	}
-	r := c.e.do(method, target, key, raw)
+	r := c.e.do(method, target, key, raw, "Host", "hub.test") // the account pages answer under their own name only
 	for status, res := range op["responses"].(object) {
 		if status == "default" {
 			continue
@@ -272,6 +275,30 @@ func (c *operatorContract) call(method, target, body string) object {
 		return out
 	}
 	return nil
+}
+
+// uses marks a query parameter as used, when it had its effect: the hub ignores a name it does not know without a word.
+func (c *operatorContract) uses(operation, param string, effect bool) {
+	c.t.Helper()
+	c.seen[operation+"?"+param] = true
+	if !effect {
+		c.t.Errorf("%s: %s does nothing", operation, param)
+	}
+}
+
+// narrows lists path with and without one query parameter. With it every item must be one to keep, without it not every
+// item; for limit=1, keep is nil.
+func (c *operatorContract) narrows(path, list, query string, keep func(object) bool) {
+	c.t.Helper()
+	all, _ := c.call("GET", path, "")[list].([]any)
+	some, _ := c.call("GET", path+"?"+query, "")[list].([]any)
+	param, _, _ := strings.Cut(query, "=")
+	drop := func(x any) bool { return !keep(x.(object)) }
+	if keep == nil {
+		c.uses("GET "+path, param, len(all) > 1 && len(some) == 1)
+		return
+	}
+	c.uses("GET "+path, param, slices.ContainsFunc(all, drop) && len(some) > 0 && !slices.ContainsFunc(some, drop))
 }
 
 // refused makes a request with the admin key that the hub must refuse with status, in the contract's words for it.
@@ -367,12 +394,36 @@ func TestOperatorContract(t *testing.T) {
 	if inv["link"] != testOrigin+"/account/register?invite="+code {
 		t.Errorf("invite link %v", inv["link"])
 	}
+	shows := func(path, handle string) bool {
+		return strings.Contains(string(e.do("GET", path, "", nil, "Host", "hub.test").body), handle)
+	}
 	c.call("GET", "/account/register?invite="+code, "")
+	c.uses("GET /account/register", "invite", shows("/account/register?invite="+code, "alice") && !shows("/account/register", "alice"))
 	e.acctBrowser().register(newAuthenticator(), "alice", code)
-	page := c.call("GET", accounts+"?limit=10&offset=0", "")
+	page := c.call("GET", accounts, "")
 	alice := page["accounts"].([]any)[0].(object)
 	owner := whole(alice["owner"])
 	c.call("PUT", accounts+id(owner)+"/limits", `{"maxKeys":3,"maxNodes":2,"ratePerMin":120,"dailyQuota":2000,"monthlyBytes":5000000,"maxInFlight":4}`)
+
+	// 0 is none for keys and devices and no cap for the rest; a key keeps the quota it was made with.
+	bob := e.acctBrowser()
+	bob.register(newAuthenticator(), "bob", c.call("POST", accounts+"/invites", `{"note":"for bob"}`)["code"].(string))
+	c.narrows(accounts, "accounts", "limit=1", nil)
+	c.narrows(accounts, "accounts", "offset=1", func(x object) bool { return whole(x["owner"]) != owner })
+	bobs := whole(c.call("GET", accounts+"?offset=1", "")["accounts"].([]any)[0].(object)["owner"])
+	tok := bob.csrf("/account")
+	c.call("PUT", accounts+id(bobs)+"/limits", `{"maxKeys":2,"maxNodes":1,"ratePerMin":0,"dailyQuota":7}`)
+	bob.form("/account/keys", tok, url.Values{"name": {"one"}})
+	c.call("PUT", accounts+id(bobs)+"/limits", `{"maxKeys":0,"maxNodes":0,"ratePerMin":0,"dailyQuota":0}`)
+	if res, _ := bob.form("/account/keys", tok, url.Values{"name": {"two"}}); res.StatusCode != 400 {
+		t.Errorf("a key with maxKeys 0: %d", res.StatusCode)
+	}
+	if res, _ := bob.form("/account/devices/pair", tok, url.Values{}); res.StatusCode != 409 {
+		t.Errorf("a device with maxNodes 0: %d", res.StatusCode)
+	}
+	if ks, err := e.st.OwnerKeys(bobs, false); err != nil || len(ks) != 1 || ks[0].DailyQuota != 7 {
+		t.Errorf("bob's key after the change: %+v %v", ks, err)
+	}
 
 	// A device, requests up to a quota, a day's usage.
 	device := c.call("POST", "/v1/admin/owners"+id(owner)+"/keys", `{"name":"alice.shelf","kind":"node"}`)
@@ -382,9 +433,13 @@ func TestOperatorContract(t *testing.T) {
 	for range 2 {
 		e.do("POST", "/v1/models/stub-embed/run", app["secret"].(string), jpegBytes(t), "Content-Type", "image/jpeg")
 	}
+	e.st.Record(store.Entry{Time: time.Now().AddDate(0, 0, -4), Key: "alice.app", Owner: owner, Method: "POST", Endpoint: "/v1/x", Model: "stub-embed", Status: 200})
 	e.st.Flush()
-	c.call("GET", "/v1/admin/usage?by=owner&days=2&owner="+strconv.FormatInt(owner, 10), "")
-	c.call("GET", "/v1/admin/usage", "")
+	yesterday := store.Day(time.Now().AddDate(0, 0, -1))
+	ofAlice := func(x object) bool { return whole(x["owner"]) == owner }
+	c.narrows("/v1/admin/usage", "usage", "by=owner", func(x object) bool { return x["key"] == nil })
+	c.narrows("/v1/admin/usage", "usage", "days=2", func(x object) bool { return x["day"].(string) >= yesterday })
+	c.narrows("/v1/admin/usage", "usage", "owner="+strconv.FormatInt(owner, 10), ofAlice)
 	c.call("GET", accounts, "") // now with a last use
 	e.srv.events.usageDaily(time.Now().Add(25 * time.Hour))
 
@@ -424,36 +479,46 @@ func TestOperatorContract(t *testing.T) {
 	c.call("POST", ledger+"/adjustments", body(`{"owner":ROBOT,"credits":-1.25,"reason":"a test","actor":"billing","ref":"a1"}`))
 	freeze := c.call("POST", ledger+"/freezes", body(`{"owner":ALICE,"node":"alice.tv","reason":"a look","actor":"billing","ref":"f1"}`))
 	c.call("POST", ledger+"/freezes"+id(whole(at(freeze, "freeze", "id")))+"/lift", `{"actor":"billing"}`)
+	c.call("POST", ledger+"/freezes", body(`{"owner":ROBOT,"reason":"a look","actor":"billing","ref":"f2"}`))
 	if e.srv.sweepCredits(time.Now().Add(2*time.Hour)) == 0 {
 		t.Error("no earning became available")
 	}
 	c.call("POST", ledger+"/canary", `{"node":"alice.tv","model":"stub-embed","ok":false,"latencyMs":12.5,"reason":"wrong answer","ref":"c1"}`)
-	c.call("GET", ledger+"/canary?limit=10", "")
-	c.call("GET", ledger+"/freezes?active=1&limit=10", "")
-	c.call("GET", ledger+"/freezes", "")
+	c.call("POST", ledger+"/canary", `{"node":"alice.tv","model":"stub-embed","ok":true,"latencyMs":9,"ref":"c2"}`)
+	c.narrows(ledger+"/canary", "results", "limit=1", nil)
+	c.narrows(ledger+"/freezes", "freezes", "limit=1", nil)
+	c.narrows(ledger+"/freezes", "freezes", "active=1", func(x object) bool { return x["liftedAt"] == nil })
 	c.call("GET", ledger, "")
-	c.call("GET", ledger+"/balances?after=-1&limit=10", "")
-	c.call("GET", ledger+"/entries?after=0&limit=1000", "")
-	c.call("GET", ledger+"/entries?owner="+strconv.FormatInt(owner, 10), "")
+	c.narrows(ledger+"/balances", "balances", "limit=1", nil)
+	c.narrows(ledger+"/balances", "balances", "after=1", func(x object) bool { return whole(x["owner"]) > 1 })
+	c.narrows(ledger+"/entries", "entries", "limit=1", nil)
+	c.narrows(ledger+"/entries", "entries", "after=2", func(x object) bool { return whole(x["id"]) > 2 })
+	c.narrows(ledger+"/entries", "entries", "owner="+strconv.FormatInt(owner, 10), ofAlice)
 
 	// Off and on, away and back.
 	c.call("POST", accounts+id(owner)+"/disable", "")
 	c.call("POST", accounts+id(owner)+"/enable", "")
-	c.call("GET", accounts+id(owner)+"/export?history=0", "")
+	short := c.call("GET", accounts+id(owner)+"/export?history=0", "")
+	c.uses("GET "+accounts+"/{id}/export", "history", short["usage"] == nil && c.call("GET", accounts+id(owner)+"/export", "")["usage"] != nil)
 	export := e.do("GET", accounts+id(owner)+"/export", adminKey, nil).body
 	c.call("DELETE", accounts+id(owner), `{"confirm":"alice"}`)
 	c.refused("POST", accounts+"/invites", `{"handle":"alice"}`, 409) // the handle of a deleted account stays taken
+	c.refused("POST", accounts+"/invites", `{"handle":"hub"}`, 400)   // reserved
+	c.refused("POST", accounts+"/invites", `{"handle":"a b"}`, 400)
 	back := c.call("POST", "/v1/admin/import?keepLimits=1", strings.Replace(string(export), `"handle": "alice"`, `"handle": "alicia"`, 1))
 	now := whole(at(back, "account", "owner"))
 	if now == owner {
 		t.Errorf("owner %d was used again", owner)
 	}
+	moved := c.call("GET", accounts+"?offset=1", "")["accounts"].([]any)[0]
+	c.uses("POST /v1/admin/import", "keepLimits", whole(at(moved, "limits", "maxKeys")) == 3 && e.cfg.Accounts.Defaults.MaxKeys != 3)
 	enrol := c.call("POST", accounts+id(now)+"/enrolment", "")
 	link, _ := at(enrol, "enrolment", "link").(string)
 	if !strings.HasPrefix(link, testOrigin+"/account/enrol?code=") {
 		t.Errorf("enrolment link %q", link)
 	}
 	c.call("GET", strings.TrimPrefix(link, testOrigin), "")
+	c.uses("GET /account/enrol", "code", shows(strings.TrimPrefix(link, testOrigin), "alicia") && !shows("/account/enrol", "alicia"))
 	c.call("GET", "/account/signin", "")
 
 	// The four events of provision requests need a group and a recipe (provision_test.go): here only their fields.
@@ -482,7 +547,10 @@ func TestOperatorContract(t *testing.T) {
 			t.Errorf("account.created: invite %v, want %d", at(ev, "data", "invite"), invite)
 		}
 	}
-	if next := feed["next"].(string); c.call("GET", "/v1/admin/events?owner="+strconv.FormatInt(now, 10)+"&after="+next, "")["next"] != next {
+	c.narrows("/v1/admin/events", "events", "limit=1", nil)
+	c.narrows("/v1/admin/events", "events", "after=3", func(x object) bool { return whole(x["seq"]) > 3 })
+	c.narrows("/v1/admin/events", "events", "owner="+strconv.FormatInt(owner, 10), func(x object) bool { return whole(at(x, "event", "owner")) == owner })
+	if next := feed["next"].(string); c.call("GET", "/v1/admin/events?after="+next, "")["next"] != next {
 		t.Error("next moved without an event")
 	}
 	mu.Lock()
@@ -554,8 +622,8 @@ func TestOperatorContractScopes(t *testing.T) {
 	}
 }
 
-// Every setting has its key in the configuration file and its variable, and both do the same; the example file of
-// docs/OPERATOR-API.md is one.
+// Every setting has its key in the configuration file and, but for the limits of new accounts, its variable, and both do
+// the same; the example file of docs/OPERATOR-API.md is one.
 func TestOperatorContractSettings(t *testing.T) {
 	c := readOperatorContract(t)
 	read := func(file string, env map[string]string) config.Config {
@@ -600,7 +668,11 @@ func TestOperatorContractSettings(t *testing.T) {
 		if reflect.DeepEqual(fromFile, base) {
 			t.Errorf("%s changes nothing", key)
 		}
-		if name, ok := s["env"].(string); ok && !reflect.DeepEqual(load(nil, map[string]string{name: s["envExample"].(string)}), fromFile) {
+		name, ok := s["env"].(string)
+		if !ok && !strings.HasPrefix(key, "accounts.defaults.") {
+			t.Errorf("%s has no variable", key)
+		}
+		if ok && !reflect.DeepEqual(load(nil, map[string]string{name: s["envExample"].(string)}), fromFile) {
 			t.Errorf("%s does not do what %s does", name, key)
 		}
 	}

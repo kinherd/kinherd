@@ -227,9 +227,7 @@ func (n *Node) setKeysLocked(st trust.State) error {
 // enforceChanged enforces a new keyring. A removed key's packages stop serving at once (servable); unloading and
 // quarantine wait for a recipe install that is running (enforceMu).
 func (n *Node) enforceChanged() {
-	if n.link != nil {
-		n.link.Nudge()
-	}
+	n.nudge()
 	if n.enforceMu.TryLock() {
 		defer n.enforceMu.Unlock()
 		n.enforceTrustLocked()

@@ -91,8 +91,8 @@ or `systemctl --user restart kinherd-node`):
 | `loraScale` | `1` | the adapter's scale, 0.01 to 2 |
 | `env` | | environment pairs for llama-server, only the fixed allowlist and only with `binary` + `binarySha256` ([llama-server's environment](#llama-servers-environment)) |
 | `runtime` | | where the pinned binary comes from (`PrismML-Eng/llama.cpp@prism-b12178-03ec600`); a label for status and proof records, needs `binarySha256` |
-| `contextSize` | `4096` | `--ctx-size` (shared by the slots) |
-| `parallel` | `1` | `--parallel` slots = requests the node runs at once on this model; `queueSize` more wait, then 429 `busy` |
+| `contextSize` | `4096` | `--ctx-size`: llama-server divides it by the slots, so each conversation gets `contextSize` / `parallel`. `kinherd-node up` writes a whole context per slot: 16384 tokens from 32 GB of memory, 8192 from 12 GB, else 4096 |
+| `parallel` | `1` | `--parallel` slots = requests the node runs at once on this model; `queueSize` more wait, then 429 `busy`. The slots are only used up to `maxInFlight` on the node and `nodes.maxInFlight` on the hub (2 each by default). `kinherd-node up` writes 2 from 16 GB of memory when the model and two whole contexts fit in half of it, else 1 |
 | `threads` | llama.cpp's | `--threads` |
 | `gpuLayers` | llama.cpp's | `--n-gpu-layers` (`0` = CPU only, `99` = everything on the GPU) |
 | `tools` | `false` | tool calling ([Tool calls](#tool-calls)): adds `--jinja` to llama-server's arguments (once, also when `args` has it); `--no-jinja` in `args` is then refused |
@@ -106,7 +106,7 @@ or `systemctl --user restart kinherd-node`):
 | `keepLoadedWhenPaused` | `false` | keep llama-server running while the guest policy pauses the node |
 | `sandbox` | `auto` | how llama-server is contained: `auto`, `require` or `off` ([Sandbox](#sandbox)) |
 | `sandboxReadPaths` | | more paths a Linux sandbox shows llama-server read-only (an odd GPU driver layout; [Sandbox](#sandbox)) |
-| `memoryMaxMB` | min(6144, RAM - node cap - 1024); with `memoryMB` at least `memoryMB` + max(1024, `memoryMB`/4) | llama-server's memory cap in its own systemd unit or scope (Linux; [Sandbox](#sandbox)) |
+| `memoryMaxMB` | min(6144, RAM - node cap - 1024); with `memoryMB` at least that + 1024 for the prompt cache + the larger of 1024 and a quarter of both | llama-server's memory cap in its own systemd unit or scope (Linux; [Sandbox](#sandbox)) |
 
 `kinherd-node status` lists the chat models under *Chat* with their state, backend, pid, restarts, whether their
 files are pinned and how llama-server is sandboxed, and on a `launch:` line the speculative decoding type, the
@@ -145,12 +145,13 @@ The node checks the files llama-server runs before it starts it. A swapped file 
   change it.
 - **Fast restarts.** The pin file keeps each file's size, modification time, change time, device and inode. A
   first-use pinned file that has not changed is not hashed again; a changed one is.
-- **Hung file systems.** Checking the files before a start (the hashing included) has no deadline while it
-  reads, so a large model on a slow disk takes as long as it takes; one that reads nothing for 60 s (a hung file
-  system) refuses that start until the node restarts ("no progress for 60 s") instead of keeping the model
-  "loading". The node hashes one model's files at a time (they often share a disk); waiting for another model
-  does not count, and status shows it ("waiting for <model>'s file check", status.json `waiting`). A pause or a node stop ends the check, and a check given up on that finishes later changes
-  none of a newer start's files.
+- **Hung file systems.** Checking the files before a start (the hashing included) has no deadline while it reads, so a
+  large model on a slow disk takes as long as it takes; one that reads nothing for 60 s (a hung file system) ends that
+  start ("made no progress for 1m0s") instead of keeping the model "loading"; the node tries again at the next resume
+  (after a pause) or when it restarts. The node hashes one model's files at a time (they often share a disk); waiting
+  for another model does not count, and status shows it ("waiting for <model>'s file check", status.json `waiting`). A
+  pause or a node stop ends the check, and a check given up on that finishes later changes none of a newer start's
+  files.
 - **Before the start.** Right before it starts llama-server, the node compares the files and the scanned
   directories again: a new llama.cpp library or `.metallib` in one of them, or a changed one, stops the start.
   Every directory named in `libggml` that exists is scanned and watched (also an empty one). Directories it
@@ -158,18 +159,19 @@ The node checks the files llama-server runs before it starts it. A swapped file 
   too: if one appears, that is a change.
 - **While it runs.** When the model has loaded, and then every two minutes, the node compares the files and
   directories again (symlink targets, size, times, device, inode) and lists what llama-server has mapped
-  (`/proc/<pid>/maps` on Linux, `/usr/bin/vmmap` on macOS). It stops llama-server for a changed file, a mapped
-  llama.cpp library or `.metallib` that is not pinned or was deleted, and on Linux for a mapped pinned path or a
-  running binary (`/proc/<pid>/exe`) with another inode than the pinned file (the device number is not compared:
-  btrfs and overlayfs report other numbers there). These checks run
+  (`/proc/<pid>/maps` on Linux, `/usr/sbin/lsof` on macOS). It stops llama-server for a changed file, a mapped
+  llama.cpp library or `.metallib` that is not pinned or was deleted, for a mapped pinned path with another inode
+  than the pinned file, and on Linux for a running binary (`/proc/<pid>/exe`) with another inode (the device number
+  is not compared: btrfs and overlayfs report other numbers there). These checks run
   beside the server, so pausing and health checks never wait for them.
-- **The first check must succeed.** The model counts as loaded only after the first check has passed. If the node
-  cannot list the mapped files then (no `vmmap`, a timeout, `/proc` not readable), it stops llama-server with an
-  error until the node restarts. A later check that cannot list them adds a warning to `kinherd-node status`
-  each time and is a gap like the sandbox check's: with `sandbox` `require` it stops the model until the node
-  restarts, otherwise the model serves its owner only until a check lists them again. A running check that does
-  not answer within 210 s (twice the 60 s check deadline and a grace of 90 s) is a gap too, flagged when that
-  time is up and cleared once it answers. The mapped-file check is best effort: it shows what llama-server loaded, it does not contain it.
+- **The first check must succeed.** The model counts as loaded only after the first check has passed. If the node cannot
+  list the mapped files then (no `lsof`, a timeout, `/proc` not readable), it stops llama-server with an error and tries
+  again at the next resume or when it restarts. A later check that cannot list them adds a warning to
+  `kinherd-node status` each time and is a gap like the sandbox check's: with `sandbox` `require` it stops the model
+  until the node restarts, otherwise the model serves its owner only until a check lists them again. A running check
+  that does not answer within 210 s (twice the 60 s check deadline and a grace of 90 s) is a gap too, flagged when that
+  time is up and cleared once it answers. The mapped-file check is best effort: it shows what llama-server loaded, it
+  does not contain it.
 - **Permissions.** The node refuses a file, or a directory above it (also above the path through its symlinks),
   that belongs to another user than you or root, or that others may write. A root-owned sticky directory such as
   `/tmp` is accepted. The node never changes the permissions of your files itself.
@@ -202,7 +204,7 @@ The node checks the files llama-server runs before it starts it. A swapped file 
   Warnings show in the log and in `kinherd-node status` (one per directory). macOS ACLs are not checked. The
   state directory must belong to you and not be writable by others, nor by a group other than your private group.
 - **Mismatch.** The node does not start llama-server, shows the error in `kinherd-node status`, and does not
-  retry until it restarts.
+  retry until it restarts. The same goes for a file whose permissions it refuses.
 - **After an intended upgrade** (a new quantisation, a llama.cpp upgrade, another `llama-server` on `$PATH`):
   `kinherd-node pin --reset [ID]` (or `kinherd-node pin ID --reset`) hashes the files as they are now, prints the
   old and new digests, and writes them into `config.json` (with a backup) and `llm-pins.json`. Restart the node
@@ -241,6 +243,9 @@ The node checks the files llama-server runs before it starts it. A swapped file 
   `XDG_DATA_HOME` in an empty directory of its own, and `CUDA_CACHE_DISABLE=1`: no CUDA kernel cache that
   something else could change. On a GPU whose kernels the build only has as PTX, CUDA then compiles them again at
   each start, which can take a while.
+- **Prompt cache.** llama-server keeps earlier conversations in memory, by default up to 8192 MB. The node sets
+  `LLAMA_ARG_CACHE_RAM=1024` (MB), enough for one long conversation; `--cache-ram` in `args` wins. It is not part of
+  the launch hash, nor of `memoryMB`; the default memory cap counts it ([Sandbox](#sandbox)).
 - **Config files.** Recent llama-server reads `/etc/llama.cpp/config.ini` and `$XDG_CONFIG_HOME/llama.cpp/config.ini`
   before its command line. The node points `XDG_CONFIG_HOME` at an empty directory of its own, and refuses to start
   llama-server while `/etc/llama.cpp/config.ini` exists.
@@ -269,17 +274,16 @@ outside its own directories, run other programs or reach the network.
   support (it would keep the host network), bubblewrap without a system call filter or older than 0.8 (it cannot
   forbid user namespaces), and a sandbox without a memory cap of its own (no systemd user manager). The error is
   in `kinherd-node status`, and the node does not retry until it restarts. `off` never sandboxes.
-- **Unix socket.** When llama-server can listen on a unix socket (its binary holds the help text `UNIX socket`,
-  which the node looks for in the file's bytes, as the
-  llama.cpp builds that take `--host PATH.sock` do), the node starts it with
-  `--host <state>/llama-run-<id>/llama.sock` (a short temporary `kn-llm-*` directory when that path is too long
-  for a socket) and talks to it there. llama-server then needs no network at all, and the sandboxes below give it
-  none. The node dials the socket only once it knows llama-server's process, only when it is a socket of yours
-  (not a symlink: llama-server can write that directory), through the directory as the node opened it (Linux),
-  and only talks to it when the process at the other end is llama-server's own. An older build listens on `127.0.0.1:<port>` as before (see *Limits*). `kinherd-node status` shows
-  the socket as the model's address (`unix:/…/llama.sock`); `kinherd-node gates -llm <id>` finds it (and, like
-  the node, talks to it only when the process at the other end is the one status.json names, `enginePID`), and
-  `-url unix:/…/llama.sock` names one.
+- **Unix socket.** When llama-server can listen on a unix socket (the help text `UNIX socket` is in the bytes of its
+  binary or of a pinned `libllama*` library it links, as in the llama.cpp builds that take `--host PATH.sock`), the node
+  starts it with `--host <state>/llama-run-<id>/llama.sock` (a short temporary `kn-llm-*` directory when that path is
+  too long for a socket) and talks to it there. llama-server then needs no network at all, and the sandboxes below give
+  it none. The node dials the socket only once it knows llama-server's process, only when it is a socket of yours (not a
+  symlink: llama-server can write that directory), through the directory as the node opened it (Linux), and only talks
+  to it when the process at the other end is llama-server's own. An older build listens on `127.0.0.1:<port>` as before
+  (see *Limits*). `kinherd-node status` shows the socket as the model's address (`unix:/…/llama.sock`);
+  `kinherd-node gates -llm <id>` finds it (and, like the node, talks to it only when the process at the other end is the
+  one status.json names, `enginePID`), and `-url unix:/…/llama.sock` names one.
 - **The root (Linux).** llama-server's root file system is empty and read-only; only an allow-list is bound into it:
   `/usr` (all of it, except `/usr/local`, which is an empty read-only directory: what no package manages, and
   the sockets of such software) and the merged `/bin`, `/sbin`, `/lib*` (as their symlinks, or bound
@@ -370,41 +374,40 @@ outside its own directories, run other programs or reach the network.
   shader cache in your user cache directory is not reachable, so Metal compiles llama.cpp's shaders at each start
   (several seconds). Apple calls `sandbox-exec` deprecated; when it is missing, `auto` runs llama-server
   unsandboxed with a warning.
-- **Checked on the running process (Linux).** Right after the start, and before the model counts as loaded, the
-  node compares llama-server's namespaces (`/proc/<pid>/ns/{user,mnt,pid,net,ipc,uts}`) with its own, reads its
-  flags (`NoNewPrivs` 1, `Seccomp` 2, `CapEff` 0) and its root mount (read-only), checks that its `/dev` holds
-  only the API devices and the GPU nodes (no sound, video, `hidraw`, input or terminal devices; checked with a
-  terminal open), that its `/dev/shm` and `/dev/mqueue` are not the host's, that its root has no top-level
-  entry outside the allow-list, that no socket the node's `/proc/net/unix` lists (by its name as bound and as
-  that name resolves now) exists in its mount namespace, that no socket file is in the parts of its root no
-  distribution package fills (the root's directories outside `/usr` and `/lib*`: `sandboxReadPaths` and the
-  llama.cpp directories; a walk of at most 8 levels and 20000 entries: one that cannot finish fails the check),
-  that the bound loader files are there and `/usr/local` holds nothing else, and that the node's key,
-  pin, env, config and identity files,
-  entries of your home directory and of every hidden directory, `/run/user/<uid>` and `/run`'s system sockets do
-  not exist in its mount namespace. The status lists what was confirmed as *(checked)*; what is only configured is
-  *(set)*. Sockets of the host bound by a relative name cannot be checked: they are listed, not counted as a
-  gap (any local user could make one). Each check has a deadline (60 s; a hung file system): not finishing is a
-  gap, and only one check per model runs at a time, also across restarts of llama-server (one still pending is
-  a gap too). Under `require` such a gap stops the model until the node restarts, like any other; under `auto`
-  the model serves its owner only and keeps running (no restart). Planning a start (the paths, the
-  `sandboxReadPaths` checks) has a deadline too (60 s): a hung mount refuses that start until the node restarts,
-  and a node stop or pause never waits for it. The node refuses to start llama-server when one of its own
-  directories (config, data, state) is inside `/usr` or inside a path the root shows. Another owner whose request is refused gets a generic answer; the reason stays in the log and
-  the status. With `require` every gap the
-  check finds stops llama-server; with `auto` a gap makes the model serve only its owner. macOS has no such check: `sandbox-exec`
-  starts llama-server only after the kernel took the profile.
-- **Memory.** The node's service and each llama-server have separate caps: the service `nodeMemoryMaxMB` (for a
-  node with chat models; when it is not set, max(512, `memoryLimitMB` + 256) when models run inside the node
-  (packages in its `models/` directory), else 512, with `MemoryLow=` at half of it so the node's memory is
-  reclaimed last), each llama-server `memoryMaxMB` in its unit or scope (default: min(6144, the machine's memory -
-  the node's cap - 1024 MB), at least 512; when the entry sets `memoryMB`, at least `memoryMB` + max(1024,
-  `memoryMB`/4), so `MemoryHigh` stays above what the model needs, never above the machine's memory; both values at most 16 TiB). Together a node may use their sum: on a 16 GB
-  machine 1280 + 6144 MB for one chat model on a node that also runs packaged models (`memoryLimitMB` 1024), 512 +
-  6144 MB on one that does not; a 13000 MB model (`memoryMB` 13000) gets 16250 MB, so the node and that engine
-  together may use 512 + 16250 MB. The cap also charges the model's mapped page cache: a cap below the model's size
-  means heavy paging. Set `memoryMaxMB` to choose the cap yourself (it always wins). Without a user manager (bubblewrap or no sandbox in a container) llama-server stays in the node's
-  cgroup, with a warning. macOS has no memory cap.
+- **Checked on the running process (Linux).** Right after the start, and before the model counts as loaded, the node
+  compares llama-server's namespaces (`/proc/<pid>/ns/{user,mnt,pid,net,ipc,uts}`) with its own, reads its flags
+  (`NoNewPrivs` 1, `Seccomp` 2, `CapEff` 0) and its root mount (read-only), checks that its `/dev` holds only the API
+  devices and the GPU nodes (no sound, video, `hidraw`, input or terminal devices; checked with a terminal open), that
+  its `/dev/shm` and `/dev/mqueue` are not the host's, that its root has no top-level entry outside the allow-list, that
+  no socket the node's `/proc/net/unix` lists (by its name as bound and as that name resolves now) exists in its mount
+  namespace, that no socket file is in the parts of its root no distribution package fills (the root's directories
+  outside `/usr` and `/lib*`: `sandboxReadPaths` and the llama.cpp directories; a walk of at most 8 levels and 20000
+  entries: one that cannot finish fails the check), that the bound loader files are there and `/usr/local` holds nothing
+  else, and that the node's key, pin, env, config and identity files, entries of your home directory and of every hidden
+  directory, `/run/user/<uid>` and `/run`'s system sockets do not exist in its mount namespace. The status lists what
+  was confirmed as *(checked)*; what is only configured is *(set)*. Sockets of the host bound by a relative name cannot
+  be checked: they are listed, not counted as a gap (any local user could make one). Each check has a deadline (60 s; a
+  hung file system): not finishing is a gap, and only one check per model runs at a time, also across restarts of
+  llama-server (one still pending is a gap too). Under `require` such a gap stops the model until the node restarts,
+  like any other; under `auto` the model serves its owner only and keeps running (no restart). Planning a start (the
+  paths, the `sandboxReadPaths` checks) has a deadline too (60 s): a hung mount ends that start, which is tried again at
+  the next resume or when the node restarts, and a node stop or pause never waits for it. The node refuses to start
+  llama-server when one of its own directories (config, data, state) is inside `/usr` or inside a path the root shows.
+  Another owner whose request is refused gets a generic answer; the reason stays in the log and the status. With
+  `require` every gap the check finds stops llama-server; with `auto` a gap makes the model serve only its owner. macOS
+  has no such check: `sandbox-exec` starts llama-server only after the kernel took the profile.
+- **Memory.** The node's service and each llama-server have separate caps: the service `nodeMemoryMaxMB` (for a node
+  with chat models; when it is not set, max(512, `memoryLimitMB` + 256) when models run inside the node (packages in its
+  `models/` directory), else 512, with `MemoryLow=` at half of it so the node's memory is reclaimed last), each
+  llama-server `memoryMaxMB` in its unit or scope (default: min(6144, the machine's memory - the node's cap - 1024 MB),
+  at least 512; when the entry sets `memoryMB`, at least that plus 1024 MB for the prompt cache plus the larger of 1024
+  MB and a quarter of both, so `MemoryHigh` stays above what the model needs, never above the machine's memory; both
+  values at most 16 TiB). Together a node may use their sum: on a 16 GB machine 1280 + 6144 MB for one chat model on a
+  node that also runs packaged models (`memoryLimitMB` 1024), 512 + 6144 MB on one that does not; a 13000 MB model
+  (`memoryMB` 13000) gets 17530 MB, so the node and that engine together may use 512 + 17530 MB. The cap also charges
+  the model's mapped page cache: a cap below the model's size means heavy paging. Set `memoryMaxMB` to choose the cap
+  yourself (it always wins). Without a user manager (bubblewrap or no sandbox in a container) llama-server stays in the
+  node's cgroup, with a warning. macOS has no memory cap.
 - **Leftovers.** A llama-server that no unit or scope holds (macOS, bubblewrap or no sandbox without a user
   manager) is recorded in `llm-<id>.run` with its pid, binary and start time (and boot id on Linux). After a node
   was killed, the next start stops it only when the recorded binary is the llama-server this start runs (as pinned)
@@ -538,8 +541,11 @@ MCP, embeddings, the models router). The flags the node sets itself (`--model`, 
   request, which stops the generation, and the node still answers with the tokens streamed so far. Errors reach
   clients as generic messages (`model … is not available right now`, `inference failed`); llama-server's output and
   errors stay in the node's log and `kinherd-node status`.
+- **Speed in the log.** After an answer the node logs `msg="chat answered"` with the model (`llm`) and what
+  llama-server measured: `promptTokens`, `cachedTokens` and `promptTokensPerSec` when at least 64 prompt tokens were
+  new, `answerTokens` and `answerTokensPerSec` from 16 answer tokens.
 - **Shared serving.** A chat model from `config.json` is a file on your disk that nothing signed describes. The
-  hub offers it to its owner's keys only: never to other owners through the market or trusted groups, and other
+  hub offers it to its owner's keys only: never to other owners through credits or trusted groups, and other
   owners do not see it in the node list. The hub shares a chat model only with positive evidence: the node
   reports the SHA-256 of the signed manifest it loaded the model from (`manifestSha256`), and it equals the
   manifest of that id and version in the hub's package store, a chat package. A model without it (a local GGUF
@@ -575,8 +581,8 @@ OpenAI tool calling works on node chat models end to end, streamed or not:
 - **Everything else is unchanged**: keys, scopes, `local` keys, quotas, budgets, `openai.maxTokens`,
   `openai.chatTimeoutSec`, the audit log and `X-AIGW-Path*` apply as for any chat request. The tools themselves run
   on the client; neither the hub nor the node executes anything.
-- **Sealing**: the OpenAI routes refuse sealed bodies (415) with or without tools, as before ([E2E.md](E2E.md) §6);
-  sealed chat is future work.
+- **Sealing**: the OpenAI routes refuse sealed bodies (415) with or without tools. A sealed chat goes to the native
+  API (`/v1/models/{id}/run`) and is answered in one piece, not streamed ([E2E.md](E2E.md) §6).
 
 ## Anthropic Messages and the OpenAI Responses API
 
@@ -599,11 +605,11 @@ curl -s $ANTHROPIC_BASE_URL/v1/messages -H "x-api-key: $ANTHROPIC_API_KEY" -H 'a
   -H 'Content-Type: application/json' -d '{"model":"qwen3-coder-30b","max_tokens":256,"messages":[{"role":"user","content":"Hi"}]}'
 ```
 
-Coding clients send long prompts and many tools: give the model `"tools": true` and a large `ctxSize` (32k or more),
-and raise `openai.maxTokens` / `openai.chatTimeoutSec` on the hub if answers are cut. Things that do not carry over:
-`thinking` (ignored; the model's own reasoning output is not returned), `top_k` (dropped), server tools such as web
-search (400), prompt caching (`cache_control` ignored, `count_tokens` is an estimate), and `stop_reason:
-"stop_sequence"` (llama.cpp does not say which stop word matched, so it reads as `end_turn`).
+Coding clients send long prompts and many tools: give the model `"tools": true` and a large `contextSize` (32k or more
+for each slot), and raise `openai.maxTokens` / `openai.chatTimeoutSec` on the hub if answers are cut. Things that do not
+carry over: `thinking` (ignored; the model's own reasoning output is not returned), `top_k` (dropped), server tools such
+as web search (400), prompt caching (`cache_control` ignored, `count_tokens` is an estimate), and
+`stop_reason: "stop_sequence"` (llama.cpp does not say which stop word matched, so it reads as `end_turn`).
 
 The OpenAI SDK's Responses client:
 
@@ -621,16 +627,16 @@ the hub, which cannot read a sealed body ([E2E.md](E2E.md) §6).
 
 ## Memory, timeouts and macOS
 
-- **systemd memory caps.** Without chat models the node's user unit has `MemoryHigh=1280M` / `MemoryMax=1536M`.
-  With `llm` entries llama-server runs in a unit or scope of its own with its own cap, `memoryMaxMB` per model
-  (default min(6144, the machine's memory - the node's cap - 1024 MB), at least `memoryMB` + max(1024,
-  `memoryMB`/4) when `memoryMB` is set; `MemoryHigh` is 5/6 of it, no swap,
-  `TasksMax=512`), and `kinherd-node install` (and `kinherd-node up`, when it adds the first model; after adding
-  one by hand run `kinherd-node install` again) caps the node's service at `nodeMemoryMaxMB` (when it is not set,
-  max(512, `memoryLimitMB` + 256) when models run inside the node (packages in its `models/` directory when
-  `install` runs; run it again after the first package), else 512) with `MemoryLow=` at half of it. A node with one
-  chat model may so use 1280 + 6144 MB by default with packaged models, 512 + 6144 MB without
-  ([Sandbox](#sandbox)). Without a user manager llama-server stays in the node's cgroup. GPU memory is not covered by these limits.
+- **systemd memory caps.** Without chat models the node's user unit has `MemoryHigh=1280M` / `MemoryMax=1536M`. With
+  `llm` entries llama-server runs in a unit or scope of its own with its own cap, `memoryMaxMB` per model (default
+  min(6144, the machine's memory - the node's cap - 1024 MB), more when `memoryMB` asks for it, see [Sandbox](#sandbox);
+  `MemoryHigh` is 5/6 of it, no swap, `TasksMax=512`), and `kinherd-node install` (and `kinherd-node up`, when it adds
+  the first model; after adding one by hand run `kinherd-node install` again) caps the node's service at
+  `nodeMemoryMaxMB` (when it is not set, max(512, `memoryLimitMB` + 256) when models run inside the node (packages in
+  its `models/` directory when `install` runs; run it again after the first package), else 512) with `MemoryLow=` at
+  half of it. A node with one chat model may so use 1280 + 6144 MB by default with packaged models, 512 + 6144 MB
+  without ([Sandbox](#sandbox)). Without a user manager llama-server stays in the node's cgroup. GPU memory is not
+  covered by these limits.
 - **Hub limits.** A chat request is bounded by the hub's `openai.chatTimeoutSec` (300 s by default) and its
   `max_tokens` by `openai.maxTokens` (4096); the node also caps it with `maxTokens` per model.
 - **macOS.** `kinherd-node` builds and runs on macOS (`go build ./cmd/kinherd-node`) and the llama.cpp adapter is the

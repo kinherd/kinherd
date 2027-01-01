@@ -1,47 +1,50 @@
-# Integrating an app with the gateway (example: Example App)
+# Moving an Android app onto Kinherd (an example)
 
-Example App embeds photos with its own copy of CLIP ViT-L/14-336 (`Embedder`, 582 MB, on the GPU). The gateway
-serves the same model with the same preprocessing as `clip-l14-336`. This guide moves the app onto the client
-library and keeps its own model as the fallback. After the change:
+The example app embeds photos with its own copy of CLIP ViT-L/14-336 (`Embedder`, 582 MB, on the GPU). Kinherd serves
+the same model with the same preprocessing as `clip-l14-336`. This guide moves the app onto the
+[client library](../client/README.md) and keeps its own model as the fallback. *Gateway* means the Kinherd app on one
+device. After the change:
 
 - With the gateway app installed on the phone, photos go over Binder (raw pixels, no network). The app no longer
   has to load its own 582 MB model.
 - Without the gateway app, or without the model on it, and on the home Wi-Fi, the app asks the hub for a **direct**
-  route and sends the photo straight to a model node on the LAN (the TV, the phone) with a single-use ticket
+  route and sends the photo straight to a node on the LAN (the TV, another phone) with a short-lived ticket
   ([DIRECT.md](DIRECT.md)); the hub is not on the data path.
-- Otherwise requests are **relayed** by the hub: the home server at `https://<hub-host>` (public certificate, system
-  trust store), which runs them on a model node or itself. A LAN-only home can still point at a phone hub with a
-  pinned certificate.
-- With no gateway at all (away from home, gateway stopped), the app's own `Embedder` runs as before.
+- Otherwise requests are **relayed** by the hub at `https://<hub-host>` (public certificate, system trust store), which
+  runs them on a node. The hub runs no model itself. A home without a hub can use one phone as a
+  [LAN server](../app/README.md#stand-alone-phone-lan-server) with a pinned certificate.
+- When none of them can be reached, the app's own `Embedder` runs as before.
 
-The embeddings are directly comparable on every path. The fallback is the same model, and the gateway uses the same
+The embeddings are directly comparable on every path. The fallback is the same model, and Kinherd uses the same
 preprocessing (letterbox and centre crop, averaged). Measured agreement between the gateway and the app is
 cosine 0.996.
 
 ## 1. Add the library
 
-Until the AAR is published, include the module from a checkout:
+The library is not in a package repository. Include it and the one module it needs from a checkout:
 
 ```kotlin
 // settings.gradle.kts of the app
-include(":aigateway-client")
-project(":aigateway-client").projectDir = file("../kinherd/client")
+include(":kinherd-client", ":bc-ed25519") // the second name is fixed: the library refers to it
+project(":kinherd-client").projectDir = file("../kinherd/client")
+project(":bc-ed25519").projectDir = file("../kinherd/bc-ed25519")
 
 // app/build.gradle.kts
-dependencies { implementation(project(":aigateway-client")) }
+dependencies { implementation(project(":kinherd-client")) }
 ```
 
-Or copy `client/build/outputs/aar/client-release.aar` into `app/libs/` and add
-`implementation(files("libs/client-release.aar"))`.
+Or copy `client/build/outputs/aar/client-release.aar` and the jar from `bc-ed25519/build/libs/` into `app/libs/` and add
+both with `implementation(files(…))`.
 
 The library's manifest adds `INTERNET`, `ACCESS_NETWORK_STATE`, the `USE_GATEWAY` permission and a
 `<queries>` entry for `dev.kinherd.app`, so the app's own manifest needs no changes.
 
 ## 2. Signing (for same-device IPC)
 
-`USE_GATEWAY` is a signature permission, so sign Example App and the gateway with **the same key**. Both debug
-builds on the same Mac already use `~/.android/debug.keystore`. Install the gateway **before** the app, or reinstall
-the app afterwards, so Android grants the permission.
+`USE_GATEWAY` is a signature permission, so sign the example app and the gateway with **the same key**. The library
+looks for the release app (`dev.kinherd.app`); a debug build of the gateway has another name unless it was built with
+`-PdebugSameAppId=true` ([app/README.md](../app/README.md#build-variants)). Install the gateway **before** the app, or
+reinstall the app afterwards, so Android grants the permission.
 
 The client also checks that the installed `dev.kinherd.app` is genuine. By default it must have the same signer
 as the app. To pin it explicitly, pass `.gatewaySigner(sha256)`, where the value comes from
@@ -51,15 +54,15 @@ If any check fails, IPC is skipped (logcat tag `GatewayClient`) and the direct, 
 
 ## 3. Hub credentials
 
-Create a client key for the app on the hub (the home server; see `server/` for the key commands), scoped to
-`clip-l14-336`. The hub has a public certificate, so the app needs only the hub URL and the key:
+Create a key for the app on the hub (dashboard, *Keys*), scoped to `clip-l14-336`. The hub has a public certificate,
+so the app needs only the hub URL and the key:
 
 ```sh
 echo "<client key>" > tools/secrets/photo-app.token     # never commit it
 ```
 
 Ship the token to the app the same way as its other private settings, for example as a file pushed into its
-external files dir. (A LAN-only setup with the phone as hub also needs the hub's `gateway.crt` PEM, see below.)
+external files dir. (A phone as LAN server also needs that phone's `gateway.crt` PEM, see below.)
 
 ## 4. Build one client for the app
 
@@ -87,9 +90,9 @@ final class Clip {
                 .fallback((id, bmp) -> Result.ofEmbedding(id, VERSION, Embedder.get(ctx).embed(bmp), "app"));
         File tok = new File(dir, "gateway-hub.token"), crt = new File(dir, "gateway-hub.crt");
         if (tok.isFile() && crt.isFile())
-            b.addHub("https://192.0.2.78:8443", read(tok), read(crt));  // LAN-only: phone hub, pinned certificate
+            b.addHub("https://192.0.2.78:8443", read(tok), read(crt));  // a phone as LAN server, pinned certificate
         else if (tok.isFile())
-            b.addHub("https://hub.example.com", read(tok));                // home-server hub, public certificate
+            b.addHub("https://hub.example.com", read(tok));                // your hub, public certificate
         return client = b.build();
     }
 
@@ -114,7 +117,7 @@ with `Clip.embed(ctx, bm)`. These calls already run on background executors.
 
 ```java
 Result r = Clip.client(ctx).run(Clip.MODEL, bm);
-Log.i("ExampleApp", "clip via " + r.path() + " on " + r.servedBy() + (r.via() == null ? "" : " via " + r.via())
+Log.i("PhotoApp", "clip via " + r.path() + " on " + r.servedBy() + (r.via() == null ? "" : " via " + r.via())
         + " (" + r.backend() + ", " + r.ms() + " ms)");
 // e.g. "clip via IPC on pixel-7-pro (gpu, 1480 ms)", "clip via DIRECT on tv (npu, 60 ms)",
 //      "clip via RELAY on tv via home-hub (npu, 900 ms)", "clip via FALLBACK on app (app, 1600 ms)"
@@ -130,11 +133,11 @@ Log.i("ExampleApp", "clip via " + r.path() + " on " + r.servedBy() + (r.via() ==
 |---|---|
 | Gateway app not installed, not genuine, or permission missing | IPC skipped (reason in logcat), next path |
 | Gateway installed but stopped | Binding starts its core without the LAN server; the first call waits for start-up (≤ 30 s) |
-| The model is only on a node (TV, …) | IPC or the hub is still used; the hub forwards to the node (`via` set). Apps never talk to nodes |
+| The model is only on a node (TV, …) | Direct when the node is on the same network, else the hub forwards to it |
 | Hub with a public certificate | `addHub(url, token)`: the system trust store and host-name check apply, nothing pinned |
 | LAN gateway unreachable | Connect timeout (3 s), then remembered as down for 30 s or until the network changes |
-| Direct node unreachable (another VLAN, firewall, wrong pin) | 300 ms connect timeout per candidate, then the relay; direct is skipped for that model for 60 s or until the network changes |
-| Hub without `/v1/route` (the phone as LAN hub) | Direct is skipped for 10 min; the relay is used |
+| Direct node unreachable (another VLAN, firewall, wrong pin) | 300 ms connect timeout per candidate, then the relay; direct is skipped for that model for 5 s, then 15 s, then 60 s, or until the network changes |
+| Hub without `/v1/route` (a phone as LAN server) | Direct is skipped for 10 min; the relay is used |
 | On mobile data | No direct attempt at all (no private IPv4 address); relay |
 | Model version differs from `requireVersion` | That gateway is skipped |
 | Nothing works and no fallback | `GatewayUnavailableException` with one reason per path |
@@ -147,27 +150,27 @@ On by default (`GatewayClient.Builder.direct(false)` turns it off). For each run
 1. The client sends `POST <hub>/v1/route` with the hub key: `{"model", "version"?, "client": {"addrs", "subnets"}}`,
    its own RFC 1918 IPv4 addresses and prefixes from the current network.
 2. The hub answers candidates: nodes near the client (same subnet, or the same public IP), each with a node URL,
-   the node certificate's `certSha256` and a single-use ticket, then the relay.
+   the node certificate's `certSha256` and a ticket for up to `uses` runs within 60 s, then the relay.
 3. The client calls `POST <node>/v1/models/<id>/run` with `Authorization: Ticket <ticket>`, a 300 ms connect
    timeout (`directConnectTimeout`), and TLS that trusts **only** the certificate with that SHA-256. No CA and no
    host-name check: the pin came over the authenticated hub connection and is the node's identity.
-4. Any failure moves to the next candidate, then to the relay. A route is requested for every call, because tickets
-   are single-use (unless the hub marks a route `"reusable"`).
+4. A node that cannot be reached or answers with an error leads to the next candidate, then to the relay. When the
+   request was sent but no answer came back, it may have run: then no other node is tried, only the app's fallback.
+5. The client keeps the ticket for the next runs of the same model and asks for a new one when it is used up or old.
 
 The result has `path() == Path.DIRECT` and `gateway()` = the node's URL. The node reports each ticketed run to the
 hub, so usage, quotas and the audit log stay on the hub.
 
 **Firewalls and VLANs:** the client must reach the node's direct port (default **9443/tcp**) on the LAN. Devices on
 different VLANs (an IoT VLAN for the TV, a main VLAN for phones) need a router rule allowing client VLAN → node:9443;
-without one, direct fails within 300 ms, the client uses the relay and skips direct for a minute. That is safe, just
-slower; set `direct(false)` to avoid the attempt altogether.
+without one, direct fails within 300 ms, the client uses the relay and skips direct for up to a minute. That is safe,
+just slower; set `direct(false)` to avoid the attempt altogether.
 
-## 7. Model nodes (phone and TV) for the home-server hub
+## 7. Phones and TVs as nodes of a hub
 
-The hub runs on a server (often behind a CDN and a reverse proxy), at `wss://<hub-host>/v1/nodes/connect` for nodes
-and `https://<hub-host>` for clients. The phone and the TV run the gateway app as **model nodes**: they dial out to
-the hub over a WebSocket, so they work behind NAT and on mobile data. Their only inbound port is the optional
-direct listener on Wi-Fi / Ethernet (§7.4). The protocol is in
+The hub is at `wss://<hub-host>/v1/nodes/connect` for nodes and `https://<hub-host>` for clients. A phone or a TV runs
+the gateway app as a **node**: it dials out to the hub over a WebSocket, so it works behind NAT and on mobile data. Its
+only inbound port is the optional direct listener on Wi-Fi / Ethernet (§7.4). The protocol is in
 [NODE_PROTOCOL.md](NODE_PROTOCOL.md); the hub side of pairing in [PAIRING.md](PAIRING.md), recipes in
 [RECIPES.md](RECIPES.md). This section is the node's view.
 
@@ -216,7 +219,9 @@ reboot with the gateway enabled); `GatewayService` itself is not exported, so th
 **Hub pin.** Once paired the node refuses to be re-pointed — by a new QR code, intent, provisioning file or an
 edited `hub.url` / `hub.certSha256` in `gateway.conf` — until the pairing is reset on the device: **Reset pairing**
 in the app, or `adb shell touch /sdcard/Android/data/dev.kinherd.app/files/pairing-reset` and an app restart.
-Re-pairing with the *same* hub (a new token) is allowed.
+Re-pairing with the *same* hub (a new token) is allowed. A `gateway.conf` that no pairing can be written into is refused
+before the code is spent; **Reset pairing** moves it to `gateway.conf.bad` and starts a new one, which still requires
+signatures unless the old file said `"requireSignature": false` or nothing about it.
 
 **Approval.** A node paired by code is usually **pending** on the hub until an admin approves it: its `welcome`
 carries `"pending": true` and the status screen says *connected to <hub> · waiting for approval on the hub* until
@@ -245,8 +250,13 @@ The hub pushes `{"type":"recipes","recipes":[…]}` after the hello and when rec
      640×480 probe image and compares `expect` (`p50InvokeMs`, `p50TotalMs`, any `pNN{Invoke,Total,Runner}Ms`);
    the `recipeStatus` notes give the p50 of each stage (queue, render, pack, invoke, readout, postprocess);
 3. sends a `benchmark` frame (with `source: "recipe"`, `recipe`, `recipeVersion`, `p50InvokeMs`, `p50TotalMs`)
-   and `{"type":"recipeStatus","recipe","version","status":"applied"|"failed"|"skipped","notes"}`. Frames wait in
-   an outbox while the link is down (the reload drops it) and go out after the next welcome.
+   and `{"type":"recipeStatus","recipe","version","status":"applied"|"failed"|"skipped"|"revoked","notes"}`. Frames wait
+   in an outbox while the link is down (the reload drops it) and go out after the next welcome.
+
+After a welcome nothing starts by itself until the trust update, the revocation list and the recipes that belong to it
+are in. A try that failed for a passing reason (the hub could not be reached or answered with an error of its own, a
+download was cut, the app was stopped while it applied the recipe) is repeated after 1, 5, 30, 120 and 360 minutes. A
+refusal, for example a wrong signature or another flavor, is not repeated until the recipe has a new version.
 
 `autoApplyRecipes` is the owner's choice, and pairing never switches it on: a first pairing starts with it off, a
 re-pairing (also after **Reset pairing**, which keeps it) keeps the previous value, and only a provisioning file
@@ -271,7 +281,7 @@ A hand-written `gateway.conf` still works (token in the file):
 Push it to `/sdcard/Android/data/dev.kinherd.app/files/gateway.conf`, then Stop and Start the gateway. The status
 screen shows `hub link (websocket): connected to <hub>`, the jobs served and the last error.
 
-On the phone, **same-device apps keep using IPC first**: Example App binds `LocalGatewayService` and runs CLIP on
+On the phone, **same-device apps keep using IPC first**: the example app binds `LocalGatewayService` and runs CLIP on
 the phone's own GPU without touching the network, whether or not the hub link is up. Only when the phone does not
 have the model does the client library go to the hub (`addHub("https://<hub-host>", key)`), which may run it on
 the TV or another node.
@@ -288,7 +298,7 @@ mobile data) it:
 - accepts only `POST /v1/models/{id}/run` with `Authorization: Ticket <ticket>` and `GET /livez`. Every other path
   or method is 404. API tokens are never accepted (401 `invalid_ticket`), and so is any ticket that is not signed by
   a key from the hub's `welcome` / `tickets` frame, has expired (±30 s skew), is for another node, model or version,
-  or was already used. When 20 000 live tickets are outstanding, new ones get 503 `too_many_outstanding_tickets`;
+  or has no use left. When 20 000 live tickets are outstanding, new ones get 503 `too_many_outstanding_tickets`;
 - runs the job like a hub job (body limit, decode, queue, timeout), audited as `direct:<key id>` with method
   `DIRECT`;
 - advertises `"direct": {"endpoints", "certSha256", "subnets"}` in hello and heartbeat (a heartbeat goes out at once
@@ -304,6 +314,6 @@ The same pattern fits any app that bundles a model the gateway can also serve:
 
 1. Pick the gateway model id and version.
 2. Keep the app's own runner as the `Fallback`.
-3. Configure the hub (`addHub`) if the app does not run on the hub's device. Only the hub: it knows the nodes.
+3. Configure the hub (`addHub`). Only the hub: it knows the nodes.
 
 For classifiers, build the fallback answer with `Result.ofLabels(id, version, labels, backend)`.

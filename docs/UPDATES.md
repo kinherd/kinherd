@@ -1,8 +1,8 @@
 # Installs and updates from the hub
 
-The hub distributes node installs and updates itself: a hub (yours, or a
-customer's) holds signed releases on its data volume and serves them to its own nodes, on its public hostname and on
-its LAN listener. Nodes on the LAN download from the LAN listener, so no extra cache is needed.
+The hub distributes node installs and updates itself: it holds signed releases on its data volume and serves them to its
+own nodes, on its public hostname and on its LAN listener. A new hub holds none until an admin pushes one (*Release
+flow*, below). Nodes on the LAN download from the LAN listener, so no extra cache is needed.
 
 ```
 GitHub (tag node-vX.Y.Z) ──node-release.yml──▶ release files + SHA256SUMS + UNSIGNED release.json
@@ -195,9 +195,11 @@ can change the script can change the keys; that is no weaker than running any sc
 templated keyIds. In particular a compromised CI workflow **can** replace the `install.sh` asset of a GitHub release
 (CI uploads the assets), and `curl …/releases/…/install.sh | sh` would run it. So:
 
-- the documented GitHub one-liner fetches the script from the **repository at the release tag**, not from the
-  release assets: `TAG=node-v0.2.0; curl -fsSL https://raw.githubusercontent.com/kinherd/kinherd/$TAG/node-linux/install/install.sh | sh -s -- --version $TAG`
-  (a workflow can still push refs, so protect `node-v*` tags with a repository ruleset: open item for the maintainer);
+- the documented GitHub one-liner fetches the script from the **repository at the release tag**, not from the release
+  assets:
+  `TAG=node-vX.Y.Z; curl -fsSL https://raw.githubusercontent.com/kinherd/kinherd/$TAG/node-linux/install/install.sh | sh -s -- --version $TAG`
+  (a workflow can still push refs; in a fork that publishes its own releases, protect `node-v*` tags with a repository
+  ruleset);
 - the hub serves `/install.sh` only after checking it against the signed manifest (sha256 and size, with the
   manifest's signature checked again from disk), so a script changed on `/data` is never served;
 - and anyone can check a copy before running it (next section).
@@ -273,15 +275,20 @@ test hub first):
 Rollback: before step 5 nothing is lost, keep signing with DEV. A compromised DEV key before step 5 can still sign
 releases that clients accept, which is the reason to finish the rotation instead of staying dual-signed.
 
-## Release flow (what the maintainer runs)
+## Release flow
 
-1. Tag: `git tag node-v0.2.0 && git push origin node-v0.2.0`. `.github/workflows/node-release.yml` builds the
-   Linux binaries, the TFLite libraries, the CLI and the APKs, writes `SHA256SUMS` and the **unsigned**
-   `release.json` (`kinherd release manifest`), and publishes a GitHub release. The publisher key never enters CI.
-2. On the Mac, from the repository:
+For whoever publishes releases: the project's own, or those of a fork with its own publisher key. To put an existing
+release of the project on your hub, start at step 2.
+
+1. Tag: `git tag node-vX.Y.Z && git push origin node-vX.Y.Z`. `.github/workflows/node-release.yml` builds the Linux
+   binaries, the TFLite libraries and the CLI (and the APKs only when the repository holds a release keystore; the
+   project's does not, its APKs are built and signed outside CI and added in step 2), writes `SHA256SUMS` and the
+   **unsigned** `release.json` (`kinherd release manifest`), and publishes a GitHub release. The publisher key never
+   enters CI.
+2. On the machine with the publisher key, from a checkout of the repository:
 
    ```sh
-   AIGW_ADMIN_KEY_FILE=~/path/to/hub-admin-key tools/release-to-hub.sh node-v0.2.0
+   AIGW_ADMIN_KEY_FILE=~/path/to/hub-admin-key tools/release-to-hub.sh node-vX.Y.Z
    # the hub: --hub URL or AIGW_HUB (required, no default); its LAN address is best for large uploads
    # https:// only (the admin key travels with it); plain http:// is refused except for localhost
    # default key: tools/secrets/dev-publisher.key; --key for another
@@ -290,33 +297,34 @@ releases that clients accept, which is the reason to finish the rotation instead
    It downloads the release (`gh release download`), checks `SHA256SUMS`, builds `kinherd` from the checkout, signs
    `SHA256SUMS` (`kinherd release sign-sums`; `--cosign-key K` adds signatures during a key rotation), signs
    `release.json` (`kinherd sign` refuses when a file does not match it), and uploads it (`kinherd release push`).
-   `--upload-github` also attaches `SHA256SUMS.sig` to the GitHub release, so installs from GitHub verify too. It is
-   **off by default**: publishing to GitHub stays the maintainer's decision per release, and without it a GitHub release has no
-   `SHA256SUMS.sig`, so installs straight from GitHub stop unless `--allow-unsigned` (installs from the hub are not
-   affected). The hub
+   `--upload-github` also puts the signed set on the GitHub release, so that installs straight from GitHub verify too:
+   `SHA256SUMS`, the signed `release.json`, the release APKs and, last, `SHA256SUMS.sig`. Then it downloads the release
+   again and checks it. Without this option a GitHub release has no `SHA256SUMS.sig`, and installs from it stop unless
+   `--allow-unsigned` (installs from the hub are not affected). The hub
    verifies the signature against its own trusted keys and every file's sha256 and size, stores the release
    atomically and moves the channel's latest pointer when the version is newer. Prefer the LAN address: Cloudflare
    caps a request body at 100 MB and a release with four APKs is larger.
 3. Nodes pick it up within their check interval (6 h ± jitter, and at start); `kinherd-node update` on a node, or
    reopening the app, checks now.
-4. Changelog, **after** step 2 succeeded (the signed release and its manifest are live on the hub; a tag alone is not
-   shipped): add an entry for the tag to `website/src/data/changelog.ts` (newest first, `tag: 'node-vX.Y.Z'`, the
-   tag's date, what shipped in the user's terms) and deploy the website. If the release push fails, the entry stays
-   out and the website is not deployed with it. `pnpm test` in `website/` fails while a `node-v*` tag in the checkout
-   has no entry or a different date; the website CI workflow checks out all tags, so the check runs there too
-   (website/README.md "Changelog").
+4. The project's website lists the release in its changelog only after step 2 succeeded
+   ([website/README.md](../website/README.md#changelog)).
 
 By hand: `kinherd release manifest -release node-vX -version-code N DIR`, `kinherd release sign-sums -key K.key DIR`,
 `kinherd sign -key K.key DIR/release.json`, `kinherd release verify-sums -pub K.pub DIR`,
 `kinherd verify -pub K.pub DIR/release.json`, `kinherd release push [-replace] [-latest] DIR`, `kinherd release list`.
 
-Admin API (admin key): `GET /v1/admin/releases` (releases and channels), `POST /v1/admin/releases/<release>`
-(tar, tar.gz or multipart; `?replace=1` overwrites, `?latest=1` makes it the channel's latest even if older),
+Admin API (admin key): `GET /v1/admin/releases` (releases and channels), `POST /v1/admin/releases/<release>` (tar,
+tar.gz or multipart; `?replace=1` overwrites, `?latest=1` makes it the channel's latest even if older),
 `DELETE /v1/admin/releases/<release>` (the channel falls back to its newest remaining release),
-`POST /v1/admin/releases/<release>/latest` (point the channel at it: roll a channel back). Uploads are refused when
-`release.json` is missing, unsigned or signed by an untrusted key (403), when a file is missing, extra, or does not
-match its sha256 or size (400), when `SHA256SUMS.sig` is present but not signed by a trusted key for this release or
-`SHA256SUMS` disagrees with the manifest (400), or when the URL's release is not the manifest's.
+`POST /v1/admin/releases/<release>/latest` (point the channel at it: roll a channel back). The hub refuses an upload
+when:
+
+- `release.json` is not signed, or not by a key the hub trusts (403);
+- `release.json` is missing, has a field the hub does not know, or names another release than the URL (400);
+- a file is missing, is not listed in `release.json`, or does not match its sha256 or size (400);
+- `SHA256SUMS.sig` is present but no trusted key signed it for this release, or `SHA256SUMS` disagrees with
+  `release.json` (400);
+- the release is stored already and `?replace=1` is not given (409).
 
 ## Linux node self-update
 
@@ -341,6 +349,9 @@ match its sha256 or size (400), when `SHA256SUMS.sig` is present but not signed 
 `kinherd-node update --check` shows what the hub offers; `kinherd-node update` installs it (or asks the running node to);
 `kinherd-node status` shows `Updates: channel stable, automatic on, last check …` and the last result. A binary in a
 directory the user cannot write (installed by a package manager) does not update itself.
+
+The trial loads a TensorFlow Lite package when the running node had one. It does not start chat models: whether
+llama-server still runs under the new version shows only after the swap.
 
 Known limit: the crash-loop guard runs in the new binary, so a release that passes the trial but crashes before its
 own start-up bookkeeping would keep crashing; the trial makes that unlikely (it runs the same binary, credentials
@@ -370,40 +381,63 @@ uninstall (losing the app's data and pairing) and install again.
 |---|---|
 | Keystore | PKCS12, alias `kinherd-release`; certificate SHA-256 `36a0428ab4eed259aaaa50af1c42f7e7032efd48488246b43eccb9960a07c1c2` (see [RELEASE-KEYS.md](RELEASE-KEYS.md)). Builds before the move to Kinherd used `aigw-release` (`a9e6754206af53a18b41537980dbef1140cc385f6fd2a15c56a6bb40e74ceb03`) |
 | CI copy | none: the public CI does not get the keystore, and `node-release.yml` then builds the release without APKs |
-| Offline copy | kept offline by the maintainer, who builds and signs the release APKs |
+| Offline copy | kept offline by the project's publisher, who builds and signs the release APKs |
 
-- `node-release.yml` writes the keystore to the runner's temp directory, builds with `-PaigwRequireReleaseKey=true`
-  (the build fails instead of falling back to a throwaway debug key), prints the signer's SHA-256 and deletes the file.
+- In a repository that holds the keystore as secrets, `node-release.yml` writes it to the runner's temp directory,
+  builds with `-PaigwRequireReleaseKey=true` (the build fails instead of falling back to a throwaway debug key), prints
+  the signer's SHA-256 and deletes the file.
 - `app/build.gradle.kts` reads `AIGW_ANDROID_KEYSTORE`, `AIGW_ANDROID_STORE_PASSWORD`, `AIGW_ANDROID_KEY_ALIAS` and
   `AIGW_ANDROID_KEY_PASSWORD`; without them local release builds are debug-signed and must never be distributed.
 - Check a downloaded APK: `apksigner verify --print-certs app-litert2-release.apk` must show the SHA-256 above.
-- The debug APKs in a release are signed with the runner's throwaway debug key and are for development only; the
-  in-app updater only offers an APK of the installed build type, so installed release builds always update to release
-  builds.
-- Never commit the keystore or passwords, and never print them in logs or messages. Restoring CI after losing the
-  secrets: set the four secrets again from the offline copy.
+- A release holds no debug APKs. The in-app updater only offers an APK of the installed build type, so installed release
+  builds always update to release builds.
+- Never commit the keystore or passwords, and never print them in logs or messages.
 
 ## Names before the rename
 
-The project was called IoT AI Gateway before it became **Kinherd**. The rename changes these names; the old ones
-keep working for a transition period, except where noted.
+The project was called IoT AI Gateway before it became **Kinherd**. Some of the old names stay for good; for the others
+the new name is the one to use and the old one is still accepted, except where noted.
 
-| What | Before | Now | Compatibility |
+### Permanent
+
+These are written into signatures, stored keys, paired devices or other people's dashboards. Renaming one would break
+them, so they do not change. New formats are called `kinherd-…-v1`.
+
+| What | Name |
+|---|---|
+| key prefix | `sk-aigw-` |
+| sealing | `aigw-sealed-v1`, `aigw-req-v1`, `aigw-resp-v1`, `aigw-jobkey-v1` (a node's job key) and `aigw-jobkey-v2` (a job key per buyer), the proofs a node signs for them `aigw-device-pop-v2` and `aigw-buyer-pop-v1`, content type `application/aigw-sealed` |
+| Android app | the key store entries `aigw-sealing-device` and `aigw-sealing-buyers`, the files `gateway.conf` and `gateway.p12` |
+| reference model named in probe results | `aigw-ref-cnn-v1` |
+| file formats | `aigw-sha256sums-v1`, the account export `aigw-export-v1` |
+| response headers | `X-AIGW-Path`, `X-AIGW-Path-Detail`, `X-AIGW-Path-Missing`, `X-AIGW-Release` |
+| metrics | `aigateway_*` |
+| cookies | `aigw_*` |
+| mDNS service types | the hub `_aigw._tcp`; a phone on its own `_aigateway._tcp`, its nodes `_aigateway-node._tcp` |
+| node directories | `~/.config/aigw-node`, `~/.local/{share,state,lib}/aigw-node` |
+| MQTT defaults | topic prefix and discovery id `aigw` (`mqtt.topicPrefix`, `discovery.nodeId`) |
+| default hub name | `aigateway-hub` (set your own with `name` / `AIGW_NAME`) |
+
+### New name, old one still accepted
+
+| What | Before | Now | The old name |
 |---|---|---|---|
-| Android app (applicationId, package) | the old personal `dev.<name>.aigateway` | `dev.kinherd.app` | none: a new app; install it, pair again, uninstall the old app |
-| Android client library | `dev.<name>.aigateway.client` | `dev.kinherd.client` | apps rebuild against the new library |
-| same-device permission / bind action | `….aigateway.permission.USE_GATEWAY` / `….BIND` | `dev.kinherd.app.permission.USE_GATEWAY` / `dev.kinherd.app.BIND` | none (follows the app) |
-| Go modules | `dev.<name>/aigateway/{server,node-linux,mqtt-bridge}` | `kinherd.dev/hub/{server,node-linux,mqtt-bridge}` | source only; external `go get` needs the go-import meta tag on kinherd.dev |
 | Linux/macOS node binary | `aigw-node` | `kinherd-node` | `~/.local/bin/aigw-node` stays as a link (deprecation note when used) |
 | node release asset | `aigw-node-linux-ARCH` | `kinherd-node-linux-ARCH` | install.sh and the release tooling accept both |
 | systemd user unit | `aigw-node.service` | `kinherd-node.service` | `kinherd-node install` removes the old unit |
 | macOS launch agent | `dev.<name>.aigw-node` | `dev.kinherd.node` | `kinherd-node install` removes any `*.aigw-node` agent |
-| node directories | `~/.config/aigw-node`, `~/.local/{share,state,lib}/aigw-node` | unchanged | pairing, keys and models are kept |
 | hub admin CLI | `aigw` (asset `aigw-OS-ARCH`) | `kinherd` (asset `kinherd-OS-ARCH`) | install a link `aigw` → `kinherd` if scripts call it; deprecation note |
-| MQTT bridge | `aigw-mqtt-bridge` (binary, image) | `kinherd-mqtt-bridge` | MQTT topics, client id, discovery ids keep `aigw` |
-| hub image | the maintainer's private image | `kinherd-hub` locally, the public registry name at the migration release | data volume unchanged |
-| environment variables | `AIGW_*` | `AIGW_*`, plus `KINHERD_*` | a set `KINHERD_X` wins over `AIGW_X` (hub, CLI, node, bridge, install.sh) |
-| wire and file formats | `aigw-sealed-v1`, `aigw-sha256sums-v1`, `aigw-jobkey-v1`, the account export `aigw-export-v1`, key prefix `sk-aigw-`, cookies `aigw_*`, mDNS `aigw-hub` | unchanged | renaming them would break signatures and paired devices |
+| MQTT bridge | `aigw-mqtt-bridge` (binary, image) | `kinherd-mqtt-bridge` | deprecation note when started under the old name |
+| Python package | `aigateway` | `kinherd` | `import aigateway` keeps working |
+| environment variables | `AIGW_*` | `KINHERD_*` | both work; a set `KINHERD_X` wins over `AIGW_X` (hub, CLI, node, bridge, install.sh) |
+| Android app (applicationId, package) | `dev.<name>.aigateway` | `dev.kinherd.app` | none: a new app; install it, pair again, uninstall the old app |
+| Android client library | `dev.<name>.aigateway.client` | `dev.kinherd.client` | none: apps rebuild against the new library |
+| same-device permission / bind action | `….aigateway.permission.USE_GATEWAY` / `….BIND` | `dev.kinherd.app.permission.USE_GATEWAY` / `dev.kinherd.app.BIND` | none (follows the app) |
+| Go modules | `dev.<name>/aigateway/{server,node-linux,mqtt-bridge}` | `kinherd.dev/hub/{server,node-linux,mqtt-bridge}` | none |
+
+With Docker Compose, a few variables work only under their old name, because Compose itself reads them:
+`AIGW_ADMIN_KEY` and `AIGW_KEY_PEPPER` (required), in `deploy/` also `AIGW_TRUSTED_PROXIES` (required), `AIGW_IMAGE`,
+`AIGW_HTTP_PUBLISH`, `AIGW_SUBNET` and `AIGW_GATEWAY`.
 
 ## Tests
 

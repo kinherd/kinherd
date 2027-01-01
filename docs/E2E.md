@@ -1,21 +1,22 @@
 # End-to-end sealing (client → node app)
 
-A client can **seal** a job to the node that will run it, so the hub, any reverse proxy or CDN in front of it and anyone on a
-plain-HTTP hop relay only ciphertext. Only the node app opens it; its answer is sealed back to a one-time key
-that only this request's client holds. This is roadmap item 7, made concrete. It matters most for **trusted groups**
-([GROUPS.md](GROUPS.md)): a family member's job runs on someone else's device through a hub neither of them may
-want to trust with the content.
+A client can **seal** a job to the node that will run it, so the hub, any reverse proxy or CDN in front of it and anyone
+on a plain-HTTP hop relay only ciphertext. Only the node app opens it; its answer is sealed back to a one-time key that
+only this request's client holds. It matters most for **trusted groups** ([GROUPS.md](GROUPS.md)): a family member's job
+runs on someone else's device through a hub neither of them may want to trust with the content.
 
 What it does **not** change: the node sees the plaintext (it has to run the model); the hub still sees who, when,
-which model, which node, sizes, status and timing (it bills, rate-limits and audits); attestation of the node's
-device key is a later step (§10).
+which model, which node, sizes, status and timing (it rate-limits, counts and audits); nothing attests the node's device
+key yet (§10).
 
 Implementations: `server/sealing` (Go reference, used by the hub for header parsing and by Go clients),
 `node-linux/internal/sealing` (a copy, kept identical by a test), `client/…/client/Sealing.java` (Java: Android
-app and client library), `sdk/python/aigw_sealing.py` (Python). All four pass the vectors in §9.
+app and client library), `kinherd.sealing` in `sdk/python` (Python; the file `sdk/python/aigw_sealing.py` still loads it
+for programs that use the old place). All four pass the vectors in §9.
 Client helpers for the relay: Go `sealing.Client` (`Run`: fetch keys, trust against pins, seal, post, open;
-`Pinned` returns the pins learnt by explicit TOFU), Python `aigw_sealing.run_sealed(hub, key, model, ct, body, pins,
-trust_on_first_use=False)`. The Java client library has the primitives (`Sealing`) but `GatewayClient` /
+`Pinned` returns the pins learnt by explicit TOFU), Python `kinherd.sealing.run_sealed(hub, key, model, ct, body, pins,
+trust_on_first_use=False)` and `chat_sealed` for chat models ([sdk/python](../sdk/python/README.md)). The Java client
+library has the primitives (`Sealing`) but `GatewayClient` /
 `DirectClient` do not seal on their own yet.
 
 ## 1. Primitives and why
@@ -185,10 +186,9 @@ answer a buyer gets therefore names **another account's device** by an opaque, s
   Android app up to 0.3.0 writes the name the hub registered it under (`alice.tv`), node-linux likewise; a node
   with `seal-alias` writes the bound name or none. The Android app and node-linux after those releases list
   `seal-alias`, open with the run's `bind` only, and leave `servedBy` out of sealed answers.
-- Compatibility plan: (1) this hub release: aliases everywhere the hub writes, real binding names only for older
-  nodes; (2) the next app and node-linux releases list `seal-alias`; (3) once the cell's sellers run them, turn on
-  `market.requireSealAlias`, after which no seller name reaches a buyer at all. Clients need no change: they bind
-  to whatever `node` the key list gives and match pins by device fingerprint as well as by name (§5).
+- When to turn on `market.requireSealAlias`: when the nodes on your hub are new enough to list `seal-alias`. After that
+  no seller name reaches a buyer at all. Clients need no change: they bind to whatever `node` the key list gives and
+  match pins by device fingerprint as well as by name (§5).
 - Direct tickets: `/v1/route` issues tickets for the caller's **own** devices only. Another account's device is
   relay only (sealed through the hub) in every market mode, the credits market and the older listing-priced
   market (credits mode off, self-hosted hubs) alike, so no ticket, real name or LAN address of another account's
@@ -265,11 +265,10 @@ and every buyer gets the bundle and alias described above.
   notes can still correlate a device by what is not an identifier: its price, its set of models, the times it is
   online, and the moment all its per-buyer kids change at once when the node process restarts.
 
-**Rollout**, as for `seal-alias`: (1) the client libraries accept v2 bundles (Go `sealing`, Java `Sealing`, Python
-`aigw_sealing`; older ones refuse them, so update clients first); (2) the app and node-linux list
-`per-buyer-keys`; (3) turn on `market.perBuyerKeys`, which serves per-buyer bundles to nodes that list the feature
-and today's bundle to older ones; (4) once the cell's sellers run such nodes, turn on
-`market.requirePerBuyerKeys`.
+**When to turn it on.** Older client libraries refuse v2 bundles, so update the clients first (Go `sealing`, Java
+`Sealing`, Python `kinherd.sealing` accept them). Then `market.perBuyerKeys` gives per-buyer bundles for nodes that list
+`per-buyer-keys` and the common bundle for older ones. When your nodes all list it, `market.requirePerBuyerKeys` leaves
+the older ones out.
 
 **Not chosen: per-run keys.** A pool of one-time job keys per node would unlink even one buyer's own runs, but the
 one-time keys could not be signed by a device key the buyer sees (that would link them again), so only the hub
@@ -383,13 +382,13 @@ hub     → client: {"sealed": "…", "servedBy", "via", "path", "price", "charg
   count tokens (text tasks) a sealed run counts at least `openai.minChatTokens` in total, whatever the node reports
   (none, or 0/0).
 - Only the native run API (`/v1/models/{id}/run`) accepts sealed bodies for now; `/v1/embed`, the OpenAI-compatible
-  endpoints and the Anthropic-compatible endpoints refuse them (415). The Anthropic Messages API (`/anthropic/v1/messages`)
-  and the OpenAI Responses API (`/openai/v1/responses`) are translated to chat completions **on the hub**, which needs
-  the plaintext, so a sealed body there is refused with 415 before anything is read or reaches a node (decided
-  2026-11-20; translating on the node instead would be the way to offer them sealed, together with sealed chat). Sealed chat runs on the native run API in one piece (above); **streaming** it is future work (per-chunk sealing
-  with the HPKE sequence): sealed runs never produce `chunk` frames. Sealed relay to devices shared in a trusted
-  group works like any other relay (shared devices are relay only); usage and limits count from the node-reported
-  `usage` and `ms` outside the ciphertext, and the hub's own usage estimate does not apply (it cannot read the body).
+  endpoints and the Anthropic-compatible endpoints refuse them (415). The Anthropic Messages API
+  (`/anthropic/v1/messages`) and the OpenAI Responses API (`/openai/v1/responses`) are translated to chat completions
+  **on the hub**, which needs the plaintext, so a sealed body there is refused with 415 before anything is read or
+  reaches a node. Sealed chat runs on the native run API in one piece (above) and cannot be streamed: sealed runs never
+  produce `chunk` frames. Sealed relay to devices shared in a trusted group works like any other relay (shared devices
+  are relay only); usage and limits count from the node-reported `usage` and `ms` outside the ciphertext, and the hub's
+  own usage estimate does not apply (it cannot read the body).
 
 ### Direct
 
@@ -403,8 +402,9 @@ carries that hash.
 ### Nodes without a job key
 
 A sealed request for a model whose nodes advertise no job key gets 409 `job_key_unknown`; the hub never forwards a
-sealed body to a node that did not advertise the kid. Unsealed requests keep working everywhere: sealing is opt-in
-per request. A later hub setting (`sealingRequired`, default true for cross-owner listings) will refuse unsealed jobs to other owners' nodes with 412 `sealing_required`.
+sealed body to a node that did not advertise the kid. Sealing is opt-in per request, with two exceptions that answer an
+unsealed job with 412 `sealing_required`: a hub in [hosted mode](SERVER.md#hosted-mode), and other accounts' devices in
+credits mode ([CREDITS.md](CREDITS.md)).
 
 ## 7. Error codes
 

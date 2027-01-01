@@ -1,8 +1,8 @@
 # MQTT bridge (an example integration)
 
-*Design and reference, Nov 2026. Code: [`mqtt-bridge/`](../mqtt-bridge/). How-to: [HOME-ASSISTANT.md](HOME-ASSISTANT.md).*
+*Design and reference. Code: [`mqtt-bridge/`](../mqtt-bridge/). How-to: [HOME-ASSISTANT.md](HOME-ASSISTANT.md).*
 
-One example of integrating the general gateway with an IoT system:
+One example of connecting a Kinherd hub to an IoT system:
 an MQTT message triggers a model on the owner's nodes, and the result goes back to MQTT. Home Assistant and Frigate
 are the worked example because they are common at home; anything that speaks MQTT (Node-RED, Zigbee2MQTT scripts,
 industrial brokers) uses the same request/result topics. The bridge is a small process between a broker and
@@ -12,7 +12,7 @@ key, and publishes results plus Home Assistant discovery so the entities appear 
 ```
  Frigate ──frigate/events──┐                          ┌── GET /api/events/<id>/snapshot.jpg ── Frigate
  HA / Node-RED / scripts ──┤      ┌──────────────┐    │
-   aigw/request/<model> ───┴────► │ aigw-mqtt-   │ ───┴── POST /v1/models/<id>/run ──► hub ──► own node
+   aigw/request/<model> ───┴────► │ aigw-mqtt-   │ ───┴── POST /v1/models/<id>/run ──► hub ──► node
                                   │ bridge       │         (client key, X-Max-Price: 0)
  HA ◄── homeassistant/…/config ── │              │
  HA ◄── aigw/state|event|result ◄─┘──────────────┘
@@ -32,9 +32,7 @@ key, and publishes results plus Home Assistant discovery so the entities appear 
 - [How it runs](#how-it-runs)
 - [Libraries](#libraries)
 - [Tests](#tests)
-- [Live test (Nov 2026)](#live-test-nov-2026)
-- [Possible later: the hub as a Frigate detector](#possible-later-the-hub-as-a-frigate-detector)
-- [Open items](#open-items)
+- [What it does not do](#what-it-does-not-do)
 
 ## Where the code lives
 
@@ -153,14 +151,14 @@ discovery configs (`discovery.prefix`, default `homeassistant`; `discovery.nodeI
 | `homeassistant/event/aigw/frigate_<rule>_<camera>/config` | its event entity |
 
 Every entity has `unique_id` `<nodeId>_<objectId>` (`_event` for event entities), `availability_topic`
-`<p>/bridge/status`, an `origin` block and one shared device ("AI Gateway", model "MQTT bridge", `sw_version`), so
+`<p>/bridge/status`, an `origin` block and one shared device ("Kinherd", model "MQTT bridge", `sw_version`), so
 HA groups them under one device. Models listed in `models` and rule × listed camera are announced at start; a rule
 without `cameras` announces a camera the first time one of its events matches, up to `discovery.maxDynamic`
 (default 16, `-1` = never): anyone who can publish on `frigate/events` could otherwise invent cameras and fill the
 broker with retained configs. Past the cap results are still published, only no entity is created (logged). With
-discovery on, prefer listing `cameras` in every rule; checking camera names against Frigate's `/api/config` is an
-open item. Removing an entity: delete it in HA,
-or publish an empty retained payload to its config topic (not automated yet).
+discovery on, prefer listing `cameras` in every rule; the bridge does not check
+camera names against Frigate. Removing an entity: delete it in HA,
+or publish an empty retained payload to its config topic.
 
 **Compact payloads for HA.** The state and event topics carry the result with every model output larger than 1 KB
 of JSON replaced by `{"omitted": true, "bytes": n, "length": n}` (e.g. a 768-float CLIP embedding, ~16 KB, which
@@ -172,7 +170,7 @@ the full output. A sensor for a model without labels (an embedding) has the stat
 | Link | How |
 |---|---|
 | Bridge → hub | `Authorization: Bearer <client key>` read from `hub.keyFile` (env `AIGW_BRIDGE_HUB_KEY_FILE`), never from the YAML itself, never logged. HTTPS with the system trust store (the hub has a public certificate), or `hub.caFile` for a private CA. Redirects are not followed (the key would travel with them). |
-| Own nodes only | `hub.ownNodesOnly: true` (default) sends `X-Max-Price: 0` on every run. Market listings cost at least `market.minPrice` (> 0) while the key owner's own nodes are free, so a 0 ceiling means only the owner's devices ever serve the bridge — and camera snapshots never reach a stranger's node, even if the market is switched on later. |
+| No paid devices | `hub.ownNodesOnly: true` (default) sends `X-Max-Price: 0` on every run, so the bridge never uses a device that costs credits, also when the hub's credits module is on. To stay on your own devices, also leave the key's `shared` off, as it is by default: a key with `shared: true` may use devices that others share with you in a group ([GROUPS.md](GROUPS.md)), which cost nothing, and camera snapshots would go there too. |
 | Key scope | Create the key with `scopes` = exactly the models the bridge uses, a `ratePerMinute` and a `dailyQuota` ([SERVER.md](SERVER.md#keys)). A leaked bridge key can then run those models at that rate, nothing else. |
 | Bridge → broker | MQTT v5. `mqtt://` on the Docker network, or `mqtts://` / `wss://` with TLS ≥ 1.2, system roots or `mqtt.caFile`, optional client certificate (`certFile`/`keyFile`). Username plus `passwordFile` (env `AIGW_BRIDGE_MQTT_PASSWORD_FILE`). Give the bridge its own broker user with an ACL: subscribe `aigw/request/+`, `frigate/events`, `homeassistant/status`; publish `aigw/#` and `homeassistant/+/aigw/#`. |
 | Bridge → Frigate | `frigate.url` (the internal API port on the Docker network). The fetcher only talks to the Frigate host and `fetch.allowHosts` (below). |
@@ -224,7 +222,9 @@ the full output. A sensor for a model without labels (an embedding) has the stat
   older than `dedupeTTLMin` or pushed out by `dedupeMax` newer ids, the same id runs again. A Frigate run that fails (snapshot fetch, hub error,
   `expired`) is run again on the event's next `update`, at most 3 runs per event and rule in all.
 - **QoS.** Subscriptions and publishes use `mqtt.qos` (default 1). Sessions are clean (no broker-side queue while the
-  bridge is down): stale camera events are not worth replaying.
+  bridge is down): stale camera events are not worth replaying. For the same reason a request or a Frigate event that is
+  stored on the broker (published with the retain flag) is not run when the bridge connects; published while it is
+  connected, it runs once.
 
 ## Privacy
 
@@ -236,14 +236,15 @@ the full output. A sensor for a model without labels (an embedding) has the stat
 - `{"url": …}` requests can only fetch from the Frigate host and `fetch.allowHosts` (`http`/`https`, no userinfo,
   redirects only to allowed hosts): a message on the broker cannot make the bridge probe the LAN or cloud metadata
   endpoints (SSRF).
-- Runs stay on the owner's own nodes (`X-Max-Price: 0`), so data stays in the house when the hub and nodes are.
-  (With a cloud-hosted hub the snapshot still transits the hub over TLS.)
+- With a key whose `shared` is off, runs stay on the key owner's own nodes, so data stays in the house when the hub and
+  the nodes are. (With a hub elsewhere the snapshot still passes through that hub, over TLS.)
 
 ## Failure modes
 
 | Situation | Behaviour |
 |---|---|
-| Broker down / restart | autopaho reconnects (2 s delay); on reconnect the bridge resubscribes, publishes `online`, announces discovery again. The Last Will marks entities unavailable meanwhile. Results finishing while disconnected wait up to 10 s for the connection, then are dropped (logged). |
+| Broker down / restart | The bridge connects again: at once when the lost connection had lasted 30 s or more, else after 2 s, doubling to 1 min; a failed attempt is repeated after 2 s. Then it subscribes again, publishes `online` and announces discovery. The Last Will marks entities unavailable meanwhile. Results finishing while disconnected wait up to 10 s for the connection, then are dropped (logged). |
+| Two bridges with the same `mqtt.clientId` | The broker lets only one of them stay connected, so they end each other's connection again and again; the log says `mqtt session taken over`. Give each bridge its own `mqtt.clientId` (and `mqtt.topicPrefix` and `discovery.nodeId`, if they should show as separate devices). |
 | Broker refuses a subscription | Usually an ACL without `homeassistant/status` or `frigate/events`. The error log names the topic; the granted topics keep working, so the bridge still publishes `online` and announces, but `/healthz` answers 503 `subscription_refused` (container unhealthy) and the bridge subscribes to the refused topics again (5 s, doubling to 5 min) until the ACL allows them. |
 | Hub unreachable | retries (not after a timeout), then an error result `hub_unavailable` / `hub_timeout`; the sensor keeps its last value, the event entity fires `error`. |
 | Hub answers 5xx / node busy | retried with backoff / `Retry-After`, then the hub's error code is published. |
@@ -253,7 +254,7 @@ the full output. A sensor for a model without labels (an embedding) has the stat
 | Flood of events | bounded queue → `busy`; rate limit protects the hub; `expired` for jobs that waited too long. |
 | HA restarted | HA's birth message → discovery republished; retained state and status are still on the broker. HA restores each event entity's last state, coming from `unavailable`: a state trigger on it fires again unless it has `not_from: unavailable` (the examples in HOME-ASSISTANT.md do). Same when the bridge reconnects. |
 | Bridge stuck / disconnected | `GET /healthz` on `health.listen` answers 503; the container HEALTHCHECK (`kinherd-mqtt-bridge healthcheck`) turns the container unhealthy. |
-| Bridge SIGTERM | stops taking new jobs, finishes running ones (up to 20 s), publishes `offline`, disconnects. The compose file sets `stop_grace_period: 25s` so Docker (default 10 s) does not kill it during the drain; keep that when you run the image another way. |
+| Bridge SIGTERM | stops taking new jobs, finishes running ones (up to 20 s), publishes `offline`, disconnects. Without a broker, everything still to publish shares one grace of 3 s, so the stop takes at most 23 s. The compose file sets `stop_grace_period: 25s` so Docker (default 10 s) does not kill it during the drain; keep that when you run the image another way. |
 | Bad config or unreadable secret | exits 2 at start with every problem listed (`-check` validates without connecting). |
 
 ## Configuration
@@ -267,7 +268,7 @@ all problems are reported at once. Annotated example with every default:
 | `hub.url` | — | hub base URL |
 | `hub.keyFile` | — | client key file (env `AIGW_BRIDGE_HUB_KEY_FILE`) |
 | `hub.caFile` | system roots | private CA for the hub |
-| `hub.ownNodesOnly` | `true` | `X-Max-Price: 0` |
+| `hub.ownNodesOnly` | `true` | `X-Max-Price: 0`: no devices that cost credits ([Auth and transport](#auth-and-transport)) |
 | `hub.timeoutSec` / `hub.retries` | 30 / 2 | per attempt / extra attempts |
 | `mqtt.url` | — | `mqtt://`, `mqtts://`, `ws://`, `wss://` |
 | `mqtt.clientId` | `kinherd-mqtt-bridge` | must be unique on the broker |
@@ -295,13 +296,14 @@ all problems are reported at once. Annotated example with every default:
 
 ## How it runs
 
-- **Docker on the home server** (now): `mqtt-bridge/Dockerfile` builds a static binary on distroless/static, uid
-  65532, no ports, no volume; `mqtt-bridge/docker-compose.yml` mounts the config read-only and the secrets directory,
-  with `read_only`, `cap_drop: ALL`, `no-new-privileges`. Put it on the same Docker network as Mosquitto and Frigate.
+- **Docker on the home server**: `mqtt-bridge/Dockerfile` builds a static binary on distroless/static, uid 65532, no
+  ports, no volume; `mqtt-bridge/docker-compose.yml` mounts the config read-only and the secrets directory, with
+  `read_only`, `cap_drop: ALL`, `no-new-privileges`. Put it on the same Docker network as Mosquitto and Frigate.
   **Healthcheck:** the image has no shell or curl, so the binary checks itself: `kinherd-mqtt-bridge healthcheck`
-  (Dockerfile `HEALTHCHECK`, compose `healthcheck:`) reads `health.listen` from the config (no secrets needed) and
-  asks `GET /healthz`: 200 `{"status":"ok","mqtt":true,"queue":n}` while connected and subscribed, else 503 (`disconnected`, or `subscription_refused` when the broker refused a topic).
-  For Docker Swarm, add a service next to the hub's with the key and the MQTT password as swarm secrets.
+  (Dockerfile `HEALTHCHECK`, compose `healthcheck:`) reads `health.listen` from the config (no secrets needed) and asks
+  `GET /healthz`: 200 `{"status":"ok","mqtt":true,"queue":n}` while connected and subscribed, else 503 (`disconnected`,
+  or `subscription_refused` when the broker refused a topic). For Docker Swarm, add a service next to the hub's with the
+  key and the MQTT password as swarm secrets.
 - **Binary** (for development): `go run ./cmd/kinherd-mqtt-bridge -config bridge.yaml`.
 
 ## Libraries
@@ -344,39 +346,12 @@ on `127.0.0.1:0`, an `httptest` hub and an `httptest` Frigate, and the bridge be
 | `TestHealthcheckCommand` (cmd) | the `healthcheck` subcommand: exit 0 healthy, 1 unhealthy / `off` / missing config / nothing listening, 2 bad flag; reads only `health.listen` |
 | config/unit tests | defaults, every validation error, example config parses, Retry-After honoured, `quota_exceeded` not retried, dedupe TTL and bound, limiter spacing, snapshot URL |
 
-## Live test (Nov 2026)
+## What it does not do
 
-Run against the live hub with a throwaway Mosquitto 2 and Home Assistant (container `stable`, 2026.11) in a Lima VM,
-the bridge natively on the Mac, a fake Frigate API serving a sample JPEG, and a dedicated client key (home owner,
-scopes `clip-l14-336` and `efficientnet-lite4-int8`, revoked afterwards). Results:
-
-- Discovery: one device "AI Gateway" with 4 sensors and 4 event entities, ids as in HOME-ASSISTANT.md.
-- Raw and JSON requests, MQTT v5 response topic with correlation data, idempotent request ids, refusal of a model
-  not in `models`: all as specified. `clip-l14-336` ran on the phone (1.5–17 s; the first call loads the model).
-- Frigate `new` + `update` of one event → one snapshot fetch (`crop=1`), one run; `efficientnet-lite4-int8` with
-  the TV asleep → `model_not_found` error event → the error automation fired.
-- Hub over its LAN address (`http://<LAN>:<port>`) and over `https://<public host>` both worked from the bridge.
-- Bridge stop → entities `unavailable` (Last Will / `offline`); restart → `online`, re-announced.
-
-Bugs found and fixed: HA's recorder refused the sensor attributes of an embedding model (> 16 KB) and the sensor
-state was empty (→ compact HA payloads, state `ok`); the example automations re-fired on every HA restart and
-bridge reconnect (→ `not_from: unavailable`); the car-log example failed on a model without `label`/`score`
-(→ `default` filters). Screenshots: [`docs/assets/ha-test/`](assets/ha-test/).
-
-## Possible later: the hub as a Frigate detector
-
-Not planned. A Frigate *detector* would run object detection on every analysed frame (tens of inferences per second,
-a ~20–30 ms budget per call), unlike the bridge's one classification per event. Frigate already has native detectors
-for the always-on hardware that meets that budget (Coral, Hailo, OpenVINO), while phones and TVs are not always on,
-so the value is low. It would need the direct path from a Python plugin, a binary tensor request type, a local
-fallback and aggregated usage instead of one audit row per frame first.
-
-## Open items
-
-- Cleanup of discovery configs for removed models/rules (empty retained payloads).
-- A Prometheus `/metrics` listener (queue depth, busy/expired counts, hub latency).
-- Persistent dedupe across restarts (only matters with QoS 1 sessions, which are off).
-- A ready-made swarm service definition (and, if there is demand, Home Assistant add-on packaging).
-- MQTT 3.1.1 fallback (paho.mqtt.golang) if a user's broker lacks v5.
-- Frigate auth (port 8971, JWT) for a Frigate that is not on the same Docker network.
-- Validate Frigate camera names against `GET /api/config` before announcing them.
+- It does not remove the discovery config of a model or rule you took out of the configuration
+  ([Home Assistant discovery](#home-assistant-discovery) says how).
+- It has no metrics endpoint, only `/healthz` and the log.
+- It remembers request ids in memory only, not across a restart.
+- It speaks MQTT v5 only. Mosquitto from 1.6, EMQX, HiveMQ and the Home Assistant add-on all do.
+- It does not sign in to Frigate (port 8971): point it at Frigate's internal port on the same Docker network.
+- It is no Frigate *detector*. It classifies one snapshot per event; Frigate's own detectors run on every frame.

@@ -1,11 +1,12 @@
-# Linux node (`kinherd-node`)
+# Node for Linux and macOS (`kinherd-node`)
 
-A model node for the Kinherd hub that runs on an ordinary Linux machine: a laptop, a desktop, a Raspberry Pi,
-an x86 or arm64 server. It connects **outbound** to the hub over the WebSocket node protocol
-([docs/NODE_PROTOCOL.md](../docs/NODE_PROTOCOL.md)), pairs with the device authorization flow
-([docs/PAIRING.md](../docs/PAIRING.md)), installs signed model packages from matching recipes
-([docs/RECIPES.md](../docs/RECIPES.md), [docs/MODEL_PACKAGE.md](../docs/MODEL_PACKAGE.md)) and runs them with
-TensorFlow Lite (LiteRT) + XNNPACK on the CPU. It describes its hardware with a **device probe**
+A model node for the Kinherd hub that runs on an ordinary computer: a laptop, a desktop, a Raspberry Pi, an x86 or arm64
+server, or a Mac. The releases and the installer are for Linux; on a Mac you build it from this directory
+([Build](#build)) and it serves chat models with llama.cpp ([docs/LLM.md](../docs/LLM.md)). It connects **outbound** to
+the hub over the WebSocket node protocol ([docs/NODE_PROTOCOL.md](../docs/NODE_PROTOCOL.md)), pairs with the device
+authorization flow ([docs/PAIRING.md](../docs/PAIRING.md)), installs signed model packages from matching recipes
+([docs/RECIPES.md](../docs/RECIPES.md), [docs/MODEL_PACKAGE.md](../docs/MODEL_PACKAGE.md)) and runs them with TensorFlow
+Lite (LiteRT) + XNNPACK on the CPU. It describes its hardware with a **device probe**
 ([docs/DEVICE_PROBE.md](../docs/DEVICE_PROBE.md)), which works on its own before pairing.
 
 On a personal machine it is a **guest**: it runs as your own user (never root) from a systemd *user* service, serves
@@ -38,12 +39,12 @@ when the service file changed, `up` never adds a model file twice. See [Three co
   of being linked with cgo. The binary therefore starts (probe, pairing, status) on machines without the runtime,
   and picks up whichever compatible library is installed: Debian's `libtensorflow-lite` 2.14 (it exports the C API
   with XNNPACK compiled in) or an upstream `libtensorflowlite_c.so` (CMake/Bazel build, any 2.x). The interpreter
-  applies the XNNPACK delegate by default, which is the CPU baseline the task asks for (and what the Android node's
-  `cpu` accelerator uses for uint8 models). The cost: the binary needs glibc's dynamic loader (it is "static-ish":
+  applies the XNNPACK delegate by default, which is also what the Android node's `cpu`
+  accelerator uses for uint8 models. The cost: the binary needs glibc's dynamic loader (it is "static-ish":
   no other shared library at start). `make static` builds a fully static probe/pairing-only binary (`-tags
   nolitert`) for musl systems.
-- **GPU/NPU backends later.** The probe already reports Vulkan, OpenCL, CUDA, ROCm, OpenVINO and `/dev/accel` NPUs
-  as *usable* or not; a model's `gpu` / `npu` accelerators are skipped with a note today (the benchmark frame says
+- **Packages run on the CPU.** The probe reports Vulkan, OpenCL, CUDA, ROCm, OpenVINO and `/dev/accel` NPUs
+  as *usable* or not; a package's `gpu` / `npu` accelerators are skipped with a note (the benchmark frame says
   `tweaks`, as on Android when it falls back).
 
 ## Build
@@ -52,10 +53,11 @@ when the service file changed, `up` never adds a model file twice. See [Three co
 cd node-linux
 make            # dist/kinherd-node-linux-amd64 and dist/kinherd-node-linux-arm64 (CGO_ENABLED=0, ~8 MB each)
 make static     # + *-static: no inference runtime, fully static
+go build -o kinherd-node ./cmd/kinherd-node   # for the machine you are on, e.g. a Mac
 make test       # unit tests (also run on macOS; the Linux-only parts are build-tagged)
 ```
 
-Needs Go ≥ 1.27 (as `server/`). Version string: `make VERSION=0.2.0`.
+Needs Go ≥ 1.27 (as `server/`). Version string: `make VERSION=<version>`.
 
 ## Install
 
@@ -65,16 +67,21 @@ release's `SHA256SUMS` and the files against it ([docs/UPDATES.md](../docs/UPDAT
 installs them to `~/.local/bin` and `~/.local/lib/aigw-node/`, pairs, installs the service and prints the status:
 
 ```sh
-TAG=node-v0.2.0; curl -fsSL https://raw.githubusercontent.com/kinherd/kinherd/$TAG/node-linux/install/install.sh | sh -s -- --version $TAG --publisher <keyId>
-curl -fsSL …/install.sh | sh -s -- --hub https://ai.example.org --publisher <keyId>   # a hub elsewhere
-curl -fsSL …/install.sh | sh -s -- --uninstall
+TAG=node-vX.Y.Z   # a signed release
+curl -fsSL https://raw.githubusercontent.com/kinherd/kinherd/$TAG/node-linux/install/install.sh | sh -s -- --version $TAG \
+  --publisher <your keyId> --publisher-key 9f0a19140a5e6b4f=pyLCPF8B4oOgjjC862jG9FvT3i1i/zNeVjBX8SnMIck=
 ```
+
+From GitHub this works from the first signed release on; for a release without `SHA256SUMS.sig` the installer stops and
+says so. `--publisher` names the key whose models the node may install (without a key of your own:
+`9f0a19140a5e6b4f`), `--publisher-key` the project's [release key](../docs/RELEASE-KEYS.md), which signs the release. Add
+`--hub https://ai.example.org` for a hub elsewhere; `--uninstall` removes everything.
 
 [`install/install.sh`](install/install.sh) `--help` lists the options (`--code`, `--name`, `--cert-sha256`,
 `--version`, `--no-pair`, `--no-service`; `AIGW_RELEASE_URL` points it at another copy of the release, `file://`
 included). The prebuilt runtime needs glibc 2.35 or newer; on older systems the script installs the node and says
 to build the runtime as below. To install from files you downloaded first, use `gh release download` and run
-`AIGW_RELEASE_URL=file://$PWD sh install.sh`.
+`AIGW_RELEASE_URL=file://$PWD sh install.sh --version <tag>`.
 
 **From your hub** (no GitHub access needed): `curl -fsSL https://<hub>/install.sh | sh` installs the hub's latest
 release and pairs with that hub; the node then **updates itself** from the hub (signed manifest, trial run, rollback;
@@ -83,9 +90,10 @@ release and pairs with that hub; the node then **updates itself** from the hub (
 
 **Releases** come from `.github/workflows/node-release.yml` on a `node-v*` tag: `kinherd-node-linux-{amd64,arm64}`,
 `libtensorflowlite_c-linux-{amd64,arm64}.so` (TFLite 2.18.0 C API with XNNPACK, built by
-[`release/build-tflite.sh`](release/build-tflite.sh) in `ubuntu:22.04`, arm64 cross-compiled, cached), the `aigw`
-admin CLI, the Android APKs, `install.sh`, `SHA256SUMS` and the unsigned update manifest `release.json`, which
-`tools/release-to-hub.sh` signs and pushes to a hub.
+[`release/build-tflite.sh`](release/build-tflite.sh) in `ubuntu:22.04`, arm64 cross-compiled, cached), the `kinherd`
+admin CLI, `install.sh`, `SHA256SUMS` and the update manifest `release.json`, which `tools/release-to-hub.sh` signs and
+pushes to a hub ([docs/UPDATES.md](../docs/UPDATES.md)). The Android APKs are built and signed outside CI and added with
+the signatures.
 
 By hand:
 
@@ -121,7 +129,7 @@ By hand:
 
 | Command | What it does | Again |
 |---|---|---|
-| `kinherd-node pair [HUB]` | device flow: prints the approval URL and code, waits for the approval, stores the token and the hub pin (details below). `HUB` is a URL or a bare host name (`ai.example.org` means `https://`); without it the node looks for a hub on this network (mDNS) | says *Already paired* and changes nothing; `--again` pairs anew with the same hub, `kinherd-node reset` forgets the pairing |
+| `kinherd-node pair [HUB]` | device flow: prints the approval URL and code, waits for the approval, stores the token and the hub pin (details below). `HUB` is a URL or a bare host name (`ai.example.org` means `https://`); without it the node looks for a hub on this network (mDNS) | says *Already paired* and changes nothing; `--again` pairs anew with the same hub ([Pair](#pair)), `kinherd-node reset` forgets the pairing |
 | `kinherd-node install` | writes the service and starts it: the systemd user unit on Linux (below), a launchd agent `~/Library/LaunchAgents/dev.kinherd.node.plist` on macOS (background process type, low I/O priority, nice 19, log in `~/Library/Logs/kinherd-node.log`). `--no-start` only writes and enables it; `--restart` restarts after you edited `config.json`. `install-service` is the old name | rewrites the file only when it changed, and restarts only then |
 | `kinherd-node up` | finds `llama-server` and GGUF models, adds them to `config.json` `llm`, installs or restarts the service, then waits until the hub has welcomed the node (connected, not pending approval) and its chat models are loaded, and prints the models it serves | adds nothing that is already configured, so the file stays as it is |
 
@@ -139,7 +147,9 @@ By hand:
   configured yet; `--model FILE.gguf` (repeatable) adds exactly those. Without a terminal and without either flag
   it lists the files and adds nothing.
 - **Defaults**: id from the file name (`Qwen2.5-1.5B-Instruct-Q4_K_M.gguf` → `qwen2.5-1.5b-instruct-q4_k_m`),
-  `contextSize` 4096 below 12 GB of RAM, 8192 below 32 GB, 16384 above; `parallel` 2 from 16 GB, else 1;
+  4096 tokens of context for each slot below 12 GB of RAM, 8192 below 32 GB, 16384 from there; `parallel` 2 from 16 GB
+  when the model fits in half the RAM with both contexts, else 1; `contextSize` is the two multiplied, because
+  llama-server divides it by its slots;
   `gpuLayers` 99 on Apple Silicon (Metal), llama.cpp's own default elsewhere; `args` `["--jinja"]` (tool calls with
   the model's chat template); `memoryMB` estimated; `sha256`, `binarySha256` and `librarySha256`, the digests of the
   model, llama-server and its libraries, so a swapped file is refused ([docs/LLM.md](../docs/LLM.md#pinning);
@@ -164,15 +174,20 @@ The node shows a code (`K7TQ-3MZA`) and the hub's approval URL. Open the hub das
 device**, enter the code, compare the fingerprint the hub shows (machine model, CPU, OS, RAM, source IP) and
 approve. Approving a device request also approves the node; it connects without further clicks.
 
-- `--publisher <keyId>` (repeatable) names the publisher keys you trust, read from the dashboard (*Add device*
-  lists them) or the pairing QR payload. Keys the hub offers are trusted only if listed (as on Android, so a hub or
-  a man in the middle cannot slip in its own signing key). Without `--publisher`, an interactive terminal shows
-  the offered keys and asks; `--trust-offered-keys` accepts them non-interactively. With no trusted key, signed
-  packages and recipes are refused and recipes are not applied automatically.
+- `--publisher <keyId>` (repeatable) names the publisher keys you trust, read from the dashboard (the *Recipes* page
+  lists them) or the pairing QR payload. Keys the hub offers are trusted only if listed (as on Android, so a hub or a
+  man in the middle cannot slip in its own signing key). Without `--publisher`, an interactive terminal shows the
+  offered keys and asks; `--trust-offered-keys` accepts them non-interactively. With no trusted key, signed packages and
+  recipes are refused and recipes are not applied automatically.
 - `--code K7TQ3MZA` redeems a pairing code (*Add device → Create code*) instead; the node is then pending until
   approved on *Nodes*. `--payload '<QR JSON>'` takes the whole QR payload (hub, code, publishers, certificate pin).
 - `--cert-sha256 <hex>` pins a self-signed hub's certificate (SHA-256 of the DER); then only that certificate is
   accepted, from the first request on.
+- `--again` makes a new pairing with the same hub, for example to trust a publisher key you left out
+  (`kinherd-node pair ai.example.org --again --publisher <keyId>`). It trusts only the keys named or confirmed this
+  time, the hub lists the machine as a new node that has to be approved, and the old entry stays on the hub until
+  you revoke it. Without `--again`, `pair` on a paired machine changes nothing; when the command names a
+  `--publisher` key that is not trusted there, it says so and exits with 1.
 - **Hub pin:** once paired the node refuses to talk to another hub (pairing again elsewhere, or a changed `wsUrl`)
   and never drops or swaps a pinned certificate; `kinherd-node reset` forgets the pairing first.
 - The token, the pin and the trusted keys are stored in `~/.config/aigw-node/credentials.json`, mode 0600 in a 0700
@@ -205,10 +220,15 @@ limit of `memoryLimitMB`).
 | `maxTempC` | `90` | pause while any thermal zone is this hot (0 = off) |
 | `checkSeconds` | `2` | sampling period: pausing happens within this time |
 
-User input comes from systemd-logind's idle hint for your sessions (GNOME, KDE and other desktops set it after
+On Linux user input comes from systemd-logind's idle hint for your sessions (GNOME, KDE and other desktops set it after
 their own idle delay; text sessions from TTY activity) and from the keyboard/touchpad/mouse interrupt counters in
 `/proc/interrupts`; no root, no input-device access. With neither available (a headless box) the machine counts as
-idle once the CPU has been quiet for `idleMinutes`. When the node **pauses** it immediately sends a heartbeat with
+idle once the CPU has been quiet for `idleMinutes`.
+
+On macOS user input comes from the HID system's idle time (`ioreg`), and the CPU load of other programs is not read, so of
+your own use only the keyboard, the mouse or the trackpad pauses the node. A Mac that only serves sets `"requireIdle": false`.
+
+When the node **pauses** it immediately sends a heartbeat with
 no models, so the hub stops routing to it (no reconnect, no failed requests), refuses any run that still arrives
 with 503 + `retryAfter`, and lets a running job finish (tens of milliseconds). It **resumes** only after a full
 quiet period. Recipe installs and the start-up benchmark also wait until the machine is idle.
@@ -218,7 +238,7 @@ quiet period. Recipe installs and the start-up benchmark also wait until the mac
   off under load, keep `requireIdle: true` and set `idleMinutes: 0`: a busy CPU then pauses at once and the node
   resumes on the first quiet sample.
 - **CPU load is measured from `/proc/stat` without steal time**, so in a VM the hypervisor running other VMs does
-  not count as load (counting it kept a Lima VM node paused for minutes after its real load ended).
+  not count as load.
 - **`kinherd-node status`** reads `status.json`, which `run` rewrites after every job, on every serve/pause change and
   otherwise every 5 s.
 
@@ -278,7 +298,8 @@ directory (containers, tests).
   `files[]` entry, refused when neither; the hub's ETag; size limits; staging directory + one rename, the previous
   version kept until the new one is in place, interrupted installs cleaned up at start), loads them with the
   recipe's tweaks, runs the verify benchmark (12 runs on a synthetic photo) against `expect`, then sends
-  `benchmark` and `recipeStatus` (`applied` / `failed` / `skipped`). An applied recipe version is not re-applied on
+  `benchmark` and `recipeStatus` (`applied` / `failed` / `skipped`, and `revoked` when its key or the
+  recipe itself is no longer trusted). An applied recipe version is not re-applied on
   reconnect.
 
 - **chat models** (`llm` in `config.json`, [docs/LLM.md](../docs/LLM.md)): `llama-server` for a GGUF model as a

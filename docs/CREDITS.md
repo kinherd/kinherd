@@ -1,15 +1,21 @@
 # Credits
 
-Status: being built. The types, schema, routes and event names below are fixed; most handlers still answer
-`403 market_disabled` or "not implemented" until the parts land.
+Credits are an optional module, off by default. A self-hosted hub does not need them; the older mode where sellers set
+prices is paused.
+
+While the module is off, no request ever costs anything, and the menus of the dashboard and the account pages do not show
+it. These routes then answer `403 market_disabled`: `/v1/credits` and below, `/v1/admin/credits` and below except
+`/prices`, `/v1/earnings` and `/public/v1/market`. `/v1/listings` ([pausing a model](SERVER.md#pause-one-model-on-one-device)),
+`/v1/wallet` and `/v1/spend` answer on every hub. *Paused* means that the older mode still runs when somebody turns it on,
+and gets no new work: this page describes the mode with one price table.
 
 Credits let accounts on one hub use each other's devices. A request that runs on another account's device costs
 credits, which that device's owner earns; requests on your own devices, and on devices shared with you in a trusted
 group ([GROUPS.md](GROUPS.md)), are always free. Credits are a usage allowance inside one hub: the hub has no way
 to buy them and no way to pay them out.
 
-This builds on the marketplace (wallet, holds, double-entry ledger, listings, platform fee; `internal/credits`,
-`internal/store/market.go`). What credits add:
+Both modes share the wallet, the holds, the double-entry ledger, the listings and the fee (`internal/credits`,
+`internal/store/market.go`). The price-table mode adds:
 
 - **price-table mode** (`market.priceTable`): the operator pushes one table of prices per model and size class,
   and sellers cannot set their own price;
@@ -138,14 +144,14 @@ and name under a per-hub secret; [E2E.md](E2E.md) §3, *Seller alias*): `/v1/mod
 node-linux without the feature) opens only its real name: by default it is still offered there under that name,
 the one remaining place a buyer can learn it, and the `servedBy` inside its sealed answer is its real name too
 (the hub cannot rewrite ciphertext). With `market.requireSealAlias` such nodes are not offered to other accounts
-at all. Plan: ship the app and node-linux releases with `seal-alias`, then turn the setting on per cell.
+at all. Turn it on when the nodes on your hub are new enough to list `seal-alias`.
 
 Without more, the alias and the job key bundle (job key fingerprint and device key) are the same for every buyer,
 so buyers who compare notes can tell they used the same seller device, and recognise it later. With
 `market.perBuyerKeys` a device that lists the hello feature `per-buyer-keys` shows each buyer account a job key,
 device key and alias of its own, derived for a pseudonym of that buyer and device, so buyers share no identifier
-for it; pins still work per buyer ([E2E.md](E2E.md) §3, *Per-buyer keys*). Rollout: clients that accept bundle
-`v` 2 first, then the app and node-linux with the feature, then the setting, then `market.requirePerBuyerKeys`.
+for it; pins still work per buyer ([E2E.md](E2E.md) §3, *Per-buyer keys*). Turn it on when your clients accept bundle
+`v` 2, and `market.requirePerBuyerKeys` when the nodes list the feature too.
 
 ## Holds
 
@@ -185,8 +191,7 @@ holds.
   `aigateway_credits_served_released_total{reason}`.
 - **Key names**: credit holds store no key name (the key id and the request ref only).
 - **Retention**: entries older than 90 days lose their counterparty and per-pair earn counters older than 90 days
-  are deleted (hourly). Not built yet: rolling entries older than 396 days into one carried-forward entry per
-  account (no entry is that old before late 2027).
+  are deleted (hourly). The entries themselves are kept.
 - **Freezes** (`POST /v1/admin/credits/freezes`): a frozen node, or every node of a frozen owner, leaves tier 3, and
   its pending lots stop maturing (`credits.frozen`). Lifting the freeze puts the lots back to pending, unless another
   active freeze still covers them; lifting a lifted freeze changes nothing.

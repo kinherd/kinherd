@@ -417,8 +417,9 @@ seed's and the operator's):
 5. `scaled-benchmark`: another model's benchmark on the same backend class (this node or the same device model),
    scaled by the two models' operations per request and ×/÷ 2 between integer and float weights (`low`).
 
-The **price** is the marketplace's own suggestion for the predicted p50 and
-device class (`latencySource: "estimate"`, or `"registry"` when measured), against the other listings of the model.
+The **price** is the suggestion of the credits module for the predicted p50 and device class (`latencySource:
+"estimate"`, or `"registry"` when measured), against the other listings of the model. It is in the answer on every hub
+and means nothing while the module is off ([CREDITS.md](CREDITS.md)).
 
 **Without a probe** (today's Android nodes) the estimate uses the hello facts (`ramMB`, `accelerators`) and the
 benchmarks only: `basis: "hello"`, overall `confidence: "low"`. **In a container or VM** the estimate still works

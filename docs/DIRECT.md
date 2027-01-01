@@ -1,8 +1,8 @@
 # Direct connections (hub-assisted nearest path)
 
-Normally every inference is **relayed**: client → hub (CDN, reverse proxy) → node WebSocket → node, and back.
-When the client and a node sit on the same LAN (the phone app at home, the TV in the living room) that detour
-through the internet is pure latency. **Direct connections** let the client ask the hub *where* to go, get a
+Normally every inference is **relayed**: client → hub → node WebSocket → node, and back. When the client and a node are
+on the same LAN (the phone app at home, the TV in the living room), that detour only costs time, most of all when the
+hub is reached through the internet. **Direct connections** let the client ask the hub *where* to go, get a
 short-lived signed **ticket**, and call the node itself over HTTPS on the LAN. The hub stays in charge of who may
 run what (keys, scopes, quotas, audit); it just isn't on the data path.
 
@@ -69,7 +69,7 @@ Authorization: Bearer <client key>
   client's own interface addresses, up to 16), `client.subnets` (optional, up to 16 prefixes, IPv4 /16 or
   longer and IPv6 /48 or longer, else 400; accepted for diagnostics but never used to select a node).
 - `preference` (`cheapest` | `fastest` | `balanced`) and `maxPrice` (credits per request) are optional per-call
-  overrides of the key's marketplace defaults; `X-Max-Price` works too.
+  overrides of the key's own settings for credits; `X-Max-Price` works too.
 - Client keys only (admin and node keys: 403). The key's rate limit and daily quota apply as to any request
   (429 `rate_limited` / `quota_exceeded`): **the route call is one request, and every use of a ticket that the
   node reports is one more.** Tickets are **multi-use**: each is good for up to `uses` requests within its 60 s
@@ -147,22 +147,23 @@ address (subnet match), or inside any of its advertised subnets (site match). Ho
 outside the node's own subnets are never offered, so a node without `subnets` covering its endpoints gets no
 direct traffic. A node with no near endpoint is not a candidate.
 
-Only the key owner's **own** devices get direct candidates. Another account's device is relay only, in every
-market mode (credits market and the older listing-priced market alike): a ticket would hand the buyer the
-device's real name and LAN address, and a priced request goes through the hub's relay, which sees what it
-costs and, for sealed bodies, carries only ciphertext ([E2E.md](E2E.md) §3, *Direct tickets*). Devices shared
-through trusted groups are relay only too ([GROUPS.md](GROUPS.md)). The own devices are ordered by the buyer's
-preference (`balanced` by default), subnet before site and the hub's usual ranking (`loaded` first, lowest EWMA
-latency, fewest in flight) breaking ties; at most `direct.maxNodes` nodes (default 3). A node with several near endpoints yields one candidate
-per endpoint, all with the **same ticket** (it is single-use per node). Each candidate carries `"price": {"credits", "listing"}` (`"own": true` and 0 for the buyer's own node) and,
-when the ticket is good for more than one request, `"uses": N`; the answer then has `"reusable": true`. Priced
-tickets (issued only by older hubs, for other owners' listings) also carried `"receiptKey"`: standard base64 of the 32-byte **private** seed of a fresh Ed25519 key pair the
-hub generated for this ticket; its public key is the ticket's `rpk`. The seed goes to the client only: it is not
-in the ticket, never sent to a node, and the hub does not keep it (§5, *Receipts*). Free tickets (the buyer's
-own nodes) have neither. The
-**relay** candidate (`<publicBase>/v1/models/<id>/run`) is always last, with the price of the listing the relay
-would use first, so a client simply tries candidates in order. `expiresAt` is RFC 3339 UTC; the optional `match` says why the node was chosen. With `direct.enabled:
-false` (or no ticket key) only the relay candidate is returned.
+Only the key owner's **own** devices get direct candidates. Another account's device is relay only, in every market mode
+(credits market and the older listing-priced market alike): a ticket would hand the buyer the device's real name and LAN
+address, and a priced request goes through the hub's relay, which sees what it costs and, for sealed bodies, carries
+only ciphertext ([E2E.md](E2E.md) §3, *Direct tickets*). Devices shared through trusted groups are relay only too
+([GROUPS.md](GROUPS.md)). The own devices are ordered by the buyer's preference (`balanced` by default), subnet before
+site and the hub's usual ranking (`loaded` first, lowest EWMA latency, fewest in flight) breaking ties; at most
+`direct.maxNodes` nodes (default 3). A node with several near endpoints yields one candidate per endpoint, all with the
+**same ticket**: a use through one endpoint counts for all of them. Each candidate carries
+`"price": {"credits", "listing"}` (`"own": true` and 0 for the buyer's own node) and, when the ticket is good for more
+than one request, `"uses": N`; the answer then has `"reusable": true`. Priced tickets (issued only by older hubs, for
+other owners' listings) also carried `"receiptKey"`: standard base64 of the 32-byte **private** seed of a fresh Ed25519
+key pair the hub generated for this ticket; its public key is the ticket's `rpk`. The seed goes to the client only: it
+is not in the ticket, never sent to a node, and the hub does not keep it (§5, *Receipts*). Free tickets (the buyer's own
+nodes) have neither. The **relay** candidate (`<publicBase>/v1/models/<id>/run`) is always last, with the price of the
+listing the relay would use first, so a client simply tries candidates in order. `expiresAt` is RFC 3339 UTC; the
+optional `match` says why the node was chosen. With `direct.enabled: false` (or no ticket key) only the relay candidate
+is returned.
 
 **Calling a node directly:** `POST <url>/v1/models/<id>/run` with the image (or text) body and
 `Authorization: Ticket <token>` (exactly this scheme; a ticket sent as `Bearer` is refused). With a
@@ -381,8 +382,7 @@ The same receipt for seq 2, another `jti`, another body hash or another key is r
 |---|---|
 | Someone without a key gets tickets | `/v1/route` needs an authenticated, enabled client key with scope for the model; revoked keys stop at once. |
 | A key exceeds its limits through direct calls | the uses of a route call's tickets together never exceed the key's rate-limit and daily-quota headroom, and they are reserved atomically at issue (counted like requests until reported or expired), so concurrent route calls cannot mint more uses than the limits allow; every reported use is counted. Tickets are short-lived and bound to one node and one model. |
-| A ticket is stolen (logs, shoulder-surfing a proxy) | it is good for **up to `uses`** requests (default 100) on **one** node for **one** model within ~60 s (+30 s skew), only from a network that can reach that node, and only while its legitimate holder has not used them up; a priced ticket is useless without its receipt key (the ticket only carries the public half), since the node
-refuses unreceipted calls. Lower `direct.ticketUses` to shrink this window. |
+| A ticket is stolen (logs, shoulder-surfing a proxy) | it is good for **up to `uses`** requests (default 100) on **one** node for **one** model within ~60 s (+30 s skew), only from a network that can reach that node, and only while its legitimate holder has not used them up; a priced ticket is useless without its receipt key (the ticket only carries the public half), since the node refuses unreceipted calls. Lower `direct.ticketUses` to shrink this window. |
 | Replay of a captured ticket | the node counts uses per `jti` until it expires and refuses use `uses + 1`. |
 | A LAN attacker impersonates the node (ARP/DNS spoofing, rogue Wi-Fi) | the client pins `certSha256` from the hub (over the authenticated hub connection), so a different server's TLS handshake fails; the attacker could at most drop traffic, and the client falls back to the relay. |
 | A LAN attacker reads traffic | TLS to the pinned certificate. |

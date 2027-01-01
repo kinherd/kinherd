@@ -1,7 +1,8 @@
 # Server hub (Go): deployment and reference
 
 `server/` is the **server edition of the hub**: one static Go binary (pure-Go SQLite, no CGO) that runs on a server
-in Docker. It serves the same native API as the phone hub, an OpenAI-compatible API, and an admin dashboard.
+in Docker. It serves the same native API as a stand-alone phone
+([app/README.md](../app/README.md)), an OpenAI-compatible API, and an admin dashboard.
 It routes every inference to **model nodes** (a phone, a TV, a Pi) that connect to it outbound over WebSocket
 ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)). The hub itself runs no models.
 
@@ -145,7 +146,9 @@ backup before going back to the older one.
 
    A custom WAF rule can also block `/metrics` outright (`http.request.uri.path eq "/metrics"`). The public port
    does not serve unauthenticated metrics anyway.
-7. **Caching:** `/public/v1/registry*` sends `Cache-Control: public, max-age=300` and an `ETag`; a Cache Rule
+7. **Waitlist:** it is on by default and stores the e-mail addresses people send to `/public/v1/waitlist`. If you do not
+   use it, `AIGW_WAITLIST_ENABLED=false` closes it.
+8. **Caching:** `/public/v1/registry*` sends `Cache-Control: public, max-age=300` and an `ETag`; a Cache Rule
    "eligible for cache" on that path lets Cloudflare serve it. Everything else is dynamic (`/admin` is `no-store`).
 
 ## Reverse proxy
@@ -154,7 +157,10 @@ Any HTTP reverse proxy works (nginx, Caddy, Traefik, …). What the hub needs fr
 
 - Route the hub's host name to the container's `:8080`, health check `GET /livez`.
 - Pass WebSocket upgrades (`Connection: Upgrade`) and keep upgraded connections open for an hour or more (node
-  sessions are kept alive by 20 s pings). The server timeout must be at least 100 s (the hub answers within 95 s).
+  sessions are kept alive by 20 s pings). Wait at least 100 s for an answer. Most answers start within 95 s; two kinds
+  can take longer: a chat answer that is not streamed (`openai.chatTimeoutSec`, 300 s) and a batch on
+  `/openai/v1/embeddings`, which runs 4 inputs at a time and may take `requestSec` for every 4 of them plus 10 s. Behind
+  a proxy with a fixed limit of 100 s, stream long chats and send small batches.
 - Append the peer to `X-Forwarded-For` and set `X-Forwarded-Proto: https` when the visitor used https (behind a TLS
   terminating CDN, derive it from the CDN's header). Reject bodies above the hub's limit (10 MB) early if you like.
 - The hub believes `X-Forwarded-For` / `X-Forwarded-Proto` **only** from `AIGW_TRUSTED_PROXIES` (the proxy's
@@ -189,8 +195,23 @@ Any HTTP reverse proxy works (nginx, Caddy, Traefik, …). What the hub needs fr
 
 Revoking the key (dashboard or `DELETE /v1/admin/keys/{id}`) disconnects the node immediately (close code 4401).
 
-Phone-hub-style HTTPS nodes (`POST /v1/nodes/register`, the hub calls the node back over pinned HTTPS) are accepted
-too (`nodes.allowHTTPSNodes`), but only on the LAN, because the hub must reach the node's own address.
+Nodes that register over HTTPS (`POST /v1/nodes/register`, the hub calls the node back over pinned HTTPS; the older way,
+see [app/README.md](../app/README.md#self-registration)) are accepted too (`nodes.allowHTTPSNodes`), but only on the
+LAN, because the hub must reach the node's own address.
+
+### Pause one model on one device
+
+One model of one device can be paused without touching the device or its other models:
+
+```sh
+curl -X PUT -H "Authorization: Bearer $ADMIN" -d '{"node":"tv","model":"clip-l14-336","enabled":false}' $HUB/v1/listings
+```
+
+From then on nobody gets that model from that device, neither its owner nor the members of a group it is shared with (a
+direct ticket handed out before works for up to 90 seconds). When no other device has the model, `GET /v1/models`
+does not list it. `"enabled": true` brings it back. A pause survives restarts and works on every hub, with or without
+credits. The request needs the admin key, the device's own node key, or a client key of its owner with the scope
+`listings:write`. `GET /v1/listings` shows what is paused.
 
 ## Keys
 
@@ -206,12 +227,13 @@ cannot be used to test guessed keys without the pepper.
 | `dailyQuota` | requests per UTC day, 0 = unlimited; counted from the usage table, so it survives restarts |
 | `enabled`, `createdAt`, `lastUsedAt`, `revokedAt` | |
 | `owner` | the owner (account) the key belongs to; default 1 ("home", the operator). Keys from before owners were moved to owner 1 |
-| `routing`, `maxPrice` | client keys: default buyer controls on the credits market (`balanced`, no limit); change with `PATCH /v1/admin/keys/{id}` |
+| `routing`, `maxPrice` | client keys: preference and price limit for priced requests (`balanced`, no limit); the price limit matters only with [credits](#credits); change with `PATCH /v1/admin/keys/{id}` |
 | `local` | `true` = **local only**: served only on a path that never leaves the owner's LAN, refused with 409 `not_local` otherwise (default `false`; set at creation or with `PATCH /v1/admin/keys/{id}` `{"local":true}`, or the dashboard's *Local only* box) ([Local only and the path indicator](#local-only-and-the-path-indicator)) |
-| `maxBudget`, `budgetPeriod`, `tpmLimit`, `team` | optional spend cap (credits, per `none`/`daily`/`weekly`/`monthly` UTC window), tokens per minute and team; shown as `limits`, changed with `PUT /v1/admin/keys/{id}/limits` ([Budgets, teams and alerts](#budgets-teams-and-alerts)) |
+| `maxBudget`, `budgetPeriod`, `tpmLimit`, `team` | optional tokens per minute and team, and a spend cap that counts only the credits of priced requests (per `none`/`daily`/`weekly`/`monthly` UTC window); shown as `limits`, changed with `PUT /v1/admin/keys/{id}/limits` ([Budgets, teams and alerts](#budgets-teams-and-alerts)) |
 
 Secrets look like `sk-aigw-` + 43 base62 characters. The **admin key** (`AIGW_ADMIN_KEY`, ≥ 32 characters) is not
-stored. It is the only key for the dashboard and all of `/v1/admin/*`, and it has no rate limit.
+stored. It is the only key for the dashboard and it opens all of `/v1/admin/*`, of which [operator keys](#operator-keys)
+can open parts; it has no rate limit.
 `admin.allowFrom` (`AIGW_ADMIN_ALLOW_FROM`, IPs or CIDRs) limits where the admin key and operator keys work: from any
 other client address (as worked out from `trustedProxies`) they are refused like a wrong key (401) and `/admin`
 answers 404. Set it to the networks the operator's tools use, so a leaked key does not work through the public front.
@@ -242,6 +264,12 @@ the admin key), shows as `operator:<name>` in the audit log and the log, and is 
 | `accounts:enable` | `POST /v1/admin/accounts/{id}/enable` |
 | `events:read` | `GET /v1/admin/events` |
 | `usage:read` | `GET /v1/admin/usage` |
+| `credits:read` | `GET /v1/admin/credits`, `…/credits/prices`, `…/credits/entries`, `…/credits/balances`, `…/credits/freezes`, `…/credits/canary` |
+| `credits:prices` | `PUT /v1/admin/credits/prices` |
+| `credits:write` | `POST /v1/admin/credits/grants`, `…/adjustments`, `…/reversals`, `…/freezes`, `…/freezes/{id}/lift` |
+| `credits:canary` | `POST /v1/admin/credits/canary` |
+
+The `credits:*` scopes are for the optional credits module ([CREDITS.md](CREDITS.md)).
 
 ```yaml
 operatorKeys:
@@ -312,13 +340,14 @@ exists.
 
 ## API
 
-All endpoints need `Authorization: Bearer <key>` (on `/anthropic/v1` also `x-api-key: <key>`) except `/livez`, `/readyz`, `/healthz`, the dashboard's login
-page, and `/public/v1/*`. Errors always use the phone hub's schema `{"error":{"code","message"}}` (README, *API*).
-New codes: `429 quota_exceeded` (daily quota), and for the credits market `402 insufficient_credits`,
-`402 max_price_exceeded`, `409 duplicate_request` and `403 market_disabled` (a marketplace-only endpoint while
-`market.enabled` is off; a policy refusal like `forbidden`, not worth retrying),
-and `409 not_local` (a local-only key on a path that is not local; [Local only](#local-only-and-the-path-indicator)). On `/openai/v1` the error object also carries OpenAI's
-`"type"`; on `/anthropic/v1` errors use Anthropic's shape ([Anthropic Messages API compatibility](#anthropic-messages-api-compatibility-anthropic)).
+All endpoints need `Authorization: Bearer <key>` (on `/anthropic/v1` also `x-api-key: <key>`) except `/livez`,
+`/readyz`, `/healthz`, the dashboard's login page, and `/public/v1/*`. Errors on the native API always look like
+`{"error":{"code","message"}}`. New codes: `429 quota_exceeded` (daily quota), and for the credits market
+`402 insufficient_credits`, `402 max_price_exceeded`, `409 duplicate_request` and `403 market_disabled` (a
+credits endpoint while `market.enabled` is off; a policy refusal like `forbidden`, not worth retrying), and
+`409 not_local` (a local-only key on a path that is not local; [Local only](#local-only-and-the-path-indicator)). On
+`/openai/v1` the error object also carries OpenAI's `"type"`; on `/anthropic/v1` errors use Anthropic's shape
+([Anthropic Messages API compatibility](#anthropic-messages-api-compatibility-anthropic)).
 
 ### Probes
 
@@ -328,7 +357,7 @@ and `409 not_local` (a local-only key on a path that is not local; [Local only](
 | `GET /readyz` | `{"ok":true}`, or 503 while shutting down or when the database does not answer |
 | `GET /healthz` | `{"ok","name","version","commit","uptimeSec"}`: deploys check `commit` |
 
-### Native API (phone-hub compatible)
+### Native API
 
 | Method | Path | Notes |
 |---|---|---|
@@ -366,14 +395,15 @@ for chunk in c.chat.completions.create(model="qwen2.5-1.5b-instruct", stream=Tru
     print(chunk.choices[0].delta.content or "", end="", flush=True) if chunk.choices else None
 ```
 
-Thin wrappers that set `base_url`, read `AIGW_HUB` / `AIGW_KEY` and expose the `X-AIGW-Path` headers are in
-[`sdk/python`](../sdk/python) and [`sdk/js`](../sdk/js).
+Thin wrappers that set `base_url`, read `KINHERD_HUB` / `KINHERD_KEY` (else the older names `AIGW_HUB` / `AIGW_KEY`),
+expose the `X-AIGW-Path` headers and have a `run()` for image models on the native API are in
+[`sdk/python`](../sdk/python) and [`sdk/js`](../sdk/js). They are not published; install them from a checkout.
 
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/models`, `/models/{id}` | `{"object":"list","data":[{"id","object":"model","created","owned_by","task"}]}`: node models (chat models have `task: "chat"`) plus configured chat aliases, only those the key may use |
 | POST | `/embeddings` | `model`, `input`: a string, or an array of up to 64 items, each a `data:image/…;base64,…` string, `{"type":"image_url","image_url":{"url":"data:…"}}` (or `"image_url":"data:…"`), or `{"type":"text","text":…}`. `encoding_format` `float` or `base64` (little-endian float32; the OpenAI SDKs' default). Remote `http(s)` image URLs are refused (the hub does not fetch). Text goes only to `text-embedding` models; text sent to an image model is a 400 that says so. `dimensions` must equal the model's size. `usage` is 0. |
-| POST | `/chat/completions` | **Node chat models first** (`task: "chat"`, e.g. llama.cpp on `kinherd-node`, [LLM.md](LLM.md)): `model`, `messages` (content a string or `text` / `image_url` parts; images only as `data:image/…;base64,…` URLs, at most 16, remote URLs refused), every other field (`temperature`, `tools`, `tool_choice`, …) passed to the node unchanged (tool calling: at most 128 tools / 256 KiB, `tool` messages need `tool_call_id`, answers keep `tool_calls` and `finish_reason: "tool_calls"`, [LLM.md](LLM.md#tool-calls)), except `max_tokens` / `max_completion_tokens`, capped at `openai.maxTokens` (4096; set when absent). `n` must be 1 (or absent) on node models: 400 otherwise; providers keep any `n` and count the usage they report. Answer: an OpenAI `chat.completion` with `usage` `{prompt_tokens, completion_tokens, total_tokens}` from the node's count, which also counts against `tpmLimit` ([Budgets](#budgets-teams-and-alerts)). When the node reports no usage, or the run is cancelled by the client, times out or is lost midway, the hub counts the node's late report (it asks for it with the cancel) or an estimate (about 4 characters per token of the messages and of the text already delivered, 256 per image, at least `openai.minChatTokens`), whichever is larger. Which node model a key gets is decided on what that key may see (its own nodes): another account's node never shadows a model, and nodes may not offer ids that are `openai.models` aliases (they are ignored). `stream: true` answers `text/event-stream` `data:` chunks ending with `data: [DONE]`, relayed as the node produces them (nodes with the `chat-stream` feature; others answer in one piece that the hub sends as chunks); `stream_options.include_usage` adds the usage chunk. A node lost mid-stream ends the stream with an error event and no `[DONE]`; a client that disconnects makes the hub cancel the node's run. Scopes, `reach` (own nodes only while the marketplace is off), `local` keys, rate and token limits, budgets, `X-AIGW-Path*` headers and the audit log apply as for every relayed run. The run is bounded by `openai.chatTimeoutSec` (300 s); the listener's `writeSec` does not cut it (the hub extends the write deadline for chat), while each streamed event must be written within 30 s, so a client that stops reading frees the node. Node chunks are compacted to one line each. **Otherwise** (no node the key may use offers the model): 404 unless `openai.providers` is configured; then passed through to the provider behind the alias (or `provider/model`), streaming SSE included. Providers serve the operator's keys (owner 1) and the admin key only, unless the provider sets `allowAccounts: true`. The provider's reported `usage` counts against `tpmLimit` (for streams the hub requests the usage chunk and drops it again when the client did not ask for it). Scopes apply to the alias name. A model alias also works on `/embeddings` |
+| POST | `/chat/completions` | **Node chat models first** (`task: "chat"`, e.g. llama.cpp on `kinherd-node`, [LLM.md](LLM.md)): `model`, `messages` (content a string or `text` / `image_url` parts; images only as `data:image/…;base64,…` URLs, at most 16, remote URLs refused), every other field (`temperature`, `tools`, `tool_choice`, …) passed to the node unchanged (tool calling: at most 128 tools / 256 KiB, `tool` messages need `tool_call_id`, answers keep `tool_calls` and `finish_reason: "tool_calls"`, [LLM.md](LLM.md#tool-calls)), except `max_tokens` / `max_completion_tokens`, capped at `openai.maxTokens` (4096; set when absent). `n` must be 1 (or absent) on node models: 400 otherwise; providers keep any `n` and count the usage they report. Answer: an OpenAI `chat.completion` with `usage` `{prompt_tokens, completion_tokens, total_tokens}` from the node's count, which also counts against `tpmLimit` ([Budgets](#budgets-teams-and-alerts)). When the node reports no usage, or the run is cancelled by the client, times out or is lost midway, the hub counts the node's late report (it asks for it with the cancel) or an estimate (about 4 characters per token of the messages and of the text already delivered, 256 per image, at least `openai.minChatTokens`), whichever is larger. Which node model a key gets is decided on what that key may see (its own nodes): another account's node never shadows a model, and nodes may not offer ids that are `openai.models` aliases (they are ignored). `stream: true` answers `text/event-stream` `data:` chunks ending with `data: [DONE]`, relayed as the node produces them (nodes with the `chat-stream` feature; others answer in one piece that the hub sends as chunks); `stream_options.include_usage` adds the usage chunk. A node lost mid-stream ends the stream with an error event and no `[DONE]`; so does a provider whose stream breaks off, is late or ends inside an event (`peer_unavailable` or `timeout`: the answer is incomplete, send the request again); a client that disconnects makes the hub cancel the node's run. Scopes, `reach` (own nodes only while the marketplace is off), `local` keys, rate and token limits, budgets, `X-AIGW-Path*` headers and the audit log apply as for every relayed run. The run is bounded by `openai.chatTimeoutSec` (300 s); the listener's `writeSec` does not cut it (the hub extends the write deadline for chat), while each streamed event must be written within 30 s, so a client that stops reading frees the node. Node chunks are compacted to one line each. **Otherwise** (no node the key may use offers the model): 404 unless `openai.providers` is configured; then passed through to the provider behind the alias (or `provider/model`), streaming SSE included. Providers serve the operator's keys (owner 1) and the admin key only, unless the provider sets `allowAccounts: true`. The provider's reported `usage` counts against `tpmLimit` (for streams the hub requests the usage chunk and drops it again when the client did not ask for it). Scopes apply to the alias name. A model alias also works on `/embeddings` |
 | POST | `/responses` | **The OpenAI Responses API on node chat models**, stateless. The hub translates the request to a chat completion and runs it exactly as `/chat/completions` on a node (every rule above: scopes, reach, `local` keys, rate and token limits, budgets, `openai.maxTokens`, `openai.chatTimeoutSec`, path headers, audit). `input` a string or items: `message` (roles `user`, `assistant`, `system`, `developer`; parts `input_text`, `input_image` with a `data:image/…;base64` `image_url`, `output_text`), `function_call`, `function_call_output` (`reasoning` items are dropped); `instructions` becomes the leading system message; `tools` of type `function` only; `tool_choice` (`auto`, `none`, `required`, `{type: "function", name}`), `parallel_tool_calls`, `max_output_tokens` (→ `max_tokens`, clamped), `temperature`, `top_p`, `text.format` (`json_object`, `json_schema`), `user` / `safety_identifier`. **Nothing is stored**: `store` is accepted and always answered as `false`; `previous_response_id`, `conversation`, `background: true` and `item_reference` items are 400s (send the whole conversation in `input`), and `GET /responses/{id}` is 404. Answer: a `response` object (`status` `completed`, or `incomplete` with `incomplete_details.reason` `max_output_tokens`), `output` `message` / `function_call` items, `usage` `{input_tokens, output_tokens, total_tokens}` (the hub's estimate when the node reports none). `stream: true`: `response.created`, `response.in_progress`, `response.output_item.added`, `response.content_part.added`, `response.output_text.delta`… / `response.function_call_arguments.delta`…, the matching `.done` events, `response.output_item.done`, then `response.completed` (or `response.incomplete`; `response.failed` when the node is lost midway); each event has `event:` and `sequence_number`. Built-in tools (web search, file search, computer use), file inputs and remote image URLs are refused. Only node models: cloud provider aliases are a 404 here (use `/chat/completions`). Sealed bodies: 415 ([E2E.md](E2E.md) §6) |
 
 ```python
@@ -466,18 +496,23 @@ Details and shapes: [RECIPES.md](RECIPES.md) and [PAIRING.md](PAIRING.md).
 
 Pending (unapproved) node keys may only connect; everything else answers 403 `node_pending`.
 
-### Credits marketplace
+### Credits
 
-**Off by default and frozen**
-(`market.enabled` / `AIGW_MARKETPLACE`): while off, keys only reach their own owner's nodes and
-`/public/v1/market` and `/v1/earnings` answer 403 `market_disabled`. With it on, a key also needs
-`"reach": "market"` (default `own`) to use other owners' listings. With `market.priceTable` on as well (credits
-mode, [CREDITS.md](CREDITS.md)) prices come from one table the operator pushes, other owners' devices take sealed
-requests only, and the market may run in hosted mode.
+Credits are an optional module, off by default. A self-hosted hub does not need them; the older mode where sellers set
+prices is paused. While the module is off (`market.enabled` / `AIGW_MARKETPLACE`), keys only reach the nodes of their
+own owner and the ones shared with it in a [group](GROUPS.md), nothing costs anything, and `/public/v1/market`,
+`/v1/earnings` and the credits routes ([which ones](CREDITS.md)) answer 403 `market_disabled`. With it on, a key also needs
+`"reach": "market"` (default `own`) to use other owners' devices. With `market.priceTable` on as well (credits mode,
+[CREDITS.md](CREDITS.md)) prices come from one table the operator pushes, other owners' devices take sealed requests only,
+and the market may run in hosted mode.
+
+Two of the routes below do more than credits: `/v1/listings` also
+[pauses a model](#pause-one-model-on-one-device), and teams and limits work on every hub
+([Budgets, teams and alerts](#budgets-teams-and-alerts)).
 
 | Method | Path | Key | Notes |
 |---|---|---|---|
-| GET, PUT | `/v1/listings` | client, node, admin (`?owner=`) | the owner's node × model listings with suggested price, range and explanation; PUT by the node's own key, a client key with scope `listings:write`, or the admin |
+| GET, PUT | `/v1/listings` | client, node, admin (`?owner=`) | the owner's nodes × models: `enabled` (false pauses the model there) and, for credits, price, suggested price, range and explanation; PUT by the node's own key, a client key with scope `listings:write`, or the admin |
 | GET | `/v1/wallet`, `/v1/earnings?days=`, `/v1/spend?days=` | client, node, admin (`?owner=`) | balance, holds and history; sales per node/model/day; purchases per key/model/day |
 | * | `/v1/admin/owners[…]`, `/v1/admin/market`, `PATCH /v1/admin/keys/{id}` | admin | owners, top-ups (`POST /v1/admin/owners/{id}/grant`), keys for an owner, platform fee |
 | * | `/v1/admin/owners/{id}/teams[…]`, `…/budget`, `…/alerts`, `/v1/admin/keys/{id}/limits` | admin | teams, key limits, spend report, budget alerts ([Budgets, teams and alerts](#budgets-teams-and-alerts)) |
@@ -486,11 +521,12 @@ requests only, and the market may run in hosted mode.
 
 ### Accounts (operator API)
 
-The operator's controls over self-service accounts ([ACCOUNTS.md](ACCOUNTS.md)), the same actions as the
-dashboard's *Accounts* page (both write the same `admin` account events). Admin key only; errors use the usual
+The operator's controls over self-service accounts ([ACCOUNTS.md](ACCOUNTS.md)), the same actions as the dashboard's
+*Accounts* page (both write the same `admin` account events). They need the admin key; an [operator key](#operator-keys)
+opens the list, the invites, the limits, disable and enable, each with its own scope. Errors use the usual
 `{"error":{"code","message"}}` format. Bodies are JSON objects of at most 4 KiB; unknown fields are refused (400).
-`{id}` is the account's **owner id** (`owner` in the list), as in `/v1/admin/owners/{id}`; the operator (owner 1),
-an owner without a sign-in and a missing or deleted account all answer 404 `not_found`.
+`{id}` is the account's **owner id** (`owner` in the list), as in `/v1/admin/owners/{id}`; the operator (owner 1), an
+owner without a sign-in and a missing or deleted account all answer 404 `not_found`.
 
 | Method | Path | Body → answer |
 |---|---|---|
@@ -501,7 +537,7 @@ an owner without a sign-in and a missing or deleted account all answer 404 `not_
 | PUT | `/v1/admin/accounts/{id}/limits` | `{"maxKeys","maxNodes","ratePerMin","dailyQuota"}`, all four, 0..10⁹, and optionally `"monthlyBytes"` (0..2⁵⁰) and `"maxInFlight"` (0..10⁹), which keep their value when left out; 0 = no cap → `{"account","limits"}` |
 | GET | `/v1/admin/accounts/{id}/export` | → the account's `aigw-export-v1` file as a download (`?history=0` leaves out daily usage and account events); also for a disabled account |
 | POST | `/v1/admin/accounts/{id}/enrolment` | → 201 `{"account","enrolment":{"code","link","expiresAt","singleUse"}}`: a new passkey enrolment code (replaces unused ones), shown once |
-| POST | `/v1/admin/import` | an `aigw-export-v1` file (≤ 16 MiB) → 201 `{"account","keys":[{"id","name","secret"}],"enrolment","nodesAwaitingPairing","teams","groups","membersInvited","notes"}`; 409 when the handle is taken, 400 for an unknown version, unknown fields or a bad value, 413 when too large |
+| POST | `/v1/admin/import` | an `aigw-export-v1` file (≤ 16 MiB); the account gets this hub's default limits, or with `?keepLimits=1` the ones in the file → 201 `{"account","keys":[{"id","name","secret"}],"enrolment","nodesAwaitingPairing","teams","groups","membersInvited","notes"}`; 409 when the handle is taken, 400 for an unknown version, unknown fields or a bad value, 413 when too large |
 | POST | `/v1/admin/accounts/{id}/disable`, `…/enable` | → `{"account","keys"}` (keys turned off / back on) |
 | DELETE | `/v1/admin/accounts/{id}` | `{"confirm":"<handle>"}` → `{"ok":true,"account":{"id","owner","handle"},"revokedKeys"}` |
 
@@ -537,13 +573,13 @@ approvals, its passkeys, recovery codes, sessions, limits, teams, budget alerts,
 sign-in. The revoked keys, the request audit, usage and the account events stay, and so does the owner, so the
 handle is never given to someone else.
 
-### Public endpoints for the product website (no key)
+### Public endpoints (no key)
 
-CORS is allowed only for `public.origins` / `AIGW_PUBLIC_ORIGINS` (exact origins, e.g. `https://<website-domain>`),
-with per-IP rate limits. List the product website's origin there (the `site.url` of `website/src/site.config.ts`).
-The website is served by the hub itself under `https://hub.example.com` ([Website on the hub](#website-on-the-hub)),
-so its calls are same-origin and need no CORS; a deployment still sets `AIGW_PUBLIC_ORIGINS=https://hub.example.com`
-because the no-JavaScript waitlist post answers `303` to `<origin>/waitlist/thanks/` only for a listed origin.
+A website of yours can show the registry, offer the estimate or take waitlist sign-ups with these; kinherd.dev calls
+none of them. They have per-IP rate limits. Browsers on another origin may call them only when it is listed in
+`public.origins` / `AIGW_PUBLIC_ORIGINS` (exact origins, e.g. `https://<website-domain>`). A site the hub serves itself
+([Website on the hub](#website-on-the-hub)) is on the same origin and needs no CORS. A waitlist form without JavaScript
+is answered with `303` to `<origin>/waitlist/thanks/` only for a listed origin, so list the hub's own origin for that.
 
 ### Website on the hub
 
@@ -595,11 +631,11 @@ await fetch("https://hub.example.com/public/v1/waitlist", {method: "POST", heade
 
 | Method | Path | Key | |
 |---|---|---|---|
-| GET | `/v1/admin/usage?days=7` | admin | one row per day × key × owner × model: `requests`, `errors`, `bytesIn`, `bytesOut` (request and response bodies through the hub), `avgMs`, `routes`, `tickets`, `direct`, `directErrors`, `directBytesIn`, `directBytesOut` (as nodes report them), `directAvgMs`, `owner` |
-| GET | `/v1/admin/usage?owner=<id>` | admin | the same rows for one owner's keys |
-| GET | `/v1/admin/usage?by=owner` | admin | totals per owner and day (all keys and models, revoked keys included); combine with `owner=` and `days=` |
-| GET | `/v1/admin/audit?limit=&offset=&key=&model=` | admin | request audit, newest first; each entry names its `owner` |
-| GET | `/v1/admin/events?after=&limit=&owner=` | admin | the event outbox ([Events and webhooks](#events-and-webhooks)) |
+| GET | `/v1/admin/usage?days=7` | admin, `usage:read` | one row per day × key × owner × model: `requests`, `errors`, `bytesIn`, `bytesOut` (request and response bodies through the hub), `avgMs`, `routes`, `tickets`, `direct`, `directErrors`, `directBytesIn`, `directBytesOut` (as nodes report them), `directAvgMs`, `owner` |
+| GET | `/v1/admin/usage?owner=<id>` | admin, `usage:read` | the same rows for one owner's keys |
+| GET | `/v1/admin/usage?by=owner` | admin, `usage:read` | totals per owner and day (all keys and models, revoked keys included); combine with `owner=` and `days=` |
+| GET | `/v1/admin/audit?limit=&offset=&key=&model=` | admin | request audit, newest first; each entry names its `owner`. A chat stream that failed or was stopped is recorded with the error's status (502, 504, 499), although the client saw 200 when it began |
+| GET | `/v1/admin/events?after=&limit=&owner=` | admin, `events:read` | the event outbox ([Events and webhooks](#events-and-webhooks)) |
 
 Usage is counted per **owner** (the account of the key that made the request): two owners' rows never merge, even
 when one reuses a key name another owner had before. Requests without a key, and usage written before owners were
@@ -613,18 +649,18 @@ curl -H "Authorization: Bearer $ADMIN" "$HUB/v1/admin/usage?by=owner&days=2"
 
 ### Dashboard (`/admin`)
 
-Server-rendered (Go templates, no JavaScript), light/dark, works on a phone. Pages: Overview (nodes online,
-requests and errors per minute and per 24 h, endpoints, recent requests), Nodes (pending approvals with
-fingerprint and first-seen IP, Approve/Reject; device, models, EWMA latency, load, last seen, last error,
-advertised direct endpoints; paired devices that are not connected, with Remove),
-a node page per node (`/admin/nodes/{name}`: the stored device probe, the probe's runtime benchmarks and the
-estimate table of every catalogue model with verdict, p50, source, confidence, RAM need and suggested price),
-Recipes (list, view, upload signed YAML), Packages (upload archive or files, list, delete), Add device (pairing
-code with a server-side SVG QR; *Approve a device* at `/admin/pair` for the device flow), Models (where each runs, registry counts), Registry (filters, model × device
-matrix, results with tweaks; moderation of the public registry: registry-trusted owners, hide/unhide results, exclude/include nodes, outlier flags, moderation log), Keys (create, revoke, secret shown once), Usage (per key, per day × key × model;
-relay, tickets and direct requests apart),
-Audit (paged, filter by key/model), Waitlist (+ CSV), and for the credits market: Devices & prices (each node × model
-of an owner with its price, the suggested price, range and explanation, visibility and enable), Earnings, Wallet
+Server-rendered (Go templates, no JavaScript), light/dark, works on a phone. Pages: Overview (nodes online, requests and
+errors per minute and per 24 h, endpoints, recent requests), Nodes (pending approvals with fingerprint and first-seen
+IP, Approve/Reject; device, models, EWMA latency, load, last seen, last error, advertised direct endpoints; paired
+devices that are not connected, with Remove), a node page per node (`/admin/nodes/{name}`: the stored device probe, the
+probe's runtime benchmarks and the estimate table of every catalogue model with verdict, p50, source, confidence, RAM
+need and suggested price), Recipes (list, view, upload signed YAML), Packages (upload archive or files, list, delete),
+Add device (pairing code with a server-side SVG QR; *Approve a device* at `/admin/pair` for the device flow), Models
+(where each runs, registry counts), Registry (filters, model × device matrix, results with tweaks; moderation of the
+public registry: registry-trusted owners, hide/unhide results, exclude/include nodes, outlier flags, moderation log),
+Keys (create, revoke, secret shown once), Usage (per key, per day × key × model; relay, tickets and direct requests
+apart), Audit (paged, filter by key/model), Waitlist (+ CSV), and only with credits on: Devices & prices (each node ×
+model of an owner with its price, the suggested price, range and explanation, visibility and enable), Earnings, Wallet
 (balance, holds, spend, history) and Owners (create, top up, platform fee, ledger check).
 
 Login uses the admin key. It creates a random session (memory only, so a restart signs you out) in a cookie
@@ -647,8 +683,13 @@ and `aigateway_tokens_total{node,kind}` (tokens nodes reported, `input` | `outpu
 
 ## Budgets, teams and alerts
 
-LiteLLM-style spend control on top of the credits marketplace. Everything is
-optional: a key without limits behaves exactly as before.
+Everything here is optional. What to use depends on what you want to cap:
+
+- **How much a key or a team may ask:** `ratePerMinute`, `tpmLimit` (tokens per minute) and, per key, `dailyQuota`. They
+  work on every hub.
+- **How many credits it may spend:** `maxBudget`. It counts only the credits of priced requests, so without
+  [credits](#credits) it never stops anything. Calls to a cloud provider (`openai.providers`) are never counted in it:
+  cap those with the three limits above, and with a spending limit at the provider.
 
 **Per-key spend cap.** `maxBudget` (credits) and `budgetPeriod` (`none` | `daily` | `weekly` | `monthly`) on a key.
 Spend is never a counter: it is derived from the ledger's holds as *captured + still reserved by open holds*, over
@@ -678,9 +719,7 @@ node may belong to another owner (a seller). So one report counts at most `token
 the buyer (key or team): a dishonest seller cannot fill a buyer's or a team's window with one answer, and every
 counted report is a request the buyer really made (a relayed run, or a direct use with a valid receipt; unverified
 direct uses count no tokens). Reports from the buyer's own nodes count in full up to the per-request cap. The
-answer still shows the node's report as sent. Usage never affects billing: charges come only from listing prices
-and node time. Per-token pricing
-is out of scope for now (follow-up: price listings per 1k input/output tokens and settle from `usage`).
+answer still shows the node's report as sent. Usage never changes what a request costs in credits.
 
 **Errors.** A cap that cannot cover the call: **402 `budget_exceeded`** (like `insufficient_credits`; the message
 names the key or team cap, what was spent or reserved, and for periodic budgets the reset time, also sent as
@@ -718,14 +757,14 @@ like a missing one, cannot be assigned, and never appears in another owner's lis
 
 | | LiteLLM proxy | This hub |
 |---|---|---|
-| Unit of spend | USD from per-token model prices | marketplace credits from listing prices (per request + per second) |
+| Unit of spend | USD from per-token model prices | credits of priced requests; calls to cloud providers are not counted |
 | Spend source | `spend` counters on keys/teams/users updated after each call | derived from the ledger's holds (captured + open reservations); no mutable counter |
 | Over-spend under concurrency | possible (checked before the call, counted after) | not possible: worst case reserved atomically with the budget check |
 | `max_budget` + `budget_duration` | keys, teams, users, end-users; reset by a scheduled job | keys and teams; UTC-aligned daily/weekly/monthly windows, no job |
 | Teams | team budgets, model lists, rpm/tpm, members | per owner: budget, model allow-list (∩ key scopes), rpm, tpm; one team per key |
 | rpm / tpm limits | per key / team / user | rpm per key and team, tpm per key and team (tokens reported by nodes) |
 | Budget alerts | Slack / email / webhook alerting | per-owner thresholds, `json` or Slack webhook, once per window, audited, Prometheus counter |
-| Per-token pricing | yes | not yet (follow-up) |
+| Per-token pricing | yes | no |
 | Users / end-users / orgs | yes | owners play the role of orgs; no user or end-user budgets |
 
 ## Events and webhooks
@@ -852,9 +891,9 @@ timestamp `1614265330`, body `{"test": 2432232314}` → `v1,g0hM9SsE+OTPJTGt/tmI
 
 ### Pull feed
 
-`GET /v1/admin/events?after=<cursor>&limit=<1..1000, default 100>&owner=<id>` (admin key) returns events oldest
-first with their delivery state, and `next`, the cursor for the following call (unchanged when nothing is new).
-Cursors never go back, also after pruning.
+`GET /v1/admin/events?after=<cursor>&limit=<1..1000, default 100>&owner=<id>` (admin key, or an
+[operator key](#operator-keys) with the scope `events:read`) returns events oldest first with their delivery state, and
+`next`, the cursor for the following call (unchanged when nothing is new). Cursors never go back, also after pruning.
 
 ```bash
 curl -H "Authorization: Bearer $ADMIN" "$HUB/v1/admin/events?after=0&limit=2"
@@ -883,7 +922,7 @@ The hub then never sees a payload: it authenticates, routes, counts and relays s
 | Trusted groups (shared devices) | on, sealed only (same relay path) | 412 for plaintext |
 | Any relayed body | `runOn`, which every relay passes, refuses plaintext again, so no route can bypass the check | 412 |
 | LAN listener, `lan.urls`, mDNS | off | startup refuses `lan.listen` other than `off`, `lan.urls`, `lan.mdns`; the LAN handler answers 404 |
-| Marketplace | only as the credits market ([CREDITS.md](CREDITS.md)): fixed prices from the pushed table, sealed requests only, on this hub; plaintext never reaches another account's device | startup refuses `market.enabled` without `market.priceTable` |
+| Credits | optional, and only with one price table ([CREDITS.md](CREDITS.md)): sealed requests only, on this hub; plaintext never reaches another account's device | startup refuses `market.enabled` without `market.priceTable` |
 | `audit.jsonl` | off | startup refuses `audit.jsonlPath` |
 | Client IPs | stored as the /24 (IPv4) or /48 (IPv6) network in the audit log, account events, sessions, device requests and log lines | |
 | LAN client detection | off: a request is never "client on the owner's LAN", whatever its address (a private address only means a path around the public front), so local-only keys are served on no path and the indicator never shows `hub-lan` | |
@@ -918,7 +957,7 @@ are reported at once. The annotated file with every option and its default is
 
 ### Upgrade note: DEV key off
 
-`trust.devKey` (`AIGW_TRUST_DEV_KEY`) is **off by default** from this release on, for every hub. New installs
+`trust.devKey` (`AIGW_TRUST_DEV_KEY`) is **off by default**, for every hub; early versions had it on. New installs
 trust only the keys in `trust.publisherKeys` / `AIGW_PUBLISHER_KEYS`: your own publisher key, and the project's
 release key `9f0a19140a5e6b4f` if you install official releases and recipes ([RELEASE-KEYS.md](RELEASE-KEYS.md)).
 A self-hosted hub that relies on the DEV key `9f5f41fe560113f7` (DEV-signed packages, recipes or releases it
@@ -961,7 +1000,7 @@ are verified against the seed keys whatever this setting says.
 | `defaultRatePerMinute` | `AIGW_DEFAULT_RATE_PER_MINUTE` | 120 | for keys with `ratePerMinute: 0` |
 | `defaultEmbeddingModel` | `AIGW_DEFAULT_EMBEDDING_MODEL` | first image-embedding model | `/v1/embed` |
 | `seedPath` | `AIGW_SEED_PATH` | embedded | registry seed |
-| `timeouts.readHeaderSec` / `readSec` / `writeSec` / `idleSec` | | 10 / 60 / 95 / 120 | HTTP server; `writeSec` < 100 for Cloudflare (WebSockets and SSE streams are exempt) |
+| `timeouts.readHeaderSec` / `readSec` / `writeSec` / `idleSec` | | 10 / 60 / 95 / 120 | HTTP server; `writeSec` < 100 for Cloudflare (WebSockets, chat answers and batches of embeddings have their own limits) |
 | `timeouts.requestSec` | `AIGW_REQUEST_TIMEOUT_SEC` | 60 | one inference incl. routing; must be < `writeSec` |
 | `timeouts.shutdownSec` | | 25 | graceful shutdown |
 | `nodes.maxInFlight` | `AIGW_NODE_MAX_INFLIGHT` | 2 | per node |
@@ -993,7 +1032,7 @@ are verified against the seed keys whatever this setting says.
 | `public.probeMinNodes`, `public.probeMinOwners`, `public.probeMaxAgeDays` | | 3, 2, 90 | k-anonymity of the probe aggregate: nodes and distinct owners per device class, and the age of the probes counted |
 | `public.waitlistEnabled` | `AIGW_WAITLIST_ENABLED` | true | false closes the waitlist: `POST /public/v1/waitlist` answers `410 gone` "the waitlist is closed"; stored entries and the dashboard's views of them stay |
 | `web.siteDir` | `AIGW_SITE_DIR` | empty (off) | read-only directory with the built product website (`website/dist`), served at `/` for every path no hub route claims ([Website on the hub](#website-on-the-hub)); missing, or without `index.html`: off |
-| `web.siteOnlyHosts` | `AIGW_SITE_ONLY_HOSTS` (comma list) | none | host names (no port) that get only the website and the public endpoints it calls (`/public/v1/waitlist`, `estimate`, `registry`, `market`, `/public/registry`); the API, node connections, `/admin`, `/account`, downloads and health answer the site's 404 page there. Defence in depth next to a proxy rule; a site file never shadows a hub route on these hosts |
+| `web.siteOnlyHosts` | `AIGW_SITE_ONLY_HOSTS` (comma list) | none | host names (no port) that get only the website and the public endpoints a site may call (`/public/v1/waitlist`, `estimate`, `registry`, `market`, `/public/registry`); the API, node connections, `/admin`, `/account`, downloads and health answer the site's 404 page there. Defence in depth next to a proxy rule; a site file never shadows a hub route on these hosts |
 | `packages.dir` | `AIGW_PACKAGES_DIR` | `<dataDir>/packages` | model package store |
 | `packages.maxUploadMB` | `AIGW_PACKAGES_MAX_UPLOAD_MB` | 4096 | per file |
 | `groups.enabled` | `AIGW_GROUPS` | `true` | trusted groups ([GROUPS.md](GROUPS.md)): accounts share devices with family and friends |
@@ -1006,13 +1045,13 @@ are verified against the seed keys whatever this setting says.
 | `sealing.ratePerSec` | `AIGW_SEALING_RATE_PER_SEC` | `30` | sealed requests per key and second (1–100000); each fills a slot in the node's replay cache for 10 min ([E2E.md](E2E.md)) |
 | `sealing.nodeRatePerSec` | `AIGW_SEALING_NODE_RATE_PER_SEC` | `80` | sealed requests per node and second, all keys together (1–100000) |
 | `trust.publisherKeys` | `AIGW_PUBLISHER_KEYS` (comma list) | none | base64 Ed25519 keys accepted on recipes and manifests |
-| `trust.devKey` | `AIGW_TRUST_DEV_KEY` | `false` | also trust the repository's DEV publisher key `9f5f41fe560113f7` (development only; the dashboard labels it and warns while it is on). Off by default since this release: a hub that relies on DEV-signed content sets it to `true` explicitly ([upgrade note](#upgrade-note-dev-key-off)) |
+| `trust.devKey` | `AIGW_TRUST_DEV_KEY` | `false` | also trust the repository's DEV publisher key `9f5f41fe560113f7` (development only; the dashboard labels it and warns while it is on). Off by default: a hub that relies on DEV-signed content sets it to `true` explicitly ([upgrade note](#upgrade-note-dev-key-off)) |
 | `requireNodeApproval` | `AIGW_REQUIRE_NODE_APPROVAL` | `true` | paired nodes start pending |
 | `direct.enabled` | `AIGW_DIRECT_ENABLED` | `true` | `POST /v1/route` issues direct-connection tickets ([DIRECT.md](DIRECT.md)) |
 | `direct.maxNodes` | `AIGW_DIRECT_MAX_NODES` | `3` | direct nodes per route answer (1–16) |
 | `direct.allowCrossSite` | `AIGW_DIRECT_ALLOW_CROSS_SITE` | `false` | offer subnet matches to clients whose public IP differs from the node's |
 | `direct.ticketUses` | `AIGW_DIRECT_TICKET_USES` | `100` | requests one ticket is good for within its 60 s (1–1000; lowered per ticket to the key's rate/quota headroom) |
-| `market.enabled` | `AIGW_MARKETPLACE` (`on` \| `off`) | `false` (off) | cross-owner marketplace. Off: relay, `/v1/route` (relay and direct candidates) and the OpenAI-compatible API only ever use nodes of the calling key's owner; `/public/v1/market` and `/v1/earnings` answer 403 `market_disabled`; own listings stay readable and editable but are not offered. On: keys with `reach: market` (per key, default `own`) may also use other owners' enabled market listings. The admin key is never limited. Credits and the ledger are kept either way |
+| `market.enabled` | `AIGW_MARKETPLACE` (`on` \| `off`) | `false` (off) | the optional [credits](#credits) module: accounts use each other's devices. Off: relay, `/v1/route` (relay and direct candidates) and the OpenAI-compatible API only ever use the nodes of the calling key's owner and the ones shared with it in a group; `/public/v1/market`, `/v1/earnings` and the [credits routes](CREDITS.md) answer 403 `market_disabled`; own listings stay readable and editable (a paused model stays paused) but are not offered to others. On: keys with `reach: market` (per key, default `own`) may also use other owners' enabled market listings. The admin key is never limited. Credits and the ledger are kept either way |
 | `market.feePercent` | `AIGW_MARKET_FEE_PERCENT` | `15` | platform fee on every sale; the admin can change it at runtime (`PUT /v1/admin/market`), which wins |
 | `market.minPrice` / `market.maxPrice` | `AIGW_MARKET_MIN_PRICE` / `AIGW_MARKET_MAX_PRICE` | `0.0001` / `1` | platform price range per request, credits (a market listing must be ≥ min; every price ≤ max) |
 | `market.modelLimits` | | none | per model id `{min, max}` overrides |
@@ -1053,11 +1092,13 @@ are verified against the seed keys whatever this setting says.
   status, ms, bytes in/out, request id.
 - Events carry ids, counts and timestamps only (no content, IPs, e-mail, names or secrets). The events webhook is
   signed (Standard Webhooks, HMAC-SHA256), https to public addresses only, and its secret is read from a file and
-  never logged; the pull feed needs the admin key ([Events and webhooks](#events-and-webhooks)).
+  never logged; the pull feed needs the admin key or the scope `events:read`
+  ([Events and webhooks](#events-and-webhooks)).
+- The waitlist is on by default and stores e-mail addresses with the IP they came from; `AIGW_WAITLIST_ENABLED=false`
+  closes it.
 - The image runs as uid 65532 on distroless/static (no shell). Compose adds `read_only`, `cap_drop: ALL` and
   `no-new-privileges`.
-- HTTPS-registered nodes are pinned (`certSha256`) and called with their per-start callback token, as on the
-  phone hub.
+- HTTPS-registered nodes are pinned (`certSha256`) and called with their per-start callback token.
 
 ## Operations
 
@@ -1099,7 +1140,9 @@ signing private key, so treat it as a secret.
 
 **Not in the archive:** the admin key and the key **pepper** secrets. Without the pepper, every API key hash in
 `hub.db` is useless (all clients and nodes would need new keys), and a swarm secret cannot be read back. Keep both
-values in a password manager, created with the commands in [Secrets](#secrets).
+values in a password manager, created with the commands in [Secrets](#secrets). A pepper the hub made by itself is the
+file `<dataDir>/pepper`; the script does not copy it either. Keep a copy of it apart from the archives: after a restore
+without it, every key is dead.
 
 **Restore** (Swarm; on the Docker host; the service and volume names are examples):
 
@@ -1142,8 +1185,9 @@ and restore as above. Run a restore drill now and then into a scratch volume and
   `sqlite3 /var/lib/kinherd-hub/hub.db "VACUUM INTO '/backups/hub-$(date -u +%Y%m%d).db'"`, then check it with
   `sqlite3 <file> 'PRAGMA integrity_check'` and copy `packages/` and `releases/` with `rsync -a`. To restore, stop the
   service, move `hub.db`, `hub.db-wal` and `hub.db-shm` aside, put the snapshot in place as `hub.db` and start the
-  service (systemd sets the owner of the state directory at start). The admin key and pepper are not in the state
-  directory: keep them as described in [Secrets](#secrets).
+  service (systemd sets the owner of the state directory at start). The admin key and a pepper you set are not in the
+  state directory: keep them as described in [Secrets](#secrets). If you set none, the hub made `pepper` in that
+  directory: keep a copy of it too.
 
 ## Code layout
 
@@ -1159,8 +1203,18 @@ and restore as above. Run a restore drill now and then into a scratch volume and
 | `internal/clientip` | client address behind trusted proxies / Cloudflare |
 | `internal/store` | SQLite: keys, owners, listings, ledger and holds, audit + usage writer, registry, seed, waitlist |
 | `internal/auth` | key auth, scopes, rate limits, daily quotas |
-| `internal/credits` | the marketplace's unit (micro-credits, exact decimals) |
+| `internal/credits` | the unit of the credits module (micro-credits, exact decimals) |
 | `internal/market` | suggested price and routing-preference order (pure) |
+| `internal/webhook` | the outgoing side of webhooks (budget alerts, events): checks the address, never connects to a private one unless allowed |
+| `internal/apiconv` | Anthropic Messages and OpenAI Responses to and from chat completions (pure) |
+| `internal/apierr` | the error codes and their JSON |
+| `internal/benchreg` | the public benchmark registry from registry results (pure) |
+| `internal/envcompat` | `KINHERD_*` variables onto the `AIGW_*` names |
+| `internal/export` | `aigw-export-v1`, the file that moves an account |
+| `internal/lan` | LAN addresses, the LAN listener's port, mDNS |
+| `internal/releases` | release store and signed update manifest |
+| `internal/revocation`, `internal/trustupdate` | signed revocation lists and publisher key changes |
+| `sealing`, `ticket` | end-to-end sealing and direct-connection tickets, also for other Go programs |
 | `internal/probe` | device probe schema (probeVersion 1) and its sanitiser |
 | `internal/compute` | a model's compute metadata (manifest / catalogue `compute`) |
 | `internal/estimate` | "what can this device run": verdicts, latency per backend, confidence (pure) |

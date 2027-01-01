@@ -5,12 +5,12 @@ signed recipe on their devices. The request names a recipe that already exists o
 packages, adapter, gates, device match) and adds a small demand wrapper: how much capacity, which privacy class,
 until when. Members whose devices match see it, and opt their own devices in with their own limits.
 
-This page describes phase 1: requests inside one trusted group, free, public content only.
+Requests stay inside one trusted group, are free, and are for public content only.
 
 `groups.provision` / `AIGW_GROUPS_PROVISION` (default **false**; needs `groups.enabled` and `accounts.enabled`)
 turns the feature on. While it is off, every endpoint below answers 404.
 
-## Rules (phase 1)
+## Rules
 
 - **Requester:** the group's owner only. Members get 403, everyone outside the group 404.
 - **Recipe:** must be stored on this hub at the given id and version, validate, be signed by a publisher key the
@@ -22,7 +22,7 @@ turns the feature on. While it is off, every endpoint below answers 404.
   trust change is applied, at start-up, and again on details, the list and every opt-in (409 then). A recipe that
   names a revoked package cannot be requested (400).
 - **Privacy class:** `public-content` ("requests contain public information only, no personal data"). `personal`
-  needs sealed requests and is refused (400) in phase 1, as is any other value. The class is the requester's
+  is refused (400), as is any other value. The class is the requester's
   declaration; the hub does not inspect payloads.
 - **Credits:** group traffic is free. `creditsOffered` is stored and must be 0 (400 otherwise).
 - **Validity:** `validUntil` is required and at most 30 days ahead. A request past its validity is **expired**:

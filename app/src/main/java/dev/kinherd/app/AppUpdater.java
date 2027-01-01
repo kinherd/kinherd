@@ -23,16 +23,9 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.concurrent.TimeUnit;
 
-import dev.kinherd.app.node.HubEndpoint;
-import dev.kinherd.app.node.NodeProtocol;
-import dev.kinherd.app.node.OkHttpConnector;
+import dev.kinherd.app.net.HttpBodies;
 import dev.kinherd.app.update.AppUpdate;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
 import okhttp3.Response;
 
 /**
@@ -103,32 +96,6 @@ public final class AppUpdater {
         worker.post(this::doCheck);
     }
 
-    private static final class Source {
-        final String base;
-        final HubEndpoint link; // TLS rules (pin) for the client
-        Source(String base, HubEndpoint link) { this.base = base; this.link = link; }
-    }
-
-    private List<Source> sources(GatewayCore c) {
-        List<Source> out = new ArrayList<>();
-        HubEndpoint hub = c.config.hubLink;
-        if (hub == null) return out;
-        for (NodeProtocol.LanEndpoint e : GatewayCore.loadLan(new File(app.getFilesDir(), GatewayCore.LAN_FILE), hub.url)) {
-            try {
-                HubEndpoint l = HubEndpoint.of(e.url, hub.token, e.certSha256);
-                out.add(new Source(l.httpBase(), l));
-            } catch (IllegalArgumentException ignored) { }
-        }
-        out.add(new Source(hub.httpBase(), hub));
-        return out;
-    }
-
-    private static OkHttpClient client(HubEndpoint h, long readSeconds) {
-        // no Authorization header: the update endpoints are public, and the node token stays on the node link
-        return OkHttpConnector.httpClient(h).newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(readSeconds, TimeUnit.SECONDS)
-                .followRedirects(false).followSslRedirects(false).build();
-    }
-
     private int waits;
 
     private void doCheck() {
@@ -144,24 +111,19 @@ public final class AppUpdater {
         String problem = null;
         AppUpdate.Offer offer = null;
         boolean answered = false, noReleases = false;
-        for (Source s : sources(c)) {
-            Request req = new Request.Builder().url(s.base + "/updates/manifest.json?channel=" + AppUpdate.CHANNEL).build();
-            try (Response r = client(s.link, 20).newCall(req).execute()) {
-                if (AppUpdate.noReleases(r.code())) { problem = null; noReleases = true; answered = true; break; }
-                if (r.code() != 200 || r.body() == null) { problem = s.base + ": HTTP " + r.code(); continue; }
-                String json = dev.kinherd.app.net.HttpBodies.utf8(r.body(), AppUpdate.MAX_MANIFEST);
-                answered = true;
-                offer = AppUpdate.check(json, c.config.trustedPublishers, AppUpdate.CHANNEL, BuildConfig.FLAVOR, BuildConfig.BUILD_TYPE, BuildConfig.VERSION_CODE);
-                problem = null;
-                if (offer != null) offer = withBase(offer, s);
-                break;
-            } catch (AppUpdate.UpdateException e) {
-                problem = e.getMessage();
-                answered = true;
-                break; // a refused manifest is reported, not retried elsewhere
-            } catch (IOException e) {
-                problem = s.base + ": " + e.getMessage();
-            }
+        try {
+            String json = HubHttp.of(c).getPublic("/updates/manifest.json?channel=" + AppUpdate.CHANNEL, r -> {
+                try (Response x = r) {
+                    if (AppUpdate.noReleases(x.code())) return null;
+                    if (x.code() != 200) throw new IOException(x.request().url().host() + ": HTTP " + x.code());
+                    return HttpBodies.utf8(x.body(), AppUpdate.MAX_MANIFEST);
+                }
+            });
+            answered = true;
+            if (json == null) noReleases = true;
+            else offer = AppUpdate.check(json, c.config.trustedPublishers, AppUpdate.CHANNEL, BuildConfig.FLAVOR, BuildConfig.BUILD_TYPE, BuildConfig.VERSION_CODE);
+        } catch (AppUpdate.UpdateException | IOException e) {
+            problem = e.getMessage();
         }
         if (answered) app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong(LAST_CHECK, System.currentTimeMillis()).apply();
         if (offer != null) {
@@ -173,11 +135,6 @@ public final class AppUpdater {
             state.postValue(new State(Phase.IDLE, null, 0, problem, noReleases));
         }
     }
-
-    /** The base URL the offer was read from, kept for the download (url is relative to the hub). */
-    private final java.util.Map<AppUpdate.Offer, Source> from = new java.util.concurrent.ConcurrentHashMap<>();
-
-    private AppUpdate.Offer withBase(AppUpdate.Offer o, Source s) { from.put(o, s); return o; }
 
     /** Downloads, verifies and hands the APK to the system installer (the user confirms there). */
     public void install(Activity a) {
@@ -204,27 +161,13 @@ public final class AppUpdater {
             if (old != null) for (File f : old) if (!f.getName().equals(o.name)) //noinspection ResultOfMethodCallIgnored
                 f.delete();
             if (!AppUpdate.matches(apk, o)) {
-                GatewayCore c = CoreHolder.current();
-                List<Source> srcs = new ArrayList<>();
-                Source first = from.get(o);
-                if (first != null) srcs.add(first);
-                if (c != null) for (Source x : sources(c)) if (first == null || !x.base.equals(first.base)) srcs.add(x);
-                IOException last = new IOException("no hub address");
-                boolean ok = false;
-                for (Source src : srcs) {
-                    Request req = new Request.Builder().url(src.base + o.url).build();
-                    try (Response r = client(src.link, 120).newCall(req).execute()) {
-                        if (r.code() != 200 || r.body() == null) { last = new IOException(src.base + ": HTTP " + r.code()); continue; }
-                        try (InputStream in = r.body().byteStream()) {
-                            AppUpdate.download(in, apk, o, n -> state.postValue(new State(Phase.DOWNLOADING, o, n, null)));
-                        }
-                        ok = true;
-                        break;
-                    } catch (IOException e) {
-                        last = e;
+                HubHttp.of(CoreHolder.current()).<Void, AppUpdate.UpdateException>getPublic(o.url, r -> {
+                    try (Response x = r) {
+                        if (x.code() != 200) throw new IOException(x.request().url().host() + ": HTTP " + x.code());
+                        AppUpdate.download(x.body().byteStream(), apk, o, n -> state.postValue(new State(Phase.DOWNLOADING, o, n, null)));
+                        return null;
                     }
-                }
-                if (!ok) throw last;
+                });
             }
             if (!AppUpdate.matches(apk, o)) throw new AppUpdate.UpdateException(o.name + " changed after the download; not installed");
             log.line("update: " + o.name + " verified (sha256 " + o.sha256.substring(0, 12) + "…, signed manifest by " + o.keyId + "); asking the system installer");

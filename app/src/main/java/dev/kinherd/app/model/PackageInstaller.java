@@ -24,8 +24,6 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 import okhttp3.HttpUrl;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 
@@ -53,18 +51,14 @@ public final class PackageInstaller {
     public static long maxModelBytes(ModelManifest m) { return m.isChat() ? MAX_CHAT_MODEL : MAX_MODEL; }
     private static final Pattern HEX64 = Pattern.compile("[0-9a-f]{64}");
 
-    private final OkHttpClient http;
-    private final HttpUrl base;
-    private final String token;
+    /** The hub's HTTPS side: GET of an (encoded) path with the node token. */
+    public interface Hub { Response open(String path) throws IOException; }
+
+    private final Hub hub;
     private final File root;
     private final TrustedPublishers trusted;
 
-    /** @param hubBase e.g. {@code https://hub.example.com} (the package path is appended) */
-    public PackageInstaller(OkHttpClient http, String hubBase, String token, File root, TrustedPublishers trusted) {
-        HttpUrl b = HttpUrl.parse(hubBase);
-        if (b == null) throw new IllegalArgumentException("hub base is not a URL: " + hubBase);
-        this.http = http; this.base = b; this.token = token; this.root = root; this.trusted = trusted;
-    }
+    public PackageInstaller(Hub hub, File root, TrustedPublishers trusted) { this.hub = hub; this.root = root; this.trusted = trusted; }
 
     public static final class InstallException extends Exception {
         public InstallException(String msg) { super(msg); }
@@ -187,14 +181,14 @@ public final class PackageInstaller {
         return null;
     }
 
-    private HttpUrl url(String id, String version, String file) {
-        return base.newBuilder().addPathSegments("v1/packages").addPathSegment(id).addPathSegment(version).addPathSegment(file).build();
+    private static String path(String id, String version, String file) {
+        return new HttpUrl.Builder().scheme("https").host("hub").addPathSegments("v1/packages").addPathSegment(id).addPathSegment(version)
+                .addPathSegment(file).build().encodedPath();
     }
 
     private Response get(String id, String version, String file) throws InstallException {
-        Request req = new Request.Builder().url(url(id, version, file)).header("Authorization", "Bearer " + token).build();
         Response r;
-        try { r = http.newCall(req).execute(); }
+        try { r = hub.open(path(id, version, file)); }
         catch (IOException e) { throw new InstallException(file + ": download failed: " + e.getMessage()); }
         if (r.code() != 200) {
             int code = r.code();

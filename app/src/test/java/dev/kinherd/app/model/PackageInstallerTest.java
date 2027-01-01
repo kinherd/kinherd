@@ -28,6 +28,7 @@ import mockwebserver3.MockResponse;
 import mockwebserver3.MockWebServer;
 import mockwebserver3.RecordedRequest;
 import okhttp3.OkHttpClient;
+import okhttp3.Request;
 import okio.Buffer;
 
 /** Package download from a fake hub: signature and hash checks, ETags, atomic replacement, crash recovery. */
@@ -79,7 +80,8 @@ public class PackageInstallerTest {
     @After public void tearDown() throws Exception { hub.close(); }
 
     PackageInstaller installer(String token) {
-        return new PackageInstaller(new OkHttpClient(), hub.url("/").toString().replaceAll("/$", ""), token, root, TestKeys.trusted());
+        return new PackageInstaller(path -> new OkHttpClient().newCall(new Request.Builder().url(hub.url(path)).header("Authorization", "Bearer " + token).build()).execute(),
+                root, TestKeys.trusted());
     }
 
     @Test public void installsSignedPackageAtomically() throws Exception {

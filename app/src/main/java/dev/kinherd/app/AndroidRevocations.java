@@ -5,19 +5,13 @@ package dev.kinherd.app;
 import android.content.Context;
 
 import dev.kinherd.app.model.Revocations;
-import dev.kinherd.app.net.HttpBodies;
-import dev.kinherd.app.node.HubEndpoint;
 import dev.kinherd.app.node.HubLink;
-import dev.kinherd.app.node.OkHttpConnector;
 import dev.kinherd.app.recipe.RecipeManager;
 
 import org.json.JSONObject;
 
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-
-import okhttp3.Request;
-import okhttp3.Response;
 
 /**
  * The Android glue of signed revocation lists (docs/REVOCATION.md). The hub's {@code revocations} frames, and
@@ -65,13 +59,10 @@ final class AndroidRevocations implements RecipeManager.RevocationHandler {
     void fetch() {
         GatewayCore c = CoreHolder.current();
         if (c == null || c.config.hubLink == null) return;
-        HubEndpoint h = c.config.hubLink;
-        Request req = new Request.Builder().url(h.httpBase() + "/v1/revocations").header("Authorization", "Bearer " + h.token)
-                .header("Accept", "application/json").build();
-        try (Response r = OkHttpConnector.httpClient(h).newCall(req).execute()) {
-            String body = r.code() == 200 ? HttpBodies.utf8(r.body(), HttpBodies.MAX_JSON) : null;
+        try {
+            HubHttp.Answer r = HubHttp.of(c).get("/v1/revocations");
             if (c.revocations == null) return;
-            Revocations.Outcome o = c.revocations.answer(r.code(), body, c.lease, c.config.trustedPublishers, System.currentTimeMillis());
+            Revocations.Outcome o = c.revocations.answer(r.code, r.code == 200 ? r.body : null, c.lease, c.config.trustedPublishers, System.currentTimeMillis());
             applied(c, o, "fetched");
         } catch (Exception e) {
             // offline: the max age decides

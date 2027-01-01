@@ -8,9 +8,6 @@ import android.graphics.Bitmap;
 import dev.kinherd.app.config.ConfFile;
 import dev.kinherd.app.config.ConfigEdits;
 import dev.kinherd.app.model.PackageInstaller;
-import dev.kinherd.app.net.HttpBodies;
-import dev.kinherd.app.node.HubEndpoint;
-import dev.kinherd.app.node.OkHttpConnector;
 import dev.kinherd.app.recipe.DeviceFacts;
 import dev.kinherd.app.recipe.Recipe;
 import dev.kinherd.app.recipe.RecipeApplier;
@@ -29,10 +26,6 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.Response;
-
 /**
  * The Android side of {@link RecipeApplier.Env}: packages from the hub into app-internal storage, tweaks into the
  * recipe store, node.config into gateway.conf, a reload via {@link CoreHolder#reload}, and the benchmark on a
@@ -50,11 +43,6 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
         GatewayCore c = CoreHolder.current();
         if (c == null) throw new Exception("gateway is not running");
         return c;
-    }
-
-    private static HubEndpoint hub(GatewayCore c) throws Exception {
-        if (c.config.hubLink == null) throw new Exception("not linked to a hub");
-        return c.config.hubLink;
     }
 
     @Override public String flavor() { return LiteRtRunnerFactory.flavor(); }
@@ -77,10 +65,7 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
     }
 
     @Override public String install(String id, String version) throws Exception {
-        GatewayCore c = core();
-        HubEndpoint h = hub(c);
-        OkHttpClient http = OkHttpConnector.httpClient(h).newBuilder().readTimeout(5, TimeUnit.MINUTES).build();
-        return new PackageInstaller(http, h.httpBase(), h.token, CoreHolder.installedModels(app), publishers()).install(id, version).note;
+        return new PackageInstaller(HubHttp.of(core()), CoreHolder.installedModels(app), publishers()).install(id, version).note;
     }
 
     @Override public void saveTweaks(Recipe r, Recipe.ModelSpec m) {
@@ -160,13 +145,8 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
 
     /** {@code GET {hub}/v1/recipes/match} with the node token. */
     String fetchRecipes() throws Exception {
-        GatewayCore c = core();
-        HubEndpoint h = hub(c);
-        Request req = new Request.Builder().url(h.httpBase() + "/v1/recipes/match").header("Authorization", "Bearer " + h.token)
-                .header("Accept", "application/json").build();
-        try (Response r = OkHttpConnector.httpClient(h).newCall(req).execute()) {
-            if (r.code() != 200) throw new Exception("hub answered HTTP " + r.code());
-            return HttpBodies.utf8(r.body(), HttpBodies.MAX_JSON);
-        }
+        HubHttp.Answer r = HubHttp.of(core()).get("/v1/recipes/match");
+        if (r.code != 200) throw new Exception("hub answered HTTP " + r.code);
+        return r.body;
     }
 }

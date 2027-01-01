@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -67,14 +66,10 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, p *auth.Principal)
 }
 
 // checkChatMessages validates messages: a non-empty array of {role, content}, where content is a string, null, or
-// an array of "text" and "image_url" parts; images must be inline data URLs (the hub never fetches a URL).
+// an array of "text" and "image_url" parts; images must be inline data URLs (the hub never fetches a URL). It reads the
+// exact field names: the messages go to the model server unchanged, and "Content" is another field than "content" there.
 func checkChatMessages(raw json.RawMessage) error {
-	var msgs []struct {
-		Role       string          `json:"role"`
-		Content    json.RawMessage `json:"content"`
-		ToolCallID json.RawMessage `json:"tool_call_id"`
-		ToolCalls  json.RawMessage `json:"tool_calls"`
-	}
+	var msgs []map[string]json.RawMessage
 	if len(raw) == 0 || json.Unmarshal(raw, &msgs) != nil {
 		return fmt.Errorf("messages: required, an array of {role, content}")
 	}
@@ -83,42 +78,39 @@ func checkChatMessages(raw json.RawMessage) error {
 	}
 	images := 0
 	for i, m := range msgs {
-		if m.Role == "" {
+		var role string
+		if json.Unmarshal(m["role"], &role) != nil || role == "" {
 			return fmt.Errorf("messages[%d].role: required", i)
 		}
-		if m.Role == "tool" {
+		if role == "tool" {
 			var id string
-			if json.Unmarshal(m.ToolCallID, &id) != nil || id == "" {
+			if json.Unmarshal(m["tool_call_id"], &id) != nil || id == "" {
 				return fmt.Errorf("messages[%d].tool_call_id: required on a tool message (the id of the call it answers)", i)
 			}
 		}
-		if err := checkToolCalls(m.ToolCalls); err != nil {
+		if err := checkToolCalls(m["tool_calls"]); err != nil {
 			return fmt.Errorf("messages[%d].%v", i, err)
 		}
-		c := strings.TrimSpace(string(m.Content))
-		if c == "" || c == "null" || c[0] == '"' {
+		c := bytes.TrimSpace(m["content"])
+		if len(c) == 0 || c[0] == '"' || string(c) == "null" {
 			continue
 		}
-		var parts []struct {
-			Type     string          `json:"type"`
-			ImageURL json.RawMessage `json:"image_url"`
-		}
-		if json.Unmarshal(m.Content, &parts) != nil {
+		var parts []map[string]json.RawMessage
+		if json.Unmarshal(c, &parts) != nil {
 			return fmt.Errorf("messages[%d].content: a string or an array of content parts", i)
 		}
 		for j, pt := range parts {
-			switch pt.Type {
+			var typ string
+			_ = json.Unmarshal(pt["type"], &typ)
+			switch typ {
 			case "text":
 			case "image_url":
 				var url string
-				if json.Unmarshal(pt.ImageURL, &url) != nil {
-					var obj struct {
-						URL string `json:"url"`
-					}
-					if json.Unmarshal(pt.ImageURL, &obj) != nil {
+				if json.Unmarshal(pt["image_url"], &url) != nil {
+					var obj map[string]json.RawMessage
+					if json.Unmarshal(pt["image_url"], &obj) != nil || json.Unmarshal(obj["url"], &url) != nil {
 						return fmt.Errorf("messages[%d].content[%d].image_url: {\"url\":\"data:image/…;base64,…\"}", i, j)
 					}
-					url = obj.URL
 				}
 				if _, err := parseDataURL(url); err != nil {
 					return fmt.Errorf("messages[%d].content[%d]: %v", i, j, err)
@@ -127,7 +119,7 @@ func checkChatMessages(raw json.RawMessage) error {
 					return fmt.Errorf("messages: at most %d images per request", MaxChatImages)
 				}
 			default:
-				return fmt.Errorf("messages[%d].content[%d].type: %q is not supported (use \"text\" or \"image_url\")", i, j, trunc(pt.Type, 32))
+				return fmt.Errorf("messages[%d].content[%d].type: %q is not supported (use \"text\" or \"image_url\")", i, j, trunc(typ, 32))
 			}
 		}
 	}

@@ -170,6 +170,10 @@ func TestChatCompletionsOnNode(t *testing.T) {
 	cases := []struct{ name, body, want string }{
 		{"remote image", `{"model":"llm","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.jpg"}}]}]}`, "not fetched"},
 		{"not an image", `{"model":"llm","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,aGVsbG8="}}]}]}`, "does not contain"},
+		{"an inline image under another name does not count", `{"model":"llm","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.jpg"},"Image_URL":{"url":"` + img + `"}}]}]}`, "not fetched"},
+		{"nor does its URL", `{"model":"llm","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.jpg","URL":"` + img + `"}}]}]}`, "not fetched"},
+		{"nor does another content", `{"model":"llm","messages":[{"role":"user","content":[{"type":"image_url","image_url":"https://example.com/a.jpg"}],"Content":"hi"}]}`, "not fetched"},
+		{"role under another name", `{"model":"llm","messages":[{"Role":"user","content":"hi"}]}`, "role: required"},
 		{"audio part", `{"model":"llm","messages":[{"role":"user","content":[{"type":"input_audio"}]}]}`, "not supported"},
 		{"no messages", `{"model":"llm"}`, "messages: required"},
 		{"empty messages", `{"model":"llm","messages":[]}`, "must not be empty"},

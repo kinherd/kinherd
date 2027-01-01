@@ -108,7 +108,8 @@ say `serving: true` (*Owner protections* below), so a paused node may keep repor
 send it and route to any node that lists a model.
 Optional `revocations: true`: this hub publishes signed revocation lists, so the node refuses jobs for other owners
 while its list is missing or stale ([REVOCATION.md](/docs/reference/revocation/)). Once sent, it is sent on every welcome.
-A node that gets no welcome within 20 s closes and reconnects. Runs that arrive before the welcome get a 503 result.
+A node that gets no welcome within 20 s closes and reconnects. The welcome is the first frame the
+hub sends on a connection; a node may end a connection that starts with anything else.
 
 ### hub → node `jobKeyFor` and node → hub `buyerJobKey` (feature `per-buyer-keys`)
 

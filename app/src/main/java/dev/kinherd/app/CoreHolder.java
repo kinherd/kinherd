@@ -32,6 +32,7 @@ final class CoreHolder {
     private static int users, generation, initGeneration = -1;
     private static boolean stale;      // guarded by LOCK: the next acquire replaces the running core
     private static Thread shuttingDown; // guarded by LOCK: a core still unloading; the next init waits for it
+    private static final ScheduledExecutorService starts = thread("gateway-init"); // one start at a time
     private static GatewayLog log;
     private static RecipeManager recipes;
     private static KeystoreTokenVault vault;
@@ -68,14 +69,16 @@ final class CoreHolder {
             if (initGeneration == generation) return;          // already starting
             initGeneration = generation;
             int gen = generation;
-            new Thread(() -> init(app, gen), "gateway-init").start();
+            starts.execute(() -> init(app, gen));
         }
     }
 
+    /** On {@link #starts}: a start that came too late has handed its core to {@link #shuttingDown} before the next begins. */
     private static void init(Context app, int gen) {
         Thread prev;
         synchronized (LOCK) { prev = shuttingDown; }
         if (prev != null) try { prev.join(60_000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        synchronized (LOCK) { if (gen != generation) return; } // replaced or released while it waited
         GatewayCore c = null;
         String err = null;
         try {

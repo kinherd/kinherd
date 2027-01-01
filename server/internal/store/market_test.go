@@ -78,6 +78,36 @@ func TestMigrationKeysToHomeOwner(t *testing.T) {
 	checkLedger(t, s)
 }
 
+// A new owner has no wallet row: it reads as 0 everywhere, and the first credits create it.
+func TestWalletAppearsWithTheFirstCredits(t *testing.T) {
+	s := open(t)
+	o, err := s.CreateOwner("bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wallets := func() (n int) {
+		if err := s.DB().QueryRow(`SELECT COUNT(*) FROM ledger_accounts WHERE kind='wallet' AND owner_id=?`, o.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if b, err := s.Balance(o.ID); wallets() != 0 || b != 0 || err != nil || o.Balance != 0 {
+		t.Fatalf("%d wallets, balance %s %v", wallets(), b, err)
+	}
+	if _, err := s.Reserve(hold("h0", o.ID, 1)); !errors.Is(err, ErrInsufficient) {
+		t.Fatalf("reserve without credits: %v", err)
+	}
+	if err := s.Grant(o.ID, 10, "g", ""); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := s.Balance(o.ID); wallets() != 1 || b != 10 {
+		t.Fatalf("%d wallets, balance %s", wallets(), b)
+	}
+	if err := s.CreditCheck(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestOwnersKeysAndListings(t *testing.T) {
 	s := open(t)
 	bob, err := s.CreateOwner("bob")

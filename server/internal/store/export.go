@@ -407,9 +407,6 @@ func (s *Store) ImportAccount(pepper string, f *export.File, o ImportOptions) (I
 		return Imported{}, err
 	}
 	owner, _ := res.LastInsertId()
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO ledger_accounts(kind,owner_id) VALUES('wallet',?)`, owner); err != nil {
-		return Imported{}, err
-	}
 	wid := make([]byte, 32)
 	if _, err := rand.Read(wid); err != nil {
 		return Imported{}, err

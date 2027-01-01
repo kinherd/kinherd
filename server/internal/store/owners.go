@@ -36,18 +36,13 @@ type Owner struct {
 // ErrOwnerExists is returned when the owner name is taken.
 var ErrOwnerExists = errors.New("an owner with this name already exists")
 
-// CreateOwner adds an owner (and its wallet).
+// CreateOwner adds an owner. Its wallet appears with the first credits (accountID); until then the balance is 0.
 func (s *Store) CreateOwner(name string) (Owner, error) {
 	name = strings.TrimSpace(name)
 	if !validName(name) {
 		return Owner{}, errors.New("name: 1-64 characters from A-Z a-z 0-9 . _ -")
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return Owner{}, err
-	}
-	defer tx.Rollback() //nolint:errcheck
-	res, err := tx.Exec(`INSERT INTO owners(name,created_at) VALUES(?,?)`, name, time.Now().UnixMilli())
+	res, err := s.db.Exec(`INSERT INTO owners(name,created_at) VALUES(?,?)`, name, time.Now().UnixMilli())
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return Owner{}, ErrOwnerExists
@@ -55,12 +50,6 @@ func (s *Store) CreateOwner(name string) (Owner, error) {
 		return Owner{}, err
 	}
 	id, _ := res.LastInsertId()
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO ledger_accounts(kind,owner_id) VALUES('wallet',?)`, id); err != nil {
-		return Owner{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return Owner{}, err
-	}
 	return s.Owner(id)
 }
 

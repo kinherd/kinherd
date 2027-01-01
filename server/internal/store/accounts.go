@@ -325,9 +325,6 @@ func (s *Store) CreateAccount(na NewAccount) (User, []string, error) {
 		return User{}, nil, err
 	}
 	owner, _ := res.LastInsertId()
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO ledger_accounts(kind,owner_id) VALUES('wallet',?)`, owner); err != nil {
-		return User{}, nil, err
-	}
 	res, err = tx.Exec(`INSERT INTO users(owner_id,handle,display_name,webauthn_id,status,created_at,invite_id) VALUES(?,?,?,?,?,?,?)`,
 		owner, h, strings.TrimSpace(na.DisplayName), na.WebAuthnID, UserActive, now, invite)
 	if err != nil {

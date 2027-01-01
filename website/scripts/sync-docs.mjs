@@ -17,6 +17,7 @@ const repo = 'https://github.com/kinherd/kinherd';
 
 const pages = [
   { src: 'QUICKSTART.md', dst: 'getting-started/quickstart.md', order: 2, title: 'Quickstart', description: 'Start a hub with Docker Compose, connect one computer and get a first answer from a chat model.' },
+  { src: 'PROXY.md', dst: 'api/proxy.md', order: 3, title: 'Proxy for sealed hubs', description: 'kinherd proxy lets ordinary OpenAI apps work with a hub that takes sealed requests only: start it, pin your devices, and what works.' },
   { src: 'NODE_PROTOCOL.md', dst: 'reference/node-protocol.md', title: 'Node protocol', description: 'The WebSocket protocol between model nodes and the hub: frames, close codes, reconnect and the hub side.' },
   { src: 'MODEL_PACKAGE.md', dst: 'reference/model-package.md', title: 'Model package format', description: 'Model package schema 1: manifest fields, preprocessing, accelerator selection and signatures.' },
   { src: 'LLM.md', dst: 'reference/chat-models.md', title: 'Chat models (llama.cpp)', description: 'Chat (GGUF) models on Linux and Mac nodes and on Android phones: llama-server, LoRA adapters, the sandbox, gates and the on-device endpoint.' },

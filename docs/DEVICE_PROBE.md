@@ -418,8 +418,9 @@ seed's and the operator's):
    scaled by the two models' operations per request and ×/÷ 2 between integer and float weights (`low`).
 
 The **price** is the suggestion of the credits module for the predicted p50 and device class (`latencySource:
-"estimate"`, or `"registry"` when measured), against the other listings of the model. It is in the answer on every hub
-and means nothing while the module is off ([CREDITS.md](CREDITS.md)).
+"estimate"`, or `"registry"` when measured), against the other listings of the model. It is in the answer only on a hub
+where the owners of devices set prices, the older mode of the credits module ([CREDITS.md](CREDITS.md)); without the
+module, and with a price table, estimates name no price.
 
 **Without a probe** (today's Android nodes) the estimate uses the hello facts (`ramMB`, `accelerators`) and the
 benchmarks only: `basis: "hello"`, overall `confidence: "low"`. **In a container or VM** the estimate still works

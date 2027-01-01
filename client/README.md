@@ -104,7 +104,7 @@ every 20th call or when its last sample is older than 2 minutes. Direct goes fir
 `Result.reason()` says why a path was used, e.g. `"direct: faster (52 vs 118 ms)"`, `"relay: probe (118 vs 52 ms)"`,
 `"relay: direct did not work"`, `"ipc: same device"`, `"fallback: insufficient_credits"`.
 
-**Local ✓ or via cloud.** Every result says how it was served: `Result.pathDetail()` is `"ipc"` (same device),
+**Local ✓ or not on your network.** Every result says how it was served: `Result.pathDetail()` is `"ipc"` (same device),
 `"direct-lan"` (straight to a node's private LAN address), `"hub-lan"` (relayed, with the client and the node both
 on the hub's LAN), `"hub-public"` (relayed over the public URL), `"direct-public"` or
 `"cloud-provider"`; the hub reports it in `X-AIGW-Path-Detail` and the native `"path"` field, direct candidates carry

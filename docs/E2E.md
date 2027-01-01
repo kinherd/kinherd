@@ -15,7 +15,8 @@ app and client library), `kinherd.sealing` in `sdk/python` (Python; the file `sd
 for programs that use the old place). All four pass the vectors in §9.
 Client helpers for the relay: Go `sealing.Client` (`Run`: fetch keys, trust against pins, seal, post, open;
 `Pinned` returns the pins learnt by explicit TOFU), Python `kinherd.sealing.run_sealed(hub, key, model, ct, body, pins,
-trust_on_first_use=False)` and `chat_sealed` for chat models ([sdk/python](../sdk/python/README.md)). The Java client
+trust_on_first_use=False)` and `chat_sealed` for chat models ([sdk/python](../sdk/python/README.md)). Apps that speak the
+OpenAI API need no code for it: [`kinherd proxy`](PROXY.md) on their computer seals for them. The Java client
 library has the primitives (`Sealing`) but `GatewayClient` /
 `DirectClient` do not seal on their own yet.
 
@@ -325,7 +326,9 @@ stored, always wins: a mismatch is refused even when TOFU is allowed. The hub's 
 **Choosing among the offered nodes** (Go `sealing.Client`, Python `run_sealed`): pins are looked up by node name
 and also by device fingerprint (a pinned device that the hub now names differently is still the pinned one). When
 any offered node is pinned, only pinned nodes are eligible and TOFU is not used at all, so a hub cannot steer a
-client to a fresh, unpinned node by listing it first. TOFU applies only when no offered node is pinned, which
+client to a fresh, unpinned node by listing it first. From version 0.3.8 the Go client also goes on when a node refused before
+it ran anything: on 409 `job_key_unknown` it fetches the keys once more, and then, as on a plain 415 from a node that
+cannot open sealed chats, it takes the next trusted node. TOFU applies only when no offered node is pinned, which
 is also its limit: **a caller that holds pins should keep TOFU off**, because a hub that hides every pinned node
 would otherwise push a TOFU caller to a key of the hub's choosing.
 

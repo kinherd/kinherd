@@ -7,7 +7,7 @@ It routes every inference to **model nodes** (a phone, a TV, a Pi) that connect 
 ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)). The hub itself runs no models.
 
 ```
- clients (laptop, Home Assistant, OpenAI SDKs, website)          nodes (phone, TV, Pi, …)
+ clients (laptop, chat app, OpenAI SDKs, website)                nodes (phone, TV, Pi, …)
         │ https://hub.example.com                                 │ wss://hub.example.com/v1/nodes/connect
         ▼                                                         │ or wss://<hub LAN address>:8443 (LAN-first)
  optional CDN / TLS terminating reverse proxy                     │
@@ -258,8 +258,8 @@ other client address (as worked out from `trustedProxies`) they are refused like
 answers 404. Set it to the networks the operator's tools use, so a leaked key does not work through the public front.
 
 ```sh
-curl -H "Authorization: Bearer $ADMIN" -d '{"name":"homeassistant","scopes":["clip-*"],"ratePerMinute":30,"dailyQuota":5000}' $HUB/v1/admin/keys
-# → 201 {"key":{"id":3,"name":"homeassistant",…,"prefix":"sk-aigw-Ab12"},"secret":"sk-aigw-…","note":"store the secret now…"}
+curl -H "Authorization: Bearer $ADMIN" -d '{"name":"my-app","scopes":["clip-*"],"ratePerMinute":30,"dailyQuota":5000}' $HUB/v1/admin/keys
+# → 201 {"key":{"id":3,"name":"my-app",…,"prefix":"sk-aigw-Ab12"},"secret":"sk-aigw-…","note":"store the secret now…"}
 curl -H "Authorization: Bearer $ADMIN" -d '{"name":"camera","local":true}' $HUB/v1/admin/keys   # local only
 curl -H "Authorization: Bearer $ADMIN" -X PATCH -d '{"local":false}' $HUB/v1/admin/keys/3        # switch it off again
 curl -H "Authorization: Bearer $ADMIN" $HUB/v1/admin/keys            # ?all=1 includes revoked keys

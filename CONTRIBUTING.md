@@ -6,7 +6,7 @@ Thank you for helping. Every contribution needs one thing: a DCO sign-off on eac
 
 | Part | Licence |
 |---|---|
-| All code: hub `server/`, deploy examples `deploy/`, node `node-linux/`, MQTT bridge `mqtt-bridge/`, Android app `app/`, client library `client/`, `bc-ed25519/`, SDKs `sdk/js/` and `sdk/python/`, `tools/`, `website/` | Apache-2.0 (root `LICENSE`) |
+| All code: hub `server/`, deploy examples `deploy/`, node `node-linux/`, Android app `app/`, client library `client/`, `bc-ed25519/`, SDKs `sdk/js/` and `sdk/python/`, `tools/`, `website/` | Apache-2.0 (root `LICENSE`) |
 | Specs in `docs/` (`NODE_PROTOCOL.md`, `E2E.md`, `MODEL_PACKAGE.md`, `docs/examples/`) | Apache-2.0 |
 | Other prose docs in `docs/` | CC-BY-4.0 (`docs/LICENSE`) |
 

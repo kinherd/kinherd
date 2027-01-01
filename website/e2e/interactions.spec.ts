@@ -232,7 +232,6 @@ test('use cases page: reachable from nav and landing, a limit and a guide for ea
   const cases = page.getByRole('article');
   await expect(cases.getByRole('heading', { level: 2 })).toHaveText([
     'Chat and coding tools',
-    'Smart home and cameras',
     'Your own Android app',
     'A small office',
     'Share devices with people you know',
@@ -241,7 +240,6 @@ test('use cases page: reachable from nav and landing, a limit and a guide for ea
     await expect(useCase.getByText('Limit:')).toHaveCount(1);
     await expect(useCase.getByRole('link')).toHaveCount(1);
   }
-  await expect(page.locator('#smart-home')).toContainText('MQTT bridge');
   await expect(page.locator('#share')).toContainText('Sharing in a group is free');
   await expect(page.locator('main')).not.toContainText(/get paid|platform fee/i);
   await page.getByRole('main').getByRole('link', { name: 'for device makers' }).click();

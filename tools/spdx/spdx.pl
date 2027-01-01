@@ -25,7 +25,6 @@ my $TAG = 'SPDX-' . 'License-Identifier:';    # built from parts so scanners do 
 my @COMPONENTS = (
     [ 'server/'      => 'Apache-2.0' ],
     [ 'node-linux/'  => 'Apache-2.0' ],
-    [ 'mqtt-bridge/' => 'Apache-2.0' ],
     [ 'app/'         => 'Apache-2.0' ],
     [ 'deploy/'      => 'Apache-2.0' ],
     [ 'client/'      => 'Apache-2.0' ],

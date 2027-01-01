@@ -305,7 +305,7 @@ There are no accounts, no dashboard and no chat API here, and nothing outside th
   "keystore_password": "…",
   "tokens": {
     "<64 hex chars>": "mac",
-    "<64 hex chars>": {"client": "homeassistant", "models": ["clip-l14-336"], "ratePerMinute": 30}
+    "<64 hex chars>": {"client": "my-app", "models": ["clip-l14-336"], "ratePerMinute": 30}
   },
   "memoryBudgetMB": 1500,
   "idleUnloadMinutes": 10

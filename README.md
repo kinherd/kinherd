@@ -20,7 +20,6 @@ a chat model.
 | `app/` | The Android app that makes a phone, a TV or a set-top box a node: image models on the GPU or NPU, chat models on phones. | [app/README.md](app/README.md) |
 | `client/` | Android library for apps that use a model: same device first, then a device nearby, then the hub. | [client/README.md](client/README.md) |
 | `sdk/` | Small helpers for JavaScript and Python. | [sdk/js](sdk/js/README.md), [sdk/python](sdk/python/README.md) |
-| `mqtt-bridge/` | Runs a model on an MQTT message or a Frigate event, for Home Assistant and similar tools. | [docs/HOME-ASSISTANT.md](docs/HOME-ASSISTANT.md), [docs/MQTT-BRIDGE.md](docs/MQTT-BRIDGE.md) |
 | `website/` | kinherd.dev. | [website/README.md](website/README.md) |
 
 The hub speaks the OpenAI API (`/openai/v1`), Anthropic Messages and a native API for raw image bytes. People can have
@@ -69,7 +68,7 @@ Each part builds and tests by itself, from its own folder unless the command say
 | Part | Tests |
 |---|---|
 | `server/` | `go test ./...`; with the race detector `scripts/race-shard.sh all` from the top folder |
-| `node-linux/`, `mqtt-bridge/` | `go test ./...` |
+| `node-linux/` | `go test ./...` |
 | hub and node together | `scripts/joint-test.sh` from the top folder, without Docker or a model |
 | `app/`, `client/` | `./gradlew test` from the top folder |
 | `website/` | `pnpm install`, then `pnpm run verify` |

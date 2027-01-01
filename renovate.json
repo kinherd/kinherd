@@ -31,13 +31,6 @@
       "groupName": "node-linux Go modules (minor/patch)"
     },
     {
-      "description": "MQTT bridge Go modules: one PR for minor/patch",
-      "matchManagers": ["gomod"],
-      "matchFileNames": ["mqtt-bridge/**"],
-      "matchUpdateTypes": ["minor", "patch", "digest"],
-      "groupName": "mqtt-bridge Go modules (minor/patch)"
-    },
-    {
       "description": "Android/Gradle (AGP, libraries, wrapper): one PR for minor/patch",
       "matchManagers": ["gradle", "gradle-wrapper"],
       "matchUpdateTypes": ["minor", "patch"],

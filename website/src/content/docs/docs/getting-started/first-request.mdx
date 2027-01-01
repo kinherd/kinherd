@@ -18,7 +18,7 @@ From a script, with the admin key:
 
 ```sh
 curl -s -H "Authorization: Bearer $AIGW_ADMIN_KEY" \
-  -d '{"name":"homeassistant","scopes":["*"],"ratePerMinute":30,"dailyQuota":5000}' \
+  -d '{"name":"my-app","scopes":["*"],"ratePerMinute":30,"dailyQuota":5000}' \
   http://localhost:8080/v1/admin/keys
 # → 201 {"key":{…,"prefix":"sk-aigw-Ab12"},"secret":"sk-aigw-…"}
 ```

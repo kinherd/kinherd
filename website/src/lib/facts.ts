@@ -49,7 +49,6 @@ export const included: { name: string; text: string; doc: string }[] = [
   { name: 'End-to-end sealing', text: 'A program can encrypt a request for the device that runs it, so the hub passes it on without reading it.', doc: 'docs/E2E.md' },
   { name: 'Accounts', text: 'Sign-in with passkeys, invitations, own keys and devices for each person, download and import of an account.', doc: 'docs/ACCOUNTS.md' },
   { name: 'Groups', text: 'Share devices with people you know on the same hub.', doc: 'docs/GROUPS.md' },
-  { name: 'Home Assistant and MQTT', text: 'A bridge that runs a model on an MQTT message or a Frigate event and sends the result back.', doc: 'docs/HOME-ASSISTANT.md' },
   { name: 'Limits and teams', text: 'Requests per minute and per day, tokens per minute, and teams of keys that share limits.', doc: 'docs/SERVER.md' },
   { name: 'Monitoring', text: 'Dashboard, request log, usage, Prometheus metrics and signed webhooks.', doc: 'docs/SERVER.md' },
   { name: 'Device check', text: 'A command that says what a computer has, and an estimate of which models fit it.', doc: 'docs/DEVICE_PROBE.md' },

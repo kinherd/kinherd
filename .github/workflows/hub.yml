@@ -14,7 +14,6 @@ on:
       - docs/schema/**
       - testdata/protocol/**
       - node-linux/internal/envcompat/**
-      - mqtt-bridge/internal/envcompat/**
       - sdk/testdata/**
       - sdk/python/testdata/**
       - client/src/test/resources/sealing_vectors.json

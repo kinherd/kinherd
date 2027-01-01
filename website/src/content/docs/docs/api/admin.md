@@ -32,7 +32,7 @@ All of it, with fields and answers: [the API part of the server documentation](h
 
 ```sh
 curl -H "Authorization: Bearer $ADMIN" \
-  -d '{"name":"homeassistant","scopes":["clip-*"],"ratePerMinute":30,"dailyQuota":5000}' https://<hub-host>/v1/admin/keys
+  -d '{"name":"my-app","scopes":["clip-*"],"ratePerMinute":30,"dailyQuota":5000}' https://<hub-host>/v1/admin/keys
 ```
 
 | Field | Meaning |

@@ -19,7 +19,7 @@ func TestVectorCopiesIdentical(t *testing.T) {
 			"app/src/test/resources/revocations-vector.json"},
 		{"app/src/test/resources/hub-signed-recipe.json", "node-linux/internal/trust/testdata/hub-signed-recipe.json"},
 		{"server/seed/keys/dev-publisher.pub", "node-linux/internal/trust/testdata/dev-publisher.pub"},
-		{"server/internal/envcompat/envcompat.go", "node-linux/internal/envcompat/envcompat.go", "mqtt-bridge/internal/envcompat/envcompat.go"},
+		{"server/internal/envcompat/envcompat.go", "node-linux/internal/envcompat/envcompat.go"},
 	} {
 		var want []byte
 		for i, f := range files {

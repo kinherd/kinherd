@@ -17,8 +17,6 @@ on:
       - app/src/main/java/dev/kinherd/app/lifecycle/OwnerProtections.java
       - app/src/main/res/values/strings.xml
       - client/build.gradle.kts
-      - mqtt-bridge/docker-compose.yml
-      - mqtt-bridge/go.mod
       - node-linux/**
       - sdk/**
       - server/cmd/kinherd/release.go

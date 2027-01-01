@@ -130,10 +130,6 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 // mayEarn reports whether a seller's node may take one more priced request from buyer: not frozen and under the
 // earn caps. A ledger error leaves the node out.
 func (s *Server) mayEarn(seller, buyer, nodeKey int64, amount credits.Micro, pol credits.EarnPolicy, now time.Time) bool {
-	frozen, err := s.led().Frozen(seller, nodeKey)
-	if err != nil || frozen {
-		return false
-	}
 	ok, _, err := s.led().CanEarn(seller, buyer, nodeKey, amount, pol, now)
 	return err == nil && ok
 }
@@ -375,9 +371,8 @@ func sealedAnswer(o *jsonobj.Object) bool {
 }
 
 // sameNetwork reports whether the buyer's client address and the node's connection address are in the same /24
-// (IPv4) or /48 (IPv6): such a request earns nothing (credits.ReleaseSameNetwork). false when either is unknown.
-// sameNetwork reports whether the client and the node connect from one network (/24 or /48): such a pair earns
-// nothing, so a priced device on the buyer's network is neither offered nor run.
+// (IPv4) or /48 (IPv6): such a request earns nothing (credits.ReleaseSameNetwork), so a priced device on the buyer's
+// network is neither offered nor run. false when either is unknown.
 func (s *Server) sameNetwork(clientIP, node string) bool {
 	if s.sameNetHook != nil {
 		return s.sameNetHook(clientIP, node)
@@ -390,12 +385,7 @@ func (s *Server) realSameNetwork(clientIP, node string) bool {
 	if c == "" {
 		return false
 	}
-	for _, n := range s.nodes.Snapshot() {
-		if n.Name == node {
-			return clientip.Truncate(n.RemoteIP) == c
-		}
-	}
-	return false
+	return clientip.Truncate(s.nodes.RemoteIP(node)) == c
 }
 
 // creditSealingKeys is GET /v1/sealing/keys in credits mode: the job keys in tier order, each with its "price"

@@ -721,12 +721,23 @@ func candidateOf(n *Node, mo protocol.Model, rank int) Candidate {
 func (m *Manager) Candidates(id string) []Candidate {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var out []Candidate
-	for i, n := range m.candidatesLocked(id) {
+	ns := m.candidatesLocked(id)
+	out := make([]Candidate, 0, len(ns))
+	for i, n := range ns {
 		mo, _ := hasModel(n, id)
 		out = append(out, candidateOf(n, mo, i))
 	}
 	return out
+}
+
+// RemoteIP is the address the named node connected from ("" when it is not connected).
+func (m *Manager) RemoteIP(name string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if n := m.nodes[name]; n != nil {
+		return n.RemoteIP
+	}
+	return ""
 }
 
 // Selector restricts and orders the candidates of one run (the marketplace's buyer view): it returns the

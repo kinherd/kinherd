@@ -976,16 +976,19 @@ func (m *Manager) Device(name string) (protocol.Device, bool) {
 	return n.Device, true
 }
 
-// CloseAll disconnects every WebSocket node (hub shutdown).
+// CloseAll disconnects every node and every session still in its handshake (hub shutdown).
 func (m *Manager) CloseAll(code int, reason string) {
 	m.mu.Lock()
-	ns := make([]*Node, 0, len(m.nodes))
+	ts := make([]transport, 0, len(m.nodes)+len(m.pending))
 	for _, n := range m.nodes {
-		ns = append(ns, n)
+		ts = append(ts, n.t)
+	}
+	for s := range m.pending { // attached ones a second time, which does nothing
+		ts = append(ts, s)
 	}
 	m.mu.Unlock()
-	for _, n := range ns {
-		n.t.close(code, reason)
+	for _, t := range ts {
+		t.close(code, reason)
 	}
 }
 
@@ -1072,10 +1075,14 @@ func (m *Manager) StartRevalidation(ctx context.Context, every time.Duration, va
 	}
 }
 
-// WaitSessions waits up to d for every WebSocket session to end (after CloseAll), so nothing a session does on its
-// way out (detach, OnSeen) runs after the caller closes the store. It reports whether all ended.
+// maxSessionWait bounds WaitSessions: a node that does not answer the close must not use up the time the hub has to
+// stop (30 s before it is killed, in a container or under systemd).
+const maxSessionWait = 2 * time.Second
+
+// WaitSessions waits up to d, at most maxSessionWait, for every WebSocket session to end (after CloseAll), so nothing
+// a session does on its way out (detach, OnSeen) runs after the caller closes the store. It reports whether all ended.
 func (m *Manager) WaitSessions(d time.Duration) bool {
-	deadline := time.Now().Add(d)
+	deadline := time.Now().Add(min(d, maxSessionWait))
 	for {
 		m.mu.Lock()
 		n := len(m.pending)

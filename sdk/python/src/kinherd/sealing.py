@@ -48,6 +48,7 @@ HEADER_LEN = 46  # magic 4, version 1, kind 1, kid 8, enc 32
 TAG_LEN = 16
 MAX_SKEW = 300  # seconds a request's iat may differ from the node's clock
 MAX_ENVELOPE = 64 << 20
+ENVELOPE_ROOM = 256  # what a request envelope may add to its body: 104 bytes and the content type (docs/E2E.md §3)
 
 INFO_REQUEST = b"aigw-sealed-v1 request"
 INFO_RESPONSE = b"aigw-sealed-v1 response"
@@ -439,8 +440,9 @@ def run_sealed(hub: str, api_key: str, model: str, content_type: str, body: byte
     would otherwise push it to a key of the hub's choosing. Returns (status, the hub's clear metadata, the node's opened JSON body, or None for an
     error before the node opened the request). A 2xx without a sealed body, or an unsealed error code that only a
     node could produce, raises sealed_invalid. A hub that is not reached, and a non-2xx answer whose body is not a JSON
-    object (a proxy's error page), raise unavailable, with the status in the message. A request that was sent but got
-    no answer raises outcome_unknown: it may have run, so do not repeat it blindly.
+    object (a proxy's error page), raise unavailable, with the status in the message. When every device costs more than
+    the key pays, or has, the hub's own code is raised (max_price_exceeded, insufficient_credits): nothing was sent. A
+    request that was sent but got no answer raises outcome_unknown: it may have run, so do not repeat it blindly.
     """
     def call(method, path, data=None, ctype=None):
         try:
@@ -449,7 +451,12 @@ def run_sealed(hub: str, api_key: str, model: str, content_type: str, body: byte
             raise SealingError("sealed_invalid" if e.code == "protocol" else e.code, e.message, e.status) from e
         return st, obj
 
-    st, keys = call("GET", "/v1/sealing/keys?model=" + urllib.parse.quote(model))
+    path = "/v1/sealing/keys?model=" + urllib.parse.quote(model)
+    if body:  # where a run's price depends on its size, the hub names the nodes within the key's limit for it
+        path += f"&bytes={len(body) + ENVELOPE_ROOM}"
+    st, keys = call("GET", path)
+    if st == 402 and isinstance(keys.get("error"), dict):  # too dear, or too few credits: the hub says which
+        raise SealingError(str(keys["error"].get("code") or "internal"), str(keys["error"].get("message") or f"HTTP {st}"), st)
     if st != 200:
         raise SealingError("job_key_unknown", f"GET /v1/sealing/keys: {st} {keys}", st)
     cands, last = [], None

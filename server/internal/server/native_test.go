@@ -367,3 +367,17 @@ func TestKeyActive(t *testing.T) {
 		t.Fatal("revoked key still active")
 	}
 }
+
+// The 403 for a node key on another path names every path it may use.
+func TestNodeKeyForbiddenNamesItsPaths(t *testing.T) {
+	e := newEnv(t, nil)
+	r := e.do("GET", "/v1/models", e.key("box", "node", nil, 0), nil)
+	if r.status != 403 {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	for p := range nodePaths {
+		if !strings.Contains(string(r.body), p) {
+			t.Errorf("%s is missing: %s", p, r.body)
+		}
+	}
+}

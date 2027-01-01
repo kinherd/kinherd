@@ -83,7 +83,7 @@ Errors always look like `{"error":{"code":"busy","message":"…"}}`:
 | 429 | `rate_limited` (with `Retry-After`), `quota_exceeded` (daily quota), `busy` (queue or node slots full) |
 | 500 | `internal`, `inference_failed` |
 | 502 | `peer_unavailable` (the node gave a bad answer) |
-| 503 | `unavailable` (the node was lost during the request or could not load the model) |
+| 503 | `unavailable` (the node was lost during the request or could not load the model; for `/v1/embed` also: no embedding model is available to this key now) |
 | 504 | `timeout` |
 | 508 | `loop_detected` (`X-Gateway-Hop` above 1) |
 

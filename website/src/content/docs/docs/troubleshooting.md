@@ -101,7 +101,8 @@ one is not installed again until you run `kinherd-node update --unblock`.
 
 The device was lost while it worked on the request, or it could not load the model, and no other device could take over. Try
 again a little later. If it stays, look at the dashboard's **Nodes** page. When every device with the model is paused or
-offline, the answer is [404](#404-model_not_found) instead.
+offline, the answer is [404](#404-model_not_found) instead; only `/v1/embed`, which picks the model itself, answers 503 then too
+(`no embedding model available`).
 
 ### A model package or recipe is refused on the device
 

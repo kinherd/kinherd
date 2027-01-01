@@ -200,6 +200,25 @@ public class LocalChatEndpointTest {
         assertEquals("timeout", new JSONObject(got[1].substring(6)).getJSONObject("error").getString("code"));
     }
 
+    static long deadlineThreads() {
+        return Thread.getAllStackTraces().keySet().stream().filter(t -> t.getName().equals("chat-endpoint-deadline")).count();
+    }
+
+    /** A reload stops the endpoint and starts another. */
+    @Test public void aStoppedEndpointLeavesNoTimerThread() throws Exception {
+        long before = deadlineThreads();
+        for (int i = 0; i < 5; i++) {
+            int port = freePort();
+            LocalChatEndpoint live = LocalChatEndpoint.start(host, port, tmp.getRoot());
+            HttpURLConnection c = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/v1/models").openConnection();
+            assertEquals(401, c.getResponseCode());
+            assertEquals(before + 1, deadlineThreads());
+            live.stop();
+        }
+        for (int i = 0; i < 400 && deadlineThreads() > before; i++) Thread.sleep(5);
+        assertEquals(before, deadlineThreads());
+    }
+
     /** Over a socket: the first chunk arrives while the engine still generates, the rest as it goes on. */
     @Test public void chunksArriveWhileTheEngineGenerates() throws Exception {
         int port = freePort();

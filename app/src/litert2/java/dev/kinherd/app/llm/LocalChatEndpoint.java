@@ -138,12 +138,14 @@ public final class LocalChatEndpoint extends NanoHTTPD {
         BoundedRunner(int max, long deadlineMs) { this.max = max; this.deadlineMs = deadlineMs; }
 
         @Override public void exec(ClientHandler h) {
+            java.util.concurrent.ScheduledFuture<?> deadline;
             synchronized (this) {
-                if (running.size() >= max) { h.close(); return; }
+                if (timer.isShutdown() || running.size() >= max) { h.close(); return; }
                 running.add(h);
+                deadline = timer.schedule(h::close, deadlineMs, java.util.concurrent.TimeUnit.MILLISECONDS);
             }
             Thread t = new Thread(() -> {
-                DEADLINE.set(timer.schedule(h::close, deadlineMs, java.util.concurrent.TimeUnit.MILLISECONDS));
+                DEADLINE.set(deadline);
                 try { h.run(); }
                 finally { requestRead(); synchronized (this) { running.remove(h); } }
             }, "chat-endpoint");
@@ -153,9 +155,13 @@ public final class LocalChatEndpoint extends NanoHTTPD {
 
         @Override public synchronized void closed(ClientHandler h) { running.remove(h); }
 
+        /** The endpoint stops: no more connections, and the timer's thread ends. */
         @Override public void closeAll() {
             java.util.List<ClientHandler> all;
-            synchronized (this) { all = new java.util.ArrayList<>(running); }
+            synchronized (this) {
+                timer.shutdownNow();
+                all = new java.util.ArrayList<>(running);
+            }
             for (ClientHandler h : all) h.close();
         }
 

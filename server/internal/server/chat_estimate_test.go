@@ -59,6 +59,8 @@ func TestChatEstimateOfAPrompt(t *testing.T) {
 		{"image without a label", part(`{"type":"image_url","image_url":{"url":"data:;base64,` + jpeg + `"}}`), 257, 257},
 		{"image with a general label", part(`{"type":"image_url","image_url":{"url":"data:application/octet-stream;base64,` + jpeg + `"}}`), 257, 257},
 		{"image with a wrong label, a string", part(`{"type":"image_url","image_url":"data:text/plain;base64,` + jpeg + `"}`), 257, 257},
+		{"image by its address", part(`{"type":"image_url","image_url":{"url":"https://example.com/` + x + `"}}`), 257, 257},
+		{"video by its address", part(`{"type":"video_url","video_url":{"url":"http://example.com/` + x + `"}}`), 257, 290},
 		{"file by id", part(`{"type":"file","file":{"file_id":"` + x + `"}}`), 1001, 1030},
 		{"picture as a file", part(`{"type":"file","file":{"filename":"a.png","file_data":"data:image/png;base64,` + data + `"}}`), 257, 290},
 		{"input_audio", part(`{"type":"input_audio","input_audio":{"data":"` + data + `","format":"wav"}}`), 257, 290},

@@ -329,6 +329,10 @@ func orderOffers(pref string, os []offer) []offer {
 // routeMarket is route() with the marketplace: eligible listings only, credits held around the run.
 func (s *Server) routeMarket(ctx context.Context, ri *reqInfo, id, ct string, body []byte) (routed, *apierr.Failure) {
 	b := s.buyerOf(ri)
+	if s.creditsMode() && ri.sealedTo == "" { // no price lets it onto a priced device: routeCredits asks for a sealed one
+		most := credits.Max
+		b.maxPrice = &most
+	}
 	cands := s.nodes.Candidates(id)
 	// Only the node a sealed request is addressed to can open it. (Without a price table, the hold covers every offer.)
 	sealed := ri.sealedTo != "" && (s.creditsMode() || !s.marketEnabled())

@@ -319,6 +319,28 @@ func TestPriceLimits(t *testing.T) {
 
 // The list is for the size of the request to come: at 12 a small and a medium request cost more than suggested, a large
 // one meets the cap for both prices.
+// No price lets plaintext onto another account's device, so the answer is the same whatever the key may pay.
+func TestPlaintextToADearDevice(t *testing.T) {
+	h := newPriceHub(t, "10", nil)
+	h.ask("12")
+	for _, limit := range []string{"", "5", "50"} {
+		h.limit(limit)
+		if r, _ := h.run(h.app); r.status != 412 || errCode(t, r) != "sealing_required" {
+			t.Errorf("limit %q: %d %s", limit, r.status, r.body)
+		}
+	}
+	h.limit("")
+	h.want("the list", h.tell(h.app, ""), "402 max_price_exceeded")
+	r := h.do("POST", "/v1/route", h.app, []byte(`{"model":"stub-embed"}`))
+	if r.status != 402 || errCode(t, r) != "max_price_exceeded" {
+		t.Errorf("route: %d %s", r.status, r.body)
+	}
+	h.sealedNode(h.bob, "bob.mac", fakenode.Options{})
+	if r, a := h.run(h.app); r.status != 200 || a.ServedBy != "bob.mac" || a.Charged != 0 {
+		t.Errorf("with an own device: %d %s", r.status, r.body)
+	}
+}
+
 func TestListForASize(t *testing.T) {
 	h := newPriceHub(t, "10", nil)
 	h.ask("12")

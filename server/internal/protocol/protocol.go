@@ -328,8 +328,8 @@ type Run struct {
 	ContentType string `json:"contentType"`
 	BodyB64     string `json:"bodyB64"`
 	// Path is how the request reached this node through the hub: PathHubLAN (client → hub and hub → node both
-	// on the owner's LAN) or PathHubPublic. Informational (the node may show "Local ✓ / Via cloud"); absent from
-	// hubs before it.
+	// on the owner's LAN) or PathHubPublic. Informational (the node may show "Local ✓ / Not on your network"); absent
+	// from hubs before it.
 	Path string `json:"path,omitempty"`
 	// Stream asks for "chunk" frames before the result; sent only to nodes with FeatureChatStream.
 	Stream bool `json:"stream,omitempty"`

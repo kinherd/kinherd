@@ -256,7 +256,7 @@ func TestDashboardPathLabels(t *testing.T) {
 	}
 	e.st.Flush()
 	_, p, _ := login(t, e).get("/admin/audit?key=app")
-	for _, want := range []string{"Local ✓", "Via cloud</span><br><span class=\"muted small\">hub-public", "Cloud provider</span><br><span class=\"muted small\">cloud-provider"} {
+	for _, want := range []string{"Local ✓", "Not on your network</span><br><span class=\"muted small\">hub-public", "Cloud provider</span><br><span class=\"muted small\">cloud-provider"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("audit log lacks %q", want)
 		}

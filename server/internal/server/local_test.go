@@ -73,7 +73,7 @@ func TestPathIndicatorRelay(t *testing.T) {
 	if c, _ := pathOf(t, e.do("POST", "/v1/models/stub-embed/run", key, img, "X-Forwarded-For", "198.51.100.7")); c != "cloud" {
 		t.Fatalf("public client: %s", c)
 	}
-	// The node is told the path of each job (its dashboard shows Local ✓ / Via cloud).
+	// The node is told the path of each job (its dashboard shows Local ✓ / Not on your network).
 	mu.Lock()
 	got := strings.Join(runPaths, ",")
 	mu.Unlock()
@@ -92,7 +92,7 @@ func TestPathIndicatorRelay(t *testing.T) {
 	}
 	// The dashboard shows it per request.
 	_, d, _ := login(t, e).get("/admin/audit")
-	if !strings.Contains(d, "Local ✓") || !strings.Contains(d, "Via cloud") || !strings.Contains(d, "hub-public") {
+	if !strings.Contains(d, "Local ✓") || !strings.Contains(d, "Not on your network") || !strings.Contains(d, "hub-public") {
 		t.Fatalf("audit page lacks the path column")
 	}
 }

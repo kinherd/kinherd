@@ -43,6 +43,7 @@ type marketCache struct {
 	pricesExp time.Time
 	// inFlight counts other owners' credit requests per node (market.nodeInFlight, credits_market.go).
 	inFlight map[string]int
+	shown    map[shownKey]shownPrices // shown.go
 	// manifests: id@version → the SHA-256 of its manifest in the package store ("" = not there), for shareable.
 	manifests map[string]manifestEntry
 	// manifestGen counts invalidations: a lookup that raced with one is not cached.
@@ -157,6 +158,9 @@ type offer struct {
 	// named: the buyer knows this device by its real name (its own, or shared with the buyer's account in a
 	// trusted group for any model), so every answer to the buyer names it so (alias.go)
 	named bool
+	// credits mode, a priced device: what it asks per size class, and for a sealed run whether the key was told that
+	prices credits.Prices
+	told   bool
 }
 
 // buyer is who pays and how they choose.
@@ -164,11 +168,13 @@ type buyer struct {
 	p        *auth.Principal
 	pref     string
 	maxPrice *credits.Micro
-	ip       string // the client's address: priced devices on the same network are not offered (credits_market.go)
+	class    credits.SizeClass // of the request; "" = small
+	run      bool              // a sealed run, addressed to one device
+	ip       string            // the client's address: priced devices on the same network are not offered (credits_market.go)
 }
 
 func (s *Server) buyerOf(ri *reqInfo) buyer {
-	b := buyer{p: ri.principal, pref: ri.pref, maxPrice: ri.maxPrice, ip: ri.ip}
+	b := buyer{p: ri.principal, pref: ri.pref, maxPrice: ri.maxPrice, class: ri.class, run: ri.sealedRun, ip: ri.ip}
 	if b.p == nil {
 		b.p = &auth.Principal{Name: "admin", Kind: auth.KindAdmin, Owner: store.HomeOwner}
 	}

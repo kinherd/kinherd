@@ -274,7 +274,7 @@ func TestCreditsReleaseAndReplay(t *testing.T) {
 	e.share("carol.tv", "stub-embed")
 
 	// No credits: 402 with the own-device fallback, and the node never saw the request.
-	r, _ := e.sealedRunTo(bobKey, "stub-embed", "carol.tv", job, 100)
+	_, _, r := e.sealingKeys(bobKey, "stub-embed")
 	if r.status != 402 || errCode(t, r) != "insufficient_credits" || !strings.Contains(string(r.body), "your own devices run stub-embed for free") {
 		t.Fatalf("broke: %d %s", r.status, r.body)
 	}

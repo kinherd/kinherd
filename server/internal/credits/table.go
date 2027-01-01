@@ -61,19 +61,29 @@ type PriceTable struct {
 // Price is what one request of size class c on model costs, and false when the table has no price for the model
 // (a priced listing of that model is then not offered).
 func (t PriceTable) Price(model string, c SizeClass) (Micro, bool) {
-	base, ok := t.Models[model]
-	if !ok || base <= 0 {
+	base := t.Models[model]
+	if base <= 0 || t.Multipliers[c] <= 0 {
 		return 0, false
 	}
-	m := t.Multipliers[c]
-	if m <= 0 {
-		return 0, false
-	}
-	p := base * Micro(m)
+	return t.PriceAt(base, c), true
+}
+
+// PriceAt is what a request of size class c costs where a small one costs base.
+func (t PriceTable) PriceAt(base Micro, c SizeClass) Micro {
+	p := base * Micro(t.Multipliers[c])
 	if t.Max > 0 && p > t.Max {
 		p = t.Max
 	}
-	return p, true
+	return p
+}
+
+// PricesAt is PriceAt for every size class.
+func (t PriceTable) PricesAt(base Micro) Prices {
+	ps := Prices{}
+	for _, c := range SizeClasses {
+		ps[c] = t.PriceAt(base, c)
+	}
+	return ps
 }
 
 // Cheapest is the lowest price of size class c over every model in the table, 0 when the table is empty.
@@ -196,14 +206,8 @@ type Prices map[SizeClass]Micro
 // PricesOf lists every model's prices per size class.
 func (t PriceTable) PricesOf() map[string]Prices {
 	out := map[string]Prices{}
-	for id := range t.Models {
-		ps := Prices{}
-		for _, c := range SizeClasses {
-			if p, ok := t.Price(id, c); ok {
-				ps[c] = p
-			}
-		}
-		out[id] = ps
+	for id, base := range t.Models {
+		out[id] = t.PricesAt(base)
 	}
 	return out
 }

@@ -14,6 +14,7 @@ import (
 
 	"kinherd.dev/hub/server/internal/apierr"
 	"kinherd.dev/hub/server/internal/auth"
+	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/jsonobj"
 	"kinherd.dev/hub/server/internal/nodes"
 	"kinherd.dev/hub/server/internal/protocol"
@@ -52,6 +53,7 @@ func (s *Server) runSealed(w http.ResponseWriter, r *http.Request, p *auth.Princ
 		apierr.Write(w, apierr.SealedInvalid, "body is not a sealed request envelope (docs/E2E.md §3)")
 		return
 	}
+	ri.class, ri.sealedRun = credits.ClassOf(len(body)), true
 	to, found := s.sealedTarget(ri, id, h.KeyID())
 	target := to.node
 	if !found {

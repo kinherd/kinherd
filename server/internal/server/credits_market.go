@@ -3,6 +3,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -37,9 +38,9 @@ const (
 )
 
 // creditOffers is offers() in credits mode: tier 1, then tier 2, then tier 3, each in the buyer's preference
-// order. A tier-3 offer's quote is the table price at size S (a run prices its own size class). The per-node
-// in-flight cap is applied where a node is handed out (GET /v1/sealing/keys) and taken (runPriced), so a request
-// addressed to a busy node is told to retry instead of that its key is unknown.
+// order. A tier-3 offer's quote is its price for the request's size class; for a sealed run, at most what the key was
+// told (shown.go). The per-node in-flight cap is applied where a node is handed out (GET /v1/sealing/keys) and taken
+// (runPriced), so a request addressed to a busy node is told to retry instead of that its key is unknown.
 func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]offer, *apierr.Failure) {
 	ls, err := s.st.ListingsForModel(id)
 	if err != nil {
@@ -50,11 +51,9 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 		byNode[ls[i].Node] = &ls[i]
 	}
 	now := time.Now()
-	table, hasTable := s.priceTable(now)
-	sPrice, priced := credits.Micro(0), false
-	if hasTable {
-		sPrice, priced = table.Price(id, credits.SizeS)
-	}
+	table, _ := s.priceTable(now) // without one nothing is priced
+	class := cmp.Or(b.class, credits.SizeS)
+	_, priced := table.Price(id, class)
 	// Only a client key with reach "market" buys: the admin key and operator keys never pay other owners' devices.
 	cross := s.crossOwner(b.p) && b.p.Kind == store.KindClient
 	shares := sync.OnceValue(func() store.Shares { return s.sharesWith(b.p.Owner) })
@@ -97,14 +96,18 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 		if s.sameNetwork(b.ip, c.Name) { // it would earn nothing (same_network): not offered, so it never works for free
 			continue
 		}
-		o.tier, o.quote = tierPriced, sPrice
+		o.tier, o.prices = tierPriced, table.PricesAt(table.Models[id])
+		if b.run {
+			o.prices, o.told = s.agreedPrices(b.p.KeyID, id, o, class, now)
+		}
+		o.quote = o.prices[class]
 		tiers[tierPriced] = append(tiers[tierPriced], o)
 	}
-	tiers[tierPriced] = s.mayEarn(b.p.Owner, tiers[tierPriced], sPrice, now)
+	tiers[tierPriced] = s.mayEarn(b.p.Owner, tiers[tierPriced], table.Models[id], now)
 	if len(tiers[tierOwn])+len(tiers[tierShared])+len(tiers[tierPriced]) == 0 {
 		return nil, apierr.Fail(apierr.ModelNotFound, "%s", noModel(id))
 	}
-	if b.maxPrice != nil {
+	if b.maxPrice != nil && !b.run { // a run names its one device: runPriced checks the limit, after what was told
 		var keep []offer
 		for _, o := range tiers[tierPriced] {
 			if o.quote <= *b.maxPrice {
@@ -263,16 +266,21 @@ func (s *Server) runFree(ctx context.Context, ri *reqInfo, b buyer, id, ct strin
 func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct string, body []byte, o offer) (routed, *apierr.Failure) {
 	now := time.Now()
 	shown := s.shownName(o) // alias.go: never the seller's device name
-	class := credits.ClassOf(len(body))
-	table, ok := s.priceTable(now)
-	price, priced := table.Price(id, class)
-	if !ok || !priced {
+	class, price := b.class, o.quote
+	if !o.told {
+		if s.toldFree(b.p.KeyID, id, o, now) {
+			return routed{}, apierr.Fail(apierr.JobKeyUnknown, "node %s was free for this key until a moment ago; you were not charged, it can be used for credits in at most %d minutes",
+				shown, int(shownFor.Minutes()))
+		}
+		return routed{}, apierr.Fail(apierr.JobKeyUnknown, "this key was not told the price node %s asks now; you were not charged, fetch GET /v1/sealing/keys?model=%s again", shown, id)
+	}
+	table, _ := s.priceTable(now) // for its version
+	if _, priced := table.Price(id, class); !priced {
 		return routed{}, apierr.Fail(apierr.ModelNotFound, "model %s has no price in this hub's price table", id)
 	}
 	if b.maxPrice != nil && price > *b.maxPrice {
 		return routed{}, apierr.Fail(apierr.MaxPriceExceeded, "%s costs %s credits per request (size %s) on node %s, more than maxPrice %s", id, price, class, shown, *b.maxPrice)
 	}
-	o.quote = price
 	if s.sameNetwork(ri.ip, o.node) {
 		return routed{}, apierr.Fail(apierr.JobKeyUnknown, "node %s is on your network and is not offered to this key; fetch GET /v1/sealing/keys?model=%s again", shown, id)
 	}
@@ -399,8 +407,9 @@ func (s *Server) realSameNetwork(clientIP, node string) bool {
 
 // creditSealingKeys is GET /v1/sealing/keys in credits mode: the job keys in tier order, each with its "price"
 // ({"own": true}, {"shared": true} or {"credits": {"S", "M", "L"}}). Priced devices the available balance cannot
-// cover at size S, and devices at their in-flight cap, are left out; 402 insufficient_credits when that leaves
-// nothing and no free device serves the model.
+// cover at size S, devices at their in-flight cap and devices this key was told lately are free are left out; 402
+// insufficient_credits when that leaves nothing and no free device serves the model. What is listed is remembered
+// (shown.go): a run of this key pays at most that.
 func (s *Server) creditSealingKeys(ctx context.Context, w http.ResponseWriter, ri *reqInfo, id string) {
 	b := s.buyerOf(ri)
 	os, _ := s.offers(b, id, s.nodes.Candidates(id)) // none on a failure
@@ -416,15 +425,14 @@ func (s *Server) creditSealingKeys(ctx context.Context, w http.ResponseWriter, r
 			break
 		}
 	}
-	t, _ := s.priceTable(time.Now())
-	prices := t.PricesOf()[id]
 	keys := []map[string]any{}
 	free, pricedSeen := 0, false
 	var cheapestS credits.Micro
 	jks := s.offerJobKeys(ctx, os) // sealed.go: per-buyer bundles where they apply
+	now := time.Now()
 	for i, o := range os {
 		jk := jks[i]
-		if jk == nil {
+		if jk == nil || o.tier == tierPriced && s.toldFree(b.p.KeyID, id, o, now) {
 			continue
 		}
 		var price map[string]any
@@ -441,8 +449,9 @@ func (s *Server) creditSealingKeys(ctx context.Context, w http.ResponseWriter, r
 			if o.quote > avail || !s.inFlightRoom(o.node) {
 				continue
 			}
-			price = map[string]any{"credits": prices}
+			price = map[string]any{"credits": o.prices}
 		}
+		s.noteShownPrice(b.p.KeyID, id, o, now)
 		fp := jk.Fingerprint()
 		keys = append(keys, map[string]any{"node": s.bindingName(o), "jobKey": jk, "fingerprint": fp, "short": sealing.Short(fp), "price": price}) // alias.go
 	}

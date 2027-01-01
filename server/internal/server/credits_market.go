@@ -124,25 +124,17 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 	return out, nil
 }
 
-// earnLedger is the part of the ledger that answers CanEarn for many nodes at once.
-type earnLedger interface {
-	MayEarn(buyer int64, at []store.SellerNode, amount credits.Micro, pol credits.EarnPolicy, now time.Time) ([]bool, error)
-}
-
-var _ earnLedger = (*store.Store)(nil)
-
 // mayEarn keeps the offers whose node may take one more priced request from buyer: not frozen and under the earn
 // caps. A ledger error leaves all of them out.
 func (s *Server) mayEarn(buyer int64, os []offer, amount credits.Micro, now time.Time) []offer {
-	l, ok := s.led().(earnLedger)
-	if len(os) == 0 || !ok {
+	if len(os) == 0 {
 		return nil
 	}
 	at := make([]store.SellerNode, len(os))
 	for i, o := range os {
 		at[i] = store.SellerNode{Seller: o.seller, NodeKey: o.keyID}
 	}
-	may, err := l.MayEarn(buyer, at, amount, s.earnPolicy(), now)
+	may, err := s.led().MayEarn(buyer, at, amount, s.earnPolicy(), now)
 	if err != nil {
 		return nil
 	}

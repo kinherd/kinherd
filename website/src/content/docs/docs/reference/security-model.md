@@ -40,7 +40,7 @@ description: "Threat model, trust boundaries and the controls in the hub, the no
 - **Secrets:** the node key lives only in `gateway.conf` and is never logged or shown.
 - **Bounded work:** the hub can only run installed models, through the same body limits, queues and timeouts as any
   client. Nodes never forward.
-- **LAN-only mode** (phone as hub): the server binds to the private address of Wi-Fi or Ethernet only, rejects
+- **Stand-alone phone** (the app as LAN server, without a hub): the server binds to the private address of Wi-Fi or Ethernet only, rejects
   non-private client addresses, and pins self-signed certificates between hub and nodes. mDNS-discovered gateways are
   shown but never trusted automatically.
 

@@ -231,11 +231,11 @@ version of a package, whoever signed it. Nodes treat it like a removed key: the 
 and moves to the same quarantine, with reason `revoked by list serial N` in `quarantine.json`. The hub stops serving
 its files. A newer list that no longer names it does not bring a quarantined copy back: install it again.
 
-## Migration from the MVP
+## A model file from the first app versions
 
-On first start the gateway moves a legacy `models/clip_l14_336.tflite` into `models/clip-l14-336/`, hashes it once and
-writes the manifest above (`version "1"`, `memoryMB 700`). If the migration is interrupted after the move, the next
-start finishes it. An existing package is never overwritten.
+On its first start the app moves a `models/clip_l14_336.tflite` left by its first versions into `models/clip-l14-336/`,
+hashes it once and writes the manifest above (`version "1"`, `memoryMB 700`). If the migration is interrupted after the
+move, the next start finishes it. An existing package is never overwritten.
 
 ## Provenance: `clip-l14-336` v1
 

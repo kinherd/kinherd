@@ -92,9 +92,9 @@ func (s *Store) Owners() ([]Owner, error) {
 	return out, rows.Err()
 }
 
-func ownerExists(tx *sql.Tx, owner int64) error {
+func ownerExists(q queryRower, owner int64) error {
 	var n int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM owners WHERE id=?`, owner).Scan(&n); err != nil {
+	if err := q.QueryRow(`SELECT COUNT(*) FROM owners WHERE id=?`, owner).Scan(&n); err != nil {
 		return err
 	}
 	if n == 0 {

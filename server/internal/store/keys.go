@@ -204,24 +204,25 @@ func (s *Store) CreateKey(pepper string, nk NewKey) (Key, string, error) {
 	if err := ValidateNewKey(&nk); err != nil {
 		return Key{}, "", err
 	}
-	if _, err := s.Owner(nk.Owner); err != nil {
-		return Key{}, "", fmt.Errorf("owner: no owner with id %d", nk.Owner)
-	}
-	lim, hasLimits := nk.limits()
-	if hasLimits {
-		if err := s.ValidateKeyLimits(nk.Owner, lim); err != nil {
-			return Key{}, "", err
-		}
-	}
-	id, secret, err := insertKey(s.db, pepper, nk)
+	tx, err := s.db.Begin() // the key and its limits together: never an active key without its cap
 	if err != nil {
 		return Key{}, "", err
 	}
-	if hasLimits {
-		if _, err := s.SetKeyLimits(id, lim); err != nil {
-			_ = s.RevokeKey(id)
+	defer tx.Rollback() //nolint:errcheck
+	if err := ownerExists(tx, nk.Owner); err != nil {
+		return Key{}, "", fmt.Errorf("owner: no owner with id %d", nk.Owner)
+	}
+	id, secret, err := insertKey(tx, pepper, nk)
+	if err != nil {
+		return Key{}, "", err
+	}
+	if lim, ok := nk.limits(); ok {
+		if _, err := setKeyLimits(tx, id, lim); err != nil {
 			return Key{}, "", err
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Key{}, "", err
 	}
 	k, err := s.KeyByID(id)
 	if err == nil {
@@ -376,12 +377,17 @@ type KeyMarket struct {
 
 // UpdateKeyMarket applies u to key id.
 func (s *Store) UpdateKeyMarket(id int64, u KeyMarket) (Key, error) {
-	k, err := s.KeyByID(id)
+	tx, err := s.db.Begin() // read and write under the write lock, or two changes at once lose one
+	if err != nil {
+		return Key{}, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	k, err := scanKey(tx.QueryRow(`SELECT `+keyCols+` FROM keys WHERE id=?`, id))
 	if err != nil {
 		return k, err
 	}
 	if u.Owner != nil {
-		if _, err := s.Owner(*u.Owner); err != nil {
+		if err := ownerExists(tx, *u.Owner); err != nil {
 			return k, fmt.Errorf("owner: no owner with id %d", *u.Owner)
 		}
 		k.Owner = *u.Owner
@@ -414,7 +420,10 @@ func (s *Store) UpdateKeyMarket(id int64, u KeyMarket) (Key, error) {
 	if k.MaxPrice != nil {
 		mp = int64(*k.MaxPrice)
 	}
-	if _, err := s.db.Exec(`UPDATE keys SET owner_id=?, routing=?, max_price=?, reach=?, local=? WHERE id=?`, k.Owner, k.Routing, mp, k.Reach, boolInt(k.Local), id); err != nil {
+	if _, err := tx.Exec(`UPDATE keys SET owner_id=?, routing=?, max_price=?, reach=?, local=? WHERE id=?`, k.Owner, k.Routing, mp, k.Reach, boolInt(k.Local), id); err != nil {
+		return k, err
+	}
+	if err := tx.Commit(); err != nil {
 		return k, err
 	}
 	return s.KeyByID(id)

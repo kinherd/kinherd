@@ -243,8 +243,10 @@ func applyTeamInput(t *Team, in TeamInput) error {
 }
 
 // Team returns owner's team id; ErrTeamNotFound when it does not exist or belongs to another owner.
-func (s *Store) Team(owner, id int64) (Team, error) {
-	t, err := scanTeam(s.db.QueryRow(teamSelect+` WHERE t.id=? AND t.owner_id=?`, id, owner))
+func (s *Store) Team(owner, id int64) (Team, error) { return teamByID(s.db, owner, id) }
+
+func teamByID(q queryRower, owner, id int64) (Team, error) {
+	t, err := scanTeam(q.QueryRow(teamSelect+` WHERE t.id=? AND t.owner_id=?`, id, owner))
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrTeamNotFound
 	}
@@ -271,7 +273,12 @@ func (s *Store) Teams(owner int64) ([]Team, error) {
 
 // UpdateTeam changes owner's team id.
 func (s *Store) UpdateTeam(owner, id int64, in TeamInput) (Team, error) {
-	t, err := s.Team(owner, id)
+	tx, err := s.db.Begin() // read and write under the write lock, or two changes at once lose one
+	if err != nil {
+		return Team{}, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	t, err := teamByID(tx, owner, id)
 	if err != nil {
 		return t, err
 	}
@@ -279,12 +286,15 @@ func (s *Store) UpdateTeam(owner, id int64, in TeamInput) (Team, error) {
 		return t, err
 	}
 	models, _ := json.Marshal(t.Models)
-	_, err = s.db.Exec(`UPDATE teams SET name=?, max_budget=?, budget_period=?, rate_per_min=?, tpm_limit=?, models=? WHERE id=? AND owner_id=?`,
+	_, err = tx.Exec(`UPDATE teams SET name=?, max_budget=?, budget_period=?, rate_per_min=?, tpm_limit=?, models=? WHERE id=? AND owner_id=?`,
 		t.Name, nullMicro(t.MaxBudget), t.BudgetPeriod, t.RatePerMin, t.TPMLimit, string(models), id, owner)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return t, ErrTeamExists
 		}
+		return t, err
+	}
+	if err := tx.Commit(); err != nil {
 		return t, err
 	}
 	return s.Team(owner, id)
@@ -342,13 +352,13 @@ func keyLimits(q queryRower, id int64) (KeyLimits, error) {
 	return l, nil
 }
 
-// ValidateKeyLimits checks in for a key of owner (the team must be one of owner's).
-func (s *Store) ValidateKeyLimits(owner int64, in KeyLimitsInput) error {
+// validateKeyLimits checks in for a key of owner (the team must be one of owner's).
+func validateKeyLimits(q queryRower, owner int64, in KeyLimitsInput) error {
 	if err := validateCap(in.MaxBudget, in.BudgetPeriod, in.TPMLimit, nil); err != nil {
 		return err
 	}
 	if in.Team != nil && *in.Team != 0 {
-		if _, err := s.Team(owner, *in.Team); err != nil {
+		if _, err := teamByID(q, owner, *in.Team); err != nil {
 			return fmt.Errorf("team: owner %d has no team %d", owner, *in.Team)
 		}
 	}
@@ -357,17 +367,29 @@ func (s *Store) ValidateKeyLimits(owner int64, in KeyLimitsInput) error {
 
 // SetKeyLimits applies in to key id. The team must belong to the key's owner.
 func (s *Store) SetKeyLimits(id int64, in KeyLimitsInput) (KeyLimits, error) {
-	owner, err := s.KeyOwner(id)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return KeyLimits{}, err
 	}
-	if id == 0 {
-		return KeyLimits{}, sql.ErrNoRows
+	defer tx.Rollback() //nolint:errcheck
+	l, err := setKeyLimits(tx, id, in)
+	if err != nil {
+		return l, err
 	}
-	if err := s.ValidateKeyLimits(owner, in); err != nil {
+	return l, tx.Commit()
+}
+
+// setKeyLimits reads, changes and writes key id's limits in the caller's transaction, so no change made at the
+// same time is lost.
+func setKeyLimits(tx *sql.Tx, id int64, in KeyLimitsInput) (KeyLimits, error) {
+	var owner int64
+	if err := tx.QueryRow(`SELECT owner_id FROM keys WHERE id=?`, id).Scan(&owner); err != nil {
 		return KeyLimits{}, err
 	}
-	cur, err := keyLimits(s.db, id)
+	if err := validateKeyLimits(tx, owner, in); err != nil {
+		return KeyLimits{}, err
+	}
+	cur, err := keyLimits(tx, id)
 	if err != nil {
 		return cur, err
 	}
@@ -391,12 +413,12 @@ func (s *Store) SetKeyLimits(id int64, in KeyLimitsInput) (KeyLimits, error) {
 	if cur.Team != 0 {
 		team = cur.Team
 	}
-	if _, err := s.db.Exec(`INSERT INTO key_limits(key_id,team_id,max_budget,budget_period,tpm_limit) VALUES(?,?,?,?,?)
+	if _, err := tx.Exec(`INSERT INTO key_limits(key_id,team_id,max_budget,budget_period,tpm_limit) VALUES(?,?,?,?,?)
 		ON CONFLICT(key_id) DO UPDATE SET team_id=excluded.team_id, max_budget=excluded.max_budget, budget_period=excluded.budget_period,
 		tpm_limit=excluded.tpm_limit`, id, team, nullMicro(cur.MaxBudget), cur.BudgetPeriod, cur.TPMLimit); err != nil {
 		return cur, err
 	}
-	return keyLimits(s.db, id)
+	return keyLimits(tx, id)
 }
 
 // attachLimits fills Limits of keys that have any.

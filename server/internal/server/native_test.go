@@ -10,6 +10,7 @@ import (
 
 	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/fakenode"
+	"kinherd.dev/hub/server/internal/nodes"
 	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
 )
@@ -359,11 +360,11 @@ func TestNodesListingIsScopedAndRedacted(t *testing.T) {
 func TestKeyActive(t *testing.T) {
 	e := newEnv(t, nil)
 	k, _, _ := e.st.CreateKey(e.cfg.KeyPepper, store.NewKey{Name: "n", Kind: "node"})
-	if !e.srv.keyActive(k.ID) || e.srv.keyActive(9999) {
+	if e.srv.keyActive(k.ID) != nodes.KeyActive || e.srv.keyActive(9999) != nodes.KeyRevoked {
 		t.Fatal("keyActive wrong before revoke")
 	}
 	_ = e.st.RevokeKey(k.ID)
-	if e.srv.keyActive(k.ID) {
+	if e.srv.keyActive(k.ID) != nodes.KeyRevoked {
 		t.Fatal("revoked key still active")
 	}
 }

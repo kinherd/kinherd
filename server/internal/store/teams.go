@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -193,16 +194,40 @@ func (s *Store) CreateTeam(owner int64, in TeamInput) (Team, error) {
 		return Team{}, err
 	}
 	models, _ := json.Marshal(t.Models)
-	res, err := s.db.Exec(`INSERT INTO teams(owner_id,name,max_budget,budget_period,rate_per_min,tpm_limit,models,created_at) VALUES(?,?,?,?,?,?,?,?)`,
-		owner, t.Name, nullMicro(t.MaxBudget), t.BudgetPeriod, t.RatePerMin, t.TPMLimit, string(models), time.Now().UnixMilli())
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Team{}, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	id, err := s.newTeamID(tx)
+	if err != nil {
+		return Team{}, err
+	}
+	_, err = tx.Exec(`INSERT INTO teams(id,owner_id,name,max_budget,budget_period,rate_per_min,tpm_limit,models,created_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+		id, owner, t.Name, nullMicro(t.MaxBudget), t.BudgetPeriod, t.RatePerMin, t.TPMLimit, string(models), time.Now().UnixMilli())
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
 			return Team{}, ErrTeamExists
 		}
 		return Team{}, err
 	}
-	id, _ := res.LastInsertId()
+	if err := tx.Commit(); err != nil {
+		return Team{}, err
+	}
 	return s.Team(owner, id)
+}
+
+// newTeamID is a number no team had before: the holds and fired alerts of a deleted team keep its number, and a new one
+// with it would start with that spend. The last number given is kept in meta; the other tables know those from before.
+func (s *Store) newTeamID(tx *sql.Tx) (int64, error) {
+	const last = "teams.lastId"
+	var id int64
+	if err := tx.QueryRow(`SELECT 1+MAX(COALESCE((SELECT MAX(id) FROM teams),0), COALESCE((SELECT MAX(team_id) FROM holds),0),
+		COALESCE((SELECT MAX(scope_id) FROM alerts_fired WHERE scope='team'),0),
+		COALESCE((SELECT CAST(v AS INTEGER) FROM meta WHERE k=?),0))`, last).Scan(&id); err != nil {
+		return 0, err
+	}
+	return id, s.setMeta(tx, last, strconv.FormatInt(id, 10))
 }
 
 func applyTeamInput(t *Team, in TeamInput) error {

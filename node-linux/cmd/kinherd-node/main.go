@@ -71,7 +71,8 @@ Set up a node in three commands:  kinherd-node pair [HUB]  ·  kinherd-node inst
   run              serve jobs from the hub (what the service runs)
   status           show pairing, policy (serving / paused and why), models, jobs
   uninstall        stop and remove the service and all of the node's files
-  reset            forget the pairing (token and hub pin) on this machine
+  reset            forget the pairing (token and hub pin) on this machine and remove its key on the hub; unpair does
+                   the same
   update           install the hub's newer version now (--check: only look; --rollback: back to the version before;
                    --unblock: allow versions again that failed here)
   gates            run the six chat recipe gates against an OpenAI-compatible endpoint, print the proof record
@@ -112,7 +113,7 @@ func main() {
 		err = cmdUp(os.Args[2:])
 	case "uninstall":
 		err = cmdUninstall(os.Args[2:])
-	case "reset":
+	case "reset", "unpair":
 		err = cmdReset(os.Args[2:])
 	case "update":
 		err = cmdUpdate(os.Args[2:])
@@ -375,6 +376,9 @@ func cmdPair(args []string) error {
 	node.RemoveTrust(p) // a new pairing starts over from the keys pinned now
 	if len(acc) > 0 && len(r.TrustUpdates) > 0 {
 		if st, changed, err := node.ApplyTrust(p, creds, r.TrustUpdates, time.Now(), slog.New(slog.NewTextHandler(os.Stderr, nil))); err != nil {
+			if old != nil {
+				fmt.Println(removeOldKey(ctx, p, old))
+			}
 			return err
 		} else if changed {
 			acc = st.Keys
@@ -405,6 +409,9 @@ func cmdPair(args []string) error {
 	if st, ok := runningNode(p); ok {
 		fmt.Println(restartNote(st, "restarts with the new pairing"))
 	}
+	if old != nil {
+		fmt.Println(removeOldKey(ctx, p, old))
+	}
 	fmt.Println("Next: kinherd-node install   (the service; or: kinherd-node run)   then   kinherd-node up   (chat models, wait until online)")
 	return nil
 }
@@ -415,7 +422,7 @@ func restartNote(st node.Status, does string) string {
 	if st.Version != Version {
 		return fmt.Sprintf("The running node (pid %d) is version %s: restart it now (the service: %s).", st.PID, st.Version, restartCommand())
 	}
-	return fmt.Sprintf("The running node (pid %d) finishes its jobs and %s, within half a minute when it has none.", st.PID, does)
+	return fmt.Sprintf("The running node (pid %d) finishes its jobs and %s. Jobs that still run after half a minute end when the hub removes the old key.", st.PID, does)
 }
 
 // pairAgain is the command that pairs anew with the hub of c: at the public address when the node found the hub on the
@@ -1115,12 +1122,21 @@ func cmdReset(args []string) error {
 	fs := flag.NewFlagSet("reset", flag.ExitOnError)
 	fs.Parse(args)
 	p := paths()
+	old, lerr := config.LoadCredentials(p)
 	if err := config.RemoveCredentials(p); err != nil {
 		return err
 	}
 	fmt.Println("Pairing forgotten (token and hub pin removed). Installed models are kept. Pair again with `kinherd-node pair`.")
 	if st, ok := runningNode(p); ok {
 		fmt.Println(restartNote(st, "stops"))
+	}
+	switch {
+	case lerr != nil:
+		fmt.Printf("The old key could not be read (%v): remove this node on the hub yourself (the dashboard's Nodes page, or Devices in your account).\n", lerr)
+	case old != nil:
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		fmt.Println(removeOldKey(ctx, p, old))
 	}
 	return nil
 }

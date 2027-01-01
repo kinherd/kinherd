@@ -64,15 +64,20 @@ approval works exactly as below. Discovery stays on the local segment: across VL
    updates. A new node applies it over the keys it has just pinned, so it follows a key rotation that happened
    before it was paired: the Linux node at once, the Android node from the identical `trust` frame right after
    its first welcome ([RECIPES.md](RECIPES.md), *Rotating the publisher key with a trust update*).
+   When the hub cannot read its updates at a node's welcome, it says so in its log, tries again on that connection
+   (after 30 seconds, then up to every 5 minutes) and sends the updates before the revocation list and the recipes once
+   more; until then `GET /v1/trust` answers an error, never an empty list.
 
    The code is case-insensitive; spaces and dashes are ignored. The key is named after the pairing's name, else
    after the node's `name` (sanitised to `[A-Za-z0-9._-]`), with `-2`, `-3` … when taken. The token is shown
    once. Unknown, used, expired or cancelled codes all answer the same 403. Attempts are limited per client IP
-   (`pairing.attemptsPer10Min`, 10), shared with the device flow's start.
+   (`pairing.attemptsPer10Min`, 10), shared with the device flow's start. An IPv6 network (/64) counts as one address,
+   here and for the polls of the device flow.
 5. The node stores the token and connects to `wsUrl`. With `pending: true` it waits for approval (below). On a computer
    `kinherd-node pair` writes the token and starts nothing. From version 0.3.8 a node that already runs notices it (also
    after `pair --again`), finishes its jobs and starts itself again with the new pairing, within half a minute when it
-   has none. An older one needs a restart by hand.
+   has none (after `pair --again` its jobs have half a minute: [Unpairing](#4-unpairing)). An older one needs a restart by
+   hand.
 
 ### Publisher keys the hub offers but the payload does not list (Android, with a screen)
 
@@ -219,8 +224,12 @@ whether it is connected now (and from where), and **Approve** / **Reject**. Admi
 `POST /v1/admin/approvals/{keyId}/approve` or `/reject`.
 
 - **Approve** takes effect at once: the hub sends `{"type":"approval","status":"approved"}`, starts routing to
-  the node and pushes its recipes. No reconnect needed.
+  the node and pushes its recipes. No reconnect needed. An approval given while the node is just connecting counts too:
+  its `welcome` then carries `"pending": false`.
 - **Reject** revokes the key: live sessions close with 4401 and the token never works again.
+
+Only a revoked key is refused for good. When an account is disabled, its devices are disconnected at once, and they
+connect again by themselves after it is enabled.
 
 Keys an admin creates by hand (*Keys*, `POST /v1/admin/keys`) are not pending: creating them is the decision.
 They have no approval record, and neither do node keys paired before node approval existed; both count as
@@ -239,9 +248,15 @@ the device no longer counts against the device limit. The answer is `200 {"ok":t
 only remove itself (any other kind of key gets 403), and a revoked key gets 401. A node that cannot reach the hub
 resets locally anyway; the hub then keeps the old device until someone removes it.
 
-On a computer, `kinherd-node reset` forgets the token and the hub's pin and keeps the models. It does not tell the hub:
-remove the device on the dashboard. From version 0.3.8 a running node then finishes its jobs and ends, and the service
-does not start it again; after the next `kinherd-node pair`, start it with `kinherd-node install --restart`.
+On a computer, `kinherd-node reset` (or `unpair`, the same command) forgets the token and the hub's pin, keeps the models
+and has the hub remove the old key. `kinherd-node pair --again` has the hub remove the old key too, but only once the new
+one is saved. When the hub cannot be reached or does not know the request (404), both commands go on and say which node
+you have to remove on the hub yourself. `kinherd-node uninstall` does not tell the hub: run `reset` before it, or remove
+the device on the dashboard.
+
+From version 0.3.8 a running node finishes its jobs after a `reset` and ends, and the service does not start it again;
+after the next `kinherd-node pair`, start it with `kinherd-node install --restart`. The hub closes the connection of a key
+it removes, so the command waits up to half a minute for the running jobs first.
 
 ## Threat model
 
@@ -253,6 +268,7 @@ does not start it again; after the next `kinherd-node pair`, start it with `kinh
 | **Headless devices** that cannot show a QR or read one | Device flow: the device shows a short user code, and the decision happens in the dashboard (`/admin/pair`, behind the admin login and Cloudflare Access) after comparing the device's fingerprint and source IP. The device code that redeems the token is 256-bit, hashed at rest, and works once. |
 | **Phishing the admin** ("please approve code ABCD-EFGH") | Approve only codes you saw on your own device's screen or log; the approval page shows the requesting device's model, SoC, OS and IP for exactly that reason. Requests expire in 15 minutes. |
 | **A hub, or someone in the middle, supplying its own publisher key** | The pairing payload lists the trusted publisher keyIds; nodes ignore keys from `GET /v1/publishers` or pair answers whose keyId is not in it. With a self-signed hub, `hubCertSha256` lets the node pin the certificate from the very first request. Later key changes arrive only as trust updates signed by keys the node already trusts; the hub cannot add a key of its own ([RECIPES.md](RECIPES.md)). |
+| **Something added to a signed document** (a recipe, a package manifest, a release) | The hub, like the Linux node, refuses a document with anything but white space after its JSON, a closing bracket too many included. |
 | **LAN endpoints redirecting the token** | A node learns LAN endpoints only from the welcome of the hub it is paired with, over the authenticated link; they must be `wss://` and carry the LAN certificate's pin, and the saved list is dropped by a new pairing, so neither a QR code, a config edit nor a device on a foreign network with the same address can make the node send its token elsewhere ([NODE_PROTOCOL.md](NODE_PROTOCOL.md) *LAN-first*). |
 | **Spoofed mDNS announcements** | Anyone on the LAN can announce `_aigw._tcp` with any name, fingerprint or URL. Discovery only proposes: the user compares the **full** certificate fingerprint (64 hex digits, shown first; the dashboard's *Add device* page shows the same) and pairing then runs over TLS **pinned to that certificate** at the hub's LAN listener, never at the announced public URL or over plain http, so an impostor that copies the real fingerprint cannot complete the handshake and one with its own certificate shows a different fingerprint. Names with control or bidirectional-formatting characters are dropped; a pin given beforehand must match. The pairing code or the admin's approval still decides, and the hub link dials discovered endpoints only when they carry a certificate the hub already advertised over an authenticated link ([NODE_PROTOCOL.md](NODE_PROTOCOL.md) *LAN-first*). |
 | **Stolen node token** | It can connect as that node, read what a device needs (packages, recipes, trust and revocation lists) and its owner's listings, wallet, earnings and spend, report results, and pause or price that node's own models. It cannot ask a model; revoke it on *Keys* (sessions close with 4401). Tokens are stored only as HMACs. |

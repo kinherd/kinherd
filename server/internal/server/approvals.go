@@ -45,7 +45,8 @@ func (s *Server) createPairedKey(pk store.PairedKey, preApproved bool) (store.Ke
 	return k, secret, pending, nil
 }
 
-// approveNode approves a pending key: its connected sessions start receiving jobs and recipes at once.
+// approveNode approves a pending key: its connected sessions start receiving jobs and recipes at once. The store comes
+// first: a session that attaches later reads the approval there (nodes.WSConfig.Approved).
 func (s *Server) approveNode(keyID int64) error {
 	if err := s.st.DecideApproval(keyID, true); err != nil {
 		return err
@@ -86,7 +87,7 @@ func (s *Server) nodePairDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ri := info(r)
-	if ok, wait := s.pubLimit.allow("pair:"+ri.ip, s.cfg.Pairing.AttemptsPer10Min, 10*time.Minute); !ok {
+	if ok, wait := s.pubLimit.allow("pair:"+ipBucket(ri.ip), s.cfg.Pairing.AttemptsPer10Min, 10*time.Minute); !ok {
 		apierr.RetryAfter(w, wait)
 		apierr.Write(w, apierr.RateLimited, "too many pairing attempts from this address; try again later")
 		return
@@ -136,7 +137,7 @@ func (s *Server) nodePairDeviceToken(w http.ResponseWriter, r *http.Request) {
 	}
 	ri := info(r)
 	// Polls are guarded by the 256-bit device code and the interval; this only stops floods.
-	if ok, wait := s.pubLimit.allow("pairpoll:"+ri.ip, 600, 10*time.Minute); !ok {
+	if ok, wait := s.pubLimit.allow("pairpoll:"+ipBucket(ri.ip), 600, 10*time.Minute); !ok {
 		apierr.RetryAfter(w, wait)
 		apierr.Write(w, apierr.RateLimited, "too many polls from this address")
 		return
@@ -213,10 +214,11 @@ func (s *Server) nodePairDeviceToken(w http.ResponseWriter, r *http.Request) {
 	ri.node = name
 	slog.Info("node paired (device flow)", "node", name, "keyId", k.ID, "request", d.ID, "ip", s.storedIP(ri.ip))
 	base := s.hubBase(r)
+	ups, _ := s.trustUpdatesJSON()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]any{"nodeToken": secret, "name": name, "hubName": s.cfg.Name, "wsUrl": wsURL(base), "hub": base, "pending": false,
 		"publishers":   s.publishersJSON(),
-		"trustUpdates": s.trustUpdatesJSON(),
+		"trustUpdates": ups,
 		"note":         "store the nodeToken now: the hub keeps only its hash"})
 }
 

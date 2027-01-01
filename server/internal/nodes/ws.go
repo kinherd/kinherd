@@ -30,6 +30,12 @@ type WSConfig struct {
 	HelloTimeout time.Duration
 	ReadLimit    int64
 	Pending      bool // the node key awaits admin approval: the node is connected but never routed
+	// Approved, if set, reads the approval of a Pending key again once the node is attached: one given since the request
+	// was checked reached only the nodes attached then. An error ends the session, so the node tries again.
+	Approved func() (bool, error)
+	// KeyState, if set, looks the key up again once the session is known to the manager: a key disabled or revoked since
+	// the request was authenticated closes only the sessions known then.
+	KeyState func(keyID int64) KeyState
 	// LAN: the node's link reached the hub over the owner's LAN (the LAN listener, or a private address without
 	// Cloudflare on the main listener); relayed runs on it can be local (docs/SERVER.md, "Local only").
 	LAN bool
@@ -73,6 +79,7 @@ type wsSession struct {
 	closed  chan struct{}
 	once    sync.Once
 	last    atomic.Int64  // unix nanos of the last frame or pong
+	dropped bool          // its key was disabled or revoked before the node was attached (guarded by Manager.mu)
 	grace   time.Duration // Manager.CancelGrace
 
 	ctx                  context.Context // the session's own; cancel drops the link
@@ -149,6 +156,10 @@ func (m *Manager) session(parent context.Context, c *websocket.Conn, name string
 	m.pending[s] = keyID
 	m.mu.Unlock()
 	defer func() { m.mu.Lock(); delete(m.pending, s); m.mu.Unlock() }()
+	if keyID != 0 && cfg.KeyState != nil && cfg.KeyState(keyID) != KeyActive {
+		s.close(CloseRevoked, "node key disabled or revoked")
+		return
+	}
 	// A revoke during the handshake calls s.close, whose Close handshake ends the pending hello Read. (Cancelling
 	// the Read's context instead would drop the connection without the close frame.)
 
@@ -196,8 +207,18 @@ func (m *Manager) session(parent context.Context, c *websocket.Conn, name string
 		o.t.close(protocol.CloseReplaced, "replaced by a new connection with the same node key")
 	}
 	defer m.detach(n)
+	if cfg.Pending && cfg.Approved != nil {
+		ok, err := cfg.Approved()
+		if err != nil {
+			s.close(int(websocket.StatusTryAgainLater), "could not check this node's approval; try again")
+			return
+		}
+		if ok {
+			m.Approve(keyID)
+		}
+	}
 	wf := protocol.Welcome{Type: protocol.TypeWelcome, Hub: m.cfg.HubName, HeartbeatSec: cfg.HeartbeatSec,
-		Node: name, MaxInFlight: m.cfg.MaxInFlight, Pending: cfg.Pending, LAN: m.LAN(), SealingNonce: nonce, RoutesOnServing: true}
+		Node: name, MaxInFlight: m.cfg.MaxInFlight, Pending: n.Pending(), LAN: m.LAN(), SealingNonce: nonce, RoutesOnServing: true}
 	if m.Revocations != nil {
 		wf.Revocations = m.Revocations()
 	}

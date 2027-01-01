@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"sort"
@@ -244,7 +245,7 @@ func Decode(b []byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if dec.More() {
+	if _, err := dec.Token(); err != io.EOF { // not dec.More(): it is false before a stray } or ]
 		return nil, errors.New("trailing data after the JSON value")
 	}
 	return v, nil

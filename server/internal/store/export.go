@@ -454,15 +454,19 @@ func (s *Store) ImportAccount(pepper string, f *export.File, o ImportOptions) (I
 			return Imported{}, importError("teams[%d]: %v", i, err)
 		}
 		mj, _ := json.Marshal(tm.Models)
-		res, err := tx.Exec(`INSERT INTO teams(owner_id,name,max_budget,budget_period,rate_per_min,tpm_limit,models,created_at) VALUES(?,?,?,?,?,?,?,?)`,
-			owner, tm.Name, nullMicro(tm.MaxBudget), tm.BudgetPeriod, tm.RatePerMin, tm.TPMLimit, string(mj), ms)
+		id, err := s.newTeamID(tx)
+		if err != nil {
+			return Imported{}, err
+		}
+		_, err = tx.Exec(`INSERT INTO teams(id,owner_id,name,max_budget,budget_period,rate_per_min,tpm_limit,models,created_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+			id, owner, tm.Name, nullMicro(tm.MaxBudget), tm.BudgetPeriod, tm.RatePerMin, tm.TPMLimit, string(mj), ms)
 		if err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") {
 				return Imported{}, importError("teams[%d]: the name %q appears twice", i, tm.Name)
 			}
 			return Imported{}, err
 		}
-		teams[tm.Name], _ = res.LastInsertId()
+		teams[tm.Name] = id
 	}
 	out.Teams = len(teams)
 	localKeys := 0

@@ -105,7 +105,8 @@ Recipes for phones and TVs, with all fields: [Recipes](/docs/reference/recipes/)
 - **A computer that is already paired:** `kinherd-node pair <hub address> --again --publisher <your key id>`, with the hub
   address you used before. From version 0.3.8 a running node starts itself again with the new keys. An older one needs
   `kinherd-node install --restart`, or Ctrl-C and a new `kinherd-node run`. The hub lists the computer under a
-  new name, such as `MacBook-Pro-2`; the old entry stays offline.
+  new name, such as `MacBook-Pro-2`, and removes the old entry. If the command says that the hub did not confirm this,
+  or the old entry is still listed, remove it there yourself.
 - **A Mac** runs chat models only: there is no ready TensorFlow Lite library for it.
 
 The dashboard's *Models* page shows the model once a device has installed it. If it does not appear,

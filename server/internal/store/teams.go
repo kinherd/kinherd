@@ -342,23 +342,6 @@ func keyLimits(q queryRower, id int64) (KeyLimits, error) {
 	return l, nil
 }
 
-// KeyTeam returns the team of key id (nil when it has none).
-func (s *Store) KeyTeam(id int64) (*Team, error) {
-	l, err := keyLimits(s.db, id)
-	if err != nil || l.Team == 0 {
-		return nil, err
-	}
-	o, err := s.KeyOwner(id)
-	if err != nil {
-		return nil, err
-	}
-	t, err := s.Team(o, l.Team)
-	if errors.Is(err, ErrTeamNotFound) {
-		return nil, nil
-	}
-	return &t, err
-}
-
 // ValidateKeyLimits checks in for a key of owner (the team must be one of owner's).
 func (s *Store) ValidateKeyLimits(owner int64, in KeyLimitsInput) error {
 	if err := validateCap(in.MaxBudget, in.BudgetPeriod, in.TPMLimit, nil); err != nil {

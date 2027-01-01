@@ -91,36 +91,6 @@ func (s *Store) PutDeviceKey(keyID int64, alg, pub, fingerprint string, at time.
 	return n > 0, tx.Commit()
 }
 
-// ImportedNode is a device of an imported account that has not paired again yet.
-type ImportedNode struct {
-	Name        string    `json:"name"`
-	Fingerprint string    `json:"fingerprint"`
-	Models      []string  `json:"models"`
-	ImportedAt  time.Time `json:"importedAt"`
-}
-
-// ImportedNodes lists owner's devices awaiting pairing.
-func (s *Store) ImportedNodes(owner int64) ([]ImportedNode, error) {
-	rows, err := s.db.Query(`SELECT name,fingerprint,models,imported_at FROM imported_nodes WHERE owner_id=? ORDER BY name`, owner)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []ImportedNode{}
-	for rows.Next() {
-		var n ImportedNode
-		var models string
-		var at int64
-		if err := rows.Scan(&n.Name, &n.Fingerprint, &models, &at); err != nil {
-			return nil, err
-		}
-		_ = json.Unmarshal([]byte(models), &n.Models)
-		n.ImportedAt = time.UnixMilli(at).UTC()
-		out = append(out, n)
-	}
-	return out, rows.Err()
-}
-
 // --- caps and retention ---
 
 // OwnerClientBytesSince is the request plus response bytes the hub relayed for owner's client keys (revoked ones
@@ -674,24 +644,6 @@ func checkDevice(d *export.Device) error {
 		return errors.New("fingerprint: not the SHA-256 of pub")
 	}
 	d.Fingerprint = strings.ToLower(d.Fingerprint)
-	return nil
-}
-
-func validAlerts(c *AlertConfig) error {
-	if c.Format == "" {
-		c.Format = AlertJSON
-	}
-	if c.Format != AlertJSON && c.Format != AlertSlack {
-		return errors.New(`format: "json" or "slack"`)
-	}
-	if len(c.Thresholds) == 0 || len(c.Thresholds) > 10 {
-		return errors.New("thresholds: 1 to 10 percentages")
-	}
-	for _, t := range c.Thresholds {
-		if t < 1 || t > 1000 {
-			return errors.New("thresholds: percentages from 1 to 1000")
-		}
-	}
 	return nil
 }
 

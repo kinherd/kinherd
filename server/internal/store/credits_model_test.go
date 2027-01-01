@@ -66,7 +66,7 @@ func TestCreditModel(t *testing.T) {
 			return false
 		}
 		capped := func(s, b int, earn credits.Micro, at time.Time, withHeld bool) bool {
-			d := dayOf(at)
+			d := Day(at)
 			a, p := day[fmt.Sprint(d, s)]+earn, day[fmt.Sprint(d, s, "/", b)]+earn
 			if withHeld {
 				for _, h := range holds {
@@ -176,7 +176,7 @@ func TestCreditModel(t *testing.T) {
 				}
 				avail[h.buyer] += h.amount - price
 				platform += fee
-				d := dayOf(now)
+				d := Day(now)
 				day[fmt.Sprint(d, h.seller)] += e
 				day[fmt.Sprint(d, h.seller, "/", h.buyer)] += e
 				if e > 0 {

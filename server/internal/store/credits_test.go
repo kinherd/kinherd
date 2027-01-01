@@ -1064,8 +1064,8 @@ func TestCreditPruneCreditDetail(t *testing.T) {
 	}
 	var withPair, oldPairs, newPairs int
 	_ = f.s.db.QueryRow(`SELECT COUNT(*) FROM credit_entries WHERE counterparty<>0 AND ref LIKE 'settle:r:old:%'`).Scan(&withPair)
-	_ = f.s.db.QueryRow(`SELECT COUNT(*) FROM credit_earn_daily WHERE day=?`, dayOf(old)).Scan(&oldPairs)
-	_ = f.s.db.QueryRow(`SELECT COUNT(*) FROM credit_earn_daily WHERE day=?`, dayOf(f.now)).Scan(&newPairs)
+	_ = f.s.db.QueryRow(`SELECT COUNT(*) FROM credit_earn_daily WHERE day=?`, Day(old)).Scan(&oldPairs)
+	_ = f.s.db.QueryRow(`SELECT COUNT(*) FROM credit_earn_daily WHERE day=?`, Day(f.now)).Scan(&newPairs)
 	if withPair != 0 || oldPairs != 0 || newPairs != 1 {
 		t.Fatalf("old entries with a counterparty %d, old pair rows %d, today's %d", withPair, oldPairs, newPairs)
 	}

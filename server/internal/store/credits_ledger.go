@@ -52,8 +52,6 @@ func checkAmount(a credits.Micro, signed bool) error {
 	return nil
 }
 
-func dayOf(t time.Time) string { return t.UTC().Format("2006-01-02") }
-
 // --- entries ---
 
 func insertEntry(tx *sql.Tx, e *CreditEntry, txID int64) error {
@@ -230,7 +228,7 @@ func earnCapped(tx interface {
 	QueryRow(string, ...any) *sql.Row
 	Query(string, ...any) (*sql.Rows, error)
 }, seller, buyer int64, earn credits.Micro, pol credits.EarnPolicy, now time.Time, heldExcept int64) (bool, error) {
-	day := dayOf(now)
+	day := Day(now)
 	var heldAll, heldPair credits.Micro
 	if heldExcept >= 0 && (pol.MaxPerDay > 0 || pol.PairCap() > 0) {
 		rows, err := tx.Query(`SELECT buyer_owner, amount, fee_bps FROM holds WHERE state='held' AND size_class<>'' AND seller_owner=? AND id<>?`,
@@ -423,7 +421,7 @@ func (s *Store) SettleHold(ref string, st CreditSettlement, pol credits.EarnPoli
 			js = append(js, entryJSON(es[i], isEarn && pending))
 		}
 		if _, err := tx.Exec(`INSERT INTO credit_earn_daily(day,seller,buyer,earned,requests) VALUES(?,?,?,?,1)
-			ON CONFLICT(day,seller,buyer) DO UPDATE SET earned=earned+excluded.earned, requests=requests+1`, dayOf(now), st.Seller, h.Buyer, int64(earn)); err != nil {
+			ON CONFLICT(day,seller,buyer) DO UPDATE SET earned=earned+excluded.earned, requests=requests+1`, Day(now), st.Seller, h.Buyer, int64(earn)); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE holds SET state='captured', settled_at=?, seller_owner=?, node=?, listing_id=?, node_key=?, captured=captured+?,
@@ -508,7 +506,7 @@ func (s *Store) CreditSummary(owner int64, pol credits.EarnPolicy, now time.Time
 		t := time.UnixMilli(next.Int64).UTC()
 		sum.NextAvailableAt = &t
 	}
-	if err := s.db.QueryRow(`SELECT COALESCE(SUM(earned),0) FROM credit_earn_daily WHERE day=? AND seller=?`, dayOf(now), owner).Scan(&today); err != nil {
+	if err := s.db.QueryRow(`SELECT COALESCE(SUM(earned),0) FROM credit_earn_daily WHERE day=? AND seller=?`, Day(now), owner).Scan(&today); err != nil {
 		return sum, err
 	}
 	sum.EarnedToday = credits.Micro(today)
@@ -705,11 +703,6 @@ func (s *Store) GrantCredits(g CreditGrant, now time.Time) (CreditEntry, bool, e
 	return e, dup, err
 }
 
-func refPrefixUsed(tx *sql.Tx, ref string) (bool, error) {
-	_, ok, err := entryByRef(tx, ref)
-	return ok, err
-}
-
 // AdjustCredits records a signed operator correction of owner's available balance against issuance. A negative
 // one beyond the available balance is ErrInsufficient. The bool is true when ref was applied before.
 func (s *Store) AdjustCredits(a CreditAdjustment, now time.Time) ([]CreditEntry, bool, error) {
@@ -733,7 +726,7 @@ func (s *Store) AdjustCredits(a CreditAdjustment, now time.Time) ([]CreditEntry,
 			out, dup = []CreditEntry{e}, ok
 			return err
 		}
-		if used, err := refPrefixUsed(tx, "reverse:"+a.Ref+":1"); err != nil || used {
+		if _, used, err := entryByRef(tx, "reverse:"+a.Ref+":1"); err != nil || used {
 			if used {
 				return ErrRefConflict
 			}
@@ -790,7 +783,7 @@ func (s *Store) ReverseEarn(r CreditReversal, now time.Time) ([]CreditEntry, boo
 			}
 			return err
 		}
-		if used, err := refPrefixUsed(tx, "adjust:"+r.Ref+":1"); err != nil || used {
+		if _, used, err := entryByRef(tx, "adjust:"+r.Ref+":1"); err != nil || used {
 			if used {
 				return ErrRefConflict
 			}
@@ -944,13 +937,6 @@ func (s *Store) FreezeCredits(f CreditFreeze, now time.Time) (CreditFreezeRow, b
 	return row, dup, err
 }
 
-func btoi(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
-}
-
 // LiftFreeze lifts freeze id: its lots go back to pending (and mature on the next sweep when due) unless another
 // active freeze still covers them, and credits.unfrozen is recorded. Lifting a lifted freeze changes nothing.
 // sql.ErrNoRows when there is no such freeze.
@@ -1088,7 +1074,7 @@ func (s *Store) RecordCanary(c CanaryResult, now time.Time) (CanaryRow, bool, er
 			return err
 		}
 		res, err := tx.Exec(`INSERT INTO credit_canary(ref,node_key,owner_id,model,ok,latency_ms,reason,created_at) VALUES(?,?,?,?,?,?,?,?)`,
-			c.Ref, c.NodeKey, owner, c.Model, btoi(c.OK), c.LatencyMS, c.Reason, now.UnixMilli())
+			c.Ref, c.NodeKey, owner, c.Model, boolInt(c.OK), c.LatencyMS, c.Reason, now.UnixMilli())
 		if err != nil {
 			return err
 		}
@@ -1275,7 +1261,7 @@ func (s *Store) PruneCreditDetail(days int, now time.Time) (entries, pairs int64
 			return err
 		}
 		entries, _ = res.RowsAffected()
-		res, err = tx.Exec(`DELETE FROM credit_earn_daily WHERE day<?`, dayOf(cut))
+		res, err = tx.Exec(`DELETE FROM credit_earn_daily WHERE day<?`, Day(cut))
 		if err != nil {
 			return err
 		}

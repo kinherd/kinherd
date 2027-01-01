@@ -171,11 +171,6 @@ func (s *Store) RecordTickets(ts []IssuedTicket) error {
 // 1 … uses, or that use was reported before.
 var ErrTicketUnknown = errors.New("unknown ticket or already reported use")
 
-// ClaimTicket claims use 1 of a ticket (single-use reports without "seq").
-func (s *Store) ClaimTicket(jti, node, model string, now time.Time) (IssuedTicket, error) {
-	return s.ClaimUse(jti, node, model, 1, now)
-}
-
 // ClaimUse records use seq of the ticket jti issued to node for model, exactly once, and returns the ticket.
 func (s *Store) ClaimUse(jti, node, model string, seq int, now time.Time) (IssuedTicket, error) {
 	t := IssuedTicket{Jti: jti}

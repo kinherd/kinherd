@@ -67,7 +67,7 @@ func TestMigrationKeysToHomeOwner(t *testing.T) {
 		Price: 5, Listing: 9}}); err != nil {
 		t.Fatal(err)
 	}
-	if tk, err := s.ClaimTicket("j", "tv", "m", time.Now()); err != nil || tk.Price != 5 || tk.Listing != 9 {
+	if tk, err := s.ClaimUse("j", "tv", "m", 1, time.Now()); err != nil || tk.Price != 5 || tk.Listing != 9 {
 		t.Fatalf("ticket %+v %v", tk, err)
 	}
 	// Opening again is a no-op.

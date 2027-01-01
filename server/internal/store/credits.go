@@ -92,11 +92,8 @@ CREATE INDEX IF NOT EXISTS credit_canary_node ON credit_canary(node_key, id);
 // ErrNotBuilt is what the credits ledger's methods answer until they are implemented.
 var ErrNotBuilt = errors.New("credits: not implemented yet")
 
-// Errors of the credits ledger (besides ErrInsufficient, ErrDuplicate, ErrNotHeld and ErrBudgetExceeded).
-var (
-	ErrNotReversible = errors.New("credits: only a pending or frozen earn can be reversed")
-	ErrFrozen        = errors.New("credits: earnings frozen")
-)
+// ErrNotReversible refuses to reverse an earn that is already available, or an entry that is no earn.
+var ErrNotReversible = errors.New("credits: only a pending or frozen earn can be reversed")
 
 // CreditEntry is one row of credit_entries. Counterparty is for the operator only: owner-facing answers leave
 // it out.

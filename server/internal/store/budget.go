@@ -409,24 +409,31 @@ func (s *Store) AlertConfigOf(owner int64) (AlertConfig, error) {
 	return c, nil
 }
 
+func validAlerts(c *AlertConfig) error {
+	if c.Format == "" {
+		c.Format = AlertJSON
+	}
+	if c.Format != AlertJSON && c.Format != AlertSlack {
+		return errors.New(`format: "json" or "slack"`)
+	}
+	if len(c.Thresholds) == 0 || len(c.Thresholds) > 10 {
+		return errors.New("thresholds: 1 to 10 percentages")
+	}
+	for _, t := range c.Thresholds {
+		if t < 1 || t > 1000 {
+			return errors.New("thresholds: percentages from 1 to 1000")
+		}
+	}
+	return nil
+}
+
 // SetAlertConfig stores owner's alert settings. The webhook URL must already be validated by the caller.
 func (s *Store) SetAlertConfig(c AlertConfig) (AlertConfig, error) {
 	if _, err := s.Owner(c.Owner); err != nil {
 		return c, fmt.Errorf("owner: no owner with id %d", c.Owner)
 	}
-	if c.Format == "" {
-		c.Format = AlertJSON
-	}
-	if c.Format != AlertJSON && c.Format != AlertSlack {
-		return c, errors.New(`format: "json" or "slack"`)
-	}
-	if len(c.Thresholds) == 0 || len(c.Thresholds) > 10 {
-		return c, errors.New("thresholds: 1 to 10 percentages")
-	}
-	for _, t := range c.Thresholds {
-		if t < 1 || t > 1000 {
-			return c, errors.New("thresholds: percentages from 1 to 1000")
-		}
+	if err := validAlerts(&c); err != nil {
+		return c, err
 	}
 	th, _ := json.Marshal(c.Thresholds)
 	en := 0

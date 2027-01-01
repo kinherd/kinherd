@@ -69,6 +69,22 @@ func decodeExport(t *testing.T, r resp) *export.File {
 	return f
 }
 
+// awaitingPairing names owner's imported devices that have not paired again yet.
+func awaitingPairing(t *testing.T, e *env, owner int64) []string {
+	t.Helper()
+	f, err := e.st.ExportAccount(owner, "", store.ExportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, n := range f.Nodes {
+		if n.AwaitingPairing {
+			names = append(names, n.Name)
+		}
+	}
+	return names
+}
+
 // exportCeremony runs the signed-out export: a passkey assertion, then the one download it grants.
 func (b *acctBrowser) exportCeremony(a *authenticator) (int, string) {
 	b.t.Helper()
@@ -297,7 +313,7 @@ func TestExportImportRoundTrip(t *testing.T) {
 	// The device pairs again on B with its device key: it takes the placeholder's place, same fingerprint.
 	hb.sealedOwnerNode(imp.Account.Owner, "alice.tv", a.dev)
 	for i := 0; ; i++ {
-		if left, _ := hb.st.ImportedNodes(imp.Account.Owner); len(left) == 0 {
+		if len(awaitingPairing(t, hb, imp.Account.Owner)) == 0 {
 			break
 		}
 		if i > 300 {
@@ -412,8 +428,8 @@ func TestImportRefusals(t *testing.T) {
 	}
 	users, _ := hb.st.Users()
 	keys, _ := hb.st.OwnerKeys(users[0].Owner, false)
-	placeholders, _ := hb.st.ImportedNodes(users[0].Owner)
-	if len(keys) != 1 || keys[0].Name != "alice.bob.stolen" || len(placeholders) != 1 || placeholders[0].Name != "alice.admin-tv" {
+	placeholders := awaitingPairing(t, hb, users[0].Owner)
+	if len(keys) != 1 || keys[0].Name != "alice.bob.stolen" || len(placeholders) != 1 || placeholders[0] != "alice.admin-tv" {
 		t.Fatalf("names %v %v", keys, placeholders)
 	}
 	// collision: the handle is now taken, as are reserved names

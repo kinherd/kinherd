@@ -85,9 +85,3 @@ func (s *Store) Probes(since time.Time) ([]StoredProbe, error) {
 	}
 	return out, rows.Err()
 }
-
-// DeleteProbe removes node's probe.
-func (s *Store) DeleteProbe(node string) error {
-	_, err := s.db.Exec(`DELETE FROM node_probes WHERE node=?`, node)
-	return err
-}

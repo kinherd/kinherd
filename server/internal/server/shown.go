@@ -80,12 +80,17 @@ type toldPrices struct {
 	until             time.Time
 }
 
-// noteShownPrice remembers that the key was just told o's prices for model, or that o is free.
+// noteShownPrice remembers that the key was just told o's prices for model, or that o is free. An own device takes no place
+// in the memory: it is never for sale to its owner's keys.
 func (s *Server) noteShownPrice(key int64, model string, o offer, now time.Time) {
 	m := &s.mcache
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := shownKey{key, o.keyID, model}
+	if o.tier == tierOwn {
+		delete(m.shown, k)
+		return
+	}
 	e, known := m.shown[k]
 	if o.tier != tierPriced {
 		e = shownPrices{free: now.Add(shownFor)} // a price told earlier is not what this list says

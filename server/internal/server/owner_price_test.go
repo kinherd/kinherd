@@ -989,6 +989,22 @@ func TestToldPricesRandom(t *testing.T) {
 	t.Logf("%d paid, %d refused", paid, refused)
 }
 
+// The lists of somebody who uses only their own devices take no room in the memory of what keys were told.
+func TestOwnDevicesAreNotNoted(t *testing.T) {
+	h := newPriceHub(t, "10", nil)
+	h.want("bob's list", h.tell(h.app, ""), "10 40 100")
+	carol, err := h.st.NodeOwner(h.node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := h.ownerKey("carol-uses", "client", carol)
+	h.want("carol's list", h.tell(own, ""), "free")
+	if n := len(h.srv.mcache.shown); n != 1 {
+		t.Errorf("%d entries, want bob's", n)
+	}
+	h.want("carol's run", h.pay(own, "S"), "0")
+}
+
 // The memory is bounded: at its cap it drops what no longer counts, and starts empty when most of it still does.
 func TestToldPricesAreBounded(t *testing.T) {
 	s, now := &Server{}, time.Unix(1_800_000_000, 0)

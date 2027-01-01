@@ -29,8 +29,8 @@
   <thead><tr><th>Name</th><th>Kind</th><th>Prefix</th><th>Scopes</th><th>Rate/min</th><th>Daily quota</th><th>Owner · team</th><th>Budget (spent / max)</th><th>Created</th><th>Last used</th><th></th></tr></thead>
   <tbody>{{range .Keys}}
     <tr class="{{if .RevokedAt}}revoked{{end}}"><td><strong>{{.Name}}</strong></td><td>{{.Kind}}{{if .Local}}<br><span class="badge works">local only</span>{{end}}</td><td><code>{{.Prefix}}…</code></td>
-    <td>{{join .Scopes ", "}}</td><td class="num">{{if .RatePerMin}}{{.RatePerMin}}{{else}}default{{end}}</td>
-    <td class="num">{{if .DailyQuota}}{{.DailyQuota}}{{else}}∞{{end}}</td>
+    {{$account := index $.Account .ID}}<td>{{join .Scopes ", "}}</td><td class="num">{{if .RatePerMin}}{{.RatePerMin}}{{else if $account.RatePerMin}}account: {{$account.RatePerMin}}{{else}}default{{end}}</td>
+    <td class="num">{{if .DailyQuota}}{{.DailyQuota}}{{else if $account.DailyQuota}}account: {{$account.DailyQuota}}{{else}}∞{{end}}</td>
     {{with index $.Budgets .ID}}<td>#{{.Owner}}{{with .Team}} · {{.}}{{end}}</td>
     <td class="num nowrap">{{.Spent}}{{if .Max}} / {{.Max}}{{if .Period}} {{.Period}}{{end}}{{with .Percent}} ({{.}}){{end}}{{end}}{{with .TeamBudget}}<br><span class="muted small">team {{.}}</span>{{end}}{{with .TPM}}<br><span class="muted small">{{.}} tokens/min</span>{{end}}</td>
     {{else}}<td></td><td></td>{{end}}<td class="nowrap">{{date .CreatedAt}}</td><td>{{dateptr .LastUsedAt}}</td>
@@ -38,4 +38,5 @@
       {{template "confirm" (dict "Label" "Revoke" "Action" (printf "/admin/keys/%d/revoke" .ID) "CSRF" $.CSRF "Ask" (printf "Revoke %s? What uses this key stops working, and it cannot be turned on again." .Name) "Yes" "Yes, revoke")}}{{end}}</td></tr>
   {{else}}<tr><td colspan="11" class="muted">{{if $.Error}}–{{else}}No keys yet.{{end}}</td></tr>{{end}}</tbody>
 </table></div>
+{{if .Account}}<p class="muted small">"account": the key has no limit of its own. It follows its account's, which holds for all keys of the account together (<a href="/admin/accounts">Accounts</a>).</p>{{end}}
 {{end}}

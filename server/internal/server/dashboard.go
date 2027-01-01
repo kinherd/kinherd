@@ -628,13 +628,27 @@ func (d *dashboard) keys(w http.ResponseWriter, r *http.Request, data map[string
 	if err == nil {
 		budgets, err = d.keyBudgets(keys) // dashboard_budget.go
 	}
+	account := map[int64]store.Limits{} // by key: the account's limits, for the client keys of accounts
+	for _, k := range keys {
+		if err != nil {
+			break
+		}
+		if k.Owner > store.HomeOwner && k.Kind == store.KindClient {
+			var l store.Limits
+			var ok bool
+			if l, ok, err = d.s.st.ReadAccountLimits(k.Owner); ok {
+				account[k.ID] = l
+			}
+		}
+	}
 	if err != nil && data["Secret"] == nil { // a new key's secret is shown only here, whatever else fails
 		d.unreadable(w, data, err)
 		return
 	} else if err != nil {
-		data["Error"] = "The list of keys could not be read just now."
+		data["Error"], keys = "The list of keys could not be read just now.", nil
 	}
 	data["Title"], data["Keys"], data["ShowAll"], data["Budgets"] = "Keys", keys, r.URL.Query().Get("all") == "1", budgets
+	data["Account"] = account
 	d.render(w, "keys", data)
 }
 

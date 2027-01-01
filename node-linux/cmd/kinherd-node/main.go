@@ -215,7 +215,7 @@ func cmdPair(args []string) error {
 	code := fs.String("code", "", "pairing code from the dashboard (Add device); without it the device flow is used")
 	payload := fs.String("payload", "", "the pairing QR payload JSON (hub, code, publishers, hubCertSha256)")
 	var pubs multi
-	fs.Var(&pubs, "publisher", "trusted publisher keyId learned out of band (repeatable; the dashboard's Add device page shows them)")
+	fs.Var(&pubs, "publisher", "trusted publisher keyId learned out of band (repeatable; the dashboard's Recipes page lists them)")
 	cert := fs.String("cert-sha256", "", "pin the hub's TLS certificate (SHA-256 of the DER, hex) for a self-signed hub")
 	name := fs.String("name", "", "node name to suggest to the hub (default: the machine model)")
 	trustOffered := fs.Bool("trust-offered-keys", false, "trust the publisher keys the hub offers without out-of-band confirmation")
@@ -248,7 +248,10 @@ func cmdPair(args []string) error {
 	} else if old != nil && !*again && *payload == "" && (*hubURL == "" || pairedWith(old, *hubURL)) {
 		// idempotent: a second `pair` (or the installer run again) keeps the pairing it has
 		fmt.Printf("Already paired with %s as %q (%s).\n", old.HubName, old.NodeName, old.Hub)
-		fmt.Println("`kinherd-node pair --again` pairs anew with the same hub; `kinherd-node reset` forgets the pairing.")
+		if err := publishersAdded(p, old, pubs); err != nil {
+			return err
+		}
+		fmt.Printf("`%s` pairs anew with the same hub; `kinherd-node reset` forgets the pairing.\n", pairAgain(old))
 		fmt.Println("Next: kinherd-node install   then   kinherd-node up")
 		return nil
 	}
@@ -389,13 +392,51 @@ func cmdPair(args []string) error {
 		}
 		fmt.Printf("Trusting publisher key(s) %s; recipes are applied automatically.\n", strings.Join(ids, ", "))
 	default:
-		fmt.Println("No publisher key is trusted: signed packages and recipes are refused until you pair again with --publisher <keyId>.")
+		fmt.Printf("No publisher key is trusted: signed packages and recipes are refused. To trust one, run `%s --publisher <keyId>` "+
+			"(the Recipes page of the hub's dashboard lists the keys); the hub must then approve this machine again, as a new node.\n", pairAgain(creds))
 	}
 	if len(missing) > 0 {
 		fmt.Printf("The hub did not offer publisher key(s) %s.\n", strings.Join(missing, ", "))
 	}
 	fmt.Println("Next: kinherd-node install   (the service; or: kinherd-node run)   then   kinherd-node up   (chat models, wait until online)")
 	return nil
+}
+
+// pairAgain is the command that pairs anew with the hub of c: at the public address when the node found the hub on the
+// LAN and was sent there, and with the certificate pin when there is one.
+func pairAgain(c *config.Credentials) string {
+	url := c.Hub
+	if c.Pin.Pair != c.Pin.Link {
+		url = c.Pin.Link
+	}
+	cmd := "kinherd-node pair " + url
+	if c.Pin.CertSHA256 != "" {
+		cmd += " --cert-sha256 " + c.Pin.CertSHA256
+	}
+	return cmd + " --again"
+}
+
+// publishersAdded is an error when wanted names a publisher key this paired node does not trust. An existing pairing
+// never gains a key; the error names the command for a new one, which starts over from the keys it names.
+func publishersAdded(p config.Paths, c *config.Credentials, wanted []string) error {
+	cmd := pairAgain(c)
+	trusted := map[string]bool{}
+	for _, k := range node.LoadTrust(p, c, slog.New(slog.NewTextHandler(io.Discard, nil))).Keys {
+		trusted[strings.ToLower(k.KeyID)] = true
+		cmd += " --publisher " + k.KeyID
+	}
+	var missing []string
+	for _, w := range wanted {
+		if !trusted[strings.ToLower(w)] {
+			missing = append(missing, w)
+			cmd += " --publisher " + w
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("publisher key(s) %s are not trusted here and were not added; run `%s`, the hub must then approve this machine again, as a new node",
+		strings.Join(missing, ", "), cmd)
 }
 
 // pairedWith reports whether creds are a pairing with the hub at url (the address it was paired at, or its node
@@ -488,7 +529,7 @@ func confirmKeys(keys []trust.Key) bool {
 	for _, k := range keys {
 		fmt.Printf("    keyId %s  (public key %s)\n", k.KeyID, k.PublicKey)
 	}
-	fmt.Print("Compare them with the hub's dashboard (Add device). Trust them? [y/N] ")
+	fmt.Print("Compare each keyId with the \"Trusted publisher keys\" on the Recipes page of the hub's dashboard (its admin can open it). Trust them? [y/N] ")
 	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 	return strings.EqualFold(strings.TrimSpace(line), "y") || strings.EqualFold(strings.TrimSpace(line), "yes")
 }

@@ -45,6 +45,7 @@ export const footerNav: { title: string; links: NavLink[] }[] = [
       { href: '/docs/getting-started/hub/', label: 'Run a hub' },
       { href: '/docs/api/openai/', label: 'OpenAI-compatible API' },
       { href: '/docs/api/anthropic/', label: 'Anthropic-compatible API' },
+      { href: '/docs/api/proxy/', label: 'Proxy for sealed hubs' },
       { href: '/docs/reference/node-protocol/', label: 'Node protocol' },
       { href: '/docs/reference/model-package/', label: 'Model packages' },
     ],

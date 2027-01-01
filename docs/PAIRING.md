@@ -73,7 +73,8 @@ approval works exactly as below. Discovery stays on the local segment: across VL
 5. The node stores the token and connects to `wsUrl`. With `pending: true` it waits for approval (below). On a computer
    `kinherd-node pair` writes the token and starts nothing. From version 0.3.8 a node that already runs notices it (also
    after `pair --again`), finishes its jobs and starts itself again with the new pairing, within half a minute when it
-   has none. An older one needs a restart by hand.
+   has none (after `pair --again` its jobs have half a minute: [Unpairing](#4-unpairing)). An older one needs a restart by
+   hand.
 
 ### Publisher keys the hub offers but the payload does not list (Android, with a screen)
 
@@ -241,9 +242,15 @@ the device no longer counts against the device limit. The answer is `200 {"ok":t
 only remove itself (any other kind of key gets 403), and a revoked key gets 401. A node that cannot reach the hub
 resets locally anyway; the hub then keeps the old device until someone removes it.
 
-On a computer, `kinherd-node reset` forgets the token and the hub's pin and keeps the models. It does not tell the hub:
-remove the device on the dashboard. From version 0.3.8 a running node then finishes its jobs and ends, and the service
-does not start it again; after the next `kinherd-node pair`, start it with `kinherd-node install --restart`.
+On a computer, `kinherd-node reset` (or `unpair`, the same command) forgets the token and the hub's pin, keeps the models
+and has the hub remove the old key. `kinherd-node pair --again` has the hub remove the old key too, but only once the new
+one is saved. When the hub cannot be reached or does not know the request (404), both commands go on and say which node
+you have to remove on the hub yourself. `kinherd-node uninstall` does not tell the hub: run `reset` before it, or remove
+the device on the dashboard.
+
+From version 0.3.8 a running node finishes its jobs after a `reset` and ends, and the service does not start it again;
+after the next `kinherd-node pair`, start it with `kinherd-node install --restart`. The hub closes the connection of a key
+it removes, so the command waits up to half a minute for the running jobs first.
 
 ## Threat model
 

@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -520,6 +521,44 @@ func TestProxyNamesDevicesThoughAModelIsRefused(t *testing.T) {
 	models = `{"models":[{"id":"theirs"}]}`
 	if _, err := aigw(t, "proxy", "-hub", hub.URL); err == nil || !strings.Contains(err.Error(), "insufficient_credits") {
 		t.Errorf("no device, and the hub says why: %v", err)
+	}
+}
+
+// The list of a start without a pin is made to be copied into a shell, and the hub is not trusted yet: a name that could
+// be a command there is not offered. A hub that does not answer the question for the keys ends the start.
+func TestProxyListsOnlyPlainNames(t *testing.T) {
+	job, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	_, dev, _ := ed25519.GenerateKey(rand.Reader)
+	k := sealing.SignEd25519(job.PublicKey(), dev, time.Now(), time.Now().Add(time.Hour))
+	names, silent := []string{"phone.2_a-B", "$(touch x)", "a\"; touch x; \"", "a`x`", ""}, false
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("model") == "" {
+			fmt.Fprint(w, `{"models":[{"id":"m"}]}`)
+			return
+		}
+		if silent {
+			<-r.Context().Done()
+			return
+		}
+		keys := []any{}
+		for _, n := range names {
+			keys = append(keys, map[string]any{"node": n, "jobKey": k})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": keys})
+	}))
+	defer hub.Close()
+	p := &proxy{hub: &hubClient{base: hub.URL, key: "k", http: &http.Client{Timeout: 300 * time.Millisecond}}, client: &sealing.Client{Hub: hub.URL, Key: "k"}}
+	err := p.noPin(t.Context())
+	if flag := fmt.Sprintf("  -pin %q\n", "phone.2_a-B="+sealing.Short(k.Fingerprint())); !strings.Contains(err.Error(), flag) || strings.Count(err.Error(), "  -pin ") != 1 || strings.Contains(err.Error(), "touch") {
+		t.Errorf("five names, one of them plain: %v", err)
+	}
+	names = names[1:2]
+	if err := p.noPin(t.Context()); strings.Contains(err.Error(), "  -pin ") || !strings.Contains(err.Error(), "only letters") {
+		t.Errorf("no plain name: %v", err)
+	}
+	silent = true
+	if err := p.noPin(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a hub that does not answer: %v", err)
 	}
 }
 

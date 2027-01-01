@@ -150,6 +150,15 @@ func (p pinFlag) Set(v string) error {
 	return nil
 }
 
+// pinArg is the -pin that keeps a device, to paste into a shell; "" for a name with characters that no hub gives to a
+// device: in a shell it could be a command.
+func pinArg(name, fingerprint string) string {
+	if strings.Trim(strings.ToLower(name), "abcdefghijklmnopqrstuvwxyz0123456789._-") != "" || name == "" {
+		return ""
+	}
+	return fmt.Sprintf("-pin %q", name+"="+sealing.Short(fingerprint))
+}
+
 // noPin is the error of a start without a pin: what a pin is for, and the devices the hub names now.
 func (p *proxy) noPin(ctx context.Context) error {
 	models, err := p.models()
@@ -159,7 +168,9 @@ func (p *proxy) noPin(ctx context.Context) error {
 	var lines []string
 	var refused error
 	for _, m := range models {
-		keys, err := p.client.Keys(ctx, m.ID)
+		one, cancel := context.WithTimeout(ctx, p.hub.http.Timeout)
+		keys, err := p.client.Keys(one, m.ID)
+		cancel()
 		if errors.As(err, new(*sealing.KeysError)) { // of this model only, such as one the key has no credits for
 			refused = err
 			continue
@@ -171,8 +182,12 @@ func (p *proxy) noPin(ctx context.Context) error {
 			if k.JobKey.Validate(time.Now()) != nil {
 				continue
 			}
-			l := fmt.Sprintf("  -pin %q\n", k.Node+"="+sealing.Short(k.JobKey.Fingerprint()))
-			if !slices.Contains(lines, l) {
+			arg := pinArg(k.Node, k.JobKey.Fingerprint())
+			if arg == "" {
+				refused = fmt.Errorf("proxy: the hub names a device %q; only letters, digits, dot, _ and - can be in a name", k.Node)
+				continue
+			}
+			if l := "  " + arg + "\n"; !slices.Contains(lines, l) {
 				lines = append(lines, l)
 			}
 		}
@@ -256,7 +271,11 @@ func (p *proxy) showTrusted() {
 	for name, fp := range p.client.Pinned() {
 		if !p.shown[name] {
 			p.shown[name] = true
-			fmt.Fprintf(p.out, "trusted     on first use; compare it with the device, then keep it with -pin %q\n", name+"="+sealing.Short(fp))
+			if arg := pinArg(name, fp); arg != "" {
+				fmt.Fprintf(p.out, "trusted     on first use; compare it with the device, then keep it with %s\n", arg)
+			} else {
+				fmt.Fprintf(p.out, "trusted     on first use: %q %s\n", name, sealing.Short(fp))
+			}
 		}
 	}
 }

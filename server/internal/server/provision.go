@@ -235,7 +235,8 @@ type provisionMatch struct {
 func (s *Server) provisionMatches(c provisionCall, p store.ProvisionRequest) []provisionMatch {
 	out := []provisionMatch{}
 	var r *recipe.Recipe
-	for _, x := range s.recipes() {
+	all, _ := s.recipes()
+	for _, x := range all {
 		if x.ID == p.RecipeID && x.Version == p.RecipeVersion {
 			r = x
 		}

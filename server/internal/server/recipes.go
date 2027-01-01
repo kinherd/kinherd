@@ -72,18 +72,18 @@ func (s *Server) seedRecipes() {
 	}
 }
 
-// recipes returns every stored recipe, parsed (cached).
-func (s *Server) recipes() []*recipe.Recipe {
+// recipes returns every stored recipe, parsed (cached). An error is not "none": a node takes a list as all there is.
+func (s *Server) recipes() ([]*recipe.Recipe, error) {
 	c := &s.recipeCache
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.ok {
-		return c.list
+		return c.list, nil
 	}
 	rows, err := s.st.Recipes()
 	if err != nil {
 		slog.Warn("loading recipes failed", "err", err)
-		return nil
+		return nil, err
 	}
 	var list []*recipe.Recipe
 	for _, row := range rows {
@@ -100,7 +100,7 @@ func (s *Server) recipes() []*recipe.Recipe {
 		list = append(list, r)
 	}
 	c.list, c.ok = list, true
-	return list
+	return list, nil
 }
 
 func (s *Server) recipesChanged() {
@@ -125,8 +125,12 @@ type matchJSON struct {
 }
 
 // match ranks the recipes for d: the signed documents (best first) and a summary of each.
-func (s *Server) match(d recipe.Device) ([]json.RawMessage, []matchJSON) {
-	ranked := recipe.Rank(s.offeredRecipes(), d) // only recipes a trusted key signed (revoked.go)
+func (s *Server) match(d recipe.Device) ([]json.RawMessage, []matchJSON, error) {
+	offered, err := s.offeredRecipes() // only recipes a trusted key signed (revoked.go)
+	if err != nil {
+		return nil, nil, err
+	}
+	ranked := recipe.Rank(offered, d)
 	docs := make([]json.RawMessage, 0, len(ranked))
 	sum := make([]matchJSON, 0, len(ranked))
 	for _, x := range ranked {
@@ -134,15 +138,19 @@ func (s *Server) match(d recipe.Device) ([]json.RawMessage, []matchJSON) {
 		sum = append(sum, matchJSON{ID: x.Recipe.ID, Version: x.Recipe.Version, Title: x.Recipe.Title, Score: x.Score, Adapter: x.Recipe.Node.Adapter,
 			Flavor: x.Recipe.Node.Flavor, KeyID: x.Recipe.KeyID()})
 	}
-	return docs, sum
+	return docs, sum, nil
 }
 
-// pushRecipes sends {"type":"recipes"} with the node's matching recipes.
+// pushRecipes sends {"type":"recipes"} with the node's matching recipes, or nothing when they cannot be read: the node
+// keeps what it has.
 func (s *Server) pushRecipes(n *nodes.Node) {
 	if n.Pending() {
 		return // recipes only after an admin approved the node
 	}
-	docs, sum := s.match(fingerprint(n.Device))
+	docs, sum, err := s.match(fingerprint(n.Device))
+	if err != nil {
+		return // logged by recipes
+	}
 	frame, _ := json.Marshal(protocol.Recipes{Type: protocol.TypeRecipes, Recipes: docs})
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
@@ -247,7 +255,8 @@ func (s *Server) recipeSummaries() []recipeSummary {
 	rows, _ := s.st.Recipes()
 	stats, _ := s.st.RecipeStats()
 	parsed := map[string]*recipe.Recipe{}
-	for _, r := range s.recipes() {
+	all, _ := s.recipes()
+	for _, r := range all {
 		parsed[r.ID+"@"+strconv.Itoa(r.Version)] = r
 	}
 	byID := map[string]*recipeSummary{}
@@ -314,7 +323,11 @@ func deviceFromQuery(r *http.Request) protocol.Device {
 // recipesMatch serves GET /v1/recipes/match (node keys: the connected node's own device, or query parameters)
 // and POST /v1/admin/recipes/match {"device":{…}}.
 func (s *Server) recipesMatch(w http.ResponseWriter, d protocol.Device) {
-	docs, sum := s.match(fingerprint(d))
+	docs, sum, err := s.match(fingerprint(d))
+	if err != nil {
+		apierr.Write(w, apierr.Internal, "reading the recipes failed")
+		return
+	}
 	writeJSON(w, 200, map[string]any{"device": d, "recipes": docs, "matches": sum})
 }
 
@@ -447,7 +460,8 @@ func (s *Server) publicRecipes() map[string]any {
 	}
 	latest := map[string]*recipe.Recipe{}
 	var order []string
-	for _, r := range s.offeredRecipes() { // not what an untrusted key signed
+	offered, _ := s.offeredRecipes() // not what an untrusted key signed
+	for _, r := range offered {
 		if cur := latest[r.ID]; cur == nil {
 			order = append(order, r.ID)
 			latest[r.ID] = r

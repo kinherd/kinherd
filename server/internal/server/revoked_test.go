@@ -34,7 +34,7 @@ var revokeDevice = recipe.Device{Manufacturer: "TCL", Model: "Smart TV Pro", SoC
 	ABI: []string{"armeabi-v7a"}, RAMMB: 4000}
 
 func matchedIDs(s *Server) string {
-	_, sum := s.match(revokeDevice)
+	_, sum, _ := s.match(revokeDevice)
 	var ids []string
 	for _, m := range sum {
 		if strings.HasPrefix(m.ID, "pkg-") { // the test's recipes, not the seeded ones

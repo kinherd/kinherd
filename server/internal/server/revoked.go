@@ -600,12 +600,13 @@ func (s *Server) revokedPackages() map[string]bool {
 }
 
 // offeredRecipes are the stored recipes signed by a trusted key.
-func (s *Server) offeredRecipes() []*recipe.Recipe {
+func (s *Server) offeredRecipes() ([]*recipe.Recipe, error) {
+	all, err := s.recipes()
 	var out []*recipe.Recipe
-	for _, r := range s.recipes() {
+	for _, r := range all {
 		if !s.keyRevoked(r.KeyID()) && !s.recipeRevoked(r.ID, r.Version) { // revocations.go
 			out = append(out, r)
 		}
 	}
-	return out
+	return out, err
 }

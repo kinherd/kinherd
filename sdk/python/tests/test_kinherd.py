@@ -23,6 +23,8 @@ def hub(request: httpx.Request) -> httpx.Response:
     SEEN.append(request)
     path_headers = {"X-AIGW-Path": "local", "X-AIGW-Path-Detail": "hub-lan"}
     body = json.loads(request.content or b"{}")
+    if body.get("model") == "a-web-page":
+        return httpx.Response(200, headers={"Content-Type": "text/html"}, text="<html>welcome</html>")
     if request.url.path == "/openai/v1/chat/completions" and body.get("model") == "lan-only":
         return httpx.Response(409, headers={"X-AIGW-Path-Missing": "client-lan,node-lan"},
                               json={"error": {"code": "not_local", "message": "this key is local only", "type": "invalid_request_error"}})
@@ -79,6 +81,12 @@ def test_old_import_name():
     import aigateway
     assert all(getattr(aigateway, n) is getattr(kinherd, n) for n in kinherd.__all__)
     assert aigateway.__all__ == kinherd.__all__
+
+
+def test_chat_answered_by_a_web_page(c):
+    with pytest.raises(kinherd.HubError, match="http://hub.lan:8080/openai/v1/ the hub's address") as e:
+        kinherd.chat(c, "a-web-page", "hello")
+    assert (e.value.code, e.value.status) == ("protocol", 200)
 
 
 def test_chat_and_path(c):

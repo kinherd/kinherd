@@ -433,7 +433,11 @@ func (s *Server) adminAccounts(w http.ResponseWriter, r *http.Request, path stri
 				apierr.Write(w, apierr.BadRequest, "give maxKeys, maxNodes, ratePerMin and dailyQuota")
 				return
 			}
-			cur, _ := s.st.AccountLimits(owner)
+			cur, ok := s.st.AccountLimits(owner)
+			if !ok { // the caps the request leaves out would be stored as 0, no cap
+				writeAccountErr(w, errLimitsUnreadable)
+				return
+			}
 			l := store.Limits{MaxKeys: *in.MaxKeys, MaxNodes: *in.MaxNodes, RatePerMin: *in.RatePerMin, DailyQuota: *in.DailyQuota,
 				MonthlyBytes: cur.MonthlyBytes, MaxInFlight: cur.MaxInFlight}
 			if in.MonthlyBytes != nil {

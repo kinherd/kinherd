@@ -71,7 +71,7 @@ func newDashboard(s *Server) *dashboard {
 		"ms":    fmtMS,
 		"join":  strings.Join,
 		"bytes": fmtBytes,
-		"mib":   func(n int64) int64 { return n >> 20 },
+		"mib":   mib,
 		"lower": strings.ToLower,
 		"date":  func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") + " UTC" },
 		"dateptr": func(t *time.Time) string {
@@ -572,14 +572,24 @@ func (d *dashboard) models(w http.ResponseWriter, data map[string]any) {
 
 func (d *dashboard) keys(w http.ResponseWriter, r *http.Request, data map[string]any) {
 	if r.Method == http.MethodPost {
-		rate, _ := strconv.Atoi(strings.TrimSpace(r.PostFormValue("rate")))
-		quota, _ := strconv.Atoi(strings.TrimSpace(r.PostFormValue("quota")))
+		var k store.Key
+		var secret string
+		var err error
+		num := func(name, label string) (n int) { // blank is 0: the hub's default, no quota
+			if err == nil && strings.TrimSpace(r.PostFormValue(name)) != "" {
+				n, err = formInt(r, name, label, 0)
+			}
+			return n
+		}
+		rate, quota := num("rate", "Requests / min"), num("quota", "Daily quota")
 		var scopes []string
 		for _, sc := range strings.FieldsFunc(r.PostFormValue("scopes"), func(c rune) bool { return c == ',' || c == ' ' || c == '\n' }) {
 			scopes = append(scopes, sc)
 		}
-		k, secret, err := d.s.st.CreateKey(d.s.cfg.KeyPepper, store.NewKey{Name: r.PostFormValue("name"), Kind: r.PostFormValue("kind"),
-			Scopes: scopes, RatePerMin: rate, DailyQuota: quota, Local: r.PostFormValue("local") == "1"})
+		if err == nil {
+			k, secret, err = d.s.st.CreateKey(d.s.cfg.KeyPepper, store.NewKey{Name: r.PostFormValue("name"), Kind: r.PostFormValue("kind"),
+				Scopes: scopes, RatePerMin: rate, DailyQuota: quota, Local: r.PostFormValue("local") == "1"})
+		}
 		if err != nil {
 			data["Error"] = err.Error()
 			if !errors.Is(err, store.ErrNameTaken) {

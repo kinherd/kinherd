@@ -84,6 +84,8 @@ pre.doc { background: var(--bg); border: 1px solid var(--line); padding: .75rem;
 svg.qr { width: 264px; height: 264px; max-width: 100%; }
 .paircode code { font-size: 2rem; letter-spacing: .12em; font-weight: 700; }
 form.inline { display: inline-block; margin-right: .4rem; }
+form.limits { display: grid; grid-template-columns: repeat(3, minmax(7.5rem, 1fr)); gap: .5rem; align-items: end; }
+form.limits input { width: 100%; }
 .pendingbox { border-color: var(--warn); }
 /* accounts (/account) */
 .narrowish { max-width: 560px; margin: 5vh auto; }

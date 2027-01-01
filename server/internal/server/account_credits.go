@@ -96,7 +96,9 @@ type creditTyped struct {
 
 // typedCredits reads an amount somebody typed. One comma is a decimal point, because many phones offer no other key for it;
 // credits.Parse refuses what has another comma or point beside it.
-func typedCredits(s string) (credits.Micro, error) { return credits.Parse(strings.Replace(s, ",", ".", 1)) }
+func typedCredits(s string) (credits.Micro, error) {
+	return credits.Parse(strings.Replace(s, ",", ".", 1))
+}
 
 const priceNotANumber = "Write the price as a number, such as 10 or 4.5."
 
@@ -438,7 +440,7 @@ func (a *accounts) creditsShare(w http.ResponseWriter, r *http.Request, sess sto
 			st = http.StatusBadRequest
 		}
 		if rest, ok := strings.CutPrefix(msg, "price: "); ok {
-			msg = "Your price can be " + rest + "."
+			msg = "Price: " + rest + "."
 		}
 		extra["Error"] = msg
 		a.creditsPage(w, r, sess, u, extra, st)

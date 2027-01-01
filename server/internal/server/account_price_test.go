@@ -213,7 +213,7 @@ func TestAccountPriceRefusals(t *testing.T) {
 	p.save("7")
 	before := p.events()
 	const number, bounds = "Write the price as a number, such as 10 or 4.5.",
-		"Your price can be 1 to 100 credits for a small request of clip-l14-336, with at most two digits that count, such as 12 or 4.5 (suggested: 10)."
+		"Price: 1 to 100 credits for a small request of clip-l14-336, with at most two digits that count, such as 12 or 4.5 (suggested: 10)."
 	for typed, want := range map[string]string{"1,000.5": number, "1,2,3": number, "ten": number, "4.": number, ",": number, "1e1": number, `"><b>`: number,
 		"0.5": bounds, "0,5": bounds, "101": bounds, "7.31": bounds, "-1": bounds} {
 		res, body := p.b.form("/account/credits/share", p.tok, url.Values{"node": {"alice.tv"}, "model": {"clip-l14-336"}, "price": {typed}})
@@ -304,6 +304,12 @@ func TestAccountPriceOutsideTheBounds(t *testing.T) {
 	if strings.Contains(b, `name="price"`) || strings.Contains(b, "Leave it empty") || strings.Contains(b, "This hub allows") {
 		t.Errorf("a fixed price can be typed: %s", text(b))
 	}
+	// from a page that was open before
+	res, body := p.b.form("/account/credits/share", p.tok, url.Values{"node": {"alice.tv"}, "model": {"clip-l14-336"}, "price": {"12"}})
+	if res.StatusCode != http.StatusBadRequest {
+		t.Errorf("12 for a fixed price: %d", res.StatusCode)
+	}
+	lacks(t, "12 for a fixed price", text(body), "Price: this hub fixes a small request of clip-l14-336 at 10 credits (suggested: 10).")
 }
 
 // A price saved while the device was there stays on the page when it is away.

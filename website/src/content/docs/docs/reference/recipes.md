@@ -56,7 +56,7 @@ verify:
     model: efficientnet-lite4-int8  # one of models[].id
     expect: {p50InvokeMs: "<40"}    # p50InvokeMs p95InvokeMs p50TotalMs p95TotalMs p50ms p95ms: <N <=N >N >=N
 knownIssues: ["The TV suspends about 3 minutes after power-off."]
-author: aigateway maintainers
+author: Your name
 signature: {keyId: 9f5f41fe560113f7, sig: "<base64>"}   # added by kinherd sign
 ```
 
@@ -115,7 +115,7 @@ The node applies the first one (it may skip a recipe it cannot apply and report 
 
 | Key | Where | Use |
 |---|---|---|
-| DEV publisher key, keyId `9f5f41fe560113f7` | public half `server/seed/keys/dev-publisher.pub`; private half `tools/secrets/dev-publisher.key` (git-ignored, on the maintainer's Mac) | **development only**: signs `server/seed/recipes/*.yaml` (`server/scripts/sign-seeds.sh`, which generates a new DEV key when the private file is missing) |
+| DEV publisher key, keyId `9f5f41fe560113f7` | public half `server/seed/keys/dev-publisher.pub`; private half `tools/secrets/dev-publisher.key` (git-ignored, never published) | **development only**: signs `server/seed/recipes/*.yaml` (`server/scripts/sign-seeds.sh`, which generates a new DEV key when the private file is missing) |
 | Real publisher key | offline (password manager or a hardware-backed machine), never in the repository | signs recipes and packages for real hubs and nodes |
 
 Make a real key and use it:
@@ -383,7 +383,12 @@ can start from those numbers, and the node's `benchmark` frames then replace the
    benchmarks `verify.benchmark.model`, and compares with `expect`.
 4. It sends the usual `benchmark` frame and `{"type":"recipeStatus","recipe":"<id>","version":<n>,
    "status":"applied|failed|skipped|revoked","notes":"…"}`.
-5. The hub stores the latest status per recipe version and node, with the node's device in the registry's device
+5. When a try fails for a reason that may pass (the hub was not reached or answered 5xx, the download was cut, the app
+   did not survive the apply), the Android app tries the recipe again after 1, 5, 30, 120 and 360 minutes. A refusal
+   (a signature, a digest, a recipe that does not fit) is not repeated; **Apply** in the app or a new version starts it
+   again. After each welcome the app starts nothing by itself until the trust updates, the revocation list and the
+   recipes of that welcome are in.
+6. The hub stores the latest status per recipe version and node, with the node's device in the registry's device
    table. "Verified on N devices" counts distinct devices (manufacturer, model, SoC, OS) with `applied`.
 
 ## Chat recipe gates

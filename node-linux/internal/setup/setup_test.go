@@ -182,6 +182,20 @@ func TestProposeContextPerConversation(t *testing.T) {
 	}
 }
 
+func TestTotalMemoryMB(t *testing.T) {
+	d := t.TempDir()
+	sparse(t, filepath.Join(d, "big-00001-of-00002.gguf"), 300*mb)
+	sparse(t, filepath.Join(d, "big-00002-of-00002.gguf"), 200*mb)
+	got, n := TotalMemoryMB([]llm.Config{
+		{ID: "a", MemoryMB: 1000},
+		{ID: "b", Model: filepath.Join(d, "big-00001-of-00002.gguf"), ContextSize: 8192}, // 500 + 800 + 256
+		{ID: "elsewhere", URL: "http://127.0.0.1:9", MemoryMB: 5000},
+	})
+	if got != 2556 || n != 2 {
+		t.Fatalf("%d MB of %d models", got, n)
+	}
+}
+
 // Pin writes the digests of a proposed entry into it, so config.json pins the files `kinherd-node up` found.
 func TestPinProposal(t *testing.T) {
 	d := t.TempDir()

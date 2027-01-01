@@ -115,6 +115,9 @@ func cmdUp(args []string) error {
 	for _, c := range set.LLM {
 		want = append(want, c.ID)
 	}
+	if w := memoryWarning(m, set.LLM); w != "" {
+		fmt.Println(w)
+	}
 
 	before := time.Now()
 	started := false // the service (re)started the node just now
@@ -148,6 +151,17 @@ func cmdUp(args []string) error {
 		return errors.New("a chat model did not start; `kinherd-node status` and the node's log show why")
 	}
 	return nil
+}
+
+// memoryWarning says when the configured chat models together need more than the half of the RAM that one model may
+// take; "" when they fit, for a single model (chooseModels checks that) or when the RAM is unknown.
+func memoryWarning(m setup.Machine, list []llm.Config) string {
+	mb, n := setup.TotalMemoryMB(list)
+	if n < 2 || m.RAMMB <= 0 || mb <= m.RAMMB/2 {
+		return ""
+	}
+	return fmt.Sprintf("warning: the %d configured chat models need about %d MB together, more than half of this machine's %d MB RAM, and the node "+
+		"loads them all at once; if the machine gets slow, remove one from config.json \"llm\" or lower its contextSize", n, mb, m.RAMMB)
 }
 
 // waitSince is the start time a node's status must have for Wait to count it: when the service (re)started the

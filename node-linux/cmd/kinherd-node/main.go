@@ -703,6 +703,9 @@ func cmdStatus(args []string) error {
 	}
 	if serr == nil {
 		printUpdateStatus(os.Stdout, p, set)
+		if w := slotsWarning(set); w != "" {
+			fmt.Println(w)
+		}
 	}
 	if !running {
 		if haveStatus {
@@ -808,6 +811,24 @@ func cmdStatus(args []string) error {
 		}
 	}
 	return nil
+}
+
+// slotsWarning says when the chat models have more slots than the node runs jobs at once, "" when they do not. The hub
+// has the same limit on its side (nodes.maxInFlight); the lower one counts.
+func slotsWarning(s config.Settings) string {
+	slots := 0
+	for _, c := range s.LLM {
+		slots += max(c.Parallel, 1)
+	}
+	limit := s.MaxInFlight
+	if limit <= 0 {
+		limit = config.Defaults().MaxInFlight
+	}
+	if slots <= limit {
+		return ""
+	}
+	return fmt.Sprintf("WARNING:  the chat models have %d slots together (llm[].parallel), but this node runs at most %d jobs at once: raise maxInFlight in "+
+		"config.json and nodes.maxInFlight on the hub (default 2 each, the lower one counts), or lower parallel", slots, limit)
 }
 
 // modelDiskMBps is the read speed of the slowest volume that holds a chat model file the node starts

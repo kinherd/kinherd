@@ -12,6 +12,7 @@ import (
 	"kinherd.dev/hub/node-linux/internal/config"
 	"kinherd.dev/hub/node-linux/internal/guest"
 	"kinherd.dev/hub/node-linux/internal/hub"
+	"kinherd.dev/hub/node-linux/internal/llm"
 	"kinherd.dev/hub/node-linux/internal/node"
 	"kinherd.dev/hub/node-linux/internal/trust"
 )
@@ -53,6 +54,28 @@ func TestStatusSaysCPUIsNotVisible(t *testing.T) {
 		}
 		if out := status(t); strings.Contains(out, "CPU load is not visible on this system") != hidden {
 			t.Errorf("hidden %v:\n%s", hidden, out)
+		}
+	}
+}
+
+func TestStatusWarnsAboutSlots(t *testing.T) {
+	p := pairedHome(t)
+	for _, c := range []struct {
+		limit int
+		slots []int
+		warn  bool
+	}{{2, []int{2}, false}, {2, []int{4}, true}, {2, []int{2, 0}, true}, {0, []int{3}, true}, {4, []int{2, 2}, false}} {
+		s := config.Defaults()
+		s.MaxInFlight = c.limit
+		for _, n := range c.slots {
+			s.LLM = append(s.LLM, llm.Config{ID: "m", Parallel: n})
+		}
+		if err := config.SaveSettings(p, s); err != nil {
+			t.Fatal(err)
+		}
+		out := status(t)
+		if got := strings.Contains(out, "raise maxInFlight in config.json and nodes.maxInFlight on the hub"); got != c.warn {
+			t.Errorf("%+v: warned %v\n%s", c, got, out)
 		}
 	}
 }

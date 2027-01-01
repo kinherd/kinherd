@@ -155,15 +155,10 @@ func FindGGUF(dirs []string) []Candidate {
 			if !strings.HasSuffix(name, ".gguf") || strings.Contains(name, "mmproj") || strings.HasPrefix(name, "ggml-vocab") {
 				return nil
 			}
-			size := int64(0)
-			if m := shard.FindStringSubmatch(name); m != nil {
-				if m[1] != "00001" {
-					return nil
-				}
-				size = shardsSize(path, m[2])
-			} else if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() { // follows the HF cache's symlinks
-				size = st.Size()
+			if m := shard.FindStringSubmatch(name); m != nil && m[1] != "00001" {
+				return nil
 			}
+			size := modelSize(path)
 			if size < MinModelBytes {
 				return nil
 			}
@@ -181,6 +176,18 @@ func FindGGUF(dirs []string) []Candidate {
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Size > out[j].Size })
 	return out
+}
+
+// modelSize is the size of a model file, of every shard when path is the first of a split model; 0 when it (or a
+// shard) is missing.
+func modelSize(path string) int64 {
+	if m := shard.FindStringSubmatch(strings.ToLower(path)); m != nil && m[1] == "00001" {
+		return shardsSize(path, m[2])
+	}
+	if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() { // follows the HF cache's symlinks
+		return st.Size()
+	}
+	return 0
 }
 
 func shardsSize(first, of string) int64 {
@@ -240,6 +247,27 @@ func (m Machine) parallel(size int64) int {
 // context for the small models a guest node runs, and 256 MB for the server itself.
 func memoryMB(size int64, ctx int) int {
 	return int(size>>20) + ctx/1024*100 + 256
+}
+
+// TotalMemoryMB adds up the memory of the chat models the node starts (entries with a url run elsewhere): memoryMB,
+// or the estimate from the file and context when an entry has none. n is how many there are.
+func TotalMemoryMB(list []llm.Config) (mb, n int) {
+	for _, c := range list {
+		if c.URL != "" {
+			continue
+		}
+		n++
+		if c.MemoryMB > 0 {
+			mb += c.MemoryMB
+			continue
+		}
+		ctx := c.ContextSize
+		if ctx == 0 {
+			ctx = 4096
+		}
+		mb += memoryMB(modelSize(c.Model), ctx)
+	}
+	return mb, n
 }
 
 var notID = regexp.MustCompile(`[^a-z0-9._-]+`)

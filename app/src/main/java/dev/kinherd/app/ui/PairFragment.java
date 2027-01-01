@@ -152,9 +152,7 @@ public final class PairFragment extends BaseFragment {
     private void findHubs() {
         findButton.setEnabled(false);
         Snackbar.make(requireView(), R.string.pair_find_searching, Snackbar.LENGTH_SHORT).show();
-        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
-        GatewayActions.findHubs(requireContext(), 3_000, hubs -> main.post(() -> {
-            if (!isAdded() || getView() == null) return;
+        GatewayActions.findHubs(requireContext(), 3_000, whileShown(hubs -> {
             findButton.setEnabled(true);
             if (hubs.isEmpty()) { Snackbar.make(requireView(), R.string.pair_find_none, Snackbar.LENGTH_LONG).show(); return; }
             CharSequence[] items = new CharSequence[hubs.size()];

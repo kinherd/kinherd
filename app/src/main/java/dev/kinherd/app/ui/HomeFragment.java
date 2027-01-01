@@ -85,7 +85,7 @@ public final class HomeFragment extends BaseFragment {
         Ui.visible(update, false);
         AppUpdater.get(requireContext()).state().observe(getViewLifecycleOwner(), this::bindUpdate);
         ConfirmDialog.onReset(this);
-        ConfirmDialog.onAutoApply(this, err -> snack(err == null ? getString(R.string.recipes_auto_enabled) : getString(R.string.settings_failed, err)));
+        ConfirmDialog.onAutoApply(this, whileShown(err -> snack(err == null ? getString(R.string.recipes_auto_enabled) : getString(R.string.settings_failed, err))));
         MarketRepository.get().observe(getViewLifecycleOwner(), m -> {
             refreshDone();
             if (last != null && getView() != null) bindModels(last); // price chips

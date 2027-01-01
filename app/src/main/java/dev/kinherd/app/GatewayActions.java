@@ -24,6 +24,7 @@ import dev.kinherd.app.sched.ModelStatus;
 import dev.kinherd.app.ui.GatewayMonitor;
 import dev.kinherd.app.ui.PairingProgress;
 import dev.kinherd.app.ui.Prompt;
+import dev.kinherd.app.ui.ScreenCallback;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -35,11 +36,11 @@ import java.util.ArrayDeque;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.Consumer;
 
 /**
  * Everything the UI can ask of the gateway, as one facade over the package-private core ({@link NodePairing},
- * {@link CoreHolder}, gateway.conf). All work runs on a background thread; results come back on the main thread.
+ * {@link CoreHolder}, gateway.conf). All work runs on a background thread; a screen gets its result through a
+ * {@link ScreenCallback}, so one that is gone by then is left alone.
  *
  * <p>Pairing security is unchanged from the original control screen: a pairing from the {@code pair} intent extra or
  * a provisioning file runs only after the user confirms a {@link Prompt.Kind#CONFIRM_PAIR} prompt; a provisioned reset
@@ -206,17 +207,17 @@ public final class GatewayActions {
 
     /**
      * Settings, with nothing trusted and no offer on record: asks the hub for its publisher keys now (even if it was
-     * asked since this start) and opens the fingerprint prompt for each. {@code done} gets the outcome (main thread).
+     * asked since this start) and opens the fingerprint prompt for each. {@code done} gets the outcome.
      */
-    public static void askHubForPublisherKeys(Context ctx, Consumer<PublisherRecovery.Result> done) {
+    public static void askHubForPublisherKeys(Context ctx, ScreenCallback<PublisherRecovery.Result> done) {
         Context app = ctx.getApplicationContext();
         if (preview) return;
         IO.execute(() -> {
             PublisherRecovery.Result res;
             try { res = recoverPublisherKeys(app, true, PublisherOffers.trusted(app)); }
             catch (Exception e) { res = PublisherRecovery.Result.REFUSED; }
-            PublisherRecovery.Result fr = res;
-            MAIN.post(() -> { if (done != null) done.accept(fr); GatewayMonitor.get().refresh(); });
+            done.accept(res);
+            GatewayMonitor.get().refresh();
         });
     }
 
@@ -351,8 +352,8 @@ public final class GatewayActions {
         pair(ctx.getApplicationContext(), PairingPayload.discovered(h, code), NodePairing.Source.IN_APP);
     }
 
-    /** Browses the LAN for hubs ({@code done} on any thread). */
-    public static void findHubs(Context ctx, long timeoutMs, java.util.function.Consumer<java.util.List<dev.kinherd.app.pair.DiscoveredHub>> done) {
+    /** Browses the LAN for hubs ({@code done} gets them). */
+    public static void findHubs(Context ctx, long timeoutMs, ScreenCallback<java.util.List<dev.kinherd.app.pair.DiscoveredHub>> done) {
         new NsdHubDiscovery(ctx, CoreHolder.log(ctx)).browse(timeoutMs, done);
     }
 
@@ -509,7 +510,7 @@ public final class GatewayActions {
      * Sets one gateway.conf key (keepAwake, direct, directPort), validated like any config edit, then reloads the core.
      * {@code done} receives null on success, else the reason.
      */
-    public static void setConfig(Context ctx, String key, Object value, Consumer<String> done) {
+    public static void setConfig(Context ctx, String key, Object value, ScreenCallback<String> done) {
         Context app = ctx.getApplicationContext();
         if (preview) return;
         IO.execute(() -> {
@@ -522,21 +523,21 @@ public final class GatewayActions {
             } catch (Exception e) {
                 err = e.getMessage() == null ? e.toString() : e.getMessage();
             }
-            String r = err;
-            MAIN.post(() -> { if (done != null) done.accept(r); GatewayMonitor.get().refresh(); });
+            done.accept(err);
+            GatewayMonitor.get().refresh();
         });
     }
 
     /** The owner turned automatic recipes on (after the confirmation) or off. {@code done}: null on success, else why. */
-    public static void setAutoApply(Context ctx, boolean on, Consumer<String> done) {
+    public static void setAutoApply(Context ctx, boolean on, ScreenCallback<String> done) {
         Context app = ctx.getApplicationContext();
         if (preview) return;
         IO.execute(() -> {
             String err = null;
             try { NodePairing.setAutoApply(app, on); NodePairing.say(app, "automatic recipes " + (on ? "on" : "off") + " (in the app)"); }
             catch (Exception e) { err = e.getMessage(); NodePairing.say(app, "could not turn automatic recipes " + (on ? "on" : "off") + ": " + err); }
-            String r = err;
-            MAIN.post(() -> { if (done != null) done.accept(r); GatewayMonitor.get().refresh(); });
+            done.accept(err);
+            GatewayMonitor.get().refresh();
         });
     }
 
@@ -558,7 +559,7 @@ public final class GatewayActions {
     // ---- diagnostics ----
 
     /** Plain-text report for "Share diagnostics": versions, status, notes, recipes, the end of gateway.log. No secrets. */
-    public static void diagnostics(Context ctx, Consumer<String> done) {
+    public static void diagnostics(Context ctx, ScreenCallback<String> done) {
         Context app = ctx.getApplicationContext();
         IO.execute(() -> {
             StringBuilder b = new StringBuilder();
@@ -571,8 +572,7 @@ public final class GatewayActions {
             b.append(describe(c));
             if (c != null && c.hubLink != null) b.append("\nRecipes from the hub\n").append(CoreHolder.recipes(app).describe());
             b.append("\n--- gateway.log (last lines) ---\n").append(tail(new File(app.getExternalFilesDir(null), "gateway.log"), 48 * 1024));
-            String r = b.toString();
-            MAIN.post(() -> done.accept(r));
+            done.accept(b.toString());
         });
     }
 

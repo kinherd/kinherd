@@ -156,12 +156,13 @@
       const status = document.getElementById("share-status");
       const state = form.querySelector("[data-state]");
       const was = !i.checked;
+      const body = new URLSearchParams(new FormData(form)); // before disabling: a disabled control is left out
       i.disabled = true;
       try {
         const res = await fetch(form.action, {
           method: "POST", credentials: "same-origin", redirect: "follow",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams(new FormData(form)),
+          body,
         });
         if (!res.ok) throw new Error("save failed");
         if (state) state.textContent = i.checked ? (state.hasAttribute("data-not-serving") ? "Shared, not serving now" : "Shared now") : "Private";

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Tests for backup.sh, in a throwaway Linux container (needs only a local Docker and the Alpine mirror for apk; no hub):
-#   deploy/home/backup-test.sh
+#   server/ops/backup-test.sh
 # A fake `docker` runs the in-container scripts locally against a fake volume (/data), and a fake `df` reports
 # FAKE_TOTAL minus 1 GiB per archive, so the space rules can be tested with tiny files.
 set -euo pipefail

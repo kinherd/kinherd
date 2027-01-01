@@ -20,7 +20,7 @@ import (
 )
 
 // App is the directory name under the XDG roots. It keeps the name from before the rename to Kinherd, so an
-// upgraded node keeps its pairing, node key, sealing keys and models (docs/private/KINHERD-MIGRATION.md).
+// upgraded node keeps its pairing, node key, sealing keys and models.
 const App = "aigw-node"
 
 // ServiceName is the systemd user unit (kinherd-node.service) and the launchd log name. LegacyServiceName is the

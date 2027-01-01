@@ -26,6 +26,7 @@ export function baseURL(hub) {
 function needKey(key) {
   const k = key || env("KEY");
   if (!k) throw new Error("no client key: pass { key } or set KINHERD_KEY, formerly AIGW_KEY (a hub client key, sk-aigw-…)");
+  if (!/^[\x20-\x7e]*$/.test(k.trim())) throw new Error("the client key has a character that no key has, such as … or a line break: copy the whole key");
   return k;
 }
 
@@ -106,22 +107,34 @@ export async function imagePartFromFile(file, mime) {
   return imagePart(f.bytes, mime || f.mime || "image/jpeg");
 }
 
-// fetch errors that come before the request is sent; after any other one it may have run.
-const NOT_SENT = /^(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT|ERR_INVALID_URL|UNABLE_TO_.*|CERT_.*|.*_CERT.*|ERR_TLS_.*|ERR_SSL_.*)$/;
+/** Refuses an address that fetch would refuse: fetch's error for it looks like one for a lost answer. */
+function checkAddress(root) {
+  let u;
+  try { u = new URL(root); } catch { /* below */ }
+  if (!/^https?:$/.test(u?.protocol)) {
+    throw new HubError("unavailable", `${root} is not the address of a hub, which looks like ${DEFAULT_HUB} or https://hub.example.com`);
+  }
+  if (u.username || u.password) throw new HubError("unavailable", "the hub's address must not have a user name or password in it");
+}
+
+// fetch errors (code, or message without one) that come before the request is sent; after any other one it may have run.
+const NOT_SENT = /^(bad port|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT|UNABLE_TO_.*|CERT_.*|.*_CERT.*|ERR_TLS_.*|ERR_SSL_.*)$/;
 
 /** One request to the hub: `{ status, headers, body }` with the JSON object of any answer, also of an error. */
 async function call(root, key, method, path, { body, type, timeout }) {
   const what = `${method} ${path}`;
   const headers = { Authorization: `Bearer ${key}`, "User-Agent": USER_AGENT };
   if (type) headers["Content-Type"] = type;
+  checkAddress(root);
+  const signal = AbortSignal.timeout(timeout);
   let res, text;
   try {
     // a redirect is not followed: the key goes to no other address
-    res = await fetch(root + path, { method, headers, body, redirect: "manual", signal: AbortSignal.timeout(timeout) });
+    res = await fetch(root + path, { method, headers, body, redirect: "manual", signal });
     text = await res.text();
   } catch (e) {
     const why = e.cause?.message || e.cause?.code || e.message;
-    if (!res && NOT_SENT.test(e.cause?.code)) throw new HubError("unavailable", `cannot reach the hub at ${root}: ${why}`, { cause: e });
+    if (!res && NOT_SENT.test(e.cause?.code ?? e.cause?.message)) throw new HubError("unavailable", `cannot reach the hub at ${root}: ${why}`, { cause: e });
     if (method === "GET") throw new HubError("unavailable", `${what}: no answer from the hub at ${root}: ${why}`, { cause: e });
     throw new HubError("outcome_unknown", `${what}: no answer after the request was sent (${why}); it may have run`, { cause: e });
   }

@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { run, pathOf, HubError } from "../index.js";
+import { client, run, pathOf, HubError } from "../index.js";
 
 const PNG = Buffer.from("89504e470d0a1a0a", "hex");
 const TASKS = { cls: "image-classification", text: "text-embedding", llm: "chat" };
@@ -103,6 +103,30 @@ test("a hub that is down", async () => {
   assert.deepEqual([e.code, e.status], ["unavailable", 0]);
   assert.ok(e.message.includes("cannot reach the hub at " + down), e.message);
 });
+
+test("an address that cannot be a hub's is not reported as sent", async () => {
+  for (const [hub, says] of [
+    ["localhost:8080", /localhost:8080 is not the address of a hub, which looks like http:\/\/localhost:8080 or https:/],
+    ["http://127.0.0.1:port", /is not the address of a hub/],
+    ["http://me:secret@127.0.0.1:9", /must not have a user name or password/],
+    ["http://127.0.0.1:6000", /cannot reach the hub at http:\/\/127\.0\.0\.1:6000: bad port/], // fetch blocks this port
+  ]) {
+    const e = await refused(hub, "cls", PNG);
+    assert.deepEqual([e.code, e.status], ["unavailable", 0], hub);
+    assert.match(e.message, says);
+    assert.doesNotMatch(e.message, /may have run|secret/);
+  }
+});
+
+test("a key or timeout that cannot be used is a plain error, nothing is sent", () => serve(hub, async (url, seen) => {
+  for (const key of ["sk-aigw-…", "sk-aigw-a\nb"]) {
+    await assert.rejects(run("cls", PNG, { hub: url, key }), /^Error: the client key has a character that no key has/);
+    assert.throws(() => client({ hub: url, key }), /the client key has a character/);
+  }
+  await assert.rejects(run("cls", PNG, { hub: url, key: "k", timeout: -1 }), RangeError);
+  assert.deepEqual(seen, []);
+  await run("cls", PNG, { hub: url, key: "k\n" }); // from a file: fetch drops the line end
+}));
 
 test("no answer after the request was sent", () => serve(() => null, async (url, seen) => {
   const e = await refused(url, "cls", PNG);

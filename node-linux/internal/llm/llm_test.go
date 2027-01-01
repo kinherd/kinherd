@@ -177,6 +177,7 @@ func fakeLlama(alias string, loading *atomic.Int32) *http.ServeMux {
 		}
 		text, _ := req.Messages[len(req.Messages)-1].Content.(string)
 		if text == "fail" {
+			fmt.Fprint(os.Stderr, failOutput)
 			http.Error(w, `{"error":{"code":500,"message":"kv cache full"}}`, 500)
 			return
 		}

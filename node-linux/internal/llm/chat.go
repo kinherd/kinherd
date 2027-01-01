@@ -298,8 +298,8 @@ func (s *Server) relay(ctx context.Context, r io.Reader, emit func(json.RawMessa
 		if json.Unmarshal([]byte(data), &c) != nil {
 			continue
 		}
-		if e, ok := c["error"]; ok {
-			s.Log.Warn("model server error mid-stream", "error", string(e))
+		if _, ok := c["error"]; ok { // its text can quote the chat: never logged
+			s.Log.Warn("model server error mid-stream")
 			a := errAnswer(500, "internal", "inference failed", 0)
 			a.Usage = partial(usage, chunks)
 			return a
@@ -382,7 +382,8 @@ func thinkingKwargs(raw json.RawMessage) json.RawMessage {
 }
 
 // upstreamError maps llama-server's error answer to the node API's: a request error keeps llama-server's message
-// (e.g. the context is too small), anything else is logged and answered generically.
+// (e.g. the context is too small), anything else is answered generically. The log gets the status only: the message can
+// quote the chat.
 func (s *Server) upstreamError(res *http.Response) Answer {
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
 	var e struct {
@@ -405,7 +406,7 @@ func (s *Server) upstreamError(res *http.Response) Answer {
 	case 503:
 		return errAnswer(503, "unavailable", "model "+s.ID+" is busy or loading", 5)
 	default:
-		s.Log.Warn("model server error", "status", res.StatusCode, "message", msg)
+		s.Log.Warn("model server error", "status", res.StatusCode)
 		return errAnswer(500, "internal", "inference failed", 0)
 	}
 }

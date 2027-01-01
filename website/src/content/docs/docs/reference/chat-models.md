@@ -116,7 +116,7 @@ or `systemctl --user restart kinherd-node`):
 `kinherd-node status` lists the chat models under *Chat* with their state, backend, pid, restarts, whether their
 files are pinned and how llama-server is sandboxed, and on a `launch:` line the speculative decoding type, the
 `env` pairs and the `runtime` when a model has them (status.json: `specType`, `env`, `runtime`, `pins.draft`, and
-`lastOutput`: llama-server's last 8 output lines, home directory as `~`).
+`lastOutput`: llama-server's last 8 output lines, home directory as `~`, without text of a chat).
 `kinherd-node gates -llm <id>` checks a configured model end to end (load, chat, reasoning, a tool call, a needle
 in 85 % of the context, a speed floor) and prints a proof record ([RECIPES.md](/docs/reference/recipes/#chat-recipe-gates)).
 
@@ -556,8 +556,10 @@ MCP, embeddings, the models router). The flags the node sets itself (`--model`, 
   such as `id_slot`, `grammar`, `n_probs` or `cache_prompt` are dropped, and `max_tokens` is capped at
   `maxTokens`. Images are inline data URLs; a model without `mmproj`/`vision` refuses them with 400. A hub `cancel` (the client went away) aborts the upstream
   request, which stops the generation, and the node still answers with the tokens streamed so far. Errors reach
-  clients as generic messages (`model … is not available right now`, `inference failed`); llama-server's output and
-  errors stay in the node's log and `kinherd-node status`.
+  clients as generic messages (`model … is not available right now`, `inference failed`); llama-server's output stays
+  in the node's log and `kinherd-node status`. What it prints while it serves can quote a chat, so the node keeps each
+  such message only up to the colon before its details, without the lines that follow. The log names a failed request
+  by its status only.
 - **Speed in the log.** From version 0.3.8 the node logs `msg="chat answered"` after an answer, with the model (`llm`)
   and what llama-server measured: `promptTokens`, `cachedTokens` and `promptTokensPerSec` when at least 64 prompt tokens
   were new, `answerTokens` and `answerTokensPerSec` from 16 answer tokens.

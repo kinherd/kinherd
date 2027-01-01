@@ -69,6 +69,10 @@ func newEngine(t *testing.T) *engine {
 			w.WriteHeader(400)
 			_, _ = io.WriteString(w, `{"error":{"message":"does not fit: `+question+`"}}`)
 			return
+		case bytes.Contains(b, []byte("breaks")):
+			w.WriteHeader(500)
+			_, _ = io.WriteString(w, `{"error":{"message":"Failed to parse input at pos 3: `+reply+`"}}`)
+			return
 		}
 		_, _ = io.WriteString(w, `{"id":"c1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"`+reply+
 			`"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2},"timings":{"prompt_n":80,"predicted_n":20}}`)
@@ -265,13 +269,16 @@ func TestSealedChat(t *testing.T) {
 	if st, a := g.both("llm", chat("too long"), false); st != 400 || !strings.Contains(a, question) {
 		t.Errorf("an error of the model server: %v %s", st, a)
 	}
+	if st, a := g.both("llm", chat("breaks"), false); st != 500 || strings.Contains(a, "MARKER") {
+		t.Errorf("a failure of the model server: %v %s", st, a)
+	}
 	if st, _ := g.both("llm", `{"prompt":"`+question+`"}`, false); st != 400 {
 		t.Errorf("no messages: %v", st)
 	}
 	if st, _ := g.both("llm", "", false); st != 411 {
 		t.Errorf("empty: %v", st)
 	}
-	if n := len(g.e.seen()); n != 4 || strings.Contains(g.e.seen()[1], "stream") {
+	if n := len(g.e.seen()); n != 6 || strings.Contains(g.e.seen()[1], "stream") {
 		t.Errorf("model server requests: %q", g.e.seen())
 	}
 	g.stop()
@@ -288,7 +295,7 @@ func TestSealedChat(t *testing.T) {
 			return err
 		})
 	}
-	if !strings.Contains(places["log"], "chat answered") || !strings.Contains(places[filepath.Join(g.paths.State, "status.json")], `"served"`) {
+	if !strings.Contains(places["log"], "chat answered") || !strings.Contains(places["log"], "model server error") || !strings.Contains(places[filepath.Join(g.paths.State, "status.json")], `"served"`) {
 		t.Error("the log or status.json does not tell of the runs: the search below proves nothing")
 	}
 	for name, s := range places {

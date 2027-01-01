@@ -78,7 +78,8 @@ curl -H "Authorization: Bearer $KEY" --data-binary @photo.jpg \\
         </div>
         <ul class="mt-6 max-w-2xl list-disc space-y-1.5 pl-5">
           <li>{network.outbound} {network.android} {network.computer}</li>
-          <li>{pauses.phone} {pauses.computer}</li>
+          <li>{pauses.phone}</li>
+          <li>{pauses.linux} {pauses.mac}</li>
           <li>{pauses.tv} You can change these rules.</li>
           <li>Models are loaded when they are needed and unloaded when idle. A full queue answers “busy” (429) instead of piling up.</li>
           <li>Apps on the same phone can use its models without any network, if they are signed with the same key as the Kinherd app.</li>

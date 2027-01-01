@@ -27,6 +27,7 @@ describe('claims that were wrong once do not come back', () => {
     expect(text).not.toMatch(/no port at all|open no port|no network attack surface|nothing listens|adds no listening port/i);
     expect(text).not.toMatch(/router uses (it|the registry)|only way to run it|self-hosted edition|no hosted (hub|version)/i);
     expect(text).not.toMatch(/devices? works? for (the hub|them) only when/i); // a TV also works while people watch
+    expect(text).not.toMatch(/(?<!Linux )\bcomputers? works? only/i); // a Mac node cannot see that somebody is using the Mac
     expect(text).not.toMatch(/list can withdraw[^.]*\bkey|updates are installed[^.]*\. A bad one can be withdrawn/i); // it names models and recipes only
     expect(text).not.toMatch(/marketplace|waitlist|\bcredits?\b/i); // this site is about the free software only
     expect(text).not.toMatch(/the gateway|gateway app|virtual key/i); // hub, node, Kinherd app, key
@@ -63,7 +64,15 @@ describe('facts match the code', () => {
     expect(pauses.phone).toContain('screen has been off for 5 minutes');
     expect(pauses.tv).toContain('also works while somebody is watching');
     expect(code('node-linux/internal/guest/guest.go')).toContain('Policy{RequireAC: true, RequireIdle: true, IdleMinutes: 10,');
-    expect(pauses.computer).toContain('unused for 10 minutes');
+    expect(pauses.linux).toContain('unused for 10 minutes');
+  });
+  it('only a Linux node sees that somebody is using the computer', () => {
+    const signals = code('node-linux/internal/guest/signals.go');
+    const sources = [...signals.matchAll(/(?:s\.ReadFile\(|exec\.CommandContext\(ctx, )"([^"]+)"/g)].map((m) => m[1]);
+    expect(sources).toEqual(['loginctl', '/proc/interrupts', '/proc/stat']); // none of them exists on a Mac
+    expect(readdirSync(join(repo, 'node-linux/internal/guest')).filter((f) => f.includes('darwin'))).toEqual([]);
+    expect(oneLine(code('docs/LLM.md'))).toContain('on macOS the node cannot tell that you are using the machine (it serves once `idleMinutes` have passed)');
+    expect(pauses.mac).toContain('cannot tell whether somebody is using the computer: 10 minutes after the node starts');
   });
   it('a revocation list names models and recipes, and only a trust update removes a key', () => {
     const top = code('server/internal/revocation/revocation.go').match(/topKeys\s*=\s*map\[string\]bool\{(.*)\}/)![1]!;

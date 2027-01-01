@@ -18,7 +18,8 @@ export const network = {
 /** When a device works for the hub, by default (app OwnerProtections.java, node-linux/internal/guest/guest.go). */
 export const pauses = {
   phone: 'By default a phone works for the hub only while it is charging, its screen has been off for 5 minutes, and it is not warm or on mobile data.',
-  computer: 'A computer works only while it is plugged in and has been unused for 10 minutes.',
+  linux: 'A Linux computer works only while it is plugged in and has been unused for 10 minutes.',
+  mac: 'On a Mac the node cannot tell whether somebody is using the computer: 10 minutes after the node starts, it works whenever the Mac is plugged in.',
   tv: 'A TV or box also works while somebody is watching; it pauses when it gets too hot or is on mobile data.',
 };
 

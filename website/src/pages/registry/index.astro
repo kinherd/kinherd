@@ -3,6 +3,7 @@
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import PageHeader from '../../components/PageHeader.astro';
 import StatusBadge from '../../components/StatusBadge.astro';
+import { repoDoc } from '../../lib/facts';
 import { snapshot, snapshotDate } from '../../lib/snapshot';
 import { stats, toRows, STATUS_ORDER, formatMs, type Row } from '../../lib/registry';
 import Explorer from './_Explorer.astro';
@@ -20,16 +21,16 @@ const best = (m: string, d: string): Row | undefined =>
 
 <BaseLayout
   title="Compatibility registry"
-  description="Which AI models run on which phones, TVs and boxes, on which accelerator, how fast, and with which fix. Works, works with tweaks, or fails: measured by real nodes."
+  description="Which AI models run on which phones, TVs and boxes, on which accelerator, how fast, and with which fix. Works, works with tweaks, or fails: measured on real devices."
   ogImage="registry"
 >
   <PageHeader
     title="Compatibility registry"
-    lead="Which models run on which devices, on which accelerator, how fast, and with which fix. Every node benchmarks the models it runs and reports the result to its hub: works, works with tweaks (and the tweak), or fails (and why). The hub's router uses the same data."
+    lead="Which models run on which devices, on which accelerator, how fast, and with which fix. Each result says works, works with tweaks (and which), or fails (and why)."
   >
     <p class="mt-4 text-sm text-muted">
-      {s.results} results for {s.models} models on {s.devices} devices ({s.socs} SoCs). So far they come from a Pixel 7 Pro
-      and a TCL Google TV.
+      {s.results} results for {s.models} models on {s.devices} devices, a Pixel 7 Pro and a TCL Google TV, as of {snapshotDate}.
+      They ship with the source: <a href="#contribute" class="link">where they come from and how to add one</a>.
     </p>
   </PageHeader>
 
@@ -46,7 +47,7 @@ const best = (m: string, d: string): Row | undefined =>
 
   <section aria-labelledby="matrix-title" class="container-page pb-6">
     <h2 id="matrix-title" class="text-2xl font-semibold tracking-tight">Model × device matrix</h2>
-    <p class="mt-2 text-sm text-muted">Best result per pair, from the {snapshotDate} snapshot.</p>
+    <p class="mt-2 text-sm text-muted">Best result per pair.</p>
     <div class="table-wrap mt-6 rounded-md border border-line max-sm:px-4">
       <table class="stack-table w-full text-left text-sm sm:min-w-[36rem]">
         <caption class="sr-only">Best result for each model on each device</caption>
@@ -86,17 +87,27 @@ const best = (m: string, d: string): Row | undefined =>
     </div>
   </section>
 
-  <section aria-labelledby="contribute-title" class="container-page border-t border-line py-10 mt-8">
-    <h2 id="contribute-title" class="text-2xl font-semibold tracking-tight">How results get here</h2>
-    <p class="mt-3 max-w-2xl">
-      After a model's first five runs on a node, the node sends p50/p95 runner times and a status to its hub: <strong
-        >works</strong> (loaded on the manifest's first-choice accelerator), <strong>works with tweaks</strong> (it fell
-      back; the note says why) or <strong>fails</strong> (the load error). The owner's measured TV and Pixel results seed
-      the registry. Public submissions from other hubs are planned.
-    </p>
+  <section id="contribute" aria-labelledby="contribute-title" class="container-page mt-8 scroll-mt-6 border-t border-line py-10">
+    <h2 id="contribute-title" class="text-2xl font-semibold tracking-tight">Where the results come from</h2>
+    <div class="mt-3 max-w-2xl space-y-4">
+      <p>
+        The project measured them by hand. They are in the source as{' '}
+        <a href={repoDoc('server/seed/registry.json')} class="link">server/seed/registry.json</a>, and every new hub starts with them.
+      </p>
+      <p>
+        Your own hub then adds the results of your devices, and its dashboard shows them. After a model’s first five runs, a
+        device reports how long it takes and a status: <strong>works</strong> (on the accelerator the model asks for first),
+        <strong>works with tweaks</strong> (only after a fallback or with a setting; the note says which) or
+        <strong>fails</strong> (with the error). They are kept on your hub and are not sent to this site.
+      </p>
+      <p>
+        To add a result here, put it into that file, raise the file’s <code>version</code> by one and send the change, with the device, the software version and how you
+        measured: <a href="/open-source/#contributing" class="link">contributing</a>.
+      </p>
+    </div>
     <p class="mt-4 flex flex-wrap gap-x-5 gap-y-1">
       <a href="/docs/concepts/registry/" class="link">How the registry works</a>
-      <a href="/docs/reference/node-protocol/#node--hub-benchmark" class="link">The benchmark frame</a>
+      <a href="/docs/reference/node-protocol/#node--hub-benchmark" class="link">The message a device sends</a>
     </p>
   </section>
 </BaseLayout>

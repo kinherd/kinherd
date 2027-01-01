@@ -93,9 +93,6 @@ Another way to run it: one Docker Swarm service behind Cloudflare and a reverse 
    `AIGW_TRUST_CF_CONNECTING_IP=true` if Cloudflare is in front. The hub believes `CF-Connecting-IP` only when the hop
    before the proxy is a Cloudflare address.
 
-6. **Only if you publish a copy of this website:** add its origin to `AIGW_PUBLIC_ORIGINS`, so that its registry page
-   can call `/public/v1/*` (CORS is an exact-origin allow-list).
-
 </Steps>
 
 <Aside type="caution">

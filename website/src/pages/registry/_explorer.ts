@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-/** Filters, sorting and the live registry for the table that _Explorer.astro renders. */
-import { facets, fetchLiveRegistry, filterRows, sortRows, toRows, type Filters, type Row, type SortDir, type SortKey } from '../../lib/registry';
+/** Filters and sorting for the table that _Explorer.astro renders. */
+import { filterRows, sortRows, type Filters, type Row, type SortDir, type SortKey } from '../../lib/registry';
 import { rowHtml } from './_table';
 
 const root = document.querySelector<HTMLElement>('[data-registry]')!;
@@ -13,8 +13,8 @@ const sortSelect = $<HTMLSelectElement>('[data-sort]');
 const fields = [...form.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[name]')];
 const headers = [...root.querySelectorAll<HTMLElement>('th[data-key]')];
 
-let rows: Row[] = JSON.parse($('[data-rows]').textContent!);
-// Kept apart from the fields: a filter from the address may name a value that only the live registry has.
+const rows: Row[] = JSON.parse($('[data-rows]').textContent!);
+// Kept apart from the fields: a filter from the address may name a value that no row has.
 let filters = Object.fromEntries(new URLSearchParams(location.search)) as Record<string, string>;
 let sort: { key: SortKey; dir: SortDir } = { key: 'status', dir: 'asc' };
 
@@ -73,20 +73,3 @@ for (const th of headers) {
 fillFields();
 if (fields.some((f) => f instanceof HTMLSelectElement && filters[f.name])) showMore(true);
 if (location.search) render();
-
-fetchLiveRegistry(root.dataset['hub']!).then(
-  (live) => {
-    rows = toRows(live);
-    for (const [name, values] of Object.entries(facets(rows))) {
-      const select = $<HTMLSelectElement>(`[data-facet=${name}]`);
-      select.replaceChildren(select.options[0]!, ...values.map((v) => new Option(v)));
-    }
-    fillFields();
-    render();
-    $('[data-source]').textContent = 'Live from the hub’s public registry';
-    $('[data-source-dot]').classList.replace('bg-line-strong', 'bg-works');
-  },
-  () => {
-    $('[data-source]').textContent += '. The live registry is not reachable right now.';
-  },
-);

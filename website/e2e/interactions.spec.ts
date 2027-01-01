@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { test, expect, gotoOk, hubApi } from './fixtures';
+import { test, expect, gotoOk } from './fixtures';
 
 test('header navigation works', async ({ page }) => {
   await gotoOk(page, '/');
@@ -42,7 +42,6 @@ test('registry filters, search and sort', async ({ page }) => {
   await gotoOk(page, '/registry/');
   const count = page.getByTestId('result-count');
   await expect(count).toHaveText('11 of 11 results');
-  await expect(page.getByText(/not reachable right now/)).toBeVisible();
   await page.getByRole('combobox', { name: 'Status' }).selectOption('fails');
   await expect(count).toHaveText('3 of 11 results');
   await expect(page).toHaveURL(/status=fails/);
@@ -117,17 +116,14 @@ test.describe('without JavaScript', () => {
   });
 });
 
-test('registry shows live data from the hub when it answers', async ({ page }) => {
-  await page.route(hubApi('registry$'), (r) =>
-    r.fulfill({
-      contentType: 'application/json',
-      body: JSON.stringify({ results: [{ model: 'live-only-model', version: '1', device: { manufacturer: 'Acme', model: 'Box', soc: 'X' }, backend: 'cpu', status: 'works', p50ms: 3, date: '2026-11-18', source: 'auto' }], count: 1 }),
-    }),
-  );
+test('registry: says where the results come from and how to add one', async ({ page }) => {
   await gotoOk(page, '/registry/');
-  await expect(page.getByText('Live from the hub’s public registry')).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByRole('link', { name: 'live-only-model' })).toBeVisible();
-  await expect(page.getByRole('combobox', { name: 'Device' }).locator('option')).toHaveText(['All', 'Acme Box']);
+  await page.getByRole('link', { name: 'where they come from and how to add one' }).click();
+  await expect(page).toHaveURL(/#contribute$/);
+  const section = page.getByRole('region', { name: 'Where the results come from' });
+  await expect(section.getByRole('link', { name: 'server/seed/registry.json' })).toHaveAttribute('href', /\/blob\/main\/server\/seed\/registry\.json$/);
+  await expect(section.getByRole('link', { name: 'contributing' })).toBeVisible();
+  await expect(page.locator('main')).not.toContainText(/\blive\b/i);
 });
 
 test('product page: everything included, each with its documentation, and nothing for sale', async ({ page }) => {

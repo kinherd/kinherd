@@ -197,6 +197,66 @@ public class ModelSchedulerTest {
         assertNull(sched.status("a").error);
     }
 
+    /** A model that runs one image and has {@code n} more waiting. */
+    private List<Future<ModelScheduler.Outcome>> busyWith(int n) throws Exception {
+        make(n, 0, 1000, pkg("a", 100));
+        runner("a").gate = new CountDownLatch(1);
+        List<Future<ModelScheduler.Outcome>> out = new ArrayList<>();
+        out.add(sched.submit("a", null));
+        assertTrue(runner("a").started.await(5, TimeUnit.SECONDS));
+        for (int i = 0; i < n; i++) out.add(sched.submit("a", null));
+        return out;
+    }
+
+    @Test public void shutdownRefusesWhatWaitsAndReleasesEveryImage() throws Exception {
+        List<Future<ModelScheduler.Outcome>> f = busyWith(2);
+        sched.shutdown();
+        for (Future<?> waiting : f.subList(1, 3)) {
+            try { waiting.get(1, TimeUnit.SECONDS); fail(); }
+            catch (ExecutionException e) { assertEquals(SchedulerException.Reason.SHUTDOWN, ((SchedulerException) e.getCause()).reason); }
+        }
+        assertTrue(f.get(0).isDone());
+        assertEquals(3, released.get());
+    }
+
+    @Test public void aTaskCancelledWhileItWaitsLeavesTheQueueAndReleasesItsImage() throws Exception {
+        List<Future<ModelScheduler.Outcome>> f = busyWith(2);
+        f.get(1).cancel(false);
+        assertEquals(1, released.get());
+        assertEquals(1, sched.status("a").queueDepth);
+        Future<?> next = sched.submit("a", null); // its place is free
+        runner("a").gate.countDown();
+        next.get(5, TimeUnit.SECONDS);
+        assertEquals(4, released.get());
+        assertEquals(3, sched.status("a").runs); // the cancelled one never ran
+    }
+
+    @Test public void aRunningTasksImageIsReleasedAfterTheRunNotAtItsCancel() throws Exception {
+        List<Future<ModelScheduler.Outcome>> f = busyWith(1);
+        f.get(0).cancel(false);
+        assertEquals(0, released.get());
+        runner("a").gate.countDown();
+        f.get(1).get(5, TimeUnit.SECONDS);
+        assertEquals(2, released.get());
+    }
+
+    /** Cancels and a shutdown that meet the worker at any moment: every image exactly once, no future left open. */
+    @Test public void everyImageIsReleasedOnceWhoeverEndsTheTask() throws Exception {
+        for (int round = 0; round < 200; round++) {
+            released.set(0);
+            make(50, 0, 1000, pkg("a", 100));
+            List<Future<?>> f = new ArrayList<>();
+            for (int i = 0; i < 50; i++) f.add(sched.submit("a", null));
+            Thread canceller = new Thread(() -> { for (Future<?> x : f) x.cancel(false); });
+            canceller.start();
+            if (round % 2 == 0) sched.shutdown();
+            canceller.join();
+            if (round % 2 == 1) sched.shutdown();
+            for (Future<?> x : f) assertTrue(x.isDone());
+            assertEquals(50, released.get());
+        }
+    }
+
     @Test public void shutdownUnloadsAndRejects() throws Exception {
         make(2, 0, 1000, pkg("a", 100));
         run("a");

@@ -63,6 +63,7 @@ describe('facts match the code', () => {
     expect(android).toContain('return new Rules(true, true, 5, THERMAL_MODERATE, false);');
     expect(pauses.phone).toContain('screen has been off for 5 minutes');
     expect(pauses.tv).toContain('also works while somebody is watching');
+    expect(oneLine(code('website/src/content/docs/docs/getting-started/nodes.mdx'))).toContain('a TV pauses when it overheats or is on a metered network');
     expect(code('node-linux/internal/guest/guest.go')).toContain('Policy{RequireAC: true, RequireIdle: true, IdleMinutes: 10,');
     expect(pauses.linux).toContain('unused for 10 minutes');
   });

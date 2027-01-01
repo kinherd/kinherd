@@ -250,7 +250,8 @@ const (
 )
 
 // Admit counts one request against p's rate limit (sliding one-minute window) and daily quota (UTC day). It
-// returns nil when the request may proceed; a refused request is not counted against either.
+// returns nil when the request may proceed; a refused request is not counted against either. A daily quota counts as used
+// up (Cap) only by requests made: uses reserved for direct tickets hold requests back for as long as the tickets live.
 func (a *Authenticator) Admit(p *Principal) *Denial {
 	if p.Kind == KindAdmin || p.Kind == KindOperator {
 		return nil
@@ -291,18 +292,22 @@ func (a *Authenticator) Admit(p *Principal) *Denial {
 			dc = &dayCount{day: day, n: n}
 			a.quota[p.Name] = dc
 		}
+		if dc.n >= int64(p.DailyQuota) {
+			return &Denial{apierr.QuotaExceeded, "daily quota of " + itoa(p.DailyQuota) + " requests used up; resets at 00:00 UTC", untilMidnight(now), ScopeKey, CapDailyQuota}
+		}
 		if dc.n+int64(out) >= int64(p.DailyQuota) {
-			midnight := now.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
-			return &Denial{apierr.QuotaExceeded, "daily quota of " + itoa(p.DailyQuota) + " requests used up; resets at 00:00 UTC", int(midnight.Sub(now).Seconds()) + 1, ScopeKey, CapDailyQuota}
+			return a.reservedDenialLocked(p.Name, "the daily quota", p.DailyQuota, ScopeKey, now)
 		}
 	}
 	if h, limited := a.accountHeadroomLocked(p, now); limited && h <= 0 {
-		if p.AccountDailyQuota > 0 && a.accountDayLocked(p, now).n+int64(a.outstandingLocked(p.accountBucket(), now)) >= int64(p.AccountDailyQuota) {
-			midnight := now.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
-			return &Denial{apierr.QuotaExceeded, "the account's daily quota of " + itoa(p.AccountDailyQuota) + " requests is used up; resets at 00:00 UTC", int(midnight.Sub(now).Seconds()) + 1, ScopeAccount, CapDailyQuota}
+		b := p.accountBucket()
+		if p.AccountDailyQuota > 0 && a.accountDayLocked(p, now).n >= int64(p.AccountDailyQuota) {
+			return &Denial{apierr.QuotaExceeded, "the account's daily quota of " + itoa(p.AccountDailyQuota) + " requests is used up; resets at 00:00 UTC", untilMidnight(now), ScopeAccount, CapDailyQuota}
 		}
-		return &Denial{apierr.RateLimited, "the account's rate limit of " + itoa(p.AccountRatePerMin) + " requests/min is exceeded",
-			seconds(a.freesInLocked(p.accountBucket(), now)), ScopeAccount, ""}
+		if p.AccountRatePerMin > 0 && len(a.rate[b])+a.outstandingLocked(b, now) >= p.AccountRatePerMin {
+			return &Denial{apierr.RateLimited, "the account's rate limit of " + itoa(p.AccountRatePerMin) + " requests/min is exceeded", seconds(a.freesInLocked(b, now)), ScopeAccount, ""}
+		}
+		return a.reservedDenialLocked(b, "the account's daily quota", p.AccountDailyQuota, ScopeAccount, now)
 	}
 	if d := a.monthlyBytesDenialLocked(p, now); d != nil { // caps.go
 		return d
@@ -318,6 +323,18 @@ func (a *Authenticator) Admit(p *Principal) *Denial {
 	a.teamCountLocked(p, now, 1)
 	a.accountCountLocked(p, now, 1)
 	return nil
+}
+
+// reservedDenialLocked refuses because uses reserved for direct tickets take what is left of bucket b's daily quota. The
+// quota is not used up: there is room again when a ticket expires with uses left.
+func (a *Authenticator) reservedDenialLocked(b, quota string, limit int, scope string, now time.Time) *Denial {
+	return &Denial{apierr.RateLimited, "what is left of " + quota + " of " + itoa(limit) + " requests is reserved for direct tickets; try again when they have expired",
+		seconds(a.ticketEndsInLocked(b, now)), scope, ""}
+}
+
+// untilMidnight is the Retry-After of a used-up daily quota.
+func untilMidnight(now time.Time) int {
+	return int(now.UTC().Truncate(24*time.Hour).Add(24*time.Hour).Sub(now).Seconds()) + 1
 }
 
 // Charge counts up to n more requests against p's rate limit and daily quota (after Admit admitted the call that

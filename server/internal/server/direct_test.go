@@ -373,7 +373,7 @@ func TestTicketQuotaAndRateLimit(t *testing.T) {
 		}
 	}
 	// The reserved uses count already: the next call is refused although nothing was used yet.
-	if r, _ := e.route(secret, body); r.status != 429 || errCode(t, r) != "quota_exceeded" {
+	if r, _ := e.route(secret, body); r.status != 429 || errCode(t, r) != "rate_limited" {
 		t.Fatalf("reserved uses not counted: %d %s", r.status, r.body)
 	}
 	// The node reports its use (and a duplicate, and a use beyond the ticket's): one more request.
@@ -390,7 +390,7 @@ func TestTicketQuotaAndRateLimit(t *testing.T) {
 	if n, _ := e.st.RequestsOnDay("quota", store.Day(time.Now())); n != 3 {
 		t.Fatalf("requests on day %d", n)
 	}
-	if r, _ := e.route(secret, body); r.status != 429 || errCode(t, r) != "quota_exceeded" {
+	if r, _ := e.route(secret, body); r.status != 429 || errCode(t, r) != "rate_limited" {
 		t.Fatalf("over quota: %d %s", r.status, r.body)
 	}
 	// Once the unused ticket expires its reservation is released: step the auth clock 2 min. Tickets, usage and

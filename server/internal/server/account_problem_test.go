@@ -177,6 +177,15 @@ func TestAccountQuotaBoundsTicketsOfAllKeys(t *testing.T) {
 	if r.status != 200 || len(directNodes(a)) != 1 || a.Candidates[0].Uses > 1 {
 		t.Fatalf("want one ticket for one use: %d %s", r.status, r.body)
 	}
+	// The ticket holds the last one. The day's quota is not used up: no wait until midnight, and no event about it.
+	rr := e.do("POST", "/v1/models/stub-embed/run", one, jpegBytes(t))
+	wait, _ := strconv.Atoi(rr.header.Get("Retry-After"))
+	if rr.status != http.StatusTooManyRequests || errCode(t, rr) != "rate_limited" || wait < 1 || wait > 90 {
+		t.Errorf("while the last request is reserved: %d, Retry-After %d, %s", rr.status, wait, rr.body)
+	}
+	if evs := quotaEvents(t, e, "dailyQuota"); len(evs) != 0 {
+		t.Errorf("quota.reached for reserved uses: %v", evs)
+	}
 }
 
 // A new key's secret survives a page that could not be read: the next load still shows it, once.

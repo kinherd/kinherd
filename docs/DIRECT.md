@@ -92,6 +92,9 @@ Authorization: Bearer <client key>
   uses that the tickets of one key hold are taken off what the account's other keys may do, and each reported use counts
   for the account. A team's rate limit works the same way. The account's `monthlyBytes` and `maxInFlight` count only
   requests through the hub.
+- Reserved uses do not use up a daily quota. When they hold all that is left of it, other requests get 429 `rate_limited`
+  with a `Retry-After` until the earliest ticket expires, and no `quota.reached` event goes out; `quota_exceeded` comes only
+  when requests made fill the quota.
 
 ```json
 {"model": {"id": "clip-l14-336", "version": "1"}, "reusable": true,

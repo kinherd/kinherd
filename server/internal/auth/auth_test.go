@@ -282,7 +282,7 @@ func TestRateDenialTakesNoQuotaAndReservationsStillCount(t *testing.T) {
 	if n := a.ReserveUses(p, 1, []string{"j"}, now.Add(time.Hour)); n != 1 {
 		t.Fatalf("reserved %d", n)
 	}
-	if d := a.Admit(p); d == nil || d.Code.Name != "quota_exceeded" {
+	if d := a.Admit(p); d == nil || d.Code.Name != "rate_limited" {
 		t.Fatalf("reserved use must count against the quota: %+v", d)
 	}
 }

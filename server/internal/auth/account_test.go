@@ -108,7 +108,7 @@ func TestReservedUsesHoldTheAccount(t *testing.T) {
 			t.Fatalf("refused with uses left: %+v", d)
 		}
 	}
-	if d := a.Admit(q); d == nil || d.Cap != CapDailyQuota || d.Scope != ScopeAccount {
+	if d := a.Admit(q); d == nil || d.Code.Name != "rate_limited" || d.Cap != "" || d.Scope != ScopeAccount || d.RetryAfter != 90 {
 		t.Fatalf("request while the rest is reserved: %+v", d)
 	}
 	now = now.Add(61 * time.Second)
@@ -117,6 +117,14 @@ func TestReservedUsesHoldTheAccount(t *testing.T) {
 	}
 	now = now.Add(30 * time.Second)
 	left("tickets expired", 4)
+	for range 4 {
+		if d := a.Admit(q); d != nil {
+			t.Fatalf("refused with requests left: %+v", d)
+		}
+	}
+	if d := a.Admit(p); d == nil || d.Code.Name != "quota_exceeded" || d.Cap != CapDailyQuota || d.Scope != ScopeAccount || d.RetryAfter < 3600 {
+		t.Fatalf("request after the last one of the day: %+v", d)
+	}
 }
 
 // A key without a rate of its own hears when the account's window has room again, not a fixed minute.
@@ -133,5 +141,27 @@ func TestAccountRateSaysWhenToComeBack(t *testing.T) {
 	}
 	if d := a.Admit(p); d == nil || d.Scope != ScopeAccount || d.RetryAfter != 40 {
 		t.Fatalf("third request in the minute: %+v", d)
+	}
+}
+
+// The same for a quota of the key's own: reserved uses hold requests back, only requests made use it up.
+func TestReservedUsesDoNotUseUpTheKeysQuota(t *testing.T) {
+	st, a := setup(t)
+	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+	a.SetClock(func() time.Time { return now })
+	p := newPrincipal(t, st, a, store.NewKey{Name: "a", DailyQuota: 2})
+	if n := a.ReserveUses(p, 100, []string{"j"}, now.Add(90*time.Second)); n != 1 {
+		t.Fatalf("ticket good for %d uses", n)
+	}
+	if d := a.Admit(p); d != nil {
+		t.Fatalf("refused with a request left: %+v", d)
+	}
+	now = now.Add(20 * time.Second)
+	if d := a.Admit(p); d == nil || d.Code.Name != "rate_limited" || d.Cap != "" || d.Scope != ScopeKey || d.RetryAfter != 70 {
+		t.Fatalf("request while the last one is reserved: %+v", d)
+	}
+	a.UseReported(p, "j")
+	if d := a.Admit(p); d == nil || d.Code.Name != "quota_exceeded" || d.Cap != CapDailyQuota || d.RetryAfter < 3600 {
+		t.Fatalf("request after the last one was used: %+v", d)
 	}
 }

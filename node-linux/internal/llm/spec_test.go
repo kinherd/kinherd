@@ -266,8 +266,8 @@ func TestEngineMemoryDefault(t *testing.T) {
 		want int
 	}{
 		{Config{}, base},
-		{Config{MemoryMB: 1000}, capped(max(base, 2024))},
-		{Config{MemoryMB: 13000}, capped(max(base, 16250))},
+		{Config{MemoryMB: 1000}, capped(max(base, 3048))},
+		{Config{MemoryMB: 13000}, capped(max(base, 17530))},
 		{Config{MemoryMB: 13000, MemoryMaxMB: 9000}, 9000}, // the explicit cap wins
 		{Config{MemoryMaxMB: 2000}, 2000},
 	} {
@@ -279,10 +279,10 @@ func TestEngineMemoryDefault(t *testing.T) {
 	if got := (Config{MemoryMB: 13000}).defaultCapMB(8192, 512); got != 8192 {
 		t.Errorf("13000 MB model on 8 GB: cap %d", got)
 	}
-	if got := (Config{MemoryMB: 13000}).defaultCapMB(65536, 512); got != 16250 {
+	if got := (Config{MemoryMB: 13000}).defaultCapMB(65536, 512); got != 17530 {
 		t.Errorf("13000 MB model on 64 GB: cap %d", got)
 	}
-	if got := (Config{MemoryMB: 13000}).defaultCapMB(0, 512); got != 16250 { // memory unknown
+	if got := (Config{MemoryMB: 13000}).defaultCapMB(0, 512); got != 17530 { // memory unknown
 		t.Errorf("unknown memory: cap %d", got)
 	}
 	if got := (Config{}).defaultCapMB(8192, 512); got != defaultEngineMB(8192, 512) {
@@ -298,9 +298,9 @@ func TestEngineMemoryDefault(t *testing.T) {
 	if err := (Config{ID: "m", Model: "/m.gguf", MemoryMB: maxMemoryMB, MemoryMaxMB: maxMemoryMB}).Check(); err != nil {
 		t.Fatal(err)
 	}
-	// MemoryHigh (5/6 of the cap) stays above memoryMB
+	// MemoryHigh (5/6 of the cap) stays above memoryMB and a full prompt cache
 	for _, mb := range []int{500, 3500, 13000, 40000} {
-		if cap := mb + memoryHeadroomMB(mb); cap*5/6 < mb {
+		if cap := (Config{MemoryMB: mb}).defaultCapMB(0, 512); cap*5/6 < mb+promptCacheMB {
 			t.Errorf("memoryMB %d: cap %d puts MemoryHigh below it", mb, cap)
 		}
 	}

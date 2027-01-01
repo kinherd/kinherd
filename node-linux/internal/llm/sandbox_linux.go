@@ -5,7 +5,6 @@
 package llm
 
 import (
-	"debug/elf"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -14,7 +13,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"syscall"
 	"unsafe"
 
@@ -163,16 +161,8 @@ func landlockExecOnly(bin string) (int, error) {
 	}
 	defer syscall.Close(int(rfd))
 	allow := []string{bin}
-	if f, err := elf.Open(bin); err == nil {
-		for _, p := range f.Progs {
-			if p.Type == elf.PT_INTERP && p.Filesz > 1 && p.Filesz < 4096 {
-				b := make([]byte, p.Filesz)
-				if _, err := p.ReadAt(b, 0); err == nil {
-					allow = append(allow, strings.TrimRight(string(b), "\x00"))
-				}
-			}
-		}
-		f.Close()
+	if i := elfInterp(bin); i != "" {
+		allow = append(allow, i)
 	}
 	for _, a := range allow {
 		real, err := filepath.EvalSymlinks(a)

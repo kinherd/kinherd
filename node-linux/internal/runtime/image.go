@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"image"
+	"image/color"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
@@ -19,6 +20,12 @@ const MaxDecodeSide = 1024
 // ErrDecode is a body that is not a decodable image (HTTP 415).
 var ErrDecode = errors.New("body is not a decodable image (JPEG, PNG or GIF)")
 
+// ErrTooLarge is an image that would take more than maxDecoded bytes to decode (HTTP 413).
+var ErrTooLarge = errors.New("image too large (over 100 megapixels; less for a 16-bit or progressive one)")
+
+// maxDecoded bounds the memory decoding one photo takes: 100 megapixels with four 8-bit channels.
+const maxDecoded = 400e6
+
 // rgb is a decoded photo, 8-bit RGB, row-major.
 type rgb struct {
 	w, h int
@@ -30,11 +37,18 @@ func decode(body []byte) (*rgb, error) {
 	if err != nil {
 		return nil, ErrDecode
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 100e6 {
-		return nil, errors.New("image too large (over 100 megapixels)")
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, ErrDecode
+	}
+	if decodedBytes(cfg, body) > maxDecoded {
+		return nil, ErrTooLarge
 	}
 	img, _, err := image.Decode(bytes.NewReader(body))
 	if err != nil {
+		return nil, ErrDecode
+	}
+	src, ok := img.(image.RGBA64Image) // every image type of the decoders above is one; At would allocate for each pixel
+	if !ok {
 		return nil, ErrDecode
 	}
 	b := img.Bounds()
@@ -55,8 +69,8 @@ func decode(body []byte) (*rgb, error) {
 					if sx >= w || sy >= h {
 						continue
 					}
-					cr, cg, cb, _ := img.At(b.Min.X+sx, b.Min.Y+sy).RGBA()
-					r, g, bl, n = r+cr>>8, g+cg>>8, bl+cb>>8, n+1
+					c := src.RGBA64At(b.Min.X+sx, b.Min.Y+sy)
+					r, g, bl, n = r+uint32(c.R>>8), g+uint32(c.G>>8), bl+uint32(c.B>>8), n+1
 				}
 			}
 			i := 3 * (y*ow + x)
@@ -64,6 +78,45 @@ func decode(body []byte) (*rgb, error) {
 		}
 	}
 	return out, nil
+}
+
+// decodedBytes is the memory decoding body takes at most, from its header.
+func decodedBytes(cfg image.Config, body []byte) float64 {
+	perPixel := 4.0
+	if cfg.ColorModel == color.RGBA64Model || cfg.ColorModel == color.NRGBA64Model {
+		perPixel = 8
+	}
+	// a progressive JPEG keeps a 4-byte coefficient besides each sample until its last scan is read
+	perPixel = max(perPixel, 5*progressiveSamples(body))
+	return perPixel * float64(cfg.Width) * float64(cfg.Height)
+}
+
+// progressiveSamples is the number of samples per pixel of a progressive JPEG (1.5 with the usual 4:2:0 colour, 3
+// without subsampling), 0 for any other image. It finds the frame header the way image/jpeg does, stray bytes
+// between the segments included.
+func progressiveSamples(b []byte) float64 {
+	if !bytes.HasPrefix(b, []byte{0xff, 0xd8}) {
+		return 0
+	}
+	for i := 2; i+9 < len(b); {
+		m := b[i+1]
+		switch {
+		case b[i] != 0xff || m == 0 || m == 0xff || 0xd0 <= m && m <= 0xd7: // no segment starts here
+			i++
+		case m == 0xc0 || m == 0xc1: // a frame, not progressive
+			return 0
+		case m == 0xc2:
+			sum, maxH, maxV := 0, 1, 1
+			for c := 0; c < int(b[i+9]) && i+11+3*c < len(b); c++ {
+				h, v := int(b[i+11+3*c]>>4), int(b[i+11+3*c]&15)
+				sum, maxH, maxV = sum+h*v, max(maxH, h), max(maxV, v)
+			}
+			return float64(sum) / float64(maxH*maxV)
+		default:
+			i += 2 + int(b[i+2])<<8 + int(b[i+3])
+		}
+	}
+	return 0
 }
 
 // view is a source rectangle drawn into a destination rectangle of the s×s tile (docs/MODEL_PACKAGE.md,

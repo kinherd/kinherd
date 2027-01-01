@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -223,11 +224,13 @@ func (s *Server) do(ctx context.Context, base string, req map[string]json.RawMes
 			return errAnswer(502, "internal", "model server answer unreadable or too large", 0)
 		}
 		var c struct {
-			Usage *openAIUsage `json:"usage"`
+			Usage   *openAIUsage    `json:"usage"`
+			Timings json.RawMessage `json:"timings"`
 		}
 		if json.Unmarshal(out, &c) != nil {
 			return errAnswer(502, "internal", "model server answered without JSON", 0)
 		}
+		s.logSpeed(c.Timings)
 		return Answer{Status: 200, Body: out, Usage: c.Usage.usage()}
 	}
 	return s.relay(ctx, res.Body, emit)
@@ -245,6 +248,32 @@ func (u *openAIUsage) usage() *Usage {
 	return &Usage{Prompt: u.Prompt, Completion: u.Completion}
 }
 
+// logSpeed logs how fast llama-server read the prompt and wrote the answer of one request, from the timings in its
+// answer (other servers send none). The rate of a very short part says nothing: the prompt's counts from 64 tokens
+// read (not taken from the cache), the answer's from 16.
+func (s *Server) logSpeed(raw json.RawMessage) {
+	var t struct {
+		Cached      int     `json:"cache_n"`
+		Prompt      int     `json:"prompt_n"`
+		PromptSpeed float64 `json:"prompt_per_second"`
+		Answer      int     `json:"predicted_n"`
+		AnswerSpeed float64 `json:"predicted_per_second"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &t) != nil {
+		return
+	}
+	var a []any
+	if t.Prompt >= 64 {
+		a = append(a, "promptTokens", t.Prompt, "cachedTokens", t.Cached, "promptTokensPerSec", math.Round(t.PromptSpeed*10)/10)
+	}
+	if t.Answer >= 16 {
+		a = append(a, "answerTokens", t.Answer, "answerTokensPerSec", math.Round(t.AnswerSpeed*10)/10)
+	}
+	if len(a) > 0 {
+		s.Log.Info("chat answered", a...)
+	}
+}
+
 // relay reads llama-server's event stream and hands each chunk with choices to emit.
 func (s *Server) relay(ctx context.Context, r io.Reader, emit func(json.RawMessage) error) Answer {
 	sc := bufio.NewScanner(r)
@@ -252,7 +281,8 @@ func (s *Server) relay(ctx context.Context, r io.Reader, emit func(json.RawMessa
 	var usage *Usage
 	var id string
 	done := false
-	chunks := int64(0) // llama-server streams about one token per chunk
+	var timings json.RawMessage // on the last chunk
+	chunks := int64(0)          // llama-server streams about one token per chunk
 	for sc.Scan() {
 		line := sc.Text()
 		data, ok := strings.CutPrefix(line, "data:")
@@ -281,6 +311,9 @@ func (s *Server) relay(ctx context.Context, r io.Reader, emit func(json.RawMessa
 			}
 			delete(c, "usage")
 		}
+		if t, ok := c["timings"]; ok {
+			timings = t
+		}
 		if id == "" {
 			_ = json.Unmarshal(c["id"], &id)
 		}
@@ -305,6 +338,7 @@ func (s *Server) relay(ctx context.Context, r io.Reader, emit func(json.RawMessa
 		a.Usage = partial(usage, chunks)
 		return a
 	}
+	s.logSpeed(timings)
 	sum := map[string]any{"object": "chat.completion", "id": id, "model": s.ID, "created": time.Now().Unix()}
 	if usage != nil {
 		sum["usage"] = map[string]int64{"prompt_tokens": usage.Prompt, "completion_tokens": usage.Completion, "total_tokens": usage.Prompt + usage.Completion}

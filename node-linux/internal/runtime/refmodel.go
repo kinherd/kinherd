@@ -5,6 +5,7 @@ package runtime
 import (
 	"encoding/binary"
 	"math"
+	"strconv"
 
 	flatbuffers "github.com/google/flatbuffers/go"
 )
@@ -313,18 +314,18 @@ func RefCNN() []byte {
 		code, ot := int32(opConv2D), byte(boConv2D)
 		switch l.kind {
 		case "conv":
-			w = g.tensor(tensorSpec{shape: []int32{l.cout, 3, 3, l.cin}, typ: ttFloat32, data: f32Data(int(l.cout*9*l.cin), 0.3, &r), name: "w" + itoa(i)})
+			w = g.tensor(tensorSpec{shape: []int32{l.cout, 3, 3, l.cin}, typ: ttFloat32, data: f32Data(int(l.cout*9*l.cin), 0.3, &r), name: "w" + strconv.Itoa(i)})
 			opts = convOpts(padSame, l.stride, actRelu6)
 		case "pw":
-			w = g.tensor(tensorSpec{shape: []int32{l.cout, 1, 1, l.cin}, typ: ttFloat32, data: f32Data(int(l.cout*l.cin), 0.3, &r), name: "w" + itoa(i)})
+			w = g.tensor(tensorSpec{shape: []int32{l.cout, 1, 1, l.cin}, typ: ttFloat32, data: f32Data(int(l.cout*l.cin), 0.3, &r), name: "w" + strconv.Itoa(i)})
 			opts = convOpts(padSame, 1, actRelu6)
 		case "dw":
-			w = g.tensor(tensorSpec{shape: []int32{1, 3, 3, l.cout}, typ: ttFloat32, data: f32Data(int(9*l.cout), 0.3, &r), name: "w" + itoa(i)})
+			w = g.tensor(tensorSpec{shape: []int32{1, 3, 3, l.cout}, typ: ttFloat32, data: f32Data(int(9*l.cout), 0.3, &r), name: "w" + strconv.Itoa(i)})
 			opts = dwOpts(padSame, l.stride, actRelu6)
 			code, ot = opDepthwiseConv2D, boDepthwise
 		}
-		bias := g.tensor(tensorSpec{shape: []int32{l.cout}, typ: ttFloat32, data: f32Data(int(l.cout), 0.1, &r), name: "b" + itoa(i)})
-		y := g.tensor(tensorSpec{shape: []int32{1, l.hw, l.hw, l.cout}, typ: ttFloat32, name: "act" + itoa(i)})
+		bias := g.tensor(tensorSpec{shape: []int32{l.cout}, typ: ttFloat32, data: f32Data(int(l.cout), 0.1, &r), name: "b" + strconv.Itoa(i)})
+		y := g.tensor(tensorSpec{shape: []int32{1, l.hw, l.hw, l.cout}, typ: ttFloat32, name: "act" + strconv.Itoa(i)})
 		g.ops = append(g.ops, opSpec{code: code, version: 1, inputs: []int32{x, w, bias}, outputs: []int32{y}, optType: ot, options: opts})
 		x = y
 	}
@@ -373,11 +374,4 @@ func MatmulInt8() []byte {
 	g.inputs, g.outputs = []int32{x}, []int32{y}
 	g.ops = []opSpec{{code: opFullyConnected, version: 4, inputs: []int32{x, w, bias}, outputs: []int32{y}, optType: boFullyConnect, options: fcOpts}}
 	return g.build()
-}
-
-func itoa(i int) string {
-	if i < 10 {
-		return string(rune('0' + i))
-	}
-	return itoa(i/10) + string(rune('0'+i%10))
 }

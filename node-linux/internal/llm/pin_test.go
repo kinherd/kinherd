@@ -167,12 +167,6 @@ func TestVerifyTrustOnFirstUse(t *testing.T) {
 	if _, _, _, err := Verify(c, bin, pf, quiet()); err != nil {
 		t.Fatalf("config digest after first use: %v", err)
 	}
-	if err := ForgetPins("m", pf); err != nil {
-		t.Fatal(err)
-	}
-	if sp, _ := StoredPins(c, pf); sp.Binary != "" {
-		t.Fatalf("forgotten pins: %+v", sp)
-	}
 	// no pin file: nothing to keep a first-use pin in
 	if (Config{ID: "m", Model: c.Model}).PinSource("") != PinNone {
 		t.Fatal("source without a pin file")
@@ -241,7 +235,7 @@ func TestVerifyPermissions(t *testing.T) {
 		t.Fatalf("own sticky world-writable directory: %v", err)
 	}
 	_ = os.Chmod(dir, 0o770) // a group-writable plugin directory: refused for first-use pins, a warning (once) with digests
-	_ = ForgetPins("m", pf)  // nothing pinned yet
+	_ = os.Remove(pf)        // nothing pinned yet
 	if _, _, _, err := Verify(c, bin, pf, quiet()); !isRefused(err) {
 		t.Fatalf("own group-writable directory, first use: %v", err)
 	}
@@ -408,6 +402,7 @@ func TestServerSurface(t *testing.T) {
 	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
 	pf := filepath.Join(d, "state", PinFileName)
 	t.Setenv("LLAMA_ARG_HF_REPO", "org/repo")
+	t.Setenv("LLAMA_ARG_CACHE_RAM", "9999")
 	t.Setenv("DYLD_INSERT_LIBRARIES", "/x.dylib")
 	t.Setenv("LD_PRELOAD", "/x.so")
 	t.Setenv("GGML_BACKEND_PATH", "/x.so")
@@ -427,7 +422,7 @@ func TestServerSurface(t *testing.T) {
 	_ = json.NewDecoder(res.Body).Decode(&got)
 	res.Body.Close()
 	env := strings.Join(got.Env, "\n")
-	for _, bad := range []string{"LLAMA_ARG_", "DYLD_", "LD_PRELOAD", "GGML_BACKEND_PATH"} {
+	for _, bad := range []string{"LLAMA_ARG_HF_REPO", "LLAMA_ARG_CACHE_RAM=9999", "DYLD_", "LD_PRELOAD", "GGML_BACKEND_PATH"} {
 		if strings.Contains(env, bad) {
 			t.Errorf("%s reached llama-server", bad)
 		}
@@ -443,7 +438,7 @@ func TestServerSurface(t *testing.T) {
 		t.Errorf("config dir %q %v %v", cfg, ents, err)
 	}
 	for _, want := range []string{"VK_LOADER_LAYERS_DISABLE=~implicit~", "XDG_DATA_DIRS=/usr/share",
-		"XDG_DATA_HOME=" + filepath.Join(rd, "state", "llama-data"), "CUDA_CACHE_DISABLE=1"} {
+		"XDG_DATA_HOME=" + filepath.Join(rd, "state", "llama-data"), "CUDA_CACHE_DISABLE=1", "LLAMA_ARG_CACHE_RAM=1024"} {
 		if !strings.Contains(env, want) {
 			t.Errorf("no %s", want)
 		}

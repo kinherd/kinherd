@@ -246,6 +246,24 @@ func dynDeps(file string) (needed, rpaths []string, kind string) {
 	return needed, rpaths, "macho"
 }
 
+// elfInterp is the ELF interpreter (the dynamic loader) file names, "" when there is none.
+func elfInterp(file string) string {
+	f, err := elf.Open(file)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	for _, p := range f.Progs {
+		if p.Type == elf.PT_INTERP && p.Filesz > 1 && p.Filesz < 4096 {
+			b := make([]byte, p.Filesz)
+			if _, err := p.ReadAt(b, 0); err == nil {
+				return strings.TrimRight(string(b), "\x00")
+			}
+		}
+	}
+	return ""
+}
+
 // resolveDep finds dependency name of file the way the dynamic loader would, "" when it is not found.
 func resolveDep(name, file, exe string, rpaths []string, kind string) string {
 	exists := func(p string) bool { fi, err := os.Stat(p); return err == nil && fi.Mode().IsRegular() }
@@ -368,7 +386,7 @@ func backendDirs(lib string) (out, absent []string) {
 // errNoMaps: the system offers no way to list a process's mapped files here.
 var errNoMaps = errors.New("cannot list the files llama-server mapped on this system")
 
-// mapping is one file a process mapped; on Linux with its device and inode.
+// mapping is one file a process mapped, with its inode (Linux: and device).
 type mapping struct {
 	Path     string
 	Deleted  bool // Linux: the file was deleted after it was mapped
@@ -379,10 +397,10 @@ type mapping struct {
 // mappedFiles lists the files process pid has mapped; a variable for tests.
 var mappedFiles = systemMappedFiles
 
-// vmmap is macOS's tool that lists a process's mapped files.
-const vmmap = "/usr/bin/vmmap"
+// lsof is macOS's tool that lists a process's open and mapped files, without stopping the process (vmmap does).
+const lsof = "/usr/sbin/lsof"
 
-// systemMappedFiles reads Linux /proc/<pid>/maps or macOS vmmap's listing.
+// systemMappedFiles reads Linux /proc/<pid>/maps or macOS lsof's listing.
 func systemMappedFiles(ctx context.Context, pid int) ([]mapping, error) {
 	switch runtime.GOOS {
 	case "linux":
@@ -392,27 +410,41 @@ func systemMappedFiles(ctx context.Context, pid int) ([]mapping, error) {
 		}
 		return parseProcMaps(string(b)), nil
 	case "darwin":
-		if _, err := os.Stat(vmmap); err != nil {
+		if _, err := os.Stat(lsof); err != nil {
 			return nil, errNoMaps
 		}
-		b, err := exec.CommandContext(ctx, vmmap, "--wide", strconv.Itoa(pid)).Output()
+		cmd := exec.CommandContext(ctx, lsof, "-nPw", "-a", "-p", strconv.Itoa(pid), "-d", "txt", "-Fin")
+		cmd.Env = []string{"LC_ALL=en_US.UTF-8"} // without a UTF-8 locale it escapes the letters of a path outside ASCII
+		b, err := cmd.Output()
 		if err != nil {
-			return nil, fmt.Errorf("vmmap: %w", err)
+			return nil, fmt.Errorf("lsof: %w", err)
 		}
-		var out []mapping
-		for _, l := range strings.Split(string(b), "\n") {
-			if i := strings.Index(l, "SM="); i >= 0 {
-				if j := strings.Index(l[i:], " /"); j >= 0 {
-					out = append(out, mapping{Path: strings.TrimSpace(l[i+j:])})
-				}
-			}
-		}
+		out := parseLsof(string(b))
 		if len(out) == 0 {
-			return nil, errors.New("vmmap listed no files")
+			return nil, errors.New("lsof listed no files")
 		}
 		return out, nil
 	}
 	return nil, errNoMaps
+}
+
+// parseLsof reads `lsof -Fin`: one field per line, for each file "f" (which starts it), "i" its inode, "n" its path.
+func parseLsof(text string) []mapping {
+	var out []mapping
+	var m mapping
+	for _, l := range strings.Split(text, "\n") {
+		switch {
+		case strings.HasPrefix(l, "f"):
+			m = mapping{}
+		case strings.HasPrefix(l, "i"):
+			ino, err := strconv.ParseInt(l[1:], 10, 64)
+			m.Ino, m.HasID = ino, err == nil
+		case strings.HasPrefix(l, "n/"):
+			m.Path = l[1:]
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // parseProcMaps reads /proc/<pid>/maps: address, perms, offset, dev (major:minor in hex), inode, path.
@@ -454,8 +486,8 @@ func mkdev(major, minor uint64) uint64 {
 }
 
 // checkMapped stops a llama-server that mapped one of llama.cpp's libraries or a Metal library that is not
-// pinned (watch), a deleted one, or (Linux) a pinned path whose device and inode are not the pinned file's, or
-// runs another binary than the pinned one (/proc/<pid>/exe).
+// pinned (watch), a deleted one, or a pinned path whose inode is not the pinned file's, or (Linux) runs another
+// binary than the pinned one (/proc/<pid>/exe; macOS lists the binary with the mapped files).
 func checkMapped(ctx context.Context, pid int, watch []Watch) error {
 	files, err := mappedFiles(ctx, pid)
 	if err != nil {

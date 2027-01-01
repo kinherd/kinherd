@@ -25,7 +25,7 @@ import (
 // The test binary doubles as a fake llama-server: with AIGW_FAKE_LLAMA=1 it serves fakeLlama on --port.
 func TestMain(m *testing.M) {
 	testEnv = []string{"AIGW_FAKE_LLAMA=1"}                                         // the node passes llama-server only its allowlist
-	mappedFiles = func(context.Context, int) ([]mapping, error) { return nil, nil } // vmmap is slow; TestCheckMapped runs the real one
+	mappedFiles = func(context.Context, int) ([]mapping, error) { return nil, nil } // the fake maps nothing of llama.cpp's; mapped_unix_test.go runs the real one
 	if len(os.Args) > 1 && os.Args[1] == "llm-exec" {                               // the start helper, as `kinherd-node llm-exec`
 		ExecMain(os.Args[2:])
 		return
@@ -438,6 +438,22 @@ func TestManagedProcessRestartsAfterCrash(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// A starting llama-server is asked ten times a second whether it has loaded.
+func TestLoadPollDefault(t *testing.T) {
+	over, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, x := range []struct {
+		c    Config
+		want time.Duration
+	}{{Config{ID: "m", Model: "/m.gguf"}, 100 * time.Millisecond}, {Config{ID: "m", URL: "http://127.0.0.1:1"}, 500 * time.Millisecond}} {
+		s := New(x.c, quiet())
+		s.Run(over)
+		if s.LoadPoll != x.want {
+			t.Errorf("url %q: every %s, want %s", x.c.URL, s.LoadPoll, x.want)
+		}
+	}
 }
 
 func TestMissingBinary(t *testing.T) {

@@ -37,7 +37,8 @@ type Server struct {
 	Log *slog.Logger
 
 	// HealthEvery is the health-check period of a running server (default 15 s; 3 failures in a row restart it);
-	// LoadPoll the period while it loads (default 500 ms); MaxBackoff caps the restart backoff (default 60 s).
+	// LoadPoll the period while it loads (default 100 ms; 500 ms for a url model, which may be off for days);
+	// MaxBackoff caps the restart backoff (default 60 s).
 	HealthEvery, LoadPoll, MaxBackoff time.Duration
 
 	// PinFile keeps the first-use pins and the hash cache (pin.go); empty checks only config.json's digests.
@@ -127,7 +128,9 @@ func fsStep(ctx context.Context, limit time.Duration, what string, f func() erro
 	done := make(chan error, 1)
 	var mu sync.Mutex // the hand-over: f's result is sent, or cleaned up by abandon, never both, never neither
 	gaveUp := false
+	over := make(chan struct{})
 	go func() {
+		defer close(over)
 		err := f()
 		mu.Lock()
 		if gaveUp {
@@ -166,7 +169,7 @@ func fsStep(ctx context.Context, limit time.Duration, what string, f func() erro
 	if ctx.Err() != nil {
 		return false, nil
 	}
-	return false, refused("%s did not finish within %s (a hung file system?); restart the node to try again", what, limit)
+	return false, refusedForNow(over, "%s did not finish within %s (a hung file system?)", what, limit)
 }
 
 // checkTimeout bounds one check of the running sandbox (a timeout is a gap); tests shorten it.
@@ -377,7 +380,10 @@ func (s *Server) Run(ctx context.Context) {
 		s.HealthEvery = 15 * time.Second
 	}
 	if s.LoadPoll <= 0 {
-		s.LoadPoll = 500 * time.Millisecond
+		s.LoadPoll = 100 * time.Millisecond
+		if s.URL != "" {
+			s.LoadPoll = 500 * time.Millisecond
+		}
 	}
 	if s.MaxBackoff <= 0 {
 		s.MaxBackoff = time.Minute
@@ -388,10 +394,11 @@ func (s *Server) Run(ctx context.Context) {
 		return
 	}
 	attempt := 0
+	var passing RefusedError // the passing refusal of the last start
 	for ctx.Err() == nil {
 		active, changed := s.watch()
 		if !active {
-			s.set(func() { s.state, s.err, s.pid = StateUnloaded, "", 0 })
+			s.set(func() { s.state, s.err, s.pid = StateUnloaded, passing.msg, 0 })
 			select {
 			case <-ctx.Done():
 			case <-changed:
@@ -399,6 +406,17 @@ func (s *Server) Run(ctx context.Context) {
 			attempt = 0
 			continue
 		}
+		if passing.step != nil { // a start beside a step that still hangs would only hang too
+			s.set(func() { s.state, s.err = StateError, passing.msg })
+			select {
+			case <-ctx.Done():
+			case <-changed:
+			case <-passing.step:
+				passing.step = nil
+			}
+			continue
+		}
+		passing.msg = ""
 		start := time.Now()
 		var err error
 		if s.URL != "" {
@@ -416,11 +434,19 @@ func (s *Server) Run(ctx context.Context) {
 			continue
 		}
 		var re *RefusedError
-		if errors.As(err, &re) { // a swapped file stays swapped: no retry until the node restarts
+		if errors.As(err, &re) {
 			s.set(func() { s.state, s.err, s.pid = StateError, err.Error(), 0 })
 			s.Log.Error("chat model refused", "err", err)
-			<-ctx.Done()
-			break
+			if !re.passing { // a swapped file stays swapped: no retry until the node restarts
+				<-ctx.Done()
+				break
+			}
+			passing = *re
+			select { // until the next pause; the resume after it is one more try
+			case <-ctx.Done():
+			case <-changed:
+			}
+			continue
 		}
 		if time.Since(start) > 10*time.Minute {
 			attempt = 0
@@ -475,12 +501,14 @@ func (s *Server) external(ctx context.Context) error {
 		if code == 200 {
 			t.Reset(s.HealthEvery)
 		}
-		_, changed := s.watch()
+		active, changed := s.watch()
+		if !active { // also a pause that arrived during the health check
+			return nil
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-changed:
-			return nil
 		case <-t.C:
 		}
 	}
@@ -606,7 +634,8 @@ func (s *Server) prepare(ctx context.Context, pr *progress, my int64) (*launch, 
 		}
 	}
 	l.env = append(childEnv(os.Environ()), "XDG_CONFIG_HOME="+cfgDir, "XDG_DATA_HOME="+dataDir, "XDG_DATA_DIRS=/usr/share",
-		"VK_LOADER_LAYERS_DISABLE=~implicit~", "CUDA_CACHE_DISABLE=1", "LLAMA_API_KEY="+l.key)
+		"VK_LOADER_LAYERS_DISABLE=~implicit~", "CUDA_CACHE_DISABLE=1", "LLAMA_API_KEY="+l.key,
+		fmt.Sprintf("LLAMA_ARG_CACHE_RAM=%d", promptCacheMB))
 	l.env = append(l.env, s.EnvPairs()...) // only allowedEnv pairs, with a pinned binary (Check)
 	l.env = append(l.env, testEnv...)
 	// start what was checked: the real binary, model, mmproj, draft and lora, not paths whose symlinks could change meanwhile
@@ -617,7 +646,7 @@ func (s *Server) prepare(ctx context.Context, pr *progress, my int64) (*launch, 
 		return fail(errors.New("internal: the checked files are missing")) // cannot happen: Verify lists them
 	}
 	l.args = c.args(0)
-	if socketCapable(l.bin) { // listen on a unix socket in llama-server's own directory: no network needed
+	if takesSocket(l.bin, watch) { // listen on a unix socket in llama-server's own directory: no network needed
 		l.sock = filepath.Join(runDir, "llama.sock")
 		if len(l.sock) > maxSocketPath {
 			short, err := os.MkdirTemp("", "kn-llm-")
@@ -687,7 +716,9 @@ func (s *Server) process(ctx context.Context) error {
 	}()
 	var l *launch           // read here only when the step finished (fsStep's done)
 	prepHook := prepareHook // read here, not in the step's goroutine, which may outlive this start
+	prepared := make(chan struct{})
 	finished, err := fsStep(prepCtx, 0, "checking llama-server's files", func() (err error) {
+		defer close(prepared)
 		if prepHook != nil {
 			prepHook(pr)
 		}
@@ -699,7 +730,7 @@ func (s *Server) process(ctx context.Context) error {
 		}
 	})
 	if (!finished || err != nil) && errors.Is(context.Cause(prepCtx), errStalled) {
-		return refused("checking llama-server's files made no progress for %s (a hung file system?); restart the node to try again", stallAfter)
+		return refusedForNow(prepared, "checking llama-server's files made no progress for %s (a hung file system?)", stallAfter)
 	}
 	if !finished || err != nil {
 		return err
@@ -800,6 +831,9 @@ func (s *Server) process(ctx context.Context) error {
 	})
 	if err := Changed(l.watch); err != nil { // a file or plugin directory changed since the check
 		return err
+	}
+	if active, _ := s.watch(); !active { // paused while the sandbox was set up
+		return nil
 	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("starting %s: %w", sb.argv[0], err)
@@ -1012,7 +1046,7 @@ func (s *Server) process(ctx context.Context) error {
 			select { // the sandbox check first: the model never counts as loaded before it
 			case <-vdone:
 			case <-cctx.Done():
-				checkDone <- errors.New("the check of llama-server's sandbox did not finish")
+				checkDone <- refused("the check of llama-server's sandbox did not finish; stopped it. Restart the node to try again")
 				return
 			}
 			if verr != nil {
@@ -1061,7 +1095,12 @@ func (s *Server) process(ctx context.Context) error {
 	pinT := time.NewTicker(recheck)
 	defer pinT.Stop()
 	for {
-		_, changed := s.watch()
+		active, changed := s.watch()
+		if !active { // looked at here, not only when it changes: a pause may arrive while this loop is busy
+			halt()
+			s.Log.Info("llama-server stopped (paused)")
+			return nil
+		}
 		select {
 		case <-stuck: // this check did not answer in time (checked on its own timer, not at the next pin tick)
 			stuck = nil
@@ -1095,7 +1134,7 @@ func (s *Server) process(ctx context.Context) error {
 				return err
 			case err != nil && !loaded: // fail closed: what llama-server loaded is unknown
 				halt()
-				return refused("cannot check the files llama-server loaded (%v); stopped it. Restart the node to try again", err)
+				return refusedForNow(nil, "cannot check the files llama-server loaded (%v); stopped it", err)
 			case err != nil: // a gap like the sandbox check's: owner only, "require" stops the model
 				s.Log.Warn("cannot check the files llama-server loaded", "err", err)
 				s.addRunWarn("cannot check the files llama-server loaded: " + err.Error())
@@ -1119,11 +1158,6 @@ func (s *Server) process(ctx context.Context) error {
 			halt()
 			return nil
 		case <-changed:
-			if active, _ := s.watch(); !active {
-				halt()
-				s.Log.Info("llama-server stopped (paused)")
-				return nil
-			}
 		case <-t.C:
 			code, herr := s.health(ctx, base)
 			switch {
@@ -1186,7 +1220,8 @@ func (s *Server) lastOutput() string {
 }
 
 // childEnvKeep are the variables llama-server gets from the node's environment: the basics, and GPU device
-// selection. Everything else stays out: LLAMA_ARG_* and LLAMA_* set options like flags (past the args allowlist),
+// selection. Everything else stays out: LLAMA_ARG_* and LLAMA_* set options like flags (past the args allowlist;
+// prepare sets its own),
 // LD_* and DYLD_* load other code, and other GGML_* variables change the backends.
 var childEnvKeep = []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "TZ",
 	"CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL",

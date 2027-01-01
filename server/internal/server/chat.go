@@ -425,6 +425,7 @@ func (s *Server) runNodeChat(w http.ResponseWriter, r *http.Request, p *auth.Pri
 			}
 			if b := chatChunk(c.Data, model); b != nil {
 				est.delivered(b)
+				ri.begun = est.chars > 0
 				return f.chunk(out, b)
 			}
 			return nil

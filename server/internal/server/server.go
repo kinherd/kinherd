@@ -299,6 +299,7 @@ type reqInfo struct {
 	// estimate, if set, is the usage to count when the node reported none or the run ended midway (chat.go);
 	// obj is the node's answer (nil when the run failed).
 	estimate func(obj *jsonobj.Object) *protocol.Usage
+	begun    bool   // text of a streamed answer went to the caller
 	sealedTo string // a sealed request: the only node that holds its job key (sealed.go)
 	// shown maps another account's node this request may run on to the alias its answer names it by (alias.go).
 	shown map[string]string

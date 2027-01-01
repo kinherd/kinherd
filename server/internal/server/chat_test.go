@@ -226,6 +226,39 @@ func TestChatUsageCountsAgainstTokenLimits(t *testing.T) {
 	}
 }
 
+// A stream that the node ends with its own error counts what was delivered, like one that is cut; an error before the
+// first text counts nothing.
+func TestChatStreamEndedByNodeErrorCountsTokens(t *testing.T) {
+	e := newEnv(t, nil)
+	e.node("mac", fakenode.Options{Models: []protocol.Model{fakenode.ChatModel("late"), fakenode.ChatModel("early")}, Features: streaming,
+		Handle: func(c *websocket.Conn, run protocol.Run) (protocol.Result, bool) {
+			for i := 0; run.Model == "late" && i < 100; i++ {
+				b, _ := json.Marshal(protocol.Chunk{Type: protocol.TypeChunk, ID: run.ID, Data: json.RawMessage(`{"choices":[{"index":0,"delta":{"content":"word"}}]}`)})
+				_ = c.Write(context.Background(), websocket.MessageText, b)
+			}
+			return protocol.Result{Status: 500, Body: json.RawMessage(`{"error":{"code":"internal","message":"out of memory"}}`)}, true
+		}})
+	_, key := e.adminKeyFor(store.HomeOwner, `{"name":"app","tpmLimit":200}`)
+	run := func(model string) resp {
+		return e.do("POST", "/openai/v1/chat/completions", key, []byte(`{"model":"`+model+`","stream":true,"messages":[{"role":"user","content":"`+strings.Repeat("word ", 200)+`"}]}`))
+	}
+	if r := run("early"); r.status != 500 || e.srv.Auth().TokensLastMinute("app") != 0 {
+		t.Fatalf("error before the first text: %d, %d tokens: %s", r.status, e.srv.Auth().TokensLastMinute("app"), r.body)
+	}
+	if r := run("late"); r.status != 200 || !strings.Contains(string(r.body), "out of memory") {
+		t.Fatalf("%d %s", r.status, r.body)
+	}
+	if n := e.srv.Auth().TokensLastMinute("app"); n != 351 { // (4 + 1000 characters) / 4 in, 400 / 4 out
+		t.Errorf("tokens counted %d, want 351", n)
+	}
+	if r := run("late"); r.status != 429 {
+		t.Errorf("over the limit: %d", r.status)
+	}
+	if m := string(e.do("GET", "/metrics", adminKey, nil).body); !strings.Contains(m, `aigateway_tokens_total{node="mac",kind="output"} 100`) {
+		t.Errorf("token metric:\n%s", m)
+	}
+}
+
 func TestChatRefusals(t *testing.T) {
 	e := newEnv(t, nil)
 	bob := e.owner("bob")

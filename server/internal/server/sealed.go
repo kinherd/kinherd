@@ -112,9 +112,27 @@ func onlyNode(cs []nodes.Candidate, node string) []nodes.Candidate {
 	return nil
 }
 
+// featureSealedChat (hello "features"): the node answers sealed chats (docs/E2E.md §6, "Sealed chat").
+const featureSealedChat = "sealed-chat"
+
+// refuseSealedChat are the connected nodes that answer every sealed chat with 415: kinherd-node, up to version 0.3.8.
+// It is known by the system in its hello. The Android app answers sealed chats without announcing it, so any other
+// node without the feature counts as able to.
+func (s *Server) refuseSealedChat() map[string]bool {
+	out := map[string]bool{}
+	for _, n := range s.nodes.WSNodes() {
+		os := n.Device.OS
+		if (strings.HasPrefix(os, "Linux ") || strings.HasPrefix(os, "macOS")) && !n.HasFeature(featureSealedChat) {
+			out[n.Name] = true
+		}
+	}
+	return out
+}
+
 // offerJobKeys is, for each offer, the bundle its buyer seals to (nil when none): the node's own job key, or for an
 // offer with a buyer pseudonym the node's per-buyer bundle, asked for in parallel when not cached, all within one
-// market.perBuyerTimeoutMs (a node that does not answer in time is left out, never shown with its own key).
+// market.perBuyerTimeoutMs (a node that does not answer in time is left out, never shown with its own key). A node
+// that refuses sealed chats has none for a chat model.
 func (s *Server) offerJobKeys(ctx context.Context, os []offer) []*sealing.JobKey {
 	out := make([]*sealing.JobKey, len(os))
 	var wg sync.WaitGroup
@@ -122,7 +140,11 @@ func (s *Server) offerJobKeys(ctx context.Context, os []offer) []*sealing.JobKey
 	// how many jobKeyFor frames are written at once; waiting takes no slot.
 	ctx, cancel := context.WithTimeout(ctx, s.nodes.PerBuyerWait())
 	defer cancel()
+	refuse := sync.OnceValue(s.refuseSealedChat)
 	for i, o := range os {
+		if o.modelInfo.Task == protocol.TaskChat && refuse()[o.node] {
+			continue
+		}
 		if o.pseudo == "" {
 			out[i] = s.nodes.JobKey(o.node)
 			continue

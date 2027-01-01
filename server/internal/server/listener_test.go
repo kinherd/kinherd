@@ -163,6 +163,27 @@ func TestStreamOfNullToolCall(t *testing.T) {
 	}
 }
 
+// A handler that panics is an error in the audit log, also after its answer has begun with 200.
+func TestPanicIsRecordedAsError(t *testing.T) {
+	e := newEnv(t, nil)
+	for model, begun := range map[string]bool{"before": false, "after": true} {
+		w := httptest.NewRecorder()
+		e.srv.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			info(r).model = model
+			if begun {
+				_, _ = w.Write([]byte(comment))
+			}
+			panic("test")
+		})).ServeHTTP(w, httptest.NewRequest("POST", "/openai/v1/chat/completions", nil))
+		if want := map[bool]int{false: 500, true: 200}[begun]; w.Code != want {
+			t.Errorf("%s: answered %d, want %d", model, w.Code, want)
+		}
+		if st := e.auditStatus(model); st != 500 {
+			t.Errorf("%s: audit status %d, want 500", model, st)
+		}
+	}
+}
+
 // A stream that began with a keep-alive and is then cut names the node that had begun to answer in the audit log.
 func TestStreamCutAfterKeepAliveNamesTheNode(t *testing.T) {
 	set(t, &sseKeepAlive, 50*time.Millisecond)

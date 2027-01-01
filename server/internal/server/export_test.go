@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -227,7 +228,7 @@ func TestExportImportRoundTrip(t *testing.T) {
 
 	// Hub B, fresh: import.
 	hb := accountEnv(t, nil)
-	r := hb.do("POST", "/v1/admin/import", adminKey, []byte(body))
+	r := hb.do("POST", "/v1/admin/import?keepLimits=1", adminKey, []byte(body)) // a trusted file (a move): its limits
 	if r.status != 201 {
 		t.Fatalf("import: %d %s", r.status, r.body)
 	}
@@ -445,7 +446,8 @@ func TestImportRefusals(t *testing.T) {
 	f["account"].(map[string]any)["handle"] = "carol"
 	f["account"].(map[string]any)["limits"].(map[string]any)["maxKeys"] = 0
 	over, _ := json.Marshal(f)
-	if r := post(over, adminKey); r.status != 400 || !strings.Contains(string(r.body), "limit") {
+	if r := hb.do("POST", "/v1/admin/import?keepLimits=1", adminKey, over); r.status != 400 || !strings.Contains(string(r.body), "limit") ||
+		strings.Contains(string(r.body), "keepLimits") { // already in use: no hint to use it
 		t.Fatalf("over the key limit: %d %s", r.status, r.body)
 	}
 	// accounts off: nothing to import into
@@ -517,5 +519,108 @@ func TestExportHasNoSecrets(t *testing.T) {
 			}
 		}
 		walk("file", doc)
+	}
+}
+
+// An imported account gets this hub's limits for a new account; only keepLimits=1 keeps the file's. On a hosted hub a local-only key stays local-only, with a note.
+func TestImportUsesThisHubsLimits(t *testing.T) {
+	a := newHubA(t)
+	file := a.e.do("GET", ownerPath(a.aliceUser, "/export"), adminKey, nil).body
+	var f map[string]any
+	_ = json.Unmarshal(file, &f)
+	f["account"].(map[string]any)["limits"] = map[string]any{"maxKeys": 1000000000, "maxNodes": 1000000000, "ratePerMin": 0,
+		"dailyQuota": 0, "monthlyBytes": 0, "maxInFlight": 0}
+	f["keys"].([]any)[0].(map[string]any)["local"] = true
+	edited, _ := json.Marshal(f)
+	hb := accountEnv(t, nil)
+	r := hb.do("POST", "/v1/admin/import", adminKey, edited)
+	if r.status != 201 {
+		t.Fatalf("import: %d %s", r.status, r.body)
+	}
+	var imp struct {
+		Account store.User `json:"account"`
+		Notes   []string   `json:"notes"`
+	}
+	_ = json.Unmarshal(r.body, &imp)
+	d := hb.cfg.Accounts.Defaults
+	want := store.Limits{MaxKeys: d.MaxKeys, MaxNodes: d.MaxNodes, RatePerMin: d.RatePerMin, DailyQuota: d.DailyQuota}
+	if l, _ := hb.st.AccountLimits(imp.Account.Owner); l != want || l.RatePerMin == 0 {
+		t.Fatalf("limits on B %+v, want this hub's defaults %+v", l, want)
+	}
+	if strings.Contains(strings.Join(imp.Notes, " "), "home network") {
+		t.Fatalf("not hosted, but a local-key note: %v", imp.Notes)
+	}
+	// hosted: the key stays local-only (never widened), and the answer says it cannot be used here
+	fl, err := export.Decode(bytes.NewReader(bytes.Replace(edited, []byte(`"alice"`), []byte(`"carol"`), -1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lim := want
+	res, err := hb.st.ImportAccount(hb.cfg.KeyPepper, fl, store.ImportOptions{Limits: &lim, Hosted: true, Actor: "admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, _ := hb.st.OwnerKeys(res.User.Owner, false)
+	if len(keys) != 1 || !keys[0].Local || !strings.Contains(strings.Join(res.Notes, " "), "home network") {
+		t.Fatalf("hosted import: keys %+v notes %v", keys, res.Notes)
+	}
+}
+
+// An import creates at most MaxGroupsPerAccount groups and sends no more invitations than InviteToGroup would.
+func TestImportKeepsGroupAndInviteCaps(t *testing.T) {
+	a := newHubA(t)
+	file := a.e.do("GET", ownerPath(a.aliceUser, "/export"), adminKey, nil).body
+	var f map[string]any
+	_ = json.Unmarshal(file, &f)
+	var groups []any
+	for i := 0; i < 40; i++ {
+		groups = append(groups, map[string]any{"name": "g" + strconv.Itoa(i), "members": []any{map[string]any{"handle": "bob"}}})
+	}
+	f["groups"] = groups
+	crafted, _ := json.Marshal(f)
+	hb := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	hb.acctBrowser().register(newAuthenticator(), "bob", "")
+	r := hb.do("POST", "/v1/admin/import", adminKey, crafted)
+	if r.status != 201 {
+		t.Fatalf("import: %d %s", r.status, r.body)
+	}
+	var owned, invites int
+	_ = hb.st.DB().QueryRow(`SELECT COUNT(*) FROM groups_ g JOIN users u ON u.owner_id=g.owner_id WHERE u.handle='alice'`).Scan(&owned)
+	_ = hb.st.DB().QueryRow(`SELECT COUNT(*) FROM group_members m JOIN users u ON u.owner_id=m.owner_id WHERE u.handle='bob' AND m.status='invited'`).Scan(&invites)
+	if owned != store.MaxGroupsPerAccount || invites != store.MaxOpenInvitesFromOne {
+		t.Fatalf("alice owns %d groups (cap %d), bob has %d open invitations from her (cap %d)", owned, store.MaxGroupsPerAccount, invites, store.MaxOpenInvitesFromOne)
+	}
+	if !strings.Contains(string(r.body), "were not imported") || !strings.Contains(string(r.body), "were not sent") {
+		t.Fatalf("no notes on what was left out: %s", r.body)
+	}
+}
+
+// A refusal for more keys than this hub's limit says how to proceed; a member listed twice is one invitation.
+func TestImportKeyLimitHintAndDuplicateMembers(t *testing.T) {
+	a := newHubA(t)
+	file := a.e.do("GET", ownerPath(a.aliceUser, "/export"), adminKey, nil).body
+	tight := accountEnv(t, func(c *config.Config) { c.Accounts.Defaults.MaxKeys = 0 })
+	if r := tight.do("POST", "/v1/admin/import", adminKey, file); r.status != 400 || !strings.Contains(string(r.body), "keepLimits=1") {
+		t.Fatalf("over this hub's key limit: %d %s", r.status, r.body)
+	}
+	var f map[string]any
+	_ = json.Unmarshal(file, &f)
+	f["groups"] = []any{map[string]any{"name": "g", "members": []any{map[string]any{"handle": "bob"}, map[string]any{"handle": "bob"}}}}
+	dup, _ := json.Marshal(f)
+	hb := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	hb.acctBrowser().register(newAuthenticator(), "bob", "")
+	r := hb.do("POST", "/v1/admin/import", adminKey, dup)
+	if r.status != 201 || !strings.Contains(string(r.body), "1 group member(s) were invited") {
+		t.Fatalf("duplicate member: %d %s", r.status, r.body)
+	}
+	// over the per-inviter cap (2 open invitations): bob listed twice in the third group is one skipped invitation
+	twice := []any{map[string]any{"handle": "bob"}, map[string]any{"handle": "bob"}}
+	f["groups"] = []any{map[string]any{"name": "g1", "members": twice}, map[string]any{"name": "g2", "members": twice},
+		map[string]any{"name": "g3", "members": twice}}
+	f["account"].(map[string]any)["handle"] = "carol"
+	capped, _ := json.Marshal(f)
+	r = hb.do("POST", "/v1/admin/import", adminKey, capped)
+	if r.status != 201 || !strings.Contains(string(r.body), "1 group invitation(s) were not sent") {
+		t.Fatalf("duplicate skipped member: %d %s", r.status, r.body)
 	}
 }

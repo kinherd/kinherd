@@ -153,8 +153,15 @@ func (s *Server) adminImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := info(r).ip
+	// The account gets this hub's limits for a new account. keepLimits=1 keeps the file's, for a file the operator
+	// trusts (a move between the operator's own hubs).
+	var lim *store.Limits
+	if r.URL.Query().Get("keepLimits") != "1" {
+		d := s.cfg.Accounts.Defaults
+		lim = &store.Limits{MaxKeys: d.MaxKeys, MaxNodes: d.MaxNodes, RatePerMin: d.RatePerMin, DailyQuota: d.DailyQuota}
+	}
 	res, err := s.st.ImportAccount(s.cfg.KeyPepper, f, store.ImportOptions{MaxAccounts: s.st.MaxAccounts(s.cfg.Accounts.MaxAccounts),
-		EnrolTTL: enrolTTL, Actor: "admin", IP: s.storedIP(ip)})
+		Limits: lim, Hosted: s.cfg.Hosted, EnrolTTL: enrolTTL, Actor: "admin", IP: s.storedIP(ip)})
 	switch {
 	case errors.Is(err, store.ErrHandleTaken):
 		apierr.Write(w, apierr.Conflict, "the handle "+strconv.Quote(f.Account.Handle)+" is taken on this hub (by an account, an owner or a reserved name)")

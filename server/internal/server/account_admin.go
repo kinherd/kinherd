@@ -216,7 +216,7 @@ func writeAccountErr(w http.ResponseWriter, err error) {
 		apierr.Write(w, apierr.Conflict, err.Error())
 	default:
 		slog.Error("admin accounts", "err", err)
-		apierr.Write(w, apierr.Internal, "the account change failed")
+		apierr.Write(w, apierr.Internal, "the accounts could not be read or changed")
 	}
 }
 
@@ -324,7 +324,11 @@ func (s *Server) adminAccounts(w http.ResponseWriter, r *http.Request, path stri
 			return
 		}
 		reg, max := s.accountPolicy()
-		n, _ := s.st.AccountCount()
+		n, err := s.st.AccountCount()
+		if err != nil {
+			writeAccountErr(w, err)
+			return
+		}
 		writeJSON(w, 200, map[string]any{"registration": reg, "maxAccounts": max, "accounts": n})
 	case len(parts) == 1 && parts[0] == "invites":
 		switch r.Method {

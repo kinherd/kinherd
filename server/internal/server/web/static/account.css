@@ -29,6 +29,7 @@ code, pre { font: 14px/1.5 var(--mono); }
 code { background: var(--subtle); border: 1px solid var(--line); border-radius: 4px; padding: .05rem .35rem; overflow-wrap: anywhere; }
 h1 { font-size: 1.6rem; line-height: 1.25; margin: 0 0 .5rem; font-weight: 650; letter-spacing: -.01em; }
 h2 { font-size: 1.1rem; margin: 0 0 .25rem; font-weight: 650; }
+h3 { font-size: 1rem; margin: 1rem 0 .35rem; font-weight: 650; }
 p { margin: 0 0 .75rem; }
 .muted { color: var(--muted); }
 .small { font-size: .85rem; }

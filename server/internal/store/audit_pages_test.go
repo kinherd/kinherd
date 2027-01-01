@@ -83,3 +83,15 @@ func TestUsageTotalsAndPages(t *testing.T) {
 		t.Errorf("the pages show %d of 5550 rows", len(seen))
 	}
 }
+
+func TestUsagePageJoinsOwners(t *testing.T) {
+	s := open(t)
+	for _, owner := range []int64{0, 1} { // the dashboard and the admin API
+		s.Record(Entry{Time: time.Now(), Key: "admin", Endpoint: "/v1/models", Status: 200, MS: 10 + 10*owner, Owner: owner})
+	}
+	s.Flush()
+	rows, n, err := s.UsagePage(Day(time.Now()), 10, 0)
+	if err != nil || n != 1 || len(rows) != 1 || rows[0].Requests != 2 || rows[0].AvgMS != 15 {
+		t.Errorf("%d rows %+v %v", n, rows, err)
+	}
+}

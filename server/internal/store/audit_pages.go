@@ -71,14 +71,16 @@ func (s *Store) UsageTotals(day string) ([]UsageTotal, error) {
 	return out, rows.Err()
 }
 
-// UsagePage returns one page of the daily rows from day on, newest day first, and how many rows there are.
+// UsagePage returns one page of the usage per day, key and model from day on, newest day first, and how many rows
+// there are. A name two owners used on one day is one row, as in UsageTotals.
 func (s *Store) UsagePage(day string, limit, offset int) ([]Usage, int, error) {
 	var total int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM usage_daily WHERE day>=?`, day).Scan(&total); err != nil {
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM (SELECT 1 FROM usage_daily WHERE day>=? GROUP BY day,key_name,model)`, day).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.db.Query(`SELECT day,key_name,model,requests,errors,bytes_in,ms_total,tickets,direct,direct_errors,direct_bytes_in,direct_ms_total
-		FROM usage_daily WHERE day>=? ORDER BY day DESC, requests+direct DESC, key_name, model, owner_id LIMIT ? OFFSET ?`, day, limit, offset)
+	rows, err := s.db.Query(`SELECT day,key_name,model,SUM(requests),SUM(errors),SUM(bytes_in),SUM(ms_total),SUM(tickets),SUM(direct),SUM(direct_errors),
+		SUM(direct_bytes_in),SUM(direct_ms_total) FROM usage_daily WHERE day>=? GROUP BY day,key_name,model
+		ORDER BY day DESC, SUM(requests+direct) DESC, key_name, model LIMIT ? OFFSET ?`, day, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}

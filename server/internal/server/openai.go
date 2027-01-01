@@ -437,13 +437,12 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 	for k, v := range prov.Headers {
 		req.Header.Set(k, v)
 	}
+	rc := http.NewResponseController(w)
+	until := time.Now().Add(time.Duration(prov.TimeoutSec+10) * time.Second)
+	_ = rc.SetWriteDeadline(until) // the listener's writeSec must not cut an answer the provider has time for
 	resp, err := s.upstream[prov.Name].Do(req)
 	if err != nil {
-		code := apierr.PeerUnavailable
-		if ctx.Err() == context.DeadlineExceeded {
-			code = apierr.Timeout
-		}
-		apierr.WriteOpenAI(w, code, "provider "+prov.Name+" unreachable")
+		apierr.WriteOpenAI(w, providerFault(r.Context(), ctx), "provider "+prov.Name+" unreachable")
 		return
 	}
 	defer resp.Body.Close()
@@ -458,17 +457,18 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 		}
 	}
 	stream := strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")
-	rc := http.NewResponseController(w)
-	until := time.Now().Add(time.Duration(prov.TimeoutSec+10) * time.Second)
-	_ = rc.SetWriteDeadline(until)
 	if stream {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("X-Accel-Buffering", "no")
 	}
 	if !stream {
 		b, err := io.ReadAll(io.LimitReader(resp.Body, MaxProviderAnswer+1))
-		if err != nil || len(b) > MaxProviderAnswer {
-			apierr.WriteOpenAI(w, apierr.PeerUnavailable, "provider "+prov.Name+" answer unreadable or too large")
+		if err != nil {
+			apierr.WriteOpenAI(w, providerFault(r.Context(), ctx), "provider "+prov.Name+" did not send its whole answer")
+			return
+		}
+		if len(b) > MaxProviderAnswer {
+			apierr.WriteOpenAI(w, apierr.PeerUnavailable, "provider "+prov.Name+" answer too large")
 			return
 		}
 		if resp.StatusCode == 200 {
@@ -529,10 +529,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 		case r.Context().Err() != nil:
 			ri.failed = apierr.ClientClosed.Status
 		default: // without an error event the answer would look complete
-			c := apierr.PeerUnavailable
-			if ctx.Err() != nil {
-				c = apierr.Timeout
-			}
+			c := providerFault(r.Context(), ctx)
 			ri.failed = c.Status
 			if open { // end the event that was cut, so the error is an event of its own
 				_ = x.write([]byte("\n"))
@@ -541,6 +538,18 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 		}
 		return
 	}
+}
+
+// providerFault is why a provider's answer is missing or cut: the caller left, the provider's timeoutSec (call) passed,
+// or the provider failed.
+func providerFault(caller, call context.Context) apierr.Code {
+	switch {
+	case caller.Err() != nil:
+		return apierr.ClientClosed
+	case call.Err() != nil:
+		return apierr.Timeout
+	}
+	return apierr.PeerUnavailable
 }
 
 // MaxProviderAnswer bounds a non-streamed provider answer.

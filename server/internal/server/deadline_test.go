@@ -160,3 +160,33 @@ func TestListenerSlowNodeLink(t *testing.T) {
 		}
 	}
 }
+
+// A provider that takes longer than the listener's writeSec to begin its answer gives an answer, and one that never
+// does a 504.
+func TestListenerSlowProvider(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(b), "hang") {
+			<-r.Context().Done()
+			return
+		}
+		time.Sleep(1500 * time.Millisecond)
+		_, _ = io.WriteString(w, `{"object":"chat.completion","choices":[]}`)
+	}))
+	defer up.Close()
+	e := newEnv(t, func(c *config.Config) {
+		c.Timeouts.WriteSec = 1
+		c.OpenAI.Providers = []config.Provider{{Name: "up", BaseURL: up.URL, TimeoutSec: 3}}
+		c.OpenAI.Models = map[string]config.Alias{"gpt": {Provider: "up", Model: "gpt"}}
+	})
+	key := e.key("app", "client", nil, 0)
+	for _, h2 := range []bool{false, true} {
+		ts := e.listener(h2)
+		for content, want := range map[string]int{"slow": 200, "hang": 504} {
+			res, body, _, err := post(ts, "/openai/v1/chat/completions", key, `{"model":"gpt","messages":[{"role":"user","content":"`+content+`"}]}`)
+			if err != nil || res.StatusCode != want {
+				t.Errorf("h2 %v, %s: %v %q", h2, content, err, body)
+			}
+		}
+	}
+}

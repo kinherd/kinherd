@@ -111,6 +111,55 @@ func TestProviderStreamCut(t *testing.T) {
 	}
 }
 
+// A provider's answer in one piece that does not come, before its headers or in its body: 504 when it is too slow, 502
+// when the provider breaks off, and 499 in the audit log when the caller left.
+func TestProviderAnswerMissing(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(b), "body") {
+			_, _ = io.WriteString(w, `{"object":`)
+			_ = http.NewResponseController(w).Flush()
+		}
+		if strings.Contains(string(b), "cut") {
+			panic(http.ErrAbortHandler)
+		}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(up.Close)
+	for _, where := range []string{"headers", "body"} {
+		for _, c := range []struct {
+			what   string
+			leaves bool
+			status int
+		}{{"slow", false, 504}, {"cut", false, 502}, {"left", true, 499}} {
+			t.Run(where+" "+c.what, func(t *testing.T) {
+				e := newEnv(t, func(cf *config.Config) {
+					cf.OpenAI.Providers = []config.Provider{{Name: "up", BaseURL: up.URL, TimeoutSec: 1}}
+					cf.OpenAI.Models = map[string]config.Alias{"gpt": {Provider: "up", Model: "gpt"}}
+				})
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if c.leaves {
+					time.AfterFunc(300*time.Millisecond, cancel)
+				}
+				req, _ := http.NewRequestWithContext(ctx, "POST", e.ts.URL+"/openai/v1/chat/completions",
+					strings.NewReader(`{"model":"gpt","messages":[{"role":"user","content":"`+where+" "+c.what+`"}]}`))
+				req.Header.Set("Authorization", "Bearer "+e.key("app", "client", nil, 0))
+				res, err := http.DefaultClient.Do(req)
+				if err == nil {
+					res.Body.Close()
+				}
+				if !c.leaves && (err != nil || res.StatusCode != c.status) {
+					t.Errorf("the caller got %v %v, want %d", res, err, c.status)
+				}
+				if st := e.auditStatus("gpt"); st != c.status {
+					t.Errorf("audit status %d, want %d", st, c.status)
+				}
+			})
+		}
+	}
+}
+
 // A pause between two events that is longer than the limit of one write does not end the stream, over HTTP/2 either,
 // where the server resets a stream as soon as its write deadline passes.
 func TestStreamPauseLongerThanWriteLimit(t *testing.T) {

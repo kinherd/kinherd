@@ -16,7 +16,7 @@ import (
 // people who do not run it: the hub must never see a payload. Every route that carries a request body to a node
 // refuses plaintext with 412 sealing_required, the plaintext OpenAI- and Anthropic-compatible APIs are off (the hub
 // would have to read and translate the body), stored client addresses are truncated, the LAN listener, mDNS and
-// audit.jsonl are off, and the marketplace runs only with fixed prices (config.validHosted). The refusals sit at the
+// audit.jsonl are off, and the marketplace runs only with a price table (config.validHosted). The refusals sit at the
 // entry of each API and again at runOn, the one place every relayed body passes, so a route added later cannot relay
 // plaintext either.
 
@@ -56,7 +56,7 @@ func (s *Server) hostedFeatures() []hostedFeature {
 	a := s.cfg.Audit
 	market := "off"
 	if s.creditsMode() { // config.validHosted allows the market in hosted mode only with the price table
-		market = "sealed only, fixed prices (docs/CREDITS.md)"
+		market = "sealed only, prices per request (docs/CREDITS.md)"
 	}
 	return []hostedFeature{
 		{"Unsealed relay (native run API, /v1/embed)", "off: 412 sealing_required"},

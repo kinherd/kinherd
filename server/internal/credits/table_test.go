@@ -3,6 +3,7 @@
 package credits
 
 import (
+	"maps"
 	"testing"
 	"time"
 )
@@ -31,6 +32,11 @@ func TestParseTable(t *testing.T) {
 	}{{"stub-embed", SizeS, Unit}, {"stub-embed", SizeL, 16 * Unit}, {"clip-vit-b16", SizeM, 40 * Unit}, {"clip-vit-b16", SizeL, 100 * Unit}} {
 		if p, ok := tb.Price(c.model, c.class); !ok || p != c.want {
 			t.Errorf("%s %s: %s %v, want %s", c.model, c.class, p, ok, c.want)
+		}
+	}
+	for base, want := range map[Micro]Prices{4_500_000: {SizeS: 4_500_000, SizeM: 18 * Unit, SizeL: 72 * Unit}, 12 * Unit: {SizeS: 12 * Unit, SizeM: 48 * Unit, SizeL: 100 * Unit}} {
+		if got := tb.PricesAt(base); !maps.Equal(got, want) {
+			t.Errorf("at %s: %v, want %v", base, got, want)
 		}
 	}
 	if _, ok := tb.Price("other", SizeS); ok {

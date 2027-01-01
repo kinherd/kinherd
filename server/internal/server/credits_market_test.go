@@ -106,7 +106,7 @@ func TestCreditsRoutingTiers(t *testing.T) {
 	e.creditsOK()
 }
 
-// Sharing for credits needs a table price; listing prices are ignored in credits mode.
+// Sharing for credits needs a table price; the owner's price is kept, a price per second is not.
 func TestCreditsListingsNeedTablePrice(t *testing.T) {
 	e, _ := marketCreditsEnv(t, nil)
 	carol := e.owner("carol")
@@ -123,7 +123,7 @@ func TestCreditsListingsNeedTablePrice(t *testing.T) {
 	var out struct {
 		Listings []store.Listing `json:"listings"`
 	}
-	if r.status != 200 || json.Unmarshal(r.body, &out) != nil || len(out.Listings) != 1 || out.Listings[0].Price != 0 || out.Listings[0].PerSecond != 0 {
+	if r.status != 200 || json.Unmarshal(r.body, &out) != nil || len(out.Listings) != 1 || out.Listings[0].Price != 50*credits.Unit || out.Listings[0].PerSecond != 0 {
 		t.Fatalf("priced listing: %d %s", r.status, r.body)
 	}
 	// Private stays possible for any model.

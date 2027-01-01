@@ -246,7 +246,7 @@ func TestHostedCreditsMarket(t *testing.T) {
 	if r := e.do("POST", "/v1/route", bobKey, []byte(`{"model":"stub-embed"}`)); strings.Contains(string(r.body), `"type":"direct"`) {
 		t.Fatalf("priced direct ticket in hosted mode: %s", r.body)
 	}
-	if _, body := adminDashboard(t, e, "/admin"); !strings.Contains(body, "sealed only, fixed prices") {
+	if _, body := adminDashboard(t, e, "/admin"); !strings.Contains(body, "sealed only, prices per request") {
 		t.Fatal("the dashboard does not show the hosted market")
 	}
 }

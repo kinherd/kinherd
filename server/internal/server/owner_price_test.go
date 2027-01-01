@@ -3,12 +3,15 @@
 package server
 
 import (
+	"cmp"
 	"crypto/ecdh"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"net/url"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,6 +51,17 @@ func newPriceHub(t *testing.T, suggested string, mut func(*config.Config)) *pric
 	h.share(h.node, "stub-embed")
 	e.grant(h.bob, "100000")
 	return h
+}
+
+// key makes another key for bob; shared: it may use devices shared in a group.
+func (h *priceHub) key(name string, shared bool) string {
+	h.t.Helper()
+	_, secret, err := h.st.CreateKey(h.cfg.KeyPepper, store.NewKey{Name: name, Kind: store.KindClient, Owner: h.bob, Scopes: []string{"*"},
+		Reach: store.ReachMarket, Shared: shared})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return secret
 }
 
 // suggest pushes a table with another price.
@@ -98,14 +112,18 @@ func (h *priceHub) pay(app string, c credits.SizeClass, hdr ...string) string {
 	return fmt.Sprint(a["charged"])
 }
 
+// put changes the device's listing with its owner's key; fields is JSON.
+func (h *priceHub) put(fields string) resp {
+	h.t.Helper()
+	return h.do("PUT", "/v1/listings", h.lister, []byte(`{"node":"`+h.node+`","model":"stub-embed",`+fields+`}`))
+}
+
 // ask sets the device's price for a small request.
 func (h *priceHub) ask(price string) {
 	h.t.Helper()
-	p, err := credits.Parse(price)
-	if err != nil {
-		h.t.Fatal(err)
+	if r := h.put(`"price":` + price); r.status != 200 {
+		h.t.Fatalf("price %s: %d %s", price, r.status, r.body)
 	}
-	h.list(h.node, "stub-embed", p, store.VisibilityMarket)
 }
 
 // limit gives bob's key a limit, or takes it away ("").
@@ -251,7 +269,7 @@ func TestRaiseAfterTheList(t *testing.T) {
 // both pay the lower of two prices they were told.
 func TestToldPerKey(t *testing.T) {
 	h := newPriceHub(t, "10", nil)
-	other := h.ownerKey("bob-other", "client", h.bob)
+	other := h.key("bob-other", false)
 	h.ask("8")
 	h.want("list", h.tell(h.app, ""), "8 32 100")
 	h.ask("6")
@@ -333,6 +351,336 @@ func TestListForASize(t *testing.T) {
 	h.creditsOK()
 }
 
+// What an owner may ask: nothing, the suggested price, or a price within the bounds with at most two digits that count.
+func TestOwnerSetsThePrice(t *testing.T) {
+	h := newPriceHub(t, "1.25", nil)
+	h.limit("100")
+	h.want("nothing set", h.tell(h.app, ""), "1.25 5 20")
+	for price, list := range map[string]string{"12": "12 48 100", "4.5": "4.5 18 72", "100": "100 100 100", "1.25": "1.25 5 20", "1": "1 4 16", "0": "1.25 5 20"} {
+		h.ask(price)
+		h.want("at "+price, h.tell(h.app, ""), list)
+	}
+	h.ask("4.5")
+	for _, price := range []string{"0.5", "101", "7.31", "-1", "1.26"} {
+		r := h.put(`"price":` + price)
+		if r.status != 400 || !strings.Contains(string(r.body), "price: 1 to 100 credits for a small request of stub-embed, with at most two digits that count, such as 12 or 4.5 (suggested: 1.25)") {
+			t.Errorf("price %s: %d %s", price, r.status, r.body)
+		}
+	}
+	h.want("after the refusals", h.tell(h.app, ""), "4.5 18 72")
+	if r := h.put(`"pricePerSecond":3`); r.status != 200 || !strings.Contains(string(r.body), `"price":4.5,"pricePerSecond":0`) {
+		t.Errorf("a price per second: %d %s", r.status, r.body)
+	}
+
+	// The owner's view names the suggestion and the bounds. Without a latency source: it comes from the price list.
+	var own struct {
+		Listings []struct {
+			Price      credits.Micro
+			Suggestion struct {
+				Price, Low, High, PlatformMin, PlatformMax credits.Micro
+				LatencySource, Explanation                 string
+			}
+		}
+	}
+	r := h.do("GET", "/v1/listings", h.lister, nil)
+	if json.Unmarshal(r.body, &own) != nil || len(own.Listings) != 1 || fmt.Sprintf("%+v", own.Listings[0]) !=
+		"{Price:4.5 Suggestion:{Price:1.25 Low:1.25 High:1.25 PlatformMin:1 PlatformMax:100 LatencySource: Explanation:the price list of this hub}}" {
+		t.Errorf("own listings: %s", r.body)
+	}
+	// The public market has the prices owners ask.
+	h.sealedNode(h.owner("dan"), "dan.pc", fakenode.Options{})
+	h.share("dan.pc", "stub-embed")
+	if rows := h.srv.marketRows(); len(rows) != 1 || rows[0].Listings != 2 || rows[0].MinPrice != 1_250_000 || rows[0].MaxPrice != 4_500_000 || rows[0].MedianPrice != 2_875_000 {
+		t.Errorf("market: %+v", rows)
+	}
+}
+
+// Bounds the operator lowers later: the nearest allowed price counts, the owner's own stays, and the switch still works.
+func TestBoundsChangeLater(t *testing.T) {
+	h := newPriceHub(t, "10", nil)
+	h.limit("100")
+	h.ask("70")
+	h.srv.cfg.Market.MaxPrice = 50
+	h.want("above the new maximum", h.tell(h.app, ""), "50 100 100")
+	h.want("run", h.pay(h.app, "S"), "50")
+	for _, fields := range []string{`"enabled":false`, `"enabled":true`, `"visibility":"private"`, `"visibility":"market","price":70`} {
+		if r := h.put(fields); r.status != 200 || !strings.Contains(string(r.body), `"price":70,`) {
+			t.Errorf("%s: %d %s", fields, r.status, r.body)
+		}
+	}
+	if r := h.put(`"price":60`); r.status != 400 || !strings.Contains(string(r.body), "price: 1 to 50 credits") {
+		t.Errorf("60 of 50: %d %s", r.status, r.body)
+	}
+	h.want("switched on again", h.tell(h.app, ""), "50 100 100")
+	h.srv.cfg.Market.ModelLimits = map[string]config.PriceLimit{"stub-embed": {Min: 10, Max: 10}}
+	h.want("a fixed price", h.tell(h.app, ""), "10 40 100")
+	h.srv.cfg.Market.ModelLimits = map[string]config.PriceLimit{"stub-embed": {Min: 80, Max: 90}}
+	h.want("below the new minimum", h.tell(h.app, ""), "80 100 100")
+	h.srv.cfg.Market.ModelLimits = map[string]config.PriceLimit{"stub-embed": {Min: 200, Max: 500}}
+	h.want("bounds above the table's cap", h.tell(h.app, ""), "100 100 100")
+}
+
+// A model that leaves the price table is not for sale; when it comes back, its owner's price counts again.
+func TestModelLeavesTheTable(t *testing.T) {
+	h := newPriceHub(t, "10", nil)
+	h.ask("7")
+	h.want("list", h.tell(h.app, ""), "7 28 100")
+	h.pushTable(`{"version":"without","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"big":10}}`)
+	h.want("run", h.pay(h.app, "S"), "404 model_not_found")
+	h.want("list", h.tell(h.app, ""), "404 model_not_found")
+	if r := h.put(`"visibility":"market"`); r.status != 400 || !strings.Contains(string(r.body), "has no price in this hub's price table") {
+		t.Errorf("shared without a table price: %d %s", r.status, r.body)
+	}
+	if r := h.put(`"visibility":"private","price":101`); r.status != 400 || !strings.Contains(string(r.body), "such as 12 or 4.5\"") {
+		t.Errorf("a price without a suggestion: %d %s", r.status, r.body)
+	}
+	if rows := h.srv.marketRows(); len(rows) != 0 {
+		t.Errorf("market: %+v", rows)
+	}
+	h.suggest("10")
+	h.want("back", h.tell(h.app, ""), "7 28 100")
+	h.want("run", h.pay(h.app, "S"), "7")
+}
+
+// An owner raises the price while 50 runs of one key are on their way, and another program of that key lists the new one:
+// none of them holds or pays more than 10.
+func TestRaiseWhileRunsGo(t *testing.T) {
+	h := newPriceHub(t, "10", func(c *config.Config) { c.Nodes.MaxInFlight = 50 })
+	h.limit("50")
+	h.want("list", h.tell(h.app, ""), "10 40 100")
+	before := h.balance(h.bob)
+	var wg sync.WaitGroup
+	paid := make([]string, 50)
+	for i := range paid {
+		wg.Go(func() {
+			if i == 10 {
+				h.ask("12")
+				h.tell(h.app, "")
+			}
+			paid[i] = h.pay(h.app, "S")
+		})
+	}
+	wg.Wait()
+	for i, p := range paid {
+		if p != "10" {
+			t.Errorf("run %d: %s", i, p)
+		}
+	}
+	for _, hold := range h.l.holds {
+		if hold.Amount > 10*credits.Unit {
+			t.Errorf("held %s", hold.Amount)
+		}
+	}
+	if spent := before - h.balance(h.bob); spent != 500*credits.Unit {
+		t.Errorf("spent %s", spent)
+	}
+	h.want("the list now", h.tell(h.app, ""), "12 48 100")
+	h.creditsOK()
+}
+
+// A market that changes all the time, through the API and the ledger: prices, tables, fees, limits, free spells. No run
+// costs more than the hub told its key in the last 15 minutes, than the device asks, or than the key's limit; it is
+// refused for what it was told only when that is so; and every credit paid is earned or a fee.
+func TestMarketRandom(t *testing.T) {
+	type told struct {
+		at     time.Time // before the list
+		prices string    // of tell
+	}
+	said := map[string]int{}
+	for seed := range uint64(3) {
+		rnd := rand.New(rand.NewPCG(seed, 2))
+		h, share := newGroupHub(t)
+		one := func(of ...string) string { return of[rnd.IntN(len(of))] }
+		micro := func(s string) credits.Micro {
+			m, err := credits.Parse(s)
+			if err != nil {
+				t.Fatalf("%q: %v", s, err)
+			}
+			return m
+		}
+		at := func(prices string, c credits.SizeClass) credits.Micro { // what a list says a request of size c costs
+			if prices == "free" {
+				return 0
+			}
+			if len(strings.Fields(prices)) != 3 {
+				t.Fatalf("not prices: %s", prices)
+			}
+			return micro(strings.Fields(prices)[map[credits.SizeClass]int{"S": 0, "M": 1, "L": 2}[c]])
+		}
+		// A key the hub never told anything shows what the device asks now.
+		seen := h.key("looks", false)
+		second := h.key("bob-second", false) // not for shared devices: for it nothing is ever free
+		hist := map[string][]told{}
+		limit, free, suggested, shift := "", false, credits.Micro(10*credits.Unit), time.Duration(0)
+		clock := func() time.Time { return time.Now().Add(shift) }
+		start := h.balance(h.bob)
+		var spent credits.Micro
+		for range 250 {
+			key := one(h.app, h.app, second)
+			c := credits.SizeClass(one("S", "S", "M", "L"))
+			hdr, most := []string{}, micro(cmp.Or(limit, "-1"))
+			if key == second {
+				most = -1
+			}
+			if v := one("", "", "3", "40", "100"); v != "" {
+				hdr = []string{"X-Max-Price", v}
+				if most < 0 || micro(v) < most {
+					most = micro(v)
+				}
+			}
+			if most < 0 {
+				most = min(suggested*map[credits.SizeClass]credits.Micro{"S": 1, "M": 4, "L": 16}[c], 100*credits.Unit)
+			}
+			switch n := rnd.IntN(20); {
+			case n < 2:
+				h.ask(one("0", "1", "2.5", "7", "12", "40", "100"))
+			case n < 3:
+				v := one("3", "10", "20.5")
+				suggested = micro(v)
+				h.suggest(v)
+			case n < 4:
+				free = !free
+				share(map[bool]string{true: "stub-embed,another", false: "another"}[free])
+			case n < 5:
+				limit = one("", "5", "50")
+				h.limit(limit)
+			case n < 6:
+				if r := h.do("PUT", "/v1/admin/market", adminKey, []byte(`{"feePercent":`+one("0", "15", "33.33", "100")+`}`)); r.status != 200 {
+					t.Fatal(string(r.body))
+				}
+			case n < 9:
+				d := time.Duration(1+rnd.IntN(8)) * time.Minute
+				h.later(d)
+				shift += d
+			case n < 14:
+				before := clock()
+				got := h.tell(key, fmt.Sprint("&bytes=", bodyOf[c]), hdr...)
+				prices := len(strings.Fields(got)) == 3
+				if prices || got == "free" {
+					hist[key] = append(hist[key], told{before, got})
+				}
+				said["list "+map[bool]string{true: "prices", false: got}[prices]]++
+			default:
+				asks := at(h.tell(seen, "&bytes=0", "X-Max-Price", "1000"), c)
+				got := h.pay(key, c, hdr...)
+				now := clock()
+				isFree := free && key == h.app
+				var last told
+				wasFree, low := false, credits.Max
+				for _, x := range hist[key] {
+					if x.prices != "free" {
+						last = x
+					}
+					if now.Sub(x.at) < shownFor { // it still counted when the hub decided
+						wasFree = wasFree || x.prices == "free"
+						low = min(low, at(x.prices, c))
+					}
+				}
+				if strings.Contains(got, " ") {
+					said["run "+got]++
+				}
+				switch {
+				case isFree:
+					if got != "0" {
+						t.Fatalf("seed %d: a free run: %s", seed, got)
+					}
+				case got == "409 job_key_unknown":
+					if !wasFree && last.prices != "" && (now.Sub(last.at) < shownFor || asks <= at(last.prices, c)) {
+						t.Fatalf("seed %d: refused at %s, told %v", seed, asks, last)
+					}
+				case got == "402 max_price_exceeded":
+					if min(asks, low) <= most { // the hub may know a lower price, never a higher one
+						t.Fatalf("seed %d: refused at %s (told %s), the limit is %s", seed, asks, low, most)
+					}
+				default:
+					p := micro(got)
+					if wasFree || p > low || p > asks || p > most || p <= 0 {
+						t.Fatalf("seed %d: %s paid %s; asked %s, told %s (free %v), limit %s", seed, c, p, asks, low, wasFree, most)
+					}
+					spent += p
+					said["run paid"]++
+				}
+				if b := h.balance(h.bob); start-b != spent {
+					t.Fatalf("seed %d: balance %s, want %s less than %s", seed, b, spent, start)
+				}
+			}
+		}
+		h.creditsOK()
+		var sum credits.Micro
+		for _, k := range h.entriesOfRuns() {
+			sum += k.Amount
+		}
+		if sum != 0 {
+			t.Errorf("seed %d: spend, earn and fee add up to %s", seed, sum)
+		}
+	}
+	t.Log(said)
+	for _, k := range []string{"run paid", "run 409 job_key_unknown", "run 402 max_price_exceeded", "list prices", "list free", "list nothing", "list 402 max_price_exceeded"} {
+		if said[k] < 5 {
+			t.Errorf("%q happened %d times: the histories do not test it", k, said[k])
+		}
+	}
+}
+
+// entriesOfRuns are the spend, earn and fee entries of the hub.
+func (h *priceHub) entriesOfRuns() (out []store.CreditEntry) {
+	h.t.Helper()
+	for after := int64(0); ; {
+		es, err := h.srv.led().CreditEntriesAfter(after, 1000, store.AllOwners)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		for _, e := range es {
+			if after = e.ID; strings.HasPrefix(e.Ref, "settle:") {
+				out = append(out, e)
+			}
+		}
+		if len(es) < 1000 {
+			return out
+		}
+	}
+}
+
+// Without credits nothing changed: the answers of the key list, a sealed run and a route, byte for byte but for what is
+// new each time, with the older mode on and off.
+func TestAnswersWithoutCredits(t *testing.T) {
+	vary := regexp.MustCompile(`"(fingerprint|kid|pub|sig|short|sealed)":"[^"]*"|"(iat|exp)":\d+|http://127\.0\.0\.1:\d+`)
+	const key = `{"fingerprint":"","jobKey":{"v":1,"kid":"","pub":"","iat":0,"exp":0,"device":{"alg":"ed25519","pub":""},"sig":""},"node":"bob.mac","short":""}`
+	const price = `"price":{"credits":0,"listing":null,"own":true}`
+	for _, market := range []bool{false, true} {
+		e := newEnv(t, func(c *config.Config) { c.Market.Enabled = market })
+		bob := e.owner("bob")
+		job, _ := e.sealedNode(bob, "bob.mac", fakenode.Options{})
+		app := e.reachKey("bob-app", "client", bob, "")
+		same := func(what string, r resp, want string) {
+			t.Helper()
+			got := vary.ReplaceAllStringFunc(string(r.body), func(s string) string {
+				name, _, _ := strings.Cut(s, ":")
+				switch name {
+				case `"iat"`, `"exp"`:
+					return name + ":0"
+				case "http":
+					return "http://hub"
+				}
+				return name + `:""`
+			})
+			if got = strings.TrimSpace(got); r.status != 200 || got != want {
+				t.Errorf("market %v, %s: %d\n%s\nwant\n%s", market, what, r.status, got, want)
+			}
+		}
+		for _, q := range []string{"", "&bytes=2000000"} {
+			same("keys"+q, e.do("GET", "/v1/sealing/keys?model=stub-embed"+q, app, nil), `{"keys":[`+key+`],"model":"stub-embed"}`)
+		}
+		r, _ := e.sealedRunOnly(app, "stub-embed", "bob.mac", job, 100)
+		same("run", r, `{"sealed":"","servedBy":"bob.mac","via":"test-hub","path":"hub-lan",`+price+`,"charged":0}`)
+		same("route", e.do("POST", "/v1/route", app, []byte(`{"model":"stub-embed"}`)), `{"candidates":[{"path":"hub-lan",`+price+
+			`,"type":"relay","url":"http://hub/v1/models/stub-embed/run"}],"directUnavailable":"no_node_near","model":{"id":"stub-embed","version":"1"}}`)
+		if len(e.srv.mcache.shown) != 0 {
+			t.Error("prices are remembered without credits")
+		}
+	}
+}
+
 // groupHub is a priceHub whose device also belongs to a trusted group with the buyer.
 func newGroupHub(t *testing.T) (h *priceHub, shareModels func(string)) {
 	t.Helper()
@@ -341,7 +689,8 @@ func newGroupHub(t *testing.T) (h *priceHub, shareModels func(string)) {
 		c.Groups.Enabled = true
 		c.Market.Enabled, c.Market.PriceTable = true, true
 		c.Market.MinPrice, c.Market.MaxPrice = 1, 100
-		c.DefaultRatePerMinute, c.Sealing.RatePerSec, c.Sealing.NodeRatePerSec = 1_000_000, 0, 0
+		c.Accounts.Defaults.RatePerMin, c.Accounts.Defaults.DailyQuota = 1_000_000, 0
+		c.Sealing.RatePerSec, c.Sealing.NodeRatePerSec = 0, 0
 	})
 	h = &priceHub{env: e, l: installMarketLedger(e), node: "carol.pi"}
 	h.suggest("10")
@@ -361,11 +710,7 @@ func newGroupHub(t *testing.T) (h *priceHub, shareModels func(string)) {
 	h.job = job
 	h.share(h.node, "stub-embed")
 	h.lister = e.ownerKey("carol-app", "client", owner["carol"], ScopeListingsWrite)
-	_, h.app, err = e.st.CreateKey(e.cfg.KeyPepper, store.NewKey{Name: "bob-app", Kind: store.KindClient, Owner: h.bob, Scopes: []string{"*"},
-		Reach: store.ReachMarket, Shared: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	h.app = h.key("bob-app", true)
 	e.grant(h.bob, "1000000")
 	token := carol.csrf("/account/groups")
 	carol.form("/account/groups/create", token, url.Values{"name": {"Family"}})
@@ -388,7 +733,7 @@ func newGroupHub(t *testing.T) (h *priceHub, shareModels func(string)) {
 // free never pays for it on that word: it is not for sale to that key for 15 minutes.
 func TestToldFreeIsNotCharged(t *testing.T) {
 	h, share := newGroupHub(t)
-	other := h.ownerKey("bob-other", "client", h.bob)
+	other := h.key("bob-other", false)
 	share("stub-embed,another")
 	h.want("shared", h.tell(h.app, ""), "free")
 	h.want("shared", h.pay(h.app, "S"), "0")

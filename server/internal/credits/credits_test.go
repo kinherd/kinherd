@@ -25,6 +25,12 @@ func TestParseAndFormat(t *testing.T) {
 			t.Fatalf("%d.String() = %q, want %q", int64(m), got, want)
 		}
 	}
+	for s, want := range map[string]bool{"0": true, "12": true, "4.5": true, "0.03": true, "100": true, "99000000": true, "0.000001": true, "-12": true,
+		"7.31": false, "101": false, "100.5": false, "-7.31": false, "0.000101": false} {
+		if m, _ := Parse(s); m.TwoDigits() != want {
+			t.Errorf("%s has at most two digits that count: %v", s, !want)
+		}
+	}
 	if FromFloat(0.0001) != 100 || FromFloat(1) != Unit {
 		t.Fatal("FromFloat")
 	}

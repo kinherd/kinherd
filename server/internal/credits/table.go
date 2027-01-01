@@ -12,9 +12,9 @@ import (
 	"kinherd.dev/hub/server/internal/jsonobj"
 )
 
-// Price tables (docs/CREDITS.md, "Prices"): a hub in price-table mode (market.priceTable) does not let sellers set
-// their own price. The operator pushes one table of per-request prices per model and size class, and every hold
-// placed after the table's effectiveAt uses it.
+// Price tables (docs/CREDITS.md, "Size classes and prices"): the operator of a hub in price-table mode
+// (market.priceTable) pushes one table of suggested per-request prices per model and size class. It counts from its
+// effectiveAt, for every device whose owner set no price, and its multipliers and cap count for the others too.
 
 // SizeClass is the size class of a request, taken from the size of its body (for a sealed request, the envelope):
 // the only thing the hub can see about a sealed request's work without reading it.
@@ -55,10 +55,10 @@ type PriceTable struct {
 	Multipliers map[SizeClass]int64 // S, M and L; S is normally 1
 	Max         Micro               // a price after the multiplier never exceeds this
 	Welcome     Micro               // the welcome grant of a new account (0 = none)
-	Models      map[string]Micro    // model id → base (size S) price per request
+	Models      map[string]Micro    // model id → suggested price of a small (size S) request
 }
 
-// Price is what one request of size class c on model costs, and false when the table has no price for the model
+// Price is the suggested price of one request of size class c on model, and false when the table has no price for the model
 // (a priced listing of that model is then not offered).
 func (t PriceTable) Price(model string, c SizeClass) (Micro, bool) {
 	base := t.Models[model]
@@ -200,10 +200,10 @@ func (t PriceTable) JSON() TableJSON {
 	return out
 }
 
-// Prices are a model's price per size class, as the owner API and the account pages show them.
+// Prices are a price per size class, as the owner API and the account pages show them.
 type Prices map[SizeClass]Micro
 
-// PricesOf lists every model's prices per size class.
+// PricesOf lists every model's suggested prices per size class.
 func (t PriceTable) PricesOf() map[string]Prices {
 	out := map[string]Prices{}
 	for id, base := range t.Models {

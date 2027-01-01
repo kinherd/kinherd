@@ -62,6 +62,14 @@ func Parse(s string) (Micro, error) {
 	return m, nil
 }
 
+// TwoDigits reports whether m has at most two digits that count: 12, 4.5, 0.03 and 100 do, 7.31 does not.
+func (m Micro) TwoDigits() bool {
+	for m != 0 && m%10 == 0 {
+		m /= 10
+	}
+	return -100 < m && m < 100
+}
+
 // FromFloat converts a configured float (e.g. 0.0001) to micro-credits, rounding to the nearest micro-credit.
 func FromFloat(f float64) Micro { return Micro(math.Round(f * float64(Unit))) }
 

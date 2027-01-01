@@ -330,7 +330,7 @@ func orderOffers(pref string, os []offer) []offer {
 func (s *Server) routeMarket(ctx context.Context, ri *reqInfo, id, ct string, body []byte) (routed, *apierr.Failure) {
 	b := s.buyerOf(ri)
 	cands := s.nodes.Candidates(id)
-	// Only the node a sealed request is addressed to can open it. (Where owners set prices, the hold covers every offer.)
+	// Only the node a sealed request is addressed to can open it. (Without a price table, the hold covers every offer.)
 	sealed := ri.sealedTo != "" && (s.creditsMode() || !s.marketEnabled())
 	if sealed {
 		cands = onlyNode(cands, ri.sealedTo)

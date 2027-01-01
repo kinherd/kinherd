@@ -261,8 +261,15 @@ type listingRow struct {
 	Suggestion market.Suggestion `json:"suggestion"`
 }
 
-// suggestion prices model on a node from what the hub knows.
+// suggestion prices model on a node from what the hub knows. In credits mode it is the table's price, and LatencySource
+// stays empty: that is how a client knows that a price it sends counts on this hub.
 func (s *Server) suggestion(node, model, backend string, live float64, dev protocol.Device, market_ []store.Listing) market.Suggestion {
+	if s.creditsMode() {
+		t, _ := s.priceTable(time.Now())
+		p := t.Models[model]
+		lo, hi := s.priceBounds(t, model)
+		return market.Suggestion{Price: p, Low: p, High: p, Min: lo, Max: hi, Explanation: "the price list of this hub"}
+	}
 	lat, src := s.latencyOf(model, live, dev)
 	var others []credits.Micro
 	for _, l := range market_ {
@@ -371,6 +378,7 @@ func (s *Server) applyListing(p *auth.Principal, in listingInput) (store.Listing
 			}
 		}
 	}
+	was := cur.Price
 	if in.Price != nil {
 		cur.Price = *in.Price
 	}
@@ -386,12 +394,22 @@ func (s *Server) applyListing(p *auth.Principal, in listingInput) (store.Listing
 	if cur.Visibility != store.VisibilityPrivate && cur.Visibility != store.VisibilityMarket {
 		return bad(apierr.BadRequest, `visibility: "private" or "market"`)
 	}
-	if s.creditsMode() { // prices come from the table (docs/CREDITS.md): an owner only turns a device × model on or off
-		cur.Price, cur.PerSecond = 0, 0
-		if cur.Visibility == store.VisibilityMarket {
-			t, ok := s.priceTable(time.Now())
-			if _, priced := t.Price(in.Model, credits.SizeS); !ok || !priced {
-				return bad(apierr.BadRequest, fmt.Sprintf("%s has no price in this hub's price table; it can only be shared for credits once it has one", in.Model))
+	if s.creditsMode() { // the price of a small request (docs/CREDITS.md, "Who sets the price"); 0: the table's
+		cur.PerSecond = 0
+		t, _ := s.priceTable(time.Now())
+		suggested, priced := t.Price(in.Model, credits.SizeS)
+		if cur.Visibility == store.VisibilityMarket && !priced {
+			return bad(apierr.BadRequest, fmt.Sprintf("%s has no price in this hub's price table; it can only be shared for credits once it has one", in.Model))
+		}
+		// A price that stays as it is always passes: the bounds may have changed since, and its owner must still be able to
+		// switch the device off.
+		if p := cur.Price; p != was && p != 0 && p != suggested {
+			if lo, hi := s.priceBounds(t, in.Model); p < lo || p > hi || !p.TwoDigits() {
+				msg := fmt.Sprintf("price: %s to %s credits for a small request of %s, with at most two digits that count, such as 12 or 4.5", lo, hi, in.Model)
+				if priced {
+					msg += fmt.Sprintf(" (suggested: %s)", suggested)
+				}
+				return bad(apierr.BadRequest, msg)
 			}
 		}
 		cur.Owner = owner
@@ -569,8 +587,27 @@ func (s *Server) marketStatus() map[string]any {
 
 // --- public ---
 
+// marketRow is what the market offers of one model; prices are for a small request in credits mode.
+type marketRow struct {
+	Model       string         `json:"model"`
+	Version     string         `json:"version"`
+	Task        string         `json:"task"`
+	Listings    int            `json:"listings"`
+	MinPrice    credits.Micro  `json:"minPrice"`
+	MedianPrice credits.Micro  `json:"medianPrice"`
+	MaxPrice    credits.Micro  `json:"maxPrice"`
+	DeviceClass map[string]int `json:"deviceClasses"`
+	P50MSMin    *float64       `json:"p50msMin"`
+	P50MSMax    *float64       `json:"p50msMax"`
+}
+
 // publicMarket is GET /public/v1/market: what the market offers, without node names, owners or addresses.
 func (s *Server) publicMarket() any {
+	return map[string]any{"models": s.marketRows(), "feePercent": float64(s.feeBps()) / 100, "currency": "credits"}
+}
+
+// marketRows are the models other accounts' devices serve on the market now, by name.
+func (s *Server) marketRows() []marketRow {
 	ls, _ := s.st.MarketListings()
 	type agg struct {
 		prices  []credits.Micro
@@ -584,21 +621,20 @@ func (s *Server) publicMarket() any {
 	for _, n := range s.nodes.Snapshot() {
 		snap[n.Name] = n
 	}
-	table, credited := credits.PriceTable{}, s.creditsMode()
+	credited, table := s.creditsMode(), credits.PriceTable{}
 	if credited {
-		table, credited = s.priceTable(time.Now())
+		table, _ = s.priceTable(time.Now())
 	}
 	for _, l := range ls {
 		n, ok := snap[l.Node]
 		if !ok || !n.Online || n.Pending || n.Protections == nil || !n.Protections.Serving || s.ownerOfKey(n.KeyID) != l.Owner {
 			continue
 		}
-		if s.creditsMode() { // prices come from the table (size S); a model without one is not offered
-			p, ok := table.Price(l.Model, credits.SizeS)
-			if !credited || !ok {
+		if credited {
+			if _, ok := table.Price(l.Model, credits.SizeS); !ok { // a model without a table price is not offered
 				continue
 			}
-			l.Price = p
+			l.Price = s.pricesOf(table, l)[credits.SizeS]
 		}
 		var mo *protocol.Model
 		for i := range n.Models {
@@ -620,22 +656,10 @@ func (s *Server) publicMarket() any {
 			a.lat = append(a.lat, lat)
 		}
 	}
-	type row struct {
-		Model       string         `json:"model"`
-		Version     string         `json:"version"`
-		Task        string         `json:"task"`
-		Listings    int            `json:"listings"`
-		MinPrice    credits.Micro  `json:"minPrice"`
-		MedianPrice credits.Micro  `json:"medianPrice"`
-		MaxPrice    credits.Micro  `json:"maxPrice"`
-		DeviceClass map[string]int `json:"deviceClasses"`
-		P50MSMin    *float64       `json:"p50msMin"`
-		P50MSMax    *float64       `json:"p50msMax"`
-	}
-	out := []row{}
+	out := []marketRow{}
 	for id, a := range byModel {
 		sort.Slice(a.prices, func(i, j int) bool { return a.prices[i] < a.prices[j] })
-		r := row{Model: id, Version: a.version, Task: a.task, Listings: len(a.prices), MinPrice: a.prices[0], MaxPrice: a.prices[len(a.prices)-1],
+		r := marketRow{Model: id, Version: a.version, Task: a.task, Listings: len(a.prices), MinPrice: a.prices[0], MaxPrice: a.prices[len(a.prices)-1],
 			MedianPrice: a.prices[len(a.prices)/2], DeviceClass: a.classes}
 		if len(a.prices)%2 == 0 {
 			r.MedianPrice = (a.prices[len(a.prices)/2-1] + a.prices[len(a.prices)/2]) / 2
@@ -648,5 +672,5 @@ func (s *Server) publicMarket() any {
 		out = append(out, r)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Model < out[j].Model })
-	return map[string]any{"models": out, "feePercent": float64(s.feeBps()) / 100, "currency": "credits"}
+	return out
 }

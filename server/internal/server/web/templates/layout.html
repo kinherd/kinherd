@@ -57,3 +57,13 @@
 {{define "confirm"}}<details class="confirm"><summary>{{.Label}}</summary>
   <form method="post" action="{{.Action}}"><input type="hidden" name="csrf" value="{{.CSRF}}">{{range $k, $v := .Fields}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
     <p class="small">{{.Ask}}</p><button type="submit" class="danger small">{{.Yes}}</button></form></details>{{end}}
+{{define "auditrows"}}
+<div class="scroll"><table>
+  <thead><tr><th>Time</th><th>Key</th><th>IP</th><th>Request</th><th>Model</th><th>Node</th><th>Path</th><th>Status</th><th>ms</th><th>In</th><th>Out</th></tr></thead>
+  <tbody>{{range .}}
+    <tr><td class="nowrap">{{date .Time}}</td><td>{{.Key}}</td><td>{{.IP}}</td><td><code>{{.Method}} {{.Endpoint}}</code></td><td>{{.Model}}</td>
+    <td>{{.Node}}</td><td class="nowrap">{{if .Path}}{{if .Local}}<span class="badge works">Local ✓</span>{{else if eq .Path "cloud-provider"}}<span class="badge tweaks">Cloud provider</span>{{else}}<span class="badge tweaks">Via cloud</span>{{end}}<br><span class="muted small">{{.Path}}</span>{{end}}</td><td><span class="code {{if ge .Status 500}}fails{{else if ge .Status 400}}tweaks{{else}}works{{end}}">{{.Status}}</span></td>
+    <td class="num">{{.MS}}</td><td class="num">{{bytes .BytesIn}}</td><td class="num">{{bytes .BytesOut}}</td></tr>
+  {{else}}<tr><td colspan="11" class="muted">Nothing yet.</td></tr>{{end}}</tbody>
+</table></div>
+{{end}}

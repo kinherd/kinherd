@@ -200,17 +200,19 @@ func (a *accounts) homeWith(w http.ResponseWriter, r *http.Request, sess store.A
 	}
 	base := a.s.hubBase(r)
 	data["BaseURL"] = base
-	if a.s.cfg.Hosted {
-		// Hosted mode refuses plaintext model calls (hosted.go), so the first request lists the models the key may
-		// use; running one needs a client that seals the job to the device.
-		data["TryCurl"] = "curl -H 'Authorization: Bearer YOUR_KEY' " + base + "/v1/models"
-		data["SealedOnly"] = true
-	} else {
-		data["TryCurl"] = "curl " + base + "/openai/v1/chat/completions \\\n  -H 'Authorization: Bearer YOUR_KEY' \\\n  -H 'Content-Type: application/json' \\\n" +
-			"  -d '{\"model\":\"YOUR_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}'"
-	}
+	data["TryCurl"], data["SealedOnly"] = tryCurl(base, a.s.cfg.Hosted), a.s.cfg.Hosted
 	a.render(w, r, "home", data, status)
 	return true
+}
+
+// tryCurl is the first request of both checklists. Hosted mode refuses plaintext model calls (hosted.go), so there it
+// lists the models the key may use; running one needs a client that seals the job to the device.
+func tryCurl(base string, hosted bool) string {
+	if hosted {
+		return "curl -H 'Authorization: Bearer YOUR_KEY' " + base + "/v1/models"
+	}
+	return "curl " + base + "/openai/v1/chat/completions \\\n  -H 'Authorization: Bearer YOUR_KEY' \\\n  -H 'Content-Type: application/json' \\\n" +
+		"  -d '{\"model\":\"YOUR_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}'"
 }
 
 // overview fills the home page with the owner's nodes, client keys, usage over the last 7 days and limits.

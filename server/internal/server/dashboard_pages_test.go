@@ -3,6 +3,7 @@
 package server
 
 import (
+	"html"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -10,8 +11,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"kinherd.dev/hub/server/internal/config"
+	"kinherd.dev/hub/server/internal/fakenode"
+	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
 )
 
@@ -118,5 +122,132 @@ func TestPagesAskBeforeRemoving(t *testing.T) {
 	}
 	if asked < 10 {
 		t.Errorf("only %d confirmations", asked)
+	}
+}
+
+// Looking at the dashboard does not change the numbers on it.
+func TestDashboardOverviewDoesNotCountItself(t *testing.T) {
+	e := newEnv(t, nil)
+	e.node("tv", fakenode.Options{})
+	key := e.key("app", "client", nil, 0)
+	b := login(t, e)
+	num := func() string {
+		e.st.Flush()
+		_, page, _ := b.get("/admin")
+		m := regexp.MustCompile(`<span class="n">(\d+)</span><span>requests / 24 h`).FindStringSubmatch(page)
+		if m == nil {
+			t.Fatalf("no number: %s", page)
+		}
+		return m[1]
+	}
+	before := num()
+	for range 5 {
+		num()
+	}
+	if got := num(); got != before {
+		t.Errorf("page views counted: %s, then %s", before, got)
+	}
+	if r := e.do("POST", "/v1/models/stub-embed/run", key, jpegBytes(t)); r.status != 200 {
+		t.Fatal(r.status)
+	}
+	n, _ := strconv.Atoi(before)
+	if got := num(); got != strconv.Itoa(n+1) {
+		t.Errorf("one request: %s, then %s", before, got)
+	}
+}
+
+// The checklist follows what is stored: steps get ticked off, and it does not come back when the devices sleep.
+func TestDashboardGetStarted(t *testing.T) {
+	e := newEnv(t, nil)
+	b := login(t, e)
+	page := func() string { e.st.Flush(); _, p, _ := b.get("/admin"); return p }
+	p := page()
+	if !strings.Contains(p, "Get started") || strings.Contains(p, `class="error"`) || !strings.Contains(p, "kinherd-node up") || strings.Contains(p, "offline.") ||
+		strings.Index(p, "Add a device.") > strings.Index(p, "publisher key") || !strings.Contains(p, "/openai/v1/chat/completions") {
+		t.Fatalf("new hub: %s", p)
+	}
+	e.node("tv", fakenode.Options{})
+	if p = page(); strings.Count(p, `<span class="badge works">done</span>`) != 2 {
+		t.Errorf("device and model are not ticked off: %s", p)
+	}
+	key := e.key("app", "client", nil, 0)
+	if r := e.do("POST", "/v1/models/stub-embed/run", key, jpegBytes(t)); r.status != 200 {
+		t.Fatal(r.status)
+	}
+	if p = page(); strings.Contains(p, "Get started") {
+		t.Error("still shown after the first answer")
+	}
+}
+
+// Paired devices that are not connected are offline, not missing.
+func TestDashboardDevicesOffline(t *testing.T) {
+	e := newEnv(t, nil)
+	e.key("tv", "node", nil, 0)
+	_, p, _ := login(t, e).get("/admin")
+	if !strings.Contains(p, "<strong>Your devices are offline.</strong> 1 paired") || !strings.Contains(p, "<small>/1</small>") || strings.Contains(p, "No device yet") {
+		t.Errorf("a sleeping device looks like none: %s", p)
+	}
+}
+
+func TestDashboardGetStartedHosted(t *testing.T) {
+	if _, p := adminDashboard(t, hostedEnv(t), "/admin"); strings.Contains(p, "/openai/v1/chat") || !strings.Contains(p, "/v1/models</code>") {
+		t.Errorf("hosted: shows a request this hub refuses: %s", p)
+	}
+}
+
+// A key with 450 requests shows 450, also behind thousands of busier rows, and every row is on some page.
+func TestDashboardUsageTotals(t *testing.T) {
+	e := newEnv(t, nil)
+	today := store.Day(time.Now())
+	ins := func(key, n, rows string) {
+		if _, err := e.st.DB().Exec(`WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<` + rows + `)
+			INSERT INTO usage_daily(day,key_name,model,requests,errors,bytes_in,ms_total) SELECT '` + today + `','` + key + `','m'||i,` + n + `,0,0,0 FROM c`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ins("busy", "10", "5000")
+	ins("quiet", "9", "50")
+	b := login(t, e)
+	_, p, _ := b.get("/admin/usage?days=30")
+	if !regexp.MustCompile(`<td>quiet</td><td class="num">450</td>`).MatchString(p) {
+		t.Error("the key's 450 requests are not its total")
+	}
+	if !strings.Contains(p, `page 1 of 51`) || !strings.Contains(p, `href="/admin/usage?days=30&amp;page=2"`) {
+		t.Error("no pages")
+	}
+	_, p, _ = b.get("/admin/usage?days=30&page=51")
+	if !strings.Contains(p, "quiet</td><td>m") || !strings.Contains(p, `href="/admin/usage?days=30&amp;page=50"`) || strings.Contains(p, "Older") {
+		t.Error("the last page is not the end")
+	}
+}
+
+// A moderation form comes back to the filter it was sent from.
+func TestDashboardModerationKeepsFilter(t *testing.T) {
+	e := newEnv(t, nil)
+	e.node("tv", fakenode.Options{})
+	b := login(t, e)
+	_, p, _ := b.get("/admin/registry?status=works&all=1")
+	m := regexp.MustCompile(`name="back" value="([^"]+)"`).FindStringSubmatch(p)
+	if m == nil {
+		t.Skip("no result to moderate")
+	}
+	st, _, h := b.post("/admin/registry/nodes/exclude", url.Values{"csrf": {csrfOf(t, p)}, "node": {"tv"}, "owner": {"1"}, "back": {html.UnescapeString(m[1])}})
+	if st != http.StatusSeeOther || h.Get("Location") != "/admin/registry?status=works&all=1" {
+		t.Errorf("exclude: %d to %s", st, h.Get("Location"))
+	}
+}
+
+// The audit log does not call a self-hosted public address and an AI provider the same thing.
+func TestDashboardPathLabels(t *testing.T) {
+	e := newEnv(t, nil)
+	for _, p := range []string{protocol.PathHubLAN, protocol.PathHubPublic, protocol.PathCloudProvider} {
+		e.st.Record(store.Entry{Time: time.Now(), Key: "app", Method: "POST", Endpoint: "/v1/models/m/run", Status: 200, Path: p})
+	}
+	e.st.Flush()
+	_, p, _ := login(t, e).get("/admin/audit?key=app")
+	for _, want := range []string{"Local ✓", "Via cloud</span><br><span class=\"muted small\">hub-public", "Cloud provider</span><br><span class=\"muted small\">cloud-provider"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("audit log lacks %q", want)
+		}
 	}
 }

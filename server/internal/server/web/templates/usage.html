@@ -11,7 +11,8 @@
   <h2>Per key, last {{.Days}} days</h2>
   <p class="muted small">Relay: requests the hub handled. Tickets: direct tickets issued by <code>/v1/route</code> (the route call
     counts as one request; a ticket may be good for many uses). Direct: uses nodes served on the LAN for those tickets, as the nodes
-    reported them (each counts as one request against rate limits and quotas).</p>
+    reported them (each counts as one request against rate limits and quotas). <code>admin</code>: the admin API and your own visits to
+    this dashboard.</p>
   <div class="scroll"><table>
     <thead><tr><th>Key</th><th>Relay</th><th>Errors</th><th>Tickets</th><th>Direct</th><th>Direct errors</th></tr></thead>
     <tbody>{{range .Totals}}<tr><td>{{.Key}}</td><td class="num">{{.Relay}}</td><td class="num">{{.Errors}}</td><td class="num">{{.Tickets}}</td>
@@ -29,5 +30,10 @@
       <td class="num">{{.Tickets}}</td><td class="num">{{.Direct}}</td><td class="num">{{.DirectErrors}}</td><td class="num">{{.DirectAvgMS}}</td><td class="num">{{bytes .DirectBytesIn}}</td></tr>
     {{else}}<tr><td colspan="12" class="muted">No usage.</td></tr>{{end}}</tbody>
   </table></div>
+  {{if gt .Pages 1}}<nav class="pager" aria-label="Pages">
+    {{with .Prev}}<a href="/admin/usage?days={{$.Days}}&amp;page={{.}}">← Newer</a>{{end}}
+    <span>page {{.PageNo}} of {{.Pages}}</span>
+    {{with .Next}}<a href="/admin/usage?days={{$.Days}}&amp;page={{.}}">Older →</a>{{end}}
+  </nav>{{end}}
 </section>
 {{end}}

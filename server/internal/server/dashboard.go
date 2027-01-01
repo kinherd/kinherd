@@ -481,28 +481,48 @@ func (d *dashboard) publicBase(r *http.Request) string {
 
 func (d *dashboard) overview(w http.ResponseWriter, r *http.Request, data map[string]any) {
 	now := time.Now()
-	reqMin, errMin, _ := d.s.st.Counts(now.Add(-time.Minute))
-	req24, err24, _ := d.s.st.Counts(now.Add(-24 * time.Hour))
+	reqMin, errMin, err := d.s.st.CallCounts(now.Add(-time.Minute))
+	req24, err24, err2 := d.s.st.CallCounts(now.Add(-24 * time.Hour))
+	recent, err3 := d.s.st.RecentCalls(10)
+	keys, err4 := d.s.st.ListKeys(false)
+	answered, err5 := d.s.st.ModelAnswered()
+	if err = errors.Join(err, err2, err3, err4, err5); err != nil {
+		d.unreadable(w, data, err)
+		return
+	}
 	snap := d.s.nodes.Snapshot()
-	online := 0
+	online, live := 0, map[int64]bool{}
 	for _, n := range snap {
+		live[n.KeyID] = true
 		if n.Online {
 			online++
 		}
 	}
+	devices, clientKey := len(snap), false // every device this hub knows, connected or not
+	for _, k := range keys {
+		switch {
+		case k.Kind == store.KindClient:
+			clientKey = true
+		case k.Kind == store.KindNode && !live[k.ID]:
+			devices++
+		}
+	}
+	models := len(d.s.nodes.Catalog())
+	// The checklist goes by what is stored, so it does not come back when the devices sleep.
+	data["Guide"] = devices == 0 || !clientKey || !answered
+	data["StepDevice"], data["StepModel"], data["StepKey"], data["StepRequest"] = devices > 0, models > 0 || answered, clientKey, answered
 	base := d.publicBase(r)
-	ws := strings.Replace(strings.Replace(base, "https://", "wss://", 1), "http://", "ws://", 1)
 	data["Title"] = "Overview"
-	data["NodesOnline"], data["NodesTotal"] = online, len(snap)
-	data["Models"] = len(d.s.nodes.Catalog())
+	data["NodesOnline"], data["NodesTotal"] = online, devices
+	data["Models"] = models
 	data["ReqMin"], data["ErrMin"], data["Req24"], data["Err24"] = reqMin, errMin, req24, err24
 	data["Dropped"] = d.s.st.Dropped()
 	data["Uptime"] = time.Since(d.s.started).Round(time.Second).String()
-	data["NodeURL"] = ws + "/v1/nodes/connect"
+	data["NodeURL"] = wsURL(base)
 	data["OpenAIURL"] = base + "/openai/v1"
 	data["NativeURL"] = base + "/v1"
+	data["TryCurl"] = tryCurl(base, d.s.cfg.Hosted)
 	data["Nodes"] = snap
-	recent, _, _ := d.s.st.AuditPage(10, 0, "", "")
 	data["Recent"] = recent
 	data["Hosted"] = d.s.hostedFeatures() // hosted.go
 	data["TrustedKeys"] = d.s.keys.IDs()
@@ -621,39 +641,37 @@ func (d *dashboard) keys(w http.ResponseWriter, r *http.Request, data map[string
 	d.render(w, "keys", data)
 }
 
-type usageTotal struct {
-	Key                              string
-	Requests, Errors, Relay, Tickets int64
-	Direct, DirectErrors             int64
-}
+const usagePageSize = 100
 
 func (d *dashboard) usage(w http.ResponseWriter, r *http.Request, data map[string]any) {
-	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	q := r.URL.Query()
+	days, _ := strconv.Atoi(q.Get("days"))
 	if days <= 0 || days > 366 {
 		days = 7
 	}
-	u, _ := d.s.st.UsageSince(sinceDay(days))
-	tot := map[string]*usageTotal{}
-	for _, x := range u {
-		t := tot[x.Key]
-		if t == nil {
-			t = &usageTotal{Key: x.Key}
-			tot[x.Key] = t
-		}
-		t.Requests += x.Requests
-		t.Errors += x.Errors
-		t.Tickets += x.Tickets
-		t.Relay += x.Requests - x.Routes - x.Direct
-		t.Direct += x.Direct
-		t.DirectErrors += x.DirectErrors
+	page, _ := strconv.Atoi(q.Get("page"))
+	page = min(max(page, 1), 1<<20)
+	totals, err := d.s.st.UsageTotals(sinceDay(days))
+	rows, total, err2 := d.s.st.UsagePage(sinceDay(days), usagePageSize, (page-1)*usagePageSize)
+	if err = errors.Join(err, err2); err != nil {
+		d.unreadable(w, data, err)
+		return
 	}
-	var totals []usageTotal
-	for _, t := range tot {
-		totals = append(totals, *t)
-	}
-	sort.Slice(totals, func(i, j int) bool { return totals[i].Requests+totals[i].Direct > totals[j].Requests+totals[j].Direct })
-	data["Title"], data["Usage"], data["Totals"], data["Days"] = "Usage", u, totals, days
+	data["Title"], data["Usage"], data["Totals"], data["Days"] = "Usage", rows, totals, days
+	pager(data, page, total, usagePageSize)
 	d.render(w, "usage", data)
+}
+
+// pager adds the page number, the number of pages and the neighbours of page.
+func pager(data map[string]any, page, total, size int) {
+	pages := max((total+size-1)/size, 1)
+	data["PageNo"], data["Pages"] = page, pages
+	if page > 1 {
+		data["Prev"] = min(page-1, pages)
+	}
+	if page < pages {
+		data["Next"] = page + 1
+	}
 }
 
 const auditPageSize = 50
@@ -670,7 +688,6 @@ func (d *dashboard) audit(w http.ResponseWriter, r *http.Request, data map[strin
 		d.unreadable(w, data, err)
 		return
 	}
-	pages := (total + auditPageSize - 1) / auditPageSize
 	filter := url.Values{}
 	if key != "" {
 		filter.Set("key", key)
@@ -678,14 +695,9 @@ func (d *dashboard) audit(w http.ResponseWriter, r *http.Request, data map[strin
 	if model != "" {
 		filter.Set("model", model)
 	}
-	data["Title"], data["Entries"], data["Total"], data["PageNo"], data["Pages"] = "Audit log", entries, total, page, max(pages, 1)
+	data["Title"], data["Entries"], data["Total"] = "Audit log", entries, total
 	data["Key"], data["Model"], data["Filter"] = key, model, filter.Encode()
-	if page > 1 {
-		data["Prev"] = page - 1
-	}
-	if page < pages {
-		data["Next"] = page + 1
-	}
+	pager(data, page, total, auditPageSize)
 	d.render(w, "audit", data)
 }
 
@@ -755,6 +767,7 @@ func (d *dashboard) registry(w http.ResponseWriter, r *http.Request, data map[st
 	}
 	data["Title"], data["Results"], data["F"], data["All"] = "Compatibility registry", results, f, q.Get("all") == "1"
 	data["Devices"], data["Matrix"] = devices, matrix
+	data["Back"] = r.URL.RequestURI() // a moderation form comes back to the same filter
 	d.render(w, "registry", data)
 }
 

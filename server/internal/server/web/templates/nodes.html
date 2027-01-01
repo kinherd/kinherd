@@ -28,7 +28,7 @@
     <dt>Device</dt><dd>{{.Device.Manufacturer}} {{.Device.Model}}{{with .Device.SoC}} · {{.}}{{end}}{{with .Device.OS}} · {{.}}{{end}}{{if .Device.RAMMB}} · {{.Device.RAMMB}} MB RAM{{end}}</dd>
     <dt>Accelerators</dt><dd>{{join .Device.Accelerators ", "}}</dd>
     <dt>Address</dt><dd>{{.RemoteIP}}{{with .URL}} · <code>{{.}}</code>{{end}}</dd>
-    <dt>Hub link</dt><dd>{{if .LANLink}}<span class="badge works">LAN</span> <span class="muted small">relayed jobs from LAN clients are local</span>{{else}}<span class="badge tweaks">public URL</span> <span class="muted small">relayed jobs go via the cloud</span>{{end}}</dd>
+    <dt>Hub link</dt><dd>{{if .LANLink}}<span class="badge works">LAN</span> <span class="muted small">relayed jobs from LAN clients are local</span>{{else}}<span class="badge tweaks">public URL</span> <span class="muted small">relayed jobs go over the internet</span>{{end}}</dd>
     <dt>Direct</dt><dd>{{with .Direct}}{{range .Endpoints}}<code>{{.}}</code> {{end}}{{with .Subnets}}<br><span class="muted small">subnets {{join . ", "}}</span>{{end}}
       <br><span class="muted small">cert <code>{{.CertSha256}}</code></span>{{else}}<span class="muted">not advertised (relay only)</span>{{end}}</dd>
     <dt>Owner protections</dt><dd>{{with .Protections}}{{if .Serving}}<span class="badge works">serving</span>{{else}}<span class="badge tweaks">paused</span>{{with .Reason}} <span class="muted small">{{.}}</span>{{end}}{{end}}

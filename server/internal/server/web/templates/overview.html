@@ -10,19 +10,21 @@
   <h2>DEV publisher key trusted</h2>
   <p>This hub trusts the repository's DEV publisher key <code>{{.}}</code> (<code>AIGW_TRUST_DEV_KEY=true</code>). It is for development only and off by default: anything signed with it is accepted here and offered to nodes that pair. Remove the setting once your content is signed with your own or the project's release key (docs/RELEASE-KEYS.md).</p>
 </section>{{end}}
-{{if not .NodesTotal}}
+{{with .TrustChainError}}<p class="error">Trust chain: {{.}}</p>{{end}}
+{{if .Guide}}
 <section class="card pendingbox">
   <h2>Get started</h2>
-  <p>This hub has no devices yet. In this order:</p>
   <ol class="steps">
-    <li><strong>Publisher key.</strong> Recipes and releases are signed; the hub trusts only keys you add. Trusted now: {{range .TrustedKeys}}<code>{{.}}</code>{{if and $.DevKeyID (eq . $.DevKeyID)}} <strong>(DEV key, development only)</strong>{{end}} {{else}}<span class="error">none</span> (create one with <code>kinherd keygen</code> and put it in <code>AIGW_PUBLISHER_KEYS</code> in the hub's <code>.env</code>){{end}}{{with .TrustChainError}}<br><span class="error">Trust chain: {{.}}</span>{{end}}</li>
-    <li><strong>Add a device.</strong> Phones and tablets scan a code, Linux and Mac computers run one command: <a href="/admin/devices/add">Add device</a>.</li>
-    <li><strong>Approve it</strong> on <a href="/admin/nodes">Nodes</a> if the hub asks.</li>
-    <li><strong>Recipe and models.</strong> A signed recipe tells the device which build and models to use: <a href="/admin/recipes">Recipes</a>, <a href="/admin/packages">Packages</a>. Then <a href="/admin/models">Models</a> lists what you can call.</li>
-    <li><strong>A client key.</strong> Apps and scripts call this hub with a key of kind <em>client</em>: <a href="/admin/keys">Keys</a>.</li>
+    <li>{{if .StepDevice}}<span class="badge works">done</span> {{end}}<strong>Add a device.</strong> A phone, tablet or TV scans a code; a computer runs the node program: <a href="/admin/devices/add">Add device</a>. If the hub asks, approve it on <a href="/admin/nodes">Nodes</a>.</li>
+    <li>{{if .StepModel}}<span class="badge works">done</span> {{end}}<strong>Give it a model.</strong> For chat, run <code>kinherd-node up</code> on a computer. Models for photos, and models on a phone, come with a signed <a href="/admin/recipes">recipe</a>.
+      <span class="muted small">A recipe needs a publisher key this hub trusts: {{range .TrustedKeys}}<code>{{.}}</code>{{if and $.DevKeyID (eq . $.DevKeyID)}} (DEV key, development only){{end}} {{else}}none yet; make one with <code>kinherd keygen</code> and put it in <code>AIGW_PUBLISHER_KEYS</code>.{{end}}</span></li>
+    <li>{{if .StepKey}}<span class="badge works">done</span> {{end}}<strong>Create a key.</strong> Apps and scripts call this hub with a key of kind <em>client</em>: <a href="/admin/keys">Keys</a>.</li>
+    <li>{{if .StepRequest}}<span class="badge works">done</span> {{end}}<strong>Send a request,</strong> with your key and a name from <a href="/admin/models">Models</a>:
+      <pre class="cmd"><code>{{.TryCurl}}</code></pre>{{if .Hosted}}<span class="muted small">This lists the models the key may use. Requests to a model must be sealed first (docs/E2E.md).</span>{{end}}</li>
   </ol>
 </section>
 {{end}}
+{{if and .NodesTotal (not .NodesOnline)}}<p class="card warnbox"><strong>Your devices are offline.</strong> {{.NodesTotal}} paired, none connected now. <a href="/admin/nodes">See Nodes</a>.</p>{{end}}
 <div class="stats">
   <div class="stat"><span class="n">{{.NodesOnline}}<small>/{{.NodesTotal}}</small></span><span>nodes online</span></div>
   <div class="stat"><span class="n">{{.Models}}</span><span>models available</span></div>
@@ -31,6 +33,7 @@
   <div class="stat"><span class="n">{{.Req24}}</span><span>requests / 24 h</span></div>
   <div class="stat {{if .Err24}}warn{{end}}"><span class="n">{{.Err24}}</span><span>errors / 24 h</span></div>
 </div>
+<p class="muted small">Requests from apps and devices. Opening this dashboard, the account pages or the admin API does not count; the <a href="/admin/audit">audit log</a> lists everything.</p>
 <section class="card">
   <h2>Endpoints</h2>
   <dl class="kv">
@@ -51,21 +54,11 @@
       <td>{{.Device.Manufacturer}} {{.Device.Model}}</td><td>{{len .Models}}</td><td>{{.InFlight}}</td><td>{{ago .LastSeen}}</td></tr>
     {{end}}</tbody>
   </table></div>
-  {{else}}<p class="muted">No node is connected yet. The checklist at the top of this page shows what to do first.</p>{{end}}
+  {{else}}<p class="muted">{{if .NodesTotal}}No device is connected now. <a href="/admin/nodes">Nodes</a> lists the paired ones.{{else}}No device yet.{{end}}</p>{{end}}
 </section>
 <section class="card">
   <h2>Recent requests</h2>
   {{template "auditrows" .Recent}}
   <p><a href="/admin/audit">Full audit log →</a></p>
 </section>
-{{end}}
-{{define "auditrows"}}
-<div class="scroll"><table>
-  <thead><tr><th>Time</th><th>Key</th><th>IP</th><th>Request</th><th>Model</th><th>Node</th><th>Path</th><th>Status</th><th>ms</th><th>In</th><th>Out</th></tr></thead>
-  <tbody>{{range .}}
-    <tr><td class="nowrap">{{date .Time}}</td><td>{{.Key}}</td><td>{{.IP}}</td><td><code>{{.Method}} {{.Endpoint}}</code></td><td>{{.Model}}</td>
-    <td>{{.Node}}</td><td class="nowrap">{{if .Path}}{{if .Local}}<span class="badge works">Local ✓</span>{{else}}<span class="badge tweaks">Via cloud</span>{{end}}<br><span class="muted small">{{.Path}}</span>{{end}}</td><td><span class="code {{if ge .Status 500}}fails{{else if ge .Status 400}}tweaks{{else}}works{{end}}">{{.Status}}</span></td>
-    <td class="num">{{.MS}}</td><td class="num">{{bytes .BytesIn}}</td><td class="num">{{bytes .BytesOut}}</td></tr>
-  {{else}}<tr><td colspan="11" class="muted">Nothing yet.</td></tr>{{end}}</tbody>
-</table></div>
 {{end}}

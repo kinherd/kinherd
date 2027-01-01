@@ -90,6 +90,7 @@ type Node struct {
 	recipeAt   time.Time         // pendingRc waits at least until then (its last try failed)
 	recipeSend func(any) error   // the newest link's
 	applying   string            // digest of the recipe that is being applied
+	listed     string            // digest of the recipe chosen from the hub's newest list, "" for none
 	noted      map[string]bool   // recipes the log and the hub heard about once (noteRecipe)
 	quarFailed map[string]string // package dirs whose quarantine move failed: never loaded
 	keysState  string            // how Serve's jobkey.Open went (SealingKeys)

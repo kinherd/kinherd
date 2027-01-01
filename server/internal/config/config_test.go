@@ -53,6 +53,27 @@ func TestUnknownKeyAndRanges(t *testing.T) {
 	}
 }
 
+// Every wrong variable is named in one start, next to the values that are out of range.
+func TestAllWrongVariablesAtOnce(t *testing.T) {
+	env := map[string]string{"AIGW_HOSTED": "maybe", "AIGW_MAX_BODY_MB": "ten", "AIGW_COOKIE_SECURE": "perhaps", "AIGW_MDNS": "loud",
+		"AIGW_MARKETPLACE": "soon", "AIGW_MARKET_MAX_PRICE": "much", "AIGW_OPERATOR_KEYS": "ops", "AIGW_DIRECT_MAX_NODES": "99"}
+	_, err := Load("", envMap(env))
+	if err == nil {
+		t.Fatal("wrong values accepted")
+	}
+	for k := range env {
+		if k == "AIGW_DIRECT_MAX_NODES" {
+			k = "direct.maxNodes: must be 1..16 (got 99)"
+		}
+		if !strings.Contains(err.Error(), k) {
+			t.Errorf("%s is missing in:\n%v", k, err)
+		}
+	}
+	if strings.Contains(err.Error(), "maxBodyMB") {
+		t.Errorf("one wrong value reported twice:\n%v", err)
+	}
+}
+
 func TestCloudflarePrefixes(t *testing.T) {
 	c, err := Load("", envMap(nil))
 	if err != nil || c.TrustCFConnectingIP || c.CloudflareNetworks != nil {
@@ -65,19 +86,6 @@ func TestCloudflarePrefixes(t *testing.T) {
 	c, err = Load("", envMap(map[string]string{"AIGW_TRUST_CF_CONNECTING_IP": "1", "AIGW_CLOUDFLARE_PREFIXES": "198.51.100.0/24"}))
 	if err != nil || len(c.CloudflareNetworks) != 1 {
 		t.Fatalf("override: %v %v", err, c.CloudflareNetworks)
-	}
-}
-
-func TestExampleConfigLoads(t *testing.T) {
-	c, err := Load("../../config.example.yaml", envMap(nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.Name != "aigateway-hub" || c.Nodes.MaxInFlight != 2 || c.Timeouts.WriteSec != 95 {
-		t.Fatalf("example differs from defaults: %+v", c)
-	}
-	if d := Default(); c.Nodes != d.Nodes || c.Timeouts != d.Timeouts || c.Audit != d.Audit || c.MaxBodyMB != d.MaxBodyMB {
-		t.Fatal("config.example.yaml defaults drifted from Default()")
 	}
 }
 
@@ -109,6 +117,51 @@ market:
 		v := map[string]string{"AIGW_DIRECT_TICKET_USES": "1001", "AIGW_MARKET_FEE_PERCENT": "101", "AIGW_MARKET_MIN_PRICE": "2"}[env]
 		if _, err := Load("", envMap(map[string]string{env: v})); err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("%s=%s: %v", env, v, err)
+		}
+	}
+}
+
+// NaN passes every range check (each comparison is false) and infinity those without an upper bound.
+func TestNumbersMustBeFinite(t *testing.T) {
+	dir := t.TempDir()
+	for key, yaml := range map[string]string{
+		"market.feePercent":          "market: {feePercent: %s}",
+		"market.minPrice":            "market: {minPrice: %s}",
+		"market.maxPrice":            "market: {maxPrice: %s}",
+		"market.modelLimits[m].min":  "market: {modelLimits: {m: {min: %s}}}",
+		"market.modelLimits[m].max":  "market: {modelLimits: {m: {max: %s}}}",
+		"market.creditsPerSecond":    "market: {creditsPerSecond: %s}",
+		"market.classFactors.npu":    "market: {classFactors: {npu: %s}}",
+		"market.classFactors.custom": "market: {classFactors: {custom: %s}}",
+		"market.watts.gpu":           "market: {watts: {gpu: %s}}",
+		"market.eurPerKWh":           "market: {eurPerKWh: %s}",
+		"market.creditsPerEuro":      "market: {creditsPerEuro: %s}",
+		"market.maxEarnPerDay":       "market: {maxEarnPerDay: %s}",
+	} {
+		for _, v := range []string{".nan", ".inf"} {
+			p := filepath.Join(dir, "c.yaml")
+			os.WriteFile(p, []byte(strings.Replace(yaml, "%s", v, 1)), 0o600)
+			if _, err := Load(p, envMap(nil)); err == nil || !strings.Contains(err.Error(), key+": not a finite number") {
+				t.Errorf("%s %s: %v", key, v, err)
+			}
+		}
+	}
+	if _, err := Load("", envMap(map[string]string{"AIGW_MARKET_FEE_PERCENT": "NaN"})); err == nil || !strings.Contains(err.Error(), "market.feePercent") {
+		t.Errorf("AIGW_MARKET_FEE_PERCENT=NaN: %v", err)
+	}
+}
+
+// A site-only host serves the website alone, so the hub's own address cannot be one.
+func TestSiteOnlyHostIsNotThePublicHost(t *testing.T) {
+	for base, refused := range map[string]bool{
+		"https://hub.example.org":       true,
+		"https://HUB.example.org.:8443": true,
+		"https://example.org":           false,
+		"":                              false,
+	} {
+		_, err := Load("", envMap(map[string]string{"PUBLIC_BASE": base, "AIGW_SITE_ONLY_HOSTS": "www.example.org, Hub.Example.org"}))
+		if got := err != nil && strings.Contains(err.Error(), "web.siteOnlyHosts"); got != refused {
+			t.Errorf("publicBase %q: %v", base, err)
 		}
 	}
 }

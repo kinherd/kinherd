@@ -151,11 +151,9 @@ func verify(args []string, stdout, stderr io.Writer) error {
 func keyringOf(pubs []string, dev bool) (*signing.Keyring, error) {
 	kr := signing.NewKeyring()
 	for _, p := range pubs {
-		k, err := signing.ReadPublicFile(p)
+		k, err := readPub(p)
 		if err != nil {
-			if k, err = signing.ParsePublic(p); err != nil {
-				return nil, fmt.Errorf("-pub %s: not a key file or key", p)
-			}
+			return nil, fmt.Errorf("-pub %w", err)
 		}
 		kr.Add(k)
 	}

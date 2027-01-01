@@ -5,7 +5,6 @@
 package main
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -14,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -72,6 +72,9 @@ func main() {
 		os.Exit(2)
 	}
 	setupLogging(cfg.Log.Level)
+	for _, name := range config.UnknownEnv(cfg, os.Environ()) {
+		slog.Warn("unknown environment variable, ignored: check its spelling (docs/SERVER.md, \"Options\")", "name", name)
+	}
 	if err := run(cfg); err != nil {
 		slog.Error("fatal", "err", err)
 		os.Exit(1)
@@ -84,19 +87,27 @@ func setupLogging(level string) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: l})))
 }
 
-// healthcheck GETs /healthz on the local listener; the image has no shell or curl.
-func healthcheck(cfg config.Config) int {
-	_, port, err := net.SplitHostPort(cfg.Listen)
+// healthAddr is where the hub that listens on listen answers this machine: the address it is bound to, else loopback.
+func healthAddr(listen string) string {
+	host, port, err := net.SplitHostPort(listen)
 	if err != nil || port == "" {
 		port = "8080"
 	}
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// healthcheck GETs /healthz on the local listener; the image has no shell or curl.
+func healthcheck(cfg config.Config) int {
 	scheme := "http"
 	client := &http.Client{Timeout: 3 * time.Second}
 	if cfg.TLS.Cert != "" {
 		scheme = "https"
 		client.Transport = &http.Transport{TLSClientConfig: insecureLocalTLS()}
 	}
-	resp, err := client.Get(scheme + "://127.0.0.1:" + port + "/healthz")
+	resp, err := client.Get((&url.URL{Scheme: scheme, Host: healthAddr(cfg.Listen), Path: "/healthz"}).String())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "unhealthy:", err)
 		return 1
@@ -109,7 +120,6 @@ func healthcheck(cfg config.Config) int {
 	return 0
 }
 
-// pepper returns the configured pepper, or one kept in <dataDir>/pepper (created on first start).
 // listenPort is the port of a listen address ("" or unparseable: 0).
 func listenPort(addr string) int {
 	_, p, err := net.SplitHostPort(addr)
@@ -120,6 +130,7 @@ func listenPort(addr string) int {
 	return n
 }
 
+// pepper returns the configured pepper, or one kept in <dataDir>/pepper (created on first start).
 func pepper(cfg config.Config) (string, error) {
 	if cfg.KeyPepper != "" {
 		return cfg.KeyPepper, nil
@@ -241,6 +252,7 @@ func run(cfg config.Config) error {
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
 	}
+	servers := []*http.Server{hs} // what Stop shuts down
 	errc := make(chan error, 3)
 	go func() {
 		slog.Info("listening", "addr", cfg.Listen, "tls", cfg.TLS.Cert != "", "name", cfg.Name, "version", version, "commit", commit)
@@ -254,13 +266,13 @@ func run(cfg config.Config) error {
 			errc <- err
 		}
 	}()
-	var ls *http.Server
 	stopLAN := make(chan struct{})
 	defer close(stopLAN)
 	if lanLn != nil {
 		first := lanNow
-		ls = &http.Server{Handler: srv.LANHandler(), ReadHeaderTimeout: hs.ReadHeaderTimeout, ReadTimeout: hs.ReadTimeout,
+		ls := &http.Server{Handler: srv.LANHandler(), ReadHeaderTimeout: hs.ReadHeaderTimeout, ReadTimeout: hs.ReadTimeout,
 			WriteTimeout: hs.WriteTimeout, IdleTimeout: hs.IdleTimeout, MaxHeaderBytes: hs.MaxHeaderBytes, ErrorLog: hs.ErrorLog}
+		servers = append(servers, ls)
 		go func() {
 			slog.Info("LAN listener (node endpoints only, TLS)", "addrs", lanLn.Addrs(), "urls", srv.LANEndpoints(),
 				"certSha256", cfg.LAN.CertSha256, "fingerprint", lan.Fingerprint(cfg.LAN.CertSha256), "mdns", mdnsAnn != nil && len(first.mdnsAddrs) > 0)
@@ -300,9 +312,9 @@ func run(cfg config.Config) error {
 			}
 		}()
 	}
-	var ms *http.Server
 	if cfg.MetricsAddr != "" {
-		ms = &http.Server{Addr: cfg.MetricsAddr, Handler: srv.MetricsHandler(), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second}
+		ms := &http.Server{Addr: cfg.MetricsAddr, Handler: srv.MetricsHandler(), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second}
+		servers = append(servers, ms)
 		go func() {
 			slog.Info("metrics listening", "addr", cfg.MetricsAddr)
 			if err := ms.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
@@ -310,49 +322,16 @@ func run(cfg config.Config) error {
 			}
 		}()
 	}
-	stopPrune := make(chan struct{})
-	go func() {
-		tick := time.NewTicker(6 * time.Hour)
-		defer tick.Stop()
-		for {
-			if n, err := st.PruneAudit(cfg.Audit.RetentionDays); err == nil && n > 0 {
-				slog.Info("audit pruned", "rows", n, "retentionDays", cfg.Audit.RetentionDays)
-			}
-			if n, err := st.PruneUsage(cfg.Audit.UsageDays, time.Now()); err == nil && n > 0 {
-				slog.Info("daily usage pruned", "rows", n, "retentionDays", cfg.Audit.UsageDays)
-			}
-			if n, err := st.PruneAccountEvents(cfg.Audit.AccountEventsDays, time.Now()); err == nil && n > 0 {
-				slog.Info("account events pruned", "rows", n, "retentionDays", cfg.Audit.AccountEventsDays)
-			}
-			select {
-			case <-stopPrune:
-				return
-			case <-tick.C:
-			}
-		}
-	}()
-
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	select {
 	case s := <-sig:
 		slog.Info("shutting down", "signal", s.String())
 	case err := <-errc:
+		srv.Stop(0, servers...)
 		return err
 	}
-	close(stopPrune)
-	srv.Drain()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(t.ShutdownSec)*time.Second)
-	defer cancel()
-	if err := hs.Shutdown(ctx); err != nil {
-		slog.Warn("shutdown incomplete", "err", err)
-	}
-	if ms != nil {
-		_ = ms.Shutdown(ctx)
-	}
-	if ls != nil {
-		_ = ls.Shutdown(ctx)
-	}
+	srv.Stop(time.Duration(t.ShutdownSec)*time.Second, servers...)
 	slog.Info("stopped")
 	return nil
 }

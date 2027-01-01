@@ -11,11 +11,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"math"
 	"net"
 	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -538,10 +541,7 @@ func Load(path string, env func(string) string) (Config, error) {
 			return c, fmt.Errorf("config %s: %w", path, err)
 		}
 	}
-	hosted, err := hostedRequested(c.Hosted, env)
-	if err != nil {
-		return c, err
-	}
+	hosted, hostedErr := hostedRequested(c.Hosted, env)
 	c.Hosted = hosted
 	if hosted {
 		// Hosted mode changes defaults: start again from them, so the file and the environment still win.
@@ -553,16 +553,13 @@ func Load(path string, env func(string) string) (Config, error) {
 		}
 		c.Hosted = true
 	}
-	if err := applyEnv(&c, env); err != nil {
-		return c, err
-	}
+	envErr := applyEnv(&c, env)
 	if c.BrandName = strings.TrimSpace(c.BrandName); c.BrandName == "" {
 		c.BrandName = "Kinherd"
 	}
-	return c, c.Validate(env)
+	return c, errors.Join(hostedErr, envErr, c.Validate(env)) // every wrong value at once
 }
 
-// Secret reads k from the environment, or from the file named by k_FILE (Docker swarm secrets), trimmed.
 func decodeYAML(b []byte, c *Config) error {
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true) // a typo fails loudly instead of being ignored
@@ -580,7 +577,7 @@ func hostedRequested(file bool, env func(string) string) (bool, error) {
 	}
 	b, err := strconv.ParseBool(v)
 	if err != nil {
-		return false, errors.New("AIGW_HOSTED: not a boolean")
+		return file, errors.New("AIGW_HOSTED: not a boolean")
 	}
 	return b, nil
 }
@@ -600,6 +597,7 @@ func HostedDefaults() Config {
 	return c
 }
 
+// Secret reads k from the environment, or from the file named by k_FILE (Docker swarm secrets), trimmed.
 func Secret(env func(string) string, k string) string {
 	if v := env(k); v != "" {
 		return v
@@ -612,7 +610,11 @@ func Secret(env func(string) string, k string) string {
 	return ""
 }
 
+// applyEnv overrides c with the environment. A value that cannot be read leaves the setting as it was and is
+// reported with the others.
 func applyEnv(c *Config, env func(string) string) error {
+	var errs []error
+	bad := func(k, want string) { errs = append(errs, fmt.Errorf("%s: %s", k, want)) }
 	str := func(k string, dst *string) {
 		if v := env(k); v != "" {
 			*dst = v
@@ -623,23 +625,22 @@ func applyEnv(c *Config, env func(string) string) error {
 			*dst = v
 		}
 	}
-	var firstErr error
 	num := func(k string, dst *int) {
 		if v := env(k); v != "" {
-			n, err := strconv.Atoi(v)
-			if err != nil && firstErr == nil {
-				firstErr = fmt.Errorf("%s: not an integer", k)
+			if n, err := strconv.Atoi(v); err == nil {
+				*dst = n
+			} else {
+				bad(k, "not an integer")
 			}
-			*dst = n
 		}
 	}
 	boolean := func(k string, dst *bool) {
 		if v := env(k); v != "" {
-			b, err := strconv.ParseBool(v)
-			if err != nil && firstErr == nil {
-				firstErr = fmt.Errorf("%s: not a boolean", k)
+			if b, err := strconv.ParseBool(v); err == nil {
+				*dst = b
+			} else {
+				bad(k, "not a boolean")
 			}
-			*dst = b
 		}
 	}
 	str("AIGW_NAME", &c.Name)
@@ -669,9 +670,7 @@ func applyEnv(c *Config, env func(string) string) error {
 		case "off", "false", "0", "no":
 			c.LAN.MDNS = false
 		default:
-			if firstErr == nil {
-				firstErr = fmt.Errorf("AIGW_MDNS: \"on\" or \"off\"")
-			}
+			bad("AIGW_MDNS", `"on" or "off"`)
 		}
 	}
 	str("AIGW_DATA_DIR", &c.DataDir)
@@ -726,6 +725,7 @@ func applyEnv(c *Config, env func(string) string) error {
 	str("AIGW_DEFAULT_EMBEDDING_MODEL", &c.DefaultEmbeddingModel)
 	num("AIGW_REQUEST_TIMEOUT_SEC", &c.Timeouts.RequestSec)
 	num("AIGW_NODE_MAX_INFLIGHT", &c.Nodes.MaxInFlight)
+	num("AIGW_NODES_MAX", &c.Nodes.MaxNodes)
 	boolean("AIGW_ALLOW_HTTPS_NODES", &c.Nodes.AllowHTTPSNodes)
 	str("AIGW_AUDIT_JSONL", &c.Audit.JSONLPath)
 	num("AIGW_AUDIT_RETENTION_DAYS", &c.Audit.RetentionDays)
@@ -795,9 +795,7 @@ func applyEnv(c *Config, env func(string) string) error {
 			name, rest, ok1 := strings.Cut(f, "=")
 			scopes, file, ok2 := strings.Cut(rest, "@")
 			if !ok1 || !ok2 {
-				if firstErr == nil {
-					firstErr = fmt.Errorf("AIGW_OPERATOR_KEYS: <name>=<scope>[+<scope>...]@<keyfile>, comma separated")
-				}
+				bad("AIGW_OPERATOR_KEYS", "<name>=<scope>[+<scope>...]@<keyfile>, comma separated")
 				continue
 			}
 			c.OperatorKeys = append(c.OperatorKeys, OperatorKey{Name: name, Scopes: strings.Split(scopes, "+"), KeyFile: file})
@@ -810,11 +808,11 @@ func applyEnv(c *Config, env func(string) string) error {
 	num("AIGW_CHAT_TIMEOUT_SEC", &c.OpenAI.ChatTimeoutSec)
 	float := func(k string, dst *float64) {
 		if v := env(k); v != "" {
-			f, err := strconv.ParseFloat(v, 64)
-			if err != nil && firstErr == nil {
-				firstErr = fmt.Errorf("%s: not a number", k)
+			if f, err := strconv.ParseFloat(v, 64); err == nil {
+				*dst = f
+			} else {
+				bad(k, "not a number")
 			}
-			*dst = f
 		}
 	}
 	if v := strings.ToLower(strings.TrimSpace(env("AIGW_MARKETPLACE"))); v != "" {
@@ -824,9 +822,7 @@ func applyEnv(c *Config, env func(string) string) error {
 		case "off", "false", "0", "no":
 			c.Market.Enabled = false
 		default:
-			if firstErr == nil {
-				firstErr = fmt.Errorf("AIGW_MARKETPLACE: \"on\" or \"off\"")
-			}
+			bad("AIGW_MARKETPLACE", `"on" or "off"`)
 		}
 	}
 	float("AIGW_MARKET_FEE_PERCENT", &c.Market.FeePercent)
@@ -846,7 +842,40 @@ func applyEnv(c *Config, env func(string) string) error {
 	boolean("AIGW_MARKET_REQUIRE_PER_BUYER_KEYS", &c.Market.RequirePerBuyerKeys)
 	num("AIGW_MARKET_PER_BUYER_CACHE", &c.Market.PerBuyerCache)
 	num("AIGW_MARKET_PER_BUYER_TIMEOUT_MS", &c.Market.PerBuyerTimeoutMS)
-	return firstErr
+	return errors.Join(errs...)
+}
+
+// UnknownEnv lists the AIGW_* and KINHERD_* names in environ (os.Environ) that nothing uses, as the operator wrote
+// them: most likely misspelt settings, which the hub would otherwise ignore without a word. c names the variables of
+// the provider keys.
+func UnknownEnv(c Config, environ []string) []string {
+	// Used by the server command, the kinherd command and the compose files, which share the hub's .env.
+	known := map[string]bool{"AIGW_CONFIG": true, "AIGW_HUB": true, "AIGW_PUBLISHER_KEY_FILE": true, "AIGW_IMAGE": true,
+		"AIGW_HTTP_PUBLISH": true, "AIGW_LAN_PUBLISH": true, "AIGW_SUBNET": true, "AIGW_GATEWAY": true}
+	aigw := func(k string) string { // envcompat.Apply copies KINHERD_X to AIGW_X
+		if x, ok := strings.CutPrefix(k, "KINHERD_"); ok {
+			return "AIGW_" + x
+		}
+		return k
+	}
+	note := func(k string) string { known[aigw(k)] = true; return "" } // nothing set: every name is asked for
+	_, _ = hostedRequested(false, note)
+	_ = applyEnv(&Config{}, note)
+	for _, p := range c.OpenAI.Providers {
+		_ = Secret(note, p.APIKeyEnv)
+	}
+	unknown := map[string]string{} // AIGW_X → the name as written
+	for _, kv := range environ {
+		k, _, _ := strings.Cut(kv, "=")
+		name := aigw(k)
+		if !strings.HasPrefix(name, "AIGW_") || strings.HasPrefix(name, "AIGW_BACKUP_") || known[name] { // ops/backup.sh
+			continue
+		}
+		if k != name || unknown[name] == "" {
+			unknown[name] = k
+		}
+	}
+	return slices.Sorted(maps.Values(unknown))
 }
 
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
@@ -1068,6 +1097,10 @@ func (c *Config) Validate(env func(string) string) error {
 	if c.PublicBase != "" && !strings.HasPrefix(c.PublicBase, "https://") && !strings.HasPrefix(c.PublicBase, "http://") {
 		bad("publicBase: must be an http(s) URL")
 	}
+	if u, err := url.Parse(c.PublicBase); err == nil && u.Hostname() != "" &&
+		slices.Contains(c.Web.SiteOnlyHosts, strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")) {
+		bad("web.siteOnlyHosts: %s is publicBase's host; the hub would answer 404 on its own address", u.Hostname())
+	}
 	if err := c.validRPID(); err != nil {
 		bad("%v", err)
 	}
@@ -1081,6 +1114,24 @@ func (c *Config) Validate(env func(string) string) error {
 	rng("direct.maxNodes", c.Direct.MaxNodes, 1, 16)
 	rng("direct.ticketUses", c.Direct.TicketUses, 1, 1000)
 	mk := c.Market
+	finite := func(name string, v float64) { // the range checks below let NaN through
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			bad("%s: not a finite number", name)
+		}
+	}
+	finite("market.feePercent", mk.FeePercent)
+	finite("market.minPrice", mk.MinPrice)
+	finite("market.maxPrice", mk.MaxPrice)
+	finite("market.creditsPerSecond", mk.CreditsPerSecond)
+	finite("market.eurPerKWh", mk.EurPerKWh)
+	finite("market.creditsPerEuro", mk.CreditsPerEuro)
+	finite("market.maxEarnPerDay", mk.MaxEarnPerDay)
+	for cl, v := range mk.ClassFactors {
+		finite("market.classFactors."+cl, v)
+	}
+	for cl, v := range mk.Watts {
+		finite("market.watts."+cl, v)
+	}
 	if mk.FeePercent < 0 || mk.FeePercent > 100 {
 		bad("market.feePercent: 0..100")
 	}
@@ -1088,6 +1139,8 @@ func (c *Config) Validate(env func(string) string) error {
 		bad("market.minPrice/maxPrice: 0.000001 <= minPrice <= maxPrice <= 1000000")
 	}
 	for id, l := range mk.ModelLimits {
+		finite("market.modelLimits["+id+"].min", l.Min)
+		finite("market.modelLimits["+id+"].max", l.Max)
 		lo, hi := mk.Limits(id)
 		if l.Min < 0 || l.Max < 0 || hi < lo {
 			bad("market.modelLimits[%s]: 0 <= min <= max", id)
@@ -1137,8 +1190,6 @@ func (c *Config) Validate(env func(string) string) error {
 	return nil
 }
 
-// validRPID normalises accounts.rpID and checks it against publicBase: the same host, or a parent domain of it that
-// is not a public suffix (WebAuthn refuses "com" or "co.uk" as an RP ID, and so do browsers).
 // validHosted refuses settings that would undo hosted mode's promises (docs/SERVER.md, "Hosted mode").
 func (c *Config) validHosted(bad func(string, ...any)) {
 	if !c.LAN.ListenerOff() {
@@ -1169,6 +1220,8 @@ func (c *Config) validHosted(bad func(string, ...any)) {
 	}
 }
 
+// validRPID normalises accounts.rpID and checks it against publicBase: the same host, or a parent domain of it that
+// is not a public suffix (WebAuthn refuses "com" or "co.uk" as an RP ID, and so do browsers).
 func (c *Config) validRPID() error {
 	rp := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(c.Accounts.RPID), "."))
 	c.Accounts.RPID = rp

@@ -145,5 +145,17 @@ ok "growth alarm keeps the previous and the new archive" '[ "$(count)" = 2 ] && 
 AIGW_BACKUP_PACKAGES_INLINE=1 AIGW_BACKUP_KEEP=1 AIGW_BACKUP_ACCEPT_GROWTH=1 run --force
 ok "accepted growth prunes as usual" '[ $rc = 0 ] && [ "$(count)" = 1 ]'
 
+# 11. a generated key pepper is named, never copied
+reset; run
+ok "no pepper file, no warning" '[ $rc = 0 ] && ! grep -q "/data/pepper" /t/out.log'
+echo generated-pepper-0123456789abcdef > /data/pepper; run --force
+# shellcheck disable=SC2034  # read by ok()
+manifest=$(tar -xzOf "$(find "$BDIR" -name 'ai-gateway-nightly-*.tar.gz' | sort | tail -1)" MANIFEST.txt)
+ok "a generated pepper gives a warning" '[ $rc = 0 ] && grep -q "WARNING: /data/pepper" /t/out.log'
+ok "the manifest names it as not included" 'sed -n "/^NOT included:/,/^restore:/p" <<<"$manifest" | grep -q "/data/pepper"'
+ok "the pepper is not in the archive" '! find "$BDIR" -name "*.tar.gz" -exec tar -xzOf {} \; | grep -q generated-pepper'
+ok "and is not taken for a package" '[ "$(cat "$BDIR/.store-list")" = "$(printf "a/1\nb/2")" ]'
+rm /data/pepper
+
 echo "backup.sh: $pass passed, $fail failed"
 [ "$fail" = 0 ] || { echo "--- last output"; cat /t/out.log; exit 1; }

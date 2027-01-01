@@ -34,7 +34,8 @@
 # lets the systemd timer and the cron fallback both be scheduled. It exits non-zero on any failure. Output goes to
 # stdout/stderr, which reaches the journal under systemd (or systemd-cat from cron).
 # The archive holds the credits ledger and the ticket signing private key, so it is written 0600.
-# The admin key and the key pepper are Docker secrets and are NOT in it (see docs/SERVER.md "Backup and restore").
+# The admin key and the key pepper are NOT in it (see docs/SERVER.md "Backup and restore"). In a Swarm install both are
+# Docker secrets; a hub that was started without a pepper keeps its own in /data/pepper, and then the run warns.
 # Settings: environment, or ~/.config/ai-gateway/backup.env (KEY=value lines).
 set -euo pipefail
 umask 077
@@ -170,19 +171,28 @@ case "$AUDIT" in
   *) log "WARNING: AIGW_AUDIT_JSONL=$AUDIT is outside the volume; it is not backed up"; AUDIT="" ;;
 esac
 
-# 0. Space check. sizes.txt: "<bytes> db" for hub.db (+wal) and the audit file, "<bytes> <id>/<version>" per version.
+# 0. Space check. "<bytes> db" for hub.db (+wal) and the audit file, "<bytes> <id>/<version>" per version, and
+#    "0 pepper" when the volume holds a generated key pepper.
 SIZES=$($DOCKER run --rm -i --network none -v "$VOLUME:/data:ro" -e AUDIT="$AUDIT" "$TOOLS_IMAGE" sh -eus <<'SH'
   s=0; for f in /data/hub.db /data/hub.db-wal "$AUDIT"; do [ -n "$f" ] && [ -f "$f" ] && s=$((s + $(stat -c %s "$f"))); done
   echo "$s db"
+  if [ -f /data/pepper ]; then echo "0 pepper"; fi
   cd /data/packages 2>/dev/null || exit 0
   for d in */*/; do d=${d%/}; [ -f "$d/.index.json" ] && echo "$(du -sb "$d" | cut -f1) $d"; done
   exit 0
 SH
 ) || die "cannot measure the volume"
 STORE_LIST="$BACKUP_DIR/.store-list"
-awk '$2 != "db" {print $2}' <<<"$SIZES" > "$STORE_LIST"
+awk '$2 ~ /\// {print $2}' <<<"$SIZES" > "$STORE_LIST"
+PEPPER_NOTE=""
+if grep -qx "0 pepper" <<<"$SIZES"; then
+  PEPPER_NOTE="
+                This hub's volume holds a generated pepper, /data/pepper: copy it there too."
+  log "WARNING: /data/pepper (the key pepper this hub generated) is not in the archive; keep a copy in the password manager"
+fi
 estimate=$(awk -v inline="$PACKAGES_INLINE" -v dir="$BACKUP_DIR/packages" '
   $2 == "db" { e += 2 * $1; next }
+  $2 !~ /\// { next }
   { if (inline == 1) e += $1
     if ((getline line < (dir "/" $2 "/.complete")) < 0) e += $1; close(dir "/" $2 "/.complete") }
   END { printf "%d", e + 64 * 1024 * 1024 }' <<<"$SIZES")
@@ -252,8 +262,9 @@ volume:         $VOLUME
 hub.db:         $(stat -c %s "$STAGE/hub.db") bytes, integrity_check ok, $(cat "$STAGE/sqlite.txt")
 audit.jsonl:    ${AUDIT:-not configured (the audit table is inside hub.db)}
 packages:       $(if [ "$PACKAGES_INLINE" = 1 ]; then echo "inline under packages/"; else echo "listed in packages.txt; blobs in the mirror $BACKUP_DIR/packages"; fi)
-NOT included:   the Docker secrets ai_gateway_admin_key and ai_gateway_key_pepper. Without the pepper,
-                every API key in hub.db is useless. Keep both in the password manager.
+NOT included:   the admin key and the key pepper (Swarm: the Docker secrets ai_gateway_admin_key and
+                ai_gateway_key_pepper). Without the pepper, every API key in hub.db is useless. Keep both in
+                the password manager.$PEPPER_NOTE
 restore:        docs/SERVER.md "Backup and restore"
 EOF
 rm -f "$STAGE/sqlite.txt"

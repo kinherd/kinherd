@@ -221,6 +221,8 @@ public final class HubLink {
 
     // guarded by this
     private boolean running, networkUp = true, welcomed, pending;
+    /** {@link Extension#welcomed} has run for the current connection ({@link #ready}). */
+    private boolean announced;
     /** {@link Backend#approved} ran for this link's current approval (reset when a welcome or frame says pending). */
     private boolean approvedFired;
     /** The current connection's hub routes only to serving nodes (welcome {@code routesOnServing}). */
@@ -317,6 +319,12 @@ public final class HubLink {
         for (HubEndpoint e : lan) out.add(new NodeProtocol.LanEndpoint(e.url, e.certSha256));
         return out;
     }
+
+    /**
+     * Connected, and the extension knows of this very welcome. {@link State#CONNECTED} alone is earlier: saving the
+     * welcome's LAN addresses and keys comes between the two.
+     */
+    public synchronized boolean ready() { return state == State.CONNECTED && announced; }
 
     /** The name the hub registered this node under (from the last welcome), or null. */
     public synchronized String nodeName() { return nodeName; }
@@ -571,6 +579,7 @@ public final class HubLink {
             attempts = 0;
             lastError = null;
             connectedAtMs = clock.nowMs();
+            announced = false;
             state = State.CONNECTED;
             scheduleHeartbeat();
             scheduleFailback();
@@ -593,6 +602,7 @@ public final class HubLink {
         sendBenchmarks(false);
         Extension x = extension;
         if (x != null) try { x.welcomed(this); } catch (RuntimeException ignored) {}
+        synchronized (this) { if (s == socket) announced = true; } // not for a connection that replaced this one meanwhile
     }
 
     /** Close code of a revoked node key. */

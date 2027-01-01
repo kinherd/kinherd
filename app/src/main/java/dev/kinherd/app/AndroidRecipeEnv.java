@@ -9,7 +9,6 @@ import android.net.ConnectivityManager;
 import dev.kinherd.app.config.ConfFile;
 import dev.kinherd.app.config.ConfigEdits;
 import dev.kinherd.app.model.PackageInstaller;
-import dev.kinherd.app.node.HubLink;
 import dev.kinherd.app.recipe.DeviceFacts;
 import dev.kinherd.app.recipe.Recipe;
 import dev.kinherd.app.recipe.RecipeApplier;
@@ -133,7 +132,7 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
 
     @Override public String startBlocked(boolean downloads) {
         GatewayCore c = CoreHolder.current();
-        if (c == null || c.hubLink == null || c.hubLink.status().state != HubLink.State.CONNECTED) return "no connection to the hub";
+        if (c == null || c.hubLink == null || !c.hubLink.ready()) return "no connection to the hub";
         return downloads && app.getSystemService(ConnectivityManager.class).isActiveNetworkMetered() ? "the network is metered" : null;
     }
 

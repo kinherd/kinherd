@@ -72,9 +72,10 @@ public class RecipeApplyTest {
         }
         @Override public String benchmarkBlocked() { return blocked; }
         volatile String noDownload, offline; // startBlocked()
+        volatile dev.kinherd.app.node.HubLink link; // null: tests without a real link
         volatile Runnable duringCheck = () -> {}; // runs after startBlocked() has made up its mind
         @Override public String startBlocked(boolean downloads) {
-            String s = offline != null ? offline : downloads ? noDownload : null;
+            String s = offline != null ? offline : link != null && !link.ready() ? "no connection to the hub" : downloads ? noDownload : null;
             duringCheck.run();
             return s;
         }

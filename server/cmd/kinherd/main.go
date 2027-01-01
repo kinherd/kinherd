@@ -15,6 +15,7 @@
 //	kinherd device   add -adb SERIAL -apk PATH|URL [-name NAME]  fingerprint, install the right flavor, pair, wait online
 //	kinherd export   -owner ID [-no-history] > FILE              an account's aigw-export-v1 file (docs/ACCOUNTS.md)
 //	kinherd import   FILE                                        create the account from a file on this hub
+//	kinherd version                                              the version and commit of this binary
 //
 // Hub commands use -hub (env AIGW_HUB, default http://localhost:8080) and the admin key from -admin-key-file or
 // env AIGW_ADMIN_KEY / AIGW_ADMIN_KEY_FILE.
@@ -26,10 +27,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
+	"slices"
 	"strings"
 
 	"kinherd.dev/hub/server/internal/envcompat"
 )
+
+// Set with -ldflags "-X main.version=…".
+var version = "dev"
 
 func main() {
 	envcompat.Apply()                       // KINHERD_* over AIGW_*; the AIGW_* names keep working
@@ -68,26 +74,75 @@ const usage = `usage: kinherd <command> [flags]
   device   add -adb SERIAL -apk PATH|URL [...]   pair an Android device end to end (see docs/PAIRING.md)
   export   -owner ID [-no-history] > FILE        an account's aigw-export-v1 file (keys without secrets, devices, groups, …)
   import   FILE                                  create the account from a file: new key secrets and a passkey enrolment link
+  version                                        this binary's version and commit
+
+kinherd help <command>, or -h after a command, lists its flags.
 
 hub flags (package, recipe, release push/list, trust push/list, revoke push/list, pair, device, export, import): -hub URL (env AIGW_HUB), -admin-key-file FILE (env AIGW_ADMIN_KEY[_FILE])
 `
 
 func run(args []string, stdout, stderr io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
-		if len(args) == 0 {
-			return flag.ErrHelp
-		}
+		return flag.ErrHelp
+	}
+	if args[0] == "help" && len(args) > 1 {
+		args = append(slices.Clone(args[1:]), "-h")
+	}
+	if args[0] == "help" || isHelp(args[0]) {
+		fmt.Fprint(stdout, usage)
 		return nil
 	}
-	cmd, rest := args[0], args[1:]
+	if !slices.ContainsFunc(args[1:], isHelp) {
+		return command(args[0], args[1:], stdout, stderr)
+	}
+	// Help that was asked for is the command's output, not an error.
+	if err := command(args[0], args[1:], stdout, stdout); !errors.Is(err, flag.ErrHelp) {
+		return err
+	}
+	return nil
+}
+
+func isHelp(arg string) bool { return arg == "-h" || arg == "-help" || arg == "--help" }
+
+// commandUsage is the part of usage about a command ("sign", "trust new"), or about its whole group ("trust").
+func commandUsage(name string) string {
+	cmd, sub, _ := strings.Cut(name, " ")
+	var group, own strings.Builder
+	in, inOwn := false, false
+	for line := range strings.Lines(usage) {
+		if f := strings.Fields(line); !strings.HasPrefix(line, "     ") { // else: the line before goes on
+			in = len(f) > 0 && strings.HasPrefix(line, "  ") && f[0] == cmd
+			inOwn = in && sub != "" && (f[1] == sub || strings.Contains(line, "/ "+name+" "))
+		}
+		if in {
+			group.WriteString(line)
+		}
+		if inOwn {
+			own.WriteString(line)
+		}
+	}
+	if own.Len() > 0 {
+		return own.String()
+	}
+	return group.String()
+}
+
+func command(cmd string, rest []string, stdout, stderr io.Writer) error {
 	sub := func() (string, []string, error) {
 		if len(rest) == 0 {
 			return "", nil, fmt.Errorf("%s: missing subcommand\n%s", cmd, usage)
 		}
+		if isHelp(rest[0]) {
+			fmt.Fprint(stdout, "usage: kinherd <command> [flags]\n\n", commandUsage(cmd))
+			return "", nil, flag.ErrHelp
+		}
 		return rest[0], rest[1:], nil
 	}
 	switch cmd {
+	case "version", "-version", "--version":
+		fmt.Fprintln(stdout, version, buildCommit())
+		return nil
 	case "keygen":
 		return keygen(rest, stdout, stderr)
 	case "sign":
@@ -152,10 +207,26 @@ func run(args []string, stdout, stderr io.Writer) error {
 	return fmt.Errorf("unknown command %q\n%s", cmd, usage)
 }
 
+// buildCommit is the commit Go recorded when it built this binary from a checkout.
+func buildCommit() string {
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range bi.Settings {
+			if s.Key == "vcs.revision" {
+				return s.Value
+			}
+		}
+	}
+	return "unknown"
+}
+
 // flags makes a FlagSet that reports errors instead of exiting.
 func flags(name string, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet("kinherd "+name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprint(stderr, "usage: kinherd <command> [flags]\n\n", commandUsage(name), "\nflags:\n")
+		fs.PrintDefaults()
+	}
 	return fs
 }
 

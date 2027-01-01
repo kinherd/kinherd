@@ -15,7 +15,7 @@ import (
 	"kinherd.dev/hub/server/internal/store"
 )
 
-// adminAPI serves /v1/admin/* (admin key only, checked by the dispatcher):
+// adminAPI serves /v1/admin/* (the admin key, or an operator key with the scope; checked by the dispatcher):
 //
 //	GET    /v1/admin/keys                 list keys (?all=1 includes revoked)
 //	POST   /v1/admin/keys                 {"name","kind","scopes","ratePerMinute","dailyQuota"} → 201 {"key":…,"secret":"sk-aigw-…"} (shown once)
@@ -26,13 +26,17 @@ import (
 //	GET    /v1/admin/audit?limit=&offset=&key=&model=
 //	GET    /v1/admin/recipes, POST (signed YAML/JSON), POST /match, GET|DELETE /{id}[/{version}]   (docs/RECIPES.md)
 //	GET    /v1/admin/trust, POST (a signed trust update)                                          (docs/RECIPES.md)
+//	POST   /v1/admin/trust/repair         {"fromSerial","resetConfiguredRecord"}                  (trust.go)
+//	GET    /v1/admin/revocations, POST (a signed revocation list)                                 (docs/REVOCATION.md)
 //	GET    /v1/admin/packages, POST (tar/zip/multipart), GET|DELETE /{id}/{version}             (docs/RECIPES.md)
 //	GET    /v1/admin/releases, POST|DELETE /{release}, POST /{release}/latest                     (docs/UPDATES.md)
 //	GET    /v1/admin/pairings, POST {"name"?,"ttlMin"?}, DELETE /{id}                          (docs/PAIRING.md)
 //	GET    /v1/admin/approvals, POST /{keyId}/approve|reject; GET /v1/admin/device-auth?userCode=, POST /{id}/approve|deny
+//	GET    /v1/admin/tickets, POST /rotate                                                        (direct.go)
 //	PATCH  /v1/admin/keys/{id}            {"owner"?,"routing"?,"maxPrice"?,"clearMaxPrice"?}
 //	GET    /v1/admin/owners, POST {"name"}, GET /{id}, POST /{id}/grant {"credits","memo"?,"ref"?}, POST /{id}/keys
 //	GET    /v1/admin/market, PUT {"feePercent"}
+//	*      /v1/admin/credits[/…]          (docs/CREDITS.md, credits_admin.go)
 //	*      /v1/admin/accounts[/policy|/invites[/{id}]|/{id}[/limits|/disable|/enable|/export|/enrolment]] (account_admin.go)
 //	POST   /v1/admin/import               an aigw-export-v1 file → 201 the new account, its re-issued keys, an enrolment code (export.go)
 //	GET    /v1/admin/probes               stored device probes' metadata (probes.go, routed by the dispatcher)

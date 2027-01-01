@@ -37,13 +37,6 @@ public final class OkHttpConnector implements HubLink.Connector {
         userAgent = "aigateway-node/" + appVersion;
     }
 
-    /** An HTTP client for the hub's REST endpoints with the link's TLS rules (system trust, or the pinned leaf). */
-    public static OkHttpClient httpClient(HubEndpoint hub) {
-        OkHttpClient c = new OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS)
-                .followRedirects(false).followSslRedirects(false).build();
-        return pinnedClient(c, hub);
-    }
-
     private OkHttpClient client(HubEndpoint hub) { return pinnedClient(base, hub); }
 
     /** {@code base}, accepting only {@code hub}'s pinned leaf certificate when it has one (else unchanged). */

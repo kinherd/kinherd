@@ -46,7 +46,6 @@ my @SKIP = (
     qr{^node-linux/test/(?:sample-|models\.sha256)},
     qr{^server/seed/},                     # signed seed recipes and registry (re-sign after any edit)
     qr{^tools/brand/},                     # brand assets: not licensed, all rights reserved
-    qr{^tools/oss-export/templates/},      # files the export installs; they take the licence of where they land
     qr{^website/src/content/},             # docs content, CC-BY-4.0 via REUSE.toml
     qr{(?:^|/)pnpm-lock\.yaml$},
     qr{(?:^|/)(?:node_modules|build|dist-ssr|\.astro|\.gradle)/},

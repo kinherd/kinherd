@@ -76,7 +76,6 @@ func (a *accounts) ownerRoute(w http.ResponseWriter, r *http.Request, path strin
 	}
 }
 
-// keyPrefix namespaces an account's key (and node) names: names are unique across the hub.
 // userCodeLabel formats a typed device code as XXXX-XXXX for display ("" when it is not a code).
 func userCodeLabel(code string) string {
 	c := store.NormCode(code)
@@ -86,6 +85,7 @@ func userCodeLabel(code string) string {
 	return c[:4] + "-" + c[4:]
 }
 
+// keyPrefix namespaces an account's key (and node) names: names are unique across the hub.
 func keyPrefix(u store.User) string { return u.Handle + "." }
 
 func shortName(u store.User, name string) string { return strings.TrimPrefix(name, keyPrefix(u)) }

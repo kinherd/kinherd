@@ -14,8 +14,8 @@ credits, which that device's owner earns; requests on your own devices, and on d
 group ([GROUPS.md](GROUPS.md)), are always free. Credits are a usage allowance inside one hub: the hub has no way
 to buy them and no way to pay them out.
 
-Both modes share the wallet, the holds, the double-entry ledger, the listings and the fee (`internal/credits`,
-`internal/store/market.go`). The price-table mode adds:
+Both modes share the wallet, the holds, the double-entry ledger and the fee (`internal/credits`,
+`internal/store/market.go`), and the listings (`internal/store/listings.go`). The price-table mode adds:
 
 - **price-table mode** (`market.priceTable`): the operator pushes one table of prices per model and size class,
   and sellers cannot set their own price;

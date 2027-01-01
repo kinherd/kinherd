@@ -1012,10 +1012,10 @@ func (s *Server) process(ctx context.Context) error {
 	// The running checks (pinned files, plugin directories, mapped files) run off this loop, so pausing, stopping
 	// and health checks never wait for them. The first one, once the model has loaded, must succeed before the
 	// model counts as loaded; a later one that cannot list the mapped files is a gap (owner only; "require" stops
-	// the model), as is one that does not answer within stuckAfter.
+	// the model), as is one that does not answer within 2*checkTimeout + noAnswerGrace.
 	checkDone := make(chan error, 1)
 	checking, noAnswer := false, false
-	var stuck <-chan time.Time // fires when the running check is late (stuckAfter)
+	var stuck <-chan time.Time // fires when the running check is late
 	var stuckT *time.Timer
 	defer func() {
 		if stuckT != nil {

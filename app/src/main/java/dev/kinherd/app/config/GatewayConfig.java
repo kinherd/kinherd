@@ -19,7 +19,7 @@ import java.util.List;
 /**
  * Validated gateway.conf. Fatal problems (bad JSON, no keystore password, no usable token, out-of-range numbers) throw
  * {@link ConfigException}; recoverable ones (an ignored token, an unknown key) are kept in {@link #warnings}.
- * See README.md "Config reference" for every key.
+ * See app/README.md "Config reference" for every key.
  *
  * <p>Roles: a <b>hub</b> (default) serves clients and routes to model nodes ({@code "nodes"}, legacy {@code "peers"},
  * plus nodes that register themselves). A <b>node</b> serves models to its hub only: it accepts tokens marked

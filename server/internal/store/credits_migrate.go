@@ -12,8 +12,8 @@ import (
 
 // Numbered migrations of the credits ledger. Each runs once, in ascending order, after the schema and the other
 // migrations; a meta row migrate.credits.<n> records that it ran. Numbers are reserved per part of the feature:
-// 1-9 the ledger (credits_migrate_ledger.go), 10-19 the market (credits_migrate_market.go), 20-29 the account
-// pages (credits_migrate_account.go). A migration must be safe on a database that never used the marketplace.
+// 1-9 the ledger (credits_migrate_ledger.go), 10-19 the market and 20-29 the account pages (both unused so far).
+// A migration must be safe on a database that never used the marketplace.
 
 type creditMigration struct {
 	n    int

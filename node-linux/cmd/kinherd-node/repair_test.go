@@ -134,6 +134,30 @@ func TestRunStopsAtSIGTERM(t *testing.T) {
 	waitExit(t, exited)
 }
 
+// The first SIGTERM stops the node but leaves its running jobs their time; the second one ends the wait.
+func TestStopSignals(t *testing.T) {
+	stopped := make(chan struct{})
+	hurry := stopSignals(func() { close(stopped) })
+	kill := func() {
+		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kill()
+	<-stopped
+	select {
+	case <-hurry:
+		t.Fatal("no time for the running jobs")
+	case <-time.After(300 * time.Millisecond):
+	}
+	kill()
+	select {
+	case <-hurry:
+	case <-time.After(stopGrace() - time.Second):
+		t.Fatal("still waiting after the second signal")
+	}
+}
+
 // After `pair`, a node that started before it does not count as online.
 func TestUpDoesNotCountTheOldPairing(t *testing.T) {
 	p := pairedHome(t)

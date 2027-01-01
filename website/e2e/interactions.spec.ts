@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Page } from '@playwright/test';
 import { test, expect, gotoOk, hubApi } from './fixtures';
 
 test('header navigation works', async ({ page }) => {
@@ -102,6 +101,12 @@ test.describe('without JavaScript', () => {
     await expect(page.locator('main').locator('button, input, select').filter({ visible: true })).toHaveCount(0);
     if (isMobile) await expect(page.getByRole('navigation', { name: 'Mobile' }).getByRole('link', { name: 'Download' })).toBeVisible();
   });
+
+  test('the demo does not say that it is loading', async ({ page }) => {
+    await gotoOk(page, '/sandbox/');
+    for (const text of ['Send through the hub', 'Join as a node']) await expect(page.getByRole('button', { name: text, exact: true })).toBeVisible();
+    await expect(page.getByText('Loading the demo…').filter({ visible: true })).toHaveCount(0);
+  });
 });
 
 test('registry shows live data from the hub when it answers', async ({ page }) => {
@@ -127,14 +132,27 @@ test('product page: everything included, each with its documentation, and nothin
   await expect(page.locator('main')).not.toContainText(/marketplace|credits|waitlist/i);
 });
 
-/** Open the demo and wait for its script: a click on the server-rendered button before that does nothing. */
-async function openDemo(page: Page) {
+test('sandbox: the buttons say that the demo is loading until its script is there', async ({ page }) => {
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  await page.route(/\/_astro\/Sandbox\.[^/]+\.js$/, async (r) => {
+    await held;
+    await r.continue();
+  });
   await gotoOk(page, '/sandbox/');
-  await expect(page.locator('astro-island[ssr]')).toHaveCount(0);
-}
+  const buttons = [page.getByTestId('sandbox-send'), page.getByTestId('join-node')];
+  for (const b of buttons) {
+    await expect(b).toBeDisabled();
+    await expect(b.getByText('Loading the demo…')).toBeVisible();
+  }
+  release();
+  for (const b of buttons) await expect(b).toBeEnabled();
+  await expect(buttons[0]!).toHaveText('Send through the hub');
+  await expect(buttons[1]!).toHaveText('Join as a node');
+});
 
 test('sandbox: simulated route through the hub, with failover', async ({ page }) => {
-  await openDemo(page);
+  await gotoOk(page, '/sandbox/');
   await expect(page.getByText('Your photo never leaves this browser.')).toBeVisible();
   const explanation = page.getByTestId('sandbox-explanation');
   await expect(explanation).toContainText('Living Room TV · NPU chosen: efficientnet-lite4-int8 works with tweaks');
@@ -157,7 +175,7 @@ test('sandbox: the browser joins as a node and classifies a photo locally', asyn
     if (u.hostname !== '127.0.0.1') external.push(r.url());
     if (r.method() !== 'GET') external.push(`${r.method()} ${r.url()}`);
   });
-  await openDemo(page);
+  await gotoOk(page, '/sandbox/');
   await page.getByTestId('join-node').click();
   await expect(page.getByTestId('join-status')).toContainText('This browser is a node', { timeout: 30_000 });
   await page.getByTestId('sandbox-send').click();
@@ -173,7 +191,7 @@ test('sandbox: a failed download says so, and trying again works', async ({ page
   test.skip(process.env['E2E_SKIP_MODEL'] === '1', 'E2E_SKIP_MODEL=1: in-browser model test skipped');
   const runtime = /\/ort\/[\d.]+\/ort\.bin$/;
   await page.route(runtime, (r) => r.fulfill({ status: 503 }));
-  await openDemo(page);
+  await gotoOk(page, '/sandbox/');
   await page.getByTestId('join-node').click();
   await expect(page.getByTestId('join-card').getByRole('alert')).toContainText('HTTP 503');
   await page.unroute(runtime);

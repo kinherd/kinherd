@@ -55,7 +55,7 @@ func (s *Store) CreateOwner(name string) (Owner, error) {
 
 const ownerSelect = `SELECT o.id, o.name, o.created_at,
 	COALESCE((SELECT balance FROM ledger_accounts a WHERE a.kind='wallet' AND a.owner_id=o.id),0),
-	COALESCE((SELECT SUM(amount-captured) FROM holds h WHERE h.buyer_owner=o.id AND h.state='held'),0),
+	COALESCE((SELECT SUM(amount-captured) FROM ` + openHolds + ` WHERE h.buyer_owner=o.id AND h.state='held'),0),
 	(SELECT COUNT(*) FROM keys k WHERE k.owner_id=o.id AND k.revoked_at IS NULL)
 	FROM owners o`
 

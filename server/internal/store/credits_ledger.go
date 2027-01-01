@@ -231,7 +231,7 @@ func earnCapped(tx interface {
 	day := Day(now)
 	var heldAll, heldPair credits.Micro
 	if heldExcept >= 0 && (pol.MaxPerDay > 0 || pol.PairCap() > 0) {
-		rows, err := tx.Query(`SELECT buyer_owner, amount, fee_bps FROM holds WHERE state='held' AND size_class<>'' AND seller_owner=? AND id<>?`,
+		rows, err := tx.Query(`SELECT buyer_owner, amount, fee_bps FROM `+openHolds+` WHERE state='held' AND size_class<>'' AND seller_owner=? AND id<>?`,
 			seller, heldExcept)
 		if err != nil {
 			return false, err
@@ -472,13 +472,14 @@ func (s *Store) Frozen(owner, nodeKey int64) (bool, error) { return frozen(s.db,
 
 // --- balances and history ---
 
-// balanceCols are an owner's available, held, pending, frozen and entries sum (the owner id is the one argument
-// of every subquery, bound once per row through o.id).
+// balanceCols are an owner's available, held, pending and frozen credits (o.id is the owner). entriesCol is the sum
+// of all entries the owner ever had: only reconciliation needs it, and it costs more with every request.
 const balanceCols = `COALESCE((SELECT balance FROM ledger_accounts a WHERE a.kind='wallet' AND a.owner_id=o.id),0),
-	COALESCE((SELECT SUM(amount-captured) FROM holds h WHERE h.buyer_owner=o.id AND h.state='held'),0),
+	COALESCE((SELECT SUM(amount-captured) FROM ` + openHolds + ` WHERE h.buyer_owner=o.id AND h.state='held'),0),
 	COALESCE((SELECT SUM(amount) FROM credit_pending p WHERE p.owner_id=o.id AND p.state='pending'),0),
-	COALESCE((SELECT SUM(amount) FROM credit_pending p WHERE p.owner_id=o.id AND p.state='frozen'),0),
-	COALESCE((SELECT SUM(amount) FROM credit_entries e WHERE e.owner_id=o.id),0)`
+	COALESCE((SELECT SUM(amount) FROM credit_pending p WHERE p.owner_id=o.id AND p.state='frozen'),0)`
+
+const entriesCol = `COALESCE((SELECT SUM(amount) FROM credit_entries e WHERE e.owner_id=o.id),0)`
 
 func scanBalance(row interface{ Scan(...any) error }) (CreditBalance, error) {
 	var b CreditBalance
@@ -492,15 +493,17 @@ func scanBalance(row interface{ Scan(...any) error }) (CreditBalance, error) {
 
 // CreditSummary is owner's balance at now; sql.ErrNoRows when there is no such owner.
 func (s *Store) CreditSummary(owner int64, pol credits.EarnPolicy, now time.Time) (CreditSummary, error) {
-	b, err := scanBalance(s.db.QueryRow(`SELECT o.id, `+balanceCols+` FROM owners o WHERE o.id=?`, owner))
+	b, err := scanBalance(s.db.QueryRow(`SELECT o.id, `+balanceCols+`, 0 FROM owners o WHERE o.id=?`, owner))
 	if err != nil {
 		return CreditSummary{Owner: owner}, err
 	}
 	sum := CreditSummary{Owner: owner, Available: b.Available, Held: b.Held, Pending: b.Pending, Frozen: b.Frozen, EarnCap: max(pol.MaxPerDay, 0)}
 	var next sql.NullInt64
 	var today int64
-	if err := s.db.QueryRow(`SELECT MIN(release_at) FROM credit_pending WHERE owner_id=? AND state='pending'`, owner).Scan(&next); err != nil {
-		return sum, err
+	if b.Pending > 0 { // without lots of its own the query would walk those of every owner
+		if err := s.db.QueryRow(`SELECT MIN(release_at) FROM credit_pending WHERE owner_id=? AND state='pending'`, owner).Scan(&next); err != nil {
+			return sum, err
+		}
 	}
 	if next.Valid {
 		t := time.UnixMilli(next.Int64).UTC()
@@ -603,7 +606,7 @@ func (s *Store) CreditBalances(after int64, limit int) ([]CreditBalance, error) 
 	if limit <= 0 {
 		return out, nil
 	}
-	rows, err := s.db.Query(`SELECT o.id, `+balanceCols+` FROM owners o WHERE o.id>? ORDER BY o.id LIMIT ?`, after, limit)
+	rows, err := s.db.Query(`SELECT o.id, `+balanceCols+`, `+entriesCol+` FROM owners o WHERE o.id>? ORDER BY o.id LIMIT ?`, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1194,7 +1197,7 @@ func (s *Store) CreditCheck() error {
 	if err := s.LedgerCheck(); err != nil {
 		return err
 	}
-	rows, err := s.db.Query(`SELECT o.id, ` + balanceCols + ` FROM (SELECT id FROM owners UNION SELECT owner_id FROM credit_entries WHERE owner_id<>0
+	rows, err := s.db.Query(`SELECT o.id, ` + balanceCols + `, ` + entriesCol + ` FROM (SELECT id FROM owners UNION SELECT owner_id FROM credit_entries WHERE owner_id<>0
 		UNION SELECT owner_id FROM ledger_accounts WHERE kind IN ('wallet','pending') UNION SELECT buyer_owner FROM holds WHERE state='held') o ORDER BY o.id`)
 	if err != nil {
 		return err

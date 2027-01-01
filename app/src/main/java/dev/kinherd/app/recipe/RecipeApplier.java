@@ -17,13 +17,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Applies one recipe, step by step, stopping at the first failure:
  * <ol>
- *   <li>signature: must verify against {@code trustedPublishers} → else <b>failed</b>;</li>
+ *   <li>signature: must verify against {@code trustedPublishers} → else <b>failed</b>, and the signed revocation list must
+ *       not name the recipe → else <b>revoked</b>; both are checked again after the packages arrived;</li>
  *   <li>match: re-checked against this device → else <b>skipped</b>; adapter must be {@code android} and
  *       {@code node.flavor} (if set) this build's flavor → else <b>skipped</b> ("needs flavor nnapi");</li>
  *   <li>packages: each {@code models[]} entry is downloaded, verified and installed ({@link Env#install});</li>
@@ -101,8 +103,12 @@ public final class RecipeApplier {
     }
 
     private final Env env;
+    private final Function<Recipe, String> revoked;
 
-    public RecipeApplier(Env env) { this.env = env; }
+    public RecipeApplier(Env env) { this(env, r -> null); }
+
+    /** @param revoked why the signed revocation list forbids a recipe, or null */
+    public RecipeApplier(Env env, Function<Recipe, String> revoked) { this.env = env; this.revoked = revoked; }
 
     public Outcome apply(Recipe r) { return apply(r, null); }
 
@@ -120,8 +126,8 @@ public final class RecipeApplier {
     private Outcome run(Recipe r, boolean addOn) {
         List<String> done = new ArrayList<>();
         env.progress(r, "checking signature");
-        try { env.publishers().verify(r.doc); }
-        catch (TrustedPublishers.SignatureException e) { return new Outcome(FAILED, SIGNATURE_NOTE + e.getMessage()); }
+        Outcome no = refused(r);
+        if (no != null) return no;
         String why = RecipeMatcher.mismatch(r, env.device());
         if (why != null) return new Outcome(SKIPPED, "does not match this device: " + why);
         if (!"android".equals(r.adapter)) return new Outcome(SKIPPED, "needs adapter " + r.adapter + " (this node is android)");
@@ -132,6 +138,8 @@ public final class RecipeApplier {
             try { done.add(env.install(m.id, m.version)); }
             catch (Exception e) { return fail("package " + m.id + " v" + m.version + ": " + msg(e), done); }
         }
+        no = refused(r); // again: a download takes long enough for a key or the recipe to be revoked meanwhile
+        if (no != null) return no;
         if (addOn) { // its tweaks could overwrite those the device's own recipe set for a shared model
             if (!r.models.isEmpty()) done.add("tweaks not applied (add-on recipe)");
         } else try {
@@ -179,6 +187,14 @@ public final class RecipeApplier {
         if (!misses.isEmpty()) return fail("expectation not met: " + String.join(", ", misses), done);
         if (!seen.isEmpty()) done.add(String.join(", ", seen));
         return new Outcome(APPLIED, String.join("; ", done));
+    }
+
+    /** Why the signature or the revocation list forbids {@code r} now, or null. */
+    private Outcome refused(Recipe r) {
+        try { env.publishers().verify(r.doc); }
+        catch (TrustedPublishers.SignatureException e) { return new Outcome(FAILED, SIGNATURE_NOTE + e.getMessage()); }
+        String why = revoked.apply(r);
+        return why == null ? null : new Outcome(RecipeStore.REVOKED, why);
     }
 
     /** {@code ", p50 queue 0.1, render 2.0, … ms"}, or "" when the env did not record stages. */

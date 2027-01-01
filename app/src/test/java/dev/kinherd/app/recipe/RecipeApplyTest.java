@@ -16,9 +16,11 @@ import org.junit.Test;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** The recipe apply state machine (fake node environment) and the manager's auto-apply / outbox behaviour. */
 public class RecipeApplyTest {
@@ -40,8 +42,10 @@ public class RecipeApplyTest {
         @Override public String flavor() { return flavor; }
         @Override public DeviceFacts device() { return RecipeMatchTest.TV; }
         @Override public TrustedPublishers publishers() { return trusting ? TestKeys.trusted() : TrustedPublishers.NONE; }
+        Runnable duringInstall = () -> {};
         @Override public String install(String id, String version) throws Exception {
             calls.add("install " + id + " " + version);
+            duringInstall.run();
             if (installError != null) throw installError;
             return "installed " + id + " v" + version;
         }
@@ -52,8 +56,10 @@ public class RecipeApplyTest {
         @Override public String mergeConfig(Recipe r) { calls.add("config " + r.config.length()); return "config memoryBudgetMB"; }
         @Override public void reload() { calls.add("reload"); }
         boolean withStages;
+        Runnable duringBenchmark = () -> {};
         @Override public RecipeApplier.Bench benchmark(String model, int warmup, int runs) {
             calls.add("bench " + model + " " + warmup + "+" + runs);
+            duringBenchmark.run();
             double[] inv = new double[runs], run = new double[runs], tot = new double[runs];
             for (int i = 0; i < runs; i++) { inv[i] = invoke + i * 0.1; run[i] = inv[i] + 5; tot[i] = inv[i] + 30; }
             if (!withStages) return new RecipeApplier.Bench("1", "nnapi:mtk-mdla_shim", List.of(), inv, run, tot);
@@ -64,7 +70,8 @@ public class RecipeApplyTest {
             return new RecipeApplier.Bench("1", "litert-gpu", List.of(), inv, run, tot, st);
         }
         @Override public String benchmarkBlocked() { return blocked; }
-        @Override public void send(String frame) { sent.add(frame); }
+        Runnable onSend = () -> {};
+        @Override public void send(String frame) { sent.add(frame); onSend.run(); }
         @Override public void progress(Recipe r, String step) {}
         JSONObject sent(String type) throws Exception {
             for (String s : sent) { JSONObject o = new JSONObject(s); if (type.equals(o.optString("type"))) return o; }
@@ -269,8 +276,7 @@ public class RecipeApplyTest {
         String frame = "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{" + BODY + "}") + "," + TestKeys.sign("{" + BODY.replace("\"id\":\"tv\"", "\"id\":\"phone\"").replace("MT9638", "Tensor") + "}") + "]}";
         m.message(null, "recipes", frame);
         m.message(null, "recipes", frame); // pushed again (e.g. after the reload's reconnect): not applied twice
-        worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
-        worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+        drain(worker);
         assertEquals(1, env.calls.stream().filter(c -> c.equals("reload")).count());
         assertEquals("applied", store.outcome("tv").status);
         assertEquals(null, store.outcome("phone")); // does not match this device
@@ -278,7 +284,7 @@ public class RecipeApplyTest {
         assertTrue(m.describe(), m.describe().contains("1 recipe(s) from the hub do not match"));
         // a tap re-applies
         assertTrue(m.apply("tv"));
-        worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+        drain(worker);
         assertEquals(2, env.calls.stream().filter(c -> c.equals("reload")).count());
         // outbox: frames sent while no link is up wait for the welcome
         m.send("{\"type\":\"recipeStatus\"}");
@@ -313,6 +319,97 @@ public class RecipeApplyTest {
         assertEquals(RecipeApplier.APPLIED, store.outcome("tv").status);
         assertTrue(env.calls.contains("reload"));
         worker.shutdownNow();
+    }
+
+    /** A trust update and a revocation list act while a package still downloads, in the order they came. */
+    @Test(timeout = 20_000) public void listsActDuringADownloadAndTheRecipeTheyForbidIsRefused() throws Exception {
+        FakeEnv env = new FakeEnv();
+        ScheduledExecutorService lists = Executors.newSingleThreadScheduledExecutor(), worker = Executors.newSingleThreadScheduledExecutor();
+        RecipeStore store = new RecipeStore(null);
+        RecipeManager m = new RecipeManager(store, () -> env, () -> true, lists, worker, System::currentTimeMillis);
+        List<String> frames = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch downloading = new CountDownLatch(1), finish = new CountDownLatch(1);
+        AtomicReference<String> revoked = new AtomicReference<>();
+        m.setRevokedCheck(r -> revoked.get());
+        m.setTrustHandler(t -> frames.add("trust"));
+        m.setRevocationHandler(t -> { frames.add("list"); revoked.set(RecipeStore.REVOKED_BY_LIST + 4); });
+        env.duringInstall = () -> { downloading.countDown(); await(finish); };
+        m.message(null, "recipes", "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{" + BODY + "}") + "]}");
+        await(downloading);
+        m.message(null, "trust", "{}");
+        m.message(null, "revocations", "{}");
+        drain(lists);
+        assertEquals(List.of("trust", "list"), frames); // the download is still running
+        finish.countDown();
+        drain(worker);
+        assertEquals(List.of("install effnet 1"), env.calls); // no tweaks, no config, no reload
+        assertEquals(RecipeStore.REVOKED, store.outcome("tv").status);
+        assertEquals(RecipeStore.REVOKED, env.sent("recipeStatus").getString("status"));
+        lists.shutdownNow();
+        worker.shutdownNow();
+    }
+
+    /** A recipe never starts before the trust frame that came ahead of it is done. */
+    @Test(timeout = 20_000) public void aRecipeWaitsForTheTrustFrameBeforeIt() throws Exception {
+        FakeEnv env = new FakeEnv();
+        env.trusting = false;
+        ScheduledExecutorService lists = Executors.newSingleThreadScheduledExecutor(), worker = Executors.newSingleThreadScheduledExecutor();
+        RecipeStore store = new RecipeStore(null);
+        RecipeManager m = new RecipeManager(store, () -> env, () -> true, lists, worker, System::currentTimeMillis);
+        CountDownLatch go = new CountDownLatch(1);
+        m.setTrustHandler(t -> { await(go); env.trusting = true; });
+        m.message(null, "trust", "{}");
+        m.message(null, "recipes", "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{" + BODY + "}") + "]}");
+        drain(worker);
+        assertTrue(m.apply("tv")); // a tap waits as well
+        drain(worker);
+        assertTrue(env.calls.toString(), env.calls.isEmpty());
+        go.countDown();
+        drain(lists);
+        drain(worker);
+        assertEquals(RecipeApplier.APPLIED, store.outcome("tv").status);
+        lists.shutdownNow();
+        worker.shutdownNow();
+    }
+
+    /** What changes after the last check before the tweaks is seen when the outcome is recorded. */
+    @Test public void aKeyOrListThatChangesDuringTheReloadUndoesTheRecipe() throws Exception {
+        for (boolean list : new boolean[]{true, false}) {
+            RecipeStore store = new RecipeStore(null);
+            AtomicReference<String> revoked = new AtomicReference<>();
+            FakeEnv env = new FakeEnv();
+            ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
+            store.putTweaks("effnet", dev.kinherd.app.model.ModelTweaks.fromJson(new JSONObject("{\"allowFp16\":false}")), "k", "tv");
+            store.putTweaks("other", dev.kinherd.app.model.ModelTweaks.fromJson(new JSONObject("{\"allowFp16\":false}")), "k", "another");
+            env.duringBenchmark = () -> { if (list) revoked.set(RecipeStore.REVOKED_BY_LIST + 4); else env.trusting = false; };
+            RecipeManager m = new RecipeManager(store, () -> env, () -> true, worker, System::currentTimeMillis);
+            m.setRevokedCheck(r -> revoked.get());
+            m.offer("{\"recipes\":[" + TestKeys.sign("{" + BODY + "}") + "]}");
+            drain(worker);
+            assertEquals(RecipeStore.REVOKED, store.outcome("tv").status);
+            assertEquals(java.util.Set.of("other"), store.tweaks().keySet());
+            assertTrue(m.describe(), m.describe().contains("1 message(s) waiting")); // the hub is told after "applied"
+            worker.shutdownNow();
+        }
+    }
+
+    /** The key is trusted between the refusal and its record: nobody else would start the recipe again. */
+    @Test public void aRefusalThatTrustOvertookIsAppliedAfterAll() throws Exception {
+        FakeEnv env = new FakeEnv();
+        env.trusting = false;
+        env.onSend = () -> env.trusting = true;
+        ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
+        RecipeStore store = new RecipeStore(null);
+        RecipeManager m = new RecipeManager(store, () -> env, () -> true, worker, System::currentTimeMillis);
+        m.offer("{\"recipes\":[" + TestKeys.sign("{" + BODY + "}") + "]}");
+        drain(worker);
+        drain(worker);
+        assertEquals(RecipeApplier.APPLIED, store.outcome("tv").status);
+        worker.shutdownNow();
+    }
+
+    static void await(CountDownLatch l) {
+        try { assertTrue(l.await(10, TimeUnit.SECONDS)); } catch (InterruptedException e) { throw new IllegalStateException(e); }
     }
 
     @Test public void withoutAutomaticRecipesTrustOnlyClearsTheStaleFailure() throws Exception {

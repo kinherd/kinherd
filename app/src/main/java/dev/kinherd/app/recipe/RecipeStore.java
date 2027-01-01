@@ -151,6 +151,16 @@ public final class RecipeStore {
         save();
     }
 
+    /** Drops the tweaks recipe {@code recipeId} set. */
+    public synchronized void dropTweaksOf(String recipeId) {
+        boolean changed = false;
+        for (String model : new java.util.ArrayList<>(tweaks.keySet())) if (recipeId.equals(tweakRecipes.get(model))) {
+            tweaks.remove(model); tweakSigners.remove(model); tweakRecipes.remove(model);
+            changed = true;
+        }
+        if (changed) save();
+    }
+
     /** The owner opted in on this device to provision request {@code request} for recipe {@code ref} ("id@version"). */
     public synchronized void consent(String request, String ref) { consents.put(request, ref); save(); }
 

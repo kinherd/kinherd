@@ -39,8 +39,9 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
 
     AndroidRecipeEnv(Context app, RecipeManager manager) { this.app = app; this.manager = manager; }
 
+    /** The running core; waits while one is starting (a trust update or a list may reload it at any time). */
     private static GatewayCore core() throws Exception {
-        GatewayCore c = CoreHolder.current();
+        GatewayCore c = CoreHolder.await(RELOAD_WAIT_MS);
         if (c == null) throw new Exception("gateway is not running");
         return c;
     }
@@ -65,7 +66,7 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
     }
 
     @Override public String install(String id, String version) throws Exception {
-        return new PackageInstaller(HubHttp.of(core()), CoreHolder.installedModels(app), publishers()).install(id, version).note;
+        return new PackageInstaller(HubHttp.of(core()), CoreHolder.installedModels(app), this::publishers).install(id, version).note;
     }
 
     @Override public void saveTweaks(Recipe r, Recipe.ModelSpec m) {
@@ -95,6 +96,14 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
 
     @Override public RecipeApplier.Bench benchmark(String model, int warmup, int runs) throws Exception {
         GatewayCore c = core();
+        try { return benchmark(c, model, warmup, runs); }
+        catch (Exception e) {
+            if (CoreHolder.current() == c) throw e;
+            return benchmark(CoreHolder.awaitReplaced(c, RELOAD_WAIT_MS), model, warmup, runs); // a reload took the core away
+        }
+    }
+
+    private static RecipeApplier.Bench benchmark(GatewayCore c, String model, int warmup, int runs) throws Exception {
         ModelScheduler s = c.scheduler;
         if (!s.has(model)) throw new Exception("model " + model + " is not installed");
         double[] invoke = new double[runs], runner = new double[runs], total = new double[runs];

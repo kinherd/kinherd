@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 import okhttp3.HttpUrl;
@@ -56,9 +57,10 @@ public final class PackageInstaller {
 
     private final Hub hub;
     private final File root;
-    private final TrustedPublishers trusted;
+    private final Supplier<TrustedPublishers> trusted;
 
-    public PackageInstaller(Hub hub, File root, TrustedPublishers trusted) { this.hub = hub; this.root = root; this.trusted = trusted; }
+    /** @param trusted the publisher keys now: asked before the download and again before the package goes live */
+    public PackageInstaller(Hub hub, File root, Supplier<TrustedPublishers> trusted) { this.hub = hub; this.root = root; this.trusted = trusted; }
 
     public static final class InstallException extends Exception {
         public InstallException(String msg) { super(msg); }
@@ -78,8 +80,7 @@ public final class PackageInstaller {
         Map<String, Object> doc;
         try { doc = CanonicalJson.parseObject(mfText); }
         catch (CanonicalJson.JsonException e) { throw new InstallException("manifest.json is not valid JSON: " + e.getMessage()); }
-        try { trusted.verify(doc); }
-        catch (TrustedPublishers.SignatureException e) { throw new InstallException("manifest.json " + e.getMessage()); }
+        verify(doc);
         ModelManifest m;
         try { m = ModelManifest.parse(mfText); } catch (ManifestException e) { throw new InstallException("manifest.json: " + e.getMessage()); }
         if (!m.id.equals(id) || !m.version.equals(version))
@@ -115,6 +116,7 @@ public final class PackageInstaller {
             writeStamp(dir, model, got);
             try { new ModelRegistry(new Sha256Verifier()).load(dir); } // the same checks the registry will run
             catch (ManifestException | PackageVerifier.VerificationException | IOException e) { throw new InstallException("package invalid: " + e.getMessage()); }
+            verify(doc); // the key may have been revoked while the files came in
             swap(dir, target);
             return new Result(true, "installed " + id + " v" + version);
         } catch (IOException e) {
@@ -122,6 +124,11 @@ public final class PackageInstaller {
         } finally {
             deleteTree(staging);
         }
+    }
+
+    private void verify(Map<String, Object> doc) throws InstallException {
+        try { trusted.get().verify(doc); }
+        catch (TrustedPublishers.SignatureException e) { throw new InstallException("manifest.json " + e.getMessage()); }
     }
 
     /** Roots already cleaned up in this process; guarded by the class. */

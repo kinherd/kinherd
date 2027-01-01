@@ -41,6 +41,7 @@ public class PackageInstallerTest {
     final Map<String, String> etags = new HashMap<>();
     File root;
     volatile java.util.function.Consumer<String> onRequest = path -> {}; // called with each path before it is answered
+    volatile dev.kinherd.app.trust.TrustedPublishers trusted = TestKeys.trusted();
 
     static final byte[] MODEL = "not really a tflite model, but bytes".getBytes(StandardCharsets.UTF_8);
     static final byte[] LABELS = "cat\ndog\n".getBytes(StandardCharsets.UTF_8);
@@ -81,7 +82,7 @@ public class PackageInstallerTest {
 
     PackageInstaller installer(String token) {
         return new PackageInstaller(path -> new OkHttpClient().newCall(new Request.Builder().url(hub.url(path)).header("Authorization", "Bearer " + token).build()).execute(),
-                root, TestKeys.trusted());
+                root, () -> trusted);
     }
 
     @Test public void installsSignedPackageAtomically() throws Exception {
@@ -182,6 +183,13 @@ public class PackageInstallerTest {
         assertTrue(old.mkdir() && staging.mkdir());
         PackageInstaller.recover(root);
         assertTrue(old.isDirectory() && staging.isDirectory());
+    }
+
+    @Test public void aKeyRevokedDuringTheDownloadRefusesThePackage() throws Exception {
+        publish("1", TestKeys.sign(manifest("1", MODEL)), MODEL, LABELS);
+        onRequest = path -> { if (path.endsWith("labels.txt")) trusted = dev.kinherd.app.trust.TrustedPublishers.NONE; };
+        expectFailure("untrusted key");
+        assertFalse(new File(root, "effnet").exists());
     }
 
     @Test public void installsAChatPackageWithItsLoraAdapter() throws Exception {

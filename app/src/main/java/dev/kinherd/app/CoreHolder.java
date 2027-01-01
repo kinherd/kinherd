@@ -35,6 +35,9 @@ final class CoreHolder {
     private static GatewayLog log;
     private static RecipeManager recipes;
     private static KeystoreTokenVault vault;
+    // the last core's: what the lists thread and the recipe worker go by while the core is being replaced
+    private static volatile dev.kinherd.app.model.Revocations revocations;
+    private static volatile boolean autoApplyRecipes;
 
     private CoreHolder() {}
 
@@ -92,6 +95,7 @@ final class CoreHolder {
             }
             core = c;
             error = err;
+            if (c != null) { revocations = c.revocations; autoApplyRecipes = c.config.autoApplyRecipes; }
             LOCK.notifyAll();
         }
     }
@@ -146,7 +150,7 @@ final class CoreHolder {
         long deadline = System.currentTimeMillis() + ms;
         synchronized (LOCK) {
             while (true) {
-                if (core != null && core != old) return core;
+                if (core != null && core != old && !stale) return core;
                 if (core == null && error != null && initGeneration == generation) throw new Exception("gateway did not restart: " + error);
                 long left = deadline - System.currentTimeMillis();
                 if (left <= 0) throw new Exception("gateway did not restart within " + ms / 1000 + " s");
@@ -196,28 +200,31 @@ final class CoreHolder {
         Context app = ctx.getApplicationContext();
         synchronized (LOCK) {
             if (recipes == null) {
-                ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "recipes"); t.setDaemon(true); return t; });
+                ScheduledExecutorService lists = thread("lists"), worker = thread("recipes");
                 RecipeStore store = new RecipeStore(new File(app.getFilesDir(), "recipes.json"));
                 AndroidRecipeEnv[] env = new AndroidRecipeEnv[1];
-                recipes = new RecipeManager(store, () -> env[0], () -> { GatewayCore c = current(); return c != null && c.config.autoApplyRecipes; },
-                        worker, System::currentTimeMillis);
+                recipes = new RecipeManager(store, () -> env[0], () -> autoApplyRecipes, lists, worker, System::currentTimeMillis);
                 env[0] = new AndroidRecipeEnv(app, recipes);
                 recipes.setFetcher(env[0]::fetchRecipes);
                 recipes.setTrustHandler(text -> AndroidTrust.apply(app, text));
-                recipes.setRevocationHandler(new AndroidRevocations(app, worker)); // docs/REVOCATION.md
+                recipes.setRevocationHandler(new AndroidRevocations(app, lists)); // docs/REVOCATION.md
                 GatewayCore.revocationsReload = () -> { // HTTP registration mode: a newer list changed what is revoked
                     GatewayCore c = current();
                     if (c != null && c.revocations != null) recipes(app).store().dropRevoked(c.revocations.list(), System.currentTimeMillis());
                     reload(app);
                 };
                 recipes.setRevokedCheck(r -> {
-                    GatewayCore c = current();
-                    dev.kinherd.app.trust.RevocationList l = c == null || c.revocations == null ? null : c.revocations.list();
+                    dev.kinherd.app.model.Revocations rs = revocations;
+                    dev.kinherd.app.trust.RevocationList l = rs == null ? null : rs.list();
                     return l != null && l.recipeRevoked(r.id, r.version) ? dev.kinherd.app.recipe.RecipeStore.REVOKED_BY_LIST + l.serial : null;
                 });
             }
             return recipes;
         }
+    }
+
+    private static ScheduledExecutorService thread(String name) {
+        return Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, name); t.setDaemon(true); return t; });
     }
 
     private static void shutdownAsync(GatewayCore c) {

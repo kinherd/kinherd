@@ -96,6 +96,14 @@ public class RecipeMatchTest {
         assertEquals("effnet", r.benchmarkModel);
         assertEquals("<40", r.expect.get("p50InvokeMs"));
         assertEquals("tv-mt9638@3", r.ref());
+        // the hub's range; the thread count is capped at the device's cores when the model is loaded
+        for (int threads : new int[]{1, 64, 0, 65}) {
+            try {
+                Recipe x = RecipeApplyTest.signed(RecipeApplyTest.BODY.replace("\"allowFp16\":false", "\"numThreads\":" + threads));
+                assertEquals(Integer.valueOf(threads), x.models.get(0).numThreads);
+                assertTrue(threads >= 1 && threads <= 64);
+            } catch (Recipe.RecipeException e) { assertTrue(e.getMessage(), threads < 1 || threads > 64); }
+        }
         try {
             Recipe.parse("{\"schema\":2,\"id\":\"X\",\"version\":0,\"match\":{\"os\":{\"android\":\">=x\"}},\"node\":{},"
                     + "\"models\":[{\"id\":\"m\",\"tweaks\":{\"numThreads\":99,\"mmapModel\":\"yes\"}}],\"verify\":{\"benchmark\":{\"expect\":{\"p50\":\"40\"}}}}");

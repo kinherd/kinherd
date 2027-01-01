@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"kinherd.dev/hub/server/internal/apierr"
@@ -56,7 +57,7 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 	}
 	// Only a client key with reach "market" buys: the admin key and operator keys never pay other owners' devices.
 	cross := s.crossOwner(b.p) && b.p.Kind == store.KindClient
-	pol := s.earnPolicy()
+	shares := sync.OnceValue(func() store.Shares { return s.sharesWith(b.p.Owner) })
 	var tiers [4][]offer
 	for _, c := range cands {
 		o := offer{node: c.Name, seller: s.ownerOfKey(c.KeyID), keyID: c.KeyID, rank: c.Rank, modelInfo: c.Model, lan: c.LAN, sealAlias: c.SealAlias}
@@ -78,24 +79,19 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 		if !s.shareable(c.Model) || !s.revocationReady(c) { // access.go: a chat model no signed package backs stays with its owner
 			continue
 		}
-		if b.p.Shared && c.Protected && s.groupsEnabled() {
-			if ok, err := s.st.SharedWith(b.p.Owner, c.KeyID, id); err == nil && ok {
-				o.own, o.shared, o.named, o.tier = true, true, true, tierShared
-				tiers[tierShared] = append(tiers[tierShared], o)
-				continue
-			}
+		if b.p.Shared && c.Protected && shares().Model(c.KeyID, id) {
+			o.own, o.shared, o.named, o.tier = true, true, true, tierShared
+			tiers[tierShared] = append(tiers[tierShared], o)
+			continue
 		}
-		o.named = s.knowsDevice(b.p.Owner, c.KeyID)
 		if !cross || !priced || o.listing == nil || o.listing.Visibility != store.VisibilityMarket || !c.Protected {
 			continue
 		}
 		if s.cfg.Market.RequireSealAlias && !c.SealAlias { // alias.go: it could only be named by its real name
 			continue
 		}
+		o.named = shares().Device(c.KeyID)
 		if !s.perBuyerOffer(&o, b, c) { // alias.go: market.requirePerBuyerKeys
-			continue
-		}
-		if !s.mayEarn(o.seller, b.p.Owner, c.KeyID, sPrice, pol, now) {
 			continue
 		}
 		if s.sameNetwork(b.ip, c.Name) { // it would earn nothing (same_network): not offered, so it never works for free
@@ -104,6 +100,7 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 		o.tier, o.quote = tierPriced, sPrice
 		tiers[tierPriced] = append(tiers[tierPriced], o)
 	}
+	tiers[tierPriced] = s.mayEarn(b.p.Owner, tiers[tierPriced], sPrice, now)
 	if len(tiers[tierOwn])+len(tiers[tierShared])+len(tiers[tierPriced]) == 0 {
 		return nil, apierr.Fail(apierr.ModelNotFound, "%s", noModel(id))
 	}
@@ -127,15 +124,35 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 	return out, nil
 }
 
-// mayEarn reports whether a seller's node may take one more priced request from buyer: not frozen and under the
-// earn caps. A ledger error leaves the node out.
-func (s *Server) mayEarn(seller, buyer, nodeKey int64, amount credits.Micro, pol credits.EarnPolicy, now time.Time) bool {
-	frozen, err := s.led().Frozen(seller, nodeKey)
-	if err != nil || frozen {
-		return false
+// earnLedger is the part of the ledger that answers CanEarn for many nodes at once.
+type earnLedger interface {
+	MayEarn(buyer int64, at []store.SellerNode, amount credits.Micro, pol credits.EarnPolicy, now time.Time) ([]bool, error)
+}
+
+var _ earnLedger = (*store.Store)(nil)
+
+// mayEarn keeps the offers whose node may take one more priced request from buyer: not frozen and under the earn
+// caps. A ledger error leaves all of them out.
+func (s *Server) mayEarn(buyer int64, os []offer, amount credits.Micro, now time.Time) []offer {
+	l, ok := s.led().(earnLedger)
+	if len(os) == 0 || !ok {
+		return nil
 	}
-	ok, _, err := s.led().CanEarn(seller, buyer, nodeKey, amount, pol, now)
-	return err == nil && ok
+	at := make([]store.SellerNode, len(os))
+	for i, o := range os {
+		at[i] = store.SellerNode{Seller: o.seller, NodeKey: o.keyID}
+	}
+	may, err := l.MayEarn(buyer, at, amount, s.earnPolicy(), now)
+	if err != nil {
+		return nil
+	}
+	keep := os[:0]
+	for i, o := range os {
+		if may[i] {
+			keep = append(keep, o)
+		}
+	}
+	return keep
 }
 
 // inFlightRoom reports whether node serves fewer than market.nodeInFlight other owners' credit requests now.
@@ -200,8 +217,8 @@ func insufficientMsg(model string, price credits.Micro, class credits.SizeClass,
 }
 
 // routeCredits is routeMarket in credits mode. Plaintext requests only use the free tiers (another owner's device
-// never sees a payload); a sealed request runs on the node it is addressed to, and when that node is priced the
-// table price of the envelope's size class is reserved before the request is forwarded and settled on its answer.
+// never sees a payload); a sealed request runs on the node it is addressed to, the only one in os, and when that node
+// is priced the table price of the envelope's size class is reserved before the request is forwarded and settled on its answer.
 func (s *Server) routeCredits(ctx context.Context, ri *reqInfo, b buyer, id, ct string, body []byte, os []offer) (routed, *apierr.Failure) {
 	if ri.sealedTo == "" {
 		free := slices.DeleteFunc(os, func(o offer) bool { return o.tier == tierPriced })
@@ -210,14 +227,10 @@ func (s *Server) routeCredits(ctx context.Context, ri *reqInfo, b buyer, id, ct 
 		}
 		return s.runFree(ctx, ri, b, id, ct, body, free)
 	}
-	i := slices.IndexFunc(os, func(o offer) bool { return o.node == ri.sealedTo })
-	if i < 0 { // the offers changed since sealedTarget (a freeze, a cap, the local link)
-		return routed{}, apierr.Fail(apierr.JobKeyUnknown, "node %s is not available to this key for model %s now; fetch GET /v1/sealing/keys?model=%s again", ri.shownNode(ri.sealedTo), id, id)
+	if os[0].tier != tierPriced {
+		return s.runFree(ctx, ri, b, id, ct, body, os)
 	}
-	if os[i].tier != tierPriced {
-		return s.runFree(ctx, ri, b, id, ct, body, os[i:i+1])
-	}
-	return s.runPriced(ctx, ri, b, id, ct, body, os[i])
+	return s.runPriced(ctx, ri, b, id, ct, body, os[0])
 }
 
 // localSelector keeps the nodes of names a local-only key may use (the link is checked again under the lock).
@@ -375,9 +388,8 @@ func sealedAnswer(o *jsonobj.Object) bool {
 }
 
 // sameNetwork reports whether the buyer's client address and the node's connection address are in the same /24
-// (IPv4) or /48 (IPv6): such a request earns nothing (credits.ReleaseSameNetwork). false when either is unknown.
-// sameNetwork reports whether the client and the node connect from one network (/24 or /48): such a pair earns
-// nothing, so a priced device on the buyer's network is neither offered nor run.
+// (IPv4) or /48 (IPv6): such a request earns nothing (credits.ReleaseSameNetwork), so a priced device on the buyer's
+// network is neither offered nor run. false when either is unknown.
 func (s *Server) sameNetwork(clientIP, node string) bool {
 	if s.sameNetHook != nil {
 		return s.sameNetHook(clientIP, node)
@@ -390,12 +402,7 @@ func (s *Server) realSameNetwork(clientIP, node string) bool {
 	if c == "" {
 		return false
 	}
-	for _, n := range s.nodes.Snapshot() {
-		if n.Name == node {
-			return clientip.Truncate(n.RemoteIP) == c
-		}
-	}
-	return false
+	return clientip.Truncate(s.nodes.RemoteIP(node)) == c
 }
 
 // creditSealingKeys is GET /v1/sealing/keys in credits mode: the job keys in tier order, each with its "price"

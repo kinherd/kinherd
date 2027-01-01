@@ -10,6 +10,7 @@ on:
       - server/**
       # files the hub's tests read from outside server/ (docs, schemas, copies kept in step with the hub's own)
       - docs/DIRECT.md
+      - docs/OPERATOR-API.md
       - docs/schema/**
       - testdata/protocol/**
       - sdk/testdata/**

@@ -88,8 +88,9 @@ What to know:
   sends it as one chunk, then `[DONE]`. Apps that stream work, but the text appears all at once.
 - **A long answer can be cut off.** A reverse proxy or CDN in front of the hub may end a request that stays silent for too
   long, often after about 100 s. Ask for shorter answers with `max_tokens`. The proxy itself waits up to 10 minutes.
-- **Which devices answer chats.** An Android phone that offers a chat model does. A Linux or Mac node does not open sealed
-  chats yet and answers 415; it does open sealed texts and images for embeddings. Phones take no pictures in a chat.
+- **Which devices answer chats.** An Android phone that offers a chat model does, and so does a Linux or Mac node newer
+  than version 0.3.8. Up to version 0.3.8 such a node opens only sealed texts and images for embeddings. Phones take no
+  pictures in a chat.
 - The Responses API, the Anthropic API and other OpenAI routes answer 404.
 
 ## When something fails
@@ -97,6 +98,8 @@ What to know:
 - If a device refuses before it runs anything, the proxy tries again: with the device's new key after a restart, or with
   the next pinned device if this one cannot open sealed chats. In every other case it sends a request only once. The one
   exception is a batch of embeddings the hub slows down: it is refused before it runs, and sent again a second later.
+- A chat with a Linux or Mac node up to version 0.3.8 fails with `unsupported_media_type` (415), or with `unavailable`
+  (503) when the hub is newer and does not name the node for chats. Update the node.
 - `outcome_unknown` means that the request was sent and no answer came back. It may have run. The OpenAI libraries do not
   repeat it by themselves.
 - `no_trusted_device` means that the hub named no device you have pinned. Nothing was sent. A device gets a new

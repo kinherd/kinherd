@@ -595,7 +595,10 @@ OpenAI tool calling works on node chat models end to end, streamed or not:
   `openai.chatTimeoutSec`, the audit log and `X-AIGW-Path*` apply as for any chat request. The tools themselves run
   on the client; neither the hub nor the node executes anything.
 - **Sealing**: the OpenAI routes refuse sealed bodies (415) with or without tools. A sealed chat goes to the native
-  API (`/v1/models/{id}/run`) and is answered in one piece, not streamed ([E2E.md](E2E.md) §6).
+  API (`/v1/models/{id}/run`) and is answered in one piece, not streamed ([E2E.md](E2E.md) §6). Linux and Mac nodes
+  answer it in versions after 0.3.8; up to 0.3.8 they refuse it with 415. The node opens the request and passes it to
+  llama-server like any other, so the same rules, limits and prompt cache apply. Only the status, the code of an
+  error and the token counts leave the node readable.
 
 ## Anthropic Messages and the OpenAI Responses API
 

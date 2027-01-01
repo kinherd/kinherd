@@ -311,7 +311,8 @@ still learn nothing: the answer is sealed to the client's one-time key).
 
 It lists the nodes this key may use for the model (own nodes, and other owners' listings it may use) that are
 online and advertise a valid job key, in the hub's ranking order. `node` is the name to bind to (§3): another
-account's device appears under its seller alias when it supports one (§3, *Seller alias*). Model not in scope or not served → 404
+account's device appears under its seller alias when it supports one (§3, *Seller alias*). For a chat model the list
+leaves out the Linux and Mac nodes that refuse sealed chats (§6, *Sealed chat*). Model not in scope or not served → 404
 `model_not_found`. `/v1/route` direct candidates carry the same `jobKey` of their node.
 
 **Verification by the client**, every time it uses a bundle: `kid` matches `pub`, `iat − 1 day ≤ now < exp`,
@@ -380,7 +381,13 @@ hub     → client: {"sealed": "…", "servedBy", "via", "path", "price", "charg
   the URL names; `stream` is ignored). The node runs it in one piece and seals its `chat.completion` answer; the
   token counts go out in the clear in `result.usage`. The hub applies the chat timeout (`openai.chatTimeoutSec`)
   and the token floor below. The node keeps its own chat rules (owner only for a chat model no signed package
-  backs, its `maxTokens` cap, revocation).
+  backs, its `maxTokens` cap, revocation). A Linux or Mac node also holds the rules that the hub cannot check here:
+  `n` is 1, and contents are text or inline `data:` images, at most 16 (else a sealed 400 `bad_request`).
+- **Which nodes answer sealed chats.** The Android app, and Linux and Mac nodes newer than version 0.3.8, which list
+  `sealed-chat` in their hello. Up to version 0.3.8 they answer a plain 415 before they open anything, so the request
+  did not run and a client may try the next device. A hub newer than 0.3.8 does not name such a node in
+  `/v1/sealing/keys` for a chat model; an older hub names it, and the client gets the 415. A new node answers behind an
+  old hub too.
 - Token accounting: the hub cannot read a sealed body, so it counts the `usage` the node reports; for models that
   count tokens (text tasks) a sealed run counts at least `openai.minChatTokens` in total, whatever the node reports
   (none, or 0/0).
@@ -417,7 +424,7 @@ credits mode ([CREDITS.md](CREDITS.md)).
 | 400 | `sealed_stale` | node | `iat` more than 300 s off |
 | 409 | `sealed_replay` | node | this `enc` was already opened |
 | 409 | `job_key_unknown` | hub, node | no node this key may use has a job key with that kid (or it rotated out) |
-| 415 | `unsupported_media_type` | hub | a sealed body on an endpoint that does not take one |
+| 415 | `unsupported_media_type` | hub, node | a sealed body on an endpoint that does not take one; a sealed chat on a Linux or Mac node up to version 0.3.8 |
 | — | `job_key_mismatch` | client library | the bundle's device key is not the pinned one (never sent on the wire) |
 | — | `job_key_unpinned` | client library | no pin for this node and the caller did not opt in to TOFU (never sent on the wire) |
 

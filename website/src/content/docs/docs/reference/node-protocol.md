@@ -79,7 +79,10 @@ Authorization: Bearer <node token>
   bound name as `servedBy` inside sealed answers ([E2E.md](https://github.com/kinherd/kinherd/blob/main/docs/E2E.md) §3, *Seller alias*). `per-buyer-keys` (with
   `seal-alias`): the node answers `jobKeyFor` with a job key and device key derived for that buyer pseudonym, and
   opens a sealed run that carries `buyer` with that buyer's keys only, bound to the run's `alias` only
-  ([E2E.md](https://github.com/kinherd/kinherd/blob/main/docs/E2E.md) §3, *Per-buyer keys*).
+  ([E2E.md](https://github.com/kinherd/kinherd/blob/main/docs/E2E.md) §3, *Per-buyer keys*). `sealed-chat`: the node answers sealed runs of its chat models. The Linux
+  and macOS node lists it in versions after 0.3.8. When its `device.os` starts with `Linux ` or `macOS` and the feature
+  is missing, the hub does not name the node to clients that want to seal a chat; any other node counts as able to,
+  because the Android app answers sealed chats and does not list the feature.
 - `jobKey` (optional): the node's current job key for end-to-end sealing, signed by its device key
   (`{"v":1,"kid","pub","iat","exp","device":{"alg","pub"},"sig"}`, [E2E.md](https://github.com/kinherd/kinherd/blob/main/docs/E2E.md) §2). The hub verifies it and
   ignores an invalid one; only nodes with a valid job key get sealed runs. Older hubs ignore it. The welcome then
@@ -166,7 +169,8 @@ The node opens it with the binding (its own name, `model`, empty jti), checks fr
 body as usual, and answers `body: {"sealed": "<base64 response envelope>"}`; on an error after opening it answers
 the status with `{"error":{"code":"<code>","message":"sealed"},"sealed":"…"}` (the full error object sealed).
 Envelope problems before opening are plain errors: 400 `sealed_invalid` / `sealed_stale`, 409 `sealed_replay` /
-`job_key_unknown`. `usage` stays outside the ciphertext.
+`job_key_unknown`. `usage` stays outside the ciphertext. A run of a chat model is answered in one piece, without `chunk`
+frames; a node that cannot do that answers a plain 415 `unsupported_media_type` before it opens the envelope.
 Optional `bind` (only to nodes whose hello listed `seal-alias`, only on sealed runs): the one name the request was
 bound to, `"alias"` (the welcome's `sealAlias`: the buyer is another account) or `"name"` (the welcome's `node`).
 The node opens the envelope with that name only and must not fall back to the other: a node that tried both would

@@ -194,17 +194,61 @@ func checkChatTools(raw json.RawMessage) error {
 // node) within this time instead of holding it for the whole run.
 var sseWriteTimeout = 30 * time.Second
 
-// sse writes a text/event-stream answer; the headers go out with the first event.
+// sseKeepAlive is how long a chat stream may be silent before the hub sends a comment line, which SSE clients ignore.
+// A long prompt or a queue can keep the first token back for minutes, and proxies give up on a silent answer after 60
+// or 100 s. Not sooner: until then a failure still gets its own status and the client's retry.
+var sseKeepAlive = 45 * time.Second
+
+// sse writes a text/event-stream answer; the headers go out with the first event or keep-alive.
 type sse struct {
 	w       http.ResponseWriter
 	rc      *http.ResponseController
 	ri      *reqInfo
 	until   time.Time // the write deadline between events: the end of the run, not the last event's (HTTP/2 resets a stream when it passes)
-	started bool
+	sent    bool      // an event went out: the answer has begun
+	mu      sync.Mutex
+	started bool        // the headers went out
+	idle    *time.Timer // the next keep-alive; nil: none
 }
 
-// write sends b within sseWriteTimeout.
+// write sends the event b within sseWriteTimeout.
 func (x *sse) write(b []byte) error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if !x.started {
+		writePathHeaders(x.w, x.ri)
+	}
+	x.sent = true
+	if x.idle != nil {
+		x.idle.Reset(sseKeepAlive)
+	}
+	return x.send(b)
+}
+
+// keepAlive sends a comment line whenever the stream was silent for sseKeepAlive, until stop is called; after stop only
+// the caller writes. One before the first event begins the answer: the status is 200 then, and the X-AIGW-Path headers
+// are missing, because no node has answered yet.
+func (x *sse) keepAlive() (stop func()) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.idle = time.AfterFunc(sseKeepAlive, func() {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		if x.idle != nil && x.send([]byte(": keep-alive\n\n")) == nil {
+			x.idle.Reset(sseKeepAlive)
+		}
+	})
+	return func() {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		if x.idle != nil {
+			x.idle.Stop()
+			x.idle = nil
+		}
+	}
+}
+
+func (x *sse) send(b []byte) error {
 	_ = x.rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
 	defer func() { _ = x.rc.SetWriteDeadline(x.until) }()
 	x.start()
@@ -223,7 +267,6 @@ func (x *sse) start() {
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
 	h.Set("X-Accel-Buffering", "no")
-	writePathHeaders(x.w, x.ri)
 	x.w.WriteHeader(200)
 }
 
@@ -374,9 +417,12 @@ func (s *Server) runNodeChat(w http.ResponseWriter, r *http.Request, p *auth.Pri
 	ri.estimate = est.usage
 	out := &sse{w: w, rc: rc, ri: ri, until: until}
 	ctx := r.Context()
+	stop := func() {}
 	if stream {
+		stop = out.keepAlive()
+		defer stop()
 		ctx = nodes.WithStream(ctx, func(c nodes.StreamChunk) error {
-			if !out.started {
+			if !out.sent {
 				ri.node, ri.path = c.Node, c.Path
 			}
 			if b := chatChunk(c.Data, model); b != nil {
@@ -387,6 +433,7 @@ func (s *Server) runNodeChat(w http.ResponseWriter, r *http.Request, p *auth.Pri
 		})
 	}
 	res, rf := s.route(ctx, ri, model, protocol.ContentTypeChat, nodeBody)
+	stop()
 	if rf == nil {
 		rf = res.failure()
 	}
@@ -416,7 +463,7 @@ func (s *Server) runNodeChat(w http.ResponseWriter, r *http.Request, p *auth.Pri
 		return
 	}
 	id, created := completion.String("id"), completion.Raw("created")
-	if !out.started { // the node answered in one piece: send it as chunks
+	if !out.sent { // the node answered in one piece: send it as chunks
 		var choices []struct {
 			Index        int             `json:"index"`
 			Message      json.RawMessage `json:"message"`
@@ -442,12 +489,15 @@ func (s *Server) runNodeChat(w http.ResponseWriter, r *http.Request, p *auth.Pri
 				b, _ := json.Marshal(map[string]any{"id": id, "object": "chat.completion.chunk", "created": created, "model": model,
 					"choices": []map[string]any{{"index": ch.Index, "delta": d.delta, "finish_reason": d.finish}}})
 				if f.chunk(out, b) != nil {
+					ri.failed = apierr.ClientClosed.Status
 					return
 				}
 			}
 		}
 	}
-	_ = f.end(out, completion, u)
+	if f.end(out, completion, u) != nil {
+		ri.failed = apierr.ClientClosed.Status
+	}
 }
 
 func indexToolCalls(delta *jsonobj.Object) {

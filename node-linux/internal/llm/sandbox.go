@@ -138,8 +138,7 @@ type sandboxPlan struct {
 	// Seccomp: bwrap gets the node's system call filter on file descriptor 3; NoUserns: bwrap 0.8+ forbids new
 	// user namespaces inside (--disable-userns).
 	Seccomp, NoUserns bool
-	MemoryMB          int    // the engine's memory cap
-	BindsTo           string // the user manager unit the engine's unit is bound to ("" when the node is not in one)
+	MemoryMB          int // the engine's memory cap
 }
 
 // Lines the start helper writes to stderr before it executes llama-server (ExecMain): Landlock applied, with
@@ -475,9 +474,6 @@ func systemdProps(p sandboxPlan, v int) (props, active, missing []string) {
 	if len(p.Devices) > 0 {
 		missing = append(missing, "devices: the GPU devices ("+strings.Join(p.Devices, " ")+") stay reachable")
 	}
-	if p.BindsTo == "" {
-		missing = append(missing, "lifetime: the node does not run in the user manager, so a llama-server left by a killed node runs until the node's next start")
-	}
 	return props, active, missing
 }
 
@@ -492,15 +488,11 @@ func systemdDenied(cpuOnly bool) []string {
 }
 
 // scopeProps are the resource properties of the engine's own unit or scope: its memory cap and the node's
-// priority (and BindsTo, so stopping the node stops it).
+// priority. Nothing binds it to the node's unit: systemd would stop it before the node, in the middle of an answer.
 func scopeProps(p sandboxPlan) []string {
 	mb := max(p.MemoryMB, 64)
-	props := []string{fmt.Sprintf("MemoryHigh=%dM", mb*5/6), fmt.Sprintf("MemoryMax=%dM", mb), "MemorySwapMax=0",
+	return []string{fmt.Sprintf("MemoryHigh=%dM", mb*5/6), fmt.Sprintf("MemoryMax=%dM", mb), "MemorySwapMax=0",
 		"TasksMax=512", "CPUWeight=1", "IOWeight=1"}
-	if p.BindsTo != "" {
-		props = append(props, "BindsTo="+p.BindsTo, "After="+p.BindsTo)
-	}
-	return props
 }
 
 // execProps are the priority properties of a service (a scope inherits them from the node).
@@ -522,10 +514,15 @@ func systemdUnsafe(ps ...string) string {
 
 func joinPaths(ps []string) string { return strings.Join(ps, " ") }
 
-// systemdRunArgv is the systemd-run command line that runs p in the transient user service unit, with the
-// environment from envFile and the manager's other variables (unset) removed.
-func systemdRunArgv(p sandboxPlan, unit, envFile string, unset, props []string) []string {
-	a := []string{"--user", "--quiet", "--collect", "--pipe", "--wait", "--unit=" + unit,
+// systemdRunArgv is the systemd-run command line that runs p in the transient user service name.service, with the
+// environment from envFile and the manager's other variables (unset) removed. The systemd-run that waits for the
+// service (run) sits in a scope of its own, name.scope, which a stop of the node's unit does not reach. The service
+// is bound to that scope: when the node dies, the waiting systemd-run dies with it (engineAttr), and systemd ends
+// the service within 10 s, before it starts the node again (RestartSec=15).
+func systemdRunArgv(p sandboxPlan, run, name, envFile string, unset, props []string) []string {
+	a := []string{"--user", "--scope", "--quiet", "--collect", "--unit=" + name + ".scope", "--",
+		run, "--user", "--quiet", "--collect", "--pipe", "--wait", "--unit=" + name + ".service",
+		"--property=BindsTo=" + name + ".scope", "--property=After=" + name + ".scope", "--property=TimeoutStopSec=10",
 		"--working-directory=" + p.Dir, "--property=EnvironmentFile=" + envFile}
 	if len(unset) > 0 {
 		a = append(a, "--property=UnsetEnvironment="+strings.Join(unset, " "))

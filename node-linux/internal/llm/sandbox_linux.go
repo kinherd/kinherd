@@ -126,7 +126,23 @@ func seccompProgram(tcp, noMemfd bool) (prog []byte, ok bool) {
 	return b, true
 }
 
+// ---- the lifetime of llama-server's command ----
+
+// engineAttr leaves the end of llama-server's command to the node: in a process group of its own a Ctrl-C in the
+// node's terminal does not reach it, and when the node dies the kernel kills it.
+func engineAttr() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+}
+
 // ---- the start helper: Landlock and the OOM score ----
+
+// init keeps the start helper on the process's first thread: Landlock holds only for the thread that asked for it,
+// and the parent-death signal (engineAttr, bwrap's --die-with-parent) only for that first one.
+func init() {
+	if len(os.Args) > 1 && os.Args[1] == "llm-exec" {
+		runtime.LockOSThread()
+	}
+}
 
 // ExecMain is `kinherd-node llm-exec -- BIN ARGS…`: it runs inside llama-server's sandbox, makes llama-server the
 // first process the kernel's OOM killer picks (oom_score_adj 1000), restricts which files may be executed to BIN

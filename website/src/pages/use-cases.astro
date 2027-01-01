@@ -2,160 +2,87 @@
 // SPDX-License-Identifier: Apache-2.0
 import BaseLayout from '../layouts/BaseLayout.astro';
 import PageHeader from '../components/PageHeader.astro';
+import { repoDoc } from '../lib/facts';
 
-type Status = 'Available' | 'Pilot' | 'Coming' | 'Planned';
-interface Item {
-  status: Status;
-  text: string;
-}
 interface UseCase {
   id: string;
   title: string;
-  tag: string;
-  badge: Status;
   problem: string;
   how: string[];
-  items: Item[];
-  link?: { href: string; label: string };
+  limit: string;
+  link: { href: string; label: string };
 }
 
 const useCases: UseCase[] = [
   {
+    id: 'chat',
+    title: 'Chat and coding tools',
+    problem: 'Your chat app or coding tool sends every question to a company’s server, and you pay for each one.',
+    how: [
+      'A computer at home runs a chat model through llama.cpp.',
+      'You give your tool the hub’s address and a key. Tools that let you set the address of the OpenAI or Anthropic API can use it.',
+      'Answers arrive word by word, and tool calls work if the model supports them.',
+    ],
+    limit: 'How good and how fast the answers are depends on the model and the computer you have.',
+    link: { href: '/docs/reference/chat-models/', label: 'Chat models' },
+  },
+  {
     id: 'smart-home',
-    title: 'Smart home & cameras',
-    tag: 'Home Assistant · Frigate · MQTT',
-    badge: 'Available',
-    problem:
-      'Camera snapshots and doorbell clips go to a cloud API to be tagged, with a bill per camera, and stop working when the internet does.',
+    title: 'Smart home and cameras',
+    problem: 'Camera pictures go to a cloud service to be recognised, and that stops when the internet does.',
     how: [
-      'Home Assistant, Frigate or any script sends the snapshot to the hub with its own scoped key.',
-      'The hub routes it to the node whose chip runs the model best, for example a TV NPU running EfficientNet-Lite4 int8 in 22 ms.',
-      'Labels or an embedding come back; the image never leaves your network and every call is in the audit log.',
+      'The MQTT bridge takes a Frigate event, or any MQTT message with a picture, and asks your hub.',
+      'The hub sends it to a device that has the model, for example a TV that runs EfficientNet-Lite4 in 22 ms.',
+      'The result appears in Home Assistant as a sensor and an event you can automate on.',
     ],
-    items: [
-      { status: 'Available', text: 'Native and OpenAI-compatible HTTP API, callable from Home Assistant automations and scripts today' },
-      { status: 'Coming', text: 'MQTT bridge (an example integration): a motion, doorbell or new-photo event triggers a model and the result is published back' },
-    ],
+    limit: 'You build the bridge’s container from the source, and you bring a model for what you want to recognise.',
+    link: { href: repoDoc('docs/HOME-ASSISTANT.md'), label: 'Set up Home Assistant and Frigate' },
   },
   {
-    id: 'collectors',
-    title: 'Collector & scanner apps',
-    tag: 'e.g. a trading-card recogniser',
-    badge: 'Pilot',
-    problem:
-      'A card scanner needs a detector and an embedding model on a GPU server: the app maker pays for every scan, and it fails offline at a tournament.',
+    id: 'apps',
+    title: 'Your own Android app',
+    problem: 'A photo app uploads your pictures to analyse them, or carries its own 582 MB model.',
     how: [
-      'The pipeline splits into two models: a rotated-box detector finds each card, and an embedding model plus a nearest-neighbour search over about 14k card arts names it.',
-      'Both install as one package on the user’s own phone or TV; the small card index ships with it and updates with each card set.',
-      'The app calls the user’s hub instead of its own server, so photos stay on the user’s devices.',
+      'The app asks our Android library for a result. With the Kinherd app on the same phone, the picture never touches a network.',
+      'At home the library can go straight to another phone or TV, or through your hub.',
+      'If none of them answers, the app can use its own model as a fallback.',
     ],
-    items: [
-      { status: 'Available', text: 'Multi-model nodes, image embeddings and classification through the hub' },
-      { status: 'Pilot', text: 'Packaging the card detector and embedder as a gateway package (export to TFLite, accuracy checked against the server version)' },
-      { status: 'Coming', text: 'Signed, versioned packages distributed through the marketplace' },
-    ],
+    limit: 'The way through the same phone works only for apps signed with the same key as the Kinherd app.',
+    link: { href: '/docs/reference/client-library/', label: 'Android library' },
   },
   {
-    id: 'privacy-apps',
-    title: 'Privacy-first consumer apps',
-    tag: 'Android client library · same-device IPC',
-    badge: 'Available',
-    problem:
-      'A photo app either uploads photos to embed them, or ships its own 582 MB model and loads it on every phone.',
+    id: 'office',
+    title: 'A small office',
+    problem: 'There are enough computers and spare phones, but nobody can say who may use them and who used what.',
     how: [
-      'The app asks the client library for an embedding. With the gateway on the same phone, pixels go over Binder IPC in shared memory: no network, no JPEG loss.',
-      'Away from the gateway, the library uses the home hub, then the app’s own bundled model as a fallback.',
-      'Every path uses the same model and preprocessing, so the vectors stay comparable.',
+      'One hub for the office. Each device connects out to it.',
+      'Each team or program gets a key with its own models and limits.',
+      'The hub logs every request: who, when, which model, which device.',
     ],
-    items: [
-      { status: 'Available', text: 'Same-device IPC with a signature permission and a genuine-gateway check, plus hub and app fallbacks' },
-      { status: 'Available', text: 'Identical results through the hub (cosine 1.000000); 0.996 against the app’s own on-device embedder' },
-      { status: 'Available', text: 'CLIP ViT-L/14-336 at ~1.45 s per image on a Pixel 7 Pro GPU' },
-    ],
-    link: { href: '/docs/reference/client-library/', label: 'Client library docs' },
-  },
-  {
-    id: 'fleets',
-    title: 'Office & edge fleets',
-    tag: 'Keys · quotas · audit · private registry',
-    badge: 'Available',
-    problem:
-      'Offices are full of screens, boxes and spare phones with NPUs, but nobody can manage them as one inference pool, or prove who used what.',
-    how: [
-      'One hub per site; every device joins as a node with a node key and dials out, so no firewall changes.',
-      'Each team or app gets a virtual key with model scopes, a rate limit and a daily quota; every request is audited.',
-      'The registry records which model runs on which of your devices, and the router uses it.',
-    ],
-    items: [
-      { status: 'Available', text: 'Virtual keys, scopes, rate limits, daily quotas, audit log, usage, Prometheus metrics, admin dashboard' },
-      { status: 'Planned', text: 'SSO, role-based access, audit export, a private registry and fleet management' },
-    ],
+    limit: 'There is no single sign-on with a company directory. People sign in with a passkey.',
     link: { href: '/docs/getting-started/hub/', label: 'Run a hub' },
   },
   {
-    id: 'retail',
-    title: 'Retail “AI showroom”',
-    tag: 'Display TVs · in-store AI',
-    badge: 'Pilot',
-    problem:
-      'Stores run dozens of always-on display TVs that only loop a demo video, while in-store AI (shelf checks, product recognition) needs separate hardware.',
-    how: [
-      'The display TVs become nodes and serve models live: “these TVs are running AI right now” is the demo.',
-      'In-store apps call the store’s own hub, on hardware the store already owns.',
-      'Display TVs run the maker’s retail demo mode, so this needs cooperation from the TV maker or the store chain.',
-    ],
-    items: [
-      { status: 'Available', text: 'A consumer TV serving models on its NPU (measured on a TCL Google TV)' },
-      { status: 'Pilot', text: 'A partnership with a TV maker or store chain: a natural OEM pilot' },
-    ],
-    link: { href: '/devices/', label: 'For device makers' },
-  },
-  {
     id: 'share',
-    title: 'Share your devices with people you know',
-    tag: 'Available, free',
-    badge: 'Available',
-    problem:
-      'A household or a group of friends has more devices than any one of them uses: an idle phone in a drawer, a TV, a small Linux box.',
+    title: 'Share devices with people you know',
+    problem: 'A family or a group of friends has more devices than any one of them uses.',
     how: [
-      'Create a trusted group on your hub, invite people you know, and share some of your devices (optionally only some models) with them.',
-      'Your devices serve them only while your owner protections allow it (idle, charging, thermal limits), exactly as they serve you.',
-      'Sharing in a group is free: no money and no credits move. Your own devices always come first.',
+      'You create a group on your hub, invite people (a group has at most 20 members) and choose which devices and models they may use.',
+      'Your devices follow the same rules for them as for you: a phone or Linux computer works only when you do not need it. A TV also works while somebody is watching, and a Mac while somebody is using it.',
+      'Everybody’s own devices always come first. Sharing in a group is free.',
     ],
-    items: [
-      { status: 'Available', text: 'Trusted groups (free sharing with people you know), up to 20 members per group' },
-      { status: 'Available', text: 'Owner protections (idle-only, charging, thermal, data cap) and end-to-end sealing' },
-      { status: 'Available', text: 'Your devices’ real-device benchmarks in the public registry, if you choose to publish them' },
-    ],
+    limit: 'The device that answers opens the request, so share with people you trust.',
+    link: { href: repoDoc('docs/GROUPS.md'), label: 'How groups work' },
   },
-];
-
-const badgeClass: Record<Status, string> = {
-  Available: 'border-works text-works',
-  Pilot: 'border-accent text-accent',
-  Coming: 'border-tweaks text-tweaks',
-  Planned: 'border-dashed border-line-strong text-muted',
-};
-const legend: [Status, string][] = [
-  ['Available', 'works today'],
-  ['Pilot', 'being built with a first user or partner'],
-  ['Coming', 'next in line, not released'],
-  ['Planned', 'an idea, not available yet'],
 ];
 ---
 
 <BaseLayout
   title="Use cases"
-  description="Smart home cameras, collector apps, privacy-first apps, office fleets, retail showrooms and sharing devices with people you know: what runs on the gateway today and what is coming."
+  description="What people can do with Kinherd today: chat and coding tools, smart home cameras, Android apps, a small office, and sharing devices with people they know."
   ogImage="use-cases"
 >
-  <PageHeader
-    title="What you can run on it"
-    lead="Six cases, each with what works today and what does not yet. The labels mean:"
-  >
-    <dl class="mt-4 grid max-w-2xl gap-x-4 gap-y-1 text-sm sm:grid-cols-[6rem_1fr]" aria-label="Status legend">
-      {legend.map(([k, v]) => <><dt><span class:list={['inline-block rounded border px-1.5 text-xs font-medium', badgeClass[k]]}>{k}</span></dt><dd class="text-muted">{v}</dd></>)}
-    </dl>
+  <PageHeader title="What you can run on it" lead="Five examples that work today, each with its limit.">
     <nav aria-label="Use cases" class="mt-6 text-sm">
       <ul class="flex flex-wrap gap-x-4 gap-y-1">
         {useCases.map((u) => <li><a href={`#${u.id}`} class="link">{u.title}</a></li>)}
@@ -166,48 +93,24 @@ const legend: [Status, string][] = [
   <div class="container-page divide-y divide-line">
     {
       useCases.map((u) => (
-        <article id={u.id} class="scroll-mt-6 py-10" aria-labelledby={`${u.id}-title`}>
-          <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <h2 id={`${u.id}-title`} class="text-2xl font-semibold tracking-tight">{u.title}</h2>
-            <span class:list={['rounded border px-1.5 text-xs font-medium', badgeClass[u.badge]]} data-badge={u.badge}>
-              {u.badge}
-            </span>
-          </div>
-          <p class="mt-1 font-mono text-sm text-muted">{u.tag}</p>
-          <div class="mt-5 grid gap-8 lg:grid-cols-2">
-            <div class="max-w-2xl">
-              <p>{u.problem}</p>
-              <h3 class="mt-5 font-semibold">How it works with the gateway</h3>
-              <ol class="mt-2 list-decimal space-y-1.5 pl-5 text-muted">
-                {u.how.map((h) => <li>{h}</li>)}
-              </ol>
-            </div>
-            <div class="min-w-0">
-              <h3 class="font-semibold">Today and next</h3>
-              <table class="data-table mt-2">
-                <tbody>
-                  {u.items.map((i) => (
-                    <tr>
-                      <td class="w-24"><span class:list={['inline-block rounded border px-1.5 text-xs font-medium', badgeClass[i.status]]}>{i.status}</span></td>
-                      <td class="text-muted">{i.text}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {u.link && (
-                <p class="mt-4"><a href={u.link.href} class="link">{u.link.label}</a></p>
-              )}
-            </div>
+        <article id={u.id} class="grid scroll-mt-6 gap-x-8 gap-y-4 py-10 lg:grid-cols-[18rem_1fr]" aria-labelledby={`${u.id}-title`}>
+          <h2 id={`${u.id}-title`} class="text-2xl font-semibold tracking-tight">{u.title}</h2>
+          <div class="max-w-2xl">
+            <p>{u.problem}</p>
+            <ol class="mt-3 list-decimal space-y-1.5 pl-5 text-muted">
+              {u.how.map((h) => <li>{h}</li>)}
+            </ol>
+            <p class="mt-3 text-muted"><strong class="font-semibold text-fg">Limit:</strong> {u.limit}</p>
+            <p class="mt-3"><a href={u.link.href} class="link">{u.link.label}</a></p>
           </div>
         </article>
       ))
     }
 
-    <aside class="py-10" aria-labelledby="oem-title">
-      <h2 id="oem-title" class="text-xl font-semibold">Device makers</h2>
-      <p class="mt-2 max-w-2xl text-muted">
-        If you make TVs, boxes or routers, the node can be built into them. <a href="/devices/" class="link">AI-ready devices</a>{" "}
-        says what we measured and what it would take. To try any of the above, start with the <a href="/docs/getting-started/quickstart/" class="link">quickstart</a>.
+    <aside class="py-10">
+      <p class="max-w-2xl">
+        To try one of these, start with the <a href="/docs/getting-started/quickstart/" class="link">quickstart</a>. If you make
+        TVs, boxes or routers, see <a href="/devices/" class="link">for device makers</a>.
       </p>
     </aside>
   </div>

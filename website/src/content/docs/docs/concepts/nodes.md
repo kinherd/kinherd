@@ -5,10 +5,12 @@ sidebar:
   order: 2
 ---
 
-A **model node** is any device running the gateway app with `"role": "node"`. It serves its models to the hub only.
+A **node** is a phone or TV with the Android app, or a computer with `kinherd-node`. It serves its models to its hub.
 
-- **Outbound only.** The node opens one WebSocket to `wss://<hub-host>/v1/nodes/connect` with its node key. With
-  `"listen": false` (the default for WebSocket nodes) nothing listens on the device at all.
+- **It dials out.** The node opens one WebSocket to `wss://<hub-host>/v1/nodes/connect` with its node key, so you open
+  nothing on your router. On the home network a phone or TV also accepts direct requests on port 9443: over TLS, only from private
+  network addresses, and running a model needs a short-lived ticket from the hub. `"direct": false` turns that off. The
+  Linux and Mac node opens no network port.
 - **Hello and heartbeat.** The first frame lists the node's models and its device: manufacturer, model, SoC, OS, RAM and
   accelerators. A heartbeat every 30 s carries model states and queue depth.
 - **Jobs.** Each `run` goes through the node's normal path: body limits, image decode, the model's bounded queue (429

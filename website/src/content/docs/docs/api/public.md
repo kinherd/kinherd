@@ -1,6 +1,6 @@
 ---
 title: "Public endpoints"
-description: "Key-less, read-only registry data and the waitlist, for websites."
+description: "Registry data without a key, and the sign-up list, for websites."
 sidebar:
   order: 4
 ---

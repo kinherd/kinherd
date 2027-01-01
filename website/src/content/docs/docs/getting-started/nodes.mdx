@@ -1,115 +1,182 @@
 ---
 title: "Add nodes"
-description: "Turn a Linux machine, a Mac, an Android phone or an Android TV into a model node of your hub: install, pair, approve."
+description: "Connect a Linux computer, a Mac, an Android phone or an Android TV to your hub: get the node program, pair, approve."
 sidebar:
   order: 4
 ---
 
 import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
 
-A node connects **out** to the hub over one WebSocket, so it needs no inbound port and no router changes. You add
-one in three moves: install the node software, **pair** it with the hub (which gives it its own node key), and
-**approve** it. Pairing flows and their threat model: `docs/PAIRING.md` in the repository.
+Adding a device takes three steps: get the node program onto it, **pair** it with the hub (which gives it a key of its own)
+and **approve** it on the hub.
 
-<Aside type="note" title="Downloads">
-The install commands below fetch the signed releases from `github.com/kinherd/kinherd/releases`. A hub you run can
-also serve its own installer at `https://your-hub/install.sh` once you publish a release to it.
-</Aside>
+Nodes dial out, so you open nothing on your router. On the home network a phone or TV also accepts direct requests on
+port 9443: over TLS, only from private network addresses, and running a model needs a short-lived ticket from your hub.
+`"direct": false` in its `gateway.conf` turns that off. The Linux and Mac node opens no network port.
 
-## Linux machines
+## What you can install today
 
-Laptops, desktops, a Raspberry Pi or a server, amd64 or arm64. The node runs as your own user from a systemd user
-service, never as root, and serves only on mains power while nobody uses the machine.
+| Device | Today | From the first signed release |
+|---|---|---|
+| Linux computer (amd64, arm64) | [build it](#build-the-node-for-a-computer), or install it [from your own hub](#from-your-own-hub) | [one line](#from-github), straight from GitHub |
+| Mac | [build it](#build-the-node-for-a-computer) | the same |
+| Android phone or TV | [build the app](#android-phones-and-tvs) | the same |
+
+The releases on [GitHub](https://github.com/kinherd/kinherd/releases) hold the Linux node, but they are not signed yet. The
+installer checks the signature and stops without one. The Android app is not among the files, and it is not on the
+Play Store. There is no node for Windows or iOS.
+
+## Build the node for a computer
+
+You need [Go](https://go.dev/dl/) 1.27.1 or newer on one computer. The program is a single file, so you build it once and copy
+it to the others.
+
+<Tabs>
+<TabItem label="Linux">
+```sh
+git clone https://github.com/kinherd/kinherd && cd kinherd/node-linux
+make        # dist/kinherd-node-linux-amd64 and dist/kinherd-node-linux-arm64
+```
+
+Copy the file for the other computer's processor (`arm64` for a Raspberry Pi with a 64-bit system) to
+`~/.local/bin/kinherd-node` on it and run `chmod +x ~/.local/bin/kinherd-node` there.
+</TabItem>
+<TabItem label="Mac">
+```sh
+git clone https://github.com/kinherd/kinherd && cd kinherd/node-linux
+go build -o ~/.local/bin/kinherd-node ./cmd/kinherd-node
+```
+</TabItem>
+</Tabs>
+
+Then, on the computer that becomes a node, as your own user (never `sudo`):
 
 <Steps>
 
-1. **Install and pair** with one command, as your own user:
+1. **Pair.**
 
    ```sh
-   curl -fsSL https://github.com/kinherd/kinherd/releases/latest/download/install.sh | sh -s -- --publisher <keyId>
-   curl -fsSL https://github.com/kinherd/kinherd/releases/latest/download/install.sh | sh -s -- --hub https://<hub-host> --publisher <keyId>
+   export PATH="$HOME/.local/bin:$PATH"
+   kinherd-node pair
    ```
 
-   It installs `kinherd-node` and the TensorFlow Lite runtime under `~/.local` (checked against the release's
-   `SHA256SUMS`), then pairs: on the same network the node finds the hub by itself, `--hub` names one elsewhere.
-   `--publisher` names the publisher key(s) whose signed models the node accepts (*Add device* on the dashboard
-   lists the hub's keys). The node prints a code such as `K7TQ-3MZA` and waits.
+   The node looks for a hub on the same network, shows the hub's certificate fingerprint and asks before it goes on.
+   Compare the whole fingerprint with the one on the dashboard under **Add device**, *On this network*. If the hub is on the
+   same computer or somewhere else, name it: `kinherd-node pair http://localhost:8080` or `kinherd-node pair https://<hub-host>`.
 
-2. **Approve** on the dashboard: **Add device → Approve a device**, enter the code, compare the machine the hub
-   shows (model, CPU, OS, RAM, source address) and approve. Approving the device also approves the node.
+2. **Approve.** The node prints a code such as `K7TQ-3MZA` and waits. On the dashboard open **Add device**, *Approve a
+   device*, enter the code, check that the computer shown is yours, and choose **Approve**. If you have an account on the
+   hub, enter the code on your account's *Devices* page instead.
 
-3. The installer then **starts** the systemd user service and prints `kinherd-node status`.
+3. **Start it.**
+
+   ```sh
+   kinherd-node install    # starts now and at every login
+   kinherd-node up         # finds chat models, asks which to add, waits until the hub has the node online
+   ```
 
 </Steps>
 
-The node installs the models that matching recipes name, checking every signature, benchmarks them and starts
-serving. `… | sh -s -- --uninstall` (or `kinherd-node uninstall`) removes everything.
+`up` needs llama.cpp's `llama-server` and a model file in `~/.local/share/aigw-node/gguf/`; step 3 of the
+[Quickstart](/docs/getting-started/quickstart/#3-give-it-a-chat-model) shows both. It saves a copy of `config.json` before it
+changes it, and you can run it again at any time. More: [Chat models](/docs/reference/chat-models/).
 
-### Chat models, and setup in three commands
+<Aside type="tip" title="A guest on your computer">
+A computer serves only on mains power and after nobody has used it for 10 minutes (on a Mac the node cannot tell, so
+there it is 10 minutes after it starts). `kinherd-node status` says when it is paused and why. On a computer that only serves models, set `"idleMinutes": 0` in the `policy` part of
+`~/.config/aigw-node/config.json` and run `kinherd-node install --restart`.
+</Aside>
 
-To serve chat models, install llama.cpp's `llama-server`, put a GGUF model in `~/.local/share/aigw-node/gguf/`,
-then run:
+`kinherd-node uninstall` removes the node and everything it installed.
+
+## From your own hub
+
+A hub can hand out the installer and keep its nodes updated. You sign the release files with your own publisher key once and push
+them to your hub. It is also how a Linux computer gets the TensorFlow Lite library that image models need.
+
+You need a [publisher key](/docs/getting-started/image-models/#1-make-a-publisher-key) that the hub accepts, Go, and
+GitHub's `gh` command, signed in. In the `kinherd` folder, with `AIGW_ADMIN_KEY` set:
 
 ```sh
-kinherd-node up    # finds llama-server and GGUF models, asks which to add, restarts the node, waits until it is online
+tools/release-to-hub.sh node-v0.3.7 --hub http://localhost:8080 --key ~/.aigw/publisher.key
 ```
 
-`up` backs up `config.json` before changing it, touches only the chat model list (never the owner protections),
-adds nothing twice when run again, and prints the models the node serves. `--yes` picks the largest model that fits
-in half the RAM, `--model FILE.gguf` names one.
-
-Without the installer (a binary you built or copied, or a Mac), the same three commands set a node up, and each is
-safe to run again:
+It downloads the release, checks the files against `SHA256SUMS`, signs them and pushes them. Then, on a Linux computer in
+the same network:
 
 ```sh
-kinherd-node pair https://<hub-host>   # prints the approval URL and code, waits for your approval
-kinherd-node install                   # systemd user service (a launchd agent on macOS), started now and at login
-kinherd-node up                        # chat models, then waits until the hub has the node online
+curl -fsSLk https://<hub LAN address>:8443/install.sh | sh -s -- --cert-sha256 <LAN fingerprint>
 ```
+
+Address and fingerprint are on **Add device**, *On this network*. `-k` is there because the hub made its own
+certificate for the home network, so curl cannot check who answers: use this line only on a network you trust. On the hub's own
+computer, `curl -fsSL http://localhost:8080/install.sh | sh` does the same.
+
+The installer puts the node under `~/.local`, pairs it (you approve it as above) and starts it.
+
+## From GitHub
+
+This works from the first signed release; until then the installer stops with a message that the signature is missing.
+
+```sh
+curl -fsSL https://github.com/kinherd/kinherd/releases/latest/download/install.sh | sh -s -- --publisher YOUR_KEY_ID --publisher-key 9f0a19140a5e6b4f=pyLCPF8B4oOgjjC862jG9FvT3i1i/zNeVjBX8SnMIck=
+```
+
+- `--publisher` names the [publisher key](/docs/getting-started/image-models/#1-make-a-publisher-key) whose models this node may
+  install: put the id of your own key there. Without a key of your own, use `--publisher 9f0a19140a5e6b4f`.
+- `--publisher-key` is the project's [release key](/docs/reference/release-keys/). The installer checks the release with it.
+- For a hub outside this network, add `--hub https://<hub-host>`.
+
+The installer needs Linux with glibc 2.35 or newer for image models (Ubuntu 22.04, Debian 12, Raspberry Pi OS 12 or later).
 
 ## Android phones and TVs
 
+The app needs Android 11 or newer. Build it on a computer with JDK 17 or newer and the Android SDK, in the `kinherd` folder:
+
+```sh
+./gradlew assembleLitert2Debug   # phone: app/build/outputs/apk/litert2/debug/app-litert2-debug.apk
+./gradlew assembleNnapiDebug     # TV:    app/build/outputs/apk/nnapi/debug/app-nnapi-debug.apk
+```
+
 <Steps>
 
-1. **Install the APK** from your hub's `/downloads/latest/<file>` links (the website's [Download](/download/) page) or the project's GitHub Releases (there is no Play Store listing): the
-   [build flavor](#build-flavors) `litert2` for phones, `nnapi` for TVs.
+1. **Install the file** on the device, for example with `adb install <file>`.
 
-2. **Create a pairing code** on the dashboard: **Add device → Create code** (or `kinherd pair -name tv`). It shows a
-   QR code with the hub address, the one-time code and the publisher keys to trust.
+2. **Create a pairing code** on the dashboard: **Add device**, *New pairing code*, **Create code**. It shows a QR code with the
+   hub's address, a code that works once and the publisher keys to trust.
 
-3. **Pair in the app:** *Scan QR code*, or *Enter a pairing code*. On a TV without a camera, type the code, or
-   provision it over adb with `kinherd device add -adb <ip>:5555 -apk <apk>`.
+3. **Pair in the app:** choose *Pair with your hub*, then *Scan QR code*.
 
-4. **Approve** the node on the dashboard's **Nodes** page. Nodes paired with a code start pending and get no jobs
-   until then.
+   On a TV, or without a camera, use the form *Enter a pairing code*. Choose *Find the hub on this network* and pick your hub.
+   Compare the whole fingerprint with the one on the dashboard under **Add device**, *On this network*; if it is the same,
+   choose *It matches*. Then type the code and choose *Pair*. Type an address yourself only for a hub with a public https
+   address: the app does not accept a home hub's own certificate for a typed address.
+
+   You can also set the device up from a computer: `kinherd device add -adb <ip>:5555 -apk <file>`.
+
+4. **Approve** the device on the dashboard's **Nodes** page. It gets no work before that.
 
 </Steps>
 
-Once it connects, the hub lists the node's models with `"location": "peer:<node>"`. After five runs per model the
-node files its benchmark in the registry.
+A phone or TV installs models only as [signed packages](/docs/getting-started/image-models/). Chat models on a phone need the
+phone app, a signed chat package and the *Chat engine* switch in the app's settings
+([Chat models](/docs/reference/chat-models/#android-phones-litert2-flavor)).
 
 <Aside type="tip" title="Owner protections">
-A phone serves only while it is charging, its screen has been off for 5 minutes, it is not hot and not on mobile
-data; a TV only pauses when it overheats. Change this in the app's settings (*Owner protections*). A paused node
-stays connected, withdraws its models and comes back by itself.
+A phone serves only while it is charging, its screen has been off for 5 minutes, it is not hot and it is not on mobile
+data; a TV pauses when it overheats or is on a metered network. Change this in the app's settings (*Owner protections*). A paused device
+stays connected, offers no models, and comes back by itself.
 </Aside>
 
-The app reaches the hub over HTTPS only: on the home network through the hub's LAN endpoint, whose certificate it
-pins, and from elsewhere through the hub's public HTTPS address.
+The app reaches the hub over https only: on the home network with the hub's own certificate, which it takes from the QR code or
+from *Find the hub on this network*, and from elsewhere through the hub's public https address.
 
 ## Build flavors
 
-| Flavor | For | Runtime | Accelerators | APK |
-|---|---|---|---|---|
-| `litert2` (default) | phones | LiteRT 2.3.2: CompiledModel GPU/NPU/CPU + Interpreter (XNNPACK) | `gpu`, `npu`, `cpu` | ~19.5 MB |
-| `nnapi` | TVs (32-bit, NNAPI NPU) | LiteRT 1.4.2 Interpreter + NNAPI delegate | `npu`, `cpu` | ~7.7 MB |
-
-To build them yourself:
-
-```sh
-./gradlew assembleLitert2Debug   # phone
-./gradlew assembleNnapiDebug     # TV
-```
+| Flavor | For | Runtime | Accelerators |
+|---|---|---|---|
+| `litert2` (default) | phones | LiteRT 2.3.2: CompiledModel GPU/NPU/CPU and Interpreter (XNNPACK); llama.cpp for chat | `gpu`, `npu`, `cpu` |
+| `nnapi` | TVs (32-bit, NNAPI NPU) | LiteRT 1.4.2 Interpreter and NNAPI delegate | `npu`, `cpu` |
 
 ## Manual configuration (advanced)
 
@@ -146,7 +213,7 @@ Optional keys in `"hub"`: `"certSha256"` pins a self-hosted hub's certificate in
 
 ## Installing models by hand
 
-Nodes normally install models from recipes. To side-load one, copy a [model package](/docs/reference/model-package/)
+Nodes normally install models from recipes. To put one there yourself, copy a [model package](/docs/reference/model-package/)
 directory to `/sdcard/Android/data/dev.kinherd.app/files/models/<id>/` (Android) or
 `~/.local/share/aigw-node/models/<id>/` (Linux), then restart the node. The Linux node accepts only packages signed by a publisher key it
 trusts (`requireSignature`). Rejected packages are listed with the reason on the status screen and in `GET /v1/models`.

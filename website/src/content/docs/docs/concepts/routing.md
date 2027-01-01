@@ -19,10 +19,14 @@ A node runs at most `maxInFlight` jobs at once (default 2). Further requests wai
 another node with the model, else the client gets 503. A node's own answer, even an error, is final, and so is a hub
 timeout (504).
 
-**Answers** carry `servedBy` (the node) and `via` (the hub). Errors pass through unchanged, except that a node
+People may also share devices with each other through groups: a shared device is tried only when none of the key owner's
+own devices can serve the model.
+
+**Answers** of the native API carry `servedBy` (the node) and `via` (the hub); every answer has the header `X-AIGW-Path`,
+`local` or `cloud`. Errors pass through unchanged, except that a node
 answering 401/403 or garbage becomes 502 `peer_unavailable`.
 
 **Loops** cannot happen: nodes never route, and a forwarded request carries `X-Gateway-Hop: 1`; a hop above 1 answers
 508 `loop_detected`.
 
-The [live demo](/sandbox/) runs this same rule over the registry's measured numbers.
+The [demo](/sandbox/) shows a simplified version of this rule with measured numbers from the registry.

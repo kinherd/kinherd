@@ -1,54 +1,52 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* Neutral surface and status tokens. The one accent comes from site.config.ts (inlined as --brand-*).
-   Light: near-black on off-white. Dark: the same greys inverted, warm rather than blue-black. */
-:root,
-:root[data-theme='dark'] {
-  --c-bg: #161615;
-  --c-subtle: #1c1c1b;
-  --c-elevated: #1f1f1e;
-  --c-line: #2f2f2d;
-  --c-line-strong: #454441;
-  --c-fg: #ebeae6;
-  --c-muted: #a5a49e;
-  --c-works: #7cc68b;
-  --c-tweaks: #d9b45a;
-  --c-fails: #e58a80;
-  --c-works-bg: rgb(124 198 139 / 0.12);
-  --c-tweaks-bg: rgb(217 180 90 / 0.12);
-  --c-fails-bg: rgb(229 138 128 / 0.12);
-}
+/* The palette. Each colour is written once: the greys and the status colours here, the accent in site.config.ts
+   (inlined as --accent-*-light and --accent-*-dark). Everything else, the docs included, derives from these names.
+   light-dark() follows color-scheme: the reader's choice (data-theme), without JavaScript the system's, on paper light. */
+:root {
+  color-scheme: light dark;
 
+  --c-bg: light-dark(#fbfaf8, #161615);
+  --c-subtle: light-dark(#f3f2ee, #1c1c1b);
+  --c-elevated: light-dark(#ffffff, #1f1f1e);
+  --c-line: light-dark(#e3e1dc, #2f2f2d);
+  --c-line-strong: light-dark(#cfccc5, #454441);
+  /* The edge of a field or an outlined button: at least 3:1 on every surface. */
+  --c-control: light-dark(#85837b, #75746f);
+  --c-fg: light-dark(#1b1b1a, #ebeae6);
+  --c-muted: light-dark(#5a5954, #a5a49e);
+
+  --c-works: light-dark(#2f6b3a, #7cc68b);
+  --c-tweaks: light-dark(#8a5a00, #d9b45a);
+  --c-fails: light-dark(#a3302a, #e58a80);
+  --c-works-bg: light-dark(#eaf3ec, rgb(124 198 139 / 0.12));
+  --c-tweaks-bg: light-dark(#f8f0dc, rgb(217 180 90 / 0.12));
+  --c-fails-bg: light-dark(#f8e9e7, rgb(229 138 128 / 0.12));
+
+  /* Terminals and code blocks of the site are dark in both themes. */
+  --c-code-bg: #121211;
+  --c-code-line: #454441;
+  --c-code-fg: #ebeae6;
+  --c-code-muted: #a5a49e;
+
+  --brand-accent: light-dark(var(--accent-light), var(--accent-dark));
+  --brand-on-accent: light-dark(var(--on-accent-light), var(--on-accent-dark));
+  --brand-accent-low: light-dark(var(--accent-low-light), var(--accent-low-dark));
+  --brand-accent-high: light-dark(var(--accent-high-light), var(--accent-high-dark));
+}
 :root[data-theme='light'] {
-  --c-bg: #fbfaf8;
-  --c-subtle: #f3f2ee;
-  --c-elevated: #ffffff;
-  --c-line: #e3e1dc;
-  --c-line-strong: #cfccc5;
-  --c-fg: #1b1b1a;
-  --c-muted: #5a5954;
-  --c-works: #2f6b3a;
-  --c-tweaks: #8a5a00;
-  --c-fails: #a3302a;
-  --c-works-bg: #eaf3ec;
-  --c-tweaks-bg: #f8f0dc;
-  --c-fails-bg: #f8e9e7;
+  color-scheme: light;
 }
-
-/* Without JavaScript the system preference still applies. */
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme]) {
-    --c-bg: #fbfaf8;
-    --c-subtle: #f3f2ee;
-    --c-elevated: #ffffff;
-    --c-line: #e3e1dc;
-    --c-line-strong: #cfccc5;
-    --c-fg: #1b1b1a;
-    --c-muted: #5a5954;
-    --c-works: #2f6b3a;
-    --c-tweaks: #8a5a00;
-    --c-fails: #a3302a;
-    --c-works-bg: #eaf3ec;
-    --c-tweaks-bg: #f8f0dc;
-    --c-fails-bg: #f8e9e7;
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+@media print {
+  :root,
+  :root[data-theme] {
+    color-scheme: light;
+    --c-bg: #ffffff;
+    --c-code-bg: #ffffff;
+    --c-code-line: var(--c-line-strong);
+    --c-code-fg: var(--c-fg);
+    --c-code-muted: var(--c-muted);
   }
 }

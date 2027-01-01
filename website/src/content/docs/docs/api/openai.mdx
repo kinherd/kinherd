@@ -7,14 +7,14 @@ sidebar:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Base URL: `https://<hub-host>/openai/v1`, API key: a virtual key (`sk-aigw-…`). Existing OpenAI clients work by
+Base URL: `https://<hub-host>/openai/v1`, API key: a client key (`sk-aigw-…`). Existing OpenAI clients work by
 changing `base_url`.
 
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/models`, `/models/{id}` | `{"object":"list","data":[{"id","object":"model","created","owned_by","task"}]}`: node models plus configured chat aliases |
 | POST | `/embeddings` | see below |
-| POST | `/chat/completions` | node chat models (llama.cpp on `kinherd-node`) first, streaming and tool calls included; otherwise 404 unless `openai.providers` is configured, then passed through to the provider behind the alias |
+| POST | `/chat/completions` | chat models on your own nodes, streaming and tool calls included; with [a cloud alias](#cloud-models-optional), the provider behind it |
 | POST | `/responses` | the Responses API on node chat models, stateless (see below) |
 
 ## Embeddings
@@ -63,21 +63,26 @@ console.log(data[0].embedding.length);
 </TabItem>
 </Tabs>
 
-## Chat completions (cloud fallback)
+## Chat completions
 
-The hub is not an LLM runtime today. With `openai.providers` and `openai.models` aliases configured, it passes
-`/chat/completions` through to an upstream OpenAI-compatible API, with the same keys, scopes (on the alias name),
-rate limits, quotas and audit as local models:
+Chat runs on your own devices: `kinherd-node` on a Linux computer or a Mac, or an Android phone with a signed chat package.
+How to set one up: [Chat models](/docs/reference/chat-models/).
 
-```yaml
-openai:
-  providers:
-    - {name: openai, baseURL: https://api.openai.com/v1, apiKeyEnv: OPENAI_API_KEY}
-  models:
-    gpt-small: {provider: openai, model: gpt-4o-mini}
+```python
+from openai import OpenAI
+
+hub = OpenAI(base_url="https://<hub-host>/openai/v1", api_key="sk-aigw-…")
+answer = hub.chat.completions.create(
+    model="qwen2.5-1.5b-instruct-q4_k_m",
+    messages=[{"role": "user", "content": "Say hi in Portuguese"}],
+)
+print(answer.choices[0].message.content)
 ```
 
-Errors on `/openai/v1` use the same codes as the native API, plus OpenAI's `"type"` field.
+- `stream: true` sends the answer piece by piece.
+- Images for a vision model on a computer go inline as `data:` URLs; the hub never fetches an address.
+- The answer keeps OpenAI's format. Whether it stayed at home is in the header `X-AIGW-Path` (`local` or `cloud`).
+- Errors use the same codes as the [native API](/docs/api/native/#errors), plus OpenAI's `"type"` field.
 
 ## Responses API
 
@@ -111,3 +116,15 @@ never execute anything.
 Sealed (end-to-end encrypted) bodies are accepted only on the native run API, not on `/openai/v1`: the hub would
 have to read a request to translate it.
 
+## Cloud models (optional)
+
+The operator can also give a name to a model of a cloud provider with an OpenAI-compatible API. Requests for that name leave your
+network. The same keys, scopes (on that name), limits and audit log apply, and keys marked *local only* cannot use it:
+
+```yaml
+openai:
+  providers:
+    - {name: openai, baseURL: https://api.openai.com/v1, apiKeyEnv: OPENAI_API_KEY}
+  models:
+    gpt-small: {provider: openai, model: gpt-4o-mini}
+```

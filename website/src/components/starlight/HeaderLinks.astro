@@ -1,6 +1,6 @@
 ---
 // SPDX-License-Identifier: Apache-2.0
-/** Replaces Starlight's social icons with links back to the main site. */
+/** Replaces Starlight's social icons, in the header and in the phone's menu, with links back to the main site. */
 import { mainNav } from '../../lib/nav';
 const links = mainNav.filter((l) => !l.href.startsWith('/docs'));
 ---
@@ -8,9 +8,7 @@ const links = mainNav.filter((l) => !l.href.startsWith('/docs'));
 <nav class="header-links" aria-label="Site">
   {
     links.map((l) => (
-      <a href={l.href} class="hide-narrow">
-        {l.label}
-      </a>
+      <a href={l.href}>{l.label}</a>
     ))
   }
 </nav>

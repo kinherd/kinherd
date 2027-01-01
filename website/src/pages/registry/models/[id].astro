@@ -11,18 +11,18 @@ export function getStaticPaths() {
 }
 const { model } = Astro.props as { model: ModelInfo };
 const rows = sortRows(toRows(snapshot).filter((r) => r.model === model.id), 'status');
+const count = rows.length === 1 ? '1 result' : `${rows.length} results`;
 const specs: [string, string][] = [
   ['Task', model.task ?? ''],
   ['Version', model.version],
   ['Size', model.sizeMB ? `${model.sizeMB} MB` : ''],
   ['Licence', model.license ?? ''],
-  ['Source', model.source ?? ''],
 ].filter(([, v]) => v) as [string, string][];
 ---
 
 <BaseLayout
   title={`${model.id}: device compatibility`}
-  description={`Where ${model.id} runs: phones, TVs and boxes, accelerators, latency and the tweaks that make it work. ${rows.length} measured results.`}
+  description={`Where ${model.id} runs: phones, TVs and boxes, accelerators, latency and the tweaks that make it work. ${count}.`}
   ogImage="registry"
 >
   <PageHeader title={model.id} lead={model.source} crumbs={[{ href: '/registry/', label: 'Registry' }]}>
@@ -30,9 +30,9 @@ const specs: [string, string][] = [
       {specs.map(([k, v]) => <><dt class="text-muted">{k}</dt><dd>{v}</dd></>)}
     </dl>
   </PageHeader>
-  <section aria-labelledby="model-results" class="container-page py-10">
-    <h2 id="model-results" class="text-2xl font-semibold tracking-tight">{rows.length === 0 ? 'No results yet' : `${rows.length} results`}</h2>
+  <section aria-labelledby="model-results" class="container-page py-12 sm:py-14">
+    <h2 id="model-results" class="text-2xl font-semibold tracking-tight">{count}</h2>
     {rows.length > 0 && <div class="mt-6"><ResultList rows={rows} show="device" /></div>}
-    <p class="mt-6 text-sm text-muted"><a class="link" href={`/registry/?model=${encodeURIComponent(model.id)}`}>Open in the live table</a></p>
+    <p class="mt-6 text-sm text-muted"><a class="link" href={`/registry/?model=${encodeURIComponent(model.id)}`}>Show in the table of all results</a></p>
   </section>
 </BaseLayout>

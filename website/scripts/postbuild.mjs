@@ -5,10 +5,10 @@
 //  1. dist/healthz.json: build info, so deploys can verify which commit is live (served at /healthz).
 //  2. build/security-headers.conf: the nginx headers, with a strict Content-Security-Policy whose script-src lists
 //     the SHA-256 of every inline script Astro and Starlight emitted (no 'unsafe-inline' for scripts).
-//  3. Pre-compressed .gz (and .br) copies of text assets for nginx gzip_static and the hub.
+//  3. Pre-compressed .gz (and .br) copies of text assets for nginx gzip_static and a hub that serves dist/.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, gzipSync, constants } from 'node:zlib';
@@ -44,13 +44,6 @@ writeFileSync(
 );
 
 // 2. CSP
-// site.config.ts is plain TypeScript; Node >= 22.18 strips the types. It applies PUBLIC_HUB_URL itself.
-const { site } = await import('../src/site.config.ts');
-// When the hub serves the site (site.siteOnHub), the site's /public/v1/* calls are same-origin (src/lib/env.ts), so
-// connect-src and form-action stay 'self'. Only a site hosted apart from the hub adds the hub's origin.
-const hub = site.hubUrl;
-const sameOrigin = site.siteOnHub || !hub || new URL(hub).origin === new URL(site.url).origin;
-const hubOrigin = sameOrigin ? '' : new URL(hub).origin;
 const hashes = new Set();
 const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
 for (const f of files.filter((f) => f.endsWith('.html'))) {
@@ -71,13 +64,13 @@ const csp = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  `connect-src 'self'${hubOrigin ? ' ' + hubOrigin : ''}`,
+  "connect-src 'self'",
   "worker-src 'self' blob:",
   "manifest-src 'self'",
   "media-src 'self'",
   "object-src 'none'",
   "base-uri 'self'",
-  `form-action 'self'${hubOrigin ? ' ' + hubOrigin : ''}`,
+  "form-action 'self'",
   "frame-ancestors 'none'",
   'upgrade-insecure-requests',
 ].join('; ');
@@ -94,11 +87,11 @@ add_header Cross-Origin-Resource-Policy "same-origin" always;
 `;
 writeFileSync(join(buildDir, 'security-headers.conf'), headers);
 writeFileSync(join(buildDir, 'csp.txt'), csp + '\n');
-// The same policy for the hub, which serves dist/ itself (server/internal/server/site.go): a dotfile, never served.
+// The same policy for a hub that serves dist/ (web.siteDir, docs/SERVER.md): a dotfile, never served.
 writeFileSync(join(dist, '.site-csp.txt'), csp + '\n');
 
-// 3. Pre-compressed copies: .gz for nginx gzip_static and the hub, .br (files up to 4 MB) for the hub.
-const compressible = new Set(['.html', '.css', '.js', '.mjs', '.json', '.svg', '.txt', '.xml', '.wasm', '.md', '.webmanifest']);
+// 3. Pre-compressed copies: .gz for nginx gzip_static and a hub, .br for a hub (copy-ort.mjs already made the runtime's).
+const compressible = new Set(['.html', '.css', '.js', '.mjs', '.json', '.svg', '.txt', '.xml', '.bin', '.md', '.webmanifest']);
 let gz = 0;
 let br = 0;
 for (const f of files) {
@@ -107,7 +100,7 @@ for (const f of files) {
   if (buf.length < 1024) continue;
   writeFileSync(f + '.gz', gzipSync(buf, { level: constants.Z_BEST_COMPRESSION }));
   gz++;
-  if (buf.length <= 4 << 20) {
+  if (!existsSync(f + '.br')) {
     writeFileSync(
       f + '.br',
       brotliCompressSync(buf, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: buf.length } }),

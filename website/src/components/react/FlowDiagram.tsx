@@ -75,7 +75,7 @@ const lerp = (a: Pt, b: Pt, t: number): Pt => ({ x: a.x + (b.x - a.x) * t, y: a.
 function useVertical(): boolean {
   const [v, setV] = useState(false);
   useEffect(() => {
-    const mq = window.matchMedia('(max-width: 639px)');
+    const mq = window.matchMedia('(max-width: 767px)');
     const on = () => setV(mq.matches);
     on();
     mq.addEventListener('change', on);
@@ -133,7 +133,7 @@ export default function FlowDiagram({ nodes, modelId, phase, chosenId, photo, on
   return (
     <svg
       viewBox={`0 0 ${L.W} ${L.H}`}
-      className="sandbox-flow w-full"
+      className="sandbox-flow mx-auto w-full max-md:max-w-[26rem]"
       role="group"
       aria-label="Request flow from this browser to the hub and the chosen node"
     >
@@ -244,7 +244,7 @@ export default function FlowDiagram({ nodes, modelId, phase, chosenId, photo, on
                 chosen && phase === 'running' ? 'sf-running' : '',
               ].join(' ')}
             />
-            <text x={b.x + 12} y={b.y + 26} className={vertical ? 'sf-t sf-t-sm' : 'sf-t'}>
+            <text x={b.x + 12} y={b.y + 26} className="sf-t">
               {n.label}
             </text>
             <text x={b.x + 12} y={b.y + 48} className={!n.online || !m || m.status === 'fails' ? 'sf-s sf-s-dim' : 'sf-s'}>

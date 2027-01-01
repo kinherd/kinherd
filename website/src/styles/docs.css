@@ -11,9 +11,41 @@
   --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
 }
 
-/* Starlight's own accent variables are set from site.config.ts (see src/lib/brand-style.ts). */
+/* Starlight's colours, from the site's palette (tokens.css), for both themes. */
 :root {
   --sl-content-width: 48rem;
+
+  --sl-color-white: var(--c-fg);
+  --sl-color-gray-1: var(--c-fg);
+  --sl-color-gray-2: var(--c-fg);
+  --sl-color-gray-3: var(--c-muted);
+  --sl-color-gray-4: var(--c-control);
+  --sl-color-gray-5: var(--c-line-strong);
+  --sl-color-gray-6: var(--c-subtle);
+  --sl-color-gray-7: var(--c-subtle);
+  --sl-color-black: var(--c-bg);
+  --sl-color-bg-nav: var(--c-bg);
+  --sl-color-bg-sidebar: var(--c-bg);
+  --sl-color-bg-inline-code: var(--c-line);
+  --sl-color-hairline: var(--c-line);
+  --sl-color-hairline-light: var(--c-line);
+
+  --sl-color-accent: var(--brand-accent);
+  --sl-color-accent-low: var(--brand-accent-low);
+  --sl-color-accent-high: var(--brand-accent-high);
+}
+/* The site's h1 is 38 px at a base of 17 px; the docs' base is 16 px. */
+@media (min-width: 50em) {
+  :root {
+    --sl-text-h1: 2.4rem;
+  }
+}
+
+.starlight-aside--note,
+.starlight-aside--tip {
+  --sl-color-asides-text-accent: var(--sl-color-accent-high);
+  --sl-color-asides-border: var(--sl-color-accent);
+  background-color: var(--sl-color-accent-low);
 }
 
 .sl-markdown-content table {
@@ -22,8 +54,9 @@
 
 .header-links {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 1rem;
+  gap: 0.75rem 1rem;
   font-size: 0.875rem;
 }
 .header-links a {
@@ -34,7 +67,14 @@
   color: var(--sl-color-white);
 }
 @media (max-width: 72rem) {
-  .header-links .hide-narrow {
+  header .header-links {
     display: none;
+  }
+}
+
+/* Starlight prints in light colours, but leaves code in the colours of the dark theme. */
+@media print {
+  .expressive-code pre * {
+    color: var(--c-fg) !important;
   }
 }

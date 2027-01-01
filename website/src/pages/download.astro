@@ -4,47 +4,62 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import PageHeader from '../components/PageHeader.astro';
 import CodeBlock from '../components/CodeBlock.astro';
 import { site } from '../site.config';
-const install = `curl -fsSL ${site.repoUrl}/releases/latest/download/install.sh | sh -s -- --publisher 9f0a19140a5e6b4f`;
+const build = `git clone ${site.repoUrl} && cd kinherd/node-linux
+go build -o ~/.local/bin/kinherd-node ./cmd/kinherd-node
+~/.local/bin/kinherd-node pair`;
+const install = `curl -fsSL ${site.repoUrl}/releases/latest/download/install.sh | sh -s -- --publisher YOUR_KEY_ID --publisher-key 9f0a19140a5e6b4f=pyLCPF8B4oOgjjC862jG9FvT3i1i/zNeVjBX8SnMIck=`;
 ---
 
-<BaseLayout title="Download" description={`Where to get a ${site.name} node: the Android app and the Linux installer.`} ogImage="default">
+<BaseLayout title="Download" description={`How to get ${site.name} onto a computer, a phone or a TV today.`} ogImage="default">
   <PageHeader
     title="Add a device as a node"
-    lead="The Linux node, the admin CLI and the installer are signed GitHub releases of kinherd/kinherd. The Android app comes from your own hub."
+    lead="Today you build the node program and the Android app yourself. A one-line install follows with the first signed release."
   />
 
-  <section class="container-page py-10" aria-labelledby="when-title">
+  <section class="container-page py-12 sm:py-14" aria-labelledby="start-title">
     <div class="prose-page">
-      <h2 id="when-title" class="!mt-0">Releases</h2>
+      <h2 id="start-title" class="!mt-0">You have no hub yet</h2>
       <p>
-        Every release is on <a href={`${site.repoUrl}/releases`}>GitHub releases</a>: <code>install.sh</code>, the
-        Linux node (<code>kinherd-node-linux-amd64</code>, <code>-arm64</code>), the admin CLI for Linux and macOS,
-        <code>release.json</code> and <code>SHA256SUMS</code>, all signed with the publisher key (key id <code>9f0a19140a5e6b4f</code>, see <a href="/security/release-keys/">Release keys</a>). Install a Linux node:
+        Start with the <a href="/docs/getting-started/quickstart/">Quickstart</a>: it starts a hub, connects your computer and gets a first
+        answer from a chat model.
       </p>
-      <CodeBlock class="mt-3" lang="sh" code={install} title="Terminal" />
+
+      <h2>A Mac or a Linux computer</h2>
+      <p>You need Go 1.27.1 or newer. Build the program and pair it with your hub:</p>
+    </div>
+    <CodeBlock class="mb-4 max-w-2xl" lang="sh" code={build} title="Terminal" />
+    <div class="prose-page">
       <p>
-        The installer checks the signed <code>SHA256SUMS</code> before it downloads a binary. The Android APK is not
-        on GitHub: your hub serves it (signed with the certificate on the release keys page) and updates it in the app.
+        <code>pair</code> looks for a hub on your network and prints a code, which you approve on the hub. The next steps, and how to copy the
+        program to other computers: <a href="/docs/getting-started/nodes/#build-the-node-for-a-computer">Add nodes</a>.
       </p>
-      <h2>If you already run your own hub</h2>
+
+      <h2>An Android phone or TV</h2>
       <p>
-        Your hub gives you the exact commands and files for your own address, so you never copy an address from a web
-        page. In its dashboard, use <strong>Add device</strong> for a phone or a TV, and <strong>Add a Linux or Mac node</strong> for a computer. The Android app needs Android 11 or newer; there is no
-        iOS version, and the app is not on the Play Store.
-      </p>
-      <p>
-        How pairing works, with the commands written against a placeholder address: <a href="/docs/getting-started/nodes/">Add nodes</a> in the docs.
+        The app needs Android 11 or newer. It is not on the Play Store and not among the downloads, so you <a href="/docs/getting-started/nodes/#android-phones-and-tvs">build it</a> with the Android SDK. There is no iOS version.
       </p>
     </div>
   </section>
 
-  <section class="container-page border-t border-line py-10" aria-labelledby="verify-title">
-    <div class="prose-page">
-      <h2 id="verify-title" class="!mt-0">Verify a release</h2>
-      <p>
-        Every release is signed with the publisher key, and the Android app with a separate signing certificate. The
-        published fingerprints and how to check them are on the <a href="/security/release-keys/">release keys page</a>.
-      </p>
+  <section class="border-t border-line py-12 sm:py-14" aria-labelledby="releases-title">
+    <div class="container-page">
+      <div class="prose-page">
+        <h2 id="releases-title" class="!mt-0">Releases on GitHub</h2>
+        <p>
+          The <a href={`${site.repoUrl}/releases`}>releases</a> hold the Linux node, the <code>kinherd</code> admin command for Linux and
+          macOS, the installer and <code>SHA256SUMS</code>. They are not signed yet. The installer checks the signature and stops without
+          one, so this line works from the first signed release on:
+        </p>
+      </div>
+      <CodeBlock class="mb-4 max-w-2xl" lang="sh" code={install} title="Terminal, on Linux" />
+      <div class="prose-page">
+        <p>
+          Put the id of your own <a href="/docs/getting-started/image-models/#1-make-a-publisher-key">publisher key</a> in place of <code>YOUR_KEY_ID</code>: it says whose models the node may install. Without a key of your own, use <code>--publisher 9f0a19140a5e6b4f</code>. The second key is the project's release key; its fingerprint is on the <a href="/security/release-keys/">release keys page</a>.
+        </p>
+        <p>
+          If you run a hub, you can sign a release with your own key and let the hub hand it out: <a href="/docs/getting-started/nodes/#from-your-own-hub">From your own hub</a>.
+        </p>
+      </div>
     </div>
   </section>
 </BaseLayout>

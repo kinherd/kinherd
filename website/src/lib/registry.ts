@@ -3,11 +3,8 @@
 /**
  * The model × device compatibility registry: types, normalisation and the pure filter/sort/stats logic used by the
  * registry pages, the landing teaser and the sandbox.
- *
- * Two input shapes are accepted:
- *  - the hub's seed / build-time snapshot (server/seed/registry.json): `devices[]`, `models[]`, and `results[]`
- *    whose `device` is a device *name*;
- *  - the hub's public endpoint `GET /public/v1/registry`: `results[]` whose `device` is an object.
+ * The input is the hub's seed (server/seed/registry.json): `devices[]`, `models[]`, and `results[]` whose `device` is a
+ * device's name.
  */
 
 export type Status = 'works' | 'tweaks' | 'fails';
@@ -150,8 +147,8 @@ function toModel(raw: unknown): ModelInfo | null {
   return out;
 }
 
-/** Normalise either input shape; malformed entries are dropped, never thrown on. */
-export function normalizeRegistry(raw: unknown, extraModels: unknown[] = []): Registry {
+/** Malformed entries are dropped, never thrown on. */
+export function normalizeRegistry(raw: unknown): Registry {
   const root = obj(raw);
   const devices = new Map<string, Device>();
   for (const d of arr(root['devices'])) {
@@ -159,7 +156,7 @@ export function normalizeRegistry(raw: unknown, extraModels: unknown[] = []): Re
     if (dev) devices.set(dev.name, dev);
   }
   const models = new Map<string, ModelInfo>();
-  for (const m of [...arr(root['models']), ...extraModels]) {
+  for (const m of arr(root['models'])) {
     const mi = toModel(m);
     if (mi && !models.has(mi.id)) models.set(mi.id, mi);
   }
@@ -169,16 +166,8 @@ export function normalizeRegistry(raw: unknown, extraModels: unknown[] = []): Re
     const status = normStatus(o['status']);
     const model = str(o['model']).trim();
     if (!status || !model) continue;
-    let deviceName: string;
-    if (typeof o['device'] === 'string') {
-      deviceName = o['device'];
-    } else {
-      const dev = toDevice(o['device']);
-      if (!dev) continue;
-      if (!devices.has(dev.name)) devices.set(dev.name, dev);
-      deviceName = dev.name;
-    }
-    if (!deviceName) continue;
+    const deviceName = o['device'];
+    if (typeof deviceName !== 'string' || !deviceName) continue;
     if (!devices.has(deviceName)) {
       devices.set(deviceName, { name: deviceName, manufacturer: '', model: '', soc: '', os: '', ramMB: 0, accelerators: [], slug: slugify(deviceName) });
     }
@@ -309,31 +298,4 @@ export function formatMs(ms: number | null): string {
   if (ms >= 100) return `${Math.round(ms)} ms`;
   if (ms >= 10) return `${Number(ms.toFixed(1))} ms`;
   return `${Number(ms.toFixed(2))} ms`;
-}
-
-/** Fetch the live registry from the hub's public endpoint. Throws on network errors, timeouts and bad answers. */
-export async function fetchLiveRegistry(
-  hub: string,
-  opts: { timeoutMs?: number; fetchImpl?: typeof fetch; withModels?: boolean } = {},
-): Promise<Registry> {
-  const f = opts.fetchImpl ?? fetch;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 5000);
-  try {
-    const [res, models] = await Promise.all([
-      f(`${hub}/public/v1/registry`, { signal: ctrl.signal, headers: { Accept: 'application/json' }, credentials: 'omit' }),
-      opts.withModels === false
-        ? Promise.resolve(null)
-        : f(`${hub}/public/v1/registry/models`, { signal: ctrl.signal, headers: { Accept: 'application/json' }, credentials: 'omit' }).catch(() => null),
-    ]);
-    if (!res.ok) throw new Error(`registry: HTTP ${res.status}`);
-    const body: unknown = await res.json();
-    let extra: unknown[] = [];
-    if (models && models.ok) extra = arr(obj(await models.json().catch(() => ({})))['models']);
-    const reg = normalizeRegistry(body, extra);
-    if (reg.results.length === 0) throw new Error('registry: empty answer');
-    return reg;
-  } finally {
-    clearTimeout(timer);
-  }
 }

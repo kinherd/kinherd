@@ -7,14 +7,14 @@ description: "Threat model, trust boundaries and the controls in the hub, the no
 
 | Party | Trusted with | Not trusted with |
 |---|---|---|
-| Hub | keys (as hashes), routing, audit | nothing beyond request metadata; it stores no bodies |
-| Node | the jobs routed to it | other nodes' jobs; it accepts jobs only from its hub |
+| Hub | keys (as hashes), routing, audit, and the requests that pass through it | keeping them: it stores request metadata, never bodies |
+| Node | the jobs it runs | other nodes' jobs; it accepts jobs only from its hub, or with a ticket from its hub |
 | Client | its own key's scope | other models, admin endpoints, node endpoints |
-| Network between them | nothing | everything is TLS (or a LAN-only plain WebSocket you opt into) |
+| Network between them | nothing | use TLS: the hub's own certificate at home, a public one outside. The hub's port 8080 is plain http, for the same computer, a reverse proxy or a network you trust |
 
 ## Hub
 
-- **Keys:** virtual keys `sk-aigw-` + 43 base62 characters (≈ 256 bits). Stored as `HMAC-SHA256(pepper, secret)`;
+- **Keys:** client and node keys `sk-aigw-` + 43 base62 characters (≈ 256 bits). Stored as `HMAC-SHA256(pepper, secret)`;
   compared in constant time. The admin key is never stored.
 - **Least privilege:** client keys are scoped to model globs (others answer 404), rate limited and quota'd. Node keys
   can only connect, register and submit registry results. Key checks happen before role checks.
@@ -28,12 +28,15 @@ description: "Threat model, trust boundaries and the controls in the hub, the no
   on every form, `Origin`/`Referer` checks, lock-out after 10 failed logins in 15 minutes, strict CSP, `no-store`.
   Put Cloudflare Access in front of `/admin` as a second factor.
 - **Image:** distroless/static, uid 65532, no shell; Compose adds `read_only`, `cap_drop: ALL`, `no-new-privileges`.
-  Metrics live on a separate listener that is never published.
+  Metrics live on a separate listener; keep it unpublished.
 
 ## Nodes
 
-- **Outbound only:** TLS with the system trust store and host-name verification, or a `certSha256` pin for a
-  self-hosted hub; redirects are not followed. With `"listen": false` the node has no network attack surface.
+- **To the hub they dial out:** TLS with the system trust store and host-name verification, or a `certSha256` pin for a
+  self-hosted hub; redirects are not followed. You open nothing on your router.
+- **Direct requests:** on the home network a phone or TV also listens on port 9443. It uses TLS, answers only private
+  network addresses, and runs a model only for a request with a short-lived ticket signed by its hub.
+  `"direct": false` closes the port. The Linux and Mac node opens no network port.
 - **Secrets:** the node key lives only in `gateway.conf` and is never logged or shown.
 - **Bounded work:** the hub can only run installed models, through the same body limits, queues and timeouts as any
   client. Nodes never forward.
@@ -43,8 +46,12 @@ description: "Threat model, trust boundaries and the controls in the hub, the no
 
 ## Model packages
 
-SHA-256 of the model file is checked before it is served; unknown manifest fields are rejected. **Ed25519 signatures
-are not implemented yet**: with `"requireSignature": true` every package is rejected until they are.
+- The SHA-256 of the model file is checked before it is served; unknown manifest fields are rejected.
+- A hub stores and hands out only packages with an Ed25519 signature from a publisher key it trusts.
+- A device installs a package from the hub only if it trusts the key too. You choose those keys when you pair the device.
+- The Linux node refuses unsigned packages. An Android device accepts an unsigned one only when someone copies it onto the
+  device by hand; `"requireSignature": true` stops that as well.
+- A [revocation list](/docs/reference/revocation/) can withdraw a package, a recipe or a key.
 
 ## Client library (Android)
 

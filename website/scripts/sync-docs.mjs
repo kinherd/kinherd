@@ -1,66 +1,99 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
 
-// Import the protocol and package specs from the repository's docs/ into the docs portal, so there is one source of
-// truth. Run after editing docs/NODE_PROTOCOL.md or docs/MODEL_PACKAGE.md; the generated pages are committed because
-// the Docker build only sees website/.
+// Import the guides and specs from the repository's docs/ into the docs portal, so there is one source of truth. Run
+// after editing one of the files in `pages`; the generated pages are committed because the Docker build only sees
+// website/.
 //
 // Private infrastructure details (the owner's host names and LAN addresses) are replaced with placeholders.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-
-// `--check` compares instead of writing and exits 1 when a committed page differs from a fresh import.
-const check = process.argv.includes('--check');
-let drift = 0;
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const root = new URL('../../docs/', import.meta.url);
-const out = new URL('../src/content/docs/docs/reference/', import.meta.url);
+const here = import.meta.url; // a name of its own: the tests' bundler rewrites new URL('…', import.meta.url)
+const root = new URL('../../docs/', here);
+const repoRoot = new URL('../', root);
+const out = new URL('../src/content/docs/docs/', here);
+const repo = 'https://github.com/kinherd/kinherd';
 
 const pages = [
-  { src: 'NODE_PROTOCOL.md', dst: 'node-protocol.md', title: 'Node protocol', description: 'The WebSocket protocol between model nodes and the hub: frames, close codes, reconnect and the hub side.' },
-  { src: 'MODEL_PACKAGE.md', dst: 'model-package.md', title: 'Model package format', description: 'Model package schema 1: manifest fields, preprocessing, accelerator selection and signatures.' },
-  { src: 'LLM.md', dst: 'chat-models.md', title: 'Chat models (llama.cpp)', description: 'Chat (GGUF) models on Linux and Mac nodes and on Android phones: llama-server, LoRA adapters, the sandbox, gates and the on-device endpoint.' },
-  { src: 'RECIPES.md', dst: 'recipes.md', title: 'Recipes', description: 'Signed device recipes: format, matching, signing, the recipe flow on the node link and chat recipe gates.' },
-  { src: 'REVOCATION.md', dst: 'revocation.md', title: 'Revocation lists', description: 'Signed lists that withdraw packages, recipes and keys from every node: format, delivery and what a node does.' },
-  { src: 'RELEASE-KEYS.md', dst: 'release-keys.md', title: 'Release keys', description: 'The keys that sign releases, packages and recipes, their rotation and how to check them.' },
+  { src: 'QUICKSTART.md', dst: 'getting-started/quickstart.md', order: 2, title: 'Quickstart', description: 'Start a hub with Docker Compose, connect one computer and get a first answer from a chat model.' },
+  { src: 'NODE_PROTOCOL.md', dst: 'reference/node-protocol.md', title: 'Node protocol', description: 'The WebSocket protocol between model nodes and the hub: frames, close codes, reconnect and the hub side.' },
+  { src: 'MODEL_PACKAGE.md', dst: 'reference/model-package.md', title: 'Model package format', description: 'Model package schema 1: manifest fields, preprocessing, accelerator selection and signatures.' },
+  { src: 'LLM.md', dst: 'reference/chat-models.md', title: 'Chat models (llama.cpp)', description: 'Chat (GGUF) models on Linux and Mac nodes and on Android phones: llama-server, LoRA adapters, the sandbox, gates and the on-device endpoint.' },
+  { src: 'RECIPES.md', dst: 'reference/recipes.md', title: 'Recipes', description: 'Signed device recipes: format, matching, signing, the recipe flow on the node link and chat recipe gates.' },
+  { src: 'REVOCATION.md', dst: 'reference/revocation.md', title: 'Revocation lists', description: 'Signed lists that withdraw packages, recipes and keys from every node: format, delivery and what a node does.' },
+  { src: 'RELEASE-KEYS.md', dst: 'reference/release-keys.md', title: 'Release keys', description: 'The keys that sign releases, packages and recipes, their rotation and how to check them.' },
 ];
 
-const scrub = (s) =>
+// Pages written by hand that end with one section of a repository file, below this line of the page.
+const sections = [{ src: 'ACCOUNTS.md', section: 'Export and import', dst: 'getting-started/move-between-hubs.md' }];
+const marker = (s) => `<!-- Below: "${s.section}" of docs/${s.src}, imported by pnpm sync:docs. Edit the source. -->\n\n`;
+
+/** Where a relative link in docs/ leads on the site: the page made from that file, else the file on GitHub. */
+export function siteLink(target) {
+  const [, path, hash = ''] = /^([^#]*)(#.*)?$/.exec(target);
+  const page = pages.find((p) => p.src === path);
+  if (page) return `/docs/${page.dst.replace(/\.md$/, '')}/${hash}`;
+  if (path === 'SERVER.md' && !hash) return '/docs/getting-started/hub/';
+  const file = new URL(path, root);
+  if (!existsSync(file)) throw new Error(`link to ${target}, which does not exist`);
+  const inRepo = file.href.slice(repoRoot.href.length);
+  const own = /^website\/src\/content\/docs\/(docs\/.+)\.mdx?$/.exec(inRepo);
+  if (own) return `/${own[1]}/${hash}`;
+  return `${repo}/${statSync(file).isDirectory() ? 'tree' : 'blob'}/main/${inRepo}${hash}`;
+}
+
+/** A repository Markdown file as the site shows it. Pictures become links: the site loads nothing from elsewhere. */
+export const toSite = (s) =>
   s
     .replace(/hub\.example\.com/g, '<hub-host>')
     .replace(/192\.168\.\d+\.\d+(:\d+)?/g, (_m, port) => `<lan-ip>${port ?? ''}`)
-    .replace(/\[SERVER\.md\]\(SERVER\.md\)/g, '[Run a hub](/docs/getting-started/hub/)')
-    .replace(/\[NODE_PROTOCOL\.md\]\(NODE_PROTOCOL\.md\)/g, '[Node protocol](/docs/reference/node-protocol/)')
-    .replace(/\[MODEL_PACKAGE\.md\]\(MODEL_PACKAGE\.md\)/g, '[Model package format](/docs/reference/model-package/)')
-    .replace(/\]\(LLM\.md(#[^)\s]*)?\)/g, (_m, h) => `](/docs/reference/chat-models/${h ?? ''})`)
-    .replace(/\]\(RECIPES\.md(#[^)\s]*)?\)/g, (_m, h) => `](/docs/reference/recipes/${h ?? ''})`)
-    .replace(/\]\(REVOCATION\.md(#[^)\s]*)?\)/g, (_m, h) => `](/docs/reference/revocation/${h ?? ''})`)
-    .replace(/\]\(MODEL_PACKAGE\.md(#[^)\s]*)\)/g, (_m, h) => `](/docs/reference/model-package/${h})`)
-    .replace(/\]\(NODE_PROTOCOL\.md(#[^)\s]*)\)/g, (_m, h) => `](/docs/reference/node-protocol/${h})`)
     .replace(/\(README \*API\*\)/g, '([native API](/docs/api/native/))')
     .replace(/see README, \*Build variants\*/g, 'see [Phone and TV nodes](/docs/getting-started/nodes/#build-flavors)')
-    // any other relative link to a repository Markdown file has no page on the site: keep the text, drop the link
-    .replace(/\[([^\]]+)\]\((?![a-z]+:|\/|#)[^)\s]*\.md(#[^)\s]*)?\)/gi, '$1')
-    // and a relative link to any other repository file (a key, a script): keep the text, which names the path
-    .replace(/\[([^\]]+)\]\((?![a-z]+:|\/|#)[^)\s]+\)/g, '$1');
+    .replace(/(!?)\[([^\]]+)\]\((?![a-z]+:|\/|#)([^)\s]+)\)/gi, (_m, picture, text, target) => `[${picture && 'Picture: '}${text}](${siteLink(target)})`);
 
-for (const p of pages) {
-  const src = new URL(p.src, root);
-  if (!existsSync(src)) {
-    console.error(`sync-docs: ${fileURLToPath(src)} not found; keeping the committed page`);
-    continue;
-  }
-  const body = scrub(readFileSync(src, 'utf8')).replace(/^# .*\n+/, ''); // the title comes from front matter
-  const fm = `---\ntitle: ${JSON.stringify(p.title)}\ndescription: ${JSON.stringify(p.description)}\n---\n\n:::note[Generated page]\nImported from \`docs/${p.src}\` in the repository by \`pnpm sync:docs\`. Edit the source, not this page.\n:::\n\n`;
-  const dst = new URL(p.dst, out);
-  if (check) {
-    if (!existsSync(dst) || readFileSync(dst, 'utf8') !== fm + body) {
-      console.error(`sync-docs: reference/${p.dst} differs from docs/${p.src}; run pnpm sync:docs`);
-      drift++;
-    }
-    continue;
-  }
-  writeFileSync(dst, fm + body);
-  console.log(`sync-docs: docs/${p.src} → reference/${p.dst}`);
+export function sectionOf(markdown, title) {
+  const from = markdown.indexOf(`## ${title}\n`);
+  if (from < 0) throw new Error(`no section "${title}"`);
+  const next = markdown.indexOf('\n## ', from);
+  return next < 0 ? markdown.slice(from) : markdown.slice(from, next + 1).trimEnd() + '\n';
 }
-if (drift) process.exit(1);
+
+const read = (url) => readFileSync(url, 'utf8');
+
+function generated(p) {
+  const body = toSite(read(new URL(p.src, root))).replace(/^# .*\n+/, ''); // the title comes from front matter
+  const order = p.order ? `sidebar:\n  order: ${p.order}\n` : '';
+  const note = `<!-- Imported from docs/${p.src} by pnpm sync:docs. Edit the source. -->\n\n`;
+  return `---\ntitle: ${JSON.stringify(p.title)}\ndescription: ${JSON.stringify(p.description)}\n${order}---\n\n${note}${body}`;
+}
+
+function withSection(s) {
+  const page = read(new URL(s.dst, out));
+  const at = page.indexOf(marker(s));
+  if (at < 0) throw new Error(`${s.dst} has lost its import line: ${marker(s).trim()}`);
+  return page.slice(0, at) + marker(s) + toSite(sectionOf(read(new URL(s.src, root)), s.section));
+}
+
+function main() {
+  // `--check` compares instead of writing and exits 1 when a committed page differs from a fresh import.
+  const check = process.argv.includes('--check');
+  for (const p of [...pages, ...sections]) {
+    const src = new URL(p.src, root);
+    if (!existsSync(src)) {
+      console.error(`sync-docs: ${fileURLToPath(src)} not found; keeping the committed page`);
+      continue;
+    }
+    const dst = new URL(p.dst, out);
+    const page = p.section ? withSection(p) : generated(p);
+    if (!check) {
+      writeFileSync(dst, page);
+      console.log(`sync-docs: docs/${p.src} → ${p.dst}`);
+    } else if (!existsSync(dst) || read(dst) !== page) {
+      console.error(`sync-docs: ${p.dst} differs from docs/${p.src}; run pnpm sync:docs`);
+      process.exitCode = 1;
+    }
+  }
+}
+
+if (process.argv[1] === fileURLToPath(here)) main();

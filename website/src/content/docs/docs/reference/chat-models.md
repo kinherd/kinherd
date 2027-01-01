@@ -3,9 +3,7 @@ title: "Chat models (llama.cpp)"
 description: "Chat (GGUF) models on Linux and Mac nodes and on Android phones: llama-server, LoRA adapters, the sandbox, gates and the on-device endpoint."
 ---
 
-:::note[Generated page]
-Imported from `docs/LLM.md` in the repository by `pnpm sync:docs`. Edit the source, not this page.
-:::
+<!-- Imported from docs/LLM.md by pnpm sync:docs. Edit the source. -->
 
 A Linux (or macOS) node can serve chat models: `kinherd-node` starts llama.cpp's **`llama-server`** for a GGUF model
 as a managed, sandboxed subprocess ([Sandbox](#sandbox)), and the hub offers it on its OpenAI-compatible API:
@@ -17,8 +15,8 @@ client ── POST /openai/v1/chat/completions ──▶ hub ══ WebSocket (r
 The model shows up on `GET /openai/v1/models` with `"task": "chat"` (and is also served on the Anthropic Messages
 API and the OpenAI Responses API, [below](#anthropic-messages-and-the-openai-responses-api)); answers stream back chunk by chunk
 (`stream: true`), token usage counts against the key's `tpmLimit`, and every hub rule applies (scopes, own nodes
-only, *local only* keys, budgets, `X-AIGW-Path` headers, audit). Protocol details: [Node protocol](/docs/reference/node-protocol/),
-*Chat models and streaming*; API: SERVER.md.
+only, *local only* keys, budgets, `X-AIGW-Path` headers, audit). Protocol details: [NODE_PROTOCOL.md](/docs/reference/node-protocol/),
+*Chat models and streaming*; API: [SERVER.md](https://github.com/kinherd/kinherd/blob/main/docs/SERVER.md#openai-compatible-api-base_url--httpshubexamplecomopenaiv1).
 
 ## 1. Install llama.cpp
 
@@ -59,7 +57,7 @@ kinherd-node up --yes                             # no questions: the largest mo
 kinherd-node up --model ~/models/qwen2.5-1.5b-instruct-q4_k_m.gguf --llama-server /usr/local/bin/llama-server
 ```
 
-What it detects and which defaults it picks: node-linux/README.md.
+What it detects and which defaults it picks: [node-linux/README.md](https://github.com/kinherd/kinherd/blob/main/node-linux/README.md#three-commands-pair-install-up).
 
 By hand: add an `llm` list to `~/.config/aigw-node/config.json` and restart the node (`kinherd-node install --restart`,
 or `systemctl --user restart kinherd-node`):
@@ -553,7 +551,7 @@ MCP, embeddings, the models router). The flags the node sets itself (`--model`, 
   file, an older node, another model under a package's name) stays with its owner. The digest is the node's
   claim that it runs the signed package, not an attestation: a dishonest node could repeat a digest from the
   store.
-- **Guest policy.** Chat models follow the same owner protections as every model (node-linux/README.md):
+- **Guest policy.** Chat models follow the same owner protections as every model ([node-linux/README.md](https://github.com/kinherd/kinherd/blob/main/node-linux/README.md)):
   offered and served only while the node serves; while paused the model is withdrawn from the hub, requests get 503,
   and `llama-server` is **stopped**, so its memory goes back to you (set `keepLoadedWhenPaused` on a dedicated machine
   to avoid reloading). On Linux `llama-server` inherits the node's priority (nice 19, `SCHED_IDLE`, idle I/O
@@ -582,7 +580,7 @@ OpenAI tool calling works on node chat models end to end, streamed or not:
 - **Everything else is unchanged**: keys, scopes, `local` keys, quotas, budgets, `openai.maxTokens`,
   `openai.chatTimeoutSec`, the audit log and `X-AIGW-Path*` apply as for any chat request. The tools themselves run
   on the client; neither the hub nor the node executes anything.
-- **Sealing**: the OpenAI routes refuse sealed bodies (415) with or without tools, as before (E2E.md §6);
+- **Sealing**: the OpenAI routes refuse sealed bodies (415) with or without tools, as before ([E2E.md](https://github.com/kinherd/kinherd/blob/main/docs/E2E.md) §6);
   sealed chat is future work.
 
 ## Anthropic Messages and the OpenAI Responses API
@@ -594,7 +592,7 @@ your own machines. The hub translates each request to an OpenAI chat completion 
 on the node exactly like `/openai/v1/chat/completions` (same keys, scopes, *local only*, limits, budgets,
 `openai.maxTokens`, `openai.chatTimeoutSec`, audit, `X-AIGW-Path*`), and translates the answer and every streamed
 chunk back. Nodes need nothing new: they see an ordinary chat request. Field mapping, what is refused and the event
-sequences: SERVER.md and the
+sequences: [SERVER.md](https://github.com/kinherd/kinherd/blob/main/docs/SERVER.md#anthropic-messages-api-compatibility-anthropic) and the
 `/responses` row of the OpenAI table.
 
 A Messages API client against a node (the SDKs read these variables; the model is a node chat model id):
@@ -624,7 +622,7 @@ print(r.output_text)
 The hub stores nothing: `store` is always `false`, `previous_response_id` and `conversation` are refused with 400
 (send the whole history in `input`, including `function_call` and `function_call_output` items for a tool loop),
 and only `function` tools are accepted. Sealed (E2E) bodies are refused on both APIs (415): the translation runs on
-the hub, which cannot read a sealed body (E2E.md §6).
+the hub, which cannot read a sealed body ([E2E.md](https://github.com/kinherd/kinherd/blob/main/docs/E2E.md) §6).
 
 ## Memory, timeouts and macOS
 

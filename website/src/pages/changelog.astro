@@ -23,7 +23,7 @@ const feed = '/changelog.xml';
       <span class="text-muted"> for feed readers.</span>
     </p>
   </PageHeader>
-  <section class="container-page py-10">
+  <section class="container-page py-12 sm:py-14">
     <ol class="divide-y divide-line" data-testid="changelog">
       {
         publishedEntries(entries).map((e) => (
@@ -40,7 +40,7 @@ const feed = '/changelog.xml';
                 <p class="mt-1 text-sm text-muted">Milestone</p>
               )}
             </div>
-            <article class="max-w-3xl">
+            <article class="max-w-3xl min-w-0">
               <h2 class="text-lg font-semibold">
                 <a href={`#${entryId(e)}`} class="hover:underline">
                   {e.title}

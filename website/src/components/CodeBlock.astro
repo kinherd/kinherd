@@ -11,13 +11,13 @@ interface Props {
 const { code, lang, title, class: className = '' } = Astro.props;
 ---
 
-<figure class:list={['overflow-hidden rounded-md border border-zinc-800 bg-[#0d1117] text-sm', className]}>
+<figure class:list={['overflow-hidden rounded-md border border-code-line bg-code-bg text-sm', className]}>
   {
     title && (
-      <figcaption class="border-b border-zinc-800 px-4 py-2 font-mono text-xs text-zinc-400">
+      <figcaption class="border-b border-code-line px-4 py-2 font-mono text-xs text-code-muted">
         {title}
       </figcaption>
     )
   }
-  <Code code={code.trim()} lang={lang} theme={githubDark} class="overflow-x-auto p-4 leading-relaxed" />
+  <Code code={code.trim()} lang={lang} theme={githubDark} wrap={lang === 'bash' || lang === 'sh'} class="!bg-transparent p-4 leading-relaxed" />
 </figure>

@@ -3,64 +3,61 @@
 import BaseLayout from '../layouts/BaseLayout.astro';
 import PageHeader from '../components/PageHeader.astro';
 import Section from '../components/Section.astro';
+import { network } from '../lib/facts';
 
 const tv: [string, string, string][] = [
-  ['EfficientNet-Lite4 int8', '22 ms', 'Invoke time on the MDLA NPU via NNAPI. 118 of 120 graph nodes run on the NPU; the two on the CPU are the input and output QUANTIZE ops (under 0.7 ms together).'],
-  ['MobileNetV2 int8', '4.4 ms', 'Same NPU.'],
-  ['MobileNetV2 fp32', '11.2 ms', 'Only with fp16 relaxation enabled on the NNAPI delegate; without it the NPU rejects the fp32 graph. The registry records this as a tweak.'],
-  ['CLIP ViT-B/16 fp32', 'fails', '330 MB: out of memory while loading, and the TV rebooted. The GPU delegate does not support the graph either.'],
+  ['EfficientNet-Lite4 int8', '22 ms', 'On the TV’s AI chip (NPU) through NNAPI.'],
+  ['MobileNetV2 int8', '4.4 ms', 'Same chip.'],
+  ['MobileNetV2 fp32', '11.2 ms', 'Only with 16-bit precision allowed; without that setting the chip refuses the model.'],
+  ['CLIP ViT-B/16 fp32', 'fails', '330 MB: the TV ran out of memory while loading and restarted. The GPU does not support the model either.'],
 ];
 
 const lessons: [string, string][] = [
-  ['Storage and SELinux', 'Vendor NN HALs may not read app files on FUSE shared storage; NNAPI then silently falls back to a CPU path about 400× slower. Load models from memory-mapped buffers.'],
-  ['Power states', 'The tested TV suspends about 3 minutes after power-off even with a wake lock. Low-power standby policies decide whether a device can be an always-on node.'],
-  ['Memory headroom', 'About 700 MB was free on a 2.4 GB TV. A 330 MB fp32 CLIP ran it out of memory; small int8 vision models fit comfortably.'],
-  ['Footprint', 'The Android node APK is about 7.7 MB for the 32-bit NNAPI build. A per-model memory budget keeps it within what the device can spare.'],
+  ['Storage', 'The driver of the AI chip may not be allowed to read app files on shared storage. The model then silently runs on the CPU: about 9 s instead of 22 ms. Loading it from memory fixes this.'],
+  ['Standby', 'The tested TV suspends about 3 minutes after it is switched off, even when an app asks it to stay awake. That decides whether a device can be an always-on node.'],
+  ['Memory', 'About 700 MB was free on a TV with 2.4 GB. Small int8 image models fit well.'],
 ];
 ---
 
 <BaseLayout
-  title="AI-ready devices"
-  description="For TV, set-top box and router makers: what the node does on a TV's NPU today, what we learned on real hardware, and how to talk to us about building it in."
+  title="For device makers"
+  description="For makers of TVs, set-top boxes and routers: what a Kinherd node does on a TV’s AI chip today and what we learned on real hardware."
   ogImage="devices"
 >
   <PageHeader
     title="For TV, set-top box and router makers"
-    lead="The node can be built into a device. It joins the household’s hub over an outbound connection, serves models on the device’s NPU and reports what runs well on that chip."
+    lead="The node is an open-source program. On a TV it joins the household’s hub, runs small models on the TV’s own AI chip and reports what works there."
   />
 
   <Section title="Measured on a TCL Google TV">
     <p class="mb-5 max-w-2xl">
-      A retail TCL Smart TV Pro (MediaTek MT9689, 2.4 GB RAM) running the Android app, measured by us in November 2026.
-      Not an endorsement by the manufacturer.
+      A TCL Smart TV Pro from a shop (MediaTek MT9689, 2.4 GB of memory) running the Android app, measured in November 2026.
+      The manufacturer is not involved.
     </p>
     <div class="table-wrap">
-      <table class="data-table min-w-[36rem] max-w-4xl">
-        <thead><tr><th scope="col">Model</th><th scope="col">p50</th><th scope="col">Notes</th></tr></thead>
+      <table class="data-table stack-table max-w-4xl">
+        <thead><tr><th scope="col">Model</th><th scope="col">Time per image</th><th scope="col">Notes</th></tr></thead>
         <tbody>
-          {tv.map(([m, v, n]) => <tr><th scope="row" class="font-semibold whitespace-nowrap">{m}</th><td class="num">{v}</td><td class="text-muted">{n}</td></tr>)}
+          {tv.map(([m, v, n]) => <tr><th scope="row" class="font-semibold">{m}</th><td data-label="Time per image" class="num">{v}</td><td data-label="Notes" class="text-muted">{n}</td></tr>)}
         </tbody>
       </table>
     </div>
+    <p class="mt-4 text-sm"><a href="/registry/devices/tcl-smart-tv-pro/" class="link">All results on this TV</a></p>
   </Section>
 
-  <Section title="What we learned on real hardware" class="border-t border-line">
+  <Section title="What we learned" class="border-t border-line">
     <dl class="max-w-3xl divide-y divide-line border-y border-line">
       {lessons.map(([t, b]) => <div class="grid gap-1 py-3 sm:grid-cols-[11rem_1fr] sm:gap-6"><dt class="font-semibold">{t}</dt><dd class="text-muted">{b}</dd></div>)}
     </dl>
-    <p class="mt-5 max-w-2xl">
-      The node only dials out to the household’s hub over TLS, so it adds no listening port to the device. Registry data
-      shows which models run on your SoC, on which accelerator, how fast and with which tweaks.{" "}
-      <a href="/registry/" class="link">See the registry</a>.
-    </p>
+    <p class="mt-5 max-w-2xl">{network.outbound} <a href="/security/" class="link">What is open on your network</a>.</p>
   </Section>
 
-  <Section title="Building the node into your devices" class="border-t border-line">
+  <Section title="Building it into a device" class="border-t border-line">
     <p class="max-w-2xl">
-      The node is open source under Apache-2.0, so you can build it into your own devices. The
-      <a href="/docs/reference/node-protocol/" class="link">node protocol</a> and the
-      <a href="/docs/reference/model-package/" class="link">model package format</a> are documented, and questions and
-      patches are welcome through the <a href="/open-source/" class="link">project’s community channels</a>.
+      The code is under Apache-2.0, so you can build it into your own devices. The{' '}
+      <a href="/docs/reference/node-protocol/" class="link">node protocol</a> and the{' '}
+      <a href="/docs/reference/model-package/" class="link">model package format</a> are documented. For questions and patches
+      see <a href="/open-source/#contributing" class="link">contributing</a>.
     </p>
   </Section>
 </BaseLayout>

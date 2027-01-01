@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import Logo from './Logo.astro';
 import ThemeToggle from './ThemeToggle.astro';
-import { mainNav } from '../lib/nav';
+import { cloudLink, mainNav } from '../lib/nav';
 
 const path = Astro.url.pathname;
 const isActive = (href: string) => {
@@ -12,11 +12,11 @@ const isActive = (href: string) => {
 ---
 
 <header class="border-b border-line bg-bg">
-  <div class="container-page flex h-14 items-center justify-between gap-4">
+  <div class="container-page flex h-14 items-center justify-between gap-2">
     <a href="/" class="-mx-1 rounded-md px-1 py-1 text-fg">
       <Logo />
     </a>
-    <nav aria-label="Main" class="hidden md:block">
+    <nav aria-label="Main" class="hidden lg:block">
       <ul class="flex items-center text-sm">
         {
           mainNav.map((l) => (
@@ -24,7 +24,7 @@ const isActive = (href: string) => {
               <a
                 href={l.href}
                 aria-current={isActive(l.href) ? 'page' : undefined}
-                class="rounded px-2.5 py-2 text-muted hover:text-fg aria-[current=page]:font-medium aria-[current=page]:text-fg"
+                class="rounded px-2.5 py-2 whitespace-nowrap text-muted hover:text-fg aria-[current=page]:font-medium aria-[current=page]:text-fg"
               >
                 {l.label}
               </a>
@@ -34,10 +34,11 @@ const isActive = (href: string) => {
       </ul>
     </nav>
     <div class="flex items-center gap-2">
+      <a href={cloudLink.href} class="px-2 py-2 text-sm whitespace-nowrap text-muted hover:text-fg" aria-label={cloudLink.label}>Cloud <span aria-hidden="true">↗</span></a>
       <ThemeToggle />
       <button
         type="button"
-        class="inline-flex size-10 items-center justify-center rounded-md border border-line text-fg md:hidden"
+        class="inline-flex size-10 items-center justify-center rounded-md border border-line text-fg lg:hidden"
         aria-expanded="false"
         aria-controls="mobile-nav"
         data-menu-toggle
@@ -49,7 +50,7 @@ const isActive = (href: string) => {
       </button>
     </div>
   </div>
-  <nav id="mobile-nav" aria-label="Mobile" class="hidden border-t border-line bg-bg md:hidden" data-menu>
+  <nav id="mobile-nav" aria-label="Mobile" class="hidden border-t border-line bg-bg lg:hidden" data-menu>
     <ul class="container-page flex flex-col py-3">
       {
         mainNav.map((l) => (

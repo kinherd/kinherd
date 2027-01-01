@@ -1,0 +1,85 @@
+---
+// SPDX-License-Identifier: Apache-2.0
+/** All results as a table. Without JavaScript it is a plain table; _explorer.ts adds filters and sorting. */
+import { facets, sortRows, STATUS_LABEL, toRows } from '../../lib/registry';
+import { snapshot } from '../../lib/snapshot';
+import { columns, rowHtml } from './_table';
+
+const rows = sortRows(toRows(snapshot), 'status');
+const facet = facets(rows);
+const plain = (values: string[]) => values.map((v) => [v, v]);
+const selects = [
+  { name: 'model', label: 'Model', options: plain(facet.models) },
+  { name: 'device', label: 'Device', options: plain(facet.devices) },
+  { name: 'soc', label: 'SoC', options: plain(facet.socs) },
+  { name: 'accelerator', label: 'Accelerator', options: plain(facet.accelerators) },
+  { name: 'status', label: 'Status', options: Object.entries(STATUS_LABEL) },
+];
+const field = 'h-10 w-full rounded-lg border border-control bg-elevated px-3 text-sm text-fg placeholder:text-muted';
+const labelText = 'mb-1 block text-xs font-medium text-muted';
+---
+
+<div data-registry>
+  <form class="needs-js grid grid-cols-2 gap-3 lg:grid-cols-6" role="search" aria-label="Filter results" autocomplete="off">
+    <div class="max-lg:col-span-2">
+      <label for="registry-q" class={labelText}>Search</label>
+      <input id="registry-q" type="search" name="q" placeholder="e.g. fp16, MDLA, CLIP" class={field} />
+    </div>
+    <button type="button" class="h-10 self-end rounded-lg border border-control text-sm font-medium sm:hidden" aria-expanded="false" data-more>
+      Filters
+    </button>
+    <div class="sm:hidden">
+      <label for="registry-sort" class={labelText}>Sort by</label>
+      <select id="registry-sort" class={field} data-sort>
+        {
+          columns.flatMap((c) => [
+            <option value={`${c.key} asc`} selected={c.key === 'status'}>{c.label}, ascending</option>,
+            <option value={`${c.key} desc`}>{c.label}, descending</option>,
+          ])
+        }
+      </select>
+    </div>
+    <div class="contents max-sm:hidden" data-more-filters>
+      {
+        selects.map((s) => (
+          <div class="min-w-0">
+            <label for={`registry-${s.name}`} class={labelText}>{s.label}</label>
+            <select id={`registry-${s.name}`} name={s.name} class={field}>
+              <option value="">All</option>
+              {s.options.map(([value, text]) => <option value={value}>{text}</option>)}
+            </select>
+          </div>
+        ))
+      }
+    </div>
+  </form>
+
+  <div class="mt-4 flex h-8 items-center justify-between gap-3 text-sm text-muted">
+    <p aria-live="polite" data-testid="result-count">{rows.length} of {rows.length} results</p>
+    <button type="button" hidden class="rounded-md px-2 py-1 font-medium text-accent hover:bg-subtle" data-clear>Clear filters</button>
+  </div>
+
+  <div class="mt-1 overflow-x-auto rounded-md border border-line">
+    <table role="table" class="stack-head w-full max-sm:block border-collapse text-left text-sm sm:min-w-[42rem]">
+      <caption class="sr-only">Model and device compatibility results.</caption>
+      <thead role="rowgroup" class="bg-subtle text-xs text-muted">
+        <tr role="row">
+          {
+            columns.map((c) => (
+              <th scope="col" role="columnheader" aria-sort={c.key === 'status' ? 'ascending' : 'none'} class:list={['px-4 py-3 font-medium', c.class]} data-key={c.key}>
+                <button type="button" class="needs-js -my-2 inline-flex items-center gap-1 rounded py-2 hover:text-fg max-sm:hidden">
+                  {c.label} <span aria-hidden="true" class="font-mono">{c.key === 'status' ? '↑' : '↕'}</span>
+                </button>
+                <span class="js-off max-sm:inline">{c.label}</span>
+              </th>
+            ))
+          }
+        </tr>
+      </thead>
+      <tbody role="rowgroup" class="divide-y divide-line max-sm:block" set:html={rows.map(rowHtml).join('')} />
+    </table>
+  </div>
+  <script type="application/json" data-rows set:html={JSON.stringify(rows).replaceAll('<', '\\u003c')} />
+</div>
+
+<script src="./_explorer.ts"></script>

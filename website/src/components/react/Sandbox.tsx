@@ -40,6 +40,7 @@ export function visualRunMs(ms: number | null | undefined): number {
 }
 
 export default function Sandbox({ registry, samples, skipModel = false }: SandboxProps) {
+  const [ready, setReady] = useState(false);
   const [nodes, setNodes] = useState<SimNode[]>(() => simulatedNodes(registry));
   const [modelId, setModelId] = useState<string>(DEMO_MODELS[0]!.id);
   const [photo, setPhoto] = useState<{ src: string; alt: string; own: boolean }>(() => ({ ...samples[0]!, own: false }));
@@ -55,8 +56,11 @@ export default function Sandbox({ registry, samples, skipModel = false }: Sandbo
   const fileId = useId();
   const modelSelId = useId();
 
-  useEffect(() => () => {
-    if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
+  useEffect(() => {
+    setReady(true);
+    return () => {
+      if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
+    };
   }, []);
 
   const preview = useMemo(() => route(nodes, modelId), [nodes, modelId]);
@@ -128,7 +132,7 @@ export default function Sandbox({ registry, samples, skipModel = false }: Sandbo
 
   const joinAsNode = async () => {
     if (join.kind === 'loading' || joined) return;
-    setJoin({ kind: 'loading', progress: { stage: 'runtime' } });
+    setJoin({ kind: 'loading', progress: { stage: 'download', loaded: 0, total: 1 } });
     try {
       const { loadClassifier } = await import('../../lib/sandbox/classifier');
       const { backend, p50ms } = await loadClassifier((progress) => setJoin({ kind: 'loading', progress }));
@@ -179,8 +183,8 @@ export default function Sandbox({ registry, samples, skipModel = false }: Sandbo
               setDragOver(false);
               takeFile(e.dataTransfer.files[0]);
             }}
-            className={`mt-3 rounded-lg border border-dashed p-4 text-center text-sm transition-colors ${
-              dragOver ? 'border-accent bg-accent-low' : 'border-line-strong'
+            className={`mt-3 rounded-lg border border-dashed p-4 text-center text-sm transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent ${
+              dragOver ? 'border-accent bg-accent-low' : 'border-control'
             }`}
           >
             <label htmlFor={fileId} className="cursor-pointer font-medium text-accent hover:underline">
@@ -218,7 +222,7 @@ export default function Sandbox({ registry, samples, skipModel = false }: Sandbo
               setPhase('idle');
             }}
             disabled={running}
-            className="mt-3 h-10 w-full rounded-lg border border-line-strong bg-elevated px-3 text-sm"
+            className="mt-3 h-10 w-full rounded-lg border border-control bg-elevated px-3 text-sm"
           >
             {DEMO_MODELS.map((m) => (
               <option key={m.id} value={m.id} disabled={m.id === BROWSER_MODEL && !joined}>
@@ -230,11 +234,11 @@ export default function Sandbox({ registry, samples, skipModel = false }: Sandbo
           <button
             type="button"
             onClick={send}
-            disabled={running}
+            disabled={running || !ready}
             data-testid="sandbox-send"
-            className="mt-3 inline-flex h-11 w-full items-center justify-center rounded-md bg-accent px-5 text-sm font-semibold text-on-accent transition-opacity hover:bg-accent-high disabled:opacity-60"
+            className={`mt-3 inline-flex h-11 w-full items-center justify-center rounded-md bg-accent px-5 text-sm font-semibold text-on-accent hover:bg-accent-high ${DIMMED}`}
           >
-            {running ? 'Routing…' : 'Send through the hub'}
+            {running ? 'Routing…' : <ButtonText ready={ready}>Send through the hub</ButtonText>}
           </button>
           <p className="mt-3 text-xs text-muted">
             Tip: click a node in the diagram to take it offline and watch the hub fail over.
@@ -245,10 +249,10 @@ export default function Sandbox({ registry, samples, skipModel = false }: Sandbo
           <div className="card border-accent p-5" data-testid="join-card">
             <h2 className="text-sm font-semibold">3. Join as a node</h2>
             <p className="mt-2 text-sm leading-relaxed text-muted">
-              Your browser becomes a real node: it downloads about 7.5 MB from this site (a 3.5 MB MobileNetV2, int8,
-              Apache-2.0, and the ONNX Runtime WebAssembly, about 4 MB compressed), checks the model’s SHA-256, benchmarks itself and joins the list.
+              Your browser becomes a real node: it downloads 6 to 7.5 MB from this site (a 3.5 MB MobileNetV2, int8,
+              Apache-2.0, and the ONNX Runtime WebAssembly, 2.5 to 4 MB depending on the compression), checks the model’s SHA-256, benchmarks itself and joins the list.
             </p>
-            <JoinPanel state={join} onJoin={joinAsNode} />
+            <JoinPanel state={join} ready={ready} onJoin={joinAsNode} />
           </div>
         )}
       </div>
@@ -326,7 +330,20 @@ function phaseText(p: Phase, d: Decision | null): string {
   }
 }
 
-function JoinPanel({ state, onJoin }: { state: JoinState; onJoin: () => void }) {
+const DIMMED = 'disabled:opacity-60 noscript:disabled:opacity-100';
+
+/** The built page has the buttons before their script: until it runs they say so, and without JavaScript they look as usual. */
+function ButtonText({ ready, children }: { ready: boolean; children: string }) {
+  if (ready) return children;
+  return (
+    <>
+      <span className="needs-js">Loading the demo…</span>
+      <span className="js-off">{children}</span>
+    </>
+  );
+}
+
+function JoinPanel({ state, ready, onJoin }: { state: JoinState; ready: boolean; onJoin: () => void }) {
   if (state.kind === 'joined') {
     return (
       <p className="mt-4 rounded-lg bg-works-bg p-3 text-sm text-works" data-testid="join-status">
@@ -337,22 +354,17 @@ function JoinPanel({ state, onJoin }: { state: JoinState; onJoin: () => void }) 
   }
   if (state.kind === 'loading') {
     const p = state.progress;
-    const pct = p.stage === 'model' && p.total ? Math.round(((p.loaded ?? 0) / p.total) * 100) : null;
-    const text =
-      p.stage === 'runtime'
-        ? 'Loading ONNX Runtime (WebAssembly)…'
-        : p.stage === 'model'
-          ? `Downloading the model${pct != null ? ` (${pct} %)` : ''}…`
-          : p.stage === 'warmup'
-            ? 'Benchmarking this browser…'
-            : 'Ready';
+    const pct = p.stage === 'download' ? Math.floor((p.loaded / p.total) * 100) : 100;
     return (
-      <div className="mt-4" role="status">
-        <p className="text-sm text-muted">{text}</p>
+      <div className="mt-4">
+        <p className="text-sm text-muted">
+          <span role="status">{p.stage === 'download' ? 'Downloading the runtime and the model…' : 'Starting and benchmarking the model…'}</span>
+          {p.stage === 'download' && ` ${pct} %`}
+        </p>
         <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-subtle">
           <div
             className="h-full rounded-full bg-accent transition-[width]"
-            style={{ width: `${p.stage === 'runtime' ? 10 : p.stage === 'model' ? 10 + (pct ?? 0) * 0.75 : 95}%` }}
+            style={{ width: `${pct}%` }}
           />
         </div>
       </div>
@@ -368,10 +380,11 @@ function JoinPanel({ state, onJoin }: { state: JoinState; onJoin: () => void }) 
       <button
         type="button"
         onClick={onJoin}
+        disabled={!ready}
         data-testid="join-node"
-        className="mt-4 inline-flex h-11 w-full items-center justify-center rounded-md border border-line-strong bg-elevated px-5 text-sm font-semibold hover:bg-subtle"
+        className={`mt-4 inline-flex h-11 w-full items-center justify-center rounded-md border border-control bg-elevated px-5 text-sm font-semibold hover:bg-subtle ${DIMMED}`}
       >
-        {state.kind === 'error' ? 'Try again' : 'Join as a node'}
+        {state.kind === 'error' ? 'Try again' : <ButtonText ready={ready}>Join as a node</ButtonText>}
       </button>
     </>
   );

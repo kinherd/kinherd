@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import seed from '../src/data/registry.snapshot.json';
 import {
   acceleratorOf,
   facets,
-  fetchLiveRegistry,
   filterRows,
   formatMs,
   normalizeRegistry,
@@ -15,9 +15,16 @@ import {
   stats,
   toRows,
 } from '../src/lib/registry';
+import { rowHtml } from '../src/pages/registry/_table';
 
 const reg = normalizeRegistry(seed);
 const rows = toRows(reg);
+
+describe('the snapshot', () => {
+  it('is the file that ships with the hub (pnpm sync:registry)', () => {
+    expect(seed).toEqual(JSON.parse(readFileSync('../server/seed/registry.json', 'utf8')));
+  });
+});
 
 describe('normalizeRegistry', () => {
   it('reads the seed snapshot', () => {
@@ -26,22 +33,6 @@ describe('normalizeRegistry', () => {
     const lite4 = reg.results.find((r) => r.model === 'efficientnet-lite4-int8');
     expect(lite4).toMatchObject({ status: 'tweaks', p50ms: 22, accelerator: 'NPU', device: 'TCL Smart TV Pro' });
     expect(lite4?.tweaks).toMatch(/memory-mapped buffer/);
-  });
-
-  it('reads the public endpoint shape (device objects) and derives devices', () => {
-    const live = normalizeRegistry({
-      results: [
-        {
-          model: 'm1', version: '1', backend: 'litert-gpu', status: 'ok', p50ms: 10, p95ms: null, date: '2026-11-18T00:00:00Z', source: 'auto',
-          device: { name: 'Acme Phone', manufacturer: 'Acme', model: 'Phone', soc: 'X1', os: 'Android', ramMB: 4096, accelerators: ['gpu'] },
-        },
-      ],
-      count: 1,
-    });
-    expect(live.devices).toHaveLength(1);
-    expect(live.devices[0]).toMatchObject({ name: 'Acme Phone', soc: 'X1', slug: 'acme-phone' });
-    expect(live.results[0]).toMatchObject({ status: 'works', accelerator: 'GPU', date: '2026-11-18', device: 'Acme Phone' });
-    expect(live.models.map((m) => m.id)).toEqual(['m1']);
   });
 
   it('drops malformed entries instead of throwing', () => {
@@ -112,6 +103,22 @@ describe('sortRows', () => {
   });
 });
 
+describe('rowHtml', () => {
+  it('shows model, device, accelerator, status and latency', () => {
+    const tr = document.createElement('tbody');
+    tr.innerHTML = rowHtml(rows.find((r) => r.model === 'efficientnet-lite4-int8')!);
+    expect(tr.querySelectorAll('td')).toHaveLength(6);
+    for (const text of ['efficientnet-lite4-int8', 'TCL Smart TV Pro', 'NPU', 'Works with tweaks', '22 ms', 'Tweak: ']) expect(tr).toHaveTextContent(text);
+  });
+  it('writes the data as text, never as markup', () => {
+    const evil = '"><img src=x onerror=alert(1)>';
+    const tbody = document.createElement('tbody');
+    tbody.innerHTML = rowHtml({ ...rows[0]!, model: evil, device: evil, deviceSlug: evil, soc: evil, backend: evil, task: evil, tweaks: evil, notes: evil });
+    expect(tbody.querySelector('img')).toBeNull();
+    expect(tbody.querySelector('a')).toHaveTextContent(evil);
+  });
+});
+
 describe('stats and facets', () => {
   it('counts the snapshot', () => {
     const s = stats(reg);
@@ -122,28 +129,5 @@ describe('stats and facets', () => {
     const f = facets(rows);
     expect(f.devices).toEqual(['Google Pixel 7 Pro', 'TCL Smart TV Pro']);
     expect(f.accelerators).toContain('NPU');
-  });
-});
-
-describe('fetchLiveRegistry', () => {
-  it('normalises the hub answer', async () => {
-    const fake = (async (url: string) =>
-      new Response(
-        JSON.stringify(
-          url.endsWith('/models')
-            ? { models: [{ id: 'm', version: '1', license: 'MIT' }] }
-            : { results: [{ model: 'm', version: '1', device: { manufacturer: 'A', model: 'B' }, backend: 'cpu', status: 'works', p50ms: 3, date: '2026-11-18' }] },
-        ),
-        { status: 200 },
-      )) as unknown as typeof fetch;
-    const r = await fetchLiveRegistry('https://hub', { fetchImpl: fake });
-    expect(r.results[0]?.device).toBe('A B');
-    expect(r.models[0]?.license).toBe('MIT');
-  });
-  it('rejects on HTTP errors and empty answers', async () => {
-    const err = (async () => new Response('{}', { status: 503 })) as unknown as typeof fetch;
-    await expect(fetchLiveRegistry('https://hub', { fetchImpl: err, withModels: false })).rejects.toThrow(/503/);
-    const empty = (async () => new Response('{"results":[]}', { status: 200 })) as unknown as typeof fetch;
-    await expect(fetchLiveRegistry('https://hub', { fetchImpl: empty, withModels: false })).rejects.toThrow(/empty/);
   });
 });

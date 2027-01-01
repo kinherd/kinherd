@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -309,14 +310,13 @@ func (s *Server) buyerOf(ri *reqInfo) buyer {
 // offers lists the buyer's eligible listings for model id among cands (the hub's ranking), best first for the
 // buyer's preference. It fails with model_not_found when the buyer may use none, max_price_exceeded when every
 // visible one costs more than maxPrice.
-func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *apierr.Code, string) {
+func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *apierr.Failure) {
 	if s.creditsMode() {
 		return s.creditOffers(b, id, cands) // credits_market.go: own, group-shared, then priced from the table
 	}
 	ls, err := s.st.ListingsForModel(id)
 	if err != nil {
-		c := apierr.Unavailable
-		return nil, &c, "could not read the listings; try again"
+		return nil, apierr.Fail(apierr.Unavailable, "could not read the listings; try again")
 	}
 	byNode := map[string]*store.Listing{}
 	for i := range ls {
@@ -364,8 +364,7 @@ func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *
 		visible = append(visible, o)
 	}
 	if len(visible) == 0 {
-		c := apierr.ModelNotFound
-		return nil, &c, fmt.Sprintf("no model %q available to this token", id)
+		return nil, apierr.Fail(apierr.ModelNotFound, "no model %q available to this token", id)
 	}
 	for _, o := range visible {
 		if b.maxPrice == nil || o.quote <= *b.maxPrice {
@@ -373,10 +372,9 @@ func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *
 		}
 	}
 	if len(out) == 0 {
-		c := apierr.MaxPriceExceeded
-		return nil, &c, fmt.Sprintf("every listing of %s costs more than maxPrice %s per request (cheapest %s)", id, *b.maxPrice, cheapest(visible))
+		return nil, apierr.Fail(apierr.MaxPriceExceeded, "every listing of %s costs more than maxPrice %s per request (cheapest %s)", id, *b.maxPrice, cheapest(visible))
 	}
-	return ownFirst(orderOffers(b.pref, out)), nil, ""
+	return ownFirst(orderOffers(b.pref, out)), nil
 }
 
 // shareable reports whether mo may serve another owner's job (through trusted groups or the market). Every
@@ -443,77 +441,89 @@ func orderOffers(pref string, os []offer) []offer {
 
 // affordable drops priced offers the buyer's available balance cannot cover; insufficient_credits when nothing
 // is left.
-func (s *Server) affordable(b buyer, os []offer) ([]offer, credits.Micro, *apierr.Code, string) {
-	priced := false
-	for _, o := range os {
-		if o.quote > 0 {
-			priced = true
-		}
-	}
-	if !priced {
-		return os, 0, nil, ""
+func (s *Server) affordable(b buyer, os []offer) ([]offer, *apierr.Failure) {
+	if !anyPriced(os) {
+		return os, nil
 	}
 	bal, err := s.st.Balance(b.p.Owner)
 	if err != nil {
-		c := apierr.Unavailable
-		return nil, 0, &c, "could not read the wallet; try again"
+		return nil, apierr.Fail(apierr.Unavailable, "could not read the wallet; try again")
 	}
-	var out []offer
+	out := upTo(os, bal)
+	if len(out) == 0 {
+		return nil, apierr.Fail(apierr.InsufficientCredits, "this request costs %s credits; the wallet has %s available", cheapest(os), bal)
+	}
+	return out, nil
+}
+
+func anyPriced(os []offer) bool {
+	return slices.ContainsFunc(os, func(o offer) bool { return o.quote > 0 })
+}
+
+// upTo keeps the offers that cost at most limit.
+func upTo(os []offer, limit credits.Micro) (out []offer) {
 	for _, o := range os {
-		if o.quote <= bal {
+		if o.quote <= limit {
 			out = append(out, o)
 		}
 	}
-	if len(out) == 0 {
-		c := apierr.InsufficientCredits
-		return nil, bal, &c, fmt.Sprintf("this request costs %s credits; the wallet has %s available", cheapest(os), bal)
+	return out
+}
+
+// holdRef is the hold's ref for this request: the key and the request id, so a retry of a request that was served
+// (or is still running) is refused instead of charged twice, and a retry after a failure (refunded) runs as a new
+// attempt.
+func (s *Server) holdRef(b buyer, ri *reqInfo) (ref, base string, f *apierr.Failure) {
+	base = fmt.Sprintf("r:%d:%s", b.p.KeyID, ri.id)
+	if h, err := s.st.LatestHold(base); err == nil && h.State != store.HoldRefunded {
+		return "", "", apierr.Fail(apierr.DuplicateRequest, "a request with this X-Request-ID was already charged or is still running; send a new X-Request-ID")
 	}
-	return out, bal, nil, ""
+	if n, _ := s.st.CountHolds(base); n > 0 {
+		return fmt.Sprintf("%s#%d", base, n+1), base, nil
+	}
+	return base, base, nil
+}
+
+// reserveFailure explains a refused reservation (nil when it was made); insufficient is the 402 message.
+func (s *Server) reserveFailure(b buyer, err error, insufficient func() string) *apierr.Failure {
+	var be *store.BudgetError
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, store.ErrBudgetExceeded): // budget.go: a key's or team's spend cap
+		if errors.As(err, &be) {
+			s.budgetReached(b.p.Owner, be.Scope, be.ID, be.Limit, &be.ResetAt)
+		}
+		return apierr.Fail(apierr.BudgetExceeded, "%s", err).Retry(s.budgetRetry(b.p))
+	case errors.Is(err, store.ErrInsufficient):
+		return apierr.Fail(apierr.InsufficientCredits, "%s", insufficient())
+	case errors.Is(err, store.ErrDuplicate):
+		return apierr.Fail(apierr.DuplicateRequest, "a request with this X-Request-ID is already running")
+	}
+	slog.Error("reserving credits failed", "err", err)
+	return apierr.Fail(apierr.Unavailable, "could not reserve credits; try again")
 }
 
 // relayHold reserves the most any eligible offer can cost before a relayed run. It returns "" when nothing is
-// priced. The hold's ref is the key and the request id, so a retry of a request that was served (or is still
-// running) is refused instead of charged twice, and a retry after a failure (refunded) runs as a new attempt.
-func (s *Server) relayHold(b buyer, ri *reqInfo, id string, os []offer) (string, *apierr.Code, string) {
+// priced.
+func (s *Server) relayHold(b buyer, ri *reqInfo, id string, os []offer) (string, *apierr.Failure) {
 	var amount credits.Micro
 	for _, o := range os {
 		amount = max(amount, o.quote)
 	}
 	if amount == 0 {
-		return "", nil, ""
+		return "", nil
 	}
-	base := fmt.Sprintf("r:%d:%s", b.p.KeyID, ri.id)
-	if h, err := s.st.LatestHold(base); err == nil && h.State != store.HoldRefunded {
-		c := apierr.DuplicateRequest
-		return "", &c, "a request with this X-Request-ID was already charged or is still running; send a new X-Request-ID"
-	}
-	ref := base
-	if n, _ := s.st.CountHolds(base); n > 0 {
-		ref = fmt.Sprintf("%s#%d", base, n+1)
+	ref, base, f := s.holdRef(b, ri)
+	if f != nil {
+		return "", f
 	}
 	_, err := s.st.Reserve(store.HoldRequest{Ref: ref, BaseRef: base, Buyer: b.p.Owner, KeyID: b.p.KeyID, KeyName: b.p.Name, Model: id,
 		Source: store.HoldRelay, Amount: amount, FeeBps: s.feeBps(),
 		ExpiresAt: time.Now().Add(time.Duration(s.cfg.Timeouts.RequestSec)*time.Second + time.Hour)})
-	switch {
-	case errors.Is(err, store.ErrBudgetExceeded): // budget.go: a key's or team's spend cap
-		var be *store.BudgetError
-		if errors.As(err, &be) {
-			s.budgetReached(b.p.Owner, be.Scope, be.ID, be.Limit, &be.ResetAt)
-		}
-		c := apierr.BudgetExceeded
-		return "", &c, err.Error()
-	case errors.Is(err, store.ErrInsufficient):
-		c := apierr.InsufficientCredits
-		return "", &c, fmt.Sprintf("this request reserves up to %s credits; the wallet does not cover it", amount)
-	case errors.Is(err, store.ErrDuplicate):
-		c := apierr.DuplicateRequest
-		return "", &c, "a request with this X-Request-ID is already running"
-	case err != nil:
-		slog.Error("reserving credits failed", "err", err)
-		c := apierr.Unavailable
-		return "", &c, "could not reserve credits; try again"
-	}
-	return ref, nil, ""
+	return ref, s.reserveFailure(b, err, func() string {
+		return fmt.Sprintf("this request reserves up to %s credits; the wallet does not cover it", amount)
+	})
 }
 
 // settleRelay captures the served offer's price (or refunds on failure) and returns what was charged.
@@ -539,73 +549,63 @@ func (s *Server) settleRelay(ref string, served *offer, ok bool, d time.Duration
 }
 
 // routeMarket is route() with the marketplace: eligible listings only, credits held around the run.
-func (s *Server) routeMarket(ctx context.Context, ri *reqInfo, id, ct string, body []byte) (routed, *apierr.Code, string, int) {
-	if s.creditsMode() {
-		return s.routeCredits(ctx, ri, id, ct, body) // credits_market.go
-	}
+func (s *Server) routeMarket(ctx context.Context, ri *reqInfo, id, ct string, body []byte) (routed, *apierr.Failure) {
 	b := s.buyerOf(ri)
-	os, code, msg := s.offers(b, id, s.nodes.Candidates(id))
-	if code != nil {
-		return routed{}, code, msg, 0
+	os, f := s.offers(b, id, s.nodes.Candidates(id))
+	if f != nil {
+		return routed{}, f
 	}
-	local := b.p.Local
-	if local { // local only (local.go): the client and the node must both be on the LAN
-		if os, code, msg = localRelayOffers(ri, id, os); code != nil {
-			return routed{}, code, msg, 0
+	if s.creditsMode() {
+		s.noteShown(ri, os) // alias.go: answers name other accounts' devices by their alias
+	}
+	if b.p.Local { // local only (local.go): the client and the node must both be on the LAN
+		if os, f = localRelayOffers(ri, id, os); f != nil {
+			return routed{}, f
 		}
 	}
-	if os, _, code, msg = s.affordable(b, os); code != nil {
-		return routed{}, code, msg, 0
+	if s.creditsMode() {
+		return s.routeCredits(ctx, ri, b, id, ct, body, os) // credits_market.go
 	}
-	var retry int
-	if os, _, _, code, msg, retry = s.withinBudget(b, os); code != nil { // budget.go
-		return routed{}, code, msg, retry
+	if os, f = s.affordable(b, os); f != nil {
+		return routed{}, f
 	}
-	s.noteShown(ri, os) // alias.go: answers name other accounts' devices by their alias
-	ref, code, msg := s.relayHold(b, ri, id, os)
-	if code != nil {
-		return routed{}, code, msg, s.budgetRetry(b.p, code)
+	if os, f = s.withinBudget(b, os); f != nil { // budget.go
+		return routed{}, f
 	}
-	names := make([]string, len(os))
-	byNode := map[string]*offer{}
-	for i := range os {
-		names[i] = os[i].node
-		byNode[os[i].node] = &os[i]
+	s.noteShown(ri, os)
+	ref, f := s.relayHold(b, ri, id, os)
+	if f != nil {
+		return routed{}, f
 	}
-	out, res, code, msg, retry := s.runOn(ctx, ri, id, ct, body, func(cs []nodes.Candidate) []string {
-		if !local {
-			return names
-		}
-		lan := map[string]bool{} // the link may have changed since the offers: check it again under the lock
-		for _, c := range cs {
-			lan[c.Name] = c.LAN
-		}
-		var keep []string
-		for _, n := range names {
-			if lan[n] {
-				keep = append(keep, n)
-			}
-		}
-		return keep
-	})
-	served := byNode[res.Node]
-	nodeOwner := int64(-1)
-	if served != nil {
-		nodeOwner = served.seller
-	}
-	if code == nil {
-		s.countUsage(b.p, nodeOwner, ri, res, &out) // tokens (budget.go)
-	} else if res.Node != "" {
-		s.countPartialUsage(b.p, nodeOwner, ri, res) // cancelled, timed out or lost midway: the node still worked
-	}
-	charged := s.settleRelay(ref, served, code == nil && out.status == 200, res.Duration)
-	if code == nil {
+	out, served, f := s.runOffers(ctx, ri, b, id, ct, body, os)
+	charged := s.settleRelay(ref, served, f == nil && out.status == 200, out.took)
+	if f == nil {
 		if served != nil {
 			out.obj.Set("price", served.priceJSON())
 		}
 		out.obj.Set("charged", charged)
 	}
-	return out, code, msg, retry
+	return out, f
+}
+
+// runOffers runs the request on the best free node of os and counts its tokens, also when the run ended midway
+// (budget.go). served is the offer that answered or was working when it ended.
+func (s *Server) runOffers(ctx context.Context, ri *reqInfo, b buyer, id, ct string, body []byte, os []offer) (out routed, served *offer, f *apierr.Failure) {
+	names := make([]string, len(os))
+	for i := range os {
+		names[i] = os[i].node
+	}
+	out, res, f := s.runOn(ctx, ri, id, ct, body, localSelector(names, b.p.Local))
+	nodeOwner := int64(-1)
+	if i := slices.Index(names, res.Node); i >= 0 {
+		served, nodeOwner = &os[i], os[i].seller
+	}
+	if f == nil {
+		s.countUsage(b.p, nodeOwner, ri, res, &out)
+	} else if res.Node != "" {
+		s.countPartialUsage(b.p, nodeOwner, ri, res) // cancelled, timed out or lost midway: the node still worked
+	}
+	return out, served, f
 }
 
 // expireHolds refunds holds nobody settled (the unused rest of direct tickets at expiry + holdGraceSeconds,
@@ -1232,7 +1232,7 @@ func (s *Server) visibleNodes(p *auth.Principal, id string) map[string]string {
 	if p.Kind == auth.KindAdmin {
 		return nil
 	}
-	os, _, _ := s.offers(buyer{p: p, pref: store.RoutingBalanced}, id, s.nodes.Candidates(id))
+	os, _ := s.offers(buyer{p: p, pref: store.RoutingBalanced}, id, s.nodes.Candidates(id))
 	out := map[string]string{}
 	for _, o := range os {
 		out[o.node] = s.shownName(o)

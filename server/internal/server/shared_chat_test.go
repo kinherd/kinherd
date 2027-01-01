@@ -78,7 +78,7 @@ func TestChatModelsSharedOnlyWhenSigned(t *testing.T) {
 			offered := func(owner int64, id string) string {
 				t.Helper()
 				p := &auth.Principal{Name: "k", Kind: store.KindClient, Owner: owner, Reach: store.ReachMarket}
-				os, _, _ := e.srv.offers(buyer{p: p, pref: store.RoutingBalanced}, id, e.srv.nodes.Candidates(id))
+				os, _ := e.srv.offers(buyer{p: p, pref: store.RoutingBalanced}, id, e.srv.nodes.Candidates(id))
 				var names []string
 				for _, o := range os {
 					names = append(names, o.node)

@@ -123,7 +123,7 @@ func TestMarketplaceOffByDefault(t *testing.T) {
 	}
 	// and its offers (what relay, route and OpenAI pick from) contain only the operator's nodes.
 	admin := &auth.Principal{Name: "admin", Kind: auth.KindAdmin, Scopes: []string{"*"}, Owner: store.HomeOwner, Routing: store.RoutingBalanced}
-	os, _, _ := e.srv.offers(buyer{p: admin, pref: store.RoutingBalanced}, "stub-embed", e.srv.nodes.Candidates("stub-embed"))
+	os, _ := e.srv.offers(buyer{p: admin, pref: store.RoutingBalanced}, "stub-embed", e.srv.nodes.Candidates("stub-embed"))
 	if len(os) == 0 {
 		t.Fatal("admin has no offers")
 	}

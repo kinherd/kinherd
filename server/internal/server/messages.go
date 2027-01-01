@@ -116,9 +116,7 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request, p *auth.Princi
 			return
 		}
 		if ri := info(r); p.Local && !ri.lan { // a local key is never served through the public URL, estimates included
-			code, msg := notLocal(ri, clientNotLANMsg, missingClientLAN)
-			writePathHeaders(w, ri)
-			apierr.WriteAnthropic(w, *code, msg)
+			fail(w, ri, notLocal(ri, clientNotLANMsg, missingClientLAN), apierr.WriteAnthropic)
 			return
 		}
 		writeJSON(w, 200, map[string]int64{"input_tokens": prompt})

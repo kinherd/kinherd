@@ -8,6 +8,7 @@ package apierr
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 )
@@ -72,6 +73,21 @@ var (
 	// that stays on the owner's LAN; X-AIGW-Path-Missing lists what was missing (client-lan, node-lan, no-cloud).
 	NotLocal = Code{409, "not_local"}
 )
+
+// Failure is an error on its way to the client: the code, the message and the Retry-After (0 = none).
+type Failure struct {
+	Code
+	Message    string
+	RetryAfter int
+}
+
+// Fail makes a Failure.
+func Fail(c Code, format string, a ...any) *Failure {
+	return &Failure{Code: c, Message: fmt.Sprintf(format, a...)}
+}
+
+// Retry sets the Retry-After in seconds.
+func (f *Failure) Retry(sec int) *Failure { f.RetryAfter = sec; return f }
 
 type body struct {
 	Error detail `json:"error"`

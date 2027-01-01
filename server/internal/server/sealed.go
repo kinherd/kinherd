@@ -84,19 +84,8 @@ func (s *Server) runSealed(w http.ResponseWriter, r *http.Request, p *auth.Princ
 	if to.pseudo != "" { // per-buyer keys: the node opens it with this buyer's keys, bound to this buyer's alias
 		ctx = nodes.WithSealBuyer(ctx, to.pseudo, s.offerAlias(to))
 	}
-	out, code, msg, retry := s.route(ctx, ri, id, sealing.ContentType, body)
-	writePathHeaders(w, ri)
-	if code != nil {
-		if retry > 0 {
-			apierr.RetryAfter(w, retry)
-		}
-		apierr.Write(w, *code, msg)
-		return
-	}
-	if out.retryAfter > 0 {
-		apierr.RetryAfter(w, out.retryAfter)
-	}
-	writeJSON(w, out.status, out.obj)
+	out, f := s.route(ctx, ri, id, sealing.ContentType, body)
+	answer(w, ri, out, f)
 }
 
 // sealedTarget is the first node, in the buyer's offer order, whose current or previous proven job key has this
@@ -202,10 +191,7 @@ func (l *sealedLimiter) allow(key string, rate int, now time.Time) (retry int, o
 
 // sealingOffers are the nodes (best first) this request's key may use for model id: the market's buyer view.
 func (s *Server) sealingOffers(ri *reqInfo, id string) []offer {
-	os, code, _ := s.offers(s.buyerOf(ri), id, s.nodes.Candidates(id))
-	if code != nil {
-		return nil
-	}
+	os, _ := s.offers(s.buyerOf(ri), id, s.nodes.Candidates(id)) // none on a failure
 	return os
 }
 

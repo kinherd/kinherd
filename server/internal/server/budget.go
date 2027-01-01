@@ -63,30 +63,18 @@ func budgetMessage(st store.BudgetState, need credits.Micro) (string, int) {
 
 // withinBudget drops priced offers that the key's and team's remaining budgets cannot cover, and fails with
 // budget_exceeded (and the seconds until the binding window resets) when none is left. Free offers always stay.
-func (s *Server) withinBudget(b buyer, os []offer) ([]offer, credits.Micro, bool, *apierr.Code, string, int) {
-	priced := false
-	for _, o := range os {
-		if o.quote > 0 {
-			priced = true
-		}
-	}
-	if !priced {
-		return os, 0, false, nil, "", 0
+func (s *Server) withinBudget(b buyer, os []offer) ([]offer, *apierr.Failure) {
+	if !anyPriced(os) {
+		return os, nil
 	}
 	left, limited, binding, err := s.budgetLeft(b.p)
 	if err != nil {
-		c := apierr.Unavailable
-		return nil, 0, false, &c, "could not read the budget; try again", 0
+		return nil, apierr.Fail(apierr.Unavailable, "could not read the budget; try again")
 	}
 	if !limited {
-		return os, 0, false, nil, "", 0
+		return os, nil
 	}
-	var out []offer
-	for _, o := range os {
-		if o.quote <= left {
-			out = append(out, o)
-		}
-	}
+	out := upTo(os, left)
 	if len(out) == 0 {
 		s.metrics.BudgetDenied(binding.Scope)
 		if binding.MaxBudget != nil {
@@ -96,17 +84,13 @@ func (s *Server) withinBudget(b buyer, os []offer) ([]offer, credits.Micro, bool
 			s.alerts.enqueue(b.p.KeyID)
 		}
 		msg, retry := budgetMessage(binding, cheapest(os))
-		c := apierr.BudgetExceeded
-		return nil, left, true, &c, msg, retry
+		return nil, apierr.Fail(apierr.BudgetExceeded, "%s", msg).Retry(retry)
 	}
-	return out, left, true, nil, "", 0
+	return out, nil
 }
 
-// budgetRetry is the Retry-After of a budget refusal from the store (0 for other codes).
-func (s *Server) budgetRetry(p *auth.Principal, code *apierr.Code) int {
-	if code == nil || code.Name != apierr.BudgetExceeded.Name {
-		return 0
-	}
+// budgetRetry is the Retry-After of a budget refusal from the store.
+func (s *Server) budgetRetry(p *auth.Principal) int {
 	s.metrics.BudgetDenied("reserve")
 	_, _, binding, err := s.budgetLeft(p)
 	if err != nil || binding.ResetAt == nil {

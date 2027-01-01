@@ -53,14 +53,13 @@ func writePathHeaders(w http.ResponseWriter, ri *reqInfo) {
 }
 
 // notLocal records what was missing and returns the not_local error for a local-only key.
-func notLocal(ri *reqInfo, msg string, missing ...string) (*apierr.Code, string) {
+func notLocal(ri *reqInfo, msg string, missing ...string) *apierr.Failure {
 	for _, m := range missing {
 		if !containsStr(ri.missing, m) {
 			ri.missing = append(ri.missing, m)
 		}
 	}
-	c := apierr.NotLocal
-	return &c, "this key is local only: " + msg
+	return apierr.Fail(apierr.NotLocal, "this key is local only: %s", msg)
 }
 
 const clientNotLANMsg = "the request reached the hub over the public URL (Cloudflare or a public address), not the LAN; call the hub's LAN address from the owner's network"
@@ -91,7 +90,7 @@ func worsePath(a, b string) string {
 
 // localRelayOffers keeps the offers a local-only key may use over the relay: the client must have reached the
 // hub over the LAN, and only nodes linked over the LAN count.
-func localRelayOffers(ri *reqInfo, id string, os []offer) ([]offer, *apierr.Code, string) {
+func localRelayOffers(ri *reqInfo, id string, os []offer) ([]offer, *apierr.Failure) {
 	var keep []offer
 	for _, o := range os {
 		if o.lan {
@@ -107,10 +106,9 @@ func localRelayOffers(ri *reqInfo, id string, os []offer) ([]offer, *apierr.Code
 		missing, why = append(missing, missingNodeLAN), append(why, "no node serving "+id+" is linked to the hub over the LAN (they use the public URL)")
 	}
 	if len(missing) > 0 {
-		c, m := notLocal(ri, strings.Join(why, "; and "), missing...)
-		return nil, c, m
+		return nil, notLocal(ri, strings.Join(why, "; and "), missing...)
 	}
-	return keep, nil, ""
+	return keep, nil
 }
 
 const localHint = "call the hub's LAN address from the owner's network, or let the node link to the hub over the LAN (docs/SERVER.md, \"Local only\")"

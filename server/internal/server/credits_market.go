@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"kinherd.dev/hub/server/internal/apierr"
@@ -38,11 +39,10 @@ const (
 // order. A tier-3 offer's quote is the table price at size S (a run prices its own size class). The per-node
 // in-flight cap is applied where a node is handed out (GET /v1/sealing/keys) and taken (runPriced), so a request
 // addressed to a busy node is told to retry instead of that its key is unknown.
-func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]offer, *apierr.Code, string) {
+func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]offer, *apierr.Failure) {
 	ls, err := s.st.ListingsForModel(id)
 	if err != nil {
-		c := apierr.Unavailable
-		return nil, &c, "could not read the listings; try again"
+		return nil, apierr.Fail(apierr.Unavailable, "could not read the listings; try again")
 	}
 	byNode := map[string]*store.Listing{}
 	for i := range ls {
@@ -105,8 +105,7 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 		tiers[tierPriced] = append(tiers[tierPriced], o)
 	}
 	if len(tiers[tierOwn])+len(tiers[tierShared])+len(tiers[tierPriced]) == 0 {
-		c := apierr.ModelNotFound
-		return nil, &c, fmt.Sprintf("no model %q available to this token", id)
+		return nil, apierr.Fail(apierr.ModelNotFound, "no model %q available to this token", id)
 	}
 	if b.maxPrice != nil {
 		var keep []offer
@@ -116,8 +115,7 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 			}
 		}
 		if len(keep) == 0 && len(tiers[tierOwn])+len(tiers[tierShared]) == 0 {
-			c := apierr.MaxPriceExceeded
-			return nil, &c, fmt.Sprintf("every shared device of %s costs more than maxPrice %s per request (cheapest %s)", id, *b.maxPrice,
+			return nil, apierr.Fail(apierr.MaxPriceExceeded, "every shared device of %s costs more than maxPrice %s per request (cheapest %s)", id, *b.maxPrice,
 				cheapest(tiers[tierPriced]))
 		}
 		tiers[tierPriced] = keep
@@ -126,7 +124,7 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 	for t := tierOwn; t <= tierPriced; t++ {
 		out = append(out, orderOffers(b.pref, tiers[t])...)
 	}
-	return out, nil, ""
+	return out, nil
 }
 
 // mayEarn reports whether a seller's node may take one more priced request from buyer: not frozen and under the
@@ -204,46 +202,22 @@ func insufficientMsg(model string, price credits.Micro, class credits.SizeClass,
 // routeCredits is routeMarket in credits mode. Plaintext requests only use the free tiers (another owner's device
 // never sees a payload); a sealed request runs on the node it is addressed to, and when that node is priced the
 // table price of the envelope's size class is reserved before the request is forwarded and settled on its answer.
-func (s *Server) routeCredits(ctx context.Context, ri *reqInfo, id, ct string, body []byte) (routed, *apierr.Code, string, int) {
-	b := s.buyerOf(ri)
-	os, code, msg := s.offers(b, id, s.nodes.Candidates(id))
-	if code != nil {
-		return routed{}, code, msg, 0
-	}
-	s.noteShown(ri, os) // alias.go: answers name other accounts' devices by their alias
-	local := b.p.Local
-	if local { // local only (local.go): the client and the node must both be on the LAN
-		if os, code, msg = localRelayOffers(ri, id, os); code != nil {
-			return routed{}, code, msg, 0
-		}
-	}
+func (s *Server) routeCredits(ctx context.Context, ri *reqInfo, b buyer, id, ct string, body []byte, os []offer) (routed, *apierr.Failure) {
 	if ri.sealedTo == "" {
-		var free []offer
-		for _, o := range os {
-			if o.tier != tierPriced {
-				free = append(free, o)
-			}
-		}
+		free := slices.DeleteFunc(os, func(o offer) bool { return o.tier == tierPriced })
 		if len(free) == 0 {
-			c := apierr.SealingRequired
-			return routed{}, &c, "other accounts' devices take sealed requests only: " + sealingPointer, 0
+			return routed{}, apierr.Fail(apierr.SealingRequired, "other accounts' devices take sealed requests only: %s", sealingPointer)
 		}
-		return s.runFree(ctx, ri, b, id, ct, body, free, local)
+		return s.runFree(ctx, ri, b, id, ct, body, free)
 	}
-	var target *offer
-	for i := range os {
-		if os[i].node == ri.sealedTo {
-			target = &os[i]
-		}
+	i := slices.IndexFunc(os, func(o offer) bool { return o.node == ri.sealedTo })
+	if i < 0 { // the offers changed since sealedTarget (a freeze, a cap, the local link)
+		return routed{}, apierr.Fail(apierr.JobKeyUnknown, "node %s is not available to this key for model %s now; fetch GET /v1/sealing/keys?model=%s again", ri.shownNode(ri.sealedTo), id, id)
 	}
-	if target == nil { // the offers changed since sealedTarget (a freeze, a cap, the local link)
-		c := apierr.JobKeyUnknown
-		return routed{}, &c, fmt.Sprintf("node %s is not available to this key for model %s now; fetch GET /v1/sealing/keys?model=%s again", ri.shownNode(ri.sealedTo), id, id), 0
+	if os[i].tier != tierPriced {
+		return s.runFree(ctx, ri, b, id, ct, body, os[i:i+1])
 	}
-	if target.tier != tierPriced {
-		return s.runFree(ctx, ri, b, id, ct, body, []offer{*target}, local)
-	}
-	return s.runPriced(ctx, ri, b, id, ct, body, *target, local)
+	return s.runPriced(ctx, ri, b, id, ct, body, os[i])
 }
 
 // localSelector keeps the nodes of names a local-only key may use (the link is checked again under the lock).
@@ -267,69 +241,45 @@ func localSelector(names []string, local bool) nodes.Selector {
 }
 
 // runFree runs on the free tiers (own and group-shared devices): no hold, nothing charged.
-func (s *Server) runFree(ctx context.Context, ri *reqInfo, b buyer, id, ct string, body []byte, os []offer, local bool) (routed, *apierr.Code, string, int) {
-	names := make([]string, len(os))
-	byNode := map[string]*offer{}
-	for i := range os {
-		names[i] = os[i].node
-		byNode[os[i].node] = &os[i]
-	}
-	out, res, code, msg, retry := s.runOn(ctx, ri, id, ct, body, localSelector(names, local))
-	served := byNode[res.Node]
-	nodeOwner := int64(-1)
-	if served != nil {
-		nodeOwner = served.seller
-	}
-	if code == nil {
-		s.countUsage(b.p, nodeOwner, ri, res, &out)
-	} else if res.Node != "" {
-		s.countPartialUsage(b.p, nodeOwner, ri, res)
-	}
-	if code == nil {
+func (s *Server) runFree(ctx context.Context, ri *reqInfo, b buyer, id, ct string, body []byte, os []offer) (routed, *apierr.Failure) {
+	out, served, f := s.runOffers(ctx, ri, b, id, ct, body, os)
+	if f == nil {
 		if served != nil {
 			out.obj.Set("price", creditPriceJSON(*served, "", ""))
 		}
 		out.obj.Set("charged", credits.Micro(0))
 	}
-	return out, code, msg, retry
+	return out, f
 }
 
 // runPriced runs a sealed request on another owner's priced node: the hold is reserved before the request is
 // forwarded (in the same transaction as the budget checks), settled when the node answered 2xx with a sealed
 // answer, and released otherwise.
-func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct string, body []byte, o offer, local bool) (routed, *apierr.Code, string, int) {
+func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct string, body []byte, o offer) (routed, *apierr.Failure) {
 	now := time.Now()
-	fail := func(c apierr.Code, m string, retry int) (routed, *apierr.Code, string, int) {
-		return routed{}, &c, m, retry
-	}
 	shown := s.shownName(o) // alias.go: never the seller's device name
-
 	class := credits.ClassOf(len(body))
 	table, ok := s.priceTable(now)
 	price, priced := table.Price(id, class)
 	if !ok || !priced {
-		return fail(apierr.ModelNotFound, fmt.Sprintf("model %s has no price in this hub's price table", id), 0)
+		return routed{}, apierr.Fail(apierr.ModelNotFound, "model %s has no price in this hub's price table", id)
 	}
 	if b.maxPrice != nil && price > *b.maxPrice {
-		return fail(apierr.MaxPriceExceeded, fmt.Sprintf("%s costs %s credits per request (size %s) on node %s, more than maxPrice %s", id, price, class, shown, *b.maxPrice), 0)
+		return routed{}, apierr.Fail(apierr.MaxPriceExceeded, "%s costs %s credits per request (size %s) on node %s, more than maxPrice %s", id, price, class, shown, *b.maxPrice)
 	}
 	o.quote = price
 	if s.sameNetwork(ri.ip, o.node) {
-		return fail(apierr.JobKeyUnknown, fmt.Sprintf("node %s is on your network and is not offered to this key; fetch GET /v1/sealing/keys?model=%s again", shown, id), 0)
+		return routed{}, apierr.Fail(apierr.JobKeyUnknown, "node %s is on your network and is not offered to this key; fetch GET /v1/sealing/keys?model=%s again", shown, id)
 	}
-	if _, _, _, code, msg, retry := s.withinBudget(b, []offer{o}); code != nil { // budget.go
-		return routed{}, code, msg, retry
+	if _, f := s.withinBudget(b, []offer{o}); f != nil { // budget.go
+		return routed{}, f
 	}
-	base := fmt.Sprintf("r:%d:%s", b.p.KeyID, ri.id)
-	if h, err := s.st.LatestHold(base); err == nil && h.State != store.HoldRefunded {
-		return fail(apierr.DuplicateRequest, "a request with this X-Request-ID was already charged or is still running; send a new X-Request-ID", 0)
-	}
-	ref := base
-	if n, _ := s.st.CountHolds(base); n > 0 {
-		ref = fmt.Sprintf("%s#%d", base, n+1)
+	ref, base, f := s.holdRef(b, ri)
+	if f != nil {
+		return routed{}, f
 	}
 	if !s.acquireInFlight(o.node) {
-		return fail(apierr.Busy, fmt.Sprintf("node %s is serving as many requests of other accounts as it takes; try again", shown), 1)
+		return routed{}, apierr.Fail(apierr.Busy, "node %s is serving as many requests of other accounts as it takes; try again", shown).Retry(1)
 	}
 	defer s.releaseInFlight(o.node)
 	// No key name on a credit hold (docs/CREDITS.md: the ledger never records key names); the earn policy checks
@@ -339,42 +289,26 @@ func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct str
 		Source: store.HoldRelay, Amount: price, FeeBps: s.feeBps(), Seller: o.seller, Node: o.node, Listing: o.listing.ID,
 		SizeClass: class, PriceVersion: table.Version, NodeKey: o.keyID, EarnPolicy: &pol,
 		ExpiresAt: now.Add(time.Duration(s.cfg.Timeouts.RequestSec)*time.Second + time.Hour)})
-	switch {
-	case errors.Is(err, store.ErrBudgetExceeded):
-		var be *store.BudgetError
-		if errors.As(err, &be) {
-			s.budgetReached(b.p.Owner, be.Scope, be.ID, be.Limit, &be.ResetAt)
-		}
-		c := apierr.BudgetExceeded
-		return routed{}, &c, err.Error(), s.budgetRetry(b.p, &c)
-	case errors.Is(err, store.ErrInsufficient):
+	if errors.Is(err, store.ErrEarnCap) || errors.Is(err, store.ErrEarnFrozen) {
+		return routed{}, apierr.Fail(apierr.JobKeyUnknown, "node %s takes no more requests of this size from your account now (%v); you were not charged, fetch GET /v1/sealing/keys?model=%s again", shown, err, id)
+	}
+	if f := s.reserveFailure(b, err, func() string {
 		avail, _ := s.st.Balance(b.p.Owner)
-		return fail(apierr.InsufficientCredits, insufficientMsg(id, price, class, avail), 0)
-	case errors.Is(err, store.ErrDuplicate):
-		return fail(apierr.DuplicateRequest, "a request with this X-Request-ID is already running", 0)
-	case errors.Is(err, store.ErrEarnCap), errors.Is(err, store.ErrEarnFrozen):
-		return fail(apierr.JobKeyUnknown, fmt.Sprintf("node %s takes no more requests of this size from your account now (%v); you were not charged, fetch GET /v1/sealing/keys?model=%s again", shown, err, id), 0)
-	case err != nil:
-		slog.Error("reserving credits failed", "err", err)
-		return fail(apierr.Unavailable, "could not reserve credits; try again", 0)
+		return insufficientMsg(id, price, class, avail)
+	}); f != nil {
+		return routed{}, f
 	}
-	out, res, code, msg, retry := s.runOn(ctx, ri, id, ct, body, localSelector([]string{o.node}, local))
-	if code == nil {
-		s.countUsage(b.p, o.seller, ri, res, &out)
-	} else if res.Node != "" {
-		s.countPartialUsage(b.p, o.seller, ri, res)
-	}
-	served := code == nil && res.Node == o.node && out.status == 200 && sealedAnswer(out.obj)
-	charged, ok := s.settlePriced(ref, id, o, served, ri.ip)
+	out, served, f := s.runOffers(ctx, ri, b, id, ct, body, []offer{o})
+	charged, ok := s.settlePriced(ref, id, o, f == nil && served != nil && out.status == 200 && sealedAnswer(out.obj), ri.ip)
 	s.creditsNudge()
 	if !ok {
-		return fail(apierr.Unavailable, "could not settle credits for this request; you were not charged, try again", 0)
+		return routed{}, apierr.Fail(apierr.Unavailable, "could not settle credits for this request; you were not charged, try again")
 	}
-	if code == nil {
+	if f == nil {
 		out.obj.Set("price", creditPriceJSON(o, class, table.Version))
 		out.obj.Set("charged", charged)
 	}
-	return out, code, msg, retry
+	return out, f
 }
 
 // settlePriced settles (served) or releases a priced hold and returns what the buyer was charged. false when the
@@ -470,10 +404,7 @@ func (s *Server) realSameNetwork(clientIP, node string) bool {
 // nothing and no free device serves the model.
 func (s *Server) creditSealingKeys(ctx context.Context, w http.ResponseWriter, ri *reqInfo, id string) {
 	b := s.buyerOf(ri)
-	os, code, _ := s.offers(b, id, s.nodes.Candidates(id))
-	if code != nil {
-		os = nil
-	}
+	os, _ := s.offers(b, id, s.nodes.Candidates(id)) // none on a failure
 	var avail credits.Micro
 	for _, o := range os {
 		if o.tier == tierPriced {

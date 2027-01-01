@@ -383,27 +383,16 @@ func (s *Server) runNodeChat(w http.ResponseWriter, r *http.Request, p *auth.Pri
 			return nil
 		})
 	}
-	res, code, msg, retry := s.route(ctx, ri, model, protocol.ContentTypeChat, nodeBody)
-	if code == nil && res.status != 200 {
-		var e struct{ Code, Message string }
-		res.obj.Get("error", &e)
-		c, ok := apierr.ByName(e.Code)
-		if !ok {
-			c = apierr.Code{Status: res.status, Name: e.Code}
-		}
-		c.Status = res.status
-		code, msg, retry = &c, e.Message, res.retryAfter
+	res, rf := s.route(ctx, ri, model, protocol.ContentTypeChat, nodeBody)
+	if rf == nil {
+		rf = res.failure()
 	}
-	if code != nil {
+	if rf != nil {
 		if out.started {
-			f.streamFail(out, *code, msg)
+			f.streamFail(out, rf.Code, rf.Message)
 			return
 		}
-		writePathHeaders(w, ri)
-		if retry > 0 {
-			apierr.RetryAfter(w, retry)
-		}
-		f.fail(w, *code, msg)
+		fail(w, ri, rf, f.fail)
 		return
 	}
 	completion := chatCompletion(res.obj, model, ri.id)

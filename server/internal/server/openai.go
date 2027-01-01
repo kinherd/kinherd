@@ -275,14 +275,10 @@ func (s *Server) embeddings(w http.ResponseWriter, r *http.Request, p *auth.Prin
 		}
 	}
 	type one struct {
-		vec    []float64
-		status int
-		obj    *jsonobj.Object
-		code   *apierr.Code
-		msg    string
-		retry  int
-		in     int64 // tokens the node reported (budget.go)
-		total  int64
+		vec   []float64
+		f     *apierr.Failure
+		in    int64 // tokens the node reported (budget.go)
+		total int64
 	}
 	res := make([]one, len(inputs))
 	var wg sync.WaitGroup
@@ -299,7 +295,10 @@ func (s *Server) embeddings(w http.ResponseWriter, r *http.Request, p *auth.Prin
 			if data == nil {
 				data, ct = []byte(in.text), "text/plain; charset=utf-8"
 			}
-			out, code, msg, retry := s.route(r.Context(), sub, req.Model, ct, data)
+			out, f := s.route(r.Context(), sub, req.Model, ct, data)
+			if f == nil {
+				f = out.failure()
+			}
 			mu.Lock()
 			if sub.node != "" {
 				ri.node = sub.node
@@ -311,14 +310,13 @@ func (s *Server) embeddings(w http.ResponseWriter, r *http.Request, p *auth.Prin
 				}
 			}
 			mu.Unlock()
-			res[i] = one{status: out.status, obj: out.obj, code: code, msg: msg, retry: retry}
-			if code == nil && out.status == 200 {
+			res[i] = one{f: f}
+			if f == nil {
 				var o struct {
 					Embedding []float64 `json:"embedding"`
 				}
 				if !out.obj.Get("output", &o) || len(o.Embedding) == 0 {
-					c := apierr.PeerUnavailable
-					res[i].code, res[i].msg = &c, "node answered without output.embedding"
+					res[i].f = apierr.Fail(apierr.PeerUnavailable, "node answered without output.embedding")
 					return
 				}
 				res[i].vec = o.Embedding
@@ -334,25 +332,9 @@ func (s *Server) embeddings(w http.ResponseWriter, r *http.Request, p *auth.Prin
 	ri.bytesIn = int64(len(body))
 	writePathHeaders(w, ri) // OpenAI answers carry the path as headers only (the body keeps OpenAI's schema)
 	for i, x := range res {
-		if x.code != nil {
-			if x.retry > 0 {
-				apierr.RetryAfter(w, x.retry)
-			}
-			apierr.WriteOpenAI(w, *x.code, fmt.Sprintf("input[%d]: %s", i, x.msg))
-			return
-		}
-		if x.status != 200 {
-			var e struct{ Code, Message string }
-			x.obj.Get("error", &e)
-			c, ok := apierr.ByName(e.Code)
-			if !ok {
-				c = apierr.Code{Status: x.status, Name: e.Code}
-			}
-			c.Status = x.status
-			if x.retry > 0 {
-				apierr.RetryAfter(w, x.retry)
-			}
-			apierr.WriteOpenAI(w, c, fmt.Sprintf("input[%d]: %s", i, e.Message))
+		if x.f != nil {
+			x.f.Message = fmt.Sprintf("input[%d]: %s", i, x.f.Message)
+			fail(w, ri, x.f, apierr.WriteOpenAI)
 			return
 		}
 		if req.Dimensions != nil && *req.Dimensions != len(x.vec) {
@@ -421,9 +403,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 		return
 	}
 	if p.Local { // a cloud provider is never local (local.go)
-		code, msg := notLocal(ri, "model "+trunc(model, 64)+" is served by the cloud provider "+prov.Name+", which is never local", missingNoCloud)
-		writePathHeaders(w, ri)
-		apierr.WriteOpenAI(w, *code, msg)
+		fail(w, ri, notLocal(ri, "model "+trunc(model, 64)+" is served by the cloud provider "+prov.Name+", which is never local", missingNoCloud), apierr.WriteOpenAI)
 		return
 	}
 	ri.node = "provider:" + prov.Name

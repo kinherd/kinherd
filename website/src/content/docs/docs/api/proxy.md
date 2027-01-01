@@ -77,11 +77,12 @@ proxy ends, and prints the `-pin` to use from then on. Use it only if you trust 
 
 ## What works
 
-| Request | |
-|---|---|
-| `GET /openai/v1/models` | the models your key may use |
-| `POST /openai/v1/chat/completions` | chats and tool calls |
-| `POST /openai/v1/embeddings` | text, and images as `data:image/…;base64,…`, up to 64 inputs. Each input is a request of its own for the hub's limits |
+- `GET /openai/v1/models`: the models your key may use.
+- `POST /openai/v1/chat/completions`: chats and tool calls.
+- `POST /openai/v1/embeddings`: text, and images as `data:image/…;base64,…`, up to 64 inputs. Each input is a request of
+  its own for the hub's limits.
+
+What to know:
 
 - **No real streaming.** A sealed answer comes in one piece. With `stream: true` the proxy waits for the whole answer and
   sends it as one chunk, then `[DONE]`. Apps that stream work, but the text appears all at once.
@@ -93,8 +94,8 @@ proxy ends, and prints the `-pin` to use from then on. Use it only if you trust 
 
 ## When something fails
 
-- If a device refuses before it runs anything, the proxy tries again: with the device's new key after a restart, or with the
-  next pinned device if this one cannot open sealed chats. In every other case it sends a request only once. The one
+- If a device refuses before it runs anything, the proxy tries again: with the device's new key after a restart, or with
+  the next pinned device if this one cannot open sealed chats. In every other case it sends a request only once. The one
   exception is a batch of embeddings the hub slows down: it is refused before it runs, and sent again a second later.
 - `outcome_unknown` means that the request was sent and no answer came back. It may have run. The OpenAI libraries do not
   repeat it by themselves.
@@ -107,7 +108,8 @@ proxy ends, and prints the `-pin` to use from then on. Use it only if you trust 
 The proxy listens on 127.0.0.1 only, so other computers cannot reach it. Every program on your computer can, also those of
 other people who are signed in there, and it uses your key for them.
 
-Web pages are refused: a request with an `Origin`, one addressed to another name than `127.0.0.1` or `localhost`, and a body
-that is not `application/json`. An app that is a web page inside, and sends an `Origin`, therefore does not work with it.
+Web pages are refused: a request with an `Origin`, one addressed to another name than `127.0.0.1` or `localhost`, and a
+body that is not `application/json`. An app that is a web page inside, and sends an `Origin`, therefore does not work with
+it.
 
 It does not write requests, answers or your key to its output or to a file.

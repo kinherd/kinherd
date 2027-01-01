@@ -32,7 +32,7 @@
 
 <section class="card" aria-labelledby="share-h">
   <h2 id="share-h">Share devices for credits</h2>
-  <p class="muted">Turn a model on to let other accounts use it on your device for the price shown. Requests are sealed, so you never see what they send. Only models with a price can be shared.</p>
+  <p class="muted">Turn a model on to let other accounts use it on your device for the price shown. The hub cannot read these requests; your device opens them to run the model, so they can be read there. Only models with a price can be shared.</p>
   <p class="error" role="alert" data-role="error" hidden></p>
   {{if .Devices}}{{range .Devices}}{{$dev := .}}
   <h3>{{.Name}} {{if .Online}}<span class="badge on">online</span>{{else}}<span class="badge">offline</span>{{end}}</h3>
@@ -56,7 +56,7 @@
 
 <section class="card" aria-labelledby="keys-h">
   <h2 id="keys-h">Keys that may spend credits</h2>
-  <p class="muted">A key that may use other accounts' devices tries your own devices first, and spends credits only when they cannot serve.</p>
+  <p class="muted">A key that may use other accounts' devices tries your own devices first, and spends credits only when they cannot serve. The device that answers opens the request, so its owner could read it.</p>
   {{if .Keys}}<ul class="items stack">{{range .Keys}}
     <li>
       <div class="name">{{.Name}} {{if .Market}}<span class="badge info">may use other accounts' devices</span>{{else}}<span class="badge">own devices only</span>{{end}}</div>

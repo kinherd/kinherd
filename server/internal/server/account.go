@@ -102,6 +102,20 @@ func newAccounts(s *Server) *accounts {
 			return strconv.Itoa(max(1, int(time.Until(t).Round(time.Minute).Minutes()))) + " min"
 		},
 		"dict": tmplDict,
+		// requestcap says how many requests an account may send ("" without a cap: 0 means none).
+		"requestcap": func(l store.Limits) string {
+			var parts []string
+			if l.RatePerMin > 0 {
+				parts = append(parts, strconv.Itoa(l.RatePerMin)+" per minute")
+			}
+			if l.DailyQuota > 0 {
+				parts = append(parts, strconv.Itoa(l.DailyQuota)+" per day")
+			}
+			if parts == nil {
+				return ""
+			}
+			return "up to " + strings.Join(parts, " and ")
+		},
 		"date": func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") },
 		"dateptr": func(t *time.Time) string {
 			if t == nil {

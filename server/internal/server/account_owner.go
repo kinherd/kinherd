@@ -197,7 +197,7 @@ func (a *accounts) homeWith(w http.ResponseWriter, r *http.Request, sess store.A
 	data["BaseURL"] = base
 	if a.s.cfg.Hosted {
 		// Hosted mode refuses plaintext model calls (hosted.go), so the first request lists the models the key may
-		// use; running one goes through an SDK, which seals the job to the device.
+		// use; running one needs a client that seals the job to the device.
 		data["TryCurl"] = "curl -H 'Authorization: Bearer YOUR_KEY' " + base + "/v1/models"
 		data["SealedOnly"] = true
 	} else {

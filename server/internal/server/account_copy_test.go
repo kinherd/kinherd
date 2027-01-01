@@ -5,6 +5,7 @@ package server
 import (
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -194,5 +195,56 @@ func TestAccountSecurityPlainWords(t *testing.T) {
 	}
 	if !strings.Contains(body, "Account created") {
 		t.Error("activity not in plain words")
+	}
+}
+
+// What the pages and the 412 answer tell somebody to use exists: the JavaScript package does not seal, and there is
+// no proxy.
+func TestAccountSealingAdviceIsTrue(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) {
+		c.Accounts.Registration = store.RegistrationOpen
+		c.Hosted = true
+	})
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	_, guide := alice.get("/account")
+	_, secret := alice.form("/account/keys", alice.csrf("/account"), url.Values{"name": {"laptop"}})
+	r := e.do("POST", "/openai/v1/chat/completions", secretRE.FindString(secret), []byte(`{}`))
+	if r.status != http.StatusPreconditionFailed {
+		t.Fatalf("plaintext in hosted mode: %d %s", r.status, r.body)
+	}
+	_, admin := adminDashboard(t, e, "/admin")
+	for what, text := range map[string]string{"guide": guide, "new key": secret, "412": string(r.body)} {
+		if !strings.Contains(text, "kinherd.sealing") {
+			t.Errorf("%s: does not say how to seal", what)
+		}
+	}
+	for what, text := range map[string]string{"guide": guide, "new key": secret, "412": string(r.body), "dashboard": admin} {
+		if strings.Contains(text, "JavaScript") || strings.Contains(text, "proxy") {
+			t.Errorf("%s: names a client that does not exist", what)
+		}
+	}
+	if _, err := os.Stat("../../../sdk/python/src/kinherd/sealing.py"); err != nil {
+		t.Error(err)
+	}
+}
+
+// A limit of 0 is no cap: the page names only the limits there are.
+func TestAccountRequestLimitsText(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	us, _ := e.st.Users()
+	for _, c := range []struct {
+		rate, day int
+		want      string
+	}{{60, 1000, "up to 60 per minute and 1000 per day"}, {60, 0, "up to 60 per minute<"}, {0, 1000, "up to 1000 per day"}, {0, 0, ""}} {
+		if err := e.st.SetAccountLimits(us[0].Owner, store.Limits{MaxKeys: 5, MaxNodes: 5, RatePerMin: c.rate, DailyQuota: c.day}); err != nil {
+			t.Fatal(err)
+		}
+		_, body := alice.get("/account")
+		if !strings.Contains(body, c.want) || (c.want == "" && strings.Contains(body, "keys together")) {
+			t.Errorf("%d/min, %d/day: %q is missing", c.rate, c.day, c.want)
+		}
 	}
 }

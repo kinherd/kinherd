@@ -56,7 +56,7 @@
     <div class="actions"><button type="submit">Pair with a QR code</button></div>
   </form>
   <h3>With the code a device shows</h3>
-  <p>Start pairing on the device (the app's <em>Pair with a code</em>, or <code>kinherd-node pair</code>). It shows a code; enter it here.</p>
+  <p>Start pairing on the device (the app's <em>Show me a code instead</em>, or <code>kinherd-node pair</code>). It shows a code; enter it here.</p>
   <form method="post" action="/account/devices" autocomplete="off">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label>Code <input name="code" value="{{.Code}}" required placeholder="K7TQ-3MZA" autocapitalize="characters" spellcheck="false" autofocus></label>

@@ -2,8 +2,8 @@
 {{define "content"}}
 <h1>Groups</h1>
 <p class="muted">Share some of your devices with family or friends who have an account {{if .Hosted}}on {{.Brand}}{{else}}on this hub{{end}}. Their keys that allow
-shared devices use yours only when their own cannot serve. You do not see what they ask, but your
-device runs it: share only with people you trust, and they with you.</p>
+shared devices use yours only when their own cannot serve. You are not shown what they ask, but your
+device opens it to run it, so it can be read there: share only with people you trust, and they with you.</p>
 {{with .Error}}<p class="error">{{.}}</p>{{end}}
 {{range .Invited}}
 <section class="card warnbox">

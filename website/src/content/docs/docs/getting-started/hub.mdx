@@ -127,6 +127,5 @@ You can set limits, or disable an account, under **Accounts**. To move an accoun
 | `AIGW_MAX_BODY_MB` | 10 | request body limit |
 | `AIGW_WAITLIST_ENABLED` | `true` | the public sign-up list at `POST /public/v1/waitlist`; `false` closes it |
 
-With Docker Compose, a setting that the Compose file does not name under `environment:` has to be added there too.
-Every option, also as a YAML config file (`-config`), is in the
+With Docker Compose, put them into `.env` next to the Compose file: every line of it reaches the hub. Every option, also as a YAML config file (`-config`), is in the
 [configuration reference](https://github.com/kinherd/kinherd/blob/main/docs/SERVER.md#configuration-reference).

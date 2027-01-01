@@ -189,8 +189,10 @@ Any HTTP reverse proxy works (nginx, Caddy, Traefik, …). What the hub needs fr
 2. On the node (the Android app's `gateway.conf`), set the hub:
    - from anywhere: `wss://hub.example.com/v1/nodes/connect` (public certificate, no pin needed);
    - on the LAN: `ws://<hub LAN address>:8080/v1/nodes/connect` (plain WebSocket inside the LAN; the node key is
-     still required). With `server/docker-compose.yml` this needs `AIGW_LISTEN=:8080` in `.env`, as the API
-     listens on `127.0.0.1` by default.
+     still required). The Compose files and the systemd example keep port 8080 on `127.0.0.1`. To open it, set
+     `AIGW_LISTEN=:8080` in `.env` (`server/docker-compose.yml`) or `hub.env` (systemd), or
+     `AIGW_HTTP_PUBLISH=0.0.0.0:8080` in `.env` for `deploy/docker-compose.yml`; its override
+     `docker-compose.host.yml` fixes the port to `127.0.0.1`.
 
    Better, and the default: keep the public URL and let nodes find the LAN themselves (*LAN-first*,
    [NODE_PROTOCOL.md](NODE_PROTOCOL.md)). The hub starts a TLS listener on **8443** (or the next free port) that
@@ -263,7 +265,8 @@ An **operator key** is a credential for part of the admin API, for a service tha
 operator (an invite front end, a billing job) and should not hold the admin key. Each key has a name and scopes;
 it reaches exactly the requests below and is refused (403) everywhere else on the hub, the model and node APIs
 included. It has no rate limit, is not stored (the secret file is read at startup, at least 32 characters, never
-the admin key), shows as `operator:<name>` in the audit log and the log, and is subject to `admin.allowFrom`.
+the admin key), shows as `operator:<name>` in the audit log and the log, and is subject to `admin.allowFrom`. What such a
+service may rely on from version to version is in [OPERATOR-API.md](OPERATOR-API.md), with an OpenAPI file.
 
 | Scope | Requests |
 |---|---|
@@ -293,7 +296,7 @@ admin key.
 ## Local only and the path indicator
 
 Every request takes one of these paths. The first three are **local** ("Local ✓"): neither the request nor the
-node path leaves the owner's LAN. Everything else is **cloud** ("Via cloud").
+node path leaves the owner's LAN. Everything else is **cloud** ("Not on your network", or "Cloud provider").
 
 | `X-AIGW-Path-Detail` | `X-AIGW-Path` | Path |
 |---|---|---|
@@ -315,13 +318,14 @@ private address without Cloudflare on the main listener: [NODE_PROTOCOL.md](NODE
 for an HTTPS node, when its URL is a private IP literal. The dashboard's Nodes page shows each node's *Hub link*
 (LAN / public URL); `GET /v1/nodes` (admin) has `lanLink`.
 
-**The indicator.** Every served answer carries `X-AIGW-Path: local|cloud` and `X-AIGW-Path-Detail: <detail>`.
+**The indicator.** Served answers carry `X-AIGW-Path: local|cloud` and `X-AIGW-Path-Detail: <detail>`; only a streamed
+chat that began with a [keep-alive line](#silent-chat-streams) lacks them, because no node had answered yet.
 Native run answers (`/v1/models/{id}/run`, `/v1/embed`) also get `"path"` next to `servedBy` / `via`; the
 OpenAI-compatible API (`/openai/v1/*`) carries the headers only, so its bodies keep OpenAI's schema (an embeddings
 batch is `cloud` if any input went via the cloud). `/v1/route` candidates carry `"path"` (`direct-lan`,
 `direct-public`, and `hub-lan` / `hub-public` for the relay); the hub also tells the node each relayed job's path
 (run frame `"path"`), so the app's dashboard can show it. The audit log stores the path of every request (`path`,
-shown as *Local ✓ / Via cloud* in the dashboard's audit and recent-request tables; direct uses reported by nodes
+shown as *Local ✓*, *Not on your network* or *Cloud provider* in the dashboard's audit and recent-request tables; direct uses reported by nodes
 are `direct-lan` when the client address the node saw is private). Clients: the Android library's
 `Result.pathDetail()` / `isLocal()` ([client/README.md](../client/README.md)) and `tools/gateway_client.py`
 (`"path"`, `"served"`).
@@ -345,7 +349,7 @@ On `/v1/route` a local-only key gets only direct candidates whose endpoint is a 
 candidate only when the route call itself came over the LAN and a node is linked over the LAN; the route call may
 itself come over the public URL (it carries no image), so a phone on the LAN with the hub's public URL still gets
 its direct LAN candidates. A device on another VLAN than the hub, without a router rule for the hub's LAN address,
-uses the public URL and therefore shows *Via cloud* (and gets `not_local` with a local-only key) until that rule
+uses the public URL and therefore shows *Not on your network* (and gets `not_local` with a local-only key) until that rule
 exists.
 
 ## API
@@ -421,6 +425,14 @@ r = c.responses.create(model="qwen2.5-1.5b-instruct", instructions="Be brief.", 
 print(r.output_text, r.usage.total_tokens)      # previous_response_id is not supported: pass the history in input
 ```
 
+<a id="silent-chat-streams"></a>
+**Silent chat streams.** When a streamed chat on a node has sent nothing for 45 seconds, the hub sends the comment line
+`: keep-alive` and repeats it while the stream is silent, so that a proxy does not give up during a long prompt. SSE
+clients ignore it. If that happens before the first token, the status is already 200: the `X-AIGW-Path` headers are
+missing and a later failure arrives as an error event, not as 503 or 504. This holds for `/chat/completions`, `/responses`
+and Anthropic `/messages`. Answers that are not streamed, sealed chats and the streams of cloud providers get no such line:
+a proxy in front needs a limit above `openai.chatTimeoutSec` for them.
+
 ### Anthropic Messages API compatibility (`/anthropic`)
 
 The Anthropic Messages API on **node chat models** (llama.cpp on `kinherd-node`, [LLM.md](LLM.md)), so Anthropic SDKs and
@@ -482,7 +494,7 @@ Details: [DEVICE_PROBE.md](DEVICE_PROBE.md) (*Hub*, *Estimates*).
 | Method | Path | Key | Notes |
 |---|---|---|---|
 | GET | `/v1/nodes/{name}/probe` | admin, the node's own key, client keys of the node's owner | the latest sanitised probe from the node's `hello`: `{"node","receivedAt","excluded","probe":{…}}`; 404 for other owners' nodes (not 403: names are not confirmed) |
-| GET | `/v1/nodes/{name}/estimate` | same | every catalogue model on that node (the catalogue as the node's owner may see it: the seed's, the operator's and that owner's model versions, the package store and the node's own models): `{"node","estimate":{"basis","confidence","device":{…,"runtimes":[…]},"notes","estimates":[{"model","version","verdict","confidence","reasons","backend","p50ms","source","memory":{"needMB","availableMB","basis"},"backends":[{"backend","class","p50ms","source","status"}],"installed","price":{…suggestion}}]}}` |
+| GET | `/v1/nodes/{name}/estimate` | same | every catalogue model on that node (the catalogue as the node's owner may see it: the seed's, the operator's and that owner's model versions, the package store and the node's own models): `{"node","estimate":{"basis","confidence","device":{…,"runtimes":[…]},"notes","estimates":[{"model","version","verdict","confidence","reasons","backend","p50ms","source","memory":{"needMB","availableMB","basis"},"backends":[{"backend","class","p50ms","source","status"}],"installed","price"?:{…suggestion}}]}}` |
 | POST | `/v1/estimate`, `/public/v1/estimate` | none | "check my device": a probe document, or `{"probe":…,"device":{hello facts}}` (≤ 68 KB). Same answer as above over the public catalogue (the seed's and the operator's model versions), compared with the operator's registry results of the same device model; nothing is stored. `estimatePerMinute` (10) per IP; the `/public` path has the website CORS |
 | GET | `/v1/registry/probes`, `/public/v1/registry/probes` | any key / none | anonymous aggregate per device class (vendor, product, CPU model, distro): node count, medians of RAM, threads, memory bandwidth and per-backend reference-model p50 and FC throughput, majority ISA. A class appears only with ≥ `probeMinNodes` (3) approved nodes of ≥ `probeMinOwners` (2) owners within `probeMaxAgeDays` (90); containers and VMs never count |
 | GET | `/v1/admin/probes` | admin | every stored probe: node, owner, received (hour), class, container/VM, approved |
@@ -533,7 +545,8 @@ Two of the routes below do more than credits: `/v1/listings` also
 
 The operator's controls over self-service accounts ([ACCOUNTS.md](ACCOUNTS.md)), the same actions as the dashboard's
 *Accounts* page (both write the same `admin` account events). They need the admin key; an [operator key](#operator-keys)
-opens the list, the invites, the limits, disable and enable, each with its own scope. Errors use the usual
+opens the list, the invites, the limits, disable and enable, each with its own scope. The promise about what stays the
+same between versions, with an OpenAPI file, is [OPERATOR-API.md](OPERATOR-API.md). Errors use the usual
 `{"error":{"code","message"}}` format. Bodies are JSON objects of at most 4 KiB; unknown fields are refused (400).
 `{id}` is the account's **owner id** (`owner` in the list), as in `/v1/admin/owners/{id}`; the operator (owner 1), an
 owner without a sign-in and a missing or deleted account all answer 404 `not_found`.
@@ -643,7 +656,7 @@ await fetch("https://hub.example.com/public/v1/waitlist", {method: "POST", heade
 |---|---|---|---|
 | GET | `/v1/admin/usage?days=7` | admin, `usage:read` | one row per day × key × owner × model: `requests`, `errors`, `bytesIn`, `bytesOut` (request and response bodies through the hub), `avgMs`, `routes`, `tickets`, `direct`, `directErrors`, `directBytesIn`, `directBytesOut` (as nodes report them), `directAvgMs`, `owner` |
 | GET | `/v1/admin/usage?owner=<id>` | admin, `usage:read` | the same rows for one owner's keys |
-| GET | `/v1/admin/usage?by=owner` | admin, `usage:read` | totals per owner and day (all keys and models, revoked keys included); combine with `owner=` and `days=` |
+| GET | `/v1/admin/usage?by=owner` | admin, `usage:read` | totals per owner and day (all keys and models, revoked keys included); combine with `owner=` and `days=`. An answer that has the most rows it can have (10,000, and 5,000 without `by=owner`) says `"truncated": true`: ask for fewer days or one owner |
 | GET | `/v1/admin/audit?limit=&offset=&key=&model=` | admin | request audit, newest first; each entry names its `owner`. A chat stream that failed or was stopped is recorded with the error's status (502, 504, 499), although the client saw 200 when it began |
 | GET | `/v1/admin/events?after=&limit=&owner=` | admin, `events:read` | the event outbox ([Events and webhooks](#events-and-webhooks)) |
 
@@ -664,7 +677,7 @@ errors per minute and per 24 h, endpoints, recent requests), Nodes (pending appr
 IP, Approve/Reject; device, models, EWMA latency, load, last seen, last error, advertised direct endpoints; paired
 devices that are not connected, with Remove), a node page per node (`/admin/nodes/{name}`: the stored device probe, the
 probe's runtime benchmarks and the estimate table of every catalogue model with verdict, p50, source, confidence, RAM
-need and suggested price), Recipes (list, view, upload signed YAML), Packages (upload archive or files, list, delete),
+need), Recipes (list, view, upload signed YAML), Packages (upload archive or files, list, delete),
 Add device (pairing code with a server-side SVG QR; *Approve a device* at `/admin/pair` for the device flow), Models
 (where each runs, registry counts), Registry (filters, model × device matrix, results with tweaks; moderation of the
 public registry: registry-trusted owners, hide/unhide results, exclude/include nodes, outlier flags, moderation log),
@@ -785,7 +798,7 @@ one signed **webhook** (when `events.webhook.url` is set), and the operator can 
 **pull feed** `GET /v1/admin/events` to reconcile, for example after the receiver was down for longer than the
 retries last. Without a webhook, events are still recorded for the pull feed. Events are kept for
 `events.retentionDays` (30) and then pruned, delivered or not; when a webhook is configured later, events still
-in the outbox that were never sent are delivered then.
+in the outbox that were never sent are delivered then. How a service uses them: [OPERATOR-API.md](OPERATOR-API.md#events).
 
 ### Event types
 
@@ -1015,7 +1028,7 @@ are verified against the seed keys whatever this setting says.
 | `timeouts.shutdownSec` | | 25 | how long running requests may finish after SIGTERM; the hub then needs up to about 3 s more, so give its container at least 3 s more to stop |
 | `nodes.maxInFlight` | `AIGW_NODE_MAX_INFLIGHT` | 2 | per node |
 | `nodes.heartbeatSec` / `pingSec` / `offlineSec` | | 30 / 20 / 90 | |
-| `nodes.maxNodes` | `AIGW_NODES_MAX` | 64 | nodes connected at once, all accounts together |
+| `nodes.maxNodes` | `AIGW_NODES_MAX` | 64 | nodes connected at once, all accounts together. At the cap the log says `node refused: the hub is at its cap of connected nodes` with the node's name; the node tries again, so the line repeats |
 | `nodes.allowHTTPSNodes` | `AIGW_ALLOW_HTTPS_NODES` | true | accept `POST /v1/nodes/register` |
 | `nodes.revalidateSec` | | 60 | re-check live node sessions' keys |
 | `audit.jsonlPath` | `AIGW_AUDIT_JSONL` | none | also append audit entries as JSON lines |

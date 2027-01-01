@@ -5,6 +5,8 @@ sidebar:
   order: 3
 ---
 
+<!-- Imported from docs/PROXY.md by pnpm sync:docs. Edit the source. -->
+
 A hub in [hosted mode](https://github.com/kinherd/kinherd/blob/main/docs/SERVER.md#hosted-mode), such as one somebody else runs for you, takes sealed requests only. Apps
 that speak the OpenAI API do not seal. `kinherd proxy` runs on your computer, next to the app, and does it for them:
 
@@ -21,7 +23,8 @@ On a hub of your own that is not in hosted mode you do not need the proxy. Apps 
 
 ## Start it
 
-Build the command from a checkout of the repository (Go 1.27 or newer):
+The proxy comes with version 0.3.8 of the `kinherd` command. Releases from that version on hold the command for Linux and
+macOS; older ones have no proxy. Or build it from a checkout of the repository (Go 1.27 or newer):
 
 ```sh
 cd server && go build -o ~/.local/bin/kinherd ./cmd/kinherd
@@ -34,7 +37,8 @@ export KINHERD_HUB=https://<hub-host> KINHERD_KEY_FILE=~/.config/kinherd/client.
 kinherd proxy
 ```
 
-It names the devices your key can use, each with its fingerprint, and ends. Compare the fingerprint with the one the
+It names the devices your key can use, each with its fingerprint, and ends. It leaves out a device whose name has other
+characters than letters, digits, `.`, `_` and `-`. Compare the fingerprint with the one the
 device itself shows: in the app on the status screen ("Sealing key"), on a computer with `kinherd-node status`
 ("Sealing"). Then start the proxy with the devices you trust:
 

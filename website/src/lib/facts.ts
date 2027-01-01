@@ -19,7 +19,7 @@ export const network = {
 export const pauses = {
   phone: 'By default a phone works for the hub only while it is charging, its screen has been off for 5 minutes, and it is not warm or on mobile data.',
   linux: 'A Linux computer works only while it is plugged in and has been unused for 10 minutes.',
-  mac: 'The same goes for a Mac: the node pauses while somebody uses the keyboard, the mouse or the trackpad.',
+  mac: 'From version 0.3.8 the same goes for a Mac: the node pauses while somebody uses the keyboard, the mouse or the trackpad.',
   tv: 'A TV or box also works while somebody is watching; it pauses when it gets too hot or is on mobile data.',
 };
 

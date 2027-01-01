@@ -33,7 +33,11 @@ things can change that, and both are off until the operator sets them up: a clou
 (`openai.providers`), and a public URL in front of the hub for nodes or clients away from home. Every answer says
 which way it went (`X-AIGW-Path: local|cloud`), and a key marked `"local": true` is refused anything but a local
 path ([docs/SERVER.md](docs/SERVER.md#local-only-and-the-path-indicator)). A client can also seal a request for the
-node that runs it, so the hub relays only ciphertext ([docs/E2E.md](docs/E2E.md)).
+node that runs it, so the hub relays only ciphertext ([docs/E2E.md](docs/E2E.md)). `kinherd proxy` does that for apps that
+speak the OpenAI API ([docs/PROXY.md](docs/PROXY.md)).
+
+**For a service on top of it.** What a program that manages accounts on a hub may rely on from version to version, with an
+OpenAPI file: [docs/OPERATOR-API.md](docs/OPERATOR-API.md).
 
 ## Our promise
 

@@ -58,7 +58,7 @@ const today: [string, string, string][] = [
 const chat = `from openai import OpenAI
 
 hub = OpenAI(
-    base_url="http://<your-hub>:8080/openai/v1",
+    base_url="https://<your-hub>/openai/v1",
     api_key="sk-aigw-…",
 )
 question = "Name three uses for an old phone."
@@ -110,8 +110,9 @@ print(answer.choices[0].message.content)`;
   <Section id="how" title="How it fits together">
     <div class="max-w-4xl"><ArchitectureDiagram /></div>
     <p class="mt-5 max-w-2xl">
-      The hub picks a device that has the model, and prefers one that has it loaded and has answered fastest so far. If the
-      connection to a device drops before it answers, the hub tries another one. <a href="/sandbox/" class="link">Try the live demo</a>.
+      The hub picks a device that has the model, and prefers one that has it loaded and has answered fastest so far. When that
+      one is busy, a free one goes first if it is not much slower. If the connection to a device drops before it answers, the hub
+      tries another one. <a href="/sandbox/" class="link">Try the live demo</a>.
     </p>
   </Section>
 
@@ -122,6 +123,10 @@ print(answer.choices[0].message.content)`;
         <p>
           Point an OpenAI client at the hub and use a key from the dashboard. Each app gets its own key, with the models it
           may use and its own limits.
+        </p>
+        <p class="mt-3 text-sm text-muted">
+          On the hub’s own computer the address is <code>http://localhost:8080/openai/v1</code>. Other devices need{" "}
+          <a href="/docs/getting-started/hub/#reach-it-from-other-devices" class="link">https, or a setting on a home network</a>.
         </p>
         <ul class="mt-4 space-y-1.5 text-sm">
           <li><a href="/docs/api/openai/" class="link">OpenAI-compatible API</a></li>

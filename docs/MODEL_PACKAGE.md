@@ -86,7 +86,8 @@ A classifier:
 | `license`, `description` | no | Free text, not interpreted. |
 
 Unknown fields are rejected, so a typo (`"accelerator"`) fails loudly instead of being ignored. All problems are
-reported at once, e.g. `input.size: must be 1..4096; accelerators[1]: duplicate gpu`.
+reported at once, e.g. `input.size: must be 1..4096; accelerators[1]: duplicate gpu`. From version 0.3.8 `kinherd sign`
+and the hub's upload refuse such a manifest too; before, only the nodes did.
 
 ### Compute metadata (`compute`)
 

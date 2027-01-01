@@ -85,7 +85,7 @@ Models that turn an image or a text into a vector also answer at `/openai/v1/emb
 
 ## Where did it run?
 
-- **Every answer** carries the header `X-AIGW-Path`: `local` when neither the request nor the way to the device left your
+- **Every answer**, except a stream that began only after 45 seconds, carries the header `X-AIGW-Path`: `local` when neither the request nor the way to the device left your
   home network, `cloud` when it went over the internet. `X-AIGW-Path-Detail` says which way.
 - **Answers of the native API** (`/v1/models/…/run`) also name the device (`servedBy`), the hub (`via`) and the time of each stage
   (`timings`). Answers of the OpenAI-compatible API do not: they keep OpenAI's format.

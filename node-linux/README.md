@@ -67,15 +67,16 @@ release's `SHA256SUMS` and the files against it ([docs/UPDATES.md](../docs/UPDAT
 installs them to `~/.local/bin` and `~/.local/lib/aigw-node/`, pairs, installs the service and prints the status:
 
 ```sh
-TAG=node-vX.Y.Z   # a signed release
-curl -fsSL https://raw.githubusercontent.com/kinherd/kinherd/$TAG/node-linux/install/install.sh | sh -s -- --version $TAG \
-  --publisher <your keyId> --publisher-key 9f0a19140a5e6b4f=pyLCPF8B4oOgjjC862jG9FvT3i1i/zNeVjBX8SnMIck=
+curl -fsSL https://github.com/kinherd/kinherd/releases/latest/download/install.sh | sh -s -- \
+  --publisher YOUR_KEY_ID --publisher-key RELEASE_KEY
 ```
 
 From GitHub this works from the first signed release on; for a release without `SHA256SUMS.sig` the installer stops and
 says so. `--publisher` names the key whose models the node may install (without a key of your own:
-`9f0a19140a5e6b4f`), `--publisher-key` the project's [release key](../docs/RELEASE-KEYS.md), which signs the release. Add
-`--hub https://ai.example.org` for a hub elsewhere; `--uninstall` removes everything.
+`9f0a19140a5e6b4f`), `--publisher-key` the project's [release key](../docs/RELEASE-KEYS.md), which signs the release, as
+`keyId=publicKey`. The line with that key filled in: [kinherd.dev](https://kinherd.dev/docs/getting-started/nodes/#from-github). Add
+`--hub https://ai.example.org` for a hub elsewhere; `--uninstall` removes everything. To check `install.sh` itself before
+you run it: [docs/UPDATES.md](../docs/UPDATES.md#checking-installsh-before-running-it).
 
 [`install/install.sh`](install/install.sh) `--help` lists the options (`--code`, `--name`, `--cert-sha256`,
 `--version`, `--no-pair`, `--no-service`; `AIGW_RELEASE_URL` points it at another copy of the release, `file://`
@@ -85,8 +86,8 @@ to build the runtime as below. To install from files you downloaded first, use `
 
 **From your hub** (no GitHub access needed): `curl -fsSL https://<hub>/install.sh | sh` installs the hub's latest
 release and pairs with that hub; the node then **updates itself** from the hub (signed manifest, trial run, rollback;
-`"autoUpdate": false` in `config.json` turns it off, `kinherd-node update [--check]` checks now). See
-[docs/UPDATES.md](../docs/UPDATES.md).
+`"autoUpdate": false` in `config.json` turns it off, `kinherd-node update [--check]` checks now, and from version 0.3.8
+`kinherd-node update --rollback` goes back to the version before). See [docs/UPDATES.md](../docs/UPDATES.md).
 
 **Releases** come from `.github/workflows/node-release.yml` on a `node-v*` tag: `kinherd-node-linux-{amd64,arm64}`,
 `libtensorflowlite_c-linux-{amd64,arm64}.so` (TFLite 2.18.0 C API with XNNPACK, built by
@@ -149,7 +150,7 @@ By hand:
 - **Defaults**: id from the file name (`Qwen2.5-1.5B-Instruct-Q4_K_M.gguf` → `qwen2.5-1.5b-instruct-q4_k_m`),
   4096 tokens of context for each slot below 12 GB of RAM, 8192 below 32 GB, 16384 from there; `parallel` 2 from 16 GB
   when the model fits in half the RAM with both contexts, else 1; `contextSize` is the two multiplied, because
-  llama-server divides it by its slots;
+  llama-server divides it by its slots (before version 0.3.8 the slots shared one context);
   `gpuLayers` 99 on Apple Silicon (Metal), llama.cpp's own default elsewhere; `args` `["--jinja"]` (tool calls with
   the model's chat template); `memoryMB` estimated; `sha256`, `binarySha256` and `librarySha256`, the digests of the
   model, llama-server and its libraries, so a swapped file is refused ([docs/LLM.md](../docs/LLM.md#pinning);
@@ -187,8 +188,9 @@ approve. Approving a device request also approves the node; it connects without 
   (`kinherd-node pair ai.example.org --again --publisher <keyId>`). It trusts only the keys named or confirmed this
   time, the hub lists the machine as a new node that has to be approved, and the old entry stays on the hub until
   you revoke it. Without `--again`, `pair` on a paired machine changes nothing; when the command names a
-  `--publisher` key that is not trusted there, it says so and exits with 1. A running node follows within a few
-  seconds: after a new pairing it starts itself again with it, after `kinherd-node reset` it ends.
+  `--publisher` key that is not trusted there, it says so and exits with 1 (from version 0.3.8; before, it ignored
+  the key and exited with 0). From that version a running node follows within a few seconds too: after a new pairing it
+  starts itself again with it, after `kinherd-node reset` it ends.
 - **Hub pin:** once paired the node refuses to talk to another hub (pairing again elsewhere, or a changed `wsUrl`)
   and never drops or swaps a pinned certificate; `kinherd-node reset` forgets the pairing first.
 - The token, the pin and the trusted keys are stored in `~/.config/aigw-node/credentials.json`, mode 0600 in a 0700
@@ -208,8 +210,9 @@ The unit (`dist/kinherd-node.service`) runs `kinherd-node run` with `Nice=19`, `
 has its own cap; [docs/LLM.md](../docs/LLM.md#sandbox)). A user service runs while you are logged in, which is what the idle detection needs on a
 laptop; on a headless box run `loginctl enable-linger $USER` so it starts at boot. `kinherd-node run` by hand does the
 same in the foreground (it lowers its own priority the same way: nice 19, SCHED_IDLE, idle I/O class, a Go heap
-limit of `memoryLimitMB`). A node that is stopped first lets running jobs of packaged models finish, for up to 20 s on
-Linux and 3 s on a Mac; a second signal ends the wait.
+limit of `memoryLimitMB`). From version 0.3.8 a node that is stopped first lets running jobs finish, chat answers
+included, for up to 20 s on Linux and 3 s on a Mac; a second signal ends the wait. On a Mac a Ctrl-C in the terminal
+also reaches llama-server and still cuts a chat answer.
 
 ### Being a good guest (`config.json` → `policy`)
 
@@ -227,8 +230,9 @@ their own idle delay; text sessions from TTY activity) and from the keyboard/tou
 `/proc/interrupts`; no root, no input-device access. With neither available (a headless box) the machine counts as
 idle once the CPU has been quiet for `idleMinutes`.
 
-On macOS user input comes from the HID system's idle time (`ioreg`), and the CPU load of other programs is not read, so of
-your own use only the keyboard, the mouse or the trackpad pauses the node. A Mac that only serves sets `"requireIdle": false`.
+On macOS user input comes, from version 0.3.8, from the HID system's idle time (`ioreg`), and the CPU load of other
+programs is not read, so of your own use only the keyboard, the mouse or the trackpad pauses the node. A Mac that only
+serves sets `"requireIdle": false`.
 
 When the node **pauses** it immediately sends a heartbeat with
 no models, so the hub stops routing to it (no reconnect, no failed requests), refuses any run that still arrives
@@ -280,7 +284,7 @@ directory (containers, tests).
 
 - **hello** with the device facts recipes match on and the full probe (`probe`, optional; DEVICE_PROBE.md),
   heartbeats every `heartbeatSec`, WebSocket pings every 20 s, reconnect with jittered exponential backoff (1 s →
-  60 s; the slowest after close codes 4400/4401/4409/4429 or an HTTP 401/403).
+  60 s; the slowest after close codes 4400/4401/4409/4429 or an HTTP 401/403 from the public URL).
 - **run** jobs through the same API path as the phone: decode (JPEG/PNG/GIF, long side reduced to ≤ 1024), the
   manifest's preprocessing (`center-crop`, `resize`, `clip-two-view` with the CLIP mean padding), uint8 or float32
   NHWC/NCHW packing, invoke, dequantise, softmax/top-K or L2-normalised embeddings. The answer is the native run
@@ -302,11 +306,11 @@ directory (containers, tests).
   recipe's tweaks, runs the verify benchmark (12 runs on a synthetic photo) against `expect`, then sends
   `benchmark` and `recipeStatus` (`applied` / `failed` / `skipped`, and `revoked` when its key or the
   recipe itself is no longer trusted). An applied recipe version is not re-applied on
-  reconnect. When the hub was not reached, answered 5xx or does not have a package yet, the download was cut, or
-  too little RAM was free for the model, the node tries again after 1, 5, 30, 120 and then every 360 minutes, as long
-  as the hub still lists the recipe; without a connection to the hub it does not try, and no try counts. Any other
-  failure (a signature, a digest, the benchmark) is not repeated until the recipe, the trusted publisher keys, the
-  pairing or the node's version changes.
+  reconnect. From version 0.3.8, when the hub was not reached, answered 5xx or does not have a package yet, the
+  download was cut, or too little RAM was free for the model, the node tries again after 1, 5, 30, 120 and then every
+  360 minutes, as long as the hub still lists the recipe; without a connection to the hub it does not try, and no try
+  counts. Any other failure (a signature, a digest, the benchmark) is not repeated until the recipe, the trusted
+  publisher keys, the pairing or the node's version changes.
 
 - **chat models** (`llm` in `config.json`, [docs/LLM.md](../docs/LLM.md)): `llama-server` for a GGUF model as a
   managed subprocess on localhost (health-checked, restarted on crash, stopped while paused), advertised with

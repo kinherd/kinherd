@@ -18,10 +18,10 @@ const toc: [string, string][] = [
 
 const hub: [string, string][] = [
   ['Keys', 'Each app gets its own key: which models it may use, how many requests per minute and per day. You can revoke it at any time. The hub stores only a keyed hash of it.'],
-  ['Choosing a device', 'Among the devices that have the model and are online, the hub prefers one that has it loaded, then the one that has answered fastest so far. It uses its own measurements of your devices. Your own devices come before devices that others share with you.'],
+  ['Choosing a device', 'Among the devices that have the model and are online, the hub prefers one that has it loaded, then the one that has answered fastest so far. When that one is busy, a free one goes first if it is not much slower. It uses its own measurements of your devices. Your own devices come before devices that others share with you.'],
   ['Log and usage', 'One line per request: time, key, address, model, device, status, duration and size. Never the content or the key. Usage per key and day, and Prometheus metrics on a separate port.'],
   ['Dashboard', 'Devices, models, recipes, packages, registry, keys, accounts, usage and the request log.'],
-  ['Sealed requests', 'A program can encrypt a request for the device that runs it. The hub then sees who asked, when, for which model and how much, but not what.'],
+  ['Sealed requests', 'A program can encrypt a request for the device that runs it. The hub then sees who asked, when, for which model and how much, but not what. From version 0.3.8 the command kinherd proxy does it for OpenAI apps.'],
 ];
 
 const nodes: [string, string, string][] = [
@@ -33,7 +33,7 @@ const nodes: [string, string, string][] = [
 
 const curl = `# an image in, labels out; the hub picks the device
 curl -H "Authorization: Bearer $KEY" --data-binary @photo.jpg \\
-  http://<your-hub>:8080/v1/models/efficientnet-lite4-int8/run
+  https://<your-hub>/v1/models/efficientnet-lite4-int8/run
 
 {"model":{"id":"efficientnet-lite4-int8","version":"1.0.0"},
  "output":{"labels":[{"label":"…","score":…}, …]},
@@ -99,6 +99,10 @@ curl -H "Authorization: Bearer $KEY" --data-binary @photo.jpg \\
 
   <Section id="api" title="API" lead="Use the OpenAI or Anthropic client you already have, or the native API to send an image and get the timings back." class="border-t border-line">
     <CodeBlock code={curl} lang="bash" title="native API" class="max-w-3xl" />
+    <p class="mt-3 max-w-2xl text-sm text-muted">
+      On the hub’s own computer the address is <code>http://localhost:8080</code>. Other devices need{" "}
+      <a href="/docs/getting-started/hub/#reach-it-from-other-devices" class="link">https, or a setting on a home network</a>.
+    </p>
     <p class="mt-5 flex flex-wrap gap-x-5 gap-y-1">
       <a href="/docs/api/openai/" class="link">OpenAI-compatible API</a>
       <a href="/docs/api/anthropic/" class="link">Anthropic-compatible API</a>

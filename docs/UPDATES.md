@@ -19,7 +19,7 @@ All three are public (no key), read-only, rate limited per client IP (`releases.
 | --- | --- | --- |
 | `GET /install.sh[?channel=]` | the channel's latest `install.sh`, with this hub filled in as the default hub and download location (from the LAN listener also the LAN certificate pin), plus the hub's publisher keyIds and public keys (for `SHA256SUMS.sig`) | `no-cache` |
 | `GET /downloads/<release>/<file>` | a file of a stored release: only files its signed manifest lists, plus `release.json` itself | `public, max-age=31536000, immutable`, `ETag` = sha256 |
-| `GET /downloads/latest/<file>[?channel=stable]` | `302` to `/downloads/<release>/<file>` of the channel's latest release, when it lists that file (stable links for the website: APKs, `SHA256SUMS`, `SHA256SUMS.sig`); `latest` cannot be uploaded as a release name | `public, max-age=60` |
+| `GET /downloads/latest/<file>[?channel=stable]` | `302` to `/downloads/<release>/<file>` of the channel's latest release, when it lists that file (stable links for the website: APKs, `SHA256SUMS`, `SHA256SUMS.sig`); `latest` cannot be uploaded as a release name | `no-store` |
 | `GET /updates/manifest.json[?channel=stable]` | the signed update manifest of the channel's latest release, byte for byte as signed | `public, max-age=300`, `ETag` |
 
 Downloads support `Range` and `If-None-Match`; APKs are `application/vnd.android.package-archive`. There are no
@@ -192,14 +192,16 @@ hub's `/data` volume, a cache or mirror, the GitHub release (CI cannot sign, so 
 install.sh accept binaries of its own), and the LAN download after `-k`. What it does **not** protect is
 `install.sh` itself. The keys it trusts arrive in the same response as the code that checks them, so a party that
 can change the script can change the keys; that is no weaker than running any script, and the same as the
-templated keyIds. In particular a compromised CI workflow **can** replace the `install.sh` asset of a GitHub release
-(CI uploads the assets), and `curl …/releases/…/install.sh | sh` would run it. So:
+templated keyIds. So:
 
-- the documented GitHub one-liner fetches the script from the **repository at the release tag**, not from the release
-  assets:
-  `TAG=node-vX.Y.Z; curl -fsSL https://raw.githubusercontent.com/kinherd/kinherd/$TAG/node-linux/install/install.sh | sh -s -- --version $TAG`
-  (a workflow can still push refs; in a fork that publishes its own releases, protect `node-v*` tags with a repository
-  ruleset);
+- the documented GitHub line takes `install.sh` from the latest release (`RELEASE_KEY` is the project's
+  [release key](RELEASE-KEYS.md) as `keyId=publicKey`; the line with it filled in is on
+  [kinherd.dev](https://kinherd.dev/docs/getting-started/nodes/#from-github)):
+  `curl -fsSL https://github.com/kinherd/kinherd/releases/latest/download/install.sh | sh -s -- --publisher YOUR_KEY_ID --publisher-key RELEASE_KEY`.
+  That file is in the signed `SHA256SUMS`, so a copy somebody replaced after the
+  signing is noticed by whoever checks it. Piped to `sh` it runs **unchecked**, on the word of GitHub and of the CI that
+  uploaded it. To be sure of the script too, check it first (next section). In a fork that publishes its own releases,
+  protect `node-v*` tags with a repository ruleset;
 - the hub serves `/install.sh` only after checking it against the signed manifest (sha256 and size, with the
   manifest's signature checked again from disk), so a script changed on `/data` is never served;
 - and anyone can check a copy before running it (next section).
@@ -320,8 +322,8 @@ release of the project on your hub, start at step 2.
    reopening the app, checks now. Do not restart the hub while nodes take the release: a trial that cannot reach it
    fails, and a node on 0.3.7 or older does not try that version again (*Linux node self-update*, step 5). The
    dashboard's Nodes page shows the version each node runs.
-4. The project's website lists the release in its changelog only after step 2 succeeded
-   ([website/README.md](../website/README.md#changelog)).
+4. The project's website gets its changelog entry after the tag, and is deployed with it once the signed release is on
+   GitHub ([website/README.md](../website/README.md#changelog)).
 
 By hand: `kinherd release manifest -release node-vX -version-code N DIR`, `kinherd release sign-sums -key K.key DIR`,
 `kinherd sign -key K.key DIR/release.json`, `kinherd release verify-sums -pub K.pub DIR`,
@@ -354,16 +356,17 @@ when:
    version (catches a wrong architecture or a binary that does not start).
 3. **Trial**: the node stops serving and runs `<new> run --update-trial 3m` with its own credentials (and the new
    library); the trial must connect to the hub, and load a model and the runtime when the running node had them.
-   When the running node had its sealing keys open it sets `AIGW_UPDATE_TRIAL_KEYS=1` for the trial, which then
-   fails at once (marked bad, not retried) if it cannot open them. An environment variable, not a flag, so an older
-   version that does not know it runs its trial as before instead of stopping on an unknown flag. Keys that cannot
-   be opened because of the machine (lock held by another process, full or read-only disk, no permission) prove
-   nothing: the trial then passes on its other checks. Opening the keys rewrites `sealing.json` with a fresh job key,
-   also in a trial that fails (the device key is kept; any restart does the same).
+   From version 0.3.8, when the running node had its sealing keys open, it sets `AIGW_UPDATE_TRIAL_KEYS=1` for the
+   trial, which then fails at once (marked bad, not retried) if it cannot open them. An environment variable, not a
+   flag, so an older version that does not know it runs its trial as before instead of stopping on an unknown flag. Keys
+   that cannot be opened because of the machine (lock held by another process, full or read-only disk, no permission)
+   prove nothing: the trial then passes on its other checks. Opening the keys rewrites `sealing.json` with a fresh job
+   key, also in a trial that fails (the device key is kept; any restart does the same).
 4. **Swap**: the current binary (and library) become `<path>.prev`, the new ones are renamed into place (atomic,
    same directory), and the node re-execs itself (same PID under systemd).
 5. **Rollback**: a failed download check, version check or trial leaves everything as it was and marks the version
-   bad in `~/.local/state/aigw-node/update.json`; it is never retried (a newer release is). One exception: a trial
+   bad in `~/.local/state/aigw-node/update.json`; it is never retried (a newer release is). One exception, when the
+   running node has version 0.3.8 or newer: a trial
    that never got past the network to the hub (DNS, refused, unreachable, a TCP connect that never completed, a
    proxy's 502/503/504 or a CDN's origin-down 520-524/530: a hub or network outage, exit code 4; on a LAN endpoint
    only a pinned TLS answer counts as reaching the hub) is tried again after 1 h and then 4 h; the third such failure
@@ -377,12 +380,18 @@ when:
 `kinherd-node status` shows `Updates: channel stable, automatic on, last check …` and the last result. A binary in a
 directory the user cannot write (installed by a package manager) does not update itself.
 
+**Going back by hand** (from version 0.3.8): `kinherd-node update --rollback` goes back to the version before the last
+update and restarts the service. The newer one is not installed again until `kinherd-node update --unblock`, which also
+allows again what failed here before, and then updates. It works once after each update: only the version before the last
+one is kept.
+
 The trial loads a TensorFlow Lite package when the running node had one. It does not start chat models: whether
 llama-server still runs under the new version shows only after the swap.
 
 Known limit: the crash-loop guard runs in the new binary, so a release that passes the trial but crashes before its
 own start-up bookkeeping would keep crashing; the trial makes that unlikely (it runs the same binary, credentials
-and models), and `cp ~/.local/bin/kinherd-node.prev ~/.local/bin/kinherd-node` restores the previous version by hand.
+and models). If the new version cannot even run `update --rollback`,
+`cp ~/.local/bin/kinherd-node.prev ~/.local/bin/kinherd-node` restores the previous one.
 
 ## Android
 

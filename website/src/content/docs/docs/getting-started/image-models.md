@@ -103,8 +103,8 @@ Recipes for phones and TVs, with all fields: [Recipes](/docs/reference/recipes/)
 - **A Linux computer** needs the TensorFlow Lite library besides the node program. The installer of your own hub
   brings both: see [From your own hub](/docs/getting-started/nodes/#from-your-own-hub).
 - **A computer that is already paired:** `kinherd-node pair <hub address> --again --publisher <your key id>`, with the hub
-  address you used before. Then restart the node, because a running node keeps its old login and keys:
-  `kinherd-node install --restart`, or stop `kinherd-node run` with Ctrl-C and start it again. The hub lists the computer under a
+  address you used before. From version 0.3.8 a running node starts itself again with the new keys. An older one needs
+  `kinherd-node install --restart`, or Ctrl-C and a new `kinherd-node run`. The hub lists the computer under a
   new name, such as `MacBook-Pro-2`; the old entry stays offline.
 - **A Mac** runs chat models only: there is no ready TensorFlow Lite library for it.
 

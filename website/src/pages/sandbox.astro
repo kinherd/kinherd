@@ -33,8 +33,9 @@ const samples = [
         <h2 id="demo-how" class="!mt-0">What is simulated</h2>
         <p>
           The Pixel, TV and Mac nodes are simulated in this page. Their latencies are the measured numbers from the registry
-          (for example EfficientNet-Lite4 at 22 ms on the TV’s NPU). The routing rule is the hub’s: loaded first, then the
-          lowest measured latency, then the least busy; a model that fails on a device is never routed there.
+          (for example EfficientNet-Lite4 at 22 ms on the TV’s NPU). The routing rule is the hub’s, simplified: loaded first,
+          then the lowest measured latency, then the least busy; a model that fails on a device is never routed there. A real
+          hub also gives a request to a free device while the fastest one is busy.
         </p>
         <h2>What is real</h2>
         <p>

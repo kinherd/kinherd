@@ -69,7 +69,10 @@ approval works exactly as below. Discovery stays on the local segment: across VL
    after the node's `name` (sanitised to `[A-Za-z0-9._-]`), with `-2`, `-3` … when taken. The token is shown
    once. Unknown, used, expired or cancelled codes all answer the same 403. Attempts are limited per client IP
    (`pairing.attemptsPer10Min`, 10), shared with the device flow's start.
-5. The node stores the token and connects to `wsUrl`. With `pending: true` it waits for approval (below).
+5. The node stores the token and connects to `wsUrl`. With `pending: true` it waits for approval (below). On a computer
+   `kinherd-node pair` writes the token and starts nothing. From version 0.3.8 a node that already runs notices it (also
+   after `pair --again`), finishes its jobs and starts itself again with the new pairing, within half a minute when it
+   has none. An older one needs a restart by hand.
 
 ### Publisher keys the hub offers but the payload does not list (Android, with a screen)
 
@@ -235,6 +238,10 @@ exactly as *Remove* on the dashboard or on the account's Devices page does: its 
 the device no longer counts against the device limit. The answer is `200 {"ok":true,"name":"<node>"}`; a key can
 only remove itself (any other kind of key gets 403), and a revoked key gets 401. A node that cannot reach the hub
 resets locally anyway; the hub then keeps the old device until someone removes it.
+
+On a computer, `kinherd-node reset` forgets the token and the hub's pin and keeps the models. It does not tell the hub:
+remove the device on the dashboard. From version 0.3.8 a running node then finishes its jobs and ends, and the service
+does not start it again; after the next `kinherd-node pair`, start it with `kinherd-node install --restart`.
 
 ## Threat model
 

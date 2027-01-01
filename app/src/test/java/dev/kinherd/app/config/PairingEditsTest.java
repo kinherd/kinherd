@@ -85,6 +85,35 @@ public class PairingEditsTest {
         assertTrue(forgot.getBoolean("autoApplyRecipes"));
     }
 
+    // ---- a gateway.conf nobody can read ----
+
+    /** Pairing asks this before it redeems the code; only a reset moves the file out of the way. */
+    @Test public void aBrokenFileStopsPairingAndOnlyAResetMovesItAside() throws Exception {
+        File f = tmp.newFile("gateway.conf"), bad = new File(tmp.getRoot(), "gateway.conf.bad");
+        for (String broken : new String[]{"{\"requireSignature\": true,, }", "{\"requireSignature\": true, \"memoryBudgetMB\": \"lots\"}"}) {
+            java.nio.file.Files.write(f.toPath(), broken.getBytes("UTF-8"));
+            try { ConfigEdits.checkPairable(ConfFile.read(f), "TV"); org.junit.Assert.fail("accepted " + broken); } catch (ConfigException expected) { }
+            assertEquals(broken, ConfFile.read(f));
+            assertTrue(ConfigEdits.resetPairing(f, false, "TV") != null);
+            assertFalse(f.exists());
+            assertEquals(broken, ConfFile.read(bad)); // nothing the owner wrote is lost
+            ConfigEdits.checkPairable(ConfFile.read(f), "TV");
+        }
+    }
+
+    @Test public void aResetKeepsAFileThatCanBePairedAgain() throws Exception {
+        File f = tmp.newFile("gateway.conf");
+        for (String good : new String[]{"", "{}", new JSONObject(NODE).put("requireSignature", true).toString()}) {
+            java.nio.file.Files.write(f.toPath(), good.getBytes("UTF-8"));
+            ConfigEdits.checkPairable(good, "TV");
+            assertEquals(null, ConfigEdits.resetPairing(f, false, "TV"));
+            assertTrue(f.exists());
+            assertFalse(new JSONObject(ConfFile.read(f)).has("hub"));
+        }
+        assertTrue(new JSONObject(ConfFile.read(f)).getBoolean("requireSignature"));
+        assertFalse(new File(tmp.getRoot(), "gateway.conf.bad").exists());
+    }
+
     // ---- Trust (A3-01) ----
 
     @Test public void trustIsCheckedInTheWrittenConfig() throws Exception {

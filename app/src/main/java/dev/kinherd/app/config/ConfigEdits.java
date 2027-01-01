@@ -8,6 +8,9 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -120,6 +123,32 @@ public final class ConfigEdits {
             o.remove("_trust");
         }
         try { return o.toString(2); } catch (JSONException e) { throw new IllegalStateException(e); }
+    }
+
+    /** Throws with the reason when a pairing could not be written into {@code conf}: asked before the code is spent. */
+    public static void checkPairable(String conf, String defaultName) throws ConfigException {
+        paired(conf, "wss://hub.example", null, "hub", null, false, "x".repeat(32), defaultName);
+    }
+
+    /**
+     * {@link #resetPairing} on the file. One that no pairing could be written into (not JSON, a setting that does not
+     * parse) is moved to {@code <name>.bad} instead, so the next pairing starts clean; the reason is returned then,
+     * else null. Only a reset does this: the file may hold rules such as {@code requireSignature}.
+     */
+    public static String resetPairing(File f, boolean forgetPublishers, String defaultName) throws Exception {
+        String[] bad = new String[1];
+        ConfFile.edit(f, cur -> {
+            try {
+                String next = resetPairing(cur, forgetPublishers);
+                checkPairable(next, defaultName);
+                return next;
+            } catch (ConfigException e) {
+                bad[0] = e.getMessage();
+                Files.move(f.toPath(), new File(f.getPath() + ".bad").toPath(), StandardCopyOption.REPLACE_EXISTING);
+                return null;
+            }
+        });
+        return bad[0];
     }
 
     private static boolean addPublishers(JSONObject o, JSONArray add) throws ConfigException {

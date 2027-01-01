@@ -130,7 +130,7 @@ By hand:
 
 | Command | What it does | Again |
 |---|---|---|
-| `kinherd-node pair [HUB]` | device flow: prints the approval URL and code, waits for the approval, stores the token and the hub pin (details below). `HUB` is a URL or a bare host name (`ai.example.org` means `https://`); without it the node looks for a hub on this network (mDNS) | says *Already paired* and changes nothing; `--again` pairs anew with the same hub ([Pair](#pair)), `kinherd-node reset` forgets the pairing |
+| `kinherd-node pair [HUB]` | device flow: prints the approval URL and code, waits for the approval, stores the token and the hub pin (details below). `HUB` is a URL or a bare host name (`ai.example.org` means `https://`); without it the node looks for a hub on this network (mDNS) | says *Already paired* and changes nothing; `--again` pairs anew with the same hub ([Pair](#pair)), `kinherd-node reset` (or `unpair`, the same command) forgets the pairing and has the hub remove this machine's key |
 | `kinherd-node install` | writes the service and starts it: the systemd user unit on Linux (below), a launchd agent `~/Library/LaunchAgents/dev.kinherd.node.plist` on macOS (background process type, low I/O priority, nice 19, log in `~/Library/Logs/kinherd-node.log`). `--no-start` only writes and enables it; `--restart` restarts after you edited `config.json`. `install-service` is the old name | rewrites the file only when it changed, and restarts only then |
 | `kinherd-node up` | finds `llama-server` and GGUF models, adds them to `config.json` `llm`, installs or restarts the service, then waits until the hub has welcomed the node (connected, not pending approval) and its chat models are loaded, and prints the models it serves | adds nothing that is already configured, so the file stays as it is |
 
@@ -186,11 +186,17 @@ approve. Approving a device request also approves the node; it connects without 
   accepted, from the first request on.
 - `--again` makes a new pairing with the same hub, for example to trust a publisher key you left out
   (`kinherd-node pair ai.example.org --again --publisher <keyId>`). It trusts only the keys named or confirmed this
-  time, the hub lists the machine as a new node that has to be approved, and the old entry stays on the hub until
-  you revoke it. Without `--again`, `pair` on a paired machine changes nothing; when the command names a
-  `--publisher` key that is not trusted there, it says so and exits with 1 (from version 0.3.8; before, it ignored
-  the key and exited with 0). From that version a running node follows within a few seconds too: after a new pairing it
-  starts itself again with it, after `kinherd-node reset` it ends.
+  time, and the hub lists the machine as a new node that has to be approved. Once the new pairing is saved, the hub
+  removes the old key and with it the old entry. Without `--again`, `pair` on a paired machine changes nothing; when the
+  command names a `--publisher` key that is not trusted there, it says so and exits with 1 (from version 0.3.8; before, it
+  ignored the key and exited with 0).
+- `kinherd-node reset` (or `unpair`) forgets the token and the hub pin, keeps the models and has the hub remove the old
+  key. When the hub cannot be reached or does not confirm it, `reset` and `pair --again` go on and say which node to
+  remove on the hub yourself. `uninstall` does not tell the hub: run `reset` before it
+  ([docs/PAIRING.md](../docs/PAIRING.md#4-unpairing)).
+- From version 0.3.8 a running node follows within a few seconds: it finishes its jobs, then starts itself again with a
+  new pairing, or ends after a `reset`. The command waits for that up to half a minute, because the hub closes the
+  connection of a key it removes.
 - **Hub pin:** once paired the node refuses to talk to another hub (pairing again elsewhere, or a changed `wsUrl`)
   and never drops or swaps a pinned certificate; `kinherd-node reset` forgets the pairing first.
 - The token, the pin and the trusted keys are stored in `~/.config/aigw-node/credentials.json`, mode 0600 in a 0700

@@ -23,6 +23,7 @@ import dev.kinherd.app.peer.PeerDirectory;
 import dev.kinherd.app.sched.ModelStatus;
 import dev.kinherd.app.ui.GatewayMonitor;
 import dev.kinherd.app.ui.PairingProgress;
+import dev.kinherd.app.ui.Problems;
 import dev.kinherd.app.ui.Prompt;
 import dev.kinherd.app.ui.ScreenCallback;
 
@@ -547,7 +548,7 @@ public final class GatewayActions {
                 CoreHolder.log(app).line("settings: " + key + " = " + value + " (in the app)");
                 CoreHolder.reload(app);
             } catch (Exception e) {
-                err = e.getMessage() == null ? e.toString() : e.getMessage();
+                err = Problems.reason(e);
             }
             done.accept(err);
             GatewayMonitor.get().refresh();
@@ -561,7 +562,7 @@ public final class GatewayActions {
         IO.execute(() -> {
             String err = null;
             try { NodePairing.setAutoApply(app, on); NodePairing.say(app, "automatic recipes " + (on ? "on" : "off") + " (in the app)"); }
-            catch (Exception e) { err = e.getMessage(); NodePairing.say(app, "could not turn automatic recipes " + (on ? "on" : "off") + ": " + err); }
+            catch (Exception e) { err = Problems.reason(e); NodePairing.say(app, "could not turn automatic recipes " + (on ? "on" : "off") + ": " + err); }
             done.accept(err);
             GatewayMonitor.get().refresh();
         });

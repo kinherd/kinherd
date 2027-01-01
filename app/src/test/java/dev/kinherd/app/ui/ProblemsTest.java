@@ -20,6 +20,11 @@ public class ProblemsTest {
         assertEquals(Problems.Link.OTHER, Problems.link("closed 1001: going away"));
     }
 
+    @Test public void aFailureWithoutAMessageIsStillAFailure() {
+        assertEquals("disk full", Problems.reason(new java.io.IOException("disk full")));
+        assertEquals("java.lang.IllegalStateException", Problems.reason(new IllegalStateException()));
+    }
+
     @Test public void pairingErrors() {
         assertEquals(Problems.Pairing.CODE_REJECTED,
                 Problems.pairing("Pairing failed: the code is unknown, used or expired: create a new one on the hub (HTTP 403)"));

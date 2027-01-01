@@ -419,9 +419,25 @@ func (s *Store) PruneAudit(days int) (int64, error) {
 	if days <= 0 {
 		return 0, nil
 	}
-	res, err := s.db.Exec(`DELETE FROM audit WHERE ts<?`, time.Now().AddDate(0, 0, -days).UnixMilli())
-	if err != nil {
-		return 0, err
+	return s.prune("audit", "ts", time.Now().AddDate(0, 0, -days).UnixMilli())
+}
+
+// pruneStep is how many rows one transaction of prune deletes.
+const pruneStep = 5000
+
+// prune deletes the rows of table whose column is below before, in steps that leave the write lock to others in
+// between: one DELETE of a day's audit log would hold it for seconds.
+func (s *Store) prune(table, column string, before any) (int64, error) {
+	q := fmt.Sprintf(`DELETE FROM %[1]s WHERE rowid IN (SELECT rowid FROM %[1]s WHERE %[2]s<? ORDER BY %[2]s LIMIT %[3]d)`, table, column, pruneStep)
+	for total := int64(0); ; time.Sleep(10 * time.Millisecond) {
+		res, err := s.db.Exec(q, before)
+		if err != nil {
+			return total, err
+		}
+		n, err := res.RowsAffected()
+		total += n
+		if err != nil || n < pruneStep {
+			return total, err
+		}
 	}
-	return res.RowsAffected()
 }

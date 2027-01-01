@@ -107,11 +107,7 @@ func (s *Store) PruneUsage(days int, now time.Time) (int64, error) {
 	if days <= 0 {
 		return 0, nil
 	}
-	res, err := s.db.Exec(`DELETE FROM usage_daily WHERE day<?`, Day(now.AddDate(0, 0, -days)))
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	return s.prune("usage_daily", "day", Day(now.AddDate(0, 0, -days)))
 }
 
 // PruneAccountEvents deletes account events older than days (0 = keep forever).
@@ -119,11 +115,7 @@ func (s *Store) PruneAccountEvents(days int, now time.Time) (int64, error) {
 	if days <= 0 {
 		return 0, nil
 	}
-	res, err := s.db.Exec(`DELETE FROM account_events WHERE ts<?`, now.AddDate(0, 0, -days).UnixMilli())
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	return s.prune("account_events", "ts", now.AddDate(0, 0, -days).UnixMilli())
 }
 
 // --- export ---

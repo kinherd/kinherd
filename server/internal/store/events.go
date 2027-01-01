@@ -206,11 +206,7 @@ func (s *Store) PruneEvents(days int, now time.Time) (int64, error) {
 	if days <= 0 {
 		return 0, fmt.Errorf("retention: %d days", days)
 	}
-	res, err := s.db.Exec(`DELETE FROM events WHERE created_at<?`, now.AddDate(0, 0, -days).UnixMilli())
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	return s.prune("events", "created_at", now.AddDate(0, 0, -days).UnixMilli())
 }
 
 // NextEventDue is when the earliest undelivered event is due (ok false when none is waiting).

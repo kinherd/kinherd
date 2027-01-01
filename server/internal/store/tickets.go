@@ -201,12 +201,8 @@ func (s *Store) ClaimUse(jti, node, model string, seq int, now time.Time) (Issue
 
 // PruneTickets deletes issued tickets older than before.
 func (s *Store) PruneTickets(before time.Time) (int64, error) {
-	if _, err := s.db.Exec(`DELETE FROM direct_uses WHERE at<?`, before.UnixMilli()); err != nil {
+	if _, err := s.prune("direct_uses", "at", before.UnixMilli()); err != nil {
 		return 0, err
 	}
-	res, err := s.db.Exec(`DELETE FROM direct_tickets WHERE issued_at<?`, before.Unix())
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	return s.prune("direct_tickets", "issued_at", before.Unix())
 }

@@ -104,7 +104,7 @@ const proof: Record<string, [string, RegExp]> = {
   'Chat with images': ['docs/LLM.md', /`mmproj`/],
   'Local-only keys': ['server/internal/server/local.go', /"X-AIGW-Path"/],
   'Direct connections': ['server/internal/config/config.go', /Direct{Enabled: true/],
-  'End-to-end sealing': ['sdk/python/aigw_sealing.py', /def run_sealed/],
+  'End-to-end sealing': ['sdk/python/src/kinherd/sealing.py', /def run_sealed/],
   Accounts: ['server/internal/config/config.go', /Accounts{Enabled: true/],
   Groups: ['server/internal/config/config.go', /Groups{Enabled: true}/],
   'Home Assistant and MQTT': ['mqtt-bridge/docker-compose.yml', /mqtt-bridge/],

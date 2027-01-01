@@ -568,6 +568,14 @@ func TestOperatorContract(t *testing.T) {
 	}
 	mu.Unlock()
 
+	// A full answer about the usage says so; less than that does not.
+	fillUsage(e, store.MaxOwnerUsageRows+1)
+	for query, want := range map[string]bool{"": true, "?by=owner": true, "?owner=" + strconv.FormatInt(now, 10): false} {
+		if got := c.call("GET", "/v1/admin/usage"+query, "")["truncated"] == true; got != want {
+			t.Errorf("usage%s: truncated %v, want %v", query, got, want)
+		}
+	}
+
 	// Everything the contract names was there.
 	left := map[string]bool{}
 	for name, op := range c.operations() {

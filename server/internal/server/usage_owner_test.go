@@ -74,6 +74,15 @@ func TestAdminUsageByOwner(t *testing.T) {
 	}
 }
 
+// fillUsage gives n owners one key each, with a request today.
+func fillUsage(e *env, n int) {
+	e.t.Helper()
+	if _, err := e.st.DB().Exec(`WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<?2)
+		INSERT OR REPLACE INTO usage_daily(day,key_name,owner_id,model,requests,errors,bytes_in,bytes_out,ms_total) SELECT ?1,'k'||i,i,'m',1,0,0,0,0 FROM c`, store.Day(time.Now()), n); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
 // An answer with the most rows it can have says so.
 func TestAdminUsageSaysWhenItIsCut(t *testing.T) {
 	e := newEnv(t, nil)
@@ -88,17 +97,11 @@ func TestAdminUsageSaysWhenItIsCut(t *testing.T) {
 		}
 		return len(a.Usage), a.Truncated
 	}
-	fill := func(n int) { // n owners with one key each
-		if _, err := e.st.DB().Exec(`WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<?2)
-			INSERT OR REPLACE INTO usage_daily(day,key_name,owner_id,model,requests,errors,bytes_in,bytes_out,ms_total) SELECT ?1,'k'||i,i,'m',1,0,0,0,0 FROM c`, store.Day(time.Now()), n); err != nil {
-			t.Fatal(err)
-		}
-	}
-	fill(store.MaxUsageRows - 1)
+	fillUsage(e, store.MaxUsageRows-1)
 	if n, c := cut(""); n != store.MaxUsageRows-1 || c {
 		t.Errorf("%d rows, truncated %v", n, c)
 	}
-	fill(store.MaxOwnerUsageRows + 1)
+	fillUsage(e, store.MaxOwnerUsageRows+1)
 	for query, want := range map[string]int{"": store.MaxUsageRows, "&by=owner": store.MaxOwnerUsageRows} {
 		if n, c := cut(query); n != want || !c {
 			t.Errorf("%q: %d rows, truncated %v, want %d and true", query, n, c, want)

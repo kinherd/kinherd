@@ -204,7 +204,10 @@
       "responses": {
         "200": {
           "description": "OK",
-          "content": {"application/json": {"schema": {"type": "object", "required": ["usage"], "properties": {"usage": {"type": "array", "items": {"$ref": "#/components/schemas/Usage"}}}}}}
+          "content": {"application/json": {"schema": {"type": "object", "required": ["usage"], "properties": {
+            "usage": {"type": "array", "items": {"$ref": "#/components/schemas/Usage"}},
+            "truncated": {"type": "boolean", "description": "true: the answer has the most rows it can have, 5,000 or with by=owner 10,000, so rows may be missing. Else absent"}
+          }}}}
         },
         "default": {"$ref": "#/components/responses/Error"}
       }

@@ -175,6 +175,9 @@ curl -H "Authorization: Bearer $KEY" "$HUB/v1/admin/usage?by=owner&days=31"
 `directBytesIn` and `directBytesOut` are what devices report and the hub did not see. Owner 1 is you: the requests of your
 admin and operator keys count there, so leave it out of every bill.
 
+An answer has at most 10,000 rows with `by=owner` and 5,000 without. With `"truncated": true` it has that many, and rows may
+be missing: ask for fewer `days` or for one `owner`, and do not bill from it.
+
 When somebody does not pay, lower the limits or disable the account. `quota.reached` tells you when a limit was hit, once
 per limit and day (month for bytes, hour for requests at once).
 

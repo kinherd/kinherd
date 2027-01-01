@@ -95,7 +95,7 @@ func (a *alerter) check(ctx context.Context, id int64) {
 	if err != nil || !cfg.Enabled {
 		return
 	}
-	ks, ts, err := a.s.st.KeyBudget(id, k.Name, time.Now())
+	ks, ts, err := a.s.st.KeyCaps(id, k.Name, time.Now())
 	if err != nil {
 		slog.Warn("budget alert check failed", "key", k.Name, "err", err)
 		return
@@ -103,7 +103,7 @@ func (a *alerter) check(ctx context.Context, id int64) {
 	th := append([]int{}, cfg.Thresholds...)
 	sort.Ints(th)
 	owner, _ := a.s.st.Owner(k.Owner)
-	for _, st := range []*store.BudgetState{&ks, ts} {
+	for _, st := range []*store.BudgetState{ks, ts} {
 		if st == nil || st.MaxBudget == nil || st.Percent == nil {
 			continue
 		}

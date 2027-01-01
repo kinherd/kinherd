@@ -21,9 +21,9 @@ feature is part of the free core.
 ## What the device's owner can see
 
 The device runs the member's requests, so a member trusts the device's owner. The hub does not show members'
-payloads to the device's owner in the dashboard, but a modified node could read them. Until end-to-end encryption
-(client → node app, roadmap item 7) is in place, only share with, and join groups of, people you trust with that
-data. With E2E the hub and Cloudflare will see only ciphertext; the device itself still decrypts to run the model.
+payloads to the device's owner in the dashboard, but a modified node could read them. A client that seals its requests
+([E2E.md](E2E.md)) hides the content from the hub and from everything in between. The device that runs the model still
+sees it, so share only with, and join groups of, people you trust.
 
 ## Data model
 

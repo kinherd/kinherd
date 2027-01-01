@@ -592,9 +592,9 @@ OpenAI tool calling works on node chat models end to end, streamed or not:
   anything other than the hub reaches llama-server with its `tool_calls` and `tool_call_id` unchecked.
 - **Estimated usage**: when a node, or a provider's stream, ends without a usage part or reports 0 tokens, the hub
   counts about 4 characters per token, and at least `openai.minChatTokens`. Of the request it counts the messages,
-  `tools`, `functions` and `response_format`, with 256 tokens for each image or other piece of inline data (a file,
-  sound); of the answer all text sent so far: content, reasoning, refusals and the arguments of tool and function
-  calls. A `usage` object with that estimate has `"estimated": true` (the field is missing otherwise), and the metric
+  `tools`, `functions` and `response_format`, with 256 tokens for each image, sound or video and the decoded size of
+  any other file; of the answer all text sent so far: content, reasoning, refusals and the arguments of tool and
+  function calls. When a provider reports usage more than once in a stream, the last report counts. A `usage` object with that estimate has `"estimated": true` (the field is missing otherwise), and the metric
   `aigateway_tokens_estimated_total` has the estimated part of `aigateway_tokens_total`.
 - **Everything else is unchanged**: keys, scopes, `local` keys, quotas, budgets, `openai.maxTokens`,
   `openai.chatTimeoutSec`, the audit log and `X-AIGW-Path*` apply as for any chat request. The tools themselves run

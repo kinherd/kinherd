@@ -221,7 +221,8 @@ final class NodePairing {
 
     /**
      * Local reset ("Reset pairing" or a pairing-reset file): forgets token, pin and hub link, keeps the owner's
-     * automatic-recipes choice; {@code forgetPublishers} also drops the trusted publisher keys. Does not reload.
+     * automatic-recipes choice; {@code forgetPublishers} also drops the trusted publisher keys. A broken gateway.conf
+     * is moved aside, and the person is told on the screen and in the log. Does not reload.
      */
     static void reset(Context ctx, String why) { reset(ctx, why, false); }
 
@@ -230,15 +231,16 @@ final class NodePairing {
         CoreHolder.vault(app).clear();
         PublisherOffers.store(app).clear(); // offered publisher keys belong to the old pairing
         GatewayActions.pairingReset(); // the next hub is asked for its publisher keys afresh
+        String moved = null;
         try {
             File f = confFile(app);
-            String bad = f.isFile() ? ConfigEdits.resetPairing(f, forgetPublishers, Build.MODEL) : null;
-            if (bad != null) CoreHolder.log(app).line("pairing reset: gateway.conf moved to gateway.conf.bad: " + bad);
+            if (f.isFile()) moved = ConfigEdits.resetPairing(f, forgetPublishers, Build.MODEL);
         } catch (Exception e) {
             CoreHolder.log(app).line("pairing reset: cannot rewrite gateway.conf: " + e.getMessage());
         }
         ProvisioningFiles.writeStatus(app.getExternalFilesDir(null), "{\"state\":\"unpaired\"}");
-        say(app, "pairing reset (" + why + (forgetPublishers ? "; trusted publisher keys forgotten" : "") + ")");
+        say(app, "pairing reset (" + why + (forgetPublishers ? "; trusted publisher keys forgotten" : "") + ")" + (moved == null ? "" : ". " + moved));
+        if (moved != null) GatewayActions.notice(moved);
         PairingProgress.publish(PairingProgress.IDLE);
     }
 

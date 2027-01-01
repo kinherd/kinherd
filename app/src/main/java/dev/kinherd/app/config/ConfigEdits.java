@@ -10,10 +10,10 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * Edits of gateway.conf the node makes itself: writing the hub link after pairing, and merging a recipe's
@@ -130,25 +130,33 @@ public final class ConfigEdits {
         paired(conf, "wss://hub.example", null, "hub", null, false, "x".repeat(32), defaultName);
     }
 
+    /** A {@code requireSignature} that is not false, also in a text that does not parse. */
+    private static final Pattern SIGNED_ONLY = Pattern.compile("\\brequireSignature[\"']?\\s*[:=]\\W*+(?!false\\b)", Pattern.CASE_INSENSITIVE);
+
     /**
      * {@link #resetPairing} on the file. One that no pairing could be written into (not JSON, a setting that does not
-     * parse) is moved to {@code <name>.bad} instead, so the next pairing starts clean; the reason is returned then,
-     * else null. Only a reset does this: the file may hold rules such as {@code requireSignature}.
+     * parse) is moved to {@code <name>.bad} instead, so the next pairing starts clean, but never with a weaker
+     * {@code requireSignature}; returns what happened then, for the person, else null. Only a reset does this.
      */
     public static String resetPairing(File f, boolean forgetPublishers, String defaultName) throws Exception {
-        String[] bad = new String[1];
+        String[] moved = new String[1];
         ConfFile.edit(f, cur -> {
             try {
                 String next = resetPairing(cur, forgetPublishers);
                 checkPairable(next, defaultName);
                 return next;
             } catch (ConfigException e) {
-                bad[0] = e.getMessage();
-                Files.move(f.toPath(), new File(f.getPath() + ".bad").toPath(), StandardCopyOption.REPLACE_EXISTING);
+                File bad = new File(f.getPath() + ".bad");
+                boolean signedOnly = SIGNED_ONLY.matcher(cur).find();
+                ConfFile.writeAtomically(bad, cur, true);
+                moved[0] = "The old " + f.getName() + " was broken (" + e.getMessage() + ") and is now " + bad.getName()
+                        + ". Its settings are not used any more" + (signedOnly ? ", except \"requireSignature\": true" : "");
+                if (signedOnly) return "{\"requireSignature\": true}";
+                Files.delete(f.toPath());
                 return null;
             }
         });
-        return bad[0];
+        return moved[0];
     }
 
     private static boolean addPublishers(JSONObject o, JSONArray add) throws ConfigException {

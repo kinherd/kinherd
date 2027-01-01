@@ -110,10 +110,28 @@ public class PairingEditsTest {
             java.nio.file.Files.write(f.toPath(), broken.getBytes("UTF-8"));
             try { ConfigEdits.checkPairable(ConfFile.read(f), "TV"); org.junit.Assert.fail("accepted " + broken); } catch (ConfigException expected) { }
             assertEquals(broken, ConfFile.read(f));
-            assertTrue(ConfigEdits.resetPairing(f, false, "TV") != null);
-            assertFalse(f.exists());
+            String said = ConfigEdits.resetPairing(f, false, "TV");
+            assertTrue(said, said.contains("is now gateway.conf.bad") && said.contains("except \"requireSignature\": true"));
             assertEquals(broken, ConfFile.read(bad)); // nothing the owner wrote is lost
-            ConfigEdits.checkPairable(ConfFile.read(f), "TV");
+            JSONObject next = new JSONObject(ConfigEdits.paired(ConfFile.read(f), WS, null, "hub", null, false, TOKEN, "TV").text);
+            assertTrue(next.getBoolean("requireSignature"));
+            assertFalse(next.has("memoryBudgetMB"));
+        }
+    }
+
+    @Test public void onlyARequireSignatureThatIsNotFalseOutlivesABrokenFile() throws Exception {
+        File f = new File(tmp.getRoot(), "gateway.conf");
+        for (String rule : new String[]{"\"requireSignature\":true", "'requireSignature' : TRUE", "requireSignature = true", "\"requireSignature\": \"true\"",
+                "\"requireSignature\": tru", "\"requireSignature\": false, \"requireSignature\": true"}) {
+            java.nio.file.Files.write(f.toPath(), ("{" + rule + ",, \"port\": }").getBytes("UTF-8"));
+            ConfigEdits.resetPairing(f, true, "TV");
+            assertTrue(rule, new JSONObject(ConfFile.read(f)).getBoolean("requireSignature"));
+        }
+        for (String rule : new String[]{"\"requireSignature\":  false", "\"requireSignature\": \"false\"", "\"_requireSignature\": true", "\"port\": true"}) {
+            java.nio.file.Files.write(f.toPath(), ("{" + rule + ",, \"port\": }").getBytes("UTF-8"));
+            String said = ConfigEdits.resetPairing(f, false, "TV");
+            assertFalse(said, said.contains("except"));
+            assertFalse(rule, f.exists());
         }
     }
 

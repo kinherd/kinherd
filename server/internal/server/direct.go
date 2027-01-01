@@ -537,7 +537,7 @@ func (s *Server) ingestDirectUsage(n *nodes.Node, u protocol.DirectUsage) {
 		owner := s.ownerOfKey(t.KeyID)
 		ip := "direct"
 		if a, okIP := parseAddr(it.IP); okIP {
-			ip = a.String()
+			ip = s.storedIP(a.String())
 		}
 		path := directPathOfIP(it.IP) // the node saw the client at this address
 		// A paid use counts only with the buyer's receipt over (jti, seq, body): a node cannot invent uses. Free

@@ -92,6 +92,6 @@ func (s *Server) auditModeration(a store.ModAction, ip string) {
 		target = fmt.Sprintf("result %d (%s)", a.ResultID, a.Node)
 	}
 	ep := trunc(fmt.Sprintf("registry %s %s owner %d", a.Action, target, a.Owner), 200)
-	s.st.Record(store.Entry{Time: time.Now().UTC(), Key: a.Actor, IP: ip, Method: "MODERATE", Endpoint: ep, Node: a.Node, Status: 200})
+	s.st.Record(store.Entry{Time: time.Now().UTC(), Key: a.Actor, IP: s.storedIP(ip), Method: "MODERATE", Endpoint: ep, Node: a.Node, Status: 200})
 	slog.Info("registry moderation", "action", a.Action, "result", a.ResultID, "node", a.Node, "owner", a.Owner, "actor", a.Actor)
 }

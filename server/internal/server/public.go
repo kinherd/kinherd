@@ -324,7 +324,7 @@ func (s *Server) waitlist(w http.ResponseWriter, r *http.Request, ip string) {
 		}
 	}
 	if _, err := s.st.AddWaitlist(store.WaitlistEntry{Email: email, Name: strings.TrimSpace(req.Name), Company: strings.TrimSpace(req.Company),
-		UseCase: strings.TrimSpace(req.UseCase), IP: ip}); err != nil {
+		UseCase: strings.TrimSpace(req.UseCase), IP: s.storedIP(ip)}); err != nil {
 		apierr.Write(w, apierr.Internal, "could not save the sign-up")
 		return
 	}

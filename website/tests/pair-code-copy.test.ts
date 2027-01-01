@@ -58,3 +58,10 @@ it('every step that pairs a computer again also restarts its node', () => {
   expect(again.length).toBeGreaterThan(0);
   for (const step of again) expect(step).toContain('kinherd-node install --restart');
 });
+
+// Once it is paired, the app offers pairing again only after a reset (SettingsFragment, WelcomeFragment).
+it.each(['getting-started/image-models.md', 'getting-started/move-between-hubs.md', 'troubleshooting.md'])('%s: a paired phone or TV is reset before it pairs again', (f) => {
+  const step = guide(f).split(/\n\n|\n(?=- |\d\. )/).filter((s) => /phone or TV|In the app/.test(s) && /pair[^.]*again|then \*Pair with/.test(s));
+  expect(step.length).toBeGreaterThan(0);
+  for (const s of step) expect(s).toContain('*Reset pairing*');
+});

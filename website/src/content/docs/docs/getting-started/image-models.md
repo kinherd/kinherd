@@ -98,7 +98,8 @@ Recipes for phones and TVs, with all fields: [Recipes](/docs/reference/recipes/)
 
 - **An Android phone or TV** gets the hub's publisher keys when you
   [pair it](/docs/getting-started/nodes/#android-phones-and-tvs). Paired with the QR code, it trusts them at once; otherwise it shows
-  each key and asks: compare the key id with yours and choose *Trust*. If it was paired before you made the key, pair it again.
+  each key and asks: compare the key id with yours and choose *Trust*. If it was paired before you made the key,
+  choose *Reset pairing* in the app's settings first; only then can it pair again.
 - **A Linux computer** needs the TensorFlow Lite library besides the node program. The installer of your own hub
   brings both: see [From your own hub](/docs/getting-started/nodes/#from-your-own-hub).
 - **A computer that is already paired:** `kinherd-node pair <hub address> --again --publisher <your key id>`, with the hub

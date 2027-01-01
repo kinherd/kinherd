@@ -34,11 +34,19 @@ type Client struct {
 }
 
 // Answer is a sealed run's outcome: the HTTP status, the hub's clear metadata (servedBy, via, path, price,
-// charged, usage, error.code) and the node's opened JSON body.
+// charged, usage, error.code) and the node's opened JSON body (nil: an error before the node opened the request).
 type Answer struct {
-	Status int
-	Meta   map[string]any
-	Body   []byte
+	Status     int
+	RetryAfter string // the hub's Retry-After header
+	Meta       map[string]any
+	Body       []byte
+}
+
+// Code is the answer's readable error code, "" without one.
+func (a *Answer) Code() string {
+	e, _ := a.Meta["error"].(map[string]any)
+	code, _ := e["code"].(string)
+	return code
 }
 
 // PlainErrorCodes are the error codes an answer to a sealed request may carry without a sealed body: the envelope
@@ -55,6 +63,20 @@ var PlainErrorCodes = map[string]bool{
 
 // ErrNoTrustedKey: no node serving the model has a job key this client trusts.
 var ErrNoTrustedKey = errors.New("no node with a trusted job key serves this model")
+
+// ErrOutcomeUnknown: the request was sent and no answer of the hub came back. It may have run: do not repeat it blindly.
+var ErrOutcomeUnknown = errors.New("outcome_unknown")
+
+// KeysError is a hub's refusal to name the job keys of a model: nothing was sealed or sent.
+type KeysError struct {
+	Status     int
+	RetryAfter string
+	Body       []byte
+}
+
+func (e *KeysError) Error() string {
+	return fmt.Sprintf("GET /v1/sealing/keys: %d %s", e.Status, bytes.TrimSpace(e.Body))
+}
 
 // KeyEntry is one element of GET /v1/sealing/keys.
 type KeyEntry struct {
@@ -83,10 +105,10 @@ func (c *Client) http() *http.Client {
 	return &h
 }
 
-func (c *Client) do(ctx context.Context, method, path, ct string, body []byte) (int, []byte, error) {
+func (c *Client) do(ctx context.Context, method, path, ct string, body []byte) (*http.Response, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.Hub, "/")+path, bytes.NewReader(body))
 	if err != nil {
-		return 0, nil, err
+		return nil, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Key)
 	if ct != "" {
@@ -94,21 +116,21 @@ func (c *Client) do(ctx context.Context, method, path, ct string, body []byte) (
 	}
 	res, err := c.http().Do(req)
 	if err != nil {
-		return 0, nil, err
+		return nil, nil, err
 	}
 	defer res.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(res.Body, MaxEnvelope*2))
-	return res.StatusCode, b, err
+	return res, b, err
 }
 
 // Keys fetches the job keys of the nodes this key may use for model.
 func (c *Client) Keys(ctx context.Context, model string) ([]KeyEntry, error) {
-	st, b, err := c.do(ctx, http.MethodGet, "/v1/sealing/keys?model="+url.QueryEscape(model), "", nil)
+	res, b, err := c.do(ctx, http.MethodGet, "/v1/sealing/keys?model="+url.QueryEscape(model), "", nil)
 	if err != nil {
 		return nil, err
 	}
-	if st != 200 {
-		return nil, fmt.Errorf("GET /v1/sealing/keys: %d %s", st, bytes.TrimSpace(b))
+	if res.StatusCode != 200 {
+		return nil, &KeysError{res.StatusCode, res.Header.Get("Retry-After"), b}
 	}
 	var out struct {
 		Keys []KeyEntry `json:"keys"`
@@ -133,10 +155,10 @@ func (c *Client) pinFor(k *KeyEntry) string {
 	return ""
 }
 
-// trusted picks the key to seal to. A pin always wins: when any offered node is pinned, only pinned nodes whose
+// trusted picks the key to seal to, leaving out the kids in refused. A pin always wins: when any offered node is pinned, only pinned nodes whose
 // device key matches are eligible, and trust on first use is not used at all. Only when no offered node is pinned
 // may TrustOnFirstUse pick the first valid key, which is then pinned.
-func (c *Client) trusted(keys []KeyEntry) (*KeyEntry, error) {
+func (c *Client) trusted(keys []KeyEntry, refused map[string]bool) (*KeyEntry, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var last error
@@ -148,6 +170,9 @@ func (c *Client) trusted(keys []KeyEntry) (*KeyEntry, error) {
 			continue
 		}
 		pinned = true
+		if refused[k.JobKey.KID] {
+			continue
+		}
 		if _, err := k.JobKey.Trust(c.now(), pin, false); err != nil {
 			last = err
 			continue
@@ -155,7 +180,7 @@ func (c *Client) trusted(keys []KeyEntry) (*KeyEntry, error) {
 		return k, nil
 	}
 	if pinned {
-		return nil, fmt.Errorf("%w (%v)", ErrNoTrustedKey, last)
+		return nil, fmt.Errorf("%w (%w)", ErrNoTrustedKey, last)
 	}
 	for i := range keys {
 		k := &keys[i]
@@ -171,7 +196,7 @@ func (c *Client) trusted(keys []KeyEntry) (*KeyEntry, error) {
 		return k, nil
 	}
 	if last != nil {
-		return nil, fmt.Errorf("%w (%v)", ErrNoTrustedKey, last)
+		return nil, fmt.Errorf("%w (%w)", ErrNoTrustedKey, last)
 	}
 	return nil, ErrNoTrustedKey
 }
@@ -188,15 +213,54 @@ func (c *Client) Pinned() map[string]string {
 }
 
 // Run seals body (of media type contentType) to a trusted node serving model and returns the opened answer.
+//
+// Two refusals come before anything ran and lead on to the next trusted key: job_key_unknown (after the keys were fetched
+// again, once) and unsupported_media_type without a sealed body (a node that cannot open sealed chat). Every other answer
+// and error is returned as it is: the request may have run.
 func (c *Client) Run(ctx context.Context, model, contentType string, body []byte) (*Answer, error) {
 	keys, err := c.Keys(ctx, model)
 	if err != nil {
 		return nil, err
 	}
-	k, err := c.trusted(keys)
-	if err != nil {
-		return nil, err
+	return c.RunKeys(ctx, keys, model, contentType, body)
+}
+
+// RunKeys is Run with the keys that Keys returned for model, for several runs in a row.
+func (c *Client) RunKeys(ctx context.Context, keys []KeyEntry, model, contentType string, body []byte) (*Answer, error) {
+	refused := map[string]bool{}
+	var last *Answer
+	for again := true; ; {
+		k, err := c.trusted(keys, refused)
+		if err != nil {
+			if last != nil { // no other key is left: the last refusal says why
+				return last, nil
+			}
+			return nil, err
+		}
+		if last, err = c.send(ctx, k, model, contentType, body); err != nil {
+			return nil, err
+		}
+		if last.Body != nil {
+			return last, nil
+		}
+		switch last.Code() {
+		case "job_key_unknown":
+			if again {
+				again = false
+				if keys, err = c.Keys(ctx, model); err != nil {
+					return nil, err
+				}
+			}
+		case "unsupported_media_type":
+		default:
+			return last, nil
+		}
+		refused[k.JobKey.KID] = true
 	}
+}
+
+// send seals body to k, posts it and opens the answer.
+func (c *Client) send(ctx context.Context, k *KeyEntry, model, contentType string, body []byte) (*Answer, error) {
 	pub, err := k.JobKey.PublicKey()
 	if err != nil {
 		return nil, err
@@ -205,13 +269,14 @@ func (c *Client) Run(ctx context.Context, model, contentType string, body []byte
 	if err != nil {
 		return nil, err
 	}
-	st, b, err := c.do(ctx, http.MethodPost, "/v1/models/"+url.PathEscape(model)+"/run", ContentType, env)
+	res, b, err := c.do(ctx, http.MethodPost, "/v1/models/"+url.PathEscape(model)+"/run", ContentType, env)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrOutcomeUnknown, err)
 	}
-	a := &Answer{Status: st, Meta: map[string]any{}}
+	st := res.StatusCode
+	a := &Answer{Status: st, RetryAfter: res.Header.Get("Retry-After"), Meta: map[string]any{}}
 	if err := json.Unmarshal(b, &a.Meta); err != nil {
-		return nil, fmt.Errorf("hub answered %d without JSON", st)
+		return nil, fmt.Errorf("%w: the hub's address answered %d without JSON", ErrOutcomeUnknown, st)
 	}
 	s, _ := a.Meta["sealed"].(string)
 	delete(a.Meta, "sealed")
@@ -221,9 +286,7 @@ func (c *Client) Run(ctx context.Context, model, contentType string, body []byte
 		if st >= 200 && st < 300 {
 			return nil, fmt.Errorf("%w: a %d answer without a sealed body", ErrInvalid, st)
 		}
-		e, _ := a.Meta["error"].(map[string]any)
-		code, _ := e["code"].(string)
-		if !PlainErrorCodes[code] {
+		if code := a.Code(); !PlainErrorCodes[code] {
 			return nil, fmt.Errorf("%w: plain error %d %q, which only a sealed answer may carry", ErrInvalid, st, code)
 		}
 		return a, nil

@@ -233,6 +233,47 @@ func TestStopLetsTheJobFinish(t *testing.T) {
 	}
 }
 
+// While its last job runs, a stopping node says that it does not serve, also after the next look at the machine, and
+// starts no recipe.
+func TestStoppingNodeDoesNotServe(t *testing.T) {
+	h := newLinkHub(t, false)
+	n := servingNode(t, h)
+	on := true
+	n.Settings.AutoApplyRecipes = &on
+	started, release := blockedRun(t)
+	stop, ended := serve(t, n)
+	c := <-h.conns
+	h.send(c, job("j1"))
+	<-started
+	stop()
+	m := h.next("empty model list", noModels)
+	if p, _ := m["protections"].(map[string]any); p["serving"] != false || p["reason"] != "stopping once the running jobs are done" {
+		t.Errorf("protections %v", p)
+	}
+	wait(t, "the stop in status.json", func() bool {
+		var st Status
+		b, _ := os.ReadFile(filepath.Join(n.Paths.State, "status.json"))
+		return json.Unmarshal(b, &st) == nil && !st.Policy.Serving && strings.HasPrefix(st.Policy.Reason, "stopping")
+	})
+	n.SetDecision(guest.Decision{Serving: true, Reason: "serving"})
+	if p := n.Status().Policy; p.Serving || !strings.HasPrefix(p.Reason, "stopping") {
+		t.Errorf("policy %+v", p)
+	}
+	h.send(c, recipesFrame(t, goodRecipe))
+	wait(t, "the recipe", func() bool { return n.Status().Recipe != "" })
+	time.Sleep(100 * time.Millisecond)
+	if st := n.readRecipeState(); st.Try != nil {
+		t.Errorf("a stopping node tried the recipe: %+v", st.Try)
+	}
+	close(release)
+	if m := h.next("result", func(m map[string]any) bool { return m["id"] == "j1" }); m["status"] != 200.0 {
+		t.Errorf("result %v", m)
+	}
+	if err := <-ended; err != nil {
+		t.Error(err)
+	}
+}
+
 // Hurry ends the wait; without a job there is none.
 func TestStopInAHurry(t *testing.T) {
 	h := newLinkHub(t, false)

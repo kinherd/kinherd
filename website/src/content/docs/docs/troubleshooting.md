@@ -119,7 +119,8 @@ the request again.
 ### Clients see 502 `peer_unavailable` or 504 `timeout`
 
 The node went away mid-request or did not answer within `requestSec` (60 s). Check the node's status screen and the
-hub's *Nodes* page. Only transport failures are retried on another node; a node's own error is passed through.
+hub's *Nodes* page. A lost connection, and a node's own 429 or 503, are retried on another node when one is free; other
+errors of a node are passed through ([Routing](/docs/concepts/routing/)).
 
 ### Behind Cloudflare, every client has the same IP
 

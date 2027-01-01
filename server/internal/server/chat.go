@@ -410,12 +410,10 @@ func (s *Server) runNodeChat(w http.ResponseWriter, r *http.Request, p *auth.Pri
 		timeout = 300 * time.Second
 	}
 	ri.timeout = timeout
-	rc := http.NewResponseController(w)
-	until := time.Now().Add(timeout + 10*time.Second)
-	_ = rc.SetWriteDeadline(until) // the listener's writeSec must not cut a long answer
+	until := answerAfter(w, timeout)
 	est := newChatEstimate(o, s.cfg.OpenAI.MinChatTokens)
 	ri.estimate = est.usage
-	out := &sse{w: w, rc: rc, ri: ri, until: until}
+	out := &sse{w: w, rc: http.NewResponseController(w), ri: ri, until: until}
 	ctx := r.Context()
 	stop := func() {}
 	if stream {
@@ -427,6 +425,7 @@ func (s *Server) runNodeChat(w http.ResponseWriter, r *http.Request, p *auth.Pri
 			}
 			if b := chatChunk(c.Data, model); b != nil {
 				est.delivered(b)
+				ri.begun = est.chars > 0
 				return f.chunk(out, b)
 			}
 			return nil

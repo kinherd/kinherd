@@ -102,6 +102,11 @@ func (s *Server) countUsage(p *auth.Principal, nodeOwner int64, ri *reqInfo, res
 	if out == nil || out.obj == nil {
 		return
 	}
+	if out.status != 200 && ri != nil && ri.begun { // the node's own error ended a stream that had begun
+		res.Usage = usageOf(res, out.obj)
+		s.countPartialUsage(p, nodeOwner, ri, res)
+		return
+	}
 	u := usageOf(res, out.obj)
 	if u == nil && ri != nil && ri.estimate != nil && out.status == 200 { // a chat node that reports no usage
 		u = ri.estimate(out.obj)
@@ -118,8 +123,9 @@ func (s *Server) countUsage(p *auth.Principal, nodeOwner int64, ri *reqInfo, res
 }
 
 // countPartialUsage counts a run that failed after the node started on it (cancelled by the caller, timed out,
-// lost mid-stream): the larger of what the node reported (it may send its count after a cancel) and the caller's
-// estimate, part by part. Runs without an estimate (vision models) count only what the node reported.
+// lost mid-stream, or ended by the node's own error after the text had begun): the larger of what the node reported (it
+// may send its count after a cancel) and the caller's estimate, part by part. Runs without an estimate (vision models)
+// count only what the node reported.
 func (s *Server) countPartialUsage(p *auth.Principal, nodeOwner int64, ri *reqInfo, res nodes.Routed) {
 	var u *protocol.Usage
 	if res.Usage.Valid() {

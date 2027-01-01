@@ -3,6 +3,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -41,8 +42,6 @@ func (s *Server) runSealed(w http.ResponseWriter, r *http.Request, p *auth.Princ
 	if mo, _, ok := s.nodes.Model(id); ok && mo.Task == protocol.TaskChat {
 		chat = true
 		ri.timeout = time.Duration(s.cfg.OpenAI.ChatTimeoutSec) * time.Second
-		// as on the plaintext chat path: the listener's writeSec must not cut an answer the route still waits for
-		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(ri.timeout + 10*time.Second))
 	}
 	body, ok := readBody(w, r, s.maxBody(), apierr.Write)
 	if !ok {
@@ -84,6 +83,7 @@ func (s *Server) runSealed(w http.ResponseWriter, r *http.Request, p *auth.Princ
 	if to.pseudo != "" { // per-buyer keys: the node opens it with this buyer's keys, bound to this buyer's alias
 		ctx = nodes.WithSealBuyer(ctx, to.pseudo, s.offerAlias(to))
 	}
+	answerAfter(w, cmp.Or(ri.timeout, s.requestTime()))
 	out, f := s.route(ctx, ri, id, sealing.ContentType, body)
 	answer(w, ri, out, f)
 }

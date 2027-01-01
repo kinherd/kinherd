@@ -813,6 +813,9 @@ func (n *Node) Serve(ctx context.Context) error {
 	env := probe.LiveEnv(n.Paths.Data)
 	sampler := guest.NewSampler(env)
 	sampler.Helpers = n.llmPIDs
+	if !n.Settings.Policy.RequireIdle { // nobody asks for the last input: start no program for it at every look
+		sampler.Loginctl, sampler.HIDIdle = nil, nil
+	}
 	g := guest.NewGuard(n.Settings.Policy, time.Now())
 	every := time.Duration(max(0.5, n.Settings.Policy.CheckSeconds) * float64(time.Second))
 	work, stopWork := context.WithCancel(context.WithoutCancel(ctx)) // goes on after ctx until the jobs are done

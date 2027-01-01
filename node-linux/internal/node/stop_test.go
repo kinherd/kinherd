@@ -463,6 +463,35 @@ func TestStatusFileWrites(t *testing.T) {
 	wait(t, "the job in status.json", func() bool { return read().Link.Served == 1 })
 }
 
+// A node that serves whether or not somebody uses the machine starts no program to find out.
+func TestNoIdleCheckWithoutRequireIdle(t *testing.T) {
+	bin := t.TempDir()
+	asked := filepath.Join(bin, "asked")
+	for _, name := range []string{"ioreg", "loginctl"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\necho x >>'"+asked+"'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	run := func(requireIdle bool) {
+		h := newLinkHub(t, false)
+		n := servingNode(t, h)
+		n.Settings.Policy.RequireIdle = requireIdle
+		stop, ended := serve(t, n)
+		<-h.conns // the first look at the machine comes before the link
+		if requireIdle {
+			wait(t, "a look for the last input", func() bool { _, err := os.Stat(asked); return err == nil })
+		}
+		stop()
+		<-ended
+	}
+	run(false)
+	if _, err := os.Stat(asked); err == nil {
+		t.Error("the node asked for the last input")
+	}
+	run(true)
+}
+
 // Each new time to reconnect is worth a write: `status` shows it.
 func TestSummaryFollowsTheRetryTime(t *testing.T) {
 	n := testNode(t)

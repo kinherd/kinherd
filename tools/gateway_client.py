@@ -120,8 +120,8 @@ def request(path, body=None, raw=False):
             raise GatewayError(e.code, err.get("code"), err.get("message"), e.headers.get("X-AIGW-Path-Missing")) from None
         except (ValueError, KeyError, TypeError, AttributeError):
             raise GatewayError(e.code, "http_error", f"{e.reason}: not the hub's JSON; does something in front of it answer?") from None
-    except urllib.error.URLError as e:
-        raise GatewayError(0, "unreachable", f"{base}: {e.reason}") from None
+    except (urllib.error.URLError, http.client.InvalidURL) as e:  # before the whole request was sent
+        raise GatewayError(0, "unreachable", f"{base}: {getattr(e, 'reason', e)}") from None
     except (OSError, http.client.HTTPException) as e:
         raise GatewayError(0, "no_answer", f"{base}{path}: {e or type(e).__name__}" + ("; it may have run" if body is not None else "")) from None
     if raw:

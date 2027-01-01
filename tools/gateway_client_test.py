@@ -130,6 +130,12 @@ class GatewayClientTest(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_bad_port_is_not_reported_as_sent(self):
+        m = load({"GATEWAY_URL": "http://127.0.0.1:port", "GATEWAY_CERT": ""})
+        with self.assertRaises(m.GatewayError) as e:
+            m.request("/livez", b"x")
+        self.assertEqual(e.exception.code, "unreachable")
+
     def test_unreachable_is_a_gateway_error(self):
         s = http.server.HTTPServer(("127.0.0.1", 0), Handler)
         port = s.server_address[1]

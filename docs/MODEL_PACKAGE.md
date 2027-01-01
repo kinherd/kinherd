@@ -141,7 +141,8 @@ All modes decode the image (down-sampled so its long side stays ≤ 1024 px), th
 ### Accelerator selection
 
 The gateway walks `accelerators` in order and keeps the first runner that loads; `GET /v1/models` reports the
-winner as `backend`. What each entry means depends on the APK's build flavor (see README, *Build variants*):
+winner as `backend`. What each entry means depends on the APK's
+[build flavor](../website/src/content/docs/docs/getting-started/nodes.mdx#build-flavors):
 
 **`litert2`** (phone; LiteRT 2.3.2)
 

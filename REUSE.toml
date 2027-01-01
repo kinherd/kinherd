@@ -12,7 +12,7 @@ SPDX-License-Identifier = "Apache-2.0"
 
 # Prose docs, and the website's docs content
 [[annotations]]
-path = ["*.md", "docs/**", "website/src/content/**"]
+path = ["*.md", "app/README.md", "docs/**", "website/src/content/**"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 Kinherd contributors"
 SPDX-License-Identifier = "CC-BY-4.0"

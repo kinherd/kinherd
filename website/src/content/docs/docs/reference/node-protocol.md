@@ -5,10 +5,10 @@ description: "The WebSocket protocol between model nodes and the hub: frames, cl
 
 <!-- Imported from docs/NODE_PROTOCOL.md by pnpm sync:docs. Edit the source. -->
 
-A **model node** (the phone, the TV) connects **outbound** to the **hub** (usually a server behind a CDN
-and a reverse proxy) over one persistent WebSocket and receives jobs on it. Nodes may be behind NAT or on
-mobile data; they open no inbound port. This is the default node transport (`"hub": {"transport": "websocket"}`);
-the older HTTPS self-registration (`"transport": "https"`, the hub calls the node back) is described in the README.
+A **node** (a computer, a phone, a TV) connects **outbound** to the **hub** over one persistent WebSocket and receives
+jobs on it. Nodes may be behind NAT or on mobile data, and this link needs no inbound port. A phone that runs as a
+[stand-alone LAN server](https://github.com/kinherd/kinherd/blob/main/app/README.md#self-registration) uses an older way instead: its nodes register over HTTPS
+and it calls them back.
 
 Implemented by the Android node in `app/src/main/java/dev/kinherd/app/node/`, the Linux node in
 `node-linux/internal/hub` ([node-linux/README.md](https://github.com/kinherd/kinherd/blob/main/node-linux/README.md)), and by the hub in
@@ -188,8 +188,9 @@ other owners' jobs.
 ```
 
 `body` is exactly what `POST /v1/models/{id}/run` on the node would answer: on success
-`{"model":{"id","version"},"output":{…},"ms","backend","servedBy","timings"}`, otherwise the error object with the
-same status and code as the HTTP API ([native API](/docs/api/native/)). Optional `retryAfter` (seconds) accompanies 429 and 503.
+`{"model":{"id","version"},"output":{…},"ms","backend","servedBy","timings"}`, otherwise the error object with the same
+status and code as the [HTTP API](/docs/api/native/). Optional `retryAfter` (seconds)
+accompanies 429 and 503.
 
 Optional `usage` reports the tokens the run consumed, for models that count them (text models; vision models
 simply omit it):

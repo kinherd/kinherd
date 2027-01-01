@@ -312,13 +312,14 @@ exists.
 
 ## API
 
-All endpoints need `Authorization: Bearer <key>` (on `/anthropic/v1` also `x-api-key: <key>`) except `/livez`, `/readyz`, `/healthz`, the dashboard's login
-page, and `/public/v1/*`. Errors always use the phone hub's schema `{"error":{"code","message"}}` (README, *API*).
-New codes: `429 quota_exceeded` (daily quota), and for the credits market `402 insufficient_credits`,
-`402 max_price_exceeded`, `409 duplicate_request` and `403 market_disabled` (a marketplace-only endpoint while
-`market.enabled` is off; a policy refusal like `forbidden`, not worth retrying),
-and `409 not_local` (a local-only key on a path that is not local; [Local only](#local-only-and-the-path-indicator)). On `/openai/v1` the error object also carries OpenAI's
-`"type"`; on `/anthropic/v1` errors use Anthropic's shape ([Anthropic Messages API compatibility](#anthropic-messages-api-compatibility-anthropic)).
+All endpoints need `Authorization: Bearer <key>` (on `/anthropic/v1` also `x-api-key: <key>`) except `/livez`,
+`/readyz`, `/healthz`, the dashboard's login page, and `/public/v1/*`. Errors on the native API always look like
+`{"error":{"code","message"}}`. New codes: `429 quota_exceeded` (daily quota), and for the credits market
+`402 insufficient_credits`, `402 max_price_exceeded`, `409 duplicate_request` and `403 market_disabled` (a
+marketplace-only endpoint while `market.enabled` is off; a policy refusal like `forbidden`, not worth retrying), and
+`409 not_local` (a local-only key on a path that is not local; [Local only](#local-only-and-the-path-indicator)). On
+`/openai/v1` the error object also carries OpenAI's `"type"`; on `/anthropic/v1` errors use Anthropic's shape
+([Anthropic Messages API compatibility](#anthropic-messages-api-compatibility-anthropic)).
 
 ### Probes
 

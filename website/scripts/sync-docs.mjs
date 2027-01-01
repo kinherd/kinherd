@@ -48,8 +48,6 @@ export const toSite = (s) =>
   s
     .replace(/hub\.example\.com/g, '<hub-host>')
     .replace(/192\.168\.\d+\.\d+(:\d+)?/g, (_m, port) => `<lan-ip>${port ?? ''}`)
-    .replace(/\(README \*API\*\)/g, '([native API](/docs/api/native/))')
-    .replace(/see README, \*Build variants\*/g, 'see [Phone and TV nodes](/docs/getting-started/nodes/#build-flavors)')
     .replace(/(!?)\[([^\]]+)\]\((?![a-z]+:|\/|#)([^)\s]+)\)/gi, (_m, picture, text, target) => `[${picture && 'Picture: '}${text}](${siteLink(target)})`);
 
 export function sectionOf(markdown, title) {

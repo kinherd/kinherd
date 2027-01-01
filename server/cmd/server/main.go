@@ -109,7 +109,6 @@ func healthcheck(cfg config.Config) int {
 	return 0
 }
 
-// pepper returns the configured pepper, or one kept in <dataDir>/pepper (created on first start).
 // listenPort is the port of a listen address ("" or unparseable: 0).
 func listenPort(addr string) int {
 	_, p, err := net.SplitHostPort(addr)
@@ -120,6 +119,7 @@ func listenPort(addr string) int {
 	return n
 }
 
+// pepper returns the configured pepper, or one kept in <dataDir>/pepper (created on first start).
 func pepper(cfg config.Config) (string, error) {
 	if cfg.KeyPepper != "" {
 		return cfg.KeyPepper, nil

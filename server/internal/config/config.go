@@ -562,7 +562,6 @@ func Load(path string, env func(string) string) (Config, error) {
 	return c, c.Validate(env)
 }
 
-// Secret reads k from the environment, or from the file named by k_FILE (Docker swarm secrets), trimmed.
 func decodeYAML(b []byte, c *Config) error {
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true) // a typo fails loudly instead of being ignored
@@ -600,6 +599,7 @@ func HostedDefaults() Config {
 	return c
 }
 
+// Secret reads k from the environment, or from the file named by k_FILE (Docker swarm secrets), trimmed.
 func Secret(env func(string) string, k string) string {
 	if v := env(k); v != "" {
 		return v
@@ -1137,8 +1137,6 @@ func (c *Config) Validate(env func(string) string) error {
 	return nil
 }
 
-// validRPID normalises accounts.rpID and checks it against publicBase: the same host, or a parent domain of it that
-// is not a public suffix (WebAuthn refuses "com" or "co.uk" as an RP ID, and so do browsers).
 // validHosted refuses settings that would undo hosted mode's promises (docs/SERVER.md, "Hosted mode").
 func (c *Config) validHosted(bad func(string, ...any)) {
 	if !c.LAN.ListenerOff() {
@@ -1169,6 +1167,8 @@ func (c *Config) validHosted(bad func(string, ...any)) {
 	}
 }
 
+// validRPID normalises accounts.rpID and checks it against publicBase: the same host, or a parent domain of it that
+// is not a public suffix (WebAuthn refuses "com" or "co.uk" as an RP ID, and so do browsers).
 func (c *Config) validRPID() error {
 	rp := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(c.Accounts.RPID), "."))
 	c.Accounts.RPID = rp

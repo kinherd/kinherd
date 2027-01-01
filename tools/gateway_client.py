@@ -15,7 +15,7 @@ cert; set it empty, GATEWAY_CERT=, to use the system CA store for a hub with a p
 GATEWAY_EMBED_MODEL (model for embed/similar; default: the gateway's default embedding model via /v1/embed).
 
 "path" is how the hub served the run (X-AIGW-Path-Detail: hub-lan, hub-public, direct-lan, cloud-provider, ...) and
-"served" is "Local ✓" when it never left the LAN, else "Via cloud" (docs/SERVER.md, "Local only and the path
+"served" is "Local ✓" when it never left the LAN, else "Not on your network" (docs/SERVER.md, "Local only and the path
 indicator"). A local-only key that cannot be served locally fails with 409 not_local and says what was missing.
 """
 import http.client, ipaddress, json, math, os, ssl, sys, urllib.error, urllib.parse, urllib.request
@@ -31,10 +31,10 @@ LOCAL_PATHS = ("ipc", "direct-lan", "hub-lan")
 
 
 def served(detail):
-    """'Local ✓' for a local path detail, 'Via cloud' for any other, None when unknown."""
+    """'Local ✓' for a local path detail, 'Not on your network' for any other, None when unknown."""
     if not detail:
         return None
-    return "Local ✓" if detail in LOCAL_PATHS else "Via cloud"
+    return "Local ✓" if detail in LOCAL_PATHS else "Not on your network"
 
 
 class GatewayError(Exception):

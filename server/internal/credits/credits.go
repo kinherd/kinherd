@@ -65,9 +65,6 @@ func Parse(s string) (Micro, error) {
 // FromFloat converts a configured float (e.g. 0.0001) to micro-credits, rounding to the nearest micro-credit.
 func FromFloat(f float64) Micro { return Micro(math.Round(f * float64(Unit))) }
 
-// Float is the amount as a float64 (for ratios, never for sums).
-func (m Micro) Float() float64 { return float64(m) / float64(Unit) }
-
 // String formats the amount with up to six decimals and no trailing zeros ("0.0025", "12", "-1.5").
 func (m Micro) String() string {
 	sign := ""

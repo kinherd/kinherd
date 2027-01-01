@@ -80,7 +80,6 @@ func TestStopWithSilentNode(t *testing.T) {
 	}
 }
 
-// A clean-up that fails is reported, each part of it.
 // The close reaches every node before the stop cuts the connections, so a node reads why.
 func TestStopTellsTheNodes(t *testing.T) {
 	e := newEnv(t, nil)
@@ -105,6 +104,7 @@ func TestStopTellsTheNodes(t *testing.T) {
 	}
 }
 
+// A clean-up that fails is reported, each part of it.
 func TestPruneReportsErrors(t *testing.T) {
 	e := newEnv(t, func(c *config.Config) { c.Audit.UsageDays, c.Audit.AccountEventsDays = 396, 365 })
 	e.srv.Drain()

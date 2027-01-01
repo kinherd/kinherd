@@ -233,7 +233,7 @@ cannot be used to test guessed keys without the pepper.
 | Field | Meaning |
 |---|---|
 | `name` | `[A-Za-z0-9._-]{1,64}`, unique among active keys; shown in audit, usage and as the node name |
-| `kind` | `client` (API callers) or `node` (only `/v1/nodes/connect`, `/v1/nodes/register`, `POST /v1/registry/results`) |
+| `kind` | `client` (API callers) or `node` (a device): only `/v1/nodes/connect`, `/v1/nodes/register`, `/v1/nodes/unpair`, `POST /v1/registry/results`, its own `/v1/nodes/{name}/probe` and `…/estimate`, what a device needs to read (`/v1/packages`, `/v1/recipes/match`, `/v1/publishers`, `/v1/trust`, `/v1/revocations`), and its owner's `/v1/listings` (it changes only its own), `/v1/wallet`, `/v1/earnings`, `/v1/spend` |
 | `scopes` | model globs (`*`, `clip-*`, `openai/*`); out-of-scope models answer 404 as if absent. `nodes:read` also shows full node details on `GET /v1/nodes` |
 | `ratePerMinute` | sliding one-minute window; 0 = `defaultRatePerMinute` (120) |
 | `dailyQuota` | requests per UTC day, 0 = unlimited; counted from the usage table, so it survives restarts |
@@ -1103,7 +1103,9 @@ are verified against the seed keys whatever this setting says.
 ## Security notes
 
 - Every endpoint needs a key except the probes, the login page and `/public/v1`. Keys are checked before the role:
-  node keys can only connect or register nodes and submit registry results, and client keys cannot do either.
+  a node key connects its device, reads what a device needs (packages, recipes, trust and revocation lists, its
+  owner's listings and wallet) and reports results ([Keys](#keys)). It cannot ask a model or open `/v1/admin`. Client
+  keys cannot connect a node or report results.
 - Proxy headers count only from `trustedProxies`; `CF-Connecting-IP` only behind a Cloudflare hop.
 - When `publicBase` is https, every response to a request that arrived over https carries
   `Strict-Transport-Security: max-age=31536000`.

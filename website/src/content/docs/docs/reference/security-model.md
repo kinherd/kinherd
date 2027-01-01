@@ -16,8 +16,10 @@ description: "Threat model, trust boundaries and the controls in the hub, the no
 
 - **Keys:** client and node keys `sk-aigw-` + 43 base62 characters (≈ 256 bits). Stored as `HMAC-SHA256(pepper, secret)`;
   compared in constant time. The admin key is never stored.
-- **Least privilege:** client keys are scoped to model globs (others answer 404), rate limited and quota'd. Node keys
-  can only connect, register and submit registry results. Key checks happen before role checks.
+- **Least privilege:** client keys are scoped to model globs (others answer 404), rate limited and quota'd. A node key
+  connects its device, reads what a device needs (packages, recipes, trust and revocation lists, its owner's listings and
+  wallet) and reports results. It can pause or price its own device's models, but cannot ask a model or change anything
+  else on the hub. Key checks happen before role checks.
 - **Client addresses:** `X-Forwarded-For` / `X-Forwarded-Proto` are believed only from `trustedProxies`;
   `CF-Connecting-IP` only when the hop before them is inside Cloudflare's published ranges.
 - **Input:** bodies are limited (10 MB default; 64 KB for registrations, 8 KB for the waitlist) and content-sniffed.
@@ -37,7 +39,9 @@ description: "Threat model, trust boundaries and the controls in the hub, the no
 - **Direct requests:** on the home network a phone or TV also listens on port 9443. It uses TLS, answers only private
   network addresses, and runs a model only for a request with a short-lived ticket signed by its hub.
   `"direct": false` closes the port. The Linux and Mac node opens no network port.
-- **Secrets:** the node key lives only in `gateway.conf` and is never logged or shown.
+- **Secrets:** a paired phone or TV keeps the node key encrypted under a key in the Android Keystore, a computer in
+  `credentials.json`, which only its user can read. It is never logged or shown. Only a key you write into `gateway.conf`
+  by hand stays there.
 - **Bounded work:** the hub can only run installed models, through the same body limits, queues and timeouts as any
   client. Nodes never forward.
 - **Stand-alone phone** (the app as LAN server, without a hub): the server binds to the private address of Wi-Fi or Ethernet only, rejects

@@ -32,7 +32,7 @@ const parts = [
     items: [
       'Each app has its own key. It sees only the models you allow and has its own limits.',
       'The hub stores a keyed hash of a key (HMAC-SHA256), so a copied database is not enough to use or guess one.',
-      'A key on a device can only connect that device. Revoking it disconnects the device at once.',
+      'The key on a device connects that device and reads what it needs, such as model packages and trust lists. It cannot ask a model. Revoking it disconnects the device at once.',
     ],
   },
   {

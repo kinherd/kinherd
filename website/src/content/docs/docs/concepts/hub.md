@@ -27,6 +27,6 @@ mode, with pinned self-signed certificates), but the recommended setup is a serv
 |---|---|
 | admin (`AIGW_ADMIN_KEY`, not stored) | `/v1/admin/*` and the dashboard, no rate limit |
 | `client` | the three APIs, within its scopes |
-| `node` | only `/v1/nodes/connect`, `/v1/nodes/register` and `POST /v1/registry/results` |
+| `node` | connect its device, read what a device needs (packages, recipes, trust and revocation lists, its owner's listings and wallet) and report results; it cannot ask a model ([every path](https://github.com/kinherd/kinherd/blob/main/docs/SERVER.md#keys)) |
 
 Only `HMAC-SHA256(pepper, secret)` is stored, so a copied database cannot be used to test guessed keys.

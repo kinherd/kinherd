@@ -66,17 +66,18 @@ sign in, but it can still download its file). Only a deleted account cannot: its
   free there (409 otherwise); the answer shows the re-issued client key secrets once and a **one-time enrolment
   link** (`/account/enrol?code=…`, 24 hours, single use, stored as a SHA-256 hash). The person opens it, registers a
   passkey on the new hub and gets new recovery codes. `POST /v1/admin/accounts/{id}/enrolment` makes a new link when
-  the first one expired.
+  the first one expired. The account gets the limits this hub gives a new account; `POST /v1/admin/import?keepLimits=1`
+  keeps the ones in the file, for a move between two hubs of your own.
 
 The file is `aigw-export-v1`, one JSON object ([JSON Schema](https://github.com/kinherd/kinherd/blob/main/docs/schema/aigw-export-v1.schema.json)):
 
 | Part | Exported | On import |
 |---|---|---|
-| `owner`, `account` | owner id and name, handle, display name, status, limits and caps, alert settings with the webhook's origin only | a new owner and sign-in with the same handle, active, no passkey (enrolment link) |
+| `owner`, `account` | owner id and name, handle, display name, status, limits and caps, alert settings with the webhook's origin only | a new owner and sign-in with the same handle, active, no passkey (enrolment link); the limits of this hub, unless the operator keeps the file's |
 | `keys` | client keys: name, scopes, rate, quota, enabled, routing, local, shared, team, budget, token limit, created, last used | re-issued: same settings, new secrets shown once (hub A's secrets stop at hub A) |
 | `nodes` | name, created, last seen, models served, public device key (`alg`, `pub`), fingerprint and short fingerprint | placeholders awaiting pairing; the device pairs again (device flow) and keeps its device key, so client pins stay valid; when it proves the same key, it takes the placeholder's place |
 | `pairings` | approval history (node, status, source, dates) | kept in the file only |
-| `groups` | groups the account owns, members by handle, shared devices | the groups; members with an account on the new hub are invited again; shares are made again after pairing |
+| `groups` | groups the account owns, members by handle, shared devices | the groups, under the same names; members with an active account on the new hub are invited again, unless they already have 2 open invitations from this account or 50 in all; shares are made again after pairing |
 | `teams` | name, budget, period, rate and token limits, model allow-list | created; keys keep their team |
 | `usage`, `events` (optional) | daily usage rows (13 months), account events (12 months, without IP addresses) | kept in the file only |
 

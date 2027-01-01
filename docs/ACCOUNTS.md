@@ -1,12 +1,9 @@
-# Accounts: self-service onboarding
-
-Status: implemented (store, passkeys, account dashboard, device pairing by the owner, operator controls); a security
-review's findings are fixed (see "Limits", "Re-authentication", handles). Later: a sign-in for LAN-only hubs
-without a domain (passkeys need one; today accounts use the public host). The marketplace stays off; nothing here needs it.
+# Accounts
 
 People get an account on a hub and use it without asking the operator for each step: they sign in with a passkey,
 see their own nodes, keys and usage, create and revoke their own client keys, and pair their own devices. The operator
-(the admin key) keeps full control over every account.
+(the admin key) keeps full control over every account. An account's keys reach its own nodes and the ones shared with it
+in a [group](GROUPS.md), not the operator's nodes.
 
 ## Principles
 
@@ -35,7 +32,7 @@ the operator can change any account's limits later.
 
 ## Passkeys
 
-- Library: `github.com/go-webauthn/webauthn` (maintained, used widely; we do not hand-roll CBOR/COSE verification).
+- Library: `github.com/go-webauthn/webauthn`.
 - Relying party ID: the host of `publicBase` (for example `ai.example.com`) unless `accounts.rpID` /
   `AIGW_ACCOUNTS_RP_ID` names a registrable parent of it (`example.com`), so that passkeys also work on sibling hosts
   listed in `accounts.extraOrigins`. Anything else (another domain, a deeper name, a public suffix such as `co.uk`,
@@ -43,7 +40,8 @@ the operator can change any account's limits later.
   it later means everyone registers a new passkey (recovery codes still work). Allowed origins: `publicBase` plus
   `accounts.extraOrigins`. WebAuthn does not accept IP addresses as an RP ID, so the LAN listener
   (`https://192.168.x.y:8443`) cannot offer passkey sign-in. Sign-in happens on the public URL, or on `localhost`
-  for a hub on the same machine. Open question below for LAN-only hubs.
+  for a hub on the same machine. A hub without a domain of its own therefore has no accounts for other people; its
+  operator uses the dashboard and the admin key.
 - Resident keys (discoverable credentials) are preferred, so sign-in is "Sign in with a passkey" with no username;
   user verification is required. Attestation: `none` (we do not restrict authenticators).
 - An account may hold several passkeys (phone, laptop, security key) and name and remove them; removing the last one
@@ -217,17 +215,18 @@ sign in, but it can still download its file). Only a deleted account cannot: its
   free there (409 otherwise); the answer shows the re-issued client key secrets once and a **one-time enrolment
   link** (`/account/enrol?code=…`, 24 hours, single use, stored as a SHA-256 hash). The person opens it, registers a
   passkey on the new hub and gets new recovery codes. `POST /v1/admin/accounts/{id}/enrolment` makes a new link when
-  the first one expired.
+  the first one expired. The account gets the limits this hub gives a new account; `POST /v1/admin/import?keepLimits=1`
+  keeps the ones in the file, for a move between two hubs of your own.
 
 The file is `aigw-export-v1`, one JSON object ([JSON Schema](schema/aigw-export-v1.schema.json)):
 
 | Part | Exported | On import |
 |---|---|---|
-| `owner`, `account` | owner id and name, handle, display name, status, limits and caps, alert settings with the webhook's origin only | a new owner and sign-in with the same handle, active, no passkey (enrolment link) |
+| `owner`, `account` | owner id and name, handle, display name, status, limits and caps, alert settings with the webhook's origin only | a new owner and sign-in with the same handle, active, no passkey (enrolment link); the limits of this hub, unless the operator keeps the file's |
 | `keys` | client keys: name, scopes, rate, quota, enabled, routing, local, shared, team, budget, token limit, created, last used | re-issued: same settings, new secrets shown once (hub A's secrets stop at hub A) |
 | `nodes` | name, created, last seen, models served, public device key (`alg`, `pub`), fingerprint and short fingerprint | placeholders awaiting pairing; the device pairs again (device flow) and keeps its device key, so client pins stay valid; when it proves the same key, it takes the placeholder's place |
 | `pairings` | approval history (node, status, source, dates) | kept in the file only |
-| `groups` | groups the account owns, members by handle, shared devices | the groups; members with an account on the new hub are invited again; shares are made again after pairing |
+| `groups` | groups the account owns, members by handle, shared devices | the groups, under the same names; members with an active account on the new hub are invited again, unless they already have 2 open invitations from this account or 50 in all; shares are made again after pairing |
 | `teams` | name, budget, period, rate and token limits, model allow-list | created; keys keep their team |
 | `usage`, `events` (optional) | daily usage rows (13 months), account events (12 months, without IP addresses) | kept in the file only |
 
@@ -245,7 +244,7 @@ bytes the hub relayed, route calls and tickets, and the direct uses nodes report
 reports them). Rows are kept per day, key, owner and model, so revoking a key or reusing a name never moves usage
 between accounts.
 
-- The account sees its own keys' usage on `/account` (last 7 days), as before.
+- The account sees its own keys' usage on `/account` (last 7 days).
 - The operator reads any account's usage with `GET /v1/admin/usage?owner=<owner id>`, and totals per account and
   day with `GET /v1/admin/usage?by=owner` ([SERVER.md](SERVER.md#usage-and-audit)).
 - After each UTC day the hub emits one `usage.daily` event per account with that day's totals, and it emits
@@ -256,9 +255,10 @@ between accounts.
 
 ## Audit
 
-`account_events` (ts, owner, actor `account`/`admin`, event, ip, detail): sign-in, sign-in failure, recovery code
-used, passkey added/removed, session revoked, key created/revoked, device approved/denied/removed, invite created,
-used and revoked, policy changed, limits changed, account disabled, enabled and deleted, account exported and imported, enrolment created, passkey enrolled. Request audit (`audit`) keeps recording API calls by key as before.
+`account_events` (ts, owner, actor `account`/`admin`, event, ip, detail): sign-in, sign-in failure, recovery code used,
+passkey added/removed, session revoked, key created/revoked, device approved/denied/removed, invite created, used and
+revoked, policy changed, limits changed, account disabled, enabled and deleted, account exported and imported, enrolment
+created, passkey enrolled. The request audit (`audit`) records API calls by key.
 
 ## Data model
 
@@ -278,26 +278,3 @@ imported_nodes   id, owner_id, name, alg, pub, fingerprint, models, created_at, 
 ```
 
 Recovery codes are 16 random base32 characters (80 bits), so a peppered SHA-256 is enough; they are compared by hash.
-
-## Milestones
-
-1. Store: tables, migrations, owner-scoped queries, policy and limits, events; tests.
-2. Passkey registration (invite/open/closed) and sign-in, recovery codes, sessions, CSRF, rate limits; tests.
-3. Account dashboard: overview, client keys (create/revoke), usage, path indicator.
-4. Device pairing by the owner (device flow approval in `/account/devices`), node management.
-5. Operator controls in `/admin/accounts`; security review of the whole feature; docs (QUICKSTART, SERVER).
-
-Each milestone is committed to main, deployed when CI is green, and verified on the live hub.
-
-## Decisions (the maintainer, 2026-11-19)
-
-- Passkeys on the hub's public host only for now; a LAN-only fallback is a later item.
-- Each owner approves their own devices at `/account/devices`; the operator keeps oversight at `/admin/pair`.
-
-## Open questions (answered above)
-
-- LAN-only hubs without a domain cannot use passkeys (WebAuthn needs a domain). Options: sign in on the public URL
-  only (current plan), support a `*.local`/custom LAN domain with a trusted certificate, or allow a one-time sign-in
-  link generated by the operator. Default for now: public URL and `localhost` only.
-- Should accounts see the hub's shared models (operator's nodes) and be allowed to send requests to them, with the
-  operator's budget? Default for now: no, an account's keys reach only its own nodes (`reach=own`).

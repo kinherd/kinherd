@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"kinherd.dev/hub/server/internal/apierr"
@@ -800,6 +801,7 @@ func (s *Server) listNodes(w http.ResponseWriter, path string, p *auth.Principal
 	if p.Kind != auth.KindAdmin {
 		listings = s.listingIndex()
 	}
+	shares := sync.OnceValue(func() store.Shares { return s.sharesWith(p.Owner) })
 	for _, n := range s.nodes.Snapshot() {
 		// Non-admin keys see only their owner's nodes and nodes with an enabled market listing, and on those
 		// only the models they may use (also with nodes:read).
@@ -828,8 +830,8 @@ func (s *Server) listNodes(w http.ResponseWriter, path string, p *auth.Principal
 		o := jsonobj.New()
 		// Another account's device (a market listing): the short shape under its alias, also with nodes:read, so
 		// no seller's account, device name, label or address reaches a buyer (alias.go).
-		other := p.Kind != auth.KindAdmin && owner != p.Owner && !s.knowsDevice(p.Owner, n.KeyID) // alias.go: a device shared with p's account keeps its name
-		if other && s.perBuyerKeys() && s.cfg.Market.RequirePerBuyerKeys && !n.PerBuyer {         // not offered to p (alias.go): not listed either
+		other := p.Kind != auth.KindAdmin && owner != p.Owner && !shares().Device(n.KeyID) // alias.go: a device shared with p's account keeps its name
+		if other && s.perBuyerKeys() && s.cfg.Market.RequirePerBuyerKeys && !n.PerBuyer {  // not offered to p (alias.go): not listed either
 			continue
 		}
 		if !full || other {

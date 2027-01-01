@@ -206,6 +206,7 @@ func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *
 	// their market listings like any buyer. Accounts' devices never get the operator's traffic by default
 	// (docs/ACCOUNTS.md).
 	cross := s.crossOwner(b.p)
+	shares := sync.OnceValue(func() store.Shares { return s.sharesWith(b.p.Owner) })
 	var visible, out []offer
 	for _, c := range cands {
 		o := offer{node: c.Name, seller: s.ownerOfKey(c.KeyID), keyID: c.KeyID, rank: c.Rank, modelInfo: c.Model, lan: c.LAN, sealAlias: c.SealAlias}
@@ -220,12 +221,9 @@ func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *
 		if !o.own && (!s.shareable(c.Model) || !s.revocationReady(c)) { // a chat model no signed package backs stays with its owner
 			continue
 		}
-		if !o.own && b.p.Shared && c.Protected && s.groupsEnabled() { // trusted groups: free, after the buyer's own devices
-			if ok, err := s.st.SharedWith(b.p.Owner, c.KeyID, id); err == nil && ok {
-				o.own, o.shared = true, true
-			}
+		if !o.own && b.p.Shared && c.Protected && shares().Model(c.KeyID, id) { // trusted groups: free, after the buyer's own devices
+			o.own, o.shared = true, true
 		}
-		o.named = o.own || s.knowsDevice(b.p.Owner, c.KeyID)
 		if !o.own && (!cross || o.listing == nil || o.listing.Visibility != store.VisibilityMarket) {
 			continue
 		}
@@ -235,6 +233,7 @@ func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *
 		if !o.own && s.cfg.Market.RequireSealAlias && !c.SealAlias { // alias.go: it could only be named by its real name
 			continue
 		}
+		o.named = o.own || shares().Device(c.KeyID)
 		if !o.own && !s.perBuyerOffer(&o, b, c) { // alias.go: market.requirePerBuyerKeys
 			continue
 		}
@@ -297,6 +296,15 @@ func ownFirst(os []offer) []offer {
 // groupsEnabled: trusted groups need accounts (docs/GROUPS.md).
 func (s *Server) groupsEnabled() bool { return s.cfg.Accounts.Enabled && s.cfg.Groups.Enabled }
 
+// sharesWith is what trusted groups share with account buyer: nothing without groups or when it cannot be read.
+func (s *Server) sharesWith(buyer int64) store.Shares {
+	if !s.groupsEnabled() {
+		return nil
+	}
+	sh, _ := s.st.SharesFor(buyer)
+	return sh
+}
+
 func orderOffers(pref string, os []offer) []offer {
 	opts := make([]market.Option, len(os))
 	byNode := map[string]offer{}
@@ -314,8 +322,17 @@ func orderOffers(pref string, os []offer) []offer {
 // routeMarket is route() with the marketplace: eligible listings only, credits held around the run.
 func (s *Server) routeMarket(ctx context.Context, ri *reqInfo, id, ct string, body []byte) (routed, *apierr.Failure) {
 	b := s.buyerOf(ri)
-	os, f := s.offers(b, id, s.nodes.Candidates(id))
+	cands := s.nodes.Candidates(id)
+	// Only the node a sealed request is addressed to can open it. (Where owners set prices, the hold covers every offer.)
+	sealed := ri.sealedTo != "" && (s.creditsMode() || !s.marketEnabled())
+	if sealed {
+		cands = onlyNode(cands, ri.sealedTo)
+	}
+	os, f := s.offers(b, id, cands)
 	if f != nil {
+		if sealed && f.Code == apierr.ModelNotFound { // the offers changed since sealedTarget (a freeze, a cap, the link)
+			f = apierr.Fail(apierr.JobKeyUnknown, "node %s is not available to this key for model %s now; fetch GET /v1/sealing/keys?model=%s again", ri.shownNode(ri.sealedTo), id, id)
+		}
 		return routed{}, f
 	}
 	if s.creditsMode() {
@@ -549,17 +566,17 @@ func (s *Server) visibleTo(p *auth.Principal, id string) bool {
 	if p.Kind == auth.KindAdmin {
 		return true
 	}
-	return len(s.visibleNodes(p, id)) > 0
+	return len(s.visibleNodes(p, id, s.nodes.Candidates(id))) > 0
 }
 
-// visibleNodes maps the routable nodes on which p may use model id (its owner's own nodes and enabled market
+// visibleNodes maps the nodes of cands on which p may use model id (its owner's own nodes and enabled market
 // listings, whatever the price) to the name p sees (alias.go: another account's device by its alias); nil for the
 // admin, who sees every node.
-func (s *Server) visibleNodes(p *auth.Principal, id string) map[string]string {
+func (s *Server) visibleNodes(p *auth.Principal, id string, cands []nodes.Candidate) map[string]string {
 	if p.Kind == auth.KindAdmin {
 		return nil
 	}
-	os, _ := s.offers(buyer{p: p, pref: store.RoutingBalanced}, id, s.nodes.Candidates(id))
+	os, _ := s.offers(buyer{p: p, pref: store.RoutingBalanced}, id, cands)
 	out := map[string]string{}
 	for _, o := range os {
 		out[o.node] = s.shownName(o)
@@ -573,10 +590,11 @@ func (s *Server) visibleModel(p *auth.Principal, id string) (protocol.Model, []s
 	if p.Kind == auth.KindAdmin {
 		return s.nodes.Model(id)
 	}
-	vis := s.visibleNodes(p, id)
+	cands := s.nodes.Candidates(id)
+	vis := s.visibleNodes(p, id, cands)
 	var mo protocol.Model
 	names := []string{}
-	for _, c := range s.nodes.Candidates(id) {
+	for _, c := range cands {
 		if shown, ok := vis[c.Name]; ok {
 			if len(names) == 0 {
 				mo = c.Model

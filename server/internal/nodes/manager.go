@@ -740,6 +740,17 @@ func (m *Manager) RemoteIP(name string) string {
 	return ""
 }
 
+// NodeOfKid is the connected node that proved job key kid, its own or one for a buyer ("" when none did). Whether the
+// key is still valid, and for whom, HoldsJobKey and HoldsBuyerJobKey say.
+func (m *Manager) NodeOfKid(kid string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if o := m.kidIdx[kid]; m.liveLocked(o) {
+		return o.n.Name
+	}
+	return ""
+}
+
 // Selector restricts and orders the candidates of one run (the marketplace's buyer view): it returns the
 // eligible node names, best first. Nil means every candidate in the hub's ranking. It is called under the
 // manager's lock and must not call back into it.

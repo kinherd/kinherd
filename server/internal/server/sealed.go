@@ -88,21 +88,28 @@ func (s *Server) runSealed(w http.ResponseWriter, r *http.Request, p *auth.Princ
 	answer(w, ri, out, f)
 }
 
-// sealedTarget is the first node, in the buyer's offer order, whose current or previous proven job key has this
-// kid ("" when none): deterministic, and never a node the key may not use.
+// sealedTarget is the offer of the node whose current or previous proven job key has this kid (one node holds a kid at
+// a time); false when there is none or this key may not use the node.
 func (s *Server) sealedTarget(ri *reqInfo, id, kid string) (offer, bool) {
-	for _, o := range s.sealingOffers(ri, id) {
-		if o.pseudo != "" { // per-buyer keys: only this buyer's bundle routes to the device, never its own job key
-			if s.nodes.HoldsBuyerJobKey(o.node, o.pseudo, kid) {
-				return o, true
-			}
-			continue
-		}
-		if s.nodes.HoldsJobKey(o.node, kid) {
-			return o, true
+	os, f := s.offers(s.buyerOf(ri), id, onlyNode(s.nodes.Candidates(id), s.nodes.NodeOfKid(kid)))
+	if f != nil {
+		return offer{}, false
+	}
+	o := os[0]
+	if o.pseudo != "" { // per-buyer keys: only this buyer's bundle routes to the device, never its own job key
+		return o, s.nodes.HoldsBuyerJobKey(o.node, o.pseudo, kid)
+	}
+	return o, s.nodes.HoldsJobKey(o.node, kid)
+}
+
+// onlyNode is the candidate called node, or none.
+func onlyNode(cs []nodes.Candidate, node string) []nodes.Candidate {
+	for i, c := range cs {
+		if c.Name == node {
+			return cs[i : i+1]
 		}
 	}
-	return offer{}, false
+	return nil
 }
 
 // offerJobKeys is, for each offer, the bundle its buyer seals to (nil when none): the node's own job key, or for an

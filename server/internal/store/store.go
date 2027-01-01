@@ -121,9 +121,22 @@ CREATE INDEX IF NOT EXISTS results_model ON results(model_id, model_version);
 CREATE INDEX IF NOT EXISTS results_device ON results(device_id);
 `
 
+// Option changes how Open opens the database.
+type Option func(*options)
+
+type options struct{ driver string }
+
+// WithDriver opens the database with this registered database/sql driver instead of "sqlite": one around it that sees
+// every statement, for tests.
+func WithDriver(name string) Option { return func(o *options) { o.driver = name } }
+
 // Open opens (creating if needed) the database at path and starts the audit writer. jsonlPath, when set, also
 // appends every audit entry there as one JSON line.
-func Open(path, jsonlPath string) (*Store, error) {
+func Open(path, jsonlPath string, opts ...Option) (*Store, error) {
+	o := options{driver: "sqlite"}
+	for _, f := range opts {
+		f(&o)
+	}
 	if dir := filepath.Dir(path); dir != "" {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, fmt.Errorf("store: %w", err)
@@ -134,7 +147,7 @@ func Open(path, jsonlPath string) (*Store, error) {
 	// between (WAL snapshot upgrade), which dropped ledger settlements of direct uses under load.
 	// journal_size_limit: after a large write or a backup the WAL file shrinks back to 64 MB at the next checkpoint.
 	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=journal_size_limit(67108864)&_txlock=immediate"
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open(o.driver, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("store: %w", err)
 	}

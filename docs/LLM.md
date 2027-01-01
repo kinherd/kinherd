@@ -319,7 +319,9 @@ outside its own directories, run other programs or reach the network.
   started directly. Programs can still be loaded through the loader (`ld.so FILE`), from `memfd_create` or with
   `execveat` on an open file; Landlock does not stop that. Then it executes llama-server (the same process). It
   says on stderr what it applied; the status shows it. Without Landlock (older kernels, or a kernel built without it) the status lists
-  the exec allow-list as not applied; `require` does not refuse that alone.
+  the exec allow-list as not applied; `require` does not refuse that alone. With bubblewrap and without a sandbox it also
+  asks the kernel to kill llama-server when its parent dies (`--die-with-parent`), because Ubuntu's AppArmor profile for
+  bubblewrap drops an earlier request.
 - **Linux: systemd.** When a systemd user manager of systemd 257 or later answers (`systemctl --user`),
   llama-server runs as the transient user service `kinherd-llm-<id>.service` (`systemd-run --user --pipe
   --wait`), with `PrivateUsers=yes`, `PrivatePIDs=yes` (its own process namespace and `/proc`: it cannot see or
@@ -341,10 +343,9 @@ outside its own directories, run other programs or reach the network.
   I/O class, `OOMScoreAdjust=1000`, weights 1, `TasksMax=512` and its own memory cap. `MemoryDenyWriteExecute=yes`
   is set only for CPU-only models (`gpuLayers` 0): GPU drivers may generate code. Its environment is the node's
   allowlist ([llama-server's environment](#llama-servers-environment)), written to a 0600 file in the state
-  directory; the variables of the user manager's own environment are unset. When the node runs in the user
-  manager (as its service, or in a scope it started), the unit is bound to it (`BindsTo=`), so stopping the node
-  stops llama-server; otherwise a llama-server left by a killed node runs until the node's next start, which stops
-  the unit. Before each start the node starts `/usr/bin/true` with the same properties; when that fails it tries
+  directory; the variables of the user manager's own environment are unset. The service is bound (`BindsTo=`) to the
+  scope `kinherd-llm-<id>.scope`, in which `systemd-run` waits for it. `systemd-run` ends with the node, and
+  llama-server then ends with the scope. Before each start the node starts `/usr/bin/true` with the same properties; when that fails it tries
   bubblewrap. An older systemd is not used for the sandbox: without `PrivatePIDs=` the engine would see the
   node's processes and could reach the host through `/proc/<pid>/root`.
 - **Linux: bubblewrap.** Otherwise, with a root-owned `/usr/bin/bwrap`: new user, PID, IPC, UTS and cgroup
@@ -408,7 +409,13 @@ outside its own directories, run other programs or reach the network.
   the model's mapped page cache: a cap below the model's size means heavy paging. Set `memoryMaxMB` to choose the cap
   yourself (it always wins). Without a user manager (bubblewrap or no sandbox in a container) llama-server stays in the
   node's cgroup, with a warning. macOS has no memory cap.
-- **Leftovers.** A llama-server that no unit or scope holds (macOS, bubblewrap or no sandbox without a user
+- **Lifetime.** Only the node stops llama-server. `systemctl --user stop` and `restart`, and Ctrl-C when the node runs
+  by hand, reach only the node: it lets running answers finish (20 s at most; a second Ctrl-C ends the wait), stops
+  llama-server and ends. When the node is killed, llama-server ends too, within 10 s. On a Mac the wait is 3 s, Ctrl-C
+  also reaches llama-server and still cuts the answer, and a node run by hand that is killed leaves llama-server running
+  until its next start. (Before version 0.3.8 stopping the service on Linux could cut a running answer.)
+- **Leftovers.** On Linux llama-server has normally ended with the node already. A llama-server that no unit or scope
+  holds (macOS, bubblewrap or no sandbox without a user
   manager) is recorded in `llm-<id>.run` with its pid, binary and start time (and boot id on Linux). After a node
   was killed, the next start stops it only when the recorded binary is the llama-server this start runs (as pinned)
   and that process still runs it with the recorded start time. When the recorded process still runs but this
@@ -442,14 +449,17 @@ outside its own directories, run other programs or reach the network.
   - A user manager cannot drop the capability bounding set (the check confirms llama-server has no capabilities).
     On distributions that restrict unprivileged user namespaces (Ubuntu 24.04's AppArmor setting
     `kernel.apparmor_restrict_unprivileged_userns`), the systemd properties or bubblewrap may not apply: the start
-    probe then fails, the node falls back, and the status says so.
+    probe then fails, the node falls back, and the status says so. Ubuntu 26.04 comes with a profile that lets
+    bubblewrap work, so llama-server runs in bubblewrap there.
   - The macOS profile is the only containment there; the Mach services that `system.sb` allows every process
     stay reachable, except those named above.
   - A compromised llama-server still decides the answers it returns, and can use the CPU, GPU and memory it is
     given.
   - Tested: macOS on Apple Silicon with Metal (sandbox-exec), a systemd 257 user manager, and bubblewrap 0.9, on a
-    kernel without Landlock. Landlock itself, systemd before 257 (bubblewrap in a scope), Ubuntu 24.04's AppArmor
-    setting and GPU drivers on Linux were not tested with this sandbox.
+    kernel without Landlock. The CI workflow starts it with a stand-in for llama-server, and with Landlock where the
+    kernel has it: on Ubuntu 26.04 as a systemd service, on Ubuntu 26.04 with its AppArmor setting in bubblewrap, and on
+    Ubuntu 24.04 (systemd 255, that setting off) in bubblewrap. GPU drivers on Linux, and Ubuntu 24.04 with its AppArmor
+    setting on, were not tested.
 
 ### Extra arguments
 

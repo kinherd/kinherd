@@ -44,7 +44,9 @@ networking. Name the hub: `kinherd-node pair http://localhost:8080` on the hub's
 That is the owner protection, not a fault. A computer serves only on mains power and after nobody has used it for 10 minutes; a phone only while it charges, with the screen off for 5 minutes, not hot and not on mobile data. While it is paused the
 hub does not offer its models.
 
-To let a computer serve while you use it, set `"idleMinutes": 0` in the `policy` part of
+From version 0.3.8 a Mac pauses too while somebody uses its keyboard, mouse or trackpad.
+
+To let a computer serve while you use it, or when it only serves models, set `"idleMinutes": 0` in the `policy` part of
 `~/.config/aigw-node/config.json` and run `kinherd-node install --restart`. It still pauses on battery and, on
 Linux, when other programs keep the processor busy. On a phone, change *Owner protections* in the app's settings.
 
@@ -62,6 +64,11 @@ No device that serves right now offers that model to your key. In this order:
 2. The node may be paused (above), or wait for approval: dashboard, **Nodes**, **Approve**.
 3. The name must match exactly: `curl -s -H "Authorization: Bearer $AIGW_KEY" http://localhost:8080/openai/v1/models`.
 4. The key may be limited to other models: dashboard, **Keys**.
+
+### 412 `sealing_required`
+
+The hub takes sealed requests only, such as one somebody else runs for you. Ordinary OpenAI apps reach it through
+[`kinherd proxy`](/docs/api/proxy/) on your computer.
 
 ### 401 `unauthorized`
 
@@ -83,6 +90,11 @@ a public https address.
 The hub answers no requests from web pages of other addresses, because a key in a web page is public. Call it from a program or
 a server.
 
+### An update made things worse
+
+On a computer, `kinherd-node update --rollback` (from version 0.3.8) goes back to the version before the last update. The newer
+one is not installed again until you run `kinherd-node update --unblock`.
+
 ## Running a hub
 
 ### 503 `unavailable`
@@ -94,8 +106,9 @@ again a little later. If it stays, look at the dashboard's **Nodes** page.
 
 The device does not trust the key that signed it. First check that the hub has the key in `AIGW_PUBLISHER_KEYS`. Then:
 
-- **On a computer** run `kinherd-node pair <hub address> --again --publisher <your key id>` and restart the node, because a
-  running node keeps its old keys: `kinherd-node install --restart`, or stop `kinherd-node run` with Ctrl-C and start it again.
+- **On a computer** run `kinherd-node pair <hub address> --again --publisher <your key id>` and approve it. From version 0.3.8
+  a running node starts itself again with the new keys. An older one needs `kinherd-node install --restart`, or Ctrl-C and a new
+  `kinherd-node run`.
 - **On a phone or TV** choose *Reset pairing* in the app's settings, then pair it again
   ([Add nodes](/docs/getting-started/nodes/#android-phones-and-tvs)). A paired device cannot pair again without the reset.
 

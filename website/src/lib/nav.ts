@@ -53,7 +53,7 @@ export const footerNav: { title: string; links: NavLink[] }[] = [
     title: 'Project',
     links: [
       { href: '/about/', label: 'About' },
-      { href: '/security/', label: 'Security & privacy' },
+      { href: '/security/', label: 'Security and privacy' },
       { href: '/open-source/', label: 'Open source and our promise' },
       { href: site.repoUrl, label: 'Source on GitHub' },
     ],

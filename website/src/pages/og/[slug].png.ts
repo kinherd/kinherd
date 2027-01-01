@@ -18,7 +18,7 @@ const pages: Record<string, { eyebrow: string; title: string }> = {
   sandbox: { eyebrow: 'Live demo', title: 'How the hub routes a request' },
   'use-cases': { eyebrow: 'Use cases', title: 'What you can run on it' },
   devices: { eyebrow: 'For device makers', title: 'For TV, set-top box and router makers' },
-  security: { eyebrow: 'Security & privacy', title: 'What the hub sees, logs and opens on your network' },
+  security: { eyebrow: 'Security and privacy', title: 'What the hub sees, logs and opens on your network' },
   about: { eyebrow: 'About', title: 'Open source and our promise' },
   changelog: { eyebrow: 'Changelog', title: 'What shipped, and when' },
   legal: { eyebrow: 'Legal', title: site.name },

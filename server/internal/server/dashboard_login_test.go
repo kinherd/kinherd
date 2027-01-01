@@ -165,8 +165,9 @@ func TestPruneOldDeletesEndedSessions(t *testing.T) {
 	}
 	for _, c := range []struct{ days, left int }{{30, 1}, {31, 0}} {
 		e.srv.pruneOld(time.Now().AddDate(0, 0, c.days))
-		if s, err := e.st.Sessions(u.ID); err != nil || len(s) != c.left {
-			t.Errorf("after %d days: %d sessions, %v, want %d", c.days, len(s), err, c.left)
+		var n int
+		if err := e.st.DB().QueryRow(`SELECT COUNT(*) FROM account_sessions`).Scan(&n); err != nil || n != c.left {
+			t.Errorf("after %d days: %d sessions, %v, want %d", c.days, n, err, c.left)
 		}
 	}
 }

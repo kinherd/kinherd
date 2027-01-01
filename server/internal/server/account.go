@@ -1003,7 +1003,7 @@ func (a *accounts) security(w http.ResponseWriter, r *http.Request, sess store.A
 
 func (a *accounts) securityWith(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User, token, problem string) {
 	pks, err1 := a.s.st.Passkeys(u.ID)
-	sessions, err2 := a.s.st.Sessions(u.ID)
+	sessions, err2 := a.s.st.Sessions(u.ID, accountIdle)
 	left, err3 := a.s.st.RecoveryCodesLeft(u.ID)
 	events, err4 := a.s.st.AccountEvents(u.Owner, 30)
 	if err := errors.Join(err1, err2, err3, err4); err != nil {

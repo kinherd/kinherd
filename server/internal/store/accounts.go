@@ -640,9 +640,12 @@ func (s *Store) MarkReauth(token string) error {
 	return err
 }
 
-// Sessions lists the user's sessions, newest first.
-func (s *Store) Sessions(uid int64) ([]AccountSession, error) {
-	rows, err := s.db.Query(`SELECT hash,user_id,csrf,created_at,last_seen,expires_at,ip,user_agent FROM account_sessions WHERE user_id=? ORDER BY last_seen DESC`, uid)
+// Sessions lists the user's sessions that still work (idle is how long one lasts unused), newest first. Ended ones stay in
+// the database until PruneSignins.
+func (s *Store) Sessions(uid int64, idle time.Duration) ([]AccountSession, error) {
+	now := time.Now()
+	rows, err := s.db.Query(`SELECT hash,user_id,csrf,created_at,last_seen,expires_at,ip,user_agent FROM account_sessions WHERE user_id=? AND expires_at>=? AND last_seen>=? ORDER BY last_seen DESC`,
+		uid, now.UnixMilli(), now.Add(-idle).UnixMilli())
 	if err != nil {
 		return nil, err
 	}

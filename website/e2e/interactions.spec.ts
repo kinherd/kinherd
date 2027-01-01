@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import type { Page } from '@playwright/test';
 import { test, expect, gotoOk, hubApi } from './fixtures';
 
 test('header navigation works', async ({ page }) => {
@@ -139,8 +140,14 @@ test('product page: the marketplace status says so when the hub cannot be reache
   await expect(status).toContainText('could not check the live status');
 });
 
-test('sandbox: simulated route through the hub, with failover', async ({ page }) => {
+/** Open the demo and wait for its script: a click on the server-rendered button before that does nothing. */
+async function openDemo(page: Page) {
   await gotoOk(page, '/sandbox/');
+  await expect(page.locator('astro-island[ssr]')).toHaveCount(0);
+}
+
+test('sandbox: simulated route through the hub, with failover', async ({ page }) => {
+  await openDemo(page);
   await expect(page.getByText('Your photo never leaves this browser.')).toBeVisible();
   const explanation = page.getByTestId('sandbox-explanation');
   await expect(explanation).toContainText('Living Room TV · NPU chosen: efficientnet-lite4-int8 works with tweaks');
@@ -163,7 +170,7 @@ test('sandbox: the browser joins as a node and classifies a photo locally', asyn
     if (u.hostname !== '127.0.0.1') external.push(r.url());
     if (r.method() !== 'GET') external.push(`${r.method()} ${r.url()}`);
   });
-  await gotoOk(page, '/sandbox/');
+  await openDemo(page);
   await page.getByTestId('join-node').click();
   await expect(page.getByTestId('join-status')).toContainText('This browser is a node', { timeout: 30_000 });
   await page.getByTestId('sandbox-send').click();
@@ -179,7 +186,7 @@ test('sandbox: a failed download says so, and trying again works', async ({ page
   test.skip(process.env['E2E_SKIP_MODEL'] === '1', 'E2E_SKIP_MODEL=1: in-browser model test skipped');
   const runtime = /\/ort\/[\d.]+\/ort\.bin$/;
   await page.route(runtime, (r) => r.fulfill({ status: 503 }));
-  await gotoOk(page, '/sandbox/');
+  await openDemo(page);
   await page.getByTestId('join-node').click();
   await expect(page.getByTestId('join-card').getByRole('alert')).toContainText('HTTP 503');
   await page.unroute(runtime);

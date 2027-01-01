@@ -141,10 +141,11 @@ func TestCancelWhileWaitingToWriteKeepsLink(t *testing.T) {
 	}
 }
 
-// The node's keep-alive ping is answered while a large frame needs more than 5 s on a slow link, and the cancel of
-// another run reaches the node after it.
+// A large frame may take longer than the stall limit as long as it moves. The node's keep-alive ping is answered
+// meanwhile, and the cancel of another run reaches the node after it.
 func TestPingDuringSlowWrite(t *testing.T) {
 	m := NewManager(Config{HubName: "hub", MaxInFlight: 2})
+	m.writeStall = 3 * time.Second
 	n := newSlowNode(t, m)
 	limit := time.AfterFunc(time.Minute, func() { n.c.CloseNow() })
 	defer limit.Stop()

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -66,12 +67,17 @@ func (m *Manager) ServeWS(ctx context.Context, w http.ResponseWriter, r *http.Re
 type wsSession struct {
 	c       *websocket.Conn
 	node    *Node
-	mu      sync.Mutex
+	mu      sync.Mutex // guards pending only, so result and chunk frames never wait for a write
 	pending map[string]*pendingRun
+	wmu     chan struct{} // cap 1: serialises messages (write); a channel, so a caller can stop waiting for it
 	closed  chan struct{}
 	once    sync.Once
 	last    atomic.Int64  // unix nanos of the last frame or pong
 	grace   time.Duration // Manager.CancelGrace
+
+	ctx                  context.Context // the session's own; cancel drops the link
+	cancelSession        context.CancelFunc
+	writeStall, writeMax time.Duration // Manager
 }
 
 // MaxStreamBuffer bounds the chunk bytes one streamed run may hold while its caller is slower than the node; a run
@@ -130,7 +136,8 @@ func (p *pendingRun) take() ([]runItem, bool) {
 func (m *Manager) session(parent context.Context, c *websocket.Conn, name string, keyID int64, ip string, cfg WSConfig) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	s := &wsSession{c: c, pending: map[string]*pendingRun{}, closed: make(chan struct{}), grace: m.CancelGrace}
+	s := &wsSession{c: c, pending: map[string]*pendingRun{}, wmu: make(chan struct{}, 1), closed: make(chan struct{}), grace: m.CancelGrace,
+		ctx: ctx, cancelSession: cancel, writeStall: m.writeStall, writeMax: m.writeMax}
 	defer s.close(int(websocket.StatusNormalClosure), "")
 	// Track the session from the start of the handshake, so a revoke closes it even before it attaches.
 	m.mu.Lock()
@@ -380,12 +387,56 @@ func (s *wsSession) watchdog(ctx context.Context, cancel context.CancelFunc, eve
 	}
 }
 
+// writeFragment is the size of the pieces a large message is sent in. Pings and pongs go out between them, so a run
+// frame on a slow link does not end the connection (the WebSocket library gives a pong 5 s).
+const writeFragment = 64 << 10
+
+// write sends one message. ctx bounds only the wait for the link: the library closes the whole connection when the
+// context of a write ends, so a started message is finished under the session's own context, whatever happens to its
+// caller. The link is dropped when a piece makes no progress for writeStall or the message takes longer than writeMax.
 func (s *wsSession) write(ctx context.Context, b []byte) error {
-	wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	select {
+	case s.wmu <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.closed:
+		return net.ErrClosed
+	}
+	defer func() { <-s.wmu }()
+	if ctx.Err() != nil { // both were ready
+		return ctx.Err()
+	}
+	wctx, cancel := context.WithTimeout(s.ctx, s.writeMax)
 	defer cancel()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.c.Write(wctx, websocket.MessageText, b)
+	stall := time.AfterFunc(s.writeStall, cancel)
+	defer stall.Stop()
+	var err error
+	if len(b) <= writeFragment {
+		err = s.c.Write(wctx, websocket.MessageText, b)
+	} else {
+		err = s.writeFragments(wctx, b, stall)
+	}
+	if err != nil && !errors.Is(err, net.ErrClosed) {
+		// The message is cut: the library would let nothing else follow it, while pings still pass.
+		s.cancelSession()
+	}
+	return err
+}
+
+func (s *wsSession) writeFragments(ctx context.Context, b []byte, stall *time.Timer) error {
+	w, err := s.c.Writer(ctx, websocket.MessageText)
+	if err != nil {
+		return err
+	}
+	for len(b) > 0 {
+		n := min(len(b), writeFragment)
+		if _, err := w.Write(b[:n]); err != nil {
+			return err
+		}
+		b = b[n:]
+		stall.Reset(s.writeStall)
+	}
+	return w.Close()
 }
 
 func (s *wsSession) close(code int, reason string) {

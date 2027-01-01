@@ -201,6 +201,8 @@ type Manager struct {
 	// OnSeen, if set, records when a keyed node was last seen (called outside the lock): on attach, on detach and
 	// at most once per seenEvery on heartbeats, so the time outlives the live registry.
 	OnSeen func(keyID int64, t time.Time)
+
+	writeStall, writeMax time.Duration // limits of one message to a node (wsSession.write); tests shorten them
 }
 
 // NewManager returns an empty manager.
@@ -218,7 +220,8 @@ func NewManager(cfg Config) *Manager {
 		cfg.QueueWait = 10 * time.Second
 	}
 	m := &Manager{cfg: cfg, now: time.Now, nodes: map[string]*Node{}, changed: make(chan struct{}), revoked: map[int64]bool{},
-		pending: map[*wsSession]int64{}, kidIdx: map[string]keyOwner{}, devIdx: map[string]keyOwner{}}
+		pending: map[*wsSession]int64{}, kidIdx: map[string]keyOwner{}, devIdx: map[string]keyOwner{},
+		writeStall: 30 * time.Second, writeMax: 2 * time.Minute}
 	m.SetLAN(cfg.LAN)
 	return m
 }

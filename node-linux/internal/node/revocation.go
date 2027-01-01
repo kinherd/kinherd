@@ -361,9 +361,7 @@ func (n *Node) enforceRevocationsLocked() []pkg.Quarantined {
 			n.Log.Warn("chat model stopped: "+reason, "model", c.ID)
 		}
 	}
-	if n.link != nil {
-		n.link.Nudge() // the hub sees the model list without them now
-	}
+	n.nudge() // the hub sees the model list without them now
 	return moved
 }
 

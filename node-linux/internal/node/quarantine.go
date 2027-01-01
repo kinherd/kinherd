@@ -79,8 +79,8 @@ func (n *Node) enforceTrustLocked() []pkg.Quarantined {
 	}
 	n.mu.Unlock()
 	n.dropUntrustedRecipe(moved)
-	if (len(drop) > 0 || len(moved) > 0) && n.link != nil {
-		n.link.Nudge() // the hub sees the model list without them now
+	if len(drop) > 0 || len(moved) > 0 {
+		n.nudge() // the hub sees the model list without them now
 	}
 	return moved
 }

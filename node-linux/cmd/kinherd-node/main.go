@@ -639,7 +639,7 @@ func cmdRun(args []string) error {
 			full := collect(ctx, p, s, time.Duration(s.BenchBudgetSec*float64(time.Second)))
 			if ctx.Err() == nil && full.Bench != nil {
 				_ = config.WriteJSON(probeCachePath(p), full)
-				n.Probe = &full
+				n.SetProbe(&full)
 				log.Info("benchmarks done; they go to the hub with the next hello")
 			}
 		}()

@@ -58,8 +58,8 @@ func (d *downloads) client() *http.Client {
 // the public URL.
 func (n *Node) hubEndpoints() []hub.Endpoint {
 	eps := []hub.Endpoint{{URL: n.Creds.WSURL, CertSHA256: n.Creds.Pin.CertSHA256}}
-	if n.link != nil {
-		if e, ok := n.link.Endpoint(); ok && e.URL != n.Creds.WSURL {
+	if l := n.link.Load(); l != nil {
+		if e, ok := l.Endpoint(); ok && e.URL != n.Creds.WSURL {
 			eps = append([]hub.Endpoint{e}, eps...)
 		}
 	}

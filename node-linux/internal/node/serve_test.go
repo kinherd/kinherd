@@ -15,6 +15,7 @@ import (
 
 	"kinherd.dev/hub/node-linux/internal/hub"
 	"kinherd.dev/hub/node-linux/internal/jobkey"
+	"kinherd.dev/hub/node-linux/internal/probe"
 )
 
 // The update trial starts right after Serve returns and opens the same sealing keys: Serve must release them.
@@ -29,7 +30,7 @@ func TestServeReleasesSealingKeys(t *testing.T) {
 	if err := n.Serve(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if n.link.JobKeys == nil {
+	if n.link.Load().JobKeys == nil {
 		t.Fatal("Serve opened no sealing keys")
 	}
 	keys, err := jobkey.Open(n.Paths.Config)
@@ -123,4 +124,28 @@ func TestKeysFailedClasses(t *testing.T) {
 			t.Errorf("%v: %q, want %q…", c.err, got, c.want)
 		}
 	}
+}
+
+// The command asks for the status and brings the benchmark results while Serve sets the link up (the race detector
+// tells when they meet).
+func TestStatusWhileServeStarts(t *testing.T) {
+	t.Setenv("AIGW_SEALING", "off")
+	t.Setenv("AIGW_MDNS", "off")
+	n := testNode(t)
+	n.Creds.WSURL = "ws://127.0.0.1:1/v1/nodes/connect"
+	n.Creds.Pin.Link = hub.Origin(n.Creds.WSURL)
+	n.Settings.SendProbe, n.Probe = true, &probe.Probe{}
+	ctx, cancel := context.WithCancel(context.Background())
+	asked := make(chan struct{})
+	go func() {
+		defer close(asked)
+		for n.Status().Link.State == "" && ctx.Err() == nil {
+			n.SetProbe(&probe.Probe{})
+		}
+		cancel()
+	}()
+	if err := n.Serve(ctx); err != nil {
+		t.Fatal(err)
+	}
+	<-asked
 }

@@ -42,6 +42,10 @@ type Registration struct {
 	Capacity      map[string]any   `json:"capacity"`
 	Version       string           `json:"version"`
 	Device        *protocol.Device `json:"device,omitempty"` // optional extra
+
+	// KeyState, if set, looks the key up again once the node is attached, as WSConfig.KeyState does: a key disabled or
+	// revoked since the request was authenticated took only the nodes attached then.
+	KeyState func(keyID int64) KeyState `json:"-"`
 }
 
 // RegisterAnswer is the phone hub's answer.
@@ -157,6 +161,12 @@ func (m *Manager) Register(name string, keyID int64, remoteIP string, reg Regist
 		return RegisterAnswer{}, &RunError{Code: apierr.Forbidden, Message: "node key revoked"}
 	} else if err != nil {
 		return RegisterAnswer{}, &RunError{Code: apierr.Conflict, Message: err.Error()}
+	}
+	if keyID != 0 && reg.KeyState != nil {
+		if st := reg.KeyState(keyID); st != KeyActive {
+			m.dropKey(keyID, st == KeyRevoked)
+			return RegisterAnswer{}, &RunError{Code: apierr.Forbidden, Message: "node key disabled or revoked"}
+		}
 	}
 	return m.registerAnswer(name), nil
 }

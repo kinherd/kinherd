@@ -475,12 +475,14 @@ func (s *Server) external(ctx context.Context) error {
 		if code == 200 {
 			t.Reset(s.HealthEvery)
 		}
-		_, changed := s.watch()
+		active, changed := s.watch()
+		if !active { // also a pause that arrived during the health check
+			return nil
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-changed:
-			return nil
 		case <-t.C:
 		}
 	}
@@ -801,6 +803,9 @@ func (s *Server) process(ctx context.Context) error {
 	if err := Changed(l.watch); err != nil { // a file or plugin directory changed since the check
 		return err
 	}
+	if active, _ := s.watch(); !active { // paused while the sandbox was set up
+		return nil
+	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("starting %s: %w", sb.argv[0], err)
 	}
@@ -1061,7 +1066,12 @@ func (s *Server) process(ctx context.Context) error {
 	pinT := time.NewTicker(recheck)
 	defer pinT.Stop()
 	for {
-		_, changed := s.watch()
+		active, changed := s.watch()
+		if !active { // looked at here, not only when it changes: a pause may arrive while this loop is busy
+			halt()
+			s.Log.Info("llama-server stopped (paused)")
+			return nil
+		}
 		select {
 		case <-stuck: // this check did not answer in time (checked on its own timer, not at the next pin tick)
 			stuck = nil
@@ -1119,11 +1129,6 @@ func (s *Server) process(ctx context.Context) error {
 			halt()
 			return nil
 		case <-changed:
-			if active, _ := s.watch(); !active {
-				halt()
-				s.Log.Info("llama-server stopped (paused)")
-				return nil
-			}
 		case <-t.C:
 			code, herr := s.health(ctx, base)
 			switch {

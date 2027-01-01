@@ -96,3 +96,28 @@ func TestDashboardPricesWithoutCredits(t *testing.T) {
 		}
 	}
 }
+
+// While the market is off the form offers the suggestion and does not store it: who saves it to pause a model sets no price.
+func TestDashboardPricesWithoutAMarket(t *testing.T) {
+	e := newEnv(t, nil)
+	owner := e.owner("carol")
+	e.directNode("carol.tv", e.ownerKey("carol.tv", store.KindNode, owner), fakenode.Options{Name: "carol.tv"})
+	path := "/admin/prices?owner=" + itoa64(owner)
+	b := login(t, e)
+	_, page, _ := b.get(path)
+	field := regexp.MustCompile(`name="price" size="9" value="([^"]*)" placeholder="([\d.]+)"`)
+	for _, typed := range []struct {
+		price string
+		want  credits.Micro
+	}{{"", 0}, {"0.0003", 300}} {
+		m := field.FindStringSubmatch(page)
+		if m == nil || m[1] != "" || m[2] == "0" {
+			t.Fatalf("the field: %q", m)
+		}
+		code, body, _ := b.post(path, url.Values{"csrf": {csrfOf(t, page)}, "node": {"carol.tv"}, "model": {"stub-embed"}, "price": {m[1] + typed.price}, "pricePerSecond": {"0"}, "visibility": {"private"}})
+		ls, err := e.st.ListingsForOwner(owner)
+		if code != http.StatusSeeOther || err != nil || len(ls) != 1 || ls[0].Enabled || ls[0].Price != typed.want {
+			t.Errorf("%q: %d %v %v %s", typed.price, code, ls, err, text(body))
+		}
+	}
+}

@@ -21,7 +21,7 @@
     <td><form method="post" action="/admin/prices?owner={{$.Owner}}" class="inline">
       <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="node" value="{{.Node}}"><input type="hidden" name="model" value="{{.Model}}">
       {{if $.CreditsMode}}<input name="price" size="9" inputmode="decimal" autocomplete="off" value="{{if .Price}}{{.Price}}{{end}}"{{if .Suggestion.Price}} placeholder="{{.Suggestion.Price}}"{{end}} aria-label="price of a small request; empty: the suggested price">
-      {{else}}<input name="price" size="9" value="{{if .Listing}}{{.Price}}{{else}}{{.Suggestion.Price}}{{end}}" aria-label="price per request">
+      {{else}}<input name="price" size="9" value="{{if .Listing}}{{.Price}}{{else if $.MarketOn}}{{.Suggestion.Price}}{{end}}"{{if not $.MarketOn}} placeholder="{{.Suggestion.Price}}"{{end}} aria-label="price per request">
       <input name="pricePerSecond" size="7" value="{{.PerSecond}}" aria-label="price per second">
       {{end}}<select name="visibility"><option value="private" {{if eq .Visibility "private"}}selected{{end}}>private</option><option value="market" {{if eq .Visibility "market"}}selected{{end}}>market</option></select>
       <label class="small"><input type="checkbox" name="enabled" {{if .Enabled}}checked{{end}}> enabled</label>

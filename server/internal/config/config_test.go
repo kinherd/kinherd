@@ -53,6 +53,27 @@ func TestUnknownKeyAndRanges(t *testing.T) {
 	}
 }
 
+// Every wrong variable is named in one start, next to the values that are out of range.
+func TestAllWrongVariablesAtOnce(t *testing.T) {
+	env := map[string]string{"AIGW_HOSTED": "maybe", "AIGW_MAX_BODY_MB": "ten", "AIGW_COOKIE_SECURE": "perhaps", "AIGW_MDNS": "loud",
+		"AIGW_MARKETPLACE": "soon", "AIGW_MARKET_MAX_PRICE": "much", "AIGW_OPERATOR_KEYS": "ops", "AIGW_DIRECT_MAX_NODES": "99"}
+	_, err := Load("", envMap(env))
+	if err == nil {
+		t.Fatal("wrong values accepted")
+	}
+	for k := range env {
+		if k == "AIGW_DIRECT_MAX_NODES" {
+			k = "direct.maxNodes: must be 1..16 (got 99)"
+		}
+		if !strings.Contains(err.Error(), k) {
+			t.Errorf("%s is missing in:\n%v", k, err)
+		}
+	}
+	if strings.Contains(err.Error(), "maxBodyMB") {
+		t.Errorf("one wrong value reported twice:\n%v", err)
+	}
+}
+
 func TestCloudflarePrefixes(t *testing.T) {
 	c, err := Load("", envMap(nil))
 	if err != nil || c.TrustCFConnectingIP || c.CloudflareNetworks != nil {

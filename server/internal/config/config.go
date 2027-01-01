@@ -538,10 +538,7 @@ func Load(path string, env func(string) string) (Config, error) {
 			return c, fmt.Errorf("config %s: %w", path, err)
 		}
 	}
-	hosted, err := hostedRequested(c.Hosted, env)
-	if err != nil {
-		return c, err
-	}
+	hosted, hostedErr := hostedRequested(c.Hosted, env)
 	c.Hosted = hosted
 	if hosted {
 		// Hosted mode changes defaults: start again from them, so the file and the environment still win.
@@ -553,13 +550,11 @@ func Load(path string, env func(string) string) (Config, error) {
 		}
 		c.Hosted = true
 	}
-	if err := applyEnv(&c, env); err != nil {
-		return c, err
-	}
+	envErr := applyEnv(&c, env)
 	if c.BrandName = strings.TrimSpace(c.BrandName); c.BrandName == "" {
 		c.BrandName = "Kinherd"
 	}
-	return c, c.Validate(env)
+	return c, errors.Join(hostedErr, envErr, c.Validate(env)) // every wrong value at once
 }
 
 func decodeYAML(b []byte, c *Config) error {
@@ -579,7 +574,7 @@ func hostedRequested(file bool, env func(string) string) (bool, error) {
 	}
 	b, err := strconv.ParseBool(v)
 	if err != nil {
-		return false, errors.New("AIGW_HOSTED: not a boolean")
+		return file, errors.New("AIGW_HOSTED: not a boolean")
 	}
 	return b, nil
 }
@@ -612,7 +607,11 @@ func Secret(env func(string) string, k string) string {
 	return ""
 }
 
+// applyEnv overrides c with the environment. A value that cannot be read leaves the setting as it was and is
+// reported with the others.
 func applyEnv(c *Config, env func(string) string) error {
+	var errs []error
+	bad := func(k, want string) { errs = append(errs, fmt.Errorf("%s: %s", k, want)) }
 	str := func(k string, dst *string) {
 		if v := env(k); v != "" {
 			*dst = v
@@ -623,23 +622,22 @@ func applyEnv(c *Config, env func(string) string) error {
 			*dst = v
 		}
 	}
-	var firstErr error
 	num := func(k string, dst *int) {
 		if v := env(k); v != "" {
-			n, err := strconv.Atoi(v)
-			if err != nil && firstErr == nil {
-				firstErr = fmt.Errorf("%s: not an integer", k)
+			if n, err := strconv.Atoi(v); err == nil {
+				*dst = n
+			} else {
+				bad(k, "not an integer")
 			}
-			*dst = n
 		}
 	}
 	boolean := func(k string, dst *bool) {
 		if v := env(k); v != "" {
-			b, err := strconv.ParseBool(v)
-			if err != nil && firstErr == nil {
-				firstErr = fmt.Errorf("%s: not a boolean", k)
+			if b, err := strconv.ParseBool(v); err == nil {
+				*dst = b
+			} else {
+				bad(k, "not a boolean")
 			}
-			*dst = b
 		}
 	}
 	str("AIGW_NAME", &c.Name)
@@ -669,9 +667,7 @@ func applyEnv(c *Config, env func(string) string) error {
 		case "off", "false", "0", "no":
 			c.LAN.MDNS = false
 		default:
-			if firstErr == nil {
-				firstErr = fmt.Errorf("AIGW_MDNS: \"on\" or \"off\"")
-			}
+			bad("AIGW_MDNS", `"on" or "off"`)
 		}
 	}
 	str("AIGW_DATA_DIR", &c.DataDir)
@@ -795,9 +791,7 @@ func applyEnv(c *Config, env func(string) string) error {
 			name, rest, ok1 := strings.Cut(f, "=")
 			scopes, file, ok2 := strings.Cut(rest, "@")
 			if !ok1 || !ok2 {
-				if firstErr == nil {
-					firstErr = fmt.Errorf("AIGW_OPERATOR_KEYS: <name>=<scope>[+<scope>...]@<keyfile>, comma separated")
-				}
+				bad("AIGW_OPERATOR_KEYS", "<name>=<scope>[+<scope>...]@<keyfile>, comma separated")
 				continue
 			}
 			c.OperatorKeys = append(c.OperatorKeys, OperatorKey{Name: name, Scopes: strings.Split(scopes, "+"), KeyFile: file})
@@ -810,11 +804,11 @@ func applyEnv(c *Config, env func(string) string) error {
 	num("AIGW_CHAT_TIMEOUT_SEC", &c.OpenAI.ChatTimeoutSec)
 	float := func(k string, dst *float64) {
 		if v := env(k); v != "" {
-			f, err := strconv.ParseFloat(v, 64)
-			if err != nil && firstErr == nil {
-				firstErr = fmt.Errorf("%s: not a number", k)
+			if f, err := strconv.ParseFloat(v, 64); err == nil {
+				*dst = f
+			} else {
+				bad(k, "not a number")
 			}
-			*dst = f
 		}
 	}
 	if v := strings.ToLower(strings.TrimSpace(env("AIGW_MARKETPLACE"))); v != "" {
@@ -824,9 +818,7 @@ func applyEnv(c *Config, env func(string) string) error {
 		case "off", "false", "0", "no":
 			c.Market.Enabled = false
 		default:
-			if firstErr == nil {
-				firstErr = fmt.Errorf("AIGW_MARKETPLACE: \"on\" or \"off\"")
-			}
+			bad("AIGW_MARKETPLACE", `"on" or "off"`)
 		}
 	}
 	float("AIGW_MARKET_FEE_PERCENT", &c.Market.FeePercent)
@@ -846,7 +838,7 @@ func applyEnv(c *Config, env func(string) string) error {
 	boolean("AIGW_MARKET_REQUIRE_PER_BUYER_KEYS", &c.Market.RequirePerBuyerKeys)
 	num("AIGW_MARKET_PER_BUYER_CACHE", &c.Market.PerBuyerCache)
 	num("AIGW_MARKET_PER_BUYER_TIMEOUT_MS", &c.Market.PerBuyerTimeoutMS)
-	return firstErr
+	return errors.Join(errs...)
 }
 
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)

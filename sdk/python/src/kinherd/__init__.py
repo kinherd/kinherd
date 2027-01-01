@@ -56,6 +56,8 @@ def _key(key: Optional[str]) -> str:
     key = key or _env("KEY")
     if not key:
         raise ValueError("no client key: pass key=… or set KINHERD_KEY, formerly AIGW_KEY (a hub client key, sk-aigw-…)")
+    if not (key.isascii() and key.isprintable()):
+        raise ValueError("the client key has a character that no key has, such as … or a line break: copy the whole key")
     return key
 
 

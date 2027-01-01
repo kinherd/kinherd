@@ -47,8 +47,8 @@ def call(hub: str, key: str, method: str, path: str, data: Optional[bytes] = Non
             r = e
         with r:
             status, got, raw = r.status, r.headers, r.read(cap + 1)
-    except urllib.error.URLError as e:  # before the whole request was sent
-        raise HubError("unavailable", f"cannot reach the hub at {hub}: {e.reason}") from e
+    except (urllib.error.URLError, http.client.InvalidURL) as e:  # before the whole request was sent
+        raise HubError("unavailable", f"cannot reach the hub at {hub}: {getattr(e, 'reason', e)}") from e
     except (OSError, http.client.HTTPException) as e:
         why = str(e) or type(e).__name__
         if method == "GET":

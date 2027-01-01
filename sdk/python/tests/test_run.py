@@ -128,6 +128,19 @@ class Run(unittest.TestCase):
         self.assertEqual((e.code, e.status), ("unavailable", 0))
         self.assertIn("cannot reach the hub at " + url, str(e))
 
+    def test_address_that_cannot_be_a_hubs(self):
+        for url in ("localhost:8080", "http://127.0.0.1:port"):
+            e = self.refused(url, "cls", PNG)
+            self.assertEqual((e.code, e.status), ("unavailable", 0))
+            self.assertIn("cannot reach the hub at " + url, str(e))
+
+    def test_key_that_cannot_be_sent(self):
+        with serve(hub) as (url, seen):
+            for key in ("sk-aigw-…", "sk-aigw-a\n"):
+                with self.assertRaisesRegex(ValueError, "the client key has a character that no key has"):
+                    kinherd.run("cls", PNG, hub=url, key=key)
+        self.assertEqual(seen, [])
+
     def test_no_answer_after_sending(self):
         with serve(lambda path: None) as (url, seen):
             e = self.refused(url, "cls", PNG)

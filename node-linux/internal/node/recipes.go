@@ -193,7 +193,7 @@ func httpBase(ws string) string {
 }
 
 func (n *Node) applyPendingRecipe() {
-	n.enforceMu.Lock() // no trust enforcement in the middle of an install (quarantine.go)
+	n.enforceMu.Lock() // no trust enforcement in the middle of an install (quarantine.go), except while it downloads
 	defer n.enforceMu.Unlock()
 	n.mu.Lock()
 	raw, send := n.pendingRc, n.recipeSend
@@ -255,13 +255,11 @@ func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.
 			log = append(log, "node.config."+k+" ignored on linux")
 		}
 	}
-	in := &pkg.Installer{HTTP: hub.HTTPClient(n.Creds.Pin.CertSHA256, 30*time.Minute), Base: httpBase(n.Creds.WSURL), Token: n.Creds.Token,
-		Root: n.Paths.Models(), Keys: n.Keys}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancel()
+	dl := n.newDownloads()
+	in := &pkg.Installer{HTTP: dl.client(), Base: httpBase(n.Creds.WSURL), Token: n.Creds.Token, Root: n.Paths.Models(), Keys: n.Keys}
 	tweaks = map[string]runtime.LoadOptions{}
 	for _, m := range r.Models {
-		_, note, err := in.Install(ctx, m.ID, m.Version)
+		_, note, err := in.Install(n.work, m.ID, m.Version)
 		if err != nil {
 			return "failed", strings.Join(append(log, m.ID+": "+err.Error()), "; "), nil
 		}

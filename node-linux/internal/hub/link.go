@@ -134,7 +134,8 @@ type Link struct {
 	failbackLAN  string
 	st           LinkStatus
 	hubLimit     int
-	sealAlias    string // the welcome's sealAlias (FeatureSealAlias), guarded by mu
+	endpoint     Endpoint // where the last welcome came from
+	sealAlias    string   // the welcome's sealAlias (FeatureSealAlias), guarded by mu
 	nudge        chan struct{}
 	runs         map[string]context.CancelFunc // jobs in flight by id, for cancel frames
 }
@@ -157,6 +158,13 @@ func (l *Link) limitLocked() int {
 		return min(l.MaxInFlight, l.hubLimit)
 	}
 	return l.MaxInFlight
+}
+
+// Endpoint is the hub's address the link is on; false while it is not connected.
+func (l *Link) Endpoint() (Endpoint, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.endpoint, l.st.State == StateConnected
 }
 
 // Idle reports whether no job runs and every result was sent.
@@ -449,7 +457,7 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 	w.HeartbeatSec = max(5, min(300, w.HeartbeatSec))
 	nudge := make(chan struct{}, 1)
 	l.mu.Lock()
-	l.hubLimit = w.MaxInFlight
+	l.hubLimit, l.endpoint = w.MaxInFlight, ep
 	l.sealAlias = w.SealAlias
 	l.nudge = nudge
 	l.st.State, l.st.HubName, l.st.NodeName, l.st.Pending, l.st.LastError, l.st.Since = StateConnected, w.Hub, w.Node, w.Pending, "", time.Now()

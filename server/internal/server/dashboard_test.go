@@ -98,7 +98,7 @@ func TestDashboardLoginAndCSRF(t *testing.T) {
 	}
 	_, page, h = b.get("/admin/login")
 	b.keepCookies(h)
-	st, _, h = b.post("/admin/login", url.Values{"csrf": {csrfOf(t, page)}, "key": {adminKey}})
+	st, _, h = b.post("/admin/login", url.Values{"csrf": {csrfOf(t, page)}, "key": {adminKey}}, "X-Forwarded-Proto", "https")
 	if st != 303 {
 		t.Fatalf("login: %d", st)
 	}

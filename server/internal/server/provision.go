@@ -483,21 +483,15 @@ func (s *Server) provisionAPI(w http.ResponseWriter, r *http.Request, p *auth.Pr
 	writeJSON(w, res.status, res.body)
 }
 
-// provisionAPI serves the same API on /account/api/… for the signed-in account. Every change needs the session's
-// X-CSRF-Token and an Origin naming this hub (route checks POSTs; PATCH and DELETE are checked here).
+// provisionAPI serves the same API on /account/api/… for the signed-in account. Its changes passed the check of
+// changes.go, like every change under /account.
 func (a *accounts) provisionAPI(w http.ResponseWriter, r *http.Request, path string, sess store.AccountSession, u store.User) {
 	if !a.s.provisionEnabled() {
 		jsonError(w, http.StatusNotFound, "not found")
 		return
 	}
-	if r.Method != http.MethodGet {
-		if !a.originOK(r) || r.Header.Get("Origin") == "" || !tokenOK(r.Header.Get("X-CSRF-Token"), sess.CSRF) {
-			jsonError(w, http.StatusForbidden, "refused: reload the page and try again")
-			return
-		}
-		if a.limited(w, "acct-provision|"+strconv.FormatInt(u.ID, 10), 60, time.Hour) {
-			return
-		}
+	if changes(r) && a.limited(w, "acct-provision|"+strconv.FormatInt(u.ID, 10), 60, time.Hour) {
+		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxProvisionBody+1))
 	if err != nil || len(body) > maxProvisionBody {

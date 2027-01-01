@@ -40,25 +40,32 @@ the operator can change any account's limits later.
   it later means everyone registers a new passkey (recovery codes still work). Allowed origins: `publicBase` plus
   `accounts.extraOrigins`. WebAuthn does not accept IP addresses as an RP ID, so the LAN listener
   (`https://192.168.x.y:8443`) cannot offer passkey sign-in. Sign-in happens on the public URL, or on `localhost`
-  for a hub on the same machine (`PUBLIC_BASE=http://localhost:8080`, not in Safari; pairing codes and links then name
-  `localhost` too). A hub without a domain of its own therefore has no accounts for other people; its
+  for a hub on the same machine (`PUBLIC_BASE=http://localhost:8080`; pairing codes and links then name `localhost`
+  too). A hub without a domain of its own therefore has no accounts for other people; its
   operator uses the dashboard and the admin key.
 - Resident keys (discoverable credentials) are preferred, so sign-in is "Sign in with a passkey" with no username;
   user verification is required. Attestation: `none` (we do not restrict authenticators).
 - An account may hold several passkeys (phone, laptop, security key) and name and remove them; removing the last one
   is refused unless unused recovery codes remain.
-- The sign counter and backup flags are stored and updated; a counter that goes backwards on a non-synced credential
-  is refused and audited.
+- The sign counter and backup flags are stored and updated. A counter that does not go up is a sign of a copied
+  passkey: the sign-in, confirmation or export is refused (401, with the reason on the page), with one log line and one
+  entry in the account's activity. Passkeys that always report 0, as synced ones do, are not affected.
 
 ## Sessions and CSRF
 
 - The session token is 256 bits from `crypto/rand`, stored hashed (SHA-256) in `account_sessions`, so a hub
   restart or redeploy does not sign people out and a database leak does not hand out sessions.
-- Cookie `aigw_account`: `Secure; HttpOnly; SameSite=Strict; Path=/account`. 12 h idle timeout, 30 days absolute.
+- Cookie `aigw_account`: `Secure; HttpOnly; SameSite=Strict; Path=/account`; without `Secure` only over plain http on
+  `localhost` or a loopback address and without a proxy header. 12 h idle timeout, 30 days absolute.
   The token rotates on sign-in and on every privilege change (adding a passkey, using a recovery code).
-- CSRF: every state-changing request is a POST carrying the session's CSRF token (a separate 256-bit value, compared
-  in constant time) and must pass the same-origin check the admin dashboard uses (Origin/Referer must be the hub).
-  WebAuthn ceremonies are JSON POSTs with the token in a header. A form whose token no longer matches (a tab left
+- **Clean-up.** At the start and every 6 hours the hub deletes what stopped working more than 30 days ago: ended
+  sessions, pairing codes, device requests, enrolment codes and used recovery codes. Invites are kept for good, and the
+  account's activity follows `audit.accountEventsDays`. Failed dashboard sign-ins are held in memory only, for the 15
+  minutes they count. The operator's list takes an account's last activity from its sessions, passkeys and keys, so
+  for an account unused for longer than that it shows the last sign-in or key use.
+- CSRF: every request with a method other than GET and HEAD must carry the session's CSRF token (a separate 256-bit
+  value, compared in constant time) and pass the same-origin check (Origin/Referer must be the hub); `/admin` has the
+  same rule. WebAuthn ceremonies are JSON POSTs with the token in a header. A form whose token no longer matches (a tab left
   open across a sign-out or a new sign-in) is refused with a page that links back to where it came from, or, with
   no session at all, with the sign-in page; API calls get a JSON error.
 - Return path: a signed-out visit to an account page (for example a device's `/account/devices?code=…` link) goes to
@@ -281,7 +288,7 @@ users            id, owner_id UNIQUE → owners, handle UNIQUE (lowercase), disp
                  status active|disabled, created_at, invite_id
 passkeys         id, user_id, credential_id UNIQUE, public_key, sign_count, aaguid, transports, backup_eligible,
                  backup_state, name, created_at, last_used_at
-recovery_codes   id, user_id, hash (SHA-256 with the hub pepper), used_at
+recovery_codes   id, user_id, hash (SHA-256), used_at
 account_sessions hash PRIMARY KEY, user_id, csrf, created_at, last_seen, expires_at, ip, user_agent
 invites          id, hash UNIQUE, note, created_at, expires_at, uses_left, revoked_at, handle ('' = any)
 account_limits   owner_id PRIMARY KEY, max_keys, max_nodes, rate_per_min, daily_quota, monthly_bytes, max_in_flight
@@ -291,4 +298,4 @@ node_device_keys key_id PRIMARY KEY, alg, pub, fingerprint, seen_at   (the devic
 imported_nodes   id, owner_id, name, alg, pub, fingerprint, models, created_at, imported_at  (awaiting pairing)
 ```
 
-Recovery codes are 16 random base32 characters (80 bits), so a peppered SHA-256 is enough; they are compared by hash.
+Recovery codes are 16 random base32 characters (80 bits), so a plain SHA-256 is enough; they are compared by hash.

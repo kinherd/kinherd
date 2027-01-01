@@ -243,7 +243,7 @@ func shutdown(d time.Duration, servers []*http.Server) {
 	wg.Wait()
 }
 
-// pruneLoop applies the audit retention at the start and every 6 hours.
+// pruneLoop applies the retention at the start and every 6 hours.
 func (s *Server) pruneLoop(ctx context.Context) {
 	tick := time.NewTicker(6 * time.Hour)
 	defer tick.Stop()
@@ -257,7 +257,8 @@ func (s *Server) pruneLoop(ctx context.Context) {
 	}
 }
 
-// pruneOld deletes audit rows, daily usage and account events older than the audit settings keep them.
+// pruneOld deletes audit rows, daily usage and account events older than the audit settings keep them, and what
+// sign-ins leave behind after signinDays.
 func (s *Server) pruneOld(now time.Time) {
 	a := s.cfg.Audit
 	report := func(what string, days int, n int64, err error) {
@@ -273,6 +274,9 @@ func (s *Server) pruneOld(now time.Time) {
 	report("daily usage", a.UsageDays, n, err)
 	n, err = s.st.PruneAccountEvents(a.AccountEventsDays, now)
 	report("account events", a.AccountEventsDays, n, err)
+	n, err = s.st.PruneSignins(signinDays, accountIdle, now)
+	report("old sign-ins and codes", signinDays, n, err)
+	s.dash.forgetFails(now)
 }
 
 // goBG runs f as a background loop that Stop waits for.

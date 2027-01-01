@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -130,28 +131,84 @@ func listenPort(addr string) int {
 	return n
 }
 
-// pepper returns the configured pepper, or one kept in <dataDir>/pepper (created on first start).
+// pepper returns the configured pepper, or the one kept in <dataDir>/pepper. Only a missing file gets a new pepper:
+// one that is there but cannot be used stops the start and is left as it is, because every stored key and node token
+// was hashed with what it held.
 func pepper(cfg config.Config) (string, error) {
 	if cfg.KeyPepper != "" {
 		return cfg.KeyPepper, nil
 	}
 	p := filepath.Join(cfg.DataDir, "pepper")
-	if b, err := os.ReadFile(p); err == nil && len(strings.TrimSpace(string(b))) >= 32 {
-		return strings.TrimSpace(string(b)), nil
+	b, err := os.ReadFile(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return newPepper(p)
 	}
+	if err == nil {
+		v := strings.TrimSpace(string(b))
+		n := len(strings.Trim(v, "\x00")) // a crash can leave zero bytes where the text was
+		if n >= 32 {
+			return v, nil
+		}
+		err = fmt.Errorf("%s holds %d characters, a pepper has at least 32", p, n)
+	}
+	return "", fmt.Errorf("the pepper file cannot be used: %w. Every API key and node token depends on it, so the hub makes no new one: "+
+		"make it readable or put it back from your backup (docs/SERVER.md, \"Backup and restore\"). Without a backup, delete it: "+
+		"the hub then starts with a new one, and every key and node token has to be made again", err)
+}
+
+// newPepper makes a pepper and keeps it in the new file p.
+func newPepper(p string) (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
 	}
 	v := hex.EncodeToString(b[:])
-	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(p, []byte(v+"\n"), 0o600); err != nil {
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	_, err = f.WriteString(v + "\n")
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		os.Remove(p) // the next start would take it for a damaged one
 		return "", fmt.Errorf("writing %s: %w", p, err)
 	}
 	slog.Warn("no AIGW_KEY_PEPPER configured: generated one in the data directory; back it up, keys stop working without it", "file", p)
 	return v, nil
+}
+
+// warnAdminKey says when the hub starts without an admin key, and why a configured key file gave none: config.Load
+// passes over a file it cannot use.
+func warnAdminKey(cfg config.Config, env func(string) string) {
+	var why []any
+	if file := env("AIGW_ADMIN_KEY_FILE"); file != "" && env("AIGW_ADMIN_KEY") == "" {
+		if reason := noSecret(file); reason != "" {
+			why = []any{"file", file, "reason", reason}
+		}
+	}
+	if cfg.AdminKey == "" {
+		slog.Warn("no admin key configured (AIGW_ADMIN_KEY): the dashboard and /v1/admin are disabled", why...)
+	} else if why != nil {
+		slog.Warn("the file AIGW_ADMIN_KEY_FILE names cannot be used: the admin key is the one in the config file", why...)
+	}
+}
+
+// noSecret is the reason why file holds no secret, "" when it does.
+func noSecret(file string) string {
+	fi, err := os.Stat(file)
+	if err == nil && !fi.Mode().IsRegular() && !fi.IsDir() {
+		return "" // a pipe gives its content only once, and config.Load has read it
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return err.Error()
+	}
+	if strings.TrimSpace(string(b)) == "" {
+		return "the file is empty"
+	}
+	return ""
 }
 
 func run(cfg config.Config) error {
@@ -163,9 +220,7 @@ func run(cfg config.Config) error {
 		slog.Info("hosted mode: sealed relay only, no plaintext OpenAI/Anthropic APIs, no LAN listener or mDNS, client IPs truncated",
 			"auditDays", cfg.Audit.RetentionDays, "usageDays", cfg.Audit.UsageDays, "accountEventsDays", cfg.Audit.AccountEventsDays)
 	}
-	if cfg.AdminKey == "" {
-		slog.Warn("no admin key configured (AIGW_ADMIN_KEY): the dashboard and /v1/admin are disabled")
-	}
+	warnAdminKey(cfg, os.Getenv)
 	dbPath := cfg.DBPath
 	if dbPath == "" {
 		dbPath = filepath.Join(cfg.DataDir, "hub.db")

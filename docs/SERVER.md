@@ -65,8 +65,11 @@ curl -s -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
   localhost:8080/openai/v1/embeddings
 ```
 
-The dashboard is at <http://localhost:8080/admin> (sign in with the admin key). Browsers accept the `Secure` session
-cookie on `localhost`; for another plain-http host set `AIGW_COOKIE_SECURE=false`, and only there.
+The dashboard is at <http://localhost:8080/admin> (sign in with the admin key), in Safari too: the session cookie goes
+without `Secure` when the hub is opened over plain http on `localhost` or a loopback address and the request carries no
+proxy header, and with it in every other case. For another plain-http host set `AIGW_COOKIE_SECURE=false`, and only
+there. A reverse proxy on the hub's own machine must send `X-Forwarded-For` (or another `X-Forwarded-*` header, `Via`
+or `Forwarded`), as the setups in this document do.
 
 Without Docker: `go run ./cmd/server` (defaults: `:8080`, `./data`), or `go build -o server ./cmd/server`.
 
@@ -690,10 +693,10 @@ model of an owner with its price, the suggested price, range and explanation, vi
 (balance, holds, spend, history) and Owners (create, top up, platform fee, ledger check).
 
 Login uses the admin key. It creates a random session (memory only, so a restart signs you out) in a cookie
-`aigw_session` with `Secure; HttpOnly; SameSite=Strict; Path=/admin`. Every form carries the session's CSRF token,
-and POSTs whose `Origin`/`Referer` names another host are refused. After 10 failed logins in 15 minutes an IP is
-locked out. A strict CSP is sent (`default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'`),
-with `no-store`.
+`aigw_session` with `Secure; HttpOnly; SameSite=Strict; Path=/admin` (no `Secure` over plain http on this machine, see
+above). Every form carries the session's CSRF token, and every request but GET and HEAD without it, or whose
+`Origin`/`Referer` names another host, is refused. After 10 failed logins in 15 minutes an IP is locked out. A strict
+CSP is sent (`default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'`), with `no-store`.
 
 The files under `/admin/static/` and `/account/static/` are linked with `?v=<hash of the file>` and may be cached for a
 year under that address; with another `v` or none they are checked on every use (`no-cache`, `ETag`). A cache in front
@@ -956,7 +959,7 @@ The hub then never sees a payload: it authenticates, routes, counts and relays s
 | `audit.jsonl` | off | startup refuses `audit.jsonlPath` |
 | Client IPs | stored as the /24 (IPv4) or /48 (IPv6) network in the audit log, account events, sessions, device requests, the waitlist and log lines | |
 | LAN client detection | off: a request is never "client on the owner's LAN", whatever its address (a private address only means a path around the public front), so local-only keys are served on no path and the indicator never shows `hub-lan` | |
-| Retention | audit 14 days, daily usage 396 days, account events 365 days (defaults; `audit.retentionDays` 1..90, the others not 0) | startup refuses keep-forever |
+| Retention | audit 14 days, daily usage 396 days, account events 365 days (defaults; `audit.retentionDays` 1..90, the others not 0); ended sign-ins and codes 30 days, as on every hub ([ACCOUNTS.md](ACCOUNTS.md#sessions-and-csrf)) | startup refuses keep-forever |
 
 The dashboard overview shows "Hosted mode" and this list. Hosted mode changes defaults only: settings in the file or
 the environment still win, within the refusals above.
@@ -1016,10 +1019,10 @@ are verified against the seed keys whatever this setting says.
 | `lan.certSha256` | `AIGW_LAN_CERT_SHA256` | the LAN certificate's, else `tls.cert`'s | pin advertised with the URLs (set it when another TLS proxy serves them; empty with neither = nodes use system trust) |
 | `dataDir` | `AIGW_DATA_DIR` | `./data` (`/data` in the image) | database and generated pepper |
 | `dbPath` | `AIGW_DB_PATH` | `<dataDir>/hub.db` | |
-| `adminKey` | `AIGW_ADMIN_KEY`, `AIGW_ADMIN_KEY_FILE` | none (admin disabled) | ≥ 32 characters |
+| `adminKey` | `AIGW_ADMIN_KEY`, `AIGW_ADMIN_KEY_FILE` | none (admin disabled) | ≥ 32 characters. A `_FILE` that is missing, empty or cannot be read gives no key: the hub starts without the admin API and dashboard (or with the key of the config file), and a warning at the start names the file and the reason |
 | `admin.allowFrom` | `AIGW_ADMIN_ALLOW_FROM` (comma list) | none (anywhere) | IPs/CIDRs the admin key, operator keys and the dashboard work from ([Keys](#keys)) |
 | `operatorKeys[]` | `AIGW_OPERATOR_KEYS` (`<name>=<scope>[+<scope>…]@<keyfile>`, comma list) | none | `{name, keyFile, scopes}`: keys for part of the admin API ([Operator keys](#operator-keys)) |
-| `keyPepper` | `AIGW_KEY_PEPPER`, `AIGW_KEY_PEPPER_FILE` | generated into `<dataDir>/pepper` when neither is set | HMAC pepper for key hashes. A `_FILE` that cannot be read, or is empty, stops the start (before this check, an unreadable `_FILE` made the hub hash keys with the pepper from the config file or `<dataDir>/pepper`: if your hub has run like that, compare that pepper with the `_FILE` content before you fix the file, because a different pepper makes every key and node token stop matching) |
+| `keyPepper` | `AIGW_KEY_PEPPER`, `AIGW_KEY_PEPPER_FILE` | generated into `<dataDir>/pepper` when neither is set and that file does not exist | HMAC pepper for key hashes. A damaged `<dataDir>/pepper` stops the start ([Backup and restore](#backup-and-restore)). A `_FILE` that cannot be read, or is empty, stops the start (before this check, an unreadable `_FILE` made the hub hash keys with the pepper from the config file or `<dataDir>/pepper`: if your hub has run like that, compare that pepper with the `_FILE` content before you fix the file, because a different pepper makes every key and node token stop matching) |
 | `brandName` | `AIGW_BRAND_NAME` | `Kinherd` | product name in the account pages' header, heading and footer, and the admin header (a service built on the hub sets its own) |
 | `publicBase` | `PUBLIC_BASE`, `AIGW_PUBLIC_BASE` | from the request | public URL shown in the dashboard (`https://hub.example.com`) |
 | `metricsAddr` | `METRICS_ADDR`, `AIGW_METRICS_ADDR` | none | separate unauthenticated `/metrics` listener |
@@ -1044,7 +1047,7 @@ are verified against the seed keys whatever this setting says.
 | `audit.accountEventsDays` | `AIGW_ACCOUNT_EVENTS_RETENTION_DAYS` | 0 = keep (hosted: 365) | account events older than this are pruned |
 | `hosted` | `AIGW_HOSTED` | false | [hosted mode](#hosted-mode): sealed relay only, no plaintext OpenAI/Anthropic APIs, no LAN listener or mDNS, truncated IPs, short retention |
 | `log.level` | `AIGW_LOG_LEVEL` | `info` | JSON logs on stdout |
-| `admin.cookieSecure` | `AIGW_COOKIE_SECURE` | true | |
+| `admin.cookieSecure` | `AIGW_COOKIE_SECURE` | true | false: no cookie is `Secure`, for plain http on another host than this machine |
 | `admin.sessionHours` | | 12 | |
 | `accounts.enabled` | `AIGW_ACCOUNTS` | true | self-service accounts at `/account` ([ACCOUNTS.md](ACCOUNTS.md)); passkeys need `publicBase` with a domain |
 | `accounts.registration` | `AIGW_ACCOUNTS_REGISTRATION` | invite | `invite`, `open` or `closed`; the operator's choice in the dashboard wins |
@@ -1177,6 +1180,14 @@ signing private key, so treat it as a secret.
 values in a password manager, created with the commands in [Secrets](#secrets). A pepper the hub made by itself is the
 file `<dataDir>/pepper`; the script does not copy it either. Keep a copy of it apart from the archives: after a restore
 without it, every key is dead.
+
+**The pepper file.** The hub makes `<dataDir>/pepper` only when there is none. A file that is there but is empty,
+shorter than 32 characters, unreadable or not a file stops the start with an error that names it, and the hub never
+writes to it. To come back: stop the hub, put your copy back (owned by the hub's user, mode 600), start it. API keys,
+node tokens and open pairing codes depend on the pepper; passkeys, sessions and recovery codes do not. Without a copy,
+delete the file: the hub starts with a new pepper, and every API key and node token has to be made again. Restoring
+`hub.db` into an empty data directory is the same case: put `pepper` next to it **before** the first start, or the hub
+makes a new one.
 
 **Restore** (Swarm; on the Docker host; the service and volume names are examples):
 

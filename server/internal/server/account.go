@@ -26,7 +26,7 @@ import (
 )
 
 // Self-service accounts at /account (docs/ACCOUNTS.md): passkey registration (by the operator's policy) and
-// sign-in, recovery codes, persistent hashed sessions, CSRF on every POST, per-IP rate limits and an events log.
+// sign-in, recovery codes, persistent hashed sessions, CSRF on every change, per-IP rate limits and an events log.
 // Everything an account page reads or writes is scoped to the session's owner.
 
 const (
@@ -35,6 +35,7 @@ const (
 	preCSRFCookie   = "aigw_account_p" // CSRF token before sign-in (double submit)
 	accountIdle     = 12 * time.Hour
 	accountAbsolute = 30 * 24 * time.Hour
+	signinDays      = 30 // how long ended sessions and used or expired one-time codes stay in the database
 	ceremonyTTL     = 5 * time.Minute
 	maxCeremonyBody = 64 << 10
 )
@@ -215,9 +216,9 @@ func (a *accounts) loadUser(u store.User) (*waUser, error) {
 	return w, nil
 }
 
-func (a *accounts) cookie(name, value string, maxAge int) *http.Cookie {
+func (a *accounts) cookie(r *http.Request, name, value string, maxAge int) *http.Cookie {
 	return &http.Cookie{Name: name, Value: value, Path: "/account", MaxAge: maxAge, HttpOnly: true,
-		Secure: a.s.cfg.Admin.CookieSecure, SameSite: http.SameSiteStrictMode}
+		Secure: a.s.secureCookies(r), SameSite: http.SameSiteStrictMode}
 }
 
 func (a *accounts) handler() http.Handler {
@@ -239,7 +240,7 @@ func (a *accounts) handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if r.Method == http.MethodPost && !a.originOK(r) {
+		if changes(r) && !a.originOK(r) {
 			http.Error(w, "cross-origin request refused", http.StatusForbidden)
 			return
 		}
@@ -251,31 +252,13 @@ func (a *accounts) handler() http.Handler {
 	})
 }
 
-// originOK: POSTs must carry an Origin (or Referer) naming this hub; JSON ceremonies always need Origin.
+// originOK: a change must come from a page of this hub (changes.go); the API always needs the Origin.
 func (a *accounts) originOK(r *http.Request) bool {
-	o := r.Header.Get("Origin")
-	if o == "" || o == "null" {
-		if strings.HasPrefix(r.URL.Path, "/account/api/") {
-			return false
-		}
-		o = r.Header.Get("Referer")
-	}
-	if o == "" {
-		return true // forms: SameSite=Strict cookies and the CSRF token still apply
-	}
-	u, err := url.Parse(o)
-	if err != nil {
-		return false
-	}
-	if pb, err := url.Parse(a.s.cfg.PublicBase); err == nil && strings.EqualFold(u.Host, pb.Host) {
-		return true
-	}
+	hosts := []string{urlHost(a.s.cfg.PublicBase)}
 	for _, e := range a.s.cfg.Accounts.ExtraOrigins {
-		if eu, err := url.Parse(e); err == nil && strings.EqualFold(u.Host, eu.Host) {
-			return true
-		}
+		hosts = append(hosts, urlHost(e))
 	}
-	return false
+	return sentFrom(r, strings.HasPrefix(r.URL.Path, "/account/api/"), hosts...)
 }
 
 // onPublicHost: passkeys are bound to publicBase's host; on the LAN listener (an IP) the page points there instead.
@@ -381,7 +364,7 @@ func (a *accounts) preCSRF(w http.ResponseWriter, r *http.Request) string {
 		return c.Value
 	}
 	t := store.RandomToken(32)
-	http.SetCookie(w, a.cookie(preCSRFCookie, t, 3600))
+	http.SetCookie(w, a.cookie(r, preCSRFCookie, t, 3600))
 	return t
 }
 
@@ -389,13 +372,9 @@ func tokenOK(got, want string) bool {
 	return want != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
-// csrfOK checks a POST: the session's token when signed in, else the pre-sign-in double-submit cookie. JSON
-// requests send it in X-CSRF-Token, forms in the csrf field.
+// csrfOK checks a change: the session's token when signed in, else the pre-sign-in double-submit cookie.
 func (a *accounts) csrfOK(r *http.Request, sess *store.AccountSession) bool {
-	got := r.Header.Get("X-CSRF-Token")
-	if got == "" {
-		got = r.PostFormValue("csrf")
-	}
+	got := sentToken(r)
 	if sess != nil {
 		return tokenOK(got, sess.CSRF)
 	}
@@ -421,7 +400,7 @@ func (a *accounts) route(w http.ResponseWriter, r *http.Request) {
 	ip := ipBucket(info(r).ip)
 	sess, u, token, signedIn := a.current(r)
 	get, post := r.Method == http.MethodGet, r.Method == http.MethodPost
-	if post {
+	if changes(r) {
 		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 			r.Body = http.MaxBytesReader(w, r.Body, maxCeremonyBody)
 			if err := r.ParseForm(); err != nil {
@@ -518,7 +497,7 @@ func (a *accounts) route(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, signinURL(safeNext(r.URL.RequestURI())), http.StatusSeeOther) // back here after signing in
 	case path == "/account/signout" && post:
 		_ = a.s.st.DeleteSession(token)
-		http.SetCookie(w, a.cookie(accountCookie, "", -1))
+		http.SetCookie(w, a.cookie(r, accountCookie, "", -1))
 		a.event(u.Owner, "sign-out", r, "")
 		http.Redirect(w, r, "/account/signin", http.StatusSeeOther)
 	case path == "/account/sessions/signout-others" && post:
@@ -599,7 +578,7 @@ func (a *accounts) reauthBegin(w http.ResponseWriter, r *http.Request, u store.U
 		jsonError(w, http.StatusInternalServerError, "could not start the confirmation")
 		return
 	}
-	a.newCeremony(w, &ceremony{kind: "reauth", data: *data, uid: u.ID})
+	a.newCeremony(w, r, &ceremony{kind: "reauth", data: *data, uid: u.ID})
 	jsonOK(w, opts)
 }
 
@@ -620,9 +599,13 @@ func (a *accounts) reauthFinish(w http.ResponseWriter, r *http.Request, u store.
 		return
 	}
 	cred, err := a.wa.ValidateLogin(wu, cer.data, parsed)
-	if err != nil || cred.Authenticator.CloneWarning {
+	if err != nil {
 		a.event(u.Owner, "reauth-failed", r, protocolDetail(err))
 		jsonError(w, http.StatusUnauthorized, "this passkey could not confirm it is you")
+		return
+	}
+	if cred.Authenticator.CloneWarning {
+		a.refuseCopied(w, r, u, "reauth-failed")
 		return
 	}
 	raw, _ := json.Marshal(cred)
@@ -657,7 +640,7 @@ func (a *accounts) registerPage(w http.ResponseWriter, r *http.Request) {
 	a.render(w, r, "register", data, http.StatusOK)
 }
 
-func (a *accounts) newCeremony(w http.ResponseWriter, c *ceremony) {
+func (a *accounts) newCeremony(w http.ResponseWriter, r *http.Request, c *ceremony) {
 	id := store.RandomToken(32)
 	c.exp = time.Now().Add(ceremonyTTL)
 	a.mu.Lock()
@@ -674,7 +657,7 @@ func (a *accounts) newCeremony(w http.ResponseWriter, c *ceremony) {
 	}
 	a.ceremonies[id] = c
 	a.mu.Unlock()
-	http.SetCookie(w, a.cookie(ceremonyCookie, id, int(ceremonyTTL.Seconds())))
+	http.SetCookie(w, a.cookie(r, ceremonyCookie, id, int(ceremonyTTL.Seconds())))
 }
 
 // takeCeremony returns the request's ceremony of kind and forgets it (each works once).
@@ -683,7 +666,7 @@ func (a *accounts) takeCeremony(w http.ResponseWriter, r *http.Request, kind str
 	if err != nil {
 		return nil
 	}
-	http.SetCookie(w, a.cookie(ceremonyCookie, "", -1))
+	http.SetCookie(w, a.cookie(r, ceremonyCookie, "", -1))
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	cer := a.ceremonies[c.Value]
@@ -761,7 +744,7 @@ func (a *accounts) registerBegin(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusInternalServerError, "could not start the passkey registration")
 		return
 	}
-	a.newCeremony(w, &ceremony{kind: "register", data: *data, handle: h, display: display, invite: in.Invite, wid: wid})
+	a.newCeremony(w, r, &ceremony{kind: "register", data: *data, handle: h, display: display, invite: in.Invite, wid: wid})
 	jsonOK(w, opts)
 }
 
@@ -860,6 +843,15 @@ func protocolDetail(err error) string {
 	return err.Error()
 }
 
+// refuseCopied answers a passkey whose sign counter did not go up, which happens when a copy of it was used: one log
+// line, and event in the account's activity.
+func (a *accounts) refuseCopied(w http.ResponseWriter, r *http.Request, u store.User, event string) {
+	slog.Warn("passkey refused: its sign counter went backwards, it may have been copied", "account", u.ID, "event", event,
+		"ip", a.s.storedIP(info(r).ip), "requestId", info(r).id)
+	a.event(u.Owner, event, r, "sign counter went backwards (possible cloned authenticator)")
+	jsonError(w, http.StatusUnauthorized, "this passkey reported an old sign counter; use another passkey or sign in with a recovery code")
+}
+
 // startSession signs u in on a fresh token (rotation: any old cookie is replaced).
 func (a *accounts) startSession(w http.ResponseWriter, r *http.Request, u store.User) string {
 	if c, err := r.Cookie(accountCookie); err == nil {
@@ -870,8 +862,8 @@ func (a *accounts) startSession(w http.ResponseWriter, r *http.Request, u store.
 		slog.Error("account session", "err", err)
 		return ""
 	}
-	http.SetCookie(w, a.cookie(accountCookie, tok, int(accountAbsolute.Seconds())))
-	http.SetCookie(w, a.cookie(preCSRFCookie, "", -1))
+	http.SetCookie(w, a.cookie(r, accountCookie, tok, int(accountAbsolute.Seconds())))
+	http.SetCookie(w, a.cookie(r, preCSRFCookie, "", -1))
 	return tok
 }
 
@@ -881,7 +873,7 @@ func (a *accounts) signinBegin(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusInternalServerError, "could not start the sign-in")
 		return
 	}
-	a.newCeremony(w, &ceremony{kind: "signin", data: *data})
+	a.newCeremony(w, r, &ceremony{kind: "signin", data: *data})
 	jsonOK(w, opts)
 }
 
@@ -912,8 +904,7 @@ func (a *accounts) signinFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cred.Authenticator.CloneWarning {
-		a.event(found.u.Owner, "sign-in-refused", r, "sign counter went backwards (possible cloned authenticator)")
-		jsonError(w, http.StatusUnauthorized, "this passkey reported an old sign counter; sign in with another passkey or a recovery code")
+		a.refuseCopied(w, r, found.u, "sign-in-refused")
 		return
 	}
 	raw, _ := json.Marshal(cred)
@@ -969,7 +960,7 @@ func (a *accounts) addKeyBegin(w http.ResponseWriter, r *http.Request, u store.U
 		jsonError(w, http.StatusInternalServerError, "could not start the passkey registration")
 		return
 	}
-	a.newCeremony(w, &ceremony{kind: "addkey", data: *data, uid: u.ID})
+	a.newCeremony(w, r, &ceremony{kind: "addkey", data: *data, uid: u.ID})
 	jsonOK(w, opts)
 }
 

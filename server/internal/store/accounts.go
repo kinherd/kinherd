@@ -673,11 +673,33 @@ func (s *Store) DeleteSessions(uid int64, keep string) (int, error) {
 	return int(n), nil
 }
 
-// PruneSessions deletes expired sessions.
-func (s *Store) PruneSessions(idle time.Duration) error {
-	now := time.Now()
-	_, err := s.db.Exec(`DELETE FROM account_sessions WHERE expires_at<? OR last_seen<?`, now.UnixMilli(), now.Add(-idle).UnixMilli())
-	return err
+// signinStep is pruneStep for the tables of PruneSignins: they have no index on the time, and one or two on random
+// hashes.
+const signinStep = 1000
+
+// PruneSignins deletes what sign-in and pairing leave behind, days after it stopped working: sessions (idle is how long
+// one lasts unused), pairing codes, device requests, account enrolment codes and used recovery codes. Invites stay.
+func (s *Store) PruneSignins(days int, idle time.Duration, now time.Time) (int64, error) {
+	before := now.AddDate(0, 0, -days)
+	var total int64
+	var errs []error
+	for _, t := range []struct {
+		table, column string
+		before        time.Time
+	}{
+		{"account_sessions", "last_seen", before.Add(-idle)},
+		{"pairings", "expires_at", before},
+		{"device_auth", "expires_at", before},
+		{"account_enrolments", "expires_at", before},
+		{"recovery_codes", "used_at", before},
+	} {
+		n, err := s.pruneBy(signinStep, t.table, t.column, t.before.UnixMilli())
+		total += n
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", t.table, err))
+		}
+	}
+	return total, errors.Join(errs...)
 }
 
 // Invite is an operator's invitation (the code itself is only returned when created).

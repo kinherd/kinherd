@@ -5,7 +5,6 @@ package server
 import (
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"embed"
 	"encoding/csv"
 	"encoding/hex"
@@ -53,8 +52,8 @@ type session struct {
 }
 
 // dashboard is the server-rendered /admin UI. Login with the admin key creates a random session id (memory only)
-// in a Secure, HttpOnly, SameSite=Strict cookie scoped to /admin; every form carries the session's CSRF token, and
-// POSTs with a foreign Origin are refused.
+// in a Secure (cookies.go), HttpOnly, SameSite=Strict cookie scoped to /admin; every form carries the session's
+// CSRF token, and changes with a foreign Origin are refused (changes.go).
 type dashboard struct {
 	s     *Server
 	pages map[string]*template.Template
@@ -174,7 +173,7 @@ func (d *dashboard) handler() http.Handler {
 			return
 		}
 		h.Set("Cache-Control", "no-store")
-		if r.Method == http.MethodPost && !d.sameOrigin(r) {
+		if changes(r) && !sentFrom(r, false, r.Host, urlHost(d.s.cfg.PublicBase)) {
 			http.Error(w, "cross-origin form post refused", http.StatusForbidden)
 			return
 		}
@@ -188,7 +187,7 @@ func (d *dashboard) handler() http.Handler {
 			return
 		}
 		info(r).principal = &auth.Principal{Name: "admin", Kind: auth.KindAdmin}
-		if r.Method == http.MethodPost {
+		if changes(r) {
 			if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct == "multipart/form-data" {
 				// Uploads are streamed, never buffered: the csrf field must be the form's first part.
 				mr, err := r.MultipartReader()
@@ -199,12 +198,12 @@ func (d *dashboard) handler() http.Handler {
 						tok, _ = io.ReadAll(io.LimitReader(part, 128))
 					}
 				}
-				if err != nil || subtle.ConstantTimeCompare(tok, []byte(sess.csrf)) != 1 {
+				if err != nil || !tokenOK(string(tok), sess.csrf) {
 					http.Error(w, "invalid or missing CSRF token; reload the page", http.StatusForbidden)
 					return
 				}
 				r = r.WithContext(context.WithValue(r.Context(), multipartKey{}, mr))
-			} else if err := r.ParseForm(); err != nil || subtle.ConstantTimeCompare([]byte(r.PostFormValue("csrf")), []byte(sess.csrf)) != 1 {
+			} else if err := r.ParseForm(); err != nil || !tokenOK(sentToken(r), sess.csrf) {
 				http.Error(w, "invalid or missing CSRF token; reload the page", http.StatusForbidden)
 				return
 			}
@@ -213,30 +212,8 @@ func (d *dashboard) handler() http.Handler {
 	})
 }
 
-// sameOrigin refuses POSTs whose Origin (or Referer) names another host.
-func (d *dashboard) sameOrigin(r *http.Request) bool {
-	o := r.Header.Get("Origin")
-	if o == "" || o == "null" {
-		o = r.Header.Get("Referer")
-	}
-	if o == "" {
-		return true // SameSite=Strict and the CSRF token still apply
-	}
-	u, err := url.Parse(o)
-	if err != nil {
-		return false
-	}
-	if strings.EqualFold(u.Host, r.Host) {
-		return true
-	}
-	if pb, err := url.Parse(d.s.cfg.PublicBase); err == nil && pb.Host != "" && strings.EqualFold(u.Host, pb.Host) {
-		return true
-	}
-	return false
-}
-
-func (d *dashboard) cookie(name, value string, maxAge int) *http.Cookie {
-	return &http.Cookie{Name: name, Value: value, Path: "/admin", MaxAge: maxAge, HttpOnly: true, Secure: d.s.cfg.Admin.CookieSecure,
+func (d *dashboard) cookie(r *http.Request, name, value string, maxAge int) *http.Cookie {
+	return &http.Cookie{Name: name, Value: value, Path: "/admin", MaxAge: maxAge, HttpOnly: true, Secure: d.s.secureCookies(r),
 		SameSite: http.SameSiteStrictMode}
 }
 
@@ -255,17 +232,30 @@ func (d *dashboard) session(r *http.Request) *session {
 	return s
 }
 
+const loginWindow = 15 * time.Minute // how long a failed login counts
+
 func (d *dashboard) loginAllowed(ip string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	var recent []time.Time
 	for _, t := range d.fails[ip] {
-		if time.Since(t) < 15*time.Minute {
+		if time.Since(t) < loginWindow {
 			recent = append(recent, t)
 		}
 	}
 	d.fails[ip] = recent
 	return len(recent) < 10
+}
+
+// forgetFails drops the addresses whose last failed login no longer counts.
+func (d *dashboard) forgetFails(now time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for ip, f := range d.fails {
+		if len(f) == 0 || now.Sub(f[len(f)-1]) >= loginWindow {
+			delete(d.fails, ip)
+		}
+	}
 }
 
 func (d *dashboard) loginFailed(ip string) {
@@ -275,22 +265,23 @@ func (d *dashboard) loginFailed(ip string) {
 }
 
 func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
-	ip := info(r).ip
+	ip, status := info(r).ip, http.StatusOK
 	data := map[string]any{"Title": "Sign in", "NoAdmin": !d.s.auth.HasAdmin()}
+	tok := ""
+	if c, err := r.Cookie(loginCookie); err == nil && len(c.Value) == 64 {
+		tok = c.Value
+	}
 	if r.Method == http.MethodPost {
 		_ = r.ParseForm()
-		c, err := r.Cookie(loginCookie)
 		switch {
-		case err != nil || c.Value == "" || subtle.ConstantTimeCompare([]byte(c.Value), []byte(r.PostFormValue("csrf"))) != 1:
+		case !tokenOK(r.PostFormValue("csrf"), tok):
 			data["Error"] = "The sign-in form expired; try again."
 		case !d.loginAllowed(ip):
-			data["Error"] = "Too many failed attempts; wait 15 minutes."
-			w.WriteHeader(http.StatusTooManyRequests)
+			data["Error"], status = "Too many failed attempts; wait 15 minutes.", http.StatusTooManyRequests
 		case !d.s.auth.IsAdminKey(strings.TrimSpace(r.PostFormValue("key"))):
 			d.loginFailed(ip)
 			slog.Warn("dashboard login failed", "ip", d.s.storedIP(ip))
-			data["Error"] = "Wrong admin key."
-			w.WriteHeader(http.StatusUnauthorized)
+			data["Error"], status = "Wrong admin key.", http.StatusUnauthorized
 		default:
 			id := randomToken()
 			hours := d.s.cfg.Admin.SessionHours
@@ -302,8 +293,8 @@ func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
 			}
 			d.sessions[id] = &session{csrf: randomToken(), exp: time.Now().Add(time.Duration(hours) * time.Hour)}
 			d.mu.Unlock()
-			http.SetCookie(w, d.cookie(sessionCookie, id, hours*3600))
-			http.SetCookie(w, d.cookie(loginCookie, "", -1))
+			http.SetCookie(w, d.cookie(r, sessionCookie, id, hours*3600))
+			http.SetCookie(w, d.cookie(r, loginCookie, "", -1))
 			info(r).principal = &auth.Principal{Name: "admin", Kind: auth.KindAdmin}
 			slog.Info("dashboard login", "ip", d.s.storedIP(ip))
 			http.Redirect(w, r, "/admin", http.StatusSeeOther)
@@ -314,9 +305,15 @@ func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	tok := randomToken()
-	http.SetCookie(w, d.cookie(loginCookie, tok, 600))
+	// The form's token stays the same until a sign-in, for every open sign-in page, and lasts as long as the browser:
+	// a page that waited, or was opened in a second tab, still takes the key.
+	if tok == "" {
+		tok = randomToken()
+		http.SetCookie(w, d.cookie(r, loginCookie, tok, 0))
+	}
 	data["CSRF"] = tok
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
 	d.render(w, "login", data)
 }
 
@@ -456,7 +453,7 @@ func (d *dashboard) route(w http.ResponseWriter, r *http.Request, sess *session)
 			delete(d.sessions, c.Value)
 			d.mu.Unlock()
 		}
-		http.SetCookie(w, d.cookie(sessionCookie, "", -1))
+		http.SetCookie(w, d.cookie(r, sessionCookie, "", -1))
 		http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
 	default:
 		if !d.marketRoute(w, r, path, data) {

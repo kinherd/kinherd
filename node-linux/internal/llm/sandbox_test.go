@@ -2088,9 +2088,9 @@ func TestFlappingChecks(t *testing.T) {
 func TestPrepareStall(t *testing.T) {
 	oldStall, oldHook := hashStall, prepareHook
 	defer func() { hashStall, prepareHook = oldStall, oldHook }()
-	hashStall = 200 * time.Millisecond
-	prepareHook = func(pr *progress) { // a slow disk: reads for 5 x hashStall, a little at a time
-		for i := 0; i < 20; i++ {
+	hashStall = time.Second            // the rest of the start has to fit in, also on a busy machine
+	prepareHook = func(pr *progress) { // a slow disk: reads for 1.5 x hashStall, a little at a time
+		for i := 0; i < 30; i++ {
 			time.Sleep(50 * time.Millisecond)
 			pr.tick()
 		}

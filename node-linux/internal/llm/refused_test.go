@@ -75,6 +75,7 @@ func TestPassingRefusalRetriedOnResume(t *testing.T) {
 			defer cancel()
 			refused := func(st Status) bool { return strings.Contains(st.Error, x.reason) && st.PID == 0 }
 			waitFor(t, s, "refused", func(st Status) bool { return st.State == StateError && refused(st) })
+			planTimeout, hashStall = oldPT, oldStall // the short limit is for the start that has to fail
 			bad.Store(false)
 			time.Sleep(50 * time.Millisecond)
 			if n := tries.Load(); n != 1 || s.Status().State != StateError {

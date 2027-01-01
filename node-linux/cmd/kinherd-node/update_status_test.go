@@ -73,7 +73,10 @@ func TestUpdateRollback(t *testing.T) {
 		if got, _ := os.ReadFile(up.Exe); string(got) != "old" {
 			t.Errorf("binary %q", got)
 		}
-		if !strings.Contains(b.String(), "Back to 0.3.1; 0.3.2 is not installed again") || strings.Contains(b.String(), "until you restart it") != (r == nil) {
+		if strings.Contains(b.String(), "--unblock") { // the binary now in place may be too old to have it
+			t.Errorf("names a flag of the newer version: %q", b.String())
+		}
+		if !strings.Contains(b.String(), "Back to 0.3.1; 0.3.2 is not installed again by itself. To get it back, run the hub's install.sh") || strings.Contains(b.String(), "until you restart it") != (r == nil) {
 			t.Errorf("says %q", b.String())
 		}
 	}

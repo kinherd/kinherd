@@ -25,6 +25,7 @@ import (
 	"kinherd.dev/hub/node-linux/internal/config"
 	"kinherd.dev/hub/node-linux/internal/guest"
 	"kinherd.dev/hub/node-linux/internal/hub"
+	"kinherd.dev/hub/node-linux/internal/llm"
 	"kinherd.dev/hub/node-linux/internal/runtime"
 )
 
@@ -370,6 +371,35 @@ func TestStatusFileWrites(t *testing.T) {
 	}
 	h.send(c, job("j1"))
 	wait(t, "the job in status.json", func() bool { return read().Link.Served == 1 })
+}
+
+// The hub hears at once that a chat model has loaded, not at the next look around.
+func TestLoadedChatModelIsToldAtOnce(t *testing.T) {
+	h := newLinkHub(t, false)
+	up := make(chan struct{})
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-up
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	defer engine.Close()
+	old := servingNode(t, h)
+	old.Settings.LLM = []llm.Config{{ID: "chat", URL: engine.URL}}
+	n, err := New(old.Paths, old.Settings, old.Creds, old.Log, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.Settings.Policy.CheckSeconds = 60
+	serve(t, n)
+	<-h.conns
+	close(up)
+	start := time.Now()
+	h.next("chat model", func(m map[string]any) bool {
+		b, _ := json.Marshal(m["models"])
+		return strings.Contains(string(b), `"chat"`)
+	})
+	if took := time.Since(start); took > lookEvery*3/4 {
+		t.Errorf("after %s", took)
+	}
 }
 
 // On the LAN link, packages and the revocation list come from there too: nothing asks the public address.

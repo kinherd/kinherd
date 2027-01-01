@@ -778,6 +778,10 @@ func (n *Node) Serve(ctx context.Context) error {
 	var result error
 	var idle <-chan struct{} // closed when a stopping node may end
 	for {
+		var load <-chan time.Time
+		if n.llmLoading() { // asked before llmReady: one that loads in between is seen at the next look
+			load = loading.C
+		}
 		if r := n.llmReady(); r != ready { // a chat model finished loading or went away: tell the hub now
 			ready = r
 			n.link.Nudge()
@@ -785,10 +789,6 @@ func (n *Node) Serve(ctx context.Context) error {
 		if s := n.summary(); s != said || time.Since(written) >= statusEvery {
 			said = s
 			write(n.Status())
-		}
-		var load <-chan time.Time
-		if n.llmLoading() {
-			load = loading.C
 		}
 		select {
 		case <-stop:

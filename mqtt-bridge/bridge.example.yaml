@@ -4,13 +4,13 @@ hub:
   url: https://ai.example.com           # the hub's public URL (or http://hub:8080 on the same Docker network)
   keyFile: /run/secrets/aigw/hub.key     # client key, scoped to the models below (env AIGW_BRIDGE_HUB_KEY_FILE)
   # caFile: /run/secrets/aigw/hub-ca.pem # only for a hub with a private CA / self-signed certificate
-  ownNodesOnly: true                     # X-Max-Price: 0 → only your own (free) nodes; never the market
+  ownNodesOnly: true                     # X-Max-Price: 0 → never a paid node; only your own while the key's "shared" is off
   timeoutSec: 30                         # per attempt
   retries: 2                             # on 429 busy, 502/503/504 and network errors (not timeouts); honours Retry-After
 
 mqtt:
   url: mqtt://core-mosquitto:1883        # mqtts://host:8883 for TLS, ws:// / wss:// also work (MQTT v5 broker)
-  clientId: kinherd-mqtt-bridge
+  clientId: kinherd-mqtt-bridge          # each bridge on a broker needs its own
   username: aigw
   passwordFile: /run/secrets/aigw/mqtt.password   # env AIGW_BRIDGE_MQTT_PASSWORD_FILE
   # caFile: /run/secrets/aigw/broker-ca.pem       # mqtts/wss with a private CA

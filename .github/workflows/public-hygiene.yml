@@ -30,7 +30,6 @@ jobs:
       - name: commits and branch name
         env:
           EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -38,10 +37,8 @@ jobs:
         run: |
           if [ "$EVENT" = pull_request ]; then
             range="$PR_BASE..$PR_HEAD"
-          elif [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            range="$BEFORE..$AFTER"
           else
-            range="$AFTER" # new branch, tag or forced push: everything reachable
+            range="$AFTER" # everything reachable, in under a second: a run cancelled by the next push leaves no gap
           fi
           echo "commit range: $range"
           bash scripts/check-public.sh --no-refs --range "$range" git .

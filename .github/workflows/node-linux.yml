@@ -1,4 +1,4 @@
-# Linux node (node-linux/): vet, race tests, amd64/arm64 cross-builds and govulncheck.
+# Linux node (node-linux/): vet, race tests and amd64/arm64 cross-builds.
 # GitHub registers a workflow only after an event triggers it; path filters include this file.
 name: node-linux
 
@@ -16,8 +16,6 @@ on:
       - .github/workflows/node-linux.yml
   pull_request:
     paths: *paths
-  schedule:
-    - cron: "27 5 * * 1" # weekly govulncheck against new advisories
   workflow_dispatch:
 
 permissions:
@@ -33,7 +31,6 @@ defaults:
 
 jobs:
   lint:
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -51,7 +48,7 @@ jobs:
       - name: installer restarts the service after an upgrade
         run: sh test/install-restart.sh
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        if: steps.go.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         with:
           path: |
             ~/.cache/go-build
@@ -60,7 +57,6 @@ jobs:
 
   # Debian 13 and Ubuntu 24.04 default to umask 0002 (user private groups): the tests must pass under both.
   test:
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -76,13 +72,13 @@ jobs:
         uses: ./.github/actions/setup-go-warm
         with:
           module: node-linux
-          job: race-${{ matrix.umask }}
+          job: race # one cache for both: they build the same
       # -count=1: every test really runs, also when the restored cache holds a pass for the same code
       - env:
           UMASK: ${{ matrix.umask }}
         run: umask "$UMASK" && go test -race -count=1 ./...
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        if: matrix.umask == '0022' && steps.go.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         with:
           path: |
             ~/.cache/go-build
@@ -90,7 +86,6 @@ jobs:
           key: ${{ steps.go.outputs.key }}
 
   build:
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -111,22 +106,9 @@ jobs:
           retention-days: 7
           if-no-files-found: error
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        if: steps.go.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
           key: ${{ steps.go.outputs.key }}
-
-  govulncheck:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: node-linux/go.mod
-          cache-dependency-path: node-linux/go.sum
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...

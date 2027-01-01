@@ -1,0 +1,48 @@
+# govulncheck for the three Go modules: when a dependency changes, on release tags, and weekly for new advisories.
+# Other pushes do not wait for it: a new advisory is not the fault of the change that is being pushed.
+name: vuln
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*", "node-v*"] # path filters do not apply to tags
+    paths: &paths
+      - "*/go.mod"
+      - "*/go.sum"
+      - .github/workflows/vuln.yml
+  pull_request:
+    paths: *paths
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [server, node-linux, mqtt-bridge]
+    name: govulncheck (${{ matrix.module }})
+    # node-release.yml waits for this workflow; the bridge is not part of that release
+    continue-on-error: ${{ github.ref_type == 'tag' && matrix.module == 'mqtt-bridge' }}
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -284,6 +285,24 @@ func (c *Config) validate() error {
 	}
 	if l.RatePerMinute < -1 {
 		bad("limits.ratePerMinute: -1 (unlimited) or more")
+	}
+	// Only what cannot work is refused: 1 or more, and no more than fits where the number goes.
+	for _, n := range []struct {
+		key    string
+		v, max int
+	}{
+		{"topK", c.TopK, math.MaxInt},
+		{"limits.maxQueueWaitSec", l.MaxQueueWaitSec, 1e9},
+		{"limits.dedupeTTLMin", l.DedupeTTLMin, 1e8},
+		{"limits.dedupeMax", l.DedupeMax, math.MaxInt},
+		{"mqtt.keepAliveSec", c.MQTT.KeepAliveSec, 65535},
+		{"frigate.timeoutSec", c.Frigate.TimeoutSec, 1e9},
+	} {
+		if n.v < 1 {
+			bad("%s: 1 or more", n.key)
+		} else if n.v > n.max {
+			bad("%s: at most %d", n.key, n.max)
+		}
 	}
 
 	for _, m := range c.Models {

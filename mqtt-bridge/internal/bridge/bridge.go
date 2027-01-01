@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/eclipse/paho.golang/autopaho"
+	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
 )
 
@@ -48,6 +49,8 @@ type Bridge struct {
 	conns          atomic.Int64  // counts connection ups and downs; a resubscribe loop stops when it changes
 	smu            sync.Mutex    // orders conns changes on a disconnect with the up/subFailed writes
 	subRetry       time.Duration // first resubscribe delay (0: 5 s)
+	connectedAt    time.Time     // last connection up; only autopaho's connection goroutine
+	reconnectWait  time.Duration // last wait after a short connection; only autopaho's connection goroutine
 	afterSubscribe func()        // tests: runs in onUp between subscribing and setting the state
 	healthAddr     atomic.Value  // string, the health endpoint's bound address
 
@@ -68,6 +71,13 @@ type Bridge struct {
 	// itself (tests).
 	Ready     chan struct{}
 	readyOnce sync.Once
+
+	// publishCtx ends when a stop gives up on the broker: everything still to publish after the drain shares one
+	// stopGrace instead of waiting for the broker one after the other.
+	publishCtx  context.Context
+	stopPublish context.CancelFunc
+	stopGrace   time.Duration // 0: 3 s
+	publishWait time.Duration // 0: 10 s, for one job's answers
 }
 
 type job struct {
@@ -100,6 +110,7 @@ func New(cfg *Config, version string, log *slog.Logger) (*Bridge, error) {
 	if err != nil {
 		return nil, err
 	}
+	publishCtx, stopPublish := context.WithCancel(context.Background())
 	lim := newLimiter(cfg.Limits.RatePerMinute)
 	h.wait = lim.Wait
 	allow := append([]string(nil), cfg.Fetch.AllowHosts...)
@@ -117,6 +128,8 @@ func New(cfg *Config, version string, log *slog.Logger) (*Bridge, error) {
 		dynamic: map[string]entity{},
 		bg:      make(chan func(), bgQueue),
 		Ready:   make(chan struct{}),
+
+		publishCtx: publishCtx, stopPublish: stopPublish,
 	}, nil
 }
 
@@ -134,7 +147,7 @@ func (b *Bridge) responseTopicOK(t string) bool {
 }
 
 // Run connects to the broker and serves until ctx ends, then publishes "offline", finishes the jobs it can
-// within drain, and disconnects.
+// within drain, and disconnects. After the drain it returns within stopGrace, also without a broker.
 func (b *Bridge) Run(ctx context.Context, drain time.Duration) error {
 	mc, err := b.mqttConfig()
 	if err != nil {
@@ -181,6 +194,7 @@ func (b *Bridge) Run(ctx context.Context, drain time.Duration) error {
 	b.cm.Store(cm)
 
 	<-ctx.Done()
+	grace := cmp.Or(b.stopGrace, 3*time.Second)
 	b.connDown() // ends a resubscribe loop
 	b.log.Info("shutting down")
 	b.qmu.Lock()
@@ -194,9 +208,10 @@ func (b *Bridge) Run(ctx context.Context, drain time.Duration) error {
 	case <-time.After(drain):
 		b.log.Warn("drain timeout, dropping the remaining jobs")
 		stopWork()
+		time.AfterFunc(grace, b.stopPublish)
 		<-done
 	}
-	pctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	pctx, cancel := context.WithTimeout(b.publishCtx, grace)
 	defer cancel()
 	_ = b.publish(pctx, message{topic: b.statusTopic(), payload: []byte("offline"), retain: true})
 	_ = cm.Disconnect(pctx)
@@ -244,7 +259,7 @@ func (b *Bridge) mqttConfig() (autopaho.ClientConfig, error) {
 		KeepAlive:                     uint16(c.KeepAliveSec),
 		CleanStartOnInitialConnection: true,
 		SessionExpiryInterval:         0,
-		ConnectRetryDelay:             2 * time.Second,
+		ReconnectBackoff:              b.reconnectDelay,
 		ConnectTimeout:                10 * time.Second,
 		ConnectUsername:               c.Username,
 		ConnectPassword:               []byte(c.password),
@@ -259,6 +274,7 @@ func (b *Bridge) mqttConfig() (autopaho.ClientConfig, error) {
 		},
 		OnConnectionUp: func(cm *autopaho.ConnectionManager, _ *paho.Connack) {
 			b.cm.Store(cm) // may run before NewConnection returns
+			b.connectedAt = time.Now()
 			b.log.Info("mqtt connected", "broker", u.Host)
 			go b.onUp(cm, b.conns.Add(1)) // number taken here, so a late goroutine cannot take a newer one
 		},
@@ -267,6 +283,10 @@ func (b *Bridge) mqttConfig() (autopaho.ClientConfig, error) {
 			b.log.Warn("mqtt connection lost")
 			return true // keep reconnecting
 		},
+		// The broker publishes the will (offline) at a stop too: our own offline may not get out within stopGrace.
+		DisconnectPacketBuilder: func() *paho.Disconnect {
+			return &paho.Disconnect{ReasonCode: packets.DisconnectDisconnectWithWillMessage}
+		},
 		OnConnectError: func(err error) { b.log.Warn("mqtt connect failed", "err", err.Error()) },
 		ClientConfig: paho.ClientConfig{
 			ClientID: c.ClientID,
@@ -274,12 +294,35 @@ func (b *Bridge) mqttConfig() (autopaho.ClientConfig, error) {
 				func(pr paho.PublishReceived) (bool, error) { b.onMessage(pr.Packet); return true, nil },
 			},
 			OnClientError: func(err error) { b.log.Warn("mqtt client error", "err", err.Error()) },
+			OnServerDisconnect: func(d *paho.Disconnect) {
+				if d.ReasonCode == packets.DisconnectSessionTakenOver {
+					b.log.Error("mqtt session taken over: another client uses the same mqtt.clientId, give each bridge its own", "clientId", c.ClientID)
+					return
+				}
+				b.log.Warn("mqtt broker closed the connection", "reason", fmt.Sprintf("0x%02X", d.ReasonCode))
+			},
 		},
 	}
 	if c.Username == "" {
 		mc.ConnectUsername, mc.ConnectPassword = "", nil
 	}
 	return mc, nil
+}
+
+// reconnectDelay is the wait before connection attempt n (0 = the first one after a connection was lost). A failed
+// attempt is repeated after 2 s. The first one starts at once, unless the lost connection lasted under 30 s: then it
+// waits 2 s, doubling to 1 min. Two bridges with one client id end each other's connection, and would otherwise do
+// that without a pause.
+func (b *Bridge) reconnectDelay(attempt int) time.Duration {
+	if attempt > 0 {
+		return 2 * time.Second
+	}
+	if time.Since(b.connectedAt) >= 30*time.Second {
+		b.reconnectWait = 0
+	} else {
+		b.reconnectWait = min(max(2*b.reconnectWait, 2*time.Second), time.Minute)
+	}
+	return b.reconnectWait
 }
 
 // onUp subscribes, marks the bridge online and (re)announces every entity. Runs on every (re)connect.
@@ -370,10 +413,11 @@ func (b *Bridge) subscribe(ctx context.Context, cm *autopaho.ConnectionManager, 
 	return failed
 }
 
+// RetainHandling 2: a request or event stored on the broker is old, and would run the model at every reconnect.
 func (b *Bridge) subscriptions() []paho.SubscribeOptions {
-	subs := []paho.SubscribeOptions{{Topic: b.requestPrefix() + "+", QoS: b.qos()}}
+	subs := []paho.SubscribeOptions{{Topic: b.requestPrefix() + "+", QoS: b.qos(), RetainHandling: 2}}
 	if b.cfg.Frigate.URL != "" {
-		subs = append(subs, paho.SubscribeOptions{Topic: b.cfg.Frigate.Topic, QoS: b.qos()})
+		subs = append(subs, paho.SubscribeOptions{Topic: b.cfg.Frigate.Topic, QoS: b.qos(), RetainHandling: 2})
 	}
 	if *b.cfg.Discovery.Enabled {
 		subs = append(subs, paho.SubscribeOptions{Topic: b.cfg.Discovery.Prefix + "/status", QoS: b.qos()})
@@ -603,7 +647,7 @@ func (b *Bridge) onRequest(p *paho.Publish) {
 	if reqErr != nil {
 		b.log.Info("request refused", "model", model, "id", j.id, "code", reqErr.Code)
 		j.image = nil
-		if !b.offload(func() { b.finish(context.Background(), j, nil, reqErr) }) {
+		if !b.offload(func() { b.finish(j, nil, reqErr) }) {
 			b.log.Warn("publisher busy, refusal not published", "model", model, "id", j.id)
 		}
 		return
@@ -749,7 +793,7 @@ func (b *Bridge) enqueue(j *job) {
 		j.image = nil
 		b.log.Warn("queue full", "model", j.model, "id", j.id)
 		if !b.offload(func() {
-			b.finish(context.Background(), j, nil, errorf(429, "busy", "the bridge's queue is full; try again later"))
+			b.finish(j, nil, errorf(429, "busy", "the bridge's queue is full; try again later"))
 		}) {
 			b.log.Debug("publisher busy, busy answer not published", "model", j.model, "id", j.id)
 		}
@@ -769,22 +813,22 @@ func (b *Bridge) process(ctx context.Context, j *job) {
 		case <-ctx.Done():
 		}
 	}
-	fail := func(ctx context.Context, e *apiError) {
+	fail := func(e *apiError) {
 		b.frigateFailed(j)
-		b.finish(ctx, j, nil, e)
+		b.finish(j, nil, e)
 	}
 	if time.Since(j.enqueued) > b.cfg.maxQueueWait() {
-		fail(ctx, errorf(504, "expired", "waited longer than %s in the queue", b.cfg.maxQueueWait()))
+		fail(errorf(504, "expired", "waited longer than %s in the queue", b.cfg.maxQueueWait()))
 		return
 	}
 	if err := b.lim.Wait(ctx); err != nil {
-		fail(context.Background(), errorf(503, "shutting_down", "the bridge is stopping"))
+		fail(errorf(503, "shutting_down", "the bridge is stopping"))
 		return
 	}
 	if j.url != "" {
 		img, err := b.fetch.Get(ctx, j.url)
 		if err != nil {
-			fail(ctx, asAPIError(err))
+			fail(asAPIError(err))
 			return
 		}
 		j.image = img
@@ -794,7 +838,7 @@ func (b *Bridge) process(ctx context.Context, j *job) {
 	r, err := b.hub.Run(ctx, j.model, j.image)
 	if err != nil {
 		b.log.Info("run failed", "model", j.model, "id", j.id, "source", j.source, "err", err.Error())
-		fail(ctx, asAPIError(err))
+		fail(asAPIError(err))
 		return
 	}
 	b.log.Info("run", "model", j.model, "id", j.id, "source", j.source, "node", r.ServedBy, "ms", time.Since(start).Milliseconds())
@@ -803,7 +847,7 @@ func (b *Bridge) process(ctx context.Context, j *job) {
 		delete(b.fails, j.key)
 		b.fmu.Unlock()
 	}
-	b.finish(ctx, j, r, nil)
+	b.finish(j, r, nil)
 }
 
 // frigateFailed lets a later update of a Frigate event run it again, until frigateAttempts runs failed;
@@ -900,7 +944,7 @@ func (b *Bridge) buildResult(j *job, r *runResult, e *apiError) Result {
 
 // finish publishes a job's outcome: <prefix>/result/<model>/<id>, the MQTT v5 response topic if the request
 // had one, the entity's event topic, and on success the retained state topic.
-func (b *Bridge) finish(ctx context.Context, j *job, r *runResult, e *apiError) {
+func (b *Bridge) finish(j *job, r *runResult, e *apiError) {
 	res := b.buildResult(j, r, e)
 	body, _ := json.Marshal(res)
 	// A request that does not own its id (a malformed request or a correlation-data id that reuses an id another
@@ -923,7 +967,7 @@ func (b *Bridge) finish(ctx context.Context, j *job, r *runResult, e *apiError) 
 			b.release(j)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	ctx, cancel := context.WithTimeout(b.publishCtx, cmp.Or(b.publishWait, 10*time.Second))
 	defer cancel()
 	// Home Assistant gets a compact copy: its state attributes are capped (the recorder drops attributes over
 	// 16 KB, an embedding alone is ~15 KB of JSON), so large outputs are summarised there. The result and

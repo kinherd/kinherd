@@ -64,6 +64,7 @@ func TestHubTimeoutNotRetried(t *testing.T) {
 	var hits atomic.Int32
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body) // once the body is read, the server notices that the client has gone
 		select {
 		case <-r.Context().Done():
 		case <-time.After(5 * time.Second):

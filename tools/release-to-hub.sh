@@ -20,8 +20,9 @@
 #                                                  release.json and SHA256SUMS
 #   --cosign-key FILE                              also sign SHA256SUMS with this key (repeatable): the dual-signing period
 #                                                  of a key rotation (docs/UPDATES.md)
-#   --upload-github                                also attach SHA256SUMS.sig to the GitHub release (gh release upload), so
-#                                                  installs straight from GitHub verify too
+#   --upload-github                                also put the signed set on the GitHub release, so that installs straight
+#                                                  from GitHub verify too: SHA256SUMS, release.json, the release APKs and,
+#                                                  last, SHA256SUMS.sig. Then download the release and check it
 #   (no option)           AIGW_GITHUB_REPO        the GitHub repository of the release (OWNER/NAME; default kinherd/kinherd)
 #   --admin-key-file FILE  AIGW_ADMIN_KEY_FILE     hub admin key (or AIGW_ADMIN_KEY)
 #   --dir DIR                                      work directory (default: a new temporary one, removed afterwards)
@@ -52,7 +53,7 @@ while [ $# -gt 0 ]; do
     --latest) push_flags+=(-latest) ;;
     --replace) push_flags+=(-replace) ;;
     --no-push) push=0 ;;
-    -h | --help) sed -n '3,25p' "$0"; exit 0 ;;
+    -h | --help) sed -n '3,32p' "$0"; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) [ -z "$tag" ] || die "one tag only"; tag=$1 ;;
   esac
@@ -123,8 +124,21 @@ echo "== sign release.json (key $key)"
 "$cli" sign -key "$key" "$dir/release.json"
 if [ $gh_upload = 1 ]; then
   [ -n "$REPO" ] || die "--upload-github needs AIGW_GITHUB_REPO=OWNER/NAME (no default)"
-  echo "== attach SHA256SUMS.sig to the GitHub release $tag"
-  gh release upload "$tag" -R "$REPO" --clobber "$dir/SHA256SUMS.sig"
+  # The signature alone would break every install when files were added after CI wrote its SHA256SUMS. It goes last:
+  # until then an installer finds no valid signature and stops. One call per file, gh uploads those of one call together.
+  for f in "$dir/SHA256SUMS" "$dir/release.json" "$dir"/app-*-release.apk "$dir/SHA256SUMS.sig"; do
+    [ -f "$f" ] || continue # no APKs
+    echo "== upload ${f##*/} to the GitHub release $tag"
+    gh release upload "$tag" -R "$REPO" --clobber "$f" ||
+      die "upload of ${f##*/} failed: the GitHub release is not complete. Run this again"
+  done
+  echo "== download the GitHub release again and check it"
+  gh release download "$tag" -R "$REPO" -D "$tmp/github" || die "the set is uploaded, but not checked: the download failed. Run this again"
+  on_github() {
+    for f in SHA256SUMS release.json SHA256SUMS.sig; do cmp "$dir/$f" "$tmp/github/$f" || return 1; done
+    (cd "$tmp/github" && shasum -a 256 -c SHA256SUMS)
+  }
+  on_github || die "the GitHub release is not the signed set, installs from it fail. Find out why, or take the signature back: gh release delete-asset $tag SHA256SUMS.sig -R $REPO"
 fi
 # kinherd sign re-verifies the signature it made and refuses when a file does not match release.json; the hub checks
 # both again against its own trusted keys on upload

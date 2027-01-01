@@ -31,7 +31,7 @@ func TestShutdownLogsDroppedBackgroundPublishes(t *testing.T) {
 		t.Fatal(err)
 	}
 	addr := ln.Addr().String()
-	_ = ln.Close() // no broker: the final offline publish waits for its 3 s timeout
+	_ = ln.Close() // no broker: the final offline publish waits until stopGrace is over
 	kf := filepath.Join(t.TempDir(), "hub.key")
 	if err := os.WriteFile(kf, []byte(testKey), 0o600); err != nil {
 		t.Fatal(err)
@@ -50,6 +50,7 @@ health: {listen: 'off'}
 	if err != nil {
 		t.Fatal(err)
 	}
+	b.stopGrace = 100 * time.Millisecond
 	entered, hold := make(chan struct{}), make(chan struct{})
 	defer close(hold)
 	b.offload(func() { close(entered); <-hold }) // keeps the background publisher busy

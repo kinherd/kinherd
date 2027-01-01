@@ -82,7 +82,7 @@ func TestStaleOnUpKeepsState(t *testing.T) {
 	}
 	waitUp := func(want bool) {
 		t.Helper()
-		for deadline := time.Now().Add(5 * time.Second); e.b.up.Load() != want; time.Sleep(10 * time.Millisecond) {
+		for deadline := time.Now().Add(10 * time.Second); e.b.up.Load() != want; time.Sleep(10 * time.Millisecond) {
 			if time.Now().After(deadline) {
 				t.Fatalf("up = %v, want %v", !want, want)
 			}

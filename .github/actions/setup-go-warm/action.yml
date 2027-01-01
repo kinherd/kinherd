@@ -3,8 +3,10 @@
 #
 # setup-go's own cache has one key per go.sum, shared by all jobs of a module, and a key is written only once: the
 # fastest job (govulncheck) wrote it, so the race jobs restored a cache without a single race-built package and
-# compiled everything again on every run. Here each job has its own key, and every run on main writes a fresh one.
-# Pull requests only read (their caches would push main's out of the repository's 10 GB).
+# compiled everything again on every run. Here each job has its own key, with the ISO week in it: the first good run
+# on main in a week writes the cache, later runs only read it. A cache per commit gained nothing over one that is some
+# days old, and filled the repository's 10 GB, so that GitHub dropped the slow TFLite build (tflite.yml).
+# Pull requests only read.
 name: setup-go-warm
 description: Go toolchain with a per-job build cache
 inputs:
@@ -18,6 +20,9 @@ outputs:
   key:
     description: cache key for the save step at the end of the job
     value: ${{ steps.restore.outputs.cache-primary-key }}
+  cache-hit:
+    description: "'true' when this week's cache exists already, so there is nothing to save"
+    value: ${{ steps.restore.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -25,13 +30,16 @@ runs:
       with:
         go-version-file: ${{ inputs.module }}/go.mod
         cache: false
+    - id: week
+      shell: bash
+      run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
     - id: restore
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.cache/go-build
           ~/go/pkg/mod
-        key: go-${{ runner.os }}-${{ inputs.module }}-${{ inputs.job }}-${{ hashFiles(format('{0}/go.mod', inputs.module), format('{0}/go.sum', inputs.module)) }}-${{ github.sha }}
+        key: go-${{ runner.os }}-${{ inputs.module }}-${{ inputs.job }}-${{ hashFiles(format('{0}/go.mod', inputs.module), format('{0}/go.sum', inputs.module)) }}-${{ steps.week.outputs.week }}
         restore-keys: |
           go-${{ runner.os }}-${{ inputs.module }}-${{ inputs.job }}-${{ hashFiles(format('{0}/go.mod', inputs.module), format('{0}/go.sum', inputs.module)) }}-
           go-${{ runner.os }}-${{ inputs.module }}-${{ inputs.job }}-

@@ -20,9 +20,9 @@ import (
 	"github.com/eclipse/paho.golang/paho"
 )
 
-// newOffline runs a bridge whose broker never answers (nothing listens on its port), so every publish waits
-// for a connection until its context ends: the case where a blocking receive path would show.
-func newOffline(t *testing.T, hub http.HandlerFunc, limits string) *Bridge {
+// offlineBridge is a bridge, not running yet, whose broker never answers (nothing listens on its port), so every
+// publish waits for a connection until its context ends.
+func offlineBridge(t *testing.T, hub http.HandlerFunc, limits string) *Bridge {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -32,6 +32,8 @@ func newOffline(t *testing.T, hub http.HandlerFunc, limits string) *Bridge {
 	_ = ln.Close()
 	srv := httptest.NewServer(hub)
 	t.Cleanup(srv.Close)
+	frigate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(jpeg) }))
+	t.Cleanup(frigate.Close)
 	kf := filepath.Join(t.TempDir(), "hub.key")
 	if err := os.WriteFile(kf, []byte(testKey), 0o600); err != nil {
 		t.Fatal(err)
@@ -40,11 +42,11 @@ func newOffline(t *testing.T, hub http.HandlerFunc, limits string) *Bridge {
 hub: {url: %s, keyFile: %s, retries: 0}
 mqtt: {url: 'mqtt://%s'}
 models: [bird]
-limits: {workers: 1, queueSize: 1, ratePerMinute: -1%s}
+limits: {ratePerMinute: -1, %s}
 frigate: {url: %s, rules: [{name: any, model: bird}]}
 health: {listen: 'off'}
 logLevel: error
-`, srv.URL, kf, addr, limits, srv.URL)))
+`, srv.URL, kf, addr, limits, frigate.URL)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,9 +54,18 @@ logLevel: error
 	if err != nil {
 		t.Fatal(err)
 	}
+	return b
+}
+
+// newOffline runs an offlineBridge with one worker and room for one job: the case where a blocking receive path
+// would show.
+func newOffline(t *testing.T, hub http.HandlerFunc) *Bridge {
+	t.Helper()
+	b := offlineBridge(t, hub, "workers: 1, queueSize: 1")
+	b.stopGrace = 100 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { _ = b.Run(ctx, time.Second); close(done) }()
+	go func() { _ = b.Run(ctx, 100*time.Millisecond); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
 	deadline := time.Now().Add(5 * time.Second)
 	for b.cm.Load() == nil {
@@ -69,7 +80,7 @@ logLevel: error
 // The MQTT client delivers every message through one callback goroutine: a refusal or a discovery
 // announce must not wait for broker acknowledgements there.
 func TestReceivePathDoesNotBlock(t *testing.T) {
-	b := newOffline(t, classifyOK(t, nil), "")
+	b := newOffline(t, classifyOK(t, nil))
 	for _, c := range []struct {
 		name string
 		p    *paho.Publish
@@ -118,7 +129,7 @@ func TestFloodGoroutinesBounded(t *testing.T) {
 		case <-release:
 		case <-r.Context().Done():
 		}
-	}, "")
+	})
 	t.Cleanup(func() { close(release) })
 	b.onMessage(&paho.Publish{Topic: "aigw/request/bird", Payload: jpeg}) // the worker takes it and waits on the hub
 	for deadline := time.Now().Add(5 * time.Second); hits.Load() == 0; time.Sleep(10 * time.Millisecond) {

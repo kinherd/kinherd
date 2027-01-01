@@ -1,0 +1,56 @@
+# The parts together, as real programs: hub and node, hub and client, the installer's signature check and the release
+# tools. No Docker, no model, nothing outside the runner. The other workflows test each part against a stand-in.
+name: joint
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*", "node-v*"] # release tags run every job (path filters do not apply to tags)
+    paths: &paths
+      - server/**
+      - node-linux/**
+      - tools/**
+      - scripts/joint-test.sh
+      - .github/actions/setup-go-warm/**
+      - .github/workflows/joint.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  joint:
+    runs-on: ubuntu-latest # has curl, OpenSSL 3 and python3
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: go
+        uses: ./.github/actions/setup-go-warm
+        with:
+          module: server
+          job: joint
+      - name: Hub and node (pairing, chat, stream, restarts)
+        run: bash scripts/joint-test.sh
+      - name: Hub and client (models, image runs, embeddings)
+        run: bash server/scripts/e2e.sh
+      - name: install.sh refuses a wrong signature, a changed file and a downgrade
+        run: bash node-linux/test/install-verify.sh
+      - name: Release script
+        run: bash tools/release-to-hub_test.sh
+      - name: Python gateway client
+        run: python3 -I tools/gateway_client_test.py
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.go.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go.outputs.key }}

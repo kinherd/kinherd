@@ -19,8 +19,9 @@ as attributes) and an event entity you can automate on.
   publish `aigw/#` and `homeassistant/+/aigw/#`. A client that sends requests publishes `aigw/request/<model>` and
   subscribes `aigw/result/<model>/+` and `aigw/rejected/<model>/+` (or uses a v5 response topic under
   `aigw/response/`).
-- **A hub client key, scoped to your models.** The bridge only ever uses your own nodes (it sends
-  `X-Max-Price: 0`, so the marketplace is never used), but scope the key anyway:
+- **A hub client key, scoped to your models.** The bridge never uses a paid device (it sends `X-Max-Price: 0`).
+  Leave the key's `shared` off, as it is by default, and only your own nodes serve it: with `shared` on, devices that
+  others share with you in a group can serve it too.
 
   ```sh
   curl -H "Authorization: Bearer $ADMIN" \
@@ -81,24 +82,29 @@ the bridge is not connected to the broker: `docker compose ps` shows it.
 
 ## 3. What appears in Home Assistant
 
-Within seconds, Settings → Devices & services → MQTT shows a device **AI Gateway** with, per model in `models` and
+Within seconds, Settings → Devices & services → MQTT shows a device **Kinherd** with, per model in `models` and
 per Frigate rule × camera:
 
 | Entity (typical id) | What it shows |
 |---|---|
-| `sensor.ai_gateway_bird_classifier` | top label of the last request on `aigw/request/bird-classifier`; attributes `score`, `labels`, `servedBy`, `ms`, … |
-| `event.ai_gateway_bird_classifier_result` | fires on every result (`event_type: result`) or error (`event_type: error`) |
-| `sensor.ai_gateway_garden_birds` | last species seen by the `birds` rule on camera `garden`; attributes include `camera`, `frigateLabel`, `id` (the Frigate event id) |
-| `event.ai_gateway_garden_birds_result` | fires once per Frigate event |
+| `sensor.kinherd_bird_classifier` | top label of the last request on `aigw/request/bird-classifier`; attributes `score`, `labels`, `servedBy`, `ms`, … |
+| `event.kinherd_bird_classifier_result` | fires on every result (`event_type: result`) or error (`event_type: error`) |
+| `sensor.kinherd_garden_birds` | last species seen by the `birds` rule on camera `garden`; attributes include `camera`, `frigateLabel`, `id` (the Frigate event id) |
+| `event.kinherd_garden_birds_result` | fires once per Frigate event |
 
 The exact entity ids depend on HA's naming; check Developer tools → States. All entities go *unavailable* when the
 bridge stops (MQTT Last Will).
+
+**Updating from a bridge that called the device "AI Gateway":** only the shown name changes. Entities you already have
+keep their ids (`sensor.ai_gateway_…`), and so do your automations, dashboards and history. Entities added after the
+update (a new model or camera) get ids with `kinherd`. So in the examples below use the id that *your* Home Assistant
+shows. A device you renamed yourself keeps your name.
 
 A model without labels (an embedding model such as CLIP) gives a sensor with the state `ok`; large outputs like the
 embedding vector are summarised in the attributes (`{"omitted": true, "length": 768, …}`) because HA does not
 store attributes over 16 KB. The full vector is on `aigw/result/<model>/<id>`.
 
-![The AI Gateway device in Home Assistant](assets/ha-test/01-device-entities.png)
+![The bridge's device in Home Assistant, under its earlier name "AI Gateway"](assets/ha-test/01-device-entities.png)
 
 Try it without Frigate:
 
@@ -120,7 +126,7 @@ Notify with the species and Frigate's snapshot when the garden camera sees a bir
 alias: Bird at the feeder
 triggers:
   - trigger: state
-    entity_id: event.ai_gateway_garden_birds_result
+    entity_id: event.kinherd_garden_birds_result
     not_from: unavailable   # not again after an HA restart or a bridge reconnect
 conditions:
   - condition: template
@@ -160,17 +166,17 @@ actions:
 Alert when the bridge reports errors (hub down, node offline):
 
 ```yaml
-alias: AI gateway errors
+alias: Kinherd errors
 triggers:
   - trigger: state
-    entity_id: event.ai_gateway_garden_birds_result
+    entity_id: event.kinherd_garden_birds_result
     not_from: unavailable
 conditions:
   - "{{ trigger.to_state.attributes.event_type == 'error' }}"
 actions:
   - action: persistent_notification.create
     data:
-      title: AI gateway
+      title: Kinherd
       message: "{{ trigger.to_state.attributes.error.code }}: {{ trigger.to_state.attributes.error.message }}"
 mode: single
 ```

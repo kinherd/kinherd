@@ -158,9 +158,10 @@ type offer struct {
 	// named: the buyer knows this device by its real name (its own, or shared with the buyer's account in a
 	// trusted group for any model), so every answer to the buyer names it so (alias.go)
 	named bool
-	// credits mode, a priced device: what it asks per size class, and for a sealed run whether the key was told that
-	prices credits.Prices
-	told   bool
+	// credits mode, a priced device: what it asks per size class and what the table suggests; for a sealed run both as
+	// the key was told them, and whether it was (shown.go, agreedPrices)
+	prices, suggested credits.Prices
+	told              bool
 }
 
 // buyer is who pays and how they choose.

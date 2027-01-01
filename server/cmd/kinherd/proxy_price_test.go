@@ -33,6 +33,7 @@ type creditHub struct {
 	*hostedHub
 	cfg        config.Config
 	bob, carol int64
+	table      int          // the version of the price table
 	lists      atomic.Int32 // key lists since the last reset
 	sent       atomic.Int32 // runs since then
 	at         int32        // before this run, when no other one is on its way,
@@ -53,16 +54,23 @@ func newCreditHub(t *testing.T) *creditHub {
 	t.Cleanup(front.Close)
 	h.url = front.URL
 	h.bob, h.carol = h.account("bob"), h.account("carol")
-	req, _ := http.NewRequest("PUT", h.url+"/v1/admin/credits/prices", strings.NewReader(
-		`{"version":"1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"text":10,"image":10}}`))
-	req.Header.Set("Authorization", "Bearer "+h.cfg.AdminKey)
-	if res, err := http.DefaultClient.Do(req); err != nil || res.StatusCode != 200 {
-		t.Fatalf("price table: %v %v", res, err)
-	}
+	h.suggest(10)
 	if err := h.st.Grant(h.bob, 100_000*credits.Unit, "test", ""); err != nil {
 		t.Fatal(err)
 	}
 	return h
+}
+
+// suggest pushes a table with this price for a small request.
+func (h *creditHub) suggest(price int) {
+	h.t.Helper()
+	h.table++
+	req, _ := http.NewRequest("PUT", h.url+"/v1/admin/credits/prices", strings.NewReader(fmt.Sprintf(
+		`{"version":"%d","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"text":%d,"image":%[2]d}}`, h.table, price)))
+	req.Header.Set("Authorization", "Bearer "+h.cfg.AdminKey)
+	if res, err := http.DefaultClient.Do(req); err != nil || res.StatusCode != 200 {
+		h.t.Fatalf("price table: %v %v", res, err)
+	}
 }
 
 func (h *creditHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -203,6 +211,14 @@ func TestProxyBatchWithPrices(t *testing.T) {
 	if status != 200 || paid != n*10*credits.Unit || h.lists.Load() != 1 {
 		t.Errorf("a raise: %d %.300s, paid %s, %d lists", status, body, paid, h.lists.Load())
 	}
+
+	// Nor does a table with a lower suggestion end a batch that was told a price within the one before.
+	h.ask("carol.tv", 10)
+	status, body, paid = h.embed(base, n, n/2, func() { h.suggest(5) })
+	if status != 200 || paid != n*10*credits.Unit || h.lists.Load() != 1 {
+		t.Errorf("a lower table: %d %.300s, paid %s, %d lists", status, body, paid, h.lists.Load())
+	}
+	h.suggest(10)
 
 	// A restarted hub does not know what it told.
 	h.ask("carol.tv", 9)

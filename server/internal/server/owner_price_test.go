@@ -290,6 +290,31 @@ func TestToldPerKey(t *testing.T) {
 	h.creditsOK()
 }
 
+// A table with a lower suggestion does not refuse a run at a price the key was just told. A limit of the key's own, or a
+// header, counts as it is.
+func TestToldPriceOutlivesALowerSuggestion(t *testing.T) {
+	h := newPriceHub(t, "10", nil)
+	h.ask("10")
+	h.want("list", h.tell(h.app, ""), "10 40 100")
+	h.suggest("5")
+	h.want("small", h.pay(h.app, "S"), "10")
+	h.want("medium", h.pay(h.app, "M"), "40")
+	h.want("a header", h.pay(h.app, "S", "X-Max-Price", "9"), "402 max_price_exceeded")
+	h.limit("9")
+	h.want("a limit", h.pay(h.app, "S"), "402 max_price_exceeded")
+	h.limit("")
+	h.want("new list", h.tell(h.app, ""), "402 max_price_exceeded")
+	h.want("the older list", h.pay(h.app, "S"), "10")
+	h.want("another program lists with a header", h.tell(h.app, "", "X-Max-Price", "50"), "10 40 100")
+	h.want("the older list still", h.pay(h.app, "S"), "10")
+	h.later(15 * time.Minute)
+	h.want("15 minutes later", h.pay(h.app, "S"), "402 max_price_exceeded")
+	h.ask("12")
+	h.want("a list with a header", h.tell(h.app, "", "X-Max-Price", "50"), "12 48 100")
+	h.want("a run without it", h.pay(h.app, "S"), "402 max_price_exceeded")
+	h.creditsOK()
+}
+
 // Each price a key was told counts for its own 15 minutes, also when others were told meanwhile.
 func TestEachToldPriceHasItsTime(t *testing.T) {
 	h := newPriceHub(t, "10", nil)
@@ -559,8 +584,9 @@ func TestRaiseWhileRunsGo(t *testing.T) {
 // refused for what it was told only when that is so; and every credit paid is earned or a fee.
 func TestMarketRandom(t *testing.T) {
 	type told struct {
-		at     time.Time // before the list
-		prices string    // of tell
+		at        time.Time     // before the list
+		prices    string        // of tell
+		suggested credits.Micro // for a small request
 	}
 	said := map[string]int{}
 	for seed := uint64(4); seed < 7; seed++ { // 4: a run on a free list older than 15 minutes, after an earlier price
@@ -604,8 +630,12 @@ func TestMarketRandom(t *testing.T) {
 					most = micro(v)
 				}
 			}
-			if most < 0 {
-				most = min(suggested*map[credits.SizeClass]credits.Micro{"S": 1, "M": 4, "L": 16}[c], 100*credits.Unit)
+			sized := func(small credits.Micro) credits.Micro {
+				return min(small*map[credits.SizeClass]credits.Micro{"S": 1, "M": 4, "L": 16}[c], 100*credits.Unit)
+			}
+			unsaid := most < 0
+			if unsaid {
+				most = sized(suggested)
 			}
 			switch n := rnd.IntN(20); {
 			case n < 2:
@@ -633,7 +663,7 @@ func TestMarketRandom(t *testing.T) {
 				got := h.tell(key, fmt.Sprint("&bytes=", bodyOf[c]), hdr...)
 				prices := len(strings.Fields(got)) == 3
 				if prices || got == "free" {
-					hist[key] = append(hist[key], told{before, got})
+					hist[key] = append(hist[key], told{before, got, suggested})
 				}
 				said["list "+map[bool]string{true: "prices", false: got}[prices]]++
 			default:
@@ -648,6 +678,9 @@ func TestMarketRandom(t *testing.T) {
 					if now.Sub(x.at) < shownFor { // it still counted when the hub decided
 						wasFree = wasFree || x.prices == "free"
 						low = min(low, at(x.prices, c))
+						if unsaid { // what was suggested when it was told holds as long
+							most = max(most, sized(x.suggested))
+						}
 					}
 				}
 				if strings.Contains(got, " ") {
@@ -871,12 +904,12 @@ func TestFreeAndPricedAtOnce(t *testing.T) {
 		for _, o := range order {
 			h.srv.noteShownPrice(key, "stub-embed", o, now)
 		}
-		if _, told := h.srv.agreedPrices(key, "stub-embed", priced, credits.SizeS, now.Add(shownFor-time.Second)); told {
+		if _, _, told := h.srv.agreedPrices(key, "stub-embed", priced, credits.SizeS, now.Add(shownFor-time.Second)); told {
 			t.Error("a key that was just told free would pay")
 		}
 	}
 	h.srv.noteShownPrice(key, "stub-embed", priced, now.Add(shownFor))
-	if p, told := h.srv.agreedPrices(key, "stub-embed", priced, credits.SizeS, now.Add(shownFor)); !told || p[credits.SizeS] != 10*credits.Unit {
+	if p, _, told := h.srv.agreedPrices(key, "stub-embed", priced, credits.SizeS, now.Add(shownFor)); !told || p[credits.SizeS] != 10*credits.Unit {
 		t.Errorf("15 minutes later: %v %v", p, told)
 	}
 }
@@ -922,7 +955,7 @@ func TestToldPricesRandom(t *testing.T) {
 					continue
 				}
 				c := sizes[rnd.IntN(3)]
-				got, ok := s.agreedPrices(key, "m", o, c, now)
+				got, _, ok := s.agreedPrices(key, "m", o, c, now)
 				free, last, want := false, told{}, o.prices[c]
 				for _, x := range hist[key] {
 					fresh := now.Sub(x.at) < shownFor
@@ -996,7 +1029,7 @@ func TestToldPricesAreBounded(t *testing.T) {
 	if n := len(s.mcache.shown); n != 1 {
 		t.Fatalf("all of them count: %d left, want the new one", n)
 	}
-	if _, ok := s.agreedPrices(5, "m", offer{keyID: 7, prices: prices}, "S", now); ok {
+	if _, _, ok := s.agreedPrices(5, "m", offer{keyID: 7, prices: prices}, "S", now); ok {
 		t.Error("a forgotten price is still good")
 	}
 }

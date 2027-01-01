@@ -55,7 +55,8 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 	now := time.Now()
 	table, _ := s.priceTable(now) // without one nothing is priced
 	class := cmp.Or(b.class, credits.SizeS)
-	_, priced := table.Price(id, class)
+	small, priced := table.Price(id, credits.SizeS)
+	suggested := table.PricesAt(small)
 	// Only a client key with reach "market" buys: the admin key and operator keys never pay other owners' devices.
 	cross := s.crossOwner(b.p) && b.p.Kind == store.KindClient
 	shares := sync.OnceValue(func() store.Shares { return s.sharesWith(b.p.Owner) })
@@ -98,9 +99,9 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 		if s.sameNetwork(b.ip, c.Name) { // it would earn nothing (same_network): not offered, so it never works for free
 			continue
 		}
-		o.tier, o.prices = tierPriced, s.pricesOf(table, *o.listing)
+		o.tier, o.prices, o.suggested = tierPriced, s.pricesOf(table, *o.listing), suggested
 		if b.run {
-			o.prices, o.told = s.agreedPrices(b.p.KeyID, id, o, class, now)
+			o.prices, o.suggested, o.told = s.agreedPrices(b.p.KeyID, id, o, class, now)
 		}
 		o.quote = o.prices[class]
 		tiers[tierPriced] = append(tiers[tierPriced], o)
@@ -276,7 +277,11 @@ func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct str
 	if _, priced := table.Price(id, class); !priced {
 		return routed{}, apierr.Fail(apierr.ModelNotFound, "model %s has no price in this hub's price table", id)
 	}
-	if limit := b.limit(table, id, class); price > limit {
+	limit := b.limit(table, id, class)
+	if b.maxPrice == nil {
+		limit = max(limit, o.suggested[class])
+	}
+	if price > limit {
 		return routed{}, apierr.Fail(apierr.MaxPriceExceeded, "%s costs %s credits per request (size %s) on node %s, more than %s", id, price, class, shown, b.limitWords(limit))
 	}
 	if s.sameNetwork(ri.ip, o.node) {

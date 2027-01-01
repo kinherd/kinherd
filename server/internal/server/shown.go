@@ -76,8 +76,8 @@ type shownPrices struct {
 
 // toldPrices are what one list said, and how long it holds.
 type toldPrices struct {
-	prices credits.Prices
-	until  time.Time
+	prices, suggested credits.Prices // of the device, and of the table then
+	until             time.Time
 }
 
 // noteShownPrice remembers that the key was just told o's prices for model, or that o is free.
@@ -90,8 +90,10 @@ func (s *Server) noteShownPrice(key int64, model string, o offer, now time.Time)
 	if o.tier != tierPriced {
 		e = shownPrices{free: now.Add(shownFor)} // a price told earlier is not what this list says
 	} else {
-		e.told = slices.DeleteFunc(e.told, func(p toldPrices) bool { return !now.Before(p.until) || maps.Equal(p.prices, o.prices) })
-		e.told = append(e.told, toldPrices{o.prices, now.Add(shownFor)})
+		e.told = slices.DeleteFunc(e.told, func(p toldPrices) bool {
+			return !now.Before(p.until) || maps.Equal(p.prices, o.prices) && maps.Equal(p.suggested, o.suggested)
+		})
+		e.told = append(e.told, toldPrices{o.prices, o.suggested, now.Add(shownFor)})
 	}
 	if !known && len(m.shown) >= shownMax {
 		maps.DeleteFunc(m.shown, func(_ shownKey, e shownPrices) bool {
@@ -115,24 +117,28 @@ func (s *Server) toldFree(key int64, model string, o offer, now time.Time) bool 
 }
 
 // agreedPrices is what a sealed run of the key on o costs: o's prices, each at most what the key was told. It reports
-// false when the key was not told what size class c costs now: it must fetch the keys first.
-func (s *Server) agreedPrices(key int64, model string, o offer, c credits.SizeClass, now time.Time) (credits.Prices, bool) {
+// false when the key was not told what size class c costs now: it must fetch the keys first. suggested are o's suggested
+// prices, each at least what was suggested when the key was told: a lower table does not refuse what it was told under another.
+func (s *Server) agreedPrices(key int64, model string, o offer, c credits.SizeClass, now time.Time) (agreed, suggested credits.Prices, told bool) {
 	s.mcache.mu.Lock()
 	defer s.mcache.mu.Unlock()
 	e := s.mcache.shown[shownKey{key, o.keyID, model}]
 	if len(e.told) == 0 || now.Before(e.free) {
-		return o.prices, false
+		return o.prices, o.suggested, false
 	}
 	if last := e.told[len(e.told)-1]; !now.Before(last.until) {
-		return o.prices, o.prices[c] <= last.prices[c]
+		return o.prices, o.suggested, o.prices[c] <= last.prices[c]
 	}
-	out := maps.Clone(o.prices)
+	agreed, suggested = maps.Clone(o.prices), maps.Clone(o.suggested)
 	for _, p := range e.told {
 		if now.Before(p.until) {
-			for c := range out {
-				out[c] = min(out[c], p.prices[c])
+			for c := range agreed {
+				agreed[c] = min(agreed[c], p.prices[c])
+			}
+			for c := range suggested {
+				suggested[c] = max(suggested[c], p.suggested[c])
 			}
 		}
 	}
-	return out, true
+	return agreed, suggested, true
 }

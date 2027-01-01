@@ -148,6 +148,7 @@ whatever its owner, the operator or a new table changes meanwhile. A lower price
 |---|---|
 | the price fell | the lower price |
 | the price rose, and the list is less than 15 minutes old | the price it was told, also when the new one is above the key's limit |
+| the suggested price fell below it, and the list is less than 15 minutes old | the price it was told; a limit of the key's own, or a header, counts as it is now |
 | the price rose, and the list is older | `409 job_key_unknown`: nothing is held or charged, fetch the keys again |
 | the key never fetched the keys, or the hub was restarted | the same 409 |
 | the device was free for this key (a [group](GROUPS.md) share that ended) | the same 409, however old the list is. For 15 minutes the device is not in the key's list either; after that it is listed with its price |

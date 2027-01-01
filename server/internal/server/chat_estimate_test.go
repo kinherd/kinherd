@@ -4,6 +4,7 @@ package server
 
 import (
 	"encoding/base64"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -125,6 +126,30 @@ func TestChatEstimateCountsTextUnderEveryName(t *testing.T) {
 		}
 		if n := newChatEstimate(o, 0).prompt; n < 10_000 || n > 10_300 {
 			t.Errorf("%s: %d tokens, want 10000 to 10300", name, n)
+		}
+	}
+}
+
+// The estimate of a prompt of many small values takes memory in proportion to its JSON, not that of a tree of them.
+func TestChatEstimateMemory(t *testing.T) {
+	const size = 2 << 20
+	many := func(v string) string { return v + strings.Repeat(","+v, size/(len(v)+1)) }
+	for name, body := range map[string]string{
+		"values nobody reads": `{"messages":[{"role":"user","content":[{"type":"text","text":"x","z":[` + many(`{"a":0}`) + `]}]}]}`,
+		"lists":               `{"messages":[{"role":"user","content":[` + many(`[]`) + `]}]}`,
+		"parts":               `{"messages":[{"role":"user","content":[` + many(`{"type":"text"}`) + `]}]}`,
+		"messages":            `{"messages":[` + many(`{"a":0}`) + `]}`,
+	} {
+		o, err := jsonobj.Parse([]byte(body))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var a, b runtime.MemStats
+		runtime.ReadMemStats(&a)
+		newChatEstimate(o, 0)
+		runtime.ReadMemStats(&b)
+		if x := (b.TotalAlloc - a.TotalAlloc) / size; x > 10 {
+			t.Errorf("%s: %d times the size of the body", name, x)
 		}
 	}
 }

@@ -585,18 +585,10 @@ type chatEstimate struct {
 
 func newChatEstimate(o *jsonobj.Object, floor int) *chatEstimate {
 	e := &chatEstimate{floor: int64(max(floor, 0))}
-	var msgs []map[string]json.RawMessage // the exact field names, as in checkChatMessages
-	o.Get("messages", &msgs)
-	var chars int64
+	chars := messageChars(o.Raw("messages"))
 	for _, k := range []string{"tools", "functions", "response_format"} { // part of the prompt
 		if t := o.Raw(k); string(t) != "null" {
 			chars += int64(len(t))
-		}
-	}
-	for _, m := range msgs {
-		chars += 4 // role and framing
-		for _, k := range []string{"content", "tool_calls", "function_call"} {
-			chars += promptChars(m[k])
 		}
 	}
 	e.prompt = (chars + 3) / 4
@@ -607,34 +599,59 @@ func newChatEstimate(o *jsonobj.Object, floor int) *chatEstimate {
 // sound is some 40,000 characters and about ten tokens).
 const mediaChars = 256 * 4
 
-// promptChars counts all text in a field of a message, whatever it is called, except the type of a content part or call.
-func promptChars(raw json.RawMessage) int64 {
-	var v any
-	_ = json.Unmarshal(raw, &v)
-	if parts, ok := v.([]any); ok {
-		for _, p := range parts {
-			if m, ok := p.(map[string]any); ok {
-				delete(m, "type")
+// messageChars counts the text of messages: all strings in content, tool_calls and function_call (the exact names, as in
+// checkChatMessages), whatever their fields are called, except the type of a content part or call. It reads token by
+// token: as Go values a body of many small objects takes some fifty times its size.
+func messageChars(messages json.RawMessage) (n int64) {
+	dec := json.NewDecoder(bytes.NewReader(messages))
+	dec.UseNumber() // a number too large for a float is no error
+	// each calls f for every value in the array or object that t opens, with its key, and reads the closing bracket.
+	each := func(t json.Token, f func(key string, v json.Token)) {
+		open, _ := t.(json.Delim)
+		for open != 0 && dec.More() {
+			key := ""
+			if open == '{' {
+				k, _ := dec.Token()
+				key, _ = k.(string)
 			}
+			v, err := dec.Token()
+			if err != nil {
+				return
+			}
+			f(key, v)
+		}
+		if open != 0 {
+			_, _ = dec.Token()
 		}
 	}
-	return valueChars("", "", v)
-}
-
-// valueChars counts the text in v, the value of key in the object that parent names.
-func valueChars(parent, key string, v any) (n int64) {
-	switch v := v.(type) {
-	case string:
-		return stringChars(parent, key, v)
-	case []any:
-		for _, x := range v {
-			n += valueChars(parent, key, x)
+	// count adds the strings in v, the value of key in the object that parent names.
+	var count func(parent, key string, v json.Token)
+	count = func(parent, key string, v json.Token) {
+		if s, ok := v.(string); ok && (parent != "" || key != "type") {
+			n += stringChars(parent, key, s)
 		}
-	case map[string]any:
-		for k, x := range v {
-			n += valueChars(key, k, x)
-		}
+		each(v, func(k string, x json.Token) {
+			if v == json.Delim('[') {
+				count(parent, key, x)
+			} else {
+				count(key, k, x)
+			}
+		})
 	}
+	var skip func(string, json.Token)
+	skip = func(_ string, v json.Token) { each(v, skip) }
+	list, _ := dec.Token()
+	each(list, func(_ string, message json.Token) {
+		n += 4 // role and framing
+		each(message, func(field string, v json.Token) {
+			switch field {
+			case "content", "tool_calls", "function_call":
+				count("", "", v)
+			default:
+				skip("", v)
+			}
+		})
+	})
 	return n
 }
 

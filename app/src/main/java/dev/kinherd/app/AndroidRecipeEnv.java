@@ -22,8 +22,6 @@ import dev.kinherd.app.trust.TrustedPublishers;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -87,8 +85,6 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
         return "config " + (e.changed.isEmpty() ? "unchanged" : String.join(", ", e.changed))
                 + (e.ignored.isEmpty() ? "" : " (ignored " + String.join(", ", e.ignored) + ")");
     }
-
-    static void writeAtomically(File f, String text) throws IOException { ConfFile.writeAtomically(f, text); }
 
     @Override public void reload() throws Exception {
         GatewayCore old = CoreHolder.current();

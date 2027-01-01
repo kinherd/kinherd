@@ -2,6 +2,7 @@
 
 package dev.kinherd.app.model;
 
+import dev.kinherd.app.config.ConfFile;
 import dev.kinherd.app.trust.CanonicalJson;
 
 import org.json.JSONArray;
@@ -107,7 +108,7 @@ public final class KeyQuarantine {
             for (Map.Entry<String, String> e : revoked.entrySet()) rv.put(e.getKey(), e.getValue());
             JSONObject out = new JSONObject().put("trusted", new JSONArray(new ArrayList<>(cur)));
             if (rv.length() > 0) out.put("revoked", rv);
-            write(state, out.toString(2));
+            ConfFile.writeAtomically(state, out.toString(2), true);
         } catch (JSONException | IOException e) {
             errors.add("cannot record the trusted publisher keys: " + e.getMessage());
         }
@@ -202,8 +203,8 @@ public final class KeyQuarantine {
         Files.move(dir.toPath(), dst.toPath(), StandardCopyOption.ATOMIC_MOVE);
         Entry e = new Entry(dir.getName(), version, keyId, nowMs, dst, reason);
         try {
-            write(new File(dst, INFO), new JSONObject().put("id", e.id).put("version", version).put("keyId", keyId)
-                    .put("reason", reason).put("at", Instant.ofEpochMilli(nowMs).toString()).toString(2));
+            ConfFile.writeAtomically(new File(dst, INFO), new JSONObject().put("id", e.id).put("version", version).put("keyId", keyId)
+                    .put("reason", reason).put("at", Instant.ofEpochMilli(nowMs).toString()).toString(2), true);
         } catch (JSONException | IOException ignored) {
             // the move is what counts; list() falls back to the name and manifest
         }
@@ -244,11 +245,5 @@ public final class KeyQuarantine {
     private static JSONObject read(File f) {
         try { return f.isFile() ? new JSONObject(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8)) : null; }
         catch (IOException | JSONException e) { return null; }
-    }
-
-    private static void write(File f, String text) throws IOException {
-        File tmp = new File(f.getPath() + ".tmp");
-        Files.write(tmp.toPath(), text.getBytes(StandardCharsets.UTF_8));
-        Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }
 }

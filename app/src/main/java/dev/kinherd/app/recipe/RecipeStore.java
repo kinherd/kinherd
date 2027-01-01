@@ -2,6 +2,7 @@
 
 package dev.kinherd.app.recipe;
 
+import dev.kinherd.app.config.ConfFile;
 import dev.kinherd.app.model.ModelTweaks;
 
 import org.json.JSONException;
@@ -11,7 +12,6 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -249,9 +249,7 @@ public final class RecipeStore {
             File dir = file.getAbsoluteFile().getParentFile();
             if (dir != null && !dir.isDirectory()) //noinspection ResultOfMethodCallIgnored
                 dir.mkdirs();
-            File tmp = new File(file.getPath() + ".tmp");
-            Files.write(tmp.toPath(), new JSONObject().put("outcomes", oc).put("tweaks", tw).put("tweakSigners", ts).put("tweakRecipes", tr).put("provisionConsents", pc).toString(2).getBytes(StandardCharsets.UTF_8));
-            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            ConfFile.writeAtomically(file, new JSONObject().put("outcomes", oc).put("tweaks", tw).put("tweakSigners", ts).put("tweakRecipes", tr).put("provisionConsents", pc).toString(2), true);
             return true;
         } catch (IOException | JSONException e) {
             return false; // state is also kept in memory for this process

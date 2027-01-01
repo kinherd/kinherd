@@ -327,7 +327,7 @@ final class GatewayCore {
             @Override public void lanEndpoints(List<NodeProtocol.LanEndpoint> eps) {
                 try {
                     String json = new org.json.JSONObject().put("hub", cfg.hubLink.url).put("lan", NodeProtocol.lanJson(eps)).toString();
-                    Files.write(lanFile.toPath(), json.getBytes(StandardCharsets.UTF_8));
+                    dev.kinherd.app.config.ConfFile.writeAtomically(lanFile, json, false);
                     log.line("hub link: LAN endpoints " + (eps.isEmpty() ? "none" : eps.toString()));
                 } catch (IOException | org.json.JSONException e) { log.line("hub link: saving the LAN endpoints failed: " + e.getMessage()); }
             }

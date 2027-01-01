@@ -128,7 +128,7 @@ public class PairingEditsTest {
 
     @Test public void concurrentEditsLoseNothing() throws Exception {
         File f = tmp.newFile("gateway.conf");
-        ConfFile.writeAtomically(f, "{}");
+        ConfFile.writeAtomically(f, "{}", false);
         int n = 40;
         ExecutorService pool = Executors.newFixedThreadPool(4);
         CountDownLatch go = new CountDownLatch(1);
@@ -153,7 +153,7 @@ public class PairingEditsTest {
 
     @Test public void aTrustAndARecipeMergeBothSurvive() throws Exception {
         File f = tmp.newFile("gateway.conf");
-        ConfFile.writeAtomically(f, NODE);
+        ConfFile.writeAtomically(f, NODE, false);
         Thread trust = new Thread(() -> {
             try { ConfFile.edit(f, cur -> ConfigEdits.trustPublishers(cur, key(), TOKEN, "TV").text); }
             catch (Exception e) { throw new RuntimeException(e); }

@@ -375,12 +375,11 @@ public class GatewayService extends Service {
 
     private void saveHubNodeName(String n) {
         if (n.equals(loadHubNodeName())) return;
-        File f = hubNodeNameFile(), tmp = new File(f.getPath() + ".tmp");
+        File f = hubNodeNameFile();
         try {
             File dir = f.getParentFile();
             if (!dir.isDirectory() && !dir.mkdirs()) return;
-            java.nio.file.Files.write(tmp.toPath(), n.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            if (!tmp.renameTo(f)) tmp.delete();
+            dev.kinherd.app.config.ConfFile.writeAtomically(f, n, false);
         } catch (java.io.IOException | RuntimeException ignored) {
         }
     }

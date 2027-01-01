@@ -2,6 +2,7 @@
 
 package dev.kinherd.app.model;
 
+import dev.kinherd.app.config.ConfFile;
 import dev.kinherd.app.trust.RevocationList;
 import dev.kinherd.app.trust.TrustedPublishers;
 
@@ -12,7 +13,6 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.Instant;
 
@@ -203,9 +203,7 @@ public final class Revocations {
             File dir = file.getAbsoluteFile().getParentFile();
             if (dir != null && !dir.isDirectory()) //noinspection ResultOfMethodCallIgnored
                 dir.mkdirs();
-            File tmp = new File(file.getPath() + ".tmp");
-            Files.write(tmp.toPath(), o.toString(2).getBytes(StandardCharsets.UTF_8));
-            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            ConfFile.writeAtomically(file, o.toString(2), true);
         } catch (IOException | JSONException ignored) {
             // kept in memory for this process; the serial check still holds until a restart
         }

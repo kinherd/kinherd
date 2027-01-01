@@ -42,6 +42,8 @@ func newSlowNode(t *testing.T, m *Manager) *slowNode {
 	if _, _, err := c.Read(ctx); err != nil { // welcome
 		t.Fatal(err)
 	}
+	link := m.WSNodes()[0].t.(*wsSession)
+	waitFor(t, "the end of the welcome", func() bool { return len(link.wmu) == 0 }) // after this a held wmu is the test's own write
 	return n
 }
 

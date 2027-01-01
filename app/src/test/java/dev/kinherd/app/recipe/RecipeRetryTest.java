@@ -158,6 +158,21 @@ public class RecipeRetryTest {
         assertEquals(1, store.outcome("second").tries);
     }
 
+    /** Two recipes: one waits for the network, the other for its next try. */
+    @Test public void onlyWhatIsDueWaitsForSomething() throws Exception {
+        env.installError = new IOException("connection reset");
+        assertEquals(1, pushAfter(0));
+        String second = RecipeApplyTest.BODY.replace("\"id\":\"tv\"", "\"id\":\"second\"");
+        frame = frame.replace("]}", "," + TestKeys.sign("{" + second + "}") + "]}");
+        env.noDownload = RecipeApplier.METERED;
+        assertEquals(1, pushAfter(0));
+        assertEquals(RecipeApplier.METERED, manager.waitingFor("second"));
+        assertEquals(null, manager.waitingFor("tv"));
+        assertTrue(manager.retries("tv"));
+        now += 60_000;
+        assertEquals(RecipeApplier.METERED, manager.waitingFor("tv"));
+    }
+
     /** Offline, the node cannot know what was revoked meanwhile; that holds for a recipe without packages too. */
     @Test public void nothingStartsByItselfWithoutTheHub() throws Exception {
         frame = "{\"type\":\"recipes\",\"recipes\":[" + TestKeys.sign("{\"schema\":1,\"id\":\"tv\",\"version\":2,\"title\":\"TV\","

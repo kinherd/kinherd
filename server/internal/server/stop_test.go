@@ -113,7 +113,7 @@ func TestPruneReportsErrors(t *testing.T) {
 	defer slog.SetDefault(slog.Default())
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
 	e.srv.pruneOld(time.Now())
-	for _, want := range []string{"audit not pruned", "daily usage not pruned", "account events not pruned"} {
+	for _, want := range []string{"audit not pruned", "daily usage not pruned", "account events not pruned", "old sign-ins and codes not pruned"} {
 		if !strings.Contains(buf.String(), `"`+want+`"`) {
 			t.Errorf("no %q in the log:\n%s", want, buf.String())
 		}

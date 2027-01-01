@@ -959,7 +959,7 @@ The hub then never sees a payload: it authenticates, routes, counts and relays s
 | `audit.jsonl` | off | startup refuses `audit.jsonlPath` |
 | Client IPs | stored as the /24 (IPv4) or /48 (IPv6) network in the audit log, account events, sessions, device requests, the waitlist and log lines | |
 | LAN client detection | off: a request is never "client on the owner's LAN", whatever its address (a private address only means a path around the public front), so local-only keys are served on no path and the indicator never shows `hub-lan` | |
-| Retention | audit 14 days, daily usage 396 days, account events 365 days (defaults; `audit.retentionDays` 1..90, the others not 0) | startup refuses keep-forever |
+| Retention | audit 14 days, daily usage 396 days, account events 365 days (defaults; `audit.retentionDays` 1..90, the others not 0); ended sign-ins and codes 30 days, as on every hub ([ACCOUNTS.md](ACCOUNTS.md#sessions-and-csrf)) | startup refuses keep-forever |
 
 The dashboard overview shows "Hosted mode" and this list. Hosted mode changes defaults only: settings in the file or
 the environment still win, within the refusals above.

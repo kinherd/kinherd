@@ -35,6 +35,7 @@ const (
 	preCSRFCookie   = "aigw_account_p" // CSRF token before sign-in (double submit)
 	accountIdle     = 12 * time.Hour
 	accountAbsolute = 30 * 24 * time.Hour
+	signinDays      = 30 // how long ended sessions and used or expired one-time codes stay in the database
 	ceremonyTTL     = 5 * time.Minute
 	maxCeremonyBody = 64 << 10
 )

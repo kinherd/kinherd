@@ -507,7 +507,12 @@ const pruneStep = 5000
 // between: one DELETE of a day's audit log would hold it for seconds. The pause is as long as the step, so that a
 // writer gets in on a slow disk too: SQLite asks for the lock only every 100 ms after a while.
 func (s *Store) prune(table, column string, before any) (int64, error) {
-	q := fmt.Sprintf(`DELETE FROM %[1]s WHERE rowid IN (SELECT rowid FROM %[1]s WHERE %[2]s<? ORDER BY %[2]s LIMIT %[3]d)`, table, column, pruneStep)
+	return s.pruneBy(pruneStep, table, column, before)
+}
+
+// pruneBy is prune with steps of another size, for tables whose rows take longer to delete.
+func (s *Store) pruneBy(step int64, table, column string, before any) (int64, error) {
+	q := fmt.Sprintf(`DELETE FROM %[1]s WHERE rowid IN (SELECT rowid FROM %[1]s WHERE %[2]s<? ORDER BY %[2]s LIMIT %[3]d)`, table, column, step)
 	for total := int64(0); ; {
 		start := time.Now()
 		res, err := s.db.Exec(q, before)
@@ -516,7 +521,7 @@ func (s *Store) prune(table, column string, before any) (int64, error) {
 		}
 		n, err := res.RowsAffected()
 		total += n
-		if err != nil || n < pruneStep {
+		if err != nil || n < step {
 			return total, err
 		}
 		time.Sleep(max(10*time.Millisecond, time.Since(start)))

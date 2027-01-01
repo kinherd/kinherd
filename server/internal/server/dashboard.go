@@ -232,17 +232,30 @@ func (d *dashboard) session(r *http.Request) *session {
 	return s
 }
 
+const loginWindow = 15 * time.Minute // how long a failed login counts
+
 func (d *dashboard) loginAllowed(ip string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	var recent []time.Time
 	for _, t := range d.fails[ip] {
-		if time.Since(t) < 15*time.Minute {
+		if time.Since(t) < loginWindow {
 			recent = append(recent, t)
 		}
 	}
 	d.fails[ip] = recent
 	return len(recent) < 10
+}
+
+// forgetFails drops the addresses whose last failed login no longer counts.
+func (d *dashboard) forgetFails(now time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for ip, f := range d.fails {
+		if len(f) == 0 || now.Sub(f[len(f)-1]) >= loginWindow {
+			delete(d.fails, ip)
+		}
+	}
 }
 
 func (d *dashboard) loginFailed(ip string) {

@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
+
+	"kinherd.dev/hub/server/internal/store"
 )
 
 // loginPage opens the sign-in page and returns its token, with the cookies kept.
@@ -107,4 +110,42 @@ func cookieOf(h http.Header, name string) *http.Cookie {
 		}
 	}
 	return nil
+}
+
+// The clean-up forgets the addresses that no longer count, and only those.
+func TestDashboardForgetsOldWrongKeys(t *testing.T) {
+	e := newEnv(t, nil)
+	b := newBrowser(e)
+	tok := b.loginPage()
+	for range 10 {
+		_, tok = b.sign(tok, "wrong-key")
+	}
+	e.srv.pruneOld(time.Now().Add(14 * time.Minute))
+	if st, _ := b.sign(tok, adminKey); st != 429 {
+		t.Errorf("before the 15 minutes are over: %d, want 429", st)
+	}
+	e.srv.pruneOld(time.Now().Add(16 * time.Minute))
+	e.srv.dash.mu.Lock()
+	defer e.srv.dash.mu.Unlock()
+	if n := len(e.srv.dash.fails); n != 0 {
+		t.Errorf("%d addresses kept", n)
+	}
+}
+
+// The hub's own clean-up reaches the sign-ins.
+func TestPruneOldDeletesEndedSessions(t *testing.T) {
+	e := accountEnv(t, nil)
+	u, _, err := e.st.CreateAccount(store.NewAccount{Handle: "erin", WebAuthnID: []byte("w"), Passkey: store.Passkey{CredentialID: []byte("c"), Data: []byte("{}")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.st.CreateSession(u.ID, "", "", accountAbsolute); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ days, left int }{{30, 1}, {31, 0}} {
+		e.srv.pruneOld(time.Now().AddDate(0, 0, c.days))
+		if s, err := e.st.Sessions(u.ID); err != nil || len(s) != c.left {
+			t.Errorf("after %d days: %d sessions, %v, want %d", c.days, len(s), err, c.left)
+		}
+	}
 }

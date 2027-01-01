@@ -620,10 +620,9 @@ func (n *Node) SetDecision(d guest.Decision) {
 		n.decision = d
 	}
 	n.mu.Unlock()
-	rl, stopping := n.revList(), n.stopping.Load()
+	rl := n.revList()
 	for _, l := range n.llms { // a paused node gives the model's memory back unless told to keep it; a revoked one stays off
-		l.SetActive((d.Serving || l.KeepLoadedWhenPaused) && !rl.PackageRevoked(l.ID, llmVersion(l.Version), "") &&
-			(l.Ready() || !stopping)) // finishJobs: nothing starts any more
+		l.SetActive((d.Serving || l.KeepLoadedWhenPaused) && !rl.PackageRevoked(l.ID, llmVersion(l.Version), ""))
 	}
 	if n.serving.Swap(d.Serving) != d.Serving {
 		if d.Serving {
@@ -923,9 +922,7 @@ func (n *Node) finishJobs() <-chan struct{} {
 	d.Serving, d.Reason, d.Since, d.ResumeAt = false, "stopping once the running jobs are done", time.Now(), time.Time{}
 	n.mu.Unlock()
 	for _, l := range n.llms { // a start ends here: the stop may have ended the check of its sandbox too
-		if !l.Ready() {
-			l.SetActive(false)
-		}
+		l.StartNoMore()
 	}
 	n.nudge()
 	link, done := n.link.Load(), make(chan struct{})

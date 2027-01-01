@@ -63,6 +63,7 @@ type Server struct {
 
 	mu        sync.Mutex
 	active    bool
+	lastRun   bool          // StartNoMore: what runs goes on, nothing starts
 	changed   chan struct{} // closed and replaced when active changes
 	state     string
 	err       string
@@ -355,12 +356,33 @@ func (s *Server) Ready() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.state
 func (s *Server) SetActive(on bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.setActiveLocked(on && (s.active || !s.lastRun))
+}
+
+func (s *Server) setActiveLocked(on bool) {
 	if s.active == on {
 		return
 	}
 	s.active = on
 	close(s.changed)
 	s.changed = make(chan struct{})
+}
+
+// StartNoMore is for a node that stops: a model that serves goes on until it is set inactive or its llama-server ends, and
+// then stays off, as does one that is not loaded yet.
+func (s *Server) StartNoMore() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastRun = true
+	s.setActiveLocked(s.active && s.state == StateLoaded)
+}
+
+// mayStart reports whether llama-server may start now; after StartNoMore the model is off from here on.
+func (s *Server) mayStart() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.setActiveLocked(s.active && !s.lastRun)
+	return s.active
 }
 
 // Active reports whether llama-server should run now (SetActive).
@@ -427,7 +449,7 @@ func (s *Server) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			break
 		}
-		if active, _ := s.watch(); !active {
+		if !s.mayStart() {
 			continue
 		}
 		if err == nil {
@@ -836,7 +858,7 @@ func (s *Server) process(ctx context.Context) error {
 	if err := Changed(l.watch); err != nil { // a file or plugin directory changed since the check
 		return err
 	}
-	if active, _ := s.watch(); !active { // paused while the sandbox was set up
+	if !s.mayStart() { // paused, or the node stops, while the sandbox was set up
 		return nil
 	}
 	if err := cmd.Start(); err != nil {

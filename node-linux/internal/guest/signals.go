@@ -24,8 +24,10 @@ import (
 //     its helper processes (Helpers: llama-server), so the jobs the node runs never count as "the user is busy".
 type Sampler struct {
 	Env probe.Env
-	// ReadFile, Loginctl and HIDIdle are replaceable for tests. HIDIdle is nil except on macOS.
+	// ReadFile, Power, Loginctl and HIDIdle are replaceable for tests. Without one of the last three nobody asks for
+	// that signal. HIDIdle is nil except on macOS.
 	ReadFile func(string) ([]byte, error)
+	Power    func() string
 	Loginctl func() (string, error)
 	HIDIdle  func() (string, error)
 	// Helpers, if set, lists the PIDs of processes the node runs for its jobs (llama-server); their CPU time counts
@@ -40,9 +42,11 @@ type Sampler struct {
 
 // NewSampler samples the running system.
 func NewSampler(env probe.Env) *Sampler {
-	s := &Sampler{Env: env, ReadFile: os.ReadFile, Loginctl: func() (string, error) {
-		return output(3*time.Second, "loginctl", "show-user", strconv.Itoa(os.Getuid()), "--property=IdleHint", "--property=IdleSinceHint")
-	}}
+	s := &Sampler{Env: env, ReadFile: os.ReadFile,
+		Power: func() string { return probe.PowerNow(env).Source },
+		Loginctl: func() (string, error) {
+			return output(3*time.Second, "loginctl", "show-user", strconv.Itoa(os.Getuid()), "--property=IdleHint", "--property=IdleSinceHint")
+		}}
 	if env.GOOS == "darwin" {
 		s.HIDIdle = func() (string, error) {
 			return output(hidLimit, "ioreg", "-c", "IOHIDSystem", "-r", "-k", "HIDIdleTime", "-d", "1")
@@ -70,7 +74,10 @@ var inputIRQ = regexp.MustCompile(`(?i)\b(i8042|keyboard|mouse|touchpad|trackpad
 
 // Sample takes one observation at now.
 func (s *Sampler) Sample(now time.Time) Sample {
-	out := Sample{Power: probe.PowerNow(s.Env).Source, MaxTempC: probe.ThermalNow(s.Env).MaxTempC, OtherCPUPercent: -1}
+	out := Sample{Power: "unknown", MaxTempC: probe.ThermalNow(s.Env).MaxTempC, OtherCPUPercent: -1}
+	if s.Power != nil {
+		out.Power = s.Power()
+	}
 
 	// logind
 	if s.Loginctl != nil {

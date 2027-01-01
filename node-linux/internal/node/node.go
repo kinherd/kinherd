@@ -813,8 +813,12 @@ func (n *Node) Serve(ctx context.Context) error {
 	env := probe.LiveEnv(n.Paths.Data)
 	sampler := guest.NewSampler(env)
 	sampler.Helpers = n.llmPIDs
-	if !n.Settings.Policy.RequireIdle { // nobody asks for the last input: start no program for it at every look
+	// What the policy does not ask for is not looked up: on a Mac each of these starts a program at every look.
+	if !n.Settings.Policy.RequireIdle {
 		sampler.Loginctl, sampler.HIDIdle = nil, nil
+	}
+	if !n.Settings.Policy.RequireAC {
+		sampler.Power = nil
 	}
 	g := guest.NewGuard(n.Settings.Policy, time.Now())
 	every := time.Duration(max(0.5, n.Settings.Policy.CheckSeconds) * float64(time.Second))

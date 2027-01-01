@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -498,31 +499,37 @@ func TestManyJobsFewStatusWrites(t *testing.T) {
 	wait(t, "the last job in status.json", func() bool { return read().Link.Served == jobs })
 }
 
-// A node that serves whether or not somebody uses the machine starts no program to find out.
-func TestNoIdleCheckWithoutRequireIdle(t *testing.T) {
+// A node that serves on battery too, and whether or not somebody uses the machine, starts no program to find out.
+func TestNoLookForWhatThePolicyIgnores(t *testing.T) {
 	bin := t.TempDir()
 	asked := filepath.Join(bin, "asked")
-	for _, name := range []string{"ioreg", "loginctl"} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\necho x >>'"+asked+"'\n"), 0o755); err != nil {
+	tools := []string{"loginctl"}
+	if goruntime.GOOS == "darwin" {
+		tools = append(tools, "ioreg", "pmset")
+	}
+	for _, name := range tools {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\necho "+name+" >>'"+asked+"'\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	t.Setenv("PATH", bin)
-	run := func(requireIdle bool) {
+	run := func(ask bool) {
 		h := newLinkHub(t, false)
 		n := servingNode(t, h)
-		n.Settings.Policy.RequireIdle = requireIdle
+		n.Settings.Policy.RequireIdle, n.Settings.Policy.RequireAC = ask, ask
 		stop, ended := serve(t, n)
 		<-h.conns // the first look at the machine comes before the link
-		if requireIdle {
-			wait(t, "a look for the last input", func() bool { _, err := os.Stat(asked); return err == nil })
+		for _, name := range tools {
+			if ask {
+				wait(t, "a look with "+name, func() bool { b, _ := os.ReadFile(asked); return strings.Contains(string(b), name) })
+			}
 		}
 		stop()
 		<-ended
 	}
 	run(false)
-	if _, err := os.Stat(asked); err == nil {
-		t.Error("the node asked for the last input")
+	if b, err := os.ReadFile(asked); err == nil {
+		t.Errorf("the node asked:\n%s", b)
 	}
 	run(true)
 }

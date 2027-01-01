@@ -490,6 +490,39 @@ func TestProxyPins(t *testing.T) {
 	}
 }
 
+// The hub may refuse the key list of one model, such as one the key cannot pay for: the devices of the others are named.
+func TestProxyNamesDevicesThoughAModelIsRefused(t *testing.T) {
+	job, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	_, dev, _ := ed25519.GenerateKey(rand.Reader)
+	k := sealing.SignEd25519(job.PublicKey(), dev, time.Now(), time.Now().Add(time.Hour))
+	models := `{"models":[{"id":"gone"},{"id":"theirs"},{"id":"mine"}]}`
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("model") {
+		case "":
+			fmt.Fprint(w, models)
+		case "mine":
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{map[string]any{"node": "phone", "jobKey": k}}})
+		case "theirs":
+			w.WriteHeader(402)
+			fmt.Fprint(w, `{"error":{"code":"insufficient_credits","message":"too little"}}`)
+		default:
+			w.WriteHeader(404)
+			fmt.Fprint(w, `{"error":{"code":"model_not_found","message":"no such model"}}`)
+		}
+	}))
+	defer hub.Close()
+	t.Setenv("AIGW_KEY", "k")
+	t.Setenv("AIGW_KEY_FILE", "")
+	flag := fmt.Sprintf("  -pin %q\n", "phone="+sealing.Short(k.Fingerprint()))
+	if _, err := aigw(t, "proxy", "-hub", hub.URL); err == nil || !strings.Contains(err.Error(), flag) {
+		t.Errorf("one model of three is mine: %v, want %s", err, flag)
+	}
+	models = `{"models":[{"id":"theirs"}]}`
+	if _, err := aigw(t, "proxy", "-hub", hub.URL); err == nil || !strings.Contains(err.Error(), "insufficient_credits") {
+		t.Errorf("no device, and the hub says why: %v", err)
+	}
+}
+
 func TestProxyArguments(t *testing.T) {
 	t.Setenv("AIGW_HUB", "")
 	t.Setenv("AIGW_KEY", "")

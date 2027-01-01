@@ -157,8 +157,13 @@ func (p *proxy) noPin(ctx context.Context) error {
 		return err
 	}
 	var lines []string
+	var refused error
 	for _, m := range models {
 		keys, err := p.client.Keys(ctx, m.ID)
+		if errors.As(err, new(*sealing.KeysError)) { // of this model only, such as one the key has no credits for
+			refused = err
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -171,6 +176,9 @@ func (p *proxy) noPin(ctx context.Context) error {
 				lines = append(lines, l)
 			}
 		}
+	}
+	if len(lines) == 0 && refused != nil {
+		return refused
 	}
 	slices.Sort(lines)
 	devices := "The hub names no device that takes sealed requests now. Is one online?\n"

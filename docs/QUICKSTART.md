@@ -104,7 +104,7 @@ kinherd-node install
 ```
 
 As a service the node is a guest on your computer: it answers only on mains power and after 10 minutes in which nobody
-used the computer. Until then `kinherd-node status` says `PAUSED` and the hub does not offer the model. On a computer that
+used the computer (a Mac cannot tell, so there it is 10 minutes after the node starts). Until then `kinherd-node status` says `PAUSED` and the hub does not offer the model. On a computer that
 only serves models, set `"idleMinutes": 0` in the `policy` part of `~/.config/aigw-node/config.json` and run
 `kinherd-node install --restart`.
 

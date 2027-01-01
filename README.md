@@ -8,8 +8,8 @@ with an OpenAI-compatible API and their own key.
 - **https://kinherd.com** is Kinherd Cloud, a hosted service (private beta). With Kinherd you run the hub yourself;
   Kinherd Cloud runs it for you.
 
-**New here? [docs/QUICKSTART.md](docs/QUICKSTART.md)** runs a hub, adds a device as a node and calls it with curl or
-the OpenAI SDKs.
+**New here? [docs/QUICKSTART.md](docs/QUICKSTART.md)** starts a hub, connects this computer and ends with an answer from
+a chat model.
 
 - **Hub:** one Go program, usually in Docker. It checks each app's key and limits, picks the device, logs the request
   and has a dashboard. It runs no models itself.

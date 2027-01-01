@@ -33,9 +33,11 @@ import java.io.File;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * Everything the UI can ask of the gateway, as one facade over the package-private core ({@link NodePairing},
@@ -50,8 +52,13 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class GatewayActions {
     private GatewayActions() {}
 
-    private static final ExecutorService IO = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "ui-actions"); t.setDaemon(true); return t; });
+    private static final ExecutorService IO = daemon("ui-actions");
+    private static final HubAsk HUB = new HubAsk(daemon("ui-hub"), IO);
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    private static ExecutorService daemon(String name) {
+        return Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, name); t.setDaemon(true); return t; });
+    }
 
     // ---- prompts (decisions for the person at the screen) ----
 
@@ -137,7 +144,7 @@ public final class GatewayActions {
                     CoreHolder.log(app).line("pairing: " + keys.length() + " publisher key(s) offered by the hub still wait for confirmation");
                     confirmKeys(keys);
                 }
-                recoverPublisherKeys(app, false, trusted);
+                recoverPublisherKeys(app, false, res -> GatewayMonitor.get().refresh());
             } catch (Exception e) {
                 CoreHolder.log(app).line("pairing: cannot re-offer publisher keys: " + e.getMessage());
             }
@@ -148,27 +155,47 @@ public final class GatewayActions {
     /** Set once the hub answered a recovery request in this process (offline attempts do not count). */
     private static final java.util.concurrent.atomic.AtomicBoolean RECOVERY_TRIED = new java.util.concurrent.atomic.AtomicBoolean();
 
+    /** Whether to ask the hub for its publisher keys ({@link PublisherRecovery#shouldFetch}), as things stand now. */
+    private static boolean wantsPublisherKeys(Context app, boolean linked, boolean force) {
+        return PublisherRecovery.shouldFetch(NodePairing.isPaired(app), NodePairing.headless(app, null), linked, PublisherOffers.trusted(app).size(),
+                PublisherOffers.store(app).entries().size(), RECOVERY_TRIED.get(), force);
+    }
+
     /**
      * Paired before offers were persisted (node-v0.2.3): no trusted publisher and nothing on record, so the offer from
      * pairing is gone. Asks the hub again ({@code GET /v1/publishers}, node key over the pinned hub client) and queues
-     * each key as a pending TRUST_KEY prompt; never trusts by itself. Runs on {@link #IO}.
+     * each key as a pending TRUST_KEY prompt; never trusts by itself. Called on {@link #IO}, and {@code done} runs there.
      */
-    private static PublisherRecovery.Result recoverPublisherKeys(Context app, boolean force, java.util.List<String> trusted) {
-        OfferedPublisherKeys store = PublisherOffers.store(app);
+    private static void recoverPublisherKeys(Context app, boolean force, Consumer<PublisherRecovery.Result> done) {
         GatewayCore c = CoreHolder.current();
         boolean linked = c != null && c.config.hubLink != null;
         if (linked && c.hubLink != null && c.hubLink.status().pending) { // asked again by linkApproved()
             CoreHolder.log(app).line("pairing: no trusted publisher; asking the hub for its keys once it approves this device");
-            return PublisherRecovery.Result.PENDING_APPROVAL;
+            done.accept(PublisherRecovery.Result.PENDING_APPROVAL);
+            return;
         }
-        if (!PublisherRecovery.shouldFetch(NodePairing.isPaired(app), NodePairing.headless(app, null), linked, trusted.size(),
-                store.entries().size(), RECOVERY_TRIED.get(), force)) return PublisherRecovery.Result.SKIPPED;
-        HubHttp.Answer r;
-        try { r = HubHttp.of(c).get(PublisherRecovery.PATH); }
-        catch (java.io.IOException e) {
-            CoreHolder.log(app).line("pairing: no trusted publisher; cannot ask the hub for its keys now: " + e.getMessage());
+        if (!wantsPublisherKeys(app, linked, force)) { done.accept(PublisherRecovery.Result.SKIPPED); return; }
+        String hub = PublisherOffers.pairedHub(app);
+        HUB.ask(() -> HubHttp.of(c).get(PublisherRecovery.PATH), (answer, failed) -> {
+            PublisherRecovery.Result res;
+            try { // reset, paired with another hub or keys on record since the request went out: its answer no longer counts
+                res = Objects.equals(hub, PublisherOffers.pairedHub(app)) && wantsPublisherKeys(app, true, force)
+                        ? publisherKeys(app, hub, answer, failed) : PublisherRecovery.Result.SKIPPED;
+            } catch (Exception e) {
+                CoreHolder.log(app).line("pairing: cannot take the hub's publisher keys: " + e.getMessage());
+                res = PublisherRecovery.Result.REFUSED;
+            }
+            done.accept(res);
+        });
+    }
+
+    /** The hub's answer: records the offered keys and queues their prompts. Runs on {@link #IO}. */
+    private static PublisherRecovery.Result publisherKeys(Context app, String hub, HubHttp.Answer r, Exception failed) throws Exception {
+        if (failed instanceof java.io.IOException) {
+            CoreHolder.log(app).line("pairing: no trusted publisher; cannot ask the hub for its keys now: " + failed.getMessage());
             return PublisherRecovery.Result.OFFLINE; // tried again at the next start
         }
+        if (failed != null) throw failed;
         if (PublisherRecovery.pendingApproval(r.code, r.body)) { // not counted: asked again by linkApproved()
             CoreHolder.log(app).line("pairing: no trusted publisher; the hub has not approved this device yet, asking again once it does");
             return PublisherRecovery.Result.PENDING_APPROVAL;
@@ -186,9 +213,10 @@ public final class GatewayActions {
             CoreHolder.log(app).line("pairing: no trusted publisher, and the hub offers none");
             return PublisherRecovery.Result.NONE_OFFERED;
         }
-        store.offered(PublisherOffers.pairedHub(app), keys, new JSONArray(), System.currentTimeMillis());
+        OfferedPublisherKeys store = PublisherOffers.store(app);
+        store.offered(hub, keys, new JSONArray(), System.currentTimeMillis());
         JSONArray ask = new JSONArray();
-        for (OfferedPublisherKeys.Entry e : store.toReoffer(trusted, queuedKeyIds())) ask.put(e.key());
+        for (OfferedPublisherKeys.Entry e : store.toReoffer(PublisherOffers.trusted(app), queuedKeyIds())) ask.put(e.key());
         CoreHolder.log(app).line("pairing: no trusted publisher; the hub offers " + keys.length() + " key(s), asking for confirmation");
         confirmKeys(ask);
         return PublisherRecovery.Result.OFFERED;
@@ -213,11 +241,9 @@ public final class GatewayActions {
         Context app = ctx.getApplicationContext();
         if (preview) return;
         IO.execute(() -> {
-            PublisherRecovery.Result res;
-            try { res = recoverPublisherKeys(app, true, PublisherOffers.trusted(app)); }
-            catch (Exception e) { res = PublisherRecovery.Result.REFUSED; }
-            done.accept(res);
-            GatewayMonitor.get().refresh();
+            Consumer<PublisherRecovery.Result> then = res -> { done.accept(res); GatewayMonitor.get().refresh(); };
+            try { recoverPublisherKeys(app, true, then); }
+            catch (Exception e) { then.accept(PublisherRecovery.Result.REFUSED); }
         });
     }
 

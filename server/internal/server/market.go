@@ -406,6 +406,9 @@ func (s *Server) applyListing(p *auth.Principal, in listingInput) (store.Listing
 		if p := cur.Price; p != was && p != 0 && p != suggested {
 			if lo, hi := s.priceBounds(t, in.Model); p < lo || p > hi || !p.TwoDigits() {
 				msg := fmt.Sprintf("price: %s to %s credits for a small request of %s, with at most two digits that count, such as 12 or 4.5", lo, hi, in.Model)
+				if lo == hi {
+					msg = fmt.Sprintf("price: this hub fixes a small request of %s at %s credits", in.Model, lo)
+				}
 				if priced {
 					msg += fmt.Sprintf(" (suggested: %s)", suggested)
 				}

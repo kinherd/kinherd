@@ -317,8 +317,6 @@ func TestPriceLimits(t *testing.T) {
 	h.creditsOK()
 }
 
-// The list is for the size of the request to come: at 12 a small and a medium request cost more than suggested, a large
-// one meets the cap for both prices.
 // No price lets plaintext onto another account's device, so the answer is the same whatever the key may pay.
 func TestPlaintextToADearDevice(t *testing.T) {
 	h := newPriceHub(t, "10", nil)
@@ -341,6 +339,8 @@ func TestPlaintextToADearDevice(t *testing.T) {
 	}
 }
 
+// The list is for the size of the request to come: at 12 a small and a medium request cost more than suggested, a large
+// one meets the cap for both prices.
 func TestListForASize(t *testing.T) {
 	h := newPriceHub(t, "10", nil)
 	h.ask("12")
@@ -417,7 +417,6 @@ func TestOwnerSetsThePrice(t *testing.T) {
 	}
 }
 
-// Bounds the operator lowers later: the nearest allowed price counts, the owner's own stays, and the switch still works.
 // The owner's price is what a small request costs, also when the table multiplies S.
 func TestPriceOfASmallRequest(t *testing.T) {
 	h := newPriceHub(t, "10", nil)
@@ -444,6 +443,7 @@ func TestPriceOfASmallRequest(t *testing.T) {
 	h.creditsOK()
 }
 
+// Bounds the operator lowers later: the nearest allowed price counts, the owner's own stays, and the switch still works.
 func TestBoundsChangeLater(t *testing.T) {
 	h := newPriceHub(t, "10", nil)
 	h.limit("100")
@@ -462,6 +462,9 @@ func TestBoundsChangeLater(t *testing.T) {
 	h.want("switched on again", h.tell(h.app, ""), "50 100 100")
 	h.srv.cfg.Market.ModelLimits = map[string]config.PriceLimit{"stub-embed": {Min: 10, Max: 10}}
 	h.want("a fixed price", h.tell(h.app, ""), "10 40 100")
+	if r := h.put(`"price":60`); r.status != 400 || !strings.Contains(string(r.body), "price: this hub fixes a small request of stub-embed at 10 credits") {
+		t.Errorf("60 where 10 is fixed: %d %s", r.status, r.body)
+	}
 	h.srv.cfg.Market.ModelLimits = map[string]config.PriceLimit{"stub-embed": {Min: 80, Max: 90}}
 	h.want("below the new minimum", h.tell(h.app, ""), "80 100 100")
 	h.srv.cfg.Market.ModelLimits = map[string]config.PriceLimit{"stub-embed": {Min: 200, Max: 500}}
@@ -809,8 +812,7 @@ func TestToldFreeIsNotCharged(t *testing.T) {
 	h.creditsOK()
 }
 
-// Random histories of one device and two keys, with free spells: no sealed run costs more than anything the key was
-// told in the last 15 minutes, or than the device asks now, and it is refused only when the key was told too little.
+// A list that said free is not an older price: once the share has ended, the key must fetch the list again before it pays.
 func TestFreeListIsNotAnOlderPrice(t *testing.T) {
 	h, share := newGroupHub(t)
 	h.want("list", h.tell(h.app, ""), "10 40 100")
@@ -831,6 +833,31 @@ func TestFreeListIsNotAnOlderPrice(t *testing.T) {
 	h.creditsOK()
 }
 
+// Two lists of one key at once, one made before a share ended and one after it: the word free counts for 15 minutes,
+// whichever list is noted last.
+func TestFreeAndPricedAtOnce(t *testing.T) {
+	h := newPriceHub(t, "10", nil)
+	const key, node = 1001, 1002
+	free := offer{keyID: node, tier: tierShared}
+	priced := offer{keyID: node, tier: tierPriced, prices: credits.Prices{credits.SizeS: 10 * credits.Unit}}
+	now := time.Now()
+	for _, order := range [][]offer{{free, priced}, {priced, free}, {free, priced, priced}} {
+		h.forget()
+		for _, o := range order {
+			h.srv.noteShownPrice(key, "stub-embed", o, now)
+		}
+		if _, told := h.srv.agreedPrices(key, "stub-embed", priced, credits.SizeS, now.Add(shownFor-time.Second)); told {
+			t.Error("a key that was just told free would pay")
+		}
+	}
+	h.srv.noteShownPrice(key, "stub-embed", priced, now.Add(shownFor))
+	if p, told := h.srv.agreedPrices(key, "stub-embed", priced, credits.SizeS, now.Add(shownFor)); !told || p[credits.SizeS] != 10*credits.Unit {
+		t.Errorf("15 minutes later: %v %v", p, told)
+	}
+}
+
+// Random histories of one device and two keys, with free spells: no sealed run costs more than anything the key was
+// told in the last 15 minutes, or than the device asks now, and it is refused only when the key was told too little.
 func TestToldPricesRandom(t *testing.T) {
 	sizes := credits.SizeClasses
 	paid, refused := 0, 0

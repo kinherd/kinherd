@@ -3,6 +3,7 @@
 package server
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -46,6 +47,7 @@ func TestChatEstimateOfAnAnswer(t *testing.T) {
 // What of a request counts: everything that becomes part of the prompt, inline data like an image.
 func TestChatEstimateOfAPrompt(t *testing.T) {
 	x, data := strings.Repeat("x", 4000), strings.Repeat("QUJD", 250_000) // 1000 tokens; a million characters of base64
+	jpeg := "/9j/" + data                                                 // starts as a JPEG does
 	part := func(p string) string { return `{"messages":[{"role":"user","content":[` + p + `]}]}` }
 	for _, c := range []struct {
 		name, body string
@@ -54,11 +56,18 @@ func TestChatEstimateOfAPrompt(t *testing.T) {
 		{"text", `{"messages":[{"role":"user","content":"` + x + `"}]}`, 1001, 1001},
 		{"text part", part(`{"type":"text","text":"` + x + `"}`), 1001, 1001},
 		{"image", part(`{"type":"image_url","image_url":{"url":"data:image/png;base64,` + data + `"}}`), 257, 257},
+		{"image without a label", part(`{"type":"image_url","image_url":{"url":"data:;base64,` + jpeg + `"}}`), 257, 257},
+		{"image with a general label", part(`{"type":"image_url","image_url":{"url":"data:application/octet-stream;base64,` + jpeg + `"}}`), 257, 257},
+		{"image with a wrong label, a string", part(`{"type":"image_url","image_url":"data:text/plain;base64,` + jpeg + `"}`), 257, 257},
 		{"file by id", part(`{"type":"file","file":{"file_id":"` + x + `"}}`), 1001, 1030},
-		{"file, inline", part(`{"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,` + data + `"}}`), 257, 290},
+		{"picture as a file", part(`{"type":"file","file":{"filename":"a.png","file_data":"data:image/png;base64,` + data + `"}}`), 257, 290},
 		{"input_audio", part(`{"type":"input_audio","input_audio":{"data":"` + data + `","format":"wav"}}`), 257, 290},
+		{"input_audio as a data URL", part(`{"type":"input_audio","input_audio":{"data":"data:audio/mp3;base64,` + data + `","format":"mp3"}}`), 257, 290},
+		{"input_audio as a data URL without a label", part(`{"type":"input_audio","input_audio":{"data":"data:;base64,` + data + `","format":"mp3"}}`), 257, 290},
+		{"sound without a label", part(`{"type":"audio_url","audio_url":{"url":"data:;base64,` + data + `"}}`), 257, 290},
+		{"video with a general label", part(`{"type":"video_url","video_url":{"url":"data:application/octet-stream;base64,` + data + `"}}`), 257, 290},
 		{"video, inline", part(`{"type":"video_url","video_url":{"url":"data:video/mp4;base64,` + data + `"}}`), 257, 290},
-		{"another part with text and an image", part(`{"type":"document","text":"` + x + `","preview":["data:image/png;base64,` + data + `"]}`), 1257, 1290},
+		{"another part with text and an image", part(`{"type":"document","text":"` + x + `","image_url":{"url":"data:image/png;base64,` + data + `"}}`), 1257, 1290},
 		{"tool calls of a message", `{"messages":[{"role":"assistant","tool_calls":[{"function":{"name":"f","arguments":"` + x + `"}}]}]}`, 1001, 1002},
 		{"function call of a message", `{"messages":[{"role":"assistant","function_call":{"name":"f","arguments":"` + x + `"}}]}`, 1001, 1002},
 		{"tools", `{"messages":[],"tools":[{"type":"function","function":{"name":"f","description":"` + x + `"}}]}`, 1000, 1030},
@@ -73,6 +82,47 @@ func TestChatEstimateOfAPrompt(t *testing.T) {
 		}
 		if n := newChatEstimate(o, 0).prompt; n < c.min || n > c.max {
 			t.Errorf("%s: %d tokens, want %d to %d", c.name, n, c.min, c.max)
+		}
+	}
+}
+
+// A client cannot make the text of its prompt small: not with a second field whose name differs in case only, and not by
+// sending text as if it were a file. Each row holds 40,000 characters, 10,000 tokens.
+func TestChatEstimateCountsTextUnderEveryName(t *testing.T) {
+	x := strings.Repeat("some text ", 4000)
+	b64 := base64.StdEncoding.EncodeToString([]byte(x))
+	message := func(m string) string { return `{"messages":[{"role":"user",` + m + `}]}` }
+	part := func(p string) string { return message(`"content":[` + p + `]`) }
+	for name, body := range map[string]string{
+		"Content":                       message(`"content":"` + x + `","Content":"x"`),
+		"Text":                          part(`{"type":"text","text":"` + x + `","Text":"x"}`),
+		"Type":                          part(`{"type":"text","text":"` + x + `","Type":"image_url"}`),
+		"Tool_Calls":                    message(`"tool_calls":[{"function":{"name":"f","arguments":"` + x + `"}}],"Tool_Calls":[]`),
+		"Function":                      message(`"tool_calls":[{"function":{"name":"f","arguments":"` + x + `"},"Function":{"arguments":""}}]`),
+		"Arguments":                     message(`"tool_calls":[{"function":{"name":"f","arguments":"` + x + `","Arguments":""}}]`),
+		"Function_Call":                 message(`"function_call":{"name":"f","arguments":"` + x + `"},"Function_Call":{}`),
+		"arguments that are no string":  message(`"tool_calls":[{"function":{"name":"f","arguments":{"q":"` + x + `"}}}]`),
+		"content that is no list":       message(`"content":{"type":"text","text":"` + x + `"}`),
+		"text like a data URL":          part(`{"type":"input_text","text":"data:image/png;base64,` + x + `"}`),
+		"title like a data URL":         part(`{"type":"document","title":"data:` + x + `"}`),
+		"data of a document":            part(`{"type":"document","source":{"type":"text","data":"` + x + `"}}`),
+		"text next to an image":         part(`{"type":"image_url","text":"` + x + `","image_url":{"url":"data:image/png;base64,QUJD"}}`),
+		"text in the place of an image": part(`{"type":"image_url","image_url":{"url":"` + x + `"}}`),
+		"text in the place of sound":    part(`{"type":"input_audio","input_audio":{"data":"` + x + `","format":"wav"}}`),
+		"text labelled as a picture":    part(`{"type":"image_url","image_url":{"url":"data:image/png;base64,` + x + `"}}`),
+		"text labelled as sound":        part(`{"type":"input_audio","input_audio":{"data":"data:audio/mp3;base64,` + x + `","format":"mp3"}}`),
+		"text file as an image":         part(`{"type":"image_url","image_url":{"url":"data:;base64,` + b64 + `"}}`),
+		"document as an image":          part(`{"type":"image_url","image_url":{"url":"data:application/pdf;base64,` + b64 + `"}}`),
+		"file, plain":                   part(`{"type":"file","file":{"filename":"a.txt","file_data":"` + x + `"}}`),
+		"text file":                     part(`{"type":"file","file":{"filename":"a.txt","file_data":"data:text/plain;base64,` + b64 + `"}}`),
+		"document":                      part(`{"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,` + b64 + `"}}`),
+	} {
+		o, err := jsonobj.Parse([]byte(body))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if n := newChatEstimate(o, 0).prompt; n < 10_000 || n > 10_300 {
+			t.Errorf("%s: %d tokens, want 10000 to 10300", name, n)
 		}
 	}
 }

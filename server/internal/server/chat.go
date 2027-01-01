@@ -4,6 +4,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -573,8 +574,8 @@ func (s *Server) clampMaxTokens(o *jsonobj.Object) error {
 }
 
 // chatEstimate estimates a chat request's tokens for when the node does not say (no usage, or the run was
-// cancelled or lost midway): about 4 characters per token of the messages' text, 256 per image, and the text of
-// the chunks the client already got; never less than the floor (openai.minChatTokens).
+// cancelled or lost midway): about 4 characters per token of the messages' text, 256 per image, sound or film,
+// and the text of the chunks the client already got; never less than the floor (openai.minChatTokens).
 type chatEstimate struct {
 	mu     sync.Mutex
 	prompt int64
@@ -584,69 +585,104 @@ type chatEstimate struct {
 
 func newChatEstimate(o *jsonobj.Object, floor int) *chatEstimate {
 	e := &chatEstimate{floor: int64(max(floor, 0))}
-	var msgs []struct {
-		Content json.RawMessage `json:"content"`
-		callText
-	}
+	var msgs []map[string]json.RawMessage // the exact field names, as in checkChatMessages
 	o.Get("messages", &msgs)
-	var chars, inline int64
+	var chars int64
 	for _, k := range []string{"tools", "functions", "response_format"} { // part of the prompt
 		if t := o.Raw(k); string(t) != "null" {
 			chars += int64(len(t))
 		}
 	}
 	for _, m := range msgs {
-		chars += 4 + m.chars(true) // role and framing
-		var parts []json.RawMessage
-		if json.Unmarshal(m.Content, &parts) != nil {
-			chars += textLen(m.Content)
-			continue
-		}
-		for _, pt := range parts {
-			c, n := partSize(pt)
-			chars, inline = chars+c, inline+n
+		chars += 4 // role and framing
+		for _, k := range []string{"content", "tool_calls", "function_call"} {
+			chars += promptChars(m[k])
 		}
 	}
-	e.prompt = (chars+3)/4 + inline*256
+	e.prompt = (chars + 3) / 4
 	return e
 }
 
-// partSize is the characters of a content part and its pieces of inline data, which count like an image: base64 says
-// little about tokens (a second of sound is some 40,000 characters and about ten tokens).
-func partSize(raw json.RawMessage) (chars, inline int64) {
-	var pt struct {
-		Type string          `json:"type"`
-		Text json.RawMessage `json:"text"`
-	}
-	_ = json.Unmarshal(raw, &pt)
-	switch pt.Type {
-	case "text":
-		return textLen(pt.Text), 0
-	case "image_url":
-		return 0, 1
-	}
-	chars = int64(len(raw))
-	var walk func(key string, v any)
-	walk = func(key string, v any) {
-		switch v := v.(type) {
-		case string:
-			if key == "data" || key == "file_data" || strings.HasPrefix(v, "data:") {
-				chars, inline = chars-int64(len(v)), inline+1
-			}
-		case []any:
-			for _, x := range v {
-				walk("", x)
-			}
-		case map[string]any:
-			for k, x := range v {
-				walk(k, x)
+// mediaChars is what a picture, a sound or a film counts: 256 tokens. Its base64 says little about tokens (a second of
+// sound is some 40,000 characters and about ten tokens).
+const mediaChars = 256 * 4
+
+// promptChars counts all text in a field of a message, whatever it is called, except the type of a content part or call.
+func promptChars(raw json.RawMessage) int64 {
+	var v any
+	_ = json.Unmarshal(raw, &v)
+	if parts, ok := v.([]any); ok {
+		for _, p := range parts {
+			if m, ok := p.(map[string]any); ok {
+				delete(m, "type")
 			}
 		}
 	}
-	var v any
-	_ = json.Unmarshal(raw, &v)
-	walk("", v)
-	return max(chars, 0), inline
+	return valueChars("", "", v)
+}
+
+// valueChars counts the text in v, the value of key in the object that parent names.
+func valueChars(parent, key string, v any) (n int64) {
+	switch v := v.(type) {
+	case string:
+		return stringChars(parent, key, v)
+	case []any:
+		for _, x := range v {
+			n += valueChars(parent, key, x)
+		}
+	case map[string]any:
+		for k, x := range v {
+			n += valueChars(key, k, x)
+		}
+	}
+	return n
+}
+
+// stringChars is the length of s. Only the fields made for files differ: a picture, a sound or a film there counts
+// mediaChars, another file its decoded size.
+func stringChars(parent, key, s string) int64 {
+	size := int64(len(s))
+	label, data, _ := strings.Cut(s, ",")
+	isURL := strings.HasPrefix(label, "data:") && strings.HasSuffix(label, ";base64")
+	sound := parent == "input_audio" && key == "data" // base64, with some providers as a data URL
+	media := key == "url" && (parent == "audio_url" || parent == "video_url")
+	image := key == "url" && parent == "image_url" || key == "image_url"
+	switch {
+	case (media || image) && (strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://")): // the provider fetches it
+		return mediaChars
+	case sound && !isURL:
+		data = s
+	case isURL && (sound || media || image || key == "file_data"):
+	default:
+		return size
+	}
+	b, ok := decodeBase64(data)
+	if !ok {
+		return size
+	}
+	if sound || media {
+		return mediaChars
+	}
+	switch kind, _, _ := strings.Cut(label[len("data:"):], "/"); strings.ToLower(kind) {
+	case "image", "audio", "video":
+		return mediaChars
+	}
+	if image { // the label may be missing or wrong: parseDataURL looks at the bytes too
+		if _, ok := imageType(b); ok {
+			return mediaChars
+		}
+	}
+	return int64(len(b))
+}
+
+// decodeBase64 is s decoded, with or without padding; false: s is no base64.
+func decodeBase64(s string) ([]byte, bool) {
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
+		if b, err := enc.DecodeString(s); err == nil {
+			return b, true
+		}
+	}
+	return nil, false
 }
 
 // textLen is the length of a JSON string, 0 for anything else.
@@ -656,34 +692,26 @@ func textLen(raw json.RawMessage) int64 {
 	return int64(len(t))
 }
 
-type calledFunction struct {
-	Name      json.RawMessage `json:"name"`
-	Arguments json.RawMessage `json:"arguments"`
-}
-
-// callText is the tool calls of a message or a stream delta; function_call is their older form.
+// callText is the tool calls of a stream delta or of an answer's message; function_call is their older form.
 type callText struct {
 	ToolCalls    json.RawMessage `json:"tool_calls"`
 	FunctionCall json.RawMessage `json:"function_call"`
 }
 
-// chars counts the arguments and, in a prompt, the names.
-func (c callText) chars(names bool) int64 {
+// chars counts the arguments.
+func (c callText) chars() int64 {
+	type function struct {
+		Arguments json.RawMessage `json:"arguments"`
+	}
 	var calls []struct {
-		Function calledFunction `json:"function"`
+		Function function `json:"function"`
 	}
 	_ = json.Unmarshal(c.ToolCalls, &calls)
-	var f calledFunction
+	var f function
 	_ = json.Unmarshal(c.FunctionCall, &f)
 	n := textLen(f.Arguments)
-	if names {
-		n += textLen(f.Name)
-	}
 	for _, t := range calls {
 		n += textLen(t.Function.Arguments)
-		if names {
-			n += textLen(t.Function.Name)
-		}
 	}
 	return n
 }
@@ -699,7 +727,7 @@ type answerText struct {
 }
 
 func (a answerText) chars() int64 {
-	return textLen(a.Content) + max(textLen(a.ReasoningContent), textLen(a.Reasoning)) + textLen(a.Refusal) + a.callText.chars(false)
+	return textLen(a.Content) + max(textLen(a.ReasoningContent), textLen(a.Reasoning)) + textLen(a.Refusal) + a.callText.chars()
 }
 
 // delivered adds the text of one chunk sent to the client.

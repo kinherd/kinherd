@@ -274,9 +274,11 @@ final class NodePairing {
      * Headless provisioning (service start, or the app opened over adb on a device without a screen): a
      * pairing-request.json pairs directly; a pairing-reset file is honoured only together with a valid request
      * (reset, then pair with it). Both files are deleted once consumed, whatever the outcome. Devices with a screen
-     * leave both to MainActivity, which asks first.
+     * leave both to MainActivity, which asks first. One caller at a time: the service start and the opened app both come
+     * here, and the request stays in its file until the hub has answered about the old key, for the next start if this one
+     * is killed meanwhile.
      */
-    static void provisionHeadless(Context ctx) {
+    static synchronized void provisionHeadless(Context ctx) {
         Context app = ctx.getApplicationContext();
         File dir = app.getExternalFilesDir(null);
         boolean req = ProvisioningFiles.hasRequest(dir), reset = ProvisioningFiles.hasReset(dir);

@@ -283,6 +283,12 @@ func (l *Link) firstFailback() time.Duration {
 // errFailback ends a public-URL connection because a LAN endpoint answers again.
 var errFailback = errors.New("a LAN endpoint is reachable again; switching to it")
 
+// errFrameTooLarge: a frame over MaxFrame was not sent; the link goes on.
+var errFrameTooLarge = errors.New("frame over the hub's limit")
+
+// answerTooLarge is the body of the 502 for a result that does not fit in a frame.
+func answerTooLarge() json.RawMessage { return ErrorBody("internal", "the answer is too large") }
+
 // Run connects and reconnects until ctx ends. Each round dials the LAN endpoints first and the public URL last,
 // moving to the next one at once when a dial fails before the welcome; only when all failed does it back off.
 func (l *Link) Run(ctx context.Context) {
@@ -482,6 +488,9 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 		b, err := json.Marshal(v)
 		if err != nil {
 			return err
+		}
+		if len(b) > MaxFrame {
+			return errFrameTooLarge
 		}
 		wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
@@ -761,7 +770,11 @@ func (l *Link) dispatch(ctx context.Context, data []byte, send func(any) error) 
 		// A result for a dead connection is dropped (the hub already failed it); a run the hub cancelled still
 		// answers, so the hub learns the tokens it used.
 		if connCtx.Err() == nil {
-			_ = send(Result{Type: TypeResult, ID: r.ID, Status: status, Body: out, RetryAfter: retry, Usage: usage})
+			res := Result{Type: TypeResult, ID: r.ID, Status: status, Body: out, RetryAfter: retry, Usage: usage}
+			if errors.Is(send(res), errFrameTooLarge) {
+				res.Status, res.Body, res.RetryAfter = 502, answerTooLarge(), 0
+				_ = send(res)
+			}
 		}
 	}()
 }

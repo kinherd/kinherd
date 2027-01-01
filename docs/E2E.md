@@ -281,6 +281,9 @@ devices would be lost.
 - The hub's `maxBodyMB` (default 10 MB) applies to the **envelope**; the node's own body limit to the inner body.
   The sealed overhead is 104 bytes + the content type.
 - Envelopes over 64 MiB are refused by every implementation. A request envelope is at least 104 bytes.
+- An answer through the hub must fit in one frame of 16 MiB ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)). Base64 makes a sealed
+  one a third larger, so it can hold about 12 MB; a Linux or Mac node answers a sealed 502 `internal` instead of a
+  larger one.
 
 ## 4. Freshness and replay
 

@@ -518,7 +518,8 @@ What `server/` does with this protocol (deployment: [SERVER.md](SERVER.md)):
   how to open it on a LAN you trust. Node tokens are virtual keys with `"kind": "node"` (dashboard *Keys*, or
   `POST /v1/admin/keys {"name":"tv","kind":"node"}`); the key's name becomes the node's name. Before the upgrade
   the hub answers 401 (bad key), 403 (not a node key) or 429 in the usual error schema.
-- **Limits:** the hello must arrive within 15 s; frames from a node up to 16 MiB (`run` frames the hub sends are at most
+- **Limits:** the hello must arrive within 15 s; frames from a node up to 16 MiB (a larger one ends the connection, so a
+  Linux or Mac node answers 502 `internal` instead of a larger `result`; `run` frames the hub sends are at most
   ~13.4 MiB, a 10 MB image in base64, so a node's read limit must be at least that); no compression. The hub sends a
   message over 256 KB as a fragmented WebSocket message, in pieces of 256 KB, so a node needs a client library that
   joins fragments, as the usual ones do.

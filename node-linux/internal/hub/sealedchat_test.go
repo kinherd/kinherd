@@ -73,12 +73,23 @@ func newEngine(t *testing.T) *engine {
 			w.WriteHeader(500)
 			_, _ = io.WriteString(w, `{"error":{"message":"Failed to parse input at pos 3: `+reply+`"}}`)
 			return
+		case bytes.Contains(b, []byte("13 MB")):
+			writeLong(w, "a", 13<<20)
+			return
+		case bytes.Contains(b, []byte("escapes")): // each is six bytes in the node's frame
+			writeLong(w, "<", 4<<20)
+			return
 		}
 		_, _ = io.WriteString(w, `{"id":"c1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"`+reply+
 			`"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2},"timings":{"prompt_n":80,"predicted_n":20}}`)
 	}))
 	t.Cleanup(func() { e.finish(); e.Close() })
 	return e
+}
+
+func writeLong(w io.Writer, char string, n int) {
+	_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"`+strings.Repeat(char, n)+
+		`"}}],"usage":{"prompt_tokens":5,"completion_tokens":1}}`)
 }
 
 func (e *engine) seen() []string {
@@ -122,7 +133,7 @@ func newRig(t *testing.T) *rig {
 			return
 		}
 		if c, err := websocket.Accept(w, r, nil); err == nil {
-			c.SetReadLimit(32 << 20)
+			c.SetReadLimit(16 << 20) // as the hub
 			conns <- c
 			<-r.Context().Done()
 		}
@@ -132,7 +143,7 @@ func newRig(t *testing.T) *rig {
 		paths: config.Paths{Config: t.TempDir(), Data: t.TempDir(), State: t.TempDir()}}
 	s := config.Defaults()
 	s.Policy = guest.Policy{MaxOtherCPUPercent: 1e6, CheckSeconds: 3600} // serves until the test says otherwise
-	s.LLM = []llm.Config{{ID: "llm", URL: g.e.URL, Vision: true}, {ID: "off", URL: "http://127.0.0.1:1"}}
+	s.LLM = []llm.Config{{ID: "llm", URL: g.e.URL, Vision: true, Parallel: 2}, {ID: "off", URL: "http://127.0.0.1:1"}}
 	creds := &config.Credentials{Token: "sk-node", WSURL: "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/nodes/connect"}
 	creds.Pin.Link = hub.Origin(creds.WSURL)
 	n, err := node.New(g.paths, s, creds, slog.New(slog.NewTextHandler(g.log, &slog.HandlerOptions{Level: slog.LevelDebug})), "test")
@@ -438,5 +449,40 @@ func TestSealedChatCancelAndStop(t *testing.T) {
 	}
 	if err := <-g.ended; err != nil {
 		t.Error(err)
+	}
+}
+
+// The hub ends the link on a frame over 16 MiB, and with it every other run on the node. An answer that does not fit,
+// sealed (a third larger) or escaped, is an error of its own run only.
+func TestAnswerOverFrameLimit(t *testing.T) {
+	g := newRig(t)
+	g.send("llm", "application/json", []byte(chat("wait")), false)
+	<-g.e.began
+
+	env, p := g.seal(g.pub, sealing.Binding{Node: "box-1", Model: "llm"}, chat("13 MB"), time.Now())
+	g.send("llm", sealing.ContentType, env, false)
+	r := g.read("result")
+	b := r["body"].(map[string]any)
+	renv, _ := base64.StdEncoding.DecodeString(fmt.Sprint(b["sealed"]))
+	_, inner, err := p.OpenResponse(renv)
+	if r["status"] != 502.0 || err != nil || !strings.Contains(string(inner), "too large") || fmt.Sprint(b["error"]) != "map[code:internal message:sealed]" {
+		t.Errorf("sealed: %v %.200s %v", r["status"], inner, err)
+	}
+	if u := fmt.Sprint(r["usage"]); u != "map[input_tokens:5 output_tokens:1]" {
+		t.Errorf("sealed: usage %s", u)
+	}
+
+	g.send("llm", "application/json", []byte(chat("13 MB")), false)
+	if r := g.read("result"); r["status"] != 200.0 {
+		t.Errorf("plain, fits: %v", r["status"])
+	}
+	g.send("llm", "application/json", []byte(chat("escapes")), false)
+	if r := g.read("result"); r["status"] != 502.0 || !strings.Contains(fmt.Sprint(r["body"]), "too large") || r["usage"] == nil {
+		t.Errorf("plain, does not fit: %v %.200v", r["status"], r["body"])
+	}
+
+	g.e.finish()
+	if r := g.read("result"); r["id"] != "r1" || r["status"] != 200.0 {
+		t.Errorf("the run beside them: %v %v", r["id"], r["status"])
 	}
 }

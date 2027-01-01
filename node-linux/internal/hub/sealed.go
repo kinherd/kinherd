@@ -209,7 +209,12 @@ func (l *Link) runSealed(ctx context.Context, chat ChatBackend, model, bind, buy
 	if len(out) == 0 {
 		status, out = 500, ErrorBody("internal", "job failed on the node")
 	}
-	return status, SealAnswer(req, status, withoutServedBy(out)), retry, usage
+	ans := SealAnswer(req, status, withoutServedBy(out))
+	if len(ans) > MaxFrame-4<<10 { // 4 KiB for the rest of the frame; refused here, so that the error is sealed too
+		status, retry = 502, 0
+		ans = SealAnswer(req, status, answerTooLarge())
+	}
+	return status, ans, retry, usage
 }
 
 // maxChatImages is the hub's limit for one chat request.

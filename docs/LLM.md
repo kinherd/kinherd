@@ -565,10 +565,11 @@ MCP, embeddings, the models router). The flags the node sets itself (`--model`, 
   claim that it runs the signed package, not an attestation: a dishonest node could repeat a digest from the
   store.
 - **Guest policy.** Chat models follow the same owner protections as every model ([node-linux/README.md](../node-linux/README.md)):
-  offered and served only while the node serves; while paused the model is withdrawn from the hub, requests get 503,
-  and `llama-server` is **stopped**, so its memory goes back to you (set `keepLoadedWhenPaused` on a dedicated machine
-  to avoid reloading). On Linux `llama-server` inherits the node's priority (nice 19, `SCHED_IDLE`, idle I/O
-  class), and its CPU time counts as the node's own, so a generation never looks like "the user is busy".
+  offered and served only while the node serves; while paused the model is withdrawn from the hub, requests get 404
+  `model_not_found` unless another node has it, and `llama-server` is **stopped**, so its memory goes back to you (set
+  `keepLoadedWhenPaused` on a dedicated machine to avoid reloading). On Linux `llama-server` inherits the node's priority
+  (nice 19, `SCHED_IDLE`, idle I/O class), and its CPU time counts as the node's own, so a generation never looks like
+  "the user is busy".
 
 ## Tool calls
 

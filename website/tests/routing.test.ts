@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import seed from '../src/data/registry.snapshot.json';
 import { normalizeRegistry } from '../src/lib/registry';
-import { BROWSER_MODEL, browserNode, route, simulatedNodes, type SimNode } from '../src/lib/sandbox/routing';
+import { BROWSER_MODEL, browserNode, noModelAnswer, route, simulatedNodes, type SimNode } from '../src/lib/sandbox/routing';
 import { visualRunMs } from '../src/components/react/Sandbox';
 import { layout } from '../src/components/react/FlowDiagram';
 
@@ -60,10 +62,16 @@ describe('route', () => {
     expect(d.rejected.find((r) => r.node.id === 'pixel')?.reason).toBe('offline');
   });
 
-  it('answers 503-style when nobody can serve the model', () => {
+  it('answers 404 model_not_found in the words of the hub when nobody can serve the model', () => {
     const d = route(off(nodes(), 'tv'), 'efficientnet-lite4-int8');
     expect(d.chosen).toBeNull();
-    expect(d.explanation).toMatch(/No online node can run efficientnet-lite4-int8/);
+    expect(d.explanation).toBe('No online node can run efficientnet-lite4-int8. The hub answers 404 and the client falls back.');
+    const hub = readFileSync(join(process.cwd(), '../server/internal/server/native.go'), 'utf8');
+    const text = /func noModel\(id string\) string \{\s*return fmt\.Sprintf\("([^"]+)", id\)/.exec(hub)?.[1];
+    expect(text).toBeDefined();
+    const answer = noModelAnswer('m');
+    expect(answer.slice(0, 4)).toBe('404 ');
+    expect(JSON.parse(answer.slice(4))).toEqual({ error: { code: 'model_not_found', message: text?.replace('%q', '"m"') } });
   });
 
   it('prefers loaded nodes, then fewer in flight', () => {

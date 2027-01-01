@@ -61,7 +61,7 @@ Linux, when other programs keep the processor busy. On a phone, change *Owner pr
 No device that serves right now offers that model to your key. In this order:
 
 1. The model may still be loading: wait for `chat model loaded` in the node's output.
-2. The node may be paused (above), or wait for approval: dashboard, **Nodes**, **Approve**.
+2. The node may be offline or paused (above), or wait for approval: dashboard, **Nodes**, **Approve**.
 3. The name must match exactly: `curl -s -H "Authorization: Bearer $AIGW_KEY" http://localhost:8080/openai/v1/models`.
 4. The key may be limited to other models: dashboard, **Keys**.
 
@@ -99,8 +99,10 @@ one is not installed again until you run `kinherd-node update --unblock`.
 
 ### 503 `unavailable`
 
-A device has the model, but none can serve it now: it is paused, went offline or could not load the model. Try
-again a little later. If it stays, look at the dashboard's **Nodes** page.
+The device was lost while it worked on the request, or it could not load the model, and no other device could take over. Try
+again a little later. If it stays, look at the dashboard's **Nodes** page. When every device with the model is paused or
+offline, the answer is [404](#404-model_not_found) instead; only `/v1/embed`, which picks the model itself, answers 503 then too
+(`no embedding model available`).
 
 ### A model package or recipe is refused on the device
 
@@ -131,7 +133,8 @@ the request again.
 
 ### Clients see 502 `peer_unavailable` or 504 `timeout`
 
-The node went away mid-request or did not answer within `requestSec` (60 s). Check the node's status screen and the
+502: the node gave an answer the hub could not use, or a streamed answer broke off. 504: the node did not answer within
+`requestSec` (60 s; a chat has 300 s, `openai.chatTimeoutSec`). Check the node's status screen and the
 hub's *Nodes* page. A lost connection, and a node's own 429 or 503, are retried on another node when one is free; other
 errors of a node are passed through ([Routing](/docs/concepts/routing/)).
 

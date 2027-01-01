@@ -75,14 +75,15 @@ Errors always look like `{"error":{"code":"busy","message":"…"}}`:
 | 400 | `bad_request` |
 | 401 | `unauthorized` (missing or wrong key) |
 | 403 | `forbidden` (role violation, e.g. a node key on a client endpoint) |
-| 404 | `not_found`, `model_not_found` (also for models outside the key's scope) |
+| 404 | `not_found`, `model_not_found` (also for models outside the key's scope, and while every node with the model is paused or offline) |
 | 405 | `method_not_allowed` (see `Allow`) |
+| 409 | `not_local` (a local-only key, and the request would leave the home network; do not repeat it) |
 | 412 | `sealing_required` (this hub takes sealed requests only: [`kinherd proxy`](/docs/api/proxy/)) |
 | 411 / 413 / 415 | `length_required`, `payload_too_large`, `unsupported_media_type` |
 | 429 | `rate_limited` (with `Retry-After`), `quota_exceeded` (daily quota), `busy` (queue or node slots full) |
 | 500 | `internal`, `inference_failed` |
-| 502 | `peer_unavailable` (node unreachable or gave a bad answer) |
-| 503 | `unavailable` (no node can serve the model, or it failed to load) |
+| 502 | `peer_unavailable` (the node gave a bad answer) |
+| 503 | `unavailable` (the node was lost during the request or could not load the model; for `/v1/embed` also: no embedding model is available to this key now) |
 | 504 | `timeout` |
 | 508 | `loop_detected` (`X-Gateway-Hop` above 1) |
 

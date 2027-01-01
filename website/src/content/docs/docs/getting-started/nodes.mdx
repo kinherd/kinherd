@@ -216,7 +216,8 @@ Optional keys in `"hub"`: `"certSha256"` pins a self-hosted hub's certificate in
 Nodes normally install models from recipes. To put one there yourself, copy a [model package](/docs/reference/model-package/)
 directory to `/sdcard/Android/data/dev.kinherd.app/files/models/<id>/` (Android) or
 `~/.local/share/aigw-node/models/<id>/` (Linux), then restart the node. The Linux node accepts only packages signed by a publisher key it
-trusts (`requireSignature`). Rejected packages are listed with the reason on the status screen and in `GET /v1/models`.
+trusts (`requireSignature`). Rejected packages are listed with the reason on the app's status screen, and on a computer by
+`kinherd-node status`.
 
 <Aside type="tip" title="Phones on battery">
 Set `"keepAwake": true` (or exempt the app from battery optimisation) so doze does not cut the WebSocket. TVs have no

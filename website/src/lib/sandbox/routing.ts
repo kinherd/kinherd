@@ -175,7 +175,7 @@ export function route(nodes: SimNode[], modelId: string): Decision {
 }
 
 export function explain(modelId: string, chosen: Candidate | null, ranked: Candidate[]): string {
-  if (!chosen) return `No online node can run ${modelId}. The hub answers 503 and the client falls back.`;
+  if (!chosen) return `No online node can run ${modelId}. The hub answers 404 and the client falls back.`;
   const { node, m } = chosen;
   const status = m.status === 'works' ? 'works' : 'works with tweaks';
   const req = m.requestMs != null && m.requestMs !== m.p50ms ? ` (~${formatMs(m.requestMs)} per request)` : '';
@@ -183,6 +183,12 @@ export function explain(modelId: string, chosen: Candidate | null, ranked: Candi
   const next = ranked[1];
   if (next) s += ` Next best: ${next.node.label} at ${formatMs(next.m.p50ms)}.`;
   return s;
+}
+
+/** The hub's answer when no online node offers the model (noModel in server/internal/server/native.go). */
+export function noModelAnswer(modelId: string): string {
+  const message = `no model "${modelId}" available to this token; list the models this key can use with GET /v1/models`;
+  return `404 ${JSON.stringify({ error: { code: 'model_not_found', message } })}`;
 }
 
 export function statusText(m: NodeModel): string {

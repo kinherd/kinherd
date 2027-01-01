@@ -7,6 +7,7 @@ import {
   BROWSER_MODEL,
   DEMO_MODELS,
   browserNode,
+  noModelAnswer,
   route,
   simulatedNodes,
   type Decision,
@@ -398,7 +399,7 @@ function ResultPanel({ result }: { result: { decision: Decision; real: Classific
       <div className="card p-5">
         <h2 className="text-sm font-semibold">Response</h2>
         <pre className="mt-3 overflow-x-auto rounded-lg bg-subtle p-3 font-mono text-xs">
-          {`503 {"error":{"code":"unavailable","message":"no online node offers ${decision.modelId}"}}`}
+          {noModelAnswer(decision.modelId)}
         </pre>
         <p className="mt-3 text-sm text-muted">The Android client library would now use the app’s own fallback model.</p>
       </div>

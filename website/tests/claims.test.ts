@@ -75,6 +75,14 @@ describe('facts match the code', () => {
     expect(oneLine(code('docs/LLM.md'))).toContain('but not how busy other programs keep the processor');
     expect(pauses.mac).toContain('uses the keyboard, the mouse or the trackpad');
   });
+  it('docs/SERVER.md names every path a node key may use', () => {
+    const go = code('server/internal/server/native.go').match(/var nodePaths = map\[string\]bool\{([\s\S]*?)\}\n/)![1]!;
+    const paths = [...go.matchAll(/"(\/v1\/[^"]+)": true/g)].map((m) => m[1]!);
+    expect(paths.length).toBeGreaterThan(9);
+    const row = code('docs/SERVER.md').split('\n').find((l) => l.startsWith('| `kind` |'))!;
+    expect(paths.filter((p) => !row.includes(p))).toEqual([]);
+    for (const p of ['/v1/nodes/register', '/v1/nodes/unpair', '/probe`', '/estimate`']) expect(row).toContain(p); // constants and a pattern in the code
+  });
   it('a revocation list names models and recipes, and only a trust update removes a key', () => {
     const top = code('server/internal/revocation/revocation.go').match(/topKeys\s*=\s*map\[string\]bool\{(.*)\}/)![1]!;
     expect([...top.matchAll(/"(\w+)": true/g)].map((m) => m[1])).toEqual(['type', 'schema', 'serial', 'issuedAt', 'notAfter', 'packages', 'recipes', 'note']);

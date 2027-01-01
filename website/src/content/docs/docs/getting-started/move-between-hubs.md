@@ -46,7 +46,8 @@ limits unless its operator keeps those of the file.
    For a move between two hubs of your own, `kinherd import -keep-limits FILE` (from version 0.3.8) keeps the limits of the file.
 
    The account name must be free there. The command prints the new secrets and the enrolment link. The link needs the
-   hub's https address with a domain name, because passkeys do not work without one
+   hub's https address with a domain name, because passkeys do not work without one; only on the hub's own computer
+   `PUBLIC_BASE=http://localhost:8080` is enough
    ([Accounts for your family](/docs/getting-started/hub/#accounts-for-your-family)).
 3. **Open the link**, create a passkey and save the new recovery codes.
 4. **Pair each device again.** On a computer: `kinherd-node reset`, `kinherd-node pair <new hub>`, then

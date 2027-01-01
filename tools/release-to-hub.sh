@@ -149,4 +149,7 @@ echo "== push to $hub"
 args=(-hub "$hub")
 [ -z "$admin_file" ] || args+=(-admin-key-file "$admin_file")
 "$cli" release push "${args[@]}" ${push_flags[@]+"${push_flags[@]}"} "$dir"
-echo "done: nodes on $hub's channel now see $tag (curl -fsSL $hub/install.sh | sh installs it)"
+at=$hub
+hostport=${hub#*://}; hostport=${hostport%%/*}
+if loopback_host "${hostport##*@}"; then at="<address of your hub>"; fi # localhost is another computer for the next node
+echo "done: nodes on $hub's channel now see $tag (curl -fsSL $at/install.sh | sh installs it)"

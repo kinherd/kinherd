@@ -5,6 +5,7 @@ package setup
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -92,6 +93,17 @@ func Served(st node.Status) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// NotConfigured lists the chat models of want the running node did not find in config.json when it started: it will
+// not load them before a restart.
+func NotConfigured(st node.Status, want []string) (ids []string) {
+	for _, id := range want {
+		if !slices.ContainsFunc(st.LLM, func(m llm.Status) bool { return m.ID == id }) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 func pending(st node.Status, want []string) (missing []string, failed map[string]string) {

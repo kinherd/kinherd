@@ -5,6 +5,7 @@ package server
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"kinherd.dev/hub/server/internal/credits"
@@ -69,9 +70,14 @@ type shownKey struct {
 }
 
 type shownPrices struct {
-	now, low  credits.Prices // told last; the lowest told shortly before that
-	at, until time.Time      // when now was told; low counts until
-	free      time.Time      // told as free: not for sale until
+	told []toldPrices // oldest first, each once; the last one stays when its time is over
+	free time.Time    // told as free: not for sale until
+}
+
+// toldPrices are what one list said, and how long it holds.
+type toldPrices struct {
+	prices credits.Prices
+	until  time.Time
 }
 
 // noteShownPrice remembers that the key was just told o's prices for model, or that o is free.
@@ -84,20 +90,12 @@ func (s *Server) noteShownPrice(key int64, model string, o offer, now time.Time)
 	if o.tier != tierPriced {
 		e = shownPrices{free: now.Add(shownFor)} // a price told earlier is not what this list says
 	} else {
-		if fresh := e.at.Add(shownFor); now.Before(fresh) && !maps.Equal(e.now, o.prices) {
-			low := maps.Clone(e.now)
-			if now.Before(e.until) {
-				for c, p := range e.low {
-					low[c] = min(low[c], p)
-				}
-			}
-			e.low, e.until = low, fresh
-		}
-		e.now, e.at = o.prices, now
+		e.told = slices.DeleteFunc(e.told, func(p toldPrices) bool { return !now.Before(p.until) || maps.Equal(p.prices, o.prices) })
+		e.told = append(e.told, toldPrices{o.prices, now.Add(shownFor)})
 	}
 	if !known && len(m.shown) >= shownMax {
-		maps.DeleteFunc(m.shown, func(_ shownKey, e shownPrices) bool { // until is never later than at + shownFor
-			return !now.Before(e.at.Add(shownFor)) && !now.Before(e.free)
+		maps.DeleteFunc(m.shown, func(_ shownKey, e shownPrices) bool {
+			return !now.Before(e.free) && (len(e.told) == 0 || !now.Before(e.told[len(e.told)-1].until))
 		})
 		if len(m.shown) > shownMax/2 { // else a full map would be searched again for every new entry
 			m.shown = nil
@@ -122,17 +120,18 @@ func (s *Server) agreedPrices(key int64, model string, o offer, c credits.SizeCl
 	s.mcache.mu.Lock()
 	defer s.mcache.mu.Unlock()
 	e := s.mcache.shown[shownKey{key, o.keyID, model}]
-	if e.now == nil || now.Before(e.free) {
+	if len(e.told) == 0 || now.Before(e.free) {
 		return o.prices, false
 	}
-	if !now.Before(e.at.Add(shownFor)) {
-		return o.prices, o.prices[c] <= e.now[c]
+	if last := e.told[len(e.told)-1]; !now.Before(last.until) {
+		return o.prices, o.prices[c] <= last.prices[c]
 	}
-	out := credits.Prices{}
-	for c, p := range o.prices {
-		out[c] = min(p, e.now[c])
-		if now.Before(e.until) {
-			out[c] = min(out[c], e.low[c])
+	out := maps.Clone(o.prices)
+	for _, p := range e.told {
+		if now.Before(p.until) {
+			for c := range out {
+				out[c] = min(out[c], p.prices[c])
+			}
 		}
 	}
 	return out, true

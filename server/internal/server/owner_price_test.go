@@ -151,7 +151,10 @@ func (h *priceHub) later(d time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for k, e := range m.shown {
-		e.at, e.until, e.free = e.at.Add(-d), e.until.Add(-d), e.free.Add(-d)
+		e.free = e.free.Add(-d)
+		for i := range e.told {
+			e.told[i].until = e.told[i].until.Add(-d)
+		}
 		m.shown[k] = e
 	}
 }
@@ -284,6 +287,28 @@ func TestToldPerKey(t *testing.T) {
 	h.want("the first one runs", h.pay(h.app, "S"), "8")
 	h.later(6 * time.Minute)
 	h.want("when its list is too old", h.pay(h.app, "S"), "9")
+	h.creditsOK()
+}
+
+// Each price a key was told counts for its own 15 minutes, also when others were told meanwhile.
+func TestEachToldPriceHasItsTime(t *testing.T) {
+	h := newPriceHub(t, "10", nil)
+	h.limit("100")
+	h.ask("4")
+	h.want("list", h.tell(h.app, ""), "4 16 64")
+	h.later(14 * time.Minute)
+	h.ask("10")
+	h.want("14:00, list", h.tell(h.app, ""), "10 40 100")
+	h.later(50 * time.Second)
+	h.ask("12")
+	h.want("14:50, list", h.tell(h.app, ""), "12 48 100")
+	h.want("14:50, run", h.pay(h.app, "S"), "4")
+	h.later(30 * time.Second)
+	h.want("15:20, run", h.pay(h.app, "S"), "10")
+	h.later(13 * time.Minute)
+	h.want("28:20, run", h.pay(h.app, "S"), "10")
+	h.later(time.Minute)
+	h.want("29:20, run", h.pay(h.app, "S"), "12")
 	h.creditsOK()
 }
 
@@ -856,8 +881,8 @@ func TestFreeAndPricedAtOnce(t *testing.T) {
 	}
 }
 
-// Random histories of one device and two keys, with free spells: no sealed run costs more than anything the key was
-// told in the last 15 minutes, or than the device asks now, and it is refused only when the key was told too little.
+// Random histories of one device and two keys, with free spells: a sealed run costs the lowest of what the key was told in
+// the last 15 minutes and what the device asks now, and it is refused only when the key was told too little.
 func TestToldPricesRandom(t *testing.T) {
 	sizes := credits.SizeClasses
 	paid, refused := 0, 0
@@ -898,7 +923,7 @@ func TestToldPricesRandom(t *testing.T) {
 				}
 				c := sizes[rnd.IntN(3)]
 				got, ok := s.agreedPrices(key, "m", o, c, now)
-				free, last := false, told{}
+				free, last, want := false, told{}, o.prices[c]
 				for _, x := range hist[key] {
 					fresh := now.Sub(x.at) < shownFor
 					last = x
@@ -906,9 +931,12 @@ func TestToldPricesRandom(t *testing.T) {
 						free = free || fresh
 						continue
 					}
-					if ok && fresh && got[c] > x.prices[c] {
-						t.Fatalf("seed %d: pays %d, was told %d %s ago", seed, got[c], x.prices[c], now.Sub(x.at))
+					if fresh {
+						want = min(want, x.prices[c])
 					}
+				}
+				if ok && got[c] != want {
+					t.Fatalf("seed %d: pays %d, want %d", seed, got[c], want)
 				}
 				raised := last.prices != nil && now.Sub(last.at) >= shownFor && o.prices[c] > last.prices[c]
 				if ok == (free || last.prices == nil || raised) || got[c] > o.prices[c] {
@@ -948,7 +976,13 @@ func TestToldPricesAreBounded(t *testing.T) {
 			note(key, tierShared, old)
 		}
 	}
-	note(5, tierPriced, now)
+	for i := range 100 { // one key, and a new price every minute
+		prices = credits.Prices{"S": credits.Micro(i), "M": 4, "L": 16}
+		note(5, tierPriced, now.Add(time.Duration(i-99)*time.Minute))
+	}
+	if e := s.mcache.shown[shownKey{5, 7, "m"}]; len(e.told) != 15 {
+		t.Errorf("%d prices are kept for 15 minutes", len(e.told))
+	}
 	if n := len(s.mcache.shown); n != shownMax {
 		t.Fatalf("a known key at the cap: %d entries", n)
 	}

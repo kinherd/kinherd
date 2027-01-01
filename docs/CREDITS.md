@@ -3,9 +3,11 @@
 Credits are an optional module, off by default. A self-hosted hub does not need them; the older mode where sellers set
 prices is paused.
 
-While the module is off, its routes answer `403 market_disabled` (only the price table can be pushed already), the menus
-of the dashboard and the account pages do not show it, and no request ever costs anything. *Paused* means that the older
-mode still runs when somebody turns it on, and gets no new work: this page describes the mode with one price table.
+While the module is off, no request ever costs anything, and the menus of the dashboard and the account pages do not show
+it. These routes then answer `403 market_disabled`: `/v1/credits` and below, `/v1/admin/credits` and below except
+`/prices`, `/v1/earnings` and `/public/v1/market`. `/v1/listings` ([pausing a model](SERVER.md#pause-one-model-on-one-device)),
+`/v1/wallet` and `/v1/spend` answer on every hub. *Paused* means that the older mode still runs when somebody turns it on,
+and gets no new work: this page describes the mode with one price table.
 
 Credits let accounts on one hub use each other's devices. A request that runs on another account's device costs
 credits, which that device's owner earns; requests on your own devices, and on devices shared with you in a trusted

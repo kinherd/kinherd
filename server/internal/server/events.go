@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strconv"
 	"sync"
@@ -232,16 +233,18 @@ func (e *eventer) dispatch(ctx context.Context) {
 	if e.url == "" {
 		return
 	}
+	// What is under way is noted before the outbox is read. A delivery that ends in between has stored its outcome, but
+	// the row just read may still be the one from before it; its end wakes the loop again.
+	e.mu.Lock()
+	running := maps.Clone(e.inflight)
+	e.mu.Unlock()
 	due, err := e.s.st.DueEvents(e.now(), eventsBatch)
 	if err != nil {
 		slog.Warn("events: reading the outbox failed", "err", err)
 		return
 	}
 	for _, ev := range due {
-		e.mu.Lock()
-		busy := e.inflight[ev.Seq]
-		e.mu.Unlock()
-		if busy {
+		if running[ev.Seq] {
 			continue
 		}
 		select {
@@ -277,25 +280,38 @@ func sign(key []byte, id string, ts int64, body []byte) string {
 func (e *eventer) deliver(ctx context.Context, ev store.OutboxEvent) {
 	status, err := e.post(ctx, ev)
 	now := e.now()
-	if err == nil && status >= 200 && status < 300 {
-		_ = e.s.st.EventDelivered(ev.Seq, status, now)
-		return
-	}
-	if ctx.Err() != nil {
+	delivered := err == nil && status >= 200 && status < 300
+	if !delivered && ctx.Err() != nil {
 		return // shutting down: the row stays due and is sent again after the restart
 	}
 	retryable := err != nil || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500
-	if !retryable || ev.Attempts+1 >= eventsMaxAttempts {
-		_ = e.s.st.EventFailed(ev.Seq, status, now)
+	var stored error
+	switch {
+	case delivered:
+		stored = e.s.st.EventDelivered(ev.Seq, status, now)
+	case !retryable || ev.Attempts+1 >= eventsMaxAttempts:
+		stored = e.s.st.EventFailed(ev.Seq, status, now)
 		slog.Warn("event webhook failed", "host", webhook.HostOf(e.url), "event", ev.ID, "type", ev.Type, "status", status, "attempts", ev.Attempts+1, "err", webhook.ErrString(err))
+	default:
+		delay := e.firstBackoff() << min(ev.Attempts, 20)
+		if delay > eventsMaxBackoff || delay <= 0 {
+			delay = eventsMaxBackoff
+		}
+		stored = e.s.st.EventRetry(ev.Seq, status, now.Add(delay))
+		slog.Info("event webhook will retry", "host", webhook.HostOf(e.url), "event", ev.ID, "status", status, "in", delay.String(), "err", webhook.ErrString(err))
+	}
+	if stored == nil {
 		return
 	}
-	delay := e.firstBackoff() << min(ev.Attempts, 20)
-	if delay > eventsMaxBackoff || delay <= 0 {
-		delay = eventsMaxBackoff
+	// The row is still due. Without a pause the receiver would get the event again as fast as the two sides can go; the
+	// delivery slot stays taken meanwhile, so a full disk slows all deliveries down.
+	slog.Error("events: storing the outcome of a delivery failed, the event will be sent again", "event", ev.ID, "err", stored)
+	again := time.NewTimer(e.firstBackoff())
+	defer again.Stop()
+	select {
+	case <-ctx.Done():
+	case <-again.C:
 	}
-	_ = e.s.st.EventRetry(ev.Seq, status, now.Add(delay))
-	slog.Info("event webhook will retry", "host", webhook.HostOf(e.url), "event", ev.ID, "status", status, "in", delay.String(), "err", webhook.ErrString(err))
 }
 
 func (e *eventer) post(ctx context.Context, ev store.OutboxEvent) (int, error) {

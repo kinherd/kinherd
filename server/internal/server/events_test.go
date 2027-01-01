@@ -163,6 +163,62 @@ func TestEventWebhookRetryAndIdempotency(t *testing.T) {
 	}
 }
 
+// A delivery that ends while the loop goes through the due events it has just read is not made a second time: the row in
+// the loop's hands is older than the outcome.
+func TestEventIsSentOnceInABurst(t *testing.T) {
+	sink := &eventSink{}
+	hook := httptest.NewServer(sink)
+	defer hook.Close()
+	e := newEnv(t, withWebhook(hook.URL))
+	const n = 300
+	for i := range n {
+		e.srv.emit("", EventAccountEnabled, 2, accountData{Account: int64(i)})
+	}
+	waitFor(t, "all delivered", func() bool {
+		for _, ev := range outbox(t, e.st) {
+			if ev.State() != store.EventDelivered {
+				return false
+			}
+		}
+		return true
+	})
+	waitFor(t, "no delivery under way", func() bool {
+		e.srv.events.mu.Lock()
+		defer e.srv.events.mu.Unlock()
+		return len(e.srv.events.inflight) == 0
+	})
+	if got := len(sink.deliveries()); got != n {
+		t.Errorf("%d deliveries of %d events", got, n)
+	}
+	for _, ev := range outbox(t, e.st) {
+		if ev.Attempts != 1 {
+			t.Errorf("event %d: %d attempts", ev.Seq, ev.Attempts)
+		}
+	}
+}
+
+// When the outcome cannot be stored (a full disk), the event stays due. The receiver gets it again after the back-off, not
+// as fast as the two sides can go.
+func TestEventWebhookPausesWhenTheOutcomeIsNotStored(t *testing.T) {
+	sink := &eventSink{}
+	hook := httptest.NewServer(sink)
+	defer hook.Close()
+	e := newEnv(t, withWebhook(hook.URL))
+	e.srv.events.setBackoff(time.Hour)
+	if _, err := e.st.DB().Exec(`CREATE TRIGGER full BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.emit("", EventAccountEnabled, 2, accountData{Account: 1})
+	waitFor(t, "the first delivery", func() bool { return len(sink.deliveries()) > 0 })
+	for range 20 {
+		e.srv.events.nudge()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := len(sink.deliveries()); n != 1 {
+		t.Fatalf("%d deliveries of one event within a tenth of a second", n)
+	}
+}
+
 // While a receiver does not answer, the loop waits for the delivery's end instead of reading the outbox again and again;
 // a retry that is scheduled for later still wakes it in time.
 func TestEventLoopWaitsForARunningDelivery(t *testing.T) {

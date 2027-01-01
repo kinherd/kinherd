@@ -375,7 +375,7 @@ func TestAccountCreditsPausedDevice(t *testing.T) {
 	e.directNode("alice.phone", tok, fakenode.Options{Name: "alice.phone",
 		Protections: &protocol.Protections{RequireCharging: true, Serving: false, Reason: "on battery"}})
 	u, _ := e.st.UserByOwner(owner)
-	devs, _ := e.srv.acct.creditsDevices(u, credits.PriceTable{}, false)
+	devs, _, _ := e.srv.acct.creditsDevices(u, credits.PriceTable{}, false)
 	if len(devs) != 1 || devs[0].Paused != "on battery" || len(devs[0].Models) == 0 || devs[0].Models[0].Serving {
 		t.Fatalf("paused device: %+v", devs)
 	}

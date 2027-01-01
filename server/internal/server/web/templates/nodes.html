@@ -14,7 +14,7 @@
       <td>{{.IP}}</td><td class="nowrap">{{date .CreatedAt}}</td>
       <td>{{if .Online}}<span class="badge tweaks">connected (pending)</span>{{with .LiveIP}}<br><span class="muted small">{{.}}</span>{{end}}{{else}}<span class="badge neutral">not connected</span>{{end}}</td>
       <td class="nowrap"><form method="post" action="/admin/approvals/{{.KeyID}}/approve" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="small">Approve</button></form>
-        <form method="post" action="/admin/approvals/{{.KeyID}}/reject" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="danger small">Reject</button></form></td></tr>
+        {{template "confirm" (dict "Label" "Reject" "Action" (printf "/admin/approvals/%d/reject" .KeyID) "CSRF" $.CSRF "Ask" (printf "Reject %s? Its key is revoked; the device has to pair again." .NodeName) "Yes" "Yes, reject")}}</td></tr>
     {{end}}</tbody>
   </table></div>
 </section>
@@ -28,7 +28,7 @@
     <dt>Device</dt><dd>{{.Device.Manufacturer}} {{.Device.Model}}{{with .Device.SoC}} · {{.}}{{end}}{{with .Device.OS}} · {{.}}{{end}}{{if .Device.RAMMB}} · {{.Device.RAMMB}} MB RAM{{end}}</dd>
     <dt>Accelerators</dt><dd>{{join .Device.Accelerators ", "}}</dd>
     <dt>Address</dt><dd>{{.RemoteIP}}{{with .URL}} · <code>{{.}}</code>{{end}}</dd>
-    <dt>Hub link</dt><dd>{{if .LANLink}}<span class="badge works">LAN</span> <span class="muted small">relayed jobs from LAN clients are local</span>{{else}}<span class="badge tweaks">public URL</span> <span class="muted small">relayed jobs go via the cloud</span>{{end}}</dd>
+    <dt>Hub link</dt><dd>{{if .LANLink}}<span class="badge works">LAN</span> <span class="muted small">relayed jobs from LAN clients are local</span>{{else}}<span class="badge tweaks">public URL</span> <span class="muted small">relayed jobs go over the internet</span>{{end}}</dd>
     <dt>Direct</dt><dd>{{with .Direct}}{{range .Endpoints}}<code>{{.}}</code> {{end}}{{with .Subnets}}<br><span class="muted small">subnets {{join . ", "}}</span>{{end}}
       <br><span class="muted small">cert <code>{{.CertSha256}}</code></span>{{else}}<span class="muted">not advertised (relay only)</span>{{end}}</dd>
     <dt>Owner protections</dt><dd>{{with .Protections}}{{if .Serving}}<span class="badge works">serving</span>{{else}}<span class="badge tweaks">paused</span>{{with .Reason}} <span class="muted small">{{.}}</span>{{end}}{{end}}
@@ -64,7 +64,7 @@
     <thead><tr><th>Node</th><th>Last seen</th><th></th></tr></thead>
     <tbody>{{range .}}
       <tr><td><strong>{{.Name}}</strong></td><td class="nowrap">{{dateptr .LastUsedAt}}</td>
-      <td><form method="post" action="/admin/keys/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="back" value="nodes"><button type="submit" class="danger small">Remove</button></form></td></tr>
+      <td>{{template "confirm" (dict "Label" "Remove" "Action" (printf "/admin/keys/%d/revoke" .ID) "CSRF" $.CSRF "Fields" (dict "back" "nodes") "Ask" (printf "Remove %s? Its key is revoked; the device has to pair again." .Name) "Yes" "Yes, remove")}}</td></tr>
     {{end}}</tbody>
   </table></div>
 </section>

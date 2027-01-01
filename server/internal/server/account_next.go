@@ -81,6 +81,10 @@ func formPage(p string) string {
 // account layout with a way back, instead of bare text. The request is refused either way.
 func (a *accounts) csrfRefused(w http.ResponseWriter, r *http.Request, sess *store.AccountSession, u store.User, path string) {
 	if strings.HasPrefix(path, "/account/api/") || strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		if sess == nil && !preSignIn(path) && !eitherSignedIn(path) {
+			signedOut(w, http.StatusForbidden)
+			return
+		}
 		jsonError(w, http.StatusForbidden, "this page is out of date (you signed in or out in another tab); reload it and try again")
 		return
 	}

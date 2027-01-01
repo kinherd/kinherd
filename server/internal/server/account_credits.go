@@ -5,6 +5,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strconv"
@@ -77,8 +78,22 @@ func (a *accounts) creditsPage(w http.ResponseWriter, r *http.Request, sess stor
 	}
 	now := time.Now()
 	led := a.s.led()
+	table, havePrices := a.s.priceTable(now)
+	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
 	sum, err := led.CreditSummary(u.Owner, a.s.earnPolicy(), now)
+	var entries []store.CreditEntry
+	var daily store.CreditDaily
+	var devices []creditDevice
+	var keys []creditKey
+	if err == nil {
+		var err1, err2, err3 error
+		entries, err1 = led.CreditEntries(u.Owner, before, creditsPageSize)
+		daily, err2 = led.CreditDaily(u.Owner, now.UTC().AddDate(0, 0, -29))
+		devices, keys, err3 = a.creditsDevices(u, table, havePrices)
+		err = errors.Join(err1, err2, err3)
+	}
 	if err != nil {
+		slog.Error("credits page: data not read", "owner", u.Owner, "err", err)
 		data["Unavailable"] = true
 		if !errors.Is(err, store.ErrNotBuilt) {
 			data["Error"] = "Credits could not be read just now."
@@ -96,7 +111,6 @@ func (a *accounts) creditsPage(w http.ResponseWriter, r *http.Request, sess stor
 	data["HasCap"] = sum.EarnCap > 0
 	data["FeePercent"] = strconv.FormatFloat(float64(a.s.feeBps())/100, 'f', -1, 64)
 
-	table, havePrices := a.s.priceTable(now)
 	data["HavePrices"] = havePrices
 	if havePrices {
 		data["PriceVersion"] = table.Version
@@ -116,11 +130,6 @@ func (a *accounts) creditsPage(w http.ResponseWriter, r *http.Request, sess stor
 	}
 
 	// history, newest first, paged by entry id
-	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
-	entries, err := led.CreditEntries(u.Owner, before, creditsPageSize)
-	if err != nil {
-		data["Error"] = "Your history could not be read just now."
-	}
 	var hist []creditRow
 	for _, e := range entries {
 		hist = append(hist, historyRow(e, now))
@@ -132,33 +141,30 @@ func (a *accounts) creditsPage(w http.ResponseWriter, r *http.Request, sess stor
 	data["Paged"] = before > 0
 
 	// 30 days by day
-	if d, err := led.CreditDaily(u.Owner, now.UTC().AddDate(0, 0, -29)); err == nil {
-		spent, earned := map[string]credits.Micro{}, map[string]credits.Micro{}
-		var days []string
-		seen := map[string]bool{}
-		note := func(day string) {
-			if !seen[day] {
-				seen[day] = true
-				days = append(days, day)
-			}
+	spent, earned := map[string]credits.Micro{}, map[string]credits.Micro{}
+	var days []string
+	seen := map[string]bool{}
+	note := func(day string) {
+		if !seen[day] {
+			seen[day] = true
+			days = append(days, day)
 		}
-		for _, x := range d.Spend {
-			spent[x.Day] += x.Spent
-			note(x.Day)
-		}
-		for _, x := range d.Earn {
-			earned[x.Day] += x.Earned
-			note(x.Day)
-		}
-		sort.Sort(sort.Reverse(sort.StringSlice(days)))
-		var rows []creditDayRow
-		for _, day := range days {
-			rows = append(rows, creditDayRow{day, spent[day].String(), earned[day].String()})
-		}
-		data["Days"] = rows
 	}
+	for _, x := range daily.Spend {
+		spent[x.Day] += x.Spent
+		note(x.Day)
+	}
+	for _, x := range daily.Earn {
+		earned[x.Day] += x.Earned
+		note(x.Day)
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(days)))
+	var dayRows []creditDayRow
+	for _, day := range days {
+		dayRows = append(dayRows, creditDayRow{day, spent[day].String(), earned[day].String()})
+	}
+	data["Days"] = dayRows
 
-	devices, keys := a.creditsDevices(u, table, havePrices)
 	data["Devices"], data["Keys"] = devices, keys
 	a.render(w, r, "credits", data, status)
 }
@@ -213,14 +219,16 @@ func historyRow(e store.CreditEntry, now time.Time) creditRow {
 
 // creditsDevices lists the account's devices with their models (and whether each is shared for credits) and its
 // client keys with whether they may use other accounts' devices.
-func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePrices bool) ([]creditDevice, []creditKey) {
-	ks, _ := a.s.st.OwnerKeys(u.Owner, false)
+func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePrices bool) ([]creditDevice, []creditKey, error) {
+	ks, err1 := a.s.st.OwnerKeys(u.Owner, false)
+	ls, err2 := a.s.st.ListingsForOwner(u.Owner)
+	if err := errors.Join(err1, err2); err != nil {
+		return nil, nil, err
+	}
 	listed := map[string]bool{}
-	if ls, err := a.s.st.ListingsForOwner(u.Owner); err == nil {
-		for _, l := range ls {
-			if l.Enabled && l.Visibility == store.VisibilityMarket {
-				listed[l.Node+"\x00"+l.Model] = true
-			}
+	for _, l := range ls {
+		if l.Enabled && l.Visibility == store.VisibilityMarket {
+			listed[l.Node+"\x00"+l.Model] = true
 		}
 	}
 	live := map[int64][]string{}
@@ -252,17 +260,19 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 		}
 		// models a recipe installed: a node reports its models only while it serves (charging, screen off, idle),
 		// so a device that has not served yet would otherwise offer nothing to share
-		if rs, err := a.s.st.AppliedRecipes(k.Name); err == nil {
-			for _, sr := range rs {
-				r, err := recipe.Parse([]byte(sr.Doc))
-				if err != nil {
-					continue
-				}
-				for _, m := range r.Models {
-					if m.ID != "" && !have[m.ID] {
-						have[m.ID] = true
-						ids = append(ids, m.ID)
-					}
+		rs, err := a.s.st.AppliedRecipes(k.Name)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, sr := range rs {
+			r, err := recipe.Parse([]byte(sr.Doc))
+			if err != nil {
+				continue
+			}
+			for _, m := range r.Models {
+				if m.ID != "" && !have[m.ID] {
+					have[m.ID] = true
+					ids = append(ids, m.ID)
 				}
 			}
 		}
@@ -293,12 +303,12 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 	}
 	sort.Slice(devs, func(i, j int) bool { return devs[i].Name < devs[j].Name })
 	sort.Slice(keys, func(i, j int) bool { return keys[i].Name < keys[j].Name })
-	return devs, keys
+	return devs, keys, nil
 }
 
 // creditsShare turns one of the account's own devices' models on or off the market.
 func (a *accounts) creditsShare(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User) {
-	if a.limited(w, "acct-credits|"+strconv.FormatInt(u.ID, 10), 120, time.Hour) {
+	if a.limitedPage(w, r, sess, u, "acct-credits|"+strconv.FormatInt(u.ID, 10), 120, time.Hour) {
 		return
 	}
 	node, model := strings.TrimSpace(r.PostFormValue("node")), strings.TrimSpace(r.PostFormValue("model"))

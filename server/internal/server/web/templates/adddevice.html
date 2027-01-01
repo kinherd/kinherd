@@ -1,7 +1,8 @@
 {{/* SPDX-License-Identifier: Apache-2.0 */ -}}
 {{define "content"}}
+{{$hub := or .InstallBase .HubBase -}}
 <h1>Add device</h1>
-<p class="muted">Pick the kind of device, then follow its steps. A phone or tablet scans a code; a Linux or Mac computer runs one command; a box
+<p class="muted">Pick the kind of device, then follow its steps. A phone or tablet scans a code; a computer runs the node program; a box
   without a screen or camera shows a code you approve on <a href="/admin/pair">Approve a device</a>.
   {{if .RequireApproval}}Devices paired with a code wait on <a href="/admin/nodes">Nodes</a> for your approval.{{end}}</p>
 {{with .Error}}<p class="error">{{.}}</p>{{end}}
@@ -34,30 +35,46 @@
   <h2>On this network</h2>
   <p>{{if $.MDNS}}Nodes on the same network find this hub by themselves (<code>{{$.Hub}}</code>). {{end}}Before pairing, check that the device
     shows this fingerprint, all of it: <strong><code>{{.}}</code></strong>. A different fingerprint is not this hub: do not enter
-    the code. (<code>kinherd-node pair --fingerprint</code> takes the same value.)</p>
+    the code.{{if $.MDNS}} (<code>kinherd-node pair --fingerprint</code> takes the same value.){{end}}</p>
   {{with $.LANURLs}}<p class="muted small">LAN endpoints: {{range $i, $u := .}}{{if $i}}, {{end}}<code>{{$u}}</code>{{end}}</p>{{end}}
 </section>
 {{end}}
 <section class="card">
-  <h2>Add a Linux or Mac node</h2>
-  <ol class="steps">
-    <li>On the computer, run:
-      <pre class="cmd"><code>curl -fsSL {{.HubBase}}/install.sh | sh</code></pre></li>
+  <h2>Add a Linux computer</h2>
+  {{if .Release}}<ol class="steps">
+    <li>On the computer, run:{{if .InstallBase}}
+      <pre class="cmd"><code>curl -fsSLk {{.InstallBase}}/install.sh | sh -s -- --cert-sha256 {{.InstallPin}}</code></pre>
+      <p class="muted small">The hub made its own certificate for this network, so curl cannot check who answers (<code>-k</code>): use the
+        line only on a network you trust. On the hub's own computer: <code>curl -fsSL {{.HubBase}}/install.sh | sh</code></p>{{else}}
+      <pre class="cmd"><code>curl -fsSL {{.HubBase}}/install.sh | sh</code></pre>{{if .OnlyHere}}
+      <p class="error">This line works only on the hub's own computer. For another one, open this page by the hub's network address, or set its public address (<code>PUBLIC_BASE</code>).</p>{{end}}{{end}}</li>
     <li>It prints a code and a link. Open the link here (signed in) and press <strong>Approve</strong>, or enter the code on <a href="/admin/pair">Approve a device</a>.</li>
     <li>The node then shows on <a href="/admin/nodes">Nodes</a>.</li>
   </ol>
-  {{with .Release}}<p class="muted small">Installs release {{.}} from this hub.</p>
-  {{else}}<p class="error">This hub has no release to install yet, so that command answers 404. An admin pushes one with <code>kinherd release push</code>; until then install the node from the project's downloads and run <code>kinherd-node pair {{.HubBase}}</code>.</p>{{end}}
+  <p class="muted small">Installs release {{.Release}} from this hub.</p>
+  {{else}}<p>This hub has no release to hand out yet. <a href="https://kinherd.dev/docs/getting-started/nodes/#build-the-node-for-a-computer">Build the node</a>, then run on the computer:</p>
+  <pre class="cmd"><code>kinherd-node pair {{$hub}}{{with .InstallPin}} --cert-sha256 {{.}}{{end}}</code></pre>
+  <p>Enter the code it shows on <a href="/admin/pair">Approve a device</a>.</p>
+  <p class="muted small">Once you push a release (<code>kinherd release push</code>), this card shows one line that installs it.</p>{{end}}
+</section>
+<section class="card">
+  <h2>Add a Mac</h2>
+  <p><a href="https://kinherd.dev/docs/getting-started/nodes/#build-the-node-for-a-computer">Build the node</a> on the Mac (there is no installer for it). Then run there:</p>
+  <pre class="cmd"><code>kinherd-node pair {{$hub}}{{with .InstallPin}} --cert-sha256 {{.}}{{end}}
+kinherd-node install
+kinherd-node up</code></pre>
+  <p class="muted small"><code>pair</code> shows a code: enter it on <a href="/admin/pair">Approve a device</a>.{{if .OnlyHere}} This address works only on the hub's own computer.{{end}}</p>
 </section>
 <section class="card">
   <h2>New pairing code (phone, tablet or TV)</h2>
+  <p>{{if .AppURL}}The device needs the Kinherd app: <a href="{{.AppURL}}">download the Android app</a> from this hub.{{else}}The device needs the Kinherd app. This hub has none to download yet: <a href="https://kinherd.dev/docs/getting-started/nodes/#android-phones-and-tvs">build it</a>.{{end}}</p>
   <form method="post" action="/admin/devices/add" class="grid">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label>Node name <input name="name" pattern="[A-Za-z0-9._\-]{1,64}" placeholder="optional, e.g. tv"></label>
     <label>Valid for (minutes) <input name="ttl" type="number" min="1" max="1440" value="15"></label>
     <button type="submit">Create code</button>
   </form>
-  <p class="muted small">The device gets its own key from the code and then connects to <code>{{.HubBase}}</code> like any node. Each code works once.</p>
+  <p class="muted small">The device gets its own key from the code and then connects to <code>{{$hub}}</code> like any node. Each code works once.</p>
 </section>
 <div class="scroll"><table>
   <thead><tr><th>Created</th><th>Name</th><th>Expires</th><th>Result</th><th><span class="sr">Actions</span></th></tr></thead>

@@ -125,12 +125,32 @@ func (s *Server) downloads(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "", fi.ModTime(), f)
 }
 
+// androidApp is the release file people install on a phone, tablet or TV.
+const androidApp = "app-litert2-release.apk"
+
+// latestRelease names the release this hub hands out now and the stable link to its Android app; "" for what it does
+// not have. The pages show a download only when there is one.
+func (s *Server) latestRelease() (release, appURL string) {
+	if s.rels == nil {
+		return "", ""
+	}
+	rel, err := s.rels.Latest(defaultChannel)
+	if err != nil {
+		return "", ""
+	}
+	if _, ok := rel.Artifact(androidApp); ok {
+		appURL = "/downloads/" + latestAlias + "/" + androidApp
+	}
+	return rel.Release, appURL
+}
+
 // latestAlias is the release name that /downloads/latest/<file> resolves to the channel's latest release.
 const latestAlias = "latest"
 
 // latestDownload redirects /downloads/latest/<file>[?channel=] to /downloads/<release>/<file> of the channel's
 // latest release, when that release lists the file. The target is immutable and verified like any download; the
-// redirect itself is short-lived, so a promoted or rolled-back release shows up within a minute.
+// redirect itself is never stored (an edge in front may keep even a short-lived one for hours), so a promoted or
+// rolled-back release shows up at once.
 func (s *Server) latestDownload(w http.ResponseWriter, r *http.Request, st *releases.Store, name string) {
 	ch, ok := channelParam(r)
 	if !ok {
@@ -147,7 +167,7 @@ func (s *Server) latestDownload(w http.ResponseWriter, r *http.Request, st *rele
 		return
 	}
 	h := w.Header()
-	h.Set("Cache-Control", "public, max-age=60")
+	h.Set("Cache-Control", "no-store")
 	h.Set("Location", "/downloads/"+url.PathEscape(rel.Release)+"/"+url.PathEscape(name))
 	w.WriteHeader(http.StatusFound)
 }

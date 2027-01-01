@@ -81,6 +81,17 @@ type accounts struct {
 	exports    map[string]exportGrant // download grant hash → account (account_export.go)
 }
 
+// tmplDict builds the named arguments of a shared template block: key, value, key, value …
+func tmplDict(kv ...any) map[string]any {
+	m := map[string]any{}
+	for i := 0; i+1 < len(kv); i += 2 {
+		if k, ok := kv[i].(string); ok {
+			m[k] = kv[i+1]
+		}
+	}
+	return m
+}
+
 func newAccounts(s *Server) *accounts {
 	a := &accounts{s: s, pages: map[string]*template.Template{}, lim: newWindowLimiter(),
 		ceremonies: map[string]*ceremony{}, flash: map[string]flashCodes{}, keyFlash: map[string]flashKey{}, exports: map[string]exportGrant{}}
@@ -90,14 +101,20 @@ func newAccounts(s *Server) *accounts {
 		"left": func(t time.Time) string {
 			return strconv.Itoa(max(1, int(time.Until(t).Round(time.Minute).Minutes()))) + " min"
 		},
-		"dict": func(kv ...any) map[string]any {
-			m := map[string]any{}
-			for i := 0; i+1 < len(kv); i += 2 {
-				if k, ok := kv[i].(string); ok {
-					m[k] = kv[i+1]
-				}
+		"dict": tmplDict,
+		// requestcap says how many requests an account may send ("" without a cap: 0 means none).
+		"requestcap": func(l store.Limits) string {
+			var parts []string
+			if l.RatePerMin > 0 {
+				parts = append(parts, strconv.Itoa(l.RatePerMin)+" per minute")
 			}
-			return m
+			if l.DailyQuota > 0 {
+				parts = append(parts, strconv.Itoa(l.DailyQuota)+" per day")
+			}
+			if parts == nil {
+				return ""
+			}
+			return "up to " + strings.Join(parts, " and ")
 		},
 		"date": func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") },
 		"dateptr": func(t *time.Time) string {
@@ -107,6 +124,7 @@ func newAccounts(s *Server) *accounts {
 			return ago(*t)
 		},
 		"browser": browserName,
+		"asset":   func(name string) string { return assetURL("/account/static/", name) },
 		"event":   eventText,
 	}
 	layout := template.Must(template.New("layout.html").Funcs(funcs).ParseFS(webFS, "web/account/layout.html"))
@@ -212,9 +230,8 @@ func (a *accounts) handler() http.Handler {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
 		}
 		if strings.HasPrefix(r.URL.Path, "/account/static/") {
-			h.Set("Cache-Control", "public, max-age=3600")
-			static, _ := fs.Sub(webFS, "web/static")
-			http.StripPrefix("/account/static/", http.FileServer(http.FS(static))).ServeHTTP(w, r)
+			info(r).site = true // not audited, like the website's files and /admin/static/
+			serveAsset(w, r, strings.TrimPrefix(r.URL.Path, "/account/static/"))
 			return
 		}
 		h.Set("Cache-Control", "no-store")
@@ -342,15 +359,6 @@ func shortCommit(c string) string {
 	return c
 }
 
-func (a *accounts) limited(w http.ResponseWriter, key string, limit int, window time.Duration) bool {
-	if ok, retry := a.lim.allow(key, limit, window); !ok {
-		w.Header().Set("Retry-After", strconv.Itoa(retry))
-		http.Error(w, "too many attempts; try again later", http.StatusTooManyRequests)
-		return true
-	}
-	return false
-}
-
 // current returns the signed-in session, its user and the raw token.
 func (a *accounts) current(r *http.Request) (store.AccountSession, store.User, string, bool) {
 	c, err := r.Cookie(accountCookie)
@@ -395,6 +403,19 @@ func (a *accounts) csrfOK(r *http.Request, sess *store.AccountSession) bool {
 	return err == nil && tokenOK(got, c.Value)
 }
 
+// preSignIn are the POSTs that use the pre-sign-in token, also while signed in (a new session replaces the old one).
+func preSignIn(path string) bool {
+	return path == "/account/api/signin/begin" || path == "/account/api/signin/finish" || path == "/account/api/register/begin" ||
+		path == "/account/api/register/finish" || path == "/account/recover" || path == "/account/api/enrol/begin" ||
+		path == "/account/api/enrol/finish"
+}
+
+// eitherSignedIn: the export ceremony runs signed in (the security page) or signed out (a disabled account, the
+// sign-in page).
+func eitherSignedIn(path string) bool {
+	return path == "/account/api/export/begin" || path == "/account/api/export/finish"
+}
+
 func (a *accounts) route(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimSuffix(r.URL.Path, "/")
 	ip := ipBucket(info(r).ip)
@@ -412,16 +433,10 @@ func (a *accounts) route(w http.ResponseWriter, r *http.Request) {
 		if signedIn {
 			sp = &sess
 		}
-		// signing in or registering while signed in uses the pre-sign-in token too (a new session replaces it)
-		pre := path == "/account/api/signin/begin" || path == "/account/api/signin/finish" || path == "/account/api/register/begin" ||
-			path == "/account/api/register/finish" || path == "/account/recover" || path == "/account/api/enrol/begin" ||
-			path == "/account/api/enrol/finish"
-		if pre {
+		if preSignIn(path) {
 			sp = nil
 		}
-		// the export ceremony runs signed in (the security page) or signed out (a disabled account, the sign-in page)
-		either := path == "/account/api/export/begin" || path == "/account/api/export/finish"
-		if !a.csrfOK(r, sp) && !(either && a.csrfOK(r, nil)) {
+		if !a.csrfOK(r, sp) && !(eitherSignedIn(path) && a.csrfOK(r, nil)) {
 			var cur *store.AccountSession
 			if signedIn {
 				cur = &sess
@@ -492,8 +507,12 @@ func (a *accounts) route(w http.ResponseWriter, r *http.Request) {
 	case path == "/account/api/enrol/finish" && post:
 		a.enrolFinish(w, r)
 	case !signedIn:
-		if post || strings.HasPrefix(path, "/account/api/") {
-			http.Error(w, "sign in first", http.StatusUnauthorized)
+		if strings.HasPrefix(path, "/account/api/") {
+			signedOut(w, http.StatusUnauthorized)
+			return
+		}
+		if post {
+			a.problem(w, r, sess, u, "Sign in first", "You are signed out, so nothing was changed.", signinURL(formPage(path)), "Sign in", http.StatusUnauthorized)
 			return
 		}
 		http.Redirect(w, r, signinURL(safeNext(r.URL.RequestURI())), http.StatusSeeOther) // back here after signing in
@@ -625,7 +644,7 @@ func (a *accounts) registerPage(w http.ResponseWriter, r *http.Request) {
 		if invite == "" {
 			data["NeedInvite"] = true
 		} else {
-			if a.limited(w, "acct-invite|"+ipBucket(info(r).ip), 20, 10*time.Minute) {
+			if a.limitedPage(w, r, store.AccountSession{}, store.User{}, "acct-invite|"+ipBucket(info(r).ip), 20, 10*time.Minute) {
 				return
 			}
 			if pinned, ok := a.s.st.InviteHandle(invite); !ok {
@@ -989,10 +1008,14 @@ func (a *accounts) security(w http.ResponseWriter, r *http.Request, sess store.A
 }
 
 func (a *accounts) securityWith(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User, token, problem string) {
-	pks, _ := a.s.st.Passkeys(u.ID)
-	sessions, _ := a.s.st.Sessions(u.ID)
-	left, _ := a.s.st.RecoveryCodesLeft(u.ID)
-	events, _ := a.s.st.AccountEvents(u.Owner, 30)
+	pks, err1 := a.s.st.Passkeys(u.ID)
+	sessions, err2 := a.s.st.Sessions(u.ID)
+	left, err3 := a.s.st.RecoveryCodesLeft(u.ID)
+	events, err4 := a.s.st.AccountEvents(u.Owner, 30)
+	if err := errors.Join(err1, err2, err3, err4); err != nil {
+		a.unreadable(w, r, sess, u, err)
+		return
+	}
 	type sessRow struct {
 		store.AccountSession
 		Current bool

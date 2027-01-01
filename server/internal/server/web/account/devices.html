@@ -56,7 +56,7 @@
     <div class="actions"><button type="submit">Pair with a QR code</button></div>
   </form>
   <h3>With the code a device shows</h3>
-  <p>Start pairing on the device (the app's <em>Pair with a code</em>, or <code>kinherd-node pair</code>). It shows a code; enter it here.</p>
+  <p>Start pairing on the device (the app's <em>Show me a code instead</em>, or <code>kinherd-node pair</code>). It shows a code; enter it here.</p>
   <form method="post" action="/account/devices" autocomplete="off">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
     <label>Code <input name="code" value="{{.Code}}" required placeholder="K7TQ-3MZA" autocapitalize="characters" spellcheck="false" autofocus></label>
@@ -64,7 +64,20 @@
   </form>
   {{end}}
 </section>
-
+{{if not .Request}}
+<section class="card" id="get">
+  <h2>Get the app or the node</h2>
+  <h3>Android phone, tablet or TV</h3>
+  {{if .AppURL}}<p><a href="{{.AppURL}}">Download the Android app</a>. It needs Android 11 or newer, and Android asks you once whether your browser may install apps.</p>
+  {{else}}<p>There is no app to download here yet. You can <a href="https://kinherd.dev/docs/getting-started/nodes/#android-phones-and-tvs">build it</a>.</p>{{end}}
+  <h3>Linux computer</h3>
+  {{if .Release}}<p>Run this on it. It shows a code: enter it above.</p>
+  <pre>curl -fsSL {{.BaseURL}}/install.sh | sh</pre>
+  {{else}}<p><a href="https://kinherd.dev/docs/getting-started/nodes/#build-the-node-for-a-computer">Build the node</a>, then run <code>kinherd-node pair {{.BaseURL}}</code> on it and enter the code it shows above.</p>{{end}}
+  <h3>Mac</h3>
+  <p><a href="https://kinherd.dev/docs/getting-started/nodes/#build-the-node-for-a-computer">Build the node</a>, then run <code>kinherd-node pair {{.BaseURL}}</code> on it and enter the code it shows above.</p>
+</section>
+{{end}}
 {{if .PairCodes}}
 <section class="card">
   <div class="row-head"><h2>Open pairing codes</h2><span class="muted small">unused codes stop working when they expire</span></div>

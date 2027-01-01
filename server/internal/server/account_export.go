@@ -149,7 +149,7 @@ func (a *accounts) exportDownload(w http.ResponseWriter, r *http.Request, signed
 func (a *accounts) enrolPage(w http.ResponseWriter, r *http.Request) {
 	code := r.URL.Query().Get("code")
 	data := map[string]any{"Title": "Add your passkey", "CSRF": a.preCSRF(w, r), "Code": code}
-	if a.limited(w, "acct-enrol|"+ipBucket(info(r).ip), 20, 10*time.Minute) {
+	if a.limitedPage(w, r, store.AccountSession{}, store.User{}, "acct-enrol|"+ipBucket(info(r).ip), 20, 10*time.Minute) {
 		return
 	}
 	if u, err := a.s.st.EnrolmentUser(code); err == nil {

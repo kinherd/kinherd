@@ -67,11 +67,13 @@ type dashboard struct {
 func newDashboard(s *Server) *dashboard {
 	d := &dashboard{s: s, pages: map[string]*template.Template{}, sessions: map[string]*session{}, fails: map[string][]time.Time{}}
 	funcs := template.FuncMap{
+		"asset": func(name string) string { return assetURL("/admin/static/", name) },
 		"ago":   ago,
 		"ms":    fmtMS,
 		"join":  strings.Join,
 		"bytes": fmtBytes,
-		"mib":   func(n int64) int64 { return n >> 20 },
+		"mib":   mib,
+		"dict":  tmplDict,
 		"lower": strings.ToLower,
 		"date":  func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") + " UTC" },
 		"dateptr": func(t *time.Time) string {
@@ -159,8 +161,6 @@ func randomToken() string {
 }
 
 func (d *dashboard) handler() http.Handler {
-	static, _ := fs.Sub(webFS, "web/static")
-	files := http.StripPrefix("/admin/static/", http.FileServer(http.FS(static)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
@@ -170,8 +170,7 @@ func (d *dashboard) handler() http.Handler {
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/admin/static/") {
-			h.Set("Cache-Control", "public, max-age=3600")
-			files.ServeHTTP(w, r)
+			serveAsset(w, r, strings.TrimPrefix(r.URL.Path, "/admin/static/"))
 			return
 		}
 		h.Set("Cache-Control", "no-store")
@@ -340,6 +339,15 @@ func (d *dashboard) render(w http.ResponseWriter, page string, data map[string]a
 	}
 }
 
+// unreadable answers a page whose data the database did not give: 503 and a page that says so, never an empty list,
+// which reads as "there is nothing".
+func (d *dashboard) unreadable(w http.ResponseWriter, data map[string]any, err error) {
+	slog.Error("dashboard: data not read", "err", err)
+	data["Title"] = "Not available right now"
+	w.WriteHeader(http.StatusServiceUnavailable)
+	d.render(w, "problem", data)
+}
+
 func (d *dashboard) route(w http.ResponseWriter, r *http.Request, sess *session) {
 	data := map[string]any{"CSRF": sess.csrf}
 	path := strings.TrimSuffix(r.URL.Path, "/")
@@ -398,7 +406,11 @@ func (d *dashboard) route(w http.ResponseWriter, r *http.Request, sess *session)
 	case strings.HasPrefix(path, "/admin/registry/") && r.Method == http.MethodPost:
 		d.moderate(w, r, strings.TrimPrefix(path, "/admin/registry/"))
 	case path == "/admin/waitlist" && get:
-		list, _ := d.s.st.Waitlist(1000)
+		list, err := d.s.st.Waitlist(1000)
+		if err != nil {
+			d.unreadable(w, data, err)
+			return
+		}
 		data["Title"], data["Waitlist"] = "Waitlist", list
 		d.render(w, "waitlist", data)
 	case path == "/admin/waitlist.csv" && get:
@@ -467,28 +479,48 @@ func (d *dashboard) publicBase(r *http.Request) string {
 
 func (d *dashboard) overview(w http.ResponseWriter, r *http.Request, data map[string]any) {
 	now := time.Now()
-	reqMin, errMin, _ := d.s.st.Counts(now.Add(-time.Minute))
-	req24, err24, _ := d.s.st.Counts(now.Add(-24 * time.Hour))
+	reqMin, errMin, err := d.s.st.CallCounts(now.Add(-time.Minute))
+	req24, err24, err2 := d.s.st.CallCounts(now.Add(-24 * time.Hour))
+	recent, err3 := d.s.st.RecentCalls(10)
+	keys, err4 := d.s.st.ListKeys(false)
+	answered, err5 := d.s.st.ModelAnswered()
+	if err = errors.Join(err, err2, err3, err4, err5); err != nil {
+		d.unreadable(w, data, err)
+		return
+	}
 	snap := d.s.nodes.Snapshot()
-	online := 0
+	online, live := 0, map[int64]bool{}
 	for _, n := range snap {
+		live[n.KeyID] = true
 		if n.Online {
 			online++
 		}
 	}
+	devices, clientKey := len(snap), false // every device this hub knows, connected or not
+	for _, k := range keys {
+		switch {
+		case k.Kind == store.KindClient:
+			clientKey = true
+		case k.Kind == store.KindNode && !live[k.ID]:
+			devices++
+		}
+	}
+	models := len(d.s.nodes.Catalog())
+	// The checklist goes by what is stored, so it does not come back when the devices sleep.
+	data["Guide"] = devices == 0 || !clientKey || !answered
+	data["StepDevice"], data["StepModel"], data["StepKey"], data["StepRequest"] = devices > 0, models > 0 || answered, clientKey, answered
 	base := d.publicBase(r)
-	ws := strings.Replace(strings.Replace(base, "https://", "wss://", 1), "http://", "ws://", 1)
 	data["Title"] = "Overview"
-	data["NodesOnline"], data["NodesTotal"] = online, len(snap)
-	data["Models"] = len(d.s.nodes.Catalog())
+	data["NodesOnline"], data["NodesTotal"] = online, devices
+	data["Models"] = models
 	data["ReqMin"], data["ErrMin"], data["Req24"], data["Err24"] = reqMin, errMin, req24, err24
 	data["Dropped"] = d.s.st.Dropped()
 	data["Uptime"] = time.Since(d.s.started).Round(time.Second).String()
-	data["NodeURL"] = ws + "/v1/nodes/connect"
+	data["NodeURL"] = wsURL(base)
 	data["OpenAIURL"] = base + "/openai/v1"
 	data["NativeURL"] = base + "/v1"
+	data["TryCurl"] = tryCurl(base, d.s.cfg.Hosted)
 	data["Nodes"] = snap
-	recent, _, _ := d.s.st.AuditPage(10, 0, "", "")
 	data["Recent"] = recent
 	data["Hosted"] = d.s.hostedFeatures() // hosted.go
 	data["TrustedKeys"] = d.s.keys.IDs()
@@ -512,7 +544,11 @@ func (d *dashboard) models(w http.ResponseWriter, data map[string]any) {
 	for _, n := range snap {
 		lat[n.Name] = n.LatencyMS
 	}
-	results, _ := d.s.st.Results(store.Filter{Latest: true, Limit: 5000})
+	results, err := d.s.st.Results(store.Filter{Latest: true, Limit: 5000})
+	if err != nil {
+		d.unreadable(w, data, err)
+		return
+	}
 	counts := map[string][3]int{}
 	for _, res := range results {
 		c := counts[res.Model]
@@ -555,14 +591,24 @@ func (d *dashboard) models(w http.ResponseWriter, data map[string]any) {
 
 func (d *dashboard) keys(w http.ResponseWriter, r *http.Request, data map[string]any) {
 	if r.Method == http.MethodPost {
-		rate, _ := strconv.Atoi(strings.TrimSpace(r.PostFormValue("rate")))
-		quota, _ := strconv.Atoi(strings.TrimSpace(r.PostFormValue("quota")))
+		var k store.Key
+		var secret string
+		var err error
+		num := func(name, label string) (n int) { // blank is 0: the hub's default, no quota
+			if err == nil && strings.TrimSpace(r.PostFormValue(name)) != "" {
+				n, err = formInt(r, name, label, 0)
+			}
+			return n
+		}
+		rate, quota := num("rate", "Requests / min"), num("quota", "Daily quota")
 		var scopes []string
 		for _, sc := range strings.FieldsFunc(r.PostFormValue("scopes"), func(c rune) bool { return c == ',' || c == ' ' || c == '\n' }) {
 			scopes = append(scopes, sc)
 		}
-		k, secret, err := d.s.st.CreateKey(d.s.cfg.KeyPepper, store.NewKey{Name: r.PostFormValue("name"), Kind: r.PostFormValue("kind"),
-			Scopes: scopes, RatePerMin: rate, DailyQuota: quota, Local: r.PostFormValue("local") == "1"})
+		if err == nil {
+			k, secret, err = d.s.st.CreateKey(d.s.cfg.KeyPepper, store.NewKey{Name: r.PostFormValue("name"), Kind: r.PostFormValue("kind"),
+				Scopes: scopes, RatePerMin: rate, DailyQuota: quota, Local: r.PostFormValue("local") == "1"})
+		}
 		if err != nil {
 			data["Error"] = err.Error()
 			if !errors.Is(err, store.ErrNameTaken) {
@@ -578,45 +624,52 @@ func (d *dashboard) keys(w http.ResponseWriter, r *http.Request, data map[string
 			data["OpenAIURL"] = d.publicBase(r) + "/openai/v1"
 		}
 	}
-	keys, _ := d.s.st.ListKeys(r.URL.Query().Get("all") == "1")
-	data["Title"], data["Keys"], data["ShowAll"] = "Keys", keys, r.URL.Query().Get("all") == "1"
-	data["Budgets"] = d.keyBudgets(keys) // dashboard_budget.go
+	keys, err := d.s.st.ListKeys(r.URL.Query().Get("all") == "1")
+	var budgets map[int64]*keyBudgetView
+	if err == nil {
+		budgets, err = d.keyBudgets(keys) // dashboard_budget.go
+	}
+	if err != nil && data["Secret"] == nil { // a new key's secret is shown only here, whatever else fails
+		d.unreadable(w, data, err)
+		return
+	} else if err != nil {
+		data["Error"] = "The list of keys could not be read just now."
+	}
+	data["Title"], data["Keys"], data["ShowAll"], data["Budgets"] = "Keys", keys, r.URL.Query().Get("all") == "1", budgets
 	d.render(w, "keys", data)
 }
 
-type usageTotal struct {
-	Key                              string
-	Requests, Errors, Relay, Tickets int64
-	Direct, DirectErrors             int64
-}
+const usagePageSize = 100
 
 func (d *dashboard) usage(w http.ResponseWriter, r *http.Request, data map[string]any) {
-	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	q := r.URL.Query()
+	days, _ := strconv.Atoi(q.Get("days"))
 	if days <= 0 || days > 366 {
 		days = 7
 	}
-	u, _ := d.s.st.UsageSince(sinceDay(days))
-	tot := map[string]*usageTotal{}
-	for _, x := range u {
-		t := tot[x.Key]
-		if t == nil {
-			t = &usageTotal{Key: x.Key}
-			tot[x.Key] = t
-		}
-		t.Requests += x.Requests
-		t.Errors += x.Errors
-		t.Tickets += x.Tickets
-		t.Relay += x.Requests - x.Routes - x.Direct
-		t.Direct += x.Direct
-		t.DirectErrors += x.DirectErrors
+	page, _ := strconv.Atoi(q.Get("page"))
+	page = min(max(page, 1), 1<<20)
+	totals, err := d.s.st.UsageTotals(sinceDay(days))
+	rows, total, err2 := d.s.st.UsagePage(sinceDay(days), usagePageSize, (page-1)*usagePageSize)
+	if err = errors.Join(err, err2); err != nil {
+		d.unreadable(w, data, err)
+		return
 	}
-	var totals []usageTotal
-	for _, t := range tot {
-		totals = append(totals, *t)
-	}
-	sort.Slice(totals, func(i, j int) bool { return totals[i].Requests+totals[i].Direct > totals[j].Requests+totals[j].Direct })
-	data["Title"], data["Usage"], data["Totals"], data["Days"] = "Usage", u, totals, days
+	data["Title"], data["Usage"], data["Totals"], data["Days"] = "Usage", rows, totals, days
+	pager(data, page, total, usagePageSize)
 	d.render(w, "usage", data)
+}
+
+// pager adds the page number, the number of pages and the neighbours of page.
+func pager(data map[string]any, page, total, size int) {
+	pages := max((total+size-1)/size, 1)
+	data["PageNo"], data["Pages"] = page, pages
+	if page > 1 {
+		data["Prev"] = min(page-1, pages)
+	}
+	if page < pages {
+		data["Next"] = page + 1
+	}
 }
 
 const auditPageSize = 50
@@ -628,8 +681,11 @@ func (d *dashboard) audit(w http.ResponseWriter, r *http.Request, data map[strin
 		page = 1
 	}
 	key, model := trunc(q.Get("key"), 64), trunc(q.Get("model"), 64)
-	entries, total, _ := d.s.st.AuditPage(auditPageSize, (page-1)*auditPageSize, key, model)
-	pages := (total + auditPageSize - 1) / auditPageSize
+	entries, total, err := d.s.st.AuditPage(auditPageSize, (page-1)*auditPageSize, key, model)
+	if err != nil {
+		d.unreadable(w, data, err)
+		return
+	}
 	filter := url.Values{}
 	if key != "" {
 		filter.Set("key", key)
@@ -637,14 +693,9 @@ func (d *dashboard) audit(w http.ResponseWriter, r *http.Request, data map[strin
 	if model != "" {
 		filter.Set("model", model)
 	}
-	data["Title"], data["Entries"], data["Total"], data["PageNo"], data["Pages"] = "Audit log", entries, total, page, max(pages, 1)
+	data["Title"], data["Entries"], data["Total"] = "Audit log", entries, total
 	data["Key"], data["Model"], data["Filter"] = key, model, filter.Encode()
-	if page > 1 {
-		data["Prev"] = page - 1
-	}
-	if page < pages {
-		data["Next"] = page + 1
-	}
+	pager(data, page, total, auditPageSize)
 	d.render(w, "audit", data)
 }
 
@@ -656,9 +707,16 @@ func (d *dashboard) registry(w http.ResponseWriter, r *http.Request, data map[st
 	q := r.URL.Query()
 	f := store.Filter{Model: trunc(q.Get("model"), 64), Device: trunc(q.Get("device"), 64), Status: q.Get("status"), Backend: trunc(q.Get("backend"), 64),
 		Latest: q.Get("all") != "1", PerNode: true, Moderation: true, Limit: 2000}
+	if _, ok := store.NormStatus(f.Status); !ok {
+		f.Status = ""
+	}
 	results, err := d.s.st.Results(f)
+	if err == nil {
+		err = d.moderationData(data)
+	}
 	if err != nil {
-		data["Error"] = err.Error()
+		d.unreadable(w, data, err)
+		return
 	}
 	// Matrix: model × device, best status over backends (works > tweaks > fails).
 	rank := map[string]int{"works": 3, "tweaks": 2, "fails": 1}
@@ -707,7 +765,7 @@ func (d *dashboard) registry(w http.ResponseWriter, r *http.Request, data map[st
 	}
 	data["Title"], data["Results"], data["F"], data["All"] = "Compatibility registry", results, f, q.Get("all") == "1"
 	data["Devices"], data["Matrix"] = devices, matrix
-	d.moderationData(data)
+	data["Back"] = r.URL.RequestURI() // a moderation form comes back to the same filter
 	d.render(w, "registry", data)
 }
 

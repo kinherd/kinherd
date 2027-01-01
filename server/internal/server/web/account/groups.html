@@ -2,8 +2,8 @@
 {{define "content"}}
 <h1>Groups</h1>
 <p class="muted">Share some of your devices with family or friends who have an account {{if .Hosted}}on {{.Brand}}{{else}}on this hub{{end}}. Their keys that allow
-shared devices use yours only when their own cannot serve. You do not see what they ask, but your
-device runs it: share only with people you trust, and they with you.</p>
+shared devices use yours only when their own cannot serve. You are not shown what they ask, but your
+device opens it to run it, so it can be read there: share only with people you trust, and they with you.</p>
 {{with .Error}}<p class="error">{{.}}</p>{{end}}
 {{range .Invited}}
 <section class="card warnbox">
@@ -18,7 +18,7 @@ device runs it: share only with people you trust, and they with you.</p>
   <h2>{{.Name}} <span class="muted small">your group</span></h2>
   <h3 class="small">Members</h3>
   {{if .Members}}<ul>{{range .Members}}<li><strong>{{.Handle}}</strong> {{if eq .Status "active"}}<span class="badge works">member</span>{{else}}<span class="badge neutral">invited</span>{{end}}
-    <form method="post" action="/account/groups/remove" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="group" value="{{$g.ID}}"><input type="hidden" name="member" value="{{.Owner}}"><button type="submit" class="link link-danger">Remove</button></form></li>{{end}}</ul>
+    {{template "confirm" (dict "Label" "Remove" "Action" "/account/groups/remove" "CSRF" $.CSRF "Fields" (dict "group" $g.ID "member" .Owner) "Ask" (printf "Remove %s from %s?" .Handle $g.Name) "Yes" "Yes, remove")}}</li>{{end}}</ul>
   {{else}}<p class="muted">Nobody yet.</p>{{end}}
   <form method="post" action="/account/groups/invite" class="inline"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="group" value="{{.ID}}">
     <label>Invite an account <input name="handle" required placeholder="their account name" autocapitalize="none" spellcheck="false"></label><button type="submit">Invite</button></form>

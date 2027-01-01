@@ -18,7 +18,7 @@ func TestDownloadsLatestRedirect(t *testing.T) {
 	}
 	r := e.do("GET", "/downloads/latest/app-litert2-release.apk", "", nil)
 	if r.status != 302 || r.header.Get("Location") != "/downloads/node-v0.2.0/app-litert2-release.apk" ||
-		r.header.Get("Cache-Control") != "public, max-age=60" {
+		r.header.Get("Cache-Control") != "no-store" {
 		t.Fatalf("latest apk: %d %v", r.status, r.header)
 	}
 	if r := e.do("HEAD", "/downloads/latest/SHA256SUMS", "", nil); r.status != 302 || r.header.Get("Location") != "/downloads/node-v0.2.0/SHA256SUMS" {

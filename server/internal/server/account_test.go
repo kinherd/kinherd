@@ -845,7 +845,8 @@ func TestAdminAccountControls(t *testing.T) {
 		t.Fatalf("before disable: %d", r.status)
 	}
 	// limits
-	if st, _, _ := admin.post("/admin/accounts/"+itoa64(u.ID)+"/limits", url.Values{"csrf": {tok}, "maxKeys": {"1"}, "maxNodes": {"3"}, "ratePerMin": {"5"}, "dailyQuota": {"50"}}); st != 303 {
+	if st, _, _ := admin.post("/admin/accounts/"+itoa64(u.ID)+"/limits", url.Values{"csrf": {tok}, "maxKeys": {"1"}, "maxNodes": {"3"}, "ratePerMin": {"5"}, "dailyQuota": {"50"},
+		"monthlyMiB": {"0"}, "maxInFlight": {"0"}}); st != 303 {
 		t.Fatalf("limits: %d", st)
 	}
 	if l, _ := e.st.AccountLimits(u.Owner); l.MaxKeys != 1 || l.RatePerMin != 5 {
@@ -870,12 +871,12 @@ func TestAdminAccountControls(t *testing.T) {
 		t.Fatal("keys not re-enabled")
 	}
 	// policy closed
-	admin.post("/admin/accounts/policy", url.Values{"csrf": {tok}, "registration": {"closed"}})
+	admin.post("/admin/accounts/policy", url.Values{"csrf": {tok}, "registration": {"closed"}, "maxAccounts": {"100"}})
 	if e.st.RegistrationPolicy("") != store.RegistrationClosed {
 		t.Fatal("policy not stored")
 	}
 	// CSRF on admin account controls
-	if st, _, _ := admin.post("/admin/accounts/policy", url.Values{"registration": {"open"}}); st != http.StatusForbidden {
+	if st, _, _ := admin.post("/admin/accounts/policy", url.Values{"registration": {"open"}, "maxAccounts": {"100"}}); st != http.StatusForbidden {
 		t.Fatalf("admin post without csrf: %d", st)
 	}
 	ev, _ := e.st.AccountEvents(0, 50)

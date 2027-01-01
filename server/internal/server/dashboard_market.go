@@ -3,6 +3,7 @@
 package server
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -19,19 +20,19 @@ import (
 
 var adminPrincipal = &auth.Principal{Name: "admin", Kind: auth.KindAdmin, Owner: store.HomeOwner}
 
-func (d *dashboard) ownerParam(r *http.Request, data map[string]any) int64 {
+func (d *dashboard) ownerParam(r *http.Request, data map[string]any) (int64, error) {
 	o := store.HomeOwner
 	if v, err := strconv.ParseInt(r.URL.Query().Get("owner"), 10, 64); err == nil && v > 0 {
 		o = v
 	}
-	owners, _ := d.s.st.Owners()
+	owners, err := d.s.st.Owners()
 	data["Owners"], data["Owner"] = owners, o
 	for _, x := range owners {
 		if x.ID == o {
 			data["OwnerName"] = x.Name
 		}
 	}
-	return o
+	return o, err
 }
 
 // marketRoute serves the marketplace pages; false when path is not one of them.
@@ -41,9 +42,13 @@ func (d *dashboard) marketRoute(w http.ResponseWriter, r *http.Request, path str
 	case path == "/admin/prices" && (get || post):
 		d.pricesPage(w, r, data)
 	case path == "/admin/earnings" && get:
-		o := d.ownerParam(r, data)
+		o, err := d.ownerParam(r, data)
 		days, since := daysParam(r)
-		rows, _ := d.s.st.Earnings(o, since)
+		rows, err2 := d.s.st.Earnings(o, since)
+		if err = errors.Join(err, err2); err != nil {
+			d.unreadable(w, data, err)
+			return true
+		}
 		var gross, fee, net credits.Micro
 		var req int64
 		for _, x := range rows {
@@ -53,12 +58,19 @@ func (d *dashboard) marketRoute(w http.ResponseWriter, r *http.Request, path str
 		data["Req"], data["Gross"], data["Fee"], data["Net"] = req, gross, fee, net
 		d.render(w, "earnings", data)
 	case path == "/admin/wallet" && get:
-		o := d.ownerParam(r, data)
+		o, err := d.ownerParam(r, data)
 		days, since := daysParam(r)
-		ow, _ := d.s.st.Owner(o)
-		hist, _ := d.s.st.WalletHistory(o, 100)
-		holds, _ := d.s.st.OpenHolds(o, 100)
-		spend, _ := d.s.st.Spend(o, since)
+		ow, err2 := d.s.st.Owner(o)
+		if errors.Is(err2, sql.ErrNoRows) { // ?owner= names nobody: an empty wallet, as before
+			err2 = nil
+		}
+		hist, err3 := d.s.st.WalletHistory(o, 100)
+		holds, err4 := d.s.st.OpenHolds(o, 100)
+		spend, err5 := d.s.st.Spend(o, since)
+		if err = errors.Join(err, err2, err3, err4, err5); err != nil {
+			d.unreadable(w, data, err)
+			return true
+		}
 		data["Title"], data["Wallet"], data["History"], data["Holds"], data["Spend"], data["Days"] = "Wallet & spend", ow, hist, holds, spend, days
 		d.render(w, "wallet", data)
 	case path == "/admin/owners" && (get || post):
@@ -109,13 +121,21 @@ func (d *dashboard) marketRoute(w http.ResponseWriter, r *http.Request, path str
 }
 
 func (d *dashboard) ownersPage(w http.ResponseWriter, data map[string]any) {
-	owners, _ := d.s.st.Owners()
+	owners, err := d.s.st.Owners()
+	if err != nil {
+		d.unreadable(w, data, err)
+		return
+	}
 	data["Title"], data["OwnerList"], data["Market"] = "Owners", owners, d.s.marketStatus()
 	d.render(w, "owners", data)
 }
 
 func (d *dashboard) pricesPage(w http.ResponseWriter, r *http.Request, data map[string]any) {
-	o := d.ownerParam(r, data)
+	o, err := d.ownerParam(r, data)
+	if err != nil {
+		d.unreadable(w, data, err)
+		return
+	}
 	if r.Method == http.MethodPost {
 		in := listingInput{Node: r.PostFormValue("node"), Model: r.PostFormValue("model"), Visibility: r.PostFormValue("visibility")}
 		en := r.PostFormValue("enabled") != ""
@@ -145,7 +165,11 @@ func (d *dashboard) pricesPage(w http.ResponseWriter, r *http.Request, data map[
 		data["Error"] = err.Error()
 		w.WriteHeader(http.StatusBadRequest)
 	}
-	rows, _ := d.s.listingRows(o)
+	rows, err := d.s.listingRows(o)
+	if err != nil {
+		d.unreadable(w, data, err)
+		return
+	}
 	data["Title"], data["Rows"], data["FeePercent"] = "My devices & prices", rows, float64(d.s.feeBps())/100
 	d.render(w, "prices", data)
 }

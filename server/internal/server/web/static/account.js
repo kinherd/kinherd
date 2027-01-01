@@ -59,8 +59,12 @@
   // The server prefixes validation messages with the field ("name: 3-32 ..."): show the sentence only.
   function plainError(m) {
     if (!m) return m;
-    m = String(m).replace(/^[a-z]+:\s*/, "");
+    m = String(m.message || m).replace(/^[a-z]+:\s*/, "");
     return m.charAt(0).toUpperCase() + m.slice(1);
+  }
+
+  function signIn() {
+    window.location.assign("/account/signin?next=" + encodeURIComponent(window.location.pathname + window.location.search));
   }
 
   async function post(url, body) {
@@ -71,6 +75,7 @@
     });
     let data = {};
     try { data = await res.json(); } catch (e) { /* not JSON */ }
+    if (data.signin) { signIn(); return new Promise(() => {}); } // the page is going away
     if (!res.ok) { const e = new Error(plainError(data.error) || "The service answered " + res.status); e.reauth = !!data.reauth; throw e; }
     return data;
   }
@@ -156,19 +161,28 @@
       const status = document.getElementById("share-status");
       const state = form.querySelector("[data-state]");
       const was = !i.checked;
+      const body = new URLSearchParams(new FormData(form)); // before disabling: a disabled control is left out
       i.disabled = true;
       try {
         const res = await fetch(form.action, {
           method: "POST", credentials: "same-origin", redirect: "follow",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams(new FormData(form)),
+          body,
         });
-        if (!res.ok) throw new Error("save failed");
+        // Saved means: back on the credits page. Signed out ends on the sign-in page, a refusal on a page that says why.
+        const at = new URL(res.url).pathname;
+        if (at === "/account/signin") { signIn(); return; }
+        if (!res.ok || at !== "/account/credits") {
+          const page = new DOMParser().parseFromString(await res.text(), "text/html");
+          const why = page.querySelector("main .error:not([hidden])");
+          throw new Error(why ? why.textContent : "");
+        }
+        showError(form.closest("section"), "");
         if (state) state.textContent = i.checked ? (state.hasAttribute("data-not-serving") ? "Shared, not serving now" : "Shared now") : "Private";
         if (status) status.textContent = i.getAttribute("aria-label") + ": " + (i.checked ? "on" : "off");
       } catch (e) {
         i.checked = was;
-        if (status) status.textContent = "Could not change this share. Try again.";
+        showError(form.closest("section"), (e instanceof TypeError ? "" : e.message) || "Could not change this share. Try again.");
       } finally {
         i.disabled = false;
         i.focus();

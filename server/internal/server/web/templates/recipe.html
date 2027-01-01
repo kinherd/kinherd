@@ -19,7 +19,6 @@
   <h2>Signed document (v{{.Recipe.Version}})</h2>
   <pre class="doc">{{.Doc}}</pre>
   <p class="muted small">Versions: {{range .Versions}}v{{.Version}} ({{date .CreatedAt}}) {{end}}</p>
-  <form method="post" action="/admin/recipes/{{.Recipe.ID}}/delete"><input type="hidden" name="csrf" value="{{.CSRF}}">
-    <button type="submit" class="danger small">Delete all versions</button></form>
+  {{template "confirm" (dict "Label" "Delete all versions" "Action" (printf "/admin/recipes/%s/delete" .Recipe.ID) "CSRF" .CSRF "Ask" (printf "Delete every version of %s from this hub? It is no longer sent to devices." .Recipe.ID) "Yes" "Yes, delete")}}
 </section>
 {{end}}

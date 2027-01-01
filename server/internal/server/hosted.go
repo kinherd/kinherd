@@ -20,15 +20,18 @@ import (
 // entry of each API and again at runOn, the one place every relayed body passes, so a route added later cannot relay
 // plaintext either.
 
-// sealingPointer is what a refused client is told to do instead.
-const sealingPointer = "this hub runs in hosted mode and relays sealed requests only: fetch the node's job key " +
-	"(GET /v1/sealing/keys), seal the body to it and POST it to /v1/models/{id}/run with Content-Type " +
-	sealing.ContentType + " (the SDKs' sealing clients do this, docs/E2E.md), or use a local sealing proxy for " +
-	"OpenAI- and Anthropic-compatible clients"
+// sealingPointer tells a refused client how to seal. It says nothing about the hub: a hub that is not hosted answers
+// with it too, when a request would run on another account's device.
+const sealingPointer = "fetch the node's job key (GET /v1/sealing/keys), seal the body to it and POST it to " +
+	"/v1/models/{id}/run with Content-Type " + sealing.ContentType + "; the Python client (kinherd.sealing) and the Go " +
+	"package sealing do this, see docs/E2E.md"
+
+// hostedOnly is why a hosted hub refuses.
+const hostedOnly = "this hub runs in hosted mode and relays sealed requests only"
 
 // refuseUnsealed answers 412 sealing_required in the API's error shape.
 func refuseUnsealed(w http.ResponseWriter, fail func(http.ResponseWriter, apierr.Code, string), what string) {
-	fail(w, apierr.SealingRequired, what+": "+sealingPointer)
+	fail(w, apierr.SealingRequired, what+": "+hostedOnly+": "+sealingPointer)
 }
 
 // storedIP is a client address as the hub writes it to the audit log, account events, sessions and its own log:
@@ -57,8 +60,8 @@ func (s *Server) hostedFeatures() []hostedFeature {
 	}
 	return []hostedFeature{
 		{"Unsealed relay (native run API, /v1/embed)", "off: 412 sealing_required"},
-		{"OpenAI-compatible API (/openai/v1)", "off: 412 sealing_required, use a sealing proxy"},
-		{"Anthropic-compatible API (/anthropic/v1)", "off: 412 sealing_required, use a sealing proxy"},
+		{"OpenAI-compatible API (/openai/v1)", "off: 412 sealing_required"},
+		{"Anthropic-compatible API (/anthropic/v1)", "off: 412 sealing_required"},
 		{"Sealed relay and direct tickets", "on"},
 		{"LAN listener and mDNS", "off"},
 		{"Marketplace", market},

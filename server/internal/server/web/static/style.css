@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+/* The same colours as account.css (dashboard_style_test.go compares them). */
 :root {
-  --bg: #f6f7f9; --fg: #1c2330; --muted: #677285; --card: #fff; --line: #e2e6ec; --accent: #2457d6; --on-accent: #fff;
-  --ok: #1d7a46; --ok-bg: #dcf3e5; --warn: #8a5a00; --warn-bg: #fdf0d3; --bad: #b42318; --bad-bg: #fde4e1; --neutral-bg: #eceff3;
+  --bg: #fbfaf8; --fg: #1b1b1a; --muted: #5a5954; --card: #ffffff; --line: #e3e1dc; --accent: #0b6b61; --on-accent: #ffffff;
+  --ok: #2f6b3a; --ok-bg: #eaf3ec; --warn: #8a5a00; --warn-bg: #f8f0dc; --bad: #a3302a; --bad-bg: #f8e9e7; --neutral-bg: #f3f2ee;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #12151b; --fg: #e3e7ee; --muted: #8f9aad; --card: #1b2029; --line: #2b323f; --accent: #7ea2ff; --on-accent: #0b1220;
-    --ok: #6fd69b; --ok-bg: #173826; --warn: #f0c060; --warn-bg: #3a2e12; --bad: #ff8a80; --bad-bg: #44201c; --neutral-bg: #262c37;
+    --bg: #161615; --fg: #ebeae6; --muted: #a5a49e; --card: #1f1f1e; --line: #2f2f2d; --accent: #6cc3b6; --on-accent: #0e1716;
+    --ok: #7cc68b; --ok-bg: rgb(124 198 139 / .12); --warn: #d9b45a; --warn-bg: rgb(217 180 90 / .12); --bad: #e58a80; --bad-bg: rgb(229 138 128 / .12); --neutral-bg: #1c1c1b;
   }
 }
 * { box-sizing: border-box; }
@@ -66,8 +67,7 @@ label.check { flex-direction: row; align-items: center; }
 input, select { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: .4rem .55rem; }
 button { font: inherit; border: 0; border-radius: 6px; padding: .45rem .9rem; background: var(--accent); color: var(--on-accent); cursor: pointer; }
 button.link { background: none; color: var(--muted); padding: 0; }
-button.danger { background: var(--bad); color: #fff; }
-@media (prefers-color-scheme: dark) { button.danger { color: #1a0b09; } }
+button.danger { background: var(--bad); color: var(--card); }
 button.small { padding: .2rem .6rem; font-size: 13px; }
 pre.copy { background: var(--bg); border: 1px dashed var(--ok); padding: .75rem; border-radius: 6px; overflow-x: auto; user-select: all; }
 .pager { display: flex; gap: 1rem; justify-content: center; margin: 1rem 0; }
@@ -84,6 +84,9 @@ pre.doc { background: var(--bg); border: 1px solid var(--line); padding: .75rem;
 svg.qr { width: 264px; height: 264px; max-width: 100%; }
 .paircode code { font-size: 2rem; letter-spacing: .12em; font-weight: 700; }
 form.inline { display: inline-block; margin-right: .4rem; }
+form.limits { display: grid; grid-template-columns: repeat(3, minmax(7.5rem, 1fr)); gap: .5rem; align-items: end; }
+form.limits input { width: 100%; }
+@media (max-width: 640px) { form.limits { grid-template-columns: repeat(2, 8rem); } }
 .pendingbox { border-color: var(--warn); }
 /* accounts (/account) */
 .narrowish { max-width: 560px; margin: 5vh auto; }
@@ -94,6 +97,9 @@ form.inline { display: inline-block; margin-right: .4rem; }
 pre.cmd { background: var(--bg); border: 1px solid var(--line); padding: .6rem .75rem; border-radius: 6px; overflow-x: auto; user-select: all; margin: .4rem 0; }
 .keyfp { font-variant-numeric: tabular-nums; }
 details summary { cursor: pointer; margin: 1rem 0 .5rem; }
+details.confirm { min-width: 7rem; white-space: normal; }
+details.confirm summary { margin: 0; color: var(--bad); font-size: 13px; }
+details.confirm p { margin: .3rem 0; }
 main, .card { min-width: 0; }
 .filters label { min-width: 0; }
 .filters input { max-width: 100%; }

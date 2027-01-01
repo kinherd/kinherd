@@ -461,10 +461,6 @@ func (s *Server) runNodeChat(w http.ResponseWriter, r *http.Request, p *auth.Pri
 	}
 	completion.Get("usage", &cu)
 	u := apiconv.Usage{Input: cu.P, Output: cu.C, Estimated: cu.Estimated}
-	if u.Input == 0 && u.Output == 0 { // the node reported none: the estimate the hub counts
-		eu := est.usage(res.obj)
-		u = apiconv.Usage{Input: eu.InputTokens, Output: eu.OutputTokens, Estimated: true}
-	}
 	if !stream {
 		writePathHeaders(w, ri)
 		f.complete(w, completion, u)

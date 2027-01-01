@@ -108,7 +108,7 @@ func (s *Server) countUsage(p *auth.Principal, nodeOwner int64, ri *reqInfo, res
 		return
 	}
 	u, estimated := usageOf(res, out.obj), false
-	if u == nil && ri != nil && ri.estimate != nil && out.status == 200 { // a chat node that reports no usage
+	if (u == nil || u.Total() == 0) && ri != nil && ri.estimate != nil && out.status == 200 { // a chat node that reports no usage, or 0/0
 		u, estimated = ri.estimate(out.obj), true
 	}
 	if ri != nil && ri.tokenFloor > 0 && out.status == 200 { // sealed text runs: never below the floor (sealed.go)

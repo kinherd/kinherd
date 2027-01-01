@@ -130,7 +130,8 @@ Tag each image with its commit (`-ldflags` set the version; `/healthz` reports `
 before an update ([Backup and restore](#backup-and-restore)), deploy, and poll `/healthz` until it shows the new
 commit. With Swarm, `update_config` `monitor: 60s`, `max_failure_ratio: 0` and `failure_action: rollback` roll a
 task back on its own when it exits or turns unhealthy. If the schema changed between two builds, restore the matching
-backup before going back to the older one.
+backup before going back to the older one. In a version before 0.3.8 a key with `ratePerMinute: 0` is held to the hub's
+`defaultRatePerMinute` (120) too, also where its account may ask for more.
 
 `AIGW_TRUSTED_PROXIES` must be the address your reverse proxy connects **from**. Check with the request log
 (`"path":"/healthz"` lines): public requests show the client's address, not the proxy's, once it is right.

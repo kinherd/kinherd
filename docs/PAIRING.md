@@ -150,8 +150,8 @@ kinherd device add -adb 192.0.2.2:5555 -apk dist/app-{flavor}-release.apk   # or
 
 **How long the hub keeps codes.** 30 days after a pairing code or a device request has expired, used or not, the hub
 deletes its record (at the start and every 6 hours), and `GET /v1/admin/pairings/{id}` then answers 404. The newest code
-and the newest device request stay until there is a newer one, so that no number is given twice. The device, its key and
-its approval stay.
+and the newest device request stay until there is a newer one, so that the number of a code is not given twice. The
+device, its key and its approval stay.
 
 ## 2. Device authorization (no screen, no camera)
 
@@ -263,7 +263,8 @@ On a computer, `kinherd-node reset` (or `unpair`, the same command) forgets the 
 and has the hub remove the old key. `kinherd-node pair --again` has the hub remove the old key too, but only once the new
 one is saved. When the hub cannot be reached or does not know the request (404), both commands go on and say which node
 you have to remove on the hub yourself. `kinherd-node uninstall` does not tell the hub: run `reset` before it, or remove
-the device on the dashboard.
+the device on the dashboard. Two machines with the same files, such as a cloned disk, have one key: `reset` on one of
+them takes the key of both, and the other has to be paired again.
 
 From version 0.3.8 a running node finishes its jobs after a `reset` and ends, and the service does not start it again;
 after the next `kinherd-node pair`, start it with `kinherd-node install --restart`. The hub closes the connection of a key

@@ -56,3 +56,17 @@ func TestStatusSaysCPUIsNotVisible(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusShowsBrokenConfig(t *testing.T) {
+	p := pairedHome(t)
+	if out := status(t); strings.Contains(out, "Config:") || !strings.Contains(out, "Updates:") {
+		t.Fatalf("without config.json:\n%s", out)
+	}
+	_ = config.WriteSecret(filepath.Join(p.Config, "config.json"), []byte(`{"maxInFlight": 2,}`))
+	_, want := config.LoadSettings(p)
+	out := status(t)
+	if want == nil || !strings.Contains(out, "Config:   error: "+want.Error()) || !strings.Contains(out, "does not start until this is fixed") ||
+		!strings.Contains(out, "Node:     not running") || strings.Contains(out, "automatic recipes") {
+		t.Fatalf("broken config.json (%v):\n%s", want, out)
+	}
+}

@@ -663,7 +663,11 @@ func cmdStatus(args []string) error {
 		return printJSON(os.Stdout, map[string]any{"running": running, "paired": creds != nil, "status": st})
 	}
 	svc := serviceState()
+	set, serr := config.LoadSettings(p)
 	fmt.Printf("kinherd-node %s\n", Version)
+	if serr != nil {
+		fmt.Printf("Config:   error: %v (%s; the node does not start until this is fixed)\n", serr, filepath.Join(p.Config, "config.json"))
+	}
 	switch {
 	case cerr != nil:
 		fmt.Printf("Pairing:  error: %v\n", cerr)
@@ -676,8 +680,11 @@ func cmdStatus(args []string) error {
 		}
 		fmt.Printf("Pairing:  %s as %q via %s%s\n", creds.HubName, creds.NodeName, creds.WSURL, pend)
 		ts := node.LoadTrust(p, creds, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		set, _ := config.LoadSettings(p) // a config.json that does not parse: the node does not start; show the defaults
-		fmt.Printf("Trust:    %d publisher key(s) (trust update serial %d), automatic recipes %v\n", len(ts.Keys), ts.Serial, node.AutoApplyRecipes(set, creds, len(ts.Keys)))
+		auto := ""
+		if serr == nil {
+			auto = fmt.Sprintf(", automatic recipes %v", node.AutoApplyRecipes(set, creds, len(ts.Keys)))
+		}
+		fmt.Printf("Trust:    %d publisher key(s) (trust update serial %d)%s\n", len(ts.Keys), ts.Serial, auto)
 	}
 	for _, q := range pkg.ListQuarantine(p.Models()) { // docs/MODEL_PACKAGE.md, *When a publisher key is removed*
 		why := "signed by removed publisher key " + q.KeyID
@@ -694,7 +701,7 @@ func cmdStatus(args []string) error {
 		}
 		fmt.Printf("Sealing:  device key %s%s (compare with the hub's Nodes page before trusting this node)\n", sealing.Short(fp), state)
 	}
-	if set, err := config.LoadSettings(p); err == nil {
+	if serr == nil {
 		printUpdateStatus(os.Stdout, p, set)
 	}
 	if !running {

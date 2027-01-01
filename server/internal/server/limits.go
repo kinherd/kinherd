@@ -96,8 +96,8 @@ func teamTPM(p *auth.Principal) int {
 }
 
 // countUsage records a relayed run's tokens (bounded by tokensToCount) against the caller's token limits and puts
-// the node's report in the answer. nodeOwner is the owner of the node that served it (-1 when unknown: treated as
-// another owner's).
+// the node's report, or the hub's estimate marked as such, in the answer. nodeOwner is the owner of the node that
+// served it (-1 when unknown: treated as another owner's).
 func (s *Server) countUsage(p *auth.Principal, nodeOwner int64, ri *reqInfo, res nodes.Routed, out *routed) {
 	if out == nil || out.obj == nil {
 		return
@@ -107,19 +107,25 @@ func (s *Server) countUsage(p *auth.Principal, nodeOwner int64, ri *reqInfo, res
 		s.countPartialUsage(p, nodeOwner, ri, res)
 		return
 	}
-	u := usageOf(res, out.obj)
+	u, estimated := usageOf(res, out.obj), false
 	if u == nil && ri != nil && ri.estimate != nil && out.status == 200 { // a chat node that reports no usage
-		u = ri.estimate(out.obj)
+		u, estimated = ri.estimate(out.obj), true
 	}
 	if ri != nil && ri.tokenFloor > 0 && out.status == 200 { // sealed text runs: never below the floor (sealed.go)
-		u = withTokenFloor(u, ri.tokenFloor)
+		f := withTokenFloor(u, ri.tokenFloor)
+		estimated = estimated || u == nil || *f != *u
+		u = f
 	}
 	if u == nil {
 		return
 	}
 	s.auth.RecordTokens(p, s.tokensToCount(p, nodeOwner, u))
-	s.metrics.Tokens(res.Node, u)
-	out.obj.Set("usage", map[string]int64{"input_tokens": u.InputTokens, "output_tokens": u.OutputTokens, "total_tokens": u.Total()})
+	s.metrics.Tokens(res.Node, u, estimated)
+	usage := map[string]any{"input_tokens": u.InputTokens, "output_tokens": u.OutputTokens, "total_tokens": u.Total()}
+	if estimated {
+		usage["estimated"] = true
+	}
+	out.obj.Set("usage", usage)
 }
 
 // countPartialUsage counts a run that failed after the node started on it (cancelled by the caller, timed out,
@@ -128,12 +134,14 @@ func (s *Server) countUsage(p *auth.Principal, nodeOwner int64, ri *reqInfo, res
 // count only what the node reported.
 func (s *Server) countPartialUsage(p *auth.Principal, nodeOwner int64, ri *reqInfo, res nodes.Routed) {
 	var u *protocol.Usage
+	estimated := false
 	if res.Usage.Valid() {
 		c := *res.Usage
 		u = &c
 	}
 	if ri != nil && ri.estimate != nil {
 		if e := ri.estimate(nil); e.Valid() {
+			estimated = u == nil || e.InputTokens > u.InputTokens || e.OutputTokens > u.OutputTokens
 			if u == nil {
 				u = e
 			} else {
@@ -145,7 +153,7 @@ func (s *Server) countPartialUsage(p *auth.Principal, nodeOwner int64, ri *reqIn
 		return
 	}
 	s.auth.RecordTokens(p, s.tokensToCount(p, nodeOwner, u))
-	s.metrics.Tokens(res.Node, u)
+	s.metrics.Tokens(res.Node, u, estimated)
 }
 
 // budgetPath reports whether an admin path is one of the budget endpoints.

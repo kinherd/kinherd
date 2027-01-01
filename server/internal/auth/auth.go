@@ -51,7 +51,8 @@ type Principal struct {
 
 func (p *Principal) accountBucket() string { return "@owner:" + itoa(int(p.Owner)) }
 
-// accountHeadroomLocked is what the account's shared limits leave (limited=false when it has none).
+// accountHeadroomLocked is what the account's shared limits leave, reserved ticket uses of all its keys taken off
+// (limited=false when it has none).
 func (a *Authenticator) accountHeadroomLocked(p *Principal, now time.Time) (int, bool) {
 	if p.AccountRatePerMin <= 0 && p.AccountDailyQuota <= 0 {
 		return 0, false
@@ -66,7 +67,7 @@ func (a *Authenticator) accountHeadroomLocked(p *Principal, now time.Time) (int,
 	if p.AccountDailyQuota > 0 {
 		h = min(h, int(max(int64(p.AccountDailyQuota)-a.accountDayLocked(p, now).n, 0)))
 	}
-	return h, true
+	return max(h-a.outstandingLocked(b, now), 0), true
 }
 
 func (a *Authenticator) accountDayLocked(p *Principal, now time.Time) *dayCount {
@@ -125,6 +126,7 @@ type Authenticator struct {
 
 	mu    sync.Mutex
 	cache map[string]cached
+	gen   uint64 // raised by Invalidate: a lookup that began before is not cached
 	rate  map[string][]time.Time
 	quota map[string]*dayCount
 	bytes map[int64]*monthCount // relayed bytes per account and UTC month (caps.go)
@@ -205,6 +207,7 @@ func (a *Authenticator) Authenticate(token string) *Principal {
 		a.mu.Unlock()
 		return c.p
 	}
+	gen := a.gen
 	a.mu.Unlock()
 	k, err := a.st.KeyByHash(h)
 	var p *Principal
@@ -212,17 +215,21 @@ func (a *Authenticator) Authenticate(token string) *Principal {
 		p = a.principal(k)
 	}
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.gen != gen { // the key may have been revoked or changed since it was read
+		return p
+	}
 	if len(a.cache) > 10000 {
 		a.cache = map[string]cached{}
 	}
 	a.cache[h] = cached{p, now.Add(cacheTTL)}
-	a.mu.Unlock()
 	return p
 }
 
-// Invalidate forgets cached lookups, so a revoked key stops working immediately.
+// Invalidate forgets cached lookups and those still running, so a revoked key stops working immediately.
 func (a *Authenticator) Invalidate() {
 	a.mu.Lock()
+	a.gen++
 	a.cache = map[string]cached{}
 	a.mu.Unlock()
 }
@@ -290,7 +297,7 @@ func (a *Authenticator) Admit(p *Principal) *Denial {
 		}
 	}
 	if h, limited := a.accountHeadroomLocked(p, now); limited && h <= 0 {
-		if p.AccountDailyQuota > 0 && a.accountDayLocked(p, now).n >= int64(p.AccountDailyQuota) {
+		if p.AccountDailyQuota > 0 && a.accountDayLocked(p, now).n+int64(a.outstandingLocked(p.accountBucket(), now)) >= int64(p.AccountDailyQuota) {
 			midnight := now.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
 			return &Denial{apierr.QuotaExceeded, "the account's daily quota of " + itoa(p.AccountDailyQuota) + " requests is used up; resets at 00:00 UTC", int(midnight.Sub(now).Seconds()) + 1, ScopeAccount, CapDailyQuota}
 		}
@@ -419,9 +426,9 @@ func (a *Authenticator) outstandingLocked(name string, now time.Time) int {
 	return n
 }
 
-// ReserveUses atomically sizes and reserves the uses of the tickets jtis of one route call, held against p's rate
-// limit and quota until each use is reported (UseReported, Release) or the ticket expires at exp. Each ticket
-// gets min(limit, headroom / (2 × len(jtis))) uses, but at least 1 while the headroom covers one per ticket: a
+// ReserveUses atomically sizes and reserves the uses of the tickets jtis of one route call, held against the limits
+// of p, its team and its account until each use is reported (UseReported, Release) or the ticket expires at exp. Each
+// ticket gets min(limit, headroom / (2 × len(jtis))) uses, but at least 1 while the headroom covers one per ticket: a
 // route call never reserves more than half of what is left, so a client that drops a ticket early and asks
 // again (or a second client of the key) still gets direct tickets while the first ones' unreported uses are
 // held. It returns the uses per ticket (0: nothing reserved). Keys without limits get limit and reserve nothing.
@@ -451,7 +458,7 @@ func (a *Authenticator) ReserveUses(p *Principal, limit int, jtis []string, exp 
 	for _, j := range jtis {
 		al := &allowance{left: per, exp: exp}
 		a.outstanding[p.Name][j] = al
-		a.teamReserveLocked(p, j, al) // the same allowance also counts against the team's rate limit
+		a.sharedReserveLocked(p, j, al) // the same allowance also counts against the team's and the account's limits
 	}
 	return per
 }
@@ -463,7 +470,7 @@ func (a *Authenticator) SetUses(p *Principal, jti string, n int) {
 	if al := a.outstanding[p.Name][jti]; al != nil {
 		if n <= 0 {
 			delete(a.outstanding[p.Name], jti)
-			a.teamReleaseLocked(p, jti)
+			a.sharedReleaseLocked(p, jti)
 		} else {
 			al.left = min(al.left, n)
 		}
@@ -475,17 +482,22 @@ func (a *Authenticator) SetUses(p *Principal, jti string, n int) {
 func (a *Authenticator) Release(p *Principal, jti string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.releaseLocked(p, jti)
+}
+
+func (a *Authenticator) releaseLocked(p *Principal, jti string) {
 	if al := a.outstanding[p.Name][jti]; al != nil {
 		al.left--
 		if al.left <= 0 {
 			delete(a.outstanding[p.Name], jti)
+			a.sharedReleaseLocked(p, jti)
 		}
 	}
 }
 
-// RetryAfter is how long until p's headroom grows by at least one request: the oldest request in the rate window
-// leaving it or the earliest reserved ticket expiring, whichever comes first (0: unknown or no limits; the daily
-// quota resets at 00:00 UTC).
+// RetryAfter is how long until the headroom of p, its team or its account grows by at least one request: the oldest
+// request in a rate window leaving it or the earliest reserved ticket expiring, whichever comes first (0: unknown or
+// no limits; the daily quota resets at 00:00 UTC).
 func (a *Authenticator) RetryAfter(p *Principal) time.Duration {
 	if p.Kind == KindAdmin {
 		return 0
@@ -499,16 +511,20 @@ func (a *Authenticator) RetryAfter(p *Principal) time.Duration {
 			best = d
 		}
 	}
-	if p.RatePerMin > 0 {
-		for _, t := range a.rate[p.Name] {
+	buckets := []string{p.Name, p.accountBucket()}
+	if p.Team != nil {
+		buckets = append(buckets, teamBucket(p.Team.ID))
+	}
+	for _, b := range buckets {
+		for _, t := range a.rate[b] {
 			if d := time.Minute - now.Sub(t); d > 0 {
 				pick(d)
 				break // the window is in time order: the first live entry leaves first
 			}
 		}
-	}
-	for _, al := range a.outstanding[p.Name] {
-		pick(al.exp.Sub(now))
+		for _, al := range a.outstanding[b] {
+			pick(al.exp.Sub(now))
+		}
 	}
 	return best
 }
@@ -516,26 +532,24 @@ func (a *Authenticator) RetryAfter(p *Principal) time.Duration {
 // UseReported turns one reserved use of ticket jti into a counted request (Consume).
 func (a *Authenticator) UseReported(p *Principal, jti string) {
 	a.mu.Lock()
-	if al := a.outstanding[p.Name][jti]; al != nil {
-		al.left--
-		if al.left <= 0 {
-			delete(a.outstanding[p.Name], jti)
-			a.teamReleaseLocked(p, jti)
-		}
-	}
-	a.mu.Unlock()
-	a.Consume(p, 1)
+	defer a.mu.Unlock()
+	a.releaseLocked(p, jti)
+	a.consumeLocked(p, 1)
 }
 
-// Consume counts n requests that already happened (reported direct uses) against p's rate limit and daily quota,
-// without refusing any: they were bounded when the ticket was issued.
+// Consume counts n requests that already happened (reported direct uses) against the limits of p, its team and its
+// account, without refusing any: they were bounded when the ticket was issued.
 func (a *Authenticator) Consume(p *Principal, n int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.consumeLocked(p, n)
+}
+
+func (a *Authenticator) consumeLocked(p *Principal, n int) {
 	if p.Kind == KindAdmin || n <= 0 {
 		return
 	}
 	now := a.now()
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	if p.RatePerMin > 0 {
 		for i := 0; i < n; i++ {
 			a.rate[p.Name] = append(a.rate[p.Name], now)
@@ -545,6 +559,7 @@ func (a *Authenticator) Consume(p *Principal, n int) {
 		a.dayLocked(p.Name, now).n += int64(n)
 	}
 	a.teamCountLocked(p, now, n)
+	a.accountCountLocked(p, now, n)
 }
 
 func (a *Authenticator) dayLocked(name string, now time.Time) *dayCount {

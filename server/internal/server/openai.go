@@ -440,9 +440,25 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 	rc := http.NewResponseController(w)
 	until := time.Now().Add(time.Duration(prov.TimeoutSec+10) * time.Second)
 	_ = rc.SetWriteDeadline(until) // the listener's writeSec must not cut an answer the provider has time for
+	// What a stream without usage counts against the token limits, also when it ends midway.
+	var est *chatEstimate
+	if wantStream {
+		est = newChatEstimate(o, s.cfg.OpenAI.MinChatTokens)
+	}
+	counted := false
+	countEstimate := func() {
+		if !counted {
+			counted = true
+			s.countProviderUsage(p, prov, est.usage(nil), true)
+		}
+	}
 	resp, err := s.upstream[prov.Name].Do(req)
 	if err != nil {
-		apierr.WriteOpenAI(w, providerFault(r.Context(), ctx), "provider "+prov.Name+" unreachable")
+		c := providerFault(r.Context(), ctx)
+		if wantStream && c != apierr.PeerUnavailable { // the provider had the request and may have begun
+			countEstimate()
+		}
+		apierr.WriteOpenAI(w, c, "provider "+prov.Name+" unreachable")
 		return
 	}
 	defer resp.Body.Close()
@@ -460,6 +476,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 	if stream {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("X-Accel-Buffering", "no")
+		if est == nil { // a stream nobody asked for
+			est = newChatEstimate(o, s.cfg.OpenAI.MinChatTokens)
+		}
 	}
 	if !stream {
 		b, err := io.ReadAll(io.LimitReader(resp.Body, MaxProviderAnswer+1))
@@ -476,13 +495,16 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 				Usage *providerUsage `json:"usage"`
 			}
 			if json.Unmarshal(b, &a) == nil {
-				s.countProviderUsage(p, prov, a.Usage)
+				s.countProviderUsage(p, prov, a.Usage.usage(), false)
 			}
 		}
 		w.Header().Set("Content-Length", fmt.Sprint(len(b)))
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(b)
 		return
+	}
+	if resp.StatusCode == 200 {
+		defer countEstimate()
 	}
 	w.WriteHeader(resp.StatusCode)
 	br := bufio.NewReaderSize(resp.Body, 64<<10)
@@ -505,7 +527,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 					Usage   *providerUsage    `json:"usage"`
 				}
 				if json.Unmarshal(bytes.TrimSpace(data), &ev) == nil && ev.Usage != nil {
-					s.countProviderUsage(p, prov, ev.Usage)
+					counted = s.countProviderUsage(p, prov, ev.Usage.usage(), false) || counted
 					if !so.IncludeUsage && len(ev.Choices) == 0 {
 						keep, skip = false, true
 					}
@@ -514,6 +536,12 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 				keep, skip = false, false
 			}
 			if keep {
+				if isData && !counted {
+					est.delivered(data)
+				}
+				if done && resp.StatusCode == 200 { // before the client can send its next request
+					countEstimate()
+				}
 				if x.write(line) != nil {
 					ri.failed = apierr.ClientClosed.Status
 					return
@@ -569,18 +597,22 @@ func (s *Server) providerAllowed(p *auth.Principal, prov *config.Provider) bool 
 	return p.Kind == auth.KindAdmin || p.Owner == store.HomeOwner || prov.AllowAccounts
 }
 
-// countProviderUsage counts a provider's reported usage against the key's and team's token limits (the
-// provider's report is trusted like the owner's own node, capped by tokens.maxPerRequest).
-func (s *Server) countProviderUsage(p *auth.Principal, prov *config.Provider, u *providerUsage) {
+func (u *providerUsage) usage() *protocol.Usage {
 	if u == nil {
-		return
+		return nil
 	}
-	pu := &protocol.Usage{InputTokens: u.Prompt, OutputTokens: u.Completion}
-	if !pu.Valid() {
-		return
+	return &protocol.Usage{InputTokens: u.Prompt, OutputTokens: u.Completion}
+}
+
+// countProviderUsage counts a provider's reported usage, or the hub's estimate of it, against the key's and team's token
+// limits (the provider's report is trusted like the owner's own node, capped by tokens.maxPerRequest). false: u is none.
+func (s *Server) countProviderUsage(p *auth.Principal, prov *config.Provider, u *protocol.Usage, estimated bool) bool {
+	if !u.Valid() {
+		return false
 	}
-	s.auth.RecordTokens(p, s.tokensToCount(p, p.Owner, pu))
-	s.metrics.Tokens("provider:"+prov.Name, pu)
+	s.auth.RecordTokens(p, s.tokensToCount(p, p.Owner, u))
+	s.metrics.Tokens("provider:"+prov.Name, u, estimated)
+	return true
 }
 
 func upstreamClient(p config.Provider) *http.Client {

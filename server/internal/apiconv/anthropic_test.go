@@ -132,7 +132,7 @@ func TestToAnthropic(t *testing.T) {
 			`{"content":[],"id":"msg_1","model":"m","role":"assistant","stop_reason":"end_turn","stop_sequence":null,"type":"message","usage":{"input_tokens":3,"output_tokens":2}}`},
 	}
 	for _, tc := range cases {
-		b, err := ToAnthropic([]byte(tc.completion), "msg_1", "m", Usage{3, 2})
+		b, err := ToAnthropic([]byte(tc.completion), "msg_1", "m", Usage{Input: 3, Output: 2})
 		if err != nil || string(b) != tc.want {
 			t.Errorf("%s: %v\n got %s\nwant %s", tc.name, err, b, tc.want)
 		}
@@ -183,7 +183,7 @@ func TestAnthropicStreamText(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.End(Usage{10, 2}); err != nil {
+	if err := s.End(Usage{Input: 10, Output: 2}); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.End(Usage{}) // a second End is a no-op
@@ -218,7 +218,7 @@ func TestAnthropicStreamToolUse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_ = s.End(Usage{1, 5})
+	_ = s.End(Usage{Input: 1, Output: 5})
 	want := "message_start,ping,content_block_start,content_block_delta,content_block_stop," +
 		"content_block_start,content_block_delta,content_block_delta,content_block_stop," +
 		"content_block_start,content_block_delta,content_block_stop,message_delta,message_stop"
@@ -256,7 +256,7 @@ func TestAnthropicStreamToolUseWithoutFinish(t *testing.T) {
 			s := NewAnthropicStream("msg_1", "m", 1, emit)
 			_ = s.Chunk(chunkJSON(`{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"}}]}`, ""))
 			_ = s.Chunk(chunkJSON(`{"content":"`+after+`"}`, finish))
-			_ = s.End(Usage{1, 5})
+			_ = s.End(Usage{Input: 1, Output: 5})
 			if e := *evs; e[len(e)-2].data["delta"].(map[string]any)["stop_reason"] != "tool_use" {
 				t.Errorf("finish_reason %q, text after the call %q: %v", finish, after, e[len(e)-2].data)
 			}
@@ -267,7 +267,7 @@ func TestAnthropicStreamToolUseWithoutFinish(t *testing.T) {
 func TestAnthropicStreamEmptyAndFail(t *testing.T) {
 	emit, evs := collect(t)
 	s := NewAnthropicStream("msg_1", "m", 1, emit)
-	_ = s.End(Usage{1, 0})
+	_ = s.End(Usage{Input: 1, Output: 0})
 	if got := names(*evs); got != "message_start,ping,message_delta,message_stop" {
 		t.Fatalf("empty stream %s", got)
 	}

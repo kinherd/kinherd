@@ -24,13 +24,9 @@ type tokenUse struct {
 func teamBucket(id int64) string { return "\x00team:" + strconv.FormatInt(id, 10) }
 
 // principal builds the principal of key k, with its limits and team. nil when the limits cannot be read (fail
-// closed: a team's model allow-list must never be skipped).
+// closed: a team's model allow-list and an account's limits must never be skipped).
 func (a *Authenticator) principal(k store.Key) *Principal {
-	rate := k.RatePerMin
-	if rate == 0 {
-		rate = a.defaultRate
-	}
-	p := &Principal{KeyID: k.ID, Name: k.Name, Kind: k.Kind, Scopes: k.Scopes, RatePerMin: rate, DailyQuota: k.DailyQuota,
+	p := &Principal{KeyID: k.ID, Name: k.Name, Kind: k.Kind, Scopes: k.Scopes, RatePerMin: k.RatePerMin, DailyQuota: k.DailyQuota,
 		Owner: k.Owner, Routing: k.Routing, MaxPrice: k.MaxPrice, Reach: k.Reach, Local: k.Local, Shared: k.Shared}
 	l, err := a.st.KeyLimitsOf(k.ID)
 	if err != nil {
@@ -38,10 +34,23 @@ func (a *Authenticator) principal(k store.Key) *Principal {
 	}
 	p.TPMLimit = l.TPMLimit
 	if k.Owner > store.HomeOwner && k.Kind == store.KindClient { // a self-service account (docs/ACCOUNTS.md): its limits cap all of its keys together
-		if al, ok := a.st.AccountLimits(k.Owner); ok {
+		al, ok, err := a.st.ReadAccountLimits(k.Owner)
+		if err != nil {
+			return nil
+		}
+		if ok {
 			p.AccountRatePerMin, p.AccountDailyQuota = al.RatePerMin, al.DailyQuota
 			p.AccountMonthlyBytes, p.AccountMaxInFlight = al.MonthlyBytes, al.MaxInFlight
+			if p.RatePerMin == 0 { // no value of its own: the account's, always the present one
+				p.RatePerMin = al.RatePerMin
+			}
+			if p.DailyQuota == 0 {
+				p.DailyQuota = al.DailyQuota
+			}
 		}
+	}
+	if p.RatePerMin == 0 {
+		p.RatePerMin = a.defaultRate
 	}
 	if l.Team != 0 {
 		t, err := a.st.Team(k.Owner, l.Team)
@@ -150,21 +159,28 @@ func (a *Authenticator) teamHeadroomLocked(p *Principal, now time.Time) int {
 	return max(p.Team.RatePerMin-len(q)-a.outstandingLocked(b, now), 0)
 }
 
-func (a *Authenticator) teamReserveLocked(p *Principal, jti string, al *allowance) {
-	if p.Team == nil || p.Team.RatePerMin <= 0 {
-		return
+// sharedReserveLocked holds a ticket's allowance against the limits p shares with other keys: its team's rate limit
+// and its account's limits.
+func (a *Authenticator) sharedReserveLocked(p *Principal, jti string, al *allowance) {
+	hold := func(b string) {
+		if a.outstanding[b] == nil {
+			a.outstanding[b] = map[string]*allowance{}
+		}
+		a.outstanding[b][jti] = al
 	}
-	b := teamBucket(p.Team.ID)
-	if a.outstanding[b] == nil {
-		a.outstanding[b] = map[string]*allowance{}
+	if p.Team != nil && p.Team.RatePerMin > 0 {
+		hold(teamBucket(p.Team.ID))
 	}
-	a.outstanding[b][jti] = al
+	if p.AccountRatePerMin > 0 || p.AccountDailyQuota > 0 {
+		hold(p.accountBucket())
+	}
 }
 
-func (a *Authenticator) teamReleaseLocked(p *Principal, jti string) {
+func (a *Authenticator) sharedReleaseLocked(p *Principal, jti string) {
 	if p.Team != nil {
 		delete(a.outstanding[teamBucket(p.Team.ID)], jti)
 	}
+	delete(a.outstanding[p.accountBucket()], jti)
 }
 
 // RecordTokens counts n tokens a node reported for one of p's requests against p's and its team's token limits.

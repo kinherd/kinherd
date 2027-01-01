@@ -438,7 +438,7 @@ func ToAnthropic(chatCompletion []byte, id, model string, u Usage) ([]byte, erro
 	}
 	return mustJSON(map[string]any{"id": id, "type": "message", "role": "assistant", "model": model, "content": content,
 		"stop_reason": StopReason(finish, stopSeq), "stop_sequence": nullable(stopSeq),
-		"usage": map[string]int64{"input_tokens": u.Input, "output_tokens": u.Output}}), nil
+		"usage": u.counts()}), nil
 }
 
 func toolUseID(given, msgID string, k int) string {
@@ -578,7 +578,7 @@ func (s *AnthropicStream) End(u Usage) error {
 		return err
 	}
 	if err := s.send("message_delta", map[string]any{"delta": map[string]any{"stop_reason": StopReason(s.finish, s.stopSeq),
-		"stop_sequence": nullable(s.stopSeq)}, "usage": map[string]int64{"input_tokens": u.Input, "output_tokens": u.Output}}); err != nil {
+		"stop_sequence": nullable(s.stopSeq)}, "usage": u.counts()}); err != nil {
 		return err
 	}
 	return s.send("message_stop", map[string]any{})

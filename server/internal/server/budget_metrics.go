@@ -17,7 +17,8 @@ type budgetMetrics struct {
 	alerts   map[[2]string]int64 // scope, threshold → alerts fired
 	webhooks map[string]int64    // ok | failed | dropped → webhook deliveries
 	denied   map[string]int64    // key | team | reserve → requests refused with budget_exceeded
-	tokens   map[[2]string]int64 // node, in|out → tokens reported
+	tokens   map[[2]string]int64 // node, in|out → tokens counted
+	estimate map[[2]string]int64 // node, in|out → those of tokens that are the hub's estimate
 }
 
 func incr[K comparable](m *map[K]int64, k K, n int64) {
@@ -48,8 +49,8 @@ func (m *Metrics) BudgetDenied(scope string) {
 	incr(&m.budget.denied, scope, 1)
 }
 
-// Tokens counts tokens a node reported.
-func (m *Metrics) Tokens(node string, u *protocol.Usage) {
+// Tokens counts a run's tokens: what the node reported, or the hub's estimate.
+func (m *Metrics) Tokens(node string, u *protocol.Usage, estimated bool) {
 	if u == nil {
 		return
 	}
@@ -57,6 +58,10 @@ func (m *Metrics) Tokens(node string, u *protocol.Usage) {
 	defer m.budget.mu.Unlock()
 	incr(&m.budget.tokens, [2]string{node, "input"}, u.InputTokens)
 	incr(&m.budget.tokens, [2]string{node, "output"}, u.OutputTokens)
+	if estimated {
+		incr(&m.budget.estimate, [2]string{node, "input"}, u.InputTokens)
+		incr(&m.budget.estimate, [2]string{node, "output"}, u.OutputTokens)
+	}
 }
 
 func sortedPairs(m map[[2]string]int64) [][2]string {
@@ -83,8 +88,12 @@ func (bm *budgetMetrics) write(b *strings.Builder) {
 	for _, k := range sortedKeys(bm.denied) {
 		fmt.Fprintf(b, "aigateway_budget_denied_total{scope=\"%s\"} %d\n", k, bm.denied[k])
 	}
-	header(b, "aigateway_tokens_total", "counter", "Tokens nodes reported in run results and direct usage, by node and kind (input, output).")
+	header(b, "aigateway_tokens_total", "counter", "Tokens of runs and direct usage as nodes and providers reported them or the hub estimated them, by node and kind (input, output).")
 	for _, k := range sortedPairs(bm.tokens) {
 		fmt.Fprintf(b, "aigateway_tokens_total{node=\"%s\",kind=\"%s\"} %d\n", esc(k[0]), k[1], bm.tokens[k])
+	}
+	header(b, "aigateway_tokens_estimated_total", "counter", "The part of aigateway_tokens_total that is the hub's estimate (no report, or a run that ended midway).")
+	for _, k := range sortedPairs(bm.estimate) {
+		fmt.Fprintf(b, "aigateway_tokens_estimated_total{node=\"%s\",kind=\"%s\"} %d\n", esc(k[0]), k[1], bm.estimate[k])
 	}
 }

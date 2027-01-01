@@ -165,7 +165,8 @@ for it; pins still work per buyer ([E2E.md](E2E.md) §3, *Per-buyer keys*). Turn
 
 A hold's ref is `r:<key id>:<X-Request-ID>` (with `#<n>` for the n-th retry after a refund), unique per hub, and
 it is the settlement's idempotency key: settling or releasing a hold that is not `held` answers `ErrNotHeld` and
-changes nothing. A request id that was charged or is still running answers `409 duplicate_request`.
+changes nothing. A request id that was charged or is still running answers `409 duplicate_request`; of two requests
+that arrive with one id at the same moment, one runs and the other gets that answer.
 
 `earn = floor(price × (10000 − feeBps) / 10000)` and `fee = price − earn`, in micro-credits, so `spend + earn + fee
 = 0` for every settlement. An entry is never 0: when the earn rounds down to nothing only `spend` and `fee` are

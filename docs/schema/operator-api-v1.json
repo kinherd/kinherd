@@ -868,8 +868,8 @@
           "name": {"type": "string", "description": "unique on the hub"},
           "kind": {"type": "string", "description": "client (the default) or node", "enum": ["client", "node"]},
           "scopes": {"type": "array", "items": {"type": "string"}, "description": "model ids or patterns a client key may use"},
-          "ratePerMinute": {"type": "integer", "description": "requests per minute; 0 is the hub's default (setting defaultRatePerMinute)"},
-          "dailyQuota": {"type": "integer", "description": "requests per UTC day; 0 is no cap"}
+          "ratePerMinute": {"type": "integer", "description": "requests per minute; 0 is the account's limit, or without one the hub's default (setting defaultRatePerMinute)"},
+          "dailyQuota": {"type": "integer", "description": "requests per UTC day; 0 is the account's limit, or no cap without one"}
         }
       },
       "NewKey": {

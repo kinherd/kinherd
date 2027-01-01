@@ -112,8 +112,8 @@ func (a *accounts) createKey(w http.ResponseWriter, r *http.Request, sess store.
 	if a.s.creditsMode() && r.PostFormValue("credits") == "1" { // opt-in per key: the form checkbox starts unchecked
 		reach = store.ReachMarket
 	}
-	nk := store.NewKey{Name: keyPrefix(u) + name, Kind: store.KindClient, Scopes: scopes, Owner: u.Owner,
-		RatePerMin: l.RatePerMin, DailyQuota: l.DailyQuota, Reach: reach, Local: r.PostFormValue("local") == "1",
+	// No rate or quota: the account's hold, the present ones at any time.
+	nk := store.NewKey{Name: keyPrefix(u) + name, Kind: store.KindClient, Scopes: scopes, Owner: u.Owner, Reach: reach, Local: r.PostFormValue("local") == "1",
 		Shared: r.PostFormValue("shared") == "1" && a.s.groupsEnabled()}
 	if nk.Local && a.s.cfg.Hosted { // the home network is not reachable from a hosted service
 		a.homeWith(w, r, sess, u, map[string]any{"Error": "This service runs in the cloud, so a key cannot be limited to your home network. Turn that option off."}, http.StatusBadRequest)

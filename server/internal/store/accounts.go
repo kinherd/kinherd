@@ -124,7 +124,8 @@ type User struct {
 	Passkeys    int       `json:"passkeys"`
 }
 
-// Limits caps what one account may create; RatePerMin and DailyQuota are given to its new client keys.
+// Limits caps what one account may create and use. RatePerMin and DailyQuota cap all its client keys together, and each
+// one that has no value of its own.
 type Limits struct {
 	MaxKeys    int `json:"maxKeys"`
 	MaxNodes   int `json:"maxNodes"`
@@ -791,15 +792,35 @@ func (s *Store) RevokeInvite(id int64) error {
 
 // AccountLimits returns owner's limits (ok=false for owners without account limits, such as the operator).
 func (s *Store) AccountLimits(owner int64) (Limits, bool) {
+	l, ok, _ := s.ReadAccountLimits(owner)
+	return l, ok
+}
+
+// ReadAccountLimits is AccountLimits that tells an owner without limits from limits that could not be read.
+func (s *Store) ReadAccountLimits(owner int64) (Limits, bool, error) {
 	var l Limits
 	err := s.db.QueryRow(`SELECT max_keys,max_nodes,rate_per_min,daily_quota,monthly_bytes,max_in_flight FROM account_limits WHERE owner_id=?`, owner).
 		Scan(&l.MaxKeys, &l.MaxNodes, &l.RatePerMin, &l.DailyQuota, &l.MonthlyBytes, &l.MaxInFlight)
-	return l, err == nil
+	if errors.Is(err, sql.ErrNoRows) {
+		return Limits{}, false, nil
+	}
+	return l, err == nil, err
 }
 
-// SetAccountLimits stores owner's limits.
+// SetAccountLimits stores owner's limits; keys with an automatic copy of earlier ones follow them from now on.
 func (s *Store) SetAccountLimits(owner int64, l Limits) error {
-	return insertLimits(s.db, owner, l)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := insertLimits(tx, owner, l); err != nil {
+		return err
+	}
+	if err := dropCopiedLimits(tx, owner); err != nil { // keys.go
+		return err
+	}
+	return tx.Commit()
 }
 
 func insertLimits(x execer, owner int64, l Limits) error {

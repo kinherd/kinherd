@@ -262,6 +262,20 @@ func insertKey(x execer, pepper string, nk NewKey) (int64, string, error) {
 	return id, secret, nil
 }
 
+// dropCopiedLimits takes the rate and quota off the client keys that only have an automatic copy of their account's
+// limits, so the account's present ones hold for them (auth/limits.go). Earlier hubs wrote that copy into every key made
+// on the account page, which offers no choice, and logged the key there as key-created. That entry is what tells such a
+// key from one that an operator gave limits or that was imported: the numbers alone cannot, they may be equal by choice.
+// A key without the entry (also when it was pruned) keeps its limits.
+func dropCopiedLimits(x execer, owner int64) error {
+	_, err := x.Exec(`UPDATE keys SET rate_per_min=0, daily_quota=0
+		WHERE owner_id=?1 AND kind='client' AND revoked_at IS NULL AND (rate_per_min<>0 OR daily_quota<>0) AND EXISTS (
+			SELECT 1 FROM account_events e JOIN users u ON u.owner_id=e.owner_id
+			WHERE e.owner_id=?1 AND e.event='key-created' AND u.handle||'.'||e.detail=keys.name
+				AND e.ts BETWEEN keys.created_at AND keys.created_at+60000)`, owner)
+	return err
+}
+
 const keyCols = `id,name,kind,prefix,scopes,rate_per_min,daily_quota,enabled,created_at,last_used_at,revoked_at,owner_id,routing,max_price,reach,local,shared`
 
 func scanKey(row interface{ Scan(...any) error }) (Key, error) {

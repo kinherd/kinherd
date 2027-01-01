@@ -12,6 +12,10 @@ newer, and Chrome. The model on this page takes 1.1 GB of disk space.
 
 ## 1. Start the hub
 
+The hub's port 8080 is open to your whole network, over plain http. Start it only on a network you trust, not on a server
+with a public address; [Run a hub](../website/src/content/docs/docs/getting-started/hub.mdx#reach-it-from-other-devices)
+says how to close the port.
+
 On Docker Desktop, first turn on *Settings → Resources → Network → Enable host networking*. Then:
 
 ```sh

@@ -15,3 +15,22 @@ describe('hub config table', () => {
     expect(code).toMatch(/DevKey\s+bool.*default off/);
   });
 });
+
+// server/docker-compose.yml names no listen address, so the image's default counts: every network interface. When the
+// Compose file limits the port itself, this fails and both pages have to say how to open it instead.
+describe('port 8080 with the Compose file of the quickstart', () => {
+  const read = (p: string) => readFileSync(join(process.cwd(), p), 'utf8');
+
+  it('is open to the network', () => {
+    const compose = read('../server/docker-compose.yml');
+    expect(compose).toMatch(/^\s+network_mode: host$/m);
+    expect(compose).not.toMatch(/AIGW_LISTEN|env_file/);
+    expect(read('../server/Dockerfile')).toMatch(/^ENV .*AIGW_LISTEN=:8080$/m);
+  });
+
+  it.each(['src/content/docs/docs/getting-started/hub.mdx', '../docs/QUICKSTART.md'])('%s says so', (page) => {
+    const text = read(page).replace(/\s+/g, ' ');
+    expect(text).toContain('port 8080 is open to your whole network');
+    expect(text).not.toContain('AIGW_LISTEN=:8080');
+  });
+});

@@ -44,6 +44,8 @@ public final class RecipeApplier {
     public static final String APPLIED = "applied", FAILED = "failed", SKIPPED = "skipped";
     /** Notes of a recipe refused because its signature did not verify against the trusted publisher keys. */
     public static final String SIGNATURE_NOTE = "signature: ";
+    /** {@link Env#startBlocked}: a download would cost mobile data. */
+    public static final String METERED = "the network is metered";
     private static final Pattern EXPECT_KEY = Pattern.compile("p(\\d{1,2})(Invoke|Total|Runner)?Ms", Pattern.CASE_INSENSITIVE);
 
     /** The node's side of each step; the Android implementation lives in the app, tests use fakes. */
@@ -69,7 +71,7 @@ public final class RecipeApplier {
         default String benchmarkBlocked() { return null; }
         /**
          * Why a recipe should not start by itself now, or null: no hub link that is {@link dev.kinherd.app.node.HubLink#ready},
-         * or, with {@code downloads}, a metered network.
+         * or, with {@code downloads}, a metered network ({@link #METERED}).
          */
         default String startBlocked(boolean downloads) { return null; }
         /** Sends a frame to the hub now or as soon as the link is back. */
@@ -130,7 +132,9 @@ public final class RecipeApplier {
      * never changes the device's own recipe settings. The status names the request.
      */
     public Outcome apply(Recipe r, String provisionRequest) {
-        Outcome o = run(r, provisionRequest != null);
+        Outcome o;
+        try { o = run(r, provisionRequest != null); }
+        catch (OutOfMemoryError e) { o = new Outcome(FAILED, "not enough memory", new IOException("not enough memory")); } // may fit next time
         env.send(NodeProtocol.recipeStatus(r.id, r.version, o.status, o.notes, provisionRequest));
         return o;
     }

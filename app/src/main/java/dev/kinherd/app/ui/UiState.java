@@ -34,8 +34,8 @@ public final class UiState {
 
     public enum RecipeChip { APPLIED, UPDATE, FAILED, APPLYING, QUEUED, NOT_APPLIED, SKIPPED, INTERRUPTED }
 
-    /** Why a recipe failed, when it can be said in plain words (the raw notes stay under Details). */
-    public enum RecipeProblem { NONE, UNTRUSTED_KEY, NOT_READY, DOWNLOAD, OTHER }
+    /** Why a recipe failed, when it can be said in plain words (the raw notes stay under Details), or what it waits for. */
+    public enum RecipeProblem { NONE, UNTRUSTED_KEY, NOT_READY, DOWNLOAD, OTHER, WAITS_UNMETERED, WAITS_HUB }
 
     public final Screen screen;
     public final Banner banner;
@@ -176,7 +176,8 @@ public final class UiState {
         public int version;
         public RecipeChip chip;
         public RecipeProblem problem = RecipeProblem.NONE;
-        public boolean canApply;
+        /** {@code retries}: it failed and is tried again without a tap. */
+        public boolean canApply, retries;
         public List<String> knownIssues, prerequisites;
     }
 

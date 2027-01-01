@@ -3,6 +3,7 @@
 package dev.kinherd.app.recipe;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import dev.kinherd.app.trust.TestKeys;
@@ -90,7 +91,19 @@ public class RecipeRetryTest {
         env.installError = new dev.kinherd.app.model.PackageInstaller.InstallException("model.tflite: hub answered HTTP 404 (package not on the hub)");
         assertEquals(1, pushAfter(0));
         assertEquals(0, store.outcome("tv").retryAtMs);
+        assertFalse(manager.retries("tv"));
         assertEquals(1, pushAfter(100_000));
+    }
+
+    @Test public void outOfMemoryIsTriedAgain() throws Exception {
+        env.duringBenchmark = () -> { throw new OutOfMemoryError("injected"); };
+        assertEquals(1, pushAfter(0));
+        assertFalse(manager.busy());
+        assertEquals("not enough memory (trying again in 1 min)", store.outcome("tv").notes);
+        assertEquals("not enough memory", env.sent("recipeStatus").getString("notes")); // the hub hears of it too
+        env.duringBenchmark = () -> {};
+        assertEquals(2, pushAfter(1));
+        assertEquals(RecipeApplier.APPLIED, store.outcome("tv").status);
     }
 
     /** An Error takes the worker's task away before anything is recorded, as the end of the process does. */
@@ -119,6 +132,7 @@ public class RecipeRetryTest {
         env.noDownload = "the network is metered";
         assertEquals(0, pushAfter(0));
         assertTrue(manager.describe(), manager.describe().contains("waiting: the network is metered"));
+        assertEquals(RecipeApplier.METERED, manager.waitingFor("tv"));
         env.noDownload = null;
         manager.welcomed(null); // the link came back, on Wi-Fi
         assertEquals(1, pushAfter(0));
@@ -126,6 +140,7 @@ public class RecipeRetryTest {
         assertTrue(manager.apply("tv"));
         RecipeApplyTest.drain(worker);
         assertEquals(2, env.installs());
+        assertEquals(null, manager.waitingFor("tv")); // applied: waits for nothing
     }
 
     /** The network turns metered while another recipe downloads: the one behind it waits, and no try is counted. */
@@ -171,6 +186,8 @@ public class RecipeRetryTest {
         assertTrue(manager.apply("tv"));
         RecipeApplyTest.drain(worker);
         assertEquals(1, env.installs());
+        assertTrue(manager.retries("tv"));
+        assertEquals(null, manager.waitingFor("tv")); // not due yet
         start(); // who started it survives the process
         assertEquals(2, pushAfter(1));
         assertEquals(3, pushAfter(5));
@@ -189,6 +206,7 @@ public class RecipeRetryTest {
             auto = false;
             start();
             assertEquals(1, pushAfter(100_000));
+            assertFalse(manager.retries("tv"));
             auto = true;
             assertEquals(2, pushAfter(0));
         }

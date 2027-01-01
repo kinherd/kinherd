@@ -228,13 +228,16 @@ public final class Texts {
         }
     }
 
-    /** A failed recipe in plain words, or null when there is nothing better than the notes to say. */
-    public static String recipeProblem(Context c, UiState.RecipeProblem p) {
-        switch (p) {
+    /** A failed or waiting recipe in plain words, or null when there is nothing better than the notes to say. */
+    public static String recipeProblem(Context c, UiState.RecipeRow r) {
+        String next = " " + c.getString(r.retries ? R.string.recipe_retries : R.string.recipe_try_again);
+        switch (r.problem) {
             case UNTRUSTED_KEY: return c.getString(R.string.recipe_problem_untrusted_key);
-            case NOT_READY: return c.getString(R.string.recipe_problem_not_ready);
-            case DOWNLOAD: return c.getString(R.string.recipe_problem_download);
-            case OTHER: return c.getString(R.string.recipe_problem_other);
+            case NOT_READY: return c.getString(R.string.recipe_problem_not_ready) + next;
+            case DOWNLOAD: return c.getString(R.string.recipe_problem_download) + next;
+            case OTHER: return c.getString(R.string.recipe_problem_other) + next;
+            case WAITS_UNMETERED: return c.getString(R.string.recipe_wait_unmetered);
+            case WAITS_HUB: return c.getString(R.string.recipe_wait_hub);
             default: return null;
         }
     }

@@ -3,7 +3,9 @@
 package dev.kinherd.app.ui;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertTrue;
 
 import dev.kinherd.app.lifecycle.OwnerProtections;
 
@@ -94,6 +96,29 @@ public class PausedBannerTest {
         assertEquals(UiState.RecipeProblem.NONE, GatewayPresenter.recipe(ok).problem);
         // the raw notes stay available as details
         assertEquals("node not ready", GatewayPresenter.recipe(failed("node not ready")).detail);
+    }
+
+    /** A recipe that is held back says what it waits for, whatever its last outcome was. */
+    @Test public void aWaitingRecipeSaysWhy() {
+        for (String outcome : new String[]{null, "failed", "applied"}) {
+            GatewayInput.RecipeIn r = failed(outcome == null ? null : "package effnet v1: connection reset (trying again in 1 min)");
+            r.outcome = outcome; r.outcomeVersion = 1; r.retries = true;
+            r.waiting = dev.kinherd.app.recipe.RecipeApplier.METERED;
+            UiState.RecipeRow x = GatewayPresenter.recipe(r);
+            assertEquals(UiState.RecipeProblem.WAITS_UNMETERED, x.problem);
+            assertEquals(null, x.detail); // the last try is not the reason
+            assertTrue(x.canApply);
+            r.waiting = "no connection to the hub";
+            assertEquals(UiState.RecipeProblem.WAITS_HUB, GatewayPresenter.recipe(r).problem);
+        }
+    }
+
+    @Test public void aFailedRecipeSaysWhetherItIsTriedAgain() {
+        GatewayInput.RecipeIn r = failed("package effnet v1: connection reset (trying again in 1 min)");
+        assertFalse(GatewayPresenter.recipe(r).retries);
+        r.retries = true;
+        assertTrue(GatewayPresenter.recipe(r).retries);
+        assertEquals(UiState.RecipeProblem.DOWNLOAD, GatewayPresenter.recipe(r).problem);
     }
 
     @Test public void pairingProblemsForLimitsAndExamples() {

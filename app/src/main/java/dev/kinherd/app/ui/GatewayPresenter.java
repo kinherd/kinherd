@@ -283,6 +283,11 @@ public final class GatewayPresenter {
         x.detail = r.activity != null && r.activity.startsWith("applying: ") ? r.activity.substring("applying: ".length())
                 : r.outcomeNotes == null || r.outcomeNotes.isEmpty() ? null : r.outcomeNotes;
         x.problem = x.chip == UiState.RecipeChip.FAILED ? recipeProblem(r.outcomeNotes) : UiState.RecipeProblem.NONE;
+        x.retries = x.chip == UiState.RecipeChip.FAILED && r.retries;
+        if (r.waiting != null) { // what holds it now, not how its last try ended
+            x.problem = dev.kinherd.app.recipe.RecipeApplier.METERED.equals(r.waiting) ? UiState.RecipeProblem.WAITS_UNMETERED : UiState.RecipeProblem.WAITS_HUB;
+            x.detail = null;
+        }
         x.knownIssues = new ArrayList<>(r.knownIssues);
         x.prerequisites = new ArrayList<>(r.prerequisites);
         return x;

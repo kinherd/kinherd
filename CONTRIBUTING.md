@@ -39,6 +39,10 @@ To add a missing sign-off to the last commit: `git commit --amend -s`. For sever
 - One topic per pull request, with tests for behaviour changes.
 - Run the tests of the parts you changed (`go test ./...` in each Go module, `./gradlew test`, `pnpm test` in
   `website/`).
+- For a change in the hub, also run its tests with the race detector: `scripts/race-shard.sh all`, as CI does (it
+  leaves out SQLite's translated C code, which makes it several times faster than `go test -race ./...`).
+- For a change in what hub and node say to each other, run `scripts/joint-test.sh`: the real hub and the real node
+  on your computer, without Docker or a model.
 - Keep personal data, hostnames and keys out of code, tests and commit messages. `scripts/check-public.sh`
   runs in CI.
 - Security problems: do not open a public issue; see [SECURITY.md](SECURITY.md) (private reporting, what to expect,

@@ -1,44 +1,30 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Runs one shard of the hub's race tests (server/), so CI can run the slow -race suite as parallel jobs.
+# The hub's tests (server/) under the race detector, whole or in the two parts that CI runs side by side.
 #
-#   scripts/race-shard.sh rest            every package except internal/server and internal/store
-#   scripts/race-shard.sh server I N      the I-th of N groups of internal/server's top-level tests (I = 1..N)
-#   scripts/race-shard.sh store I N       the same for internal/store
-#   scripts/race-shard.sh list PKG I N    print that group's test names (PKG = server or store; no run)
+#   scripts/race-shard.sh all       every package
+#   scripts/race-shard.sh server    only internal/server
+#   scripts/race-shard.sh rest      every package except internal/server
 #
-# The groups take every N-th name of `go test -list` (sorted), so a new test lands in a group by itself, and the N
-# groups together are exactly the package's tests. Extra arguments after I N go to `go test`.
+# More arguments go to `go test`. Most of the time of a plain `go test -race ./...` goes into SQLite's C code, which
+# modernc.org translated to Go. By default the detector leaves out exactly those three packages; everything else is
+# checked, the database driver modernc.org/sqlite included. FULL=1 checks them too: several times slower, CI does
+# it once a week. Do not widen the list to modernc.org/...: that drops the driver, and gave false reports.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../server"
 
-names() { # names I N, of $pkg: this group's top-level tests, fuzz targets and examples
-  local i=$1 n=$2
-  go test -list '.*' "$pkg" | grep -E '^(Test|Fuzz|Example)' | LC_ALL=C sort | awk -v i="$i" -v n="$n" '(NR - 1) % n == i - 1'
-}
-
+fast=()
+if [ "${FULL:-}" != 1 ]; then
+  for p in sqlite/lib libc memory; do fast+=("-gcflags=modernc.org/$p=-race=false"); done
+fi
 case ${1:-} in
+all) pkgs=(./...) ;;
+server) pkgs=(./internal/server) ;;
 rest)
-  shift
   pkgs=()
-  while IFS= read -r p; do pkgs+=("$p"); done < <(go list ./... | grep -vE '/internal/(server|store)$')
-  go test -race "$@" "${pkgs[@]}"
+  while IFS= read -r p; do pkgs+=("$p"); done < <(go list ./... | grep -v '/internal/server$')
   ;;
-server | store | list)
-  mode=run
-  if [ "$1" = list ]; then mode=list; shift; fi
-  case ${1:-} in server | store) ;; *) echo "package is server or store, not '${1:-}'" >&2; exit 2 ;; esac
-  name=$1 pkg=./internal/$1 i=${2:?group number} n=${3:?number of groups}; shift 3
-  [ "$i" -ge 1 ] && [ "$i" -le "$n" ] || { echo "group $i is not in 1..$n" >&2; exit 2; }
-  tests=()
-  while IFS= read -r t; do tests+=("$t"); done < <(names "$i" "$n")
-  [ ${#tests[@]} -gt 0 ] || { echo "group $i of $n has no tests" >&2; exit 1; }
-  if [ "$mode" = list ]; then printf '%s\n' "${tests[@]}"; exit 0; fi
-  echo "internal/$name group $i of $n: ${#tests[@]} tests"
-  go test -race -run "^($(IFS='|'; echo "${tests[*]}"))\$" "$@" "$pkg"
-  ;;
-*)
-  sed -n '3,12p' "$0" >&2
-  exit 2
-  ;;
+*) sed -n '3,12p' ../scripts/race-shard.sh >&2; exit 2 ;;
 esac
+shift
+go test -race ${fast[@]+"${fast[@]}"} "$@" "${pkgs[@]}"

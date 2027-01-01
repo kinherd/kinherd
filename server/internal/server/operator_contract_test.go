@@ -234,7 +234,7 @@ func (c *operatorContract) call(method, target, body string) object {
 			c.t.Fatalf("%s: %v", name, err)
 		}
 		c.check(name+" body", name+" body", s, v)
-		if first && name != "POST /v1/admin/owners" { // the one that does not mind
+		if first {
 			c.refused(method, target, `{"unknownField":1,`+strings.TrimPrefix(body, "{"), 400)
 		}
 	} else if body != "" {

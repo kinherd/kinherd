@@ -23,6 +23,7 @@ func TestStrictBodiesEndAfterTheObject(t *testing.T) {
 		{"POST", "/v1/admin/keys", adminKey, `{"name":"second","kind":"client"}`},
 		{"PATCH", "/v1/admin/keys/" + itoa64(key.ID), adminKey, `{"reach":"own"}`},
 		{"PUT", "/v1/admin/keys/" + itoa64(key.ID) + "/limits", adminKey, `{"tpmLimit":100}`},
+		{"POST", "/v1/admin/owners", adminKey, `{"name":"robot"}`},
 		{"POST", owner + "/keys", adminKey, `{"name":"third","kind":"client"}`},
 		{"POST", owner + "/teams", adminKey, `{"name":"ml"}`},
 		{"PUT", owner + "/alerts", adminKey, `{"thresholds":[50]}`},

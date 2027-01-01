@@ -480,8 +480,8 @@ func (s *Server) adminMarket(w http.ResponseWriter, r *http.Request, path string
 			var in struct {
 				Name string `json:"name"`
 			}
-			if err := json.Unmarshal(body, &in); err != nil {
-				apierr.Write(w, apierr.BadRequest, `body: {"name"}`)
+			if err := jsonobj.DecodeStrict(body, &in); err != nil {
+				apierr.Write(w, apierr.BadRequest, "body: "+err.Error())
 				return
 			}
 			o, err := s.st.CreateOwner(in.Name)

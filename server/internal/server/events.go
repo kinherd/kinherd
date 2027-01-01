@@ -171,7 +171,8 @@ func (e *eventer) run(ctx context.Context) {
 }
 
 // pause is how long run sleeps: until the next scheduled retry, at most the poll interval. An event that is still due
-// while a delivery runs is that delivery's own or waits for a free slot; the end of every delivery wakes run.
+// while a delivery runs is that delivery's own or waits for a free slot; the end of every delivery wakes run. So a retry
+// of another event that falls due while one delivery hangs waits for its end, one delivery's time limit at most.
 func (e *eventer) pause() time.Duration {
 	next, ok := e.s.st.NextEventDue()
 	if !ok || e.url == "" {

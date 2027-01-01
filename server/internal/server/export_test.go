@@ -551,18 +551,15 @@ func TestImportUsesThisHubsLimits(t *testing.T) {
 		t.Fatalf("not hosted, but a local-key note: %v", imp.Notes)
 	}
 	// hosted: the key stays local-only (never widened), and the answer says it cannot be used here
-	fl, err := export.Decode(bytes.NewReader(bytes.Replace(edited, []byte(`"alice"`), []byte(`"carol"`), -1)))
-	if err != nil {
-		t.Fatal(err)
+	hosted := accountEnv(t, func(c *config.Config) { c.Hosted = true })
+	r = hosted.do("POST", "/v1/admin/import", adminKey, edited)
+	if r.status != 201 {
+		t.Fatalf("hosted import: %d %s", r.status, r.body)
 	}
-	lim := want
-	res, err := hb.st.ImportAccount(hb.cfg.KeyPepper, fl, store.ImportOptions{Limits: &lim, Hosted: true, Actor: "admin"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, _ := hb.st.OwnerKeys(res.User.Owner, false)
-	if len(keys) != 1 || !keys[0].Local || !strings.Contains(strings.Join(res.Notes, " "), "home network") {
-		t.Fatalf("hosted import: keys %+v notes %v", keys, res.Notes)
+	_ = json.Unmarshal(r.body, &imp)
+	keys, _ := hosted.st.OwnerKeys(imp.Account.Owner, false)
+	if len(keys) != 1 || !keys[0].Local || !strings.Contains(strings.Join(imp.Notes, " "), "home network") {
+		t.Fatalf("hosted import: keys %+v notes %v", keys, imp.Notes)
 	}
 }
 
@@ -592,6 +589,46 @@ func TestImportKeepsGroupAndInviteCaps(t *testing.T) {
 	}
 	if !strings.Contains(string(r.body), "were not imported") || !strings.Contains(string(r.body), "were not sent") {
 		t.Fatalf("no notes on what was left out: %s", r.body)
+	}
+}
+
+// An import invites only active accounts, and nobody who already has MaxOpenInvites open invitations.
+func TestImportInvitesWhoCanBeInvited(t *testing.T) {
+	a := newHubA(t)
+	file := a.e.do("GET", ownerPath(a.aliceUser, "/export"), adminKey, nil).body
+	var f map[string]any
+	_ = json.Unmarshal(file, &f)
+	var members []any
+	hb := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	for _, h := range []string{"active", "disabled", "busy"} {
+		hb.acctBrowser().register(newAuthenticator(), h, "")
+		members = append(members, map[string]any{"handle": h})
+	}
+	f["groups"] = []any{map[string]any{"name": "g", "members": members}}
+	crafted, _ := json.Marshal(f)
+	users, _ := hb.st.Users()
+	for _, u := range users {
+		if u.Handle == "disabled" {
+			if r := hb.do("POST", ownerPath(u, "/disable"), adminKey, nil); r.status != 200 {
+				t.Fatalf("disable: %d", r.status)
+			}
+		}
+	}
+	for i := range store.MaxOpenInvites { // written directly: InviteToGroup takes only MaxOpenInvitesFromOne from one account
+		if _, err := hb.st.DB().Exec(`INSERT INTO groups_(id,owner_id,name,created_at) VALUES(?1,?2,?1,0);
+			INSERT INTO group_members(group_id,owner_id,status,invited_at) SELECT ?1,owner_id,'invited',0 FROM users WHERE handle='busy'`,
+			i+1, store.HomeOwner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := hb.do("POST", "/v1/admin/import", adminKey, crafted)
+	if r.status != 201 || !strings.Contains(string(r.body), "1 group invitation(s) were not sent") {
+		t.Fatalf("import: %d %s", r.status, r.body)
+	}
+	var invited string
+	if err := hb.st.DB().QueryRow(`SELECT group_concat(u.handle) FROM group_members m JOIN groups_ g ON g.id=m.group_id
+		JOIN users o ON o.owner_id=g.owner_id JOIN users u ON u.owner_id=m.owner_id WHERE o.handle='alice'`).Scan(&invited); err != nil || invited != "active" {
+		t.Fatalf("invited %q %v, want only the active account", invited, err)
 	}
 }
 

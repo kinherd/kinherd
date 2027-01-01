@@ -94,7 +94,7 @@ type Node struct {
 	recipesOn  time.Time         // the connection (LinkStatus.Since) the hub's newest list came on
 	applying   string            // digest of the recipe that is being applied
 	listed     string            // digest of the recipe chosen from the hub's newest list, "" for none
-	noted      map[string]bool   // recipes the log and the hub heard about once (noteRecipe)
+	noted      map[string]bool   // recipes the log heard about; true: the hub too, on this connection (noteRecipe)
 	quarFailed map[string]string // package dirs whose quarantine move failed: never loaded
 	keysState  string            // how Serve's jobkey.Open went (SealingKeys)
 

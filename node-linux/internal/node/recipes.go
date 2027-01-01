@@ -34,7 +34,6 @@ type recipeState struct {
 	SignedBy string                         `json:"signedBy,omitempty"` // the recipe's publisher key
 	Models   map[string]runtime.LoadOptions `json:"models,omitempty"`
 	Try      *recipeTry                     `json:"try,omitempty"`
-	Unsent   bool                           `json:"unsent,omitempty"` // the hub did not hear of Status: the link was down
 }
 
 // recipeTry is the last try of a recipe that is not applied.
@@ -162,6 +161,19 @@ func (n *Node) onRecipes(data []byte, send func(any) error) {
 	if json.Unmarshal(data, &f) != nil {
 		return
 	}
+	on, _ := n.connection()
+	n.mu.Lock()
+	n.recipeSend = send // for the try that runs, if any: it tells how it ended
+	first, busy := !on.Equal(n.recipesOn), n.applying != ""
+	if first {
+		for what := range n.noted {
+			n.noted[what] = false
+		}
+	}
+	n.mu.Unlock()
+	if first && !busy {
+		n.tellRecipe(send)
+	}
 	var chosen []byte
 	var r recipe
 	for _, raw := range f.Recipes {
@@ -197,16 +209,11 @@ func (n *Node) onRecipes(data []byte, send func(any) error) {
 		chosen, r = raw, rc
 		break
 	}
-	on, _ := n.connection()
 	n.mu.Lock()
-	n.recipeSend, n.recipesOn = send, on
+	n.recipesOn = on
 	applying := chosen != nil && n.applying == r.doc
 	n.pendingRc, n.listed = nil, r.doc // the frame is the whole list: what waited is chosen again below, or gone from the hub
-	busy := n.applying != ""
 	n.mu.Unlock()
-	if !busy { // else the end of that try is told, over this link
-		n.tellUnsent(send)
-	}
 	if chosen == nil || applying {
 		return
 	}
@@ -246,17 +253,15 @@ func (st recipeState) report() hub.RecipeStatus {
 	return hub.RecipeStatus{Type: hub.TypeRecipeSt, Recipe: st.ID, Version: st.Version, Status: st.Status, Notes: trunc(st.Notes, 1900)}
 }
 
-// tellUnsent sends the status of the last recipe when its try ended without a link to the hub.
-func (n *Node) tellUnsent(send func(any) error) {
-	if !n.readRecipeState().Unsent {
+// tellRecipe sends the status of the last recipe again, once per connection: a link can be dead for a while before the
+// node notices, so a status that was sent may not have arrived. The hub of an earlier pairing is another one.
+func (n *Node) tellRecipe(send func(any) error) {
+	st := n.readRecipeState()
+	paired, _ := time.Parse(time.RFC3339, n.pairedAt())                       // zero: unknown
+	if st.ID == "" || st.Status == "unknown-signer" || st.At.Before(paired) { // unknown-signer: the hub has no such status
 		return
 	}
-	n.enforceMu.Lock() // the trust and revocation checks write the file too
-	defer n.enforceMu.Unlock()
-	if st := n.readRecipeState(); st.Unsent && send(st.report()) == nil {
-		st.Unsent = false
-		n.saveRecipeState(st)
-	}
+	_ = send(st.report())
 }
 
 func (r recipe) key() string { return fmt.Sprintf("%s v%d", r.ID, r.Version) }
@@ -293,16 +298,19 @@ func (n *Node) startRecipe() {
 	}
 }
 
-// noteRecipe says once per run of the node why a recipe is not for it: in the log and, with a status, to the hub.
+// noteRecipe says why a recipe is not for this node: once per run in the log and, with a status, once per connection to
+// the hub.
 func (n *Node) noteRecipe(r recipe, status, notes string, send func(any) error) {
 	what := r.key() + status + notes
 	n.mu.Lock()
-	seen := n.noted[what]
+	said, logged := n.noted[what]
 	n.mu.Unlock()
-	if seen {
+	if said {
 		return
 	}
-	n.Log.Warn("recipe ignored: "+notes, "id", r.ID, "version", r.Version)
+	if !logged {
+		n.Log.Warn("recipe ignored: "+notes, "id", r.ID, "version", r.Version)
+	}
 	if send != nil && send(hub.RecipeStatus{Type: hub.TypeRecipeSt, Recipe: r.ID, Version: r.Version, Status: status, Notes: trunc(notes, 1900)}) != nil {
 		return // said again after the next connect
 	}
@@ -382,23 +390,27 @@ func (n *Node) applyPendingRecipe() {
 	if raw == nil || err != nil {
 		return
 	}
-	defer func() {
+	ended := func() {
 		n.mu.Lock()
 		n.applying = ""
 		n.mu.Unlock()
-	}()
-	send := func(v any) (sent bool) { // over the link that is up by then: a download may outlive the one the recipe came on
+	}
+	defer ended()
+	send := func(v any) { // over the link that is up by then: a download may outlive the one the recipe came on
 		n.mu.Lock()
 		f := n.recipeSend
 		n.mu.Unlock()
-		return f != nil && f(v) == nil
+		if f != nil {
+			_ = f(v)
+		}
 	}
 	if l := n.revList(); l.RecipeRevoked(r.ID, int64(r.Version)) { // a list that came while it waited (enforceMu held)
 		notes := fmt.Sprintf("revoked by list serial %d", l.Serial)
 		st := recipeState{ID: r.ID, Version: r.Version, Status: "revoked", Notes: notes, At: time.Now(), SignedBy: kid}
-		st.Unsent = !send(st.report())
 		n.saveRecipeState(st)
 		n.setRecipeMsg(fmt.Sprintf("%s v%d revoked: %s", r.ID, r.Version, notes))
+		ended() // before the report, as below
+		send(st.report())
 		return
 	}
 	n.setRecipeMsg(fmt.Sprintf("%s v%d applying", r.ID, r.Version))
@@ -421,7 +433,6 @@ func (n *Node) applyPendingRecipe() {
 		send(hub.Benchmark{Type: hub.TypeBenchmark, Results: due})
 	}
 	st = recipeState{ID: r.ID, Version: r.Version, Status: status, Notes: notes, At: time.Now(), Models: tweaks, SignedBy: kid}
-	st.Unsent = !send(st.report()) && !send(st.report()) // again: another link may be up since the first began
 	msg := fmt.Sprintf("%s v%d %s: %s", r.ID, r.Version, status, notes)
 	if status == "failed" {
 		try.At, try.Again = st.At, again
@@ -438,7 +449,8 @@ func (n *Node) applyPendingRecipe() {
 	}
 	n.recipeMsg = msg
 	n.mu.Unlock()
-	n.nudge() // new models
+	send(st.report()) // saved and no longer applying: a connection that comes meanwhile tells it itself (onRecipes)
+	n.nudge()         // new models
 }
 
 // apply installs the recipe's packages, loads them with its tweaks, applies node.config and runs the verify

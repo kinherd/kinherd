@@ -306,7 +306,8 @@ directory (containers, tests).
   recipe's tweaks, runs the verify benchmark (12 runs on a synthetic photo) against `expect`, then sends
   `benchmark` and `recipeStatus` (`applied` / `failed` / `skipped`, and `revoked` when its key or the
   recipe itself is no longer trusted). An applied recipe version is not re-applied on
-  reconnect. From version 0.3.8, when the hub was not reached, answered 5xx or does not have a package yet, the
+  reconnect; from version 0.3.8 its last `recipeStatus` is sent again then, in case the link was already dead when it
+  ended. From version 0.3.8, when the hub was not reached, answered 5xx or does not have a package yet, the
   download was cut, or too little RAM was free for the model, the node tries again after 1, 5, 30, 120 and then every
   360 minutes, as long as the hub still lists the recipe; without a connection to the hub it does not try, and no try
   counts. Any other failure (a signature, a digest, the benchmark) is not repeated until the recipe, the trusted

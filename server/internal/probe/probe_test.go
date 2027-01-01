@@ -3,7 +3,9 @@
 package probe
 
 import (
+	"encoding/json"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -22,6 +24,30 @@ func TestParseSample(t *testing.T) {
 	}
 	if got := strings.Join(p.CPU.ISA, ","); got != "neon,fp16,dotprod,i8mm,bf16,fhm" {
 		t.Fatalf("isa %s", got)
+	}
+}
+
+// What a node on a Mac sends (node-linux/internal/probe, TestMacAppleSilicon) is kept, except that a word with a slash
+// in a note counts as a path.
+func TestParseMac(t *testing.T) {
+	raw, err := os.ReadFile("testdata/mac-probe.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sent, kept any
+	sentRaw := strings.Replace(string(raw), "LiteRT/TFLite", "TFLite", 1)
+	_, _ = json.Unmarshal([]byte(sentRaw), &sent), json.Unmarshal(p.JSON(), &kept)
+	if !reflect.DeepEqual(sent, kept) {
+		t.Fatalf("sent %s\nkept %s", sentRaw, p.JSON())
+	}
+	p, err = Parse([]byte(`{"probeVersion":1,"os":{"arch":"arm64"},"gpus":[{"cores":-3,"metalFamily":"Metal 4 (00:11:22:33:44:55)"}],
+	  "compute":{"metal":{"notes":"/Users/alice/x 00:11:22:33:44:55"}}}`))
+	if err != nil || p.GPUs[0].Cores != 0 || p.GPUs[0].Metal != "" || p.Compute.Metal.Notes != "" {
+		t.Fatalf("bounds: %v %s", err, p.JSON())
 	}
 }
 

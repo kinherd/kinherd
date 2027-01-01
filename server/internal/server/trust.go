@@ -25,12 +25,12 @@ import (
 // chain and hands it to nodes, which verify and apply it themselves. The hub's own trust stays its configuration
 // (trust.publisherKeys / AIGW_PUBLISHER_KEYS and trust.devKey).
 
-// trustChain is the stored chain, parsed, by serial.
-func (s *Server) trustChain() ([]*trustupdate.Update, []store.TrustUpdate) {
+// trustChain is the stored chain, parsed, by serial. An error is not "none".
+func (s *Server) trustChain() ([]*trustupdate.Update, []store.TrustUpdate, error) {
 	rows, err := s.st.TrustUpdates()
 	if err != nil {
 		slog.Warn("loading trust updates failed", "err", err)
-		return nil, nil
+		return nil, nil, err
 	}
 	var out []*trustupdate.Update
 	var kept []store.TrustUpdate
@@ -43,17 +43,18 @@ func (s *Server) trustChain() ([]*trustupdate.Update, []store.TrustUpdate) {
 		out = append(out, u)
 		kept = append(kept, row)
 	}
-	return out, kept
+	return out, kept, nil
 }
 
-// trustUpdatesJSON is the chain as sent to nodes (pairing answers, the trust frame, GET /v1/trust).
-func (s *Server) trustUpdatesJSON() []json.RawMessage {
-	chain, _ := s.trustChain()
+// trustUpdatesJSON is the chain as sent to nodes (pairing answers, the trust frame, GET /v1/trust). A pairing answer goes
+// out without a chain that cannot be read: the node gets it on its first connection.
+func (s *Server) trustUpdatesJSON() ([]json.RawMessage, error) {
+	chain, _, err := s.trustChain()
 	out := make([]json.RawMessage, 0, len(chain))
 	for _, u := range chain {
 		out = append(out, json.RawMessage(u.Canonical()))
 	}
-	return out
+	return out, err
 }
 
 // addTrustUpdate verifies an uploaded update against the stored chain and stores it; every connected node gets
@@ -63,7 +64,10 @@ func (s *Server) addTrustUpdate(body []byte) (*trustupdate.Update, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	chain, _ := s.trustChain()
+	chain, _, err := s.trustChain()
+	if err != nil {
+		return nil, 0, err
+	}
 	if err := trustupdate.CheckNext(chain, trustupdate.KeyMap(s.publishersKeys()), u, time.Now()); err != nil {
 		return nil, 0, err
 	}
@@ -116,20 +120,56 @@ func allKeys(chain []*trustupdate.Update, base []trustupdate.Key) []trustupdate.
 }
 
 // pushTrust sends {"type":"trust","updates":[…]} when the hub holds any update (older hubs never send it, and
-// nodes ignore frame types they do not know).
+// nodes ignore frame types they do not know). When they cannot be read it tries again while the connection lasts, and then
+// sends the other lists once more: a key in the updates may have signed them.
 func (s *Server) pushTrust(n *nodes.Node) {
-	ups := s.trustUpdatesJSON()
-	if len(ups) == 0 {
+	if s.sendTrust(n) || n.TrustOwed {
 		return
+	}
+	n.TrustOwed = true
+	slog.Warn("the node has no trust updates yet: trying again later", "node", n.Name)
+	go func() {
+		for wait := s.recipeRetry; ; wait = min(2*wait, 5*time.Minute) {
+			select {
+			case <-time.After(wait):
+			case <-n.Done():
+				return
+			case <-s.ctx.Done():
+				return
+			}
+			sent := false
+			push(n, func(n *nodes.Node) {
+				if sent = s.sendTrust(n); sent {
+					n.TrustOwed = false
+					s.pushRevocations(n)
+					s.pushRecipes(n)
+				}
+			})
+			if sent {
+				return
+			}
+		}
+	}()
+}
+
+// sendTrust sends n the trust updates, if there are any; false when they cannot be read.
+func (s *Server) sendTrust(n *nodes.Node) bool {
+	ups, err := s.trustUpdatesJSON()
+	if err != nil {
+		return false // logged by trustChain
+	}
+	if len(ups) == 0 {
+		return true
 	}
 	frame, _ := json.Marshal(protocol.Trust{Type: protocol.TypeTrust, Updates: ups})
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
 	if err := n.Send(ctx, frame); err != nil {
 		slog.Debug("trust push failed", "node", n.Name, "err", err)
-		return
+		return true
 	}
 	slog.Info("trust updates pushed", "node", n.Name, "updates", len(ups))
+	return true
 }
 
 func (s *Server) pushTrustAll() int {
@@ -236,7 +276,11 @@ func (s *Server) adminTrustRepair(w http.ResponseWriter, r *http.Request) {
 func (s *Server) adminTrust(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		chain, rows := s.trustChain()
+		chain, rows, err := s.trustChain()
+		if err != nil {
+			apierr.Write(w, apierr.Internal, "reading the trust updates failed")
+			return
+		}
 		type item struct {
 			store.TrustUpdate
 			Add       []trustupdate.Key `json:"add"`

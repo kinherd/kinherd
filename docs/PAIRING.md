@@ -64,6 +64,9 @@ approval works exactly as below. Discovery stays on the local segment: across VL
    updates. A new node applies it over the keys it has just pinned, so it follows a key rotation that happened
    before it was paired: the Linux node at once, the Android node from the identical `trust` frame right after
    its first welcome ([RECIPES.md](RECIPES.md), *Rotating the publisher key with a trust update*).
+   When the hub cannot read its updates at a node's welcome, it says so in its log, tries again on that connection
+   (after 30 seconds, then up to every 5 minutes) and sends the updates before the revocation list and the recipes once
+   more; until then `GET /v1/trust` answers an error, never an empty list.
 
    The code is case-insensitive; spaces and dashes are ignored. The key is named after the pairing's name, else
    after the node's `name` (sanitised to `[A-Za-z0-9._-]`), with `-2`, `-3` … when taken. The token is shown

@@ -389,7 +389,12 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			apierr.Write(w, apierr.Forbidden, "trust updates are for node keys (and the admin key)")
 			return
 		}
-		writeJSON(w, 200, map[string]any{"updates": s.trustUpdatesJSON()})
+		ups, err := s.trustUpdatesJSON()
+		if err != nil {
+			apierr.Write(w, apierr.Internal, "reading the trust updates failed")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"updates": ups})
 		return
 	}
 	if path == "/v1/revocations" {

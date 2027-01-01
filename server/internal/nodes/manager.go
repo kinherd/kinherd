@@ -126,6 +126,8 @@ type Node struct {
 	PushMu sync.Mutex
 	// RecipesOwed (guarded by PushMu): the hub could not read its recipes for this connection and tries again.
 	RecipesOwed bool
+	// TrustOwed is the same for the trust updates.
+	TrustOwed bool
 }
 
 // HasFeature reports whether the node announced protocol feature f in its hello.

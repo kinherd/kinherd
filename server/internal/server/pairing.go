@@ -425,10 +425,11 @@ func (s *Server) nodePair(w http.ResponseWriter, r *http.Request) {
 	slog.Info("node paired", "node", name, "keyId", k.ID, "pairing", p.ID, "ip", s.storedIP(ri.ip), "manufacturer", trunc(req.Device.Manufacturer, 64),
 		"model", trunc(req.Device.Model, 64))
 	base := s.hubBase(r)
+	ups, _ := s.trustUpdatesJSON()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 201, map[string]any{"nodeToken": secret, "name": name, "hubName": s.cfg.Name, "wsUrl": wsURL(base), "hub": base, "pending": pending,
 		"publishers":   s.publishersJSON(),
-		"trustUpdates": s.trustUpdatesJSON(),
+		"trustUpdates": ups,
 		"note":         "store the nodeToken now: the hub keeps only its hash"})
 }
 

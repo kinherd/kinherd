@@ -113,6 +113,30 @@ func TestSettingsAreDocumented(t *testing.T) {
 	}
 }
 
+func TestUnknownEnv(t *testing.T) {
+	c := Default()
+	c.OpenAI.Providers = []Provider{{Name: "up", APIKeyEnv: "AIGW_UP_KEY"}}
+	got := UnknownEnv(c, []string{
+		"AIGW_ADMIN_ALOW_FROM=10.0.0.0/8", "KINHERD_HOSTD=1", "AIGW_HOSTD=1", "AIGW_MDSN=off", "KINHERD_MDSN=off", // typos; envcompat's copy is not a second one
+		"AIGW_ADMIN_ALLOW_FROM=10.0.0.0/8", "KINHERD_HOSTED=1", "AIGW_HOSTED=1", "AIGW_ADMIN_KEY=x", "AIGW_ADMIN_KEY_FILE=/x", "AIGW_CONFIG=/c",
+		"AIGW_UP_KEY_FILE=/run/secrets/up", "KINHERD_UP_KEY=k", "AIGW_BACKUP_KEEP=3", "HOME=/root", "PUBLIC_BAES=x", "AIGW_NODES_MAX=100",
+	})
+	if want := []string{"AIGW_ADMIN_ALOW_FROM", "KINHERD_HOSTD", "KINHERD_MDSN"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// Nothing a shipped file sets or suggests causes the warning.
+func TestShippedFilesHaveNoUnknownEnv(t *testing.T) {
+	name := regexp.MustCompile(`\b(?:AIGW|KINHERD)_[A-Z0-9_]*[A-Z0-9]\b`)
+	for _, f := range []string{"../../.env.example", "../../docker-compose.yml", "../../config.example.yaml", "../../Dockerfile",
+		"../../../deploy/.env.example", "../../../deploy/docker-compose.yml", "../../../deploy/docker-compose.host.yml", "../../../deploy/docker-compose.lan.yml"} {
+		if got := UnknownEnv(Default(), name.FindAllString(readFile(t, f), -1)); len(got) > 0 {
+			t.Errorf("%s: %v", f, got)
+		}
+	}
+}
+
 func TestNodesMaxVariable(t *testing.T) {
 	if c, err := Load("", envMap(map[string]string{"AIGW_NODES_MAX": "500"})); err != nil || c.Nodes.MaxNodes != 500 {
 		t.Errorf("AIGW_NODES_MAX: %v %d", err, c.Nodes.MaxNodes)

@@ -72,6 +72,9 @@ func main() {
 		os.Exit(2)
 	}
 	setupLogging(cfg.Log.Level)
+	for _, name := range config.UnknownEnv(cfg, os.Environ()) {
+		slog.Warn("unknown environment variable, ignored: check its spelling (docs/SERVER.md, \"Options\")", "name", name)
+	}
 	if err := run(cfg); err != nil {
 		slog.Error("fatal", "err", err)
 		os.Exit(1)

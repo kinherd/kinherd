@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"net/netip"
@@ -842,6 +843,39 @@ func applyEnv(c *Config, env func(string) string) error {
 	num("AIGW_MARKET_PER_BUYER_CACHE", &c.Market.PerBuyerCache)
 	num("AIGW_MARKET_PER_BUYER_TIMEOUT_MS", &c.Market.PerBuyerTimeoutMS)
 	return errors.Join(errs...)
+}
+
+// UnknownEnv lists the AIGW_* and KINHERD_* names in environ (os.Environ) that nothing uses, as the operator wrote
+// them: most likely misspelt settings, which the hub would otherwise ignore without a word. c names the variables of
+// the provider keys.
+func UnknownEnv(c Config, environ []string) []string {
+	// Used by the server command, the kinherd command and the compose files, which share the hub's .env.
+	known := map[string]bool{"AIGW_CONFIG": true, "AIGW_HUB": true, "AIGW_PUBLISHER_KEY_FILE": true, "AIGW_IMAGE": true,
+		"AIGW_HTTP_PUBLISH": true, "AIGW_LAN_PUBLISH": true, "AIGW_SUBNET": true, "AIGW_GATEWAY": true}
+	aigw := func(k string) string { // envcompat.Apply copies KINHERD_X to AIGW_X
+		if x, ok := strings.CutPrefix(k, "KINHERD_"); ok {
+			return "AIGW_" + x
+		}
+		return k
+	}
+	note := func(k string) string { known[aigw(k)] = true; return "" } // nothing set: every name is asked for
+	_, _ = hostedRequested(false, note)
+	_ = applyEnv(&Config{}, note)
+	for _, p := range c.OpenAI.Providers {
+		_ = Secret(note, p.APIKeyEnv)
+	}
+	unknown := map[string]string{} // AIGW_X → the name as written
+	for _, kv := range environ {
+		k, _, _ := strings.Cut(kv, "=")
+		name := aigw(k)
+		if !strings.HasPrefix(name, "AIGW_") || strings.HasPrefix(name, "AIGW_BACKUP_") || known[name] { // ops/backup.sh
+			continue
+		}
+		if k != name || unknown[name] == "" {
+			unknown[name] = k
+		}
+	}
+	return slices.Sorted(maps.Values(unknown))
 }
 
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)

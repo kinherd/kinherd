@@ -406,7 +406,9 @@ them, so they do not change. New formats are called `kinherd-…-v1`.
 | What | Name |
 |---|---|
 | key prefix | `sk-aigw-` |
-| sealing | `aigw-sealed-v1`, `aigw-req-v1`, `aigw-resp-v1`, `aigw-jobkey-v1` (a node's job key) and `aigw-jobkey-v2` (a job key per buyer), content type `application/aigw-sealed` |
+| sealing | `aigw-sealed-v1`, `aigw-req-v1`, `aigw-resp-v1`, `aigw-jobkey-v1` (a node's job key) and `aigw-jobkey-v2` (a job key per buyer), the proofs a node signs for them `aigw-device-pop-v2` and `aigw-buyer-pop-v1`, content type `application/aigw-sealed` |
+| Android app | the key store entries `aigw-sealing-device` and `aigw-sealing-buyers`, the files `gateway.conf` and `gateway.p12` |
+| reference model named in probe results | `aigw-ref-cnn-v1` |
 | file formats | `aigw-sha256sums-v1`, the account export `aigw-export-v1` |
 | response headers | `X-AIGW-Path`, `X-AIGW-Path-Detail`, `X-AIGW-Path-Missing`, `X-AIGW-Release` |
 | metrics | `aigateway_*` |

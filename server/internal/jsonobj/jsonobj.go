@@ -20,7 +20,8 @@ type Object struct {
 // New returns an empty object.
 func New() *Object { return &Object{vals: map[string]json.RawMessage{}} }
 
-// Parse reads a JSON object, keeping key order. A later duplicate key replaces the earlier value.
+// Parse reads a JSON object and nothing but space after it, keeping key order. A later duplicate key replaces the earlier
+// value.
 func Parse(b []byte) (*Object, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
@@ -47,20 +48,25 @@ func Parse(b []byte) (*Object, error) {
 	if _, err := dec.Token(); err != nil {
 		return nil, err
 	}
-	if dec.More() {
-		return nil, errors.New("trailing data after JSON object")
+	if err := atEnd(dec); err != nil {
+		return nil, err
 	}
 	return o, nil
 }
 
 // DecodeStrict reads a request body into v: one JSON value, no field that v does not have, and nothing but space after
-// it. (Decoder.More does not see a closing bracket too many.)
+// it.
 func DecodeStrict(b []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		return err
 	}
+	return atEnd(dec)
+}
+
+// atEnd checks that nothing but space follows. (Decoder.More does not see a closing bracket too many.)
+func atEnd(dec *json.Decoder) error {
 	if _, err := dec.Token(); err != io.EOF {
 		return errors.New("one JSON object only")
 	}

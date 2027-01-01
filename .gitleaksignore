@@ -21,3 +21,6 @@ website/src/pages/download.astro:generic-api-key:10
 # Two lines in the history that only look like keys: the arguments of an example call, and the name of a signing context
 0bfa003735a007181ab45b81fe624dc4ecfbdb82:sdk/python/README.md:generic-api-key:86
 eab819c17be119e781cf7ac4025c64e2d47c902b:sdk/python/src/kinherd/sealing.py:generic-api-key:51
+# The published Standard Webhooks signature vector again, in the operator API file
+docs/schema/operator-api-v1.json:generic-api-key:1407
+17fd35fa24f71e218e835954ce1359f8fe79763b:docs/schema/operator-api-v1.json:generic-api-key:1407

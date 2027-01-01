@@ -273,7 +273,7 @@ users            id, owner_id UNIQUE → owners, handle UNIQUE (lowercase), disp
                  status active|disabled, created_at, invite_id
 passkeys         id, user_id, credential_id UNIQUE, public_key, sign_count, aaguid, transports, backup_eligible,
                  backup_state, name, created_at, last_used_at
-recovery_codes   id, user_id, hash (SHA-256 with the hub pepper), used_at
+recovery_codes   id, user_id, hash (SHA-256), used_at
 account_sessions hash PRIMARY KEY, user_id, csrf, created_at, last_seen, expires_at, ip, user_agent
 invites          id, hash UNIQUE, note, created_at, expires_at, uses_left, revoked_at, handle ('' = any)
 account_limits   owner_id PRIMARY KEY, max_keys, max_nodes, rate_per_min, daily_quota, monthly_bytes, max_in_flight
@@ -283,4 +283,4 @@ node_device_keys key_id PRIMARY KEY, alg, pub, fingerprint, seen_at   (the devic
 imported_nodes   id, owner_id, name, alg, pub, fingerprint, models, created_at, imported_at  (awaiting pairing)
 ```
 
-Recovery codes are 16 random base32 characters (80 bits), so a peppered SHA-256 is enough; they are compared by hash.
+Recovery codes are 16 random base32 characters (80 bits), so a plain SHA-256 is enough; they are compared by hash.

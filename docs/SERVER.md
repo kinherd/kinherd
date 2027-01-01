@@ -1022,7 +1022,7 @@ are verified against the seed keys whatever this setting says.
 | `adminKey` | `AIGW_ADMIN_KEY`, `AIGW_ADMIN_KEY_FILE` | none (admin disabled) | ≥ 32 characters. A `_FILE` that is missing, empty or cannot be read gives no key: the hub starts without the admin API and dashboard (or with the key of the config file), and a warning at the start names the file and the reason |
 | `admin.allowFrom` | `AIGW_ADMIN_ALLOW_FROM` (comma list) | none (anywhere) | IPs/CIDRs the admin key, operator keys and the dashboard work from ([Keys](#keys)) |
 | `operatorKeys[]` | `AIGW_OPERATOR_KEYS` (`<name>=<scope>[+<scope>…]@<keyfile>`, comma list) | none | `{name, keyFile, scopes}`: keys for part of the admin API ([Operator keys](#operator-keys)) |
-| `keyPepper` | `AIGW_KEY_PEPPER`, `AIGW_KEY_PEPPER_FILE` | generated into `<dataDir>/pepper` when neither is set | HMAC pepper for key hashes. A `_FILE` that cannot be read, or is empty, stops the start (before this check, an unreadable `_FILE` made the hub hash keys with the pepper from the config file or `<dataDir>/pepper`: if your hub has run like that, compare that pepper with the `_FILE` content before you fix the file, because a different pepper makes every key and node token stop matching) |
+| `keyPepper` | `AIGW_KEY_PEPPER`, `AIGW_KEY_PEPPER_FILE` | generated into `<dataDir>/pepper` when neither is set and that file does not exist | HMAC pepper for key hashes. A damaged `<dataDir>/pepper` stops the start ([Backup and restore](#backup-and-restore)). A `_FILE` that cannot be read, or is empty, stops the start (before this check, an unreadable `_FILE` made the hub hash keys with the pepper from the config file or `<dataDir>/pepper`: if your hub has run like that, compare that pepper with the `_FILE` content before you fix the file, because a different pepper makes every key and node token stop matching) |
 | `brandName` | `AIGW_BRAND_NAME` | `Kinherd` | product name in the account pages' header, heading and footer, and the admin header (a service built on the hub sets its own) |
 | `publicBase` | `PUBLIC_BASE`, `AIGW_PUBLIC_BASE` | from the request | public URL shown in the dashboard (`https://hub.example.com`) |
 | `metricsAddr` | `METRICS_ADDR`, `AIGW_METRICS_ADDR` | none | separate unauthenticated `/metrics` listener |
@@ -1180,6 +1180,14 @@ signing private key, so treat it as a secret.
 values in a password manager, created with the commands in [Secrets](#secrets). A pepper the hub made by itself is the
 file `<dataDir>/pepper`; the script does not copy it either. Keep a copy of it apart from the archives: after a restore
 without it, every key is dead.
+
+**The pepper file.** The hub makes `<dataDir>/pepper` only when there is none. A file that is there but is empty,
+shorter than 32 characters, unreadable or not a file stops the start with an error that names it, and the hub never
+writes to it. To come back: stop the hub, put your copy back (owned by the hub's user, mode 600), start it. API keys,
+node tokens and open pairing codes depend on the pepper; passkeys, sessions and recovery codes do not. Without a copy,
+delete the file: the hub starts with a new pepper, and every API key and node token has to be made again. Restoring
+`hub.db` into an empty data directory is the same case: put `pepper` next to it **before** the first start, or the hub
+makes a new one.
 
 **Restore** (Swarm; on the Docker host; the service and volume names are examples):
 

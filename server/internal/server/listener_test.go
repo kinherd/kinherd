@@ -141,6 +141,22 @@ func TestFailureAfterKeepAlive(t *testing.T) {
 	}
 }
 
+// A stream that began with a keep-alive and is then cut names the node that had begun to answer in the audit log.
+func TestStreamCutAfterKeepAliveNamesTheNode(t *testing.T) {
+	set(t, &sseKeepAlive, 50*time.Millisecond)
+	e := newEnv(t, nil)
+	e.node("flaky", fakenode.Options{Models: []protocol.Model{fakenode.ChatModel("llm")}, Features: streaming, ChatDropAfter: 2,
+		Seen: func(protocol.Run) { time.Sleep(200 * time.Millisecond) }})
+	r := e.do("POST", streamAPIs[0][0], e.key("app", "client", nil, 0), []byte(fmt.Sprintf(streamAPIs[0][1], "llm")))
+	if b := string(r.body); !strings.HasPrefix(b, comment) || !strings.Contains(b, "echo:") || !strings.Contains(b, "peer_unavailable") {
+		t.Fatalf("%q", b)
+	}
+	e.auditStatus("llm")
+	if es, _, _ := e.st.AuditPage(1, 0, "", "llm"); es[0].Node != "flaky" || es[0].Path == "" {
+		t.Errorf("audit: %+v", es[0])
+	}
+}
+
 // A client that stops reading is a client that left: the audit log says 499, for an answer a node gave in one piece and
 // for a cloud provider's stream.
 func TestClientThatStopsReading(t *testing.T) {

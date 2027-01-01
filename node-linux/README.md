@@ -67,16 +67,21 @@ release's `SHA256SUMS` and the files against it ([docs/UPDATES.md](../docs/UPDAT
 installs them to `~/.local/bin` and `~/.local/lib/aigw-node/`, pairs, installs the service and prints the status:
 
 ```sh
-TAG=node-v0.3.7; curl -fsSL https://raw.githubusercontent.com/kinherd/kinherd/$TAG/node-linux/install/install.sh | sh -s -- --version $TAG --publisher <keyId>
-curl -fsSL …/install.sh | sh -s -- --hub https://ai.example.org --publisher <keyId>   # a hub elsewhere
-curl -fsSL …/install.sh | sh -s -- --uninstall
+TAG=node-vX.Y.Z   # a signed release
+curl -fsSL https://raw.githubusercontent.com/kinherd/kinherd/$TAG/node-linux/install/install.sh | sh -s -- --version $TAG \
+  --publisher <your keyId> --publisher-key 9f0a19140a5e6b4f=pyLCPF8B4oOgjjC862jG9FvT3i1i/zNeVjBX8SnMIck=
 ```
+
+From GitHub this works from the first signed release on; for a release without `SHA256SUMS.sig` the installer stops and
+says so. `--publisher` names the key whose models the node may install (without a key of your own:
+`9f0a19140a5e6b4f`), `--publisher-key` the project's [release key](../docs/RELEASE-KEYS.md), which signs the release. Add
+`--hub https://ai.example.org` for a hub elsewhere; `--uninstall` removes everything.
 
 [`install/install.sh`](install/install.sh) `--help` lists the options (`--code`, `--name`, `--cert-sha256`,
 `--version`, `--no-pair`, `--no-service`; `AIGW_RELEASE_URL` points it at another copy of the release, `file://`
 included). The prebuilt runtime needs glibc 2.35 or newer; on older systems the script installs the node and says
 to build the runtime as below. To install from files you downloaded first, use `gh release download` and run
-`AIGW_RELEASE_URL=file://$PWD sh install.sh`.
+`AIGW_RELEASE_URL=file://$PWD sh install.sh --version <tag>`.
 
 **From your hub** (no GitHub access needed): `curl -fsSL https://<hub>/install.sh | sh` installs the hub's latest
 release and pairs with that hub; the node then **updates itself** from the hub (signed manifest, trial run, rollback;
@@ -86,8 +91,9 @@ release and pairs with that hub; the node then **updates itself** from the hub (
 **Releases** come from `.github/workflows/node-release.yml` on a `node-v*` tag: `kinherd-node-linux-{amd64,arm64}`,
 `libtensorflowlite_c-linux-{amd64,arm64}.so` (TFLite 2.18.0 C API with XNNPACK, built by
 [`release/build-tflite.sh`](release/build-tflite.sh) in `ubuntu:22.04`, arm64 cross-compiled, cached), the `kinherd`
-admin CLI, the Android APKs, `install.sh`, `SHA256SUMS` and the update manifest `release.json`, which
-`tools/release-to-hub.sh` signs and pushes to a hub ([docs/UPDATES.md](../docs/UPDATES.md)).
+admin CLI, `install.sh`, `SHA256SUMS` and the update manifest `release.json`, which `tools/release-to-hub.sh` signs and
+pushes to a hub ([docs/UPDATES.md](../docs/UPDATES.md)). The Android APKs are built and signed outside CI and added with
+the signatures.
 
 By hand:
 

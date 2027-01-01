@@ -197,7 +197,7 @@ templated keyIds. In particular a compromised CI workflow **can** replace the `i
 
 - the documented GitHub one-liner fetches the script from the **repository at the release tag**, not from the release
   assets:
-  `TAG=node-v0.3.7; curl -fsSL https://raw.githubusercontent.com/kinherd/kinherd/$TAG/node-linux/install/install.sh | sh -s -- --version $TAG`
+  `TAG=node-vX.Y.Z; curl -fsSL https://raw.githubusercontent.com/kinherd/kinherd/$TAG/node-linux/install/install.sh | sh -s -- --version $TAG`
   (a workflow can still push refs; in a fork that publishes its own releases, protect `node-v*` tags with a repository
   ruleset);
 - the hub serves `/install.sh` only after checking it against the signed manifest (sha256 and size, with the

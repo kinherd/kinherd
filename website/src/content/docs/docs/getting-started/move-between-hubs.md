@@ -14,8 +14,9 @@ account (the admin key) has nothing to sign in with, so there is nothing to move
 | Kinherd Cloud | your own hub | works |
 | your own hub | Kinherd Cloud | does not work yet: the file cannot be imported there. Make a new account and pair your devices again |
 
-**What moves:** the account name, its limits and alert settings, your client keys with their settings, the names of your
-devices, and the groups and teams you own.
+**What moves:** the account name, its alert settings, your client keys with their settings, the names of your
+devices, and the groups and teams you own. The limits are in the file too, but the new hub gives the account its own
+limits unless its operator keeps those of the file.
 
 **What does not move, and what you do instead:**
 
@@ -42,6 +43,8 @@ devices, and the groups and teams you own.
    kinherd import aigw-export-NAME-DATE.json
    ```
 
+   For a move between two hubs of your own, `kinherd import -keep-limits FILE` (from version 0.3.8) keeps the limits of the file.
+
    The account name must be free there. The command prints the new secrets and the enrolment link. The link needs the
    hub's https address with a domain name, because passkeys do not work without one
    ([Accounts for your family](/docs/getting-started/hub/#accounts-for-your-family)).
@@ -66,8 +69,9 @@ sign in, but it can still download its file). Only a deleted account cannot: its
   free there (409 otherwise); the answer shows the re-issued client key secrets once and a **one-time enrolment
   link** (`/account/enrol?code=…`, 24 hours, single use, stored as a SHA-256 hash). The person opens it, registers a
   passkey on the new hub and gets new recovery codes. `POST /v1/admin/accounts/{id}/enrolment` makes a new link when
-  the first one expired. The account gets the limits this hub gives a new account; `POST /v1/admin/import?keepLimits=1`
-  keeps the ones in the file, for a move between two hubs of your own.
+  the first one expired. The account gets the limits this hub gives a new account; from version
+  0.3.8 `kinherd import -keep-limits alice.json` (`POST /v1/admin/import?keepLimits=1`) keeps the ones in the file, for a move
+  between two hubs of your own.
 
 The file is `aigw-export-v1`, one JSON object ([JSON Schema](https://github.com/kinherd/kinherd/blob/main/docs/schema/aigw-export-v1.schema.json)):
 

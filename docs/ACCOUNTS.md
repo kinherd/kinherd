@@ -147,7 +147,8 @@ cannot take the account over.
 Registration policy and account cap, invites (create, list, revoke), accounts (list, limits, disable/enable,
 delete), and the account events log. The dashboard page and the JSON API (admin key; reference in
 [SERVER.md](SERVER.md#accounts-operator-api)) call the same code, and every admin action writes an account event
-with actor `admin` and the operator's IP.
+with actor `admin` and the operator's IP. For a service that does this for you (invites, limits, usage, events):
+[OPERATOR-API.md](OPERATOR-API.md).
 
 In the API an account is named by its owner id (`owner` in the list), as everywhere under `/v1/admin`:
 
@@ -216,8 +217,9 @@ sign in, but it can still download its file). Only a deleted account cannot: its
   free there (409 otherwise); the answer shows the re-issued client key secrets once and a **one-time enrolment
   link** (`/account/enrol?code=…`, 24 hours, single use, stored as a SHA-256 hash). The person opens it, registers a
   passkey on the new hub and gets new recovery codes. `POST /v1/admin/accounts/{id}/enrolment` makes a new link when
-  the first one expired. The account gets the limits this hub gives a new account; `POST /v1/admin/import?keepLimits=1`
-  keeps the ones in the file, for a move between two hubs of your own.
+  the first one expired. The account gets the limits this hub gives a new account; from version
+  0.3.8 `kinherd import -keep-limits alice.json` (`POST /v1/admin/import?keepLimits=1`) keeps the ones in the file, for a move
+  between two hubs of your own.
 
 The file is `aigw-export-v1`, one JSON object ([JSON Schema](schema/aigw-export-v1.schema.json)):
 

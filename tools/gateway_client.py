@@ -18,7 +18,7 @@ GATEWAY_EMBED_MODEL (model for embed/similar; default: the gateway's default emb
 "served" is "Local ✓" when it never left the LAN, else "Via cloud" (docs/SERVER.md, "Local only and the path
 indicator"). A local-only key that cannot be served locally fails with 409 not_local and says what was missing.
 """
-import ipaddress, json, math, os, ssl, sys, urllib.error, urllib.parse, urllib.request
+import http.client, ipaddress, json, math, os, ssl, sys, urllib.error, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 URL = os.environ.get("GATEWAY_URL", "")
@@ -118,11 +118,18 @@ def request(path, body=None, raw=False):
         try:
             err = json.loads(e.read())["error"]
             raise GatewayError(e.code, err.get("code"), err.get("message"), e.headers.get("X-AIGW-Path-Missing")) from None
-        except (ValueError, KeyError, TypeError):
-            raise GatewayError(e.code, "http_error", e.reason) from None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise GatewayError(e.code, "http_error", f"{e.reason}: not the hub's JSON; does something in front of it answer?") from None
     except urllib.error.URLError as e:
         raise GatewayError(0, "unreachable", f"{base}: {e.reason}") from None
-    return data.decode() if raw else json.loads(data)
+    except (OSError, http.client.HTTPException) as e:
+        raise GatewayError(0, "no_answer", f"{base}{path}: {e or type(e).__name__}" + ("; it may have run" if body is not None else "")) from None
+    if raw:
+        return data.decode()
+    try:
+        return json.loads(data)
+    except ValueError:
+        raise GatewayError(200, "not_json", f"{base}{path} answered with something that is not JSON; is it the hub's address?") from None
 
 
 call = request  # backwards-compatible name

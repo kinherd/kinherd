@@ -106,6 +106,30 @@ class GatewayClientTest(unittest.TestCase):
             first.shutdown(); other.shutdown()
         self.assertEqual(Handler.seen, [])
 
+    def test_answers_that_are_not_json(self):
+        class Page(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.server.status is None:
+                    self.close_connection = True   # hangs up
+                    return
+                self.send_response(self.server.status)
+                self.send_header("Content-Length", "6")
+                self.end_headers()
+                self.wfile.write(b"<html>")
+            log_message = Handler.log_message
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Page)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            m = load({"GATEWAY_URL": f"http://127.0.0.1:{srv.server_address[1]}", "GATEWAY_CERT": ""})
+            for status, want in ((403, (403, "http_error")), (200, (200, "not_json")), (None, (0, "no_answer"))):
+                srv.status = status
+                with self.assertRaises(m.GatewayError) as e:
+                    m.request("/livez")
+                self.assertEqual((e.exception.status, e.exception.code), want)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
     def test_unreachable_is_a_gateway_error(self):
         s = http.server.HTTPServer(("127.0.0.1", 0), Handler)
         port = s.server_address[1]

@@ -52,10 +52,15 @@ func (s *Server) approveNode(keyID int64) error {
 		return err
 	}
 	frame, _ := json.Marshal(protocol.Approval{Type: protocol.TypeApproval, Status: store.ApprovalApproved})
-	for _, n := range s.nodes.Approve(keyID) {
+	for _, n := range s.nodes.WSNodes() { // told first: Approve lets runs and recipes go to it, and they follow the approval
+		if n.KeyID != keyID || !n.Pending() {
+			continue
+		}
 		ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
-		_ = s.nodes.Send(ctx, n.Name, frame)
+		_ = n.Send(ctx, frame)
 		cancel()
+	}
+	for _, n := range s.nodes.Approve(keyID) {
 		go push(n, s.pushRecipes)
 	}
 	slog.Info("node approved", "keyId", keyID)

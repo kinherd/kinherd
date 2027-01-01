@@ -150,7 +150,7 @@ func TestAccountCreditsShareFlow(t *testing.T) {
 	res, body := alice.form("/account/credits/share", tok, url.Values{"node": {"alice.tv"}, "model": {"clip-vit-b16"}, "on": {"0", "1"}})
 	if !priced {
 		// no price table yet: nothing can be shared
-		if res.StatusCode != http.StatusBadRequest || !strings.Contains(body, "no prices yet") {
+		if res.StatusCode != http.StatusBadRequest || !strings.Contains(body, "has no price in this hub") {
 			t.Fatalf("share without prices: %d %s", res.StatusCode, body)
 		}
 		if ls, _ := e.st.ListingsForOwner(aliceOwner); len(ls) != 0 {
@@ -253,16 +253,16 @@ func TestAccountCreditsTemplateWithPrices(t *testing.T) {
 	data := map[string]any{"Title": "Credits", "CSRF": strings.Repeat("a", 64), "User": store.User{Handle: "alice"}, "Page": "credits",
 		"Brand": "Kinherd", "Credits": true, "Available": "20", "Pending": "0", "Held": "0", "EarnedToday": "0", "EarnCap": "1000", "HasCap": true,
 		"FeePercent": "15", "HavePrices": true, "PriceVersion": "v1",
-		"Prices": []creditPriceRow{{"clip-vit-b16", "4", "16", "64"}},
+		"Prices": []creditPriceRow{{"clip-vit-b16", creditSizes{"4", "16", "64"}, "none"}},
 		"Devices": []creditDevice{{Name: "tv", Full: "alice.tv", Online: true, Models: []creditModel{
-			{Model: "clip-vit-b16", Priced: true, Price: "4", Shared: true}, {Model: "other", Priced: false}}}},
+			{Model: "clip-vit-b16", Priced: true, Suggested: "4", Shared: true}, {Model: "other", Priced: false}}}},
 		"Keys": []creditKey{{ID: 7, Name: "laptop", Market: true}}}
 	if err := e.srv.acct.pages["credits"].ExecuteTemplate(&sb, "layout.html", data); err != nil {
 		t.Fatal(err)
 	}
 	out := sb.String()
 	for _, want := range []string{`name="node" value="alice.tv"`, `name="model" value="clip-vit-b16"`, `value="1" checked data-autosubmit`,
-		`name="csrf"`, "No price here yet", "<td>clip-vit-b16</td>", `action="/account/credits/keys/7/reach"`, `name="reach" value="own"`, "15%", "Price list v1"} {
+		`name="csrf"`, "No suggested price here yet", "<td>clip-vit-b16</td>", `action="/account/credits/keys/7/reach"`, `name="reach" value="own"`, "15%", "Price list v1"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("template lacks %q", want)
 		}

@@ -93,6 +93,8 @@ func eventText(event, detail string) string {
 		return "Revoked a key"
 	case "key-reach":
 		return "Changed which devices a key may use"
+	case "key-limit":
+		return "Changed what a key may spend"
 	case "device-approved":
 		return with("Approved device", " ")
 	case "device-denied":
@@ -105,6 +107,8 @@ func eventText(event, detail string) string {
 		return with("Shared", " ")
 	case "credits-unshared":
 		return with("Stopped sharing", " ")
+	case "credits-price":
+		return with("Changed the price of", " ")
 	case "group-created":
 		return "Created a group"
 	case "group-deleted":

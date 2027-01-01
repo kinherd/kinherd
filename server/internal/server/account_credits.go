@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,13 +51,26 @@ type creditRow struct {
 
 type creditDayRow struct{ Day, Spent, Earned string }
 
-type creditPriceRow struct{ Model, S, M, L string }
+// creditSizes are amounts per size class: small, medium and large.
+type creditSizes struct{ S, M, L string }
+
+type creditPriceRow struct {
+	Model string
+	Price creditSizes
+	Offer string // what the market offers now
+}
 
 type creditModel struct {
-	Model, Price string
-	Shared       bool
-	Priced       bool
-	Serving      bool // in the device's current report and the device serves now: others can use it
+	ID, Model string // ID: of its block on the page
+	Shared    bool
+	Serving   bool // in the device's current report and the device serves now: others can use it
+	Priced    bool // the table has a price; the rest is empty without one
+
+	Own, Suggested string      // the owner's price of a small request ("" when there is none), and the table's
+	Asks, Gets     creditSizes // what others pay, and what of it the owner gets
+	Bound, Applies string      // an own price outside the hub's bounds: "at most 50", and the price that applies
+	Fixed          bool        // the bounds leave no choice
+	Dearer         string      // the sizes that cost more than suggested: "small and medium"
 }
 
 type creditDevice struct {
@@ -66,9 +81,35 @@ type creditDevice struct {
 }
 
 type creditKey struct {
-	ID     int64
-	Name   string
-	Market bool
+	ID       int64
+	Name     string
+	Market   bool
+	Limit    string // most credits for one request, "" when the key has no limit of its own
+	Cheapest bool   // the cheapest device first
+}
+
+// creditTyped is what somebody typed into a form that was refused: the page shows it again in block At.
+type creditTyped struct {
+	At, Text string
+	Cheapest bool
+}
+
+// typedCredits reads an amount somebody typed. One comma is a decimal point, because many phones offer no other key for it;
+// credits.Parse refuses what has another comma or point beside it.
+func typedCredits(s string) (credits.Micro, error) { return credits.Parse(strings.Replace(s, ",", ".", 1)) }
+
+const priceNotANumber = "Write the price as a number, such as 10 or 4.5."
+
+// typedPrice reads a typed price: empty is 0, which follows the suggested price.
+func typedPrice(s string) (credits.Micro, error) {
+	if strings.TrimSpace(s) == "" {
+		return 0, nil
+	}
+	return typedCredits(s)
+}
+
+func sizesOf(p credits.Prices) creditSizes {
+	return creditSizes{p[credits.SizeS].String(), p[credits.SizeM].String(), p[credits.SizeL].String()}
 }
 
 func (a *accounts) creditsPage(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User, extra map[string]any, status int) {
@@ -109,22 +150,31 @@ func (a *accounts) creditsPage(w http.ResponseWriter, r *http.Request, sess stor
 	data["PendingWait"] = pendingWait(a.s.earnPolicy())
 	data["EarnedToday"], data["EarnCap"] = sum.EarnedToday.String(), sum.EarnCap.String()
 	data["HasCap"] = sum.EarnCap > 0
+	if most := a.s.earnPolicy().PairCap(); most > 0 {
+		data["PairCap"] = most.String()
+	}
 	data["FeePercent"] = strconv.FormatFloat(float64(a.s.feeBps())/100, 'f', -1, 64)
 
 	data["HavePrices"] = havePrices
 	if havePrices {
 		data["PriceVersion"] = table.Version
-		ids := make([]string, 0, len(table.Models))
-		for id := range table.Models {
-			ids = append(ids, id)
+		offers := map[string]string{}
+		for _, m := range a.s.marketRows() {
+			what := "devices"
+			if m.Listings == 1 {
+				what = "device"
+			}
+			offers[m.Model] = fmt.Sprintf("%d %s, from %s", m.Listings, what, m.MinPrice)
 		}
-		sort.Strings(ids)
+		suggested := table.PricesOf()
 		var rows []creditPriceRow
-		for _, id := range ids {
-			s, _ := table.Price(id, credits.SizeS)
-			m, _ := table.Price(id, credits.SizeM)
-			l, _ := table.Price(id, credits.SizeL)
-			rows = append(rows, creditPriceRow{id, s.String(), m.String(), l.String()})
+		var dearest credits.Micro
+		for _, id := range slices.Sorted(maps.Keys(suggested)) {
+			row := creditPriceRow{id, sizesOf(suggested[id]), firstNonEmpty(offers[id], "none")}
+			if small := suggested[id][credits.SizeS]; small > dearest {
+				dearest, data["Example"] = small, row
+			}
+			rows = append(rows, row)
 		}
 		data["Prices"] = rows
 	}
@@ -225,12 +275,11 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 	if err := errors.Join(err1, err2); err != nil {
 		return nil, nil, err
 	}
-	listed := map[string]bool{}
+	listings := map[string]store.Listing{}
 	for _, l := range ls {
-		if l.Enabled && l.Visibility == store.VisibilityMarket {
-			listed[l.Node+"\x00"+l.Model] = true
-		}
+		listings[l.Node+"\x00"+l.Model] = l
 	}
+	shared := func(l store.Listing) bool { return l.Enabled && l.Visibility == store.VisibilityMarket }
 	live := map[int64][]string{}
 	online := map[int64]bool{}
 	pausedWhy := map[int64]string{}
@@ -247,7 +296,11 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 	var keys []creditKey
 	for _, k := range ks {
 		if k.Kind != store.KindNode {
-			keys = append(keys, creditKey{ID: k.ID, Name: shortName(u, k.Name), Market: k.Reach == store.ReachMarket})
+			key := creditKey{ID: k.ID, Name: shortName(u, k.Name), Market: k.Reach == store.ReachMarket, Cheapest: k.Routing == store.RoutingCheapest}
+			if k.MaxPrice != nil {
+				key.Limit = k.MaxPrice.String()
+			}
+			keys = append(keys, key)
 			continue
 		}
 		have := map[string]bool{}
@@ -276,10 +329,10 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 				}
 			}
 		}
-		for key := range listed { // a model shared earlier stays switchable while its device is away
-			if node, model, _ := strings.Cut(key, "\x00"); node == k.Name && !have[model] {
-				have[model] = true
-				ids = append(ids, model)
+		for _, l := range ls { // a model shared or given a price earlier can be changed while its device is away
+			if l.Node == k.Name && !have[l.Model] && (shared(l) || l.Price > 0) {
+				have[l.Model] = true
+				ids = append(ids, l.Model)
 			}
 		}
 		sort.Strings(ids)
@@ -291,11 +344,11 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 		for _, id := range ids {
 			// listed from a recipe or an earlier share but not in the current report, or the device is paused:
 			// shared or not, nobody can use it right now
-			m := creditModel{Model: id, Shared: listed[k.Name+"\x00"+id], Serving: d.Online && d.Paused == "" && reported[id]}
+			l := listings[k.Name+"\x00"+id]
+			m := creditModel{ID: shareBlock(k.ID, id), Model: id, Shared: shared(l), Serving: d.Online && d.Paused == "" && reported[id]}
 			if havePrices {
-				if p, ok := table.Price(id, credits.SizeS); ok {
-					m.Priced, m.Price = true, p.String()
-				}
+				l.Model = id
+				a.s.showPrice(&m, table, l)
 			}
 			d.Models = append(d.Models, m)
 		}
@@ -306,51 +359,97 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 	return devs, keys, nil
 }
 
-// creditsShare turns one of the account's own devices' models on or off the market.
+// showPrice fills in what the page says about the price of listing l, if its model has one.
+func (s *Server) showPrice(m *creditModel, t credits.PriceTable, l store.Listing) {
+	suggested, priced := t.Price(l.Model, credits.SizeS)
+	if !priced {
+		return
+	}
+	asks, gets := s.pricesOf(t, l), credits.Prices{}
+	var dearer []string
+	for i, c := range credits.SizeClasses {
+		gets[c], _ = credits.Split(asks[c], s.feeBps())
+		if asks[c] > (buyer{}).limit(t, l.Model, c) { // what a key pays that was not allowed more
+			dearer = append(dearer, [...]string{"small", "medium", "large"}[i])
+		}
+	}
+	m.Priced, m.Suggested, m.Asks, m.Gets = true, suggested.String(), sizesOf(asks), sizesOf(gets)
+	if n := len(dearer) - 1; n > 0 {
+		dearer = []string{strings.Join(dearer[:n], ", ") + " and " + dearer[n]}
+	}
+	m.Dearer = strings.Join(dearer, "")
+	lo, hi := s.priceBounds(t, l.Model)
+	m.Fixed = lo == hi
+	if l.Price > 0 {
+		m.Own, m.Applies = l.Price.String(), asks[credits.SizeS].String()
+		switch {
+		case l.Price > hi:
+			m.Bound = "at most " + hi.String()
+		case l.Price < lo:
+			m.Bound = "at least " + lo.String()
+		}
+	}
+}
+
+// shareBlock and keyBlock are the ids of the page's blocks: where a form leads back to.
+func shareBlock(node int64, model string) string { return fmt.Sprintf("share-%d-%s", node, model) }
+func keyBlock(id int64) string                   { return fmt.Sprintf("key-%d", id) }
+
+// creditsShare turns one of the account's own devices' models on or off the market, or sets its price. A form with the
+// field price changes only the price, so neither undoes the other.
 func (a *accounts) creditsShare(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User) {
 	if a.limitedPage(w, r, sess, u, "acct-credits|"+strconv.FormatInt(u.ID, 10), 120, time.Hour) {
 		return
 	}
 	node, model := strings.TrimSpace(r.PostFormValue("node")), strings.TrimSpace(r.PostFormValue("model"))
-	_ = r.ParseForm()
-	on := false
-	if v := r.PostForm["on"]; len(v) > 0 { // a hidden 0 first, the switch's 1 last
-		on = v[len(v)-1] == "1"
+	ks, err := a.s.st.OwnerKeys(u.Owner, false)
+	if err != nil {
+		a.unreadable(w, r, sess, u, err)
+		return
 	}
-	if owner, err := a.s.st.NodeOwner(node); err != nil || owner != u.Owner {
+	i := slices.IndexFunc(ks, func(k store.Key) bool { return k.Kind == store.KindNode && k.Name == node })
+	if i < 0 {
 		http.NotFound(w, r) // another account's device is not found either
 		return
 	}
-	vis := store.VisibilityPrivate
-	if on {
-		vis = store.VisibilityMarket
-		if t, ok := a.s.priceTable(time.Now()); !ok {
-			a.creditsPage(w, r, sess, u, map[string]any{"Error": "There are no prices yet, so nothing can be shared."}, http.StatusBadRequest)
-			return
-		} else if _, ok := t.Price(model, credits.SizeS); !ok {
-			a.creditsPage(w, r, sess, u, map[string]any{"Error": model + " has no price here, so it cannot be shared for credits."}, http.StatusBadRequest)
+	block := shareBlock(ks[i].ID, model)
+	in, ev, extra := listingInput{Node: node, Model: model}, "", map[string]any{}
+	if r.PostForm.Has("price") {
+		text := r.PostFormValue("price")
+		ev, extra["Typed"] = "credits-price", &creditTyped{At: block, Text: text}
+		price, err := typedPrice(text)
+		if err != nil {
+			extra["Error"] = priceNotANumber
+			a.creditsPage(w, r, sess, u, extra, http.StatusBadRequest)
 			return
 		}
+		in.Price = &price
+	} else {
+		yes := true
+		ev, in.Enabled, in.Visibility = "credits-unshared", &yes, store.VisibilityPrivate
+		if v := r.PostForm["on"]; len(v) > 0 && v[len(v)-1] == "1" { // a hidden 0 first, the switch's 1 last
+			ev, in.Visibility = "credits-shared", store.VisibilityMarket
+		}
 	}
-	yes := true
 	p := &auth.Principal{Kind: store.KindClient, Owner: u.Owner, Scopes: []string{ScopeListingsWrite}}
-	if _, code, msg := a.s.applyListing(p, listingInput{Node: node, Model: model, Enabled: &yes, Visibility: vis}); code != nil {
+	if _, code, msg := a.s.applyListing(p, in); code != nil {
 		st := code.Status
 		if st < 400 {
 			st = http.StatusBadRequest
 		}
-		a.creditsPage(w, r, sess, u, map[string]any{"Error": msg}, st)
+		if rest, ok := strings.CutPrefix(msg, "price: "); ok {
+			msg = "Your price can be " + rest + "."
+		}
+		extra["Error"] = msg
+		a.creditsPage(w, r, sess, u, extra, st)
 		return
 	}
-	ev := "credits-unshared"
-	if on {
-		ev = "credits-shared"
-	}
 	a.event(u.Owner, ev, r, node+" "+model)
-	http.Redirect(w, r, "/account/credits", http.StatusSeeOther)
+	http.Redirect(w, r, "/account/credits#"+block, http.StatusSeeOther)
 }
 
-// creditsReach sets whether one of the account's keys may use other accounts' devices.
+// creditsReach sets whether one of the account's keys may use other accounts' devices, and with the field maxPrice what
+// the key may spend there.
 func (a *accounts) creditsReach(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User, idStr string) {
 	id, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil {
@@ -362,18 +461,51 @@ func (a *accounts) creditsReach(w http.ResponseWriter, r *http.Request, sess sto
 		http.NotFound(w, r)
 		return
 	}
-	reach := r.PostFormValue("reach")
-	if !store.ValidReach(reach) {
-		a.creditsPage(w, r, sess, u, map[string]any{"Error": "Choose whether this key may use other accounts' devices."}, http.StatusBadRequest)
-		return
+	var change store.KeyMarket
+	reach, text := r.PostFormValue("reach"), strings.TrimSpace(r.PostFormValue("maxPrice"))
+	setLimit := r.PostForm.Has("maxPrice")
+	setReach := !setLimit || r.PostForm.Has("reach") // the form with the limit leaves the reach alone
+	if setReach {
+		if !store.ValidReach(reach) {
+			a.creditsPage(w, r, sess, u, map[string]any{"Error": "Choose whether this key may use other accounts' devices."}, http.StatusBadRequest)
+			return
+		}
+		change.Reach = &reach
 	}
-	if _, err := a.s.st.UpdateKeyMarket(id, store.KeyMarket{Reach: &reach}); err != nil {
+	if setLimit {
+		box := r.PostForm["cheapest"] // a hidden 0 first, the box's 1 last
+		cheapest := len(box) > 0 && box[len(box)-1] == "1"
+		most, err := typedCredits(text)
+		switch {
+		case text == "":
+			change.ClearMaxPrice = true
+		case err != nil || most < 0:
+			a.creditsPage(w, r, sess, u, map[string]any{"Error": "Write the limit as a number, such as 10 or 4.5.",
+				"Typed": &creditTyped{keyBlock(id), text, cheapest}}, http.StatusBadRequest)
+			return
+		default:
+			change.MaxPrice = &most
+		}
+		routing := store.RoutingBalanced
+		if cheapest {
+			routing = store.RoutingCheapest
+		}
+		if cheapest || len(box) > 0 && k.Routing == store.RoutingCheapest { // the operator's "fastest" stays
+			change.Routing = &routing
+		}
+	}
+	if _, err := a.s.st.UpdateKeyMarket(id, change); err != nil {
 		a.creditsPage(w, r, sess, u, map[string]any{"Error": "The key could not be changed."}, http.StatusBadRequest)
 		return
 	}
 	a.s.auth.Invalidate()
-	a.event(u.Owner, "key-reach", r, fmt.Sprintf("%d %s", id, reach))
-	http.Redirect(w, r, "/account/credits", http.StatusSeeOther)
+	if setReach {
+		a.event(u.Owner, "key-reach", r, fmt.Sprintf("%d %s", id, reach))
+	}
+	if setLimit {
+		a.event(u.Owner, "key-limit", r, strconv.FormatInt(id, 10))
+	}
+	http.Redirect(w, r, "/account/credits#"+keyBlock(id), http.StatusSeeOther)
 }
 
 // pendingWait says in plain words how long earnings wait before they can be spent.

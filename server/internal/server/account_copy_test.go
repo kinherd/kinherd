@@ -32,6 +32,8 @@ func TestBrowserName(t *testing.T) {
 func TestEventText(t *testing.T) {
 	for _, c := range [][3]string{
 		{"credits-shared", "alice.tv clip-vit-b16", "Shared alice.tv clip-vit-b16"},
+		{"credits-price", "alice.tv clip-vit-b16", "Changed the price of alice.tv clip-vit-b16"},
+		{"key-limit", "7", "Changed what a key may spend"},
 		{"device-approved", "tv from 10.0.0.1", "Approved device tv from 10.0.0.1"},
 		{"registered", "policy invite, with an invite", "Account created"},
 		{"something-new", "", "Something new"},

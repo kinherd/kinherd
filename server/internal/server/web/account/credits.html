@@ -27,19 +27,20 @@
 
 <section class="card" aria-labelledby="earn-h">
   <h2 id="earn-h">Today</h2>
-  <p>You earned <b>{{.EarnedToday}}</b> credits today{{if .HasCap}}, out of at most {{.EarnCap}} a day{{end}}. {{if .Hosted}}{{.Brand}}{{else}}The hub{{end}} keeps {{.FeePercent}}% of each shared request; what you see in your history is already after that.</p>
+  <p>You earned <b>{{.EarnedToday}}</b> credits today{{if .HasCap}}, out of at most {{.EarnCap}} a day{{end}}. {{with .PairCap}}At most {{.}} of them can come from one account. {{end}}{{if .Hosted}}{{.Brand}}{{else}}The hub{{end}} keeps {{.FeePercent}}% of each shared request; what you see in your history is already after that.</p>
 </section>
 
 <section class="card" aria-labelledby="share-h">
   <h2 id="share-h">Share devices for credits</h2>
-  <p class="muted">Turn a model on to let other accounts use it on your device for the price shown. The hub cannot read these requests; your device opens them to run the model, so they can be read there. Only models with a price can be shared.</p>
+  <p class="muted">Turn a model on to let other accounts use it on your device for the price shown. The hub cannot read these requests; your device opens them to run the model, so they can be read there. Only models with a suggested price can be shared.</p>
+  <p class="muted">You set the price, the hub suggests one. It is for one request, however long the answer is. After you raise it, people who just saw the lower price still pay that one for 15 minutes. An unusual price makes your device easier to recognise.</p>
   <p class="error" role="alert" data-role="error" hidden></p>
   {{if .Devices}}{{range .Devices}}{{$dev := .}}
   <h3>{{.Name}} {{if .Online}}<span class="badge on">online</span>{{else}}<span class="badge">offline</span>{{end}}</h3>
   {{with .Paused}}<p class="muted small">Not serving now: {{.}}. It serves again when its protections allow (for example while charging with the screen off).</p>{{end}}
-  {{if .Models}}<ul class="items stack">{{range .Models}}
-    <li>
-      <div class="name">{{.Model}}{{if .Priced}} <span class="muted small">{{.Price}} credits per small request</span>{{end}}</div>
+  {{if .Models}}<ul class="items stack">{{range .Models}}{{$m := .}}
+    <li id="{{.ID}}">
+      <div class="name">{{.Model}}</div>
       {{if or .Priced .Shared}}
       <form method="post" action="/account/credits/share" class="shareform">
         <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="node" value="{{$dev.Full}}"><input type="hidden" name="model" value="{{.Model}}">
@@ -48,7 +49,22 @@
           <input type="checkbox" role="switch" aria-label="Share {{.Model}} on {{$dev.Name}}" name="on" value="1" {{if .Shared}}checked{{end}} data-autosubmit><span class="knob" aria-hidden="true"></span></label>
         <button type="submit" class="ghost js-hide">Save</button>
       </form>
-      {{else}}<div class="meta"><span>No price here yet, so it stays private.</span></div>{{end}}
+      {{else}}<div class="meta"><span>No suggested price here yet, so it stays private.</span></div>{{end}}
+      {{if .Priced}}{{$typed := and $.Typed (eq $.Typed.At .ID)}}<div class="priced">
+        {{if .Fixed}}<p>The price is fixed on this hub.</p>
+        {{else}}<form method="post" action="/account/credits/share">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="node" value="{{$dev.Full}}"><input type="hidden" name="model" value="{{.Model}}">
+          <label for="price-{{.ID}}">Your price for a small request<span class="sr"> of {{.Model}} on {{$dev.Name}}</span></label>
+          <div class="amountrow"><input id="price-{{.ID}}" name="price" inputmode="decimal" autocomplete="off" placeholder="{{.Suggested}}" value="{{if $typed}}{{$.Typed.Text}}{{else}}{{.Own}}{{end}}" aria-describedby="about-{{.ID}}"{{if $typed}} aria-invalid="true"{{end}}>
+            <span>credits</span><button type="submit" class="ghost">Save<span class="sr"> the price of {{.Model}} on {{$dev.Name}}</span></button></div>
+        </form>{{end}}
+        <div id="about-{{.ID}}">
+          {{if not .Fixed}}<p>Suggested: {{.Suggested}}. Leave it empty to follow the suggested price.</p>
+          {{with .Bound}}<p class="warn">Your price is {{$m.Own}}. This hub allows {{.}}, so {{$m.Applies}} applies.</p>{{end}}{{end}}
+          <p>Others pay {{.Asks.S}} small (up to 64 KB), {{.Asks.M}} medium (up to 1 MB), {{.Asks.L}} large. You get {{.Gets.S}}, {{.Gets.M}}, {{.Gets.L}}.</p>
+          {{with .Dearer}}<p class="warn">For {{.}} requests this is more than the suggested price: only people who allow more will use your device for them.</p>{{end}}
+        </div>
+      </div>{{end}}
     </li>{{end}}
   </ul>{{else}}<p class="muted">This device has not reported any models yet.</p>{{end}}
   {{end}}{{else}}<p class="muted">No devices yet. <a href="/account/devices">Add a device</a>.</p>{{end}}
@@ -57,24 +73,37 @@
 <section class="card" aria-labelledby="keys-h">
   <h2 id="keys-h">Keys that may spend credits</h2>
   <p class="muted">A key that may use other accounts' devices tries your own devices first, and spends credits only when they cannot serve. The device that answers opens the request, so its owner could read it.</p>
-  {{if .Keys}}<ul class="items stack">{{range .Keys}}
-    <li>
+  {{if .Keys}}<ul class="items stack">{{range .Keys}}{{$block := print "key-" .ID}}
+    <li id="{{$block}}">
       <div class="name">{{.Name}} {{if .Market}}<span class="badge info">may use other accounts' devices</span>{{else}}<span class="badge">own devices only</span>{{end}}</div>
       <div class="act"><form method="post" action="/account/credits/keys/{{.ID}}/reach"><input type="hidden" name="csrf" value="{{$.CSRF}}">
         {{if .Market}}<input type="hidden" name="reach" value="own"><button type="submit" class="ghost">Own devices only</button>
         {{else}}<input type="hidden" name="reach" value="market"><button type="submit" class="ghost">Allow other accounts' devices</button>{{end}}</form></div>
+      {{if .Market}}{{$typed := and $.Typed (eq $.Typed.At $block)}}<form method="post" action="/account/credits/keys/{{.ID}}/reach" class="priced">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <label for="limit-{{.ID}}">Most credits for one request<span class="sr"> of {{.Name}}</span></label>
+        <div class="amountrow"><input id="limit-{{.ID}}" name="maxPrice" inputmode="decimal" autocomplete="off" value="{{if $typed}}{{$.Typed.Text}}{{else}}{{.Limit}}{{end}}" aria-describedby="about-{{$block}}"{{if $typed}} aria-invalid="true"{{end}}>
+          <span>credits</span></div>
+        <p id="about-{{$block}}">Empty: the suggested price of each model, unless the program itself allows more. With a number here, no program can go above it. 0: only devices that cost nothing. The number counts for every model and every size.{{with $.Example}} At the suggested prices {{.Model}} costs {{.Price.S}} small, {{.Price.M}} medium and {{.Price.L}} large.{{end}}</p>
+        <input type="hidden" name="cheapest" value="0">
+        <label class="switch"><span class="t">Cheapest device first</span><span class="h">Off: fast devices count too. A program stays with a device it already trusts.</span>
+          <input type="checkbox" name="cheapest" value="1" {{if $typed}}{{if $.Typed.Cheapest}}checked{{end}}{{else if .Cheapest}}checked{{end}}><span class="knob" aria-hidden="true"></span></label>
+        <button type="submit" class="ghost">Save<span class="sr"> what {{.Name}} may spend</span></button>
+      </form>{{end}}
     </li>{{end}}
   </ul>{{else}}<p class="muted">No keys yet. <a href="/account#new-key">Create one</a>.</p>{{end}}
 </section>
 
 <section class="card" aria-labelledby="prices-h">
-  <h2 id="prices-h">Prices</h2>
+  <h2 id="prices-h">Suggested prices</h2>
   {{if .HavePrices}}
-  <p class="muted">Credits per request, by size of the request: small (up to 64 KiB of request data), medium (up to 1 MiB), large (more than that). Price list {{.PriceVersion}}.</p>
+  <p class="muted">Credits per request, by size of the request: small (up to 64 KB of request data), medium (up to 1 MB), large (more than that). Price list {{.PriceVersion}}.</p>
+  <p class="muted">The owner of a device may ask more or less. A key pays at most these prices, unless you set a limit for it or its program allows more.</p>
   <div class="tablewrap"><table class="credits-table">
-    <thead><tr><th>Model</th><th class="num">Small</th><th class="num">Medium</th><th class="num">Large</th></tr></thead>
-    <tbody>{{range .Prices}}<tr><td>{{.Model}}</td><td class="num">{{.S}}</td><td class="num">{{.M}}</td><td class="num">{{.L}}</td></tr>{{end}}</tbody>
+    <thead><tr><th>Model</th><th class="num">Small</th><th class="num">Medium</th><th class="num">Large</th><th>On offer now</th></tr></thead>
+    <tbody>{{range .Prices}}<tr><td>{{.Model}}</td><td class="num">{{.Price.S}}</td><td class="num">{{.Price.M}}</td><td class="num">{{.Price.L}}</td><td>{{.Offer}}</td></tr>{{end}}</tbody>
   </table></div>
+  <p class="muted small">This counts your own shared devices too.</p>
   {{else}}<p class="muted">No prices yet.</p>{{end}}
 </section>
 

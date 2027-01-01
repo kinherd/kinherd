@@ -440,15 +440,22 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 	rc := http.NewResponseController(w)
 	until := time.Now().Add(time.Duration(prov.TimeoutSec+10) * time.Second)
 	_ = rc.SetWriteDeadline(until) // the listener's writeSec must not cut an answer the provider has time for
-	// What a stream without usage counts against the token limits, also when it ends midway.
+	// What a stream counts against the token limits, once, also when it ends midway: the provider's last report (some send
+	// the total so far with every chunk), else the hub's estimate.
+	var reported *protocol.Usage
 	var est *chatEstimate
 	if wantStream {
 		est = newChatEstimate(o, s.cfg.OpenAI.MinChatTokens)
 	}
 	counted := false
-	countEstimate := func() {
-		if !counted {
-			counted = true
+	countStream := func() {
+		if counted {
+			return
+		}
+		counted = true
+		if reported != nil {
+			s.countProviderUsage(p, prov, reported, false)
+		} else {
 			s.countProviderUsage(p, prov, est.usage(nil), true)
 		}
 	}
@@ -456,7 +463,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 	if err != nil {
 		c := providerFault(r.Context(), ctx)
 		if wantStream && c != apierr.PeerUnavailable { // the provider had the request and may have begun
-			countEstimate()
+			countStream()
 		}
 		apierr.WriteOpenAI(w, c, "provider "+prov.Name+" unreachable")
 		return
@@ -504,7 +511,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 		return
 	}
 	if resp.StatusCode == 200 {
-		defer countEstimate()
+		defer countStream()
 	}
 	w.WriteHeader(resp.StatusCode)
 	br := bufio.NewReaderSize(resp.Body, 64<<10)
@@ -527,7 +534,9 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 					Usage   *providerUsage    `json:"usage"`
 				}
 				if json.Unmarshal(bytes.TrimSpace(data), &ev) == nil && ev.Usage != nil {
-					counted = s.countProviderUsage(p, prov, ev.Usage.usage(), false) || counted
+					if u := ev.Usage.usage(); saysTokens(u) {
+						reported = u
+					}
 					if !so.IncludeUsage && len(ev.Choices) == 0 {
 						keep, skip = false, true
 					}
@@ -536,11 +545,11 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 				keep, skip = false, false
 			}
 			if keep {
-				if isData && !counted {
+				if isData && reported == nil {
 					est.delivered(data)
 				}
 				if done && resp.StatusCode == 200 { // before the client can send its next request
-					countEstimate()
+					countStream()
 				}
 				if x.write(line) != nil {
 					ri.failed = apierr.ClientClosed.Status
@@ -605,15 +614,17 @@ func (u *providerUsage) usage() *protocol.Usage {
 }
 
 // countProviderUsage counts a provider's reported usage, or the hub's estimate of it, against the key's and team's token
-// limits (the provider's report is trusted like the owner's own node, capped by tokens.maxPerRequest). false: u is none, or 0/0.
-func (s *Server) countProviderUsage(p *auth.Principal, prov *config.Provider, u *protocol.Usage, estimated bool) bool {
-	if !u.Valid() || u.Total() == 0 {
-		return false
+// limits (the provider's report is trusted like the owner's own node, capped by tokens.maxPerRequest).
+func (s *Server) countProviderUsage(p *auth.Principal, prov *config.Provider, u *protocol.Usage, estimated bool) {
+	if !saysTokens(u) {
+		return
 	}
 	s.auth.RecordTokens(p, s.tokensToCount(p, p.Owner, u))
 	s.metrics.Tokens("provider:"+prov.Name, u, estimated)
-	return true
 }
+
+// saysTokens reports whether u is a usable report: none and 0/0 are not.
+func saysTokens(u *protocol.Usage) bool { return u.Valid() && u.Total() > 0 }
 
 func upstreamClient(p config.Provider) *http.Client {
 	return &http.Client{Transport: &http.Transport{

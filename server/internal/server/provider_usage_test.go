@@ -22,12 +22,16 @@ import (
 )
 
 // A provider's stream without a usage part counts the hub's estimate against the key's token limit: the prompt and the
-// text that was sent, also when the stream breaks off or the client leaves. A usage part replaces the estimate.
+// text that was sent, also when the stream breaks off or the client leaves. A usage part replaces the estimate; of
+// several the last one counts.
 func TestProviderStreamWithoutUsageCounts(t *testing.T) {
 	const prompt = 1000 // 4000 characters
 	text := `data: {"choices":[{"index":0,"delta":{"content":"` + strings.Repeat("x", 400) + `"}}]}` + "\n\n"
 	const usage, done = `data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3}}` + "\n\n", "data: [DONE]\n\n"
 	const zero = `"usage":{"prompt_tokens":0,"completion_tokens":0}}`
+	total := func(n int) string {
+		return strings.Replace(text, "]}\n", fmt.Sprintf(`],"usage":{"prompt_tokens":7,"completion_tokens":%d}}`, n-7)+"\n", 1)
+	}
 	text0 := strings.Replace(text, "]}\n", "],"+zero+"\n", 1)
 	for _, c := range []struct {
 		name  string
@@ -43,6 +47,9 @@ func TestProviderStreamWithoutUsageCounts(t *testing.T) {
 		{"0/0 at the end", []string{text, `data: {"choices":[],` + zero + "\n\n", done}, "close", prompt + 101},
 		{"0/0 in each chunk", []string{text0, text0, done}, "close", prompt + 201},
 		{"0/0 until the last chunk", []string{text0, usage, done}, "close", 10},
+		{"the total so far in each chunk", []string{total(10), total(20), total(30), done}, "close", 30},
+		{"the total so far, no [DONE]", []string{total(10), total(20), total(30)}, "close", 30},
+		{"the total so far, then a cut", []string{total(10), total(20)}, "cut", 20},
 		{"empty usage", []string{text, `data: {"choices":[],"usage":{}}` + "\n\n", done}, "close", prompt + 101},
 		{"cut", []string{text, text}, "cut", prompt + 201},
 		{"cut inside a line", []string{text, `data: {"choices":[{"ind`}, "cut", prompt + 101},
@@ -67,7 +74,7 @@ func TestProviderStreamWithoutUsageCounts(t *testing.T) {
 				t.Fatalf("the next request: %d %s", r.status, r.body)
 			}
 			m := string(e.do("GET", "/metrics", adminKey, nil).body)
-			if est := strings.Contains(m, `aigateway_tokens_estimated_total{node="provider:up",kind="input"}`); est != (c.want != 10) {
+			if est := strings.Contains(m, `aigateway_tokens_estimated_total{node="provider:up",kind="input"}`); est != (c.want >= prompt) {
 				t.Errorf("marked as an estimate: %v\n%s", est, m)
 			}
 		})

@@ -49,6 +49,7 @@ type env struct {
 	hubHits atomic.Int32
 	fetches map[string]*atomic.Int32
 	pending []msg
+	stop    func() // ends the bridge and waits for it
 }
 
 type opts struct {
@@ -61,6 +62,7 @@ type opts struct {
 	limits  string           // extra lines under limits:
 	hubURL  string           // instead of the fake hub's
 	health  string           // health.listen (default off)
+	drain   time.Duration    // default 2 s
 }
 
 func classifyOK(t *testing.T, want []byte) http.HandlerFunc {
@@ -194,8 +196,9 @@ health:
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { _ = b.Run(ctx, 2*time.Second); close(done) }()
-	t.Cleanup(func() { cancel(); <-done })
+	go func() { _ = b.Run(ctx, cmp.Or(o.drain, 2*time.Second)); close(done) }()
+	e.stop = func() { cancel(); <-done }
+	t.Cleanup(e.stop)
 	select {
 	case <-b.Ready:
 	case <-time.After(10 * time.Second):

@@ -57,11 +57,15 @@ const today: [string, string, string][] = [
 
 const chat = `from openai import OpenAI
 
-hub = OpenAI(base_url="http://<your-hub>:8080/openai/v1", api_key="sk-aigw-…")
+hub = OpenAI(
+    base_url="http://<your-hub>:8080/openai/v1",
+    api_key="sk-aigw-…",
+)
+question = "Name three uses for an old phone."
 
 answer = hub.chat.completions.create(
-    model="<a chat model on one of your devices>",
-    messages=[{"role": "user", "content": "Name three uses for an old phone."}],
+    model="<a chat model on your device>",
+    messages=[{"role": "user", "content": question}],
 )
 print(answer.choices[0].message.content)`;
 ---

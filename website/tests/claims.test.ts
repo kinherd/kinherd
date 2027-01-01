@@ -91,6 +91,13 @@ describe('facts match the code', () => {
   });
 });
 
+describe('the privacy notice', () => {
+  it('page views are not logged', () => {
+    const conf = readdirSync('ops/nginx').map((f) => readFileSync(`ops/nginx/${f}`, 'utf8')).join('\n');
+    expect([...conf.matchAll(/^\s*access_log\s+([^;]+);/gm)].map((m) => m[1])).toEqual(['off']);
+  });
+});
+
 // One line of the code (or the program's own reference) behind each row of "Everything included" on /product/.
 const proof: Record<string, [string, RegExp]> = {
   APIs: ['server/internal/server/messages.go', /\/anthropic\/v1/],

@@ -126,6 +126,8 @@ func TestToAnthropic(t *testing.T) {
 			`{"content":[{"text":"a","type":"text"}],"id":"msg_1","model":"m","role":"assistant","stop_reason":"stop_sequence","stop_sequence":"END","type":"message","usage":{"input_tokens":3,"output_tokens":2}}`},
 		{"tool", `{"choices":[{"message":{"content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"f","arguments":"{\"q\": 1}"}},{"type":"function","function":{"name":"g","arguments":"not json"}}]},"finish_reason":"tool_calls"}]}`,
 			`{"content":[{"id":"call_1","input":{"q":1},"name":"f","type":"tool_use"},{"id":"toolu_1_1","input":{"raw":"not json"},"name":"g","type":"tool_use"}],"id":"msg_1","model":"m","role":"assistant","stop_reason":"tool_use","stop_sequence":null,"type":"message","usage":{"input_tokens":3,"output_tokens":2}}`},
+		{"tool without finish_reason", `{"choices":[{"message":{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"}}]}}]}`,
+			`{"content":[{"id":"call_1","input":{},"name":"f","type":"tool_use"}],"id":"msg_1","model":"m","role":"assistant","stop_reason":"tool_use","stop_sequence":null,"type":"message","usage":{"input_tokens":3,"output_tokens":2}}`},
 		{"no choices", `{"choices":[]}`,
 			`{"content":[],"id":"msg_1","model":"m","role":"assistant","stop_reason":"end_turn","stop_sequence":null,"type":"message","usage":{"input_tokens":3,"output_tokens":2}}`},
 	}
@@ -243,6 +245,19 @@ func TestAnthropicStreamToolUse(t *testing.T) {
 	}
 	if e[12].data["delta"].(map[string]any)["stop_reason"] != "tool_use" {
 		t.Fatalf("stop %v", e[12].data)
+	}
+}
+
+// Tool calls mean tool_use, also when the node names no finish_reason or "stop".
+func TestAnthropicStreamToolUseWithoutFinish(t *testing.T) {
+	for _, finish := range []string{"", "stop"} {
+		emit, evs := collect(t)
+		s := NewAnthropicStream("msg_1", "m", 1, emit)
+		_ = s.Chunk(chunkJSON(`{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"f","arguments":"{}"}}]}`, finish))
+		_ = s.End(Usage{1, 5})
+		if e := *evs; e[len(e)-2].data["delta"].(map[string]any)["stop_reason"] != "tool_use" {
+			t.Errorf("finish_reason %q: %v", finish, e[len(e)-2].data)
+		}
 	}
 }
 

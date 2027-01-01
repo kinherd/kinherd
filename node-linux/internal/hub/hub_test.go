@@ -28,6 +28,8 @@ type fakeBackend struct {
 	frames   []string
 	welcomes []Welcome
 	block    chan struct{}
+	due      func() []BenchResult // instead of none when nobody asked
+	unsent   []BenchResult
 }
 
 func (b *fakeBackend) Models() []Model {
@@ -52,12 +54,16 @@ func (b *fakeBackend) Run(ctx context.Context, model, ct string, body []byte) (i
 }
 func (b *fakeBackend) DueBenchmarks(onDemand bool) []BenchResult {
 	if !onDemand {
+		if b.due != nil {
+			return b.due()
+		}
 		return nil
 	}
 	p := 1.5
 	be := "xnnpack-cpu"
 	return []BenchResult{{Model: "m1", Version: "1", Backend: &be, Status: "works", P50MS: &p, P95MS: &p, Samples: 5}}
 }
+func (b *fakeBackend) BenchmarksUnsent(lost []BenchResult) { b.unsent = append(b.unsent, lost...) }
 func (b *fakeBackend) Welcomed(w Welcome) {
 	b.mu.Lock()
 	b.welcomes = append(b.welcomes, w)
@@ -420,5 +426,27 @@ func TestLinkOnJob(t *testing.T) {
 	}
 	if s := l.Status(); s.Served != 1 || s.Failed != 1 || calls.Load() != 2 {
 		t.Fatalf("served %d failed %d, OnJob calls %d", s.Served, s.Failed, calls.Load())
+	}
+}
+
+// Benchmark results that the link could not send go back to the backend.
+func TestLinkGivesUnsentBenchmarksBack(t *testing.T) {
+	h := newHub(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	be := &fakeBackend{}
+	be.due = func() []BenchResult {
+		cancel() // the link ends before the results are sent
+		return []BenchResult{{Model: "m1", Version: "1", Status: "works"}}
+	}
+	l := &Link{URL: h.url(), Token: "sk-kinherd-node", Name: "box", AppVersion: "test", Backend: be, MaxInFlight: 1}
+	done := make(chan struct{})
+	go func() { defer close(done); l.Run(ctx) }()
+	c := <-h.conns
+	readJSON(t, c) // hello
+	write(t, c, map[string]any{"type": "welcome", "hub": "test-hub", "heartbeatSec": 30, "node": "box"})
+	<-done
+	if len(be.unsent) != 1 || be.unsent[0].Model != "m1" {
+		t.Errorf("given back: %+v", be.unsent)
 	}
 }

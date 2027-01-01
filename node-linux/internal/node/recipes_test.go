@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"kinherd.dev/hub/node-linux/internal/hub"
 	"kinherd.dev/hub/node-linux/internal/pkg"
 	"kinherd.dev/hub/node-linux/internal/runtime"
@@ -631,5 +633,35 @@ func TestRecipeSkippedWithoutConsent(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(n.Paths.State, "recipes.json")); err != nil {
 		t.Error(err)
+	}
+}
+
+// The link drops while a recipe applies: the results of its benchmark reach the hub with the next welcome, once.
+func TestBenchmarkAfterTheLinkWasDown(t *testing.T) {
+	h := newLinkHub(t, false)
+	h.files = testPackage(t, "pkg-c", seedKey(200))
+	n := servingNode(t, h)
+	on := true
+	n.Settings.AutoApplyRecipes = &on
+	fakeModels(t)
+	c, load := (*websocket.Conn)(nil), loadModel
+	loadModel = func(p *pkg.Package, o runtime.LoadOptions) (*runtime.Model, error) {
+		h.set(true, nil)
+		c.CloseNow()
+		wait(t, "the lost link", func() bool { return n.link.Load().Status().State == hub.StateBackoff })
+		return load(p, o)
+	}
+	serve(t, n)
+	c = <-h.conns
+	h.send(c, recipesFrame(t, goodRecipe))
+	wait(t, "the end of the try", func() bool { return n.readRecipeState().Status == "applied" })
+	h.set(false, nil)
+	c = <-h.conns
+	bench := func(m map[string]any) bool { return m["type"] == "benchmark" }
+	if r := h.next("benchmark", bench)["results"].([]any)[0].(map[string]any); r["model"] != "pkg-c" || r["status"] != "works" {
+		t.Errorf("result %v", r)
+	}
+	if again := n.DueBenchmarks(false); len(again) != 0 {
+		t.Errorf("due again: %v", again)
 	}
 }

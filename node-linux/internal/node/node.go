@@ -64,6 +64,7 @@ type slot struct {
 	runs       int
 	sentAt     time.Time
 	sentStatus string
+	unsent     bool // the result of sentAt did not reach the hub
 }
 
 // Node is the running node.
@@ -500,7 +501,8 @@ func (s *slot) record(ms float64) {
 }
 
 // DueBenchmarks: a model with 5 runs on its backend, or a load failure; at most every 6 h per model, except right
-// after a model goes from fails to working. onDemand: every model with a run or a failure.
+// after a model goes from fails to working or when the last result was lost. onDemand: every model with a run or a
+// failure.
 func (n *Node) DueBenchmarks(onDemand bool) []hub.BenchResult {
 	n.mu.Lock()
 	slots := n.sortedSlots()
@@ -511,6 +513,7 @@ func (n *Node) DueBenchmarks(onDemand bool) []hub.BenchResult {
 		s.mu.Lock()
 		mf := s.pkg.Manifest
 		var r *hub.BenchResult
+		onDemand := onDemand || s.unsent
 		switch {
 		case s.state == "error":
 			if onDemand || s.sentAt.IsZero() || now.Sub(s.sentAt) > 6*time.Hour || s.sentStatus != "fails" {
@@ -529,12 +532,25 @@ func (n *Node) DueBenchmarks(onDemand bool) []hub.BenchResult {
 			}
 		}
 		if r != nil {
-			s.sentAt, s.sentStatus = now, r.Status
+			s.sentAt, s.sentStatus, s.unsent = now, r.Status, false
 			out = append(out, *r)
 		}
 		s.mu.Unlock()
 	}
 	return out
+}
+
+// BenchmarksUnsent makes results due again that were lost with the link.
+func (n *Node) BenchmarksUnsent(lost []hub.BenchResult) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, r := range lost {
+		if s := n.slots[r.Model]; s != nil {
+			s.mu.Lock()
+			s.unsent = true
+			s.mu.Unlock()
+		}
+	}
 }
 
 // Welcomed records the hub's name for this node.

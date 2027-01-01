@@ -396,7 +396,7 @@ func (n *Node) applyPendingRecipe() {
 	}
 	n.Log.Info("recipe done", "id", r.ID, "version", r.Version, "status", status, "notes", notes)
 	if due := n.DueBenchmarks(false); len(due) > 0 {
-		send(hub.Benchmark{Type: hub.TypeBenchmark, Results: due})
+		n.sendBenchmarks(due)
 	}
 	send(hub.RecipeStatus{Type: hub.TypeRecipeSt, Recipe: r.ID, Version: r.Version, Status: status, Notes: trunc(notes, 1900)})
 	st = recipeState{ID: r.ID, Version: r.Version, Status: status, Notes: notes, At: time.Now(), Models: tweaks, SignedBy: kid}
@@ -417,6 +417,16 @@ func (n *Node) applyPendingRecipe() {
 	n.recipeMsg = msg
 	n.mu.Unlock()
 	n.nudge() // new models
+}
+
+// sendBenchmarks sends due over the link that is up now; without one it is due again, and goes out with a next welcome.
+func (n *Node) sendBenchmarks(due []hub.BenchResult) {
+	n.mu.Lock()
+	send := n.recipeSend
+	n.mu.Unlock()
+	if send == nil || send(hub.Benchmark{Type: hub.TypeBenchmark, Results: due}) != nil {
+		n.BenchmarksUnsent(due)
+	}
 }
 
 // apply installs the recipe's packages, loads them with its tweaks, applies node.config and runs the verify

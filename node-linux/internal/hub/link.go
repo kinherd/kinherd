@@ -33,6 +33,8 @@ type Backend interface {
 	Run(ctx context.Context, model, contentType string, body []byte) (status int, answer json.RawMessage, retryAfter int)
 	// DueBenchmarks are the results to send now (onDemand: the hub asked).
 	DueBenchmarks(onDemand bool) []BenchResult
+	// BenchmarksUnsent gives results back that could not be sent: they are due again.
+	BenchmarksUnsent([]BenchResult)
 	// Welcomed is called with each welcome; Frame with hub frames the link does not handle itself (recipes,
 	// approval), together with a send function for answers.
 	Welcomed(w Welcome)
@@ -539,8 +541,8 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 	cctx, ccancel := context.WithCancel(ctx)
 	defer ccancel()
 	sendBench := func(onDemand bool) {
-		if due := l.Backend.DueBenchmarks(onDemand); len(due) > 0 {
-			_ = send(Benchmark{Type: TypeBenchmark, Results: due})
+		if due := l.Backend.DueBenchmarks(onDemand); len(due) > 0 && send(Benchmark{Type: TypeBenchmark, Results: due}) != nil {
+			l.Backend.BenchmarksUnsent(due)
 		}
 	}
 	sendBench(false)

@@ -36,7 +36,7 @@ import (
 //	*      /v1/admin/accounts[/policy|/invites[/{id}]|/{id}[/limits|/disable|/enable|/export|/enrolment]] (account_admin.go)
 //	POST   /v1/admin/import               an aigw-export-v1 file → 201 the new account, its re-issued keys, an enrolment code (export.go)
 //	GET    /v1/admin/probes               stored device probes' metadata (probes.go, routed by the dispatcher)
-//	*      /v1/admin/owners/{id}/teams[/{team}[/keys/{key}]], …/budget, …/alerts, /v1/admin/keys/{id}/limits (budget.go)
+//	*      /v1/admin/owners/{id}/teams[/{team}[/keys/{key}]], …/budget, …/alerts, /v1/admin/keys/{id}/limits (limits.go)
 func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/admin"), "/")
 	switch {
@@ -62,7 +62,7 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 		s.adminAccounts(w, r, path)
 	case path == "/import": // export.go
 		s.adminImport(w, r)
-	case budgetPath(path): // budget.go: teams, key limits, spend report, alerts
+	case budgetPath(path): // limits.go: teams, key limits, spend report, alerts
 		s.adminBudget(w, r, path)
 	case path == "/keys":
 		switch r.Method {

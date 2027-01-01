@@ -150,21 +150,28 @@ func (a *Authenticator) teamHeadroomLocked(p *Principal, now time.Time) int {
 	return max(p.Team.RatePerMin-len(q)-a.outstandingLocked(b, now), 0)
 }
 
-func (a *Authenticator) teamReserveLocked(p *Principal, jti string, al *allowance) {
-	if p.Team == nil || p.Team.RatePerMin <= 0 {
-		return
+// sharedReserveLocked holds a ticket's allowance against the limits p shares with other keys: its team's rate limit
+// and its account's limits.
+func (a *Authenticator) sharedReserveLocked(p *Principal, jti string, al *allowance) {
+	hold := func(b string) {
+		if a.outstanding[b] == nil {
+			a.outstanding[b] = map[string]*allowance{}
+		}
+		a.outstanding[b][jti] = al
 	}
-	b := teamBucket(p.Team.ID)
-	if a.outstanding[b] == nil {
-		a.outstanding[b] = map[string]*allowance{}
+	if p.Team != nil && p.Team.RatePerMin > 0 {
+		hold(teamBucket(p.Team.ID))
 	}
-	a.outstanding[b][jti] = al
+	if p.AccountRatePerMin > 0 || p.AccountDailyQuota > 0 {
+		hold(p.accountBucket())
+	}
 }
 
-func (a *Authenticator) teamReleaseLocked(p *Principal, jti string) {
+func (a *Authenticator) sharedReleaseLocked(p *Principal, jti string) {
 	if p.Team != nil {
 		delete(a.outstanding[teamBucket(p.Team.ID)], jti)
 	}
+	delete(a.outstanding[p.accountBucket()], jti)
 }
 
 // RecordTokens counts n tokens a node reported for one of p's requests against p's and its team's token limits.

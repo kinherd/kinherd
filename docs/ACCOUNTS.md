@@ -130,7 +130,8 @@ an account's devices.
 ## Limits
 
 An account's `ratePerMin` and `dailyQuota` cap **all of its client keys together** (and each key on its own), so
-revoking a key and creating another does not reset them; `maxKeys` and `maxNodes` cap active keys and devices
+revoking a key and creating another does not reset them. Uses through direct tickets ([DIRECT.md](DIRECT.md)) count
+too: the uses a ticket still holds are taken off what the account's other keys may do. `maxKeys` and `maxNodes` cap active keys and devices
 (approved device requests not yet redeemed count too, and redemption checks again). Two more caps, off (0) by
 default: `monthlyBytes`, the request and response bytes the hub relays for the account in a UTC month (429
 `quota_exceeded`), and `maxInFlight`, its requests running at once (429 `busy`). Both emit `quota.reached`; details

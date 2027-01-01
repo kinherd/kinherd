@@ -14,7 +14,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** The "Local ✓ / Via cloud" indicator on results: IPC, direct and relayed answers (docs/SERVER.md). */
+/** The "Local ✓ / Not on your network" indicator on results: IPC, direct and relayed answers (docs/SERVER.md). */
 public class PathIndicatorTest {
     static final String RUN = "{\"model\":{\"id\":\"clip\",\"version\":\"1\"},\"output\":{\"embedding\":[0.6,0.8]},\"servedBy\":\"tv\"";
 

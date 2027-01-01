@@ -92,7 +92,7 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
 
     @Override public void reload() throws Exception {
         GatewayCore old = CoreHolder.current();
-        CoreHolder.reload(app);
+        if (!CoreHolder.reload(app)) throw new IOException("serving is turned off");
         CoreHolder.awaitReplaced(old, RELOAD_WAIT_MS);
     }
 

@@ -129,6 +129,14 @@ public class RecipeRetryTest {
         assertEquals(2, env.installs());
     }
 
+    @Test public void servingTurnedOffDuringTheReloadIsTriedAgain() throws Exception {
+        env.reloadError = new IOException("serving is turned off");
+        assertEquals(1, pushAfter(0));
+        env.reloadError = null;
+        assertEquals(2, pushAfter(1));
+        assertEquals(RecipeApplier.APPLIED, store.outcome("tv").status);
+    }
+
     @Test public void aTappedDownloadGoesOnWithoutAutomaticRecipes() throws Exception {
         auto = false;
         env.installError = new IOException("connection reset");

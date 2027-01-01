@@ -37,8 +37,7 @@ final class AndroidTrust {
             if (r.text == null) return;
             CoreHolder.recipes(app).trustChanged(); // queued behind this frame on the lists thread
             GatewayCore old = CoreHolder.current();
-            CoreHolder.reload(app);
-            CoreHolder.awaitReplaced(old, RELOAD_WAIT_MS);
+            if (CoreHolder.reload(app)) CoreHolder.awaitReplaced(old, RELOAD_WAIT_MS);
         } catch (Exception e) {
             log.line("trust update not applied: " + e);
         }

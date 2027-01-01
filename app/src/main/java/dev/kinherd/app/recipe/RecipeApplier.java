@@ -59,7 +59,7 @@ public final class RecipeApplier {
         void saveTweaks(Recipe r, Recipe.ModelSpec m) throws Exception;
         /** Merges node.config; returns the keys changed (and notes ignored ones in the text it returns). */
         String mergeConfig(Recipe r) throws Exception;
-        /** Restarts the core and blocks until the new one is up. */
+        /** Restarts the core and blocks until the new one is up; an IOException when serving was turned off meanwhile. */
         void reload() throws Exception;
         Bench benchmark(String model, int warmup, int runs) throws Exception;
         /**
@@ -145,10 +145,7 @@ public final class RecipeApplier {
         for (Recipe.ModelSpec m : r.models) {
             env.progress(r, "installing " + m.id + " v" + m.version);
             try { done.add(env.install(m.id, m.version)); }
-            catch (Exception e) {
-                Outcome o = fail("package " + m.id + " v" + m.version + ": " + msg(e), done);
-                return e instanceof IOException ? new Outcome(o.status, o.notes, (IOException) e) : o;
-            }
+            catch (Exception e) { return fail("package " + m.id + " v" + m.version + ": " + msg(e), done, e); }
         }
         no = refused(r); // again: a download takes long enough for a key or the recipe to be revoked meanwhile
         if (no != null) return no;
@@ -167,7 +164,7 @@ public final class RecipeApplier {
         }
         env.progress(r, "reloading models");
         try { env.reload(); }
-        catch (Exception e) { return fail("reload: " + msg(e), done); }
+        catch (Exception e) { return fail("reload: " + msg(e), done, e); }
         if (r.benchmarkModel == null) return new Outcome(APPLIED, String.join("; ", done) + (done.isEmpty() ? "" : "; ") + "no benchmark in recipe");
         String blocked = env.benchmarkBlocked();
         if (blocked != null) {
@@ -220,6 +217,11 @@ public final class RecipeApplier {
 
     private static Outcome fail(String why, List<String> done) {
         return new Outcome(FAILED, why + (done.isEmpty() ? "" : " (done before: " + String.join("; ", done) + ")"));
+    }
+
+    private static Outcome fail(String why, List<String> done, Exception e) {
+        Outcome o = fail(why, done);
+        return e instanceof IOException ? new Outcome(o.status, o.notes, (IOException) e) : o;
     }
 
     private static String msg(Exception e) { return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(); }

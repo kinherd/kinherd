@@ -36,6 +36,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.net.Inet4Address;
 import java.security.KeyStore;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -64,20 +65,24 @@ public class GatewayService extends Service {
     static volatile String status = "stopped", address;
     /** Whether an instance is alive (between onCreate and onDestroy). */
     static volatile boolean running;
+    private static volatile GatewayService instance;
 
-    /**
-     * Stops and starts the service so it picks up a new core (new gateway.conf, packages or tweaks): its
-     * {@code onDestroy} releases the old core and the new instance's {@code onCreate} acquires a fresh one.
-     */
-    static void restart(Context ctx) {
-        Context app = ctx.getApplicationContext();
-        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
-            Intent svc = new Intent(app, GatewayService.class);
-            app.stopService(svc);
-            app.startForegroundService(svc);
-        });
+    /** The running service takes a new core (new gateway.conf, packages or tweaks) and stays up; false when none runs. */
+    static boolean reload() {
+        GatewayService s = instance;
+        if (s == null) return false;
+        try { s.starts.execute(s::replaceCore); return true; } catch (RejectedExecutionException e) { return false; } // being destroyed
     }
 
+    private void replaceCore() {
+        if (destroyed || !GatewayPrefs.enabled(this)) return; // paused meanwhile: onDestroy is on its way
+        letGo("reloading");
+        CoreHolder.swapStale(this);
+        init();
+    }
+
+    /** Waits for a core and wires it, or replaces it: one after the other. */
+    private final ExecutorService starts = Executors.newSingleThreadExecutor(r -> new Thread(r, "gateway-wait"));
     private volatile GatewayCore core;
 
     private GatewayLog log;
@@ -96,7 +101,7 @@ public class GatewayService extends Service {
     private String boundIp;
     private GatewayNsd nsd;
     private volatile boolean destroyed;
-    private final NetworkChoice nets = new NetworkChoice();
+    private NetworkChoice nets = new NetworkChoice();
     /** Notification refresh for the job counts; status changes post at once through {@link #set}. */
     private static final long NOTE_REFRESH_S = 60;
     private final ScheduledExecutorService notes = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -110,6 +115,7 @@ public class GatewayService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         running = true;
+        instance = this;
         log = CoreHolder.log(this);
         GatewayNotification.ensureChannel(this);
         startForeground(GatewayNotification.ID, GatewayNotification.build(this, null), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
@@ -119,7 +125,7 @@ public class GatewayService extends Service {
         pf.addAction(Intent.ACTION_POWER_DISCONNECTED);
         registerReceiver(power, pf);
         CoreHolder.acquire(this);
-        new Thread(this::init, "gateway-wait").start();
+        starts.execute(this::init);
         new Thread(() -> NodePairing.provisionHeadless(this), "provisioning").start(); // headless: pairing-request.json
         GatewayActions.reofferPublisherKeys(this); // publisher keys offered at pairing that nobody answered yet
         Context app = getApplicationContext();
@@ -136,6 +142,7 @@ public class GatewayService extends Service {
         }
         if (c == null) {
             if (!destroyed) set("error: " + (CoreHolder.error() == null ? "gateway did not start" : CoreHolder.error()));
+            updateWakeLock(); // a reload: the core that asked for it may be gone
             return;
         }
         synchronized (this) {
@@ -155,13 +162,12 @@ public class GatewayService extends Service {
         } else {
             set("waiting for Wi-Fi or Ethernet…");
         }
-        cb = new ConnectivityManager.NetworkCallback() {
+        ConnectivityManager.NetworkCallback lan = new ConnectivityManager.NetworkCallback() {
             @Override public void onCapabilitiesChanged(Network n, NetworkCapabilities nc) {
                 NetworkChoice.Transport t = nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ? NetworkChoice.Transport.ETHERNET
                         : nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
                         ? NetworkChoice.Transport.WIFI : null;
-                synchronized (GatewayService.this) { nets.transport(n, t); }
-                rebind();
+                synchronized (GatewayService.this) { if (core != c) return; nets.transport(n, t); rebind(); }
             }
             @Override public void onLinkPropertiesChanged(Network n, LinkProperties lp) {
                 String ip = null;
@@ -170,17 +176,19 @@ public class GatewayService extends Service {
                     if (la.getAddress() instanceof Inet4Address) { ip = la.getAddress().getHostAddress(); prefix = la.getPrefixLength(); }
                 final String fip = ip;
                 final int fprefix = prefix;
-                synchronized (GatewayService.this) { nets.address(n, fip, fprefix); }
-                rebind();
+                synchronized (GatewayService.this) { if (core != c) return; nets.address(n, fip, fprefix); rebind(); }
             }
             @Override public void onLost(Network n) {
-                synchronized (GatewayService.this) { nets.lost(n); }
-                rebind();
+                synchronized (GatewayService.this) { if (core != c) return; nets.lost(n); rebind(); }
             }
         };
         // Wi-Fi OR Ethernet (transports in a request are alternatives); mobile data never matches.
-        cm.registerNetworkCallback(new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET).build(), cb);
+        synchronized (this) {
+            if (destroyed) return;
+            cb = lan;
+            cm.registerNetworkCallback(new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET).build(), cb);
+        }
         updateWakeLock();
     }
 
@@ -214,12 +222,12 @@ public class GatewayService extends Service {
         c.hubLink.network(active);
         hubNet = new ConnectivityManager.NetworkCallback() {
             @Override public void onAvailable(Network n) {
-                synchronized (GatewayService.this) { if (destroyed) return; defaultNet = n; }
+                synchronized (GatewayService.this) { if (core != c) return; defaultNet = n; }
                 c.hubLink.network(n);
             }
             @Override public void onLost(Network n) {
                 synchronized (GatewayService.this) {
-                    if (destroyed || !n.equals(defaultNet)) return;
+                    if (core != c || !n.equals(defaultNet)) return;
                     defaultNet = null;
                 }
                 c.hubLink.network(null);
@@ -234,12 +242,12 @@ public class GatewayService extends Service {
                 // thread; under the lock, so a bind in progress finishes first and the rebind is then a no-op)
                 new Thread(() -> {
                     saveHubNodeName(st.nodeName);
-                    synchronized (GatewayService.this) { if (!destroyed && directServer != null) rebindDirect(c); }
+                    synchronized (GatewayService.this) { if (core == c && directServer != null) rebindDirect(c); }
                 }, "direct-cn").start();
             }
             String h = st.headline();
             synchronized (GatewayService.this) {
-                if (destroyed || h.equals(linkHeadline)) return;
+                if (core != c || h.equals(linkHeadline)) return;
                 linkHeadline = h;
             }
             set("model node · hub " + h + (address == null ? "" : " · serving " + address));
@@ -302,7 +310,7 @@ public class GatewayService extends Service {
     private int bindFailures;
 
     private synchronized void rebindDirect(GatewayCore c) {
-        if (c.direct == null || destroyed) return;
+        if (c.direct == null || core != c || destroyed) return;
         String ip = nets.best();
         int prefix = nets.bestPrefix();
         if (ip == null) {
@@ -449,26 +457,45 @@ public class GatewayService extends Service {
         }
     }
 
+    /** Undoes {@link #init}: no callback, listener, advertisement or hub link of this core is left. */
+    private void letGo(String why) {
+        GatewayCore c;
+        ConnectivityManager.NetworkCallback lan, all;
+        ProtectionMonitor pmon;
+        synchronized (this) {
+            c = core;
+            lan = cb; cb = null;
+            all = hubNet; hubNet = null;
+            pmon = protections; protections = null;
+        }
+        if (lan != null) try { cm.unregisterNetworkCallback(lan); } catch (Exception ignored) {}
+        if (all != null) try { cm.unregisterNetworkCallback(all); } catch (Exception ignored) {}
+        if (c != null && c.hubLink != null) { c.hubLink.setListener(null); c.hubLink.stop(); }
+        if (pmon != null) { ProtectionGate.NODE.setListener(null); pmon.stop(); }
+        synchronized (this) {
+            unbind(why);
+            unbindDirect(why, false);
+            if (nsd != null) nsd.stopDiscovery();
+            nsd = null;
+            core = null;
+            linkHeadline = null;
+            defaultNet = null;
+            nets = new NetworkChoice();
+        }
+    }
+
     /** Sticky: Android restarts the service (with a null intent) if it kills it for memory. */
     @Override public int onStartCommand(Intent i, int f, int id) { return START_STICKY; }
 
     @Override public void onDestroy() {
         synchronized (this) { destroyed = true; }
+        instance = null;
         notes.shutdownNow();
+        starts.shutdownNow();
         try { unregisterReceiver(power); } catch (Exception ignored) {}
-        if (cm != null && cb != null) try { cm.unregisterNetworkCallback(cb); } catch (Exception ignored) {}
-        if (cm != null && hubNet != null) try { cm.unregisterNetworkCallback(hubNet); } catch (Exception ignored) {}
-        GatewayCore hc = core;
-        if (hc != null && hc.hubLink != null) { hc.hubLink.setListener(null); hc.hubLink.stop(); }
-        ProtectionGate.NODE.setListener(null);
-        ProtectionMonitor pmon;
-        synchronized (this) { pmon = protections; protections = null; }
-        if (pmon != null) pmon.stop();
-        unbind("service stopped");
-        unbindDirect("service stopped");
-        synchronized (this) { if (nsd != null) nsd.stopDiscovery(); }
-        core = null;
+        letGo("service stopped");
         CoreHolder.release(); // the core keeps running while same-device apps are bound (LocalGatewayService)
+        CoreHolder.swapStale(this); // for them, when a reload came too late for this service
         if (wl != null && wl.isHeld()) wl.release();
         status = "stopped";
         running = false;

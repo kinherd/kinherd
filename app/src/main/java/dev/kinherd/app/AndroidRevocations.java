@@ -82,8 +82,8 @@ final class AndroidRevocations implements RecipeManager.RevocationHandler {
         log.line(o.log);
         try {
             CoreHolder.recipes(app).store().dropRevoked(c.revocations.list(), System.currentTimeMillis());
-            CoreHolder.reload(app); // the new core quarantines what the list names before anything loads
-            CoreHolder.awaitReplaced(c, RELOAD_WAIT_MS);
+            if (CoreHolder.reload(app)) // the new core quarantines what the list names before anything loads
+                CoreHolder.awaitReplaced(c, RELOAD_WAIT_MS);
         } catch (Exception e) {
             log.line("revocation list applied, core reload failed: " + e);
         }

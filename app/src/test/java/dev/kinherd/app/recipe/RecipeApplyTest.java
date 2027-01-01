@@ -54,7 +54,8 @@ public class RecipeApplyTest {
             catch (Exception e) { throw new RuntimeException(e); }
         }
         @Override public String mergeConfig(Recipe r) { calls.add("config " + r.config.length()); return "config memoryBudgetMB"; }
-        @Override public void reload() { calls.add("reload"); }
+        java.io.IOException reloadError;
+        @Override public void reload() throws java.io.IOException { calls.add("reload"); if (reloadError != null) throw reloadError; }
         boolean withStages;
         Runnable duringBenchmark = () -> {};
         @Override public RecipeApplier.Bench benchmark(String model, int warmup, int runs) {
@@ -275,7 +276,7 @@ public class RecipeApplyTest {
             @Override public String install(String id, String v) throws Exception { return env.install(id, v); }
             @Override public void saveTweaks(Recipe r, Recipe.ModelSpec s) { env.saveTweaks(r, s); }
             @Override public String mergeConfig(Recipe r) { return env.mergeConfig(r); }
-            @Override public void reload() { env.reload(); }
+            @Override public void reload() throws java.io.IOException { env.reload(); }
             @Override public RecipeApplier.Bench benchmark(String model, int w, int n) { return env.benchmark(model, w, n); }
             @Override public void send(String frame) { outbound.add(frame); }
             @Override public void progress(Recipe r, String s) {}

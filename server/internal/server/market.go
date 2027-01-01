@@ -612,6 +612,26 @@ func (s *Server) publicMarket() any {
 	return map[string]any{"models": s.marketRows(), "feePercent": float64(s.feeBps()) / 100, "currency": "credits"}
 }
 
+// forSale keeps the listings that another account can buy from in credits mode, each with what it asks for a small request:
+// the table has a price for the model, the device has a sealing key, and its owner may earn that much there today.
+func (s *Server) forSale(ls []store.Listing, snap map[string]nodes.Info) []store.Listing {
+	now := time.Now()
+	table, _ := s.priceTable(now)
+	var os []offer
+	for i, l := range ls {
+		if _, priced := table.Price(l.Model, credits.SizeS); priced && s.nodes.JobKey(l.Node) != nil {
+			os = append(os, offer{listing: &ls[i], seller: l.Owner, keyID: snap[l.Node].KeyID, prices: s.pricesOf(table, l)})
+		}
+	}
+	var out []store.Listing
+	for _, o := range s.mayEarn(0, os, now) { // 0: nobody in particular, who has bought nothing today
+		l := *o.listing
+		l.Price = o.prices[credits.SizeS]
+		out = append(out, l)
+	}
+	return out
+}
+
 // marketRows are the models other accounts' devices serve on the market now, by name.
 func (s *Server) marketRows() []marketRow {
 	ls, _ := s.st.MarketListings()
@@ -627,20 +647,13 @@ func (s *Server) marketRows() []marketRow {
 	for _, n := range s.nodes.Snapshot() {
 		snap[n.Name] = n
 	}
-	credited, table := s.creditsMode(), credits.PriceTable{}
-	if credited {
-		table, _ = s.priceTable(time.Now())
+	if s.creditsMode() {
+		ls = s.forSale(ls, snap)
 	}
 	for _, l := range ls {
 		n, ok := snap[l.Node]
 		if !ok || !n.Online || n.Pending || n.Protections == nil || !n.Protections.Serving || s.ownerOfKey(n.KeyID) != l.Owner {
 			continue
-		}
-		if credited {
-			if _, ok := table.Price(l.Model, credits.SizeS); !ok { // a model without a table price is not offered
-				continue
-			}
-			l.Price = s.pricesOf(table, l)[credits.SizeS]
 		}
 		var mo *protocol.Model
 		for i := range n.Models {

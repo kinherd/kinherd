@@ -103,7 +103,7 @@
     <thead><tr><th>Model</th><th class="num">Small</th><th class="num">Medium</th><th class="num">Large</th><th>On offer now</th></tr></thead>
     <tbody>{{range .Prices}}<tr><td>{{.Model}}</td><td class="num">{{.Price.S}}</td><td class="num">{{.Price.M}}</td><td class="num">{{.Price.L}}</td><td>{{.Offer}}</td></tr>{{end}}</tbody>
   </table></div>
-  <p class="muted small">This counts your own shared devices too.</p>
+  <p class="muted small">This counts your own shared devices too. A device can still be busy, or have reached its limit for today.</p>
   {{else}}<p class="muted">No prices yet.</p>{{end}}
 </section>
 

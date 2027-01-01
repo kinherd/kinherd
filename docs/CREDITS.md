@@ -108,7 +108,8 @@ above, 12 for `clip-vit-b16` means 12, 48 and 100.
 - `GET /v1/listings` says what the table suggests: `suggestion.price`, the bounds as `platformMin` and `platformMax`, and
   an empty `latencySource`, because nothing was measured for it. `GET /v1/credits` and the admin routes show the
   table: suggested prices, not what one device asks. `GET /public/v1/market` has the lowest, middle and highest price
-  owners ask now for a small request, per model and without names.
+  owners ask now for a small request, per model and without names. Like "On offer now" on the account page it
+  leaves out a device that is frozen or has no sealing key, and one whose owner may not earn that much today.
 
 The price is for one request, however long a chat answer gets: nodes report tokens and nothing signs them. A device
 that asks more for a small request than one buyer may pay its owner per day (`market.pairSharePercent` of

@@ -487,6 +487,51 @@ func TestAccountKeyLimit(t *testing.T) {
 	}
 }
 
+// "On offer now" and the public market leave out a device that no buyer can get: one that asks more than its owner
+// may earn, a frozen one, and one without a sealing key.
+func TestAccountOnOfferIsForSale(t *testing.T) {
+	p := newPricePage(t, func(c *config.Config) { c.Market.MaxEarnPerDay, c.Market.PairSharePercent = 30, 50 })
+	_, bob := creditsUser(p.env, "bob")
+	p.device("bob.tv", bob, "clip-l14-336")
+	p.grant(p.owner, "1000")
+	key := p.ownerKey("alice.app", store.KindClient, p.owner)
+	check := func(what, want string, listed int) {
+		t.Helper()
+		_, page := p.b.get("/account/credits")
+		_, row, _ := strings.Cut(page, "<td>clip-l14-336</td>")
+		row, _, _ = strings.Cut(row, "</tr>")
+		if got := text(row); got != "10 40 100 "+want {
+			t.Errorf("%s: the page says %q, want %q", what, got, want)
+		}
+		var mkt struct{ Models []marketRow }
+		if r := p.do("GET", "/public/v1/market", "", nil); json.Unmarshal(r.body, &mkt) != nil || len(mkt.Models) != listed {
+			t.Errorf("%s: the market says %s", what, r.body)
+		}
+		if r := p.do("GET", "/v1/sealing/keys?model=clip-l14-336", key, nil, "X-Max-Price", "100"); strings.Contains(string(r.body), `"jobKey"`) != (listed > 0) {
+			t.Errorf("%s: the key list says %d %s", what, r.status, r.body)
+		}
+	}
+	p.list("alice.tv", "clip-l14-336", 0, store.VisibilityPrivate)
+	if _, err := p.st.DB().Exec(`UPDATE listings SET enabled=0 WHERE node='alice.tv'`); err != nil { // her own device would serve her
+		t.Fatal(err)
+	}
+	p.list("bob.tv", "clip-l14-336", 0, store.VisibilityMarket)
+	check("shared", "1 device, from 10", 1)
+	p.list("bob.tv", "clip-l14-336", 20*credits.Unit, store.VisibilityMarket)
+	check("dearer than one buyer may pay its owner in a day", "none", 0)
+	p.list("bob.tv", "clip-l14-336", 0, store.VisibilityMarket)
+	r := p.do("POST", "/v1/admin/credits/freezes", adminKey, []byte(fmt.Sprintf(`{"owner":%d,"node":"bob.tv","reason":"test","ref":"f1","actor":"test"}`, bob)))
+	if r.status != 200 {
+		t.Fatalf("freeze: %d %s", r.status, r.body)
+	}
+	check("frozen", "none", 0)
+	_, carol := creditsUser(p.env, "carol")
+	p.directNode("carol.old", p.ownerKey("carol.old", store.KindNode, carol), fakenode.Options{Name: "carol.old", Protections: &protocol.Protections{Serving: true},
+		Models: []protocol.Model{{ID: "clip-l14-336", Version: "1", Task: "image-embedding", Backend: "stub-cpu", State: "loaded"}}})
+	p.list("carol.old", "clip-l14-336", 0, store.VisibilityMarket)
+	check("without a sealing key", "none", 0)
+}
+
 // "On offer now" has the numbers of the public market.
 func TestAccountSuggestedPrices(t *testing.T) {
 	p := newPricePage(t, nil)
@@ -494,7 +539,7 @@ func TestAccountSuggestedPrices(t *testing.T) {
 		t.Helper()
 		_, page := p.b.get("/account/credits")
 		lacks(t, "prices", text(page), "Suggested prices Credits per request", "The owner of a device may ask more or less. A key pays at most these prices, unless you set a limit for it or its program allows more.",
-			"Large On offer now", "This counts your own shared devices too.")
+			"Large On offer now", "This counts your own shared devices too. A device can still be busy, or have reached its limit for today.")
 		_, rest, _ := strings.Cut(page, "<td>"+model+"</td>")
 		rest, _, _ = strings.Cut(rest, "</tr>")
 		return text(rest)

@@ -846,7 +846,7 @@ func TestCreditMigrationsOnOldDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := marketSchema
+	old := ownerSchema + listingSchema + marketSchema
 	for _, r := range ledgerKindRebuilds {
 		old = strings.Replace(old, r.new, r.old, 1)
 	}

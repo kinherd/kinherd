@@ -54,17 +54,6 @@ func checkAmount(a credits.Micro, signed bool) error {
 
 func dayOf(t time.Time) string { return t.UTC().Format("2006-01-02") }
 
-func ownerExists(tx *sql.Tx, owner int64) error {
-	var n int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM owners WHERE id=?`, owner).Scan(&n); err != nil {
-		return err
-	}
-	if n == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
-}
-
 // --- entries ---
 
 func insertEntry(tx *sql.Tx, e *CreditEntry, txID int64) error {

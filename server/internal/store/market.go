@@ -12,34 +12,13 @@ import (
 	"kinherd.dev/hub/server/internal/credits"
 )
 
-// The credits marketplace: owners (accounts inside the hub), listings (an owner's price for one
-// model on one of its nodes) and a double-entry, append-only ledger with holds.
+// The credits ledger: double-entry and append-only, with holds.
 //
 // Ledger accounts: one wallet per owner, the platform fee account, the holds account (credits reserved for requests
 // in flight or tickets not yet settled) and the issuance account (the source of admin grants: its balance is minus
 // everything ever granted). Every transaction's entries sum to zero; no account but issuance may go below zero, which
 // the database enforces with a CHECK constraint, so a reservation can never overdraw a wallet even under concurrency.
 const marketSchema = `
-CREATE TABLE IF NOT EXISTS owners (
-  id         INTEGER PRIMARY KEY,
-  name       TEXT NOT NULL UNIQUE,
-  created_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS listings (
-  id            INTEGER PRIMARY KEY,
-  owner_id      INTEGER NOT NULL REFERENCES owners(id),
-  node          TEXT NOT NULL,
-  model         TEXT NOT NULL,
-  price         INTEGER NOT NULL CHECK (price >= 0),
-  price_per_sec INTEGER NOT NULL DEFAULT 0 CHECK (price_per_sec >= 0),
-  enabled       INTEGER NOT NULL DEFAULT 1,
-  visibility    TEXT NOT NULL CHECK (visibility IN ('private','market')),
-  updated_at    INTEGER NOT NULL,
-  UNIQUE (node, model)
-);
-CREATE INDEX IF NOT EXISTS listings_model ON listings(model);
-
 CREATE TABLE IF NOT EXISTS ledger_accounts (
   id       INTEGER PRIMARY KEY,
   kind     TEXT NOT NULL CHECK (kind IN ('wallet','platform','holds','issuance','pending')),
@@ -100,15 +79,6 @@ CREATE INDEX IF NOT EXISTS holds_seller ON holds(seller_owner, created_at);
 CREATE INDEX IF NOT EXISTS holds_buyer ON holds(buyer_owner, created_at);
 `
 
-// HomeOwner is owner #1, the hub operator: the admin key and every key that existed before owners.
-const HomeOwner int64 = 1
-
-// Listing visibilities.
-const (
-	VisibilityPrivate = "private" // only the owner's own keys
-	VisibilityMarket  = "market"  // any owner's client keys
-)
-
 // Hold states.
 const (
 	HoldHeld     = "held"
@@ -143,169 +113,6 @@ func (s *Store) seedMarket() error {
 		}
 	}
 	return nil
-}
-
-// Owner is an account inside the hub that owns keys, nodes, listings and a wallet.
-type Owner struct {
-	ID        int64         `json:"id"`
-	Name      string        `json:"name"`
-	CreatedAt time.Time     `json:"createdAt"`
-	Balance   credits.Micro `json:"balance"`
-	Held      credits.Micro `json:"held"`
-	Keys      int           `json:"keys"`
-}
-
-// ErrOwnerExists is returned when the owner name is taken.
-var ErrOwnerExists = errors.New("an owner with this name already exists")
-
-// CreateOwner adds an owner (and its wallet).
-func (s *Store) CreateOwner(name string) (Owner, error) {
-	name = strings.TrimSpace(name)
-	if !validName(name) {
-		return Owner{}, errors.New("name: 1-64 characters from A-Z a-z 0-9 . _ -")
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return Owner{}, err
-	}
-	defer tx.Rollback() //nolint:errcheck
-	res, err := tx.Exec(`INSERT INTO owners(name,created_at) VALUES(?,?)`, name, time.Now().UnixMilli())
-	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
-			return Owner{}, ErrOwnerExists
-		}
-		return Owner{}, err
-	}
-	id, _ := res.LastInsertId()
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO ledger_accounts(kind,owner_id) VALUES('wallet',?)`, id); err != nil {
-		return Owner{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return Owner{}, err
-	}
-	return s.Owner(id)
-}
-
-const ownerSelect = `SELECT o.id, o.name, o.created_at,
-	COALESCE((SELECT balance FROM ledger_accounts a WHERE a.kind='wallet' AND a.owner_id=o.id),0),
-	COALESCE((SELECT SUM(amount-captured) FROM holds h WHERE h.buyer_owner=o.id AND h.state='held'),0),
-	(SELECT COUNT(*) FROM keys k WHERE k.owner_id=o.id AND k.revoked_at IS NULL)
-	FROM owners o`
-
-func scanOwner(row interface{ Scan(...any) error }) (Owner, error) {
-	var o Owner
-	var created, bal, held int64
-	if err := row.Scan(&o.ID, &o.Name, &created, &bal, &held, &o.Keys); err != nil {
-		return o, err
-	}
-	o.CreatedAt, o.Balance, o.Held = time.UnixMilli(created).UTC(), credits.Micro(bal), credits.Micro(held)
-	return o, nil
-}
-
-// Owner returns one owner; sql.ErrNoRows when there is none.
-func (s *Store) Owner(id int64) (Owner, error) {
-	return scanOwner(s.db.QueryRow(ownerSelect+` WHERE o.id=?`, id))
-}
-
-// Owners lists every owner by id.
-func (s *Store) Owners() ([]Owner, error) {
-	rows, err := s.db.Query(ownerSelect + ` ORDER BY o.id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Owner{}
-	for rows.Next() {
-		o, err := scanOwner(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, o)
-	}
-	return out, rows.Err()
-}
-
-// Listing is an owner's offer of one model on one of its nodes.
-type Listing struct {
-	ID         int64         `json:"id"`
-	Owner      int64         `json:"owner"`
-	Node       string        `json:"node"`
-	Model      string        `json:"model"`
-	Price      credits.Micro `json:"price"`          // per request
-	PerSecond  credits.Micro `json:"pricePerSecond"` // per second of node time, on top (0 = none)
-	Enabled    bool          `json:"enabled"`
-	Visibility string        `json:"visibility"`
-	UpdatedAt  time.Time     `json:"updatedAt"`
-}
-
-const listingCols = `id,owner_id,node,model,price,price_per_sec,enabled,visibility,updated_at`
-
-func scanListing(row interface{ Scan(...any) error }) (Listing, error) {
-	var l Listing
-	var price, per, upd int64
-	var en int
-	if err := row.Scan(&l.ID, &l.Owner, &l.Node, &l.Model, &price, &per, &en, &l.Visibility, &upd); err != nil {
-		return l, err
-	}
-	l.Price, l.PerSecond, l.Enabled, l.UpdatedAt = credits.Micro(price), credits.Micro(per), en == 1, time.UnixMilli(upd).UTC()
-	return l, nil
-}
-
-func (s *Store) listings(where string, args ...any) ([]Listing, error) {
-	rows, err := s.db.Query(`SELECT `+listingCols+` FROM listings WHERE `+where+` ORDER BY node, model`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Listing{}
-	for rows.Next() {
-		l, err := scanListing(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, l)
-	}
-	return out, rows.Err()
-}
-
-// ListingsForModel returns every listing of model id.
-func (s *Store) ListingsForModel(model string) ([]Listing, error) {
-	return s.listings(`model=?`, model)
-}
-
-// ListingsForOwner returns an owner's listings.
-func (s *Store) ListingsForOwner(owner int64) ([]Listing, error) {
-	return s.listings(`owner_id=?`, owner)
-}
-
-// AllListings returns every listing.
-func (s *Store) AllListings() ([]Listing, error) { return s.listings(`1=1`) }
-
-// MarketListings returns every enabled market listing.
-func (s *Store) MarketListings() ([]Listing, error) {
-	return s.listings(`enabled=1 AND visibility='market'`)
-}
-
-// UpsertListing creates or replaces the listing of (l.Node, l.Model), owned by l.Owner.
-func (s *Store) UpsertListing(l Listing) (Listing, error) {
-	if l.Visibility != VisibilityPrivate && l.Visibility != VisibilityMarket {
-		return l, errors.New(`visibility: "private" or "market"`)
-	}
-	if l.Price < 0 || l.PerSecond < 0 || l.Price > credits.Max || l.PerSecond > credits.Max {
-		return l, errors.New("price: 0 or more credits")
-	}
-	en := 0
-	if l.Enabled {
-		en = 1
-	}
-	_, err := s.db.Exec(`INSERT INTO listings(owner_id,node,model,price,price_per_sec,enabled,visibility,updated_at) VALUES(?,?,?,?,?,?,?,?)
-		ON CONFLICT(node,model) DO UPDATE SET owner_id=excluded.owner_id, price=excluded.price, price_per_sec=excluded.price_per_sec,
-		enabled=excluded.enabled, visibility=excluded.visibility, updated_at=excluded.updated_at`,
-		l.Owner, l.Node, l.Model, int64(l.Price), int64(l.PerSecond), en, l.Visibility, time.Now().UnixMilli())
-	if err != nil {
-		return l, err
-	}
-	return scanListing(s.db.QueryRow(`SELECT `+listingCols+` FROM listings WHERE node=? AND model=?`, l.Node, l.Model))
 }
 
 // --- ledger ---
@@ -1068,38 +875,4 @@ func (s *Store) LedgerCheck() error {
 		return fmt.Errorf("ledger: holds account %d, open holds %d", holds, open)
 	}
 	return nil
-}
-
-// Meta / SetMeta read and write a hub setting (e.g. the platform fee set at runtime).
-func (s *Store) Meta(k string) string { return s.meta(k) }
-
-// SetMeta stores a hub setting.
-func (s *Store) SetMeta(k, v string) error {
-	_, err := s.db.Exec(`INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
-	return err
-}
-
-// EnsureMeta stores v under k unless k already has a value, and returns the stored value (the first writer wins).
-func (s *Store) EnsureMeta(k, v string) (string, error) {
-	if _, err := s.db.Exec(`INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO NOTHING`, k, v); err != nil {
-		return "", err
-	}
-	var got string
-	err := s.db.QueryRow(`SELECT v FROM meta WHERE k=?`, k).Scan(&got)
-	return got, err
-}
-
-// LookupMeta reads a hub setting, telling a missing row from a read error.
-func (s *Store) LookupMeta(k string) (v string, found bool, err error) {
-	err = s.db.QueryRow(`SELECT v FROM meta WHERE k=?`, k).Scan(&v)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
-	}
-	return v, err == nil, err
-}
-
-// DeleteMeta removes a hub setting.
-func (s *Store) DeleteMeta(k string) error {
-	_, err := s.db.Exec(`DELETE FROM meta WHERE k=?`, k)
-	return err
 }

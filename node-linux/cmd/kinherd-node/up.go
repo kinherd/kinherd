@@ -104,7 +104,7 @@ func cmdUp(args []string) error {
 			fmt.Printf("backed up config.json to %s\n", backup)
 		}
 		for _, c := range added {
-			fmt.Printf("added chat model %q: %s (llama-server %s, context %d, %d slot(s), ~%d MB)\n", c.ID, c.Model, c.Binary, c.ContextSize, c.Parallel, c.MemoryMB)
+			fmt.Printf("added chat model %q: %s (llama-server %s, %d slot(s) with %d tokens of context each, ~%d MB)\n", c.ID, c.Model, c.Binary, c.Parallel, c.ContextSize/c.Parallel, c.MemoryMB)
 		}
 		if len(added) > 0 {
 			fmt.Println("edit ~/.config/aigw-node/config.json \"llm\" to change them (docs/LLM.md)")

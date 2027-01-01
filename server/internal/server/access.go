@@ -20,7 +20,7 @@ import (
 	"kinherd.dev/hub/server/internal/apierr"
 	"kinherd.dev/hub/server/internal/auth"
 	"kinherd.dev/hub/server/internal/credits"
-	"kinherd.dev/hub/server/internal/market"
+	"kinherd.dev/hub/server/internal/devclass"
 	"kinherd.dev/hub/server/internal/nodes"
 	"kinherd.dev/hub/server/internal/packages"
 	"kinherd.dev/hub/server/internal/protocol"
@@ -306,14 +306,14 @@ func (s *Server) sharesWith(buyer int64) store.Shares {
 }
 
 func orderOffers(pref string, os []offer) []offer {
-	opts := make([]market.Option, len(os))
+	opts := make([]devclass.Option, len(os))
 	byNode := map[string]offer{}
 	for i, o := range os {
-		opts[i] = market.Option{Node: o.node, Quote: o.quote, LatencyMS: o.latency, Rank: o.rank}
+		opts[i] = devclass.Option{Node: o.node, Quote: o.quote, LatencyMS: o.latency, Rank: o.rank}
 		byNode[o.node] = o
 	}
 	out := make([]offer, 0, len(os))
-	for _, x := range market.Order(pref, opts) {
+	for _, x := range devclass.Order(pref, opts) {
 		out = append(out, byNode[x.Node])
 	}
 	return out

@@ -18,6 +18,7 @@ import (
 	"kinherd.dev/hub/server/internal/auth"
 	"kinherd.dev/hub/server/internal/compute"
 	"kinherd.dev/hub/server/internal/credits"
+	"kinherd.dev/hub/server/internal/devclass"
 	"kinherd.dev/hub/server/internal/estimate"
 	"kinherd.dev/hub/server/internal/market"
 	"kinherd.dev/hub/server/internal/nodes"
@@ -350,7 +351,7 @@ func sanitizeDeviceFacts(d protocol.Device) protocol.Device {
 	out := protocol.Device{Manufacturer: trunc(strings.TrimSpace(d.Manufacturer), 64), Model: trunc(strings.TrimSpace(d.Model), 96),
 		SoC: trunc(d.SoC, 96), OS: trunc(d.OS, 96), RAMMB: max(0, min(d.RAMMB, 1<<24)), CPUs: max(0, min(d.CPUs, 8192))}
 	for _, a := range d.Accelerators {
-		if len(out.Accelerators) < 8 && market.BackendClass(a) != "" {
+		if len(out.Accelerators) < 8 && devclass.BackendClass(a) != "" {
 			out.Accelerators = append(out.Accelerators, trunc(a, 32))
 		}
 	}

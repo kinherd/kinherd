@@ -959,7 +959,7 @@ func (n *Node) llmLoading() bool {
 // summary changes when status.json is worth writing at once: the link, the policy's verdict, a model or the recipe.
 func (n *Node) summary() string {
 	ls := n.link.Load().Status()
-	s := fmt.Sprintln(ls.State, ls.URL, ls.Pending, ls.LastError, ls.Sealing, n.serving.Load(), n.stopping.Load())
+	s := fmt.Sprintln(ls.State, ls.URL, ls.Pending, ls.LastError, ls.RetryAt, ls.Sealing, n.serving.Load(), n.stopping.Load())
 	for _, l := range n.llms {
 		st := l.Status()
 		s += fmt.Sprintln(st.ID, st.State, st.PID, st.Error, st.Waiting)

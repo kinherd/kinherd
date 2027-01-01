@@ -429,6 +429,29 @@ func TestStatusFileWrites(t *testing.T) {
 	wait(t, "the job in status.json", func() bool { return read().Link.Served == 1 })
 }
 
+// Each new time to reconnect is worth a write: `status` shows it.
+func TestSummaryFollowsTheRetryTime(t *testing.T) {
+	n := testNode(t)
+	link := &hub.Link{URL: "ws://127.0.0.1:1/v1/nodes/connect", Backend: n, Log: n.Log}
+	n.link.Store(link)
+	ctx, stop := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	go func() { defer close(ended); link.Run(ctx) }()
+	defer func() { stop(); <-ended }()
+	var at time.Time
+	retry := func() string {
+		wait(t, "a retry time", func() bool {
+			st := link.Status()
+			return st.State == hub.StateBackoff && !st.RetryAt.Equal(at)
+		})
+		at = link.Status().RetryAt
+		return n.summary()
+	}
+	if first := retry(); retry() == first {
+		t.Errorf("the same summary for two retry times: %s", first)
+	}
+}
+
 // The hub hears at once that a chat model has loaded, not at the next look around.
 func TestLoadedChatModelIsToldAtOnce(t *testing.T) {
 	h := newLinkHub(t, false)

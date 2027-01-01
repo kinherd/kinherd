@@ -148,3 +148,16 @@ func TestLedgerChecksUnderLoad(t *testing.T) {
 		t.Errorf("%d of 300 checks saw damage that is not there", alarms)
 	}
 }
+
+// The checks only read: they answer while another transaction holds the write lock, so they never hold up a reservation.
+func TestLedgerChecksTakeNoWriteLock(t *testing.T) {
+	t.Parallel()
+	s := open(t)
+	defer lockWrites(t, s)()
+	if err := s.LedgerCheck(); err != nil {
+		t.Errorf("LedgerCheck: %v", err)
+	}
+	if err := s.CreditCheck(); err != nil {
+		t.Errorf("CreditCheck: %v", err)
+	}
+}

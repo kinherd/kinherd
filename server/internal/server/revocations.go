@@ -32,6 +32,9 @@ import (
 const revocationRows = 64
 
 type revocationState struct {
+	// loading is held from reading the stored lists until the one picked is in effect, so a slower load cannot put an
+	// older list back. It is taken before mu: routing never waits for the database.
+	loading   sync.Mutex
 	mu        sync.RWMutex
 	list      *revocation.List // the effective list, nil when none
 	signer    string
@@ -52,6 +55,8 @@ func (s *Server) refreshRevocations() {
 }
 
 func (s *Server) loadRevocations() {
+	s.revs.loading.Lock()
+	defer s.revs.loading.Unlock()
 	rows, err := s.st.RevocationLists(revocationRows)
 	s.revs.mu.Lock()
 	defer s.revs.mu.Unlock()

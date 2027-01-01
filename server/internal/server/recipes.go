@@ -154,7 +154,7 @@ func (s *Server) pushRecipes(n *nodes.Node) {
 	frame, _ := json.Marshal(protocol.Recipes{Type: protocol.TypeRecipes, Recipes: docs})
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
-	if err := s.nodes.Send(ctx, n.Name, frame); err != nil {
+	if err := n.Send(ctx, frame); err != nil {
 		slog.Debug("recipes push failed", "node", n.Name, "err", err)
 		return
 	}
@@ -169,7 +169,7 @@ func (s *Server) pushRecipes(n *nodes.Node) {
 func (s *Server) pushRecipesAll() int {
 	ns := s.nodes.WSNodes()
 	for _, n := range ns {
-		go s.pushRecipes(n)
+		go push(n, s.pushRecipes)
 	}
 	return len(ns)
 }

@@ -125,7 +125,7 @@ func (s *Server) pushTrust(n *nodes.Node) {
 	frame, _ := json.Marshal(protocol.Trust{Type: protocol.TypeTrust, Updates: ups})
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
-	if err := s.nodes.Send(ctx, n.Name, frame); err != nil {
+	if err := n.Send(ctx, frame); err != nil {
 		slog.Debug("trust push failed", "node", n.Name, "err", err)
 		return
 	}
@@ -135,20 +135,22 @@ func (s *Server) pushTrust(n *nodes.Node) {
 func (s *Server) pushTrustAll() int {
 	ns := s.nodes.WSNodes()
 	for _, n := range ns {
-		go func() { // the chain first, then the revocation list it verifies, then the recipes without those of a key it removed
-			s.pushTrust(n)
-			s.pushRevocations(n)
-			s.pushRecipes(n)
-		}()
+		go s.onWelcome(n)
 	}
 	return len(ns)
 }
 
-// onWelcome runs after every welcome: the trust chain first, so recipes signed by a key it adds verify.
-func (s *Server) onWelcome(n *nodes.Node) {
-	s.pushTrust(n)
-	s.pushRevocations(n) // revocations.go
-	s.pushRecipes(n)
+// onWelcome sends n every list, after each welcome and when the trust changed: the trust chain first, then the revocation list it verifies (revocations.go), then
+// the recipes, which a key it adds may have signed, without those of a key it removed.
+func (s *Server) onWelcome(n *nodes.Node) { push(n, s.pushTrust, s.pushRevocations, s.pushRecipes) }
+
+// push runs lists for n, one caller after the other (nodes.Node.PushMu).
+func push(n *nodes.Node, lists ...func(*nodes.Node)) {
+	n.PushMu.Lock()
+	defer n.PushMu.Unlock()
+	for _, f := range lists {
+		f(n)
+	}
 }
 
 // adminTrustRepair serves POST /v1/admin/trust/repair {"fromSerial": N, "resetConfiguredRecord": bool}. It only

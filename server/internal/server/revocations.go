@@ -213,7 +213,7 @@ func (s *Server) pushRevocations(n *nodes.Node) {
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
-	if err := s.nodes.Send(ctx, n.Name, s.revocationsFrame()); err != nil {
+	if err := n.Send(ctx, s.revocationsFrame()); err != nil {
 		slog.Debug("revocations push failed", "node", n.Name, "err", err)
 	}
 }
@@ -222,10 +222,7 @@ func (s *Server) pushRevocations(n *nodes.Node) {
 func (s *Server) pushRevocationsAll() int {
 	ns := s.nodes.WSNodes()
 	for _, n := range ns {
-		go func() {
-			s.pushRevocations(n)
-			s.pushRecipes(n)
-		}()
+		go push(n, s.pushRevocations, s.pushRecipes)
 	}
 	return len(ns)
 }

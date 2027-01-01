@@ -55,7 +55,7 @@ func (s *Server) approveNode(keyID int64) error {
 		ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 		_ = s.nodes.Send(ctx, n.Name, frame)
 		cancel()
-		go s.pushRecipes(n)
+		go push(n, s.pushRecipes)
 	}
 	slog.Info("node approved", "keyId", keyID)
 	s.nodePaired(keyID)

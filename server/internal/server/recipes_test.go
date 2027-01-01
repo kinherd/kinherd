@@ -536,6 +536,48 @@ func TestUnreadableRecipesAreNotAnEmptyList(t *testing.T) {
 	}
 }
 
+// A list is built only when the one before it is out, so an older list never arrives after a newer one.
+func TestListsOfANodeGoOutInTurn(t *testing.T) {
+	priv, trust := publisher(t)
+	e := newEnv(t, trust)
+	frames := make(chan protocol.Recipes, 8)
+	e.node("living-room", fakenode.Options{Device: tvDevice(), OnRecipes: func(rs protocol.Recipes) []protocol.RecipeStatus {
+		frames <- rs
+		return nil
+	}})
+	next := func(want int) {
+		t.Helper()
+		select {
+		case rs := <-frames:
+			if len(rs.Recipes) != want {
+				t.Errorf("a list of %d recipes, want %d", len(rs.Recipes), want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no recipes frame")
+		}
+	}
+	next(0) // after the welcome
+	n := e.srv.nodes.WSNodes()[0]
+	n.PushMu.Lock() // as while an earlier list is on its way
+	for _, id := range []string{"one", "two"} {
+		body := signedRecipe(t, priv, "schema: 1\nid: "+id+"\nversion: 1\ntitle: T\nmatch: {manufacturer: TCL}\nnode: {adapter: android}\n")
+		if r := e.do("POST", "/v1/admin/recipes", adminKey, body); r.status != 201 {
+			t.Fatalf("upload %s: %d %s", id, r.status, r.body)
+		}
+	}
+	e.srv.pushTrustAll()
+	e.srv.pushRevocationsAll()
+	select {
+	case rs := <-frames:
+		t.Errorf("%d recipes sent before the list ahead of them was out", len(rs.Recipes))
+	case <-time.After(200 * time.Millisecond):
+	}
+	n.PushMu.Unlock()
+	for range 4 {
+		next(2) // the newest list each time
+	}
+}
+
 func TestDashboardDevicesRecipesPackages(t *testing.T) {
 	priv, trust := publisher(t)
 	e := newEnv(t, trust)

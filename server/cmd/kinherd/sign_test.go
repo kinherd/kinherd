@@ -25,6 +25,7 @@ func TestSignChecksAsTheHubDoes(t *testing.T) {
 		{"recipe.yaml", recipeYAML + "models: [{id: m, version: 1.10}]\n", "models[0].version: write it in quotes"},
 		{"manifest.json", `{"schema":1,"id":"m","version":"1","file":"m.tflite","sha256":""}`, "sha256: 64 lowercase hex characters"},
 		{"manifest.json", manifest + `}`, "m.tflite has sha256"},
+		{"manifest.json", manifest + `,"colour":"red"}`, "colour: unknown"},
 	} {
 		f := filepath.Join(dir, c.name)
 		if err := os.WriteFile(f, []byte(c.doc), 0o644); err != nil {

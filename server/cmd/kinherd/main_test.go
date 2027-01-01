@@ -61,7 +61,9 @@ func TestKeygenSignVerifyRoundTrip(t *testing.T) {
 	_ = os.MkdirAll(pkg, 0o755)
 	_ = os.WriteFile(filepath.Join(pkg, "model.tflite"), model, 0o644)
 	mf := filepath.Join(pkg, "manifest.json")
-	_ = os.WriteFile(mf, []byte(`{"schema":1,"id":"m","version":"1","file":"model.tflite","sha256":"`+hex.EncodeToString(sum[:])+`","mean":[0.48145466]}`), 0o644)
+	_ = os.WriteFile(mf, []byte(`{"schema":1,"id":"m","version":"1","task":"image-embedding","file":"model.tflite","sha256":"`+hex.EncodeToString(sum[:])+`",
+		"runtime":"litert","accelerators":["cpu"],"memoryMB":40,"input":{"kind":"image","size":224,"preprocess":"center-crop","layout":"NHWC","dtype":"float32",
+		"mean":[0.48145466,0.4578275,0.40821073],"std":[0.26862954,0.26130258,0.27577711]},"output":{"kind":"embedding","dim":768}}`), 0o644)
 
 	if out, err := aigw(t, "sign", "-key", key, rf, mf); err != nil {
 		t.Fatalf("sign: %v %s", err, out)
@@ -71,7 +73,9 @@ func TestKeygenSignVerifyRoundTrip(t *testing.T) {
 	}
 	// -hash fills sha256, labelsSha256 and files[] from disk before signing.
 	_ = os.WriteFile(filepath.Join(pkg, "labels.txt"), []byte("cat\n"), 0o644)
-	_ = os.WriteFile(mf, []byte(`{"schema":1,"id":"m","version":"1","file":"model.tflite","sha256":"","output":{"kind":"labels","labels":"labels.txt"}}`), 0o644)
+	_ = os.WriteFile(mf, []byte(`{"schema":1,"id":"m","version":"1","task":"image-classification","file":"model.tflite","sha256":"",
+		"runtime":"litert","accelerators":["cpu"],"memoryMB":40,"input":{"kind":"image","size":224,"preprocess":"center-crop","layout":"NHWC","dtype":"uint8"},
+		"output":{"kind":"labels","labels":"labels.txt"}}`), 0o644)
 	if out, err := aigw(t, "sign", "-hash", "-key", key, mf); err != nil {
 		t.Fatalf("sign -hash: %v %s", err, out)
 	}

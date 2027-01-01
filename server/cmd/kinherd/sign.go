@@ -114,7 +114,7 @@ func sign(args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("%s: %w", f, err)
 		}
 		if filepath.Base(f) == packages.ManifestName { // as the hub at the upload
-			if _, _, err := packages.Verify(signing.NewKeyring(priv.Public().(ed25519.PublicKey)), signed); err != nil {
+			if err := packages.Check(signing.NewKeyring(priv.Public().(ed25519.PublicKey)), signed); err != nil {
 				return fmt.Errorf("%s: %w", f, err)
 			}
 			if _, _, err := checkFiles(f, signed); err != nil {

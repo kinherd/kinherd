@@ -201,33 +201,30 @@ func TestReadsPerRequest(t *testing.T) {
 	requests := []struct {
 		name   string
 		market bool
-		want   int // queries; -1: about as many as with one device
+		want   int // queries of the request
+		loops  int // and up to this many more by the event and alert loops, which answer a settlement in their own time
 		f      func()
 	}{
-		{"sealed run on the own device", true, 3, func() {
+		{"sealed run on the own device", true, 3, 0, func() {
 			r, _ := h.sealedRunTo(h.app, "stub-embed", "bob.mac", h.job, 1000, from...)
 			ok(r)
 		}},
-		{"sealed run on a priced device", true, -1, func() {
+		{"sealed run on a priced device", true, 31, 6, func() {
 			r, m := h.sealedRunTo(h.app, "stub-embed", "acc0.pc", h.first, 1000, from...)
 			if ok(r); m["charged"] != 1.0 {
 				t.Fatalf("not charged: %s", r.body)
 			}
 		}},
-		{"GET /v1/sealing/keys", true, 7, get("/v1/sealing/keys?model=stub-embed")},
-		{"GET /v1/models", true, 3, get("/v1/models")},
-		{"GET /v1/nodes", true, 2, get("/v1/nodes")},
-		{"chat, market off", false, 0, func() { ok(h.do("POST", "/openai/v1/chat/completions", h.own, chat, from...)) }},
-		{"sealed run, market off", false, 0, func() {
+		{"GET /v1/sealing/keys", true, 7, 0, get("/v1/sealing/keys?model=stub-embed")},
+		{"GET /v1/models", true, 3, 0, get("/v1/models")},
+		{"GET /v1/nodes", true, 2, 0, get("/v1/nodes")},
+		{"chat, market off", false, 0, 0, func() { ok(h.do("POST", "/openai/v1/chat/completions", h.own, chat, from...)) }},
+		{"sealed run, market off", false, 0, 0, func() {
 			r, _ := h.sealedRunTo(h.own, "stub-embed", "bob.mac", h.job, 1000, from...)
 			ok(r)
 		}},
 	}
-	type seen struct {
-		queries int
-		bytes   uint64
-	}
-	one := map[string]seen{}
+	one := map[string]uint64{} // the bytes with one device
 	check := func(what string) {
 		t.Helper()
 		for _, r := range requests {
@@ -236,17 +233,13 @@ func TestReadsPerRequest(t *testing.T) {
 			h.srv.cfg.Market.Enabled = true
 			t.Logf("%-16s %-30s %3d queries %5d KB", what, r.name, len(qs), bytes>>10)
 			if _, second := one[r.name]; !second {
-				one[r.name] = seen{len(qs), bytes}
+				one[r.name] = bytes
 			}
-			most := r.want
-			if most < 0 { // the event and alert loops answer a settlement with a few of their own
-				most = one[r.name].queries + 5
+			if len(qs) < r.want || len(qs) > r.want+r.loops {
+				t.Errorf("%s, %s: %d queries, want %d to %d:\n%s", what, r.name, len(qs), r.want, r.want+r.loops, strings.Join(qs, "\n"))
 			}
-			if len(qs) > most || r.want >= 0 && len(qs) < most {
-				t.Errorf("%s, %s: %d queries, want %d:\n%s", what, r.name, len(qs), most, strings.Join(qs, "\n"))
-			}
-			if bytes > 20*one[r.name].bytes { // an answer that lists 50 devices is longer, but nothing is copied per device
-				t.Errorf("%s, %s: %d KB, with one device %d KB", what, r.name, bytes>>10, one[r.name].bytes>>10)
+			if bytes > 20*one[r.name] { // an answer that lists 50 devices is longer, but nothing is copied per device
+				t.Errorf("%s, %s: %d KB, with one device %d KB", what, r.name, bytes>>10, one[r.name]>>10)
 			}
 			if i := slices.IndexFunc(qs, func(q string) bool { return strings.Contains(q, "holds WHERE key_id=?") }); i >= 0 {
 				t.Errorf("%s: adds up the spend of a key without a budget: %s", r.name, qs[i])

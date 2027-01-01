@@ -189,6 +189,12 @@ func (p *Pairer) PollDevice(ctx context.Context, a *DeviceAuth, polling func(int
 				interval = min(60, max(interval, ae.RetryAfter))
 				continue
 			}
+			if ae.Status >= 500 { // the hub restarts, or a proxy in front of it cannot reach it: as a network hiccup
+				if time.Now().After(deadline) {
+					return nil, ErrExpired
+				}
+				continue
+			}
 			return nil, err
 		}
 	}

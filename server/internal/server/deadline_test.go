@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"kinherd.dev/hub/server/internal/config"
+	"kinherd.dev/hub/server/internal/fakenode"
+)
+
+// slowly is a body of which half comes only after pause.
+func slowly(body []byte, pause time.Duration) io.Reader {
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = pw.Write(body[:len(body)/2])
+		time.Sleep(pause)
+		_, _ = pw.Write(body[len(body)/2:])
+		_ = pw.Close()
+	}()
+	return pr
+}
+
+// upload posts a body that arrives slowly and returns the whole answer.
+func upload(ts *httptest.Server, path, key, ct string, body []byte, pause time.Duration) (*http.Response, string, error) {
+	req, _ := http.NewRequest("POST", ts.URL+path, slowly(body, pause))
+	req.ContentLength = int64(len(body))
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", ct)
+	res, err := ts.Client().Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(res.Body)
+	return res, string(b), err
+}
+
+// The upload and the run are each in time, but together they pass the listener's writeSec.
+const slowUpload, slowRun = 2500 * time.Millisecond, 900 * time.Millisecond
+
+func slowLimits(c *config.Config) {
+	c.Timeouts.ReadSec, c.Timeouts.RequestSec, c.Timeouts.WriteSec = 6, 2, 3
+	c.Nodes.MaxInFlight = 10
+}
+
+// A slow upload does not use up the time to answer.
+func TestListenerSlowUpload(t *testing.T) {
+	e := newEnv(t, slowLimits)
+	e.node("tv", fakenode.Options{Models: append(textModel(), fakenode.DefaultModels()...), Latency: slowRun})
+	key := e.key("app", "client", nil, 0)
+	for _, h2 := range []bool{false, true} {
+		ts := e.listener(h2)
+		for _, c := range []struct {
+			path, ct string
+			body     []byte
+		}{
+			{"/v1/models/stub-embed/run", "image/jpeg", jpegBytes(t)},
+			{"/v1/models/stub-text/run", "text/plain", []byte("some text")},
+		} {
+			res, body, err := upload(ts, c.path, key, c.ct, c.body, slowUpload)
+			if err != nil || res.StatusCode != 200 || (res.ProtoMajor == 2) != h2 || !strings.Contains(body, `"servedBy":"tv"`) {
+				t.Errorf("h2 %v, %s: %v %q", h2, c.path, err, body)
+			}
+		}
+	}
+}
+
+// slowLink is the address of a link to the hub at hubURL that carries perSec bytes a second towards the node.
+func slowLink(t *testing.T, hubURL string, perSec int) string {
+	u, _ := url.Parse(hubURL)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			node, err := l.Accept()
+			if err != nil {
+				return
+			}
+			hub, err := net.Dial("tcp", u.Host)
+			if err != nil {
+				node.Close()
+				return
+			}
+			_ = hub.(*net.TCPConn).SetReadBuffer(64 << 10)
+			go func() { _, _ = io.Copy(hub, node); hub.Close() }()
+			go func() {
+				defer node.Close()
+				for buf := make([]byte, 64<<10); ; {
+					n, err := hub.Read(buf)
+					if _, werr := node.Write(buf[:n]); err != nil || werr != nil {
+						return
+					}
+					time.Sleep(time.Duration(n) * time.Second / time.Duration(perSec))
+				}
+			}()
+		}
+	}()
+	return "http://" + l.Addr().String()
+}
+
+// A message to a node that has begun is finished after the run's time is up (nodes.WriteMax). The caller waits for
+// that, longer than the listener's writeSec here, and still gets its 504.
+func TestListenerSlowNodeLink(t *testing.T) {
+	e := newEnv(t, func(c *config.Config) { c.Timeouts.RequestSec, c.Timeouts.WriteSec = 1, 2 })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_ = fakenode.Run(ctx, fakenode.Options{HubURL: slowLink(t, e.ts.URL, 4<<20), Token: e.key("tv", "node", nil, 0), Models: textModel()})
+	}()
+	waitFor(t, "the node", func() bool { return e.srv.Nodes().Has("stub-text") })
+	key := e.key("app", "client", nil, 0)
+	text := strings.Repeat("word ", 9<<20/5) // 12 MB as base64
+	for _, h2 := range []bool{false, true} {
+		ts := e.listener(h2)
+		t0 := time.Now()
+		res, answer, _, err := post(ts, "/v1/models/stub-text/run", key, text)
+		if took := time.Since(t0); err != nil || res.StatusCode != 504 || !strings.Contains(answer, `"timeout"`) || took < ts.Config.WriteTimeout {
+			t.Errorf("h2 %v, after %v: %v %q", h2, took, err, answer)
+		}
+	}
+}

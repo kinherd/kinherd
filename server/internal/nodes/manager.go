@@ -207,6 +207,10 @@ type Manager struct {
 	writeStall, writeMax time.Duration // limits of one message to a node (wsSession.write); tests shorten them
 }
 
+// WriteMax bounds one message to a node. A message that has begun is finished even when its run's time is up, so a run
+// can end this much after its context.
+const WriteMax = 2 * time.Minute
+
 // NewManager returns an empty manager.
 func NewManager(cfg Config) *Manager {
 	if cfg.MaxInFlight < 1 {
@@ -223,7 +227,7 @@ func NewManager(cfg Config) *Manager {
 	}
 	m := &Manager{cfg: cfg, now: time.Now, nodes: map[string]*Node{}, changed: make(chan struct{}), revoked: map[int64]bool{},
 		pending: map[*wsSession]int64{}, kidIdx: map[string]keyOwner{}, devIdx: map[string]keyOwner{},
-		writeStall: 30 * time.Second, writeMax: 2 * time.Minute}
+		writeStall: 30 * time.Second, writeMax: WriteMax}
 	m.SetLAN(cfg.LAN)
 	return m
 }

@@ -285,9 +285,8 @@ func (s *Server) embeddings(w http.ResponseWriter, r *http.Request, p *auth.Prin
 		total int64
 	}
 	res := make([]one, len(inputs))
-	// the listener's writeSec must not cut a batch whose runs are each inside timeouts.requestSec
 	rounds := (len(inputs) + embeddingsAtOnce - 1) / embeddingsAtOnce
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(time.Duration(rounds*s.cfg.Timeouts.RequestSec+10) * time.Second))
+	answerAfter(w, time.Duration(rounds)*s.requestTime())
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, embeddingsAtOnce)
 	var mu sync.Mutex

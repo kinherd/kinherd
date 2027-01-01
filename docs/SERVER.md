@@ -166,8 +166,8 @@ Any HTTP reverse proxy works (nginx, Caddy, Traefik, …). What the hub needs fr
 
 - Route the hub's host name to the container's `:8080`, health check `GET /livez`.
 - Pass WebSocket upgrades (`Connection: Upgrade`) and keep upgraded connections open for an hour or more (node
-  sessions are kept alive by 20 s pings). Wait at least 100 s for an answer. Most answers start within 95 s; two kinds
-  can take longer: a chat answer that is not streamed, as every sealed one is (`openai.chatTimeoutSec`, 300 s), and a batch on
+  sessions are kept alive by 20 s pings). Wait at least 100 s for an answer. Most answers start within `requestSec` (60 s)
+  after the upload; two kinds can take longer: a chat answer that is not streamed, as every sealed one is (`openai.chatTimeoutSec`, 300 s), and a batch on
   `/openai/v1/embeddings`, which runs 4 inputs at a time and may take `requestSec` for every 4 of them plus 10 s. Behind
   a proxy with a fixed limit of 100 s, stream long chats and send small batches.
 - Append the peer to `X-Forwarded-For` and set `X-Forwarded-Proto: https` when the visitor used https (behind a TLS
@@ -1010,7 +1010,7 @@ are verified against the seed keys whatever this setting says.
 | `defaultRatePerMinute` | `AIGW_DEFAULT_RATE_PER_MINUTE` | 120 | for keys with `ratePerMinute: 0` |
 | `defaultEmbeddingModel` | `AIGW_DEFAULT_EMBEDDING_MODEL` | first image-embedding model | `/v1/embed` |
 | `seedPath` | `AIGW_SEED_PATH` | embedded | registry seed |
-| `timeouts.readHeaderSec` / `readSec` / `writeSec` / `idleSec` | | 10 / 60 / 95 / 120 | HTTP server; `writeSec` < 100 for Cloudflare (WebSockets, chat answers and batches of embeddings have their own limits) |
+| `timeouts.readHeaderSec` / `readSec` / `writeSec` / `idleSec` | | 10 / 60 / 95 / 120 | HTTP server; `writeSec` < 100 for Cloudflare (WebSockets and runs have their own limits: a run's time starts after the upload, and the hub still answers up to 2 minutes later when a large body is on its way to a node with a slow link) |
 | `timeouts.requestSec` | `AIGW_REQUEST_TIMEOUT_SEC` | 60 | one inference incl. routing; must be < `writeSec` |
 | `timeouts.shutdownSec` | | 25 | how long running requests may finish after SIGTERM; the hub then needs up to about 3 s more, so give its container at least 3 s more to stop |
 | `nodes.maxInFlight` | `AIGW_NODE_MAX_INFLIGHT` | 2 | per node |

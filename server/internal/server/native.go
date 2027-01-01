@@ -639,6 +639,7 @@ func (s *Server) runModel(w http.ResponseWriter, r *http.Request, p *auth.Princi
 		apierr.Write(w, apierr.UnsupportedMediaType, "body is not a JPEG, PNG, WebP, GIF, BMP, HEIF or AVIF image")
 		return
 	}
+	answerAfter(w, s.requestTime())
 	out, f := s.route(r.Context(), ri, id, ct, body)
 	if legacy {
 		var output struct {
@@ -653,6 +654,20 @@ func (s *Server) runModel(w http.ResponseWriter, r *http.Request, p *auth.Princi
 		}
 	}
 	answer(w, ri, out, f)
+}
+
+// requestTime is timeouts.requestSec.
+func (s *Server) requestTime() time.Duration {
+	return time.Duration(s.cfg.Timeouts.RequestSec) * time.Second
+}
+
+// answerAfter moves w's write deadline behind a run of at most d that starts now, and returns it. The listener's
+// writeSec counts from the request's header, so without this a slow upload or a long run loses its answer. Call it
+// before the run: HTTP/2 resets the stream as soon as the deadline passes.
+func answerAfter(w http.ResponseWriter, d time.Duration) time.Time {
+	until := time.Now().Add(d + nodes.WriteMax + 10*time.Second)
+	_ = http.NewResponseController(w).SetWriteDeadline(until)
+	return until
 }
 
 // answer sends a run's outcome on the native API: the node's own answer unchanged, or the failure.
@@ -705,7 +720,7 @@ func (s *Server) route(ctx context.Context, ri *reqInfo, id, ct string, body []b
 
 // runOn sends the request to the best node sel allows and turns its answer into a routed answer.
 func (s *Server) runOn(ctx context.Context, ri *reqInfo, id, ct string, body []byte, sel nodes.Selector) (routed, nodes.Routed, *apierr.Failure) {
-	timeout := time.Duration(s.cfg.Timeouts.RequestSec) * time.Second
+	timeout := s.requestTime()
 	if ri.timeout > 0 { // chat (openai.chatTimeoutSec)
 		timeout = ri.timeout
 	}

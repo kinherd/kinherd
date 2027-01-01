@@ -3,6 +3,9 @@
 package nodes
 
 import (
+	"log/slog"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -30,5 +33,38 @@ func TestServedRunEndsFailure(t *testing.T) {
 	attachAnswer(t, m, "b", "loaded", 200, 1e6)
 	if c := m.Candidates("m"); len(c) != 2 || c[0].Name != "a" {
 		t.Fatalf("still last after a good answer: %+v", c)
+	}
+}
+
+// refusals keeps the log lines about refused nodes (sessions of earlier tests may still log their end).
+type refusals struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (r *refusals) Write(b []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if strings.Contains(string(b), "node refused") {
+		r.lines = append(r.lines, string(b))
+	}
+	return len(b), nil
+}
+
+// The operator reads in the log why a node stays away: the hub holds as many as nodes.maxNodes allows.
+func TestNodeCapIsLogged(t *testing.T) {
+	log, old := &refusals{}, slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(log, nil)))
+	defer slog.SetDefault(old)
+	m := NewManager(Config{HubName: "hub", MaxNodes: 1})
+	attachAnswer(t, m, "a", "loaded", 200, 0)
+	attachAnswer(t, m, "a", "loaded", 200, 0) // the same node again is not one more
+	if _, _, err := m.attach(&Node{Name: "b", Source: SourceWebSocket, t: &answerT{}}, nil); err == nil {
+		t.Fatal("a second node attached")
+	}
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	if len(log.lines) != 1 || !strings.Contains(log.lines[0], "node=b maxNodes=1") {
+		t.Errorf("log: %q", log.lines)
 	}
 }

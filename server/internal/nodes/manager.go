@@ -316,7 +316,11 @@ var ErrRevoked = errors.New("node key revoked")
 // connection wins, so a node that reconnects after a network change is never locked out by its half-dead socket.
 func (m *Manager) attach(n *Node, models []protocol.Model) (old *Node, also []*Node, err error) {
 	var seenAt time.Time
+	full := false
 	defer func() { // after the unlock below
+		if full {
+			slog.Warn("node refused: the hub is at its cap of connected nodes (nodes.maxNodes, AIGW_NODES_MAX)", "node", n.Name, "maxNodes", m.cfg.MaxNodes)
+		}
 		if !seenAt.IsZero() {
 			m.seen(n.KeyID, seenAt)
 		}
@@ -340,6 +344,7 @@ func (m *Manager) attach(n *Node, models []protocol.Model) (old *Node, also []*N
 		for _, o := range also { // refused: the other sessions keep their place
 			m.nodes[o.Name] = o
 		}
+		full = true
 		return nil, nil, fmt.Errorf("too many nodes (%d)", m.cfg.MaxNodes)
 	}
 	n.models = models

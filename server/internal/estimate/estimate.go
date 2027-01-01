@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"kinherd.dev/hub/server/internal/compute"
+	"kinherd.dev/hub/server/internal/devclass"
 	"kinherd.dev/hub/server/internal/market"
 	"kinherd.dev/hub/server/internal/probe"
 	"kinherd.dev/hub/server/internal/protocol"
@@ -215,7 +216,7 @@ func deviceInfo(in Input) DeviceInfo {
 	}
 	d.RAMMB = in.Device.RAMMB
 	for _, a := range in.Device.Accelerators {
-		if c := market.BackendClass(a); c != "" && !contains(d.Accelerators, c) {
+		if c := devclass.BackendClass(a); c != "" && !contains(d.Accelerators, c) {
 			d.Accelerators = append(d.Accelerators, c)
 		}
 	}
@@ -256,16 +257,16 @@ func deviceInfo(in Input) DeviceInfo {
 		}
 	}
 	if len(d.Accelerators) == 0 && (p.Compute.TFLite.Usable || p.OS.Family == "android") {
-		d.Accelerators = append(d.Accelerators, market.ClassCPU)
+		d.Accelerators = append(d.Accelerators, devclass.ClassCPU)
 	}
 	return d
 }
 
 func classOf(backend string) string {
-	if c := market.BackendClass(backend); c != "" {
+	if c := devclass.BackendClass(backend); c != "" {
 		return c
 	}
-	return market.ClassCPU
+	return devclass.ClassCPU
 }
 
 func contains(xs []string, x string) bool {
@@ -304,7 +305,7 @@ func predict(rt RuntimeInfo, memGBps float64, m *compute.Meta) float64 {
 	// Memory-bandwidth floor: every weight is read once per invoke.
 	if memGBps > 0 && m.WeightsMB > 0 {
 		w := m.WeightsMB
-		if m.WeightDtype == "float16" && rt.Class == market.ClassCPU {
+		if m.WeightDtype == "float16" && rt.Class == devclass.ClassCPU {
 			w *= 2 // expanded to fp32 at load
 		}
 		invoke = math.Max(invoke, w*(1<<20)/(memGBps*1e9)*1000)
@@ -366,11 +367,11 @@ func runtimeFor(rts []RuntimeInfo, backend, class string) (RuntimeInfo, bool) {
 // delegateBlocked reports why a model cannot use a backend class, from its compute.delegates ("" = no objection).
 func delegateBlocked(m *compute.Meta, class string) string {
 	switch class {
-	case market.ClassGPU:
+	case devclass.ClassGPU:
 		if v, ok := m.Delegate("gpu"); ok && !v {
 			return "the graph does not run on the GPU delegate"
 		}
-	case market.ClassNPU:
+	case devclass.ClassNPU:
 		v1, k1 := m.Delegate("nnapi")
 		v2, k2 := m.Delegate("npu")
 		if (k1 || k2) && !v1 && !v2 {
@@ -435,7 +436,7 @@ func estimateModel(in Input, dev DeviceInfo, cal map[string]float64, m Model) Es
 			return true
 		}
 		for _, a := range m.Accelerators {
-			if market.BackendClass(a) == class {
+			if devclass.BackendClass(a) == class {
 				return true
 			}
 		}
@@ -491,7 +492,7 @@ func estimateModel(in Input, dev DeviceInfo, cal map[string]float64, m Model) Es
 	need := float64(m.MemoryMB)
 	cpuOnly := true
 	for _, x := range cands {
-		if x.denied == "" && x.b.Status != "fails" && x.b.Class != market.ClassCPU {
+		if x.denied == "" && x.b.Status != "fails" && x.b.Class != devclass.ClassCPU {
 			cpuOnly = false
 		}
 	}

@@ -51,9 +51,9 @@ public final class DeviceProbe {
 
     /**
      * Runs the benchmark when due (blocking: call on a background thread); returns true when a new probe was set, so
-     * the caller can say hello again.
+     * the caller can say hello again. One at a time: two would slow each other down.
      */
-    public static boolean benchIfDue(Context ctx, String appVersion, java.util.function.Consumer<String> log) {
+    public static synchronized boolean benchIfDue(Context ctx, String appVersion, java.util.function.Consumer<String> log) {
         try {
             JSONObject c = readCache(ctx);
             ActivityManager.MemoryInfo mi = memInfo(ctx);

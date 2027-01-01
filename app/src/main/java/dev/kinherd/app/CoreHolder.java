@@ -92,7 +92,7 @@ final class CoreHolder {
                     Bitmap::recycle, log, () -> NodeDevice.json(app), vault(app).get(), vault(app).pin(), rm.store().tweaks(), rm);
             for (dev.kinherd.app.model.KeyQuarantine.Entry q : c.quarantinedNow) rm.store().putTweaks(q.id, null); // a quarantined model's recipe tweaks go too
             c.start();
-            startProbe(app, c);
+            startProbe(app);
         } catch (Throwable t) {
             err = t.getMessage() == null ? t.toString() : t.getMessage();
             log.line("init failed: " + t);
@@ -111,13 +111,14 @@ final class CoreHolder {
     }
 
     /** Benchmarks for the device probe when due (low priority, background); a new probe is sent with a fresh hello, when no job runs. */
-    private static void startProbe(Context app, GatewayCore c) {
+    private static void startProbe(Context app) {
         Thread t = new Thread(() -> {
-            try { Thread.sleep(15_000); } catch (InterruptedException e) { return; } // let models load first
-            if (dev.kinherd.app.probe.DeviceProbe.benchIfDue(app, appVersion(app), log::line) && c.hubLink != null) {
-                synchronized (LOCK) { if (core != c) return; }
-                c.hubLink.rehelloWhenIdle();
-            }
+            try {
+                Thread.sleep(15_000); // let models load first
+                if (!dev.kinherd.app.probe.DeviceProbe.benchIfDue(app, appVersion(app), log::line)) return;
+                GatewayCore c = await(60_000); // not always the core that started this: a pairing or a recipe replaces it
+                if (c != null && c.hubLink != null) c.hubLink.rehelloWhenIdle();
+            } catch (InterruptedException ignored) {}
         }, "device-probe");
         t.setDaemon(true);
         t.start();

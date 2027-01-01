@@ -387,10 +387,11 @@ func (b *Bridge) subscribe(ctx context.Context, cm *autopaho.ConnectionManager, 
 	return failed
 }
 
+// RetainHandling 2: a request or event stored on the broker is old, and would run the model at every reconnect.
 func (b *Bridge) subscriptions() []paho.SubscribeOptions {
-	subs := []paho.SubscribeOptions{{Topic: b.requestPrefix() + "+", QoS: b.qos()}}
+	subs := []paho.SubscribeOptions{{Topic: b.requestPrefix() + "+", QoS: b.qos(), RetainHandling: 2}}
 	if b.cfg.Frigate.URL != "" {
-		subs = append(subs, paho.SubscribeOptions{Topic: b.cfg.Frigate.Topic, QoS: b.qos()})
+		subs = append(subs, paho.SubscribeOptions{Topic: b.cfg.Frigate.Topic, QoS: b.qos(), RetainHandling: 2})
 	}
 	if *b.cfg.Discovery.Enabled {
 		subs = append(subs, paho.SubscribeOptions{Topic: b.cfg.Discovery.Prefix + "/status", QoS: b.qos()})

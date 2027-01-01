@@ -519,11 +519,12 @@ What `server/` does with this protocol (deployment: [SERVER.md](/docs/getting-st
   the hub answers 401 (bad key), 403 (not a node key) or 429 in the usual error schema.
 - **Limits:** the hello must arrive within 15 s; frames from a node up to 16 MiB (`run` frames the hub sends are at most
   ~13.4 MiB, a 10 MB image in base64, so a node's read limit must be at least that); no compression. The hub sends a
-  message over 64 KB as a fragmented WebSocket message, in pieces of 64 KB, so a node needs a client library that joins
-  fragments, as the usual ones do.
+  message over 256 KB as a fragmented WebSocket message, in pieces of 256 KB, so a node needs a client library that
+  joins fragments, as the usual ones do.
 - **Slow links:** the hub ends a connection when a message to the node makes no progress for 30 s or takes longer than
-  2 minutes in total. The state frames (`trust`, `revocations`, `recipes`, `approval`, `tickets`) go out in order
-  after the message in progress; when the connection ends first, the next one brings the current state.
+  2 minutes in total. Pings are answered between two pieces, within 5 s on a link of about 0.4 Mbit/s or more. The
+  state frames (`trust`, `revocations`, `recipes`, `approval`, `tickets`) go out in order after the message in
+  progress; when the connection ends first, the next one brings the current state.
 - **Liveness:** the hub pings every 20 s and closes with 4408 after 90 s without frames or pongs.
 - **Routing:** among online nodes with the model: `state` `loaded` first, then the lowest EWMA round-trip latency for
   that model, then the fewest jobs in flight. A node that failed on the model (`state` `error`, or a 500 or 502 in the

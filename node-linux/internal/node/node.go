@@ -786,7 +786,7 @@ func (n *Node) Serve(ctx context.Context) error {
 	link.OnLAN = func(eps []hub.Endpoint) { // kept so the next start reaches the hub on the LAN without the internet
 		n.updateCreds(func(c *config.Credentials) { c.LAN = eps })
 	}
-	jobDone := make(chan struct{}, 1) // a job finished: write status.json now, so `status` shows the counters
+	jobDone := make(chan struct{}, 1) // a job finished: write status.json soon, so `status` shows the counters
 	link.OnJob = func() {
 		select {
 		case jobDone <- struct{}{}:
@@ -813,6 +813,9 @@ func (n *Node) Serve(ctx context.Context) error {
 	env := probe.LiveEnv(n.Paths.Data)
 	sampler := guest.NewSampler(env)
 	sampler.Helpers = n.llmPIDs
+	if !n.Settings.Policy.RequireIdle { // nobody asks for the last input: start no program for it at every look
+		sampler.Loginctl, sampler.HIDIdle = nil, nil
+	}
 	g := guest.NewGuard(n.Settings.Policy, time.Now())
 	every := time.Duration(max(0.5, n.Settings.Policy.CheckSeconds) * float64(time.Second))
 	work, stopWork := context.WithCancel(context.WithoutCancel(ctx)) // goes on after ctx until the jobs are done
@@ -837,12 +840,12 @@ func (n *Node) Serve(ctx context.Context) error {
 	defer tick.Stop()
 	loading := time.NewTicker(loadingEvery)
 	defer loading.Stop()
-	ready, said, written := n.llmReady(), "", time.Time{}
+	ready, said, written, jobs := n.llmReady(), "", time.Time{}, false // jobs: some finished since written
 	write := func(st Status) {
 		if err := config.WriteSnapshot(statusPath, st); err != nil {
 			n.Log.Warn("cannot write status", "err", err)
 		}
-		written = time.Now()
+		written, jobs = time.Now(), false
 	}
 	stop := ctx.Done()
 	var result error
@@ -856,7 +859,8 @@ func (n *Node) Serve(ctx context.Context) error {
 			ready = r
 			n.nudge()
 		}
-		if s := n.summary(); s != said || time.Since(written) >= statusEvery {
+		age := time.Since(written)
+		if s := n.summary(); s != said || age >= statusEvery || jobs && age >= jobsEvery {
 			said = s
 			write(n.Status())
 		}
@@ -871,7 +875,7 @@ func (n *Node) Serve(ctx context.Context) error {
 			write(st)
 			return result
 		case <-jobDone:
-			written = time.Time{}
+			jobs = true
 		case <-load:
 		case now := <-tick.C:
 			if now.Sub(sampled) >= sampleEvery(every, n.serving.Load())-look/2 {
@@ -894,6 +898,8 @@ func (n *Node) Serve(ctx context.Context) error {
 const (
 	// statusEvery is how often status.json is written when nothing changes; its readers take up to 30 s as alive.
 	statusEvery = 15 * time.Second
+	// jobsEvery is how often finished jobs alone may write it. The last ones of a burst wait for the next look.
+	jobsEvery = time.Second
 	// lookEvery is how often the node looks for changes: the link, the pairing, trust.json, a recipe that is due.
 	lookEvery = 2 * time.Second
 	// pausedEvery is how often a paused node looks whether it may serve: each look starts a program (loginctl, or

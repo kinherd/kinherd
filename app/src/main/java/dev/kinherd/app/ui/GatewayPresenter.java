@@ -57,6 +57,16 @@ public final class GatewayPresenter {
         return dev.kinherd.app.api.RecentJobs.isLocal(path) ? UiState.JobPath.LOCAL : UiState.JobPath.CLOUD;
     }
 
+    /** What the recent jobs have in common: CLOUD when any came from outside the network, LOCAL only when all are known to be local. */
+    static UiState.JobPath overall(List<UiState.JobRow> jobs) {
+        UiState.JobPath all = UiState.JobPath.LOCAL;
+        for (UiState.JobRow j : jobs) {
+            if (j.path == UiState.JobPath.CLOUD) return UiState.JobPath.CLOUD;
+            if (j.path == UiState.JobPath.UNKNOWN) all = UiState.JobPath.UNKNOWN;
+        }
+        return all;
+    }
+
     /** Which top-level screen: onboarding, the device-flow code, waiting for approval, or the dashboard. */
     public static UiState.Screen screen(GatewayInput in, PairingProgress p) {
         if (p.deviceFlow && (p.phase == PairingProgress.Phase.REQUESTING_CODE || p.phase == PairingProgress.Phase.SHOWING_CODE

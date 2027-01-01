@@ -352,8 +352,10 @@ public final class HomeFragment extends BaseFragment {
         if (s.jobs.isEmpty()) return;
         int cloud = 0;
         for (UiState.JobRow j : s.jobs) if (j.path == UiState.JobPath.CLOUD) cloud++;
-        Ui.chip(Ui.cardChip(jobs), cloud == 0 ? getString(R.string.jobs_all_local) : getString(R.string.jobs_some_cloud, cloud),
-                cloud == 0 ? UiState.Tone.GOOD : UiState.Tone.WARN, 0);
+        UiState.JobPath all = GatewayPresenter.overall(s.jobs);
+        if (all == UiState.JobPath.UNKNOWN) Ui.visible(Ui.cardChip(jobs), false); // each row says what is known
+        else Ui.chip(Ui.cardChip(jobs), all == UiState.JobPath.LOCAL ? getString(R.string.jobs_all_local) : getString(R.string.jobs_some_cloud, cloud),
+                all == UiState.JobPath.LOCAL ? UiState.Tone.GOOD : UiState.Tone.WARN, 0);
         Ui.cardBody(jobs, getString(R.string.jobs_explainer));
         java.text.DateFormat time = android.text.format.DateFormat.getTimeFormat(requireContext());
         Ui.Rows rows = new Ui.Rows(jobs);

@@ -93,9 +93,11 @@ again a little later. If it stays, look at the dashboard's **Nodes** page.
 
 ### A model package or recipe is refused on the device
 
-The device does not trust the key that signed it. Pair it again with
-`kinherd-node pair <hub address> --again --publisher <your key id>`, or scan a new QR code, and check that the hub has the key in
-`AIGW_PUBLISHER_KEYS`.
+The device does not trust the key that signed it. First check that the hub has the key in `AIGW_PUBLISHER_KEYS`. Then:
+
+- **On a computer** run `kinherd-node pair <hub address> --again --publisher <your key id>` and restart the node, because a
+  running node keeps its old keys: `kinherd-node install --restart`, or stop `kinherd-node run` with Ctrl-C and start it again.
+- **On a phone or TV** pair it again ([Add nodes](/docs/getting-started/nodes/#android-phones-and-tvs)).
 
 ### 400 "… not an embedding model"
 

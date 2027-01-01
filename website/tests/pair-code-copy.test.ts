@@ -20,12 +20,12 @@ describe('app pairing code copy', () => {
   });
 });
 
+const guideFiles = [...readdirSync(join(process.cwd(), 'src/content/docs/docs/getting-started')).map((f) => `getting-started/${f}`), 'troubleshooting.md'];
+const guide = (f: string) => read(`src/content/docs/docs/${f}`);
+
 // Names of buttons and pages in the guides, each as the app or the dashboard shows it.
 describe('names the guides use', () => {
-  const guides = [...readdirSync(join(process.cwd(), 'src/content/docs/docs/getting-started')).map((f) => `getting-started/${f}`), 'troubleshooting.md']
-    .map((f) => read(`src/content/docs/docs/${f}`))
-    .join('\n')
-    .replace(/\s+/g, ' ');
+  const guides = guideFiles.map(guide).join('\n').replace(/\s+/g, ' ');
   const webDir = '../server/internal/server/web';
   const web = ['templates', 'account']
     .flatMap((dir) => readdirSync(join(process.cwd(), webDir, dir)).filter((f) => f.endsWith('.html')).map((f) => read(`${webDir}/${dir}/${f}`)))
@@ -33,7 +33,7 @@ describe('names the guides use', () => {
     .replace(/\s+/g, ' ');
   const app = xml.replace(/\\'/g, "'").replace(/\s+/g, ' ');
 
-  it.each(['Pair with your hub', 'Scan QR code', 'Enter a pairing code', 'Find the hub on this network', 'Owner protections', 'Chat engine', 'Reset pairing', "Enter your hub's address, the one shown next to the pairing code. It must be an https:// address."])('app: %s', (name) => {
+  it.each(['Pair with your hub', 'Scan QR code', 'Enter a pairing code', 'Find the hub on this network', 'It matches', 'Owner protections', 'Chat engine', 'Reset pairing', "Enter your hub's address, the one shown next to the pairing code. It must be an https:// address."])('app: %s', (name) => {
     expect(guides).toContain(name);
     expect(app).toContain(name);
   });
@@ -42,4 +42,19 @@ describe('names the guides use', () => {
     expect(guides).toContain(name);
     expect(web).toContain(name);
   });
+});
+
+// A home hub signs its own certificate. The app accepts it from the QR code or after "Find the hub on this network",
+// never for an address typed by hand (PairFragment.submit).
+it('the steps for a phone or TV name the way to pair without a camera', () => {
+  const steps = /## Android phones and TVs[\s\S]*?<\/Steps>/.exec(guide('getting-started/nodes.mdx'))![0].replace(/\s+/g, ' ');
+  expect(steps).toContain('*Find the hub on this network*');
+  expect(steps).toContain('fingerprint');
+});
+
+// A running node keeps the login and the keys it started with (cmdRun loads them once).
+it('every step that pairs a computer again also restarts its node', () => {
+  const again = guideFiles.flatMap((f) => guide(f).split(/\n\n|\n(?=- )/)).filter((step) => step.includes('--again'));
+  expect(again.length).toBeGreaterThan(0);
+  for (const step of again) expect(step).toContain('kinherd-node install --restart');
 });

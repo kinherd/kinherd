@@ -145,8 +145,14 @@ The app needs Android 11 or newer. Build it on a computer with JDK 17 or newer a
 2. **Create a pairing code** on the dashboard: **Add device**, *New pairing code*, **Create code**. It shows a QR code with the
    hub's address, a code that works once and the publisher keys to trust.
 
-3. **Pair in the app:** choose *Pair with your hub*, then *Scan QR code*. Without a camera choose *Enter a pairing code*, or
-   set the device up from a computer: `kinherd device add -adb <ip>:5555 -apk <file>`.
+3. **Pair in the app:** choose *Pair with your hub*, then *Scan QR code*.
+
+   On a TV, or without a camera, use the form *Enter a pairing code*. Choose *Find the hub on this network* and pick your hub.
+   Compare the whole fingerprint with the one on the dashboard under **Add device**, *On this network*; if it is the same,
+   choose *It matches*. Then type the code and choose *Pair*. Type an address yourself only for a hub with a public https
+   address: the app does not accept a home hub's own certificate for a typed address.
+
+   You can also set the device up from a computer: `kinherd device add -adb <ip>:5555 -apk <file>`.
 
 4. **Approve** the device on the dashboard's **Nodes** page. It gets no work before that.
 
@@ -162,8 +168,8 @@ data; a TV pauses only when it overheats. Change this in the app's settings (*Ow
 stays connected, offers no models, and comes back by itself.
 </Aside>
 
-The app reaches the hub over https only: on the home network through the hub's own certificate, which the QR code
-names, and from elsewhere through the hub's public https address.
+The app reaches the hub over https only: on the home network with the hub's own certificate, which it takes from the QR code or
+from *Find the hub on this network*, and from elsewhere through the hub's public https address.
 
 ## Build flavors
 

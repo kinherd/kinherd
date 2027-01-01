@@ -71,11 +71,16 @@ func (c *Client) now() time.Time {
 	return time.Now()
 }
 
+// http is c.HTTP (or the default client) that refuses redirects: the key goes to no address but Hub.
 func (c *Client) http() *http.Client {
+	h := http.Client{}
 	if c.HTTP != nil {
-		return c.HTTP
+		h = *c.HTTP
 	}
-	return http.DefaultClient
+	h.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return fmt.Errorf("%w: the hub answered with a redirect, which is not followed", ErrInvalid)
+	}
+	return &h
 }
 
 func (c *Client) do(ctx context.Context, method, path, ct string, body []byte) (int, []byte, error) {

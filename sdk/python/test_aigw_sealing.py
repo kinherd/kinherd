@@ -1,16 +1,39 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for aigw_sealing against the shared vectors (python3 -m unittest test_aigw_sealing)."""
+"""Tests for kinherd.sealing against the shared vectors (python3 -m unittest test_aigw_sealing)."""
 
 import copy
 import json
 import os
+import subprocess
+import sys
 import unittest
 
-import aigw_sealing as s
-
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "src"))
+import kinherd  # noqa: E402
+import kinherd.sealing as s  # noqa: E402
+
 V = json.load(open(os.path.join(HERE, "testdata", "sealing_vectors.json")))
 h = bytes.fromhex
+
+
+class OldPath(unittest.TestCase):
+    def test_loads_by_path_without_openai(self):
+        code = """
+import importlib.util, sys
+sys.modules["openai"] = None  # importing it fails
+path = list(sys.path)
+spec = importlib.util.spec_from_file_location("aigw_sealing", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+assert sys.path == path
+from kinherd import sealing
+assert m.run_sealed is sealing.run_sealed and m.SealingError is sealing.SealingError and m._pin_for is sealing._pin_for
+print(m.CONTENT_TYPE)
+"""
+        r = subprocess.run([sys.executable, "-c", code, os.path.join(HERE, "aigw_sealing.py")], cwd=os.sep,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "application/aigw-sealed"), r.stderr)
 
 
 class RFC9180(unittest.TestCase):
@@ -180,6 +203,7 @@ class RelayHelper(unittest.TestCase):
                 return True
 
             def do_GET(self):
+                test.agents.add(self.headers["User-Agent"])
                 if self._raw(test.raw):
                     return
                 self._send(200, {"model": "m", "keys": test.keys})
@@ -187,13 +211,19 @@ class RelayHelper(unittest.TestCase):
             def do_POST(self):
                 env = self.rfile.read(int(self.headers["Content-Length"]))
                 test.seen.append((self.headers["Content-Type"], env))
+                test.agents.add(self.headers["User-Agent"])
+                if test.hang_up:
+                    self.close_connection = True
+                    return
                 if self._raw(test.raw_post):
                     return
                 if test.answer is not None:
                     return self._send(*test.answer)
                 o = s.open_request(job_sk, s.Binding("tv", "m"), env)
-                renv = o.seal_response("application/json", json.dumps({"echo": o.body.decode()}).encode())
-                self._send(200, {"sealed": base64.b64encode(renv).decode(), "servedBy": "tv"})
+                test.opened.append((o.content_type, o.body))
+                st, inner = test.node_answer or (200, {"echo": o.body.decode()})
+                renv = o.seal_response("application/json", json.dumps(inner).encode())
+                self._send(st, {"sealed": base64.b64encode(renv).decode(), "servedBy": "tv"})
 
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hub)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
@@ -201,7 +231,11 @@ class RelayHelper(unittest.TestCase):
         self.fp = s.JobKey.from_json(jk).fingerprint
         self.jk = jk
         self.keys = [{"node": "tv", "jobKey": jk}]
-        self.answer = None
+        self.answer = None  # a plain (status, body) of the hub to a run
+        self.node_answer = None  # the node's (status, body), sealed
+        self.opened = []  # (content type, body) the node opened
+        self.agents = set()
+        self.hang_up = False  # no answer to a run
         self.raw = None  # served on GET (the keys)
         self.raw_post = None  # served on POST (the run)
 
@@ -300,6 +334,7 @@ class RelayHelper(unittest.TestCase):
             s.run_sealed(self.url, "k", "m", "text/plain", b"x", {"tv": self.fp})
         self.assertEqual(c.exception.code, "unavailable")  # a proxy page, not a tampered answer
         self.assertIn("502", str(c.exception))
+        self.assertEqual(c.exception.status, 502)
         self.raw = (200, b"not json", {})
         with self.assertRaises(s.SealingError) as c:
             s.run_sealed(self.url, "k", "m", "text/plain", b"x", {"tv": self.fp})
@@ -316,6 +351,44 @@ class RelayHelper(unittest.TestCase):
         with self.assertRaises(s.SealingError) as c:
             s.run_sealed(self.url, "k", "m", "text/plain", b"x", {"tv": self.fp})
         self.assertEqual(c.exception.code, "sealed_invalid")  # a 2xx must carry a sealed JSON answer
+
+    def test_user_agent(self):
+        s.run_sealed(self.url, "k", "m", "text/plain", b"x", {"tv": self.fp})
+        self.assertEqual(self.agents, {"kinherd-python/" + kinherd.__version__})
+
+    def test_hub_down(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        with self.assertRaises(s.SealingError) as c:
+            s.run_sealed(self.url, "k", "m", "text/plain", b"x", {"tv": self.fp})
+        self.assertEqual((c.exception.code, c.exception.status), ("unavailable", 0))
+        self.assertIn("cannot reach the hub at " + self.url, str(c.exception))
+
+    def test_no_answer_to_a_run(self):
+        self.hang_up = True
+        with self.assertRaises(s.SealingError) as c:
+            s.run_sealed(self.url, "k", "m", "text/plain", b"x", {"tv": self.fp})
+        self.assertEqual(c.exception.code, "outcome_unknown")
+        self.assertEqual(len(self.seen), 1)
+
+    def test_chat_sealed(self):
+        pins = {"tv": self.fp}
+        self.node_answer = (200, {"object": "chat.completion", "choices": []})
+        completion, meta = s.chat_sealed(self.url, "k", "m", "hi", pins, max_tokens=5)
+        self.assertEqual((completion["object"], meta), ("chat.completion", {"servedBy": "tv"}))
+        ct, body = self.opened[-1]
+        self.assertEqual((ct, json.loads(body)), ("application/json", {"max_tokens": 5, "messages": [{"role": "user", "content": "hi"}]}))
+        self.node_answer = (400, {"error": {"code": "bad_request", "message": "messages: empty"}})
+        with self.assertRaises(s.SealingError) as c:  # the node's own words, from inside the sealed answer
+            s.chat_sealed(self.url, "k", "m", [], pins)
+        self.assertEqual((str(c.exception), c.exception.status), ("bad_request: messages: empty", 400))
+        self.answer = (429, {"error": {"code": "rate_limited", "message": "slow down"}})
+        with self.assertRaises(s.SealingError) as c:
+            s.chat_sealed(self.url, "k", "m", "hi", pins)
+        self.assertEqual((str(c.exception), c.exception.status), ("rate_limited: slow down", 429))
+        with self.assertRaises(s.SealingError) as c:  # fails closed without a pin, like run_sealed
+            s.chat_sealed(self.url, "k", "m", "hi", {})
+        self.assertEqual(c.exception.code, "job_key_unpinned")
 
     def test_oversized_answer_is_refused(self):
         old = s.MAX_ENVELOPE

@@ -1,7 +1,13 @@
 {
-  "name": "aigateway",
+  "name": "kinherd",
   "version": "0.1.0",
-  "description": "Thin helpers for the AI gateway hub on top of the official openai package",
+  "description": "Thin helpers for a Kinherd hub on top of the official openai package",
+  "homepage": "https://kinherd.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kinherd/kinherd.git",
+    "directory": "sdk/js"
+  },
   "license": "Apache-2.0",
   "type": "module",
   "main": "index.js",

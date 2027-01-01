@@ -35,6 +35,7 @@ public class RouterTest {
         final Map<String, String> models = Collections.synchronizedMap(new java.util.LinkedHashMap<>());
         volatile String unavailable;
         volatile boolean listFails, runFails;
+        volatile GatewayException listError, runError;
         volatile String servedVersion;
         final AtomicInteger lists = new AtomicInteger(), runs = new AtomicInteger();
 
@@ -49,6 +50,7 @@ public class RouterTest {
         @Override public List<ModelInfo> models() throws IOException {
             lists.incrementAndGet();
             if (listFails) throw new SocketTimeoutException("connect timed out");
+            if (listError != null) throw listError;
             List<ModelInfo> out = new ArrayList<>();
             synchronized (models) {
                 for (Map.Entry<String, String> e : models.entrySet()) {
@@ -62,6 +64,7 @@ public class RouterTest {
         @Override public Result run(String id, Bitmap b) throws IOException {
             runs.incrementAndGet();
             if (runFails) throw new GatewayException("busy", 429, "queue full");
+            if (runError != null) throw runError;
             String v = models.get(id);
             if (v == null) throw new GatewayException("model_not_found", 404, "no " + id);
             String version = servedVersion != null ? servedVersion : v.split("@")[0];
@@ -166,6 +169,60 @@ public class RouterTest {
             assertTrue(e.attempts.get(2).endsWith("model not available"));
             assertEquals("fallback: none set", e.attempts.get(3));
         }
+    }
+
+    private static GatewayUnavailableException unavailable(Router r) throws Exception {
+        try { r.run("clip", null); } catch (GatewayUnavailableException e) { return e; }
+        throw new AssertionError("the run was served");
+    }
+
+    @Test public void aWrongKeyIsRefusedNotUnreachable() throws Exception {
+        ipc.unavailable = "gateway app not installed";
+        tv.listError = new GatewayException("unauthorized", 401, "bad key");
+        mac.listFails = true;
+        Router r = router();
+        for (int i = 0; i < 2; i++) { // the second time from the cached listing
+            GatewayUnavailableException e = unavailable(r);
+            assertEquals("unauthorized", e.code());
+            assertEquals(401, e.status());
+            assertSame(tv.listError, e.getCause());
+            assertEquals("https://192.168.100.2:8443: refused (unauthorized (401): bad key)", e.attempts.get(1));
+            assertEquals("https://192.168.100.9:8443: unreachable (connect timed out)", e.attempts.get(2));
+        }
+        assertEquals(1, tv.lists.get());
+        try { r.models(); fail(); }
+        catch (GatewayUnavailableException e) { assertEquals(401, e.status()); assertSame(tv.listError, e.getCause()); }
+    }
+
+    @Test public void theRefusalOfARunIsOnTheException() throws Exception {
+        tv.with("clip", "1", "local");
+        for (GatewayException refusal : List.of(new GatewayException("not_local", 409, "local only"),
+                new GatewayException("sealing_required", 412, "sealed requests only"))) {
+            tv.runError = refusal;
+            GatewayUnavailableException e = unavailable(router());
+            assertEquals(refusal.code, e.code());
+            assertEquals(refusal.status, e.status());
+            assertSame(refusal, e.getCause());
+        }
+    }
+
+    @Test public void noErrorAnswerMeansNoCode() throws Exception {
+        tv.listFails = true;
+        GatewayUnavailableException e = unavailable(router());
+        assertNull(e.code());
+        assertEquals(0, e.status());
+        assertNull(e.getCause());
+    }
+
+    @Test public void aFailedFallbackIsTheCauseAndTheRefusalStaysReadable() throws Exception {
+        tv.with("clip", "1", "local").runError = new GatewayException("not_local", 409, "local only");
+        IllegalStateException broken = new IllegalStateException("no local model");
+        GatewayUnavailableException e = unavailable(router((id, b) -> { throw broken; }, Collections.emptyMap()));
+        assertSame(broken, e.getCause());
+        assertEquals("not_local", e.code());
+        assertEquals(409, e.status());
+        tv.runError = new PaymentRequiredException("insufficient_credits", "empty");
+        assertEquals(402, unavailable(router((id, b) -> { throw broken; }, Collections.emptyMap())).status());
     }
 
     @Test public void unreachableGatewayIsNotReprobedUntilTtlOrNetworkChange() throws Exception {

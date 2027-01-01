@@ -24,8 +24,11 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
+	goruntime "runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -982,7 +985,7 @@ func cmdUninstall(args []string) error {
 	// a node started by hand (`kinherd-node run`)
 	var st node.Status
 	if b, err := os.ReadFile(filepath.Join(p.State, "status.json")); err == nil && json.Unmarshal(b, &st) == nil && st.PID != os.Getpid() && processAlive(st.PID) {
-		if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", st.PID)); err == nil && (strings.Contains(string(b), "kinherd-node") || strings.Contains(string(b), "aigw-node")) {
+		if nodeRun.MatchString(commandLine(st.PID)) {
 			_ = syscall.Kill(st.PID, syscall.SIGTERM)
 			for i := 0; i < 50 && processAlive(st.PID); i++ {
 				time.Sleep(100 * time.Millisecond)
@@ -1002,6 +1005,19 @@ func cmdUninstall(args []string) error {
 		fmt.Printf("The hub still lists node %q: reject or revoke it on %s (Nodes / Keys); its token is gone from this machine.\n", creds.NodeName, creds.Hub)
 	}
 	return nil
+}
+
+// nodeRun matches the command line of a node (`kinherd-node run`), not of another program that names one of its files.
+var nodeRun = regexp.MustCompile(`^(\S.*/)?(kinherd-node|aigw-node)[^/ ]* run( |$)`)
+
+// commandLine is the command line of process pid, "" when there is none.
+func commandLine(pid int) string {
+	if goruntime.GOOS == "linux" {
+		b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+		return strings.TrimSpace(strings.ReplaceAll(string(b), "\x00", " "))
+	}
+	b, _ := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "command=").Output()
+	return strings.TrimSpace(string(b))
 }
 
 // removeBinary deletes the installed binary and what the installer and the updater keep next to it: <exe>.prev and

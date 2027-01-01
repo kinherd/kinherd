@@ -386,9 +386,9 @@ can start from those numbers, and the node's `benchmark` frames then replace the
    The Android app does so when the hub was not reached or answered 5xx, the download was cut or the app did not survive
    the apply, and when there was too little memory: after 1, 5, 30, 120 and 360 minutes. With too little free storage
    it tries again every 2 hours, and that counts as no try. A refusal (a signature, a digest, a recipe that does not fit)
-   is not repeated; **Apply** in the app or a new version starts it again. After each welcome the app starts nothing by itself until the trust updates, the revocation list and the
-   recipes of that welcome are in. A recipe with packages also waits while the network is metered (mobile data); **Apply**
-   starts it at once.
+   is not repeated; **Apply** in the app or a new version starts it again. After each welcome the app starts nothing by
+   itself until the trust updates, the revocation list and the recipes of that welcome are in. A recipe with packages also
+   waits while the network is metered (mobile data); **Apply** starts it at once.
 
    The Linux and Mac node does the same after 1, 5, 30, 120 and then every 360 minutes, also when a
    package is not on the hub yet (404), so a recipe may be pushed before its package, and when too little RAM was free
@@ -398,8 +398,9 @@ can start from those numbers, and the node's `benchmark` frames then replace the
    the node's version changes. A recipe that was applied is applied again only for a new version, so raise `version` for
    every change.
 
-   When the hub could not read the recipes in its database, it sends the list later on the same connection. A
-   `recipeStatus` that could not be sent, because the connection was lost, goes out with the hub's next list.
+   When the hub could not read the recipes in its database, it sends the list later on the same connection. The Linux and
+   Mac node sends its last `recipeStatus` again with the first list of each connection, because the earlier connection may
+   have been dead already when the recipe ended.
 6. The hub stores the latest status per recipe version and node, with the node's device in the registry's device
    table. "Verified on N devices" counts distinct devices (manufacturer, model, SoC, OS) with `applied`.
 

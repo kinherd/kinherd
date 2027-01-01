@@ -4,16 +4,27 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "aigateway"
-version = "0.1.0"
-description = "Thin helpers for the AI gateway hub on top of the official openai package"
+name = "kinherd"
+dynamic = ["version"]
+description = "Thin helpers for a Kinherd hub: the official openai package, the native run API and end-to-end sealing"
 readme = "README.md"
 requires-python = ">=3.9"
 license = {text = "Apache-2.0"}
 dependencies = ["openai>=1.0"]
 
 [project.optional-dependencies]
-test = ["pytest"]
+sealing = ["cryptography>=3.4"]
+test = ["pytest", "cryptography>=3.4"]
+
+[project.urls]
+Homepage = "https://kinherd.dev"
+Source = "https://github.com/kinherd/kinherd"
+
+[tool.setuptools.dynamic]
+version = {attr = "kinherd._http.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+kinherd = ["py.typed"]

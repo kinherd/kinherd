@@ -43,6 +43,7 @@ type marketCache struct {
 	pricesExp time.Time
 	// inFlight counts other owners' credit requests per node (market.nodeInFlight, credits_market.go).
 	inFlight map[string]int
+	shown    map[shownKey]shownPrices // shown.go
 	// manifests: id@version → the SHA-256 of its manifest in the package store ("" = not there), for shareable.
 	manifests map[string]manifestEntry
 	// manifestGen counts invalidations: a lookup that raced with one is not cached.
@@ -157,6 +158,9 @@ type offer struct {
 	// named: the buyer knows this device by its real name (its own, or shared with the buyer's account in a
 	// trusted group for any model), so every answer to the buyer names it so (alias.go)
 	named bool
+	// credits mode, a priced device: what it asks per size class, and for a sealed run whether the key was told that
+	prices credits.Prices
+	told   bool
 }
 
 // buyer is who pays and how they choose.
@@ -164,11 +168,13 @@ type buyer struct {
 	p        *auth.Principal
 	pref     string
 	maxPrice *credits.Micro
-	ip       string // the client's address: priced devices on the same network are not offered (credits_market.go)
+	class    credits.SizeClass // of the request; "" = small
+	run      bool              // a sealed run, addressed to one device
+	ip       string            // the client's address: priced devices on the same network are not offered (credits_market.go)
 }
 
 func (s *Server) buyerOf(ri *reqInfo) buyer {
-	b := buyer{p: ri.principal, pref: ri.pref, maxPrice: ri.maxPrice, ip: ri.ip}
+	b := buyer{p: ri.principal, pref: ri.pref, maxPrice: ri.maxPrice, class: ri.class, run: ri.sealedRun, ip: ri.ip}
 	if b.p == nil {
 		b.p = &auth.Principal{Name: "admin", Kind: auth.KindAdmin, Owner: store.HomeOwner}
 	}
@@ -178,8 +184,9 @@ func (s *Server) buyerOf(ri *reqInfo) buyer {
 	if b.pref == "" {
 		b.pref = store.RoutingBalanced
 	}
-	if b.maxPrice == nil {
-		b.maxPrice = b.p.MaxPrice
+	// The header of a request replaces the key's limit; in credits mode it can only lower it.
+	if k := b.p.MaxPrice; b.maxPrice == nil || s.creditsMode() && k != nil && *k < *b.maxPrice {
+		b.maxPrice = k
 	}
 	return b
 }
@@ -322,8 +329,12 @@ func orderOffers(pref string, os []offer) []offer {
 // routeMarket is route() with the marketplace: eligible listings only, credits held around the run.
 func (s *Server) routeMarket(ctx context.Context, ri *reqInfo, id, ct string, body []byte) (routed, *apierr.Failure) {
 	b := s.buyerOf(ri)
+	if s.creditsMode() && ri.sealedTo == "" { // no price lets it onto a priced device: routeCredits asks for a sealed one
+		most := credits.Max
+		b.maxPrice = &most
+	}
 	cands := s.nodes.Candidates(id)
-	// Only the node a sealed request is addressed to can open it. (Where owners set prices, the hold covers every offer.)
+	// Only the node a sealed request is addressed to can open it. (Without a price table, the hold covers every offer.)
 	sealed := ri.sealedTo != "" && (s.creditsMode() || !s.marketEnabled())
 	if sealed {
 		cands = onlyNode(cands, ri.sealedTo)
@@ -574,7 +585,8 @@ func (s *Server) visibleNodes(p *auth.Principal, id string, cands []nodes.Candid
 	if p.Kind == auth.KindAdmin {
 		return nil
 	}
-	os, _ := s.offers(buyer{p: p, pref: store.RoutingBalanced}, id, cands)
+	most := credits.Max // a model that is only too dear for p stays visible: the key list says why it cannot be used
+	os, _ := s.offers(buyer{p: p, pref: store.RoutingBalanced, maxPrice: &most}, id, cands)
 	out := map[string]string{}
 	for _, o := range os {
 		out[o.node] = s.shownName(o)

@@ -16,7 +16,7 @@ type creditLedger interface {
 	Reserve(r store.HoldRequest) (store.Hold, error)
 	SettleHold(ref string, st store.CreditSettlement, pol credits.EarnPolicy, now time.Time) (store.SettleResult, error)
 	ReleaseHold(ref, reason string, now time.Time) (store.Hold, error)
-	MayEarn(buyer int64, at []store.SellerNode, amount credits.Micro, pol credits.EarnPolicy, now time.Time) ([]bool, error)
+	MayEarn(buyer int64, at []store.SellerNode, amounts []credits.Micro, pol credits.EarnPolicy, now time.Time) ([]bool, error)
 
 	CreditSummary(owner int64, pol credits.EarnPolicy, now time.Time) (store.CreditSummary, error)
 	CreditEntries(owner, before int64, limit int) ([]store.CreditEntry, error)

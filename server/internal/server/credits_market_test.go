@@ -99,14 +99,14 @@ func TestCreditsRoutingTiers(t *testing.T) {
 	if _, ks, _ = e.sealingKeys(bobKey, "stub-embed"); strings.Contains(strings.Join(nodesOf(ks), ","), "dan.old") {
 		t.Fatalf("unprotected node offered: %v", nodesOf(ks))
 	}
-	// X-Max-Price below the table price: only the free tier is left.
+	// X-Max-Price below the price: only the free tier is left.
 	if r := e.do("GET", "/v1/sealing/keys?model=stub-embed", bobKey, nil, "X-Max-Price", "0.5"); !strings.Contains(string(r.body), "bob.mac") || strings.Contains(string(r.body), "carol.tv") {
 		t.Fatalf("max price: %s", r.body)
 	}
 	e.creditsOK()
 }
 
-// Sharing for credits needs a table price; listing prices are ignored in credits mode.
+// Sharing for credits needs a table price; the owner's price is kept, a price per second is not.
 func TestCreditsListingsNeedTablePrice(t *testing.T) {
 	e, _ := marketCreditsEnv(t, nil)
 	carol := e.owner("carol")
@@ -123,7 +123,7 @@ func TestCreditsListingsNeedTablePrice(t *testing.T) {
 	var out struct {
 		Listings []store.Listing `json:"listings"`
 	}
-	if r.status != 200 || json.Unmarshal(r.body, &out) != nil || len(out.Listings) != 1 || out.Listings[0].Price != 0 || out.Listings[0].PerSecond != 0 {
+	if r.status != 200 || json.Unmarshal(r.body, &out) != nil || len(out.Listings) != 1 || out.Listings[0].Price != 50*credits.Unit || out.Listings[0].PerSecond != 0 {
 		t.Fatalf("priced listing: %d %s", r.status, r.body)
 	}
 	// Private stays possible for any model.
@@ -274,7 +274,7 @@ func TestCreditsReleaseAndReplay(t *testing.T) {
 	e.share("carol.tv", "stub-embed")
 
 	// No credits: 402 with the own-device fallback, and the node never saw the request.
-	r, _ := e.sealedRunTo(bobKey, "stub-embed", "carol.tv", job, 100)
+	_, _, r := e.sealingKeys(bobKey, "stub-embed")
 	if r.status != 402 || errCode(t, r) != "insufficient_credits" || !strings.Contains(string(r.body), "your own devices run stub-embed for free") {
 		t.Fatalf("broke: %d %s", r.status, r.body)
 	}

@@ -3,6 +3,7 @@
 package credits
 
 import (
+	"maps"
 	"testing"
 	"time"
 )
@@ -31,6 +32,22 @@ func TestParseTable(t *testing.T) {
 	}{{"stub-embed", SizeS, Unit}, {"stub-embed", SizeL, 16 * Unit}, {"clip-vit-b16", SizeM, 40 * Unit}, {"clip-vit-b16", SizeL, 100 * Unit}} {
 		if p, ok := tb.Price(c.model, c.class); !ok || p != c.want {
 			t.Errorf("%s %s: %s %v, want %s", c.model, c.class, p, ok, c.want)
+		}
+	}
+	for base, want := range map[Micro]Prices{4_500_000: {SizeS: 4_500_000, SizeM: 18 * Unit, SizeL: 72 * Unit}, 12 * Unit: {SizeS: 12 * Unit, SizeM: 48 * Unit, SizeL: 100 * Unit}} {
+		if got := tb.PricesAt(base); !maps.Equal(got, want) {
+			t.Errorf("at %s: %v, want %v", base, got, want)
+		}
+	}
+	double := PriceTable{Multipliers: map[SizeClass]int64{SizeS: 2, SizeM: 4, SizeL: 17}, Max: 100 * Unit, Models: map[string]Micro{"a": 10 * Unit, "b": 60 * Unit, "c": 1}}
+	if got, want := double.PricesAt(12*Unit), (Prices{SizeS: 12 * Unit, SizeM: 24 * Unit, SizeL: 100 * Unit}); !maps.Equal(got, want) {
+		t.Errorf("12 for a small request where S counts twice: %v, want %v", got, want)
+	}
+	for id, ps := range double.PricesOf() {
+		for _, c := range SizeClasses {
+			if p, ok := double.Price(id, c); !ok || p != ps[c] {
+				t.Errorf("%s %s: the table says %s, the suggestion is %s", id, c, p, ps[c])
+			}
 		}
 	}
 	if _, ok := tb.Price("other", SizeS); ok {

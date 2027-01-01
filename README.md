@@ -26,7 +26,7 @@ a chat model.
 The hub speaks the OpenAI API (`/openai/v1`), Anthropic Messages and a native API for raw image bytes. People can have
 accounts with passkeys ([docs/ACCOUNTS.md](docs/ACCOUNTS.md)) and share devices in groups, for free
 ([docs/GROUPS.md](docs/GROUPS.md)). Credits are an optional module, off by default. A self-hosted hub does not need
-them; the older mode where sellers set prices is paused ([docs/CREDITS.md](docs/CREDITS.md)).
+them; the older mode without a price table is paused ([docs/CREDITS.md](docs/CREDITS.md)).
 
 **Where a request goes.** By default from your app to your hub to a node on your network, and no further. Two
 things can change that, and both are off until the operator sets them up: a cloud provider fallback for chat

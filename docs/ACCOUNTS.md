@@ -260,6 +260,9 @@ first, unknown fields are refused, every array and string is bounded, names are 
 kept inside the account's namespace (`<handle>.<name>`), a device fingerprint must be the SHA-256 of its key, and
 everything is created in one transaction or not at all.
 
+With [credits](CREDITS.md): the prices set for devices, which models they share for credits and the price limits of keys are
+not in the file, and an imported key uses only its account's devices. Set them again after the move.
+
 ## Usage per account
 
 Every request is counted for the **owner** of the key that made it: requests, errors, the request and response

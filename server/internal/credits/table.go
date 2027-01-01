@@ -12,9 +12,9 @@ import (
 	"kinherd.dev/hub/server/internal/jsonobj"
 )
 
-// Price tables (docs/CREDITS.md, "Prices"): a hub in price-table mode (market.priceTable) does not let sellers set
-// their own price. The operator pushes one table of per-request prices per model and size class, and every hold
-// placed after the table's effectiveAt uses it.
+// Price tables (docs/CREDITS.md, "Size classes and prices"): the operator of a hub in price-table mode
+// (market.priceTable) pushes one table of suggested per-request prices per model and size class. It counts from its
+// effectiveAt, for every device whose owner set no price, and its multipliers and cap count for the others too.
 
 // SizeClass is the size class of a request, taken from the size of its body (for a sealed request, the envelope):
 // the only thing the hub can see about a sealed request's work without reading it.
@@ -55,25 +55,38 @@ type PriceTable struct {
 	Multipliers map[SizeClass]int64 // S, M and L; S is normally 1
 	Max         Micro               // a price after the multiplier never exceeds this
 	Welcome     Micro               // the welcome grant of a new account (0 = none)
-	Models      map[string]Micro    // model id → base (size S) price per request
+	Models      map[string]Micro    // model id → what the multipliers count from: with S = 1, the suggested price of a small request
 }
 
-// Price is what one request of size class c on model costs, and false when the table has no price for the model
+// Price is the suggested price of one request of size class c on model, and false when the table has no price for the model
 // (a priced listing of that model is then not offered).
 func (t PriceTable) Price(model string, c SizeClass) (Micro, bool) {
-	base, ok := t.Models[model]
-	if !ok || base <= 0 {
+	base := t.Models[model]
+	if base <= 0 || t.Multipliers[c] <= 0 {
 		return 0, false
 	}
-	m := t.Multipliers[c]
-	if m <= 0 {
-		return 0, false
+	return t.capped(base * Micro(t.Multipliers[c])), true
+}
+
+// PriceAt is what a request of size class c costs where a small one costs small: as many times more as in the table.
+func (t PriceTable) PriceAt(small Micro, c SizeClass) Micro {
+	return t.capped(t.capped(small) * Micro(t.Multipliers[c]) / Micro(max(1, t.Multipliers[SizeS])))
+}
+
+func (t PriceTable) capped(p Micro) Micro {
+	if t.Max > 0 {
+		return min(p, t.Max)
 	}
-	p := base * Micro(m)
-	if t.Max > 0 && p > t.Max {
-		p = t.Max
+	return p
+}
+
+// PricesAt is PriceAt for every size class.
+func (t PriceTable) PricesAt(small Micro) Prices {
+	ps := Prices{}
+	for _, c := range SizeClasses {
+		ps[c] = t.PriceAt(small, c)
 	}
-	return p, true
+	return ps
 }
 
 // Cheapest is the lowest price of size class c over every model in the table, 0 when the table is empty.
@@ -190,20 +203,15 @@ func (t PriceTable) JSON() TableJSON {
 	return out
 }
 
-// Prices are a model's price per size class, as the owner API and the account pages show them.
+// Prices are a price per size class, as the owner API and the account pages show them.
 type Prices map[SizeClass]Micro
 
-// PricesOf lists every model's prices per size class.
+// PricesOf lists every model's suggested prices per size class.
 func (t PriceTable) PricesOf() map[string]Prices {
 	out := map[string]Prices{}
 	for id := range t.Models {
-		ps := Prices{}
-		for _, c := range SizeClasses {
-			if p, ok := t.Price(id, c); ok {
-				ps[c] = p
-			}
-		}
-		out[id] = ps
+		small, _ := t.Price(id, SizeS)
+		out[id] = t.PricesAt(small)
 	}
 	return out
 }

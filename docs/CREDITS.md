@@ -1,13 +1,13 @@
 # Credits
 
-Credits are an optional module, off by default. A self-hosted hub does not need them; the older mode where sellers set
-prices is paused.
+Credits are an optional module, off by default. A self-hosted hub does not need them; the older mode without a price
+table is paused.
 
 While the module is off, no request ever costs anything, and the menus of the dashboard and the account pages do not show
 it. These routes then answer `403 market_disabled`: `/v1/credits` and below, `/v1/admin/credits` and below except
 `/prices`, `/v1/earnings` and `/public/v1/market`. `/v1/listings` ([pausing a model](SERVER.md#pause-one-model-on-one-device)),
 `/v1/wallet` and `/v1/spend` answer on every hub. *Paused* means that the older mode still runs when somebody turns it on,
-and gets no new work: this page describes the mode with one price table.
+and gets no new work: this page describes the mode with a price table.
 
 Credits let accounts on one hub use each other's devices. A request that runs on another account's device costs
 credits, which that device's owner earns; requests on your own devices, and on devices shared with you in a trusted
@@ -17,8 +17,8 @@ to buy them and no way to pay them out.
 Both modes share the wallet, the holds, the double-entry ledger and the fee (`internal/credits`,
 `internal/store/market.go`), and the listings (`internal/store/listings.go`). The price-table mode adds:
 
-- **price-table mode** (`market.priceTable`): the operator pushes one table of prices per model and size class,
-  and sellers cannot set their own price;
+- **price-table mode** (`market.priceTable`): the operator pushes one table of suggested prices per model and size
+  class, and the owner of a device may ask more or less ("Who sets the price");
 - a **sealed-only market in hosted mode**: `market.enabled` is allowed with `hosted: true`, and every priced path
   takes sealed requests only;
 - **append-only entries** (`credit_entries`) in the shape owners and the operator see them, written in the same
@@ -32,9 +32,10 @@ Both modes share the wallet, the holds, the double-entry ledger and the fee (`in
 | Key | Env | Default | Meaning |
 |---|---|---|---|
 | `market.enabled` | `AIGW_MARKETPLACE` | off | the cross-owner market |
-| `market.priceTable` | `AIGW_MARKET_PRICE_TABLE` | off | prices from the pushed table (required in hosted mode) |
+| `market.priceTable` | `AIGW_MARKET_PRICE_TABLE` | off | suggested prices from the pushed table; owners may set their own (required in hosted mode) |
 | `market.feePercent` | `AIGW_MARKET_FEE_PERCENT` | 15 | platform fee of every settlement |
-| `market.minPrice`, `market.maxPrice` | `AIGW_MARKET_MIN_PRICE`, `…_MAX_PRICE` | 0.0001, 1 | bounds of every table price |
+| `market.minPrice`, `market.maxPrice` | `AIGW_MARKET_MIN_PRICE`, `…_MAX_PRICE` | 0.0001, 1 | bounds of every table price, and of what an owner may ask for a small request |
+| `market.modelLimits` | | none | the same bounds for one model, `{"<model>": {"min", "max"}}`: they replace both |
 | `market.earnPendingHours` | `AIGW_MARKET_EARN_PENDING_HOURS` | 0 | an earn stays pending this long (0: available at once) |
 | `market.earnPendingYoungDays` | `AIGW_MARKET_EARN_PENDING_YOUNG_DAYS` | 0 | the pending window while the seller's account is young |
 | `market.youngAccountDays` | `AIGW_MARKET_YOUNG_ACCOUNT_DAYS` | 0 | an account is young until this age |
@@ -68,8 +69,8 @@ A request's size class comes from its body size (for a sealed request, the envel
 }
 ```
 
-- `models` maps a model id to its base (`S`) price per request in credits. The price of class `c` is
-  `min(base × sizeMultipliers[c], maxPrice)`.
+- `models` maps a model id to its base price per request in credits, which is what a small one costs while `S` is 1. The
+  price of class `c` is `min(base × sizeMultipliers[c], maxPrice)`.
 - Every resulting price, and `maxPrice`, must lie within `market.minPrice..market.maxPrice`. Multipliers are whole
   numbers with `S ≤ M ≤ L`. Unknown fields are refused. `effectiveAt` defaults to now.
 - `welcomeGrant` is what a new account receives (0: nothing), once per account (ref `welcome:<owner>`).
@@ -84,9 +85,88 @@ Answer: `200 {"version", "effectiveAt", "duplicate", "prices": {"<model>": {"S",
 `GET /v1/admin/credits/prices` (scope `credits:read`) answers the current table in the same form plus `"tables"`
 (the newest ten versions with their `effectiveAt`).
 
-A priced listing of a model the current table has no price for is not offered. In price-table mode a listing's own
-`price` and `pricePerSecond` are ignored (stored as 0): an owner only turns a device × model on or off for the
-market, and `visibility: "market"` is refused (`400`) for a model without a table price.
+A model the current table has no price for is not for sale: `visibility: "market"` is refused for it (`400`), and a
+listing that is already on the market is not offered until the table has the model again.
+
+## Who sets the price
+
+The owner of a device sets the price of a small request (size `S`) for each model it shares; the table is the
+suggestion. `M` and `L` cost as many times more as in the table, and never more than its `maxPrice`. With the table
+above, 12 for `clip-vit-b16` means 12, 48 and 100.
+
+- **Setting it:** `PUT /v1/listings` with `{"node", "model", "price"}` ([SERVER.md](SERVER.md#credits)), or the account
+  page. `0` follows the suggested price, also when the table changes later; it is where every listing starts.
+  `pricePerSecond` is not used in this mode and stored as 0. A price can be set before the device is shared.
+- **Bounds:** a new price must be 0, exactly the suggested one, or between the model's lowest and highest price
+  (`market.modelLimits`, else `market.minPrice` and `market.maxPrice`; never above the table's `maxPrice`) with at most
+  two digits that count: 12, 4.5, 0.03 and 100 are fine, 7.31 is not, because an odd number would make a device easy to
+  recognise. Anything else is `400 bad_request` and changes nothing.
+- **Bounds that change later:** a stored price stays as it is, and the nearest allowed one applies. The device can still
+  be switched on and off.
+- **One fixed price for a model:** give it the same `min` and `max` in `market.modelLimits`, and make that number the
+  table's price of a small request. The operator keeps the two equal.
+- `GET /v1/listings` says what the table suggests: `suggestion.price`, the bounds as `platformMin` and `platformMax`, and
+  an empty `latencySource`, because nothing was measured for it. `GET /v1/credits` and the admin routes show the
+  table: suggested prices, not what one device asks. `GET /public/v1/market` has the lowest, middle and highest price
+  owners ask now for a small request, per model and without names.
+
+The price is for one request, however long a chat answer gets: nodes report tokens and nothing signs them. A device
+that asks more for a small request than one buyer may pay its owner per day (`market.pairSharePercent` of
+`market.maxEarnPerDay`) is never offered, so keep the highest price below that.
+
+### What a buyer pays at most
+
+Each client key has a **limit** per request:
+
+- its own (`maxPrice`, on the account page or with `PATCH /v1/admin/keys/{id}`), or the `X-Max-Price` header of a
+  request, which `GET /v1/sealing/keys` and the run both take. When both are there, the **lower** one counts: a program
+  cannot go above its key's limit.
+- neither: the **suggested price** of the model and the request's size class. So a program that knows nothing of owners'
+  prices never pays more than the table says, and less where an owner asks less. A key that may pay more needs a limit,
+  or its program a header.
+
+One limit counts for every model and every size. 0 means only devices that cost nothing. The price of a request
+depends on its size, so tell the hub how large it will be: `GET /v1/sealing/keys?model=<id>&bytes=<n>`, with the bytes
+of the sealed body (the envelope, [E2E.md](E2E.md)). Without `bytes` the list is made for a small request. A device above
+the limit for that size is left out. When all of them are, and there is no free device:
+
+```
+402 max_price_exceeded
+{"error": {"code": "max_price_exceeded", "message": "<model> costs <price> credits per request (size <class>) on the
+cheapest shared device, more than the suggested price of <price>; to allow more, set a limit for this key"}}
+```
+
+(or `… more than your limit of <limit>`). A run gets the same code when its own size costs more than its limit, before
+anything is held.
+
+### What a key was told holds
+
+A key that `GET /v1/sealing/keys` told a price pays at most that price on that device for the next **15 minutes**,
+whatever its owner, the operator or a new table changes meanwhile. A lower price counts at once.
+
+| Since the list | Answer to the run |
+|---|---|
+| the price fell | the lower price |
+| the price rose, and the list is less than 15 minutes old | the price it was told, also when the new one is above the key's limit |
+| the price rose, and the list is older | `409 job_key_unknown`: nothing is held or charged, fetch the keys again |
+| the key never fetched the keys, or the hub was restarted | the same 409 |
+| the device was free for this key (a [group](GROUPS.md) share that ended) | the same 409, however old the list is. For 15 minutes the device is not in the key's list either; after that it is listed with its price |
+
+Clients that fetch the keys for each request, or again after a `job_key_unknown`, need to do nothing. Several answers
+within 15 minutes may name different prices to one key; the lowest of them counts.
+
+The hub remembers this in memory, per client key. Two cases are left where a program can pay more than the list it
+still holds says, both with **two programs that share one key**: one of them uses a list older than 15 minutes, or the
+hub was restarted (or had to forget, at 100,000 entries) and the other program has fetched the new price since. The key's
+limit, or the suggested price, holds in both. To rule them out, give each program its own key, or send the price you
+saw as `X-Max-Price` with the run.
+
+### Going back to an older hub
+
+A hub from before owners could set prices opens the same database, but it charges the table's price, whatever an owner
+or a list said, and there a header can go above a key's limit. So start it with the market off (`AIGW_MARKETPLACE=off`);
+own devices and groups work at once. Wait 15 minutes, until no list from the newer hub is in use, then turn the market
+on. Owners' prices do not count there, and an owner who switches a device there sets its stored price to 0.
 
 ## Routing
 
@@ -95,17 +175,23 @@ routing preference:
 
 1. the buyer's own devices: free;
 2. devices shared with the buyer in a trusted group: free;
-3. other accounts' enabled market listings on this hub with a table price, whose node reports owner protections,
-   is not frozen, has room under `market.nodeInFlight`, and whose owner may still earn today: priced.
+3. other accounts' enabled market listings on this hub of a model with a table price, within the key's limit, whose
+   node reports owner protections, is not frozen, has room under `market.nodeInFlight`, and whose owner may still earn
+   today: priced.
 
 Tiers 1 and 2 are never refused for credits. `GET /v1/sealing/keys` lists the job keys in that order, each with a
-`"price"`: `{"own": true}`, `{"shared": true}`, or `{"credits": {"S", "M", "L"}}`; priced devices the available
-balance cannot cover even at `S` are left out.
+`"price"`: `{"own": true}`, `{"shared": true}`, or `{"credits": {"S", "M", "L"}}`, what this device asks; priced
+devices the available balance cannot cover at the size asked for (`bytes`, else `S`) are left out.
 
-A sealed run is addressed to one node (by its job key). When that node is priced, the hub reserves the table
-price of the model and the envelope's size class **in the same transaction as the budget checks, before it
-forwards the request** (`store.Reserve`); nothing is forwarded without the hold. If the balance does not cover it,
-or nothing at all can serve the model for this key because every free tier is empty and no priced device is
+Inside tier 3, `cheapest` takes the lowest price first and then the hub's own order, `fastest` the hub's order whatever
+it costs within the limit, and `balanced` (the default) weighs both. **A pin comes before the price:** clients stay with
+a device whose sealing key they already trust ([E2E.md](E2E.md) §5), whatever a new one asks. To take the cheapest device
+each time, start with empty pins.
+
+A sealed run is addressed to one node (by its job key). When that node is priced, the hub reserves the
+device's price for the envelope's size class, at most what the key was told, **in the same transaction as the budget
+checks, before it forwards the request** (`store.Reserve`); nothing is forwarded without the hold. If the balance does
+not cover it, or nothing at all can serve the model for this key because every free tier is empty and no priced device is
 affordable, the answer is
 
 ```
@@ -116,16 +202,18 @@ the cheapest shared device and you have <available> available; your own devices 
 
 The hold is settled when the node answered `200` with a sealed answer (the hub checks the envelope's framing, it
 cannot open it) and released (`not_served`) on anything else: a node error, a lost node, a timeout or an answer that
-is not sealed. The answer keeps `"price"` (`credits`, `sizeClass`, `priceVersion`) and `"charged"` (0 when the hold
-was released). When the ledger cannot settle, the hold is released and the answer is `503 unavailable`.
+is not sealed. The answer keeps `"price"` (`credits`, `sizeClass`, and `priceVersion`, the table in force at the run) and
+`"charged"` (0 when the hold was released). When the ledger cannot settle, the hold is released and the answer is
+`503 unavailable`.
 
 - Plaintext never reaches another account's device: in credits mode a plaintext request uses tiers 1 and 2 only,
   and when only priced devices could serve it the answer is `412 sealing_required`. In hosted mode plaintext stays
   refused everywhere.
 - Direct tickets (`/v1/route`) are issued for the buyer's own devices (tier 1) only: tier 2 (trusted groups) is
   relay only ([GROUPS.md](GROUPS.md)), and a priced request always goes through the hub's relay, which is what
-  sees its size. The relay candidate carries the price of the first offer. The older listing-priced market
-  follows the same rule ([E2E.md](E2E.md) §3, *Direct tickets*).
+  sees its size. The relay candidate carries the price of the first offer for a small request; only
+  `GET /v1/sealing/keys` tells a key a price that holds. The older listing-priced market follows the same rule for
+  tickets ([E2E.md](E2E.md) §3, *Direct tickets*).
 - `market.nodeInFlight` counts other accounts' priced requests a node is serving; a node at the cap is left out of
   `GET /v1/sealing/keys`, and a request addressed to it answers `429 busy` with `Retry-After`.
 - A key of reach `own`, the admin key and operator keys never use tier 3.
@@ -181,7 +269,7 @@ holds.
   spent, and it can be reversed. A background sweep (every minute) moves due lots to the wallet and records
   `credits.available`.
 - **Caps**: an owner earns at most `maxEarnPerDay` per UTC day, and at most `pairSharePercent` of it from any one
-  buyer (the earn after the fee counts; the routing pre-check compares the size-S price, which is never less). A
+  buyer (the earn after the fee counts; the routing pre-check compares each device's own size-S price, which is never less). A
   seller at a cap is left out of tier 3. The hold itself is refused (`409 job_key_unknown`, nothing runs, nothing is
   charged) when the earn of the request's own size class, plus the earn of the seller's credit holds still running,
   would cross a cap: the check and the reservation are one transaction, so concurrent requests cannot all pass. A
@@ -285,11 +373,13 @@ Any client key of the owner (the admin key with `?owner=`). `403 market_disabled
 ## Account page
 
 `/account/credits` (signed in, credits mode): available, pending (and when the next lot becomes available), held,
-today's earnings against the cap, the price table, the history (`?before=` for older entries), spend and earnings
+today's earnings against the cap, the suggested prices, the history (`?before=` for older entries), spend and earnings
 per day for 30 days, and the account's devices × models with a switch to share each for credits.
 
-- `POST /account/credits/share` (`node`, `model`, `on` = `1|0`): turns the listing on the market on or off.
-- `POST /account/credits/keys/{id}/reach` (`reach` = `market|own`): whether a key may use other accounts' devices.
+- `POST /account/credits/share` (`node`, `model`, `on` = `1|0`): turns the listing on the market on or off. With a field
+  `price` instead of `on` it changes only the price of a small request; empty follows the suggested price.
+- `POST /account/credits/keys/{id}/reach` (`reach` = `market|own`): whether a key may use other accounts' devices. With
+  `maxPrice` it sets the key's limit (empty: none of its own), and `cheapest` = `1` takes the cheapest device first.
 
 New keys made on the account page use only their owner's devices unless the person ticks "May use other accounts' devices" (opt-in per key, unchecked by default).
 

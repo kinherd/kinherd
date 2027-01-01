@@ -86,6 +86,7 @@ func TestListenerSlowSealedUpload(t *testing.T) {
 	e.share("carol.tv", "stub-embed")
 	e.grant(bob, "20")
 	before := e.balance(bob)
+	e.sealingKeys(key, "stub-embed")
 	for i, h2 := range []bool{false, true} {
 		ts := e.listener(h2)
 		sealed, _, err := sealing.SealRequest(job.PublicKey().Bytes(), sealing.Binding{Node: "carol.tv", Model: "stub-embed"}, "image/jpeg", jpegBytes(t), time.Now())

@@ -310,6 +310,10 @@ type reqInfo struct {
 	sealedTo string // a sealed request: the only node that holds its job key (sealed.go)
 	// shown maps another account's node this request may run on to the alias its answer names it by (alias.go).
 	shown map[string]string
+	// class is the size class of a sealed run, or of the one a key list is for ("" = small); sealedRun: the run itself,
+	// which pays at most what its key was told (shown.go)
+	class     credits.SizeClass
+	sealedRun bool
 	// tokenFloor: the least a successful run counts against token limits (sealed text runs: the hub cannot read them)
 	tokenFloor int64
 	failed     int  // the error status of a stream that had already begun with 200: what the audit and the metrics record

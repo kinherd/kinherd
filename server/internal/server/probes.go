@@ -262,8 +262,8 @@ func (s *Server) catalogue(installed []protocol.Model, owner int64) []estimate.M
 	return out
 }
 
-// ownersSetPrices: only the open marketplace has prices an owner chooses. Without a market there are none, and credits
-// mode has a fixed price list.
+// ownersSetPrices reports whether the market runs without a price table: only there is a price suggested from a device's
+// speed. In credits mode the table suggests one, whatever the device.
 func (s *Server) ownersSetPrices() bool { return s.marketEnabled() && !s.creditsMode() }
 
 // estimatePrice prices a model with the marketplace's suggestion code: the predicted latency and device class, and

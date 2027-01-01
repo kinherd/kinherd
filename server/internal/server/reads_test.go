@@ -32,10 +32,10 @@ import (
 // What one request reads from the database. Counts, not times, so the tests say the same on a busy machine.
 
 // MayEarn asks the fake's CanEarn for each node (the embedded store knows nothing of the test's freezes and caps).
-func (l *marketLedger) MayEarn(buyer int64, at []store.SellerNode, amount credits.Micro, pol credits.EarnPolicy, now time.Time) ([]bool, error) {
+func (l *marketLedger) MayEarn(buyer int64, at []store.SellerNode, amounts []credits.Micro, pol credits.EarnPolicy, now time.Time) ([]bool, error) {
 	out := make([]bool, len(at))
 	for i, n := range at {
-		out[i], _, _ = l.CanEarn(n.Seller, buyer, n.NodeKey, amount, pol, now)
+		out[i], _, _ = l.CanEarn(n.Seller, buyer, n.NodeKey, amounts[i], pol, now)
 	}
 	return out, nil
 }
@@ -206,11 +206,11 @@ func TestReadsPerRequest(t *testing.T) {
 		f      func()
 	}{
 		{"sealed run on the own device", true, 3, 0, func() {
-			r, _ := h.sealedRunTo(h.app, "stub-embed", "bob.mac", h.job, 1000, from...)
+			r, _ := h.sealedRunOnly(h.app, "stub-embed", "bob.mac", h.job, 1000, from...)
 			ok(r)
 		}},
 		{"sealed run on a priced device", true, 31, 6, func() {
-			r, m := h.sealedRunTo(h.app, "stub-embed", "acc0.pc", h.first, 1000, from...)
+			r, m := h.sealedRunOnly(h.app, "stub-embed", "acc0.pc", h.first, 1000, from...)
 			if ok(r); m["charged"] != 1.0 {
 				t.Fatalf("not charged: %s", r.body)
 			}
@@ -220,13 +220,14 @@ func TestReadsPerRequest(t *testing.T) {
 		{"GET /v1/nodes", true, 2, 0, get("/v1/nodes")},
 		{"chat, market off", false, 0, 0, func() { ok(h.do("POST", "/openai/v1/chat/completions", h.own, chat, from...)) }},
 		{"sealed run, market off", false, 0, 0, func() {
-			r, _ := h.sealedRunTo(h.own, "stub-embed", "bob.mac", h.job, 1000, from...)
+			r, _ := h.sealedRunOnly(h.own, "stub-embed", "bob.mac", h.job, 1000, from...)
 			ok(r)
 		}},
 	}
 	one := map[string]uint64{} // the bytes with one device
 	check := func(what string) {
 		t.Helper()
+		get("/v1/sealing/keys?model=stub-embed")() // a run needs the prices this names; not counted with it
 		for _, r := range requests {
 			h.srv.cfg.Market.Enabled = r.market
 			qs, bytes := cost(r.f)

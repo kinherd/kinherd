@@ -111,8 +111,10 @@ func TestViewsAnswerAsTheSingleQueries(t *testing.T) {
 			ex(`INSERT OR IGNORE INTO credit_earn_daily(day,seller,buyer,earned,requests) VALUES(?,?,?,?,1)`, Day(now.AddDate(0, 0, -r.IntN(2))), account(), account(), r.IntN(100))
 		}
 		var at []SellerNode
+		var amounts []credits.Micro // not the same for two nodes of one seller
 		for o := int64(2); o < 2+accounts; o++ {
 			at = append(at, SellerNode{o, o * 10}, SellerNode{o, o*10 + 1})
+			amounts = append(amounts, credits.Micro(r.IntN(30)), credits.Micro(10+r.IntN(60)))
 		}
 		for buyer := int64(2); buyer < 2+accounts; buyer++ {
 			shares, err := s.SharesFor(buyer)
@@ -135,16 +137,16 @@ func TestViewsAnswerAsTheSingleQueries(t *testing.T) {
 				}
 			}
 			for _, pol := range []credits.EarnPolicy{{}, {MaxPerDay: 150, PairShare: 25}, {MaxPerDay: 60, PairShare: 100}} {
-				may, err := s.MayEarn(buyer, at, 20, pol, now)
+				may, err := s.MayEarn(buyer, at, amounts, pol, now)
 				if err != nil {
 					t.Fatal(err)
 				}
 				for i, n := range at {
-					one, _, err := s.CanEarn(n.Seller, buyer, n.NodeKey, 20, pol, now)
+					one, _, err := s.CanEarn(n.Seller, buyer, n.NodeKey, amounts[i], pol, now)
 					if err != nil {
 						t.Fatal(err)
 					}
-					same("earn", fmt.Sprintf("%d of %d from %d, %+v", n.NodeKey, n.Seller, buyer, pol), one, may[i])
+					same("earn", fmt.Sprintf("%s: %d of %d from %d, %+v", amounts[i], n.NodeKey, n.Seller, buyer, pol), one, may[i])
 					questions++
 				}
 			}

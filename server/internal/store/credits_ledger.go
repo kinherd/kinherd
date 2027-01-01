@@ -478,9 +478,9 @@ const (
 		WHERE lifted_at IS NULL AND owner_id IN (SELECT value FROM json_each(?))`
 )
 
-// MayEarn is CanEarn for many nodes, with two queries however many there are; the answers are in the order of at. It
-// only chooses what is offered: Reserve checks the node again in its transaction.
-func (s *Store) MayEarn(buyer int64, at []SellerNode, amount credits.Micro, pol credits.EarnPolicy, now time.Time) ([]bool, error) {
+// MayEarn is CanEarn for many nodes, each at the amount in the same place, with two queries however many there are; the
+// answers are in the order of at. It only chooses what is offered: Reserve checks the node again in its transaction.
+func (s *Store) MayEarn(buyer int64, at []SellerNode, amounts []credits.Micro, pol credits.EarnPolicy, now time.Time) ([]bool, error) {
 	ids := make([]int64, len(at))
 	for i, n := range at {
 		ids[i] = n.Seller
@@ -521,7 +521,7 @@ func (s *Store) MayEarn(buyer int64, at []SellerNode, amount credits.Micro, pol 
 	out := make([]bool, len(at))
 	pairCap := pol.PairCap()
 	for i, n := range at {
-		e := earned[n.Seller]
+		e, amount := earned[n.Seller], amounts[i]
 		out[i] = !frozen[n] && !frozen[SellerNode{n.Seller, 0}] &&
 			(pol.MaxPerDay <= 0 || e.total+amount <= pol.MaxPerDay) && (pairCap <= 0 || e.pair+amount <= pairCap)
 	}

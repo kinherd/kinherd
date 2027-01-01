@@ -211,8 +211,15 @@ func (e *env) sealingKeys(key, model string) (int, []keyBundle, resp) {
 	return r.status, out.Keys, r
 }
 
-// sealedRunTo seals a body of n bytes (image/jpeg as far as the hub knows) to node's job key and runs it.
+// sealedRunTo lists the job keys and then runs, as every client does.
 func (e *env) sealedRunTo(key, model, node string, job *ecdh.PrivateKey, n int, hdr ...string) (resp, map[string]any) {
+	e.t.Helper()
+	e.sealingKeys(key, model)
+	return e.sealedRunOnly(key, model, node, job, n, hdr...)
+}
+
+// sealedRunOnly seals a body of n bytes (image/jpeg as far as the hub knows) to node's job key and runs it.
+func (e *env) sealedRunOnly(key, model, node string, job *ecdh.PrivateKey, n int, hdr ...string) (resp, map[string]any) {
 	e.t.Helper()
 	body := make([]byte, n)
 	for i := range body {

@@ -118,9 +118,9 @@ type Market struct {
 	// expires (late usage reports still settle, against a fresh charge).
 	HoldGraceSeconds int `yaml:"holdGraceSeconds"`
 
-	// Credits (docs/CREDITS.md). PriceTable: prices come from the table the operator pushes (PUT
-	// /v1/admin/credits/prices) per model and size class, and sellers cannot set their own; a priced listing of a
-	// model without a table price is not offered.
+	// Credits (docs/CREDITS.md). PriceTable: the table the operator pushes (PUT /v1/admin/credits/prices) per model and
+	// size class suggests the prices, and the owner of a device may set its own within MinPrice, MaxPrice and ModelLimits;
+	// a priced listing of a model without a table price is not offered.
 	PriceTable bool `yaml:"priceTable"`
 	// EarnPendingHours: an earn stays pending (not spendable, reversible) this long; 0 = available at once.
 	// EarnPendingYoungDays applies instead while the seller's account is younger than YoungAccountDays.

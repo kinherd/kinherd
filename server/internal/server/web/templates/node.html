@@ -32,13 +32,13 @@
   <h2>What it can run</h2>
   <p class="muted small">Basis: {{.Estimate.Basis}} · overall confidence {{.Estimate.Confidence}}{{range .Estimate.Notes}}<br>{{.}}{{end}}</p>
   <div class="scroll"><table>
-    <thead><tr><th>Model</th><th>Verdict</th><th>p50 / request</th><th>Backend</th><th>Source</th><th>Confidence</th><th>RAM need / free</th><th>Suggested price</th><th>Why</th></tr></thead>
+    <thead><tr><th>Model</th><th>Verdict</th><th>p50 / request</th><th>Backend</th><th>Source</th><th>Confidence</th><th>RAM need / free</th>{{if $.Priced}}<th>Suggested price</th>{{end}}<th>Why</th></tr></thead>
     <tbody>{{range .Estimate.Estimates}}
       <tr><td><a href="/admin/registry?model={{.Model}}">{{.Model}}</a>{{if .Installed}} <span class="badge neutral">installed</span>{{end}}</td>
       <td><span class="badge {{if eq .Verdict "runs"}}works{{else if eq .Verdict "runs-slowly"}}tweaks{{else}}fails{{end}}">{{.Verdict}}</span></td>
       <td class="num">{{ms .P50MS}}</td><td>{{.Backend}}</td><td>{{.Source}}</td><td>{{.Confidence}}</td>
       <td class="num">{{.Memory.NeedMB}} / {{if .Memory.AvailableMB}}{{.Memory.AvailableMB}}{{else}}?{{end}} MB</td>
-      <td class="num">{{with .Price}}{{.Price}}{{else}}–{{end}}</td>
+      {{if $.Priced}}<td class="num">{{with .Price}}{{.Price}}{{else}}–{{end}}</td>{{end}}
       <td class="small">{{join .Reasons "; "}}</td></tr>
     {{end}}</tbody>
   </table></div>

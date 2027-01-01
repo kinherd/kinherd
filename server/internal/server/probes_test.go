@@ -173,8 +173,36 @@ func TestBadProbeIgnored(t *testing.T) {
 	}
 }
 
+// A hub where no owner sets a price names none: neither in the estimates, nor on the node's page.
+func TestEstimateNamesAPriceOnlyInTheMarketplace(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		mut  func(*config.Config)
+		want bool
+	}{
+		{"plain hub", nil, false},
+		{"marketplace", func(c *config.Config) { c.Market.Enabled = true }, true},
+		{"fixed prices", func(c *config.Config) { c.Market.Enabled, c.Market.PriceTable = true, true }, false},
+	} {
+		e := newEnv(t, c.mut)
+		e.probeNode("pi", store.HomeOwner, fixture(t, "rpi5-probe.json"), protocol.Device{Manufacturer: "Raspberry Pi", Model: "Raspberry Pi 5 Model B Rev 1.0",
+			RAMMB: 8048, Accelerators: []string{"cpu"}})
+		node := e.do("GET", "/v1/nodes/pi/estimate", adminKey, nil)
+		public := e.do("POST", "/public/v1/estimate", "", fixture(t, "x86-laptop-probe.json"))
+		_, page, _ := login(t, e).get("/admin/nodes/pi")
+		for what, r := range map[string]resp{"node": node, "public": public} {
+			if r.status != 200 || strings.Contains(string(r.body), `"price"`) != c.want {
+				t.Errorf("%s, %s estimate: %d, price %v", c.name, what, r.status, !c.want)
+			}
+		}
+		if strings.Contains(page, "Suggested price") != c.want || !strings.Contains(page, "What it can run") {
+			t.Errorf("%s: node page, price %v", c.name, !c.want)
+		}
+	}
+}
+
 func TestNodeEstimateHTTP(t *testing.T) {
-	e := newEnv(t, nil)
+	e := newMarketEnv(t, nil)
 	e.probeNode("pi", store.HomeOwner, fixture(t, "rpi5-probe.json"), protocol.Device{Manufacturer: "Raspberry Pi", Model: "Raspberry Pi 5 Model B Rev 1.0",
 		RAMMB: 8048, Accelerators: []string{"cpu"}})
 	r := e.do("GET", "/v1/nodes/pi/estimate", adminKey, nil)

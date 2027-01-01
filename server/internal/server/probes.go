@@ -261,9 +261,16 @@ func (s *Server) catalogue(installed []protocol.Model, owner int64) []estimate.M
 	return out
 }
 
-// estimatePrice prices a model with the marketplace's suggestion code: the predicted latency
-// and device class, and the other listings of the model.
+// ownersSetPrices: only the open marketplace has prices an owner chooses. Without a market there are none, and credits
+// mode has a fixed price list.
+func (s *Server) ownersSetPrices() bool { return s.marketEnabled() && !s.creditsMode() }
+
+// estimatePrice prices a model with the marketplace's suggestion code: the predicted latency and device class, and
+// the other listings of the model. It is nil, and estimates name no price, where nobody sets one.
 func (s *Server) estimatePrice(node string) func(model, class string, p50 float64, source string) *market.Suggestion {
+	if !s.ownersSetPrices() {
+		return nil
+	}
 	mkt, _ := s.st.MarketListings()
 	return func(model, class string, p50 float64, source string) *market.Suggestion {
 		var others []credits.Micro

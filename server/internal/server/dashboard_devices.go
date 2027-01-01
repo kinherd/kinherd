@@ -292,6 +292,7 @@ func (d *dashboard) nodePage(w http.ResponseWriter, name string, data map[string
 		return
 	}
 	data["Title"], data["Node"], data["Estimate"] = name, name, res
+	data["Priced"] = d.s.ownersSetPrices()
 	for _, n := range d.s.nodes.Snapshot() {
 		if n.Name == name {
 			n := n

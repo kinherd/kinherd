@@ -41,13 +41,12 @@ networking. Name the hub: `kinherd-node pair http://localhost:8080` on the hub's
 
 ### The node says "PAUSED"
 
-That is the owner protection, not a fault. A computer serves only on mains power and after nobody has used it for 10 minutes (a Mac:
-10 minutes after the node starts); a phone only while it charges, with the screen off for 5 minutes, not hot and not on mobile data. While it is paused the
+That is the owner protection, not a fault. A computer serves only on mains power and after nobody has used it for 10 minutes; a phone only while it charges, with the screen off for 5 minutes, not hot and not on mobile data. While it is paused the
 hub does not offer its models.
 
 To let a computer serve while you use it, set `"idleMinutes": 0` in the `policy` part of
-`~/.config/aigw-node/config.json` and run `kinherd-node install --restart`. It still pauses on battery and when other
-programs keep the processor busy. On a phone, change *Owner protections* in the app's settings.
+`~/.config/aigw-node/config.json` and run `kinherd-node install --restart`. It still pauses on battery and, on
+Linux, when other programs keep the processor busy. On a phone, change *Owner protections* in the app's settings.
 
 ### "kinherd-node up" finds no llama-server or no model
 

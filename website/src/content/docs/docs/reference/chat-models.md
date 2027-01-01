@@ -639,9 +639,10 @@ the hub, which cannot read a sealed body ([E2E.md](https://github.com/kinherd/ki
 - **Hub limits.** A chat request is bounded by the hub's `openai.chatTimeoutSec` (300 s by default) and its
   `max_tokens` by `openai.maxTokens` (4096); the node also caps it with `maxTokens` per model.
 - **macOS.** `kinherd-node` builds and runs on macOS (`go build ./cmd/kinherd-node`) and the llama.cpp adapter is the
-  same; Homebrew's llama.cpp uses Metal. The guest policy's signals (power, input, CPU load) and the priority
-  lowering come from Linux interfaces (`/sys`, `/proc`, logind, `SCHED_IDLE`): on macOS the node cannot tell that
-  you are using the machine (it serves once `idleMinutes` have passed). `kinherd-node install` writes a launchd user
+  same; Homebrew's llama.cpp uses Metal. The guest policy sees there whether the
+  Mac is on mains power and when the keyboard, the mouse or the trackpad was last used (the HID system's idle time,
+  from `ioreg`), but not how busy other programs keep the processor; lowering the priority with `SCHED_IDLE` is
+  Linux only. `kinherd-node install` writes a launchd user
   agent (`~/Library/LaunchAgents/dev.kinherd.node.plist`: `kinherd-node run` at login, background process type, low
   I/O priority, nice 19, which llama-server inherits; log in `~/Library/Logs/kinherd-node.log`), so `pair`, `install`,
   `up` work the same as on Linux. It keeps the guest policy as configured; on a dedicated Mac you may set

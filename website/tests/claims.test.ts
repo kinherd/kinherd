@@ -68,13 +68,12 @@ describe('facts match the code', () => {
     expect(code('node-linux/internal/guest/guest.go')).toContain('Policy{RequireAC: true, RequireIdle: true, IdleMinutes: 10,');
     expect(pauses.linux).toContain('unused for 10 minutes');
   });
-  it('only a Linux node sees that somebody is using the computer', () => {
+  it('a Mac node sees keyboard and mouse, but not how busy other programs are', () => {
     const signals = code('node-linux/internal/guest/signals.go');
-    const sources = [...signals.matchAll(/(?:s\.ReadFile\(|exec\.CommandContext\(ctx, )"([^"]+)"/g)].map((m) => m[1]);
-    expect(sources).toEqual(['loginctl', '/proc/interrupts', '/proc/stat']); // none of them exists on a Mac
-    expect(readdirSync(join(repo, 'node-linux/internal/guest')).filter((f) => f.includes('darwin'))).toEqual([]);
-    expect(oneLine(code('docs/LLM.md'))).toContain('on macOS the node cannot tell that you are using the machine (it serves once `idleMinutes` have passed)');
-    expect(pauses.mac).toContain('cannot tell whether somebody is using the computer: 10 minutes after the node starts');
+    expect([...signals.matchAll(/output\([^,"]+, "([^"]+)"/g)].map((m) => m[1])).toEqual(['loginctl', 'ioreg']);
+    expect([...signals.matchAll(/s\.ReadFile\("([^"]+)"/g)].map((m) => m[1])).toEqual(['/proc/interrupts', '/proc/stat']); // neither exists on a Mac
+    expect(oneLine(code('docs/LLM.md'))).toContain('but not how busy other programs keep the processor');
+    expect(pauses.mac).toContain('uses the keyboard, the mouse or the trackpad');
   });
   it('a revocation list names models and recipes, and only a trust update removes a key', () => {
     const top = code('server/internal/revocation/revocation.go').match(/topKeys\s*=\s*map\[string\]bool\{(.*)\}/)![1]!;

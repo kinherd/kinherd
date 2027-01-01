@@ -23,13 +23,13 @@ var letGoTime, unpairTime = 30 * time.Second, 10 * time.Second
 // tell the person. It never fails: the pairing on this machine has changed already, whatever the hub says.
 func removeOldKey(ctx context.Context, p config.Paths, old *config.Credentials) string {
 	waitLetGo(ctx, p)
+	left := fmt.Sprintf("If that node is still listed on %s (the dashboard's Nodes page, or Devices in your account), remove it there yourself.", old.Hub)
 	gone, err := unpair(ctx, old)
 	switch {
 	case err != nil:
-		return fmt.Sprintf("The hub did not confirm that it removed the old key of node %q: %v.\nIf that node is still listed on %s (the dashboard's Nodes page, or Devices in your account), remove it there yourself.",
-			old.NodeName, err, old.Hub)
+		return fmt.Sprintf("The hub did not confirm that it removed the old key of node %q: %v.\n%s", old.NodeName, err, left)
 	case gone:
-		return fmt.Sprintf("The hub does not accept the old key of node %q any more.", old.NodeName)
+		return fmt.Sprintf("The hub does not accept the old key of node %q any more: it was removed, or its account is switched off.\n%s", old.NodeName, left)
 	}
 	return fmt.Sprintf("The hub removed the old key of node %q.", old.NodeName)
 }
@@ -49,7 +49,7 @@ func waitLetGo(ctx context.Context, p config.Paths) {
 }
 
 // unpair asks the hub to remove c's own key (docs/PAIRING.md, "Unpairing"), at the addresses the node link uses. gone:
-// the hub did not know the key any more.
+// the hub does not accept the key any more.
 func unpair(ctx context.Context, c *config.Credentials) (gone bool, err error) {
 	if err := c.Pin.CheckLink(c.WSURL, c.Pin.CertSHA256); err != nil {
 		return false, err

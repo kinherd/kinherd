@@ -241,7 +241,7 @@ func TestLinkFraming(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	s := l.Status()
-	if s.State != StateBackoff || !strings.Contains(s.LastError, "revoked") || time.Until(s.RetryAt) < 25*time.Second {
+	if s.State != StateBackoff || !strings.Contains(s.LastError, "was removed there, pair again; if its account is switched off, the node connects again") || time.Until(s.RetryAt) < 25*time.Second {
 		t.Errorf("after 4401: %+v", s)
 	}
 }

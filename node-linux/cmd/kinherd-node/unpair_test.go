@@ -105,7 +105,7 @@ func TestResetRemovesTheKeyOnTheHub(t *testing.T) {
 		want   string
 	}{
 		{"removed", 200, `The hub removed the old key of node "box".`},
-		{"unknown", 401, `The hub does not accept the old key of node "box" any more.`},
+		{"unknown", 401, `The hub does not accept the old key of node "box" any more: it was removed, or its account is switched off.`},
 		{"older hub", 404, `did not confirm that it removed the old key of node "box": it answered 404 Not Found.`},
 		{"database busy", 503, `did not confirm that it removed the old key of node "box": it answered 503 Service Unavailable.`},
 		{"redirect", 302, `did not confirm that it removed the old key of node "box": it answered 302 Found.`},
@@ -127,7 +127,7 @@ func TestResetRemovesTheKeyOnTheHub(t *testing.T) {
 			if err != nil || !strings.Contains(out, x.want) {
 				t.Errorf("%v\n%s", err, out)
 			}
-			if strings.Contains(x.want, "did not confirm") != strings.Contains(out, "If that node is still listed on "+h.URL) {
+			if (x.status != 200) != strings.Contains(out, "If that node is still listed on "+h.URL) {
 				t.Errorf("what to do:\n%s", out)
 			}
 			if h.said() != calls {

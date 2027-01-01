@@ -249,8 +249,8 @@ A node that resets its pairing (the app's *Reset pairing*, a node reset) should 
 `POST /v1/nodes/unpair` with its node key (also on the LAN listener, also while pending). The hub revokes that key,
 exactly as *Remove* on the dashboard or on the account's Devices page does: its sessions close, and on an account
 the device no longer counts against the device limit. The answer is `200 {"ok":true,"name":"<node>"}`; a key can
-only remove itself (any other kind of key gets 403), and a revoked key gets 401. A node that cannot reach the hub
-resets locally anyway; the hub then keeps the old device until someone removes it.
+only remove itself (any other kind of key gets 403), and a key that is revoked, or whose account is disabled, gets 401.
+A node that cannot reach the hub resets locally anyway; the hub then keeps the old device until someone removes it.
 
 On a computer, `kinherd-node reset` (or `unpair`, the same command) forgets the token and the hub's pin, keeps the models
 and has the hub remove the old key. `kinherd-node pair --again` has the hub remove the old key too, but only once the new

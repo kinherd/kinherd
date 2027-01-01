@@ -548,9 +548,9 @@ const maxSocketPath = 100
 // temporary directories, never the later start's files at the same paths.
 func (s *Server) prepare(ctx context.Context, pr *progress, my int64) (*launch, error) {
 	current := func() bool { return s.prepGen.Load() == my }
-	setIfCurrent := func(f func()) {
+	setIfCurrent := func(f func()) { // once ctx ended the status says why: refused or paused
 		s.set(func() {
-			if current() {
+			if current() && ctx.Err() == nil {
 				f()
 			}
 		})

@@ -28,16 +28,16 @@ func TestPassingRefusalRetriedOnResume(t *testing.T) {
 		{name: "planning too slow", reason: "did not finish within", retried: true, setUp: func(t *testing.T, bad *atomic.Bool, tries *atomic.Int32) {
 			planTimeout = 200 * time.Millisecond
 			planHook = func() {
-				if tries.Add(1); bad.Load() {
-					time.Sleep(300 * time.Millisecond)
+				for tries.Add(1); bad.Load(); { // until the start is refused
+					time.Sleep(10 * time.Millisecond)
 				}
 			}
 		}},
 		{name: "no progress while hashing", reason: "no progress for", retried: true, setUp: func(t *testing.T, bad *atomic.Bool, tries *atomic.Int32) {
 			hashStall = 200 * time.Millisecond
 			prepareHook = func(*progress) {
-				if tries.Add(1); bad.Load() {
-					time.Sleep(400 * time.Millisecond)
+				for tries.Add(1); bad.Load(); {
+					time.Sleep(10 * time.Millisecond)
 				}
 			}
 		}},

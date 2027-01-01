@@ -343,7 +343,7 @@ func TestRemovalPastPendingUpdate(t *testing.T) {
 		tr = append(tr, trustRow{serial: r.Serial, doc: r.Doc})
 	}
 	if rp := replayChain(e.srv.cfgKeys, nil, tr, time.Now().Add(6*24*time.Hour), 0, nil); rp.eff[zID] == nil || rp.eff[kID] != nil {
-		t.Errorf("once due: %v", sortedIDs(rp.eff))
+		t.Errorf("once due: %v", sortedKeys(rp.eff))
 	}
 }
 
@@ -488,7 +488,7 @@ func TestEarlyRemovalSurvivesClockRollback(t *testing.T) {
 		mk(3, 2, now.Add(-time.Minute), nil, []string{signing.KeyID(kPub)}, bPriv)}
 	rp := replayChain(cfg, nil, rows, now, 0, nil)
 	if rp.eff[signing.KeyID(kPub)] != nil || len(rp.early) != 1 || rp.early[0] != 3 {
-		t.Fatalf("early removal: %v %v", sortedIDs(rp.eff), rp.early)
+		t.Fatalf("early removal: %v %v", sortedKeys(rp.eff), rp.early)
 	}
 	past := now.Add(-30 * time.Minute) // update 3 is not due by this clock
 	if rp := replayChain(cfg, nil, rows, past, 1, map[int64]bool{3: true}); rp.eff[signing.KeyID(kPub)] != nil {

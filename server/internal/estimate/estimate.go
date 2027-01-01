@@ -13,6 +13,7 @@ package estimate
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -233,7 +234,7 @@ func deviceInfo(in Input) DeviceInfo {
 	}
 	d.RAMMB = in.Device.RAMMB
 	for _, a := range in.Device.Accelerators {
-		if c := devclass.BackendClass(a); c != "" && !contains(d.Accelerators, c) {
+		if c := devclass.BackendClass(a); c != "" && !slices.Contains(d.Accelerators, c) {
 			d.Accelerators = append(d.Accelerators, c)
 		}
 	}
@@ -268,7 +269,7 @@ func deviceInfo(in Input) DeviceInfo {
 				ri.RefGflops = math.Round(probe.RefModelGflops/(r.RefModelP50Ms/1000)*10) / 10
 			}
 			d.Runtimes = append(d.Runtimes, ri)
-			if !contains(d.Accelerators, ri.Class) {
+			if !slices.Contains(d.Accelerators, ri.Class) {
 				d.Accelerators = append(d.Accelerators, ri.Class)
 			}
 		}
@@ -284,15 +285,6 @@ func classOf(backend string) string {
 		return c
 	}
 	return devclass.ClassCPU
-}
-
-func contains(xs []string, x string) bool {
-	for _, v := range xs {
-		if v == x {
-			return true
-		}
-	}
-	return false
 }
 
 // requestGflops is the operations of one request, 0 when unknown.

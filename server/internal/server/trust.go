@@ -221,8 +221,8 @@ func (s *Server) adminTrustRepair(w http.ResponseWriter, r *http.Request) {
 			apierr.Write(w, apierr.Internal, "writing the record of configured keys failed")
 			return
 		}
-		slog.Warn("record of configured publisher keys started again from the configuration", "keys", strings.Join(sortedIDs(s.cfgKeys), ","))
-		audit("record of configured publisher keys started again: " + strings.Join(sortedIDs(s.cfgKeys), ","))
+		slog.Warn("record of configured publisher keys started again from the configuration", "keys", strings.Join(sortedKeys(s.cfgKeys), ","))
+		audit("record of configured publisher keys started again: " + strings.Join(sortedKeys(s.cfgKeys), ","))
 	}
 	s.refreshTrust()
 	s.pushTrustAll()

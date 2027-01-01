@@ -14,6 +14,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -311,7 +312,7 @@ func (s *Server) embeddings(w http.ResponseWriter, r *http.Request, p *auth.Prin
 			}
 			ri.path = worsePath(ri.path, sub.path)
 			for _, m := range sub.missing {
-				if !containsStr(ri.missing, m) {
+				if !slices.Contains(ri.missing, m) {
 					ri.missing = append(ri.missing, m)
 				}
 			}

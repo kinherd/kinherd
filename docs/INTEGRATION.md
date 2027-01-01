@@ -54,7 +54,7 @@ If any check fails, IPC is skipped (logcat tag `GatewayClient`) and the direct, 
 
 ## 3. Hub credentials
 
-Create a key for the app on the hub (dashboard, *API keys*), scoped to `clip-l14-336`. The hub has a public certificate,
+Create a key for the app on the hub (dashboard, *Keys*), scoped to `clip-l14-336`. The hub has a public certificate,
 so the app needs only the hub URL and the key:
 
 ```sh

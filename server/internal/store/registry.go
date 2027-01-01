@@ -206,9 +206,6 @@ func upsertModel(x execer, m ModelEntry) error {
 	return err
 }
 
-// UpsertModel records model metadata (empty fields never overwrite known ones).
-func (s *Store) UpsertModel(m ModelEntry) error { return upsertModel(s.db, m) }
-
 // ValidateResult normalises a submitted result.
 func ValidateResult(r *Result) error {
 	r.Model, r.Version = strings.TrimSpace(r.Model), strings.TrimSpace(r.Version)

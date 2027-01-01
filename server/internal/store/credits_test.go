@@ -584,6 +584,9 @@ func TestCreditReversal(t *testing.T) {
 	if again, dup, err := f.s.ReverseEarn(rv, f.now); err != nil || !dup || len(again) != 3 {
 		t.Fatalf("second: %+v %v %v", again, dup, err)
 	}
+	if _, _, err := f.s.AdjustCredits(CreditAdjustment{Owner: f.buyer, Amount: c1, Ref: "rev-2", Reason: "x", Actor: "y"}, f.now); !errors.Is(err, ErrRefConflict) {
+		t.Fatalf("adjustment with a reversal's ref: %v", err)
+	}
 	if s := f.summary(f.buyer); s.Available != 11*c1 {
 		t.Fatalf("buyer %+v", s)
 	}
@@ -672,8 +675,8 @@ func TestCreditFreezes(t *testing.T) {
 	if err != nil || lifted.LiftedAt == nil || lifted.LiftedBy != "op" {
 		t.Fatalf("%+v %v", lifted, err)
 	}
-	if _, err := f.s.LiftFreeze(ownerFz.ID, "op", f.now); err != nil {
-		t.Fatal("second lift:", err)
+	if again, err := f.s.LiftFreeze(ownerFz.ID, "someone else", f.now.Add(time.Minute)); err != nil || again.LiftedBy != "op" || !again.LiftedAt.Equal(*lifted.LiftedAt) {
+		t.Fatalf("second lift: %+v %v", again, err)
 	}
 	if _, err := f.s.LiftFreeze(999, "op", f.now); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("unknown freeze: %v", err)
@@ -843,7 +846,7 @@ func TestCreditMigrationsOnOldDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := marketSchema
+	old := ownerSchema + listingSchema + marketSchema
 	for _, r := range ledgerKindRebuilds {
 		old = strings.Replace(old, r.new, r.old, 1)
 	}
@@ -971,6 +974,20 @@ func TestCreditReserveChecksEarnCap(t *testing.T) {
 	if _, err := f.s.Reserve(r); !errors.Is(err, ErrEarnCap) {
 		t.Fatalf("L over the daily cap: %v", err)
 	}
+	// A running request counts toward the daily cap as well: 0.85 settled + 0.85 running + 8.5 is over 10.
+	daily := credits.EarnPolicy{MaxPerDay: 10 * c1}
+	r = req("r:cap:day", 10*c1, credits.SizeL)
+	r.Buyer, r.EarnPolicy = other, &daily
+	if _, err := f.s.Reserve(r); !errors.Is(err, ErrEarnCap) {
+		t.Fatalf("running hold not counted toward the daily cap: %v", err)
+	}
+	r.Amount = 9 * c1 // 0.85 + 0.85 + 7.65 fits
+	if _, err := f.s.Reserve(r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.ReleaseHold("r:cap:day", credits.ReleaseNotServed, f.now); err != nil {
+		t.Fatal(err)
+	}
 	// Without a policy (the legacy market) nothing changes.
 	if _, err := f.s.Reserve(f.req("r:cap:nopol", 4*c1)); err != nil {
 		t.Fatal(err)
@@ -1047,8 +1064,8 @@ func TestCreditPruneCreditDetail(t *testing.T) {
 	}
 	var withPair, oldPairs, newPairs int
 	_ = f.s.db.QueryRow(`SELECT COUNT(*) FROM credit_entries WHERE counterparty<>0 AND ref LIKE 'settle:r:old:%'`).Scan(&withPair)
-	_ = f.s.db.QueryRow(`SELECT COUNT(*) FROM credit_earn_daily WHERE day=?`, dayOf(old)).Scan(&oldPairs)
-	_ = f.s.db.QueryRow(`SELECT COUNT(*) FROM credit_earn_daily WHERE day=?`, dayOf(f.now)).Scan(&newPairs)
+	_ = f.s.db.QueryRow(`SELECT COUNT(*) FROM credit_earn_daily WHERE day=?`, Day(old)).Scan(&oldPairs)
+	_ = f.s.db.QueryRow(`SELECT COUNT(*) FROM credit_earn_daily WHERE day=?`, Day(f.now)).Scan(&newPairs)
 	if withPair != 0 || oldPairs != 0 || newPairs != 1 {
 		t.Fatalf("old entries with a counterparty %d, old pair rows %d, today's %d", withPair, oldPairs, newPairs)
 	}

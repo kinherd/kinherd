@@ -40,7 +40,8 @@ func TestPairingSingleUseAndExpiry(t *testing.T) {
 	if wins != 1 {
 		t.Fatalf("%d claims succeeded", wins)
 	}
-	if err := s.CompletePairing(p.ID, 7, "tv", `{"model":"x"}`); err != nil {
+	k, _, err := s.CreatePairedNodeKey("pep", PairedKey{Name: "tv", Status: ApprovalApproved, Source: "code", PairingID: p.ID})
+	if err != nil {
 		t.Fatal(err)
 	}
 	_, expired, _ := s.CreatePairing("pep", "", -time.Second)
@@ -55,7 +56,7 @@ func TestPairingSingleUseAndExpiry(t *testing.T) {
 		t.Fatalf("cancelled: %v", err)
 	}
 	ps, _ := s.Pairings()
-	if len(ps) != 3 || ps[2].UsedAt == nil || ps[2].NodeName != "tv" || ps[2].KeyID != 7 {
+	if len(ps) != 3 || ps[2].UsedAt == nil || ps[2].NodeName != "tv" || ps[2].KeyID != k.ID {
 		t.Fatalf("list: %+v", ps)
 	}
 }
@@ -118,7 +119,7 @@ func TestApprovalStatusFailsClosed(t *testing.T) {
 	if st, err := s.ApprovalStatus(42); err != nil || st != ApprovalApproved {
 		t.Fatalf("no row (admin-made key): %q %v", st, err)
 	}
-	_ = s.AddApproval(Approval{KeyID: 7, NodeName: "tv", Status: ApprovalPending, Source: "code"})
+	_ = addApproval(s.db, Approval{KeyID: 7, NodeName: "tv", Status: ApprovalPending, Source: "code"})
 	if st, _ := s.ApprovalStatus(7); st != ApprovalPending {
 		t.Fatalf("pending: %q", st)
 	}

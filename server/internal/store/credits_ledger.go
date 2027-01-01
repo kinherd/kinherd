@@ -52,19 +52,6 @@ func checkAmount(a credits.Micro, signed bool) error {
 	return nil
 }
 
-func dayOf(t time.Time) string { return t.UTC().Format("2006-01-02") }
-
-func ownerExists(tx *sql.Tx, owner int64) error {
-	var n int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM owners WHERE id=?`, owner).Scan(&n); err != nil {
-		return err
-	}
-	if n == 0 {
-		return sql.ErrNoRows
-	}
-	return nil
-}
-
 // --- entries ---
 
 func insertEntry(tx *sql.Tx, e *CreditEntry, txID int64) error {
@@ -241,11 +228,10 @@ func earnCapped(tx interface {
 	QueryRow(string, ...any) *sql.Row
 	Query(string, ...any) (*sql.Rows, error)
 }, seller, buyer int64, earn credits.Micro, pol credits.EarnPolicy, now time.Time, heldExcept int64) (bool, error) {
-	day := dayOf(now)
+	day := Day(now)
 	var heldAll, heldPair credits.Micro
 	if heldExcept >= 0 && (pol.MaxPerDay > 0 || pol.PairCap() > 0) {
-		rows, err := tx.Query(`SELECT buyer_owner, amount, fee_bps FROM holds WHERE state='held' AND size_class<>'' AND seller_owner=? AND id<>?`,
-			seller, heldExcept)
+		rows, err := tx.Query(sellerOpenHolds, seller, heldExcept)
 		if err != nil {
 			return false, err
 		}
@@ -434,7 +420,7 @@ func (s *Store) SettleHold(ref string, st CreditSettlement, pol credits.EarnPoli
 			js = append(js, entryJSON(es[i], isEarn && pending))
 		}
 		if _, err := tx.Exec(`INSERT INTO credit_earn_daily(day,seller,buyer,earned,requests) VALUES(?,?,?,?,1)
-			ON CONFLICT(day,seller,buyer) DO UPDATE SET earned=earned+excluded.earned, requests=requests+1`, dayOf(now), st.Seller, h.Buyer, int64(earn)); err != nil {
+			ON CONFLICT(day,seller,buyer) DO UPDATE SET earned=earned+excluded.earned, requests=requests+1`, Day(now), st.Seller, h.Buyer, int64(earn)); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE holds SET state='captured', settled_at=?, seller_owner=?, node=?, listing_id=?, node_key=?, captured=captured+?,
@@ -485,13 +471,16 @@ func (s *Store) Frozen(owner, nodeKey int64) (bool, error) { return frozen(s.db,
 
 // --- balances and history ---
 
-// balanceCols are an owner's available, held, pending, frozen and entries sum (the owner id is the one argument
-// of every subquery, bound once per row through o.id).
+// balanceCols are an owner's available, held, pending and frozen credits (o.id is the owner). entriesCol is the sum
+// of all entries the owner ever had: only reconciliation needs it, and it costs more with every request.
 const balanceCols = `COALESCE((SELECT balance FROM ledger_accounts a WHERE a.kind='wallet' AND a.owner_id=o.id),0),
-	COALESCE((SELECT SUM(amount-captured) FROM holds h WHERE h.buyer_owner=o.id AND h.state='held'),0),
+	COALESCE((SELECT SUM(amount-captured) FROM ` + openHolds + ` WHERE h.buyer_owner=o.id AND h.state='held'),0),
 	COALESCE((SELECT SUM(amount) FROM credit_pending p WHERE p.owner_id=o.id AND p.state='pending'),0),
-	COALESCE((SELECT SUM(amount) FROM credit_pending p WHERE p.owner_id=o.id AND p.state='frozen'),0),
-	COALESCE((SELECT SUM(amount) FROM credit_entries e WHERE e.owner_id=o.id),0)`
+	COALESCE((SELECT SUM(amount) FROM credit_pending p WHERE p.owner_id=o.id AND p.state='frozen'),0)`
+
+const entriesCol = `COALESCE((SELECT SUM(amount) FROM credit_entries e WHERE e.owner_id=o.id),0)`
+
+const balanceSelect = `SELECT o.id, ` + balanceCols + `, 0 FROM owners o WHERE o.id=?`
 
 func scanBalance(row interface{ Scan(...any) error }) (CreditBalance, error) {
 	var b CreditBalance
@@ -505,21 +494,23 @@ func scanBalance(row interface{ Scan(...any) error }) (CreditBalance, error) {
 
 // CreditSummary is owner's balance at now; sql.ErrNoRows when there is no such owner.
 func (s *Store) CreditSummary(owner int64, pol credits.EarnPolicy, now time.Time) (CreditSummary, error) {
-	b, err := scanBalance(s.db.QueryRow(`SELECT o.id, `+balanceCols+` FROM owners o WHERE o.id=?`, owner))
+	b, err := scanBalance(s.db.QueryRow(balanceSelect, owner))
 	if err != nil {
 		return CreditSummary{Owner: owner}, err
 	}
 	sum := CreditSummary{Owner: owner, Available: b.Available, Held: b.Held, Pending: b.Pending, Frozen: b.Frozen, EarnCap: max(pol.MaxPerDay, 0)}
 	var next sql.NullInt64
 	var today int64
-	if err := s.db.QueryRow(`SELECT MIN(release_at) FROM credit_pending WHERE owner_id=? AND state='pending'`, owner).Scan(&next); err != nil {
-		return sum, err
+	if b.Pending > 0 { // without lots of its own the query would walk those of every owner
+		if err := s.db.QueryRow(`SELECT MIN(release_at) FROM credit_pending WHERE owner_id=? AND state='pending'`, owner).Scan(&next); err != nil {
+			return sum, err
+		}
 	}
 	if next.Valid {
 		t := time.UnixMilli(next.Int64).UTC()
 		sum.NextAvailableAt = &t
 	}
-	if err := s.db.QueryRow(`SELECT COALESCE(SUM(earned),0) FROM credit_earn_daily WHERE day=? AND seller=?`, dayOf(now), owner).Scan(&today); err != nil {
+	if err := s.db.QueryRow(`SELECT COALESCE(SUM(earned),0) FROM credit_earn_daily WHERE day=? AND seller=?`, Day(now), owner).Scan(&today); err != nil {
 		return sum, err
 	}
 	sum.EarnedToday = credits.Micro(today)
@@ -616,7 +607,7 @@ func (s *Store) CreditBalances(after int64, limit int) ([]CreditBalance, error) 
 	if limit <= 0 {
 		return out, nil
 	}
-	rows, err := s.db.Query(`SELECT o.id, `+balanceCols+` FROM owners o WHERE o.id>? ORDER BY o.id LIMIT ?`, after, limit)
+	rows, err := s.db.Query(`SELECT o.id, `+balanceCols+`, `+entriesCol+` FROM owners o WHERE o.id>? ORDER BY o.id LIMIT ?`, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -716,11 +707,6 @@ func (s *Store) GrantCredits(g CreditGrant, now time.Time) (CreditEntry, bool, e
 	return e, dup, err
 }
 
-func refPrefixUsed(tx *sql.Tx, ref string) (bool, error) {
-	_, ok, err := entryByRef(tx, ref)
-	return ok, err
-}
-
 // AdjustCredits records a signed operator correction of owner's available balance against issuance. A negative
 // one beyond the available balance is ErrInsufficient. The bool is true when ref was applied before.
 func (s *Store) AdjustCredits(a CreditAdjustment, now time.Time) ([]CreditEntry, bool, error) {
@@ -744,7 +730,7 @@ func (s *Store) AdjustCredits(a CreditAdjustment, now time.Time) ([]CreditEntry,
 			out, dup = []CreditEntry{e}, ok
 			return err
 		}
-		if used, err := refPrefixUsed(tx, "reverse:"+a.Ref+":1"); err != nil || used {
+		if _, used, err := entryByRef(tx, "reverse:"+a.Ref+":1"); err != nil || used {
 			if used {
 				return ErrRefConflict
 			}
@@ -801,7 +787,7 @@ func (s *Store) ReverseEarn(r CreditReversal, now time.Time) ([]CreditEntry, boo
 			}
 			return err
 		}
-		if used, err := refPrefixUsed(tx, "adjust:"+r.Ref+":1"); err != nil || used {
+		if _, used, err := entryByRef(tx, "adjust:"+r.Ref+":1"); err != nil || used {
 			if used {
 				return ErrRefConflict
 			}
@@ -955,13 +941,6 @@ func (s *Store) FreezeCredits(f CreditFreeze, now time.Time) (CreditFreezeRow, b
 	return row, dup, err
 }
 
-func btoi(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
-}
-
 // LiftFreeze lifts freeze id: its lots go back to pending (and mature on the next sweep when due) unless another
 // active freeze still covers them, and credits.unfrozen is recorded. Lifting a lifted freeze changes nothing.
 // sql.ErrNoRows when there is no such freeze.
@@ -1099,7 +1078,7 @@ func (s *Store) RecordCanary(c CanaryResult, now time.Time) (CanaryRow, bool, er
 			return err
 		}
 		res, err := tx.Exec(`INSERT INTO credit_canary(ref,node_key,owner_id,model,ok,latency_ms,reason,created_at) VALUES(?,?,?,?,?,?,?,?)`,
-			c.Ref, c.NodeKey, owner, c.Model, btoi(c.OK), c.LatencyMS, c.Reason, now.UnixMilli())
+			c.Ref, c.NodeKey, owner, c.Model, boolInt(c.OK), c.LatencyMS, c.Reason, now.UnixMilli())
 		if err != nil {
 			return err
 		}
@@ -1215,11 +1194,13 @@ func (s *Store) MaturePending(now time.Time, limit int) (int, error) {
 // CreditCheck verifies the credits ledger against the double-entry ledger: LedgerCheck, then for every owner the
 // sum of its entries equals available + held + pending + frozen, the platform's entries (fees, less reversed
 // fees) equal the platform account, and every owner's open lots equal its pending account.
-func (s *Store) CreditCheck() error {
-	if err := s.LedgerCheck(); err != nil {
+func (s *Store) CreditCheck() error { return s.readTx(creditCheck) }
+
+func creditCheck(tx *sql.Tx) error {
+	if err := ledgerCheck(tx); err != nil {
 		return err
 	}
-	rows, err := s.db.Query(`SELECT o.id, ` + balanceCols + ` FROM (SELECT id FROM owners UNION SELECT owner_id FROM credit_entries WHERE owner_id<>0
+	rows, err := tx.Query(`SELECT o.id, ` + balanceCols + `, ` + entriesCol + ` FROM (SELECT id FROM owners UNION SELECT owner_id FROM credit_entries WHERE owner_id<>0
 		UNION SELECT owner_id FROM ledger_accounts WHERE kind IN ('wallet','pending') UNION SELECT buyer_owner FROM holds WHERE state='held') o ORDER BY o.id`)
 	if err != nil {
 		return err
@@ -1243,7 +1224,7 @@ func (s *Store) CreditCheck() error {
 		return fmt.Errorf("credits: %d owners differ from their entries (%s)", len(bad), strings.Join(bad[:min(len(bad), 5)], "; "))
 	}
 	var plat, fees int64
-	if err := s.db.QueryRow(`SELECT COALESCE((SELECT balance FROM ledger_accounts WHERE kind='platform' AND owner_id=0),0),
+	if err := tx.QueryRow(`SELECT COALESCE((SELECT balance FROM ledger_accounts WHERE kind='platform' AND owner_id=0),0),
 		COALESCE((SELECT SUM(amount) FROM credit_entries WHERE owner_id=0),0)`).Scan(&plat, &fees); err != nil {
 		return err
 	}
@@ -1251,7 +1232,7 @@ func (s *Store) CreditCheck() error {
 		return fmt.Errorf("credits: platform account %s, platform entries %s", credits.Micro(plat), credits.Micro(fees))
 	}
 	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM (SELECT owner_id FROM credit_pending UNION SELECT owner_id FROM ledger_accounts WHERE kind='pending') o
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM (SELECT owner_id FROM credit_pending UNION SELECT owner_id FROM ledger_accounts WHERE kind='pending') o
 		WHERE COALESCE((SELECT SUM(amount) FROM credit_pending p WHERE p.owner_id=o.owner_id AND p.state IN ('pending','frozen')),0)
 		   <> COALESCE((SELECT balance FROM ledger_accounts a WHERE a.kind='pending' AND a.owner_id=o.owner_id),0)`).Scan(&n); err != nil {
 		return err
@@ -1259,7 +1240,7 @@ func (s *Store) CreditCheck() error {
 	if n > 0 {
 		return fmt.Errorf("credits: %d owners' open lots differ from their pending account", n)
 	}
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM (SELECT entry_id FROM credit_pending p LEFT JOIN credit_entries e ON e.id=p.entry_id
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM (SELECT entry_id FROM credit_pending p LEFT JOIN credit_entries e ON e.id=p.entry_id
 		WHERE e.id IS NULL OR e.kind<>'earn' OR e.amount<>p.amount OR e.owner_id<>p.owner_id)`).Scan(&n); err != nil {
 		return err
 	}
@@ -1286,7 +1267,7 @@ func (s *Store) PruneCreditDetail(days int, now time.Time) (entries, pairs int64
 			return err
 		}
 		entries, _ = res.RowsAffected()
-		res, err = tx.Exec(`DELETE FROM credit_earn_daily WHERE day<?`, dayOf(cut))
+		res, err = tx.Exec(`DELETE FROM credit_earn_daily WHERE day<?`, Day(cut))
 		if err != nil {
 			return err
 		}

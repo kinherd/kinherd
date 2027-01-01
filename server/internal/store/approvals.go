@@ -59,11 +59,7 @@ type Approval struct {
 	DecidedAt *time.Time `json:"decidedAt,omitempty"`
 }
 
-// AddApproval records a newly paired node key with status (pending or approved).
-func (s *Store) AddApproval(a Approval) error {
-	return addApproval(s.db, a)
-}
-
+// addApproval records a newly paired node key with status (pending or approved).
 func addApproval(x execer, a Approval) error {
 	var decided any
 	if a.Status != ApprovalPending {
@@ -363,12 +359,6 @@ func (s *Store) PollDeviceAuth(pepper, deviceCode string) (DeviceAuth, string, e
 		return d, PollExpired, nil
 	}
 	return d, PollApproved, nil
-}
-
-// CompleteDeviceAuth records the key a consumed request produced.
-func (s *Store) CompleteDeviceAuth(id, keyID int64, nodeName string) error {
-	_, err := s.db.Exec(`UPDATE device_auth SET key_id=?, node_name=? WHERE id=?`, keyID, nodeName, id)
-	return err
 }
 
 // ExpireDeviceAuth moves a request's expiry (tests).

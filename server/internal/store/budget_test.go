@@ -5,6 +5,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -347,4 +348,60 @@ func TestLateUseWithinBudget(t *testing.T) {
 		t.Fatalf("late use within budget: %s %v", c, err)
 	}
 	checkLedger(t, s)
+}
+
+// KeyCaps gives what KeyBudget gives for caps that exist, nothing for the others, and does not sum the holds of a
+// key and team without a cap.
+func TestKeyCaps(t *testing.T) {
+	s := open(t)
+	now := time.Now()
+	o, free := budgetKey(t, s, "alice", "alice.free", KeyLimitsInput{})
+	capped, err := s.CreateTeam(o.ID, TeamInput{Name: ptr("capped"), MaxBudget: ptr(100 * credits.Unit)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uncapped, err := s.CreateTeam(o.ID, TeamInput{Name: ptr("uncapped")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := ptr(50 * credits.Unit)
+	_, own := budgetKey(t, s, "alice", "alice.own", KeyLimitsInput{MaxBudget: limit})
+	_, viaTeam := budgetKey(t, s, "alice", "alice.team", KeyLimitsInput{Team: &capped.ID})
+	_, both := budgetKey(t, s, "alice", "alice.both", KeyLimitsInput{Team: &capped.ID, MaxBudget: limit, BudgetPeriod: ptr(PeriodDaily)})
+	_, openTeam := budgetKey(t, s, "alice", "alice.open", KeyLimitsInput{Team: &uncapped.ID})
+	for i, k := range []Key{free, own, viaTeam, both, openTeam} {
+		if _, err := s.Reserve(keyHold(fmt.Sprintf("h%d", i), o, k, 3*credits.Unit)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		key           Key
+		hasKey, hasTm bool
+	}{{free, false, false}, {own, true, false}, {viaTeam, false, true}, {both, true, true}, {openTeam, false, false}} {
+		wantKey, wantTeam, err := s.KeyBudget(c.key.ID, c.key.Name, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ks, ts, err := s.KeyCaps(c.key.ID, c.key.Name, now)
+		if err != nil || (ks != nil) != c.hasKey || (ts != nil) != c.hasTm {
+			t.Fatalf("%s: key %+v team %+v %v", c.key.Name, ks, ts, err)
+		}
+		if ks != nil && !reflect.DeepEqual(*ks, wantKey) {
+			t.Errorf("%s: key cap %+v, KeyBudget %+v", c.key.Name, *ks, wantKey)
+		}
+		if ts != nil && (!reflect.DeepEqual(ts, wantTeam) || ts.Spent != 6*credits.Unit) { // both team keys
+			t.Errorf("%s: team cap %+v, KeyBudget %+v", c.key.Name, ts, wantTeam)
+		}
+	}
+	if _, err := s.DB().Exec(`ALTER TABLE holds RENAME TO holds_gone`); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []Key{free, openTeam} {
+		if ks, ts, err := s.KeyCaps(k.ID, k.Name, now); ks != nil || ts != nil || err != nil {
+			t.Errorf("%s: reads the holds without a cap: %v", k.Name, err)
+		}
+	}
+	if _, _, err := s.KeyCaps(viaTeam.ID, viaTeam.Name, now); err == nil {
+		t.Error("the team's spend was not read")
+	}
 }

@@ -130,13 +130,15 @@ func Open(path, jsonlPath string) (*Store, error) {
 	// _txlock=immediate: transactions take the write lock at BEGIN (waiting up to busy_timeout). A deferred
 	// transaction that reads and then writes fails at once with SQLITE_BUSY when another connection wrote in
 	// between (WAL snapshot upgrade), which dropped ledger settlements of direct uses under load.
-	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
+	// journal_size_limit: after a large write or a backup the WAL file shrinks back to 64 MB at the next checkpoint.
+	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=journal_size_limit(67108864)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("store: %w", err)
 	}
 	db.SetMaxOpenConns(8)
-	if _, err := db.Exec(schema + waitlistSchema + recipeSchema + pairingSchema + approvalSchema + ticketSchema + marketSchema + budgetSchema + probeSchema + trustSchema + revocationSchema + accountSchema + groupSchema + provisionSchema + registryModSchema + eventsSchema + exportSchema + creditsSchema + creditPricesSchema); err != nil {
+	db.SetMaxIdleConns(8) // a new connection sets its pragmas and reads the schema: keep them (Go's default is 2)
+	if _, err := db.Exec(schema + waitlistSchema + recipeSchema + pairingSchema + approvalSchema + ticketSchema + ownerSchema + listingSchema + marketSchema + teamSchema + budgetSchema + probeSchema + trustSchema + revocationSchema + accountSchema + groupSchema + provisionSchema + registryModSchema + eventsSchema + exportSchema + creditsSchema + creditPricesSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: schema: %w", err)
 	}
@@ -184,17 +186,6 @@ func (s *Store) Close() error {
 
 // DB exposes the handle for tests.
 func (s *Store) DB() *sql.DB { return s.db }
-
-func (s *Store) meta(k string) string {
-	var v string
-	_ = s.db.QueryRow(`SELECT v FROM meta WHERE k=?`, k).Scan(&v)
-	return v
-}
-
-func (s *Store) setMeta(tx *sql.Tx, k, v string) error {
-	_, err := tx.Exec(`INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
-	return err
-}
 
 // columns added after the first release: table → column → definition. Added when missing.
 var addedColumns = []struct{ table, column, def string }{

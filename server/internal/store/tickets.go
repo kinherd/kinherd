@@ -171,11 +171,6 @@ func (s *Store) RecordTickets(ts []IssuedTicket) error {
 // 1 … uses, or that use was reported before.
 var ErrTicketUnknown = errors.New("unknown ticket or already reported use")
 
-// ClaimTicket claims use 1 of a ticket (single-use reports without "seq").
-func (s *Store) ClaimTicket(jti, node, model string, now time.Time) (IssuedTicket, error) {
-	return s.ClaimUse(jti, node, model, 1, now)
-}
-
 // ClaimUse records use seq of the ticket jti issued to node for model, exactly once, and returns the ticket.
 func (s *Store) ClaimUse(jti, node, model string, seq int, now time.Time) (IssuedTicket, error) {
 	t := IssuedTicket{Jti: jti}
@@ -206,12 +201,8 @@ func (s *Store) ClaimUse(jti, node, model string, seq int, now time.Time) (Issue
 
 // PruneTickets deletes issued tickets older than before.
 func (s *Store) PruneTickets(before time.Time) (int64, error) {
-	if _, err := s.db.Exec(`DELETE FROM direct_uses WHERE at<?`, before.UnixMilli()); err != nil {
+	if _, err := s.prune("direct_uses", "at", before.UnixMilli()); err != nil {
 		return 0, err
 	}
-	res, err := s.db.Exec(`DELETE FROM direct_tickets WHERE issued_at<?`, before.Unix())
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	return s.prune("direct_tickets", "issued_at", before.Unix())
 }

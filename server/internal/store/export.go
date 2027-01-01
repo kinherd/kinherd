@@ -91,36 +91,6 @@ func (s *Store) PutDeviceKey(keyID int64, alg, pub, fingerprint string, at time.
 	return n > 0, tx.Commit()
 }
 
-// ImportedNode is a device of an imported account that has not paired again yet.
-type ImportedNode struct {
-	Name        string    `json:"name"`
-	Fingerprint string    `json:"fingerprint"`
-	Models      []string  `json:"models"`
-	ImportedAt  time.Time `json:"importedAt"`
-}
-
-// ImportedNodes lists owner's devices awaiting pairing.
-func (s *Store) ImportedNodes(owner int64) ([]ImportedNode, error) {
-	rows, err := s.db.Query(`SELECT name,fingerprint,models,imported_at FROM imported_nodes WHERE owner_id=? ORDER BY name`, owner)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []ImportedNode{}
-	for rows.Next() {
-		var n ImportedNode
-		var models string
-		var at int64
-		if err := rows.Scan(&n.Name, &n.Fingerprint, &models, &at); err != nil {
-			return nil, err
-		}
-		_ = json.Unmarshal([]byte(models), &n.Models)
-		n.ImportedAt = time.UnixMilli(at).UTC()
-		out = append(out, n)
-	}
-	return out, rows.Err()
-}
-
 // --- caps and retention ---
 
 // OwnerClientBytesSince is the request plus response bytes the hub relayed for owner's client keys (revoked ones
@@ -137,11 +107,7 @@ func (s *Store) PruneUsage(days int, now time.Time) (int64, error) {
 	if days <= 0 {
 		return 0, nil
 	}
-	res, err := s.db.Exec(`DELETE FROM usage_daily WHERE day<?`, Day(now.AddDate(0, 0, -days)))
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	return s.prune("usage_daily", "day", Day(now.AddDate(0, 0, -days)))
 }
 
 // PruneAccountEvents deletes account events older than days (0 = keep forever).
@@ -149,11 +115,7 @@ func (s *Store) PruneAccountEvents(days int, now time.Time) (int64, error) {
 	if days <= 0 {
 		return 0, nil
 	}
-	res, err := s.db.Exec(`DELETE FROM account_events WHERE ts<?`, now.AddDate(0, 0, -days).UnixMilli())
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
+	return s.prune("account_events", "ts", now.AddDate(0, 0, -days).UnixMilli())
 }
 
 // --- export ---
@@ -384,8 +346,12 @@ type Imported struct {
 // ImportOptions bound an import.
 type ImportOptions struct {
 	MaxAccounts int           // the hub's account cap (0 = none)
+	Hosted      bool          // the hub runs as a hosted service: local-only keys cannot be used there (kept, with a note)
 	EnrolTTL    time.Duration // how long the passkey enrolment code is valid
 	Actor, IP   string        // for the account event
+	// Limits are the new account's limits: the hub's defaults for a new account. Nil keeps the file's limits, only
+	// for a file the operator trusts (a move between the operator's own hubs).
+	Limits *Limits
 }
 
 // ImportAccount creates the account of f in one transaction: a new owner and sign-in with the file's handle (it
@@ -407,8 +373,15 @@ func (s *Store) ImportAccount(pepper string, f *export.File, o ImportOptions) (I
 		return Imported{}, ErrHandleTaken
 	}
 	l := Limits(f.Account.Limits)
+	if o.Limits != nil {
+		l = *o.Limits
+	}
 	if len(f.Keys) > l.MaxKeys {
-		return Imported{}, importError("the file has %d client keys and the account's limit is %d", len(f.Keys), l.MaxKeys)
+		if o.Limits == nil { // the file's own limits are in use already: the hint would loop
+			return Imported{}, importError("the file has %d client keys and its own limit is %d", len(f.Keys), l.MaxKeys)
+		}
+		return Imported{}, importError("the file has %d client keys and the account's limit is %d (raise accounts.defaults, "+
+			"or for a file you trust keep its limits: ?keepLimits=1)", len(f.Keys), l.MaxKeys)
 	}
 	if o.EnrolTTL <= 0 {
 		o.EnrolTTL = 24 * time.Hour
@@ -437,9 +410,6 @@ func (s *Store) ImportAccount(pepper string, f *export.File, o ImportOptions) (I
 		return Imported{}, err
 	}
 	owner, _ := res.LastInsertId()
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO ledger_accounts(kind,owner_id) VALUES('wallet',?)`, owner); err != nil {
-		return Imported{}, err
-	}
 	wid := make([]byte, 32)
 	if _, err := rand.Read(wid); err != nil {
 		return Imported{}, err
@@ -495,6 +465,7 @@ func (s *Store) ImportAccount(pepper string, f *export.File, o ImportOptions) (I
 		teams[tm.Name], _ = res.LastInsertId()
 	}
 	out.Teams = len(teams)
+	localKeys := 0
 	for i, k := range f.Keys {
 		name, err := ns(k.Name)
 		if err != nil {
@@ -502,6 +473,10 @@ func (s *Store) ImportAccount(pepper string, f *export.File, o ImportOptions) (I
 		}
 		nk := NewKey{Name: name, Kind: KindClient, Scopes: append([]string{}, k.Scopes...), RatePerMin: k.RatePerMinute, DailyQuota: k.DailyQuota,
 			Owner: owner, Routing: k.Routing, Reach: ReachOwn, Local: k.Local, Shared: k.Shared}
+		if nk.Local && o.Hosted {
+			// kept local-only (it is never served here) rather than widened to every path
+			localKeys++
+		}
 		if err := ValidateNewKey(&nk); err != nil {
 			return Imported{}, importError("keys[%d]: %v", i, err)
 		}
@@ -580,11 +555,16 @@ func (s *Store) ImportAccount(pepper string, f *export.File, o ImportOptions) (I
 		}
 		out.Nodes++
 	}
-	shares := 0
+	shares, skippedGroups, skippedInvites := 0, 0, 0
 	for i, g := range f.Groups {
-		name := strings.TrimSpace(g.Name)
-		if !validName(name) {
-			return Imported{}, importError("groups[%d]: name: 1-64 characters from A-Z a-z 0-9 . _ -", i)
+		name, err := cleanGroupName(g.Name)
+		if err != nil {
+			return Imported{}, importError("groups[%d]: %v", i, err)
+		}
+		if out.Groups >= MaxGroupsPerAccount { // the same cap as CreateGroup
+			skippedGroups++
+			shares += len(g.Shares) // not imported either: the shares note counts them
+			continue
 		}
 		res, err := tx.Exec(`INSERT INTO groups_(owner_id,name,created_at) VALUES(?,?,?)`, owner, name, ms)
 		if err != nil {
@@ -597,22 +577,49 @@ func (s *Store) ImportAccount(pepper string, f *export.File, o ImportOptions) (I
 		out.Groups++
 		shares += len(g.Shares)
 		invited := 0
+		seen := map[string]bool{}
 		for _, m := range g.Members {
 			mh, err := NormalizeHandle(m.Handle)
-			if err != nil || mh == h || invited >= MaxGroupMembers {
-				continue
+			if err != nil || mh == h || seen[mh] || invited >= MaxGroupMembers {
+				continue // a handle listed twice in a group is one invitation, and one skipped one
 			}
+			seen[mh] = true
 			var member int64
-			if tx.QueryRow(`SELECT owner_id FROM users WHERE handle=?`, mh).Scan(&member) != nil {
-				continue // no such account here: the owner invites them again when they arrive
+			if tx.QueryRow(`SELECT owner_id FROM users WHERE handle=? AND status='active'`, mh).Scan(&member) != nil {
+				continue // no such (active) account here: the owner invites them again when they arrive
 			}
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO group_members(group_id,owner_id,status,invited_at) VALUES(?,?,?,?)`,
-				gid, member, MemberInvited, ms); err != nil {
+			// the open-invite caps of InviteToGroup: per inviter and per invitee
+			var fromOwner, open int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM group_members m JOIN groups_ g ON g.id=m.group_id
+				WHERE m.owner_id=? AND m.status='invited' AND g.owner_id=?`, member, owner).Scan(&fromOwner); err != nil {
 				return Imported{}, err
 			}
-			invited++
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM group_members WHERE owner_id=? AND status='invited'`, member).Scan(&open); err != nil {
+				return Imported{}, err
+			}
+			if fromOwner >= MaxOpenInvitesFromOne || open >= MaxOpenInvites {
+				skippedInvites++
+				continue
+			}
+			res, err := tx.Exec(`INSERT OR IGNORE INTO group_members(group_id,owner_id,status,invited_at) VALUES(?,?,?,?)`,
+				gid, member, MemberInvited, ms)
+			if err != nil {
+				return Imported{}, err
+			}
+			if n, _ := res.RowsAffected(); n == 1 {
+				invited++
+			}
 		}
 		out.Invited += invited
+	}
+	if localKeys > 0 {
+		out.Notes = append(out.Notes, fmt.Sprintf("%d key(s) are limited to the home network, which this hosted service cannot reach: they work nowhere here; create new keys instead", localKeys))
+	}
+	if skippedGroups > 0 {
+		out.Notes = append(out.Notes, fmt.Sprintf("%d group(s) were not imported: an account owns at most %d", skippedGroups, MaxGroupsPerAccount))
+	}
+	if skippedInvites > 0 {
+		out.Notes = append(out.Notes, fmt.Sprintf("%d group invitation(s) were not sent: those people have too many open invitations (invite them again later)", skippedInvites))
 	}
 	if shares > 0 {
 		out.Notes = append(out.Notes, fmt.Sprintf("%d device share(s) were not imported: share the devices again once they are paired", shares))
@@ -674,24 +681,6 @@ func checkDevice(d *export.Device) error {
 		return errors.New("fingerprint: not the SHA-256 of pub")
 	}
 	d.Fingerprint = strings.ToLower(d.Fingerprint)
-	return nil
-}
-
-func validAlerts(c *AlertConfig) error {
-	if c.Format == "" {
-		c.Format = AlertJSON
-	}
-	if c.Format != AlertJSON && c.Format != AlertSlack {
-		return errors.New(`format: "json" or "slack"`)
-	}
-	if len(c.Thresholds) == 0 || len(c.Thresholds) > 10 {
-		return errors.New("thresholds: 1 to 10 percentages")
-	}
-	for _, t := range c.Thresholds {
-		if t < 1 || t > 1000 {
-			return errors.New("thresholds: percentages from 1 to 1000")
-		}
-	}
 	return nil
 }
 

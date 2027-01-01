@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +68,22 @@ func decodeExport(t *testing.T, r resp) *export.File {
 		t.Fatalf("export does not decode: %v\n%s", err, r.body)
 	}
 	return f
+}
+
+// awaitingPairing names owner's imported devices that have not paired again yet.
+func awaitingPairing(t *testing.T, e *env, owner int64) []string {
+	t.Helper()
+	f, err := e.st.ExportAccount(owner, "", store.ExportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, n := range f.Nodes {
+		if n.AwaitingPairing {
+			names = append(names, n.Name)
+		}
+	}
+	return names
 }
 
 // exportCeremony runs the signed-out export: a passkey assertion, then the one download it grants.
@@ -211,7 +228,7 @@ func TestExportImportRoundTrip(t *testing.T) {
 
 	// Hub B, fresh: import.
 	hb := accountEnv(t, nil)
-	r := hb.do("POST", "/v1/admin/import", adminKey, []byte(body))
+	r := hb.do("POST", "/v1/admin/import?keepLimits=1", adminKey, []byte(body)) // a trusted file (a move): its limits
 	if r.status != 201 {
 		t.Fatalf("import: %d %s", r.status, r.body)
 	}
@@ -297,7 +314,7 @@ func TestExportImportRoundTrip(t *testing.T) {
 	// The device pairs again on B with its device key: it takes the placeholder's place, same fingerprint.
 	hb.sealedOwnerNode(imp.Account.Owner, "alice.tv", a.dev)
 	for i := 0; ; i++ {
-		if left, _ := hb.st.ImportedNodes(imp.Account.Owner); len(left) == 0 {
+		if len(awaitingPairing(t, hb, imp.Account.Owner)) == 0 {
 			break
 		}
 		if i > 300 {
@@ -412,8 +429,8 @@ func TestImportRefusals(t *testing.T) {
 	}
 	users, _ := hb.st.Users()
 	keys, _ := hb.st.OwnerKeys(users[0].Owner, false)
-	placeholders, _ := hb.st.ImportedNodes(users[0].Owner)
-	if len(keys) != 1 || keys[0].Name != "alice.bob.stolen" || len(placeholders) != 1 || placeholders[0].Name != "alice.admin-tv" {
+	placeholders := awaitingPairing(t, hb, users[0].Owner)
+	if len(keys) != 1 || keys[0].Name != "alice.bob.stolen" || len(placeholders) != 1 || placeholders[0] != "alice.admin-tv" {
 		t.Fatalf("names %v %v", keys, placeholders)
 	}
 	// collision: the handle is now taken, as are reserved names
@@ -429,7 +446,8 @@ func TestImportRefusals(t *testing.T) {
 	f["account"].(map[string]any)["handle"] = "carol"
 	f["account"].(map[string]any)["limits"].(map[string]any)["maxKeys"] = 0
 	over, _ := json.Marshal(f)
-	if r := post(over, adminKey); r.status != 400 || !strings.Contains(string(r.body), "limit") {
+	if r := hb.do("POST", "/v1/admin/import?keepLimits=1", adminKey, over); r.status != 400 || !strings.Contains(string(r.body), "limit") ||
+		strings.Contains(string(r.body), "keepLimits") { // already in use: no hint to use it
 		t.Fatalf("over the key limit: %d %s", r.status, r.body)
 	}
 	// accounts off: nothing to import into
@@ -501,5 +519,180 @@ func TestExportHasNoSecrets(t *testing.T) {
 			}
 		}
 		walk("file", doc)
+	}
+}
+
+// An imported account gets this hub's limits for a new account; only keepLimits=1 keeps the file's. On a hosted hub a local-only key stays local-only, with a note.
+func TestImportUsesThisHubsLimits(t *testing.T) {
+	a := newHubA(t)
+	file := a.e.do("GET", ownerPath(a.aliceUser, "/export"), adminKey, nil).body
+	var f map[string]any
+	_ = json.Unmarshal(file, &f)
+	f["account"].(map[string]any)["limits"] = map[string]any{"maxKeys": 1000000000, "maxNodes": 1000000000, "ratePerMin": 0,
+		"dailyQuota": 0, "monthlyBytes": 0, "maxInFlight": 0}
+	f["keys"].([]any)[0].(map[string]any)["local"] = true
+	edited, _ := json.Marshal(f)
+	hb := accountEnv(t, nil)
+	r := hb.do("POST", "/v1/admin/import", adminKey, edited)
+	if r.status != 201 {
+		t.Fatalf("import: %d %s", r.status, r.body)
+	}
+	var imp struct {
+		Account store.User `json:"account"`
+		Notes   []string   `json:"notes"`
+	}
+	_ = json.Unmarshal(r.body, &imp)
+	d := hb.cfg.Accounts.Defaults
+	want := store.Limits{MaxKeys: d.MaxKeys, MaxNodes: d.MaxNodes, RatePerMin: d.RatePerMin, DailyQuota: d.DailyQuota}
+	if l, _ := hb.st.AccountLimits(imp.Account.Owner); l != want || l.RatePerMin == 0 {
+		t.Fatalf("limits on B %+v, want this hub's defaults %+v", l, want)
+	}
+	if strings.Contains(strings.Join(imp.Notes, " "), "home network") {
+		t.Fatalf("not hosted, but a local-key note: %v", imp.Notes)
+	}
+	// hosted: the key stays local-only (never widened), and the answer says it cannot be used here
+	hosted := accountEnv(t, func(c *config.Config) { c.Hosted = true })
+	r = hosted.do("POST", "/v1/admin/import", adminKey, edited)
+	if r.status != 201 {
+		t.Fatalf("hosted import: %d %s", r.status, r.body)
+	}
+	_ = json.Unmarshal(r.body, &imp)
+	keys, _ := hosted.st.OwnerKeys(imp.Account.Owner, false)
+	if len(keys) != 1 || !keys[0].Local || !strings.Contains(strings.Join(imp.Notes, " "), "home network") {
+		t.Fatalf("hosted import: keys %+v notes %v", keys, imp.Notes)
+	}
+}
+
+// An import creates at most MaxGroupsPerAccount groups and sends no more invitations than InviteToGroup would.
+func TestImportKeepsGroupAndInviteCaps(t *testing.T) {
+	a := newHubA(t)
+	file := a.e.do("GET", ownerPath(a.aliceUser, "/export"), adminKey, nil).body
+	var f map[string]any
+	_ = json.Unmarshal(file, &f)
+	var groups []any
+	for i := 0; i < 40; i++ {
+		groups = append(groups, map[string]any{"name": "g" + strconv.Itoa(i), "members": []any{map[string]any{"handle": "bob"}}})
+	}
+	f["groups"] = groups
+	crafted, _ := json.Marshal(f)
+	hb := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	hb.acctBrowser().register(newAuthenticator(), "bob", "")
+	r := hb.do("POST", "/v1/admin/import", adminKey, crafted)
+	if r.status != 201 {
+		t.Fatalf("import: %d %s", r.status, r.body)
+	}
+	var owned, invites int
+	_ = hb.st.DB().QueryRow(`SELECT COUNT(*) FROM groups_ g JOIN users u ON u.owner_id=g.owner_id WHERE u.handle='alice'`).Scan(&owned)
+	_ = hb.st.DB().QueryRow(`SELECT COUNT(*) FROM group_members m JOIN users u ON u.owner_id=m.owner_id WHERE u.handle='bob' AND m.status='invited'`).Scan(&invites)
+	if owned != store.MaxGroupsPerAccount || invites != store.MaxOpenInvitesFromOne {
+		t.Fatalf("alice owns %d groups (cap %d), bob has %d open invitations from her (cap %d)", owned, store.MaxGroupsPerAccount, invites, store.MaxOpenInvitesFromOne)
+	}
+	if !strings.Contains(string(r.body), "were not imported") || !strings.Contains(string(r.body), "were not sent") {
+		t.Fatalf("no notes on what was left out: %s", r.body)
+	}
+}
+
+// An import invites only active accounts, and nobody who already has MaxOpenInvites open invitations.
+func TestImportInvitesWhoCanBeInvited(t *testing.T) {
+	a := newHubA(t)
+	file := a.e.do("GET", ownerPath(a.aliceUser, "/export"), adminKey, nil).body
+	var f map[string]any
+	_ = json.Unmarshal(file, &f)
+	var members []any
+	hb := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	for _, h := range []string{"active", "disabled", "busy"} {
+		hb.acctBrowser().register(newAuthenticator(), h, "")
+		members = append(members, map[string]any{"handle": h})
+	}
+	f["groups"] = []any{map[string]any{"name": "g", "members": members}}
+	crafted, _ := json.Marshal(f)
+	users, _ := hb.st.Users()
+	for _, u := range users {
+		if u.Handle == "disabled" {
+			if r := hb.do("POST", ownerPath(u, "/disable"), adminKey, nil); r.status != 200 {
+				t.Fatalf("disable: %d", r.status)
+			}
+		}
+	}
+	for i := range store.MaxOpenInvites { // written directly: InviteToGroup takes only MaxOpenInvitesFromOne from one account
+		if _, err := hb.st.DB().Exec(`INSERT INTO groups_(id,owner_id,name,created_at) VALUES(?1,?2,?1,0);
+			INSERT INTO group_members(group_id,owner_id,status,invited_at) SELECT ?1,owner_id,'invited',0 FROM users WHERE handle='busy'`,
+			i+1, store.HomeOwner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := hb.do("POST", "/v1/admin/import", adminKey, crafted)
+	if r.status != 201 || !strings.Contains(string(r.body), "1 group invitation(s) were not sent") {
+		t.Fatalf("import: %d %s", r.status, r.body)
+	}
+	var invited string
+	if err := hb.st.DB().QueryRow(`SELECT group_concat(u.handle) FROM group_members m JOIN groups_ g ON g.id=m.group_id
+		JOIN users o ON o.owner_id=g.owner_id JOIN users u ON u.owner_id=m.owner_id WHERE o.handle='alice'`).Scan(&invited); err != nil || invited != "active" {
+		t.Fatalf("invited %q %v, want only the active account", invited, err)
+	}
+}
+
+// A refusal for more keys than this hub's limit says how to proceed; a member listed twice is one invitation.
+func TestImportKeyLimitHintAndDuplicateMembers(t *testing.T) {
+	a := newHubA(t)
+	file := a.e.do("GET", ownerPath(a.aliceUser, "/export"), adminKey, nil).body
+	tight := accountEnv(t, func(c *config.Config) { c.Accounts.Defaults.MaxKeys = 0 })
+	if r := tight.do("POST", "/v1/admin/import", adminKey, file); r.status != 400 || !strings.Contains(string(r.body), "keepLimits=1") {
+		t.Fatalf("over this hub's key limit: %d %s", r.status, r.body)
+	}
+	var f map[string]any
+	_ = json.Unmarshal(file, &f)
+	f["groups"] = []any{map[string]any{"name": "g", "members": []any{map[string]any{"handle": "bob"}, map[string]any{"handle": "bob"}}}}
+	dup, _ := json.Marshal(f)
+	hb := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	hb.acctBrowser().register(newAuthenticator(), "bob", "")
+	r := hb.do("POST", "/v1/admin/import", adminKey, dup)
+	if r.status != 201 || !strings.Contains(string(r.body), "1 group member(s) were invited") {
+		t.Fatalf("duplicate member: %d %s", r.status, r.body)
+	}
+	// over the per-inviter cap (2 open invitations): bob listed twice in the third group is one skipped invitation
+	twice := []any{map[string]any{"handle": "bob"}, map[string]any{"handle": "bob"}}
+	f["groups"] = []any{map[string]any{"name": "g1", "members": twice}, map[string]any{"name": "g2", "members": twice},
+		map[string]any{"name": "g3", "members": twice}}
+	f["account"].(map[string]any)["handle"] = "carol"
+	capped, _ := json.Marshal(f)
+	r = hb.do("POST", "/v1/admin/import", adminKey, capped)
+	if r.status != 201 || !strings.Contains(string(r.body), "1 group invitation(s) were not sent") {
+		t.Fatalf("duplicate skipped member: %d %s", r.status, r.body)
+	}
+}
+
+// A group keeps the name its owner gave it, spaces and accents included, through an export and an import.
+func TestImportKeepsGroupNames(t *testing.T) {
+	a := newHubA(t)
+	for _, n := range []string{"My family", "Família", strings.Repeat("x", 64)} {
+		if _, err := a.e.st.CreateGroup(a.aliceOwner, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := a.e.do("GET", ownerPath(a.aliceUser, "/export"), adminKey, nil).body
+	hb := accountEnv(t, nil)
+	if r := hb.do("POST", "/v1/admin/import", adminKey, file); r.status != 201 {
+		t.Fatalf("import: %d %s", r.status, r.body)
+	}
+	var names string
+	if err := hb.st.DB().QueryRow(`SELECT group_concat(name,'|') FROM (SELECT name FROM groups_ ORDER BY id)`).Scan(&names); err != nil {
+		t.Fatal(err)
+	}
+	if want := "family|My family|Família|" + strings.Repeat("x", 64); names != want {
+		t.Fatalf("groups %q, want %q", names, want)
+	}
+	for _, n := range []string{" ", "<b>", "a\"b", strings.Repeat("x", 65)} {
+		if _, err := hb.st.CreateGroup(2, n); err == nil || !strings.Contains(err.Error(), "name:") {
+			t.Errorf("a group called %q: %v", n, err)
+		}
+		var f map[string]any
+		_ = json.Unmarshal(file, &f)
+		f["account"].(map[string]any)["handle"] = "carol"
+		f["groups"] = []any{map[string]any{"name": n}}
+		bad, _ := json.Marshal(f)
+		if r := hb.do("POST", "/v1/admin/import", adminKey, bad); r.status != 400 || !strings.Contains(string(r.body), "groups[0]") {
+			t.Errorf("imported a group called %q: %d %s", n, r.status, r.body)
+		}
 	}
 }

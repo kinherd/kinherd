@@ -5,6 +5,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -65,7 +66,23 @@ type writer struct {
 	// mu orders sends on ch (read lock) against closing it (write lock): a request that finishes after shutdown
 	// (a hijacked WebSocket) must not send on the closed channel.
 	mu sync.RWMutex
+
+	// The rest belongs to loop: entries taken from ch and not stored yet, whether the last try failed, and how many
+	// tries failed although the database gave the write lock.
+	batch   []Entry
+	failing bool
+	fails   int
 }
+
+const (
+	auditBatch = 512  // entries in one transaction
+	auditKeep  = 8192 // entries kept while the database takes none; beyond that the oldest are dropped
+	auditEvery = 250 * time.Millisecond
+	auditTries = 3  // failed tries of a batch before its entries are written one by one
+	auditBad   = 16 // entries in a row that fail alone before the pass is given up: then it is not the entries
+)
+
+var errNoWrite = errors.New("no write transaction")
 
 type flushReq chan struct{}
 
@@ -97,7 +114,8 @@ func (s *Store) Record(e Entry) {
 	}
 }
 
-// Dropped is the number of audit entries lost to a full queue.
+// Dropped is the number of audit entries lost: to a full queue, to an error of their own, or because the database
+// took none until the hub stopped.
 func (s *Store) Dropped() int64 { return s.w.dropped.Load() }
 
 func (w *writer) flush() {
@@ -117,9 +135,6 @@ func (w *writer) close() {
 		w.mu.Unlock()
 		return
 	}
-	r := make(flushReq)
-	w.ch <- r
-	<-r
 	close(w.ch)
 	w.mu.Unlock()
 	<-w.done
@@ -130,70 +145,140 @@ func (w *writer) close() {
 
 func (w *writer) loop() {
 	defer close(w.done)
-	var batch []Entry
-	tick := time.NewTicker(250 * time.Millisecond)
+	tick := time.NewTicker(auditEvery)
 	defer tick.Stop()
 	for {
 		select {
 		case m, ok := <-w.ch:
 			if !ok {
-				w.write(batch)
+				w.finish()
 				return
 			}
 			switch v := m.(type) {
 			case Entry:
-				batch = append(batch, v)
-				if len(batch) >= 512 {
-					w.write(batch)
-					batch = batch[:0]
+				w.take(v)
+				if len(w.batch) < auditBatch || w.failing {
+					continue
 				}
+				w.store()
 			case flushReq:
-				w.write(batch)
-				batch = batch[:0]
+				w.store()
 				close(v)
 			}
 		case <-tick.C:
-			if len(batch) > 0 {
-				w.write(batch)
-				batch = batch[:0]
-			}
+			w.store()
 		}
+		tick.Reset(auditEvery) // a try may have waited seconds for the write lock: empty the queue before the next
+	}
+}
+
+// take adds an entry to those waiting for the database, and to the JSONL file.
+func (w *writer) take(e Entry) {
+	if w.jsonl != nil {
+		b, _ := json.Marshal(e)
+		_, _ = w.jsonl.Write(append(b, '\n'))
+	}
+	if len(w.batch) >= auditKeep {
+		w.batch = w.batch[1:]
+		w.dropped.Add(1)
+	}
+	w.batch = append(w.batch, e)
+}
+
+// store writes the waiting entries. What the database does not take stays for the next try.
+func (w *writer) store() {
+	for len(w.batch) > 0 {
+		n := min(len(w.batch), auditBatch)
+		err := w.write(w.batch[:n])
+		if err != nil {
+			if !w.failing {
+				slog.Error("audit: not stored, trying again", "err", err)
+			}
+			w.failing = true
+			if errors.Is(err, errNoWrite) {
+				return
+			}
+			if w.fails++; w.fails >= auditTries {
+				w.storeEach(n)
+			}
+			return
+		}
+		w.batch = w.batch[n:]
+		if w.failing {
+			slog.Info("audit: stored again")
+		}
+		w.failing, w.fails = false, 0
+	}
+}
+
+// storeEach writes the first n waiting entries one by one. An entry that fails is dropped once a later one is
+// stored; until then the fault may be the database's, and it waits behind the others.
+func (w *writer) storeEach(n int) {
+	var bad []Entry
+	i := 0
+	for i < n && len(bad) < auditBad {
+		err := w.write(w.batch[i : i+1])
+		if errors.Is(err, errNoWrite) {
+			break
+		}
+		if err != nil {
+			bad = append(bad, w.batch[i])
+		} else if len(bad) > 0 {
+			slog.Error("audit: entries dropped, the database refuses them", "entries", len(bad))
+			w.dropped.Add(int64(len(bad)))
+			bad = nil
+		}
+		i++
+	}
+	w.batch = append(w.batch[i:], bad...)
+}
+
+// finish stores what is left when the hub stops; what the database does not take now is lost, and counted.
+func (w *writer) finish() {
+	w.fails = auditTries
+	for before := len(w.batch) + 1; len(w.batch) > 0 && len(w.batch) < before; {
+		before = len(w.batch)
+		w.store()
+	}
+	if n := len(w.batch); n > 0 {
+		w.dropped.Add(int64(n))
+		slog.Error("audit: entries lost, the database took none before the hub stopped", "entries", n)
 	}
 }
 
 // Day is the UTC calendar day used for usage and quotas.
 func Day(t time.Time) string { return t.UTC().Format("2006-01-02") }
 
-func (w *writer) write(batch []Entry) {
-	if len(batch) == 0 {
-		return
-	}
-	if w.jsonl != nil {
-		for _, e := range batch {
-			b, _ := json.Marshal(e)
-			_, _ = w.jsonl.Write(append(b, '\n'))
-		}
-	}
+// write stores batch in one transaction, all of it or nothing.
+func (w *writer) write(batch []Entry) error {
 	tx, err := w.db.Begin()
 	if err != nil {
-		slog.Error("audit: begin", "err", err)
-		return
+		return fmt.Errorf("%w: %w", errNoWrite, err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	ins, _ := tx.Prepare(`INSERT INTO audit(ts,key_name,ip,method,endpoint,model,node,status,ms,bytes_in,bytes_out,request_id,source,path,owner_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	ins, err := tx.Prepare(`INSERT INTO audit(ts,key_name,ip,method,endpoint,model,node,status,ms,bytes_in,bytes_out,request_id,source,path,owner_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		return fmt.Errorf("prepare: %w", err)
+	}
 	// Every relayed request, route call and reported direct use adds one to requests, which daily quotas count
 	// (so the count survives a restart); routes, tickets and direct split them for the usage page.
 	// owner_id is part of the conflict key: each owner's usage is its own row, and the owner always comes from
 	// the entry (the authenticated key), never from the key's name.
-	up, _ := tx.Prepare(`INSERT INTO usage_daily(day,key_name,model,requests,errors,bytes_in,ms_total,tickets,routes,owner_id,bytes_out) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+	up, err := tx.Prepare(`INSERT INTO usage_daily(day,key_name,model,requests,errors,bytes_in,ms_total,tickets,routes,owner_id,bytes_out) VALUES(?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(day,key_name,model,owner_id) DO UPDATE SET requests=requests+excluded.requests, errors=errors+excluded.errors,
 		bytes_in=bytes_in+excluded.bytes_in, ms_total=ms_total+excluded.ms_total, tickets=tickets+excluded.tickets, routes=routes+excluded.routes,
 		bytes_out=bytes_out+excluded.bytes_out`)
-	upDirect, _ := tx.Prepare(`INSERT INTO usage_daily(day,key_name,model,requests,errors,bytes_in,ms_total,direct,direct_errors,direct_bytes_in,direct_ms_total,owner_id,direct_bytes_out)
+	if err != nil {
+		return fmt.Errorf("prepare: %w", err)
+	}
+	upDirect, err := tx.Prepare(`INSERT INTO usage_daily(day,key_name,model,requests,errors,bytes_in,ms_total,direct,direct_errors,direct_bytes_in,direct_ms_total,owner_id,direct_bytes_out)
 		VALUES(?,?,?,1,0,0,0,1,?,?,?,?,?)
 		ON CONFLICT(day,key_name,model,owner_id) DO UPDATE SET requests=requests+1, direct=direct+1, direct_errors=direct_errors+excluded.direct_errors,
 		direct_bytes_in=direct_bytes_in+excluded.direct_bytes_in, direct_ms_total=direct_ms_total+excluded.direct_ms_total,
 		direct_bytes_out=direct_bytes_out+excluded.direct_bytes_out`)
+	if err != nil {
+		return fmt.Errorf("prepare: %w", err)
+	}
 	last := map[string]int64{}
 	for _, e := range batch {
 		owner := max(e.Owner, 0)
@@ -203,8 +288,7 @@ func (w *writer) write(batch []Entry) {
 		}
 		if _, err := ins.Exec(e.Time.UnixMilli(), nullStr(e.Key), e.IP, e.Method, e.Endpoint, nullStr(e.Model), nullStr(e.Node),
 			e.Status, e.MS, e.BytesIn, e.BytesOut, nullStr(e.RequestID), nullStr(e.Source), nullStr(e.Path), ownerCol); err != nil {
-			slog.Error("audit: insert", "err", err)
-			return
+			return fmt.Errorf("insert: %w", err)
 		}
 		if e.Key == "" || e.Source == SourceUnverified || e.Source == SourceBudgetAlert {
 			continue
@@ -223,8 +307,7 @@ func (w *writer) write(batch []Entry) {
 			_, err = up.Exec(Day(e.Time), e.Key, e.Model, 1, errs, e.BytesIn, e.MS, 0, 0, owner, e.BytesOut)
 		}
 		if err != nil {
-			slog.Error("audit: usage", "err", err)
-			return
+			return fmt.Errorf("usage: %w", err)
 		}
 		if e.Time.UnixMilli() > last[e.Key] {
 			last[e.Key] = e.Time.UnixMilli()
@@ -233,9 +316,7 @@ func (w *writer) write(batch []Entry) {
 	for name, ts := range last {
 		_, _ = tx.Exec(`UPDATE keys SET last_used_at=? WHERE name=? AND revoked_at IS NULL AND (last_used_at IS NULL OR last_used_at<?)`, ts, name, ts)
 	}
-	if err := tx.Commit(); err != nil {
-		slog.Error("audit: commit", "err", err)
-	}
+	return tx.Commit()
 }
 
 func nullStr(s string) any {
@@ -419,9 +500,28 @@ func (s *Store) PruneAudit(days int) (int64, error) {
 	if days <= 0 {
 		return 0, nil
 	}
-	res, err := s.db.Exec(`DELETE FROM audit WHERE ts<?`, time.Now().AddDate(0, 0, -days).UnixMilli())
-	if err != nil {
-		return 0, err
+	return s.prune("audit", "ts", time.Now().AddDate(0, 0, -days).UnixMilli())
+}
+
+// pruneStep is how many rows one transaction of prune deletes.
+const pruneStep = 5000
+
+// prune deletes the rows of table whose column is below before, in steps that leave the write lock to others in
+// between: one DELETE of a day's audit log would hold it for seconds. The pause is as long as the step, so that a
+// writer gets in on a slow disk too: SQLite asks for the lock only every 100 ms after a while.
+func (s *Store) prune(table, column string, before any) (int64, error) {
+	q := fmt.Sprintf(`DELETE FROM %[1]s WHERE rowid IN (SELECT rowid FROM %[1]s WHERE %[2]s<? ORDER BY %[2]s LIMIT %[3]d)`, table, column, pruneStep)
+	for total := int64(0); ; {
+		start := time.Now()
+		res, err := s.db.Exec(q, before)
+		if err != nil {
+			return total, err
+		}
+		n, err := res.RowsAffected()
+		total += n
+		if err != nil || n < pruneStep {
+			return total, err
+		}
+		time.Sleep(max(10*time.Millisecond, time.Since(start)))
 	}
-	return res.RowsAffected()
 }

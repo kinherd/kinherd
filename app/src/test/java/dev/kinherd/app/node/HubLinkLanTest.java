@@ -153,13 +153,79 @@ public class HubLinkLanTest {
         assertEquals(LAN, last().ep.url);
     }
 
-    @Test public void aRejectedTokenOnTheLanDoesNotTryTheNextCandidate() {
+    @Test public void aLanEndpointThatRefusesTheTokenLeadsToThePublicUrlAtOnce() {
+        for (int http : new int[]{401, 403}) {
+            sockets.clear();
+            link.stop();
+            link.setLan(lan(LAN, PIN));
+            link.start();
+            last().fail(http);
+            assertEquals(2, sockets.size());
+            assertEquals(PUBLIC, last().ep.url);
+            assertFalse(link.status().lastError, link.status().lastError.contains("token")); // nobody has to pair again
+            last().welcome(lanField(LAN, PIN));
+            assertEquals(HubLink.State.CONNECTED, link.status().state);
+            assertFalse(link.status().lan);
+        }
+    }
+
+    @Test public void aTokenThePublicUrlRejectsToo() {
         link.setLan(lan(LAN, PIN));
         link.start();
         last().fail(401);
-        assertEquals(1, sockets.size());
+        last().fail(401);
         assertEquals(HubLink.State.BACKOFF, link.status().state);
         assertTrue(link.status().lastError.contains("rejected"));
+        timer.advance(29_999);                           // the slowest rate, then the LAN first again
+        assertEquals(2, sockets.size());
+        timer.advance(1);
+        assertEquals(3, sockets.size());
+        assertEquals(LAN, last().ep.url);
+    }
+
+    /** Runs {@code ms} with a LAN that answers the health check and refuses the WebSocket; the public connections dropped. */
+    int publicDrops(long ms) {
+        lanUp = true;
+        int drops = 0;
+        for (long t = 0; t < ms; t += 1_000) {
+            Sock s = last();
+            if (!s.ep.url.equals(PUBLIC)) s.fail(403);
+            else if (s.sent.isEmpty()) s.welcome(lanField(LAN, PIN));
+            timer.advance(1_000);
+            if (s.closed != null && s.ep.url.equals(PUBLIC)) drops++;
+        }
+        return drops;
+    }
+
+    /** A proxy on the LAN that passes /healthz and refuses the upgrade must not cost the public link every two minutes. */
+    @Test public void aFailbackThatTheLanRefusesDoublesTheInterval() {
+        link.setLan(lan(LAN, PIN));
+        link.start();
+        int drops = publicDrops(2 * 3600_000);
+        assertTrue("public links dropped in 2 hours: " + drops, drops >= 2 && drops <= 7);
+        for (Sock s = last(); !s.ep.url.equals(LAN); s = last()) { // the LAN takes the node again
+            if (s.sent.isEmpty()) s.welcome(lanField(LAN, PIN));
+            timer.advance(1_000);
+        }
+        last().welcome(lanField(LAN, PIN));
+        assertTrue(link.status().lan);
+        last().ev.closed(last(), 1006, "");
+        timer.advance(1_000);
+        last().fail(0);
+        Sock pub = last();
+        pub.welcome(lanField(LAN, PIN));
+        timer.advance(HubLink.FAILBACK_MS);              // after a LAN welcome: the short interval again
+        assertEquals(1000, (int) pub.closed);
+    }
+
+    /** What a discovery adds is no new list from the hub: it does not start the short interval again. */
+    @Test public void aDiscoveredEndpointThatRefusesDoesNotRestartTheInterval() {
+        link.setDiscovery(done -> done.accept(lan(MOVED, PIN)));
+        link.setLan(lan(LAN, PIN));
+        link.start();
+        int drops = publicDrops(2 * 3600_000);
+        assertTrue("public links dropped in 2 hours: " + drops, drops >= 2 && drops <= 7);
+        assertTrue(saved.isEmpty());                     // the hub's list never changed
     }
 
     @Test public void learnsTheLanFromTheWelcomeAndFailsBackWhenItAnswers() {

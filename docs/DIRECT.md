@@ -69,7 +69,7 @@ Authorization: Bearer <client key>
   client's own interface addresses, up to 16), `client.subnets` (optional, up to 16 prefixes, IPv4 /16 or
   longer and IPv6 /48 or longer, else 400; accepted for diagnostics but never used to select a node).
 - `preference` (`cheapest` | `fastest` | `balanced`) and `maxPrice` (credits per request) are optional per-call
-  overrides of the key's marketplace defaults; `X-Max-Price` works too.
+  overrides of the key's own settings for credits; `X-Max-Price` works too.
 - Client keys only (admin and node keys: 403). The key's rate limit and daily quota apply as to any request
   (429 `rate_limited` / `quota_exceeded`): **the route call is one request, and every use of a ticket that the
   node reports is one more.** Tickets are **multi-use**: each is good for up to `uses` requests within its 60 s

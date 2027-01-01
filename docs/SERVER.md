@@ -243,7 +243,7 @@ cannot be used to test guessed keys without the pepper.
 | `dailyQuota` | requests per UTC day, 0 = the account's `dailyQuota` for an account's key, else unlimited; counted from the usage table, so it survives restarts |
 | `enabled`, `createdAt`, `lastUsedAt`, `revokedAt` | |
 | `owner` | the owner (account) the key belongs to; default 1 ("home", the operator). Keys from before owners were moved to owner 1 |
-| `routing`, `maxPrice` | client keys: preference and price limit for priced requests (`balanced`, no limit); the price limit matters only with [credits](#credits); change with `PATCH /v1/admin/keys/{id}` |
+| `routing`, `maxPrice` | client keys: preference and price limit for priced requests (`balanced`, no limit); the price limit matters only with [credits](#credits): in credits mode the lower of it and the request's `X-Max-Price` counts, and without both the suggested price is the limit ([CREDITS.md](CREDITS.md)); change with `PATCH /v1/admin/keys/{id}` |
 | `local` | `true` = **local only**: served only on a path that never leaves the owner's LAN, refused with 409 `not_local` otherwise (default `false`; set at creation or with `PATCH /v1/admin/keys/{id}` `{"local":true}`, or the dashboard's *Local only* box) ([Local only and the path indicator](#local-only-and-the-path-indicator)) |
 | `maxBudget`, `budgetPeriod`, `tpmLimit`, `team` | optional tokens per minute and team, and a spend cap that counts only the credits of priced requests (per `none`/`daily`/`weekly`/`monthly` UTC window); shown as `limits`, changed with `PUT /v1/admin/keys/{id}/limits` ([Budgets, teams and alerts](#budgets-teams-and-alerts)) |
 
@@ -524,13 +524,13 @@ Pending (unapproved) node keys may only connect; everything else answers 403 `no
 
 ### Credits
 
-Credits are an optional module, off by default. A self-hosted hub does not need them; the older mode where sellers set
-prices is paused. While the module is off (`market.enabled` / `AIGW_MARKETPLACE`), keys only reach the nodes of their
+Credits are an optional module, off by default. A self-hosted hub does not need them; the older mode without a price
+table is paused. While the module is off (`market.enabled` / `AIGW_MARKETPLACE`), keys only reach the nodes of their
 own owner and the ones shared with it in a [group](GROUPS.md), nothing costs anything, and `/public/v1/market`,
 `/v1/earnings` and the credits routes ([which ones](CREDITS.md)) answer 403 `market_disabled`. With it on, a key also needs
 `"reach": "market"` (default `own`) to use other owners' devices. With `market.priceTable` on as well (credits mode,
-[CREDITS.md](CREDITS.md)) prices come from one table the operator pushes, other owners' devices take sealed requests only,
-and the market may run in hosted mode.
+[CREDITS.md](CREDITS.md)) the operator pushes one table of suggested prices, each owner may ask more or less, other owners'
+devices take sealed requests only, and the market may run in hosted mode.
 
 Two of the routes below do more than credits: `/v1/listings` also
 [pauses a model](#pause-one-model-on-one-device), and teams and limits work on every hub
@@ -538,12 +538,12 @@ Two of the routes below do more than credits: `/v1/listings` also
 
 | Method | Path | Key | Notes |
 |---|---|---|---|
-| GET, PUT | `/v1/listings` | client, node, admin (`?owner=`) | the owner's nodes × models: `enabled` (false pauses the model there) and, for credits, price, suggested price, range and explanation; PUT by the node's own key, a client key with scope `listings:write`, or the admin |
+| GET, PUT | `/v1/listings` | client, node, admin (`?owner=`) | the owner's nodes × models: `enabled` (false pauses the model there) and, for credits, price (0: the suggested one), suggested price, range and explanation; PUT by the node's own key, a client key with scope `listings:write`, or the admin |
 | GET | `/v1/wallet`, `/v1/earnings?days=`, `/v1/spend?days=` | client, node, admin (`?owner=`) | balance, holds and history; sales per node/model/day; purchases per key/model/day |
 | * | `/v1/admin/owners[…]`, `/v1/admin/market`, `PATCH /v1/admin/keys/{id}` | admin | owners, top-ups (`POST /v1/admin/owners/{id}/grant`), keys for an owner, platform fee |
 | * | `/v1/admin/owners/{id}/teams[…]`, `…/budget`, `…/alerts`, `/v1/admin/keys/{id}/limits` | admin | teams, key limits, spend report, budget alerts ([Budgets, teams and alerts](#budgets-teams-and-alerts)) |
 | GET | `/v1/teams`, `/v1/budget` | client, admin (`?owner=`) | the owner's teams and spend per key/team in the current budget windows |
-| GET | `/public/v1/market` | none | models on the market with price ranges and device classes (no names) |
+| GET | `/public/v1/market` | none | models on the market with the prices owners ask and device classes (no names) |
 
 ### Accounts (operator API)
 
@@ -1086,14 +1086,14 @@ are verified against the seed keys whatever this setting says.
 | `direct.ticketUses` | `AIGW_DIRECT_TICKET_USES` | `100` | requests one ticket is good for within its 60 s (1–1000; lowered per ticket to the key's rate/quota headroom) |
 | `market.enabled` | `AIGW_MARKETPLACE` (`on` \| `off`) | `false` (off) | the optional [credits](#credits) module: accounts use each other's devices. Off: relay, `/v1/route` (relay and direct candidates) and the OpenAI-compatible API only ever use the nodes of the calling key's owner and the ones shared with it in a group; `/public/v1/market`, `/v1/earnings` and the [credits routes](CREDITS.md) answer 403 `market_disabled`; own listings stay readable and editable (a paused model stays paused) but are not offered to others. On: keys with `reach: market` (per key, default `own`) may also use other owners' enabled market listings. The admin key is never limited. Credits and the ledger are kept either way |
 | `market.feePercent` | `AIGW_MARKET_FEE_PERCENT` | `15` | platform fee on every sale; the admin can change it at runtime (`PUT /v1/admin/market`), which wins |
-| `market.minPrice` / `market.maxPrice` | `AIGW_MARKET_MIN_PRICE` / `AIGW_MARKET_MAX_PRICE` | `0.0001` / `1` | platform price range per request, credits (a market listing must be ≥ min; every price ≤ max) |
-| `market.modelLimits` | | none | per model id `{min, max}` overrides |
-| `market.creditsPerSecond` | | `0.01` | suggested price: credits per second of device time at class factor 1 |
+| `market.minPrice` / `market.maxPrice` | `AIGW_MARKET_MIN_PRICE` / `AIGW_MARKET_MAX_PRICE` | `0.0001` / `1` | platform price range per request, credits (a market listing must be ≥ min; every price ≤ max); in credits mode the range of the table and of what an owner may ask for a small request |
+| `market.modelLimits` | | none | per model id `{min, max}` overrides; the same number twice fixes the model's price |
+| `market.creditsPerSecond` | | `0.01` | suggested price of the mode without a price table: credits per second of device time at class factor 1 |
 | `market.classFactors` | | `{npu: 0.6, gpu: 1.0, cpu: 1.5}` | device class cost factors |
 | `market.watts` | | `{npu: 2, gpu: 5, cpu: 4}` | power draw while serving, for the energy part |
 | `market.eurPerKWh` | `AIGW_MARKET_EUR_PER_KWH` | `0.25` | electricity price |
 | `market.creditsPerEuro` | | `100` | converts the energy cost to credits (1 credit ≈ €0.01) |
-| `market.priceTable`, `market.earnPendingHours`, `market.earnPendingYoungDays`, `market.youngAccountDays`, `market.maxEarnPerDay`, `market.pairSharePercent`, `market.nodeInFlight`, `market.requireSealAlias`, `market.perBuyerKeys`, `market.requirePerBuyerKeys`, `market.perBuyerCache`, `market.perBuyerTimeoutMs` | `AIGW_MARKET_PRICE_TABLE`, `AIGW_MARKET_EARN_PENDING_HOURS`, … | off / `0` | credits mode: prices from the pushed table, pending earnings, earn caps and the per-node in-flight cap; seller privacy: seal aliases and per-buyer keys (off by default; cache 1024, timeout 3000 ms) ([CREDITS.md](CREDITS.md), "Configuration", [E2E.md](E2E.md) §3); `market.priceTable` is required for the market in hosted mode |
+| `market.priceTable`, `market.earnPendingHours`, `market.earnPendingYoungDays`, `market.youngAccountDays`, `market.maxEarnPerDay`, `market.pairSharePercent`, `market.nodeInFlight`, `market.requireSealAlias`, `market.perBuyerKeys`, `market.requirePerBuyerKeys`, `market.perBuyerCache`, `market.perBuyerTimeoutMs` | `AIGW_MARKET_PRICE_TABLE`, `AIGW_MARKET_EARN_PENDING_HOURS`, … | off / `0` | credits mode: suggested prices from the pushed table, pending earnings, earn caps and the per-node in-flight cap; seller privacy: seal aliases and per-buyer keys (off by default; cache 1024, timeout 3000 ms) ([CREDITS.md](CREDITS.md), "Configuration", [E2E.md](E2E.md) §3); `market.priceTable` is required for the market in hosted mode |
 | `market.holdGraceSeconds` | `AIGW_MARKET_HOLD_GRACE_SECONDS` | `120` | the unused rest of a direct-ticket hold is refunded this long after the ticket expires (30 s – 48 h; replaces `holdGraceHours`); later usage reports are charged afresh only if verified and covered |
 | `tokens.maxPerRequest` | `AIGW_TOKENS_MAX_PER_REQUEST` | `32768` | most tokens one node usage report counts against token limits (1–100000000) |
 | `alerts.allowPrivateWebhooks` | `AIGW_ALERTS_ALLOW_PRIVATE_WEBHOOKS` | `false` | development only: budget alert webhooks and the events webhook may use `http` and private/loopback hosts (SSRF risk in production: any account could aim its alerts at internal services) |

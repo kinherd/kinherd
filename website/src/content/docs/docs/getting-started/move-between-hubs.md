@@ -92,3 +92,6 @@ often secret) and request content. Import treats the file as untrusted: at most 
 first, unknown fields are refused, every array and string is bounded, names are checked with the hub's rules and
 kept inside the account's namespace (`<handle>.<name>`), a device fingerprint must be the SHA-256 of its key, and
 everything is created in one transaction or not at all.
+
+With [credits](https://github.com/kinherd/kinherd/blob/main/docs/CREDITS.md): the prices set for devices, which models they share for credits and the price limits of keys are
+not in the file, and an imported key uses only its account's devices. Set them again after the move.

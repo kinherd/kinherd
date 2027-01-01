@@ -141,16 +141,16 @@ openai:                        # /openai/v1/chat/completions: node chat models, 
 market:                        # only for operators who let accounts pay each other (docs/CREDITS.md); prices in credits per request, 6 decimals
   enabled: false               # off (default): own nodes only, market endpoints 403 market_disabled   AIGW_MARKETPLACE=on|off
   feePercent: 15               # platform fee on every sale (PUT /v1/admin/market overrides)    AIGW_MARKET_FEE_PERCENT
-  minPrice: 0.0001             # platform floor for market listings                             AIGW_MARKET_MIN_PRICE
-  maxPrice: 1                  # platform ceiling for every listing                             AIGW_MARKET_MAX_PRICE
-  modelLimits: {}              # per model: {clip-l14-336: {min: 0.001, max: 0.5}}
-  creditsPerSecond: 0.01       # suggested price: credits per second of device time at factor 1
+  minPrice: 0.0001             # lowest price in the table, and that an owner may ask           AIGW_MARKET_MIN_PRICE
+  maxPrice: 1                  # highest price in the table, and that an owner may ask          AIGW_MARKET_MAX_PRICE
+  modelLimits: {}              # per model: {clip-l14-336: {min: 0.001, max: 0.5}}; the same number twice: one fixed price
+  creditsPerSecond: 0.01       # suggested price without a price table: credits per second of device time at factor 1
   classFactors: {npu: 0.6, gpu: 1.0, cpu: 1.5}
   watts: {npu: 2, gpu: 5, cpu: 4}
   eurPerKWh: 0.25              #                                                                 AIGW_MARKET_EUR_PER_KWH
   creditsPerEuro: 100          # energy cost → credits (1 credit ≈ €0.01)
   holdGraceSeconds: 120        # unused direct-ticket holds go back this long after expiry      AIGW_MARKET_HOLD_GRACE_SECONDS
-  priceTable: false            # prices come from the table the operator pushes, not from sellers AIGW_MARKET_PRICE_TABLE
+  priceTable: false            # the operator pushes suggested prices, owners may set theirs    AIGW_MARKET_PRICE_TABLE
   earnPendingHours: 0          # earned credits wait this long before they can be spent          AIGW_MARKET_EARN_PENDING_HOURS
   earnPendingYoungDays: 0      # ... and this long while the account is young                    AIGW_MARKET_EARN_PENDING_YOUNG_DAYS
   youngAccountDays: 0          # an account is young for this many days                          AIGW_MARKET_YOUNG_ACCOUNT_DAYS

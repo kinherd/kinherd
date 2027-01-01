@@ -186,9 +186,10 @@ per limit and day (month for bytes, hour for requests at once).
 Optional, and off unless `market.enabled` and `market.priceTable` are on: accounts use each other's devices and pay with
 credits. [CREDITS.md](CREDITS.md) explains them. What a service does:
 
-- **Prices:** push one table with `PUT /v1/admin/credits/prices`. Every content needs a `version` of its own; the same table
-  again answers `"duplicate": true`, other content under an old version 409. Prices lie between `market.minPrice` and
-  `market.maxPrice`, or the answer is 400. It works before credits are turned on.
+- **Prices:** push one table with `PUT /v1/admin/credits/prices`. It holds the suggested prices: they apply to every device
+  whose owner set none, and they are the most a key pays unless its limit or its program allows more. Every content needs
+  a `version` of its own; the same table again answers `"duplicate": true`, other content under an old version 409. Prices
+  lie between `market.minPrice` and `market.maxPrice`, or the answer is 400. It works before credits are turned on.
 - **Bookings:** grants, adjustments, reversals and freezes. Each takes a `ref` of yours, and the same `ref` again changes
   nothing: repeat after a lost answer. A new account gets the table's `welcomeGrant` under the ref `welcome:<owner>`.
 - **A copy of the ledger:** read `/entries` with `after`; the ids only rise. `/balances` must match your sums. `ledger` in

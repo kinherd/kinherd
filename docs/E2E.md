@@ -314,6 +314,11 @@ online and advertise a valid job key, in the hub's ranking order. `node` is the 
 account's device appears under its seller alias when it supports one (§3, *Seller alias*). Model not in scope or not served → 404
 `model_not_found`. `/v1/route` direct candidates carry the same `jobKey` of their node.
 
+In credits mode each entry also has its `price`, which holds for this key for 15 minutes ([CREDITS.md](CREDITS.md), "What
+a key was told holds"); fetch the keys before the first run, and again on 409 `job_key_unknown`. `&bytes=<n>` says how
+large the envelope will be: the body + its content type + 104. The list then has the devices within the key's limit for
+that size; without it, or on a hub that does not know it, the list is made for a small request (up to 64 KiB).
+
 **Verification by the client**, every time it uses a bundle: `kid` matches `pub`, `iat − 1 day ≤ now < exp`,
 the signature verifies with `device.pub`, and the device fingerprint equals the pinned one. The bundle is
 self-signed, so the first three checks alone prove nothing about *which* device answers: **the client libraries

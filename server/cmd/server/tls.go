@@ -23,9 +23,9 @@ import (
 	"time"
 )
 
-// insecureLocalTLS is only for the healthcheck probe against 127.0.0.1 when the hub serves its own certificate.
+// insecureLocalTLS is only for the healthcheck probe of the hub's own address when the hub serves its own certificate.
 func insecureLocalTLS() *tls.Config {
-	return &tls.Config{InsecureSkipVerify: true} //nolint:gosec // loopback self-probe
+	return &tls.Config{InsecureSkipVerify: true} //nolint:gosec // self-probe
 }
 
 // lanSelfSigned returns <dataDir>/lan-tls/{cert,key}.pem, creating a self-signed ECDSA P-256 certificate (10

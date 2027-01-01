@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -86,19 +87,27 @@ func setupLogging(level string) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: l})))
 }
 
-// healthcheck GETs /healthz on the local listener; the image has no shell or curl.
-func healthcheck(cfg config.Config) int {
-	_, port, err := net.SplitHostPort(cfg.Listen)
+// healthAddr is where the hub that listens on listen answers this machine: the address it is bound to, else loopback.
+func healthAddr(listen string) string {
+	host, port, err := net.SplitHostPort(listen)
 	if err != nil || port == "" {
 		port = "8080"
 	}
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// healthcheck GETs /healthz on the local listener; the image has no shell or curl.
+func healthcheck(cfg config.Config) int {
 	scheme := "http"
 	client := &http.Client{Timeout: 3 * time.Second}
 	if cfg.TLS.Cert != "" {
 		scheme = "https"
 		client.Transport = &http.Transport{TLSClientConfig: insecureLocalTLS()}
 	}
-	resp, err := client.Get(scheme + "://127.0.0.1:" + port + "/healthz")
+	resp, err := client.Get((&url.URL{Scheme: scheme, Host: healthAddr(cfg.Listen), Path: "/healthz"}).String())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "unhealthy:", err)
 		return 1

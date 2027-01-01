@@ -8,8 +8,8 @@ with an OpenAI-compatible API and their own key.
 a chat model.
 
 - **https://kinherd.dev** is the site of this project: documentation, compatibility registry, downloads.
-- **https://kinherd.com** is Kinherd Cloud, a hosted service (private beta). With Kinherd you run the hub yourself;
-  Kinherd Cloud runs it for you.
+- **https://kinherd.com** is Kinherd Cloud (private beta). With Kinherd you run your own hub, for yourself and the people
+  you choose. Kinherd Cloud is a marketplace where people make their devices available to each other, for credits.
 
 ## The parts
 
@@ -48,8 +48,8 @@ OpenAPI file: [docs/OPERATOR-API.md](docs/OPERATOR-API.md).
 - The code has no analytics, and nothing in it reports your usage to the project.
 - You can download your account's data at any time, free, and import it into your own hub.
 
-The services around the hosted hub (sign-up, placing accounts on hubs, billing and backups) are not open source; none
-of them is needed to run Kinherd. More on https://kinherd.dev/open-source/.
+The services around the hub of Kinherd Cloud (sign-up, placing accounts on hubs, billing and backups) are not open
+source; none of them is needed to run Kinherd. More on https://kinherd.dev/open-source/.
 
 ## Status
 

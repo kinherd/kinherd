@@ -5,7 +5,6 @@ import PageHeader from '../components/PageHeader.astro';
 import Section from '../components/Section.astro';
 import CodeBlock from '../components/CodeBlock.astro';
 import { androidApp, included, network, pauses, repoDoc } from '../lib/facts';
-import { cloudDifference } from '../lib/nav';
 
 const toc: [string, string][] = [
   ['#hub', 'Hub'],
@@ -140,10 +139,10 @@ curl -H "Authorization: Bearer $KEY" --data-binary @photo.jpg \\
 
   <Section id="deployment" title="Where the hub runs" class="border-t border-line">
     <div class="max-w-2xl space-y-4">
-      <p>On your own machine: a server, a Raspberry Pi, a NAS or a mini PC with Docker. {cloudDifference}</p>
+      <p>On your own machine: a server, a Raspberry Pi, a NAS or a mini PC with Docker. You run it for yourself and the people you choose.</p>
       <p class="flex flex-wrap gap-x-5 gap-y-1">
         <a href="/docs/getting-started/quickstart/" class="link">Run your own hub</a>
-        <a href="/open-source/#moving" class="link">Moving between the two</a>
+        <a href="/open-source/#moving" class="link">Moving your account to another hub</a>
         <a href="/devices/" class="link">For device makers</a>
       </p>
     </div>

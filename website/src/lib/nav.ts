@@ -18,11 +18,12 @@ export const mainNav: NavLink[] = [
   { href: site.repoUrl, label: 'GitHub' },
 ];
 
-/** The way across to the hosted service: in the header, in the footer and once in the home page's first screen. */
+/** The way across to Kinherd Cloud, the marketplace: in the header, in the footer and once in the home page's first screen. */
 export const cloudLink: NavLink = { href: 'https://kinherd.com', label: 'Kinherd Cloud' };
 
 /** The one sentence for the difference between the two, the same everywhere (README.md too: tests/claims.test.ts). */
-export const cloudDifference = 'With Kinherd you run the hub yourself; Kinherd Cloud runs it for you.';
+export const cloudDifference =
+  'With Kinherd you run your own hub, for yourself and the people you choose. Kinherd Cloud is a marketplace where people make their devices available to each other, for credits.';
 
 export const footerNav: { title: string; links: NavLink[] }[] = [
   {

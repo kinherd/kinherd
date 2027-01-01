@@ -20,8 +20,8 @@ sources and the other proposed variants are in [`../tools/brand/kinherd/`](../to
 | project line (footer, legal notices) | `PUBLIC_OPERATOR` | `an open-source project` |
 
 The site is the open-source project's site only: no pricing, sign-up or waitlist, and no company, personal name or postal
-address. Security reports go to `site.securityEmail`, named on `/security/`, which security.txt points at. The link to the
-hosted service (`cloudLink` in `src/lib/nav.ts`) is in the header, in the footer and once in the first screen of the home
+address. Security reports go to `site.securityEmail`, named on `/security/`, which security.txt points at. The link to
+Kinherd Cloud (`cloudLink` in `src/lib/nav.ts`) is in the header, in the footer and once in the first screen of the home
 page; `tests/links.test.ts` allows no other and checks that nothing links to `/pricing` or `/waitlist`.
 
 **Files only.** The pages call no hub. The registry shows `src/data/registry.snapshot.json`, a copy of

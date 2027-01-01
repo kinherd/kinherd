@@ -128,7 +128,9 @@ func fsStep(ctx context.Context, limit time.Duration, what string, f func() erro
 	done := make(chan error, 1)
 	var mu sync.Mutex // the hand-over: f's result is sent, or cleaned up by abandon, never both, never neither
 	gaveUp := false
+	over := make(chan struct{})
 	go func() {
+		defer close(over)
 		err := f()
 		mu.Lock()
 		if gaveUp {
@@ -167,7 +169,7 @@ func fsStep(ctx context.Context, limit time.Duration, what string, f func() erro
 	if ctx.Err() != nil {
 		return false, nil
 	}
-	return false, refused("%s did not finish within %s (a hung file system?); restart the node to try again", what, limit)
+	return false, refusedForNow(over, "%s did not finish within %s (a hung file system?)", what, limit)
 }
 
 // checkTimeout bounds one check of the running sandbox (a timeout is a gap); tests shorten it.
@@ -392,10 +394,11 @@ func (s *Server) Run(ctx context.Context) {
 		return
 	}
 	attempt := 0
+	var passing RefusedError // the passing refusal of the last start
 	for ctx.Err() == nil {
 		active, changed := s.watch()
 		if !active {
-			s.set(func() { s.state, s.err, s.pid = StateUnloaded, "", 0 })
+			s.set(func() { s.state, s.err, s.pid = StateUnloaded, passing.msg, 0 })
 			select {
 			case <-ctx.Done():
 			case <-changed:
@@ -403,6 +406,17 @@ func (s *Server) Run(ctx context.Context) {
 			attempt = 0
 			continue
 		}
+		if passing.step != nil { // a start beside a step that still hangs would only hang too
+			s.set(func() { s.state, s.err = StateError, passing.msg })
+			select {
+			case <-ctx.Done():
+			case <-changed:
+			case <-passing.step:
+				passing.step = nil
+			}
+			continue
+		}
+		passing.msg = ""
 		start := time.Now()
 		var err error
 		if s.URL != "" {
@@ -420,11 +434,19 @@ func (s *Server) Run(ctx context.Context) {
 			continue
 		}
 		var re *RefusedError
-		if errors.As(err, &re) { // a swapped file stays swapped: no retry until the node restarts
+		if errors.As(err, &re) {
 			s.set(func() { s.state, s.err, s.pid = StateError, err.Error(), 0 })
 			s.Log.Error("chat model refused", "err", err)
-			<-ctx.Done()
-			break
+			if !re.passing { // a swapped file stays swapped: no retry until the node restarts
+				<-ctx.Done()
+				break
+			}
+			passing = *re
+			select { // until the next pause; the resume after it is one more try
+			case <-ctx.Done():
+			case <-changed:
+			}
+			continue
 		}
 		if time.Since(start) > 10*time.Minute {
 			attempt = 0
@@ -694,7 +716,9 @@ func (s *Server) process(ctx context.Context) error {
 	}()
 	var l *launch           // read here only when the step finished (fsStep's done)
 	prepHook := prepareHook // read here, not in the step's goroutine, which may outlive this start
+	prepared := make(chan struct{})
 	finished, err := fsStep(prepCtx, 0, "checking llama-server's files", func() (err error) {
+		defer close(prepared)
 		if prepHook != nil {
 			prepHook(pr)
 		}
@@ -706,7 +730,7 @@ func (s *Server) process(ctx context.Context) error {
 		}
 	})
 	if (!finished || err != nil) && errors.Is(context.Cause(prepCtx), errStalled) {
-		return refused("checking llama-server's files made no progress for %s (a hung file system?); restart the node to try again", stallAfter)
+		return refusedForNow(prepared, "checking llama-server's files made no progress for %s (a hung file system?)", stallAfter)
 	}
 	if !finished || err != nil {
 		return err
@@ -1022,7 +1046,7 @@ func (s *Server) process(ctx context.Context) error {
 			select { // the sandbox check first: the model never counts as loaded before it
 			case <-vdone:
 			case <-cctx.Done():
-				checkDone <- errors.New("the check of llama-server's sandbox did not finish")
+				checkDone <- refused("the check of llama-server's sandbox did not finish; stopped it. Restart the node to try again")
 				return
 			}
 			if verr != nil {
@@ -1110,7 +1134,7 @@ func (s *Server) process(ctx context.Context) error {
 				return err
 			case err != nil && !loaded: // fail closed: what llama-server loaded is unknown
 				halt()
-				return refused("cannot check the files llama-server loaded (%v); stopped it. Restart the node to try again", err)
+				return refusedForNow(nil, "cannot check the files llama-server loaded (%v); stopped it", err)
 			case err != nil: // a gap like the sandbox check's: owner only, "require" stops the model
 				s.Log.Warn("cannot check the files llama-server loaded", "err", err)
 				s.addRunWarn("cannot check the files llama-server loaded: " + err.Error())

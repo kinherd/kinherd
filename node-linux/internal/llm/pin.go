@@ -118,12 +118,22 @@ func (c Config) PinSource(stateFile string) string {
 }
 
 // RefusedError is a reason the node does not start llama-server and does not retry until it restarts: a file
-// that does not match its pin, unsafe permissions, or a llama.cpp config file it cannot control.
-type RefusedError struct{ msg string }
+// that does not match its pin, unsafe permissions, or a llama.cpp config file it cannot control. A passing one (a
+// slow or hung file system, loaded files that could not be listed) is tried again at the next resume.
+type RefusedError struct {
+	msg     string
+	passing bool
+	step    <-chan struct{} // closed when the file system step given up on is over; nil without one
+}
 
 func (e *RefusedError) Error() string { return e.msg }
 
-func refused(format string, a ...any) error { return &RefusedError{fmt.Sprintf(format, a...)} }
+func refused(format string, a ...any) error { return &RefusedError{msg: fmt.Sprintf(format, a...)} }
+
+// refusedForNow is a passing refusal; step is closed when the step given up on is over (nil without one).
+func refusedForNow(step <-chan struct{}, format string, a ...any) error {
+	return &RefusedError{msg: fmt.Sprintf(format, a...) + "; pause and resume, or restart the node, to try again", passing: true, step: step}
+}
 
 // fileID is filled in by idOf (fileid_*.go).
 type fileID struct {

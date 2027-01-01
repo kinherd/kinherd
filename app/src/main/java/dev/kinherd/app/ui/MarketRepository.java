@@ -97,7 +97,7 @@ public final class MarketRepository extends LiveData<Market.State> {
         if (active) worker.postDelayed(tick, PERIOD_MS);
     }
 
-    /** One fetch: listings, then today's earnings (optional: a failure there keeps the listings). */
+    /** One fetch: listings, then today's earnings (only with a marketplace; a failure there keeps the listings). */
     static Market.State fetch(Hub h, Market.State prev) {
         String base = h.base(), node = h.node();
         if (base == null) return Market.State.NOT_LINKED;
@@ -108,13 +108,15 @@ public final class MarketRepository extends LiveData<Market.State> {
             if (l.code == 401 || l.code == 403) return new Market.State(Market.Status.FORBIDDEN, base, node, null, null, 0, error(l), 0);
             if (l.code != 200) throw new IOException("HTTP " + l.code + " " + error(l));
             Map<String, Market.Listing> listings = Market.parseListings(l.body, node);
+            boolean off = Market.marketOff(l.body);
             Map<String, Market.Today> today = null;
-            try {
+            if (!off) try {
                 Response e = h.get("/v1/earnings?days=1");
                 if (e.code == 200) today = Market.parseEarnings(e.body, node);
             } catch (IOException | JSONException ignored) {} // listings without today's numbers
-            if (today == null && prev != null && node.equals(prev.node)) today = prev.today;
-            return new Market.State(Market.Status.OK, base, node, listings, today, System.currentTimeMillis(), null, Market.feePercent(l.body));
+            if (today == null && !off && prev != null && node.equals(prev.node)) today = prev.today;
+            return new Market.State(Market.Status.OK, base, node, listings, today, System.currentTimeMillis(), null,
+                    Market.feePercent(l.body), off);
         } catch (IOException | JSONException | RuntimeException e) {
             String why = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             if (prev != null && prev.fetchedAtMs > 0 && node.equals(prev.node) && base.equals(prev.hubBase)) return prev.with(Market.Status.OFFLINE, why);
@@ -130,28 +132,28 @@ public final class MarketRepository extends LiveData<Market.State> {
 
     /**
      * {@code PUT /v1/listings} for this node × {@code model} (the node's own key may change its listings), then a
-     * refresh. {@code done} gets null on success, else the hub's reason; it runs on the worker thread.
+     * refresh. Only what is given changes: a price of -1 and null leave the rest as it is. {@code done} gets null on
+     * success, else the hub's reason; it runs on the worker thread.
      */
     public void update(String model, long priceMicro, String visibility, Boolean enabled, Consumer<String> done) {
         worker.post(() -> {
-            Hub h = hub;
-            String err;
-            if (fixed != null) err = null; // preview: pretend
-            else if (h == null || h.base() == null || h.node() == null) err = "not connected to the hub";
-            else {
-                try {
-                    JSONObject b = new JSONObject().put("node", h.node()).put("model", model);
-                    if (priceMicro >= 0) b.put("price", Market.toJson(priceMicro));
-                    if (visibility != null) b.put("visibility", visibility);
-                    if (enabled != null) b.put("enabled", enabled.booleanValue());
-                    Response r = h.put("/v1/listings", b.toString());
-                    err = r.code == 200 ? null : r.code == 401 || r.code == 403 ? "FORBIDDEN" : "HTTP " + r.code + ": " + error(r);
-                } catch (IOException | JSONException e) {
-                    err = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-                }
-            }
+            String err = fixed != null ? null : put(hub, model, priceMicro, visibility, enabled); // preview: pretend
             done.accept(err);
             if (err == null && fixed == null) tick();
         });
+    }
+
+    static String put(Hub h, String model, long priceMicro, String visibility, Boolean enabled) {
+        if (h == null || h.base() == null || h.node() == null) return "not connected to the hub";
+        try {
+            JSONObject b = new JSONObject().put("node", h.node()).put("model", model);
+            if (priceMicro >= 0) b.put("price", Market.toJson(priceMicro));
+            if (visibility != null) b.put("visibility", visibility);
+            if (enabled != null) b.put("enabled", enabled.booleanValue());
+            Response r = h.put("/v1/listings", b.toString());
+            return r.code == 200 ? null : r.code == 401 || r.code == 403 ? "FORBIDDEN" : "HTTP " + r.code + ": " + error(r);
+        } catch (IOException | JSONException e) {
+            return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+        }
     }
 }

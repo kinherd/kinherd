@@ -19,12 +19,13 @@ import dev.kinherd.app.R;
 
 /**
  * (6) One model: state and accelerator, measured latency, signature and package hash, recipe settings, known
- * issues from the recipes, and the marketplace listing (price, visibility, today's sales) read from the hub.
+ * issues from the recipes, and what the hub holds for it: whether this device takes jobs for it and, on a hub with a
+ * marketplace, its listing (price, visibility, today's sales).
  */
 public final class ModelDetailFragment extends BaseFragment {
     private static final String ID = "modelId";
     private View header, problem, perf, integrity, tweaks, issues, market, missing;
-    /** The model's display name while it exists (null: not installed, no market card). */
+    /** The model's display name while it exists (null: not installed, no card about its jobs). */
     private String title;
 
     public static ModelDetailFragment of(String modelId) {
@@ -45,7 +46,7 @@ public final class ModelDetailFragment extends BaseFragment {
         LayoutInflater inf = LayoutInflater.from(requireContext());
         header = add(inf, col[0], R.layout.card_rows);
         problem = add(inf, col[0], R.layout.view_problem);
-        // Marketplace: right under the model on phones, top of the second column on TV.
+        // Jobs and marketplace: right under the model on phones, top of the second column on TV.
         market = add(inf, tv() ? col[1] : col[0], R.layout.card_rows);
         perf = add(inf, col[0], R.layout.card_rows);
         integrity = add(inf, col[0], R.layout.card_rows);
@@ -60,14 +61,9 @@ public final class ModelDetailFragment extends BaseFragment {
         Ui.card(integrity, R.drawable.ic_verified_user, getString(R.string.section_integrity));
         Ui.card(tweaks, R.drawable.ic_tune, getString(R.string.section_tweaks));
         Ui.card(issues, R.drawable.ic_bug_report, getString(R.string.section_known_issues));
-        Ui.card(market, R.drawable.ic_payments, getString(R.string.section_marketplace));
         market.setVisibility(View.GONE);
         MarketRepository.get().observe(getViewLifecycleOwner(), st -> { if (getView() != null) { renderMarket(); refreshDone(); } });
-        getChildFragmentManager().setFragmentResultListener(PriceDialog.RESULT, getViewLifecycleOwner(), (k, b) -> {
-            String err = b.getString(PriceDialog.ERROR);
-            Snackbar.make(requireView(), err == null ? getString(R.string.market_saved) : "FORBIDDEN".equals(err)
-                    ? getString(R.string.market_save_forbidden) : getString(R.string.market_save_failed, err), Snackbar.LENGTH_LONG).show();
-        });
+        getChildFragmentManager().setFragmentResultListener(PriceDialog.RESULT, getViewLifecycleOwner(), (k, b) -> saved(b.getString(PriceDialog.ERROR)));
         Ui.card(missing, R.drawable.ic_info, getString(R.string.model_detail_missing_title));
         Ui.cardBody(missing, getString(R.string.model_detail_missing_body));
         // Cards are read-only; make them focusable on TV so the D-pad can scroll through all of them.
@@ -76,7 +72,16 @@ public final class ModelDetailFragment extends BaseFragment {
 
     @Override protected boolean pullToRefresh() { return true; }
 
-    /** Marketplace card: this device × model's listing and today's sales, from {@link MarketRepository}. */
+    /** The outcome of a change on the hub: null, "FORBIDDEN" or the hub's reason. */
+    private void saved(String err) {
+        Snackbar.make(requireView(), err == null ? getString(R.string.market_saved) : "FORBIDDEN".equals(err)
+                ? getString(R.string.market_save_forbidden) : getString(R.string.settings_failed, err), Snackbar.LENGTH_LONG).show();
+    }
+
+    /**
+     * The card about this device × model on the hub, from {@link MarketRepository}: on / off on a hub without a
+     * marketplace, else the listing and today's sales.
+     */
     private void renderMarket() {
         String id = requireArguments().getString(ID);
         Market.State st = MarketRepository.get().getValue();
@@ -85,8 +90,11 @@ public final class ModelDetailFragment extends BaseFragment {
         Ui.visible(market, show);
         if (!show) return;
         String dashboard = c.hubBase == null ? null : c.hubBase + "/admin";
+        Ui.card(market, c.marketplace ? R.drawable.ic_payments : R.drawable.ic_play_circle,
+                getString(c.marketplace ? R.string.section_marketplace : R.string.section_model_jobs));
         Ui.Rows rows = new Ui.Rows(market);
         CharSequence body = null;
+        String stale = !c.stale ? null : c.ageMinutes > 0 ? getString(R.string.market_stale, Formatters.duration(c.ageMinutes * 60)) : getString(R.string.market_stale_now);
         Ui.hideAction(market, R.id.action_primary);
         switch (c.kind) {
             case LOADING:
@@ -103,6 +111,16 @@ public final class ModelDetailFragment extends BaseFragment {
                 else Ui.cardChip(market).setVisibility(View.GONE);
                 body = getString(offline ? R.string.market_offline : R.string.market_unavailable);
                 break;
+            case SWITCH: {
+                boolean on = c.listing.enabled;
+                Ui.chip(Ui.cardChip(market), getString(on ? R.string.value_on : R.string.value_off), on ? UiState.Tone.GOOD : UiState.Tone.WARN,
+                        on ? 0 : R.drawable.ic_pause_circle);
+                body = stale != null ? stale : getString(on ? R.string.model_jobs_on : R.string.market_paused_body);
+                Ui.action(market, R.id.action_primary, R.layout.button_tonal, getString(on ? R.string.model_jobs_turn_off : R.string.model_jobs_turn_on),
+                        on ? R.drawable.ic_pause_circle : R.drawable.ic_play_circle,
+                        x -> MarketRepository.get().update(id, -1, null, !on, whileShown(this::saved)));
+                break;
+            }
             default: { // LISTED
                 Market.Listing l = c.listing;
                 Market.Chip k = Market.chip(c);
@@ -121,11 +139,7 @@ public final class ModelDetailFragment extends BaseFragment {
                         .add(getString(R.string.market_row_earned_today), l.market() || c.today.net > 0 ? getString(R.string.market_earned, Market.amount(c.today.net), fee) : null)
                         .add(getString(R.string.market_row_suggested), l.suggested > 0 ? getString(R.string.market_suggested_range,
                                 Market.amount(l.suggested), Market.amount(Math.max(0, l.low)), Market.amount(Math.max(0, l.high))) : null);
-                StringBuilder b = new StringBuilder();
-                if (c.stale) b.append(c.ageMinutes > 0 ? getString(R.string.market_stale, Formatters.duration(c.ageMinutes * 60)) : getString(R.string.market_stale_now));
-                else if (!l.enabled) b.append(getString(R.string.market_paused_body));
-                else if (!l.market()) b.append(getString(R.string.market_private_body));
-                body = b.length() == 0 ? null : b;
+                body = stale != null ? stale : !l.enabled ? getString(R.string.market_paused_body) : l.market() ? null : getString(R.string.market_private_body);
                 Ui.action(market, R.id.action_primary, R.layout.button_tonal, getString(R.string.market_edit), R.drawable.ic_payments,
                         x -> PriceDialog.show(this, id, title, l, st == null ? 0 : st.feePercent));
             }
@@ -134,6 +148,7 @@ public final class ModelDetailFragment extends BaseFragment {
         Ui.cardBody(market, body);
         if (tv()) Ui.action(market, R.id.action_secondary, R.layout.button_text, getString(R.string.market_refresh), R.drawable.ic_refresh,
                 x -> MarketRepository.get().refresh(true));
+        else if (c.kind == Market.Card.Kind.SWITCH) Ui.hideAction(market, R.id.action_secondary);
         else if (dashboard != null) Ui.action(market, R.id.action_secondary, R.layout.button_text, getString(R.string.market_open_dashboard),
                 R.drawable.ic_share, x -> openDashboard(dashboard));
     }

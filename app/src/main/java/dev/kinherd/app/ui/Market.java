@@ -64,19 +64,27 @@ public final class Market {
         public final long fetchedAtMs;
         public final String error;
         public final double feePercent;
+        /** The hub says it has no marketplace. An older hub does not say: false. */
+        public final boolean marketOff;
 
         public State(Status status, String hubBase, String node, Map<String, Listing> listings, Map<String, Today> today, long fetchedAtMs,
                      String error, double feePercent) {
+            this(status, hubBase, node, listings, today, fetchedAtMs, error, feePercent, false);
+        }
+
+        State(Status status, String hubBase, String node, Map<String, Listing> listings, Map<String, Today> today, long fetchedAtMs,
+              String error, double feePercent, boolean marketOff) {
             this.status = status; this.hubBase = hubBase; this.node = node;
             this.listings = listings == null ? Collections.emptyMap() : Collections.unmodifiableMap(listings);
             this.today = today == null ? Collections.emptyMap() : Collections.unmodifiableMap(today);
             this.fetchedAtMs = fetchedAtMs; this.error = error; this.feePercent = feePercent;
+            this.marketOff = marketOff;
         }
 
         public static final State NOT_LINKED = new State(Status.NOT_LINKED, null, null, null, null, 0, null, 0);
 
         /** The same data with another status (a failed refresh keeps what was fetched before). */
-        public State with(Status s, String err) { return new State(s, hubBase, node, listings, today, fetchedAtMs, err, feePercent); }
+        public State with(Status s, String err) { return new State(s, hubBase, node, listings, today, fetchedAtMs, err, feePercent, marketOff); }
     }
 
     // ---- parsing ----
@@ -133,6 +141,11 @@ public final class Market {
         try { return new JSONObject(json).optDouble("feePercent", 0); } catch (JSONException e) { return 0; }
     }
 
+    /** {@code GET /v1/listings} → whether the hub says {@code "marketEnabled": false}. */
+    static boolean marketOff(String json) {
+        try { return !new JSONObject(json).optBoolean("marketEnabled", true); } catch (JSONException e) { return false; }
+    }
+
     /** A JSON credit amount (number or decimal string, as the hub writes and accepts) → micro-credits; 0 if unparsable. */
     static long micro(Object v) {
         if (v == null || v == JSONObject.NULL) return 0;
@@ -172,7 +185,11 @@ public final class Market {
 
     /** What the model-detail card / dashboard chip shows for one model. */
     public static final class Card {
-        public enum Kind { HIDDEN, LOADING, LISTED, FORBIDDEN, UNAVAILABLE }
+        public enum Kind {
+            HIDDEN, LOADING, LISTED, FORBIDDEN, UNAVAILABLE,
+            /** The hub has no marketplace: only whether this device takes jobs for the model, on or off. */
+            SWITCH
+        }
         public Kind kind = Kind.HIDDEN;
         public Listing listing;
         /** Today's sales (zeros when none). */
@@ -181,6 +198,8 @@ public final class Market {
         public boolean stale;
         public long ageMinutes;
         public String hubBase;
+        /** The hub answered and did not say that it has no marketplace: the card may speak of one. */
+        public boolean marketplace;
         /** Free for everybody but the owner's own keys (private, price 0): the chip says "Private". */
         public boolean free() { return listing != null && listing.price == 0 && listing.perSecond == 0; }
     }
@@ -189,8 +208,9 @@ public final class Market {
     public enum Chip { NONE, MARKET, PRIVATE, PAUSED }
 
     public static Chip chip(Card c) {
-        if (c == null || c.kind != Card.Kind.LISTED) return Chip.NONE;
+        if (c == null || c.listing == null) return Chip.NONE;
         if (!c.listing.enabled) return Chip.PAUSED;
+        if (c.kind == Card.Kind.SWITCH) return Chip.NONE;
         return c.listing.market() ? Chip.MARKET : Chip.PRIVATE;
     }
 
@@ -203,19 +223,20 @@ public final class Market {
 
     /**
      * The card for {@code modelId}. LISTED when the hub knows this node × model (implicit rows count: every model of
-     * an online node has one); UNAVAILABLE when offline with nothing cached or the hub does not list this model yet.
+     * an online node has one), SWITCH when that hub has no marketplace; UNAVAILABLE when offline with nothing cached or the hub does not list this model yet.
      */
     public static Card card(State s, String modelId, long nowMs) {
         Card c = new Card();
         if (s == null || s.status == Status.NOT_LINKED) return c;
         c.hubBase = s.hubBase;
+        c.marketplace = s.fetchedAtMs > 0 && !s.marketOff;
         if (s.status == Status.FORBIDDEN) { c.kind = Card.Kind.FORBIDDEN; return c; }
         Listing l = s.listings.get(modelId);
         if (l == null) {
             c.kind = s.status == Status.LOADING && s.fetchedAtMs == 0 ? Card.Kind.LOADING : Card.Kind.UNAVAILABLE;
             return c;
         }
-        c.kind = Card.Kind.LISTED;
+        c.kind = s.marketOff ? Card.Kind.SWITCH : Card.Kind.LISTED;
         c.listing = l;
         Today t = s.today.get(modelId);
         if (t != null) c.today = t;

@@ -8,6 +8,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import org.json.JSONObject;
 import org.junit.Test;
 
 import java.io.IOException;
@@ -138,7 +139,11 @@ public class MarketTest {
             if (a instanceof IOException) throw (IOException) a;
             return (MarketRepository.Response) a;
         }
-        @Override public MarketRepository.Response put(String path, String body) { throw new UnsupportedOperationException(); }
+        @Override public MarketRepository.Response put(String path, String body) throws IOException {
+            sent = new JSONObject(body);
+            return get(path);
+        }
+        JSONObject sent;
     }
 
     @Test public void fetchReadsListingsThenEarnings() {
@@ -194,5 +199,76 @@ public class MarketTest {
         assertEquals(Market.Status.LOADING, MarketRepository.fetch(h, null).status);
         assertTrue(h.paths.isEmpty());
         assertNull(MarketRepository.fetch(h, null).node);
+    }
+
+    private static String withMarket(String value) { return LISTINGS.replace("\"feePercent\":15", "\"feePercent\":15,\"marketEnabled\":" + value); }
+
+    private static Market.State fetched(String listings) {
+        FakeHub h = new FakeHub();
+        h.node = "phone";
+        h.answers.add(new MarketRepository.Response(200, listings));
+        h.answers.add(new MarketRepository.Response(200, EARNINGS));
+        return MarketRepository.fetch(h, null);
+    }
+
+    @Test public void withTheMarketOnOrUnknownTheCardIsTheListing() {
+        for (String listings : List.of(withMarket("true"), LISTINGS)) { // an older hub does not say
+            Market.State s = fetched(listings);
+            assertFalse(s.marketOff);
+            Market.Card c = Market.card(s, "clip", s.fetchedAtMs);
+            assertEquals(Market.Card.Kind.LISTED, c.kind);
+            assertTrue(c.marketplace);
+            assertEquals(9, c.today.requests);
+            assertEquals(Market.Chip.PAUSED, Market.chip(c));
+        }
+    }
+
+    @Test public void withTheMarketOffTheCardIsASwitch() {
+        Market.State s = fetched(withMarket("false"));
+        Market.Card c = Market.card(s, "clip", s.fetchedAtMs);
+        assertEquals(Market.Card.Kind.SWITCH, c.kind);
+        assertFalse(c.marketplace);
+        assertFalse(c.listing.enabled);
+        assertEquals(Market.Chip.PAUSED, Market.chip(c)); // the dashboard still says that the model is paused
+        Market.Card stale = Market.card(s.with(Market.Status.OFFLINE, "timeout"), "clip", s.fetchedAtMs);
+        assertEquals(Market.Card.Kind.SWITCH, stale.kind); // and stays one while the hub is away
+        assertTrue(stale.stale);
+
+        FakeHub tv = new FakeHub();
+        tv.answers.add(new MarketRepository.Response(200, withMarket("false")));
+        Market.State t = MarketRepository.fetch(tv, null);
+        assertEquals("[/v1/listings]", tv.paths.toString()); // no sales to ask about
+        for (String model : List.of("clip", "mnv3")) {
+            Market.Card on = Market.card(t, model, t.fetchedAtMs);
+            assertTrue(on.listing.enabled);
+            assertEquals(Market.Chip.NONE, Market.chip(on)); // no price, no "Private"
+            assertEquals(0, on.today.net);
+        }
+        assertEquals(Market.Card.Kind.UNAVAILABLE, Market.card(t, "unknown", 0).kind);
+        assertFalse(Market.card(t, "unknown", 0).marketplace);
+    }
+
+    @Test public void beforeTheHubAnsweredNothingSpeaksOfAMarketplace() {
+        FakeHub h = new FakeHub();
+        h.answers.add(new IOException("timeout"));
+        assertFalse(Market.card(MarketRepository.fetch(h, null), "clip", 0).marketplace);
+        h.answers.add(new MarketRepository.Response(403, "{}"));
+        assertFalse(Market.card(MarketRepository.fetch(h, null), "clip", 0).marketplace);
+    }
+
+    @Test public void theSwitchChangesNothingElse() {
+        FakeHub h = new FakeHub();
+        h.answers.add(new MarketRepository.Response(200, "{}"));
+        assertNull(MarketRepository.put(h, "clip", -1, null, false));
+        assertEquals("[/v1/listings]", h.paths.toString());
+        assertEquals(3, h.sent.length());
+        assertEquals("tv clip false", h.sent.get("node") + " " + h.sent.get("model") + " " + h.sent.get("enabled"));
+        h.answers.add(new MarketRepository.Response(403, "{}"));
+        assertEquals("FORBIDDEN", MarketRepository.put(h, "clip", -1, null, true));
+        h.answers.add(new IOException("timeout"));
+        assertEquals("timeout", MarketRepository.put(h, "clip", 2500, "market", true));
+        assertEquals(5, h.sent.length());
+        h.node = null;
+        assertEquals("not connected to the hub", MarketRepository.put(h, "clip", -1, null, true));
     }
 }

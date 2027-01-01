@@ -724,6 +724,7 @@ func applyEnv(c *Config, env func(string) string) error {
 	str("AIGW_DEFAULT_EMBEDDING_MODEL", &c.DefaultEmbeddingModel)
 	num("AIGW_REQUEST_TIMEOUT_SEC", &c.Timeouts.RequestSec)
 	num("AIGW_NODE_MAX_INFLIGHT", &c.Nodes.MaxInFlight)
+	num("AIGW_NODES_MAX", &c.Nodes.MaxNodes)
 	boolean("AIGW_ALLOW_HTTPS_NODES", &c.Nodes.AllowHTTPSNodes)
 	str("AIGW_AUDIT_JSONL", &c.Audit.JSONLPath)
 	num("AIGW_AUDIT_RETENTION_DAYS", &c.Audit.RetentionDays)

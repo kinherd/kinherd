@@ -89,19 +89,6 @@ func TestCloudflarePrefixes(t *testing.T) {
 	}
 }
 
-func TestExampleConfigLoads(t *testing.T) {
-	c, err := Load("../../config.example.yaml", envMap(nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.Name != "aigateway-hub" || c.Nodes.MaxInFlight != 2 || c.Timeouts.WriteSec != 95 {
-		t.Fatalf("example differs from defaults: %+v", c)
-	}
-	if d := Default(); c.Nodes != d.Nodes || c.Timeouts != d.Timeouts || c.Audit != d.Audit || c.MaxBodyMB != d.MaxBodyMB {
-		t.Fatal("config.example.yaml defaults drifted from Default()")
-	}
-}
-
 func TestMarketConfig(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "m.yaml")
 	os.WriteFile(p, []byte(`

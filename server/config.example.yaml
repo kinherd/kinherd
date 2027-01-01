@@ -1,25 +1,31 @@
 # SPDX-License-Identifier: Apache-2.0
 # Kinherd hub (server edition): every option with its default. Unknown keys are rejected.
+# Options written as "#key: value" have another default in hosted mode; remove the # only to set them yourself.
 # Pass with -config <file> or AIGW_CONFIG=<file>. AIGW_* environment variables override the file (see docs/SERVER.md).
 name: aigateway-hub            # [A-Za-z0-9._-]{1,64}; "servedBy" / "via" in answers           AIGW_NAME
+brandName: Kinherd             # product name on the account and admin pages, at most 40 characters AIGW_BRAND_NAME
+hosted: false                  # for a hub that serves people who do not run it (docs/SERVER.md, "Hosted mode") AIGW_HOSTED
 listen: ":8080"                # public listener (API, /admin, nodes)                            AIGW_LISTEN
 tls:                           # optional HTTPS on `listen` for direct use without a proxy
   cert: ""                     #                                                                 AIGW_TLS_CERT
   key: ""                      #                                                                 AIGW_TLS_KEY
 lan:                           # LAN-first nodes, zero-config by default (docs/NODE_PROTOCOL.md "LAN-first"); every key is an override
-  listen: ""                   # "" = auto (:8443, else the next free port), "off", or a fixed ":9443"  AIGW_LAN_LISTEN
+  #listen: ""                  # "" = auto (:8443, else the next free port), "off", or a fixed ":9443"; hosted: "off" AIGW_LAN_LISTEN
   cert: ""                     # default: a self-signed cert in <dataDir>/lan-tls (nodes pin it)  AIGW_LAN_TLS_CERT
   key: ""                      #                                                                 AIGW_LAN_TLS_KEY
   hostAddrs: []                # extra addresses to advertise, e.g. ["192.168.1.10"] (bridge-networked container)  AIGW_HOST_ADDRS
+  hostName: ""                 # the container host's name, tried when hostAddrs is empty        AIGW_HOST_NAME
+  advertise: []                # advertise only addresses in these CIDR prefixes; empty = all    AIGW_LAN_ADVERTISE (comma list)
+  allInterfaces: false         # true: every LAN interface, not only the one with the default route AIGW_LAN_ALL_INTERFACES
   urls: []                     # replaces the detected addresses; wss:// only                    AIGW_LAN_URLS (comma-separated)
-  mdns: true                   # announce the hub on the LAN as _aigw._tcp                      AIGW_MDNS (on/off)
+  #mdns: true                  # announce the hub on the LAN as _aigw._tcp; hosted: false        AIGW_MDNS (on/off)
   certSha256: ""               # pin advertised with the URLs; default: the LAN cert's SHA-256    AIGW_LAN_CERT_SHA256
 dataDir: ./data                # SQLite database (hub.db) and the generated pepper file          AIGW_DATA_DIR
 dbPath: ""                     # default <dataDir>/hub.db                                        AIGW_DB_PATH
 adminKey: ""                   # ≥ 32 chars; prefer the env or a secret file                     AIGW_ADMIN_KEY / AIGW_ADMIN_KEY_FILE
 keyPepper: ""                  # HMAC pepper for key hashes; empty = <dataDir>/pepper            AIGW_KEY_PEPPER / AIGW_KEY_PEPPER_FILE
-publicBase: ""                 # e.g. https://hub.example.com: URLs shown in /admin              PUBLIC_BASE
-metricsAddr: ""                # e.g. ":9102": separate unauthenticated /metrics listener        METRICS_ADDR
+publicBase: ""                 # e.g. https://hub.example.com: URLs shown in /admin              PUBLIC_BASE / AIGW_PUBLIC_BASE
+metricsAddr: ""                # e.g. ":9102": separate unauthenticated /metrics listener        METRICS_ADDR / AIGW_METRICS_ADDR
 trustedProxies: []             # IPs/CIDRs allowed to set X-Forwarded-For / -Proto               AIGW_TRUSTED_PROXIES (comma list)
 trustCFConnectingIP: false     # honour CF-Connecting-IP when the hop before them is Cloudflare  AIGW_TRUST_CF_CONNECTING_IP
 cloudflarePrefixes: []         # empty = Cloudflare's published ranges (built in)                AIGW_CLOUDFLARE_PREFIXES
@@ -39,12 +45,14 @@ nodes:
   heartbeatSec: 30             # told to nodes in "welcome"
   pingSec: 20                  # WebSocket ping interval
   offlineSec: 90               # no traffic for this long = offline
-  maxNodes: 64
+  maxNodes: 64                 # nodes connected at once, all accounts together                  AIGW_NODES_MAX
   allowHTTPSNodes: true        # accept the phone hub's POST /v1/nodes/register                   AIGW_ALLOW_HTTPS_NODES
   revalidateSec: 60            # re-check node keys of live sessions against the store
 audit:
   jsonlPath: ""                # also append every audit entry to this JSONL file                AIGW_AUDIT_JSONL
-  retentionDays: 30            # audit rows older than this are deleted (0 = keep); usage is kept AIGW_AUDIT_RETENTION_DAYS
+  #retentionDays: 30           # delete audit rows older than this (0 = keep); usage is kept; hosted: 14 AIGW_AUDIT_RETENTION_DAYS
+  #usageDays: 0                # delete daily usage older than this (0 = keep); hosted: 396      AIGW_USAGE_RETENTION_DAYS
+  #accountEventsDays: 0        # delete account events older than this (0 = keep); hosted: 365   AIGW_ACCOUNT_EVENTS_RETENTION_DAYS
 log:
   level: info                  # debug | info | warn | error                                     AIGW_LOG_LEVEL
 admin:
@@ -62,6 +70,23 @@ public:                        # unauthenticated /public/v1 endpoints for the pr
   probeMinNodes: 3             # k-anonymity of /public/v1/registry/probes: nodes per device class
   probeMinOwners: 2            #   ... and distinct owners per device class
   probeMaxAgeDays: 90          #   ... counting probes received within this many days
+  registryMinOwners: 5         # owners behind a public benchmark before it is shown             AIGW_REGISTRY_MIN_OWNERS
+web:                           # a static website served on paths no hub route uses
+  siteDir: ""                  # read-only directory with the built site; empty = off            AIGW_SITE_DIR
+  siteOnlyHosts: []            # host names that get the website and nothing else; not publicBase's AIGW_SITE_ONLY_HOSTS (comma list)
+accounts:                      # self-service accounts at /account (docs/ACCOUNTS.md)
+  enabled: true                #                                                                 AIGW_ACCOUNTS
+  registration: invite         # invite | open | closed; the choice made in /admin/accounts wins AIGW_ACCOUNTS_REGISTRATION
+  maxAccounts: 50              #                                                                 AIGW_ACCOUNTS_MAX
+  rpID: ""                     # passkey domain: publicBase's host (default) or a parent of it; fixed once passkeys exist AIGW_ACCOUNTS_RP_ID
+  extraOrigins: []             # further https origins under rpID that may use passkeys
+  signupURL: ""                # where people without an invite can get one                      AIGW_ACCOUNTS_SIGNUP_URL
+  footerLinks: []              # at most 6: [{label: Privacy, url: "https://example.com/privacy"}] AIGW_ACCOUNTS_FOOTER_LINKS (Label=URL, comma list)
+  defaults:                    # limits of a new account; 0 = no cap
+    maxKeys: 10
+    maxNodes: 10
+    ratePerMin: 60
+    dailyQuota: 10000
 packages:                      # signed model packages served to nodes (docs/RECIPES.md)
   dir: ""                      # default <dataDir>/packages                                      AIGW_PACKAGES_DIR
   maxUploadMB: 4096            # per file                                                        AIGW_PACKAGES_MAX_UPLOAD_MB
@@ -90,18 +115,6 @@ direct:                        # direct connections: POST /v1/route issues ticke
   maxNodes: 3                  # direct nodes per route answer (1-16)                            AIGW_DIRECT_MAX_NODES
   allowCrossSite: false        # also offer subnet matches from another public IP (e.g. VPN)    AIGW_DIRECT_ALLOW_CROSS_SITE
   ticketUses: 100              # requests one ticket is good for within 60 s (1-1000)            AIGW_DIRECT_TICKET_USES
-market:                        # credits marketplace; prices in credits per request, 6 decimals
-  enabled: false               # off (default): own nodes only, market endpoints 403 market_disabled   AIGW_MARKETPLACE=on|off
-  feePercent: 15               # platform fee on every sale (PUT /v1/admin/market overrides)    AIGW_MARKET_FEE_PERCENT
-  minPrice: 0.0001             # platform floor for market listings                             AIGW_MARKET_MIN_PRICE
-  maxPrice: 1                  # platform ceiling for every listing                             AIGW_MARKET_MAX_PRICE
-  modelLimits: {}              # per model: {clip-l14-336: {min: 0.001, max: 0.5}}
-  creditsPerSecond: 0.01       # suggested price: credits per second of device time at factor 1
-  classFactors: {npu: 0.6, gpu: 1.0, cpu: 1.5}
-  watts: {npu: 2, gpu: 5, cpu: 4}
-  eurPerKWh: 0.25              #                                                                 AIGW_MARKET_EUR_PER_KWH
-  creditsPerEuro: 100          # energy cost → credits (1 credit ≈ €0.01)
-  holdGraceSeconds: 120        # unused direct-ticket holds go back this long after expiry      AIGW_MARKET_HOLD_GRACE_SECONDS
 alerts:                        # budget alerts (docs/SERVER.md, "Budgets, teams and alerts")
   allowPrivateWebhooks: false  # DEV ONLY: allow http:// and private/loopback webhook hosts      AIGW_ALERTS_ALLOW_PRIVATE_WEBHOOKS
 events:                        # events and the signed webhook (docs/SERVER.md, "Events and webhooks")
@@ -125,3 +138,27 @@ openai:                        # /openai/v1/chat/completions: node chat models, 
   #    allowAccounts: false            # true: keys of user accounts may use it too (default: the operator's keys only)
   models: {}
   #  gpt-small: {provider: openai, model: gpt-4o-mini}   # clients send "gpt-small"; "openai/<model>" also works
+market:                        # only for operators who let accounts pay each other (docs/CREDITS.md); prices in credits per request, 6 decimals
+  enabled: false               # off (default): own nodes only, market endpoints 403 market_disabled   AIGW_MARKETPLACE=on|off
+  feePercent: 15               # platform fee on every sale (PUT /v1/admin/market overrides)    AIGW_MARKET_FEE_PERCENT
+  minPrice: 0.0001             # platform floor for market listings                             AIGW_MARKET_MIN_PRICE
+  maxPrice: 1                  # platform ceiling for every listing                             AIGW_MARKET_MAX_PRICE
+  modelLimits: {}              # per model: {clip-l14-336: {min: 0.001, max: 0.5}}
+  creditsPerSecond: 0.01       # suggested price: credits per second of device time at factor 1
+  classFactors: {npu: 0.6, gpu: 1.0, cpu: 1.5}
+  watts: {npu: 2, gpu: 5, cpu: 4}
+  eurPerKWh: 0.25              #                                                                 AIGW_MARKET_EUR_PER_KWH
+  creditsPerEuro: 100          # energy cost → credits (1 credit ≈ €0.01)
+  holdGraceSeconds: 120        # unused direct-ticket holds go back this long after expiry      AIGW_MARKET_HOLD_GRACE_SECONDS
+  priceTable: false            # prices come from the table the operator pushes, not from sellers AIGW_MARKET_PRICE_TABLE
+  earnPendingHours: 0          # earned credits wait this long before they can be spent          AIGW_MARKET_EARN_PENDING_HOURS
+  earnPendingYoungDays: 0      # ... and this long while the account is young                    AIGW_MARKET_EARN_PENDING_YOUNG_DAYS
+  youngAccountDays: 0          # an account is young for this many days                          AIGW_MARKET_YOUNG_ACCOUNT_DAYS
+  maxEarnPerDay: 0             # credits one owner can earn per UTC day (0 = no cap)             AIGW_MARKET_MAX_EARN_PER_DAY
+  pairSharePercent: 0          # share of that cap one buyer can pay one seller (0 = no cap)     AIGW_MARKET_PAIR_SHARE_PERCENT
+  nodeInFlight: 0              # other accounts' requests one node serves at once (0 = nodes.maxInFlight) AIGW_MARKET_NODE_IN_FLIGHT
+  requireSealAlias: false      # offer others' devices only when they seal to their alias (docs/E2E.md) AIGW_MARKET_REQUIRE_SEAL_ALIAS
+  perBuyerKeys: false          # each buyer sees its own keys and alias of a device (docs/E2E.md) AIGW_MARKET_PER_BUYER_KEYS
+  requirePerBuyerKeys: false   # ... and only devices that can do it are offered                 AIGW_MARKET_REQUIRE_PER_BUYER_KEYS
+  perBuyerCache: 0             # per-buyer key bundles kept per node connection (0 = 1024)       AIGW_MARKET_PER_BUYER_CACHE
+  perBuyerTimeoutMs: 0         # how long a buyer's first request waits for its bundle (0 = 3000) AIGW_MARKET_PER_BUYER_TIMEOUT_MS

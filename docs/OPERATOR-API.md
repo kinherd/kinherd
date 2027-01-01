@@ -35,7 +35,8 @@ Within v1:
   owner ids and the ids of ledger entries. (A hub restored from a backup counts on from the backup.)
 - Texts for people (`message`, `note`, `notes`, the pages) may change at any time. Programs look at `code` and the status.
 
-Requests are strict: a field the hub does not know is refused with 400. Send only what the file names.
+Send only what the file names. An unknown field in a body is refused with 400; only `POST /v1/admin/owners` ignores it. An
+unknown query parameter is ignored everywhere, so check its spelling.
 
 ## A hub for other people's accounts
 
@@ -70,7 +71,8 @@ events:
 ```
 
 The admin key and the pepper come from `AIGW_ADMIN_KEY_FILE` and `AIGW_KEY_PEPPER_FILE`. Keep the pepper with your backups:
-without it no key on the hub works again. Every setting has a variable too (`x-settings` in the file); the variable wins.
+without it no key on the hub works again. The settings have variables too (`x-settings` in the file), and a variable wins.
+Only the limits of new accounts, `accounts.defaults`, have none: they need the configuration file.
 
 ## Keys and scopes
 
@@ -103,7 +105,10 @@ curl -H "Authorization: Bearer $KEY" -d '{"note":"order 1042","days":7,"handle":
 3. The event `account.created` comes with the account's `owner` and `data.invite`, the id from step 1. Now you know whose
    account it is. From here on the account is `{id}` = `owner` in every path.
 
-With `handle` the invite registers that name and no other. 409 means the name is taken, also by an account that was deleted.
+With `handle` the invite registers that name and no other. Ask for another name when the answer is 409, which means taken
+(also by an account that was deleted), or 400, which means reserved (`admin`, `hub`, `support` and the like) or badly formed.
+A name has 3 to 32 of `a-z 0-9 _ -` and starts with a letter or digit.
+
 People sign in at `/account/signin`, and make their keys and pair their devices there; a service needs to do neither.
 
 Making an invite is not safe to repeat blindly: after a lost answer, list the invites and look for your `note` first.
@@ -116,8 +121,11 @@ curl -H "Authorization: Bearer $KEY" -X PUT -d '{"maxKeys":10,"maxNodes":5,"rate
 curl -H "Authorization: Bearer $KEY" -X POST "$HUB/v1/admin/accounts/2/disable"
 ```
 
-- **Limits** replace the old ones at once. `monthlyBytes` and `maxInFlight` keep their value when you leave them out. 0 is
-  no cap.
+- **Limits** replace the old ones at once. `monthlyBytes` and `maxInFlight` keep their value when you leave them out. 0 in
+  `maxKeys` or `maxNodes` allows none: no new key, no new device. In the other four 0 is no cap.
+- **A key has limits of its own**: the `ratePerMin` and `dailyQuota` its account had when the key was made, and for a
+  `ratePerMin` of 0 the hub's `defaultRatePerMinute` (120). A lower limit therefore holds for every key at once; for a
+  higher one people make a new key.
 - **Disable** signs the account out everywhere, turns its keys off and disconnects its devices. **Enable** turns back on
   what disable turned off. Repeating either is harmless and sends its event again. Somebody whose account is disabled can
   still download their data.

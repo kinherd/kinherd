@@ -78,7 +78,7 @@
       }
     }},
     "/v1/admin/accounts/{id}/limits": {"put": {
-      "summary": "Set an account's limits; its keys have them at once",
+      "summary": "Set an account's limits. They hold at once; a key also keeps the rate and the quota the account had when the key was made",
       "security": [{"adminKey": []}, {"operatorKey": ["accounts:limits"]}],
       "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
       "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/LimitsInput"}}}},
@@ -140,7 +140,7 @@
       }
     }},
     "/v1/admin/import": {"post": {
-      "summary": "Create an account from an export. 409 when the handle is taken",
+      "summary": "Create an account from an export. 409 when the handle is taken or reserved",
       "security": [{"adminKey": []}],
       "parameters": [
         {
@@ -156,7 +156,7 @@
       }
     }},
     "/v1/admin/owners": {"post": {
-      "summary": "An owner without a sign-in, for a service of your own",
+      "summary": "An owner without a sign-in, for a service of your own. Fields it does not know are ignored here",
       "security": [{"adminKey": []}],
       "requestBody": {
         "required": true,
@@ -650,28 +650,27 @@
       "CreditsInput": {"type": ["number", "string"], "description": "the same, as a number or as a string that holds one"},
       "Limits": {
         "type": "object",
-        "description": "0 is no cap.",
         "required": ["maxKeys", "maxNodes", "ratePerMin", "dailyQuota", "monthlyBytes", "maxInFlight"],
         "properties": {
-          "maxKeys": {"type": "integer", "description": "client keys"},
-          "maxNodes": {"type": "integer", "description": "devices"},
-          "ratePerMin": {"type": "integer", "description": "requests per minute, all client keys together"},
-          "dailyQuota": {"type": "integer", "description": "requests per UTC day, all client keys together"},
-          "monthlyBytes": {"type": "integer", "description": "bytes the hub relays per UTC month"},
-          "maxInFlight": {"type": "integer", "description": "requests running at once"}
+          "maxKeys": {"type": "integer", "description": "client keys it may have; 0 allows none"},
+          "maxNodes": {"type": "integer", "description": "devices it may pair; 0 allows none"},
+          "ratePerMin": {"type": "integer", "description": "requests per minute, all client keys together; 0 is no cap"},
+          "dailyQuota": {"type": "integer", "description": "requests per UTC day, all client keys together; 0 is no cap"},
+          "monthlyBytes": {"type": "integer", "description": "bytes the hub relays per UTC month; 0 is no cap"},
+          "maxInFlight": {"type": "integer", "description": "requests running at once; 0 is no cap"}
         }
       },
       "LimitsInput": {
         "type": "object",
-        "description": "A limit that is left out keeps its value.",
+        "description": "monthlyBytes and maxInFlight keep their value when they are left out.",
         "required": ["maxKeys", "maxNodes", "ratePerMin", "dailyQuota"],
         "properties": {
-          "maxKeys": {"type": "integer", "description": "client keys"},
-          "maxNodes": {"type": "integer", "description": "devices"},
-          "ratePerMin": {"type": "integer", "description": "requests per minute, all client keys together"},
-          "dailyQuota": {"type": "integer", "description": "requests per UTC day, all client keys together"},
-          "monthlyBytes": {"type": "integer", "description": "bytes the hub relays per UTC month"},
-          "maxInFlight": {"type": "integer", "description": "requests running at once"}
+          "maxKeys": {"type": "integer", "description": "client keys it may have; 0 allows none"},
+          "maxNodes": {"type": "integer", "description": "devices it may pair; 0 allows none"},
+          "ratePerMin": {"type": "integer", "description": "requests per minute, all client keys together; 0 is no cap"},
+          "dailyQuota": {"type": "integer", "description": "requests per UTC day, all client keys together; 0 is no cap"},
+          "monthlyBytes": {"type": "integer", "description": "bytes the hub relays per UTC month; 0 is no cap"},
+          "maxInFlight": {"type": "integer", "description": "requests running at once; 0 is no cap"}
         }
       },
       "Policy": {
@@ -759,7 +758,7 @@
         "properties": {
           "note": {"type": "string", "description": "for the operator, at most 120 characters"},
           "days": {"type": "integer", "description": "valid for 1 to 90 days (7)"},
-          "handle": {"type": "string", "description": "the only handle it may register. 409 when it is taken or reserved"}
+          "handle": {"type": "string", "description": "the only handle it may register. 409 when it is taken; 400 when it is reserved (admin, hub, support and the like) or not 3 to 32 of a-z 0-9 _ -"}
         }
       },
       "NewInvite": {
@@ -866,8 +865,8 @@
           "name": {"type": "string", "description": "unique on the hub"},
           "kind": {"type": "string", "description": "client (the default) or node", "enum": ["client", "node"]},
           "scopes": {"type": "array", "items": {"type": "string"}, "description": "model ids or patterns a client key may use"},
-          "ratePerMinute": {"type": "integer"},
-          "dailyQuota": {"type": "integer"}
+          "ratePerMinute": {"type": "integer", "description": "requests per minute; 0 is the hub's default (setting defaultRatePerMinute)"},
+          "dailyQuota": {"type": "integer", "description": "requests per UTC day; 0 is no cap"}
         }
       },
       "NewKey": {
@@ -1459,6 +1458,13 @@
       "description": "networks the admin key, the operator keys and the dashboard work from"
     },
     {
+      "key": "admin.cookieSecure",
+      "example": false,
+      "env": "AIGW_COOKIE_SECURE",
+      "envExample": "false",
+      "description": "session cookies for https only (true). false is for a test over plain http"
+    },
+    {
       "key": "operatorKeys",
       "example": [{"name": "billing", "keyFile": "/run/secrets/billing", "scopes": ["events:read", "usage:read"]}],
       "env": "AIGW_OPERATOR_KEYS",
@@ -1505,10 +1511,17 @@
       "envExample": "Terms=https://example.com/terms",
       "description": "links on every account page: {label, url}"
     },
-    {"key": "accounts.defaults.maxKeys", "example": 5, "description": "limits of a new account"},
+    {"key": "accounts.defaults.maxKeys", "example": 5, "description": "the limits of a new account; these four have no variable"},
     {"key": "accounts.defaults.maxNodes", "example": 7},
     {"key": "accounts.defaults.ratePerMin", "example": 61},
     {"key": "accounts.defaults.dailyQuota", "example": 1001},
+    {
+      "key": "defaultRatePerMinute",
+      "example": 300,
+      "env": "AIGW_DEFAULT_RATE_PER_MINUTE",
+      "envExample": "300",
+      "description": "requests per minute of a key that has no rate of its own"
+    },
     {"key": "requireNodeApproval", "example": false, "env": "AIGW_REQUIRE_NODE_APPROVAL", "envExample": "false"},
     {"key": "nodes.maxNodes", "example": 77, "env": "AIGW_NODES_MAX", "envExample": "77", "description": "devices connected at once"},
     {

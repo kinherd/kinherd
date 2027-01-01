@@ -20,7 +20,6 @@ var (
 // checkNew reports what no node would accept in a manifest that Verify accepts (docs/MODEL_PACKAGE.md, "Fields"). It is
 // for uploads only: a package that is already stored stays valid. The keys inside "llm" are left to the app, which
 // adds some with its releases. testdata/protocol/manifests.json holds the verdicts of the hub and of the nodes.
-// TODO: call it in Commit; the packages some tests of the server and the command upload are incomplete themselves.
 func checkNew(manifest []byte) error {
 	var keys map[string]json.RawMessage
 	var m struct {

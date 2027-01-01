@@ -39,7 +39,7 @@ func (s *Server) browserNotFound(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'")
 	w.WriteHeader(http.StatusNotFound)
 	_, _ = fmt.Fprintf(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">`+
-		`<title>Not found · %s</title><link rel="stylesheet" href="/account/static/account.css"></head><body>`+
+		`<title>Not found · %s</title><link rel="stylesheet" href="%s"></head><body>`+
 		`<header class="top"><span class="brand">%s</span></header><main><section class="card narrow"><h1>Nothing here</h1>`+
-		`<p>This address is not a page of %s.</p><p>%s.</p></section></main></body></html>`, brand, brand, brand, links)
+		`<p>This address is not a page of %s.</p><p>%s.</p></section></main></body></html>`, brand, assetURL("/account/static/", "account.css"), brand, brand, links)
 }

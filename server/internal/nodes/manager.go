@@ -943,7 +943,9 @@ func (m *Manager) release(n *Node, id string, a Answer, err error, d time.Durati
 // ErrNotConnected is returned by Send for a node without a live WebSocket session.
 var ErrNotConnected = errors.New("node not connected over WebSocket")
 
-// Send writes one hub → node frame to the named WebSocket node.
+// Send writes one hub → node frame to the named WebSocket node. These frames carry state (trust, revocations, recipes,
+// approval, ticket keys) that the node would otherwise miss until its next welcome, so ctx bounds only how long the
+// caller waits: the frame keeps its place behind the messages before it, and arrives or the session ends (write).
 func (m *Manager) Send(ctx context.Context, name string, frame []byte) error {
 	m.mu.Lock()
 	n := m.nodes[name]
@@ -955,7 +957,14 @@ func (m *Manager) Send(ctx context.Context, name string, frame []byte) error {
 	if !ok {
 		return ErrNotConnected
 	}
-	return ws.send(ctx, frame)
+	sent := make(chan error, 1)
+	go func() { sent <- ws.send(ws.ctx, frame) }()
+	select {
+	case err := <-sent:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // WSNodes returns the WebSocket-connected nodes (name and device).

@@ -126,7 +126,7 @@ func (m *Manager) HasVersion(id, version string) (protocol.Model, bool) {
 	return protocol.Model{}, false
 }
 
-// Broadcast sends frame to every WebSocket node; it returns how many got it.
+// Broadcast sends frame to every WebSocket node; it returns how many got it at once (a busy link gets it later, Send).
 func (m *Manager) Broadcast(ctx context.Context, frame []byte) int {
 	ok := 0
 	for _, n := range m.WSNodes() {

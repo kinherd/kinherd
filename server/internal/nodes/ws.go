@@ -393,7 +393,8 @@ const writeFragment = 64 << 10
 
 // write sends one message. ctx bounds only the wait for the link: the library closes the whole connection when the
 // context of a write ends, so a started message is finished under the session's own context, whatever happens to its
-// caller. The link is dropped when a piece makes no progress for writeStall or the message takes longer than writeMax.
+// caller. That caller waits for the end of the write and keeps its slot meanwhile, as the link is in use. The link is
+// dropped when a piece makes no progress for writeStall or the message takes longer than writeMax.
 func (s *wsSession) write(ctx context.Context, b []byte) error {
 	select {
 	case s.wmu <- struct{}{}:
@@ -559,17 +560,13 @@ func (s *wsSession) stop(id string, p *pendingRun) Answer {
 	}
 }
 
-// cancel tells a node that announced FeatureCancel to stop run id (best effort, in the background).
+// cancel tells a node that announced FeatureCancel to stop run id (in the background, when the link is free).
 func (s *wsSession) cancel(id string) {
 	if s.node == nil || !s.node.HasFeature(protocol.FeatureCancel) {
 		return
 	}
 	frame, _ := json.Marshal(protocol.Cancel{Type: protocol.TypeCancel, ID: id})
-	go func() {
-		ctx, done := context.WithTimeout(context.Background(), 5*time.Second)
-		defer done()
-		_ = s.send(ctx, frame)
-	}()
+	go func() { _ = s.send(s.ctx, frame) }()
 }
 
 func sanitizeFeatures(in []string) []string {

@@ -32,7 +32,7 @@ func newSlowNode(t *testing.T, m *Manager) *slowNode {
 	t.Cleanup(func() { c.CloseNow() })
 	c.SetReadLimit(64 << 20)
 	n := &slowNode{t, c, ctx}
-	n.send(protocol.Hello{Type: protocol.TypeHello, Name: "slow", Models: []protocol.Model{{ID: "m", Version: "1", State: "loaded"}}})
+	n.send(protocol.Hello{Type: protocol.TypeHello, Name: "slow", Features: []string{protocol.FeatureCancel}, Models: []protocol.Model{{ID: "m", Version: "1", State: "loaded"}}})
 	if _, _, err := c.Read(ctx); err != nil { // welcome
 		t.Fatal(err)
 	}
@@ -47,14 +47,17 @@ func (n *slowNode) send(v any) {
 }
 
 // run reads up to the next run frame (an empty one when the link ended).
-func (n *slowNode) run() protocol.Run {
+func (n *slowNode) run() protocol.Run { return n.next(protocol.TypeRun) }
+
+// next reads up to the next frame of type typ; only the fields it shares with a run frame are filled.
+func (n *slowNode) next(typ string) protocol.Run {
 	for {
 		_, data, err := n.c.Read(n.ctx)
 		if err != nil {
 			return protocol.Run{}
 		}
 		var r protocol.Run
-		if json.Unmarshal(data, &r) == nil && r.Type == protocol.TypeRun {
+		if json.Unmarshal(data, &r) == nil && r.Type == typ {
 			return r
 		}
 	}
@@ -121,7 +124,7 @@ func TestCancelWhileWaitingToWriteKeepsLink(t *testing.T) {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
 			defer cancel()
-			sent <- m.Send(ctx, "slow", []byte(`{"type":"x"}`))
+			sent <- link.send(ctx, []byte(`{"type":"x"}`))
 		}()
 		time.Sleep(40 * time.Millisecond)
 		go func() { n.answer(n.run()); n.run() }()
@@ -138,12 +141,21 @@ func TestCancelWhileWaitingToWriteKeepsLink(t *testing.T) {
 	}
 }
 
-// The node's keep-alive ping is answered while a large frame needs more than 5 s on a slow link.
+// The node's keep-alive ping is answered while a large frame needs more than 5 s on a slow link, and the cancel of
+// another run reaches the node after it.
 func TestPingDuringSlowWrite(t *testing.T) {
 	m := NewManager(Config{HubName: "hub", MaxInFlight: 2})
 	n := newSlowNode(t, m)
-	b := startRun(context.Background(), m, make([]byte, 32<<20))
-	time.Sleep(200 * time.Millisecond)
+	limit := time.AfterFunc(time.Minute, func() { n.c.CloseNow() })
+	defer limit.Stop()
+	actx, acancel := context.WithCancel(context.Background())
+	defer acancel()
+	startRun(actx, m, []byte("small"))
+	ra := n.run()
+	b := startRun(context.Background(), m, make([]byte, 16<<20))
+	link := m.WSNodes()[0].t.(*wsSession)
+	waitFor(t, "the large write", func() bool { return len(link.wmu) == 1 })
+	acancel()
 	pong := make(chan error, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(n.ctx, 30*time.Second)
@@ -171,13 +183,68 @@ func TestPingDuringSlowWrite(t *testing.T) {
 	if err := json.Unmarshal(all, &r); err != nil {
 		t.Fatalf("the node got %d bytes: %v", len(all), err)
 	}
-	go func() { n.answer(r); n.run() }()
+	canceled := make(chan string, 1)
+	go func() { n.answer(r); canceled <- n.next(protocol.TypeCancel).ID; n.run() }()
 	if o := <-b; o.err != nil || o.r.Status != 200 {
 		t.Errorf("run: %v %+v", o.err, o.r.Answer)
+	}
+	select {
+	case id := <-canceled:
+		if id != ra.ID {
+			t.Errorf("cancel for run %q, want %q", id, ra.ID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the cancel never reached the node")
 	}
 	if err := <-pong; err != nil {
 		t.Errorf("ping: %v", err)
 	}
+}
+
+// A state frame whose sender stops waiting behind a large message still arrives, or the session ends: a node must not
+// stay connected with an old revocation list.
+func TestStateFrameArrivesOrLinkEnds(t *testing.T) {
+	start := func(t *testing.T, stall time.Duration) (*Manager, *slowNode, chan runOutcome) {
+		m := NewManager(Config{HubName: "hub"})
+		m.writeStall = stall
+		n := newSlowNode(t, m)
+		b := startRun(context.Background(), m, make([]byte, 12<<20))
+		link := m.WSNodes()[0].t.(*wsSession)
+		waitFor(t, "the large write", func() bool { return len(link.wmu) == 1 })
+		for _, id := range []string{"1", "2"} {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			defer cancel()
+			if err := m.Send(ctx, "slow", []byte(`{"type":"revocations","id":"`+id+`"}`)); err == nil {
+				t.Fatal("the frame went out before the large one ended")
+			}
+		}
+		return m, n, b
+	}
+	t.Run("arrives", func(t *testing.T) {
+		m, n, b := start(t, time.Minute)
+		ctx, cancel := context.WithTimeout(n.ctx, 10*time.Second)
+		defer cancel()
+		n.ctx = ctx
+		n.answer(n.run())
+		for _, want := range []string{"1", "2"} {
+			if got := n.next(protocol.TypeRevocations).ID; got != want {
+				t.Fatalf("state frame %q, want %q", got, want)
+			}
+		}
+		if o := <-b; o.err != nil || o.r.Status != 200 {
+			t.Errorf("the large run: %v %+v", o.err, o.r.Answer)
+		}
+		if !m.Has("m") {
+			t.Error("the node was disconnected")
+		}
+	})
+	t.Run("link ends", func(t *testing.T) {
+		m, _, b := start(t, 200*time.Millisecond) // the node reads nothing
+		if o := <-b; o.err == nil {
+			t.Error("the large run succeeded")
+		}
+		waitFor(t, "the end of the session", func() bool { return pendingCount(m) == 0 && !m.Has("m") })
+	})
 }
 
 // A message that takes too long, or a link that stands still, ends the session wherever in the message it happens: a

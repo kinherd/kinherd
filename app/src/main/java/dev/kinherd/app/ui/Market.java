@@ -56,6 +56,14 @@ public final class Market {
          * price of its table. An older hub with a table takes no own price, and always names a latency source.
          */
         public boolean ownPrice() { return suggested > 0 && max > 0 && latencySource.isEmpty(); }
+        /**
+         * Where {@link #ownPrice} counts, whether {@link #price} gives way to the suggested one when this device goes on the
+         * market (docs/CREDITS.md, "Prices stored before"): too low, or with more than two digits that count.
+         */
+        boolean leftover() {
+            return !(enabled && market()) && price > 0 && price != suggested
+                    && (price < min || BigDecimal.valueOf(price).stripTrailingZeros().precision() > 2);
+        }
         /** Where {@link #ownPrice} counts, what the hub charges for a small request: its limits may be newer than the price. */
         long charged() { return price == 0 ? suggested : Math.min(Math.max(price, min), max); }
     }
@@ -128,7 +136,10 @@ public final class Market {
                 l.latencySource = s.optString("latencySource", "");
                 String e = s.optString("explanation", "");
                 l.explanation = e.isEmpty() ? null : e;
-                if (l.ownPrice()) l.perSecond = 0; // such a hub charges per request only
+                if (l.ownPrice()) {
+                    l.perSecond = 0; // such a hub charges per request only
+                    if (l.leftover()) l.price = 0; // or the dialog would send it back as the owner's price
+                }
             }
             out.put(l.model, l);
         }

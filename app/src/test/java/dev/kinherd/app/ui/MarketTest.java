@@ -376,6 +376,24 @@ public class MarketTest {
         assertEquals("10 credits", read(notShared.suggestion()));
     }
 
+    /** A number from before the hub had credits is not the owner's price: the dialog starts empty, and sharing follows the suggested one. */
+    @Test public void aPriceStoredBeforeTheHubHadCreditsIsNotSentBack() throws Exception {
+        for (String price : List.of("0.007514", "0.0001", "7.514")) {
+            Market.Card c = on(price, "private", TABLE, true);
+            assertEquals("Free", read(c.price()));
+            assertEquals("10 credits", read(c.suggestion()));
+            assertEquals("", form(c).price);
+            assertEquals("0 -> null", save(c, form(c).price, 200, saved("0")));
+            assertEquals(price, form(on(price, "market", TABLE, true)).price); // on the market it counts
+            assertEquals(price, form(on(price, "private", NO_CREDITS, true)).price); // and so in the older mode
+        }
+        Map<String, Market.Listing> paused = Market.parseListings("{\"listings\":[{\"node\":\"tv\",\"model\":\"clip\",\"price\":0.007514,\"enabled\":false,"
+                + "\"visibility\":\"market\",\"suggestion\":" + TABLE + "}]}", "tv");
+        assertEquals(0, paused.get("clip").price);
+        for (String price : List.of("1", "4.5", "12", "100", "120")) assertEquals(price, form(on(price, "private", TABLE, true)).price);
+        assertEquals("7.31", form(on("7.31", "private", TABLE.replace("\"price\":10,", "\"price\":7.31,"), true)).price); // the suggested price itself
+    }
+
     @Test public void aRefusedPriceIsExplainedByTheHub() throws Exception {
         String why = "price: 1 to 100 credits for a small request of clip-l14-336, with at most two digits that count, such as 12 or 4.5 (suggested: 10)";
         String answer = "{\"error\":{\"code\":\"bad_request\",\"message\":\"listings[0]: " + why + "\"}}";

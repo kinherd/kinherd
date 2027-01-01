@@ -209,6 +209,34 @@ func TestRejects(t *testing.T) {
 	}
 }
 
+// A package that no node would take is refused at the upload, a replace included; one stored before that rule stays.
+func TestIncompletePackage(t *testing.T) {
+	s, priv := newStore(t)
+	model := []byte("model")
+	whole := Fixture(t, priv, "m", "1", model, false)
+	half := fixture(t, priv, "m", "1", model, false, func(m map[string]any, _ map[string][]byte) { delete(m, "input") })
+	if _, err := commit(t, s, half, false); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "input: object required") {
+		t.Fatalf("new: %v", err)
+	}
+	if _, err := commit(t, s, whole, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := commit(t, s, half, true); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("replace: %v", err)
+	}
+	if p, err := s.Get("m", "1"); err != nil || !bytes.Equal(p.Manifest, whole["manifest.json"]) {
+		t.Fatalf("after the refused replace: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(s.dir, "m", "1", ManifestName), half["manifest.json"], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.Get("m", "1"); err != nil || !bytes.Equal(p.Manifest, half["manifest.json"]) {
+		t.Fatalf("stored: %v", err)
+	} else if _, _, err := Verify(s.keys, p.Manifest); err != nil {
+		t.Fatalf("stored: %v", err)
+	}
+}
+
 func TestFilesList(t *testing.T) {
 	s, priv := newStore(t)
 	model := []byte("model")

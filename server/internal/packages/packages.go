@@ -274,7 +274,7 @@ func Verify(keys *signing.Keyring, manifest []byte) (manifestView, string, error
 	return m, kid, nil
 }
 
-// Commit verifies the upload (signature, model sha256, no stray files) and moves it into place. With replace an
+// Commit verifies the upload (signature, fields, model sha256, no stray files) and moves it into place. With replace an
 // existing version is overwritten; otherwise it is ErrExists.
 func (u *Upload) Commit(replace bool) (*Package, error) {
 	defer u.Abort()
@@ -287,6 +287,9 @@ func (u *Upload) Commit(replace bool) (*Package, error) {
 	}
 	m, kid, err := Verify(u.s.keys, manifest)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkNew(manifest); err != nil {
 		return nil, err
 	}
 

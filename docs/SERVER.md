@@ -1214,7 +1214,9 @@ and restore as above. Run a restore drill now and then into a scratch volume and
 | `internal/store` | SQLite: keys, owners, listings, ledger and holds, audit + usage writer, registry, seed, waitlist |
 | `internal/auth` | key auth, scopes, rate limits, daily quotas |
 | `internal/credits` | the unit of the credits module (micro-credits, exact decimals) |
-| `internal/market` | suggested price and routing-preference order (pure) |
+| `internal/market` | the suggested price of a listing (pure) |
+| `internal/devclass` | what kind of hardware a model runs on, and the order in which devices are tried (pure) |
+| `internal/jsonobj` | strict reading and ordered writing of JSON objects |
 | `internal/webhook` | the outgoing side of webhooks (budget alerts, events): checks the address, never connects to a private one unless allowed |
 | `internal/apiconv` | Anthropic Messages and OpenAI Responses to and from chat completions (pure) |
 | `internal/apierr` | the error codes and their JSON |

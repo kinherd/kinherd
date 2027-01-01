@@ -53,7 +53,7 @@ This is what the sandbox has to allow; everything else is denied. References are
 | TFLite C library | read, `dlopen` | `internal/runtime/tflite_linux.go`: `tfliteLibrary` / `$AIGW_TFLITE_LIB`, else next to the binary, `./lib`, `~/.local/lib[/aigw-node]`, the loader path |
 | `/proc/stat`, `/proc/interrupts`, `/proc/meminfo`, `/proc/cpuinfo`, `/proc/self/*`, `/proc/<child>/stat` | read | guest policy CPU load and input activity (`internal/guest/signals.go`), probe (`internal/probe`) |
 | `/sys/class/power_supply`, `/sys/class/thermal`, `/sys/devices/system/cpu`, other `/sys` probe reads | read | guest policy (AC, temperature) and the device probe ([DEVICE_PROBE.md](DEVICE_PROBE.md)) |
-| `/dev/dri/renderD*`, `/dev/accel*`, `/dev/kfd`, `/dev/nvidia*` | opened read-write by the probe only to report them as usable | `internal/probe/env.go` (`Access`); the node itself has no GPU or NPU backend (README "GPU/NPU backends later") |
+| `/dev/dri/renderD*`, `/dev/accel*`, `/dev/kfd`, `/dev/nvidia*` | opened read-write by the probe only to report them as usable | `internal/probe/env.go` (`Access`); the node itself has no GPU or NPU backend |
 | `/tmp` | temporary directories for a managed llama-server's socket | `internal/llm/server.go` (not used in this mode) |
 
 All three directories are XDG paths under the home directory by default. `AIGW_NODE_HOME=/dir` (or

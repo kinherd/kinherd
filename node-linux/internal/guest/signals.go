@@ -45,11 +45,14 @@ func NewSampler(env probe.Env) *Sampler {
 	}}
 	if env.GOOS == "darwin" {
 		s.HIDIdle = func() (string, error) {
-			return output(time.Second, "ioreg", "-c", "IOHIDSystem", "-r", "-k", "HIDIdleTime", "-d", "1")
+			return output(hidLimit, "ioreg", "-c", "IOHIDSystem", "-r", "-k", "HIDIdleTime", "-d", "1")
 		}
 	}
 	return s
 }
+
+// hidLimit is how long ioreg may take; a variable for the tests.
+var hidLimit = time.Second
 
 // output is what a helper tool prints within limit.
 func output(limit time.Duration, name string, args ...string) (string, error) {

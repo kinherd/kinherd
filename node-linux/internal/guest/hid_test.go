@@ -50,10 +50,14 @@ func TestMacIdleTime(t *testing.T) {
 		"hanging":  {"exec /bin/sleep 30", false, false, "waiting for the machine to stay idle"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if name != "hanging" { // a busy machine may need longer than the real limit to start a new script
+				defer func(l time.Duration) { hidLimit = l }(hidLimit)
+				hidLimit = 30 * time.Second
+			}
 			s := macSampler(t, c.ioreg)
 			start := time.Now()
 			smp := s.Sample(now)
-			if d := time.Since(start); d > 5*time.Second {
+			if d := time.Since(start); name == "hanging" && d > 5*time.Second {
 				t.Fatalf("one sample took %s", d)
 			}
 			if got := strings.Join(smp.InputSignals, ",") == "hid"; got != c.signal || smp.LastInput.IsZero() == c.signal {

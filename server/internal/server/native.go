@@ -272,7 +272,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		}
 		ri.node = p.Name
 		s.nodes.ServeWS(s.ctx, w, r, p.Name, p.KeyID, ri.ip, nodes.WSConfig{HeartbeatSec: s.cfg.Nodes.HeartbeatSec,
-			Ping: time.Duration(s.cfg.Nodes.PingSec) * time.Second, Pending: pending, Approved: approved, LAN: ri.lan})
+			Ping: time.Duration(s.cfg.Nodes.PingSec) * time.Second, Pending: pending, Approved: approved, KeyState: s.keyActive, LAN: ri.lan})
 		return
 	case "/v1/registry", "/v1/registry/":
 		if !get {

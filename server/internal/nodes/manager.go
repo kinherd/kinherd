@@ -314,7 +314,7 @@ func trunc(s string, n int) string {
 	return s[:n]
 }
 
-// ErrRevoked refuses a node whose key was revoked.
+// ErrRevoked refuses a node whose key was revoked, or disabled while it connected.
 var ErrRevoked = errors.New("node key revoked")
 
 // attach adds n, replacing (and returning) any node of the same name. The revocation check happens under the same
@@ -336,7 +336,8 @@ func (m *Manager) attach(n *Node, models []protocol.Model) (old *Node, also []*N
 	}()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if n.KeyID != 0 && m.revoked[n.KeyID] {
+	s, _ := n.t.(*wsSession)
+	if n.KeyID != 0 && (m.revoked[n.KeyID] || s != nil && s.dropped) {
 		return nil, nil, ErrRevoked
 	}
 	m.pruneLocked()
@@ -1138,6 +1139,7 @@ func (m *Manager) dropKey(id int64, revoke bool) int {
 	}
 	for s, k := range m.pending {
 		if k == id {
+			s.dropped = true
 			ts = append(ts, s)
 		}
 	}
@@ -1158,9 +1160,18 @@ func (m *Manager) isRevoked(id int64) bool {
 // CloseRevoked is the WebSocket close code for a revoked node key.
 const CloseRevoked = 4401
 
-// Revalidate checks the key of every node and live session with valid (normally: the key is still enabled in the
-// store) and revokes those that fail.
-func (m *Manager) Revalidate(valid func(keyID int64) bool) {
+// KeyState is what the store says about a node key. A disabled one (its account is switched off) can be enabled again;
+// revoked is final.
+type KeyState int
+
+const (
+	KeyActive KeyState = iota
+	KeyDisabled
+	KeyRevoked
+)
+
+// Revalidate looks up the key of every node and live session: it disconnects a disabled one and revokes a revoked one.
+func (m *Manager) Revalidate(state func(keyID int64) KeyState) {
 	m.mu.Lock()
 	ids := map[int64]bool{}
 	for _, n := range m.nodes {
@@ -1175,15 +1186,15 @@ func (m *Manager) Revalidate(valid func(keyID int64) bool) {
 	}
 	m.mu.Unlock()
 	for id := range ids {
-		if !valid(id) {
-			slog.Warn("node key no longer valid, disconnecting", "keyId", id)
-			m.RevokeKey(id)
+		if st := state(id); st != KeyActive {
+			slog.Warn("node key no longer valid, disconnecting", "keyId", id, "revoked", st == KeyRevoked)
+			m.dropKey(id, st == KeyRevoked)
 		}
 	}
 }
 
 // StartRevalidation runs Revalidate every interval until ctx ends.
-func (m *Manager) StartRevalidation(ctx context.Context, every time.Duration, valid func(keyID int64) bool) {
+func (m *Manager) StartRevalidation(ctx context.Context, every time.Duration, state func(keyID int64) KeyState) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -1191,7 +1202,7 @@ func (m *Manager) StartRevalidation(ctx context.Context, every time.Duration, va
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			m.Revalidate(valid)
+			m.Revalidate(state)
 		}
 	}
 }

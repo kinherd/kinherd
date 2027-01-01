@@ -388,7 +388,12 @@ func TestRevalidationClosesRevokedSession(t *testing.T) {
 	var revoked atomic.Bool
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go m.StartRevalidation(ctx, 50*time.Millisecond, func(id int64) bool { return !(id == 8 && revoked.Load()) })
+	go m.StartRevalidation(ctx, 50*time.Millisecond, func(id int64) KeyState {
+		if id == 8 && revoked.Load() {
+			return KeyRevoked
+		}
+		return KeyActive
+	})
 	time.Sleep(120 * time.Millisecond)
 	if !m.Has("stub-embed") {
 		t.Fatal("valid session dropped")
@@ -425,5 +430,50 @@ func TestOneConnectionPerNodeKey(t *testing.T) {
 	}
 	if names["alice.tv"] || !names["alice.living-room"] || !names["alice.phone"] {
 		t.Fatalf("nodes %v", names)
+	}
+}
+
+// A key disabled or revoked between the authentication of the request and the session closes the session at once; a
+// disabled one may connect again later.
+func TestSessionLooksTheKeyUpAgain(t *testing.T) {
+	m := NewManager(Config{HubName: "hub"})
+	var state atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m.ServeWS(context.Background(), w, r, "tv", 7, "127.0.0.1", WSConfig{KeyState: func(int64) KeyState { return KeyState(state.Load()) }})
+	}))
+	defer srv.Close()
+	for _, st := range []KeyState{KeyDisabled, KeyRevoked} {
+		state.Store(int32(st))
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := fakenode.Run(ctx, fakenode.Options{HubURL: srv.URL})
+		cancel()
+		if websocket.CloseStatus(err) != CloseRevoked || m.Has("stub-embed") {
+			t.Errorf("state %d: %v", st, err)
+		}
+	}
+	state.Store(int32(KeyActive))
+	startNode(t, srv, fakenode.Options{})
+	waitFor(t, "the node", func() bool { return m.Has("stub-embed") })
+}
+
+// A key disconnected between a session's hello and its place among the nodes keeps that session out: it is being closed,
+// which takes seconds when the node does not answer. The next session of the key gets in.
+func TestDisconnectBeforeTheNodeIsAttached(t *testing.T) {
+	m := NewManager(Config{HubName: "hub", MaxNodes: 4})
+	session := func() *wsSession {
+		s := &wsSession{}
+		s.once.Do(func() {}) // no connection to close
+		m.pending[s] = 7
+		return s
+	}
+	s := session()
+	if n := m.DisconnectKey(7); n != 1 {
+		t.Fatalf("%d sessions closed, want 1", n)
+	}
+	if _, _, err := m.attach(&Node{Name: "tv", KeyID: 7, t: s}, nil); !errors.Is(err, ErrRevoked) || len(m.nodes) != 0 {
+		t.Errorf("attached after the disconnect: %v, %d nodes", err, len(m.nodes))
+	}
+	if _, _, err := m.attach(&Node{Name: "tv", KeyID: 7, t: session()}, nil); err != nil {
+		t.Errorf("the next session: %v", err)
 	}
 }

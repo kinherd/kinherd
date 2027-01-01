@@ -12,6 +12,7 @@ import (
 
 	"kinherd.dev/hub/server/internal/apierr"
 	"kinherd.dev/hub/server/internal/jsonobj"
+	"kinherd.dev/hub/server/internal/nodes"
 	"kinherd.dev/hub/server/internal/store"
 )
 
@@ -214,17 +215,17 @@ func (s *Server) revoked(id int64, node store.Key, paired bool) {
 	}
 }
 
-// keyActive is the periodic re-validation of long-lived node sessions: false only when the store says the key is
-// gone, disabled or revoked (a transient database error keeps the session).
-func (s *Server) keyActive(id int64) bool {
+// keyActive is what the store says about a node key, for its long-lived sessions: a key that is gone counts as revoked, and
+// a transient database error as active, which keeps the session.
+func (s *Server) keyActive(id int64) nodes.KeyState {
 	k, err := s.st.KeyByID(id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false
+	switch {
+	case errors.Is(err, sql.ErrNoRows) || err == nil && k.RevokedAt != nil:
+		return nodes.KeyRevoked
+	case err == nil && !k.Enabled:
+		return nodes.KeyDisabled
 	}
-	if err != nil {
-		return true
-	}
-	return k.Enabled && k.RevokedAt == nil
+	return nodes.KeyActive
 }
 
 func sinceDay(days int) string {

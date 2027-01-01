@@ -225,6 +225,9 @@ whether it is connected now (and from where), and **Approve** / **Reject**. Admi
   its `welcome` then carries `"pending": false`.
 - **Reject** revokes the key: live sessions close with 4401 and the token never works again.
 
+Only a revoked key is refused for good. When an account is disabled, its devices are disconnected at once, and they
+connect again by themselves after it is enabled.
+
 Keys an admin creates by hand (*Keys*, `POST /v1/admin/keys`) are not pending: creating them is the decision.
 They have no approval record, and neither do node keys paired before node approval existed; both count as
 approved, deliberately. Pairing writes the key, its approval record and the pairing's link to the key in one

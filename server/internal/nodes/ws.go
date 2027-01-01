@@ -494,7 +494,7 @@ func (s *wsSession) run(ctx context.Context, model, contentType string, body []b
 		for _, it := range items {
 			if it.result != nil {
 				r := it.result
-				if r.Status < 100 || r.Status > 599 || len(r.Body) == 0 || r.Body[0] != '{' {
+				if len(r.Body) == 0 || r.Body[0] != '{' {
 					return Answer{Status: 502, Body: nil}, true, nil
 				}
 				return Answer{Status: r.Status, Body: r.Body, RetryAfter: r.RetryAfter, Usage: r.Usage}, true, nil

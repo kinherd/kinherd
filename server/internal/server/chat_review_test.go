@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -221,5 +222,21 @@ func TestChatChunksCompacted(t *testing.T) {
 	ev := sseEvents(t, r)
 	if len(ev) != 2 || !strings.HasPrefix(ev[0], `{"choices":`) || ev[1] != "[DONE]" || strings.Count(string(r.body), "\n\n") != 2 {
 		t.Fatalf("events %q", r.body)
+	}
+}
+
+// An error a node sends with a status that is none reaches the client as an error, with a body.
+func TestChatOddNodeStatus(t *testing.T) {
+	e := newEnv(t, nil)
+	var status atomic.Int32
+	e.node("mac", fakenode.Options{Models: []protocol.Model{fakenode.ChatModel("llm")}, Handle: func(*websocket.Conn, protocol.Run) (protocol.Result, bool) {
+		return protocol.Result{Status: int(status.Load()), Body: json.RawMessage(`{"error":{"code":"internal","message":"out of memory"}}`)}, true
+	}})
+	key := e.key("app", "client", nil, 0)
+	for _, st := range []int32{199, 204, 304} {
+		status.Store(st)
+		if r := e.do("POST", "/openai/v1/chat/completions", key, []byte(`{"model":"llm","messages":[{"role":"user","content":"x"}]}`)); r.status != 502 || !strings.Contains(string(r.body), "peer_unavailable") {
+			t.Errorf("node status %d: %d %s", st, r.status, r.body)
+		}
 	}
 }

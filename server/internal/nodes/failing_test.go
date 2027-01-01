@@ -102,3 +102,16 @@ func TestModelInStateErrorIsTriedLast(t *testing.T) {
 		t.Errorf("%d of 10 served, the node in state error got %d", ok, bad.calls.Load())
 	}
 }
+
+// Nodes answer a run with 200 or an error (400-599); another status is a bad answer, whatever came with it.
+func TestOddStatusIsABadAnswer(t *testing.T) {
+	m := NewManager(Config{HubName: "hub"})
+	x := attachAnswer(t, m, "n", "loaded", 200, 0)
+	for status, want := range map[int32]int{200: 200, 400: 400, 415: 415, 503: 503, 599: 599, -1: 502, 0: 502, 100: 502, 199: 502, 201: 502, 204: 502, 304: 502, 399: 502, 600: 502} {
+		x.status.Store(status)
+		r, err := m.Run(context.Background(), "m", "image/jpeg", []byte("x"))
+		if err != nil || r.Status != want || (r.Body == nil) != (int(status) != want) {
+			t.Errorf("status %d: got %d %s %v, want %d", status, r.Status, r.Body, err, want)
+		}
+	}
+}

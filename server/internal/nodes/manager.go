@@ -907,6 +907,9 @@ func (m *Manager) RunSelect(ctx context.Context, id, contentType string, body []
 			// The caller's context ended mid-run, whatever the transport made of it: not the node's fault.
 			err = ctxErr(ctx)
 		}
+		if err == nil && a.Status != 200 && (a.Status < 400 || a.Status > 599) { // neither an answer nor an error
+			a.Status, a.Body = 502, nil
+		}
 		m.release(n, id, a, err, d)
 		if m.OnRun != nil {
 			st := a.Status

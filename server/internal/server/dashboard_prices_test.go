@@ -100,6 +100,46 @@ func TestDashboardPriceOutsideTheBounds(t *testing.T) {
 	}
 }
 
+// A number that the hub stored before it had credits is not the owner's price: the form does not send it back, so a device
+// that is shared here follows the suggested price.
+func TestDashboardPriceFromBeforeCredits(t *testing.T) {
+	h := newPriceHub(t, "10", nil)
+	h.limit("100")
+	owner, err := h.st.NodeOwner(h.node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/admin/prices?owner=" + itoa64(owner)
+	b := login(t, h.env)
+	value := regexp.MustCompile(`name="price" [^>]*value="([^"]*)"`)
+	for _, c := range []struct {
+		stored             credits.Micro
+		visibility         string
+		shown, field, list string
+	}{
+		{7_514, store.VisibilityPrivate, "suggested price · private", "", "10 40 100"},
+		{7_514_000, store.VisibilityPrivate, "suggested price · private", "", "10 40 100"},
+		{4_500_000, store.VisibilityPrivate, "4.5 · private", "4.5", "4.5 18 72"},
+		{7_514, store.VisibilityMarket, "0.007514, 1 applies · market", "0.007514", "1 4 16"},
+	} {
+		what := c.stored.String() + " " + c.visibility
+		h.list(h.node, "stub-embed", c.stored, c.visibility)
+		_, page, _ := b.get(path)
+		lacks(t, what, text(page), " "+c.shown)
+		m := value.FindStringSubmatch(page)
+		if m == nil {
+			t.Fatalf("%s: no field", what)
+		}
+		h.want(what+": the field", m[1], c.field)
+		code, body, _ := b.post(path, url.Values{"csrf": {csrfOf(t, page)}, "node": {h.node}, "model": {"stub-embed"}, "price": {m[1]}, "visibility": {"market"}, "enabled": {"on"}})
+		if code != http.StatusSeeOther {
+			t.Errorf("%s: %d %s", what, code, text(body))
+		}
+		h.forget()
+		h.want(what, h.tell(h.app, ""), c.list)
+	}
+}
+
 // Without credits the page is the older market's: two prices, and an empty field changes nothing.
 func TestDashboardPricesWithoutCredits(t *testing.T) {
 	e := newMarketEnv(t, nil)

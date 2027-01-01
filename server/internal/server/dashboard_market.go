@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"kinherd.dev/hub/server/internal/auth"
 	"kinherd.dev/hub/server/internal/credits"
@@ -181,6 +182,14 @@ func (d *dashboard) pricesPage(w http.ResponseWriter, r *http.Request, data map[
 	if err != nil {
 		d.unreadable(w, data, err)
 		return
+	}
+	if d.s.creditsMode() {
+		t, _ := d.s.priceTable(time.Now())
+		for i := range rows {
+			if l := rows[i].Listing; l != nil && !offered(*l) && d.s.leftover(t, *l) { // what sharing it will do
+				rows[i].Price = 0
+			}
+		}
 	}
 	data["Title"], data["Rows"], data["FeePercent"] = "My devices & prices", rows, float64(d.s.feeBps())/100
 	data["CreditsMode"] = d.s.creditsMode()

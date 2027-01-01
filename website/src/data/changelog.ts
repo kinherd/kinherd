@@ -5,11 +5,11 @@
  *
  * Rules (tests/changelog.test.ts checks them):
  * - Newest first. `date` is the day it shipped (YYYY-MM-DD), never a future day.
- * - Only what has shipped: no plans, no "coming soon". A node release gets its entry with its tag (CI checks that
- *   every tag has one); the site is deployed with it once the signed release and update manifest are published on
- *   the hub (docs/UPDATES.md step 4).
- * - A tagged release whose signed release is not yet on the hub keeps `published: false`; the site skips it everywhere.
- *   When the release is on the hub, remove the field and deploy the site.
+ * - Only what has shipped: no plans, no "coming soon". A node release gets its entry after its tag (CI checks that
+ *   every tag has one, and every entry its tag); the site is deployed with it once the signed files are on GitHub
+ *   (docs/UPDATES.md, "Release flow", step 4).
+ * - A tagged release whose signed files are not yet on GitHub keeps `published: false`; the site skips it everywhere.
+ *   When they are there, remove the field and deploy the site.
  * - A node release (Android app + Linux node, `node-vX.Y.Z` tag) has `tag` and the tag's date
  *   (`git for-each-ref --format='%(refname:short) %(creatordate:short)' refs/tags/node-v*`); every node tag has an entry.
  *   Releases older than this repository's first tag (up to node-v0.2.10) were tagged in the project's earlier
@@ -30,7 +30,7 @@ export interface ChangelogEntry {
   areas: Area[];
   items: string[];
   /**
-   * `false` while the entry's release is tagged but its signed release is not yet on the hub: the entry exists (the
+   * `false` while the entry's release is tagged but its signed files are not yet on GitHub: the entry exists (the
    * tag test needs it) but is left out of /changelog/, the Atom feed and every list. Absent = published.
    */
   published?: false;
@@ -52,7 +52,7 @@ export const entries: ChangelogEntry[] = [
   {
     date: '2026-12-02',
     tag: 'node-v0.3.7',
-    published: false, // tagged; remove once the signed release is on the hub
+    published: false, // tagged; remove once the signed files are on GitHub
     title: 'Much faster follow-up questions on phones, and faster answers with an optional drafter',
     areas: ['android', 'security', 'node'],
     items: [
@@ -131,7 +131,7 @@ export const entries: ChangelogEntry[] = [
   {
     date: '2026-11-25',
     tag: 'node-v0.3.1',
-    published: false, // tagged; remove once the signed release is on the hub
+    published: false, // tagged; remove once the signed files are on GitHub
     title: 'Clearer trust, recipes and serving state on the phone',
     areas: ['node', 'android', 'security'],
     items: [

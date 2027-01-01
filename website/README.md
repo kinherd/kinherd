@@ -72,11 +72,12 @@ To add an entry, put an object at the **top** of `entries`:
 ```
 
 Only what has shipped (no plans, no future dates), our own words, no personal names, emails or internal addresses.
-A node release gets its entry together with its tag, because CI checks that every tag has one. It counts as shipped
-once its signed release and update manifest are published on the hub (docs/UPDATES.md step 4): deploy the website
-after that. Until then the entry carries `published: false`: it satisfies the tag check but the page, the feed and
-every other list skip it. When the release is on the hub, delete that line and deploy. Releases before this repository's first tag (up to node-v0.2.10) were tagged in the project's earlier
-repository; the test does not look for their tags here.
+A node release gets its entry **after** its tag: the test wants the tag first, and the tag's date. Until the entry is on
+`main`, the website check of the tag and of later commits is red; the release does not wait for that check. A release counts
+as shipped once its signed files are on GitHub (docs/UPDATES.md step 4): deploy the commit with the entry after that, not the
+tag. An entry that has to be there before gets `published: false`: it satisfies the tag check but the page, the feed and
+every other list skip it. When the signed files are there, delete that line and deploy. Releases before this repository's
+first tag (up to node-v0.2.10) were tagged in the project's earlier repository; the test does not look for their tags here.
 The tag date: `git for-each-ref --format='%(refname:short) %(creatordate:short)' 'refs/tags/node-v*'`.
 `tests/changelog.test.ts` checks the order, the dates (none after today), unique anchors, the wording rules and, when
 the checkout has the tags (locally, and in CI: the website workflow fetches all tags), that every `node-v*` tag has

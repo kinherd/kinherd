@@ -1,0 +1,41 @@
+{
+  "about": ["What each program does with a recipe (docs/RECIPES.md). The hub's, the Linux node's and the app's tests read this file in place.", "A case is base with the fields of set; null takes a field away. ok: the document is read. refused: it is not. hub is the verdict at an upload.", "A match says how well a recipe with this adapter and match fits the device: the hub's score, -1 when it does not fit, and whether the app takes it."],
+  "base": {"schema": 1, "id": "example", "version": 3, "title": "Example", "match": {"manufacturer": "Example"}, "node": {"adapter": "android"}, "models": [{"id": "mobilenet", "version": "1.0.0"}]},
+  "devices": {"phone": {"manufacturer": "Google", "model": "Pixel 7 Pro", "soc": "Google GS201", "os": "Android 16 (API 36)", "ramMB": 11683, "abi": ["arm64-v8a", "armeabi-v7a"]}, "tv": {"manufacturer": "TCL", "model": "Smart TV Pro", "soc": "mt5879", "os": "Android 14 (API 34)", "osVersion": "14", "sdkInt": 34, "ramMB": 2458, "abi": "armeabi-v7a"}, "pi": {"manufacturer": "Raspberry Pi", "model": "Raspberry Pi 5 Model B Rev 1.0", "soc": "brcm,bcm2712", "os": "Linux 6.12.34 (Debian GNU/Linux 13)", "osVersion": "6.12.34", "ramMB": 8064, "abi": ["arm64"], "diskReadMBps": 410}},
+  "cases": [
+    {"name": "as it is", "set": {}, "hub": "ok", "linux": "ok", "android": "ok"},
+    {"name": "no models", "set": {"models": []}, "hub": "ok", "linux": "ok", "android": "ok"},
+    {"name": "an unknown field", "set": {"homepage": "https://example.com"}, "hub": "ok", "linux": "ok", "android": "ok"},
+    {"name": "an unknown field in match", "set": {"match": {"manufactuer": "Example"}}, "hub": "refused", "linux": "ok", "android": "ok", "why": "a typing error there widens the match, so the hub refuses it"},
+    {"name": "no match", "set": {"match": null}, "hub": "refused", "linux": "ok", "android": "refused", "why": "a Linux node reads only what it applies; the hub checks the rest at the upload"},
+    {"name": "soc as one text", "set": {"match": {"soc": "mt9689"}}, "hub": "ok", "linux": "ok", "android": "ok"},
+    {"name": "minDiskReadMBps", "set": {"match": {"minDiskReadMBps": 800}}, "hub": "ok", "linux": "ok", "android": "ok"},
+    {"name": "a constraint that is no version", "set": {"match": {"os": {"android": ">=fourteen"}}}, "hub": "refused", "linux": "ok", "android": "refused", "why": "a Linux node reads only what it applies; the hub checks the rest at the upload"},
+    {"name": "schema 2", "set": {"schema": 2}, "hub": "refused", "linux": "refused", "android": "refused"},
+    {"name": "version as text", "set": {"version": "3"}, "hub": "refused", "linux": "refused", "android": "refused"},
+    {"name": "version with a fraction", "set": {"version": 1.5}, "hub": "refused", "linux": "refused", "android": "refused"},
+    {"name": "version 0", "set": {"version": 0}, "hub": "refused", "linux": "ok", "android": "refused", "why": "a Linux node reads only what it applies; the hub checks the rest at the upload"},
+    {"name": "model version as a whole number", "set": {"models": [{"id": "mobilenet", "version": 1}]}, "hub": "ok", "linux": "ok", "android": "ok"},
+    {"name": "model version as a number with a fraction", "set": {"models": [{"id": "mobilenet", "version": 1.1}]}, "hub": "refused", "linux": "ok", "android": "ok", "why": "1.10 would be 1.1: refused at the upload, a stored recipe keeps working"},
+    {"name": "model version that starts with a dot", "set": {"models": [{"id": "mobilenet", "version": ".1"}]}, "hub": "ok", "linux": "ok", "android": "refused", "why": "no package can have it"},
+    {"name": "32 threads", "set": {"models": [{"id": "mobilenet", "version": "1.0.0", "tweaks": {"numThreads": 32}}]}, "hub": "ok", "linux": "ok", "android": "ok"},
+    {"name": "65 threads", "set": {"models": [{"id": "mobilenet", "version": "1.0.0", "tweaks": {"numThreads": 65}}]}, "hub": "refused", "linux": "ok", "android": "refused", "why": "a Linux node reads only what it applies; the hub checks the rest at the upload"},
+    {"name": "a tweak of the wrong type", "set": {"models": [{"id": "mobilenet", "version": "1.0.0", "tweaks": {"mmapModel": "yes"}}]}, "hub": "refused", "linux": "ok", "android": "refused", "why": "a Linux node reads only what it applies; the hub checks the rest at the upload"},
+    {"name": "an unknown accelerator", "set": {"models": [{"id": "mobilenet", "version": "1.0.0", "accelerators": ["tpu"]}]}, "hub": "refused", "linux": "ok", "android": "refused", "why": "a Linux node reads only what it applies; the hub checks the rest at the upload"}
+  ],
+  "matches": [
+    {"device": "phone", "adapter": "android", "match": {"manufacturer": "google", "model": "pixel*"}, "hub": 20, "android": true},
+    {"device": "phone", "adapter": "android", "match": {"model": "Pixel 7"}, "hub": -1, "android": false},
+    {"device": "phone", "adapter": "linux", "match": {"manufacturer": "Google"}, "hub": -1, "android": false},
+    {"device": "phone", "adapter": "android", "match": {"soc": ["tensor", "gs201"]}, "hub": 8, "android": true},
+    {"device": "phone", "adapter": "android", "match": {"os": {"android": ">=14,<17", "sdk": ">=34"}}, "hub": 4, "android": true},
+    {"device": "phone", "adapter": "android", "match": {"os": {"android": "<16"}}, "hub": -1, "android": false},
+    {"device": "phone", "adapter": "android", "match": {"abi": "ARMEABI-V7A", "minRamMB": 8000}, "hub": 3, "android": true},
+    {"device": "tv", "adapter": "android", "match": {"soc": "mt58??", "minRamMB": 4000}, "hub": -1, "android": false},
+    {"device": "tv", "adapter": "android", "match": {"os": {"sdk": "=34"}, "abi": ["arm64-v8a"]}, "hub": -1, "android": false},
+    {"device": "pi", "adapter": "linux", "match": {"soc": "bcm2712", "os": {"linux": "^6.1"}}, "hub": 10, "android": true},
+    {"device": "pi", "adapter": "linux", "match": {"os": {"android": ">=14"}}, "hub": -1, "android": false},
+    {"device": "pi", "adapter": "linux", "match": {"manufacturer": "Raspberry Pi", "minDiskReadMBps": 400}, "hub": 5, "android": true},
+    {"device": "phone", "adapter": "android", "match": {"manufacturer": "Google", "minDiskReadMBps": 400}, "hub": -1, "android": true, "why": "the app does not measure the disk and leaves this rule to the hub"}
+  ]
+}

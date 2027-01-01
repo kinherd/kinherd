@@ -197,6 +197,9 @@ var recipeIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 // addRecipe parses, verifies and stores an uploaded recipe; then every node gets its updated recipes.
 func (s *Server) addRecipe(body []byte, replace bool) (*recipe.Recipe, int, error) {
 	r, err := recipe.Parse(body)
+	if err == nil {
+		err = r.CheckNew()
+	}
 	if err != nil {
 		return nil, 0, err
 	}

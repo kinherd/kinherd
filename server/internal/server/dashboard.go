@@ -275,22 +275,23 @@ func (d *dashboard) loginFailed(ip string) {
 }
 
 func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
-	ip := info(r).ip
+	ip, status := info(r).ip, http.StatusOK
 	data := map[string]any{"Title": "Sign in", "NoAdmin": !d.s.auth.HasAdmin()}
+	tok := ""
+	if c, err := r.Cookie(loginCookie); err == nil && len(c.Value) == 64 {
+		tok = c.Value
+	}
 	if r.Method == http.MethodPost {
 		_ = r.ParseForm()
-		c, err := r.Cookie(loginCookie)
 		switch {
-		case err != nil || c.Value == "" || subtle.ConstantTimeCompare([]byte(c.Value), []byte(r.PostFormValue("csrf"))) != 1:
+		case !tokenOK(r.PostFormValue("csrf"), tok):
 			data["Error"] = "The sign-in form expired; try again."
 		case !d.loginAllowed(ip):
-			data["Error"] = "Too many failed attempts; wait 15 minutes."
-			w.WriteHeader(http.StatusTooManyRequests)
+			data["Error"], status = "Too many failed attempts; wait 15 minutes.", http.StatusTooManyRequests
 		case !d.s.auth.IsAdminKey(strings.TrimSpace(r.PostFormValue("key"))):
 			d.loginFailed(ip)
 			slog.Warn("dashboard login failed", "ip", d.s.storedIP(ip))
-			data["Error"] = "Wrong admin key."
-			w.WriteHeader(http.StatusUnauthorized)
+			data["Error"], status = "Wrong admin key.", http.StatusUnauthorized
 		default:
 			id := randomToken()
 			hours := d.s.cfg.Admin.SessionHours
@@ -314,9 +315,15 @@ func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	tok := randomToken()
-	http.SetCookie(w, d.cookie(loginCookie, tok, 600))
+	// The form's token stays the same until a sign-in, for every open sign-in page, and lasts as long as the browser:
+	// a page that waited, or was opened in a second tab, still takes the key.
+	if tok == "" {
+		tok = randomToken()
+		http.SetCookie(w, d.cookie(loginCookie, tok, 0))
+	}
 	data["CSRF"] = tok
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
 	d.render(w, "login", data)
 }
 

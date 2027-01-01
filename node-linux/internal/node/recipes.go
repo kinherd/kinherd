@@ -54,6 +54,7 @@ func (n *Node) loadRecipeTweaks() map[string]runtime.LoadOptions {
 
 // recipe is the part of a recipe document the Linux node applies (docs/RECIPES.md).
 type recipe struct {
+	Schema  int    `json:"schema"`
 	ID      string `json:"id"`
 	Version int    `json:"version"`
 	Title   string `json:"title"`
@@ -63,7 +64,7 @@ type recipe struct {
 	} `json:"node"`
 	Models []struct {
 		ID           string         `json:"id"`
-		Version      string         `json:"version"`
+		Version      modelVersion   `json:"version"`
 		Accelerators []string       `json:"accelerators"`
 		Tweaks       map[string]any `json:"tweaks"`
 	} `json:"models"`
@@ -73,6 +74,26 @@ type recipe struct {
 			Expect map[string]string `json:"expect"`
 		} `json:"benchmark"`
 	} `json:"verify"`
+}
+
+// modelVersion is a string, or a number (version: 1 in the recipe's YAML), as the hub reads it.
+type modelVersion string
+
+func (v *modelVersion) UnmarshalJSON(b []byte) error {
+	if len(b) > 0 && b[0] == '"' {
+		return json.Unmarshal(b, (*string)(v))
+	}
+	var num json.Number
+	if err := json.Unmarshal(b, &num); err != nil {
+		return err
+	}
+	*v = modelVersion(num)
+	return nil
+}
+
+// adapts reports whether a recipe for this adapter is for this node.
+func (n *Node) adapts(adapter string) bool {
+	return adapter == "linux" || adapter == "mac" && n.goos == "darwin"
 }
 
 func (n *Node) autoApply() bool {
@@ -108,10 +129,19 @@ func (n *Node) onRecipes(data []byte, send func(any) error) {
 		}
 		var rc recipe
 		b, _ := json.Marshal(doc)
-		if json.Unmarshal(b, &rc) != nil || rc.ID == "" {
+		err = json.Unmarshal(b, &rc)
+		switch {
+		case rc.ID == "":
+			n.Log.Warn("recipe ignored: it has no id", "err", err)
 			continue
-		}
-		if rc.Node.Adapter != "linux" {
+		case rc.Schema > 1:
+			n.noteRecipe(rc, "skipped", fmt.Sprintf("recipe schema %d needs a newer node", rc.Schema), send)
+			continue
+		case err != nil:
+			n.noteRecipe(rc, "failed", "this node cannot read the recipe: "+err.Error(), send)
+			continue
+		case !n.adapts(rc.Node.Adapter):
+			n.noteRecipe(rc, "", fmt.Sprintf("it is for the adapter %q", rc.Node.Adapter), nil)
 			continue
 		}
 		if l := n.revList(); l.RecipeRevoked(rc.ID, int64(rc.Version)) { // revocation.go: never chosen
@@ -153,6 +183,25 @@ func (n *Node) onRecipes(data []byte, send func(any) error) {
 	}
 }
 
+func (r recipe) key() string { return fmt.Sprintf("%s v%d", r.ID, r.Version) }
+
+// noteRecipe says once per run of the node why a recipe is not for it: in the log and, with a status, to the hub.
+func (n *Node) noteRecipe(r recipe, status, notes string, send func(any) error) {
+	n.mu.Lock()
+	seen := n.noted[r.key()+status]
+	n.mu.Unlock()
+	if seen {
+		return
+	}
+	n.Log.Warn("recipe ignored: "+notes, "id", r.ID, "version", r.Version)
+	if send != nil && send(hub.RecipeStatus{Type: hub.TypeRecipeSt, Recipe: r.ID, Version: r.Version, Status: status, Notes: trunc(notes, 1900)}) != nil {
+		return // said again after the next connect
+	}
+	n.mu.Lock()
+	n.noted[r.key()+status] = true
+	n.mu.Unlock()
+}
+
 func (n *Node) setRecipeMsg(s string) {
 	n.mu.Lock()
 	n.recipeMsg = s
@@ -164,7 +213,7 @@ func (n *Node) recipeModelsPresent(r recipe) bool {
 	defer n.mu.Unlock()
 	for _, m := range r.Models {
 		s := n.slots[m.ID]
-		if s == nil || s.pkg.Manifest.Version != m.Version {
+		if s == nil || s.pkg.Manifest.Version != string(m.Version) {
 			return false
 		}
 	}
@@ -259,7 +308,7 @@ func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.
 	in := &pkg.Installer{HTTP: dl.client(), Base: httpBase(n.Creds.WSURL), Token: n.Creds.Token, Root: n.Paths.Models(), Keys: n.Keys}
 	tweaks = map[string]runtime.LoadOptions{}
 	for _, m := range r.Models {
-		_, note, err := in.Install(n.work, m.ID, m.Version)
+		_, note, err := in.Install(n.work, m.ID, string(m.Version))
 		if err != nil {
 			return "failed", strings.Join(append(log, m.ID+": "+err.Error()), "; "), nil
 		}

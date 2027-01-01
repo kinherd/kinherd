@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -86,6 +87,7 @@ type Node struct {
 	recipeMsg  string
 	pendingRc  []byte // a recipe waiting until the node may work (serving)
 	recipeSend func(any) error
+	noted      map[string]bool   // recipes the log and the hub heard about once (noteRecipe)
 	quarFailed map[string]string // package dirs whose quarantine move failed: never loaded
 
 	enforceMu   sync.Mutex // serialises recipe installs with trust enforcement (quarantine.go)
@@ -97,6 +99,7 @@ type Node struct {
 	rev      revState      // the signed revocation list (revocation.go)
 	welcomed chan struct{} // a welcome arrived: fetch the revocation list
 
+	goos string          // runtime.GOOS; tests set it
 	work context.Context // ends when Serve stops for good, after the running jobs
 
 	// WatchPairing makes Serve end with ErrRepaired or ErrReset when credentials.json becomes another pairing's or
@@ -120,8 +123,8 @@ func New(paths config.Paths, s config.Settings, creds *config.Credentials, log *
 		return nil, fmt.Errorf("trusted publishers: %w", err)
 	}
 	n := &Node{Paths: paths, Settings: s, Creds: creds, Keys: keys, Log: log, Version: version, slots: map[string]*slot{},
-		rejected: map[string]string{}, quarFailed: map[string]string{}, started: time.Now(),
-		work: context.Background()}
+		rejected: map[string]string{}, quarFailed: map[string]string{}, noted: map[string]bool{}, started: time.Now(),
+		goos: goruntime.GOOS, work: context.Background()}
 	n.trustStamp, n.trustSerial = trustStamp(paths), ts.Serial
 	n.welcomed = make(chan struct{}, 1)
 	n.loadRevocations()

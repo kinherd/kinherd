@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"kinherd.dev/hub/server/internal/jsonobj"
 )
 
 // Provision requests (docs/PROVISION.md): a group's owner asks the group's members to run one exact signed recipe;
@@ -205,13 +207,8 @@ var hhmmRe = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
 func ParseProvisionLimits(raw []byte) (ProvisionLimits, error) {
 	var l ProvisionLimits
 	if t := bytes.TrimSpace(raw); len(t) > 0 && !bytes.Equal(t, []byte("null")) {
-		dec := json.NewDecoder(bytes.NewReader(t))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&l); err != nil {
+		if err := jsonobj.DecodeStrict(t, &l); err != nil {
 			return ProvisionLimits{}, errors.New("limits: an object with wifiOnly, chargingOnly, hours {from, to} and maxPerHour")
-		}
-		if dec.More() {
-			return ProvisionLimits{}, errors.New("limits: one JSON object")
 		}
 	}
 	return l, l.normalize()

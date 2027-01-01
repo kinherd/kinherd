@@ -4,7 +4,6 @@ package server
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"kinherd.dev/hub/server/internal/apierr"
+	"kinherd.dev/hub/server/internal/jsonobj"
 	"kinherd.dev/hub/server/internal/store"
 )
 
@@ -36,7 +36,7 @@ import (
 //	*      /v1/admin/accounts[/policy|/invites[/{id}]|/{id}[/limits|/disable|/enable|/export|/enrolment]] (account_admin.go)
 //	POST   /v1/admin/import               an aigw-export-v1 file → 201 the new account, its re-issued keys, an enrolment code (export.go)
 //	GET    /v1/admin/probes               stored device probes' metadata (probes.go, routed by the dispatcher)
-//	*      /v1/admin/owners/{id}/teams[/{team}[/keys/{key}]], …/budget, …/alerts, /v1/admin/keys/{id}/limits (budget.go)
+//	*      /v1/admin/owners/{id}/teams[/{team}[/keys/{key}]], …/budget, …/alerts, /v1/admin/keys/{id}/limits (limits.go)
 func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/admin"), "/")
 	switch {
@@ -62,7 +62,7 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 		s.adminAccounts(w, r, path)
 	case path == "/import": // export.go
 		s.adminImport(w, r)
-	case budgetPath(path): // budget.go: teams, key limits, spend report, alerts
+	case budgetPath(path): // limits.go: teams, key limits, spend report, alerts
 		s.adminBudget(w, r, path)
 	case path == "/keys":
 		switch r.Method {
@@ -79,9 +79,7 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			var nk store.NewKey
-			dec := json.NewDecoder(strings.NewReader(string(body)))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&nk); err != nil {
+			if err := jsonobj.DecodeStrict(body, &nk); err != nil {
 				apierr.Write(w, apierr.BadRequest, "body: "+err.Error())
 				return
 			}
@@ -104,9 +102,7 @@ func (s *Server) adminAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var u store.KeyMarket
-		dec := json.NewDecoder(strings.NewReader(string(body)))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&u); err != nil {
+		if err := jsonobj.DecodeStrict(body, &u); err != nil {
 			apierr.Write(w, apierr.BadRequest, "body: "+err.Error())
 			return
 		}
@@ -235,7 +231,8 @@ func sinceDay(days int) string {
 }
 
 // adminUsage answers GET /v1/admin/usage: ?days= (1..366, default 7), ?owner= (one account's keys only) and
-// ?by=owner (totals per owner and day instead of rows per key and model).
+// ?by=owner (totals per owner and day instead of rows per key and model). "truncated" says that the answer has the most
+// rows it can have: older or smaller ones may be missing.
 func (s *Server) adminUsage(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	days, _ := strconv.Atoi(q.Get("days"))
@@ -248,22 +245,29 @@ func (s *Server) adminUsage(w http.ResponseWriter, r *http.Request) {
 		}
 		owner = id
 	}
+	var rows any
+	var full bool
+	var err error
 	switch q.Get("by") {
 	case "":
-		u, err := s.st.UsageOf(sinceDay(days), owner)
-		if err != nil {
-			apierr.Write(w, apierr.Internal, "usage query failed")
-			return
-		}
-		writeJSON(w, 200, map[string]any{"usage": u})
+		var u []store.Usage
+		u, err = s.st.UsageOf(sinceDay(days), owner)
+		rows, full = u, len(u) == store.MaxUsageRows
 	case "owner":
-		u, err := s.st.OwnerUsageSince(sinceDay(days), "", owner)
-		if err != nil {
-			apierr.Write(w, apierr.Internal, "usage query failed")
-			return
-		}
-		writeJSON(w, 200, map[string]any{"usage": u})
+		var u []store.OwnerUsage
+		u, err = s.st.OwnerUsageSince(sinceDay(days), "", owner)
+		rows, full = u, len(u) == store.MaxOwnerUsageRows
 	default:
 		apierr.Write(w, apierr.BadRequest, `by: "owner" or absent`)
+		return
 	}
+	if err != nil {
+		apierr.Write(w, apierr.Internal, "usage query failed")
+		return
+	}
+	ans := map[string]any{"usage": rows}
+	if full {
+		ans["truncated"] = true
+	}
+	writeJSON(w, 200, ans)
 }

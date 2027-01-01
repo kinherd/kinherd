@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 
+	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/fakenode"
 	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
@@ -14,9 +16,13 @@ import (
 )
 
 // Hosted mode stores shortened client addresses everywhere, also where a row does not come from the request that is
-// being answered: direct uses a node reports, moderation and the waitlist.
+// being answered: direct uses a node reports, moderation, the repair of the trust chain, revocation lists and the waitlist.
 func TestHostedStoresShortAddresses(t *testing.T) {
-	e := hostedEnv(t)
+	priv, trusted := publisher(t)
+	e := newEnv(t, func(c *config.Config) {
+		c.Hosted, c.Audit = true, config.HostedDefaults().Audit
+		trusted(c)
+	})
 	out := make(chan any, 1)
 	e.directNode("phone", "", fakenode.Options{Outbox: out, Direct: &protocol.Direct{Endpoints: []string{"https://192.168.100.2:9443"}, CertSha256: certA,
 		Subnets: []string{"192.168.100.0/24"}}})
@@ -37,6 +43,18 @@ func TestHostedStoresShortAddresses(t *testing.T) {
 		t.Fatalf("waitlist: %d %s", r.status, r.body)
 	}
 
+	if err := e.st.AddTrustUpdate(store.TrustUpdate{Serial: 1, Doc: "{corrupt"}); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.refreshTrust()
+	if r := e.do("POST", "/v1/admin/trust/repair", adminKey, []byte(`{"fromSerial":1}`)); r.status != 200 {
+		t.Fatalf("repair: %d %s", r.status, r.body)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	if r := e.do("POST", "/v1/admin/revocations", adminKey, revDoc(t, priv, 1, now, now.Add(time.Hour), nil, nil)); r.status != 201 {
+		t.Fatalf("revocations: %d %s", r.status, r.body)
+	}
+
 	got := map[string]string{}
 	waitFor(t, "the audit rows", func() bool {
 		e.st.Flush()
@@ -44,18 +62,19 @@ func TestHostedStoresShortAddresses(t *testing.T) {
 		for _, x := range rows {
 			if x.Source == store.SourceDirect {
 				got["direct"] = x.IP
-			} else if x.Method == "MODERATE" {
-				got["moderation"] = x.IP
+			} else if x.Method == "MODERATE" || x.Method == "TRUST-REPAIR" || x.Method == "REVOCATIONS" {
+				got[x.Method] = x.IP
 			}
 		}
-		return got["direct"] != "" && got["moderation"] != ""
+		return len(got) == 4
 	})
 	wl, err := e.st.Waitlist(10)
 	if err != nil || len(wl) != 1 {
 		t.Fatal(wl, err)
 	}
 	got["waitlist"] = wl[0].IP
-	for what, want := range map[string]string{"direct": "203.0.113.0/24", "moderation": "127.0.0.0/24", "waitlist": "127.0.0.0/24"} {
+	for what, want := range map[string]string{"direct": "203.0.113.0/24", "MODERATE": "127.0.0.0/24", "TRUST-REPAIR": "127.0.0.0/24",
+		"REVOCATIONS": "127.0.0.0/24", "waitlist": "127.0.0.0/24"} {
 		if got[what] != want {
 			t.Errorf("%s stored %q, want %q", what, got[what], want)
 		}

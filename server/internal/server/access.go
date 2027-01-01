@@ -20,7 +20,8 @@ import (
 	"kinherd.dev/hub/server/internal/apierr"
 	"kinherd.dev/hub/server/internal/auth"
 	"kinherd.dev/hub/server/internal/credits"
-	"kinherd.dev/hub/server/internal/market"
+	"kinherd.dev/hub/server/internal/devclass"
+	"kinherd.dev/hub/server/internal/jsonobj"
 	"kinherd.dev/hub/server/internal/nodes"
 	"kinherd.dev/hub/server/internal/packages"
 	"kinherd.dev/hub/server/internal/protocol"
@@ -145,7 +146,6 @@ type offer struct {
 	quote     credits.Micro  // most the buyer pays per request (0 when own)
 	latency   float64
 	rank      int
-	modelVer  string
 	modelInfo protocol.Model
 	lan       bool  // the node's link to the hub is on the LAN (nodes.Candidate.LAN)
 	keyID     int64 // the node's key id
@@ -306,14 +306,14 @@ func (s *Server) sharesWith(buyer int64) store.Shares {
 }
 
 func orderOffers(pref string, os []offer) []offer {
-	opts := make([]market.Option, len(os))
+	opts := make([]devclass.Option, len(os))
 	byNode := map[string]offer{}
 	for i, o := range os {
-		opts[i] = market.Option{Node: o.node, Quote: o.quote, LatencyMS: o.latency, Rank: o.rank}
+		opts[i] = devclass.Option{Node: o.node, Quote: o.quote, LatencyMS: o.latency, Rank: o.rank}
 		byNode[o.node] = o
 	}
 	out := make([]offer, 0, len(os))
-	for _, x := range market.Order(pref, opts) {
+	for _, x := range devclass.Order(pref, opts) {
 		out = append(out, byNode[x.Node])
 	}
 	return out
@@ -480,8 +480,8 @@ func (s *Server) adminMarket(w http.ResponseWriter, r *http.Request, path string
 			var in struct {
 				Name string `json:"name"`
 			}
-			if err := json.Unmarshal(body, &in); err != nil {
-				apierr.Write(w, apierr.BadRequest, `body: {"name"}`)
+			if err := jsonobj.DecodeStrict(body, &in); err != nil {
+				apierr.Write(w, apierr.BadRequest, "body: "+err.Error())
 				return
 			}
 			o, err := s.st.CreateOwner(in.Name)
@@ -545,9 +545,7 @@ func (s *Server) adminMarket(w http.ResponseWriter, r *http.Request, path string
 				return
 			}
 			var nk store.NewKey
-			dec := json.NewDecoder(strings.NewReader(string(body)))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&nk); err != nil {
+			if err := jsonobj.DecodeStrict(body, &nk); err != nil {
 				apierr.Write(w, apierr.BadRequest, "body: "+err.Error())
 				return
 			}

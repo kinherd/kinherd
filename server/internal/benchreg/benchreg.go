@@ -149,9 +149,6 @@ func WeekOf(t time.Time) string {
 // MonthOf is t's UTC month as 2006-01.
 func MonthOf(t time.Time) string { return t.UTC().Format("2006-01") }
 
-// DayOf is t's UTC day as 2006-01-02.
-func DayOf(t time.Time) string { return t.UTC().Format("2006-01-02") }
-
 // Curated reports whether a result's free text may be published: a manual result of the operator.
 func Curated(r store.Result) bool {
 	return r.Source == "manual" && r.Owner == store.HomeOwner

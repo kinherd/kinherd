@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"kinherd.dev/hub/server/internal/packages"
 	"kinherd.dev/hub/server/internal/recipe"
 	"kinherd.dev/hub/server/internal/releases"
 	"kinherd.dev/hub/server/internal/signing"
@@ -94,8 +96,12 @@ func sign(args []string, stdout, stderr io.Writer) error {
 			if err := releases.CheckDir(m, filepath.Dir(f)); err != nil {
 				return fmt.Errorf("%s: refusing to sign: %w", f, err)
 			}
-		} else if filepath.Base(f) != "manifest.json" {
-			if _, err := recipe.Parse(b); err != nil {
+		} else if filepath.Base(f) != packages.ManifestName {
+			r, err := recipe.Parse(b)
+			if err == nil {
+				err = r.CheckNew() // as the hub at the upload
+			}
+			if err != nil {
 				return fmt.Errorf("%s: %w", f, err)
 			}
 		} else if *hash {
@@ -106,6 +112,14 @@ func sign(args []string, stdout, stderr io.Writer) error {
 		signed, sig, err := recipe.SignDocument(b, priv)
 		if err != nil {
 			return fmt.Errorf("%s: %w", f, err)
+		}
+		if filepath.Base(f) == packages.ManifestName { // as the hub at the upload
+			if err := packages.Check(signing.NewKeyring(priv.Public().(ed25519.PublicKey)), signed); err != nil {
+				return fmt.Errorf("%s: %w", f, err)
+			}
+			if _, _, err := checkFiles(f, signed); err != nil {
+				return fmt.Errorf("%s: %w", f, err)
+			}
 		}
 		dst := f
 		if *out != "" {
@@ -187,33 +201,42 @@ func verifyFile(f string, kr *signing.Keyring, stdout io.Writer) error {
 		fmt.Fprintf(stdout, "ok        %s (keyId %s, release %s %s, %d files sha256 ok)\n", f, kid, m.Release, m.Version, len(m.Artifacts))
 		return nil
 	}
-	if filepath.Base(f) == "manifest.json" {
-		want, err := manifestHashes(b)
+	if filepath.Base(f) == packages.ManifestName {
+		checked, all, err := checkFiles(f, b)
 		if err != nil {
-			return err
+			return fmt.Errorf("signature ok, but %w", err)
 		}
-		checked := 0
-		for name, sum := range want {
-			p := filepath.Join(filepath.Dir(f), name)
-			if _, err := os.Stat(p); err != nil {
-				continue // verifying the manifest alone is fine
-			}
-			got, err := fileSHA256(p)
-			if err != nil {
-				return err
-			}
-			if got != sum {
-				return fmt.Errorf("signature ok, but %s has sha256 %s, the manifest says %s", name, got, sum)
-			}
-			checked++
-		}
-		fmt.Fprintf(stdout, "ok        %s (keyId %s, %d of %d files sha256 ok)\n", f, kid, checked, len(want))
+		fmt.Fprintf(stdout, "ok        %s (keyId %s, %d of %d files sha256 ok)\n", f, kid, checked, all)
 		return nil
 	} else if _, err := recipe.Parse(b); err != nil {
 		return fmt.Errorf("signature ok, but %w", err)
 	}
 	fmt.Fprintf(stdout, "ok        %s (keyId %s)\n", f, kid)
 	return nil
+}
+
+// checkFiles compares the files beside the manifest f with its checksums, and counts them. A file that is not there is
+// no fault: a manifest may be signed or verified alone.
+func checkFiles(f string, manifest []byte) (checked, all int, err error) {
+	want, err := manifestHashes(manifest)
+	if err != nil {
+		return 0, 0, err
+	}
+	for name, sum := range want {
+		p := filepath.Join(filepath.Dir(f), name)
+		if _, err := os.Stat(p); err != nil {
+			continue
+		}
+		got, err := fileSHA256(p)
+		if err != nil {
+			return 0, 0, err
+		}
+		if got != sum {
+			return 0, 0, fmt.Errorf("%s has sha256 %s, the manifest says %s", name, got, sum)
+		}
+		checked++
+	}
+	return checked, len(want), nil
 }
 
 func fileSHA256(p string) (string, error) {

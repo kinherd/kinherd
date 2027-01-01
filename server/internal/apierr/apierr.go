@@ -168,16 +168,6 @@ func openAIType(c Code) string {
 	}
 }
 
-// ByName maps a code string back to its Code (for errors relayed from nodes); ok is false for unknown codes.
-func ByName(name string) (Code, bool) {
-	for _, c := range all {
-		if c.Name == name {
-			return c, true
-		}
-	}
-	return Code{}, false
-}
-
 var all = []Code{BadRequest, Unauthorized, Forbidden, ModelForbidden, NotFound, ModelNotFound, MethodNotAllowed, Conflict, Gone,
 	LengthRequired, PayloadTooLarge, UnsupportedMediaType, RateLimited, QuotaExceeded, Busy, Internal, InferenceFailed,
 	PeerUnavailable, Unavailable, Timeout, LoopDetected, ClientClosed, InsufficientCredits, MaxPriceExceeded, DuplicateRequest, BudgetExceeded, TokenRateLimited, MarketDisabled, NotLocal}

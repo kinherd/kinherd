@@ -74,7 +74,7 @@ func TestAuditAndUsage(t *testing.T) {
 	if err != nil || total != 5 || len(entries) != 2 || entries[0].Status != 401 {
 		t.Fatalf("audit: %v total=%d %+v", err, total, entries)
 	}
-	u, err := s.UsageSince(Day(now))
+	u, err := s.UsageOf(Day(now), AllOwners)
 	if err != nil || len(u) != 1 || u[0].Requests != 4 || u[0].Errors != 1 || u[0].AvgMS != 7 {
 		t.Fatalf("usage: %v %+v", err, u)
 	}
@@ -85,10 +85,6 @@ func TestAuditAndUsage(t *testing.T) {
 	keys, _ := s.ListKeys(false)
 	if keys[0].LastUsedAt == nil {
 		t.Fatal("last used not updated")
-	}
-	req, errs, _ := s.Counts(now.Add(-time.Minute))
-	if req != 5 || errs != 2 {
-		t.Fatalf("counts %d %d", req, errs)
 	}
 }
 
@@ -158,7 +154,7 @@ func TestMigrateAddsColumns(t *testing.T) {
 	defer s.Close()
 	s.Record(Entry{Time: time.Now(), Key: "k", IP: "direct", Method: "POST", Endpoint: "/v1/models/m/run", Model: "m", Status: 200, MS: 3, Source: SourceDirect})
 	s.Flush()
-	u, err := s.UsageSince(Day(time.Now()))
+	u, err := s.UsageOf(Day(time.Now()), AllOwners)
 	if err != nil || len(u) != 1 || u[0].Direct != 1 || u[0].Requests != 1 {
 		t.Fatalf("usage after migration %+v %v", u, err)
 	}

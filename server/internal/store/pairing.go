@@ -128,12 +128,6 @@ func (s *Store) UnclaimPairing(id int64) error {
 	return err
 }
 
-// CompletePairing records which key and node a claimed pairing produced.
-func (s *Store) CompletePairing(id, keyID int64, nodeName, device string) error {
-	_, err := s.db.Exec(`UPDATE pairings SET key_id=?, node_name=?, device=? WHERE id=?`, keyID, nodeName, device, id)
-	return err
-}
-
 // CancelPairing expires an unused code at once.
 func (s *Store) CancelPairing(id int64) error {
 	res, err := s.db.Exec(`UPDATE pairings SET expires_at=? WHERE id=? AND used_at IS NULL AND expires_at > ?`, time.Now().UnixMilli(), id,

@@ -73,7 +73,7 @@ type trustRow struct {
 
 func toKeys(m map[string]ed25519.PublicKey) []trustupdate.Key {
 	out := make([]trustupdate.Key, 0, len(m))
-	for _, id := range sortedIDs(m) {
+	for _, id := range sortedKeys(m) {
 		out = append(out, trustupdate.Key{KeyID: id, PublicKey: signing.EncodePublic(m[id])})
 	}
 	return out
@@ -357,7 +357,7 @@ func (s *Server) refreshTrust() []string {
 	}
 	chainErr := strings.Join(problems, "; ")
 	if chainErr != "" {
-		slog.Error("publisher trust: "+chainErr, "trusted", strings.Join(sortedIDs(eff), ","))
+		slog.Error("publisher trust: "+chainErr, "trusted", strings.Join(sortedKeys(eff), ","))
 	}
 	s.trust.mu.Lock()
 	s.trust.chainErr, s.trust.broken, s.trust.full = chainErr, rp.stop != "" || metaProblem != "", rp.full
@@ -522,20 +522,11 @@ func (s *Server) chainAddedIfReset() []string {
 	}
 	rp := replayChain(s.cfgKeys, nil, rows, time.Now(), 0, nil)
 	var out []string
-	for _, id := range sortedIDs(rp.eff) {
+	for _, id := range sortedKeys(rp.eff) {
 		if s.cfgKeys[id] == nil {
 			out = append(out, id)
 		}
 	}
-	return out
-}
-
-func sortedIDs(m map[string]ed25519.PublicKey) []string {
-	out := make([]string, 0, len(m))
-	for id := range m {
-		out = append(out, id)
-	}
-	sort.Strings(out)
 	return out
 }
 
@@ -564,7 +555,7 @@ func (s *Server) recordTrust(before, eff map[string]ed25519.PublicKey) []string 
 				gone[id] = true
 			}
 		}
-		b, _ := json.MarshalIndent(map[string]any{"trusted": sortedIDs(eff)}, "", "  ")
+		b, _ := json.MarshalIndent(map[string]any{"trusted": sortedKeys(eff)}, "", "  ")
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err == nil {
 			err = os.WriteFile(path+".tmp", append(b, '\n'), 0o640)
 			if err == nil {

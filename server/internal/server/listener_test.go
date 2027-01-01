@@ -141,6 +141,22 @@ func TestFailureAfterKeepAlive(t *testing.T) {
 	}
 }
 
+// A stream that began with a keep-alive and is then cut names the node that had begun to answer in the audit log.
+func TestStreamCutAfterKeepAliveNamesTheNode(t *testing.T) {
+	set(t, &sseKeepAlive, 50*time.Millisecond)
+	e := newEnv(t, nil)
+	e.node("flaky", fakenode.Options{Models: []protocol.Model{fakenode.ChatModel("llm")}, Features: streaming, ChatDropAfter: 2,
+		Seen: func(protocol.Run) { time.Sleep(200 * time.Millisecond) }})
+	r := e.do("POST", streamAPIs[0][0], e.key("app", "client", nil, 0), []byte(fmt.Sprintf(streamAPIs[0][1], "llm")))
+	if b := string(r.body); !strings.HasPrefix(b, comment) || !strings.Contains(b, "echo:") || !strings.Contains(b, "peer_unavailable") {
+		t.Fatalf("%q", b)
+	}
+	e.auditStatus("llm")
+	if es, _, _ := e.st.AuditPage(1, 0, "", "llm"); es[0].Node != "flaky" || es[0].Path == "" {
+		t.Errorf("audit: %+v", es[0])
+	}
+}
+
 // A client that stops reading is a client that left: the audit log says 499, for an answer a node gave in one piece and
 // for a cloud provider's stream.
 func TestClientThatStopsReading(t *testing.T) {
@@ -165,6 +181,36 @@ func TestClientThatStopsReading(t *testing.T) {
 		fmt.Fprintf(c, "POST %s HTTP/1.1\r\nHost: hub\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n%s", streamAPIs[0][0], key, len(body), body)
 		if st := e.auditStatus(model); st != 499 {
 			t.Errorf("%s: audit status %d, want 499", model, st)
+		}
+	}
+}
+
+// lostAt is a client that is gone when the event with last comes.
+type lostAt struct {
+	*httptest.ResponseRecorder
+	last string
+}
+
+func (w lostAt) Write(b []byte) (int, error) {
+	if strings.Contains(string(b), w.last) {
+		return 0, net.ErrClosed
+	}
+	return w.ResponseRecorder.Write(b)
+}
+
+// The same holds for the events after the last token.
+func TestClientGoneAtTheLastEvent(t *testing.T) {
+	e := newEnv(t, nil)
+	key := e.key("app", "client", nil, 0)
+	for i, api := range streamAPIs {
+		model := fmt.Sprintf("llm-%d", i)
+		e.node(model, fakenode.Options{Models: []protocol.Model{fakenode.ChatModel(model)}, Features: streaming})
+		r := httptest.NewRequest("POST", api[0], strings.NewReader(fmt.Sprintf(api[1], model)))
+		r.Header.Set("Authorization", "Bearer "+key)
+		w := lostAt{httptest.NewRecorder(), api[2]}
+		e.srv.Handler().ServeHTTP(w, r)
+		if st := e.auditStatus(model); st != 499 || !strings.Contains(w.Body.String(), "echo:") {
+			t.Errorf("%s: audit status %d, want 499: %s", api[0], st, w.Body)
 		}
 	}
 }

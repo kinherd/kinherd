@@ -5,6 +5,7 @@ package server
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"kinherd.dev/hub/server/internal/fakenode"
 	"kinherd.dev/hub/server/internal/store"
@@ -70,5 +71,37 @@ func TestAdminUsageByOwner(t *testing.T) {
 	}
 	if r := e.do("GET", "/v1/admin/usage?by=owner", ak, nil); r.status != 403 && r.status != 401 {
 		t.Fatalf("a client key read the usage of all owners: %d", r.status)
+	}
+}
+
+// An answer with the most rows it can have says so.
+func TestAdminUsageSaysWhenItIsCut(t *testing.T) {
+	e := newEnv(t, nil)
+	cut := func(query string) (rows int, truncated bool) {
+		var a struct {
+			Usage     []json.RawMessage
+			Truncated bool
+		}
+		r := e.do("GET", "/v1/admin/usage?days=2"+query, adminKey, nil)
+		if err := json.Unmarshal(r.body, &a); err != nil || r.status != 200 {
+			t.Fatalf("%d %.200s", r.status, r.body)
+		}
+		return len(a.Usage), a.Truncated
+	}
+	fill := func(n int) { // n owners with one key each
+		if _, err := e.st.DB().Exec(`WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<?2)
+			INSERT OR REPLACE INTO usage_daily(day,key_name,owner_id,model,requests,errors,bytes_in,bytes_out,ms_total) SELECT ?1,'k'||i,i,'m',1,0,0,0,0 FROM c`, store.Day(time.Now()), n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fill(store.MaxUsageRows - 1)
+	if n, c := cut(""); n != store.MaxUsageRows-1 || c {
+		t.Errorf("%d rows, truncated %v", n, c)
+	}
+	fill(store.MaxOwnerUsageRows + 1)
+	for query, want := range map[string]int{"": store.MaxUsageRows, "&by=owner": store.MaxOwnerUsageRows} {
+		if n, c := cut(query); n != want || !c {
+			t.Errorf("%q: %d rows, truncated %v, want %d and true", query, n, c, want)
+		}
 	}
 }

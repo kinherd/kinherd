@@ -18,6 +18,7 @@ import (
 	"kinherd.dev/hub/server/internal/apierr"
 	"kinherd.dev/hub/server/internal/auth"
 	"kinherd.dev/hub/server/internal/credits"
+	"kinherd.dev/hub/server/internal/devclass"
 	"kinherd.dev/hub/server/internal/market"
 	"kinherd.dev/hub/server/internal/nodes"
 	"kinherd.dev/hub/server/internal/protocol"
@@ -77,7 +78,7 @@ func (s *Server) quoteOf(l store.Listing, latencyMS float64) credits.Micro {
 	q := l.Price
 	if l.PerSecond > 0 {
 		if latencyMS <= 0 {
-			latencyMS = market.DefaultLatencyMS
+			latencyMS = devclass.DefaultLatencyMS
 		}
 		sec := math.Min(2*latencyMS/1000, float64(s.cfg.Timeouts.RequestSec))
 		q += credits.Micro(math.Ceil(sec * float64(l.PerSecond)))
@@ -268,13 +269,13 @@ func (s *Server) suggestion(node, model, backend string, live float64, dev proto
 }
 
 // classOf is the device class of model on a node: its live backend, else the registry result's for that device,
-// else the device's accelerators (market.ClassOf).
+// else the device's accelerators (devclass.ClassOf).
 func (s *Server) classOf(model, liveBackend string, dev protocol.Device) string {
-	if c := market.BackendClass(liveBackend); c != "" {
+	if c := devclass.BackendClass(liveBackend); c != "" {
 		return c
 	}
 	_, reg := s.registryOf(model, dev)
-	return market.ClassOf("", reg, dev.Accelerators)
+	return devclass.ClassOf("", reg, dev.Accelerators)
 }
 
 func (s *Server) listingRows(owner int64) ([]listingRow, error) {
@@ -307,7 +308,7 @@ func (s *Server) listingRows(owner int64) ([]listingRow, error) {
 	}
 	for _, l := range own { // listings of nodes that are offline now
 		if k := l.Node + "\x00" + l.Model; !seen[k] {
-			rows = append(rows, listingRow{Node: l.Node, Model: l.Model, Class: market.ClassCPU, Listing: explicit[k],
+			rows = append(rows, listingRow{Node: l.Node, Model: l.Model, Class: devclass.ClassCPU, Listing: explicit[k],
 				Suggestion: s.suggestion(l.Node, l.Model, "", 0, protocol.Device{}, mkt)})
 		}
 	}

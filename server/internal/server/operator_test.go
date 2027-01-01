@@ -15,6 +15,7 @@ import (
 	"kinherd.dev/hub/server/internal/clientip"
 	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/store"
+	"kinherd.dev/hub/server/internal/webhook"
 )
 
 var opKey = strings.Repeat("o", 40)
@@ -173,10 +174,10 @@ func TestEventsWebhookAllowPrivateOnly(t *testing.T) {
 	}
 	e.srv.emit("", EventAccountEnabled, 2, accountData{Account: 1})
 	waitFor(t, "delivered to 127.0.0.1", func() bool { evs := outbox(t, e.st); return len(evs) == 1 && evs[0].State() == store.EventDelivered })
-	if err := validateWebhookURL(context.Background(), hook.URL+"/alert", e.srv.cfg.Alerts.AllowPrivateWebhooks); err == nil {
+	if err := webhook.Validate(context.Background(), hook.URL+"/alert", e.srv.cfg.Alerts.AllowPrivateWebhooks); err == nil {
 		t.Fatal("an alert webhook on 127.0.0.1 was accepted")
 	}
-	if _, err := webhookClient(e.srv.cfg.Alerts.AllowPrivateWebhooks).Get(hook.URL + "/alert"); err == nil {
+	if _, err := webhook.Client(e.srv.cfg.Alerts.AllowPrivateWebhooks).Get(hook.URL + "/alert"); err == nil {
 		t.Fatal("the alert client connected to 127.0.0.1")
 	}
 }

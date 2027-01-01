@@ -154,16 +154,6 @@ type Hello struct {
 	JobKey *sealing.JobKey `json:"jobKey,omitempty"`
 }
 
-// HasFeature reports whether the hello announced f.
-func (h Hello) HasFeature(f string) bool {
-	for _, x := range h.Features {
-		if x == f {
-			return true
-		}
-	}
-	return false
-}
-
 // Protections describes when a node pauses serving to protect its owner's device, and whether it serves now.
 // Every field is optional; a node reports the rules it actually enforces.
 type Protections struct {
@@ -338,8 +328,8 @@ type Run struct {
 	ContentType string `json:"contentType"`
 	BodyB64     string `json:"bodyB64"`
 	// Path is how the request reached this node through the hub: PathHubLAN (client → hub and hub → node both
-	// on the owner's LAN) or PathHubPublic. Informational (the node may show "Local ✓ / Via cloud"); absent from
-	// hubs before it.
+	// on the owner's LAN) or PathHubPublic. Informational (the node may show "Local ✓ / Not on your network"); absent
+	// from hubs before it.
 	Path string `json:"path,omitempty"`
 	// Stream asks for "chunk" frames before the result; sent only to nodes with FeatureChatStream.
 	Stream bool `json:"stream,omitempty"`

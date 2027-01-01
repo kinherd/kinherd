@@ -79,12 +79,16 @@ public class RecipeApplyTest {
             duringCheck.run();
             return s;
         }
-        long installs() { return calls.stream().filter(c -> c.equals("install effnet 1")).count(); }
+        long installs() {
+            synchronized (calls) { return calls.stream().filter(c -> c.equals("install effnet 1")).count(); } // the worker may add meanwhile
+        }
         Runnable onSend = () -> {};
         @Override public void send(String frame) { sent.add(frame); onSend.run(); }
         @Override public void progress(Recipe r, String step) {}
         JSONObject sent(String type) throws Exception {
-            for (String s : sent) { JSONObject o = new JSONObject(s); if (type.equals(o.optString("type"))) return o; }
+            synchronized (sent) {
+                for (String s : sent) { JSONObject o = new JSONObject(s); if (type.equals(o.optString("type"))) return o; }
+            }
             return null;
         }
     }

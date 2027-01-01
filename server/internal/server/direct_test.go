@@ -310,7 +310,7 @@ func TestDirectUsageIngest(t *testing.T) {
 	if direct != 1 || tickets != 1 {
 		t.Fatalf("audit: %d direct, %d ticket entries: %+v", direct, tickets, en)
 	}
-	u, _ := e.st.UsageSince(store.Day(time.Now().Add(-24 * time.Hour)))
+	u, _ := e.st.UsageOf(store.Day(time.Now().Add(-24*time.Hour)), store.AllOwners)
 	var got store.Usage
 	for _, x := range u {
 		if x.Key == "app" && x.Model == "stub-embed" {

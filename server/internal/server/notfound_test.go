@@ -3,6 +3,7 @@
 package server
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -29,6 +30,10 @@ func TestBrowserNotFound(t *testing.T) {
 		body := string(r.body)
 		if r.status != 404 || !strings.HasPrefix(r.header.Get("Content-Type"), "text/html") || !strings.Contains(body, "Example &lt;Cloud&gt;") {
 			t.Fatalf("hosted=%v page: %d %s", hosted, r.status, body)
+		}
+		css := regexp.MustCompile(`href="(/account/static/account\.css\?v=[0-9a-f]{12})"`).FindStringSubmatch(body)
+		if css == nil || e.do("GET", css[1], "", nil).status != 200 {
+			t.Fatalf("hosted=%v stylesheet %v: %s", hosted, css, body)
 		}
 		if hosted && (strings.Contains(body, "/admin") || !strings.Contains(body, `href="/account"`)) {
 			t.Fatalf("hosted page links: %s", body)

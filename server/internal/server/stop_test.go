@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/fakenode"
+	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
 )
 
@@ -79,6 +81,30 @@ func TestStopWithSilentNode(t *testing.T) {
 }
 
 // A clean-up that fails is reported, each part of it.
+// The close reaches every node before the stop cuts the connections, so a node reads why.
+func TestStopTellsTheNodes(t *testing.T) {
+	e := newEnv(t, nil)
+	codes := make(chan websocket.StatusCode, 20)
+	for i := range cap(codes) {
+		h := map[string][]string{"Authorization": {"Bearer " + e.key("n"+strconv.Itoa(i), store.KindNode, nil, 0)}}
+		c, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(e.ts.URL, "http")+"/v1/nodes/connect", &websocket.DialOptions{HTTPHeader: h})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.CloseNow()
+		go func() {
+			_, _, err := c.Read(context.Background())
+			codes <- websocket.CloseStatus(err)
+		}()
+	}
+	e.srv.Stop(20*time.Second, e.ts.Config)
+	for range cap(codes) {
+		if c := <-codes; c != protocol.CloseHubStops {
+			t.Errorf("close code %d, want %d", c, protocol.CloseHubStops)
+		}
+	}
+}
+
 func TestPruneReportsErrors(t *testing.T) {
 	e := newEnv(t, func(c *config.Config) { c.Audit.UsageDays, c.Audit.AccountEventsDays = 396, 365 })
 	e.srv.Drain()

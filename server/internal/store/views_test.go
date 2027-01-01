@@ -5,6 +5,7 @@ package store
 import (
 	"fmt"
 	"math/rand/v2"
+	"path"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +13,39 @@ import (
 	"kinherd.dev/hub/server/internal/credits"
 )
 
-// SharesFor and MayEarn answer for many devices at once what SharedWith, SharesDeviceWith and CanEarn answer for one:
+// sharedWith is the plain question Shares.Model answers from one read: whether node key keyID may serve model for
+// buyer: some group shares it with the model, buyer is an active member of that group, and the node's owner and the
+// buyer are both active accounts.
+func sharedWith(s *Store, buyer, keyID int64, model string) (bool, error) {
+	rows, err := s.db.Query(`SELECT gs.models FROM group_shares gs
+		JOIN groups_ g ON g.id=gs.group_id
+		JOIN group_members m ON m.group_id=gs.group_id AND m.owner_id=? AND m.status='active'
+		JOIN keys k ON k.id=gs.key_id AND k.owner_id=g.owner_id AND k.revoked_at IS NULL AND k.enabled=1
+		JOIN users ou ON ou.owner_id=g.owner_id AND ou.status='active'
+		JOIN users bu ON bu.owner_id=m.owner_id AND bu.status='active'
+		WHERE gs.key_id=?`, buyer, keyID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var models string
+		if err := rows.Scan(&models); err != nil {
+			return false, err
+		}
+		for _, m := range strings.Split(models, ",") {
+			if m == "*" || m == model {
+				return true, nil
+			}
+			if ok, _ := path.Match(m, model); ok {
+				return true, nil
+			}
+		}
+	}
+	return false, rows.Err()
+}
+
+// SharesFor and MayEarn answer for many devices at once what sharedWith, SharesDeviceWith and CanEarn answer for one:
 // random groups, accounts, freezes and earnings. 40 rounds are 46,080 questions; 8 keep the race tests short.
 func TestViewsAnswerAsTheSingleQueries(t *testing.T) {
 	s := open(t)
@@ -93,7 +126,7 @@ func TestViewsAnswerAsTheSingleQueries(t *testing.T) {
 				}
 				same("device", fmt.Sprintf("%d of %d for %d", n.NodeKey, n.Seller, buyer), one, shares.Device(n.NodeKey))
 				for _, model := range []string{"llm", "clip-b", "x", "a", "zz", ""} {
-					one, err := s.SharedWith(buyer, n.NodeKey, model)
+					one, err := sharedWith(s, buyer, n.NodeKey, model)
 					if err != nil {
 						t.Fatal(err)
 					}

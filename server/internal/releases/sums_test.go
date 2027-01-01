@@ -254,7 +254,7 @@ func TestStoredFilesReverified(t *testing.T) {
 	if _, _, err := s.ReadVerified("node-v0.2.0", "nope.sh", 1<<20); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unlisted file: %v", err)
 	}
-	p := filepath.Join(s.Dir(), "node-v0.2.0", "install.sh")
+	p := filepath.Join(s.dir, "node-v0.2.0", "install.sh")
 	evil := []byte(strings.Repeat("#", len(files["install.sh"])-1) + "\n")
 	if err := os.WriteFile(p, evil, 0o644); err != nil {
 		t.Fatal(err)
@@ -276,7 +276,7 @@ func TestStoredFilesReverified(t *testing.T) {
 	}
 	_, other, _ := signing.GenerateKey()
 	_, bad := SignedFixture(t, other, []ed25519.PrivateKey{other}, "node-v0.2.0", "0.2.0")
-	mp := filepath.Join(s.Dir(), "node-v0.2.0", ManifestName)
+	mp := filepath.Join(s.dir, "node-v0.2.0", ManifestName)
 	if err := os.WriteFile(mp, bad[ManifestName], 0o644); err != nil {
 		t.Fatal(err)
 	}

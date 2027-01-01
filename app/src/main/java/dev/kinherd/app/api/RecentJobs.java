@@ -7,8 +7,8 @@ import java.util.List;
 
 /**
  * The last few model runs this gateway served, newest first, with how each reached it (docs/SERVER.md, "Local only
- * and the path indicator"), for the dashboard's "Local ✓ / Via cloud" list. In memory only; never holds tokens,
- * images or client addresses.
+ * and the path indicator"), for the dashboard's "Local ✓ / Not on your network" list. In memory only; never holds
+ * tokens, images or client addresses.
  */
 public final class RecentJobs {
     /** Path details (the hub's names): local ones never left the owner's LAN. */

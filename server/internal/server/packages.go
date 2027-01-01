@@ -53,6 +53,22 @@ func (s *Server) pkgStore(w http.ResponseWriter) *packages.Store {
 	return s.pkgs
 }
 
+func (s *Server) listPackages(w http.ResponseWriter, st *packages.Store, kind string) {
+	list, err := st.List()
+	if err != nil {
+		apierr.Write(w, apierr.Internal, "listing packages failed")
+		return
+	}
+	out := make([]packageJSON, 0, len(list))
+	for _, p := range list {
+		if kind == "node" && s.packageRevoked(p) { // revocations.go: not listed to nodes
+			continue
+		}
+		out = append(out, s.pkgJSON(p))
+	}
+	writeJSON(w, 200, map[string]any{"packages": out})
+}
+
 // packagesAPI serves GET /v1/packages, GET /v1/packages/{id}/{version} and GET|HEAD /v1/packages/{id}/{version}/{file}.
 // Listing is for node and admin keys; files are for node keys only (checked by the dispatcher and here).
 func (s *Server) packagesAPI(w http.ResponseWriter, r *http.Request, kind string) {
@@ -66,19 +82,7 @@ func (s *Server) packagesAPI(w http.ResponseWriter, r *http.Request, kind string
 	}
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/packages"), "/")
 	if rest == "" {
-		list, err := st.List()
-		if err != nil {
-			apierr.Write(w, apierr.Internal, "listing packages failed")
-			return
-		}
-		out := make([]packageJSON, 0, len(list))
-		for _, p := range list {
-			if kind == "node" && s.packageRevoked(p) { // revocations.go: not listed to nodes
-				continue
-			}
-			out = append(out, s.pkgJSON(p))
-		}
-		writeJSON(w, 200, map[string]any{"packages": out})
+		s.listPackages(w, st, kind)
 		return
 	}
 	parts := strings.Split(rest, "/")
@@ -237,7 +241,7 @@ func (s *Server) adminPackages(w http.ResponseWriter, r *http.Request, rest stri
 	}
 	switch {
 	case rest == "" && r.Method == http.MethodGet:
-		s.packagesAPI(w, r, "admin")
+		s.listPackages(w, st, "admin")
 	case rest == "" && r.Method == http.MethodPost:
 		longTransfer(w, 2*time.Hour)
 		p, err := s.ingestPackage(r, nil, r.URL.Query().Get("replace") == "1")

@@ -41,6 +41,13 @@ type marketLedger struct {
 	sameNet func(clientIP, node string) bool
 }
 
+// setLedger replaces the credits ledger; safe while background loops run.
+func (s *Server) setLedger(l creditLedger) {
+	s.ledgerMu.Lock()
+	s.ledger = l
+	s.ledgerMu.Unlock()
+}
+
 func newMarketLedger(st *store.Store) *marketLedger {
 	return &marketLedger{Store: st, frozen: map[[2]int64]bool{}, capped: map[int64]bool{}}
 }

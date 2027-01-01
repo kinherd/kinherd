@@ -23,7 +23,7 @@ import (
 func TestDashboardUnreadableDataIsAnError(t *testing.T) {
 	e := newMarketEnv(t, nil)
 	b := login(t, e)
-	for _, c := range []struct{ table, page string }{
+	for i, c := range []struct{ table, page string }{
 		{"keys", "/admin/keys"}, {"keys", "/admin/nodes"}, {"node_approvals", "/admin/nodes"}, {"recipe_status", "/admin/nodes"},
 		{"results", "/admin/models"}, {"results", "/admin/registry"}, {"registry_moderation", "/admin/registry"}, {"audit", "/admin/audit"},
 		{"waitlist", "/admin/waitlist"}, {"pairings", "/admin/devices/add"}, {"users", "/admin/accounts"}, {"invites", "/admin/accounts"},
@@ -33,13 +33,14 @@ func TestDashboardUnreadableDataIsAnError(t *testing.T) {
 		if st, body, _ := b.get(c.page); st != http.StatusOK {
 			t.Fatalf("%s before: %d %s", c.page, st, body)
 		}
-		if _, err := e.st.DB().Exec("ALTER TABLE " + c.table + " RENAME TO gone"); err != nil {
+		gone := "gone" + strconv.Itoa(i) // a new name each time: a pooled connection may still know the last one
+		if _, err := e.st.DB().Exec("ALTER TABLE " + c.table + " RENAME TO " + gone); err != nil {
 			t.Fatal(err)
 		}
 		if st, _, _ := b.get(c.page); st != http.StatusServiceUnavailable {
 			t.Errorf("%s without %s: %d", c.page, c.table, st)
 		}
-		if _, err := e.st.DB().Exec("ALTER TABLE gone RENAME TO " + c.table); err != nil {
+		if _, err := e.st.DB().Exec("ALTER TABLE " + gone + " RENAME TO " + c.table); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -256,7 +257,7 @@ func TestDashboardPathLabels(t *testing.T) {
 	}
 	e.st.Flush()
 	_, p, _ := login(t, e).get("/admin/audit?key=app")
-	for _, want := range []string{"Local ✓", "Via cloud</span><br><span class=\"muted small\">hub-public", "Cloud provider</span><br><span class=\"muted small\">cloud-provider"} {
+	for _, want := range []string{"Local ✓", "Not on your network</span><br><span class=\"muted small\">hub-public", "Cloud provider</span><br><span class=\"muted small\">cloud-provider"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("audit log lacks %q", want)
 		}

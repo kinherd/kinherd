@@ -156,7 +156,7 @@
       }
     }},
     "/v1/admin/owners": {"post": {
-      "summary": "An owner without a sign-in, for a service of your own. Fields it does not know are ignored here",
+      "summary": "An owner without a sign-in, for a service of your own",
       "security": [{"adminKey": []}],
       "requestBody": {
         "required": true,

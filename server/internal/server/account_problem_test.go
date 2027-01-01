@@ -122,21 +122,22 @@ func TestAccountUnreadableDataIsAnError(t *testing.T) {
 	e, _ := creditsUIEnv(t, nil)
 	e.srv.setLedger(e.st)
 	b, _ := creditsUser(e, "alice")
-	for _, c := range []struct{ table, page string }{
+	for i, c := range []struct{ table, page string }{
 		{"keys", "/account"}, {"account_limits", "/account"}, {"usage_daily", "/account"}, {"keys", "/account/devices"}, {"pairings", "/account/devices"},
 		{"account_events", "/account/security"}, {"group_members", "/account/groups"}, {"keys", "/account/credits"}, {"listings", "/account/credits"},
 	} {
 		if res, body := b.get(c.page); res.StatusCode != http.StatusOK {
 			t.Fatalf("%s before: %d %s", c.page, res.StatusCode, body)
 		}
-		if _, err := e.st.DB().Exec("ALTER TABLE " + c.table + " RENAME TO gone"); err != nil {
+		gone := "gone" + strconv.Itoa(i) // a new name each time: a pooled connection may still know the last one
+		if _, err := e.st.DB().Exec("ALTER TABLE " + c.table + " RENAME TO " + gone); err != nil {
 			t.Fatal(err)
 		}
 		res, body := b.get(c.page)
 		if res.StatusCode != http.StatusServiceUnavailable || strings.Contains(body, "No keys yet") || strings.Contains(body, "No devices yet") {
 			t.Errorf("%s without %s: %d", c.page, c.table, res.StatusCode)
 		}
-		if _, err := e.st.DB().Exec("ALTER TABLE gone RENAME TO " + c.table); err != nil {
+		if _, err := e.st.DB().Exec("ALTER TABLE " + gone + " RENAME TO " + c.table); err != nil {
 			t.Fatal(err)
 		}
 	}

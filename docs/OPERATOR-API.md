@@ -35,8 +35,8 @@ Within v1:
   owner ids and the ids of ledger entries. (A hub restored from a backup counts on from the backup.)
 - Texts for people (`message`, `note`, `notes`, the pages) may change at any time. Programs look at `code` and the status.
 
-Send only what the file names. An unknown field in a body is refused with 400; only `POST /v1/admin/owners` ignores it. An
-unknown query parameter is ignored everywhere, so check its spelling.
+Send only what the file names. An unknown field in a body is refused with 400. An unknown query parameter is ignored
+everywhere, so check its spelling.
 
 ## A hub for other people's accounts
 

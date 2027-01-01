@@ -69,7 +69,7 @@ func (d *dashboard) addDevice(w http.ResponseWriter, r *http.Request, data map[s
 		data["OnlyHere"] = loopbackURL(base)
 	}
 	if d.s.cfg.LAN.CertSha256 != "" {
-		data["LANFingerprint"], data["LANCertSHA256"] = lan.Fingerprint(d.s.cfg.LAN.CertSha256), d.s.cfg.LAN.CertSha256
+		data["LANFingerprint"] = lan.Fingerprint(d.s.cfg.LAN.CertSha256)
 	}
 	var lanURLs []string
 	for _, e := range d.s.nodes.LAN() {

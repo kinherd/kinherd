@@ -3,8 +3,6 @@
 package server
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -13,6 +11,7 @@ import (
 	"time"
 
 	"kinherd.dev/hub/server/internal/apierr"
+	"kinherd.dev/hub/server/internal/jsonobj"
 	"kinherd.dev/hub/server/internal/store"
 )
 
@@ -226,14 +225,8 @@ func readStrict(w http.ResponseWriter, r *http.Request, v any) bool {
 	if !ok {
 		return false
 	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
+	if err := jsonobj.DecodeStrict(body, v); err != nil {
 		apierr.Write(w, apierr.BadRequest, "body: "+err.Error())
-		return false
-	}
-	if dec.More() {
-		apierr.Write(w, apierr.BadRequest, "body: one JSON object only")
 		return false
 	}
 	return true

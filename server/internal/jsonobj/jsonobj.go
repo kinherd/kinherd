@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 )
 
 // Object is an ordered JSON object of raw values.
@@ -52,14 +53,25 @@ func Parse(b []byte) (*Object, error) {
 	return o, nil
 }
 
+// DecodeStrict reads a request body into v: one JSON value, no field that v does not have, and nothing but space after
+// it. (Decoder.More does not see a closing bracket too many.)
+func DecodeStrict(b []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("one JSON object only")
+	}
+	return nil
+}
+
 // Has reports whether key k is present.
 func (o *Object) Has(k string) bool { _, ok := o.vals[k]; return ok }
 
 // Raw returns the raw value of k (nil when absent).
 func (o *Object) Raw(k string) json.RawMessage { return o.vals[k] }
-
-// Keys returns the keys in order.
-func (o *Object) Keys() []string { return append([]string(nil), o.keys...) }
 
 // SetRaw sets k to an already-encoded value, keeping k's position if it exists.
 func (o *Object) SetRaw(k string, v json.RawMessage) {

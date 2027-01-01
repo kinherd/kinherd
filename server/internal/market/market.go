@@ -14,28 +14,6 @@ import (
 	"kinherd.dev/hub/server/internal/estimate"
 )
 
-// The names market.go and access.go of the server still use; they live in devclass.
-const (
-	ClassNPU         = devclass.ClassNPU
-	ClassGPU         = devclass.ClassGPU
-	ClassCPU         = devclass.ClassCPU
-	DefaultLatencyMS = devclass.DefaultLatencyMS
-)
-
-// Option is devclass.Option.
-type Option = devclass.Option
-
-// ClassOf is devclass.ClassOf.
-func ClassOf(liveBackend, registryBackend string, accelerators []string) string {
-	return devclass.ClassOf(liveBackend, registryBackend, accelerators)
-}
-
-// BackendClass is devclass.BackendClass.
-func BackendClass(s string) string { return devclass.BackendClass(s) }
-
-// Order is devclass.Order.
-func Order(pref string, opts []Option) []Option { return devclass.Order(pref, opts) }
-
 // Input is what the hub knows about one (node, model).
 type Input struct {
 	Model         string
@@ -83,10 +61,10 @@ func clamp(v, lo, hi credits.Micro) credits.Micro { return min(max(v, lo), hi) }
 // listings (widened to include the suggestion) with two or more of them, else half to twice the suggestion.
 func Suggest(cfg config.Market, in Input) Suggestion {
 	if in.Class == "" {
-		in.Class = ClassCPU
+		in.Class = devclass.ClassCPU
 	}
 	if in.LatencyMS <= 0 {
-		in.LatencyMS, in.LatencySource = DefaultLatencyMS, "default"
+		in.LatencyMS, in.LatencySource = devclass.DefaultLatencyMS, "default"
 	}
 	lo, hi := cfg.Limits(in.Model)
 	min, max := credits.FromFloat(lo), credits.FromFloat(hi)

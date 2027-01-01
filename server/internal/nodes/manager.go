@@ -246,9 +246,6 @@ func (m *Manager) LAN() []protocol.LANEndpoint {
 // SetClock replaces the time source (tests).
 func (m *Manager) SetClock(f func() time.Time) { m.mu.Lock(); m.now = f; m.mu.Unlock() }
 
-// HubName is the hub's own name ("via" on routed answers).
-func (m *Manager) HubName() string { return m.cfg.HubName }
-
 func (m *Manager) signal() {
 	close(m.changed)
 	m.changed = make(chan struct{})

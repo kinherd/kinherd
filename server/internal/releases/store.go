@@ -84,8 +84,6 @@ func New(dir string, keys *signing.Keyring, maxFile, maxTotal int64) (*Store, er
 	return &Store{dir: dir, keys: keys, maxFile: maxFile, maxTotal: maxTotal, cache: map[string]*Release{}}, nil
 }
 
-func (s *Store) Dir() string { return s.dir }
-
 // Upload is a release being received into a staging directory.
 type Upload struct {
 	s     *Store

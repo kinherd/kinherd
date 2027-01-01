@@ -52,18 +52,11 @@ func (s *Server) welcomeGrant(owner int64) {
 // creditsSweepEvery is how often creditsLoop makes due pending earnings available.
 const creditsSweepEvery = time.Minute
 
-// led is the credits ledger (the store, or a fake a test installed with setLedger).
+// led is the credits ledger (the store, or a fake a test installed).
 func (s *Server) led() creditLedger {
 	s.ledgerMu.RLock()
 	defer s.ledgerMu.RUnlock()
 	return s.ledger
-}
-
-// setLedger replaces the credits ledger (tests only; safe while background loops run).
-func (s *Server) setLedger(l creditLedger) {
-	s.ledgerMu.Lock()
-	s.ledger = l
-	s.ledgerMu.Unlock()
 }
 
 // creditsLoop makes due pending earnings available, at start and then every minute, while credits mode is on.

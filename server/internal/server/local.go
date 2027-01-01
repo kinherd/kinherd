@@ -4,6 +4,7 @@ package server
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 
 	"kinherd.dev/hub/server/internal/apierr"
@@ -55,7 +56,7 @@ func writePathHeaders(w http.ResponseWriter, ri *reqInfo) {
 // notLocal records what was missing and returns the not_local error for a local-only key.
 func notLocal(ri *reqInfo, msg string, missing ...string) *apierr.Failure {
 	for _, m := range missing {
-		if !containsStr(ri.missing, m) {
+		if !slices.Contains(ri.missing, m) {
 			ri.missing = append(ri.missing, m)
 		}
 	}
@@ -63,15 +64,6 @@ func notLocal(ri *reqInfo, msg string, missing ...string) *apierr.Failure {
 }
 
 const clientNotLANMsg = "the request reached the hub over the public URL (Cloudflare or a public address), not the LAN; call the hub's LAN address from the owner's network"
-
-func containsStr(xs []string, x string) bool {
-	for _, y := range xs {
-		if y == x {
-			return true
-		}
-	}
-	return false
-}
 
 // worsePath combines the paths of several runs of one request (an embeddings batch): any cloud part makes the
 // whole request cloud.

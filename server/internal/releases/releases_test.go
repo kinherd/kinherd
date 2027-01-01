@@ -112,7 +112,7 @@ func TestUploadAndServe(t *testing.T) {
 		}
 	}
 	// a symlink planted in the store is never followed
-	p := filepath.Join(s.Dir(), "node-v0.1.0", "SHA256SUMS")
+	p := filepath.Join(s.dir, "node-v0.1.0", "SHA256SUMS")
 	os.Remove(p)
 	if err := os.Symlink("/etc/passwd", p); err != nil {
 		t.Fatal(err)
@@ -182,7 +182,7 @@ func TestUploadRefusals(t *testing.T) {
 	if l, _ := s.List(); len(l) != 0 {
 		t.Fatalf("refused uploads left releases: %d", len(l))
 	}
-	if ents, _ := os.ReadDir(filepath.Join(s.Dir(), ".tmp")); len(ents) != 0 {
+	if ents, _ := os.ReadDir(filepath.Join(s.dir, ".tmp")); len(ents) != 0 {
 		t.Fatalf("staging not cleaned: %d", len(ents))
 	}
 }

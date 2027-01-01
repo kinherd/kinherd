@@ -176,7 +176,7 @@ func TestRevocationListUploadAndServing(t *testing.T) {
 	// a list signed by a key the hub does not trust (stored before a key removal) is skipped: the next lower counts
 	bad := revDoc(t, other, 3, now, now.Add(time.Hour), nil, nil)
 	l, _ := revocation.Parse(bad)
-	if err := e.st.AddRevocationList(store.RevocationList{Serial: 3, Doc: string(l.Canonical()), Signer: "x", NotAfter: l.NotAfter}); err != nil {
+	if err := e.st.AddRevocationListStep(store.RevocationList{Serial: 3, Doc: string(l.Canonical()), Signer: "x", NotAfter: l.NotAfter}, 0); err != nil {
 		t.Fatal(err)
 	}
 	e.srv.refreshRevocations()
@@ -246,7 +246,7 @@ func TestRevocationListExpiryFailsClosedForOtherOwners(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Second)
 			old := revDoc(t, priv, 1, now.Add(-48*time.Hour), now.Add(-time.Hour), nil, nil)
 			l, _ := revocation.Parse(old)
-			if err := e.st.AddRevocationList(store.RevocationList{Serial: 1, Doc: string(l.Canonical()), Signer: signing.KeyID(priv.Public().(ed25519.PublicKey)), NotAfter: l.NotAfter}); err != nil {
+			if err := e.st.AddRevocationListStep(store.RevocationList{Serial: 1, Doc: string(l.Canonical()), Signer: signing.KeyID(priv.Public().(ed25519.PublicKey)), NotAfter: l.NotAfter}, 0); err != nil {
 				t.Fatal(err)
 			}
 			e.srv.refreshRevocations()

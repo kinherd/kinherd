@@ -25,7 +25,8 @@ Authorization: Bearer <node token>
   self-hosted hub with a self-signed certificate the node may pin the leaf instead (`"certSha256"`, SHA-256 of the
   DER); then only that certificate is accepted and the host name is not checked.
 - **Auth:** the node token identifies the node; the hub names the node after it (the `name` in `hello` is a label).
-  A refused upgrade (HTTP 401/403) makes the node retry at the slowest backoff.
+  When the public URL refuses the upgrade with HTTP 401/403, the node retries at the slowest backoff; a refusal by a LAN
+  address says nothing about the token ([LAN-first](#lan-first)).
 - **Keep-alive:** both sides send WebSocket pings (the node every 20 s), so dead connections (NAT timeouts, a lost
   Wi-Fi) are noticed within about 20–40 s.
 - **Frames:** JSON text frames, each an object with a `"type"`. Binary frames are not used. Unknown types and unknown
@@ -152,7 +153,7 @@ Optional `jobKey` as in `hello`: missing = unchanged; a node sends it when it ro
 `id`: 1–128 characters (a number is accepted too). `bodyB64`: standard base64 (line breaks tolerated).
 Optional `path` (hubs with the path indicator): how the request reached this node, `"hub-lan"` (the client reached
 the hub over the LAN and this node's link is on the LAN, e.g. through the LAN listener) or `"hub-public"` (either
-half used the public URL / Cloudflare). Purely informational, for a "Local ✓ / Via cloud" display; nodes ignore
+half used the public URL / Cloudflare). Purely informational, for a "Local ✓ / Not on your network" display; nodes ignore
 unknown values ([SERVER.md](https://github.com/kinherd/kinherd/blob/main/docs/SERVER.md#local-only-and-the-path-indicator)). A link through the LAN listener is what
 makes relayed jobs eligible for *local only* keys.
 Optional `stream: true`: only to nodes whose hello listed `chat-stream`, for a chat model; the node answers with
@@ -471,14 +472,16 @@ Swarm stack, or the binary on a host) needs no address, port or firewall setting
 - **Order and fallback.** Each round tries every LAN endpoint in order, then the public URL. A dial that fails before
   the welcome (refused, unreachable, TLS pin mismatch, no welcome within **5 s**) moves to the next candidate at
   once; only when every candidate failed does the normal backoff apply, and the next round starts again with the
-  LAN. A 401/403 or a slow close code (4400/4401/4409/4429) ends the round at once (the public URL would answer the
-  same).
+  LAN. From version 0.3.8 a LAN address that refuses with an HTTP status, 401 and 403 included, moves to the next
+  candidate like any other failure: only the public URL decides whether a token is rejected. Before, a 401/403 ended the
+  round. A slow close code (4400/4409/4429, on the Linux and Mac node also 4401) still ends it.
 - **Stale list.** When every remembered LAN endpoint failed, the node asks mDNS (2–3 s, at most once a minute;
   `AIGW_MDNS=off` on the Linux node disables it) before the public URL, and dials only answers **pinned to a
   certificate the hub already advertised** over the authenticated link (a hub that moved to another address or
   port). With no known pin nothing found is dialled.
 - **Failback.** While connected over the public URL, every 2 min (doubling after each round in which no LAN
-  endpoint answered, up to 30 min; a new LAN list or a switch starts at 2 min again) the node checks `GET https://<lan>/healthz` (TLS
+  endpoint answered and after each switch that did not end in a welcome on the LAN, up to 30 min; a new LAN list or a
+  welcome on the LAN starts at 2 min again) the node checks `GET https://<lan>/healthz` (TLS
   against the pin, **no token**). When a LAN endpoint answers 200 and no job is running, the node closes the public
   connection (1000) and reconnects, LAN first. A job in flight postpones the switch to the next check.
 - **Security.** LAN endpoints must be `wss://`; `ws://` entries are ignored by nodes and refused by the hub's
@@ -506,8 +509,9 @@ When nodes live on another VLAN or subnet than the hub (an IoT VLAN, a guest net
 
 What `server/` does with this protocol (deployment: [SERVER.md](/docs/getting-started/hub/)):
 
-- **URLs:** `wss://<hub-host>/v1/nodes/connect` from anywhere, or `ws://<hub LAN address>:8080/v1/nodes/connect`
-  on the LAN. Node tokens are virtual keys with `"kind": "node"` (dashboard *Keys*, or
+- **URLs:** `wss://<hub-host>/v1/nodes/connect` from anywhere, or on the LAN
+  `wss://<hub LAN address>:8443/v1/nodes/connect` with the hub's certificate pinned. (`ws://` on port 8080 works from
+  another computer only with `AIGW_LISTEN=:8080`; the Compose files listen on `127.0.0.1`.) Node tokens are virtual keys with `"kind": "node"` (dashboard *Keys*, or
   `POST /v1/admin/keys {"name":"tv","kind":"node"}`); the key's name becomes the node's name. Before the upgrade
   the hub answers 401 (bad key), 403 (not a node key) or 429 in the usual error schema.
 - **Limits:** the hello must arrive within 15 s; frames from a node up to 16 MiB (`run` frames the hub sends are at most
@@ -519,9 +523,12 @@ What `server/` does with this protocol (deployment: [SERVER.md](/docs/getting-st
   after the message in progress; when the connection ends first, the next one brings the current state.
 - **Liveness:** the hub pings every 20 s and closes with 4408 after 90 s without frames or pongs.
 - **Routing:** among online nodes with the model: `state` `loaded` first, then the lowest EWMA round-trip latency for
-  that model, then the fewest jobs in flight; at most `maxInFlight` (default 2) jobs per node, further requests wait
-  up to 10 s for a slot, then get 429 `busy`. If the connection drops with jobs in flight they are retried on another
-  node with the model, else the client gets 503. Only transport failures are retried; a node's error answer or a
+  that model, then the fewest jobs in flight; nodes that failed on the model (an `error` state, or a 500 or 502 in the
+  last 30 s) come last. When the best node is busy, a free one with the same load state goes first, unless it is more than
+  twice as slow. At most `maxInFlight` (default 2) jobs per node, further requests wait
+  up to 10 s for a slot, then get 429 `busy`. A node that answers 429 or 503 itself is skipped for a free one, except for
+  sealed requests. If the connection drops with jobs in flight they are retried on another
+  node with the model, else the client gets 503. Otherwise a node's error answer or a
   hub timeout (`requestSec`, 504) is final.
 - **Answers:** a 200 `body` is passed to the client with `servedBy` = the node's name and `via` = the hub's name.
   Errors pass through unchanged except 401/403 and non-object bodies (502 `peer_unavailable`); `model_not_found`

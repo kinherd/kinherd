@@ -86,6 +86,17 @@ public final class RecipeStore {
 
     public synchronized Outcome outcome(String recipeId) { return outcomes.get(recipeId); }
 
+    /** The newest outcome of this recipe version, its own or that of an add-on, with its key; null without one. */
+    synchronized Map.Entry<String, Outcome> newest(String recipeId, int version) {
+        Map.Entry<String, Outcome> last = null;
+        for (Map.Entry<String, Outcome> e : outcomes.entrySet()) {
+            Outcome o = e.getValue();
+            if (o.version != version || !recipeOf(e.getKey()).equals(recipeId)) continue;
+            if (last == null || o.atMs >= last.getValue().atMs) last = Map.entry(e.getKey(), o);
+        }
+        return last;
+    }
+
     public synchronized void record(String recipeId, int version, String status, String notes, long atMs) {
         record(recipeId, version, status, notes, atMs, "");
     }

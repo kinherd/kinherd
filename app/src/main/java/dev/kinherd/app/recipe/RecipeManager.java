@@ -260,14 +260,32 @@ public final class RecipeManager implements HubLink.Extension {
             lastError = null;
             try {
                 lists.execute(() -> { // what still runs there before a trust frame must not see the recipes after it
+                    boolean first;
                     synchronized (this) {
                         arrived = fresh;
                         this.provision = provision;
+                        first = listed != welcome && welcome == welcomes;
                         listed = welcome;
                     }
+                    if (first) tellAgain(fresh);
                     applyDue();
                 });
             } catch (RejectedExecutionException ignored) {}
+        }
+    }
+
+    /**
+     * Tells the hub again how the listed recipes ended, with the first list of each connection: a link can be dead for a
+     * while before anybody notices, so a status that was sent may not have arrived. The hub keeps one status per recipe
+     * version, so only the newest goes out.
+     */
+    private void tellAgain(List<Entry> listed) {
+        for (Entry x : listed) synchronized (this) { // a status sent from now on waits for the lock, so it comes after this one
+            Map.Entry<String, RecipeStore.Outcome> last = store.newest(x.recipe.id, x.recipe.version);
+            if (link == null || last == null || "applying".equals(last.getValue().status)) continue;
+            String key = last.getKey(), request = key.startsWith(PROVISION_PREFIX) ? key.substring(PROVISION_PREFIX.length(), key.lastIndexOf(':')) : null;
+            String notes = last.getValue().notes.replaceFirst(" \\(trying again in \\d+ min\\)$", ""); // counted from then, not from now
+            link.send(NodeProtocol.recipeStatus(x.recipe.id, x.recipe.version, last.getValue().status, notes, request));
         }
     }
 

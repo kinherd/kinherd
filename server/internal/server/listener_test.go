@@ -169,6 +169,36 @@ func TestClientThatStopsReading(t *testing.T) {
 	}
 }
 
+// lostAt is a client that is gone when the event with last comes.
+type lostAt struct {
+	*httptest.ResponseRecorder
+	last string
+}
+
+func (w lostAt) Write(b []byte) (int, error) {
+	if strings.Contains(string(b), w.last) {
+		return 0, net.ErrClosed
+	}
+	return w.ResponseRecorder.Write(b)
+}
+
+// The same holds for the events after the last token.
+func TestClientGoneAtTheLastEvent(t *testing.T) {
+	e := newEnv(t, nil)
+	key := e.key("app", "client", nil, 0)
+	for i, api := range streamAPIs {
+		model := fmt.Sprintf("llm-%d", i)
+		e.node(model, fakenode.Options{Models: []protocol.Model{fakenode.ChatModel(model)}, Features: streaming})
+		r := httptest.NewRequest("POST", api[0], strings.NewReader(fmt.Sprintf(api[1], model)))
+		r.Header.Set("Authorization", "Bearer "+key)
+		w := lostAt{httptest.NewRecorder(), api[2]}
+		e.srv.Handler().ServeHTTP(w, r)
+		if st := e.auditStatus(model); st != 499 || !strings.Contains(w.Body.String(), "echo:") {
+			t.Errorf("%s: audit status %d, want 499: %s", api[0], st, w.Body)
+		}
+	}
+}
+
 // An embeddings batch may run longer than the listener's write limit while each of its runs is in time.
 func TestListenerLongEmbeddingsBatch(t *testing.T) {
 	e := newEnv(t, func(c *config.Config) { c.Timeouts.WriteSec, c.Nodes.MaxInFlight = 1, 10 })

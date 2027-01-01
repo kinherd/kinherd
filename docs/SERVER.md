@@ -1,7 +1,8 @@
 # Server hub (Go): deployment and reference
 
 `server/` is the **server edition of the hub**: one static Go binary (pure-Go SQLite, no CGO) that runs on a server
-in Docker. It serves the same native API as the phone hub, an OpenAI-compatible API, and an admin dashboard.
+in Docker. It serves the same native API as a stand-alone phone
+([app/README.md](../app/README.md)), an OpenAI-compatible API, and an admin dashboard.
 It routes every inference to **model nodes** (a phone, a TV, a Pi) that connect to it outbound over WebSocket
 ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)). The hub itself runs no models.
 
@@ -343,7 +344,7 @@ All endpoints need `Authorization: Bearer <key>` (on `/anthropic/v1` also `x-api
 `/readyz`, `/healthz`, the dashboard's login page, and `/public/v1/*`. Errors on the native API always look like
 `{"error":{"code","message"}}`. New codes: `429 quota_exceeded` (daily quota), and for the credits market
 `402 insufficient_credits`, `402 max_price_exceeded`, `409 duplicate_request` and `403 market_disabled` (a
-marketplace-only endpoint while `market.enabled` is off; a policy refusal like `forbidden`, not worth retrying), and
+credits endpoint while `market.enabled` is off; a policy refusal like `forbidden`, not worth retrying), and
 `409 not_local` (a local-only key on a path that is not local; [Local only](#local-only-and-the-path-indicator)). On
 `/openai/v1` the error object also carries OpenAI's `"type"`; on `/anthropic/v1` errors use Anthropic's shape
 ([Anthropic Messages API compatibility](#anthropic-messages-api-compatibility-anthropic)).
@@ -356,7 +357,7 @@ marketplace-only endpoint while `market.enabled` is off; a policy refusal like `
 | `GET /readyz` | `{"ok":true}`, or 503 while shutting down or when the database does not answer |
 | `GET /healthz` | `{"ok","name","version","commit","uptimeSec"}`: deploys check `commit` |
 
-### Native API (phone-hub compatible)
+### Native API
 
 | Method | Path | Notes |
 |---|---|---|

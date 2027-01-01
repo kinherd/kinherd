@@ -83,7 +83,7 @@ after 5 minutes and works once.
 
 - **Overview:** its nodes (online, models, last seen, path indicator `local`/`hub-lan`/`hub-public`), client keys,
   today's usage and limits.
-- **Client keys:** create (name, model scopes, `local` flag; `reach` is fixed to `own` while the marketplace is off),
+- **Client keys:** create (name, model scopes, `local` flag; `reach` is fixed to `own` while the credits module is off),
   shown once, then only the prefix; revoke. Count capped by the account's limit.
 - **Devices:** pair a device with the device flow: the device (app or `kinherd-node`) shows a user code, the person
   enters it at `/account/devices`, compares the device fingerprint and IP, and approves. The node key is created for

@@ -8,9 +8,11 @@
 //
 // Routing: among online nodes that offer the model, prefer state "loaded", then the lowest EWMA latency for that
 // model, then the fewest requests in flight; nodes that fail on the model (state "error", or a 500 or 502 in the last
-// failedFor) come last. A node never has more than MaxInFlight requests at once (callers wait
-// up to QueueWait for a free slot, then get 429 busy). Only transport failures (connection lost, unreachable) are
-// retried, once per other node; a node's own answer, even an error, is final.
+// failedFor) come last, and an idle node may go before a busy faster one (routeOrderLocked). A node never has more than
+// MaxInFlight requests at once (callers wait up to QueueWait for a free slot, then get 429 busy). Before anything of the
+// answer was delivered, a transport failure (connection lost, unreachable) is retried on the other nodes, once each, and
+// so is a node's own 429 or 503 while another node is free; a sealed run stays with its node. Every other answer of a
+// node, even an error, and a timeout are final.
 package nodes
 
 import (

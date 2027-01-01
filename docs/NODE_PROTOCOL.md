@@ -514,10 +514,13 @@ What `server/` does with this protocol (deployment: [SERVER.md](SERVER.md)):
   after the message in progress; when the connection ends first, the next one brings the current state.
 - **Liveness:** the hub pings every 20 s and closes with 4408 after 90 s without frames or pongs.
 - **Routing:** among online nodes with the model: `state` `loaded` first, then the lowest EWMA round-trip latency for
-  that model, then the fewest jobs in flight; at most `maxInFlight` (default 2) jobs per node, further requests wait
-  up to 10 s for a slot, then get 429 `busy`. If the connection drops with jobs in flight they are retried on another
-  node with the model, else the client gets 503. Only transport failures are retried; a node's error answer or a
-  hub timeout (`requestSec`, 504) is final.
+  that model, then the fewest jobs in flight. A node that just failed on the model (`state` `error`, or a 500 or 502 in
+  the last 30 s) comes last, and an idle node goes before a busy faster one when it is at most twice as slow. At most
+  `maxInFlight` (default 2) jobs per node, further requests wait up to 10 s for a slot, then get 429 `busy`.
+- **Retries:** if the connection drops with jobs in flight they are retried on another node with the model, else the
+  client gets 503. A node's own 429 or 503 is retried too when another node with the model is free, else the client gets
+  that answer. Neither happens once a part of the answer was delivered, nor for a sealed run, which only its node can
+  open. Every other answer of a node and a hub timeout (`requestSec`, 504) are final.
 - **Answers:** a 200 `body` is passed to the client with `servedBy` = the node's name and `via` = the hub's name.
   Errors pass through unchanged except 401/403 and non-object bodies (502 `peer_unavailable`); `model_not_found`
   drops that model from the node until its next heartbeat. `retryAfter` becomes `Retry-After`.

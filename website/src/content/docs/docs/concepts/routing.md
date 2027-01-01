@@ -12,12 +12,16 @@ A client asks for a model by id (`POST /v1/models/{id}/run`, or `model` in an Op
 3. Then the **lowest latency** for that model: an exponentially weighted moving average of measured round trips.
 4. Then the **fewest jobs in flight**.
 
+Two exceptions: a node that just **failed** on the model (a 500 or 502 in the last 30 seconds, or a model in state
+`error`) comes last, and when the best node is busy, an **idle** node that is at most twice as slow goes first.
+
 A node runs at most `maxInFlight` jobs at once (default 2). Further requests wait up to 10 s for a free slot, then get
 429 `busy`.
 
-**Failover.** Only transport failures are retried: if a connection drops with jobs in flight, they are retried once on
-another node with the model, else the client gets 503. A node's own answer, even an error, is final, and so is a hub
-timeout (504).
+**Failover.** If a connection drops with jobs in flight, they are retried on another node with the model, else the client
+gets 503. A node that answers 429 or 503 is full or cannot serve now: the job goes to another node if one is free, else
+the client gets that answer. Neither happens once a part of the answer was delivered, nor for a sealed job, which only
+its node can open. Every other answer of a node, even an error, is final, and so is a hub timeout (504).
 
 People may also share devices with each other through groups: a shared device is tried only when none of the key owner's
 own devices can serve the model.

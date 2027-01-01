@@ -95,6 +95,30 @@ func TestHubRetryAfterAndQuota(t *testing.T) {
 	}
 }
 
+// Numbers that cannot work are refused at start; large ones that do work still load.
+func TestConfigNumbers(t *testing.T) {
+	kf := keyFile(t)
+	parse := func(line string) error {
+		_, err := ParseConfig([]byte("hub: {url: https://h, keyFile: " + kf + "}\nmqtt: {url: mqtt://b" + line))
+		return err
+	}
+	for key, bad := range map[string]string{
+		"topK":                   "}\ntopK: -1",
+		"limits.maxQueueWaitSec": "}\nlimits: {maxQueueWaitSec: -5}",
+		"limits.dedupeTTLMin":    "}\nlimits: {dedupeTTLMin: 999999999999}", // over the range of a time.Duration
+		"limits.dedupeMax":       "}\nlimits: {dedupeMax: -1}",
+		"mqtt.keepAliveSec":      ", keepAliveSec: 65536}", // 0 on the wire: keep-alive off
+		"frigate.timeoutSec":     "}\nfrigate: {timeoutSec: -1}",
+	} {
+		if err := parse(bad); err == nil || !strings.Contains(err.Error(), key+": ") {
+			t.Errorf("%s: err %v", key, err)
+		}
+	}
+	if err := parse(", keepAliveSec: 65535}\ntopK: 9999999\nlimits: {maxQueueWaitSec: 86400, dedupeTTLMin: 2880, dedupeMax: 99999999, ratePerMinute: 100000000}\nfrigate: {timeoutSec: 3600}"); err != nil {
+		t.Errorf("large numbers refused: %v", err)
+	}
+}
+
 func TestDedupeTTLAndBound(t *testing.T) {
 	d := newDedupe(time.Minute, 3)
 	now := time.Unix(1000, 0)

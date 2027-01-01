@@ -48,11 +48,11 @@ HEADER_LEN = 46  # magic 4, version 1, kind 1, kid 8, enc 32
 TAG_LEN = 16
 MAX_SKEW = 300  # seconds a request's iat may differ from the node's clock
 MAX_ENVELOPE = 64 << 20
-REQUEST_OVERHEAD = HEADER_LEN + 42 + TAG_LEN  # what a request envelope adds to its content type and body (docs/E2E.md §3)
 
 INFO_REQUEST = b"aigw-sealed-v1 request"
 INFO_RESPONSE = b"aigw-sealed-v1 response"
 JOBKEY_CONTEXT = "aigw-jobkey-v1"
+REQUEST_OVERHEAD = HEADER_LEN + 42 + TAG_LEN  # what a request envelope adds to its content type and body (docs/E2E.md §3)
 
 KEM_ID, KDF_ID, AEAD_ID = 0x0020, 0x0001, 0x0003
 _KEM_SUITE = b"KEM" + struct.pack(">H", KEM_ID)

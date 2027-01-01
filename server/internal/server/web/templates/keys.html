@@ -35,7 +35,7 @@
     <td class="num nowrap">{{.Spent}}{{if .Max}} / {{.Max}}{{if .Period}} {{.Period}}{{end}}{{with .Percent}} ({{.}}){{end}}{{end}}{{with .TeamBudget}}<br><span class="muted small">team {{.}}</span>{{end}}{{with .TPM}}<br><span class="muted small">{{.}} tokens/min</span>{{end}}</td>
     {{else}}<td></td><td></td>{{end}}<td class="nowrap">{{date .CreatedAt}}</td><td>{{dateptr .LastUsedAt}}</td>
     <td>{{if .RevokedAt}}<span class="badge fails">revoked</span>{{else}}
-      <form method="post" action="/admin/keys/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="danger small">Revoke</button></form>{{end}}</td></tr>
+      {{template "confirm" (dict "Label" "Revoke" "Action" (printf "/admin/keys/%d/revoke" .ID) "CSRF" $.CSRF "Ask" (printf "Revoke %s? What uses this key stops working, and it cannot be turned on again." .Name) "Yes" "Yes, revoke")}}{{end}}</td></tr>
   {{else}}<tr><td colspan="11" class="muted">{{if $.Error}}–{{else}}No keys yet.{{end}}</td></tr>{{end}}</tbody>
 </table></div>
 {{end}}

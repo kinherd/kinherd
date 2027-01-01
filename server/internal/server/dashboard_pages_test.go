@@ -3,6 +3,7 @@
 package server
 
 import (
+	"io/fs"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -95,5 +96,27 @@ func TestDashboardKeyNumbers(t *testing.T) {
 	f.Set("quota", "1000")
 	if st, _, _ := b.post("/admin/keys", f); st != http.StatusOK {
 		t.Fatalf("quota 1000: %d", st)
+	}
+}
+
+// Revoke, Remove, Reject and Delete ask once more before they act, without a script: their forms sit in a <details>.
+func TestPagesAskBeforeRemoving(t *testing.T) {
+	form := regexp.MustCompile(`<form [^>]*action="[^"]*/(?:revoke|remove|reject|delete)"`)
+	asked := 0
+	for _, glob := range []string{"web/templates/*.html", "web/account/*.html"} {
+		files, _ := fs.Glob(webFS, glob)
+		for _, f := range files {
+			b, _ := webFS.ReadFile(f)
+			page := string(b)
+			asked += strings.Count(page, `{{template "confirm"`)
+			for _, m := range form.FindAllStringIndex(page, -1) {
+				if strings.LastIndex(page[:m[0]], "<details") <= strings.LastIndex(page[:m[0]], "</details") {
+					t.Errorf("%s: acts on the first click: %s", f, page[m[0]:m[1]])
+				}
+			}
+		}
+	}
+	if asked < 10 {
+		t.Errorf("only %d confirmations", asked)
 	}
 }

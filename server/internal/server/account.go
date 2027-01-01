@@ -81,6 +81,17 @@ type accounts struct {
 	exports    map[string]exportGrant // download grant hash → account (account_export.go)
 }
 
+// tmplDict builds the named arguments of a shared template block: key, value, key, value …
+func tmplDict(kv ...any) map[string]any {
+	m := map[string]any{}
+	for i := 0; i+1 < len(kv); i += 2 {
+		if k, ok := kv[i].(string); ok {
+			m[k] = kv[i+1]
+		}
+	}
+	return m
+}
+
 func newAccounts(s *Server) *accounts {
 	a := &accounts{s: s, pages: map[string]*template.Template{}, lim: newWindowLimiter(),
 		ceremonies: map[string]*ceremony{}, flash: map[string]flashCodes{}, keyFlash: map[string]flashKey{}, exports: map[string]exportGrant{}}
@@ -90,15 +101,7 @@ func newAccounts(s *Server) *accounts {
 		"left": func(t time.Time) string {
 			return strconv.Itoa(max(1, int(time.Until(t).Round(time.Minute).Minutes()))) + " min"
 		},
-		"dict": func(kv ...any) map[string]any {
-			m := map[string]any{}
-			for i := 0; i+1 < len(kv); i += 2 {
-				if k, ok := kv[i].(string); ok {
-					m[k] = kv[i+1]
-				}
-			}
-			return m
-		},
+		"dict": tmplDict,
 		"date": func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") },
 		"dateptr": func(t *time.Time) string {
 			if t == nil {

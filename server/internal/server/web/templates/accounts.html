@@ -37,7 +37,7 @@
     <thead><tr><th>#</th><th>Note</th><th>Created</th><th>Expires</th><th>Uses left</th><th></th></tr></thead>
     <tbody>{{range .Invites}}
       <tr class="{{if .RevokedAt}}revoked{{end}}"><td>{{.ID}}</td><td>{{.Note}}</td><td>{{date .CreatedAt}}</td><td>{{date .ExpiresAt}}</td><td>{{.UsesLeft}}</td>
-      <td>{{if and (not .RevokedAt) (gt .UsesLeft 0) ($.Now.Before .ExpiresAt)}}<form method="post" action="/admin/accounts/invites/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="link">Revoke</button></form>{{else}}<span class="muted small">{{if .RevokedAt}}revoked{{else if eq .UsesLeft 0}}used{{else}}expired{{end}}</span>{{end}}</td></tr>
+      <td>{{if and (not .RevokedAt) (gt .UsesLeft 0) ($.Now.Before .ExpiresAt)}}{{template "confirm" (dict "Label" "Revoke" "Action" (printf "/admin/accounts/invites/%d/revoke" .ID) "CSRF" $.CSRF "Ask" "Revoke this invite? Its link stops working." "Yes" "Yes, revoke")}}{{else}}<span class="muted small">{{if .RevokedAt}}revoked{{else if eq .UsesLeft 0}}used{{else}}expired{{end}}</span>{{end}}</td></tr>
     {{end}}</tbody></table></div>{{end}}
 </section>
 <section class="card">

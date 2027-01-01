@@ -54,3 +54,6 @@
 <footer class="muted">{{.Brand}} core {{.Version}} · {{.Commit}}</footer>
 </body>
 </html>
+{{define "confirm"}}<details class="confirm"><summary>{{.Label}}</summary>
+  <form method="post" action="{{.Action}}"><input type="hidden" name="csrf" value="{{.CSRF}}">{{range $k, $v := .Fields}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
+    <p class="small">{{.Ask}}</p><button type="submit" class="danger small">{{.Yes}}</button></form></details>{{end}}

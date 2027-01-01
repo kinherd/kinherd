@@ -158,7 +158,7 @@ func (n *Node) revStatus(now time.Time) *RevStatus {
 	return st
 }
 
-// saveRev writes revocations.json (rev.mu held).
+// saveRevLocked writes revocations.json (rev.mu held).
 func (n *Node) saveRevLocked() {
 	if err := config.WriteJSON(n.revPath(), n.rev.file); err != nil {
 		n.Log.Warn("cannot save revocations.json", "err", err)

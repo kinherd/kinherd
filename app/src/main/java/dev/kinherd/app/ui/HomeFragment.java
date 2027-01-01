@@ -115,7 +115,8 @@ public final class HomeFragment extends BaseFragment {
         int[] c = Ui.toneColors(banner, s.tone);
         ((MaterialCardView) banner).setCardBackgroundColor(c[0]);
         TextView title = banner.findViewById(R.id.banner_title), detail = banner.findViewById(R.id.banner_detail);
-        title.setText(Texts.bannerTitle(requireContext(), s));
+        String t = Texts.bannerTitle(requireContext(), s);
+        if (!t.contentEquals(title.getText())) title.setText(t); // a live region: set again, it would be read out again
         title.setTextColor(c[1]);
         String d = Texts.bannerDetail(requireContext(), s);
         detail.setText(d);
@@ -142,7 +143,7 @@ public final class HomeFragment extends BaseFragment {
         } else {
             action.setVisibility(View.GONE);
         }
-        banner.setContentDescription(title.getText() + ". " + (d == null ? "" : d));
+        banner.setContentDescription(Texts.bannerDescription(requireContext(), s));
     }
 
     private void bindConnection(UiState.Connection k) {

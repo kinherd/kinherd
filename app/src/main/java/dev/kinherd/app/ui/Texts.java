@@ -94,8 +94,8 @@ public final class Texts {
             case PENDING: return c.getString(R.string.home_banner_pending_detail, hub);
             case CONNECTING: return c.getString(R.string.home_banner_connecting_detail, hub);
             case RECONNECTING: {
-                String why = s.connection == null || s.connection.problem == Problems.Link.NONE ? "" : linkProblem(c, s.connection.problem) + " ";
-                return why + c.getString(R.string.home_banner_reconnecting_detail, Formatters.duration(s.bannerSeconds));
+                String why = reconnectReason(c, s);
+                return (why.isEmpty() ? "" : why + " ") + c.getString(R.string.home_banner_reconnecting_detail, Formatters.duration(s.bannerSeconds));
             }
             case NO_NETWORK: return c.getString(R.string.home_banner_no_network_detail);
             case TOKEN_REJECTED: return c.getString(R.string.home_banner_token_rejected_detail);
@@ -105,6 +105,16 @@ public final class Texts {
             case HUB_MODE: return s.bannerDetail;
             default: return s.bannerDetail != null ? s.bannerDetail : c.getString(R.string.home_banner_local_detail);
         }
+    }
+
+    private static String reconnectReason(Context c, UiState s) {
+        return s.connection == null || s.connection.problem == Problems.Link.NONE ? "" : linkProblem(c, s.connection.problem);
+    }
+
+    /** The banner for a screen reader: as shown, but without the seconds to the next attempt. */
+    public static String bannerDescription(Context c, UiState s) {
+        String detail = s.banner == UiState.Banner.RECONNECTING ? reconnectReason(c, s) : bannerDetail(c, s);
+        return bannerTitle(c, s) + ". " + (detail == null ? "" : detail);
     }
 
     public static int bannerIcon(UiState.Banner b) {

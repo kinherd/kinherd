@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-<!-- Status banner at the top of the dashboard; container color follows the tone (good / busy / warn / error). -->
+<!-- Status banner at the top of the dashboard; container color follows the tone (good / busy / warn / error).
+     Only the title is a live region: the detail counts down the seconds to the next attempt. -->
 <com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/banner"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_marginTop="@dimen/space_1"
-    android:accessibilityLiveRegion="polite"
     app:strokeWidth="0dp">
 
     <LinearLayout
@@ -54,6 +54,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:accessibilityHeading="true"
+                    android:accessibilityLiveRegion="polite"
                     android:textAppearance="?attr/textAppearanceTitleLarge" />
 
                 <TextView

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -216,5 +217,246 @@ func TestClientRefusesRedirects(t *testing.T) {
 	}
 	if n := got.Load(); n != 0 {
 		t.Errorf("the second address got %d requests", n)
+	}
+}
+
+// device is one node of a deviceHub: it opens what is sealed to its job key and answers "ran on <name>", unless
+// answer writes something else.
+type device struct {
+	name   string
+	job    *ecdh.PrivateKey
+	key    ed25519.PrivateKey
+	bundle *JobKey
+	answer func(w http.ResponseWriter, r *Request)
+}
+
+func newDevice(name string, now time.Time) *device {
+	d := &device{name: name}
+	_, d.key, _ = ed25519.GenerateKey(rand.Reader)
+	d.rotate(now)
+	return d
+}
+
+// rotate gives the device a new job key under the same device key, as a restart does.
+func (d *device) rotate(now time.Time) {
+	d.job, _ = ecdh.X25519().GenerateKey(rand.Reader)
+	d.bundle = SignEd25519(d.job.PublicKey(), d.key, now.Add(-time.Hour), now.Add(24*time.Hour))
+}
+
+// deviceHub routes a sealed run to the device that holds its job key, like a hub with several nodes.
+type deviceHub struct {
+	t       *testing.T
+	mu      sync.Mutex // one request at a time
+	devices []*device
+	keys    int                // GETs of the key list
+	runs    []string           // the device of each run, "?" for an unknown key
+	onKeys  func(keyCalls int) // after the list was made
+	list    func() []*device   // instead of devices
+}
+
+func (h *deviceHub) ran() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return strings.Join(h.runs, " ")
+}
+
+func (h *deviceHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if req.Method == "GET" {
+		h.keys++
+		ds := h.devices
+		if h.list != nil {
+			ds = h.list()
+		}
+		out := []KeyEntry{}
+		for _, d := range ds {
+			out = append(out, KeyEntry{Node: d.name, JobKey: *d.bundle})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"keys": out})
+		if h.onKeys != nil {
+			h.onKeys(h.keys)
+		}
+		return
+	}
+	env, _ := io.ReadAll(req.Body)
+	hd, err := ParseHeader(env)
+	if err != nil {
+		h.t.Error(err)
+	}
+	for _, d := range h.devices {
+		if d.bundle.KID != hd.KeyID() {
+			continue
+		}
+		h.runs = append(h.runs, d.name)
+		r, err := OpenRequest(SingleKey{d.job}, Binding{Node: d.name, Model: "m"}, env)
+		if err != nil {
+			h.t.Error(err)
+			return
+		}
+		if d.answer != nil {
+			d.answer(w, r)
+			return
+		}
+		out, _ := r.SealResponse("text/plain", []byte("ran on "+d.name))
+		json.NewEncoder(w).Encode(map[string]any{"sealed": base64.StdEncoding.EncodeToString(out)})
+		return
+	}
+	h.runs = append(h.runs, "?")
+	w.WriteHeader(409)
+	io.WriteString(w, `{"error":{"code":"job_key_unknown"}}`)
+}
+
+func newDeviceHub(t *testing.T, now time.Time, names ...string) (*deviceHub, *Client) {
+	h := &deviceHub{t: t}
+	pins := map[string]string{}
+	for _, n := range names {
+		d := newDevice(n, now)
+		h.devices, pins[n] = append(h.devices, d), d.bundle.Fingerprint()
+	}
+	ts := httptest.NewServer(h)
+	t.Cleanup(ts.Close)
+	return h, &Client{Hub: ts.URL, Key: "client-key", Pins: pins, Now: func() time.Time { return now }}
+}
+
+// plainly answers without a sealed body: what a node says before it opened the request, and the hub's own errors.
+func plainly(status int, code string) func(http.ResponseWriter, *Request) {
+	return func(w http.ResponseWriter, _ *Request) {
+		w.WriteHeader(status)
+		io.WriteString(w, `{"error":{"code":"`+code+`"}}`)
+	}
+}
+
+func sealedError(status int, code string) func(http.ResponseWriter, *Request) {
+	return func(w http.ResponseWriter, r *Request) {
+		out, _ := r.SealResponse("application/json", []byte(`{"error":{"code":"`+code+`","message":"why"}}`))
+		w.WriteHeader(status)
+		io.WriteString(w, `{"error":{"code":"`+code+`","message":"sealed"},"sealed":"`+base64.StdEncoding.EncodeToString(out)+`"}`)
+	}
+}
+
+// Only a refusal from before the run leads on to the next device.
+func TestClientTriesTheNextDevice(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	for _, tc := range []struct {
+		name   string
+		first  func(http.ResponseWriter, *Request)
+		status int
+		runs   string
+	}{
+		{"cannot open sealed chat", plainly(415, "unsupported_media_type"), 200, "a b"},
+		{"opened it, wrong type", sealedError(415, "unsupported_media_type"), 415, "a"},
+		{"failed in the run", sealedError(500, "inference_failed"), 500, "a"},
+		{"lost in the run", plainly(502, "peer_unavailable"), 502, "a"},
+		{"too late", plainly(504, "timeout"), 504, "a"},
+		{"busy", plainly(429, "busy"), 429, "a"},
+	} {
+		h, c := newDeviceHub(t, now, "a", "b")
+		h.devices[0].answer = tc.first
+		a, err := c.Run(t.Context(), "m", "text/plain", []byte("x"))
+		if err != nil || a.Status != tc.status || h.ran() != tc.runs || h.keys != 1 {
+			t.Errorf("%s: %+v %v, runs %v, key lists %d", tc.name, a, err, h.ran(), h.keys)
+		}
+		if tc.status == 200 && string(a.Body) != "ran on b" {
+			t.Errorf("%s: %q", tc.name, a.Body)
+		}
+	}
+
+	// No device is left: the refusal itself is the answer.
+	h, c := newDeviceHub(t, now, "a", "b")
+	h.devices[0].answer, h.devices[1].answer = plainly(415, "unsupported_media_type"), plainly(415, "unsupported_media_type")
+	if a, err := c.Run(t.Context(), "m", "text/plain", nil); err != nil || a.Status != 415 || h.ran() != "a b" {
+		t.Errorf("both refuse: %+v %v %v", a, err, h.ran())
+	}
+
+	// A device without a pin is never next, and neither is a second one under trust on first use.
+	for _, tofu := range []bool{false, true} {
+		h, c := newDeviceHub(t, now, "a", "b")
+		h.devices[0].answer, c.TrustOnFirstUse = plainly(415, "unsupported_media_type"), tofu
+		delete(c.Pins, "b")
+		if tofu {
+			c.Pins = nil
+		}
+		if a, err := c.Run(t.Context(), "m", "text/plain", nil); err != nil || a.Status != 415 || h.ran() != "a" {
+			t.Errorf("trust on first use %v: %+v %v %v", tofu, a, err, h.ran())
+		}
+	}
+}
+
+// Trust on first use goes on after the first device (docs/PROXY.md): a new one is trusted when no known one is offered
+// with it. Never trusted: a new device next to a known one, and a known name with another device key.
+func TestClientTrustsEachDeviceOfferedAlone(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	h, c := newDeviceHub(t, now, "a", "b", "c")
+	c.Pins, c.TrustOnFirstUse = nil, true
+	a, b, other := h.devices[0], h.devices[1], h.devices[2]
+	for _, offer := range [][]*device{{a}, {b}, {other, b}} {
+		h.list = func() []*device { return offer }
+		if r, err := c.Run(t.Context(), "m", "text/plain", nil); err != nil || r.Status != 200 {
+			t.Errorf("%d offered: %+v %v", len(offer), r, err)
+		}
+	}
+	h.list = func() []*device { return []*device{newDevice("a", now)} }
+	if _, err := c.Run(t.Context(), "m", "text/plain", nil); !errors.Is(err, ErrMismatch) {
+		t.Errorf("a's name with another key: %v", err)
+	}
+	if p := c.Pinned(); h.ran() != "a b b" || len(p) != 2 || p["a"] != a.bundle.Fingerprint() || p["b"] != b.bundle.Fingerprint() {
+		t.Errorf("runs %s, trusted %v", h.ran(), p)
+	}
+}
+
+func TestClientFetchesKeysAgain(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	h, c := newDeviceHub(t, now, "a", "b")
+	h.onKeys = func(n int) {
+		if n == 1 {
+			h.devices[0].rotate(now) // restarted after the list was read
+		}
+	}
+	if a, err := c.Run(t.Context(), "m", "text/plain", nil); err != nil || string(a.Body) != "ran on a" || h.ran() != "? a" || h.keys != 2 {
+		t.Errorf("rotated key: %+v %v, runs %v, key lists %d", a, err, h.ran(), h.keys)
+	}
+
+	// A hub that keeps naming a key nobody holds: one new list, then the next device, no loop.
+	h, c = newDeviceHub(t, now, "a", "b")
+	gone := *h.devices[0]
+	gone.rotate(now)
+	h.list = func() []*device { return []*device{&gone, h.devices[1]} }
+	if a, err := c.Run(t.Context(), "m", "text/plain", nil); err != nil || string(a.Body) != "ran on b" || h.ran() != "? b" || h.keys != 2 {
+		t.Errorf("stale list: %+v %v, runs %v, key lists %d", a, err, h.ran(), h.keys)
+	}
+}
+
+func TestClientErrorsSayWhetherItRan(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	h, c := newDeviceHub(t, now, "a")
+	h.devices[0].answer = func(w http.ResponseWriter, _ *Request) { panic(http.ErrAbortHandler) } // the connection breaks
+	if _, err := c.Run(t.Context(), "m", "text/plain", nil); !errors.Is(err, ErrOutcomeUnknown) || h.ran() != "a" {
+		t.Errorf("no answer: %v, runs %v", err, h.ran())
+	}
+	h.devices[0].answer = func(w http.ResponseWriter, _ *Request) { w.WriteHeader(524); io.WriteString(w, "<html>") } // a reverse proxy's page
+	if _, err := c.Run(t.Context(), "m", "text/plain", nil); !errors.Is(err, ErrOutcomeUnknown) {
+		t.Errorf("not the hub's answer: %v", err)
+	}
+	h.devices[0].answer = func(w http.ResponseWriter, r *Request) {
+		w.Header().Set("Retry-After", "7")
+		plainly(429, "busy")(w, r)
+	}
+	if a, err := c.Run(t.Context(), "m", "text/plain", nil); err != nil || a.RetryAfter != "7" || a.Code() != "busy" {
+		t.Errorf("busy: %+v %v", a, err)
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "9")
+		plainly(429, "rate_limited")(w, nil)
+	}))
+	defer ts.Close()
+	c.Hub = ts.URL
+	var ke *KeysError
+	if _, err := c.Run(t.Context(), "m", "text/plain", nil); !errors.As(err, &ke) || ke.Status != 429 || ke.RetryAfter != "9" || !strings.Contains(string(ke.Body), "rate_limited") {
+		t.Errorf("key list refused: %v", err)
+	}
+	ts.Close()
+	if _, err := c.Run(t.Context(), "m", "text/plain", nil); err == nil || errors.Is(err, ErrOutcomeUnknown) {
+		t.Errorf("hub away: %v", err)
 	}
 }

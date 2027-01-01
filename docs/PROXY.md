@@ -1,0 +1,113 @@
+# OpenAI apps on a sealed hub (`kinherd proxy`)
+
+A hub in [hosted mode](SERVER.md#hosted-mode), such as one somebody else runs for you, takes sealed requests only. Apps
+that speak the OpenAI API do not seal. `kinherd proxy` runs on your computer, next to the app, and does it for them:
+
+```
+app ──OpenAI API──▶ kinherd proxy ──sealed──▶ hub ──sealed──▶ your device
+     127.0.0.1                     https
+```
+
+The hub passes the request on without being able to read it. The device opens it, because it has to run the model: the
+owner of a device could read what you send to it ([E2E.md](E2E.md)). The hub still sees which key you use, the model, the
+device, the time and the size.
+
+On a hub of your own that is not in hosted mode you do not need the proxy. Apps call `/openai/v1` there directly.
+
+## Start it
+
+Build the command from a checkout of the repository (Go 1.27 or newer):
+
+```sh
+cd server && go build -o ~/.local/bin/kinherd ./cmd/kinherd
+```
+
+Put a client key into a file that only you can read, and start the proxy once without a pin:
+
+```sh
+export KINHERD_HUB=https://hub.example.com KINHERD_KEY_FILE=~/.config/kinherd/client.key
+kinherd proxy
+```
+
+It names the devices your key can use, each with its fingerprint, and ends. Compare the fingerprint with the one the
+device itself shows: in the app on the status screen ("Sealing key"), on a computer with `kinherd-node status`
+("Sealing"). Then start the proxy with the devices you trust:
+
+```sh
+kinherd proxy -pin "my-phone=7c1e 0a59 d3b2 6f84 91ac"
+```
+
+Set two things in your app:
+
+| Setting | Value |
+|---|---|
+| Base URL | `http://127.0.0.1:8090/openai/v1` |
+| API key | any text; the proxy uses its own key |
+
+```python
+from openai import OpenAI
+
+ai = OpenAI(base_url="http://127.0.0.1:8090/openai/v1", api_key="unused")
+print([m.id for m in ai.models.list()])
+answer = ai.chat.completions.create(model="qwen2.5-1.5b-instruct", messages=[{"role": "user", "content": "Say hello"}])
+print(answer.choices[0].message.content)
+```
+
+| Flag | Meaning |
+|---|---|
+| `-hub URL` | the hub's address (`KINHERD_HUB`); `https`, or `http` for a hub on the same computer |
+| `-key-file FILE` | the client key (`KINHERD_KEY_FILE`, or the key itself in `KINHERD_KEY`) |
+| `-pin NAME=FINGERPRINT` | a device your requests may run on; repeat it for more |
+| `-trust-first-use` | instead of `-pin`, see below |
+| `-port N` | another port than 8090 |
+
+## What a pin is for
+
+The hub says which key belongs to which device. Without a pin, a hub could name a key of its own and read your requests.
+With a pin the proxy seals only to the device with that fingerprint, and refuses when the hub names another one. So it
+does not start without a pin.
+
+`-trust-first-use` starts it all the same. The proxy then trusts the first device the hub names, and later also each new
+device that the hub names without one it already trusts. It prints each of them, with the `-pin` to use from then on. Until
+it ends, it refuses a name it knows with another fingerprint, and sends nothing to a new device while the hub also names one
+it trusts. A hub could still name a device of its own at any time: use the flag only if you trust the hub for as long as the
+proxy runs.
+
+## What works
+
+- `GET /openai/v1/models`: the models your key may use.
+- `POST /openai/v1/chat/completions`: chats and tool calls.
+- `POST /openai/v1/embeddings`: text, and images as `data:image/…;base64,…`, up to 64 inputs. Each input is a request of
+  its own for the hub's limits.
+
+What to know:
+
+- **No real streaming.** A sealed answer comes in one piece. With `stream: true` the proxy waits for the whole answer and
+  sends it as one chunk, then `[DONE]`. Apps that stream work, but the text appears all at once.
+- **A long answer can be cut off.** A reverse proxy or CDN in front of the hub may end a request that stays silent for too
+  long, often after about 100 s. Ask for shorter answers with `max_tokens`. The proxy itself waits up to 10 minutes.
+- **Which devices answer chats.** An Android phone that offers a chat model does. A Linux or Mac node does not open sealed
+  chats yet and answers 415; it does open sealed texts and images for embeddings. Phones take no pictures in a chat.
+- The Responses API, the Anthropic API and other OpenAI routes answer 404.
+
+## When something fails
+
+- If a device refuses before it runs anything, the proxy tries again: with the device's new key after a restart, or with
+  the next pinned device if this one cannot open sealed chats. In every other case it sends a request only once. The one
+  exception is a batch of embeddings the hub slows down: it is refused before it runs, and sent again a second later.
+- `outcome_unknown` means that the request was sent and no answer came back. It may have run. The OpenAI libraries do not
+  repeat it by themselves.
+- `no_trusted_device` means that the hub named no device you have pinned. Nothing was sent. A device gets a new
+  fingerprint when its app or node is installed again: compare it and pin it again.
+- Errors of the hub and of the device are passed on with their code and text.
+
+## Who can use it
+
+The proxy listens on 127.0.0.1 only, so other computers cannot reach it. Every program on your computer can, also those of
+other people who are signed in there, and it uses your key for them.
+
+Web pages are refused: a request with an `Origin`, one addressed to another name than `127.0.0.1` or `localhost`, and a
+body that is not `application/json`. An app that is a web page inside, and sends an `Origin`, therefore does not work with
+it.
+
+It does not write requests, answers or your key to its output or to a file.

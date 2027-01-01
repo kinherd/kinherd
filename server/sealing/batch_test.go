@@ -249,6 +249,46 @@ func TestBatchGivesUpOnADevice(t *testing.T) {
 
 }
 
+// A batch with bodies of two size classes uses only devices that are named for both, with the keys of the newer list; the
+// same again after a restart of the hub. Devices that cost nothing are the same for every size.
+func TestBatchOfMixedSizes(t *testing.T) {
+	h, c := newPriceHub(t, "a=10", "b=10", "c=10")
+	a, b, d := h.devices[0], h.devices[1], h.devices[2]
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			h.mu.Lock()
+			b.rotate(time.Now())
+			h.devices = []*device{a, b}
+			if r.URL.Query().Get("bytes") == "107" {
+				h.devices = []*device{d, b}
+			}
+			h.mu.Unlock()
+		}
+		h.ServeHTTP(w, r)
+	}))
+	defer front.Close()
+	c.Hub = front.URL
+	mixed, err := c.Batch(t.Context(), "m", 2<<20, 3, 70_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.before = func(run int) {
+		if run == 5 {
+			h.told = nil
+		}
+	}
+	together(t, mixed, 20)
+	both := "model=m&bytes=2097408 model=m&bytes=107"
+	if got := strings.Join(h.lists, " "); got != both+" "+both || h.charged["b 10"] != 20 || len(h.charged) != 1 {
+		t.Errorf("lists %s, charged %v", got, h.charged)
+	}
+
+	h, c = newPriceHub(t, "a")
+	if _, err := c.Batch(t.Context(), "m", 2<<20, 3); err != nil || len(h.lists) != 1 {
+		t.Errorf("free: %d lists, %v", len(h.lists), err)
+	}
+}
+
 // RunKeys is as it was: each run starts with the list it is given, fetches the keys again once, and asks no device twice.
 func TestRunKeys(t *testing.T) {
 	for _, tc := range []struct {

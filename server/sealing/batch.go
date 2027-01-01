@@ -2,14 +2,19 @@
 
 package sealing
 
-import "context"
+import (
+	"context"
+	"slices"
+
+	"kinherd.dev/hub/server/internal/credits"
+)
 
 // Batch runs several inputs on one model with one list of job keys. What one run learns counts for all of them: the list
 // it fetched again, and the devices that refused.
 type Batch struct {
-	c       *Client
-	model   string
-	largest int
+	c                 *Client
+	model             string
+	smallest, largest int
 
 	turn    chan struct{} // held to use the fields below, also while the list is fetched: the other runs wait for it
 	keys    []KeyEntry
@@ -19,14 +24,34 @@ type Batch struct {
 	last    *Answer         // the last refusal: the answer when no device is left
 }
 
-// Batch fetches the job keys for runs on model whose largest body has largest bytes.
-func (c *Client) Batch(ctx context.Context, model string, largest int) (*Batch, error) {
-	keys, err := c.KeysFor(ctx, model, largest)
-	if err != nil {
+// Batch fetches the job keys for runs on model with bodies of these sizes; the smallest and the largest are enough.
+func (c *Client) Batch(ctx context.Context, model string, sizes ...int) (*Batch, error) {
+	b := &Batch{c: c, model: model, turn: make(chan struct{}, 1), list: 1, refused: map[string]bool{}, again: map[string]int{}}
+	if len(sizes) > 0 {
+		b.smallest, b.largest = slices.Min(sizes), slices.Max(sizes)
+	}
+	var err error
+	if b.keys, err = b.fetch(ctx); err != nil {
 		return nil, err
 	}
-	return &Batch{c: c, model: model, largest: largest, turn: make(chan struct{}, 1), keys: keys, list: 1,
-		refused: map[string]bool{}, again: map[string]int{}}, nil
+	return b, nil
+}
+
+// fetch asks the hub for the keys of the nodes that may run every body of the batch. A node can be too dear for a small
+// request and not for a large one, where the highest price is the same for all, and the other way round. So the hub is
+// asked for both, if they are of two size classes and a node costs something. The second list is the newer one and the
+// one whose order tells the prices apart.
+func (b *Batch) fetch(ctx context.Context) ([]KeyEntry, error) {
+	keys, err := b.c.KeysFor(ctx, b.model, b.largest)
+	small := b.smallest + MinRequest
+	if err != nil || credits.ClassOf(small) == credits.ClassOf(b.largest+envelopeRoom) ||
+		!slices.ContainsFunc(keys, func(k KeyEntry) bool { return len(k.Price.Credits) > 0 }) {
+		return keys, err
+	}
+	both, err := b.c.keys(ctx, b.model, small)
+	return slices.DeleteFunc(both, func(k KeyEntry) bool {
+		return !slices.ContainsFunc(keys, func(l KeyEntry) bool { return l.Node == k.Node })
+	}), err
 }
 
 // Run is Client.Run for one input. Many goroutines may call it at once; those that find no device left share one answer.
@@ -100,7 +125,7 @@ func (b *Batch) unknown(ctx context.Context, kid string, list int, a *Answer, fe
 	}
 	defer b.unlock()
 	if fetch && list == b.list {
-		keys, err := b.c.KeysFor(ctx, b.model, b.largest)
+		keys, err := b.fetch(ctx)
 		if err != nil {
 			return err
 		}

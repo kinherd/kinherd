@@ -142,9 +142,17 @@ func (c *Client) Keys(ctx context.Context, model string) ([]KeyEntry, error) {
 // KeysFor is Keys for a run with a body of size bytes: where a run's price depends on its size, the hub then names the
 // nodes within the key's limit for it. 0: a small one.
 func (c *Client) KeysFor(ctx context.Context, model string, size int) ([]KeyEntry, error) {
-	path := "/v1/sealing/keys?model=" + url.QueryEscape(model)
 	if size > 0 {
-		path += "&bytes=" + strconv.Itoa(size+envelopeRoom)
+		size += envelopeRoom
+	}
+	return c.keys(ctx, model, size)
+}
+
+// keys asks for the keys for an envelope of n bytes, 0 for one of unknown size.
+func (c *Client) keys(ctx context.Context, model string, n int) ([]KeyEntry, error) {
+	path := "/v1/sealing/keys?model=" + url.QueryEscape(model)
+	if n > 0 {
+		path += "&bytes=" + strconv.Itoa(n)
 	}
 	res, b, err := c.do(ctx, http.MethodGet, path, "", nil)
 	if err != nil {

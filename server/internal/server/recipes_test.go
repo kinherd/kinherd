@@ -536,6 +536,51 @@ func TestUnreadableRecipesAreNotAnEmptyList(t *testing.T) {
 	}
 }
 
+// Two changes in quick succession: the node's last list is the one without the deleted recipe. The recipe is large, so
+// the push of the upload takes longer than that of the delete.
+func TestLastRecipesPushIsTheNewest(t *testing.T) {
+	priv, trust := publisher(t)
+	e := newEnv(t, trust)
+	frames := make(chan protocol.Recipes, 8)
+	e.node("living-room", fakenode.Options{Device: tvDevice(), OnRecipes: func(rs protocol.Recipes) []protocol.RecipeStatus {
+		frames <- rs
+		return nil
+	}})
+	next := func() []string {
+		t.Helper()
+		select {
+		case rs := <-frames:
+			return recipeIDs(t, rs)
+		case <-time.After(5 * time.Second):
+			t.Fatal("no recipes frame")
+		}
+		return nil
+	}
+	if ids := next(); len(ids) != 0 {
+		t.Fatalf("after the welcome: %v", ids)
+	}
+	body := signedRecipe(t, priv, `schema: 1
+id: short-lived
+version: 1
+title: Short-lived
+match: {manufacturer: TCL}
+node: {adapter: android}
+models: [{id: efficientnet-lite4-int8, version: 1.0.0}]
+knownIssues: [`+strings.Repeat("a known issue, ", 3000)+`]
+`)
+	for i := range 40 {
+		if _, _, err := e.srv.addRecipe(body, false); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := e.srv.deleteRecipe("short-lived", 0); err != nil || n != 1 {
+			t.Fatalf("delete: %d %v", n, err)
+		}
+		if first, last := next(), next(); len(last) != 0 {
+			t.Fatalf("round %d: the last list after the delete is %v (the one before: %v)", i, last, first)
+		}
+	}
+}
+
 func TestDashboardDevicesRecipesPackages(t *testing.T) {
 	priv, trust := publisher(t)
 	e := newEnv(t, trust)

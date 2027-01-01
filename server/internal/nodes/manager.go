@@ -94,6 +94,8 @@ type Node struct {
 
 	t transport
 
+	RecipesPush sync.Mutex // held by the server from reading the recipes until they are sent, so the last list sent is the newest
+
 	// guarded by Manager.mu
 	models        []protocol.Model
 	queue         int

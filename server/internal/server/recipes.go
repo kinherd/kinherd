@@ -147,6 +147,8 @@ func (s *Server) pushRecipes(n *nodes.Node) {
 	if n.Pending() {
 		return // recipes only after an admin approved the node
 	}
+	n.RecipesPush.Lock()
+	defer n.RecipesPush.Unlock()
 	docs, sum, err := s.match(fingerprint(n.Device))
 	if err != nil {
 		return // logged by recipes

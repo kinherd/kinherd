@@ -108,7 +108,7 @@ func TestFromResponsesRefusals(t *testing.T) {
 
 func TestToResponse(t *testing.T) {
 	echo := map[string]json.RawMessage{"instructions": json.RawMessage(`"be brief"`)}
-	b, err := ToResponse([]byte(`{"choices":[{"message":{"content":"hi"},"finish_reason":"stop"}]}`), "resp_1", "m", 7, echo, Usage{3, 1})
+	b, err := ToResponse([]byte(`{"choices":[{"message":{"content":"hi"},"finish_reason":"stop"}]}`), "resp_1", "m", 7, echo, Usage{Input: 3, Output: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestResponsesStreamTextAndTools(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.End(Usage{4, 6}); err != nil {
+	if err := s.End(Usage{Input: 4, Output: 6}); err != nil {
 		t.Fatal(err)
 	}
 	want := "response.created,response.in_progress," +
@@ -197,7 +197,7 @@ func TestResponsesStreamIncompleteAndFail(t *testing.T) {
 	emit, evs := collect(t)
 	s := NewResponsesStream("resp_1", "m", 7, nil, emit)
 	_ = s.Chunk(chunkJSON(`{"content":"a"}`, "length"))
-	_ = s.End(Usage{1, 1})
+	_ = s.End(Usage{Input: 1, Output: 1})
 	e := *evs
 	if last := e[len(e)-1]; last.name != "response.incomplete" || last.data["response"].(map[string]any)["incomplete_details"].(map[string]any)["reason"] != "max_output_tokens" {
 		t.Fatalf("incomplete %v", last)

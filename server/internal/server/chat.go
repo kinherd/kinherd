@@ -455,14 +455,15 @@ func (s *Server) runNodeChat(w http.ResponseWriter, r *http.Request, p *auth.Pri
 	}
 	completion := chatCompletion(res.obj, model, ri.id)
 	var cu struct {
-		P int64 `json:"prompt_tokens"`
-		C int64 `json:"completion_tokens"`
+		P         int64 `json:"prompt_tokens"`
+		C         int64 `json:"completion_tokens"`
+		Estimated bool  `json:"estimated"`
 	}
 	completion.Get("usage", &cu)
-	u := apiconv.Usage{Input: cu.P, Output: cu.C}
+	u := apiconv.Usage{Input: cu.P, Output: cu.C, Estimated: cu.Estimated}
 	if u.Input == 0 && u.Output == 0 { // the node reported none: the estimate the hub counts
 		eu := est.usage(res.obj)
-		u = apiconv.Usage{Input: eu.InputTokens, Output: eu.OutputTokens}
+		u = apiconv.Usage{Input: eu.InputTokens, Output: eu.OutputTokens, Estimated: true}
 	}
 	if !stream {
 		writePathHeaders(w, ri)
@@ -521,7 +522,8 @@ func indexToolCalls(delta *jsonobj.Object) {
 }
 
 // chatCompletion is the node's answer as an OpenAI chat.completion: hub-only fields removed, the requested model
-// name, and usage in OpenAI's shape from what the hub counted (route → countUsage).
+// name, and usage in OpenAI's shape from what the hub counted (route → countUsage), with "estimated": true when that is
+// the hub's estimate.
 func chatCompletion(obj *jsonobj.Object, model, reqID string) *jsonobj.Object {
 	c := obj.Clone()
 	for _, k := range hubOnlyFields {
@@ -543,10 +545,15 @@ func chatCompletion(obj *jsonobj.Object, model, reqID string) *jsonobj.Object {
 		Out int64 `json:"output_tokens"`
 		P   int64 `json:"prompt_tokens"`
 		C   int64 `json:"completion_tokens"`
+		Est bool  `json:"estimated"`
 	}
 	c.Get("usage", &u)
 	in, out := max(u.In, u.P), max(u.Out, u.C)
-	c.Set("usage", map[string]int64{"prompt_tokens": in, "completion_tokens": out, "total_tokens": in + out})
+	usage := map[string]any{"prompt_tokens": in, "completion_tokens": out, "total_tokens": in + out}
+	if u.Est {
+		usage["estimated"] = true
+	}
+	c.Set("usage", usage)
 	return c
 }
 

@@ -382,8 +382,10 @@ func responseObject(id, model string, created int64, status string, output []any
 		r[k] = v
 	}
 	if u != nil {
-		r["usage"] = map[string]any{"input_tokens": u.Input, "output_tokens": u.Output, "total_tokens": u.Input + u.Output,
-			"input_tokens_details": map[string]int64{"cached_tokens": 0}, "output_tokens_details": map[string]int64{"reasoning_tokens": 0}}
+		m := u.counts()
+		m["total_tokens"] = u.Input + u.Output
+		m["input_tokens_details"], m["output_tokens_details"] = map[string]int64{"cached_tokens": 0}, map[string]int64{"reasoning_tokens": 0}
+		r["usage"] = m
 	}
 	for k, v := range extra {
 		r[k] = v

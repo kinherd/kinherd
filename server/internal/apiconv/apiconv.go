@@ -33,9 +33,19 @@ func decodeErr(err error) error {
 	return errf("body must be a JSON object")
 }
 
-// Usage is a run's token count.
+// Usage is a run's token count. Estimated: the hub's estimate, because the node reported none.
 type Usage struct {
 	Input, Output int64
+	Estimated     bool
+}
+
+// counts is the usage object both APIs begin with; an estimate says so ("estimated": true, an extension).
+func (u Usage) counts() map[string]any {
+	m := map[string]any{"input_tokens": u.Input, "output_tokens": u.Output}
+	if u.Estimated {
+		m["estimated"] = true
+	}
+	return m
 }
 
 // Emit sends one server-sent event: its name and its JSON data.

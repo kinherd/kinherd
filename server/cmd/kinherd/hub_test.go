@@ -75,3 +75,23 @@ func TestImportKeepLimits(t *testing.T) {
 		}
 	}
 }
+
+// The text of a hub's error is printed without what a terminal would obey.
+func TestHubErrorIsPrintedPlain(t *testing.T) {
+	useHub(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(404)
+		fmt.Fprint(w, `{"error":{"code":"not_found","message":"no\u001b[2J\u001b]0;x\u0007 such\r\b \u009b1mKonto für Zoë\nline 2"}}`)
+	})
+	t.Setenv("AIGW_KEY", strings.Repeat("k", 40))
+	t.Setenv("AIGW_KEY_FILE", "")
+	for _, args := range [][]string{{"trust", "list"}, {"proxy"}} {
+		_, err := aigw(t, args...)
+		if err == nil {
+			t.Fatalf("%v: no error", args)
+		}
+		var b strings.Builder
+		if printError(&b, err); b.String() != "kinherd: hub: HTTP 404 not_found: no[2J]0;x such 1mKonto für Zoë\nline 2\n" {
+			t.Errorf("%v: printed %q", args, b.String())
+		}
+	}
+}

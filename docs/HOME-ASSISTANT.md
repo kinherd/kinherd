@@ -76,6 +76,10 @@ frigate:
       minScore: 0.6
 ```
 
+A plain `http://<host LAN address>:8080` as the hub's address needs `allowPlainHTTP: true` under `hub:`, because the key then
+travels unencrypted. The Compose files of the hub open port 8080 on `127.0.0.1` only; its `.env` opens it to the home network:
+`AIGW_LISTEN=:8080` for `server/docker-compose.yml`, `AIGW_HTTP_PUBLISH=0.0.0.0:8080` for `deploy/docker-compose.yml`.
+
 `{"url": …}` requests may fetch from Frigate only its event snapshots (`/api/events/<id>/snapshot.jpg`); anything
 else on the Frigate host (config, clips, recordings, other paths) is refused with `url_not_allowed`. To allow more,
 list the paths, `*` standing for one id or camera name:

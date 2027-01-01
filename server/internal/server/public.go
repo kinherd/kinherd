@@ -177,7 +177,7 @@ func (s *Server) public(w http.ResponseWriter, r *http.Request) {
 			apierr.Write(w, apierr.Gone, "the waitlist is closed") // nothing is stored; existing entries stay
 			return
 		}
-		if ok, wait := s.pubLimit.allow("wl:"+ip, s.cfg.Public.WaitlistPerHour, time.Hour); !ok {
+		if ok, wait := s.pubLimit.allow("wl:"+ipBucket(ip), s.cfg.Public.WaitlistPerHour, time.Hour); !ok {
 			apierr.RetryAfter(w, wait)
 			apierr.Write(w, apierr.RateLimited, "too many sign-ups from this address; try again later")
 			return
@@ -203,7 +203,7 @@ func (s *Server) public(w http.ResponseWriter, r *http.Request) {
 		notAllowed(w, "GET", false)
 		return
 	}
-	if ok, wait := s.pubLimit.allow("reg:"+ip, s.cfg.Public.RegistryPerMinute, time.Minute); !ok {
+	if ok, wait := s.pubLimit.allow("reg:"+ipBucket(ip), s.cfg.Public.RegistryPerMinute, time.Minute); !ok {
 		apierr.RetryAfter(w, wait)
 		apierr.Write(w, apierr.RateLimited, "rate limit exceeded")
 		return

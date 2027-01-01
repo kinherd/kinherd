@@ -160,7 +160,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		return
 	case p.Kind == "node" && !nodePath(path):
 		fail(w, apierr.Forbidden, "node keys may only connect their node (GET /v1/nodes/connect), register it (POST "+nodes.RegisterPath+
-			"), submit registry results, match recipes (GET /v1/recipes/match), fetch packages (GET /v1/packages) and read or set their owner's marketplace data (/v1/listings, /v1/wallet, /v1/earnings, /v1/spend)")
+			") or unpair it (POST "+nodeUnpairPath+"), read its probe and estimate (GET /v1/nodes/{name}/probe and /estimate), submit registry results (POST /v1/registry/results), "+
+			"match recipes (GET /v1/recipes/match), fetch packages (GET /v1/packages), read the trusted publishers, the trust updates and the revocation lists (GET /v1/publishers, /v1/trust, /v1/revocations) "+
+			"and read or set their owner's marketplace data (/v1/listings, /v1/wallet, /v1/earnings, /v1/spend)")
 		return
 	case p.Kind == "client" && (path == "/v1/recipes/match" || path == "/v1/packages" || strings.HasPrefix(path, "/v1/packages/")):
 		fail(w, apierr.Forbidden, "recipes and packages are for node keys (and the admin key)")

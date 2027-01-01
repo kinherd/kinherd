@@ -1055,7 +1055,7 @@ are verified against the seed keys whatever this setting says.
 | `accounts.footerLinks` | `AIGW_ACCOUNTS_FOOTER_LINKS` (`Label=https://…,Label=https://…`) | | at most 6 operator links (label 1-40 characters, https URL) in the footer of every account page, sign-in included: the service's home, privacy and terms pages |
 | `accounts.defaults` | | 10 keys, 10 nodes, 60/min, 10000/day | limits of a new account |
 | `public.origins` | `AIGW_PUBLIC_ORIGINS` (comma list) | none | CORS allow-list for `/public/v1` |
-| `public.registryPerMinute` | `AIGW_PUBLIC_REGISTRY_PER_MINUTE` | 60 | per IP |
+| `public.registryPerMinute` | `AIGW_PUBLIC_REGISTRY_PER_MINUTE` | 60 | per IP; for this limit, the waitlist, the estimate and release downloads an IPv6 /64 counts as one address |
 | `public.waitlistPerHour` | `AIGW_WAITLIST_PER_HOUR` | 5 | per IP |
 | `public.estimatePerMinute` | `AIGW_ESTIMATE_PER_MINUTE` | 10 | `POST /v1/estimate` per IP |
 | `public.registryMinOwners` | `AIGW_REGISTRY_MIN_OWNERS` | 5 | k of the public benchmark registry: distinct registry-trusted owners per device class × model × backend (the operator counts once; others only when flagged on `/admin/registry`, ≥ 14 days old, with node keys active ≥ 7 days); exact figures from 2k; 2..1000 |

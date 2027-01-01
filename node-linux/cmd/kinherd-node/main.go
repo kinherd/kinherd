@@ -828,7 +828,11 @@ func cmdStatus(args []string) error {
 	if st.Policy.Serving {
 		state = "SERVING"
 	}
-	fmt.Printf("Node:     pid %d, up %s, %s\n", st.PID, time.Since(st.StartedAt).Round(time.Second), st.Priority)
+	prio := ""
+	if st.Priority != "" && st.Priority != "unknown" { // a Mac does not say
+		prio = ", " + st.Priority
+	}
+	fmt.Printf("Node:     pid %d, up %s%s\n", st.PID, time.Since(st.StartedAt).Round(time.Second), prio)
 	fmt.Printf("Policy:   %s (since %s)\n", state, st.Policy.Since.Format("15:04:05"))
 	if !st.Policy.Serving && !st.Policy.ResumeAt.IsZero() {
 		fmt.Printf("          earliest resume %s if nothing changes\n", st.Policy.ResumeAt.Format("15:04:05"))

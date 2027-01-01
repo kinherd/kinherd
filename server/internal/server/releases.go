@@ -54,7 +54,7 @@ func (s *Server) relStore(w http.ResponseWriter) *releases.Store {
 
 // publicLimit applies a per-IP window to the public release endpoints.
 func (s *Server) publicLimit(w http.ResponseWriter, r *http.Request, bucket string, limit int) bool {
-	if ok, wait := s.pubLimit.allow(bucket+":"+info(r).ip, limit, 10*time.Minute); !ok {
+	if ok, wait := s.pubLimit.allow(bucket+":"+ipBucket(info(r).ip), limit, 10*time.Minute); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(wait))
 		apierr.Write(w, apierr.RateLimited, "too many downloads from this address; try again later")
 		return false

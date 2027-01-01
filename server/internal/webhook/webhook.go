@@ -87,14 +87,19 @@ var nonPublic = []netip.Prefix{
 	netip.MustParsePrefix("198.51.100.0/24"),
 	netip.MustParsePrefix("203.0.113.0/24"),
 	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("64:ff9b::/96"), // NAT64 can reach IPv4 private space
+	netip.MustParsePrefix("64:ff9b::/96"),   // NAT64 can reach IPv4 private space
+	netip.MustParsePrefix("64:ff9b:1::/48"), // NAT64 inside one network
+	netip.MustParsePrefix("2002::/16"),      // 6to4: holds an IPv4 address
+	netip.MustParsePrefix("2001::/32"),      // Teredo: holds an IPv4 address
+	netip.MustParsePrefix("::/96"),          // IPv4-compatible addresses
+	netip.MustParsePrefix("fec0::/10"),      // site-local, the old private range
 	netip.MustParsePrefix("2001:db8::/32"),
 }
 
 // PublicAddr reports whether ip is a globally routable unicast address (not loopback, private, link-local,
 // multicast, unspecified or reserved).
 func PublicAddr(ip netip.Addr) bool {
-	ip = ip.Unmap()
+	ip = ip.Unmap().WithZone("") // no prefix contains an address with a zone
 	if !ip.IsValid() || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() ||
 		ip.IsUnspecified() || ip.IsInterfaceLocalMulticast() || !ip.IsGlobalUnicast() {
 		return false

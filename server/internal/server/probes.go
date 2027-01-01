@@ -299,7 +299,7 @@ func (s *Server) estimateAPI(w http.ResponseWriter, r *http.Request) {
 		notAllowed(w, "POST", false)
 		return
 	}
-	if ok, wait := s.pubLimit.allow("est:"+info(r).ip, s.cfg.Public.EstimatePerMinute, time.Minute); !ok {
+	if ok, wait := s.pubLimit.allow("est:"+ipBucket(info(r).ip), s.cfg.Public.EstimatePerMinute, time.Minute); !ok {
 		apierr.RetryAfter(w, wait)
 		apierr.Write(w, apierr.RateLimited, "too many estimates from this address; try again later")
 		return

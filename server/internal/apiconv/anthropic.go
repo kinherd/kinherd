@@ -432,7 +432,7 @@ func ToAnthropic(chatCompletion []byte, id, model string, u Usage) ([]byte, erro
 			content = append(content, map[string]any{"type": "tool_use", "id": toolUseID(tc.ID, id, k),
 				"name": tc.Function.Name, "input": argsObject(tc.Function.Arguments)})
 		}
-		if len(ch.Message.ToolCalls) > 0 && finish == "stop" {
+		if len(ch.Message.ToolCalls) > 0 && (finish == "stop" || finish == "") {
 			finish = "tool_calls"
 		}
 	}
@@ -570,7 +570,7 @@ func (s *AnthropicStream) End(u Usage) error {
 	if err := s.start(); err != nil {
 		return err
 	}
-	if s.kind == "tool_use" && s.finish == "stop" {
+	if s.kind == "tool_use" && (s.finish == "stop" || s.finish == "") {
 		s.finish = "tool_calls"
 	}
 	if err := s.closeBlock(); err != nil {

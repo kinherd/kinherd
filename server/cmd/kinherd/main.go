@@ -31,6 +31,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"unicode"
 
 	"kinherd.dev/hub/server/internal/envcompat"
 )
@@ -45,9 +46,19 @@ func main() {
 		if errors.Is(err, flag.ErrHelp) {
 			os.Exit(2)
 		}
-		fmt.Fprintln(os.Stderr, "kinherd:", err)
+		printError(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// printError prints err without control characters: it can hold the text of a hub, which a terminal would obey.
+func printError(w io.Writer, err error) {
+	fmt.Fprintln(w, "kinherd:", strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, err.Error()))
 }
 
 const usage = `usage: kinherd <command> [flags]

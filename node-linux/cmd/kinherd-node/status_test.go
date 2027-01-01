@@ -58,6 +58,20 @@ func TestStatusSaysCPUIsNotVisible(t *testing.T) {
 	}
 }
 
+func TestStatusNamesAKnownPriority(t *testing.T) {
+	p := pairedHome(t)
+	for prio, end := range map[string]string{"nice 19, io class idle": ", nice 19, io class idle\n", "unknown": "s\n", "": "s\n"} {
+		st := node.Status{PID: os.Getpid(), StartedAt: time.Now(), UpdatedAt: time.Now(), Priority: prio}
+		if err := config.WriteJSON(filepath.Join(p.State, "status.json"), st); err != nil {
+			t.Fatal(err)
+		}
+		_, line, _ := strings.Cut(status(t), "Node:     pid ")
+		if line, _, _ = strings.Cut(line, "Policy:"); !strings.HasSuffix(line, end) {
+			t.Errorf("priority %q: %q", prio, line)
+		}
+	}
+}
+
 func TestStatusWarnsAboutSlots(t *testing.T) {
 	p := pairedHome(t)
 	for _, c := range []struct {

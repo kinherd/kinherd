@@ -2,57 +2,76 @@
 // SPDX-License-Identifier: Apache-2.0
 import BaseLayout from '../layouts/BaseLayout.astro';
 import PageHeader from '../components/PageHeader.astro';
+import { promise, repoDoc } from '../lib/facts';
+import { cloudDifference } from '../lib/nav';
 import { site } from '../site.config';
 ---
 
 <BaseLayout
   title="Open source"
-  description={`${site.name} is open source: Apache-2.0 code, CC-BY-4.0 docs, DCO contributions and where the community meets.`}
+  description={`What the ${site.name} project promises, what is open and what is not, how to move your data, and how to contribute.`}
   ogImage="about"
 >
   <PageHeader
-    title="Open source and community"
+    title="Open source and our promise"
     lead={`${site.name} is free software. Read it, run it, change it and send the changes back.`}
   />
   <section class="container-page py-10">
     <div class="prose-page">
-      <h2 class="!mt-0">Licence</h2>
+      <h2 class="!mt-0" id="promise">Our promise</h2>
+      <ul>
+        {promise.map((p) => <li>{p}</li>)}
+      </ul>
+      <p>
+        So what does your hub contact? Your devices, and a cloud provider or a webhook only if you set one up. The devices
+        contact your hub.
+      </p>
+
+      <h2 id="cloud">What is not open</h2>
+      <p>{cloudDifference}</p>
+      <p>
+        The services around the hosted hub are not open source: sign-up, placing accounts on hubs, billing and backups. You
+        need none of them to run {site.name}.
+      </p>
+
+      <h2 id="moving">Moving your account</h2>
+      <p>
+        <strong>From {site.name} Cloud, or from any other hub, to your own hub.</strong> Download your account on its Security
+        page. Import the file on your hub with <code>kinherd import</code>. You then get a link to set up a new passkey, your
+        app keys come back with new secrets, and you pair your devices again. Your past usage stays in the file; the hub does
+        not import it. For the passkey your hub needs an https address, or you open it on the computer it runs on.
+      </p>
+      <p>
+        <strong>From your own hub to {site.name} Cloud.</strong> An account cannot be imported there yet. You would start with a
+        new account and pair your devices again.
+      </p>
+      <p>
+        What the file contains is in <a href={repoDoc('docs/ACCOUNTS.md') + '#export-and-import'}>Export and import</a>. On your
+        own hub, all data is on your machine.
+      </p>
+
+      <h2 id="licence">Licence</h2>
       <p>
         The code (hub, nodes, Android app, client library and SDKs) is licensed under the Apache License 2.0. The
-        documentation is licensed under Creative Commons Attribution 4.0 (CC-BY-4.0). Every source file names its
-        licence in an SPDX header, and third-party notices ship with the source.
+        documentation is licensed under Creative Commons Attribution 4.0 (CC-BY-4.0). Third-party notices ship with the
+        source.
       </p>
-      <h2>Source</h2>
-      {
-        site.repoUrl ? (
-          <p>
-            The source is on <a href={site.repoUrl}>GitHub</a>.
-          </p>
-        ) : (
-          <p>The source is not public yet. This page will link the repository when it is published; until then there is nowhere to read, build or file issues against the code.</p>
-        )
-      }
-      <h2>Contributing</h2>
+
+      <h2 id="contributing">Contributing</h2>
+      <p>
+        The source is on <a href={site.repoUrl}>GitHub</a>. Questions, ideas and bug reports belong in its{' '}
+        <a href={`${site.repoUrl}/issues`}>issues</a>.
+      </p>
       <ul>
         <li>One topic per change, with tests for behaviour changes.</li>
         <li>
-          Sign off every commit (<code>git commit -s</code>) to certify the Developer Certificate of Origin 1.1. That is
-          the only requirement: there is no CLA, you keep your copyright, and your contribution is licensed under the
-          licence of the part it lands in.
+          Sign off every commit (<code>git commit -s</code>) to certify the Developer Certificate of Origin 1.1. There is no
+          CLA: you keep your copyright, and your contribution is under the licence of the part it lands in.
         </li>
         <li>Keep personal data, hostnames and keys out of code, tests and commit messages.</li>
       </ul>
-      <p>The full guide is <code>CONTRIBUTING.md</code> in the source tree{site.repoUrl ? '.' : ', which is not public yet, so contributions cannot be accepted until it is.'}</p>
-      <h2>Community</h2>
-      <p>
-        Questions, ideas and bug reports belong in the repository’s issues. Compatibility
-        results from your own devices are welcome too: see the <a href="/registry/">registry</a> and the
-        <a href="/docs/reference/model-package/">model package format</a>.
-      </p>
-      <h2>Security reports</h2>
-      <p>
-        Please report problems privately, not in a public issue. See <a href="/security/">security</a>.
-      </p>
+      <p>The full guide is <a href={repoDoc('CONTRIBUTING.md')}>CONTRIBUTING.md</a>.</p>
+      <p>Please report security problems privately, not in a public issue: see <a href="/security/">security</a>.</p>
     </div>
   </section>
 </BaseLayout>

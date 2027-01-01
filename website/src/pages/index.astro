@@ -5,9 +5,14 @@ import Section from '../components/Section.astro';
 import Button from '../components/Button.astro';
 import CodeBlock from '../components/CodeBlock.astro';
 import StatusBadge from '../components/StatusBadge.astro';
+import ArchitectureDiagram from '../components/ArchitectureDiagram.astro';
 import { site } from '../site.config';
+import { cloudDifference, cloudLink } from '../lib/nav';
+import { androidApp, network } from '../lib/facts';
 import { snapshot, snapshotDate } from '../lib/snapshot';
 import { toRows, formatMs } from '../lib/registry';
+
+const [beforeCloud, afterCloud] = cloudDifference.split(cloudLink.label);
 
 // The measured rows quoted in the copy, in this order, straight from the registry snapshot (server/seed/registry.json).
 const picks: [string, string, string?][] = [
@@ -25,91 +30,105 @@ const measured = picks
 const today: [string, string, string][] = [
   [
     'Hub',
-    'One Go binary in Docker. It holds the keys (with model scopes, rate limits and daily quotas), the audit log, Prometheus metrics, the dashboard and the router. It runs no models itself.',
-    'You host it. One hub per household or office. We run no hosted version of the software; an optional hosted service, Kinherd Cloud, is in private beta (see the link at the foot of every page).',
+    'Checks each app’s key and limits, picks the device, and writes down who asked for what. It has a dashboard.',
+    'You host it, in Docker. It runs no models itself.',
   ],
   [
-    'Android app',
-    'Turns a phone or TV into a node. LiteRT on the GPU or NPU for phones, an NNAPI build for TVs and 32-bit devices.',
-    'Android 11 or newer, installed from your own hub’s downloads (not the Play Store; public downloads are not published yet). No iOS. Phones also run chat models (GGUF, llama.cpp on the CPU, LoRA adapters) when the owner turns the chat engine on; the TV build runs image models only.',
+    'Linux and Mac computers',
+    'Run chat models through llama.cpp. On Linux also image models. The program is called kinherd-node.',
+    'amd64 and arm64. Linux needs glibc 2.35 or newer for image models. On a Mac you build it from source.',
   ],
   [
-    'Linux and Mac node',
-    'kinherd-node, for amd64 and arm64. Runs image models, and chat models through llama.cpp’s llama-server with a GGUF file.',
-    'The Linux installer needs glibc 2.35+ and sets up a systemd user service. On a Mac you build kinherd-node from source for now (advanced).',
+    'Android phones and TVs',
+    'Run image models on the GPU or NPU. Phones also run chat models, on the CPU, once you turn the chat engine on.',
+    `${androidApp} There is no iOS app.`,
   ],
   [
     'APIs',
-    'OpenAI-compatible (/openai/v1: models, embeddings, chat completions, Responses), Anthropic Messages (/anthropic/v1/messages) and a native API for raw image bytes.',
-    'Chat runs on Linux and Mac nodes and on Android phones. A cloud provider fallback exists but is off unless the operator configures one.',
+    'OpenAI-compatible (models, embeddings, chat, Responses), Anthropic Messages, and a native API for raw images.',
+    'Pictures are sent in the request; the hub does not fetch image links. A cloud provider as a fallback for chat is off unless you set one up.',
   ],
   [
-    'Sealing',
-    'A client can encrypt a request for the node that runs it. The hub routes and audits the job but relays only ciphertext.',
-    'The hub still sees who called, when, which model and the sizes.',
+    'Home Assistant',
+    'An MQTT bridge runs a model on a Frigate event or any MQTT message and sends the result back.',
+    'You build its container from the source.',
   ],
 ];
 
-const embed = `from openai import OpenAI
-import base64
+const chat = `from openai import OpenAI
 
-hub = OpenAI(base_url="https://<your-hub>/openai/v1", api_key="sk-aigw-…")
-img = "data:image/jpeg;base64," + base64.b64encode(open("photo.jpg", "rb").read()).decode()
+hub = OpenAI(base_url="http://<your-hub>:8080/openai/v1", api_key="sk-aigw-…")
 
-vec = hub.embeddings.create(model="clip-l14-336", input=[img]).data[0].embedding
-# the answer's servedBy says which node ran it`;
+answer = hub.chat.completions.create(
+    model="<a chat model on one of your devices>",
+    messages=[{"role": "user", "content": "Name three uses for an old phone."}],
+)
+print(answer.choices[0].message.content)`;
 ---
 
 <BaseLayout title={site.name} description={site.description} ogImage="home">
   <section class="border-b border-line">
-    <div class="container-page grid gap-10 pt-10 pb-12 sm:pt-14 lg:grid-cols-[1fr_1.1fr] lg:items-start">
+    <div class="container-page grid gap-10 pt-8 pb-12 sm:pt-14 lg:grid-cols-[1fr_1.1fr] lg:items-start">
       <div class="max-w-xl">
-        <h1 class="text-3xl font-semibold tracking-tight text-balance sm:text-4xl">
-          A self-hosted AI API that runs models on the phones, TVs and computers you already own
-        </h1>
-        <p class="mt-5 text-lg text-muted">
-          You run one small hub. Your devices connect to it as nodes and do the inference; your apps call the hub with an
-          OpenAI-compatible API and their own key. Requests go from your app to the hub to a device in your home, and no
-          further.
+        <p class="text-sm font-medium text-muted">{site.positioning}</p>
+        <h1 class="mt-2 text-3xl font-semibold tracking-tight text-balance sm:text-4xl">{site.tagline}</h1>
+        <p class="mt-4 text-lg text-muted">
+          You run one small program, the <strong class="font-semibold text-fg">hub</strong>, at home or in the office. Your
+          devices run the models. Your apps call the hub the way they call OpenAI. By default your requests stay on your network.
         </p>
-        <p class="mt-4 text-muted">
-          In plain words: Kinherd lets the AI apps you use run on your own phones, TV or computer instead of someone
-          else’s server. A <strong class="font-semibold text-fg">hub</strong> is the small program that receives the
-          requests; your devices, called <strong class="font-semibold text-fg">nodes</strong>, do the work.
+        <p class="mt-3 text-muted">For people with a home server, developers and small offices.</p>
+        <div class="mt-6"><Button href="/docs/getting-started/quickstart/">Run your own hub</Button></div>
+        <p class="mt-4 text-sm text-muted">
+          {beforeCloud}<a href={cloudLink.href} class="link">{cloudLink.label}</a>{afterCloud} It is in private beta.
         </p>
-        <p class="mt-4 text-muted">
-          Kinherd is open source (Apache-2.0){site.repoUrl ? '' : ', but the source is not public yet'}. You run the hub and
-          your devices, and the software is free. Self-host or Cloud? Self-hosting means you run the hub. If you would
-          rather not, an optional hosted service, Kinherd Cloud (kinherd.com), is in private beta; it is linked at the
-          foot of every page.
-        </p>
-        <div class="mt-7 flex flex-wrap items-center gap-x-5 gap-y-3">
-          <Button href="/download/">Download</Button>
-          <a href="/docs/getting-started/quickstart/" class="link">Read the quickstart</a>
-          <a href="/sandbox/" class="link">Try the live demo</a>
-        </div>
       </div>
       <figure class="shot">
-        <img
-          src="/screens/hub-overview.webp"
-          width="1000"
-          height="665"
-          alt="The hub dashboard's Overview page: 3 of 3 nodes online, 5 models available, request counts, the API endpoints, and a table of the nodes living-room-tv, mini-pc and pixel-7-pro, all online."
-          fetchpriority="high"
-        />
+        {/* One picture per theme. Both are lazy, so the browser loads only the one that is shown. */}
+        {
+          (['', '-dark'] as const).map((theme) => (
+            <img
+              src={`/screens/hub-overview${theme}.webp`}
+              width="1000"
+              height="801"
+              class={theme ? 'hidden dark:block' : 'dark:hidden'}
+              alt="The hub dashboard's Overview page: 3 of 3 nodes online, 4 models available, request counts without errors, and a table of the nodes living-room-tv, mini-pc and pixel-7-pro, all online."
+              loading="lazy"
+            />
+          ))
+        }
         <figcaption>
-          The hub’s dashboard, Overview page. Taken on a local test hub with three simulated nodes, so the names and numbers
-          are demo data.
+          The hub’s dashboard, Overview page (shortened). Taken on a test hub with three simulated devices.
         </figcaption>
       </figure>
     </div>
   </section>
 
-  <Section id="today" title="What works today">
-    <p class="mb-6 max-w-2xl">
-      Everything below is released and in use on our own devices. The Limits column is what it does not do yet, so you
-      know before you install it.
+  <Section id="how" title="How it fits together">
+    <div class="max-w-4xl"><ArchitectureDiagram uid="home" animate={false} /></div>
+    <p class="mt-5 max-w-2xl">
+      The hub picks a device that has the model, and prefers one that has it loaded and has answered fastest so far. If the
+      connection to a device drops before it answers, the hub tries another one. <a href="/sandbox/" class="link">Try the live demo</a>.
     </p>
+  </Section>
+
+  <Section id="call" title="Call it from code" class="border-t border-line">
+    <div class="grid gap-8 lg:grid-cols-[1.4fr_1fr]">
+      <CodeBlock code={chat} lang="python" title="chat.py" class="min-w-0" />
+      <div>
+        <p>
+          Point an OpenAI client at the hub and use a key from the dashboard. Each app gets its own key, with the models it
+          may use and its own limits.
+        </p>
+        <ul class="mt-4 space-y-1.5 text-sm">
+          <li><a href="/docs/api/openai/" class="link">OpenAI-compatible API</a></li>
+          <li><a href="/docs/api/anthropic/" class="link">Anthropic-compatible API</a></li>
+          <li><a href="/docs/api/native/" class="link">Native API</a> (an image in, labels or a vector out)</li>
+        </ul>
+      </div>
+    </div>
+  </Section>
+
+  <Section id="today" title="What works today" class="border-t border-line">
     <div class="table-wrap">
       <table class="data-table stack-table sm:min-w-[40rem]">
         <thead>
@@ -119,7 +138,7 @@ vec = hub.embeddings.create(model="clip-l14-336", input=[img]).data[0].embedding
           {
             today.map(([part, does, limit]) => (
               <tr>
-                <th scope="row" class="font-semibold whitespace-nowrap">{part}</th>
+                <th scope="row" class="font-semibold">{part}</th>
                 <td data-label="What it does">{does}</td>
                 <td data-label="Limits" class="text-muted">{limit}</td>
               </tr>
@@ -129,22 +148,21 @@ vec = hub.embeddings.create(model="clip-l14-336", input=[img]).data[0].embedding
       </table>
     </div>
     <p class="mt-4 text-sm text-muted">
-      More detail on the <a href="/product/" class="link">product page</a>, examples on{" "}
-      <a href="/use-cases/" class="link">use cases</a>, and what shipped when in the{" "}
+      Everything that is included is on the <a href="/product/#included" class="link">product page</a>, examples are on{" "}
+      <a href="/use-cases/" class="link">use cases</a>, and what shipped when is in the{" "}
       <a href="/changelog/" class="link">changelog</a>.
     </p>
   </Section>
 
-  <Section id="measured" title="Measured on our own devices" class="border-t border-line">
+  <Section id="measured" title="Measured on real devices" class="border-t border-line">
     <p class="mb-6 max-w-2xl">
-      These come from the compatibility registry: p50 runner time on the accelerator, without queueing or model load,
-      measured on a Pixel 7 Pro and a TCL Google TV (MediaTek MT9689) in November 2026. Some things do not run, and the
-      registry says so.
+      Typical time (median) for one image on a Pixel 7 Pro and a TCL Google TV in November 2026, without waiting or loading the
+      model. Some models do not run, and the registry says so.
     </p>
     <div class="table-wrap">
       <table class="data-table stack-table sm:min-w-[40rem]">
         <thead>
-          <tr><th scope="col">Model</th><th scope="col">Device</th><th scope="col">Backend</th><th scope="col">p50</th><th scope="col">Result</th></tr>
+          <tr><th scope="col">Model</th><th scope="col">Device</th><th scope="col">Backend</th><th scope="col">Median</th><th scope="col">Result</th></tr>
         </thead>
         <tbody>
           {
@@ -153,7 +171,7 @@ vec = hub.embeddings.create(model="clip-l14-336", input=[img]).data[0].embedding
                 <td class="font-mono text-sm"><a href={`/registry/models/${r.model}/`} class="hover:underline">{r.model}</a></td>
                 <td data-label="Device">{r.device}</td>
                 <td data-label="Backend" class="font-mono text-sm">{r.backend || 'n/a'}</td>
-                <td data-label="p50" class="num">{formatMs(r.p50ms)}</td>
+                <td data-label="Median" class="num">{formatMs(r.p50ms)}</td>
                 <td data-label="Result">
                   <StatusBadge status={r.status} />
                   {r.status === 'fails' && <span class="ml-1 text-sm text-muted">{r.notes}</span>}
@@ -165,84 +183,35 @@ vec = hub.embeddings.create(model="clip-l14-336", input=[img]).data[0].embedding
       </table>
     </div>
     <p class="mt-4 max-w-2xl text-sm text-muted">
-      EfficientNet-Lite4 on the TV only reaches 22 ms when the model is loaded from a memory-mapped buffer. Loaded from
-      shared storage, SELinux keeps the NPU driver from reading the file and NNAPI quietly falls back to the CPU: about 9
-      s per image. Snapshot of {snapshotDate}; <a href="/registry/" class="link">see the registry</a> for all results.
+      Snapshot of {snapshotDate}. <a href="/registry/" class="link">See the registry</a> for all results and the settings they need.
     </p>
-  </Section>
-
-  <Section id="add" title="Add a device" class="border-t border-line">
-    <div class="grid gap-10 lg:grid-cols-[1fr_17rem]">
-      <div class="min-w-0">
-        <p class="max-w-2xl">
-          A phone, a TV, a Linux box or a Mac becomes a node by pairing with your hub. The Linux node and
-          <code class="font-mono text-[0.9em]">install.sh</code> are signed GitHub releases of
-          <code class="font-mono text-[0.9em]">kinherd/kinherd</code> (see <a class="link" href="/download/">Download</a>), and your
-          hub serves the Android app. If you run your own hub, its dashboard gives you the
-          commands for your address: “Add device” for a phone or TV, “Add a Linux or Mac node” for a computer.
-        </p>
-      </div>
-      <figure class="shot">
-        <img
-          src="/screens/phone-app.webp"
-          width="720"
-          height="925"
-          loading="lazy"
-          alt="The Android app on a Pixel 7 Pro: status Serving, connected to home-hub, and the CLIP ViT-L/14-336 image encoder loaded on the GPU."
-        />
-        <figcaption>
-          The Android app on a Pixel 7 Pro (screenshot from an earlier version), serving CLIP ViT-L/14-336 on the GPU. The app’s p50 is the whole job on
-          the phone, pre- and post-processing included; the registry’s 1.45 s is the model alone.
-        </figcaption>
-      </figure>
-    </div>
-    <p class="mt-6 text-sm text-muted">
-      See the <a href="/download/" class="link">download page</a> for where releases will be. There is no TV screenshot
-      here yet; the TV runs the same app.
-    </p>
-  </Section>
-
-  <Section id="call" title="Call it from code" class="border-t border-line">
-    <div class="grid gap-8 lg:grid-cols-[1.4fr_1fr]">
-      <CodeBlock code={embed} lang="python" title="embed.py" class="min-w-0" />
-      <div>
-        <p>
-          Point an OpenAI client at the hub and use a key from the dashboard. The hub picks the node that has the model
-          loaded and the lowest measured latency, and retries once on another node if the first one drops.
-        </p>
-        <ul class="mt-4 space-y-1.5 text-sm">
-          <li><a href="/docs/api/openai/" class="link">OpenAI-compatible API</a></li>
-          <li><a href="/docs/api/anthropic/" class="link">Anthropic-compatible API</a></li>
-          <li><a href="/docs/api/native/" class="link">Native API</a> (raw image bytes in, labels or a vector out)</li>
-          <li><a href="/docs/reference/node-protocol/" class="link">Node protocol</a> (JSON over one WebSocket)</li>
-        </ul>
-      </div>
-    </div>
   </Section>
 
   <Section id="privacy" title="Where your data goes" class="border-t border-line">
     <div class="max-w-2xl space-y-4">
       <p>
-        Inference runs on your devices. The hub does not keep request bodies, and in the self-hosted setup nothing about
-        your requests reaches us. Nodes connect out to the hub over TLS and open no port at home, so they also work behind
-        NAT or on mobile data.
+        From your app to your hub to one of your devices. Two things can change that, and both are off until you set them up:
+        a cloud provider as a fallback for chat, and a public address for the hub.
       </p>
       <p>
-        Every request gets one audit entry: time, key, model, node, status, latency and bytes. Keys and image data are
-        never logged. This website has no analytics and sets no cookies, and the live demo runs its model in your browser.
+        Every answer says whether the request stayed on your network, and a key marked <em>local</em> is refused anything
+        else. The hub logs who asked for which model and when, never the content or the key.
       </p>
-      <p><a href="/security/" class="link">How the hub and nodes are secured</a></p>
+      <p>{network.outbound} {network.android} {network.computer}</p>
+      <p><a href="/security/" class="link">How the hub and the devices are secured</a></p>
     </div>
   </Section>
 
   <Section id="open-source" title="Open source" class="border-t border-line">
     <div class="max-w-2xl space-y-4">
       <p>
-        The code is licensed under Apache-2.0 and the documentation under CC-BY-4.0. {site.repoUrl ? 'Contributions are welcome, signed off with the DCO; there is no CLA.' : 'The source is not public yet; contributions will be welcome, signed off with the DCO, once it is.'}{site.workingName && ` ${site.name} is a working name.`}
+        Kinherd is free, without paid features. The code is under Apache-2.0, the documentation under CC-BY-4.0, and
+        contributions are welcome.
       </p>
-      <p>
-        <a href="/download/" class="link">Download</a>, <a href="/docs/getting-started/introduction/" class="link">read the docs</a>
-        or see <a href="/open-source/" class="link">how to contribute</a>.
+      <p class="flex flex-wrap gap-x-5 gap-y-1">
+        <a href="/open-source/" class="link">What we promise</a>
+        <a href={site.repoUrl} class="link">Source on GitHub</a>
+        <a href="/docs/getting-started/introduction/" class="link">Documentation</a>
       </p>
     </div>
   </Section>

@@ -1,17 +1,21 @@
 # Kinherd
 
-Kinherd is an open-source (Apache-2.0) AI hub for the devices you already own. You run one small hub; your phones,
-TVs and computers connect to it as nodes and run the models; your apps call the hub with an OpenAI-compatible API
-and their own key. Project site: https://kinherd.dev.
+Kinherd is free, open-source software that runs AI models on the phones, TVs and computers you already own, through
+one small hub you run yourself. Your devices connect to the hub as nodes and run the models; your apps call the hub
+with an OpenAI-compatible API and their own key.
 
-**New here? [docs/QUICKSTART.md](docs/QUICKSTART.md)** runs a hub, adds a Linux machine or an Android phone as a
-node and calls it with curl or the OpenAI SDKs in about 10 minutes.
+- **https://kinherd.dev** is the site of this project: documentation, compatibility registry, downloads.
+- **https://kinherd.com** is Kinherd Cloud, a hosted service (private beta). With Kinherd you run the hub yourself;
+  Kinherd Cloud runs it for you.
 
-- **Hub:** one Go binary, usually in Docker. It holds the keys (model scopes, rate limits, daily quotas), the audit
-  log, Prometheus metrics, the dashboard and the router. It runs no models itself.
+**New here? [docs/QUICKSTART.md](docs/QUICKSTART.md)** runs a hub, adds a device as a node and calls it with curl or
+the OpenAI SDKs.
+
+- **Hub:** one Go program, usually in Docker. It checks each app's key and limits, picks the device, logs the request
+  and has a dashboard. It runs no models itself.
 - **Nodes:** the Android app for phones, TVs and set-top boxes (LiteRT on the GPU or NPU; an NNAPI build for TVs and
-  32-bit devices) and `kinherd-node` for Linux and macOS (image models, and chat models through llama.cpp,
-  [docs/LLM.md](docs/LLM.md)).
+  32-bit devices; chat models on phones), and `kinherd-node` for Linux and macOS (chat models through llama.cpp,
+  [docs/LLM.md](docs/LLM.md); on Linux also image models).
 - **APIs:** OpenAI-compatible (`/openai/v1`), Anthropic Messages, a native API for raw image bytes, and same-device
   IPC on Android.
 
@@ -20,15 +24,29 @@ things can change that, and both are off until the operator sets them up: a clou
 (`openai.providers`), and a public URL in front of the hub for nodes or clients away from home. Every answer says
 which way it went (`X-AIGW-Path: local|cloud`), and a key marked `"local": true` is refused anything but a local
 path ([docs/SERVER.md](docs/SERVER.md#local-only-and-the-path-indicator)). A client can also seal a request for the
-node that runs it, so the hub relays only ciphertext.
+node that runs it, so the hub relays only ciphertext ([docs/E2E.md](docs/E2E.md)).
 
-**Hosted option.** Kinherd Cloud (kinherd.com) runs the hub for people who would rather not host it; it is in private
-beta. Credits sharing, where accounts use each other's spare device capacity ([docs/CREDITS.md](docs/CREDITS.md)),
-is used only there; on a self-hosted hub it is off by default.
+## Our promise
 
-Integrations: event-driven tools such as Home Assistant connect through the MQTT bridge
-([docs/MQTT-BRIDGE.md](docs/MQTT-BRIDGE.md), how-to in [docs/HOME-ASSISTANT.md](docs/HOME-ASSISTANT.md)). The model
-package format is in [docs/MODEL_PACKAGE.md](docs/MODEL_PACKAGE.md).
+- Kinherd is free. The code is under the Apache License 2.0, and what has been released stays that way.
+- There are no paid features and no licence key, and nothing that is free becomes paid.
+- Kinherd works without Kinherd Cloud. No part of the hub, the nodes or the apps needs it.
+- Kinherd Cloud runs the same public hub code, unmodified. What it needs in the hub is built here first, for
+  everybody.
+- The code has no analytics, and nothing in it reports your usage to the project.
+- You can download your account's data at any time, free, and import it into your own hub.
+
+The services around the hosted hub (sign-up, placing accounts on hubs, billing and backups) are not open source; none
+of them is needed to run Kinherd. More on https://kinherd.dev/open-source/.
+
+## What else is here
+
+Accounts with passkeys ([docs/ACCOUNTS.md](docs/ACCOUNTS.md)), groups that share devices for free
+([docs/GROUPS.md](docs/GROUPS.md)), direct connections at home ([docs/DIRECT.md](docs/DIRECT.md)), and small helpers
+for JavaScript and Python ([sdk/](sdk/)). MQTT-driven tools such as Home Assistant connect through the MQTT bridge
+([docs/MQTT-BRIDGE.md](docs/MQTT-BRIDGE.md), how-to in [docs/HOME-ASSISTANT.md](docs/HOME-ASSISTANT.md)). A hub can
+also let accounts use each other's devices for credits; this is off by default ([docs/CREDITS.md](docs/CREDITS.md)).
+The model package format is in [docs/MODEL_PACKAGE.md](docs/MODEL_PACKAGE.md).
 
 The reference model is **CLIP ViT-L/14-336** (image encoder, 16-bit weights, 582 MB) on the GPU through LiteRT 2:
 about 1.5 s per photo on a Pixel 7 Pro, 1.65 s round trip from a laptop on the same network.
@@ -52,7 +70,7 @@ Kinherd was called IoT AI Gateway before the rename; some identifiers keep the o
                  RunnerSelector ── walks manifest "accelerators" ──▶ LiteRtRunnerFactory (per build flavor)
                                        litert2: CompiledModelRunner (GPU/NPU/CPU, float32) + InterpreterRunner (XNNPACK)
                                        nnapi:   InterpreterRunner + NNAPI delegate (npu), XNNPACK (cpu)
-                 ModelRegistry ── models/<id>/manifest.json, PackageVerifier (SHA-256 now, Ed25519 hook)
+                 ModelRegistry ── models/<id>/manifest.json, PackageVerifier (SHA-256), SignatureVerifier (Ed25519)
 
  node mode:  hub (home server, wss://…/v1/nodes/connect) ◀──outbound WebSocket── HubLink ──▶ GatewayApi.hubRun ──▶ ModelScheduler
              (no API port with "listen": false; same-device IPC keeps working)
@@ -396,7 +414,8 @@ trusted or routed to automatically: give the node a node token (self-registratio
 - **Limits:** per-token rate limit, maximum body size, decoded images down-sampled to `maxImageSide`, and one worker
   per model with a bounded queue (a full queue answers 429 rather than piling up).
 - **Model integrity:** every package's SHA-256 is checked before it is served (cached in `.verified`). Unknown
-  manifest fields are rejected. Signatures are a documented hook (`SignatureVerifier`) and are not checked yet.
+  manifest fields are rejected. Packages from the hub need a valid signature by a trusted publisher key; a package
+  copied onto the device by hand may be unsigned unless `requireSignature` is set.
 - **Logs:** `audit.jsonl` records who called what (time, client, ip, method, endpoint, model, status, ms, bytes).
   Neither log ever contains tokens or image data.
 - **Power:** the partial wake lock is held only on external power (devices without a battery, such as TVs, always
@@ -406,8 +425,9 @@ trusted or routed to automatically: give the node a node token (self-registratio
   network. At most one hop is allowed. Gateways found over mDNS are informational only.
 - **WebSocket hub link:** outbound only; TLS with the system trust store and host-name verification (or a
   `certSha256` pin for a self-hosted hub; redirects are not followed). The node token lives only in `gateway.conf`
-  and is never logged or shown. With `"listen": false` the node has no network attack surface at all; the hub can
-  only run installed models through the same limits as any client, and the node never forwards.
+  and is never logged or shown. With `"listen": false` the node's API port is closed; only the direct port below
+  stays open, unless `"direct": false`. The hub can only run installed models through the same limits as any client,
+  and the node never forwards.
 - **Direct connections:** the node's direct port accepts only hub-signed, single-use tickets for its own models
   (never API tokens) and only from private addresses; clients pin the node certificate's SHA-256 that the hub
   reported. See [docs/DIRECT.md](docs/DIRECT.md) §6.

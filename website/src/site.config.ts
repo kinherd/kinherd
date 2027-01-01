@@ -47,14 +47,15 @@ export const site = {
   workingName,
   /** Short name for tight spaces (mobile header, OG image footer). */
   shortName: 'Kinherd',
-  /** One-line value proposition. */
-  tagline: 'A self-hosted AI API that runs models on the phones, TVs and computers you already own.',
+  /** The home page headline, also in the footer and on the link preview image. */
+  tagline: 'Run AI models on the phones, TVs and computers you already own',
   /** The home page <title> (kept under about 60 characters so search results do not cut it). */
   homeTitle: 'Kinherd: self-hosted AI on your own devices',
-  /** Positioning shorthand used in hero eyebrows and meta descriptions. */
-  positioning: 'A self-hosted AI gateway for the devices you already own',
+  /** The small line above the headline (home page and link preview image). */
+  positioning: 'Free and open source, on your own hub',
+  /** What Kinherd is, in one sentence. README.md opens with the same one (tests/claims.test.ts). */
   description:
-    'A hub with an OpenAI-compatible API, keys, quotas and an audit log in front of your own phones, TVs, Linux boxes and Macs. Requests run on those devices; nodes dial out to the hub.',
+    'Kinherd is free, open-source software that runs AI models on the phones, TVs and computers you already own, through one small hub you run yourself.',
   /** Canonical origin of the website (no trailing slash). PUBLIC_SITE_URL (or SITE_URL). */
   url,
   /** Domain shown in copy: the host of `url`. */
@@ -69,9 +70,9 @@ export const site = {
   /** Source repository (public since 2026-11-29). */
   repoUrl: 'https://github.com/kinherd/kinherd',
   /**
-   * Public base URL of the hub (no trailing slash). The site reads `GET {hubUrl}/public/v1/registry` and
-   * `/public/v1/market` (relative paths when `siteOnHub` or the hub is the
-   * site's own origin: src/lib/env.ts). PUBLIC_HUB_URL. On another origin the hub must list `url` in AIGW_PUBLIC_ORIGINS (CORS).
+   * Public base URL of the hub (no trailing slash). The site reads `GET {hubUrl}/public/v1/registry`
+   * (a relative path when `siteOnHub` or the hub is the site's own origin: src/lib/env.ts). PUBLIC_HUB_URL. On another
+   * origin the hub must list `url` in AIGW_PUBLIC_ORIGINS (CORS).
    */
   hubUrl,
   /**

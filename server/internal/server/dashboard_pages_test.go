@@ -229,7 +229,7 @@ func TestDashboardModerationKeepsFilter(t *testing.T) {
 	_, p, _ := b.get("/admin/registry?status=works&all=1")
 	m := regexp.MustCompile(`name="back" value="([^"]+)"`).FindStringSubmatch(p)
 	if m == nil {
-		t.Skip("no result to moderate")
+		t.Fatal("the page has no moderation form that names its filter")
 	}
 	st, _, h := b.post("/admin/registry/nodes/exclude", url.Values{"csrf": {csrfOf(t, p)}, "node": {"tv"}, "owner": {"1"}, "back": {html.UnescapeString(m[1])}})
 	if st != http.StatusSeeOther || h.Get("Location") != "/admin/registry?status=works&all=1" {

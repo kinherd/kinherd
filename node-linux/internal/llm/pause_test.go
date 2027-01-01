@@ -95,3 +95,34 @@ func TestPauseDuringHealthCheck(t *testing.T) {
 		t.Errorf("%d health checks, want none after the pause in the third", got)
 	}
 }
+
+// A pause stops a url model at once, also when its server hangs: no health check comes first.
+func TestPauseWithHangingURLServer(t *testing.T) {
+	var hang atomic.Bool
+	gone := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hang.Load() {
+			select {
+			case <-r.Context().Done():
+			case <-gone:
+			}
+		}
+	}))
+	defer srv.Close()
+	defer close(gone)
+	s := New(Config{ID: "m", URL: srv.URL}, quiet())
+	s.LoadPoll, s.HealthEvery = 10*time.Millisecond, time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	s.SetActive(true)
+	go func() { defer close(done); s.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	waitState(t, s, StateLoaded)
+	hang.Store(true)
+	start := time.Now()
+	s.SetActive(false)
+	waitState(t, s, StateUnloaded)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("the pause took %s", took)
+	}
+}

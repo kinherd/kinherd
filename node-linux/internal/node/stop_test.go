@@ -27,6 +27,7 @@ import (
 	"kinherd.dev/hub/node-linux/internal/guest"
 	"kinherd.dev/hub/node-linux/internal/hub"
 	"kinherd.dev/hub/node-linux/internal/llm"
+	"kinherd.dev/hub/node-linux/internal/pkg"
 	"kinherd.dev/hub/node-linux/internal/runtime"
 )
 
@@ -586,5 +587,41 @@ func TestRecipeWaitsForTheLink(t *testing.T) {
 	h.send(c, recipesFrame(t, goodRecipe))
 	if m := h.next("recipe status", status); m["status"] != "applied" {
 		t.Errorf("recipe status %v", m)
+	}
+}
+
+// The link drops while a recipe applies: the hub hears how it ended once it is back, and hears it once.
+func TestRecipeStatusAfterTheLinkWasDown(t *testing.T) {
+	h := newLinkHub(t, false)
+	h.files = testPackage(t, "pkg-c", seedKey(200))
+	n := servingNode(t, h)
+	on := true
+	n.Settings.AutoApplyRecipes = &on
+	fakeModels(t)
+	c, load := (*websocket.Conn)(nil), loadModel
+	loadModel = func(p *pkg.Package, o runtime.LoadOptions) (*runtime.Model, error) {
+		h.set(true, nil)
+		c.CloseNow()
+		wait(t, "the lost link", func() bool { return n.link.Load().Status().State == hub.StateBackoff })
+		return load(p, o)
+	}
+	serve(t, n)
+	c = <-h.conns
+	h.send(c, recipesFrame(t, goodRecipe))
+	wait(t, "the end of the try", func() bool { st := n.readRecipeState(); return st.Status == "applied" && st.Unsent })
+	h.set(false, nil)
+	c = <-h.conns
+	h.send(c, recipesFrame(t, goodRecipe))
+	status := func(m map[string]any) bool { return m["type"] == "recipeStatus" }
+	if m := h.next("recipe status", status); m["recipe"] != "r" || m["status"] != "applied" || !strings.Contains(fmt.Sprint(m["notes"]), "p50 invoke") {
+		t.Errorf("recipe status %v", m)
+	}
+	h.send(c, recipesFrame(t, goodRecipe))
+	h.send(c, job("j1"))
+	if m := h.next("answer", func(m map[string]any) bool { return status(m) || m["id"] == "j1" }); status(m) {
+		t.Errorf("told again: %v", m)
+	}
+	if n.readRecipeState().Unsent {
+		t.Error("still counts as not sent")
 	}
 }

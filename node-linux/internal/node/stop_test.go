@@ -329,3 +329,39 @@ func TestPairingChange(t *testing.T) {
 		t.Errorf("the pairing is back: %v", err)
 	}
 }
+
+// A paused node looks at the machine less often, a serving one as often as the policy says.
+func TestSampleEvery(t *testing.T) {
+	for _, x := range []struct {
+		check   time.Duration
+		serving bool
+		want    time.Duration
+	}{{2 * time.Second, true, 2 * time.Second}, {2 * time.Second, false, pausedEvery}, {time.Minute, false, time.Minute}} {
+		if got := sampleEvery(x.check, x.serving); got != x.want {
+			t.Errorf("sampleEvery(%s, %v) = %s", x.check, x.serving, got)
+		}
+	}
+}
+
+// status.json follows the link at once, and is otherwise written every statusEvery.
+func TestStatusFileWrites(t *testing.T) {
+	h := newLinkHub(t, false)
+	n := servingNode(t, h)
+	n.Settings.Policy.CheckSeconds = 60
+	fakeModels(t)
+	serve(t, n)
+	c := <-h.conns
+	read := func() (st Status) {
+		b, _ := os.ReadFile(filepath.Join(n.Paths.State, "status.json"))
+		_ = json.Unmarshal(b, &st)
+		return st
+	}
+	wait(t, "connected in status.json", func() bool { return read().Link.State == hub.StateConnected })
+	at := read().UpdatedAt
+	time.Sleep(lookEvery + time.Second/2)
+	if now := read().UpdatedAt; !now.Equal(at) {
+		t.Errorf("written again after %s without a change", now.Sub(at))
+	}
+	h.send(c, job("j1"))
+	wait(t, "the job in status.json", func() bool { return read().Link.Served == 1 })
+}

@@ -285,3 +285,12 @@ func WriteJSON(path string, v any) error {
 	}
 	return WriteSecret(path, append(b, '\n'))
 }
+
+// WriteSnapshot is WriteJSON without waiting for the disk, for a file that is written often and may be lost.
+func WriteSnapshot(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return write(path, append(b, '\n'), false)
+}

@@ -624,7 +624,7 @@ type ModelStatus struct {
 	SignedBy string  `json:"signedBy,omitempty"`
 }
 
-// Status is state/status.json, written every few seconds by `run` and read by `status`.
+// Status is state/status.json, written by `run` on a change and every statusEvery, and read by `status` and `up`.
 type Status struct {
 	PID       int               `json:"pid"`
 	Version   string            `json:"version"`
@@ -742,7 +742,8 @@ func (n *Node) Serve(ctx context.Context) error {
 	work, stopWork := context.WithCancel(context.WithoutCancel(ctx)) // goes on after ctx until the jobs are done
 	defer stopWork()
 	n.work = work
-	d, _ := g.Update(time.Now(), sampler.Sample(time.Now()))
+	sampled := time.Now()
+	d, _ := g.Update(sampled, sampler.Sample(sampled))
 	n.SetDecision(d)
 
 	var wg sync.WaitGroup
@@ -754,16 +755,35 @@ func (n *Node) Serve(ctx context.Context) error {
 	go func() { defer wg.Done(); n.link.Run(work) }()
 	wg.Add(1)
 	go func() { defer wg.Done(); n.revocationLoop(work, n.welcomed) }() // revocation.go
-	ready := n.llmReady()
 	statusPath := filepath.Join(n.Paths.State, "status.json")
-	tick := time.NewTicker(every)
+	look := min(every, lookEvery)
+	tick := time.NewTicker(look)
 	defer tick.Stop()
-	_ = config.WriteJSON(statusPath, n.Status())
-	lastWrite := time.Now()
+	loading := time.NewTicker(loadingEvery)
+	defer loading.Stop()
+	ready, said, written := n.llmReady(), "", time.Time{}
+	write := func(st Status) {
+		if err := config.WriteSnapshot(statusPath, st); err != nil {
+			n.Log.Warn("cannot write status", "err", err)
+		}
+		written = time.Now()
+	}
 	stop := ctx.Done()
 	var result error
 	var idle <-chan struct{} // closed when a stopping node may end
 	for {
+		if r := n.llmReady(); r != ready { // a chat model finished loading or went away: tell the hub now
+			ready = r
+			n.link.Nudge()
+		}
+		if s := n.summary(); s != said || time.Since(written) >= statusEvery {
+			said = s
+			write(n.Status())
+		}
+		var load <-chan time.Time
+		if n.llmLoading() {
+			load = loading.C
+		}
 		select {
 		case <-stop:
 			stop, idle = nil, n.finishJobs()
@@ -772,27 +792,18 @@ func (n *Node) Serve(ctx context.Context) error {
 			wg.Wait()
 			st := n.Status()
 			st.Link.State = hub.StateStopped
-			_ = config.WriteJSON(statusPath, st)
+			write(st)
 			return result
 		case <-jobDone:
-			if err := config.WriteJSON(statusPath, n.Status()); err != nil {
-				n.Log.Warn("cannot write status", "err", err)
-			}
-			lastWrite = time.Now()
+			written = time.Time{}
+		case <-load:
 		case now := <-tick.C:
-			d, changed := g.Update(now, sampler.Sample(now))
-			n.SetDecision(d)
-			if r := n.llmReady(); r != ready { // a chat model finished loading or went away: tell the hub now
-				ready, changed = r, true
-				n.link.Nudge()
+			if now.Sub(sampled) >= sampleEvery(every, n.serving.Load())-look/2 {
+				sampled = now
+				d, _ := g.Update(now, sampler.Sample(now))
+				n.SetDecision(d)
 			}
 			n.reloadTrust() // trust.json edited while running
-			if changed || now.Sub(lastWrite) >= 5*time.Second {
-				if err := config.WriteJSON(statusPath, n.Status()); err != nil {
-					n.Log.Warn("cannot write status", "err", err)
-				}
-				lastWrite = now
-			}
 			if stop != nil && n.WatchPairing {
 				if result = n.pairingChange(); result != nil {
 					n.Log.Info("stopping: " + result.Error())
@@ -801,6 +812,26 @@ func (n *Node) Serve(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+const (
+	// statusEvery is how often status.json is written when nothing changes; its readers take up to 30 s as alive.
+	statusEvery = 15 * time.Second
+	// lookEvery is how often the node looks for changes: the link, the pairing, trust.json.
+	lookEvery = 2 * time.Second
+	// pausedEvery is how often a paused node looks whether it may serve: each look starts a program (loginctl, or
+	// pmset and ioreg). A serving node looks every policy.checkSeconds, so it still pauses at once.
+	pausedEvery = 10 * time.Second
+	// loadingEvery is how often the node looks at a chat model that loads.
+	loadingEvery = 250 * time.Millisecond
+)
+
+// sampleEvery is how often the guest policy looks at the machine.
+func sampleEvery(check time.Duration, serving bool) time.Duration {
+	if serving {
+		return check
+	}
+	return max(check, pausedEvery)
 }
 
 // finishMax is how long a stopping node waits for its running jobs (a chat answer takes up to 10 minutes).
@@ -833,6 +864,29 @@ func (n *Node) finishJobs() <-chan struct{} {
 		}
 	}()
 	return done
+}
+
+// llmLoading reports whether a chat model is on its way to serve.
+func (n *Node) llmLoading() bool {
+	for _, l := range n.llms {
+		if l.Active() && !l.Ready() {
+			return true
+		}
+	}
+	return false
+}
+
+// summary changes when status.json is worth writing at once: the link, the policy's verdict, a model or the recipe.
+func (n *Node) summary() string {
+	ls := n.link.Status()
+	s := fmt.Sprintln(ls.State, ls.URL, ls.Pending, ls.LastError, ls.Sealing, n.serving.Load())
+	for _, l := range n.llms {
+		st := l.Status()
+		s += fmt.Sprintln(st.ID, st.State, st.PID, st.Error, st.Waiting)
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return s + n.recipeMsg
 }
 
 func trunc(s string, n int) string {

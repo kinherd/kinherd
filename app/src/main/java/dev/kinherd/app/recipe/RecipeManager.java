@@ -457,6 +457,22 @@ public final class RecipeManager implements HubLink.Extension {
         return queued.contains(recipeId) ? "queued" : null;
     }
 
+    /** Why a listed recipe that is due does not start by itself, for the status screen, or null. */
+    public synchronized String waitingFor(String recipeId) {
+        return waiting != null && startsAt(recipeId) <= clock.getAsLong() ? waiting : null;
+    }
+
+    /** Whether a listed recipe that failed is tried again without a tap. */
+    public synchronized boolean retries(String recipeId) { return startsAt(recipeId) != NEVER; }
+
+    /** {@link #dueAt} of a listed recipe; {@link #NEVER} while it is queued or being applied. */
+    private long startsAt(String recipeId) {
+        if (activity(recipeId) != null) return NEVER;
+        for (Entry e : entries)
+            if (e.mismatch == null && e.recipe.id.equals(recipeId)) return dueAt(store.outcome(recipeId), e.recipe, autoApply.getAsBoolean(), clock.getAsLong());
+        return NEVER;
+    }
+
     /** Text for the status screen: matching recipes with models, prerequisites, known issues and the last outcome. */
     public synchronized String describe() {
         StringBuilder b = new StringBuilder();
@@ -484,8 +500,8 @@ public final class RecipeManager implements HubLink.Extension {
                 if (o != null) b.append("    last: ").append(o.status).append(" (v").append(o.version).append(')')
                         .append(o.notes.isEmpty() ? "" : ": " + o.notes).append('\n');
                 else b.append("    not applied yet").append(autoApply.getAsBoolean() ? "" : " (tap Apply)").append('\n');
-                if (waiting != null && dueAt(o, r, autoApply.getAsBoolean(), clock.getAsLong()) <= clock.getAsLong())
-                    b.append("    waiting: ").append(waiting).append(" (Apply starts it now)\n");
+                String held = waitingFor(r.id);
+                if (held != null) b.append("    waiting: ").append(held).append(" (Apply starts it now)\n");
             }
         }
         if (other > 0) b.append("• ").append(other).append(" recipe(s) from the hub do not match this device\n");

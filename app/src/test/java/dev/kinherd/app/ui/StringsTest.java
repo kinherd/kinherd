@@ -52,6 +52,13 @@ public class StringsTest {
             assertTrue(name, devices.contains(">" + name + "<"));
         }
         for (String hint : new String[]{"pair_find_chosen", "pair_code_required"}) assertTrue(hint, app.get(hint).contains(app.get("pair_device_code_button")));
+        for (String hint : new String[]{"recipe_wait_unmetered", "recipe_retries", "recipe_try_again"}) assertTrue(hint, app.get(hint).contains(app.get("recipe_apply")));
+    }
+
+    /** Automatic recipes do not download on mobile data: where they are turned on says so. */
+    @Test public void automaticRecipesNameTheNetworkTheyWaitFor() {
+        for (String name : new String[]{"auto_confirm_body", "settings_auto_apply_summary", "recipe_wait_unmetered"})
+            assertTrue(name, app.get(name).contains("unmetered network"));
     }
 
     @Test public void nothingIsPaidOut() {

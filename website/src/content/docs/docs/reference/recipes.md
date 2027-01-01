@@ -387,7 +387,8 @@ can start from those numbers, and the node's `benchmark` frames then replace the
    did not survive the apply), the Android app tries the recipe again after 1, 5, 30, 120 and 360 minutes. A refusal
    (a signature, a digest, a recipe that does not fit) is not repeated; **Apply** in the app or a new version starts it
    again. After each welcome the app starts nothing by itself until the trust updates, the revocation list and the
-   recipes of that welcome are in.
+   recipes of that welcome are in. A recipe with packages also waits while the network is metered (mobile data); **Apply**
+   starts it at once.
 6. The hub stores the latest status per recipe version and node, with the node's device in the registry's device
    table. "Verified on N devices" counts distinct devices (manufacturer, model, SoC, OS) with `applied`.
 

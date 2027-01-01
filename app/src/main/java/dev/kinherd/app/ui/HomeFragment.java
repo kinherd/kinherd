@@ -287,7 +287,7 @@ public final class HomeFragment extends BaseFragment {
         Ui.chip(row.findViewById(R.id.recipe_chip), Texts.recipeChip(requireContext(), r.chip), Texts.recipeTone(r.chip),
                 r.chip == UiState.RecipeChip.APPLIED ? R.drawable.ic_check_circle : 0);
         StringBuilder d = new StringBuilder();
-        String plain = Texts.recipeProblem(requireContext(), r.problem);
+        String plain = Texts.recipeProblem(requireContext(), r);
         if (plain != null) d.append(plain);
         if (r.detail != null) d.append(d.length() == 0 ? "" : "\n").append(plain == null ? r.detail : getString(R.string.details_prefix, r.detail));
         for (String p : r.prerequisites) d.append(d.length() == 0 ? "" : "\n").append(getString(R.string.recipe_prerequisite, p));

@@ -154,7 +154,7 @@
     <string name="reset_done_keys">Pairing reset; trusted publisher keys forgotten</string>
     <string name="reset_forget_keys">Reset and forget keys</string>
     <string name="auto_confirm_title">Apply recipes automatically?</string>
-    <string name="auto_confirm_body">Recipes signed with a publisher key you trust are installed and tested as soon as the hub sends them, without asking you first. You can switch this off again in Settings.</string>
+    <string name="auto_confirm_body">Recipes signed with a publisher key you trust are installed and tested without asking you first. Downloads wait for an unmetered network. You can switch this off again in Settings.</string>
     <string name="auto_confirm_accept">Turn on</string>
 
     <!-- Home -->
@@ -296,9 +296,13 @@
     <string name="recipe_chip_update">Update available</string>
     <string name="recipe_chip_failed">Failed</string>
     <string name="recipe_problem_untrusted_key">Signed by a publisher key this device doesn\'t trust yet. Review the hub\'s publisher keys in Settings; once you trust it, the recipe is checked again.</string>
-    <string name="recipe_problem_not_ready">The app was restarting when this recipe ran. Tap Apply to try again.</string>
-    <string name="recipe_problem_download">A model for this recipe couldn\'t be downloaded or checked. Tap Apply to try again.</string>
-    <string name="recipe_problem_other">This recipe couldn\'t be applied. Tap Apply to try again.</string>
+    <string name="recipe_problem_not_ready">The app was restarting when this recipe ran.</string>
+    <string name="recipe_problem_download">A model for this recipe couldn\'t be downloaded or checked.</string>
+    <string name="recipe_problem_other">This recipe couldn\'t be applied.</string>
+    <string name="recipe_try_again">Tap Apply to try again.</string>
+    <string name="recipe_retries">The app tries again by itself. Tap Apply to try now.</string>
+    <string name="recipe_wait_unmetered">This network is metered, such as mobile data. The recipe waits for an unmetered network. Tap Apply to start it now.</string>
+    <string name="recipe_wait_hub">Waiting for your hub. The recipe starts by itself as soon as the hub has answered.</string>
     <string name="recipe_chip_applying">Applying</string>
     <string name="recipe_chip_queued">Queued</string>
     <string name="recipe_chip_not_applied">Not applied</string>
@@ -464,7 +468,7 @@
     <string name="settings_direct_port_invalid">Enter a port between 1024 and 65535.</string>
     <string name="settings_section_recipes">Recipes</string>
     <string name="settings_auto_apply">Apply recipes automatically</string>
-    <string name="settings_auto_apply_summary">Apply signed recipes from your hub as they arrive.</string>
+    <string name="settings_auto_apply_summary">Apply signed recipes from your hub without asking. Downloads wait for an unmetered network.</string>
     <string name="settings_section_pairing">Pairing</string>
     <string name="settings_paired_with">Paired with</string>
     <string name="settings_not_paired">Not paired</string>

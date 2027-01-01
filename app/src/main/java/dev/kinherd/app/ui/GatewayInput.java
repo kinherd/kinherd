@@ -126,6 +126,10 @@ public final class GatewayInput {
         public int version;
         /** "applying[: step]", "queued" or null. */
         public String activity;
+        /** Why it does not start by itself although it is due, or null. */
+        public String waiting;
+        /** Tried again without a tap. */
+        public boolean retries;
         /** Last outcome ("applied", "failed", …) or null when never applied. */
         public String outcome, outcomeNotes;
         public int outcomeVersion;

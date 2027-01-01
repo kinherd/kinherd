@@ -91,6 +91,7 @@ public class RecipeRetryTest {
         env.installError = new dev.kinherd.app.model.PackageInstaller.InstallException("model.tflite: hub answered HTTP 404 (package not on the hub)");
         assertEquals(1, pushAfter(0));
         assertEquals(0, store.outcome("tv").retryAtMs);
+        assertFalse(manager.retries("tv"));
         assertEquals(1, pushAfter(100_000));
     }
 
@@ -131,6 +132,7 @@ public class RecipeRetryTest {
         env.noDownload = "the network is metered";
         assertEquals(0, pushAfter(0));
         assertTrue(manager.describe(), manager.describe().contains("waiting: the network is metered"));
+        assertEquals(RecipeApplier.METERED, manager.waitingFor("tv"));
         env.noDownload = null;
         manager.welcomed(null); // the link came back, on Wi-Fi
         assertEquals(1, pushAfter(0));
@@ -138,6 +140,7 @@ public class RecipeRetryTest {
         assertTrue(manager.apply("tv"));
         RecipeApplyTest.drain(worker);
         assertEquals(2, env.installs());
+        assertEquals(null, manager.waitingFor("tv")); // applied: waits for nothing
     }
 
     /** The network turns metered while another recipe downloads: the one behind it waits, and no try is counted. */
@@ -183,6 +186,8 @@ public class RecipeRetryTest {
         assertTrue(manager.apply("tv"));
         RecipeApplyTest.drain(worker);
         assertEquals(1, env.installs());
+        assertTrue(manager.retries("tv"));
+        assertEquals(null, manager.waitingFor("tv")); // not due yet
         start(); // who started it survives the process
         assertEquals(2, pushAfter(1));
         assertEquals(3, pushAfter(5));
@@ -201,6 +206,7 @@ public class RecipeRetryTest {
             auto = false;
             start();
             assertEquals(1, pushAfter(100_000));
+            assertFalse(manager.retries("tv"));
             auto = true;
             assertEquals(2, pushAfter(0));
         }

@@ -205,6 +205,8 @@ final class GatewayStatusSource implements StatusSource {
             GatewayInput.RecipeIn x = new GatewayInput.RecipeIn();
             x.id = r.id; x.title = r.title; x.author = r.author; x.version = r.version; x.flavor = r.flavor;
             x.activity = rm.activity(r.id);
+            x.waiting = rm.waitingFor(r.id);
+            x.retries = rm.retries(r.id);
             RecipeStore.Outcome o = store.outcome(r.id);
             if (o != null) { x.outcome = o.status; x.outcomeNotes = o.notes; x.outcomeVersion = o.version; }
             for (Recipe.ModelSpec m : r.models) x.modelIds.add(m.id);

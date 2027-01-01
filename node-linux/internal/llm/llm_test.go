@@ -440,6 +440,22 @@ func TestManagedProcessRestartsAfterCrash(t *testing.T) {
 	<-done
 }
 
+// A starting llama-server is asked ten times a second whether it has loaded.
+func TestLoadPollDefault(t *testing.T) {
+	over, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, x := range []struct {
+		c    Config
+		want time.Duration
+	}{{Config{ID: "m", Model: "/m.gguf"}, 100 * time.Millisecond}, {Config{ID: "m", URL: "http://127.0.0.1:1"}, 500 * time.Millisecond}} {
+		s := New(x.c, quiet())
+		s.Run(over)
+		if s.LoadPoll != x.want {
+			t.Errorf("url %q: every %s, want %s", x.c.URL, s.LoadPoll, x.want)
+		}
+	}
+}
+
 func TestMissingBinary(t *testing.T) {
 	s := New(Config{ID: "m", Model: "/m.gguf", Binary: "/nonexistent/llama-server"}, quiet())
 	s.MaxBackoff = 20 * time.Millisecond

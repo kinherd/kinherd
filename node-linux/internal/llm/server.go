@@ -37,7 +37,8 @@ type Server struct {
 	Log *slog.Logger
 
 	// HealthEvery is the health-check period of a running server (default 15 s; 3 failures in a row restart it);
-	// LoadPoll the period while it loads (default 500 ms); MaxBackoff caps the restart backoff (default 60 s).
+	// LoadPoll the period while it loads (default 100 ms; 500 ms for a url model, which may be off for days);
+	// MaxBackoff caps the restart backoff (default 60 s).
 	HealthEvery, LoadPoll, MaxBackoff time.Duration
 
 	// PinFile keeps the first-use pins and the hash cache (pin.go); empty checks only config.json's digests.
@@ -377,7 +378,10 @@ func (s *Server) Run(ctx context.Context) {
 		s.HealthEvery = 15 * time.Second
 	}
 	if s.LoadPoll <= 0 {
-		s.LoadPoll = 500 * time.Millisecond
+		s.LoadPoll = 100 * time.Millisecond
+		if s.URL != "" {
+			s.LoadPoll = 500 * time.Millisecond
+		}
 	}
 	if s.MaxBackoff <= 0 {
 		s.MaxBackoff = time.Minute

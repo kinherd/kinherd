@@ -91,7 +91,7 @@ public final class Result {
 
     /** Path details that never left the owner's LAN (docs/SERVER.md, "Local only and the path indicator"). */
     public static final String PATH_IPC = "ipc", PATH_DIRECT_LAN = "direct-lan", PATH_HUB_LAN = "hub-lan";
-    /** Path details that went via the cloud (the public URL / Cloudflare, or a cloud provider). */
+    /** Path details that left the owner's network (the public URL, or a cloud provider). */
     public static final String PATH_HUB_PUBLIC = "hub-public", PATH_DIRECT_PUBLIC = "direct-public", PATH_CLOUD_PROVIDER = "cloud-provider";
 
     /** True for the local path details ({@code ipc}, {@code direct-lan}, {@code hub-lan}). */
@@ -177,6 +177,6 @@ public final class Result {
 
     @Override public String toString() {
         return modelId + " v" + modelVersion + " on " + backend + " by " + servedBy + (via == null ? "" : " via " + via) + " [" + path
-                + (pathDetail == null ? "" : ", " + pathDetail + (isLocal() ? ", local" : ", via cloud")) + "]";
+                + (pathDetail == null ? "" : ", " + pathDetail + (isLocal() ? ", local" : ", not on your network")) + "]";
     }
 }

@@ -27,7 +27,7 @@ public class PathIndicatorTest {
         assertEquals("hub-public", pub.pathDetail());
         assertFalse(pub.isLocal());
         assertEquals("cloud", pub.locality());
-        assertTrue(pub.toString().contains("via cloud"));
+        assertTrue(pub.toString().contains("not on your network"));
     }
 
     @Test public void headerWinsAndOlderHubsAreUnknown() throws Exception {

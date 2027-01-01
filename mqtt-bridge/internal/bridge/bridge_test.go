@@ -403,7 +403,7 @@ func TestDiscovery(t *testing.T) {
 		t.Fatalf("sensor %v", sensor)
 	}
 	dev := sensor["device"].(map[string]any)
-	if ids := dev["identifiers"].([]any); len(ids) != 1 || ids[0] != "aigw_bridge" || dev["sw_version"] != "test" {
+	if ids := dev["identifiers"].([]any); len(ids) != 1 || ids[0] != "aigw_bridge" || dev["name"] != "Kinherd" || dev["sw_version"] != "test" {
 		t.Fatalf("device %v", dev)
 	}
 	var event map[string]any

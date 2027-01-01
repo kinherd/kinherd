@@ -64,7 +64,7 @@ func (b *Bridge) discoveryMessages(e entity) []message {
 	uid := d.NodeID + "_" + e.objectID
 	device := map[string]any{
 		"identifiers":  []string{d.NodeID + "_bridge"},
-		"name":         "AI Gateway",
+		"name":         "Kinherd",
 		"manufacturer": "Kinherd",
 		"model":        "MQTT bridge",
 		"sw_version":   b.version,

@@ -147,7 +147,6 @@ legend { padding: 0; font-size: .9rem; color: var(--muted); margin-bottom: .4rem
 /* code */
 pre { margin: .5rem 0; padding: .8rem; background: var(--subtle); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; white-space: pre; }
 pre.copy { user-select: all; border-style: dashed; border-color: var(--ok); }
-.code-wrap { position: relative; }
 .usercode { font: 600 1.4rem/1.2 var(--mono); letter-spacing: .08em; }
 
 /* key facts on the approval card */
@@ -160,10 +159,6 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: .5rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
-.stats { display: flex; flex-wrap: wrap; gap: .75rem; margin-bottom: 1rem; }
-.stat { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .6rem .9rem; }
-.stat .n { font-weight: 650; font-size: 1.2rem; }
-form.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: .75rem; align-items: end; }
 label.check { flex-direction: row; align-items: center; gap: .5rem; }
 label.check input { width: auto; min-height: 0; }
 .works { background: var(--ok-bg); color: var(--ok); border-color: transparent; }

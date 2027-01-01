@@ -124,6 +124,7 @@ func newAccounts(s *Server) *accounts {
 			return ago(*t)
 		},
 		"browser": browserName,
+		"asset":   func(name string) string { return assetURL("/account/static/", name) },
 		"event":   eventText,
 	}
 	layout := template.Must(template.New("layout.html").Funcs(funcs).ParseFS(webFS, "web/account/layout.html"))
@@ -229,9 +230,8 @@ func (a *accounts) handler() http.Handler {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
 		}
 		if strings.HasPrefix(r.URL.Path, "/account/static/") {
-			h.Set("Cache-Control", "public, max-age=3600")
-			static, _ := fs.Sub(webFS, "web/static")
-			http.StripPrefix("/account/static/", http.FileServer(http.FS(static))).ServeHTTP(w, r)
+			info(r).site = true // not audited, like the website's files and /admin/static/
+			serveAsset(w, r, strings.TrimPrefix(r.URL.Path, "/account/static/"))
 			return
 		}
 		h.Set("Cache-Control", "no-store")

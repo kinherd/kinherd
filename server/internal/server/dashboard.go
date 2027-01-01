@@ -67,6 +67,7 @@ type dashboard struct {
 func newDashboard(s *Server) *dashboard {
 	d := &dashboard{s: s, pages: map[string]*template.Template{}, sessions: map[string]*session{}, fails: map[string][]time.Time{}}
 	funcs := template.FuncMap{
+		"asset": func(name string) string { return assetURL("/admin/static/", name) },
 		"ago":   ago,
 		"ms":    fmtMS,
 		"join":  strings.Join,
@@ -160,8 +161,6 @@ func randomToken() string {
 }
 
 func (d *dashboard) handler() http.Handler {
-	static, _ := fs.Sub(webFS, "web/static")
-	files := http.StripPrefix("/admin/static/", http.FileServer(http.FS(static)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
@@ -171,8 +170,7 @@ func (d *dashboard) handler() http.Handler {
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/admin/static/") {
-			h.Set("Cache-Control", "public, max-age=3600")
-			files.ServeHTTP(w, r)
+			serveAsset(w, r, strings.TrimPrefix(r.URL.Path, "/admin/static/"))
 			return
 		}
 		h.Set("Cache-Control", "no-store")

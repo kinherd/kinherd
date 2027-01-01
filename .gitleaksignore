@@ -8,7 +8,7 @@ node-linux/test/e2e.sh:generic-api-key:75
 sdk/python/src/kinherd/sealing.py:generic-api-key:54
 sdk/python/testdata/sealing_vectors.json:generic-api-key:16
 server/internal/nodes/cancel_test.go:generic-api-key:48
-server/internal/server/events_test.go:generic-api-key:31
+server/internal/server/events_test.go:generic-api-key:40
 server/scripts/e2e.sh:generic-api-key:20
 server/sealing/testdata/vectors.json:generic-api-key:16
 # HMAC domain label "kinherd-buyer-phase-v1" (a constant of the buyer-phase derivation, not a secret)
@@ -22,5 +22,5 @@ website/src/pages/download.astro:generic-api-key:10
 0bfa003735a007181ab45b81fe624dc4ecfbdb82:sdk/python/README.md:generic-api-key:86
 eab819c17be119e781cf7ac4025c64e2d47c902b:sdk/python/src/kinherd/sealing.py:generic-api-key:51
 # The published Standard Webhooks signature vector again, in the operator API file
-docs/schema/operator-api-v1.json:generic-api-key:1407
+docs/schema/operator-api-v1.json:generic-api-key:1409
 17fd35fa24f71e218e835954ce1359f8fe79763b:docs/schema/operator-api-v1.json:generic-api-key:1407

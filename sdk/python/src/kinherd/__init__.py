@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Thin helpers for calling an AI gateway hub with the official ``openai`` package.
+"""Thin helpers for calling a Kinherd hub with the official ``openai`` package.
 
 The hub speaks OpenAI's API at ``<hub>/openai/v1``; this module only fills in the defaults and reads the
-gateway's extra response headers (``X-AIGW-Path``: was the request served on your LAN or through the cloud).
+hub's extra response headers (``X-AIGW-Path``: was the request served on your LAN or through the cloud).
 
-    import aigateway
-    client = aigateway.client()                      # AIGW_HUB, AIGW_KEY from the environment
-    reply, path = aigateway.chat(client, "qwen2.5-1.5b-instruct", "Hello!")
+    import kinherd
+    client = kinherd.client()                        # KINHERD_HUB, KINHERD_KEY from the environment
+    reply, path = kinherd.chat(client, "qwen2.5-1.5b-instruct", "Hello!")
     print(reply.choices[0].message.content, path.local)
 """
 
@@ -30,18 +30,23 @@ HEADER_PATH_DETAIL = "X-AIGW-Path-Detail"    # ipc | direct-lan | hub-lan | hub-
 HEADER_PATH_MISSING = "X-AIGW-Path-Missing"  # on a local-only refusal: client-lan, node-lan, no-cloud
 
 
+def _env(name: str) -> Optional[str]:
+    """$KINHERD_<name>, or $AIGW_<name>, its name before Kinherd."""
+    return os.environ.get("KINHERD_" + name) or os.environ.get("AIGW_" + name)
+
+
 def base_url(hub: Optional[str] = None) -> str:
-    """The OpenAI base URL of a hub: ``<hub>/openai/v1`` (``hub`` defaults to $AIGW_HUB, then localhost:8080)."""
-    hub = (hub or os.environ.get("AIGW_HUB") or DEFAULT_HUB).rstrip("/")
+    """The OpenAI base URL of a hub: ``<hub>/openai/v1`` (``hub`` defaults to $KINHERD_HUB, then localhost:8080)."""
+    hub = (hub or _env("HUB") or DEFAULT_HUB).rstrip("/")
     if hub.endswith("/openai/v1"):
         return hub
     return hub + "/openai/v1"
 
 
 def _key(key: Optional[str]) -> str:
-    key = key or os.environ.get("AIGW_KEY")
+    key = key or _env("KEY")
     if not key:
-        raise ValueError("no client key: pass key=… or set AIGW_KEY (a hub client key, sk-aigw-…)")
+        raise ValueError("no client key: pass key=… or set KINHERD_KEY, formerly AIGW_KEY (a hub client key, sk-aigw-…)")
     return key
 
 

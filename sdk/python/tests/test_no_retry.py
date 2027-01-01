@@ -19,7 +19,7 @@ except ImportError:
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
-import aigateway  # noqa: E402
+import kinherd  # noqa: E402
 
 with open(os.path.join(HERE, "..", "..", "testdata", "not_local_refusal.json")) as f:
     REFUSAL = json.load(f)
@@ -38,7 +38,7 @@ def fake_hub(headers):
 def create(headers):
     seen, handle = fake_hub(headers)
     # The client's default max_retries on purpose: that is what the README examples use.
-    c = aigateway.client(hub="http://hub.lan:8080", key="sk-aigw-test", http_client=httpx.Client(transport=httpx.MockTransport(handle)))
+    c = kinherd.client(hub="http://hub.lan:8080", key="sk-aigw-test", http_client=httpx.Client(transport=httpx.MockTransport(handle)))
     with unittest.TestCase().assertRaises(openai.APIStatusError) as e:
         c.chat.completions.create(model="llm", messages=[{"role": "user", "content": "x"}])
     return seen, e.exception
@@ -49,7 +49,7 @@ class NotLocalNoRetry(unittest.TestCase):
         seen, err = create(REFUSAL["headers"])
         self.assertEqual(err.status_code, 409)
         self.assertEqual(err.code, "not_local")
-        self.assertEqual(aigateway.path_of(err).missing, ("client-lan",))
+        self.assertEqual(kinherd.path_of(err).missing, ("client-lan",))
         self.assertEqual(len(seen), 1, "the refusal was retried")
 
     def test_without_the_header_the_sdk_retries(self):

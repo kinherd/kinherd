@@ -14,7 +14,7 @@ except ImportError:
     import httpx
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-import aigateway  # noqa: E402
+import kinherd  # noqa: E402
 
 SEEN = []
 
@@ -41,27 +41,48 @@ def hub(request: httpx.Request) -> httpx.Response:
 
 @pytest.fixture
 def c(monkeypatch):
-    monkeypatch.setenv("AIGW_HUB", "http://hub.lan:8080/")
-    monkeypatch.setenv("AIGW_KEY", "sk-aigw-test")
+    monkeypatch.setenv("KINHERD_HUB", "http://hub.lan:8080/")
+    monkeypatch.setenv("KINHERD_KEY", "sk-aigw-test")
     SEEN.clear()
-    return aigateway.client(http_client=httpx.Client(transport=httpx.MockTransport(hub)), max_retries=0)
+    return kinherd.client(http_client=httpx.Client(transport=httpx.MockTransport(hub)), max_retries=0)
 
 
-def test_base_url(monkeypatch):
-    monkeypatch.delenv("AIGW_HUB", raising=False)
-    assert aigateway.base_url() == "http://localhost:8080/openai/v1"
-    assert aigateway.base_url("https://ai.example.org/") == "https://ai.example.org/openai/v1"
-    assert aigateway.base_url("https://ai.example.org/openai/v1") == "https://ai.example.org/openai/v1"
+@pytest.fixture(autouse=True)
+def no_env(monkeypatch):
+    for name in ("KINHERD_HUB", "KINHERD_KEY", "AIGW_HUB", "AIGW_KEY"):
+        monkeypatch.delenv(name, raising=False)
 
 
-def test_key_required(monkeypatch):
-    monkeypatch.delenv("AIGW_KEY", raising=False)
-    with pytest.raises(ValueError):
-        aigateway.client()
+def test_base_url():
+    assert kinherd.base_url() == "http://localhost:8080/openai/v1"
+    assert kinherd.base_url("https://ai.example.org/") == "https://ai.example.org/openai/v1"
+    assert kinherd.base_url("https://ai.example.org/openai/v1") == "https://ai.example.org/openai/v1"
+
+
+def test_key_required():
+    with pytest.raises(ValueError, match="KINHERD_KEY.*AIGW_KEY"):
+        kinherd.client()
+
+
+def test_environment_names(monkeypatch):
+    monkeypatch.setenv("AIGW_HUB", "http://old:1")
+    monkeypatch.setenv("AIGW_KEY", "old-key")
+    old = kinherd.client()
+    assert (str(old.base_url), old.api_key) == ("http://old:1/openai/v1/", "old-key")
+    monkeypatch.setenv("KINHERD_HUB", "http://new:1")
+    monkeypatch.setenv("KINHERD_KEY", "new-key")
+    new = kinherd.client()
+    assert (str(new.base_url), new.api_key) == ("http://new:1/openai/v1/", "new-key")
+
+
+def test_old_import_name():
+    import aigateway
+    assert all(getattr(aigateway, n) is getattr(kinherd, n) for n in kinherd.__all__)
+    assert aigateway.__all__ == kinherd.__all__
 
 
 def test_chat_and_path(c):
-    reply, path = aigateway.chat(c, "llm", "hello", temperature=0)
+    reply, path = kinherd.chat(c, "llm", "hello", temperature=0)
     assert reply.choices[0].message.content == "hi" and reply.usage.total_tokens == 4
     assert path.local and path.detail == "hub-lan" and path.missing == ()
     req = SEEN[-1]
@@ -79,12 +100,12 @@ def test_local_refusal_path(c):
     with pytest.raises(openai.APIStatusError) as e:
         c.chat.completions.create(model="lan-only", messages=[{"role": "user", "content": "x"}])
     assert e.value.status_code == 409
-    assert aigateway.path_of(e.value).missing == ("client-lan", "node-lan")
+    assert kinherd.path_of(e.value).missing == ("client-lan", "node-lan")
 
 
 def test_image_part(tmp_path):
     p = tmp_path / "a.png"
     p.write_bytes(b"\x89PNG\r\n")
-    part = aigateway.image_part(p)
+    part = kinherd.image_part(p)
     assert part == {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0K"}}
-    assert aigateway.image_part(b"\xff\xd8\xff")["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert kinherd.image_part(b"\xff\xd8\xff")["image_url"]["url"].startswith("data:image/jpeg;base64,")

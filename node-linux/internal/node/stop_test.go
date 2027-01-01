@@ -4,7 +4,9 @@ package node
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -367,4 +370,30 @@ func TestStatusFileWrites(t *testing.T) {
 	}
 	h.send(c, job("j1"))
 	wait(t, "the job in status.json", func() bool { return read().Link.Served == 1 })
+}
+
+// On the LAN link, packages and the revocation list come from there too: nothing asks the public address.
+func TestLANServesPackages(t *testing.T) {
+	lan, public := newLinkHub(t, true), newLinkHub(t, false)
+	n := servingNode(t, public)
+	fakeModels(t)
+	on := true
+	n.Settings.AutoApplyRecipes = &on
+	lan.files = testPackage(t, "pkg-c", seedKey(200))
+	pin := sha256.Sum256(lan.Certificate().Raw)
+	n.Creds.LAN = []hub.Endpoint{{URL: "wss" + strings.TrimPrefix(lan.URL, "https") + "/v1/nodes/connect", CertSHA256: hex.EncodeToString(pin[:])}}
+	serve(t, n)
+	c := <-lan.conns
+	recipe, _ := json.Marshal(map[string]any{"type": "recipes", "recipes": []json.RawMessage{signRecipe(t, seedKey(200), goodRecipe)}})
+	lan.send(c, string(recipe))
+	if m := lan.next("recipe status", func(m map[string]any) bool { return m["type"] == "recipeStatus" }); m["status"] != "applied" {
+		t.Errorf("recipe status %v", m)
+	}
+	lan.mu.Lock()
+	defer lan.mu.Unlock()
+	public.mu.Lock()
+	defer public.mu.Unlock()
+	if !slices.Contains(lan.gets, "/v1/revocations") || !slices.Contains(lan.gets, "/v1/packages/pkg-c/1.0/manifest.json") || len(public.dials)+len(public.gets) != 0 {
+		t.Errorf("LAN %v; public %v %v", lan.gets, public.dials, public.gets)
+	}
 }

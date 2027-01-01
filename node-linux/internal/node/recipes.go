@@ -32,6 +32,39 @@ type recipeState struct {
 	At       time.Time                      `json:"at"`
 	SignedBy string                         `json:"signedBy,omitempty"` // the recipe's publisher key
 	Models   map[string]runtime.LoadOptions `json:"models,omitempty"`
+	Try      *recipeTry                     `json:"try,omitempty"`
+}
+
+// recipeTry is the last try of a recipe version that is not applied.
+type recipeTry struct {
+	ID      string    `json:"id"`
+	Version int       `json:"version"`
+	Basis   string    `json:"basis"` // what the node was then (recipeBasis): after a change it starts over
+	Count   int       `json:"count"`
+	At      time.Time `json:"at"`
+	// Again: the download or the hub failed, or the try did not end (the node stopped): tried again after
+	// recipeWaits. Anything else would fail again.
+	Again bool `json:"again"`
+}
+
+// recipeWaits are the waits before the next tries, as in the app.
+var recipeWaits = []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute, 2 * time.Hour, 6 * time.Hour}
+
+func (t *recipeTry) next() time.Time {
+	return t.At.Add(recipeWaits[min(max(t.Count, 1), len(recipeWaits))-1])
+}
+
+// recipeBasis is what a failed recipe depends on besides itself: the node's version, its pairing and its trusted keys.
+func (n *Node) recipeBasis() string {
+	return n.Version + " " + n.Creds.PairedAt + " " + strings.Join(n.Keys.IDs(), ",")
+}
+
+// lastTry is st's try of this recipe version, nil when there is none that still counts.
+func (n *Node) lastTry(st recipeState, r recipe) *recipeTry {
+	if t := st.Try; t != nil && t.ID == r.ID && t.Version == r.Version && t.Basis == n.recipeBasis() {
+		return t
+	}
+	return nil
 }
 
 func (n *Node) recipePath() string { return filepath.Join(n.Paths.State, "recipes.json") }
@@ -156,7 +189,14 @@ func (n *Node) onRecipes(data []byte, send func(any) error) {
 		chosen, r = raw, rc
 		break
 	}
-	if chosen == nil {
+	n.mu.Lock()
+	n.recipeSend = send
+	applying := chosen != nil && n.applying == r.key()
+	if !applying {
+		n.pendingRc = nil // the frame is the whole list: what waited is chosen again below, or gone from the hub
+	}
+	n.mu.Unlock()
+	if chosen == nil || applying {
 		return
 	}
 	prev := n.readRecipeState()
@@ -173,17 +213,44 @@ func (n *Node) onRecipes(data []byte, send func(any) error) {
 		n.setRecipeMsg(fmt.Sprintf("%s v%d skipped (automatic recipes off)", r.ID, r.Version))
 		return
 	}
-	n.mu.Lock()
-	n.pendingRc = chosen
-	n.recipeSend = send
-	n.mu.Unlock()
-	n.setRecipeMsg(fmt.Sprintf("%s v%d waiting until the machine is idle", r.ID, r.Version))
-	if n.serving.Load() {
-		go n.applyPendingRecipe()
+	try := n.lastTry(prev, r)
+	if try == nil {
+		n.setRecipeMsg(fmt.Sprintf("%s v%d waiting until the machine is idle", r.ID, r.Version))
+	} else {
+		notes := "the last try did not end"
+		if prev.ID == r.ID && prev.Version == r.Version && prev.Status == "failed" {
+			notes = prev.Notes
+		}
+		n.setRecipeMsg(failedMsg(r, notes, try))
+		if !try.Again {
+			return
+		}
 	}
+	n.queueRecipe(chosen, try)
+	n.startRecipe()
 }
 
 func (r recipe) key() string { return fmt.Sprintf("%s v%d", r.ID, r.Version) }
+
+// queueRecipe keeps raw until the node serves and the wait after its last try (nil: none) is over.
+func (n *Node) queueRecipe(raw []byte, try *recipeTry) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.pendingRc, n.recipeAt = raw, time.Time{}
+	if try != nil {
+		n.recipeAt = try.next()
+	}
+}
+
+// startRecipe applies the waiting recipe when it is due and the node serves.
+func (n *Node) startRecipe() {
+	n.mu.Lock()
+	due := n.pendingRc != nil && n.applying == "" && !time.Now().Before(n.recipeAt)
+	n.mu.Unlock()
+	if due && n.serving.Load() {
+		go n.applyPendingRecipe()
+	}
+}
 
 // noteRecipe says once per run of the node why a recipe is not for it: in the log and, with a status, to the hub.
 func (n *Node) noteRecipe(r recipe, status, notes string, send func(any) error) {
@@ -200,6 +267,15 @@ func (n *Node) noteRecipe(r recipe, status, notes string, send func(any) error) 
 	n.mu.Lock()
 	n.noted[r.key()+status] = true
 	n.mu.Unlock()
+}
+
+// failedMsg is the status text of a recipe that failed, with what happens next.
+func failedMsg(r recipe, notes string, t *recipeTry) string {
+	next := "not tried again before the recipe, the trusted publisher keys or the node change"
+	if t.Again {
+		next = "next try " + t.next().Format(time.RFC3339)
+	}
+	return fmt.Sprintf("%s failed: %s (%s)", r.key(), notes, next)
 }
 
 func (n *Node) setRecipeMsg(s string) {
@@ -242,49 +318,93 @@ func httpBase(ws string) string {
 }
 
 func (n *Node) applyPendingRecipe() {
+	if !n.applyMu.TryLock() { // one at a time; the loop in Serve starts the next one
+		return
+	}
+	defer n.applyMu.Unlock()
 	n.enforceMu.Lock() // no trust enforcement in the middle of an install (quarantine.go), except while it downloads
 	defer n.enforceMu.Unlock()
-	n.mu.Lock()
-	raw, send := n.pendingRc, n.recipeSend
-	n.pendingRc = nil
-	n.mu.Unlock()
-	if raw == nil || send == nil {
-		return
-	}
-	doc, kid, err := n.Keys.VerifyJSON(raw)
-	if err != nil {
-		return
-	}
+	var doc map[string]any
+	var kid string
 	var r recipe
-	b, _ := json.Marshal(doc)
-	_ = json.Unmarshal(b, &r)
+	n.mu.Lock()
+	raw, err := n.pendingRc, error(nil)
+	n.pendingRc = nil
+	if raw != nil {
+		if doc, kid, err = n.Keys.VerifyJSON(raw); err == nil {
+			b, _ := json.Marshal(doc)
+			_ = json.Unmarshal(b, &r)
+			n.applying = r.key()
+		}
+	}
+	n.mu.Unlock()
+	if raw == nil || err != nil {
+		return
+	}
+	defer func() {
+		n.mu.Lock()
+		n.applying = ""
+		n.mu.Unlock()
+	}()
+	send := func(v any) { // over the link that is up by then: a download may outlive the one the recipe came on
+		n.mu.Lock()
+		f := n.recipeSend
+		n.mu.Unlock()
+		if f != nil {
+			_ = f(v)
+		}
+	}
 	if l := n.revList(); l.RecipeRevoked(r.ID, int64(r.Version)) { // a list that came while it waited (enforceMu held)
 		notes := fmt.Sprintf("revoked by list serial %d", l.Serial)
-		_ = send(hub.RecipeStatus{Type: hub.TypeRecipeSt, Recipe: r.ID, Version: r.Version, Status: "revoked", Notes: notes})
+		send(hub.RecipeStatus{Type: hub.TypeRecipeSt, Recipe: r.ID, Version: r.Version, Status: "revoked", Notes: notes})
 		n.saveRecipeState(recipeState{ID: r.ID, Version: r.Version, Status: "revoked", Notes: notes, At: time.Now(), SignedBy: kid})
 		n.setRecipeMsg(fmt.Sprintf("%s v%d revoked: %s", r.ID, r.Version, notes))
 		return
 	}
 	n.setRecipeMsg(fmt.Sprintf("%s v%d applying", r.ID, r.Version))
-	status, notes, tweaks := n.apply(r)
-	if !n.Keys.Has(kid) { // the key was removed while it applied: never record it as applied
+	// the try counts from its start: one that ends the node (a crash in the runtime, a stop) waits like a failed one
+	st := n.readRecipeState()
+	try := recipeTry{ID: r.ID, Version: r.Version, Basis: n.recipeBasis(), Count: 1, At: time.Now(), Again: true}
+	if last := n.lastTry(st, r); last != nil {
+		try.Count += last.Count
+	}
+	st.Try = &try
+	n.saveRecipeState(st)
+	status, notes, tweaks, again := n.apply(r)
+	if l := n.revList(); !n.Keys.Has(kid) { // the key was removed while it applied: never record it as applied
 		status, notes, tweaks = "revoked", fmt.Sprintf("signed by publisher key %s, which this node no longer trusts", kid), nil
+	} else if l.RecipeRevoked(r.ID, int64(r.Version)) { // a list that came during the download
+		status, notes, tweaks = "revoked", fmt.Sprintf("revoked by list serial %d", l.Serial), nil
 	}
 	n.Log.Info("recipe done", "id", r.ID, "version", r.Version, "status", status, "notes", notes)
 	if due := n.DueBenchmarks(false); len(due) > 0 {
-		_ = send(hub.Benchmark{Type: hub.TypeBenchmark, Results: due})
+		send(hub.Benchmark{Type: hub.TypeBenchmark, Results: due})
 	}
-	_ = send(hub.RecipeStatus{Type: hub.TypeRecipeSt, Recipe: r.ID, Version: r.Version, Status: status, Notes: trunc(notes, 1900)})
-	n.saveRecipeState(recipeState{ID: r.ID, Version: r.Version, Status: status, Notes: notes, At: time.Now(), Models: tweaks, SignedBy: kid})
-	n.setRecipeMsg(fmt.Sprintf("%s v%d %s: %s", r.ID, r.Version, status, notes))
+	send(hub.RecipeStatus{Type: hub.TypeRecipeSt, Recipe: r.ID, Version: r.Version, Status: status, Notes: trunc(notes, 1900)})
+	st = recipeState{ID: r.ID, Version: r.Version, Status: status, Notes: notes, At: time.Now(), Models: tweaks, SignedBy: kid}
+	msg := fmt.Sprintf("%s v%d %s: %s", r.ID, r.Version, status, notes)
+	if status == "failed" {
+		try.At, try.Again = st.At, again
+		st.Try = &try
+		msg = failedMsg(r, notes, &try)
+	}
+	n.saveRecipeState(st)
+	n.setRecipeMsg(msg)
+	if status == "failed" && again {
+		n.mu.Lock()
+		if n.pendingRc == nil { // no newer one came meanwhile
+			n.pendingRc, n.recipeAt = raw, try.next()
+		}
+		n.mu.Unlock()
+	}
 	if n.link != nil {
 		n.link.Nudge() // new models
 	}
 }
 
 // apply installs the recipe's packages, loads them with its tweaks, applies node.config and runs the verify
-// benchmark.
-func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.LoadOptions) {
+// benchmark. again: it failed because of the download or the hub, so a later try can succeed.
+func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.LoadOptions, again bool) {
 	var log []string
 	for k, v := range r.Node.Config {
 		switch k {
@@ -310,12 +430,12 @@ func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.
 	for _, m := range r.Models {
 		_, note, err := in.Install(n.work, m.ID, string(m.Version))
 		if err != nil {
-			return "failed", strings.Join(append(log, m.ID+": "+err.Error()), "; "), nil
+			return "failed", strings.Join(append(log, m.ID+": "+err.Error()), "; "), nil, dl.again
 		}
 		log = append(log, note)
 		p, err := pkg.Load(filepath.Join(n.Paths.Models(), m.ID), n.Keys, true)
 		if err != nil {
-			return "failed", strings.Join(append(log, m.ID+": "+err.Error()), "; "), nil
+			return "failed", strings.Join(append(log, m.ID+": "+err.Error()), "; "), nil, false
 		}
 		o := runtime.LoadOptions{Accelerators: m.Accelerators}
 		for k, v := range m.Tweaks {
@@ -330,7 +450,7 @@ func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.
 		}
 		if l := n.revList(); n.revokedPkg(p) { // revocation.go: never put into service, moved to quarantine (enforceMu is held)
 			n.enforceRevocationsLocked()
-			return "failed", strings.Join(append(log, fmt.Sprintf("%s: revoked by list serial %d", m.ID, l.Serial)), "; "), nil
+			return "failed", strings.Join(append(log, fmt.Sprintf("%s: revoked by list serial %d", m.ID, l.Serial)), "; "), nil, false
 		}
 		tweaks[m.ID] = o
 		n.install(p, o)
@@ -342,13 +462,13 @@ func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.
 			if s != nil {
 				n.unload(s)
 			}
-			return "failed", strings.Join(append(log, m.ID+": publisher key "+p.SignedBy+" is no longer trusted"), "; "), nil
+			return "failed", strings.Join(append(log, m.ID+": publisher key "+p.SignedBy+" is no longer trusted"), "; "), nil, false
 		}
 		n.mu.Lock()
 		s := n.slots[m.ID]
 		n.mu.Unlock()
 		if s.state != "loaded" {
-			return "failed", strings.Join(append(log, m.ID+": "+s.err), "; "), tweaks
+			return "failed", strings.Join(append(log, m.ID+": "+s.err), "; "), tweaks, false
 		}
 		if s.model.Notes != "" {
 			log = append(log, m.ID+": "+s.model.Notes)
@@ -358,10 +478,10 @@ func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.
 		res, err := n.verifyBench(v.Model, v.Expect)
 		log = append(log, res)
 		if err != nil {
-			return "failed", strings.Join(append(log, err.Error()), "; "), tweaks
+			return "failed", strings.Join(append(log, err.Error()), "; "), tweaks, false
 		}
 	}
-	return "applied", strings.Join(log, "; "), tweaks
+	return "applied", strings.Join(log, "; "), tweaks, false
 }
 
 // verifyBench runs the model 12 times on a synthetic photo (2 warm-up runs) and checks the expectations.

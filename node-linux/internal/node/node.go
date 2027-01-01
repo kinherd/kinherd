@@ -85,11 +85,14 @@ type Node struct {
 	decision   guest.Decision
 	nodeName   string
 	recipeMsg  string
-	pendingRc  []byte // a recipe waiting until the node may work (serving)
-	recipeSend func(any) error
+	pendingRc  []byte            // a recipe waiting until the node may work (serving)
+	recipeAt   time.Time         // pendingRc waits at least until then (its last try failed)
+	recipeSend func(any) error   // the newest link's
+	applying   string            // the recipe that is being applied
 	noted      map[string]bool   // recipes the log and the hub heard about once (noteRecipe)
 	quarFailed map[string]string // package dirs whose quarantine move failed: never loaded
 
+	applyMu     sync.Mutex // one recipe at a time; taken before enforceMu
 	enforceMu   sync.Mutex // serialises recipe installs with trust enforcement (quarantine.go)
 	trustStamp  string     // trust.json size and mtime last applied (reloadTrust)
 	trustSerial int64      // the trust update serial the keyring holds
@@ -603,7 +606,7 @@ func (n *Node) SetDecision(d guest.Decision) {
 			n.link.Nudge()
 		}
 		if d.Serving {
-			go n.applyPendingRecipe()
+			n.startRecipe()
 		}
 	}
 }
@@ -807,6 +810,7 @@ func (n *Node) Serve(ctx context.Context) error {
 				n.SetDecision(d)
 			}
 			n.reloadTrust() // trust.json edited while running
+			n.startRecipe() // one that waits for its next try
 			if stop != nil && n.WatchPairing {
 				if result = n.pairingChange(); result != nil {
 					n.Log.Info("stopping: " + result.Error())
@@ -820,7 +824,7 @@ func (n *Node) Serve(ctx context.Context) error {
 const (
 	// statusEvery is how often status.json is written when nothing changes; its readers take up to 30 s as alive.
 	statusEvery = 15 * time.Second
-	// lookEvery is how often the node looks for changes: the link, the pairing, trust.json.
+	// lookEvery is how often the node looks for changes: the link, the pairing, trust.json, a recipe that is due.
 	lookEvery = 2 * time.Second
 	// pausedEvery is how often a paused node looks whether it may serve: each look starts a program (loginctl, or
 	// pmset and ioreg). A serving node looks every policy.checkSeconds, so it still pauses at once.

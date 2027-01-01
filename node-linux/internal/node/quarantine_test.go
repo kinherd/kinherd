@@ -42,7 +42,12 @@ func pubKey(priv ed25519.PrivateKey) trust.Key {
 // testPackage is a tiny classifier package id@1.0 signed by priv: its files by name.
 func testPackage(t *testing.T, id string, priv ed25519.PrivateKey) map[string][]byte {
 	t.Helper()
-	model, labels := []byte("TFL3 not really a model "+id), []byte("cat\ndog\n")
+	return testPackageModel(t, id, "TFL3 not really a model "+id, priv)
+}
+
+func testPackageModel(t *testing.T, id, content string, priv ed25519.PrivateKey) map[string][]byte {
+	t.Helper()
+	model, labels := []byte(content), []byte("cat\ndog\n")
 	h := func(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
 	doc := map[string]any{"schema": 1, "id": id, "version": "1.0", "task": "image-classification", "file": "m.tflite", "sha256": h(model),
 		"runtime": "litert", "accelerators": []any{"cpu"},

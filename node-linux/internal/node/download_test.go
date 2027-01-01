@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -191,3 +192,36 @@ func TestDownloadEndpoints(t *testing.T) {
 type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A publisher key removed while a recipe downloads takes effect at once, not after the download.
+func TestTrustChangeDuringDownload(t *testing.T) {
+	n, h := recipeNode(t)
+	fakeModels(t)
+	store := h.Config.Handler
+	var gone bool
+	h.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if path.Base(r.URL.Path) == "labels.txt" {
+			removeA(t, n)
+			for i := 0; i < 200 && !gone; i++ {
+				n.mu.Lock()
+				gone = n.slots["pkg-a"] == nil
+				n.mu.Unlock()
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+		store.ServeHTTP(w, r)
+	})
+	n.slots["pkg-c"].pkg.Manifest.Version = "0.9"
+	// another build of the same version is on the hub, so the recipe downloads it
+	h.mu.Lock()
+	h.files = testPackageModel(t, "pkg-c", "another build", seedKey(200))
+	h.mu.Unlock()
+	var p pushes
+	p.push(n, signRecipe(t, seedKey(200), goodRecipe))
+	if got := p.statuses(); !slices.Equal(got, []string{"r applied"}) {
+		t.Errorf("sent %+v", p.sent)
+	}
+	if !gone {
+		t.Error("pkg-a was still loaded at the end of the download")
+	}
+}

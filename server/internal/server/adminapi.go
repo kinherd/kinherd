@@ -235,7 +235,8 @@ func sinceDay(days int) string {
 }
 
 // adminUsage answers GET /v1/admin/usage: ?days= (1..366, default 7), ?owner= (one account's keys only) and
-// ?by=owner (totals per owner and day instead of rows per key and model).
+// ?by=owner (totals per owner and day instead of rows per key and model). "truncated" says that the answer has the most
+// rows it can have: older or smaller ones may be missing.
 func (s *Server) adminUsage(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	days, _ := strconv.Atoi(q.Get("days"))
@@ -248,22 +249,29 @@ func (s *Server) adminUsage(w http.ResponseWriter, r *http.Request) {
 		}
 		owner = id
 	}
+	var rows any
+	var full bool
+	var err error
 	switch q.Get("by") {
 	case "":
-		u, err := s.st.UsageOf(sinceDay(days), owner)
-		if err != nil {
-			apierr.Write(w, apierr.Internal, "usage query failed")
-			return
-		}
-		writeJSON(w, 200, map[string]any{"usage": u})
+		var u []store.Usage
+		u, err = s.st.UsageOf(sinceDay(days), owner)
+		rows, full = u, len(u) == store.MaxUsageRows
 	case "owner":
-		u, err := s.st.OwnerUsageSince(sinceDay(days), "", owner)
-		if err != nil {
-			apierr.Write(w, apierr.Internal, "usage query failed")
-			return
-		}
-		writeJSON(w, 200, map[string]any{"usage": u})
+		var u []store.OwnerUsage
+		u, err = s.st.OwnerUsageSince(sinceDay(days), "", owner)
+		rows, full = u, len(u) == store.MaxOwnerUsageRows
 	default:
 		apierr.Write(w, apierr.BadRequest, `by: "owner" or absent`)
+		return
 	}
+	if err != nil {
+		apierr.Write(w, apierr.Internal, "usage query failed")
+		return
+	}
+	ans := map[string]any{"usage": rows}
+	if full {
+		ans["truncated"] = true
+	}
+	writeJSON(w, 200, ans)
 }

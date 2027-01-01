@@ -387,6 +387,12 @@ type Usage struct {
 // AllOwners selects the usage of every owner (UsageOf, OwnerUsageSince).
 const AllOwners int64 = -1
 
+// The most rows UsageOf and OwnerUsageSince return: the newest ones.
+const (
+	MaxUsageRows      = 5000
+	MaxOwnerUsageRows = 10000
+)
+
 // UsageOf returns owner's aggregates (AllOwners: everyone's) from day (YYYY-MM-DD) on, newest day first.
 func (s *Store) UsageOf(day string, owner int64) ([]Usage, error) {
 	where, args := `day>=?`, []any{day}
@@ -395,7 +401,7 @@ func (s *Store) UsageOf(day string, owner int64) ([]Usage, error) {
 		args = append(args, owner)
 	}
 	rows, err := s.db.Query(`SELECT day,key_name,owner_id,model,requests,errors,bytes_in,bytes_out,ms_total,routes,tickets,direct,direct_errors,direct_bytes_in,direct_bytes_out,direct_ms_total
-		FROM usage_daily WHERE `+where+` ORDER BY day DESC, requests+direct DESC LIMIT 5000`, args...)
+		FROM usage_daily WHERE `+where+` ORDER BY day DESC, requests+direct DESC LIMIT ?`, append(args, MaxUsageRows)...)
 	if err != nil {
 		return nil, err
 	}
@@ -455,7 +461,7 @@ func (s *Store) OwnerUsageSince(day, until string, owner int64) ([]OwnerUsage, e
 	}
 	rows, err := s.db.Query(`SELECT day,owner_id,SUM(requests),SUM(errors),SUM(routes),SUM(tickets),SUM(bytes_in),SUM(bytes_out),
 		SUM(direct),SUM(direct_errors),SUM(direct_bytes_in),SUM(direct_bytes_out)
-		FROM usage_daily WHERE `+where+` GROUP BY day, owner_id ORDER BY day DESC, owner_id LIMIT 10000`, args...)
+		FROM usage_daily WHERE `+where+` GROUP BY day, owner_id ORDER BY day DESC, owner_id LIMIT ?`, append(args, MaxOwnerUsageRows)...)
 	if err != nil {
 		return nil, err
 	}

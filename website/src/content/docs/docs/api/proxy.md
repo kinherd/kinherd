@@ -72,8 +72,11 @@ The hub says which key belongs to which device. Without a pin, a hub could name 
 With a pin the proxy seals only to the device with that fingerprint, and refuses when the hub names another one. So it
 does not start without a pin.
 
-`-trust-first-use` starts it all the same. It trusts a device when the hub first names it, keeps to that device until the
-proxy ends, and prints the `-pin` to use from then on. Use it only if you trust the hub at that moment.
+`-trust-first-use` starts it all the same. The proxy then trusts the first device the hub names, and later also each new
+device that the hub names without one it already trusts. It prints each of them, with the `-pin` to use from then on. Until
+it ends, it refuses a name it knows with another fingerprint, and sends nothing to a new device while the hub also names one
+it trusts. A hub could still name a device of its own at any time: use the flag only if you trust the hub for as long as the
+proxy runs.
 
 ## What works
 

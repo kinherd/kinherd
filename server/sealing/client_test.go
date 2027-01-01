@@ -383,6 +383,28 @@ func TestClientTriesTheNextDevice(t *testing.T) {
 	}
 }
 
+// Trust on first use goes on after the first device (docs/PROXY.md): a new one is trusted when no known one is offered
+// with it. Never trusted: a new device next to a known one, and a known name with another device key.
+func TestClientTrustsEachDeviceOfferedAlone(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	h, c := newDeviceHub(t, now, "a", "b", "c")
+	c.Pins, c.TrustOnFirstUse = nil, true
+	a, b, other := h.devices[0], h.devices[1], h.devices[2]
+	for _, offer := range [][]*device{{a}, {b}, {other, b}} {
+		h.list = func() []*device { return offer }
+		if r, err := c.Run(t.Context(), "m", "text/plain", nil); err != nil || r.Status != 200 {
+			t.Errorf("%d offered: %+v %v", len(offer), r, err)
+		}
+	}
+	h.list = func() []*device { return []*device{newDevice("a", now)} }
+	if _, err := c.Run(t.Context(), "m", "text/plain", nil); !errors.Is(err, ErrMismatch) {
+		t.Errorf("a's name with another key: %v", err)
+	}
+	if p := c.Pinned(); h.ran() != "a b b" || len(p) != 2 || p["a"] != a.bundle.Fingerprint() || p["b"] != b.bundle.Fingerprint() {
+		t.Errorf("runs %s, trusted %v", h.ran(), p)
+	}
+}
+
 func TestClientFetchesKeysAgain(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	h, c := newDeviceHub(t, now, "a", "b")

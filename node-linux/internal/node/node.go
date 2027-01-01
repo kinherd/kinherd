@@ -40,10 +40,11 @@ const MaxBody = 10 << 20
 // statsWindow: benchmark percentiles use the last 64 runner times.
 const statsWindow = 64
 
-// loadModel and runModel are the inference runtime; tests replace them.
+// loadModel and runModel are the inference runtime, availableMB is the free RAM (0: not known); tests replace them.
 var (
-	loadModel = runtime.LoadModel
-	runModel  = (*runtime.Model).Run
+	loadModel   = runtime.LoadModel
+	runModel    = (*runtime.Model).Run
+	availableMB = func() int { return probe.MemoryNow(probe.LiveEnv("")).AvailableMB }
 )
 
 // slot is one model package on this node.
@@ -52,6 +53,7 @@ type slot struct {
 	model   *runtime.Model
 	state   string // loaded | error | unloaded
 	err     string
+	lowRAM  bool // unloaded because other programs used the RAM just then
 	opts    runtime.LoadOptions
 	sem     chan struct{} // one runner per model
 	waiting atomic.Int32
@@ -206,12 +208,12 @@ func (n *Node) install(p *pkg.Package, o runtime.LoadOptions) {
 		<-old.sem
 	}
 	need := p.Manifest.MemoryMB
-	avail := probe.MemoryNow(probe.LiveEnv("")).AvailableMB
+	avail := availableMB()
 	switch {
 	case int(n.usedMemMB.Load())+need > n.Settings.MemoryLimitMB:
 		s.state, s.err = "unloaded", fmt.Sprintf("memory budget: needs %d MB, %d of %d MB in use (memoryLimitMB)", need, n.usedMemMB.Load(), n.Settings.MemoryLimitMB)
 	case avail > 0 && avail < need+256:
-		s.state, s.err = "unloaded", fmt.Sprintf("only %d MB of RAM available, the model needs %d MB plus 256 MB headroom", avail, need)
+		s.state, s.lowRAM, s.err = "unloaded", true, fmt.Sprintf("only %d MB of RAM available, the model needs %d MB plus 256 MB headroom", avail, need)
 	default:
 		m, err := loadModel(p, o)
 		if err != nil {

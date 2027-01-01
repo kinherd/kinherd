@@ -42,8 +42,8 @@ type recipeTry struct {
 	Basis string    `json:"basis"` // what the node was then (recipeBasis): after a change it starts over
 	Count int       `json:"count"`
 	At    time.Time `json:"at"`
-	// Again: the download or the hub failed, the hub does not have a package (yet), or the try did not end (the node
-	// stopped): tried again after recipeWaits. Anything else would fail again.
+	// Again: the download or the hub failed, the hub does not have a package (yet), too little RAM was free, or the try
+	// did not end (the node stopped): tried again after recipeWaits. Anything else would fail again.
 	Again bool `json:"again"`
 }
 
@@ -420,7 +420,7 @@ func (n *Node) applyPendingRecipe() {
 }
 
 // apply installs the recipe's packages, loads them with its tweaks, applies node.config and runs the verify
-// benchmark. again: it failed because of the download or the hub, so a later try can succeed.
+// benchmark. again: it failed because of the download, the hub or the free RAM, so a later try can succeed.
 func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.LoadOptions, again bool) {
 	var log []string
 	for k, v := range r.Node.Config {
@@ -485,7 +485,7 @@ func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.
 		s := n.slots[m.ID]
 		n.mu.Unlock()
 		if s.state != "loaded" {
-			return "failed", strings.Join(append(log, m.ID+": "+s.err), "; "), tweaks, false
+			return "failed", strings.Join(append(log, m.ID+": "+s.err), "; "), tweaks, s.lowRAM
 		}
 		if s.model.Notes != "" {
 			log = append(log, m.ID+": "+s.model.Notes)

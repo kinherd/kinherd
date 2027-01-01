@@ -17,7 +17,7 @@ import (
 
 // runFile records a running llama-server that no systemd unit or scope holds (pid, executable, start time, a
 // temporary directory) in the state directory, so the next start can stop one a killed node left behind (macOS
-// and unsandboxed or bwrap-only Linux have no parent-death signal for it). Units and scopes are stopped by name.
+// has no parent-death signal for it). Units and scopes are stopped by name.
 func runFile(base, id string) string { return filepath.Join(base, "llm-"+id+".run") }
 
 func writeRunFile(base, id string, pid int, bin, tmp string) {

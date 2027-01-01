@@ -126,14 +126,29 @@ func seccompProgram(tcp, noMemfd bool) (prog []byte, ok bool) {
 	return b, true
 }
 
+// ---- the lifetime of llama-server's command ----
+
+// engineAttr leaves the end of llama-server's command to the node: in a process group of its own a Ctrl-C in the
+// node's terminal does not reach it, and when the node dies the kernel kills it.
+func engineAttr() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+}
+
 // ---- the start helper: Landlock and the OOM score ----
 
-// ExecMain is `kinherd-node llm-exec -- BIN ARGS…`: it runs inside llama-server's sandbox, makes llama-server the
-// first process the kernel's OOM killer picks (oom_score_adj 1000), restricts which files may be executed to BIN
-// and its ELF interpreter with Landlock (when the kernel has it), says on stderr what it applied, and executes BIN.
+// ExecMain is `kinherd-node llm-exec [--die-with-parent] -- BIN ARGS…`: it runs inside llama-server's sandbox, makes
+// llama-server the first process the kernel's OOM killer picks (oom_score_adj 1000), restricts which files may be
+// executed to BIN and its ELF interpreter with Landlock (when the kernel has it), says on stderr what it applied, and
+// executes BIN. With --die-with-parent it sets the parent-death signal once more: the kernel drops the one of
+// engineAttr or bwrap when an exec changes the AppArmor profile or SELinux domain, as Ubuntu's profile for bwrap does.
 func ExecMain(args []string) {
+	runtime.LockOSThread() // the signal and Landlock hold only for the thread that asks for them
+	if len(args) > 0 && args[0] == dieWithParent {
+		_ = unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(unix.SIGKILL), 0, 0, 0)
+		args = args[1:]
+	}
 	if len(args) < 2 || args[0] != "--" {
-		fmt.Fprintln(os.Stderr, "usage: kinherd-node llm-exec -- BIN [ARGS…]")
+		fmt.Fprintln(os.Stderr, "usage: kinherd-node llm-exec ["+dieWithParent+"] -- BIN [ARGS…]")
 		os.Exit(2)
 	}
 	bin, argv := args[1], args[1:]

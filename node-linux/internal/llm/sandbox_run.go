@@ -82,7 +82,7 @@ func trustedTool(p string) bool {
 // host network), it returns a *RefusedError; with "auto" it returns KindNone and says why in Missing.
 func (s *Server) sandbox(ctx context.Context, p sandboxPlan, env []string, base string) (*sandboxed, error) {
 	mode := s.sandboxMode()
-	none := &sandboxed{status: SandboxStatus{Mode: mode, Kind: KindNone, Socket: p.Socket != ""}, argv: engineArgv(p),
+	none := &sandboxed{status: SandboxStatus{Mode: mode, Kind: KindNone, Socket: p.Socket != ""}, argv: engineArgv(p, dieWithParent),
 		bin: p.Bin, plan: p, clean: func() {}}
 	if mode == SandboxOff {
 		none.status.Missing = []string{"sandbox off (config.json)"}
@@ -153,13 +153,14 @@ func (s *Server) inScope(ctx context.Context, p sandboxPlan, sb *sandboxed) *san
 		}
 		return sb
 	}
-	run, envTool := sandboxTools("systemd-run"), sandboxTools("env")
+	run, ctl, envTool := sandboxTools("systemd-run"), sandboxTools("systemctl"), sandboxTools("env")
 	if envTool == "" {
 		return sb
 	}
-	unit := "kinherd-llm-" + s.ID + ".scope"
-	stopUnit(sandboxTools("systemctl"), unit)
-	sb.argv, sb.scoped = append([]string{run}, scopeArgv(p, unit, envTool, sb.argv)...), true
+	name, clean := unitName(s.ID), sb.clean
+	stopUnits(ctl, name)                                // one left from a node that did not stop it
+	sb.clean = func() { stopUnits(ctl, name); clean() } // with what llama-server left in it
+	sb.argv, sb.scoped = append([]string{run}, scopeArgv(p, name+".scope", envTool, sb.argv)...), true
 	if sb.status.Kind == KindNone {
 		sb.status.Active = append(sb.status.Active, fmt.Sprintf("memory cap %d MB of its own scope (set)", p.MemoryMB))
 	} else {
@@ -193,8 +194,8 @@ func probeRun(ctx context.Context, env []string, argv ...string) error {
 
 // ---- systemd ----
 
-// systemdUnit is the transient unit name of model id (ids are unit-name safe).
-func systemdUnit(id string) string { return "kinherd-llm-" + id + ".service" }
+// unitName is the name of model id's transient units, less .service or .scope (ids are unit-name safe).
+func unitName(id string) string { return "kinherd-llm-" + id }
 
 type manager struct {
 	run, ctl string
@@ -245,8 +246,8 @@ func (s *Server) systemdSandbox(ctx context.Context, p sandboxPlan, env []string
 		missing = append(missing, "environment variable "+k+" left out (cannot be written for systemd)")
 	}
 	unset := managerOnlyEnv(um.env, env)
-	unit := systemdUnit(s.ID)
-	stopUnit(um.ctl, unit) // one left from a node that did not stop it
+	name := unitName(s.ID)
+	stopUnits(um.ctl, name) // one left from a node that did not stop it
 	tr := sandboxTools("true")
 	if tr == "" {
 		os.Remove(envFile)
@@ -254,16 +255,16 @@ func (s *Server) systemdSandbox(ctx context.Context, p sandboxPlan, env []string
 	}
 	probe := p
 	probe.Bin, probe.Args, probe.Helper = tr, nil, ""
-	probeUnit := "kinherd-llm-probe-" + s.ID + ".service"
-	err := probeRun(ctx, append(childEnv(os.Environ()), userBusEnv()...), append([]string{um.run}, systemdRunArgv(probe, probeUnit, envFile, unset, props)...)...)
-	stopUnit(um.ctl, probeUnit)
+	probeName := unitName("probe-" + s.ID)
+	err := probeRun(ctx, append(childEnv(os.Environ()), userBusEnv()...), append([]string{um.run}, systemdRunArgv(probe, um.run, probeName, envFile, unset, props)...)...)
+	stopUnits(um.ctl, probeName)
 	if err != nil {
 		os.Remove(envFile)
 		return nil, fmt.Errorf("the sandboxed service does not start: %v", err)
 	}
 	return &sandboxed{status: SandboxStatus{Kind: KindSystemd, Socket: p.Socket != "", Active: active, Missing: missing},
-		argv: append([]string{um.run}, systemdRunArgv(p, unit, envFile, unset, props)...), unit: unit, bin: p.Bin, plan: p, scoped: true,
-		clean: func() { stopUnit(um.ctl, unit); os.Remove(envFile) }}, nil
+		argv: append([]string{um.run}, systemdRunArgv(p, um.run, name, envFile, unset, props)...), unit: name + ".service", bin: p.Bin, plan: p, scoped: true,
+		clean: func() { stopUnits(um.ctl, name); os.Remove(envFile) }}, nil
 }
 
 func systemdVersion(ctx context.Context, run string) (int, error) {
@@ -298,38 +299,18 @@ func managerOnlyEnv(show string, env []string) []string {
 	return slices.Compact(out)
 }
 
-func stopUnit(ctl, unit string) {
+// stopUnits stops the service and the scope called name, those that there are, and waits until they are gone.
+func stopUnits(ctl, name string) {
 	if ctl == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	for _, a := range [][]string{{"stop", unit}, {"reset-failed", unit}} {
-		cmd := exec.CommandContext(ctx, ctl, append([]string{"--user"}, a...)...)
+	for _, verb := range []string{"stop", "reset-failed"} {
+		cmd := exec.CommandContext(ctx, ctl, "--user", verb, name+".service", name+".scope")
 		cmd.Env = append(childEnv(os.Environ()), userBusEnv()...)
 		_ = cmd.Run()
 	}
-}
-
-// nodeUnit is the user manager unit the node runs in (its service, or the scope of a terminal session started
-// by the user manager), or "" when it does not run in the user manager.
-func nodeUnit() string {
-	b, err := os.ReadFile("/proc/self/cgroup")
-	if err != nil {
-		return ""
-	}
-	var path string
-	for _, l := range strings.Split(string(b), "\n") {
-		if p, ok := strings.CutPrefix(l, "0::"); ok {
-			path = p
-		}
-	}
-	base := filepath.Base(path)
-	if strings.Contains(path, "/user@") && (strings.HasSuffix(base, ".service") || strings.HasSuffix(base, ".scope")) &&
-		!strings.HasPrefix(base, "user@") && systemdUnsafe("/"+base) == "" {
-		return base
-	}
-	return ""
 }
 
 // ---- bubblewrap ----

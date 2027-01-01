@@ -12,6 +12,10 @@ import (
 
 func seccompProgram(tcp, noMemfd bool) ([]byte, bool) { return nil, false }
 
+// engineAttr is nil outside Linux: macOS has no parent-death signal, so llama-server stays in the node's process
+// group, through which launchd, the end of an update's trial run and a closed terminal end it with the node.
+func engineAttr() *syscall.SysProcAttr { return nil }
+
 // ExecMain is `kinherd-node llm-exec -- BIN ARGS…`; outside Linux it only executes BIN (macOS's profile already
 // allows executing nothing else).
 func ExecMain(args []string) {

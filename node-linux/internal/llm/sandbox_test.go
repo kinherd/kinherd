@@ -126,7 +126,7 @@ func testPlan() sandboxPlan {
 		Dir: "/opt/l/bin", ReadFiles: []string{"/data/m/a.gguf"}, ReadDirs: []string{"/opt/l/bin"},
 		Write: []string{"/st/llama-config", "/st/llama-data", "/st/run"}, Socket: "/st/run/llama.sock", Root: []string{"/etc/ld.so.cache", "/opt/rocm/lib", "/usr"},
 		RootLinks: [][2]string{{"/lib", "usr/lib"}},
-		MemoryMB:  6144, BindsTo: "kinherd-node.service", Devices: []string{"/dev/dri/renderD128"}}
+		MemoryMB:  6144, Devices: []string{"/dev/dri/renderD128"}}
 }
 
 func TestSystemdProps(t *testing.T) {
@@ -139,7 +139,7 @@ func TestSystemdProps(t *testing.T) {
 		"BindPaths=/dev/dri/renderD128", "DeviceAllow=/dev/dri/renderD128 rw", "TasksMax=512",
 		"TemporaryFileSystem=/dev/pts:ro /run:ro /usr/local:ro", "SystemCallFilter=landlock_create_ruleset landlock_add_rule landlock_restrict_self",
 		"BindReadOnlyPaths=/etc/ld.so.cache /opt/rocm/lib /usr /opt/l/bin /data/m/a.gguf /lib", "BindPaths=/st/llama-config /st/llama-data /st/run",
-		"MemoryMax=6144M", "MemoryHigh=5120M", "MemorySwapMax=0", "BindsTo=kinherd-node.service"} {
+		"MemoryMax=6144M", "MemoryHigh=5120M", "MemorySwapMax=0"} {
 		if !slices.Contains(props, want) {
 			t.Errorf("missing %s in %v", want, props)
 		}
@@ -181,28 +181,29 @@ func TestSystemdProps(t *testing.T) {
 		}
 	}
 	p.Helper = "/usr/local/bin/kinherd-node"
-	a := systemdRunArgv(p, "u", "/e", nil, props)
+	a := systemdRunArgv(p, "/usr/bin/systemd-run", "u", "/e", nil, props)
 	if !slices.Contains(a, "--property=Nice=19") || !slices.Contains(a, "--property=CPUSchedulingPolicy=idle") ||
-		!slices.Contains(a, "--property=OOMScoreAdjust=1000") || strings.Join(a[slices.Index(a, "--"):][:5], " ") != "-- /usr/local/bin/kinherd-node llm-exec -- /opt/l/bin/llama-server" {
+		!slices.Contains(a, "--property=OOMScoreAdjust=1000") || !strings.Contains(strings.Join(a, " "), " -- /usr/local/bin/kinherd-node llm-exec -- /opt/l/bin/llama-server ") {
 		t.Errorf("no priority: %v", a)
 	}
-	// CPU only: MemoryDenyWriteExecute; TCP: the host network stays, said so; not in the user manager: said so
-	p.Socket, p.CPUOnly, p.BindsTo = "", true, ""
+	// CPU only: MemoryDenyWriteExecute; TCP: the host network stays, said so
+	p.Socket, p.CPUOnly = "", true
 	props, _, missing = systemdProps(p, 257)
 	if !slices.Contains(props, "MemoryDenyWriteExecute=yes") || slices.Contains(props, "PrivateNetwork=yes") ||
-		!slices.Contains(props, "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6") || slices.ContainsFunc(props, func(x string) bool { return strings.HasPrefix(x, "BindsTo=") }) {
+		!slices.Contains(props, "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6") {
 		t.Errorf("tcp: %v", props)
 	}
-	if !slices.ContainsFunc(missing, func(m string) bool { return strings.HasPrefix(m, "network:") }) ||
-		!slices.ContainsFunc(missing, func(m string) bool { return strings.HasPrefix(m, "lifetime:") }) {
+	if !slices.ContainsFunc(missing, func(m string) bool { return strings.HasPrefix(m, "network:") }) {
 		t.Errorf("tcp missing %v", missing)
 	}
 }
 
 func TestSystemdRunArgv(t *testing.T) {
 	p := testPlan()
-	a := systemdRunArgv(p, "kinherd-llm-m.service", "/st/llm-m.env", []string{"LD_PRELOAD"}, []string{"PrivateTmp=yes"})
-	want := []string{"--user", "--quiet", "--collect", "--pipe", "--wait", "--unit=kinherd-llm-m.service", "--working-directory=/opt/l/bin",
+	a := systemdRunArgv(p, "/usr/bin/systemd-run", "kinherd-llm-m", "/st/llm-m.env", []string{"LD_PRELOAD"}, []string{"PrivateTmp=yes"})
+	want := []string{"--user", "--scope", "--quiet", "--collect", "--unit=kinherd-llm-m.scope", "--",
+		"/usr/bin/systemd-run", "--user", "--quiet", "--collect", "--pipe", "--wait", "--unit=kinherd-llm-m.service",
+		"--property=BindsTo=kinherd-llm-m.scope", "--property=After=kinherd-llm-m.scope", "--property=TimeoutStopSec=10", "--working-directory=/opt/l/bin",
 		"--property=EnvironmentFile=/st/llm-m.env", "--property=UnsetEnvironment=LD_PRELOAD", "--property=PrivateTmp=yes",
 		"--property=Nice=19", "--property=CPUSchedulingPolicy=idle", "--property=IOSchedulingClass=idle", "--property=OOMScoreAdjust=1000", "--",
 		"/opt/l/bin/llama-server", "--model", "/data/m/a.gguf", "--host", "/st/run/llama.sock"}
@@ -226,8 +227,8 @@ func TestSystemdRunArgv(t *testing.T) {
 	}
 	sa := strings.Join(scopeArgv(p, "kinherd-llm-m.scope", "/usr/bin/env", []string{"/usr/bin/bwrap", "--x"}), " ")
 	if sa != "--user --scope --quiet --collect --unit=kinherd-llm-m.scope --property=MemoryHigh=5120M --property=MemoryMax=6144M "+
-		"--property=MemorySwapMax=0 --property=TasksMax=512 --property=CPUWeight=1 --property=IOWeight=1 --property=BindsTo=kinherd-node.service "+
-		"--property=After=kinherd-node.service -- /usr/bin/env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS /usr/bin/bwrap --x" {
+		"--property=MemorySwapMax=0 --property=TasksMax=512 --property=CPUWeight=1 --property=IOWeight=1 "+
+		"-- /usr/bin/env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS /usr/bin/bwrap --x" {
 		t.Errorf("scope: %s", sa)
 	}
 }
@@ -262,7 +263,7 @@ func TestBwrapArgv(t *testing.T) {
 	}
 	p.NoUserns, p.Seccomp, p.Helper = true, true, "/h/kinherd-node"
 	a = strings.Join(bwrapArgv(p), " ")
-	if !strings.Contains(a, "--disable-userns --assert-userns-disabled --seccomp 3") || !strings.HasSuffix(a, "-- /h/kinherd-node llm-exec -- /opt/l/bin/llama-server --model /data/m/a.gguf --host /st/run/llama.sock") {
+	if !strings.Contains(a, "--disable-userns --assert-userns-disabled --seccomp 3") || !strings.HasSuffix(a, "-- /h/kinherd-node llm-exec --die-with-parent -- /opt/l/bin/llama-server --model /data/m/a.gguf --host /st/run/llama.sock") {
 		t.Errorf("hardened: %s", a)
 	}
 	if active, missing := bwrapStatus(p, true); !slices.Contains(active, "system call filter: the node's, via bwrap --seccomp (set)") ||
@@ -673,7 +674,7 @@ func TestSandboxContainsChild(t *testing.T) {
 	}
 	s := New(Config{ID: "m", Sandbox: mode}, quiet())
 	p := sandboxPlan{Bin: exe, Args: args, Dir: filepath.Dir(exe), ReadFiles: []string{pinned}, ReadDirs: []string{filepath.Dir(exe)},
-		Write: []string{own}, Socket: sock, MemoryMB: 512, Devices: gpuDevices(), BindsTo: nodeUnit()}
+		Write: []string{own}, Socket: sock, MemoryMB: 512, Devices: gpuDevices()}
 	if sandboxGOOS == "linux" { // through the start helper (this test binary), as the node does
 		p.Helper = exe
 		p.Root, p.RootLinks = rootPaths(p, nil, protectedDirs([]string{outside}))
@@ -843,6 +844,85 @@ func TestSandboxContainsChild(t *testing.T) {
 	}
 }
 
+// nodeMain is the node that TestSandboxEndsWithTheNode kills: it goes without what machine says, prints llama-server's
+// pid once the model in d is loaded, and waits.
+func nodeMain(d, machine string) {
+	testEnv = []string{"AIGW_SANDBOX_PROBE=1"} // the fake llama-server would end by itself
+	exe, _ := os.Executable()
+	c := Config{ID: "ends", Model: filepath.Join(d, "m.gguf"), Binary: exe}
+	if strings.Contains(machine, "no sandbox") {
+		c.Sandbox = SandboxOff
+	}
+	if strings.Contains(machine, "no user manager") {
+		userManager = func(context.Context) (*manager, error) { return nil, errors.New("none here") }
+	}
+	s := New(c, quiet())
+	s.PinFile, s.LoadPoll = filepath.Join(d, "state", PinFileName), 10*time.Millisecond
+	s.SetActive(true)
+	go s.Run(context.Background())
+	for i := 0; i < 3000 && s.Status().State != StateLoaded; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	st := s.Status()
+	profile, _ := os.ReadFile(fmt.Sprintf("/proc/%d/attr/current", st.EnginePID))
+	fmt.Fprintf(os.Stderr, "%s: %s, sandbox %+v, AppArmor or SELinux %q, %s\n", machine, st.State, st.Sandbox, profile, st.Error)
+	fmt.Println(st.EnginePID)
+	time.Sleep(time.Minute)
+}
+
+// A node that is killed leaves no llama-server behind, with and without a sandbox and a user manager.
+func TestSandboxEndsWithTheNode(t *testing.T) {
+	if sandboxGOOS != "linux" {
+		t.Skip("Linux: macOS has no parent-death signal")
+	}
+	for _, machine := range []string{"as it is", "no user manager", "no sandbox", "no sandbox, no user manager"} {
+		t.Run(machine, func(t *testing.T) {
+			d := tempDir(t)
+			writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+			exe, _ := os.Executable()
+			node := exec.Command(exe, machine)
+			node.Env, node.Stderr = append(os.Environ(), "AIGW_TEST_NODE="+d), os.Stderr
+			out, err := node.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := node.Start(); err != nil {
+				t.Fatal(err)
+			}
+			pid := 0
+			_, err = fmt.Fscan(out, &pid)
+			_ = node.Process.Kill()
+			_ = node.Wait()
+			if err != nil || pid <= 0 {
+				t.Fatalf("llama-server did not start: pid %d, %v", pid, err)
+			}
+			for end := time.Now().Add(12 * time.Second); runsExecutable(pid, exe); time.Sleep(50 * time.Millisecond) { // systemd kills it after 10 s
+				if time.Now().After(end) {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+					t.Fatal("llama-server outlived the node")
+				}
+			}
+		})
+	}
+}
+
+// On Linux llama-server is not in the node's process group: a Ctrl-C in the node's terminal is for the node, which
+// stops it after its last answer. On macOS it is: launchd ends by that group what a dead node leaves.
+func TestSandboxProcessGroup(t *testing.T) {
+	d := tempDir(t)
+	model := writeFile(t, filepath.Join(d, "m.gguf"), "weights")
+	s, cancel := startFake(t, Config{ID: "group", Model: model}, filepath.Join(d, "state", PinFileName))
+	defer cancel()
+	waitState(t, s, StateLoaded)
+	group, err := syscall.Getpgid(s.Status().EnginePID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shared := group == syscall.Getpgrp(); shared != (sandboxGOOS != "linux") {
+		t.Errorf("in the node's process group: %v", shared)
+	}
+}
+
 // End to end with a real llama-server (KINHERD_TEST_LLAMA_SERVER) and a GGUF (KINHERD_TEST_GGUF): it starts in
 // the sandbox, on its unix socket, with the GPU when KINHERD_TEST_GPU=1, passes the mapped-file check and answers
 // a chat through the node's Server.
@@ -911,6 +991,7 @@ func TestSandboxOldSystemd(t *testing.T) {
 		return &manager{run: "/usr/bin/systemd-run", ctl: "/usr/bin/systemctl", version: 255}, nil
 	}
 	p := testPlan()
+	p.Helper = "/h/kinherd-node"
 	sb, err := New(Config{ID: "m"}, quiet()).sandbox(context.Background(), p, nil, tempDir(t))
 	if err != nil || sb.status.Kind != KindNone || !slices.ContainsFunc(sb.status.Missing, func(m string) bool { return strings.Contains(m, "255 is older than 257") }) {
 		t.Fatalf("%+v %v", sb, err)
@@ -919,8 +1000,57 @@ func TestSandboxOldSystemd(t *testing.T) {
 	if sb.argv[0] != "/usr/bin/systemd-run" || !slices.Contains(sb.argv, "--scope") || !slices.Contains(sb.argv, "--property=MemoryMax=6144M") {
 		t.Errorf("not in a scope: %v", sb.argv)
 	}
+	if !strings.Contains(strings.Join(sb.argv, " "), " /h/kinherd-node llm-exec --die-with-parent -- /opt/l/bin/llama-server ") {
+		t.Errorf("does not end with the node: %v", sb.argv)
+	}
 	if _, err := New(Config{ID: "m", Sandbox: SandboxRequire}, quiet()).sandbox(context.Background(), p, nil, tempDir(t)); !isRefused(err) {
 		t.Fatalf("require with systemd 255 and no bwrap: %v", err)
+	}
+}
+
+// A model's service and scope are stopped by name before llama-server starts (left by a killed node) and after it has
+// ended, and the service's start check uses a scope like the start itself.
+func TestSandboxStopsUnits(t *testing.T) {
+	oldOS, oldTools, oldUM := sandboxGOOS, sandboxTools, userManager
+	defer func() { sandboxGOOS, sandboxTools, userManager = oldOS, oldTools, oldUM }()
+	exe, _ := os.Executable()
+	d, err := os.MkdirTemp(filepath.Dir(exe), "kn-units-") // where programs can run (not a noexec /tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(d)
+	tool, calls := filepath.Join(d, "tool"), filepath.Join(d, "calls")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\necho \"$*\" >>'"+calls+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sandboxGOOS = "linux"
+	sandboxTools = func(n string) string {
+		if n == "systemctl" {
+			return tool
+		}
+		return "/usr/bin/" + n
+	}
+	userManager = func(context.Context) (*manager, error) { return &manager{run: tool, ctl: tool, version: 257}, nil }
+	stops := func() (n int) {
+		b, _ := os.ReadFile(calls)
+		return strings.Count(string(b), "--user stop kinherd-llm-m.service kinherd-llm-m.scope\n")
+	}
+	for mode, kind := range map[string]string{SandboxOff: KindNone, SandboxAuto: KindSystemd} {
+		os.Remove(calls)
+		sb, err := New(Config{ID: "m", Sandbox: mode}, quiet()).sandbox(context.Background(), testPlan(), nil, d)
+		if err != nil || sb.status.Kind != kind || !sb.scoped {
+			t.Fatalf("%s: %+v %v", kind, sb, err)
+		}
+		if n := stops(); n != 1 {
+			t.Errorf("%s: stopped %d times before the start", kind, n)
+		}
+		if b, _ := os.ReadFile(calls); kind == KindSystemd && !strings.Contains(string(b), "--scope --quiet --collect --unit=kinherd-llm-probe-m.scope -- "+tool+" --user ") {
+			t.Errorf("the start check is not in a scope: %s", b)
+		}
+		sb.clean()
+		if n := stops(); n != 2 {
+			t.Errorf("%s: not stopped after the end (%d)", kind, n)
+		}
 	}
 }
 
@@ -1958,9 +2088,9 @@ func TestFlappingChecks(t *testing.T) {
 func TestPrepareStall(t *testing.T) {
 	oldStall, oldHook := hashStall, prepareHook
 	defer func() { hashStall, prepareHook = oldStall, oldHook }()
-	hashStall = 200 * time.Millisecond
-	prepareHook = func(pr *progress) { // a slow disk: reads for 5 x hashStall, a little at a time
-		for i := 0; i < 20; i++ {
+	hashStall = time.Second            // the rest of the start has to fit in, also on a busy machine
+	prepareHook = func(pr *progress) { // a slow disk: reads for 1.5 x hashStall, a little at a time
+		for i := 0; i < 30; i++ {
 			time.Sleep(50 * time.Millisecond)
 			pr.tick()
 		}

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"debug/elf"
 	"encoding/binary"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -89,5 +90,36 @@ func TestTakesSocket(t *testing.T) {
 				t.Errorf("%v, want %v", got, x.want)
 			}
 		})
+	}
+}
+
+// Only a socket of this user passes: no symlink to one, no other file, nothing missing.
+func TestOwnSocket(t *testing.T) {
+	d, err := os.MkdirTemp("", "gs") // short: socket paths are limited to about 100 bytes
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(d)
+	sock := filepath.Join(d, "s")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := OwnSocket(sock); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(d, "l")
+	if err := os.Symlink(sock, link); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(d, "f")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{link, file, filepath.Join(d, "missing")} {
+		if OwnSocket(p) == nil {
+			t.Errorf("%s accepted", p)
+		}
 	}
 }

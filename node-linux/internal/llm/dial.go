@@ -16,6 +16,18 @@ import (
 	"syscall"
 )
 
+// OwnSocket refuses anything at path that is not a unix socket of this user (a symlink included).
+func OwnSocket(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); fi.Mode()&os.ModeSocket == 0 || !ok || int(st.Uid) != os.Getuid() {
+		return fmt.Errorf("%s is not a unix socket of this user", path)
+	}
+	return nil
+}
+
 // dialEngine connects to llama-server's socket once its process is known (want): the socket must be one of this
 // user's, not a symlink (llama-server can write its directory), dialled through the directory it is in (dir, an
 // open file of it, when the system can: Linux), and the process at the other end must be llama-server's own.
@@ -23,12 +35,8 @@ func dialEngine(ctx context.Context, d *net.Dialer, sock string, dir *os.File, w
 	if want <= 0 {
 		return nil, errors.New("llama-server's process is not known yet")
 	}
-	fi, err := os.Lstat(sock)
-	if err != nil {
+	if err := OwnSocket(sock); err != nil {
 		return nil, err
-	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); fi.Mode()&os.ModeSocket == 0 || !ok || int(st.Uid) != os.Getuid() {
-		return nil, fmt.Errorf("%s is not llama-server's socket", sock)
 	}
 	path := sock
 	if dir != nil && sandboxGOOS == "linux" { // the directory as opened, whatever its path names now

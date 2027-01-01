@@ -548,9 +548,9 @@ const maxSocketPath = 100
 // temporary directories, never the later start's files at the same paths.
 func (s *Server) prepare(ctx context.Context, pr *progress, my int64) (*launch, error) {
 	current := func() bool { return s.prepGen.Load() == my }
-	setIfCurrent := func(f func()) {
+	setIfCurrent := func(f func()) { // once ctx ended the status says why: refused or paused
 		s.set(func() {
-			if current() {
+			if current() && ctx.Err() == nil {
 				f()
 			}
 		})
@@ -763,7 +763,7 @@ func (s *Server) process(ctx context.Context) error {
 	plan := sandboxPlan{Bin: l.bin, Args: args, Dir: filepath.Dir(l.bin), Write: l.write, Socket: l.sock, Port: port,
 		CPUOnly: s.GPULayers != nil && *s.GPULayers == 0, MemoryMB: s.engineMemoryMB(s.NodeMemMB)}
 	if sandboxGOOS == "linux" {
-		plan.BindsTo, plan.Helper = nodeUnit(), execHelper()
+		plan.Helper = execHelper()
 		if !plan.CPUOnly { // a CPU-only model gets no GPU device
 			plan.Devices = gpuDevices()
 		}
@@ -822,6 +822,7 @@ func (s *Server) process(ctx context.Context) error {
 	cmd := exec.CommandContext(pctx, sb.argv[0], sb.argv[1:]...)
 	cmd.Cancel = func() error { return sb.stop(cmd, int(llamaPID.Load())) }
 	cmd.WaitDelay = 10 * time.Second
+	cmd.SysProcAttr = engineAttr()
 	cmd.Env = launchEnv(sb, l.env)
 	cmd.ExtraFiles = sb.files
 	cmd.Dir = filepath.Dir(l.bin) // ggml looks for backend plugins in the working directory too: the pinned one

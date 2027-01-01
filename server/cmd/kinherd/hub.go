@@ -50,8 +50,14 @@ func hubFlags(fs *flag.FlagSet) func() (*hubClient, error) {
 		if err := checkAdminURL(*hub); err != nil {
 			return nil, err
 		}
-		return &hubClient{base: strings.TrimRight(*hub, "/"), key: key, http: &http.Client{Timeout: 0}}, nil
+		return &hubClient{base: strings.TrimRight(*hub, "/"), key: key, http: &http.Client{CheckRedirect: noRedirect}}, nil
 	}
+}
+
+// noRedirect ends a request that is answered with a redirect: checkAdminURL looked at the address given with -hub only,
+// and a redirected POST would arrive as a GET and look done.
+func noRedirect(req *http.Request, _ []*http.Request) error {
+	return fmt.Errorf("the hub's address redirects to %s://%s: give the hub's own address with -hub", req.URL.Scheme, req.URL.Host)
 }
 
 // checkAdminURL refuses to send the admin key in clear text: an http:// hub URL is accepted only for a loopback
@@ -89,14 +95,17 @@ type apiError struct {
 }
 
 func (e *apiError) Error() string {
+	if e.Code == "" { // not the hub's own error format, for example a proxy's
+		return fmt.Sprintf("hub: HTTP %d: %s", e.Status, e.Message)
+	}
 	return fmt.Sprintf("hub: HTTP %d %s: %s", e.Status, e.Code, e.Message)
 }
 
-// do sends a request and decodes a JSON answer into out (when non-nil).
-func (c *hubClient) do(method, path, ctype string, body io.Reader, out any) error {
+// send makes a request; an answer that is not a success is an apiError. The caller closes the body.
+func (c *hubClient) send(method, path, ctype string, body io.Reader) (*http.Response, error) {
 	req, err := http.NewRequest(method, c.base+path, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.key)
 	if ctype != "" {
@@ -104,11 +113,11 @@ func (c *hubClient) do(method, path, ctype string, body io.Reader, out any) erro
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer res.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(res.Body, 16<<20))
 	if res.StatusCode >= 300 {
+		defer res.Body.Close()
+		b, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
 		var e struct {
 			Error struct{ Code, Message string } `json:"error"`
 		}
@@ -116,8 +125,19 @@ func (c *hubClient) do(method, path, ctype string, body io.Reader, out any) erro
 		if e.Error.Message == "" {
 			e.Error.Message = strings.TrimSpace(string(b))
 		}
-		return &apiError{res.StatusCode, e.Error.Code, e.Error.Message}
+		return nil, &apiError{res.StatusCode, e.Error.Code, e.Error.Message}
 	}
+	return res, nil
+}
+
+// do sends a request and decodes a JSON answer into out (when non-nil).
+func (c *hubClient) do(method, path, ctype string, body io.Reader, out any) error {
+	res, err := c.send(method, path, ctype, body)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(res.Body, 16<<20))
 	if out != nil {
 		return json.Unmarshal(b, out)
 	}

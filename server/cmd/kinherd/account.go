@@ -7,10 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"strconv"
-	"strings"
 )
 
 // kinherd export --owner ID [-no-history] > file   the account's aigw-export-v1 file (docs/ACCOUNTS.md)
@@ -34,20 +32,11 @@ func exportCmd(args []string, stdout, stderr io.Writer) error {
 	if *noHistory {
 		path += "?history=0"
 	}
-	req, err := http.NewRequest("GET", c.base+path, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+c.key)
-	res, err := c.http.Do(req)
+	res, err := c.send("GET", path, "", nil)
 	if err != nil {
 		return err
 	}
 	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		b, _ := io.ReadAll(io.LimitReader(res.Body, 4<<10))
-		return &apiError{res.StatusCode, "", strings.TrimSpace(string(b))}
-	}
 	_, err = io.Copy(stdout, res.Body)
 	return err
 }

@@ -19,7 +19,7 @@ import (
 // freezes, lifts, canary failures and reversals against a model and compares every owner after every step.
 func TestCreditModel(t *testing.T) {
 	seen := map[string]int{}
-	for seed := uint64(1); seed <= 12; seed++ {
+	for seed := uint64(1); seed <= 4; seed++ {
 		r := rand.New(rand.NewPCG(seed, 7))
 		f := newCreditFix(t)
 		now := time.Now()

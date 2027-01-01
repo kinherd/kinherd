@@ -103,9 +103,11 @@ Nothing, unless the hub uses [credits](CREDITS.md). There your own devices come 
   dear, the answer is `max_price_exceeded` with the price.
 - Each input of an embeddings request is a request of its own: 64 inputs cost 64 times the price. A device that is too
   dear for one of them gets none of them.
-- A price that rises while a request of your app is on its way does not count for it. When a device stops being free, the
-  proxy goes on with the next device you have pinned, free ones first.
-- A pin comes before the price. To take the cheapest device each time, start with empty pins.
+- A price that rises while a request of your app is on its way does not count for it, unless the hub restarts in between.
+  When a device stops being free, the proxy goes on with the next device you have pinned, free ones first.
+- A pin comes before the price: of the devices you have pinned, the proxy takes the first one the hub names. That is the
+  cheapest one when *Cheapest device first* is on for the key (*Credits* on your account page). With `-trust-first-use`
+  the proxy keeps to the first device it met until it ends, whatever others cost.
 
 ## When something fails
 

@@ -379,7 +379,10 @@ per day for 30 days, and the account's devices × models with a switch to share 
 - `POST /account/credits/share` (`node`, `model`, `on` = `1|0`): turns the listing on the market on or off. With a field
   `price` instead of `on` it changes only the price of a small request; empty follows the suggested price.
 - `POST /account/credits/keys/{id}/reach` (`reach` = `market|own`): whether a key may use other accounts' devices. With
-  `maxPrice` it sets the key's limit (empty: none of its own), and `cheapest` = `1` takes the cheapest device first.
+  `maxPrice` it sets the key's limit (empty: none of its own); `reach` may then be left out and stays as it is.
+  `cheapest` = `1` takes the cheapest device first, and `0` ends that.
+
+The account's activity shows both: "Changed the price of <device> <model>" and "Changed what a key may spend".
 
 New keys made on the account page use only their owner's devices unless the person ticks "May use other accounts' devices" (opt-in per key, unchecked by default).
 

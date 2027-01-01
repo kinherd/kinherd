@@ -328,14 +328,15 @@ trust on first use (Go `JobKey.Trust(now, "", true)`, Python `verify(trust_on_fi
 stored, always wins: a mismatch is refused even when TOFU is allowed. The hub's own check of a hello
 (`Validate`) is only the first three.
 
-**Choosing among the offered nodes** (Go `sealing.Client`, Python `run_sealed`): pins are looked up by node name
-and also by device fingerprint (a pinned device that the hub now names differently is still the pinned one). When
-any offered node is pinned, only pinned nodes are eligible and TOFU is not used at all, so a hub cannot steer a
-client to a fresh, unpinned node by listing it first. From version 0.3.8 the Go client also goes on when a node refused before
+**Choosing among the offered nodes** (Go `sealing.Client`, Python `run_sealed`): pins are looked up by node name and
+also by device fingerprint (a pinned device that the hub now names differently is still the pinned one). When any
+offered node is pinned, only pinned nodes are eligible and TOFU is not used at all, so a hub cannot steer a client to
+a fresh, unpinned node by listing it first. From version 0.3.8 the Go client also goes on when a node refused before
 it ran anything: on 409 `job_key_unknown` it fetches the keys once more, and then, as on a plain 415 from a node that
-cannot open sealed chats, it takes the next trusted node. TOFU applies only when no offered node is pinned, which
-is also its limit: **a caller that holds pins should keep TOFU off**, because a hub that hides every pinned node
-would otherwise push a TOFU caller to a key of the hub's choosing.
+cannot open sealed chats, it takes the next trusted node. A node that the new list names with a price in credits is
+asked a second time first. The runs of a `Batch` share the list and what one of them learnt from a refusal. TOFU
+applies only when no offered node is pinned, which is also its limit: **a caller that holds pins should keep TOFU
+off**, because a hub that hides every pinned node would otherwise push a TOFU caller to a key of the hub's choosing.
 
 **Unsealed answers**: a 2xx answer without `sealed` is refused (`sealed_invalid`), and so is an unsealed error
 whose code only the node could produce after opening. Accepted plain errors are the pre-open codes of §7 and the

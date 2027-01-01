@@ -314,6 +314,38 @@ func TestStateFrameArrivesOrLinkEnds(t *testing.T) {
 	})
 }
 
+// A node can be reached as soon as it is attached, and its welcome is the first frame all the same: a node ends a
+// connection that starts with anything else.
+func TestWelcomeIsTheFirstFrame(t *testing.T) {
+	m := NewManager(Config{HubName: "hub"})
+	srv := hub(t, m)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	go func() { // somebody who sends whenever the node is there
+		for ctx.Err() == nil {
+			_ = m.Send(ctx, "tv", []byte(`{"type":"revocations"}`))
+		}
+	}()
+	for range 50 {
+		c, _, err := websocket.Dial(ctx, "ws"+srv.URL[len("http"):]+"/v1/nodes/connect", &websocket.DialOptions{HTTPHeader: map[string][]string{"Authorization": {"Bearer tv"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Write(ctx, websocket.MessageText, []byte(`{"type":"hello","name":"tv"}`)); err != nil {
+			t.Fatal(err)
+		}
+		_, b, err := c.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var f protocol.Envelope
+		if json.Unmarshal(b, &f) != nil || f.Type != protocol.TypeWelcome {
+			t.Fatalf("the first frame is %s", b)
+		}
+		_ = c.CloseNow()
+	}
+}
+
 // What was meant for a connection that has ended does not go to the node's next one, which gets its own lists.
 func TestNodeSendStaysOnItsConnection(t *testing.T) {
 	m := NewManager(Config{HubName: "hub"})

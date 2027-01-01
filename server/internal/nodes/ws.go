@@ -179,6 +179,7 @@ func (m *Manager) session(parent context.Context, c *websocket.Conn, name string
 		}
 	}
 	s.node = n
+	s.wmu <- struct{}{} // the node can be reached once it is attached: whoever writes to it waits until the welcome is out
 	old, also, err := m.attach(n, models)
 	if errors.Is(err, ErrRevoked) {
 		s.close(CloseRevoked, "node key revoked")
@@ -209,7 +210,9 @@ func (m *Manager) session(parent context.Context, c *websocket.Conn, name string
 		}
 	}
 	welcome, _ := json.Marshal(wf)
-	if err := s.write(ctx, welcome); err != nil {
+	err = s.writeNow(welcome)
+	<-s.wmu
+	if err != nil {
 		return
 	}
 	logIP := ip
@@ -409,6 +412,11 @@ func (s *wsSession) write(ctx context.Context, b []byte) error {
 	if ctx.Err() != nil { // both were ready
 		return ctx.Err()
 	}
+	return s.writeNow(b)
+}
+
+// writeNow is write for a caller that holds wmu.
+func (s *wsSession) writeNow(b []byte) error {
 	wctx, cancel := context.WithTimeout(s.ctx, s.writeMax)
 	defer cancel()
 	stall := time.AfterFunc(s.writeStall, cancel)

@@ -42,6 +42,9 @@ type HubConfig struct {
 	OwnNodesOnly *bool  `yaml:"ownNodesOnly"` // default true: X-Max-Price: 0, so only the key owner's (free) nodes serve
 	TimeoutSec   int    `yaml:"timeoutSec"`   // per attempt (default 30)
 	Retries      *int   `yaml:"retries"`      // extra attempts on 429/502/503/504/network errors (default 2)
+	// AllowPlainHTTP permits an http:// hub URL on a host that is not loopback (the key then crosses the
+	// network in cleartext: only for a trusted network such as a Docker network). Default false.
+	AllowPlainHTTP bool `yaml:"allowPlainHTTP"`
 
 	key string
 }
@@ -85,6 +88,9 @@ type FrigateConfig struct {
 	Topic      string        `yaml:"topic"`      // default frigate/events
 	TimeoutSec int           `yaml:"timeoutSec"` // snapshot fetch (default 10)
 	Rules      []FrigateRule `yaml:"rules"`
+	// AllowedPaths adds Frigate paths that {"url": …} requests may fetch, beyond the event snapshot
+	// (/api/events/*/snapshot.jpg); "*" is one id segment, e.g. /api/events/*/thumbnail.jpg, /api/*/latest.jpg.
+	AllowedPaths []string `yaml:"allowedPaths"`
 }
 
 // FrigateRule runs Model on the snapshot of every Frigate event that matches, once per event id.
@@ -110,7 +116,7 @@ type HealthConfig struct {
 const DefaultHealthListen = "127.0.0.1:9101"
 
 type FetchConfig struct {
-	AllowHosts []string `yaml:"allowHosts"` // host[:port] allowed in {"url": …} requests; the Frigate host is always allowed
+	AllowHosts []string `yaml:"allowHosts"` // host[:port] allowed in {"url": …} requests; the Frigate host is always allowed (frigate.allowedPaths)
 }
 
 var (
@@ -225,6 +231,8 @@ func (c *Config) validate() error {
 		bad("hub.url: an http(s) URL is required")
 	} else if u.User != nil {
 		bad("hub.url: no credentials in the URL (the key goes in hub.keyFile)")
+	} else if u.Scheme == "http" && !c.Hub.AllowPlainHTTP && !loopback(u.Hostname()) {
+		bad("hub.url: http:// would send the client key in cleartext; use https://, a loopback address, or set hub.allowPlainHTTP: true for a trusted network")
 	} else {
 		c.Hub.URL = strings.TrimRight(c.Hub.URL, "/")
 	}
@@ -248,7 +256,11 @@ func (c *Config) validate() error {
 		bad("mqtt.url: no credentials in the URL (use mqtt.username and mqtt.passwordFile)")
 	} else {
 		switch u.Scheme {
-		case "mqtt", "tcp", "mqtts", "ssl", "tls", "ws", "wss":
+		case "mqtts", "ssl", "tls", "wss":
+		case "mqtt", "tcp", "ws":
+			if c.MQTT.CAFile != "" || c.MQTT.CertFile != "" || c.MQTT.KeyFile != "" {
+				bad("mqtt.caFile/certFile/keyFile are set but mqtt.url is %s:// (no TLS, the password would go in cleartext): use mqtts:// or wss://, or remove the TLS files", u.Scheme)
+			}
 		default:
 			bad("mqtt.url: scheme %q not supported", u.Scheme)
 		}
@@ -325,6 +337,8 @@ func (c *Config) validate() error {
 			bad("frigate.url: an http(s) URL")
 		} else if u.User != nil {
 			bad("frigate.url: no credentials in the URL")
+		} else if !frigateBaseOK(u) {
+			bad("frigate.url: the path may only be a plain prefix like /frigate (segments of [A-Za-z0-9._-], no query)")
 		} else {
 			c.Frigate.URL = strings.TrimRight(c.Frigate.URL, "/")
 		}
@@ -336,6 +350,16 @@ func (c *Config) validate() error {
 		}
 	} else if len(c.Frigate.Rules) > 0 {
 		bad("frigate.rules need frigate.url")
+	} else if len(c.Frigate.AllowedPaths) > 0 {
+		bad("frigate.allowedPaths need frigate.url")
+	}
+	if len(c.Frigate.AllowedPaths) > 32 {
+		bad("frigate.allowedPaths: at most 32")
+	}
+	for _, p := range c.Frigate.AllowedPaths {
+		if !frigatePatternOK(p) {
+			bad("frigate.allowedPaths: %q is not a path like /api/events/*/thumbnail.jpg (segments of [A-Za-z0-9._-] or *, the last one an image file name ending in .jpg, .jpeg, .png or .webp; no query, no . or ..)", p)
+		}
 	}
 	seen := map[string]bool{}
 	for i, r := range c.Frigate.Rules {
@@ -361,6 +385,9 @@ func (c *Config) validate() error {
 		if r.MinScore < 0 || r.MinScore > 1 {
 			bad("frigate.rules[%d].minScore: 0–1", i)
 		}
+		if r.Height < 0 || r.Height > 99999 {
+			bad("frigate.rules[%d].height: 1–99999 px, or 0 for Frigate's default", i)
+		}
 	}
 	for _, h := range c.Fetch.AllowHosts {
 		if h == "" || strings.ContainsAny(h, "/*") {
@@ -378,6 +405,50 @@ func (c *Config) validate() error {
 		bad("logLevel: debug, info, warn or error")
 	}
 	return errors.Join(errs...)
+}
+
+// loopback reports whether host is localhost or a loopback IP.
+func loopback(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// frigateBaseOK accepts a frigate.url whose path is empty or a plain prefix (a reverse proxy path).
+func frigateBaseOK(u *url.URL) bool {
+	if u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" || strings.ContainsAny(u.Path, "%\\") {
+		return false
+	}
+	p := strings.TrimSuffix(u.Path, "/")
+	if p == "" {
+		return true
+	}
+	return frigatePatternSegs(p, false)
+}
+
+// frigatePatternOK accepts /seg/seg/… where each segment is * or a literal name (not . or ..).
+//
+// The last segment must be a literal image file name (.jpg, .jpeg, .png, .webp): a pattern ending in * would
+// also match Frigate's JSON API (/api/config, /api/events, …), which the allow-list exists to keep closed.
+func frigatePatternOK(p string) bool {
+	return frigatePatternSegs(p, true) && imageNameRe.MatchString(p[strings.LastIndex(p, "/")+1:])
+}
+
+var imageNameRe = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*\.(jpg|jpeg|png|webp)$`)
+
+// frigatePatternSegs accepts /seg/seg/… of literal names (not . or ..), and * segments when wildcard is set.
+func frigatePatternSegs(p string, wildcard bool) bool {
+	if !strings.HasPrefix(p, "/") || len(p) > 256 {
+		return false
+	}
+	for _, s := range strings.Split(p[1:], "/") {
+		if (s != "*" || !wildcard) && (s == "." || s == ".." || !pathSegmentRe.MatchString(s)) {
+			return false
+		}
+	}
+	return true
 }
 
 func topicSegmentsOK(t string) bool {

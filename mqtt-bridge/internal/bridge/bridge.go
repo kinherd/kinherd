@@ -113,14 +113,10 @@ func New(cfg *Config, version string, log *slog.Logger) (*Bridge, error) {
 	publishCtx, stopPublish := context.WithCancel(context.Background())
 	lim := newLimiter(cfg.Limits.RatePerMinute)
 	h.wait = lim.Wait
-	allow := append([]string(nil), cfg.Fetch.AllowHosts...)
-	if cfg.Frigate.URL != "" {
-		u, _ := url.Parse(cfg.Frigate.URL)
-		allow = append(allow, u.Host)
-	}
 	return &Bridge{
 		cfg: cfg, version: version, log: log, hub: h,
-		fetch:   newFetcher(allow, cfg.maxPayload(), time.Duration(cfg.Frigate.TimeoutSec)*time.Second),
+		fetch: newFetcher(cfg.Fetch.AllowHosts, cfg.maxPayload(), time.Duration(cfg.Frigate.TimeoutSec)*time.Second,
+			cfg.Frigate.URL, cfg.Frigate.AllowedPaths),
 		seen:    newDedupe(time.Duration(cfg.Limits.DedupeTTLMin)*time.Minute, cfg.Limits.DedupeMax),
 		reqs:    newReqStore(time.Duration(cfg.Limits.DedupeTTLMin)*time.Minute, cfg.Limits.DedupeMax, maxStoredAnswers, maxStoredAnswer),
 		lim:     lim,

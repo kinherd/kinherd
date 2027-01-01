@@ -21,11 +21,10 @@ Open the dashboard at `http://localhost:8080/admin` on the computer that runs th
 
 - **Models on your home network.** Devices find the hub by themselves and use its https address for the home network
   (port 8443). There is nothing to set.
-- **Apps on your home network.** With the Compose file in `server/`, port 8080 is open to your whole network: the API answers
-  at `http://<hub LAN address>:8080/openai/v1`, and the dashboard's sign-in page is there too. It is plain http, so keys and
-  requests cross the network unencrypted. Run it this way only on a network you trust, never on a server with a public address.
-  To keep the port to the hub's own computer, add `AIGW_LISTEN: "127.0.0.1:8080"` under `environment:` in
-  `server/docker-compose.yml` and run `docker compose up -d`.
+- **Apps on your home network.** With the Compose file in `server/`, port 8080 answers only on the hub's own computer. To
+  open it on a home network you trust, set `AIGW_LISTEN=:8080` in `server/.env` and run `docker compose up -d`. The API then
+  answers at `http://<hub LAN address>:8080/openai/v1`, and the dashboard's sign-in page is there too. It is plain http, so
+  keys and requests cross the network unencrypted. Never do this on a server with a public address.
 - **The dashboard from another computer.** Without https the browser does not stay signed in. Run
   `ssh -L 8080:localhost:8080 <hub computer>` and open `http://localhost:8080/admin`.
 - **From anywhere, and accounts for other people.** The hub needs a public https address; see the next section.

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # kinherd-mqtt-bridge configuration (docs/MQTT-BRIDGE.md). Unknown keys are rejected; `-check` validates.
 hub:
-  url: https://ai.example.com           # the hub's public URL (or http://hub:8080 on the same Docker network)
+  url: https://ai.example.com           # the hub's public URL (or http://hub:8080 on the same Docker network,
+  # allowPlainHTTP: true                 #   which needs this: http:// to a non-loopback host sends the key in cleartext)
   keyFile: /run/secrets/aigw/hub.key     # client key, scoped to the models below (env AIGW_BRIDGE_HUB_KEY_FILE)
   # caFile: /run/secrets/aigw/hub-ca.pem # only for a hub with a private CA / self-signed certificate
   ownNodesOnly: true                     # X-Max-Price: 0 → never a paid node; only your own while the key's "shared" is off
@@ -38,7 +39,8 @@ discovery:
   maxDynamic: 16             # entities for cameras a rule does not list (-1 = none); list cameras instead
 
 frigate:
-  url: http://frigate:5000   # Frigate's API (the internal, unauthenticated port on the Docker network)
+  url: http://frigate:5000   # Frigate's API (the internal, unauthenticated port on the Docker network);
+                             # behind a reverse proxy with its path prefix, e.g. https://nvr.lan/frigate
   topic: frigate/events
   timeoutSec: 10
   rules:
@@ -50,10 +52,14 @@ frigate:
       minScore: 0.6
       on: [new, update]      # the first matching message per event id runs the model
       crop: true
-      height: 0              # snapshot height (0 = Frigate's default)
+      height: 0              # snapshot height, 1-99999 px (0 = Frigate's default)
+  # On the Frigate host only /api/events/<id>/snapshot.jpg may be fetched ({"url": …} requests included); add
+  # more paths here, "*" = one id or camera name; the last segment must be an image file name (.jpg, .jpeg,
+  # .png, .webp):
+  # allowedPaths: [/api/events/*/thumbnail.jpg, /api/*/latest.jpg]
 
 fetch:
-  allowHosts: []             # hosts allowed in {"url": …} requests; the Frigate host is always allowed
+  allowHosts: []             # hosts allowed in {"url": …} requests; the Frigate host is always allowed (its snapshot paths only)
 
 health:
   listen: 127.0.0.1:9101     # GET /healthz for `kinherd-mqtt-bridge healthcheck` (container HEALTHCHECK); "off" disables

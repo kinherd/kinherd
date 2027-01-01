@@ -90,7 +90,7 @@ func minimalConfig(t *testing.T) string {
 	t.Helper()
 	k := filepath.Join(t.TempDir(), "k")
 	_ = os.WriteFile(k, []byte(testKey), 0o600)
-	return fmt.Sprintf("hub:\n  url: http://hub:8080\n  keyFile: %s\nmqtt:\n  url: mqtt://broker:1883\n", k)
+	return fmt.Sprintf("hub:\n  url: http://hub:8080\n  allowPlainHTTP: true\n  keyFile: %s\nmqtt:\n  url: mqtt://broker:1883\n", k)
 }
 
 // Seen live with Home Assistant: an embedding model's 768 floats put ~15 KB into the sensor's attributes and

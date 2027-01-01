@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -83,6 +85,27 @@ type LinkStatus struct {
 	Sealing   string    `json:"sealing,omitempty"` // "pending proof", "active" or "refused: …" (docs/E2E.md §2)
 	Since     time.Time `json:"since"`
 	RetryAt   time.Time `json:"retryAt,omitzero"`
+	// ReachedHub: a dial got past the network to the hub: on the public URL a completed TCP connect that was not
+	// answered by a gateway's "hub down" (dialUnreachable); on a LAN endpoint a pinned TLS answer. False while every
+	// dial failed at the network level (DNS, refused, unreachable, connect timeout, gateway 502-504/520-524/530): an
+	// update trial then failed because the hub could not be reached.
+	ReachedHub bool `json:"reachedHub,omitempty"`
+}
+
+// dialUnreachable reports whether a failed dial never reached the hub: the TCP connect never completed (DNS, refused,
+// unreachable, a connect that timed out: tcpUp false), or a gateway in front of the hub answered that the hub is
+// down (502/503/504, and a CDN's origin-down codes 520-524 and 530; never the hub's own answer to a node). Once TCP
+// connected, TLS and pin failures, other HTTP answers and anything unknown count as reached.
+func dialUnreachable(resp *http.Response, tcpUp bool) bool {
+	if resp != nil {
+		return gatewayDown(resp.StatusCode)
+	}
+	return !tcpUp
+}
+
+// gatewayDown: an HTTP status a proxy or CDN answers when the hub behind it cannot be reached.
+func gatewayDown(code int) bool {
+	return code == 502 || code == 503 || code == 504 || code >= 520 && code <= 524 || code == 530
 }
 
 // Link keeps one outbound WebSocket to the hub (docs/NODE_PROTOCOL.md).
@@ -117,6 +140,7 @@ type Link struct {
 	Discover      func(ctx context.Context) []Endpoint
 	DiscoverEvery time.Duration
 	lastDiscover  time.Time
+	dial          func(ctx context.Context, network, addr string) (net.Conn, error) // tests: replaces the TCP dial
 
 	// HandshakeTimeout is the time from dialing to the welcome (default 20 s; LANHandshakeTimeout, default 5 s,
 	// for a LAN endpoint); PingEvery the keep-alive (20 s); FailbackEvery how often a link on the public URL
@@ -129,9 +153,13 @@ type Link struct {
 
 	mu sync.Mutex
 	// failbackWait is the current interval of the LAN failback check: FailbackEvery, doubled after every round in
-	// which no LAN endpoint answered, up to FailbackMax; a changed LAN list or a switch starts it again.
+	// which no LAN endpoint answered, up to FailbackMax; a changed LAN list or a switch starts it again. failbackTry:
+	// the public link was dropped for a LAN endpoint whose health check answered and no LAN connection has been
+	// welcomed since; if the round ends on the public URL again, that failback failed and the interval doubles too
+	// (a LAN endpoint whose /healthz answers but whose WebSocket fails must not drop the public link every 2 min).
 	failbackWait time.Duration
 	failbackLAN  string
+	failbackTry  bool
 	st           LinkStatus
 	hubLimit     int
 	endpoint     Endpoint // where the last welcome came from
@@ -229,8 +257,25 @@ func (l *Link) nextFailback(failed bool) time.Duration {
 
 func (l *Link) resetFailback() {
 	l.mu.Lock()
-	l.failbackWait = 0
+	l.failbackWait, l.failbackTry = 0, false
 	l.mu.Unlock()
+}
+
+// tryFailback records that the public link is being dropped for a LAN endpoint that answered its health check.
+func (l *Link) tryFailback() {
+	l.mu.Lock()
+	l.failbackTry = true
+	l.mu.Unlock()
+}
+
+// firstFailback is the first LAN check's wait on a new public-URL connection: backed off when this connection
+// exists because the last failback to the LAN did not get a LAN welcome.
+func (l *Link) firstFailback() time.Duration {
+	l.mu.Lock()
+	failed := l.failbackTry
+	l.failbackTry = false
+	l.mu.Unlock()
+	return l.nextFailback(failed)
 }
 
 // errFailback ends a public-URL connection because a LAN endpoint answers again.
@@ -396,9 +441,29 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 	}
 	dctx, cancel := context.WithTimeout(ctx, hs)
 	defer cancel()
-	opts := &websocket.DialOptions{HTTPHeader: h, HTTPClient: HTTPClient(ep.CertSHA256, 0)}
-	c, resp, err := websocket.Dial(dctx, ep.URL, opts)
+	hc := HTTPClient(ep.CertSHA256, 0)
+	if l.dial != nil {
+		hc.Transport.(*http.Transport).DialContext = l.dial
+	}
+	opts := &websocket.DialOptions{HTTPHeader: h, HTTPClient: hc}
+	var tcpUp atomic.Bool // a TCP connect completed (the request ctx may end before the transport's own dial timeout)
+	tctx := httptrace.WithClientTrace(dctx, &httptrace.ClientTrace{ConnectDone: func(_, _ string, err error) {
+		if err == nil {
+			tcpUp.Store(true)
+		}
+	}})
+	c, resp, err := websocket.Dial(tctx, ep.URL, opts)
+	// ReachedHub: the public URL past the network; a LAN endpoint only with a pinned TLS answer (a connection, or an
+	// HTTP answer that is not a gateway's "down"), so a stale LAN address that fails the pin does not count
+	if (!lan && (err == nil || !dialUnreachable(resp, tcpUp.Load()))) || (lan && (err == nil || resp != nil && !gatewayDown(resp.StatusCode))) {
+		l.set(func(s *LinkStatus) { s.ReachedHub = true })
+	}
 	if err != nil {
+		if lan && resp != nil {
+			// Only the public URL's answer is authoritative for the token or the hub's limits: a LAN listener or a
+			// LAN proxy (both hold the pinned certificate) that refuses must not keep the node off the public URL.
+			return false, false, fmt.Errorf("LAN endpoint refused the connection (HTTP %d)", resp.StatusCode)
+		}
 		if resp != nil && (resp.StatusCode == 401 || resp.StatusCode == 403) {
 			return false, true, fmt.Errorf("hub rejected the node token (HTTP %d)", resp.StatusCode)
 		}
@@ -465,6 +530,9 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 	defer func() { l.mu.Lock(); l.nudge = nil; l.mu.Unlock() }()
 	l.Log.Info("connected to hub", "hub", w.Hub, "as", w.Node, "pending", w.Pending, "heartbeatSec", w.HeartbeatSec, "url", ep.URL, "via", via(lan))
 	l.learnLAN(w)
+	if lan {
+		l.resetFailback() // on the LAN: a later fallback to the public URL starts the failback interval again
+	}
 	l.Backend.Welcomed(w)
 	l.proveJobKey(w, hello.JobKey, send)
 
@@ -480,7 +548,13 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 	go func() { // heartbeats, nudges, keep-alive pings and (on the public URL) LAN failback checks
 		hb := time.NewTicker(time.Duration(w.HeartbeatSec) * time.Second)
 		ping := time.NewTicker(l.PingEvery)
-		fb := time.NewTimer(l.nextFailback(false))
+		var first time.Duration
+		if lan {
+			first = l.nextFailback(false)
+		} else {
+			first = l.firstFailback()
+		}
+		fb := time.NewTimer(first)
 		defer hb.Stop()
 		defer ping.Stop()
 		defer fb.Stop()
@@ -498,7 +572,7 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 					fb.Reset(l.nextFailback(tried))
 					continue
 				}
-				l.resetFailback()
+				l.tryFailback() // the interval starts again only once the LAN welcomes this node
 				failback.Store(true)
 				c.Close(websocket.StatusNormalClosure, "switching to the LAN endpoint")
 				ccancel()

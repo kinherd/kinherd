@@ -121,6 +121,13 @@ func (s *Store) ClaimPairing(pepper, code string) (Pairing, error) {
 	return s.pairingWhere(`code_hash=?`, h)
 }
 
+// UnclaimPairing gives a claimed code back when the pairing it was claimed for was refused (device limit, a
+// disabled account, a failed key write): the code stays usable until it expires. A code that produced a key stays used.
+func (s *Store) UnclaimPairing(id int64) error {
+	_, err := s.db.Exec(`UPDATE pairings SET used_at=NULL WHERE id=? AND key_id IS NULL`, id)
+	return err
+}
+
 // CompletePairing records which key and node a claimed pairing produced.
 func (s *Store) CompletePairing(id, keyID int64, nodeName, device string) error {
 	_, err := s.db.Exec(`UPDATE pairings SET key_id=?, node_name=?, device=? WHERE id=?`, keyID, nodeName, device, id)

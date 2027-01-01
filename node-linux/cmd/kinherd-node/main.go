@@ -646,7 +646,7 @@ func cmdRun(args []string) error {
 	}
 	log.Info("starting", "version", Version, "hub", creds.WSURL, "policy", fmt.Sprintf("%+v", s.Policy))
 	if *trial > 0 {
-		go trialWatch(ctx, n, *trial, *trialModel, *trialRuntime, log)
+		go trialWatch(ctx, n, *trial, trialNeeds{model: *trialModel, runtime: *trialRuntime, keys: trialNeedsKeys()}, log)
 		return n.Serve(ctx)
 	}
 	nodeCtx, stopNode := context.WithCancel(ctx)
@@ -677,7 +677,8 @@ func cmdRun(args []string) error {
 		go up.Loop(nodeCtx, update.LoopOptions{First: time.Minute, Every: every, Jitter: 0, Auto: s.AutoUpdateOn(), Trigger: trig, Rand: randDur},
 			func(st *update.Staged) {
 				_, rterr := runtime.Info()
-				readyc <- readyUpdate{staged: st, requireModel: modelsLoaded(n), requireRuntime: rterr == nil}
+				readyc <- readyUpdate{staged: st, requireModel: modelsLoaded(n), requireRuntime: rterr == nil,
+					requireKeys: keysRequired(n.SealingKeys())}
 				log.Info("update ready: stopping the node for the trial run", "version", st.Manifest.Version)
 				stopNode()
 			})

@@ -332,6 +332,7 @@ func (m *Manager) handleFrame(n *Node, s *wsSession, data []byte) {
 		var p protocol.JobKeyProof
 		if json.Unmarshal(data, &p) == nil {
 			b, _ := json.Marshal(m.proveJobKey(n, p))
+			// Written from the read loop, under wmu: the only write that can hold up reading.
 			wctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			_ = s.write(wctx, b)
 			cancel()

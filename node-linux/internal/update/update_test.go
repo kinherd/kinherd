@@ -409,3 +409,62 @@ func TestManifestWithSumsSignature(t *testing.T) {
 		t.Fatalf("check: %v %+v", err, c)
 	}
 }
+
+// A trial that could not reach the hub at all (exit TrialExitUnreachable) is tried again after 1 h and 4 h and only
+// the third such failure marks the version bad; any other failed trial (exit 3, or an unknown code) marks it bad at once.
+func TestTrialHubOutageIsRetried(t *testing.T) {
+	ctx := context.Background()
+	f := setup(t, "0.1.0")
+	f.serve(newFakeHub(t, f.priv, "0.2.0", map[string][]byte{"kinherd-node-linux-amd64": script("0.2.0")}, nil))
+	now := time.Now()
+	f.u.Now = func() time.Time { return now }
+	trial := func(exit string) error {
+		t.Helper()
+		c, err := f.u.Check(ctx)
+		if err != nil {
+			t.Fatalf("check: %v", err)
+		}
+		s, err := f.u.Prepare(ctx, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f.u.Trial(ctx, s, TrialOptions{Env: []string{"TRIAL_EXIT=" + exit}, Timeout: 5 * time.Second})
+	}
+	for i, wait := range []time.Duration{time.Hour, 4 * time.Hour} {
+		err := trial("4")
+		if !errors.Is(err, ErrTrialUnreachable) {
+			t.Fatalf("try %d: %v, want ErrTrialUnreachable", i+1, err)
+		}
+		f.u.TrialFailed("0.2.0", err)
+		if _, bad := LoadState(f.u.StateDir).Bad["0.2.0"]; bad {
+			t.Fatalf("try %d: marked bad after a hub outage", i+1)
+		}
+		now = now.Add(wait - time.Minute)
+		if _, err := f.u.Check(ctx); err == nil || !strings.Contains(err.Error(), "trying again after") {
+			t.Fatalf("try %d: offered again before the wait: %v", i+1, err)
+		}
+		now = now.Add(2 * time.Minute)
+	}
+	err := trial("4")
+	f.u.TrialFailed("0.2.0", err)
+	if why, bad := LoadState(f.u.StateDir).Bad["0.2.0"]; !bad || !strings.Contains(why, "3 trials could not reach the hub") {
+		t.Fatalf("third unreachable trial: bad %q %v", why, bad)
+	}
+	for _, exit := range []string{"3", "5"} {
+		g := setup(t, "0.1.0")
+		g.serve(newFakeHub(t, g.priv, "0.2.0", map[string][]byte{"kinherd-node-linux-amd64": script("0.2.0")}, nil))
+		c, _ := g.u.Check(ctx)
+		s, err := g.u.Prepare(ctx, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = g.u.Trial(ctx, s, TrialOptions{Env: []string{"TRIAL_EXIT=" + exit}, Timeout: 5 * time.Second})
+		if err == nil || errors.Is(err, ErrTrialUnreachable) {
+			t.Fatalf("exit %s: %v, want a plain failure", exit, err)
+		}
+		g.u.TrialFailed("0.2.0", err)
+		if _, bad := LoadState(g.u.StateDir).Bad["0.2.0"]; !bad {
+			t.Fatalf("exit %s: not marked bad at once", exit)
+		}
+	}
+}

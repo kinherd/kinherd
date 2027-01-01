@@ -677,6 +677,16 @@ func applyEnv(c *Config, env func(string) string) error {
 	str("AIGW_DB_PATH", &c.DBPath)
 	secret("AIGW_ADMIN_KEY", &c.AdminKey)
 	secret("AIGW_KEY_PEPPER", &c.KeyPepper)
+	// A named pepper file must be usable: otherwise the hub would start with the pepper kept in the data directory
+	// (or a new one), and every stored key would stop matching. Only an unset AIGW_KEY_PEPPER_FILE leaves that
+	// first-run path (cmd/server).
+	if f := env("AIGW_KEY_PEPPER_FILE"); f != "" && env("AIGW_KEY_PEPPER") == "" {
+		if b, err := os.ReadFile(f); err != nil {
+			errs = append(errs, fmt.Errorf("AIGW_KEY_PEPPER_FILE: %w", err))
+		} else if strings.TrimSpace(string(b)) == "" {
+			errs = append(errs, fmt.Errorf("AIGW_KEY_PEPPER_FILE: %s is empty", f))
+		}
+	}
 	str("METRICS_ADDR", &c.MetricsAddr)
 	str("AIGW_METRICS_ADDR", &c.MetricsAddr)
 	str("PUBLIC_BASE", &c.PublicBase)

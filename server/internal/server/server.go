@@ -92,6 +92,8 @@ type Server struct {
 	sealedLimit sealedLimiter
 
 	site *site // the static website for non-API paths (site.go); nil when web.siteDir is empty
+
+	proxyHint proxyHint // the trusted-proxy setting looks wrong (proxyhint.go)
 }
 
 // New wires a server. The store must already be open and seeded.
@@ -107,6 +109,7 @@ func New(cfg config.Config, st *store.Store, build Build) *Server {
 		pubLimit: newWindowLimiter(),
 	}
 	s.ledger, s.prices = st, st // credits_iface.go
+	s.initProxyHint()
 	ops := make([]auth.OperatorKey, 0, len(cfg.OperatorKeys))
 	for _, k := range cfg.OperatorKeys {
 		ops = append(ops, auth.OperatorKey{Name: k.Name, Key: k.Key, Scopes: k.Scopes})
@@ -436,6 +439,9 @@ func (s *Server) wrapWith(next http.Handler, ips *clientip.Resolver) http.Handle
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		ci := ips.Resolve(r)
+		if ips == s.ips {
+			s.noteForwarded(r, ci)
+		}
 		// Hosted mode never treats a client as on the owner's LAN: the people it serves are not on the operator's
 		// network, so a private address there only means a path around the public front.
 		ri := &reqInfo{id: requestID(r.Header.Get("X-Request-ID")), ip: ci.IP, https: ci.HTTPS, lan: ci.LAN && !s.cfg.Hosted}

@@ -76,6 +76,15 @@ frigate:
       minScore: 0.6
 ```
 
+`{"url": …}` requests may fetch from Frigate only its event snapshots (`/api/events/<id>/snapshot.jpg`); anything
+else on the Frigate host (config, clips, recordings, other paths) is refused with `url_not_allowed`. To allow more,
+list the paths, `*` standing for one id or camera name:
+
+```yaml
+frigate:
+  allowedPaths: [/api/events/*/thumbnail.jpg, /api/*/latest.jpg]
+```
+
 The container needs no ports and no volume (nothing is stored; images stay in memory for one request). Its Docker
 healthcheck (`kinherd-mqtt-bridge healthcheck`, built into the image and the compose file) reports *unhealthy* while
 the bridge is not connected to the broker: `docker compose ps` shows it.
@@ -190,6 +199,7 @@ mode: single
 | Errors `busy` / `expired` | too many events: raise `limits.queueSize`/`workers`, narrow the Frigate rule (`labels`, `zones`, `minScore`) |
 | Errors `image_not_found` / `fetch_failed` | `frigate.url` reachable from the container? Snapshots enabled for that camera in Frigate? |
 | Errors `duplicate_request_running` / `duplicate_request_done` / `duplicate_request_mismatch` | the request reused a JSON `id` seen in the last `limits.dedupeTTLMin` minutes: the model runs once per id ([MQTT-BRIDGE.md](MQTT-BRIDGE.md#limits-backpressure-retries-idempotency)); send a new id per request |
+| Error `url_not_allowed` for a Frigate URL | only `/api/events/<id>/snapshot.jpg` is allowed by default; add the path to `frigate.allowedPaths` |
 | `quota_exceeded` | the key's `dailyQuota`; raise it on the hub |
 | Container *unhealthy* | not connected to the broker: `docker compose logs` (`mqtt connect failed`, `mqtt connection lost`) |
 | An automation fires again after an HA restart | its state trigger lacks `not_from: unavailable` (section 4) |

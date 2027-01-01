@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,37 +22,136 @@ type fetcher struct {
 	max     int64
 	timeout time.Duration
 	http    *http.Client
+
+	// On Frigate's host (any port) only these paths may be fetched: its internal API port serves every
+	// camera's media and its configuration without authentication.
+	frigateHost   string     // lower-case host name of frigate.url, "" when Frigate is off
+	frigatePrefix []string   // path segments of frigate.url (a reverse proxy prefix); patterns apply below it
+	frigatePaths  [][]string // path patterns split into segments; "*" is one id segment
+	frigateList   string     // the patterns, for the error message
 }
 
-func newFetcher(allowHosts []string, max int64, timeout time.Duration) *fetcher {
+// defaultFrigatePaths is what the bridge itself fetches from Frigate (frigate.go snapshotURL); clips and the
+// event or config JSON are not images. frigate.allowedPaths adds more.
+var defaultFrigatePaths = []string{"/api/events/*/snapshot.jpg"}
+
+// frigateQuery is the query the Frigate image endpoints take: each key once, a number as its value.
+var (
+	frigateQueryRe   = regexp.MustCompile(`^[a-z]+=[0-9]{1,5}(&[a-z]+=[0-9]{1,5})*$`)
+	frigateQueryKeys = map[string]bool{"bbox": true, "crop": true, "timestamp": true, "h": true, "quality": true}
+	pathSegmentRe    = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+)
+
+func newFetcher(allowHosts []string, max int64, timeout time.Duration, frigateURL string, frigatePaths []string) *fetcher {
 	f := &fetcher{allow: map[string]bool{}, max: max, timeout: timeout}
 	for _, h := range allowHosts {
 		f.allow[strings.ToLower(h)] = true
+	}
+	if frigateURL != "" {
+		if u, err := url.Parse(frigateURL); err == nil {
+			f.frigateHost = hostName(u)
+			f.allow[strings.ToLower(u.Host)] = true
+			if p := strings.Trim(u.Path, "/"); p != "" {
+				f.frigatePrefix = strings.Split(p, "/")
+			}
+		}
+		ps := append(append([]string(nil), defaultFrigatePaths...), frigatePaths...)
+		prefix := ""
+		if len(f.frigatePrefix) > 0 {
+			prefix = "/" + strings.Join(f.frigatePrefix, "/")
+		}
+		var list []string
+		for _, p := range ps {
+			f.frigatePaths = append(f.frigatePaths, strings.Split(strings.TrimPrefix(p, "/"), "/"))
+			list = append(list, prefix+p)
+		}
+		f.frigateList = strings.Join(list, ", ")
 	}
 	f.http = &http.Client{CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if len(via) >= 3 {
 			return errors.New("too many redirects")
 		}
-		if !f.allowed(r.URL) {
-			return errors.New("redirect to a host that is not allowed")
+		if f.check(r.URL) != nil {
+			return errors.New("redirect to a host or path that is not allowed")
 		}
 		return nil
 	}}
 	return f
 }
 
-func (f *fetcher) allowed(u *url.URL) bool {
-	if u.Scheme != "http" && u.Scheme != "https" || u.User != nil {
+func hostName(u *url.URL) string { return strings.TrimSuffix(strings.ToLower(u.Hostname()), ".") }
+
+// check returns why u may not be fetched, or nil.
+func (f *fetcher) check(u *url.URL) *apiError {
+	if u.Scheme != "http" && u.Scheme != "https" || u.User != nil || u.Opaque != "" ||
+		!f.allow[strings.ToLower(u.Host)] && !f.allow[strings.ToLower(u.Hostname())] {
+		return errorf(403, "url_not_allowed", "image URLs must be http(s) on an allowed host (fetch.allowHosts)")
+	}
+	if f.frigateHost != "" && hostName(u) == f.frigateHost && !f.frigatePathOK(u) {
+		return errorf(403, "url_not_allowed", "on the Frigate host only these paths may be fetched: %s (frigate.allowedPaths adds more)", f.frigateList)
+	}
+	return nil
+}
+
+// frigatePathOK matches the parsed path segment by segment against the allowed patterns. Any percent-encoding
+// in the path (encoded slashes or dots, double encoding), empty, "." and ".." segments and any query other
+// than frigateQuery are refused, so what Frigate receives is exactly what was matched.
+func (f *fetcher) frigatePathOK(u *url.URL) bool {
+	if u.RawPath != "" || strings.ContainsAny(u.Path, "%\\") || !strings.HasPrefix(u.Path, "/") {
 		return false
 	}
-	return f.allow[strings.ToLower(u.Host)] || f.allow[strings.ToLower(u.Hostname())]
+	if q := u.RawQuery; q != "" {
+		if !frigateQueryRe.MatchString(q) {
+			return false
+		}
+		seen := map[string]bool{}
+		for _, kv := range strings.Split(q, "&") {
+			k, _, _ := strings.Cut(kv, "=")
+			if !frigateQueryKeys[k] || seen[k] {
+				return false
+			}
+			seen[k] = true
+		}
+	}
+	segs := strings.Split(u.Path[1:], "/")
+	for _, s := range segs {
+		if s == "." || s == ".." || !pathSegmentRe.MatchString(s) {
+			return false
+		}
+	}
+	if len(segs) < len(f.frigatePrefix) || !slices.Equal(segs[:len(f.frigatePrefix)], f.frigatePrefix) {
+		return false
+	}
+	segs = segs[len(f.frigatePrefix):]
+	for _, p := range f.frigatePaths {
+		if len(p) == len(segs) && segmentsMatch(p, segs) {
+			return true
+		}
+	}
+	return false
+}
+
+func segmentsMatch(pattern, segs []string) bool {
+	for i, p := range pattern {
+		if p == "*" {
+			if !idRe.MatchString(segs[i]) {
+				return false
+			}
+		} else if p != segs[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // Get returns the body of an allowed URL, at most f.max bytes.
 func (f *fetcher) Get(ctx context.Context, raw string) ([]byte, error) {
 	u, err := url.Parse(raw)
-	if err != nil || !f.allowed(u) {
+	if err != nil {
 		return nil, errorf(403, "url_not_allowed", "image URLs must be http(s) on an allowed host (fetch.allowHosts)")
+	}
+	if ae := f.check(u); ae != nil {
+		return nil, ae
 	}
 	ctx, cancel := context.WithTimeout(ctx, f.timeout)
 	defer cancel()

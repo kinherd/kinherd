@@ -374,6 +374,12 @@ func (s *Server) nodePair(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, apierr.Internal, "pairing failed")
 		return
 	}
+	paired := false
+	defer func() {
+		if !paired { // refused after the claim: the code is not used up (the device may try again once a slot is free)
+			_ = s.st.UnclaimPairing(p.ID)
+		}
+	}()
 	name := p.Name
 	if name == "" {
 		name = sanitizeNodeName(req.Name)
@@ -399,6 +405,9 @@ func (s *Server) nodePair(w http.ResponseWriter, r *http.Request) {
 			name = name[:60]
 		}
 	}
+	if p.Owner == 0 && s.st.HandleOf(name) != "" { // the operator's device must not sit in an account's namespace (as nodePairDeviceToken)
+		name = strings.ReplaceAll(name, ".", "-")
+	}
 	name = s.freeKeyName(name)
 	k, secret, pending, err := s.createPairedKey(store.PairedKey{Name: name, Source: "code", Device: deviceJSON(req.Device), IP: s.storedIP(ri.ip),
 		PairingID: p.ID, Owner: p.Owner, MaxNodes: maxNodes}, p.Owner > 0)
@@ -407,9 +416,10 @@ func (s *Server) nodePair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		apierr.Write(w, apierr.Unavailable, "pairing failed; ask for a new code")
+		apierr.Write(w, apierr.Unavailable, "pairing failed; try again")
 		return
 	}
+	paired = true
 	ri.principal = nil
 	ri.node = name
 	slog.Info("node paired", "node", name, "keyId", k.ID, "pairing", p.ID, "ip", s.storedIP(ri.ip), "manufacturer", trunc(req.Device.Manufacturer, 64),

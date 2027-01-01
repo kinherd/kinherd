@@ -169,11 +169,11 @@ the full output. A sensor for a model without labels (an embedding) has the stat
 
 | Link | How |
 |---|---|
-| Bridge → hub | `Authorization: Bearer <client key>` read from `hub.keyFile` (env `AIGW_BRIDGE_HUB_KEY_FILE`), never from the YAML itself, never logged. HTTPS with the system trust store (the hub has a public certificate), or `hub.caFile` for a private CA. Redirects are not followed (the key would travel with them). |
+| Bridge → hub | `Authorization: Bearer <client key>` read from `hub.keyFile` (env `AIGW_BRIDGE_HUB_KEY_FILE`), never from the YAML itself, never logged. HTTPS with the system trust store (the hub has a public certificate), or `hub.caFile` for a private CA. Redirects are not followed (the key would travel with them). An `http://` URL is refused unless the host is loopback or `hub.allowPlainHTTP: true` is set; `mqtt.caFile`/`certFile`/`keyFile` with `mqtt://` or `ws://` are refused too (they would be ignored and the password sent in cleartext). |
 | No paid devices | `hub.ownNodesOnly: true` (default) sends `X-Max-Price: 0` on every run, so the bridge never uses a device that costs credits, also when the hub's credits module is on. To stay on your own devices, also leave the key's `shared` off, as it is by default: a key with `shared: true` may use devices that others share with you in a group ([GROUPS.md](GROUPS.md)), which cost nothing, and camera snapshots would go there too. |
 | Key scope | Create the key with `scopes` = exactly the models the bridge uses, a `ratePerMinute` and a `dailyQuota` ([SERVER.md](SERVER.md#keys)). A leaked bridge key can then run those models at that rate, nothing else. |
 | Bridge → broker | MQTT v5. `mqtt://` on the Docker network, or `mqtts://` / `wss://` with TLS ≥ 1.2, system roots or `mqtt.caFile`, optional client certificate (`certFile`/`keyFile`). Username plus `passwordFile` (env `AIGW_BRIDGE_MQTT_PASSWORD_FILE`). Give the bridge its own broker user with an ACL: subscribe `aigw/request/+`, `frigate/events`, `homeassistant/status`; publish `aigw/#` and `homeassistant/+/aigw/#`. |
-| Bridge → Frigate | `frigate.url` (the internal API port on the Docker network). The fetcher only talks to the Frigate host and `fetch.allowHosts` (below). |
+| Bridge → Frigate | `frigate.url` (the internal API port on the Docker network). The fetcher only talks to the Frigate host and `fetch.allowHosts` (below), and on the Frigate host only to the event snapshot path (below). |
 | Secrets in URLs | `hub.url`, `mqtt.url` and `frigate.url` with `user:password@` are rejected at start (use the key and password files). Logs show only scheme and host of each URL; network errors published to MQTT carry neither URL nor address. |
 
 ## Limits, backpressure, retries, idempotency
@@ -236,6 +236,17 @@ the full output. A sensor for a model without labels (an embedding) has the stat
 - `{"url": …}` requests can only fetch from the Frigate host and `fetch.allowHosts` (`http`/`https`, no userinfo,
   redirects only to allowed hosts): a message on the broker cannot make the bridge probe the LAN or cloud metadata
   endpoints (SSRF).
+- On the Frigate host (its host name, any port) only `/api/events/<id>/snapshot.jpg` may be fetched, by the bridge
+  itself and by `{"url": …}` requests: Frigate's internal port serves every camera's recordings, clips and its
+  configuration without authentication. `frigate.allowedPaths` adds patterns (`*` is one id segment), for example
+  `/api/events/*/thumbnail.jpg` or `/api/*/latest.jpg`; the last segment must be an image file name ending in
+  `.jpg`, `.jpeg`, `.png` or `.webp` (so `/api/*` or `/*/*/*` are refused at start: they would open `/api/config`). The parsed path is matched segment by segment: any
+  percent-encoding in the path, empty, `.` or `..` segments, and a query other than `bbox`, `crop`, `timestamp`,
+  `h`, `quality` (each once, a number) are refused with `403 url_not_allowed`; so are redirects to such a path.
+  Do not list the Frigate host under another name or address in `fetch.allowHosts`: the rule follows
+  `frigate.url`'s host name. When `frigate.url` has a path (a reverse proxy, e.g. `https://nvr.lan/frigate` or
+  `http://ha:8123/api/frigate`), the paths and patterns apply below it, and nothing outside it may be fetched
+  from that host.
 - With a key whose `shared` is off, runs stay on the key owner's own nodes, so data stays in the house when the hub and
   the nodes are. (With a hub elsewhere the snapshot still passes through that hub, over TLS.)
 
@@ -270,6 +281,7 @@ all problems are reported at once. Annotated example with every default:
 | `hub.caFile` | system roots | private CA for the hub |
 | `hub.ownNodesOnly` | `true` | `X-Max-Price: 0`: no devices that cost credits ([Auth and transport](#auth-and-transport)) |
 | `hub.timeoutSec` / `hub.retries` | 30 / 2 | per attempt / extra attempts |
+| `hub.allowPlainHTTP` | false | allow an `http://` hub URL on a host that is not loopback (a trusted Docker network); otherwise refused, since the key would travel in cleartext |
 | `mqtt.url` | — | `mqtt://`, `mqtts://`, `ws://`, `wss://` |
 | `mqtt.clientId` | `kinherd-mqtt-bridge` | must be unique on the broker |
 | `mqtt.username`, `mqtt.passwordFile` | none | broker credentials (env `AIGW_BRIDGE_MQTT_PASSWORD_FILE`) |
@@ -286,13 +298,29 @@ all problems are reported at once. Annotated example with every default:
 | `topK` | 5 | labels kept per result |
 | `discovery.enabled` / `prefix` / `nodeId` | `true` / `homeassistant` / `aigw` | |
 | `discovery.maxDynamic` | 16 | entities created at run time for cameras a rule does not list (`-1` = none) |
-| `frigate.url` | none (Frigate off) | Frigate API base |
+| `frigate.url` | none (Frigate off) | Frigate API base; may carry a reverse proxy path prefix (`https://nvr.lan/frigate`) |
 | `frigate.topic` | `frigate/events` | |
 | `frigate.timeoutSec` | 10 | snapshot fetch |
 | `frigate.rules[]` | — | `name`, `model`, `labels`, `cameras`, `zones`, `minScore`, `on`, `crop` (true), `height` |
+| `frigate.allowedPaths` | none | Frigate paths `{"url": …}` requests may fetch beyond `/api/events/*/snapshot.jpg` (`*` = one segment; the last segment a literal `.jpg`/`.jpeg`/`.png`/`.webp` name) |
 | `fetch.allowHosts` | none | extra hosts for `{"url": …}` requests |
 | `health.listen` | `127.0.0.1:9101` | health endpoint for the healthcheck (`off` disables); inside the container only, not published |
 | `logLevel` | `info` | JSON logs on stdout |
+
+**Upgrading:** a bridge now checks its config more strictly. An existing config stops at start with exit code 2, and the
+message names the setting, when:
+- `hub.url` is an `http://` address on a host that is not loopback (for example `http://hub:8080`, the hub on the same
+  Docker network): add `hub.allowPlainHTTP: true`, or use the hub's `https://` address;
+- TLS files are set (`mqtt.caFile`, certificate or key) with an `mqtt://`, `tcp://` or `ws://` broker URL: use
+  `mqtts://`, or remove the TLS files;
+- a Frigate rule has a `height` outside 1-99999.
+
+The Frigate path rule fails later, at run time, not at start: a `{"url": …}` request, or the bridge's own fetch, for a
+Frigate path other than `/api/events/*/snapshot.jpg` (clips, the event list, other cameras) is answered with
+`url_not_allowed`. Add the paths you need to `frigate.allowedPaths`.
+
+If the hub runs from `server/docker-compose.yml`, it now listens on `127.0.0.1:8080` only. A bridge or a LAN client
+that reaches it as `http://<host LAN address>:8080` also needs `AIGW_LISTEN=:8080` in the hub's `.env`.
 
 ## How it runs
 
@@ -337,6 +365,7 @@ on `127.0.0.1:0`, an `httptest` hub and an `httptest` Frigate, and the bridge be
 | `TestRetrySameIDAfterHubFailure`, `TestRetrySameIDAfterFailureBeforeHub` | a retry after a hub error gets the first (error) answer, also on its own response topic with its correlation data, without a second hub call; a retry after a failure before the hub runs |
 | `TestConstantCorrelationData`, `TestReqStore` | the same correlation data on every request: each runs and is answered; the id store's TTL, byte caps and bound (running ids are never dropped) |
 | `TestRequestRefusals`, `TestRequestByAllowedURL` | model not in the list, URL outside the allow-list (metadata IP), bad id, bad JSON; URL on the Frigate host works |
+| `TestFrigateURLPathsRestricted`, `TestFrigateRedirectToRefusedPath`, `TestFrigateAllowedPathsWiden` | on the Frigate host only the snapshot path: config, clips, `..`, encoded or double-encoded paths, extra query keys, a forged event id `..` and redirects are refused; `frigate.allowedPaths` widens it |
 | `TestQueueFullBusy` | 1 running + 16 queued → the 18th gets `busy` |
 | `TestBrokerCredentials` | broker with an auth ledger; username + password file |
 | `TestResponseTopicRestricted` | response topics outside `<p>/response/` (discovery, status, request, wildcards) are not published to; a valid one gets the result and correlation id |

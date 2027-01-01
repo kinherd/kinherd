@@ -62,6 +62,8 @@ func (p *Pin) CheckRepoint(hubURL, certSHA256 string) error {
 
 // CheckAnswer checks the wsUrl a pairing answer sends the node to: it must have the origin of the pinned link
 // when re-pairing, else of the hub the code was redeemed at, so an answer cannot redirect the token elsewhere.
+// Origins ignore the scheme, so a code redeemed over https:// also needs a wss:// answer: else the node would send
+// its token in clear text (the Android app accepts only wss:// too).
 func CheckAnswer(p *Pin, hubURL, wsURL string) error {
 	want := Origin(hubURL)
 	if p != nil {
@@ -73,6 +75,9 @@ func CheckAnswer(p *Pin, hubURL, wsURL string) error {
 	u, err := url.Parse(wsURL)
 	if err != nil || (u.Scheme != "ws" && u.Scheme != "wss") {
 		return fmt.Errorf("wsUrl %q is not a ws:// or wss:// URL", wsURL)
+	}
+	if h, err := url.Parse(strings.TrimSpace(hubURL)); err == nil && h.Scheme == "https" && u.Scheme != "wss" {
+		return fmt.Errorf("the hub's answer asks for a clear-text link (%s) after pairing over https://; refused: set the hub's PUBLIC_BASE to https:// (or list the proxy in its trusted proxies)", Origin(wsURL))
 	}
 	return nil
 }

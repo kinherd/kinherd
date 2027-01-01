@@ -340,11 +340,22 @@ when:
    version (catches a wrong architecture or a binary that does not start).
 3. **Trial**: the node stops serving and runs `<new> run --update-trial 3m` with its own credentials (and the new
    library); the trial must connect to the hub, and load a model and the runtime when the running node had them.
+   When the running node had its sealing keys open it sets `AIGW_UPDATE_TRIAL_KEYS=1` for the trial, which then
+   fails at once (marked bad, not retried) if it cannot open them. An environment variable, not a flag, so an older
+   version that does not know it runs its trial as before instead of stopping on an unknown flag. Keys that cannot
+   be opened because of the machine (lock held by another process, full or read-only disk, no permission) prove
+   nothing: the trial then passes on its other checks. Opening the keys rewrites `sealing.json` with a fresh job key,
+   also in a trial that fails (the device key is kept; any restart does the same).
 4. **Swap**: the current binary (and library) become `<path>.prev`, the new ones are renamed into place (atomic,
    same directory), and the node re-execs itself (same PID under systemd).
 5. **Rollback**: a failed download check, version check or trial leaves everything as it was and marks the version
-   bad in `~/.local/state/aigw-node/update.json`; it is never retried (a newer release is). A swapped-in version
-   that starts three times without reaching the hub puts `.prev` back.
+   bad in `~/.local/state/aigw-node/update.json`; it is never retried (a newer release is). One exception: a trial
+   that never got past the network to the hub (DNS, refused, unreachable, a TCP connect that never completed, a
+   proxy's 502/503/504 or a CDN's origin-down 520-524/530: a hub or network outage, exit code 4; on a LAN endpoint
+   only a pinned TLS answer counts as reaching the hub) is tried again after 1 h and then 4 h; the third such failure
+   marks the version bad. TLS, pin, handshake or protocol failures, a missing model or runtime and any other exit
+   code mark it bad at once. `kinherd-node status` shows when the next try is. A swapped-in version that starts three
+   times without reaching the hub puts `.prev` back.
 
 `kinherd-node update --check` shows what the hub offers; `kinherd-node update` installs it (or asks the running node to);
 `kinherd-node status` shows `Updates: channel stable, automatic on, last check …` and the last result. A binary in a

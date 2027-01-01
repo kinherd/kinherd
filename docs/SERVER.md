@@ -76,7 +76,16 @@ Generic deploy examples are in [`deploy/`](../deploy/README.md): a Docker Compos
 configuration from `.env`, health check) and a hardened systemd unit for running the binary without Docker.
 
 The image is about 17 MB. Build it from `server/Dockerfile` (`docker build -t kinherd-hub server`) or use
-`server/docker-compose.yml`. For Docker Swarm or another orchestrator, these settings matter:
+`server/docker-compose.yml`.
+
+**Upgrade note (server/docker-compose.yml):** the API and dashboard now listen on `127.0.0.1:8080` only, and
+every line of `.env` reaches the hub. To keep the old all-interfaces behaviour, set `AIGW_LISTEN=:8080` in `.env`
+(trusted LAN only). You need it for LAN clients and SDKs on `http://<hub>:8080`, the dashboard from another
+machine on the LAN, and installing or pairing a node with `--hub http://<hub LAN address>:8080`. Nodes that are
+already connected keep working over the LAN listener on 8443. Lines in `.env` that used to be ignored now apply
+(for example `AIGW_ADMIN_ALLOW_FROM`, `AIGW_LISTEN`, `AIGW_DATA_DIR`): check yours.
+
+For Docker Swarm or another orchestrator, these settings matter:
 
 | Setting | Value | Why |
 |---|---|---|
@@ -180,7 +189,8 @@ Any HTTP reverse proxy works (nginx, Caddy, Traefik, …). What the hub needs fr
 2. On the node (the Android app's `gateway.conf`), set the hub:
    - from anywhere: `wss://hub.example.com/v1/nodes/connect` (public certificate, no pin needed);
    - on the LAN: `ws://<hub LAN address>:8080/v1/nodes/connect` (plain WebSocket inside the LAN; the node key is
-     still required).
+     still required). With `server/docker-compose.yml` this needs `AIGW_LISTEN=:8080` in `.env`, as the API
+     listens on `127.0.0.1` by default.
 
    Better, and the default: keep the public URL and let nodes find the LAN themselves (*LAN-first*,
    [NODE_PROTOCOL.md](NODE_PROTOCOL.md)). The hub starts a TLS listener on **8443** (or the next free port) that
@@ -989,7 +999,7 @@ are verified against the seed keys whatever this setting says.
 | `adminKey` | `AIGW_ADMIN_KEY`, `AIGW_ADMIN_KEY_FILE` | none (admin disabled) | ≥ 32 characters |
 | `admin.allowFrom` | `AIGW_ADMIN_ALLOW_FROM` (comma list) | none (anywhere) | IPs/CIDRs the admin key, operator keys and the dashboard work from ([Keys](#keys)) |
 | `operatorKeys[]` | `AIGW_OPERATOR_KEYS` (`<name>=<scope>[+<scope>…]@<keyfile>`, comma list) | none | `{name, keyFile, scopes}`: keys for part of the admin API ([Operator keys](#operator-keys)) |
-| `keyPepper` | `AIGW_KEY_PEPPER`, `AIGW_KEY_PEPPER_FILE` | generated into `<dataDir>/pepper` | HMAC pepper for key hashes |
+| `keyPepper` | `AIGW_KEY_PEPPER`, `AIGW_KEY_PEPPER_FILE` | generated into `<dataDir>/pepper` when neither is set | HMAC pepper for key hashes. A `_FILE` that cannot be read, or is empty, stops the start (before this check, an unreadable `_FILE` made the hub hash keys with the pepper from the config file or `<dataDir>/pepper`: if your hub has run like that, compare that pepper with the `_FILE` content before you fix the file, because a different pepper makes every key and node token stop matching) |
 | `brandName` | `AIGW_BRAND_NAME` | `Kinherd` | product name in the account pages' header, heading and footer, and the admin header (a service built on the hub sets its own) |
 | `publicBase` | `PUBLIC_BASE`, `AIGW_PUBLIC_BASE` | from the request | public URL shown in the dashboard (`https://hub.example.com`) |
 | `metricsAddr` | `METRICS_ADDR`, `AIGW_METRICS_ADDR` | none | separate unauthenticated `/metrics` listener |

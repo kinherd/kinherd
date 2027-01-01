@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/store"
@@ -230,5 +231,64 @@ func TestAccountPairingCodeCountsApprovedDeviceRequests(t *testing.T) {
 	// the approved device still collects its key
 	if r := poll(e, d); r.status != 200 {
 		t.Fatalf("device collects: %d %s", r.status, r.body)
+	}
+}
+
+// A node paired with an operator code does not take a name inside an account's namespace (as the device flow):
+// "bob.pixel" from a device of the operator becomes "bob-pixel", and the node is not bob's.
+func TestOperatorPairingCodeStaysOutOfAccountNamespace(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	bob := e.acctBrowser()
+	bob.register(newAuthenticator(), "bob", "")
+	_, code, err := e.st.CreatePairing(e.cfg.KeyPepper, "", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := redeem(e, code, "bob.pixel")
+	if r.status != 201 || !strings.Contains(string(r.body), `"name":"bob-pixel"`) {
+		t.Fatalf("operator code named into an account: %d %s", r.status, r.body)
+	}
+	users, _ := e.st.Users()
+	if o, _ := e.st.NodeOwner("bob-pixel"); o == users[0].Owner {
+		t.Fatalf("the operator's node is owned by bob (%d)", o)
+	}
+	// a dotted name outside any account's namespace stays as it is
+	_, code, _ = e.st.CreatePairing(e.cfg.KeyPepper, "", time.Hour)
+	if r := redeem(e, code, "attic.pi"); r.status != 201 || !strings.Contains(string(r.body), `"name":"attic.pi"`) {
+		t.Fatalf("operator code, no account namespace: %d %s", r.status, r.body)
+	}
+}
+
+// A code refused at redemption (the account is full) is not used up: once a device slot is free again the same code
+// pairs the device, instead of telling it to ask for a new code.
+func TestAccountPairingCodeRefusedIsNotUsedUp(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) {
+		c.Accounts.Registration = store.RegistrationOpen
+		c.Accounts.Defaults.MaxNodes = 1
+	})
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	tok := alice.csrf("/account/devices")
+	first, second := pairingCode(t, alice, tok), pairingCode(t, alice, tok)
+	if r := redeem(e, first, "one"); r.status != 201 {
+		t.Fatalf("first device: %d %s", r.status, r.body)
+	}
+	if r := redeem(e, second, "two"); r.status != http.StatusForbidden || !strings.Contains(string(r.body), `"code":"device_limit"`) {
+		t.Fatalf("second device over the limit: %d %s", r.status, r.body)
+	}
+	keys, _ := e.st.ListKeys(false)
+	for _, k := range keys {
+		if k.Name == "alice.one" {
+			if err := e.srv.revoke(k.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if r := redeem(e, second, "two"); r.status != 201 || !strings.Contains(string(r.body), `"name":"alice.two"`) {
+		t.Fatalf("the refused code after a slot was freed: %d %s", r.status, r.body)
+	}
+	// a code that paired a device stays used
+	if r := redeem(e, second, "three"); r.status != http.StatusForbidden || strings.Contains(string(r.body), "device_limit") {
+		t.Fatalf("a used code again: %d %s", r.status, r.body)
 	}
 }

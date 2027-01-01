@@ -16,21 +16,25 @@ describe('hub config table', () => {
   });
 });
 
-// server/docker-compose.yml names no listen address, so the image's default counts: every network interface. When the
-// Compose file limits the port itself, this fails and both pages have to say how to open it instead.
+// server/docker-compose.yml keeps port 8080 to the hub's own computer, unless .env says otherwise. Both pages say that,
+// and how to open it.
 describe('port 8080 with the Compose file of the quickstart', () => {
   const read = (p: string) => readFileSync(join(process.cwd(), p), 'utf8');
 
-  it('is open to the network', () => {
+  it('answers only on the hub\'s own computer', () => {
     const compose = read('../server/docker-compose.yml');
     expect(compose).toMatch(/^\s+network_mode: host$/m);
-    expect(compose).not.toMatch(/AIGW_LISTEN|env_file/);
-    expect(read('../server/Dockerfile')).toMatch(/^ENV .*AIGW_LISTEN=:8080$/m);
+    expect(compose).toMatch(/^\s+AIGW_LISTEN: \$\{AIGW_LISTEN:-127\.0\.0\.1:8080\}$/m);
+    expect(read('../server/.env.example')).toMatch(/^#AIGW_LISTEN=:8080$/m);
   });
 
   it.each(['src/content/docs/docs/getting-started/hub.mdx', '../docs/QUICKSTART.md'])('%s says so', (page) => {
     const text = read(page).replace(/\s+/g, ' ');
-    expect(text).toContain('port 8080 is open to your whole network');
-    expect(text).not.toContain('AIGW_LISTEN=:8080');
+    expect(text).toMatch(/port 8080 (?:answers only on the hub's own|on this) computer/);
+    expect(text).not.toContain('open to your whole network');
+  });
+
+  it('the page about running a hub says how to open it', () => {
+    expect(read('src/content/docs/docs/getting-started/hub.mdx')).toContain('set `AIGW_LISTEN=:8080` in `server/.env`');
   });
 });

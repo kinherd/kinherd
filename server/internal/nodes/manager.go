@@ -511,6 +511,41 @@ func (m *Manager) candidatesLocked(id string) []*Node {
 	return c
 }
 
+// idleSlowerMax bounds how much slower (latency EWMA) an idle node may be than a busy best node and still go first:
+// a request waits behind the whole run of a busy node, but a far slower node can take longer than that wait.
+const idleSlowerMax = 2.0
+
+// routeOrderLocked is candidatesLocked for routing: when the best node is busy and an idle node of the same load
+// state is at most idleSlowerMax times slower, that idle node goes first (the rest keep their order). A second
+// request then runs at once on a free node instead of queuing behind the first on the busy one.
+//
+// With a market Selector this order reaches routing only through Candidate.Rank: it decides for "fastest", for
+// "cheapest" ties and for "balanced" at equal prices; "balanced" over nodes at different prices orders by latency
+// x quote, so a busy faster node still wins there. The promotion is also decided over all candidates before the
+// buyer's filter, so when the best node is one this buyer may not use, nothing is promoted.
+func (m *Manager) routeOrderLocked(id string) []*Node {
+	c := m.candidatesLocked(id)
+	if len(c) < 2 || c[0].inflight == 0 {
+		return c
+	}
+	m0, _ := hasModel(c[0], id)
+	e0 := c[0].ewma[id]
+	for j := 1; j < len(c); j++ {
+		mj, _ := hasModel(c[j], id)
+		if now := m.now(); c[j].tier(mj, now) != c[0].tier(m0, now) {
+			break // sorted: no node of the same tier follows
+		}
+		if c[j].inflight != 0 || c[j].ewma[id] > idleSlowerMax*e0 {
+			continue
+		}
+		idle := c[j]
+		copy(c[1:j+1], c[:j])
+		c[0] = idle
+		break
+	}
+	return c
+}
+
 // Has reports whether an online node offers id.
 func (m *Manager) Has(id string) bool {
 	m.mu.Lock()
@@ -726,7 +761,7 @@ func candidateOf(n *Node, mo protocol.Model, rank int) Candidate {
 func (m *Manager) Candidates(id string) []Candidate {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	ns := m.candidatesLocked(id)
+	ns := m.routeOrderLocked(id)
 	out := make([]Candidate, 0, len(ns))
 	for i, n := range ns {
 		mo, _ := hasModel(n, id)
@@ -813,9 +848,13 @@ func (m *Manager) RunSelect(ctx context.Context, id, contentType string, body []
 	tried := map[*Node]bool{}
 	var lastErr string
 	var lastNode string
+	var busy *Routed // a node's own 429/503 answer, kept while another free node is tried
 	deadline := m.now().Add(m.cfg.QueueWait)
 	for {
 		n, wait, found := m.reserve(id, tried, sel)
+		if n == nil && busy != nil {
+			return *busy, nil // no other node is free right now: the node's answer, as before
+		}
 		if n == nil {
 			if !found {
 				if len(tried) > 0 {
@@ -877,6 +916,11 @@ func (m *Manager) RunSelect(ctx context.Context, id, contentType string, body []
 		}
 		worked := Routed{Answer: Answer{Usage: a.Usage}, Node: n.Name, Duration: d, Path: RunPath(clientLAN(ctx), n.LANLink)}
 		switch {
+		case err == nil && (a.Status == 429 || a.Status == 503) && delivered.Load() == 0 && !sealing.IsContentType(contentType):
+			// The node is full (or cannot serve now) and sent nothing: another free node may take the request. Never
+			// for sealed runs, whose body only the node it was sealed to can open.
+			tried[n] = true
+			busy = &Routed{Answer: a, Node: n.Name, Duration: d, Path: RunPath(clientLAN(ctx), n.LANLink)}
 		case err == nil:
 			return Routed{Answer: a, Node: n.Name, Duration: d, Path: RunPath(clientLAN(ctx), n.LANLink)}, nil
 		// The node worked on these (Routed names it, with any usage it reported), so the caller can count them.
@@ -901,7 +945,7 @@ func (m *Manager) RunSelect(ctx context.Context, id, contentType string, body []
 func (m *Manager) reserve(id string, tried map[*Node]bool, sel Selector) (n *Node, wait <-chan struct{}, found bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	cands := m.candidatesLocked(id)
+	cands := m.routeOrderLocked(id)
 	if sel != nil {
 		view := make([]Candidate, len(cands))
 		byName := make(map[string]*Node, len(cands))

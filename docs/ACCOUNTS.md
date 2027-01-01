@@ -71,7 +71,7 @@ the operator can change any account's limits later.
 | What | Limit |
 |---|---|
 | sign-in ceremonies (begin + finish) | 20 per 10 min per IP |
-| recovery-code attempts | 5 per 15 min per IP and 10 per day per account; then the account needs the operator |
+| recovery-code attempts | 5 per 15 min per IP and 10 per day per account and IP (an IPv6 address counts as its /64); another address is not held back by them. A recovery code has 80 random bits |
 | registrations | 5 per hour per IP; global cap `maxAccounts` |
 | invite lookups | 20 per 10 min per IP (invites are 128-bit; this only stops noise) |
 | device-flow approvals | 10 per 10 min per account |
@@ -93,7 +93,8 @@ after 5 minutes and works once.
   operator. When the request comes from another network address than the approver's, the page warns about
   device-code phishing. Node and key names of an account are namespaced `<handle>.<name>`; handles cannot contain
   "." and some names are reserved (admin, home, operator, support, …), so no account can name something inside
-  another's namespace.
+  another's namespace. A device of the operator (device flow or operator pairing code) whose name would start with
+  an account's handle and a dot gets dashes instead of the dots (`bob.pixel` becomes `bob-pixel`).
   When the request's name is already one of the account's devices (the same device paired again after a reset), the
   page offers **Replace** (preselected only when the old one is not connected and the request comes from the
   approver's own network address; a request from elsewhere gets a warning that replacing hands over the device's name

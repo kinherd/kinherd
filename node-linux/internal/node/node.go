@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"kinherd.dev/hub/node-linux/internal/config"
@@ -91,6 +92,7 @@ type Node struct {
 	applying   string            // digest of the recipe that is being applied
 	noted      map[string]bool   // recipes the log and the hub heard about once (noteRecipe)
 	quarFailed map[string]string // package dirs whose quarantine move failed: never loaded
+	keysState  string            // how Serve's jobkey.Open went (SealingKeys)
 
 	applyMu     sync.Mutex // one recipe at a time; taken before enforceMu
 	enforceMu   sync.Mutex // serialises recipe installs with trust enforcement (quarantine.go)
@@ -688,6 +690,43 @@ func (n *Node) Status() Status {
 
 // ---- run ----
 
+// Sealing key states (SealingKeys).
+const (
+	KeysOpen = "open"
+	KeysOff  = "off (AIGW_SEALING=off)"
+	// KeysUnprovable prefixes a failure that says nothing about this binary: the lock is held by another process or
+	// the key file could not be written or read here (full disk, read-only or no permission, quota, I/O error).
+	KeysUnprovable = "not provable here: "
+	// KeysUnavailable prefixes any other failure (a key file this binary cannot use): a defect of this version.
+	KeysUnavailable = "unavailable: "
+)
+
+// keysFailed is the SealingKeys state of a failed jobkey.Open. jobkey.Open takes a lock and rewrites the key file,
+// so its errors include ones of the machine, not of the binary.
+func keysFailed(err error) string {
+	for _, e := range []syscall.Errno{syscall.EAGAIN, syscall.EWOULDBLOCK, syscall.ENOSPC, syscall.EDQUOT, syscall.EROFS,
+		syscall.EACCES, syscall.EPERM, syscall.EIO, syscall.EMFILE, syscall.ENFILE} {
+		if errors.Is(err, e) {
+			return KeysUnprovable + err.Error()
+		}
+	}
+	return KeysUnavailable + err.Error()
+}
+
+// SealingKeys says how Serve's jobkey.Open went: "" before Serve got to it, KeysOpen, KeysOff, or KeysUnprovable /
+// KeysUnavailable and the error.
+func (n *Node) SealingKeys() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.keysState
+}
+
+func (n *Node) setKeysState(s string) {
+	n.mu.Lock()
+	n.keysState = s
+	n.mu.Unlock()
+}
+
 // Serve runs until ctx ends: guest policy loop, hub link, status file.
 func (n *Node) Serve(ctx context.Context) error {
 	if n.Creds == nil || n.Creds.Token == "" {
@@ -704,11 +743,16 @@ func (n *Node) Serve(ctx context.Context) error {
 		Device: n.Facts, Backend: n, MaxInFlight: n.Settings.MaxInFlight, Log: n.Log, LAN: n.Creds.LAN}
 	if !strings.EqualFold(os.Getenv("AIGW_SEALING"), "off") { // end-to-end sealing (docs/E2E.md)
 		if keys, err := jobkey.Open(n.Paths.Config); err != nil {
+			n.setKeysState(keysFailed(err))
 			n.Log.Warn("sealing keys unavailable; sealed jobs will be refused", "err", err)
 		} else {
+			defer keys.Close() // an update trial starts once Serve returns and must open the same keys
 			n.link.JobKeys = keys
+			n.setKeysState(KeysOpen)
 			n.Log.Info("sealing enabled", "kid", keys.Bundle().KID, "device", sealing.Short(keys.Fingerprint()))
 		}
+	} else {
+		n.setKeysState(KeysOff)
 	}
 	if !strings.EqualFold(os.Getenv("AIGW_MDNS"), "off") {
 		// a stale remembered LAN list: look for the hub on the LAN before falling back to the public URL

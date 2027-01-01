@@ -88,7 +88,7 @@ type Node struct {
 	pendingRc  []byte            // a recipe waiting until the node may work (serving)
 	recipeAt   time.Time         // pendingRc waits at least until then (its last try failed)
 	recipeSend func(any) error   // the newest link's
-	applying   string            // the recipe that is being applied
+	applying   string            // digest of the recipe that is being applied
 	noted      map[string]bool   // recipes the log and the hub heard about once (noteRecipe)
 	quarFailed map[string]string // package dirs whose quarantine move failed: never loaded
 

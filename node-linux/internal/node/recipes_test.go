@@ -296,6 +296,83 @@ func TestFailedRecipeIsTriedOnce(t *testing.T) {
 	}
 }
 
+// A recipe repaired under its old version (recipe push -replace) is tried at once: after a failure, while it waits
+// for its next try, and when it comes while the old one is being applied.
+func TestReplacedRecipeIsTried(t *testing.T) {
+	old := signRecipe(t, seedKey(200), goodRecipe) // expects < 10
+	repaired := signRecipe(t, seedKey(200), strings.Replace(goodRecipe, `"<10"`, `"<100"`, 1))
+	if string(old) == string(repaired) {
+		t.Fatal("the same recipe")
+	}
+	n, h := recipeNode(t)
+	f := fakeModels(t)
+	f.ms = 50
+	var p pushes
+	p.push(n, old)
+	p.push(n, repaired)
+	p.push(n, repaired)
+	if got := p.statuses(); !slices.Equal(got, []string{"r failed", "r applied"}) || f.loads != 2 {
+		t.Errorf("after a failure: sent %v, %d loads", got, f.loads)
+	}
+
+	n, h = recipeNode(t)
+	h.set(503)
+	p = pushes{}
+	p.push(n, old)
+	h.set(0)
+	p.push(n, repaired)
+	if got := p.statuses(); !slices.Equal(got, []string{"r failed", "r applied"}) {
+		t.Errorf("while it waits: sent %v", got)
+	}
+
+	n, _ = recipeNode(t)
+	p = pushes{}
+	load, first := loadModel, true
+	loadModel = func(pk *pkg.Package, o runtime.LoadOptions) (*runtime.Model, error) {
+		if first {
+			first = false
+			frame, _ := json.Marshal(map[string]any{"type": "recipes", "recipes": []json.RawMessage{repaired}})
+			n.Frame(hub.TypeRecipes, frame, p.send)
+		}
+		return load(pk, o)
+	}
+	frame, _ := json.Marshal(map[string]any{"type": "recipes", "recipes": []json.RawMessage{old}})
+	n.Frame(hub.TypeRecipes, frame, p.send)
+	for i := 0; i < 1000 && len(p.statuses()) < 2; i++ {
+		n.startRecipe() // as the loop in Serve does
+		time.Sleep(5 * time.Millisecond)
+	}
+	settle(n)
+	if got := p.statuses(); !slices.Equal(got, []string{"r failed", "r applied"}) {
+		t.Errorf("while the old one is applied: sent %v", got)
+	}
+
+	// the node was killed during the repaired one's try: status does not give the old one's reason for it
+	n, _ = recipeNode(t)
+	p.push(n, old)
+	doc, _, err := n.Keys.VerifyJSON(repaired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _ := readRecipe(doc)
+	st := n.readRecipeState()
+	st.Try = &recipeTry{Doc: r.doc, Basis: n.recipeBasis(), Count: 1, At: time.Now(), Again: true}
+	n.saveRecipeState(st)
+	p.push(n, repaired)
+	if m := n.Status().Recipe; !strings.Contains(m, "the last try did not end") {
+		t.Errorf("status %q", m)
+	}
+
+	// one that cannot be read, replaced by one that cannot be read either: the hub gets the new reason, once
+	p = pushes{}
+	for _, models := range []string{"5", `"x"`, `"x"`} {
+		p.push(n, signRecipe(t, seedKey(200), `{"schema":1,"id":"b","version":1,"models":`+models+`}`))
+	}
+	if got := p.statuses(); !slices.Equal(got, []string{"b failed", "b failed"}) {
+		t.Errorf("unreadable: sent %v", got)
+	}
+}
+
 // A hub that is down is asked again after a growing wait, also when the node starts meanwhile.
 func TestRecipeWaitsForTheHub(t *testing.T) {
 	n, h := recipeNode(t)

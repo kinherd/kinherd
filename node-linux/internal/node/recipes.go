@@ -5,6 +5,7 @@ package node
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -35,13 +36,12 @@ type recipeState struct {
 	Try      *recipeTry                     `json:"try,omitempty"`
 }
 
-// recipeTry is the last try of a recipe version that is not applied.
+// recipeTry is the last try of a recipe that is not applied.
 type recipeTry struct {
-	ID      string    `json:"id"`
-	Version int       `json:"version"`
-	Basis   string    `json:"basis"` // what the node was then (recipeBasis): after a change it starts over
-	Count   int       `json:"count"`
-	At      time.Time `json:"at"`
+	Doc   string    `json:"doc"`   // recipe.doc: a repaired recipe may keep its version (recipe push -replace)
+	Basis string    `json:"basis"` // what the node was then (recipeBasis): after a change it starts over
+	Count int       `json:"count"`
+	At    time.Time `json:"at"`
 	// Again: the download or the hub failed, or the try did not end (the node stopped): tried again after
 	// recipeWaits. Anything else would fail again.
 	Again bool `json:"again"`
@@ -59,9 +59,9 @@ func (n *Node) recipeBasis() string {
 	return n.Version + " " + n.Creds.PairedAt + " " + strings.Join(n.Keys.IDs(), ",")
 }
 
-// lastTry is st's try of this recipe version, nil when there is none that still counts.
+// lastTry is st's try of this very recipe, nil when there is none that still counts.
 func (n *Node) lastTry(st recipeState, r recipe) *recipeTry {
-	if t := st.Try; t != nil && t.ID == r.ID && t.Version == r.Version && t.Basis == n.recipeBasis() {
+	if t := st.Try; t != nil && t.Doc == r.doc && t.Basis == n.recipeBasis() {
 		return t
 	}
 	return nil
@@ -107,6 +107,15 @@ type recipe struct {
 			Expect map[string]string `json:"expect"`
 		} `json:"benchmark"`
 	} `json:"verify"`
+	doc string // digest of the signed document (readRecipe)
+}
+
+// readRecipe reads a verified document.
+func readRecipe(doc map[string]any) (r recipe, err error) {
+	b, _ := json.Marshal(doc)
+	err = json.Unmarshal(b, &r)
+	r.doc = fmt.Sprintf("%x", sha256.Sum256(b))
+	return r, err
 }
 
 // modelVersion is a string, or a number (version: 1 in the recipe's YAML), as the hub reads it.
@@ -160,9 +169,7 @@ func (n *Node) onRecipes(data []byte, send func(any) error) {
 			n.Log.Warn("recipe ignored: signature", "err", err)
 			continue
 		}
-		var rc recipe
-		b, _ := json.Marshal(doc)
-		err = json.Unmarshal(b, &rc)
+		rc, err := readRecipe(doc)
 		switch {
 		case rc.ID == "":
 			n.Log.Warn("recipe ignored: it has no id", "err", err)
@@ -191,7 +198,7 @@ func (n *Node) onRecipes(data []byte, send func(any) error) {
 	}
 	n.mu.Lock()
 	n.recipeSend = send
-	applying := chosen != nil && n.applying == r.key()
+	applying := chosen != nil && n.applying == r.doc
 	if !applying {
 		n.pendingRc = nil // the frame is the whole list: what waited is chosen again below, or gone from the hub
 	}
@@ -218,7 +225,7 @@ func (n *Node) onRecipes(data []byte, send func(any) error) {
 		n.setRecipeMsg(fmt.Sprintf("%s v%d waiting until the machine is idle", r.ID, r.Version))
 	} else {
 		notes := "the last try did not end"
-		if prev.ID == r.ID && prev.Version == r.Version && prev.Status == "failed" {
+		if prev.At.Equal(try.At) { // it did
 			notes = prev.Notes
 		}
 		n.setRecipeMsg(failedMsg(r, notes, try))
@@ -254,8 +261,9 @@ func (n *Node) startRecipe() {
 
 // noteRecipe says once per run of the node why a recipe is not for it: in the log and, with a status, to the hub.
 func (n *Node) noteRecipe(r recipe, status, notes string, send func(any) error) {
+	what := r.key() + status + notes
 	n.mu.Lock()
-	seen := n.noted[r.key()+status]
+	seen := n.noted[what]
 	n.mu.Unlock()
 	if seen {
 		return
@@ -265,7 +273,7 @@ func (n *Node) noteRecipe(r recipe, status, notes string, send func(any) error) 
 		return // said again after the next connect
 	}
 	n.mu.Lock()
-	n.noted[r.key()+status] = true
+	n.noted[what] = true
 	n.mu.Unlock()
 }
 
@@ -332,9 +340,8 @@ func (n *Node) applyPendingRecipe() {
 	n.pendingRc = nil
 	if raw != nil {
 		if doc, kid, err = n.Keys.VerifyJSON(raw); err == nil {
-			b, _ := json.Marshal(doc)
-			_ = json.Unmarshal(b, &r)
-			n.applying = r.key()
+			r, _ = readRecipe(doc)
+			n.applying = r.doc
 		}
 	}
 	n.mu.Unlock()
@@ -364,7 +371,7 @@ func (n *Node) applyPendingRecipe() {
 	n.setRecipeMsg(fmt.Sprintf("%s v%d applying", r.ID, r.Version))
 	// the try counts from its start: one that ends the node (a crash in the runtime, a stop) waits like a failed one
 	st := n.readRecipeState()
-	try := recipeTry{ID: r.ID, Version: r.Version, Basis: n.recipeBasis(), Count: 1, At: time.Now(), Again: true}
+	try := recipeTry{Doc: r.doc, Basis: n.recipeBasis(), Count: 1, At: time.Now(), Again: true}
 	if last := n.lastTry(st, r); last != nil {
 		try.Count += last.Count
 	}

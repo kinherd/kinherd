@@ -22,6 +22,6 @@
     <label class="check"><input type="checkbox" name="replace" value="1"> replace an existing version</label>
     <button type="submit">Upload</button>
   </form>
-  <p class="muted small">Uploads through Cloudflare are limited to 100 MB; push large models on the LAN or with <code>kinherd package push &lt;dir&gt;</code>.</p>
+  <p class="muted small">Uploads through Cloudflare are limited to 100 MB. Push a larger package through an SSH tunnel to the hub's own port: <code>ssh -L 8080:localhost:8080 &lt;hub host&gt;</code>, then <code>kinherd package push -hub http://localhost:8080 &lt;dir&gt;</code>.</p>
 </section>
 {{end}}

@@ -600,7 +600,7 @@ func (s *Store) CreateSession(uid int64, ip, ua string, absolute time.Duration) 
 }
 
 // Session returns the live session for token and its active user, refreshing last_seen. A session idle longer than
-// idle, past its absolute expiry, or whose account is disabled is deleted and reported as absent.
+// idle, past its absolute expiry, or whose account is gone or disabled is deleted and reported as absent.
 func (s *Store) Session(token string, idle time.Duration) (AccountSession, User, bool) {
 	if len(token) != 64 {
 		return AccountSession{}, User{}, false
@@ -620,6 +620,9 @@ func (s *Store) Session(token string, idle time.Duration) (AccountSession, User,
 		return AccountSession{}, User{}, false
 	}
 	u, err := s.User(a.UserID)
+	if err != nil && !errors.Is(err, ErrNoUser) { // not read: the session stays, only this request goes without it
+		return AccountSession{}, User{}, false
+	}
 	if err != nil || u.Status != UserActive {
 		_, _ = s.db.Exec(`DELETE FROM account_sessions WHERE hash=?`, h)
 		return AccountSession{}, User{}, false

@@ -248,6 +248,40 @@ func TestSessions(t *testing.T) {
 	}
 }
 
+// A user who cannot be read for a moment is not signed out; one who is gone is.
+func TestSessionSurvivesAReadError(t *testing.T) {
+	s := open(t)
+	u, _ := newAccount(t, s, "hana", "")
+	tok, _, err := s.CreateSession(u.ID, "", "", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string) {
+		t.Helper()
+		if _, err := s.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	signedIn := func() bool { _, _, ok := s.Session(tok, time.Hour); return ok }
+	exec(`ALTER TABLE users RENAME COLUMN handle TO gone`)
+	if signedIn() {
+		t.Error("signed in without a user")
+	}
+	exec(`ALTER TABLE users RENAME COLUMN gone TO handle`)
+	if !signedIn() {
+		t.Error("signed out by a read error")
+	}
+	exec(`PRAGMA foreign_keys=OFF`)
+	exec(`DELETE FROM users`)
+	if signedIn() {
+		t.Error("signed in after the user is gone")
+	}
+	var n int
+	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM account_sessions`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("%d sessions of a user who is gone, %v", n, err)
+	}
+}
+
 func TestAccountEvents(t *testing.T) {
 	s := open(t)
 	u, _ := newAccount(t, s, "ivan", "")

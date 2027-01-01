@@ -102,6 +102,14 @@ test.describe('without JavaScript', () => {
     if (isMobile) await expect(page.getByRole('navigation', { name: 'Mobile' }).getByRole('link', { name: 'Download' })).toBeVisible();
   });
 
+  test('every width shows one menu', async ({ page }) => {
+    for (const width of [390, 800, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      await gotoOk(page, '/');
+      await expect(page.getByRole('navigation', { name: /^(Main|Mobile)$/ }).filter({ visible: true }), `${width} px`).toHaveCount(1);
+    }
+  });
+
   test('the demo does not say that it is loading', async ({ page }) => {
     await gotoOk(page, '/sandbox/');
     for (const text of ['Send through the hub', 'Join as a node']) await expect(page.getByRole('button', { name: text, exact: true })).toBeVisible();

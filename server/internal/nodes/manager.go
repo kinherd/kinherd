@@ -124,6 +124,8 @@ type Node struct {
 	// PushMu is held while the hub builds one of its lists (trust updates, revocations, recipes) for this connection and
 	// sends it, so that an older list never arrives last.
 	PushMu sync.Mutex
+	// RecipesOwed (guarded by PushMu): the hub could not read its recipes for this connection and tries again.
+	RecipesOwed bool
 }
 
 // HasFeature reports whether the node announced protocol feature f in its hello.
@@ -1048,6 +1050,14 @@ func (n *Node) Send(ctx context.Context, frame []byte) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// Done is closed when this connection of the node has ended; nil for an HTTPS node.
+func (n *Node) Done() <-chan struct{} {
+	if ws, ok := n.t.(*wsSession); ok {
+		return ws.ctx.Done()
+	}
+	return nil
 }
 
 // WSNodes returns the WebSocket-connected nodes (name and device).

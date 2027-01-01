@@ -77,6 +77,7 @@ type Server struct {
 	pkgs        *packages.Store // nil when the package directory cannot be used
 	rels        *releases.Store // node installs and updates (releases.go); nil when unusable
 	recipeCache recipeCache
+	recipeRetry time.Duration // the first wait before unreadable recipes are read again for a node (recipes.go)
 	certOnce    sync.Once
 	certSum     string
 	tickets     ticketIssuer                     // direct-connection ticket keys
@@ -107,6 +108,8 @@ func New(cfg config.Config, st *store.Store, build Build) *Server {
 			Offline: time.Duration(cfg.Nodes.OfflineSec) * time.Second, MaxNodes: cfg.Nodes.MaxNodes, QueueWait: 10 * time.Second, LAN: lanEndpoints(cfg), LogIP: logIP(cfg)}),
 		upstream: map[string]*http.Client{},
 		pubLimit: newWindowLimiter(),
+
+		recipeRetry: 30 * time.Second,
 	}
 	s.ledger, s.prices = st, st // credits_iface.go
 	s.initProxyHint()

@@ -141,28 +141,56 @@ func (s *Server) match(d recipe.Device) ([]json.RawMessage, []matchJSON, error) 
 	return docs, sum, nil
 }
 
-// pushRecipes sends {"type":"recipes"} with the node's matching recipes, or nothing when they cannot be read: the node
-// keeps what it has.
+// pushRecipes sends {"type":"recipes"} with the node's matching recipes. When they cannot be read it sends nothing, so the
+// node keeps what it has, and tries again while the connection lasts: a node starts no recipe before it got a list on it.
 func (s *Server) pushRecipes(n *nodes.Node) {
+	if s.sendRecipes(n) || n.RecipesOwed {
+		return
+	}
+	n.RecipesOwed = true
+	go func() {
+		for wait := s.recipeRetry; ; wait = min(2*wait, 5*time.Minute) {
+			select {
+			case <-time.After(wait):
+			case <-n.Done():
+				return
+			case <-s.ctx.Done():
+				return
+			}
+			sent := false
+			push(n, func(n *nodes.Node) {
+				sent = s.sendRecipes(n)
+				n.RecipesOwed = !sent
+			})
+			if sent {
+				return
+			}
+		}
+	}()
+}
+
+// sendRecipes sends n its recipes; false when they cannot be read.
+func (s *Server) sendRecipes(n *nodes.Node) bool {
 	if n.Pending() {
-		return // recipes only after an admin approved the node
+		return true // recipes only after an admin approved the node
 	}
 	docs, sum, err := s.match(fingerprint(n.Device))
 	if err != nil {
-		return // logged by recipes
+		return false // logged by recipes
 	}
 	frame, _ := json.Marshal(protocol.Recipes{Type: protocol.TypeRecipes, Recipes: docs})
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
 	if err := n.Send(ctx, frame); err != nil {
 		slog.Debug("recipes push failed", "node", n.Name, "err", err)
-		return
+		return true
 	}
 	ids := make([]string, len(sum))
 	for i, m := range sum {
 		ids[i] = m.ID + "@" + strconv.Itoa(m.Version)
 	}
 	slog.Info("recipes pushed", "node", n.Name, "recipes", strings.Join(ids, ","))
+	return true
 }
 
 // pushRecipesAll re-sends recipes to every WebSocket node (after an upload or delete); it returns how many.

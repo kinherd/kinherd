@@ -536,6 +536,47 @@ func TestUnreadableRecipesAreNotAnEmptyList(t *testing.T) {
 	}
 }
 
+// Recipes that cannot be read at a node's welcome reach it on the same connection once they can be read.
+func TestUnreadableRecipesAreSentLater(t *testing.T) {
+	e := newEnv(t, trustSeedKeys)
+	e.srv.recipeRetry = 20 * time.Millisecond
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := e.st.DB().Exec("ALTER TABLE " + from + " RENAME TO " + to); err != nil {
+			t.Fatal(err)
+		}
+		e.srv.recipesChanged()
+	}
+	rename("recipes", "recipes_away")
+	frames := make(chan protocol.Recipes, 8)
+	e.node("living-room", fakenode.Options{Device: tvDevice(), OnRecipes: func(rs protocol.Recipes) []protocol.RecipeStatus {
+		frames <- rs
+		return nil
+	}})
+	n := e.srv.nodes.WSNodes()[0]
+	owed := func() bool { n.PushMu.Lock(); defer n.PushMu.Unlock(); return n.RecipesOwed }
+	waitFor(t, "the failed read", owed)
+	time.Sleep(50 * time.Millisecond) // the first tries fail too
+	rename("recipes_away", "recipes")
+	select {
+	case rs := <-frames:
+		if len(rs.Recipes) != 1 {
+			t.Errorf("%d recipes, want 1", len(rs.Recipes))
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the node never got its recipes")
+	}
+	waitFor(t, "the end of the tries", func() bool { return !owed() })
+	select {
+	case <-frames:
+		t.Error("sent again without a reason")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if ns := e.srv.nodes.WSNodes(); len(ns) != 1 || ns[0] != n {
+		t.Error("the node reconnected")
+	}
+}
+
 // A list is built only when the one before it is out, so an older list never arrives after a newer one.
 func TestListsOfANodeGoOutInTurn(t *testing.T) {
 	priv, trust := publisher(t)

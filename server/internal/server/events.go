@@ -156,8 +156,11 @@ func (e *eventer) run(ctx context.Context) {
 			}
 			lastPrune = now
 		}
-		e.dispatch(ctx)
-		timer.Reset(e.pause())
+		wait := e.poll
+		if e.dispatch(ctx) { // after a failed read the events stay due: pause would not wait at all
+			wait = e.pause()
+		}
+		timer.Reset(wait)
 		select {
 		case <-ctx.Done():
 			return
@@ -222,10 +225,11 @@ func (e *eventer) usageDaily(now time.Time) {
 	}
 }
 
-// dispatch starts deliveries of due events while delivery slots are free.
-func (e *eventer) dispatch(ctx context.Context) {
+// dispatch starts deliveries of due events while delivery slots are free. It reports false when the outbox could not be
+// read.
+func (e *eventer) dispatch(ctx context.Context) bool {
 	if e.url == "" {
-		return
+		return true
 	}
 	// What is under way is noted before the outbox is read. A delivery that ends in between has stored its outcome, but
 	// the row just read may still be the one from before it; its end wakes the loop again.
@@ -235,7 +239,7 @@ func (e *eventer) dispatch(ctx context.Context) {
 	due, err := e.s.st.DueEvents(e.now(), eventsBatch)
 	if err != nil {
 		slog.Warn("events: reading the outbox failed", "err", err)
-		return
+		return false
 	}
 	for _, ev := range due {
 		if running[ev.Seq] {
@@ -244,7 +248,7 @@ func (e *eventer) dispatch(ctx context.Context) {
 		select {
 		case e.sem <- struct{}{}:
 		default:
-			return // all slots busy: the rest waits for the next round
+			return true // all slots busy: the rest waits for the next round
 		}
 		e.mu.Lock()
 		e.inflight[ev.Seq] = true
@@ -260,6 +264,7 @@ func (e *eventer) dispatch(ctx context.Context) {
 			e.deliver(ctx, ev)
 		})
 	}
+	return true
 }
 
 // sign is the Standard Webhooks signature: base64 HMAC-SHA256 over "<id>.<timestamp>.<body>", as "v1,<sig>".

@@ -285,12 +285,14 @@ release of the project on your hub, start at step 2.
    project's does not, its APKs are built and signed outside CI and added in step 2), writes `SHA256SUMS` and the
    **unsigned** `release.json` (`kinherd release manifest`), and publishes a GitHub release. The publisher key never
    enters CI.
-2. On the machine with the publisher key, from a checkout of the repository:
+2. Update the hub first when it is to be updated too, and wait until its `/healthz` shows the new `version` or
+   `commit`. Then, on the machine with the publisher key, from a checkout of the repository:
 
    ```sh
    AIGW_ADMIN_KEY_FILE=~/path/to/hub-admin-key tools/release-to-hub.sh node-vX.Y.Z
-   # the hub: --hub URL or AIGW_HUB (required, no default); its LAN address is best for large uploads
+   # the hub: --hub URL or AIGW_HUB (required, no default)
    # https:// only (the admin key travels with it); plain http:// is refused except for localhost
+   # a large release, when a CDN is in front of the hub: see below
    # default key: tools/secrets/dev-publisher.key; --key for another
    ```
 
@@ -302,10 +304,22 @@ release of the project on your hub, start at step 2.
    again and checks it. Without this option a GitHub release has no `SHA256SUMS.sig`, and installs from it stop unless
    `--allow-unsigned` (installs from the hub are not affected). The hub
    verifies the signature against its own trusted keys and every file's sha256 and size, stores the release
-   atomically and moves the channel's latest pointer when the version is newer. Prefer the LAN address: Cloudflare
-   caps a request body at 100 MB and a release with four APKs is larger.
+   atomically and moves the channel's latest pointer when the version is newer.
+
+   Cloudflare caps a request body at 100 MB and a release with four APKs is larger. Push such a release past the CDN,
+   through an SSH tunnel to the hub's own port:
+
+   ```sh
+   ssh -L 8080:localhost:8080 <hub host>      # leave it open
+   AIGW_ADMIN_KEY_FILE=~/path/to/hub-admin-key tools/release-to-hub.sh node-vX.Y.Z --hub http://localhost:8080
+   ```
+
+   or to the `https://` address of a reverse proxy on the LAN that has a valid certificate. The LAN listener (port
+   8443) does not take it: it serves nodes only, with a self-signed certificate.
 3. Nodes pick it up within their check interval (6 h ± jitter, and at start); `kinherd-node update` on a node, or
-   reopening the app, checks now.
+   reopening the app, checks now. Do not restart the hub while nodes take the release: a trial that cannot reach it
+   fails, and a node on 0.3.7 or older does not try that version again (*Linux node self-update*, step 5). The
+   dashboard's Nodes page shows the version each node runs.
 4. The project's website lists the release in its changelog only after step 2 succeeded
    ([website/README.md](../website/README.md#changelog)).
 
@@ -354,8 +368,10 @@ when:
    proxy's 502/503/504 or a CDN's origin-down 520-524/530: a hub or network outage, exit code 4; on a LAN endpoint
    only a pinned TLS answer counts as reaching the hub) is tried again after 1 h and then 4 h; the third such failure
    marks the version bad. TLS, pin, handshake or protocol failures, a missing model or runtime and any other exit
-   code mark it bad at once. `kinherd-node status` shows when the next try is. A swapped-in version that starts three
-   times without reaching the hub puts `.prev` back.
+   code mark it bad at once. `kinherd-node status` shows when the next try is. The version that is running decides
+   this, and 0.3.7 and older do not have this exception: there one failed trial, also one that could not reach the
+   hub, blocks the version until a newer release or a reinstall with the hub's `install.sh`. A swapped-in version that
+   starts three times without reaching the hub puts `.prev` back.
 
 `kinherd-node update --check` shows what the hub offers; `kinherd-node update` installs it (or asks the running node to);
 `kinherd-node status` shows `Updates: channel stable, automatic on, last check …` and the last result. A binary in a

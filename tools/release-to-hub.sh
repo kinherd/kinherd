@@ -3,7 +3,7 @@
 # Publish a GitHub node release to a hub, which then distributes installs and updates itself (docs/UPDATES.md):
 #
 #   AIGW_HUB=https://hub.example.com tools/release-to-hub.sh node-v0.2.0   download, sign, push to $AIGW_HUB
-#   tools/release-to-hub.sh node-v0.2.0 --hub https://<hub LAN address>:8443
+#   tools/release-to-hub.sh node-v0.2.0 --hub http://localhost:8080   through a tunnel: ssh -L 8080:localhost:8080 <hub host>
 #   tools/release-to-hub.sh --dir ./rel node-v0.2.0         use files already in ./rel (no download)
 #
 # Steps: gh release download TAG (the files node-release.yml built, with an UNSIGNED release.json) → check SHA256SUMS
@@ -13,9 +13,10 @@
 #
 # Options / environment:
 #   --hub URL              AIGW_HUB                hub admin API, required (no default). A CDN may cap a request
-#                                                  (Cloudflare: 100 MB), so push to the hub's LAN address when you can.
-#                                                  It must be https:// (the admin key is sent with it); http:// only
-#                                                  for localhost / 127.0.0.0/8 / ::1, e.g. through an SSH tunnel
+#                                                  (Cloudflare: 100 MB): push a large release through an SSH tunnel
+#                                                  (above) or a LAN reverse proxy with a valid certificate. Not to port
+#                                                  8443, which is for nodes only. https:// is required (the admin key is
+#                                                  sent with it); http:// only for localhost / 127.0.0.0/8 / ::1
 #   --key FILE             AIGW_PUBLISHER_KEY_FILE publisher private key (default tools/secrets/dev-publisher.key): signs
 #                                                  release.json and SHA256SUMS
 #   --cosign-key FILE                              also sign SHA256SUMS with this key (repeatable): the dual-signing period
@@ -53,7 +54,7 @@ while [ $# -gt 0 ]; do
     --latest) push_flags+=(-latest) ;;
     --replace) push_flags+=(-replace) ;;
     --no-push) push=0 ;;
-    -h | --help) sed -n '3,32p' "$0"; exit 0 ;;
+    -h | --help) sed -n '3,33p' "$0"; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) [ -z "$tag" ] || die "one tag only"; tag=$1 ;;
   esac
@@ -77,7 +78,7 @@ if [ "$push" = 1 ]; then
     https://*) ;;
     http://*)
       hostport=${hub#http://}; hostport=${hostport%%/*}; hostport=${hostport%%\?*}; hostport=${hostport%%\#*}; hostport=${hostport##*@}
-      loopback_host "$hostport" || die "refusing to send the admin key over plain http to $hostport: use --hub https://$hostport (http:// only for localhost)"
+      loopback_host "$hostport" || die "refusing to send the admin key over plain http to $hostport: use --hub https:// with a valid certificate, or an SSH tunnel (ssh -L 8080:localhost:8080 <hub host>) and --hub http://localhost:8080"
       ;;
     *) die "hub URL $hub must start with https:// (http:// only for localhost)" ;;
   esac

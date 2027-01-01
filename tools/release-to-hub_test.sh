@@ -6,10 +6,10 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 fail=0
 
-refused() { # URL: the script must stop with the https hint
+refused() { # URL: the script must stop and name a way that works
   local out
   out=$(AIGW_HUB="" PATH=/usr/bin:/bin bash "$here/release-to-hub.sh" --hub "$1" --key /nonexistent node-v0.0.1 2>&1)
-  if [[ $out != *"use --hub https://"* && $out != *"must start with https://"* ]]; then
+  if [[ $out != *"ssh -L 8080:localhost:8080"*"--hub http://localhost:8080"* && $out != *"must start with https://"* ]]; then
     echo "FAIL: $1 not refused: $out"; fail=1
   fi
 }

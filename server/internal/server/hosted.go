@@ -67,7 +67,8 @@ func (s *Server) hostedFeatures() []hostedFeature {
 		{"Marketplace", market},
 		{"audit.jsonl", "off"},
 		{"Client IPs in the audit log, account events, sessions and the log", "truncated to /24 (IPv4) or /48 (IPv6)"},
-		{"Retention", strconv.Itoa(a.RetentionDays) + " days audit, " + strconv.Itoa(a.UsageDays) + " days daily usage, " + strconv.Itoa(a.AccountEventsDays) + " days account events"},
+		{"Retention", strconv.Itoa(a.RetentionDays) + " days audit, " + strconv.Itoa(a.UsageDays) + " days daily usage, " + strconv.Itoa(a.AccountEventsDays) + " days account events, " +
+			strconv.Itoa(signinDays) + " days ended sign-ins and used or expired codes"},
 	}
 }
 

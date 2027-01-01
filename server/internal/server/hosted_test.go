@@ -81,7 +81,8 @@ func TestHostedRefusesPlaintext(t *testing.T) {
 		t.Fatalf("route: %s", r.body)
 	}
 	// the dashboard says so
-	if _, body := adminDashboard(t, e, "/admin"); !strings.Contains(body, "Hosted mode") || !strings.Contains(body, "412 sealing_required") {
+	if _, body := adminDashboard(t, e, "/admin"); !strings.Contains(body, "Hosted mode") || !strings.Contains(body, "412 sealing_required") ||
+		!strings.Contains(body, "365 days account events, 30 days ended sign-ins and used or expired codes") {
 		t.Fatal("the dashboard does not show hosted mode")
 	}
 }

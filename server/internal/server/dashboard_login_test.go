@@ -170,3 +170,18 @@ func TestPruneOldDeletesEndedSessions(t *testing.T) {
 		}
 	}
 }
+
+// The record of a pairing code goes 30 days after its end, as docs/PAIRING.md says.
+func TestOldPairingIsGone(t *testing.T) {
+	e := newEnv(t, nil)
+	p, _, err := e.st.CreatePairing(e.cfg.KeyPepper, "tv", 15*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ days, status int }{{30, 200}, {31, 404}} {
+		e.srv.pruneOld(time.Now().AddDate(0, 0, c.days))
+		if r := e.do("GET", "/v1/admin/pairings/"+itoa64(p.ID), adminKey, nil); r.status != c.status {
+			t.Errorf("after %d days: %d %s, want %d", c.days, r.status, r.body, c.status)
+		}
+	}
+}

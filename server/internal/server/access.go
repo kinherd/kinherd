@@ -184,8 +184,9 @@ func (s *Server) buyerOf(ri *reqInfo) buyer {
 	if b.pref == "" {
 		b.pref = store.RoutingBalanced
 	}
-	if b.maxPrice == nil {
-		b.maxPrice = b.p.MaxPrice
+	// The header of a request replaces the key's limit; in credits mode it can only lower it.
+	if k := b.p.MaxPrice; b.maxPrice == nil || s.creditsMode() && k != nil && *k < *b.maxPrice {
+		b.maxPrice = k
 	}
 	return b
 }
@@ -580,7 +581,8 @@ func (s *Server) visibleNodes(p *auth.Principal, id string, cands []nodes.Candid
 	if p.Kind == auth.KindAdmin {
 		return nil
 	}
-	os, _ := s.offers(buyer{p: p, pref: store.RoutingBalanced}, id, cands)
+	most := credits.Max // a model that is only too dear for p stays visible: the key list says why it cannot be used
+	os, _ := s.offers(buyer{p: p, pref: store.RoutingBalanced, maxPrice: &most}, id, cands)
 	out := map[string]string{}
 	for _, o := range os {
 		out[o.node] = s.shownName(o)

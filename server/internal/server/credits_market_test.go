@@ -99,7 +99,7 @@ func TestCreditsRoutingTiers(t *testing.T) {
 	if _, ks, _ = e.sealingKeys(bobKey, "stub-embed"); strings.Contains(strings.Join(nodesOf(ks), ","), "dan.old") {
 		t.Fatalf("unprotected node offered: %v", nodesOf(ks))
 	}
-	// X-Max-Price below the table price: only the free tier is left.
+	// X-Max-Price below the price: only the free tier is left.
 	if r := e.do("GET", "/v1/sealing/keys?model=stub-embed", bobKey, nil, "X-Max-Price", "0.5"); !strings.Contains(string(r.body), "bob.mac") || strings.Contains(string(r.body), "carol.tv") {
 		t.Fatalf("max price: %s", r.body)
 	}

@@ -40,7 +40,9 @@ const (
 // creditOffers is offers() in credits mode: tier 1, then tier 2, then tier 3, each in the buyer's preference
 // order. A tier-3 offer's quote is its price for the request's size class; for a sealed run, at most what the key was
 // told (shown.go). The per-node in-flight cap is applied where a node is handed out (GET /v1/sealing/keys) and taken
-// (runPriced), so a request addressed to a busy node is told to retry instead of that its key is unknown.
+// (runPriced), so a request addressed to a busy node is told to retry instead of that its key is unknown. In the same
+// way the buyer's limit (shown.go) leaves dearer devices out, except for a sealed run, which runPriced refuses with the
+// reason.
 func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]offer, *apierr.Failure) {
 	ls, err := s.st.ListingsForModel(id)
 	if err != nil {
@@ -107,16 +109,12 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 	if len(tiers[tierOwn])+len(tiers[tierShared])+len(tiers[tierPriced]) == 0 {
 		return nil, apierr.Fail(apierr.ModelNotFound, "%s", noModel(id))
 	}
-	if b.maxPrice != nil && !b.run { // a run names its one device: runPriced checks the limit, after what was told
-		var keep []offer
-		for _, o := range tiers[tierPriced] {
-			if o.quote <= *b.maxPrice {
-				keep = append(keep, o)
-			}
-		}
+	if len(tiers[tierPriced]) > 0 && !b.run {
+		limit := b.limit(table, id, class)
+		keep := upTo(tiers[tierPriced], limit)
 		if len(keep) == 0 && len(tiers[tierOwn])+len(tiers[tierShared]) == 0 {
-			return nil, apierr.Fail(apierr.MaxPriceExceeded, "every shared device of %s costs more than maxPrice %s per request (cheapest %s)", id, *b.maxPrice,
-				cheapest(tiers[tierPriced]))
+			return nil, apierr.Fail(apierr.MaxPriceExceeded, "%s costs %s credits per request (size %s) on the cheapest shared device, more than %s", id,
+				cheapest(tiers[tierPriced]), class, b.limitWords(limit))
 		}
 		tiers[tierPriced] = keep
 	}
@@ -274,12 +272,12 @@ func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct str
 		}
 		return routed{}, apierr.Fail(apierr.JobKeyUnknown, "this key was not told the price node %s asks now; you were not charged, fetch GET /v1/sealing/keys?model=%s again", shown, id)
 	}
-	table, _ := s.priceTable(now) // for its version
+	table, _ := s.priceTable(now) // for the limit and its version
 	if _, priced := table.Price(id, class); !priced {
 		return routed{}, apierr.Fail(apierr.ModelNotFound, "model %s has no price in this hub's price table", id)
 	}
-	if b.maxPrice != nil && price > *b.maxPrice {
-		return routed{}, apierr.Fail(apierr.MaxPriceExceeded, "%s costs %s credits per request (size %s) on node %s, more than maxPrice %s", id, price, class, shown, *b.maxPrice)
+	if limit := b.limit(table, id, class); price > limit {
+		return routed{}, apierr.Fail(apierr.MaxPriceExceeded, "%s costs %s credits per request (size %s) on node %s, more than %s", id, price, class, shown, b.limitWords(limit))
 	}
 	if s.sameNetwork(ri.ip, o.node) {
 		return routed{}, apierr.Fail(apierr.JobKeyUnknown, "node %s is on your network and is not offered to this key; fetch GET /v1/sealing/keys?model=%s again", shown, id)
@@ -406,13 +404,18 @@ func (s *Server) realSameNetwork(clientIP, node string) bool {
 }
 
 // creditSealingKeys is GET /v1/sealing/keys in credits mode: the job keys in tier order, each with its "price"
-// ({"own": true}, {"shared": true} or {"credits": {"S", "M", "L"}}). Priced devices the available balance cannot
-// cover at size S, devices at their in-flight cap and devices this key was told lately are free are left out; 402
-// insufficient_credits when that leaves nothing and no free device serves the model. What is listed is remembered
-// (shown.go): a run of this key pays at most that.
+// ({"own": true}, {"shared": true} or {"credits": {"S", "M", "L"}}). Left out are priced devices that cost more than the
+// key pays or the available balance covers for the request's size class, devices at their in-flight cap, and devices this
+// key was told lately are free. 402 max_price_exceeded or insufficient_credits says why, when the price or the balance
+// leaves nothing and no free device serves the model. What is listed is remembered (shown.go): a run of this key pays at
+// most that.
 func (s *Server) creditSealingKeys(ctx context.Context, w http.ResponseWriter, ri *reqInfo, id string) {
 	b := s.buyerOf(ri)
-	os, _ := s.offers(b, id, s.nodes.Candidates(id)) // none on a failure
+	os, f := s.offers(b, id, s.nodes.Candidates(id))
+	if f != nil && f.Code == apierr.MaxPriceExceeded {
+		apierr.Write(w, f.Code, f.Message)
+		return
+	}
 	var avail credits.Micro
 	for _, o := range os {
 		if o.tier == tierPriced {
@@ -427,7 +430,7 @@ func (s *Server) creditSealingKeys(ctx context.Context, w http.ResponseWriter, r
 	}
 	keys := []map[string]any{}
 	free, pricedSeen := 0, false
-	var cheapestS credits.Micro
+	var cheapestPrice credits.Micro
 	jks := s.offerJobKeys(ctx, os) // sealed.go: per-buyer bundles where they apply
 	now := time.Now()
 	for i, o := range os {
@@ -442,8 +445,8 @@ func (s *Server) creditSealingKeys(ctx context.Context, w http.ResponseWriter, r
 		case tierShared:
 			price, free = map[string]any{"shared": true}, free+1
 		default:
-			if !pricedSeen || o.quote < cheapestS {
-				cheapestS = o.quote
+			if !pricedSeen || o.quote < cheapestPrice {
+				cheapestPrice = o.quote
 			}
 			pricedSeen = true
 			if o.quote > avail || !s.inFlightRoom(o.node) {
@@ -455,8 +458,8 @@ func (s *Server) creditSealingKeys(ctx context.Context, w http.ResponseWriter, r
 		fp := jk.Fingerprint()
 		keys = append(keys, map[string]any{"node": s.bindingName(o), "jobKey": jk, "fingerprint": fp, "short": sealing.Short(fp), "price": price}) // alias.go
 	}
-	if len(keys) == 0 && free == 0 && pricedSeen && cheapestS > avail {
-		apierr.Write(w, apierr.InsufficientCredits, insufficientMsg(id, cheapestS, credits.SizeS, avail))
+	if len(keys) == 0 && free == 0 && pricedSeen && cheapestPrice > avail {
+		apierr.Write(w, apierr.InsufficientCredits, insufficientMsg(id, cheapestPrice, b.class, avail))
 		return
 	}
 	writeJSON(w, 200, map[string]any{"model": id, "keys": keys})

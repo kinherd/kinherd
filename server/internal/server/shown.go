@@ -3,6 +3,7 @@
 package server
 
 import (
+	"fmt"
 	"maps"
 	"time"
 
@@ -32,6 +33,24 @@ func (s *Server) priceBounds(t credits.PriceTable, model string) (lo, hi credits
 		hi = min(hi, t.Max)
 	}
 	return min(lo, hi), hi
+}
+
+// limit is the most the buyer pays for a request of class c on model: what its key or its program allow, or the suggested
+// price, so a program that knows nothing of owners' prices never meets a dearer device.
+func (b buyer) limit(t credits.PriceTable, model string, c credits.SizeClass) credits.Micro {
+	if b.maxPrice != nil {
+		return *b.maxPrice
+	}
+	p, _ := t.Price(model, c)
+	return p
+}
+
+// limitWords names limit in a refusal: what the price is above.
+func (b buyer) limitWords(limit credits.Micro) string {
+	if b.maxPrice != nil {
+		return fmt.Sprintf("your limit of %s", limit)
+	}
+	return fmt.Sprintf("the suggested price of %s; to allow more, set a limit for this key", limit)
 }
 
 // A key that GET /v1/sealing/keys told a device's prices pays at most these for shownFor, whatever happens to the price

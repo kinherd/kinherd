@@ -98,6 +98,28 @@ func (h *priceHub) pay(app string, c credits.SizeClass, hdr ...string) string {
 	return fmt.Sprint(a["charged"])
 }
 
+// ask sets the device's price for a small request.
+func (h *priceHub) ask(price string) {
+	h.t.Helper()
+	p, err := credits.Parse(price)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.list(h.node, "stub-embed", p, store.VisibilityMarket)
+}
+
+// limit gives bob's key a limit, or takes it away ("").
+func (h *priceHub) limit(most string) {
+	h.t.Helper()
+	body := `{"clearMaxPrice":true}`
+	if most != "" {
+		body = `{"maxPrice":` + most + `}`
+	}
+	if r := h.do("PATCH", fmt.Sprintf("/v1/admin/keys/%d", keyIDOf(h.t, h.env, "bob-app")), adminKey, []byte(body)); r.status != 200 {
+		h.t.Fatalf("limit: %d %s", r.status, r.body)
+	}
+}
+
 func (h *priceHub) want(what, got, want string) {
 	h.t.Helper()
 	if got != want {
@@ -179,6 +201,134 @@ func TestEachDeviceHasItsPrice(t *testing.T) {
 	}
 	if got := h.balance(dan); got != 3_825_000 { // 85 %
 		t.Errorf("dan got %s", got)
+	}
+	h.creditsOK()
+}
+
+// An owner raises the price from 10 to 12 right after the list: whatever the key's limit, the run costs 10. After 15
+// minutes the key pays 12 only when its limit allows it.
+func TestRaiseAfterTheList(t *testing.T) {
+	for _, limit := range []string{"", "11", "50"} {
+		t.Run("limit "+limit, func(t *testing.T) {
+			h := newPriceHub(t, "10", nil)
+			h.ask("10")
+			h.limit(limit)
+			h.want("list", h.tell(h.app, ""), "10 40 100")
+			h.ask("12")
+			h.want("run", h.pay(h.app, "S"), "10")
+			after, why := "12 48 100", "" // the list after the raise, and the reason when there is none
+			if limit != "50" {
+				after, why = "402 max_price_exceeded", "stub-embed costs 12 credits per request (size S) on the cheapest shared device, more than "
+				if limit == "" {
+					why += "the suggested price of 10; to allow more, set a limit for this key"
+				} else {
+					why += "your limit of 11"
+				}
+			}
+			h.want("list after the raise", h.tell(h.app, ""), after)
+			h.want("run on the older list", h.pay(h.app, "S"), "10")
+			h.later(16 * time.Minute)
+			if limit == "50" {
+				h.want("16 minutes later", h.pay(h.app, "S"), "12")
+			} else {
+				h.want("16 minutes later", h.pay(h.app, "S"), "409 job_key_unknown")
+			}
+			h.want("list", h.tell(h.app, ""), after)
+			if r := h.do("GET", "/v1/sealing/keys?model=stub-embed", h.app, nil); !strings.Contains(string(r.body), why) {
+				t.Errorf("the list says %s, want %q", r.body, why)
+			}
+			for _, path := range []string{"/v1/models", "/v1/models/stub-embed"} {
+				if r := h.do("GET", path, h.app, nil); r.status != 200 || !strings.Contains(string(r.body), `"stub-embed"`) {
+					t.Errorf("%s of a key for which the model is too dear: %d %s", path, r.status, r.body)
+				}
+			}
+			h.creditsOK()
+		})
+	}
+}
+
+// A lower price counts at once. What one key was told says nothing about another one; two programs that share a key
+// both pay the lower of two prices they were told.
+func TestToldPerKey(t *testing.T) {
+	h := newPriceHub(t, "10", nil)
+	other := h.ownerKey("bob-other", "client", h.bob)
+	h.ask("8")
+	h.want("list", h.tell(h.app, ""), "8 32 100")
+	h.ask("6")
+	h.want("lower", h.pay(h.app, "S"), "6")
+	h.ask("9")
+	h.want("the other key", h.pay(other, "S"), "409 job_key_unknown")
+	h.want("its list", h.tell(other, ""), "9 36 100")
+	h.want("its run", h.pay(other, "S"), "9")
+	h.want("the first key", h.pay(h.app, "S"), "8")
+	h.later(10 * time.Minute)
+	h.want("a second program lists", h.tell(h.app, ""), "9 36 100")
+	h.want("the first one runs", h.pay(h.app, "S"), "8")
+	h.later(6 * time.Minute)
+	h.want("when its list is too old", h.pay(h.app, "S"), "9")
+	h.creditsOK()
+}
+
+// Who allows what: nothing said is the suggested price of the size, a header says yes to more, and a key's limit cannot
+// be raised by the program.
+func TestPriceLimits(t *testing.T) {
+	h := newPriceHub(t, "10", nil)
+	h.ask("100")
+	const more, far = "X-Max-Price", "100"
+	h.want("nothing said", h.tell(h.app, ""), "402 max_price_exceeded")
+	h.want("header 100", h.tell(h.app, "", more, far), "100 100 100")
+	h.want("run, header 100", h.pay(h.app, "S", more, far), "100")
+	h.want("run, nothing said", h.pay(h.app, "S"), "402 max_price_exceeded")
+	h.want("run, header 99", h.pay(h.app, "S", more, "99"), "402 max_price_exceeded")
+	h.limit("10")
+	h.want("limit 10, header 100", h.tell(h.app, "", more, far), "402 max_price_exceeded")
+	h.want("limit 10, header 100, run", h.pay(h.app, "S", more, far), "402 max_price_exceeded")
+	h.ask("10")
+	h.want("at the limit", h.pay(h.app, "S", more, far), "10")
+	h.want("a lower header", h.pay(h.app, "S", more, "9.99"), "402 max_price_exceeded")
+	h.want("medium", h.pay(h.app, "M", more, far), "402 max_price_exceeded")
+	if holds, _, releases := h.l.counts(); holds != 2 || releases != 0 {
+		t.Errorf("%d holds, %d released: a refused run held something", holds, releases)
+	}
+	r := h.do("POST", "/v1/route", h.app, []byte(`{"model":"stub-embed","maxPrice":9}`))
+	if r.status != 402 || errCode(t, r) != "max_price_exceeded" {
+		t.Errorf("route: %d %s", r.status, r.body)
+	}
+	h.limit("0")
+	h.want("limit 0", h.tell(h.app, "", more, far), "402 max_price_exceeded")
+	h.creditsOK()
+}
+
+// The list is for the size of the request to come: at 12 a small and a medium request cost more than suggested, a large
+// one meets the cap for both prices.
+func TestListForASize(t *testing.T) {
+	h := newPriceHub(t, "10", nil)
+	h.ask("12")
+	const list = "12 48 100"
+	for query, want := range map[string]string{
+		"": "402 max_price_exceeded", "&bytes=": "402 max_price_exceeded", "&bytes=x": "402 max_price_exceeded", "&bytes=-5": "402 max_price_exceeded",
+		"&bytes=65536": "402 max_price_exceeded", "&bytes=65537": "402 max_price_exceeded", "&bytes=1048576": "402 max_price_exceeded",
+		"&bytes=1048577": list, "&bytes=99999999999999999999": list,
+	} {
+		h.want("list "+query, h.tell(h.app, query), want)
+	}
+	h.want("small", h.pay(h.app, "S"), "402 max_price_exceeded")
+	r, _ := h.sealedRunOnly(h.app, "stub-embed", h.node, h.job, bodyOf["M"])
+	if want := "stub-embed costs 48 credits per request (size M) on node " + h.aliasOf(h.node) + ", more than the suggested price of 40; to allow more, set a limit for this key"; r.status != 402 || !strings.Contains(string(r.body), want) {
+		t.Errorf("medium: %d %s", r.status, r.body)
+	}
+	h.want("large", h.pay(h.app, "L"), "100")
+	h.want("medium with a limit", h.pay(h.app, "M", "X-Max-Price", "48"), "48")
+
+	// What the balance covers counts for the size too.
+	poor := h.owner("poor")
+	key := h.ownerKey("poor-app", "client", poor)
+	h.grant(poor, "20")
+	h.ask("9")
+	h.want("small", h.tell(key, ""), "9 36 100")
+	r = h.do("GET", "/v1/sealing/keys?model=stub-embed&bytes=200000", key, nil)
+	if r.status != 402 || !strings.Contains(string(r.body), "stub-embed costs 36 credits per request (size M) on the cheapest shared device and you have 20 available") {
+		t.Errorf("medium with 20 credits: %d %s", r.status, r.body)
 	}
 	h.creditsOK()
 }

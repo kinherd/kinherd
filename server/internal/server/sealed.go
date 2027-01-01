@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -225,8 +226,8 @@ func onlySealedNode(sel nodes.Selector, node string) nodes.Selector {
 	}
 }
 
-// sealingKeysAPI is GET /v1/sealing/keys?model=<id>: the signed job keys of the nodes this key may use for the
-// model, best first (docs/E2E.md §5). Clients verify each bundle and pin the device key themselves.
+// sealingKeysAPI is GET /v1/sealing/keys?model=<id>[&bytes=<body size>]: the signed job keys of the nodes this key may
+// use for the model, best first (docs/E2E.md §5). Clients verify each bundle and pin the device key themselves.
 func (s *Server) sealingKeysAPI(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
 	if r.Method != http.MethodGet {
 		notAllowed(w, "GET", false)
@@ -244,6 +245,8 @@ func (s *Server) sealingKeysAPI(w http.ResponseWriter, r *http.Request, p *auth.
 	}
 	ri.model = id
 	if s.creditsMode() {
+		n, _ := strconv.Atoi(r.URL.Query().Get("bytes")) // the size of the body to come; without it, a small request
+		ri.class = credits.ClassOf(n)
 		s.creditSealingKeys(r.Context(), w, ri, id) // credits_market.go: tier order, a price per bundle
 		return
 	}

@@ -60,7 +60,7 @@ type dashboard struct {
 
 	mu       sync.Mutex
 	sessions map[string]*session
-	fails    map[string][]time.Time // login failures per IP
+	fails    map[string][]time.Time // login failures per ipBucket
 }
 
 func newDashboard(s *Server) *dashboard {
@@ -266,6 +266,7 @@ func (d *dashboard) loginFailed(ip string) {
 
 func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
 	ip, status := info(r).ip, http.StatusOK
+	from := ipBucket(ip)
 	data := map[string]any{"Title": "Sign in", "NoAdmin": !d.s.auth.HasAdmin()}
 	tok := ""
 	if c, err := r.Cookie(loginCookie); err == nil && len(c.Value) == 64 {
@@ -276,10 +277,10 @@ func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case !tokenOK(r.PostFormValue("csrf"), tok):
 			data["Error"] = "The sign-in form expired; try again."
-		case !d.loginAllowed(ip):
+		case !d.loginAllowed(from):
 			data["Error"], status = "Too many failed attempts; wait 15 minutes.", http.StatusTooManyRequests
 		case !d.s.auth.IsAdminKey(strings.TrimSpace(r.PostFormValue("key"))):
-			d.loginFailed(ip)
+			d.loginFailed(from)
 			slog.Warn("dashboard login failed", "ip", d.s.storedIP(ip))
 			data["Error"], status = "Wrong admin key.", http.StatusUnauthorized
 		default:

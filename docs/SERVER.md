@@ -695,8 +695,9 @@ model of an owner with its price, the suggested price, range and explanation, vi
 Login uses the admin key. It creates a random session (memory only, so a restart signs you out) in a cookie
 `aigw_session` with `Secure; HttpOnly; SameSite=Strict; Path=/admin` (no `Secure` over plain http on this machine, see
 above). Every form carries the session's CSRF token, and every request but GET and HEAD without it, or whose
-`Origin`/`Referer` names another host, is refused. After 10 failed logins in 15 minutes an IP is locked out. A strict
-CSP is sent (`default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'`), with `no-store`.
+`Origin`/`Referer` names another host, is refused. After 10 failed logins in 15 minutes an IP (an IPv6 address
+counts as its /64) is locked out. A strict CSP is sent (`default-src 'none'; style-src 'self'; form-action 'self';
+frame-ancestors 'none'`), with `no-store`.
 
 The files under `/admin/static/` and `/account/static/` are linked with `?v=<hash of the file>` and may be cached for a
 year under that address; with another `v` or none they are checked on every use (`no-cache`, `ETag`). A cache in front

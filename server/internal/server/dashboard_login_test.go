@@ -3,6 +3,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
@@ -100,6 +101,26 @@ func TestDashboardGuessingStaysLimited(t *testing.T) {
 	other := newBrowser(e)
 	if st, _ := other.sign(other.loginPage(), adminKey); st != 429 {
 		t.Errorf("another browser at the same address: %d, want 429", st)
+	}
+}
+
+// The addresses of one IPv6 network (/64) share the ten wrong keys.
+func TestDashboardGuessingFromAnIPv6Network(t *testing.T) {
+	e := newEnv(t, nil)
+	try := func(key, ip string) int {
+		b := newBrowser(e)
+		st, _, _ := b.post("/admin/login", url.Values{"csrf": {b.loginPage()}, "key": {key}}, "X-Forwarded-For", ip)
+		return st
+	}
+	for i := range 10 {
+		if st := try("wrong-key", fmt.Sprintf("2001:db8:0:1:%x::1", i)); st != 401 {
+			t.Fatalf("wrong key %d: %d, want 401", i+1, st)
+		}
+	}
+	for ip, want := range map[string]int{"2001:db8:0:1:ffff::1": 429, "2001:db8:0:2::1": 303, "203.0.113.7": 303} {
+		if st := try(adminKey, ip); st != want {
+			t.Errorf("the right key from %s: %d, want %d", ip, st, want)
+		}
 	}
 }
 

@@ -84,7 +84,7 @@ public final class RecipeManager implements HubLink.Extension {
     private HubLink link;
     private String applying, step, lastError, waiting; // waiting: why what is due does not start
     private ScheduledFuture<?> timer;
-    private long pushes, welcomes, listed; // listed: the welcome that arrived came after
+    private long pushes, welcomes, pushed, listed; // pushed, listed: the welcome the newest push, and arrived, came after
 
     public RecipeManager(RecipeStore store, Supplier<RecipeApplier.Env> env, BooleanSupplier autoApply, ScheduledExecutorService worker,
                          LongSupplier clock) {
@@ -131,7 +131,7 @@ public final class RecipeManager implements HubLink.Extension {
         if (rh != null) try { rh.welcomed(l); } catch (RuntimeException ignored) {}
         if (fetcher != null) try {
             lists.schedule(() -> {
-                synchronized (this) { if (welcomes != w || pushes > 0) return; }
+                synchronized (this) { if (welcomes != w || pushed == w) return; }
                 refresh();
             }, FETCH_AFTER_SEC, TimeUnit.SECONDS);
         } catch (RejectedExecutionException ignored) {}
@@ -149,7 +149,7 @@ public final class RecipeManager implements HubLink.Extension {
             return;
         }
         if (!"recipes".equals(type)) return;
-        synchronized (this) { pushes++; }
+        synchronized (this) { pushes++; pushed = welcomes; }
         offer(text);
     }
 

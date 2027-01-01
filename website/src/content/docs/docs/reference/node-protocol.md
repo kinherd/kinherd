@@ -531,7 +531,8 @@ What `server/` does with this protocol (deployment: [SERVER.md](/docs/getting-st
 - **Slow links:** the hub ends a connection when a message to the node makes no progress for 30 s or takes longer than
   2 minutes in total. Pings are answered between two pieces, within 5 s on a link of about 0.4 Mbit/s or more. The
   state frames (`trust`, `revocations`, `recipes`, `approval`, `tickets`) go out in order after the message in
-  progress; when the connection ends first, the next one brings the current state.
+  progress; when the connection ends first, the next one brings the current state. A Linux or Mac node sends its
+  messages to the hub in the same pieces and under the same two limits.
 - **Liveness:** the hub pings every 20 s and closes with 4408 after 90 s without frames or pongs.
 - **Routing:** among online nodes with the model: `state` `loaded` first, then the lowest EWMA round-trip latency for
   that model, then the fewest jobs in flight. A node that failed on the model (`state` `error`, or a 500 or 502 in the

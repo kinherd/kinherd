@@ -4,12 +4,12 @@
 #
 #   curl -fsSL https://<your hub>/install.sh | sh          (the hub serves this script, its release files and updates)
 #   curl -fsSLk https://<hub LAN address>:8443/install.sh | sh -s -- --cert-sha256 <LAN fingerprint>
-#   curl -fsSL https://kinherd.dev/install.sh | sh -s -- --hub https://<your hub>      (planned: the project site's copy, from the migration release)
-#   TAG=node-v0.2.0; curl -fsSL https://raw.githubusercontent.com/kinherd/kinherd/$TAG/node-linux/install/install.sh | sh -s -- --version $TAG
+#   curl -fsSL https://github.com/kinherd/kinherd/releases/latest/download/install.sh | sh -s -- --publisher <your keyId> \
+#     --publisher-key <release key>      (keyId=publicKey of the project, docs/RELEASE-KEYS.md)
 #   curl -fsSL …/install.sh | sh -s -- --hub https://ai.example.org --publisher 5fc1404cb1ab66a5
 #   curl -fsSL …/install.sh | sh -s -- --uninstall
-# (Not the install.sh asset of a GitHub release: CI uploads that one and CI holds no signing key. To check a copy of
-# this script before running it, see docs/UPDATES.md, "Checking install.sh before running it".)
+# (The install.sh of a GitHub release is listed in the release's signed SHA256SUMS. Piped to sh it runs unchecked; to
+# check it before you run it, see docs/UPDATES.md, "Checking install.sh before running it".)
 #
 # It detects the architecture (amd64, arm64) and the C library, downloads the kinherd-node binary and a prebuilt
 # TensorFlow Lite C library for it from the release, checks the publisher's signature on the release's SHA256SUMS

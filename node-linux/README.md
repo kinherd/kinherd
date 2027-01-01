@@ -67,15 +67,16 @@ release's `SHA256SUMS` and the files against it ([docs/UPDATES.md](../docs/UPDAT
 installs them to `~/.local/bin` and `~/.local/lib/aigw-node/`, pairs, installs the service and prints the status:
 
 ```sh
-TAG=node-vX.Y.Z   # a signed release
-curl -fsSL https://raw.githubusercontent.com/kinherd/kinherd/$TAG/node-linux/install/install.sh | sh -s -- --version $TAG \
-  --publisher <your keyId> --publisher-key 9f0a19140a5e6b4f=pyLCPF8B4oOgjjC862jG9FvT3i1i/zNeVjBX8SnMIck=
+curl -fsSL https://github.com/kinherd/kinherd/releases/latest/download/install.sh | sh -s -- \
+  --publisher YOUR_KEY_ID --publisher-key RELEASE_KEY
 ```
 
 From GitHub this works from the first signed release on; for a release without `SHA256SUMS.sig` the installer stops and
 says so. `--publisher` names the key whose models the node may install (without a key of your own:
-`9f0a19140a5e6b4f`), `--publisher-key` the project's [release key](../docs/RELEASE-KEYS.md), which signs the release. Add
-`--hub https://ai.example.org` for a hub elsewhere; `--uninstall` removes everything.
+`9f0a19140a5e6b4f`), `--publisher-key` the project's [release key](../docs/RELEASE-KEYS.md), which signs the release, as
+`keyId=publicKey`. The line with that key filled in: [kinherd.dev](https://kinherd.dev/docs/getting-started/nodes/#from-github). Add
+`--hub https://ai.example.org` for a hub elsewhere; `--uninstall` removes everything. To check `install.sh` itself before
+you run it: [docs/UPDATES.md](../docs/UPDATES.md#checking-installsh-before-running-it).
 
 [`install/install.sh`](install/install.sh) `--help` lists the options (`--code`, `--name`, `--cert-sha256`,
 `--version`, `--no-pair`, `--no-service`; `AIGW_RELEASE_URL` points it at another copy of the release, `file://`
@@ -85,8 +86,8 @@ to build the runtime as below. To install from files you downloaded first, use `
 
 **From your hub** (no GitHub access needed): `curl -fsSL https://<hub>/install.sh | sh` installs the hub's latest
 release and pairs with that hub; the node then **updates itself** from the hub (signed manifest, trial run, rollback;
-`"autoUpdate": false` in `config.json` turns it off, `kinherd-node update [--check]` checks now). See
-[docs/UPDATES.md](../docs/UPDATES.md).
+`"autoUpdate": false` in `config.json` turns it off, `kinherd-node update [--check]` checks now, and from version 0.3.8
+`kinherd-node update --rollback` goes back to the version before). See [docs/UPDATES.md](../docs/UPDATES.md).
 
 **Releases** come from `.github/workflows/node-release.yml` on a `node-v*` tag: `kinherd-node-linux-{amd64,arm64}`,
 `libtensorflowlite_c-linux-{amd64,arm64}.so` (TFLite 2.18.0 C API with XNNPACK, built by
@@ -208,8 +209,9 @@ The unit (`dist/kinherd-node.service`) runs `kinherd-node run` with `Nice=19`, `
 has its own cap; [docs/LLM.md](../docs/LLM.md#sandbox)). A user service runs while you are logged in, which is what the idle detection needs on a
 laptop; on a headless box run `loginctl enable-linger $USER` so it starts at boot. `kinherd-node run` by hand does the
 same in the foreground (it lowers its own priority the same way: nice 19, SCHED_IDLE, idle I/O class, a Go heap
-limit of `memoryLimitMB`). A node that is stopped first lets running jobs of packaged models finish, for up to 20 s on
-Linux and 3 s on a Mac; a second signal ends the wait.
+limit of `memoryLimitMB`). A node that is stopped first lets running jobs finish, chat answers included, for up to 20 s on
+Linux and 3 s on a Mac; a second signal ends the wait. On a Mac a Ctrl-C in the terminal also reaches llama-server and
+still cuts a chat answer.
 
 ### Being a good guest (`config.json` → `policy`)
 
@@ -280,7 +282,7 @@ directory (containers, tests).
 
 - **hello** with the device facts recipes match on and the full probe (`probe`, optional; DEVICE_PROBE.md),
   heartbeats every `heartbeatSec`, WebSocket pings every 20 s, reconnect with jittered exponential backoff (1 s →
-  60 s; the slowest after close codes 4400/4401/4409/4429 or an HTTP 401/403).
+  60 s; the slowest after close codes 4400/4401/4409/4429 or an HTTP 401/403 from the public URL).
 - **run** jobs through the same API path as the phone: decode (JPEG/PNG/GIF, long side reduced to ≤ 1024), the
   manifest's preprocessing (`center-crop`, `resize`, `clip-two-view` with the CLIP mean padding), uint8 or float32
   NHWC/NCHW packing, invoke, dequantise, softmax/top-K or L2-normalised embeddings. The answer is the native run

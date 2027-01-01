@@ -17,8 +17,8 @@ import (
 	"strings"
 
 	"kinherd.dev/hub/server/internal/compute"
+	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/devclass"
-	"kinherd.dev/hub/server/internal/market"
 	"kinherd.dev/hub/server/internal/probe"
 	"kinherd.dev/hub/server/internal/protocol"
 )
@@ -90,8 +90,25 @@ type Input struct {
 	Device     protocol.Device // hello facts; may be empty
 	Benchmarks []Bench
 	Models     []Model
-	// Price, when set, prices a model that runs (market.Suggest with the hub's config and listings).
-	Price func(model, class string, p50 float64, source string) *market.Suggestion
+	// Price, when set, prices a model that runs.
+	Price func(model, class string, p50 float64, source string) *Suggestion
+}
+
+// Suggestion is a suggested price with its typical range and how it was computed.
+type Suggestion struct {
+	Price         credits.Micro  `json:"price"`
+	Low           credits.Micro  `json:"low"`
+	High          credits.Micro  `json:"high"`
+	Cost          credits.Micro  `json:"cost"`   // compute + energy
+	Energy        credits.Micro  `json:"energy"` // part of cost
+	Median        *credits.Micro `json:"marketMedian"`
+	Listings      int            `json:"marketListings"`
+	LatencyMS     float64        `json:"latencyMs"`
+	LatencySource string         `json:"latencySource"`
+	Class         string         `json:"class"`
+	Min           credits.Micro  `json:"platformMin"`
+	Max           credits.Micro  `json:"platformMax"`
+	Explanation   string         `json:"explanation"`
 }
 
 // Backend is one way the device could run a model.
@@ -113,19 +130,19 @@ type Memory struct {
 
 // Estimate is one model on the device.
 type Estimate struct {
-	Model      string             `json:"model"`
-	Version    string             `json:"version,omitempty"`
-	Task       string             `json:"task,omitempty"`
-	Verdict    string             `json:"verdict"`
-	Confidence string             `json:"confidence"`
-	Reasons    []string           `json:"reasons"`
-	Backend    string             `json:"backend,omitempty"` // the best usable backend
-	P50MS      *float64           `json:"p50ms"`             // per request on that backend
-	Source     string             `json:"source"`            // where that p50 came from
-	Memory     Memory             `json:"memory"`
-	Backends   []Backend          `json:"backends"`
-	Installed  bool               `json:"installed,omitempty"`
-	Price      *market.Suggestion `json:"price,omitempty"`
+	Model      string      `json:"model"`
+	Version    string      `json:"version,omitempty"`
+	Task       string      `json:"task,omitempty"`
+	Verdict    string      `json:"verdict"`
+	Confidence string      `json:"confidence"`
+	Reasons    []string    `json:"reasons"`
+	Backend    string      `json:"backend,omitempty"` // the best usable backend
+	P50MS      *float64    `json:"p50ms"`             // per request on that backend
+	Source     string      `json:"source"`            // where that p50 came from
+	Memory     Memory      `json:"memory"`
+	Backends   []Backend   `json:"backends"`
+	Installed  bool        `json:"installed,omitempty"`
+	Price      *Suggestion `json:"price,omitempty"`
 }
 
 // Result is the whole answer.

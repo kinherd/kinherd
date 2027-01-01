@@ -11,6 +11,7 @@ import (
 	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/devclass"
+	"kinherd.dev/hub/server/internal/estimate"
 )
 
 // The names market.go and access.go of the server still use; they live in devclass.
@@ -44,22 +45,8 @@ type Input struct {
 	Others        []credits.Micro // prices of the same model on other enabled market listings
 }
 
-// Suggestion is a suggested price with its typical range and how it was computed.
-type Suggestion struct {
-	Price         credits.Micro  `json:"price"`
-	Low           credits.Micro  `json:"low"`
-	High          credits.Micro  `json:"high"`
-	Cost          credits.Micro  `json:"cost"`   // compute + energy
-	Energy        credits.Micro  `json:"energy"` // part of cost
-	Median        *credits.Micro `json:"marketMedian"`
-	Listings      int            `json:"marketListings"`
-	LatencyMS     float64        `json:"latencyMs"`
-	LatencySource string         `json:"latencySource"`
-	Class         string         `json:"class"`
-	Min           credits.Micro  `json:"platformMin"`
-	Max           credits.Micro  `json:"platformMax"`
-	Explanation   string         `json:"explanation"`
-}
+// Suggestion is estimate.Suggestion, the price an estimate can carry.
+type Suggestion = estimate.Suggestion
 
 func median(v []credits.Micro) credits.Micro {
 	s := append([]credits.Micro(nil), v...)

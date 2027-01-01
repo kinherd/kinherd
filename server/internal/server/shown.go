@@ -17,12 +17,12 @@ import (
 // pricesOf is what the device of listing l asks: its owner's price for a small request, moved into the hub's bounds, or
 // the suggested price of the table when the owner set none.
 func (s *Server) pricesOf(t credits.PriceTable, l store.Listing) credits.Prices {
-	base := t.Models[l.Model]
-	if l.Price > 0 && base > 0 {
+	small, priced := t.Price(l.Model, credits.SizeS)
+	if l.Price > 0 && priced {
 		lo, hi := s.priceBounds(t, l.Model)
-		base = min(max(l.Price, lo), hi)
+		small = min(max(l.Price, lo), hi)
 	}
-	return t.PricesAt(base)
+	return t.PricesAt(small)
 }
 
 // priceBounds are the lowest and the highest price an owner may ask for a small request of model.

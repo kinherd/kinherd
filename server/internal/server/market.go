@@ -266,7 +266,7 @@ type listingRow struct {
 func (s *Server) suggestion(node, model, backend string, live float64, dev protocol.Device, market_ []store.Listing) market.Suggestion {
 	if s.creditsMode() {
 		t, _ := s.priceTable(time.Now())
-		p := t.Models[model]
+		p, _ := t.Price(model, credits.SizeS)
 		lo, hi := s.priceBounds(t, model)
 		return market.Suggestion{Price: p, Low: p, High: p, Min: lo, Max: hi, Explanation: "the price list of this hub"}
 	}

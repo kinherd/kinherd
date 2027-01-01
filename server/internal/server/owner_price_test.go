@@ -418,6 +418,32 @@ func TestOwnerSetsThePrice(t *testing.T) {
 }
 
 // Bounds the operator lowers later: the nearest allowed price counts, the owner's own stays, and the switch still works.
+// The owner's price is what a small request costs, also when the table multiplies S.
+func TestPriceOfASmallRequest(t *testing.T) {
+	h := newPriceHub(t, "10", nil)
+	h.limit("100")
+	h.pushTable(`{"version":"double","sizeMultipliers":{"S":2,"M":4,"L":16},"maxPrice":100,"models":{"stub-embed":10}}`)
+	h.want("nothing set", h.tell(h.app, ""), "20 40 100")
+	if r := h.do("GET", "/v1/listings", h.lister, nil); !strings.Contains(string(r.body), `"suggestion":{"price":20,"low":20,"high":20,`) {
+		t.Errorf("suggestion: %s", r.body)
+	}
+	if r := h.put(`"price":101`); r.status != 400 || !strings.Contains(string(r.body), "(suggested: 20)") {
+		t.Errorf("101: %d %s", r.status, r.body)
+	}
+	for _, x := range [][2]string{{"20", "20 40 100"}, {"12", "12 24 96"}, {"1", "1 2 8"}, {"100", "100 100 100"}} {
+		h.ask(x[0])
+		h.want("at "+x[0], h.tell(h.app, ""), x[1])
+	}
+	if rows := h.srv.marketRows(); len(rows) != 1 || rows[0].MinPrice != 100*credits.Unit {
+		t.Errorf("market: %+v", rows)
+	}
+	h.ask("12")
+	h.later(15 * time.Minute)
+	h.want("new list", h.tell(h.app, ""), "12 24 96")
+	h.want("run", h.pay(h.app, "S"), "12")
+	h.creditsOK()
+}
+
 func TestBoundsChangeLater(t *testing.T) {
 	h := newPriceHub(t, "10", nil)
 	h.limit("100")

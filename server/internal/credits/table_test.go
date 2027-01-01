@@ -39,6 +39,17 @@ func TestParseTable(t *testing.T) {
 			t.Errorf("at %s: %v, want %v", base, got, want)
 		}
 	}
+	double := PriceTable{Multipliers: map[SizeClass]int64{SizeS: 2, SizeM: 4, SizeL: 17}, Max: 100 * Unit, Models: map[string]Micro{"a": 10 * Unit, "b": 60 * Unit, "c": 1}}
+	if got, want := double.PricesAt(12*Unit), (Prices{SizeS: 12 * Unit, SizeM: 24 * Unit, SizeL: 100 * Unit}); !maps.Equal(got, want) {
+		t.Errorf("12 for a small request where S counts twice: %v, want %v", got, want)
+	}
+	for id, ps := range double.PricesOf() {
+		for _, c := range SizeClasses {
+			if p, ok := double.Price(id, c); !ok || p != ps[c] {
+				t.Errorf("%s %s: the table says %s, the suggestion is %s", id, c, p, ps[c])
+			}
+		}
+	}
 	if _, ok := tb.Price("other", SizeS); ok {
 		t.Error("a model without a price is priced")
 	}

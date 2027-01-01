@@ -69,8 +69,8 @@ A request's size class comes from its body size (for a sealed request, the envel
 }
 ```
 
-- `models` maps a model id to its base (`S`) price per request in credits. The price of class `c` is
-  `min(base × sizeMultipliers[c], maxPrice)`.
+- `models` maps a model id to its base price per request in credits, which is what a small one costs while `S` is 1. The
+  price of class `c` is `min(base × sizeMultipliers[c], maxPrice)`.
 - Every resulting price, and `maxPrice`, must lie within `market.minPrice..market.maxPrice`. Multipliers are whole
   numbers with `S ≤ M ≤ L`. Unknown fields are refused. `effectiveAt` defaults to now.
 - `welcomeGrant` is what a new account receives (0: nothing), once per account (ref `welcome:<owner>`).
@@ -91,8 +91,8 @@ listing that is already on the market is not offered until the table has the mod
 ## Who sets the price
 
 The owner of a device sets the price of a small request (size `S`) for each model it shares; the table is the
-suggestion. The table's multipliers and its `maxPrice` make the prices of `M` and `L` from it, as they do for the
-table's own. With the table above, 12 for `clip-vit-b16` means 12, 48 and 100.
+suggestion. `M` and `L` cost as many times more as in the table, and never more than its `maxPrice`. With the table
+above, 12 for `clip-vit-b16` means 12, 48 and 100.
 
 - **Setting it:** `PUT /v1/listings` with `{"node", "model", "price"}` ([SERVER.md](SERVER.md#credits)), or the account
   page. `0` follows the suggested price, also when the table changes later; it is where every listing starts.
@@ -103,8 +103,8 @@ table's own. With the table above, 12 for `clip-vit-b16` means 12, 48 and 100.
   recognise. Anything else is `400 bad_request` and changes nothing.
 - **Bounds that change later:** a stored price stays as it is, and the nearest allowed one applies. The device can still
   be switched on and off.
-- **One fixed price for a model:** give it the same `min` and `max` in `market.modelLimits`, and that number in the
-  table. The operator keeps the two equal.
+- **One fixed price for a model:** give it the same `min` and `max` in `market.modelLimits`, and make that number the
+  table's price of a small request. The operator keeps the two equal.
 - `GET /v1/listings` says what the table suggests: `suggestion.price`, the bounds as `platformMin` and `platformMax`, and
   an empty `latencySource`, because nothing was measured for it. `GET /v1/credits` and the admin routes show the
   table: suggested prices, not what one device asks. `GET /public/v1/market` has the lowest, middle and highest price

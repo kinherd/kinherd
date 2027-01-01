@@ -55,7 +55,7 @@ type PriceTable struct {
 	Multipliers map[SizeClass]int64 // S, M and L; S is normally 1
 	Max         Micro               // a price after the multiplier never exceeds this
 	Welcome     Micro               // the welcome grant of a new account (0 = none)
-	Models      map[string]Micro    // model id → suggested price of a small (size S) request
+	Models      map[string]Micro    // model id → what the multipliers count from: with S = 1, the suggested price of a small request
 }
 
 // Price is the suggested price of one request of size class c on model, and false when the table has no price for the model
@@ -65,23 +65,26 @@ func (t PriceTable) Price(model string, c SizeClass) (Micro, bool) {
 	if base <= 0 || t.Multipliers[c] <= 0 {
 		return 0, false
 	}
-	return t.PriceAt(base, c), true
+	return t.capped(base * Micro(t.Multipliers[c])), true
 }
 
-// PriceAt is what a request of size class c costs where a small one costs base.
-func (t PriceTable) PriceAt(base Micro, c SizeClass) Micro {
-	p := base * Micro(t.Multipliers[c])
-	if t.Max > 0 && p > t.Max {
-		p = t.Max
+// PriceAt is what a request of size class c costs where a small one costs small: as many times more as in the table.
+func (t PriceTable) PriceAt(small Micro, c SizeClass) Micro {
+	return t.capped(t.capped(small) * Micro(t.Multipliers[c]) / Micro(max(1, t.Multipliers[SizeS])))
+}
+
+func (t PriceTable) capped(p Micro) Micro {
+	if t.Max > 0 {
+		return min(p, t.Max)
 	}
 	return p
 }
 
 // PricesAt is PriceAt for every size class.
-func (t PriceTable) PricesAt(base Micro) Prices {
+func (t PriceTable) PricesAt(small Micro) Prices {
 	ps := Prices{}
 	for _, c := range SizeClasses {
-		ps[c] = t.PriceAt(base, c)
+		ps[c] = t.PriceAt(small, c)
 	}
 	return ps
 }
@@ -206,8 +209,9 @@ type Prices map[SizeClass]Micro
 // PricesOf lists every model's suggested prices per size class.
 func (t PriceTable) PricesOf() map[string]Prices {
 	out := map[string]Prices{}
-	for id, base := range t.Models {
-		out[id] = t.PricesAt(base)
+	for id := range t.Models {
+		small, _ := t.Price(id, SizeS)
+		out[id] = t.PricesAt(small)
 	}
 	return out
 }

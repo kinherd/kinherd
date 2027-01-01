@@ -72,7 +72,8 @@ Set up a node in three commands:  kinherd-node pair [HUB]  ·  kinherd-node inst
   status           show pairing, policy (serving / paused and why), models, jobs
   uninstall        stop and remove the service and all of the node's files
   reset            forget the pairing (token and hub pin) on this machine
-  update           install the hub's newer version now (--check: only look)
+  update           install the hub's newer version now (--check: only look; --rollback: back to the version before;
+                   --unblock: allow versions again that failed here)
   gates            run the six chat recipe gates against an OpenAI-compatible endpoint, print the proof record
   pin              show the chat models' pinned file digests (pin --reset [ID]: pin the files as they are now)
   verify-sums      check a release's SHA256SUMS.sig with this node's publisher keys (install.sh uses it)
@@ -598,7 +599,7 @@ func cmdRun(args []string) error {
 	var up *update.Updater
 	if *trial == 0 {
 		var why string
-		if up, why = newUpdater(p, s, creds, log); up == nil {
+		if up, why = newUpdater(goruntime.GOOS, p, s, creds, log); up == nil {
 			log.Info("self-update off", "reason", why)
 		} else if rolled, err := up.Started(); err != nil {
 			log.Error("update bookkeeping failed", "err", err)
@@ -746,7 +747,11 @@ func cmdStatus(args []string) error {
 		fmt.Printf("Sealing:  device key %s%s (compare with the hub's Nodes page before trusting this node)\n", sealing.Short(fp), state)
 	}
 	if serr == nil {
-		printUpdateStatus(os.Stdout, p, set)
+		off := ""
+		if creds != nil {
+			_, off = newUpdater(goruntime.GOOS, p, set, creds, slog.New(slog.DiscardHandler))
+		}
+		printUpdateStatus(os.Stdout, p, set, off)
 		if w := slotsWarning(set); w != "" {
 			fmt.Println(w)
 		}

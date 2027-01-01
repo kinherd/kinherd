@@ -13,7 +13,7 @@ services:
         VERSION: ${VERSION:-dev}
     image: kinherd-mqtt-bridge:local
     restart: unless-stopped
-    # SIGTERM drains running jobs for up to 20 s, then publishes offline; Docker's default 10 s would kill it first.
+    # SIGTERM drains running jobs for up to 20 s and publishes offline within 3 s more; Docker's default 10 s would kill it first.
     stop_grace_period: 25s
     volumes:
       - ./bridge.yaml:/config/bridge.yaml:ro

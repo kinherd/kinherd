@@ -332,6 +332,9 @@ Limits of this:
   forgets the older half, and a restart forgets everything.
 - The hub does not know when two accounts belong to one person: it counts them as two buyers, here and in the tables above.
   So one person with two accounts can take a silent device off the market, but not one that serves somebody else meanwhile.
+- A chat may take 5 minutes (`openai.chatTimeoutSec`, 300 s unless you change it). A device that stays silent for all of
+  that time does not reach 3 runs in 10 minutes when a buyer sends its chats one after another or all at once, so it does
+  not rest. With a shorter limit it can.
 
 ### Seller privacy
 

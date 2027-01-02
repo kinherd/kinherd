@@ -30,13 +30,19 @@ CREATE INDEX IF NOT EXISTS credit_reports_owner ON credit_reports(owner_id, crea
 var ErrReportLimit = errors.New("credits: too many reports today")
 
 // reportSelect needs the other account of the entry: without it there is nothing to report.
-const reportSelect = `SELECT r.id,e.id,e.kind,COALESCE(r.reason,''),e.model,e.size_class,abs(e.amount),e.owner_id,e.counterparty,
-	COALESCE(earn.node_key,0),COALESCE(earn.id,0),COALESCE(r.created_at,0)
-	FROM credit_entries e LEFT JOIN credit_reports r ON r.entry_id=e.id
-	LEFT JOIN credit_entries earn ON earn.ref=CASE e.kind WHEN 'spend' THEN substr(e.ref,1,length(e.ref)-5)||'earn' ELSE e.ref END
+const (
+	reportCols = `SELECT r.id,e.id,e.kind,COALESCE(r.reason,''),e.model,e.size_class,abs(e.amount),e.owner_id,e.counterparty,
+	COALESCE(earn.node_key,0),COALESCE(earn.id,0),COALESCE(r.created_at,0) FROM `
+	reportUses = ` LEFT JOIN credit_entries earn ON earn.ref=CASE e.kind WHEN 'spend' THEN substr(e.ref,1,length(e.ref)-5)||'earn' ELSE e.ref END
 	WHERE e.kind IN ('spend','earn') AND e.counterparty<>0`
 
-const reportList = reportSelect + ` AND r.id>? ORDER BY r.id LIMIT ?`
+	reportSelect  = reportCols + `credit_entries e LEFT JOIN credit_reports r ON r.entry_id=e.id` + reportUses
+	reportEntry   = reportSelect + ` AND e.owner_id=? AND e.id=?`
+	reportRequest = reportSelect + ` AND e.owner_id=?
+	AND e.ref=(SELECT 'settle:'||ref||':spend' FROM holds INDEXED BY holds_base WHERE base_ref=? AND state='captured')`
+	// CROSS JOIN: SQLite keeps the order, so the list walks the reports and not the ledger
+	reportList = reportCols + `credit_reports r CROSS JOIN credit_entries e ON e.id=r.entry_id` + reportUses + ` AND r.id>? ORDER BY r.id LIMIT ?`
+)
 
 func scanReport(row interface{ Scan(...any) error }) (d credits.ReportedData, reporter int64, err error) {
 	var id sql.NullInt64
@@ -57,20 +63,19 @@ func scanReport(row interface{ Scan(...any) error }) (d credits.ReportedData, re
 // reported before: the first report stays. sql.ErrNoRows when the entry is not owner's, is no use between two accounts,
 // or its other account is forgotten; ErrCreditInput for a reason the side does not have.
 func (s *Store) ReportUse(owner, entry int64, reason string, now time.Time) (credits.ReportedData, bool, error) {
-	return s.reportUse(reason, now, ` AND e.owner_id=? AND e.id=?`, owner, entry)
+	return s.reportUse(reason, now, reportEntry, owner, entry)
 }
 
 // ReportRequest is ReportUse for the request with the X-Request-ID request that owner's client key made.
 func (s *Store) ReportRequest(owner, key int64, request, reason string, now time.Time) (credits.ReportedData, bool, error) {
-	return s.reportUse(reason, now, ` AND e.owner_id=? AND e.ref=(SELECT 'settle:'||ref||':spend' FROM holds WHERE base_ref=? AND state='captured')`,
-		owner, "r:"+strconv.FormatInt(key, 10)+":"+request)
+	return s.reportUse(reason, now, reportRequest, owner, "r:"+strconv.FormatInt(key, 10)+":"+request)
 }
 
-func (s *Store) reportUse(reason string, now time.Time, where string, args ...any) (d credits.ReportedData, dup bool, err error) {
+func (s *Store) reportUse(reason string, now time.Time, query string, args ...any) (d credits.ReportedData, dup bool, err error) {
 	err = s.ledgerTx(func(tx *sql.Tx) error {
 		var owner int64
 		var err error
-		if d, owner, err = scanReport(tx.QueryRow(reportSelect+where, args...)); err != nil {
+		if d, owner, err = scanReport(tx.QueryRow(query, args...)); err != nil {
 			return err
 		}
 		if dup = d.Report != 0; dup {
@@ -104,6 +109,32 @@ func (s *Store) reportUse(reason string, now time.Time, where string, args ...an
 }
 
 // CreditReports is the operator's list of reports with ids above after, oldest first; limit 1..1000.
+// deleteReports deletes the reports that where selects, and their events: those have the whole report.
+func deleteReports(tx *sql.Tx, where string, args ...any) error {
+	rows, err := tx.Query(`DELETE FROM credit_reports WHERE `+where+` RETURNING entry_id`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var events []string
+	for rows.Next() {
+		var entry int64
+		if err := rows.Scan(&entry); err != nil {
+			return err
+		}
+		events = append(events, DerivedEventID(credits.EventReported, strconv.FormatInt(entry, 10)))
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range events {
+		if _, err := tx.Exec(`DELETE FROM events WHERE id=?`, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Store) CreditReports(after int64, limit int) ([]credits.ReportedData, error) {
 	rows, err := s.db.Query(reportList, after, limit)
 	if err != nil {

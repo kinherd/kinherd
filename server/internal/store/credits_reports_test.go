@@ -93,24 +93,23 @@ func TestReportUse(t *testing.T) {
 		t.Errorf("the buyer's own reports: %v %v", m, err)
 	}
 	// Each page of the list is a walk over the reports, not over the ledger.
-	rows, err := f.s.db.Query(`EXPLAIN QUERY PLAN `+reportList, 0, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var a, b, c int
-		var plan string
-		if err := rows.Scan(&a, &b, &c, &plan); err != nil {
-			t.Fatal(err)
-		}
-		if strings.HasPrefix(plan, "SCAN") {
-			t.Errorf("the list of reports reads a whole table: %s", plan)
+}
+
+// A report and the operator's list cost the same however long the ledger is: each finds its first row by a key.
+func TestReportPlans(t *testing.T) {
+	s := open(t)
+	for q, want := range map[string]string{
+		reportEntry:   "SEARCH e USING INTEGER PRIMARY KEY (rowid=?)",
+		reportRequest: "SEARCH holds USING INDEX holds_base (base_ref=?)",
+		reportList:    "SEARCH r USING INTEGER PRIMARY KEY (rowid>?)",
+	} {
+		p := plan(t, s, q)
+		if !strings.Contains(p, want) || strings.Contains(p, "SCAN ") || strings.Contains(p, "TEMP B-TREE") || strings.Contains(p, "credit_entries_kind") {
+			t.Errorf("%s\nwant %q in the plan, got:\n%s", q, want, p)
 		}
 	}
 }
 
-// A program names the request by its X-Request-ID, and only the key that made it can.
 func TestReportRequest(t *testing.T) {
 	f := newCreditFix(t)
 	f.grant(f.buyer, 10*c1)
@@ -181,11 +180,17 @@ func TestReportsAreBounded(t *testing.T) {
 		t.Fatalf("on the next day: %v", err)
 	}
 
-	if _, _, err := f.s.PruneCreditDetail(90, f.now.AddDate(0, 0, 90)); err != nil || count() != credits.ReportsPerDay+2 {
+	if _, _, err := f.s.PruneCreditDetail(90, f.now.AddDate(0, 0, 90)); err != nil || count() != credits.ReportsPerDay+2 || len(f.events(credits.EventReported)) != count() {
 		t.Fatalf("%d reports after 90 days: %v", count(), err)
 	}
 	if _, _, err := f.s.PruneCreditDetail(90, f.now.AddDate(0, 0, 92)); err != nil || count() != 0 {
 		t.Fatalf("%d reports after the other account was forgotten: %v", count(), err)
+	}
+	if evs := f.events(credits.EventReported); len(evs) != 0 {
+		t.Fatalf("%d events still have a report after the other account was forgotten", len(evs))
+	}
+	if evs := f.events(credits.EventSettled); len(evs) != credits.ReportsPerDay+2 {
+		t.Fatalf("%d events of the uses, want all", len(evs))
 	}
 	if _, _, err := f.s.ReportUse(f.buyer, spends[credits.ReportsPerDay+1], "wrong", f.now); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("a use whose other account is forgotten: %v", err)
@@ -204,5 +209,8 @@ func TestReportsAreBounded(t *testing.T) {
 	}
 	if rs, err := f.s.CreditReports(0, 10); err != nil || len(rs) != 1 || rs[0].Side != "seller" {
 		t.Fatalf("after the reporter's account was deleted: %+v %v", rs, err)
+	}
+	if evs := f.events(credits.EventReported); len(evs) != 1 || evs[0].Owner != f.seller {
+		t.Fatalf("events after the reporter's account was deleted: %+v, want the one of the other person", evs)
 	}
 }

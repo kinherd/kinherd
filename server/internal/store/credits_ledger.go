@@ -1315,7 +1315,7 @@ func creditCheck(tx *sql.Tx) error {
 // --- retention ---
 
 // PruneCreditDetail applies the ledger's pair-level retention (docs/CREDITS.md): entries older than days lose
-// their counterparty, the reports of them go with it, and the per-pair daily earn counters older than days are deleted
+// their counterparty, the reports of them and their events go with it, and the per-pair daily earn counters older than days are deleted
 // (the caps need only today; the owner's own entries keep the totals). It returns the entries cut and the counter rows
 // deleted; days 0 or less keeps everything.
 func (s *Store) PruneCreditDetail(days int, now time.Time) (entries, pairs int64, err error) {
@@ -1329,7 +1329,7 @@ func (s *Store) PruneCreditDetail(days int, now time.Time) (entries, pairs int64
 			return err
 		}
 		entries, _ = res.RowsAffected()
-		if _, err := tx.Exec(`DELETE FROM credit_reports WHERE NOT EXISTS (SELECT 1 FROM credit_entries e WHERE e.id=entry_id AND e.counterparty<>0)`); err != nil {
+		if err := deleteReports(tx, `NOT EXISTS (SELECT 1 FROM credit_entries e WHERE e.id=entry_id AND e.counterparty<>0)`); err != nil {
 			return err
 		}
 		res, err = tx.Exec(`DELETE FROM credit_earn_daily WHERE day<?`, Day(cut))

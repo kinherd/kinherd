@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -290,5 +291,69 @@ func TestAccountPairingCodeRefusedIsNotUsedUp(t *testing.T) {
 	// a code that paired a device stays used
 	if r := redeem(e, second, "three"); r.status != http.StatusForbidden || strings.Contains(string(r.body), "device_limit") {
 		t.Fatalf("a used code again: %d %s", r.status, r.body)
+	}
+}
+
+// Devices that collect their key while their account is switched off get none, or one that is off.
+func TestDisableRacesThePairing(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) {
+		c.Accounts.Registration, c.Pairing.AttemptsPer10Min = store.RegistrationOpen, 1000
+	})
+	u := e.mkAccount("alice")
+	const slots = 50
+	if err := e.st.SetAccountLimits(u.Owner, store.Limits{MaxKeys: slots, MaxNodes: slots}); err != nil {
+		t.Fatal(err)
+	}
+	bad, made, refused := 0, 0, 0
+	for i := range 300 {
+		d, deviceCode, _, err := e.st.CreateDeviceAuth(e.cfg.KeyPepper, "pi", "", "192.0.2.1", time.Hour, 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.st.ApproveDeviceAuthFor(d.ID, u.Owner, slots); err != nil {
+			t.Fatal(err)
+		}
+		_, code, err := e.st.CreateOwnerPairing(e.cfg.KeyPepper, "", time.Hour, u.Owner, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		var answers [2]resp
+		wg.Go(func() { answers[0] = poll(e, deviceStart{DeviceCode: deviceCode}) })
+		wg.Go(func() { answers[1] = redeem(e, code, "tv") })
+		time.Sleep(time.Duration(i%50) * 50 * time.Microsecond)
+		if _, _, err := e.srv.setAccountEnabled("", u.ID, false); err != nil {
+			t.Fatal(err)
+		}
+		wg.Wait()
+		for _, r := range answers {
+			switch r.status {
+			case 200, 201:
+				made++
+			case 403:
+				refused++
+			default:
+				t.Errorf("round %d: %d %s", i, r.status, r.body)
+			}
+		}
+		keys, err := e.st.OwnerKeys(u.Owner, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range keys {
+			if k.Enabled {
+				bad++
+			}
+			if err := e.srv.revoke(k.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, _, err := e.srv.setAccountEnabled("", u.ID, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("%d keys made, %d refused", made, refused)
+	if bad > 0 {
+		t.Errorf("%d keys of a disabled account were on", bad)
 	}
 }

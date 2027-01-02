@@ -74,3 +74,23 @@ func TestPendingNodeUnpairsOverLAN(t *testing.T) {
 		t.Fatalf("key not revoked: %+v", got)
 	}
 }
+
+// An answer from a page that is out of date, for a device that has removed itself meanwhile, finds nothing pending.
+func TestStaleApprovalIsNotFound(t *testing.T) {
+	e := newEnv(t, func(c *config.Config) { c.RequireNodeApproval = true })
+	for _, action := range []string{"approve", "reject"} {
+		k, secret, _, err := e.srv.createPairedKey(store.PairedKey{Name: "tv", Source: "code"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := e.do("POST", nodeUnpairPath, secret, nil); r.status != 200 {
+			t.Fatalf("unpair: %d %s", r.status, r.body)
+		}
+		if r := e.do("POST", "/v1/admin/approvals/"+itoa64(k.ID)+"/"+action, adminKey, nil); r.status != 404 {
+			t.Errorf("%s: %d %s", action, r.status, r.body)
+		}
+		if st, err := e.st.ApprovalStatus(k.ID); err != nil || st != store.ApprovalPending {
+			t.Errorf("%s: the record says %q, %v", action, st, err)
+		}
+	}
+}

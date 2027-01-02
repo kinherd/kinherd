@@ -131,16 +131,33 @@ func listenPort(addr string) int {
 	return n
 }
 
-// pepper returns the configured pepper, or the one kept in <dataDir>/pepper. Only a missing file gets a new pepper:
-// one that is there but cannot be used stops the start and is left as it is, because every stored key and node token
-// was hashed with what it held.
-func pepper(cfg config.Config) (string, error) {
+// dbPath is the hub's database file.
+func dbPath(cfg config.Config) string {
+	if cfg.DBPath != "" {
+		return cfg.DBPath
+	}
+	return filepath.Join(cfg.DataDir, "hub.db")
+}
+
+// pepper returns the configured pepper, or the one kept in <dataDir>/pepper. Only a new hub gets a new pepper: every
+// stored key and node token was hashed with the old one, so a file that is there but cannot be used stops the start and is
+// left as it is, and so does a missing one when st holds keys.
+func pepper(cfg config.Config, st *store.Store) (string, error) {
 	if cfg.KeyPepper != "" {
 		return cfg.KeyPepper, nil
 	}
 	p := filepath.Join(cfg.DataDir, "pepper")
 	b, err := os.ReadFile(p)
 	if errors.Is(err, fs.ErrNotExist) {
+		has, err := st.HasKeys()
+		if err != nil {
+			return "", fmt.Errorf("the pepper file %s is missing, and the database does not say whether it holds keys: %w", p, err)
+		}
+		if has {
+			return "", fmt.Errorf("the pepper file %s is missing, and the API keys and node tokens in %s work only with it, so the hub makes no "+
+				"new one. It belongs to your backup: put it back, or set AIGW_KEY_PEPPER again if you chose the pepper yourself "+
+				"(docs/SERVER.md, \"Backup and restore\"). A new hub starts with an empty data directory. %s", p, dbPath(cfg), ownPepper)
+		}
 		return newPepper(p)
 	}
 	if err == nil {
@@ -152,9 +169,12 @@ func pepper(cfg config.Config) (string, error) {
 		err = fmt.Errorf("%s holds %d characters, a pepper has at least 32", p, n)
 	}
 	return "", fmt.Errorf("the pepper file cannot be used: %w. Every API key and node token depends on it, so the hub makes no new one: "+
-		"make it readable or put it back from your backup (docs/SERVER.md, \"Backup and restore\"). Without a backup, delete it: "+
-		"the hub then starts with a new one, and every key and node token has to be made again", err)
+		"make it readable or put it back from your backup (docs/SERVER.md, \"Backup and restore\"). %s", err, ownPepper)
 }
+
+// ownPepper is the way on for a hub whose pepper is lost.
+const ownPepper = "To keep this hub without a backup, write a new pepper into that file yourself (openssl rand -hex 32): " +
+	"every key and node token then has to be made again"
 
 // newPepper makes a pepper and keeps it in the new file p.
 func newPepper(p string) (string, error) {
@@ -212,8 +232,12 @@ func noSecret(file string) string {
 }
 
 func run(cfg config.Config) error {
-	var err error
-	if cfg.KeyPepper, err = pepper(cfg); err != nil {
+	st, err := store.Open(dbPath(cfg), cfg.Audit.JSONLPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if cfg.KeyPepper, err = pepper(cfg, st); err != nil {
 		return err
 	}
 	if cfg.Hosted {
@@ -221,15 +245,6 @@ func run(cfg config.Config) error {
 			"auditDays", cfg.Audit.RetentionDays, "usageDays", cfg.Audit.UsageDays, "accountEventsDays", cfg.Audit.AccountEventsDays)
 	}
 	warnAdminKey(cfg, os.Getenv)
-	dbPath := cfg.DBPath
-	if dbPath == "" {
-		dbPath = filepath.Join(cfg.DataDir, "hub.db")
-	}
-	st, err := store.Open(dbPath, cfg.Audit.JSONLPath)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
 	seedData := seed.Registry
 	if cfg.SeedPath != "" {
 		if seedData, err = os.ReadFile(cfg.SeedPath); err != nil {

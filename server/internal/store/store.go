@@ -171,6 +171,10 @@ func Open(path, jsonlPath string, opts ...Option) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("store: migrate budgets: %w", err)
 	}
+	if err := keepDeviceAuthNumber(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: device request number: %w", err)
+	}
 	s := &Store{db: db}
 	if err := s.seedMarket(); err != nil {
 		db.Close()
@@ -199,6 +203,13 @@ func (s *Store) Flush() { s.w.flush() }
 func (s *Store) Close() error {
 	s.w.close()
 	return s.db.Close()
+}
+
+// HasKeys reports whether the database holds an API key or node token that is not revoked.
+func (s *Store) HasKeys() (bool, error) {
+	var has bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM keys WHERE revoked_at IS NULL)`).Scan(&has)
+	return has, err
 }
 
 // DB exposes the handle for tests.

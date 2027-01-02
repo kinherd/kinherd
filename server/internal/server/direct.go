@@ -306,13 +306,16 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 		ok = false
 	}
 	if !ok {
-		apierr.Write(w, apierr.ModelNotFound, noModel(id))
+		apierr.Write(w, apierr.ModelNotFound, s.noModelFor(p, id))
 		return
 	}
 
 	// The marketplace view: only listings this key may use, within its maxPrice, in its preference order.
 	b := s.buyerOf(ri)
 	offers, f := s.offers(b, id, s.nodes.Candidates(id))
+	if f != nil && f.Code == apierr.ModelNotFound { // the words of a model that is missing everywhere
+		f = apierr.Fail(f.Code, "%s", s.noModelFor(p, id))
+	}
 	if f == nil {
 		offers, f = s.affordable(b, offers)
 	}

@@ -262,7 +262,7 @@ func (s *Server) sealingKeysAPI(w http.ResponseWriter, r *http.Request, p *auth.
 	}
 	ri := info(r)
 	if !p.Allows(id) || !s.nodes.Has(id) || !s.visibleTo(p, id) {
-		apierr.Write(w, apierr.ModelNotFound, noModel(id))
+		apierr.Write(w, apierr.ModelNotFound, s.noModelFor(p, id))
 		return
 	}
 	ri.model = id

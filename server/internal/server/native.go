@@ -429,7 +429,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	id, isRun := m[1], m[2] != ""
 	if !p.Allows(id) || !s.nodes.Has(id) || !s.visibleTo(p, id) {
 		// Out-of-scope models look the same as missing ones, so keys cannot probe what exists.
-		apierr.Write(w, apierr.ModelNotFound, noModel(id))
+		apierr.Write(w, apierr.ModelNotFound, s.noModelFor(p, id))
 		return
 	}
 	ri.model = id
@@ -447,7 +447,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	}
 	mo, names, ok := s.visibleModel(p, id)
 	if !ok {
-		apierr.Write(w, apierr.ModelNotFound, noModel(id))
+		apierr.Write(w, apierr.ModelNotFound, s.noModelFor(p, id))
 		return
 	}
 	writeJSON(w, 200, s.modelJSON(mo, names))
@@ -521,6 +521,9 @@ func (s *Server) listModels(w http.ResponseWriter, p *auth.Principal) {
 	o := jsonobj.New()
 	o.Set("models", out)
 	o.Set("rejected", []any{})
+	if why := s.whyNoModels(p); why != "" {
+		o.Set("hint", why)
+	}
 	o.Set("servedBy", s.cfg.Name)
 	writeJSON(w, 200, o)
 }
@@ -624,7 +627,7 @@ func (s *Server) runModel(w http.ResponseWriter, r *http.Request, p *auth.Princi
 	ri.model = id
 	mo, _, ok := s.nodes.Model(id)
 	if !ok || !p.Allows(id) {
-		apierr.Write(w, apierr.ModelNotFound, noModel(id))
+		apierr.Write(w, apierr.ModelNotFound, s.noModelFor(p, id))
 		return
 	}
 	if sealing.IsContentType(r.Header.Get("Content-Type")) {

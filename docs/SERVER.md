@@ -391,7 +391,7 @@ credits endpoint while `market.enabled` is off; a policy refusal like `forbidden
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/v1/models` | models of all online nodes in the key's scope: `{"models":[{"id","version","name","task","state","backend","input"?,"output"?,"memoryMB"?,"location":"peer:<best node>","nodes":[…]}],"rejected":[],"servedBy"}` |
+| GET | `/v1/models` | models of all online nodes in the key's scope: `{"models":[{"id","version","name","task","state","backend","input"?,"output"?,"memoryMB"?,"location":"peer:<best node>","nodes":[…]}],"rejected":[],"hint"?,"servedBy"}`. `hint`: why a client key can use no model now, in a sentence |
 | GET | `/v1/models/{id}` | one model |
 | POST | `/v1/models/{id}/run` | image body (JPEG/PNG/WebP/GIF/BMP/HEIF/AVIF, sniffed; text for `text-embedding` models), ≤ `maxBodyMB` → the node's run JSON with `"servedBy":"<node>","via":"<hub>"` |
 | POST | `/v1/embed` | the default embedding model (`defaultEmbeddingModel`, else the first `image-embedding`), plus legacy `dim` / `embedding` |

@@ -3,6 +3,7 @@
 package server
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -87,5 +88,33 @@ func TestPrivateModelElsewhereLooksMissing(t *testing.T) {
 				t.Errorf("%s, %s: %d %s and %d %s", who, what, elsewhere.status, elsewhere.body, none.status, none.body)
 			}
 		}
+	}
+}
+
+// The answers of the API tell a key that reaches no model why.
+func TestHintForAKeyWithoutModels(t *testing.T) {
+	e, _ := marketCreditsEnv(t, func(c *config.Config) { c.Hosted = true })
+	bob, carol := e.owner("bob"), e.owner("carol")
+	job, _ := e.sealedNode(carol, "carol.tv", fakenode.Options{})
+	own, market := e.reachKey("bob-own", store.KindClient, bob, store.ReachOwn), e.ownerKey("bob-market", store.KindClient, bob)
+	ask := func(key string) map[string]resp {
+		run, _ := e.sealedRunOnly(key, "stub-embed", "carol.tv", job, 10)
+		return map[string]resp{"list": e.do("GET", "/v1/models", key, nil), "model": e.do("GET", "/v1/models/stub-embed", key, nil), "run": run,
+			"keys": e.do("GET", "/v1/sealing/keys?model=stub-embed", key, nil), "route": e.do("POST", "/v1/route", key, []byte(`{"model":"stub-embed"}`))}
+	}
+	for key, why := range map[string]string{own: `is off for this key`, market: "none of your own devices is connected, and other accounts' devices offer none to this key now"} {
+		for what, r := range ask(key) {
+			var a struct {
+				Hint  string
+				Error struct{ Message string }
+			}
+			if err := json.Unmarshal(r.body, &a); err != nil || !strings.Contains(a.Hint+a.Error.Message, why) || (a.Hint != "") != (what == "list") {
+				t.Errorf("%s: %d %s, want %q", what, r.status, r.body, why)
+			}
+		}
+	}
+	e.sealedNode(bob, "bob.tv", fakenode.Options{})
+	if r := e.do("GET", "/v1/models", own, nil); strings.Contains(string(r.body), `"hint"`) || !strings.Contains(string(r.body), "stub-embed") {
+		t.Errorf("with a model: %s", r.body)
 	}
 }

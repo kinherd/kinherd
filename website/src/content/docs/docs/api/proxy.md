@@ -110,12 +110,18 @@ proxy runs.
 - `POST /openai/v1/embeddings`: text, and images as `data:image/…;base64,…`, up to 64 inputs. Each input is a request of
   its own for the hub's limits.
 
-Each model is for one task, and the list of models names it (`task`). Chats need a model for `chat`, embeddings one for
-`text-embedding` or `image-embedding`. The proxy asks the hub for the task before it sends the first request to a model, and
-refuses any other model with an error that names its task. It also refuses a model whose task the hub does not name. Nothing
-is sent then, so it costs no credits. Only a model that does something else than the hub says is found out by its answer:
-that request has run and may have cost credits. Image classifiers do not work through the proxy: call them with
-[the Python client](https://github.com/kinherd/kinherd/blob/main/sdk/python/README.md).
+Each model is for one task, and the list of models names it (`task`). Chats need a model for `chat`, texts to embed one for
+`text-embedding`, and images to embed one for `image-embedding`. So texts and images cannot share one embeddings request.
+The proxy asks the hub for the task before it sends the first request to a model, and refuses any other model with an error
+that names its task. It also refuses a model whose task the hub does not name. Your request is not sent then, so it costs no
+credits. Image classifiers do not work through the proxy: call them with [the Python client](https://github.com/kinherd/kinherd/blob/main/sdk/python/README.md).
+
+Two cases are found out only by the answer, and that request has run and may have cost credits:
+
+- Several devices offer the model, and the hub does not say which task it has on the one you have pinned. The list of models
+  names only the task on the first device of its `nodes`.
+- The device does something else than the hub says, or than it did before: once a model has done its task, the proxy does not
+  ask for it again until an answer shows another one.
 
 What to know:
 

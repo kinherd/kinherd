@@ -213,7 +213,7 @@ func TestProxyBatchWithPrices(t *testing.T) {
 
 	// The owner asks more than a key without a limit pays: this batch still pays the price it was told.
 	status, body, paid := h.embed(base, n, n/2, func() { h.ask("carol.tv", 12) })
-	if status != 200 || paid != n*10*credits.Unit || h.lists.Load() != 1 {
+	if status != 200 || paid != n*10*credits.Unit || h.lists.Load() != 2 { // one of them for the task of the model
 		t.Errorf("a raise: %d %.300s, paid %s, %d lists", status, body, paid, h.lists.Load())
 	}
 
@@ -263,7 +263,7 @@ func TestProxyBatchWithPrices(t *testing.T) {
 	first := map[string]int64{"carol.tv": tv, "carol.pc": pc}[keys[0].Node]
 	base, _ = startProxy(t, h.url, friend, "-pin", "tv="+tvPin, "-pin", "pc="+pcPin)
 	status, body, paid = h.embed(base, n, n/2, func() { share(first, "image") })
-	if err != nil || status != 200 || paid != 0 || h.lists.Load() != 2 {
+	if err != nil || status != 200 || paid != 0 || h.lists.Load() != 3 {
 		t.Errorf("a share ended: %d %.300s %v, paid %s, %d lists", status, body, err, paid, h.lists.Load())
 	}
 }
@@ -296,28 +296,66 @@ func TestProxyRefusesTheWrongKind(t *testing.T) {
 	h.ask("carol.tv", 10, "labels", "odd")
 	base, _ := startProxy(t, h.url, h.buyer("app", 20), "-pin", "tv="+pin)
 	picture := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("a picture"))
-	for _, c := range []struct {
-		model, text string
-		status      int
-	}{
-		{"labels", "model labels is for image-classification, and embeddings need a model for text-embedding or image-embedding", 400},
-		{"odd", "model odd is for a task the hub does not name", 400},
-		{"gone", `"code":"model_not_found"`, 404},
-	} {
-		if status, body, paid := h.request(base, c.model, []string{picture}, 0, nil); status != c.status || !strings.Contains(body, c.text) ||
-			!strings.Contains(body, "nothing was sent") || paid != 0 || h.sent.Load() != 0 || h.lists.Load() != 0 {
-			t.Errorf("%s: %d %s, paid %s, %d runs", c.model, status, body, paid, h.sent.Load())
+	for range 2 { // also once the right kind has run
+		for _, c := range []struct {
+			model  string
+			inputs []string
+			status int
+			text   string
+		}{
+			{"labels", []string{picture}, 400, "nothing was sent: model labels is for image-classification, and input[0] needs a model for image-embedding"},
+			{"odd", []string{picture}, 400, "nothing was sent: model odd is for a task the hub does not name"},
+			{"gone", []string{picture}, 404, `"code":"model_not_found"`},
+			{"image", []string{"a text"}, 400, "nothing was sent: model image is for image-embedding, and input[0] needs a model for text-embedding"},
+			{"text", []string{picture}, 400, "nothing was sent: model text is for text-embedding, and input[0] needs a model for image-embedding"},
+			{"image", []string{picture, picture, "a text"}, 400, "nothing was sent: input[2] needs a model for text-embedding"},
+			{"text", []string{"a text", "another", picture}, 400, "nothing was sent: input[2] needs a model for image-embedding"},
+		} {
+			if status, body, paid := h.request(base, c.model, c.inputs, 0, nil); status != c.status || !strings.Contains(body, c.text) || paid != 0 || h.sent.Load() != 0 {
+				t.Errorf("%s: %d %s, paid %s, %d runs", c.model, status, body, paid, h.sent.Load())
+			}
+		}
+		for _, model := range []string{"labels", "odd", "text", "image"} {
+			if res, body := ask(t, "POST", base+"/chat/completions", `{"model":"`+model+`","messages":[]}`); res.StatusCode != 400 ||
+				!strings.Contains(body, "a chat needs a model for chat") || h.sent.Load() != 0 {
+				t.Errorf("a chat with %s: %d %s, %d runs", model, res.StatusCode, body, h.sent.Load())
+			}
+		}
+		for _, lists := range []int32{2, 1} { // the first request asks for the task, a later one only for the keys
+			if status, body, paid := h.request(base, "image", []string{picture}, 0, nil); status != 200 || paid != 10*credits.Unit || h.lists.Load() > lists {
+				t.Errorf("the right kind: %d %s, paid %s, %d lists", status, body, paid, h.lists.Load())
+			}
+			if status, body, paid := h.embed(base, 2, 0, nil); status != 200 || paid != 20*credits.Unit || h.lists.Load() > lists {
+				t.Errorf("the right kind: %d %s, paid %s, %d lists", status, body, paid, h.lists.Load())
+			}
 		}
 	}
-	for _, model := range []string{"labels", "odd", "text", "image"} {
-		if res, body := ask(t, "POST", base+"/chat/completions", `{"model":"`+model+`","messages":[]}`); res.StatusCode != 400 ||
-			!strings.Contains(body, "chats need a model for chat") || h.sent.Load() != 0 || h.lists.Load() != 0 {
-			t.Errorf("a chat with %s: %d %s, %d runs", model, res.StatusCode, body, h.sent.Load())
-		}
+}
+
+// Another device that offers the same model for something else does not stop the requests to the pinned one.
+func TestProxySameModelForAnotherTask(t *testing.T) {
+	h := newCreditHub(t)
+	offer := func(id, task string) protocol.Model {
+		return protocol.Model{ID: id, Version: "1", Task: task, State: "loaded"}
 	}
-	for range 2 { // the list of models above already says what it is for
-		if status, body, paid := h.request(base, "image", []string{picture}, 0, nil); status != 200 || paid != 10*credits.Unit || h.models.Load() != 0 {
-			t.Errorf("the right kind: %d %s, paid %s, %d lists of models", status, body, paid, h.models.Load())
+	_, own := h.device(h.bob, "bob.pc", offer("labels", "image-embedding"), fakenode.ChatModel("odd"))
+	_, right := h.device(h.carol, "carol.pc", offer("labels", "image-embedding"))
+	_, wrong := h.device(h.carol, "carol.tv", offer("labels", "image-classification"), offer("odd", "image-classification"))
+	h.ask("carol.pc", 10, "labels")
+	h.ask("carol.tv", 10, "labels", "odd")
+	key := h.buyer("app", 0)
+	picture := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("a picture"))
+	for range 3 {
+		base, _ := startProxy(t, h.url, key, "-pin", "pc="+own, "-pin", "tv="+wrong)
+		if status, body, paid := h.request(base, "labels", []string{picture}, 0, nil); status != 200 || paid != 0 {
+			t.Errorf("my own device: %d %s, paid %s", status, body, paid)
+		}
+		if res, body := ask(t, "POST", base+"/chat/completions", `{"model":"odd","messages":[{"role":"user","content":"hi"}]}`); res.StatusCode != 200 {
+			t.Errorf("a chat with my own device: %d %s", res.StatusCode, body)
+		}
+		base, _ = startProxy(t, h.url, key, "-pin", "pc="+right)
+		if status, body, paid := h.request(base, "labels", []string{picture}, 0, nil); status != 200 || paid != 10*credits.Unit {
+			t.Errorf("a stranger's device: %d %s, paid %s", status, body, paid)
 		}
 	}
 }
@@ -342,7 +380,7 @@ func TestProxyBatchOfMixedSizes(t *testing.T) {
 	}{
 		{"no limit, tv above the suggestion", 12, 10, 0, []string{tv, pc}, []int{large, small, large, small, medium, small}, 200, 270, 2},
 		{"no limit, pc above the suggestion", 10, 12, 0, []string{tv, pc}, []int{large, small, large, small, medium, small}, 200, 270, 2},
-		{"no limit, only the dear one is pinned", 12, 12, 0, []string{tv}, []int{large, large, small}, 402, 0, 2},
+		{"no limit, only the dear one is pinned", 12, 12, 0, []string{tv}, []int{large, large, small}, 402, 0, 3},
 		{"a limit that only tv keeps for the large one", 4, 10, 70, []string{tv, pc}, []int{small, large, small}, 200, 72, 2},
 		{"a limit that no device keeps for the large one", 4, 10, 50, []string{tv, pc}, []int{small, large, small}, 402, 0, 1},
 		{"one size class", 12, 10, 0, []string{tv, pc}, []int{small, small + 1, 60 << 10}, 200, 30, 1},
@@ -358,9 +396,13 @@ func TestProxyBatchOfMixedSizes(t *testing.T) {
 			args = append(args, "-pin", fmt.Sprint("d", j, "=", p))
 		}
 		base, _ := startProxy(t, h.url, key, args...)
-		for range 3 {
+		for try := range 3 {
+			lists := tc.lists
+			if try == 0 && tc.status == 200 { // the first request also asks for the task of the model
+				lists++
+			}
 			status, body, paid := h.pictures(base, tc.sizes...)
-			if status != tc.status || paid != tc.paid*credits.Unit || h.lists.Load() != tc.lists || status != 200 && h.sent.Load() != 0 {
+			if status != tc.status || paid != tc.paid*credits.Unit || h.lists.Load() != lists || status != 200 && h.sent.Load() != 0 {
 				t.Errorf("%s: %d %.300s, paid %s, %d lists, %d runs", tc.name, status, body, paid, h.lists.Load(), h.sent.Load())
 			}
 		}

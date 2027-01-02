@@ -282,7 +282,7 @@ func TestProxyServesAHostedHub(t *testing.T) {
 		{"POST", "/embeddings", `{"model":"text","input":[[1,2]]}`, 400, "token arrays"},
 		{"POST", "/embeddings", `{"model":"text","input":[]}`, 400, "input"},
 		{"POST", "/embeddings", `{"model":"text"}`, 400, "input"},
-		{"POST", "/embeddings", `{"model":"image","input":["` + picture + `","text"]}`, 415, "input[1]"},
+		{"POST", "/embeddings", `{"model":"image","input":["` + picture + `","text"]}`, 400, "input[1] needs a model for text-embedding"},
 		{"POST", "/embeddings", `{"model":"image","input":[{"type":"image_url","image_url":{"url":"https://x.example/a.png"}}]}`, 400, "inline"},
 		{"POST", "/embeddings", `{"model":"text","input":"x","dimensions":3}`, 400, "8-dimensional"},
 	} {
@@ -385,8 +385,8 @@ func oneDevice(t *testing.T, run http.HandlerFunc) (url, pin string) {
 	return deviceWith(t, job, run)
 }
 
-// sealedDevice is oneDevice with a device that seals answer to every run.
-func sealedDevice(t *testing.T, answer string) (url, pin string) {
+// sealedDevice is oneDevice with a device that seals the next of answers to each run, and the last one from then on.
+func sealedDevice(t *testing.T, answers ...string) (url, pin string) {
 	job, _ := ecdh.X25519().GenerateKey(rand.Reader)
 	return deviceWith(t, job, func(w http.ResponseWriter, r *http.Request) {
 		env, _ := io.ReadAll(r.Body)
@@ -395,7 +395,8 @@ func sealedDevice(t *testing.T, answer string) (url, pin string) {
 			t.Error(err)
 			return
 		}
-		sealed, _ := req.SealResponse("application/json", []byte(answer))
+		sealed, _ := req.SealResponse("application/json", []byte(answers[0]))
+		answers = answers[min(1, len(answers)-1):]
 		_ = json.NewEncoder(w).Encode(map[string]any{"sealed": sealed})
 	})
 }
@@ -406,7 +407,7 @@ func deviceWith(t *testing.T, job *ecdh.PrivateKey, run http.HandlerFunc) (url, 
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "GET" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{map[string]any{"node": "phone", "jobKey": k}},
-				"models": []proxyModel{{"llm", "chat"}, {"text", "text-embedding"}}})
+				"models": []proxyModel{{ID: "llm", Task: "chat"}, {ID: "text", Task: "text-embedding"}}})
 			return
 		}
 		run(w, r)
@@ -470,15 +471,15 @@ func TestProxyUnreadableAnswer(t *testing.T) {
 	}
 }
 
-// A model that does something else than the hub said is found out once: then the hub is asked again.
+// A model that stops doing what it did is found out once: then the hub is asked again.
 func TestProxyAsksForTheTaskAgain(t *testing.T) {
-	device, pin := sealedDevice(t, `{"output":{"labels":[]}}`)
+	device, pin := sealedDevice(t, `{"choices":[{"index":0,"message":{"role":"assistant","content":"hi"}}]}`, `{"output":{"labels":[]}}`)
 	to, _ := url.Parse(device)
 	pass := httputil.NewSingleHostReverseProxy(to)
 	task, runs := "chat", 0
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/models" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"models": []proxyModel{{"llm", task}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"models": []proxyModel{{ID: "llm", Task: task}}})
 			return
 		}
 		if r.Method == "POST" {
@@ -488,11 +489,96 @@ func TestProxyAsksForTheTaskAgain(t *testing.T) {
 	}))
 	defer hub.Close()
 	base, _ := startProxy(t, hub.URL, "k", "-pin", pin)
-	for i, want := range []string{"model llm does not answer chats", "nothing was sent: model llm is for image-classification"} {
-		if res, body := ask(t, "POST", base+"/chat/completions", hello+"}"); res.StatusCode != 400 || !strings.Contains(body, want) || runs != 1 {
+	for i, c := range []struct {
+		status int
+		text   string
+		runs   int
+	}{
+		{200, `"hi"`, 1},
+		{400, "model llm does not answer chats", 2},
+		{400, "nothing was sent: model llm is for image-classification", 2},
+	} {
+		if res, body := ask(t, "POST", base+"/chat/completions", hello+"}"); res.StatusCode != c.status || !strings.Contains(body, c.text) || runs != c.runs {
 			t.Errorf("request %d: %d %s, %d runs", i, res.StatusCode, body, runs)
 		}
 		task = "image-classification"
+	}
+}
+
+// What counts is the task of the device the request would go to. A hub that does not name it for each device names that of
+// the first one: when this is another device, the request is sent.
+func TestProxyAsksForTheTaskOfTheDevice(t *testing.T) {
+	key := func() *sealing.JobKey {
+		job, _ := ecdh.X25519().GenerateKey(rand.Reader)
+		_, dev, _ := ed25519.GenerateKey(rand.Reader)
+		return sealing.SignEd25519(job.PublicKey(), dev, time.Now(), time.Now().Add(time.Hour))
+	}
+	mine, other := key(), key()
+	var tasks [2]any // of mine and other in the list of keys; nil: not named
+	var model proxyModel
+	var runs atomic.Int32
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			_ = json.NewEncoder(w).Encode(map[string]any{"models": []proxyModel{model}})
+		case "/v1/sealing/keys":
+			keys := []map[string]any{{"node": "other", "jobKey": other}, {"node": "mine", "jobKey": mine}}
+			for i, task := range tasks {
+				if task != nil {
+					keys[1-i]["task"] = task
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": keys})
+		default:
+			runs.Add(1)
+			w.WriteHeader(503)
+			fmt.Fprint(w, `{"error":{"code":"unavailable","message":"it was sent"}}`)
+		}
+	}))
+	defer hub.Close()
+	pinned := []string{"-pin", "a-name-of-mine=" + mine.Fingerprint()}
+	both := []string{"other", "mine"}
+	for i, c := range []struct {
+		args  []string
+		tasks [2]any
+		model proxyModel
+		sent  bool
+	}{
+		{pinned, [2]any{"chat", "image-classification"}, proxyModel{"llm", "image-classification", both}, true},
+		{pinned, [2]any{"image-classification", "chat"}, proxyModel{"llm", "chat", both}, false},
+		{pinned, [2]any{"", "chat"}, proxyModel{"llm", "chat", both}, false},
+		{pinned, [2]any{}, proxyModel{"llm", "image-classification", both}, true},
+		{pinned, [2]any{}, proxyModel{"llm", "image-classification", []string{"mine", "other"}}, false},
+		{pinned, [2]any{}, proxyModel{"llm", "image-classification", []string{"another name of mine"}}, false},
+		{[]string{"-trust-first-use"}, [2]any{"image-classification", "chat"}, proxyModel{}, true},
+		{[]string{"-trust-first-use"}, [2]any{"chat", "image-classification"}, proxyModel{}, false},
+	} {
+		tasks, model = c.tasks, c.model
+		runs.Store(0)
+		base, _ := startProxy(t, hub.URL, "k", c.args...)
+		want, status, n := "nothing was sent: model llm is for ", 400, int32(0)
+		if c.sent {
+			want, status, n = "it was sent", 503, 1
+		}
+		if res, body := ask(t, "POST", base+"/chat/completions", hello+"}"); res.StatusCode != status || !strings.Contains(body, want) || runs.Load() != n {
+			t.Errorf("case %d: %d %s, %d runs", i, res.StatusCode, body, runs.Load())
+		}
+	}
+}
+
+// A page of a reverse proxy in front of the hub is not passed on, and the app learns when to come back.
+func TestProxyHubNotReached(t *testing.T) {
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "7")
+		w.WriteHeader(502)
+		fmt.Fprint(w, "<html>"+strings.Repeat("a page", 500))
+	}))
+	defer hub.Close()
+	base, _ := startProxy(t, hub.URL, "k", "-pin", "a="+strings.Repeat("0", 20))
+	for _, c := range [][3]string{{"GET", "/models", ""}, {"POST", "/chat/completions", hello + "}"}, {"POST", "/embeddings", `{"model":"text","input":"x"}`}} {
+		if res, body := ask(t, c[0], base+c[1], c[2]); res.StatusCode != 502 || !strings.Contains(body, "the hub's address answered 502") || strings.Contains(body, "a page") || res.Header.Get("Retry-After") != "7" {
+			t.Errorf("%s: %d %.300s, Retry-After %q", c[1], res.StatusCode, body, res.Header.Get("Retry-After"))
+		}
 	}
 }
 
@@ -614,7 +700,7 @@ func TestProxyListsOnlyPlainNames(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"keys": keys})
 	}))
 	defer hub.Close()
-	p := &proxy{hub: &hubClient{base: hub.URL, key: "k", http: &http.Client{Timeout: 300 * time.Millisecond}}, client: &sealing.Client{Hub: hub.URL, Key: "k"}}
+	p := &proxy{http: &http.Client{Timeout: 300 * time.Millisecond}, client: &sealing.Client{Hub: hub.URL, Key: "k"}}
 	err := p.noPin(t.Context())
 	if flag := fmt.Sprintf("  -pin %q\n", "phone.2_a-B="+sealing.Short(k.Fingerprint())); !strings.Contains(err.Error(), flag) || strings.Count(err.Error(), "  -pin ") != 1 || strings.Contains(err.Error(), "touch") {
 		t.Errorf("five names, one of them plain: %v", err)

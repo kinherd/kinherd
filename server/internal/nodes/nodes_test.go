@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,10 +31,16 @@ var keyIDs = map[string]int64{"rev": 7, "rev2": 8}
 func hub(t *testing.T, m *Manager) *httptest.Server {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		m.ServeWS(ctx, w, r, name, keyIDs[name], "127.0.0.1", WSConfig{HeartbeatSec: 30, Ping: time.Second, HelloTimeout: time.Second})
 	}))
+	srv.Config.ConnState = func(c net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			_ = c.(*net.TCPConn).SetWriteBuffer(64 << 10) // see newSlowNode
+		}
+	}
+	srv.Start()
 	t.Cleanup(func() { cancel(); srv.Close() })
 	return srv
 }

@@ -44,7 +44,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request, p *auth.Principal)
 	}
 	o, err := jsonobj.Parse(body)
 	if err != nil {
-		apierr.WriteOpenAI(w, apierr.BadRequest, "body must be a JSON object")
+		apierr.WriteOpenAI(w, apierr.BadRequest, "body must be a JSON object: "+err.Error())
 		return
 	}
 	model := o.String("model")

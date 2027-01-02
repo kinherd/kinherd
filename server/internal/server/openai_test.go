@@ -178,14 +178,17 @@ func TestChatCompletionsPassthrough(t *testing.T) {
 }
 
 // A body of very many fields is refused, and says why.
-func TestProviderTooManyFields(t *testing.T) {
+func TestOpenAITooManyFields(t *testing.T) {
 	e := providerEnv(t, "http://127.0.0.1:1", false)
+	key := e.key("app", "client", nil, 0)
 	var b strings.Builder
 	for i := range 20000 {
 		fmt.Fprintf(&b, `,"f%d":1`, i)
 	}
-	r := e.do("POST", "/openai/v1/embeddings", e.key("app", "client", nil, 0), []byte(`{"model":"gpt-4o-mini","input":"x"`+b.String()+`}`))
-	if r.status != 400 || errCode(t, r) != "bad_request" || !strings.Contains(string(r.body), "10000 fields") {
-		t.Fatalf("%d %s", r.status, r.body)
+	for _, path := range []string{"embeddings", "chat/completions", "responses"} {
+		r := e.do("POST", "/openai/v1/"+path, key, []byte(`{"model":"gpt-4o-mini","input":"x"`+b.String()+`}`))
+		if r.status != 400 || errCode(t, r) != "bad_request" || !strings.Contains(string(r.body), "10000 fields") {
+			t.Errorf("%s: %d %s", path, r.status, r.body)
+		}
 	}
 }

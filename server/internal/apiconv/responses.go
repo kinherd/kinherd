@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"kinherd.dev/hub/server/internal/jsonobj"
 )
 
 type responsesRequest struct {
@@ -43,6 +45,10 @@ func FromResponses(body []byte) (Request, error) {
 	var req responsesRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		return Request{}, decodeErr(err)
+	}
+	all, err := jsonobj.Parse(body)
+	if err != nil {
+		return Request{}, errf("body must be a JSON object: %v", err)
 	}
 	if req.Model == "" {
 		return Request{}, errf("model: required")
@@ -148,11 +154,9 @@ func FromResponses(body []byte) (Request, error) {
 	} else if req.User != "" {
 		out["user"] = req.User
 	}
-	var all map[string]json.RawMessage
-	_ = json.Unmarshal(body, &all)
 	echo := map[string]json.RawMessage{}
 	for _, k := range echoFields {
-		if v, ok := all[k]; ok && !isNull(v) {
+		if v := all.Raw(k); !isNull(v) {
 			echo[k] = v
 		}
 	}

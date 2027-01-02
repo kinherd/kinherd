@@ -257,3 +257,12 @@ fieldset:disabled .pick { opacity: .6; }
 .names span:only-child { margin-bottom: .4rem; }
 .percent { font-variant-numeric: tabular-nums; }
 .protected p { margin: .5rem 0 0; }
+
+/* the overview's two ways */
+.ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: .75rem; margin-top: .75rem; }
+.way { min-width: 0; padding: .9rem; border: 1px solid var(--line); border-radius: 10px; background: var(--subtle); }
+.way h3 { margin: 0 0 .25rem; }
+.way p { margin: 0 0 .6rem; }
+.way p:last-child { margin-bottom: 0; }
+.way code { background: var(--card); display: inline-block; max-width: 100%; }
+.twoways pre { white-space: pre-wrap; overflow-wrap: anywhere; }

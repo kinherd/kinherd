@@ -579,6 +579,42 @@ func (s *Server) visibleTo(p *auth.Principal, id string) bool {
 	return len(s.visibleNodes(p, id, s.nodes.Candidates(id))) > 0
 }
 
+// noModelFor is noModel for p; a key that reaches no model at all learns why. Both answers say nothing about id, so a
+// model on somebody else's device looks like one that does not exist. Not for use in offers, which this asks (visibleTo).
+func (s *Server) noModelFor(p *auth.Principal, id string) string {
+	if why := s.whyNoModels(p); why != "" {
+		return noModel(id) + ". It can use none now: " + why
+	}
+	return noModel(id)
+}
+
+// whyNoModels says why client key p reaches no model now, from p and its owner's own devices only; "" when it reaches one.
+func (s *Server) whyNoModels(p *auth.Principal) string {
+	if p.Kind != store.KindClient {
+		return ""
+	}
+	for _, e := range s.nodes.Catalog() {
+		if p.Allows(e.Model.ID) && s.visibleTo(p, e.Model.ID) {
+			return ""
+		}
+	}
+	why := "none of your own devices is connected"
+	if slices.ContainsFunc(s.nodes.Snapshot(), func(n nodes.Info) bool { return n.Online && !n.Pending && s.ownerOfKey(n.KeyID) == p.Owner }) {
+		why = "none of your own devices offers a model this key may use now"
+	}
+	switch {
+	case !s.creditsMode():
+	case p.Reach == store.ReachMarket:
+		why += ", and other accounts' devices offer none to this key now"
+	default:
+		why += ", and the switch \"May use other accounts' devices\" is off for this key"
+		if s.acct.available() {
+			why += "; the page Credits of your account turns it on"
+		}
+	}
+	return why
+}
+
 // visibleNodes maps the nodes of cands on which p may use model id (its owner's own nodes and enabled market
 // listings, whatever the price) to the name p sees (alias.go: another account's device by its alias); nil for the
 // admin, who sees every node.

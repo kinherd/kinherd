@@ -707,8 +707,9 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   packages installed from the hub (app-internal storage).
 - **Status screen.** With chat packages installed, a *Chat models* card lists each one with its state (off, not
   loaded, loading, loaded, refused: revoked), model id, context size, the decode speed of its last answer and who can
-  use it (*Only you* without a signed package, else what the hub's listing says), and the endpoint (off, listening on
-  127.0.0.1:8089, port in use). The TV build shows no such card.
+  use it, and the endpoint (off, listening on 127.0.0.1:8089, port in use). It says *Only you* without a signed
+  package, or when the hub's listing has `ownerOnly`, else what the listing says. A hub that does not send `ownerOnly`
+  does not say when it lacks the package; then the model is yours only too. The TV build shows no such card.
 - **Settings.** The only knobs are `contextSize` (256-32768, default 4096), `threads` (1-8, default 4: the big
   cores), `batch` (32-2048, default 512), `kvType` (`q8_0` default, or `f16`; q8_0 turns flash attention on) and
   `maxTokens` (cap and default for one answer), plus `cpuMask` and `gpuLayers` (0; above 0 only in a
@@ -791,8 +792,11 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   ([REVOCATION.md](/docs/reference/revocation/)): every job is checked against it (with the chat package's manifest digest), and a
   chat model the list names is refused (503) and unloaded until the node restarts with a list that does not name it.
 - **Other owners.** A job of another owner, or one the hub does not name an owner for, runs only when it came in a
-  sealed envelope that this phone opened and the package is signed by a trusted key; else the answer is 403. A revoked
-  package, a revocation list that is missing or too old, and a phone that is paused by the owner protections answer 503.
+  sealed envelope that this phone opened and the package is signed by a trusted key; else the answer is 403. The hub
+  turns that 403 into 502 `peer_unavailable` and tries no other device. Other owners therefore reach a chat model on a
+  phone only with a sealed request to `/v1/models/{id}/run` (or through the proxy, [PROXY.md](/docs/api/proxy/)), not with the
+  OpenAI or Anthropic routes of the hub. A revoked package, a revocation list that is missing or too old, and a phone
+  that is paused by the owner protections answer 503.
   - One answer has at most **400 tokens**, or the package's `maxTokens` if that is less. The owner's own requests keep
     `maxTokens`.
   - The prompt must fit the package's context (`contextSize`, default 4096 tokens), and prompt and answer together may

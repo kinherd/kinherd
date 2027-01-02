@@ -345,7 +345,7 @@ func TestAccountPriceOfAnAbsentDevice(t *testing.T) {
 }
 
 func TestAccountPairCapText(t *testing.T) {
-	for share, want := range map[int]string{25: "out of at most 1000 a day. At most 250 of them can come from one account. The hub keeps", 0: "a day. The hub keeps"} {
+	for share, want := range map[int]string{25: "out of at most 1000 a day. At most 250 of them can come from one account. 15% of each", 0: "a day. 15% of each"} {
 		p := newPricePage(t, func(c *config.Config) { c.Market.MaxEarnPerDay, c.Market.PairSharePercent = 1000, share })
 		_, page := p.b.get("/account/credits")
 		lacks(t, fmt.Sprint(share, " %"), text(page), want)

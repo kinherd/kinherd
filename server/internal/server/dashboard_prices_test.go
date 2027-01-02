@@ -27,7 +27,7 @@ func TestDashboardPricesWithCredits(t *testing.T) {
 	b := login(t, e)
 	_, page, _ := b.get(path)
 	lacks(t, "page", text(page), "Prices are credits for a small request; 0 or empty: the suggested price.", "The suggestion is the price in this hub's price table.",
-		"suggested 10 private", "not in the price table")
+		"suggested 10 private", "not in the price table", "15% of it is a fee that nobody gets")
 	lacks(t, "page", page, `placeholder="10"`)
 	for _, gone := range []string{"latency", "energy", "typical", "pricePerSecond", "six decimals"} {
 		if strings.Contains(page, gone) {

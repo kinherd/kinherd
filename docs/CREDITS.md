@@ -33,7 +33,7 @@ Both modes share the wallet, the holds, the double-entry ledger and the fee (`in
 |---|---|---|---|
 | `market.enabled` | `AIGW_MARKETPLACE` | off | the cross-owner market |
 | `market.priceTable` | `AIGW_MARKET_PRICE_TABLE` | off | suggested prices from the pushed table; owners may set their own (required in hosted mode) |
-| `market.feePercent` | `AIGW_MARKET_FEE_PERCENT` | 15 | platform fee of every settlement |
+| `market.feePercent` | `AIGW_MARKET_FEE_PERCENT` | 15 | fee of every settlement; nobody can spend it ("Holds") |
 | `market.minPrice`, `market.maxPrice` | `AIGW_MARKET_MIN_PRICE`, `…_MAX_PRICE` | 0.0001, 1 | bounds of every table price, and of what an owner may ask for a small request |
 | `market.modelLimits` | | none | the same bounds for one model, `{"<model>": {"min", "max"}}`: they replace both |
 | `market.earnPendingHours` | `AIGW_MARKET_EARN_PENDING_HOURS` | 0 | an earn stays pending this long (0: available at once) |
@@ -290,6 +290,9 @@ that arrive with one id at the same moment, one runs and the other gets that ans
 written. A settlement is released as `own` when the serving node is the buyer's (or the price is 0), so every credit
 hold ends in exactly one `credits.settled` or `credits.released`; the listing-priced capture paths refuse credit
 holds.
+
+The fee goes to an account of its own in the ledger, the platform account. It only counts what was taken:
+no route spends from it, not even for the operator. A reversal gives a buyer the fee back with the rest of the price.
 
 At a start the hub gives back what is held for the relayed runs of the process before it: nobody can settle them any more.
 A run that was charged stays charged. Direct tickets, which only the older mode has for credits, outlive a restart and keep

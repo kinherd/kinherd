@@ -449,6 +449,9 @@ A report has a reason from a list and no text of its own, so it never carries wh
 A report only informs the operator. It freezes nothing, gives nothing back and hides no device, and the other person does
 not see it. The hub cannot check it: requests and answers are sealed.
 
+A request without an answer cost nothing, so it has no line in the history and cannot be reported. The hub counts such
+requests by itself ("When a device rests").
+
 `POST /v1/credits/reports` with `{"request": "<X-Request-ID of the answer>", "reason": "<code>"}` →
 `{"report", "entry", "reason", "at", "duplicate"}`. It needs the client key that made the request and no scope. A second
 report changes nothing and answers the first one with `"duplicate": true`. Every other client key gets the `404` of a

@@ -39,6 +39,9 @@ func TestCreditsReportAPI(t *testing.T) {
 		return e.creditsCall("POST", path, key, fmt.Sprintf(`{"request":%q,"reason":%q}`, id, reason))
 	}
 	_, never := report(app, "no-such-request", "wrong")
+	if !strings.Contains(fmt.Sprint(never), "A request without an answer cost nothing") {
+		t.Errorf("a request that never was: %v", never)
+	}
 	for name, key := range map[string]string{"another key of the account": other, "the owner of the device": seller} {
 		if st, m := report(key, id, "wrong"); st != 404 || fmt.Sprint(m) != fmt.Sprint(never) {
 			t.Errorf("%s: %d %v, want the answer %v", name, st, m, never)

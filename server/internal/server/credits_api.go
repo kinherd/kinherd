@@ -34,7 +34,7 @@ func (s *Server) creditsReport(w http.ResponseWriter, r *http.Request, p *auth.P
 	d, dup, err := s.st.ReportRequest(p.Owner, p.KeyID, in.Request, in.Reason, now)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		apierr.Write(w, apierr.NotFound, fmt.Sprintf("this key made no request with this X-Request-ID that can be reported: one that another account's device answered for credits in the last %d days", pairDetailDays))
+		apierr.Write(w, apierr.NotFound, fmt.Sprintf("this key made no request with this X-Request-ID that can be reported: one that another account's device answered for credits in the last %d days. A request without an answer cost nothing", pairDetailDays))
 	case errors.Is(err, store.ErrReportLimit):
 		w.Header().Set("Retry-After", strconv.Itoa(untilTomorrow(now)))
 		apierr.Write(w, apierr.QuotaExceeded, fmt.Sprintf("an account can report %d uses per UTC day", credits.ReportsPerDay))

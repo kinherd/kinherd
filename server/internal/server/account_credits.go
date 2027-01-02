@@ -222,6 +222,9 @@ func (a *accounts) creditsPage(w http.ResponseWriter, r *http.Request, sess stor
 		} else if e.Counterparty != 0 {
 			row.Reasons = credits.ReportReasons[side]
 		}
+		if row.Reported != "" || row.Reasons != nil {
+			data["Uses"] = true
+		}
 		hist = append(hist, row)
 	}
 	data["History"], data["ReportDays"] = hist, pairDetailDays

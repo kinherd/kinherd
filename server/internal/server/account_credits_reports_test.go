@@ -41,6 +41,9 @@ func TestAccountCreditsReport(t *testing.T) {
 	}
 	const path = "/account/credits/report"
 	dora, _ := creditsUser(e, "dora")
+	if _, page := dora.get("/account/credits"); strings.Contains(page, "You can report it") || !strings.Contains(page, "requests that no device answered.") {
+		t.Error("the history of somebody without a use")
+	}
 	for _, c := range []struct {
 		b           *acctBrowser
 		side, kind  string
@@ -57,6 +60,9 @@ func TestAccountCreditsReport(t *testing.T) {
 					t.Errorf("%s: wrong about the reason %s", c.side, r.Code)
 				}
 			}
+		}
+		if !strings.Contains(page, "requests that no device answered.") {
+			t.Errorf("%s: the history does not say which requests have no line", c.side)
 		}
 		if !strings.Contains(page, "You can report it for 90 days, and an operator looks at it. A report only informs: it gives no credits back, stops nobody, and the other person does not see it.") || strings.Contains(page, "You reported") {
 			t.Errorf("%s: the page before the report", c.side)

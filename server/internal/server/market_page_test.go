@@ -136,7 +136,7 @@ func TestMarketPageEmpty(t *testing.T) {
 	e.pushTable(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"welcomeGrant":20,"models":{"stub-embed":1}}`)
 	body := page("empty", first, "It is never money", "The owner of a device sets its price.", "Your own devices cost nothing.",
 		"A new account starts with a balance of 20.", "You can create an account there.", "turn on Share for a model",
-		"You earn credits when others use a device you share. The hub keeps 15% of each shared request. A new account",
+		"You earn credits when others use a device you share. 15% of each payment is a fee. Nobody gets it: the hub only counts it. A new account",
 		"A device that costs credits takes only sealed requests. Send them with the Python client ( kinherd.sealing ; its other calls do not seal), or through kinherd proxy .")
 	if !strings.Contains(body, `href="`+testOrigin+`/account"`) || !strings.Contains(body, `href="#offer"`) || !strings.Contains(body, `id="offer"`) {
 		t.Errorf("no way to begin: %s", body)

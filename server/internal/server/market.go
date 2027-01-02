@@ -429,7 +429,8 @@ func (s *Server) changeListing(t credits.PriceTable, ownerOnly bool, in listingI
 	if s.creditsMode() { // the price of a small request (docs/CREDITS.md, "Who sets the price"); 0: the table's
 		cur.PerSecond = 0
 		suggested, priced := t.Price(in.Model, credits.SizeS)
-		if cur.Visibility == store.VisibilityMarket && !priced {
+		// One that lost its price while it was on the market is not offered; its owner can still pause and resume it.
+		if in.Visibility == store.VisibilityMarket && !priced && (cur.Enabled || was.Visibility != store.VisibilityMarket) {
 			return listingRefused(fmt.Sprintf("%s has no price in this hub's price table; it can only be shared for credits once it has one", in.Model))
 		}
 		// A price that stays as it is always passes: the bounds may have changed since, and its owner must still be able to

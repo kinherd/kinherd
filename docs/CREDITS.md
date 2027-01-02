@@ -86,7 +86,8 @@ Answer: `200 {"version", "effectiveAt", "duplicate", "prices": {"<model>": {"S",
 (the newest ten versions with their `effectiveAt`).
 
 A model the current table has no price for is not for sale: `visibility: "market"` is refused for it (`400`), and a
-listing that is already on the market is not offered until the table has the model again.
+listing that is already on the market is not offered until the table has the model again. Its owner can pause and resume it
+meanwhile with `enabled` alone.
 
 ## Who sets the price
 

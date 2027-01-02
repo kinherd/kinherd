@@ -531,13 +531,14 @@ func TestProxyPins(t *testing.T) {
 	t.Setenv("AIGW_KEY", key)
 	t.Setenv("AIGW_KEY_FILE", "")
 	flag := fmt.Sprintf("  -pin %q\n", h.pins[1])
-	if out, err := aigw(t, "proxy", "-port", "0"); err == nil || !strings.Contains(err.Error(), flag) || strings.Count(err.Error(), "  -pin ") != 1 || !strings.Contains(err.Error(), "read your requests") || out != "" {
+	if out, err := aigw(t, "proxy", "-port", "0"); err == nil || !strings.Contains(err.Error(), flag) || strings.Count(err.Error(), "  -pin ") != 1 || !strings.Contains(err.Error(), "read your requests") ||
+		!strings.Contains(err.Error(), "Your own device: compare") || !strings.Contains(err.Error(), "A stranger's device: you cannot check") || out != "" {
 		t.Errorf("no pin: %v %s, want %s", err, out, flag)
 	}
 
 	// Another device under the pinned name is refused before anything is sent.
 	base, _ := startProxy(t, h.url, key, "-pin", "phone="+strings.Repeat("0", 20))
-	if res, body := ask(t, "POST", base+"/chat/completions", hello+`}`); res.StatusCode != 403 || !strings.Contains(body, "no_trusted_device") || res.Header.Get("X-Should-Retry") != "false" {
+	if res, body := ask(t, "POST", base+"/chat/completions", hello+`}`); res.StatusCode != 403 || !strings.Contains(body, "no_trusted_device") || !strings.Contains(body, "is not the pinned") || res.Header.Get("X-Should-Retry") != "false" {
 		t.Errorf("wrong pin: %d %s", res.StatusCode, body)
 	}
 	h.mu.Lock()

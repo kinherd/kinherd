@@ -217,8 +217,12 @@ func (p *proxy) noPin(ctx context.Context) error {
 	}
 	list := "The hub names no device that takes sealed requests now. Is one online?\n"
 	if len(devices) > 0 {
-		list = "The hub names these devices now. Compare each fingerprint with the one the device itself shows (the app's\n" +
-			"status screen, \"Sealing key\"; kinherd-node status, \"Sealing\"), then start the proxy with those you trust:\n\n"
+		list = "Your own device: compare the fingerprint with the one it shows itself (the app's status screen, \"Sealing key\";\n" +
+			"kinherd-node status, \"Sealing\"). A device shared with you in a group: ask its owner what it shows.\n\n" +
+			"A stranger's device: you cannot check the fingerprint, only trust the one you see now. Once it is pinned,\n" +
+			"nothing is sent to another one, and when no pinned device is left you get an error. That does not help if the\n" +
+			"hub names a wrong one today. And the owner of a device could always read what you send to it.\n\n" +
+			"The hub names these devices now. Start the proxy with those you trust:\n\n"
 		for _, arg := range slices.Sorted(maps.Keys(devices)) {
 			list += "  " + arg + "\n" + strings.Join(devices[arg], "")
 		}
@@ -294,7 +298,7 @@ func (p *proxy) showTrusted() {
 		if !p.shown[name] {
 			p.shown[name] = true
 			if arg := pinArg(name, fp); arg != "" {
-				fmt.Fprintf(p.out, "trusted     on first use; compare it with the device, then keep it with %s\n", arg)
+				fmt.Fprintf(p.out, "trusted     on first use; compare it if you can see the device, and keep it with %s\n", arg)
 			} else {
 				fmt.Fprintf(p.out, "trusted     on first use: %q %s\n", name, sealing.Short(fp))
 			}

@@ -522,18 +522,21 @@ entry in `config.json`.
   the package stays installed, `kinherd-node status` says what to install, and the hub does not hear of the model.
 - **Pins.** The model and its adapter must have the SHA-256 in the signed manifest. `kinherd-node pin --reset` never
   changes that. A llama-server without a `binarySha256` is pinned at its first start, in `llm-package-pins.json`. After an
-  upgrade of llama.cpp run `kinherd-node pin --reset <id>` and restart the node.
+  upgrade of llama.cpp run `kinherd-node pin --reset <id>` and restart the node: with the id of the package, or, when the
+  llama-server comes from an entry in `config.json` with a `binarySha256`, with the id of that entry.
 - **Settings.** `contextSize`, `threads`, `batch`, `kvType`, `maxTokens`, `lora`, `loraScale` and `memoryMB` come from the
   manifest. Without `threads` and `batch` llama.cpp decides. `cpuMask`, `gpuLayers`, `mtp` and `mtpDraft` are for phones:
   the node does not use them and its log says so. Tool calls are on.
 - **Same id.** A package wins over the entry in `config.json` with the same id.
-- **Memory.** Before each start the node compares `memoryMB` plus 256 MB with the memory that is free. What other running
-  chat models need does not count as free. If it does not fit, the error names both numbers and the node tries again after
-  at most a minute.
-- **Requests of other owners.** One answer has at most 400 tokens, including what the model thinks before it answers. `n`
-  is dropped and nothing is taken from the prompt cache. Such a request never waits: while the model is busy it gets 429.
-  So you wait for at most one answer of another owner. Its prompt may fill `contextSize`, and reading a long one takes time
-  too: the hub ends a request after `openai.chatTimeoutSec` (300 s). Your own requests keep the package's `maxTokens`.
+- **Memory.** Before each start the node compares `memoryMB` plus 256 MB with the memory that is free. The `memoryMB` of
+  other chat models that run or start does not count as free. If it does not fit, the error names both numbers and the node
+  tries again after at most a minute. When two models start together and only one fits, either of them can be the one that
+  runs.
+- **Requests of other owners.** One answer has at most 400 tokens, including what the model thinks before it answers. `n`,
+  `logprobs` and `top_logprobs` are dropped and nothing is taken from the prompt cache. Such a request never waits: while
+  the model is busy it gets 429. So you wait for at most one answer of another owner. Its prompt may fill `contextSize`, and
+  reading a long one takes time too: the hub ends a request after `openai.chatTimeoutSec` (300 s). Your own requests keep the
+  package's `maxTokens`.
 - **Trust.** When the signer's key is removed, the package is revoked or replaced, or its file changes, the node stops
   llama-server. A running answer ends with an error. While the node runs, it looks for a changed file every 2 minutes.
 

@@ -295,7 +295,7 @@ func TestBatchOfMixedSizes(t *testing.T) {
 	h, c := newPriceHub(t, "a=10", "b=10", "c=10")
 	a, b, d := h.devices[0], h.devices[1], h.devices[2]
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "GET" {
+		if r.Method == "GET" && r.URL.Path != "/v1/credits" {
 			h.mu.Lock()
 			b.rotate(time.Now())
 			h.devices = []*device{a, b}

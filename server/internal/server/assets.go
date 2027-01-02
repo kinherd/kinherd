@@ -6,39 +6,66 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"embed"
 	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 )
 
-// webAsset is one file of web/static, held compressed and named by its content: a page never runs with the
-// stylesheet or the script of another version, whatever a browser or an edge in front has stored.
+// webAsset is one file of web/static, or the stylesheet of the public pages, held compressed and named by its content: a
+// page never runs with the stylesheet or the script of another version, whatever a browser or an edge in front has stored.
 type webAsset struct {
 	raw, gz   []byte
 	ver, kind string
 }
 
 var webAssets = func() map[string]webAsset {
+	files := map[string][]byte{}
+	for pattern, from := range map[string]embed.FS{"web/static/*": webFS, "web/public/*.css": publicFS} {
+		names, _ := fs.Glob(from, pattern)
+		for _, n := range names {
+			files[path.Base(n)], _ = from.ReadFile(n)
+		}
+	}
+	return loadAssets(files)
+}()
+
+// jsImport is a script's import of another one. Its address gets that file's version, as the addresses in a page do.
+var jsImport = regexp.MustCompile(`(?m)^(import .* from "\./)([^"]+)";$`)
+
+func loadAssets(files map[string][]byte) map[string]webAsset {
 	kinds := map[string]string{".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml"}
 	out := map[string]webAsset{}
-	names, _ := fs.Glob(webFS, "web/static/*")
-	for _, n := range names {
-		b, err := webFS.ReadFile(n)
-		if err != nil {
-			continue
+	var load func(name string) webAsset
+	load = func(name string) webAsset {
+		if a, ok := out[name]; ok {
+			return a
+		}
+		b := files[name]
+		if path.Ext(name) == ".js" {
+			b = jsImport.ReplaceAllFunc(b, func(line []byte) []byte {
+				m := jsImport.FindSubmatch(line)
+				return fmt.Appendf(nil, `%s%s?v=%s";`, m[1], m[2], load(string(m[2])).ver)
+			})
 		}
 		var z bytes.Buffer
 		zw, _ := gzip.NewWriterLevel(&z, gzip.BestCompression)
 		_, _ = zw.Write(b)
 		_ = zw.Close()
 		sum := sha256.Sum256(b)
-		out[path.Base(n)] = webAsset{raw: b, gz: z.Bytes(), ver: hex.EncodeToString(sum[:6]), kind: kinds[path.Ext(n)]}
+		out[name] = webAsset{raw: b, gz: z.Bytes(), ver: hex.EncodeToString(sum[:6]), kind: kinds[path.Ext(name)]}
+		return out[name]
+	}
+	for name := range files {
+		load(name)
 	}
 	return out
-}()
+}
 
 // assetURL is the address of a static file below prefix; it changes with the file's content.
 func assetURL(prefix, name string) string { return prefix + name + "?v=" + webAssets[name].ver }

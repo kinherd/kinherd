@@ -44,6 +44,7 @@ var publicPages = func() map[string]*template.Template {
 		"ms":      fmtMS,
 		"pathesc": url.PathEscape,
 		"join":    strings.Join,
+		"asset":   func(name string) string { return assetURL("/public/registry/", name) },
 		"deref": func(p *int) int {
 			if p == nil {
 				return 0
@@ -375,8 +376,7 @@ func (s *Server) publicRegistryHTML(w http.ResponseWriter, r *http.Request, path
 		return
 	}
 	if path == "/public/registry/registry.css" {
-		b, _ := publicFS.ReadFile("web/public/registry.css")
-		writeCached(w, r, b, "text/css; charset=utf-8")
+		serveAsset(w, r, "registry.css")
 		return
 	}
 	if path == "/public/market" {

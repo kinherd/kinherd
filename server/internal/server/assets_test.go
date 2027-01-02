@@ -49,6 +49,13 @@ func TestAssetsAreNamedByContent(t *testing.T) {
 			t.Errorf("%s: %d %v", old, r.status, r.header)
 		}
 	}
+	m := regexp.MustCompile(`href="(/public/registry/registry\.css\?v=[0-9a-f]{12})"`).FindSubmatch(e.do("GET", "/public/registry", "", nil).body)
+	if m == nil {
+		t.Fatal("the public pages name their stylesheet without a version")
+	}
+	if r := e.do("GET", string(m[1]), "", nil); r.status != 200 || r.header.Get("Cache-Control") != "public, max-age=31536000, immutable" {
+		t.Errorf("%s: %d %v", m[1], r.status, r.header)
+	}
 	if r := e.do("GET", "/admin/static/", "", nil); r.status != http.StatusNotFound {
 		t.Errorf("a list of the files: %d", r.status)
 	}
@@ -60,6 +67,33 @@ func TestAssetsAreNamedByContent(t *testing.T) {
 	for _, x := range rows {
 		if strings.Contains(x.Endpoint, "/static/") {
 			t.Errorf("audited: %s", x.Endpoint)
+		}
+	}
+}
+
+// A script names the one it imports with its version too, so an edge never pairs the new one with an old one.
+func TestScriptsNameTheirImportsByContent(t *testing.T) {
+	e := accountEnv(t, nil)
+	try := e.do("GET", assetURL("/account/static/", "try.js"), "", nil, "Accept-Encoding", "identity")
+	m := regexp.MustCompile(`from "\./(sealed\.js\?v=[0-9a-f]{12})";`).FindSubmatch(try.body)
+	if m == nil || try.header.Get("Cache-Control") != "public, max-age=31536000, immutable" {
+		t.Fatalf("try.js: %v %.300s", try.header, try.body)
+	}
+	want, _ := webFS.ReadFile("web/static/sealed.js")
+	if r := e.do("GET", "/account/static/"+string(m[1]), "", nil, "Accept-Encoding", "identity"); !bytes.Equal(r.body, want) ||
+		r.header.Get("Cache-Control") != "public, max-age=31536000, immutable" {
+		t.Errorf("%s: %d %v", m[1], r.status, r.header)
+	}
+
+	files := map[string][]byte{"try.js": []byte("import { a } from \"./sealed.js\";\n"), "sealed.js": []byte("export const a = 1;\n")}
+	old := loadAssets(files)
+	files["sealed.js"] = []byte("export const a = 2;\n")
+	if now := loadAssets(files); now["try.js"].ver == old["try.js"].ver || !strings.Contains(string(now["try.js"].raw), "./sealed.js?v="+now["sealed.js"].ver+`"`) {
+		t.Errorf("another sealed.js: try.js %s, before %s: %s", now["try.js"].ver, old["try.js"].ver, now["try.js"].raw)
+	}
+	for name, a := range webAssets {
+		if strings.HasSuffix(name, ".js") && regexp.MustCompile(`(?:from|import)\s*\(?\s*["']\.[^"'?]*["']`).Match(a.raw) {
+			t.Errorf("%s imports a file without its version", name)
 		}
 	}
 }

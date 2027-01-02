@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>{{.Title}} · {{block "name" .}}Benchmark registry{{end}}</title>
-<link rel="stylesheet" href="/public/registry/registry.css">
+<link rel="stylesheet" href="{{asset "registry.css"}}">
 </head>
 <body>
 <header>{{block "header" .}}<a href="/public/registry" class="brand">Benchmark registry</a> <span class="muted">what can my device run?</span>{{if .Market}} · <a href="/public/market">Market</a>{{end}}{{end}}</header>

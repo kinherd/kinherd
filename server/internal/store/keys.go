@@ -281,7 +281,8 @@ func BrowserKeyName(handle string) string { return handle + ".browser page" }
 
 // BrowserKey is the row under which the requests that an account sends from its page in the browser are limited,
 // counted and logged; it is made at the first use. It is no key: the row is revoked from the start, so that it takes none of
-// the account's keys and is in no list of active ones and no export, and its hash is the HMAC of no secret.
+// the account's keys and is in no list of active keys, also not in the export's (its usage is exported like that of any key),
+// and its hash is the HMAC of no secret.
 // It belongs to owner always: a row that was given to another owner comes back here.
 func (s *Store) BrowserKey(owner int64, handle string) (Key, error) {
 	if owner <= HomeOwner {

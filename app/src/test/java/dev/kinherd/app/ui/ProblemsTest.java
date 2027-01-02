@@ -3,6 +3,9 @@
 package dev.kinherd.app.ui;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
+
+import dev.kinherd.app.pair.HubPin;
 
 import org.junit.Test;
 
@@ -23,6 +26,13 @@ public class ProblemsTest {
     @Test public void aFailureWithoutAMessageIsStillAFailure() {
         assertEquals("disk full", Problems.reason(new java.io.IOException("disk full")));
         assertEquals("java.lang.IllegalStateException", Problems.reason(new IllegalStateException()));
+    }
+
+    /** Nothing is paired yet, so this must not ask for a reset. */
+    @Test public void aHubThatGivesOutAnotherAddressIsNotAPairing() {
+        String said = assertThrows(HubPin.RepointException.class,
+                () -> HubPin.checkAnswer(null, "https://192.0.2.20:8443", "wss://hub.example.com/v1/nodes/connect")).getMessage();
+        assertEquals(Problems.Pairing.HUB_ADDRESS, Problems.pairing("Pairing failed: " + said));
     }
 
     @Test public void pairingErrors() {

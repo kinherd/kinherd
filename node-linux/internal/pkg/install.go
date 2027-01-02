@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"kinherd.dev/hub/node-linux/internal/trust"
@@ -28,6 +29,7 @@ const (
 	MaxModel    = 4 << 30
 	MaxChat     = 8 << 30 // the model file of a chat package
 	MaxLora     = 1 << 30
+	spareDisk   = 1 << 30 // stays free beside a model, its adapter and labels come out of it
 	stampName   = ".verified"
 )
 
@@ -188,6 +190,8 @@ type Installer struct {
 	Token string
 	Root  string // installed packages: <Root>/<id>/
 	Keys  *trust.Keyring
+	// Free says what is free on the disk of dir, in bytes (nil: not checked).
+	Free func(dir string) (free, total uint64, err error)
 }
 
 // Install installs id@version; changed is false when exactly that signed manifest is already installed.
@@ -223,11 +227,11 @@ func (in *Installer) Install(ctx context.Context, id, version string) (changed b
 	if err := os.WriteFile(filepath.Join(dir, ManifestName), mfBytes, 0o600); err != nil {
 		return false, "", err
 	}
-	if _, err := in.download(ctx, id, version, m.File, filepath.Join(dir, m.File), m.maxModel(), m.SHA256); err != nil {
+	if _, err := in.download(ctx, id, version, m.File, filepath.Join(dir, m.File), m.maxModel(), spareDisk, m.SHA256); err != nil {
 		return false, "", err
 	}
 	if l := m.LLM; l.Lora != "" {
-		if _, err := in.download(ctx, id, version, l.Lora, filepath.Join(dir, l.Lora), MaxLora, l.LoraSHA256); err != nil {
+		if _, err := in.download(ctx, id, version, l.Lora, filepath.Join(dir, l.Lora), MaxLora, 0, l.LoraSHA256); err != nil {
 			return false, "", err
 		}
 	}
@@ -237,7 +241,7 @@ func (in *Installer) Install(ctx context.Context, id, version string) (changed b
 		if want == "" {
 			return false, "", fmt.Errorf("%s: not covered by the signed manifest (needs output.labelsSha256 or a files[] entry)", m.Output.Labels)
 		}
-		if _, err := in.download(ctx, id, version, m.Output.Labels, filepath.Join(dir, m.Output.Labels), MaxLabels, want); err != nil {
+		if _, err := in.download(ctx, id, version, m.Output.Labels, filepath.Join(dir, m.Output.Labels), MaxLabels, 0, want); err != nil {
 			return false, "", err
 		}
 	}
@@ -335,8 +339,9 @@ func (in *Installer) fetch(ctx context.Context, id, version, file string, max in
 	return b, ETagSHA(r.Header.Get("ETag")), nil
 }
 
-// download streams file to dest while hashing; checks the hub's ETag (when it is a SHA-256) and wantSHA.
-func (in *Installer) download(ctx context.Context, id, version, file, dest string, max int64, wantSHA string) (string, error) {
+// download streams file to dest while hashing; checks the hub's ETag (when it is a SHA-256) and wantSHA. With spare it
+// writes nothing unless the disk has room for the file and that many bytes more (syscall.ENOSPC).
+func (in *Installer) download(ctx context.Context, id, version, file, dest string, max, spare int64, wantSHA string) (string, error) {
 	r, err := in.get(ctx, id, version, file)
 	if err != nil {
 		return "", err
@@ -344,6 +349,11 @@ func (in *Installer) download(ctx context.Context, id, version, file, dest strin
 	defer r.Body.Close()
 	if r.ContentLength > max {
 		return "", fmt.Errorf("%s: larger than %d bytes", file, max)
+	}
+	if spare > 0 && in.Free != nil {
+		if free, _, err := in.Free(filepath.Dir(dest)); err == nil && r.ContentLength > 0 && free < uint64(r.ContentLength+spare) {
+			return "", fmt.Errorf("%s: %w: it needs %d MB plus %d MB to spare, %d MB is free", file, syscall.ENOSPC, (r.ContentLength+1<<20-1)>>20, spare>>20, free>>20)
+		}
 	}
 	f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {

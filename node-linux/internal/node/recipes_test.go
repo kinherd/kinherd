@@ -78,8 +78,13 @@ func (h *recipeHub) tries() int {
 
 // recipeNode is twoKeyNode connected to a store that has pkg-c, applying recipes by itself.
 func recipeNode(t *testing.T) (*Node, *recipeHub) {
-	n, _, creds := twoKeyNode(t)
-	h := &recipeHub{files: testPackage(t, "pkg-c", seedKey(200))}
+	n, _, _ := twoKeyNode(t)
+	return n, storeFor(t, n, testPackage(t, "pkg-c", seedKey(200)))
+}
+
+// storeFor connects n to a store with these files of pkg-c and lets it apply recipes by itself.
+func storeFor(t *testing.T, n *Node, files map[string][]byte) *recipeHub {
+	h := &recipeHub{files: files}
 	h.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -97,10 +102,10 @@ func recipeNode(t *testing.T) (*Node, *recipeHub) {
 		}
 	}))
 	t.Cleanup(h.Close)
-	creds.WSURL = "ws" + strings.TrimPrefix(h.URL, "http") + "/v1/nodes/connect"
+	n.Creds.WSURL = "ws" + strings.TrimPrefix(h.URL, "http") + "/v1/nodes/connect"
 	on := true
 	n.Settings.AutoApplyRecipes = &on
-	return n, h
+	return h
 }
 
 func signRecipe(t *testing.T, priv ed25519.PrivateKey, doc string) json.RawMessage {
@@ -646,6 +651,37 @@ func TestRecipeWaitsForRAM(t *testing.T) {
 	p.push(n, signRecipe(t, seedKey(200), goodRecipe))
 	if m := n.Status().Recipe; !strings.Contains(m, "memory budget") || !strings.Contains(m, "not tried again") {
 		t.Errorf("over the budget: status %q", m)
+	}
+}
+
+// Too little free disk names both numbers and passes, for a picture model as for a chat model: nothing is written before.
+func TestRecipeWaitsForDisk(t *testing.T) {
+	old := diskFree
+	t.Cleanup(func() { diskFree = old })
+	for name, files := range map[string]map[string][]byte{
+		"picture": testPackageModel(t, "pkg-c", "another build", seedKey(200)), "chat": chatPackage(t, "pkg-c", "1.0", seedKey(200), nil),
+	} {
+		urlModels(t, chatHandler(nil))
+		fakeModels(t)
+		n := chatNode(t, nil, nil)
+		storeFor(t, n, files)
+		serves(n, true)
+		diskFree = func(string) (uint64, uint64, error) { return 1 << 30, 0, nil }
+		var p pushes
+		p.push(n, signRecipe(t, seedKey(200), goodRecipe))
+		if m := n.Status().Recipe; !strings.Contains(m, "it needs 1 MB plus 1024 MB to spare, 1024 MB is free") || !strings.Contains(m, "next try") {
+			t.Errorf("%s: status %q", name, m)
+		}
+		if ents, _ := os.ReadDir(n.Paths.Models()); len(ents) != 0 {
+			t.Errorf("%s: left behind %v", name, ents)
+		}
+		diskFree = func(string) (uint64, uint64, error) { return 1<<30 + 1<<20, 0, nil }
+		due(n)
+		n.startRecipe()
+		settle(n)
+		if got := p.statuses(); !slices.Equal(got, []string{"r failed", "r applied"}) {
+			t.Errorf("%s with room: sent %+v", name, p.sent)
+		}
 	}
 }
 

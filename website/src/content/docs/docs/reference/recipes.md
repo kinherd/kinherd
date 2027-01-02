@@ -76,7 +76,8 @@ Linux nodes (node-linux/) send `os: "Linux <kernel> (<distro>)"`, `osVersion` = 
 `["aarch64","arm64"]` or `["x86_64","amd64"]`, `soc` = the device-tree SoC and/or the CPU model, and
 `manufacturer`/`model` from DMI or the device tree ([DEVICE_PROBE.md](https://github.com/kinherd/kinherd/blob/main/docs/DEVICE_PROBE.md), *Hello device facts*). A
 Linux recipe (`node.adapter: linux`) applies `node.config` keys `queueSize`, `maxInFlight` and `threads`, and the
-model tweak `numThreads`; others are reported as ignored in the `recipeStatus` notes.
+model tweak `numThreads`; others are reported as ignored in the `recipeStatus` notes. So is `numThreads` for a chat model:
+its package says `threads`.
 
 `diskReadMBps` is the sequential read speed of the volume that holds the node's chat model files (the slowest one,
 when there are several): at its start the node reads up to 256 MB or 3 seconds of a model file, without writing,
@@ -382,9 +383,11 @@ can start from those numbers, and the node's `benchmark` frames then replace the
    none until they are approved.
 3. The node verifies the recipe signature, downloads the packages it names (`GET /v1/packages/…`), verifies each
    manifest's signature and the files' SHA-256, installs them, applies `node.config` and the model tweaks,
-   benchmarks `verify.benchmark.model`, and compares with `expect`.
+   benchmarks `verify.benchmark.model`, and compares with `expect`. On Linux and on a Mac a chat model gives one short
+   answer instead, and the notes have its speed in tokens per second; `expect` is not checked for it.
 4. It sends the usual `benchmark` frame and `{"type":"recipeStatus","recipe":"<id>","version":<n>,
-   "status":"applied|failed|skipped|revoked","notes":"…"}`.
+   "status":"applied|failed|skipped|revoked","notes":"…"}`. For a chat model the Linux and Mac node sends only the
+   `recipeStatus`; the speed is in its notes.
 5. From version 0.3.8 a node tries a recipe again by itself when a try failed for a reason that may pass. Before, the
    Android app waited for **Apply** or a new version, and the Linux and Mac node tried again each time the hub sent its
    recipes, whatever the reason was.
@@ -397,9 +400,10 @@ can start from those numbers, and the node's `benchmark` frames then replace the
    waits while the network is metered (mobile data); **Apply** starts it at once.
 
    The Linux and Mac node does the same after 1, 5, 30, 120 and then every 360 minutes, also when a
-   package is not on the hub yet (404), so a recipe may be pushed before its package, and when too little RAM was free
-   for the model. Without a connection to the hub it does not try, and no try counts. It stops when the hub no longer
-   lists the recipe. Any other failure, such as a wrong digest or signature or a failed benchmark, is not repeated until
+   package is not on the hub yet (404), so a recipe may be pushed before its package, when too little RAM was free
+   for the model, and when the disk has no room for the model file and 1 GiB more. A chat model that did not load or
+   answer is tried again too, for example without a llama-server or after the node paused. Without a connection to the hub
+   it does not try, and no try counts. It stops when the hub no longer lists the recipe. Any other failure, such as a wrong digest or signature or a failed benchmark, is not repeated until
    the recipe (also under the same version, `kinherd recipe push -replace`), the trusted publisher keys, the pairing or
    the node's version changes. A recipe that was applied is applied again only for a new version, so raise `version` for
    every change.
@@ -409,6 +413,82 @@ can start from those numbers, and the node's `benchmark` frames then replace the
    been dead already when the recipe ended: the app for every recipe on the list, the Linux and Mac node for its last one.
 6. The hub stores the latest status per recipe version and node, with the node's device in the registry's device
    table. "Verified on N devices" counts distinct devices (manufacturer, model, SoC, OS) with `applied`.
+
+## Share a chat model from a computer
+
+Other people can use a chat model on your Linux computer or Mac only when it is a signed package of the hub. You need the
+admin key of the hub, a model as one `.gguf` file, and a node from version 0.3.8 on. `kinherd` is the
+[admin command](#cli-servercmdkinherd); it reads `AIGW_HUB` and `AIGW_ADMIN_KEY`.
+
+1. **Install llama.cpp** on the computer: [how to](/docs/reference/chat-models/#1-install-llamacpp).
+2. **Make a publisher key** and note the key id it prints. Put the content of `publisher.pub` into `AIGW_PUBLISHER_KEYS` of
+   the hub and restart the hub.
+
+   ```sh
+   kinherd keygen -out ~/.aigw -name publisher
+   ```
+3. **Let the computer trust the key.** Pair it with the key id, then start the node:
+
+   ```sh
+   kinherd-node pair <hub address> --publisher <key id>
+   kinherd-node install
+   ```
+
+   On a computer that is paired already, add `--again` to `pair` and a `--publisher` for every key it should trust, also
+   for those it trusts now: packages of a key you leave out stop. The hub then lists the computer as a new node, and you
+   approve it again.
+4. **Make the package.** Put the model and a `manifest.json` into a folder, here `my-chat/`. `memoryMB` is what the model
+   needs when it is loaded. All fields: [Chat packages](/docs/reference/model-package/#chat-packages).
+
+   ```json
+   {
+     "schema": 1, "id": "my-chat", "version": "1",
+     "name": "My chat model",
+     "task": "chat", "runtime": "llama.cpp",
+     "file": "my-chat.gguf", "sha256": "",
+     "accelerators": ["cpu"], "memoryMB": 2000,
+     "llm": {"contextSize": 4096, "maxTokens": 2048}
+   }
+   ```
+5. **Sign it and push it.** The hub takes files up to 4096 MB; for a larger model raise `AIGW_PACKAGES_MAX_UPLOAD_MB` first.
+
+   ```sh
+   kinherd sign -hash -key ~/.aigw/publisher.key my-chat/manifest.json
+   kinherd package push my-chat
+   ```
+6. **Say which computers get it** in `my-chat.yaml`. For Linux write `os: {linux: ">=5"}` and `adapter: linux`.
+
+   ```yaml
+   schema: 1
+   id: my-chat-mac
+   version: 1
+   title: My chat model on my Macs
+   match:
+     os: {mac: ">=14"}
+   node:
+     adapter: mac
+   models:
+     - id: my-chat
+       version: "1"
+   verify:
+     benchmark: {model: my-chat}
+   ```
+
+   ```sh
+   kinherd sign -key ~/.aigw/publisher.key my-chat.yaml
+   kinherd recipe push my-chat.yaml
+   ```
+7. **Look at the computer.** It starts when it may serve: by default on mains power and after 10 minutes without use. It
+   downloads the model, loads it and asks it for one short answer. `kinherd-node status` then says under *Recipe*
+   `applied` with the speed, or `failed` with the reason and whether it tries again. Under *Chat* it names the package,
+   its version and who signed it, and says `others may use it: yes`, or `no` with the reason. After a new connection
+   the *Recipe* line has only the result and the time; the hub keeps the speed.
+8. **Offer it.** `yes` means that the computer takes requests of others. Who may send them is up to you: for family
+   and friends share the computer in a [group](https://github.com/kinherd/kinherd/blob/main/docs/GROUPS.md). On a hub with credits open *Credits* while the model is loaded,
+   switch the model on for others and set its price. The hub needs a suggested price for the model first
+   ([CREDITS.md](https://github.com/kinherd/kinherd/blob/main/docs/CREDITS.md)).
+
+What others can ask of it, and what stops it: [A chat model from a package](/docs/reference/chat-models/#a-chat-model-from-a-package).
 
 ## Chat recipe gates
 

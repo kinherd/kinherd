@@ -514,7 +514,8 @@ MCP, embeddings, the models router). The flags the node sets itself (`--model`, 
 
 A [chat package](MODEL_PACKAGE.md#chat-packages) is installed like every other package and runs in a llama-server of its
 own, on Linux and on a Mac. Only such a model can serve other owners, because its publisher signed what it is. It needs no
-entry in `config.json`.
+entry in `config.json`. How to get there from a model file, step by step:
+[Share a chat model from a computer](RECIPES.md#share-a-chat-model-from-a-computer).
 
 - **Program.** The llama-server is the one of the first `llm` entry in `config.json` that has a `binary`, with that
   entry's `binarySha256`, `librarySha256`, `runtime`, `sandbox`, `sandboxReadPaths` and `keepLoadedWhenPaused`. Without
@@ -531,8 +532,8 @@ entry in `config.json`.
 - **Memory.** Before each start the node compares `memoryMB` plus 256 MB with the memory that is free. The `memoryMB` of
   other chat models that run or start does not count as free. If it does not fit, the error names both numbers and the node
   tries again after at most a minute. A model from `config.json` is not checked and goes first: a package's model that does
-  not fit beside it waits. An entry that is paused or whose last start failed does not count, so when it starts later, both
-  can run. When two packages start together and only one fits, either of them can be the one that runs.
+  not fit beside it waits. An entry that is paused, or whose llama-server failed to start or has just stopped by itself, does
+  not count, so when it starts later, both can run. When two packages start together and only one fits, either of them can be the one that runs.
 - **Requests of other owners.** One answer has at most 400 tokens, including what the model thinks before it answers. `n`,
   `logprobs` and `top_logprobs` are dropped and nothing is taken from the prompt cache. Such a request never waits: while
   the model is busy it gets 429. So you wait for at most one answer of another owner. Its prompt may fill `contextSize`, and
@@ -570,7 +571,8 @@ entry in `config.json`.
   until it answers 200 (503 while the model loads), then advertises the model to the hub (a heartbeat within
   `policy.checkSeconds`).
 - **Health and restarts.** `/health` is checked every 15 s; three failures in a row, or the process exiting, stop it
-  and start it again with backoff (1 s, 2 s, … 60 s; reset after 10 minutes of uptime). The last lines of its output
+  and start it again with backoff (1 s, 2 s, … 60 s; reset after 10 minutes of uptime); a package's model waits between half
+  of that and all of it. The last lines of its output
   are in the error shown by `kinherd-node status`; a missing binary says so. The node starts and stops no `url` server: when
   the connection to its address fails in two checks in a row (being slow is no failure), its running requests end with 503.
 - **Requests.** The hub sends the client's OpenAI request; the node passes it to `llama-server`'s

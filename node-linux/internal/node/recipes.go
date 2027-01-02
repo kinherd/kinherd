@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -16,11 +17,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"kinherd.dev/hub/node-linux/internal/config"
 	"kinherd.dev/hub/node-linux/internal/hub"
+	"kinherd.dev/hub/node-linux/internal/llm"
 	"kinherd.dev/hub/node-linux/internal/pkg"
+	"kinherd.dev/hub/node-linux/internal/probe"
 	"kinherd.dev/hub/node-linux/internal/runtime"
 )
 
@@ -42,10 +46,14 @@ type recipeTry struct {
 	Basis string    `json:"basis"` // what the node was then (recipeBasis): after a change it starts over
 	Count int       `json:"count"`
 	At    time.Time `json:"at"`
-	// Again: the download or the hub failed, the hub does not have a package (yet), too little RAM was free, or the try
-	// did not end (the node stopped): tried again after recipeWaits. Anything else would fail again.
+	// Again: the download or the hub failed, the hub does not have a package (yet), too little RAM or disk was free, a chat
+	// model did not load or answer, or the try did not end (the node stopped): tried again after recipeWaits. Anything else
+	// would fail again.
 	Again bool `json:"again"`
 }
+
+// diskFree is what is free on the disk of a directory; tests replace it.
+var diskFree = probe.LiveEnv("").Statfs
 
 // recipeWaits are the waits before the next tries, as in the app.
 var recipeWaits = []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute, 2 * time.Hour, 6 * time.Hour}
@@ -464,7 +472,7 @@ func (n *Node) sendBenchmarks(due []hub.BenchResult) {
 }
 
 // apply installs the recipe's packages, loads them with its tweaks, applies node.config and runs the verify
-// benchmark. again: it failed because of the download, the hub or the free RAM, so a later try can succeed.
+// benchmark. again: a later try can succeed (recipeTry.Again).
 func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.LoadOptions, again bool) {
 	var log []string
 	for k, v := range r.Node.Config {
@@ -486,12 +494,12 @@ func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.
 		}
 	}
 	dl := n.newDownloads()
-	in := &pkg.Installer{HTTP: dl.client(), Base: httpBase(n.Creds.WSURL), Token: n.Creds.Token, Root: n.Paths.Models(), Keys: n.Keys}
+	in := &pkg.Installer{HTTP: dl.client(), Base: httpBase(n.Creds.WSURL), Token: n.Creds.Token, Root: n.Paths.Models(), Keys: n.Keys, Free: diskFree}
 	tweaks = map[string]runtime.LoadOptions{}
 	for _, m := range r.Models {
 		_, note, err := in.Install(n.work, m.ID, string(m.Version))
 		if err != nil {
-			return "failed", strings.Join(append(log, m.ID+": "+err.Error()), "; "), nil, dl.again
+			return "failed", strings.Join(append(log, m.ID+": "+err.Error()), "; "), nil, dl.again || errors.Is(err, syscall.ENOSPC)
 		}
 		log = append(log, note)
 		p, err := pkg.Load(filepath.Join(n.Paths.Models(), m.ID), n.Keys, true)
@@ -502,7 +510,9 @@ func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.
 		for k, v := range m.Tweaks {
 			switch k {
 			case "numThreads":
-				if f, ok := v.(float64); ok && f >= 1 && f <= 64 {
+				if p.Manifest.Task == pkg.TaskChat {
+					log = append(log, m.ID+": tweak numThreads not used for a chat model (its package says threads)")
+				} else if f, ok := v.(float64); ok && f >= 1 && f <= 64 {
 					o.Threads = int(f)
 				}
 			default:
@@ -514,7 +524,19 @@ func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.
 			return "failed", strings.Join(append(log, fmt.Sprintf("%s: revoked by list serial %d", m.ID, l.Serial)), "; "), nil, false
 		}
 		tweaks[m.ID] = o
-		n.install(p, o)
+		if l, s := n.chat(m.ID); s == nil || l == nil || !l.Ready() || s.pkg.ManifestSHA256 != p.ManifestSHA256 { // a chat model that answers goes on
+			n.install(p, o)
+		}
+		n.mu.Lock()
+		s := n.slots[m.ID]
+		n.mu.Unlock()
+		why, again := s.err, s.lowRAM
+		if p.Manifest.Task == pkg.TaskChat {
+			if s.chat != nil {
+				why = n.waitChat(s)
+			}
+			again = !s.gone.Load()
+		}
 		if p.SignedBy == "" || !n.Keys.Has(p.SignedBy) { // the key left while the model loaded
 			n.mu.Lock()
 			s := n.slots[m.ID]
@@ -525,11 +547,8 @@ func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.
 			}
 			return "failed", strings.Join(append(log, m.ID+": publisher key "+p.SignedBy+" is no longer trusted"), "; "), nil, false
 		}
-		n.mu.Lock()
-		s := n.slots[m.ID]
-		n.mu.Unlock()
-		if s.state != "loaded" {
-			return "failed", strings.Join(append(log, m.ID+": "+s.err), "; "), tweaks, s.lowRAM
+		if why != "" {
+			return "failed", strings.Join(append(log, m.ID+": "+why), "; "), tweaks, again
 		}
 		notes := phoneOnlyNote(p.Manifest)
 		if s.model != nil {
@@ -540,13 +559,83 @@ func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.
 		}
 	}
 	if v := r.Verify.Benchmark; v.Model != "" {
-		res, err := n.verifyBench(v.Model, v.Expect)
-		log = append(log, res)
+		l, _ := n.chat(v.Model)
+		var res string
+		var err error
+		if l != nil {
+			res, err = n.verifyChat(l, v.Expect)
+		} else {
+			res, err = n.verifyBench(v.Model, v.Expect)
+		}
+		if res != "" {
+			log = append(log, res)
+		}
 		if err != nil {
-			return "failed", strings.Join(append(log, err.Error()), "; "), tweaks, false
+			return "failed", strings.Join(append(log, err.Error()), "; "), tweaks, l != nil
 		}
 	}
+	if !n.recipeModelsPresent(r) { // enforceMu was free at times
+		return "failed", strings.Join(append(log, "a model was unloaded meanwhile: its publisher key was removed or it was revoked"), "; "), nil, false
+	}
 	return "applied", strings.Join(log, "; "), tweaks, false
+}
+
+// waitChat waits until the chat model of s has loaded, or says why it has not. Meanwhile it lets go of enforceMu, which its
+// user holds, as a download does (newDownloads).
+func (n *Node) waitChat(s *slot) string {
+	n.enforceMu.Unlock()
+	defer n.enforceMu.Lock()
+	t := time.NewTicker(loadingEvery)
+	defer t.Stop()
+	for {
+		st := s.chat.Status()
+		switch {
+		case s.gone.Load():
+			return n.unservableWhy(s)
+		case st.State == llm.StateLoaded:
+			return ""
+		case st.State == llm.StateError:
+			return llm.RedactHome(st.Error) // the hub hears it
+		case !st.Active || n.work.Err() != nil:
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			return "the node paused before the model had loaded: " + n.decision.Reason
+		}
+		select {
+		case <-n.work.Done():
+		case <-t.C:
+		}
+	}
+}
+
+// verifyChat asks the chat model for one short answer and says how fast it wrote it. It lets go of enforceMu as waitChat does.
+func (n *Node) verifyChat(l *llm.Server, expect map[string]string) (string, error) {
+	n.enforceMu.Unlock()
+	defer n.enforceMu.Lock()
+	other := false
+	a := l.Chat(hub.WithOtherOwner(n.work, &other), []byte(`{"messages":[{"role":"user","content":"Count from 1 to 50."}],"max_tokens":64,"temperature":0}`),
+		n.Settings.QueueSize, nil)
+	var c struct {
+		Timings struct {
+			Tokens int     `json:"predicted_n"`
+			Speed  float64 `json:"predicted_per_second"`
+		} `json:"timings"`
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	err := json.Unmarshal(a.Body, &c)
+	switch {
+	case a.Status != 200:
+		return "", fmt.Errorf("verify: %s", c.Error.Message)
+	case err != nil || c.Timings.Tokens == 0:
+		return "", fmt.Errorf("verify: model %s gave no answer", l.ID)
+	}
+	res := fmt.Sprintf("%d tokens at %.1f tokens per second (%s)", c.Timings.Tokens, c.Timings.Speed, l.Status().Backend)
+	if len(expect) > 0 {
+		res += ", expect not checked (for picture models)"
+	}
+	return res, nil
 }
 
 // verifyBench runs the model 12 times on a synthetic photo (2 warm-up runs) and checks the expectations.

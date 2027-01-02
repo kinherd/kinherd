@@ -272,6 +272,7 @@ func TestChatPackage(t *testing.T) {
 			"loraScale": 0.5, "cpuMask": "6,7", "gpuLayers": 0, "mtp": "draft.gguf", "mtpDraft": 2}}
 	h := newFakeHub(t, map[string][]byte{"manifest.json": s.sign(t, doc), "model.gguf": model, "adapter.gguf": lora})
 	in := &Installer{HTTP: h.srv.Client(), Base: h.srv.URL, Token: h.token, Root: t.TempDir(), Keys: s.keys}
+	in.Free = func(string) (uint64, uint64, error) { return uint64(len(model)) + 1<<30, 0, nil } // the adapter comes out of the spare GiB
 	if changed, note, err := in.Install(context.Background(), "tiny", "1.0"); err != nil || !changed {
 		t.Fatalf("install: %v %v %s", changed, err, note)
 	}

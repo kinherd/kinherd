@@ -366,8 +366,8 @@ node-linux/test/install-e2e.sh TFLITE_DIR      # Docker: the installer against a
 `test/install-e2e.sh` serves a simulated release (the node binary, a `build-tflite.sh` library from `TFLITE_DIR`,
 `install.sh`, `SHA256SUMS`) from one container and a hub from another, then in a plain `ubuntu:22.04` container as an
 unprivileged user: `curl … | sh -s -- --hub … --publisher …` → device-flow approval through the admin API → the
-installer finishes (no systemd in the container, so it says to run `kinherd-node run`) → the recipe installs the
-package → a real image runs through the hub on the release's TFLite library → a second install skips pairing → a
+installer finishes (no systemd in the container, so it says to run `kinherd-node run --always`) → the recipe
+installs the package → a real image runs through the hub on the release's TFLite library → a second install skips pairing → a
 tampered `SHA256SUMS` is refused with nothing installed → root is refused → `--uninstall` leaves no file behind and
 the hub stops listing the model. `PLATFORM=linux/amd64` runs it on amd64 (emulated on an arm64 Mac). The
 systemd user service itself is not exercised (no user manager in the container).

@@ -407,7 +407,8 @@ service_step() { # service_step BIN REPLACED: install (or refresh) the user serv
     fi
   else
     step "No systemd user session here: run the node yourself"
-    say "    $1 run          (foreground; e.g. under your init system, tmux or a container entrypoint)"
+    say "    $1 run --always          (with --always it also answers on battery and while the computer is in use)"
+    say "    It runs in the foreground, e.g. under your init system, tmux or a container entrypoint."
   fi
 }
 

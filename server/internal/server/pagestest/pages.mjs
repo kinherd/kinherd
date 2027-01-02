@@ -113,9 +113,18 @@ try {
     got.response = x.hex(answer.body) === v.response.body && answer.type === v.response.contentType
     got['response with a flipped bit'] = await refused(x.open(sent, flipped(bytes(v.response.envelope))))
     got['response to another request'] = await refused(x.open(await x.seal(job, q.node, q.model, q.contentType, bytes(q.body)), bytes(v.response.envelope)))
+    // the same answer with a shorter content: its key and nonce are the last two HMACs that open makes
+    const macs = [], sign = SubtleCrypto.prototype.sign, sealedAnswer = bytes(v.response.envelope)
+    SubtleCrypto.prototype.sign = async function (...a) { const mac = await sign.apply(this, a); macs.push(new Uint8Array(mac)); return mac }
+    await x.open(sent, sealedAnswer)
+    SubtleCrypto.prototype.sign = sign
+    const aad = Uint8Array.from([...sealedAnswer.slice(0, 14), ...new TextEncoder().encode('aigw-resp-v1\0'), ...sent.enc])
+    const holding = (...plain) => x.open(sent, Uint8Array.from([...sealedAnswer.slice(0, 46), ...x.aeadSeal(macs.at(-2), macs.at(-1).slice(0, 12), aad, Uint8Array.from(plain))]))
+    got['an empty answer'] = (await holding(0, 0)).body.length === 0
+    for (const plain of [[], [0], [0, 5]]) got['an answer of ' + plain.length + ' bytes'] = await holding(...plain).then(() => false, (e) => e.message === 'The sealed answer is malformed.')
     return got
   }, vectors)
-  assert.equal(Object.keys(sealing).length, 9)
+  assert.equal(Object.keys(sealing).length, 13)
   for (const [what, ok] of Object.entries(sealing)) assert.ok(ok, 'sealing vectors: ' + what)
 
   console.log('a known device is never passed over for an unknown one')

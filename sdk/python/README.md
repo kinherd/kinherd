@@ -87,14 +87,35 @@ llm = "qwen2.5-1.5b-instruct"
 completion, meta = chat_sealed(hub, key, llm, "Say hello", pins, max_tokens=50)
 ```
 
-`run_sealed` returns error answers of the hub and the node; `chat_sealed` raises `SealingError` for them. Without a pin
-both refuse, unless you pass `trust_on_first_use=True` and keep `pins` afterwards. Sealed chat comes in one piece (no
-streaming) and needs a node that accepts it; others answer 415 `unsupported_media_type`.
+`run_sealed` returns error answers of the hub and the node; `chat_sealed` raises `SealingError` for them. Sealed chat comes
+in one piece (no streaming) and needs a node that accepts it; others answer 415 `unsupported_media_type`.
+
+Without a pin both raise `job_key_unpinned` and send nothing: the hub names the key of each device, and could name one of
+its own to read your request. What you can do depends on whose device it is:
+
+- **Your own:** compare the fingerprint with the one the device itself shows, and put it into `pins`. For a device shared
+  with you in a group, ask its owner what it shows.
+- **A stranger's:** you cannot check the fingerprint, only trust the first one you see. Call once with
+  `trust_on_first_use=True`: the fingerprint is then in `pins`. Save `pins`, and pass them from then on without
+  `trust_on_first_use`:
+
+```python
+photo, pins = open("photo.jpg", "rb").read(), {}
+run_sealed(hub, key, "clip-l14-336", "image/jpeg", photo, pins, trust_on_first_use=True)   # pins now names one device
+run_sealed(hub, key, "clip-l14-336", "image/jpeg", photo, pins)                            # only that device, or an error
+```
+
+After that, a request goes to that device or is not sent. Another fingerprint under its name raises `job_key_mismatch`:
+the app or node was installed again, or it is another device or a key of the hub, and you cannot tell which. If the hub
+names only other devices, you get `job_key_unpinned`. This does not show that the first fingerprint was the right one, and
+the owner of a device can read what you send to it, with or without a pin. With `trust_on_first_use=True` left on, a device
+under a new name is trusted without an error whenever the hub names none from `pins`.
 
 On a hub with [credits](../../docs/CREDITS.md) a key without a limit pays at most the suggested price on another
 account's device, and `meta["charged"]` is what a run cost. When every device is too dear, both functions raise
-`max_price_exceeded` with the hub's reason. A pin comes before the price. To take the cheapest device each time, start
-with empty pins.
+`max_price_exceeded` with the hub's reason. A pin comes before the price. To take the cheapest device each time, turn
+on *Cheapest device first* for the key (*Credits* on your account page) and start each call with empty pins and
+`trust_on_first_use=True`: it then trusts whatever device the hub names first.
 
 ## The hub's address
 

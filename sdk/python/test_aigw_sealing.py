@@ -248,6 +248,8 @@ class RelayHelper(unittest.TestCase):
         with self.assertRaises(s.SealingError) as c:
             s.run_sealed(self.url, "k", "m", "text/plain", b"hi", pins)
         self.assertEqual(c.exception.code, "job_key_unpinned")
+        for text in ("If it is yours, pin the one it shows", "A stranger's you cannot check", "trust_on_first_use=True"):
+            self.assertIn(text, c.exception.message)
         self.assertEqual(self.seen, [])  # nothing was sent to an unpinned node
         st, meta, inner = s.run_sealed(self.url, "k", "m", "text/plain", b"hi", pins, trust_on_first_use=True)
         self.assertEqual((st, meta["servedBy"], inner), (200, "tv", {"echo": "hi"}))
@@ -260,6 +262,19 @@ class RelayHelper(unittest.TestCase):
             s.run_sealed(self.url, "k", "m", "text/plain", b"hi", {"tv": "0" * 64}, trust_on_first_use=True)
         self.assertEqual(c.exception.code, "job_key_mismatch")
 
+
+    def test_first_fingerprint_is_kept(self):
+        """What the README says of a stranger's device: trusted once, then that device or an error."""
+        other = s.sign_jobkey_ed25519(s.x25519_public(bytes(32)), bytes(range(32)), self.jk["iat"], self.jk["exp"])
+        pins = {}
+        s.run_sealed(self.url, "k", "m", "text/plain", b"hi", pins, trust_on_first_use=True)
+        for name, code, text in (("tv", "job_key_mismatch", "installed again"), ("new", "job_key_unpinned", "")):
+            self.keys = [{"node": name, "jobKey": other}]
+            with self.assertRaises(s.SealingError) as c:
+                s.run_sealed(self.url, "k", "m", "text/plain", b"hi", pins)
+            self.assertEqual(c.exception.code, code)
+            self.assertIn(text, c.exception.message)
+        self.assertEqual((pins, len(self.seen)), ({"tv": self.fp}, 1))
 
     def test_pin_wins_over_tofu(self):
         other = s.sign_jobkey_ed25519(s.x25519_public(bytes(32)), bytes(range(32)), self.jk["iat"], self.jk["exp"])

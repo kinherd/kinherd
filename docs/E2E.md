@@ -417,7 +417,7 @@ hub     → client: {"sealed": "…", "servedBy", "via", "path", "price", "charg
   the URL names; `stream` is ignored). The node runs it in one piece and seals its `chat.completion` answer; the
   token counts go out in the clear in `result.usage`. The hub applies the chat timeout (`openai.chatTimeoutSec`)
   and the token floor below. The node keeps its own chat rules (owner only for a chat model no signed package
-  backs, its `maxTokens` cap, revocation). A Linux or Mac node also holds the rules that the hub cannot check here:
+  backs, its `maxTokens` cap, at most 400 tokens for another owner, revocation). A Linux or Mac node also holds the rules that the hub cannot check here:
   `n` is 1, and contents are text or inline `data:` images, at most 16 (else a sealed 400 `bad_request`).
 - **Which nodes answer sealed chats.** The Android app, and Linux and Mac nodes newer than version 0.3.8, which list
   `sealed-chat` in their hello. Up to version 0.3.8 they answer a plain 415 before they open anything, so the request

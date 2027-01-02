@@ -399,7 +399,7 @@ func TestAccountCreditsSwitchOfChatModels(t *testing.T) {
 		c.Market.MinPrice, c.Market.MaxPrice = 1, 100
 	})
 	e.srv.setLedger(e.st)
-	e.pushTable(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"signed":1,"local":1,"old":1,"other":1,"missing":1}}`)
+	e.pushTable(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"signed":1,"local":1,"old":1,"other":1,"missing":1,"stub-embed":1}}`)
 	files := chatPkgFiles(t, priv, "signed", "1")
 	for _, f := range []map[string][]byte{files, chatPkgFiles(t, priv, "other", "1")} {
 		if r := e.do("POST", "/v1/admin/packages", adminKey, tarBytes(f), "Content-Type", "application/x-tar"); r.status != 201 {
@@ -416,7 +416,7 @@ func TestAccountCreditsSwitchOfChatModels(t *testing.T) {
 		models = append(models, m)
 	}
 	alice, owner := creditsUser(e, "alice")
-	e.chatNode(owner, "alice.pc", fakenode.Options{Models: models})
+	e.chatNode(owner, "alice.pc", fakenode.Options{Models: append(models, fakenode.DefaultModels()[0])}) // a picture model has a switch and no such words
 	_, page := alice.get("/account/credits")
 	for _, m := range models {
 		if got := strings.Contains(page, `aria-label="Share `+m.ID+` on pc"`); got != (m.ID == "signed") || got != e.srv.shareable(m) {
@@ -426,6 +426,12 @@ func TestAccountCreditsSwitchOfChatModels(t *testing.T) {
 	if n := strings.Count(page, "Only you can use this model."); n != 4 {
 		t.Errorf("%d models only for their owner, want 4", n)
 	}
+	const length, whose = "The price is for one message and one answer of at most 400 tokens.", "This device then writes text for people you do not know. You do not see who they are, and they do not see your name."
+	lacks(t, "signed", text(blockOf(t, page, shareBlock(keyIDOf(t, e, "alice.pc"), "signed"))), length, whose)
+	if n := strings.Count(page, length); n != 1 {
+		t.Errorf("%d models say what a chat costs, want 1", n)
+	}
+	lacks(t, "the price list", text(page), "A chat model on somebody else's device gives one answer for this price, of at most 400 tokens.")
 }
 
 // While a computer waits or its chat model loads, the node calls every chat model local. The page then goes by the hub's

@@ -268,7 +268,7 @@ func TestMarketPageChat(t *testing.T) {
 	offers := publicOffers([]marketRow{{Model: "llm", Task: protocol.TaskChat, Listings: 1, MinPrice: credits.Unit}}, table)
 	w := httptest.NewRecorder()
 	renderPublic(w, httptest.NewRequest("GET", "/public/market", nil), "market", map[string]any{"Title": "t", "Offers": offers})
-	lacks(t, "chat", text(w.Body.String()), "llm Chat: you write, the model answers. 1 device offers it now.")
+	lacks(t, "chat", text(w.Body.String()), "llm Chat: you write, the model answers. One answer has at most 400 tokens. A token is a short word or a piece of a longer one. 1 device offers it now.")
 }
 
 // What a device says about a model is text on the page. The hub takes no such id today, so the page gets it directly.

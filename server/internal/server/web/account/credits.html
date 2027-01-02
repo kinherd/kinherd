@@ -65,6 +65,10 @@
       {{else}}<div class="meta"><span>No suggested price here yet, so it stays private.</span></div>{{end}}
       {{with .NotOffered}}<div class="meta"><span>{{.}}</span></div>{{end}}
       {{if .Undecided}}<div class="meta"><span>It is not loaded now. Once it is, this page says whether others can get it.</span></div>{{end}}
+      {{if and .Chat .Priced}}<ul class="facts small">
+        <li>The price is for one message and one answer of at most 400 tokens. A token is a short word or a piece of a longer one.</li>
+        <li>This device then writes text for people you do not know. You do not see who they are, and they do not see your name.</li>
+      </ul>{{end}}
       {{if .Priced}}{{$typed := and $.Typed (eq $.Typed.At .ID)}}<div class="priced">
         {{if .Fixed}}<p>The price is fixed on this hub.</p>
         {{else}}<form method="post" action="/account/credits/share">
@@ -114,6 +118,7 @@
   {{if .HavePrices}}
   <p class="muted">Credits per request, by size of the request: small (up to 64 KB of request data), medium (up to 1 MB), large (more than that). Price list {{.PriceVersion}}.</p>
   <p class="muted">The owner of a device may ask more or less. A key pays at most these prices, unless you set a limit for it or its program allows more.</p>
+  <p class="muted">A chat model on somebody else's device gives one answer for this price, of at most 400 tokens. A token is a short word or a piece of a longer one.</p>
   <div class="tablewrap"><table class="credits-table">
     <thead><tr><th>Model</th><th class="num">Small</th><th class="num">Medium</th><th class="num">Large</th><th>On offer now</th></tr></thead>
     <tbody>{{range .Prices}}<tr><td>{{.Model}}</td><td class="num">{{.Price.S}}</td><td class="num">{{.Price.M}}</td><td class="num">{{.Price.L}}</td><td>{{.Offer}}</td></tr>{{end}}</tbody>

@@ -122,7 +122,8 @@ above, 12 for `clip-vit-b16` means 12, 48 and 100.
   `market.requireSealAlias` or `market.requirePerBuyerKeys` asks for. `/public/market` shows the same as a page, for every size and next to the suggested prices, without the test
   model `stub-embed`. Without credits mode it answers 404.
 
-The price is for one request, however long a chat answer gets: nodes report tokens and nothing signs them. A device
+The price is for one request. It does not go by the length of a chat answer: nodes report tokens and nothing signs them.
+An answer for another owner has at most 400 tokens ([LLM.md](LLM.md), "Shared serving"). A device
 that asks more for a small request than one buyer may pay its owner per day (`market.pairSharePercent` of
 `market.maxEarnPerDay`) is never offered, so keep the highest price below that.
 

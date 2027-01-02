@@ -76,6 +76,7 @@ type creditModel struct {
 	Serving    bool   // in the device's current report and the device serves now: others can use it
 	Paused     bool   // in PUT /v1/listings: nobody gets it, not even the owner
 	Stands     bool   // it is on the market, also when it is paused and nobody can use it until that ends
+	Chat       bool   // in the device's current report it is a chat model
 	OwnerOnly  bool   // others never get it, shared or not: see Server.onlyForOwner
 	Undecided  bool   // it is not loaded, so the device has not said yet whether others get it
 	NotOffered string // why accounts that do not know the device cannot use it although it serves it; "" when OwnerOnly says it
@@ -405,7 +406,7 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 			mo, reported := live[k.ID][id]
 			m := creditModel{ID: shareBlock(k.ID, id), Model: id, Shared: offered(l), Serving: d.Online && d.Wait == nil && reported,
 				Paused: l.ID != 0 && !l.Enabled, Stands: l.Visibility == store.VisibilityMarket,
-				OwnerOnly: reported && a.s.onlyForOwner(mo), Undecided: reported && a.s.undecided(mo)}
+				Chat: reported && mo.Task == protocol.TaskChat, OwnerOnly: reported && a.s.onlyForOwner(mo), Undecided: reported && a.s.undecided(mo)}
 			if !m.OwnerOnly {
 				m.NotOffered = notOffered[m.ID]
 			}

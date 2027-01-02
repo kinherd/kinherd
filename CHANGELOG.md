@@ -55,6 +55,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - Beside the switches, the page says that people on the same network cannot use a device for credits, when earnings can be spent, and what is taken out of each payment.
 - A browser asks for the market page and `GET /public/v1/market` each time instead of keeping them for 5 minutes, so an offer that ended is gone at the next look.
 - Credits says in the history which uses cost nothing and have no line there, for example a request that was refused or got no answer. There is nothing to report for them.
+- Beside the switch of a chat model, Credits says that the price is for one message and one answer of at most 400 tokens, that your device then writes text for people you do not know, and that neither of you sees who the other is. The list of prices and the market page name the same length.
 - Credits has the earnings of today above those of the last 30 days, and explains the fee only once, beside the switches.
 - Operators get reports as the event `credits.reported` and at `GET /v1/admin/credits/reports`.
 

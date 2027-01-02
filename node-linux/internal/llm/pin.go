@@ -700,7 +700,7 @@ func verify(ctx context.Context, pr *progress, c Config, bin, stateFile string, 
 		ne := pinEntry{SHA256: got, Config: t.cfg, From: t.from, Path: t.path, stamp: st, At: e.At}
 		switch {
 		case t.want != "" && got != t.want:
-			return Pins{}, nil, nil, refused("%s %s: sha256 mismatch (config.json %s…, file %s…); refusing to start llama-server",
+			return Pins{}, nil, nil, refused("%s %s: sha256 mismatch (expected %s…, file %s…); refusing to start llama-server",
 				t.role, t.path, t.want[:12], got[:12])
 		case t.want != "":
 			hashedHere[t.path+"\x00"+t.want] = st

@@ -128,6 +128,9 @@ func (s *Server) Chat(ctx context.Context, body []byte, queue int, emit func(chu
 	if !s.vision() && HasImages(body) {
 		return errAnswer(400, "bad_request", "model "+s.ID+" does not take images (configure its mmproj, docs/LLM.md)", 0)
 	}
+	if s.Package && s.otherOwner(ctx) { // never waits, so the owner waits for one answer of theirs at most
+		queue = 0
+	}
 	if int(s.queued.Load()) >= max(queue, 0) {
 		select {
 		case s.sem <- struct{}{}: // a free slot after all
@@ -153,10 +156,10 @@ func (s *Server) do(ctx context.Context, base string, req map[string]json.RawMes
 	// decided now that the slot is taken, for the engine that runs now (it may have restarted while the request
 	// waited, also without its sandbox); the dialler refuses another engine than this one
 	s.mu.Lock()
-	state, gen, why, reach := s.state, s.gen, s.ownerOnlyLocked(), s.reach
+	state, active, gen, why, reach := s.state, s.active, s.gen, s.ownerOnlyLocked(), s.reach
 	base = s.base
 	s.mu.Unlock()
-	if state != StateLoaded {
+	if state != StateLoaded || !active { // also one told to stop while the request waited
 		return s.notAvailable()
 	}
 	if why != "" && s.otherOwner(ctx) { // the same answer as a model that is not running: the reason stays in the log and status
@@ -182,6 +185,9 @@ func (s *Server) do(ctx context.Context, base string, req map[string]json.RawMes
 	}
 	req["model"], _ = json.Marshal(s.ID)
 	limit := s.maxTokens()
+	if s.Package && s.otherOwner(ctx) {
+		limit = boundOther(req, limit)
+	}
 	n := limit
 	for _, k := range []string{"max_tokens", "max_completion_tokens"} {
 		var v int64
@@ -247,6 +253,18 @@ func (s *Server) do(ctx context.Context, base string, req map[string]json.RawMes
 		a.Usage = usage
 	}
 	return a
+}
+
+// MaxOtherOwnerTokens is the longest answer a package's model gives another owner (docs/LLM.md, "A chat model from a
+// package").
+const MaxOtherOwnerTokens = 400
+
+// boundOther bounds what another owner's request costs: the length of its answer (the new limit), one answer, and no use
+// of the prompts read before, whose timing would tell about other people's chats.
+func boundOther(req map[string]json.RawMessage, limit int64) int64 {
+	delete(req, "n")
+	req["cache_prompt"] = json.RawMessage("false")
+	return min(limit, MaxOtherOwnerTokens)
 }
 
 type openAIUsage struct {

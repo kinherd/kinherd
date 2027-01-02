@@ -57,7 +57,14 @@ type Server struct {
 	OtherOwner func(ctx context.Context) (other, known bool)
 	// NodeMemMB is the node's own memory cap (nodeMemoryMaxMB): the engine's default cap leaves room for it.
 	NodeMemMB int
+	// Package marks the model of an installed package, which the node may offer to other owners: what one request of
+	// theirs costs is bounded (chat.go, boundOther). OwnerOnly, when set, is why it is its owner's all the same.
+	Package   bool
+	OwnerOnly string
+	// FreeMB is the memory llama-server may use now (0: not known). A start that needs more waits; nil: no check.
+	FreeMB func() int
 
+	*seat
 	client *http.Client
 	sem    chan struct{}
 	queued atomic.Int32
@@ -93,17 +100,29 @@ type Server struct {
 	// check clears it. checkSeq numbers the checks. pendingWarned: the log said so once for that check.
 	checkOwner, checkSeq atomic.Int64
 	pendingWarned        atomic.Bool
-	// prepGen numbers the starts' preparations; prepMu is held while one makes or removes its files (the fixed paths
-	// in the state directory): a preparation given up on (a pause, a hung file system) that finishes after a later
-	// start began neither makes nor removes them.
-	prepGen  atomic.Int64
-	prepMu   sync.Mutex
-	landlock string // what the start helper reported about Landlock (LandlockYes/LandlockNo line)
-	sbox     *SandboxStatus
+	landlock             string // what the start helper reported about Landlock (LandlockYes/LandlockNo line)
+	sbox                 *SandboxStatus
 	// reach ends (lose) when connections to a url model's address fail (external): its running requests end too.
 	reach context.Context
 	lose  context.CancelFunc
 }
+
+// seat is what the servers of one model id share: their files in the state directory and the names of their systemd units.
+// A package can replace a config.json entry or another version of itself, so turn lets one llama-server of them run at a
+// time.
+type seat struct {
+	turn chan struct{}
+	// prepGen numbers the starts' preparations; prepMu is held while one makes or removes its files (the fixed paths
+	// in the state directory): a preparation given up on (a pause, a hung file system) that finishes after a later
+	// start began neither makes nor removes them.
+	prepGen atomic.Int64
+	prepMu  sync.Mutex
+}
+
+func newSeat() *seat { return &seat{turn: make(chan struct{}, 1)} }
+
+// seats are the shared ones, by state directory and model id.
+var seats sync.Map
 
 // pinCheckHook runs before the running pin checks; tests make it hang. noAnswerGrace is added to twice the check
 // deadline before running checks that do not answer make the model owner-only (tests shorten it).
@@ -208,6 +227,8 @@ func (s *Server) otherOwner(ctx context.Context) bool {
 // sockets and localhost), a check that found gaps, or no check yet.
 func (s *Server) ownerOnlyLocked() string {
 	switch sb := s.sbox; {
+	case s.OwnerOnly != "":
+		return s.OwnerOnly
 	case s.URL != "": // a server you run yourself: the node starts and contains nothing (and the hub offers it to you only)
 		return ""
 	case sb == nil:
@@ -233,7 +254,7 @@ func New(c Config, log *slog.Logger) *Server {
 		log = slog.Default()
 	}
 	s := &Server{Config: c, Log: log.With("llm", c.ID), sem: make(chan struct{}, c.parallel()),
-		changed: make(chan struct{}), state: StateUnloaded}
+		changed: make(chan struct{}), state: StateUnloaded, seat: newSeat()}
 	s.reach, s.lose = context.WithCancel(context.Background())
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil // llama-server is local: never through a proxy
@@ -431,6 +452,10 @@ func (s *Server) Run(ctx context.Context) {
 		s.set(func() { s.state, s.err = StateError, err.Error() })
 		s.Log.Error("chat model not usable", "err", err)
 		return
+	}
+	if s.URL == "" && s.PinFile != "" {
+		shared, _ := seats.LoadOrStore(filepath.Join(filepath.Dir(s.PinFile), s.ID), s.seat)
+		s.seat = shared.(*seat)
 	}
 	attempt := 0
 	var passing RefusedError // the passing refusal of the last start
@@ -723,6 +748,9 @@ func (s *Server) prepare(ctx context.Context, pr *progress, my int64) (*launch, 
 	return l, nil
 }
 
+// spareMB is what a start leaves free beside the model (FreeMB).
+const spareMB = 256
+
 // process runs llama-server once: until it exits (an error), is deactivated or ctx ends (nil), fails to load in
 // time or stops answering health checks (an error; it is stopped), or a pinned file changes or it loads a
 // library that is not pinned (a *RefusedError).
@@ -744,6 +772,17 @@ func (s *Server) process(ctx context.Context) error {
 			}
 		}
 	}()
+	select {
+	case s.turn <- struct{}{}:
+		defer func() { <-s.turn }()
+	case <-stepCtx.Done():
+		return nil
+	}
+	if s.FreeMB != nil {
+		if free := s.FreeMB(); free > 0 && free < s.MemoryMB+spareMB {
+			return fmt.Errorf("not enough memory: the model needs %d MB plus %d MB to spare, %d MB is free", s.MemoryMB, spareMB, free)
+		}
+	}
 	my := s.prepGen.Add(1) // a preparation of an earlier start that is still running changes nothing from now
 	// checking the files (hashing them) has no deadline while it reads, only one for reading nothing (a hung file
 	// system); it ends with this start (a pause, a node stop), so an abandoned hash does not go on

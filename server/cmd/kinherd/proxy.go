@@ -271,11 +271,12 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			apierr.WriteOpenAI(w, apierr.PayloadTooLarge, fmt.Sprintf("body larger than %d MB", large.Limit>>20))
 			return
 		}
-		if err == nil {
-			o, err = jsonobj.Parse(b)
-		}
 		if err != nil {
-			apierr.WriteOpenAI(w, apierr.BadRequest, "body must be a JSON object")
+			apierr.WriteOpenAI(w, apierr.BadRequest, "could not read the body")
+			return
+		}
+		if o, err = jsonobj.Parse(b); err != nil {
+			apierr.WriteOpenAI(w, apierr.BadRequest, "body must be a JSON object: "+err.Error())
 			return
 		}
 		if o.String("model") == "" {

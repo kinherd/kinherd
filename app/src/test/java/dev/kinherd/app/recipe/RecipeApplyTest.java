@@ -444,6 +444,7 @@ public class RecipeApplyTest {
             m.welcomed(null);
             m.message(null, "recipes", recipes);
             await(downloading);
+            drain(lists); // the first can download before the second is queued
             assertEquals("queued", m.activity("second"));
             m.welcomed(null);
             finish.countDown();

@@ -94,8 +94,9 @@ func TestProviderCallerLeavesBeforeTheAnswer(t *testing.T) {
 	}
 }
 
-// An answer in one piece counts like a stream: what the provider reports, else the hub's estimate of the prompt and of
-// the text that came. What the provider refused, and what it never had, counts nothing.
+// An answer in one piece counts what the provider reports, else the hub's estimate of the prompt and of the answer's text.
+// One that breaks off, unlike a stream, counts the prompt alone, and so does one that is not JSON. What the provider
+// refused, and what it never had, counts nothing.
 func TestProviderAnswerWithoutUsageCounts(t *testing.T) {
 	const usage = `"usage":{"prompt_tokens":7,"completion_tokens":3}`
 	answer := func(more string) string {

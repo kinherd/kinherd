@@ -193,7 +193,7 @@ func TestReserveUses(t *testing.T) {
 	if h := a.Headroom(p, 100); h != 40 {
 		t.Fatalf("after release %d", h)
 	}
-	a.UseReported(p, "j1") // reserved → consumed: headroom unchanged
+	a.UseReported(p, "j1", now) // reserved → consumed: headroom unchanged
 	if h := a.Headroom(p, 100); h != 40 {
 		t.Fatalf("after use %d", h)
 	}

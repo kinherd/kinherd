@@ -60,7 +60,7 @@ func TestDirectUsesCountForTheAccount(t *testing.T) {
 			for i := range 20 { // each key in turn takes a ticket and uses it up
 				p, jti := keys[i%3], fmt.Sprint("t", i)
 				for range a.ReserveUses(p, 100, []string{jti}, exp) {
-					a.UseReported(p, jti)
+					a.UseReported(p, jti, now)
 					uses++
 				}
 			}
@@ -95,7 +95,7 @@ func TestReservedUsesHoldTheAccount(t *testing.T) {
 	left("ticket issued", 5)
 	a.Release(p, "j") // reported without a valid receipt: not counted
 	left("one use given back", 6)
-	a.UseReported(p, "j")
+	a.UseReported(p, "j", now)
 	left("one use reported", 6)
 	a.SetUses(p, "j", 0)
 	left("ticket withdrawn", 9)
@@ -160,7 +160,7 @@ func TestReservedUsesDoNotUseUpTheKeysQuota(t *testing.T) {
 	if d := a.Admit(p); d == nil || d.Code.Name != "rate_limited" || d.Cap != "" || d.Scope != ScopeKey || d.RetryAfter != 70 {
 		t.Fatalf("request while the last one is reserved: %+v", d)
 	}
-	a.UseReported(p, "j")
+	a.UseReported(p, "j", now)
 	if d := a.Admit(p); d == nil || d.Code.Name != "quota_exceeded" || d.Cap != CapDailyQuota || d.RetryAfter < 3600 {
 		t.Fatalf("request after the last one was used: %+v", d)
 	}

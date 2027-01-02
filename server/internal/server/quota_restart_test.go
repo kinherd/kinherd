@@ -3,10 +3,13 @@
 package server
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
 	"kinherd.dev/hub/server/internal/auth"
+	"kinherd.dev/hub/server/internal/nodes"
+	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
 )
 
@@ -51,5 +54,40 @@ func TestDailyQuotaAfterRestart(t *testing.T) {
 		if d := restarted.Admit(&p); (d == nil) != (i < 2) {
 			t.Errorf("request %d after the restart, with a quota of 5 and 3 used: %+v", i, d)
 		}
+	}
+}
+
+// A device's report is the first a hub that was just started hears of a key: each use is in the day once, also when the
+// store writes it at once.
+func TestReportedUsesAreInTheDayOnce(t *testing.T) {
+	for name, clock := range map[string]func(*store.Store) time.Time{
+		"still queued":    func(*store.Store) time.Time { return time.Now() },
+		"written at once": func(st *store.Store) time.Time { st.Flush(); return time.Now() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, nil)
+			id, key := e.adminKeyFor(store.HomeOwner, `{"name":"app","dailyQuota":10}`)
+			e.srv.Auth().SetClock(func() time.Time { return clock(e.st) })
+			jti := fmt.Sprintf("%032x", 1)
+			now := time.Now()
+			if err := e.st.RecordTickets([]store.IssuedTicket{{Jti: jti, KeyID: id, KeyName: "app", Node: "phone", Model: "m", IssuedAt: now,
+				ExpiresAt: now.Add(time.Minute), Uses: 5}}); err != nil {
+				t.Fatal(err)
+			}
+			var items []protocol.DirectUsageItem
+			for seq := range 5 {
+				items = append(items, protocol.DirectUsageItem{Jti: jti, Seq: seq + 1, Model: "m", Status: 200})
+			}
+			e.srv.ingestDirectUsage(&nodes.Node{Name: "phone"}, protocol.DirectUsage{Items: items})
+			in := 0
+			for range 10 {
+				if r := e.do("GET", "/v1/models", key, nil); r.status == 200 {
+					in++
+				}
+			}
+			if in != 5 {
+				t.Errorf("%d requests let in after 5 uses, with a quota of 10", in)
+			}
+		})
 	}
 }

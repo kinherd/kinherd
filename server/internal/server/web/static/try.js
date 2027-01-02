@@ -38,7 +38,7 @@ export function explain({ status, code, message, wait }, device) {
   if (status === 401 || code === "signed_out") return "You are signed out. Reload this page to sign in.";
   if (status === 403) return "This page is out of date. Reload it, then try again.";
   if (code === "quota_exceeded") return `Your account has used up its limit. Try again ${after(wait)}.`;
-  if (code === "insufficient_credits") return "You do not have enough credits for this. Your own devices answer for free.";
+  if (code === "insufficient_credits") return "You do not have enough credits for this. A device of your own answers for free.";
   if (code === "max_price_exceeded" && device) return "The price has gone up. Ask again to see the new one.";
   if (code === "max_price_exceeded") return "This model costs more than the suggested price now, and this page pays no more than that.";
   if (/^every device /.test(message)) return `All devices with this model are busy. Try again ${after(wait)}.`; // other people's (credits_market.go)

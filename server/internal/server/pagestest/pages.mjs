@@ -306,7 +306,7 @@ try {
     device: ['pc', 'tv'].map((d) => d + ' has just paused. Reload this page to see what it waits for.').concat('tv could not do it: no free memory'),
     again: ['It did not work: could not read your account. Try again.', 'It did not work: odd. Try again.', 'It did not work. Try again.'],
     after: ['in a moment', 'in 1 second', 'in 20 seconds', 'after 23:10', 'after 1 February at 01:00'],
-    others: ['You do not have enough credits for this. Your own devices answer for free.', 'The price has gone up. Ask again to see the new one.', 'This model costs more than the suggested price now, and this page pays no more than that.',
+    others: ['You do not have enough credits for this. A device of your own answers for free.', 'The price has gone up. Ask again to see the new one.', 'This model costs more than the suggested price now, and this page pays no more than that.',
       'All devices with this model are busy. Try again in 20 seconds.', 'No device takes your requests to this model now. Try again in 20 seconds.', "Somebody else's device is busy. Try again in a moment.", "Somebody else's device gave no answer. Try again."],
     bills: ['It cost no credits.', 'It cost 3 credits.', 'The page Credits shows whether it cost something.', 'It cost no credits.', 'The first picture cost 2 credits, the second one nothing.', 'The first picture cost 2 credits, the second one nothing.',
       'It cost 10 credits.', 'The first picture cost 2 credits. The page Credits shows whether the second one cost something too.', 'It cost 0.3 credits.'],
@@ -532,7 +532,7 @@ try {
   await form('chat').locator('textarea').fill('a word')
   await page.route('**/account/api/try/keys?*', async (r) => { await turn(); await r.fulfill({ headers: { 'x-credits-available': '9' }, response: await r.fetch() }) })
   await page.evaluate(() => { const get = Response.prototype.json; Response.prototype.json = async function () { const x = await get.call(this); for (const k of x.keys ?? []) window.stranger = k; return x } })
-  await prices('t1b', { 'stub-embed': 1, talk: 1, birds: 1, twins: 2 })
+  await prices('t1b', { 'stub-embed': 1, talk: 1, birds: 1, twins: 1 })
   await send('chat')
   await says('chat', /^Nothing was sent, and it cost no credits\.$/)
   await page.unroute('**/account/api/try/keys?*')
@@ -546,6 +546,26 @@ try {
   assert.equal(bodies.length, sentBefore + 1, 'the second picture went to another key')
   assert.equal(await page.evaluate(() => localStorage.getItem('kinherd.device.alice.tv')), known)
   await page.unroute('**/account/api/try/keys?*')
+
+  console.log("an own device goes away while the page is open: the price of somebody else's with the same model")
+  const den = device(await pair('den', page), 'den', 'birds:image-classification,twins:image-embedding')
+  await until('only a chat is left to others', async () => { await page.goto(hub + '/account/try'); return await page.locator('option[data-others]').count() === 1 && await page.locator('option[value=birds]').count() === 1 })
+  assert.match(await page.locator('#try-others .switch .h').innerText(), /^For credits, from 1\. The owner of the device can see the picture or read the question you send\.$/)
+  await turn()
+  den.kill('SIGKILL')
+  await until('the device is gone', () => page.evaluate(async () => (await (await fetch('/account/try')).text()).includes('somebody else\'s device: birds')))
+  await which('labels').selectOption('birds')
+  await which('embedding').selectOption('twins')
+  await choose('labels', small)
+  await choose('embedding', small)
+  await choose('embedding', small, 1)
+  const unsent = bodies.length
+  for (const [kind, text] of [['labels', /^Somebody else's device looks at this picture for 1 credit\. /], ['embedding', /^Somebody else's device looks at these two pictures for 2 credits\. /]]) {
+    await send(kind)
+    await says(kind, text)
+  }
+  await turn()
+  assert.equal(bodies.length, unsent)
   await ctx.setExtraHTTPHeaders({})
 
   console.log("somebody without a device: what to do, and somebody else's device")

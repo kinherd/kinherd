@@ -701,8 +701,9 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   into the app's external files directory (`…/files/models/`) can be rewritten by anyone with adb access; prefer
   packages installed from the hub (app-internal storage).
 - **Status screen.** With chat packages installed, a *Chat models* card lists each one with its state (off, not
-  loaded, loading, loaded, refused: revoked), model id, context size and the decode speed of its last answer, and the
-  endpoint (off, listening on 127.0.0.1:8089, port in use). The TV build shows no such card.
+  loaded, loading, loaded, refused: revoked), model id, context size, the decode speed of its last answer and who can
+  use it (*Only you* without a signed package, else what the hub's listing says), and the endpoint (off, listening on
+  127.0.0.1:8089, port in use). The TV build shows no such card.
 - **Settings.** The only knobs are `contextSize` (256-32768, default 4096), `threads` (1-8, default 4: the big
   cores), `batch` (32-2048, default 512), `kvType` (`q8_0` default, or `f16`; q8_0 turns flash attention on) and
   `maxTokens` (cap and default for one answer), plus `cpuMask` and `gpuLayers` (0; above 0 only in a
@@ -769,19 +770,35 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   Without it, or on the TV build, chat packages stay installed and unloaded; with it but no chat package installed,
   nothing starts.
 - **Hub jobs.** The node announces each chat model in hello / heartbeat (`task: "chat"`, backend `llama.cpp-cpu`,
-  `state` loading / loaded / failed) without a package digest, so the hub offers it to its **owner only**; a job
-  of another owner is refused (403). A `run` with `contentType: application/json` goes to the engine and the
-  `result` carries `usage` (`input_tokens`, `output_tokens`). **Streaming:** once a chat model is loaded, the hello
+  `state` loading / loaded / failed). A package signed by a key the phone trusts comes with `manifestSha256`, the
+  digest of the manifest it was loaded from, so the hub may offer it to other owners (*Other owners* below). One
+  without a signature comes without a digest and serves its **owner only**. A `run` with
+  `contentType: application/json` goes to the engine and the `result` carries `usage` (`input_tokens`, `output_tokens`). **Streaming:** once a chat model is loaded, the hello
   lists the `chat-stream` and `cancel` features ([NODE_PROTOCOL.md](NODE_PROTOCOL.md#chat-models-and-streaming)); a
   run with `"stream": true` is answered with `chunk` frames as the engine generates, then the usual `result` with the
   whole completion and its `usage`. A model that finishes loading after the hello is announced in a new hello at the
   next heartbeat with no job running (the link reconnects once). A `cancel` frame (or the link dropping) stops the
-  answer, which ends with a 499 `cancelled` result (the hub then counts its own estimate). Sealed runs and runs
+  answer, which ends with a 499 `cancelled` result (the hub then counts its own estimate); a sealed run goes on to its
+  end. Sealed runs and runs
   without `stream` answer in one piece, and the hub turns those into server-sent events itself. One request at a
   time on the device; up to `queueSize` hub jobs wait, then 429 `busy`. An answer may take up to 600 s, then 504
   `timeout`. The revocation list applies as to any package
   ([REVOCATION.md](REVOCATION.md)): every job is checked against it (with the chat package's manifest digest), and a
   chat model the list names is refused (503) and unloaded until the node restarts with a list that does not name it.
+- **Other owners.** A job of another owner, or one the hub does not name an owner for, runs only when it came in a
+  sealed envelope that this phone opened and the package is signed by a trusted key; else the answer is 403. A revoked
+  package, a revocation list that is missing or too old, and a phone that is paused by the owner protections answer 503.
+  - One answer has at most **400 tokens**, or the package's `maxTokens` if that is less. The owner's own requests keep
+    `maxTokens`.
+  - The prompt must fit the package's context (`contextSize`, default 4096 tokens), and prompt and answer together may
+    take 600 s, as for the owner.
+  - Such a job never waits for the engine: while it answers anything else, the job gets 429 `busy`. A job of the owner
+    that waits goes first, so it waits for one answer of another owner at most. The on-device endpoint does not wait:
+    after its 503 `busy`, no job of another owner starts for 5 s, so a retry gets in.
+  - Battery, heat and the screen are checked before a job starts. An answer that runs is finished when the phone pauses.
+  - The phone stores and logs no text of a request or an answer. The list of recent jobs and the audit log have the
+    model, the time, the status and how long it took, the audit log also the size of the request. Until the next
+    request the engine keeps the last prompt in memory, in the caller's own scope (*KV cache between requests*).
 - **On-device endpoint** (for `kinherd-node gates` and local tests). OpenAI-style `GET /v1/models` and
   `POST /v1/chat/completions` on **127.0.0.1:8089 only** (`chatEndpointPort`), never on the LAN. Every request needs
   `Authorization: Bearer <token>`: a new random token **every time the endpoint starts**, in the app's private

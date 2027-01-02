@@ -47,6 +47,14 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - The first steps also end for somebody without a device, once a first request ran on the market.
 - The list of keys says how often the page "Try it" was used and that each question or picture counts as two requests.
 
+**Chat models on a phone**
+
+- Other people can use a chat model on your phone too, when its package is signed by a key the phone trusts, your hub has that package, and you share the phone or put the model on the market. Without a signed package the model stays yours only.
+- The phone takes such a request only sealed, so the hub passes on the question and the answer without reading them. The phone stores and logs neither.
+- An answer for somebody else has at most 400 tokens. Your own answers are as long as before.
+- Your own chat goes first: it waits for one answer for somebody else at most.
+- The card "Chat models" in the app says who can use each model.
+
 **kinherd-node on a Mac**
 
 - The release holds `kinherd-node` for the Mac, with Apple silicon and with an Intel processor. You no longer have to build it.

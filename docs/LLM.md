@@ -539,7 +539,8 @@ MCP, embeddings, the models router). The flags the node sets itself (`--model`, 
   `policy.checkSeconds`).
 - **Health and restarts.** `/health` is checked every 15 s; three failures in a row, or the process exiting, stop it
   and start it again with backoff (1 s, 2 s, … 60 s; reset after 10 minutes of uptime). The last lines of its output
-  are in the error shown by `kinherd-node status`; a missing binary says so.
+  are in the error shown by `kinherd-node status`; a missing binary says so. The node starts and stops no `url` server: when
+  nothing listens at its address for two checks in a row, its running requests end with 503.
 - **Requests.** The hub sends the client's OpenAI request; the node passes it to `llama-server`'s
   `/v1/chat/completions` (the model name replaced by the alias) and relays the answer, or for a stream every chunk
   as it arrives (with `stream_options.include_usage`, so the final usage reaches the hub). Only documented OpenAI

@@ -99,6 +99,9 @@ type Server struct {
 	prepMu   sync.Mutex
 	landlock string // what the start helper reported about Landlock (LandlockYes/LandlockNo line)
 	sbox     *SandboxStatus
+	// reach ends (lose) when nothing listens any more at a url model's address (external): its running requests end too.
+	reach context.Context
+	lose  context.CancelFunc
 }
 
 // pinCheckHook runs before the running pin checks; tests make it hang. noAnswerGrace is added to twice the check
@@ -230,6 +233,7 @@ func New(c Config, log *slog.Logger) *Server {
 	}
 	s := &Server{Config: c, Log: log.With("llm", c.ID), sem: make(chan struct{}, c.parallel()),
 		changed: make(chan struct{}), state: StateUnloaded}
+	s.reach, s.lose = context.WithCancel(context.Background())
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil // llama-server is local: never through a proxy
 	dial := &net.Dialer{Timeout: 30 * time.Second}
@@ -490,9 +494,12 @@ func (s *Server) Run(ctx context.Context) {
 	s.set(func() { s.state, s.pid = StateUnloaded, 0 })
 }
 
+// healthWait is how long one health check may take; tests shorten it.
+var healthWait = 5 * time.Second
+
 // health is one GET /health: 200 ready, 503 loading (llama-server), anything else broken.
 func (s *Server) health(ctx context.Context, base string) (int, error) {
-	hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	hctx, cancel := context.WithTimeout(ctx, healthWait)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(hctx, http.MethodGet, base+"/health", nil)
 	res, err := s.client.Do(req)
@@ -509,9 +516,22 @@ func (s *Server) external(ctx context.Context) error {
 	s.set(func() { s.base, s.state, s.err = base, StateLoading, "" })
 	t := time.NewTicker(s.LoadPoll)
 	defer t.Stop()
+	failed := 0 // health checks in a row that got no connection; a check that only took too long says nothing: the server may be busy
 	for {
 		code, err := s.health(ctx, base)
+		var conn *net.OpError
+		if errors.As(err, &conn) && !conn.Timeout() {
+			failed++
+		} else {
+			failed = 0
+		}
 		s.set(func() {
+			if code == 200 && s.reach.Err() != nil {
+				s.reach, s.lose = context.WithCancel(context.Background())
+			}
+			if failed == 2 { // a llama-server told to stop closes its port, but can keep the connections of running requests
+				s.lose()
+			}
 			switch {
 			case code == 200:
 				s.state, s.err = StateLoaded, ""

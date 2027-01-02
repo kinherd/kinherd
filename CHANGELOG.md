@@ -44,3 +44,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - When a page of a reverse proxy answers instead of the hub, the app gets a short error with the status, and `Retry-After` is passed on.
 - `kinherd proxy`, its docs and the Python README say what you can check on your own device, on a group's and on a stranger's, and what a pin does not protect against.
 - The docs and the Python error say what you see when a pinned device was installed again: a stranger's device comes back under a new name as an unknown device.
+
+**The Linux and macOS node**
+
+- When a model server that you run yourself (`url`) is stopped while it answers, the request ends within about 30 seconds and says that the model is not available. It waited for the hub's limit of 5 minutes before.

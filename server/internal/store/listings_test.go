@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Listings come from memory: a name nobody listed leaves nothing there, and every write is seen at once.
@@ -71,5 +72,49 @@ func TestListingsInMemory(t *testing.T) {
 	}
 	if ls := get("m"); len(ls) != 0 {
 		t.Fatalf("listings of a deleted account: %+v", ls)
+	}
+}
+
+// All offers of one account to strangers end in one step, the paused ones too; the prices and everybody else's stay.
+func TestStopOffering(t *testing.T) {
+	s := open(t)
+	u, _ := newAccount(t, s, "alice", "")
+	o, _ := newAccount(t, s, "bob", "")
+	put := func(l Listing) {
+		t.Helper()
+		if _, err := s.UpsertListing(l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(Listing{Owner: u.Owner, Node: "tv", Model: "m", Price: 3, Enabled: true, Visibility: VisibilityMarket})
+	put(Listing{Owner: u.Owner, Node: "phone", Model: "m", Price: 5, Enabled: false, Visibility: VisibilityMarket})
+	put(Listing{Owner: u.Owner, Node: "pc", Model: "m", Price: 7, Enabled: true, Visibility: VisibilityPrivate})
+	put(Listing{Owner: o.Owner, Node: "bobs", Model: "m", Price: 9, Enabled: true, Visibility: VisibilityMarket})
+	if _, err := s.ListingsForModel("m"); err != nil { // now in memory
+		t.Fatal(err)
+	}
+	now := time.UnixMilli(time.Now().UnixMilli() + 5000)
+	ls, err := s.StopOffering(u.Owner, now)
+	if err != nil || len(ls) != 2 || ls[0].Node != "phone" || ls[1].Node != "tv" || ls[1].Visibility != VisibilityPrivate || !ls[1].UpdatedAt.Equal(now) {
+		t.Fatalf("stopped %+v %v", ls, err)
+	}
+	all, _ := s.ListingsForModel("m")
+	got := map[string]Listing{}
+	for _, l := range all {
+		got[l.Node] = l
+	}
+	for node, want := range map[string]Listing{
+		"tv": {Price: 3, Enabled: true, Visibility: VisibilityPrivate}, "phone": {Price: 5, Visibility: VisibilityPrivate},
+		"pc": {Price: 7, Enabled: true, Visibility: VisibilityPrivate}, "bobs": {Price: 9, Enabled: true, Visibility: VisibilityMarket},
+	} {
+		if l := got[node]; l.Price != want.Price || l.Enabled != want.Enabled || l.Visibility != want.Visibility {
+			t.Errorf("%s: %+v, want %+v", node, l, want)
+		}
+	}
+	if got["pc"].UpdatedAt.Equal(now) {
+		t.Error("a private listing was written")
+	}
+	if ls, err := s.StopOffering(u.Owner, now.Add(time.Second)); err != nil || len(ls) != 0 {
+		t.Errorf("a second time: %+v %v", ls, err)
 	}
 }

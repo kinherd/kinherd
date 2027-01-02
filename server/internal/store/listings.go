@@ -3,8 +3,10 @@
 package store
 
 import (
+	"cmp"
 	"database/sql"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -65,6 +67,10 @@ func (s *Store) listings(where string, args ...any) ([]Listing, error) {
 	if err != nil {
 		return nil, err
 	}
+	return scanListings(rows)
+}
+
+func scanListings(rows *sql.Rows) ([]Listing, error) {
 	defer rows.Close()
 	out := []Listing{}
 	for rows.Next() {
@@ -78,7 +84,7 @@ func (s *Store) listings(where string, args ...any) ([]Listing, error) {
 }
 
 // listingCache holds every listing by model: routing needs them for each request and they seldom change. Whoever writes
-// the table calls drop after the commit (ChangeListing and DeleteAccount; one process has the database open).
+// the table calls drop after the commit (ChangeListing, StopOffering and DeleteAccount; one process has the database open).
 type listingCache struct {
 	mu      sync.Mutex // also held while the table is read, so a slow read cannot bring back what drop removed
 	byModel map[string][]Listing
@@ -166,6 +172,20 @@ func (s *Store) ChangeListing(owner int64, node, model string, change func(*List
 	err = tx.Commit()
 	s.listCache.drop()
 	return l, err
+}
+
+// StopOffering makes every listing of owner that is on the market private, the paused ones too, in one step at now, and
+// returns them. Prices stay.
+func (s *Store) StopOffering(owner int64, now time.Time) ([]Listing, error) {
+	rows, err := s.db.Query(`UPDATE listings SET visibility='private', updated_at=? WHERE owner_id=? AND visibility='market' RETURNING `+listingCols,
+		now.UnixMilli(), owner)
+	if err != nil {
+		return nil, err
+	}
+	defer s.listCache.drop()
+	out, err := scanListings(rows)
+	slices.SortFunc(out, func(a, b Listing) int { return cmp.Or(cmp.Compare(a.Node, b.Node), cmp.Compare(a.Model, b.Model)) })
+	return out, err
 }
 
 const oneListing = `SELECT ` + listingCols + ` FROM listings WHERE node=? AND model=?`

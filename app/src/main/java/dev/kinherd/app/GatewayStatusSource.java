@@ -203,9 +203,13 @@ final class GatewayStatusSource implements StatusSource {
         in.chatEndpoint = ch == null ? "off" : ch.endpointState() == dev.kinherd.app.chat.ChatModels.EndpointState.PORT_IN_USE ? "port_in_use" : "listening";
     }
 
-    /** What the model question needs besides the recipes. */
+    /** What the model question needs besides the recipes. A device that has a model needs no question, also not later. */
     private void offer(String hub, GatewayInput in) {
         in.offerModel = GatewayPrefs.offerModel(app);
+        if (in.offerModel && ModelOffer.hasModel(in)) {
+            GatewayPrefs.setOfferModel(app, false);
+            return;
+        }
         ModelOffer.ask(in, PACKAGES, hub);
         if (ModelOffer.candidate(in) != null) in.metered = AndroidRecipeEnv.metered(app);
     }

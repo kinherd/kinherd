@@ -1,0 +1,69 @@
+# A real llama-server in the sandbox of a Linux node, and a chat for credits on it from the offer to the stop. By hand: it
+# downloads llama.cpp's CPU build (25 MB) and a model of 1 MB, both checked against the sums below. node-linux.yml tests
+# the same sandboxes with a stand-in for llama-server.
+name: node-linux-llm
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # llama.cpp v1.3.0, whose files are in the release b13865
+  LLAMA_URL: https://github.com/ggml-org/llama.cpp/releases/download/b13865/llama-b13865-bin-ubuntu-x64.tar.gz
+  LLAMA_SHA256: ddd9c07014aaf3c89a2875bd7c1bf7049552616146c5fcf6900aa45b988e8ba3
+  GGUF_URL: https://huggingface.co/ggml-org/test-model-stories260K/resolve/479896ec924af6d40fd419ab8f4d1eb2101de00d/stories260K-f32.gguf
+  GGUF_SHA256: 270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d
+
+jobs:
+  llm:
+    strategy:
+      fail-fast: false
+      matrix:
+        include: # as in node-linux.yml
+          - { sandbox: systemd, os: ubuntu-26.04 }
+          - { sandbox: bwrap, os: ubuntu-24.04 }
+    name: llama-server (${{ matrix.sandbox }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-go-warm
+        with:
+          module: node-linux
+          job: service
+      - name: llama-server and a tiny model
+        run: |
+          dir=$HOME/llama # not in /tmp, which the sandboxes hide
+          mkdir "$dir"
+          curl -fsSL --retry 3 -o "$dir/llama.tar.gz" "$LLAMA_URL"
+          curl -fsSL --retry 3 -o "$dir/stories260K.gguf" "$GGUF_URL"
+          printf '%s  %s\n' "$LLAMA_SHA256" "$dir/llama.tar.gz" "$GGUF_SHA256" "$dir/stories260K.gguf" | sha256sum --check --strict
+          mkdir "$dir/bin"
+          tar -xzf "$dir/llama.tar.gz" -C "$dir/bin"
+          bin=$(find "$dir/bin" -type f -name llama-server)
+          "$bin" --version
+          printf '%s\n' "KINHERD_TEST_LLAMA_SERVER=$bin" "KINHERD_TEST_GGUF=$dir/stories260K.gguf" >>"$GITHUB_ENV"
+      - name: User manager, and user namespaces for the sandboxes
+        run: |
+          sudo loginctl enable-linger "$USER"
+          dir=/run/user/$(id -u)
+          printf '%s\n' "XDG_RUNTIME_DIR=$dir" "DBUS_SESSION_BUS_ADDRESS=unix:path=$dir/bus" >>"$GITHUB_ENV"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - if: matrix.sandbox == 'bwrap'
+        run: sudo apt-get update -q && sudo apt-get install -qy bubblewrap
+      - name: llama-server starts in the sandbox and answers
+        run: |
+          CGO_ENABLED=0 go test -count=1 -v -run '^TestSandboxedLlamaServer$' ./internal/llm | tee "$RUNNER_TEMP/test.log"
+          grep -q '^--- PASS: TestSandboxedLlamaServer' "$RUNNER_TEMP/test.log" # a skipped test passes too
+        working-directory: node-linux
+      - name: A chat for credits, from the offer to the stop
+        if: success() || failure()
+        run: bash scripts/llama-test.sh "$KINHERD_TEST_LLAMA_SERVER" "$KINHERD_TEST_GGUF" ${{ matrix.sandbox }}

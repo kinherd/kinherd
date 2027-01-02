@@ -584,7 +584,7 @@ try {
   assert.ok(hersSent.length === 1 && hersSent[0] <= 65536, 'sent: ' + hersSent)
   assert.equal(await carol.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('kinherd.device.')).length), 0)
 
-  console.log('an answer that was paid and does not open')
+  console.log('an answer that was paid and does not open, or holds nothing for the form')
   await carol.route('**/account/api/try/keys?*', async (r) => { // a device that has the id for another task comes first
     const res = await r.fetch(), list = await res.json()
     await r.fulfill({ response: res, json: { ...list, keys: [{ ...list.keys[0], node: 'another', task: 'speech' }, ...list.keys] } })
@@ -600,10 +600,18 @@ try {
     await until('it says ' + text, async () => text.test(await hers(kind).locator('.answer').innerText()))
   }
   await hers('chat').locator('textarea').fill('a word')
+  await hers('embedding').locator('label.pick:not(.camera) input').nth(0).setInputFiles(small)
   await fails('chat', /^The sealed answer does not open\. It cost 1 credit\.$/)
+  await fails('labels', /^The sealed answer does not open\. It cost 1 credit\.$/)
+  await fails('embedding', /^The sealed answer does not open\. The first picture cost 2 credits, the second one nothing\.$/) // it was not sent
   await carol.unrouteAll()
+  const decode = await carol.evaluateHandle(() => { const f = TextDecoder.prototype.decode; TextDecoder.prototype.decode = () => '{}'; return f })
+  await fails('chat', /^The model gave no text\. It cost 1 credit\.$/)
+  await fails('labels', /^The model found no name for this picture\. It cost 1 credit\.$/)
+  await fails('embedding', /^The model gave no numbers that can be compared\. It cost 4 credits\.$/)
+  await carol.evaluate((f) => { TextDecoder.prototype.decode = f }, decode)
   const hasLeft = async (credits) => { await carol.goto(hub + '/account'); assert.equal(await carol.locator('[data-market] b').textContent(), credits) }
-  await hasLeft('14')
+  await hasLeft('5')
 
   console.log('the same device, shared in a group: free, and no price to agree to')
   const post = (p, path) => p.locator(`form[action="/account/groups/${path}"]`)
@@ -635,7 +643,7 @@ try {
   await hers('chat').locator('button[type=submit]').click()
   await until('it is not sent', async () => await hers('chat').locator('.answer').innerText() === 'Nothing was sent, and it cost no credits.')
   await carol.unrouteAll()
-  await hasLeft('14')
+  await hasLeft('5')
 
   console.log('without a script: one sentence, and nothing to fill in')
   const plain = await (await browser.newContext({ ...phone, javaScriptEnabled: false })).newPage()

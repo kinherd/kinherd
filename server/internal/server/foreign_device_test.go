@@ -120,7 +120,7 @@ func TestListedDeviceDoesNotDescribeAnOwnOne(t *testing.T) {
 		t.Errorf("list: %s", r.body)
 	}
 	if r := e.do("GET", "/anthropic/v1/models/talk", key, nil); r.status != 200 {
-		t.Errorf("anthropic: %d %s", r.status, r.body)
+		t.Errorf("the messages API: %d %s", r.status, r.body)
 	}
 	if r := e.do("POST", "/v1/models/pictures/run", key, jpegBytes(t)); r.status != 200 {
 		t.Errorf("run: %d %s", r.status, r.body)

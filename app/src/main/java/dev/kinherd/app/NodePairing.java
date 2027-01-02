@@ -189,6 +189,7 @@ final class NodePairing {
      * fails, the file is put back as it was.
      */
     static void save(TokenVault vault, File conf, ConfFile.Editor link, String token, String pin) throws Exception {
+        if (Thread.interrupted()) throw new InterruptedException("cancelled"); // the vault would lose a cancel on the screen
         vault.clear(); // a key without a pin, left by an earlier version, must not go to the new link
         String[] before = new String[1];
         String linked = ConfFile.edit(conf, now -> { before[0] = now; return link.edit(now); });

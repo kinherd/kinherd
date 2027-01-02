@@ -214,6 +214,16 @@ public class PairingAgainTest {
         }
     }
 
+    /** Cancel interrupts the pairing, here while the hub answers. */
+    @Test public void aPairingCancelledWhileTheHubAnswersIsNotSaved() throws Exception {
+        File f = new File(tmp.getRoot(), "gateway.conf");
+        Thread.currentThread().interrupt();
+        try { assertThrows(InterruptedException.class, () -> save(vault, f, HUB, null, TOKEN)); }
+        finally { Thread.interrupted(); } // not for the next test
+        notPaired();
+        assertFalse(f.exists());
+    }
+
     @Test public void aFileThatCannotBeWrittenLeavesTheDeviceUnpaired() throws Exception {
         File f = new File(tmp.getRoot(), "missing/gateway.conf");
         assertThrows(IOException.class, () -> save(vault, f, HUB, null, TOKEN));

@@ -7,18 +7,22 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"kinherd.dev/hub/server/internal/auth"
+	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/fakenode"
 	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/signing"
 	"kinherd.dev/hub/server/internal/store"
+	"kinherd.dev/hub/server/sealing"
 )
 
 // chatPkgFiles is a signed chat package: manifest.json + model.gguf.
@@ -283,4 +287,110 @@ func TestUnsealedChatsPassOverAPhone(t *testing.T) {
 	if phone.Load() != 2 {
 		t.Errorf("the phone got %d requests, want 2", phone.Load())
 	}
+}
+
+// A chat on somebody else's device from end to end: the owner switches the model on, another account buys one sealed answer
+// and pays once, and the offer ends with the button or when the device says that it no longer runs the model in its sandbox.
+func TestChatForCredits(t *testing.T) {
+	priv, trust := publisher(t)
+	e := accountEnv(t, func(c *config.Config) {
+		trust(c)
+		c.Accounts.Registration = store.RegistrationOpen
+		c.Market.Enabled, c.Market.PriceTable = true, true
+		c.Market.MinPrice, c.Market.MaxPrice, c.Market.FeePercent, c.Market.EarnPendingHours = 1, 100, 15, 24
+	})
+	e.srv.setLedger(e.st)
+	e.srv.sameNetHook = func(string, string) bool { return false }
+	e.pushTable(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"talk":4}}`)
+	files := chatPkgFiles(t, priv, "talk", "1")
+	if r := e.do("POST", "/v1/admin/packages", adminKey, tarBytes(files), "Content-Type", "application/x-tar"); r.status != 201 {
+		t.Fatalf("upload: %d %s", r.status, r.body)
+	}
+	signed := fakenode.ChatModel("talk")
+	signed.ManifestSHA256 = manifestSum(files)
+	_, buyer := creditsUser(e, "alice")
+	bob, seller := creditsUser(e, "bob")
+	e.grant(buyer, "50")
+	key := e.reachKey("alice.app", store.KindClient, buyer, store.ReachMarket)
+	out := make(chan any, 1)
+	job, _ := e.sealedNode(seller, "bob.pc", fakenode.Options{Models: []protocol.Model{signed}, Outbox: out})
+
+	offered := func(what string, want bool) string {
+		t.Helper()
+		_, ks, _ := e.sealingKeys(key, "talk")
+		if public := strings.Contains(string(e.do("GET", "/public/v1/market", "", nil).body), `"talk"`); public != want || (len(ks) == 1) != want {
+			t.Fatalf("%s: on the market %v, keys %+v", what, public, ks)
+		}
+		if !want {
+			return ""
+		}
+		return ks[0].Node
+	}
+	share := func() {
+		t.Helper()
+		bob.form("/account/credits/share", bob.csrf("/account/credits"), url.Values{"node": {"bob.pc"}, "model": {"talk"}, "on": {"1"}})
+	}
+	credit := func(owner int64) store.CreditSummary {
+		t.Helper()
+		sum, err := e.st.CreditSummary(owner, e.srv.earnPolicy(), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sum
+	}
+	buy := func(node, id string) (resp, *sealing.Pending) {
+		t.Helper()
+		env, pending, err := sealing.SealRequest(job.PublicKey().Bytes(), sealing.Binding{Node: node, Model: "talk"}, "application/json",
+			[]byte(`{"messages":[{"role":"user","content":"a private word"}]}`), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.do("POST", "/v1/models/talk/run", key, env, "Content-Type", sealing.ContentType, "X-Request-ID", id), pending
+	}
+
+	offered("before the owner shares it", false)
+	share()
+	node := offered("shared", true)
+	r, pending := buy(node, "question-0001")
+	var answer struct{ Sealed string }
+	_ = json.Unmarshal(r.body, &answer)
+	sealed, _ := decodeB64(answer.Sealed)
+	if _, opened, err := pending.OpenResponse(sealed); r.status != 200 || err != nil || !strings.Contains(string(opened), "echo: a private word") || strings.Contains(string(r.body), "private word") {
+		t.Fatalf("the answer: %d %v %s %s", r.status, err, opened, r.body)
+	}
+	if r, _ := buy(node, "question-0001"); r.status != 409 || !strings.Contains(string(r.body), "duplicate_request") {
+		t.Errorf("the same request again: %d %s", r.status, r.body)
+	}
+	if b, s := credit(buyer), credit(seller); b.Available.String() != "46" || b.Held != 0 || s.Pending.String() != "3.4" {
+		t.Errorf("the buyer has %s and %s held, the seller gets %s", b.Available, b.Held, s.Pending)
+	}
+
+	bob.form("/account/credits/stop", bob.csrf("/account/credits"), url.Values{})
+	offered("stopped", false)
+	if r, _ := buy(node, "question-0002"); r.status == 200 {
+		t.Errorf("bought after the stop: %s", r.body)
+	}
+	share()
+	offered("shared again", true)
+	bare := fakenode.ChatModel("talk")
+	bare.Local = true
+	report := func(m protocol.Model) {
+		t.Helper()
+		out <- protocol.Heartbeat{Type: protocol.TypeHeartbeat, Models: []protocol.Model{m}}
+		waitFor(t, "the report of the device", func() bool { mo, _, ok := e.srv.nodes.Model("talk"); return ok && mo.Local == m.Local })
+	}
+	report(bare)
+	offered("without its sandbox", false)
+	if r, _ := buy(node, "question-0003"); r.status == 200 {
+		t.Errorf("bought without the sandbox: %s", r.body)
+	}
+	if _, page := bob.get("/account/credits"); !strings.Contains(page, onlyYou) {
+		t.Errorf("the owner's page: %s", text(page))
+	}
+	report(signed)
+	offered("with its sandbox again", true)
+	if b := credit(buyer); b.Available.String() != "46" || b.Held != 0 {
+		t.Errorf("afterwards the buyer has %s and %s held", b.Available, b.Held)
+	}
+	e.creditsOK()
 }

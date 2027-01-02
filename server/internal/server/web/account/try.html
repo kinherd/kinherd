@@ -81,7 +81,7 @@
 </div></template>
 <template id="try-price"><div class="card" role="group" aria-label="Price" tabindex="-1">
   <p><strong>Somebody else's device answers this message for <span data-cost></span>.</strong> Nothing is sent yet. The owner of the device can read it.</p>
-  <div class="actions"><button type="button" data-yes>Send it for <span data-cost></span></button><button type="button" class="ghost" data-no>Do not send it</button></div>
+  <div class="actions"><button type="button" data-yes><span>Send it for <span data-cost></span></span></button><button type="button" class="ghost" data-no>Do not send it</button></div>
 </div></template>
 <script type="module" src="{{asset "try.js"}}"></script>
 {{end}}{{if $other}}

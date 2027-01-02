@@ -339,6 +339,10 @@ In credits mode each entry also has its `price`, which holds for this key for 15
 a key was told holds"); fetch the keys before the first run, and again on 409 `job_key_unknown`. `&bytes=<n>` says how
 large the envelope will be: the body + its content type + 104. The list then has the devices within the key's limit for
 that size; without it, or on a hub that does not know it, the list is made for a small request (up to 64 KiB).
+When no device is left, the answer says why: 402 `max_price_exceeded` or `insufficient_credits`, 429 `busy` while every
+device serves as many requests as it takes, or 429 `rate_limited` while they rest ([CREDITS.md](CREDITS.md#when-a-device-rests)).
+Both 429 come with `Retry-After`. The list is empty where the hub has no reason to give,
+such as devices without a job key.
 
 **Verification by the client**, every time it uses a bundle: `kid` matches `pub`, `iat − 1 day ≤ now < exp`,
 the signature verifies with `device.pub`, and the device fingerprint equals the pinned one. The bundle is

@@ -39,9 +39,15 @@ kinherd proxy
 
 It names the devices your key can use, each with its fingerprint (on a hub with credits also with the price of
 each model), and ends. It leaves out a device whose name has other
-characters than letters, digits, `.`, `_` and `-`. Compare the fingerprint with the one the
-device itself shows: in the app on the status screen ("Sealing key"), on a computer with `kinherd-node status`
-("Sealing"). Then start the proxy with the devices you trust:
+characters than letters, digits, `.`, `_` and `-`.
+
+- **Your own device:** compare the fingerprint with the one the device itself shows: in the app on the status screen
+  ("Sealing key"), on a computer with `kinherd-node status` ("Sealing").
+- **A device shared with you in a [group](https://github.com/kinherd/kinherd/blob/main/docs/GROUPS.md):** ask its owner what it shows.
+- **A stranger's device:** you cannot check the fingerprint. You can only trust the one you see now, and pin it. Read
+  [what that protects against](#a-device-of-somebody-you-do-not-know) first.
+
+Then start the proxy with the devices you trust:
 
 ```sh
 kinherd proxy -pin "my-phone=7c1e 0a59 d3b2 6f84 91ac"
@@ -77,6 +83,20 @@ The hub says which key belongs to which device. Without a pin, a hub could name 
 With a pin the proxy seals only to the device with that fingerprint, and refuses when the hub names another one. So it
 does not start without a pin.
 
+### A device of somebody you do not know
+
+Nobody but its owner sees what such a device shows, and the hub may give each buyer another fingerprint for the same device
+([E2E.md](https://github.com/kinherd/kinherd/blob/main/docs/E2E.md), *Per-buyer keys*). So you take the first fingerprint the hub names, and pin it:
+
+- **What the pin does then:** each later request goes to the device you met first, or it is not sent. If the hub names
+  another fingerprint under that name, or only other devices, your app gets the error `no_trusted_device`. The proxy does
+  not change a pin by itself.
+- **What it does not do:** it does not show that the first fingerprint was the right one. A hub that named a key of its
+  own on that day could read your requests from then on. It also says nothing about the owner, who can read what you send
+  to the device, with or without a pin. Send a stranger's device nothing that its owner must not read.
+
+### Without a pin
+
 `-trust-first-use` starts it all the same. The proxy then trusts the first device the hub names, and later also each new
 device that the hub names without one it already trusts. It prints each of them, with the `-pin` to use from then on. Until
 it ends, it refuses a name it knows with another fingerprint, and sends nothing to a new device while the hub also names one
@@ -89,6 +109,19 @@ proxy runs.
 - `POST /openai/v1/chat/completions`: chats and tool calls.
 - `POST /openai/v1/embeddings`: text, and images as `data:image/…;base64,…`, up to 64 inputs. Each input is a request of
   its own for the hub's limits.
+
+Each model is for one task, and the list of models names it (`task`). Chats need a model for `chat`, texts to embed one for
+`text-embedding`, and images to embed one for `image-embedding`. So texts and images cannot share one embeddings request.
+The proxy asks the hub for the task before it sends the first request to a model, and refuses any other model with an error
+that names its task. It also refuses a model whose task the hub does not name. Your request is not sent then, so it costs no
+credits. Image classifiers do not work through the proxy: call them with [the Python client](https://github.com/kinherd/kinherd/blob/main/sdk/python/README.md).
+
+Two cases are found out only by the answer, and that request has run and may have cost credits:
+
+- Several devices offer the model, and the hub does not say which task it has on the one you have pinned. The list of models
+  names only the task on the first device of its `nodes`.
+- The device does something else than the hub says, or than it did before: once a model has done its task, the proxy does not
+  ask for it again until an answer shows another one.
 
 What to know:
 
@@ -126,8 +159,14 @@ Nothing, unless the hub uses [credits](https://github.com/kinherd/kinherd/blob/m
   (503) when the hub is newer and does not name the node for chats. Update the node.
 - `outcome_unknown` means that the request was sent and no answer came back. It may have run. The OpenAI libraries do not
   repeat it by themselves.
-- `no_trusted_device` means that the hub named no device you have pinned. Nothing was sent. A device gets a new
-  fingerprint when its app or node is installed again: compare it and pin it again.
+- `no_trusted_device` means that the hub named devices, but none with a fingerprint you have pinned. Nothing was sent.
+  Yours may be offline, or its app or node was installed again and has a new fingerprint:
+  - Your own device keeps its name when you pair it again under it. So does one of a group, once its owner has shared it
+    again. The error then says `job_key_mismatch`: compare the new fingerprint and pin it.
+  - A stranger's device gets a new name as well. The error then says `job_key_unpinned`, and you cannot tell it from a device
+    you never used. Where the hub gives each buyer another fingerprint, pairing the device again is enough for that.
+    `job_key_mismatch` means here that the hub names another fingerprint under the same name. Pin a new one only if you
+    would trust it as you did the first.
 - Errors of the hub and of the device are passed on with their code and text.
 
 ## Who can use it

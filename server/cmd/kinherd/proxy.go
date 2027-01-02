@@ -27,6 +27,7 @@ import (
 
 	"kinherd.dev/hub/server/internal/apierr"
 	"kinherd.dev/hub/server/internal/jsonobj"
+	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/sealing"
 )
 
@@ -42,14 +43,15 @@ const (
 // proxy is the OpenAI-compatible API on this computer: it seals each request to a device and relays it through the
 // hub, which cannot read it. It never logs a request.
 type proxy struct {
-	hub    *hubClient      // GET /v1/models
-	client *sealing.Client // everything else
+	http   *http.Client    // what is asked before a request: the models and their tasks
+	client *sealing.Client // the requests
 	hosts  []string        // the Host headers it answers to
 	start  time.Time
 	out    io.Writer
 
 	mu    sync.Mutex
-	shown map[string]bool // devices trusted on first use that were printed
+	shown map[string]bool   // devices trusted on first use that were printed
+	tasks map[string]string // what each model did last
 }
 
 func proxyCmd(args []string, stdout, stderr io.Writer) error {
@@ -95,9 +97,9 @@ func runProxy(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 	base := strings.TrimRight(*hub, "/")
 	p := &proxy{
-		hub:    &hubClient{base: base, key: key, http: &http.Client{CheckRedirect: noRedirect, Timeout: 30 * time.Second}},
+		http:   &http.Client{CheckRedirect: noRedirect, Timeout: 30 * time.Second},
 		client: &sealing.Client{Hub: base, Key: key, Pins: pins, TrustOnFirstUse: *tofu},
-		start:  time.Now(), out: stdout, shown: map[string]bool{},
+		start:  time.Now(), out: stdout, shown: map[string]bool{}, tasks: map[string]string{},
 	}
 	if len(pins) == 0 && !*tofu {
 		return p.noPin(ctx)
@@ -179,14 +181,18 @@ func priceLine(model string, k sealing.KeyEntry) string {
 
 // noPin is the error of a start without a pin: what a pin is for, and the devices the hub names now.
 func (p *proxy) noPin(ctx context.Context) error {
-	models, err := p.models()
+	models, err := p.models(ctx)
+	var e *proxyError
+	if errors.As(err, &e) { // on a terminal, as the other commands print it
+		return &apiError{e.Status, e.Name, e.message}
+	}
 	if err != nil {
 		return err
 	}
 	devices := map[string][]string{} // the -pin of each device, and a line for the price of each of its models
 	var refused error
 	for _, m := range models {
-		one, cancel := context.WithTimeout(ctx, p.hub.http.Timeout)
+		one, cancel := context.WithTimeout(ctx, p.http.Timeout)
 		keys, err := p.client.Keys(one, m.ID)
 		cancel()
 		if errors.As(err, new(*sealing.KeysError)) { // of this model only, such as one the key has no credits for
@@ -215,8 +221,12 @@ func (p *proxy) noPin(ctx context.Context) error {
 	}
 	list := "The hub names no device that takes sealed requests now. Is one online?\n"
 	if len(devices) > 0 {
-		list = "The hub names these devices now. Compare each fingerprint with the one the device itself shows (the app's\n" +
-			"status screen, \"Sealing key\"; kinherd-node status, \"Sealing\"), then start the proxy with those you trust:\n\n"
+		list = "Your own device: compare the fingerprint with the one it shows itself (the app's status screen, \"Sealing key\";\n" +
+			"kinherd-node status, \"Sealing\"). A device shared with you in a group: ask its owner what it shows.\n\n" +
+			"A stranger's device: you cannot check the fingerprint, only trust the one you see now. Once it is pinned,\n" +
+			"nothing is sent to another one, and when no pinned device is left you get an error. That does not help if the\n" +
+			"hub names a wrong one today. And the owner of a device could always read what you send to it.\n\n" +
+			"The hub names these devices now. Start the proxy with those you trust:\n\n"
 		for _, arg := range slices.Sorted(maps.Keys(devices)) {
 			list += "  " + arg + "\n" + strings.Join(devices[arg], "")
 		}
@@ -292,7 +302,7 @@ func (p *proxy) showTrusted() {
 		if !p.shown[name] {
 			p.shown[name] = true
 			if arg := pinArg(name, fp); arg != "" {
-				fmt.Fprintf(p.out, "trusted     on first use; compare it with the device, then keep it with %s\n", arg)
+				fmt.Fprintf(p.out, "trusted     on first use; compare it if you can see the device, and keep it with %s\n", arg)
 			} else {
 				fmt.Fprintf(p.out, "trusted     on first use: %q %s\n", name, sealing.Short(fp))
 			}
@@ -301,19 +311,122 @@ func (p *proxy) showTrusted() {
 }
 
 type proxyModel struct {
-	ID   string `json:"id"`
-	Task string `json:"task"`
+	ID    string   `json:"id"`
+	Task  string   `json:"task"`
+	Nodes []string `json:"nodes"` // best first; the task is that of the first one
+}
+
+// get asks the hub for path and decodes its answer into out.
+func (p *proxy) get(ctx context.Context, path string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.client.Hub+path, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+p.client.Key)
+	res, err := p.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(res.Body, 16<<20))
+	if err != nil {
+		return err
+	}
+	if res.StatusCode != 200 {
+		return relayed(res.StatusCode, res.Header.Get("Retry-After"), b)
+	}
+	if err := json.Unmarshal(b, out); err != nil {
+		return fmt.Errorf("the hub's address sent no readable answer: %w", err)
+	}
+	return nil
 }
 
 // models asks the hub for the models the key may use.
-func (p *proxy) models() ([]proxyModel, error) {
+func (p *proxy) models(ctx context.Context) ([]proxyModel, error) {
 	var out struct{ Models []proxyModel }
-	err := p.hub.do("GET", "/v1/models", "", nil, &out)
+	err := p.get(ctx, "/v1/models", &out)
 	return out.Models, err
 }
 
-func (p *proxy) listModels(_ context.Context, w http.ResponseWriter, _ *jsonobj.Object) error {
-	ms, err := p.models()
+// proxyKey is an entry of the hub's key list. Task is what the device offers the model for, nil from a hub that does not
+// say it for each device.
+type proxyKey struct {
+	sealing.KeyEntry
+	Task *string `json:"task"`
+}
+
+// needTask refuses a model that is for another task than want, before anything is sent that could cost credits. What
+// counts is the device the request would go to: another one may offer the same model for something else. A model that did
+// the task is not asked about again: each question counts for the key's rate limit.
+func (p *proxy) needTask(ctx context.Context, model, want, use string, size int) error {
+	p.mu.Lock()
+	did := p.tasks[model]
+	p.mu.Unlock()
+	if did == want {
+		return nil
+	}
+	var list struct{ Keys []proxyKey }
+	if err := p.get(ctx, "/v1/sealing/keys?model="+url.QueryEscape(model)+"&bytes="+strconv.Itoa(size), &list); err != nil {
+		return err
+	}
+	k := p.target(list.Keys)
+	if k == nil { // nothing will be sent, and the run says why
+		return nil
+	}
+	task := k.Task
+	if task == nil {
+		ms, err := p.models(ctx)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(ms, func(m proxyModel) bool { return m.ID == model })
+		if i < 0 || len(ms[i].Nodes) > 1 && ms[i].Nodes[0] != k.Node { // the task of another device: this one has to say it itself
+			return nil
+		}
+		task = &ms[i].Task
+	}
+	if *task == want {
+		return nil
+	}
+	named := *task
+	if named == "" {
+		named = "a task the hub does not name"
+	}
+	return &proxyError{Code: apierr.BadRequest, message: fmt.Sprintf("nothing was sent: model %s is for %s, and %s needs a model for %s", model, named, use, want)}
+}
+
+// target is the device of keys that a request would go to, as sealing.Client chooses it; nil when there is none.
+func (p *proxy) target(keys []proxyKey) *proxyKey {
+	pins := slices.Collect(maps.Values(p.client.Pinned()))
+	now := time.Now()
+	for i := range keys {
+		if slices.ContainsFunc(pins, func(pin string) bool { _, err := keys[i].JobKey.Trust(now, pin, false); return err == nil }) {
+			return &keys[i]
+		}
+	}
+	for i := range keys {
+		if p.client.TrustOnFirstUse && keys[i].JobKey.Validate(now) == nil {
+			return &keys[i]
+		}
+	}
+	return nil
+}
+
+// did remembers what model has just done, or with an empty task that the next request has to ask the hub again.
+func (p *proxy) did(model, task string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.tasks[model] = task
+}
+
+// otherTask is the error for an answer that shows that the model does something else.
+func (p *proxy) otherTask(model, does string) error {
+	p.did(model, "")
+	return &proxyError{Code: apierr.BadRequest, message: fmt.Sprintf("model %s does not %s", model, does)}
+}
+
+func (p *proxy) listModels(ctx context.Context, w http.ResponseWriter, _ *jsonobj.Object) error {
+	ms, err := p.models(ctx)
 	if err != nil {
 		return err
 	}
@@ -341,6 +454,9 @@ func (p *proxy) chat(ctx context.Context, w http.ResponseWriter, o *jsonobj.Obje
 		o.Delete(k)
 	}
 	body, _ := o.MarshalJSON()
+	if err := p.needTask(ctx, model, protocol.TaskChat, "a chat", sealing.RequestSize("application/json", len(body))); err != nil {
+		return err
+	}
 	a, err := p.client.Run(ctx, model, "application/json", body)
 	if err != nil {
 		return err
@@ -351,8 +467,9 @@ func (p *proxy) chat(ctx context.Context, w http.ResponseWriter, o *jsonobj.Obje
 	}
 	var choices []json.RawMessage
 	if !c.Get("choices", &choices) || len(choices) == 0 {
-		return &proxyError{Code: apierr.BadRequest, message: fmt.Sprintf("model %s does not answer chats", model)}
+		return p.otherTask(model, "answer chats")
 	}
+	p.did(model, protocol.TaskChat)
 	c.Delete("servedBy")
 	c.Set("model", model)
 	if !stream {
@@ -420,7 +537,14 @@ func (p *proxy) embeddings(ctx context.Context, w http.ResponseWriter, o *jsonob
 		if types[i], bodies[i], err = embeddingInput(in); err != nil {
 			return &proxyError{Code: apierr.BadRequest, message: fmt.Sprintf("input[%d]: %v", i, err)}
 		}
+		if a, b := embedTask(types[i]), embedTask(types[0]); a != b {
+			return &proxyError{Code: apierr.BadRequest, message: fmt.Sprintf("nothing was sent: input[%d] needs a model for %s, input[0] one for %s, and a model is for one of them", i, a, b)}
+		}
 		sizes[i] = sealing.RequestSize(types[i], len(bodies[i]))
+	}
+	task := embedTask(types[0])
+	if err := p.needTask(ctx, model, task, "input[0]", slices.Max(sizes)); err != nil {
+		return err
 	}
 	batch, err := p.client.Batch(ctx, model, sizes...)
 	if err != nil {
@@ -448,6 +572,7 @@ func (p *proxy) embeddings(ctx context.Context, w http.ResponseWriter, o *jsonob
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
+	p.did(model, task)
 	var size int
 	if o.Get("dimensions", &size) && size != len(out[0].vector) {
 		return &proxyError{Code: apierr.BadRequest, message: fmt.Sprintf("dimensions: %s returns %d-dimensional vectors and cannot be shortened", model, len(out[0].vector))}
@@ -467,6 +592,14 @@ func (p *proxy) embeddings(ctx context.Context, w http.ResponseWriter, o *jsonob
 	}
 	answerJSON(w, map[string]any{"object": "list", "data": data, "model": model, "usage": map[string]int64{"prompt_tokens": tokens, "total_tokens": tokens}})
 	return nil
+}
+
+// embedTask is the task of a model that embeds an input of contentType.
+func embedTask(contentType string) string {
+	if strings.HasPrefix(contentType, "image/") {
+		return "image-embedding"
+	}
+	return "text-embedding"
 }
 
 type embedding struct {
@@ -500,7 +633,7 @@ func (p *proxy) embed(ctx context.Context, batch *sealing.Batch, model, contentT
 			Input int64 `json:"input_tokens"`
 		}
 		if !c.Get("output", &v) || len(v.Embedding) == 0 {
-			return embedding{}, &proxyError{Code: apierr.BadRequest, message: fmt.Sprintf("model %s does not make embeddings", model)}
+			return embedding{}, p.otherTask(model, "make embeddings")
 		}
 		c.Get("usage", &u)
 		return embedding{v.Embedding, u.Input}, nil
@@ -594,14 +727,11 @@ func answerJSON(w http.ResponseWriter, v any) {
 func writeError(w http.ResponseWriter, err error) {
 	var e *proxyError
 	var refused *sealing.KeysError
-	var hub *apiError
 	switch {
 	case errors.As(err, &e):
 		e = &proxyError{e.Code, err.Error(), e.retryAfter, e.final} // with the input's number in front
 	case errors.As(err, &refused):
 		e = relayed(refused.Status, refused.RetryAfter, refused.Body)
-	case errors.As(err, &hub):
-		e = &proxyError{Code: apierr.Code{Status: hub.Status, Name: hub.Code}, message: hub.Message}
 	case errors.Is(err, sealing.ErrUnpinned), errors.Is(err, sealing.ErrMismatch):
 		e = &proxyError{Code: apierr.Code{Status: 403, Name: "no_trusted_device"}, final: true,
 			message: "nothing was sent: " + err.Error() + "; kinherd proxy without -pin lists the devices and their fingerprints"}

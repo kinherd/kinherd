@@ -18,7 +18,7 @@ import (
 var hubOnly = map[string]string{
 	"Hello":       "direct", // no direct connections on this node
 	"Heartbeat":   "direct",
-	"Welcome":     "tickets ticketKeys routesOnServing",
+	"Welcome":     "tickets ticketKeys",
 	"Run":         "path",
 	"Protections": "screenOff maxThermal",
 	"BenchResult": "accuracy tweaks",

@@ -39,7 +39,7 @@ func TestPausedNodeOffersNothing(t *testing.T) {
 	n := testNode(t)
 	n.slots["m"] = &slot{pkg: &pkg.Package{Manifest: &pkg.Manifest{ID: "m", Version: "1"}}, state: "error", err: "boom", sem: make(chan struct{}, 1)}
 	n.SetDecision(guest.Decision{Serving: false, Reason: "on battery"})
-	if m := n.Models(); m == nil || len(m) != 0 {
+	if m := n.Models(true); m == nil || len(m) != 0 {
 		t.Errorf("paused models = %v", m)
 	}
 	st, body, retry := n.Run(context.Background(), "m", "image/jpeg", []byte{1})

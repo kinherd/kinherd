@@ -91,10 +91,16 @@ func TestPassingRefusalRetriedOnResume(t *testing.T) {
 				return
 			}
 			waitFor(t, s, "paused with the reason", func(st Status) bool { return st.State == StateUnloaded && refused(st) })
+			if !s.Broken() {
+				t.Error("paused after a refused start: not broken")
+			}
 			s.SetActive(true)
 			waitFor(t, s, "loaded", func(st Status) bool { return st.State == StateLoaded && st.Error == "" })
 			s.SetActive(false)
 			waitFor(t, s, "paused, no reason left", func(st Status) bool { return st.State == StateUnloaded && st.Error == "" })
+			if s.Broken() {
+				t.Error("paused after it was loaded: broken")
+			}
 		})
 	}
 }

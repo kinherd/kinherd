@@ -88,7 +88,7 @@ func markLoaded(n *Node) {
 
 func modelIDs(n *Node) string {
 	var ids []string
-	for _, m := range n.Models() {
+	for _, m := range n.Models(true) {
 		ids = append(ids, m.ID)
 	}
 	return strings.Join(ids, ",")

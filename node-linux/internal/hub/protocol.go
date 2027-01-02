@@ -128,6 +128,9 @@ type Welcome struct {
 	// Revocations: the hub publishes signed revocation lists; the node then fails closed for other owners while
 	// its list is missing or stale (docs/REVOCATION.md).
 	Revocations bool `json:"revocations,omitempty"`
+	// RoutesOnServing: this hub sends jobs only to nodes whose protections say "serving": true, so a waiting node may
+	// report its models to it.
+	RoutesOnServing bool `json:"routesOnServing,omitempty"`
 }
 
 // JobKeyProof proves the node holds the device key of the job key in its hello (v2: bound to the hub's name).

@@ -50,7 +50,7 @@ func TestChatModelFollowsGuestPolicy(t *testing.T) {
 	for i := 0; i < 300 && !n.llms[0].Ready(); i++ {
 		time.Sleep(10 * time.Millisecond)
 	}
-	ms := n.Models()
+	ms := n.Models(true)
 	if len(ms) != 1 || ms[0].ID != "llm" || ms[0].Task != "chat" || ms[0].State != "loaded" || !ms[0].Local || !n.IsChat("llm") || n.IsChat("other") {
 		b, _ := json.Marshal(ms)
 		t.Fatalf("models %s", b)
@@ -67,11 +67,11 @@ func TestChatModelFollowsGuestPolicy(t *testing.T) {
 	if a := n.Chat(ctx, "llm", []byte(`{"messages":[{"role":"user","content":"x"}]}`), nil); a.Status != 503 || !strings.Contains(string(a.Body), "user active") {
 		t.Fatalf("paused chat %d %s", a.Status, a.Body)
 	}
-	if len(n.Models()) != 0 {
-		t.Fatal("paused node offers its chat model")
-	}
 	for i := 0; i < 300 && n.llms[0].Status().State != llm.StateUnloaded; i++ {
 		time.Sleep(10 * time.Millisecond)
+	}
+	if len(n.Models(true)) != 0 {
+		t.Fatal("paused node offers its chat model")
 	}
 	if st := n.llms[0].Status(); st.Active || st.State != llm.StateUnloaded {
 		t.Fatalf("paused llm %+v", st)

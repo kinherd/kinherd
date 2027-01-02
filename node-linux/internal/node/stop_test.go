@@ -39,6 +39,7 @@ type linkHub struct {
 	frames chan map[string]any
 	conns  chan *websocket.Conn
 	files  map[string][]byte // packages
+	extra  string            // more fields of the welcome
 
 	mu    sync.Mutex
 	token string
@@ -99,7 +100,7 @@ func newLinkHub(t *testing.T, tls bool) *linkHub {
 			}
 			h.frames <- m
 			if first {
-				h.send(c, `{"type":"welcome","hub":"hub","heartbeatSec":30,"node":"box","maxInFlight":1}`)
+				h.send(c, `{"type":"welcome","hub":"hub","heartbeatSec":30,"node":"box","maxInFlight":1`+h.extra+`}`)
 				h.conns <- c
 			}
 		}

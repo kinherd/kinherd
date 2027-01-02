@@ -81,26 +81,38 @@ func (a *Authenticator) accountDayLocked(p *Principal, now time.Time) *dayCount 
 	return dc
 }
 
+// accountCountLocked counts n requests against the account's rate limit.
 func (a *Authenticator) accountCountLocked(p *Principal, now time.Time, n int) {
-	if n <= 0 {
+	if p.AccountRatePerMin <= 0 {
 		return
 	}
 	b := p.accountBucket()
-	if p.AccountRatePerMin > 0 {
-		for i := 0; i < n; i++ {
-			a.rate[b] = append(a.rate[b], now)
-		}
-	}
-	if p.Kind == store.KindClient {
-		a.countDayLocked(b, now, n)
+	for i := 0; i < n; i++ {
+		a.rate[b] = append(a.rate[b], now)
 	}
 }
 
-// countDayLocked counts n requests in bucket b's day, also while b has no quota: one may be set later. A day that was
-// not read yet is left to the store, which has them too.
-func (a *Authenticator) countDayLocked(b string, now time.Time, n int) {
-	if dc := a.quota[b]; dc != nil && dc.day == store.Day(now) {
-		dc.n += int64(n)
+// readDaysLocked reads the day of p and of its account from the store unless that is done. It comes before a request is
+// counted here and before the store gets it: read later, the day would have the request twice, or miss it while the
+// store still queues it. Without a quota too: one may be set later.
+func (a *Authenticator) readDaysLocked(p *Principal, now time.Time) {
+	a.dayLocked(p.Name, now)
+	if p.Kind == store.KindClient {
+		a.accountDayLocked(p, now)
+	}
+}
+
+// countDaysLocked counts n requests made at t for p and its account, unless t is in another day than the one that was
+// read: the store has them in theirs.
+func (a *Authenticator) countDaysLocked(p *Principal, t time.Time, n int) {
+	count := func(b string) {
+		if dc := a.quota[b]; dc != nil && dc.day == store.Day(t) {
+			dc.n += int64(n)
+		}
+	}
+	count(p.Name)
+	if p.Kind == store.KindClient {
+		count(p.accountBucket())
 	}
 }
 
@@ -268,6 +280,7 @@ func (a *Authenticator) Admit(p *Principal) *Denial {
 	now := a.now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.readDaysLocked(p, now)
 	d := a.admitLocked(p, now)
 	if d != nil {
 		a.st.RecordRefused(p.Name, p.Owner, now)
@@ -330,7 +343,7 @@ func (a *Authenticator) admitLocked(p *Principal, now time.Time) *Denial {
 	if p.RatePerMin > 0 {
 		a.rate[p.Name] = append(a.rate[p.Name], now)
 	}
-	a.countDayLocked(p.Name, now, 1)
+	a.countDaysLocked(p, now, 1)
 	a.teamCountLocked(p, now, 1)
 	a.accountCountLocked(p, now, 1)
 	return nil
@@ -375,25 +388,15 @@ func (a *Authenticator) Charge(p *Principal, n int) int {
 	if h, limited := a.accountHeadroomLocked(p, now); limited {
 		granted = min(granted, h)
 	}
-	var dc *dayCount
 	if p.DailyQuota > 0 {
-		day := store.Day(now)
-		dc = a.quota[p.Name]
-		if dc == nil || dc.day != day {
-			c, _ := a.st.RequestsOnDay(p.Name, day)
-			dc = &dayCount{day: day, n: c}
-			a.quota[p.Name] = dc
-		}
-		granted = min(granted, int(max(int64(p.DailyQuota)-dc.n, 0)))
+		granted = min(granted, int(max(int64(p.DailyQuota)-a.dayLocked(p.Name, now).n, 0)))
 	}
 	if p.RatePerMin > 0 {
 		for i := 0; i < granted; i++ {
 			a.rate[p.Name] = append(a.rate[p.Name], now)
 		}
 	}
-	if dc != nil {
-		dc.n += int64(granted)
-	}
+	a.countDaysLocked(p, now, granted)
 	a.teamCountLocked(p, now, granted)
 	a.accountCountLocked(p, now, granted)
 	return granted
@@ -575,12 +578,13 @@ func sooner(a, b time.Duration) time.Duration {
 // seconds is a Retry-After: d in whole seconds, rounded up, at least 1.
 func seconds(d time.Duration) int { return max(int((d+time.Second-1)/time.Second), 1) }
 
-// UseReported turns one reserved use of ticket jti into a counted request (Consume).
-func (a *Authenticator) UseReported(p *Principal, jti string) {
+// UseReported turns one reserved use of ticket jti, made at t, into a counted request (Consume). Call it before the store
+// gets the use (readDaysLocked).
+func (a *Authenticator) UseReported(p *Principal, jti string, t time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.releaseLocked(p, jti)
-	a.consumeLocked(p, 1)
+	a.consumeLocked(p, t, 1)
 }
 
 // Consume counts n requests that already happened (reported direct uses) against the limits of p, its team and its
@@ -588,20 +592,21 @@ func (a *Authenticator) UseReported(p *Principal, jti string) {
 func (a *Authenticator) Consume(p *Principal, n int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.consumeLocked(p, n)
+	a.consumeLocked(p, a.now(), n)
 }
 
-func (a *Authenticator) consumeLocked(p *Principal, n int) {
+func (a *Authenticator) consumeLocked(p *Principal, t time.Time, n int) {
 	if p.Kind == KindAdmin || n <= 0 {
 		return
 	}
 	now := a.now()
+	a.readDaysLocked(p, now)
 	if p.RatePerMin > 0 {
 		for i := 0; i < n; i++ {
 			a.rate[p.Name] = append(a.rate[p.Name], now)
 		}
 	}
-	a.countDayLocked(p.Name, now, n)
+	a.countDaysLocked(p, t, n)
 	a.teamCountLocked(p, now, n)
 	a.accountCountLocked(p, now, n)
 }

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"kinherd.dev/hub/server/internal/apierr"
-	"kinherd.dev/hub/server/internal/store"
 )
 
 // Per-account caps (docs/ACCOUNTS.md, "Limits"): the bytes the hub relays for an account's client keys in a UTC
@@ -105,10 +104,7 @@ func (a *Authenticator) Enter(p *Principal) (func(), *Denial) {
 	defer a.mu.Unlock()
 	if d := a.busyDenialLocked(p); d != nil { // others entered after Admit, which counted this one already
 		now := a.now()
-		a.countDayLocked(p.Name, now, -1)
-		if p.Kind == store.KindClient {
-			a.countDayLocked(p.accountBucket(), now, -1)
-		}
+		a.countDaysLocked(p, now, -1)
 		a.st.RecordRefused(p.Name, p.Owner, now)
 		return func() {}, d
 	}

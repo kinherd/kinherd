@@ -557,11 +557,14 @@ func (s *Server) ingestDirectUsage(n *nodes.Node, u protocol.DirectUsage) {
 			unverified++
 			continue
 		}
+		kp := s.auth.PrincipalOf(t.KeyID)
+		if kp != nil {
+			s.auth.UseReported(kp, t.Jti, at) // before the store has it
+		}
 		s.st.Record(store.Entry{Time: at.UTC(), Key: t.KeyName, IP: ip, Method: http.MethodPost, Endpoint: "/v1/models/" + t.Model + "/run",
 			Model: t.Model, Node: n.Name, Status: it.Status, MS: ms, BytesIn: size, BytesOut: sizeOut, RequestID: it.Jti, Source: store.SourceDirect, Path: path, Owner: owner})
 		s.metrics.Direct(n.Name, t.Model, it.Status, time.Duration(ms)*time.Millisecond)
-		if kp := s.auth.PrincipalOf(t.KeyID); kp != nil {
-			s.auth.UseReported(kp, t.Jti)
+		if kp != nil {
 			if it.Usage.Valid() { // tokens count, bounded, against the key's and team's token limits (limits.go)
 				s.auth.RecordTokens(kp, s.tokensToCount(kp, s.ownerOfKey(n.KeyID), it.Usage))
 				s.metrics.Tokens(n.Name, it.Usage, false)

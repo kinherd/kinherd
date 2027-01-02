@@ -277,6 +277,7 @@ for it; pins still work per buyer ([E2E.md](E2E.md) §3, *Per-buyer keys*). Turn
 | `held` | node answered 2xx, seller may earn | `captured` | holds → seller pending (or wallet) + platform; `spend`, `earn`, `fee` entries; `credits.settled` |
 | `held` | node error, lost node, timeout, cancel, non-2xx | `refunded` | holds → wallet; `credits.released` (`not_served`) |
 | `held` | earn cap, shared client network or a freeze at settle time | `refunded` | holds → wallet; `credits.released` (`earn_cap`, `same_network`, `frozen`) |
+| `held` | the hub ended during the run (a crash, or a run that outlasted a stop) | `refunded` | at the next start: holds → wallet; `credits.released` (`not_served`) |
 | `held` | nobody settled it before `expires_at` | `refunded` | holds → wallet; `credits.released` (`expired`) |
 
 A hold's ref is `r:<key id>:<X-Request-ID>` (with `#<n>` for the n-th retry after a refund), unique per hub, and
@@ -289,6 +290,11 @@ that arrive with one id at the same moment, one runs and the other gets that ans
 written. A settlement is released as `own` when the serving node is the buyer's (or the price is 0), so every credit
 hold ends in exactly one `credits.settled` or `credits.released`; the listing-priced capture paths refuse credit
 holds.
+
+At a start the hub gives back what is held for the relayed runs of the process before it: nobody can settle them any more.
+A run that was charged stays charged. Direct tickets, which only the older mode has for credits, outlive a restart and keep
+their hold. An older hub gives the same amounts back when they expire, `timeouts.requestSec` and one hour after the run
+began.
 
 ## Pending earnings, caps and freezes
 

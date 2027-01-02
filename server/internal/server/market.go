@@ -215,13 +215,15 @@ func (s *Server) settleRelay(ref string, served *offer, ok bool, d time.Duration
 	return h.Captured
 }
 
-// expireHolds refunds holds nobody settled (the unused rest of direct tickets at expiry + holdGraceSeconds,
-// crashed relay requests) at start and then periodically (every 30 s, or a quarter of the grace when shorter).
+// expireHolds refunds what is held for runs that ended with the last hub process, at start, and holds nobody settled (the
+// unused rest of direct tickets at expiry + holdGraceSeconds) at start and then periodically (every 30 s, or a quarter of
+// the grace when shorter).
 func (s *Server) expireHolds(ctx context.Context) {
 	every := min(30*time.Second, max(s.holdGrace()/4, time.Second))
 	t := time.NewTicker(every)
 	defer t.Stop()
-	for {
+	for lost := true; ; {
+		lost = lost && !s.releaseLostHolds()
 		s.sweepHolds(time.Now())
 		select {
 		case <-ctx.Done():
@@ -229,6 +231,19 @@ func (s *Server) expireHolds(ctx context.Context) {
 		case <-t.C:
 		}
 	}
+}
+
+// releaseLostHolds refunds the relayed runs from before this hub started; false when some may be left.
+func (s *Server) releaseLostHolds() bool {
+	n, err := s.st.ReleaseLostHolds(s.started)
+	if n > 0 {
+		slog.Info("credits of interrupted requests given back", "holds", n)
+		s.creditsNudge()
+	}
+	if err != nil {
+		slog.Error("giving back the credits of interrupted requests failed", "err", err)
+	}
+	return err == nil && n == 0
 }
 
 // sweepHolds refunds the holds expired at now, including direct holds older than a ticket's lifetime + the grace

@@ -55,7 +55,8 @@ final class KeystoreTokenVault implements TokenVault {
         }
     }
 
-    @Override public synchronized void put(String token) {
+    /** The hub pin is not secret, only its integrity matters: app-private prefs, which nothing else can write. */
+    @Override public synchronized void put(String token, String pinJson) {
         try {
             Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
             c.init(Cipher.ENCRYPT_MODE, key());
@@ -63,7 +64,10 @@ final class KeystoreTokenVault implements TokenVault {
             byte[] all = new byte[iv.length + ct.length];
             System.arraycopy(iv, 0, all, 0, iv.length);
             System.arraycopy(ct, 0, all, iv.length, ct.length);
-            if (!prefs.edit().putString(KEY, Base64.getEncoder().encodeToString(all)).commit()) throw new IllegalStateException("cannot save the token");
+            if (!prefs.edit().putString(KEY, Base64.getEncoder().encodeToString(all)).putString(PIN, pinJson).commit()) {
+                clear(); // the preferences keep in memory what they could not write
+                throw new IllegalStateException("cannot save the token");
+            }
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {
@@ -71,12 +75,7 @@ final class KeystoreTokenVault implements TokenVault {
         }
     }
 
-    /** The hub pin is not secret, only its integrity matters: app-private prefs, which nothing else can write. */
     @Override public synchronized String pin() { return prefs.getString(PIN, null); }
-
-    @Override public synchronized void setPin(String pinJson) {
-        if (!prefs.edit().putString(PIN, pinJson).commit()) throw new IllegalStateException("cannot save the hub pin");
-    }
 
     @Override public synchronized void clear() { prefs.edit().remove(KEY).remove(PIN).commit(); }
 }

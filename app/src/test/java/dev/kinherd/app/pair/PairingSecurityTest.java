@@ -148,8 +148,7 @@ public class PairingSecurityTest {
         try { GatewayConfig.parse(good.replace("ab".repeat(32), "cd".repeat(32)), "TV", TOKEN, pin); fail(); }
         catch (ConfigException e) { assertTrue(e.getMessage(), e.getMessage().contains("certSha256")); }
         TokenVault v = new TokenVault.Memory();
-        v.put(TOKEN);
-        v.setPin(pin);
+        v.put(TOKEN, pin);
         v.clear(); // local reset forgets both
         assertNull(v.get());
         assertNull(v.pin());

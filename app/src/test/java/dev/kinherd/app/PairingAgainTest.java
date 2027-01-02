@@ -5,6 +5,8 @@ package dev.kinherd.app;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -13,6 +15,7 @@ import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 
 import dev.kinherd.app.config.ConfigEdits;
+import dev.kinherd.app.config.ConfigException;
 import dev.kinherd.app.config.GatewayConfig;
 import dev.kinherd.app.pair.HubPin;
 import dev.kinherd.app.pair.PairingPayload;
@@ -26,6 +29,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
+import java.io.IOException;
 import java.lang.reflect.Proxy;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -55,8 +59,7 @@ public class PairingAgainTest {
     }
 
     void pairVault() {
-        vault.put(TOKEN);
-        vault.setPin(new HubPin(HUB, WS, null).toJson());
+        vault.put(TOKEN, new HubPin(HUB, WS, null).toJson());
     }
 
     static void saysWhatToDo(String said) {
@@ -81,7 +84,7 @@ public class PairingAgainTest {
 
     /** A link that works, although the vault has no pin of its hub. */
     @Test public void aHubBlockWhoseKeyIsInTheVaultIsAPairingToo() throws Exception {
-        vault.put(TOKEN);
+        vault.put(TOKEN, null);
         assertEquals(TOKEN, GatewayConfig.parse(PAIRED, "tv", vault.get(), vault.pin()).hubLink.token);
         String said = refused(PAIRED);
         saysWhatToDo(said);
@@ -91,7 +94,7 @@ public class PairingAgainTest {
     @Test public void aDeviceWithoutAHubPairs() throws Exception {
         for (String conf : new String[]{"{}", "{\"role\":\"hub\",\"port\":8443}", PAIRED}) // the last: the key store lost the key and the pin
             assertEquals(conf, null, refused(conf));
-        vault.put(TOKEN); // stopped between the key and the pin of a first pairing
+        vault.put(TOKEN, null); // an earlier version stopped between the key and the pin of a first pairing
         assertEquals(null, refused("{}"));
     }
 
@@ -124,7 +127,7 @@ public class PairingAgainTest {
                 said = e.getMessage();
             }
         }
-        assertEquals(conf, new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
+        assertEquals(conf, text(f));
         return said;
     }
 
@@ -159,5 +162,74 @@ public class PairingAgainTest {
             String said = refusedByPair(conf, request(HUB));
             assertTrue(said, said.contains("hub pin cannot be read") && said.contains("Reset pairing"));
         }
+    }
+
+    /** The app stops here: nothing after it runs. */
+    private static final class Stopped extends Error {}
+
+    /** {@link #vault}, but instead of keeping a pairing it ends with {@code why}. */
+    TokenVault vaultThatEndsWith(Throwable why) {
+        return (TokenVault) Proxy.newProxyInstance(PairingAgainTest.class.getClassLoader(), new Class<?>[]{TokenVault.class}, (self, m, a) -> {
+            if (m.getName().equals("put")) throw why;
+            return m.invoke(vault, a);
+        });
+    }
+
+    /** Saves the pairing that the hub at {@code origin} answered with {@code token}. */
+    static void save(TokenVault to, File conf, String origin, String cert, String token) throws Exception {
+        String ws = origin.replace("https://", "wss://") + "/v1/nodes/connect";
+        NodePairing.save(to, conf, now -> ConfigEdits.paired(now, ws, cert, "home", null, false, token, "tv").text,
+                token, HubPin.pinAfter(null, origin, cert, false, ws));
+    }
+
+    static String text(File f) throws Exception { return new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8); }
+
+    void notPaired() {
+        assertNull(vault.get());
+        assertNull(vault.pin());
+    }
+
+    /** Stopped between gateway.conf and the vault: no key, no link, and as free to pair as before, with any hub. */
+    @Test public void aPairingThatStoppedHalfwayIsDoneAgainWithoutAReset() throws Exception {
+        String cert = "ab".repeat(32), other = "https://other.example";
+        for (String[] next : new String[][]{{HUB, cert}, {HUB, "cd".repeat(32)}, {other, null}}) {
+            File f = tmp.newFile();
+            Files.write(f.toPath(), "{\"name\":\"tv\"}".getBytes(StandardCharsets.UTF_8));
+            vault.put("o".repeat(40), null); // the key of a pairing that an earlier version did not finish
+            assertThrows(Stopped.class, () -> save(vaultThatEndsWith(new Stopped()), f, HUB, cert, TOKEN));
+            notPaired();
+            String half = text(f);
+            assertTrue(half, new JSONObject(half).has("hub"));
+            assertThrows(ConfigException.class, () -> GatewayConfig.parse(half, "tv", vault.get(), vault.pin()));
+            assertNull(refused(half));
+
+            String token = "n".repeat(40);
+            save(vault, f, next[0], next[1], token);
+            GatewayConfig c = GatewayConfig.parse(text(f), "tv", vault.get(), vault.pin());
+            assertEquals(next[0], HubPin.origin(c.hubLink.url));
+            assertEquals(next[1], c.hubLink.certSha256);
+            assertEquals(token, c.hubLink.token);
+            assertTrue(refused(text(f)).startsWith("this device is paired with " + next[0] + " already")); // complete: no hub any more
+            vault.clear();
+        }
+    }
+
+    @Test public void aFileThatCannotBeWrittenLeavesTheDeviceUnpaired() throws Exception {
+        File f = new File(tmp.getRoot(), "missing/gateway.conf");
+        assertThrows(IOException.class, () -> save(vault, f, HUB, null, TOKEN));
+        notPaired();
+        assertNull(refused("{}"));
+    }
+
+    @Test public void aVaultThatFailsLeavesTheFileAsItWas() throws Exception {
+        TokenVault broken = vaultThatEndsWith(new IllegalStateException("cannot save the token"));
+        File f = new File(tmp.getRoot(), "gateway.conf");
+        assertThrows(IllegalStateException.class, () -> save(broken, f, HUB, null, TOKEN));
+        assertFalse(f.exists());
+        String alone = "{\"role\": \"hub\", \"port\": 8443}\n";
+        Files.write(f.toPath(), alone.getBytes(StandardCharsets.UTF_8));
+        assertThrows(IllegalStateException.class, () -> save(broken, f, HUB, null, TOKEN));
+        assertEquals(alone, text(f));
+        notPaired();
     }
 }

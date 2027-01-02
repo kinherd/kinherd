@@ -28,6 +28,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ChatHostTest {
     static final byte[] HI = "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}".getBytes(StandardCharsets.UTF_8);
@@ -356,6 +357,32 @@ public class ChatHostTest {
         assertEquals("the owner is next", 429, host.runOther("gemma-4-e4b-it", HI, new ChatModels.Job(null, true)).status);
         assertEquals(200, host.run("gemma-4-e4b-it", HI, false, null).status);
         assertEquals("the owner had the turn", 200, host.runOther("gemma-4-e4b-it", HI, new ChatModels.Job(null, true)).status);
+    }
+
+    /** Requests of other owners that come all the time while the endpoint has the next turn: none of them holds the engine, not even for a moment. */
+    @Test public void requestsOfOtherOwnersDoNotTakeTheEndpointsTurn() throws Exception {
+        host(1, 60, (p, c) -> engine);
+        for (int round = 0; round < 1000; round++) {
+            engine.started = new CountDownLatch(1);
+            engine.gate = new CountDownLatch(1);
+            Future<ChatModels.Result> running = pool.submit(() -> host.runOther("gemma-4-e4b-it", HI, new ChatModels.Job(null, true)));
+            assertTrue(engine.started.await(5, TimeUnit.SECONDS));
+            assertEquals(503, host.run("gemma-4-e4b-it", HI, false, null).status);
+            AtomicBoolean stop = new AtomicBoolean();
+            List<Future<?>> more = new ArrayList<>();
+            for (int i = 0; i < 3; i++) more.add(pool.submit(() -> {
+                while (!stop.get()) host.runOther("gemma-4-e4b-it", HI, new ChatModels.Job(null, true));
+                return null;
+            }));
+            try {
+                engine.gate.countDown();
+                assertEquals(200, running.get(10, TimeUnit.SECONDS).status);
+                assertEquals("round " + round, 200, host.run("gemma-4-e4b-it", HI, false, null).status);
+            } finally {
+                stop.set(true);
+            }
+            for (Future<?> f : more) f.get(10, TimeUnit.SECONDS);
+        }
     }
 
     @Test public void theLogHasNoTextOfAnotherOwner() throws Exception {

@@ -287,6 +287,9 @@ public final class ChatHost implements ChatModels {
      */
     Result run(String id, byte[] body, boolean queue, Job job) { return run(id, body, queue, job, false); }
 
+    /** Whether a job of the owner waits (only those do) or the endpoint has the next turn: no job of another owner starts. */
+    private boolean ownerFirst() { return waiting.get() > 0 || ownerTurnUntil - System.nanoTime() > 0; }
+
     /** {@code other}: a hub job of another owner ({@link #runOther}). */
     private Result run(String id, byte[] body, boolean queue, Job job, boolean other) {
         Slot s = slots.get(id);
@@ -300,9 +303,10 @@ public final class ChatHost implements ChatModels {
         try { req = ChatRequest.engineBody(body, id, other ? Math.min(s.cfg.maxTokens, OTHER_OWNER_MAX_TOKENS) : s.cfg.maxTokens, presented); }
         catch (LlamaException e) { return error(e.status, e.code, e.getMessage(), 0); }
         catch (StackOverflowError e) { return error(400, "bad_request", "body too deeply nested", 0); }
-        boolean got = engineLock.tryAcquire();
+        // before the lock: to hold it, if only to give it back, is a "busy" for the endpoint; after it: the turn may be new
+        boolean got = !(other && ownerFirst()) && engineLock.tryAcquire();
         if (other) {
-            if (got && (waiting.get() > 0 || ownerTurnUntil - System.nanoTime() > 0)) { // only own jobs wait
+            if (got && ownerFirst()) {
                 engineLock.release();
                 got = false;
             }

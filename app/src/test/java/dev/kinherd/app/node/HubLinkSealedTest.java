@@ -127,6 +127,36 @@ public class HubLinkSealedTest extends HubLinkTest {
         assertEquals("ygo101-e2b application/json " + ask + " other=false", got.get(0));
     }
 
+    /** That a job was sealed comes from opening its envelope, never from what the frame or the request says. */
+    @Test public void onlyAnOpenedEnvelopeMakesAJobSealed() throws Exception {
+        sealing = new NodeSealing(Sealing.ed25519Signer(new byte[32]), clock::get);
+        java.util.List<String> got = new java.util.ArrayList<>();
+        link = new HubLink(HubEndpoint.of("wss://hub.example.com", TOKEN, null), connector, new HubLink.Backend() {
+            @Override public HubLink.Answer run(String hubName, String model, String ct, byte[] body) { throw new AssertionError("4-arg run"); }
+            @Override public HubLink.Answer run(String hubName, String model, String ct, byte[] body, String path, Boolean otherOwner,
+                                                dev.kinherd.app.chat.ChatModels.Job job) {
+                got.add("sealed=" + job.sealed() + " other=" + otherOwner);
+                return new HubLink.Answer(200, "{}");
+            }
+            @Override public org.json.JSONArray models() { return backend.models(); }
+            @Override public int queue() { return 0; }
+            @Override public java.util.List<dev.kinherd.app.sched.RunStats> stats() { return java.util.List.of(); }
+            @Override public NodeSealing sealing() { return sealing; }
+        }, timer, Runnable::run, 4, new Backoff(1_000, 60_000, () -> 0.0), now::get, "pixel-7-pro", "0.3", new JSONObject());
+        link.start();
+        HubLinkTest.FakeSocket s = sockets.get(sockets.size() - 1);
+        s.open();
+        s.hub("{\"type\":\"welcome\",\"hub\":\"cell\",\"heartbeatSec\":30,\"node\":\"pixel\"}");
+        byte[] ask = "{\"sealed\":true,\"messages\":[]}".getBytes(StandardCharsets.UTF_8);
+        s.hub(new JSONObject().put("type", "run").put("id", "o1").put("model", "gemma").put("contentType", "application/json").put("sealed", true)
+                .put("bind", "name").put("otherOwner", true).put("bodyB64", Base64.getEncoder().encodeToString(ask)).toString());
+        Sealing.JobKey jk = Sealing.JobKey.parse(s.ofType("hello").get(0).getJSONObject("jobKey"));
+        Sealing.Sealed req = Sealing.sealRequest(jk.pub, new Sealing.Binding("pixel", "gemma", ""), "application/json", ask, clock.get());
+        s.hub(new JSONObject(sealedRun("o2", "gemma", req.envelope)).put("otherOwner", true).toString());
+        s.hub(sealedRun("o3", "gemma", new byte[80])); // does not open: nothing runs
+        assertEquals(java.util.List.of("sealed=false other=true", "sealed=true other=true"), got);
+    }
+
     @Test public void rotationKeepsThePreviousKey() throws Exception {
         HubLinkTest.FakeSocket s = sealedNode();
         Sealing.JobKey first = Sealing.JobKey.parse(sealing.bundle());

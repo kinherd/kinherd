@@ -5,6 +5,7 @@ package dev.kinherd.app.llm;
 import dev.kinherd.app.chat.ChatModels;
 import dev.kinherd.app.model.ModelManifest;
 import dev.kinherd.app.model.ModelPackage;
+import dev.kinherd.app.node.NodeProtocol;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -25,8 +26,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * The phone build's {@link ChatModels}: one {@link LlamaEngine} per chat package, loaded in the background, and one
  * request at a time on the device (all models share the CPU). Hub jobs wait in a queue of {@code queueSize}, then get
- * 429 {@code busy}; the on-device endpoint ({@link LocalChatEndpoint}) never waits (503). Jobs of other owners are
- * refused: the node announces its chat models without a manifest digest, so the hub offers them to their owner only.
+ * 429 {@code busy}; the on-device endpoint ({@link LocalChatEndpoint}) never waits (503). Jobs of other owners never
+ * wait either and let the owner's go first ({@link #runOther}).
  */
 public final class ChatHost implements ChatModels {
     /** The engine as the host uses it (a seam for tests). */
@@ -59,6 +60,9 @@ public final class ChatHost implements ChatModels {
     private final Log log;
     private final Semaphore engineLock = new Semaphore(1, true);
     private final AtomicInteger waiting = new AtomicInteger();
+    /** After the endpoint told the owner "busy": until when (nanoTime) no job of another owner starts, so a retry gets in. */
+    private volatile long ownerTurnUntil = System.nanoTime();
+    private static final long OWNER_TURN_NS = TimeUnit.SECONDS.toNanos(5);
     private final ExecutorService loader = Executors.newSingleThreadExecutor(r -> daemon(r, "chat-load"));
     private final ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor(r -> daemon(r, "chat-timeout"));
     private volatile LocalChatEndpoint endpoint;
@@ -219,6 +223,11 @@ public final class ChatHost implements ChatModels {
 
     @Override public String version(String id) { Slot s = id == null ? null : slots.get(id); return s == null ? null : s.pkg.manifest.version; }
 
+    @Override public String manifestSha256(String id) {
+        Slot s = id == null ? null : slots.get(id);
+        return s == null ? null : NodeProtocol.signedSum(s.pkg.manifest, opts.manifestSums);
+    }
+
     /** Unloads a model the revocation list names; it stays refused until the node restarts with a list that does not. */
     private void revoke(Slot s) {
         synchronized (s) {
@@ -255,6 +264,8 @@ public final class ChatHost implements ChatModels {
 
     @Override public Result run(String id, byte[] body, Job job) { return run(id, body, true, job); }
 
+    @Override public Result runOther(String id, byte[] body, Job job) { return run(id, body, true, job, true); }
+
     @Override public boolean streams() {
         for (Slot s : slots.values()) if ("loaded".equals(s.state) && s.engine != null) return true;
         return false;
@@ -274,7 +285,10 @@ public final class ChatHost implements ChatModels {
      * One chat job. {@code queue}: wait for a busy engine (hub jobs) or answer 503 at once (the endpoint). {@code job}
      * (or null): the chunk sink and the cancel; a cancelled job answers 499 {@code cancelled}.
      */
-    Result run(String id, byte[] body, boolean queue, Job job) {
+    Result run(String id, byte[] body, boolean queue, Job job) { return run(id, body, queue, job, false); }
+
+    /** {@code other}: a hub job of another owner ({@link #runOther}). */
+    private Result run(String id, byte[] body, boolean queue, Job job, boolean other) {
         Slot s = slots.get(id);
         if (s == null) return error(404, "model_not_found", "no chat model \"" + id + "\" on this node", 0);
         if (opts.revoked != null && opts.revoked.test(id, s.pkg.manifest.version)) revoke(s);
@@ -283,10 +297,17 @@ public final class ChatHost implements ChatModels {
         if (s.engine == null) return error(503, "unavailable", "chat model " + id + " failed to load: " + s.error, 0);
         String req;
         String[] presented = new String[1]; // the request's cache_ticket, from the same parse
-        try { req = ChatRequest.engineBody(body, id, s.cfg.maxTokens, presented); }
+        try { req = ChatRequest.engineBody(body, id, other ? Math.min(s.cfg.maxTokens, OTHER_OWNER_MAX_TOKENS) : s.cfg.maxTokens, presented); }
         catch (LlamaException e) { return error(e.status, e.code, e.getMessage(), 0); }
         catch (StackOverflowError e) { return error(400, "bad_request", "body too deeply nested", 0); }
         boolean got = engineLock.tryAcquire();
+        if (other) {
+            if (got && (waiting.get() > 0 || ownerTurnUntil - System.nanoTime() > 0)) { // only own jobs wait
+                engineLock.release();
+                got = false;
+            }
+            if (!got) return error(429, "busy", "the chat engine is busy, retry shortly", 1);
+        }
         if (!got && queue) {
             if (waiting.incrementAndGet() > opts.queueSize) {
                 waiting.decrementAndGet();
@@ -302,6 +323,7 @@ public final class ChatHost implements ChatModels {
             if (!got && job != null && job.cancelled()) return cancelled();
             if (!got) return error(429, "busy", "the chat engine is busy, retry shortly", 1);
         }
+        if (!queue) ownerTurnUntil = System.nanoTime() + (got ? 0 : OWNER_TURN_NS);
         if (!got) return error(503, "busy", "the chat engine is answering another request", 1);
         Engine e = s.engine; // null: closed or revoked while this job waited
         if (closed || e == null || "revoked".equals(s.state)) { engineLock.release(); return error(503, "unavailable", "chat engine closed", 0); }

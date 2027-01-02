@@ -2,6 +2,7 @@
 
 package dev.kinherd.app.node;
 
+import dev.kinherd.app.model.ModelManifest;
 import dev.kinherd.app.sched.ModelStatus;
 
 import org.json.JSONArray;
@@ -283,13 +284,19 @@ public final class NodeProtocol {
                         .put("backend", s.backend == null ? JSONObject.NULL : s.backend).put("state", s.state.wire())
                         .put("name", s.manifest.name).put("memoryMB", s.manifest.memoryMB)
                         .put("input", s.manifest.inputSummary()).put("output", s.manifest.outputSummary());
-                String sum = manifestSums.get(s.manifest.id);
-                // a package that names a key was loaded only because its signature verified (SignatureVerifier)
-                if (s.manifest.signatureKeyId != null && sum != null && !sum.isEmpty()) m.put("manifestSha256", sum);
-                a.put(m);
+                a.put(m.putOpt("manifestSha256", signedSum(s.manifest, manifestSums)));
             }
         } catch (JSONException e) { throw new IllegalStateException(e); }
         return a;
+    }
+
+    /**
+     * The entry of the loaded package {@code m} in {@code manifestSums}, or null when it is unsigned or its manifest
+     * could not be read. A package that names a key was loaded only because its signature verified (SignatureVerifier).
+     */
+    public static String signedSum(ModelManifest m, Map<String, String> manifestSums) {
+        String sum = m.signatureKeyId == null ? null : manifestSums.get(m.id);
+        return sum == null || sum.isEmpty() ? null : sum;
     }
 
     public static String hello(String name, String appVersion, JSONArray models, JSONObject device) {

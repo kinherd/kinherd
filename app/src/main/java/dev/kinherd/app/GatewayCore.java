@@ -188,7 +188,7 @@ final class GatewayCore {
         java.util.function.BiPredicate<String, String> revoked = revs == null ? null : (id, v) -> revs.revoked(id, v, sums.get(id));
         List<dev.kinherd.app.model.ModelPackage> chatPkgs = new ArrayList<>();
         for (dev.kinherd.app.model.ModelPackage p : pkgs.values()) if (p.manifest.isChat()) chatPkgs.add(p);
-        dev.kinherd.app.chat.ChatModels chat = chatModels(cfg, pkgs, privateDir, log, notes, revoked); // takes the chat packages out of pkgs
+        dev.kinherd.app.chat.ChatModels chat = chatModels(cfg, pkgs, privateDir, log, notes, revoked, sums); // takes the chat packages out of pkgs
         ModelScheduler sched = new ModelScheduler(pkgs, new RunnerSelector(factory),
                 new ModelScheduler.Options(cfg.queueSize, cfg.idleUnloadMs, cfg.memoryBudgetMB), Clock.SYSTEM, release,
                 (id, msg) -> log.line("model " + id + " " + msg));
@@ -521,12 +521,13 @@ final class GatewayCore {
      */
     static dev.kinherd.app.chat.ChatModels chatModels(GatewayConfig cfg, Map<String, dev.kinherd.app.model.ModelPackage> pkgs, File privateDir,
                                                       GatewayLog log, List<String> notes) {
-        return chatModels(cfg, pkgs, privateDir, log, notes, null);
+        return chatModels(cfg, pkgs, privateDir, log, notes, null, Collections.emptyMap());
     }
 
-    /** As above; {@code revoked} (id, version) says whether the current revocation list names a package. */
+    /** As above; {@code revoked} (id, version) says whether the current revocation list names a package, {@code sums} from {@link #manifestSums}. */
     static dev.kinherd.app.chat.ChatModels chatModels(GatewayConfig cfg, Map<String, dev.kinherd.app.model.ModelPackage> pkgs, File privateDir,
-                                                      GatewayLog log, List<String> notes, java.util.function.BiPredicate<String, String> revoked) {
+                                                      GatewayLog log, List<String> notes, java.util.function.BiPredicate<String, String> revoked,
+                                                      Map<String, String> sums) {
         List<dev.kinherd.app.model.ModelPackage> chats = new ArrayList<>();
         for (java.util.Iterator<dev.kinherd.app.model.ModelPackage> it = pkgs.values().iterator(); it.hasNext(); ) {
             dev.kinherd.app.model.ModelPackage p = it.next();
@@ -541,7 +542,7 @@ final class GatewayCore {
             return null;
         }
         dev.kinherd.app.chat.ChatModels c = dev.kinherd.app.chat.ChatModels.create(chats,
-                new dev.kinherd.app.chat.ChatModels.Options(cfg.queueSize, cfg.chatEndpointPort, privateDir, CHAT_TIMEOUT_SECONDS, revoked), log::line);
+                new dev.kinherd.app.chat.ChatModels.Options(cfg.queueSize, cfg.chatEndpointPort, privateDir, CHAT_TIMEOUT_SECONDS, revoked, sums), log::line);
         if (c == null) notes.add("\"chatEngine\": this build has no chat runtime (phone build only)");
         else if (c.endpointProblem() != null) notes.add("chat engine: on (" + chats.size() + " model(s)); " + c.endpointProblem());
         else notes.add("chat engine: on (" + chats.size() + " model(s); on-device endpoint 127.0.0.1:" + cfg.chatEndpointPort + ")");

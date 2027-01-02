@@ -328,20 +328,23 @@ public final class GatewayApi {
     /** The node's chat models (phone build with {@code "chatEngine": true}), or null. */
     public void chat(dev.kinherd.app.chat.ChatModels c) { chat = c; }
 
-    /** Chat models are announced without a package digest, so they serve their owner only (docs/LLM.md, Android). */
+    /** A chat job. Another owner's runs only sealed and on a signed package, which the hub heard of too (docs/LLM.md, Android). */
     private ApiResponse chatRun(Ctx x, dev.kinherd.app.chat.ChatModels ch, String id, String contentType, byte[] body, Boolean otherOwner,
                                 dev.kinherd.app.chat.ChatModels.Job job) {
         x.model = id;
         ApiResponse refused = revocationRefusal(id, otherOwner); // a revoked chat package never runs (docs/REVOCATION.md)
         if (refused != null) return refused;
-        if (!Boolean.FALSE.equals(otherOwner)) return ApiError.FORBIDDEN.response("chat models on this node serve their owner only");
+        boolean other = !Boolean.FALSE.equals(otherOwner);
+        if (other && ch.manifestSha256(id) == null)
+            return ApiError.FORBIDDEN.response("this node cannot show a signed package for this chat model, so it serves its owner only");
+        if (other && (job == null || !job.sealed())) return ApiError.FORBIDDEN.response("this chat model serves other owners only when the request is sealed");
         if (body == null || body.length == 0) return ApiError.LENGTH_REQUIRED.response("the job has no body");
         if (body.length > cfg.maxBodyBytes) return ApiError.PAYLOAD_TOO_LARGE.response("body larger than " + cfg.maxBodyBytes / (1024 * 1024) + " MB");
         if (contentType == null || !contentType.toLowerCase(java.util.Locale.ROOT).startsWith("application/json"))
             return ApiError.UNSUPPORTED_MEDIA_TYPE.response("a chat job is application/json");
         x.bytes = body.length;
         x.inference = true;
-        dev.kinherd.app.chat.ChatModels.Result r = job == null ? ch.run(id, body) : ch.run(id, body, job);
+        dev.kinherd.app.chat.ChatModels.Result r = other ? ch.runOther(id, body, job) : job == null ? ch.run(id, body) : ch.run(id, body, job);
         ApiResponse out = ApiResponse.json(r.status, r.json).usage(r.usage);
         if (r.retryAfter > 0) out.header("Retry-After", String.valueOf(r.retryAfter));
         return out;

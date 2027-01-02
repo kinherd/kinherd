@@ -34,7 +34,7 @@ func main() {
 	hub := flag.String("hub", envOr("AIGW_HUB", "ws://localhost:8080"), "hub base URL (ws://, wss://, http:// or https://)")
 	token := flag.String("token", os.Getenv("AIGW_NODE_TOKEN"), "node key (env AIGW_NODE_TOKEN)")
 	name := flag.String("name", "fakenode", "label sent in hello")
-	models := flag.String("models", "stub-embed:image-embedding", "comma-separated id:task (image-embedding, text-embedding, image-classification, chat)")
+	models := flag.String("models", "stub-embed:image-embedding", "comma-separated id:task (image-embedding, text-embedding, image-classification, chat), or id:task:digest with the SHA-256 of the signed manifest it claims to run")
 	dim := flag.Int("dim", 8, "embedding size")
 	latency := flag.Duration("latency", 5*time.Millisecond, "simulated inference time")
 	bench := flag.Bool("benchmark", true, "send a benchmark frame after connecting")
@@ -53,10 +53,11 @@ func main() {
 	var br []protocol.BenchResult
 	for _, spec := range strings.Split(*models, ",") {
 		id, task, _ := strings.Cut(strings.TrimSpace(spec), ":")
+		task, digest, _ := strings.Cut(task, ":")
 		if task == "" {
 			task = "image-embedding"
 		}
-		ms = append(ms, protocol.Model{ID: id, Version: "1", Task: task, Backend: "stub-cpu", State: "loaded"})
+		ms = append(ms, protocol.Model{ID: id, Version: "1", Task: task, Backend: "stub-cpu", State: "loaded", ManifestSHA256: digest})
 		p50 := float64(latency.Microseconds()) / 1000
 		br = append(br, protocol.BenchResult{Model: id, Version: "1", Backend: "stub-cpu", Status: "works", P50MS: &p50, Notes: "fakenode stub"})
 	}

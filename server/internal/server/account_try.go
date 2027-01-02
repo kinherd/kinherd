@@ -18,7 +18,24 @@ import (
 
 // The page /account/try: a signed-in person uses their own devices from the browser, which seals each request
 // (web/static/sealed.js, docs/E2E.md). No key goes to the browser: the two routes below answer what /v1/sealing/keys and
-// /v1/models/{id}/run answer to a key that may use its owner's devices only, so nothing here can spend credits.
+// /v1/models/{id}/run answer to a key that may use its owner's devices only, so nothing here can spend credits. For a chat
+// the person can switch that on: with others=1 the routes answer like to a key that may use other accounts' devices.
+
+// asksOthers reports whether r asks for other people's devices too, which only a chat may, and only for credits.
+func (a *accounts) asksOthers(r *http.Request) bool {
+	q := r.URL.Query()
+	if q.Get("others") != "1" || !a.s.creditsMode() {
+		return false
+	}
+	mo, _, ok := a.s.nodes.Model(q.Get("model"))
+	return ok && mo.Task == protocol.TaskChat
+}
+
+// otherDevices makes p, which reaches its own devices, reach those on the market too, the cheapest first.
+func otherDevices(p *auth.Principal) *auth.Principal {
+	p.Reach, p.Routing = store.ReachMarket, store.RoutingCheapest
+	return p
+}
 
 // ownDevices makes p reach what an ordinary key reaches with every switch off.
 func ownDevices(p *auth.Principal) *auth.Principal {
@@ -38,6 +55,9 @@ func (a *accounts) tryAs(w http.ResponseWriter, r *http.Request, u store.User) (
 		return nil, nil
 	}
 	info(r).principal = ownDevices(p)
+	if a.asksOthers(r) {
+		otherDevices(p)
+	}
 	d := a.s.auth.Admit(p)
 	if d == nil {
 		done, d = a.s.auth.Enter(p)
@@ -51,7 +71,7 @@ func (a *accounts) tryAs(w http.ResponseWriter, r *http.Request, u store.User) (
 	return p, done
 }
 
-// tryKeys is GET /account/api/try/keys?model=<id>[&bytes=<n>].
+// tryKeys is GET /account/api/try/keys?model=<id>[&bytes=<n>][&others=1].
 func (a *accounts) tryKeys(w http.ResponseWriter, r *http.Request, u store.User) {
 	if p, done := a.tryAs(w, r, u); p != nil {
 		defer done()
@@ -59,10 +79,14 @@ func (a *accounts) tryKeys(w http.ResponseWriter, r *http.Request, u store.User)
 	}
 }
 
-// tryRun is POST /account/api/try/run?model=<id> with a sealed body.
+// tryRun is POST /account/api/try/run?model=<id>[&others=1] with a sealed body; X-Max-Price is the price the person saw.
 func (a *accounts) tryRun(w http.ResponseWriter, r *http.Request, u store.User) {
 	if !sealing.IsContentType(r.Header.Get("Content-Type")) {
 		apierr.Write(w, apierr.UnsupportedMediaType, "the body must be sealed: "+sealing.ContentType)
+		return
+	}
+	if msg := parseBuyerHeaders(r, info(r)); msg != "" {
+		apierr.Write(w, apierr.BadRequest, msg)
 		return
 	}
 	p, done := a.tryAs(w, r, u)
@@ -102,7 +126,7 @@ func (a *accounts) tryPage(w http.ResponseWriter, r *http.Request, sess store.Ac
 		return
 	}
 	a.render(w, r, "try", map[string]any{"Title": "Try it", "CSRF": sess.CSRF, "User": u, "Prefix": keyPrefix(u),
-		"Models": models, "Quiet": quiet}, http.StatusOK)
+		"Models": models, "Others": a.chatsOfOthers(r, u, models), "Quiet": quiet}, http.StatusOK)
 }
 
 // tryModels lists what tryKeys would name a device for; old: by device, the models it has but takes no sealed requests for.
@@ -127,6 +151,25 @@ func (a *accounts) tryModels(r *http.Request, u store.User) (out []tryModel, old
 		}
 	}
 	return out, old
+}
+
+// chatsOfOthers are the chat models that other people's devices answer for credits now and that none of own can answer.
+func (a *accounts) chatsOfOthers(r *http.Request, u store.User, own []tryModel) (out []string) {
+	if !a.s.creditsMode() {
+		return nil
+	}
+	ri := &reqInfo{ip: info(r).ip, principal: otherDevices(ownDevices(&auth.Principal{Kind: store.KindClient, Owner: u.Owner}))}
+	refuse := a.s.refuseSealedChat()
+	for _, e := range a.s.nodes.Catalog() {
+		id := e.Model.ID
+		if e.Model.Task != protocol.TaskChat || slices.ContainsFunc(own, func(m tryModel) bool { return m.ID == id }) {
+			continue
+		}
+		if slices.ContainsFunc(a.s.sealingOffers(ri, id), func(o offer) bool { return o.tier == tierPriced && a.s.takesSealed(o, refuse) }) {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func answerKind(task string) string {

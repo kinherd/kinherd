@@ -666,7 +666,7 @@ func (s *Server) forSale(ls []store.Listing) []store.Listing {
 			asks[l.Model] = map[int64]credits.Micro{}
 			os, _ := s.creditOffers(nobody, l.Model, s.nodes.Candidates(l.Model))
 			for _, o := range os {
-				if o.tier == tierPriced && s.nodes.JobKey(o.node) != nil && !(o.modelInfo.Task == protocol.TaskChat && refuse[o.node]) {
+				if o.tier == tierPriced && s.takesSealed(o, refuse) {
 					asks[l.Model][o.listing.ID] = o.quote
 				}
 			}

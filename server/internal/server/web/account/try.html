@@ -19,9 +19,9 @@
 {{define "content"}}
 {{$labels := false}}{{$pictures := false}}{{$chat := false}}{{$other := false -}}
 {{range .Models}}{{if eq .Kind "labels"}}{{$labels = true}}{{else if eq .Kind "embedding"}}{{$pictures = true}}{{else if eq .Kind "chat"}}{{$chat = true}}{{else}}{{$other = true}}{{end}}{{end -}}
-{{$forms := or $labels $pictures $chat -}}
+{{$forms := or $labels $pictures $chat .Others -}}
 <h1>Try it</h1>
-<p class="lead">Here your own phone, TV or computer looks at a picture or answers a question. It costs 0 credits.</p>
+<p class="lead">Here your own phone, TV or computer looks at a picture or answers a question. It costs 0 credits.{{if .Others}} For a question you can also ask somebody else's device, for credits.{{end}}</p>
 {{if $forms}}
 <noscript><p class="error">This page needs JavaScript, because your browser seals what you send.</p></noscript>
 <p id="try-unfit" class="error" hidden>This browser cannot seal what you send. Update it, or use another one.</p>
@@ -47,13 +47,25 @@
   </fieldset></form>
   <div class="answer" aria-live="polite"></div>
 </section>
-{{end}}{{if $chat}}
+{{end}}{{if or $chat .Others}}
 <section class="card" aria-labelledby="try-chat">
   <h2 id="try-chat">Ask a question</h2>
   <form data-kind="chat" autocomplete="off"><fieldset disabled>
-    {{template "where" (dict "Models" .Models "Kind" "chat")}}
+    {{if .Others}}<label>Device and model <select data-model>{{range .Models}}{{if eq .Kind "chat"}}
+      <option value="{{.ID}}">{{template "devices" .}}: {{.ID}}</option>{{end}}{{end}}{{if not $chat}}
+      <option value="">none of your own devices</option>{{end}}{{range .Others}}
+      <option value="{{.}}" data-others disabled>somebody else's device: {{.}}</option>{{end}}
+    </select></label>
+    <label class="switch"><span class="t">Ask other people's devices too</span><span class="h">For credits. The owner of the device can read what you send.</span>
+      <input type="checkbox" role="switch" data-others><span class="knob" aria-hidden="true"></span></label>
+    <ul class="facts small" data-others hidden>
+      <li>Your own device comes first when it has the model, and is free.</li>
+      <li>You see the price of your message before it is sent.</li>
+      <li>Credits are taken only when an answer comes back. It has at most 400 tokens. A model that thinks for long can use them up without an answer, and that costs the same.</li>
+    </ul>
+    {{else}}{{template "where" (dict "Models" .Models "Kind" "chat")}}{{end}}
     <label>Your question <textarea rows="3"></textarea></label>
-    <p class="muted small">The answer comes all at once. This page asks the model for at most 200 words, and an answer ends after 500 tokens at the latest. Each question stands alone.</p>
+    <p class="muted small">The answer comes all at once. This page asks the model for at most 200 words, and an answer{{if .Others}} of your own device{{end}} ends after 500 tokens at the latest. Each question stands alone.</p>
     <div class="actions"><button type="submit">Ask</button></div>
   </fieldset></form>
   <div class="answer" aria-live="polite"></div>
@@ -66,6 +78,10 @@
     Pairing the device again does not change its key. If you did neither, somebody else may be answering in its place.</p>
   <p>Compare this with the sealing key that the device shows: <code data-key></code></p>
   <div class="actions"><button type="button">It is my device: accept the new key</button></div>
+</div></template>
+<template id="try-price"><div class="card" role="group" aria-label="Price" tabindex="-1">
+  <p><strong>Somebody else's device answers this message for <span data-cost></span>.</strong> Nothing is sent yet. The owner of the device can read it.</p>
+  <div class="actions"><button type="button" data-yes>Send it for <span data-cost></span></button><button type="button" class="ghost" data-no>Do not send it</button></div>
 </div></template>
 <script type="module" src="{{asset "try.js"}}"></script>
 {{end}}{{if $other}}
@@ -100,7 +116,7 @@
 {{if $forms}}
 <details class="card protected">
   <summary>How this is protected</summary>
-  <p>Your browser seals what you send, and only your device can open it. {{if .Hosted}}{{.Brand}}{{else}}This hub{{end}} passes it on sealed.</p>
+  <p>Your browser seals what you send, and only the device that answers can open it. {{if .Hosted}}{{.Brand}}{{else}}This hub{{end}} passes it on sealed.</p>
   <p>This page itself comes from {{if .Hosted}}{{.Brand}}{{else}}the hub{{end}}, so you trust {{if .Hosted}}{{.Brand}}{{else}}the hub{{end}} not to change it. A program on your own computer does not need that trust:
     <a href="https://github.com/kinherd/kinherd/blob/main/docs/PROXY.md"><code>kinherd proxy</code></a>.</p>
   <p>A picture is made smaller before it is sent. The place and the time that the photo holds stay here.</p>

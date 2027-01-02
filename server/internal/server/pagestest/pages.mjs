@@ -8,6 +8,7 @@
 // in CHROMIUM, and one local port: PORT, or 4940.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -18,6 +19,12 @@ const { chromium } = createRequire(join(website, 'package.json'))('@playwright/t
 const bin = resolve(process.argv[2]), data = mkdtempSync(join(tmpdir(), 'pages-'))
 const port = Number(process.env.PORT || 4940), hub = `http://localhost:${port}`, admin = 'a'.repeat(40)
 const json = { 'content-type': 'application/json' }, asAdmin = { ...json, authorization: `Bearer ${admin}` }
+
+// a signed chat package, as in docs/MODEL_PACKAGE.md; its keys are in the order that the signature needs
+const sha256 = (b) => createHash('sha256').update(b).digest(), publisher = generateKeyPairSync('ed25519')
+const publicKey = publisher.publicKey.export({ format: 'der', type: 'spki' }).subarray(-32), weights = Buffer.from('weights')
+const unsigned = { accelerators: ['cpu'], file: 'model.gguf', id: 'talk', memoryMB: 900, runtime: 'llama.cpp', schema: 1, sha256: sha256(weights).toString('hex'), task: 'chat', version: '1' }
+const manifest = JSON.stringify({ ...unsigned, signature: { keyId: sha256(publicKey).toString('hex').slice(0, 16), sig: sign(null, JSON.stringify(unsigned), publisher.privateKey).toString('base64') } })
 
 const children = []
 function run(name, args, env) {
@@ -50,27 +57,37 @@ try {
   // A hosted hub with credits has every switch of the account pages.
   run('server', [], { AIGW_LISTEN: `127.0.0.1:${port}`, AIGW_DATA_DIR: data, AIGW_ADMIN_KEY: admin, AIGW_PUBLIC_BASE: hub, AIGW_LAN_LISTEN: 'off', AIGW_MDNS: 'off',
     AIGW_HOSTED: '1', AIGW_ACCOUNTS: 'true', AIGW_ACCOUNTS_REGISTRATION: 'open', AIGW_MARKETPLACE: 'on', AIGW_MARKET_PRICE_TABLE: '1',
-    AIGW_MARKET_MIN_PRICE: '1', AIGW_MARKET_MAX_PRICE: '100' })
+    AIGW_MARKET_MIN_PRICE: '1', AIGW_MARKET_MAX_PRICE: '100', AIGW_PUBLISHER_KEYS: publicKey.toString('base64'), AIGW_TRUSTED_PROXIES: '127.0.0.1' })
   await until('the hub answers', async () => (await fetch(hub + '/healthz')).ok)
-  await call('PUT', '/v1/admin/credits/prices', { version: 't1', sizeMultipliers: { S: 1, M: 4, L: 16 }, maxPrice: 100, welcomeGrant: 20, models: { 'stub-embed': 1 } }, asAdmin)
+  const prices = (version, models) => call('PUT', '/v1/admin/credits/prices', { version, sizeMultipliers: { S: 1, M: 4, L: 16 }, maxPrice: 100, welcomeGrant: 20, models }, asAdmin)
+  await prices('t1', { 'stub-embed': 1, talk: 3 })
+  const upload = new FormData()
+  upload.append('file', new Blob([manifest]), 'manifest.json')
+  upload.append('file', new Blob([weights]), 'model.gguf')
+  const uploaded = await fetch(hub + '/v1/admin/packages', { method: 'POST', headers: { authorization: asAdmin.authorization }, body: upload })
+  assert.equal(uploaded.status, 201, await uploaded.text())
 
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM })
   const phone = { viewport: { width: 390, height: 844 } }
-  const ctx = await browser.newContext(phone), page = await ctx.newPage(), cdp = await ctx.newCDPSession(page)
+  const ctx = await browser.newContext(phone), page = await ctx.newPage()
   const broken = []
   page.on('pageerror', (e) => broken.push(String(e)))
   page.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('429')) broken.push(m.text()) })
-  await cdp.send('WebAuthn.enable')
-  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true,
-    isUserVerified: true, automaticPresenceSimulation: true } })
+  const register = async (page, handle) => {
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('WebAuthn.enable')
+    await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true,
+      isUserVerified: true, automaticPresenceSimulation: true } })
+    await page.goto(hub + '/account/register')
+    await page.fill('input[name=handle]', handle)
+    await page.click('form[data-action=register] button[type=submit]')
+    await page.waitForURL('**/account/welcome')
+  }
 
   console.log('register with a passkey')
-  await page.goto(hub + '/account/register')
-  await page.fill('input[name=handle]', 'alice')
-  await page.click('form[data-action=register] button[type=submit]')
-  await page.waitForURL('**/account/welcome')
+  await register(page, 'alice')
 
-  const pair = async (name) => {
+  const pair = async (name, page) => {
     await page.goto(hub + '/account/devices')
     await page.click('form[action="/account/devices/pair"] button')
     const code = (await page.locator('dd.usercode').textContent()).trim()
@@ -85,7 +102,7 @@ try {
   await page.waitForURL('**/account/devices')
 
   console.log('pair a device')
-  device(await pair('tv'), 'tv', 'stub-embed:image-embedding,stub-llm:chat,stub-names:image-classification')
+  device(await pair('tv', page), 'tv', 'stub-embed:image-embedding,stub-llm:chat,stub-names:image-classification')
   await until('the device is online', async () => { await page.goto(hub + '/account/devices'); return await page.locator('.badge.on').count() === 1 })
 
   console.log('the sealing vectors, on the page that seals and under its policy')
@@ -150,6 +167,15 @@ try {
     await choose({})
     return got
   }, vectors)
+  const sizes = await page.evaluate(async ({ jobKey: a }) => {
+    const x = await import('/account/static/sealed.js'), body = new Uint8Array(70), type = 'application/json'
+    const job = Uint8Array.from(a.jobPub.match(/../g), (b) => parseInt(b, 16)), broken = { node: 'a', jobKey: { ...a.bundle, exp: a.bundle.exp - 1 } }
+    x.pin('pinned', a.fingerprint)
+    const taken = await x.chooseOther([broken, { node: 'b', jobKey: a.bundle, price: { credits: { S: '3' } } }], a.now).then((d) => d.node)
+    localStorage.removeItem('kinherd.device.pinned')
+    return { same: x.sealedSize(type, body) === (await x.seal(job, 'n', 'm', type, body)).envelope.length, taken }
+  }, vectors)
+  assert.deepEqual(sizes, { same: true, taken: 'b' }, 'the size before sealing, and the first device of others with a valid key')
   const wrong = "The device's key has a wrong signature."
   assert.deepEqual(chosen, { 'first use': 'tv', known: 'phone', 'known, wrong signature': wrong, 'known by its key, wrong signature': wrong,
     'known, with a price': 'This device asks for credits, and this page spends none.', 'known, without a key': true, 'known by its key, new name': 'tv',
@@ -248,6 +274,8 @@ try {
       device: [x.refusal('pc', 'node paused: user active'), x.refusal('tv', "paused by the owner's protections: screen on"), x.refusal('tv', 'no free memory')],
       again: ['could not read your account; try again', 'odd', ''].map((message) => x.explain({ status: 503, message })),
       after: [0, 1, 20, 600, 7200].map((s) => x.after(s, now)),
+      others: [[402, 'insufficient_credits'], [402, 'max_price_exceeded', , true], [402, 'max_price_exceeded'], [429, 'busy', 'every device for talk is busy'], [429, 'rate_limited', 'no device takes requests'], [429, 'busy', , true], [503, 'unavailable', , true]]
+        .map(([status, code, message, asked]) => x.explain({ status, code, message, wait: 20 }, asked && "Somebody else's device")),
       limits: [[401], [403], [429, 'quota_exceeded', 600], [429, 'busy', 1], [429, 'rate_limited', 20], [413], [504, 'timeout'], [524], [503, 'unavailable', 5], [409, 'job_key_unknown'], [500]].map(([status, code, wait]) => x.explain({ status, code, wait }, 'tv').split('. ')[0]) }
   })
   const { photo } = shown
@@ -261,6 +289,8 @@ try {
     device: ['pc', 'tv'].map((d) => d + ' has just paused. Reload this page to see what it waits for.').concat('tv could not do it: no free memory'),
     again: ['It did not work: could not read your account. Try again.', 'It did not work: odd. Try again.', 'It did not work. Try again.'],
     after: ['in a moment', 'in 1 second', 'in 20 seconds', 'after 23:10', 'after 1 February at 01:00'],
+    others: ['You do not have enough credits for this. Your own devices answer for free.', 'The price has gone up. Ask again to see the new one.', 'This model costs more than the suggested price now, and this page pays no more than that.',
+      'All devices with this model are busy. Try again in 20 seconds.', 'No device takes your questions to this model now. Try again in 20 seconds.', "Somebody else's device is busy. Try again in a moment.", "Somebody else's device gave no answer. Try again."],
     limits: ['You are signed out', 'This page is out of date', shown.limits[2], 'Another request is still running', 'That was a lot in a short time', 'That is too much to send at once',
       'tv took too long, so there is no answer', 'tv took too long, so there is no answer', away, away, 'It did not work'] })
   assert.match(shown.limits[2], /^Your account has used up its limit$/)
@@ -320,8 +350,8 @@ try {
   await refused('chat', 404, /^None of your devices can run this model now\. /)
 
   console.log('a device that goes away while it works, and one that waits')
-  const slow = device(await pair('pc'), 'pc', 'slow-names:image-classification', '-latency', '60s')
-  const tablet = new WebSocket(`ws://localhost:${port}/v1/nodes/connect`, { headers: { authorization: `Bearer ${await pair('tablet')}` } })
+  const slow = device(await pair('pc', page), 'pc', 'slow-names:image-classification', '-latency', '60s')
+  const tablet = new WebSocket(`ws://localhost:${port}/v1/nodes/connect`, { headers: { authorization: `Bearer ${await pair('tablet', page)}` } })
   tablet.onopen = () => tablet.send(JSON.stringify({ type: 'hello', name: 'tablet', appVersion: '1', models: [{ id: 'stub-embed', version: '1', task: 'image-embedding', backend: 'cpu', state: 'loaded' }],
     device: { manufacturer: 'Example', model: 'Tablet', os: 'Android' }, protections: { requireCharging: true, requireIdle: true, idleMinutes: 5, screenOff: true, serving: false, reason: 'on battery; screen on' } }))
   const quiet = page.locator('#try-quiet + ul li')
@@ -357,6 +387,45 @@ try {
   await says('chat', by('tv'))
   assert.equal(await page.evaluate(() => localStorage.getItem('kinherd.device.alice.tv')), known)
   assert.equal(await credits(), balance, 'the balance changed')
+
+  console.log("a question to somebody else's device, for credits")
+  assert.equal(await form('chat').locator('[data-others]').count(), 0, 'the switch is there although nobody offers a chat')
+  const bob = await (await browser.newContext(phone)).newPage()
+  await register(bob, 'bob')
+  device(await pair('laptop', bob), 'laptop', `talk:chat:${sha256(manifest).toString('hex')}`)
+  await until('the chat model can be shared', async () => { await bob.goto(hub + '/account/credits'); return await bob.locator('label.switch').count() === 1 })
+  await bob.click('label.switch')
+  await until('it is shared', async () => await bob.locator('[data-state]').textContent() === 'Shared now')
+  await ctx.setExtraHTTPHeaders({ 'X-Forwarded-For': '203.0.113.7' }) // people on the network of a device cannot use it for credits
+  const others = form('chat').locator('input[data-others]'), facts = form('chat').locator('ul[data-others]'), which = form('chat').locator('select')
+  await until('the page has the switch', async () => { await page.goto(hub + '/account/try'); return await others.count() === 1 })
+  assert.equal(await facts.isVisible(), false)
+  assert.deepEqual(await which.locator('option').evaluateAll((os) => os.map((o) => [o.textContent, o.disabled])), [['tv: stub-llm', false], ["somebody else's device: talk", true]])
+  await form('chat').locator('label.switch').click()
+  assert.ok(await facts.isVisible())
+  await form('chat').locator('textarea').fill('a word to a stranger')
+  const before = bodies.length
+  await send('chat')
+  await says('chat', by('tv')) // the own device has this model: no price, no question
+  await which.selectOption('talk')
+  await form('chat').locator('textarea').focus()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Enter')
+  await says('chat', /^Somebody else's device answers this message for 3 credits\. Nothing is sent yet\. /)
+  await page.keyboard.press('Enter') // a second Enter buys nothing
+  assert.equal(bodies.length, before + 1, 'something was sent before the person agreed')
+  await answer('chat').getByRole('button', { name: 'Do not send it' }).click()
+  await says('chat', /^Nothing was sent, and it cost no credits\.$/)
+  await send('chat')
+  await answer('chat').getByRole('button', { name: 'Send it for 3 credits' }).click()
+  assert.match(await says('chat', /Answered by somebody else's device in [\d.]+ seconds\. 3 credits\.$/), /a word to a stranger/)
+  assert.equal(bodies.length, before + 2)
+  assert.ok(!bodies.at(-1).includes('a word to a stranger'), 'the question left the page unsealed')
+  assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('kinherd.device.'))), ['kinherd.device.alice.tv'], "a stranger's device is not one of the person's own")
+  await form('chat').locator('label.switch').click()
+  assert.equal(await which.inputValue(), 'stub-llm', 'the switch is off, and the other device is still chosen')
+  assert.equal(await credits(), String(balance - 3), 'the price was not taken once')
+  await ctx.setExtraHTTPHeaders({})
 
   console.log('without a script: one sentence, and nothing to fill in')
   const plain = await (await browser.newContext({ ...phone, javaScriptEnabled: false })).newPage()
@@ -416,10 +485,28 @@ try {
   await page.click('label.switch')
   await stopAll.waitFor({ state: 'hidden' })
 
+  console.log('the button stays as long as a paused offer stands')
+  await prices('t2', { 'stub-embed': 1, 'stub-names': 1, talk: 3 })
+  await page.click('label.switch')
+  await stopAll.waitFor()
+  await call('PUT', '/v1/listings', { node: 'alice.tv', model: 'stub-embed', enabled: false }, asAdmin)
+  await page.reload()
+  const names = page.locator('li', { hasText: 'stub-names' }).locator('label.switch'), state = page.locator('li', { hasText: 'stub-names' }).locator('[data-state]')
+  for (const text of ['Shared now', 'Private']) {
+    await names.click()
+    await until(text, async () => (await state.textContent()) === text)
+    assert.ok(await stopAll.isVisible(), 'the button went although the paused offer stands')
+  }
+  await stopAll.locator('summary').click()
+  await stopAll.locator('button').click()
+  await page.waitForURL('**/account/credits?stopped=*')
+  assert.match(await notice.innerText(), /^Switched off: stub-embed on tv \(still paused\)\./)
+  assert.equal(await stopAll.isVisible(), false)
+
   console.log('a switch used while signed out leads to sign-in')
   const cookies = await ctx.cookies()
   await ctx.clearCookies()
-  await page.click('label.switch')
+  await page.locator('label.switch').first().click()
   await page.waitForURL('**/account/signin?next=*')
   await ctx.addCookies(cookies)
 

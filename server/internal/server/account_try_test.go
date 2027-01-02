@@ -41,6 +41,12 @@ func tryEnv(t *testing.T) (e *env, b *acctBrowser, owner int64, job *ecdh.Privat
 // tryRun seals body to node and sends it as the page does; hdr replaces or adds headers.
 func (b *acctBrowser) tryRun(csrf, model, node string, job *ecdh.PrivateKey, ctype string, body []byte, hdr ...string) (int, map[string]any, []byte) {
 	b.t.Helper()
+	return b.tryRunOn(csrf, model, "", node, job, ctype, body, hdr...)
+}
+
+// tryRunOn is tryRun with more in its query.
+func (b *acctBrowser) tryRunOn(csrf, model, more, node string, job *ecdh.PrivateKey, ctype string, body []byte, hdr ...string) (int, map[string]any, []byte) {
+	b.t.Helper()
 	env, pending, err := sealing.SealRequest(job.PublicKey().Bytes(), sealing.Binding{Node: node, Model: model}, ctype, body, time.Now())
 	if err != nil {
 		b.t.Fatal(err)
@@ -49,7 +55,7 @@ func (b *acctBrowser) tryRun(csrf, model, node string, job *ecdh.PrivateKey, cty
 	for i := 0; i+1 < len(hdr); i += 2 {
 		h[hdr[i]] = hdr[i+1]
 	}
-	res, raw := b.do(http.MethodPost, "/account/api/try/run?model="+model, sealing.ContentType, bytes.NewReader(env), h)
+	res, raw := b.do(http.MethodPost, "/account/api/try/run?model="+model+more, sealing.ContentType, bytes.NewReader(env), h)
 	m := map[string]any{}
 	_ = json.Unmarshal([]byte(raw), &m)
 	s, _ := m["sealed"].(string)
@@ -438,5 +444,84 @@ func TestTryPage(t *testing.T) {
 	e.sealedNode(dave, "dave.pad", fakenode.Options{Protections: &protocol.Protections{RequireIdle: true, ScreenOff: true, Reason: "screen on"}})
 	if _, page := away.get("/account/try"); !strings.Contains(page, "Waiting until its screen is off.") || !strings.Contains(page, "None of your devices can answer now") || strings.Contains(page, "no device yet") || strings.Contains(page, "try.js") {
 		t.Errorf("with a waiting device only: %s", page)
+	}
+}
+
+// A question may also go to somebody else's device, when the person switches that on: with its price first, charged once and never
+// above the price they saw. Without the switch, for a picture, and while an own device has the model, nothing is spent.
+func TestTryAsksOthersForAChat(t *testing.T) {
+	priv, trust := publisher(t)
+	e := accountEnv(t, func(c *config.Config) {
+		trust(c)
+		c.Accounts.Registration = store.RegistrationOpen
+		c.Market.Enabled, c.Market.PriceTable = true, true
+		c.Market.MinPrice, c.Market.MaxPrice, c.Market.FeePercent = 1, 100, 0
+	})
+	installMarketLedger(e)
+	e.pushTable(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"stub-embed":1,"talk":3}}`)
+	files := chatPkgFiles(t, priv, "talk", "1")
+	if r := e.do("POST", "/v1/admin/packages", adminKey, tarBytes(files), "Content-Type", "application/x-tar"); r.status != 201 {
+		t.Fatalf("upload: %d %s", r.status, r.body)
+	}
+	talk := fakenode.ChatModel("talk")
+	talk.ManifestSHA256 = manifestSum(files)
+	b, owner := creditsUser(e, "alice")
+	e.grant(owner, "50")
+	_, bob := creditsUser(e, "bob")
+	_, page := b.get("/account/try")
+	if strings.Contains(page, "data-others") {
+		t.Error("the switch shows although nobody offers a chat")
+	}
+	job, _ := e.sealedNode(bob, "bob.pc", fakenode.Options{Models: []protocol.Model{talk, fakenode.DefaultModels()[0]}})
+	e.share("bob.pc", "talk")
+	e.share("bob.pc", "stub-embed")
+	_, page = b.get("/account/try")
+	lacks(t, "the page", text(page), "none of your own devices", "somebody else's device: talk", "Ask other people's devices too", "The owner of the device can read what you send.",
+		"You see the price of your message before it is sent.", "It has at most 400 tokens.", "You have no device yet")
+	if strings.Contains(page, "bob") || strings.Contains(page, `<option value="stub-embed"`) {
+		t.Errorf("the page names a person or a model for pictures: %s", page)
+	}
+	keys := func(model, more string) (int, []keyBundle) {
+		t.Helper()
+		res, body := b.get("/account/api/try/keys?model=" + model + more)
+		var list struct{ Keys []keyBundle }
+		_ = json.Unmarshal([]byte(body), &list)
+		return res.StatusCode, list.Keys
+	}
+	chat := []byte(`{"messages":[{"role":"user","content":"hello there"}]}`)
+	csrf := b.csrf("/account/try")
+	for _, q := range [][2]string{{"talk", ""}, {"talk", "&others=0"}, {"stub-embed", "&others=1"}} {
+		if st, ks := keys(q[0], q[1]); st != 404 || ks != nil {
+			t.Errorf("keys of %v: %d %v", q, st, ks)
+		}
+		if st, m, _ := b.tryRunOn(csrf, q[0], q[1], "bob.pc", job, "application/json", chat); st != 404 {
+			t.Errorf("run of %v: %d %v", q, st, m)
+		}
+	}
+	st, ks := keys("talk", "&others=1")
+	if st != 200 || len(ks) != 1 || fmt.Sprint(ks[0].Price["credits"]) != "map[L:48 M:12 S:3]" {
+		t.Fatalf("keys: %d %+v", st, ks)
+	}
+	run := func(most string) (int, map[string]any, []byte) {
+		return b.tryRunOn(csrf, "talk", "&others=1", ks[0].Node, job, "application/json", chat, "X-Max-Price", most)
+	}
+	if st, m, _ := run("2"); st != 402 || errOf(m) != "max_price_exceeded" {
+		t.Errorf("above the price the person saw: %d %v", st, m)
+	}
+	if got := e.balance(owner).String(); got != "50" {
+		t.Errorf("before an answer: %s", got)
+	}
+	if st, m, answer := run("3"); st != 200 || m["charged"] != 3.0 || !strings.Contains(string(answer), "echo: hello there") {
+		t.Errorf("run: %d %v %s", st, m, answer)
+	}
+	if got := e.balance(owner).String(); got != "47" {
+		t.Errorf("after one answer: %s", got)
+	}
+	e.sealedNode(owner, "alice.pc", fakenode.Options{Models: []protocol.Model{talk}})
+	if st, ks := keys("talk", "&others=1"); st != 200 || ks[0].Node != "alice.pc" || ks[0].Price["own"] != true {
+		t.Errorf("an own device comes first: %d %+v", st, ks)
+	}
+	if _, page := b.get("/account/try"); strings.Contains(page, "data-others") {
+		t.Error("an own device has the model, and the page offers other people's")
 	}
 }

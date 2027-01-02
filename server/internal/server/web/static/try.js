@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The page /account/try: one form for each kind of model. sealed.js seals each request to one of the person's devices.
-import { choose, open, pin, seal, unbase64 } from "./sealed.js";
+// The page /account/try: one form for each kind of model. sealed.js seals each request to one of the person's devices, and a
+// question also to somebody else's when the person switches that on.
+import { choose, chooseOther, open, pin, seal, sealedSize, unbase64 } from "./sealed.js";
 
 // A phone writes about 6 tokens a second, and some proxies give up after 100 s: an answer of 500 tokens still arrives.
 const MAX_TOKENS = 500, MAX_SIDE = 1024, WORDS = 5;
 const page = document.querySelector(".try"), csrf = document.querySelector("main").dataset.csrf;
+const OTHER = "Somebody else's device";
 const utf8 = (s) => new TextEncoder().encode(s);
 const shortName = (node) => node.startsWith(page.dataset.prefix) ? node.slice(page.dataset.prefix.length) : node;
 const shortKey = (print) => print.slice(0, 20).replace(/.{4}(?=.)/g, "$& "); // as the devices show it
@@ -20,6 +22,7 @@ function add(parent, tag, text = "", className = "") {
 
 // ---- what went wrong, in words ----
 
+const FREE = " It cost no credits.";
 const gone = ["model_not_found", "job_key_unknown", "unavailable", "peer_unavailable"];
 
 // after says when the hub takes requests again; seconds is its Retry-After.
@@ -36,10 +39,17 @@ export function explain({ status, code, message, wait }, device) {
   if (status === 401 || code === "signed_out") return "You are signed out. Reload this page to sign in.";
   if (status === 403) return "This page is out of date. Reload it, then try again.";
   if (code === "quota_exceeded") return `Your account has used up its limit. Try again ${after(wait)}.`;
+  if (code === "insufficient_credits") return "You do not have enough credits for this. Your own devices answer for free.";
+  if (code === "max_price_exceeded" && device) return "The price has gone up. Ask again to see the new one.";
+  if (code === "max_price_exceeded") return "This model costs more than the suggested price now, and this page pays no more than that.";
+  if (/^every device /.test(message)) return `All devices with this model are busy. Try again ${after(wait)}.`; // other people's (credits_market.go)
+  if (/^no device takes /.test(message)) return `No device takes your questions to this model now. Try again ${after(wait)}.`; // (market_rest.go)
+  if (code === "busy" && device === OTHER) return `${OTHER} is busy. Try again in a moment.`;
   if (code === "busy") return "Another request is still running. Try again in a moment.";
   if (status === 429) return `That was a lot in a short time. Try again ${after(wait)}.`;
   if (status === 413) return "That is too much to send at once. Make it shorter.";
   if (code === "timeout" || status === 504 || status === 524) return `${device ?? "Your device"} took too long, so there is no answer. Try again, or ask for less.`;
+  if (device === OTHER && gone.includes(code)) return `${OTHER} gave no answer. Try again.`;
   if (device && gone.includes(code)) return `${device} went away before it answered. Check that it is on and connected, then try again.`;
   return `It did not work${message ? ": " + message.replace(/[;,.]? try again\.?$/, "") : ""}. Try again.`;
 }
@@ -47,7 +57,11 @@ export function explain({ status, code, message, wait }, device) {
 // ---- one request ----
 
 // what the device itself answers when it cannot do it; both apps say "paused" first (node.go, GatewayCore.java)
-export const refusal = (name, message) => /^(node )?paused/.test(message) ? `${name} has just paused. Reload this page to see what it waits for.` : `${name} could not do it: ${message}`;
+export function refusal(name, message, code) {
+  const paused = /^(node )?paused/.test(message);
+  if (name === OTHER && (paused || code === "busy")) return explain({ code: "busy" }, name);
+  return paused ? `${name} has just paused. Reload this page to see what it waits for.` : `${name} could not do it: ${message}`;
+}
 
 async function call(path, init, device) {
   const res = await fetch("/account/api/try/" + path, init).catch(() => { throw new Error("There is no connection. Check your internet, then try again."); });
@@ -55,20 +69,30 @@ async function call(path, init, device) {
   if (answer.sealed || res.ok && answer.keys) return answer;
   const { code, message } = answer.signin ? { code: "signed_out" } : answer.error ?? {};
   if (!device && code === "model_not_found") return { keys: [] }; // choose says it
-  throw new Error(explain({ status: res.status, code, message, wait: Number(res.headers.get("Retry-After")) }, device));
+  throw new Error(explain({ status: res.status, code, message, wait: Number(res.headers.get("Retry-After")) }, device) + (code && device === OTHER ? FREE : ""));
 }
 
-// ask seals body to one of the person's devices and returns the opened answer; asked(name) says which one works on it.
-async function ask(model, type, body, asked) {
-  const q = "model=" + encodeURIComponent(model), device = await choose((await call("keys?" + q)).keys), name = shortName(device.node);
+// sizeOf is the size that the price goes by (docs/CREDITS.md, "Size classes and prices").
+export const sizeOf = (bytes) => bytes <= 64 << 10 ? "S" : bytes <= 1 << 20 ? "M" : "L";
+
+// ask seals body to one of the person's devices and returns the opened answer; asked(name) says which one works on it. With
+// agree also to somebody else's device, when no own one can answer: agree(price) ends when the person wants to pay that.
+async function ask(model, type, body, asked, agree) {
+  const q = "model=" + encodeURIComponent(model) + (agree ? "&others=1" : ""), { keys } = await call("keys?" + q + "&bytes=" + sealedSize(type, body));
+  const own = keys.filter((k) => !k.price?.credits), other = agree && !own.length;
+  const device = await (other ? chooseOther(keys) : choose(own));
+  const name = other ? OTHER : shortName(device.node), cost = other && device.prices[sizeOf(sealedSize(type, body))];
+  if (other) await agree(cost);
   asked(name);
   const request = await seal(device.key, device.node, model, type, body);
-  const sent = { method: "POST", headers: { "Content-Type": "application/aigw-sealed", "X-CSRF-Token": csrf }, body: request.envelope };
+  const sent = { method: "POST", headers: { "Content-Type": "application/aigw-sealed", "X-CSRF-Token": csrf, ...other && { "X-Max-Price": cost } }, body: request.envelope };
   const answer = await call("run?" + q, sent, name);
   const opened = JSON.parse(new TextDecoder().decode((await open(request, unbase64(answer.sealed))).body));
-  pin(device.node, device.fingerprint); // it opened the request, so it holds the key
-  showKey(document.getElementById("try-key"), name, device.fingerprint);
-  if (opened.error) throw new Error(refusal(name, opened.error.message));
+  if (!other) {
+    pin(device.node, device.fingerprint); // it opened the request, so it holds the key
+    showKey(document.getElementById("try-key"), name, device.fingerprint);
+  }
+  if (opened.error) throw new Error(refusal(name, opened.error.message, opened.error.code) + (other && !answer.charged ? FREE : ""));
   return { name, charged: answer.charged ?? 0, answer: opened };
 }
 
@@ -240,6 +264,7 @@ const kinds = {
     };
   },
   async chat(form, send, out) {
+    if (!form.querySelector("[data-model]").value) throw new Error("None of your own devices can answer now. Turn on the switch to ask somebody else's device.");
     const text = form.querySelector("textarea").value.trim();
     if (!text) throw new Error("Write a question first.");
     const { choices, usage } = await send("application/json", utf8(JSON.stringify(chatBody(text))), "is writing the answer");
@@ -251,16 +276,21 @@ const kinds = {
 // ---- the forms ----
 
 async function submit(form) {
-  const out = form.parentElement.querySelector(".answer"), fields = form.querySelector("fieldset"), started = performance.now();
+  const out = form.parentElement.querySelector(".answer"), fields = form.querySelector("fieldset");
   const model = form.querySelector("[data-model]").value, devices = new Set();
-  let credits = 0;
+  let credits = 0, started = performance.now();
   out.replaceChildren();
   const working = add(out, "p", "", "working"), what = add(working, "span", "Looking for a device"), clock = add(working, "span");
   clock.setAttribute("aria-hidden", "true"); // a screen reader would read every second
   const tick = setInterval(() => { clock.textContent = `, ${Math.round((performance.now() - started) / 1000)} s`; }, 1000);
+  const agree = async (cost) => {
+    await agreed(out, cost);
+    out.replaceChildren(working);
+    started = performance.now();
+  };
   const send = async (type, body, doing) => {
-    const r = await ask(model, type, body, (name) => { what.textContent = `${name} ${doing}`; });
-    devices.add(r.name);
+    const r = await ask(model, type, body, (name) => { what.textContent = `${name} ${doing}`; }, form.querySelector("input[data-others]")?.checked && agree);
+    devices.add(r.name === OTHER ? "somebody else's device" : r.name);
     credits += r.charged;
     return r.answer;
   };
@@ -269,16 +299,38 @@ async function submit(form) {
     const show = await kinds[form.dataset.kind](form, send, out), seconds = (performance.now() - started) / 1000;
     out.replaceChildren();
     show();
-    add(out, "p", `Answered by ${[...devices].join(" and ")} in ${seconds.toFixed(seconds < 10 ? 1 : 0)} seconds. ${credits} credits.`, "foot");
+    add(out, "p", `Answered by ${[...devices].join(" and ")} in ${seconds.toFixed(seconds < 10 ? 1 : 0)} seconds. ${inCredits(credits)}.`, "foot");
   } catch (e) {
     out.replaceChildren();
     if (e.code === "device_changed") showChanged(out, form, e.device);
-    else add(out, "p", e.message, "error");
+    else add(out, "p", e.message, e.code === "not_sent" ? "muted" : "error");
   }
   clearInterval(tick);
   fields.disabled = false;
   if (document.activeElement === document.body) form.querySelector("button[type=submit]").focus({ preventScroll: true }); // it had the focus
   out.scrollIntoView({ block: "nearest" });
+}
+
+const inCredits = (n) => `${n} credit${n === 1 ? "" : "s"}`;
+
+// agreed shows the price of a message in out and ends when the person sends it; it fails when they do not.
+function agreed(out, cost) {
+  out.replaceChildren(document.getElementById("try-price").content.cloneNode(true));
+  out.querySelectorAll("[data-cost]").forEach((e) => { e.textContent = inCredits(cost); });
+  out.firstElementChild.focus({ preventScroll: true }); // not a button: a second Enter must not buy
+  out.scrollIntoView({ block: "nearest" });
+  return new Promise((yes, no) => {
+    out.querySelector("[data-yes]").addEventListener("click", yes);
+    out.querySelector("[data-no]").addEventListener("click", () => no(Object.assign(new Error("Nothing was sent, and it cost no credits."), { code: "not_sent" })));
+  });
+}
+
+// switchOthers lets the person choose the models of other people's devices, or only their own.
+function switchOthers(form, on) {
+  const select = form.querySelector("select"), options = [...select.options];
+  for (const o of options) o.disabled = on ? !o.value : "others" in o.dataset;
+  if (select.selectedOptions[0]?.disabled) options.find((o) => !o.disabled).selected = true;
+  form.querySelector("ul[data-others]").hidden = !on;
 }
 
 function showChanged(out, form, device) {
@@ -292,12 +344,15 @@ function start(form) {
   form.addEventListener("submit", (e) => { e.preventDefault(); submit(form); });
   form.addEventListener("change", (e) => {
     const [file] = e.target.files ?? [];
-    if (!file && !e.target.matches("select")) return;
+    if (e.target.matches("input[data-others]")) switchOthers(form, e.target.checked);
+    else if (!file && !e.target.matches("select")) return;
     out.replaceChildren(); // the answer was about another picture, or from another model
     if (!file) return;
     pickPicture(e.target.closest(".picture"), file).catch((err) => { out.replaceChildren(); add(out, "p", err.message, "error"); });
     e.target.value = ""; // so that the same one can be chosen again
   });
+  const others = form.querySelector("input[data-others]");
+  if (others) switchOthers(form, others.checked); // a browser may keep the switch over a reload
   form.querySelector("fieldset").disabled = false;
 }
 

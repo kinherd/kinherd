@@ -143,6 +143,9 @@ export async function seal(jobKey, node, model, type, body, { now = Date.now(), 
   return { envelope: concat(head, enc, aeadSeal(key, nonce, aad, plaintext)), enc, response, answerTo };
 }
 
+// sealedSize is the length of the envelope that seal makes.
+export const sealedSize = (type, body) => 104 + utf8(type).length + body.length;
+
 export async function open(request, envelope) {
   if (envelope.length < 62 || !equal(envelope.subarray(0, 14), concat(RESPONSE, await keyId(request.answerTo)))) {
     throw new Error("This is not the answer to the request.");
@@ -222,4 +225,18 @@ export async function choose(entries, now) {
   if (device) return device;
   if (valid.length) throw Object.assign(new Error("The key of this device has changed."), { code: "device_changed", device: valid[0] });
   throw from[0]?.error ?? new Error(NO_DEVICE);
+}
+
+// chooseOther picks the first device of somebody else whose key is valid. This browser remembers no such device: its owner is
+// unknown, so there is nobody to ask whether a new key is right.
+export async function chooseOther(entries, now) {
+  let wrong;
+  for (const { node, jobKey, price } of entries) {
+    try {
+      return { node, prices: price.credits, key: await checkJobKey(jobKey, now) };
+    } catch (err) {
+      wrong ??= err;
+    }
+  }
+  throw wrong ?? new Error("Nobody offers this model now. Try again later, or choose another one.");
 }

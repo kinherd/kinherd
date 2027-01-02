@@ -132,6 +132,11 @@ func (s *Server) refuseSealedChat() map[string]bool {
 	return out
 }
 
+// takesSealed reports whether the device of o takes sealed requests for its model; refuse is refuseSealedChat.
+func (s *Server) takesSealed(o offer, refuse map[string]bool) bool {
+	return s.nodes.JobKey(o.node) != nil && !(o.modelInfo.Task == protocol.TaskChat && refuse[o.node])
+}
+
 // offerJobKeys is, for each offer, the bundle its buyer seals to (nil when none): the node's own job key, or for an
 // offer with a buyer pseudonym the node's per-buyer bundle, asked for in parallel when not cached, all within one
 // market.perBuyerTimeoutMs (a node that does not answer in time is left out, never shown with its own key). A node

@@ -20,16 +20,17 @@ const (
 	restWindow     = 10 * time.Minute
 	restBuyerRuns  = 5    // ended on the buyer's side
 	restDeviceRuns = 3    // ended on the device's side
-	restPairs      = 8192 // pairs of a buyer and a device in one half of the memory
+	restPairs      = 8192 // pairs of a buyer and a device, and devices, in one half of the memory
 )
 
-// runSide is who ended a run that reached another account's device without a charge.
+// runSide is who ended a run on another account's device without a charge, or that the device served it.
 type runSide int
 
 const (
-	sideNobody runSide = iota // the run was served, or the hub or a device that is busy or paused ended it
+	sideNobody runSide = iota // the hub or a device that is busy or paused ended it
 	sideBuyer
 	sideDevice
+	sideServed
 )
 
 // sideOf sorts the ending of a priced run; the table in docs/CREDITS.md says the same.
@@ -42,7 +43,7 @@ func (s *Server) sideOf(ri *reqInfo, out routed, f *apierr.Failure, sealed bool)
 	case f != nil: // the time limit, a lost link, an answer that is no JSON object, 401 and 403
 		return sideDevice
 	case sealed:
-		return sideNobody
+		return sideServed
 	}
 	switch out.status {
 	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
@@ -56,6 +57,14 @@ func (s *Server) sideOf(ri *reqInfo, out routed, f *apierr.Failure, sealed bool)
 	return sideBuyer
 }
 
+// timedOut reports whether the time of a run was over, on the hub's clock or the device's.
+func timedOut(out routed, f *apierr.Failure) bool {
+	if f != nil {
+		return f.Code == apierr.Timeout
+	}
+	return out.status == http.StatusRequestTimeout || out.status == http.StatusGatewayTimeout
+}
+
 // restWhy is why a device rests.
 type restWhy int
 
@@ -63,7 +72,7 @@ const (
 	restNot restWhy = iota
 	restBuyer
 	restDevice
-	restAll // two buyers had enough of the device: it rests for everybody
+	restAll // two buyers had enough of the device and it served no other: it rests for everybody
 )
 
 // rest is until when a device rests, and why; the zero value: it does not.
@@ -77,11 +86,18 @@ type rest struct {
 type restBook struct {
 	mu       sync.RWMutex
 	now, old restHalf
+	running  map[restPair][]*restRun // on their way, in the order in which they began
 }
 
 type restHalf struct {
-	runs map[restPair]restRuns
-	away map[int64]restAway // by the node's key: no more entries than runs
+	runs  map[restPair]restRuns
+	nodes map[int64]restNode // by the node's key
+}
+
+// restRun is a run on its way to a device or there. Until behind, a run of the same buyer that began before it was there too.
+type restRun struct {
+	pair          restPair
+	began, behind time.Time
 }
 
 type restPair struct{ buyer, node int64 } // the buyer's account, the node's key
@@ -92,12 +108,43 @@ type restRuns struct {
 	device [restDeviceRuns]time.Time
 }
 
-// restAway are the two buyers for whom a device rests longest because of its own side.
-type restAway [2]restFor
+// restNode is what decides whether a device rests for everybody.
+type restNode struct {
+	away   [2]restFor // the two buyers for whom it rests longest because of its own side
+	served [3]restFor // the last buyers it served, and until when that counts: one of three is not one of those two
+}
 
 type restFor struct {
 	buyer int64
 	until time.Time
+}
+
+// put replaces the entry of f's buyer, or else the one that ends first.
+func put(fs []restFor, f restFor) {
+	at := 0
+	for i, x := range fs {
+		if x.buyer == f.buyer {
+			at = i
+			break
+		}
+		if x.until.Before(fs[at].until) {
+			at = i
+		}
+	}
+	fs[at] = f
+}
+
+// until is the end of the device's rest for everybody, the zero time when it does not rest.
+func (n restNode) until(now time.Time) time.Time {
+	if slices.ContainsFunc(n.served[:], func(f restFor) bool {
+		return f.until.After(now) && f.buyer != n.away[0].buyer && f.buyer != n.away[1].buyer
+	}) {
+		return time.Time{}
+	}
+	if n.away[0].until.Before(n.away[1].until) {
+		return n.away[0].until
+	}
+	return n.away[1].until
 }
 
 // pushRun adds a run to the last ones and returns until when they make the device rest.
@@ -114,7 +161,43 @@ func restUntil(last []time.Time) time.Time {
 	return last[0].Add(restWindow)
 }
 
-// note remembers a run of buyer on node that side ended without a charge.
+// begin says that a run of buyer is on its way to node; the caller ends it with end.
+func (b *restBook) begin(buyer, node int64, now time.Time) *restRun {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.running == nil {
+		b.running = map[restPair][]*restRun{}
+	}
+	r := &restRun{pair: restPair{buyer, node}, began: now}
+	b.running[r.pair] = append(b.running[r.pair], r)
+	return r
+}
+
+func (b *restBook) end(r *restRun, now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	all := b.running[r.pair]
+	i := slices.Index(all, r)
+	for _, later := range all[i+1:] {
+		later.behind = now
+	}
+	if b.running[r.pair] = slices.Delete(all, i, i+1); len(all) == 1 {
+		delete(b.running, r.pair)
+	}
+}
+
+// waited reports whether r spent more than half of its time behind runs of the same buyer: the device may have had no time for it.
+func (b *restBook) waited(r *restRun, now time.Time) bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	behind := r.behind
+	if b.running[r.pair][0] != r {
+		behind = now
+	}
+	return behind.Sub(r.began) > now.Sub(r.began)/2
+}
+
+// note remembers how a run of buyer on node ended.
 func (b *restBook) note(buyer, node int64, side runSide, now time.Time) {
 	if side == sideNobody {
 		return
@@ -122,43 +205,38 @@ func (b *restBook) note(buyer, node int64, side runSide, now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	k := restPair{buyer, node}
-	r, here := b.now.runs[k]
-	if !here {
-		r = b.old.runs[k]
-		if len(b.now.runs) >= restPairs {
-			b.old, b.now = b.now, restHalf{}
-		}
-		if b.now.runs == nil {
-			b.now = restHalf{map[restPair]restRuns{}, map[int64]restAway{}}
-		}
+	r, n := b.pair(k), b.node(node)
+	if b.now.runs == nil || len(b.now.runs) >= restPairs || len(b.now.nodes) >= restPairs {
+		b.old, b.now = b.now, restHalf{map[restPair]restRuns{}, map[int64]restNode{}}
 	}
-	if side == sideBuyer {
+	switch side {
+	case sideServed:
+		put(n.served[:], restFor{buyer, now.Add(restWindow)})
+		b.now.nodes[node] = n
+		return
+	case sideBuyer:
 		pushRun(r.buyer[:], now)
-	} else if until := pushRun(r.device[:], now); now.Before(until) {
-		a := b.away(node)
-		i := slices.IndexFunc(a[:], func(x restFor) bool { return x.buyer == buyer })
-		if i < 0 { // in the place of the one that ends first
-			i = slices.IndexFunc(a[:], func(x restFor) bool { return x.until.Equal(a.both()) })
+	case sideDevice:
+		if until := pushRun(r.device[:], now); now.Before(until) {
+			put(n.away[:], restFor{buyer, until})
+			b.now.nodes[node] = n
 		}
-		a[i] = restFor{buyer, until}
-		b.now.away[node] = a
 	}
 	b.now.runs[k] = r
 }
 
-// both is until when the device rests for both.
-func (a restAway) both() time.Time {
-	if a[0].until.Before(a[1].until) {
-		return a[0].until
+func (b *restBook) pair(k restPair) restRuns {
+	if r, ok := b.now.runs[k]; ok {
+		return r
 	}
-	return a[1].until
+	return b.old.runs[k]
 }
 
-func (b *restBook) away(node int64) restAway {
-	if a, ok := b.now.away[node]; ok {
-		return a
+func (b *restBook) node(node int64) restNode {
+	if n, ok := b.now.nodes[node]; ok {
+		return n
 	}
-	return b.old.away[node]
+	return b.old.nodes[node]
 }
 
 // of is the rest of node for buyer; buyer 0 is nobody in particular.
@@ -174,14 +252,10 @@ func (b *restBook) ofLocked(buyer, node int64, now time.Time) (out rest) {
 			out = rest{until, why}
 		}
 	}
-	k := restPair{buyer, node}
-	r, here := b.now.runs[k]
-	if !here {
-		r = b.old.runs[k]
-	}
+	r := b.pair(restPair{buyer, node})
 	longest(restUntil(r.buyer[:]), restBuyer)
 	longest(restUntil(r.device[:]), restDevice)
-	longest(b.away(node).both(), restAll)
+	longest(b.node(node).until(now), restAll)
 	return out
 }
 
@@ -190,7 +264,7 @@ func (b *restBook) ofLocked(buyer, node int64, now time.Time) (out rest) {
 func (b *restBook) awake(buyer int64, os []offer, now time.Time) (keep []offer, soonest rest) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	if len(b.now.runs) == 0 {
+	if len(b.now.runs)+len(b.old.runs) == 0 {
 		return os, rest{}
 	}
 	return slices.DeleteFunc(os, func(o offer) bool {

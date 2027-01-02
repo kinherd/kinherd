@@ -152,10 +152,14 @@ func (r *restRig) later(d time.Duration) {
 		}
 		b.now.runs[k] = x
 	}
-	for k, x := range b.now.away {
-		back(&x[0].until)
-		back(&x[1].until)
-		b.now.away[k] = x
+	for k, x := range b.now.nodes {
+		for i := range x.away {
+			back(&x.away[i].until)
+		}
+		for i := range x.served {
+			back(&x.served[i].until)
+		}
+		b.now.nodes[k] = x
 	}
 }
 
@@ -638,7 +642,7 @@ func TestSidesOfARun(t *testing.T) {
 		sealed bool
 		want   runSide
 	}{
-		{"served", routed{status: 200}, nil, true, sideNobody},
+		{"served", routed{status: 200}, nil, true, sideServed},
 		{"200, not sealed", routed{status: 200}, nil, false, sideDevice},
 		{"the buyer left", routed{}, apierr.Fail(apierr.ClientClosed, ""), false, sideBuyer},
 		{"the time limit", routed{}, apierr.Fail(apierr.Timeout, ""), false, sideDevice},
@@ -711,11 +715,13 @@ func TestRestBook(t *testing.T) {
 		b.note(100+i, i, sideDevice, at(12))
 		b.note(100+i, i, sideDevice, at(12))
 	}
-	for name, n := range map[string]int{"runs": len(b.now.runs) + len(b.old.runs), "away": len(b.now.away) + len(b.old.away)} {
-		if n > 2*restPairs {
-			t.Errorf("%s: %d remembered", name, n)
+	size := func(what string) {
+		t.Helper()
+		if runs, nodes := len(b.now.runs)+len(b.old.runs), len(b.now.nodes)+len(b.old.nodes); runs > 2*restPairs || nodes > 2*restPairs {
+			t.Errorf("%s: %d pairs and %d devices remembered", what, runs, nodes)
 		}
 	}
+	size("silent devices")
 	last := int64(3*restPairs - 1)
 	if r := b.of(100+last, last, at(12)); r.why != restDevice {
 		t.Errorf("the newest pair: %+v", r)
@@ -727,5 +733,129 @@ func TestRestBook(t *testing.T) {
 	}
 	if r := b.of(old.buyer, old.node, at(21)); r.why != restDevice {
 		t.Errorf("its runs were forgotten: %+v", r)
+	}
+	for i := range int64(3 * restPairs) {
+		b.note(7, i, sideServed, at(14))
+	}
+	size("devices that serve")
+}
+
+// Two buyers who got no answer do not take a device off the market for everybody while it serves a third one.
+func TestRestForEverybodyOnlyWhenNobodyIsServed(t *testing.T) {
+	var b restBook
+	t0 := time.Now()
+	at := func(m float64) time.Time { return t0.Add(time.Duration(m * float64(time.Minute))) }
+	want := func(what string, m float64, why restWhy) {
+		t.Helper()
+		if r := b.of(0, 8, at(m)); r.why != why {
+			t.Errorf("%s: %+v, want %d", what, r, why)
+		}
+	}
+	b.note(3, 8, sideServed, at(0))
+	for i := range restDeviceRuns {
+		b.note(1, 8, sideDevice, at(1+float64(i)))
+		b.note(2, 8, sideDevice, at(4+float64(i)))
+	}
+	want("a third buyer was served", 6, restNot)
+	if r := b.of(1, 8, at(6)); r.why != restDevice {
+		t.Errorf("one of the two: %+v", r)
+	}
+	want("that is ten minutes ago", 10.5, restAll)
+	b.note(1, 8, sideServed, at(10.6))
+	b.note(2, 8, sideServed, at(10.6))
+	want("only the two themselves were served", 10.7, restAll)
+	b.note(3, 8, sideServed, at(10.7))
+	b.note(1, 8, sideServed, at(10.8))
+	b.note(2, 8, sideServed, at(10.8))
+	want("the third one again", 10.9, restNot)
+}
+
+// The same on a hub: the device answers one buyer and is silent to two others.
+func TestDeviceThatServesOthersStaysOnTheMarket(t *testing.T) {
+	r := newRestRig(t, nil, "bob", "eve", "frank", "dan")
+	var silent atomic.Bool
+	job, _ := r.sealedNode(r.owner("carol"), "carol.tv", fakenode.Options{Seen: func(protocol.Run) {
+		if silent.Load() {
+			time.Sleep(1500 * time.Millisecond) // longer than the hub waits
+		}
+	}})
+	r.jobs["carol.tv"] = job
+	r.share("carol.tv", "stub-embed")
+	if a, _ := r.good("frank", "carol.tv"); a.status != 200 {
+		t.Fatalf("frank: %d %s", a.status, a.body)
+	}
+	silent.Store(true)
+	for _, who := range []string{"bob", "eve"} {
+		for range restDeviceRuns {
+			if a, _ := r.good(who, "carol.tv"); a.status != 504 {
+				t.Fatalf("%s: %d %s", who, a.status, a.body)
+			}
+		}
+	}
+	for who, want := range map[string]string{"bob": "429 rate_limited", "eve": "429 rate_limited", "frank": "carol.tv", "dan": "carol.tv"} {
+		if got := r.listed(who); got != want {
+			t.Errorf("%s: %q, want %q", who, got, want)
+		}
+	}
+	if rows := r.srv.marketRows(); len(rows) != 1 {
+		t.Errorf("the public market: %+v", rows)
+	}
+}
+
+// Of requests that a buyer sends at once, those that only wait behind the first do not count against the device.
+func TestRunsBehindTheBuyersOwnDoNotCount(t *testing.T) {
+	r := newRestRig(t, nil, "bob")
+	r.device(r.owner("carol"), "carol.tv", false, fakenode.Options{Handle: silent})
+	r.listed("bob")
+	run := func() {
+		if a, _ := r.sealedRunOnly(r.keys["bob"], "stub-embed", "carol.tv", r.jobs["carol.tv"], 100); a.status != 504 {
+			t.Errorf("%d %s", a.status, a.body)
+		}
+	}
+	for i := range restDeviceRuns {
+		if got := r.listed("bob"); got != "carol.tv" {
+			t.Fatalf("after %d times two runs at once: %q", i, got)
+		}
+		var wg sync.WaitGroup
+		before := r.hits["carol.tv"].Load()
+		wg.Go(run)
+		eventually(t, "the first one is there", func() bool { return r.hits["carol.tv"].Load() > before })
+		wg.Go(run)
+		wg.Wait()
+	}
+	if got := r.listed("bob"); got != "429 rate_limited" {
+		t.Errorf("the first of each two counts: %q", got)
+	}
+	if n := len(r.srv.mcache.rests.running); n != 0 {
+		t.Errorf("%d pairs still have a run on its way", n)
+	}
+}
+
+func TestTimeBehindOtherRuns(t *testing.T) {
+	var b restBook
+	t0 := time.Now()
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	first, second, other := b.begin(1, 9, at(0)), b.begin(1, 9, at(10)), b.begin(2, 9, at(10))
+	want := func(what string, r *restRun, s int, want bool) {
+		t.Helper()
+		if got := b.waited(r, at(s)); got != want {
+			t.Errorf("%s: %v, want %v", what, got, want)
+		}
+	}
+	want("the first one", first, 60, false)
+	want("the second while the first runs", second, 60, true)
+	want("another buyer's", other, 60, false)
+	b.end(first, at(60))
+	want("50 of 90 seconds", second, 100, true)
+	want("50 of 110 seconds", second, 120, false)
+
+	for _, c := range []struct {
+		status int
+		f      *apierr.Failure
+		want   bool
+	}{{200, nil, false}, {504, nil, true}, {408, nil, true}, {500, nil, false}, {0, apierr.Fail(apierr.Timeout, ""), true}, {0, apierr.Fail(apierr.Unavailable, ""), false}} {
+		if got := timedOut(routed{status: c.status}, c.f); got != c.want {
+			t.Errorf("timed out, %d %v: %v", c.status, c.f, got)
+		}
 	}
 }

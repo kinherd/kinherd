@@ -296,7 +296,7 @@ again for a device that says nothing, the hub counts the runs between two accoun
 |---|---|---|
 | the buyer | 5 runs of one buyer on one device | this buyer |
 | the device | 3 runs of one buyer on one device | this buyer |
-| the device | the same for two different buyers | everybody who does not know it |
+| the device | the same for two different buyers, and it served no other buyer in these 10 minutes | everybody who does not know it |
 
 A buyer is an account, with all its keys. The rest ends by itself, when the first of these runs is 10 minutes old. None of
 this counts for your own devices or for a device that is shared with you in a [group](GROUPS.md), for whatever model.
@@ -305,10 +305,11 @@ this counts for your own devices or for a device that is shared with you in a [g
 |---|---|
 | the device says that it cannot open or read the request: `sealed_invalid`, `sealed_stale`, `sealed_replay`, `bad_request`, `payload_too_large`, `unsupported_media_type` and every other 4xx that is not named below | buyer |
 | the buyer left before the answer | buyer |
-| the time limit (`timeouts.requestSec`, for chats `openai.chatTimeoutSec`) | device |
+| the time limit (`timeouts.requestSec`, for chats `openai.chatTimeoutSec`), or the device's own (408, 504) | device |
+| the same, when the run spent more than half of its time behind runs that the same buyer sent to the device before it | nobody |
 | the link to the device broke during the run | device |
 | a 200 without a sealed answer, an answer that is no JSON object, 401, 403 | device |
-| 404, 408, 499, 500 and every other 5xx that is not named below; `job_key_unknown` for a key that the device had proved | device |
+| 404, 499, 500 and every other 5xx that is not named here; `job_key_unknown` for a key that the device had proved | device |
 | the device says that it is busy or paused: 429, 503 | nobody |
 | the hub ends the run before it reaches the device (no free place, price, balance, a spend limit), or the hub stops | nobody |
 | served with a sealed answer, also when the settlement releases the hold (`earn_cap`, `same_network`, `frozen`) or the ledger cannot settle | nobody |
@@ -327,9 +328,10 @@ Limits of this:
 
 - Requests at the same moment can pass a limit by at most `market.nodeInFlight` minus 1. Without that setting it is the
   number of requests the buyer has at the device at that moment, those that wait for a free place included.
-- The hub keeps this in memory, for at most 16,384 pairs of a buyer and a device. Beyond that it forgets the older half, and
-  a restart forgets everything.
-- The hub does not know when two accounts belong to one person: it counts them as two buyers, here and in the table above.
+- The hub keeps this in memory, for at most 16,384 pairs of a buyer and a device, and as many devices. Beyond that it
+  forgets the older half, and a restart forgets everything.
+- The hub does not know when two accounts belong to one person: it counts them as two buyers, here and in the tables above.
+  So one person with two accounts can take a silent device off the market, but not one that serves somebody else meanwhile.
 
 ### Seller privacy
 

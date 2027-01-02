@@ -330,10 +330,17 @@ func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct str
 	}); f != nil {
 		return routed{}, f
 	}
+	rests := &s.mcache.rests
+	run := rests.begin(b.p.Owner, o.keyID, time.Now())
+	defer func() { rests.end(run, time.Now()) }()
 	out, served, f := s.runOffers(ctx, ri, b, id, ct, body, []offer{o})
 	sealed := f == nil && served != nil && out.status == 200 && sealedAnswer(out.obj)
 	if !o.named {
-		s.mcache.rests.note(b.p.Owner, o.keyID, s.sideOf(ri, out, f, sealed), time.Now())
+		side, now := s.sideOf(ri, out, f, sealed), time.Now()
+		if side == sideDevice && timedOut(out, f) && rests.waited(run, now) {
+			side = sideNobody
+		}
+		rests.note(b.p.Owner, o.keyID, side, now)
 	}
 	charged, ok := s.settlePriced(ref, id, o, sealed, ri.ip)
 	s.creditsNudge()

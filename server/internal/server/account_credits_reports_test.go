@@ -279,7 +279,7 @@ func TestAccountCreditsStopWhatIsNotServed(t *testing.T) {
 	now := time.Now()
 	for buyer := range int64(2) {
 		for range restDeviceRuns {
-			e.srv.mcache.rests.note(1000+buyer, node, sideDevice, now)
+			e.srv.mcache.rests.note(1000+buyer, node, sideDevice, restWindow, now)
 		}
 	}
 	talk := shareBlock(keyIDOf(t, e, "bob.pc"), "talk")

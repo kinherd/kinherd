@@ -291,13 +291,17 @@ A request without an answer costs nothing. So that nobody uses a stranger's devi
 again for a device that says nothing, the hub counts the runs between two accounts that do not know each other which
 **reached the device and were not charged**. A device that had too many of them rests: it is not offered.
 
-| Ended on the side of | How many in 10 minutes | The device rests for |
+| Ended on the side of | How many that count at the same time | The device rests for |
 |---|---|---|
 | the buyer | 5 runs of one buyer on one device | this buyer |
 | the device | 3 runs of one buyer on one device | this buyer |
-| the device | the same for two different buyers, and it served no other buyer in these 10 minutes | everybody who does not know it |
+| the device | the same for two different buyers, and it served no other buyer in the last 10 minutes | everybody who does not know it |
 
-A buyer is an account, with all its keys. The rest ends by itself, when the first of these runs is 10 minutes old. None of
+A run counts for 10 minutes after its end. A chat that ended on the side of the device counts for four times the time it
+took when that is longer: 20 minutes after a device was silent for the 300 s of `openai.chatTimeoutSec`. So three silent
+chats, one after another, make the device rest for 10 minutes.
+
+A buyer is an account, with all its keys. The rest ends by itself, when the first of these runs no longer counts. None of
 this counts for your own devices or for a device that is shared with you in a [group](GROUPS.md), for whatever model.
 
 | How the run ended | Side |
@@ -331,9 +335,6 @@ Limits of this:
   forgets the older half, and a restart forgets everything.
 - The hub does not know when two accounts belong to one person: it counts them as two buyers, here and in the tables above.
   So one person with two accounts can take a silent device off the market, but not one that serves somebody else meanwhile.
-- A chat may take 5 minutes (`openai.chatTimeoutSec`, 300 s unless you change it). A device that stays silent for all of
-  that time does not reach 3 runs in 10 minutes when a buyer sends its chats one after another or all at once, so it does
-  not rest. With a shorter limit it can.
 
 ### Seller privacy
 

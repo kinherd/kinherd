@@ -525,7 +525,7 @@ func TestKnownDevicesNeverRest(t *testing.T) {
 			for _, id := range []int64{pc, bob, tv} {
 				for _, stranger := range []int64{1001, 1002} {
 					for range restDeviceRuns {
-						f.srv.mcache.rests.note(stranger, id, sideDevice, time.Now())
+						f.srv.mcache.rests.note(stranger, id, sideDevice, restWindow, time.Now())
 					}
 				}
 			}
@@ -680,7 +680,7 @@ func TestRestBook(t *testing.T) {
 	t0 := time.Now()
 	at := func(m float64) time.Time { return t0.Add(time.Duration(m * float64(time.Minute))) }
 	for i := range restBuyerRuns {
-		b.note(1, 9, sideBuyer, at(float64(i)))
+		b.note(1, 9, sideBuyer, restWindow, at(float64(i)))
 	}
 	if r := b.of(1, 9, at(9.5)); r.why != restBuyer || !r.until.Equal(at(10)) || r.minutes(at(9.5)) != "1 minute" || r.minutes(at(6.5)) != "4 minutes" {
 		t.Errorf("five runs: %+v", r)
@@ -688,38 +688,38 @@ func TestRestBook(t *testing.T) {
 	if r := b.of(1, 9, at(10)); r.why != restNot {
 		t.Errorf("the first one is ten minutes old: %+v", r)
 	}
-	b.note(1, 9, sideBuyer, at(10))
+	b.note(1, 9, sideBuyer, restWindow, at(10))
 	if r := b.of(1, 9, at(10)); !r.until.Equal(at(11)) {
 		t.Errorf("again five in ten minutes: %+v", r)
 	}
 	for i := range 20 {
-		b.note(2, 8, sideDevice, at(float64(i)/10))
+		b.note(2, 8, sideDevice, restWindow, at(float64(i)/10))
 	}
 	if r := b.of(3, 8, at(2)); r.why != restNot {
 		t.Errorf("one buyer for everybody: %+v", r)
 	}
 	for range restDeviceRuns {
-		b.note(4, 8, sideDevice, at(5))
+		b.note(4, 8, sideDevice, restWindow, at(5))
 	}
 	if r := b.of(0, 8, at(5)); r.why != restAll || !r.until.Equal(at(11.7)) { // as long as the first of the two
 		t.Errorf("two buyers: %+v", r)
 	}
 	for range restDeviceRuns { // a third buyer takes the place of the one that ends first
-		b.note(5, 8, sideDevice, at(8))
+		b.note(5, 8, sideDevice, restWindow, at(8))
 	}
 	if r := b.of(0, 8, at(12)); r.why != restAll || !r.until.Equal(at(15)) {
 		t.Errorf("three buyers: %+v", r)
 	}
 	for _, m := range []float64{3, 8, 8} { // a fourth one, whose own rest ends before those two, changes nothing
-		b.note(6, 8, sideDevice, at(m))
+		b.note(6, 8, sideDevice, restWindow, at(m))
 	}
 	if r := b.of(0, 8, at(12)); r.why != restAll || !r.until.Equal(at(15)) {
 		t.Errorf("four buyers: %+v", r)
 	}
 	for i := range int64(3 * restPairs) {
-		b.note(100+i, i, sideDevice, at(12))
-		b.note(100+i, i, sideDevice, at(12))
-		b.note(100+i, i, sideDevice, at(12))
+		b.note(100+i, i, sideDevice, restWindow, at(12))
+		b.note(100+i, i, sideDevice, restWindow, at(12))
+		b.note(100+i, i, sideDevice, restWindow, at(12))
 	}
 	size := func(what string) {
 		t.Helper()
@@ -733,7 +733,7 @@ func TestRestBook(t *testing.T) {
 		t.Errorf("the newest pair: %+v", r)
 	}
 	old := slices.Collect(maps.Keys(b.old.runs))[0] // moves along when it is used again
-	b.note(old.buyer, old.node, sideDevice, at(13))
+	b.note(old.buyer, old.node, sideDevice, restWindow, at(13))
 	if r := b.of(old.buyer, old.node, at(22.5)); r.why != restNot {
 		t.Errorf("only one of its runs is left: %+v", r)
 	}
@@ -741,9 +741,80 @@ func TestRestBook(t *testing.T) {
 		t.Errorf("its runs were forgotten: %+v", r)
 	}
 	for i := range int64(3 * restPairs) {
-		b.note(7, i, sideServed, at(14))
+		b.note(7, i, sideServed, restWindow, at(14))
 	}
 	size("devices that serve")
+}
+
+// A device that is silent for the whole time limit of 300 s rests after three chats too, one after the other. Three pictures or
+// short chats count for ten minutes each, as ever.
+func TestSilentChatsReachARest(t *testing.T) {
+	var b restBook
+	now := time.Now()
+	for i := range restDeviceRuns {
+		if r := b.of(1, 9, now); r.why != restNot {
+			t.Fatalf("it rests after %d chats: %+v", i, r)
+		}
+		now = now.Add(300 * time.Second) // the next one begins at once
+		b.note(1, 9, sideDevice, countsFor(true, 300*time.Second), now)
+	}
+	if r := b.of(1, 9, now); r.why != restDevice || r.minutes(now) != "10 minutes" {
+		t.Errorf("after three chats: %+v", r)
+	}
+	if r := b.of(1, 9, now.Add(10*time.Minute)); r.why != restNot {
+		t.Errorf("ten minutes later: %+v", r)
+	}
+	b.note(1, 9, sideDevice, restWindow, now) // it ends before the three do
+	if r := b.of(1, 9, now); r.minutes(now) != "10 minutes" {
+		t.Errorf("a short run ended the rest sooner: %+v", r)
+	}
+	for _, c := range []struct {
+		chat bool
+		took time.Duration
+		want time.Duration
+	}{{true, 300 * time.Second, 20 * time.Minute}, {true, time.Second, restWindow}, {false, 300 * time.Second, restWindow}} {
+		if got := countsFor(c.chat, c.took); got != c.want {
+			t.Errorf("chat %v, %v: counts for %v, want %v", c.chat, c.took, got, c.want)
+		}
+	}
+}
+
+// The hub counts a chat by the time it really took.
+func TestRunCountsForTheTimeItTook(t *testing.T) {
+	priv, trust := publisher(t)
+	r := newRestRig(t, func(c *config.Config) { trust(c); c.OpenAI.ChatTimeoutSec = 1 }, "bob")
+	r.pushTable(`{"version":"t2","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"stub-embed":1,"talk":1}}`)
+	files := chatPkgFiles(t, priv, "talk", "1")
+	if a := r.do("POST", "/v1/admin/packages", adminKey, tarBytes(files), "Content-Type", "application/x-tar"); a.status != 201 {
+		t.Fatalf("upload: %d %s", a.status, a.body)
+	}
+	talk := fakenode.ChatModel("talk")
+	talk.ManifestSHA256 = manifestSum(files)
+	rests := &r.srv.mcache.rests
+	job, _ := r.sealedNode(r.owner("carol"), "carol.pc", fakenode.Options{Models: []protocol.Model{talk, fakenode.DefaultModels()[0]}, Handle: silent,
+		Seen: func(protocol.Run) { // five minutes ago
+			rests.mu.Lock()
+			defer rests.mu.Unlock()
+			for _, runs := range rests.running {
+				runs[0].began = runs[0].began.Add(-299 * time.Second)
+			}
+		}})
+	for model, want := range map[string]time.Duration{"talk": 20 * time.Minute, "stub-embed": restWindow} {
+		r.share("carol.pc", model)
+		if a, _ := r.sealedRunTo(r.keys["bob"], model, "carol.pc", job, 100); a.status != 504 {
+			t.Fatalf("%s: %d %s", model, a.status, a.body)
+		}
+		rests.mu.Lock()
+		var got time.Duration
+		for _, x := range rests.now.runs { // bob's, the only pair
+			got = time.Until(slices.MaxFunc(x.device[:], time.Time.Compare))
+		}
+		rests.now.runs = nil
+		rests.mu.Unlock()
+		if got < want-10*time.Second || got > want+10*time.Second {
+			t.Errorf("%s counts for %v, want %v", model, got, want)
+		}
+	}
 }
 
 // Two buyers who got no answer do not take a device off the market for everybody while it serves a third one.
@@ -757,22 +828,22 @@ func TestRestForEverybodyOnlyWhenNobodyIsServed(t *testing.T) {
 			t.Errorf("%s: %+v, want %d", what, r, why)
 		}
 	}
-	b.note(3, 8, sideServed, at(0))
+	b.note(3, 8, sideServed, restWindow, at(0))
 	for i := range restDeviceRuns {
-		b.note(1, 8, sideDevice, at(1+float64(i)))
-		b.note(2, 8, sideDevice, at(4+float64(i)))
+		b.note(1, 8, sideDevice, restWindow, at(1+float64(i)))
+		b.note(2, 8, sideDevice, restWindow, at(4+float64(i)))
 	}
 	want("a third buyer was served", 6, restNot)
 	if r := b.of(1, 8, at(6)); r.why != restDevice {
 		t.Errorf("one of the two: %+v", r)
 	}
 	want("that is ten minutes ago", 10.5, restAll)
-	b.note(1, 8, sideServed, at(10.6))
-	b.note(2, 8, sideServed, at(10.6))
+	b.note(1, 8, sideServed, restWindow, at(10.6))
+	b.note(2, 8, sideServed, restWindow, at(10.6))
 	want("only the two themselves were served", 10.7, restAll)
-	b.note(3, 8, sideServed, at(10.7))
-	b.note(1, 8, sideServed, at(10.8))
-	b.note(2, 8, sideServed, at(10.8))
+	b.note(3, 8, sideServed, restWindow, at(10.7))
+	b.note(1, 8, sideServed, restWindow, at(10.8))
+	b.note(2, 8, sideServed, restWindow, at(10.8))
 	want("the third one again", 10.9, restNot)
 }
 

@@ -15,7 +15,7 @@ import (
 )
 
 // A device rests for a buyer it does not know after too many runs that nobody was charged for (docs/CREDITS.md, "When a
-// device rests"). It is then not offered to that buyer, or to nobody, until the runs are restWindow old.
+// device rests"). It is then not offered to that buyer, or to nobody, for as long as the runs count.
 const (
 	restWindow     = 10 * time.Minute
 	restBuyerRuns  = 5    // ended on the buyer's side
@@ -102,7 +102,7 @@ type restRun struct {
 
 type restPair struct{ buyer, node int64 } // the buyer's account, the node's key
 
-// restRuns are the times of a pair's last runs without a charge, oldest first.
+// restRuns are until when a pair's runs without a charge count: those that count longest.
 type restRuns struct {
 	buyer  [restBuyerRuns]time.Time
 	device [restDeviceRuns]time.Time
@@ -149,19 +149,31 @@ func (n restNode) until(now time.Time) time.Time {
 	return n.away[1].until
 }
 
-// pushRun adds a run to the last ones and returns until when they make the device rest.
-func pushRun(last []time.Time, now time.Time) time.Time {
-	copy(last, last[1:])
-	last[len(last)-1] = now
-	return restUntil(last)
+// countsFor is how long a run counts that ended on the device's side. Three chats to a silent device, one after the other,
+// can take longer than restWindow, so a long one counts for four times the time it took.
+func countsFor(chat bool, took time.Duration) time.Duration {
+	if chat {
+		return max(restWindow, 4*took)
+	}
+	return restWindow
 }
 
-func restUntil(last []time.Time) time.Time {
-	if last[0].IsZero() {
-		return time.Time{}
+// addRun puts a run that counts until then in the place of the one that ends first, and returns until when they all count.
+func addRun(runs []time.Time, until time.Time) time.Time {
+	first := 0
+	for i, t := range runs {
+		if t.Before(runs[first]) {
+			first = i
+		}
 	}
-	return last[0].Add(restWindow)
+	if until.After(runs[first]) {
+		runs[first] = until
+	}
+	return restUntil(runs)
 }
+
+// restUntil is until when all of runs count, so that the device rests; the zero time when there are fewer.
+func restUntil(runs []time.Time) time.Time { return slices.MinFunc(runs, time.Time.Compare) }
 
 // begin says that a run of buyer is on its way to node; the caller ends it with end.
 func (b *restBook) begin(buyer, node int64, now time.Time) *restRun {
@@ -199,8 +211,8 @@ func (b *restBook) waited(r *restRun, now time.Time) bool {
 	return behind.Sub(r.began) > now.Sub(r.began)/2
 }
 
-// note remembers how a run of buyer on node ended.
-func (b *restBook) note(buyer, node int64, side runSide, now time.Time) {
+// note remembers how a run of buyer on node ended; counts is for how long, when it was on the device's side.
+func (b *restBook) note(buyer, node int64, side runSide, counts time.Duration, now time.Time) {
 	if side == sideNobody {
 		return
 	}
@@ -217,9 +229,9 @@ func (b *restBook) note(buyer, node int64, side runSide, now time.Time) {
 		b.now.nodes[node] = n
 		return
 	case sideBuyer:
-		pushRun(r.buyer[:], now)
+		addRun(r.buyer[:], now.Add(restWindow))
 	case sideDevice:
-		if until := pushRun(r.device[:], now); now.Before(until) {
+		if until := addRun(r.device[:], now.Add(counts)); now.Before(until) {
 			put(n.away[:], restFor{buyer, until})
 			b.now.nodes[node] = n
 		}

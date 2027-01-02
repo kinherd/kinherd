@@ -196,7 +196,7 @@ func TestOwnerReadsThatADeviceRests(t *testing.T) {
 	id := f.device(f.bob, "bob.pi", false, fakenode.Options{})
 	note := func(buyer int64) {
 		for range restDeviceRuns {
-			f.srv.mcache.rests.note(buyer, id, sideDevice, time.Now())
+			f.srv.mcache.rests.note(buyer, id, sideDevice, restWindow, time.Now())
 		}
 	}
 	block := func() string {

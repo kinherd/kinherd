@@ -19,6 +19,7 @@ import (
 	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/jsonobj"
 	"kinherd.dev/hub/server/internal/nodes"
+	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
 	"kinherd.dev/hub/server/sealing"
 )
@@ -340,7 +341,7 @@ func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct str
 		if side == sideDevice && timedOut(out, f) && rests.waited(run, now) {
 			side = sideNobody
 		}
-		rests.note(b.p.Owner, o.keyID, side, now)
+		rests.note(b.p.Owner, o.keyID, side, countsFor(o.modelInfo.Task == protocol.TaskChat, now.Sub(run.began)), now)
 	}
 	charged, ok := s.settlePriced(ref, id, o, sealed, ri.ip)
 	s.creditsNudge()

@@ -749,6 +749,27 @@ type Status struct {
 	Revocations *RevStatus `json:"revocations,omitempty"`
 }
 
+// waitingUntil puts what the node waits for before the guest policy's reason, in the words of the hub's pages
+// (server/internal/server/account_try.go). Any other reason stays as it is.
+func waitingUntil(reason string) string {
+	var until []string
+	for _, w := range []struct{ word, until string }{
+		{"on battery", "it is plugged in"},
+		{"user active", "nobody uses this computer"},
+		{"stay idle", "nobody uses this computer"},
+		{"CPU busy", "other programs leave it idle"},
+		{"hot (", "it has cooled down"},
+	} {
+		if strings.Contains(reason, w.word) {
+			until = append(until, w.until)
+		}
+	}
+	if until == nil {
+		return reason
+	}
+	return "waiting until " + strings.Join(until, " and ") + " (" + reason + ")"
+}
+
 // Status is the current status.
 func (n *Node) Status() Status {
 	st := Status{PID: os.Getpid(), Version: n.Version, StartedAt: n.started, UpdatedAt: time.Now(), Priority: guest.Priority(),
@@ -768,6 +789,9 @@ func (n *Node) Status() Status {
 	st.Revocations = n.revStatus(time.Now())
 	n.mu.Lock()
 	st.Policy, st.Rejected, st.Recipe, st.PrioIssue = n.decision, n.rejected, n.recipeMsg, n.prioIssue
+	if !st.Policy.Serving {
+		st.Policy.Reason = waitingUntil(st.Policy.Reason)
+	}
 	for _, s := range n.sortedSlots() {
 		s.mu.Lock()
 		ms := ModelStatus{ID: s.pkg.Manifest.ID, Version: s.pkg.Manifest.Version, State: s.state, Error: s.err, Runs: s.runs,

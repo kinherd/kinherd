@@ -214,4 +214,28 @@ func TestWaitingNodeLeavesOutWhatItMayNotServe(t *testing.T) {
 	}
 }
 
+// The status of the computer says what it waits for in the words of the hub's pages, and the policy's reason.
+func TestStatusSaysWhatItWaitsFor(t *testing.T) {
+	n := testNode(t)
+	for reason, want := range map[string]string{
+		"user active; serving after 10m0s idle":                          "waiting until nobody uses this computer (user active; serving after 10m0s idle)",
+		"waiting for the machine to stay idle; serving after 10m0s idle": "waiting until nobody uses this computer (waiting for",
+		"on battery; CPU busy (40 % by other processes)":                 "waiting until it is plugged in and other programs leave it idle (on battery; CPU busy",
+		"on battery; hot (95 °C)":                                        "waiting until it is plugged in and it has cooled down (",
+		"starting":                                                       "starting",
+	} {
+		n.SetDecision(guest.Decision{Reason: reason})
+		if got := n.Status().Policy.Reason; !strings.HasPrefix(got, want) {
+			t.Errorf("%q: %q", reason, got)
+		}
+		if got := n.protections(); got.Serving || got.Reason != reason {
+			t.Errorf("the hub hears %+v", got)
+		}
+	}
+	n.SetDecision(guest.Decision{Serving: true, Reason: "serving"})
+	if got := n.Status().Policy.Reason; got != "serving" {
+		t.Errorf("serving: %q", got)
+	}
+}
+
 var _ hub.Backend = (*Node)(nil)

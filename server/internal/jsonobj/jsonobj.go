@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 )
 
@@ -20,8 +21,12 @@ type Object struct {
 // New returns an empty object.
 func New() *Object { return &Object{vals: map[string]json.RawMessage{}} }
 
+// MaxFields is how many fields Parse reads. Requests and answers have some tens; a body of small fields takes some
+// fifteen times its size in memory.
+const MaxFields = 10000
+
 // Parse reads a JSON object and nothing but space after it, keeping key order. A later duplicate key replaces the earlier
-// value.
+// value. More than MaxFields fields are an error.
 func Parse(b []byte) (*Object, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
@@ -33,7 +38,10 @@ func Parse(b []byte) (*Object, error) {
 		return nil, errors.New("not a JSON object")
 	}
 	o := New()
-	for dec.More() {
+	for n := 1; dec.More(); n++ {
+		if n > MaxFields {
+			return nil, fmt.Errorf("at most %d fields", MaxFields)
+		}
 		kt, err := dec.Token()
 		if err != nil {
 			return nil, err

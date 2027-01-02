@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -173,5 +174,21 @@ func TestChatCompletionsPassthrough(t *testing.T) {
 	models := e.do("GET", "/openai/v1/models", key, nil).json(t)["data"].([]any)
 	if len(models) != 1 || models[0].(map[string]any)["owned_by"] != "up" {
 		t.Fatalf("aliases not listed: %v", models)
+	}
+}
+
+// A body of very many fields is refused, and says why.
+func TestOpenAITooManyFields(t *testing.T) {
+	e := providerEnv(t, "http://127.0.0.1:1", false)
+	key := e.key("app", "client", nil, 0)
+	var b strings.Builder
+	for i := range 20000 {
+		fmt.Fprintf(&b, `,"f%d":1`, i)
+	}
+	for _, path := range []string{"embeddings", "chat/completions", "responses"} {
+		r := e.do("POST", "/openai/v1/"+path, key, []byte(`{"model":"gpt-4o-mini","input":"x"`+b.String()+`}`))
+		if r.status != 400 || errCode(t, r) != "bad_request" || !strings.Contains(string(r.body), "10000 fields") {
+			t.Errorf("%s: %d %s", path, r.status, r.body)
+		}
 	}
 }

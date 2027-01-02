@@ -102,7 +102,7 @@ func (s *Store) OwnerNodeSlots(owner int64) (int, error) { return ownerNodeSlots
 
 // CreatePairedNodeKey creates a paired node's key, its approval row and the link from the pairing code or device
 // request to the key in one transaction: no reader can see the key, or a pairing pointing at it, before its
-// approval row exists, and a failure leaves none of them behind.
+// approval row exists, and a failure leaves none of them behind. An account gets one only while it is on.
 func (s *Store) CreatePairedNodeKey(pepper string, pk PairedKey) (Key, string, error) {
 	if pk.Status != ApprovalPending && pk.Status != ApprovalApproved {
 		return Key{}, "", fmt.Errorf("approval status %q", pk.Status)
@@ -117,6 +117,9 @@ func (s *Store) CreatePairedNodeKey(pepper string, pk PairedKey) (Key, string, e
 	}
 	defer func() { _ = tx.Rollback() }()
 	if pk.Owner > 0 { // fails closed: an account's node without a limit given is refused
+		if err := accountActive(tx, pk.Owner); err != nil {
+			return Key{}, "", err
+		}
 		n, err := ownerNodeSlots(tx, pk.Owner)
 		if err != nil {
 			return Key{}, "", err
@@ -166,7 +169,7 @@ func (s *Store) ApprovalStatus(keyID int64) (string, error) {
 	return st, nil
 }
 
-// DecideApproval approves or rejects a pending key.
+// DecideApproval approves or rejects a pending key; one that is revoked has nothing pending any more (sql.ErrNoRows).
 func (s *Store) DecideApproval(keyID int64, approve bool) error {
 	st := ApprovalRejected
 	if approve {
@@ -178,7 +181,8 @@ func (s *Store) DecideApproval(keyID int64, approve bool) error {
 	}
 	defer tx.Rollback() //nolint:errcheck
 	now := time.Now()
-	res, err := tx.Exec(`UPDATE node_approvals SET status=?, decided_at=? WHERE key_id=? AND status='pending'`, st, now.UnixMilli(), keyID)
+	res, err := tx.Exec(`UPDATE node_approvals SET status=?, decided_at=? WHERE key_id=? AND status='pending'
+		AND key_id IN (SELECT id FROM keys WHERE revoked_at IS NULL)`, st, now.UnixMilli(), keyID)
 	if err != nil {
 		return err
 	}
@@ -240,6 +244,17 @@ const (
 // ErrTooManyDeviceAuth caps the open device requests (a flood of unauthenticated requests).
 var ErrTooManyDeviceAuth = errors.New("too many open device authorization requests; try again later")
 
+// deviceAuthLast is the meta row with the newest number a device request was given: the requests of a deleted account go,
+// and SQLite would give the number of the newest one again.
+const deviceAuthLast = "deviceAuth.last"
+
+// keepDeviceAuthNumber moves deviceAuthLast forward to the newest request there is, for those an older hub wrote.
+func keepDeviceAuthNumber(db *sql.DB) error {
+	_, err := db.Exec(`INSERT INTO meta(k,v) SELECT ?,COALESCE(MAX(id),0) FROM device_auth WHERE true
+		ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE CAST(excluded.v AS INTEGER)>CAST(v AS INTEGER)`, deviceAuthLast)
+	return err
+}
+
 // CreateDeviceAuth stores a request and returns it with its device code (secret, 64 hex) and user code
 // (8 base32 characters, what the admin types).
 func (s *Store) CreateDeviceAuth(pepper, name, device, ip string, ttl time.Duration, interval int) (DeviceAuth, string, string, error) {
@@ -260,14 +275,21 @@ func (s *Store) CreateDeviceAuth(pepper, name, device, ip string, ttl time.Durat
 	deviceCode, userCode := hex.EncodeToString(dc[:]), pairEnc.EncodeToString(uc[:])
 	d := DeviceAuth{Name: name, Device: device, IP: ip, CreatedAt: now.UTC().Truncate(time.Millisecond),
 		ExpiresAt: now.Add(ttl).UTC().Truncate(time.Millisecond), Interval: interval, Status: "pending"}
-	res, err := s.db.Exec(`INSERT INTO device_auth(device_hash,user_hash,name,device,ip,created_at,expires_at,interval_sec,status)
-		VALUES(?,?,?,?,?,?,?,?,'pending')`, Hash(pepper, "devc:"+deviceCode), Hash(pepper, "user:"+userCode), name, device, ip,
-		d.CreatedAt.UnixMilli(), d.ExpiresAt.UnixMilli(), interval)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return DeviceAuth{}, "", "", err
 	}
-	d.ID, _ = res.LastInsertId()
-	return d, deviceCode, userCode, nil
+	defer tx.Rollback() //nolint:errcheck
+	if err := tx.QueryRow(`INSERT INTO meta(k,v) SELECT ?,COALESCE(MAX(id),0)+1 FROM device_auth WHERE true
+		ON CONFLICT(k) DO UPDATE SET v=MAX(CAST(v AS INTEGER)+1,CAST(excluded.v AS INTEGER)) RETURNING CAST(v AS INTEGER)`, deviceAuthLast).Scan(&d.ID); err != nil {
+		return DeviceAuth{}, "", "", err
+	}
+	if _, err := tx.Exec(`INSERT INTO device_auth(id,device_hash,user_hash,name,device,ip,created_at,expires_at,interval_sec,status)
+		VALUES(?,?,?,?,?,?,?,?,?,'pending')`, d.ID, Hash(pepper, "devc:"+deviceCode), Hash(pepper, "user:"+userCode), name, device, ip,
+		d.CreatedAt.UnixMilli(), d.ExpiresAt.UnixMilli(), interval); err != nil {
+		return DeviceAuth{}, "", "", err
+	}
+	return d, deviceCode, userCode, tx.Commit()
 }
 
 const deviceAuthCols = `id,name,device,ip,created_at,expires_at,interval_sec,status,node_name,COALESCE(owner_id,0)`

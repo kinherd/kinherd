@@ -383,11 +383,11 @@ func TestTicketQuotaAndRateLimit(t *testing.T) {
 	waitFor(t, "use counted", func() bool {
 		e.st.Flush()
 		n, _ := e.st.RequestsOnDay("quota", store.Day(time.Now()))
-		return n == 3 // the route call, the refused one (audited) and the use
+		return n == 2 // the route call and the use, not the refused call
 	})
 	time.Sleep(50 * time.Millisecond)
 	e.st.Flush()
-	if n, _ := e.st.RequestsOnDay("quota", store.Day(time.Now())); n != 3 {
+	if n, _ := e.st.RequestsOnDay("quota", store.Day(time.Now())); n != 2 {
 		t.Fatalf("requests on day %d", n)
 	}
 	if r, _ := e.route(secret, body); r.status != 429 || errCode(t, r) != "rate_limited" {

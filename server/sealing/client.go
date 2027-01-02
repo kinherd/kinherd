@@ -68,7 +68,8 @@ var ErrNoTrustedKey = errors.New("no node with a trusted job key serves this mod
 // ErrOutcomeUnknown: the request was sent and no answer of the hub came back. It may have run: do not repeat it blindly.
 var ErrOutcomeUnknown = errors.New("outcome_unknown")
 
-// KeysError is a hub's refusal to name the job keys of a model: nothing was sealed or sent.
+// KeysError is a refusal before a run: the hub does not name the job keys of a model, or the account's credits do not cover
+// a batch. Nothing was sealed or sent for that run.
 type KeysError struct {
 	Status     int
 	RetryAfter string
@@ -76,7 +77,7 @@ type KeysError struct {
 }
 
 func (e *KeysError) Error() string {
-	return fmt.Sprintf("GET /v1/sealing/keys: %d %s", e.Status, bytes.TrimSpace(e.Body))
+	return fmt.Sprintf("refused before anything was sent: %d %s", e.Status, bytes.TrimSpace(e.Body))
 }
 
 // RequestSize is the size of the envelope that SealRequest makes of n bytes of media type contentType (docs/E2E.md §3).

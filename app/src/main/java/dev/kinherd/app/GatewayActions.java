@@ -419,6 +419,8 @@ public final class GatewayActions {
                     PairingProgress.publish(PairingProgress.IDLE);
                 } else {
                     NodePairing.failed(app, "Pairing failed: " + e.getMessage());
+                    // asked for from outside the app: no pairing screen is open to say that there is a hub already
+                    if (src != NodePairing.Source.IN_APP && e instanceof HubPin.RepointException) notice(app.getString(R.string.pairing_refused, e.getMessage()));
                 }
             } finally {
                 pairing = null;

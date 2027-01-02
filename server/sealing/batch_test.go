@@ -9,29 +9,37 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"kinherd.dev/hub/server/internal/credits"
 )
 
 // priceHub is a hub with credits: it runs a request on a device that costs something only after it told the price, and
 // charges what it told.
 type priceHub struct {
-	t       *testing.T
-	mu      sync.Mutex
-	devices []*device
-	price   map[string]string // by device: credits for a small request, "" for a device that costs nothing
-	told    map[string]string // what the last list said
-	lists   []string          // the query of each key list
-	runs    []string          // the device of each run that came in
-	charged map[string]int    // by device and price
-	before  func(run int)     // before run number run is looked at, the hub being locked
-	gather  int               // so many runs must have come in before the first is looked at
-	came    chan bool         // closed then
+	t        *testing.T
+	mu       sync.Mutex
+	devices  []*device
+	price    map[string]string // by device: credits for a small request, "" for a device that costs nothing
+	told     map[string]string // what the last list said
+	lists    []string          // the query of each key list
+	runs     []string          // the device of each run that came in
+	charged  map[string]int    // by device and price
+	spent    credits.Micro     // all of it together
+	before   func(run int)     // before run number run is looked at, the hub being locked
+	has      string            // what the account has, the answer of GET /v1/credits; "" = the hub has no such route, a code = its refusal
+	asked    int               // how often that was asked
+	leaveOut bool              // lists leave out a device when what is left does not cover one request of the size asked for
+	gather   int               // so many runs must have come in before the first is looked at
+	came     chan bool         // closed then
 }
 
 func newPriceHub(t *testing.T, devices ...string) (*priceHub, *Client) {
@@ -52,15 +60,37 @@ func (h *priceHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if req.Method == "GET" {
 		h.mu.Lock()
 		defer h.mu.Unlock()
+		if req.URL.Path == "/v1/credits" {
+			h.asked++
+			switch h.has {
+			case "":
+				plainly(404, "not_found")(w, nil)
+			case "unavailable":
+				plainly(503, h.has)(w, nil)
+			default:
+				_, _ = fmt.Fprintf(w, `{"available":%s,"held":0}`, h.has)
+			}
+			return
+		}
 		h.lists, h.told = append(h.lists, req.URL.RawQuery), map[string]string{}
-		keys := []map[string]any{}
+		keys, dear := []map[string]any{}, false
+		size, _ := strconv.Atoi(req.URL.Query().Get("bytes"))
+		has, err := credits.Parse(h.has)
 		for _, d := range h.devices {
+			if h.leaveOut && err == nil && h.costs(h.price[d.name], size) > max(has-h.spent, 0) {
+				dear = true
+				continue
+			}
 			p := map[string]any{"own": true}
 			if c := h.price[d.name]; c != "" {
 				p = map[string]any{"credits": map[string]json.Number{"S": json.Number(c), "M": "40", "L": "100"}}
 			}
 			h.told[d.name] = h.price[d.name]
 			keys = append(keys, map[string]any{"node": d.name, "jobKey": d.bundle, "price": p})
+		}
+		if dear && len(keys) == 0 {
+			plainly(402, "insufficient_credits")(w, nil)
+			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"keys": keys})
 		return
@@ -111,8 +141,18 @@ func (h *priceHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	h.charged[d.name+" "+h.told[d.name]]++
+	price := h.costs(h.told[d.name], len(env))
+	h.spent += price
 	out, _ := r.SealResponse("text/plain", append([]byte("did "), r.Body...))
-	_ = json.NewEncoder(w).Encode(map[string]any{"sealed": base64.StdEncoding.EncodeToString(out)})
+	_ = json.NewEncoder(w).Encode(map[string]any{"sealed": base64.StdEncoding.EncodeToString(out), "charged": price})
+}
+
+// costs is the price of a request of size bytes on a device that asks small for a small one.
+func (h *priceHub) costs(small string, size int) (price credits.Micro) {
+	if small != "" {
+		price, _ = credits.Parse(map[credits.SizeClass]string{"S": small, "M": "40", "L": "100"}[credits.ClassOf(size)])
+	}
+	return price
 }
 
 // together runs n inputs of one batch at the same time; each must get its own answer.
@@ -286,6 +326,321 @@ func TestBatchOfMixedSizes(t *testing.T) {
 	h, c = newPriceHub(t, "a")
 	if _, err := c.Batch(t.Context(), "m", 2<<20, 3); err != nil || len(h.lists) != 1 {
 		t.Errorf("free: %d lists, %v", len(h.lists), err)
+	}
+}
+
+// A batch that costs more than the account has does not start. Devices on which it can be paid to its end run all of it,
+// also when the list is fetched again in the middle; a hub that does not say what the account has is used as before.
+func TestBatchThatCannotBePaid(t *testing.T) {
+	small, medium := 200, 70_000
+	for _, tc := range []struct {
+		name    string
+		has     string
+		devices []string
+		sizes   []int
+		code    string // of the refusal, "" = it runs
+		charged string
+		asked   int
+	}{
+		{"one input too many", "29.999999", []string{"a=10"}, []int{small, small, small}, "insufficient_credits", "map[]", 1},
+		{"just enough", "30", []string{"a=10"}, []int{small, small, small}, "", "map[a 10:3]", 1},
+		{"sizes count", "49", []string{"a=10"}, []int{small, medium}, "insufficient_credits", "map[]", 1},
+		{"sizes count, just enough", "50", []string{"a=10"}, []int{small, medium}, "", "map[a 10:2]", 1},
+		{"a cheaper one can be paid", "15", []string{"a=10", "b=5"}, []int{small, small, small}, "", "map[b 5:3]", 1},
+		{"a free one", "0", []string{"a=10", "b"}, []int{small, small, small}, "", "map[b :3]", 1},
+		{"a free one, in debt", "-3", []string{"a=10", "b"}, []int{small, small, small}, "", "map[b :3]", 1},
+		{"only free ones", "0", []string{"b"}, []int{small, small, small}, "", "map[b :3]", 0},
+		{"one input: the hub's own check", "0", []string{"a=10"}, []int{small}, "", "map[a 10:1]", 0},
+		{"the hub does not say", "", []string{"a=10"}, []int{small, small, small}, "", "map[a 10:3]", 1},
+		{"the hub cannot say now", "unavailable", []string{"a=10"}, []int{small, small, small}, "unavailable", "map[]", 1},
+	} {
+		h, c := newPriceHub(t, tc.devices...)
+		h.has = tc.has
+		h.before = func(run int) {
+			if run == 2 { // the hub was restarted: the list is fetched again
+				h.told = nil
+			}
+		}
+		b, err := c.Batch(t.Context(), "m", tc.sizes...)
+		var refused *KeysError
+		if tc.code != "" {
+			if !errors.As(err, &refused) || !strings.Contains(string(refused.Body), `"`+tc.code+`"`) || len(h.runs) > 0 {
+				t.Errorf("%s: %v, runs %v", tc.name, err, h.runs)
+			} else if tc.code == "insufficient_credits" && (refused.Status != 402 || !strings.Contains(string(refused.Body), tc.has+" available")) {
+				t.Errorf("%s: %d %s", tc.name, refused.Status, refused.Body)
+			}
+		} else if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		} else {
+			for i, size := range tc.sizes {
+				if a, err := b.Run(t.Context(), "text/plain", make([]byte, size-RequestSize("text/plain", 0))); err != nil || a.Status != 200 {
+					t.Errorf("%s, input %d: %+v %v", tc.name, i, a, err)
+				}
+			}
+		}
+		if got := fmt.Sprint(h.charged); got != tc.charged || h.asked != tc.asked {
+			t.Errorf("%s: charged %s, want %s; asked %d times, want %d", tc.name, got, tc.charged, h.asked, tc.asked)
+		}
+	}
+}
+
+// Each list is judged at its own prices and for the inputs that are left, also one that is fetched in the middle: a device
+// that was not there before, a price that rose, a device that is no longer free. What cannot be paid to the end ends the
+// batch before it costs more.
+func TestBatchLooksAtEachListAnew(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		has     string
+		devices []string
+		change  func(h *priceHub) // before the second input
+		ok      int               // so many of the 3 inputs get an answer
+		charged string
+		asked   int
+	}{
+		{"a new device, too dear", "24.999999", []string{"z=10", "a=5"}, func(h *priceHub) { h.devices = h.devices[:1] }, 1, "map[a 5:1]", 1},
+		{"a new device", "25", []string{"z=10", "a=5"}, func(h *priceHub) { h.devices = h.devices[:1] }, 3, "map[a 5:1 z 10:2]", 1},
+		{"a higher price, too dear", "24.999999", []string{"a=5"}, func(h *priceHub) { h.price["a"], h.told = "10", nil }, 1, "map[a 5:1]", 1},
+		{"a higher price", "25", []string{"a=5"}, func(h *priceHub) { h.price["a"], h.told = "10", nil }, 3, "map[a 10:2 a 5:1]", 1},
+		{"no longer free, too dear", "19.999999", []string{"a"}, func(h *priceHub) { h.price["a"], h.told = "10", nil }, 1, "map[a :1]", 1},
+		{"no longer free", "20", []string{"a"}, func(h *priceHub) { h.price["a"], h.told = "10", nil }, 3, "map[a :1 a 10:2]", 1},
+		{"the free one goes away", "19.999999", []string{"z=10", "a"}, func(h *priceHub) { h.devices = h.devices[:1] }, 1, "map[a :1]", 1},
+		{"the free one goes away, another one comes", "19.999999", []string{"z=10", "b", "a"}, func(h *priceHub) { h.devices = h.devices[:2] }, 3, "map[a :1 b :2]", 1},
+	} {
+		h, c := newPriceHub(t, tc.devices...)
+		h.has = tc.has
+		all := h.devices
+		h.devices = all[len(all)-1:] // the first list names the last device only
+		b, err := c.Batch(t.Context(), "m", 200, 200, 200)
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		h.before = func(run int) {
+			if run == 2 {
+				h.devices = all
+				tc.change(h)
+			}
+		}
+		ok := 0
+		for i := range 5 { // a caller that goes on after the refusal pays nothing either
+			a, err := b.Run(t.Context(), "text/plain", []byte("x"))
+			var refused *KeysError
+			if err == nil && a.Status == 200 {
+				if ok++; ok == 3 {
+					break
+				}
+			} else if !errors.As(err, &refused) || refused.Status != 402 || !strings.Contains(string(refused.Body), "2 requests to m cost 20 credits together") {
+				t.Errorf("%s, input %d: %+v %v", tc.name, i, a, err)
+			}
+		}
+		if got := fmt.Sprint(h.charged); ok != tc.ok || got != tc.charged || h.asked != tc.asked {
+			t.Errorf("%s: %d answers, want %d; charged %s, want %s; asked %d times, want %d", tc.name, ok, tc.ok, got, tc.charged, h.asked, tc.asked)
+		}
+	}
+}
+
+// The balance covers the batch exactly and the hub is restarted in the middle: inputs that are on their way count once.
+func TestBatchPaidExactlyAtOnce(t *testing.T) {
+	const n = 64
+	h, c := newPriceHub(t, "a=10")
+	h.has = "640"
+	sizes := slices.Repeat([]int{200}, n)
+	b, err := c.Batch(t.Context(), "m", sizes...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.before = func(run int) {
+		if run == n/2 {
+			h.told = nil
+		}
+	}
+	together(t, b, n)
+	if h.spent != 640*credits.Unit {
+		t.Errorf("%s spent", h.spent)
+	}
+}
+
+// A device stops being free while inputs are on their way: the balance is read beside the inputs that end meanwhile.
+func TestBatchPriceComesWhileOthersEnd(t *testing.T) {
+	const n = 16
+	for range 20 {
+		h, c := newPriceHub(t, "a")
+		h.has = "1000"
+		b, err := c.Batch(t.Context(), "m", slices.Repeat([]int{200}, n)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.before = func(run int) {
+			if run == n/2 {
+				h.price["a"], h.told = "10", nil
+			}
+		}
+		together(t, b, n)
+		if h.asked != 1 {
+			t.Errorf("asked %d times for the balance", h.asked)
+		}
+	}
+}
+
+// A list that was fetched while the larger input was on its way is for the smaller ones only. When the larger one comes back
+// refused, it goes by a list of its own size.
+func TestBatchInputComesBackToAListForOthers(t *testing.T) {
+	h, c := newPriceHub(t, "b=5", "a=10")
+	both, onWay, refuse := h.devices, make(chan bool), make(chan bool)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" { // b costs more than this key pays for a medium one
+			h.mu.Lock()
+			if h.devices = both; r.URL.Query().Get("bytes") == "70000" {
+				h.devices = both[1:]
+			}
+			h.mu.Unlock()
+		} else if r.ContentLength > credits.SmallMax && onWay != nil {
+			_, _ = io.Copy(io.Discard, r.Body)
+			onWay <- true
+			<-refuse
+			onWay = nil
+			plainly(409, "job_key_unknown")(w, nil)
+			return
+		}
+		h.ServeHTTP(w, r)
+	}))
+	defer front.Close()
+	c.Hub = front.URL
+	b, err := c.Batch(t.Context(), "m", 200, 70_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(size int) {
+		if a, err := b.Run(t.Context(), "text/plain", make([]byte, size-RequestSize("text/plain", 0))); err != nil || a.Status != 200 {
+			t.Errorf("%d bytes: %+v %v", size, a, err)
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() { run(70_000) })
+	<-onWay
+	h.told = nil
+	run(200)
+	close(refuse)
+	wg.Wait()
+	if got := strings.Join(h.lists, " "); got != "model=m&bytes=70000 model=m&bytes=200 model=m&bytes=200 model=m&bytes=70000" || fmt.Sprint(h.runs) != "[a b a]" {
+		t.Errorf("lists %s, runs %v", got, h.runs)
+	}
+}
+
+// A new price that the batch could not hold against the balance, because the hub did not say the balance just then, is not
+// paid by the next input either: it looks first.
+func TestBatchLooksAgainAfterAFailedLook(t *testing.T) {
+	h, c := newPriceHub(t, "a")
+	b, err := c.Batch(t.Context(), "m", 200, 200, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.has, h.price["a"], h.told = "unavailable", "10", nil
+	for i, want := range []int{503, 503, 402, 402} {
+		if i == 2 {
+			h.has = "29"
+		}
+		var refused *KeysError
+		if a, err := b.Run(t.Context(), "text/plain", []byte("x")); !errors.As(err, &refused) || refused.Status != want {
+			t.Errorf("input %d: %+v %v, want %d", i, a, err, want)
+		}
+	}
+	if len(h.charged) > 0 || len(h.runs) != 1 {
+		t.Errorf("charged %v, runs %v", h.charged, h.runs)
+	}
+}
+
+// Whatever devices and prices come and go between the inputs: a batch never costs more than the account had, and it ends
+// early only when no device could do the rest for what was left.
+func TestBatchNeverOutrunsTheBalance(t *testing.T) {
+	ended := 0
+	for seed := range uint64(400) {
+		r := rand.New(rand.NewPCG(seed, 1))
+		h, c := newPriceHub(t, "a", "b", "c")
+		h.leaveOut = true
+		all := h.devices
+		shuffle := func() {
+			h.devices, h.told = nil, nil
+			for _, d := range all {
+				if h.price[d.name] = ""; r.IntN(8) > 0 {
+					h.price[d.name] = fmt.Sprint(1 + r.IntN(20))
+				}
+				if r.IntN(2) == 0 {
+					h.devices = append(h.devices, d)
+				}
+			}
+		}
+		for len(h.devices) == 3 || len(h.devices) == 0 {
+			shuffle()
+		}
+		has := credits.Micro(r.IntN(120)) * credits.Unit
+		h.has = has.String()
+		sizes := make([]int, 2+r.IntN(6))
+		for i := range sizes {
+			sizes[i] = []int{200, 200, 70_000}[r.IntN(3)]
+		}
+		h.before = func(int) {
+			if r.IntN(4) == 0 {
+				shuffle()
+			}
+		}
+		b, err := c.Batch(t.Context(), "m", sizes...)
+		left := sizes
+		for err == nil && len(left) > 0 {
+			var a *Answer
+			if a, err = b.Run(t.Context(), "text/plain", make([]byte, left[0]-RequestSize("text/plain", 0))); err == nil && a.Status != 200 {
+				break // the devices went away
+			} else if err == nil {
+				left = left[1:]
+			}
+		}
+		if h.spent > has {
+			t.Errorf("seed %d: %s spent of %s", seed, h.spent, has)
+		}
+		var refused *KeysError
+		if !errors.As(err, &refused) {
+			continue
+		}
+		ended++
+		for _, d := range h.devices {
+			var rest credits.Micro
+			for _, n := range left {
+				p, _ := credits.Parse(h.price[d.name])
+				if h.price[d.name] != "" && n > 200 {
+					p = 40 * credits.Unit
+				}
+				rest += p
+			}
+			if rest <= has-h.spent {
+				t.Errorf("seed %d: ended with %s of %s spent, the rest costs %s on %s", seed, h.spent, has, rest, d.name)
+			}
+		}
+	}
+	if ended < 50 {
+		t.Errorf("only %d batches ended for the balance", ended)
+	}
+}
+
+// A pinned device that is left out because the balance does not cover the batch does not open the way to a device the client
+// has never seen, not with trust on first use either.
+func TestBatchThatCannotBePaidKeepsToThePins(t *testing.T) {
+	h, c := newPriceHub(t, "a=10", "b=5", "new")
+	h.has, c.TrustOnFirstUse = "15", true
+	delete(c.Pins, "b")
+	delete(c.Pins, "new")
+	_, err := c.Batch(t.Context(), "m", 200, 200, 200)
+	var refused *KeysError
+	if !errors.As(err, &refused) || refused.Status != 402 || !strings.Contains(string(refused.Body), "cost 30 credits together") || len(c.Pins) != 1 {
+		t.Errorf("%v, pins %v", err, c.Pins)
+	}
+	// without any pin the first one that can be paid is trusted
+	clear(c.Pins)
+	b, err := c.Batch(t.Context(), "m", 200, 200, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, err := b.Run(t.Context(), "text/plain", []byte("x")); err != nil || a.Status != 200 || fmt.Sprint(h.runs) != "[b]" || c.Pins["b"] == "" {
+		t.Errorf("%+v %v, runs %v, pins %v", a, err, h.runs, c.Pins)
 	}
 }
 

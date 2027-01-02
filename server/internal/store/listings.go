@@ -3,6 +3,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"sync"
 	"time"
@@ -77,7 +78,7 @@ func (s *Store) listings(where string, args ...any) ([]Listing, error) {
 }
 
 // listingCache holds every listing by model: routing needs them for each request and they seldom change. Whoever writes
-// the table calls drop after the commit (UpsertListing and DeleteAccount; one process has the database open).
+// the table calls drop after the commit (ChangeListing and DeleteAccount; one process has the database open).
 type listingCache struct {
 	mu      sync.Mutex // also held while the table is read, so a slow read cannot bring back what drop removed
 	byModel map[string][]Listing
@@ -122,23 +123,49 @@ func (s *Store) MarketListings() ([]Listing, error) {
 
 // UpsertListing creates or replaces the listing of (l.Node, l.Model), owned by l.Owner.
 func (s *Store) UpsertListing(l Listing) (Listing, error) {
+	return s.ChangeListing(l.Owner, l.Node, l.Model, func(cur *Listing) error {
+		*cur = l
+		return nil
+	})
+}
+
+// ChangeListing changes owner's listing of model on node in one transaction: change gets it as it is now, or a new one
+// (private, on), so what another change stored a moment before stays. Nothing is stored when change fails, and its error
+// is returned as it is. It must not use the store: the transaction holds the write lock.
+func (s *Store) ChangeListing(owner int64, node, model string, change func(*Listing) error) (Listing, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Listing{}, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	l, err := scanListing(tx.QueryRow(oneListing, node, model))
+	if errors.Is(err, sql.ErrNoRows) || err == nil && l.Owner != owner { // a former owner's terms are void
+		l, err = Listing{Owner: owner, Node: node, Model: model, Enabled: true, Visibility: VisibilityPrivate}, nil
+	}
+	if err != nil {
+		return Listing{}, err
+	}
+	if err := change(&l); err != nil {
+		return Listing{}, err
+	}
 	if l.Visibility != VisibilityPrivate && l.Visibility != VisibilityMarket {
 		return l, errors.New(`visibility: "private" or "market"`)
 	}
 	if l.Price < 0 || l.PerSecond < 0 || l.Price > credits.Max || l.PerSecond > credits.Max {
 		return l, errors.New("price: 0 or more credits")
 	}
-	en := 0
-	if l.Enabled {
-		en = 1
-	}
-	_, err := s.db.Exec(`INSERT INTO listings(owner_id,node,model,price,price_per_sec,enabled,visibility,updated_at) VALUES(?,?,?,?,?,?,?,?)
+	if _, err := tx.Exec(`INSERT INTO listings(owner_id,node,model,price,price_per_sec,enabled,visibility,updated_at) VALUES(?,?,?,?,?,?,?,?)
 		ON CONFLICT(node,model) DO UPDATE SET owner_id=excluded.owner_id, price=excluded.price, price_per_sec=excluded.price_per_sec,
 		enabled=excluded.enabled, visibility=excluded.visibility, updated_at=excluded.updated_at`,
-		l.Owner, l.Node, l.Model, int64(l.Price), int64(l.PerSecond), en, l.Visibility, time.Now().UnixMilli())
-	s.listCache.drop()
-	if err != nil {
+		owner, node, model, int64(l.Price), int64(l.PerSecond), boolInt(l.Enabled), l.Visibility, time.Now().UnixMilli()); err != nil {
 		return l, err
 	}
-	return scanListing(s.db.QueryRow(`SELECT `+listingCols+` FROM listings WHERE node=? AND model=?`, l.Node, l.Model))
+	if l, err = scanListing(tx.QueryRow(oneListing, node, model)); err != nil {
+		return l, err
+	}
+	err = tx.Commit()
+	s.listCache.drop()
+	return l, err
 }
+
+const oneListing = `SELECT ` + listingCols + ` FROM listings WHERE node=? AND model=?`

@@ -73,8 +73,8 @@ connects. Payload: `{"v":1,"hub","code","publishers":["<keyId>"],"hubCertSha256"
 
 - **Trust:** publisher keys offered by the hub are trusted only when their keyId is listed in the payload
   (`publishers`), or after the user confirms the fingerprint on screen. The node is **pinned** to the hub it paired
-  with (and its certificate, when `hubCertSha256` was given): re-pairing elsewhere, a weaker certificate, a pairing
-  answer pointing to another host, or an edited `hub.url` are refused until **Reset pairing**.
+  with (and its certificate, when `hubCertSha256` was given): any new pairing, also with the same hub, and an edited
+  `hub.url` are refused until **Reset pairing**. So is a pairing answer that points to another host.
 - **Intent / adb:** the exported `pair` intent extra and provisioning files ask for confirmation on devices with a
   screen; headless devices (`"headless": true`, or no display) accept only the provisioning file (API 30+) or
   device authorization (user code in the notification, `gateway.log`, logcat `aigw-pair`, `pairing-status.json`).

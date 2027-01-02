@@ -448,7 +448,8 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 	_ = rc.SetWriteDeadline(until) // the listener's writeSec must not cut an answer the provider has time for
 	// What the request counts against the token limits, once, whether it is streamed or not, when the provider had the
 	// work, also when the caller left or the answer ends midway: the provider's last report (some send the total so far
-	// with every chunk of a stream), else the hub's estimate of the prompt and of the text that came.
+	// with every chunk of a stream), else the hub's estimate of the prompt and of the text that came. An answer in one piece
+	// has text only when it is whole: one that breaks off counts the prompt alone.
 	var reported *protocol.Usage
 	var answer *jsonobj.Object // in one piece
 	estimate := sync.OnceValue(func() *chatEstimate { return s.providerEstimate(endpoint, o) })

@@ -102,7 +102,7 @@ func TestChatRecipeFailsAndPasses(t *testing.T) {
 			c.fail(n, s)
 			var p pushes
 			p.push(n, signRecipe(t, seedKey(200), goodRecipe))
-			if got := p.statuses(); !slices.Equal(got, []string{"r failed"}) || !strings.Contains(p.sent[0].Notes, c.want) {
+			if got := p.statuses(); !slices.Equal(got, []string{"r failed"}) || !strings.Contains(p.sent[0].Notes, c.want) || strings.Contains(p.sent[0].Notes, "; ;") {
 				t.Fatalf("sent %+v", p.sent)
 			}
 			if m := n.Status().Recipe; !strings.Contains(m, "next try") {

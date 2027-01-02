@@ -567,7 +567,9 @@ func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.
 		} else {
 			res, err = n.verifyBench(v.Model, v.Expect)
 		}
-		log = append(log, res)
+		if res != "" {
+			log = append(log, res)
+		}
 		if err != nil {
 			return "failed", strings.Join(append(log, err.Error()), "; "), tweaks, l != nil
 		}

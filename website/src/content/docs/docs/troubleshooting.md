@@ -110,7 +110,7 @@ The device does not trust the key that signed it. First check that the hub has t
 
 - **On a computer** run `kinherd-node pair <hub address> --again --publisher <your key id>` and approve it. From version 0.3.8
   a running node starts itself again with the new keys. An older one needs `kinherd-node install --restart`, or Ctrl-C and a new
-  `kinherd-node run`.
+  start with the options it had, such as `kinherd-node run --always`.
 - **On a phone or TV** choose *Reset pairing* in the app's settings, then pair it again
   ([Add nodes](/docs/getting-started/nodes/#android-phones-and-tvs)). A paired device cannot pair again without the reset.
 

@@ -403,8 +403,9 @@ func (s *Server) applyListing(p *auth.Principal, in listingInput) (store.Listing
 	default:
 		return bad(apierr.Forbidden, "only the admin, the node's own key or a client key of its owner with scope "+ScopeListingsWrite+" may change this listing")
 	}
-	t, _ := s.priceTable(time.Now()) // read before the transaction
-	l, err := s.st.ChangeListing(owner, in.Node, in.Model, func(l *store.Listing) error { return s.changeListing(t, in, l) })
+	t, _ := s.priceTable(time.Now()) // both read before the transaction
+	ownerOnly := in.Visibility == store.VisibilityMarket && s.reportsOwnerOnly(in.Node, in.Model)
+	l, err := s.st.ChangeListing(owner, in.Node, in.Model, func(l *store.Listing) error { return s.changeListing(t, ownerOnly, in, l) })
 	var refused listingRefused
 	switch {
 	case errors.As(err, &refused):
@@ -421,8 +422,9 @@ type listingRefused string
 
 func (e listingRefused) Error() string { return string(e) }
 
-// changeListing changes in cur what in names, and refuses what this hub does not allow.
-func (s *Server) changeListing(t credits.PriceTable, in listingInput, cur *store.Listing) error {
+// changeListing changes in cur what in names, and refuses what this hub does not allow. A model that is ownerOnly cannot
+// go on the market; one that is there from before can still be paused and resumed: a pause stops it for its owner too.
+func (s *Server) changeListing(t credits.PriceTable, ownerOnly bool, in listingInput, cur *store.Listing) error {
 	was := *cur
 	if in.Price != nil {
 		cur.Price = *in.Price
@@ -439,10 +441,14 @@ func (s *Server) changeListing(t credits.PriceTable, in listingInput, cur *store
 	if cur.Visibility != store.VisibilityPrivate && cur.Visibility != store.VisibilityMarket {
 		return listingRefused(`visibility: "private" or "market"`)
 	}
+	if ownerOnly && cur.Visibility == store.VisibilityMarket && was.Visibility != store.VisibilityMarket {
+		return listingRefused(in.Model + ": " + onlyYou)
+	}
 	if s.creditsMode() { // the price of a small request (docs/CREDITS.md, "Who sets the price"); 0: the table's
 		cur.PerSecond = 0
 		suggested, priced := t.Price(in.Model, credits.SizeS)
-		if cur.Visibility == store.VisibilityMarket && !priced {
+		// One that lost its price while it was on the market is not offered; its owner can still pause and resume it.
+		if in.Visibility == store.VisibilityMarket && !priced && (cur.Enabled || was.Visibility != store.VisibilityMarket) {
 			return listingRefused(fmt.Sprintf("%s has no price in this hub's price table; it can only be shared for credits once it has one", in.Model))
 		}
 		// A price that stays as it is always passes: the bounds may have changed since, and its owner must still be able to

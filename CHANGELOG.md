@@ -26,8 +26,12 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - A computer that waits because somebody uses it, it runs on battery or it is too warm still shows its models on the pages Credits, Overview and "Try it". Before, it looked like a computer without a model. This needs the new version of the node on the computer.
 - You can switch a model on for others and set its price while the computer waits. Others get it only while the computer is free.
 - A chat model on a computer has no switch and no price on Credits any more, because others never get it. The page says so: "Only you can use this model."
+- `PUT /v1/listings` refuses to put such a chat model on the market, with the same sentence. It took the request before, without effect.
+- A model that is on the market and no longer has a suggested price can be paused and resumed with `"enabled"` in `PUT /v1/listings`. The hub refused both.
+- An older node that waits lists no models. Credits no longer says that it "has not reported any models yet", only what it waits for.
 - A connected device without a running model says "No model is ready on this device" on Credits, in the words of the other pages.
-- The three pages say what a device waits for in the same words, and `kinherd-node status` on the computer uses them too.
+- The page Devices says what a device waits for, too. It showed such a device only as online.
+- The four pages say what a device waits for in the same words, and `kinherd-node status` on the computer uses them too.
 - While the only chat model of a computer still loads, `kinherd-node status` says `STARTING`. It said `SERVING`.
 - No request goes to a computer that waits, and it does not count as an offer on the market.
 
@@ -72,4 +76,5 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 
 **The Linux and macOS node**
 
+- Where `kinherd-node up`, `install` and `pair` tell you how to start the node yourself, they name `kinherd-node run --always`, as the quickstart does, and say that the node then also answers on battery and while the computer is in use.
 - When a model server that you run yourself (`url`) is stopped while it answers, the request ends within about 30 seconds and says that the model is not available. It waited for the hub's limit of 5 minutes before.

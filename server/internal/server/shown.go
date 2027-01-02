@@ -44,9 +44,9 @@ func offered(l store.Listing) bool { return l.Enabled && l.Visibility == store.V
 // such numbers, and nobody was ever charged them; the lowest allowed price would give the device away. One above the
 // highest price stays, and the highest applies.
 func (s *Server) leftover(t credits.PriceTable, l store.Listing) bool {
-	suggested, priced := t.Price(l.Model, credits.SizeS)
+	suggested, _ := t.Price(l.Model, credits.SizeS)
 	lo, _ := s.priceBounds(t, l.Model)
-	return priced && l.Price > 0 && l.Price != suggested && (l.Price < lo || !l.Price.TwoDigits())
+	return l.Price > 0 && l.Price != suggested && (l.Price < lo || !l.Price.TwoDigits())
 }
 
 // limit is the most the buyer pays for a request of class c on model: what its key or its program allow, or the suggested

@@ -3,11 +3,14 @@
 package server
 
 import (
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"kinherd.dev/hub/server/internal/credits"
+	"kinherd.dev/hub/server/internal/fakenode"
+	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
 )
 
@@ -76,5 +79,46 @@ func TestListingChangeStartsFromItsOwners(t *testing.T) {
 	put(`"price":5`, 200)
 	if ls, err := e.st.ListingsForOwner(carol); err != nil || len(ls) != 1 || ls[0].Price != 5*credits.Unit || !ls[0].Enabled || ls[0].Visibility != store.VisibilityPrivate {
 		t.Error(ls, err)
+	}
+}
+
+// A chat model that no signed package backs cannot be put on the market, paused or not, in credits mode or not. One that is
+// there from before can be paused, resumed and taken back, also by a client that sends every field.
+func TestListingOfAModelForItsOwner(t *testing.T) {
+	for _, mode := range []string{"listings", "credits"} {
+		t.Run(mode, func(t *testing.T) {
+			var e *env
+			if mode == "credits" {
+				e, _ = marketCreditsEnv(t, nil)
+				e.pushTable(`{"version":"t2","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"stub-embed":1,"talk":1}}`)
+			} else {
+				e = newMarketEnv(t, nil)
+			}
+			carol := e.owner("carol")
+			e.chatNode(carol, "carol.pc", fakenode.Options{Models: []protocol.Model{fakenode.ChatModel("talk"), fakenode.DefaultModels()[0]}})
+			lister := e.ownerKey("carol.k", store.KindClient, carol, ScopeListingsWrite)
+			put := func(body string, status int, want string) {
+				t.Helper()
+				if r := e.do("PUT", "/v1/listings", lister, []byte(body)); r.status != status || !strings.Contains(string(r.body), want) {
+					t.Errorf("%s: %d %s", body, r.status, r.body)
+				}
+			}
+			const talk, embed = `{"node":"carol.pc","model":"talk",`, `{"node":"carol.pc","model":"stub-embed","price":1,"visibility":"market"}`
+			put(talk+`"price":1,"visibility":"market"}`, 400, `listings[0]: talk: `+onlyYou)
+			put(talk+`"price":1,"enabled":true,"visibility":"market"}`, 400, onlyYou)
+			put(talk+`"price":1,"enabled":false,"visibility":"market"}`, 400, onlyYou) // else "enabled": true would share it
+			put(`{"listings":[`+embed+`,`+talk+`"price":1,"visibility":"market"}]}`, 400, `listings[1]: talk: `+onlyYou)
+			if ls, err := e.st.ListingsForOwner(carol); err != nil || len(ls) != 1 || ls[0].Model != "stub-embed" {
+				t.Errorf("stored: %+v %v", ls, err)
+			}
+
+			e.list("carol.pc", "talk", credits.Unit, store.VisibilityMarket) // from before
+			put(talk+`"visibility":"market","enabled":false}`, 200, `"enabled":false,"visibility":"market"`)
+			put(talk+`"price":1,"visibility":"market","enabled":true}`, 200, `"enabled":true,"visibility":"market"`)
+			put(talk+`"enabled":false}`, 200, `"enabled":false,"visibility":"market"`)
+			put(talk+`"enabled":true}`, 200, `"enabled":true,"visibility":"market"`)
+			put(talk+`"visibility":"private"}`, 200, `"enabled":true,"visibility":"private"`)
+			put(talk+`"visibility":"market"}`, 400, onlyYou)
+		})
 	}
 }

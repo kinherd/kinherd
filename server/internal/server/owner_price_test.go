@@ -575,6 +575,19 @@ func TestModelLeavesTheTable(t *testing.T) {
 	if r := h.put(`"visibility":"market"`); r.status != 400 || !strings.Contains(string(r.body), "has no price in this hub's price table") {
 		t.Errorf("shared without a table price: %d %s", r.status, r.body)
 	}
+	for _, c := range []struct {
+		body   string
+		status int
+	}{{`"enabled":false`, 200}, {`"visibility":"market","enabled":false,"price":7`, 200}, {`"visibility":"market","enabled":true`, 400}, {`"enabled":true`, 200}} {
+		if r := h.put(c.body); r.status != c.status {
+			t.Errorf("on the market without a table price, %s: %d %s", c.body, r.status, r.body)
+		}
+	}
+	h.want("run", h.pay(h.app, "S"), "404 model_not_found")
+	h.list(h.node, "other", 0, store.VisibilityPrivate)
+	if r := h.do("PUT", "/v1/listings", adminKey, []byte(`{"node":"`+h.node+`","model":"other","visibility":"market","enabled":false}`)); r.status != 400 {
+		t.Errorf("put on the market paused, without a table price: %d %s", r.status, r.body)
+	}
 	if r := h.put(`"visibility":"private","price":101`); r.status != 400 || !strings.Contains(string(r.body), "such as 12 or 4.5\"") {
 		t.Errorf("a price without a suggestion: %d %s", r.status, r.body)
 	}
@@ -584,6 +597,18 @@ func TestModelLeavesTheTable(t *testing.T) {
 	h.suggest("10")
 	h.want("back", h.tell(h.app, ""), "7 28 100")
 	h.want("run", h.pay(h.app, "S"), "7")
+
+	// A price from before credits goes when the device is switched on again, also while the table lacks the model.
+	h.list(h.node, "stub-embed", 7_514, store.VisibilityMarket)
+	h.put(`"enabled":false`)
+	h.pushTable(`{"version":"without2","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"big":10}}`)
+	if r := h.put(`"enabled":true`); r.status != 200 || !strings.Contains(string(r.body), `"price":0,`) {
+		t.Errorf("an old price, resumed without a table price: %d %s", r.status, r.body)
+	}
+	h.suggest("10")
+	h.forget()
+	h.want("old price, back", h.tell(h.app, ""), "10 40 100")
+	h.want("old price, run", h.pay(h.app, "S"), "10")
 }
 
 // An owner raises the price while 50 runs of one key are on their way, and another program of that key lists the new one:

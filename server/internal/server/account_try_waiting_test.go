@@ -230,7 +230,8 @@ func TestPagesOfAWaitingComputer(t *testing.T) {
 		}
 	}
 	const waits = "aiting until nobody uses this computer for 10 minutes"
-	for _, path := range []string{"/account", "/account/credits", "/account/try"} {
+	pages := []string{"/account", "/account/devices", "/account/credits", "/account/try"}
+	for _, path := range pages {
 		has(path, "aiting", false)
 	}
 	has("/account/credits", "1 device, from 1", true)
@@ -238,6 +239,7 @@ func TestPagesOfAWaitingComputer(t *testing.T) {
 	csrf := h.alice.csrf("/account/try")
 	h.says(pcInUse)
 	has("/account", "stub-embed rare talk W"+waits, true)
+	has("/account/devices", "over the LAN W"+waits, true)
 	has("/account/credits", "pc online W"+waits+". You can switch a model on for others and set its price now. Others get it only while this device is free.", true)
 	has("/account/credits", "Shared, not serving now", true)
 	has("/account/credits", "1 device, from 1", false)
@@ -266,7 +268,7 @@ func TestPagesOfAWaitingComputer(t *testing.T) {
 	has("/account/try", "pc starting Waiting until it has started. stub-embed talk", true)
 
 	h.says(pcFree)
-	for _, path := range []string{"/account", "/account/credits", "/account/try"} {
+	for _, path := range pages {
 		has(path, "aiting", false)
 	}
 	if m := market(); !strings.Contains(m, `"model":"rare"`) || !strings.Contains(m, `"minPrice":3`) {

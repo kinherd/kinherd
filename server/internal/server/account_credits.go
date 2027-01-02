@@ -16,6 +16,7 @@ import (
 
 	"kinherd.dev/hub/server/internal/auth"
 	"kinherd.dev/hub/server/internal/credits"
+	"kinherd.dev/hub/server/internal/nodes"
 	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/recipe"
 	"kinherd.dev/hub/server/internal/store"
@@ -128,7 +129,7 @@ func sizesOf(p credits.Prices) creditSizes {
 }
 
 func (a *accounts) creditsPage(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User, extra map[string]any, status int) {
-	data := map[string]any{"Title": "Credits", "CSRF": sess.CSRF, "User": u}
+	data := map[string]any{"Title": "Credits", "CSRF": sess.CSRF, "User": u, "OnlyYou": onlyYou}
 	for k, v := range extra {
 		data[k] = v
 	}
@@ -407,6 +408,16 @@ func (s *Server) showPrice(m *creditModel, t credits.PriceTable, l store.Listing
 	}
 }
 
+// onlyYou is what the owner reads about a model that others never get: see Server.ownerOnly.
+const onlyYou = "Only you can use this model. Others get a chat model from your device only if it is a signed package of this hub."
+
+// reportsOwnerOnly reports whether the device with key node reports model now and only its owner can use it.
+func (s *Server) reportsOwnerOnly(node int64, model string) bool {
+	return slices.ContainsFunc(s.nodes.Snapshot(), func(n nodes.Info) bool {
+		return n.KeyID == node && slices.ContainsFunc(n.Models, func(m protocol.Model) bool { return m.ID == model && s.ownerOnly(m) })
+	})
+}
+
 // shareBlock and keyBlock are the ids of the page's blocks: where a form leads back to.
 func shareBlock(node int64, model string) string { return fmt.Sprintf("share-%d-%s", node, model) }
 func keyBlock(id int64) string                   { return fmt.Sprintf("key-%d", id) }
@@ -444,6 +455,10 @@ func (a *accounts) creditsShare(w http.ResponseWriter, r *http.Request, sess sto
 		yes := true
 		ev, in.Enabled, in.Visibility = "credits-unshared", &yes, store.VisibilityPrivate
 		if v := r.PostForm["on"]; len(v) > 0 && v[len(v)-1] == "1" { // a hidden 0 first, the switch's 1 last
+			if a.s.reportsOwnerOnly(ks[i].ID, model) {
+				a.creditsPage(w, r, sess, u, map[string]any{"Error": onlyYou}, http.StatusBadRequest)
+				return
+			}
 			ev, in.Visibility = "credits-shared", store.VisibilityMarket
 		}
 	}

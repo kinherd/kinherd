@@ -264,9 +264,8 @@ func TestPagesOfAWaitingComputer(t *testing.T) {
 func TestCreditsPageOfAChatModelForItsOwner(t *testing.T) {
 	h := newPCHub(t)
 	const (
-		onlyYou = "Only you can use this model. Others get a chat model from your device only if it is a signed package of this hub."
-		field   = `name="model" value="talk"`
-		shared  = "Sharing is switched on for it, but has no effect."
+		field  = `name="model" value="talk"`
+		shared = "Sharing is switched on for it, but has no effect."
 	)
 	section := func() string {
 		t.Helper()
@@ -301,8 +300,16 @@ func TestCreditsPageOfAChatModelForItsOwner(t *testing.T) {
 		}
 	}
 	tok := h.alice.csrf("/account/credits")
-	if res, _ := h.alice.form("/account/credits/share", tok, url.Values{"node": {"alice.pc"}, "model": {"talk"}, "on": {"0"}}); res.StatusCode != http.StatusSeeOther {
-		t.Fatalf("switch off: %d", res.StatusCode)
+	set := func(on string) (int, string) {
+		t.Helper()
+		res, page := h.alice.form("/account/credits/share", tok, url.Values{"node": {"alice.pc"}, "model": {"talk"}, "on": {on}})
+		return res.StatusCode, page
+	}
+	if st, _ := set("0"); st != http.StatusSeeOther {
+		t.Fatalf("switch off: %d", st)
+	}
+	if st, page := set("1"); st != http.StatusBadRequest || !strings.Contains(page, `<p class="error">`+onlyYou) {
+		t.Errorf("switched on for others: %d", st)
 	}
 	h.says(talkOnly(pcInUse))
 	p := section()

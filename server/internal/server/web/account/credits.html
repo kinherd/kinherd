@@ -41,7 +41,7 @@
   {{if .Models}}<ul class="items stack">{{range .Models}}{{$m := .}}
     <li id="{{.ID}}">
       <div class="name">{{.Model}}</div>
-      {{if .OwnerOnly}}<p class="muted small">Only you can use this model. Others get a chat model from your device only if it is a signed package of this hub.</p>
+      {{if .OwnerOnly}}<p class="muted small">{{$.OnlyYou}}</p>
       {{if .Shared}}<form method="post" action="/account/credits/share">
         <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="node" value="{{$dev.Full}}"><input type="hidden" name="model" value="{{.Model}}">
         <p class="muted small">Sharing is switched on for it, but has no effect.</p>

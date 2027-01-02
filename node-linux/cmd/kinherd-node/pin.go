@@ -79,6 +79,10 @@ func pinModels(w io.Writer, p config.Paths, entries, packages []llm.Config, id s
 		}
 		if isPackage && c.BinarySHA256 != "" {
 			entry := entries[node.ProgramEntry(entries)].ID
+			if id == "" || id == entry { // entries come first
+				fmt.Fprintf(w, "  its llama-server is pinned by the entry %q in config.json, renewed above\n", entry)
+				continue
+			}
 			fmt.Fprintf(w, "  its llama-server is pinned by the entry %q in config.json: kinherd-node pin --reset %s renews it\n", entry, entry)
 			continue
 		}

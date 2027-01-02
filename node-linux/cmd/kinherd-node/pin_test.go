@@ -123,7 +123,8 @@ func TestPinResetPackageWithAnEntrysProgram(t *testing.T) {
 	if out, err := pin("chat-a", true); err == nil || !strings.Contains(out, "pin --reset mine") || strings.Contains(out, sum("upgraded")) || strings.Contains(out, "restart") {
 		t.Errorf("the package: %s %v", out, err)
 	}
-	if out, err := pin("", true); err != nil || !strings.Contains(out, sum("binary")+" → "+sum("upgraded")) || !strings.Contains(out, "restart the node") {
+	if out, err := pin("", true); err != nil || !strings.Contains(out, sum("binary")+" → "+sum("upgraded")) || !strings.Contains(out, "restart the node") ||
+		!strings.Contains(out, "renewed above") || strings.Contains(out, "pin --reset mine") {
 		t.Errorf("all: %s %v", out, err)
 	}
 	if out, err := pin("chat-a", false); err != nil || !strings.Contains(out, sum("upgraded")) {

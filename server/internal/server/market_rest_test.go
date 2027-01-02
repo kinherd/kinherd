@@ -146,7 +146,15 @@ func (r *restRig) later(d time.Duration) {
 		for i := range x.buyer {
 			back(&x.buyer[i])
 		}
+		for i := range x.device {
+			back(&x.device[i])
+		}
 		b.now.runs[k] = x
+	}
+	for k, x := range b.now.away {
+		back(&x[0].until)
+		back(&x[1].until)
+		b.now.away[k] = x
 	}
 }
 
@@ -231,6 +239,113 @@ func textModelAs(id string) []protocol.Model {
 	return m
 }
 
+// silent takes every job and says nothing.
+func silent(*websocket.Conn, protocol.Run) (protocol.Result, bool) { return protocol.Result{}, false }
+
+// A device that takes jobs and does not answer as it should rests for the buyer after three of them, and for everybody
+// only when two buyers saw it.
+func TestDevicesThatDoNotAnswer(t *testing.T) {
+	for name, c := range map[string]struct {
+		handle func(*websocket.Conn, protocol.Run) (protocol.Result, bool)
+		status int
+	}{
+		"says nothing":       {silent, 504},
+		"answers not sealed": {failingHandler(200, `{"output":{}}`), 200},
+		"answers no object":  {failingHandler(200, `[1]`), 502},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRestRig(t, nil, "bob", "eve", "frank")
+			r.device(r.owner("carol"), "carol.tv", false, fakenode.Options{Handle: c.handle})
+			use := func(who string) {
+				t.Helper()
+				for range restDeviceRuns {
+					if a, _ := r.good(who, "carol.tv"); a.status != c.status {
+						t.Fatalf("%s: %d %s", who, a.status, a.body)
+					}
+				}
+			}
+			use("bob")
+			const mine, all = "the device did not answer 3 of your requests", "the device did not answer requests of several accounts"
+			_, _, a := r.sealingKeys(r.keys["bob"], "stub-embed")
+			wantRest(t, "bob's key list", a, mine)
+			if got := r.listed("eve"); got != "carol.tv" {
+				t.Errorf("one buyer took the device off the market: %q", got)
+			}
+			if rows := r.srv.marketRows(); len(rows) != 1 {
+				t.Errorf("the public market after one buyer: %+v", rows)
+			}
+			r.later(time.Minute)
+			use("eve")
+			_, _, a = r.sealingKeys(r.keys["frank"], "stub-embed")
+			wantRest(t, "frank's key list", a, all)
+			a, _ = r.sealedRunOnly(r.keys["frank"], "stub-embed", "carol.tv", r.jobs["carol.tv"], 100)
+			if a.status != 409 { // he was never told a price
+				t.Errorf("frank's run: %d %s", a.status, a.body)
+			}
+			if rows := r.srv.marketRows(); len(rows) != 0 {
+				t.Errorf("the public market after two buyers: %+v", rows)
+			}
+			r.later(restWindow - time.Minute) // bob's runs are over, eve's are not
+			if got := r.listed("frank"); got != "carol.tv" {
+				t.Errorf("when only one buyer is left: %q", got)
+			}
+			if got := r.listed("eve"); got != "429 rate_limited" {
+				t.Errorf("eve: %q", got)
+			}
+			r.later(time.Minute)
+			if got := r.listed("eve"); got != "carol.tv" {
+				t.Errorf("after the time: %q", got)
+			}
+		})
+	}
+}
+
+// A device whose link breaks in the middle of three runs rests for the buyer when it is back.
+func TestDevicesThatGoAway(t *testing.T) {
+	r := newRestRig(t, nil, "bob")
+	carol := r.owner("carol")
+	hangUp := func(c *websocket.Conn, _ protocol.Run) (protocol.Result, bool) {
+		_ = c.CloseNow()
+		return protocol.Result{}, false
+	}
+	_, tok, err := r.st.CreateKey(r.cfg.KeyPepper, store.NewKey{Name: "carol.tv", Kind: store.KindNode, Owner: carol})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := newJobKey(t)
+	for i := range restDeviceRuns {
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			_ = fakenode.Run(ctx, fakenode.Options{HubURL: r.ts.URL, Token: tok, Name: "carol.tv", JobKey: job, Models: fakenode.DefaultModels(), Handle: hangUp})
+		}()
+		waitJobKey(t, r.env, "carol.tv")
+		r.share("carol.tv", "stub-embed")
+		if a, _ := r.sealedRunTo(r.keys["bob"], "stub-embed", "carol.tv", job, 100); a.status != 503 {
+			t.Fatalf("run %d: %d %s", i, a.status, a.body)
+		}
+		cancel()
+		eventually(t, "the device is gone", func() bool { return !r.srv.nodes.Has("stub-embed") })
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() {
+		_ = fakenode.Run(ctx, fakenode.Options{HubURL: r.ts.URL, Token: tok, Name: "carol.tv", JobKey: job, Models: fakenode.DefaultModels()})
+	}()
+	waitJobKey(t, r.env, "carol.tv")
+	if got := r.listed("bob"); got != "429 rate_limited" {
+		t.Errorf("%q", got)
+	}
+}
+
+func newJobKey(t *testing.T) *ecdh.PrivateKey {
+	t.Helper()
+	k, err := ecdh.X25519().GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
 // Nothing of this counts for the buyer's own devices, for a device shared with the buyer in a group, or for a model that
 // the buyer pays for on a device it knows from a group.
 func TestKnownDevicesNeverRest(t *testing.T) {
@@ -240,6 +355,7 @@ func TestKnownDevicesNeverRest(t *testing.T) {
 		status int
 	}{
 		"broken requests": {nil, func(r *restRig, node string) resp { return r.broken("alice", node) }, 400},
+		"silent devices":  {failingHandler(200, `{"output":{}}`), func(r *restRig, node string) resp { a, _ := r.good("alice", node); return a }, 200},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFriends(t)
@@ -396,7 +512,7 @@ func TestSidesOfARun(t *testing.T) {
 	}
 }
 
-// The memory has a fixed size and its window moves.
+// The memory has a fixed size, its window moves, and one buyer never counts as two.
 func TestRestBook(t *testing.T) {
 	var b restBook
 	t0 := time.Now()
@@ -414,24 +530,44 @@ func TestRestBook(t *testing.T) {
 	if r := b.of(1, 9, at(10)); !r.until.Equal(at(11)) {
 		t.Errorf("again five in ten minutes: %+v", r)
 	}
+	for i := range 20 {
+		b.note(2, 8, sideDevice, at(float64(i)/10))
+	}
+	if r := b.of(3, 8, at(2)); r.why != restNot {
+		t.Errorf("one buyer for everybody: %+v", r)
+	}
+	for range restDeviceRuns {
+		b.note(4, 8, sideDevice, at(5))
+	}
+	if r := b.of(0, 8, at(5)); r.why != restAll || !r.until.Equal(at(11.7)) { // as long as the first of the two
+		t.Errorf("two buyers: %+v", r)
+	}
+	for range restDeviceRuns { // a third buyer takes the place of the one that ends first
+		b.note(5, 8, sideDevice, at(8))
+	}
+	if r := b.of(0, 8, at(12)); r.why != restAll || !r.until.Equal(at(15)) {
+		t.Errorf("three buyers: %+v", r)
+	}
 	for i := range int64(3 * restPairs) {
-		for range restBuyerRuns {
-			b.note(100+i, i, sideBuyer, at(12))
+		b.note(100+i, i, sideDevice, at(12))
+		b.note(100+i, i, sideDevice, at(12))
+		b.note(100+i, i, sideDevice, at(12))
+	}
+	for name, n := range map[string]int{"runs": len(b.now.runs) + len(b.old.runs), "away": len(b.now.away) + len(b.old.away)} {
+		if n > 2*restPairs {
+			t.Errorf("%s: %d remembered", name, n)
 		}
 	}
-	if n := len(b.now.runs) + len(b.old.runs); n > 2*restPairs {
-		t.Errorf("%d remembered", n)
-	}
 	last := int64(3*restPairs - 1)
-	if r := b.of(100+last, last, at(12)); r.why != restBuyer {
+	if r := b.of(100+last, last, at(12)); r.why != restDevice {
 		t.Errorf("the newest pair: %+v", r)
 	}
 	old := slices.Collect(maps.Keys(b.old.runs))[0] // moves along when it is used again
-	b.note(old.buyer, old.node, sideBuyer, at(13))
+	b.note(old.buyer, old.node, sideDevice, at(13))
 	if r := b.of(old.buyer, old.node, at(22.5)); r.why != restNot {
 		t.Errorf("only one of its runs is left: %+v", r)
 	}
-	if r := b.of(old.buyer, old.node, at(21)); r.why != restBuyer {
+	if r := b.of(old.buyer, old.node, at(21)); r.why != restDevice {
 		t.Errorf("its runs were forgotten: %+v", r)
 	}
 }

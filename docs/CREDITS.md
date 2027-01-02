@@ -111,8 +111,8 @@ above, 12 for `clip-vit-b16` means 12, 48 and 100.
   an empty `latencySource`, because nothing was measured for it. `GET /v1/credits` and the admin routes show the
   table: suggested prices, not what one device asks. `GET /public/v1/market` has the lowest, middle and highest price
   owners ask now for a small request, per model and without names. Like "On offer now" on the account page it
-  leaves out what no account outside the groups of a device's owner can get: a device that is frozen or has no sealing
-  key, one whose owner may not earn that much today, a revoked model, a chat model that is not a signed package of this
+  leaves out what no account outside the groups of a device's owner can get: a device that is frozen, rests for everybody
+  or has no sealing key, one whose owner may not earn that much today, a revoked model, a chat model that is not a signed package of this
   hub or runs on a node that refuses sealed chats, every device while the hub's revocation list is out of date, and a
   device that does not apply that list or lacks what `market.requireSealAlias` or `market.requirePerBuyerKeys` asks
   for. `/public/market` shows the same as a page, for every size and next to the suggested prices, without the test
@@ -254,13 +254,15 @@ is not sealed. The answer keeps `"price"` (`credits`, `sizeClass`, and `priceVer
 
 ### When a device rests
 
-A request without an answer costs nothing. So that nobody uses a stranger's device for nothing, the hub counts the runs
-between two accounts that do not know each other which **reached the device and were not charged**. A device that had too
-many of them rests: it is not offered.
+A request without an answer costs nothing. So that nobody uses a stranger's device for nothing, and nobody waits again and
+again for a device that says nothing, the hub counts the runs between two accounts that do not know each other which
+**reached the device and were not charged**. A device that had too many of them rests: it is not offered.
 
 | Ended on the side of | How many in 10 minutes | The device rests for |
 |---|---|---|
 | the buyer | 5 runs of one buyer on one device | this buyer |
+| the device | 3 runs of one buyer on one device | this buyer |
+| the device | the same for two different buyers | everybody who does not know it |
 
 A buyer is an account, with all its keys. The rest ends by itself, when the first of these runs is 10 minutes old. None of
 this counts for your own devices or for a device that is shared with you in a [group](GROUPS.md), for whatever model.
@@ -282,7 +284,7 @@ What a program sees:
 - Other devices with the model still serve: `GET /v1/sealing/keys` leaves the resting one out, and a run on it is answered
   with `409 job_key_unknown`, so the program fetches the keys again and takes another device.
 - When no device is left, both answer `429 rate_limited` with the reason and `Retry-After`. The model stays in
-  `GET /v1/models`.
+  `GET /v1/models`. `GET /public/v1/market` leaves out a device that rests for everybody.
 
 Limits of this:
 
@@ -290,7 +292,9 @@ Limits of this:
   number of requests the buyer has at the device at that moment, those that wait for a free place included.
 - The hub keeps this in memory, for at most 16,384 pairs of a buyer and a device. Beyond that it forgets the older half, and
   a restart forgets everything.
-- The hub does not know when two accounts belong to one person: each account has five runs of its own.
+- The hub does not know when two accounts belong to one person. With two accounts, one person can make a device rest for
+  everybody: six requests that run into the time limit are enough for up to 10 minutes, and it takes as many again for the
+  next 10. Each account also has five runs of its own.
 
 ### Seller privacy
 

@@ -14,11 +14,12 @@ import (
 )
 
 // A device rests for a buyer it does not know after too many runs that nobody was charged for (docs/CREDITS.md, "When a
-// device rests"). It is then not offered to that buyer until the runs are restWindow old.
+// device rests"). It is then not offered to that buyer, or to nobody, until the runs are restWindow old.
 const (
-	restWindow    = 10 * time.Minute
-	restBuyerRuns = 5    // ended on the buyer's side
-	restPairs     = 8192 // pairs of a buyer and a device in one half of the memory
+	restWindow     = 10 * time.Minute
+	restBuyerRuns  = 5    // ended on the buyer's side
+	restDeviceRuns = 3    // ended on the device's side
+	restPairs      = 8192 // pairs of a buyer and a device in one half of the memory
 )
 
 // runSide is who ended a run that reached another account's device without a charge.
@@ -60,6 +61,8 @@ type restWhy int
 const (
 	restNot restWhy = iota
 	restBuyer
+	restDevice
+	restAll // two buyers had enough of the device: it rests for everybody
 )
 
 // rest is until when a device rests, and why; the zero value: it does not.
@@ -77,19 +80,30 @@ type restBook struct {
 
 type restHalf struct {
 	runs map[restPair]restRuns
+	away map[int64]restAway // by the node's key: no more entries than runs
 }
 
 type restPair struct{ buyer, node int64 } // the buyer's account, the node's key
 
 // restRuns are the times of a pair's last runs without a charge, oldest first.
 type restRuns struct {
-	buyer [restBuyerRuns]time.Time
+	buyer  [restBuyerRuns]time.Time
+	device [restDeviceRuns]time.Time
 }
 
-// pushRun adds a run to the last ones.
-func pushRun(last []time.Time, now time.Time) {
+// restAway are the two buyers for whom a device rests longest because of its own side.
+type restAway [2]restFor
+
+type restFor struct {
+	buyer int64
+	until time.Time
+}
+
+// pushRun adds a run to the last ones and returns until when they make the device rest.
+func pushRun(last []time.Time, now time.Time) time.Time {
 	copy(last, last[1:])
 	last[len(last)-1] = now
+	return restUntil(last)
 }
 
 func restUntil(last []time.Time) time.Time {
@@ -101,7 +115,7 @@ func restUntil(last []time.Time) time.Time {
 
 // note remembers a run of buyer on node that side ended without a charge.
 func (b *restBook) note(buyer, node int64, side runSide, now time.Time) {
-	if side != sideBuyer {
+	if side == sideNobody {
 		return
 	}
 	b.mu.Lock()
@@ -114,14 +128,39 @@ func (b *restBook) note(buyer, node int64, side runSide, now time.Time) {
 			b.old, b.now = b.now, restHalf{}
 		}
 		if b.now.runs == nil {
-			b.now = restHalf{map[restPair]restRuns{}}
+			b.now = restHalf{map[restPair]restRuns{}, map[int64]restAway{}}
 		}
 	}
-	pushRun(r.buyer[:], now)
+	if side == sideBuyer {
+		pushRun(r.buyer[:], now)
+	} else if until := pushRun(r.device[:], now); now.Before(until) {
+		a := b.away(node)
+		i := slices.IndexFunc(a[:], func(x restFor) bool { return x.buyer == buyer })
+		if i < 0 { // in the place of the one that ends first
+			i = slices.IndexFunc(a[:], func(x restFor) bool { return x.until.Equal(a.both()) })
+		}
+		a[i] = restFor{buyer, until}
+		b.now.away[node] = a
+	}
 	b.now.runs[k] = r
 }
 
-// of is the rest of node for buyer.
+// both is until when the device rests for both.
+func (a restAway) both() time.Time {
+	if a[0].until.Before(a[1].until) {
+		return a[0].until
+	}
+	return a[1].until
+}
+
+func (b *restBook) away(node int64) restAway {
+	if a, ok := b.now.away[node]; ok {
+		return a
+	}
+	return b.old.away[node]
+}
+
+// of is the rest of node for buyer; buyer 0 is nobody in particular.
 func (b *restBook) of(buyer, node int64, now time.Time) rest {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -140,6 +179,8 @@ func (b *restBook) ofLocked(buyer, node int64, now time.Time) (out rest) {
 		r = b.old.runs[k]
 	}
 	longest(restUntil(r.buyer[:]), restBuyer)
+	longest(restUntil(r.device[:]), restDevice)
+	longest(b.away(node).both(), restAll)
 	return out
 }
 
@@ -165,7 +206,13 @@ func (b *restBook) awake(buyer int64, os []offer, now time.Time) (keep []offer, 
 
 // reason says to the buyer why the device rests.
 func (r rest) reason() string {
-	return fmt.Sprintf("%d of your requests reached the device and cost nothing, because it could not open, read or use them or you left before the answer", restBuyerRuns)
+	switch r.why {
+	case restBuyer:
+		return fmt.Sprintf("%d of your requests reached the device and cost nothing, because it could not open, read or use them or you left before the answer", restBuyerRuns)
+	case restDevice:
+		return fmt.Sprintf("the device did not answer %d of your requests, or not in a readable way", restDeviceRuns)
+	}
+	return "the device did not answer requests of several accounts, or not in a readable way"
 }
 
 // minutes is how long the rest still lasts, in words.

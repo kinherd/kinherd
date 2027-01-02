@@ -456,7 +456,7 @@ func (a *accounts) creditsShare(w http.ResponseWriter, r *http.Request, sess sto
 		ev, in.Enabled, in.Visibility = "credits-unshared", &yes, store.VisibilityPrivate
 		if v := r.PostForm["on"]; len(v) > 0 && v[len(v)-1] == "1" { // a hidden 0 first, the switch's 1 last
 			if a.s.reportsOwnerOnly(ks[i].ID, model) {
-				a.creditsPage(w, r, sess, u, map[string]any{"Error": onlyYou}, http.StatusBadRequest)
+				a.creditsPage(w, r, sess, u, map[string]any{"Error": model + ": " + onlyYou}, http.StatusBadRequest)
 				return
 			}
 			ev, in.Visibility = "credits-shared", store.VisibilityMarket

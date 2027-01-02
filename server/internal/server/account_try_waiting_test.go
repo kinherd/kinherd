@@ -308,7 +308,7 @@ func TestCreditsPageOfAChatModelForItsOwner(t *testing.T) {
 	if st, _ := set("0"); st != http.StatusSeeOther {
 		t.Fatalf("switch off: %d", st)
 	}
-	if st, page := set("1"); st != http.StatusBadRequest || !strings.Contains(page, `<p class="error">`+onlyYou) {
+	if st, page := set("1"); st != http.StatusBadRequest || !strings.Contains(page, `<p class="error">talk: `+onlyYou) {
 		t.Errorf("switched on for others: %d", st)
 	}
 	h.says(talkOnly(pcInUse))

@@ -76,8 +76,13 @@ type creditModel struct {
 type creditDevice struct {
 	Name, Full string
 	Online     bool
-	Paused     string // why the online device does not serve now (its owner protections), or ""
+	Wait       *waiting // the online device does not serve now
 	Models     []creditModel
+}
+
+// Priced reports whether a model of the device can be offered: the table has a price for it.
+func (d creditDevice) Priced() bool {
+	return slices.ContainsFunc(d.Models, func(m creditModel) bool { return m.Priced })
 }
 
 type creditKey struct {
@@ -283,11 +288,11 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 	}
 	live := map[int64][]string{}
 	online := map[int64]bool{}
-	pausedWhy := map[int64]string{}
+	wait := map[int64]*waiting{}
 	for _, n := range a.s.nodes.Snapshot() {
 		online[n.KeyID] = n.Online
-		if n.Online && n.Protections != nil && !n.Protections.Serving {
-			pausedWhy[n.KeyID] = firstNonEmpty(n.Protections.Reason, "paused by its owner protections")
+		if n.Online {
+			wait[n.KeyID] = waitingFor(n.Protections)
 		}
 		for _, m := range n.Models {
 			live[n.KeyID] = append(live[n.KeyID], m.ID)
@@ -312,8 +317,8 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 				ids = append(ids, m)
 			}
 		}
-		// models a recipe installed: a node reports its models only while it serves (charging, screen off, idle),
-		// so a device that has not served yet would otherwise offer nothing to share
+		// models a recipe installed: an older node reports its models only while it serves, so a device that has not
+		// served yet would otherwise offer nothing to share
 		rs, err := a.s.st.AppliedRecipes(k.Name)
 		if err != nil {
 			return nil, nil, err
@@ -337,16 +342,16 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 			}
 		}
 		sort.Strings(ids)
-		d := creditDevice{Name: shortName(u, k.Name), Full: k.Name, Online: online[k.ID], Paused: pausedWhy[k.ID]}
+		d := creditDevice{Name: shortName(u, k.Name), Full: k.Name, Online: online[k.ID], Wait: wait[k.ID]}
 		reported := map[string]bool{}
 		for _, m := range live[k.ID] {
 			reported[m] = true
 		}
 		for _, id := range ids {
-			// listed from a recipe or an earlier share but not in the current report, or the device is paused:
+			// listed from a recipe or an earlier share but not in the current report, or the device waits:
 			// shared or not, nobody can use it right now
 			l := listings[k.Name+"\x00"+id]
-			m := creditModel{ID: shareBlock(k.ID, id), Model: id, Shared: offered(l), Serving: d.Online && d.Paused == "" && reported[id]}
+			m := creditModel{ID: shareBlock(k.ID, id), Model: id, Shared: offered(l), Serving: d.Online && d.Wait == nil && reported[id]}
 			if havePrices {
 				l.Model = id
 				if !m.Shared && a.s.leftover(table, l) { // what the switch will do

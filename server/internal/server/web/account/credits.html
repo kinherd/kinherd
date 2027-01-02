@@ -37,7 +37,7 @@
   <p class="error" role="alert" data-role="error" hidden></p>
   {{if .Devices}}{{range .Devices}}{{$dev := .}}
   <h3>{{.Name}} {{if .Online}}<span class="badge on">online</span>{{else}}<span class="badge">offline</span>{{end}}</h3>
-  {{with .Paused}}<p class="muted small">Not serving now: {{.}}. It serves again when its protections allow (for example while charging with the screen off).</p>{{end}}
+  {{with .Wait}}<p class="muted small">Waiting{{.For}}.{{if $dev.Priced}} You can switch a model on for others and set its price now. Others get it only while this device is free.{{end}}</p>{{end}}
   {{if .Models}}<ul class="items stack">{{range .Models}}{{$m := .}}
     <li id="{{.ID}}">
       <div class="name">{{.Model}}</div>

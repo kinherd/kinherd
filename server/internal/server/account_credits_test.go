@@ -355,13 +355,18 @@ func TestAccountCreditsShowsNotServing(t *testing.T) {
 		return sb.String()
 	}
 	out := render(creditDevice{Name: "tv", Full: "alice.tv", Online: true, Models: []creditModel{{Model: "clip", Priced: true, Shared: true, Serving: true}}})
-	if !strings.Contains(out, ">Shared now<") || strings.Contains(out, "Not serving now") {
+	if !strings.Contains(out, ">Shared now<") || strings.Contains(out, "Waiting") {
 		t.Fatalf("serving device: %s", out)
 	}
-	out = render(creditDevice{Name: "phone", Full: "alice.phone", Online: true, Paused: "on battery; screen on",
+	out = render(creditDevice{Name: "phone", Full: "alice.phone", Online: true, Wait: waitingFor(&protocol.Protections{Reason: "on battery; screen on", IdleMinutes: 5}),
 		Models: []creditModel{{Model: "clip", Priced: true, Shared: true}}})
-	if !strings.Contains(out, "Not serving now: on battery; screen on.") || !strings.Contains(out, "Shared, not serving now") {
+	if !strings.Contains(out, "Waiting until it is plugged in and its screen is off for 5 minutes. You can switch a model on for others and set its price now.") || !strings.Contains(out, "Shared, not serving now") {
 		t.Fatalf("paused device: %s", out)
+	}
+	out = render(creditDevice{Name: "phone", Full: "alice.phone", Online: true, Wait: waitingFor(&protocol.Protections{Reason: "on battery"}),
+		Models: []creditModel{{Model: "other"}}})
+	if !strings.Contains(out, "Waiting until it is plugged in.</p>") || strings.Contains(out, "You can switch") {
+		t.Fatalf("paused device whose model has no price: %s", out)
 	}
 }
 
@@ -377,7 +382,7 @@ func TestAccountCreditsPausedDevice(t *testing.T) {
 		Protections: &protocol.Protections{RequireCharging: true, Serving: false, Reason: "on battery"}})
 	u, _ := e.st.UserByOwner(owner)
 	devs, _, _ := e.srv.acct.creditsDevices(u, credits.PriceTable{}, false)
-	if len(devs) != 1 || devs[0].Paused != "on battery" || len(devs[0].Models) == 0 || devs[0].Models[0].Serving {
+	if len(devs) != 1 || devs[0].Wait == nil || devs[0].Wait.For != " until it is plugged in" || len(devs[0].Models) == 0 || devs[0].Models[0].Serving {
 		t.Fatalf("paused device: %+v", devs)
 	}
 }

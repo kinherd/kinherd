@@ -118,7 +118,7 @@ func TestOverviewOwnDevices(t *testing.T) {
 	p.want("waiting", "empty", []string{"Connected, but no model is served now."}, []string{"Ready now", "no model is ready"})
 
 	p.device(p.owner, "alice.phone", "on battery; screen on", "clip-l14-336")
-	p.want("waiting", "empty", []string{"Connected, but no model is served now: on battery; screen on."}, []string{"Ready now", "no model is ready"})
+	p.want("waiting", "empty", []string{"phone is waiting until it is plugged in and its screen is off. Its models: clip-l14-336 ."}, []string{"Ready now", "no model is ready"})
 
 	p.device(p.owner, "alice.tv", "", "a", "b", "c", "d", "e")
 	p.want("ready", "empty", []string{"Ready now: a , b , c and 2 more.", "Your app needs a key to use them"}, []string{"Connected, but", "Try a request"})
@@ -131,13 +131,13 @@ func TestOverviewOwnDevices(t *testing.T) {
 	p.want("ready", "empty", []string{"Two ways to use models", "Ready now: a , b , c and 2 more."}, []string{"Get started", "Try a request"})
 }
 
-// Linux and Mac nodes, and some apps, list no model while they are paused.
+// Older Linux and Mac nodes, and some apps, list no model while they wait.
 func TestOverviewPausedDeviceListsNoModel(t *testing.T) {
 	p := newWaysPage(t)
 	p.sealedNode(p.owner, "alice.quiet", fakenode.Options{Models: []protocol.Model{}, Protections: &protocol.Protections{}})
-	p.want("waiting", "empty", []string{"Connected, but no model is served now."}, []string{"no model is ready"})
+	p.want("waiting", "empty", []string{"quiet is waiting."}, []string{"no model is ready", "Its models"})
 	p.device(p.owner, "alice.pc", "on battery")
-	p.want("waiting", "empty", []string{"Connected, but no model is served now: on battery."}, []string{"no model is ready"})
+	p.want("waiting", "empty", []string{"pc is waiting until it is plugged in."}, []string{"no model is ready"})
 }
 
 // A node that refuses sealed chats gets none from a hosted hub, so its chat model is not ready.

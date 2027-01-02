@@ -275,7 +275,7 @@ try {
     device: { manufacturer: 'Example', model: 'Tablet', os: 'Android' }, protections: { requireCharging: true, requireIdle: true, idleMinutes: 5, screenOff: true, serving: false, reason: 'on battery; screen on' } }))
   const quiet = page.locator('#try-quiet + ul li')
   await until('both are on the page', async () => { await page.goto(hub + '/account/try'); return await quiet.count() === 1 && await page.locator('option[value=slow-names]').count() === 1 && /battery/.test(await quiet.innerText()) })
-  assert.match(await quiet.innerText(), /^tablet on battery screen on, or just switched off\s+It answers as soon as it is plugged in and its screen has been off for 5 minutes\.$/)
+  assert.match(await quiet.innerText(), /^tablet on battery screen on, or just switched off\s+Waiting until it is plugged in and its screen is off for 5 minutes\.\s*stub-embed$/)
   assert.equal(await card('embedding').locator('.where strong').innerText(), 'tv', 'the waiting device is offered')
   await form('labels').locator('select').selectOption('stub-names')
   await choose('labels', picture)

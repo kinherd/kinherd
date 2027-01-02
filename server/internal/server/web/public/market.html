@@ -1,0 +1,49 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "name"}}Market{{end}}
+{{define "header"}}<a href="/public/market" class="brand">Market</a> <span class="muted">other people's devices, for credits</span> · <a href="/public/registry">Benchmark registry</a>{{end}}
+{{define "content"}}
+<h1>What is on offer</h1>
+<p>People share their devices here. You send a request, such as a picture or a chat message, and a model on somebody's device answers it, for credits.</p>
+<ul class="facts">
+  <li>A credit counts use on this hub. It is never money: the hub does not sell credits and does not pay them out.</li>
+  <li>The owner of a device sets its price. The hub only suggests one.</li>
+  <li>Your own devices cost nothing.</li>
+  <li>You earn credits when others use a device you share.{{if .Welcome}} A new account starts with a balance of {{.Welcome}}.{{end}}</li>
+</ul>
+<p><a href="#begin">How to begin</a></p>
+<section>
+<h2>On offer now</h2>
+{{if .Offers}}
+<p class="muted">Credits for one request, by its size: small is up to 64 KB, medium up to 1 MB, large is more than that.</p>
+<div class="offers">{{range .Offers}}
+  <article class="offer">
+    <h3>{{.Model}}</h3>
+    <p>{{if eq .Task "image-classification"}}A picture gets names: the model says what is in it.
+      {{- else if eq .Task "image-embedding"}}A picture becomes numbers that compare: similar pictures get similar numbers.
+      {{- else if eq .Task "text-embedding"}}A text becomes numbers that compare: similar texts get similar numbers.
+      {{- else if eq .Task "chat"}}Chat: you write, the model answers.
+      {{- else}}There is no description of this model here.{{end}}</p>
+    <p class="muted">{{.Devices}} device{{if ne .Devices 1}}s offer{{else}} offers{{end}} it now.</p>
+    <table>
+      <thead><tr><th>Request</th><th class="num">From</th><th class="num">Suggested</th></tr></thead>
+      <tbody>{{range .Sizes}}<tr><td>{{.Name}}</td><td class="num">{{.From}}</td><td class="num">{{.Suggested}}</td></tr>{{end}}</tbody>
+    </table>
+  </article>{{end}}
+</div>
+{{else if .Priced}}<p>Nobody offers a model right now. You can be the first: <a href="#offer">offer your device</a>.</p>
+{{else}}<p>Nobody can offer a model yet: this hub has no suggested prices so far, and a model needs one.</p>{{end}}
+</section>
+<section id="begin">
+<h2>How to begin</h2>
+{{if .Account}}
+<p>Open your <a href="{{.Account}}">account page</a>.{{if eq .Policy "open"}} You can create an account there.{{else if eq .Policy "invite"}} A new account needs an invite.{{else}} This hub takes no new accounts right now.{{end}}</p>
+<h3>Use somebody's device</h3>
+<p>Create a key. On the page Credits, allow that key to use other accounts' devices. It tries your own devices first. It pays at most the suggested price, unless you or your program allow more.</p>
+<p>Your request is sealed on your computer, so the hub cannot read it. The device that answers opens it, so its owner could. The <a href="https://github.com/kinherd/kinherd/tree/main/sdk/python#readme">Python client</a> and <a href="https://github.com/kinherd/kinherd/blob/main/docs/PROXY.md"><code>kinherd proxy</code></a> do the sealing.</p>
+<h3 id="offer">Offer your device</h3>
+<p>Connect the device to your account. On the page Credits, turn on Share for a model. You can set your own price there, or keep the suggested one.</p>
+{{else}}<p id="offer">This hub has no account pages. Ask the person who runs it for a key, to use a device or to offer yours.</p>{{end}}
+</section>
+<p class="muted small">JSON: <a href="/public/v1/market">/public/v1/market</a></p>
+{{end}}
+{{define "footer"}}<p>No names of people or devices are shown here. The numbers can be 5 minutes old. A device that is on offer can still be busy, or have reached its limit for today.</p>{{end}}

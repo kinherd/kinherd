@@ -50,8 +50,8 @@ kinherd release verify-sums -pub server/seed/keys/kinherd-release.pub -release n
 
 `kinherd verify` checks the manifest's signature and every file's SHA-256 against it; `release verify-sums` checks
 `SHA256SUMS.sig` and the files against `SHA256SUMS`. On a node, `kinherd-node verify-sums` does the same, and
-`install.sh` checks `SHA256SUMS.sig` with OpenSSL 3 before it downloads a binary. To check by hand with OpenSSL
-only, see [UPDATES.md](https://github.com/kinherd/kinherd/blob/main/docs/UPDATES.md#signed-sha256sums), using keyId `9f0a19140a5e6b4f` and the key above.
+`install.sh` checks `SHA256SUMS.sig` before it downloads a binary: with OpenSSL 3, or on a Mac with the Security
+framework of macOS. To check by hand with OpenSSL only, see [UPDATES.md](https://github.com/kinherd/kinherd/blob/main/docs/UPDATES.md#signed-sha256sums), using keyId `9f0a19140a5e6b4f` and the key above.
 
 **Android APK**, with `apksigner` from the Android SDK build tools:
 

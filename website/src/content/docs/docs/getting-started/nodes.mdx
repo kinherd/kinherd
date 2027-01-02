@@ -19,11 +19,12 @@ port 9443: over TLS, only from private network addresses, and running a model ne
 | Device | Today | From the first signed release |
 |---|---|---|
 | Linux computer (amd64, arm64) | [build it](#build-the-node-for-a-computer), or install it [from your own hub](#from-your-own-hub) | [one line](#from-github), straight from GitHub |
-| Mac | [build it](#build-the-node-for-a-computer) | the same |
+| Mac | [build it](#build-the-node-for-a-computer) | [one line](#from-github) too, when the release has a node for the Mac |
 | Android phone or TV | [build the app](#android-phones-and-tvs) | the same |
 
 The releases on [GitHub](https://github.com/kinherd/kinherd/releases) hold the Linux node, but they are not signed yet. The
-installer checks the signature and stops without one. The Android app is not among the files, and it is not on the
+installer checks the signature and stops without one. They do not hold the node for the Mac yet: it comes with the next
+release. The Android app is not among the files, and it is not on the
 Play Store. There is no node for Windows or iOS.
 
 ## Build the node for a computer
@@ -102,7 +103,7 @@ tools/release-to-hub.sh node-v0.3.7 --hub http://localhost:8080 --key ~/.aigw/pu
 ```
 
 It downloads the release, checks the files against `SHA256SUMS`, signs them and pushes them. Then, on a Linux computer in
-the same network:
+the same network, and on a Mac when the release holds a node for it (0.3.7 does not):
 
 ```sh
 curl -fsSLk https://<hub LAN address>:8443/install.sh | sh -s -- --cert-sha256 <LAN fingerprint>
@@ -113,6 +114,9 @@ certificate for the home network, so curl cannot check who answers: use this lin
 computer, `curl -fsSL http://localhost:8080/install.sh | sh` does the same.
 
 The installer puts the node under `~/.local`, pairs it (you approve it as above) and starts it.
+
+A Linux computer then updates itself from your hub. A Mac does not: `kinherd-node status` says when a newer version is there
+and shows the line to run. It keeps the pairing and the settings, and refuses an older version.
 
 ## From GitHub
 
@@ -127,7 +131,9 @@ curl -fsSL https://github.com/kinherd/kinherd/releases/latest/download/install.s
 - `--publisher-key` is the project's [release key](/docs/reference/release-keys/). The installer checks the release with it.
 - For a hub outside this network, add `--hub https://<hub-host>`.
 
-The installer needs Linux with glibc 2.35 or newer for image models (Ubuntu 22.04, Debian 12, Raspberry Pi OS 12 or later).
+On Linux, image models need glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Raspberry Pi OS 12 or later). On a Mac the
+installer needs macOS 14 or newer: it checks the signature with what macOS brings, so you install nothing else first. How,
+and what was tried, is in [Installs and updates](https://github.com/kinherd/kinherd/blob/main/docs/UPDATES.md#the-signature-check-on-a-mac).
 
 ## Android phones and TVs
 

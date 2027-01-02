@@ -666,8 +666,8 @@ the hub, which cannot read a sealed body ([E2E.md](E2E.md) §6).
 - **Hub limits.** A chat request is bounded by the hub's `openai.chatTimeoutSec` (300 s by default) and its
   `max_tokens` by `openai.maxTokens` (4096), which a sealed chat does not pass; the node also caps it with `maxTokens`
   per model.
-- **macOS.** `kinherd-node` builds and runs on macOS (`go build ./cmd/kinherd-node`) and the llama.cpp adapter is the
-  same; Homebrew's llama.cpp uses Metal. The guest policy sees there whether the
+- **macOS.** `kinherd-node` runs on macOS (releases up to 0.3.7 do not hold it for a Mac: `go build ./cmd/kinherd-node`) and the
+  llama.cpp adapter is the same; Homebrew's llama.cpp uses Metal. The guest policy sees there whether the
   Mac is on mains power and, from version 0.3.8, when the keyboard, the mouse or the trackpad was last used (the HID
   system's idle time, from `ioreg`), but not how busy other programs keep the processor. An older node cannot tell that
   you are using the Mac: it serves once `idleMinutes` have passed. Lowering the priority with `SCHED_IDLE` is

@@ -48,7 +48,7 @@ jobs:
           job: lint
       - run: make vet
       - name: shellcheck the installer and the release scripts
-        run: shellcheck -s sh install/install.sh release/build-tflite.sh && shellcheck test/install-e2e.sh test/e2e.sh && shellcheck -x -s sh test/install-restart.sh && shellcheck ../scripts/service-test.sh
+        run: shellcheck -s sh install/install.sh release/build-tflite.sh && shellcheck test/install-e2e.sh test/e2e.sh && shellcheck -x -s sh test/install-restart.sh && shellcheck ../scripts/service-test.sh ../scripts/llama-test.sh
       - name: installer restarts the service after an upgrade
         run: sh test/install-restart.sh
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

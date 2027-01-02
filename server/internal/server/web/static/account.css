@@ -229,6 +229,8 @@ form.sharegroup label { margin-bottom: 0; }
 /* try it: one card with a form for each kind of model */
 @media (scripting: none) { .try, .protected { display: none; } }
 .try fieldset { margin: 0; }
+.try .switch { border-top: 0; padding: 0; }
+.try .facts { margin: .75rem 0 0; }
 .try .where { color: var(--muted); font-size: .9rem; }
 .try .where strong { color: var(--fg); }
 .try .where code { display: inline-block; max-width: 100%; }

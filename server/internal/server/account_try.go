@@ -3,6 +3,7 @@
 package server
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"kinherd.dev/hub/server/internal/apierr"
 	"kinherd.dev/hub/server/internal/auth"
+	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/nodes"
 	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
@@ -18,17 +20,17 @@ import (
 
 // The page /account/try: a signed-in person uses their own devices from the browser, which seals each request
 // (web/static/sealed.js, docs/E2E.md). No key goes to the browser: the two routes below answer what /v1/sealing/keys and
-// /v1/models/{id}/run answer to a key that may use its owner's devices only, so nothing here can spend credits. For a chat
-// the person can switch that on: with others=1 the routes answer like to a key that may use other accounts' devices.
+// /v1/models/{id}/run answer to a key that may use its owner's devices only, so nothing here can spend credits. The person can
+// switch that on for the page: with others=1 the routes answer like to a key that may use other accounts' devices.
 
-// asksOthers reports whether r asks for other people's devices too, which only a chat may, and only for credits.
+// asksOthers reports whether r asks for other people's devices too: only for credits, and for a model the page has a form for.
 func (a *accounts) asksOthers(r *http.Request) bool {
 	q := r.URL.Query()
 	if q.Get("others") != "1" || !a.s.creditsMode() {
 		return false
 	}
 	mo, _, ok := a.s.nodes.Model(q.Get("model"))
-	return ok && mo.Task == protocol.TaskChat
+	return ok && answerKind(mo.Task) != kindOther
 }
 
 // otherDevices makes p, which reaches its own devices, reach those on the market too, the cheapest first.
@@ -71,12 +73,23 @@ func (a *accounts) tryAs(w http.ResponseWriter, r *http.Request, u store.User) (
 	return p, done
 }
 
-// tryKeys is GET /account/api/try/keys?model=<id>[&bytes=<n>][&others=1].
+// tryKeys is GET /account/api/try/keys?model=<id>[&bytes=<n>][&others=1]. With others=1 X-Credits-Available is what the account
+// can spend: two pictures are two requests, and the page asks for neither when there is not enough for both.
 func (a *accounts) tryKeys(w http.ResponseWriter, r *http.Request, u store.User) {
-	if p, done := a.tryAs(w, r, u); p != nil {
-		defer done()
-		a.s.sealingKeysAPI(w, r, p)
+	p, done := a.tryAs(w, r, u)
+	if p == nil {
+		return
 	}
+	defer done()
+	if p.Reach == store.ReachMarket {
+		have, err := a.s.st.Balance(u.Owner)
+		if err != nil {
+			apierr.Write(w, apierr.Unavailable, "could not read your credits; try again")
+			return
+		}
+		w.Header().Set("X-Credits-Available", have.String())
+	}
+	a.s.sealingKeysAPI(w, r, p)
 }
 
 // tryRun is POST /account/api/try/run?model=<id>[&others=1] with a sealed body; X-Max-Price is the price the person saw.
@@ -105,8 +118,25 @@ func (a *accounts) tryRun(w http.ResponseWriter, r *http.Request, u store.User) 
 // tryModel is a model that one of the person's devices can answer now.
 type tryModel struct {
 	ID, Task string
-	Kind     string // the form it gets on the page: labels, embedding (two pictures compared), chat or other (none)
+	Kind     string // the form it gets on the page: labels, embedding (two pictures compared), chat or kindOther (none)
 	Devices  []string
+}
+
+const kindOther = "other"
+
+// otherModel is a model that other people's devices answer now and none of the person's own; Small and Medium are the credits
+// that the cheapest of them asks for a request of that size. The page makes no picture that is larger.
+type otherModel struct {
+	ID, Kind      string
+	Small, Medium credits.Micro
+}
+
+// least is the least that its form costs: "How alike are two pictures?" sends two requests.
+func (m otherModel) least() credits.Micro {
+	if m.Kind == "embedding" {
+		return 2 * m.Small
+	}
+	return m.Small
 }
 
 // quietDevice is a device of the person that cannot answer now, or not with all its models.
@@ -125,8 +155,12 @@ func (a *accounts) tryPage(w http.ResponseWriter, r *http.Request, sess store.Ac
 		a.unreadable(w, r, sess, u, err)
 		return
 	}
-	a.render(w, r, "try", map[string]any{"Title": "Try it", "CSRF": sess.CSRF, "User": u, "Prefix": keyPrefix(u),
-		"Models": models, "Others": a.chatsOfOthers(r, u, models), "Quiet": quiet}, http.StatusOK)
+	data := map[string]any{"Title": "Try it", "CSRF": sess.CSRF, "User": u, "Prefix": keyPrefix(u), "Models": models, "Quiet": quiet, "Market": a.s.creditsMode()}
+	if others := a.modelsOfOthers(r, u, models); others != nil {
+		data["Others"] = others
+		data["From"] = slices.MinFunc(others, func(x, y otherModel) int { return cmp.Compare(x.least(), y.least()) }).least()
+	}
+	a.render(w, r, "try", data, http.StatusOK)
 }
 
 // tryModels lists what tryKeys would name a device for; old: by device, the models it has but takes no sealed requests for.
@@ -153,20 +187,21 @@ func (a *accounts) tryModels(r *http.Request, u store.User) (out []tryModel, old
 	return out, old
 }
 
-// chatsOfOthers are the chat models that other people's devices answer for credits now and that none of own can answer.
-func (a *accounts) chatsOfOthers(r *http.Request, u store.User, own []tryModel) (out []string) {
+// modelsOfOthers are the models for the forms of the page that other people's devices answer for credits now and none of own can.
+func (a *accounts) modelsOfOthers(r *http.Request, u store.User, own []tryModel) (out []otherModel) {
 	if !a.s.creditsMode() {
 		return nil
 	}
 	ri := &reqInfo{ip: info(r).ip, principal: otherDevices(ownDevices(&auth.Principal{Kind: store.KindClient, Owner: u.Owner}))}
 	refuse := a.s.refuseSealedChat()
 	for _, e := range a.s.nodes.Catalog() {
-		id := e.Model.ID
-		if e.Model.Task != protocol.TaskChat || slices.ContainsFunc(own, func(m tryModel) bool { return m.ID == id }) {
+		id, kind := e.Model.ID, answerKind(e.Model.Task)
+		if kind == kindOther || slices.ContainsFunc(own, func(m tryModel) bool { return m.ID == id }) {
 			continue
 		}
-		if slices.ContainsFunc(a.s.sealingOffers(ri, id), func(o offer) bool { return o.tier == tierPriced && a.s.takesSealed(o, refuse) }) {
-			out = append(out, id)
+		os := a.s.sealingOffers(ri, id)
+		if i := slices.IndexFunc(os, func(o offer) bool { return o.tier == tierPriced && a.s.takesSealed(o, refuse) }); i >= 0 {
+			out = append(out, otherModel{id, kind, os[i].prices[credits.SizeS], os[i].prices[credits.SizeM]})
 		}
 	}
 	return out
@@ -181,7 +216,7 @@ func answerKind(task string) string {
 	case task == "image-embedding":
 		return "embedding"
 	}
-	return "other"
+	return kindOther
 }
 
 func (a *accounts) quietDevices(u store.User, models []tryModel, old map[string][]string) ([]quietDevice, error) {

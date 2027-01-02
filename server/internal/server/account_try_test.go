@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"kinherd.dev/hub/server/internal/config"
+	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/fakenode"
 	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
@@ -138,7 +139,7 @@ func TestTryRefusals(t *testing.T) {
 	}
 }
 
-// Other accounts' devices do not exist here, whatever the balance and whatever the row under the page says.
+// Without others=1 other accounts' devices do not exist here, whatever the balance and whatever the row under the page says.
 func TestTryOnlyOwnDevices(t *testing.T) {
 	e, b, owner, _ := tryEnv(t)
 	_, bob := creditsUser(e, "bob")
@@ -193,8 +194,8 @@ func TestTryOnlyOwnDevices(t *testing.T) {
 			t.Errorf("run %s: %d %v", tc.model, st, m)
 		}
 	}
-	if _, page := b.get("/account/try"); strings.Contains(page, "rare") || strings.Contains(page, "secret") || strings.Contains(page, "family") || strings.Contains(page, "bob") {
-		t.Error("the page names another account's model or device")
+	if _, page := b.get("/account/try"); strings.Count(page, "rare") != 2 || !strings.Contains(page, ` disabled>somebody else's device: rare</option>`) || strings.Contains(page, "secret") || strings.Contains(page, "family") || strings.Contains(page, "bob") {
+		t.Errorf("the page names another account's device, or a model of it that the switch does not offer: %s", page)
 	}
 	if after := e.balance(owner); after != before {
 		t.Errorf("balance %s, was %s", after, before)
@@ -437,7 +438,7 @@ func TestTryPage(t *testing.T) {
 	}
 
 	none, _ := creditsUser(e, "carol")
-	if _, page := none.get("/account/try"); !strings.Contains(page, "You have no device yet") || strings.Contains(page, "<fieldset") || strings.Contains(page, "try.js") {
+	if _, page := none.get("/account/try"); !strings.Contains(page, "You have no device yet") || !strings.Contains(page, "Other people's devices have no model for you here now.") || strings.Contains(page, "<fieldset") || strings.Contains(page, "try.js") {
 		t.Errorf("without a device: %s", page)
 	}
 	away, dave := creditsUser(e, "dave")
@@ -448,7 +449,7 @@ func TestTryPage(t *testing.T) {
 }
 
 // A question may also go to somebody else's device, when the person switches that on: with its price first, charged once and never
-// above the price they saw. Without the switch, for a picture, and while an own device has the model, nothing is spent.
+// above the price they saw. Without the switch, and while an own device has the model, nothing is spent.
 func TestTryAsksOthersForAChat(t *testing.T) {
 	priv, trust := publisher(t)
 	e := accountEnv(t, func(c *config.Config) {
@@ -469,17 +470,17 @@ func TestTryAsksOthersForAChat(t *testing.T) {
 	e.grant(owner, "50")
 	_, bob := creditsUser(e, "bob")
 	_, page := b.get("/account/try")
-	if strings.Contains(page, "data-others") {
+	if strings.Contains(page, `role="switch"`) {
 		t.Error("the switch shows although nobody offers a chat")
 	}
-	job, _ := e.sealedNode(bob, "bob.pc", fakenode.Options{Models: []protocol.Model{talk, fakenode.DefaultModels()[0]}})
+	job, _ := e.sealedNode(bob, "bob.pc", fakenode.Options{Models: []protocol.Model{talk}})
 	e.share("bob.pc", "talk")
-	e.share("bob.pc", "stub-embed")
 	_, page = b.get("/account/try")
-	lacks(t, "the page", text(page), "none of your own devices", "somebody else's device: talk", "Ask other people's devices too", "The owner of the device can read what you send.",
-		"You see the price of your message before it is sent.", "It has at most 400 tokens.", "You have no device yet")
-	if strings.Contains(page, "bob") || strings.Contains(page, `<option value="stub-embed"`) {
-		t.Errorf("the page names a person or a model for pictures: %s", page)
+	lacks(t, "the page", text(page), "none of your own devices", "somebody else's device: talk", "Ask other people's devices too", "For credits, from 3. The owner of the device can read the question you send.",
+		"Somebody else's device can answer a question for you, for credits: from 3 each time.", "You see the price before anything is sent, and agree to it each time.", "has at most 400 tokens.", "You have no device yet")
+	lacks(t, "the page", page, `data-others="A question costs 3 credits, a very long text more."`)
+	if strings.Contains(page, "bob") || strings.Contains(page, "see the picture") || strings.Contains(page, `data-kind="labels"`) {
+		t.Errorf("the page names a person, or pictures that nobody can look at: %s", page)
 	}
 	keys := func(model, more string) (int, []keyBundle) {
 		t.Helper()
@@ -490,7 +491,7 @@ func TestTryAsksOthersForAChat(t *testing.T) {
 	}
 	chat := []byte(`{"messages":[{"role":"user","content":"hello there"}]}`)
 	csrf := b.csrf("/account/try")
-	for _, q := range [][2]string{{"talk", ""}, {"talk", "&others=0"}, {"stub-embed", "&others=1"}} {
+	for _, q := range [][2]string{{"talk", ""}, {"talk", "&others=0"}} {
 		if st, ks := keys(q[0], q[1]); st != 404 || ks != nil {
 			t.Errorf("keys of %v: %d %v", q, st, ks)
 		}
@@ -521,7 +522,110 @@ func TestTryAsksOthersForAChat(t *testing.T) {
 	if st, ks := keys("talk", "&others=1"); st != 200 || ks[0].Node != "alice.pc" || ks[0].Price["own"] != true {
 		t.Errorf("an own device comes first: %d %+v", st, ks)
 	}
-	if _, page := b.get("/account/try"); strings.Contains(page, "data-others") {
+	if _, page := b.get("/account/try"); strings.Contains(page, `role="switch"`) {
 		t.Error("an own device has the model, and the page offers other people's")
+	}
+}
+
+// Pictures go to somebody else's device under the rules of a chat, and a larger one costs what the page said for its size.
+func TestTryAsksOthersForAPicture(t *testing.T) {
+	e, b, owner, phone := tryEnv(t)
+	e.pushTable(`{"version":"t2","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"stub-embed":10,"rare":10,"names":3,"odd":1}}`)
+	_, page := b.get("/account/try")
+	lacks(t, "the page of somebody with a device", text(page), "It costs 0 credits.", "Other people's devices have no more models for you here now. The market page shows what is on offer for credits.")
+	_, bob := creditsUser(e, "bob")
+	_, carol := creditsUser(e, "carol")
+	model := func(id, task string) protocol.Model {
+		return protocol.Model{ID: id, Version: "1", Task: task, Backend: "stub-cpu", State: "loaded"}
+	}
+	speed := func(device string, ms float64) fakenode.Options { // the dearer device is much faster, and still not the first
+		return fakenode.Options{Device: protocol.Device{Manufacturer: "Example", Model: device, OS: "Android 14"},
+			Benchmark: []protocol.BenchResult{{Model: "names", Version: "1", Backend: "stub-cpu", Status: "works", P50MS: &ms}}}
+	}
+	fast, slow := speed("Fast", 1), speed("Slow", 1000)
+	fast.Models = []protocol.Model{model("names", "image-classification"), model("rare", "image-embedding"), model("odd", "speech")}
+	slow.Models = []protocol.Model{model("names", "image-classification")}
+	dear, _ := e.sealedNode(bob, "bob.tv", fast)
+	cheap, _ := e.sealedNode(carol, "carol.tv", slow)
+	e.share("bob.tv", "rare")
+	_, page = b.get("/account/try")
+	lacks(t, "the page with a model that compares two pictures", text(page), "For credits, from 20. The owner")
+	e.share("bob.tv", "names")
+	e.share("bob.tv", "odd")
+	e.list("carol.tv", "names", 2*credits.Unit, store.VisibilityMarket)
+
+	_, page = b.get("/account/try")
+	lacks(t, "the page", text(page), "It costs 0 credits. You can also use somebody else's device, for credits.", "For credits, from 2. The owner of the device can see the picture you send.",
+		"phone: stub-embed somebody else's device: rare", "none of your own devices somebody else's device: names", "None of your own devices can do this now. Turn on Ask other people's devices too")
+	lacks(t, "the page", page, `data-others="A small picture costs 2 credits, most photos 8."`, `data-others="Each of the two pictures counts. A small one costs 10 credits, most photos 40."`)
+	if strings.Contains(page, "odd") || strings.Contains(page, "carol") {
+		t.Errorf("the page names a model without a form, or a person: %s", page)
+	}
+
+	csrf := b.csrf("/account/try")
+	keys := func(query string) (int, string, []keyBundle) {
+		t.Helper()
+		res, body := b.get("/account/api/try/keys?model=" + query)
+		var list struct{ Keys []keyBundle }
+		_ = json.Unmarshal([]byte(body), &list)
+		return res.StatusCode, res.Header.Get("X-Credits-Available"), list.Keys
+	}
+	for _, q := range []string{"names", "rare&others=0", "odd&others=1"} {
+		if st, have, ks := keys(q); st != 404 || have != "" || ks != nil {
+			t.Errorf("keys of %s: %d %q %v", q, st, have, ks)
+		}
+		id, more, _ := strings.Cut(q, "&")
+		if st, m, _ := b.tryRunOn(csrf, id, "&"+more, "bob.tv", dear, "image/jpeg", []byte("x")); st != 404 {
+			t.Errorf("run of %s: %d %v", q, st, m)
+		}
+	}
+	small, photo := []byte("x"), bytes.Repeat([]byte("x"), 200<<10)
+	have := 50.0
+	for _, tc := range []struct {
+		model, want, node string
+		job               *ecdh.PrivateKey
+		body              []byte
+		price             float64
+	}{
+		{"names", `"labels"`, "carol.tv", cheap, small, 2}, {"names", `"labels"`, "carol.tv", cheap, photo, 8},
+		{"rare", `"embedding"`, "bob.tv", dear, small, 10}, {"stub-embed", `"embedding"`, "alice.phone", phone, photo, 0},
+	} {
+		st, avail, ks := keys(fmt.Sprintf("%s&others=1&bytes=%d", tc.model, len(tc.body)+200))
+		if st != 200 || avail != fmt.Sprint(have) || len(ks) == 0 {
+			t.Fatalf("keys of %s: %d %q %+v", tc.model, st, avail, ks)
+		}
+		run := func(most float64) (int, map[string]any, []byte) {
+			return b.tryRunOn(csrf, tc.model, "&others=1", ks[0].Node, tc.job, "image/jpeg", tc.body, "X-Max-Price", fmt.Sprint(most))
+		}
+		if tc.price == 0 {
+			if ks[0].Node != tc.node || ks[0].Price["own"] != true {
+				t.Errorf("an own device comes first: %+v", ks)
+			}
+		} else if st, m, _ := run(tc.price - 1); st != 402 || errOf(m) != "max_price_exceeded" {
+			t.Errorf("%s above the price the person saw: %d %v", tc.model, st, m)
+		}
+		if st, m, answer := run(tc.price); st != 200 || m["charged"] != tc.price || !strings.Contains(string(answer), tc.want) {
+			t.Errorf("run of %s: %d %v %s", tc.model, st, m, answer)
+		}
+		if have -= tc.price; e.balance(owner).String() != fmt.Sprint(have) {
+			t.Errorf("after %s: %s, want %v", tc.model, e.balance(owner), have)
+		}
+	}
+}
+
+// On a hub without credits the switch does not exist, and asking for it changes nothing.
+func TestTryHasNoSwitchWithoutCredits(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) {
+		c.Accounts.Registration, c.Market.Enabled = store.RegistrationOpen, true
+	})
+	b, _ := creditsUser(e, "alice")
+	_, bob := creditsUser(e, "bob")
+	e.sealedNode(bob, "bob.tv", fakenode.Options{})
+	e.share("bob.tv", "stub-embed")
+	if res, body := b.get("/account/api/try/keys?model=stub-embed&others=1"); res.StatusCode != 404 {
+		t.Errorf("keys: %d %s", res.StatusCode, body)
+	}
+	if _, page := b.get("/account/try"); strings.Contains(page, `role="switch"`) || strings.Contains(page, "/public/market") {
+		t.Errorf("the page speaks of the market: %s", page)
 	}
 }

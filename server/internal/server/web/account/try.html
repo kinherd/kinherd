@@ -1,12 +1,25 @@
 {{/* SPDX-License-Identifier: Apache-2.0 */ -}}
-{{define "where"}}{{/* the model of a form: fixed when there is one, else a choice */ -}}
-{{$kind := .Kind}}{{$first := ""}}{{$more := false -}}
+{{define "where"}}{{/* the model of a form: fixed when there is one of the person's own, else a choice */ -}}
+{{$kind := .Kind}}{{$first := ""}}{{$more := false}}{{$others := false -}}
 {{range .Models}}{{if eq .Kind $kind}}{{if $first}}{{$more = true}}{{else}}{{$first = .}}{{end}}{{end}}{{end -}}
-{{if $more}}<label>Device and model <select data-model>{{range .Models}}{{if eq .Kind $kind}}
+{{range .Others}}{{if eq .Kind $kind}}{{$others = true}}{{end}}{{end -}}
+{{if $others}}{{if not $first}}<p class="where" data-off>None of your own devices can do this now. Turn on <a href="#try-others">Ask other people's devices too</a> to use somebody else's.</p>
+    {{end}}<label{{if not $first}} data-on hidden{{end}}>Device and model <select data-model>{{range .Models}}{{if eq .Kind $kind}}
+      <option value="{{.ID}}">{{template "devices" .}}: {{.ID}}</option>{{end}}{{end}}{{if not $first}}
+      <option value="">none of your own devices</option>{{end}}{{range .Others}}{{if eq .Kind $kind}}
+      <option value="{{.ID}}" data-others="{{template "costs" .}}" disabled>somebody else's device: {{.ID}}</option>{{end}}{{end}}
+    </select></label>
+    <p class="where" data-costs hidden></p>
+{{- else if $more}}<label>Device and model <select data-model>{{range .Models}}{{if eq .Kind $kind}}
       <option value="{{.ID}}">{{template "devices" .}}: {{.ID}}</option>{{end}}{{end}}
     </select></label>
 {{- else}}<p class="where"><strong>{{template "devices" $first}}</strong> answers, with the model <code>{{$first.ID}}</code>.</p>
     <input type="hidden" data-model value="{{$first.ID}}">{{end}}{{end}}
+{{define "costs"}}{{$dearer := ne .Small .Medium}}{{$small := .Small.String -}}
+{{if eq .Kind "chat"}}A question costs {{template "credits" $small}}{{if $dearer}}, a very long text more{{end}}.
+{{- else if eq .Kind "labels"}}{{if $dearer}}A small picture costs {{template "credits" $small}}, most photos {{.Medium}}{{else}}A picture costs {{template "credits" $small}}{{end}}.
+{{- else}}Each of the two pictures counts. {{if $dearer}}A small one costs {{template "credits" $small}}, most photos {{.Medium}}{{else}}One costs {{template "credits" $small}}{{end}}.{{end}}{{end}}
+{{define "credits"}}{{.}} credit{{if ne . "1"}}s{{end}}{{end}}
 {{define "devices"}}{{range $i, $d := .Devices}}{{if $i}} or {{end}}{{$d}}{{end}}{{end}}
 {{define "picture"}}<div class="picture" role="group" aria-label="{{.}}">
       <img alt="" hidden>
@@ -16,59 +29,76 @@
         <label class="pick"><input type="file" accept="image/*"><span>Choose a picture</span></label>
       </div>
     </div>{{end}}
+{{define "price"}}<template><div class="card" role="group" aria-label="Price" tabindex="-1">
+    <p><strong>Somebody else's device {{if eq . "labels"}}looks at this picture{{else if eq . "embedding"}}looks at these two pictures{{else}}answers this message{{end}} for <span data-cost></span>.</strong>
+      {{- if eq . "embedding"}} Each picture counts: <span data-each></span> for the first and <span data-each></span> for the second.{{end}} Nothing is sent yet. The owner of the device can {{if eq . "labels"}}see it{{else if eq . "embedding"}}see them{{else}}read it{{end}}.</p>
+    <p class="muted small">You have <span data-have></span>.</p>
+    {{$it := "it"}}{{if eq . "embedding"}}{{$it = "them"}}{{end -}}
+    <div class="actions"><button type="button" data-yes><span>Send {{$it}} for <span data-cost></span></span></button><button type="button" class="ghost" data-no>Do not send {{$it}}</button></div>
+  </div></template>{{end}}
 {{define "content"}}
 {{$labels := false}}{{$pictures := false}}{{$chat := false}}{{$other := false -}}
 {{range .Models}}{{if eq .Kind "labels"}}{{$labels = true}}{{else if eq .Kind "embedding"}}{{$pictures = true}}{{else if eq .Kind "chat"}}{{$chat = true}}{{else}}{{$other = true}}{{end}}{{end -}}
-{{$forms := or $labels $pictures $chat .Others -}}
+{{$own := or $labels $pictures $chat}}{{$look := false}}{{$ask := false -}}
+{{range .Others}}{{if eq .Kind "labels"}}{{$labels = true}}{{$look = true}}{{else if eq .Kind "embedding"}}{{$pictures = true}}{{$look = true}}{{else}}{{$chat = true}}{{$ask = true}}{{end}}{{end -}}
+{{$forms := or $labels $pictures $chat -}}
 <h1>Try it</h1>
-<p class="lead">Here your own phone, TV or computer looks at a picture or answers a question. It costs 0 credits.{{if .Others}} For a question you can also ask somebody else's device, for credits.{{end}}</p>
+{{if and .Others (not $own) -}}
+<p class="lead">Somebody else's device can {{if $look}}look at a picture{{end}}{{if and $look $ask}} or {{end}}{{if $ask}}answer a question{{end}} for you, for credits: from {{.From}} each time. A device of your own does it for free.</p>
+{{- else -}}
+<p class="lead">Here your own phone, TV or computer looks at a picture or answers a question. It costs 0 credits.{{if .Others}} You can also use somebody else's device, for credits.{{end}}</p>
+{{- end}}
 {{if $forms}}
 <noscript><p class="error">This page needs JavaScript, because your browser seals what you send.</p></noscript>
 <p id="try-unfit" class="error" hidden>This browser cannot seal what you send. Update it, or use another one.</p>
 {{/* No field has a name, and each form is off until the script is ready: nothing typed here can leave the page unsealed. */ -}}
 <div class="try" data-prefix="{{.Prefix}}">
-{{if $labels}}
+{{if .Others}}
+<section class="card" id="try-others"><fieldset disabled>
+  <label class="switch"><span class="t">Ask other people's devices too</span><span class="h">For credits, from {{.From}}. The owner of the device can {{if $look}}see the picture{{end}}{{if and $look $ask}} or {{end}}{{if $ask}}read the question{{end}} you send.</span>
+    <input type="checkbox" role="switch" autocomplete="off"><span class="knob" aria-hidden="true"></span></label>
+  <ul class="facts small" data-on hidden>
+    <li>Your own device comes first when it has the model, and is free.</li>
+    <li>You see the price before anything is sent, and agree to it each time.</li>
+    <li>Credits are taken only when an answer comes back.</li>
+    {{if $look}}<li>The place and the time that a photo holds stay in your browser.</li>
+    {{end}}<li>The <a href="/public/market">market page</a> shows all that is on offer.</li>
+  </ul>
+</fieldset></section>
+{{end}}{{if $labels}}
 <section class="card" aria-labelledby="try-labels">
   <h2 id="try-labels">What is in this picture?</h2>
   <form data-kind="labels" autocomplete="off"><fieldset disabled>
-    {{template "where" (dict "Models" .Models "Kind" "labels")}}
+    {{template "where" (dict "Models" .Models "Others" .Others "Kind" "labels")}}
     {{template "picture" "Picture"}}
     <div class="actions"><button type="submit">Name it</button></div>
   </fieldset></form>
-  <div class="answer" aria-live="polite"></div>
+  {{if $look}}{{template "price" "labels"}}
+  {{end}}<div class="answer" aria-live="polite"></div>
 </section>
 {{end}}{{if $pictures}}
 <section class="card" aria-labelledby="try-embedding">
   <h2 id="try-embedding">How alike are two pictures?</h2>
   <form data-kind="embedding" autocomplete="off"><fieldset disabled>
-    {{template "where" (dict "Models" .Models "Kind" "embedding")}}
+    {{template "where" (dict "Models" .Models "Others" .Others "Kind" "embedding")}}
     <div class="pictures">{{template "picture" "First picture"}}{{template "picture" "Second picture"}}</div>
     <div class="actions"><button type="submit">Compare them</button></div>
   </fieldset></form>
-  <div class="answer" aria-live="polite"></div>
+  {{if $look}}{{template "price" "embedding"}}
+  {{end}}<div class="answer" aria-live="polite"></div>
 </section>
-{{end}}{{if or $chat .Others}}
+{{end}}{{if $chat}}
 <section class="card" aria-labelledby="try-chat">
   <h2 id="try-chat">Ask a question</h2>
   <form data-kind="chat" autocomplete="off"><fieldset disabled>
-    {{if .Others}}<label>Device and model <select data-model>{{range .Models}}{{if eq .Kind "chat"}}
-      <option value="{{.ID}}">{{template "devices" .}}: {{.ID}}</option>{{end}}{{end}}{{if not $chat}}
-      <option value="">none of your own devices</option>{{end}}{{range .Others}}
-      <option value="{{.}}" data-others disabled>somebody else's device: {{.}}</option>{{end}}
-    </select></label>
-    <label class="switch"><span class="t">Ask other people's devices too</span><span class="h">For credits. The owner of the device can read what you send.</span>
-      <input type="checkbox" role="switch" data-others><span class="knob" aria-hidden="true"></span></label>
-    <ul class="facts small" data-others hidden>
-      <li>Your own device comes first when it has the model, and is free.</li>
-      <li>You see the price of your message before it is sent.</li>
-      <li>Credits are taken only when an answer comes back. It has at most 400 tokens. A model that thinks for long can use them up without an answer, and that costs the same.</li>
-    </ul>
-    {{else}}{{template "where" (dict "Models" .Models "Kind" "chat")}}{{end}}
+    {{template "where" (dict "Models" .Models "Others" .Others "Kind" "chat")}}
     <label>Your question <textarea rows="3"></textarea></label>
-    <p class="muted small">The answer comes all at once. This page asks the model for at most 200 words, and an answer{{if .Others}} of your own device{{end}} ends after 500 tokens at the latest. Each question stands alone.</p>
-    <div class="actions"><button type="submit">Ask</button></div>
+    <p class="muted small">The answer comes all at once. This page asks the model for at most 200 words, and an answer{{if $ask}} of your own device{{end}} ends after 500 tokens at the latest. Each question stands alone.</p>
+    {{if $ask}}<p class="muted small" data-on hidden>An answer of somebody else's device has at most 400 tokens. A model that thinks for long can use them up without an answer, and that costs the same.</p>
+    {{end}}<div class="actions"><button type="submit">Ask</button></div>
   </fieldset></form>
-  <div class="answer" aria-live="polite"></div>
+  {{if $ask}}{{template "price" "chat"}}
+  {{end}}<div class="answer" aria-live="polite"></div>
 </section>
 {{end}}
 </div>
@@ -78,10 +108,6 @@
     Pairing the device again does not change its key. If you did neither, somebody else may be answering in its place.</p>
   <p>Compare this with the sealing key that the device shows: <code data-key></code></p>
   <div class="actions"><button type="button">It is my device: accept the new key</button></div>
-</div></template>
-<template id="try-price"><div class="card" role="group" aria-label="Price" tabindex="-1">
-  <p><strong>Somebody else's device answers this message for <span data-cost></span>.</strong> Nothing is sent yet. The owner of the device can read it.</p>
-  <div class="actions"><button type="button" data-yes><span>Send it for <span data-cost></span></span></button><button type="button" class="ghost" data-no>Do not send it</button></div>
 </div></template>
 <script type="module" src="{{asset "try.js"}}"></script>
 {{end}}{{if $other}}
@@ -94,7 +120,7 @@
 {{if and (not .Models) (not .Quiet)}}
 <section class="card">
   <h2>You have no device yet</h2>
-  <p>Add one first. Then come back here.</p>
+  <p>{{if .Others}}A phone, TV or computer of your own answers here for 0 credits.{{else}}Add one first. Then come back here.{{end}}</p>
   <div class="actions"><a class="button" href="/account/devices">Add a device</a></div>
 </section>
 {{end}}
@@ -112,6 +138,9 @@
   </ul>
   <form method="get" action="/account/try"><button type="submit" class="ghost">Look again</button></form>
 </section>
+{{end}}
+{{if and .Market (not .Others)}}
+<p class="muted">Other people's devices have no {{if .Models}}more models{{else}}model{{end}} for you here now. The <a href="/public/market">market page</a> shows what is on offer for credits.</p>
 {{end}}
 {{if $forms}}
 <details class="card protected">

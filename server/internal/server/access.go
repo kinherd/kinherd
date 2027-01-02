@@ -197,6 +197,14 @@ func (s *Server) buyerOf(ri *reqInfo) buyer {
 	return b
 }
 
+// offerOf is what an offer of model id takes from the device c, whoever asks.
+func (s *Server) offerOf(id string, c nodes.Candidate) offer {
+	o := offer{node: c.Name, seller: s.ownerOfKey(c.KeyID), keyID: c.KeyID, rank: c.Rank, modelInfo: c.Model, lan: c.LAN,
+		sealAlias: c.SealAlias, sealedOthers: c.SealedOthers}
+	o.latency, _ = s.latencyOf(id, c.LatencyMS, c.Device)
+	return o
+}
+
 // offers lists the buyer's eligible listings for model id among cands (the hub's ranking), best first for the
 // buyer's preference. It fails with model_not_found when the buyer may use none, max_price_exceeded when every
 // visible one costs more than maxPrice.
@@ -222,8 +230,7 @@ func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *
 	shares := sync.OnceValue(func() store.Shares { return s.sharesWith(b.p.Owner) })
 	var visible, out []offer
 	for _, c := range cands {
-		o := offer{node: c.Name, seller: s.ownerOfKey(c.KeyID), keyID: c.KeyID, rank: c.Rank, modelInfo: c.Model, lan: c.LAN, sealAlias: c.SealAlias, sealedOthers: c.SealedOthers}
-		o.latency, _ = s.latencyOf(id, c.LatencyMS, c.Device)
+		o := s.offerOf(id, c)
 		if l := byNode[c.Name]; l != nil && l.Owner == o.seller { // a listing left over from a previous owner is void
 			o.listing = l
 		}

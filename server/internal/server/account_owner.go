@@ -15,6 +15,7 @@ import (
 	"kinherd.dev/hub/server/internal/auth"
 	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/protocol"
+	"kinherd.dev/hub/server/internal/releases"
 	"kinherd.dev/hub/server/internal/store"
 )
 
@@ -170,6 +171,7 @@ type acctNode struct {
 	Name, Link, AppVersion, Device string
 	Online                         bool
 	Models                         []string
+	Mac, NewMac                    bool     // NewMac: this hub has a newer version for it, which a Mac does not install itself
 	Wait                           *waiting // the online device does not serve now
 	LastSeen                       time.Time
 	Served, Failures               int64
@@ -363,7 +365,7 @@ func (a *accounts) overview(data map[string]any, u store.User) error {
 		}
 		seen[n.KeyID] = true
 		an := acctNode{ID: k.ID, Name: shortName(u, k.Name), Online: n.Online, AppVersion: n.AppVersion, LastSeen: n.LastSeen,
-			Served: n.Served, Failures: n.Failures, Device: strings.TrimSpace(n.Device.Manufacturer + " " + n.Device.Model)}
+			Served: n.Served, Failures: n.Failures, Device: strings.TrimSpace(n.Device.Manufacturer + " " + n.Device.Model), Mac: strings.HasPrefix(n.Device.OS, "macOS")}
 		an.Link = "via the public URL"
 		if n.LANLink {
 			an.Link = "over the LAN"
@@ -430,7 +432,14 @@ func (a *accounts) devicesPage(w http.ResponseWriter, r *http.Request, data map[
 	}
 	data["PairCodes"] = codes
 	data["BaseURL"] = a.s.hubBase(r)
-	data["Release"], data["AppURL"] = a.s.latestRelease()
+	var mac string
+	data["Release"], data["AppURL"], mac = a.s.latestRelease()
+	data["MacVersion"] = mac
+	if nodes, _ := data["Nodes"].([]acctNode); mac != "" {
+		for i, n := range nodes {
+			nodes[i].NewMac = n.Mac && releases.CompareVersions(n.AppVersion, mac) < 0
+		}
+	}
 	a.render(w, r, "devices", data, status)
 }
 

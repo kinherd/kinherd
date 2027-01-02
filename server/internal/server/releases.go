@@ -125,23 +125,28 @@ func (s *Server) downloads(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "", fi.ModTime(), f)
 }
 
-// androidApp is the release file people install on a phone, tablet or TV.
-const androidApp = "app-litert2-release.apk"
+const (
+	androidApp = "app-litert2-release.apk"   // the release file people install on a phone, tablet or TV
+	macNode    = "kinherd-node-darwin-arm64" // a release has the node for the Mac when it has this one
+)
 
-// latestRelease names the release this hub hands out now and the stable link to its Android app; "" for what it does
-// not have. The pages show a download only when there is one.
-func (s *Server) latestRelease() (release, appURL string) {
+// latestRelease names the release this hub hands out now, the stable link to its Android app and the version of its node
+// for the Mac; "" for what it does not have. The pages show a download only when there is one.
+func (s *Server) latestRelease() (release, appURL, macVersion string) {
 	if s.rels == nil {
-		return "", ""
+		return "", "", ""
 	}
 	rel, err := s.rels.Latest(defaultChannel)
 	if err != nil {
-		return "", ""
+		return "", "", ""
 	}
 	if _, ok := rel.Artifact(androidApp); ok {
 		appURL = "/downloads/" + latestAlias + "/" + androidApp
 	}
-	return rel.Release, appURL
+	if _, ok := rel.Artifact(macNode); ok {
+		macVersion = rel.Version
+	}
+	return rel.Release, appURL, macVersion
 }
 
 // latestAlias is the release name that /downloads/latest/<file> resolves to the channel's latest release.

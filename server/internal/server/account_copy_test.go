@@ -13,6 +13,8 @@ import (
 
 	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/credits"
+	"kinherd.dev/hub/server/internal/fakenode"
+	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
 )
 
@@ -275,6 +277,43 @@ func TestAccountDevicesDownloads(t *testing.T) {
 	}
 	if _, body = alice.get("/account/devices"); !strings.Contains(body, app) || !strings.Contains(body, install) {
 		t.Error("with a release: no download")
+	}
+}
+
+// The devices page offers the Mac line, and names a newer version at a Mac that runs an older one, only when this hub's
+// release has a node for the Mac. A Linux computer updates itself: nothing is said there.
+func TestAccountDevicesMac(t *testing.T) {
+	e, priv := releaseEnv(t, func(c *config.Config) {
+		c.PublicBase = testOrigin
+		c.Accounts.Registration = store.RegistrationOpen
+	})
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	users, err := e.st.Users()
+	if err != nil || len(users) != 1 {
+		t.Fatal(users, err)
+	}
+	for name, d := range map[string]struct{ os, version string }{"old-mac": {"macOS 15.3.1", "0.3.9"}, "new-mac": {"macOS 26.1", "0.4.0"}, "linux": {"Linux 6.8", "0.3.9"}} {
+		e.directNode("alice."+name, e.ownerKey("alice."+name, store.KindNode, users[0].Owner), fakenode.Options{Name: "alice." + name, AppVersion: d.version,
+			Device: protocol.Device{Manufacturer: "Example", Model: name, OS: d.os}})
+	}
+	const line, newer, build = "curl -fsSL " + testOrigin + "/install.sh | sh</pre>", "Version 0.4.0 is there. A Mac does not update itself", "Build the node</a>"
+	upload := func(name, v string, without ...string) string {
+		if r := e.do("POST", "/v1/admin/releases/"+name, adminKey, releaseTar(t, priv, name, v, false, without...)); r.status != 201 {
+			t.Fatalf("upload: %d %s", r.status, r.body)
+		}
+		_, body := alice.get("/account/devices")
+		return body
+	}
+	if body := upload("node-v0.3.9", "0.3.9", macNode); strings.Count(body, line) != 1 || strings.Contains(body, newer) || !strings.Contains(body, build) {
+		t.Error("a release without a Mac node: offers one")
+	}
+	body := upload("node-v0.4.0", "0.4.0")
+	if strings.Count(body, line) != 3 || strings.Count(body, newer) != 1 || strings.Contains(body, build) {
+		t.Errorf("a release with a Mac node: %d lines, %d newer", strings.Count(body, line), strings.Count(body, newer))
+	}
+	if old := strings.Index(body, `<div class="name">old-mac`); old < 0 || !strings.Contains(strings.SplitN(body[old:], "</li>", 2)[0], newer) {
+		t.Error("the newer version is not named at the Mac that lacks it")
 	}
 }
 

@@ -45,6 +45,14 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - The first steps also end for somebody without a device, once a first request ran on the market.
 - The list of keys says how often the page "Try it" was used and that each question or picture counts as two requests.
 
+**kinherd-node on a Mac**
+
+- The release holds `kinherd-node` for the Mac, with Apple silicon and with an Intel processor. You no longer have to build it.
+- One line installs it: the same `install.sh` as on Linux, from your hub or from GitHub.
+- It checks the publisher's signature with what macOS brings, from macOS 14 on, without Homebrew and without developer tools. A Mac that cannot check it installs nothing.
+- A Mac still does not update itself. `kinherd-node status`, `kinherd-node update` and the page *Devices* now say when a newer version is there and show the line that installs it.
+- Running the line again keeps the pairing, the settings and the service. If you start the node by hand, it adds no service: start the node again yourself. It refuses a version older than the one you have.
+
 **Keys, `kinherd proxy` and the Python client**
 
 - A key that can use no model now gets the reason: in `hint` of `GET /v1/models`, and in the error for a model.

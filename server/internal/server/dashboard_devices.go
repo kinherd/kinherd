@@ -62,7 +62,7 @@ func (d *dashboard) addDevice(w http.ResponseWriter, r *http.Request, data map[s
 	data["HubBase"] = d.s.hubBase(r)
 	data["RequireApproval"] = d.s.cfg.RequireNodeApproval
 	data["MDNS"] = d.s.cfg.LAN.MDNS
-	data["Release"], data["AppURL"] = d.s.latestRelease()
+	data["Release"], data["AppURL"], data["MacVersion"] = d.s.latestRelease()
 	if base, pin, lan := d.s.pairingHub(r); lan { // plain http here: another computer installs over the pinned LAN address
 		data["InstallBase"], data["InstallPin"] = base, pin
 	} else {

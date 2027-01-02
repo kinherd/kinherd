@@ -55,15 +55,16 @@ func TestAdminAddDeviceSteps(t *testing.T) {
 		base      string
 		lan, mdns bool
 		release   bool
+		noMac     bool // the release has no node for the Mac
 		want, not []string
 	}{
-		{"no release", "https://ai.example.org", false, false, false, []string{"no release to hand out", "kinherd-node pair https://ai.example.org", "has none to download"}, []string{"install.sh", "releases/latest"}},
-		{"release", "https://ai.example.org", false, false, true, []string{"curl -fsSL https://ai.example.org/install.sh | sh<", `href="/downloads/latest/app-litert2-release.apk"`},
+		{"no release", "https://ai.example.org", false, false, false, false, []string{"no release to hand out", "kinherd-node pair https://ai.example.org", "has none to download"}, []string{"install.sh", "releases/latest"}},
+		{"release", "https://ai.example.org", false, false, true, false, []string{"curl -fsSL https://ai.example.org/install.sh | sh<", `href="/downloads/latest/app-litert2-release.apk"`},
 			[]string{"only on the hub", "no release", "-fsSLk"}},
-		{"home network", "", true, true, true, []string{"curl -fsSLk https://192.168.20.20:8443/install.sh | sh -s -- --cert-sha256 " + pin, "kinherd-node pair https://192.168.20.20:8443 --cert-sha256 " + pin + "\n", "by themselves", "--fingerprint", "connects to <code>https://192.168.20.20:8443<"}, []string{"works only on the hub", "kinherd-node pair http://"}},
-		{"home network without mDNS", "", true, false, true, []string{"kinherd-node pair https://192.168.20.20:8443 --cert-sha256 " + pin + "\n"}, []string{"by themselves", "--fingerprint", "leave the address out"}},
-		{"home network, no release", "", true, true, false, []string{"<code>kinherd-node pair https://192.168.20.20:8443 --cert-sha256 " + pin + "</code>"}, []string{"kinherd-node pair http://"}},
-		{"this computer only", "", false, false, true, []string{"This line works only on the hub"}, []string{"-fsSLk"}},
+		{"home network", "", true, true, true, false, []string{"Terminal</strong> and run:\n      <pre class=\"cmd\"><code>curl -fsSLk https://192.168.20.20:8443/install.sh | sh -s -- --cert-sha256 " + pin, "Installs version 0.1.0", "by themselves", "--fingerprint", "connects to <code>https://192.168.20.20:8443<"}, []string{"works only on the hub", "kinherd-node pair http", "Build the node"}},
+		{"home network without mDNS", "", true, false, true, true, []string{"kinherd-node pair https://192.168.20.20:8443 --cert-sha256 " + pin + "\n"}, []string{"by themselves", "--fingerprint", "leave the address out"}},
+		{"home network, no release", "", true, true, false, false, []string{"<code>kinherd-node pair https://192.168.20.20:8443 --cert-sha256 " + pin + "</code>"}, []string{"kinherd-node pair http://"}},
+		{"this computer only", "", false, false, true, false, []string{"This line works only on the hub"}, []string{"-fsSLk"}},
 	} {
 		e, priv := releaseEnv(t, func(cfg *config.Config) {
 			cfg.PublicBase, cfg.LAN.MDNS = c.base, c.mdns
@@ -72,7 +73,11 @@ func TestAdminAddDeviceSteps(t *testing.T) {
 			}
 		})
 		if c.release {
-			if r := e.do("POST", "/v1/admin/releases/node-v0.1.0", adminKey, releaseTar(t, priv, "node-v0.1.0", "0.1.0", false)); r.status != 201 {
+			var without []string
+			if c.noMac {
+				without = []string{macNode}
+			}
+			if r := e.do("POST", "/v1/admin/releases/node-v0.1.0", adminKey, releaseTar(t, priv, "node-v0.1.0", "0.1.0", false, without...)); r.status != 201 {
 				t.Fatalf("upload: %d %s", r.status, r.body)
 			}
 		}

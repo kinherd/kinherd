@@ -26,6 +26,8 @@ func SignedFixture(t testing.TB, key ed25519.PrivateKey, sumsKeys []ed25519.Priv
 	dir := t.TempDir()
 	files := map[string][]byte{
 		"kinherd-node-linux-amd64":           []byte("node amd64 " + version),
+		"kinherd-node-darwin-arm64":          []byte("node mac arm64 " + version),
+		"kinherd-node-darwin-amd64":          []byte("node mac amd64 " + version),
 		"libtensorflowlite_c-linux-amd64.so": []byte("tflite amd64"),
 		"app-litert2-release.apk":            []byte("PK apk " + version),
 		"install.sh":                         []byte("#!/bin/sh\necho hi\n"),

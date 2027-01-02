@@ -1,12 +1,12 @@
 # Node release: on a tag node-vX.Y.Z, builds everything a user downloads to add a node and publishes it as a GitHub
 # Release with a SHA256SUMS file (docs/QUICKSTART.md, node-linux/install/install.sh):
-#   kinherd-node-linux-{amd64,arm64}               Linux node (CGO-free)
+#   kinherd-node-{linux,darwin}-{amd64,arm64}      the node for Linux and the Mac (CGO-free)
 #   libtensorflowlite_c-linux-{amd64,arm64}.so  TFLite C library (tflite.yml, cached)
 #   kinherd-{linux,darwin}-{amd64,arm64}           admin CLI (keys, signing, pairing codes)
 #   app-{litert2,nnapi}-release.apk             Android node app, only when this repository holds the release keystore.
 #                                               It does not: the maintainer builds and signs the APKs outside CI and adds
 #                                               them together with the signatures. Debug APKs are never part of a release
-#   install.sh                                  the one-command Linux installer
+#   install.sh                                  the one-command installer for Linux and the Mac
 #   release.json                                the UNSIGNED update manifest (docs/UPDATES.md): the publisher key never
 #                                               enters CI; tools/release-to-hub.sh signs it on the publisher's machine
 #                                               and pushes the release to a hub, which then distributes installs and
@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "existing tag to (re)build, e.g. node-v0.2.0; the release is created as a draft"
+        description: "existing tag to (re)build, newer than node-v0.3.7 (older ones cannot build the node for the Mac); the release is created as a draft"
         required: true
 
 permissions:
@@ -59,11 +59,11 @@ jobs:
         run: |
           case "$TAG" in node-v[0-9]*) ;; *) echo "tag $TAG is not node-vX.Y.Z" >&2; exit 1 ;; esac
           echo "VERSION=${TAG#node-v}" >> "$GITHUB_ENV"
-      - name: Test and build kinherd-node (linux amd64, arm64)
+      - name: Test and build kinherd-node (linux, darwin × amd64, arm64)
         working-directory: node-linux
         run: |
           go test ./...
-          make amd64 arm64 VERSION="$VERSION"
+          make amd64 arm64 darwin-amd64 darwin-arm64 VERSION="$VERSION"
       - name: Build the kinherd CLI (linux, darwin × amd64, arm64)
         working-directory: server
         run: |
@@ -72,7 +72,7 @@ jobs:
           done; done
       - name: Collect
         run: |
-          cp node-linux/dist/kinherd-node-linux-amd64 node-linux/dist/kinherd-node-linux-arm64 out/
+          cp node-linux/dist/kinherd-node-{linux,darwin}-{amd64,arm64} out/
           cp node-linux/install/install.sh out/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -219,7 +219,7 @@ jobs:
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          chmod 0755 kinherd-node-linux-* kinherd-linux-* kinherd-darwin-*
+          chmod 0755 kinherd-node-* kinherd-linux-* kinherd-darwin-*
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
           v=${TAG#node-v}; core=${v%%-*}
@@ -227,7 +227,7 @@ jobs:
           # a tag that predates `kinherd release manifest` gets none; tools/release-to-hub.sh generates it then
           if ./kinherd-linux-amd64 release manifest -release "$TAG" -version "$v" -channel stable \
             -version-code $((major * 1000000 + minor * 1000 + patch)) \
-            -notes "Linux node, TFLite ${TFLITE_VERSION} runtime and kinherd CLI ($TAG)." .; then
+            -notes "Linux and Mac node, TFLite ${TFLITE_VERSION} runtime and kinherd CLI ($TAG)." .; then
             cat release.json
           else
             echo "::warning::no release.json (the tag's kinherd CLI has no 'release manifest'); tools/release-to-hub.sh generates it"
@@ -239,10 +239,10 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
           DRAFT: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
-          notes="Linux node, TFLite ${TFLITE_VERSION} runtime and kinherd CLI. The Android APKs and SHA256SUMS.sig are in this release
+          notes="Linux and Mac node, TFLite ${TFLITE_VERSION} runtime and kinherd CLI. The Android APKs and SHA256SUMS.sig are in this release
           once the maintainer has signed them outside CI. Publish to a hub (signs release.json
           with your publisher key, uploads; the hub then serves installs and updates): tools/release-to-hub.sh ${TAG}
-          Install a Linux node from that hub: curl -fsSL https://<hub>/install.sh | sh
+          Install a node on Linux or a Mac from that hub: curl -fsSL https://<hub>/install.sh | sh
           Or from GitHub, with this release's install.sh: https://kinherd.dev/docs/getting-started/nodes/#from-github
           install.sh checks the signature of SHA256SUMS and every file it downloads; it is listed there itself, so you can check it before you run it (docs/UPDATES.md). Until SHA256SUMS.sig is here, release.json and SHA256SUMS are unsigned and install.sh stops."
           flags="--latest"

@@ -94,6 +94,7 @@ progress.full::-moz-progress-bar { background: var(--warn); }
 .items .name { font-weight: 600; overflow-wrap: anywhere; }
 .items .meta { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: .15rem .9rem; color: var(--muted); font-size: .88rem; }
 .items .act { display: flex; align-items: center; gap: .5rem; }
+.items .wide { grid-column: 1 / -1; min-width: 0; }
 @media (min-width: 640px) { .items .meta { grid-column: 1; } .items .act { grid-column: 2; grid-row: 1 / span 2; } }
 .badge { display: inline-block; padding: .05rem .55rem; border-radius: 999px; font-size: .78rem; font-weight: 600; background: var(--subtle); color: var(--muted); border: 1px solid var(--line); vertical-align: middle; }
 .badge.on { background: var(--ok-bg); color: var(--ok); border-color: transparent; }

@@ -98,6 +98,9 @@ func serviceAvailable() error {
 	return fmt.Errorf("no service support on %s", goruntime.GOOS)
 }
 
+// serviceInstalled reports whether a service starts the node here, the one from before the rename included.
+func serviceInstalled() bool { return fileExists(unitPath()) || len(legacyServices()) > 0 }
+
 // serviceState is "active", "inactive", "not installed" or what the service manager said.
 func serviceState() string {
 	if _, err := os.Stat(unitPath()); err != nil {

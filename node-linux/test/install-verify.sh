@@ -5,7 +5,8 @@
 # `kinherd release sign-sums`, and install.sh's functions loaded with AIGW_INSTALL_LIB=1. Checks: either key of a
 # {dev, prod} rotation is accepted, dual-signed releases are accepted by clients knowing one key, unknown keys,
 # tampering, another release's signature and a mislabelled key are refused, the installed-kinherd-node fallback works
-# when openssl cannot verify Ed25519, and no verifier at all is reported as such.
+# when openssl cannot verify Ed25519, and no verifier at all is reported as such. Then whole installs of a Mac into a temp
+# dir: on Linux a pretended Mac, on macOS a real one with the tools every Mac has.
 #
 #   node-linux/test/install-verify.sh            (needs Go and OpenSSL 3+; AIGW_OPENSSL=/path/to/openssl picks one)
 set -euo pipefail
@@ -53,11 +54,13 @@ mkrel() { # mkrel DIR RELEASE KEY…: a release whose SHA256SUMS is signed by th
   done
 }
 
-# check NAME WANT_RC EXPECTED_OUTPUT DIR RELEASE "KEYS" [BIN] [OPENSSL]: run install.sh's verify_sums
+# check NAME WANT_RC EXPECTED_OUTPUT DIR RELEASE "KEYS" [BIN] [OPENSSL]: run install.sh's verify_sums; macOS's own check
+# only with OSASCRIPT set
+OSASCRIPT=/nonexistent
 check() {
   local name=$1 want=$2 msg=$3 d=$4 rel=$5 keys=$6 bin=${7:-} ossl=${8:-$OSSL} rc=0 out
   rm -rf "$W/work" && mkdir "$W/work"
-  out=$(AIGW_INSTALL_LIB=1 AIGW_OPENSSL="$ossl" HOME="$W/home" XDG_CONFIG_HOME="$W/home/.config" sh -c '
+  out=$(AIGW_INSTALL_LIB=1 AIGW_OPENSSL="$ossl" AIGW_OSASCRIPT="$OSASCRIPT" HOME="$W/home" XDG_CONFIG_HOME="$W/home/.config" sh -c '
     . "$1"
     verify_sums "$2/SHA256SUMS" "$2/SHA256SUMS.sig" "$3" "$4" "$5" "$6"' sh "$script" "$d" "$rel" "$keys" "$W/work" "$bin" 2>&1) || rc=$?
   [ "$rc" = "$want" ] || fail "$name: exit $rc, want $want: $out"
@@ -202,4 +205,106 @@ check "no verifier at all" 2 "" "$W/r-dev" node-v0.2.0 "$DEV" "" /nonexistent
 if [ -x /usr/bin/openssl ] && ! /usr/bin/openssl version | grep -q '^OpenSSL [3-9]'; then
   check "an openssl without Ed25519 ($(/usr/bin/openssl version)) fails its self-test" 2 "" "$W/r-dev" node-v0.2.0 "$DEV" "" /usr/bin/openssl
 fi
+
+if [ "$(uname -s)" = Darwin ]; then
+  echo "== macOS $(sw_vers -productVersion), no OpenSSL 3: the Security framework"
+  OSASCRIPT=/usr/bin/osascript
+  check "dual-signed, trusting {dev, prod}" 0 "signed by $(kid "$DEV") $(kid "$PROD") (release node-v0.2.0; checked with macOS)" "$W/r-dual" node-v0.2.0 "$DEV $PROD" "" /usr/bin/openssl
+  check "no openssl at all" 0 "checked with macOS" "$W/r-dev" node-v0.2.0 "$DEV" "" /nonexistent
+  check "unknown key refused" 1 "signed only by keys this installer does not trust" "$W/r-other" node-v0.2.0 "$DEV $PROD" "" /usr/bin/openssl
+  check "mislabelled key refused" 1 "wrong key given" "$W/r-dev" node-v0.2.0 "$(kid "$DEV")=${PROD#*=}" "" /usr/bin/openssl
+  check "another release's signature refused" 1 "is for release node-v0.1.0" "$W/r-old" node-v0.2.0 "$DEV" "" /usr/bin/openssl
+  check "relabelled release refused" 1 "does not verify" "$W/r-relabel" node-v0.3.0 "$DEV" "" /usr/bin/openssl
+  check "a bad signature by a trusted key is refused even next to a good one" 1 "does not verify" "$W/r-badsig" node-v0.2.0 "$DEV $PROD" "" /usr/bin/openssl
+  OSASCRIPT=/nonexistent
+fi
+
+echo "== installs on a Mac"
+mkdir "$W/mac-bin"
+# shellcheck disable=SC2016 # the stand-ins' own $
+printf '#!/bin/sh\ncase ${1:-} in -m) echo arm64 ;; *) echo Darwin ;; esac\n' >"$W/mac-bin/uname"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho "${MACOS:-14.5}"\n' >"$W/mac-bin/sw_vers"
+chmod +x "$W/mac-bin/uname" "$W/mac-bin/sw_vers"
+# the real thing where there is one: the tools of a plain Mac, no Homebrew, no command line tools needed
+if [ "$(uname -s)" = Darwin ]; then MACPATH=/usr/bin:/bin SIGCHECK=macOS; else MACPATH=$W/mac-bin:$PATH SIGCHECK=openssl; fi
+
+mkmac() { # mkmac DIR VERSION KEY: a signed release with a stand-in for the node of a Mac, which notes its calls
+  mkdir -p "$1"
+  for a in arm64 amd64; do
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\n# %s %s\necho "$*" >>"$HOME/calls"\n[ "$1" != version ] || echo %s\n' "$a" "$2" "$2" >"$1/kinherd-node-darwin-$a"
+  done
+  cp "$script" "$1/install.sh"
+  (cd "$1" && shasum -a 256 -- * >SHA256SUMS)
+  "$W/aigw" release manifest -release "node-v$2" "$1" >/dev/null
+  "$W/aigw" release sign-sums -key "$W/keys/$3.key" "$1" >/dev/null
+}
+macrun() { # macrun HOME DIR VERSION [OPTION]...: the installer with that HOME
+  local home=$1 d=$2 v=$3; shift 3
+  mkdir -p "$home"
+  env -i PATH="$MACPATH" HOME="$home" TMPDIR="$W" ${MACOS:+"MACOS=$MACOS"} ${AIGW_OPENSSL:+"AIGW_OPENSSL=$AIGW_OPENSSL"} ${AIGW_OSASCRIPT:+"AIGW_OSASCRIPT=$AIGW_OSASCRIPT"} \
+    sh "$script" --base-url "file://$d" --version "node-v$v" --publisher "$(kid "$DEV")" --publisher-key "$DEV" --no-pair "$@" 2>&1
+}
+macrefuses() { # macrefuses NAME TEXT DIR: a new Mac refuses the release and has nothing afterwards
+  local out
+  out=$(macrun "$W/mac-new" "$3" 0.4.0) && fail "$1: installed: $out"
+  case $out in *"$2"*) ;; *) fail "$1: output lacks \"$2\": $out" ;; esac
+  [ -z "$(ls -A "$W/mac-new")" ] || fail "$1: left $(find "$W/mac-new")"
+  pass "$1"
+}
+mkmac "$W/m-0.3.9" 0.3.9 dev
+mkmac "$W/m-0.4.0" 0.4.0 dev
+mkmac "$W/m-other" 0.4.0 other
+
+H=$W/mac-home BIN=$W/mac-home/.local/bin/kinherd-node
+out=$(macrun "$H" "$W/m-0.3.9" 0.3.9) || fail "install: $out"
+for want in "checked with $SIGCHECK" "kinherd-node 0.3.9" "Installing the launchd agent" "A Mac does not update itself" ".zprofile"; do
+  case $out in *"$want"*) ;; *) fail "install: output lacks \"$want\": $out" ;; esac
+done
+[ "$(grep -c '^install-service$' "$H/calls")" = 1 ] || fail "install: $(cat "$H/calls")"
+[ ! -e "$H/.local/lib" ] || fail "a Mac got the TFLite folder"
+pass "a new Mac: installed, service asked for"
+mkdir -p "$H/.config/aigw-node" && echo '{"idleMinutes":0}' >"$H/.config/aigw-node/config.json"
+: >"$H/calls"
+out=$(macrun "$H" "$W/m-0.4.0" 0.4.0) || fail "newer over older: $out"
+[ "$("$BIN" version)" = 0.4.0 ] || fail "newer over older: $out"
+grep -q '^install-service --restart$' "$H/calls" || fail "newer over older, calls: $(cat "$H/calls")"
+[ "$(cat "$H/.config/aigw-node/config.json")" = '{"idleMinutes":0}' ] || fail "the settings changed"
+pass "run again with a newer release: replaced, service restarted, settings kept"
+out=$(macrun "$H" "$W/m-0.3.9" 0.3.9) && fail "older over newer installed: $out"
+case $out in *"refusing to downgrade"*) ;; *) fail "older over newer: $out" ;; esac
+[ "$("$BIN" version)" = 0.4.0 ] || fail "older over newer: replaced"
+pass "run again with an older release: refused"
+
+# paired, and the node started by hand: the line brings no agent that would start a second one
+H=$W/mac-hand BIN=$W/mac-hand/.local/bin/kinherd-node
+out=$(macrun "$H" "$W/m-0.3.9" 0.3.9 --no-service) || fail "install without the service: $out"
+mkdir -p "$H/.config/aigw-node" && echo '{}' >"$H/.config/aigw-node/credentials.json"
+out=$(macrun "$H" "$W/m-0.4.0" 0.4.0) || fail "newer, without an agent: $out"
+[ "$("$BIN" version)" = 0.4.0 ] || fail "newer, without an agent: $out"
+! grep -q install-service "$H/calls" || fail "an agent nobody asked for: $(cat "$H/calls")"
+case $out in *"none added: start the node again by hand"*"$BIN run"*"$BIN install"*) ;; *) fail "without an agent: $out" ;; esac
+pass "run again on a paired Mac without an agent: replaced, no agent added"
+for agent in dev.kinherd.node org.example.aigw-node; do
+  rm -rf "$H/Library"; mkdir -p "$H/Library/LaunchAgents"; : >"$H/Library/LaunchAgents/$agent.plist"; : >"$H/calls"
+  out=$(macrun "$H" "$W/m-0.4.0" 0.4.0) || fail "with the agent $agent: $out"
+  grep -q '^install-service$' "$H/calls" || fail "with the agent $agent, calls: $(cat "$H/calls")"
+done
+pass "run again on a paired Mac with an agent, the old name too: agent refreshed"
+
+cp -R "$W/m-0.4.0" "$W/m-file"; for a in arm64 amd64; do echo '# evil' >>"$W/m-file/kinherd-node-darwin-$a"; done
+macrefuses "a changed file" "checksum mismatch for kinherd-node-darwin-" "$W/m-file"
+cp -R "$W/m-file" "$W/m-sums"; (cd "$W/m-sums" && shasum -a 256 install.sh kinherd-node-* >SHA256SUMS)
+macrefuses "a changed file with its new checksum" "does not verify" "$W/m-sums"
+cp -R "$W/m-0.4.0" "$W/m-sig"
+sed -i.bak "s/^sig \([0-9a-f]*\) .*/sig \1 $(printf 'A%.0s' $(seq 86))==/" "$W/m-sig/SHA256SUMS.sig"
+macrefuses "a changed signature" "does not verify" "$W/m-sig"
+macrefuses "another publisher's signature" "signed only by keys this installer does not trust" "$W/m-other"
+cp -R "$W/m-0.4.0" "$W/m-none"; rm "$W/m-none/SHA256SUMS.sig"
+macrefuses "no signature" "has no SHA256SUMS.sig" "$W/m-none"
+AIGW_OPENSSL=/nonexistent AIGW_OSASCRIPT=/nonexistent macrefuses "a Mac that cannot check signatures" "cannot check the release signature: that takes macOS 14 or newer" "$W/m-0.4.0"
+mkrel "$W/m-linux" node-v0.4.0 dev
+macrefuses "a release without a Mac node" "this release has no node for a Mac" "$W/m-linux"
+MACPATH=$W/mac-bin:$MACPATH MACOS=12.7 macrefuses "an older macOS" "kinherd-node needs macOS 13 or newer" "$W/m-0.4.0"
 echo "all install.sh verification checks passed"

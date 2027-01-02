@@ -7,7 +7,7 @@ flow*, below). Nodes on the LAN download from the LAN listener, so no extra cach
 ```
 GitHub (tag node-vX.Y.Z) ──node-release.yml──▶ release files + SHA256SUMS + UNSIGNED release.json
 publisher's machine ──tools/release-to-hub.sh──▶ signs SHA256SUMS (SHA256SUMS.sig) and release.json, pushes to a hub
-hub ──GET /install.sh, /downloads/…, /updates/manifest.json──▶ Linux nodes (self-update), Android app ("Update available")
+hub ──GET /install.sh, /downloads/…, /updates/manifest.json──▶ Linux nodes (self-update), Macs (a line to run), Android app ("Update available")
 ```
 
 ## What the hub serves
@@ -45,6 +45,9 @@ change the script too. An explicit `--hub` elsewhere drops the templated certifi
 curl -fsSL https://hub.example.com/install.sh | sh                              # public hostname
 curl -fsSLk https://192.168.20.20:8443/install.sh | sh -s -- --cert-sha256 <LAN fingerprint>   # LAN listener
 ```
+
+The same lines install the node on a Mac, when the hub's release holds a node for it. The releases up to 0.3.7 do not.
+A Mac gets no TensorFlow Lite library, and the service is a launchd user agent instead of a systemd user unit.
 
 Over the LAN listener (self-signed certificate) `-k` is needed for the first fetch; the script then checks the hub's
 certificate against the pin with `openssl` before downloading (when openssl is installed), checks the signature of
@@ -92,7 +95,8 @@ of:
   `/downloads/<release>/<name>` (relative to whichever hub address the node uses).
 - `kind`: `node`, `tflite`, `apk`, `installer`, `cli`, `checksums`, `signature` (only `SHA256SUMS.sig`; nodes and
   the app ignore kinds they do not install, so older ones accept releases that list it). `platform`: `linux-amd64`, `linux-arm64`,
-  `android-litert2`, `android-nnapi`, `linux|darwin-<arch>` for the CLI.
+  `android-litert2`, `android-nnapi`, `linux|darwin-<arch>` for the CLI and for the node (up to 0.3.7 `linux`
+  only). Hubs, nodes and apps of version 0.3.7 accept a release with a node for the Mac: they look only for the platforms they know.
 - `minVersion` (optional, node artifacts): an older node must reinstall instead of updating in place.
 - `versionCode` / `buildType` (APKs): the app offers an APK of its own flavor and build type whose versionCode is
   higher than its own. node-release.yml sets the APKs' versionName from the tag and versionCode =
@@ -128,7 +132,8 @@ sig <another keyId> <…>
 - Verifying: signatures by keys the verifier does not know are ignored (a key being introduced or retired); at
   least one must be by a trusted key, and **every** signature by a trusted key must verify, else the file is refused
   as tampered. Implementations: `server/internal/signing/sums.go` (signs and verifies),
-  `node-linux/internal/trust/sums.go` (`kinherd-node verify-sums`), `install.sh` (openssl). A shared vector
+  `node-linux/internal/trust/sums.go` (`kinherd-node verify-sums`), `install.sh` (OpenSSL 3, or the
+  Security framework of macOS). A shared vector
   (`node-linux/internal/trust/testdata/sums-vector.json`, written by the server's tests) keeps them in step.
 - Made by `kinherd release sign-sums -key K.key DIR` on the publisher's machine (`tools/release-to-hub.sh` runs it):
   it checks `SHA256SUMS` against the files and the manifest, writes `SHA256SUMS.sig` (`-append` keeps other keys'
@@ -152,7 +157,7 @@ sig <another keyId> <…>
    GitHub, an older hub), its built-in keys (`BUILTIN_PUBLISHER_KEYS`: the project's release key `9f0a19140a5e6b4f`,
    [RELEASE-KEYS.md](RELEASE-KEYS.md); the DEV key is no longer built in, as the hub no longer trusts it by default). With `--publisher KEYID` (or
    the hub's templated keyIds) only the hub's or built-in keys with those keyIds count; keys given with
-   `--publisher-key` always count (you named them). openssl recomputes each keyId from its key. Note that
+   `--publisher-key` always count (you named them). The script recomputes each keyId from its key. Note that
    `--publisher` is also the list of keys the node trusts after pairing: to pair with your own publisher key but
    install a release signed by the project's key, pass both `--publisher <your keyId>` and
    `--publisher-key 9f0a19140a5e6b4f=<kinherd-release.pub>` (or `--publisher` both keyIds); a DEV-signed release
@@ -172,12 +177,14 @@ sig <another keyId> <…>
    - `openssl` (`AIGW_OPENSSL` picks another binary), only after it passes a self-test against RFC 8032's test
      vector 2 (accepts the good signature, rejects a wrong message). OpenSSL 3.0 or newer (`pkeyutl -rawin`) passes;
      LibreSSL and OpenSSL 1.1 do not. Ubuntu 22.04, Debian 12 and Raspberry Pi OS 12 ship OpenSSL 3, usually installed.
+   - else, on a Mac, the Security framework of macOS, called with `/usr/bin/osascript`, after the same self-test
+     (*The signature check on a Mac*, below). Nothing has to be installed for it.
    - else an **already installed** `~/.local/bin/kinherd-node` that has `verify-sums` (a reinstall or upgrade). It was
      verified when it was installed (by this check, from this release on). install.sh runs it with
      `--own-keys=false` and the same keys as the openssl path, so `--publisher` applies and the node's own paired
      keys and trust updates do not widen the set (`kinherd-node verify-sums` by hand uses them by default).
-   - else the script stops: *install openssl and run again, or pass `--allow-unsigned`*. Any other outcome of the
-     check stops the script too; nothing falls through to "installed".
+   - else the script stops and says what is missing: OpenSSL 3, or on a Mac macOS 14 or OpenSSL 3. Only
+     `--allow-unsigned` goes on then. Any other outcome of the check stops the script too; nothing falls through to "installed".
    - **Never the binary being installed.** Checking it against `SHA256SUMS` and then letting it verify
      `SHA256SUMS.sig` is circular: whoever can replace the files can replace the binary and the sums together, and
      the replacement would answer "valid". That fallback was considered and rejected.
@@ -208,6 +215,24 @@ templated keyIds. So:
 
 Pairing then pins the hub's publisher keyIds (PAIRING.md), and from there on updates are verified against the
 node's own keys, not the script's.
+
+### The signature check on a Mac
+
+Every Mac has `/usr/bin/openssl`, but it is LibreSSL, which cannot check an Ed25519 signature. So `install.sh` asks Apple's
+Security framework (`SecKeyVerifySignature`) through `osascript`, which is part of macOS. It needs no Homebrew and no
+developer tools. A Mac with OpenSSL 3 on its `PATH` uses that first.
+
+- **Which versions.** It was run on macOS 26 only. Apple's published source says that the functions are there from macOS
+  14; 14 and 15 were not tried. The installer itself asks for macOS 13 or newer, what Go needs. A first install on macOS
+  13 stops at the signature, unless OpenSSL 3 is installed.
+- **Not a public interface.** The names of the key type and of the algorithm are not in Apple's public headers, so a later
+  macOS may drop them. Each run therefore first checks a known good and a known bad signature. When that does not come out
+  right, the script does not use this way and stops as above. It goes on with the sha256 alone only with
+  `--allow-unsigned`, as on Linux.
+- **Apple's own signature.** The node is not signed with an Apple developer certificate and not notarized. The
+  program for Apple silicon has the ad-hoc signature that the processor asks for, made by the Go linker. macOS asks no
+  question when it starts, because `curl` does not mark the file as downloaded. A browser does: a file saved with one is
+  stopped by Gatekeeper. Use the line.
 
 ### Checking install.sh before running it
 
@@ -282,8 +307,8 @@ releases that clients accept, which is the reason to finish the rotation instead
 For whoever publishes releases: the project's own, or those of a fork with its own publisher key. To put an existing
 release of the project on your hub, start at step 2.
 
-1. Tag: `git tag node-vX.Y.Z && git push origin node-vX.Y.Z`. `.github/workflows/node-release.yml` builds the Linux
-   binaries, the TFLite libraries and the CLI (and the APKs only when the repository holds a release keystore; the
+1. Tag: `git tag node-vX.Y.Z && git push origin node-vX.Y.Z`. `.github/workflows/node-release.yml` builds the node
+   for Linux and the Mac, the TFLite libraries and the CLI (and the APKs only when the repository holds a release keystore; the
    project's does not, its APKs are built and signed outside CI and added in step 2), writes `SHA256SUMS` and the
    **unsigned** `release.json` (`kinherd release manifest`), and publishes a GitHub release. The publisher key never
    enters CI.
@@ -393,6 +418,27 @@ own start-up bookkeeping would keep crashing; the trial makes that unlikely (it 
 and models). If the new version cannot even run `update --rollback`,
 `cp ~/.local/bin/kinherd-node.prev ~/.local/bin/kinherd-node` restores the previous one.
 
+## A node on a Mac
+
+A Mac does not update itself: `autoUpdate` does nothing there. It looks for a newer version at the
+same times as on Linux (a minute after the start, then every `updateCheckHours`) and only tells you:
+
+- `kinherd-node status` and `kinherd-node update` say that the version is there and show the line that installs it, from the
+  hub the Mac is paired with.
+- On a hub with accounts, the page *Devices* shows the same at each Mac that has an older version.
+
+Run that line on the Mac. It is the line that installed the node: it checks the signature, replaces the program, restarts
+the service and keeps the pairing and the settings. On a paired Mac without the launchd agent (installed with
+`--no-service`, or the node is started by hand) it adds none: stop the running node and start it again with
+`kinherd-node run`. `kinherd-node install` adds the agent when you want it.
+
+The line refuses a version older than the installed one (*What install.sh checks*, 3). To go back, run it with
+`--allow-downgrade` and `--version`. `kinherd-node update --rollback` does not help there: it goes back only after an
+update that the node made itself.
+
+A node built from source calls itself 0.1.0, unless it was built with a version. It is told about every release, and the
+line replaces it.
+
 ## Android
 
 The app checks the linked hub's manifest at start and then at most once a day (on returning to the app), LAN
@@ -487,7 +533,8 @@ With Docker Compose, a few variables work only under their old name, because Com
   against the server-made vector.
 - `node-linux/test/install-verify.sh`: `install.sh`'s verification on this machine (no Docker), throwaway keys:
   openssl and installed-kinherd-node verifiers (`--own-keys=false`), rotation, tampering, no verifier, the
-  `--publisher` filter, version comparison and the downgrade refusal.
+  `--publisher` filter, version comparison and the downgrade refusal; whole installs on
+  a Mac with a stand-in for `launchctl`, and, when it runs on a Mac, the check with the Security framework.
 - `node-linux/internal/update`: fake hub; up to date, downgrade, untrusted signer, tampered manifest, wrong channel,
   platform, minVersion, tampered artifact, version mismatch, failed trial, swap, start-count rollback.
 - `app` `update/AppUpdateTest`: flavor and build-type selection, untrusted / tampered / unsigned manifests,

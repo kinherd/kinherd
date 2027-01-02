@@ -2,8 +2,8 @@
 
 // Package releases is the hub's release store and the signed update manifest (docs/UPDATES.md).
 //
-// A release is a directory of files (Linux node binaries, the TFLite C library per architecture, Android APKs,
-// install.sh, SHA256SUMS, the kinherd CLI) plus release.json: the update manifest, canonical JSON signed with
+// A release is a directory of files (node binaries for Linux and macOS, the TFLite C library per architecture, Android
+// APKs, install.sh, SHA256SUMS, the kinherd CLI) plus release.json: the update manifest, canonical JSON signed with
 // Ed25519 by a publisher key the hub trusts (the same trust as recipes and model packages). Every file of the
 // release is listed in the manifest with its sha256 and size, so the hub stores, and nodes install, only what a
 // publisher signed.

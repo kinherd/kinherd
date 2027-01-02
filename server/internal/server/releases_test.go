@@ -22,15 +22,19 @@ import (
 	"kinherd.dev/hub/server/internal/signing"
 )
 
-// releaseTar is a signed release (as a tar) of version v.
-func releaseTar(t *testing.T, priv ed25519.PrivateKey, name, v string, tamper bool) []byte {
+// releaseTar is a signed release (as a tar) of version v, without the files named in without.
+func releaseTar(t *testing.T, priv ed25519.PrivateKey, name, v string, tamper bool, without ...string) []byte {
 	t.Helper()
 	dir := t.TempDir()
 	files := map[string][]byte{
 		"kinherd-node-linux-amd64": bytes.Repeat([]byte("N"), 100000),
+		macNode:                    []byte("mac node " + v),
 		"app-litert2-release.apk":  []byte("PK apk " + v),
 		"install.sh":               []byte("#!/bin/sh\nHUB_DEFAULT=''\nHUB_CERT_DEFAULT=''\nPUBLISHER_DEFAULT=''\nRELEASE_DEFAULT=''\nRELEASE_URL_DEFAULT=''\nPUBLISHER_KEYS_DEFAULT=''\necho installing\n"),
 		"SHA256SUMS":               []byte("sums\n"),
+	}
+	for _, n := range without {
+		delete(files, n)
 	}
 	for n, b := range files {
 		os.WriteFile(filepath.Join(dir, n), b, 0o644)

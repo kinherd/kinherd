@@ -3,7 +3,10 @@
 package server
 
 import (
+	"database/sql"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -14,6 +17,59 @@ import (
 	"kinherd.dev/hub/server/internal/store"
 )
 
+// creditsReport serves POST /v1/credits/reports (docs/CREDITS.md, "Reports"): a client key reports a request of its own.
+func (s *Server) creditsReport(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
+	if p.Kind != store.KindClient {
+		apierr.Write(w, apierr.Forbidden, "only the client key that made the request can report it")
+		return
+	}
+	var in struct {
+		Request string `json:"request"`
+		Reason  string `json:"reason"`
+	}
+	if !decodeCredits(w, r, &in) {
+		return
+	}
+	now := time.Now()
+	d, dup, err := s.st.ReportRequest(p.Owner, p.KeyID, in.Request, in.Reason, now)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		apierr.Write(w, apierr.NotFound, fmt.Sprintf("this key made no request with this X-Request-ID that can be reported: one that another account's device answered for credits in the last %d days", pairDetailDays))
+	case errors.Is(err, store.ErrReportLimit):
+		w.Header().Set("Retry-After", strconv.Itoa(untilTomorrow(now)))
+		apierr.Write(w, apierr.QuotaExceeded, fmt.Sprintf("an account can report %d uses per UTC day", credits.ReportsPerDay))
+	case err != nil:
+		creditsFail(w, err)
+	default:
+		s.creditsNudge()
+		writeJSON(w, 200, map[string]any{"report": d.Report, "entry": d.Entry, "reason": d.Reason, "at": d.At, "duplicate": dup})
+	}
+}
+
+// untilTomorrow is the seconds until the next UTC day.
+func untilTomorrow(now time.Time) int {
+	return int(now.UTC().Truncate(24*time.Hour).Add(24*time.Hour).Sub(now)/time.Second) + 1
+}
+
+// creditsStop serves POST /v1/credits/stop (docs/CREDITS.md, "Stop offering everything").
+func (s *Server) creditsStop(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
+	if p.Kind != auth.KindAdmin && !hasScope(p, ScopeListingsWrite) {
+		apierr.Write(w, apierr.Forbidden, "only the admin or a client key with scope "+ScopeListingsWrite+" may end the account's offers")
+		return
+	}
+	owner, ok := s.ownerScope(w, r, p)
+	if !ok {
+		return
+	}
+	ls, err := s.st.StopOffering(owner, time.Now())
+	if err != nil {
+		slog.Error("ending an account's offers failed", "owner", owner, "err", err)
+		apierr.Write(w, apierr.Unavailable, "could not store the listings; try again")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"owner": owner, "stopped": ls})
+}
+
 // creditsAPI serves GET /v1/credits, /v1/credits/history and /v1/credits/daily (docs/CREDITS.md, "Owner API"):
 // the caller's owner's balance, entries and daily spend and earnings.
 func (s *Server) creditsAPI(w http.ResponseWriter, r *http.Request, p *auth.Principal, path string) {
@@ -23,6 +79,14 @@ func (s *Server) creditsAPI(w http.ResponseWriter, r *http.Request, p *auth.Prin
 	}
 	if !s.creditsMode() {
 		apierr.Write(w, apierr.MarketDisabled, "credits are off on this hub (market.enabled and market.priceTable)")
+		return
+	}
+	if post := map[string]func(http.ResponseWriter, *http.Request, *auth.Principal){"/v1/credits/reports": s.creditsReport, "/v1/credits/stop": s.creditsStop}[path]; post != nil {
+		if r.Method != http.MethodPost {
+			notAllowed(w, "POST", false)
+			return
+		}
+		post(w, r, p)
 		return
 	}
 	if r.Method != http.MethodGet {

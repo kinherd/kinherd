@@ -469,6 +469,17 @@ func TestOperatorContract(t *testing.T) {
 	earn := sale("r:1")
 	c.call("POST", ledger+"/reversals", fmt.Sprintf(`{"entry":%d,"reason":"a test","actor":"billing","ref":"v1"}`, earn))
 	sale("r:2")
+	for o, reason := range map[int64]string{robot: "wrong", owner: "attack"} {
+		es, err := e.st.CreditEntries(o, 0, 1)
+		if err != nil || len(es) != 1 {
+			t.Fatalf("the last entry of %d: %v %v", o, es, err)
+		}
+		if _, _, err := e.st.ReportUse(o, es[0].ID, reason, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.narrows(ledger+"/reports", "reports", "limit=1", nil)
+	c.narrows(ledger+"/reports", "reports", "after=1", func(x object) bool { return whole(x["report"]) > 1 })
 	if _, err := e.st.Reserve(store.HoldRequest{Ref: "r:3", Buyer: robot, KeyName: "app", Model: "stub-embed", Source: store.HoldRelay, Amount: credits.Unit,
 		FeeBps: 1500, ExpiresAt: time.Now().Add(time.Hour), Seller: owner, NodeKey: tv, SizeClass: credits.SizeS, PriceVersion: "p1"}); err != nil {
 		t.Fatal(err)

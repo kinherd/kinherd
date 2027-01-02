@@ -90,6 +90,12 @@ func (s *Server) adminCredits(w http.ResponseWriter, r *http.Request, path strin
 			return
 		}
 		s.adminCreditLift(w, r, id)
+	case path == "/reports":
+		if !get {
+			notAllowed(w, "GET", false)
+			return
+		}
+		s.adminCreditReports(w, r)
 	case path == "/canary":
 		switch {
 		case get:
@@ -230,6 +236,33 @@ func (s *Server) adminCreditEntries(w http.ResponseWriter, r *http.Request) {
 		next = es[len(es)-1].ID
 	}
 	writeJSON(w, 200, map[string]any{"entries": es, "next": next})
+}
+
+func (s *Server) adminCreditReports(w http.ResponseWriter, r *http.Request) {
+	after := int64(0)
+	if v := r.URL.Query().Get("after"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			apierr.Write(w, apierr.BadRequest, "after: a report id")
+			return
+		}
+		after = n
+	}
+	limit := queryInt(r, "limit", 500)
+	if limit < 1 || limit > 1000 {
+		apierr.Write(w, apierr.BadRequest, "limit: 1-1000")
+		return
+	}
+	rs, err := s.st.CreditReports(after, limit)
+	if err != nil {
+		creditsFail(w, err)
+		return
+	}
+	var next any
+	if len(rs) > 0 {
+		next = rs[len(rs)-1].Report
+	}
+	writeJSON(w, 200, map[string]any{"reports": rs, "next": next})
 }
 
 func (s *Server) adminCreditBalances(w http.ResponseWriter, r *http.Request) {

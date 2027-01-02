@@ -24,7 +24,7 @@ var routePaths = []string{"/v1/nodes/pair", "/v1/nodes/pair/device", "/v1/nodes/
 	"/v1/embed", "/v1/nodes", "/v1/nodes/", "/v1/peers", "/v1/peers/", "/v1/nodes/refresh", "/v1/peers/refresh", "/v1/nodes/register", "/v1/nodes/connect",
 	"/v1/nodes/tv/probe", "/v1/nodes/tv/estimate", "/v1/registry", "/v1/registry/", "/v1/registry/devices", "/v1/registry/models", "/v1/registry/results",
 	"/v1/registry/probes", "/v1/route", "/v1/sealing/keys", "/v1/listings", "/v1/wallet", "/v1/earnings", "/v1/spend",
-	"/v1/credits", "/v1/credits/history", "/v1/credits/daily", "/v1/teams", "/v1/budget", "/v1/provision/requests",
+	"/v1/credits", "/v1/credits/history", "/v1/credits/daily", "/v1/credits/reports", "/v1/credits/stop", "/v1/teams", "/v1/budget", "/v1/provision/requests",
 	"/v1/publishers", "/v1/trust", "/v1/revocations", "/v1/recipes/match", "/v1/packages", "/v1/packages/none/1/manifest.json",
 	"/v1/admin/probes", "/v1/admin/events", "/v1/admin/keys", "/v1/admin/none", "/v1/none",
 	"/openai/v1/models", "/openai/v1/models/none", "/openai/v1/embeddings", "/openai/v1/chat/completions", "/openai/v1/responses", "/openai/v1/none",

@@ -151,6 +151,14 @@ GET /v1/credits/daily: 401 unauthorized | 403 market_disabled | 403 forbidden | 
 PUT /v1/credits/daily: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
 DELETE /v1/credits/daily: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
 POST /v1/credits/daily: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+GET /v1/credits/reports: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+PUT /v1/credits/reports: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+DELETE /v1/credits/reports: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+POST /v1/credits/reports: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+GET /v1/credits/stop: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+PUT /v1/credits/stop: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+DELETE /v1/credits/stop: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
+POST /v1/credits/stop: 401 unauthorized | 403 market_disabled | 403 forbidden | 403 node_pending | 403 forbidden | 403 market_disabled
 GET /v1/teams: 401 unauthorized | 200 | 403 forbidden | 403 node_pending | 403 forbidden | 200
 PUT /v1/teams: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed
 DELETE /v1/teams: 401 unauthorized | 405 method_not_allowed | 403 forbidden | 403 node_pending | 403 forbidden | 405 method_not_allowed

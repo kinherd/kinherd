@@ -194,6 +194,11 @@ func TestDeviceRequestNumbersAreGivenOnce(t *testing.T) {
 	restart()
 	request("after a deletion and a restart", false)
 
+	// both hubs on one database: the older one gives numbers and does not write them down
+	request("an older hub beside this one", true)
+	request("an older hub beside this one", true)
+	request("after the older hub's", false)
+
 	// an older hub knows nothing of the number: as its database is, and as it leaves one that was updated before
 	for _, when := range []string{"from an older hub", "back from an older hub"} {
 		if when == "from an older hub" {

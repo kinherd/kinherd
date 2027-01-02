@@ -15,6 +15,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - The page shows which of your devices are connected but waiting, and why.
 - A phone or TV that waits for its screen says so: "as soon as its screen has been off for 5 minutes".
 - A device that is too old for this page says "needs an update" and names the model.
+- A computer that is connected while its model server is down says "no model ready", and where to look for the reason.
 - Each answer names the device. Its sealing key is under "How this is protected", so you can compare it with the key the device shows.
 - If a device you know comes with a different or invalid key, the page sends nothing. You can accept a changed key after comparing it.
 - If a device stops serving while the page is open, or pauses while you ask, the page says so in plain words.

@@ -397,7 +397,7 @@ func TestTryPage(t *testing.T) {
 		`<li data-states="in-use"> <div class="name">pc <span class="badge">in use, or just used</span></div> <div class="meta"><span>It answers as soon as it has had nothing else to do for 5 minutes.`,
 		`<li data-states="warm"> <div class="name">box`, `<li data-states="metered"> <div class="name">car`,
 		`<div class="name">lamp <span class="badge">paused</span></div> <div class="meta"><span>It waits and says: a &lt;new&gt; reason.`,
-		`<li data-states="off"> <div class="name">attic`, `<li data-states="empty"> <div class="name">new <span class="badge">no model for this page</span>`,
+		`<li data-states="off"> <div class="name">attic`, `<li data-states="empty"> <div class="name">new <span class="badge">no model ready</span></div> <div class="meta"><span>It answers as soon as a model that this page can use is running on it. On a computer, <code>kinherd-node status</code> says why it is not.</span>`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("not on the page: %s", want)

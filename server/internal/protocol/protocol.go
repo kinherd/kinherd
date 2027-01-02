@@ -49,6 +49,9 @@ const (
 	// FeatureRevocations: the node applies signed revocation lists and their max-age rule (docs/REVOCATION.md). Once
 	// the hub publishes lists, other owners' jobs go only to nodes that announced it.
 	FeatureRevocations = "revocations"
+	// FeatureSealedOthers: the node runs a chat of another owner only when it came sealed, and refuses an unsealed one
+	// with 403. The hub sends it none.
+	FeatureSealedOthers = "sealed-others"
 )
 
 // TaskChat is the model task of chat (LLM) models: run bodies are OpenAI chat completion requests

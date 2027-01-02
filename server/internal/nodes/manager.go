@@ -765,12 +765,15 @@ type Candidate struct {
 	PerBuyer bool
 	// Revocations: the node announced protocol.FeatureRevocations (it applies signed revocation lists).
 	Revocations bool
+	// SealedOthers: the node announced protocol.FeatureSealedOthers (it refuses unsealed chats of other owners).
+	SealedOthers bool
 }
 
 // candidateOf is node n offering mo, at place rank. Called under Manager.mu.
 func candidateOf(n *Node, mo protocol.Model, rank int) Candidate {
 	return Candidate{Name: n.Name, KeyID: n.KeyID, Rank: rank, Model: mo, Device: n.Device, LatencyMS: n.ewma[mo.ID], Protected: n.protect != nil, LAN: n.LANLink,
-		SealAlias: n.HasFeature(protocol.FeatureSealAlias), PerBuyer: n.perBuyer(), Revocations: n.HasFeature(protocol.FeatureRevocations)}
+		SealAlias: n.HasFeature(protocol.FeatureSealAlias), PerBuyer: n.perBuyer(), Revocations: n.HasFeature(protocol.FeatureRevocations),
+		SealedOthers: n.HasFeature(protocol.FeatureSealedOthers)}
 }
 
 // Candidates lists the routable nodes offering id, best first.

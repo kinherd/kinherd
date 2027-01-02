@@ -822,10 +822,11 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   ([REVOCATION.md](REVOCATION.md)): every job is checked against it (with the chat package's manifest digest), and a
   chat model the list names is refused (503) and unloaded until the node restarts with a list that does not name it.
 - **Other owners.** A job of another owner, or one the hub does not name an owner for, runs only when it came in a
-  sealed envelope that this phone opened and the package is signed by a trusted key; else the answer is 403. The hub
-  turns that 403 into 502 `peer_unavailable` and tries no other device. Other owners therefore reach a chat model on a
-  phone only with a sealed request to `/v1/models/{id}/run` (or through the proxy, [PROXY.md](PROXY.md)), not with the
-  OpenAI or Anthropic routes of the hub. A revoked package, a revocation list that is missing or too old, and a phone
+  sealed envelope that this phone opened and the package is signed by a trusted key; else the answer is 403. The
+  app says so in its hello (`sealed-others`), so a hub that relays unsealed chats sends those to another device that has the
+  model. Without one it answers 412 `sealing_required`. Other owners therefore reach a chat model on a phone only with a
+  sealed request to `/v1/models/{id}/run` (or through the proxy, [PROXY.md](PROXY.md)), not with the OpenAI or Anthropic
+  routes of the hub. An older hub may pick the phone for an unsealed chat and then answers 502 `peer_unavailable`. A revoked package, a revocation list that is missing or too old, and a phone
   that is paused by the owner protections answer 503.
   - One answer has at most **400 tokens**, or the package's `maxTokens` if that is less. The owner's own requests keep
     `maxTokens`.

@@ -448,9 +448,10 @@ carries that hash.
 ### Nodes without a job key
 
 A sealed request for a model whose nodes advertise no job key gets 409 `job_key_unknown`; the hub never forwards a
-sealed body to a node that did not advertise the kid. Sealing is opt-in per request, with two exceptions that answer an
-unsealed job with 412 `sealing_required`: a hub in [hosted mode](SERVER.md#hosted-mode), and other accounts' devices in
-credits mode ([CREDITS.md](CREDITS.md)).
+sealed body to a node that did not advertise the kid. Sealing is opt-in per request, with three exceptions that answer an
+unsealed job with 412 `sealing_required`: a hub in [hosted mode](SERVER.md#hosted-mode), other accounts' devices in
+credits mode ([CREDITS.md](CREDITS.md)), and a chat with a model that only other accounts' phones have
+([LLM.md](LLM.md), *Other owners*).
 
 ## 7. Error codes
 

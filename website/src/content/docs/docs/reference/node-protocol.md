@@ -88,7 +88,10 @@ Authorization: Bearer <node token>
   ([E2E.md](https://github.com/kinherd/kinherd/blob/main/docs/E2E.md) §3, *Per-buyer keys*). `sealed-chat`: the node answers sealed runs of its chat models. The Linux
   and macOS node lists it in versions after 0.3.8. When its `device.os` starts with `Linux ` or `macOS` and the feature
   is missing, the hub does not name the node to clients that want to seal a chat; any other node counts as able to,
-  because the Android app answers sealed chats and does not list the feature.
+  because the Android app answers sealed chats and does not list the feature. `sealed-others`: the node runs a chat of
+  another owner only when it came sealed, and answers 403 to an unsealed one. The hub then sends it no unsealed chat of
+  another owner and takes the next device. The Android app lists it in versions after 0.3.8; an older app names no package for
+  its chat models, so they stay with their owner. The Linux and macOS node runs unsealed chats too.
 - `jobKey` (optional): the node's current job key for end-to-end sealing, signed by its device key
   (`{"v":1,"kid","pub","iat","exp","device":{"alg","pub"},"sig"}`, [E2E.md](https://github.com/kinherd/kinherd/blob/main/docs/E2E.md) §2). The hub verifies it and
   ignores an invalid one; only nodes with a valid job key get sealed runs. Older hubs ignore it. The welcome then

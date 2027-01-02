@@ -154,6 +154,8 @@ type offer struct {
 	keyID     int64 // the node's key id
 	tier      int   // credits mode: tierOwn, tierShared or tierPriced (credits_market.go); 0 otherwise
 	sealAlias bool  // the node opens requests bound to its alias (protocol.FeatureSealAlias; alias.go)
+	// the node refuses an unsealed chat of another owner (protocol.FeatureSealedOthers)
+	sealedOthers bool
 	// pseudo: with per-buyer keys, the buyer's pseudonym for another account's device that offers them: the buyer
 	// gets that device's per-buyer bundle and alias (alias.go). "" otherwise.
 	pseudo string
@@ -220,7 +222,7 @@ func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *
 	shares := sync.OnceValue(func() store.Shares { return s.sharesWith(b.p.Owner) })
 	var visible, out []offer
 	for _, c := range cands {
-		o := offer{node: c.Name, seller: s.ownerOfKey(c.KeyID), keyID: c.KeyID, rank: c.Rank, modelInfo: c.Model, lan: c.LAN, sealAlias: c.SealAlias}
+		o := offer{node: c.Name, seller: s.ownerOfKey(c.KeyID), keyID: c.KeyID, rank: c.Rank, modelInfo: c.Model, lan: c.LAN, sealAlias: c.SealAlias, sealedOthers: c.SealedOthers}
 		o.latency, _ = s.latencyOf(id, c.LatencyMS, c.Device)
 		if l := byNode[c.Name]; l != nil && l.Owner == o.seller { // a listing left over from a previous owner is void
 			o.listing = l
@@ -393,6 +395,11 @@ func (s *Server) routeMarket(ctx context.Context, ri *reqInfo, id, ct string, bo
 		}
 		return routed{}, f
 	}
+	if ri.sealedTo == "" {
+		if os = takeUnsealed(os, b.p.Owner); len(os) == 0 {
+			return routed{}, apierr.Fail(apierr.SealingRequired, "the devices with %s take other people's chats only sealed: %s", id, sealingPointer)
+		}
+	}
 	if s.creditsMode() {
 		s.noteShown(ri, os) // alias.go: answers name other accounts' devices by their alias
 	}
@@ -424,6 +431,13 @@ func (s *Server) routeMarket(ctx context.Context, ri *reqInfo, id, ct string, bo
 		out.obj.Set("charged", charged)
 	}
 	return out, f
+}
+
+// takeUnsealed keeps the offers whose node runs an unsealed request of owner.
+func takeUnsealed(os []offer, owner int64) []offer {
+	return slices.DeleteFunc(os, func(o offer) bool {
+		return o.sealedOthers && o.seller != owner && o.modelInfo.Task == protocol.TaskChat
+	})
 }
 
 // runOffers runs the request on the best free node of os and counts its tokens, also when the run ended midway

@@ -69,7 +69,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 **Chat models on a phone**
 
 - Other people can use a chat model on your phone too, when its package is signed by a key the phone trusts, your hub has that package, and you share the phone or put the model on the market. Without a signed package the model stays yours only.
-- The phone takes such a request only sealed, so the hub passes on the question and the answer without reading them. The phone stores and logs neither. Such a request comes from the sealing API or the proxy. One through the OpenAI or Anthropic API of the hub fails when the hub picks the phone.
+- The phone takes such a request only sealed, so the hub passes on the question and the answer without reading them. The phone stores and logs neither. Such a request comes from the sealing API or the proxy. One through the OpenAI or Anthropic API of the hub goes to another device with the model, and fails when there is none.
 - An answer for somebody else has at most 400 tokens. Your own answers are as long as before.
 - Your own chat goes first: it waits for one answer for somebody else at most.
 - The card "Chat models" in the app says who can use each model: "Only you" without a signed package, else what you chose on the hub. If your hub does not have the package, the model is yours only, and the card says so.

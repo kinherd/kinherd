@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"kinherd.dev/hub/server/internal/auth"
@@ -238,5 +239,48 @@ func TestStoreManifestReadError(t *testing.T) {
 	s.mcache.mu.Unlock()
 	if cachedErr || !cachedMissing {
 		t.Fatalf("read error cached %v, not found cached %v", cachedErr, cachedMissing)
+	}
+}
+
+// A phone runs another owner's chat only sealed and says so in its hello. An unsealed chat of a group's member then goes to the
+// computer with the same model, and without one it is refused with the reason. The owner and sealed requests still get the phone.
+func TestUnsealedChatsPassOverAPhone(t *testing.T) {
+	priv, trust := publisher(t)
+	e := newMarketEnv(t, trust)
+	files := chatPkgFiles(t, priv, "talk", "1")
+	if r := e.do("POST", "/v1/admin/packages", adminKey, tarBytes(files), "Content-Type", "application/x-tar"); r.status != 201 {
+		t.Fatalf("upload: %d %s", r.status, r.body)
+	}
+	talk := fakenode.ChatModel("talk")
+	talk.ManifestSHA256 = manifestSum(files)
+	bob, carol, dan := e.owner("bob"), e.owner("carol"), e.owner("dan")
+	_ = e.st.Grant(bob, credits.Unit, "g", "")
+	phone := atomic.Int64{}
+	job, _ := e.sealedNode(carol, "carol.phone", fakenode.Options{Models: []protocol.Model{talk}, Features: []string{protocol.FeatureSealedOthers},
+		Seen: func(protocol.Run) { phone.Add(1) }})
+	e.list("carol.phone", "talk", 1000, store.VisibilityMarket) // the cheaper one
+	bobKey, carolKey := e.ownerKey("bob-app", "client", bob), e.ownerKey("carol-app", "client", carol)
+	ask := func(key string) resp {
+		return e.do("POST", "/openai/v1/chat/completions", key, []byte(`{"model":"talk","messages":[{"role":"user","content":"hi"}]}`))
+	}
+	if r := ask(bobKey); r.status != 412 || errCode(t, r) != "sealing_required" || phone.Load() != 0 {
+		t.Errorf("only the phone: %d %s", r.status, r.body)
+	}
+	if r := ask(carolKey); r.status != 200 || phone.Load() != 1 {
+		t.Errorf("its owner: %d %s", r.status, r.body)
+	}
+	if r, _ := e.sealedRunTo(bobKey, "talk", "carol.phone", job, 100); phone.Load() != 2 { // no chat in it: the phone refuses what it opened
+		t.Errorf("sealed: %d %s", r.status, r.body)
+	}
+	e.chatNode(dan, "dan.pc", fakenode.Options{Models: []protocol.Model{talk}})
+	e.list("dan.pc", "talk", 2000, store.VisibilityMarket)
+	eventually(t, "the computer has the model too", func() bool { return len(e.srv.nodes.Candidates("talk")) == 2 })
+	for range 5 {
+		if r := ask(bobKey); r.status != 200 {
+			t.Errorf("phone and computer: %d %s", r.status, r.body)
+		}
+	}
+	if phone.Load() != 2 {
+		t.Errorf("the phone got %d requests, want 2", phone.Load())
 	}
 }

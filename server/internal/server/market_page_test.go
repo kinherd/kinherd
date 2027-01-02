@@ -172,10 +172,25 @@ func (failingPrices) CurrentPriceTable(time.Time) (store.PriceTableRow, bool, er
 	return store.PriceTableRow{}, false, errors.New("unreadable")
 }
 
+// oncePrices is a price book that cannot be read the first time.
+type oncePrices struct {
+	priceBook
+	read bool
+}
+
+func (p *oncePrices) CurrentPriceTable(now time.Time) (store.PriceTableRow, bool, error) {
+	if !p.read {
+		p.read = true
+		return failingPrices{}.CurrentPriceTable(now)
+	}
+	return tablePrices{}.CurrentPriceTable(now)
+}
+
 // When the prices or the listings cannot be read, the page does not say that the market is empty, and nobody keeps the answer.
 func TestMarketPageReadFails(t *testing.T) {
 	for what, fail := range map[string]func(*env){
 		"prices":   func(e *env) { e.srv.prices = failingPrices{e.st}; e.srv.invalidatePrices() },
+		"once":     func(e *env) { e.srv.prices = &oncePrices{}; e.srv.invalidatePrices() },
 		"listings": func(e *env) { e.srv.prices = tablePrices{}; e.srv.invalidatePrices(); e.st.Close() },
 	} {
 		e, _ := marketCreditsEnv(t, nil)

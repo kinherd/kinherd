@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"errors"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -339,8 +340,10 @@ func (s *Server) marketPage() (map[string]any, error) {
 	t, priced := s.priceTable(now)
 	offers := publicOffers(s.marketRows(), t)
 	if len(offers) == 0 { // priceTable and marketRows do not report their errors
-		if _, _, err := s.prices.CurrentPriceTable(now); err != nil {
+		if _, ok, err := s.prices.CurrentPriceTable(now); err != nil {
 			return nil, err
+		} else if ok != priced {
+			return nil, errors.New("the prices could not be read at first")
 		}
 		if _, err := s.st.MarketListings(); err != nil {
 			return nil, err

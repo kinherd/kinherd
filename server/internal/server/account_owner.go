@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"kinherd.dev/hub/server/internal/auth"
+	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
 )
@@ -232,16 +233,19 @@ type marketWay struct {
 }
 
 // twoWays adds what the overview of a hosted hub with credits says about its two uses, after overview. Its guide also ends
-// for somebody without a device, whose key was used and may use the market.
+// for somebody without a device, once a request ran on the market.
 func (a *accounts) twoWays(data map[string]any, u store.User) {
 	devices, keys := data["Nodes"].([]acctNode), data["Keys"].([]*acctKey)
 	own, market := ownWay{State: "none"}, marketWay{}
-	marketUsed := false
 	for _, k := range keys {
 		market.Key = market.Key || k.Market
-		marketUsed = marketUsed || k.Market && k.LastUsedAt != nil
 	}
-	data["Guide"] = !(len(devices) > 0 && data["StepRequest"].(bool)) && !marketUsed
+	guide := len(devices) == 0 || !data["StepRequest"].(bool)
+	if guide { // when a key was last used does not tell: it may have been before its switch was on
+		es, _ := a.s.led().CreditEntries(u.Owner, 0, 200)
+		guide = !slices.ContainsFunc(es, func(e store.CreditEntry) bool { return e.Kind == credits.KindSpend })
+	}
+	data["Guide"] = guide
 
 	p := &auth.Principal{Kind: store.KindClient, Owner: u.Owner, Reach: store.ReachOwn}
 	refuse := a.s.refuseSealedChat()

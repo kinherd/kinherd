@@ -4,6 +4,7 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -175,23 +176,41 @@ func TestOverviewMarket(t *testing.T) {
 }
 
 // Somebody without a device is done when a key that may use the market was used, not when one was that reaches nothing.
+// The guide of somebody without a device ends with the first request on the market, not with a list of models.
 func TestOverviewGuideEndsWithoutADevice(t *testing.T) {
 	p := newWaysPage(t)
-	use := func(secret string) {
+	p.grant(p.owner, "20")
+	_, bob := creditsUser(p.env, "bob")
+	job, _ := p.sealedNode(bob, "bob.tv", fakenode.Options{})
+	p.share("bob.tv", "stub-embed")
+	list := func(secret string) {
 		t.Helper()
 		if r := p.do("GET", "/v1/models", secret, nil); r.status != 200 {
 			t.Fatalf("models: %d %s", r.status, r.body)
 		}
 	}
-	use(p.key("own", nil))
-	p.want("none", "empty", []string{"Get started", "None of your keys may use other accounts' devices yet"}, []string{"Try a request"})
-	market := p.key("market", url.Values{"credits": {"1"}})
-	p.want("none", "empty", []string{"Get started", "You have a key that may use other accounts' devices.", "Try a request"}, nil)
-	use(market)
-	p.want("none", "empty", []string{"Two ways to use models", "You have no device yet"}, []string{"Get started", "Try a request", "pair the device"})
+	secret := p.key("laptop", nil)
+	list(secret)
+	p.want("none", "open", []string{"Get started", "None of your keys may use other accounts' devices yet"}, []string{"Try a request"})
+
+	keys, err := p.st.OwnerKeys(p.owner, false)
+	if err != nil || len(keys) != 1 {
+		t.Fatal(keys, err)
+	}
+	if r, _ := p.b.form(fmt.Sprintf("/account/credits/keys/%d/reach", keys[0].ID), p.b.csrf("/account/credits"), url.Values{"reach": {store.ReachMarket}}); r.StatusCode >= 400 {
+		t.Fatalf("switch: %d", r.StatusCode)
+	}
+	try := []string{"Get started", "You have a key that may use other accounts' devices.", "Try a request", testOrigin + "/v1/models"}
+	p.want("none", "open", try, nil)
+	list(secret)
+	p.want("none", "open", try, nil)
+
+	if r, _ := p.sealedRunTo(secret, "stub-embed", "bob.tv", job, 100); r.status != 200 {
+		t.Fatalf("run: %d %s", r.status, r.body)
+	}
+	p.want("none", "open", []string{"Two ways to use models", "You have no device yet"}, []string{"Get started", "Try a request", "pair the device"})
 }
 
-// noSummary is a ledger that cannot read the credits of an account.
 type noSummary struct{ creditLedger }
 
 func (noSummary) CreditSummary(int64, credits.EarnPolicy, time.Time) (store.CreditSummary, error) {

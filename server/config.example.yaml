@@ -162,3 +162,4 @@ market:                        # only for operators who let accounts pay each ot
   requirePerBuyerKeys: false   # ... and only devices that can do it are offered                 AIGW_MARKET_REQUIRE_PER_BUYER_KEYS
   perBuyerCache: 0             # per-buyer key bundles kept per node connection (0 = 1024)       AIGW_MARKET_PER_BUYER_CACHE
   perBuyerTimeoutMs: 0         # how long a buyer's first request waits for its bundle (0 = 3000) AIGW_MARKET_PER_BUYER_TIMEOUT_MS
+  requirePackageDigest: false  # offer others' devices only when they say which signed package they run AIGW_MARKET_REQUIRE_PACKAGE_DIGEST

@@ -63,11 +63,12 @@ type creditPriceRow struct {
 }
 
 type creditModel struct {
-	ID, Model string // ID: of its block on the page
-	Shared    bool
-	Serving   bool // in the device's current report and the device serves now: others can use it
-	OwnerOnly bool // others never get it, shared or not: see Server.ownerOnly
-	Priced    bool // the table has a price, and others can get the model; the rest is empty without one
+	ID, Model  string // ID: of its block on the page
+	Shared     bool
+	Serving    bool   // in the device's current report and the device serves now: others can use it
+	OwnerOnly  bool   // others never get it, shared or not: see Server.ownerOnly
+	NotOffered string // why accounts that do not know the device cannot use it although it serves it; "" when OwnerOnly says it
+	Priced     bool   // the table has a price, and others can get the model; the rest is empty without one
 
 	Own, Suggested string      // the owner's price of a small request ("" when there is none), and the table's
 	Asks, Gets     creditSizes // what others pay, and what of it the owner gets
@@ -296,9 +297,13 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 		listings[l.Node+"\x00"+l.Model] = l
 	}
 	live := map[int64]map[string]protocol.Model{}
+	notOffered := map[string]string{} // by block
 	online := map[int64]bool{}
 	wait := map[int64]*waiting{}
 	for _, n := range a.s.nodes.Snapshot() {
+		if !slices.ContainsFunc(ks, func(k store.Key) bool { return k.ID == n.KeyID }) {
+			continue
+		}
 		online[n.KeyID] = n.Online
 		if n.Online {
 			wait[n.KeyID] = waitingFor(n.Protections)
@@ -308,6 +313,7 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 		}
 		for _, m := range n.Models {
 			live[n.KeyID][m.ID] = m
+			notOffered[shareBlock(n.KeyID, m.ID)] = a.s.whyNotOffered(n, m)
 		}
 	}
 	var devs []creditDevice
@@ -360,6 +366,9 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 			mo, reported := live[k.ID][id]
 			m := creditModel{ID: shareBlock(k.ID, id), Model: id, Shared: offered(l), Serving: d.Online && d.Wait == nil && reported,
 				OwnerOnly: reported && a.s.ownerOnly(mo)}
+			if !m.OwnerOnly {
+				m.NotOffered = notOffered[m.ID]
+			}
 			if havePrices && !m.OwnerOnly {
 				l.Model = id
 				if !m.Shared && a.s.leftover(table, l) { // what the switch will do

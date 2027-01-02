@@ -37,6 +37,11 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - The page explains that credits are never money, that owners set prices, that your own devices cost nothing, what share the hub keeps, and how to use or offer a device.
 - The benchmark registry links to the market page when the hub has credits switched on. Hosts that show only the website have the page too.
 - A chat model on a node that cannot answer sealed chats is no longer shown as on offer.
+- After 5 requests in 10 minutes that reached a stranger's device and cost nothing, because of the one who sent them, the device is not offered to that account until the first of them is 10 minutes old. The answer says why and when to try again. Your own devices and your groups are not affected.
+- When every device that you could use for a model is only busy with other requests, `GET /v1/sealing/keys` says so with `429 busy` and when to try again. It was an empty list.
+- A device that takes requests and does not answer them, 3 times in 10 minutes, is not offered to that account for the rest of this time, and to nobody when two accounts saw it. It comes back by itself.
+- Models on a stranger's device are offered for credits only when they are the hub's own signed packages. A folder that nobody signed on a Linux or Mac node, every model of a node older than 0.3.2, and another package under the same name are no longer offered; you and your groups keep using it. The Android app 0.3.7 stays on offer. An operator can ask every device to name its package with `market.requirePackageDigest`.
+- The page Credits says why one of your models is not offered to others, and so does `notOffered` in `GET /v1/listings`.
 
 **The overview of your account**
 

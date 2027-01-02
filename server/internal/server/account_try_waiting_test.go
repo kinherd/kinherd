@@ -35,9 +35,11 @@ const (
 )
 
 // pcHub is a hub with credits where alice has the computer "pc", which serves stub-embed, rare and the chat model talk.
-// stub-embed is on the market, and the computer is shared with the group that bob is in.
+// stub-embed is on the market, and the computer is shared with the group that bob is in. stub-embed and rare are packages of
+// the hub.
 type pcHub struct {
 	*env
+	named      *strings.Replacer // puts the digests of these packages into a frame
 	alice      *acctBrowser
 	owner      int64
 	job        *ecdh.PrivateKey
@@ -50,7 +52,9 @@ type pcHub struct {
 func newPCHub(t *testing.T) *pcHub {
 	t.Helper()
 	h := &pcHub{outbox: make(chan any)}
+	priv, trust := publisher(t)
 	h.env = accountEnv(t, func(c *config.Config) {
+		trust(c)
 		c.Accounts.Registration = store.RegistrationOpen
 		c.Groups.Enabled = true
 		c.Market.Enabled, c.Market.PriceTable = true, true
@@ -72,8 +76,21 @@ func newPCHub(t *testing.T) *pcHub {
 	}
 	h.owner = owner["alice"]
 	h.grant(owner["carol"], "50")
+	now := time.Now().UTC().Truncate(time.Second)
+	if r := h.do("POST", "/v1/admin/revocations", adminKey, revDoc(t, priv, 1, now, now.Add(24*time.Hour), nil, nil)); r.status != 201 {
+		t.Fatalf("revocations: %d %s", r.status, r.body)
+	}
+	var names []string
+	for _, id := range []string{"stub-embed", "rare"} {
+		files := pkgFiles(t, priv, id, "1", []byte(id))
+		if r := h.do("POST", "/v1/admin/packages", adminKey, tarBytes(files), "Content-Type", "application/x-tar"); r.status != 201 {
+			t.Fatalf("upload: %d %s", r.status, r.body)
+		}
+		names = append(names, `"id":"`+id+`",`, `"id":"`+id+`","manifestSha256":"`+manifestSum(files)+`",`)
+	}
+	h.named = strings.NewReplacer(names...)
 	var free protocol.Heartbeat
-	if err := json.Unmarshal([]byte(pcFree), &free); err != nil {
+	if err := json.Unmarshal([]byte(h.named.Replace(pcFree)), &free); err != nil {
 		t.Fatal(err)
 	}
 	job, id := h.sealedNode(h.owner, "alice.pc", fakenode.Options{Models: free.Models, Protections: free.Protections, Outbox: h.outbox,
@@ -106,6 +123,7 @@ func newPCHub(t *testing.T) *pcHub {
 // says sends frame as the computer does and waits until the hub heard it.
 func (h *pcHub) says(frame string) {
 	h.t.Helper()
+	frame = h.named.Replace(frame)
 	var hb protocol.Heartbeat
 	if err := json.Unmarshal([]byte(frame), &hb); err != nil {
 		h.t.Fatal(err)

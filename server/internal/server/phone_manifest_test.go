@@ -157,8 +157,8 @@ func steady(t *testing.T, body []byte) string {
 }
 
 // A phone that reports which signed package backs a picture model is listed, priced, offered and routed to exactly as
-// one that does not, whether or not the hub has that package.
-func TestPhoneManifestDigestChangesNoOffer(t *testing.T) {
+// one that does not. When the hub does not have that package, only strangers who would pay with credits lose the model.
+func TestPhoneManifestDigest(t *testing.T) {
 	for _, creditsMode := range []bool{false, true} {
 		t.Run(fmt.Sprintf("credits=%v", creditsMode), func(t *testing.T) {
 			today := phoneView(t, creditsMode, func(string) string { return "" })
@@ -168,13 +168,20 @@ func TestPhoneManifestDigestChangesNoOffer(t *testing.T) {
 					t.Fatalf("no %q in:\n%s", want, today)
 				}
 			}
-			for name, digest := range map[string]func(string) string{
-				"in the store":       func(stored string) string { return stored },
-				"unknown to the hub": func(string) string { return strings.Repeat("ab", 32) },
-			} {
-				if got := phoneView(t, creditsMode, digest); got != today {
-					t.Errorf("digest %s:\n%s\nwithout one:\n%s", name, got, today)
-				}
+			if got := phoneView(t, creditsMode, func(stored string) string { return stored }); got != today {
+				t.Errorf("digest in the store:\n%s\nwithout one:\n%s", got, today)
+			}
+			want := today
+			if creditsMode {
+				want = strings.NewReplacer(
+					"sam clip err=<nil>\n  carol.phone own=false shared=false quote=1 listed=true prices=map[L:16 M:4 S:1]\n", "sam clip err=<nil>\n",
+					`"location":"peer:ALIAS-PHONE","memoryMB":40,"name":"CLIP","nodes":["ALIAS-PHONE","ALIAS-PC"]`, `"location":"peer:ALIAS-PC","memoryMB":40,"name":"CLIP","nodes":["ALIAS-PC"]`,
+					`{"models":["clip","pets"],"name":"ALIAS-PHONE"`, `{"models":["pets"],"name":"ALIAS-PHONE"`,
+					`"model":"clip","node":"carol.phone","online"`, `"model":"clip","node":"carol.phone","notOffered":"Not offered for credits: the package on this device is not the one that this hub has as version 1.","online"`,
+				).Replace(today)
+			}
+			if got := phoneView(t, creditsMode, func(string) string { return strings.Repeat("ab", 32) }); got != want {
+				t.Errorf("digest unknown to the hub:\n%s\nwant:\n%s", got, want)
 			}
 		})
 	}

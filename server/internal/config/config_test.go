@@ -264,3 +264,17 @@ func TestEventsConfig(t *testing.T) {
 		t.Fatalf("dev switch: %v", err)
 	}
 }
+
+func TestRequirePackageDigest(t *testing.T) {
+	for v, want := range map[string]bool{"": false, "true": true} {
+		c, err := Load("", func(k string) string {
+			if k == "AIGW_MARKET_REQUIRE_PACKAGE_DIGEST" {
+				return v
+			}
+			return ""
+		})
+		if err != nil || c.Market.RequirePackageDigest != want {
+			t.Errorf("%q: %v %v", v, c.Market.RequirePackageDigest, err)
+		}
+	}
+}

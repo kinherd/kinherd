@@ -24,6 +24,7 @@ function run(name, args, env) {
   const log = openSync(join(data, name + '.log'), 'a')
   const c = spawn(join(bin, name), args, { env: { PATH: process.env.PATH, HOME: data, ...env }, stdio: ['ignore', log, log] })
   children.push(c)
+  return c
 }
 async function stop() {
   for (const c of children) c.kill('SIGTERM')
@@ -43,7 +44,7 @@ async function call(method, path, body, headers) {
   return res.json()
 }
 
-const hard = setTimeout(async () => { console.error('the test hangs'); await stop(); process.exit(2) }, 90_000)
+const hard = setTimeout(async () => { console.error('the test hangs'); await stop(); process.exit(2) }, 120_000)
 let browser
 try {
   // A hosted hub with credits has every switch of the account pages.
@@ -69,19 +70,29 @@ try {
   await page.click('form[data-action=register] button[type=submit]')
   await page.waitForURL('**/account/welcome')
 
+  const pair = async (name) => {
+    await page.goto(hub + '/account/devices')
+    await page.click('form[action="/account/devices/pair"] button')
+    const code = (await page.locator('dd.usercode').textContent()).trim()
+    return (await call('POST', '/v1/nodes/pair', { code, name }, json)).nodeToken
+  }
+  const device = (token, name, models, ...more) => run('fakenode', ['-hub', `ws://localhost:${port}`, '-token', token, '-device-key', join(data, name + '-key'), '-models', models, ...more], {})
+
+  console.log('the page to try the devices, without one')
+  await page.goto(hub + '/account/try')
+  assert.match(await page.locator('main').innerText(), /You have no device yet/)
+  await page.click('main a.button')
+  await page.waitForURL('**/account/devices')
+
   console.log('pair a device')
-  await page.goto(hub + '/account/devices')
-  await page.click('form[action="/account/devices/pair"] button')
-  const code = (await page.locator('dd.usercode').textContent()).trim()
-  const { nodeToken } = await call('POST', '/v1/nodes/pair', { code, name: 'tv' }, json)
-  run('fakenode', ['-hub', `ws://localhost:${port}`, '-token', nodeToken, '-device-key', join(data, 'device-key'), '-models', 'stub-embed:image-embedding,stub-llm:chat'], {})
+  device(await pair('tv'), 'tv', 'stub-embed:image-embedding,stub-llm:chat,stub-names:image-classification')
   await until('the device is online', async () => { await page.goto(hub + '/account/devices'); return await page.locator('.badge.on').count() === 1 })
 
   console.log('the sealing vectors, on the page that seals and under its policy')
   await page.goto(hub + '/account/try')
   const vectors = JSON.parse(readFileSync(join(import.meta.dirname, '../../../sealing/testdata/vectors.json'), 'utf8'))
   const sealing = await page.evaluate(async (v) => {
-    const x = await import(document.querySelector('script[type=module]').src), subtle = crypto.subtle
+    const x = await import('/account/static/sealed.js'), subtle = crypto.subtle
     const bytes = (h) => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16)), b64url = (b) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '')
     const pair = async (secret, pub) => {
       const key = { kty: 'OKP', crv: 'X25519', x: b64url(bytes(pub)) }
@@ -109,7 +120,7 @@ try {
 
   console.log('a known device is never passed over for an unknown one')
   const chosen = await page.evaluate(async ({ jobKey: a, jobKeyES256: b }) => {
-    const x = await import(document.querySelector('script[type=module]').src)
+    const x = await import('/account/static/sealed.js')
     const phone = { node: 'phone', jobKey: a.bundle }, tv = { node: 'tv', jobKey: b.bundle }, broken = { ...phone, jobKey: { ...a.bundle, exp: a.bundle.exp - 1 } }
     const choose = (pins, ...entries) => {
       for (const node of ['phone', 'tv', 'old name']) localStorage.removeItem('kinherd.device.' + node)
@@ -135,62 +146,166 @@ try {
     'known, with a price': 'This device asks for credits, and this page spends none.', 'known, without a key': true, 'known by its key, new name': 'tv',
     'known name, another key': 'device_changed', 'known name, another key, wrong signature': wrong })
 
-  console.log('a message and a picture to the own device, sealed')
+  const credits = async () => { await page.goto(hub + '/account'); return page.locator('.balance-line b').textContent() }
+  const balance = await credits()
+  await page.goto(hub + '/account/try')
+  const form = (kind) => page.locator(`form[data-kind=${kind}]`), card = (kind) => page.locator('section', { has: form(kind) }), answer = (kind) => card(kind).locator('.answer')
+  const send = (kind) => form(kind).locator('button[type=submit]').click()
+  const says = async (kind, text) => { await until(`${kind} says ${text}`, async () => text.test(await answer(kind).innerText())); return answer(kind).innerText() }
+  const by = (name) => new RegExp(`Answered by ${name} in [\\d.]+ seconds\\. 0 credits\\.$`)
   const bodies = []
   page.on('request', (r) => { if (r.url().includes('/account/api/try/run')) bodies.push(r.postDataBuffer()) })
-  const answered = async (what) => {
-    await page.click('#try-send')
-    await until(what, async () => /^Answered by tv .* in .* 0 credits\.$/.test(await page.locator('#try-state').textContent()))
-    return page.locator('#try-answer').textContent()
-  }
-  await page.selectOption('#try-model', 'stub-llm')
-  await page.fill('#try-text', 'a private word '.repeat(12))
-  assert.match(await answered('the chat answers'), /a private word/)
+
+  console.log('a question, with the keyboard alone')
+  await form('chat').locator('textarea').focus()
+  await page.keyboard.type('a private word '.repeat(12))
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Enter')
+  assert.match(await says('chat', by('tv')), /a private word/)
+  assert.ok(!bodies[0].includes('a private word'), 'the question left the page unsealed')
+  assert.ok(await answer('chat').evaluate((x) => x.scrollWidth <= x.clientWidth), 'a long answer runs off sideways')
+  await until('the button has the focus again', () => form('chat').locator('button').evaluate((x) => x === document.activeElement))
   const print = await page.evaluate(() => localStorage.getItem('kinherd.device.alice.tv'))
-  assert.match(await page.locator('#try-state').textContent(), new RegExp(`^Answered by tv \\(sealing key ${print.slice(0, 20).match(/..../g).join(' ')}\\) in `))
-  assert.ok(await page.locator('#try-answer').evaluate((x) => x.scrollWidth <= x.clientWidth), 'a long answer runs off sideways')
-  await page.selectOption('#try-model', 'stub-embed')
-  await page.setInputFiles('#try-picture', { name: 'a.png', mimeType: 'image/png', buffer: await page.screenshot() })
-  assert.match(await answered('the picture is answered'), /^8 numbers/)
-  assert.deepEqual(bodies.map((b) => b.subarray(0, 5).toString()), ['AIGW\x01', 'AIGW\x01'])
-  assert.ok(!bodies[0].includes('a private word'), 'the message left the page unsealed')
+  await page.click('.protected summary')
+  assert.ok((await page.locator('#try-key').innerText()).includes(`Sealing key of tv, which answered last: ${print.slice(0, 20).match(/..../g).join(' ')}.`))
 
+  console.log('names for a picture, and two pictures compared')
+  const picture = { name: 'a.png', mimeType: 'image/png', buffer: await page.screenshot() }, other = { ...picture, buffer: await card('chat').screenshot() }
+  const choose = (kind, file, i = 0) => form(kind).locator('.picture').nth(i).locator('label:not(.camera) input').setInputFiles(file)
+  await send('labels')
+  await says('labels', /^The picture is missing\. Choose one\.$/)
+  await choose('labels', picture)
+  await form('labels').locator('img').waitFor()
+  await send('labels')
+  assert.match(await says('labels', by('tv')), /^stub\s+90 %\s+other\s+10 %/)
+  await choose('labels', { name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('no picture') })
+  await says('labels', /^This browser cannot open that picture\. Try a JPEG or PNG\.$/)
+  assert.equal(await form('labels').locator('img').isVisible(), false, 'the picture before it is still there')
+
+  await choose('embedding', picture)
+  await send('embedding')
+  await says('embedding', /^The second picture is missing\. Choose one\.$/)
+  await choose('embedding', picture, 1)
+  await send('embedding')
+  assert.match(await says('embedding', by('tv')), /^They look the same, or almost the same\.\s+100 of 100/)
+  await choose('embedding', other, 1)
+  assert.equal(await answer('embedding').innerText(), '', 'the answer about the picture before it is still there')
+  await send('embedding')
+  const number = Number((await says('embedding', by('tv'))).match(/(\d+) of 100/)[1])
+  assert.ok(number < 97, `two other pictures: ${number}`)
+  assert.equal(bodies.length, 6)
+  for (const body of bodies) assert.equal(body.subarray(0, 5).toString(), 'AIGW\x01')
+
+  console.log('a picture is upright, small and on white; numbers and words')
   const shown = await page.evaluate(async () => {
-    const x = await import(document.querySelector('script[type=module]').src), canvas = document.createElement('canvas')
+    const x = await import(document.querySelector('script[type=module]').src), canvas = document.createElement('canvas'), draw = canvas.getContext('2d', { willReadFrequently: true })
+    const blob = (type) => new Promise((done) => canvas.toBlob(done, type, 1))
+    const small = async (file) => {
+      const url = await x.smallPicture(file), p = new Image()
+      p.src = url
+      await p.decode()
+      canvas.width = p.width
+      canvas.height = p.height
+      draw.drawImage(p, 0, 0)
+      return { type: url.slice(0, 15), size: [p.width, p.height], top: [...draw.getImageData(p.width / 2, 2, 1, 1).data], low: [...draw.getImageData(p.width / 2, p.height - 3, 1, 1).data] }
+    }
     canvas.width = canvas.height = 8 // nothing is drawn on it, so it is transparent
-    const jpeg = await x.smallPicture(await new Promise((done) => canvas.toBlob(done)))
-    const draw = canvas.getContext('2d')
-    draw.drawImage(await createImageBitmap(new Blob([jpeg])), 0, 0)
-    return { pixel: [...draw.getImageData(4, 4, 1, 1).data], empty: x.asText({ choices: [{ message: { content: '' } }] }) }
+    const clear = await small(await blob('image/png'))
+    canvas.width = 3000
+    canvas.height = 1500
+    draw.fillStyle = 'red'
+    draw.fillRect(0, 0, 1500, 1500)
+    draw.fillStyle = 'blue'
+    draw.fillRect(1500, 0, 1500, 1500)
+    const lying = await blob('image/jpeg') // as a phone held upright saves it: lying on its side, with a note to turn it clockwise
+    const note = Uint8Array.from([0xff, 0xe1, 0, 34, 69, 120, 105, 102, 0, 0, 77, 77, 0, 42, 0, 0, 0, 8, 0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0])
+    const photo = await small(new Blob([lying.slice(0, 2), note, lying.slice(2)]))
+    const words = (f, ...a) => { const out = document.createElement('div'); f(out, ...a); return out.textContent }
+    const label = (label, score) => ({ label, score }), now = new Date(2027, 0, 31, 23, 0)
+    return { clear: clear.top, photo,
+      alike: [x.alike([1, 0], [0, 1]), x.alike([2, 0], [5, 0]), x.alike([1, 0], [-1, 0]), x.alike([1, 0], [1, 1])],
+      noNumbers: [[[0, 0], [1, 0]], [[1], [1, 0]], [undefined, undefined]].map(([a, b]) => { try { return x.alike(a, b) } catch (e) { return e.message } }),
+      five: words(x.showLabels, [0.5, 0.2, 0.1, 0.05, 0.04, 0.03].map((s, i) => label('abcdef'[i], s))), zeros: words(x.showLabels, [label('zebra', 0.9), label('tench', 0), label('goldfish', 0)]),
+      cut: words(x.showChat, { message: { content: 'so' }, finish_reason: 'length' }), onlyThought: words(x.showChat, { message: { content: '' }, finish_reason: 'length' }),
+      nothing: words(x.showChat, { message: { content: '' }, finish_reason: 'stop' }),
+      after: [0, 1, 20, 600, 7200].map((s) => x.after(s, now)),
+      limits: [[401], [403], [429, 'quota_exceeded', 600], [429, 'busy', 1], [429, 'rate_limited', 20], [413], [504, 'timeout'], [524], [503, 'unavailable', 5], [409, 'job_key_unknown'], [500]].map(([status, code, wait]) => x.explain({ status, code, wait }, 'tv').split('. ')[0]) }
   })
-  assert.deepEqual(shown, { pixel: [255, 255, 255, 255], empty: 'The model gave no text.' })
+  const { photo } = shown
+  assert.deepEqual([photo.type, photo.size], ['data:image/jpeg', [512, 1024]])
+  assert.ok(photo.top[0] > 200 && photo.top[2] < 50 && photo.low[2] > 200 && photo.low[0] < 50, 'the photo is not upright: ' + JSON.stringify(photo))
+  delete shown.photo
+  const no = 'The model gave no numbers that can be compared.', away = 'tv went away before it answered'
+  assert.deepEqual(shown, { clear: [255, 255, 255, 255], alike: [0, 100, 0, 71], noNumbers: [no, no, no], five: 'a50 %b20 %c10 %d5 %e4 %', zeros: 'zebra90 %',
+    cut: 'soThe answer stops here because it reached 400 tokens.', onlyThought: 'It used its 400 tokens before it came to an answer. Ask something shorter.', nothing: 'The model gave no text.',
+    after: ['in a moment', 'in 1 second', 'in 20 seconds', 'after 23:10', 'after 1 February at 01:00'],
+    limits: ['You are signed out', 'This page is out of date', shown.limits[2], 'Another request is still running', 'That was a lot in a short time', 'That is too much to send at once',
+      'tv took too long, so there is no answer', 'tv took too long, so there is no answer', away, away, 'It did not work'] })
+  assert.match(shown.limits[2], /^Your account has used up its limit$/)
 
-  console.log('a device that stopped serving is told in words for a person')
-  const gone = async (what, status) => {
-    await page.click('#try-send')
-    await until(what, async () => /^None of your devices can run this model now\. /.test(await page.locator('#try-state').textContent()))
-    await until('the browser logs the refusal', async () => broken.length === 1)
-    assert.match(broken.pop(), new RegExp(`status of ${status}`))
+  console.log('a limit of the hub, and no device for the model any more')
+  const refused = async (kind, status, text) => {
+    await send(kind)
+    await says(kind, text)
+    await until('the browser logs the refusal', async () => status === 429 || broken.length === 1)
+    if (status !== 429) assert.match(broken.pop(), new RegExp(`status of ${status}`))
   }
-  await page.route('**/account/api/try/run?*', (r) => r.fulfill({ status: 409, json: { error: { code: 'job_key_unknown', message: 'fetch GET /v1/sealing/keys again' } } }))
-  await gone('it stopped after its key was read', 409)
-  await page.unroute('**/account/api/try/run?*')
-  await page.locator('#try-model').evaluate((x) => { x.selectedOptions[0].value = 'nap' })
-  await gone('it stopped after the page was opened', 404)
-  bodies.length = 2 // the 409 above counted
+  await page.route('**/account/api/try/keys?*', (r) => r.fulfill({ status: 429, headers: { 'retry-after': '20' }, json: { error: { code: 'rate_limited', message: 'for programs' } } }))
+  await refused('chat', 429, /^That was a lot in a short time\. Try again in 20 seconds\.$/)
+  await page.unroute('**/account/api/try/keys?*')
+  await form('chat').locator('[data-model]').evaluate((x) => { x.value = 'nap' })
+  await refused('chat', 404, /^None of your devices can run this model now\. /)
+
+  console.log('a device that goes away while it works, and one that waits')
+  const slow = device(await pair('pc'), 'pc', 'slow-names:image-classification', '-latency', '60s')
+  const tablet = new WebSocket(`ws://localhost:${port}/v1/nodes/connect`, { headers: { authorization: `Bearer ${await pair('tablet')}` } })
+  tablet.onopen = () => tablet.send(JSON.stringify({ type: 'hello', name: 'tablet', appVersion: '1', models: [{ id: 'stub-embed', version: '1', task: 'image-embedding', backend: 'cpu', state: 'loaded' }],
+    device: { manufacturer: 'Example', model: 'Tablet', os: 'Android' }, protections: { requireCharging: true, requireIdle: true, idleMinutes: 5, serving: false, reason: 'on battery; screen on' } }))
+  const quiet = page.locator('#try-quiet + ul li')
+  await until('both are on the page', async () => { await page.goto(hub + '/account/try'); return await quiet.count() === 1 && await page.locator('option[value=slow-names]').count() === 1 && /battery/.test(await quiet.innerText()) })
+  assert.match(await quiet.innerText(), /^tablet on battery in use, or just used\s+It answers as soon as it is plugged in and it has had nothing else to do for 5 minutes\.$/)
+  assert.equal(await card('embedding').locator('.where strong').innerText(), 'tv', 'the waiting device is offered')
+  await form('labels').locator('select').selectOption('slow-names')
+  await choose('labels', picture)
+  await send('labels')
+  await says('labels', /^pc is looking at it, [2-9] s$/)
+  assert.ok(await form('labels').locator('button').isDisabled(), 'a second click sends again')
+  slow.kill('SIGKILL')
+  await says('labels', /^pc went away before it answered\. Check that it is on and connected, then try again\.$/)
+  await until('the browser logs the refusal', async () => broken.length === 1)
+  assert.match(broken.pop(), /status of 503/)
+  await page.click('main form[action="/account/try"] button')
+  await until('the device that left is named', async () => { await page.goto(hub + '/account/try'); return /^pc not connected\s+It answers as soon as it is switched on and connected\.$/m.test(await page.locator('#try-quiet + ul').innerText()) })
+  tablet.close()
 
   console.log('a device with another key is refused until the person accepts it')
   const known = await page.evaluate(() => { const k = 'kinherd.device.alice.tv', v = localStorage.getItem(k); localStorage.setItem(k, '0'.repeat(64)); return v })
-  await page.reload()
-  await page.selectOption('#try-model', 'stub-llm')
-  await page.fill('#try-text', 'again')
-  await page.click('#try-send')
-  await page.locator('#try-changed').waitFor()
-  assert.match(await page.locator('#try-changed').textContent(), /The key of tv is not the one this browser knows, so nothing was sent/)
-  assert.equal(bodies.length, 2, 'nothing was sent')
-  await page.click('#try-accept')
-  await until('the accepted device answers', async () => /^Answered by tv/.test(await page.locator('#try-state').textContent()))
+  await form('chat').locator('textarea').fill('again')
+  const sent = bodies.length
+  await send('chat')
+  await says('chat', /^The key of tv is not the one this browser knows, so nothing was sent\./)
+  assert.ok((await answer('chat').innerText()).includes(known.slice(0, 20).match(/..../g).join(' ')))
+  assert.equal(bodies.length, sent, 'something was sent')
+  await answer('chat').locator('button').click()
+  await says('chat', by('tv'))
   assert.equal(await page.evaluate(() => localStorage.getItem('kinherd.device.alice.tv')), known)
+  assert.equal(await credits(), balance, 'the balance changed')
+
+  console.log('without a script: one sentence, and nothing to fill in')
+  const plain = await (await browser.newContext({ ...phone, javaScriptEnabled: false })).newPage()
+  await plain.context().addCookies(await ctx.cookies())
+  await plain.goto(hub + '/account/try')
+  assert.ok(await plain.locator('noscript p').isVisible())
+  assert.equal(await plain.locator('.try').isVisible(), false)
+  for (const f of await plain.locator('.try button, .try textarea, .try input:not([type=hidden])').all()) assert.ok(await f.isDisabled())
+
+  console.log('a browser that cannot seal says so')
+  const old = await (await browser.newContext(phone)).newPage()
+  await old.context().addCookies(await ctx.cookies())
+  await old.addInitScript(() => { SubtleCrypto.prototype.generateKey = () => Promise.reject(new Error('unknown algorithm')) })
+  await old.goto(hub + '/account/try')
+  await old.locator('#try-unfit').waitFor()
+  assert.equal(await old.locator('.try').isVisible(), false)
 
   console.log('share a model on and off')
   const box = page.locator('input[data-autosubmit]')

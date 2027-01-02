@@ -18,6 +18,7 @@
   <nav aria-label="Account">
     <a href="/account" {{if eq .Page "home"}}aria-current="page"{{end}}>Overview</a>
     <a href="/account/devices" {{if eq .Page "devices"}}aria-current="page"{{end}}>Devices</a>
+    <a href="/account/try" {{if eq .Page "try"}}aria-current="page"{{end}}>Try it</a>
     {{if .Credits}}<a href="/account/credits" {{if eq .Page "credits"}}aria-current="page"{{end}}>Credits</a>
     {{end}}<a href="/account/groups" {{if eq .Page "groups"}}aria-current="page"{{end}}>Groups{{if .Invites}} <span class="badge info">{{.Invites}}<span class="sr"> invitation{{if gt .Invites 1}}s{{end}} waiting</span></span>{{end}}</a>
     <a href="/account/security" {{if eq .Page "security"}}aria-current="page"{{end}}>Security</a>

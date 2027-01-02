@@ -3,11 +3,14 @@
 package server
 
 import (
+	"cmp"
 	"net/http"
+	"slices"
 	"strings"
 
 	"kinherd.dev/hub/server/internal/apierr"
 	"kinherd.dev/hub/server/internal/auth"
+	"kinherd.dev/hub/server/internal/nodes"
 	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
 	"kinherd.dev/hub/server/sealing"
@@ -78,20 +81,27 @@ func (a *accounts) tryRun(w http.ResponseWriter, r *http.Request, u store.User) 
 // tryModel is a model that one of the person's devices can answer now.
 type tryModel struct {
 	ID, Task string
-	Kind     string // what its answer is: labels, embedding, chat or other
+	Kind     string // the form it gets on the page: labels, embedding (two pictures compared), chat or other (none)
 	Devices  []string
 }
 
-// waitingDevice is a device of the person that is connected and does not serve now.
-type waitingDevice struct {
+// quietDevice is a device of the person that answers none of the models on the page now.
+type quietDevice struct {
 	Name   string
-	State  string // charging (it waits for its charger), in-use or paused
-	Reason string // the device's own words, "" when it gives none
+	States []string // off, empty (ready, but without a model for the page), or what it waits for: see waitStates
+	Idle   float64  // the minutes without use that its rules ask for
+	Reason string   // the device's own words, "" when it gives none
 }
 
 func (a *accounts) tryPage(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User) {
-	a.render(w, r, "try", map[string]any{"Title": "Try your devices", "CSRF": sess.CSRF, "User": u, "Prefix": keyPrefix(u),
-		"Models": a.tryModels(r, u), "Waiting": a.waitingDevices(u)}, http.StatusOK)
+	models := a.tryModels(r, u)
+	quiet, err := a.quietDevices(u, models)
+	if err != nil {
+		a.unreadable(w, r, sess, u, err)
+		return
+	}
+	a.render(w, r, "try", map[string]any{"Title": "Try it", "CSRF": sess.CSRF, "User": u, "Prefix": keyPrefix(u),
+		"Models": models, "Quiet": quiet}, http.StatusOK)
 }
 
 // tryModels lists what tryKeys would name a device for.
@@ -121,31 +131,61 @@ func answerKind(task string) string {
 		return "chat"
 	case task == "image-classification":
 		return "labels"
-	case strings.HasSuffix(task, "-embedding"):
+	case task == "image-embedding":
 		return "embedding"
 	}
 	return "other"
 }
 
-func (a *accounts) waitingDevices(u store.User) []waitingDevice {
-	var out []waitingDevice
+func (a *accounts) quietDevices(u store.User, models []tryModel) ([]quietDevice, error) {
+	keys, err := a.s.st.OwnerKeys(u.Owner, false)
+	if err != nil {
+		return nil, err
+	}
+	online := map[int64]nodes.Info{}
 	for _, n := range a.s.nodes.Snapshot() {
-		if n.Online && n.Protections != nil && !n.Protections.Serving && a.s.ownerOfKey(n.KeyID) == u.Owner {
-			out = append(out, waitingDevice{shortName(u, n.Name), waitState(n.Protections.Reason), n.Protections.Reason})
+		if n.Online {
+			online[n.KeyID] = n
 		}
 	}
-	return out
+	var out []quietDevice
+	for _, k := range keys {
+		d := quietDevice{Name: shortName(u, k.Name), States: []string{"off"}}
+		if k.Kind != store.KindNode || slices.ContainsFunc(models, func(m tryModel) bool { return slices.Contains(m.Devices, d.Name) }) {
+			continue
+		}
+		if n, ok := online[k.ID]; ok {
+			d.States = []string{"empty"}
+			if p := n.Protections; p != nil && !p.Serving {
+				d.States, d.Idle, d.Reason = waitStates(p.Reason), p.IdleMinutes, p.Reason
+			}
+		}
+		out = append(out, d)
+	}
+	off := func(d quietDevice) int { return slices.Index(d.States, "off") } // those last: -1 means no
+	slices.SortFunc(out, func(x, y quietDevice) int { return cmp.Or(off(x)-off(y), strings.Compare(x.Name, y.Name)) })
+	return out, nil
 }
 
-// waitState sorts the reasons that the app and the node give (OwnerProtections.java, guest.go).
-func waitState(reason string) string {
-	if strings.Contains(reason, "on battery") {
-		return "charging"
-	}
-	for _, s := range []string{"screen o", "user active", "CPU busy", "stay idle"} {
-		if strings.Contains(reason, s) {
-			return "in-use"
+// waitStates sorts the reasons that the app and the node give (OwnerProtections.java, guest.go); paused: none of these.
+func waitStates(reason string) []string {
+	var out []string
+	for _, s := range []struct {
+		state string
+		words []string
+	}{
+		{"battery", []string{"on battery"}},
+		{"in-use", []string{"screen o", "user active", "CPU busy", "stay idle"}},
+		{"warm", []string{"device is warm", "hot ("}},
+		{"metered", []string{"metered data"}},
+		{"starting", []string{"starting", "checking the device"}},
+	} {
+		if slices.ContainsFunc(s.words, func(w string) bool { return strings.Contains(reason, w) }) {
+			out = append(out, s.state)
 		}
 	}
-	return "paused"
+	if out == nil {
+		return []string{"paused"}
+	}
+	return out
 }

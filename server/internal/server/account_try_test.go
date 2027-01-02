@@ -340,37 +340,61 @@ func TestTryRowIsNoKey(t *testing.T) {
 	}
 }
 
-// The page gets each model with its task, kind and devices, and the devices that are connected and wait.
+// The page has one form for each kind of model, and says of every other device of the account what it waits for.
 func TestTryPage(t *testing.T) {
 	e, b, owner, _ := tryEnv(t)
-	for name, reason := range map[string]string{"tablet": "on battery", "pc": "user active", "box": "hot (80 °C)"} {
-		e.sealedNode(owner, "alice."+name, fakenode.Options{Protections: &protocol.Protections{Reason: reason}})
+	waits := func(reason string) fakenode.Options {
+		return fakenode.Options{Protections: &protocol.Protections{RequireIdle: true, IdleMinutes: 5, Reason: reason}}
+	}
+	for name, reason := range map[string]string{"tablet": "on battery; screen on", "pc": "CPU busy (40 % by other processes); serving after 5m0s idle",
+		"box": "hot (80 °C)", "car": "on mobile or metered data", "lamp": "a <new> reason"} {
+		e.sealedNode(owner, "alice."+name, waits(reason))
 	}
 	_, bob := creditsUser(e, "bob")
-	e.sealedNode(bob, "bob.cam", fakenode.Options{Protections: &protocol.Protections{Reason: "screen on"}})
+	e.sealedNode(bob, "bob.cam", waits("screen on"))
 	e.sealedNode(owner, "alice.mac", fakenode.Options{Models: []protocol.Model{{ID: "names", Version: "1", Task: "image-classification", State: "loaded"},
-		{ID: "odd", Version: "1", Task: "speech", State: "loaded"}}})
+		{ID: "odd", Version: "1", Task: "speech", State: "loaded"}, {ID: "talk", Version: "1", Task: "chat", State: "loaded"}, {ID: "talk-2", Version: "1", Task: "chat", State: "loaded"}}})
+	e.sealedNode(owner, "alice.new", fakenode.Options{Models: []protocol.Model{}})
+	if _, _, err := e.st.CreateOwnerKey(e.cfg.KeyPepper, store.NewKey{Name: "alice.attic", Kind: store.KindNode, Owner: owner}, 20); err != nil {
+		t.Fatal(err)
+	}
 	_, page := b.get("/account/try")
+	page = strings.Join(strings.Fields(page), " ")
 	for _, want := range []string{
-		`<option value="stub-embed" data-task="image-embedding" data-kind="embedding">stub-embed on phone</option>`,
-		`<option value="talk" data-task="chat" data-kind="chat">talk on phone</option>`,
-		`<option value="names" data-task="image-classification" data-kind="labels">names on mac</option>`,
-		`data-kind="other">odd on mac</option>`,
-		`<div class="name">tablet</div>` + "\n      " + `<div class="meta" data-state="charging">`,
-		`<div class="name">pc</div>` + "\n      " + `<div class="meta" data-state="in-use">`,
-		`<div class="name">box</div>` + "\n      " + `<div class="meta" data-state="paused">`,
+		`<a href="/account/try" aria-current="page">Try it</a>`,
+		`<form data-kind="embedding" autocomplete="off"><fieldset disabled> <p class="where"><strong>phone</strong> answers, with the model <code>stub-embed</code>.</p>`,
+		`<form data-kind="labels" autocomplete="off"><fieldset disabled> <p class="where"><strong>mac</strong> answers, with the model <code>names</code>.</p>`,
+		`<option value="talk">mac or phone: talk</option> <option value="talk-2">mac: talk-2</option>`,
+		`This page has no form for <code>odd</code> on mac, but a program can use it.`,
+		`<li data-states="battery in-use">`, `It answers as soon as it is plugged in and it has had nothing else to do for 5 minutes.`,
+		`<li data-states="in-use"> <div class="name">pc <span class="badge">in use, or just used</span>`,
+		`<li data-states="warm"> <div class="name">box`, `<li data-states="metered"> <div class="name">car`,
+		`<div class="name">lamp <span class="badge">paused</span></div> <div class="meta"><span>It waits and says: a &lt;new&gt; reason.`,
+		`<li data-states="off"> <div class="name">attic`, `<li data-states="empty"> <div class="name">new`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("not on the page: %s", want)
 		}
 	}
-	if strings.Contains(page, "bob") || strings.Contains(page, "screen on") {
-		t.Error("the page names another account's waiting device")
+	for _, no := range []string{"bob", "cam ", "screen on", `<div class="name">phone`, `<div class="name">mac`} {
+		if strings.Contains(page, no) {
+			t.Errorf("on the page: %s", no)
+		}
 	}
 	if t.Failed() {
 		t.Log(page)
 	}
-	if ks, _ := e.st.OwnerKeys(owner, true); len(ks) != 5 {
+	if ks, _ := e.st.OwnerKeys(owner, true); len(ks) != 9 {
 		t.Errorf("looking at the page made a row: %d", len(ks))
+	}
+
+	none, _ := creditsUser(e, "carol")
+	if _, page := none.get("/account/try"); !strings.Contains(page, "You have no device yet") || strings.Contains(page, "<fieldset") || strings.Contains(page, "try.js") {
+		t.Errorf("without a device: %s", page)
+	}
+	away, dave := creditsUser(e, "dave")
+	e.sealedNode(dave, "dave.pad", waits("screen on"))
+	if _, page := away.get("/account/try"); !strings.Contains(page, "None of your devices can answer now") || strings.Contains(page, "no device yet") || strings.Contains(page, "try.js") {
+		t.Errorf("with a waiting device only: %s", page)
 	}
 }

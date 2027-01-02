@@ -105,11 +105,17 @@ run_sealed(hub, key, "clip-l14-336", "image/jpeg", photo, pins, trust_on_first_u
 run_sealed(hub, key, "clip-l14-336", "image/jpeg", photo, pins)                            # only that device, or an error
 ```
 
-After that, a request goes to that device or is not sent. Another fingerprint under its name raises `job_key_mismatch`:
-the app or node was installed again, or it is another device or a key of the hub, and you cannot tell which. If the hub
-names only other devices, you get `job_key_unpinned`. This does not show that the first fingerprint was the right one, and
-the owner of a device can read what you send to it, with or without a pin. With `trust_on_first_use=True` left on, a device
-under a new name is trusted without an error whenever the hub names none from `pins`.
+After that, a request goes to that device or is not sent:
+
+- `job_key_unpinned`: the hub names only devices that are not in `pins`. Yours is offline, or it was installed again and now
+  has a new name and a new fingerprint. You cannot tell which.
+- `job_key_mismatch`: the hub names another fingerprint under the name of your device. It is another device or a key of the
+  hub, or the device lost its sealing key. Your own device, or one of a group, also gets here when it was installed again
+  and has its old name: compare the new fingerprint.
+
+This does not show that the first fingerprint was the right one, and the owner of a device can read what you send to it,
+with or without a pin. With `trust_on_first_use=True` left on, a device under a new name is trusted without an error whenever
+the hub names none from `pins`.
 
 On a hub with [credits](../../docs/CREDITS.md) a key without a limit pays at most the suggested price on another
 account's device, and `meta["charged"]` is what a run cost. When every device is too dear, both functions raise

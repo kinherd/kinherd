@@ -89,8 +89,8 @@ Nobody but its owner sees what such a device shows, and the hub may give each bu
 ([E2E.md](https://github.com/kinherd/kinherd/blob/main/docs/E2E.md), *Per-buyer keys*). So you take the first fingerprint the hub names, and pin it:
 
 - **What the pin does then:** each later request goes to the device you met first, or it is not sent. If the hub names
-  another fingerprint under that name, and no other device you have pinned, your app gets the error `no_trusted_device`.
-  The proxy does not change a pin by itself.
+  another fingerprint under that name, or only other devices, your app gets the error `no_trusted_device`. The proxy does
+  not change a pin by itself.
 - **What it does not do:** it does not show that the first fingerprint was the right one. A hub that named a key of its
   own on that day could read your requests from then on. It also says nothing about the owner, who can read what you send
   to the device, with or without a pin. Send a stranger's device nothing that its owner must not read.
@@ -160,10 +160,13 @@ Nothing, unless the hub uses [credits](https://github.com/kinherd/kinherd/blob/m
 - `outcome_unknown` means that the request was sent and no answer came back. It may have run. The OpenAI libraries do not
   repeat it by themselves.
 - `no_trusted_device` means that the hub named devices, but none with a fingerprint you have pinned. Nothing was sent.
-  Yours may be offline, or its fingerprint has changed: then the error says `job_key_mismatch`. A device gets a new
-  fingerprint when its app or node is installed again. If it is yours, compare the new one and pin it. If it is a
-  stranger's, you cannot tell a new installation from another device or a key of the hub: pin the new fingerprint only if
-  you would trust it as you did the first.
+  Yours may be offline, or its app or node was installed again and has a new fingerprint:
+  - Your own device keeps its name when you pair it again under it. So does one of a group, once its owner has shared it
+    again. The error then says `job_key_mismatch`: compare the new fingerprint and pin it.
+  - A stranger's device gets a new name as well. The error then says `job_key_unpinned`, and you cannot tell it from a device
+    you never used. Where the hub gives each buyer another fingerprint, pairing the device again is enough for that.
+    `job_key_mismatch` means here that the hub names another fingerprint under the same name. Pin a new one only if you
+    would trust it as you did the first.
 - Errors of the hub and of the device are passed on with their code and text.
 
 ## Who can use it

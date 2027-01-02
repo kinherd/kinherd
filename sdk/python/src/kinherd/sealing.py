@@ -372,7 +372,8 @@ class JobKey:
             if not trust_on_first_use:
                 raise SealingError("job_key_unpinned", "no pinned fingerprint for this device. If it is yours, pin the "
                                    "one it shows. A stranger's you cannot check: trust_on_first_use=True takes the one "
-                                   "the hub names now; keep it as the pin")
+                                   "the hub names now; keep it as the pin. A device you pinned before may be offline, or "
+                                   "back under a new name after it was installed again")
             return got
         want = pinned_fingerprint.replace(" ", "").replace(":", "").lower()
         if len(want) < 20 or len(want) > len(got) or not hmac.compare_digest(got[:len(want)], want):

@@ -268,7 +268,7 @@ class RelayHelper(unittest.TestCase):
         other = s.sign_jobkey_ed25519(s.x25519_public(bytes(32)), bytes(range(32)), self.jk["iat"], self.jk["exp"])
         pins = {}
         s.run_sealed(self.url, "k", "m", "text/plain", b"hi", pins, trust_on_first_use=True)
-        for name, code, text in (("tv", "job_key_mismatch", "installed again"), ("new", "job_key_unpinned", "")):
+        for name, code, text in (("tv", "job_key_mismatch", "installed again"), ("new", "job_key_unpinned", "under a new name")):
             self.keys = [{"node": name, "jobKey": other}]
             with self.assertRaises(s.SealingError) as c:
                 s.run_sealed(self.url, "k", "m", "text/plain", b"hi", pins)

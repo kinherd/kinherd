@@ -48,7 +48,10 @@ Authorization: Bearer <node token>
   local file that no signed package backs, such as a llama-server chat model), `manifestSha256` (the SHA-256 of
   the signed `manifest.json` the model was loaded from; the hub offers a chat model to other owners only when it
   equals the manifest of that id and version in its package store; it is the node's claim, not an attestation,
-  [LLM.md](/docs/reference/chat-models/#3-what-the-node-does)).
+  [LLM.md](/docs/reference/chat-models/#3-what-the-node-does)). The Linux node sends it for every model from a signed package, the Android
+  app for picture models only. A picture model is offered, priced and routed the same with it, without it, and when
+  the hub does not have that package; only an entry of a revocation list that names one manifest is compared with it
+  ([REVOCATION.md](/docs/reference/revocation/)).
 - `device`: `soc` is `Build.SOC_MANUFACTURER + SOC_MODEL` (API 31+), else `ro.board.platform`, else
   `Build.HARDWARE`. `accelerators` are those of the build flavor's runtime (`litert2`: gpu, npu, cpu;
   `nnapi`: npu, cpu). Optional extras, used to match recipes ([RECIPES.md](/docs/reference/recipes/)): `abi` (the primary ABI,

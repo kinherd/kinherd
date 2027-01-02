@@ -184,8 +184,7 @@ final class GatewayCore {
             if (t != null) notes.add("model " + e.getKey() + " tweaks " + t);
         }
 
-        Map<String, String> sums = new java.util.HashMap<>(); // manifest SHA-256 per model (chat packages too), for list entries that name one
-        for (Map.Entry<String, dev.kinherd.app.model.ModelPackage> e : pkgs.entrySet()) sums.put(e.getKey(), dev.kinherd.app.model.KeyQuarantine.manifestSha256(e.getValue().dir));
+        Map<String, String> sums = manifestSums(pkgs); // for the hub, and for list entries that name one
         java.util.function.BiPredicate<String, String> revoked = revs == null ? null : (id, v) -> revs.revoked(id, v, sums.get(id));
         List<dev.kinherd.app.model.ModelPackage> chatPkgs = new ArrayList<>();
         for (dev.kinherd.app.model.ModelPackage p : pkgs.values()) if (p.manifest.isChat()) chatPkgs.add(p);
@@ -238,7 +237,7 @@ final class GatewayCore {
                             new dev.kinherd.app.direct.DirectUsage(new File(privateDir, "direct-usage.json"), Clock.WALL));
                     notes.add("direct connections: on, port " + cfg.directPort + " (Wi-Fi / Ethernet only; tickets from the hub)");
                 }
-                link = hubLink(threads, cfg, api, sched, chat, appVersion, device == null ? null : device.get(), log, direct, new File(privateDir, LAN_FILE), revs, lease);
+                link = hubLink(threads, cfg, api, sched, chat, appVersion, device == null ? null : device.get(), log, direct, new File(privateDir, LAN_FILE), revs, lease, sums);
                 self[0] = link;
                 api.servedName(() -> self[0] == null ? null : self[0].nodeName());
                 link.setExtension(recipes);
@@ -318,7 +317,7 @@ final class GatewayCore {
     private static HubLink hubLink(List<java.util.concurrent.ExecutorService> threads, GatewayConfig cfg, GatewayApi api, ModelScheduler sched,
                                    dev.kinherd.app.chat.ChatModels chat, String appVersion, org.json.JSONObject device,
                                    GatewayLog log, dev.kinherd.app.direct.DirectNode direct, File lanFile,
-                                   dev.kinherd.app.model.Revocations revs, dev.kinherd.app.security.HubLease lease) {
+                                   dev.kinherd.app.model.Revocations revs, dev.kinherd.app.security.HubLease lease, Map<String, String> sums) {
         dev.kinherd.app.lifecycle.ProtectionGate gate = dev.kinherd.app.lifecycle.ProtectionGate.NODE;
         dev.kinherd.app.sealing.NodeSealing sealing = sealing(lanFile.getParentFile(), log);
         api.sealing(sealing); // sealed direct calls (docs/E2E.md §6)
@@ -368,11 +367,7 @@ final class GatewayCore {
                 catch (NumberFormatException ignored) {}
                 return new HubLink.Answer(r.status, r.body, retry, r.usage());
             }
-            @Override public org.json.JSONArray models() {
-                org.json.JSONArray a = NodeProtocol.models(sched.snapshot());
-                if (chat != null) { org.json.JSONArray c = chat.models(); for (int i = 0; i < c.length(); i++) a.put(c.opt(i)); }
-                return a;
-            }
+            @Override public org.json.JSONArray models() { return reportedModels(sched, chat, sums); }
             @Override public int queue() {
                 int q = 0;
                 for (ModelStatus s : sched.snapshot()) q += s.queueDepth;
@@ -404,6 +399,21 @@ final class GatewayCore {
         HubLink.Discovery d = lanDiscovery;
         if (d != null) link.setDiscovery(d); // a stale LAN list: look for the hub over mDNS before the public URL
         return link;
+    }
+
+    /** SHA-256 of each package's manifest.json (chat packages too), read once per core: an install or a removal starts a new one. */
+    static Map<String, String> manifestSums(Map<String, dev.kinherd.app.model.ModelPackage> pkgs) {
+        Map<String, String> sums = new java.util.HashMap<>();
+        for (Map.Entry<String, dev.kinherd.app.model.ModelPackage> e : pkgs.entrySet())
+            sums.put(e.getKey(), dev.kinherd.app.model.KeyQuarantine.manifestSha256(e.getValue().dir));
+        return sums;
+    }
+
+    /** The models of hello and heartbeat; {@code sums} from {@link #manifestSums}. */
+    static org.json.JSONArray reportedModels(ModelScheduler sched, dev.kinherd.app.chat.ChatModels chat, Map<String, String> sums) {
+        org.json.JSONArray a = NodeProtocol.models(sched.snapshot(), sums);
+        if (chat != null) { org.json.JSONArray c = chat.models(); for (int i = 0; i < c.length(); i++) a.put(c.opt(i)); }
+        return a;
     }
 
     /** The error body of a job refused while the owner protections pause the node. */

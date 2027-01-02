@@ -10,6 +10,7 @@ import org.json.JSONObject;
 
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -271,16 +272,22 @@ public final class NodeProtocol {
 
     /**
      * {@code [{"id","version","task","backend","state"}]} for hello and heartbeat, plus the optional extras
-     * {@code name}, {@code memoryMB}, {@code input}, {@code output} (as on {@code GET /v1/models}).
+     * {@code name}, {@code memoryMB}, {@code input}, {@code output} (as on {@code GET /v1/models}), and for a signed
+     * package {@code manifestSha256}: its entry in {@code manifestSums} (model id → SHA-256 of the manifest.json).
      */
-    public static JSONArray models(List<ModelStatus> snapshot) {
+    public static JSONArray models(List<ModelStatus> snapshot, Map<String, String> manifestSums) {
         JSONArray a = new JSONArray();
         try {
-            for (ModelStatus s : snapshot)
-                a.put(new JSONObject().put("id", s.manifest.id).put("version", s.manifest.version).put("task", s.manifest.task.wire)
+            for (ModelStatus s : snapshot) {
+                JSONObject m = new JSONObject().put("id", s.manifest.id).put("version", s.manifest.version).put("task", s.manifest.task.wire)
                         .put("backend", s.backend == null ? JSONObject.NULL : s.backend).put("state", s.state.wire())
                         .put("name", s.manifest.name).put("memoryMB", s.manifest.memoryMB)
-                        .put("input", s.manifest.inputSummary()).put("output", s.manifest.outputSummary()));
+                        .put("input", s.manifest.inputSummary()).put("output", s.manifest.outputSummary());
+                String sum = manifestSums.get(s.manifest.id);
+                // a package that names a key was loaded only because its signature verified (SignatureVerifier)
+                if (s.manifest.signatureKeyId != null && sum != null && !sum.isEmpty()) m.put("manifestSha256", sum);
+                a.put(m);
+            }
         } catch (JSONException e) { throw new IllegalStateException(e); }
         return a;
     }

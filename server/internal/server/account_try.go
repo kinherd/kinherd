@@ -29,9 +29,9 @@ func ownDevices(p *auth.Principal) *auth.Principal {
 // tryAs admits a request of u under its account's limits, as the API does for a key (native.go). done ends it; nil: refused,
 // and the answer is written.
 func (a *accounts) tryAs(w http.ResponseWriter, r *http.Request, u store.User) (p *auth.Principal, done func()) {
-	id, err := a.s.st.BrowserKey(u.Owner, u.Handle)
+	k, err := a.s.st.BrowserKey(u.Owner, u.Handle)
 	if err == nil {
-		p = a.s.auth.PrincipalOf(id)
+		p = a.s.auth.PrincipalOfKey(k)
 	}
 	if p == nil {
 		apierr.Write(w, apierr.Unavailable, "could not read your account; try again")

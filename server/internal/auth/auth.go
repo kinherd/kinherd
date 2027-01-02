@@ -212,7 +212,7 @@ func (a *Authenticator) Authenticate(token string) *Principal {
 	k, err := a.st.KeyByHash(h)
 	var p *Principal
 	if err == nil {
-		p = a.principal(k)
+		p = a.PrincipalOfKey(k)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -615,7 +615,7 @@ func (a *Authenticator) PrincipalOf(id int64) *Principal {
 	if err != nil {
 		return nil
 	}
-	return a.principal(k)
+	return a.PrincipalOfKey(k)
 }
 
 func itoa(n int) string {

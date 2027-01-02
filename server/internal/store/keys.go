@@ -279,26 +279,28 @@ func dropCopiedLimits(x execer, owner int64) error {
 // BrowserKeyName names the row of BrowserKey. ValidateNewKey refuses the space, so no key can be given this name.
 func BrowserKeyName(handle string) string { return handle + ".browser page" }
 
-// BrowserKey is the id of the row under which the requests that an account sends from its page in the browser are limited,
+// BrowserKey is the row under which the requests that an account sends from its page in the browser are limited,
 // counted and logged; it is made at the first use. It is no key: the row is revoked from the start, so that it takes none of
 // the account's keys and is in no list of active ones and no export, and its hash is the HMAC of no secret.
-func (s *Store) BrowserKey(owner int64, handle string) (int64, error) {
+// It belongs to owner always: a row that was given to another owner comes back here.
+func (s *Store) BrowserKey(owner int64, handle string) (Key, error) {
 	if owner <= HomeOwner {
-		return 0, errors.New("owner: an account's owner id")
+		return Key{}, errors.New("owner: an account's owner id")
 	}
 	hash := fmt.Sprintf("browser page of owner %d", owner) // unique: two requests at once make one row
-	var id int64
-	err := s.db.QueryRow(`SELECT id FROM keys WHERE hash=?`, hash).Scan(&id)
-	if !errors.Is(err, sql.ErrNoRows) {
-		return id, err
+	read := func() (Key, error) {
+		return scanKey(s.db.QueryRow(`SELECT `+keyCols+` FROM keys WHERE hash=? AND owner_id=?`, hash, owner))
+	}
+	if k, err := read(); !errors.Is(err, sql.ErrNoRows) {
+		return k, err
 	}
 	now := time.Now().UnixMilli()
 	if _, err := s.db.Exec(`INSERT INTO keys(name,kind,prefix,hash,scopes,enabled,created_at,revoked_at,owner_id)
-		VALUES(?,?,'',?,'["*"]',0,?,?,?) ON CONFLICT(hash) DO NOTHING`, BrowserKeyName(handle), KindClient, hash, now, now, owner); err != nil {
-		return 0, err
+		VALUES(?,?,'',?,'["*"]',0,?,?,?) ON CONFLICT(hash) DO UPDATE SET owner_id=excluded.owner_id`,
+		BrowserKeyName(handle), KindClient, hash, now, now, owner); err != nil {
+		return Key{}, err
 	}
-	err = s.db.QueryRow(`SELECT id FROM keys WHERE hash=?`, hash).Scan(&id)
-	return id, err
+	return read()
 }
 
 const keyCols = `id,name,kind,prefix,scopes,rate_per_min,daily_quota,enabled,created_at,last_used_at,revoked_at,owner_id,routing,max_price,reach,local,shared`

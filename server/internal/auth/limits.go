@@ -23,9 +23,9 @@ type tokenUse struct {
 
 func teamBucket(id int64) string { return "\x00team:" + strconv.FormatInt(id, 10) }
 
-// principal builds the principal of key k, with its limits and team. nil when the limits cannot be read (fail
+// PrincipalOfKey builds the principal of key k, with its limits and team. nil when the limits cannot be read (fail
 // closed: a team's model allow-list and an account's limits must never be skipped).
-func (a *Authenticator) principal(k store.Key) *Principal {
+func (a *Authenticator) PrincipalOfKey(k store.Key) *Principal {
 	p := &Principal{KeyID: k.ID, Name: k.Name, Kind: k.Kind, Scopes: k.Scopes, RatePerMin: k.RatePerMin, DailyQuota: k.DailyQuota,
 		Owner: k.Owner, Routing: k.Routing, MaxPrice: k.MaxPrice, Reach: k.Reach, Local: k.Local, Shared: k.Shared}
 	l, err := a.st.KeyLimitsOf(k.ID)

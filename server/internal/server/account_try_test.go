@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -147,22 +148,27 @@ func TestTryOnlyOwnDevices(t *testing.T) {
 	if !e.srv.visibleTo(e.srv.auth.PrincipalOf(buyer.ID), "rare") {
 		t.Fatal("a key with the market switch on does not reach the shared model: the test shows nothing")
 	}
-	id, err := e.st.BrowserKey(owner, "alice")
+	row, err := e.st.BrowserKey(owner, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
-	reach := store.ReachMarket
-	if _, err := e.st.UpdateKeyMarket(id, store.KeyMarket{Reach: &reach}); err != nil {
-		t.Fatal(err)
+	// before each request an operator gives the row to bob, with the market switch on
+	give := func() {
+		t.Helper()
+		if r := e.do("PATCH", fmt.Sprintf("/v1/admin/keys/%d", row.ID), adminKey, fmt.Appendf(nil, `{"owner":%d,"reach":"market"}`, bob)); r.status != 200 {
+			t.Fatalf("the row to bob: %d %s", r.status, r.body)
+		}
 	}
 	csrf, before := b.csrf("/account/try"), e.balance(owner)
 	for _, tc := range []struct {
 		model, node string
 		job         *ecdh.PrivateKey
 	}{{"rare", "bob.tv", market}, {"secret", "bob.pc", private}, {"none", "bob.pc", private}} {
+		give()
 		if res, body := b.get("/account/api/try/keys?model=" + tc.model); res.StatusCode != http.StatusNotFound || !strings.Contains(body, "model_not_found") {
 			t.Errorf("keys %s: %d %s", tc.model, res.StatusCode, body)
 		}
+		give()
 		if st, m, _ := b.tryRun(csrf, tc.model, tc.node, tc.job, "image/jpeg", []byte("x")); st != http.StatusNotFound || errOf(m) != "model_not_found" {
 			t.Errorf("run %s: %d %v", tc.model, st, m)
 		}
@@ -229,16 +235,25 @@ func TestTryLimits(t *testing.T) {
 		t.Errorf("requests of the account today: %d %v", n, err)
 	}
 	set(func(n *store.Limits) { n.RatePerMin, n.DailyQuota = 0, 1 })
-	if st, m := run(); st != http.StatusTooManyRequests || errOf(m) != "quota_exceeded" {
-		t.Errorf("over the day's quota: %d %v", st, m)
-	}
-	// one request of the account at a time: refused while another runs, and each one that ends gives its place back
-	set(func(n *store.Limits) { n.RatePerMin, n.DailyQuota, n.MaxInFlight = 0, 0, 1 })
-	id, err := e.st.BrowserKey(owner, "alice")
+	row, err := e.st.BrowserKey(owner, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
-	ended, d := e.srv.auth.Enter(e.srv.auth.PrincipalOf(id))
+	home := store.HomeOwner // has no limits: a row that an operator gave away is still under its account's
+	for _, u := range []store.KeyMarket{{}, {Owner: &home}} {
+		if _, err := e.st.UpdateKeyMarket(row.ID, u); err != nil {
+			t.Fatal(err)
+		}
+		if st, m := run(); st != http.StatusTooManyRequests || errOf(m) != "quota_exceeded" {
+			t.Errorf("over the day's quota: %d %v", st, m)
+		}
+	}
+	if n, err := e.st.OwnerRequestsOnDay(owner, store.Day(time.Now())); err != nil || n != 3 {
+		t.Errorf("requests of the account today, after its row was given away: %d %v", n, err)
+	}
+	// one request of the account at a time: refused while another runs, and each one that ends gives its place back
+	set(func(n *store.Limits) { n.RatePerMin, n.DailyQuota, n.MaxInFlight = 0, 0, 1 })
+	ended, d := e.srv.auth.Enter(e.srv.auth.PrincipalOfKey(row))
 	if d != nil {
 		t.Fatal(d)
 	}
@@ -290,7 +305,7 @@ func TestTryRowIsNoKey(t *testing.T) {
 	wg.Wait()
 	e.st.Flush()
 
-	id, err := e.st.BrowserKey(owner, "alice")
+	row, err := e.st.BrowserKey(owner, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +314,7 @@ func TestTryRowIsNoKey(t *testing.T) {
 	for _, k := range all {
 		if k.Name == store.BrowserKeyName("alice") {
 			rows++
-			if k.ID != id || k.Enabled || k.RevokedAt == nil || k.Prefix != "" {
+			if k.ID != row.ID || k.Enabled || k.RevokedAt == nil || k.Prefix != "" {
 				t.Errorf("the row: %+v", k)
 			}
 		}
@@ -308,7 +323,7 @@ func TestTryRowIsNoKey(t *testing.T) {
 		t.Errorf("%d rows", rows)
 	}
 	var hash string
-	if err := e.st.DB().QueryRow(`SELECT hash FROM keys WHERE id=?`, id).Scan(&hash); err != nil {
+	if err := e.st.DB().QueryRow(`SELECT hash FROM keys WHERE id=?`, row.ID).Scan(&hash); err != nil {
 		t.Fatal(err)
 	}
 	for _, secret := range []string{hash, store.BrowserKeyName("alice"), store.SecretPrefix} {

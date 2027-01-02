@@ -286,7 +286,7 @@ func deviceAdd(args []string, stdout, stderr io.Writer) error {
 			break
 		}
 		if st.Status == "expired" || time.Now().After(deadline) {
-			return fmt.Errorf("device add: the app did not redeem the pairing code (status %s); check the app's status screen", st.Status)
+			return fmt.Errorf("device add: the app did not redeem the pairing code (status %s); check the app's status screen. A device that already has a hub takes no new pairing until its pairing is reset", st.Status)
 		}
 		time.Sleep(devicePollEvery)
 	}

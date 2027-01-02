@@ -306,9 +306,11 @@ func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct str
 	if !s.acquireInFlight(o.node) {
 		return routed{}, apierr.Fail(apierr.Busy, "node %s is serving as many requests of other accounts as it takes; try again", shown).Retry(1)
 	}
-	defer s.releaseInFlight(o.node)
+	release := sync.OnceFunc(func() { s.releaseInFlight(o.node) })
+	defer release()
 	if now := time.Now(); !o.named { // behind the slot: a run that waited for one sees how the others ended
 		if r := s.mcache.rests.of(b.p.Owner, o.keyID, now); r.why != restNot {
+			release() // the answer can wait for the keys of other devices
 			return routed{}, s.restRefusal(ctx, b, id, shown, r, now)
 		}
 	}

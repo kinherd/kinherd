@@ -326,6 +326,46 @@ func TestKeyListOfABusyDevice(t *testing.T) {
 	}
 }
 
+// A refused run gives its slot of the resting device back before the hub asks the other devices for their keys.
+func TestRefusedRunTakesNoSlotOfARestingDevice(t *testing.T) {
+	r := newRestRig(t, func(c *config.Config) {
+		c.Market.NodeInFlight, c.Market.PerBuyerKeys, c.Market.PerBuyerTimeoutMS = 2, true, 1000
+	}, "bob", "eve")
+	r.device(r.owner("carol"), "carol.tv", false, fakenode.Options{})
+	for range restBuyerRuns {
+		r.broken("bob", "carol.tv")
+	}
+	r.sealingKeys(r.keys["eve"], "stub-embed") // tells her the price
+	asked := make(chan struct{}, 1)
+	r.device(r.owner("dan"), "dan.pc", false, fakenode.Options{ // never sends a key for a buyer
+		Features: []string{protocol.FeaturePerBuyerKeys, protocol.FeatureSealAlias},
+		OnFrame: func(typ string, _ []byte) {
+			if typ == protocol.TypeJobKeyFor {
+				asked <- struct{}{}
+			}
+		}})
+	r.srv.acquireInFlight("carol.tv") // a run of somebody else
+	refused := make(chan resp, 1)
+	go func() {
+		a, _ := r.sealedRunOnly(r.keys["bob"], "stub-embed", "carol.tv", r.jobs["carol.tv"], 100)
+		refused <- a
+	}()
+	select {
+	case <-asked:
+	case a := <-refused:
+		t.Fatalf("dan.pc was not asked: %d %s", a.status, a.body)
+	}
+	if a, _ := r.sealedRunOnly(r.keys["eve"], "stub-embed", "carol.tv", r.jobs["carol.tv"], 100); a.status != 200 {
+		t.Errorf("another buyer meanwhile: %d %s", a.status, a.body)
+	}
+	wantRest(t, "the refused run", <-refused, "5 of your requests reached the device and cost nothing")
+	r.srv.mcache.mu.Lock()
+	defer r.srv.mcache.mu.Unlock()
+	if n := r.srv.mcache.inFlight["carol.tv"]; n != 1 {
+		t.Errorf("%d slots of the device are taken, want 1", n)
+	}
+}
+
 func textModelAs(id string) []protocol.Model {
 	m := textModel()
 	m[0].ID = id

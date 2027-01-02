@@ -13,6 +13,7 @@ import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 
 import dev.kinherd.app.config.ConfigEdits;
+import dev.kinherd.app.config.GatewayConfig;
 import dev.kinherd.app.pair.HubPin;
 import dev.kinherd.app.pair.PairingPayload;
 import dev.kinherd.app.pair.TokenVault;
@@ -76,6 +77,15 @@ public class PairingAgainTest {
         saysWhatToDo(said);
         assertTrue(said, said.contains("gateway.conf"));
         assertTrue(refused("{\"hub\":{\"url\":\"?\",\"token\":\"" + TOKEN + "\"}}").startsWith("this device is paired with a hub already"));
+    }
+
+    /** A link that works, although the vault has no pin of its hub. */
+    @Test public void aHubBlockWhoseKeyIsInTheVaultIsAPairingToo() throws Exception {
+        vault.put(TOKEN);
+        assertEquals(TOKEN, GatewayConfig.parse(PAIRED, "tv", vault.get(), vault.pin()).hubLink.token);
+        String said = refused(PAIRED);
+        saysWhatToDo(said);
+        assertTrue(said, said.contains("gateway.conf"));
     }
 
     @Test public void aDeviceWithoutAHubPairs() throws Exception {

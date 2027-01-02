@@ -90,6 +90,9 @@ completion, meta = chat_sealed(hub, key, llm, "Say hello", pins, max_tokens=50)
 `run_sealed` returns error answers of the hub and the node; `chat_sealed` raises `SealingError` for them. Sealed chat comes
 in one piece (no streaming) and needs a node that accepts it; others answer 415 `unsupported_media_type`.
 
+When the hub names no device because none takes your request now, both raise `busy` or `rate_limited`, and nothing was sent.
+`e.headers.get("Retry-After")` says in how many seconds to try again.
+
 Without a pin both raise `job_key_unpinned` and send nothing: the hub names the key of each device, and could name one of
 its own to read your request. What you can do depends on whose device it is:
 

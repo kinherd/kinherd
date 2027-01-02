@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The question for the job keys: it names the size of the request, and a 402 keeps the hub's words."""
+"""The question for the job keys: it names the size of the request, and a 402 or 429 keeps the hub's words."""
 
 import json
 
@@ -33,6 +33,16 @@ def test_too_dear(code):
         with pytest.raises(sealing.SealingError) as e:
             sealing.chat_sealed(url, "k", "m", "hi", {})
         assert e.value.code == code
+    assert all(method == "GET" for method, _, _, _ in seen)
+
+
+@pytest.mark.parametrize("code, wait", [("busy", "1"), ("rate_limited", "540")])
+def test_later(code, wait):
+    with serve(lambda path: (429, {"Retry-After": wait}, json.dumps({"error": {"code": code, "message": "try again"}}))) as (url, seen):
+        for ask in (lambda: sealing.run_sealed(url, "k", "m", "text/plain", b"1", {}), lambda: sealing.chat_sealed(url, "k", "m", "hi", {})):
+            with pytest.raises(sealing.SealingError) as e:
+                ask()
+            assert (e.value.code, e.value.message, e.value.status, e.value.headers.get("Retry-After")) == (code, "try again", 429, wait)
     assert all(method == "GET" for method, _, _, _ in seen)
 
 

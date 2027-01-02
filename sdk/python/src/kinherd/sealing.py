@@ -30,7 +30,7 @@ import struct
 import time
 import urllib.parse
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Mapping, Optional, Tuple
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
@@ -61,11 +61,13 @@ _HPKE_SUITE = b"HPKE" + struct.pack(">HHH", KEM_ID, KDF_ID, AEAD_ID)
 
 class SealingError(Exception):
     """A seal, open or job-key check failed. ``code`` is the wire error code (docs/E2E.md §7), or ``unavailable`` /
-    ``outcome_unknown`` as in ``kinherd.HubError``. ``status`` is the HTTP status of the answer behind it, 0 without one."""
+    ``outcome_unknown`` as in ``kinherd.HubError``. ``status`` is the HTTP status of the answer behind it, 0 without one.
+    ``headers`` are those of a refused question for the job keys: with 429, ``Retry-After`` says in how many seconds to
+    try again."""
 
-    def __init__(self, code: str, message: str, status: int = 0):
+    def __init__(self, code: str, message: str, status: int = 0, headers: Optional[Mapping[str, str]] = None):
         super().__init__(f"{code}: {message}")
-        self.code, self.message, self.status = code, message, status
+        self.code, self.message, self.status, self.headers = code, message, status, headers or {}
 
 
 # ---------------------------------------------------------------------------------------------------- HPKE base
@@ -444,24 +446,25 @@ def run_sealed(hub: str, api_key: str, model: str, content_type: str, body: byte
     error before the node opened the request). A 2xx without a sealed body, or an unsealed error code that only a
     node could produce, raises sealed_invalid. A hub that is not reached, and a non-2xx answer whose body is not a JSON
     object (a proxy's error page), raise unavailable, with the status in the message. When every device costs more than
-    the key pays, or has, the hub's own code is raised (max_price_exceeded, insufficient_credits): nothing was sent. A
+    the key pays, or has, the hub's own code is raised (max_price_exceeded, insufficient_credits), and so it is when none
+    takes a request now (busy, rate_limited), with Retry-After in the error's ``headers``: nothing was sent. A
     request that was sent but got no answer raises outcome_unknown: it may have run, so do not repeat it blindly.
     """
     def call(method, path, data=None, ctype=None):
         try:
-            st, _, obj = _http.call(hub, api_key, method, path, data, ctype, timeout=timeout, cap=2 * MAX_ENVELOPE)
+            st, got, obj = _http.call(hub, api_key, method, path, data, ctype, timeout=timeout, cap=2 * MAX_ENVELOPE)
         except _http.HubError as e:
             raise SealingError("sealed_invalid" if e.code == "protocol" else e.code, e.message, e.status) from e
-        return st, obj
+        return st, got, obj
 
     path = "/v1/sealing/keys?model=" + urllib.parse.quote(model)
     if body:  # where a run's price depends on its size, the hub names the nodes within the key's limit for it
         path += f"&bytes={REQUEST_OVERHEAD + len(content_type) + len(body)}"
-    st, keys = call("GET", path)
-    if st == 402 and isinstance(keys.get("error"), dict):  # too dear, or too few credits: the hub says which
-        raise SealingError(str(keys["error"].get("code") or "internal"), str(keys["error"].get("message") or f"HTTP {st}"), st)
+    st, headers, keys = call("GET", path)
+    if st in (402, 429) and isinstance(keys.get("error"), dict):  # too dear, too few credits, or later: the hub says which
+        raise SealingError(str(keys["error"].get("code") or "internal"), str(keys["error"].get("message") or f"HTTP {st}"), st, headers)
     if st != 200:
-        raise SealingError("job_key_unknown", f"GET /v1/sealing/keys: {st} {keys}", st)
+        raise SealingError("job_key_unknown", f"GET /v1/sealing/keys: {st} {keys}", st, headers)
     cands, last = [], None
     for k in keys.get("keys", []):
         try:
@@ -489,7 +492,7 @@ def run_sealed(hub: str, api_key: str, model: str, content_type: str, body: byte
         raise last or SealingError("job_key_unknown", "no node with a job key serves this model")
     node, jk = chosen
     env, pending = seal_request(jk.public, Binding(node, model), content_type, body)
-    st, ans = call("POST", f"/v1/models/{urllib.parse.quote(model)}/run", env, CONTENT_TYPE)
+    st, _, ans = call("POST", f"/v1/models/{urllib.parse.quote(model)}/run", env, CONTENT_TYPE)
     if "sealed" not in ans:
         code = (ans.get("error") or {}).get("code") if isinstance(ans.get("error"), dict) else None
         if 200 <= st < 300:

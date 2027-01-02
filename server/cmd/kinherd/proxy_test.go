@@ -597,6 +597,32 @@ func TestProxyHubNotReached(t *testing.T) {
 	}
 }
 
+// When no device takes the request now, the app gets the hub's code and learns when to come back.
+func TestProxyKeyListSaysLater(t *testing.T) {
+	for code, wait := range map[string]string{"busy": "1", "rate_limited": "540"} {
+		hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/models":
+				_ = json.NewEncoder(w).Encode(map[string]any{"models": []proxyModel{{"llm", "chat", []string{"a"}}, {"text", "text-embedding", []string{"a"}}}})
+			case "/v1/sealing/keys":
+				w.Header().Set("Retry-After", wait)
+				w.WriteHeader(429)
+				fmt.Fprintf(w, `{"error":{"code":"%s","message":"no device now"}}`, code)
+			default:
+				t.Errorf("asked for %s", r.URL.Path)
+			}
+		}))
+		defer hub.Close()
+		base, _ := startProxy(t, hub.URL, "k", "-pin", "a="+strings.Repeat("0", 20))
+		for _, c := range [][2]string{{"/chat/completions", hello + "}"}, {"/embeddings", `{"model":"text","input":"x"}`}} {
+			if res, body := ask(t, "POST", base+c[0], c[1]); res.StatusCode != 429 || !strings.Contains(body, `"code":"`+code+`"`) ||
+				!strings.Contains(body, "no device now") || res.Header.Get("Retry-After") != wait || res.Header.Get("X-Should-Retry") != "" {
+				t.Errorf("%s: %d %s %v", c[0], res.StatusCode, body, res.Header)
+			}
+		}
+	}
+}
+
 // An app that leaves ends the run at the hub too.
 func TestProxyEndsWithTheApp(t *testing.T) {
 	begun, ended := make(chan bool), make(chan bool)

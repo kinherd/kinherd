@@ -36,7 +36,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - It says when a computer runs a version of the node that cannot answer chats on this hub and needs an update.
 - It names the models that other people offer now and the lowest price of a small request, or says that nobody else offers one.
 - The first steps also end for somebody without a device, once a first request ran on the market.
-- The list of keys says how often the page "Try it" was used.
+- The list of keys says how often the page "Try it" was used and that each question or picture counts as two requests.
 
 **Keys, `kinherd proxy` and the Python client**
 

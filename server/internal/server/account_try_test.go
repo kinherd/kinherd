@@ -350,7 +350,7 @@ func TestTryRowIsNoKey(t *testing.T) {
 	if use == nil || use.Requests != 6 || data["Requests7d"] != int64(6) || data["KeyCount"] != 1 || len(data["Keys"].([]*acctKey)) != 1 {
 		t.Errorf("overview: %+v, %v", use, data)
 	}
-	if _, body := b.get("/account"); !strings.Contains(text(body), "The page Try it , without a key: 6 requests in 7 days") {
+	if _, body := b.get("/account"); !strings.Contains(text(body), "The page Try it , without a key: 6 requests in 7 days") || !strings.Contains(text(body), "Each question or picture counts as two: one to find the device, one for the answer.") {
 		t.Errorf("the overview does not name the page's use: %s", text(body))
 	}
 	if data["StepRequest"] != false {

@@ -364,9 +364,51 @@ func TestAccountCreditsShowsNotServing(t *testing.T) {
 		t.Fatalf("paused device: %s", out)
 	}
 	out = render(creditDevice{Name: "phone", Full: "alice.phone", Online: true, Wait: waitingFor(&protocol.Protections{Reason: "on battery"}),
+		Models: []creditModel{{Model: "clip", Priced: true, Fixed: true}}})
+	if !strings.Contains(out, "You can switch a model on for others now. Others get it") || strings.Contains(out, "set its price") {
+		t.Fatalf("paused device with a fixed price: %s", out)
+	}
+	out = render(creditDevice{Name: "phone", Full: "alice.phone", Online: true, Wait: waitingFor(&protocol.Protections{Reason: "on battery"}),
 		Models: []creditModel{{Model: "other"}}})
 	if !strings.Contains(out, "Waiting until it is plugged in.</p>") || strings.Contains(out, "You can switch") {
 		t.Fatalf("paused device whose model has no price: %s", out)
+	}
+}
+
+// A chat model can be switched on for others only when it is a signed package of this hub, as shareable decides.
+func TestAccountCreditsSwitchOfChatModels(t *testing.T) {
+	priv, trust := publisher(t)
+	e, _ := creditsUIEnv(t, func(c *config.Config) {
+		trust(c)
+		c.Market.MinPrice, c.Market.MaxPrice = 1, 100
+	})
+	e.srv.setLedger(e.st)
+	e.pushTable(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"signed":1,"local":1,"old":1,"other":1,"missing":1}}`)
+	files := chatPkgFiles(t, priv, "signed", "1")
+	for _, f := range []map[string][]byte{files, chatPkgFiles(t, priv, "other", "1")} {
+		if r := e.do("POST", "/v1/admin/packages", adminKey, tarBytes(f), "Content-Type", "application/x-tar"); r.status != 201 {
+			t.Fatalf("upload: %d %s", r.status, r.body)
+		}
+	}
+	var models []protocol.Model
+	for _, id := range []string{"signed", "local", "old", "other", "missing"} {
+		m := fakenode.ChatModel(id)
+		if id != "old" {
+			m.ManifestSHA256 = manifestSum(files)
+		}
+		m.Local = id == "local"
+		models = append(models, m)
+	}
+	alice, owner := creditsUser(e, "alice")
+	e.chatNode(owner, "alice.pc", fakenode.Options{Models: models})
+	_, page := alice.get("/account/credits")
+	for _, m := range models {
+		if got := strings.Contains(page, `aria-label="Share `+m.ID+` on pc"`); got != (m.ID == "signed") || got != e.srv.shareable(m) {
+			t.Errorf("%s: switch %v, shareable %v", m.ID, got, e.srv.shareable(m))
+		}
+	}
+	if n := strings.Count(page, "Only you can use this model."); n != 4 {
+		t.Errorf("%d models only for their owner, want 4", n)
 	}
 }
 

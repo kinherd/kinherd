@@ -57,7 +57,7 @@ func newPCHub(t *testing.T) *pcHub {
 		c.Market.MinPrice, c.Market.MaxPrice, c.Market.FeePercent = 1, 100, 15
 	})
 	installMarketLedger(h.env)
-	h.pushTable(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"stub-embed":1,"rare":1}}`)
+	h.pushTable(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"stub-embed":1,"rare":1,"talk":1}}`)
 	owner := map[string]int64{}
 	for _, name := range []string{"alice", "bob", "carol"} {
 		b := h.acctBrowser()
@@ -256,5 +256,61 @@ func TestPagesOfAWaitingComputer(t *testing.T) {
 	}
 	if st, _, _ := h.alice.tryRun(csrf, "stub-embed", "alice.pc", h.job, "image/jpeg", []byte("x")); st != 200 {
 		t.Errorf("the page afterwards: %d", st)
+	}
+}
+
+// A computer whose only model is a chat model from a file: the Credits page promises nothing about others, offers no switch
+// and no price for it, and lets its owner take back a share from before.
+func TestCreditsPageOfAChatModelForItsOwner(t *testing.T) {
+	h := newPCHub(t)
+	const (
+		onlyYou = "Only you can use this model. Others get a chat model from your device only if it is a signed package of this hub."
+		field   = `name="model" value="talk"`
+		shared  = "Sharing is switched on for it, but has no effect."
+	)
+	section := func() string {
+		t.Helper()
+		_, page := h.alice.get("/account/credits")
+		_, page, _ = strings.Cut(page, `id="share-h"`)
+		page, _, _ = strings.Cut(page, "</section>")
+		return page
+	}
+	talkOnly := func(frame string) string {
+		t.Helper()
+		var hb map[string]any
+		if err := json.Unmarshal([]byte(frame), &hb); err != nil {
+			t.Fatal(err)
+		}
+		hb["models"] = hb["models"].([]any)[2:]
+		b, _ := json.Marshal(hb)
+		return string(b)
+	}
+	h.list("alice.pc", "stub-embed", 0, store.VisibilityPrivate) // else the page keeps it listed, as an earlier share
+	h.share("alice.pc", "talk") // as the page did before
+	for _, frame := range []string{pcInUse, pcFree} {
+		h.says(talkOnly(frame))
+		p := section()
+		_, p, _ = strings.Cut(p, `<div class="name">talk</div>`)
+		for _, want := range []string{onlyYou, shared, field, "Switch sharing off"} {
+			if !strings.Contains(p, want) {
+				t.Errorf("shared before, lacks %q: %s", want, p)
+			}
+		}
+		if strings.Contains(p, "Shared") || strings.Contains(p, `role="switch" aria-label="Share talk`) || strings.Contains(p, "Your price") {
+			t.Errorf("offers talk to others: %s", p)
+		}
+	}
+	tok := h.alice.csrf("/account/credits")
+	if res, _ := h.alice.form("/account/credits/share", tok, url.Values{"node": {"alice.pc"}, "model": {"talk"}, "on": {"0"}}); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("switch off: %d", res.StatusCode)
+	}
+	h.says(talkOnly(pcInUse))
+	p := section()
+	_, device, _ := strings.Cut(p, "Waiting until nobody uses this computer")
+	if !strings.Contains(device, onlyYou) || strings.Contains(device, shared) || strings.Contains(device, field) {
+		t.Errorf("talk alone: %s", p)
+	}
+	if strings.Contains(device, "for others") || strings.Contains(device, "Others get it only while") {
+		t.Errorf("a promise for a model that others never get: %s", p)
 	}
 }

@@ -22,6 +22,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 
 - A computer that waits because somebody uses it, it runs on battery or it is too warm still shows its models on the pages Credits, Overview and "Try it". Before, it looked like a computer without a model. This needs the new version of the node on the computer.
 - You can switch a model on for others and set its price while the computer waits. Others get it only while the computer is free.
+- A chat model on a computer has no switch and no price on Credits any more, because others never get it. The page says so: "Only you can use this model."
 - The three pages say what a device waits for in the same words, and `kinherd-node status` on the computer uses them too.
 - No request goes to a computer that waits, and it does not count as an offer on the market.
 

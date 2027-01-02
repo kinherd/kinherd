@@ -321,9 +321,7 @@ Limits of this:
   number of requests the buyer has at the device at that moment, those that wait for a free place included.
 - The hub keeps this in memory, for at most 16,384 pairs of a buyer and a device. Beyond that it forgets the older half, and
   a restart forgets everything.
-- The hub does not know when two accounts belong to one person. With two accounts, one person can make a device rest for
-  everybody: six requests that run into the time limit are enough for up to 10 minutes, and it takes as many again for the
-  next 10. Each account also has five runs of its own.
+- The hub does not know when two accounts belong to one person: it counts them as two buyers, here and in the table above.
 
 ### Seller privacy
 

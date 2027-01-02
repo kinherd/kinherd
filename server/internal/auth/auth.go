@@ -91,8 +91,16 @@ func (a *Authenticator) accountCountLocked(p *Principal, now time.Time, n int) {
 			a.rate[b] = append(a.rate[b], now)
 		}
 	}
-	if p.AccountDailyQuota > 0 {
-		a.accountDayLocked(p, now).n += int64(n)
+	if p.Kind == store.KindClient {
+		a.countDayLocked(b, now, n)
+	}
+}
+
+// countDayLocked counts n requests in bucket b's day, also while b has no quota: one may be set later. A day that was
+// not read yet is left to the store, which has them too.
+func (a *Authenticator) countDayLocked(b string, now time.Time, n int) {
+	if dc := a.quota[b]; dc != nil && dc.day == store.Day(now) {
+		dc.n += int64(n)
 	}
 }
 
@@ -250,8 +258,9 @@ const (
 )
 
 // Admit counts one request against p's rate limit (sliding one-minute window) and daily quota (UTC day). It
-// returns nil when the request may proceed; a refused request is not counted against either. A daily quota counts as used
-// up (Cap) only by requests made: uses reserved for direct tickets hold requests back for as long as the tickets live.
+// returns nil when the request may proceed; a refused request is not counted against either, here or in the number the
+// store gives the next start of the hub. A daily quota counts as used up (Cap) only by requests made: uses reserved for
+// direct tickets hold requests back for as long as the tickets live.
 func (a *Authenticator) Admit(p *Principal) *Denial {
 	if p.Kind == KindAdmin || p.Kind == KindOperator {
 		return nil
@@ -259,6 +268,14 @@ func (a *Authenticator) Admit(p *Principal) *Denial {
 	now := a.now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	d := a.admitLocked(p, now)
+	if d != nil {
+		a.st.RecordRefused(p.Name, p.Owner, now)
+	}
+	return d
+}
+
+func (a *Authenticator) admitLocked(p *Principal, now time.Time) *Denial {
 	if d := a.limitsDenialLocked(p, now); d != nil { // team rate limit, key and team token limits (limits.go)
 		return d
 	}
@@ -283,15 +300,8 @@ func (a *Authenticator) Admit(p *Principal) *Denial {
 		}
 		a.rate[p.Name] = q
 	}
-	var dc *dayCount
 	if p.DailyQuota > 0 {
-		day := store.Day(now)
-		dc = a.quota[p.Name]
-		if dc == nil || dc.day != day {
-			n, _ := a.st.RequestsOnDay(p.Name, day) // survives restarts
-			dc = &dayCount{day: day, n: n}
-			a.quota[p.Name] = dc
-		}
+		dc := a.dayLocked(p.Name, now)
 		if dc.n >= int64(p.DailyQuota) {
 			return &Denial{apierr.QuotaExceeded, "daily quota of " + itoa(p.DailyQuota) + " requests used up; resets at 00:00 UTC", untilMidnight(now), ScopeKey, CapDailyQuota}
 		}
@@ -312,14 +322,16 @@ func (a *Authenticator) Admit(p *Principal) *Denial {
 	if d := a.monthlyBytesDenialLocked(p, now); d != nil { // caps.go
 		return d
 	}
+	if p.AccountMaxInFlight > 0 && a.busy[p.Owner] >= p.AccountMaxInFlight { // Enter (caps.go) refuses the same, but after the count
+		return &Denial{Code: apierr.Busy, Message: "the account already has " + itoa(p.AccountMaxInFlight) +
+			" requests in flight (its cap); retry when one has finished", RetryAfter: 1, Scope: ScopeAccount, Cap: CapMaxInFlight}
+	}
 	// Every check passed: only now does the request count, so a refused request takes neither a rate slot nor
 	// quota (reserved ticket uses were counted above via out, and are not recorded here).
 	if p.RatePerMin > 0 {
 		a.rate[p.Name] = append(a.rate[p.Name], now)
 	}
-	if dc != nil {
-		dc.n++
-	}
+	a.countDayLocked(p.Name, now, 1)
 	a.teamCountLocked(p, now, 1)
 	a.accountCountLocked(p, now, 1)
 	return nil
@@ -590,9 +602,7 @@ func (a *Authenticator) consumeLocked(p *Principal, n int) {
 			a.rate[p.Name] = append(a.rate[p.Name], now)
 		}
 	}
-	if p.DailyQuota > 0 {
-		a.dayLocked(p.Name, now).n += int64(n)
-	}
+	a.countDayLocked(p.Name, now, n)
 	a.teamCountLocked(p, now, n)
 	a.accountCountLocked(p, now, n)
 }
@@ -601,7 +611,7 @@ func (a *Authenticator) dayLocked(name string, now time.Time) *dayCount {
 	day := store.Day(now)
 	dc := a.quota[name]
 	if dc == nil || dc.day != day {
-		c, _ := a.st.RequestsOnDay(name, day)
+		c, _ := a.st.RequestsOnDay(name, day) // survives restarts
 		dc = &dayCount{day: day, n: c}
 		a.quota[name] = dc
 	}

@@ -307,10 +307,7 @@ func (m *Manager) handleFrame(n *Node, s *wsSession, data []byte) {
 				m.rotateJobKey(n, k)
 			}
 		}
-		if hb.Protections != nil {
-			m.setProtections(n, sanitizeProtections(hb.Protections))
-		}
-		m.touchDirect(n, models, &q, d, set)
+		m.heartbeat(n, models, &q, sanitizeProtections(hb.Protections), d, set)
 	case protocol.TypeResult:
 		var r protocol.Result
 		if json.Unmarshal(data, &r) != nil || r.ID == "" {

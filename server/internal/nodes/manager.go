@@ -400,11 +400,12 @@ func (m *Manager) detach(n *Node) {
 }
 
 func (m *Manager) touch(n *Node, models []protocol.Model, queue *int) {
-	m.touchDirect(n, models, queue, nil, false)
+	m.heartbeat(n, models, queue, nil, nil, false)
 }
 
-// touchDirect is touch that also replaces the direct advertisement when setDirect is true.
-func (m *Manager) touchDirect(n *Node, models []protocol.Model, queue *int, d *directInfo, setDirect bool) {
+// heartbeat is touch that also replaces the protections when protect is not nil and the direct advertisement when setDirect is
+// true. All of it changes at once: a device that serves again is never routed by the list it had while it waited.
+func (m *Manager) heartbeat(n *Node, models []protocol.Model, queue *int, protect *protocol.Protections, d *directInfo, setDirect bool) {
 	m.mu.Lock()
 	n.lastSeen = m.now()
 	if n.lastSeen.Sub(n.seenSaved) >= seenEvery {
@@ -415,6 +416,9 @@ func (m *Manager) touchDirect(n *Node, models []protocol.Model, queue *int, d *d
 	n.down = false
 	if setDirect {
 		n.direct = d
+	}
+	if protect != nil {
+		n.protect = protect
 	}
 	if models != nil {
 		n.models = models

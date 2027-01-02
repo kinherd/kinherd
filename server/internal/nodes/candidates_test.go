@@ -68,3 +68,27 @@ func TestNodeCapIsLogged(t *testing.T) {
 		t.Errorf("log: %q", log.lines)
 	}
 }
+
+// A device that serves again brings a new list with the same heartbeat: no request may find it by a model that it listed
+// only while it waited. The clock is read while the heartbeat is taken in, so it looks at every step under the lock.
+func TestHeartbeatChangesServingAndModelsAtOnce(t *testing.T) {
+	m := NewManager(Config{HubName: "hub"})
+	n := &Node{Name: "pc", Source: SourceWebSocket, t: &answerT{}}
+	if _, _, err := m.attach(n, nil); err != nil {
+		t.Fatal(err)
+	}
+	now, looking, found := time.Now(), false, false
+	m.SetClock(func() time.Time {
+		if !looking {
+			looking = true
+			found = found || len(m.candidatesLocked("talk")) > 0
+			looking = false
+		}
+		return now
+	})
+	m.handleFrame(n, nil, []byte(`{"type":"heartbeat","protections":{"serving":false,"reason":"user active"},"models":[{"id":"see","state":"loaded"},{"id":"talk","state":"unloaded"}]}`))
+	m.handleFrame(n, nil, []byte(`{"type":"heartbeat","protections":{"serving":true},"models":[{"id":"see","state":"loaded"}]}`))
+	if found || !m.Has("see") || m.Has("talk") {
+		t.Errorf("found by a model from before: %v; see %v, talk %v", found, m.Has("see"), m.Has("talk"))
+	}
+}

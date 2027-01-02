@@ -461,8 +461,9 @@ outside its own directories, run other programs or reach the network.
   - Tested: macOS on Apple Silicon with Metal (sandbox-exec), a systemd 257 user manager, and bubblewrap 0.9, on a
     kernel without Landlock. The CI workflow starts it with a stand-in for llama-server, and with Landlock where the
     kernel has it: on Ubuntu 26.04 as a systemd service, on Ubuntu 26.04 with its AppArmor setting in bubblewrap, and on
-    Ubuntu 24.04 (systemd 255, that setting off) in bubblewrap. GPU drivers on Linux, and Ubuntu 24.04 with its AppArmor
-    setting on, were not tested.
+    Ubuntu 24.04 (systemd 255, that setting off) in bubblewrap. `node-linux-llm.yml`, which is started by hand, does the
+    first and the last with a real llama-server and a tiny model. GPU drivers on Linux, and Ubuntu 24.04 with its
+    AppArmor setting on, were not tested.
 
 ### Extra arguments
 

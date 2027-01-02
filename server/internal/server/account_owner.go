@@ -267,7 +267,7 @@ func (a *accounts) twoWays(data map[string]any, u store.User) {
 		switch {
 		case d.Online && (d.Wait != nil || len(d.Models) > 0): // an older node lists no model while it waits
 			own.State = "waiting"
-			if own.Wait == nil && d.Wait != nil {
+			if d.Wait != nil && (own.Wait == nil || len(own.Models) == 0 && len(d.Models) > 0) { // rather one that names its models
 				own.Device, own.Wait = d.Name, d.Wait
 				own.Models, own.More = firstFew(d.Models)
 			}

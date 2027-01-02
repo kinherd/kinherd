@@ -138,6 +138,8 @@ func TestOverviewPausedDeviceListsNoModel(t *testing.T) {
 	p.want("waiting", "empty", []string{"quiet is waiting."}, []string{"no model is ready", "Its models"})
 	p.device(p.owner, "alice.pc", "on battery")
 	p.want("waiting", "empty", []string{"pc is waiting until it is plugged in."}, []string{"no model is ready"})
+	p.device(p.owner, "alice.studio", "on battery", "clip-l14-336")
+	p.want("waiting", "empty", []string{"studio is waiting until it is plugged in. Its models: clip-l14-336 ."}, []string{"pc is waiting"})
 }
 
 // A node that refuses sealed chats gets none from a hosted hub, so its chat model is not ready.

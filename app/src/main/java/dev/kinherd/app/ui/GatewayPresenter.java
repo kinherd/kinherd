@@ -170,7 +170,7 @@ public final class GatewayPresenter {
         c.rows = new ArrayList<>();
         for (GatewayInput.Chat x : in.chats) {
             UiState.ChatRow r = new UiState.ChatRow();
-            r.id = x.id; r.version = x.version; r.contextSize = x.contextSize;
+            r.id = x.id; r.version = x.version; r.contextSize = x.contextSize; r.signed = x.signed;
             r.state = in.chatEngine ? chatState(x.state) : UiState.ChatState.OFF;
             r.error = r.state == UiState.ChatState.NOT_LOADED ? fileNamesOnly(x.error) : null;
             r.tokensPerSecond = Double.isNaN(x.tokensPerSecond) || x.tokensPerSecond <= 0 ? null

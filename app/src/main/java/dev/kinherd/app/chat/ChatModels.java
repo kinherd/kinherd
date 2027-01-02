@@ -9,6 +9,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The node's chat (GGUF) models: run by the llama.cpp engine of the phone build ({@code litert2}), off unless
@@ -44,12 +45,19 @@ public interface ChatModels {
          * revoked model is unloaded), or null without a list.
          */
         public final java.util.function.BiPredicate<String, String> revoked;
+        /** Model id → SHA-256 of the manifest.json its package was loaded from ({@link #manifestSha256}). */
+        public final Map<String, String> manifestSums;
 
         public Options(int queueSize, int endpointPort, File privateDir, int timeoutSeconds) { this(queueSize, endpointPort, privateDir, timeoutSeconds, null); }
 
         public Options(int queueSize, int endpointPort, File privateDir, int timeoutSeconds, java.util.function.BiPredicate<String, String> revoked) {
+            this(queueSize, endpointPort, privateDir, timeoutSeconds, revoked, Map.of());
+        }
+
+        public Options(int queueSize, int endpointPort, File privateDir, int timeoutSeconds, java.util.function.BiPredicate<String, String> revoked,
+                       Map<String, String> manifestSums) {
             this.queueSize = queueSize; this.endpointPort = endpointPort; this.privateDir = privateDir; this.timeoutSeconds = timeoutSeconds;
-            this.revoked = revoked;
+            this.revoked = revoked; this.manifestSums = manifestSums;
         }
     }
 
@@ -60,6 +68,12 @@ public interface ChatModels {
 
     /** The installed version of chat model {@code id}, or null. */
     String version(String id);
+
+    /**
+     * The digest of the signed manifest chat model {@code id} was loaded from, or null: its package is not signed by a
+     * trusted key, or its manifest could not be read. Without one the model serves its owner only.
+     */
+    String manifestSha256(String id);
 
     /** The models' hello / heartbeat entries ({@code task: "chat"}, backend, state). */
     JSONArray models();
@@ -72,6 +86,15 @@ public interface ChatModels {
      * A cancelled job ends with 499 {@code cancelled}.
      */
     default Result run(String id, byte[] body, Job job) { return run(id, body); }
+
+    /** The longest answer another owner gets, in tokens; the node owner's own requests have the package's maxTokens. */
+    int OTHER_OWNER_MAX_TOKENS = 400;
+
+    /**
+     * A job of another owner: at most {@link #OTHER_OWNER_MAX_TOKENS}, and 429 {@code busy} instead of a wait for the
+     * engine, so that the owner's own chat never waits for more than one such answer.
+     */
+    Result runOther(String id, byte[] body, Job job);
 
     /**
      * True when the hub path may stream: at least one chat model is loaded (the hello's {@code chat-stream} and

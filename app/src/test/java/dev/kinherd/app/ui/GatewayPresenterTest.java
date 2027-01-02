@@ -309,6 +309,7 @@ public class GatewayPresenterTest {
         in.chatEngine = true;
         in.chats.clear();
         in.chats.add(chat("gemma", "loaded", 12.345));
+        in.chats.get(0).signed = true;
         in.chats.add(chat("qwen", "loading", Double.NaN));
         GatewayInput.Chat failed = chat("phi", "failed", Double.NaN);
         failed.error = "cannot read the model file: /data/user/0/dev.kinherd.app/files/models/phi/model.gguf (Permission denied)";
@@ -321,6 +322,8 @@ public class GatewayPresenterTest {
         assertEquals("127.0.0.1:8089", on.address);
         assertEquals(UiState.ChatState.LOADED, on.rows.get(0).state);
         assertEquals("12.3", on.rows.get(0).tokensPerSecond);
+        assertTrue(on.rows.get(0).signed);
+        assertFalse(on.rows.get(1).signed);
         assertEquals(UiState.ChatState.LOADING, on.rows.get(1).state);
         assertEquals(UiState.ChatState.NOT_LOADED, on.rows.get(2).state);
         assertEquals("the card shows the file name, not its path", "cannot read the model file: model.gguf (Permission denied)", on.rows.get(2).error);

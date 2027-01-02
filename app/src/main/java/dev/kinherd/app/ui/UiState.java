@@ -172,6 +172,8 @@ public final class UiState {
         public int contextSize;
         /** "12.3" tokens per second of the last answer, or null before one. */
         public String tokensPerSecond;
+        /** False: it serves its owner only, whatever the hub lists. */
+        public boolean signed;
     }
 
     public static final class RecipeRow {

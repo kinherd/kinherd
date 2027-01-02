@@ -112,6 +112,8 @@ public final class GatewayInput {
         public int contextSize;
         /** Decode tokens per second of the last answer, NaN before one. */
         public double tokensPerSecond = Double.NaN;
+        /** Its package is signed, so the hub may offer it to other owners. */
+        public boolean signed;
     }
 
     public static final class Model {

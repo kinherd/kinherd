@@ -28,6 +28,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ChatHostTest {
     static final byte[] HI = "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}".getBytes(StandardCharsets.UTF_8);
@@ -289,6 +290,107 @@ public class ChatHostTest {
         assertEquals("stays refused until a restart", 503, host.run("gemma-4-e4b-it", HI).status);
         assertEquals(1, engine.requests.size());
         assertEquals("gemma-4-e4b-it 1", checked.get(0));
+    }
+
+    static byte[] ask(String text, int maxTokens) throws Exception {
+        JSONObject o = new JSONObject(new String(HI, StandardCharsets.UTF_8));
+        o.getJSONArray("messages").getJSONObject(0).put("content", text);
+        return (maxTokens == 0 ? o : o.put("max_tokens", maxTokens)).toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private int maxTokensOfTheLastRequest() throws Exception {
+        return new JSONObject(engine.requests.get(engine.requests.size() - 1)).getInt("max_tokens");
+    }
+
+    @Test public void anotherOwnersAnswerIsShorter() throws Exception {
+        host = new ChatHost(List.of(pkg(ChatPackageTest.chat().put("llm", new JSONObject().put("maxTokens", 2048))),
+                pkg(ChatPackageTest.chat().put("id", "small").put("llm", new JSONObject().put("maxTokens", 256)))),
+                new ChatModels.Options(1, 18089, new File("/nope"), 60), log::add, (p, c) -> engine);
+        host.load();
+        host.awaitLoaded(5000);
+        ChatModels.Job sealed = new ChatModels.Job(null, true);
+        int[][] askedAndGot = {{0, 400}, {4000, 400}, {401, 400}, {50, 50}};
+        for (int[] x : askedAndGot) {
+            assertEquals(200, host.runOther("gemma-4-e4b-it", ask("hi", x[0]), sealed).status);
+            assertEquals("asked for " + x[0], x[1], maxTokensOfTheLastRequest());
+        }
+        assertEquals(200, host.runOther("small", HI, sealed).status);
+        assertEquals("the package allows less", 256, maxTokensOfTheLastRequest());
+        assertEquals(200, host.run("gemma-4-e4b-it", HI, sealed).status);
+        assertEquals("the owner's own sealed job", 2048, maxTokensOfTheLastRequest());
+    }
+
+    /** Requests of other owners that come all the time: the owner's job waits for the one that runs, and for no second one. */
+    @Test public void theOwnersJobWaitsForOneAnswerOfAnotherOwnerAtMost() throws Exception {
+        host(1, 60, (p, c) -> engine);
+        for (int round = 0; round < 20; round++) {
+            engine.requests.clear();
+            engine.started = new CountDownLatch(1);
+            engine.gate = new CountDownLatch(1);
+            Future<ChatModels.Result> running = pool.submit(() -> host.runOther("gemma-4-e4b-it", ask("other", 0), new ChatModels.Job(null, true)));
+            assertTrue(engine.started.await(5, TimeUnit.SECONDS));
+            assertEquals("another owner's job never waits", 429, host.runOther("gemma-4-e4b-it", ask("other", 0), new ChatModels.Job(null, true)).status);
+            Future<ChatModels.Result> own = pool.submit(() -> host.run("gemma-4-e4b-it", ask("own", 0)));
+            while (host.waiting() < 1) Thread.sleep(1);
+            List<Future<?>> more = new ArrayList<>();
+            for (int i = 0; i < 3; i++) more.add(pool.submit(() -> {
+                while (!own.isDone()) { host.runOther("gemma-4-e4b-it", ask("other", 0), new ChatModels.Job(null, true)); Thread.yield(); }
+                return null;
+            }));
+            engine.gate.countDown();
+            assertEquals(200, running.get(10, TimeUnit.SECONDS).status);
+            assertEquals(200, own.get(10, TimeUnit.SECONDS).status);
+            for (Future<?> f : more) f.get(10, TimeUnit.SECONDS);
+            assertTrue(engine.requests.toString(), engine.requests.get(0).contains("\"other\"") && engine.requests.get(1).contains("\"own\""));
+        }
+    }
+
+    /** The on-device endpoint does not wait: told "busy", the owner gets the engine at the next try. */
+    @Test public void afterABusyAnswerTheEndpointIsNext() throws Exception {
+        host(1, 60, (p, c) -> engine);
+        engine.gate = new CountDownLatch(1);
+        Future<ChatModels.Result> running = pool.submit(() -> host.runOther("gemma-4-e4b-it", HI, new ChatModels.Job(null, true)));
+        assertTrue(engine.started.await(5, TimeUnit.SECONDS));
+        assertEquals(503, host.run("gemma-4-e4b-it", HI, false, null).status);
+        engine.gate.countDown();
+        assertEquals(200, running.get(5, TimeUnit.SECONDS).status);
+        assertEquals("the owner is next", 429, host.runOther("gemma-4-e4b-it", HI, new ChatModels.Job(null, true)).status);
+        assertEquals(200, host.run("gemma-4-e4b-it", HI, false, null).status);
+        assertEquals("the owner had the turn", 200, host.runOther("gemma-4-e4b-it", HI, new ChatModels.Job(null, true)).status);
+    }
+
+    /** Requests of other owners that come all the time while the endpoint has the next turn: none of them holds the engine, not even for a moment. */
+    @Test public void requestsOfOtherOwnersDoNotTakeTheEndpointsTurn() throws Exception {
+        host(1, 60, (p, c) -> engine);
+        for (int round = 0; round < 1000; round++) {
+            engine.started = new CountDownLatch(1);
+            engine.gate = new CountDownLatch(1);
+            Future<ChatModels.Result> running = pool.submit(() -> host.runOther("gemma-4-e4b-it", HI, new ChatModels.Job(null, true)));
+            assertTrue(engine.started.await(5, TimeUnit.SECONDS));
+            assertEquals(503, host.run("gemma-4-e4b-it", HI, false, null).status);
+            AtomicBoolean stop = new AtomicBoolean();
+            List<Future<?>> more = new ArrayList<>();
+            for (int i = 0; i < 3; i++) more.add(pool.submit(() -> {
+                while (!stop.get()) host.runOther("gemma-4-e4b-it", HI, new ChatModels.Job(null, true));
+                return null;
+            }));
+            try {
+                engine.gate.countDown();
+                assertEquals(200, running.get(10, TimeUnit.SECONDS).status);
+                assertEquals("round " + round, 200, host.run("gemma-4-e4b-it", HI, false, null).status);
+            } finally {
+                stop.set(true);
+            }
+            for (Future<?> f : more) f.get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test public void theLogHasNoTextOfAnotherOwner() throws Exception {
+        host(1, 60, (p, c) -> engine);
+        assertEquals(200, host.runOther("gemma-4-e4b-it", ask("my secret question", 0), new ChatModels.Job(null, true)).status);
+        assertEquals(400, host.runOther("gemma-4-e4b-it", "{\"messages\":[{\"role\":\"secret\"}]}".getBytes(StandardCharsets.UTF_8), new ChatModels.Job(null, true)).status);
+        assertTrue(log.toString(), log.toString().contains("sealed, answer 1 tok"));
+        assertFalse(log.toString(), log.toString().contains("secret") || log.toString().contains("hello"));
     }
 
     static ModelPackage pkg(String id) throws Exception { return pkg(ChatPackageTest.chat().put("id", id)); }

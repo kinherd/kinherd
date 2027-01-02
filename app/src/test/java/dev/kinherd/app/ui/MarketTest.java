@@ -340,6 +340,31 @@ public class MarketTest {
 
     private static String saved(String price) { return "{\"listings\":[" + kept(price, "market") + "]}"; }
 
+    @Test public void aChatModelSaysWhoCanUseIt() throws Exception {
+        Market.Card market = on("10", "market", TABLE, true), own = on("10", "private", TABLE, true);
+        assertEquals("Anyone on the hub's marketplace", read(Market.chatUsers(true, market)));
+        assertEquals("You and the groups you share this device with", read(Market.chatUsers(true, own)));
+        market.listing.enabled = false;
+        assertTrue(read(Market.chatUsers(true, market)).startsWith("Paused: "));
+        assertEquals("no signed package: its owner's, whatever the hub lists", "Only you", read(Market.chatUsers(false, market)));
+        assertNull("no marketplace", Market.chatUsers(true, on("10", "private", TABLE, false)));
+        assertNull("the hub did not answer yet", Market.chatUsers(true, Market.card(null, "clip", 0)));
+    }
+
+    /** The phone trusts the key of the package, but the hub does not have that package: it offers the model to nobody else. */
+    @Test public void aChatModelTheHubKeepsForItsOwnerSaysOnlyYou() throws Exception {
+        for (boolean marketplace : new boolean[] {true, false}) {
+            for (String visibility : List.of("market", "private")) {
+                Market.Card c = on("10", visibility, TABLE + ",\"ownerOnly\":true", marketplace);
+                assertEquals(visibility, "Only you", read(Market.chatUsers(true, c)));
+            }
+        }
+        Market.Card paused = on("10", "market", TABLE + ",\"ownerOnly\":true", true);
+        paused.listing.enabled = false;
+        assertTrue("not even for its owner", read(Market.chatUsers(true, paused)).startsWith("Paused: "));
+        assertEquals("Anyone on the hub's marketplace", read(Market.chatUsers(true, on("10", "market", TABLE + ",\"ownerOnly\":false", true))));
+    }
+
     @Test public void whereOwnersSetPricesTheSuggestedOneCountsUntilTheyDo() throws Exception {
         Market.Card c = on("0", "market", TABLE, true);
         assertTrue(c.listing.ownPrice());

@@ -41,6 +41,8 @@ public final class Market {
         public String model;
         public long price, perSecond;
         public boolean enabled = true, explicit;
+        /** The hub offers the model to its owner only, whatever {@link #visibility} says. A hub that does not say: false. */
+        public boolean ownerOnly;
         /** "private" or "market". */
         public String visibility = "private";
         /** The hub's suggested price, or -1. */
@@ -126,6 +128,7 @@ public final class Market {
             String v = r.optString("visibility", "private");
             l.visibility = v.isEmpty() ? "private" : v;
             l.explicit = r.optJSONObject("listing") != null;
+            l.ownerOnly = r.optBoolean("ownerOnly");
             JSONObject s = r.optJSONObject("suggestion");
             if (s != null) {
                 l.suggested = s.has("price") ? micro(s.opt("price")) : -1;
@@ -313,6 +316,13 @@ public final class Market {
         if (!c.listing.enabled) return Chip.PAUSED;
         if (c.kind == Card.Kind.SWITCH) return Chip.NONE;
         return c.listing.market() ? Chip.MARKET : Chip.PRIVATE;
+    }
+
+    /** Who can use the chat model with card {@code c}, in the words of a picture model's card; null: the hub does not say. */
+    static Text chatUsers(boolean signed, Card c) {
+        if (!signed || c.listing != null && c.listing.enabled && c.listing.ownerOnly) return new Text(R.string.chat_visibility_owner);
+        if (c.kind != Card.Kind.LISTED) return null;
+        return new Text(!c.listing.enabled ? R.string.market_paused_body : c.listing.market() ? R.string.market_visibility_market : R.string.market_visibility_private);
     }
 
     /** "15%" / "12.5%" for the platform fee. */

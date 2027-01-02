@@ -81,7 +81,9 @@ public class ReportedModelsTest {
         @Override public boolean has(String id) { return false; }
         @Override public String version(String id) { return null; }
         @Override public JSONArray models() { return models; }
+        @Override public String manifestSha256(String id) { return null; }
         @Override public Result run(String id, byte[] body) { throw new AssertionError("no job"); }
+        @Override public Result runOther(String id, byte[] body, Job job) { throw new AssertionError("no job"); }
         @Override public String endpointProblem() { return null; }
         @Override public void close() {}
     }

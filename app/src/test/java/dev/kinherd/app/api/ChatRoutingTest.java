@@ -3,6 +3,7 @@
 package dev.kinherd.app.api;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -35,16 +36,23 @@ public class ChatRoutingTest {
     final List<AuditLog.Entry> audit = Collections.synchronizedList(new ArrayList<>());
     ModelScheduler sched;
     GatewayApi api;
+    /** The digest of the chat package's signed manifest; null: unsigned, or not readable. */
+    String signed = "ab".repeat(32);
 
     final ChatModels fake = new ChatModels() {
         @Override public boolean has(String id) { return "gemma".equals(id); }
         @Override public String version(String id) { return "1"; }
+        @Override public String manifestSha256(String id) { return signed; }
         @Override public JSONArray models() { return new JSONArray(); }
         @Override public Result run(String id, byte[] body) {
             runs.add(id + " " + new String(body, StandardCharsets.UTF_8));
             try {
                 return new Result(200, "{\"object\":\"chat.completion\"}", new JSONObject().put("input_tokens", 5).put("output_tokens", 2), 0);
             } catch (Exception e) { throw new RuntimeException(e); }
+        }
+        @Override public Result runOther(String id, byte[] body, Job job) {
+            Result r = run("other's " + id, body);
+            return new Result(r.status, "{\"answer\":\"the secret answer\"}", r.usage, 0);
         }
         @Override public String endpointProblem() { return null; }
         @Override public void close() {}
@@ -73,10 +81,59 @@ public class ChatRoutingTest {
         assertEquals("gemma", audit.get(audit.size() - 1).model);
     }
 
-    @Test public void chatJobsOfOtherOwnersAndBadBodiesAreRefused() throws Exception {
+    static final ChatModels.Job SEALED = new ChatModels.Job(null, true), OPEN = new ChatModels.Job(null);
+
+    private ApiResponse other(String body, Boolean otherOwner, ChatModels.Job job) {
+        return api.hubRun("home-hub", "gemma", "application/json", body(body), "hub-public", otherOwner, job);
+    }
+
+    @Test public void anotherOwnersJobRunsOnlySealedAndOnASignedPackage() throws Exception {
         api.chat(fake);
-        assertEquals(403, api.hubRun("home-hub", "gemma", "application/json", body("{}"), null, true).status);
-        assertEquals(403, api.hubRun("home-hub", "gemma", "application/json", body("{}"), null, null).status);
+        for (Boolean owner : new Boolean[]{true, null}) { // null: the hub did not say whose it is
+            for (ChatModels.Job job : new ChatModels.Job[]{OPEN, null}) {
+                ApiResponse r = other("{\"sealed\":true}", owner, job); // what the request says about itself does not count
+                assertEquals(403, r.status);
+                assertTrue(r.body, r.body.contains("only when the request is sealed"));
+            }
+            signed = null;
+            ApiResponse r = other("{}", owner, SEALED);
+            assertEquals(403, r.status);
+            assertTrue(r.body, r.body.contains("it serves its owner only"));
+            signed = "ab".repeat(32);
+            assertTrue(runs.toString(), runs.isEmpty());
+            assertEquals(200, other("{}", owner, SEALED).status);
+            assertEquals(List.of("other's gemma {}"), runs);
+            runs.clear();
+        }
+        signed = null;
+        assertEquals("the owner needs neither", 200, other("{}", false, OPEN).status);
+        assertEquals("the owner's own sealed job has the owner's limits", 200, other("{}", false, SEALED).status);
+        assertEquals(List.of("gemma {}", "gemma {}"), runs);
+    }
+
+    @Test public void aRevokedPackageOrAStaleListStopsOtherOwners() {
+        api.chat(fake);
+        api.revocations((model, version, otherOwner) -> Boolean.FALSE.equals(otherOwner) ? null : "jobs of other owners are refused: the list is old");
+        assertEquals(503, other("{}", true, SEALED).status);
+        assertEquals(503, other("{}", null, SEALED).status);
+        assertEquals(200, other("{}", false, OPEN).status);
+        assertEquals(List.of("gemma {}"), runs);
+    }
+
+    /** What stays of another owner's job: the model, the time and the status, here and in the audit log; no text. */
+    @Test public void nothingOfAnotherOwnersTextIsKept() throws Exception {
+        api.chat(fake);
+        assertTrue(other("{\"q\":\"my secret question\"}", true, SEALED).body.contains("the secret answer"));
+        for (Object o : new Object[]{api.recentJobs().get(0), audit.get(0)}) {
+            StringBuilder kept = new StringBuilder();
+            for (java.lang.reflect.Field f : o.getClass().getFields()) kept.append(f.getName()).append('=').append(f.get(o)).append(' ');
+            assertTrue(kept.toString(), kept.toString().contains("model=gemma ") && kept.toString().contains("status=200 "));
+            assertFalse(kept.toString(), kept.toString().contains("secret"));
+        }
+    }
+
+    @Test public void badBodiesAreRefused() throws Exception {
+        api.chat(fake);
         assertEquals(415, api.hubRun("home-hub", "gemma", "image/jpeg", body("{}"), null, false).status);
         assertEquals(411, api.hubRun("home-hub", "gemma", "application/json", new byte[0], null, false).status);
         assertEquals(413, api.hubRun("home-hub", "gemma", "application/json", new byte[101], null, false).status);

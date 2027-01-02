@@ -234,6 +234,7 @@
     <string name="chat_state_revoked">Refused: revoked</string>
     <string name="chat_context">context %1$s</string>
     <string name="chat_tokens_per_second">%1$s\u00a0tok/\u2060s</string>
+    <string name="chat_visibility_owner">Only you</string>
     <string name="row_chat_endpoint">On-device endpoint</string>
     <string name="chat_endpoint_off">Off</string>
     <string name="chat_endpoint_listening">Listening on %1$s</string>
@@ -479,7 +480,7 @@
     <string name="settings_serve">Serve jobs</string>
     <string name="settings_serve_summary">Pause to stop taking jobs. Pairing is kept.</string>
     <string name="settings_chat_engine">Chat engine</string>
-    <string name="settings_chat_engine_summary">Load the chat models installed on this device and answer your own chats with them. Uses about 3 to 4 GB of memory while on.</string>
+    <string name="settings_chat_engine_summary">Load the chat models installed on this device and answer chats with them. Uses about 3 to 4 GB of memory while on.</string>
     <string name="settings_keep_awake">Stay awake on battery</string>
     <string name="settings_keep_awake_summary">Always stays awake while charging. Turn on to keep serving on battery too (uses more power).</string>
     <string name="settings_battery">Battery optimisation</string>

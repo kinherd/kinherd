@@ -82,8 +82,8 @@ func TestListingChangeStartsFromItsOwners(t *testing.T) {
 	}
 }
 
-// A chat model that no signed package backs cannot be listed for others, in credits mode or not. What takes such a listing
-// back, pauses the model or ends the pause still works.
+// A chat model that no signed package backs cannot be put on the market, paused or not, in credits mode or not. One that is
+// there from before can be paused, resumed and taken back, also by a client that sends every field.
 func TestListingOfAModelForItsOwner(t *testing.T) {
 	for _, mode := range []string{"listings", "credits"} {
 		t.Run(mode, func(t *testing.T) {
@@ -106,6 +106,7 @@ func TestListingOfAModelForItsOwner(t *testing.T) {
 			const talk, embed = `{"node":"carol.pc","model":"talk",`, `{"node":"carol.pc","model":"stub-embed","price":1,"visibility":"market"}`
 			put(talk+`"price":1,"visibility":"market"}`, 400, `listings[0]: talk: `+onlyYou)
 			put(talk+`"price":1,"enabled":true,"visibility":"market"}`, 400, onlyYou)
+			put(talk+`"price":1,"enabled":false,"visibility":"market"}`, 400, onlyYou) // else "enabled": true would share it
 			put(`{"listings":[`+embed+`,`+talk+`"price":1,"visibility":"market"}]}`, 400, `listings[1]: talk: `+onlyYou)
 			if ls, err := e.st.ListingsForOwner(carol); err != nil || len(ls) != 1 || ls[0].Model != "stub-embed" {
 				t.Errorf("stored: %+v %v", ls, err)
@@ -113,8 +114,11 @@ func TestListingOfAModelForItsOwner(t *testing.T) {
 
 			e.list("carol.pc", "talk", credits.Unit, store.VisibilityMarket) // from before
 			put(talk+`"visibility":"market","enabled":false}`, 200, `"enabled":false,"visibility":"market"`)
+			put(talk+`"price":1,"visibility":"market","enabled":true}`, 200, `"enabled":true,"visibility":"market"`)
+			put(talk+`"enabled":false}`, 200, `"enabled":false,"visibility":"market"`)
 			put(talk+`"enabled":true}`, 200, `"enabled":true,"visibility":"market"`)
 			put(talk+`"visibility":"private"}`, 200, `"enabled":true,"visibility":"private"`)
+			put(talk+`"visibility":"market"}`, 400, onlyYou)
 		})
 	}
 }

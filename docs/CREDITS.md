@@ -98,9 +98,9 @@ above, 12 for `clip-vit-b16` means 12, 48 and 100.
   page. `0` follows the suggested price, also when the table changes later; a new listing starts there. An old one may not
   ("Prices stored before"). `pricePerSecond` is not used in this mode and stored as 0. A price can be set before the
   device is shared. A change touches only the fields it names, so of two at the same moment neither undoes the other.
-- **Sharing it:** `"visibility": "market"` in the same request, `"private"` takes it back. For a chat model that the device
-  reports and that is not a signed package of this hub, `"market"` is `400 bad_request`: only its owner can use it. Such a
-  model that was shared before can still be paused (`"enabled": false`) and made private.
+- **Sharing it:** `"visibility": "market"` in the same request, `"private"` takes it back. A chat model that the device
+  reports and that is not a signed package of this hub cannot be put on the market (`400 bad_request`): only its owner can
+  use it. One that was shared before can still be paused (`"enabled": false`), resumed (`"enabled": true`) and made private.
 - **Bounds:** a new price must be 0, exactly the suggested one, or between the model's lowest and highest price
   (`market.modelLimits`, else `market.minPrice` and `market.maxPrice`; never above the table's `maxPrice`) with at most
   two digits that count: 12, 4.5, 0.03 and 100 are fine, 7.31 is not, because an odd number would make a device easy to

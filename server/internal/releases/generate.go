@@ -17,7 +17,7 @@ import (
 )
 
 var (
-	nodeRe  = regexp.MustCompile(`^(?:kinherd|aigw)-node-linux-([a-z0-9]+)$`)
+	nodeRe  = regexp.MustCompile(`^(?:kinherd|aigw)-node-(linux|darwin)-([a-z0-9]+)$`)
 	tfRe    = regexp.MustCompile(`^libtensorflowlite_c-linux-([a-z0-9]+)\.so$`)
 	apkRe   = regexp.MustCompile(`^app-([a-z0-9]+)-(release|debug)\.apk$`)
 	cliRe   = regexp.MustCompile(`^(?:kinherd|aigw)-(linux|darwin)-([a-z0-9]+)$`)
@@ -30,7 +30,8 @@ func Classify(name string) (a Artifact, err error) {
 	a.Name = name
 	switch {
 	case nodeRe.MatchString(name):
-		a.Kind, a.Platform = "node", "linux-"+nodeRe.FindStringSubmatch(name)[1]
+		m := nodeRe.FindStringSubmatch(name)
+		a.Kind, a.Platform = "node", m[1]+"-"+m[2]
 	case tfRe.MatchString(name):
 		a.Kind, a.Platform = "tflite", "linux-"+tfRe.FindStringSubmatch(name)[1]
 	case apkRe.MatchString(name):
@@ -46,7 +47,7 @@ func Classify(name string) (a Artifact, err error) {
 	case name == SumsSigName:
 		a.Kind = "signature"
 	default:
-		return a, fmt.Errorf("%s: not a release file name this tool knows (kinherd-node-linux-ARCH, libtensorflowlite_c-linux-ARCH.so, app-FLAVOR-TYPE.apk, kinherd-OS-ARCH, install.sh; aigw-… before the rename, SHA256SUMS, SHA256SUMS.sig)", name)
+		return a, fmt.Errorf("%s: not a release file name this tool knows (kinherd-node-OS-ARCH, libtensorflowlite_c-linux-ARCH.so, app-FLAVOR-TYPE.apk, kinherd-OS-ARCH, install.sh; aigw-… before the rename, SHA256SUMS, SHA256SUMS.sig)", name)
 	}
 	return a, nil
 }

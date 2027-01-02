@@ -359,7 +359,7 @@ func TestKnownDevicesNeverRest(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFriends(t)
-			f.device(f.alice, "alice.pc", true, fakenode.Options{Handle: bad.handle})
+			pc := f.device(f.alice, "alice.pc", true, fakenode.Options{Handle: bad.handle})
 			bob := f.device(f.bob, "bob.pi", true, fakenode.Options{Handle: bad.handle})
 			f.shareWithAlice(bob, "*")
 			tv := f.device(f.bob, "bob.tv", false, fakenode.Options{Handle: bad.handle})
@@ -376,6 +376,22 @@ func TestKnownDevicesNeverRest(t *testing.T) {
 			}
 			if n := len(f.srv.mcache.rests.now.runs); n != 0 {
 				t.Errorf("%d pairs remembered", n)
+			}
+			// a device that rests for everybody still works for those who know it
+			for _, id := range []int64{pc, bob, tv} {
+				for _, stranger := range []int64{1001, 1002} {
+					for range restDeviceRuns {
+						f.srv.mcache.rests.note(stranger, id, sideDevice, time.Now())
+					}
+				}
+			}
+			if got := f.listed("alice"); got != "alice.pc,bob.pi,bob.tv" {
+				t.Errorf("resting for everybody: %q", got)
+			}
+			for _, node := range []string{"alice.pc", "bob.pi", "bob.tv"} {
+				if a := bad.send(f.restRig, node); a.status != bad.status {
+					t.Errorf("resting for everybody, %s: %d %s", node, a.status, a.body)
+				}
 			}
 		})
 	}

@@ -129,13 +129,19 @@ When an answer of another account's device is no good, report it with the number
 import kinherd
 from kinherd.sealing import SealingError
 
+def report(number, reason):
+    try:
+        kinherd.report(number, reason, hub=hub, key=key)
+    except kinherd.HubError as e:
+        print("not reported:", e)                       # not_found: your own device answered, or it cost no credits
+
 try:
     status, meta, answer = run_sealed(hub, key, "clip-l14-336", "image/jpeg", photo, pins)
     if status == 200 and not answer["output"].get("embedding"):
-        kinherd.report(meta["requestId"], "incomplete", hub=hub, key=key)
+        report(meta["requestId"], "incomplete")
 except SealingError as e:
     if e.request_id:                                    # an answer came, but it does not open
-        kinherd.report(e.request_id, "unreadable", hub=hub, key=key)
+        report(e.request_id, "unreadable")
 ```
 
 The reasons are `unreadable`, `incomplete`, `wrong`, `harmful` and `misuse`. An operator of the hub looks at the report. It

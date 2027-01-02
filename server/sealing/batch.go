@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
+	"sync"
 
 	"kinherd.dev/hub/server/internal/credits"
 )
@@ -18,11 +20,16 @@ type Batch struct {
 	c                 *Client
 	model             string
 	smallest, largest int
-	dear              map[string]bool // the nodes on which the account cannot pay all runs: none of them goes there
 
-	turn    chan struct{} // held to use the fields below, also while the list is fetched: the other runs wait for it
-	keys    []KeyEntry
+	mu   sync.Mutex                          // for the two below; a run that ends does not wait for turn
+	left map[credits.SizeClass]credits.Micro // how many runs have no answer yet; nil: a single run, which the hub checks itself
+	has  *credits.Micro                      // what the account can spend on them, nil until a list names a price
+
+	turn    chan struct{}   // held to use the fields below, also while the list is fetched: the other runs wait for it
+	keys    []KeyEntry      // only nodes on which the account can pay all runs that are left
 	list    int             // the number of the list in keys, from 1
+	stale   bool            // the hub may have told newer prices than those in keys: fetch before the next run
+	short   *KeysError      // why no run is sent any more: the account cannot pay all that are left on any node
 	refused map[string]bool // the kids that are not asked any more
 	again   map[string]int  // the kids that got a second try, and the number of the list that gave it
 	last    *Answer         // the last refusal: the answer when no device is left
@@ -31,56 +38,88 @@ type Batch struct {
 // Batch fetches the job keys for runs on model, one for each of these envelope sizes (RequestSize). When the account's
 // credits do not cover all of them on any node, it is refused here, before the first one is sent and paid.
 func (c *Client) Batch(ctx context.Context, model string, sizes ...int) (*Batch, error) {
-	b := &Batch{c: c, model: model, turn: make(chan struct{}, 1), list: 1, refused: map[string]bool{}, again: map[string]int{}}
+	b := &Batch{c: c, model: model, turn: make(chan struct{}, 1), refused: map[string]bool{}, again: map[string]int{}}
 	if len(sizes) > 0 {
 		b.smallest, b.largest = slices.Min(sizes), slices.Max(sizes)
 	}
-	var err error
-	if b.keys, err = b.fetch(ctx); err == nil && len(sizes) > 1 { // the hub checks a single run itself
-		err = b.cover(ctx, sizes)
+	if len(sizes) > 1 {
+		b.left = map[credits.SizeClass]credits.Micro{}
+		for _, n := range sizes {
+			b.left[credits.ClassOf(n)]++
+		}
 	}
-	if err != nil {
+	if err := b.renew(ctx); err != nil {
 		return nil, err
+	}
+	if b.short != nil {
+		return nil, b.short
 	}
 	return b, nil
 }
 
-// cover leaves out the nodes on which runs of these sizes cost more together than the account has. Nothing is held for
-// them: what another program spends meanwhile can still end the batch in its middle.
-func (b *Batch) cover(ctx context.Context, sizes []int) error {
-	if !slices.ContainsFunc(b.keys, func(k KeyEntry) bool { return len(k.Price.Credits) > 0 }) {
-		return nil
-	}
-	available, err := b.available(ctx)
-	if err != nil || available == nil {
+// renew fetches the list and keeps the nodes on which the runs that are left cost no more together than the account has.
+// Nothing is held for them: what another program spends meanwhile can still end the batch in its middle.
+func (b *Batch) renew(ctx context.Context) error {
+	b.stale = true
+	keys, err := b.fetch(ctx)
+	if err != nil {
 		return err
 	}
-	runs := map[credits.SizeClass]credits.Micro{}
-	for _, n := range sizes {
-		runs[credits.ClassOf(n)]++
+	if b.left != nil && slices.ContainsFunc(keys, costs) {
+		if b.has == nil { // all runs so far were free
+			if b.has, err = b.available(ctx); err != nil {
+				return err
+			}
+		}
+		keys = b.payable(b.eligible(keys))
 	}
-	b.dear = map[string]bool{}
-	totals := map[string]credits.Micro{}
-	for _, k := range b.keys {
+	b.keys, b.list, b.stale = keys, b.list+1, false
+	return nil
+}
+
+func costs(k KeyEntry) bool { return len(k.Price.Credits) > 0 }
+
+// payable is keys without the nodes on which the account cannot pay all runs that are left. Without any other it sets short.
+func (b *Batch) payable(keys []KeyEntry) []KeyEntry {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []KeyEntry
+	least := credits.Micro(math.MaxInt64)
+	for _, k := range keys {
 		var total credits.Micro
-		for class, n := range runs {
+		for class, n := range b.left {
 			p, _ := credits.Parse(k.Price.Credits[string(class)].String())
 			total += n * p
 		}
-		totals[k.Node], b.dear[k.Node] = total, total > max(*available, 0)
+		if !costs(k) || total <= max(*b.has, 0) {
+			out = append(out, k)
+		} else {
+			least = min(least, total)
+		}
 	}
-	eligible := b.eligible(b.keys)
-	if b.keys = b.payable(eligible); len(b.keys) > 0 || len(eligible) == 0 {
-		return nil
+	if len(out) == 0 && len(keys) > 0 {
+		var n credits.Micro
+		for _, m := range b.left {
+			n += m
+		}
+		body, _ := json.Marshal(map[string]any{"error": map[string]string{"code": "insufficient_credits", "message": fmt.Sprintf(
+			"%d requests to %s cost %s credits together on the cheapest shared device and you have %s available; your own devices run %[2]s for free",
+			n, b.model, least, *b.has)}})
+		b.short = &KeysError{Status: http.StatusPaymentRequired, Body: body}
 	}
-	least := credits.Max
-	for _, k := range eligible {
-		least = min(least, totals[k.Node])
+	return out
+}
+
+// done takes in that a run of an envelope of size bytes got the answer a.
+func (b *Batch) done(size int, a *Answer) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if class := credits.ClassOf(size); a.Status == http.StatusOK && b.left[class] > 0 {
+		b.left[class]--
 	}
-	body, _ := json.Marshal(map[string]any{"error": map[string]string{"code": "insufficient_credits", "message": fmt.Sprintf(
-		"%d requests to %s cost %s credits together on the cheapest shared device and you have %s available; your own devices run %[2]s for free",
-		len(sizes), b.model, least, *available)}})
-	return &KeysError{Status: http.StatusPaymentRequired, Body: body}
+	if charged, _ := a.Meta["charged"].(float64); b.has != nil {
+		*b.has -= credits.FromFloat(charged)
+	}
 }
 
 // eligible is the part of keys that trusted chooses from: when a node is pinned, only the pinned ones. So a pinned node that
@@ -100,25 +139,15 @@ func (b *Batch) eligible(keys []KeyEntry) []KeyEntry {
 	return pinned
 }
 
-// payable is keys without the nodes on which the account cannot pay all runs.
-func (b *Batch) payable(keys []KeyEntry) []KeyEntry {
-	var out []KeyEntry
-	for _, k := range keys {
-		if !b.dear[k.Node] {
-			out = append(out, k)
-		}
-	}
-	return out
-}
-
-// available is what the key's account can spend now, nil when the hub does not tell this key.
+// available is what the key's account can spend now, without a limit when the hub does not tell this key.
 func (b *Batch) available(ctx context.Context) (*credits.Micro, error) {
+	unlimited := credits.Micro(math.MaxInt64)
 	res, body, err := b.c.do(ctx, http.MethodGet, "/v1/credits", "", nil)
 	if err != nil {
 		return nil, err
 	}
 	if res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusNotFound {
-		return nil, nil
+		return &unlimited, nil
 	}
 	if res.StatusCode != http.StatusOK {
 		return nil, &KeysError{res.StatusCode, res.Header.Get("Retry-After"), body}
@@ -128,6 +157,9 @@ func (b *Batch) available(ctx context.Context) (*credits.Micro, error) {
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
 		return nil, fmt.Errorf("GET /v1/credits: %w", err)
+	}
+	if out.Available == nil {
+		return &unlimited, nil
 	}
 	return out.Available, nil
 }
@@ -139,7 +171,7 @@ func (b *Batch) available(ctx context.Context) (*credits.Micro, error) {
 func (b *Batch) fetch(ctx context.Context) ([]KeyEntry, error) {
 	keys, err := b.c.KeysFor(ctx, b.model, b.largest)
 	if err != nil || credits.ClassOf(b.smallest) == credits.ClassOf(b.largest) ||
-		!slices.ContainsFunc(keys, func(k KeyEntry) bool { return len(k.Price.Credits) > 0 }) {
+		!slices.ContainsFunc(keys, costs) {
 		return keys, err
 	}
 	both, err := b.c.KeysFor(ctx, b.model, b.smallest)
@@ -160,6 +192,7 @@ func (b *Batch) Run(ctx context.Context, contentType string, body []byte) (*Answ
 			return nil, err
 		}
 		if a.Body != nil {
+			b.done(RequestSize(contentType, len(body)), a)
 			return a, nil
 		}
 		switch a.Code() {
@@ -194,6 +227,14 @@ func (b *Batch) next(ctx context.Context) (*KeyEntry, int, *Answer, error) {
 		return nil, 0, nil, err
 	}
 	defer b.unlock()
+	if b.stale {
+		if err := b.renew(ctx); err != nil {
+			return nil, 0, nil, err
+		}
+	}
+	if b.short != nil {
+		return nil, 0, nil, b.short
+	}
 	k, err := b.c.trusted(b.keys, b.refused)
 	if err != nil && b.last != nil {
 		return nil, 0, b.last, nil
@@ -219,11 +260,9 @@ func (b *Batch) unknown(ctx context.Context, kid string, list int, a *Answer, fe
 	}
 	defer b.unlock()
 	if fetch && list == b.list {
-		keys, err := b.fetch(ctx)
-		if err != nil {
+		if err := b.renew(ctx); err != nil {
 			return err
 		}
-		b.keys, b.list = b.payable(b.eligible(keys)), b.list+1
 	}
 	b.last = a
 	switch {
@@ -241,7 +280,7 @@ func (b *Batch) unknown(ctx context.Context, kid string, list int, a *Answer, fe
 func (b *Batch) priced(kid string) bool {
 	for i := range b.keys {
 		if b.keys[i].JobKey.KID == kid {
-			return len(b.keys[i].Price.Credits) > 0
+			return costs(b.keys[i])
 		}
 	}
 	return false

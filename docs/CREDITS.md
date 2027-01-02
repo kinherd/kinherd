@@ -240,8 +240,11 @@ is not sealed. The answer keeps `"price"` (`credits`, `sizeClass`, and `priceVer
   Go client (`sealing.Client.Batch`, which `kinherd proxy` uses) looks before the first one: where a device costs credits
   it reads `GET /v1/credits` and leaves out each device on which all of them together cost more than is available. When
   none is left, nothing is sent and the answer is `402 insufficient_credits`; a client with a pinned device in the list
-  never goes on to one that is not pinned. Nothing is held for the whole batch, so what the account's other programs
-  spend meanwhile can still end it in its middle. A key's or team's spend limit is not looked at before.
+  never goes on to one that is not pinned. When the client fetches the keys again in the middle, because the device went
+  away or the hub restarted, it looks again in the same way, at the prices of the new list and for the requests that are
+  left: a batch that cannot be paid to its end ends there and costs no more. Nothing is held for the whole batch, so what
+  the account's other programs spend meanwhile can still end it in its middle. A key's or team's spend limit is not
+  looked at before.
 - `market.nodeInFlight` counts other accounts' priced requests a node is serving; a node at the cap is left out of
   `GET /v1/sealing/keys`, and a request addressed to it answers `429 busy` with `Retry-After`.
 - A key of reach `own`, the admin key and operator keys never use tier 3.

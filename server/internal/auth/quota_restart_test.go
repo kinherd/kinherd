@@ -119,13 +119,23 @@ func TestBusyTakesNothingFromTheDay(t *testing.T) {
 		t.Fatalf("second request at once: %+v", d)
 	}
 	h.record(p, 429, "")
-	if _, d2 := a.Enter(p); d2 == nil || *d2 != *d {
+	done()
+	// Two are let in by Admit before either enters: the second is refused by Enter, after the count.
+	q := *p
+	q.DailyQuota, q.AccountDailyQuota = 10, 10
+	if d1, d2 := a.Admit(&q), a.Admit(&q); d1 != nil || d2 != nil {
+		t.Fatalf("both at once: %+v, %+v", d1, d2)
+	}
+	done, _ = a.Enter(&q)
+	h.record(p, 200, "")
+	if _, d2 := a.Enter(&q); d2 == nil || *d2 != *d {
 		t.Fatalf("Admit and Enter differ: %+v, %+v", d, d2)
 	}
+	h.record(p, 429, "")
 	done()
 	for name, a := range map[string]*Authenticator{"running": a, "restarted": h.fresh()} {
-		if n := dayCounts(a, p, h.now); n != [2]int64{1, 1} {
-			t.Errorf("%s hub: %v requests today, want 1", name, n)
+		if n := dayCounts(a, p, h.now); n != [2]int64{2, 2} {
+			t.Errorf("%s hub: %v requests today, want 2", name, n)
 		}
 	}
 }

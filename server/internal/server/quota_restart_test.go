@@ -10,6 +10,26 @@ import (
 	"kinherd.dev/hub/server/internal/store"
 )
 
+// A hosted hub refuses plaintext before its limits count it; a restarted one counts it as little.
+func TestHostedRefusalIsNotInTheDay(t *testing.T) {
+	e := hostedEnv(t)
+	_, key := e.adminKeyFor(store.HomeOwner, `{"name":"app","dailyQuota":3}`)
+	for range 5 {
+		for _, path := range []string{"/openai/v1/chat/completions", "/anthropic/v1/messages"} {
+			if r := e.do("POST", path, key, []byte(`{}`)); r.status != 412 {
+				t.Fatalf("%s: %d %s", path, r.status, r.body)
+			}
+		}
+	}
+	e.st.Flush()
+	if n, err := e.st.RequestsOnDay("app", store.Day(time.Now())); err != nil || n != 0 {
+		t.Errorf("%d requests today, %v", n, err)
+	}
+	if r := e.do("GET", "/v1/models", key, nil); r.status != 200 {
+		t.Errorf("%d %s", r.status, r.body)
+	}
+}
+
 // Requests refused at the daily quota are in the usage people see and not in the number a restarted hub starts from.
 func TestDailyQuotaAfterRestart(t *testing.T) {
 	e := newEnv(t, nil)

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"kinherd.dev/hub/server/internal/apierr"
+	"kinherd.dev/hub/server/internal/store"
 )
 
 // Per-account caps (docs/ACCOUNTS.md, "Limits"): the bytes the hub relays for an account's client keys in a UTC
@@ -85,18 +86,31 @@ func (a *Authenticator) MonthlyBytes(owner int64) int64 {
 	return a.accountMonthLocked(owner, a.now()).n
 }
 
+func (a *Authenticator) busyDenialLocked(p *Principal) *Denial {
+	if p.AccountMaxInFlight <= 0 || a.busy[p.Owner] < p.AccountMaxInFlight {
+		return nil
+	}
+	return &Denial{Code: apierr.Busy, Message: "the account already has " + itoa(p.AccountMaxInFlight) +
+		" requests in flight (its cap); retry when one has finished", RetryAfter: 1, Scope: ScopeAccount, Cap: CapMaxInFlight}
+}
+
 // Enter counts one request of p as in flight against its account's cap. It returns the function that ends it
 // (call it once, when the request is done), or a Denial when the account already has its cap of requests
-// running. Accounts without the cap, the admin key and node keys always enter.
+// running; a refused request does not count for the day. Accounts without the cap, the admin key and node keys always enter.
 func (a *Authenticator) Enter(p *Principal) (func(), *Denial) {
 	if p == nil || p.Kind == KindAdmin || p.Kind == KindOperator || p.AccountMaxInFlight <= 0 {
 		return func() {}, nil
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.busy[p.Owner] >= p.AccountMaxInFlight {
-		return func() {}, &Denial{Code: apierr.Busy, Message: "the account already has " + itoa(p.AccountMaxInFlight) +
-			" requests in flight (its cap); retry when one has finished", RetryAfter: 1, Scope: ScopeAccount, Cap: CapMaxInFlight}
+	if d := a.busyDenialLocked(p); d != nil { // others entered after Admit, which counted this one already
+		now := a.now()
+		a.countDayLocked(p.Name, now, -1)
+		if p.Kind == store.KindClient {
+			a.countDayLocked(p.accountBucket(), now, -1)
+		}
+		a.st.RecordRefused(p.Name, p.Owner, now)
+		return func() {}, d
 	}
 	a.busy[p.Owner]++
 	owner, done := p.Owner, false

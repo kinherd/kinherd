@@ -322,9 +322,8 @@ func (a *Authenticator) admitLocked(p *Principal, now time.Time) *Denial {
 	if d := a.monthlyBytesDenialLocked(p, now); d != nil { // caps.go
 		return d
 	}
-	if p.AccountMaxInFlight > 0 && a.busy[p.Owner] >= p.AccountMaxInFlight { // Enter (caps.go) refuses the same, but after the count
-		return &Denial{Code: apierr.Busy, Message: "the account already has " + itoa(p.AccountMaxInFlight) +
-			" requests in flight (its cap); retry when one has finished", RetryAfter: 1, Scope: ScopeAccount, Cap: CapMaxInFlight}
+	if d := a.busyDenialLocked(p); d != nil { // caps.go
+		return d
 	}
 	// Every check passed: only now does the request count, so a refused request takes neither a rate slot nor
 	// quota (reserved ticket uses were counted above via out, and are not recorded here).

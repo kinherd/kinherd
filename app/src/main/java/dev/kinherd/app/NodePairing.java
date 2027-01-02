@@ -20,6 +20,7 @@ import dev.kinherd.app.pair.PairingClient;
 import dev.kinherd.app.pair.PairingPayload;
 import dev.kinherd.app.pair.ProvisioningFiles;
 import dev.kinherd.app.pair.PublisherTrust;
+import dev.kinherd.app.pair.TokenVault;
 import dev.kinherd.app.ui.PairingProgress;
 
 import org.json.JSONArray;
@@ -46,7 +47,8 @@ import okhttp3.OkHttpClient;
  * Without a code the hub's device authorization flow is used (user code shown in the notification, the log,
  * logcat tag {@value #TAG} and {@code pairing-status.json}). Publisher keys the hub offers are trusted only when the
  * payload lists their keyId out of band; others wait for an on-screen fingerprint confirmation. Once paired the
- * node is pinned to that hub ({@link HubPin}) until reset locally. Blocking; call off the main thread.
+ * node is pinned to that hub ({@link HubPin}), and no source pairs it again, until reset locally. Blocking; call off
+ * the main thread.
  */
 final class NodePairing {
     static final String TAG = "aigw-pair";
@@ -114,6 +116,7 @@ final class NodePairing {
         }
         JSONObject cur;
         try { cur = text.isEmpty() ? new JSONObject() : new JSONObject(text); } catch (Exception e) { cur = new JSONObject(); }
+        checkUnpaired(CoreHolder.vault(app), cur);
         String name = cur.optString("name", "").trim();
         if (name.isEmpty()) name = Build.MODEL;
         PairingClient.Result r;
@@ -165,6 +168,20 @@ final class NodePairing {
         // offers wait for the person across restarts (a headless device has nobody to ask: nothing is kept)
         PublisherOffers.store(app).offered(HubPin.origin(p.hub), headless ? new JSONArray() : pt.unconfirmed, pt.accepted, System.currentTimeMillis());
         return new Outcome(m.toString(), headless || pt.unconfirmed.length() == 0 ? new JSONArray() : pt.unconfirmed);
+    }
+
+    /**
+     * Refuses while this device has a hub: a pairing, or a hub block in gateway.conf with a key written by hand, which
+     * the new pairing would replace. A block that no key belongs to is not in use; a pairing completes it.
+     */
+    static void checkUnpaired(TokenVault vault, JSONObject conf) throws HubPin.RepointException {
+        HubPin pin = HubPin.fromJson(vault.pin());
+        JSONObject block = conf.optJSONObject("hub");
+        if (pin == null && (block == null || block.optString("token", "").isEmpty() && vault.get() == null)) return;
+        String hub = pin != null ? pin.pairOrigin : HubPin.origin(block.optString("url", ""));
+        throw new HubPin.RepointException("this device is paired with " + (hub == null ? "a hub" : hub) + " already"
+                + (pin != null ? "; reset the pairing first" : ", by the hub block in gateway.conf; reset the pairing first, which removes that block")
+                + " (Reset pairing in the app, or a pairing-reset file next to the new request and an app restart)");
     }
 
     private static String join(JSONArray keys) {

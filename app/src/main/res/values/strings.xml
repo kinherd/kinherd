@@ -80,7 +80,7 @@
     <string name="pairing_problem_unreachable">Couldn\'t reach the hub. Check the address and this device\'s internet connection.</string>
     <string name="pairing_problem_denied">This device was not approved. Ask whoever runs the hub, or approve it yourself in your account, then try again.</string>
     <string name="pairing_problem_expired">The code expired before it was approved. Start again to get a new one.</string>
-    <string name="pairing_problem_other_hub">This device is already paired with a different hub. Reset pairing in Settings first to switch hubs.</string>
+    <string name="pairing_problem_other_hub">This device is already paired, with the hub named in the details. Reset pairing in Settings first, then pair it again.</string>
     <string name="pairing_problem_invalid_hub">Enter your hub\'s address, the one shown next to the pairing code. It must be an https:// address.</string>
     <string name="pairing_problem_invalid_code">That code doesn\'t look right. Codes are 8 letters or digits.</string>
     <string name="pairing_problem_cancelled">Pairing cancelled.</string>

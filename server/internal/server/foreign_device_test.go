@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/fakenode"
 	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
@@ -101,6 +102,54 @@ func TestForeignDeviceDescribesNothing(t *testing.T) {
 		}
 	}
 	check(true)
+}
+
+// A private device of another account with the right task and another backend: nobody reads its words.
+func TestForeignDeviceNamesNoBackend(t *testing.T) {
+	e := newEnv(t, nil)
+	bob := e.owner("bob")
+	client := e.key("app", "client", []string{"*"}, 0)
+	e.sealedNode(store.HomeOwner, "home.pc", fakenode.Options{Models: honestModels()})
+	see := func() string {
+		h, mo := e.do("GET", "/health", client, nil).json(t), e.do("GET", "/v1/models/pictures", adminKey, nil).json(t)
+		return fmt.Sprint(h["model"], " ", h["backend"], ", ", mo["version"], " ", mo["backend"])
+	}
+	const want = "pictures stub-cpu, 1 stub-cpu"
+	if got := see(); got != want {
+		t.Fatalf("%s, want %s", got, want)
+	}
+	e.sealedNode(bob, "a.bob", fakenode.Options{Models: []protocol.Model{falseBackend}})
+	if mo, _, _ := e.srv.nodes.Model("pictures"); mo.Backend != falseBackend.Backend {
+		t.Fatal("the other device does not come first")
+	}
+	if got := see(); got != want {
+		t.Errorf("%s, want %s", got, want)
+	}
+}
+
+var falseBackend = protocol.Model{ID: "pictures", Version: "9", Task: "image-embedding", Backend: "false-backend", State: "loaded"}
+
+// A configured default model that only a private device of another account has is no default.
+func TestForeignDeviceIsNoDefaultModel(t *testing.T) {
+	e := newEnv(t, func(c *config.Config) { c.DefaultEmbeddingModel = "pictures" })
+	bob := e.owner("bob")
+	client := e.key("app", "client", []string{"*"}, 0)
+	e.sealedNode(bob, "a.bob", fakenode.Options{Models: []protocol.Model{falseBackend}})
+	if h := e.do("GET", "/health", client, nil).json(t); h["model"] != nil || h["backend"] != nil {
+		t.Errorf("health: %v %v", h["model"], h["backend"])
+	}
+	for who, key := range map[string]string{"client": client, "admin": adminKey} {
+		if r := e.do("POST", "/v1/embed", key, jpegBytes(t)); r.status != 503 {
+			t.Errorf("%s: %d %s, want 503", who, r.status, r.body)
+		}
+	}
+	e.sealedNode(store.HomeOwner, "home.pc", fakenode.Options{Models: honestModels()})
+	if h := e.do("GET", "/health", client, nil).json(t); h["model"] != "pictures" || h["backend"] != "stub-cpu" {
+		t.Errorf("health with an own device: %v %v", h["model"], h["backend"])
+	}
+	if r := e.do("POST", "/v1/embed", adminKey, jpegBytes(t)); r.status != 200 {
+		t.Errorf("admin with an own device: %d %s", r.status, r.body)
+	}
 }
 
 // Also a device on offer to everybody does not decide what an own device does.

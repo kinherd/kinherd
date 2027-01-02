@@ -612,22 +612,27 @@ func (s *Server) publicMarket() any {
 	return map[string]any{"models": s.marketRows(), "feePercent": float64(s.feeBps()) / 100, "currency": "credits"}
 }
 
-// forSale keeps the listings that another account can buy from in credits mode, each with what it asks for a small request:
-// the table has a price for the model, the device has a sealing key, and its owner may earn that much there today.
-func (s *Server) forSale(ls []store.Listing, snap map[string]nodes.Info) []store.Listing {
-	now := time.Now()
-	table, _ := s.priceTable(now)
-	var os []offer
-	for i, l := range ls {
-		if _, priced := table.Price(l.Model, credits.SizeS); priced && s.nodes.JobKey(l.Node) != nil {
-			os = append(os, offer{listing: &ls[i], seller: l.Owner, keyID: snap[l.Node].KeyID, prices: s.pricesOf(table, l)})
-		}
-	}
+// forSale keeps the listings that another account can buy from in credits mode, each with what it asks for a small request.
+// creditOffers says which: it is asked for a buyer who is nobody in particular, in no group and with any price.
+func (s *Server) forSale(ls []store.Listing) []store.Listing {
+	most := credits.Max
+	nobody := buyer{p: &auth.Principal{Kind: store.KindClient, Reach: store.ReachMarket}, maxPrice: &most}
+	asks := map[string]map[int64]credits.Micro{} // model, listing
 	var out []store.Listing
-	for _, o := range s.mayEarn(0, os, now) { // 0: nobody in particular, who has bought nothing today
-		l := *o.listing
-		l.Price = o.prices[credits.SizeS]
-		out = append(out, l)
+	for _, l := range ls {
+		if asks[l.Model] == nil {
+			asks[l.Model] = map[int64]credits.Micro{}
+			os, _ := s.creditOffers(nobody, l.Model, s.nodes.Candidates(l.Model))
+			for _, o := range os {
+				if o.tier == tierPriced && s.nodes.JobKey(o.node) != nil {
+					asks[l.Model][o.listing.ID] = o.quote
+				}
+			}
+		}
+		if ask, ok := asks[l.Model][l.ID]; ok {
+			l.Price = ask
+			out = append(out, l)
+		}
 	}
 	return out
 }
@@ -648,7 +653,7 @@ func (s *Server) marketRows() []marketRow {
 		snap[n.Name] = n
 	}
 	if s.creditsMode() {
-		ls = s.forSale(ls, snap)
+		ls = s.forSale(ls)
 	}
 	for _, l := range ls {
 		n, ok := snap[l.Node]

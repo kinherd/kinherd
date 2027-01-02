@@ -260,10 +260,10 @@ try {
   const slow = device(await pair('pc'), 'pc', 'slow-names:image-classification', '-latency', '60s')
   const tablet = new WebSocket(`ws://localhost:${port}/v1/nodes/connect`, { headers: { authorization: `Bearer ${await pair('tablet')}` } })
   tablet.onopen = () => tablet.send(JSON.stringify({ type: 'hello', name: 'tablet', appVersion: '1', models: [{ id: 'stub-embed', version: '1', task: 'image-embedding', backend: 'cpu', state: 'loaded' }],
-    device: { manufacturer: 'Example', model: 'Tablet', os: 'Android' }, protections: { requireCharging: true, requireIdle: true, idleMinutes: 5, serving: false, reason: 'on battery; screen on' } }))
+    device: { manufacturer: 'Example', model: 'Tablet', os: 'Android' }, protections: { requireCharging: true, requireIdle: true, idleMinutes: 5, screenOff: true, serving: false, reason: 'on battery; screen on' } }))
   const quiet = page.locator('#try-quiet + ul li')
   await until('both are on the page', async () => { await page.goto(hub + '/account/try'); return await quiet.count() === 1 && await page.locator('option[value=slow-names]').count() === 1 && /battery/.test(await quiet.innerText()) })
-  assert.match(await quiet.innerText(), /^tablet on battery in use, or just used\s+It answers as soon as it is plugged in and it has had nothing else to do for 5 minutes\.$/)
+  assert.match(await quiet.innerText(), /^tablet on battery screen on, or just switched off\s+It answers as soon as it is plugged in and its screen has been off for 5 minutes\.$/)
   assert.equal(await card('embedding').locator('.where strong').innerText(), 'tv', 'the waiting device is offered')
   await form('labels').locator('select').selectOption('slow-names')
   await choose('labels', picture)

@@ -85,17 +85,18 @@ type tryModel struct {
 	Devices  []string
 }
 
-// quietDevice is a device of the person that answers none of the models on the page now.
+// quietDevice is a device of the person that cannot answer now, or not with all its models.
 type quietDevice struct {
 	Name   string
-	States []string // off, empty (ready, but without a model for the page), or what it waits for: see waitStates
-	Idle   float64  // the minutes without use that its rules ask for
+	States []string // off, old (see Old), empty (ready, but without a model for the page), or what it waits for: see waitStates
+	Old    []string // models that it cannot open sealed requests for
+	Idle   float64  // the minutes without use, or with the screen off, that its rules ask for
 	Reason string   // the device's own words, "" when it gives none
 }
 
 func (a *accounts) tryPage(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User) {
-	models := a.tryModels(r, u)
-	quiet, err := a.quietDevices(u, models)
+	models, old := a.tryModels(r, u)
+	quiet, err := a.quietDevices(u, models, old)
 	if err != nil {
 		a.unreadable(w, r, sess, u, err)
 		return
@@ -104,25 +105,28 @@ func (a *accounts) tryPage(w http.ResponseWriter, r *http.Request, sess store.Ac
 		"Models": models, "Quiet": quiet}, http.StatusOK)
 }
 
-// tryModels lists what tryKeys would name a device for.
-func (a *accounts) tryModels(r *http.Request, u store.User) []tryModel {
+// tryModels lists what tryKeys would name a device for; old: by device, the models it has but takes no sealed requests for.
+func (a *accounts) tryModels(r *http.Request, u store.User) (out []tryModel, old map[string][]string) {
 	ri := &reqInfo{ip: info(r).ip, principal: ownDevices(&auth.Principal{Kind: store.KindClient, Owner: u.Owner})}
-	var out []tryModel
+	old = map[string][]string{}
 	for _, e := range a.s.nodes.Catalog() {
 		os := a.s.sealingOffers(ri, e.Model.ID)
 		m := tryModel{ID: e.Model.ID}
 		for i, jk := range a.s.offerJobKeys(r.Context(), os) {
-			if jk != nil {
-				m.Task = os[i].modelInfo.Task
-				m.Devices = append(m.Devices, shortName(u, os[i].node))
+			name := shortName(u, os[i].node)
+			if jk == nil {
+				old[name] = append(old[name], e.Model.ID)
+				continue
 			}
+			m.Task = os[i].modelInfo.Task
+			m.Devices = append(m.Devices, name)
 		}
 		if m.Devices != nil {
 			m.Kind = answerKind(m.Task)
 			out = append(out, m)
 		}
 	}
-	return out
+	return out, old
 }
 
 func answerKind(task string) string {
@@ -137,7 +141,7 @@ func answerKind(task string) string {
 	return "other"
 }
 
-func (a *accounts) quietDevices(u store.User, models []tryModel) ([]quietDevice, error) {
+func (a *accounts) quietDevices(u store.User, models []tryModel, old map[string][]string) ([]quietDevice, error) {
 	keys, err := a.s.st.OwnerKeys(u.Owner, false)
 	if err != nil {
 		return nil, err
@@ -150,14 +154,18 @@ func (a *accounts) quietDevices(u store.User, models []tryModel) ([]quietDevice,
 	}
 	var out []quietDevice
 	for _, k := range keys {
-		d := quietDevice{Name: shortName(u, k.Name), States: []string{"off"}}
-		if k.Kind != store.KindNode || slices.ContainsFunc(models, func(m tryModel) bool { return slices.Contains(m.Devices, d.Name) }) {
+		name := shortName(u, k.Name)
+		d := quietDevice{Name: name, States: []string{"off"}, Old: old[name]}
+		if k.Kind != store.KindNode || d.Old == nil && slices.ContainsFunc(models, func(m tryModel) bool { return slices.Contains(m.Devices, name) }) {
 			continue
 		}
 		if n, ok := online[k.ID]; ok {
-			d.States = []string{"empty"}
 			if p := n.Protections; p != nil && !p.Serving {
 				d.States, d.Idle, d.Reason = waitStates(p.Reason), p.IdleMinutes, p.Reason
+			} else if d.Old != nil {
+				d.States = []string{"old"}
+			} else {
+				d.States = []string{"empty"}
 			}
 		}
 		out = append(out, d)
@@ -175,7 +183,8 @@ func waitStates(reason string) []string {
 		words []string
 	}{
 		{"battery", []string{"on battery"}},
-		{"in-use", []string{"screen o", "user active", "CPU busy", "stay idle"}},
+		{"screen", []string{"screen o"}}, // on, or off for less than its minutes
+		{"in-use", []string{"user active", "CPU busy", "stay idle"}},
 		{"warm", []string{"device is warm", "hot ("}},
 		{"metered", []string{"metered data"}},
 		{"starting", []string{"starting", "checking the device"}},

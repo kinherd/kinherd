@@ -347,7 +347,7 @@ func TestTryPage(t *testing.T) {
 		return fakenode.Options{Protections: &protocol.Protections{RequireIdle: true, IdleMinutes: 5, Reason: reason}}
 	}
 	for name, reason := range map[string]string{"tablet": "on battery; screen on", "pc": "CPU busy (40 % by other processes); serving after 5m0s idle",
-		"box": "hot (80 °C)", "car": "on mobile or metered data", "lamp": "a <new> reason"} {
+		"box": "hot (80 °C)", "pad": "screen off for less than 5 min", "car": "on mobile or metered data", "lamp": "a <new> reason"} {
 		e.sealedNode(owner, "alice."+name, waits(reason))
 	}
 	_, bob := creditsUser(e, "bob")
@@ -355,6 +355,11 @@ func TestTryPage(t *testing.T) {
 	e.sealedNode(owner, "alice.mac", fakenode.Options{Models: []protocol.Model{{ID: "names", Version: "1", Task: "image-classification", State: "loaded"},
 		{ID: "odd", Version: "1", Task: "speech", State: "loaded"}, {ID: "talk", Version: "1", Task: "chat", State: "loaded"}, {ID: "talk-2", Version: "1", Task: "chat", State: "loaded"}}})
 	e.sealedNode(owner, "alice.new", fakenode.Options{Models: []protocol.Model{}})
+	// too old: one without a job key, and two that refuse sealed chats, the second with a model for pictures beside it
+	e.ownerNode(owner, "alice.oldphone", []string{"stub-embed"})
+	linux := protocol.Device{Manufacturer: "Example", Model: "PC", OS: "Linux 6.1"}
+	e.sealedNode(owner, "alice.oldpc", fakenode.Options{Device: linux, NoSealedChat: true, Models: []protocol.Model{fakenode.ChatModel("big"), fakenode.ChatModel("talk")}})
+	e.sealedNode(owner, "alice.oldbox", fakenode.Options{Device: linux, NoSealedChat: true, Models: []protocol.Model{fakenode.ChatModel("big"), {ID: "rare", Version: "1", Task: "image-embedding", State: "loaded"}}})
 	if _, _, err := e.st.CreateOwnerKey(e.cfg.KeyPepper, store.NewKey{Name: "alice.attic", Kind: store.KindNode, Owner: owner}, 20); err != nil {
 		t.Fatal(err)
 	}
@@ -362,21 +367,25 @@ func TestTryPage(t *testing.T) {
 	page = strings.Join(strings.Fields(page), " ")
 	for _, want := range []string{
 		`<a href="/account/try" aria-current="page">Try it</a>`,
-		`<form data-kind="embedding" autocomplete="off"><fieldset disabled> <p class="where"><strong>phone</strong> answers, with the model <code>stub-embed</code>.</p>`,
+		`<option value="rare">oldbox: rare</option> <option value="stub-embed">phone: stub-embed</option>`,
 		`<form data-kind="labels" autocomplete="off"><fieldset disabled> <p class="where"><strong>mac</strong> answers, with the model <code>names</code>.</p>`,
 		`<option value="talk">mac or phone: talk</option> <option value="talk-2">mac: talk-2</option>`,
 		`This page has no form for <code>odd</code> on mac, but a program can use it.`,
-		`<li data-states="battery in-use">`, `It answers as soon as it is plugged in and it has had nothing else to do for 5 minutes.`,
-		`<li data-states="in-use"> <div class="name">pc <span class="badge">in use, or just used</span>`,
+		`<li data-states="battery screen">`, `It answers as soon as it is plugged in and its screen has been off for 5 minutes.`,
+		`<div class="name">pad <span class="badge">screen on, or just switched off</span></div> <div class="meta"><span>It answers as soon as its screen has been off for 5 minutes.`,
+		`<div class="name">oldphone <span class="badge">needs an update</span></div> <div class="meta"><span>Its Kinherd app or program is too old to use <code>stub-embed</code> here. Update it, then look again.</span>`,
+		`<div class="name">oldpc <span class="badge">needs an update</span></div> <div class="meta"><span>Its Kinherd app or program is too old to use <code>big</code>, <code>talk</code> here.`,
+		`<div class="name">oldbox <span class="badge">needs an update</span></div> <div class="meta"><span>Its Kinherd app or program is too old to use <code>big</code> here.`,
+		`<li data-states="in-use"> <div class="name">pc <span class="badge">in use, or just used</span></div> <div class="meta"><span>It answers as soon as it has had nothing else to do for 5 minutes.`,
 		`<li data-states="warm"> <div class="name">box`, `<li data-states="metered"> <div class="name">car`,
 		`<div class="name">lamp <span class="badge">paused</span></div> <div class="meta"><span>It waits and says: a &lt;new&gt; reason.`,
-		`<li data-states="off"> <div class="name">attic`, `<li data-states="empty"> <div class="name">new`,
+		`<li data-states="off"> <div class="name">attic`, `<li data-states="empty"> <div class="name">new <span class="badge">no model for this page</span>`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("not on the page: %s", want)
 		}
 	}
-	for _, no := range []string{"bob", "cam ", "screen on", `<div class="name">phone`, `<div class="name">mac`} {
+	for _, no := range []string{"bob", "cam ", "battery; screen on", `value="big"`, `<div class="name">phone`, `<div class="name">mac`} {
 		if strings.Contains(page, no) {
 			t.Errorf("on the page: %s", no)
 		}
@@ -384,7 +393,7 @@ func TestTryPage(t *testing.T) {
 	if t.Failed() {
 		t.Log(page)
 	}
-	if ks, _ := e.st.OwnerKeys(owner, true); len(ks) != 9 {
+	if ks, _ := e.st.OwnerKeys(owner, true); len(ks) != 13 {
 		t.Errorf("looking at the page made a row: %d", len(ks))
 	}
 
@@ -393,8 +402,8 @@ func TestTryPage(t *testing.T) {
 		t.Errorf("without a device: %s", page)
 	}
 	away, dave := creditsUser(e, "dave")
-	e.sealedNode(dave, "dave.pad", waits("screen on"))
-	if _, page := away.get("/account/try"); !strings.Contains(page, "None of your devices can answer now") || strings.Contains(page, "no device yet") || strings.Contains(page, "try.js") {
+	e.sealedNode(dave, "dave.pad", fakenode.Options{Protections: &protocol.Protections{RequireIdle: true, ScreenOff: true, Reason: "screen on"}})
+	if _, page := away.get("/account/try"); !strings.Contains(page, "It answers as soon as its screen is off.") || !strings.Contains(page, "None of your devices can answer now") || strings.Contains(page, "no device yet") || strings.Contains(page, "try.js") {
 		t.Errorf("with a waiting device only: %s", page)
 	}
 }

@@ -15,6 +15,7 @@ import dev.kinherd.app.model.ModelTweaks;
 import dev.kinherd.app.node.HubLink;
 import dev.kinherd.app.peer.DiscoveredGateways;
 import dev.kinherd.app.peer.PeerDirectory;
+import dev.kinherd.app.recipe.PackageFacts;
 import dev.kinherd.app.recipe.Recipe;
 import dev.kinherd.app.recipe.RecipeManager;
 import dev.kinherd.app.recipe.RecipeStore;
@@ -22,6 +23,7 @@ import dev.kinherd.app.runtime.LiteRtRunnerFactory;
 import dev.kinherd.app.sched.ModelStatus;
 import dev.kinherd.app.sched.RunStats;
 import dev.kinherd.app.ui.GatewayInput;
+import dev.kinherd.app.ui.ModelOffer;
 import dev.kinherd.app.ui.StatusSource;
 
 import org.json.JSONArray;
@@ -38,6 +40,10 @@ import java.util.Map;
 final class GatewayStatusSource implements StatusSource {
     /** in.configured when a core last ran (process-wide): bridges the moment of a core reload. */
     private static volatile boolean lastConfigured;
+    /** One for the process: a new source (another screen start) does not ask the hub again. */
+    private static final PackageFacts PACKAGES = new PackageFacts(java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "ui-packages"); t.setDaemon(true); return t;
+    }), android.os.SystemClock::elapsedRealtime, GatewayStatusSource::hubGet);
     private final Context app;
     private JSONObject device;
     private String confStamp = "";
@@ -125,9 +131,10 @@ final class GatewayStatusSource implements StatusSource {
                 x.node = DiscoveredGateways.NODE.equals(g.kind);
                 in.peers.add(x);
             }
-            if (c.hubLink != null) recipes(in);
+            if (c.hubLink != null) recipes(c, in);
         }
         in.device = device();
+        if (c != null && c.hubLink != null) offer(c.hubLink.hub().url, in);
         return in;
     }
 
@@ -196,8 +203,28 @@ final class GatewayStatusSource implements StatusSource {
         in.chatEndpoint = ch == null ? "off" : ch.endpointState() == dev.kinherd.app.chat.ChatModels.EndpointState.PORT_IN_USE ? "port_in_use" : "listening";
     }
 
-    private void recipes(GatewayInput in) {
+    /** What the model question needs besides the recipes: the hub is asked about the packages of that one recipe only. */
+    private void offer(String hub, GatewayInput in) {
+        in.offerModel = GatewayPrefs.offerModel(app);
+        GatewayInput.RecipeIn r = ModelOffer.candidate(in);
+        if (r == null) return;
+        in.metered = AndroidRecipeEnv.metered(app);
+        for (GatewayInput.PackageIn p : r.packages) {
+            PackageFacts.Fact f = PACKAGES.get(hub, p.id, p.version);
+            if (f != null) { p.name = f.name; p.task = f.task; p.bytes = f.bytes; }
+        }
+    }
+
+    private static String hubGet(String path) throws Exception {
+        HubHttp.Answer a = HubHttp.of(CoreHolder.current()).get(path);
+        if (a.code != 200) throw new java.io.IOException("hub answered HTTP " + a.code);
+        return a.body;
+    }
+
+    private void recipes(GatewayCore c, GatewayInput in) {
         RecipeManager rm = CoreHolder.recipes(app);
+        in.recipesListed = c.hubLink.ready() && rm.listArrived();
+        java.util.List<String> trusted = c.config.trustedPublishers.keyIds();
         RecipeStore store = rm.store();
         for (RecipeManager.Entry e : rm.entries()) {
             if (e.mismatch != null) { in.otherRecipes++; continue; }
@@ -209,7 +236,13 @@ final class GatewayStatusSource implements StatusSource {
             x.retries = rm.retries(r.id);
             RecipeStore.Outcome o = store.outcome(r.id);
             if (o != null) { x.outcome = o.status; x.outcomeNotes = o.notes; x.outcomeVersion = o.version; }
-            for (Recipe.ModelSpec m : r.models) x.modelIds.add(m.id);
+            x.trusted = r.signedBy != null && trusted.contains(r.signedBy);
+            for (Recipe.ModelSpec m : r.models) {
+                x.modelIds.add(m.id);
+                GatewayInput.PackageIn p = new GatewayInput.PackageIn();
+                p.id = m.id; p.version = m.version;
+                x.packages.add(p);
+            }
             x.knownIssues.addAll(r.knownIssues);
             for (Recipe.Prerequisite p : r.prerequisites) x.prerequisites.add(p.title);
             in.recipes.add(x);

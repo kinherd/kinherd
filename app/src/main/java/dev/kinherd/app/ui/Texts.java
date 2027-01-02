@@ -313,4 +313,38 @@ public final class Texts {
         if (!p.allowMetered) r.add(c.getString(R.string.protections_rule_no_metered));
         return r.isEmpty() ? c.getString(R.string.protections_rule_none) : String.join(c.getString(R.string.separator_dot), r);
     }
+
+    /** When a model gets jobs, as full sentences: the owner protections, one per line. */
+    public static java.util.List<String> offerRules(Context c, UiState.ProtectionsCard p) {
+        java.util.List<String> r = new java.util.ArrayList<>();
+        if (p == null) return r;
+        if (p.requireCharging && p.hasBattery) r.add(c.getString(R.string.offer_rule_charging));
+        if (p.requireScreenOff) r.add(p.idleMinutes > 0 ? c.getResources().getQuantityString(R.plurals.offer_rule_screen_off_for, p.idleMinutes, p.idleMinutes)
+                : c.getString(R.string.offer_rule_screen_off));
+        if (p.pauseAtThermal != null) r.add(c.getString(R.string.offer_rule_cool));
+        if (!p.allowMetered) r.add(c.getString(R.string.offer_rule_unmetered));
+        if (r.isEmpty()) r.add(c.getString(R.string.offer_rules_none));
+        else r.add(0, c.getString(R.string.offer_rules));
+        r.add(c.getString(R.string.offer_rules_change));
+        return r;
+    }
+
+    /** What the offered models do, what the download costs, and on which network. */
+    public static String offerBody(Context c, ModelOffer o) {
+        if (o.kind == ModelOffer.Kind.NONE_YET) return c.getString(R.string.offer_none_body);
+        StringBuilder b = new StringBuilder();
+        for (GatewayInput.PackageIn p : o.packages) b.append(modelTask(c, p, o.chatEngine)).append('\n');
+        b.append(c.getString(R.string.offer_download, o.megabytes()));
+        if (o.kind == ModelOffer.Kind.NEEDS_UNMETERED) return b.append('\n').append(c.getString(R.string.offer_needs_unmetered)).toString();
+        if (o.metered) b.append('\n').append(c.getString(R.string.offer_metered_allowed));
+        return b.append('\n').append(c.getString(R.string.offer_starts)).toString();
+    }
+
+    private static String modelTask(Context c, GatewayInput.PackageIn p, boolean chatEngine) {
+        switch (p.task) {
+            case "image-embedding": return c.getString(R.string.offer_image_embedding, p.name);
+            case "image-classification": return c.getString(R.string.offer_image_classification, p.name);
+            default: return c.getString(chatEngine ? R.string.offer_chat : R.string.offer_chat_off, p.name);
+        }
+    }
 }

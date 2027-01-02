@@ -53,6 +53,12 @@ public final class GatewayInput {
     public final List<RecipeIn> recipes = new ArrayList<>();
     public int otherRecipes;
     public String recipeError;
+    /** The model question of a new pairing is not answered yet ({@link ModelOffer}). */
+    public boolean offerModel;
+    /** The hub has sent its recipes (maybe none) on the current connection. */
+    public boolean recipesListed;
+    /** The network is metered; read only while {@link ModelOffer#candidate} names a recipe. */
+    public boolean metered;
     public final List<String> notes = new ArrayList<>();
     public final List<PeerIn> peers = new ArrayList<>();
     public Device device = new Device();
@@ -133,9 +139,20 @@ public final class GatewayInput {
         /** Last outcome ("applied", "failed", …) or null when never applied. */
         public String outcome, outcomeNotes;
         public int outcomeVersion;
+        /** Signed by a publisher key this device trusts. */
+        public boolean trusted;
         public final List<String> modelIds = new ArrayList<>();
+        public final List<PackageIn> packages = new ArrayList<>();
         public final List<String> knownIssues = new ArrayList<>();
         public final List<String> prerequisites = new ArrayList<>();
+    }
+
+    /** A model package of a recipe. */
+    public static final class PackageIn {
+        public String id, version;
+        /** From the hub, null until it was asked ({@link ModelOffer#candidate}) and has answered. */
+        public String name, task;
+        public long bytes;
     }
 
     public static final class PeerIn {

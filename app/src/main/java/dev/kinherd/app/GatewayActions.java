@@ -580,7 +580,32 @@ public final class GatewayActions {
     public static void applyRecipe(Context ctx, String recipeId) {
         Context app = ctx.getApplicationContext();
         if (preview) return;
-        IO.execute(() -> { CoreHolder.recipes(app).apply(recipeId); GatewayMonitor.get().refresh(); });
+        IO.execute(() -> { apply(app, recipeId); GatewayMonitor.get().refresh(); });
+    }
+
+    private static boolean apply(Context app, String recipeId) {
+        if (!CoreHolder.recipes(app).apply(recipeId)) return false;
+        GatewayPrefs.setOfferModel(app, false); // a chosen recipe answers the question of ModelOffer
+        return true;
+    }
+
+    /** "Get it" of a {@link dev.kinherd.app.ui.ModelOffer}: Apply, unless the network became metered since it was shown. */
+    public static void getOfferedModel(Context ctx, String recipeId) {
+        Context app = ctx.getApplicationContext();
+        if (preview) return;
+        IO.execute(() -> {
+            if (AndroidRecipeEnv.metered(app) && !dev.kinherd.app.lifecycle.ProtectionGate.NODE.rules().allowMetered) notice(app.getString(R.string.offer_needs_unmetered));
+            else if (apply(app, recipeId)) notice(app.getString(R.string.offer_started));
+            GatewayMonitor.get().refresh();
+        });
+    }
+
+    /** "Not now": the question does not come back, Recipes keeps the recipe. */
+    public static void declineOfferedModel(Context ctx) {
+        Context app = ctx.getApplicationContext();
+        if (preview) return;
+        GatewayPrefs.setOfferModel(app, false);
+        GatewayMonitor.get().refresh();
     }
 
     public static void refreshRecipes(Context ctx) {

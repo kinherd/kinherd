@@ -270,6 +270,13 @@ headless device. In the app, **Apply recipes automatically** (Settings, or the r
 confirmation, and Settings turns it off again. Steps already done are not
 rolled back when a later one fails; the notes say how far it got.
 
+After a pairing that leaves it off, the home screen offers the model of the hub's best recipe for the device, as soon as
+the hub has approved the device and sent its recipes: what the model does, the size of its packages, and the owner
+protections as they are set. **Get it** applies that recipe, like **Apply** in the recipes card; nothing is downloaded
+before. On a metered network the button is there only when the owner protections allow metered networks. When the hub has
+no recipe with a model that the app can run on the device, the card says so. It is not shown while the recipe's key
+is not trusted, nor once the device has a model. **Not now** closes it for this pairing; the recipe stays in the recipes card.
+
 ### 7.3 Without pairing
 
 A hand-written `gateway.conf` still works (token in the file):

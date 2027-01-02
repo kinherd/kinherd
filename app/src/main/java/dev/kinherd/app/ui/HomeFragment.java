@@ -39,7 +39,7 @@ import dev.kinherd.app.R;
  * across updates so D-pad focus stays where it is.
  */
 public final class HomeFragment extends BaseFragment {
-    private View banner, update, connection, protections, models, chat, recipes, direct, jobs, device, peers, notes;
+    private View banner, update, offer, connection, protections, models, chat, recipes, direct, jobs, device, peers, notes;
     private final List<String> modelIds = new ArrayList<>();
     private final List<String> recipeIds = new ArrayList<>();
 
@@ -50,6 +50,7 @@ public final class HomeFragment extends BaseFragment {
     @Override public void onViewCreated(@NonNull View v, @Nullable Bundle saved) {
         banner = v.findViewById(R.id.banner);
         update = v.findViewById(R.id.card_update);
+        offer = v.findViewById(R.id.card_offer);
         connection = v.findViewById(R.id.card_connection);
         models = v.findViewById(R.id.card_models);
         recipes = v.findViewById(R.id.card_recipes);
@@ -65,6 +66,8 @@ public final class HomeFragment extends BaseFragment {
         super.onViewCreated(v, saved);
         MaterialToolbar tb = v.findViewById(R.id.toolbar);
         tb.setOnMenuItemClickListener(i -> { if (i.getItemId() == R.id.action_settings) { nav().openSettings(); return true; } return false; });
+        Ui.card(offer, R.drawable.ic_neurology, "");
+        offer.findViewById(R.id.card_title).setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         Ui.card(connection, R.drawable.ic_hub, getString(R.string.card_connection));
         Ui.card(models, R.drawable.ic_neurology, getString(R.string.section_models));
         // Models are a section of their own cards, not cards inside a card.
@@ -99,6 +102,7 @@ public final class HomeFragment extends BaseFragment {
     @Override protected void render(UiState s) {
         last = s;
         bindBanner(s);
+        bindOffer(s);
         bindConnection(s.connection);
         bindModels(s);
         bindChat(s.chat);
@@ -144,6 +148,29 @@ public final class HomeFragment extends BaseFragment {
             action.setVisibility(View.GONE);
         }
         banner.setContentDescription(Texts.bannerDescription(requireContext(), s));
+    }
+
+    /** The model question after a pairing, with the same Apply as the Recipes card. */
+    private void bindOffer(UiState s) {
+        ModelOffer o = s.offer;
+        Ui.visible(offer, o != null);
+        if (o == null) return;
+        boolean none = o.kind == ModelOffer.Kind.NONE_YET;
+        TextView title = offer.findViewById(R.id.card_title);
+        String t = getString(none ? R.string.offer_none_title : R.string.offer_title);
+        if (!t.contentEquals(title.getText())) title.setText(t); // a live region: set again, it would be read out again
+        Ui.cardBody(offer, Texts.offerBody(requireContext(), o));
+        Ui.Rows rows = new Ui.Rows(offer);
+        for (String p : o.prerequisites) rows.line(getString(R.string.recipe_prerequisite, p));
+        if (!none) for (String r : Texts.offerRules(requireContext(), s.protections)) rows.line(r);
+        rows.done();
+        if (o.kind == ModelOffer.Kind.READY) {
+            Ui.action(offer, R.id.action_primary, R.layout.button_tonal, getString(R.string.offer_get), 0,
+                    x -> GatewayActions.getOfferedModel(requireContext(), o.recipeId))
+                    .setContentDescription(getString(R.string.offer_get_description, o.names()));
+        } else Ui.hideAction(offer, R.id.action_primary);
+        Ui.action(offer, R.id.action_secondary, R.layout.button_text, getString(none ? R.string.action_ok : R.string.offer_not_now), 0,
+                x -> GatewayActions.declineOfferedModel(requireContext()));
     }
 
     private void bindConnection(UiState.Connection k) {

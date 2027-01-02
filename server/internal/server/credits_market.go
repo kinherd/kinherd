@@ -203,7 +203,8 @@ func creditPriceJSON(o offer, class credits.SizeClass, version string) map[strin
 	case o.own:
 		return map[string]any{"own": true, "credits": credits.Micro(0)}
 	}
-	m := map[string]any{"credits": o.quote, "listing": o.listingID()}
+	m := map[string]any{"credits": o.quote}
+	o.setListing(m) // market.go
 	if class != "" {
 		m["sizeClass"] = class
 	}

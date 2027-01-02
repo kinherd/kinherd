@@ -54,16 +54,22 @@ func (s *Server) marketDisabled(w http.ResponseWriter) bool {
 	return true
 }
 
-func (o offer) listingID() any {
-	if o.listing == nil {
-		return nil
+// setListing puts the number of o's listing in price. It is the same for every buyer, so one who has a name of his own
+// for the device does not get it (alias.go).
+func (o offer) setListing(price map[string]any) {
+	switch {
+	case o.pseudo != "":
+	case o.listing == nil:
+		price["listing"] = nil
+	default:
+		price["listing"] = o.listing.ID
 	}
-	return o.listing.ID
 }
 
 // priceJSON is the "price" object of a route candidate or run answer.
 func (o offer) priceJSON() map[string]any {
-	m := map[string]any{"credits": o.quote, "listing": o.listingID()}
+	m := map[string]any{"credits": o.quote}
+	o.setListing(m)
 	if o.own {
 		m["own"] = true
 	} else if o.listing != nil && o.listing.PerSecond > 0 {

@@ -47,7 +47,7 @@ func cmdPin(args []string) error {
 // pinModels shows or renews the pins of config.json's entries and of the chat packages. A package's model stays pinned by
 // its signed manifest: only its llama-server gets new pins.
 func pinModels(w io.Writer, p config.Paths, entries, packages []llm.Config, id string, reset bool, now time.Time) error {
-	found := false
+	found, renewed := false, false
 	for i, c := range append(slices.Clone(entries), packages...) {
 		pf, isPackage := filepath.Join(p.State, llm.PinFileName), i >= len(entries)
 		if isPackage {
@@ -66,9 +66,20 @@ func pinModels(w io.Writer, p config.Paths, entries, packages []llm.Config, id s
 		if inConfig {
 			old = llm.Pins{Model: c.SHA256, MMProj: c.MMProjSHA256, Draft: c.DraftSHA256, Lora: c.LoraSHA256, Binary: c.BinarySHA256, Libraries: c.LibrarySHA256}
 		}
+		if isPackage { // these digests are not first-use pins: the signed manifest's, and those of the entry with the program
+			old.Model, old.Lora = c.SHA256, c.LoraSHA256
+			if c.BinarySHA256 != "" {
+				old.Binary, old.Libraries = c.BinarySHA256, c.LibrarySHA256
+			}
+		}
 		fmt.Fprintf(w, "%s (%s)\n", c.ID, c.PinSource(pf))
 		if !reset {
 			printPins(w, old, llm.Pins{}, false)
+			continue
+		}
+		if isPackage && c.BinarySHA256 != "" {
+			entry := entries[node.ProgramEntry(entries)].ID
+			fmt.Fprintf(w, "  its llama-server is pinned by the entry %q in config.json: kinherd-node pin --reset %s renews it\n", entry, entry)
 			continue
 		}
 		bin, err := c.ResolveBinary()
@@ -79,7 +90,10 @@ func pinModels(w io.Writer, p config.Paths, entries, packages []llm.Config, id s
 		if err != nil {
 			return fmt.Errorf("%s: %w", c.ID, err)
 		}
-		if !isPackage { // config.json gets the digests, so they are pins with or without a state directory
+		renewed = true
+		if isPackage {
+			pins.Model, pins.Lora = c.SHA256, c.LoraSHA256
+		} else { // config.json gets the digests, so they are pins with or without a state directory
 			backup, err := config.SetLLMPins(p, c.ID, pins, now)
 			if err != nil {
 				return err
@@ -93,7 +107,10 @@ func pinModels(w io.Writer, p config.Paths, entries, packages []llm.Config, id s
 	if id != "" && !found {
 		return fmt.Errorf("no chat model %q started by the node, in config.json or as a package", id)
 	}
-	if reset && found {
+	if reset && found && !renewed {
+		return fmt.Errorf("%s: no pin renewed", id)
+	}
+	if renewed {
 		fmt.Fprintln(w, "restart the node to use the new pins (kinherd-node install --restart)")
 	}
 	return nil

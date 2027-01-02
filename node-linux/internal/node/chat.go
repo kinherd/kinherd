@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -53,19 +54,19 @@ func ChatConfig(p *pkg.Package, entries []llm.Config, find func() string) (llm.C
 	if s.KVType != "f16" {
 		c.Args = append(c.Args, "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--flash-attn", "on") // a q8_0 cache needs flash attention
 	}
-	for _, e := range entries {
-		if e.Binary != "" {
-			c.Binary, c.BinarySHA256, c.LibrarySHA256, c.Runtime = e.Binary, e.BinarySHA256, e.LibrarySHA256, e.Runtime
-			c.Sandbox, c.SandboxReadPaths, c.KeepLoadedWhenPaused = e.Sandbox, e.SandboxReadPaths, e.KeepLoadedWhenPaused
-			break
-		}
-	}
-	if c.Binary == "" {
-		if c.Binary = find(); c.Binary == "" {
-			return c, errNoLlamaServer
-		}
+	if i := ProgramEntry(entries); i >= 0 {
+		e := entries[i]
+		c.Binary, c.BinarySHA256, c.LibrarySHA256, c.Runtime = e.Binary, e.BinarySHA256, e.LibrarySHA256, e.Runtime
+		c.Sandbox, c.SandboxReadPaths, c.KeepLoadedWhenPaused = e.Sandbox, e.SandboxReadPaths, e.KeepLoadedWhenPaused
+	} else if c.Binary = find(); c.Binary == "" {
+		return c, errNoLlamaServer
 	}
 	return c, c.Check()
+}
+
+// ProgramEntry is the config.json entry whose llama-server the chat packages run with: the first that names one (-1: none).
+func ProgramEntry(entries []llm.Config) int {
+	return slices.IndexFunc(entries, func(e llm.Config) bool { return e.Binary != "" })
 }
 
 // PackageChats are the installed chat packages as the node runs them, without those it does not load.

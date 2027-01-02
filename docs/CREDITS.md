@@ -367,13 +367,13 @@ not see it. The hub cannot check it: requests and answers are sealed.
 
 `POST /v1/credits/reports` with `{"request": "<X-Request-ID of the answer>", "reason": "<code>"}` →
 `{"report", "entry", "reason", "at", "duplicate"}`. It needs the client key that made the request and no scope. A second
-report changes nothing and answers the first one with `"duplicate": true`. Every other key gets the `404` of a request
-that never was, also another key of the same account. In Python it is
+report changes nothing and answers the first one with `"duplicate": true`. Every other client key gets the `404` of a
+request that never was, also another key of the same account; a device key and the admin key get `403`. In Python it is
 [`kinherd.report`](../sdk/python/README.md).
 
 - **Limits**: an account reports at most 20 uses per UTC day (`429` with `Retry-After`).
-- **How long**: a use can be reported while the hub knows its other account, 90 days. The report is deleted when that ends,
-  and with the account that made it.
+- **How long**: a use can be reported while the hub knows its other account, 90 days. The report and its event are
+  deleted when that ends, and with the account that made it.
 - **Operator**: the event `credits.reported`, and `GET /v1/admin/credits/reports`. Both name the accounts, the device and
   the entries by id. `earn` is the entry that a reversal takes back.
 
@@ -466,7 +466,8 @@ that only its owner can use it. When it was shared before, a button switches tha
 - `POST /account/credits/keys/{id}/reach` (`reach` = `market|own`): whether a key may use other accounts' devices. With
   `maxPrice` it sets the key's limit (empty: none of its own); `reach` may then be left out and stays as it is.
   `cheapest` = `1` takes the cheapest device first, and `0` ends that.
-- `POST /account/credits/stop`: see "Stop offering everything". The page then names what was switched off.
+- `POST /account/credits/stop`: see "Stop offering everything". The page then names what was switched off, or says that
+  nothing is offered.
 - `POST /account/credits/report` (`entry`, `reason`): see "Reports".
 
 The account's activity shows them: "Changed the price of <device> <model>", "Changed what a key may spend", "Stopped

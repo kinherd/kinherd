@@ -219,9 +219,9 @@ turns back on exactly the keys that disable turned off.
 transaction it revokes all the account's keys (its devices disconnect at once and cannot attach again), removes
 pending device requests, node approvals and device probes, its passkeys, recovery codes, sessions, limits, teams,
 key limits, budget alerts, groups (with their members and shares), its memberships in other groups, its listings,
-the reports it made about uses, and the sign-in itself, and writes an `account-deleted` event. Kept as history: the revoked keys (so the request
-audit and usage still name them), the request audit, usage, ledger and account events, and the owner, so the
-handle stays reserved and is never given to someone else.
+the reports it made about uses with their events, and the sign-in itself, and writes an `account-deleted` event.
+Kept as history: the revoked keys (so the request audit and usage still name them), the request audit, usage, ledger
+and account events, and the owner, so the handle stays reserved and is never given to someone else.
 
 ## Export and import
 

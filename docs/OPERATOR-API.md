@@ -197,7 +197,8 @@ credits. [CREDITS.md](CREDITS.md) explains them. What a service does:
   the status is `ok`, or says what does not add up.
 - **Reports:** both people of a use can report it, with a reason from a fixed list and no text. Each report is the event
   `credits.reported` and a row of `/reports`, which takes `after`. The hub does nothing else with it: look at it, then
-  reverse, freeze or leave it. Rows have owner ids and entry ids, no names and no addresses. They go after 90 days.
+  reverse, freeze or leave it. Rows have owner ids and entry ids, no names and no addresses. A report and its event
+  are deleted 90 days after the use, and with the account that made it.
 
 Amounts have up to six decimals. Read them as decimals, not as floating point.
 

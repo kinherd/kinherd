@@ -37,6 +37,11 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - The page explains that credits are never money, that owners set prices, that your own devices cost nothing, what share the hub keeps, and how to use or offer a device.
 - The benchmark registry links to the market page when the hub has credits switched on. Hosts that show only the website have the page too.
 - A chat model on a node that cannot answer sealed chats is no longer shown as on offer.
+- Credits page: you can report a use between you and another account for 90 days, with a reason from a short list. An operator looks at it. A report only informs: it gives no credits back, and the other person does not see it.
+- Programs report a request with `POST /v1/credits/reports` or `kinherd.report()` in Python, with the key that made it.
+- Credits page: one button, "Stop offering all my devices", ends what strangers can use for credits on all your devices. A running request still ends and is paid, and your prices are kept. What you share in groups stays shared. Programs use `POST /v1/credits/stop`.
+- Beside the switches, the page says that people on the same network cannot use a device for credits, when earnings can be spent, and what is taken out of each payment.
+- Operators get reports as the event `credits.reported` and at `GET /v1/admin/credits/reports`.
 
 **The overview of your account**
 

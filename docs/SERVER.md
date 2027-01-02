@@ -295,7 +295,7 @@ service may rely on from version to version is in [OPERATOR-API.md](OPERATOR-API
 | `accounts:enable` | `POST /v1/admin/accounts/{id}/enable` |
 | `events:read` | `GET /v1/admin/events` |
 | `usage:read` | `GET /v1/admin/usage` |
-| `credits:read` | `GET /v1/admin/credits`, `…/credits/prices`, `…/credits/entries`, `…/credits/balances`, `…/credits/freezes`, `…/credits/canary` |
+| `credits:read` | `GET /v1/admin/credits`, `…/credits/prices`, `…/credits/entries`, `…/credits/balances`, `…/credits/freezes`, `…/credits/canary`, `…/credits/reports` |
 | `credits:prices` | `PUT /v1/admin/credits/prices` |
 | `credits:write` | `POST /v1/admin/credits/grants`, `…/adjustments`, `…/reversals`, `…/freezes`, `…/freezes/{id}/lift` |
 | `credits:canary` | `POST /v1/admin/credits/canary` |
@@ -554,6 +554,8 @@ Two of the routes below do more than credits: `/v1/listings` also
 |---|---|---|---|
 | GET, PUT | `/v1/listings` | client, node, admin (`?owner=`) | the owner's nodes × models: `enabled` (false pauses the model there) and, for credits, price (0: the suggested one), suggested price, range and explanation; PUT by the node's own key, a client key with scope `listings:write`, or the admin |
 | GET | `/v1/wallet`, `/v1/earnings?days=`, `/v1/spend?days=` | client, node, admin (`?owner=`) | balance, holds and history; sales per node/model/day; purchases per key/model/day |
+| POST | `/v1/credits/stop` | client key with scope `listings:write`, admin (`?owner=`) | with credits: ends every offer of the account's devices to strangers ([CREDITS.md](CREDITS.md#stop-offering-everything)) |
+| POST | `/v1/credits/reports` | the client key that made the request | with credits: reports a request another account's device answered ([CREDITS.md](CREDITS.md#reports)) |
 | * | `/v1/admin/owners[…]`, `/v1/admin/market`, `PATCH /v1/admin/keys/{id}` | admin | owners, top-ups (`POST /v1/admin/owners/{id}/grant`), keys for an owner, platform fee |
 | * | `/v1/admin/owners/{id}/teams[…]`, `…/budget`, `…/alerts`, `/v1/admin/keys/{id}/limits` | admin | teams, key limits, spend report, budget alerts ([Budgets, teams and alerts](#budgets-teams-and-alerts)) |
 | GET | `/v1/teams`, `/v1/budget` | client, admin (`?owner=`) | the owner's teams and spend per key/team in the current budget windows |

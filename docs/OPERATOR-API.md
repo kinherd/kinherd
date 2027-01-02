@@ -88,7 +88,7 @@ key** may make only the requests its scopes name and gets 403 for the rest, so g
 | `accounts:disable`, `accounts:enable` | turn an account off, and on again |
 | `events:read` | read the event feed |
 | `usage:read` | read usage |
-| `credits:read`, `credits:prices`, `credits:write`, `credits:canary` | read the ledger, push prices, book, report probes |
+| `credits:read`, `credits:prices`, `credits:write`, `credits:canary` | read the ledger and the reports of people, push prices, book, report probes |
 
 The registration policy, exports, imports, enrolment links, deletes, owners and keys need the admin key. Neither kind has a
 rate limit; keep to a few requests at a time.
@@ -160,7 +160,7 @@ Receivers must check `Webhook-Signature` over the raw body, refuse a `Webhook-Ti
 (`x-webhook-vector`).
 
 Types: `account.created`, `account.disabled`, `account.enabled`, `account.deleted`, `node.paired`, `node.removed`,
-`quota.reached`, `usage.daily`, four of `provision.*` and nine of `credits.*`. The file has the fields of each. Events
+`quota.reached`, `usage.daily`, four of `provision.*` and ten of `credits.*`. The file has the fields of each. Events
 never carry names, addresses, secrets or content.
 
 ## Usage and billing
@@ -195,6 +195,9 @@ credits. [CREDITS.md](CREDITS.md) explains them. What a service does:
   nothing: repeat after a lost answer. A new account gets the table's `welcomeGrant` under the ref `welcome:<owner>`.
 - **A copy of the ledger:** read `/entries` with `after`; the ids only rise. `/balances` must match your sums. `ledger` in
   the status is `ok`, or says what does not add up.
+- **Reports:** both people of a use can report it, with a reason from a fixed list and no text. Each report is the event
+  `credits.reported` and a row of `/reports`, which takes `after`. The hub does nothing else with it: look at it, then
+  reverse, freeze or leave it. Rows have owner ids and entry ids, no names and no addresses. They go after 90 days.
 
 Amounts have up to six decimals. Read them as decimals, not as floating point.
 

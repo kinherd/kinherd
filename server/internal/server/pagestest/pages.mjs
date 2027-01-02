@@ -182,7 +182,8 @@ try {
     'known name, another key': 'device_changed', 'known name, another key, wrong signature': wrong })
 
   const credits = async () => { await page.goto(hub + '/account'); return page.locator('[data-market] b').textContent() }
-  const balance = await credits()
+  const balance = await credits(), market = '[data-market] a[href="/account/try"]'
+  assert.equal(await page.locator(market).count(), 0, 'nobody offers a model, and the overview leads to them')
   await page.goto(hub + '/account/try')
   const form = (kind) => page.locator(`form[data-kind=${kind}]`), card = (kind) => page.locator('section', { has: form(kind) }), answer = (kind) => card(kind).locator('.answer')
   const send = (kind) => form(kind).locator('button[type=submit]').click()
@@ -612,6 +613,8 @@ try {
   await carol.evaluate((f) => { TextDecoder.prototype.decode = f }, decode)
   const hasLeft = async (credits) => { await carol.goto(hub + '/account'); assert.equal(await carol.locator('[data-market] b').textContent(), credits) }
   await hasLeft('5')
+  await carol.click(market)
+  await carol.waitForURL('**/account/try')
 
   console.log('the same device, shared in a group: free, and no price to agree to')
   const post = (p, path) => p.locator(`form[action="/account/groups/${path}"]`)

@@ -155,7 +155,8 @@
       <p class="muted">Other people's devices, for credits. The device that answers opens your request, so its owner could read it.</p>
       <p>{{if .CreditsAvailable}}Credits available: <b>{{.CreditsAvailable}}</b>{{else}}Your credits could not be read just now.{{end}} <a href="/account/credits">Details</a></p>
       <p>{{if .Market.Models}}On offer now: {{template "names" .Market}}. Credits for a small request: from {{.Market.From}}. <a href="/public/market">All models and prices</a>{{else if .Market.Unread}}What is on offer could not be read just now.{{else}}Nobody else offers a model now.{{end}}</p>
-      <p>{{if .Market.Key}}You have a key that may use other accounts' devices.
+      {{if .Market.Models}}<p><a href="/account/try">Try it</a> here in the browser, with a picture or a question. You need no key for that.</p>
+      {{end}}<p>{{if .Market.Key}}You have a key that may use other accounts' devices.
       {{- else if .Keys}}None of your keys may use other accounts' devices yet. <a href="/account/credits">Allow it for a key</a>
       {{- else}}Your app needs a key with the switch <em>May use other accounts' devices</em> on. <a href="#new-key">Create a key</a>{{end}}</p>
     </div>

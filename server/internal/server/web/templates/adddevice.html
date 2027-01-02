@@ -1,4 +1,10 @@
 {{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "installLine"}}{{if .InstallBase}}
+      <pre class="cmd"><code>curl -fsSLk {{.InstallBase}}/install.sh | sh -s -- --cert-sha256 {{.InstallPin}}</code></pre>
+      <p class="muted small">The hub made its own certificate for this network, so curl cannot check who answers (<code>-k</code>): use the
+        line only on a network you trust. On the hub's own computer: <code>curl -fsSL {{.HubBase}}/install.sh | sh</code></p>{{else}}
+      <pre class="cmd"><code>curl -fsSL {{.HubBase}}/install.sh | sh</code></pre>{{if .OnlyHere}}
+      <p class="error">This line works only on the hub's own computer. For another one, open this page by the hub's network address, or set its public address (<code>PUBLIC_BASE</code>).</p>{{end}}{{end}}{{end}}
 {{define "content"}}
 {{$hub := or .InstallBase .HubBase -}}
 <h1>Add device</h1>
@@ -42,12 +48,7 @@
 <section class="card">
   <h2>Add a Linux computer</h2>
   {{if .Release}}<ol class="steps">
-    <li>On the computer, run:{{if .InstallBase}}
-      <pre class="cmd"><code>curl -fsSLk {{.InstallBase}}/install.sh | sh -s -- --cert-sha256 {{.InstallPin}}</code></pre>
-      <p class="muted small">The hub made its own certificate for this network, so curl cannot check who answers (<code>-k</code>): use the
-        line only on a network you trust. On the hub's own computer: <code>curl -fsSL {{.HubBase}}/install.sh | sh</code></p>{{else}}
-      <pre class="cmd"><code>curl -fsSL {{.HubBase}}/install.sh | sh</code></pre>{{if .OnlyHere}}
-      <p class="error">This line works only on the hub's own computer. For another one, open this page by the hub's network address, or set its public address (<code>PUBLIC_BASE</code>).</p>{{end}}{{end}}</li>
+    <li>On the computer, run:{{template "installLine" .}}</li>
     <li>It prints a code and a link. Open the link here (signed in) and press <strong>Approve</strong>, or enter the code on <a href="/admin/pair">Approve a device</a>.</li>
     <li>The node then shows on <a href="/admin/nodes">Nodes</a>.</li>
   </ol>
@@ -59,11 +60,18 @@
 </section>
 <section class="card">
   <h2>Add a Mac</h2>
-  <p><a href="https://kinherd.dev/docs/getting-started/nodes/#build-the-node-for-a-computer">Build the node</a> on the Mac (there is no installer for it). Then run there:</p>
+  {{if .MacVersion}}<ol class="steps">
+    <li>On the Mac, open <strong>Terminal</strong> and run:{{template "installLine" .}}</li>
+    <li>It prints a code and a link. Open the link here (signed in) and press <strong>Approve</strong>, or enter the code on <a href="/admin/pair">Approve a device</a>.</li>
+    <li>The node then shows on <a href="/admin/nodes">Nodes</a>.</li>
+  </ol>
+  <p class="muted small">Installs version {{.MacVersion}} from this hub; it needs macOS 14 or newer. Chat models need llama.cpp (<code>brew install llama.cpp</code>);
+    <code>kinherd-node up</code> then adds them. A Mac does not update itself: run the line again to get a newer version, it stays paired.</p>
+  {{else}}<p><a href="https://kinherd.dev/docs/getting-started/nodes/#build-the-node-for-a-computer">Build the node</a> on the Mac (this hub has no release with a node for it). Then run there:</p>
   <pre class="cmd"><code>kinherd-node pair {{$hub}}{{with .InstallPin}} --cert-sha256 {{.}}{{end}}
 kinherd-node install
 kinherd-node up</code></pre>
-  <p class="muted small"><code>pair</code> shows a code: enter it on <a href="/admin/pair">Approve a device</a>.{{if .OnlyHere}} This address works only on the hub's own computer.{{end}}</p>
+  <p class="muted small"><code>pair</code> shows a code: enter it on <a href="/admin/pair">Approve a device</a>.{{if .OnlyHere}} This address works only on the hub's own computer.{{end}}</p>{{end}}
 </section>
 <section class="card">
   <h2>New pairing code (phone, tablet or TV)</h2>

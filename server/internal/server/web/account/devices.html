@@ -75,7 +75,9 @@
   <pre>curl -fsSL {{.BaseURL}}/install.sh | sh</pre>
   {{else}}<p><a href="https://kinherd.dev/docs/getting-started/nodes/#build-the-node-for-a-computer">Build the node</a>, then run <code>kinherd-node pair {{.BaseURL}}</code> on it and enter the code it shows above.</p>{{end}}
   <h3>Mac</h3>
-  <p><a href="https://kinherd.dev/docs/getting-started/nodes/#build-the-node-for-a-computer">Build the node</a>, then run <code>kinherd-node pair {{.BaseURL}}</code> on it and enter the code it shows above.</p>
+  {{if .MacVersion}}<p>It needs macOS 14 or newer. Open <em>Terminal</em> and run this. It shows a code: enter it above.</p>
+  <pre>curl -fsSL {{.BaseURL}}/install.sh | sh</pre>
+  {{else}}<p><a href="https://kinherd.dev/docs/getting-started/nodes/#build-the-node-for-a-computer">Build the node</a>, then run <code>kinherd-node pair {{.BaseURL}}</code> on it and enter the code it shows above.</p>{{end}}
 </section>
 {{end}}
 {{if .PairCodes}}
@@ -102,6 +104,8 @@
         {{if .Device}}<span>{{.Device}}{{with .AppVersion}} {{.}}{{end}}</span>{{end}}
         <span>{{.Link}}</span>
       </div>
+      {{if .NewMac}}<div class="wide"><p class="small">Version {{$.MacVersion}} is there. A Mac does not update itself: run this on it. It stays paired.</p>
+        <pre>curl -fsSL {{$.BaseURL}}/install.sh | sh</pre></div>{{end}}
     </li>{{end}}
   </ul>
   {{else}}<p class="muted">No devices yet. Pair your first one above.</p>{{end}}

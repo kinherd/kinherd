@@ -258,6 +258,10 @@ the device no longer counts against the device limit. The answer is `200 {"ok":t
 only remove itself (any other kind of key gets 403), and a key that is revoked, or whose account is disabled, gets 401.
 A node that cannot reach the hub resets locally anyway; the hub then keeps the old device until someone removes it.
 
+The app does not pair a device that has a hub already, not even with the same hub: it names the hub and asks for *Reset
+pairing* first, before it uses the code. A hub block with a node token written into `gateway.conf` by hand counts as a
+pairing too, and the refusal leaves it as it is.
+
 In the app, *Reset pairing* and a pairing-reset file forget the token and the hub's pin first, then ask the pinned hub to
 remove the old key: at the address of the hub link, then at the LAN addresses it last gave, up to 10 seconds each. When the
 hub does not confirm it, the app says that the device may still be listed there and has to be removed by hand; a device

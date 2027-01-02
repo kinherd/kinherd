@@ -315,6 +315,13 @@ public final class Market {
         return c.listing.market() ? Chip.MARKET : Chip.PRIVATE;
     }
 
+    /** Who can use the chat model with card {@code c}, in the words of a picture model's card; null: the hub does not say. */
+    static Text chatUsers(boolean signed, Card c) {
+        if (!signed) return new Text(R.string.chat_visibility_owner);
+        if (c.kind != Card.Kind.LISTED) return null;
+        return new Text(!c.listing.enabled ? R.string.market_paused_body : c.listing.market() ? R.string.market_visibility_market : R.string.market_visibility_private);
+    }
+
     /** "15%" / "12.5%" for the platform fee. */
     public static String percent(double p) {
         if (Double.isNaN(p) || p < 0) p = 0;

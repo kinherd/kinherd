@@ -93,7 +93,9 @@ public final class HomeFragment extends BaseFragment {
         ConfirmDialog.onAutoApply(this, whileShown(err -> snack(err == null ? getString(R.string.recipes_auto_enabled) : getString(R.string.settings_failed, err))));
         MarketRepository.get().observe(getViewLifecycleOwner(), m -> {
             refreshDone();
-            if (last != null && getView() != null) bindModels(last); // price chips
+            if (last == null || getView() == null) return;
+            bindModels(last); // price chips
+            bindChat(last.chat); // who can use them
         });
     }
 
@@ -344,7 +346,7 @@ public final class HomeFragment extends BaseFragment {
                 .done();
     }
 
-    /** Chat models (llama.cpp, phone build): each model's state, context, last tok/s, and the on-device endpoint. */
+    /** Chat models (llama.cpp, phone build): each model's state, context, last tok/s and who can use it, and the on-device endpoint. */
     private void bindChat(UiState.ChatCard k) {
         Ui.visible(chat, k != null);
         if (k == null) return;
@@ -354,7 +356,11 @@ public final class HomeFragment extends BaseFragment {
                 !k.engineOn ? UiState.Tone.NEUTRAL : loaded && k.endpoint != UiState.EndpointState.PORT_IN_USE ? UiState.Tone.GOOD : UiState.Tone.WARN, 0);
         Ui.cardBody(chat, k.engineOn ? null : getString(R.string.chat_explainer_off));
         Ui.Rows rows = new Ui.Rows(chat);
-        for (UiState.ChatRow r : k.rows) rows.add(r.id, Texts.chatRow(requireContext(), r));
+        for (UiState.ChatRow r : k.rows) {
+            Market.Text users = !k.engineOn ? null : Market.chatUsers(r.signed, Market.card(MarketRepository.get().getValue(), r.id, System.currentTimeMillis()));
+            rows.add(r.id, Texts.chatRow(requireContext(), r))
+                    .add(getString(R.string.market_row_visibility), users == null ? null : getString(users.id, users.args));
+        }
         rows.add(getString(R.string.row_chat_endpoint), Texts.chatEndpoint(requireContext(), k)).done();
     }
 

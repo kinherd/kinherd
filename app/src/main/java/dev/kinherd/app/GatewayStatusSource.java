@@ -198,6 +198,7 @@ final class GatewayStatusSource implements StatusSource {
             x.state = s != null ? s.state : "off";
             x.error = s != null ? s.error : null;
             x.tokensPerSecond = s != null ? s.lastTokensPerSecond : Double.NaN;
+            x.signed = ch != null && ch.manifestSha256(x.id) != null;
             in.chats.add(x);
         }
         in.chatEndpoint = ch == null ? "off" : ch.endpointState() == dev.kinherd.app.chat.ChatModels.EndpointState.PORT_IN_USE ? "port_in_use" : "listening";

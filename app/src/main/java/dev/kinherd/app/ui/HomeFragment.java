@@ -68,6 +68,8 @@ public final class HomeFragment extends BaseFragment {
         tb.setOnMenuItemClickListener(i -> { if (i.getItemId() == R.id.action_settings) { nav().openSettings(); return true; } return false; });
         Ui.card(offer, R.drawable.ic_neurology, "");
         offer.findViewById(R.id.card_title).setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        Ui.action(offer, R.id.action_primary, R.layout.button_tonal, getString(R.string.offer_get), 0, null); // first, also when it shows later than "Not now"
+        Ui.hideAction(offer, R.id.action_primary);
         Ui.card(connection, R.drawable.ic_hub, getString(R.string.card_connection));
         Ui.card(models, R.drawable.ic_neurology, getString(R.string.section_models));
         // Models are a section of their own cards, not cards inside a card.

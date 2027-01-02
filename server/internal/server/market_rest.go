@@ -119,7 +119,7 @@ type restFor struct {
 	until time.Time
 }
 
-// put replaces the entry of f's buyer, or else the one that ends first.
+// put replaces the entry of f's buyer, or else the one that ends first, if that is not later than f's end.
 func put(fs []restFor, f restFor) {
 	at := 0
 	for i, x := range fs {
@@ -131,7 +131,9 @@ func put(fs []restFor, f restFor) {
 			at = i
 		}
 	}
-	fs[at] = f
+	if fs[at].buyer == f.buyer || !f.until.Before(fs[at].until) {
+		fs[at] = f
+	}
 }
 
 // until is the end of the device's rest for everybody, the zero time when it does not rest.

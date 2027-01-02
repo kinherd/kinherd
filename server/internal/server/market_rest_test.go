@@ -710,6 +710,12 @@ func TestRestBook(t *testing.T) {
 	if r := b.of(0, 8, at(12)); r.why != restAll || !r.until.Equal(at(15)) {
 		t.Errorf("three buyers: %+v", r)
 	}
+	for _, m := range []float64{3, 8, 8} { // a fourth one, whose own rest ends before those two, changes nothing
+		b.note(6, 8, sideDevice, at(m))
+	}
+	if r := b.of(0, 8, at(12)); r.why != restAll || !r.until.Equal(at(15)) {
+		t.Errorf("four buyers: %+v", r)
+	}
 	for i := range int64(3 * restPairs) {
 		b.note(100+i, i, sideDevice, at(12))
 		b.note(100+i, i, sideDevice, at(12))

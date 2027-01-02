@@ -13,6 +13,8 @@ feature is part of the free core.
 - A member's client key uses shared devices only when it was created with **"May use devices shared with me"**
   (off by default). The member's own devices always come first; a shared device is tried only when none of
   theirs can serve the model.
+- The page **Try it** uses shared devices without a key, once the member turns on "Ask other people's devices too".
+  The switch is off each time the page opens.
 - A shared device must report **owner protections** (the Android app and `kinherd-node` do), so it pauses for group
   members exactly as it does for its owner (charging, idle, screen off, thermal, data cap).
 - Group traffic is **free**: no credits move. Usage counts against the member's own account limits.

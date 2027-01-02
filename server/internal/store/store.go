@@ -205,6 +205,13 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+// HasKeys reports whether the database holds an API key or node token that is not revoked.
+func (s *Store) HasKeys() (bool, error) {
+	var has bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM keys WHERE revoked_at IS NULL)`).Scan(&has)
+	return has, err
+}
+
 // DB exposes the handle for tests.
 func (s *Store) DB() *sql.DB { return s.db }
 

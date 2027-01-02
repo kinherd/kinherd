@@ -385,6 +385,10 @@ func (s *Server) applyListing(p *auth.Principal, in listingInput) (store.Listing
 	default:
 		return bad(apierr.Forbidden, "only the admin, the node's own key or a client key of its owner with scope "+ScopeListingsWrite+" may change this listing")
 	}
+	// A pause passes, and so does its end, which brings the model back for its owner.
+	if in.Visibility == store.VisibilityMarket && (in.Enabled == nil || *in.Enabled) && s.reportsOwnerOnly(in.Node, in.Model) {
+		return bad(apierr.BadRequest, in.Model+": "+onlyYou)
+	}
 	t, _ := s.priceTable(time.Now()) // read before the transaction
 	l, err := s.st.ChangeListing(owner, in.Node, in.Model, func(l *store.Listing) error { return s.changeListing(t, in, l) })
 	var refused listingRefused

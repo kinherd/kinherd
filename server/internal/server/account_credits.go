@@ -411,10 +411,10 @@ func (s *Server) showPrice(m *creditModel, t credits.PriceTable, l store.Listing
 // onlyYou is what the owner reads about a model that others never get: see Server.ownerOnly.
 const onlyYou = "Only you can use this model. Others get a chat model from your device only if it is a signed package of this hub."
 
-// reportsOwnerOnly reports whether the device with key node reports model now and only its owner can use it.
-func (s *Server) reportsOwnerOnly(node int64, model string) bool {
+// reportsOwnerOnly reports whether node reports model now and only its owner can use it.
+func (s *Server) reportsOwnerOnly(node, model string) bool {
 	return slices.ContainsFunc(s.nodes.Snapshot(), func(n nodes.Info) bool {
-		return n.KeyID == node && slices.ContainsFunc(n.Models, func(m protocol.Model) bool { return m.ID == model && s.ownerOnly(m) })
+		return n.Name == node && slices.ContainsFunc(n.Models, func(m protocol.Model) bool { return m.ID == model && s.ownerOnly(m) })
 	})
 }
 
@@ -455,10 +455,6 @@ func (a *accounts) creditsShare(w http.ResponseWriter, r *http.Request, sess sto
 		yes := true
 		ev, in.Enabled, in.Visibility = "credits-unshared", &yes, store.VisibilityPrivate
 		if v := r.PostForm["on"]; len(v) > 0 && v[len(v)-1] == "1" { // a hidden 0 first, the switch's 1 last
-			if a.s.reportsOwnerOnly(ks[i].ID, model) {
-				a.creditsPage(w, r, sess, u, map[string]any{"Error": model + ": " + onlyYou}, http.StatusBadRequest)
-				return
-			}
 			ev, in.Visibility = "credits-shared", store.VisibilityMarket
 		}
 	}

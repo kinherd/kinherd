@@ -552,7 +552,7 @@ Two of the routes below do more than credits: `/v1/listings` also
 
 | Method | Path | Key | Notes |
 |---|---|---|---|
-| GET, PUT | `/v1/listings` | client, node, admin (`?owner=`) | the owner's nodes × models: `enabled` (false pauses the model there) and, for credits, price (0: the suggested one), suggested price, range and explanation; PUT by the node's own key, a client key with scope `listings:write`, or the admin |
+| GET, PUT | `/v1/listings` | client, node, admin (`?owner=`) | the owner's nodes × models: `enabled` (false pauses the model there), `visibility` (`market` or `private`; `market` is 400 for a [chat model that only its owner can use](CREDITS.md#who-sets-the-price)) and, for credits, price (0: the suggested one), suggested price, range and explanation; PUT by the node's own key, a client key with scope `listings:write`, or the admin |
 | GET | `/v1/wallet`, `/v1/earnings?days=`, `/v1/spend?days=` | client, node, admin (`?owner=`) | balance, holds and history; sales per node/model/day; purchases per key/model/day |
 | * | `/v1/admin/owners[…]`, `/v1/admin/market`, `PATCH /v1/admin/keys/{id}` | admin | owners, top-ups (`POST /v1/admin/owners/{id}/grant`), keys for an owner, platform fee |
 | * | `/v1/admin/owners/{id}/teams[…]`, `…/budget`, `…/alerts`, `/v1/admin/keys/{id}/limits` | admin | teams, key limits, spend report, budget alerts ([Budgets, teams and alerts](#budgets-teams-and-alerts)) |

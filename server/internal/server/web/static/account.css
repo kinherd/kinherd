@@ -247,6 +247,9 @@ fieldset:disabled .pick { opacity: .6; }
 .answer > :last-child { margin-bottom: 0; }
 .answer .working { color: var(--muted); font-variant-numeric: tabular-nums; }
 .answer .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.answer ul.text, .answer ol.text { margin: 0 0 .75rem; padding-left: 1.8rem; }
+.answer .text li { margin: .2rem 0; }
+.answer .text .deep { margin-left: 1.2rem; }
 .answer .verdict { font-size: 1.1rem; font-weight: 650; margin-bottom: .4rem; }
 .answer .foot { color: var(--muted); font-size: .88rem; }
 .answer progress { margin-bottom: .75rem; }

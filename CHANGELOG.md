@@ -8,11 +8,14 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 
 - New page `/account/try`, "Try it" in the account menu: send a picture or a message to a model on your own devices from the browser, without a key and without credits.
 - Your own devices name a picture, compare two pictures or answer a question, for 0 credits.
+- A question gets a short, whole answer also from a model that can think first: the page switches that off, asks for plain text in at most 200 words and allows 500 tokens.
+- Bold text, headings, lists and code in an answer are shown as such, not with their Markdown signs. Nothing in an answer becomes a link or a picture.
 - Two pictures: the page gives the number and explains how to read it.
 - Models that give raw scores show the names in order, without wrong percentages.
 - The page shows which of your devices are connected but waiting, and why.
 - A phone or TV that waits for its screen says so: "as soon as its screen has been off for 5 minutes".
 - A device that is too old for this page says "needs an update" and names the model.
+- A computer that is connected while its model server is down says "no model ready", and where to look for the reason.
 - Each answer names the device. Its sealing key is under "How this is protected", so you can compare it with the key the device shows.
 - If a device you know comes with a different or invalid key, the page sends nothing. You can accept a changed key after comparing it.
 - If a device stops serving while the page is open, or pauses while you ask, the page says so in plain words.
@@ -33,7 +36,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - It says when a computer runs a version of the node that cannot answer chats on this hub and needs an update.
 - It names the models that other people offer now and the lowest price of a small request, or says that nobody else offers one.
 - The first steps also end for somebody without a device, once a first request ran on the market.
-- The list of keys says how often the page "Try it" was used.
+- The list of keys says how often the page "Try it" was used and that each question or picture counts as two requests.
 
 **Keys, `kinherd proxy` and the Python client**
 
@@ -44,3 +47,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - When a page of a reverse proxy answers instead of the hub, the app gets a short error with the status, and `Retry-After` is passed on.
 - `kinherd proxy`, its docs and the Python README say what you can check on your own device, on a group's and on a stranger's, and what a pin does not protect against.
 - The docs and the Python error say what you see when a pinned device was installed again: a stranger's device comes back under a new name as an unknown device.
+
+**The Linux and macOS node**
+
+- When a model server that you run yourself (`url`) is stopped while it answers, the request ends within about 30 seconds and says that the model is not available. It waited for the hub's limit of 5 minutes before.

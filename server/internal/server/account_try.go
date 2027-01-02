@@ -88,7 +88,7 @@ type tryModel struct {
 // quietDevice is a device of the person that cannot answer now, or not with all its models.
 type quietDevice struct {
 	Name   string
-	States []string // off, old (see Old), empty (ready, but without a model for the page), or what it waits for: see waitStates
+	States []string // off, old (see Old), empty (ready, but it offers no model: it has none, or none that runs), or what it waits for: see waitStates
 	Old    []string // models that it cannot open sealed requests for
 	Idle   float64  // the minutes without use, or with the screen off, that its rules ask for
 	Reason string   // the device's own words, "" when it gives none

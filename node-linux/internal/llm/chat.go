@@ -153,7 +153,7 @@ func (s *Server) do(ctx context.Context, base string, req map[string]json.RawMes
 	// decided now that the slot is taken, for the engine that runs now (it may have restarted while the request
 	// waited, also without its sandbox); the dialler refuses another engine than this one
 	s.mu.Lock()
-	state, gen, why := s.state, s.gen, s.ownerOnlyLocked()
+	state, gen, why, reach := s.state, s.gen, s.ownerOnlyLocked(), s.reach
 	base = s.base
 	s.mu.Unlock()
 	if state != StateLoaded {
@@ -170,6 +170,7 @@ func (s *Server) do(ctx context.Context, base string, req map[string]json.RawMes
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	defer context.AfterFunc(reach, cancel)()
 	thinking := thinkingKwargs(req["chat_template_kwargs"])
 	for k := range req { // only documented OpenAI fields reach llama-server (no slots, grammars, n_probs, …)
 		if !allowedFields[k] {
@@ -208,6 +209,9 @@ func (s *Server) do(ctx context.Context, base string, req map[string]json.RawMes
 	}
 	res, err := s.client.Do(hreq)
 	if err != nil {
+		if reach.Err() != nil {
+			return s.notAvailable()
+		}
 		if ctx.Err() != nil {
 			return errAnswer(504, "timeout", "request timed out", 0)
 		}
@@ -220,6 +224,9 @@ func (s *Server) do(ctx context.Context, base string, req map[string]json.RawMes
 	}
 	if emit == nil {
 		out, err := io.ReadAll(io.LimitReader(res.Body, MaxAnswer+1))
+		if err != nil && reach.Err() != nil {
+			return s.notAvailable()
+		}
 		if err != nil || len(out) > MaxAnswer {
 			return errAnswer(502, "internal", "model server answer unreadable or too large", 0)
 		}
@@ -233,7 +240,13 @@ func (s *Server) do(ctx context.Context, base string, req map[string]json.RawMes
 		s.logSpeed(c.Timings)
 		return Answer{Status: 200, Body: out, Usage: c.Usage.usage()}
 	}
-	return s.relay(ctx, res.Body, emit)
+	a := s.relay(ctx, res.Body, emit)
+	if a.Status == 504 && reach.Err() != nil {
+		usage := a.Usage
+		a = s.notAvailable()
+		a.Usage = usage
+	}
+	return a
 }
 
 type openAIUsage struct {

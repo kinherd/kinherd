@@ -151,7 +151,7 @@ export async function open(request, envelope) {
   const [key, nonce] = await keyAndNonce(await agree(request.response, enc), enc, request.answerTo, utf8("aigw-sealed-v1 response"));
   const aad = concat(envelope.subarray(0, 14), utf8("aigw-resp-v1\0"), request.enc);
   const plain = aeadOpen(key, nonce, aad, envelope.subarray(46));
-  if (plain[0] !== 0 || plain.length < 2 + plain[1]) throw new Error("The sealed answer is malformed.");
+  if (plain.length < 2 || plain[0] !== 0 || plain.length < 2 + plain[1]) throw new Error("The sealed answer is malformed.");
   return { type: new TextDecoder().decode(plain.subarray(2, 2 + plain[1])), body: plain.slice(2 + plain[1]) };
 }
 

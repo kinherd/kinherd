@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -141,18 +142,31 @@ func TestTryOnlyOwnDevices(t *testing.T) {
 	market, _ := e.sealedNode(bob, "bob.tv", fakenode.Options{Models: model("rare")})
 	private, _ := e.sealedNode(bob, "bob.pc", fakenode.Options{Models: model("secret")})
 	e.share("bob.tv", "rare")
-	buyer, _, err := e.st.CreateOwnerKey(e.cfg.KeyPepper, store.NewKey{Name: "alice.app", Owner: owner, Reach: store.ReachMarket}, 10)
+	family, familyID := e.sealedNode(bob, "bob.pi", fakenode.Options{Models: model("family")}) // for alice too, in a trusted group
+	g, err := e.st.CreateGroup(bob, "Family")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !e.srv.visibleTo(e.srv.auth.PrincipalOf(buyer.ID), "rare") {
-		t.Fatal("a key with the market switch on does not reach the shared model: the test shows nothing")
+	if err := errors.Join(e.st.InviteToGroup(bob, g.ID, "alice"), e.st.AnswerGroupInvite(owner, g.ID, true), e.st.ShareNode(bob, g.ID, familyID, []string{"*"})); err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := e.st.CreateOwnerKey(e.cfg.KeyPepper, store.NewKey{Name: "alice.app", Owner: owner, Reach: store.ReachMarket, Shared: true}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"rare", "family"} {
+		if !e.srv.visibleTo(e.srv.auth.PrincipalOf(other.ID), id) {
+			t.Fatalf("a key with every switch on does not reach %s: the test shows nothing", id)
+		}
 	}
 	row, err := e.st.BrowserKey(owner, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// before each request an operator gives the row to bob, with the market switch on
+	// before each request an operator gives the row to bob, with the market switch on; the other switch is on all the time
+	if _, err := e.st.DB().Exec(`UPDATE keys SET shared=1 WHERE id=?`, row.ID); err != nil {
+		t.Fatal(err)
+	}
 	give := func() {
 		t.Helper()
 		if r := e.do("PATCH", fmt.Sprintf("/v1/admin/keys/%d", row.ID), adminKey, fmt.Appendf(nil, `{"owner":%d,"reach":"market"}`, bob)); r.status != 200 {
@@ -163,7 +177,7 @@ func TestTryOnlyOwnDevices(t *testing.T) {
 	for _, tc := range []struct {
 		model, node string
 		job         *ecdh.PrivateKey
-	}{{"rare", "bob.tv", market}, {"secret", "bob.pc", private}, {"none", "bob.pc", private}} {
+	}{{"rare", "bob.tv", market}, {"secret", "bob.pc", private}, {"family", "bob.pi", family}, {"none", "bob.pc", private}} {
 		give()
 		if res, body := b.get("/account/api/try/keys?model=" + tc.model); res.StatusCode != http.StatusNotFound || !strings.Contains(body, "model_not_found") {
 			t.Errorf("keys %s: %d %s", tc.model, res.StatusCode, body)
@@ -173,7 +187,7 @@ func TestTryOnlyOwnDevices(t *testing.T) {
 			t.Errorf("run %s: %d %v", tc.model, st, m)
 		}
 	}
-	if _, page := b.get("/account/try"); strings.Contains(page, "rare") || strings.Contains(page, "secret") || strings.Contains(page, "bob") {
+	if _, page := b.get("/account/try"); strings.Contains(page, "rare") || strings.Contains(page, "secret") || strings.Contains(page, "family") || strings.Contains(page, "bob") {
 		t.Error("the page names another account's model or device")
 	}
 	if after := e.balance(owner); after != before {
@@ -350,7 +364,7 @@ func TestTryRowIsNoKey(t *testing.T) {
 	if use == nil || use.Requests != 6 || data["Requests7d"] != int64(6) || data["KeyCount"] != 1 || len(data["Keys"].([]*acctKey)) != 1 {
 		t.Errorf("overview: %+v, %v", use, data)
 	}
-	if _, body := b.get("/account"); !strings.Contains(text(body), "The page Try it , without a key: 6 requests in 7 days") {
+	if _, body := b.get("/account"); !strings.Contains(text(body), "The page Try it , without a key: 6 requests in 7 days") || !strings.Contains(text(body), "Each question or picture counts as two: one to find the device, one for the answer.") {
 		t.Errorf("the overview does not name the page's use: %s", text(body))
 	}
 	if data["StepRequest"] != false {
@@ -397,7 +411,7 @@ func TestTryPage(t *testing.T) {
 		`<li data-states="in-use"> <div class="name">pc <span class="badge">in use, or just used</span></div> <div class="meta"><span>It answers as soon as it has had nothing else to do for 5 minutes.`,
 		`<li data-states="warm"> <div class="name">box`, `<li data-states="metered"> <div class="name">car`,
 		`<div class="name">lamp <span class="badge">paused</span></div> <div class="meta"><span>It waits and says: a &lt;new&gt; reason.`,
-		`<li data-states="off"> <div class="name">attic`, `<li data-states="empty"> <div class="name">new <span class="badge">no model for this page</span>`,
+		`<li data-states="off"> <div class="name">attic`, `<li data-states="empty"> <div class="name">new <span class="badge">no model ready</span></div> <div class="meta"><span>It answers as soon as a model that this page can use is running on it. On a computer, <code>kinherd-node status</code> says why it is not.</span>`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("not on the page: %s", want)

@@ -113,9 +113,18 @@ try {
     got.response = x.hex(answer.body) === v.response.body && answer.type === v.response.contentType
     got['response with a flipped bit'] = await refused(x.open(sent, flipped(bytes(v.response.envelope))))
     got['response to another request'] = await refused(x.open(await x.seal(job, q.node, q.model, q.contentType, bytes(q.body)), bytes(v.response.envelope)))
+    // the same answer with a shorter content: its key and nonce are the last two HMACs that open makes
+    const macs = [], sign = SubtleCrypto.prototype.sign, sealedAnswer = bytes(v.response.envelope)
+    SubtleCrypto.prototype.sign = async function (...a) { const mac = await sign.apply(this, a); macs.push(new Uint8Array(mac)); return mac }
+    await x.open(sent, sealedAnswer)
+    SubtleCrypto.prototype.sign = sign
+    const aad = Uint8Array.from([...sealedAnswer.slice(0, 14), ...new TextEncoder().encode('aigw-resp-v1\0'), ...sent.enc])
+    const holding = (...plain) => x.open(sent, Uint8Array.from([...sealedAnswer.slice(0, 46), ...x.aeadSeal(macs.at(-2), macs.at(-1).slice(0, 12), aad, Uint8Array.from(plain))]))
+    got['an empty answer'] = (await holding(0, 0)).body.length === 0
+    for (const plain of [[], [0], [0, 5]]) got['an answer of ' + plain.length + ' bytes'] = await holding(...plain).then(() => false, (e) => e.message === 'The sealed answer is malformed.')
     return got
   }, vectors)
-  assert.equal(Object.keys(sealing).length, 9)
+  assert.equal(Object.keys(sealing).length, 13)
   for (const [what, ok] of Object.entries(sealing)) assert.ok(ok, 'sealing vectors: ' + what)
 
   console.log('a known device is never passed over for an unknown one')
@@ -234,8 +243,8 @@ try {
       alike: [x.alike([1, 0], [0, 1]), x.alike([2, 0], [5, 0]), x.alike([1, 0], [-1, 0]), x.alike([1, 0], [1, 1])],
       noNumbers: [[[0, 0], [1, 0]], [[1], [1, 0]], [undefined, undefined]].map(([a, b]) => { try { return x.alike(a, b) } catch (e) { return e.message } }),
       five: words(x.showLabels, [0.5, 0.2, 0.1, 0.05, 0.04, 0.03].map((s, i) => label('abcdef'[i], s))), raw: words(x.showLabels, [label('owl', 8.31), label('kite', 0.4), label('dog', -2)]), zeros: words(x.showLabels, [label('zebra', 0.9), label('tench', 0), label('goldfish', 0)]),
-      cut: words(x.showChat, { message: { content: 'so' }, finish_reason: 'length' }), onlyThought: words(x.showChat, { message: { content: '' }, finish_reason: 'length' }),
-      nothing: words(x.showChat, { message: { content: '' }, finish_reason: 'stop' }),
+      cut: words(x.showChat, { message: { content: 'so' }, finish_reason: 'length' }), cutSooner: words(x.showChat, { message: { content: 'so' }, finish_reason: 'length' }, 256), onlyThought: words(x.showChat, { message: { content: '' }, finish_reason: 'length' }),
+      nothing: words(x.showChat, { message: { content: '\n' }, finish_reason: 'stop' }), asks: x.chatBody('Why?'),
       device: [x.refusal('pc', 'node paused: user active'), x.refusal('tv', "paused by the owner's protections: screen on"), x.refusal('tv', 'no free memory')],
       again: ['could not read your account; try again', 'odd', ''].map((message) => x.explain({ status: 503, message })),
       after: [0, 1, 20, 600, 7200].map((s) => x.after(s, now)),
@@ -247,13 +256,55 @@ try {
   delete shown.photo
   const no = 'The model gave no numbers that can be compared.', away = 'tv went away before it answered'
   assert.deepEqual(shown, { clear: [255, 255, 255, 255], alike: [0, 100, 0, 71], noNumbers: [no, no, no], five: 'a50 %b20 %c10 %d5 %e4 %', raw: 'owlkitedog', zeros: 'zebra90 %',
-    cut: 'soThe answer stops here because it reached 400 tokens.', onlyThought: 'It used its 400 tokens before it came to an answer. Ask something easier, or try another model.', nothing: 'The model gave no text.',
+    cut: 'soThe answer stops here because it reached 500 tokens.', cutSooner: 'soThe answer stops here because it reached 256 tokens.', onlyThought: 'It used its 500 tokens before it came to an answer. Some models think for long first, also when they are asked not to. Try another model.', nothing: 'The model gave no text.',
+    asks: { messages: [{ role: 'user', content: 'Answer in the language of the question, in plain text without Markdown, in at most 200 words.\n\nWhy?' }], max_tokens: 500, chat_template_kwargs: { enable_thinking: false } },
     device: ['pc', 'tv'].map((d) => d + ' has just paused. Reload this page to see what it waits for.').concat('tv could not do it: no free memory'),
     again: ['It did not work: could not read your account. Try again.', 'It did not work: odd. Try again.', 'It did not work. Try again.'],
     after: ['in a moment', 'in 1 second', 'in 20 seconds', 'after 23:10', 'after 1 February at 01:00'],
     limits: ['You are signed out', 'This page is out of date', shown.limits[2], 'Another request is still running', 'That was a lot in a short time', 'That is too much to send at once',
       'tv took too long, so there is no answer', 'tv took too long, so there is no answer', away, away, 'It did not work'] })
   assert.match(shown.limits[2], /^Your account has used up its limit$/)
+
+  console.log('an answer with Markdown is readable, and nothing in it becomes a tag, a link or a picture')
+  const marked = await page.evaluate(async () => {
+    const x = await import(document.querySelector('script[type=module]').src), card = document.querySelector('.answer')
+    const show = (text) => { const out = document.createElement('div'); x.showText(out, text); return out }
+    const html = (text) => show(text).innerHTML.replace(/ class=""/g, '')
+    const shown = { marks: html('## The *sky*\nIt is **blue, `b*c*` too**, `a**b**`.\nReally.\n\n---\n* one\n\n* two\n  more\n    - deep\n3. three\n\n4) four\nEnd\n```js\na < b\n  **c**\n```\nafter'),
+      plain: html('2*3*4 and 2 * 3 * 4, snake_case, #1, 5.5, a - b, -3, x** y** z'), unclosed: html('**a `b *c\n```\nopen'),
+      single: html('If `x` is 3 and ``y`` is 4. **A** is, **B** is, *C* is.'), first: html('*Note:* this\n- *Homo sapiens*: human\n\n***both***'),
+      powers: html('2**10 is 1024 and 2**20 is 1048576, x**2 + (y+1)**2, 2**-1 = 1/2**(3-2), (a)*2 + (b)*3, **so** it is'), japanese: html('これは**太字**です。2*3 is (*six*)') }
+    const hostile = ['<img src=/x onerror="window.hit=1"><script>window.hit=1</'+'script><a href=/x>a</a>', '**<svg onload="window.hit=1">** `<b>` *<i>*', '# <iframe src="javascript:window.hit=1">', '- [a](javascript:window.hit=1) ![b](https://example.com/b.png)',
+      '<https://example.com> https://example.com', '```\n</pre><script>window.hit=1</'+'script>\n```', '999999999. <p>'].join('\n')
+    const out = show(hostile)
+    card.append(out)
+    await new Promise((r) => setTimeout(r, 100))
+    shown.tags = [...new Set([...out.querySelectorAll('*')].map((e) => e.localName))].sort().join()
+    shown.attributes = [...new Set([...out.querySelectorAll('*')].flatMap((e) => e.getAttributeNames()))].sort().join()
+    shown.kept = ['onerror="window.hit=1"', '</a>', '<svg onload', '<iframe', '![b](https://example.com/b.png)', '</pre>'].every((t) => out.textContent.includes(t))
+    shown.hit = Boolean(window.hit)
+    const long = ['w'.repeat(20000), '**' + 'b'.repeat(900) + '**', '`' + 'c'.repeat(900) + '`', '- ' + 'i'.repeat(900), '```', 'p'.repeat(900), '```'].join('\n')
+    out.replaceChildren()
+    x.showText(out, '- one\n  - deep')
+    const [one, deep] = [...out.querySelectorAll('li')].map((e) => e.getBoundingClientRect().left)
+    shown.indented = deep > one
+    out.replaceChildren()
+    x.showText(out, long)
+    shown.sideways = document.documentElement.scrollWidth - innerWidth
+    out.remove()
+    const started = performance.now()
+    for (const s of ['**a ', '*a ', '`a', '``', '`', '*', '# ', '- ', ' ', '**', '1. ']) show(s.repeat(100_000 / s.length))
+    shown.fast = performance.now() - started < 5000
+    return shown
+  })
+  assert.deepEqual(marked, {
+    marks: '<p class="text"><strong>The <em>sky</em></strong></p><p class="text">It is <strong>blue, <code>b*c*</code> too</strong>, <code>a**b**</code>.\nReally.</p>' +
+      '<ul class="text"><li>one</li><li>two\nmore</li><li class="deep">deep</li></ul><ol class="text"><li value="3">three</li><li value="4">four</li></ol><p class="text">End</p><pre>a &lt; b\n  **c**\n</pre><p class="text">after</p>',
+    plain: '<p class="text">2*3*4 and 2 * 3 * 4, snake_case, #1, 5.5, a - b, -3, x** y** z</p>', unclosed: '<p class="text">**a `b *c</p><pre>open\n</pre>',
+    single: '<p class="text">If <code>x</code> is 3 and <code>y</code> is 4. <strong>A</strong> is, <strong>B</strong> is, <em>C</em> is.</p>',
+    first: '<p class="text"><em>Note:</em> this</p><ul class="text"><li><em>Homo sapiens</em>: human</li></ul><p class="text"><strong><em>both</em></strong></p>',
+    powers: '<p class="text">2**10 is 1024 and 2**20 is 1048576, x**2 + (y+1)**2, 2**-1 = 1/2**(3-2), (a)*2 + (b)*3, <strong>so</strong> it is</p>', japanese: '<p class="text">これは<strong>太字</strong>です。2*3 is (<em>six</em>)</p>',
+    tags: 'code,em,li,ol,p,pre,strong,ul', attributes: 'class,value', kept: true, hit: false, indented: true, sideways: 0, fast: true })
 
   console.log('a limit of the hub, and no device for the model any more')
   const refused = async (kind, status, text) => {

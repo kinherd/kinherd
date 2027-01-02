@@ -3,7 +3,8 @@
 // The page /account/try: one form for each kind of model. sealed.js seals each request to one of the person's devices.
 import { choose, open, pin, seal, unbase64 } from "./sealed.js";
 
-const MAX_TOKENS = 400, MAX_SIDE = 1024, WORDS = 5;
+// A phone writes about 6 tokens a second, and some proxies give up after 100 s: an answer of 500 tokens still arrives.
+const MAX_TOKENS = 500, MAX_SIDE = 1024, WORDS = 5;
 const page = document.querySelector(".try"), csrf = document.querySelector("main").dataset.csrf;
 const utf8 = (s) => new TextEncoder().encode(s);
 const shortName = (node) => node.startsWith(page.dataset.prefix) ? node.slice(page.dataset.prefix.length) : node;
@@ -153,11 +154,72 @@ export function showLabels(out, labels) {
   }
 }
 
-export function showChat(out, { message, finish_reason: end }) {
-  if (message.content) add(out, "p", message.content, "text");
-  if (end === "length") add(out, "p", message.content ? "The answer stops here because it reached 400 tokens." : "It used its 400 tokens before it came to an answer. Ask something easier, or try another model.", "muted small");
-  else if (!message.content) add(out, "p", "The model gave no text.");
+// Models write Markdown also when they are asked not to. Its usual marks become elements and everything else stays text, so an
+// answer can bring no tag, link or picture onto the page. The bounds keep the search short in a long line without an end.
+// The first two kinds stay text: 2**10 and 2*3 are numbers, and lost signs would show others. Only ASCII counts beside **,
+// because Japanese and Chinese write bold words without spaces.
+const MARKS = /[A-Za-z\d)]\*\*(?=[\w(+-])|[\p{L}\p{N})]\*(?!\*)|(``?)([^`](?:.{0,998}?[^`])??)\1|\*\*(\S(?:.{0,998}?\S)??)\*\*(?!\*)|\*([^\s*](?:[^*]{0,998}?[^\s*])?)\*/gu;
+
+function addInline(parent, text) {
+  let at = 0;
+  for (const m of text.matchAll(MARKS)) {
+    const [all, , code, bold, italic] = m;
+    if (!(code ?? bold ?? italic)) continue;
+    parent.append(text.slice(at, m.index));
+    if (code) add(parent, "code", code);
+    else addInline(add(parent, bold ? "strong" : "em"), bold ?? italic);
+    at = m.index + all.length;
+  }
+  parent.append(text.slice(at));
 }
+
+export function showText(out, text) {
+  let block; // what the next line may belong to: a paragraph (p), a list (ul, ol) or code (pre)
+  for (const line of text.split(/\r?\n/)) {
+    const kind = block?.localName, list = kind === "ul" || kind === "ol";
+    if (kind === "pre") {
+      if (/^\s*```\s*$/.test(line)) block = null;
+      else block.append(line + "\n");
+      continue;
+    }
+    const [, indent, mark, item] = line.match(/^(\s*)([-*+•]|\d{1,9}[.)])\s+(.*)/) ?? [], [, heading] = line.match(/^\s*#{1,6}\s+(.*)/) ?? [];
+    if (/^\s*```[^`]*$/.test(line)) block = add(out, "pre");
+    else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) block = null; // a line across the page
+    else if (heading) {
+      addInline(add(add(out, "p", "", "text"), "strong"), heading);
+      block = null;
+    } else if (mark) {
+      const tag = /\d/.test(mark) ? "ol" : "ul";
+      if (kind !== tag) block = add(out, tag, "", "text");
+      const li = add(block, "li", "", indent.length > 1 ? "deep" : "");
+      if (tag === "ol") li.value = parseInt(mark);
+      addInline(li, item);
+    } else if (!line.trim()) block = list ? block : null;
+    else if (list && /^\s/.test(line)) {
+      block.lastChild.append("\n");
+      addInline(block.lastChild, line.trim());
+    } else {
+      if (kind === "p") block.append("\n");
+      else block = add(out, "p", "", "text");
+      addInline(block, line);
+    }
+  }
+}
+
+export function showChat(out, { message, finish_reason: end }, tokens = MAX_TOKENS) { // the device may have a lower limit of its own
+  const text = message.content?.trim();
+  if (text) showText(out, text);
+  if (end === "length") add(out, "p", text ? `The answer stops here because it reached ${tokens} tokens.` : `It used its ${tokens} tokens before it came to an answer. Some models think for long first, also when they are asked not to. Try another model.`, "muted small");
+  else if (!text) add(out, "p", "The model gave no text.");
+}
+
+// chatBody asks for an answer that fits: no thinking first (a model that cannot switch it ignores that), and the wish in the
+// person's own message, because the chat templates of some models refuse a system message.
+export const chatBody = (question) => ({
+  messages: [{ role: "user", content: "Answer in the language of the question, in plain text without Markdown, in at most 200 words.\n\n" + question }],
+  max_tokens: MAX_TOKENS,
+  chat_template_kwargs: { enable_thinking: false },
+});
 
 const kinds = {
   async labels(form, send, out) {
@@ -180,10 +242,9 @@ const kinds = {
   async chat(form, send, out) {
     const text = form.querySelector("textarea").value.trim();
     if (!text) throw new Error("Write a question first.");
-    const body = utf8(JSON.stringify({ messages: [{ role: "user", content: text }], max_tokens: MAX_TOKENS }));
-    const { choices } = await send("application/json", body, "is writing the answer");
+    const { choices, usage } = await send("application/json", utf8(JSON.stringify(chatBody(text))), "is writing the answer");
     if (!choices?.[0]?.message) throw new Error("The model gave no text.");
-    return () => showChat(out, choices[0]);
+    return () => showChat(out, choices[0], usage?.completion_tokens);
   },
 };
 

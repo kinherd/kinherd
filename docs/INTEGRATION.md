@@ -275,7 +275,7 @@ the hub has approved the device and sent its recipes: what the model does, the s
 protections as they are set. **Get it** applies that recipe, like **Apply** in the recipes card; nothing is downloaded
 before. On a metered network the button is there only when the owner protections allow metered networks. A recipe whose
 model the app cannot run, or whose package the hub does not have, is passed over for the next one; when none is left, the
-card says so. It is not shown while the recipe's key is not trusted,
+card says so. It is not shown while the recipe's key is not trusted, while a recipe that failed is tried again by itself,
 nor once the device has a model. **Not now** closes it for this pairing; the recipe stays in the recipes card.
 
 ### 7.3 Without pairing

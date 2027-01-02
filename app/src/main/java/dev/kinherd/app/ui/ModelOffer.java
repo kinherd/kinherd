@@ -84,6 +84,7 @@ public final class ModelOffer {
             if (r.packages.isEmpty()) continue;
             UiState.RecipeChip c = GatewayPresenter.recipeChip(r);
             if (c != UiState.RecipeChip.NOT_APPLIED && c != UiState.RecipeChip.FAILED && c != UiState.RecipeChip.SKIPPED) return false; // applied, or on its way
+            if (r.retries) return false; // failed, and downloads again without a tap
         }
         return true;
     }

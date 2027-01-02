@@ -122,6 +122,10 @@ public class ModelOfferTest {
             in.recipes.get(0).outcome = outcome;
             in.recipes.get(0).outcomeVersion = 1;
         }));
+        assertNull("tapped before, and downloads again by itself", with(in -> {
+            in.recipes.get(0).outcome = "failed";
+            in.recipes.get(0).retries = true;
+        }));
         assertEquals("an earlier try failed", ModelOffer.Kind.READY, with(in -> in.recipes.get(0).outcome = "failed").kind);
     }
 

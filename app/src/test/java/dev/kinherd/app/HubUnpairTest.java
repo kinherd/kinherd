@@ -105,8 +105,9 @@ public class HubUnpairTest {
     /** Saves {@code home} as the LAN address of the hub at {@code of}. */
     void saveLan(String of) throws Exception {
         String url = HubEndpoint.of(home.origin(), TOKEN, null).url;
-        Files.writeString(lan.toPath(), new JSONObject().put("hub", HubEndpoint.of(of, TOKEN, null).url)
-                .put("lan", NodeProtocol.lanJson(List.of(new NodeProtocol.LanEndpoint(url, home.certSha256)))).toString());
+        JSONObject saved = new JSONObject().put("hub", HubEndpoint.of(of, TOKEN, null).url)
+                .put("lan", NodeProtocol.lanJson(List.of(new NodeProtocol.LanEndpoint(url, home.certSha256))));
+        Files.write(lan.toPath(), saved.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     HubUnpair forget() {

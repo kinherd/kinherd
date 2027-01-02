@@ -164,7 +164,8 @@ only ciphertext ([E2E.md](E2E.md) §3, *Direct tickets*). Devices shared through
 site and the hub's usual ranking (`loaded` first, lowest EWMA latency, fewest in flight) breaking ties; at most
 `direct.maxNodes` nodes (default 3). A node with several near endpoints yields one candidate per endpoint, all with the
 **same ticket**: a use through one endpoint counts for all of them. Each candidate carries
-`"price": {"credits", "listing"}` (`"own": true` and 0 for the buyer's own node) and, when the ticket is good for more
+`"price": {"credits", "listing"}` (`"own": true` and 0 for the buyer's own node; no `listing` when the buyer knows the
+device by a name of their own, [E2E.md](E2E.md), *Per-buyer keys*) and, when the ticket is good for more
 than one request, `"uses": N`; the answer then has `"reusable": true`. Priced tickets (issued only by older hubs, for
 other owners' listings) also carried `"receiptKey"`: standard base64 of the 32-byte **private** seed of a fresh Ed25519
 key pair the hub generated for this ticket; its public key is the ticket's `rpk`. The seed goes to the client only: it

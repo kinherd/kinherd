@@ -710,7 +710,7 @@ func TestTryIsFreeInAGroup(t *testing.T) {
 	}
 	_, page := b.get("/account/try")
 	lacks(t, "the page", page, `data-others="It is shared with you in a group. It costs 0 credits."`)
-	lacks(t, "the page", text(page), "You can also use somebody else's device.", "Ask other people's devices too Free when it is shared with you in a group. The owner of the device can see the picture you send.")
+	lacks(t, "the page", text(page), "You can also use somebody else's device.", "Ask other people's devices too Free when it is shared with you in a group. The owner of the device can see the picture or read the question you send.")
 	if strings.Contains(page, "For credits") || strings.Contains(page, "you see the price") || strings.Contains(page, "bob") {
 		t.Errorf("the page speaks of a price, or names a person: %s", page)
 	}

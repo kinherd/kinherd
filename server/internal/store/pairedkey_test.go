@@ -88,6 +88,9 @@ func TestApprovalStatusWithoutRowIsApproved(t *testing.T) {
 
 func TestPairedKeyNodeLimitInTransaction(t *testing.T) {
 	s := open(t)
+	seven, _ := newAccount(t, s, "seven", "")
+	eight, _ := newAccount(t, s, "eight", "")
+	nine, _ := newAccount(t, s, "nine", "")
 	// the limit is checked inside the insert's transaction, so concurrent redemptions cannot pass it together
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -96,7 +99,7 @@ func TestPairedKeyNodeLimitInTransaction(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_, _, err := s.CreatePairedNodeKey("pep", PairedKey{Name: "acct.n" + strconv.Itoa(i), Status: ApprovalApproved, Source: "code", Owner: 7, MaxNodes: 3})
+			_, _, err := s.CreatePairedNodeKey("pep", PairedKey{Name: "acct.n" + strconv.Itoa(i), Status: ApprovalApproved, Source: "code", Owner: seven.Owner, MaxNodes: 3})
 			if err == nil {
 				mu.Lock()
 				made++
@@ -105,11 +108,11 @@ func TestPairedKeyNodeLimitInTransaction(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	if n, _ := s.ActiveKeyCount(7, KindNode); made > 3 || n != made || n == 0 {
+	if n, _ := s.ActiveKeyCount(seven.Owner, KindNode); made > 3 || n != made || n == 0 {
 		t.Fatalf("made %d keys, %d active; limit 3", made, n)
 	}
 	// an account's node without a limit given is refused (fails closed); the operator's are not limited
-	if _, _, err := s.CreatePairedNodeKey("pep", PairedKey{Name: "acct2.x", Status: ApprovalApproved, Source: "code", Owner: 9}); !errors.Is(err, ErrNodeLimit) {
+	if _, _, err := s.CreatePairedNodeKey("pep", PairedKey{Name: "acct2.x", Status: ApprovalApproved, Source: "code", Owner: nine.Owner}); !errors.Is(err, ErrNodeLimit) {
 		t.Fatalf("no limit given: %v", err)
 	}
 	if _, _, err := s.CreatePairedNodeKey("pep", PairedKey{Name: "op-tv", Status: ApprovalPending, Source: "code"}); err != nil {
@@ -120,16 +123,16 @@ func TestPairedKeyNodeLimitInTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ApproveDeviceAuthFor(d.ID, 8, 1); err != nil {
+	if err := s.ApproveDeviceAuthFor(d.ID, eight.Owner, 1); err != nil {
 		t.Fatal(err)
 	}
-	if n, _ := s.OwnerNodeSlots(8); n != 1 {
+	if n, _ := s.OwnerNodeSlots(eight.Owner); n != 1 {
 		t.Fatalf("slots with an approved request: %d", n)
 	}
-	if _, _, err := s.CreatePairedNodeKey("pep", PairedKey{Name: "acct8.phone", Status: ApprovalApproved, Source: "code", Owner: 8, MaxNodes: 1}); !errors.Is(err, ErrNodeLimit) {
+	if _, _, err := s.CreatePairedNodeKey("pep", PairedKey{Name: "acct8.phone", Status: ApprovalApproved, Source: "code", Owner: eight.Owner, MaxNodes: 1}); !errors.Is(err, ErrNodeLimit) {
 		t.Fatalf("approved, uncollected request did not hold the slot: %v", err)
 	}
-	if n, _ := s.ActiveKeyCount(8, KindNode); n != 0 {
+	if n, _ := s.ActiveKeyCount(eight.Owner, KindNode); n != 0 {
 		t.Fatalf("a refused key was created: %d", n)
 	}
 }

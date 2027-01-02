@@ -102,7 +102,7 @@ func (s *Store) OwnerNodeSlots(owner int64) (int, error) { return ownerNodeSlots
 
 // CreatePairedNodeKey creates a paired node's key, its approval row and the link from the pairing code or device
 // request to the key in one transaction: no reader can see the key, or a pairing pointing at it, before its
-// approval row exists, and a failure leaves none of them behind.
+// approval row exists, and a failure leaves none of them behind. An account gets one only while it is on.
 func (s *Store) CreatePairedNodeKey(pepper string, pk PairedKey) (Key, string, error) {
 	if pk.Status != ApprovalPending && pk.Status != ApprovalApproved {
 		return Key{}, "", fmt.Errorf("approval status %q", pk.Status)
@@ -117,6 +117,9 @@ func (s *Store) CreatePairedNodeKey(pepper string, pk PairedKey) (Key, string, e
 	}
 	defer func() { _ = tx.Rollback() }()
 	if pk.Owner > 0 { // fails closed: an account's node without a limit given is refused
+		if err := accountActive(tx, pk.Owner); err != nil {
+			return Key{}, "", err
+		}
 		n, err := ownerNodeSlots(tx, pk.Owner)
 		if err != nil {
 			return Key{}, "", err

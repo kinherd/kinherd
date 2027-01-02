@@ -415,6 +415,10 @@ func (s *Server) nodePair(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, apierr.DeviceLimit, err.Error())
 		return
 	}
+	if errors.Is(err, store.ErrAccountDisabled) { // disabled since it was read above
+		apierr.Write(w, apierr.Forbidden, "the account that created this code is disabled")
+		return
+	}
 	if err != nil {
 		apierr.Write(w, apierr.Unavailable, "pairing failed; try again")
 		return

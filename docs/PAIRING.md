@@ -234,7 +234,9 @@ whether it is connected now (and from where), and **Approve** / **Reject**. Admi
 - **Reject** revokes the key: live sessions close with 4401 and the token never works again.
 
 Only a revoked key is refused for good. When an account is disabled, its devices are disconnected at once, and they
-connect again by themselves after it is enabled.
+connect again by themselves after it is enabled. A device that wants to collect its key while the account is disabled gets
+none (403); after the account is enabled, a pairing code works again until it expires, and a device request has to be
+started again.
 
 Keys an admin creates by hand (*Keys*, `POST /v1/admin/keys`) are not pending: creating them is the decision.
 They have no approval record, and neither do node keys paired before node approval existed; both count as

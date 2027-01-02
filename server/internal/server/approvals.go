@@ -212,6 +212,10 @@ func (s *Server) nodePairDeviceToken(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, apierr.DeviceLimit, err.Error())
 		return
 	}
+	if errors.Is(err, store.ErrAccountDisabled) { // disabled since it was read above
+		apierr.Write(w, apierr.AccessDenied, "the account that approved this device is disabled")
+		return
+	}
 	if err != nil {
 		apierr.Write(w, apierr.Unavailable, "pairing failed; start again")
 		return

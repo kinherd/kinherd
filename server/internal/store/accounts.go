@@ -158,6 +158,7 @@ var (
 	ErrRecoveryInvalid = errors.New("this recovery code is not valid")
 	ErrNoInvite        = errors.New("no such invite, or already revoked")
 	ErrInviteHandle    = errors.New("this invite is for another name")
+	ErrAccountDisabled = errors.New("this account is disabled")
 )
 
 // Handles never contain ".": an account's keys and nodes are named "<handle>.<name>", so no account can create a
@@ -501,6 +502,17 @@ func (s *Store) SetUserStatus(uid int64, status string) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// accountActive returns ErrAccountDisabled unless owner is an account that is on. A transaction that makes a key for an
+// account asks it: disabling writes the status first and turns off the keys it then finds, so one of the two sees the other.
+func accountActive(q queryRower, owner int64) error {
+	var status string
+	err := q.QueryRow(`SELECT status FROM users WHERE owner_id=?`, owner).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && status != UserActive {
+		return ErrAccountDisabled
+	}
+	return err
 }
 
 // Passkeys lists the user's passkeys, oldest first.
@@ -964,8 +976,8 @@ func (s *Store) OwnerKeys(owner int64, all bool) ([]Key, error) {
 	return out, rows.Err()
 }
 
-// CreateOwnerKey creates a key for an account within its limit (max, counted per kind) in one transaction, so two
-// concurrent requests cannot both pass the check. nk.Owner must be set; budgets and teams are not available here.
+// CreateOwnerKey creates a key for an account that is on, within its limit (max, counted per kind), in one transaction, so
+// two concurrent requests cannot both pass the check. nk.Owner must be set; budgets and teams are not available here.
 func (s *Store) CreateOwnerKey(pepper string, nk NewKey, max int) (Key, string, error) {
 	if nk.Owner <= HomeOwner {
 		return Key{}, "", errors.New("owner: an account's owner id")
@@ -981,6 +993,9 @@ func (s *Store) CreateOwnerKey(pepper string, nk NewKey, max int) (Key, string, 
 		return Key{}, "", err
 	}
 	defer tx.Rollback() //nolint:errcheck
+	if err := accountActive(tx, nk.Owner); err != nil {
+		return Key{}, "", err
+	}
 	var n int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM keys WHERE owner_id=? AND kind=? AND revoked_at IS NULL`, nk.Owner, nk.Kind).Scan(&n); err != nil {
 		return Key{}, "", err

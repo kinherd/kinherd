@@ -120,7 +120,7 @@ You can set limits, or disable an account, under **Accounts**. To move an accoun
 |---|---|---|
 | `AIGW_NAME` | `aigateway-hub` | hub name, returned as `via` |
 | `AIGW_ADMIN_KEY` / `_FILE` | none | enables `/v1/admin` and the dashboard (≥ 32 chars) |
-| `AIGW_KEY_PEPPER` / `_FILE` | generated | HMAC pepper for key hashes |
+| `AIGW_KEY_PEPPER` / `_FILE` | generated on a new hub | HMAC pepper for key hashes; a hub that has keys does not start without it |
 | `AIGW_TRUSTED_PROXIES` | none | addresses whose `X-Forwarded-*` are believed |
 | `AIGW_PUBLIC_ORIGINS` | none | CORS allow-list for `/public/v1` |
 | `AIGW_PUBLISHER_KEYS` | none | publisher public keys whose signed packages and recipes the hub accepts |

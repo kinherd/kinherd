@@ -384,6 +384,13 @@ service_kind() { # what starts the node at every login here; "" when there is no
   elif has_systemd_user; then echo "systemd user service"; fi
 }
 
+has_launchd_agent() { # the node's agent, or the one from before the rename (label *.aigw-node)
+  for f in "$HOME/Library/LaunchAgents/dev.kinherd.node.plist" "$HOME/Library/LaunchAgents/"*.aigw-node.plist; do
+    [ ! -f "$f" ] || return 0
+  done
+  return 1
+}
+
 replaces() { # replaces OLD NEW: prints 1 when OLD exists and NEW differs from it, else 0
   if [ -f "$1" ] && [ "$(sha256_of "$1")" != "$(sha256_of "$2")" ]; then echo 1; else echo 0; fi
 }
@@ -609,6 +616,8 @@ main() {
 
   config_dir=${XDG_CONFIG_HOME:-$HOME/.config}/aigw-node   # the XDG directories keep the old name (pairing and keys survive the rename)
   [ -z "${AIGW_NODE_HOME:-}" ] || config_dir=$AIGW_NODE_HOME/config
+  by_hand=0   # a Mac that was paired before and has no agent: its node is started by hand, and a second one must not join it
+  if [ "$os" = darwin ] && [ -f "$config_dir/credentials.json" ] && ! has_launchd_agent; then by_hand=1 do_service=0; fi
   if [ $do_pair = 1 ]; then
     if [ -f "$config_dir/credentials.json" ]; then
       step "Already paired ($config_dir/credentials.json); skipping pairing (kinherd-node reset forgets it)"
@@ -636,6 +645,11 @@ main() {
   fi
 
   [ $do_service = 0 ] || service_step "$bin" "$replaced"
+  if [ $by_hand = 1 ]; then
+    step "No launchd agent here, none added: start the node again by hand"
+    say "    Stop the node that runs, if one does. Then start the installed version: $bin run"
+    say "    Or let macOS start it now and at every login: $bin install"
+  fi
 
   step "Status"
   "$bin" status 2>/dev/null || say "    (no status yet: the node writes it once it runs)"

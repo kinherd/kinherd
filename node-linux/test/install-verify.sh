@@ -277,6 +277,22 @@ case $out in *"refusing to downgrade"*) ;; *) fail "older over newer: $out" ;; e
 [ "$("$BIN" version)" = 0.4.0 ] || fail "older over newer: replaced"
 pass "run again with an older release: refused"
 
+# paired, and the node started by hand: the line brings no agent that would start a second one
+H=$W/mac-hand BIN=$W/mac-hand/.local/bin/kinherd-node
+out=$(macrun "$H" "$W/m-0.3.9" 0.3.9 --no-service) || fail "install without the service: $out"
+mkdir -p "$H/.config/aigw-node" && echo '{}' >"$H/.config/aigw-node/credentials.json"
+out=$(macrun "$H" "$W/m-0.4.0" 0.4.0) || fail "newer, without an agent: $out"
+[ "$("$BIN" version)" = 0.4.0 ] || fail "newer, without an agent: $out"
+! grep -q install-service "$H/calls" || fail "an agent nobody asked for: $(cat "$H/calls")"
+case $out in *"none added: start the node again by hand"*"$BIN run"*"$BIN install"*) ;; *) fail "without an agent: $out" ;; esac
+pass "run again on a paired Mac without an agent: replaced, no agent added"
+for agent in dev.kinherd.node org.example.aigw-node; do
+  rm -rf "$H/Library"; mkdir -p "$H/Library/LaunchAgents"; : >"$H/Library/LaunchAgents/$agent.plist"; : >"$H/calls"
+  out=$(macrun "$H" "$W/m-0.4.0" 0.4.0) || fail "with the agent $agent: $out"
+  grep -q '^install-service$' "$H/calls" || fail "with the agent $agent, calls: $(cat "$H/calls")"
+done
+pass "run again on a paired Mac with an agent, the old name too: agent refreshed"
+
 cp -R "$W/m-0.4.0" "$W/m-file"; for a in arm64 amd64; do echo '# evil' >>"$W/m-file/kinherd-node-darwin-$a"; done
 macrefuses "a changed file" "checksum mismatch for kinherd-node-darwin-" "$W/m-file"
 cp -R "$W/m-file" "$W/m-sums"; (cd "$W/m-sums" && shasum -a 256 install.sh kinherd-node-* >SHA256SUMS)

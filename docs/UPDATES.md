@@ -428,9 +428,13 @@ same times as on Linux (a minute after the start, then every `updateCheckHours`)
 - On a hub with accounts, the page *Devices* shows the same at each Mac that has an older version.
 
 Run that line on the Mac. It is the line that installed the node: it checks the signature, replaces the program, restarts
-the service and keeps the pairing and the settings. It refuses a version older than the installed one (*What install.sh
-checks*, 3). To go back, run it with `--allow-downgrade` and `--version`. `kinherd-node update --rollback` does not help
-there: it goes back only after an update that the node made itself.
+the service and keeps the pairing and the settings. On a paired Mac without the launchd agent (installed with
+`--no-service`, or the node is started by hand) it adds none: stop the running node and start it again with
+`kinherd-node run`. `kinherd-node install` adds the agent when you want it.
+
+The line refuses a version older than the installed one (*What install.sh checks*, 3). To go back, run it with
+`--allow-downgrade` and `--version`. `kinherd-node update --rollback` does not help there: it goes back only after an
+update that the node made itself.
 
 A node built from source calls itself 0.1.0, unless it was built with a version. It is told about every release, and the
 line replaces it.

@@ -41,7 +41,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - One line installs it: the same `install.sh` as on Linux, from your hub or from GitHub.
 - It checks the publisher's signature with what macOS brings, from macOS 14 on, without Homebrew and without developer tools. A Mac that cannot check it installs nothing.
 - A Mac still does not update itself. `kinherd-node status`, `kinherd-node update` and the page *Devices* now say when a newer version is there and show the line that installs it.
-- Running the line again keeps the pairing, the settings and the service. It refuses a version older than the one you have.
+- Running the line again keeps the pairing, the settings and the service. If you start the node by hand, it adds no service: start the node again yourself. It refuses a version older than the one you have.
 
 **Keys, `kinherd proxy` and the Python client**
 

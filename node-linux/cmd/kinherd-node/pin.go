@@ -8,12 +8,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"kinherd.dev/hub/node-linux/internal/config"
 	"kinherd.dev/hub/node-linux/internal/llm"
+	"kinherd.dev/hub/node-linux/internal/node"
 )
 
 // cmdPin shows the pinned digests of the chat models' files (docs/LLM.md, "Pinning"). With --reset it hashes the
@@ -31,18 +33,31 @@ func cmdPin(args []string) error {
 	if err != nil {
 		return err
 	}
-	return pinModels(os.Stdout, p, s.LLM, fs.Arg(0), *reset, time.Now())
+	creds, err := config.LoadCredentials(p)
+	if err != nil {
+		return err
+	}
+	packages, err := node.PackageChats(p, s, creds, findLlamaServer)
+	if err != nil {
+		return err
+	}
+	return pinModels(os.Stdout, p, s.LLM, packages, fs.Arg(0), *reset, time.Now())
 }
 
-func pinModels(w io.Writer, p config.Paths, list []llm.Config, id string, reset bool, now time.Time) error {
-	pf := filepath.Join(p.State, llm.PinFileName)
+// pinModels shows or renews the pins of config.json's entries and of the chat packages. A package's model stays pinned by
+// its signed manifest: only its llama-server gets new pins.
+func pinModels(w io.Writer, p config.Paths, entries, packages []llm.Config, id string, reset bool, now time.Time) error {
 	found := false
-	for _, c := range list {
+	for i, c := range append(slices.Clone(entries), packages...) {
+		pf, isPackage := filepath.Join(p.State, llm.PinFileName), i >= len(entries)
+		if isPackage {
+			pf = filepath.Join(p.State, llm.PackagePinFileName)
+		}
 		if (id != "" && c.ID != id) || c.URL != "" {
 			continue
 		}
 		found = true
-		inConfig := len(c.SHA256) > 0 || c.BinarySHA256 != ""
+		inConfig := !isPackage && (len(c.SHA256) > 0 || c.BinarySHA256 != "")
 		stored, err := llm.StoredPins(c, pf)
 		if err != nil {
 			return err
@@ -64,7 +79,7 @@ func pinModels(w io.Writer, p config.Paths, list []llm.Config, id string, reset 
 		if err != nil {
 			return fmt.Errorf("%s: %w", c.ID, err)
 		}
-		{ // config.json gets the digests, so they are pins with or without a state directory
+		if !isPackage { // config.json gets the digests, so they are pins with or without a state directory
 			backup, err := config.SetLLMPins(p, c.ID, pins, now)
 			if err != nil {
 				return err
@@ -76,7 +91,7 @@ func pinModels(w io.Writer, p config.Paths, list []llm.Config, id string, reset 
 		printPins(w, old, pins, true)
 	}
 	if id != "" && !found {
-		return fmt.Errorf("config.json has no chat model %q started by the node", id)
+		return fmt.Errorf("no chat model %q started by the node, in config.json or as a package", id)
 	}
 	if reset && found {
 		fmt.Fprintln(w, "restart the node to use the new pins (kinherd-node install --restart)")

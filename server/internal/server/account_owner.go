@@ -243,6 +243,8 @@ func (a *accounts) overview(data map[string]any, u store.User) error {
 		clients = append(clients, ak)
 		byName[k.Name] = ak
 	}
+	browser := &acctKey{} // the page "Try your devices" (account_try.go): no key, its requests count with those of the keys
+	byName[store.BrowserKeyName(u.Handle)] = browser
 	var total, errs int64
 	for _, x := range usage {
 		if ak := byName[x.Key]; ak != nil {
@@ -285,15 +287,18 @@ func (a *accounts) overview(data map[string]any, u store.User) error {
 	data["Nodes"], data["Keys"], data["Requests7d"], data["Errors7d"] = nodes, clients, total, errs
 	data["NodeCount"], data["KeyCount"] = len(nodeKeys), len(clients)
 	data["Groups"] = a.s.groupsEnabled()
+	if browser.Requests > 0 {
+		data["BrowserPage"] = browser
+	}
 	// the first-run guide: each step is done once it is true
 	var used bool
 	for _, k := range clients {
-		if k.LastUsedAt != nil {
+		if k.LastUsedAt != nil || k.Requests > 0 {
 			used = true
 		}
 	}
-	data["StepDevice"], data["StepKey"], data["StepRequest"] = len(nodeKeys) > 0, len(clients) > 0, used || total > 0
-	data["Guide"] = len(nodeKeys) == 0 || len(clients) == 0 || !(used || total > 0)
+	data["StepDevice"], data["StepKey"], data["StepRequest"] = len(nodeKeys) > 0, len(clients) > 0, used
+	data["Guide"] = len(nodeKeys) == 0 || len(clients) == 0 || !used
 	var models []string
 	have := map[string]bool{}
 	for _, n := range nodes {

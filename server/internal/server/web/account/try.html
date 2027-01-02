@@ -1,0 +1,110 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "where"}}{{/* the model of a form: fixed when there is one, else a choice */ -}}
+{{$kind := .Kind}}{{$first := ""}}{{$more := false -}}
+{{range .Models}}{{if eq .Kind $kind}}{{if $first}}{{$more = true}}{{else}}{{$first = .}}{{end}}{{end}}{{end -}}
+{{if $more}}<label>Device and model <select data-model>{{range .Models}}{{if eq .Kind $kind}}
+      <option value="{{.ID}}">{{template "devices" .}}: {{.ID}}</option>{{end}}{{end}}
+    </select></label>
+{{- else}}<p class="where"><strong>{{template "devices" $first}}</strong> answers, with the model <code>{{$first.ID}}</code>.</p>
+    <input type="hidden" data-model value="{{$first.ID}}">{{end}}{{end}}
+{{define "devices"}}{{range $i, $d := .Devices}}{{if $i}} or {{end}}{{$d}}{{end}}{{end}}
+{{define "minutes"}} for {{.}} minute{{if ne . 1.0}}s{{end}}{{end}}
+{{define "picture"}}<div class="picture" role="group" aria-label="{{.}}">
+      <img alt="" hidden>
+      <p class="sr" role="status"></p>
+      <div class="actions">
+        <label class="pick camera"><input type="file" accept="image/*" capture="environment"><span>Take a photo</span></label>
+        <label class="pick"><input type="file" accept="image/*"><span>Choose a picture</span></label>
+      </div>
+    </div>{{end}}
+{{define "content"}}
+{{$labels := false}}{{$pictures := false}}{{$chat := false}}{{$other := false -}}
+{{range .Models}}{{if eq .Kind "labels"}}{{$labels = true}}{{else if eq .Kind "embedding"}}{{$pictures = true}}{{else if eq .Kind "chat"}}{{$chat = true}}{{else}}{{$other = true}}{{end}}{{end -}}
+{{$forms := or $labels $pictures $chat -}}
+<h1>Try it</h1>
+<p class="lead">Here your own phone, TV or computer looks at a picture or answers a question. It costs 0 credits.</p>
+{{if $forms}}
+<noscript><p class="error">This page needs JavaScript, because your browser seals what you send.</p></noscript>
+<p id="try-unfit" class="error" hidden>This browser cannot seal what you send. Update it, or use another one.</p>
+{{/* No field has a name, and each form is off until the script is ready: nothing typed here can leave the page unsealed. */ -}}
+<div class="try" data-prefix="{{.Prefix}}">
+{{if $labels}}
+<section class="card" aria-labelledby="try-labels">
+  <h2 id="try-labels">What is in this picture?</h2>
+  <form data-kind="labels" autocomplete="off"><fieldset disabled>
+    {{template "where" (dict "Models" .Models "Kind" "labels")}}
+    {{template "picture" "Picture"}}
+    <div class="actions"><button type="submit">Name it</button></div>
+  </fieldset></form>
+  <div class="answer" aria-live="polite"></div>
+</section>
+{{end}}{{if $pictures}}
+<section class="card" aria-labelledby="try-embedding">
+  <h2 id="try-embedding">How alike are two pictures?</h2>
+  <form data-kind="embedding" autocomplete="off"><fieldset disabled>
+    {{template "where" (dict "Models" .Models "Kind" "embedding")}}
+    <div class="pictures">{{template "picture" "First picture"}}{{template "picture" "Second picture"}}</div>
+    <div class="actions"><button type="submit">Compare them</button></div>
+  </fieldset></form>
+  <div class="answer" aria-live="polite"></div>
+</section>
+{{end}}{{if $chat}}
+<section class="card" aria-labelledby="try-chat">
+  <h2 id="try-chat">Ask a question</h2>
+  <form data-kind="chat" autocomplete="off"><fieldset disabled>
+    {{template "where" (dict "Models" .Models "Kind" "chat")}}
+    <label>Your question <textarea rows="3"></textarea></label>
+    <p class="muted small">The answer comes all at once and has at most 400 tokens, about 300 words. Each question stands alone.</p>
+    <div class="actions"><button type="submit">Ask</button></div>
+  </fieldset></form>
+  <div class="answer" aria-live="polite"></div>
+</section>
+{{end}}
+</div>
+<template id="try-changed"><div class="card warnbox">
+  <p><strong>The key of <span data-name></span> is not the one this browser knows, so nothing was sent.</strong>
+    That is normal after a factory reset, or after you removed its app or program completely and installed it again.
+    Pairing the device again does not change its key. If you did neither, somebody else may be answering in its place.</p>
+  <p>Compare this with the sealing key that the device shows: <code data-key></code></p>
+  <div class="actions"><button type="button">It is my device: accept the new key</button></div>
+</div></template>
+<script type="module" src="{{asset "try.js"}}"></script>
+{{end}}{{if $other}}
+<section class="card">
+  <h2>For programs</h2>
+  <p>This page has no form for {{range .Models}}{{if eq .Kind "other"}}<code>{{.ID}}</code> on {{template "devices" .}}, {{end}}{{end}}but a program can use it.
+    <a href="/account#new-key">Make a key</a>, then follow the <a href="https://github.com/kinherd/kinherd/tree/main/sdk/python#sealed-requests-kinherdsealing">Python guide</a>.</p>
+</section>
+{{end}}
+{{if and (not .Models) (not .Quiet)}}
+<section class="card">
+  <h2>You have no device yet</h2>
+  <p>Add one first. Then come back here.</p>
+  <div class="actions"><a class="button" href="/account/devices">Add a device</a></div>
+</section>
+{{end}}
+{{with .Quiet}}
+<section class="card" aria-labelledby="try-quiet">
+  <h2 id="try-quiet">{{if $.Models}}Not ready now{{else}}None of your devices can answer now{{end}}</h2>
+  <ul class="items stack">{{range .}}{{$d := .}}
+    <li data-states="{{range $i, $s := .States}}{{if $i}} {{end}}{{$s}}{{end}}">
+      <div class="name">{{.Name}}{{range .States}} <span class="badge">{{if eq . "off"}}not connected{{else if eq . "old"}}needs an update{{else if eq . "empty"}}no model for this page{{else if eq . "battery"}}on battery{{else if eq . "screen"}}screen on, or just switched off{{else if eq . "in-use"}}in use, or just used{{else if eq . "warm"}}too warm{{else if eq . "metered"}}on mobile data{{else}}{{.}}{{end}}</span>{{end}}</div>
+      <div class="meta"><span>{{if eq (index .States 0) "paused"}}It waits{{with .Reason}} and says: {{.}}{{end}}.
+        {{- else if eq (index .States 0) "old"}}Its Kinherd app or program is too old to use {{range $i, $m := .Old}}{{if $i}}, {{end}}<code>{{$m}}</code>{{end}} here. Update it, then look again.
+        {{- else}}It answers as soon as {{range $i, $s := .States}}{{if $i}} and {{end -}}
+        {{if eq . "off"}}it is switched on and connected{{else if eq . "empty"}}it has a model that this page can use{{else if eq . "battery"}}it is plugged in{{else if eq . "screen"}}its screen {{if $d.Idle}}has been off{{template "minutes" $d.Idle}}{{else}}is off{{end}}{{else if eq . "in-use"}}it has had nothing else to do{{if $d.Idle}}{{template "minutes" $d.Idle}}{{end}}{{else if eq . "warm"}}it has cooled down{{else if eq . "metered"}}it is on Wi-Fi without a data limit{{else}}it has started{{end}}{{end}}.{{end}}</span></div></li>{{end}}
+  </ul>
+  <form method="get" action="/account/try"><button type="submit" class="ghost">Look again</button></form>
+</section>
+{{end}}
+{{if $forms}}
+<details class="card protected">
+  <summary>How this is protected</summary>
+  <p>Your browser seals what you send, and only your device can open it. {{if .Hosted}}{{.Brand}}{{else}}This hub{{end}} passes it on sealed.</p>
+  <p>This page itself comes from {{if .Hosted}}{{.Brand}}{{else}}the hub{{end}}, so you trust {{if .Hosted}}{{.Brand}}{{else}}the hub{{end}} not to change it. A program on your own computer does not need that trust:
+    <a href="https://github.com/kinherd/kinherd/blob/main/docs/PROXY.md"><code>kinherd proxy</code></a>.</p>
+  <p>A picture is made smaller before it is sent. The place and the time that the photo holds stay here.</p>
+  <p id="try-key" hidden>Sealing key of <span data-name></span>, which answered last: <code data-key></code>. Compare it with the one that the device shows.</p>
+</details>
+{{end}}
+{{end}}

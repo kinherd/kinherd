@@ -1,0 +1,409 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"bytes"
+	"crypto/ecdh"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"kinherd.dev/hub/server/internal/config"
+	"kinherd.dev/hub/server/internal/fakenode"
+	"kinherd.dev/hub/server/internal/protocol"
+	"kinherd.dev/hub/server/internal/store"
+	"kinherd.dev/hub/server/sealing"
+)
+
+// tryEnv is a hub with accounts and credits; alice has a balance and a device "phone" with a picture and a chat model.
+func tryEnv(t *testing.T) (e *env, b *acctBrowser, owner int64, job *ecdh.PrivateKey) {
+	t.Helper()
+	e = accountEnv(t, func(c *config.Config) {
+		c.Accounts.Registration = store.RegistrationOpen
+		c.Market.Enabled, c.Market.PriceTable = true, true
+		c.Market.MinPrice, c.Market.MaxPrice, c.Market.FeePercent = 1, 100, 15
+	})
+	installMarketLedger(e)
+	e.pushTable(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"stub-embed":1,"rare":1}}`)
+	b, owner = creditsUser(e, "alice")
+	e.grant(owner, "50")
+	job, _ = e.sealedNode(owner, "alice.phone", fakenode.Options{Models: append(fakenode.DefaultModels(), fakenode.ChatModel("talk"))})
+	return e, b, owner, job
+}
+
+// tryRun seals body to node and sends it as the page does; hdr replaces or adds headers.
+func (b *acctBrowser) tryRun(csrf, model, node string, job *ecdh.PrivateKey, ctype string, body []byte, hdr ...string) (int, map[string]any, []byte) {
+	b.t.Helper()
+	env, pending, err := sealing.SealRequest(job.PublicKey().Bytes(), sealing.Binding{Node: node, Model: model}, ctype, body, time.Now())
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	h := map[string]string{"X-CSRF-Token": csrf}
+	for i := 0; i+1 < len(hdr); i += 2 {
+		h[hdr[i]] = hdr[i+1]
+	}
+	res, raw := b.do(http.MethodPost, "/account/api/try/run?model="+model, sealing.ContentType, bytes.NewReader(env), h)
+	m := map[string]any{}
+	_ = json.Unmarshal([]byte(raw), &m)
+	s, _ := m["sealed"].(string)
+	if s == "" {
+		return res.StatusCode, m, nil
+	}
+	renv, _ := decodeB64(s)
+	_, opened, err := pending.OpenResponse(renv)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return res.StatusCode, m, opened
+}
+
+func TestTryOwnDevice(t *testing.T) {
+	e, b, owner, job := tryEnv(t)
+	csrf, before := b.csrf("/account/try"), e.balance(owner)
+	res, body := b.get("/account/api/try/keys?model=stub-embed&bytes=100")
+	var list struct{ Keys []keyBundle }
+	_ = json.Unmarshal([]byte(body), &list)
+	if res.StatusCode != 200 || len(list.Keys) != 1 || list.Keys[0].Node != "alice.phone" || list.Keys[0].Price["own"] != true {
+		t.Fatalf("keys: %d %s", res.StatusCode, body)
+	}
+	picture := bytes.Repeat([]byte("x"), 200<<10) // larger than any form of the account pages may be
+	chat := []byte(`{"messages":[{"role":"user","content":"hello there"}]}`)
+	for _, tc := range []struct {
+		model, ctype, want string
+		body               []byte
+	}{{"stub-embed", "image/jpeg", `"embedding"`, picture}, {"talk", "application/json", "hello there", chat}} {
+		st, m, opened := b.tryRun(csrf, tc.model, "alice.phone", job, tc.ctype, tc.body)
+		if st != 200 || m["charged"] != 0.0 || !strings.Contains(string(opened), tc.want) {
+			t.Errorf("%s: %d %v %s", tc.model, st, m, opened)
+		}
+	}
+	if after := e.balance(owner); after != before {
+		t.Errorf("balance %s, was %s", after, before)
+	}
+	e.st.Flush()
+	rows, _, _ := e.st.AuditPage(10, 0, store.BrowserKeyName("alice"), "")
+	if len(rows) != 3 || rows[0].Model != "talk" || rows[0].Node != "alice.phone" || rows[0].Owner != owner {
+		t.Errorf("log: %+v", rows)
+	}
+}
+
+func TestTryRefusals(t *testing.T) {
+	e, b, _, job := tryEnv(t)
+	csrf, img := b.csrf("/account/try"), []byte("picture")
+	run := func(b *acctBrowser, csrf string, hdr ...string) int {
+		st, m, _ := b.tryRun(csrf, "stub-embed", "alice.phone", job, "image/jpeg", img, hdr...)
+		if m["sealed"] != nil {
+			t.Errorf("an answer: %v", m)
+		}
+		return st
+	}
+	out := e.acctBrowser()
+	if st := run(out, out.csrf("/account/signin")); st != http.StatusUnauthorized {
+		t.Errorf("signed out: %d", st)
+	}
+	if res, _ := out.get("/account/api/try/keys?model=stub-embed"); res.StatusCode != http.StatusUnauthorized {
+		t.Errorf("keys signed out: %d", res.StatusCode)
+	}
+	if st := run(b, strings.Repeat("0", 64)); st != http.StatusForbidden {
+		t.Errorf("wrong token: %d", st)
+	}
+	for _, origin := range []string{"https://other.test", "null", ""} {
+		if st := run(b, csrf, "Origin", origin); st != http.StatusForbidden {
+			t.Errorf("origin %q: %d", origin, st)
+		}
+	}
+	if res, _ := b.get("/account/api/try/run?model=stub-embed"); res.StatusCode != http.StatusNotFound {
+		t.Errorf("GET run: %d", res.StatusCode)
+	}
+	if res, _ := b.do(http.MethodPost, "/account/api/try/run?model=stub-embed", "image/jpeg", bytes.NewReader(jpegBytes(t)), map[string]string{"X-CSRF-Token": csrf}); res.StatusCode != http.StatusUnsupportedMediaType {
+		t.Errorf("unsealed: %d", res.StatusCode)
+	}
+	for _, n := range e.srv.Nodes().Snapshot() {
+		if n.Served != 0 {
+			t.Errorf("%s ran %d requests", n.Name, n.Served)
+		}
+	}
+}
+
+// Other accounts' devices do not exist here, whatever the balance and whatever the row under the page says.
+func TestTryOnlyOwnDevices(t *testing.T) {
+	e, b, owner, _ := tryEnv(t)
+	_, bob := creditsUser(e, "bob")
+	model := func(id string) []protocol.Model {
+		return []protocol.Model{{ID: id, Version: "1", Task: "image-embedding", Backend: "stub-cpu", State: "loaded"}}
+	}
+	market, _ := e.sealedNode(bob, "bob.tv", fakenode.Options{Models: model("rare")})
+	private, _ := e.sealedNode(bob, "bob.pc", fakenode.Options{Models: model("secret")})
+	e.share("bob.tv", "rare")
+	buyer, _, err := e.st.CreateOwnerKey(e.cfg.KeyPepper, store.NewKey{Name: "alice.app", Owner: owner, Reach: store.ReachMarket}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !e.srv.visibleTo(e.srv.auth.PrincipalOf(buyer.ID), "rare") {
+		t.Fatal("a key with the market switch on does not reach the shared model: the test shows nothing")
+	}
+	id, err := e.st.BrowserKey(owner, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reach := store.ReachMarket
+	if _, err := e.st.UpdateKeyMarket(id, store.KeyMarket{Reach: &reach}); err != nil {
+		t.Fatal(err)
+	}
+	csrf, before := b.csrf("/account/try"), e.balance(owner)
+	for _, tc := range []struct {
+		model, node string
+		job         *ecdh.PrivateKey
+	}{{"rare", "bob.tv", market}, {"secret", "bob.pc", private}, {"none", "bob.pc", private}} {
+		if res, body := b.get("/account/api/try/keys?model=" + tc.model); res.StatusCode != http.StatusNotFound || !strings.Contains(body, "model_not_found") {
+			t.Errorf("keys %s: %d %s", tc.model, res.StatusCode, body)
+		}
+		if st, m, _ := b.tryRun(csrf, tc.model, tc.node, tc.job, "image/jpeg", []byte("x")); st != http.StatusNotFound || errOf(m) != "model_not_found" {
+			t.Errorf("run %s: %d %v", tc.model, st, m)
+		}
+	}
+	if _, page := b.get("/account/try"); strings.Contains(page, "rare") || strings.Contains(page, "secret") || strings.Contains(page, "bob") {
+		t.Error("the page names another account's model or device")
+	}
+	if after := e.balance(owner); after != before {
+		t.Errorf("balance %s, was %s", after, before)
+	}
+}
+
+func TestTryEndsWithTheAccount(t *testing.T) {
+	for _, end := range []string{"disable", "delete"} {
+		e, b, owner, job := tryEnv(t)
+		csrf := b.csrf("/account/try")
+		if st, m, _ := b.tryRun(csrf, "stub-embed", "alice.phone", job, "image/jpeg", []byte("x")); st != 200 {
+			t.Fatalf("before: %d %v", st, m)
+		}
+		method, path := "POST", ownerPath(store.User{Owner: owner}, "/disable")
+		if end == "delete" {
+			method, path = "DELETE", ownerPath(store.User{Owner: owner}, "")
+		}
+		r := e.do(method, path, adminKey, []byte(`{"confirm":"alice"}`))
+		if r.status != 200 {
+			t.Fatalf("%s: %d %s", end, r.status, r.body)
+		}
+		if st, m, _ := b.tryRun(csrf, "stub-embed", "alice.phone", job, "image/jpeg", []byte("x")); st != http.StatusForbidden && st != http.StatusUnauthorized {
+			t.Errorf("run after %s: %d %v", end, st, m)
+		}
+		if res, _ := b.get("/account/api/try/keys?model=stub-embed"); res.StatusCode != http.StatusUnauthorized {
+			t.Errorf("keys after %s: %d", end, res.StatusCode)
+		}
+		if ks, err := e.st.OwnerKeys(owner, false); end == "delete" && (err != nil || len(ks) != 0) {
+			t.Errorf("active keys after delete: %v %v", ks, err)
+		}
+	}
+}
+
+func TestTryLimits(t *testing.T) {
+	e, b, owner, job := tryEnv(t)
+	csrf := b.csrf("/account/try")
+	run := func() (int, map[string]any) {
+		st, m, _ := b.tryRun(csrf, "stub-embed", "alice.phone", job, "image/jpeg", []byte("x"))
+		return st, m
+	}
+	l, _ := e.st.AccountLimits(owner)
+	set := func(change func(*store.Limits)) {
+		n := l
+		change(&n)
+		if err := e.st.SetAccountLimits(owner, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(func(n *store.Limits) { n.RatePerMin = 2 })
+	for i := range 3 {
+		if st, m := run(); (st == 200) != (i < 2) || i == 2 && errOf(m) != "rate_limited" {
+			t.Errorf("request %d of 2 a minute: %d %v", i+1, st, m)
+		}
+	}
+	// the day's requests of this page count after a restart too: the count comes from the usage table
+	e.st.Flush()
+	if n, err := e.st.OwnerRequestsOnDay(owner, store.Day(time.Now())); err != nil || n != 3 {
+		t.Errorf("requests of the account today: %d %v", n, err)
+	}
+	set(func(n *store.Limits) { n.RatePerMin, n.DailyQuota = 0, 1 })
+	if st, m := run(); st != http.StatusTooManyRequests || errOf(m) != "quota_exceeded" {
+		t.Errorf("over the day's quota: %d %v", st, m)
+	}
+	// one request of the account at a time: refused while another runs, and each one that ends gives its place back
+	set(func(n *store.Limits) { n.RatePerMin, n.DailyQuota, n.MaxInFlight = 0, 0, 1 })
+	id, err := e.st.BrowserKey(owner, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, d := e.srv.auth.Enter(e.srv.auth.PrincipalOf(id))
+	if d != nil {
+		t.Fatal(d)
+	}
+	if st, m := run(); st != http.StatusTooManyRequests && st != http.StatusServiceUnavailable || errOf(m) != "busy" {
+		t.Errorf("while another request runs: %d %v", st, m)
+	}
+	if res, body := b.get("/account/api/try/keys?model=stub-embed"); !strings.Contains(body, `"busy"`) {
+		t.Errorf("keys while another request runs: %d %s", res.StatusCode, body)
+	}
+	ended()
+	for range 2 {
+		if st, m := run(); st != 200 {
+			t.Errorf("after it ended: %d %v", st, m)
+		}
+		if res, body := b.get("/account/api/try/keys?model=stub-embed"); res.StatusCode != 200 {
+			t.Errorf("keys after it ended: %d %s", res.StatusCode, body)
+		}
+	}
+	set(func(n *store.Limits) { n.RatePerMin, n.DailyQuota, n.MaxInFlight = 0, 0, 0 })
+	big := bytes.Repeat([]byte("x"), e.cfg.MaxBodyMB<<20)
+	if st, m, _ := b.tryRun(csrf, "stub-embed", "alice.phone", job, "image/jpeg", big); st != http.StatusRequestEntityTooLarge || errOf(m) != "payload_too_large" {
+		t.Errorf("over the size limit: %d %v", st, m)
+	}
+}
+
+// The row under the page is no key: not counted, in no list, good for no secret, and there once however many tabs start it.
+func TestTryRowIsNoKey(t *testing.T) {
+	e, b, owner, job := tryEnv(t)
+	l, _ := e.st.AccountLimits(owner)
+	l.MaxKeys = 1
+	if err := e.st.SetAccountLimits(owner, l); err != nil {
+		t.Fatal(err)
+	}
+	csrf := b.csrf("/account/try")
+	tabs := []*acctBrowser{b, {t: t, base: b.base, origin: b.origin, cookies: map[string]string{}}}
+	for k, v := range b.cookies {
+		tabs[1].cookies[k] = v
+	}
+	var wg sync.WaitGroup
+	for _, tab := range tabs {
+		wg.Go(func() {
+			for range 3 {
+				if st, m, _ := tab.tryRun(csrf, "stub-embed", "alice.phone", job, "image/jpeg", []byte("x")); st != 200 {
+					t.Errorf("one of two tabs: %d %v", st, m)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	e.st.Flush()
+
+	id, err := e.st.BrowserKey(owner, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, _ := e.st.OwnerKeys(owner, true)
+	rows := 0
+	for _, k := range all {
+		if k.Name == store.BrowserKeyName("alice") {
+			rows++
+			if k.ID != id || k.Enabled || k.RevokedAt == nil || k.Prefix != "" {
+				t.Errorf("the row: %+v", k)
+			}
+		}
+	}
+	if rows != 1 {
+		t.Errorf("%d rows", rows)
+	}
+	var hash string
+	if err := e.st.DB().QueryRow(`SELECT hash FROM keys WHERE id=?`, id).Scan(&hash); err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{hash, store.BrowserKeyName("alice"), store.SecretPrefix} {
+		if r := e.do("GET", "/v1/models", secret, nil); r.status != http.StatusUnauthorized {
+			t.Errorf("signed in with %q: %d", secret, r.status)
+		}
+	}
+	// the one key that the account may have can still be made, but not with the row's name
+	if _, body := b.form("/account/keys", b.csrf("/account"), url.Values{"name": {"browser page"}}); !strings.Contains(body, "Name: letters, digits") {
+		t.Error("a key with the row's name")
+	}
+	if _, body := b.form("/account/keys", b.csrf("/account"), url.Values{"name": {"mine"}}); !strings.Contains(body, "New key: mine") {
+		t.Errorf("the account's own key: %s", body)
+	}
+	u, err := e.st.UserByOwner(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := map[string]any{}
+	if err := e.srv.acct.overview(data, u); err != nil {
+		t.Fatal(err)
+	}
+	use, _ := data["BrowserPage"].(*acctKey)
+	if use == nil || use.Requests != 6 || data["Requests7d"] != int64(6) || data["KeyCount"] != 1 || len(data["Keys"].([]*acctKey)) != 1 {
+		t.Errorf("overview: %+v, %v", use, data)
+	}
+	if data["StepRequest"] != false {
+		t.Error("the guide says that the key was used")
+	}
+}
+
+// The page has one form for each kind of model, and says of every other device of the account what it waits for.
+func TestTryPage(t *testing.T) {
+	e, b, owner, _ := tryEnv(t)
+	waits := func(reason string) fakenode.Options {
+		return fakenode.Options{Protections: &protocol.Protections{RequireIdle: true, IdleMinutes: 5, Reason: reason}}
+	}
+	for name, reason := range map[string]string{"tablet": "on battery; screen on", "pc": "CPU busy (40 % by other processes); serving after 5m0s idle",
+		"box": "hot (80 °C)", "pad": "screen off for less than 5 min", "car": "on mobile or metered data", "lamp": "a <new> reason"} {
+		e.sealedNode(owner, "alice."+name, waits(reason))
+	}
+	_, bob := creditsUser(e, "bob")
+	e.sealedNode(bob, "bob.cam", waits("screen on"))
+	e.sealedNode(owner, "alice.mac", fakenode.Options{Models: []protocol.Model{{ID: "names", Version: "1", Task: "image-classification", State: "loaded"},
+		{ID: "odd", Version: "1", Task: "speech", State: "loaded"}, {ID: "talk", Version: "1", Task: "chat", State: "loaded"}, {ID: "talk-2", Version: "1", Task: "chat", State: "loaded"}}})
+	e.sealedNode(owner, "alice.new", fakenode.Options{Models: []protocol.Model{}})
+	// too old: one without a job key, and two that refuse sealed chats, the second with a model for pictures beside it
+	e.ownerNode(owner, "alice.oldphone", []string{"stub-embed"})
+	linux := protocol.Device{Manufacturer: "Example", Model: "PC", OS: "Linux 6.1"}
+	e.sealedNode(owner, "alice.oldpc", fakenode.Options{Device: linux, NoSealedChat: true, Models: []protocol.Model{fakenode.ChatModel("big"), fakenode.ChatModel("talk")}})
+	e.sealedNode(owner, "alice.oldbox", fakenode.Options{Device: linux, NoSealedChat: true, Models: []protocol.Model{fakenode.ChatModel("big"), {ID: "rare", Version: "1", Task: "image-embedding", State: "loaded"}}})
+	if _, _, err := e.st.CreateOwnerKey(e.cfg.KeyPepper, store.NewKey{Name: "alice.attic", Kind: store.KindNode, Owner: owner}, 20); err != nil {
+		t.Fatal(err)
+	}
+	_, page := b.get("/account/try")
+	page = strings.Join(strings.Fields(page), " ")
+	for _, want := range []string{
+		`<a href="/account/try" aria-current="page">Try it</a>`,
+		`<option value="rare">oldbox: rare</option> <option value="stub-embed">phone: stub-embed</option>`,
+		`<form data-kind="labels" autocomplete="off"><fieldset disabled> <p class="where"><strong>mac</strong> answers, with the model <code>names</code>.</p>`,
+		`<option value="talk">mac or phone: talk</option> <option value="talk-2">mac: talk-2</option>`,
+		`This page has no form for <code>odd</code> on mac, but a program can use it.`,
+		`<li data-states="battery screen">`, `It answers as soon as it is plugged in and its screen has been off for 5 minutes.`,
+		`<div class="name">pad <span class="badge">screen on, or just switched off</span></div> <div class="meta"><span>It answers as soon as its screen has been off for 5 minutes.`,
+		`<div class="name">oldphone <span class="badge">needs an update</span></div> <div class="meta"><span>Its Kinherd app or program is too old to use <code>stub-embed</code> here. Update it, then look again.</span>`,
+		`<div class="name">oldpc <span class="badge">needs an update</span></div> <div class="meta"><span>Its Kinherd app or program is too old to use <code>big</code>, <code>talk</code> here.`,
+		`<div class="name">oldbox <span class="badge">needs an update</span></div> <div class="meta"><span>Its Kinherd app or program is too old to use <code>big</code> here.`,
+		`<li data-states="in-use"> <div class="name">pc <span class="badge">in use, or just used</span></div> <div class="meta"><span>It answers as soon as it has had nothing else to do for 5 minutes.`,
+		`<li data-states="warm"> <div class="name">box`, `<li data-states="metered"> <div class="name">car`,
+		`<div class="name">lamp <span class="badge">paused</span></div> <div class="meta"><span>It waits and says: a &lt;new&gt; reason.`,
+		`<li data-states="off"> <div class="name">attic`, `<li data-states="empty"> <div class="name">new <span class="badge">no model for this page</span>`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("not on the page: %s", want)
+		}
+	}
+	for _, no := range []string{"bob", "cam ", "battery; screen on", `value="big"`, `<div class="name">phone`, `<div class="name">mac`} {
+		if strings.Contains(page, no) {
+			t.Errorf("on the page: %s", no)
+		}
+	}
+	if t.Failed() {
+		t.Log(page)
+	}
+	if ks, _ := e.st.OwnerKeys(owner, true); len(ks) != 13 {
+		t.Errorf("looking at the page made a row: %d", len(ks))
+	}
+
+	none, _ := creditsUser(e, "carol")
+	if _, page := none.get("/account/try"); !strings.Contains(page, "You have no device yet") || strings.Contains(page, "<fieldset") || strings.Contains(page, "try.js") {
+		t.Errorf("without a device: %s", page)
+	}
+	away, dave := creditsUser(e, "dave")
+	e.sealedNode(dave, "dave.pad", fakenode.Options{Protections: &protocol.Protections{RequireIdle: true, ScreenOff: true, Reason: "screen on"}})
+	if _, page := away.get("/account/try"); !strings.Contains(page, "It answers as soon as its screen is off.") || !strings.Contains(page, "None of your devices can answer now") || strings.Contains(page, "no device yet") || strings.Contains(page, "try.js") {
+		t.Errorf("with a waiting device only: %s", page)
+	}
+}

@@ -23,6 +23,7 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 
 	"kinherd.dev/hub/server/internal/store"
+	"kinherd.dev/hub/server/sealing"
 )
 
 // Self-service accounts at /account (docs/ACCOUNTS.md): passkey registration (by the operator's policy) and
@@ -401,7 +402,8 @@ func (a *accounts) route(w http.ResponseWriter, r *http.Request) {
 	sess, u, token, signedIn := a.current(r)
 	get, post := r.Method == http.MethodGet, r.Method == http.MethodPost
 	if changes(r) {
-		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		// a sealed body is not a form: its route reads it, up to the API's size (account_try.go)
+		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") && !(path == "/account/api/try/run" && sealing.IsContentType(ct)) {
 			r.Body = http.MaxBytesReader(w, r.Body, maxCeremonyBody)
 			if err := r.ParseForm(); err != nil {
 				http.Error(w, "bad form", http.StatusBadRequest)
@@ -551,6 +553,12 @@ func (a *accounts) route(w http.ResponseWriter, r *http.Request) {
 		a.addKeyFinish(w, r, u, token)
 	case strings.HasPrefix(path, "/account/api/") && isProvisionPath(strings.TrimPrefix(path, "/account/api")): // provision.go
 		a.provisionAPI(w, r, path, sess, u)
+	case path == "/account/try" && get: // account_try.go
+		a.tryPage(w, r, sess, u)
+	case path == "/account/api/try/keys" && get:
+		a.tryKeys(w, r, u)
+	case path == "/account/api/try/run" && post:
+		a.tryRun(w, r, u)
 	default:
 		a.ownerRoute(w, r, path, sess, u, token)
 	}

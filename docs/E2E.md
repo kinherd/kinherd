@@ -12,13 +12,28 @@ key yet (§10).
 Implementations: `server/sealing` (Go reference, used by the hub for header parsing and by Go clients),
 `node-linux/internal/sealing` (a copy, kept identical by a test), `client/…/client/Sealing.java` (Java: Android
 app and client library), `kinherd.sealing` in `sdk/python` (Python; the file `sdk/python/aigw_sealing.py` still loads it
-for programs that use the old place). All four pass the vectors in §9.
+for programs that use the old place), `server/internal/server/web/static/sealed.js` (JavaScript: the page
+`/account/try`, in the browser). All five pass the vectors in §9.
 Client helpers for the relay: Go `sealing.Client` (`Run`: fetch keys, trust against pins, seal, post, open;
 `Pinned` returns the pins learnt by explicit TOFU), Python `kinherd.sealing.run_sealed(hub, key, model, ct, body, pins,
 trust_on_first_use=False)` and `chat_sealed` for chat models ([sdk/python](../sdk/python/README.md)). Apps that speak the
 OpenAI API need no code for it: [`kinherd proxy`](PROXY.md) on their computer seals for them. The Java client
 library has the primitives (`Sealing`) but `GatewayClient` /
 `DirectClient` do not seal on their own yet.
+
+**In the browser.** `/account/try` runs a model on the signed-in person's own devices. The page seals the picture or
+message, so the hub relays ciphertext as for every other client. It keeps a device's fingerprint in the browser after its
+first use and refuses another one until the person accepts it (§5). Two things are weaker than in a program:
+
+- **The hub serves the script.** Whoever can change `sealed.js` on the hub, or on a proxy that ends TLS in front of it, can
+  make the page send the content somewhere else before it is sealed, and can change what the page says about fingerprints.
+  The page protects against a hub that only stores and relays, and against what it leaves in logs and backups, not
+  against one that was changed to read along. A program on your own computer (the Python client,
+  [`kinherd proxy`](PROXY.md)) does not have this weakness: its code does not come from the hub.
+- **The browser keeps the fingerprints.** A device is trusted at its first use when the hub names none that this browser
+  knows, so also after you clear the site's data. The page shows the fingerprint with each answer ("sealing key"):
+  compare it with the one the device shows (§5). At the first use that comes after the content was sent, so send
+  something unimportant first when that matters to you.
 
 ## 1. Primitives and why
 
@@ -350,7 +365,7 @@ hub's own (`rate_limited`, `quota_exceeded`, `busy`, `timeout`, `unavailable`, `
 **Pinning**:
 - *Trusted groups and other owners' nodes* (the case that needs it): **out of band**. The node shows its short
   fingerprint (Android: the status screen, *Sealing key*; Linux: `kinherd-node status`), and the hub shows the same
-  value for the owner's nodes (`GET /v1/nodes` → `sealing.short`, and the account page). The buyer compares it with
+  value for the owner's nodes (`GET /v1/nodes` → `sealing.short`). The buyer compares it with
   the node's owner in person or by a call, or scans it, and stores `node → fingerprint`.
 - *Own nodes*: trust on first use is acceptable (the owner trusts the hub that relays their own jobs anyway), but
   only as an explicit choice of the calling app, never a library default.

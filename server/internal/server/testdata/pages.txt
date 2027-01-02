@@ -57,6 +57,12 @@ PUT,PATCH,DELETE,OPTIONS /account/api/signin/begin: 403 | 403 | 403 | 404
 GET,HEAD /account/api/signin/finish: 401 | 404 | 404 | 404
 POST /account/api/signin/finish: 403 | 403 | 403 | 400
 PUT,PATCH,DELETE,OPTIONS /account/api/signin/finish: 403 | 403 | 403 | 404
+GET /account/api/try/keys: 401 | 400 | 400 | 400
+HEAD /account/api/try/keys: 401 | 404 | 404 | 404
+POST,PUT,PATCH,DELETE,OPTIONS /account/api/try/keys: 403 | 403 | 403 | 404
+GET,HEAD /account/api/try/run: 401 | 404 | 404 | 404
+POST /account/api/try/run: 403 | 403 | 403 | 415
+PUT,PATCH,DELETE,OPTIONS /account/api/try/run: 403 | 403 | 403 | 404
 GET /account/credits: 303 /account/signin | 200 | 200 | 200
 HEAD /account/credits: 303 /account/signin | 404 | 404 | 404
 POST,PUT,PATCH,DELETE,OPTIONS /account/credits: 303 /account/signin | 403 | 403 | 404
@@ -117,8 +123,7 @@ GET,HEAD /account/keys/: 303 /account/signin | 404 | 404 | 404
 POST /account/keys/: 303 /account/signin | 403 | 403 | 400
 PUT,PATCH,DELETE,OPTIONS /account/keys/: 303 /account/signin | 403 | 403 | 404
 GET,HEAD /account/keys/1/revoke: 303 /account/signin | 404 | 404 | 404
-POST /account/keys/1/revoke: 303 /account/signin | 403 | 403 | 303 /account
-PUT,PATCH,DELETE,OPTIONS /account/keys/1/revoke: 303 /account/signin | 403 | 403 | 404
+POST,PUT,PATCH,DELETE,OPTIONS /account/keys/1/revoke: 303 /account/signin | 403 | 403 | 404
 GET,HEAD /account/none: 303 /account/signin | 404 | 404 | 404
 POST,PUT,PATCH,DELETE,OPTIONS /account/none: 303 /account/signin | 403 | 403 | 404
 GET,HEAD /account/passkeys/1/remove: 303 /account/signin | 404 | 404 | 404
@@ -145,6 +150,9 @@ POST,PUT,PATCH,DELETE,OPTIONS /account/signin: 303 /account/signin | 403 | 403 |
 GET,HEAD /account/signout: 303 /account/signin | 404 | 404 | 404
 POST /account/signout: 303 /account/signin | 403 | 403 | 303 /account/signin
 PUT,PATCH,DELETE,OPTIONS /account/signout: 303 /account/signin | 403 | 403 | 404
+GET /account/try: 303 /account/signin | 200 | 200 | 200
+HEAD /account/try: 303 /account/signin | 404 | 404 | 404
+POST,PUT,PATCH,DELETE,OPTIONS /account/try: 303 /account/signin | 403 | 403 | 404
 GET /account/welcome: 303 /account/signin | 303 /account | 303 /account | 303 /account
 HEAD /account/welcome: 303 /account/signin | 404 | 404 | 404
 POST,PUT,PATCH,DELETE,OPTIONS /account/welcome: 303 /account/signin | 403 | 403 | 404

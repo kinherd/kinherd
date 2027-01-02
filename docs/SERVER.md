@@ -267,6 +267,14 @@ curl -H "Authorization: Bearer $ADMIN" $HUB/v1/admin/keys            # ?all=1 in
 curl -H "Authorization: Bearer $ADMIN" -X DELETE $HUB/v1/admin/keys/3   # or POST …/3/revoke
 ```
 
+**The page in the browser.** `/account/try` lets a signed-in person send a picture or a message to their own devices
+without a key. No secret goes to the browser: `GET /account/api/try/keys?model=…` and `POST /account/api/try/run?model=…`
+(a sealed body, [E2E.md](E2E.md)) need the session, and the second one also the page's CSRF token and origin. They answer
+like `/v1/sealing/keys` and `/v1/models/{id}/run` do for a key that may use its owner's devices only, so they never cost
+credits, and they count against the account's limits. Usage and audit show them under the name `<account>.browser page`.
+That row is not a key: nobody can sign in with it, it does not count towards `maxKeys`, and `GET /v1/admin/keys`
+shows it only with `?all=1`, as revoked.
+
 ### Operator keys
 
 An **operator key** is a credential for part of the admin API, for a service that manages accounts for the

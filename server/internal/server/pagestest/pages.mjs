@@ -267,11 +267,13 @@ try {
 
   console.log('an answer with Markdown is readable, and nothing in it becomes a tag, a link or a picture')
   const marked = await page.evaluate(async () => {
-    const x = await import(document.querySelector('script[type=module]').src), card = document.querySelector('.answer'), results = {}
+    const x = await import(document.querySelector('script[type=module]').src), card = document.querySelector('.answer')
     const show = (text) => { const out = document.createElement('div'); x.showText(out, text); return out }
     const html = (text) => show(text).innerHTML.replace(/ class=""/g, '')
     const shown = { marks: html('## The *sky*\nIt is **blue, `b*c*` too**, `a**b**`.\nReally.\n\n---\n* one\n\n* two\n  more\n    - deep\n3. three\n\n4) four\nEnd\n```js\na < b\n  **c**\n```\nafter'),
-      plain: html('2*3*4 and 2 * 3 * 4, snake_case, #1, 5.5, a - b, -3, x** y** z'), unclosed: html('**a `b *c\n```\nopen') }
+      plain: html('2*3*4 and 2 * 3 * 4, snake_case, #1, 5.5, a - b, -3, x** y** z'), unclosed: html('**a `b *c\n```\nopen'),
+      single: html('If `x` is 3 and ``y`` is 4. **A** is, **B** is, *C* is.'), first: html('*Note:* this\n- *Homo sapiens*: human\n\n***both***'),
+      powers: html('2**10 is 1024 and 2**20 is 1048576, x**2 + (y+1)**2, 2**-1 = 1/2**(3-2), (a)*2 + (b)*3, **so** it is'), japanese: html('これは**太字**です。2*3 is (*six*)') }
     const hostile = ['<img src=/x onerror="window.hit=1"><script>window.hit=1</'+'script><a href=/x>a</a>', '**<svg onload="window.hit=1">** `<b>` *<i>*', '# <iframe src="javascript:window.hit=1">', '- [a](javascript:window.hit=1) ![b](https://example.com/b.png)',
       '<https://example.com> https://example.com', '```\n</pre><script>window.hit=1</'+'script>\n```', '999999999. <p>'].join('\n')
     const out = show(hostile)
@@ -299,6 +301,9 @@ try {
     marks: '<p class="text"><strong>The <em>sky</em></strong></p><p class="text">It is <strong>blue, <code>b*c*</code> too</strong>, <code>a**b**</code>.\nReally.</p>' +
       '<ul class="text"><li>one</li><li>two\nmore</li><li class="deep">deep</li></ul><ol class="text"><li value="3">three</li><li value="4">four</li></ol><p class="text">End</p><pre>a &lt; b\n  **c**\n</pre><p class="text">after</p>',
     plain: '<p class="text">2*3*4 and 2 * 3 * 4, snake_case, #1, 5.5, a - b, -3, x** y** z</p>', unclosed: '<p class="text">**a `b *c</p><pre>open\n</pre>',
+    single: '<p class="text">If <code>x</code> is 3 and <code>y</code> is 4. <strong>A</strong> is, <strong>B</strong> is, <em>C</em> is.</p>',
+    first: '<p class="text"><em>Note:</em> this</p><ul class="text"><li><em>Homo sapiens</em>: human</li></ul><p class="text"><strong><em>both</em></strong></p>',
+    powers: '<p class="text">2**10 is 1024 and 2**20 is 1048576, x**2 + (y+1)**2, 2**-1 = 1/2**(3-2), (a)*2 + (b)*3, <strong>so</strong> it is</p>', japanese: '<p class="text">これは<strong>太字</strong>です。2*3 is (<em>six</em>)</p>',
     tags: 'code,em,li,ol,p,pre,strong,ul', attributes: 'class,value', kept: true, hit: false, indented: true, sideways: 0, fast: true })
 
   console.log('a limit of the hub, and no device for the model any more')

@@ -156,13 +156,15 @@ export function showLabels(out, labels) {
 
 // Models write Markdown also when they are asked not to. Its usual marks become elements and everything else stays text, so an
 // answer can bring no tag, link or picture onto the page. The bounds keep the search short in a long line without an end.
-const MARKS = /(``?)([^`](?:.{0,998}?[^`])?)\1|\*\*(\S(?:.{0,998}?\S)?)\*\*(?!\*)|\*([^\s*](?:[^*]{0,998}?[^\s*])?)\*/g;
+// The first two kinds stay text: 2**10 and 2*3 are numbers, and lost signs would show others. Only ASCII counts beside **,
+// because Japanese and Chinese write bold words without spaces.
+const MARKS = /[A-Za-z\d)]\*\*(?=[\w(+-])|[\p{L}\p{N})]\*(?!\*)|(``?)([^`](?:.{0,998}?[^`])??)\1|\*\*(\S(?:.{0,998}?\S)??)\*\*(?!\*)|\*([^\s*](?:[^*]{0,998}?[^\s*])?)\*/gu;
 
 function addInline(parent, text) {
   let at = 0;
   for (const m of text.matchAll(MARKS)) {
     const [all, , code, bold, italic] = m;
-    if (italic && /[\p{L}\p{N}]/u.test(text[m.index - 1])) continue; // 2*3*4
+    if (!(code ?? bold ?? italic)) continue;
     parent.append(text.slice(at, m.index));
     if (code) add(parent, "code", code);
     else addInline(add(parent, bold ? "strong" : "em"), bold ?? italic);

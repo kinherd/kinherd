@@ -18,6 +18,7 @@ const (
 	EventUnfrozen  = "credits.unfrozen"  // a freeze was lifted
 	EventCanary    = "credits.canary"    // a canary probe result was recorded
 	EventPrices    = "credits.prices"    // a price table was stored
+	EventReported  = "credits.reported"  // a person reported a use
 	EventExpired   = "credits.expired"   // reserved: grant lots do not expire yet
 )
 

@@ -18,8 +18,8 @@
 {{define "costs"}}{{$dearer := ne .Small .Medium}}{{$small := .Small.String -}}
 {{if .Free}}It is shared with you in a group. It costs 0 credits.
 {{- else if eq .Kind "chat"}}A question costs {{template "credits" $small}}{{if $dearer}}, a very long text more{{end}}.
-{{- else if eq .Kind "labels"}}{{if $dearer}}A small picture costs {{template "credits" $small}}, most photos {{.Medium}}{{else}}A picture costs {{template "credits" $small}}{{end}}.
-{{- else}}Each of the two pictures counts. {{if $dearer}}A small one costs {{template "credits" $small}}, most photos {{.Medium}}{{else}}One costs {{template "credits" $small}}{{end}}.{{end}}{{end}}
+{{- else if eq .Kind "labels"}}A picture costs {{template "credits" $small}}{{if $dearer}}, or {{.Medium}} if this page cannot make it small enough{{end}}.
+{{- else}}Each of the two pictures counts. One costs {{template "credits" $small}}{{if $dearer}}, or {{.Medium}} if this page cannot make it small enough{{end}}.{{end}}{{end}}
 {{define "credits"}}{{.}} credit{{if ne . "1"}}s{{end}}{{end}}
 {{define "devices"}}{{range $i, $d := .Devices}}{{if $i}} or {{end}}{{$d}}{{end}}{{end}}
 {{define "picture"}}<div class="picture" role="group" aria-label="{{.}}">
@@ -33,7 +33,8 @@
 {{define "price"}}<template><div class="card" role="group" aria-label="Price" tabindex="-1">
     <p><strong>Somebody else's device {{if eq . "labels"}}looks at this picture{{else if eq . "embedding"}}looks at these two pictures{{else}}answers this message{{end}} for <span data-cost></span>.</strong>
       {{- if eq . "embedding"}} Each picture counts: <span data-each></span> for the first and <span data-each></span> for the second.{{end}} Nothing is sent yet. The owner of the device can {{if eq . "labels"}}see it{{else if eq . "embedding"}}see them{{else}}read it{{end}}.</p>
-    <p class="muted small">You have <span data-have></span>.</p>
+    {{if ne . "chat"}}<div data-smaller></div>
+    {{end}}<p class="muted small">You have <span data-have></span>.</p>
     {{$it := "it"}}{{if eq . "embedding"}}{{$it = "them"}}{{end -}}
     <div class="actions"><button type="button" data-yes><span>Send {{$it}} for <span data-cost></span></span></button><button type="button" class="ghost" data-no>Do not send {{$it}}</button></div>
   </div></template>{{end}}

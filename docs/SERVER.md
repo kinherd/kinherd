@@ -281,8 +281,10 @@ changes nothing. An own device still comes first and is free. A device shared in
 market: the page asks no question and sends `X-Max-Price: 0`. Else the page shows the price for the size of this message or
 picture, and sends it only after the person agreed, with that price as `X-Max-Price`. Two pictures to compare are two
 requests: the page asks once, with the sum, and sends neither when the credits do not cover both. It makes a picture at
-most 1024 pixels wide and high: a small one is then a request of size `S`, most photos are `M`
-([CREDITS.md](CREDITS.md#size-classes-and-prices)).
+most 1024 pixels wide and high. Where a request of size `S` costs less ([CREDITS.md](CREDITS.md#size-classes-and-prices)), a
+larger picture is made smaller until its sealed request is an `S`: lower JPEG quality first (0.8 instead of 0.9), then at most
+768 pixels (0.8, then 0.7). The first that fits is sent, and the page says when the picture got fewer pixels. When none fits,
+the first one goes at its own price.
 Each of the two requests counts as one against the account's limits. Usage and audit show them under the name `<account>.browser page`.
 That row is not a key: nobody can sign in with it, it does not count towards `maxKeys`, and `GET /v1/admin/keys`
 shows it only with `?all=1`, as revoked. A question to a chat model carries the wish for plain text in at most 200 words,

@@ -5,7 +5,7 @@
 import { choose, chooseOther, open, pin, seal, sealedSize, unbase64 } from "./sealed.js";
 
 // A phone writes about 6 tokens a second, and some proxies give up after 100 s: an answer of 500 tokens still arrives.
-const MAX_TOKENS = 500, MAX_SIDE = 1024, WORDS = 5;
+const MAX_TOKENS = 500, WORDS = 5;
 const page = document.querySelector(".try"), others = document.querySelector("#try-others input"), csrf = document.querySelector("main").dataset.csrf;
 const OTHER = "Somebody else's device";
 const utf8 = (s) => new TextEncoder().encode(s);
@@ -79,13 +79,16 @@ export const sizeOf = (bytes) => bytes <= 64 << 10 ? "S" : bytes <= 1 << 20 ? "M
 const TASKS = { labels: "image-classification", embedding: "image-embedding", chat: "chat" };
 
 // find looks for who can answer body: own are the entries of the person's devices. When there are none, and withOthers, device is
-// somebody else's, price what it costs (0 when a group shares it), and have what the person can spend.
-async function find(kind, model, type, body, withOthers) {
-  const q = "model=" + encodeURIComponent(model) + (withOthers ? "&others=1" : ""), size = sealedSize(type, body);
-  const { keys, have } = await call(`keys?${q}&bytes=${size}`), own = keys.filter((k) => !k.price?.credits && !k.price?.shared), request = { model, type, body, q };
+// somebody else's, price what it costs (0 when a group shares it), and have what the person can spend. A picture goes to somebody
+// else's device smaller when that costs less; smaller is then its longer side, if that is shorter now.
+async function find(kind, model, type, { body, side, picture }, withOthers) {
+  const less = withOthers && picture ? fitting(picture) : { body }, q = "model=" + encodeURIComponent(model) + (withOthers ? "&others=1" : "");
+  const { keys, have } = await call(`keys?${q}&bytes=${sealedSize(type, less.body)}`), own = keys.filter((k) => !k.price?.credits && !k.price?.shared), request = { model, type, body, q };
   if (!withOthers || own.length) return { ...request, own, device: await choose(own) };
   const device = await chooseOther(keys.filter((k) => k.task === TASKS[kind]));
-  return { ...request, device, price: device.prices?.[sizeOf(size)] ?? 0, have };
+  const price = (b) => device.prices?.[sizeOf(sealedSize(type, b))] ?? 0;
+  if (price(less.body) >= price(body)) return { ...request, device, price: price(body), have };
+  return { ...request, body: less.body, device, price: price(less.body), have, smaller: less.side < side && less.side };
 }
 
 // ask seals the body of a request to its device, called name, and returns the opened answer; charged(n) says what it cost.
@@ -111,8 +114,11 @@ function showKey(box, name, print) {
 
 // ---- pictures ----
 
-// smallPicture turns a photo upright, makes it smaller and returns it as the address of a JPEG.
-export async function smallPicture(file) {
+// The longer side in pixels and the quality of the JPEG: the first is what the person's own devices get. At 640 pixels a model
+// named some pictures differently than at 768.
+const STEPS = [[1024, 0.9], [1024, 0.8], [768, 0.8], [768, 0.7]], JPEG = "image/jpeg";
+
+export async function openPicture(file) {
   const picture = new Image();
   picture.src = await new Promise((done) => {
     const r = new FileReader();
@@ -121,23 +127,40 @@ export async function smallPicture(file) {
     r.readAsDataURL(file);
   });
   await picture.decode().catch(() => { throw new Error("This browser cannot open that picture. Try a JPEG or PNG."); });
-  const { naturalWidth: w, naturalHeight: h } = picture, scale = Math.min(1, MAX_SIDE / Math.max(w, h)), canvas = document.createElement("canvas");
+  return picture;
+}
+
+// jpegOf draws a picture upright and no wider or higher than limit pixels: url is its address, body its bytes.
+export function jpegOf(picture, [limit, quality] = STEPS[0]) {
+  const { naturalWidth: w, naturalHeight: h } = picture, scale = Math.min(1, limit / Math.max(w, h)), canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(w * scale));
   canvas.height = Math.max(1, Math.round(h * scale));
   const draw = canvas.getContext("2d");
   draw.fillStyle = "white"; // a JPEG has no transparency: it would turn black
   draw.fillRect(0, 0, canvas.width, canvas.height);
   draw.drawImage(picture, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL("image/jpeg", 0.9);
+  const url = canvas.toDataURL(JPEG, quality);
+  return { url, body: unbase64(url.slice(url.indexOf(",") + 1)), side: Math.max(canvas.width, canvas.height) };
 }
 
-const chosen = new WeakMap(); // the box of a picture → the promise of its address
+// fitting returns a picture as the first of STEPS that makes a request of the small size, or else as the first of all.
+export function fitting(picture) {
+  let first;
+  for (const step of STEPS) {
+    const jpeg = jpegOf(picture, step);
+    if (sizeOf(sealedSize(JPEG, jpeg.body)) === "S") return jpeg;
+    first ??= jpeg;
+  }
+  return first;
+}
+
+const chosen = new WeakMap(); // the box of a picture → the promise of what jpegOf returns, and the picture itself
 
 function pickPicture(box, file) {
-  const picture = smallPicture(file), img = box.querySelector("img"), status = box.querySelector("[role=status]");
+  const picture = openPicture(file).then((p) => ({ ...jpegOf(p), picture: p })), img = box.querySelector("img"), status = box.querySelector("[role=status]");
   status.textContent = "";
   chosen.set(box, picture);
-  picture.then((url) => url, () => "").then((url) => {
+  picture.then(({ url }) => url, () => "").then((url) => {
     if (chosen.get(box) !== picture) return; // another one was chosen meanwhile
     img.hidden = !url;
     img.src = url;
@@ -148,12 +171,12 @@ function pickPicture(box, file) {
 }
 
 async function pictures(form) {
-  const urls = [];
+  const all = [];
   for (const box of form.querySelectorAll(".picture")) {
     if (!chosen.has(box)) throw new Error(`The ${box.getAttribute("aria-label").toLowerCase()} is missing. Choose one.`);
-    urls.push(await chosen.get(box));
+    all.push(await chosen.get(box));
   }
-  return urls.map((url) => unbase64(url.slice(url.indexOf(",") + 1)));
+  return all;
 }
 
 // ---- the kinds of model: each sends what its form holds, all of it at once, and shows the answers in out ----
@@ -254,12 +277,12 @@ export const chatBody = (question) => ({
 
 const kinds = {
   async labels(form, send, out) {
-    const [answer] = await send("image/jpeg", await pictures(form), ["is looking at it"]), labels = answer.output?.labels;
+    const [answer] = await send(JPEG, await pictures(form), ["is looking at it"]), labels = answer.output?.labels;
     if (!labels?.length) throw new Error("The model found no name for this picture.");
     return () => showLabels(out, labels);
   },
   async embedding(form, send, out) {
-    const answers = await send("image/jpeg", await pictures(form), ["is looking at picture 1 of 2", "is looking at picture 2 of 2"]);
+    const answers = await send(JPEG, await pictures(form), ["is looking at picture 1 of 2", "is looking at picture 2 of 2"]);
     const n = alike(...answers.map((a) => a.output?.embedding));
     return () => {
       add(out, "p", `They are ${n} of 100 alike.`, "verdict");
@@ -270,7 +293,7 @@ const kinds = {
   async chat(form, send, out) {
     const text = form.querySelector("textarea").value.trim();
     if (!text) throw new Error("Write a question first.");
-    const [{ choices, usage }] = await send("application/json", [utf8(JSON.stringify(chatBody(text)))], ["is writing the answer"]);
+    const [{ choices, usage }] = await send("application/json", [{ body: utf8(JSON.stringify(chatBody(text))) }], ["is writing the answer"]);
     if (!choices?.[0]?.message) throw new Error("The model gave no text.");
     return () => showChat(out, choices[0], usage?.completion_tokens);
   },
@@ -287,9 +310,9 @@ async function submit(form) {
   clock.setAttribute("aria-hidden", "true"); // a screen reader would read every second
   const tick = setInterval(() => { clock.textContent = `, ${Math.round((performance.now() - started) / 1000)} s`; }, 1000);
   const withOthers = others?.checked;
-  const send = async (type, bodies, doing) => {
+  const send = async (type, contents, doing) => {
     const requests = [], answers = [];
-    for (const body of bodies) requests.push(await find(form.dataset.kind, model, type, body, withOthers));
+    for (const content of contents) requests.push(await find(form.dataset.kind, model, type, content, withOthers));
     if (requests.some((r) => !r.own)) {
       paying = await agreed(form, out, requests) ? requests.length : 0;
       out.replaceChildren(working);
@@ -347,6 +370,10 @@ function agreed(form, out, requests) {
   fill("[data-cost]", () => inCredits(cost));
   fill("[data-each]", (i) => inCredits(prices[i]));
   fill("[data-have]", () => inCredits(have));
+  for (const [i, { smaller }] of requests.entries()) {
+    const which = requests.length > 1 ? ["first ", "second "][i] : "";
+    if (smaller) add(out.querySelector("[data-smaller]"), "p", `The ${which}picture was made smaller, ${smaller} pixels on its longer side, so that it costs the small price.`, "muted small");
+  }
   out.firstElementChild.focus({ preventScroll: true }); // not a button: a second Enter must not buy
   out.scrollIntoView({ block: "nearest" });
   return new Promise((yes, refuse) => {

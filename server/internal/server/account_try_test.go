@@ -619,7 +619,7 @@ func TestTryAsksOthersForAPicture(t *testing.T) {
 	_, page = b.get("/account/try")
 	lacks(t, "the page", text(page), "It costs 0 credits. You can also use somebody else's device, for credits.", "For credits, from 2. The owner of the device can see the picture you send.",
 		"phone: stub-embed somebody else's device: rare", "none of your own devices somebody else's device: names", "None of your own devices can do this now. Turn on Ask other people's devices too")
-	lacks(t, "the page", page, `data-others="A small picture costs 2 credits, most photos 8."`, `data-others="Each of the two pictures counts. A small one costs 10 credits, most photos 40."`)
+	lacks(t, "the page", page, `data-others="A picture costs 2 credits, or 8 if this page cannot make it small enough."`, `data-others="Each of the two pictures counts. One costs 10 credits, or 40 if this page cannot make it small enough."`)
 	if strings.Contains(page, "odd") || strings.Contains(page, "carol") {
 		t.Errorf("the page names a model without a form, or a person: %s", page)
 	}

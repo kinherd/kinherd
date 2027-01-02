@@ -244,7 +244,7 @@ try {
     const x = await import(document.querySelector('script[type=module]').src), canvas = document.createElement('canvas'), draw = canvas.getContext('2d', { willReadFrequently: true })
     const blob = (type) => new Promise((done) => canvas.toBlob(done, type, 1))
     const small = async (file) => {
-      const url = await x.smallPicture(file), p = new Image()
+      const { url } = x.jpegOf(await x.openPicture(file)), p = new Image()
       p.src = url
       await p.decode()
       canvas.width = p.width
@@ -263,9 +263,22 @@ try {
     const lying = await blob('image/jpeg') // as a phone held upright saves it: lying on its side, with a note to turn it clockwise
     const note = Uint8Array.from([0xff, 0xe1, 0, 34, 69, 120, 105, 102, 0, 0, 77, 77, 0, 42, 0, 0, 0, 8, 0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0])
     const photo = await small(new Blob([lying.slice(0, 2), note, lying.slice(2)]))
+    // which of its JPEGs a picture becomes for somebody else's device, when they make requests of so many bytes
+    const full = await x.openPicture(new Blob([lying])), real = HTMLCanvasElement.prototype.toDataURL, S = 65536 - 114 // the envelope around a JPEG has 114
+    const fits = (...sizes) => {
+      const made = []
+      HTMLCanvasElement.prototype.toDataURL = function (type, quality) {
+        made.push(`${this.width}x${this.height} ${quality}`)
+        return type + ',' + btoa('x'.repeat(sizes[made.length - 1]))
+      }
+      const { body, side } = x.fitting(full)
+      HTMLCanvasElement.prototype.toDataURL = real
+      return [made.at(-1), body.length - S, side]
+    }
+    const fitting = [fits(S), fits(S + 1, S), fits(S + 1, S + 1, S), fits(S + 9, S + 9, S + 1, S), fits(S + 9, S + 8, S + 7, S + 1)]
     const words = (f, ...a) => { const out = document.createElement('div'); f(out, ...a); return out.textContent }
     const label = (label, score) => ({ label, score }), now = new Date(2027, 0, 31, 23, 0)
-    return { clear: clear.top, photo,
+    return { clear: clear.top, photo, fitting,
       alike: [x.alike([1, 0], [0, 1]), x.alike([2, 0], [5, 0]), x.alike([1, 0], [-1, 0]), x.alike([1, 0], [1, 1])],
       noNumbers: [[[0, 0], [1, 0]], [[1], [1, 0]], [undefined, undefined]].map(([a, b]) => { try { return x.alike(a, b) } catch (e) { return e.message } }),
       five: words(x.showLabels, [0.5, 0.2, 0.1, 0.05, 0.04, 0.03].map((s, i) => label('abcdef'[i], s))), raw: words(x.showLabels, [label('owl', 8.31), label('kite', 0.4), label('dog', -2)]), zeros: words(x.showLabels, [label('zebra', 0.9), label('tench', 0), label('goldfish', 0)]),
@@ -283,6 +296,8 @@ try {
   assert.deepEqual([photo.type, photo.size, photo.exif], ['data:image/jpeg', [512, 1024], false])
   assert.ok(photo.top[0] > 200 && photo.top[2] < 50 && photo.low[2] > 200 && photo.low[0] < 50, 'the photo is not upright: ' + JSON.stringify(photo))
   delete shown.photo
+  assert.deepEqual(shown.fitting, [['1024x512 0.9', 0, 1024], ['1024x512 0.8', 0, 1024], ['768x384 0.8', 0, 768], ['768x384 0.7', 0, 768], ['768x384 0.7', 9, 1024]], 'the first that fits, and else the first of all')
+  delete shown.fitting
   const no = 'The model gave no numbers that can be compared.', away = 'tv went away before it answered'
   assert.deepEqual(shown, { clear: [255, 255, 255, 255], alike: [0, 100, 0, 71], noNumbers: [no, no, no], five: 'a50 %b20 %c10 %d5 %e4 %', raw: 'owlkitedog', zeros: 'zebra90 %',
     cut: 'soThe answer stops here because it reached 500 tokens.', cutSooner: 'soThe answer stops here because it reached 256 tokens.', onlyThought: 'It used its 500 tokens before it came to an answer. Some models think for long first, also when they are asked not to. Try another model.', nothing: 'The model gave no text.',
@@ -437,14 +452,19 @@ try {
   assert.ok(!bodies.at(-1).includes('a word to a stranger'), 'the question left the page unsealed')
 
   console.log("pictures to somebody else's device: the price of each size first, and both pictures at once")
-  const drawn = await page.evaluate(() => [8, 1024].map((side) => { // noise: the larger one stays above 64 KiB
+  const drawn = await page.evaluate(() => [8, 1024, 28].map((side, i) => { // noise: the second one stays above 64 KiB
     const canvas = document.createElement('canvas'), draw = canvas.getContext('2d'), image = draw.createImageData(side, side)
     canvas.width = canvas.height = side
     for (let i = 0; i < image.data.length; i++) image.data[i] = i % 4 === 3 ? 255 : Math.random() * 256
     draw.putImageData(image, 0, 0)
-    return canvas.toDataURL().split(',')[1]
+    if (i < 2) return canvas.toDataURL().split(',')[1]
+    const photo = document.createElement('canvas') // soft spots: below 64 KiB at 768 pixels, and not at 1024
+    photo.width = 2048
+    photo.height = 1536
+    photo.getContext('2d').drawImage(canvas, 0, 0, 2048, 1536)
+    return photo.toDataURL().split(',')[1]
   }))
-  const [small, large] = drawn.map((b) => ({ ...picture, buffer: Buffer.from(b, 'base64') }))
+  const [small, large, snapshot] = drawn.map((b) => ({ ...picture, buffer: Buffer.from(b, 'base64') }))
   const sends = async (kind, text, n) => { // the price shows and nothing is sent; then it costs just that
     const sent = bodies.length
     await send(kind)
@@ -454,7 +474,7 @@ try {
     await says(kind, paid(n))
   }
   await which('labels').selectOption('birds')
-  assert.equal(await costs('labels').innerText(), 'A small picture costs 1 credit, most photos 4.')
+  assert.equal(await costs('labels').innerText(), 'A picture costs 1 credit, or 4 if this page cannot make it small enough.')
   await choose('labels', small)
   await send('labels')
   await yes('labels').waitFor()
@@ -466,6 +486,11 @@ try {
   await which('labels').selectOption('birds')
   await sends('labels', /^Somebody else's device looks at this picture for 1 credit\. Nothing is sent yet\. The owner of the device can see it\.\s+You have 17 credits\.\s/, '1 credit')
   assert.ok(bodies.at(-1).length <= 65536)
+  await which('labels').selectOption('stub-names')
+  await choose('labels', snapshot)
+  await send('labels')
+  await says('labels', by('tv'))
+  assert.ok(bodies.at(-1).length > 65536, 'an own device gets a smaller picture')
   await which('embedding').selectOption('twins')
   await choose('embedding', small)
   await choose('embedding', large, 1)
@@ -541,6 +566,22 @@ try {
   await hers('labels').locator('button[type=submit]').click()
   await hers('labels').locator('[data-yes]').click()
   await until('the answer', async () => paid('4 credits').test(await hers('labels').locator('.answer').innerText()))
+
+  console.log('a photo is made smaller when that costs less, and the page says so')
+  const hersSent = []
+  carol.on('request', (r) => { if (r.url().includes('/account/api/try/run')) hersSent.push(r.postDataBuffer().length) })
+  await hers('labels').locator('label.pick:not(.camera) input').setInputFiles(snapshot)
+  await hers('labels').locator('button[type=submit]').click()
+  await hers('labels').locator('[data-yes]').waitFor()
+  assert.match(await hers('labels').locator('.answer').innerText(), /^Somebody else's device looks at this picture for 1 credit\. .*\s+The picture was made smaller, 768 pixels on its longer side, so that it costs the small price\.\s+You have 16 credits\./)
+  await hers('labels').locator('[data-yes]').click()
+  await until('the answer', async () => paid('1 credit').test(await hers('labels').locator('.answer').innerText()))
+  for (const [i, file] of [large, snapshot].entries()) await hers('embedding').locator('label.pick:not(.camera) input').nth(i).setInputFiles(file)
+  await hers('embedding').locator('button[type=submit]').click()
+  await hers('embedding').locator('[data-yes]').waitFor()
+  assert.match(await hers('embedding').locator('.answer').innerText(), /for 10 credits\. Each picture counts: 8 credits for the first and 2 credits for the second\. .*\s+The second picture was made smaller, 768 pixels on its longer side, so that it costs the small price\.\s+You have 15 credits\./)
+  await hers('embedding').locator('[data-no]').click()
+  assert.ok(hersSent.length === 1 && hersSent[0] <= 65536, 'sent: ' + hersSent)
   assert.equal(await carol.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('kinherd.device.')).length), 0)
 
   console.log('an answer that was paid and does not open')
@@ -562,7 +603,7 @@ try {
   await fails('chat', /^The sealed answer does not open\. It cost 1 credit\.$/)
   await carol.unrouteAll()
   const hasLeft = async (credits) => { await carol.goto(hub + '/account'); assert.equal(await carol.locator('[data-market] b').textContent(), credits) }
-  await hasLeft('15')
+  await hasLeft('14')
 
   console.log('the same device, shared in a group: free, and no price to agree to')
   const post = (p, path) => p.locator(`form[action="/account/groups/${path}"]`)
@@ -580,20 +621,21 @@ try {
   assert.match(await carol.locator('main').innerText(), /^Try it\s+Somebody else's device can look at a picture or answer a question for you\. A device of your own, or one that is shared with you in a group, does it for free\./)
   await turn(carol)
   assert.equal(await hers('embedding').locator('[data-costs]').innerText(), 'It is shared with you in a group. It costs 0 credits.')
-  await hers('embedding').locator('label.pick:not(.camera) input').nth(0).setInputFiles(small)
+  await hers('embedding').locator('label.pick:not(.camera) input').nth(0).setInputFiles(snapshot)
   await hers('embedding').locator('label.pick:not(.camera) input').nth(1).setInputFiles(large)
   const free = async (kind) => {
     await hers(kind).locator('button[type=submit]').click()
     await until('the answer', async () => paid('0 credits').test(await hers(kind).locator('.answer').innerText()))
   }
   await free('embedding')
+  assert.ok(hersSent.at(-2) > 65536, 'a picture for a free device was made smaller')
   await hers('chat').locator('textarea').fill('a word')
   await free('chat')
   await carol.route('**/account/api/try/keys?*', async (r) => { await turn(carol); await r.continue() })
   await hers('chat').locator('button[type=submit]').click()
   await until('it is not sent', async () => await hers('chat').locator('.answer').innerText() === 'Nothing was sent, and it cost no credits.')
   await carol.unrouteAll()
-  await hasLeft('15')
+  await hasLeft('14')
 
   console.log('without a script: one sentence, and nothing to fill in')
   const plain = await (await browser.newContext({ ...phone, javaScriptEnabled: false })).newPage()

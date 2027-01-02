@@ -3,8 +3,10 @@
 package server
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
+	"html/template"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -35,6 +37,10 @@ func (a *accounts) credits(w http.ResponseWriter, r *http.Request, path string, 
 		a.creditsPage(w, r, sess, u, nil, http.StatusOK)
 	case path == "/account/credits/share" && post:
 		a.creditsShare(w, r, sess, u)
+	case path == "/account/credits/stop" && post:
+		a.creditsStop(w, r, sess, u)
+	case path == "/account/credits/report" && post:
+		a.creditsReport(w, r, sess, u)
 	case strings.HasPrefix(path, "/account/credits/keys/") && strings.HasSuffix(path, "/reach") && post:
 		a.creditsReach(w, r, sess, u, strings.TrimSuffix(strings.TrimPrefix(path, "/account/credits/keys/"), "/reach"))
 	default:
@@ -49,6 +55,8 @@ type creditRow struct {
 	At, Label, Detail  string
 	Amount, State      string
 	Plus, Minus, Muted bool
+	Reasons            []credits.ReportReason // what this account can report about the use, nil when it cannot
+	Reported           string                 // what it has reported
 }
 
 type creditDayRow struct{ Day, Spent, Earned string }
@@ -139,6 +147,7 @@ func (a *accounts) creditsPage(w http.ResponseWriter, r *http.Request, sess stor
 	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
 	sum, err := led.CreditSummary(u.Owner, a.s.earnPolicy(), now)
 	var entries []store.CreditEntry
+	var reported map[int64]string
 	var daily store.CreditDaily
 	var devices []creditDevice
 	var keys []creditKey
@@ -148,6 +157,12 @@ func (a *accounts) creditsPage(w http.ResponseWriter, r *http.Request, sess stor
 		daily, err2 = led.CreditDaily(u.Owner, now.UTC().AddDate(0, 0, -29))
 		devices, keys, err3 = a.creditsDevices(u, table, havePrices)
 		err = errors.Join(err1, err2, err3)
+		if n := len(entries); err == nil && n > 0 {
+			reported, err = a.s.st.ReportedBy(u.Owner, entries[n-1].ID, entries[0].ID)
+		}
+	}
+	if at := r.URL.Query().Get("stopped"); err == nil && at != "" {
+		data["Stopped"], err = a.stoppedAt(u, at)
 	}
 	if err != nil {
 		slog.Error("credits page: data not read", "owner", u.Owner, "err", err)
@@ -198,13 +213,23 @@ func (a *accounts) creditsPage(w http.ResponseWriter, r *http.Request, sess stor
 	// history, newest first, paged by entry id
 	var hist []creditRow
 	for _, e := range entries {
-		hist = append(hist, historyRow(e, now))
+		row := historyRow(e, now)
+		side := map[string]string{credits.KindSpend: credits.SideBuyer, credits.KindEarn: credits.SideSeller}[e.Kind]
+		if reason, ok := reported[e.ID]; ok {
+			row.Reported = firstNonEmpty(credits.ReportText(side, reason), reason)
+		} else if e.Counterparty != 0 {
+			row.Reasons = credits.ReportReasons[side]
+		}
+		hist = append(hist, row)
 	}
-	data["History"] = hist
+	data["History"], data["ReportDays"] = hist, pairDetailDays
 	if len(entries) == creditsPageSize {
 		data["OlderBefore"] = entries[len(entries)-1].ID
 	}
 	data["Paged"] = before > 0
+	if before > 0 {
+		data["Query"] = template.URL("?before=" + strconv.FormatInt(before, 10))
+	}
 
 	// 30 days by day
 	spent, earned := map[string]credits.Micro{}, map[string]credits.Micro{}
@@ -231,7 +256,10 @@ func (a *accounts) creditsPage(w http.ResponseWriter, r *http.Request, sess stor
 	}
 	data["Days"] = dayRows
 
-	data["Devices"], data["Keys"] = devices, keys
+	data["Devices"], data["Keys"], data["Groups"] = devices, keys, a.s.groupsEnabled()
+	data["Offering"] = slices.ContainsFunc(devices, func(d creditDevice) bool {
+		return slices.ContainsFunc(d.Models, func(m creditModel) bool { return m.Shared })
+	})
 	a.render(w, r, "credits", data, status)
 }
 
@@ -477,6 +505,79 @@ func (a *accounts) creditsShare(w http.ResponseWriter, r *http.Request, sess sto
 	}
 	a.event(u.Owner, ev, r, node+" "+model)
 	http.Redirect(w, r, "/account/credits#"+block, http.StatusSeeOther)
+}
+
+// creditsStop ends the offers of all the account's devices. The page it returns to names what this step switched off.
+func (a *accounts) creditsStop(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User) {
+	if a.limitedPage(w, r, sess, u, "acct-credits|"+strconv.FormatInt(u.ID, 10), 120, time.Hour) {
+		return
+	}
+	now := time.Now()
+	ls, err := a.s.st.StopOffering(u.Owner, now)
+	if err != nil {
+		slog.Error("ending an account's offers failed", "owner", u.Owner, "err", err)
+		a.creditsPage(w, r, sess, u, map[string]any{"Error": "Your offers could not be changed just now. Try again."}, http.StatusServiceUnavailable)
+		return
+	}
+	to := "/account/credits"
+	if len(ls) > 0 {
+		a.event(u.Owner, "credits-stopped", r, strconv.Itoa(len(ls)))
+		to += "?stopped=" + strconv.FormatInt(now.UnixMilli(), 10)
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
+}
+
+// stoppedAt names the offers that the account ended at that millisecond and that are still off, "" when there are none.
+func (a *accounts) stoppedAt(u store.User, at string) (string, error) {
+	ls, err := a.s.st.ListingsForOwner(u.Owner)
+	var names []string
+	for _, l := range ls {
+		if l.Enabled && l.Visibility == store.VisibilityPrivate && strconv.FormatInt(l.UpdatedAt.UnixMilli(), 10) == at {
+			names = append(names, l.Model+" on "+shortName(u, l.Node))
+		}
+	}
+	if n := len(names) - 10; n > 0 {
+		names = append(names[:10], fmt.Sprintf("%d more", n))
+	}
+	return strings.Join(names, ", "), err
+}
+
+// creditsReport reports the use of one line of the account's history.
+func (a *accounts) creditsReport(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User) {
+	if a.limitedPage(w, r, sess, u, "acct-credits|"+strconv.FormatInt(u.ID, 10), 120, time.Hour) {
+		return
+	}
+	entry, _ := strconv.ParseInt(r.PostFormValue("entry"), 10, 64)
+	now := time.Now()
+	_, dup, err := a.s.st.ReportUse(u.Owner, entry, r.PostFormValue("reason"), now)
+	refuse := func(status int, msg string) {
+		a.creditsPage(w, r, sess, u, map[string]any{"Error": msg}, status)
+	}
+	switch {
+	case errors.Is(err, sql.ErrNoRows): // another account's line is not found either
+		http.NotFound(w, r)
+		return
+	case errors.Is(err, store.ErrCreditInput):
+		refuse(http.StatusBadRequest, "Choose what was wrong, then send the report.")
+		return
+	case errors.Is(err, store.ErrReportLimit):
+		w.Header().Set("Retry-After", strconv.Itoa(untilTomorrow(now)))
+		refuse(http.StatusTooManyRequests, fmt.Sprintf("You have sent %d reports today, and no more are possible. Report this use tomorrow.", credits.ReportsPerDay))
+		return
+	case err != nil:
+		slog.Error("storing a report failed", "owner", u.Owner, "err", err)
+		refuse(http.StatusServiceUnavailable, "Your report could not be stored just now. Try again.")
+		return
+	}
+	if !dup {
+		a.s.creditsNudge()
+		a.event(u.Owner, "credits-reported", r, strconv.FormatInt(entry, 10))
+	}
+	to := "/account/credits"
+	if before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64); before > 0 {
+		to += "?before=" + strconv.FormatInt(before, 10)
+	}
+	http.Redirect(w, r, to+"#use-"+strconv.FormatInt(entry, 10), http.StatusSeeOther)
 }
 
 // creditsReach sets whether one of the account's keys may use other accounts' devices, and with the field maxPrice what

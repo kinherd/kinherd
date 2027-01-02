@@ -179,6 +179,8 @@
         }
         showError(form.closest("section"), "");
         if (state) state.textContent = i.checked ? (state.hasAttribute("data-not-serving") ? "Shared, not serving now" : "Shared now") : "Private";
+        const all = document.getElementById("stop-all");
+        if (i.checked && all) all.hidden = false;
         if (status) status.textContent = i.getAttribute("aria-label") + ": " + (i.checked ? "on" : "off");
       } catch (e) {
         i.checked = was;

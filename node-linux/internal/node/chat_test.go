@@ -361,37 +361,32 @@ func TestChatConfig(t *testing.T) {
 	}
 }
 
-// Another running chat model's memory is not free, also when its file's pages count as such.
+// Chat models that start together and do not fit together do not both run, and the one left out says so.
 func TestChatMemory(t *testing.T) {
 	oldTotal, oldFree := totalMB, availableMB
 	t.Cleanup(func() { totalMB, availableMB = oldTotal, oldFree })
+	totalMB, availableMB = func() int { return 8000 }, func() int { return 7900 }
+	need := map[string]any{"memoryMB": 5000}
 	n := chatNode(t, []llm.Config{{ID: "x", Model: "/x.gguf", Binary: testExe(t), Sandbox: "off"}},
-		map[string]map[string][]byte{"chat-a": chatPackage(t, "chat-a", "1.0", seedKey(200), nil), "chat-b": chatPackage(t, "chat-b", "1.0", seedKey(200), map[string]any{"memoryMB": 7000})})
+		map[string]map[string][]byte{"chat-a": chatPackage(t, "chat-a", "1.0", seedKey(200), need), "chat-b": chatPackage(t, "chat-b", "1.0", seedKey(200), need)})
 	a, _ := n.chat("chat-a")
 	b, _ := n.chat("chat-b")
-	totalMB, availableMB = func() int { return 8000 }, func() int { return 7900 }
-	if got := n.chatMemoryMB(b); got != 7900 {
-		t.Errorf("alone: %d", got)
-	}
-	n.activate()
-	n.serving.Store(true)
-	a.SetActive(true)
-	ready(t, n, "chat-a")
-	if got := n.chatMemoryMB(b); got != 7900 {
-		t.Errorf("beside 100 MB: %d", got)
-	}
-	totalMB = func() int { return 7950 }
-	if got := n.chatMemoryMB(b); got != 7850 {
-		t.Errorf("beside 100 of 7950 MB: %d", got)
-	}
-	totalMB = func() int { return 7300 }
-	b.SetActive(true)
-	wait(t, "the refusal", func() bool { return b.Status().State == llm.StateError })
-	if got := b.Status().Error; !strings.Contains(got, "needs 7000 MB") || !strings.Contains(got, "7200 MB is free") {
-		t.Errorf("error %q", got)
-	}
-	if m := hubModel(n, false, "chat-b"); m != nil {
-		t.Errorf("the hub hears of a model that does not fit: %+v", m)
+	for range 3 {
+		serves(n, true)
+		wait(t, "one that runs and one left out", func() bool {
+			if a.Status().State != llm.StateLoaded {
+				a, b = b, a
+			}
+			return a.Status().State == llm.StateLoaded && b.Status().State == llm.StateError
+		})
+		if st := b.Status(); st.PID != 0 || !strings.Contains(st.Error, "needs 5000 MB") || !strings.Contains(st.Error, "MB is free") {
+			t.Errorf("left out: %+v", st)
+		}
+		if m := hubModel(n, true, b.ID); m != nil {
+			t.Errorf("the hub hears of a model that does not fit: %+v", m)
+		}
+		serves(n, false)
+		wait(t, "the pause", func() bool { return a.Status().State == llm.StateUnloaded && b.Status().State == llm.StateUnloaded })
 	}
 }
 

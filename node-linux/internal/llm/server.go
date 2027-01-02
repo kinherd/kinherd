@@ -61,8 +61,8 @@ type Server struct {
 	// theirs costs is bounded (chat.go, boundOther). OwnerOnly, when set, is why it is its owner's all the same.
 	Package   bool
 	OwnerOnly string
-	// FreeMB is the memory llama-server may use now (0: not known). A start that needs more waits; nil: no check.
-	FreeMB func() int
+	// Memory is shared by the node's chat models (nil: no check).
+	Memory *Memory
 
 	*seat
 	client *http.Client
@@ -748,9 +748,6 @@ func (s *Server) prepare(ctx context.Context, pr *progress, my int64) (*launch, 
 	return l, nil
 }
 
-// spareMB is what a start leaves free beside the model (FreeMB).
-const spareMB = 256
-
 // process runs llama-server once: until it exits (an error), is deactivated or ctx ends (nil), fails to load in
 // time or stops answering health checks (an error; it is stopped), or a pinned file changes or it loads a
 // library that is not pinned (a *RefusedError).
@@ -778,10 +775,11 @@ func (s *Server) process(ctx context.Context) error {
 	case <-stepCtx.Done():
 		return nil
 	}
-	if s.FreeMB != nil {
-		if free := s.FreeMB(); free > 0 && free < s.MemoryMB+spareMB {
-			return fmt.Errorf("not enough memory: the model needs %d MB plus %d MB to spare, %d MB is free", s.MemoryMB, spareMB, free)
+	if s.Memory != nil {
+		if err := s.Memory.take(s); err != nil {
+			return err
 		}
+		defer s.Memory.giveBack(s)
 	}
 	my := s.prepGen.Add(1) // a preparation of an earlier start that is still running changes nothing from now
 	// checking the files (hashing them) has no deadline while it reads, only one for reading nothing (a hung file

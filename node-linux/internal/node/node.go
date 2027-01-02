@@ -110,8 +110,9 @@ type Node struct {
 	trustStamp  string     // trust.json size and mtime last applied (reloadTrust)
 	trustSerial int64      // the trust update serial the keyring holds
 
-	llms     []*llm.Server   // config.json's chat models, in its order
-	chatRuns *sync.WaitGroup // Serve's, while the chat packages' models may run (runChats)
+	llms       []*llm.Server   // config.json's chat models, in its order
+	chatRuns   *sync.WaitGroup // Serve's, while the chat packages' models may run (runChats)
+	chatMemory llm.Memory      // what both hold of this machine's
 
 	rev      revState      // the signed revocation list (revocation.go)
 	welcomed chan struct{} // a welcome arrived: fetch the revocation list
@@ -143,6 +144,7 @@ func New(paths config.Paths, s config.Settings, creds *config.Credentials, log *
 		rejected: map[string]string{}, quarFailed: map[string]string{}, noted: map[string]bool{}, started: time.Now(),
 		goos: goruntime.GOOS, work: context.Background(),
 		FindLlamaServer: func() string { p, _ := exec.LookPath("llama-server"); return p }}
+	n.chatMemory.Now = func() (int, int) { return availableMB(), totalMB() }
 	n.trustStamp, n.trustSerial = trustStamp(paths), ts.Serial
 	n.welcomed = make(chan struct{}, 1)
 	n.loadRevocations()

@@ -95,6 +95,7 @@ func (n *Node) newLLM(c llm.Config, pins string) *llm.Server {
 	l := newServer(c, n.Log)
 	l.NodeDirs = []string{n.Paths.Config, n.Paths.Data, n.Paths.State}
 	l.OtherOwner = hub.OtherOwner
+	l.Memory = &n.chatMemory
 	l.NodeMemMB = n.Settings.NodeMemoryMB(n.Paths.ModelsInNode())
 	if n.Paths.State != "" {
 		l.PinFile = filepath.Join(n.Paths.State, pins)
@@ -115,7 +116,6 @@ func (n *Node) installChat(s *slot) {
 		if s.pkg.SignedBy == "" {
 			l.OwnerOnly = "its package is not signed"
 		}
-		l.FreeMB = func() int { return n.chatMemoryMB(l) }
 		s.chat, s.state = l, "loaded"
 		n.Log.Info("chat package installed", "model", m.ID, "version", m.Version, "llama-server", c.Binary)
 		if note := phoneOnlyNote(m); note != "" {
@@ -218,19 +218,4 @@ func (n *Node) activate() {
 	for _, l := range n.chatsLocked() {
 		l.SetActive((serving || l.KeepLoadedWhenPaused) && n.offersLocked(l))
 	}
-}
-
-// chatMemoryMB is the memory l may use: what is free now, and never what another running chat model needs. The pages of
-// a model file count as free although that model needs them.
-func (n *Node) chatMemoryMB(l *llm.Server) int {
-	free, total := availableMB(), totalMB()
-	if free <= 0 || total <= 0 {
-		return free
-	}
-	for _, o := range n.chats() {
-		if o != l && o.Status().PID > 0 {
-			total -= o.MemoryMB
-		}
-	}
-	return max(1, min(free, total))
 }

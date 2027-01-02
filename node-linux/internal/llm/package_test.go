@@ -171,7 +171,9 @@ func TestMemoryForTheModel(t *testing.T) {
 	var free atomic.Int32
 	free.Store(5255)
 	s, stop := startFake(t, Config{ID: "m", Model: writeFile(t, filepath.Join(d, "m.gguf"), "weights"), MemoryMB: 5000}, filepath.Join(d, "state", PinFileName),
-		func(s *Server) { s.FreeMB = func() int { return int(free.Load()) } })
+		func(s *Server) {
+			s.Package, s.Memory = true, &Memory{Now: func() (int, int) { return int(free.Load()), 0 }}
+		})
 	defer stop()
 	waitState(t, s, StateError)
 	if got := s.Status().Error; !strings.Contains(got, "needs 5000 MB") || !strings.Contains(got, "5255 MB is free") {
@@ -179,6 +181,41 @@ func TestMemoryForTheModel(t *testing.T) {
 	}
 	free.Store(5256)
 	waitState(t, s, StateLoaded)
+}
+
+// A model holds its memory from before its start, whether config.json or a package has it, until its llama-server ended.
+func TestMemoryOfAStartingModel(t *testing.T) {
+	macLike(t)
+	d := tempDir(t)
+	oldHook := prepareHook
+	defer func() { prepareHook = oldHook }()
+	goOn, started := make(chan struct{}), make(chan struct{}, 9)
+	prepareHook = func(*progress) { started <- struct{}{}; <-goOn }
+	var total atomic.Int32
+	total.Store(32000)
+	mem := &Memory{Now: func() (int, int) { return 7900, int(total.Load()) }}
+	start := func(id string, pkg bool) (*Server, context.CancelFunc) {
+		return startFake(t, Config{ID: id, Model: writeFile(t, filepath.Join(d, id+".gguf"), "weights"), MemoryMB: 5000}, filepath.Join(d, "state", PinFileName),
+			func(s *Server) { s.Package, s.Memory = pkg, mem })
+	}
+	first, stop := start("first", false)
+	defer stop()
+	<-started
+	second, stop2 := start("second", true)
+	defer stop2()
+	waitState(t, second, StateError)
+	if got := second.Status().Error; !strings.Contains(got, "needs 5000 MB") || !strings.Contains(got, "2900 MB is free") {
+		t.Errorf("beside a model that starts: %q", got)
+	}
+	total.Store(8000)
+	close(goOn)
+	waitState(t, first, StateLoaded)
+	until(t, "the error names what is left beside a loaded model", func() bool { return strings.Contains(second.Status().Error, "3000 MB is free") })
+	first.SetActive(false)
+	waitState(t, second, StateLoaded)
+	if st := first.Status(); st.PID != 0 {
+		t.Errorf("the first still runs: %+v", st)
+	}
 }
 
 // Two servers of one model id in one state directory (a config.json entry and the package that replaces it) share files and

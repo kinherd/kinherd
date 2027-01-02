@@ -231,12 +231,12 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			notAllowed(w, "POST", false)
 			return
 		}
-		id := s.defaultEmbeddingModel(p)
-		if id == "" {
+		mo, ok := s.defaultEmbeddingModel(p)
+		if !ok {
 			apierr.Write(w, apierr.Unavailable, "no embedding model available")
 			return
 		}
-		s.runModel(w, r, p, id, true)
+		s.runModel(w, r, p, mo.ID, true)
 		return
 	case "/v1/nodes", "/v1/nodes/", "/v1/peers", "/v1/peers/":
 		if !get {
@@ -511,19 +511,16 @@ func (s *Server) modelJSON(mo protocol.Model, nodeNames []string) *jsonobj.Objec
 
 func (s *Server) listModels(w http.ResponseWriter, p *auth.Principal) {
 	out := []*jsonobj.Object{}
-	for _, e := range s.nodes.Catalog() {
-		if !p.Allows(e.Model.ID) {
-			continue
-		}
-		if mo, names, ok := s.visibleModel(p, e.Model.ID); ok {
-			out = append(out, s.modelJSON(mo, names))
-		}
+	for mo, names := range s.visibleModels(p, "") {
+		out = append(out, s.modelJSON(mo, names))
 	}
 	o := jsonobj.New()
 	o.Set("models", out)
 	o.Set("rejected", []any{})
-	if why := s.whyNoModels(p); why != "" {
-		o.Set("hint", why)
+	if len(out) == 0 {
+		if why := s.whyNoModels(p); why != "" {
+			o.Set("hint", why)
+		}
 	}
 	o.Set("servedBy", s.cfg.Name)
 	writeJSON(w, 200, o)
@@ -542,13 +539,7 @@ func (s *Server) health(w http.ResponseWriter) {
 		queue += n.Queue
 		served += n.Served
 	}
-	def := ""
-	var backend any
-	for _, e := range cat {
-		if e.Model.ID == s.defaultEmbeddingModel(&auth.Principal{Kind: auth.KindAdmin}) {
-			def, backend = e.Model.ID, e.Model.Backend
-		}
-	}
+	def, hasDef := s.defaultEmbeddingModel(&auth.Principal{Kind: auth.KindAdmin, Owner: store.HomeOwner})
 	o := jsonobj.New()
 	o.Set("ok", true)
 	o.Set("name", s.cfg.Name)
@@ -556,30 +547,27 @@ func (s *Server) health(w http.ResponseWriter) {
 	o.Set("models", map[string]int{"installed": len(cat), "loaded": loaded, "rejected": 0})
 	o.Set("queue", queue)
 	o.Set("served", served)
-	if def == "" {
-		o.Set("model", nil)
+	if hasDef {
+		o.Set("model", def.ID)
+		o.Set("backend", def.Backend)
 	} else {
-		o.Set("model", def)
+		o.Set("model", nil)
+		o.Set("backend", nil)
 	}
-	o.Set("backend", backend)
 	o.Set("nodes", len(s.nodes.Snapshot()))
 	writeJSON(w, 200, o)
 }
 
-// defaultEmbeddingModel is the configured model if available, else the first image-embedding model (by id).
-func (s *Server) defaultEmbeddingModel(p *auth.Principal) string {
-	if id := s.cfg.DefaultEmbeddingModel; id != "" {
-		if s.nodes.Has(id) && p.Allows(id) && s.visibleTo(p, id) {
-			return id
-		}
-		return ""
-	}
-	for _, e := range s.nodes.Catalog() {
-		if e.Model.Task == "image-embedding" && p.Allows(e.Model.ID) && s.visibleTo(p, e.Model.ID) {
-			return e.Model.ID
+// defaultEmbeddingModel is the configured model if available, else the first image-embedding model (by id) that a
+// request of p can run on.
+func (s *Server) defaultEmbeddingModel(p *auth.Principal) (protocol.Model, bool) {
+	id := s.cfg.DefaultEmbeddingModel
+	for mo := range s.visibleModels(p, id) {
+		if id != "" || mo.Task == "image-embedding" && (p.Kind != auth.KindAdmin || len(s.visibleOffers(p, mo.ID, s.nodes.Candidates(mo.ID))) > 0) {
+			return mo, true
 		}
 	}
-	return ""
+	return protocol.Model{}, false
 }
 
 // readBody reads at most limit bytes. It writes the error itself and returns ok=false on failure.
@@ -626,8 +614,7 @@ func (s *Server) maxBody() int64 { return int64(s.cfg.MaxBodyMB) << 20 }
 func (s *Server) runModel(w http.ResponseWriter, r *http.Request, p *auth.Principal, id string, legacy bool) {
 	ri := info(r)
 	ri.model = id
-	mo, _, ok := s.nodes.Model(id)
-	if !ok || !p.Allows(id) {
+	if !p.Allows(id) || !s.nodes.Has(id) {
 		apierr.Write(w, apierr.ModelNotFound, s.noModelFor(p, id))
 		return
 	}
@@ -637,6 +624,11 @@ func (s *Server) runModel(w http.ResponseWriter, r *http.Request, p *auth.Princi
 	}
 	if s.cfg.Hosted { // hosted.go
 		refuseUnsealed(w, apierr.Write, "unsealed relay is off")
+		return
+	}
+	mo, _, ok := s.visibleModel(p, id)
+	if !ok {
+		apierr.Write(w, apierr.ModelNotFound, s.noModelFor(p, id))
 		return
 	}
 	body, ok := readBody(w, r, s.maxBody(), apierr.Write)

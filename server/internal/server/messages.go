@@ -58,10 +58,9 @@ func (s *Server) messagesAPI(w http.ResponseWriter, r *http.Request, p *auth.Pri
 func (s *Server) anthropicModels(p *auth.Principal, only string) []map[string]any {
 	out := []map[string]any{}
 	created := s.started.UTC().Format(time.RFC3339)
-	for _, e := range s.nodes.Catalog() {
-		id := e.Model.ID
-		if e.Model.Task == protocol.TaskChat && p.Allows(id) && (only == "" || only == id) && s.visibleTo(p, id) {
-			out = append(out, map[string]any{"type": "model", "id": id, "display_name": id, "created_at": created})
+	for mo := range s.visibleModels(p, only) {
+		if mo.Task == protocol.TaskChat {
+			out = append(out, map[string]any{"type": "model", "id": mo.ID, "display_name": mo.ID, "created_at": created})
 		}
 	}
 	return out

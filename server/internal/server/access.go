@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"math"
 	"net/http"
 	"slices"
@@ -696,25 +697,63 @@ func (s *Server) visibleOffers(p *auth.Principal, id string, cands []nodes.Candi
 	return os
 }
 
-// visibleModel is model id as p may see it: the description from the best node p may use and the names of those
-// nodes as p sees them (another account's device by its alias); false when there is none.
+// visibleModel is model id as p may see it: the description from the nodes p may use (describedTo) and the names of
+// those nodes, best first, as p sees them (another account's device by its alias); false when there is none. The admin
+// sees every node, but the task is the one on the nodes that run the admin's requests, when there are any.
 func (s *Server) visibleModel(p *auth.Principal, id string) (protocol.Model, []string, bool) {
+	os := s.visibleOffers(p, id, s.nodes.Candidates(id))
 	if p.Kind == auth.KindAdmin {
-		return s.nodes.Model(id)
-	}
-	cands := s.nodes.Candidates(id)
-	vis := s.visibleNodes(p, id, cands)
-	var mo protocol.Model
-	names := []string{}
-	for _, c := range cands {
-		if shown, ok := vis[c.Name]; ok {
-			if len(names) == 0 {
-				mo = c.Model
+		mo, names, ok := s.nodes.Model(id)
+		if len(os) > 0 {
+			if own := describedTo(p, os); own.Task != mo.Task {
+				mo = own
 			}
-			names = append(names, shown)
+		}
+		return mo, names, ok
+	}
+	if len(os) == 0 {
+		return protocol.Model{}, nil, false
+	}
+	mo := describedTo(p, os)
+	slices.SortFunc(os, func(a, b offer) int { return a.rank - b.rank })
+	names := make([]string, len(os))
+	for i, o := range os {
+		names[i] = s.shownName(o)
+	}
+	return mo, names, true
+}
+
+// describedTo is the model of os, which are not empty, as the best node reports it. Another account's node that reports
+// another task than p's own node, or without one than the first of os, does not count.
+func describedTo(p *auth.Principal, os []offer) protocol.Model {
+	best := os[max(0, slices.IndexFunc(os, func(o offer) bool { return o.seller == p.Owner }))]
+	for _, o := range os {
+		if o.rank < best.rank && o.modelInfo.Task == best.modelInfo.Task {
+			best = o
 		}
 	}
-	return mo, names, len(names) > 0
+	return best.modelInfo
+}
+
+// visibleModels yields what visibleModel says of each model in p's scope, by id; of one model only when only is its id.
+func (s *Server) visibleModels(p *auth.Principal, only string) iter.Seq2[protocol.Model, []string] {
+	return func(yield func(protocol.Model, []string) bool) {
+		ids := []string{only}
+		if only == "" {
+			ids = nil
+			for _, e := range s.nodes.Catalog() {
+				ids = append(ids, e.Model.ID)
+			}
+		}
+		for _, id := range ids {
+			if !p.Allows(id) {
+				continue
+			}
+			if mo, names, ok := s.visibleModel(p, id); ok && !yield(mo, names) {
+				return
+			}
+		}
+	}
 }
 
 // listingIndex maps node + "\x00" + model to its listing.

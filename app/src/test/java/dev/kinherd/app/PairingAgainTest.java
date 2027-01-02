@@ -94,33 +94,60 @@ public class PairingAgainTest {
         }
     }
 
+    final Context app = new ContextWrapper(null) {
+        @Override public Context getApplicationContext() { return this; }
+        @Override public File getExternalFilesDir(String type) { return tmp.getRoot(); }
+        @Override public SharedPreferences getSharedPreferences(String name, int mode) { return PREFS; }
+    };
+
+    /** Pairs with {@code request} from every source over this gateway.conf, which has to stay as it is; what the refusal says. */
+    String refusedByPair(String conf, JSONObject request) throws Exception {
+        File f = NodePairing.confFile(app);
+        Files.write(f.toPath(), conf.getBytes(StandardCharsets.UTF_8));
+        String said = null;
+        for (NodePairing.Source by : NodePairing.Source.values()) {
+            try {
+                NodePairing.pair(app, PairingPayload.parse(request.toString()), by);
+                fail("paired again");
+            } catch (Exception e) {
+                assertTrue("not refused: " + e, e instanceof HubPin.RepointException);
+                said = e.getMessage();
+            }
+        }
+        assertEquals(conf, new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
+        return said;
+    }
+
+    static JSONObject request(String hub) throws Exception { return new JSONObject().put("v", 1).put("hub", hub).put("code", "K7TQ3MZA"); }
+
     /** The whole way: no request to the hub, so the code stays good, and the file stays as it was. */
     @Test public void aRefusedPairingSpendsNoCodeAndKeepsTheFile() throws Exception {
-        Context app = new ContextWrapper(null) {
-            @Override public Context getApplicationContext() { return this; }
-            @Override public File getExternalFilesDir(String type) { return tmp.getRoot(); }
-            @Override public SharedPreferences getSharedPreferences(String name, int mode) { return PREFS; }
-        };
-        File conf = NodePairing.confFile(app);
         try (ServerSocket hub = new ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))) {
             String origin = "https://127.0.0.1:" + hub.getLocalPort();
-            String byHand = "{\"name\": \"tv\", \"role\": \"node\",\n \"hub\": {\"url\": \"wss://hub.example.com\", \"token\": \"" + TOKEN + "\"}}\n";
-            String paired = "{\"name\": \"tv\", \"role\": \"node\", \"hub\": {\"url\": \"" + origin + "\"}}\n";
-            for (String text : new String[]{byHand, paired}) {
-                pin = text.equals(paired) ? new HubPin(origin, origin, null).toJson() : null;
-                Files.write(conf.toPath(), text.getBytes(StandardCharsets.UTF_8));
-                for (NodePairing.Source by : NodePairing.Source.values()) {
-                    try {
-                        NodePairing.pair(app, PairingPayload.parse("{\"v\":1,\"hub\":\"" + origin + "\",\"code\":\"K7TQ3MZA\"}"), by);
-                        fail("paired again");
-                    } catch (Exception e) {
-                        assertTrue("not refused: " + e, e instanceof HubPin.RepointException && e.getMessage().startsWith("this device is paired with " + (pin == null ? HUB : origin) + " already"));
-                    }
-                }
-                assertEquals(text, new String(Files.readAllBytes(conf.toPath()), StandardCharsets.UTF_8));
-            }
+            saysWhatToDo(refusedByPair("{\"name\": \"tv\", \"role\": \"node\",\n \"hub\": {\"url\": \"wss://hub.example.com\", \"token\": \"" + TOKEN + "\"}}\n", request(origin)));
+            pin = new HubPin(origin, origin, null).toJson();
+            String said = refusedByPair("{\"name\": \"tv\", \"role\": \"node\", \"hub\": {\"url\": \"" + origin + "\"}}\n", request(origin));
+            assertTrue(said, said.startsWith("this device is paired with " + origin + " already"));
             hub.setSoTimeout(200);
             try { hub.accept().close(); fail("the hub was asked"); } catch (SocketTimeoutException expected) { }
+        }
+    }
+
+    /** One answer for a paired device, whatever is wrong with the request or the file besides: only a reset helps. */
+    @Test public void aPairedDeviceIsToldSoBeforeAnythingElse() throws Exception {
+        pin = new HubPin(HUB, WS, "ab".repeat(32)).toJson();
+        saysWhatToDo(refusedByPair(PAIRED, request(HUB)));
+        saysWhatToDo(refusedByPair(PAIRED, request(HUB).put("hubCertSha256", "cd".repeat(32)))); // the hub has a new certificate
+        saysWhatToDo(refusedByPair(PAIRED, request(HUB).put("hubCertSha256", "ab".repeat(32))));
+        saysWhatToDo(refusedByPair(PAIRED, request("https://other.example")));
+        saysWhatToDo(refusedByPair("{broken", request(HUB)));
+    }
+
+    @Test public void aPinThatCannotBeReadIsRefusedInItsOwnWords() throws Exception {
+        pin = "{}";
+        for (String conf : new String[]{PAIRED, BY_HAND}) {
+            String said = refusedByPair(conf, request(HUB));
+            assertTrue(said, said.contains("hub pin cannot be read") && said.contains("Reset pairing"));
         }
     }
 }

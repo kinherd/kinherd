@@ -106,17 +106,17 @@ final class NodePairing {
     static Outcome pair(Context ctx, PairingPayload p, Source source) throws Exception {
         Context app = ctx.getApplicationContext();
         if (!PairingProgress.current().inFlight()) PairingProgress.publish(PairingProgress.contacting(p.hub, p.deviceFlow()));
-        String oldPin = CoreHolder.vault(app).pin();
-        HubPin.checkRepoint(oldPin, p.hub, p.hubCertSha256); // refuses another hub, or a weaker / other certificate, while paired
-        String cert = HubPin.certFor(oldPin, p.hubCertSha256);
         String text = readConf(app);
+        JSONObject cur;
+        try { cur = text.isEmpty() ? new JSONObject() : new JSONObject(text); } catch (Exception e) { cur = new JSONObject(); }
+        checkUnpaired(CoreHolder.vault(app), cur); // first: what the checks below advise does not help a device that has a hub
+        String oldPin = CoreHolder.vault(app).pin();
+        HubPin.checkRepoint(oldPin, p.hub, p.hubCertSha256); // refuses while the stored pin cannot be read
+        String cert = HubPin.certFor(oldPin, p.hubCertSha256);
         try { ConfigEdits.checkPairable(text, Build.MODEL); } // before the code is spent and the token is saved
         catch (ConfigException e) {
             throw new ConfigException("gateway.conf is broken: " + e.getMessage() + ". Correct it, or reset the pairing to start with a new one");
         }
-        JSONObject cur;
-        try { cur = text.isEmpty() ? new JSONObject() : new JSONObject(text); } catch (Exception e) { cur = new JSONObject(); }
-        checkUnpaired(CoreHolder.vault(app), cur);
         String name = cur.optString("name", "").trim();
         if (name.isEmpty()) name = Build.MODEL;
         PairingClient.Result r;
@@ -173,11 +173,12 @@ final class NodePairing {
     /**
      * Refuses while this device has a hub: a pairing, or a hub block in gateway.conf with a key written by hand, which
      * the new pairing would replace. A block that no key belongs to is not in use; a pairing completes it.
+     * A pin that cannot be read names no hub: {@link HubPin#checkRepoint} refuses it in words of its own.
      */
     static void checkUnpaired(TokenVault vault, JSONObject conf) throws HubPin.RepointException {
         HubPin pin = HubPin.fromJson(vault.pin());
         JSONObject block = conf.optJSONObject("hub");
-        if (pin == null && (block == null || block.optString("token", "").isEmpty() && vault.get() == null)) return;
+        if (pin != null ? pin.unreadable : block == null || block.optString("token", "").isEmpty() && vault.get() == null) return;
         String hub = pin != null ? pin.pairOrigin : HubPin.origin(block.optString("url", ""));
         throw new HubPin.RepointException("this device is paired with " + (hub == null ? "a hub" : hub) + " already"
                 + (pin != null ? "; reset the pairing first" : ", by the hub block in gateway.conf; reset the pairing first, which removes that block")

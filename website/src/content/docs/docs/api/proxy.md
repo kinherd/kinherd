@@ -118,8 +118,8 @@ credits. Image classifiers do not work through the proxy: call them with [the Py
 
 Two cases are found out only by the answer, and that request has run and may have cost credits:
 
-- Several devices offer the model, and the hub does not say which task it has on the one you have pinned. The list of models
-  names only the task on the first device of its `nodes`.
+- The hub is older and does not say which task the model has on each device, and several devices offer the model. The proxy
+  then knows only the task on the device that the hub names first, which may not be the one you have pinned.
 - The device does something else than the hub says, or than it did before: once a model has done its task, the proxy does not
   ask for it again until an answer shows another one.
 

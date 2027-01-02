@@ -324,13 +324,15 @@ still learn nothing: the answer is sealed to the client's one-time key).
 
 ```json
 {"model": "clip-l14-336", "keys": [
-  {"node": "pixel-7-pro", "jobKey": { … bundle … }, "fingerprint": "<64 hex>", "short": "7c1e 0a59 d3b2 6f84 91ac"}]}
+  {"node": "pixel-7-pro", "jobKey": { … bundle … }, "fingerprint": "<64 hex>", "short": "7c1e 0a59 d3b2 6f84 91ac",
+   "task": "image-embedding"}]}
 ```
 
-It lists the nodes this key may use for the model (own nodes, and other owners' listings it may use) that are
-online and advertise a valid job key, in the hub's ranking order. `node` is the name to bind to (§3): another
-account's device appears under its seller alias when it supports one (§3, *Seller alias*). For a chat model the list
-leaves out the Linux and Mac nodes that refuse sealed chats (§6, *Sealed chat*). Model not in scope or not served → 404
+It lists the nodes this key may use for the model (own nodes, and other owners' listings it may use) that are online
+and advertise a valid job key, in the hub's ranking order. `node` is the name to bind to (§3): another account's device
+appears under its seller alias when it supports one (§3, *Seller alias*). `task` is what this node offers the model
+for, which may differ between nodes; a hub before this field leaves it out. For a chat model the list leaves out the
+Linux and Mac nodes that refuse sealed chats (§6, *Sealed chat*). Model not in scope or not served → 404
 `model_not_found`. `/v1/route` direct candidates carry the same `jobKey` of their node.
 
 In credits mode each entry also has its `price`, which holds for this key for 15 minutes ([CREDITS.md](CREDITS.md), "What

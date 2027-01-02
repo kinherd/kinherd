@@ -345,6 +345,11 @@ func TestProxySameModelForAnotherTask(t *testing.T) {
 	h.ask("carol.tv", 10, "labels", "odd")
 	key := h.buyer("app", 0)
 	picture := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("a picture"))
+	// The hub lists my own device first, as nobody has answered yet, but the pinned one does something else.
+	base, _ := startProxy(t, h.url, key, "-pin", "tv="+wrong)
+	if status, body, paid := h.request(base, "labels", []string{picture}, 0, nil); status != 400 || !strings.Contains(body, "nothing was sent") || paid != 0 || h.sent.Load() != 0 {
+		t.Errorf("only the device for another task: %d %s, paid %s, %d runs", status, body, paid, h.sent.Load())
+	}
 	for range 3 {
 		base, _ := startProxy(t, h.url, key, "-pin", "pc="+own, "-pin", "tv="+wrong)
 		if status, body, paid := h.request(base, "labels", []string{picture}, 0, nil); status != 200 || paid != 0 {

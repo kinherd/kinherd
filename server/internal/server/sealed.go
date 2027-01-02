@@ -281,7 +281,7 @@ func (s *Server) sealingKeysAPI(w http.ResponseWriter, r *http.Request, p *auth.
 			continue
 		}
 		fp := jk.Fingerprint()
-		keys = append(keys, map[string]any{"node": s.bindingName(o), "jobKey": jk, "fingerprint": fp, "short": sealing.Short(fp)}) // alias.go
+		keys = append(keys, map[string]any{"node": s.bindingName(o), "jobKey": jk, "fingerprint": fp, "short": sealing.Short(fp), "task": o.modelInfo.Task}) // alias.go
 	}
 	writeJSON(w, 200, map[string]any{"model": id, "keys": keys})
 }

@@ -791,11 +791,11 @@ func (h *priceHub) entriesOfRuns() (out []store.CreditEntry) {
 	}
 }
 
-// Without credits nothing changed: the answers of the key list, a sealed run and a route, byte for byte but for what is
-// new each time, with the older mode on and off.
+// Without credits the market adds nothing to the answers of the key list, a sealed run and a route: they are these, byte
+// for byte but for what is new each time, with the older mode on and off.
 func TestAnswersWithoutCredits(t *testing.T) {
 	vary := regexp.MustCompile(`"(fingerprint|kid|pub|sig|short|sealed)":"[^"]*"|"(iat|exp)":\d+|http://127\.0\.0\.1:\d+`)
-	const key = `{"fingerprint":"","jobKey":{"v":1,"kid":"","pub":"","iat":0,"exp":0,"device":{"alg":"ed25519","pub":""},"sig":""},"node":"bob.mac","short":""}`
+	const key = `{"fingerprint":"","jobKey":{"v":1,"kid":"","pub":"","iat":0,"exp":0,"device":{"alg":"ed25519","pub":""},"sig":""},"node":"bob.mac","short":"","task":"image-embedding"}`
 	const price = `"price":{"credits":0,"listing":null,"own":true}`
 	for _, market := range []bool{false, true} {
 		e := newEnv(t, func(c *config.Config) { c.Market.Enabled = market })

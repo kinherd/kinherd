@@ -461,7 +461,7 @@ func (s *Server) creditSealingKeys(ctx context.Context, w http.ResponseWriter, r
 		}
 		s.noteShownPrice(b.p.KeyID, id, o, now)
 		fp := jk.Fingerprint()
-		keys = append(keys, map[string]any{"node": s.bindingName(o), "jobKey": jk, "fingerprint": fp, "short": sealing.Short(fp), "price": price}) // alias.go
+		keys = append(keys, map[string]any{"node": s.bindingName(o), "jobKey": jk, "fingerprint": fp, "short": sealing.Short(fp), "task": o.modelInfo.Task, "price": price}) // alias.go
 	}
 	if len(keys) == 0 && free == 0 && pricedSeen && cheapestPrice > avail {
 		apierr.Write(w, apierr.InsufficientCredits, insufficientMsg(id, cheapestPrice, b.class, avail))

@@ -20,6 +20,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - If a device stops serving while the page is open, or pauses while you ask, the page says so in plain words.
 - Choosing another device or model clears the old answer.
 - Screen readers say when a picture was chosen.
+- After an update of the hub, the page never runs with an older script that a cache in front of the hub kept.
 
 **A computer that is in use**
 
@@ -71,6 +72,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - `kinherd proxy` refuses a model of the wrong kind before it sends your request, so it costs no credits: chats need a chat model, texts a text-embedding model, images an image-embedding model.
 - An embeddings request that mixes texts and images is refused at once, with the number of the input that does not fit.
 - Another device that offers the same model for something else no longer stops requests to the device you pinned.
+- When no device takes a sealed request now, the Python client says `busy` or `rate_limited`, with `Retry-After` in the error's `headers`. It said `job_key_unknown`.
 - When a page of a reverse proxy answers instead of the hub, the app gets a short error with the status, and `Retry-After` is passed on.
 - `kinherd proxy`, its docs and the Python README say what you can check on your own device, on a group's and on a stranger's, and what a pin does not protect against.
 - The docs and the Python error say what you see when a pinned device was installed again: a stranger's device comes back under a new name as an unknown device.

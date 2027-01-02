@@ -238,6 +238,8 @@ func TestBuyersRunsForNothing(t *testing.T) {
 // never send the buyer to a list without a device.
 func TestRestsWithNoOtherDeviceToUse(t *testing.T) {
 	const rests, busy, tooFew = "429 rate_limited: 5 of your requests reached the device and cost nothing", "429 busy", "402 insufficient_credits: costs 7 credits"
+	chat := fakenode.ChatModel("stub-embed")
+	chat.ManifestSHA256 = "the digest in the package store"
 	for name, c := range map[string]struct {
 		mut        func(*config.Config)
 		other      fakenode.Options
@@ -251,6 +253,8 @@ func TestRestsWithNoOtherDeviceToUse(t *testing.T) {
 		"no job key": {noKey: true, want: rests},
 		"no job key for this buyer": {mut: func(c *config.Config) { c.Market.PerBuyerKeys, c.Market.PerBuyerTimeoutMS = true, 100 },
 			other: fakenode.Options{Features: []string{protocol.FeaturePerBuyerKeys, protocol.FeatureSealAlias}}, want: rests},
+		"refuses sealed chats": {other: fakenode.Options{Models: []protocol.Model{chat},
+			Device: protocol.Device{Manufacturer: "Example", Model: "pc", SoC: "x", OS: "Linux 6.8.0", RAMMB: 1024}}, want: rests},
 		"above the limit":                          {dan: 7, limit: "3", route: true, want: rests},
 		"above the balance":                        {dan: 7, limit: "50", want: rests},
 		"above the balance, and so is the resting": {carol: 6, dan: 7, limit: "50", want: tooFew},
@@ -278,6 +282,9 @@ func TestRestsWithNoOtherDeviceToUse(t *testing.T) {
 				}()
 				eventually(t, "dan.pc is there", func() bool { return len(r.srv.nodes.Candidates("stub-embed")) == 2 })
 			} else {
+				r.srv.mcache.mu.Lock()
+				r.srv.mcache.manifests = map[string]manifestEntry{chat.ID + "@" + chat.Version: {sha256: chat.ManifestSHA256, task: chat.Task, exp: time.Now().Add(time.Hour)}}
+				r.srv.mcache.mu.Unlock()
 				r.device(r.owner("dan"), "dan.pc", true, c.other)
 			}
 			r.list("carol.tv", "stub-embed", c.carol*credits.Unit, store.VisibilityMarket)

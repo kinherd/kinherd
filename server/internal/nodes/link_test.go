@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -103,12 +104,16 @@ func TestCancelDuringWriteKeepsLink(t *testing.T) {
 	a := startRun(context.Background(), m, []byte("small"))
 	ra := n.run()
 	bctx, bcancel := context.WithCancel(context.Background())
-	b := startRun(bctx, m, make([]byte, 32<<20)) // the node does not read: the write blocks
-	time.Sleep(300 * time.Millisecond)
+	b := startRun(bctx, m, make([]byte, 1<<20))
+	_, rd, err := n.c.Reader(n.ctx) // the large frame has begun to arrive; until the node reads on, the write blocks
+	if err != nil {
+		t.Fatal(err)
+	}
 	bcancel()
 	time.Sleep(200 * time.Millisecond)
 	go func() {
 		n.answer(ra)
+		_, _ = io.Copy(io.Discard, rd)
 		for n.run().ID != "" {
 		}
 	}()

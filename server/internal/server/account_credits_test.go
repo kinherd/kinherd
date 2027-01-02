@@ -256,14 +256,17 @@ func TestAccountCreditsTemplateWithPrices(t *testing.T) {
 		"FeePercent": "15", "HavePrices": true, "PriceVersion": "v1",
 		"Prices": []creditPriceRow{{"clip-vit-b16", creditSizes{"4", "16", "64"}, "none"}},
 		"Devices": []creditDevice{{Name: "tv", Full: "alice.tv", Online: true, Models: []creditModel{
-			{Model: "clip-vit-b16", Priced: true, Suggested: "4", Shared: true}, {Model: "other", Priced: false}}}},
+			{Model: "clip-vit-b16", Priced: true, Suggested: "4", Shared: true}, {Model: "other", Priced: false}}},
+			{Name: "new", Online: true}, {Name: "away"}},
 		"Keys": []creditKey{{ID: 7, Name: "laptop", Market: true}}}
 	if err := e.srv.acct.pages["credits"].ExecuteTemplate(&sb, "layout.html", data); err != nil {
 		t.Fatal(err)
 	}
 	out := sb.String()
 	for _, want := range []string{`name="node" value="alice.tv"`, `name="model" value="clip-vit-b16"`, `value="1" checked data-autosubmit`,
-		`name="csrf"`, "No suggested price here yet", "<td>clip-vit-b16</td>", `action="/account/credits/keys/7/reach"`, `name="reach" value="own"`, "15%", "Price list v1"} {
+		`name="csrf"`, "No suggested price here yet", "<td>clip-vit-b16</td>", `action="/account/credits/keys/7/reach"`, `name="reach" value="own"`, "15%", "Price list v1",
+		`new <span class="badge on">online</span></h3>` + "\n  \n  " + `<p class="muted">No model is ready on this device.`,
+		`away <span class="badge">offline</span></h3>` + "\n  \n  " + `<p class="muted">This device has not reported any models yet.`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("template lacks %q", want)
 		}

@@ -826,8 +826,8 @@ same `chat.completion` (tool calls, `reasoning_content`, `usage`, llama-server s
   sealed envelope that this phone opened and the package is signed by a trusted key; else the answer is 403. The
   app says so in its hello (`sealed-others`), so a hub that relays unsealed chats sends those to another device that has the
   model. Without one it answers 412 `sealing_required`. Other owners therefore reach a chat model on a phone only with a
-  sealed request to `/v1/models/{id}/run` (or through the proxy, [PROXY.md](PROXY.md)), not with the OpenAI or Anthropic
-  routes of the hub. An older hub may pick the phone for an unsealed chat and then answers 502 `peer_unavailable`. A revoked package, a revocation list that is missing or too old, and a phone
+  sealed request to `/v1/models/{id}/run` (or through the proxy, [PROXY.md](PROXY.md)), not with the hub's
+  OpenAI or Anthropic API. An older hub may pick the phone for an unsealed chat and then answers 502 `peer_unavailable`. A revoked package, a revocation list that is missing or too old, and a phone
   that is paused by the owner protections answer 503.
   - One answer has at most **400 tokens**, or the package's `maxTokens` if that is less. The owner's own requests keep
     `maxTokens`.

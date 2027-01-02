@@ -47,7 +47,8 @@ func TestOtherOwnersRequestIsBounded(t *testing.T) {
 		if c.other {
 			job = otherJob(ctx)
 		}
-		body, _ := json.Marshal(map[string]any{"messages": []any{map[string]string{"role": "user", "content": "x"}}, "max_tokens": c.ask, "n": 5})
+		body, _ := json.Marshal(map[string]any{"messages": []any{map[string]string{"role": "user", "content": "x"}}, "max_tokens": c.ask, "n": 5,
+			"logprobs": true, "top_logprobs": 1000000})
 		if a := s.Chat(job, body, 4, nil); a.Status != 200 {
 			t.Fatalf("%s: %d %s", c.name, a.Status, a.Body)
 		}
@@ -57,8 +58,10 @@ func TestOtherOwnersRequestIsBounded(t *testing.T) {
 			t.Errorf("%s: max_tokens %v, want %d", c.name, sent["max_tokens"], c.want)
 		}
 		bounded := c.pkg && c.other
-		if _, n := sent["n"]; n == bounded {
-			t.Errorf("%s: n = %v", c.name, sent["n"])
+		for _, k := range []string{"n", "logprobs", "top_logprobs"} {
+			if _, passed := sent[k]; passed == bounded {
+				t.Errorf("%s: %s = %v", c.name, k, sent[k])
+			}
 		}
 		if cache, set := sent["cache_prompt"]; set != bounded || set && cache != false {
 			t.Errorf("%s: cache_prompt = %v", c.name, cache)

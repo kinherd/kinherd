@@ -259,10 +259,13 @@ func (s *Server) do(ctx context.Context, base string, req map[string]json.RawMes
 // package").
 const MaxOtherOwnerTokens = 400
 
-// boundOther bounds what another owner's request costs: the length of its answer (the new limit), one answer, and no use
-// of the prompts read before, whose timing would tell about other people's chats.
+// boundOther bounds what another owner's request costs: the length of its answer (the new limit), one answer, no
+// probabilities (llama-server lists as many tokens per token as asked for, up to its whole vocabulary), and no use of the
+// prompts read before, whose timing would tell about other people's chats.
 func boundOther(req map[string]json.RawMessage, limit int64) int64 {
-	delete(req, "n")
+	for _, k := range []string{"n", "logprobs", "top_logprobs"} {
+		delete(req, k)
+	}
 	req["cache_prompt"] = json.RawMessage("false")
 	return min(limit, MaxOtherOwnerTokens)
 }

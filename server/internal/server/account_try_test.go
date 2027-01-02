@@ -229,9 +229,9 @@ func TestTryLimits(t *testing.T) {
 			t.Errorf("request %d of 2 a minute: %d %v", i+1, st, m)
 		}
 	}
-	// the day's requests of this page count after a restart too: the count comes from the usage table
+	// the day's requests of this page count after a restart too, without the refused one: the count comes from the usage table
 	e.st.Flush()
-	if n, err := e.st.OwnerRequestsOnDay(owner, store.Day(time.Now())); err != nil || n != 3 {
+	if n, err := e.st.OwnerRequestsOnDay(owner, store.Day(time.Now())); err != nil || n != 2 {
 		t.Errorf("requests of the account today: %d %v", n, err)
 	}
 	set(func(n *store.Limits) { n.RatePerMin, n.DailyQuota = 0, 1 })
@@ -248,7 +248,7 @@ func TestTryLimits(t *testing.T) {
 			t.Errorf("over the day's quota: %d %v", st, m)
 		}
 	}
-	if n, err := e.st.OwnerRequestsOnDay(owner, store.Day(time.Now())); err != nil || n != 3 {
+	if n, err := e.st.OwnerRequestsOnDay(owner, store.Day(time.Now())); err != nil || n != 2 {
 		t.Errorf("requests of the account today, after its row was given away: %d %v", n, err)
 	}
 	// one request of the account at a time: refused while another runs, and each one that ends gives its place back

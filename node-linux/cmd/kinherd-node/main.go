@@ -763,6 +763,17 @@ func loadCachedBench(p config.Paths, cur probe.Probe) *probe.Bench {
 
 // ---- status ----
 
+// servingState says whether the node serves, and if not what it waits for, in the words of the hub's pages.
+func servingState(st node.Status) string {
+	switch {
+	case !st.Policy.Serving:
+		return "PAUSED — " + st.Policy.Reason
+	case st.Loading:
+		return "STARTING — waiting until it has started (the chat model loads)"
+	}
+	return "SERVING"
+}
+
 func cmdStatus(args []string) error {
 	fs := flag.NewFlagSet("status", flag.ExitOnError)
 	asJSON := fs.Bool("json", false, "print status.json")
@@ -835,16 +846,12 @@ func cmdStatus(args []string) error {
 		}
 		return nil
 	}
-	state := "PAUSED — " + st.Policy.Reason
-	if st.Policy.Serving {
-		state = "SERVING"
-	}
 	prio := ""
 	if st.Priority != "" && st.Priority != "unknown" { // a Mac does not say
 		prio = ", " + st.Priority
 	}
 	fmt.Printf("Node:     pid %d, up %s%s\n", st.PID, time.Since(st.StartedAt).Round(time.Second), prio)
-	fmt.Printf("Policy:   %s (since %s)\n", state, st.Policy.Since.Format("15:04:05"))
+	fmt.Printf("Policy:   %s (since %s)\n", servingState(st), st.Policy.Since.Format("15:04:05"))
 	if !st.Policy.Serving && !st.Policy.ResumeAt.IsZero() {
 		fmt.Printf("          earliest resume %s if nothing changes\n", st.Policy.ResumeAt.Format("15:04:05"))
 	}

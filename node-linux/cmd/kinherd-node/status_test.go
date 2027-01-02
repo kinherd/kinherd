@@ -58,6 +58,27 @@ func TestStatusSaysCPUIsNotVisible(t *testing.T) {
 	}
 }
 
+// While only a chat model loads the node serves nothing yet, and the hub's pages say "Waiting until it has started".
+func TestStatusOfANodeThatLoads(t *testing.T) {
+	p := pairedHome(t)
+	for _, c := range []struct {
+		serving, loading bool
+		want             string
+	}{
+		{true, true, "Policy:   STARTING — waiting until it has started (the chat model loads) (since "},
+		{true, false, "Policy:   SERVING (since "},
+		{false, false, "Policy:   PAUSED — user active (since "},
+	} {
+		st := node.Status{PID: os.Getpid(), UpdatedAt: time.Now(), Loading: c.loading, Policy: guest.Decision{Serving: c.serving, Reason: "user active"}}
+		if err := config.WriteJSON(filepath.Join(p.State, "status.json"), st); err != nil {
+			t.Fatal(err)
+		}
+		if out := status(t); !strings.Contains(out, c.want) {
+			t.Errorf("lacks %q:\n%s", c.want, out)
+		}
+	}
+}
+
 func TestStatusNamesAKnownPriority(t *testing.T) {
 	p := pairedHome(t)
 	for prio, end := range map[string]string{"nice 19, io class idle": ", nice 19, io class idle\n", "unknown": "s\n", "": "s\n"} {

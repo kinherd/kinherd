@@ -734,6 +734,7 @@ type Status struct {
 	StartedAt time.Time         `json:"startedAt"`
 	UpdatedAt time.Time         `json:"updatedAt"`
 	Policy    guest.Decision    `json:"policy"`
+	Loading   bool              `json:"loading,omitempty"` // the policy lets it serve, but it has only chat models that still load
 	Link      hub.LinkStatus    `json:"link"`
 	Models    []ModelStatus     `json:"models"`
 	Rejected  map[string]string `json:"rejected,omitempty"`
@@ -792,6 +793,7 @@ func (n *Node) Status() Status {
 	if !st.Policy.Serving {
 		st.Policy.Reason = waitingUntil(st.Policy.Reason)
 	}
+	st.Loading = st.Policy.Serving && n.loadingLocked()
 	for _, s := range n.sortedSlots() {
 		s.mu.Lock()
 		ms := ModelStatus{ID: s.pkg.Manifest.ID, Version: s.pkg.Manifest.Version, State: s.state, Error: s.err, Runs: s.runs,

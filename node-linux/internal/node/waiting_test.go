@@ -154,8 +154,14 @@ func TestWaitingNodeLoadsItsModel(t *testing.T) {
 		}
 		return strings.HasPrefix(s, "false (starting: the chat model loads) chat:")
 	})
+	if st := n.Status(); !st.Loading || !st.Policy.Serving {
+		t.Errorf("status while the model loads: loading %v, policy %+v", st.Loading, st.Policy)
+	}
 	health.Store(200)
 	h.until("true chat:loaded", gone)
+	if n.Status().Loading {
+		t.Error("status: still loading once the model answers")
+	}
 
 	pause(t, n)
 	h.until("false (user active; serving after 10m0s idle) chat:unloaded", nil)

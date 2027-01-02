@@ -595,7 +595,7 @@ func (a *accounts) creditsReport(w http.ResponseWriter, r *http.Request, sess st
 	}
 	if !dup {
 		a.s.creditsNudge()
-		a.event(u.Owner, "credits-reported", r, strconv.FormatInt(entry, 10))
+		a.event(u.Owner, "credits-reported", r, "") // not which use: this line stays longer than the report
 	}
 	to := "/account/credits"
 	if before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64); before > 0 {

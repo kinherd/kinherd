@@ -461,7 +461,8 @@ request that never was, also another key of the same account; a device key and t
 
 - **Limits**: an account reports at most 20 uses per UTC day (`429` with `Retry-After`).
 - **How long**: a use can be reported while the hub knows its other account, 90 days. The report and its event are
-  deleted when that ends, and with the account that made it.
+  deleted when that ends, and with the account that made it. The account's activity says that a use was reported from the
+  page Credits and when, not which one.
 - **Operator**: the event `credits.reported`, and `GET /v1/admin/credits/reports`. Both name the accounts, the device and
   the entries by id. `earn` is the entry that a reversal takes back.
 

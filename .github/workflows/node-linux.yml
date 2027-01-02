@@ -147,8 +147,8 @@ jobs:
         with:
           module: node-linux
           job: build
-      - name: Cross-build linux/amd64 and linux/arm64
-        run: make -j2 amd64 arm64 VERSION="0.0.0-ci.${GITHUB_SHA::12}"
+      - name: Cross-build for Linux and the Mac, amd64 and arm64
+        run: make -j2 amd64 arm64 darwin-amd64 darwin-arm64 VERSION="0.0.0-ci.${GITHUB_SHA::12}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kinherd-node-linux

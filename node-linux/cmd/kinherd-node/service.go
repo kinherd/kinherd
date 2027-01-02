@@ -349,7 +349,7 @@ func cmdInstall(args []string) error {
 	restart := fs.Bool("restart", false, "restart the node even when the service file did not change (after editing config.json)")
 	fs.Parse(args)
 	if err := serviceAvailable(); err != nil {
-		return fmt.Errorf("%w; run the node yourself: kinherd-node run (e.g. under your init system, tmux or a container entrypoint)", err)
+		return fmt.Errorf("%w; run the node yourself, e.g. under your init system, tmux or a container entrypoint: %s", err, runByHand)
 	}
 	started, err := installService(*noStart, *restart)
 	if err != nil {

@@ -412,7 +412,8 @@ func cmdPair(args []string) error {
 	if old != nil {
 		fmt.Println(removeOldKey(ctx, p, old))
 	}
-	fmt.Println("Next: kinherd-node install   (the service; or: kinherd-node run)   then   kinherd-node up   (chat models, wait until online)")
+	fmt.Println("Next: kinherd-node install   (the service)   then   kinherd-node up   (chat models, wait until online)")
+	fmt.Println("Without the service: " + runByHand)
 	return nil
 }
 

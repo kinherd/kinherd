@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -124,6 +125,7 @@ func TestUpNamesTheCommandToStartTheNode(t *testing.T) {
 	}
 	check(up("--no-wait"), "the node is not started as a service", true)
 	check(up("--no-service"), "the node is not running", true)
+	check(fmt.Sprint(cmdInstall(nil)), "run the node yourself", true)
 
 	model, bin := filepath.Join(p.Data, "a.gguf"), filepath.Join(p.Data, "llama-server")
 	if err := errors.Join(os.MkdirAll(p.Data, 0o700), os.WriteFile(model, []byte("x"), 0o600), os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755),

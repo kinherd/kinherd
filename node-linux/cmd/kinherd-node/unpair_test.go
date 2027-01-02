@@ -199,6 +199,9 @@ func TestPairRemovesNothingTheFirstTime(t *testing.T) {
 	if err != nil || strings.Contains(out, "old key") || h.said() != "" {
 		t.Errorf("%v, unpair requests %q\n%s", err, h.said(), out)
 	}
+	if !strings.Contains(out, "Without the service: kinherd-node run --always (with --always it also answers on battery") {
+		t.Errorf("how to start the node by hand: %s", out)
+	}
 }
 
 // Without the hub's public address the request goes to its LAN address, and only to the pinned certificate.

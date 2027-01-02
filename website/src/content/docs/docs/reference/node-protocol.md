@@ -138,7 +138,7 @@ Derivation, lifetimes and caching: [E2E.md](https://github.com/kinherd/kinherd/b
 {"type": "heartbeat", "models": [ … as in hello … ], "queue": 0}
 ```
 
-A node that pauses (the Linux node on battery or while its user is active) sends a heartbeat at once, so the hub
+A node that pauses (a computer on battery or while somebody uses it) sends a heartbeat at once, so the hub
 stops routing to it without dropping the connection: with `protections.serving: false` (see below; the hub routes
 only to nodes that report no protections or `serving: true`), or, from nodes without protections, with
 `"models": []`. A run that still arrives while paused gets 503 `unavailable` with `retryAfter`.
@@ -403,11 +403,17 @@ withdraws its direct advertisement (`"direct": {}`), and answers any run (relaye
 `retryAfter` 60. The hub routes no job to a node whose last `protections` say `serving: false`, whatever models its
 heartbeat lists: it lists them (the owner's pages show them as not serving now) but leaves the node out of
 `GET /v1/models` and the market, and wakes waiting requests when a heartbeat says `"serving": true` again. Such a
-hub says `"routesOnServing": true` in its welcome. The Android app keeps reporting its installed models while paused
-only to a hub that says so (the hello goes out before the welcome, so it carries `"models": []` while paused and a
-heartbeat with the full list follows the welcome at once); to an older hub, which would still route jobs to a node
-that lists a model, it sends `"models": []` while paused and the full list on resume, as older Android builds and
-nodes that prefer it do.
+hub says `"routesOnServing": true` in its welcome. The Android app and, after version 0.3.8, the Linux and Mac node keep
+reporting their models while paused only to a hub that says so (the hello goes out before the welcome, so it carries
+`"models": []` while paused and a heartbeat with the full list follows the welcome at once); to an older hub, which would
+still route jobs to a node that lists a model, they send `"models": []` while paused and the full list on resume, as older
+builds do.
+
+Each model keeps its true `state` while paused: a chat model whose memory was given back is `unloaded`, with `backend`
+null, and a model that stays in memory is `loaded`. On a Linux or Mac node a model whose last start failed, a revoked one
+and one whose publisher is no longer trusted are not listed, and a node that stops lists none. After a pause such a node
+reports `"serving": false` with the reason `starting: the chat model loads` until one of its models answers; a chat model
+that loads beside a model that answers is left out until it is loaded.
 
 ```json
 "protections": {"requireCharging": true, "requireIdle": true, "idleMinutes": 5, "screenOff": true,

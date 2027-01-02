@@ -289,6 +289,39 @@ func TestUnsealedChatsPassOverAPhone(t *testing.T) {
 	}
 }
 
+// The same on a hub with credits, for a phone that is shared in a group.
+func TestUnsealedChatsPassOverAPhoneInAGroup(t *testing.T) {
+	priv, trust := publisher(t)
+	f := newFriends(t, trust)
+	files := chatPkgFiles(t, priv, "talk", "1")
+	if r := f.do("POST", "/v1/admin/packages", adminKey, tarBytes(files), "Content-Type", "application/x-tar"); r.status != 201 {
+		t.Fatalf("upload: %d %s", r.status, r.body)
+	}
+	talk := fakenode.ChatModel("talk")
+	talk.ManifestSHA256 = manifestSum(files)
+	phone := f.device(f.bob, "bob.phone", true, fakenode.Options{Models: []protocol.Model{talk}, Features: []string{protocol.FeatureSealedOthers}})
+	f.shareWithAlice(phone, "talk")
+	ask := func() resp {
+		return f.do("POST", "/openai/v1/chat/completions", f.keys["alice"], []byte(`{"model":"talk","messages":[{"role":"user","content":"hi"}]}`))
+	}
+	if r := ask(); r.status != 412 || errCode(t, r) != "sealing_required" {
+		t.Errorf("only the phone: %d %s", r.status, r.body)
+	}
+	pc := f.device(f.bob, "bob.pc", true, fakenode.Options{Models: []protocol.Model{talk}})
+	f.shareWithAlice(pc, "talk")
+	for range 5 {
+		if r := ask(); r.status != 200 {
+			t.Errorf("phone and computer: %d %s", r.status, r.body)
+		}
+	}
+	if n := f.hits["bob.phone"].Load(); n != 0 {
+		t.Errorf("the phone got %d unsealed chats", n)
+	}
+	if r, _ := f.sealedRunTo(f.keys["alice"], "talk", "bob.phone", f.jobs["bob.phone"], 100); f.hits["bob.phone"].Load() != 1 {
+		t.Errorf("sealed: %d %s", r.status, r.body)
+	}
+}
+
 // A chat on somebody else's device from end to end: the owner switches the model on, another account buys one sealed answer
 // and pays once, and the offer ends with the button or when the device says that it no longer runs the model in its sandbox.
 func TestChatForCredits(t *testing.T) {

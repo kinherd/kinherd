@@ -63,7 +63,7 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 	shares := sync.OnceValue(func() store.Shares { return s.sharesWith(b.p.Owner) })
 	var tiers [4][]offer
 	for _, c := range cands {
-		o := offer{node: c.Name, seller: s.ownerOfKey(c.KeyID), keyID: c.KeyID, rank: c.Rank, modelInfo: c.Model, lan: c.LAN, sealAlias: c.SealAlias}
+		o := offer{node: c.Name, seller: s.ownerOfKey(c.KeyID), keyID: c.KeyID, rank: c.Rank, modelInfo: c.Model, lan: c.LAN, sealAlias: c.SealAlias, sealedOthers: c.SealedOthers}
 		o.latency, _ = s.latencyOf(id, c.LatencyMS, c.Device)
 		if l := byNode[c.Name]; l != nil && l.Owner == o.seller { // a listing left over from a previous owner is void
 			o.listing = l

@@ -22,8 +22,12 @@ library has the primitives (`Sealing`) but `GatewayClient` /
 `DirectClient` do not seal on their own yet.
 
 **In the browser.** `/account/try` runs a model on the signed-in person's own devices. The page seals the picture or
-message, so the hub relays ciphertext as for every other client. It keeps a device's fingerprint in the browser after its
-first use and refuses another one until the person accepts it (§5). Two things are weaker than in a program:
+message, so the hub relays ciphertext as for every other client. It keeps an own device's fingerprint in the browser after its
+first use and refuses another one until the person accepts it (§5). In credits mode the page has a switch, off at each load,
+for models that no own device answers with now: it then also seals to somebody else's device, one that a trusted group shares
+or one on the market. The owner of that device can read what it opens. The page checks the signature of such a device's key,
+but does not keep or show its fingerprint, so here you trust the hub to name a real device. Two things are weaker than in a
+program:
 
 - **The hub serves the script.** Whoever can change `sealed.js` or `try.js` on the hub, or on a proxy that ends TLS in
   front of it, can make the page send the content somewhere else before it is sealed, and can change what the page says

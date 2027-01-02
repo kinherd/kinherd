@@ -99,7 +99,7 @@ type Server struct {
 	prepMu   sync.Mutex
 	landlock string // what the start helper reported about Landlock (LandlockYes/LandlockNo line)
 	sbox     *SandboxStatus
-	// reach ends (lose) when nothing listens any more at a url model's address (external): its running requests end too.
+	// reach ends (lose) when connections to a url model's address fail (external): its running requests end too.
 	reach context.Context
 	lose  context.CancelFunc
 }
@@ -516,7 +516,7 @@ func (s *Server) external(ctx context.Context) error {
 	s.set(func() { s.base, s.state, s.err = base, StateLoading, "" })
 	t := time.NewTicker(s.LoadPoll)
 	defer t.Stop()
-	failed := 0 // health checks in a row that got no connection; a check that only took too long says nothing: the server may be busy
+	failed := 0 // health checks in a row whose connection failed; a check that only took too long says nothing: the server may be busy
 	for {
 		code, err := s.health(ctx, base)
 		var conn *net.OpError

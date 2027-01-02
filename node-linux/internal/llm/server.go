@@ -67,6 +67,7 @@ type Server struct {
 	lastRun   bool          // StartNoMore: what runs goes on, nothing starts
 	changed   chan struct{} // closed and replaced when active changes
 	state     string
+	broken    bool // see Broken
 	err       string
 	backend   string
 	base      string
@@ -359,6 +360,10 @@ func (s *Server) backendLocked() string {
 // Ready reports whether the model answers requests now.
 func (s *Server) Ready() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.state == StateLoaded }
 
+// Broken reports whether the last start of the model, or the last look at a url model, failed. That holds while the model
+// is inactive or tried again, until it is loaded.
+func (s *Server) Broken() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.broken }
+
 // SetActive starts (true) or stops (false) the model; Run does the work.
 func (s *Server) SetActive(on bool) {
 	s.mu.Lock()
@@ -401,7 +406,12 @@ func (s *Server) watch() (bool, <-chan struct{}) {
 	return s.active, s.changed
 }
 
-func (s *Server) set(f func()) { s.mu.Lock(); f(); s.mu.Unlock() }
+func (s *Server) set(f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f()
+	s.broken = s.state == StateError || s.broken && s.state != StateLoaded
+}
 
 // Run supervises the model until ctx ends (then llama-server is stopped).
 func (s *Server) Run(ctx context.Context) {

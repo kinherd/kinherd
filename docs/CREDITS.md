@@ -417,7 +417,9 @@ Any client key of the owner (the admin key with `?owner=`). `403 market_disabled
 
 `/account/credits` (signed in, credits mode): available, pending (and when the next lot becomes available), held,
 today's earnings against the cap, the suggested prices, the history (`?before=` for older entries), spend and earnings
-per day for 30 days, and the account's devices × models with a switch to share each for credits.
+per day for 30 days, and the account's devices × models with a switch to share each for credits. A chat model that is not
+a signed package of this hub, such as every chat model of a Linux or Mac node, has no switch and no price: the page says
+that only its owner can use it. When it was shared before, a button switches that off.
 
 - `POST /account/credits/share` (`node`, `model`, `on` = `1|0`): turns the listing on the market on or off. With a field
   `price` instead of `on` it changes only the price of a small request; empty follows the suggested price.

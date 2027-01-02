@@ -26,8 +26,9 @@ import (
 
 // Backend is what the node offers over the link.
 type Backend interface {
-	// Models for hello / heartbeat; an empty list while the node is paused (so the hub routes elsewhere).
-	Models() []Model
+	// Models for hello / heartbeat: those that answer now, or, when the node does not serve, those that answer once it
+	// serves again.
+	Models(serving bool) []Model
 	Queue() int
 	// Run executes one job (blocking) and answers like the node's HTTP API would.
 	Run(ctx context.Context, model, contentType string, body []byte) (status int, answer json.RawMessage, retryAfter int)
@@ -515,7 +516,8 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 		}
 		return err
 	}
-	hello := Hello{Type: TypeHello, Name: l.Name, AppVersion: l.AppVersion, Models: nonNil(l.Backend.Models()), Device: l.Device}
+	hello := Hello{Type: TypeHello, Name: l.Name, AppVersion: l.AppVersion, Device: l.Device}
+	hello.Models, hello.Protections = l.report(false)
 	if _, ok := l.Backend.(ChatBackend); ok {
 		hello.Features = []string{FeatureChatStream, FeatureCancel}
 		if l.JobKeys != nil {
@@ -532,7 +534,6 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 	if l.Probe != nil {
 		hello.Probe = l.Probe()
 	}
-	hello.Protections = l.protections()
 	if l.JobKeys != nil {
 		hello.JobKey = l.JobKeys.Bundle()
 	}
@@ -573,6 +574,13 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 		}
 	}
 	sendBench(false)
+	heartbeat := func() Heartbeat {
+		models, p := l.report(w.RoutesOnServing)
+		return Heartbeat{Type: TypeHeartbeat, Models: models, Queue: l.Backend.Queue(), Protections: p}
+	}
+	if p := l.protections(); p != nil && !p.Serving { // the hello left the models out
+		l.Nudge()
+	}
 	var failback atomic.Bool
 	go func() { // heartbeats, nudges, keep-alive pings and (on the public URL) LAN failback checks
 		hb := time.NewTicker(time.Duration(w.HeartbeatSec) * time.Second)
@@ -607,15 +615,16 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 				ccancel()
 				return
 			case <-hb.C:
-				if send(Heartbeat{Type: TypeHeartbeat, Models: nonNil(l.Backend.Models()), Queue: l.Backend.Queue(), Protections: l.protections(),
-					JobKey: l.heartbeatJobKey()}) != nil {
+				hb := heartbeat()
+				hb.JobKey = l.heartbeatJobKey()
+				if send(hb) != nil {
 					ccancel()
 					return
 				}
 				l.retryProof(send)
 				sendBench(false)
 			case <-nudge:
-				if send(Heartbeat{Type: TypeHeartbeat, Models: nonNil(l.Backend.Models()), Queue: l.Backend.Queue(), Protections: l.protections()}) != nil {
+				if send(heartbeat()) != nil {
 					ccancel()
 					return
 				}
@@ -726,6 +735,18 @@ func (l *Link) lanBack(ctx context.Context) (back, tried bool) {
 		}
 	}
 	return false, true
+}
+
+// report is what a hello or heartbeat says of the models and the protections. A hub that does not route on "serving"
+// (Welcome.RoutesOnServing; before the welcome nobody knows) gets no models from a node that does not serve: it would send
+// it jobs.
+func (l *Link) report(routesOnServing bool) ([]Model, *Protections) {
+	p := l.protections()
+	serving := p == nil || p.Serving
+	if !serving && !routesOnServing {
+		return []Model{}, p
+	}
+	return nonNil(l.Backend.Models(serving)), p
 }
 
 func (l *Link) protections() *Protections {

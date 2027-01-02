@@ -170,8 +170,7 @@ type acctNode struct {
 	Name, Link, AppVersion, Device string
 	Online                         bool
 	Models                         []string
-	Paused                         bool   // its protections say it does not serve now
-	Why                            string // Paused: in its own words, may be ""
+	Wait                           *waiting // the online device does not serve now
 	LastSeen                       time.Time
 	Served, Failures               int64
 }
@@ -212,9 +211,10 @@ func (a *accounts) homeWith(w http.ResponseWriter, r *http.Request, sess store.A
 
 // ownWay is where the account stands with its own devices.
 type ownWay struct {
-	State  string // none, offline, empty (no model), waiting (paused, or none of its models can be used now) or ready
-	Why    string // waiting: the device's own words, "" when it gives none
-	Old    bool   // a node with a chat model is too old to answer sealed chats
+	State  string // none, offline, empty (no model), waiting (a device waits, or none of the models can be used now) or ready
+	Device string // waiting: the device that Wait and Models are of, "" when none says that it waits
+	Wait   *waiting
+	Old    bool // a node with a chat model is too old to answer sealed chats
 	Models []string
 	More   int // further models that are not named
 }
@@ -263,11 +263,14 @@ func (a *accounts) twoWays(data map[string]any, u store.User) {
 			ids = append(ids, e.Model.ID)
 		}
 	}
-	own.Models, own.More = firstFew(ids)
 	for _, d := range devices {
 		switch {
-		case d.Online && (d.Paused || len(d.Models) > 0): // a paused device may list no model
-			own.State, own.Why = "waiting", firstNonEmpty(own.Why, d.Why)
+		case d.Online && (d.Wait != nil || len(d.Models) > 0): // an older node lists no model while it waits
+			own.State = "waiting"
+			if d.Wait != nil && (own.Wait == nil || len(own.Models) == 0 && len(d.Models) > 0) { // rather one that names its models
+				own.Device, own.Wait = d.Name, d.Wait
+				own.Models, own.More = firstFew(d.Models)
+			}
 		case d.Online && own.State != "waiting":
 			own.State = "empty"
 		case own.State == "none":
@@ -276,6 +279,7 @@ func (a *accounts) twoWays(data map[string]any, u store.User) {
 	}
 	if len(ids) > 0 {
 		own.State = "ready"
+		own.Models, own.More = firstFew(ids)
 	}
 
 	ls, err := a.s.st.MarketListings()
@@ -367,8 +371,8 @@ func (a *accounts) overview(data map[string]any, u store.User) error {
 		for _, m := range n.Models {
 			an.Models = append(an.Models, m.ID)
 		}
-		if n.Protections != nil && !n.Protections.Serving {
-			an.Paused, an.Why = true, n.Protections.Reason
+		if n.Online {
+			an.Wait = waitingFor(n.Protections)
 		}
 		nodes = append(nodes, an)
 	}

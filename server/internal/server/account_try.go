@@ -3,7 +3,7 @@
 package server
 
 import (
-	"cmp"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -88,10 +88,10 @@ type tryModel struct {
 // quietDevice is a device of the person that cannot answer now, or not with all its models.
 type quietDevice struct {
 	Name   string
-	States []string // off, old (see Old), empty (ready, but it offers no model: it has none, or none that runs), or what it waits for: see waitStates
+	State  string   // off, old (see Old) or empty (ready, but it offers no model: it has none, or none that runs); "" for one that waits
 	Old    []string // models that it cannot open sealed requests for
-	Idle   float64  // the minutes without use, or with the screen off, that its rules ask for
-	Reason string   // the device's own words, "" when it gives none
+	Wait   *waiting
+	Models []string // of one that waits
 }
 
 func (a *accounts) tryPage(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User) {
@@ -155,46 +155,87 @@ func (a *accounts) quietDevices(u store.User, models []tryModel, old map[string]
 	var out []quietDevice
 	for _, k := range keys {
 		name := shortName(u, k.Name)
-		d := quietDevice{Name: name, States: []string{"off"}, Old: old[name]}
+		d := quietDevice{Name: name, State: "off", Old: old[name]}
 		if k.Kind != store.KindNode || d.Old == nil && slices.ContainsFunc(models, func(m tryModel) bool { return slices.Contains(m.Devices, name) }) {
 			continue
 		}
 		if n, ok := online[k.ID]; ok {
-			if p := n.Protections; p != nil && !p.Serving {
-				d.States, d.Idle, d.Reason = waitStates(p.Reason), p.IdleMinutes, p.Reason
+			if d.Wait = waitingFor(n.Protections); d.Wait != nil {
+				d.State = ""
+				for _, m := range n.Models {
+					d.Models = append(d.Models, m.ID)
+				}
 			} else if d.Old != nil {
-				d.States = []string{"old"}
+				d.State = "old"
 			} else {
-				d.States = []string{"empty"}
+				d.State = "empty"
 			}
 		}
 		out = append(out, d)
 	}
-	off := func(d quietDevice) int { return slices.Index(d.States, "off") } // those last: -1 means no
-	slices.SortFunc(out, func(x, y quietDevice) int { return cmp.Or(off(x)-off(y), strings.Compare(x.Name, y.Name)) })
+	slices.SortFunc(out, func(x, y quietDevice) int {
+		switch { // those that are off last
+		case x.State == "off" && y.State != "off":
+			return 1
+		case y.State == "off" && x.State != "off":
+			return -1
+		}
+		return strings.Compare(x.Name, y.Name)
+	})
 	return out, nil
 }
 
-// waitStates sorts the reasons that the app and the node give (OwnerProtections.java, guest.go); paused: none of these.
-func waitStates(reason string) []string {
-	var out []string
-	for _, s := range []struct {
-		state string
-		words []string
-	}{
-		{"battery", []string{"on battery"}},
-		{"screen", []string{"screen o"}}, // on, or off for less than its minutes
-		{"in-use", []string{"user active", "CPU busy", "stay idle"}},
-		{"warm", []string{"device is warm", "hot ("}},
-		{"metered", []string{"metered data"}},
-		{"starting", []string{"starting", "checking the device"}},
-	} {
-		if slices.ContainsFunc(s.words, func(w string) bool { return strings.Contains(reason, w) }) {
-			out = append(out, s.state)
+// waits are the reasons for not serving that the app and the node give (OwnerProtections.java, guest.go, node.go), and what
+// the account pages say of each: the badge, and how the sentence "Waiting until ..." goes on.
+var waits = []struct {
+	state, badge, until string
+	minutes             bool // for as long as the device's rules ask for
+	words               []string
+}{
+	{"battery", "on battery", "it is plugged in", false, []string{"on battery"}},
+	{"screen", "screen on, or just switched off", "its screen is off", true, []string{"screen o"}}, // on, or off for less than its minutes
+	{"in-use", "in use, or just used", "nobody uses this computer", true, []string{"user active", "stay idle"}},
+	{"busy", "busy with other programs", "other programs leave it idle", true, []string{"CPU busy"}},
+	{"warm", "too warm", "it has cooled down", false, []string{"device is warm", "hot ("}},
+	{"metered", "on mobile data", "it is on Wi-Fi without a data limit", false, []string{"metered data"}},
+	{"starting", "starting", "it has started", false, []string{"starting", "checking the device"}},
+}
+
+// waiting says why a connected device does not serve now.
+type waiting struct {
+	States, Badges []string // see waits; paused: for a reason that is not among them
+	For            string   // goes on after "waiting": " until it is plugged in"
+}
+
+// waitingFor is nil for a device that serves, or that does not say.
+func waitingFor(p *protocol.Protections) *waiting {
+	if p == nil || p.Serving {
+		return nil
+	}
+	w := &waiting{}
+	var until []string
+	for _, x := range waits {
+		if !slices.ContainsFunc(x.words, func(s string) bool { return strings.Contains(p.Reason, s) }) {
+			continue
 		}
+		u := x.until
+		switch {
+		case !x.minutes || p.IdleMinutes <= 0:
+		case p.IdleMinutes == 1:
+			u += " for 1 minute"
+		default:
+			u += fmt.Sprintf(" for %g minutes", p.IdleMinutes)
+		}
+		w.States, w.Badges, until = append(w.States, x.state), append(w.Badges, x.badge), append(until, u)
 	}
-	if out == nil {
-		return []string{"paused"}
+	switch {
+	case until != nil:
+		w.For = " until " + strings.Join(until, " and ")
+	case p.Reason != "":
+		w.For = " (" + p.Reason + ")"
 	}
-	return out
+	if until == nil {
+		w.States, w.Badges = []string{"paused"}, []string{"paused"}
+	}
+	return w
 }

@@ -74,6 +74,7 @@
         <span>Last seen {{if .LastSeen.IsZero}}never{{else}}{{ago .LastSeen}}{{end}}</span>
         <span>Served {{.Served}}{{if .Failures}} ({{.Failures}} failed){{end}}</span>
         {{if .Models}}<span>{{range .Models}}<code>{{.}}</code> {{end}}</span>{{end}}
+        {{with .Wait}}<span>Waiting{{.For}}</span>{{end}}
       </div>
     </li>{{end}}
   </ul>
@@ -143,7 +144,7 @@
       {{else}}<p>You have no device yet. <a href="/account/devices">Add a device</a></p>{{end}}
       {{else if eq .Own.State "offline"}}<p>None of your devices is connected now. A device connects by itself when it has internet and Kinherd runs on it.</p>
       {{else if eq .Own.State "empty"}}<p>Connected, but no model is ready. On a computer, <a href="https://kinherd.dev/docs/getting-started/quickstart/#3-give-it-a-chat-model">add a chat model</a>. A phone or TV gets its models from recipes: see Recipes in its app.</p>
-      {{else if eq .Own.State "waiting"}}<p>Connected, but no model is served now{{with .Own.Why}}: {{.}}{{end}}.</p>
+      {{else if eq .Own.State "waiting"}}{{if .Own.Wait}}<p><strong>{{.Own.Device}}</strong> is waiting{{.Own.Wait.For}}.{{if .Own.Models}} Its models: {{template "names" .Own}}.{{end}}</p>{{else}}<p>Connected, but no model is served now.</p>{{end}}
       {{else}}<p>Ready now: {{template "names" .Own}}.</p>
       <p><a href="/account/try">Try it</a> here in the browser. You need no key for that.</p>
       {{if not .Keys}}<p>Your app needs a key to use them. <a href="#new-key">Create a key</a></p>{{end}}{{end}}

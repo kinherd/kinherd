@@ -378,7 +378,7 @@ func TestTryPage(t *testing.T) {
 	waits := func(reason string) fakenode.Options {
 		return fakenode.Options{Protections: &protocol.Protections{RequireIdle: true, IdleMinutes: 5, Reason: reason}}
 	}
-	for name, reason := range map[string]string{"tablet": "on battery; screen on", "pc": "CPU busy (40 % by other processes); serving after 5m0s idle",
+	for name, reason := range map[string]string{"tablet": "on battery; screen on", "pc": "CPU busy (40 % by other processes); serving after 5m0s idle", "mini": "user active; serving after 5m0s idle",
 		"box": "hot (80 °C)", "pad": "screen off for less than 5 min", "car": "on mobile or metered data", "lamp": "a <new> reason"} {
 		e.sealedNode(owner, "alice."+name, waits(reason))
 	}
@@ -403,14 +403,15 @@ func TestTryPage(t *testing.T) {
 		`<form data-kind="labels" autocomplete="off"><fieldset disabled> <p class="where"><strong>mac</strong> answers, with the model <code>names</code>.</p>`,
 		`<option value="talk">mac or phone: talk</option> <option value="talk-2">mac: talk-2</option>`,
 		`This page has no form for <code>odd</code> on mac, but a program can use it.`,
-		`<li data-states="battery screen">`, `It answers as soon as it is plugged in and its screen has been off for 5 minutes.`,
-		`<div class="name">pad <span class="badge">screen on, or just switched off</span></div> <div class="meta"><span>It answers as soon as its screen has been off for 5 minutes.`,
+		`<li data-states="battery screen">`, `Waiting until it is plugged in and its screen is off for 5 minutes.</span> <span><code>stub-embed</code> </span>`,
+		`<div class="name">pad <span class="badge">screen on, or just switched off</span></div> <div class="meta"><span>Waiting until its screen is off for 5 minutes.`,
 		`<div class="name">oldphone <span class="badge">needs an update</span></div> <div class="meta"><span>Its Kinherd app or program is too old to use <code>stub-embed</code> here. Update it, then look again.</span>`,
 		`<div class="name">oldpc <span class="badge">needs an update</span></div> <div class="meta"><span>Its Kinherd app or program is too old to use <code>big</code>, <code>talk</code> here.`,
 		`<div class="name">oldbox <span class="badge">needs an update</span></div> <div class="meta"><span>Its Kinherd app or program is too old to use <code>big</code> here.`,
-		`<li data-states="in-use"> <div class="name">pc <span class="badge">in use, or just used</span></div> <div class="meta"><span>It answers as soon as it has had nothing else to do for 5 minutes.`,
+		`<li data-states="in-use"> <div class="name">mini <span class="badge">in use, or just used</span></div> <div class="meta"><span>Waiting until nobody uses this computer for 5 minutes.`,
+		`<li data-states="busy"> <div class="name">pc <span class="badge">busy with other programs</span></div> <div class="meta"><span>Waiting until other programs leave it idle for 5 minutes.`,
 		`<li data-states="warm"> <div class="name">box`, `<li data-states="metered"> <div class="name">car`,
-		`<div class="name">lamp <span class="badge">paused</span></div> <div class="meta"><span>It waits and says: a &lt;new&gt; reason.`,
+		`<div class="name">lamp <span class="badge">paused</span></div> <div class="meta"><span>Waiting (a &lt;new&gt; reason).`,
 		`<li data-states="off"> <div class="name">attic`, `<li data-states="empty"> <div class="name">new <span class="badge">no model ready</span></div> <div class="meta"><span>It answers as soon as a model that this page can use is running on it. On a computer, <code>kinherd-node status</code> says why it is not.</span>`,
 	} {
 		if !strings.Contains(page, want) {
@@ -425,7 +426,7 @@ func TestTryPage(t *testing.T) {
 	if t.Failed() {
 		t.Log(page)
 	}
-	if ks, _ := e.st.OwnerKeys(owner, true); len(ks) != 13 {
+	if ks, _ := e.st.OwnerKeys(owner, true); len(ks) != 14 {
 		t.Errorf("looking at the page made a row: %d", len(ks))
 	}
 
@@ -435,7 +436,7 @@ func TestTryPage(t *testing.T) {
 	}
 	away, dave := creditsUser(e, "dave")
 	e.sealedNode(dave, "dave.pad", fakenode.Options{Protections: &protocol.Protections{RequireIdle: true, ScreenOff: true, Reason: "screen on"}})
-	if _, page := away.get("/account/try"); !strings.Contains(page, "It answers as soon as its screen is off.") || !strings.Contains(page, "None of your devices can answer now") || strings.Contains(page, "no device yet") || strings.Contains(page, "try.js") {
+	if _, page := away.get("/account/try"); !strings.Contains(page, "Waiting until its screen is off.") || !strings.Contains(page, "None of your devices can answer now") || strings.Contains(page, "no device yet") || strings.Contains(page, "try.js") {
 		t.Errorf("with a waiting device only: %s", page)
 	}
 }

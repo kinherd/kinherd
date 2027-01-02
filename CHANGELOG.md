@@ -12,8 +12,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - Bold text, headings, lists and code in an answer are shown as such, not with their Markdown signs. Nothing in an answer becomes a link or a picture.
 - Two pictures: the page gives the number and explains how to read it.
 - Models that give raw scores show the names in order, without wrong percentages.
-- The page shows which of your devices are connected but waiting, and why.
-- A phone or TV that waits for its screen says so: "as soon as its screen has been off for 5 minutes".
+- The page shows which of your devices are connected but waiting, with their models, and why: "Waiting until nobody uses this computer for 10 minutes", "Waiting until its screen is off for 5 minutes".
 - A device that is too old for this page says "needs an update" and names the model.
 - A computer that is connected while its model server is down says "no model ready", and where to look for the reason.
 - Each answer names the device. Its sealing key is under "How this is protected", so you can compare it with the key the device shows.
@@ -21,6 +20,14 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - If a device stops serving while the page is open, or pauses while you ask, the page says so in plain words.
 - Choosing another device or model clears the old answer.
 - Screen readers say when a picture was chosen.
+
+**A computer that is in use**
+
+- A computer that waits because somebody uses it, it runs on battery or it is too warm still shows its models on the pages Credits, Overview and "Try it". Before, it looked like a computer without a model. This needs the new version of the node on the computer.
+- You can switch a model on for others and set its price while the computer waits. Others get it only while the computer is free.
+- A chat model on a computer has no switch and no price on Credits any more, because others never get it. The page says so: "Only you can use this model."
+- The three pages say what a device waits for in the same words, and `kinherd-node status` on the computer uses them too.
+- No request goes to a computer that waits, and it does not count as an offer on the market.
 
 **The market**
 

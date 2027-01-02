@@ -8,7 +8,6 @@
 {{- else}}<p class="where"><strong>{{template "devices" $first}}</strong> answers, with the model <code>{{$first.ID}}</code>.</p>
     <input type="hidden" data-model value="{{$first.ID}}">{{end}}{{end}}
 {{define "devices"}}{{range $i, $d := .Devices}}{{if $i}} or {{end}}{{$d}}{{end}}{{end}}
-{{define "minutes"}} for {{.}} minute{{if ne . 1.0}}s{{end}}{{end}}
 {{define "picture"}}<div class="picture" role="group" aria-label="{{.}}">
       <img alt="" hidden>
       <p class="sr" role="status"></p>
@@ -86,13 +85,14 @@
 {{with .Quiet}}
 <section class="card" aria-labelledby="try-quiet">
   <h2 id="try-quiet">{{if $.Models}}Not ready now{{else}}None of your devices can answer now{{end}}</h2>
-  <ul class="items stack">{{range .}}{{$d := .}}
-    <li data-states="{{range $i, $s := .States}}{{if $i}} {{end}}{{$s}}{{end}}">
-      <div class="name">{{.Name}}{{range .States}} <span class="badge">{{if eq . "off"}}not connected{{else if eq . "old"}}needs an update{{else if eq . "empty"}}no model ready{{else if eq . "battery"}}on battery{{else if eq . "screen"}}screen on, or just switched off{{else if eq . "in-use"}}in use, or just used{{else if eq . "warm"}}too warm{{else if eq . "metered"}}on mobile data{{else}}{{.}}{{end}}</span>{{end}}</div>
-      <div class="meta"><span>{{if eq (index .States 0) "paused"}}It waits{{with .Reason}} and says: {{.}}{{end}}.
-        {{- else if eq (index .States 0) "old"}}Its Kinherd app or program is too old to use {{range $i, $m := .Old}}{{if $i}}, {{end}}<code>{{$m}}</code>{{end}} here. Update it, then look again.
-        {{- else}}It answers as soon as {{range $i, $s := .States}}{{if $i}} and {{end -}}
-        {{if eq . "off"}}it is switched on and connected{{else if eq . "empty"}}a model that this page can use is running on it{{else if eq . "battery"}}it is plugged in{{else if eq . "screen"}}its screen {{if $d.Idle}}has been off{{template "minutes" $d.Idle}}{{else}}is off{{end}}{{else if eq . "in-use"}}it has had nothing else to do{{if $d.Idle}}{{template "minutes" $d.Idle}}{{end}}{{else if eq . "warm"}}it has cooled down{{else if eq . "metered"}}it is on Wi-Fi without a data limit{{else}}it has started{{end}}{{end}}.{{if eq (index .States 0) "empty"}} On a computer, <code>kinherd-node status</code> says why it is not.{{end}}{{end}}</span></div></li>{{end}}
+  <ul class="items stack">{{range .}}
+    {{with .Wait}}<li data-states="{{range $i, $s := .States}}{{if $i}} {{end}}{{$s}}{{end}}">{{else}}<li data-states="{{.State}}">{{end}}
+      <div class="name">{{.Name}}{{with .Wait}}{{range .Badges}} <span class="badge">{{.}}</span>{{end}}{{else}} <span class="badge">{{if eq .State "off"}}not connected{{else if eq .State "old"}}needs an update{{else}}no model ready{{end}}</span>{{end}}</div>
+      <div class="meta"><span>{{if .Wait}}Waiting{{.Wait.For}}.
+        {{- else if eq .State "old"}}Its Kinherd app or program is too old to use {{range $i, $m := .Old}}{{if $i}}, {{end}}<code>{{$m}}</code>{{end}} here. Update it, then look again.
+        {{- else if eq .State "off"}}It answers as soon as it is switched on and connected.
+        {{- else}}It answers as soon as a model that this page can use is running on it. On a computer, <code>kinherd-node status</code> says why it is not.{{end}}</span>
+        {{- with .Models}} <span>{{range .}}<code>{{.}}</code> {{end}}</span>{{end}}</div></li>{{end}}
   </ul>
   <form method="get" action="/account/try"><button type="submit" class="ghost">Look again</button></form>
 </section>

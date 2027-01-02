@@ -16,6 +16,7 @@ import (
 
 	"kinherd.dev/hub/server/internal/auth"
 	"kinherd.dev/hub/server/internal/credits"
+	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/recipe"
 	"kinherd.dev/hub/server/internal/store"
 )
@@ -64,7 +65,8 @@ type creditModel struct {
 	ID, Model string // ID: of its block on the page
 	Shared    bool
 	Serving   bool // in the device's current report and the device serves now: others can use it
-	Priced    bool // the table has a price; the rest is empty without one
+	OwnerOnly bool // others never get it, shared or not: see Server.ownerOnly
+	Priced    bool // the table has a price, and others can get the model; the rest is empty without one
 
 	Own, Suggested string      // the owner's price of a small request ("" when there is none), and the table's
 	Asks, Gets     creditSizes // what others pay, and what of it the owner gets
@@ -76,8 +78,29 @@ type creditModel struct {
 type creditDevice struct {
 	Name, Full string
 	Online     bool
-	Paused     string // why the online device does not serve now (its owner protections), or ""
+	Wait       *waiting // the online device does not serve now
 	Models     []creditModel
+}
+
+// CanDo is what the owner can do with the device's models for others now, "" when none of them can be offered.
+func (d creditDevice) CanDo() string {
+	switch {
+	case slices.ContainsFunc(d.Models, func(m creditModel) bool { return m.Priced && !m.Fixed }):
+		return "switch a model on for others and set its price"
+	case slices.ContainsFunc(d.Models, func(m creditModel) bool { return m.Priced }):
+		return "switch a model on for others"
+	}
+	return ""
+}
+
+// ownerOnly reports whether others never get the reported model m: a chat model that no signed package of this hub backs
+// (shareable).
+func (s *Server) ownerOnly(m protocol.Model) bool {
+	if m.Task != protocol.TaskChat {
+		return false
+	}
+	sum, task := s.storeManifest(m.ID, m.Version)
+	return m.Local || sum == "" || sum != m.ManifestSHA256 || task != protocol.TaskChat
 }
 
 type creditKey struct {
@@ -281,16 +304,19 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 	for _, l := range ls {
 		listings[l.Node+"\x00"+l.Model] = l
 	}
-	live := map[int64][]string{}
+	live := map[int64]map[string]protocol.Model{}
 	online := map[int64]bool{}
-	pausedWhy := map[int64]string{}
+	wait := map[int64]*waiting{}
 	for _, n := range a.s.nodes.Snapshot() {
 		online[n.KeyID] = n.Online
-		if n.Online && n.Protections != nil && !n.Protections.Serving {
-			pausedWhy[n.KeyID] = firstNonEmpty(n.Protections.Reason, "paused by its owner protections")
+		if n.Online {
+			wait[n.KeyID] = waitingFor(n.Protections)
+		}
+		if live[n.KeyID] == nil {
+			live[n.KeyID] = map[string]protocol.Model{}
 		}
 		for _, m := range n.Models {
-			live[n.KeyID] = append(live[n.KeyID], m.ID)
+			live[n.KeyID][m.ID] = m
 		}
 	}
 	var devs []creditDevice
@@ -306,14 +332,12 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 		}
 		have := map[string]bool{}
 		var ids []string
-		for _, m := range live[k.ID] {
-			if !have[m] {
-				have[m] = true
-				ids = append(ids, m)
-			}
+		for id := range live[k.ID] {
+			have[id] = true
+			ids = append(ids, id)
 		}
-		// models a recipe installed: a node reports its models only while it serves (charging, screen off, idle),
-		// so a device that has not served yet would otherwise offer nothing to share
+		// models a recipe installed: an older node reports its models only while it serves, so a device that has not
+		// served yet would otherwise offer nothing to share
 		rs, err := a.s.st.AppliedRecipes(k.Name)
 		if err != nil {
 			return nil, nil, err
@@ -337,17 +361,15 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 			}
 		}
 		sort.Strings(ids)
-		d := creditDevice{Name: shortName(u, k.Name), Full: k.Name, Online: online[k.ID], Paused: pausedWhy[k.ID]}
-		reported := map[string]bool{}
-		for _, m := range live[k.ID] {
-			reported[m] = true
-		}
+		d := creditDevice{Name: shortName(u, k.Name), Full: k.Name, Online: online[k.ID], Wait: wait[k.ID]}
 		for _, id := range ids {
-			// listed from a recipe or an earlier share but not in the current report, or the device is paused:
+			// listed from a recipe or an earlier share but not in the current report, or the device waits:
 			// shared or not, nobody can use it right now
 			l := listings[k.Name+"\x00"+id]
-			m := creditModel{ID: shareBlock(k.ID, id), Model: id, Shared: offered(l), Serving: d.Online && d.Paused == "" && reported[id]}
-			if havePrices {
+			mo, reported := live[k.ID][id]
+			m := creditModel{ID: shareBlock(k.ID, id), Model: id, Shared: offered(l), Serving: d.Online && d.Wait == nil && reported,
+				OwnerOnly: reported && a.s.ownerOnly(mo)}
+			if havePrices && !m.OwnerOnly {
 				l.Model = id
 				if !m.Shared && a.s.leftover(table, l) { // what the switch will do
 					l.Price = 0

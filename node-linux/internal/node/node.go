@@ -257,9 +257,10 @@ func (n *Node) nudge() {
 
 // ---- hub.Backend ----
 
-// Models are the loaded models, or none while paused or stopping (so the hub routes elsewhere).
-func (n *Node) Models() []hub.Model {
-	if !n.serving.Load() || n.stopping.Load() {
+// Models are the models that answer now; with serving false, also the chat models that will once the node serves again. A
+// broken, revoked or no longer trusted model is never among them, and a stopping node has none.
+func (n *Node) Models(serving bool) []hub.Model {
+	if n.stopping.Load() {
 		return []hub.Model{}
 	}
 	n.mu.Lock()
@@ -277,20 +278,65 @@ func (n *Node) Models() []hub.Model {
 			Input: in, Output: outp, ManifestSHA256: s.pkg.ManifestSHA256})
 	}
 	for _, l := range n.llms {
-		if !l.Ready() || n.slots[l.ID] != nil || n.revList().PackageRevoked(l.ID, llmVersion(l.Version), "") { // a package of the same id wins; revoked: not offered
+		st := l.Status()
+		if serving && st.State != llm.StateLoaded || l.Broken() || !n.offersLocked(l) {
 			continue
 		}
-		be := l.Status().Backend
 		v := l.Version
 		if v == "" {
 			v = "1"
 		}
 		// Local, without a manifest digest: the hub offers it to its owner only (and the model refuses other owners'
 		// jobs itself while it is owner-only: llm.Status.OwnerOnly)
-		out = append(out, hub.Model{ID: l.ID, Version: v, Task: "chat", Backend: &be, State: "loaded", Name: l.Name, MemoryMB: l.MemoryMB,
-			Local: true})
+		m := hub.Model{ID: l.ID, Version: v, Task: "chat", State: st.State, Name: l.Name, MemoryMB: l.MemoryMB, Local: true}
+		if st.State == llm.StateLoaded {
+			m.Backend = &st.Backend
+		}
+		out = append(out, m)
 	}
 	return out
+}
+
+// offersLocked reports whether the hub may hear of chat model l: a package of the same id wins, and a revoked one is not offered.
+func (n *Node) offersLocked(l *llm.Server) bool {
+	return n.slots[l.ID] == nil && !n.revList().PackageRevoked(l.ID, llmVersion(l.Version), "")
+}
+
+// protections are the policy and its verdict, as the hub hears them. A node that may serve but has only chat models that
+// still load does not serve yet: the hub goes on listing them and sends no jobs.
+func (n *Node) protections() *hub.Protections {
+	p := n.Settings.Policy
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	pr := &hub.Protections{RequireCharging: p.RequireAC, RequireIdle: p.RequireIdle, IdleMinutes: p.IdleMinutes, MaxTempC: p.MaxTempC,
+		AllowMetered: true, Serving: n.decision.Serving}
+	switch {
+	case !pr.Serving:
+		pr.Reason = n.decision.Reason
+	case n.loadingLocked():
+		pr.Serving, pr.Reason = false, "starting: the chat model loads"
+	}
+	return pr
+}
+
+// loadingLocked reports whether no model answers now and a chat model is about to.
+func (n *Node) loadingLocked() bool {
+	for _, s := range n.slots {
+		if n.servable(s) {
+			return false
+		}
+	}
+	loading := false
+	for _, l := range n.llms {
+		if !n.offersLocked(l) {
+			continue
+		}
+		if l.Ready() {
+			return false
+		}
+		loading = loading || l.Active() && !l.Broken()
+	}
+	return loading
 }
 
 // llm returns the chat model id, or nil.
@@ -361,12 +407,15 @@ func (n *Node) llmPIDs() []int {
 	return out
 }
 
-// llmReady is a signature of which chat models answer now (a change is sent to the hub at once).
+// llmReady is a signature of which chat models answer now or are broken (a change is sent to the hub at once).
 func (n *Node) llmReady() string {
 	var b strings.Builder
 	for _, l := range n.llms {
-		if l.Ready() {
+		switch {
+		case l.Ready():
 			b.WriteString(l.ID + ",")
+		case l.Broken():
+			b.WriteString(l.ID + " broken,")
 		}
 	}
 	return b.String()
@@ -700,6 +749,27 @@ type Status struct {
 	Revocations *RevStatus `json:"revocations,omitempty"`
 }
 
+// waitingUntil puts what the node waits for before the guest policy's reason, in the words of the hub's pages
+// (server/internal/server/account_try.go). Any other reason stays as it is.
+func waitingUntil(reason string) string {
+	var until []string
+	for _, w := range []struct{ word, until string }{
+		{"on battery", "it is plugged in"},
+		{"user active", "nobody uses this computer"},
+		{"stay idle", "nobody uses this computer"},
+		{"CPU busy", "other programs leave it idle"},
+		{"hot (", "it has cooled down"},
+	} {
+		if strings.Contains(reason, w.word) {
+			until = append(until, w.until)
+		}
+	}
+	if until == nil {
+		return reason
+	}
+	return "waiting until " + strings.Join(until, " and ") + " (" + reason + ")"
+}
+
 // Status is the current status.
 func (n *Node) Status() Status {
 	st := Status{PID: os.Getpid(), Version: n.Version, StartedAt: n.started, UpdatedAt: time.Now(), Priority: guest.Priority(),
@@ -719,6 +789,9 @@ func (n *Node) Status() Status {
 	st.Revocations = n.revStatus(time.Now())
 	n.mu.Lock()
 	st.Policy, st.Rejected, st.Recipe, st.PrioIssue = n.decision, n.rejected, n.recipeMsg, n.prioIssue
+	if !st.Policy.Serving {
+		st.Policy.Reason = waitingUntil(st.Policy.Reason)
+	}
 	for _, s := range n.sortedSlots() {
 		s.mu.Lock()
 		ms := ModelStatus{ID: s.pkg.Manifest.ID, Version: s.pkg.Manifest.Version, State: s.state, Error: s.err, Runs: s.runs,
@@ -814,18 +887,7 @@ func (n *Node) Serve(ctx context.Context) error {
 		default:
 		}
 	}
-	link.Protections = func() *hub.Protections {
-		p := n.Settings.Policy
-		n.mu.Lock()
-		d := n.decision
-		n.mu.Unlock()
-		pr := &hub.Protections{RequireCharging: p.RequireAC, RequireIdle: p.RequireIdle, IdleMinutes: p.IdleMinutes, MaxTempC: p.MaxTempC,
-			AllowMetered: true, Serving: d.Serving}
-		if !d.Serving {
-			pr.Reason = d.Reason
-		}
-		return pr
-	}
+	link.Protections = n.protections
 	if n.Settings.SendProbe && n.lastProbe() != nil {
 		link.Probe = n.lastProbe
 	}

@@ -37,11 +37,17 @@
   <p class="error" role="alert" data-role="error" hidden></p>
   {{if .Devices}}{{range .Devices}}{{$dev := .}}
   <h3>{{.Name}} {{if .Online}}<span class="badge on">online</span>{{else}}<span class="badge">offline</span>{{end}}</h3>
-  {{with .Paused}}<p class="muted small">Not serving now: {{.}}. It serves again when its protections allow (for example while charging with the screen off).</p>{{end}}
+  {{with .Wait}}<p class="muted small">Waiting{{.For}}.{{with $dev.CanDo}} You can {{.}} now. Others get it only while this device is free.{{end}}</p>{{end}}
   {{if .Models}}<ul class="items stack">{{range .Models}}{{$m := .}}
     <li id="{{.ID}}">
       <div class="name">{{.Model}}</div>
-      {{if or .Priced .Shared}}
+      {{if .OwnerOnly}}<p class="muted small">Only you can use this model. Others get a chat model from your device only if it is a signed package of this hub.</p>
+      {{if .Shared}}<form method="post" action="/account/credits/share">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="node" value="{{$dev.Full}}"><input type="hidden" name="model" value="{{.Model}}">
+        <p class="muted small">Sharing is switched on for it, but has no effect.</p>
+        <button type="submit" name="on" value="0" class="ghost">Switch sharing off<span class="sr"> for {{.Model}} on {{$dev.Name}}</span></button>
+      </form>{{end}}
+      {{else if or .Priced .Shared}}
       <form method="post" action="/account/credits/share" class="shareform">
         <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="node" value="{{$dev.Full}}"><input type="hidden" name="model" value="{{.Model}}">
         <input type="hidden" name="on" value="0">

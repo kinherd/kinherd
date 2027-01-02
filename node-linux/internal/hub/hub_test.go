@@ -33,7 +33,7 @@ type fakeBackend struct {
 	unsent   chan []BenchResult
 }
 
-func (b *fakeBackend) Models() []Model {
+func (b *fakeBackend) Models(serving bool) []Model {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.paused {

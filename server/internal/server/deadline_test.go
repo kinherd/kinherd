@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -105,40 +104,26 @@ func TestListenerSlowSealedUpload(t *testing.T) {
 	e.creditsOK()
 }
 
-// slowLink is the address of a link to the hub at hubURL that carries perSec bytes a second towards the node.
-func slowLink(t *testing.T, hubURL string, perSec int) string {
-	u, _ := url.Parse(hubURL)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
-	go func() {
-		for {
-			node, err := l.Accept()
-			if err != nil {
-				return
-			}
-			hub, err := net.Dial("tcp", u.Host)
-			if err != nil {
-				node.Close()
-				return
-			}
-			_ = hub.(*net.TCPConn).SetReadBuffer(64 << 10)
-			go func() { _, _ = io.Copy(hub, node); hub.Close() }()
-			go func() {
-				defer node.Close()
-				for buf := make([]byte, 64<<10); ; {
-					n, err := hub.Read(buf)
-					if _, werr := node.Write(buf[:n]); err != nil || werr != nil {
-						return
-					}
-					time.Sleep(time.Duration(n) * time.Second / time.Duration(perSec))
-				}
-			}()
-		}
-	}()
-	return "http://" + l.Addr().String()
+// slowLink is a listener of the hub whose connections carry perSec bytes a second towards the node. The hub's own write
+// waits, so it does not matter how much the machine would buffer.
+type slowLink struct {
+	net.Listener
+	perSec int
+}
+
+type slowConn struct {
+	net.Conn
+	perSec int
+}
+
+func (l slowLink) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	return slowConn{c, l.perSec}, err
+}
+
+func (c slowConn) Write(b []byte) (int, error) {
+	time.Sleep(time.Duration(len(b)) * time.Second / time.Duration(c.perSec))
+	return c.Conn.Write(b)
 }
 
 // deadlineWriter keeps the write deadline an answer got.
@@ -163,14 +148,18 @@ func TestAnswerAfterCoversTheWriteToANode(t *testing.T) {
 // listener's writeSec here, and still gets its 504. How long that may take: TestAnswerAfterCoversTheWriteToANode.
 func TestListenerSlowNodeLink(t *testing.T) {
 	e := newEnv(t, func(c *config.Config) { c.Timeouts.RequestSec, c.Timeouts.WriteSec = 1, 2 })
+	link := httptest.NewUnstartedServer(e.srv.Handler())
+	link.Listener = slowLink{link.Listener, 512 << 10}
+	link.Start()
+	defer link.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() {
-		_ = fakenode.Run(ctx, fakenode.Options{HubURL: slowLink(t, e.ts.URL, 4<<20), Token: e.key("tv", "node", nil, 0), Models: textModel()})
+	go func() { // a node that answers long after the run's time is up
+		_ = fakenode.Run(ctx, fakenode.Options{HubURL: link.URL, Token: e.key("tv", "node", nil, 0), Models: textModel(), Latency: slowRun})
 	}()
 	waitFor(t, "the node", func() bool { return e.srv.Nodes().Has("stub-text") })
 	key := e.key("app", "client", nil, 0)
-	text := strings.Repeat("word ", 9<<20/5) // 12 MB as base64
+	text := strings.Repeat("word ", 1<<20/5) // 1.4 MB as base64, 2.7 s on the link
 	for _, h2 := range []bool{false, true} {
 		ts := e.listener(h2)
 		t0 := time.Now()

@@ -114,7 +114,8 @@ above, 12 for `clip-vit-b16` means 12, 48 and 100.
   leaves out what no account outside the groups of a device's owner can get: a device that is frozen or has no sealing
   key, one whose owner may not earn that much today, a revoked model, a chat model that is not a signed package of this
   hub, every device while the hub's revocation list is out of date, and a device that does not apply that list or lacks
-  what `market.requireSealAlias` or `market.requirePerBuyerKeys` asks for.
+  what `market.requireSealAlias` or `market.requirePerBuyerKeys` asks for. `/public/market` shows the same as a page, for
+  every size and next to the suggested prices, without the test model `stub-embed`. Without credits mode it answers 404.
 
 The price is for one request, however long a chat answer gets: nodes report tokens and nothing signs them. A device
 that asks more for a small request than one buyer may pay its owner per day (`market.pairSharePercent` of

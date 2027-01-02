@@ -18,6 +18,7 @@ import (
 
 	"kinherd.dev/hub/server/internal/apierr"
 	"kinherd.dev/hub/server/internal/benchreg"
+	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/probe"
 	"kinherd.dev/hub/server/internal/store"
 )
@@ -29,6 +30,7 @@ import (
 //	GET /public/registry                    pick your device (?q= filters device classes)
 //	GET /public/registry/devices/{slug}     a device class: which models run, p50/p95 per backend, works/tweaks/fails
 //	GET /public/registry/models/{id}        a model: which device classes run it
+//	GET /public/market                      what is on offer for credits, as GET /public/v1/market has it (credits mode only)
 //	GET /public/v1/registry/index           the same as JSON (classes, models, cells)
 //	GET /public/v1/registry/devices/{slug}
 //	GET /public/v1/registry/models/{id}
@@ -50,7 +52,7 @@ var publicPages = func() map[string]*template.Template {
 	}
 	layout := template.Must(template.New("layout.html").Funcs(funcs).ParseFS(publicFS, "web/public/layout.html"))
 	out := map[string]*template.Template{}
-	for _, n := range []string{"index", "device", "model"} {
+	for _, n := range []string{"index", "device", "model", "market"} {
 		out[n] = template.Must(template.Must(layout.Clone()).ParseFS(publicFS, "web/public/"+n+".html"))
 	}
 	return out
@@ -298,7 +300,63 @@ func writeCached(w http.ResponseWriter, r *http.Request, b []byte, contentType s
 	_, _ = w.Write(b)
 }
 
-// publicRegistryHTML serves /public/registry*: GET only, the registry rate limit, a strict CSP.
+// testModel is what the test node (cmd/fakenode) serves; the market page leaves it out.
+const testModel = "stub-embed"
+
+// publicOffer is a model on the market page.
+type publicOffer struct {
+	Model, Task string
+	Devices     int
+	Sizes       []offerSize
+}
+
+type offerSize struct {
+	Name            string
+	From, Suggested credits.Micro
+}
+
+func publicOffers(rows []marketRow, t credits.PriceTable) []publicOffer {
+	var out []publicOffer
+	for _, m := range rows {
+		small, priced := t.Price(m.Model, credits.SizeS)
+		if m.Model == testModel || !priced {
+			continue
+		}
+		from, suggested := t.PricesAt(m.MinPrice), t.PricesAt(small)
+		o := publicOffer{Model: m.Model, Task: m.Task, Devices: m.Listings}
+		for i, name := range []string{"Small", "Medium", "Large"} {
+			c := credits.SizeClasses[i]
+			o.Sizes = append(o.Sizes, offerSize{name, from[c], suggested[c]})
+		}
+		out = append(out, o)
+	}
+	return out
+}
+
+// marketPage is the data of /public/market, or an error when the page would be empty only because a read failed.
+func (s *Server) marketPage() (map[string]any, error) {
+	now := time.Now()
+	t, priced := s.priceTable(now)
+	offers := publicOffers(s.marketRows(), t)
+	if len(offers) == 0 { // priceTable and marketRows do not report their errors
+		if _, _, err := s.prices.CurrentPriceTable(now); err != nil {
+			return nil, err
+		}
+		if _, err := s.st.MarketListings(); err != nil {
+			return nil, err
+		}
+	}
+	data := map[string]any{"Title": "What is on offer", "Offers": offers, "Priced": priced, "Welcome": t.Welcome}
+	if fee := s.feeBps(); fee > 0 {
+		data["FeePercent"] = strconv.FormatFloat(float64(fee)/100, 'f', -1, 64)
+	}
+	if s.acct.available() {
+		data["Account"], data["Policy"] = s.cfg.PublicBase+"/account", s.acct.policy()
+	}
+	return data, nil
+}
+
+// publicRegistryHTML serves /public/registry* and /public/market: GET only, the registry rate limit, a strict CSP.
 func (s *Server) publicRegistryHTML(w http.ResponseWriter, r *http.Request, path string) {
 	h := w.Header()
 	h.Set("Content-Security-Policy", publicCSP)
@@ -318,12 +376,25 @@ func (s *Server) publicRegistryHTML(w http.ResponseWriter, r *http.Request, path
 		writeCached(w, r, b, "text/css; charset=utf-8")
 		return
 	}
+	if path == "/public/market" {
+		if !s.creditsMode() {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		data, err := s.marketPage()
+		if err != nil {
+			http.Error(w, "market unavailable", http.StatusInternalServerError)
+			return
+		}
+		renderPublic(w, r, "market", data)
+		return
+	}
 	reg, err := s.publicRegistry()
 	if err != nil {
 		http.Error(w, "registry unavailable", http.StatusInternalServerError)
 		return
 	}
-	data := map[string]any{"K": reg.K}
+	data := map[string]any{"K": reg.K, "Market": s.creditsMode() && (!s.siteOnlyHost(r) || siteOnlyPublicPath("/public/market"))}
 	page := ""
 	switch {
 	case path == "/public/registry":
@@ -353,6 +424,10 @@ func (s *Server) publicRegistryHTML(w http.ResponseWriter, r *http.Request, path
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
+	renderPublic(w, r, page, data)
+}
+
+func renderPublic(w http.ResponseWriter, r *http.Request, page string, data map[string]any) {
 	var buf bytes.Buffer
 	if err := publicPages[page].ExecuteTemplate(&buf, "layout.html", data); err != nil {
 		http.Error(w, "render failed", http.StatusInternalServerError)

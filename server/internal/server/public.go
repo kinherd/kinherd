@@ -161,7 +161,7 @@ func (s *Server) cors(w http.ResponseWriter, r *http.Request, methods string) bo
 func (s *Server) public(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimSuffix(r.URL.Path, "/")
 	ip := info(r).ip
-	if path == "/public/registry" || strings.HasPrefix(path, "/public/registry/") { // HTML, registry_public.go
+	if path == "/public/registry" || strings.HasPrefix(path, "/public/registry/") || path == "/public/market" { // HTML, registry_public.go
 		s.publicRegistryHTML(w, r, path)
 		return
 	}

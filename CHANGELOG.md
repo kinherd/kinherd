@@ -1,0 +1,46 @@
+# Changelog
+
+Changes on `main` that are not released yet. What has shipped is on https://kinherd.dev/changelog/.
+
+## Unreleased
+
+**Try your own devices in the browser**
+
+- New page `/account/try`, "Try it" in the account menu: send a picture or a message to a model on your own devices from the browser, without a key and without credits.
+- Your own devices name a picture, compare two pictures or answer a question, for 0 credits.
+- Two pictures: the page gives the number and explains how to read it.
+- Models that give raw scores show the names in order, without wrong percentages.
+- The page shows which of your devices are connected but waiting, and why.
+- A phone or TV that waits for its screen says so: "as soon as its screen has been off for 5 minutes".
+- A device that is too old for this page says "needs an update" and names the model.
+- Each answer names the device. Its sealing key is under "How this is protected", so you can compare it with the key the device shows.
+- If a device you know comes with a different or invalid key, the page sends nothing. You can accept a changed key after comparing it.
+- If a device stops serving while the page is open, or pauses while you ask, the page says so in plain words.
+- Choosing another device or model clears the old answer.
+- Screen readers say when a picture was chosen.
+
+**The market**
+
+- New public page `/public/market`: which models other people's devices offer now, what each does, how many devices offer it, and the lowest and suggested price for a small, medium and large request.
+- The page explains that credits are never money, that owners set prices, that your own devices cost nothing, what share the hub keeps, and how to use or offer a device.
+- The benchmark registry links to the market page when the hub has credits switched on. Hosts that show only the website have the page too.
+- A chat model on a node that cannot answer sealed chats is no longer shown as on offer.
+
+**The overview of your account**
+
+- On a hosted hub with credits, the overview shows two ways: use your own devices for free, or use the market for credits. A device that is ready links to "Try it", and an offer to the market page.
+- It says what to do next with your own devices: add one, connect it, give it a model, or why it is not serving now, also when a paused device lists no model.
+- It says when a computer runs a version of the node that cannot answer chats on this hub and needs an update.
+- It names the models that other people offer now and the lowest price of a small request, or says that nobody else offers one.
+- The first steps also end for somebody without a device, once a first request ran on the market.
+- The list of keys says how often the page "Try it" was used.
+
+**Keys, `kinherd proxy` and the Python client**
+
+- A key that can use no model now gets the reason: in `hint` of `GET /v1/models`, and in the error for a model.
+- `kinherd proxy` refuses a model of the wrong kind before it sends your request, so it costs no credits: chats need a chat model, texts a text-embedding model, images an image-embedding model.
+- An embeddings request that mixes texts and images is refused at once, with the number of the input that does not fit.
+- Another device that offers the same model for something else no longer stops requests to the device you pinned.
+- When a page of a reverse proxy answers instead of the hub, the app gets a short error with the status, and `Retry-After` is passed on.
+- `kinherd proxy`, its docs and the Python README say what you can check on your own device, on a group's and on a stranger's, and what a pin does not protect against.
+- The docs and the Python error say what you see when a pinned device was installed again: a stranger's device comes back under a new name as an unknown device.

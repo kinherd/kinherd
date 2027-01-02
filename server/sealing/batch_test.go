@@ -443,6 +443,28 @@ func TestBatchPaidExactlyAtOnce(t *testing.T) {
 	}
 }
 
+// A device stops being free while inputs are on their way: the balance is read beside the inputs that end meanwhile.
+func TestBatchPriceComesWhileOthersEnd(t *testing.T) {
+	const n = 16
+	for range 20 {
+		h, c := newPriceHub(t, "a")
+		h.has = "1000"
+		b, err := c.Batch(t.Context(), "m", slices.Repeat([]int{200}, n)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.before = func(run int) {
+			if run == n/2 {
+				h.price["a"], h.told = "10", nil
+			}
+		}
+		together(t, b, n)
+		if h.asked != 1 {
+			t.Errorf("asked %d times for the balance", h.asked)
+		}
+	}
+}
+
 // A new price that the batch could not hold against the balance, because the hub did not say the balance just then, is not
 // paid by the next input either: it looks first.
 func TestBatchLooksAgainAfterAFailedLook(t *testing.T) {

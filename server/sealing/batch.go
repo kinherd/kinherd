@@ -67,9 +67,13 @@ func (b *Batch) renew(ctx context.Context) error {
 	}
 	if b.left != nil && slices.ContainsFunc(keys, costs) {
 		if b.has == nil { // all runs so far were free
-			if b.has, err = b.available(ctx); err != nil {
+			has, err := b.available(ctx)
+			if err != nil {
 				return err
 			}
+			b.mu.Lock()
+			b.has = has
+			b.mu.Unlock()
 		}
 		keys = b.payable(b.eligible(keys))
 	}

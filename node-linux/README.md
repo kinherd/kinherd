@@ -308,22 +308,26 @@ directory (containers, tests).
 - **benchmark** frames after 5 runs per model (and for load failures), at most every 6 h, again after each welcome,
   or on the hub's request: `works` when the manifest's (or recipe's) first accelerator loaded, `tweaks` when it fell
   back (notes say why, e.g. `npu: no NPU backend in the Linux node yet`), `fails` with the error.
-- **recipes**: verifies each signature with the trusted keys, takes the best one with `node.adapter: linux`, and —
+- **recipes**: verifies each signature with the trusted keys, takes the best one with `node.adapter: linux` (on a Mac
+  also `mac`), and —
   when the machine is idle — downloads and verifies the packages exactly like the Android `PackageInstaller`
   (signed manifest first; model against the signed `sha256`; labels against `output.labelsSha256` or their
   `files[]` entry, refused when neither; the hub's ETag; size limits; staging directory + one rename, the previous
   version kept until the new one is in place, interrupted installs cleaned up at start), loads them with the
-  recipe's tweaks, runs the verify benchmark (12 runs on a synthetic photo) against `expect`, then sends
+  recipe's tweaks, runs the verify benchmark (12 runs on a synthetic photo against `expect`; for a chat model one short
+  answer and its tokens per second), then sends
   `benchmark` and `recipeStatus` (`applied` / `failed` / `skipped`, and `revoked` when its key or the
   recipe itself is no longer trusted). An applied recipe version is not re-applied on
   reconnect; from version 0.3.8 its last `recipeStatus` is sent again then, in case the link was already dead when it
   ended. From version 0.3.8, when the hub was not reached, answered 5xx or does not have a package yet, the
-  download was cut, or too little RAM was free for the model, the node tries again after 1, 5, 30, 120 and then every
+  download was cut, too little RAM was free for the model, the disk had no room for the model file and 1 GiB more, or a chat
+  model did not load or answer, the node tries again after 1, 5, 30, 120 and then every
   360 minutes, as long as the hub still lists the recipe; without a connection to the hub it does not try, and no try
   counts. Any other failure (a signature, a digest, the benchmark) is not repeated until the recipe, the trusted
   publisher keys, the pairing or the node's version changes.
 
-- **chat models** (`llm` in `config.json`, [docs/LLM.md](../docs/LLM.md)): `llama-server` for a GGUF model as a
+- **chat models** (`llm` in `config.json`, [docs/LLM.md](../docs/LLM.md), or a signed package from a recipe, which others
+  can use too: [step by step](../docs/RECIPES.md#share-a-chat-model-from-a-computer)): `llama-server` for a GGUF model as a
   managed subprocess on localhost (health-checked, restarted on crash, stopped while paused), advertised with
   `task: "chat"`; the hello lists the `chat-stream` and `cancel` features, so answers stream to the hub as
   `chunk` frames and a `cancel` stops a generation.

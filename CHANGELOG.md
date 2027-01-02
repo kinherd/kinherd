@@ -68,4 +68,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 **The Linux and macOS node**
 
 - A computer runs signed chat packages with the llama-server installed on it, and can share such a model for credits while llama-server runs in a sandbox. An answer for somebody else has at most 400 tokens. Switch the model on for others while it is loaded: while the computer waits, Credits says that only you can use it. A chat model from `config.json` stays yours only.
+- A recipe installs a signed chat package on a computer, loads the model and reports how many tokens per second it writes, or why it failed. Chat recipes failed before.
+- Before a download the node checks that the disk has room for the model and 1 GiB more. If not, it says how much is needed and how much is free, and tries again later.
+- `kinherd-node status` names the package of a chat model, its version and who signed it, and says whether others may use it, or why not.
 - When a model server that you run yourself (`url`) is stopped while it answers, the request ends within about 30 seconds and says that the model is not available. It waited for the hub's limit of 5 minutes before.

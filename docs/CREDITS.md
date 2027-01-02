@@ -85,9 +85,9 @@ Answer: `200 {"version", "effectiveAt", "duplicate", "prices": {"<model>": {"S",
 `GET /v1/admin/credits/prices` (scope `credits:read`) answers the current table in the same form plus `"tables"`
 (the newest ten versions with their `effectiveAt`).
 
-A model the current table has no price for is not for sale: `visibility: "market"` is refused for it (`400`), and a
-listing that is already on the market is not offered until the table has the model again. Its owner can pause and resume it
-meanwhile with `enabled` alone.
+A model the current table has no price for is not for sale: `visibility: "market"` is refused for it (`400`), unless
+the listing is on the market already and the change leaves it paused. A listing that is already on the market is not
+offered until the table has the model again. Its owner can pause and resume it meanwhile with `enabled` alone.
 
 ## Who sets the price
 

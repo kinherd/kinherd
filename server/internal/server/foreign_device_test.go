@@ -68,13 +68,16 @@ func TestForeignDeviceDescribesNothing(t *testing.T) {
 		{"POST", "/anthropic/v1/messages", []byte(`{"model":"talk","max_tokens":9,"messages":[{"role":"user","content":"hi"}]}`), status, "200"},
 		{"POST", "/openai/v1/embeddings", []byte(`{"model":"words","input":"hi"}`), status, "200"},
 		{"POST", "/openai/v1/embeddings", []byte(`{"model":"pictures","input":"hi"}`), whole, ""}, // the error names a model for text
+		{"POST", "/v1/route", []byte(`{"model":"pictures"}`), field("model"), "200 map[id:pictures version:1]"},
+		{"POST", "/v1/route", []byte(`{"model":"pictures","version":"1"}`), status, "200"},
+		{"POST", "/v1/route", []byte(`{"model":"pictures","version":"9"}`), whole, ""},
 	}
 	before := map[string]string{}
 	check := func(second bool) {
 		t.Helper()
 		for who, key := range keys {
 			for _, q := range requests {
-				if who == "admin" && second && strings.HasSuffix(q.path, "/models") { // the operator sees every model
+				if who == "admin" && (q.path == "/v1/route" || second && strings.HasSuffix(q.path, "/models")) { // takes client keys; lists every model
 					continue
 				}
 				name := fmt.Sprintf("%s %s %s %.40q", who, q.method, q.path, q.body)

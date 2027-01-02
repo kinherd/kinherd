@@ -114,18 +114,6 @@ func (m *Manager) DirectNodes(id, version string) []DirectNode {
 	return out
 }
 
-// HasVersion reports whether a routable node offers id at version.
-func (m *Manager) HasVersion(id, version string) (protocol.Model, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, n := range m.candidatesLocked(id) {
-		if mo, _ := hasModel(n, id); mo.Version == version {
-			return mo, true
-		}
-	}
-	return protocol.Model{}, false
-}
-
 // Broadcast sends frame to every WebSocket node; it returns how many got it at once (a busy link gets it later, Send).
 func (m *Manager) Broadcast(ctx context.Context, frame []byte) int {
 	ok := 0

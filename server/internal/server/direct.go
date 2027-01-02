@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -295,17 +296,7 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 	}
 	id := req.Model
 	ri.model = id
-	var mo protocol.Model
-	if p.Allows(id) {
-		if req.Version != "" {
-			mo, ok = s.nodes.HasVersion(id, req.Version)
-		} else {
-			mo, _, ok = s.nodes.Model(id)
-		}
-	} else {
-		ok = false
-	}
-	if !ok {
+	if !p.Allows(id) {
 		apierr.Write(w, apierr.ModelNotFound, s.noModelFor(p, id))
 		return
 	}
@@ -315,6 +306,12 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 	offers, f := s.offers(b, id, s.nodes.Candidates(id))
 	if f != nil && f.Code == apierr.ModelNotFound { // the words of a model that is missing everywhere
 		f = apierr.Fail(f.Code, "%s", s.noModelFor(p, id))
+	}
+	version := req.Version
+	if f == nil && version == "" {
+		version = describedTo(p, offers).Version
+	} else if f == nil && !slices.ContainsFunc(offers, func(o offer) bool { return o.modelInfo.Version == version }) {
+		f = apierr.Fail(apierr.ModelNotFound, "%s", s.noModelFor(p, id))
 	}
 	if f == nil {
 		offers, f = s.affordable(b, offers)
@@ -471,7 +468,7 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	ans := map[string]any{"model": map[string]string{"id": id, "version": mo.Version}, "candidates": candidates}
+	ans := map[string]any{"model": map[string]string{"id": id, "version": version}, "candidates": candidates}
 	if reusable {
 		ans["reusable"] = true
 	}

@@ -171,6 +171,10 @@ func Open(path, jsonlPath string, opts ...Option) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("store: migrate budgets: %w", err)
 	}
+	if err := keepDeviceAuthNumber(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: device request number: %w", err)
+	}
 	s := &Store{db: db}
 	if err := s.seedMarket(); err != nil {
 		db.Close()

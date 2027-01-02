@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -124,5 +125,86 @@ func TestDecideApprovalOfARevokedKey(t *testing.T) {
 		if st, err := s.ApprovalStatus(k.ID); err != nil || st != ApprovalPending {
 			t.Errorf("approve %v: the record says %q, %v", approve, st, err)
 		}
+	}
+}
+
+// The number of a device request is given once: after the account that approved the newest ones was deleted, after a
+// restart, after an update from a hub that kept no number, and after that hub ran in between.
+func TestDeviceRequestNumbersAreGivenOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hub.db")
+	s, err := Open(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.Close() }()
+	restart := func() {
+		t.Helper()
+		s.Close()
+		if s, err = Open(path, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var last int64
+	n := 0
+	request := func(when string, older bool) int64 {
+		t.Helper()
+		n++
+		var id int64
+		if older { // the statement of earlier hubs, where SQLite gives the number
+			res, err := s.db.Exec(`INSERT INTO device_auth(device_hash,user_hash,name,device,ip,created_at,expires_at,interval_sec,status)
+				VALUES(?,?,'','','',0,?,5,'pending')`, n, n, time.Now().Add(time.Hour).UnixMilli())
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, _ = res.LastInsertId()
+		} else {
+			d, _, _, err := s.CreateDeviceAuth("pep", "pi", "", "192.0.2.1", time.Hour, 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := s.DeviceAuthByID(d.ID); err != nil || got.Name != "pi" {
+				t.Errorf("%s: request %d is %+v, %v", when, d.ID, got, err)
+			}
+			id = d.ID
+		}
+		if id <= last {
+			t.Errorf("%s: number %d after %d", when, id, last)
+		}
+		last = max(last, id)
+		return id
+	}
+	deleteOwnerOf := func(id int64) {
+		t.Helper()
+		n++
+		u, _ := newAccount(t, s, fmt.Sprintf("user%d", n), "")
+		if err := s.ApproveDeviceAuthFor(id, u.Owner, 5); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.DeleteAccount(u.ID, u.Handle, "admin", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DeviceAuthByID(id); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("request %d is still there: %v", id, err)
+		}
+	}
+	request("the first", false)
+	deleteOwnerOf(request("the second", false))
+	request("after a deletion", false)
+	deleteOwnerOf(request("the next", false))
+	restart()
+	request("after a deletion and a restart", false)
+
+	// an older hub knows nothing of the number: as its database is, and as it leaves one that was updated before
+	for _, when := range []string{"from an older hub", "back from an older hub"} {
+		if when == "from an older hub" {
+			if _, err := s.db.Exec(`DELETE FROM meta WHERE k=?`, deviceAuthLast); err != nil {
+				t.Fatal(err)
+			}
+		}
+		request(when, true)
+		id := request(when, true)
+		restart()
+		deleteOwnerOf(id)
+		request("updated "+when, false)
 	}
 }

@@ -517,11 +517,11 @@ public class HubLinkTest {
 
     @Test public void helloAnnouncesChatStreamAndCancelOnlyWithALoadedChatEngine() throws Exception {
         FakeSocket off = connected();
-        assertEquals(List.of("revocations"), features(off));
+        assertEquals(List.of("sealed-others", "revocations"), features(off));
         link.stop();
         backend.streams = true;
         FakeSocket on = connected();
-        assertEquals(List.of("chat-stream", "cancel", "revocations"), features(on));
+        assertEquals(List.of("chat-stream", "cancel", "sealed-others", "revocations"), features(on));
     }
 
     @Test public void aStreamedChatRunSendsChunksThenItsResult() throws Exception {
@@ -641,7 +641,7 @@ public class HubLinkTest {
         assertEquals(Integer.valueOf(1000), s.closedWith);
         FakeSocket again = sockets.get(1);
         again.open();
-        assertEquals(List.of("chat-stream", "cancel", "revocations"), features(again));
+        assertEquals(List.of("chat-stream", "cancel", "sealed-others", "revocations"), features(again));
         again.hub("{\"type\":\"welcome\",\"hub\":\"home-hub\",\"heartbeatSec\":30}");
         timer.advance(30_000);
         assertEquals("no further reconnects", 2, sockets.size());

@@ -215,6 +215,8 @@ public final class NodeProtocol {
     public static final String FEATURE_CANCEL = "cancel";
     /** The node applies signed revocation lists and their max-age rule (docs/REVOCATION.md). */
     public static final String FEATURE_REVOCATIONS = "revocations";
+    /** The node runs another owner's chat only when it came sealed (GatewayApi.chatRun), so the hub sends it no other. */
+    public static final String FEATURE_SEALED_OTHERS = "sealed-others";
     /** {@link Run#bind} values. */
     public static final String BIND_NAME = "name", BIND_ALIAS = "alias";
 

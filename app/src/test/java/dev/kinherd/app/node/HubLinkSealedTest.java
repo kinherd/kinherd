@@ -225,6 +225,12 @@ public class HubLinkSealedTest extends HubLinkTest {
         assertEquals(200, s.last().getInt("status"));
     }
 
+    /** The hello says that this node refuses an unsealed chat of another owner, so the hub asks another device. */
+    @Test public void helloSaysThatOthersChatsMustBeSealed() throws Exception {
+        HubLinkTest.FakeSocket s = sealedNode("{\"type\":\"welcome\",\"hub\":\"cell\",\"heartbeatSec\":30,\"node\":\"alice.tv\"}");
+        assertTrue(s.ofType("hello").get(0).getJSONArray("features").toString().contains("\"sealed-others\""));
+    }
+
     @Test public void anAliasBindingWithoutAnAliasOpensNothing() throws Exception {
         HubLinkTest.FakeSocket s = sealedNode("{\"type\":\"welcome\",\"hub\":\"cell\",\"heartbeatSec\":30,\"node\":\"alice.tv\"}");
         Sealing.JobKey jk = Sealing.JobKey.parse(s.ofType("hello").get(0).getJSONObject("jobKey"));
@@ -272,7 +278,7 @@ public class HubLinkSealedTest extends HubLinkTest {
     /** Without per-buyer keys the hello lists seal-alias only and a jobKeyFor is ignored (today's behaviour). */
     @Test public void withoutPerBuyerKeysNothingChanges() throws Exception {
         HubLinkTest.FakeSocket s = sealedNode();
-        assertEquals(2, s.ofType("hello").get(0).getJSONArray("features").length()); // seal-alias, revocations
+        assertEquals(3, s.ofType("hello").get(0).getJSONArray("features").length()); // seal-alias, sealed-others, revocations
         int frames = s.sent.size();
         s.hub(new JSONObject().put("type", "jobKeyFor").put("buyer", "aaaaaaaaaaaaaaaaaaaaaaaaaa").put("nonce", "bm9uY2U=").toString());
         assertEquals(frames, s.sent.size());

@@ -510,6 +510,7 @@ public final class HubLink {
         if (streams) { features.add(NodeProtocol.FEATURE_CHAT_STREAM); features.add(NodeProtocol.FEATURE_CANCEL); }
         if (sealing != null) features.add(NodeProtocol.FEATURE_SEAL_ALIAS);
         if (sealing != null && sealing.buyerKeys() != null) features.add(NodeProtocol.FEATURE_PER_BUYER_KEYS);
+        features.add(NodeProtocol.FEATURE_SEALED_OTHERS);
         features.add(NodeProtocol.FEATURE_REVOCATIONS);
         hello = NodeProtocol.withFeatures(hello, features.toArray(new String[0]));
         s.send(NodeProtocol.withJobKey(hello, sealing == null ? null : sealing.bundle()));

@@ -1,0 +1,41 @@
+{{/* SPDX-License-Identifier: Apache-2.0 */ -}}
+{{define "content"}}
+<h1>Try your devices</h1>
+<p class="lead">Send a picture or a message to a model on one of your own devices. It costs no credits.</p>
+{{if .Models}}
+<section class="card">
+  {{/* No field has a name and the button waits for the script: without it, nothing typed here can leave the page unsealed. */ -}}
+  <form data-try data-prefix="{{.Prefix}}" autocomplete="off">
+    <label>Model <select id="try-model">{{range .Models}}
+      <option value="{{.ID}}" data-task="{{.Task}}" data-kind="{{.Kind}}">{{.ID}} on {{range $i, $d := .Devices}}{{if $i}}, {{end}}{{$d}}{{end}}</option>{{end}}
+    </select></label>
+    <label id="try-picture-row">Picture <input id="try-picture" type="file" accept="image/*"></label>
+    <label id="try-text-row" hidden>Message <input id="try-text"></label>
+    <div class="actions"><button id="try-send" type="submit" disabled>Send</button></div>
+  </form>
+  <p id="try-state" role="status"></p>
+  <pre id="try-answer" hidden></pre>
+  <div id="try-changed" class="card warnbox" role="alert" hidden>
+    <p><strong>The key of <span id="try-changed-name"></span> is not the one this browser knows, so nothing was sent.</strong>
+      That is normal after you reset the device or installed its program again. If you did neither, somebody else may be answering in its place.</p>
+    <p>Compare this with the sealing key that the device shows: <code id="try-changed-key"></code></p>
+    <div class="actions"><button id="try-accept" type="button">It is my device: accept the new key</button></div>
+  </div>
+  <noscript><p class="error">This page needs JavaScript: it seals what you send.</p></noscript>
+  <p class="muted small">Your browser seals what you send, and only your device opens it. The script that does this comes from {{.Brand}},
+    so you trust {{.Brand}} not to change it. <a href="https://github.com/kinherd/kinherd/blob/main/docs/PROXY.md"><code>kinherd proxy</code></a> on your own computer does not need that trust.</p>
+</section>
+<script type="module" src="{{asset "sealed.js"}}"></script>
+{{else}}
+<section class="card"><p>None of your devices can answer now. <a href="/account/devices">Your devices</a></p></section>
+{{end}}
+{{with .Waiting}}
+<section class="card">
+  <h2>Connected, but waiting</h2>
+  <ul class="items">{{range .}}
+    <li><div class="name">{{.Name}}</div>
+      <div class="meta" data-state="{{.State}}"><span>{{if eq .State "charging"}}Waits for its charger{{else if eq .State "in-use"}}Somebody is using it{{else}}Paused{{end}}{{with .Reason}} ({{.}}){{end}}</span></div></li>{{end}}
+  </ul>
+</section>
+{{end}}
+{{end}}

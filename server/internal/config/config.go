@@ -149,7 +149,7 @@ type Market struct {
 	PerBuyerCache     int `yaml:"perBuyerCache"`
 	PerBuyerTimeoutMS int `yaml:"perBuyerTimeoutMs"`
 	// RequirePackageDigest: other accounts' devices are offered only when they say which signed package they run
-	// (docs/CREDITS.md, "Only our packages"). Off (the default): an Android app that does not say it is still offered.
+	// (docs/CREDITS.md, "Only the hub's packages"). Off (the default): an Android app that does not say it is still offered.
 	RequirePackageDigest bool `yaml:"requirePackageDigest"`
 }
 

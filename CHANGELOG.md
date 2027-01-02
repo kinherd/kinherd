@@ -26,7 +26,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 
 - A computer that waits because somebody uses it, it runs on battery or it is too warm still shows its models on the pages Credits, Overview and "Try it". Before, it looked like a computer without a model. This needs the new version of the node on the computer.
 - You can switch a model on for others and set its price while the computer waits. Others get it only while the computer is free.
-- A chat model on a computer has no switch and no price on Credits any more, because others never get it. The page says so: "Only you can use this model."
+- A chat model from the `config.json` of a computer has no switch and no price on Credits any more, because others never get it. The page says so: "Only you can use this model."
 - `PUT /v1/listings` refuses to put such a chat model on the market, with the same sentence. It took the request before, without effect.
 - A model that is on the market and no longer has a suggested price can be paused and resumed with `"enabled"` in `PUT /v1/listings`. The hub refused both.
 - Credits says when a model is paused in `PUT /v1/listings`. It called such a model private, although nobody could use it. Sharing the model there ends the pause.
@@ -88,4 +88,5 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 **The Linux and macOS node**
 
 - Where `install.sh`, `kinherd-node up`, `install` and `pair` tell you how to start the node yourself, they name `kinherd-node run --always`, as the quickstart does, and say that the node then also answers on battery and while the computer is in use.
+- A computer runs signed chat packages with the llama-server installed on it, and can share such a model for credits while llama-server runs in a sandbox. An answer for somebody else has at most 400 tokens. Switch the model on for others while it is loaded: while the computer waits, Credits says that only you can use it. A chat model from `config.json` stays yours only.
 - When a model server that you run yourself (`url`) is stopped while it answers, the request ends within about 30 seconds and says that the model is not available. It waited for the hub's limit of 5 minutes before.

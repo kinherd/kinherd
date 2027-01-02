@@ -270,7 +270,8 @@ outside its own directories, run other programs or reach the network.
   socket support), has a sandbox the check found a gap in, or (Linux) has not been checked yet. The chat model
   decides this for each request once the request holds a slot, for the llama-server running then; a request
   admitted for one llama-server is never sent to the next one. The node announces chat models from `config.json`
-  to the hub as local, without a package digest, so the hub offers them to their owner only. `require` refuses to start llama-server unless the sandbox was checked on the running
+  to the hub as local, without a package digest, so the hub offers them to their owner only. It does the same with
+  the model of a [chat package](#a-chat-model-from-a-package) while that serves only its owner. `require` refuses to start llama-server unless the sandbox was checked on the running
   process and the check found no gap (below). On Linux `require` also refuses a llama-server without unix socket
   support (it would keep the host network), bubblewrap without a system call filter or older than 0.8 (it cannot
   forbid user namespaces), and a sandbox without a memory cap of its own (no systemd user manager). The error is
@@ -498,7 +499,7 @@ MCP, embeddings, the models router). The flags the node sets itself (`--model`, 
   `pin --reset`, and a mismatch refuses the start. It is resolved and passed by the node as
   `--lora-scaled <path>:<loraScale>`, shown read-only in the sandbox, watched by the running and mapped-file
   checks, and recorded in status (`pins.lora`) and proof records (`loraSha256`).
-- **Only from config.json.** Every adapter flag in `args` is refused (`--lora`, `--lora-scaled`,
+- **Only from config.json or a chat package.** Every adapter flag in `args` is refused (`--lora`, `--lora-scaled`,
   `--lora-init-without-apply`, `--control-vector*`). Requests cannot choose or change an adapter: llama-server's
   `lora` request field is not passed on, and the node never calls `/lora-adapters`.
 - **Paths.** llama-server reads the value as a list `FNAME:SCALE,...`, so a `lora` path (also after its symlinks are
@@ -508,6 +509,37 @@ MCP, embeddings, the models router). The flags the node sets itself (`--model`, 
   own. An adapter is tuned for one base file; another quantisation of the same model can need a lower scale.
 - Needs a llama.cpp whose `--lora-scaled` takes `FNAME:SCALE` (checked: upstream v1.1.0 and the PrismML fork `prism-b12178-03ec600`); older builds
   take two values and fail to start, which the start check reports.
+
+### A chat model from a package
+
+A [chat package](MODEL_PACKAGE.md#chat-packages) is installed like every other package and runs in a llama-server of its
+own, on Linux and on a Mac. Only such a model can serve other owners, because its publisher signed what it is. It needs no
+entry in `config.json`.
+
+- **Program.** The llama-server is the one of the first `llm` entry in `config.json` that has a `binary`, with that
+  entry's `binarySha256`, `librarySha256`, `runtime`, `sandbox`, `sandboxReadPaths` and `keepLoadedWhenPaused`. Without
+  such an entry it is the `llama-server` on `$PATH` or in one of the places where `kinherd-node up` looks. Without any,
+  the package stays installed, `kinherd-node status` says what to install, and the hub does not hear of the model.
+- **Pins.** The model and its adapter must have the SHA-256 in the signed manifest. `kinherd-node pin --reset` never
+  changes that. A llama-server without a `binarySha256` is pinned at its first start, in `llm-package-pins.json`. After an
+  upgrade of llama.cpp run `kinherd-node pin --reset <id>` and restart the node: with the id of the package, or, when the
+  llama-server comes from an entry in `config.json` with a `binarySha256`, with the id of that entry.
+- **Settings.** `contextSize`, `threads`, `batch`, `kvType`, `maxTokens`, `lora`, `loraScale` and `memoryMB` come from the
+  manifest. Without `threads` and `batch` llama.cpp decides. `cpuMask`, `gpuLayers`, `mtp` and `mtpDraft` are for phones:
+  the node does not use them and its log says so. Tool calls are on.
+- **Same id.** A package wins over the entry in `config.json` with the same id.
+- **Memory.** Before each start the node compares `memoryMB` plus 256 MB with the memory that is free. The `memoryMB` of
+  other chat models that run or start does not count as free. If it does not fit, the error names both numbers and the node
+  tries again after at most a minute. A model from `config.json` is not checked and goes first: a package's model that does
+  not fit beside it waits. An entry that is paused or whose last start failed does not count, so when it starts later, both
+  can run. When two packages start together and only one fits, either of them can be the one that runs.
+- **Requests of other owners.** One answer has at most 400 tokens, including what the model thinks before it answers. `n`,
+  `logprobs` and `top_logprobs` are dropped and nothing is taken from the prompt cache. Such a request never waits: while
+  the model is busy it gets 429. So you wait for at most one answer of another owner. Its prompt may fill `contextSize`, and
+  reading a long one takes time too: the hub ends a request after `openai.chatTimeoutSec` (300 s). Your own requests keep the
+  package's `maxTokens`.
+- **Trust.** When the signer's key is removed, the package is revoked or replaced, or its file changes, the node stops
+  llama-server. A running answer ends with an error. While the node runs, it looks for a changed file every 2 minutes.
 
 ### Speculative decoding
 
@@ -563,7 +595,9 @@ MCP, embeddings, the models router). The flags the node sets itself (`--model`, 
   hub offers it to its owner's keys only: never to other owners through credits or trusted groups, and other
   owners do not see it in the node list. The hub shares a chat model only with positive evidence: the node
   reports the SHA-256 of the signed manifest it loaded the model from (`manifestSha256`), and it equals the
-  manifest of that id and version in the hub's package store, a chat package. A model without it (a local GGUF
+  manifest of that id and version in the hub's package store, a chat package. The node reports it for the model of an
+  installed [chat package](#a-chat-model-from-a-package), only while its llama-server runs and may serve other owners
+  ([Sandbox](#sandbox)). When that changes, the next heartbeat says so. A model without it (a local GGUF
   file, an older node, another model under a package's name) stays with its owner. The digest is the node's
   claim that it runs the signed package, not an attestation: a dishonest node could repeat a digest from the
   store.

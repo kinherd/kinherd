@@ -75,7 +75,8 @@ type Model struct {
 	MemoryMB int             `json:"memoryMB,omitempty"`
 	Input    json.RawMessage `json:"input,omitempty"`
 	Output   json.RawMessage `json:"output,omitempty"`
-	// Local marks a model served from a local file that no signed package backs (a llama-server chat model).
+	// Local marks a chat model that serves only its owner: one of config.json, which no signed package backs, or a
+	// package's while its llama-server may not serve others.
 	Local bool `json:"local,omitempty"`
 	// ManifestSHA256 is the SHA-256 of the signed manifest.json the model was loaded from; the hub shares a chat
 	// model with other owners only when it equals the manifest in its package store (docs/LLM.md, "Shared serving").

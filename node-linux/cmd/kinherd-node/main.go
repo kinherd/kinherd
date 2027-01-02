@@ -47,6 +47,7 @@ import (
 	"kinherd.dev/hub/node-linux/internal/probe"
 	"kinherd.dev/hub/node-linux/internal/runtime"
 	"kinherd.dev/hub/node-linux/internal/sealing"
+	"kinherd.dev/hub/node-linux/internal/setup"
 	"kinherd.dev/hub/node-linux/internal/trust"
 	"kinherd.dev/hub/node-linux/internal/update"
 )
@@ -622,6 +623,7 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return err
 	}
+	n.FindLlamaServer = findLlamaServer
 	n.Probe, n.Facts = &pr, probe.DeviceFacts(pr, []string{"cpu"})
 	n.Facts.DiskReadMBps = modelDiskMBps(s.LLM)
 	var up *update.Updater
@@ -773,6 +775,12 @@ func servingState(st node.Status) string {
 		return "STARTING — waiting until it has started (the chat model loads)"
 	}
 	return "SERVING"
+}
+
+// findLlamaServer is the llama-server installed on this machine ("" for none), also where a service's $PATH does not reach.
+func findLlamaServer() string {
+	home, _ := os.UserHomeDir()
+	return setup.LiveEnv(home, "", goruntime.GOOS).FindLlamaServer()
 }
 
 func cmdStatus(args []string) error {

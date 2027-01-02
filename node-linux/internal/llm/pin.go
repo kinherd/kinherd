@@ -29,6 +29,10 @@ import (
 // last hashed (so a restart does not hash a large file again).
 const PinFileName = "llm-pins.json"
 
+// PackagePinFileName is the same for the chat packages, whose llama-server only is pinned on first use: a file of its
+// own, so that an entry of config.json with the same id keeps its pins.
+const PackagePinFileName = "llm-package-pins.json"
+
 // Hashes is a list of SHA-256 digests (64 lower-case hex digits). In JSON it is a string (one file) or a list
 // (the shards of a split GGUF, in order).
 type Hashes []string
@@ -700,7 +704,7 @@ func verify(ctx context.Context, pr *progress, c Config, bin, stateFile string, 
 		ne := pinEntry{SHA256: got, Config: t.cfg, From: t.from, Path: t.path, stamp: st, At: e.At}
 		switch {
 		case t.want != "" && got != t.want:
-			return Pins{}, nil, nil, refused("%s %s: sha256 mismatch (config.json %s…, file %s…); refusing to start llama-server",
+			return Pins{}, nil, nil, refused("%s %s: sha256 mismatch (expected %s…, file %s…); refusing to start llama-server",
 				t.role, t.path, t.want[:12], got[:12])
 		case t.want != "":
 			hashedHere[t.path+"\x00"+t.want] = st

@@ -531,8 +531,12 @@ func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.
 		if s.state != "loaded" {
 			return "failed", strings.Join(append(log, m.ID+": "+s.err), "; "), tweaks, s.lowRAM
 		}
-		if s.model.Notes != "" {
-			log = append(log, m.ID+": "+s.model.Notes)
+		notes := phoneOnlyNote(p.Manifest)
+		if s.model != nil {
+			notes = s.model.Notes
+		}
+		if notes != "" {
+			log = append(log, m.ID+": "+notes)
 		}
 	}
 	if v := r.Verify.Benchmark; v.Model != "" {

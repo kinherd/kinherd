@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
 	"sort"
@@ -59,6 +60,9 @@ type slot struct {
 	waiting atomic.Int32
 	gone    atomic.Bool // unloaded (quarantined): set while holding sem
 
+	chat     *llm.Server // a chat package's model; state is "loaded" with one, and the server has its own
+	stopChat func()      // ends chat and waits for its llama-server; nil before Serve
+
 	mu         sync.Mutex
 	times      []float64 // runner ms ring
 	runs       int
@@ -80,6 +84,8 @@ type Node struct {
 	Version  string
 	Probe    *probe.Probe // once Serve runs: SetProbe
 	Facts    probe.Facts
+	// FindLlamaServer returns the path of the llama-server installed on this machine, "" without one (chat packages).
+	FindLlamaServer func() string
 
 	link atomic.Pointer[hub.Link] // set by Serve, once it is complete
 
@@ -104,7 +110,9 @@ type Node struct {
 	trustStamp  string     // trust.json size and mtime last applied (reloadTrust)
 	trustSerial int64      // the trust update serial the keyring holds
 
-	llms []*llm.Server // chat models (llama-server), in config order
+	llms       []*llm.Server   // config.json's chat models, in its order
+	chatRuns   *sync.WaitGroup // Serve's, while the chat packages' models may run (runChats)
+	chatMemory llm.Memory      // what both hold of this machine's
 
 	rev      revState      // the signed revocation list (revocation.go)
 	welcomed chan struct{} // a welcome arrived: fetch the revocation list
@@ -134,7 +142,9 @@ func New(paths config.Paths, s config.Settings, creds *config.Credentials, log *
 	}
 	n := &Node{Paths: paths, Settings: s, Creds: creds, Keys: keys, Log: log, Version: version, slots: map[string]*slot{},
 		rejected: map[string]string{}, quarFailed: map[string]string{}, noted: map[string]bool{}, started: time.Now(),
-		goos: goruntime.GOOS, work: context.Background()}
+		goos: goruntime.GOOS, work: context.Background(),
+		FindLlamaServer: func() string { p, _ := exec.LookPath("llama-server"); return p }}
+	n.chatMemory.Now = func() (int, int) { return availableMB(), totalMB() }
 	n.trustStamp, n.trustSerial = trustStamp(paths), ts.Serial
 	n.welcomed = make(chan struct{}, 1)
 	n.loadRevocations()
@@ -149,15 +159,9 @@ func New(paths config.Paths, s config.Settings, creds *config.Credentials, log *
 			continue
 		}
 		seen[c.ID] = true
-		l := llm.New(c, log)
-		l.NodeDirs = []string{paths.Config, paths.Data, paths.State}
-		l.OtherOwner = hub.OtherOwner
-		l.NodeMemMB = s.NodeMemoryMB(paths.ModelsInNode())
-		if paths.State != "" {
-			l.PinFile = filepath.Join(paths.State, llm.PinFileName)
-		}
-		n.llms = append(n.llms, l)
+		n.llms = append(n.llms, n.newLLM(c, llm.PinFileName))
 	}
+	n.chatMemory.First = n.llms
 	return n, nil
 }
 
@@ -202,11 +206,18 @@ func (n *Node) install(p *pkg.Package, o runtime.LoadOptions) {
 	n.mu.Lock()
 	old := n.slots[p.Manifest.ID]
 	n.mu.Unlock()
+	if old != nil && old.chat != nil {
+		n.unloadChat(old)
+	}
 	if old != nil && old.model != nil {
 		old.sem <- struct{}{} // wait for a running job
 		old.model.Close()
 		n.usedMemMB.Add(-int64(old.pkg.Manifest.MemoryMB))
 		<-old.sem
+	}
+	if p.Manifest.Task == pkg.TaskChat {
+		n.installChat(s)
+		return
 	}
 	need := p.Manifest.MemoryMB
 	avail := availableMB()
@@ -267,7 +278,7 @@ func (n *Node) Models(serving bool) []hub.Model {
 	defer n.mu.Unlock()
 	out := []hub.Model{}
 	for _, s := range n.sortedSlots() {
-		if !n.servable(s) { // also: a signer that just left the keyring (quarantine.go)
+		if s.chat != nil || !n.servable(s) { // also: a signer that just left the keyring (quarantine.go)
 			continue
 		}
 		mf := s.pkg.Manifest
@@ -277,7 +288,7 @@ func (n *Node) Models(serving bool) []hub.Model {
 		out = append(out, hub.Model{ID: mf.ID, Version: mf.Version, Task: mf.Task, Backend: &be, State: "loaded", Name: mf.Name, MemoryMB: mf.MemoryMB,
 			Input: in, Output: outp, ManifestSHA256: s.pkg.ManifestSHA256})
 	}
-	for _, l := range n.llms {
+	for _, l := range n.chatsLocked() {
 		st := l.Status()
 		if serving && st.State != llm.StateLoaded || l.Broken() || !n.offersLocked(l) {
 			continue
@@ -286,20 +297,27 @@ func (n *Node) Models(serving bool) []hub.Model {
 		if v == "" {
 			v = "1"
 		}
-		// Local, without a manifest digest: the hub offers it to its owner only (and the model refuses other owners'
-		// jobs itself while it is owner-only: llm.Status.OwnerOnly)
+		// Local, without a manifest digest: the hub offers it to its owner only. A package's model is not while its
+		// llama-server may serve others; while not, it refuses their jobs itself (llm.Status.OwnerOnly)
 		m := hub.Model{ID: l.ID, Version: v, Task: "chat", State: st.State, Name: l.Name, MemoryMB: l.MemoryMB, Local: true}
 		if st.State == llm.StateLoaded {
 			m.Backend = &st.Backend
+			if s := n.slots[l.ID]; s != nil && st.OwnerOnly == "" {
+				m.Local, m.ManifestSHA256 = false, s.pkg.ManifestSHA256
+			}
 		}
 		out = append(out, m)
 	}
 	return out
 }
 
-// offersLocked reports whether the hub may hear of chat model l: a package of the same id wins, and a revoked one is not offered.
+// offersLocked reports whether chat model l may run and the hub may hear of it: a package of the same id wins, and a revoked
+// one is not offered.
 func (n *Node) offersLocked(l *llm.Server) bool {
-	return n.slots[l.ID] == nil && !n.revList().PackageRevoked(l.ID, llmVersion(l.Version), "")
+	if s := n.slots[l.ID]; s != nil {
+		return s.chat == l && n.servable(s)
+	}
+	return !n.revList().PackageRevoked(l.ID, llmVersion(l.Version), "")
 }
 
 // protections are the policy and its verdict, as the hub hears them. A node that may serve but has only chat models that
@@ -322,12 +340,12 @@ func (n *Node) protections() *hub.Protections {
 // loadingLocked reports whether no model answers now and a chat model is about to.
 func (n *Node) loadingLocked() bool {
 	for _, s := range n.slots {
-		if n.servable(s) {
+		if s.chat == nil && n.servable(s) {
 			return false
 		}
 	}
 	loading := false
-	for _, l := range n.llms {
+	for _, l := range n.chatsLocked() {
 		if !n.offersLocked(l) {
 			continue
 		}
@@ -339,28 +357,16 @@ func (n *Node) loadingLocked() bool {
 	return loading
 }
 
-// llm returns the chat model id, or nil.
-func (n *Node) llm(id string) *llm.Server {
-	for _, l := range n.llms {
-		if l.ID == id {
-			return l
-		}
-	}
-	return nil
-}
-
 // IsChat reports whether model is one of the node's chat models (hub.ChatBackend).
 func (n *Node) IsChat(model string) bool {
-	n.mu.Lock()
-	pkg := n.slots[model] != nil
-	n.mu.Unlock()
-	return !pkg && n.llm(model) != nil
+	l, _ := n.chat(model)
+	return l != nil
 }
 
 // Chat runs one OpenAI chat completion request on a chat model (hub.ChatBackend), under the same guest policy as
 // every job: refused while the node is paused.
 func (n *Node) Chat(ctx context.Context, model string, body []byte, emit func(json.RawMessage) error) hub.ChatAnswer {
-	l := n.llm(model)
+	l, s := n.chat(model)
 	if l == nil {
 		_, b, _ := apiErr(404, "model_not_found", "no model \""+model+"\" on this node", 0)
 		return hub.ChatAnswer{Status: 404, Body: b}
@@ -371,8 +377,11 @@ func (n *Node) Chat(ctx context.Context, model string, body []byte, emit func(js
 		n.mu.Unlock()
 		return hub.ChatAnswer{Status: 503, Body: hub.ErrorBody("unavailable", "node paused: "+why), RetryAfter: 30}
 	}
-	if l := n.revList(); l.PackageRevoked(model, llmVersion(n.llm(model).Version), "") {
-		return hub.ChatAnswer{Status: 503, Body: hub.ErrorBody("unavailable", fmt.Sprintf("model %s is revoked by list serial %d", model, l.Serial)), RetryAfter: 30}
+	if s != nil && !n.servable(s) {
+		return hub.ChatAnswer{Status: 503, Body: hub.ErrorBody("unavailable", n.unservableWhy(s)), RetryAfter: 30}
+	}
+	if rl := n.revList(); s == nil && rl.PackageRevoked(model, llmVersion(l.Version), "") {
+		return hub.ChatAnswer{Status: 503, Body: hub.ErrorBody("unavailable", fmt.Sprintf("model %s is revoked by list serial %d", model, rl.Serial)), RetryAfter: 30}
 	}
 	if why := n.otherOwnerBlocked(ctx); why != "" {
 		return hub.ChatAnswer{Status: 503, Body: hub.ErrorBody("unavailable", why), RetryAfter: 60}
@@ -399,7 +408,7 @@ func (n *Node) Chat(ctx context.Context, model string, body []byte, emit func(js
 // llmPIDs are the running llama-server processes (their CPU time is the node's own, not the user's).
 func (n *Node) llmPIDs() []int {
 	var out []int
-	for _, l := range n.llms {
+	for _, l := range n.chats() {
 		if pid := l.Status().PID; pid > 0 {
 			out = append(out, pid)
 		}
@@ -407,12 +416,15 @@ func (n *Node) llmPIDs() []int {
 	return out
 }
 
-// llmReady is a signature of which chat models answer now or are broken (a change is sent to the hub at once).
+// llmReady is a signature of which chat models answer now, and whom, or are broken (a change is sent to the hub at once).
 func (n *Node) llmReady() string {
 	var b strings.Builder
-	for _, l := range n.llms {
+	for _, l := range n.chats() {
+		st := l.Status()
 		switch {
-		case l.Ready():
+		case st.State == llm.StateLoaded && st.OwnerOnly != "":
+			b.WriteString(l.ID + " owner only,")
+		case st.State == llm.StateLoaded:
 			b.WriteString(l.ID + ",")
 		case l.Broken():
 			b.WriteString(l.ID + " broken,")
@@ -459,14 +471,14 @@ func (n *Node) Run(ctx context.Context, model, contentType string, body []byte) 
 	if s == nil {
 		return apiErr(404, "model_not_found", "no model \""+model+"\" on this node", 0)
 	}
+	if s.chat != nil { // it takes chat jobs only
+		return apiErr(404, "model_not_found", "no model \""+model+"\" on this node", 0)
+	}
 	if s.state != "loaded" {
 		return apiErr(503, "unavailable", "model "+model+" is not loaded: "+s.err, 30)
 	}
 	if !n.servable(s) {
-		if n.revokedPkg(s.pkg) {
-			return apiErr(503, "unavailable", fmt.Sprintf("model %s is revoked by list serial %d", model, n.revList().Serial), 30)
-		}
-		return apiErr(503, "unavailable", "model "+model+" was unloaded: its publisher key is no longer trusted", 30)
+		return apiErr(503, "unavailable", n.unservableWhy(s), 30)
 	}
 	if why := n.otherOwnerBlocked(ctx); why != "" {
 		return apiErr(503, "unavailable", why, 60)
@@ -528,6 +540,14 @@ func (n *Node) Run(ctx context.Context, model, contentType string, body []byte) 
 		"output": out, "ms": int(math.Round(res.Timings["total"])), "backend": s.model.Backend, "servedBy": n.servedBy(), "timings": res.Timings,
 	})
 	return 200, b, 0
+}
+
+// unservableWhy is the answer for a loaded model that may not serve any more.
+func (n *Node) unservableWhy(s *slot) string {
+	if n.revokedPkg(s.pkg) {
+		return fmt.Sprintf("model %s is revoked by list serial %d", s.pkg.Manifest.ID, n.revList().Serial)
+	}
+	return "model " + s.pkg.Manifest.ID + " was unloaded: its publisher key is no longer trusted"
 }
 
 func (n *Node) servedBy() string {
@@ -691,11 +711,9 @@ func (n *Node) SetDecision(d guest.Decision) {
 		n.decision = d
 	}
 	n.mu.Unlock()
-	rl := n.revList()
-	for _, l := range n.llms { // a paused node gives the model's memory back unless told to keep it; a revoked one stays off
-		l.SetActive((d.Serving || l.KeepLoadedWhenPaused) && !rl.PackageRevoked(l.ID, llmVersion(l.Version), ""))
-	}
-	if n.serving.Swap(d.Serving) != d.Serving {
+	changed := n.serving.Swap(d.Serving) != d.Serving
+	n.activate()
+	if changed {
 		if d.Serving {
 			n.Log.Info("serving: the machine is idle")
 		} else {
@@ -783,7 +801,7 @@ func (n *Node) Status() Status {
 	if l := n.link.Load(); l != nil {
 		st.Link = l.Status()
 	}
-	for _, l := range n.llms {
+	for _, l := range n.chats() {
 		st.LLM = append(st.LLM, l.Status())
 	}
 	st.Quarantined = n.quarantined()
@@ -795,6 +813,9 @@ func (n *Node) Status() Status {
 	}
 	st.Loading = st.Policy.Serving && n.loadingLocked()
 	for _, s := range n.sortedSlots() {
+		if s.chat != nil { // in st.LLM
+			continue
+		}
 		s.mu.Lock()
 		ms := ModelStatus{ID: s.pkg.Manifest.ID, Version: s.pkg.Manifest.Version, State: s.state, Error: s.err, Runs: s.runs,
 			MemoryMB: s.pkg.Manifest.MemoryMB, SignedBy: s.pkg.SignedBy}
@@ -919,6 +940,7 @@ func (n *Node) Serve(ctx context.Context) error {
 		wg.Add(1)
 		go func() { defer wg.Done(); l.Run(work) }()
 	}
+	n.runChats(&wg)
 	wg.Add(1)
 	go func() { defer wg.Done(); link.Run(work) }()
 	wg.Add(1)
@@ -958,6 +980,7 @@ func (n *Node) Serve(ctx context.Context) error {
 			stop, idle = nil, n.finishJobs()
 		case <-idle:
 			stopWork()
+			n.runChats(nil)
 			wg.Wait()
 			st := n.Status()
 			st.Link.State = hub.StateStopped
@@ -1017,7 +1040,7 @@ func (n *Node) finishJobs() <-chan struct{} {
 	d := &n.decision // for the status and the hub; n.serving stays the policy's, for the jobs that still run
 	d.Serving, d.Reason, d.Since, d.ResumeAt = false, "stopping once the running jobs are done", time.Now(), time.Time{}
 	n.mu.Unlock()
-	for _, l := range n.llms { // a start ends here: the stop may have ended the check of its sandbox too
+	for _, l := range n.chats() { // a start ends here: the stop may have ended the check of its sandbox too
 		l.StartNoMore()
 	}
 	n.nudge()
@@ -1047,7 +1070,7 @@ func (n *Node) finishJobs() <-chan struct{} {
 
 // llmLoading reports whether a chat model is on its way to serve.
 func (n *Node) llmLoading() bool {
-	for _, l := range n.llms {
+	for _, l := range n.chats() {
 		if l.Active() && !l.Ready() {
 			return true
 		}
@@ -1059,7 +1082,7 @@ func (n *Node) llmLoading() bool {
 func (n *Node) summary() string {
 	ls := n.link.Load().Status()
 	s := fmt.Sprintln(ls.State, ls.URL, ls.Pending, ls.LastError, ls.RetryAt, ls.Sealing, n.serving.Load(), n.stopping.Load())
-	for _, l := range n.llms {
+	for _, l := range n.chats() {
 		st := l.Status()
 		s += fmt.Sprintln(st.ID, st.State, st.PID, st.Error, st.Waiting)
 	}

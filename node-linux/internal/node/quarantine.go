@@ -79,6 +79,7 @@ func (n *Node) enforceTrustLocked() []pkg.Quarantined {
 	}
 	n.mu.Unlock()
 	n.dropUntrustedRecipe(moved)
+	n.activate() // a config.json entry that one of them stood before
 	if len(drop) > 0 || len(moved) > 0 {
 		n.nudge() // the hub sees the model list without them now
 	}
@@ -99,15 +100,19 @@ func claimedKey(p *pkg.Package) string {
 }
 
 // unload waits for a running job, closes the model and gives its memory back. Jobs queued on the slot are
-// answered "not loaded".
+// answered "not loaded". A chat package's llama-server ends at once, and a job that runs on it with it.
 func (n *Node) unload(s *slot) {
-	s.sem <- struct{}{}
-	s.gone.Store(true)
-	if s.model != nil && s.state == "loaded" {
-		s.model.Close()
-		n.usedMemMB.Add(-int64(s.pkg.Manifest.MemoryMB))
+	if s.chat != nil {
+		n.unloadChat(s)
+	} else {
+		s.sem <- struct{}{}
+		s.gone.Store(true)
+		if s.model != nil && s.state == "loaded" {
+			s.model.Close()
+			n.usedMemMB.Add(-int64(s.pkg.Manifest.MemoryMB))
+		}
+		<-s.sem
 	}
-	<-s.sem
 	n.Log.Info("model unloaded", "model", s.pkg.Manifest.ID, "version", s.pkg.Manifest.Version)
 }
 

@@ -206,7 +206,8 @@ When a node stops trusting a publisher key (a signed trust update removes it, th
 or someone edits its trust; [RECIPES.md](/docs/reference/recipes/), *When a key is removed*), it acts at once:
 
 1. Every package whose manifest names that key in `signature.keyId` stops being offered and run, and is unloaded.
-   A job still running finishes; jobs queued for it get 503. The model leaves the list the hub sees. From now on
+   A picture job still running finishes; jobs queued for it get 503. A Linux node or a Mac ends a running chat answer
+   with an error, because llama-server is stopped at once. The model leaves the list the hub sees. From now on
    the package is refused when it is scanned, whatever `requireSignature` says, wherever it lies.
 2. The package directory moves to `.quarantine/<id>@<version>-<unix time>` under the same models root (Linux:
    `<data>/models/.quarantine/`; Android: `files/models/.quarantine/` and, for adb-pushed packages, the external
@@ -261,7 +262,8 @@ from the public `openai/clip-vit-large-patch14-336` weights on Hugging Face.
 
 ## Chat packages
 
-A `chat` package carries one GGUF file for the phone build's llama.cpp engine ([LLM.md](/docs/reference/chat-models/#android-phones-litert2-flavor)).
+A `chat` package carries one GGUF file for llama.cpp: the phone build's engine ([LLM.md](/docs/reference/chat-models/#android-phones-litert2-flavor)),
+or llama-server on a Linux node or a Mac ([LLM.md](/docs/reference/chat-models/#a-chat-model-from-a-package)).
 It is signed and installed like any other package, with the same SHA-256 checks; the engine checks the pin again
 before every load. Its model file may be up to **8 GiB** (other packages: 4 GiB); the hub's package store must allow
 that size too (`packages.maxUploadMB`).
@@ -277,6 +279,8 @@ that size too (`packages.maxUploadMB`).
 ```
 
 - No `input`, `output` or `nnapiAccelerator`; `accelerators` must be `["cpu"]` for now.
+- On a Linux node or a Mac, `cpuMask`, `gpuLayers`, `mtp` and `mtpDraft` must be valid and are not used. `threads` and
+  `batch` have no default there: llama.cpp decides. What is below about phone engines and builds is for the app.
 - `llm` (optional) holds the only engine settings a package may set: `contextSize` 256–32768 (default 4096),
   `threads` 1–8 (default 4), `batch` 32–2048 (default 512), `kvType` `q8_0` (default) or `f16`, `maxTokens`
   1–`contextSize` (default min(4096, contextSize)), and a LoRA adapter: `lora` (a `.gguf` file of the package, not
@@ -296,6 +300,6 @@ that size too (`packages.maxUploadMB`).
   step. The phone engine then decodes speculatively; answers stay the same (docs/LLM.md, "MTP drafter"). Count the
   drafter's memory in `memoryMB` (about 150-200 MB for gemma-4-E2B's). A drafter the engine cannot use leaves it
   running without one. Example: `"files": [{"name": "mtp.gguf", "sha256": "…"}], "llm": {"mtp": "mtp.gguf"}`.
-- The node loads chat packages only with `"chatEngine": true` in gateway.conf, and only in the phone build; otherwise
+- The app loads chat packages only with `"chatEngine": true` in gateway.conf, and only in the phone build; otherwise
   they stay installed and unloaded (the status screen says so).
 

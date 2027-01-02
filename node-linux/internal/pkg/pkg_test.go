@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -256,6 +257,50 @@ func TestLoadDetectsLocalTampering(t *testing.T) {
 	}
 	if _, err := Load(dir, newSigner(t).keys, true); err == nil {
 		t.Error("unknown publisher accepted with requireSig")
+	}
+}
+
+// A chat package: the adapter comes with the model and is checked against the signed files[], what only the app uses is
+// noted and not downloaded.
+func TestChatPackage(t *testing.T) {
+	model, lora := []byte("GGUF model"), []byte("GGUF adapter")
+	s := newSigner(t)
+	doc := map[string]any{"schema": 1, "id": "tiny", "version": "1.0", "task": "chat", "file": "model.gguf", "sha256": hexsha(model),
+		"runtime": "llama.cpp", "accelerators": []any{"cpu"}, "memoryMB": 1,
+		"files": []any{map[string]any{"name": "adapter.gguf", "sha256": hexsha(lora)}, map[string]any{"name": "draft.gguf", "sha256": hexsha(model)}},
+		"llm": map[string]any{"contextSize": 4096, "threads": 2, "batch": 256, "kvType": "f16", "maxTokens": 512, "lora": "adapter.gguf",
+			"loraScale": 0.5, "cpuMask": "6,7", "gpuLayers": 0, "mtp": "draft.gguf", "mtpDraft": 2}}
+	h := newFakeHub(t, map[string][]byte{"manifest.json": s.sign(t, doc), "model.gguf": model, "adapter.gguf": lora})
+	in := &Installer{HTTP: h.srv.Client(), Base: h.srv.URL, Token: h.token, Root: t.TempDir(), Keys: s.keys}
+	if changed, note, err := in.Install(context.Background(), "tiny", "1.0"); err != nil || !changed {
+		t.Fatalf("install: %v %v %s", changed, err, note)
+	}
+	dir := filepath.Join(in.Root, "tiny")
+	p, err := Load(dir, s.keys, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := LLM{ContextSize: 4096, Threads: 2, Batch: 256, MaxTokens: 512, KVType: "f16", Lora: "adapter.gguf", LoraSHA256: hexsha(lora),
+		LoraScale: 0.5, PhoneOnly: []string{"cpuMask", "gpuLayers", "mtp", "mtpDraft"}}
+	if got := p.Manifest.LLM; !reflect.DeepEqual(got, want) {
+		t.Errorf("llm = %+v, want %+v", got, want)
+	}
+	if got := p.Manifest.maxModel(); got != 8<<30 {
+		t.Errorf("largest chat model = %d", got)
+	}
+	if got := (&Manifest{Task: "image-embedding"}).maxModel(); got != 4<<30 {
+		t.Errorf("largest picture model = %d", got)
+	}
+	os.WriteFile(filepath.Join(dir, "adapter.gguf"), []byte("GGUF adapteR"), 0o600)
+	later := time.Now().Add(2 * time.Second)
+	os.Chtimes(filepath.Join(dir, "adapter.gguf"), later, later)
+	if _, err := Load(dir, s.keys, true); err == nil || !strings.Contains(err.Error(), "adapter.gguf: sha256 mismatch") {
+		t.Errorf("changed adapter: %v", err)
+	}
+	h.files["adapter.gguf"] = []byte("evil")
+	in.Root = t.TempDir()
+	if _, _, err := in.Install(context.Background(), "tiny", "1.0"); err == nil || !strings.Contains(err.Error(), "adapter.gguf: sha256 mismatch") {
+		t.Errorf("adapter that is not the signed one: %v", err)
 	}
 }
 

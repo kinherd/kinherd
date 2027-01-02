@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -24,12 +26,16 @@ var (
 	VersionRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
 	hex64Re   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	fileRe    = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+	ggufRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 	nnapiRe   = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 	topKeys   = map[string]bool{"schema": true, "id": true, "version": true, "name": true, "task": true, "file": true, "sha256": true,
 		"runtime": true, "accelerators": true, "input": true, "output": true, "memoryMB": true, "publicKeyId": true, "sig": true,
 		"license": true, "description": true, "nnapiAccelerator": true, "signature": true, "files": true,
-		"compute": true}
+		"compute": true, "llm": true}
 )
+
+// TaskChat is the task of a chat package: one GGUF file for llama.cpp.
+const TaskChat = "chat"
 
 // Manifest is a validated manifest.json.
 type Manifest struct {
@@ -37,6 +43,7 @@ type Manifest struct {
 	Accelerators                                   []string
 	Input                                          Input
 	Output                                         Output
+	LLM                                            LLM // chat packages
 	MemoryMB                                       int
 	NNAPIAccelerator                               string
 	Files                                          []FileHash
@@ -62,6 +69,15 @@ type Output struct {
 	Softmax      bool
 	QuantScale   float64
 	QuantZero    int
+}
+
+// LLM is a chat package's "llm": the engine settings ("" or 0: not set).
+type LLM struct {
+	ContextSize, Threads, Batch, MaxTokens int
+	KVType                                 string
+	Lora, LoraSHA256                       string // a file of the package and its files[] entry
+	LoraScale                              float64
+	PhoneOnly                              []string // settings that are set and only the app uses
 }
 
 // FileHash is one files[] entry.
@@ -125,11 +141,16 @@ func ParseManifest(doc map[string]any) (*Manifest, error) {
 		m.Name = m.ID
 	}
 	m.Task = str(doc, "task", "", true)
-	if m.Task != "" && m.Task != "image-embedding" && m.Task != "image-classification" {
-		bad("task: must be one of image-embedding, image-classification")
+	if m.Task != "" && m.Task != "image-embedding" && m.Task != "image-classification" && m.Task != TaskChat {
+		bad("task: must be one of image-embedding, image-classification, chat")
 	}
+	chat := m.Task == TaskChat
 	m.File = fileName(doc, "file", "")
-	if m.File != "" && !strings.HasSuffix(m.File, ".tflite") {
+	switch {
+	case m.File == "":
+	case chat && (!ggufRe.MatchString(m.File) || !strings.HasSuffix(m.File, ".gguf")):
+		bad("file: a chat model must be a plain file name that ends in .gguf")
+	case !chat && !strings.HasSuffix(m.File, ".tflite"):
 		bad("file: must end in .tflite")
 	}
 	m.SHA256 = str(doc, "sha256", "", true)
@@ -137,7 +158,11 @@ func ParseManifest(doc map[string]any) (*Manifest, error) {
 		bad("sha256: must be 64 lowercase hex chars")
 	}
 	m.Runtime = str(doc, "runtime", "", true)
-	if m.Runtime != "" && m.Runtime != "litert" {
+	switch {
+	case m.Runtime == "":
+	case chat && m.Runtime != "llama.cpp":
+		bad(`runtime: a chat model needs "llama.cpp"`)
+	case !chat && m.Runtime != "litert":
 		bad(`runtime: only "litert" is supported`)
 	}
 	if a, ok := doc["accelerators"].([]any); !ok || len(a) == 0 {
@@ -158,7 +183,9 @@ func ParseManifest(doc map[string]any) (*Manifest, error) {
 		}
 	}
 	if in, ok := doc["input"].(map[string]any); !ok {
-		bad("input: object required")
+		if !chat {
+			bad("input: object required")
+		}
 	} else {
 		m.Input = Input{Kind: str(in, "kind", "input.", true), Preprocess: str(in, "preprocess", "input.", true), Layout: str(in, "layout", "input.", true),
 			DType: str(in, "dtype", "input.", true)}
@@ -218,7 +245,9 @@ func ParseManifest(doc map[string]any) (*Manifest, error) {
 		}
 	}
 	if out, ok := doc["output"].(map[string]any); !ok {
-		bad("output: object required")
+		if !chat {
+			bad("output: object required")
+		}
 	} else {
 		o := &m.Output
 		o.Kind, _ = out["kind"].(string)
@@ -331,10 +360,145 @@ func ParseManifest(doc map[string]any) (*Manifest, error) {
 			bad("nnapiAccelerator: must match %s", nnapiRe)
 		}
 	}
+	if chat {
+		m.parseChat(doc, bad)
+	} else if _, present := doc["llm"]; present {
+		bad(`llm: only for task "chat"`)
+	}
 	if len(errs) > 0 {
 		return nil, &ManifestError{errs}
 	}
 	return m, nil
+}
+
+// parseChat checks what only a chat package has, by the rules of the app's ModelManifest.
+func (m *Manifest) parseChat(doc map[string]any, bad func(string, ...any)) {
+	if len(m.Accelerators) > 0 && !slices.Equal(m.Accelerators, []string{"cpu"}) {
+		bad(`accelerators: a chat model runs on ["cpu"] only for now`)
+	}
+	for _, k := range []string{"input", "output", "nnapiAccelerator"} {
+		if _, present := doc[k]; present {
+			bad("%s: not used by a chat model", k)
+		}
+	}
+	v, present := doc["llm"]
+	o, ok := v.(map[string]any)
+	if !ok {
+		if present {
+			bad("llm: must be an object")
+		}
+		return
+	}
+	for k := range o {
+		if !llmKeys[k] {
+			bad("llm.%s: unknown field", k)
+		}
+	}
+	has := func(k string) bool { _, ok := o[k]; return ok }
+	intIn := func(k string, lo, hi int) int {
+		if !has(k) {
+			return 0
+		}
+		x, _ := o[k].(json.Number)
+		n, err := strconv.Atoi(x.String())
+		if err != nil || n < lo || n > hi {
+			bad("llm.%s: must be an integer %d..%d", k, lo, hi)
+			return 0
+		}
+		return n
+	}
+	gguf := func(k string, not ...string) (f, sum string) { // a file of the package and its files[] entry
+		if !has(k) {
+			return "", ""
+		}
+		f, _ = o[k].(string)
+		sum = m.listed(f)
+		switch {
+		case !ggufRe.MatchString(f) || strings.Contains(f, "..") || !strings.HasSuffix(f, ".gguf"):
+			bad("llm.%s: must be a plain file name that ends in .gguf", k)
+		case slices.Contains(not, f):
+			bad("llm.%s: must be another file than %s", k, strings.Join(not, " and "))
+		case sum == "":
+			bad("llm.%s: %s must be listed in files[] with its sha256", k, f)
+		}
+		return f, sum
+	}
+	l := &m.LLM
+	l.ContextSize, l.Threads, l.Batch = intIn("contextSize", 256, 32768), intIn("threads", 1, 8), intIn("batch", 32, 2048)
+	l.MaxTokens = intIn("maxTokens", 1, 32768)
+	if l.ContextSize > 0 && l.MaxTokens > l.ContextSize {
+		bad("llm.maxTokens: at most contextSize")
+	}
+	if has("kvType") {
+		if l.KVType, _ = o["kvType"].(string); l.KVType != "q8_0" && l.KVType != "f16" {
+			bad("llm.kvType: must be q8_0 or f16")
+		}
+	}
+	l.Lora, l.LoraSHA256 = gguf("lora", m.File)
+	if has("loraScale") {
+		if f, ok := num(o["loraScale"]); !ok || !(f >= 0.01 && f <= 2) {
+			bad("llm.loraScale: must be a number 0.01..2")
+		} else {
+			l.LoraScale = f
+		}
+		if !has("lora") {
+			bad("llm.loraScale: only with llm.lora")
+		}
+	}
+	intIn("gpuLayers", 0, 999)
+	if has("cpuMask") {
+		s, _ := o["cpuMask"].(string)
+		threads := l.Threads
+		if threads == 0 {
+			threads = 4 // the app's default
+		}
+		if n := maskCPUs(s); n == 0 {
+			bad(`llm.cpuMask: must look like "4-7" or "6,7" (CPUs 0..63, ascending)`)
+		} else if n < threads {
+			bad("llm.cpuMask: fewer CPUs than threads (%d)", threads)
+		}
+	}
+	if l.Lora == "" {
+		gguf("mtp", m.File)
+	} else {
+		gguf("mtp", m.File, l.Lora)
+	}
+	intIn("mtpDraft", 1, 8)
+	if has("mtpDraft") && !has("mtp") {
+		bad("llm.mtpDraft: only with llm.mtp")
+	}
+	for _, k := range []string{"cpuMask", "gpuLayers", "mtp", "mtpDraft"} {
+		if has(k) {
+			l.PhoneOnly = append(l.PhoneOnly, k)
+		}
+	}
+}
+
+var (
+	llmKeys = map[string]bool{"contextSize": true, "threads": true, "batch": true, "kvType": true, "maxTokens": true, "lora": true,
+		"loraScale": true, "cpuMask": true, "gpuLayers": true, "mtp": true, "mtpDraft": true}
+	maskRe = regexp.MustCompile(`^[0-9]{1,2}(-[0-9]{1,2})?(,[0-9]{1,2}(-[0-9]{1,2})?)*$`)
+)
+
+// maskCPUs is how many CPUs a cpuMask names, 0 when it is not valid (the app's CpuMask).
+func maskCPUs(s string) int {
+	if len(s) > 64 || !maskRe.MatchString(s) {
+		return 0
+	}
+	n, last := 0, -1
+	for _, part := range strings.Split(s, ",") {
+		from, to, isRange := strings.Cut(part, "-")
+		a, _ := strconv.Atoi(from)
+		b := a
+		if isRange {
+			b, _ = strconv.Atoi(to)
+		}
+		if a > 63 || b > 63 || isRange && b <= a || a <= last {
+			return 0
+		}
+		n, last = n+b-a+1, b
+	}
+	return n
 }
 
 // LabelsSHA256 is the signed hash of the labels file: output.labelsSha256, else its files[] entry; "" if neither.
@@ -342,8 +506,13 @@ func (m *Manifest) LabelsSigned() string {
 	if m.Output.LabelsSHA256 != "" {
 		return m.Output.LabelsSHA256
 	}
+	return m.listed(m.Output.Labels)
+}
+
+// listed is the SHA-256 of file name in files[], "" when it is not there.
+func (m *Manifest) listed(name string) string {
 	for _, f := range m.Files {
-		if f.Name == m.Output.Labels {
+		if f.Name == name {
 			return f.SHA256
 		}
 	}

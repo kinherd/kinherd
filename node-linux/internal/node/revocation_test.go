@@ -301,8 +301,12 @@ func TestFetchRevocations(t *testing.T) {
 	}
 	// the loop fetches after a welcome
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go e.n.revocationLoop(ctx, e.n.welcomed)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		e.n.revocationLoop(ctx, e.n.welcomed)
+	}()
+	defer func() { cancel(); <-ended }() // it may still write the list it fetched
 	e.n.Welcomed(hub.Welcome{})
 	for i := 0; i < 200 && calls.Load() < 2; i++ {
 		time.Sleep(10 * time.Millisecond)

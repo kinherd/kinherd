@@ -225,8 +225,8 @@ type Web struct {
 	SiteDir string `yaml:"siteDir"` // read-only directory with the built site (index.html, 404.html, _astro/, …)
 	// SiteOnlyHosts are host names (no port) that get the website and nothing else: on these hosts the hub serves only
 	// the static site and the public endpoints the site calls (/public/v1/waitlist, estimate, registry, market and the
-	// /public/registry pages). The API, nodes, /admin, /account and downloads answer the site's 404 page. Defence in
-	// depth next to a proxy rule; it never widens what a host can reach.
+	// pages /public/registry and /public/market). The API, nodes, /admin, /account and downloads answer the site's 404
+	// page. Defence in depth next to a proxy rule; it never widens what a host can reach.
 	SiteOnlyHosts []string `yaml:"siteOnlyHosts"`
 }
 

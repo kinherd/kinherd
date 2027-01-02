@@ -385,7 +385,7 @@ try {
   const wideDesk = await (await browser.newContext(phone)).newPage()
   await wideDesk.context().addCookies(await desk.context().cookies())
   await wide(wideDesk, ['/admin', '/admin/nodes', '/admin/devices/add', '/admin/recipes', '/admin/packages', '/admin/models', '/admin/registry', '/admin/keys',
-    '/admin/accounts', '/admin/waitlist', '/admin/usage', '/admin/audit', '/admin/pair', '/public/registry'])
+    '/admin/accounts', '/admin/waitlist', '/admin/usage', '/admin/audit', '/admin/pair', '/public/registry', '/public/market'])
 
   console.log('too many attempts: the page says when to try again')
   await ctx.clearCookies()

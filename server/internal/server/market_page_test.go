@@ -189,7 +189,7 @@ func TestMarketPageReadFails(t *testing.T) {
 	}
 }
 
-// Without credits there is no market page and no link to it; a site-only host has no link to a page it does not show.
+// Without credits there is no market page and no link to it. A site-only host shows the page as well.
 func TestMarketPageOnlyWithCredits(t *testing.T) {
 	const link = `href="/public/market"`
 	for _, c := range []struct {
@@ -209,9 +209,8 @@ func TestMarketPageOnlyWithCredits(t *testing.T) {
 		if r := e.do("GET", "/public/registry", "", nil); r.status != 200 || strings.Contains(string(r.body), link) != (c.status == 200) {
 			t.Errorf("%s: registry %d %s", c.name, r.status, r.body)
 		}
-		there := e.do("GET", "/public/market", "", nil, "Host", "project.example.org").status == 200
-		if r := e.do("GET", "/public/registry", "", nil, "Host", "project.example.org"); r.status != 200 || strings.Contains(string(r.body), link) != there {
-			t.Errorf("%s: registry on a site-only host %d, page there: %v", c.name, r.status, there)
+		if r := e.do("GET", "/public/market", "", nil, "Host", "project.example.org"); r.status != c.status {
+			t.Errorf("%s: on a site-only host %d %s", c.name, r.status, r.body)
 		}
 	}
 }

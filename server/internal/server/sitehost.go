@@ -27,7 +27,7 @@ func siteOnlyPublicPath(p string) bool {
 		return true
 	case p == "/public/v1/registry", strings.HasPrefix(p, "/public/v1/registry/"):
 		return true
-	case p == "/public/registry", strings.HasPrefix(p, "/public/registry/"):
+	case p == "/public/market", p == "/public/registry", strings.HasPrefix(p, "/public/registry/"):
 		return true
 	}
 	return false

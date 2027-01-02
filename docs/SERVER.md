@@ -158,7 +158,7 @@ backup before going back to the older one. In a version before 0.3.8 a key with 
    | Waitlist | `http.host eq "hub.example.com" and http.request.uri.path eq "/public/v1/waitlist"` | 5 / 10 min | Block 1 h |
    | Dashboard login | `http.host eq "hub.example.com" and http.request.uri.path eq "/admin/login" and http.request.method eq "POST"` | 5 / min | Managed challenge |
    | API | `http.host eq "hub.example.com" and (starts_with(http.request.uri.path, "/v1/") or starts_with(http.request.uri.path, "/openai/"))` | 600 / min | Block 10 min |
-   | Public registry | `http.host eq "hub.example.com" and (starts_with(http.request.uri.path, "/public/v1/registry") or starts_with(http.request.uri.path, "/public/registry"))` | 120 / min | Block 10 min |
+   | Public registry | `http.host eq "hub.example.com" and (starts_with(http.request.uri.path, "/public/v1/registry") or starts_with(http.request.uri.path, "/public/registry") or http.request.uri.path eq "/public/market")` | 120 / min | Block 10 min |
 
    A custom WAF rule can also block `/metrics` outright (`http.request.uri.path eq "/metrics"`). The public port
    does not serve unauthenticated metrics anyway.
@@ -556,6 +556,7 @@ Two of the routes below do more than credits: `/v1/listings` also
 | * | `/v1/admin/owners/{id}/teams[…]`, `…/budget`, `…/alerts`, `/v1/admin/keys/{id}/limits` | admin | teams, key limits, spend report, budget alerts ([Budgets, teams and alerts](#budgets-teams-and-alerts)) |
 | GET | `/v1/teams`, `/v1/budget` | client, admin (`?owner=`) | the owner's teams and spend per key/team in the current budget windows |
 | GET | `/public/v1/market` | none | models on the market with the prices owners ask and device classes (no names) |
+| GET | `/public/market` | none | the same as a page for people (no JavaScript), with how to begin; 404 without credits mode; the rate limit of `/public/registry` |
 
 ### Accounts (operator API)
 
@@ -1081,7 +1082,7 @@ are verified against the seed keys whatever this setting says.
 | `public.probeMinNodes`, `public.probeMinOwners`, `public.probeMaxAgeDays` | | 3, 2, 90 | k-anonymity of the probe aggregate: nodes and distinct owners per device class, and the age of the probes counted |
 | `public.waitlistEnabled` | `AIGW_WAITLIST_ENABLED` | true | false closes the waitlist: `POST /public/v1/waitlist` answers `410 gone` "the waitlist is closed"; stored entries and the dashboard's views of them stay |
 | `web.siteDir` | `AIGW_SITE_DIR` | empty (off) | read-only directory with the built product website (`website/dist`), served at `/` for every path no hub route claims ([Website on the hub](#website-on-the-hub)); missing, or without `index.html`: off |
-| `web.siteOnlyHosts` | `AIGW_SITE_ONLY_HOSTS` (comma list) | none | host names (no port) that get only the website and the public endpoints a site may call (`/public/v1/waitlist`, `estimate`, `registry`, `market`, `/public/registry`); the API, node connections, `/admin`, `/account`, downloads and health answer the site's 404 page there. Defence in depth next to a proxy rule; a site file never shadows a hub route on these hosts |
+| `web.siteOnlyHosts` | `AIGW_SITE_ONLY_HOSTS` (comma list) | none | host names (no port) that get only the website and the public endpoints a site may call (`/public/v1/waitlist`, `estimate`, `registry`, `market`, `/public/registry`, `/public/market`); the API, node connections, `/admin`, `/account`, downloads and health answer the site's 404 page there. Defence in depth next to a proxy rule; a site file never shadows a hub route on these hosts |
 | `packages.dir` | `AIGW_PACKAGES_DIR` | `<dataDir>/packages` | model package store |
 | `packages.maxUploadMB` | `AIGW_PACKAGES_MAX_UPLOAD_MB` | 4096 | per file |
 | `groups.enabled` | `AIGW_GROUPS` | `true` | trusted groups ([GROUPS.md](GROUPS.md)): accounts share devices with family and friends |

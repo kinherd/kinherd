@@ -394,7 +394,7 @@ func (s *Server) publicRegistryHTML(w http.ResponseWriter, r *http.Request, path
 		http.Error(w, "registry unavailable", http.StatusInternalServerError)
 		return
 	}
-	data := map[string]any{"K": reg.K, "Market": s.creditsMode() && (!s.siteOnlyHost(r) || siteOnlyPublicPath("/public/market"))}
+	data := map[string]any{"K": reg.K, "Market": s.creditsMode()}
 	page := ""
 	switch {
 	case path == "/public/registry":

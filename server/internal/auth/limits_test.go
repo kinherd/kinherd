@@ -58,7 +58,7 @@ func TestTeamScopesAndRateLimit(t *testing.T) {
 	if n := a.ReserveUses(p1, 10, []string{"j2"}, now.Add(time.Minute)); n != 1 {
 		t.Fatalf("reserved %d uses", n)
 	}
-	a.UseReported(p1, "j2") // the reserved use becomes a request: 1 of 3 used, nothing reserved
+	a.UseReported(p1, "j2", now) // the reserved use becomes a request: 1 of 3 used, nothing reserved
 	if a.Headroom(p2, 10) != 2 {
 		t.Fatalf("headroom after report %d", a.Headroom(p2, 10))
 	}

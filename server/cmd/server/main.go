@@ -257,6 +257,15 @@ func run(cfg config.Config) error {
 		slog.Info("compatibility registry seeded")
 	}
 
+	// The main listener is open before anything is done that only the one hub of a data directory may do: server.New gives
+	// back the credits held for the runs of a hub that is gone, and the LAN listener keeps its port in a file. A second hub
+	// started by mistake ends here. Connections wait until the handler is there.
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+
 	// LAN listener (zero-config: docs/NODE_PROTOCOL.md "LAN-first"). In auto mode a failure only costs the LAN
 	// path; nodes keep using the public URL.
 	var lanLn *lan.Listener
@@ -313,7 +322,6 @@ func run(cfg config.Config) error {
 	}
 	t := cfg.Timeouts
 	hs := &http.Server{
-		Addr:              cfg.Listen,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: time.Duration(t.ReadHeaderSec) * time.Second,
 		ReadTimeout:       time.Duration(t.ReadSec) * time.Second,
@@ -328,9 +336,9 @@ func run(cfg config.Config) error {
 		slog.Info("listening", "addr", cfg.Listen, "tls", cfg.TLS.Cert != "", "name", cfg.Name, "version", version, "commit", commit)
 		var err error
 		if cfg.TLS.Cert != "" {
-			err = hs.ListenAndServeTLS(cfg.TLS.Cert, cfg.TLS.Key)
+			err = hs.ServeTLS(ln, cfg.TLS.Cert, cfg.TLS.Key)
 		} else {
-			err = hs.ListenAndServe()
+			err = hs.Serve(ln)
 		}
 		if !errors.Is(err, http.ErrServerClosed) {
 			errc <- err

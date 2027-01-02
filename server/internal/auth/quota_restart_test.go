@@ -21,7 +21,6 @@ type quotaHub struct {
 // request is one request as the server handles it: refused or admitted, then recorded. It returns what ends it and the
 // name of the error.
 func (h *quotaHub) request(p *Principal) (func(), string) {
-	h.settle(p)
 	status, code, done := 200, "", func() {}
 	d := h.a.Admit(p)
 	if d == nil {
@@ -34,20 +33,18 @@ func (h *quotaHub) request(p *Principal) (func(), string) {
 	return done, code
 }
 
-// settle stores what is queued if p's day is not read from the store yet.
-func (h *quotaHub) settle(p *Principal) {
-	h.a.mu.Lock()
-	defer h.a.mu.Unlock()
-	for _, b := range []string{p.Name, p.accountBucket()} {
-		if dc := h.a.quota[b]; dc == nil || dc.day != store.Day(h.now) {
-			h.st.Flush()
-			return
-		}
-	}
+// use is one use of ticket jti made at t, as the server handles its report.
+func (h *quotaHub) use(p *Principal, jti string, t time.Time) {
+	h.a.UseReported(p, jti, t)
+	h.recordAt(t, p, 200, store.SourceDirect)
 }
 
 func (h *quotaHub) record(p *Principal, status int, source string) {
-	h.st.Record(store.Entry{Time: h.now, Key: p.Name, Owner: p.Owner, IP: "x", Method: "POST", Endpoint: "/v1/models/m/run", Status: status, Source: source})
+	h.recordAt(h.now, p, status, source)
+}
+
+func (h *quotaHub) recordAt(t time.Time, p *Principal, status int, source string) {
+	h.st.Record(store.Entry{Time: t, Key: p.Name, Owner: p.Owner, IP: "x", Method: "POST", Endpoint: "/v1/models/m/run", Status: status, Source: source})
 }
 
 // fresh is the authenticator of a hub that was just started on the same database.
@@ -141,7 +138,7 @@ func TestBusyTakesNothingFromTheDay(t *testing.T) {
 }
 
 // Over random histories a hub that was just started counts the same requests of today as the one that kept running:
-// requests answered and refused by every limit, direct uses, limits that change or go away and come back, a restart in
+// requests answered and refused by every limit, direct uses reported at once or after midnight, limits that change or go away and come back, a restart in
 // between, and midnight.
 func TestQuotaAfterRestartMatchesRunningHub(t *testing.T) {
 	refused := map[string]int{}
@@ -173,6 +170,9 @@ func TestQuotaAfterRestartMatchesRunningHub(t *testing.T) {
 		for step := range 120 {
 			h.now = h.now.Add(time.Duration(r.IntN(30)) * time.Second)
 			p := keys[r.IntN(len(keys))]
+			if r.IntN(10) == 0 { // else the store writes its queue when it likes
+				st.Flush()
+			}
 			switch n := r.IntN(20); {
 			case n < 13:
 				done, code := h.request(p)
@@ -182,12 +182,9 @@ func TestQuotaAfterRestartMatchesRunningHub(t *testing.T) {
 				running[0]()
 				running = running[1:]
 			case n < 17: // a ticket, some of its uses reported
-				h.settle(p)
 				jti := fmt.Sprint(seed, ".", step)
 				for range min(h.a.ReserveUses(p, 3, []string{jti}, h.now.Add(time.Minute)), r.IntN(4)) {
-					h.record(p, 200, store.SourceDirect) // the order of the server
-					h.st.Flush()
-					h.a.UseReported(p, jti)
+					h.use(p, jti, h.now.Add(-time.Duration(r.IntN(120))*time.Second))
 				}
 			case n == 17:
 				h.a.RecordTokens(p, int64(r.IntN(60)))
@@ -210,6 +207,68 @@ func TestQuotaAfterRestartMatchesRunningHub(t *testing.T) {
 	for _, code := range []string{"", "quota_exceeded", "rate_limited", "token_rate_limited", "busy"} {
 		if refused[code] < 50 {
 			t.Errorf("only %d requests ended with %q: the histories do not cover it", refused[code], code)
+		}
+	}
+}
+
+// Direct uses are the first a new day, or a hub that was just started, hears of a key. They are in the day once, whether
+// the store has written them when the first request comes, still queues them, or writes them between two.
+func TestDirectUsesBeforeTheFirstRequestOfTheDay(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		key, account int
+		later        bool // the quota is set after the uses
+	}{
+		{"key", 100, 0, false},
+		{"account", 0, 100, false},
+		{"both", 100, 100, false},
+		{"key, set later", 100, 0, true},
+		{"account, set later", 0, 100, true},
+	} {
+		for _, written := range []string{"never", "before the uses are counted", "after each use", "before the first request"} {
+			t.Run(c.name+", written "+written, func(t *testing.T) {
+				st, a := setup(t)
+				h := &quotaHub{st: st, now: time.Date(2026, 11, 18, 0, 0, 1, 0, time.UTC)}
+				owner := account(t, st, store.Limits{})
+				p := newPrincipal(t, st, a, store.NewKey{Name: "alice.a", Owner: owner, RatePerMin: 1000})
+				other := newPrincipal(t, st, a, store.NewKey{Name: "alice.b", Owner: owner, RatePerMin: 1000})
+				h.a = h.fresh()
+				if written == "before the uses are counted" {
+					h.a.SetClock(func() time.Time { st.Flush(); return h.now })
+				}
+				limit := func() { p.DailyQuota, p.AccountDailyQuota, other.AccountDailyQuota = c.key, c.account, c.account }
+				if !c.later {
+					limit()
+				}
+				for i := range 50 {
+					h.use(p, fmt.Sprint(i), h.now)
+					if written == "after each use" {
+						st.Flush()
+					}
+				}
+				// made yesterday, reported today: in the day before, here as in the store
+				h.use(p, "late", h.now.Add(-2*time.Second))
+				limit()
+				if written == "before the first request" {
+					st.Flush()
+				}
+				asks := p
+				if c.key == 0 { // the account's other key has what the first one left
+					asks = other
+				}
+				in := 0
+				for range 100 {
+					if _, code := h.request(asks); code == "" {
+						in++
+					}
+				}
+				if in != 50 {
+					t.Errorf("%d requests let in after 50 uses, with a quota of 100", in)
+				}
+				if got, want := dayCounts(h.a, p, h.now), dayCounts(h.fresh(), p, h.now); got != want {
+					t.Errorf("%v requests today, %v after a restart", got, want)
+				}
+			})
 		}
 	}
 }

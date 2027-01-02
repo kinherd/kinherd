@@ -92,10 +92,8 @@ type openAIModel struct {
 func (s *Server) openAIModels(p *auth.Principal, only string) []openAIModel {
 	out := []openAIModel{}
 	created := s.started.Unix()
-	for _, e := range s.nodes.Catalog() {
-		if p.Allows(e.Model.ID) && (only == "" || only == e.Model.ID) && s.visibleTo(p, e.Model.ID) {
-			out = append(out, openAIModel{ID: e.Model.ID, Object: "model", Created: created, OwnedBy: "aigateway", Task: e.Model.Task})
-		}
+	for mo := range s.visibleModels(p, only) {
+		out = append(out, openAIModel{ID: mo.ID, Object: "model", Created: created, OwnedBy: "aigateway", Task: mo.Task})
 	}
 	for alias, a := range s.cfg.OpenAI.Models {
 		if p.Allows(alias) && (only == "" || only == alias) && s.providerAllowed(p, s.cfg.Provider(a.Provider)) {
@@ -263,9 +261,9 @@ func (s *Server) embeddings(w http.ResponseWriter, r *http.Request, p *auth.Prin
 	for i, in := range inputs {
 		if in.image == nil && mo.Task != "text-embedding" {
 			hint := "no node offers a text-embedding model"
-			for _, e := range s.nodes.Catalog() {
-				if e.Model.Task == "text-embedding" && p.Allows(e.Model.ID) && s.visibleTo(p, e.Model.ID) {
-					hint = "use a text-embedding model such as " + e.Model.ID
+			for other := range s.visibleModels(p, "") {
+				if other.Task == "text-embedding" {
+					hint = "use a text-embedding model such as " + other.ID
 					break
 				}
 			}

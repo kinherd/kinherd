@@ -42,7 +42,7 @@ type Backend interface {
 }
 
 // ChatBackend is implemented by backends that serve chat (LLM) models (docs/NODE_PROTOCOL.md, "Chat models and
-// streaming"). The link then announces FeatureChatStream and FeatureCancel in hello.
+// streaming"). The link then announces FeatureChatStream, FeatureCancel and, with JobKeys, FeatureSealedChat in hello.
 type ChatBackend interface {
 	// IsChat reports whether model is a chat model (its runs go to Chat instead of Run).
 	IsChat(model string) bool
@@ -518,6 +518,9 @@ func (l *Link) once(ctx context.Context, ep Endpoint, lan bool) (welcomed, slow 
 	hello := Hello{Type: TypeHello, Name: l.Name, AppVersion: l.AppVersion, Models: nonNil(l.Backend.Models()), Device: l.Device}
 	if _, ok := l.Backend.(ChatBackend); ok {
 		hello.Features = []string{FeatureChatStream, FeatureCancel}
+		if l.JobKeys != nil {
+			hello.Features = append(hello.Features, FeatureSealedChat)
+		}
 	}
 	if l.JobKeys != nil {
 		hello.Features = append(hello.Features, FeatureSealAlias)
@@ -780,12 +783,11 @@ func (l *Link) dispatch(ctx context.Context, data []byte, send func(any) error) 
 		var out json.RawMessage
 		cb, chat := l.Backend.(ChatBackend)
 		chat = chat && cb.IsChat(r.Model)
-		if sealing.IsContentType(r.ContentType) {
-			if chat { // sealed chat / streaming is future work (docs/E2E.md §6)
-				status, out = 415, ErrorBody("unsupported_media_type", "sealed bodies are not accepted for chat models yet")
-			} else {
-				status, out, retry = l.runSealed(ctx, r.Model, r.Bind, r.Buyer, r.Alias, body)
-			}
+		if !chat {
+			cb = nil
+		}
+		if sealing.IsContentType(r.ContentType) { // one piece, also for a chat model (docs/E2E.md §6)
+			status, out, retry, usage = l.runSealed(ctx, cb, r.Model, r.Bind, r.Buyer, r.Alias, body)
 		} else if chat {
 			var emit func(json.RawMessage) error
 			if r.Stream {

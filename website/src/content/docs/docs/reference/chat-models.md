@@ -104,7 +104,7 @@ or `systemctl --user restart kinherd-node`):
 | `args` | | extra llama-server arguments, last; only the flags in [Extra arguments](#extra-arguments) |
 | `port` | a free one | localhost port (only `127.0.0.1` is ever bound), for a llama-server without unix socket support ([Sandbox](#sandbox)) |
 | `url` | | use an OpenAI-compatible server you run yourself instead of starting one: `http://<loopback IP or localhost>:<port>`, path empty or `/v1`, no user info |
-| `maxTokens` | `4096` | cap on `max_tokens` of one request (set when absent; the hub caps it too, `openai.maxTokens`) |
+| `maxTokens` | `4096` | cap on `max_tokens` of one request (set when absent; the hub caps it too, `openai.maxTokens`, but not in a sealed chat) |
 | `name`, `version`, `memoryMB` | | shown on the hub (`memoryMB` is what the model needs, weights and KV cache; it is not part of `memoryLimitMB`, and on Linux it raises the default `memoryMaxMB`) |
 | `startTimeoutSec` | `300` | time to load the model before it counts as failed |
 | `requestTimeoutSec` | `600` | one request on the node |
@@ -609,7 +609,11 @@ OpenAI tool calling works on node chat models end to end, streamed or not:
   `openai.chatTimeoutSec`, the audit log and `X-AIGW-Path*` apply as for any chat request. The tools themselves run
   on the client; neither the hub nor the node executes anything.
 - **Sealing**: the OpenAI routes refuse sealed bodies (415) with or without tools. A sealed chat goes to the native
-  API (`/v1/models/{id}/run`) and is answered in one piece, not streamed ([E2E.md](https://github.com/kinherd/kinherd/blob/main/docs/E2E.md) §6).
+  API (`/v1/models/{id}/run`) and is answered in one piece, not streamed ([E2E.md](https://github.com/kinherd/kinherd/blob/main/docs/E2E.md) §6). Linux and Mac nodes
+  answer it in versions after 0.3.8; up to 0.3.8 they refuse it with 415. The node opens the request and passes it to
+  llama-server like any other, so the same rules and limits of the node and the same prompt cache apply. The hub cannot
+  read `max_tokens` in it: its `openai.maxTokens` does not count for a sealed chat, only the node's `maxTokens` does, so
+  set a lower cap on the node. Only the status, the code of an error and the token counts leave the node readable.
 
 ## Anthropic Messages and the OpenAI Responses API
 
@@ -665,7 +669,8 @@ the hub, which cannot read a sealed body ([E2E.md](https://github.com/kinherd/ki
   without ([Sandbox](#sandbox)). Without a user manager llama-server stays in the node's cgroup. GPU memory is not
   covered by these limits.
 - **Hub limits.** A chat request is bounded by the hub's `openai.chatTimeoutSec` (300 s by default) and its
-  `max_tokens` by `openai.maxTokens` (4096); the node also caps it with `maxTokens` per model.
+  `max_tokens` by `openai.maxTokens` (4096), which a sealed chat does not pass; the node also caps it with `maxTokens`
+  per model.
 - **macOS.** `kinherd-node` builds and runs on macOS (`go build ./cmd/kinherd-node`) and the llama.cpp adapter is the
   same; Homebrew's llama.cpp uses Metal. The guest policy sees there whether the
   Mac is on mains power and, from version 0.3.8, when the keyboard, the mouse or the trackpad was last used (the HID

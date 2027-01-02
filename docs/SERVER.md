@@ -1113,7 +1113,7 @@ are verified against the seed keys whatever this setting says.
 | `pairing.maxTTLMin` | | 1440 | |
 | `pairing.hubCertSha256` | `AIGW_HUB_CERT_SHA256` | from `tls.cert` | certificate pin in the pairing payload |
 | `openai.providers[]` | | none | `{name, baseURL, apiKeyEnv, timeoutSec (300), headers, allowAccounts (false: only the operator's keys)}` |
-| `openai.maxTokens` | `AIGW_CHAT_MAX_TOKENS` | 4096 | cap on `max_tokens` / `max_completion_tokens` of a chat request on a node (set when absent) |
+| `openai.maxTokens` | `AIGW_CHAT_MAX_TOKENS` | 4096 | cap on `max_tokens` / `max_completion_tokens` of a chat request on a node (set when absent). Not for a sealed chat, which the hub cannot read: there only the node's `maxTokens` counts ([LLM.md](LLM.md)) |
 | `openai.chatTimeoutSec` | `AIGW_CHAT_TIMEOUT_SEC` | 300 | one chat completion on a node |
 | `openai.minChatTokens` | | 16 | least an estimated chat request counts against token limits |
 | `openai.models` | | none | alias → `{provider, model}` |

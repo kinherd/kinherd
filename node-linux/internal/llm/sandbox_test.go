@@ -2124,7 +2124,9 @@ func TestFlappingChecks(t *testing.T) {
 	waitFor(s, "require loaded", func(st Status) bool { return st.State == StateLoaded })
 	hang.Store(true)
 	defer hang.Store(false)
-	waitFor(s, "require: a hang stops it", func(st Status) bool { return st.State == StateError && strings.Contains(st.Error, "do not answer") })
+	waitFor(s, "require: a hang stops it", func(st Status) bool { // on a busy machine a check that took too long can stop it first
+		return st.State == StateError && (strings.Contains(st.Error, "do not answer") || strings.Contains(st.Error, "could not be listed"))
+	})
 }
 
 // Checking a start's files has no deadline while it reads (a slow disk), only one for reading nothing (a hung

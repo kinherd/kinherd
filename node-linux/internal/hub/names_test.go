@@ -34,6 +34,8 @@ var nodeOnly = map[string]string{
 // the hub's. A name only one side knows is an error unless it is listed above; so is an entry above that is not true.
 func TestFrameNames(t *testing.T) {
 	hub, hubConst := frames(t, filepath.Join("..", "..", "..", "server", "internal", "protocol", "protocol.go"))
+	_, sealed := frames(t, filepath.Join("..", "..", "..", "server", "internal", "server", "sealed.go"))
+	hubConst["FeatureSealedChat"] = sealed["featureSealedChat"] // the hub has it where it lists the job keys
 	node, nodeConst := frames(t, "protocol.go")
 	delete(node, "otherOwnerKey") // a context key, not a frame
 	lan, _ := frames(t, "lan.go")

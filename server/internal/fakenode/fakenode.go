@@ -82,6 +82,8 @@ type Options struct {
 	// skips the proof of possession after the welcome.
 	AdvertiseBundle *sealing.JobKey
 	NoProof         bool
+	// NoSealedChat answers sealed runs of chat models with 415 before opening them, like kinherd-node up to 0.3.8.
+	NoSealedChat bool
 	// PerBuyer (with JobKey, and the features protocol.FeaturePerBuyerKeys and protocol.FeatureSealAlias) answers
 	// jobKeyFor with keys derived from DeviceKey's seed for the buyer pseudonym, and opens sealed runs that carry a
 	// buyer with that buyer's keys (docs/E2E.md §3, "Per-buyer keys"). BuyerDelay delays each answer (tests:
@@ -366,6 +368,9 @@ func (o *Options) stub(run protocol.Run) protocol.Result {
 		return protocol.Result{Status: 400, Body: errorBody("bad_request", "body is not valid base64")}
 	}
 	if sealing.IsContentType(run.ContentType) {
+		if o.NoSealedChat && model.Task == protocol.TaskChat {
+			return protocol.Result{Status: 415, Body: errorBody("unsupported_media_type", "sealed bodies are not accepted for chat models yet")}
+		}
 		return o.sealed(run, body)
 	}
 	text := strings.HasPrefix(run.ContentType, "text/")

@@ -36,6 +36,8 @@ const MaxFrame = 16 << 20
 const (
 	FeatureChatStream = "chat-stream"
 	FeatureCancel     = "cancel"
+	// FeatureSealedChat: the node answers sealed runs of its chat models, in one piece (docs/E2E.md §6, "Sealed chat").
+	FeatureSealedChat = "sealed-chat"
 	// FeatureSealAlias: a sealed run's "bind" says which one name it is bound to, the welcome's node or its
 	// sealAlias (docs/E2E.md §3, "Seller alias"); the inner answer never carries this node's configured name.
 	FeatureSealAlias = "seal-alias"
@@ -92,7 +94,7 @@ type Hello struct {
 	// Protections: the guest policy this node enforces (docs/NODE_PROTOCOL.md); the hub's market offers only
 	// nodes that report one to other owners.
 	Protections *Protections `json:"protections,omitempty"`
-	// Features are the optional protocol extensions this node supports (FeatureChatStream, FeatureCancel).
+	// Features are the optional protocol extensions this node supports (the Feature constants).
 	Features []string `json:"features,omitempty"`
 	// JobKey: the signed job key for end-to-end sealing (docs/E2E.md); hubs that predate it ignore it.
 	JobKey *sealing.JobKey `json:"jobKey,omitempty"`

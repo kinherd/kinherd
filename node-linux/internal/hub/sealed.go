@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -149,21 +151,22 @@ func (l *Link) retryProof(send func(any) error) {
 }
 
 // runSealed opens a sealed run (binding: the one name the run's bind names, the welcome's node or its sealAlias,
-// never a fallback to the other; the model; no jti), runs the inner body on the Backend and seals its answer to
-// the client's response key (docs/E2E.md §3 and §6), without servedBy: the configured name never goes inside.
-// Nothing about the content is logged.
+// never a fallback to the other; the model; no jti), runs the inner body on the Backend, or in one piece on chat for
+// a chat model (nil for the others), and seals its answer to the client's response key (docs/E2E.md §3 and §6),
+// without servedBy: the configured name never goes inside. Only the token usage of a chat stays outside. Nothing
+// about the content is logged.
 //
 // A run with a buyer pseudonym (FeaturePerBuyerKeys) opens with that buyer's derived job keys only, bound to the
 // run's alias only.
-func (l *Link) runSealed(ctx context.Context, model, bind, buyer, alias string, env []byte) (int, json.RawMessage, int) {
+func (l *Link) runSealed(ctx context.Context, chat ChatBackend, model, bind, buyer, alias string, env []byte) (int, json.RawMessage, int, *Usage) {
 	if l.JobKeys == nil {
-		return 409, ErrorBody("job_key_unknown", "this node takes no sealed runs"), 0
+		return 409, ErrorBody("job_key_unknown", "this node takes no sealed runs"), 0, nil
 	}
 	var keys sealing.KeyRing = l.JobKeys
 	if buyer != "" {
 		b := l.buyerKeys()
 		if b == nil || bind != BindAlias || alias == "" {
-			return 409, ErrorBody("job_key_unknown", "no per-buyer job key for this run"), 0
+			return 409, ErrorBody("job_key_unknown", "no per-buyer job key for this run"), 0, nil
 		}
 		keys = b.BuyerRing(buyer)
 	}
@@ -190,13 +193,81 @@ func (l *Link) runSealed(ctx context.Context, model, bind, buyer, alias string, 
 		if sealing.Status(err) == 429 {
 			retry = 1
 		}
-		return sealing.Status(err), ErrorBody(sealing.Code(err), err.Error()), retry
+		return sealing.Status(err), ErrorBody(sealing.Code(err), err.Error()), retry, nil
 	}
-	status, out, retry := l.Backend.Run(ctx, model, req.ContentType, req.Body)
+	var status, retry int
+	var out json.RawMessage
+	var usage *Usage
+	if chat == nil {
+		status, out, retry = l.Backend.Run(ctx, model, req.ContentType, req.Body)
+	} else if err := checkSealedChat(req.Body); err != nil {
+		status, out = 400, ErrorBody("bad_request", err.Error())
+	} else {
+		a := chat.Chat(ctx, model, req.Body, nil)
+		status, out, retry, usage = a.Status, a.Body, a.RetryAfter, a.Usage
+	}
 	if len(out) == 0 {
 		status, out = 500, ErrorBody("internal", "job failed on the node")
 	}
-	return status, SealAnswer(req, status, withoutServedBy(out)), retry
+	ans := SealAnswer(req, status, withoutServedBy(out))
+	if len(ans) > MaxFrame-4<<10 { // 4 KiB for the rest of the frame; refused here, so that the error is sealed too
+		status, retry = 502, 0
+		ans = SealAnswer(req, status, answerTooLarge())
+	}
+	return status, ans, retry, usage
+}
+
+// maxChatImages is the hub's limit for one chat request.
+const maxChatImages = 16
+
+// checkSealedChat holds the rules of a chat request that only the hub checks, and cannot check when it is sealed: one
+// answer per request, and contents of text and inline images, so that the model server never fetches a URL. It reads
+// the exact field names, as the model server does. What is no chat request at all is left to the backend to refuse.
+func checkSealedChat(body []byte) error {
+	var req map[string]json.RawMessage
+	if json.Unmarshal(body, &req) != nil || len(req["messages"]) == 0 {
+		return nil
+	}
+	if n := string(req["n"]); n != "" && n != "null" && n != "1" {
+		return errors.New("n: only 1 is supported for chat models on nodes")
+	}
+	var msgs []map[string]json.RawMessage
+	if json.Unmarshal(req["messages"], &msgs) != nil {
+		return errors.New("messages: an array of {role, content}")
+	}
+	images := 0
+	for i, m := range msgs {
+		if c := m["content"]; len(c) == 0 || c[0] == '"' || string(c) == "null" {
+			continue
+		}
+		var parts []map[string]json.RawMessage
+		if json.Unmarshal(m["content"], &parts) != nil {
+			return fmt.Errorf("messages[%d].content: a string or an array of content parts", i)
+		}
+		for j, p := range parts {
+			var typ, url string
+			_ = json.Unmarshal(p["type"], &typ)
+			switch typ {
+			case "text":
+				continue
+			case "image_url":
+			default:
+				return fmt.Errorf("messages[%d].content[%d].type: use \"text\" or \"image_url\"", i, j)
+			}
+			if json.Unmarshal(p["image_url"], &url) != nil {
+				var o map[string]json.RawMessage
+				_ = json.Unmarshal(p["image_url"], &o)
+				_ = json.Unmarshal(o["url"], &url)
+			}
+			if !strings.HasPrefix(url, "data:") {
+				return fmt.Errorf("messages[%d].content[%d]: send the image inline as a data:image/…;base64 URL", i, j)
+			}
+			if images++; images > maxChatImages {
+				return fmt.Errorf("messages: at most %d images per request", maxChatImages)
+			}
+		}
+	}
+	return nil
 }
 
 // SealAnswer wraps a node answer as {"sealed": …}, plus the readable error code for a non-200 status.

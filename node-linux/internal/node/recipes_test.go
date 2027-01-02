@@ -654,6 +654,37 @@ func TestRecipeWaitsForRAM(t *testing.T) {
 	}
 }
 
+// Too little free disk names both numbers and passes, for a picture model as for a chat model: nothing is written before.
+func TestRecipeWaitsForDisk(t *testing.T) {
+	old := diskFree
+	t.Cleanup(func() { diskFree = old })
+	for name, files := range map[string]map[string][]byte{
+		"picture": testPackageModel(t, "pkg-c", "another build", seedKey(200)), "chat": chatPackage(t, "pkg-c", "1.0", seedKey(200), nil),
+	} {
+		urlModels(t, chatHandler(nil))
+		fakeModels(t)
+		n := chatNode(t, nil, nil)
+		storeFor(t, n, files)
+		serves(n, true)
+		diskFree = func(string) (uint64, uint64, error) { return 1 << 30, 0, nil }
+		var p pushes
+		p.push(n, signRecipe(t, seedKey(200), goodRecipe))
+		if m := n.Status().Recipe; !strings.Contains(m, "it needs 1 MB plus 1024 MB to spare, 1024 MB is free") || !strings.Contains(m, "next try") {
+			t.Errorf("%s: status %q", name, m)
+		}
+		if ents, _ := os.ReadDir(n.Paths.Models()); len(ents) != 0 {
+			t.Errorf("%s: left behind %v", name, ents)
+		}
+		diskFree = func(string) (uint64, uint64, error) { return 1<<30 + 1<<20, 0, nil }
+		due(n)
+		n.startRecipe()
+		settle(n)
+		if got := p.statuses(); !slices.Equal(got, []string{"r failed", "r applied"}) {
+			t.Errorf("%s with room: sent %+v", name, p.sent)
+		}
+	}
+}
+
 // A revocation that arrives while the recipe's benchmark runs wins over "applied".
 func TestRecipeRevokedWhileItApplies(t *testing.T) {
 	n, _ := recipeNode(t)

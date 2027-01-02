@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -16,12 +17,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"kinherd.dev/hub/node-linux/internal/config"
 	"kinherd.dev/hub/node-linux/internal/hub"
 	"kinherd.dev/hub/node-linux/internal/llm"
 	"kinherd.dev/hub/node-linux/internal/pkg"
+	"kinherd.dev/hub/node-linux/internal/probe"
 	"kinherd.dev/hub/node-linux/internal/runtime"
 )
 
@@ -43,11 +46,14 @@ type recipeTry struct {
 	Basis string    `json:"basis"` // what the node was then (recipeBasis): after a change it starts over
 	Count int       `json:"count"`
 	At    time.Time `json:"at"`
-	// Again: the download or the hub failed, the hub does not have a package (yet), too little RAM was free, a chat
+	// Again: the download or the hub failed, the hub does not have a package (yet), too little RAM or disk was free, a chat
 	// model did not load or answer, or the try did not end (the node stopped): tried again after recipeWaits. Anything else
 	// would fail again.
 	Again bool `json:"again"`
 }
+
+// diskFree is what is free on the disk of a directory; tests replace it.
+var diskFree = probe.LiveEnv("").Statfs
 
 // recipeWaits are the waits before the next tries, as in the app.
 var recipeWaits = []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute, 2 * time.Hour, 6 * time.Hour}
@@ -488,12 +494,12 @@ func (n *Node) apply(r recipe) (status, notes string, tweaks map[string]runtime.
 		}
 	}
 	dl := n.newDownloads()
-	in := &pkg.Installer{HTTP: dl.client(), Base: httpBase(n.Creds.WSURL), Token: n.Creds.Token, Root: n.Paths.Models(), Keys: n.Keys}
+	in := &pkg.Installer{HTTP: dl.client(), Base: httpBase(n.Creds.WSURL), Token: n.Creds.Token, Root: n.Paths.Models(), Keys: n.Keys, Free: diskFree}
 	tweaks = map[string]runtime.LoadOptions{}
 	for _, m := range r.Models {
 		_, note, err := in.Install(n.work, m.ID, string(m.Version))
 		if err != nil {
-			return "failed", strings.Join(append(log, m.ID+": "+err.Error()), "; "), nil, dl.again
+			return "failed", strings.Join(append(log, m.ID+": "+err.Error()), "; "), nil, dl.again || errors.Is(err, syscall.ENOSPC)
 		}
 		log = append(log, note)
 		p, err := pkg.Load(filepath.Join(n.Paths.Models(), m.ID), n.Keys, true)

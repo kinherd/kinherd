@@ -74,8 +74,69 @@ try {
   await page.click('form[action="/account/devices/pair"] button')
   const code = (await page.locator('dd.usercode').textContent()).trim()
   const { nodeToken } = await call('POST', '/v1/nodes/pair', { code, name: 'tv' }, json)
-  run('fakenode', ['-hub', `ws://localhost:${port}`, '-token', nodeToken, '-device-key', join(data, 'device-key')], {})
+  run('fakenode', ['-hub', `ws://localhost:${port}`, '-token', nodeToken, '-device-key', join(data, 'device-key'), '-models', 'stub-embed:image-embedding,stub-llm:chat'], {})
   await until('the device is online', async () => { await page.goto(hub + '/account/devices'); return await page.locator('.badge.on').count() === 1 })
+
+  console.log('the sealing vectors, on the page that seals and under its policy')
+  await page.goto(hub + '/account/try')
+  const vectors = JSON.parse(readFileSync(join(import.meta.dirname, '../../../sealing/testdata/vectors.json'), 'utf8'))
+  const sealing = await page.evaluate(async (v) => {
+    const x = await import(document.querySelector('script[type=module]').src), subtle = crypto.subtle
+    const bytes = (h) => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16)), b64url = (b) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '')
+    const pair = async (secret, pub) => {
+      const key = { kty: 'OKP', crv: 'X25519', x: b64url(bytes(pub)) }
+      return { privateKey: await subtle.importKey('jwk', { ...key, d: b64url(bytes(secret)) }, { name: 'X25519' }, false, ['deriveBits']), publicKey: await subtle.importKey('jwk', key, { name: 'X25519' }, true, []) }
+    }
+    const refused = (p) => p.then(() => false, () => true), flipped = (b) => b.map((c, i) => i === b.length - 20 ? c ^ 1 : c)
+    const got = {}, rfc = v.rfc9180, q = v.request, job = bytes(v.jobKey.jobPub), first = rfc.encryptions[0]
+    got.aead = x.hex(x.aeadSeal(bytes(rfc.key), bytes(rfc.baseNonce), bytes(first.aad), bytes(first.pt))) === first.ct
+    for (const name of ['jobKey', 'jobKeyES256']) {
+      const { bundle, now, fingerprint } = v[name]
+      got[name] = x.hex(await x.checkJobKey(bundle, now)) === v.jobKey.jobPub && await x.fingerprint(bundle) === fingerprint
+      got[name + ' changed'] = await refused(x.checkJobKey({ ...bundle, exp: bundle.exp - 1 }, now))
+    }
+    const ephemeral = await pair(q.ephemeralSk, q.envelope.slice(28, 92)), response = await pair(q.responseSk, q.responsePub)
+    const sent = await x.seal(job, q.node, q.model, q.contentType, bytes(q.body), { now: q.iat * 1000, ephemeral, response })
+    got.request = x.hex(sent.envelope) === q.envelope
+    const answer = await x.open(sent, bytes(v.response.envelope))
+    got.response = x.hex(answer.body) === v.response.body && answer.type === v.response.contentType
+    got['response with a flipped bit'] = await refused(x.open(sent, flipped(bytes(v.response.envelope))))
+    got['response to another request'] = await refused(x.open(await x.seal(job, q.node, q.model, q.contentType, bytes(q.body)), bytes(v.response.envelope)))
+    return got
+  }, vectors)
+  assert.equal(Object.keys(sealing).length, 9)
+  for (const [what, ok] of Object.entries(sealing)) assert.ok(ok, 'sealing vectors: ' + what)
+
+  console.log('a message and a picture to the own device, sealed')
+  const bodies = []
+  page.on('request', (r) => { if (r.url().includes('/account/api/try/run')) bodies.push(r.postDataBuffer()) })
+  const answered = async (what) => {
+    await page.click('#try-send')
+    await until(what, async () => /^Answered by tv in .* 0 credits\.$/.test(await page.locator('#try-state').textContent()))
+    return page.locator('#try-answer').textContent()
+  }
+  await page.selectOption('#try-model', 'stub-llm')
+  await page.fill('#try-text', 'a private word '.repeat(12))
+  assert.match(await answered('the chat answers'), /a private word/)
+  assert.ok(await page.locator('#try-answer').evaluate((x) => x.scrollWidth <= x.clientWidth), 'a long answer runs off sideways')
+  await page.selectOption('#try-model', 'stub-embed')
+  await page.setInputFiles('#try-picture', { name: 'a.png', mimeType: 'image/png', buffer: await page.screenshot() })
+  assert.match(await answered('the picture is answered'), /^8 numbers/)
+  assert.deepEqual(bodies.map((b) => b.subarray(0, 5).toString()), ['AIGW\x01', 'AIGW\x01'])
+  assert.ok(!bodies[0].includes('a private word'), 'the message left the page unsealed')
+
+  console.log('a device with another key is refused until the person accepts it')
+  const known = await page.evaluate(() => { const k = 'kinherd.device.alice.tv', v = localStorage.getItem(k); localStorage.setItem(k, '0'.repeat(64)); return v })
+  await page.reload()
+  await page.selectOption('#try-model', 'stub-llm')
+  await page.fill('#try-text', 'again')
+  await page.click('#try-send')
+  await page.locator('#try-changed').waitFor()
+  assert.match(await page.locator('#try-changed').textContent(), /The key of tv is not the one this browser knows, so nothing was sent/)
+  assert.equal(bodies.length, 2, 'nothing was sent')
+  await page.click('#try-accept')
+  await until('the accepted device answers', async () => /^Answered by tv/.test(await page.locator('#try-state').textContent()))
+  assert.equal(await page.evaluate(() => localStorage.getItem('kinherd.device.alice.tv')), known)
 
   console.log('share a model on and off')
   const box = page.locator('input[data-autosubmit]')
@@ -113,7 +174,7 @@ try {
       assert.equal(await p.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, path + ' scrolls sideways')
     }
   }
-  await wide(page, ['/account', '/account/devices', '/account/credits', '/account/groups', '/account/security'])
+  await wide(page, ['/account', '/account/devices', '/account/try', '/account/credits', '/account/groups', '/account/security'])
   assert.deepEqual(broken, [], 'script errors and refused files')
 
   console.log('the dashboard, without a script')

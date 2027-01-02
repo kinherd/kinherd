@@ -92,7 +92,6 @@ func TestReportUse(t *testing.T) {
 	if m, err := f.s.ReportedBy(f.buyer, 0, 100); err != nil || len(m) != 1 || m[spend] != "wrong" {
 		t.Errorf("the buyer's own reports: %v %v", m, err)
 	}
-	// Each page of the list is a walk over the reports, not over the ledger.
 }
 
 // A report and the operator's list cost the same however long the ledger is: each finds its first row by a key.
@@ -110,6 +109,7 @@ func TestReportPlans(t *testing.T) {
 	}
 }
 
+// A program names the request by its X-Request-ID, and only the key that made it can.
 func TestReportRequest(t *testing.T) {
 	f := newCreditFix(t)
 	f.grant(f.buyer, 10*c1)

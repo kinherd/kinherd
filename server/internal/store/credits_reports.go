@@ -108,7 +108,6 @@ func (s *Store) reportUse(reason string, now time.Time, query string, args ...an
 	return d, dup, err
 }
 
-// CreditReports is the operator's list of reports with ids above after, oldest first; limit 1..1000.
 // deleteReports deletes the reports that where selects, and their events: those have the whole report.
 func deleteReports(tx *sql.Tx, where string, args ...any) error {
 	rows, err := tx.Query(`DELETE FROM credit_reports WHERE `+where+` RETURNING entry_id`, args...)
@@ -135,6 +134,7 @@ func deleteReports(tx *sql.Tx, where string, args ...any) error {
 	return nil
 }
 
+// CreditReports is the operator's list of reports with ids above after, oldest first; limit 1..1000.
 func (s *Store) CreditReports(after int64, limit int) ([]credits.ReportedData, error) {
 	rows, err := s.db.Query(reportList, after, limit)
 	if err != nil {

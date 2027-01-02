@@ -21,14 +21,16 @@ import (
 // /v1/models/{id}/run answer to a key that may use its owner's devices only, so nothing here can spend credits. For a chat
 // the person can switch that on: with others=1 the routes answer like to a key that may use other accounts' devices.
 
-// asksOthers reports whether r asks for other people's devices too, which only a chat may, and only for credits.
-func (a *accounts) asksOthers(r *http.Request) bool {
+// asksOthers reports whether r, sent by p, asks for other people's devices too, which only a chat may, and only for credits.
+func (a *accounts) asksOthers(r *http.Request, p auth.Principal) bool {
 	q := r.URL.Query()
-	if q.Get("others") != "1" || !a.s.creditsMode() {
-		return false
-	}
-	mo, _, ok := a.s.nodes.Model(q.Get("model"))
-	return ok && mo.Task == protocol.TaskChat
+	id := q.Get("model")
+	return q.Get("others") == "1" && slices.ContainsFunc(a.s.visibleOffers(otherDevices(&p), id, a.s.nodes.Candidates(id)), chatForCredits)
+}
+
+// chatForCredits goes by what the device of o itself reports: another one may have a model of the same id for another task.
+func chatForCredits(o offer) bool {
+	return o.tier == tierPriced && o.modelInfo.Task == protocol.TaskChat
 }
 
 // otherDevices makes p, which reaches its own devices, reach those on the market too, the cheapest first.
@@ -55,7 +57,7 @@ func (a *accounts) tryAs(w http.ResponseWriter, r *http.Request, u store.User) (
 		return nil, nil
 	}
 	info(r).principal = ownDevices(p)
-	if a.asksOthers(r) {
+	if a.asksOthers(r, *p) {
 		otherDevices(p)
 	}
 	d := a.s.auth.Admit(p)
@@ -155,17 +157,14 @@ func (a *accounts) tryModels(r *http.Request, u store.User) (out []tryModel, old
 
 // chatsOfOthers are the chat models that other people's devices answer for credits now and that none of own can answer.
 func (a *accounts) chatsOfOthers(r *http.Request, u store.User, own []tryModel) (out []string) {
-	if !a.s.creditsMode() {
-		return nil
-	}
 	ri := &reqInfo{ip: info(r).ip, principal: otherDevices(ownDevices(&auth.Principal{Kind: store.KindClient, Owner: u.Owner}))}
 	refuse := a.s.refuseSealedChat()
 	for _, e := range a.s.nodes.Catalog() {
 		id := e.Model.ID
-		if e.Model.Task != protocol.TaskChat || slices.ContainsFunc(own, func(m tryModel) bool { return m.ID == id }) {
+		if slices.ContainsFunc(own, func(m tryModel) bool { return m.ID == id }) {
 			continue
 		}
-		if slices.ContainsFunc(a.s.sealingOffers(ri, id), func(o offer) bool { return o.tier == tierPriced && a.s.takesSealed(o, refuse) }) {
+		if slices.ContainsFunc(a.s.sealingOffers(ri, id), func(o offer) bool { return chatForCredits(o) && a.s.takesSealed(o, refuse) }) {
 			out = append(out, id)
 		}
 	}

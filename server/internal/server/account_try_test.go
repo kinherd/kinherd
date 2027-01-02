@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -524,4 +525,60 @@ func TestTryAsksOthersForAChat(t *testing.T) {
 	if _, page := b.get("/account/try"); strings.Contains(page, "data-others") {
 		t.Error("an own device has the model, and the page offers other people's")
 	}
+}
+
+// Whether a model is a chat for credits is what the devices say that this person can get, not what any other device reports
+// under the same id.
+func TestTryGoesByTheDevicesOnOffer(t *testing.T) {
+	priv, trust := publisher(t)
+	e := accountEnv(t, func(c *config.Config) {
+		trust(c)
+		c.Accounts.Registration = store.RegistrationOpen
+		c.Market.Enabled, c.Market.PriceTable = true, true
+		c.Market.MinPrice, c.Market.MaxPrice = 1, 100
+	})
+	installMarketLedger(e)
+	e.pushTable(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"talk":3}}`)
+	files := chatPkgFiles(t, priv, "talk", "1")
+	if r := e.do("POST", "/v1/admin/packages", adminKey, tarBytes(files), "Content-Type", "application/x-tar"); r.status != 201 {
+		t.Fatalf("upload: %d %s", r.status, r.body)
+	}
+	talk := fakenode.ChatModel("talk")
+	talk.ManifestSHA256 = manifestSum(files)
+	pictures := protocol.Model{ID: "talk", Version: "1", Task: "image-embedding", State: "loaded"}
+	b, alice := creditsUser(e, "alice")
+	e.grant(alice, "50")
+	_, bob := creditsUser(e, "bob")
+	_, carol := creditsUser(e, "carol")
+	check := func(what string, listed bool, want ...string) {
+		t.Helper()
+		_, page := b.get("/account/try")
+		if got := strings.Contains(page, `<option value="talk" data-others`); got != listed {
+			t.Errorf("%s: on the page %v", what, got)
+		}
+		_, body := b.get("/account/api/try/keys?model=talk&others=1")
+		var list struct{ Keys []struct{ Task string } }
+		_ = json.Unmarshal([]byte(body), &list)
+		var got []string
+		for _, k := range list.Keys {
+			got = append(got, k.Task)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: keys for %v, want %v: %s", what, got, want, body)
+		}
+	}
+	e.sealedNode(carol, "a.carol", fakenode.Options{Models: []protocol.Model{pictures}}) // the first by its name
+	e.sealedNode(bob, "bob.pc", fakenode.Options{Models: []protocol.Model{talk}})
+	check("nothing offered", false)
+	e.share("bob.pc", "talk")
+	if mo, _, _ := e.srv.nodes.Model("talk"); mo.Task == protocol.TaskChat {
+		t.Fatal("the other device does not come first")
+	}
+	check("a chat, and a device that is not offered", true, protocol.TaskChat)
+	e.list("bob.pc", "talk", 0, store.VisibilityPrivate)
+	e.share("a.carol", "talk")
+	check("offered for another task only", false)
+	e.sealedNode(alice, "alice.pc", fakenode.Options{Models: []protocol.Model{talk}})
+	check("an own chat, and others for another task", false, protocol.TaskChat)
 }

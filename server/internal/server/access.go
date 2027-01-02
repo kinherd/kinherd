@@ -682,13 +682,18 @@ func (s *Server) visibleNodes(p *auth.Principal, id string, cands []nodes.Candid
 	if p.Kind == auth.KindAdmin {
 		return nil
 	}
-	most := credits.Max // a model that is only too dear or rests for p stays visible: the key list says why it cannot be used
-	os, _ := s.offers(buyer{p: p, pref: store.RoutingBalanced, maxPrice: &most, resting: true}, id, cands)
 	out := map[string]string{}
-	for _, o := range os {
+	for _, o := range s.visibleOffers(p, id, cands) {
 		out[o.node] = s.shownName(o)
 	}
 	return out
+}
+
+// visibleOffers are the offers behind visibleNodes.
+func (s *Server) visibleOffers(p *auth.Principal, id string, cands []nodes.Candidate) []offer {
+	most := credits.Max // a model that is only too dear or rests for p stays visible: the key list says why it cannot be used
+	os, _ := s.offers(buyer{p: p, pref: store.RoutingBalanced, maxPrice: &most, resting: true}, id, cands)
+	return os
 }
 
 // visibleModel is model id as p may see it: the description from the best node p may use and the names of those

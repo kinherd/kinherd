@@ -264,24 +264,29 @@ func (s *Server) offers(b buyer, id string, cands []nodes.Candidate) ([]offer, *
 	return ownFirst(orderOffers(b.pref, out)), nil
 }
 
-// shareable reports whether mo may serve another owner's job (through trusted groups or the market). Every
-// task but chat may. A chat model needs positive evidence that it is a signed package: the node reports the
-// SHA-256 of the signed manifest it loaded, and it equals the manifest of id@version in the hub's package store,
-// a chat package. Without it (a GGUF file on the owner's disk, an older node, another model under a package's
-// name) it is for its owner only (docs/LLM.md, "Shared serving"). The digest is the node's claim that it runs
-// the signed package, not an attestation: a dishonest node can repeat a digest it read from the store.
+// shareable reports whether mo may serve another owner's job (through trusted groups or the market): every model that is
+// not ownerOnly, as long as the revocation list is current and does not name it.
 func (s *Server) shareable(mo protocol.Model) bool {
 	if s.revocationsStale(time.Now()) != "" || s.modelRevoked(mo) { // revocations.go: fail closed for other owners
 		return false
 	}
+	return !s.ownerOnly(mo)
+}
+
+// ownerOnly reports whether mo is for its owner only: a chat model without positive evidence that it is a signed package.
+// The evidence: the node reports the SHA-256 of the signed manifest it loaded, and it equals the manifest of id@version in
+// the hub's package store, a chat package. Without it, it is a GGUF file on the owner's disk, an older node, or another
+// model under a package's name (docs/LLM.md, "Shared serving"). The digest is the node's claim that it runs the signed
+// package, not an attestation: a dishonest node can repeat a digest it read from the store.
+func (s *Server) ownerOnly(mo protocol.Model) bool {
 	if mo.Task != protocol.TaskChat {
-		return true
-	}
-	if mo.Local || mo.ManifestSHA256 == "" {
 		return false
 	}
+	if mo.Local || mo.ManifestSHA256 == "" {
+		return true
+	}
 	sum, task := s.storeManifest(mo.ID, mo.Version)
-	return sum != "" && task == protocol.TaskChat && subtle.ConstantTimeCompare([]byte(sum), []byte(mo.ManifestSHA256)) == 1
+	return sum == "" || task != protocol.TaskChat || subtle.ConstantTimeCompare([]byte(sum), []byte(mo.ManifestSHA256)) != 1
 }
 
 // ownFirst keeps the order but moves devices shared through trusted groups after the buyer's own and listed ones,

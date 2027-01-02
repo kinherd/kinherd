@@ -93,16 +93,6 @@ func (d creditDevice) CanDo() string {
 	return ""
 }
 
-// ownerOnly reports whether others never get the reported model m: a chat model that no signed package of this hub backs
-// (shareable).
-func (s *Server) ownerOnly(m protocol.Model) bool {
-	if m.Task != protocol.TaskChat {
-		return false
-	}
-	sum, task := s.storeManifest(m.ID, m.Version)
-	return m.Local || sum == "" || sum != m.ManifestSHA256 || task != protocol.TaskChat
-}
-
 type creditKey struct {
 	ID       int64
 	Name     string

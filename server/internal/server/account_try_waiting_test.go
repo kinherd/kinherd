@@ -298,7 +298,7 @@ func TestCreditsPageOfAPausedModel(t *testing.T) {
 		}
 	}
 	set("stub-embed", "false")
-	if got := block("stub-embed"); !strings.Contains(got, paused+`Sharing it with the switch below ends the pause, and so does "enabled": true in PUT /v1/listings`) || !strings.Contains(got, "Share Paused") {
+	if got := block("stub-embed"); !strings.Contains(got, paused+`When the pause ends, strangers can use it for credits again. Sharing it with the switch below ends the pause, and so does "enabled": true in PUT /v1/listings`) || !strings.Contains(got, "Share Paused") {
 		t.Errorf("paused: %s", got)
 	}
 	set("talk", "false")

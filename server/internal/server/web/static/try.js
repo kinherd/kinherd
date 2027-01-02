@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The page /account/try: one form for each kind of model. sealed.js seals each request to one of the person's devices.
-import { choose, fingerprint, open, pin, seal, unbase64 } from "./sealed.js";
+import { choose, open, pin, seal, unbase64 } from "./sealed.js";
 
 const MAX_TOKENS = 400, MAX_SIDE = 1024, WORDS = 5;
 const page = document.querySelector(".try"), csrf = document.querySelector("main").dataset.csrf;
@@ -40,10 +40,13 @@ export function explain({ status, code, message, wait }, device) {
   if (status === 413) return "That is too much to send at once. Make it shorter.";
   if (code === "timeout" || status === 504 || status === 524) return `${device ?? "Your device"} took too long, so there is no answer. Try again, or ask for less.`;
   if (device && gone.includes(code)) return `${device} went away before it answered. Check that it is on and connected, then try again.`;
-  return `It did not work${message ? ": " + message : ""}. Try again.`;
+  return `It did not work${message ? ": " + message.replace(/[;,.]? try again\.?$/, "") : ""}. Try again.`;
 }
 
 // ---- one request ----
+
+// what the device itself answers when it cannot do it; both apps say "paused" first (node.go, GatewayCore.java)
+export const refusal = (name, message) => /^(node )?paused/.test(message) ? `${name} has just paused. Reload this page to see what it waits for.` : `${name} could not do it: ${message}`;
 
 async function call(path, init, device) {
   const res = await fetch("/account/api/try/" + path, init).catch(() => { throw new Error("There is no connection. Check your internet, then try again."); });
@@ -64,7 +67,7 @@ async function ask(model, type, body, asked) {
   const opened = JSON.parse(new TextDecoder().decode((await open(request, unbase64(answer.sealed))).body));
   pin(device.node, device.fingerprint); // it opened the request, so it holds the key
   showKey(document.getElementById("try-key"), name, device.fingerprint);
-  if (opened.error) throw new Error(`${name} could not do it: ${opened.error.message}`);
+  if (opened.error) throw new Error(refusal(name, opened.error.message));
   return { name, charged: answer.charged ?? 0, answer: opened };
 }
 
@@ -99,13 +102,15 @@ export async function smallPicture(file) {
 const chosen = new WeakMap(); // the box of a picture → the promise of its address
 
 function pickPicture(box, file) {
-  const picture = smallPicture(file), img = box.querySelector("img");
+  const picture = smallPicture(file), img = box.querySelector("img"), status = box.querySelector("[role=status]");
+  status.textContent = "";
   chosen.set(box, picture);
   picture.then((url) => url, () => "").then((url) => {
     if (chosen.get(box) !== picture) return; // another one was chosen meanwhile
     img.hidden = !url;
     img.src = url;
     img.alt = url && box.getAttribute("aria-label");
+    status.textContent = url && `${box.getAttribute("aria-label")} chosen.`; // the field is emptied, so a screen reader says "no file"
   });
   return picture;
 }
@@ -129,8 +134,6 @@ export function alike(a, b) {
   return Math.round(100 * Math.max(0, cosine));
 }
 
-const alikeWords = (n) => n >= 97 ? "They look the same, or almost the same." : n >= 80 ? "They are very alike." : n >= 60 ? "They have something in common." : "They are not much alike.";
-
 function bar(parent, value, max) {
   const b = add(parent, "progress");
   b.max = max;
@@ -140,9 +143,11 @@ function bar(parent, value, max) {
 
 export function showLabels(out, labels) {
   const list = add(out, "ol", "", "names");
-  for (const l of labels.slice(0, WORDS).filter((l, i) => i === 0 || l.score >= 0.005)) { // some models fill the five with zeros
+  const shares = labels.every((l) => l.score >= 0 && l.score <= 1); // else raw scores (docs/MODEL_PACKAGE.md, softmax): only their order says something
+  for (const l of labels.slice(0, WORDS).filter((l, i) => i === 0 || !shares || l.score >= 0.005)) { // some models fill the five with zeros
     const item = add(list, "li");
     add(item, "span", l.label);
+    if (!shares) continue;
     add(item, "span", `${Math.round(l.score * 100)} %`, "percent");
     bar(item, l.score, 1);
   }
@@ -150,7 +155,7 @@ export function showLabels(out, labels) {
 
 export function showChat(out, { message, finish_reason: end }) {
   if (message.content) add(out, "p", message.content, "text");
-  if (end === "length") add(out, "p", message.content ? "The answer stops here because it reached 400 tokens." : "It used its 400 tokens before it came to an answer. Ask something shorter.", "muted small");
+  if (end === "length") add(out, "p", message.content ? "The answer stops here because it reached 400 tokens." : "It used its 400 tokens before it came to an answer. Ask something easier, or try another model.", "muted small");
   else if (!message.content) add(out, "p", "The model gave no text.");
 }
 
@@ -167,10 +172,9 @@ const kinds = {
     }
     const n = alike(...vectors);
     return () => {
-      add(out, "p", alikeWords(n), "verdict");
-      add(out, "p", `${n} of 100`, "score");
+      add(out, "p", `They are ${n} of 100 alike.`, "verdict");
       bar(out, n, 100);
-      add(out, "p", "100 means the same picture. Each model counts in its own way, so compare only numbers of the same model.", "muted small");
+      add(out, "p", "The same picture gives 100. Two quite different pictures often still give 50 to 80. Each model counts in its own way, so compare only numbers of the same model.", "muted small");
     };
   },
   async chat(form, send, out) {
@@ -226,10 +230,10 @@ function start(form) {
   const out = form.parentElement.querySelector(".answer");
   form.addEventListener("submit", (e) => { e.preventDefault(); submit(form); });
   form.addEventListener("change", (e) => {
-    if (e.target.type !== "file") return;
-    const [file] = e.target.files;
+    const [file] = e.target.files ?? [];
+    if (!file && !e.target.matches("select")) return;
+    out.replaceChildren(); // the answer was about another picture, or from another model
     if (!file) return;
-    out.replaceChildren(); // the answer was about another picture
     pickPicture(e.target.closest(".picture"), file).catch((err) => { out.replaceChildren(); add(out, "p", err.message, "error"); });
     e.target.value = ""; // so that the same one can be chosen again
   });

@@ -247,13 +247,13 @@ fieldset:disabled .pick { opacity: .6; }
 .answer > :last-child { margin-bottom: 0; }
 .answer .working { color: var(--muted); font-variant-numeric: tabular-nums; }
 .answer .text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.answer .verdict { font-size: 1.1rem; font-weight: 650; margin-bottom: 0; }
-.answer .score { margin-bottom: .4rem; }
+.answer .verdict { font-size: 1.1rem; font-weight: 650; margin-bottom: .4rem; }
 .answer .foot { color: var(--muted); font-size: .88rem; }
 .answer progress { margin-bottom: .75rem; }
 .names { list-style: none; margin: 0; padding: 0; }
 .names li { display: grid; grid-template-columns: 1fr auto; gap: .2rem 1rem; overflow-wrap: anywhere; }
 .names li:first-child { font-weight: 650; }
 .names progress { grid-column: 1 / -1; }
+.names span:only-child { margin-bottom: .4rem; }
 .percent { font-variant-numeric: tabular-nums; }
 .protected p { margin: .5rem 0 0; }

@@ -176,23 +176,31 @@ try {
   await says('labels', /^The picture is missing\. Choose one\.$/)
   await choose('labels', picture)
   await form('labels').locator('img').waitFor()
+  const told = (kind) => form(kind).locator('[role=status]').allInnerTexts() // what a screen reader hears: the field itself is empty again
+  assert.deepEqual(await told('labels'), ['Picture chosen.'])
+  const status = form('labels').locator('[role=status]')
+  await status.evaluate((x) => { x.heard = []; new MutationObserver(() => x.heard.push(x.textContent)).observe(x, { childList: true }) })
+  await choose('labels', picture)
+  await until('the second choice is told too', async () => (await status.evaluate((x) => x.heard.join())) === ',Picture chosen.')
   await send('labels')
   assert.match(await says('labels', by('tv')), /^stub\s+90 %\s+other\s+10 %/)
   await choose('labels', { name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('no picture') })
   await says('labels', /^This browser cannot open that picture\. Try a JPEG or PNG\.$/)
   assert.equal(await form('labels').locator('img').isVisible(), false, 'the picture before it is still there')
+  assert.deepEqual(await told('labels'), [''])
 
   await choose('embedding', picture)
   await send('embedding')
   await says('embedding', /^The second picture is missing\. Choose one\.$/)
   await choose('embedding', picture, 1)
   await send('embedding')
-  assert.match(await says('embedding', by('tv')), /^They look the same, or almost the same\.\s+100 of 100/)
+  assert.match(await says('embedding', by('tv')), /^They are 100 of 100 alike\.\s+The same picture gives 100\. /)
+  assert.deepEqual(await told('embedding'), ['First picture chosen.', 'Second picture chosen.'])
   await choose('embedding', other, 1)
   assert.equal(await answer('embedding').innerText(), '', 'the answer about the picture before it is still there')
   await send('embedding')
   const number = Number((await says('embedding', by('tv'))).match(/(\d+) of 100/)[1])
-  assert.ok(number < 97, `two other pictures: ${number}`)
+  assert.ok(number < 100, `two other pictures: ${number}`)
   assert.equal(bodies.length, 6)
   for (const body of bodies) assert.equal(body.subarray(0, 5).toString(), 'AIGW\x01')
 
@@ -225,9 +233,11 @@ try {
     return { clear: clear.top, photo,
       alike: [x.alike([1, 0], [0, 1]), x.alike([2, 0], [5, 0]), x.alike([1, 0], [-1, 0]), x.alike([1, 0], [1, 1])],
       noNumbers: [[[0, 0], [1, 0]], [[1], [1, 0]], [undefined, undefined]].map(([a, b]) => { try { return x.alike(a, b) } catch (e) { return e.message } }),
-      five: words(x.showLabels, [0.5, 0.2, 0.1, 0.05, 0.04, 0.03].map((s, i) => label('abcdef'[i], s))), zeros: words(x.showLabels, [label('zebra', 0.9), label('tench', 0), label('goldfish', 0)]),
+      five: words(x.showLabels, [0.5, 0.2, 0.1, 0.05, 0.04, 0.03].map((s, i) => label('abcdef'[i], s))), raw: words(x.showLabels, [label('owl', 8.31), label('kite', 0.4), label('dog', -2)]), zeros: words(x.showLabels, [label('zebra', 0.9), label('tench', 0), label('goldfish', 0)]),
       cut: words(x.showChat, { message: { content: 'so' }, finish_reason: 'length' }), onlyThought: words(x.showChat, { message: { content: '' }, finish_reason: 'length' }),
       nothing: words(x.showChat, { message: { content: '' }, finish_reason: 'stop' }),
+      device: [x.refusal('pc', 'node paused: user active'), x.refusal('tv', "paused by the owner's protections: screen on"), x.refusal('tv', 'no free memory')],
+      again: ['could not read your account; try again', 'odd', ''].map((message) => x.explain({ status: 503, message })),
       after: [0, 1, 20, 600, 7200].map((s) => x.after(s, now)),
       limits: [[401], [403], [429, 'quota_exceeded', 600], [429, 'busy', 1], [429, 'rate_limited', 20], [413], [504, 'timeout'], [524], [503, 'unavailable', 5], [409, 'job_key_unknown'], [500]].map(([status, code, wait]) => x.explain({ status, code, wait }, 'tv').split('. ')[0]) }
   })
@@ -236,8 +246,10 @@ try {
   assert.ok(photo.top[0] > 200 && photo.top[2] < 50 && photo.low[2] > 200 && photo.low[0] < 50, 'the photo is not upright: ' + JSON.stringify(photo))
   delete shown.photo
   const no = 'The model gave no numbers that can be compared.', away = 'tv went away before it answered'
-  assert.deepEqual(shown, { clear: [255, 255, 255, 255], alike: [0, 100, 0, 71], noNumbers: [no, no, no], five: 'a50 %b20 %c10 %d5 %e4 %', zeros: 'zebra90 %',
-    cut: 'soThe answer stops here because it reached 400 tokens.', onlyThought: 'It used its 400 tokens before it came to an answer. Ask something shorter.', nothing: 'The model gave no text.',
+  assert.deepEqual(shown, { clear: [255, 255, 255, 255], alike: [0, 100, 0, 71], noNumbers: [no, no, no], five: 'a50 %b20 %c10 %d5 %e4 %', raw: 'owlkitedog', zeros: 'zebra90 %',
+    cut: 'soThe answer stops here because it reached 400 tokens.', onlyThought: 'It used its 400 tokens before it came to an answer. Ask something easier, or try another model.', nothing: 'The model gave no text.',
+    device: ['pc', 'tv'].map((d) => d + ' has just paused. Reload this page to see what it waits for.').concat('tv could not do it: no free memory'),
+    again: ['It did not work: could not read your account. Try again.', 'It did not work: odd. Try again.', 'It did not work. Try again.'],
     after: ['in a moment', 'in 1 second', 'in 20 seconds', 'after 23:10', 'after 1 February at 01:00'],
     limits: ['You are signed out', 'This page is out of date', shown.limits[2], 'Another request is still running', 'That was a lot in a short time', 'That is too much to send at once',
       'tv took too long, so there is no answer', 'tv took too long, so there is no answer', away, away, 'It did not work'] })
@@ -265,8 +277,12 @@ try {
   await until('both are on the page', async () => { await page.goto(hub + '/account/try'); return await quiet.count() === 1 && await page.locator('option[value=slow-names]').count() === 1 && /battery/.test(await quiet.innerText()) })
   assert.match(await quiet.innerText(), /^tablet on battery screen on, or just switched off\s+It answers as soon as it is plugged in and its screen has been off for 5 minutes\.$/)
   assert.equal(await card('embedding').locator('.where strong').innerText(), 'tv', 'the waiting device is offered')
-  await form('labels').locator('select').selectOption('slow-names')
+  await form('labels').locator('select').selectOption('stub-names')
   await choose('labels', picture)
+  await send('labels')
+  await says('labels', by('tv'))
+  await form('labels').locator('select').selectOption('slow-names')
+  assert.equal(await answer('labels').innerText(), '', 'the answer of the model before it is still there')
   await send('labels')
   await says('labels', /^pc is looking at it, [2-9] s$/)
   assert.ok(await form('labels').locator('button').isDisabled(), 'a second click sends again')

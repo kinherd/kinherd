@@ -11,6 +11,7 @@
 {{define "minutes"}} for {{.}} minute{{if ne . 1.0}}s{{end}}{{end}}
 {{define "picture"}}<div class="picture" role="group" aria-label="{{.}}">
       <img alt="" hidden>
+      <p class="sr" role="status"></p>
       <div class="actions">
         <label class="pick camera"><input type="file" accept="image/*" capture="environment"><span>Take a photo</span></label>
         <label class="pick"><input type="file" accept="image/*"><span>Choose a picture</span></label>

@@ -512,7 +512,8 @@ public final class Sealing {
             validate(nowSec);
             String got = fingerprint();
             if (pin == null || pin.trim().isEmpty()) {
-                if (!allowUnpinned) throw new SealingException("job_key_unpinned", "no pinned device fingerprint for this node (pin it out of band, or opt in to trust on first use)");
+                if (!allowUnpinned) throw new SealingException("job_key_unpinned", "no pinned device fingerprint for this node (pin the one that your own device shows; a stranger's can only be "
+                        + "trusted on first use. A device pinned before may be offline, or back under a new name after it was installed again)");
                 return got;
             }
             String want = pin.replace(" ", "").replace(":", "").toLowerCase(java.util.Locale.ROOT);

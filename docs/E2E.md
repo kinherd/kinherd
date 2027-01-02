@@ -365,14 +365,18 @@ hub's own (`rate_limited`, `quota_exceeded`, `busy`, `timeout`, `unavailable`, `
 `insufficient_credits`, `budget_exceeded`, …; the lists in `sealing.PlainErrorCodes` / `PLAIN_ERROR_CODES`).
 
 **Pinning**:
-- *Trusted groups and other owners' nodes* (the case that needs it): **out of band**. The node shows its short
-  fingerprint (Android: the status screen, *Sealing key*; Linux: `kinherd-node status`), and the hub shows the same
-  value for the owner's nodes (`GET /v1/nodes` → `sealing.short`). The buyer compares it with
-  the node's owner in person or by a call, or scans it, and stores `node → fingerprint`.
+- *Nodes of a trusted group*: **out of band**. The node shows its short fingerprint (Android: the status screen,
+  *Sealing key*; Linux and Mac: `kinherd-node status`), and the hub shows the same value for the owner's nodes
+  (`GET /v1/nodes` → `sealing.short`). The member compares it with the node's owner in person or by a call, and stores
+  `node → fingerprint`.
+- *A stranger's node*: it cannot be compared. Nobody but its owner sees what it shows, and with `market.perBuyerKeys`
+  each buyer gets another fingerprint. The buyer can only trust the first one and store it: later runs then go to that
+  node or are refused. [PROXY.md](PROXY.md) says what this protects against and what not.
 - *Own nodes*: trust on first use is acceptable (the owner trusts the hub that relays their own jobs anyway), but
   only as an explicit choice of the calling app, never a library default.
 - A changed device key (reinstall, factory reset, a hub routing to a different device) means the pin fails:
-  clients **refuse** (`job_key_mismatch`) and say so; they never re-pin silently.
+  clients **refuse** (`job_key_mismatch`) and say so; they never re-pin silently. A stranger's node that was installed
+  again has a new name as well, so it looks like one never met: `job_key_unpinned`.
 
 The hub decides which node a client talks to; pinning is what makes "the right node" checkable.
 

@@ -212,7 +212,7 @@ func (k *JobKey) Trust(now time.Time, pin string, allowUnpinned bool) (string, e
 	fp := k.Fingerprint()
 	if strings.TrimSpace(pin) == "" {
 		if !allowUnpinned {
-			return "", fmt.Errorf("%w: no pinned device fingerprint for job key %s (pin it out of band, or opt in to trust on first use)", ErrUnpinned, k.KID)
+			return "", fmt.Errorf("%w: no pinned device fingerprint for job key %s (pin the one that your own device shows; a stranger's can only be trusted on first use. A device pinned before may be offline, or back under a new name after it was installed again)", ErrUnpinned, k.KID)
 		}
 		return fp, nil
 	}

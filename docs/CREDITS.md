@@ -210,7 +210,8 @@ devices the available balance cannot cover at the size asked for (`bytes`, else 
 Inside tier 3, `cheapest` takes the lowest price first and then the hub's own order, `fastest` the hub's order whatever
 it costs within the limit, and `balanced` (the default) weighs both. **A pin comes before the price:** clients stay with
 a device whose sealing key they already trust ([E2E.md](E2E.md) §5), whatever a new one asks. To take the cheapest device
-each time, start with empty pins.
+each time, set the key to `cheapest` (*Cheapest device first* on the page Credits), and start with empty pins and trust on
+first use: the client then trusts whatever device the hub names first.
 
 A sealed run is addressed to one node (by its job key). When that node is priced, the hub reserves the
 device's price for the envelope's size class, at most what the key was told, **in the same transaction as the budget

@@ -27,7 +27,7 @@
 
 <section class="card" aria-labelledby="earn-h">
   <h2 id="earn-h">Today</h2>
-  <p>You earned <b>{{.EarnedToday}}</b> credits today{{if .HasCap}}, out of at most {{.EarnCap}} a day{{end}}. {{with .PairCap}}At most {{.}} of them can come from one account. {{end}}{{if .Hosted}}{{.Brand}}{{else}}The hub{{end}} keeps {{.FeePercent}}% of each shared request; what you see in your history is already after that.</p>
+  <p>You earned <b>{{.EarnedToday}}</b> credits today{{if .HasCap}}, out of at most {{.EarnCap}} a day{{end}}. {{with .PairCap}}At most {{.}} of them can come from one account. {{end}}{{.FeePercent}}% of each shared request is a fee. Nobody gets it: this hub only counts it, and neither an account nor the hub's operator can spend it. What you see in your history is already after the fee.</p>
 </section>
 
 <section class="card" aria-labelledby="share-h">

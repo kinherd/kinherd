@@ -604,8 +604,19 @@ func (s *Store) ExpireHolds(now, directCutoff time.Time) (int, error) {
 	if !directCutoff.IsZero() {
 		cut = directCutoff.UnixMilli()
 	}
-	rows, err := s.db.Query(`SELECT ref FROM holds WHERE state='held' AND (expires_at<? OR (source='direct' AND created_at<?)) LIMIT 10000`,
-		now.UnixMilli(), cut)
+	return s.refundOpen("expired", `expires_at<? OR (source='direct' AND created_at<?)`, now.UnixMilli(), cut)
+}
+
+// ReleaseLostHolds gives back what is held for relayed runs that began before start, the start of this hub, and returns
+// how many: the process that ran them is gone, and with it the only one that could settle them. A direct ticket outlives
+// a restart: its hold waits for the uses its device reports.
+func (s *Store) ReleaseLostHolds(start time.Time) (int, error) {
+	return s.refundOpen("not served", `source='relay' AND created_at<?`, start.UnixMilli())
+}
+
+// refundOpen refunds the open holds that match where, each in a transaction of its own, and returns how many.
+func (s *Store) refundOpen(memo, where string, args ...any) (int, error) {
+	rows, err := s.db.Query(`SELECT ref FROM holds WHERE state='held' AND (`+where+`) LIMIT 10000`, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -619,9 +630,12 @@ func (s *Store) ExpireHolds(now, directCutoff time.Time) (int, error) {
 		refs = append(refs, r)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
 	n := 0
 	for _, r := range refs {
-		if _, err := s.Refund(r, "expired"); err == nil {
+		if _, err := s.Refund(r, memo); err == nil {
 			n++
 		} else if !errors.Is(err, ErrNotHeld) {
 			return n, err

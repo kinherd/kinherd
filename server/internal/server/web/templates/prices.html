@@ -7,7 +7,7 @@
 </form>
 {{with .Error}}<p class="error">{{.}}</p>{{end}}
 <p class="muted small">{{if .CreditsMode}}Prices are credits for a small request; 0 or empty: the suggested price.{{else}}Prices are credits per request (six decimals).{{end}} <strong>private</strong>: only this owner's keys, always free for
-  them. <strong>market</strong>: any owner's client keys pay the price; the platform keeps {{.FeePercent}}%. {{if .CreditsMode}}The suggestion is
+  them. <strong>market</strong>: any owner's client keys pay the price. {{.FeePercent}}% of it is a fee that nobody gets: the hub only counts it, and nobody can spend it, not even you. {{if .CreditsMode}}The suggestion is
   the price in this hub's price table.{{else}}The suggestion comes from
   the measured latency, the device class, the energy used and other market listings of the same model.{{end}}</p>
 <div class="scroll"><table>

@@ -33,7 +33,7 @@ Both modes share the wallet, the holds, the double-entry ledger and the fee (`in
 |---|---|---|---|
 | `market.enabled` | `AIGW_MARKETPLACE` | off | the cross-owner market |
 | `market.priceTable` | `AIGW_MARKET_PRICE_TABLE` | off | suggested prices from the pushed table; owners may set their own (required in hosted mode) |
-| `market.feePercent` | `AIGW_MARKET_FEE_PERCENT` | 15 | platform fee of every settlement |
+| `market.feePercent` | `AIGW_MARKET_FEE_PERCENT` | 15 | fee of every settlement; nobody can spend it ("Holds") |
 | `market.minPrice`, `market.maxPrice` | `AIGW_MARKET_MIN_PRICE`, `…_MAX_PRICE` | 0.0001, 1 | bounds of every table price, and of what an owner may ask for a small request |
 | `market.modelLimits` | | none | the same bounds for one model, `{"<model>": {"min", "max"}}`: they replace both |
 | `market.earnPendingHours` | `AIGW_MARKET_EARN_PENDING_HOURS` | 0 | an earn stays pending this long (0: available at once) |
@@ -97,7 +97,7 @@ above, 12 for `clip-vit-b16` means 12, 48 and 100.
 - **Setting it:** `PUT /v1/listings` with `{"node", "model", "price"}` ([SERVER.md](SERVER.md#credits)), or the account
   page. `0` follows the suggested price, also when the table changes later; a new listing starts there. An old one may not
   ("Prices stored before"). `pricePerSecond` is not used in this mode and stored as 0. A price can be set before the
-  device is shared.
+  device is shared. A change touches only the fields it names, so of two at the same moment neither undoes the other.
 - **Bounds:** a new price must be 0, exactly the suggested one, or between the model's lowest and highest price
   (`market.modelLimits`, else `market.minPrice` and `market.maxPrice`; never above the table's `maxPrice`) with at most
   two digits that count: 12, 4.5, 0.03 and 100 are fine, 7.31 is not, because an odd number would make a device easy to
@@ -236,6 +236,15 @@ is not sealed. The answer keeps `"price"` (`credits`, `sizeClass`, and `priceVer
   sees its size. The relay candidate carries the price of the first offer for a small request; only
   `GET /v1/sealing/keys` tells a key a price that holds. The older listing-priced market follows the same rule for
   tickets ([E2E.md](E2E.md) §3, *Direct tickets*).
+- A **batch** of requests, such as an embeddings call with many inputs, is many runs, each with a hold of its own. So the
+  Go client (`sealing.Client.Batch`, which `kinherd proxy` uses) looks before the first one: where a device costs credits
+  it reads `GET /v1/credits` and leaves out each device on which all of them together cost more than is available. When
+  none is left, nothing is sent and the answer is `402 insufficient_credits`; a client with a pinned device in the list
+  never goes on to one that is not pinned. When the client fetches the keys again in the middle, because the device went
+  away or the hub restarted, it looks again in the same way, at the prices of the new list and for the requests that are
+  left: a batch that cannot be paid to its end ends there and costs no more. Nothing is held for the whole batch, so what
+  the account's other programs spend meanwhile can still end it in its middle. A key's or team's spend limit is not
+  looked at before.
 - `market.nodeInFlight` counts other accounts' priced requests a node is serving; a node at the cap is left out of
   `GET /v1/sealing/keys`, and a request addressed to it answers `429 busy` with `Retry-After`.
 - A key of reach `own`, the admin key and operator keys never use tier 3.
@@ -271,6 +280,7 @@ for it; pins still work per buyer ([E2E.md](E2E.md) §3, *Per-buyer keys*). Turn
 | `held` | node answered 2xx, seller may earn | `captured` | holds → seller pending (or wallet) + platform; `spend`, `earn`, `fee` entries; `credits.settled` |
 | `held` | node error, lost node, timeout, cancel, non-2xx | `refunded` | holds → wallet; `credits.released` (`not_served`) |
 | `held` | earn cap, shared client network or a freeze at settle time | `refunded` | holds → wallet; `credits.released` (`earn_cap`, `same_network`, `frozen`) |
+| `held` | the hub ended during the run (a crash, or a run that outlasted a stop) | `refunded` | at the next start: holds → wallet; `credits.released` (`not_served`) |
 | `held` | nobody settled it before `expires_at` | `refunded` | holds → wallet; `credits.released` (`expired`) |
 
 A hold's ref is `r:<key id>:<X-Request-ID>` (with `#<n>` for the n-th retry after a refund), unique per hub, and
@@ -283,6 +293,14 @@ that arrive with one id at the same moment, one runs and the other gets that ans
 written. A settlement is released as `own` when the serving node is the buyer's (or the price is 0), so every credit
 hold ends in exactly one `credits.settled` or `credits.released`; the listing-priced capture paths refuse credit
 holds.
+
+The fee goes to an account of its own in the ledger, the platform account. It only counts what was taken:
+no route spends from it, not even for the operator. A reversal gives a buyer the fee back with the rest of the price.
+
+At a start the hub gives back what is held for the relayed runs of the process before it: nobody can settle them any more.
+A run that was charged stays charged. Direct tickets, which only the older mode has for credits, outlive a restart and keep
+their hold. An older hub gives the same amounts back when they expire, `timeouts.requestSec` and one hour after the run
+began.
 
 ## Pending earnings, caps and freezes
 

@@ -123,6 +123,25 @@ account's device, and `meta["charged"]` is what a run cost. When every device is
 on *Cheapest device first* for the key (*Credits* on your account page) and start each call with empty pins and
 `trust_on_first_use=True`: it then trusts whatever device the hub names first.
 
+When an answer of another account's device is no good, report it with the number the answer came with:
+
+```python
+import kinherd
+from kinherd.sealing import SealingError
+
+try:
+    status, meta, answer = run_sealed(hub, key, "clip-l14-336", "image/jpeg", photo, pins)
+    if status == 200 and not answer["output"].get("embedding"):
+        kinherd.report(meta["requestId"], "incomplete", hub=hub, key=key)
+except SealingError as e:
+    if e.request_id:                                    # an answer came, but it does not open
+        kinherd.report(e.request_id, "unreadable", hub=hub, key=key)
+```
+
+The reasons are `unreadable`, `incomplete`, `wrong`, `harmful` and `misuse`. An operator of the hub looks at the report. It
+gives no credits back, and only a request that cost credits can be reported, with the key that made it
+([docs/CREDITS.md](../../docs/CREDITS.md#reports)).
+
 ## The hub's address
 
 The examples call a hub on the same machine. The compose files and the systemd unit of this repository let the API

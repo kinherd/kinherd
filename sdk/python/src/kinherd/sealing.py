@@ -61,11 +61,12 @@ _HPKE_SUITE = b"HPKE" + struct.pack(">HHH", KEM_ID, KDF_ID, AEAD_ID)
 
 class SealingError(Exception):
     """A seal, open or job-key check failed. ``code`` is the wire error code (docs/E2E.md §7), or ``unavailable`` /
-    ``outcome_unknown`` as in ``kinherd.HubError``. ``status`` is the HTTP status of the answer behind it, 0 without one."""
+    ``outcome_unknown`` as in ``kinherd.HubError``. ``status`` is the HTTP status of the answer behind it, 0 without one.
+    ``request_id`` is set when run_sealed() got an answer that does not open: ``kinherd.report()`` takes it."""
 
-    def __init__(self, code: str, message: str, status: int = 0):
+    def __init__(self, code: str, message: str, status: int = 0, request_id: str = ""):
         super().__init__(f"{code}: {message}")
-        self.code, self.message, self.status = code, message, status
+        self.code, self.message, self.status, self.request_id = code, message, status, request_id
 
 
 # ---------------------------------------------------------------------------------------------------- HPKE base
@@ -446,18 +447,19 @@ def run_sealed(hub: str, api_key: str, model: str, content_type: str, body: byte
     object (a proxy's error page), raise unavailable, with the status in the message. When every device costs more than
     the key pays, or has, the hub's own code is raised (max_price_exceeded, insufficient_credits): nothing was sent. A
     request that was sent but got no answer raises outcome_unknown: it may have run, so do not repeat it blindly.
+    The metadata of an opened answer has the number of the request as ``requestId``, for ``kinherd.report()``.
     """
     def call(method, path, data=None, ctype=None):
         try:
-            st, _, obj = _http.call(hub, api_key, method, path, data, ctype, timeout=timeout, cap=2 * MAX_ENVELOPE)
+            st, headers, obj = _http.call(hub, api_key, method, path, data, ctype, timeout=timeout, cap=2 * MAX_ENVELOPE)
         except _http.HubError as e:
             raise SealingError("sealed_invalid" if e.code == "protocol" else e.code, e.message, e.status) from e
-        return st, obj
+        return st, headers, obj
 
     path = "/v1/sealing/keys?model=" + urllib.parse.quote(model)
     if body:  # where a run's price depends on its size, the hub names the nodes within the key's limit for it
         path += f"&bytes={REQUEST_OVERHEAD + len(content_type) + len(body)}"
-    st, keys = call("GET", path)
+    st, _, keys = call("GET", path)
     if st == 402 and isinstance(keys.get("error"), dict):  # too dear, or too few credits: the hub says which
         raise SealingError(str(keys["error"].get("code") or "internal"), str(keys["error"].get("message") or f"HTTP {st}"), st)
     if st != 200:
@@ -489,16 +491,23 @@ def run_sealed(hub: str, api_key: str, model: str, content_type: str, body: byte
         raise last or SealingError("job_key_unknown", "no node with a job key serves this model")
     node, jk = chosen
     env, pending = seal_request(jk.public, Binding(node, model), content_type, body)
-    st, ans = call("POST", f"/v1/models/{urllib.parse.quote(model)}/run", env, CONTENT_TYPE)
+    st, headers, ans = call("POST", f"/v1/models/{urllib.parse.quote(model)}/run", env, CONTENT_TYPE)
+    request_id = headers.get("X-Request-ID") or ""
     if "sealed" not in ans:
         code = (ans.get("error") or {}).get("code") if isinstance(ans.get("error"), dict) else None
         if 200 <= st < 300:
-            raise SealingError("sealed_invalid", f"a {st} answer without a sealed body")
+            raise SealingError("sealed_invalid", f"a {st} answer without a sealed body", st, request_id)
         if code not in PLAIN_ERROR_CODES:
             raise SealingError("sealed_invalid", f"plain error {st} {code!r}, which only a sealed answer may carry")
         return st, ans, None
-    _, inner = open_answer(pending, ans)
-    return st, {k2: v for k2, v in ans.items() if k2 != "sealed"}, inner
+    try:
+        _, inner = open_answer(pending, ans)
+    except (SealingError, ValueError) as e:
+        raise SealingError("sealed_invalid", f"the answer does not open ({e})", st, request_id) from e
+    meta = {k2: v for k2, v in ans.items() if k2 != "sealed"}
+    if request_id:
+        meta["requestId"] = request_id
+    return st, meta, inner
 
 
 def chat_sealed(hub: str, api_key: str, model: str, messages, pins: dict, *, trust_on_first_use: bool = False,

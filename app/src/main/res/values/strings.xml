@@ -281,6 +281,33 @@
     <string name="model_open">Open details for %1$s</string>
 
     <string name="card_recipes">Recipes</string>
+    <!-- The model question on the home screen after a pairing (ModelOffer) -->
+    <string name="offer_title">A model for this device</string>
+    <string name="offer_image_embedding">%1$s turns photos into numbers, so that apps can compare photos and find similar ones.</string>
+    <string name="offer_image_classification">%1$s says what a photo shows, from a fixed list of labels.</string>
+    <string name="offer_chat">%1$s answers chat messages.</string>
+    <string name="offer_chat_off">%1$s answers chat messages. It stays off until you turn on Chat engine in Settings.</string>
+    <string name="offer_download">The download is about %1$d MB.</string>
+    <string name="offer_starts">Nothing is downloaded before you choose Get it.</string>
+    <string name="offer_needs_unmetered">This network is metered, such as mobile data. Connect to Wi-Fi to get the model.</string>
+    <string name="offer_metered_allowed">This network is metered, such as mobile data. Your settings allow it, so the download uses it.</string>
+    <string name="offer_rules">It takes jobs from your hub only while:</string>
+    <string name="offer_rule_charging">• this device is charging</string>
+    <string name="offer_rule_screen_off">• the screen is off</string>
+    <plurals name="offer_rule_screen_off_for">
+        <item quantity="one">• the screen has been off for %1$d minute</item>
+        <item quantity="other">• the screen has been off for %1$d minutes</item>
+    </plurals>
+    <string name="offer_rule_cool">• this device is not too warm</string>
+    <string name="offer_rule_unmetered">• this device is not on mobile data or another metered network</string>
+    <string name="offer_rules_none">It takes jobs from your hub at any time.</string>
+    <string name="offer_rules_change">You can change this in Settings.</string>
+    <string name="offer_get">Get it</string>
+    <string name="offer_get_description">Get it: %1$s</string>
+    <string name="offer_not_now">Not now</string>
+    <string name="offer_started">Getting the model. Recipes shows how far it is.</string>
+    <string name="offer_none_title">No model for this device yet</string>
+    <string name="offer_none_body">Your hub has no model yet that this app can run on this device. The pairing works. Once your hub has one, you can get it under Recipes.</string>
     <string name="recipes_explainer">Tested settings from your hub that tune models for this exact device.</string>
     <string name="recipes_empty">No recipes for this device yet.</string>
     <string name="recipes_choose_chip">Choose</string>

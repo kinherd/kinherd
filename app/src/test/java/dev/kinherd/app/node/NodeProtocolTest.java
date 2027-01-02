@@ -4,11 +4,14 @@ package dev.kinherd.app.node;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import dev.kinherd.app.ReportedModelsTest;
 import dev.kinherd.app.api.GatewayApiTest;
+import dev.kinherd.app.model.ModelManifest;
 import dev.kinherd.app.sched.ModelStatus;
 
 import org.json.JSONArray;
@@ -17,7 +20,9 @@ import org.junit.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 
 public class NodeProtocolTest {
     private static String b64(String s) { return Base64.getEncoder().encodeToString(s.getBytes(StandardCharsets.UTF_8)); }
@@ -83,7 +88,7 @@ public class NodeProtocolTest {
         List<ModelStatus> snap = List.of(
                 new ModelStatus(GatewayApiTest.pkg("clip", true).manifest, ModelStatus.State.LOADED, "litert-gpu", null, 2, 3, 0),
                 new ModelStatus(GatewayApiTest.pkg("pets", false).manifest, ModelStatus.State.UNLOADED, null, null, 0, 0, 0));
-        JSONArray models = NodeProtocol.models(snap);
+        JSONArray models = NodeProtocol.models(snap, Map.of());
         JSONObject m0 = models.getJSONObject(0);
         assertEquals("clip", m0.getString("id"));
         assertEquals("7", m0.getString("version"));
@@ -128,6 +133,33 @@ public class NodeProtocolTest {
         JSONObject b = new JSONObject(NodeProtocol.benchmark(new JSONArray().put(new JSONObject().put("model", "clip"))));
         assertEquals("benchmark", b.getString("type"));
         assertEquals("clip", b.getJSONArray("results").getJSONObject(0).getString("model"));
+    }
+
+    @Test public void onlyASignedPackageHasAManifestDigest() throws Exception {
+        String sum = "ab".repeat(32);
+        JSONObject unsigned = ReportedModelsTest.manifest("clip", "a".repeat(64));
+        JSONObject signed = new JSONObject(unsigned.toString()).put("signature", new JSONObject().put("keyId", "9f5f41fe560113f7").put("sig", "c2ln"));
+        for (ModelStatus.State st : ModelStatus.State.values()) {
+            assertEquals(sum, entry(signed, st, Map.of("clip", sum)).getString("manifestSha256"));
+            assertFalse(entry(unsigned, st, Map.of("clip", sum)).has("manifestSha256"));
+        }
+        assertFalse("manifest.json could not be read", entry(signed, ModelStatus.State.LOADED, Map.of("clip", "")).has("manifestSha256"));
+        assertFalse(entry(signed, ModelStatus.State.LOADED, Map.of()).has("manifestSha256"));
+        // the field is the only difference, in hello and in heartbeat
+        JSONObject with = entry(signed, ModelStatus.State.LOADED, Map.of("clip", sum));
+        JSONArray models = new JSONArray().put(with);
+        assertEquals(sum, new JSONObject(NodeProtocol.hello("n", "1", models, null)).getJSONArray("models").getJSONObject(0).getString("manifestSha256"));
+        assertEquals(sum, new JSONObject(NodeProtocol.heartbeat(models, 0)).getJSONArray("models").getJSONObject(0).getString("manifestSha256"));
+        JSONObject without = entry(unsigned, ModelStatus.State.LOADED, Map.of());
+        assertEquals(without.length() + 1, with.length());
+        for (Iterator<String> k = without.keys(); k.hasNext(); ) {
+            String key = k.next();
+            assertEquals(key, String.valueOf(without.get(key)), String.valueOf(with.get(key)));
+        }
+    }
+
+    private static JSONObject entry(JSONObject manifest, ModelStatus.State st, Map<String, String> sums) throws Exception {
+        return NodeProtocol.models(List.of(new ModelStatus(ModelManifest.parse(manifest.toString()), st, null, null, 0, 0, 0)), sums).getJSONObject(0);
     }
 
     @Test public void welcomeSealAliasRoutesOnServingAndRunBind() throws Exception {

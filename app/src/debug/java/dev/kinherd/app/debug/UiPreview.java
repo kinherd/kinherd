@@ -18,7 +18,8 @@ public final class UiPreview implements PreviewScript {
     private static final String[] STEPS = {
             "01-welcome", "02-pair", "03-pair-error", "04-device-code-requesting", "05-device-code", "06-confirm-hub",
             "07-waiting", "08-home", "09-home-reconnecting", "10-home-paused-empty", "11-model-detail", "12-settings",
-            "13-licences", "14-trust-key", "15-reset-confirm", "16-device-code-denied", "17-home-protected", "18-pair-empty-hub"};
+            "13-licences", "14-trust-key", "15-reset-confirm", "16-device-code-denied", "17-home-protected", "18-pair-empty-hub",
+            "19-home-offer", "20-home-offer-metered", "21-home-no-model"};
     private final long started = System.currentTimeMillis();
 
     @Override public int steps() { return STEPS.length; }
@@ -116,6 +117,16 @@ public final class UiPreview implements PreviewScript {
         d.served = 212; d.servedOk = 209;
         in.direct = d;
 
+        in.protections = new GatewayInput.Protections(); // phone defaults; paused in 17 while the screen is on
+        in.protections.requireCharging = true; in.protections.requireScreenOff = true; in.protections.idleMinutes = 5;
+        in.protections.pauseAtThermal = "moderate"; in.protections.hasBattery = !in.device.television;
+        in.protections.serving = !s.startsWith("17");
+        if (s.startsWith("19") || s.startsWith("20") || s.startsWith("21")) { // right after a pairing
+            in.offerModel = true; in.recipesListed = true; in.metered = s.startsWith("20");
+            if (!s.startsWith("21")) in.recipes.add(offered());
+            return in;
+        }
+
         GatewayInput.Model m = new GatewayInput.Model();
         m.id = "clip-l14-336"; m.name = "CLIP ViT-L/14-336"; m.version = "1"; m.task = "image-embedding"; m.state = "loaded";
         m.backend = in.device.television ? "nnapi:mtk-mdla_shim" : "litert-gpu";
@@ -143,10 +154,6 @@ public final class UiPreview implements PreviewScript {
         r2.id = "mnv3-npu"; r2.title = "MobileNet V3 on the NPU"; r2.version = 1; r2.author = "alice";
         in.recipes.add(r2);
         in.otherRecipes = 3;
-        in.protections = new GatewayInput.Protections(); // phone defaults; paused in 17 while the screen is on
-        in.protections.requireCharging = true; in.protections.requireScreenOff = true; in.protections.idleMinutes = 5;
-        in.protections.pauseAtThermal = "moderate"; in.protections.hasBattery = !in.device.television;
-        in.protections.serving = !s.startsWith("17");
         if (s.startsWith("17")) {
             in.protections.reasons.add("screen on");
             in.protections.codes.add(dev.kinherd.app.lifecycle.OwnerProtections.Reason.SCREEN_ON);
@@ -155,6 +162,16 @@ public final class UiPreview implements PreviewScript {
         }
         in.notes.add("hub token: from pairing (Keystore-encrypted)");
         return in;
+    }
+
+    private static GatewayInput.RecipeIn offered() {
+        GatewayInput.RecipeIn r = new GatewayInput.RecipeIn();
+        r.id = "pixel7pro-clip"; r.title = "CLIP ViT-L/14-336 on the GPU with LiteRT 2"; r.version = 2; r.author = "alice"; r.trusted = true;
+        GatewayInput.PackageIn p = new GatewayInput.PackageIn();
+        p.id = "clip-l14-336"; p.version = "1"; p.name = "CLIP ViT-L/14-336"; p.task = "image-embedding"; p.bytes = 611_500_000;
+        r.modelIds.add(p.id);
+        r.packages.add(p);
+        return r;
     }
 
     private static GatewayInput.Device device() {

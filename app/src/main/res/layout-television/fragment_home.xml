@@ -45,6 +45,8 @@
 
                 <include layout="@layout/card_banner" />
 
+                <include android:id="@+id/card_offer" layout="@layout/card_rows" android:visibility="gone" />
+
 
                 <include android:id="@+id/card_update" layout="@layout/card_rows" android:visibility="gone" />
 

@@ -149,6 +149,7 @@ final class NodePairing {
         }, nodeToken, newPin);
         boolean auto = autoOut[0];
         GatewayPrefs.setEnabled(app, true);
+        GatewayPrefs.setOfferModel(app, !auto); // automatic recipes need no question
         CoreHolder.reload(app); // swaps the core of the running service, or swaps a core held by same-device apps, or starts the service
         if (!GatewayService.running) app.startForegroundService(new android.content.Intent(app, GatewayService.class));
         cancelNote(app);
@@ -270,6 +271,7 @@ final class NodePairing {
         String conf = "";
         try { conf = readConf(app); } catch (java.io.IOException ignored) {} // the edit below says so
         HubUnpair old = HubUnpair.forget(CoreHolder.vault(app), new File(app.getFilesDir(), GatewayCore.LAN_FILE), conf);
+        GatewayPrefs.setOfferModel(app, false);
         PublisherOffers.store(app).clear(); // offered publisher keys belong to the old pairing
         GatewayActions.pairingReset(); // the next hub is asked for its publisher keys afresh
         String moved = null;

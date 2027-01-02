@@ -479,6 +479,9 @@ public final class RecipeManager implements HubLink.Extension {
 
     public synchronized List<Entry> entries() { return Collections.unmodifiableList(new ArrayList<>(entries)); }
 
+    /** Whether the hub has sent its recipes (maybe none) on the newest connection. */
+    public synchronized boolean listArrived() { return welcomes > 0 && listed == welcomes; }
+
     public synchronized boolean busy() { return applying != null || !queued.isEmpty(); }
 
     /** What is happening to one recipe right now, for the status screen: "applying[: step]", "queued", or null. */

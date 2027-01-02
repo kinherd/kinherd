@@ -133,8 +133,10 @@ final class AndroidRecipeEnv implements RecipeApplier.Env {
     @Override public String startBlocked(boolean downloads) {
         GatewayCore c = CoreHolder.current();
         if (c == null || c.hubLink == null || !c.hubLink.ready()) return "no connection to the hub";
-        return downloads && app.getSystemService(ConnectivityManager.class).isActiveNetworkMetered() ? RecipeApplier.METERED : null;
+        return downloads && metered(app) ? RecipeApplier.METERED : null;
     }
+
+    static boolean metered(Context app) { return app.getSystemService(ConnectivityManager.class).isActiveNetworkMetered(); }
 
     /** A 640×480 colour gradient with a moving bar, so successive runs do not see identical pixels. */
     private static Bitmap probe(int seed) {

@@ -52,6 +52,8 @@ public final class UiState {
     public final List<ModelRow> models;
     /** Chat models card (phone build with chat packages), else null. */
     public final ChatCard chat;
+    /** The model question after a pairing, else null. */
+    public final ModelOffer offer;
     public final List<RecipeRow> recipes;
     public final boolean showEnableAutoApply, recipesVisible;
     public final int otherRecipes;
@@ -71,14 +73,15 @@ public final class UiState {
             String recipeError, DeviceCard device, List<String> notes, List<PeerRow> peers, PairingProgress pairing, SettingsState settings,
             ProtectionsCard protections, List<JobRow> jobs) {
         this(screen, banner, tone, bannerSeconds, bannerDetail, servingEnabled, connection, direct, models, recipes, showEnableAutoApply,
-                recipesVisible, otherRecipes, recipeError, device, notes, peers, pairing, settings, protections, jobs, null);
+                recipesVisible, otherRecipes, recipeError, device, notes, peers, pairing, settings, protections, jobs, null, null);
     }
 
     UiState(Screen screen, Banner banner, Tone tone, long bannerSeconds, String bannerDetail, boolean servingEnabled, Connection connection,
             DirectCard direct, List<ModelRow> models, List<RecipeRow> recipes, boolean showEnableAutoApply, boolean recipesVisible, int otherRecipes,
             String recipeError, DeviceCard device, List<String> notes, List<PeerRow> peers, PairingProgress pairing, SettingsState settings,
-            ProtectionsCard protections, List<JobRow> jobs, ChatCard chat) {
+            ProtectionsCard protections, List<JobRow> jobs, ChatCard chat, ModelOffer offer) {
         this.chat = chat;
+        this.offer = offer;
         this.protections = protections;
         this.jobs = Collections.unmodifiableList(jobs);
         this.screen = screen; this.banner = banner; this.tone = tone; this.bannerSeconds = bannerSeconds; this.bannerDetail = bannerDetail;

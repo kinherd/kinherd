@@ -151,6 +151,20 @@ public class RecipeLinkTest {
         assertEquals(List.of("applied " + store.outcome("tv").notes + " "), told);
     }
 
+    /** "No recipe for this device" may be said only about what this connection's hub has sent. */
+    @Test(timeout = 20_000) public void theListOfAnEarlierConnectionDoesNotCount() {
+        assertFalse(manager.listArrived());
+        hub.text(socket, WELCOME);
+        settle();
+        assertFalse(manager.listArrived());
+        hub.text(socket, "{\"type\":\"recipes\",\"recipes\":[]}");
+        settle();
+        assertTrue("an empty list is an answer", manager.listArrived());
+        link.rehello();
+        hub.text(socket, WELCOME);
+        assertFalse(manager.listArrived());
+    }
+
     /** The end of a welcome whose connection is gone says nothing about the connection after it. */
     @Test(timeout = 20_000) public void aLateWelcomeDoesNotMakeTheNextConnectionReady() throws Exception {
         CountDownLatch inside = new CountDownLatch(1), finish = new CountDownLatch(1);

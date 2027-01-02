@@ -32,7 +32,7 @@ public final class GatewayPresenter {
                 : banner == UiState.Banner.HUB_MODE || banner == UiState.Banner.LOCAL_ONLY ? in.lanAddress : null;
         return new UiState(screen, banner, tone(banner), banner == UiState.Banner.RECONNECTING && in.link != null ? in.link.backoffSeconds : 0, detail,
                 in.servingEnabled, conn, direct(in), models, recipes, in.link != null && !in.autoApplyRecipes, in.link != null, in.otherRecipes,
-                in.recipeError, device(in.device), new ArrayList<>(in.notes), peers, pairing, settings(in), protections(in), jobs(in), chat(in));
+                in.recipeError, device(in.device), new ArrayList<>(in.notes), peers, pairing, settings(in), protections(in), jobs(in), chat(in), ModelOffer.of(in));
     }
 
     /** Recent jobs shown on the dashboard. */

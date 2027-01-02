@@ -26,6 +26,8 @@ const (
 	MaxManifest = 64 << 10
 	MaxLabels   = 8 << 20
 	MaxModel    = 4 << 30
+	MaxChat     = 8 << 30 // the model file of a chat package
+	MaxLora     = 1 << 30
 	stampName   = ".verified"
 )
 
@@ -40,13 +42,21 @@ type Package struct {
 	Labels         []string // classifiers
 }
 
+// maxModel is the largest model file m may name.
+func (m *Manifest) maxModel() int64 {
+	if m.Task == TaskChat {
+		return MaxChat
+	}
+	return MaxModel
+}
+
 // ModelPath is the model file.
 func (p *Package) ModelPath() string { return filepath.Join(p.Dir, p.Manifest.File) }
 
 // Load checks the package in dir: manifest schema, id = directory name, the publisher signature (a package
 // signed by a trusted key must verify, one naming a key the node does not trust is refused; with requireSig
-// unsigned packages are refused too), the
-// model's SHA-256 (cached in .verified as "sha256 size mtimeMs") and the labels' signed hash.
+// unsigned packages are refused too), the SHA-256 of the model and of a chat package's adapter (cached in .verified and
+// .verified-lora as "sha256 size mtimeMs") and the labels' signed hash.
 func Load(dir string, keys *trust.Keyring, requireSig bool) (*Package, error) {
 	b, err := readLimited(filepath.Join(dir, ManifestName), MaxManifest)
 	if err != nil {
@@ -77,8 +87,13 @@ func Load(dir string, keys *trust.Keyring, requireSig bool) (*Package, error) {
 	default:
 		return nil, fmt.Errorf("manifest.json: %w", err)
 	}
-	if err := checkModelHash(dir, m); err != nil {
+	if err := checkHash(dir, m.File, m.SHA256, stampName); err != nil {
 		return nil, err
+	}
+	if l := m.LLM; l.Lora != "" {
+		if err := checkHash(dir, l.Lora, l.LoraSHA256, stampName+"-lora"); err != nil {
+			return nil, err
+		}
 	}
 	if m.Output.Labels != "" {
 		lb, err := readLimited(filepath.Join(dir, m.Output.Labels), MaxLabels)
@@ -97,24 +112,25 @@ func Load(dir string, keys *trust.Keyring, requireSig bool) (*Package, error) {
 	return p, nil
 }
 
-func checkModelHash(dir string, m *Manifest) error {
-	path := filepath.Join(dir, m.File)
+// checkHash checks file of the package in dir; stampFile there keeps what was checked.
+func checkHash(dir, file, want, stampFile string) error {
+	path := filepath.Join(dir, file)
 	st, err := os.Stat(path)
 	if err != nil {
-		return fmt.Errorf("%s: %w", m.File, err)
+		return fmt.Errorf("%s: %w", file, err)
 	}
-	stamp := fmt.Sprintf("%s %d %d", m.SHA256, st.Size(), st.ModTime().UnixMilli())
-	if b, err := os.ReadFile(filepath.Join(dir, stampName)); err == nil && strings.TrimSpace(string(b)) == stamp {
+	stamp := fmt.Sprintf("%s %d %d", want, st.Size(), st.ModTime().UnixMilli())
+	if b, err := os.ReadFile(filepath.Join(dir, stampFile)); err == nil && strings.TrimSpace(string(b)) == stamp {
 		return nil
 	}
 	got, err := hashFile(path)
 	if err != nil {
 		return err
 	}
-	if got != m.SHA256 {
-		return fmt.Errorf("%s: sha256 mismatch (manifest %s…, file %s…)", m.File, m.SHA256[:12], got[:12])
+	if got != want {
+		return fmt.Errorf("%s: sha256 mismatch (manifest %s…, file %s…)", file, want[:12], got[:12])
 	}
-	_ = os.WriteFile(filepath.Join(dir, stampName), []byte(stamp), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, stampFile), []byte(stamp), 0o600)
 	return nil
 }
 
@@ -204,8 +220,13 @@ func (in *Installer) Install(ctx context.Context, id, version string) (changed b
 	if err := os.WriteFile(filepath.Join(dir, ManifestName), mfBytes, 0o600); err != nil {
 		return false, "", err
 	}
-	if _, err := in.download(ctx, id, version, m.File, filepath.Join(dir, m.File), MaxModel, m.SHA256); err != nil {
+	if _, err := in.download(ctx, id, version, m.File, filepath.Join(dir, m.File), m.maxModel(), m.SHA256); err != nil {
 		return false, "", err
+	}
+	if l := m.LLM; l.Lora != "" {
+		if _, err := in.download(ctx, id, version, l.Lora, filepath.Join(dir, l.Lora), MaxLora, l.LoraSHA256); err != nil {
+			return false, "", err
+		}
 	}
 	if m.Output.Labels != "" {
 		want := m.LabelsSigned()

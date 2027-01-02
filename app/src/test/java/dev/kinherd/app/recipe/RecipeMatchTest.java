@@ -26,6 +26,14 @@ public class RecipeMatchTest {
         return Recipe.parse("{\"schema\":1,\"id\":\"r\",\"version\":1,\"title\":\"R\",\"match\":" + match + ",\"node\":{\"adapter\":\"android\"}}");
     }
 
+    @Test public void theSignerIsReadAsTheVerifierReadsIt() throws Exception {
+        String signed = dev.kinherd.app.trust.TestKeys.sign("{\"schema\":1,\"id\":\"r\",\"version\":1,\"title\":\"R\",\"match\":{},\"node\":{\"adapter\":\"android\"}}");
+        String id = dev.kinherd.app.trust.Ed25519.keyId(dev.kinherd.app.trust.TestKeys.PUBLIC);
+        Recipe r = Recipe.parse(signed.replace(id, " " + id.toUpperCase(java.util.Locale.ROOT)));
+        assertEquals(id, dev.kinherd.app.trust.TestKeys.trusted().verify(r.doc));
+        assertEquals(id, r.signedBy);
+    }
+
     @Test public void versionConstraints() {
         assertTrue(VersionConstraint.parse(">=14").allows("14"));
         assertTrue(VersionConstraint.parse(">=14").allows("16.1"));

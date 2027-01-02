@@ -166,7 +166,7 @@ public final class Recipe {
         } else benchmarkModel = null;
         expect = Collections.unmodifiableMap(ex);
         JSONObject sig = o.optJSONObject("signature");
-        signedBy = sig == null ? null : blank(sig.optString("keyId", ""));
+        signedBy = sig == null ? null : blank(sig.optString("keyId", "").toLowerCase(java.util.Locale.ROOT)); // as TrustedPublishers.verify reads it
         if (!errs.isEmpty()) throw new RecipeException((id.isEmpty() ? "recipe" : id) + ": " + String.join("; ", errs));
     }
 

@@ -663,10 +663,7 @@ func cmdRun(args []string) error {
 	nodeCtx, stopNode := context.WithCancel(ctx)
 	defer stopNode()
 	readyc := make(chan readyUpdate, 1)
-	every := time.Duration(s.UpdateCheckHours * float64(time.Hour))
-	if up != nil && !selfUpdates(goruntime.GOOS) {
-		go watchReleases(nodeCtx, up, time.Minute, every, log)
-	} else if up != nil {
+	if up != nil {
 		go func() { // the installed version reached the hub: it stays
 			for nodeCtx.Err() == nil {
 				if n.Status().Link.State == hub.StateConnected {
@@ -687,7 +684,8 @@ func cmdRun(args []string) error {
 				}
 			}
 		}()
-		go up.Loop(nodeCtx, update.LoopOptions{First: time.Minute, Every: every, Jitter: 0, Auto: s.AutoUpdateOn(), Trigger: trig, Rand: randDur},
+		every := time.Duration(s.UpdateCheckHours * float64(time.Hour))
+		go followReleases(nodeCtx, goruntime.GOOS, up, update.LoopOptions{First: time.Minute, Every: every, Jitter: 0, Auto: s.AutoUpdateOn(), Trigger: trig, Rand: randDur},
 			func(st *update.Staged) {
 				_, rterr := runtime.Info()
 				readyc <- readyUpdate{staged: st, requireModel: modelsLoaded(n), requireRuntime: rterr == nil,

@@ -86,6 +86,25 @@ func TestUpdateStatusMac(t *testing.T) {
 			t.Errorf("%s:\n%s", x.name, got)
 		}
 	}
+	// only a Mac without a service is told to start the node again by hand
+	newer := update.State{LastCheck: now, Available: "9.9.9"}
+	byHand := "No service starts the node here"
+	if got := show(newer); !strings.Contains(got, line+"          "+byHand) {
+		t.Errorf("no service:\n%s", got)
+	}
+	if err := os.MkdirAll(filepath.Dir(unitPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unitPath(), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := show(newer); !strings.Contains(got, line) || strings.Contains(got, byHand) {
+		t.Errorf("with a service:\n%s", got)
+	}
+	creds.Pin.CertSHA256 = strings.Repeat("ab", 32)
+	if got := show(newer); !strings.Contains(got, "only on a network you trust") {
+		t.Errorf("a hub with its own certificate:\n%s", got)
+	}
 	var b bytes.Buffer
 	if printUpdateStatus(&b, "darwin", p, config.Defaults(), nil, ""); b.Len() != 0 {
 		t.Errorf("not paired: %q", b.String())

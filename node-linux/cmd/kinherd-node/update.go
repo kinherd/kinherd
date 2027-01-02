@@ -45,6 +45,28 @@ func installLine(creds *config.Credentials, channel string) string {
 	return "curl -fsSL " + script + " | sh"
 }
 
+// installNotes is what else the person who runs installLine has to know, one sentence each.
+func installNotes(creds *config.Credentials) []string {
+	var notes []string
+	if creds.Pin.CertSHA256 != "" {
+		notes = append(notes, "curl cannot check this hub's own certificate: run the line only on a network you trust.")
+	}
+	if !serviceInstalled() {
+		notes = append(notes, "No service starts the node here: after the line, stop the node that runs and start it again (kinherd-node run).")
+	}
+	return notes
+}
+
+// followReleases looks for newer versions while the node runs. Where the node updates itself, ready gets each one that is
+// downloaded and checked; on a Mac nothing is downloaded.
+func followReleases(ctx context.Context, goos string, up *update.Updater, o update.LoopOptions, ready func(*update.Staged)) {
+	if selfUpdates(goos) {
+		up.Loop(ctx, o, ready)
+		return
+	}
+	watchReleases(ctx, up, o.First, o.Every, up.Log)
+}
+
 // watchReleases looks for a newer version and notes it for `status` (on a Mac, which does not install it).
 func watchReleases(ctx context.Context, up *update.Updater, first, every time.Duration, log *slog.Logger) {
 	if every <= 0 {
@@ -253,7 +275,9 @@ func modelsLoaded(n *node.Node) bool {
 	return false
 }
 
-func cmdUpdate(args []string) error {
+func cmdUpdate(args []string) error { return updateOn(goruntime.GOOS, args) }
+
+func updateOn(goos string, args []string) error {
 	fs := flag.NewFlagSet("update", flag.ExitOnError)
 	check := fs.Bool("check", false, "only check whether the hub offers a newer version")
 	back := fs.Bool("rollback", false, "go back to the version before the last update; the newer one is not installed again")
@@ -269,7 +293,7 @@ func cmdUpdate(args []string) error {
 		return err
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	up, why := newUpdater(goruntime.GOOS, p, s, creds, log)
+	up, why := newUpdater(goos, p, s, creds, log)
 	if up == nil {
 		return errors.New("updates unavailable: " + why)
 	}
@@ -301,8 +325,11 @@ func cmdUpdate(args []string) error {
 	if c.Manifest.Notes != "" {
 		fmt.Printf("  %s\n", c.Manifest.Notes)
 	}
-	if !selfUpdates(goruntime.GOOS) {
+	if !selfUpdates(goos) {
 		fmt.Printf("A Mac does not update itself. This line installs it and keeps the pairing and the settings:\n  %s\n", installLine(creds, up.Channel))
+		for _, note := range installNotes(creds) {
+			fmt.Println(note)
+		}
 		return nil
 	}
 	if *check {
@@ -385,7 +412,7 @@ func printUpdateStatus(w io.Writer, goos string, p config.Paths, s config.Settin
 	st := update.LoadState(p.State)
 	if !selfUpdates(goos) {
 		if creds != nil {
-			printMacUpdates(w, st, installLine(creds, s.Channel()))
+			printMacUpdates(w, st, installLine(creds, s.Channel()), installNotes(creds))
 		}
 		return
 	}
@@ -408,11 +435,14 @@ func printUpdateStatus(w io.Writer, goos string, p config.Paths, s config.Settin
 	}
 }
 
-// printMacUpdates prints what a Mac knows about newer versions, and the line that installs one.
-func printMacUpdates(w io.Writer, st update.State, line string) {
+// printMacUpdates prints what a Mac knows about newer versions, and the line that installs one with its notes.
+func printMacUpdates(w io.Writer, st update.State, line string, notes []string) {
 	switch {
 	case st.Available != "" && update.Compare(st.Available, Version) > 0:
 		fmt.Fprintf(w, "Updates:  version %s is there. A Mac does not update itself; this line installs it:\n          %s\n", st.Available, line)
+		for _, note := range notes {
+			fmt.Fprintf(w, "          %s\n", note)
+		}
 	case st.LastCheck.IsZero():
 		fmt.Fprintln(w, "Updates:  not looked yet; `kinherd-node update` looks for a newer version")
 	case strings.HasPrefix(st.LastResult, "check failed"):

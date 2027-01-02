@@ -365,7 +365,7 @@ hub's own (`rate_limited`, `quota_exceeded`, `busy`, `timeout`, `unavailable`, `
 **Pinning**:
 - *Trusted groups and other owners' nodes* (the case that needs it): **out of band**. The node shows its short
   fingerprint (Android: the status screen, *Sealing key*; Linux: `kinherd-node status`), and the hub shows the same
-  value for the owner's nodes (`GET /v1/nodes` → `sealing.short`, and the account page). The buyer compares it with
+  value for the owner's nodes (`GET /v1/nodes` → `sealing.short`). The buyer compares it with
   the node's owner in person or by a call, or scans it, and stores `node → fingerprint`.
 - *Own nodes*: trust on first use is acceptable (the owner trusts the hub that relays their own jobs anyway), but
   only as an explicit choice of the calling app, never a library default.

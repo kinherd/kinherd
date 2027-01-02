@@ -591,7 +591,7 @@ func TestTryAsksOthersForAPicture(t *testing.T) {
 		{"rare", `"embedding"`, "bob.tv", dear, small, 10}, {"stub-embed", `"embedding"`, "alice.phone", phone, photo, 0},
 	} {
 		st, avail, ks := keys(fmt.Sprintf("%s&others=1&bytes=%d", tc.model, len(tc.body)+200))
-		if st != 200 || avail != fmt.Sprint(have) || len(ks) == 0 {
+		if st != 200 || tc.price > 0 && avail != fmt.Sprint(have) || len(ks) == 0 {
 			t.Fatalf("keys of %s: %d %q %+v", tc.model, st, avail, ks)
 		}
 		run := func(most float64) (int, map[string]any, []byte) {

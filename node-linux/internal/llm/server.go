@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	mrand "math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -516,6 +517,9 @@ func (s *Server) Run(ctx context.Context) {
 			attempt = 0
 		}
 		wait := min(time.Second<<min(attempt, 6), s.MaxBackoff)
+		if s.Package { // never in step with a model that fails again and again: that one's memory counts while it starts
+			wait -= mrand.N(wait/2 + 1)
+		}
 		attempt++
 		s.set(func() { s.state, s.err, s.pid, s.restarts = StateError, err.Error(), 0, s.restarts+1 })
 		s.Log.Warn("chat model server failed, restarting", "err", err, "in", wait)

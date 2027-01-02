@@ -218,6 +218,34 @@ func TestMemoryOfAStartingModel(t *testing.T) {
 	}
 }
 
+// A package's model that waits for memory does not try in a fixed rhythm: in step with an entry of config.json that fails
+// again and again it would find that one's memory taken each time.
+func TestPackageTriesOutOfStep(t *testing.T) {
+	macLike(t)
+	d := tempDir(t)
+	tries := make(chan time.Time, 100)
+	s, stop := startFake(t, Config{ID: "m", Model: writeFile(t, filepath.Join(d, "m.gguf"), "weights"), MemoryMB: 5000}, filepath.Join(d, "state", PinFileName),
+		func(s *Server) {
+			s.Package, s.MaxBackoff = true, 100*time.Millisecond
+			s.Memory = &Memory{Now: func() (int, int) {
+				select {
+				case tries <- time.Now():
+				default:
+				}
+				return 1000, 8000
+			}}
+		})
+	defer stop()
+	shortest, last := time.Hour, <-tries
+	for range 25 {
+		next := <-tries
+		shortest, last = min(shortest, next.Sub(last)), next
+	}
+	if shortest >= s.MaxBackoff {
+		t.Errorf("the shortest wait is %s", shortest)
+	}
+}
+
 // Two servers of one model id in one state directory (a config.json entry and the package that replaces it) share files and
 // unit names: the second llama-server starts once the first has ended.
 func TestOneServerPerModelAtATime(t *testing.T) {

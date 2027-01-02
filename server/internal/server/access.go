@@ -706,15 +706,13 @@ func (s *Server) visibleOffers(p *auth.Principal, id string, cands []nodes.Candi
 
 // visibleModel is model id as p may see it: the description from the nodes p may use (describedTo) and the names of
 // those nodes, best first, as p sees them (another account's device by its alias); false when there is none. The admin
-// sees every node, but the task is the one on the nodes that run the admin's requests, when there are any.
+// sees every node, but the description is the one of the nodes that run the admin's requests, when there are any.
 func (s *Server) visibleModel(p *auth.Principal, id string) (protocol.Model, []string, bool) {
 	os := s.visibleOffers(p, id, s.nodes.Candidates(id))
 	if p.Kind == auth.KindAdmin {
 		mo, names, ok := s.nodes.Model(id)
 		if len(os) > 0 {
-			if own := describedTo(p, os); own.Task != mo.Task {
-				mo = own
-			}
+			mo = describedTo(p, os)
 		}
 		return mo, names, ok
 	}

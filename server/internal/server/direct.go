@@ -308,9 +308,7 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 		f = apierr.Fail(f.Code, "%s", s.noModelFor(p, id))
 	}
 	version := req.Version
-	if f == nil && version == "" {
-		version = describedTo(p, offers).Version
-	} else if f == nil && !slices.ContainsFunc(offers, func(o offer) bool { return o.modelInfo.Version == version }) {
+	if f == nil && version != "" && !slices.ContainsFunc(offers, func(o offer) bool { return o.modelInfo.Version == version }) {
 		f = apierr.Fail(apierr.ModelNotFound, "%s", s.noModelFor(p, id))
 	}
 	if f == nil {
@@ -324,6 +322,9 @@ func (s *Server) routeAPI(w http.ResponseWriter, r *http.Request, p *auth.Princi
 	if f != nil {
 		fail(w, ri, f, apierr.Write)
 		return
+	}
+	if version == "" {
+		version = offers[0].modelInfo.Version
 	}
 	byNode := map[string]offer{}
 	for _, o := range offers {

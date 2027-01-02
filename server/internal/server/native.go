@@ -558,12 +558,12 @@ func (s *Server) health(w http.ResponseWriter) {
 	writeJSON(w, 200, o)
 }
 
-// defaultEmbeddingModel is the configured model if available, else the first image-embedding model (by id) that a
-// request of p can run on.
+// defaultEmbeddingModel is the configured model, else the first image-embedding model (by id); false when no request
+// of p can run on it.
 func (s *Server) defaultEmbeddingModel(p *auth.Principal) (protocol.Model, bool) {
 	id := s.cfg.DefaultEmbeddingModel
 	for mo := range s.visibleModels(p, id) {
-		if id != "" || mo.Task == "image-embedding" && (p.Kind != auth.KindAdmin || len(s.visibleOffers(p, mo.ID, s.nodes.Candidates(mo.ID))) > 0) {
+		if (id != "" || mo.Task == "image-embedding") && (p.Kind != auth.KindAdmin || len(s.visibleOffers(p, mo.ID, s.nodes.Candidates(mo.ID))) > 0) {
 			return mo, true
 		}
 	}

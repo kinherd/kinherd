@@ -103,6 +103,7 @@
         <span>Last seen {{if .LastSeen.IsZero}}never{{else}}{{ago .LastSeen}}{{end}}</span>
         {{if .Device}}<span>{{.Device}}{{with .AppVersion}} {{.}}{{end}}</span>{{end}}
         <span>{{.Link}}</span>
+        {{with .Wait}}<span>Waiting{{.For}}</span>{{end}}
       </div>
       {{if .NewMac}}<div class="wide"><p class="small">Version {{$.MacVersion}} is there. A Mac does not update itself: run this on it. It stays paired.</p>
         <pre>curl -fsSL {{$.BaseURL}}/install.sh | sh</pre></div>{{end}}

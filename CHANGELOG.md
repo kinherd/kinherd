@@ -27,7 +27,8 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - You can switch a model on for others and set its price while the computer waits. Others get it only while the computer is free.
 - A chat model on a computer has no switch and no price on Credits any more, because others never get it. The page says so: "Only you can use this model."
 - A connected device without a running model says "No model is ready on this device" on Credits, in the words of the other pages.
-- The three pages say what a device waits for in the same words, and `kinherd-node status` on the computer uses them too.
+- The page Devices says what a device waits for, too. It showed such a device only as online.
+- The four pages say what a device waits for in the same words, and `kinherd-node status` on the computer uses them too.
 - While the only chat model of a computer still loads, `kinherd-node status` says `STARTING`. It said `SERVING`.
 - No request goes to a computer that waits, and it does not count as an offer on the market.
 

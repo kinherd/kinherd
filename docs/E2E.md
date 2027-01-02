@@ -30,8 +30,10 @@ first use and refuses another one until the person accepts it (§5). Two things 
   The page protects against a hub that only stores and relays, and against what it leaves in logs and backups, not
   against one that was changed to read along. A program on your own computer (the Python client,
   [`kinherd proxy`](PROXY.md)) does not have this weakness: its code does not come from the hub.
-- **The browser keeps the fingerprints.** Clearing the site's data forgets them, and the next use trusts the device that
-  the hub names, as the first one did. Compare the fingerprint with the device's screen when that matters to you.
+- **The browser keeps the fingerprints.** A device is trusted at its first use when the hub names none that this browser
+  knows, so also after you clear the site's data. The page shows the fingerprint with each answer ("sealing key"):
+  compare it with the one the device shows (§5). At the first use that comes after the content was sent, so send
+  something unimportant first when that matters to you.
 
 ## 1. Primitives and why
 

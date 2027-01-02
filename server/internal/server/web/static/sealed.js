@@ -7,6 +7,7 @@
 // What it does not protect against: this file comes from the hub, so whoever can change it there can read what the
 // page sends. A program on your own computer (the Python client, kinherd proxy) does not have this weakness.
 
+const NO_DEVICE = "None of your devices can run this model now. Try again, or reload the page to see which ones are waiting.";
 const subtle = globalThis.crypto.subtle; // undefined on a page without https
 const utf8 = (s) => new TextEncoder().encode(s);
 const EMPTY = new Uint8Array(0);
@@ -157,6 +158,7 @@ export async function open(request, envelope) {
 // ---- the device's signed job key (docs/E2E.md, section 5) ----
 
 export const fingerprint = async (bundle) => hex(await sha256(unbase64(bundle.device.pub)));
+const short = (print) => print.slice(0, 20).replace(/.{4}(?=.)/g, "$& "); // as the devices show it
 
 // An ECDSA signature as WebCrypto wants it: r and s with 32 bytes each, out of the DER form.
 function rawSignature(der) {
@@ -200,26 +202,27 @@ export const pin = (node, print) => localStorage.setItem(PIN + node, print); // 
 const pinned = (print) => Object.keys(localStorage).some((k) => k.startsWith(PIN) && localStorage.getItem(k) === print);
 
 // choose picks the device to seal to among the hub's entries, best first, like the other clients: when this browser knows
-// one of them, only known ones count. A known name with another key is refused (code "device_changed").
+// one of them, by its name or its key, only known ones count, also when their keys fail the check. A known name with
+// another key is refused (code "device_changed").
 export async function choose(entries, now) {
-  const valid = [];
-  let problem = null, changed = null;
-  for (const e of entries) {
-    if (e.price?.credits) continue; // this page spends nothing
+  const all = await Promise.all(entries.map(async (e) => {
+    const expected = pinOf(e.node), d = { node: e.node, known: Boolean(expected) };
     try {
-      valid.push({ node: e.node, key: await checkJobKey(e.jobKey, now), fingerprint: await fingerprint(e.jobKey) });
+      d.fingerprint = await fingerprint(e.jobKey);
+      d.same = expected ? expected === d.fingerprint : pinned(d.fingerprint);
+      d.known ||= d.same;
+      if (e.price?.credits) throw new Error("This device asks for credits, and this page spends none.");
+      d.key = await checkJobKey(e.jobKey, now);
     } catch (err) {
-      problem ??= err;
+      d.error = err;
     }
-  }
-  for (const d of valid) {
-    const known = pinOf(d.node);
-    if (known ? known === d.fingerprint : pinned(d.fingerprint)) return d;
-    if (known) changed ??= d;
-  }
-  if (changed) throw Object.assign(new Error("The key of this device has changed."), { code: "device_changed", device: changed });
-  if (valid.length) return valid[0];
-  throw problem ?? new Error("None of your devices can take this request now.");
+    return d;
+  }));
+  const known = all.filter((d) => d.known), from = known.length ? known : all, valid = from.filter((d) => !d.error);
+  const device = known.length ? valid.find((d) => d.same) : valid[0];
+  if (device) return device;
+  if (valid.length) throw Object.assign(new Error("The key of this device has changed."), { code: "device_changed", device: valid[0] });
+  throw from[0]?.error ?? new Error(NO_DEVICE);
 }
 
 // ---- one request ----
@@ -228,7 +231,10 @@ async function call(path, init) {
   const res = await fetch("/account/api/try/" + path, init);
   const answer = await res.json().catch(() => null);
   if (!answer) throw new Error(`The server gave no readable answer (${res.status}). Try again.`);
-  if (answer.error && !answer.sealed) throw new Error(answer.error.message ?? answer.error);
+  if (answer.error && !answer.sealed) {
+    const gone = ["model_not_found", "job_key_unknown"].includes(answer.error.code); // their messages are for programs
+    throw new Error(gone ? NO_DEVICE : answer.error.message ?? answer.error);
+  }
   return answer;
 }
 
@@ -242,24 +248,27 @@ export async function run(csrf, model, type, body) {
   const opened = JSON.parse(new TextDecoder().decode((await open(request, unbase64(answer.sealed))).body));
   pin(device.node, device.fingerprint); // it opened the request, so it holds the key
   if (opened.error) throw new Error(opened.error.message);
-  return { device: device.node, charged: answer.charged ?? 0, answer: opened };
+  return { device: device.node, fingerprint: device.fingerprint, charged: answer.charged ?? 0, answer: opened };
 }
 
 // ---- the page /account/try: the form with data-try ----
 
-async function smallPicture(file) {
+export async function smallPicture(file) {
   const picture = await createImageBitmap(file).catch(() => { throw new Error("This browser cannot read that picture. Try a JPEG or PNG."); });
   const scale = Math.min(1, 1024 / Math.max(picture.width, picture.height)), canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(picture.width * scale));
   canvas.height = Math.max(1, Math.round(picture.height * scale));
-  canvas.getContext("2d").drawImage(picture, 0, 0, canvas.width, canvas.height);
+  const draw = canvas.getContext("2d");
+  draw.fillStyle = "white"; // a JPEG has no transparency: it would turn black
+  draw.fillRect(0, 0, canvas.width, canvas.height);
+  draw.drawImage(picture, 0, 0, canvas.width, canvas.height);
   const jpeg = await new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.9));
   return new Uint8Array(await jpeg.arrayBuffer());
 }
 
-function asText(answer) {
+export function asText(answer) {
   const { labels, embedding } = answer.output ?? {};
-  if (answer.choices) return answer.choices[0].message.content;
+  if (answer.choices) return answer.choices[0].message.content || "The model gave no text.";
   if (labels) return labels.map((l) => `${l.label} ${Math.round(l.score * 100)} %`).join("\n");
   if (embedding) return `${embedding.length} numbers: ${embedding.slice(0, 4).join(", ")} …`;
   return JSON.stringify(answer.output ?? answer, null, 2);
@@ -290,18 +299,18 @@ function startPage(form) {
     const started = performance.now();
     el("send").disabled = true;
     el("answer").hidden = el("changed").hidden = true;
-    el("state").textContent = "Sent, sealed. Waiting for your device.";
+    el("state").textContent = "Sealing and sending. Your device answers next.";
     try {
       const r = await run(csrf, el("model").value, ...await input());
       el("answer").textContent = asText(r.answer);
       el("answer").hidden = false;
-      el("state").textContent = `Answered by ${name(r.device)} in ${((performance.now() - started) / 1000).toFixed(1)} s. ${r.charged} credits.`;
+      el("state").textContent = `Answered by ${name(r.device)} (sealing key ${short(r.fingerprint)}) in ${((performance.now() - started) / 1000).toFixed(1)} s. ${r.charged} credits.`;
     } catch (e) {
       changed = e.device;
       el("state").textContent = changed ? "" : e.message;
       if (changed) {
         el("changed-name").textContent = name(changed.node);
-        el("changed-key").textContent = changed.fingerprint.slice(0, 20).replace(/.{4}(?=.)/g, "$& ");
+        el("changed-key").textContent = short(changed.fingerprint);
         el("changed").hidden = false;
       }
     }

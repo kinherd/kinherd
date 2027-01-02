@@ -107,23 +107,77 @@ try {
   assert.equal(Object.keys(sealing).length, 9)
   for (const [what, ok] of Object.entries(sealing)) assert.ok(ok, 'sealing vectors: ' + what)
 
+  console.log('a known device is never passed over for an unknown one')
+  const chosen = await page.evaluate(async ({ jobKey: a, jobKeyES256: b }) => {
+    const x = await import(document.querySelector('script[type=module]').src)
+    const phone = { node: 'phone', jobKey: a.bundle }, tv = { node: 'tv', jobKey: b.bundle }, broken = { ...phone, jobKey: { ...a.bundle, exp: a.bundle.exp - 1 } }
+    const choose = (pins, ...entries) => {
+      for (const node of ['phone', 'tv', 'old name']) localStorage.removeItem('kinherd.device.' + node)
+      for (const [node, print] of Object.entries(pins)) x.pin(node, print)
+      return x.choose(entries, a.now).then((d) => d.node, (e) => e.code ?? e.message)
+    }
+    const got = {
+      'first use': await choose({}, broken, tv, phone),
+      known: await choose({ phone: a.fingerprint }, tv, phone),
+      'known, wrong signature': await choose({ phone: a.fingerprint }, broken, tv),
+      'known by its key, wrong signature': await choose({ 'old name': a.fingerprint }, tv, broken),
+      'known, with a price': await choose({ phone: a.fingerprint }, { ...phone, price: { credits: 1 } }, tv),
+      'known, without a key': await choose({ phone: a.fingerprint }, { node: 'phone' }, tv) !== 'tv',
+      'known by its key, new name': await choose({ phone: b.fingerprint }, tv, phone),
+      'known name, another key': await choose({ phone: '0'.repeat(64) }, tv, phone),
+      'known name, another key, wrong signature': await choose({ phone: '0'.repeat(64) }, tv, broken),
+    }
+    await choose({})
+    return got
+  }, vectors)
+  const wrong = "The device's key has a wrong signature."
+  assert.deepEqual(chosen, { 'first use': 'tv', known: 'phone', 'known, wrong signature': wrong, 'known by its key, wrong signature': wrong,
+    'known, with a price': 'This device asks for credits, and this page spends none.', 'known, without a key': true, 'known by its key, new name': 'tv',
+    'known name, another key': 'device_changed', 'known name, another key, wrong signature': wrong })
+
   console.log('a message and a picture to the own device, sealed')
   const bodies = []
   page.on('request', (r) => { if (r.url().includes('/account/api/try/run')) bodies.push(r.postDataBuffer()) })
   const answered = async (what) => {
     await page.click('#try-send')
-    await until(what, async () => /^Answered by tv in .* 0 credits\.$/.test(await page.locator('#try-state').textContent()))
+    await until(what, async () => /^Answered by tv .* in .* 0 credits\.$/.test(await page.locator('#try-state').textContent()))
     return page.locator('#try-answer').textContent()
   }
   await page.selectOption('#try-model', 'stub-llm')
   await page.fill('#try-text', 'a private word '.repeat(12))
   assert.match(await answered('the chat answers'), /a private word/)
+  const print = await page.evaluate(() => localStorage.getItem('kinherd.device.alice.tv'))
+  assert.match(await page.locator('#try-state').textContent(), new RegExp(`^Answered by tv \\(sealing key ${print.slice(0, 20).match(/..../g).join(' ')}\\) in `))
   assert.ok(await page.locator('#try-answer').evaluate((x) => x.scrollWidth <= x.clientWidth), 'a long answer runs off sideways')
   await page.selectOption('#try-model', 'stub-embed')
   await page.setInputFiles('#try-picture', { name: 'a.png', mimeType: 'image/png', buffer: await page.screenshot() })
   assert.match(await answered('the picture is answered'), /^8 numbers/)
   assert.deepEqual(bodies.map((b) => b.subarray(0, 5).toString()), ['AIGW\x01', 'AIGW\x01'])
   assert.ok(!bodies[0].includes('a private word'), 'the message left the page unsealed')
+
+  const shown = await page.evaluate(async () => {
+    const x = await import(document.querySelector('script[type=module]').src), canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 8 // nothing is drawn on it, so it is transparent
+    const jpeg = await x.smallPicture(await new Promise((done) => canvas.toBlob(done)))
+    const draw = canvas.getContext('2d')
+    draw.drawImage(await createImageBitmap(new Blob([jpeg])), 0, 0)
+    return { pixel: [...draw.getImageData(4, 4, 1, 1).data], empty: x.asText({ choices: [{ message: { content: '' } }] }) }
+  })
+  assert.deepEqual(shown, { pixel: [255, 255, 255, 255], empty: 'The model gave no text.' })
+
+  console.log('a device that stopped serving is told in words for a person')
+  const gone = async (what, status) => {
+    await page.click('#try-send')
+    await until(what, async () => /^None of your devices can run this model now\. /.test(await page.locator('#try-state').textContent()))
+    await until('the browser logs the refusal', async () => broken.length === 1)
+    assert.match(broken.pop(), new RegExp(`status of ${status}`))
+  }
+  await page.route('**/account/api/try/run?*', (r) => r.fulfill({ status: 409, json: { error: { code: 'job_key_unknown', message: 'fetch GET /v1/sealing/keys again' } } }))
+  await gone('it stopped after its key was read', 409)
+  await page.unroute('**/account/api/try/run?*')
+  await page.locator('#try-model').evaluate((x) => { x.selectedOptions[0].value = 'nap' })
+  await gone('it stopped after the page was opened', 404)
+  bodies.length = 2 // the 409 above counted
 
   console.log('a device with another key is refused until the person accepts it')
   const known = await page.evaluate(() => { const k = 'kinherd.device.alice.tv', v = localStorage.getItem(k); localStorage.setItem(k, '0'.repeat(64)); return v })

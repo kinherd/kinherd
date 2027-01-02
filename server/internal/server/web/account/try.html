@@ -17,7 +17,8 @@
   <pre id="try-answer" hidden></pre>
   <div id="try-changed" class="card warnbox" role="alert" hidden>
     <p><strong>The key of <span id="try-changed-name"></span> is not the one this browser knows, so nothing was sent.</strong>
-      That is normal after you reset the device or installed its program again. If you did neither, somebody else may be answering in its place.</p>
+      That is normal after a factory reset, or after you removed its app or program completely and installed it again.
+      Pairing the device again does not change its key. If you did neither, somebody else may be answering in its place.</p>
     <p>Compare this with the sealing key that the device shows: <code id="try-changed-key"></code></p>
     <div class="actions"><button id="try-accept" type="button">It is my device: accept the new key</button></div>
   </div>
@@ -34,7 +35,7 @@
   <h2>Connected, but waiting</h2>
   <ul class="items">{{range .}}
     <li><div class="name">{{.Name}}</div>
-      <div class="meta" data-state="{{.State}}"><span>{{if eq .State "charging"}}Waits for its charger{{else if eq .State "in-use"}}Somebody is using it{{else}}Paused{{end}}{{with .Reason}} ({{.}}){{end}}</span></div></li>{{end}}
+      <div class="meta" data-state="{{.State}}"><span>{{if eq .State "charging"}}Waits for its charger{{else if eq .State "in-use"}}In use, or was until a moment ago{{else}}Paused{{end}}{{with .Reason}} ({{.}}){{end}}</span></div></li>{{end}}
   </ul>
 </section>
 {{end}}

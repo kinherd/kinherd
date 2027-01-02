@@ -647,7 +647,7 @@ main() {
   [ $do_service = 0 ] || service_step "$bin" "$replaced"
   if [ $by_hand = 1 ]; then
     step "No launchd agent here, none added: start the node again by hand"
-    say "    Stop the node that runs, if one does. Then start the installed version: $bin run"
+    say "    Stop the node that runs, if one does. Then start the installed version with the options it had, such as: $bin run --always"
     say "    Or let macOS start it now and at every login: $bin install"
   fi
 

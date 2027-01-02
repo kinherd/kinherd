@@ -430,7 +430,7 @@ same times as on Linux (a minute after the start, then every `updateCheckHours`)
 Run that line on the Mac. It is the line that installed the node: it checks the signature, replaces the program, restarts
 the service and keeps the pairing and the settings. On a paired Mac without the launchd agent (installed with
 `--no-service`, or the node is started by hand) it adds none: stop the running node and start it again with
-`kinherd-node run`. `kinherd-node install` adds the agent when you want it.
+the options it had, such as `kinherd-node run --always`. `kinherd-node install` adds the agent when you want it.
 
 The line refuses a version older than the installed one (*What install.sh checks*, 3). To go back, run it with
 `--allow-downgrade` and `--version`. `kinherd-node update --rollback` does not help there: it goes back only after an

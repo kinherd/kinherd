@@ -89,7 +89,7 @@ func TestUpdateStatusMac(t *testing.T) {
 	// only a Mac without a service is told to start the node again by hand
 	newer := update.State{LastCheck: now, Available: "9.9.9"}
 	byHand := "No service starts the node here"
-	if got := show(newer); !strings.Contains(got, line+"          "+byHand) {
+	if got := show(newer); !strings.Contains(got, line+"          "+byHand) || !strings.Contains(got, "such as: kinherd-node run --always\n") {
 		t.Errorf("no service:\n%s", got)
 	}
 	if err := os.MkdirAll(filepath.Dir(unitPath()), 0o755); err != nil {

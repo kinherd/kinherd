@@ -52,7 +52,7 @@ func installNotes(creds *config.Credentials) []string {
 		notes = append(notes, "curl cannot check this hub's own certificate: run the line only on a network you trust.")
 	}
 	if !serviceInstalled() {
-		notes = append(notes, "No service starts the node here: after the line, stop the node that runs and start it again (kinherd-node run).")
+		notes = append(notes, "No service starts the node here: after the line, stop the node that runs and start it again with the options it had, such as: kinherd-node run --always")
 	}
 	return notes
 }

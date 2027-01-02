@@ -284,7 +284,7 @@ mkdir -p "$H/.config/aigw-node" && echo '{}' >"$H/.config/aigw-node/credentials.
 out=$(macrun "$H" "$W/m-0.4.0" 0.4.0) || fail "newer, without an agent: $out"
 [ "$("$BIN" version)" = 0.4.0 ] || fail "newer, without an agent: $out"
 ! grep -q install-service "$H/calls" || fail "an agent nobody asked for: $(cat "$H/calls")"
-case $out in *"none added: start the node again by hand"*"$BIN run"*"$BIN install"*) ;; *) fail "without an agent: $out" ;; esac
+case $out in *"none added: start the node again by hand"*"$BIN run --always"*"$BIN install"*) ;; *) fail "without an agent: $out" ;; esac
 pass "run again on a paired Mac without an agent: replaced, no agent added"
 for agent in dev.kinherd.node org.example.aigw-node; do
   rm -rf "$H/Library"; mkdir -p "$H/Library/LaunchAgents"; : >"$H/Library/LaunchAgents/$agent.plist"; : >"$H/calls"

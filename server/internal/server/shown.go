@@ -127,6 +127,14 @@ func (s *Server) noteShownPrice(key int64, model string, o offer, now time.Time)
 	m.shown[k] = e
 }
 
+// forgetShown drops what these keys were told: they are revoked or switched off. A list that is being made for one at this
+// moment may still note its prices; those go when the memory is cleaned.
+func (s *Server) forgetShown(keys ...int64) {
+	s.mcache.mu.Lock()
+	defer s.mcache.mu.Unlock()
+	maps.DeleteFunc(s.mcache.shown, func(k shownKey, _ shownPrices) bool { return slices.Contains(keys, k.key) })
+}
+
 // toldFree reports whether the key was told lately that o is free.
 func (s *Server) toldFree(key int64, model string, o offer, now time.Time) bool {
 	s.mcache.mu.Lock()

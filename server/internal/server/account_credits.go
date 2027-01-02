@@ -257,9 +257,11 @@ func (a *accounts) creditsPage(w http.ResponseWriter, r *http.Request, sess stor
 	data["Days"] = dayRows
 
 	data["Devices"], data["Keys"], data["Groups"] = devices, keys, a.s.groupsEnabled()
-	data["Offering"] = slices.ContainsFunc(devices, func(d creditDevice) bool {
+	offering := slices.ContainsFunc(devices, func(d creditDevice) bool {
 		return slices.ContainsFunc(d.Models, func(m creditModel) bool { return m.Shared })
 	})
+	data["Offering"] = offering
+	data["NothingLeft"] = !offering && data["Stopped"] == "" // the button found nothing, for example when it was tapped twice
 	a.render(w, r, "credits", data, status)
 }
 
@@ -508,8 +510,9 @@ func (a *accounts) creditsShare(w http.ResponseWriter, r *http.Request, sess sto
 }
 
 // creditsStop ends the offers of all the account's devices. The page it returns to names what this step switched off.
+// Its limit is its own: changing prices all day does not use it up.
 func (a *accounts) creditsStop(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User) {
-	if a.limitedPage(w, r, sess, u, "acct-credits|"+strconv.FormatInt(u.ID, 10), 120, time.Hour) {
+	if a.limitedPage(w, r, sess, u, "acct-credits-stop|"+strconv.FormatInt(u.ID, 10), 120, time.Hour) {
 		return
 	}
 	now := time.Now()
@@ -519,12 +522,10 @@ func (a *accounts) creditsStop(w http.ResponseWriter, r *http.Request, sess stor
 		a.creditsPage(w, r, sess, u, map[string]any{"Error": "Your offers could not be changed just now. Try again."}, http.StatusServiceUnavailable)
 		return
 	}
-	to := "/account/credits"
 	if len(ls) > 0 {
 		a.event(u.Owner, "credits-stopped", r, strconv.Itoa(len(ls)))
-		to += "?stopped=" + strconv.FormatInt(now.UnixMilli(), 10)
 	}
-	http.Redirect(w, r, to, http.StatusSeeOther)
+	http.Redirect(w, r, "/account/credits?stopped="+strconv.FormatInt(now.UnixMilli(), 10), http.StatusSeeOther)
 }
 
 // stoppedAt names the offers that the account ended at that millisecond and that are still off, "" when there are none.

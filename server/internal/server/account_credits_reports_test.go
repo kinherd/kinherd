@@ -177,7 +177,7 @@ func TestAccountCreditsStopAll(t *testing.T) {
 					shares.Close()
 				}
 			}
-			for _, q := range []string{"1", "x", ""} {
+			for _, q := range []string{"1", "x"} {
 				if _, page := bob.get("/account/credits?stopped=" + q); strings.Contains(page, "Switched off:") {
 					t.Errorf("stopped=%q says that something was switched off", q)
 				}
@@ -185,8 +185,30 @@ func TestAccountCreditsStopAll(t *testing.T) {
 			if _, page := bob.get("/account/security"); strings.Count(page, "Stopped offering all devices") != 1 {
 				t.Error("the list of activity does not have it once")
 			}
-			if res, _ := bob.form(path, bob.csrf("/account/credits"), url.Values{}); res.Header.Get("Location") != "/account/credits" {
-				t.Errorf("with nothing offered: to %q", res.Header.Get("Location"))
+			const nothing = "Nothing is offered to strangers now."
+			if _, page := bob.get("/account/credits"); strings.Contains(page, nothing) {
+				t.Error("the page says so without the button")
+			}
+			res, _ = bob.form(path, bob.csrf("/account/credits"), url.Values{}) // tapped twice
+			_, page = bob.get(res.Header.Get("Location"))
+			if !strings.Contains(page, nothing) || strings.Contains(page, "Switched off:") || strings.Contains(page, "stay shared there") != groups {
+				t.Error("the page after a second time")
+			}
+			if _, page := bob.get("/account/security"); strings.Count(page, "Stopped offering all devices") != 1 {
+				t.Error("a second time is in the list of activity")
+			}
+			e.share("bob.tv", "stub-embed")
+			if _, page := bob.get(res.Header.Get("Location")); strings.Contains(page, nothing) {
+				t.Error("the page says that nothing is offered, and something is")
+			}
+			for range 120 {
+				bob.form("/account/credits/share", bob.csrf("/account/security"), url.Values{})
+			}
+			if res, _ := bob.form("/account/credits/share", bob.csrf("/account/security"), url.Values{}); res.StatusCode != http.StatusTooManyRequests {
+				t.Fatalf("after 120 changes: %d", res.StatusCode)
+			}
+			if res, _ := bob.form(path, bob.csrf("/account/credits"), url.Values{}); res.StatusCode != http.StatusSeeOther {
+				t.Errorf("the button after 120 changes: %d", res.StatusCode)
 			}
 		})
 	}

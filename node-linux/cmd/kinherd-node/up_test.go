@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -96,6 +97,40 @@ func TestUpIsIdempotent(t *testing.T) {
 	if b, _ := filepath.Glob(filepath.Join(p.Config, "config.json.bak-*")); len(b) != 1 {
 		t.Fatalf("backups %v, want exactly the one from the first change", b)
 	}
+}
+
+// However up finds the node not started or out of date, it names one command, and what its option does for a first start.
+func TestUpNamesTheCommandToStartTheNode(t *testing.T) {
+	p := pairedHome(t)
+	t.Setenv("PATH", "") // no service manager
+	if err := os.MkdirAll(p.Config, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	up := func(args ...string) string {
+		t.Helper()
+		return captureStdout(t, func() {
+			if err := cmdUp(args); err != nil {
+				t.Errorf("up %v: %v", args, err)
+			}
+		})
+	}
+	const command, does = "kinherd-node run --always", "with --always it also answers on battery and while the computer is in use"
+	check := func(out, begins string, first bool) {
+		t.Helper()
+		if !strings.Contains(out, begins) || !strings.Contains(out, command) || strings.Contains(out, does) != first ||
+			strings.Count(out, "kinherd-node run") != strings.Count(out, command) {
+			t.Errorf("want %q with %q: %s", begins, command, out)
+		}
+	}
+	check(up("--no-wait"), "the node is not started as a service", true)
+	check(up("--no-service"), "the node is not running", true)
+
+	model, bin := filepath.Join(p.Data, "a.gguf"), filepath.Join(p.Data, "llama-server")
+	if err := errors.Join(os.MkdirAll(p.Data, 0o700), os.WriteFile(model, []byte("x"), 0o600), os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755),
+		config.WriteJSON(filepath.Join(p.State, "status.json"), node.Status{PID: os.Getpid(), UpdatedAt: time.Now(), StartedAt: time.Now()})); err != nil {
+		t.Fatal(err)
+	}
+	check(up("--model", model, "--llama-server", bin, "--no-service"), "The running node does not know a yet", false)
 }
 
 func TestUpNeedsPairingAndPairIsIdempotent(t *testing.T) {

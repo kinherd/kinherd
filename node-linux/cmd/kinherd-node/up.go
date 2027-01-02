@@ -26,6 +26,9 @@ import (
 	"kinherd.dev/hub/node-linux/internal/setup"
 )
 
+// runByHand is how to start a node without the service, and what its option does (see cmdRun).
+const runByHand = "kinherd-node run --always (with --always it also answers on battery and while the computer is in use)"
+
 // cmdUp is the third of the three setup commands (pair, install, up): it adds chat models it finds (llama-server
 // and GGUF files) to config.json, backing the file up first, makes sure the service runs the new configuration,
 // and waits until the hub has the node online, then prints what it serves.
@@ -126,14 +129,14 @@ func cmdUp(args []string) error {
 	started := false // the service (re)started the node just now
 	if !*noService {
 		if err := serviceAvailable(); err != nil {
-			fmt.Printf("%v: the node is not started as a service. Run it yourself: kinherd-node run\n", err)
+			fmt.Printf("%v: the node is not started as a service. Run it yourself: %s\n", err, runByHand)
 		} else if started, err = installService(false, len(added) > 0 || stale); err != nil {
 			return err
 		}
 	}
 	if st, running := readStatus(p); running && !started && !stale { // a stale one starts itself again
 		if ids := setup.NotConfigured(st, want); len(ids) > 0 {
-			fmt.Printf("The running node does not know %s yet, it reads config.json when it starts. Restart it: Ctrl-C and `kinherd-node run` again, or `kinherd-node install --restart` for the service.\n", strings.Join(ids, ", "))
+			fmt.Printf("The running node does not know %s yet, it reads config.json when it starts. Stop it with Ctrl-C and start it again with the options it had, such as: kinherd-node run --always. If it runs as a service: kinherd-node install --restart\n", strings.Join(ids, ", "))
 			return nil
 		}
 	}
@@ -141,7 +144,7 @@ func cmdUp(args []string) error {
 		return nil
 	}
 	if _, running := readStatus(p); !running && *noService {
-		fmt.Println("the node is not running (kinherd-node install, or kinherd-node run); not waiting")
+		fmt.Println("the node is not running; not waiting. Start it with kinherd-node install, or yourself: " + runByHand)
 		return nil
 	}
 	since := waitSince(started, before)

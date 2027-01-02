@@ -70,4 +70,5 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 
 **The Linux and macOS node**
 
+- Where `kinherd-node up` tells you to start the node yourself, it names `kinherd-node run --always`, as the quickstart does, and says that the node then also answers on battery and while the computer is in use.
 - When a model server that you run yourself (`url`) is stopped while it answers, the request ends within about 30 seconds and says that the model is not available. It waited for the hub's limit of 5 minutes before.

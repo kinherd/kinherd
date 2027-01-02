@@ -545,6 +545,11 @@ func TestAccountOnOfferIsForSale(t *testing.T) {
 		t.Fatalf("upload: %d %s", r.status, r.body)
 	}
 	check("a chat model with its package", "chatty", "1 device, from 10", 1)
+	p.list("carol.pc", "chatty", 0, store.VisibilityPrivate)
+	p.sealedNode(carol, "carol.linux", fakenode.Options{Device: protocol.Device{Manufacturer: "Example", Model: "PC", OS: "Linux 6"}, Protections: &protocol.Protections{Serving: true},
+		Models: []protocol.Model{{ID: "chatty", Version: "1", Task: protocol.TaskChat, State: "loaded", ManifestSHA256: manifestSum(chat)}}})
+	p.list("carol.linux", "chatty", 0, store.VisibilityMarket)
+	check("a chat model on a node that refuses sealed chats", "chatty", "none", 0)
 }
 
 // The public market counts the devices another account is offered, also where the hub asks more of a device than its

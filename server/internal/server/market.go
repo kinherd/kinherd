@@ -617,6 +617,7 @@ func (s *Server) publicMarket() any {
 func (s *Server) forSale(ls []store.Listing) []store.Listing {
 	most := credits.Max
 	nobody := buyer{p: &auth.Principal{Kind: store.KindClient, Reach: store.ReachMarket}, maxPrice: &most}
+	refuse := s.refuseSealedChat()
 	asks := map[string]map[int64]credits.Micro{} // model, listing
 	var out []store.Listing
 	for _, l := range ls {
@@ -624,7 +625,7 @@ func (s *Server) forSale(ls []store.Listing) []store.Listing {
 			asks[l.Model] = map[int64]credits.Micro{}
 			os, _ := s.creditOffers(nobody, l.Model, s.nodes.Candidates(l.Model))
 			for _, o := range os {
-				if o.tier == tierPriced && s.nodes.JobKey(o.node) != nil {
+				if o.tier == tierPriced && s.nodes.JobKey(o.node) != nil && !(o.modelInfo.Task == protocol.TaskChat && refuse[o.node]) {
 					asks[l.Model][o.listing.ID] = o.quote
 				}
 			}

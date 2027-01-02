@@ -274,7 +274,8 @@ without a key. No secret goes to the browser: `GET /account/api/try/keys?model=â
 like `/v1/sealing/keys` and `/v1/models/{id}/run` do for a key that may use its owner's devices only, so they never cost
 credits, and they count against the account's limits. Usage and audit show them under the name `<account>.browser page`.
 That row is not a key: nobody can sign in with it, it does not count towards `maxKeys`, and `GET /v1/admin/keys`
-shows it only with `?all=1`, as revoked.
+shows it only with `?all=1`, as revoked. A question to a chat model carries the wish for plain text in at most 200 words,
+`enable_thinking: false` and `max_tokens: 500`.
 
 ### Operator keys
 

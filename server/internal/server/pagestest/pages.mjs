@@ -234,8 +234,8 @@ try {
       alike: [x.alike([1, 0], [0, 1]), x.alike([2, 0], [5, 0]), x.alike([1, 0], [-1, 0]), x.alike([1, 0], [1, 1])],
       noNumbers: [[[0, 0], [1, 0]], [[1], [1, 0]], [undefined, undefined]].map(([a, b]) => { try { return x.alike(a, b) } catch (e) { return e.message } }),
       five: words(x.showLabels, [0.5, 0.2, 0.1, 0.05, 0.04, 0.03].map((s, i) => label('abcdef'[i], s))), raw: words(x.showLabels, [label('owl', 8.31), label('kite', 0.4), label('dog', -2)]), zeros: words(x.showLabels, [label('zebra', 0.9), label('tench', 0), label('goldfish', 0)]),
-      cut: words(x.showChat, { message: { content: 'so' }, finish_reason: 'length' }), onlyThought: words(x.showChat, { message: { content: '' }, finish_reason: 'length' }),
-      nothing: words(x.showChat, { message: { content: '' }, finish_reason: 'stop' }),
+      cut: words(x.showChat, { message: { content: 'so' }, finish_reason: 'length' }), cutSooner: words(x.showChat, { message: { content: 'so' }, finish_reason: 'length' }, 256), onlyThought: words(x.showChat, { message: { content: '' }, finish_reason: 'length' }),
+      nothing: words(x.showChat, { message: { content: '\n' }, finish_reason: 'stop' }), asks: x.chatBody('Why?'),
       device: [x.refusal('pc', 'node paused: user active'), x.refusal('tv', "paused by the owner's protections: screen on"), x.refusal('tv', 'no free memory')],
       again: ['could not read your account; try again', 'odd', ''].map((message) => x.explain({ status: 503, message })),
       after: [0, 1, 20, 600, 7200].map((s) => x.after(s, now)),
@@ -247,7 +247,8 @@ try {
   delete shown.photo
   const no = 'The model gave no numbers that can be compared.', away = 'tv went away before it answered'
   assert.deepEqual(shown, { clear: [255, 255, 255, 255], alike: [0, 100, 0, 71], noNumbers: [no, no, no], five: 'a50 %b20 %c10 %d5 %e4 %', raw: 'owlkitedog', zeros: 'zebra90 %',
-    cut: 'soThe answer stops here because it reached 400 tokens.', onlyThought: 'It used its 400 tokens before it came to an answer. Ask something easier, or try another model.', nothing: 'The model gave no text.',
+    cut: 'soThe answer stops here because it reached 500 tokens.', cutSooner: 'soThe answer stops here because it reached 256 tokens.', onlyThought: 'It used its 500 tokens before it came to an answer. Some models think for long first, also when they are asked not to. Try another model.', nothing: 'The model gave no text.',
+    asks: { messages: [{ role: 'user', content: 'Answer in the language of the question, in plain text without Markdown, in at most 200 words.\n\nWhy?' }], max_tokens: 500, chat_template_kwargs: { enable_thinking: false } },
     device: ['pc', 'tv'].map((d) => d + ' has just paused. Reload this page to see what it waits for.').concat('tv could not do it: no free memory'),
     again: ['It did not work: could not read your account. Try again.', 'It did not work: odd. Try again.', 'It did not work. Try again.'],
     after: ['in a moment', 'in 1 second', 'in 20 seconds', 'after 23:10', 'after 1 February at 01:00'],

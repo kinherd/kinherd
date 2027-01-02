@@ -3,7 +3,8 @@
 // The page /account/try: one form for each kind of model. sealed.js seals each request to one of the person's devices.
 import { choose, open, pin, seal, unbase64 } from "./sealed.js";
 
-const MAX_TOKENS = 400, MAX_SIDE = 1024, WORDS = 5;
+// A phone writes about 6 tokens a second, and some proxies give up after 100 s: an answer of 500 tokens still arrives.
+const MAX_TOKENS = 500, MAX_SIDE = 1024, WORDS = 5;
 const page = document.querySelector(".try"), csrf = document.querySelector("main").dataset.csrf;
 const utf8 = (s) => new TextEncoder().encode(s);
 const shortName = (node) => node.startsWith(page.dataset.prefix) ? node.slice(page.dataset.prefix.length) : node;
@@ -153,11 +154,20 @@ export function showLabels(out, labels) {
   }
 }
 
-export function showChat(out, { message, finish_reason: end }) {
-  if (message.content) add(out, "p", message.content, "text");
-  if (end === "length") add(out, "p", message.content ? "The answer stops here because it reached 400 tokens." : "It used its 400 tokens before it came to an answer. Ask something easier, or try another model.", "muted small");
-  else if (!message.content) add(out, "p", "The model gave no text.");
+export function showChat(out, { message, finish_reason: end }, tokens = MAX_TOKENS) { // the device may have a lower limit of its own
+  const text = message.content?.trim();
+  if (text) add(out, "p", text, "text");
+  if (end === "length") add(out, "p", text ? `The answer stops here because it reached ${tokens} tokens.` : `It used its ${tokens} tokens before it came to an answer. Some models think for long first, also when they are asked not to. Try another model.`, "muted small");
+  else if (!text) add(out, "p", "The model gave no text.");
 }
+
+// chatBody asks for an answer that fits: no thinking first (a model that cannot switch it ignores that), and the wish in the
+// person's own message, because the chat templates of some models refuse a system message.
+export const chatBody = (question) => ({
+  messages: [{ role: "user", content: "Answer in the language of the question, in plain text without Markdown, in at most 200 words.\n\n" + question }],
+  max_tokens: MAX_TOKENS,
+  chat_template_kwargs: { enable_thinking: false },
+});
 
 const kinds = {
   async labels(form, send, out) {
@@ -180,10 +190,9 @@ const kinds = {
   async chat(form, send, out) {
     const text = form.querySelector("textarea").value.trim();
     if (!text) throw new Error("Write a question first.");
-    const body = utf8(JSON.stringify({ messages: [{ role: "user", content: text }], max_tokens: MAX_TOKENS }));
-    const { choices } = await send("application/json", body, "is writing the answer");
+    const { choices, usage } = await send("application/json", utf8(JSON.stringify(chatBody(text))), "is writing the answer");
     if (!choices?.[0]?.message) throw new Error("The model gave no text.");
-    return () => showChat(out, choices[0]);
+    return () => showChat(out, choices[0], usage?.completion_tokens);
   },
 };
 

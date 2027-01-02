@@ -54,7 +54,7 @@
   <form data-kind="chat" autocomplete="off"><fieldset disabled>
     {{template "where" (dict "Models" .Models "Kind" "chat")}}
     <label>Your question <textarea rows="3"></textarea></label>
-    <p class="muted small">The answer comes all at once and has at most 400 tokens, about 300 words. Each question stands alone.</p>
+    <p class="muted small">The answer comes all at once. This page asks the model for at most 200 words, and an answer ends after 500 tokens at the latest. Each question stands alone.</p>
     <div class="actions"><button type="submit">Ask</button></div>
   </fieldset></form>
   <div class="answer" aria-live="polite"></div>

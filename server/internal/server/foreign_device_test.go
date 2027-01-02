@@ -152,6 +152,24 @@ func TestForeignDeviceIsNoDefaultModel(t *testing.T) {
 	}
 }
 
+// The version in the answer of /v1/route is the one of the device the relay takes first.
+func TestRouteNamesTheVersionOfItsFirstDevice(t *testing.T) {
+	e := newMarketEnv(t, nil)
+	alice, bob := e.owner("alice"), e.owner("bob")
+	e.sealedNode(alice, "alice.pc", fakenode.Options{Models: honestModels()})
+	e.sealedNode(bob, "a.bob", fakenode.Options{Models: []protocol.Model{falseBackend}})
+	e.list("a.bob", "pictures", 1000, store.VisibilityMarket)
+	e.grant(alice, "5")
+	key := e.ownerKey("alice-app", "client", alice)
+	if ns, _ := e.do("GET", "/v1/models/pictures", key, nil).json(t)["nodes"].([]any); len(ns) != 2 || ns[0] == "alice.pc" {
+		t.Fatalf("the other device is not offered first: %v", ns)
+	}
+	r := e.do("POST", "/v1/route", key, []byte(`{"model":"pictures"}`))
+	if got := fmt.Sprint(r.status, " ", r.json(t)["model"]); got != "200 map[id:pictures version:1]" {
+		t.Errorf("%s", r.body)
+	}
+}
+
 // Also a device on offer to everybody does not decide what an own device does.
 func TestListedDeviceDoesNotDescribeAnOwnOne(t *testing.T) {
 	e := newMarketEnv(t, nil)

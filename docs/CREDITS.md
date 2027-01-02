@@ -201,7 +201,7 @@ routing preference:
 2. devices shared with the buyer in a trusted group: free;
 3. other accounts' enabled market listings on this hub of a model with a table price, within the key's limit, whose
    node reports owner protections, is not frozen, has room under `market.nodeInFlight`, and whose owner may still earn
-   today: priced.
+   today, and which does not rest for this buyer ("When a device rests"): priced.
 
 Tiers 1 and 2 are never refused for credits. `GET /v1/sealing/keys` lists the job keys in that order, each with a
 `"price"`: `{"own": true}`, `{"shared": true}`, or `{"credits": {"S", "M", "L"}}`, what this device asks; priced
@@ -251,6 +251,46 @@ is not sealed. The answer keeps `"price"` (`credits`, `sizeClass`, and `priceVer
 - `market.nodeInFlight` counts other accounts' priced requests a node is serving; a node at the cap is left out of
   `GET /v1/sealing/keys`, and a request addressed to it answers `429 busy` with `Retry-After`.
 - A key of reach `own`, the admin key and operator keys never use tier 3.
+
+### When a device rests
+
+A request without an answer costs nothing. So that nobody uses a stranger's device for nothing, the hub counts the runs
+between two accounts that do not know each other which **reached the device and were not charged**. A device that had too
+many of them rests: it is not offered.
+
+| Ended on the side of | How many in 10 minutes | The device rests for |
+|---|---|---|
+| the buyer | 5 runs of one buyer on one device | this buyer |
+
+A buyer is an account, with all its keys. The rest ends by itself, when the first of these runs is 10 minutes old. None of
+this counts for your own devices or for a device that is shared with you in a [group](GROUPS.md), for whatever model.
+
+| How the run ended | Side |
+|---|---|
+| the device says that it cannot open or read the request: `sealed_invalid`, `sealed_stale`, `sealed_replay`, `bad_request`, `payload_too_large`, `unsupported_media_type` and every other 4xx that is not named below | buyer |
+| the buyer left before the answer | buyer |
+| the time limit (`timeouts.requestSec`, for chats `openai.chatTimeoutSec`) | device |
+| the link to the device broke during the run | device |
+| a 200 without a sealed answer, an answer that is no JSON object, 401, 403 | device |
+| 404, 408, 499, 500 and every other 5xx that is not named below; `job_key_unknown` for a key that the device had proved | device |
+| the device says that it is busy or paused: 429, 503 | nobody |
+| the hub ends the run before it reaches the device (no free place, price, balance, a spend limit), or the hub stops | nobody |
+| served with a sealed answer, also when the settlement releases the hold (`earn_cap`, `same_network`, `frozen`) or the ledger cannot settle | nobody |
+
+What a program sees:
+
+- Other devices with the model still serve: `GET /v1/sealing/keys` leaves the resting one out, and a run on it is answered
+  with `409 job_key_unknown`, so the program fetches the keys again and takes another device.
+- When no device is left, both answer `429 rate_limited` with the reason and `Retry-After`. The model stays in
+  `GET /v1/models`.
+
+Limits of this:
+
+- Requests at the same moment can pass a limit by at most `market.nodeInFlight` minus 1. Without that setting it is the
+  number of requests the buyer has at the device at that moment, those that wait for a free place included.
+- The hub keeps this in memory, for at most 16,384 pairs of a buyer and a device. Beyond that it forgets the older half, and
+  a restart forgets everything.
+- The hub does not know when two accounts belong to one person: each account has five runs of its own.
 
 ### Seller privacy
 

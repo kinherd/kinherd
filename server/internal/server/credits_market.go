@@ -41,8 +41,8 @@ const (
 // order. A tier-3 offer's quote is its price for the request's size class; for a sealed run, at most what the key was
 // told (shown.go). The per-node in-flight cap is applied where a node is handed out (GET /v1/sealing/keys) and taken
 // (runPriced), so a request addressed to a busy node is told to retry instead of that its key is unknown. In the same
-// way the buyer's limit (shown.go) leaves dearer devices out, except for a sealed run, which runPriced refuses with the
-// reason.
+// way the buyer's limit (shown.go) leaves dearer devices out, and a rest (market_rest.go) the devices that rest for the
+// buyer, except for a sealed run, which runPriced refuses with the reason.
 func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]offer, *apierr.Failure) {
 	ls, err := s.st.ListingsForModel(id)
 	if err != nil {
@@ -106,14 +106,24 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 		o.quote = o.prices[class]
 		tiers[tierPriced] = append(tiers[tierPriced], o)
 	}
+	var resting rest
+	if !b.run && !b.resting {
+		tiers[tierPriced], resting = s.mcache.rests.awake(b.p.Owner, tiers[tierPriced], now)
+	}
 	tiers[tierPriced] = s.mayEarn(b.p.Owner, tiers[tierPriced], now)
 	if len(tiers[tierOwn])+len(tiers[tierShared])+len(tiers[tierPriced]) == 0 {
+		if resting.why != restNot {
+			return nil, resting.refusal(id, now)
+		}
 		return nil, apierr.Fail(apierr.ModelNotFound, "%s", noModel(id))
 	}
 	if len(tiers[tierPriced]) > 0 && !b.run {
 		limit := b.limit(table, id, class)
 		keep := upTo(tiers[tierPriced], limit)
 		if len(keep) == 0 && len(tiers[tierOwn])+len(tiers[tierShared]) == 0 {
+			if resting.why != restNot {
+				return nil, resting.refusal(id, now)
+			}
 			return nil, apierr.Fail(apierr.MaxPriceExceeded, "%s costs %s credits per request (size %s) on the cheapest shared device, more than %s", id,
 				cheapest(tiers[tierPriced]), class, b.limitWords(limit))
 		}
@@ -298,6 +308,11 @@ func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct str
 		return routed{}, apierr.Fail(apierr.Busy, "node %s is serving as many requests of other accounts as it takes; try again", shown).Retry(1)
 	}
 	defer s.releaseInFlight(o.node)
+	if now := time.Now(); !o.named { // behind the slot: a run that waited for one sees how the others ended
+		if r := s.mcache.rests.of(b.p.Owner, o.keyID, now); r.why != restNot {
+			return routed{}, s.restRefusal(b, id, shown, r, now)
+		}
+	}
 	// No key name on a credit hold (docs/CREDITS.md: the ledger never records key names); the earn policy checks
 	// the seller's freeze and caps for this size class, with its other running holds, before the request runs.
 	pol := s.earnPolicy()
@@ -315,7 +330,11 @@ func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct str
 		return routed{}, f
 	}
 	out, served, f := s.runOffers(ctx, ri, b, id, ct, body, []offer{o})
-	charged, ok := s.settlePriced(ref, id, o, f == nil && served != nil && out.status == 200 && sealedAnswer(out.obj), ri.ip)
+	sealed := f == nil && served != nil && out.status == 200 && sealedAnswer(out.obj)
+	if !o.named {
+		s.mcache.rests.note(b.p.Owner, o.keyID, s.sideOf(ri, out, f, sealed), time.Now())
+	}
+	charged, ok := s.settlePriced(ref, id, o, sealed, ri.ip)
 	s.creditsNudge()
 	if !ok {
 		return routed{}, apierr.Fail(apierr.Unavailable, "could not settle credits for this request; you were not charged, try again")
@@ -411,14 +430,14 @@ func (s *Server) realSameNetwork(clientIP, node string) bool {
 // creditSealingKeys is GET /v1/sealing/keys in credits mode: the job keys in tier order, each with its "price"
 // ({"own": true}, {"shared": true} or {"credits": {"S", "M", "L"}}). Left out are priced devices that cost more than the
 // key pays or the available balance covers for the request's size class, devices at their in-flight cap, and devices this
-// key was told lately are free. 402 max_price_exceeded or insufficient_credits says why, when the price or the balance
+// key was told lately are free, and devices that rest for the buyer, with 429 when that leaves none. 402 max_price_exceeded or insufficient_credits says why, when the price or the balance
 // leaves nothing and no free device serves the model. What is listed is remembered (shown.go): a run of this key pays at
 // most that.
 func (s *Server) creditSealingKeys(ctx context.Context, w http.ResponseWriter, ri *reqInfo, id string) {
 	b := s.buyerOf(ri)
 	os, f := s.offers(b, id, s.nodes.Candidates(id))
-	if f != nil && f.Code == apierr.MaxPriceExceeded {
-		apierr.Write(w, f.Code, f.Message)
+	if f != nil && (f.Code == apierr.MaxPriceExceeded || f.Code == apierr.RateLimited) {
+		fail(w, ri, f, apierr.Write)
 		return
 	}
 	var avail credits.Micro

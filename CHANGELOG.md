@@ -28,6 +28,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - The page explains that credits are never money, that owners set prices, that your own devices cost nothing, what share the hub keeps, and how to use or offer a device.
 - The benchmark registry links to the market page when the hub has credits switched on. Hosts that show only the website have the page too.
 - A chat model on a node that cannot answer sealed chats is no longer shown as on offer.
+- After 5 requests in 10 minutes that reached a stranger's device and cost nothing, because of the one who sent them, the device is not offered to that account until the first of them is 10 minutes old. The answer says why and when to try again. Your own devices and your groups are not affected.
 
 **The overview of your account**
 

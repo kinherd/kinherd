@@ -48,6 +48,7 @@ type marketCache struct {
 	manifests map[string]manifestEntry
 	// manifestGen counts invalidations: a lookup that raced with one is not cached.
 	manifestGen uint64
+	rests       restBook // market_rest.go; it has a lock of its own
 }
 
 type manifestEntry struct {
@@ -171,6 +172,7 @@ type buyer struct {
 	maxPrice *credits.Micro
 	class    credits.SizeClass // of the request; "" = small
 	run      bool              // a sealed run, addressed to one device
+	resting  bool              // also devices that rest for the buyer (market_rest.go)
 	ip       string            // the client's address: priced devices on the same network are not offered (credits_market.go)
 }
 
@@ -332,7 +334,7 @@ func (s *Server) routeMarket(ctx context.Context, ri *reqInfo, id, ct string, bo
 	b := s.buyerOf(ri)
 	if s.creditsMode() && ri.sealedTo == "" { // no price lets it onto a priced device: routeCredits asks for a sealed one
 		most := credits.Max
-		b.maxPrice = &most
+		b.maxPrice, b.resting = &most, true
 	}
 	cands := s.nodes.Candidates(id)
 	// Only the node a sealed request is addressed to can open it. (Without a price table, the hold covers every offer.)
@@ -622,8 +624,8 @@ func (s *Server) visibleNodes(p *auth.Principal, id string, cands []nodes.Candid
 	if p.Kind == auth.KindAdmin {
 		return nil
 	}
-	most := credits.Max // a model that is only too dear for p stays visible: the key list says why it cannot be used
-	os, _ := s.offers(buyer{p: p, pref: store.RoutingBalanced, maxPrice: &most}, id, cands)
+	most := credits.Max // a model that is only too dear or rests for p stays visible: the key list says why it cannot be used
+	os, _ := s.offers(buyer{p: p, pref: store.RoutingBalanced, maxPrice: &most, resting: true}, id, cands)
 	out := map[string]string{}
 	for _, o := range os {
 		out[o.node] = s.shownName(o)

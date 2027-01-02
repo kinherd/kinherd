@@ -210,6 +210,7 @@ func (s *Server) revoke(id int64) error {
 func (s *Server) revoked(id int64, node store.Key, paired bool) {
 	s.auth.Invalidate()
 	s.nodes.RevokeKey(id)
+	s.forgetShown(id)
 	if paired {
 		s.nodeEvent(EventNodeRemoved, node)
 	}

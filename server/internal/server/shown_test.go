@@ -3,12 +3,45 @@
 package server
 
 import (
+	"net/url"
 	"testing"
 	"time"
 
 	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/store"
 )
+
+// What a key was told goes from memory when it is revoked, by the operator or on the account page.
+func TestToldPricesGoWithTheKey(t *testing.T) {
+	e := accountEnv(t, func(c *config.Config) { c.Accounts.Registration = store.RegistrationOpen })
+	alice := e.acctBrowser()
+	alice.register(newAuthenticator(), "alice", "")
+	users, err := e.st.Users()
+	if err != nil || len(users) != 1 {
+		t.Fatal(users, err)
+	}
+	tok := alice.csrf("/account")
+	for name, revoke := range map[string]func(id string) int{
+		"operator": func(id string) int { return e.do("DELETE", "/v1/admin/keys/"+id, adminKey, nil).status },
+		"account page": func(id string) int {
+			res, _ := alice.form("/account/keys/"+id+"/revoke", tok, url.Values{})
+			return res.StatusCode
+		},
+	} {
+		k, _, err := e.st.CreateOwnerKey(e.cfg.KeyPepper, store.NewKey{Name: "alice.app", Owner: users[0].Owner}, 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.srv.noteShownPrice(k.ID, "m", offer{keyID: 7, tier: tierPriced}, time.Now())
+		e.srv.noteShownPrice(-1, "m", offer{keyID: 7, tier: tierPriced}, time.Now())
+		if st := revoke(itoa64(k.ID)); st >= 400 {
+			t.Fatalf("%s: %d", name, st)
+		}
+		if _, other := e.srv.mcache.shown[shownKey{-1, 7, "m"}]; len(e.srv.mcache.shown) != 1 || !other {
+			t.Errorf("%s: %d entries, want the other key's", name, len(e.srv.mcache.shown))
+		}
+	}
+}
 
 // What keys were told goes from memory when their account is switched off or deleted; other keys keep theirs.
 func TestToldPricesGoWithTheAccount(t *testing.T) {

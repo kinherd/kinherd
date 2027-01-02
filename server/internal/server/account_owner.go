@@ -34,11 +34,7 @@ func (a *accounts) ownerRoute(w http.ResponseWriter, r *http.Request, path strin
 			a.homeWith(w, r, sess, u, map[string]any{"Error": "No such key."}, http.StatusNotFound)
 			return
 		}
-		a.s.auth.Invalidate()
-		a.s.nodes.RevokeKey(id) // a device key: its session closes at once
-		if paired {
-			a.s.nodeEvent(EventNodeRemoved, node)
-		}
+		a.s.revoked(id, node, paired)
 		a.event(u.Owner, "key-revoked", r, strconv.FormatInt(id, 10))
 		back, notice := "/account", "key-revoked"
 		if paired {

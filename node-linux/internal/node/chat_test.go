@@ -93,7 +93,7 @@ func chatHandler(asked func(map[string]any)) http.Handler {
 			return
 		}
 		max, _ := json.Marshal(req["max_tokens"])
-		_, _ = io.WriteString(w, `{"object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"`+string(max)+`"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1}}`)
+		_, _ = io.WriteString(w, `{"object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"`+string(max)+`"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1},"timings":{"predicted_n":64,"predicted_per_second":12.34}}`)
 	})
 }
 

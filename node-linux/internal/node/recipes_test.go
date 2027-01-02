@@ -78,8 +78,13 @@ func (h *recipeHub) tries() int {
 
 // recipeNode is twoKeyNode connected to a store that has pkg-c, applying recipes by itself.
 func recipeNode(t *testing.T) (*Node, *recipeHub) {
-	n, _, creds := twoKeyNode(t)
-	h := &recipeHub{files: testPackage(t, "pkg-c", seedKey(200))}
+	n, _, _ := twoKeyNode(t)
+	return n, storeFor(t, n, testPackage(t, "pkg-c", seedKey(200)))
+}
+
+// storeFor connects n to a store with these files of pkg-c and lets it apply recipes by itself.
+func storeFor(t *testing.T, n *Node, files map[string][]byte) *recipeHub {
+	h := &recipeHub{files: files}
 	h.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -97,10 +102,10 @@ func recipeNode(t *testing.T) (*Node, *recipeHub) {
 		}
 	}))
 	t.Cleanup(h.Close)
-	creds.WSURL = "ws" + strings.TrimPrefix(h.URL, "http") + "/v1/nodes/connect"
+	n.Creds.WSURL = "ws" + strings.TrimPrefix(h.URL, "http") + "/v1/nodes/connect"
 	on := true
 	n.Settings.AutoApplyRecipes = &on
-	return n, h
+	return h
 }
 
 func signRecipe(t *testing.T, priv ed25519.PrivateKey, doc string) json.RawMessage {

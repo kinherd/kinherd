@@ -6,6 +6,8 @@
 {{if .Unavailable}}
 <section class="card"><p class="muted">Credits are not available right now. Try again in a little while.</p></section>
 {{else}}
+{{with .Stopped}}<p class="notice" role="status">Switched off: {{.}}. Strangers can no longer start a request on your devices. One that runs now still ends and is paid. You can use your devices as before, and your prices are kept.{{if $.Groups}} Devices you share in a group stay shared there.{{end}}</p>{{end}}
+{{if .NothingLeft}}<p class="notice" role="status">Nothing is offered to strangers now.{{if .Groups}} Devices you share in a group stay shared there.{{end}}</p>{{end}}
 <p class="sr" role="status" aria-live="polite" id="share-status"></p>
 <section class="usage" aria-label="Balance">
   <div class="card">
@@ -34,6 +36,15 @@
   <h2 id="share-h">Share devices for credits</h2>
   <p class="muted">Turn a model on to let other accounts use it on your device for the price shown. The hub cannot read these requests; your device opens them to run the model, so they can be read there. Only models with a suggested price can be shared.</p>
   <p class="muted">You set the price, the hub suggests one. It is for one request, however long the answer is. After you raise it, people who just saw the lower price still pay that one for 15 minutes. An unusual price makes your device easier to recognise.</p>
+  <ul class="facts">
+    <li>People on the same network as your device cannot use it for credits.</li>
+    <li>{{.PendingWait}}</li>
+    <li>{{if eq .FeePercent "0"}}Nothing is taken out of a payment.{{else}}{{.FeePercent}}% is taken out of each payment. Nobody gets it.{{end}}</li>
+  </ul>
+  <div id="stop-all"{{if not .Offering}} hidden{{end}}>
+    {{template "confirm" (dict "Label" "Stop offering all my devices" "Action" "/account/credits/stop" "CSRF" $.CSRF "Ask" "Stop offering every model on every device to strangers?" "Yes" "Yes, stop all")}}
+    <p class="muted small">This ends what strangers can use for credits.{{if .Groups}} Groups are not included: what you share with friends stays shared until you stop it on the page <a href="/account/groups">Groups</a>.{{end}}</p>
+  </div>
   <p class="error" role="alert" data-role="error" hidden></p>
   {{if .Devices}}{{range .Devices}}{{$dev := .}}
   <h3>{{.Name}} {{if .Online}}<span class="badge on">online</span>{{else}}<span class="badge">offline</span>{{end}}</h3>
@@ -125,11 +136,17 @@
 
 <section class="card" aria-labelledby="hist-h">
   <h2 id="hist-h">History</h2>
+  {{if .History}}<p class="muted">Was something wrong with a use? You can report it for {{.ReportDays}} days, and an operator looks at it. A report only informs: it gives no credits back, stops nobody, and the other person does not see it.</p>{{end}}
   {{if .History}}<ul class="items history">{{range .History}}
-    <li>
+    <li id="use-{{.ID}}">
       <div class="name">{{.Label}}{{with .Detail}} <span class="muted small">{{.}}</span>{{end}}</div>
       <div class="amount {{if .Plus}}plus{{else if .Minus}}minus{{end}}">{{.Amount}}</div>
-      <div class="meta"><span>{{.At}} UTC</span>{{with .State}}<span class="badge">{{.}}</span>{{end}}</div>
+      <div class="meta"><span>{{.At}} UTC</span>{{with .State}}<span class="badge">{{.}}</span>{{end}}{{with .Reported}}<span>You reported: {{.}}</span>{{end}}</div>
+      {{if .Reasons}}<details class="report"><summary>Report<span class="sr"> the use of {{.At}}</span></summary>
+        <form method="post" action="/account/credits/report{{$.Query}}"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="entry" value="{{.ID}}">
+          <label>What was wrong?<select name="reason" required><option value="">Choose</option>{{range .Reasons}}<option value="{{.Code}}">{{.Text}}</option>{{end}}</select></label>
+          <button type="submit" class="ghost">Send the report</button></form>
+      </details>{{end}}
     </li>{{end}}
   </ul>{{else}}<p class="muted">{{if .Paged}}No older entries.{{else}}Nothing yet.{{end}}</p>{{end}}
   <p>{{if .Paged}}<a href="/account/credits">Newest</a>{{end}}{{if and .Paged .OlderBefore}} · {{end}}{{if .OlderBefore}}<a href="/account/credits?before={{.OlderBefore}}">Older</a>{{end}}</p>

@@ -38,6 +38,8 @@ func TestAccountRouteLimits(t *testing.T) {
 		{"groups", "POST", "/account/groups/create", 60, true},
 		{"provision", "POST", "/account/api/groups/1/provision-requests", 60, true},
 		{"credits share", "POST", "/account/credits/share", 120, true},
+		{"credits stop", "POST", "/account/credits/stop", 120, true},
+		{"credits report", "POST", "/account/credits/report", 120, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, _ := creditsUIEnv(t, func(cfg *config.Config) {

@@ -19,6 +19,7 @@ Image and embedding models also run on the hub's native API, without ``openai``:
 from __future__ import annotations
 
 import base64
+import json
 import mimetypes
 import os
 import urllib.parse
@@ -30,7 +31,7 @@ from ._http import HubError, __version__, call  # noqa: F401
 if TYPE_CHECKING:
     import openai  # at run time only inside client() and async_client(): kinherd.sealing works without it
 
-__all__ = ["client", "async_client", "base_url", "Path", "path_of", "chat", "image_part", "run", "RunResult", "HubError",
+__all__ = ["client", "async_client", "base_url", "Path", "path_of", "chat", "image_part", "run", "RunResult", "report", "HubError",
            "HEADER_PATH", "HEADER_PATH_DETAIL", "HEADER_PATH_MISSING", "DEFAULT_HUB"]
 
 DEFAULT_HUB = "http://localhost:8080"
@@ -181,6 +182,24 @@ def _task(root: str, key: str, name: str) -> Optional[str]:
         return call(root, key, "GET", "/openai/v1/models/" + name, timeout=10, cap=_MAX_ANSWER)[2].get("task")
     except HubError:
         return None
+
+
+def report(request: str, reason: str, *, hub: Optional[str] = None, key: Optional[str] = None, timeout: float = 30.0) -> dict:
+    """Report a request that another account's device answered for credits (docs/CREDITS.md, "Reports").
+
+    ``request`` is the answer's ``X-Request-ID``: ``meta["requestId"]`` of a sealed run, or ``request_id`` of the
+    ``SealingError`` when the answer does not open. ``key`` is the key that made the request. ``reason`` is ``unreadable``,
+    ``incomplete``, ``wrong``, ``harmful`` or ``misuse``. An operator of the hub looks at it; it gives no credits back.
+    Returns the stored report; a second one for the same request changes nothing (``duplicate``). Raises HubError.
+    """
+    status, headers, obj = call(base_url(hub)[:-len("/openai/v1")], _key(key), "POST", "/v1/credits/reports",
+                                json.dumps({"request": request, "reason": reason}).encode(), "application/json",
+                                timeout=timeout, cap=_MAX_ANSWER)
+    if 200 <= status < 300:
+        return obj
+    err = obj.get("error")
+    err = err if isinstance(err, dict) else {"code": "protocol", "message": "not the answer of a hub"}
+    raise HubError(str(err.get("code")), str(err.get("message")), status, headers)
 
 
 def image_part(image: Union[str, os.PathLike, bytes], mime: Optional[str] = None) -> dict:

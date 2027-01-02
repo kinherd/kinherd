@@ -107,6 +107,10 @@ func eventText(event, detail string) string {
 		return with("Shared", " ")
 	case "credits-unshared":
 		return with("Stopped sharing", " ")
+	case "credits-stopped":
+		return "Stopped offering all devices"
+	case "credits-reported":
+		return "Reported a use"
 	case "credits-price":
 		return with("Changed the price of", " ")
 	case "group-created":

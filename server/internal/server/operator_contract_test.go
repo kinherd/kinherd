@@ -469,6 +469,19 @@ func TestOperatorContract(t *testing.T) {
 	earn := sale("r:1")
 	c.call("POST", ledger+"/reversals", fmt.Sprintf(`{"entry":%d,"reason":"a test","actor":"billing","ref":"v1"}`, earn))
 	sale("r:2")
+	reported := map[int64]string{} // the event of each one's report
+	for o, reason := range map[int64]string{robot: "wrong", owner: "attack"} {
+		es, err := e.st.CreditEntries(o, 0, 1)
+		if err != nil || len(es) != 1 {
+			t.Fatalf("the last entry of %d: %v %v", o, es, err)
+		}
+		if _, _, err := e.st.ReportUse(o, es[0].ID, reason, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		reported[o] = store.DerivedEventID(credits.EventReported, strconv.FormatInt(es[0].ID, 10))
+	}
+	c.narrows(ledger+"/reports", "reports", "limit=1", nil)
+	c.narrows(ledger+"/reports", "reports", "after=1", func(x object) bool { return whole(x["report"]) > 1 })
 	if _, err := e.st.Reserve(store.HoldRequest{Ref: "r:3", Buyer: robot, KeyName: "app", Model: "stub-embed", Source: store.HoldRelay, Amount: credits.Unit,
 		FeeBps: 1500, ExpiresAt: time.Now().Add(time.Hour), Seller: owner, NodeKey: tv, SizeClass: credits.SizeS, PriceVersion: "p1"}); err != nil {
 		t.Fatal(err)
@@ -553,13 +566,16 @@ func TestOperatorContract(t *testing.T) {
 	if next := feed["next"].(string); c.call("GET", "/v1/admin/events?after="+next, "")["next"] != next {
 		t.Error("next moved without an event")
 	}
+	if !ids[reported[robot]] || ids[reported[owner]] {
+		t.Errorf("the feed has the reports %v %v, want the one whose account is still there", ids[reported[robot]], ids[reported[owner]])
+	}
 	mu.Lock()
 	for _, d := range got {
 		h := func(name string) string {
 			return d.header.Get(at(c.doc, "components", "parameters", name, "name").(string))
 		}
 		ts, _ := strconv.ParseInt(h("WebhookTimestamp"), 10, 64)
-		if !ids[h("WebhookId")] || h("WebhookSignature") != sign(secret, h("WebhookId"), ts, d.body) {
+		if !ids[h("WebhookId")] && h("WebhookId") != reported[owner] || h("WebhookSignature") != sign(secret, h("WebhookId"), ts, d.body) {
 			t.Errorf("a delivery with the headers %v", d.header)
 		}
 	}

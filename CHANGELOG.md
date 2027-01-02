@@ -48,6 +48,11 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - A device that takes requests and does not answer them, 3 times in 10 minutes, is not offered to that account for the rest of this time, and to nobody when two accounts saw it and it served no other account in these 10 minutes. It comes back by itself. A request that only waited behind your own earlier ones does not count.
 - Models on a stranger's device are offered for credits only when they are the hub's own signed packages. A folder that nobody signed on a Linux or Mac node, every model of a node older than 0.3.2, and another package under the same name are no longer offered; you and your groups keep using it. The Android app 0.3.7 stays on offer. An operator can ask every device to name its package with `market.requirePackageDigest`.
 - The page Credits says why one of your models is not offered to others, and so does `notOffered` in `GET /v1/listings`.
+- Credits page: you can report a use between you and another account for 90 days, with a reason from a short list. An operator looks at it. A report only informs: it gives no credits back, and the other person does not see it.
+- Programs report a request with `POST /v1/credits/reports` or `kinherd.report()` in Python, with the key that made it.
+- Credits page: one button, "Stop offering all my devices", ends what strangers can use for credits on all your devices. A running request still ends and is paid, and your prices are kept. What you share in groups stays shared. Programs use `POST /v1/credits/stop`.
+- Beside the switches, the page says that people on the same network cannot use a device for credits, when earnings can be spent, and what is taken out of each payment.
+- Operators get reports as the event `credits.reported` and at `GET /v1/admin/credits/reports`.
 
 **The overview of your account**
 

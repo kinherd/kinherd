@@ -30,7 +30,8 @@ var OperatorScopes = map[string][]operatorRoute{
 	// corrects; a canary prober reports probe results.
 	"credits:read": {{http.MethodGet, "/v1/admin/credits"}, {http.MethodGet, "/v1/admin/credits/prices"},
 		{http.MethodGet, "/v1/admin/credits/entries"}, {http.MethodGet, "/v1/admin/credits/balances"},
-		{http.MethodGet, "/v1/admin/credits/freezes"}, {http.MethodGet, "/v1/admin/credits/canary"}},
+		{http.MethodGet, "/v1/admin/credits/freezes"}, {http.MethodGet, "/v1/admin/credits/canary"},
+		{http.MethodGet, "/v1/admin/credits/reports"}},
 	"credits:prices": {{http.MethodPut, "/v1/admin/credits/prices"}},
 	"credits:write": {{http.MethodPost, "/v1/admin/credits/grants"}, {http.MethodPost, "/v1/admin/credits/adjustments"},
 		{http.MethodPost, "/v1/admin/credits/reversals"}, {http.MethodPost, "/v1/admin/credits/freezes"},

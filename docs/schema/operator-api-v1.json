@@ -265,6 +265,18 @@
         "default": {"$ref": "#/components/responses/Error"}
       }
     }},
+    "/v1/admin/credits/reports": {"get": {
+      "summary": "What people reported about uses between two accounts",
+      "security": [{"adminKey": []}, {"operatorKey": ["credits:read"]}],
+      "parameters": [
+        {"name": "after", "in": "query", "schema": {"type": "integer", "description": "the last answer's next"}},
+        {"name": "limit", "in": "query", "schema": {"type": "integer", "description": "1 to 1000 (500)"}}
+      ],
+      "responses": {
+        "200": {"description": "OK", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReportPage"}}}},
+        "default": {"$ref": "#/components/responses/Error"}
+      }
+    }},
     "/v1/admin/credits/balances": {"get": {
       "summary": "Every balance, by owner id",
       "security": [{"adminKey": []}, {"operatorKey": ["credits:read"]}],
@@ -587,6 +599,16 @@
         {"$ref": "#/components/parameters/WebhookSignature"}
       ],
       "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/CreditsCanary"}}}]}}}},
+      "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
+    }},
+    "credits.reported": {"post": {
+      "summary": "A person reported a use. Owner: who reported it",
+      "parameters": [
+        {"$ref": "#/components/parameters/WebhookId"},
+        {"$ref": "#/components/parameters/WebhookTimestamp"},
+        {"$ref": "#/components/parameters/WebhookSignature"}
+      ],
+      "requestBody": {"content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Event"}, {"properties": {"data": {"$ref": "#/components/schemas/CreditsReport"}}}]}}}},
       "responses": {"2XX": {"description": "Taken. Any other answer but 408, 429 and 5xx ends the attempts"}}
     }},
     "credits.prices": {"post": {
@@ -1133,6 +1155,24 @@
           "freeze": {"type": "integer", "description": "the freeze a failed probe placed"}
         }
       },
+      "CreditsReport": {
+        "type": "object",
+        "required": ["report", "entry", "side", "reason", "model", "sizeClass", "amount", "buyer", "seller", "at"],
+        "properties": {
+          "report": {"type": "integer", "description": "rises; never used again"},
+          "entry": {"type": "integer", "description": "the ledger entry of who reported"},
+          "side": {"type": "string", "enum": ["buyer", "seller"], "description": "who reported"},
+          "reason": {"type": "string", "description": "a code, never free text; docs/CREDITS.md has the codes of each side. A later version may add one"},
+          "model": {"type": "string"},
+          "sizeClass": {"type": "string"},
+          "amount": {"$ref": "#/components/schemas/Credits", "description": "what the buyer paid, or what the seller earned, by side"},
+          "buyer": {"type": "integer"},
+          "seller": {"type": "integer"},
+          "node": {"type": "integer", "description": "key id of the device"},
+          "earn": {"type": "integer", "description": "the seller's entry, which a reversal names"},
+          "at": {"type": "string", "format": "date-time", "description": "when it was reported"}
+        }
+      },
       "CreditsPrices": {
         "type": "object",
         "required": ["version", "effectiveAt", "models", "welcomeGrant"],
@@ -1252,6 +1292,14 @@
         "required": ["entries", "next"],
         "properties": {
           "entries": {"type": "array", "items": {"$ref": "#/components/schemas/Entry"}, "description": "oldest first"},
+          "next": {"type": ["integer", "null"], "description": "pass it as after; null when the page is empty"}
+        }
+      },
+      "ReportPage": {
+        "type": "object",
+        "required": ["reports", "next"],
+        "properties": {
+          "reports": {"type": "array", "items": {"$ref": "#/components/schemas/CreditsReport"}, "description": "oldest first. A report goes when the ledger forgets the other account (90 days) and with the account that made it"},
           "next": {"type": ["integer", "null"], "description": "pass it as after; null when the page is empty"}
         }
       },

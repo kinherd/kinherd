@@ -155,7 +155,7 @@ func Open(path, jsonlPath string, opts ...Option) (*Store, error) {
 	}
 	db.SetMaxOpenConns(8)
 	db.SetMaxIdleConns(8) // a new connection sets its pragmas and reads the schema: keep them (Go's default is 2)
-	if _, err := db.Exec(schema + waitlistSchema + recipeSchema + pairingSchema + approvalSchema + ticketSchema + ownerSchema + listingSchema + marketSchema + teamSchema + budgetSchema + probeSchema + trustSchema + revocationSchema + accountSchema + groupSchema + provisionSchema + registryModSchema + eventsSchema + exportSchema + creditsSchema + creditPricesSchema); err != nil {
+	if _, err := db.Exec(schema + waitlistSchema + recipeSchema + pairingSchema + approvalSchema + ticketSchema + ownerSchema + listingSchema + marketSchema + teamSchema + budgetSchema + probeSchema + trustSchema + revocationSchema + accountSchema + groupSchema + provisionSchema + registryModSchema + eventsSchema + exportSchema + creditsSchema + creditReportsSchema + creditPricesSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("store: schema: %w", err)
 	}

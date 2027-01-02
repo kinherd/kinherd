@@ -406,8 +406,8 @@ began.
   the run is released at settlement (`same_network`); those served-but-released requests are counted in
   `aigateway_credits_served_released_total{reason}`.
 - **Key names**: credit holds store no key name (the key id and the request ref only).
-- **Retention**: entries older than 90 days lose their counterparty and per-pair earn counters older than 90 days
-  are deleted (hourly). The entries themselves are kept.
+- **Retention**: entries older than 90 days lose their counterparty, and their reports and the per-pair earn counters
+  older than 90 days are deleted (hourly). The entries themselves are kept.
 - **Freezes** (`POST /v1/admin/credits/freezes`): a frozen node, or every node of a frozen owner, leaves tier 3, and
   its pending lots stop maturing (`credits.frozen`). Lifting the freeze puts the lots back to pending, unless another
   active freeze still covers them; lifting a lifted freeze changes nothing.
@@ -434,6 +434,43 @@ any other.
 A frozen node leaves tier 3 at once: `GET /v1/sealing/keys` stops listing it for other accounts and a request
 addressed to it is refused before anything is reserved; its owner keeps using it for free. Its pending earnings stop
 maturing, and the operator can reverse them (`POST /v1/admin/credits/reversals`) or lift the freeze.
+
+## Reports
+
+Both people of a use between two accounts can report it: the one whose request it was, and the owner of the device that
+answered. Each can report it once, at the line of their history on the account page or, for the one who asked, with a call.
+A report has a reason from a list and no text of its own, so it never carries what was sent or answered.
+
+| Side | Reasons |
+|---|---|
+| `buyer` | `unreadable` (the answer does not open), `incomplete` (it is empty or cut off), `wrong` (it is wrong), `harmful` (it is hateful or illegal), `misuse` (what was sent was misused) |
+| `seller` | `illegal` (the request asked for something illegal), `abusive` (it was hateful or threatening), `attack` (it tried to harm or overload the device) |
+
+A report only informs the operator. It freezes nothing, gives nothing back and hides no device, and the other person does
+not see it. The hub cannot check it: requests and answers are sealed.
+
+`POST /v1/credits/reports` with `{"request": "<X-Request-ID of the answer>", "reason": "<code>"}` →
+`{"report", "entry", "reason", "at", "duplicate"}`. It needs the client key that made the request and no scope. A second
+report changes nothing and answers the first one with `"duplicate": true`. Every other client key gets the `404` of a
+request that never was, also another key of the same account; a device key and the admin key get `403`. In Python it is
+[`kinherd.report`](../sdk/python/README.md).
+
+- **Limits**: an account reports at most 20 uses per UTC day (`429` with `Retry-After`).
+- **How long**: a use can be reported while the hub knows its other account, 90 days. The report and its event are
+  deleted when that ends, and with the account that made it.
+- **Operator**: the event `credits.reported`, and `GET /v1/admin/credits/reports`. Both name the accounts, the device and
+  the entries by id. `earn` is the entry that a reversal takes back.
+
+They are in a table of their own, `credit_reports` (`id`, `entry_id`, `owner_id`, `reason`, `created_at`), which an older
+hub leaves alone.
+
+## Stop offering everything
+
+`POST /v1/credits/stop`, and the button "Stop offering all my devices" on the account page, make every listing of the
+account private in one step: all devices, all models, the paused ones too. Strangers then get no new request to them. A
+request that runs ends as usual and is paid. Prices, the owner's own use and what is shared in a
+[group](GROUPS.md) stay as they are. The call needs a client key with scope `listings:write` (or the admin key with
+`?owner=`) and answers `{"owner", "stopped": [listings]}`, the ones it changed. To offer a model again, turn its switch on.
 
 ## Ledger schema
 
@@ -478,11 +515,12 @@ the same transaction as the ledger change. Amounts are credits (decimals with up
 | `credits.available` | seller | `entry`, `amount`, `availableAt` |
 | `credits.frozen`, `credits.unfrozen` | frozen owner | `freeze`, `ref`, `node`, `reason`, `actor`, `lots`, `amount`, `at` |
 | `credits.canary` | node owner | `result`, `node`, `model`, `ok`, `latencyMs`, `reason`, `freeze` |
+| `credits.reported` | who reported | `report`, `entry`, `side` (`buyer`, `seller`), `reason`, `model`, `sizeClass`, `amount` (paid or earned, by side), `buyer`, `seller`, `node` (key id), `earn`, `at` |
 | `credits.prices` | 0 | `version`, `effectiveAt`, `models`, `welcomeGrant` |
 
 Event ids: `credits.settled` and `credits.released` from the hold ref, `credits.granted` and `credits.adjusted`
 from the request's ref, `credits.available` from the earn entry id, `credits.frozen` from the freeze ref,
-`credits.unfrozen` from the freeze id, `credits.canary` from the result ref, `credits.prices` from the version.
+`credits.unfrozen` from the freeze id, `credits.canary` from the result ref, `credits.reported` from the entry id, `credits.prices` from the version.
 `credits.expired` is reserved.
 
 ## Owner API
@@ -496,6 +534,8 @@ Any client key of the owner (the admin key with `?owner=`). `403 market_disabled
   earn entries; the other account of a settlement is never shown.
 - `GET /v1/credits/daily?days=<1..366, 30>` → `{"days", "spend": [{"day", "model", "requests", "spent"}], "earn":
   [{"day", "node", "model", "requests", "earned", "fee"}]}`
+- `POST /v1/credits/reports`: see "Reports".
+- `POST /v1/credits/stop`: see "Stop offering everything".
 
 ## Account page
 
@@ -512,8 +552,12 @@ and sharing it with the switch ends the pause.
 - `POST /account/credits/keys/{id}/reach` (`reach` = `market|own`): whether a key may use other accounts' devices. With
   `maxPrice` it sets the key's limit (empty: none of its own); `reach` may then be left out and stays as it is.
   `cheapest` = `1` takes the cheapest device first, and `0` ends that.
+- `POST /account/credits/stop`: see "Stop offering everything". The page then names what was switched off, or says that
+  nothing is offered.
+- `POST /account/credits/report` (`entry`, `reason`): see "Reports".
 
-The account's activity shows both: "Changed the price of <device> <model>" and "Changed what a key may spend".
+The account's activity shows them: "Changed the price of <device> <model>", "Changed what a key may spend", "Stopped
+offering all devices" and "Reported a use".
 
 New keys made on the account page use only their owner's devices unless the person ticks "May use other accounts' devices" (opt-in per key, unchecked by default).
 
@@ -532,6 +576,7 @@ navigation gets a "Credits" entry, only in credits mode.
 | `GET`, `PUT /v1/admin/credits/prices` | `credits:read`, `credits:prices` | see "Size classes and prices" |
 | `GET /v1/admin/credits/entries?after=&limit=&owner=` | `credits:read` | `{"entries": [...], "next"}`, oldest first, limit 1..1000 (500), counterparty included |
 | `GET /v1/admin/credits/balances?after=&limit=` | `credits:read` | `{"balances": [{"owner", "available", "held", "pending", "frozen", "entries"}], "next"}` |
+| `GET /v1/admin/credits/reports?after=&limit=` | `credits:read` | `{"reports": [...], "next"}`, oldest first, limit 1..1000 (500); a row is the data of `credits.reported` |
 | `POST /v1/admin/credits/grants` | `credits:write` | `{"owner", "credits", "ref", "tag", "memo", "actor"}` → `{"entry", "duplicate"}` |
 | `POST /v1/admin/credits/adjustments` | `credits:write` | `{"owner", "credits" (signed), "reason", "actor", "ref"}` → `{"entries", "duplicate"}` |
 | `POST /v1/admin/credits/reversals` | `credits:write` | `{"entry", "reason", "actor", "ref"}` → `{"entries", "duplicate"}` |

@@ -70,8 +70,13 @@ GET,HEAD /account/credits/1: 303 /account/signin | 404 | 404 | 404
 POST,PUT,PATCH,DELETE,OPTIONS /account/credits/1: 303 /account/signin | 403 | 403 | 404
 GET,HEAD /account/credits/keys/1/reach: 303 /account/signin | 404 | 404 | 404
 POST,PUT,PATCH,DELETE,OPTIONS /account/credits/keys/1/reach: 303 /account/signin | 403 | 403 | 404
+GET,HEAD /account/credits/report: 303 /account/signin | 404 | 404 | 404
+POST,PUT,PATCH,DELETE,OPTIONS /account/credits/report: 303 /account/signin | 403 | 403 | 404
 GET,HEAD /account/credits/share: 303 /account/signin | 404 | 404 | 404
 POST,PUT,PATCH,DELETE,OPTIONS /account/credits/share: 303 /account/signin | 403 | 403 | 404
+GET,HEAD /account/credits/stop: 303 /account/signin | 404 | 404 | 404
+POST /account/credits/stop: 303 /account/signin | 403 | 403 | 303 /account/credits
+PUT,PATCH,DELETE,OPTIONS /account/credits/stop: 303 /account/signin | 403 | 403 | 404
 GET /account/devices: 303 /account/signin | 200 | 200 | 200
 HEAD /account/devices: 303 /account/signin | 404 | 404 | 404
 POST,PUT,PATCH,DELETE,OPTIONS /account/devices: 303 /account/signin | 403 | 403 | 404

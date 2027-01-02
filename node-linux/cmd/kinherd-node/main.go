@@ -795,6 +795,7 @@ func cmdStatus(args []string) error {
 	}
 	svc := serviceState()
 	set, serr := config.LoadSettings(p)
+	var keys []trust.Key
 	fmt.Printf("kinherd-node %s\n", Version)
 	if serr != nil {
 		fmt.Printf("Config:   error: %v (%s; the node does not start until this is fixed)\n", serr, filepath.Join(p.Config, "config.json"))
@@ -811,6 +812,7 @@ func cmdStatus(args []string) error {
 		}
 		fmt.Printf("Pairing:  %s as %q via %s%s\n", creds.HubName, creds.NodeName, creds.WSURL, pend)
 		ts := node.LoadTrust(p, creds, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		keys = ts.Keys
 		auto := ""
 		if serr == nil {
 			auto = fmt.Sprintf(", automatic recipes %v", node.AutoApplyRecipes(set, creds, len(ts.Keys)))
@@ -889,7 +891,12 @@ func cmdStatus(args []string) error {
 	}
 	fmt.Printf("Runtime:  %s\n", st.Runtime)
 	fmt.Printf("Models:   %d MB of the memory budget in use\n", st.MemoryMB)
+	chats := st.LLM
 	for _, m := range st.Models {
+		if c := (llm.Status{ID: m.ID, State: m.State, Error: m.Error}); m.Error != "" && chatPackage(p, keys, c) != nil { // without a llama-server
+			chats = append(chats, c)
+			continue
+		}
 		extra := ""
 		if m.Error != "" {
 			extra = " — " + m.Error
@@ -902,10 +909,10 @@ func cmdStatus(args []string) error {
 	for _, l := range sandboxWarnings(st.LLM) { // never a silent fallback: on top, not under the model
 		fmt.Println(l)
 	}
-	if len(st.LLM) > 0 {
+	if len(chats) > 0 {
 		fmt.Println("Chat:     llama-server models (docs/LLM.md)")
 	}
-	for _, m := range st.LLM {
+	for _, m := range chats {
 		extra := ""
 		if m.PID > 0 {
 			extra = fmt.Sprintf(" pid %d %s", m.PID, m.URL)
@@ -928,6 +935,9 @@ func cmdStatus(args []string) error {
 			extra += " — " + m.Waiting
 		}
 		fmt.Printf("  %-28s %-8s %-16s%s\n", m.ID, m.State, m.Backend, extra)
+		if q := chatPackage(p, keys, m); q != nil {
+			printPackage(os.Stdout, q, keys, m, st)
+		}
 		if l := launchLine(m); l != "" {
 			fmt.Printf("    launch: %s\n", l)
 		}

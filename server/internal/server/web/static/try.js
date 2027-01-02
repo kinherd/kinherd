@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The page /account/try: one form for each kind of model. sealed.js seals each request to one of the person's devices, and a
-// question also to somebody else's when the person switches that on.
+// The page /account/try: one form for each kind of model. sealed.js seals each request to one of the person's devices, or to
+// somebody else's when the person switches that on and agrees to the price.
 import { choose, chooseOther, open, pin, seal, sealedSize, unbase64 } from "./sealed.js";
 
 // A phone writes about 6 tokens a second, and some proxies give up after 100 s: an answer of 500 tokens still arrives.
 const MAX_TOKENS = 500, MAX_SIDE = 1024, WORDS = 5;
-const page = document.querySelector(".try"), csrf = document.querySelector("main").dataset.csrf;
+const page = document.querySelector(".try"), others = document.querySelector("#try-others input"), csrf = document.querySelector("main").dataset.csrf;
 const OTHER = "Somebody else's device";
 const utf8 = (s) => new TextEncoder().encode(s);
 const shortName = (node) => node.startsWith(page.dataset.prefix) ? node.slice(page.dataset.prefix.length) : node;
@@ -22,8 +22,6 @@ function add(parent, tag, text = "", className = "") {
 
 // ---- what went wrong, in words ----
 
-const inCredits = (n) => `${n} credit${n === 1 ? "" : "s"}`;
-const withCost = (text, n) => `${text.replace(/[^.!?]$/, "$&.")} It cost ${n ? inCredits(n) : "no credits"}.`;
 const gone = ["model_not_found", "job_key_unknown", "unavailable", "peer_unavailable"];
 
 // after says when the hub takes requests again; seconds is its Retry-After.
@@ -44,7 +42,7 @@ export function explain({ status, code, message, wait }, device) {
   if (code === "max_price_exceeded" && device) return "The price has gone up. Ask again to see the new one.";
   if (code === "max_price_exceeded") return "This model costs more than the suggested price now, and this page pays no more than that.";
   if (/^every device /.test(message)) return `All devices with this model are busy. Try again ${after(wait)}.`; // other people's (credits_market.go)
-  if (/^no device takes /.test(message)) return `No device takes your questions to this model now. Try again ${after(wait)}.`; // (market_rest.go)
+  if (/^no device takes /.test(message)) return `No device takes your requests to this model now. Try again ${after(wait)}.`; // (market_rest.go)
   if (code === "busy" && device === OTHER) return `${OTHER} is busy. Try again in a moment.`;
   if (code === "busy") return "Another request is still running. Try again in a moment.";
   if (status === 429) return `That was a lot in a short time. Try again ${after(wait)}.`;
@@ -64,43 +62,45 @@ export function refusal(name, message, code) {
   return paused ? `${name} has just paused. Reload this page to see what it waits for.` : `${name} could not do it: ${message}`;
 }
 
+// call fails with unsure when it cannot know whether the device answered, and so whether that cost credits.
 async function call(path, init, device) {
-  const res = await fetch("/account/api/try/" + path, init).catch(() => { throw new Error("There is no connection. Check your internet, then try again."); });
+  const res = await fetch("/account/api/try/" + path, init).catch(() => { throw Object.assign(new Error("There is no connection. Check your internet, then try again."), { unsure: true }); });
   const answer = await res.json().catch(() => ({}));
-  if (answer.sealed || res.ok && answer.keys) return answer;
+  if (answer.sealed) return answer;
+  if (res.ok && answer.keys) return { keys: answer.keys, have: Number(res.headers.get("X-Credits-Available")) };
   const { code, message } = answer.signin ? { code: "signed_out" } : answer.error ?? {};
   if (!device && code === "model_not_found") return { keys: [] }; // choose says it
-  const text = explain({ status: res.status, code, message, wait: Number(res.headers.get("Retry-After")) }, device);
-  throw new Error(code && device === OTHER ? withCost(text, 0) : text);
+  throw Object.assign(new Error(explain({ status: res.status, code, message, wait: Number(res.headers.get("Retry-After")) }, device)), { unsure: !code });
 }
 
 // sizeOf is the size that the price goes by (docs/CREDITS.md, "Size classes and prices").
 export const sizeOf = (bytes) => bytes <= 64 << 10 ? "S" : bytes <= 1 << 20 ? "M" : "L";
 
-// ask seals body to one of the person's devices and returns the opened answer; asked(name) says which one works on it, and
-// paid(credits) what its answer cost. With agree also to somebody else's device, when no own one can answer: agree(price) ends
-// when the person wants to pay that.
-async function ask(model, type, body, asked, paid, agree) {
-  const q = "model=" + encodeURIComponent(model) + (agree ? "&others=1" : ""), { keys } = await call("keys?" + q + "&bytes=" + sealedSize(type, body));
-  const own = keys.filter((k) => !k.price?.credits), other = agree && !own.length;
-  const device = await (other ? chooseOther(keys.filter((k) => k.task === "chat")) : choose(own));
-  const name = other ? OTHER : shortName(device.node), cost = other && device.prices[sizeOf(sealedSize(type, body))];
-  if (other) await agree(cost);
-  asked(name);
-  const request = await seal(device.key, device.node, model, type, body);
-  const sent = { method: "POST", headers: { "Content-Type": "application/aigw-sealed", "X-CSRF-Token": csrf, ...other && { "X-Max-Price": cost } }, body: request.envelope };
+const TASKS = { labels: "image-classification", embedding: "image-embedding", chat: "chat" };
+
+// find looks for who can answer body: own are the entries of the person's devices. When there are none, and withOthers, device is
+// somebody else's, price what it costs, and have what the person can spend.
+async function find(kind, model, type, body, withOthers) {
+  const q = "model=" + encodeURIComponent(model) + (withOthers ? "&others=1" : ""), size = sealedSize(type, body);
+  const { keys, have } = await call(`keys?${q}&bytes=${size}`), own = keys.filter((k) => !k.price?.credits), request = { model, type, body, q };
+  if (!withOthers || own.length) return { ...request, own, device: await choose(own) };
+  const device = await chooseOther(keys.filter((k) => k.task === TASKS[kind]));
+  return { ...request, device, price: device.prices[sizeOf(size)], have };
+}
+
+// ask seals the body of a request to its device, called name, and returns the opened answer; charged(n) says what it cost.
+async function ask({ model, type, body, q, device, price }, name, charged) {
+  const request = await seal(device.key, device.node, model, type, body), priced = price !== undefined;
+  const sent = { method: "POST", headers: { "Content-Type": "application/aigw-sealed", "X-CSRF-Token": csrf, ...priced && { "X-Max-Price": price } }, body: request.envelope };
   const answer = await call("run?" + q, sent, name);
-  paid(answer.charged ?? 0); // before it is opened: that can fail
+  charged(answer.charged ?? 0); // before it is opened: that can fail
   const opened = JSON.parse(new TextDecoder().decode((await open(request, unbase64(answer.sealed))).body));
-  if (!other) {
+  if (!priced) {
     pin(device.node, device.fingerprint); // it opened the request, so it holds the key
     showKey(document.getElementById("try-key"), name, device.fingerprint);
   }
-  if (opened.error) {
-    const text = refusal(name, opened.error.message, opened.error.code);
-    throw new Error(other && !answer.charged ? withCost(text, 0) : text);
-  }
-  return { name, answer: opened };
+  if (opened.error) throw new Error(refusal(name, opened.error.message, opened.error.code));
+  return opened;
 }
 
 function showKey(box, name, print) {
@@ -156,7 +156,7 @@ async function pictures(form) {
   return urls.map((url) => unbase64(url.slice(url.indexOf(",") + 1)));
 }
 
-// ---- the kinds of model: each sends what its form holds and shows the answer in out ----
+// ---- the kinds of model: each sends what its form holds, all of it at once, and shows the answers in out ----
 
 // alike is the cosine of two vectors as 0 to 100; the models do not all scale theirs to length 1.
 export function alike(a, b) {
@@ -254,16 +254,13 @@ export const chatBody = (question) => ({
 
 const kinds = {
   async labels(form, send, out) {
-    const [picture] = await pictures(form), labels = (await send("image/jpeg", picture, "is looking at it")).output?.labels;
+    const [answer] = await send("image/jpeg", await pictures(form), ["is looking at it"]), labels = answer.output?.labels;
     if (!labels?.length) throw new Error("The model found no name for this picture.");
     return () => showLabels(out, labels);
   },
   async embedding(form, send, out) {
-    const vectors = [];
-    for (const picture of await pictures(form)) {
-      vectors.push((await send("image/jpeg", picture, `is looking at picture ${vectors.length + 1} of 2`)).output?.embedding);
-    }
-    const n = alike(...vectors);
+    const answers = await send("image/jpeg", await pictures(form), ["is looking at picture 1 of 2", "is looking at picture 2 of 2"]);
+    const n = alike(...answers.map((a) => a.output?.embedding));
     return () => {
       add(out, "p", `They are ${n} of 100 alike.`, "verdict");
       bar(out, n, 100);
@@ -271,10 +268,9 @@ const kinds = {
     };
   },
   async chat(form, send, out) {
-    if (!form.querySelector("[data-model]").value) throw new Error("None of your own devices can answer now. Turn on the switch to ask somebody else's device.");
     const text = form.querySelector("textarea").value.trim();
     if (!text) throw new Error("Write a question first.");
-    const { choices, usage } = await send("application/json", utf8(JSON.stringify(chatBody(text))), "is writing the answer");
+    const [{ choices, usage }] = await send("application/json", [utf8(JSON.stringify(chatBody(text)))], ["is writing the answer"]);
     if (!choices?.[0]?.message) throw new Error("The model gave no text.");
     return () => showChat(out, choices[0], usage?.completion_tokens);
   },
@@ -284,32 +280,42 @@ const kinds = {
 
 async function submit(form) {
   const out = form.parentElement.querySelector(".answer"), fields = form.querySelector("fieldset");
-  const model = form.querySelector("[data-model]").value, devices = new Set();
-  let credits = 0, started = performance.now();
+  const model = form.querySelector("[data-model]").value, devices = new Set(), costs = []; // of each request that got an answer
+  let paying = 0, started = performance.now();
   out.replaceChildren();
   const working = add(out, "p", "", "working"), what = add(working, "span", "Looking for a device"), clock = add(working, "span");
   clock.setAttribute("aria-hidden", "true"); // a screen reader would read every second
   const tick = setInterval(() => { clock.textContent = `, ${Math.round((performance.now() - started) / 1000)} s`; }, 1000);
-  const agree = async (cost) => {
-    await agreed(out, cost);
-    out.replaceChildren(working);
-    started = performance.now();
-  };
-  const send = async (type, body, doing) => {
-    const r = await ask(model, type, body, (name) => { what.textContent = `${name} ${doing}`; }, (n) => { credits += n; }, form.querySelector("input[data-others]")?.checked && agree);
-    devices.add(r.name === OTHER ? "somebody else's device" : r.name);
-    return r.answer;
+  const withOthers = others?.checked;
+  const send = async (type, bodies, doing) => {
+    const requests = [], answers = [];
+    for (const body of bodies) requests.push(await find(form.dataset.kind, model, type, body, withOthers));
+    if (requests.some((r) => r.price !== undefined)) {
+      await agreed(form, out, requests);
+      paying = requests.length;
+      out.replaceChildren(working);
+      started = performance.now();
+    }
+    for (const [i, r] of requests.entries()) {
+      if (r.own && i) r.device = await choose(r.own); // again: this browser now knows the device that answered before
+      const name = r.own ? shortName(r.device.node) : OTHER;
+      what.textContent = `${name} ${doing[i]}`;
+      answers.push(await ask(r, name, (n) => costs.push(n)));
+      devices.add(r.own ? name : "somebody else's device");
+    }
+    return answers;
   };
   fields.disabled = true; // the answer belongs to what the form held when it was sent
   try {
+    if (!model) throw new Error("None of your own devices can do this now. Turn on the switch at the top of this page to use somebody else's.");
     const show = await kinds[form.dataset.kind](form, send, out), seconds = (performance.now() - started) / 1000;
     out.replaceChildren();
     show();
-    add(out, "p", `Answered by ${[...devices].join(" and ")} in ${seconds.toFixed(seconds < 10 ? 1 : 0)} seconds. ${inCredits(credits)}.`, "foot");
+    add(out, "p", `Answered by ${[...devices].join(" and ")} in ${seconds.toFixed(seconds < 10 ? 1 : 0)} seconds. ${inCredits(sum(costs))}.`, "foot");
   } catch (e) {
     out.replaceChildren();
     if (e.code === "device_changed") showChanged(out, form, e.device);
-    else add(out, "p", credits ? withCost(e.message, credits) : e.message, e.code === "not_sent" ? "muted" : "error");
+    else add(out, "p", paying ? `${e.message.replace(/[^.!?]$/, "$&.")} ${bill(costs, paying, e.unsure)}` : e.message, e.code === "not_sent" ? "muted" : "error");
   }
   clearInterval(tick);
   fields.disabled = false;
@@ -317,24 +323,59 @@ async function submit(form) {
   out.scrollIntoView({ block: "nearest" });
 }
 
-// agreed shows the price of a message in out and ends when the person sends it; it fails when they do not.
-function agreed(out, cost) {
-  out.replaceChildren(document.getElementById("try-price").content.cloneNode(true));
-  out.querySelectorAll("[data-cost]").forEach((e) => { e.textContent = inCredits(cost); });
+const sum = (credits) => Number(credits.reduce((a, b) => a + b, 0).toFixed(6)); // as exact as the hub counts
+const inCredits = (n) => `${n} credit${n === 1 ? "" : "s"}`;
+
+// bill says what was paid when it came to nothing: costs are those of the requests that got an answer, out of so many; unsure
+// means that the page cannot know about the next one.
+export function bill(costs, requests, unsure) {
+  const paid = sum(costs), first = `The first picture cost ${inCredits(paid)}`;
+  if (unsure) return paid ? `${first}. The page Credits shows whether the second one cost something too.` : "The page Credits shows whether it cost something.";
+  if (!paid) return "It cost no credits.";
+  return requests > 1 && !costs[1] ? `${first}, the second one nothing.` : `It cost ${inCredits(paid)}.`;
+}
+
+// agreed shows in out what the requests cost together and ends when the person sends them; it fails when they do not.
+function agreed(form, out, requests) {
+  const prices = requests.map((r) => r.price ?? 0), cost = sum(prices), { have } = requests.findLast((r) => r.price !== undefined);
+  if (cost > have) throw new Error(`This costs ${inCredits(cost)}, and you have ${inCredits(have)}. Nothing was sent.`);
+  const no = Object.assign(new Error("Nothing was sent, and it cost no credits."), { code: "not_sent" });
+  if (!others.checked) throw no; // switched off while the page looked for a device
+  out.replaceChildren(form.parentElement.querySelector("template").content.cloneNode(true));
+  const fill = (where, text) => out.querySelectorAll(where).forEach((e, i) => { e.textContent = text(i); });
+  fill("[data-cost]", () => inCredits(cost));
+  fill("[data-each]", (i) => inCredits(prices[i]));
+  fill("[data-have]", () => inCredits(have));
   out.firstElementChild.focus({ preventScroll: true }); // not a button: a second Enter must not buy
   out.scrollIntoView({ block: "nearest" });
-  return new Promise((yes, no) => {
+  return new Promise((yes, refuse) => {
     out.querySelector("[data-yes]").addEventListener("click", yes);
-    out.querySelector("[data-no]").addEventListener("click", () => no(Object.assign(new Error("Nothing was sent, and it cost no credits."), { code: "not_sent" })));
+    out.querySelector("[data-no]").addEventListener("click", () => refuse(no));
   });
 }
 
-// switchOthers lets the person choose the models of other people's devices, or only their own.
-function switchOthers(form, on) {
-  const select = form.querySelector("select"), options = [...select.options];
-  for (const o of options) o.disabled = on ? !o.value : "others" in o.dataset;
-  if (select.selectedOptions[0]?.disabled) options.find((o) => !o.disabled).selected = true;
-  form.querySelector("ul[data-others]").hidden = !on;
+// switchOthers lets the person choose the models of other people's devices in every form, or only their own.
+function switchOthers() {
+  const on = others.checked;
+  page.querySelectorAll("[data-on]").forEach((e) => { e.hidden = !on; });
+  page.querySelectorAll("[data-off]").forEach((e) => { e.hidden = on; });
+  for (const costs of page.querySelectorAll("[data-costs]")) {
+    const form = costs.closest("form"), select = form.querySelector("select"), options = [...select.options];
+    for (const o of options) o.disabled = on ? !o.value : "others" in o.dataset;
+    if (select.selectedOptions[0]?.disabled) options.find((o) => !o.disabled).selected = true;
+    showCosts(form);
+    const out = form.parentElement.querySelector(".answer");
+    if (on && out.querySelector(":scope > .error")) out.replaceChildren();
+  }
+  if (!on) page.querySelectorAll("[data-no]").forEach((b) => b.click()); // an open price is no longer wanted
+}
+
+// showCosts says what the chosen model costs, once the switch is on.
+function showCosts(form) {
+  const costs = form.querySelector("[data-costs]");
+  if (!costs) return;
+  costs.textContent = form.querySelector("select").selectedOptions[0].dataset.others ?? "Your own device answers. It costs 0 credits.";
+  costs.hidden = !others.checked;
 }
 
 function showChanged(out, form, device) {
@@ -348,15 +389,13 @@ function start(form) {
   form.addEventListener("submit", (e) => { e.preventDefault(); submit(form); });
   form.addEventListener("change", (e) => {
     const [file] = e.target.files ?? [];
-    if (e.target.matches("input[data-others]")) switchOthers(form, e.target.checked);
-    else if (!file && !e.target.matches("select")) return;
+    if (!file && !e.target.matches("select")) return;
+    if (!file) showCosts(form);
     out.replaceChildren(); // the answer was about another picture, or from another model
     if (!file) return;
     pickPicture(e.target.closest(".picture"), file).catch((err) => { out.replaceChildren(); add(out, "p", err.message, "error"); });
     e.target.value = ""; // so that the same one can be chosen again
   });
-  const others = form.querySelector("input[data-others]");
-  if (others) switchOthers(form, others.checked); // a browser may keep the switch over a reload
   form.querySelector("fieldset").disabled = false;
 }
 
@@ -366,7 +405,16 @@ async function fit() {
   await crypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]);
 }
 
-fit().then(() => page.querySelectorAll("form").forEach(start), () => {
+function startAll() {
+  page.querySelectorAll("form").forEach(start);
+  if (!others) return;
+  others.checked = false; // a browser may keep it over a reload
+  switchOthers();
+  others.addEventListener("change", switchOthers);
+  others.closest("fieldset").disabled = false;
+}
+
+fit().then(startAll, () => {
   document.getElementById("try-unfit").hidden = false;
   page.hidden = true;
 });

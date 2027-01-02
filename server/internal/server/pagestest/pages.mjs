@@ -60,7 +60,7 @@ try {
     AIGW_MARKET_MIN_PRICE: '1', AIGW_MARKET_MAX_PRICE: '100', AIGW_PUBLISHER_KEYS: publicKey.toString('base64'), AIGW_TRUSTED_PROXIES: '127.0.0.1' })
   await until('the hub answers', async () => (await fetch(hub + '/healthz')).ok)
   const prices = (version, models) => call('PUT', '/v1/admin/credits/prices', { version, sizeMultipliers: { S: 1, M: 4, L: 16 }, maxPrice: 100, welcomeGrant: 20, models }, asAdmin)
-  await prices('t1', { 'stub-embed': 1, talk: 3 })
+  await prices('t1', { 'stub-embed': 1, talk: 3, birds: 1, twins: 2 })
   const upload = new FormData()
   upload.append('file', new Blob([manifest]), 'manifest.json')
   upload.append('file', new Blob([weights]), 'model.gguf')
@@ -250,7 +250,7 @@ try {
       canvas.width = p.width
       canvas.height = p.height
       draw.drawImage(p, 0, 0)
-      return { type: url.slice(0, 15), size: [p.width, p.height], top: [...draw.getImageData(p.width / 2, 2, 1, 1).data], low: [...draw.getImageData(p.width / 2, p.height - 3, 1, 1).data] }
+      return { type: url.slice(0, 15), exif: atob(url.slice(23)).includes('Exif'), size: [p.width, p.height], top: [...draw.getImageData(p.width / 2, 2, 1, 1).data], low: [...draw.getImageData(p.width / 2, p.height - 3, 1, 1).data] }
     }
     canvas.width = canvas.height = 8 // nothing is drawn on it, so it is transparent
     const clear = await small(await blob('image/png'))
@@ -276,10 +276,11 @@ try {
       after: [0, 1, 20, 600, 7200].map((s) => x.after(s, now)),
       others: [[402, 'insufficient_credits'], [402, 'max_price_exceeded', , true], [402, 'max_price_exceeded'], [429, 'busy', 'every device for talk is busy'], [429, 'rate_limited', 'no device takes requests'], [429, 'busy', , true], [503, 'unavailable', , true]]
         .map(([status, code, message, asked]) => x.explain({ status, code, message, wait: 20 }, asked && "Somebody else's device")),
+      bills: [[[], 1], [[3], 1], [[], 1, true], [[], 2], [[2], 2], [[2, 0], 2], [[2, 8], 2], [[2], 2, true], [[0.1, 0.2], 2]].map((a) => x.bill(...a)),
       limits: [[401], [403], [429, 'quota_exceeded', 600], [429, 'busy', 1], [429, 'rate_limited', 20], [413], [504, 'timeout'], [524], [503, 'unavailable', 5], [409, 'job_key_unknown'], [500]].map(([status, code, wait]) => x.explain({ status, code, wait }, 'tv').split('. ')[0]) }
   })
   const { photo } = shown
-  assert.deepEqual([photo.type, photo.size], ['data:image/jpeg', [512, 1024]])
+  assert.deepEqual([photo.type, photo.size, photo.exif], ['data:image/jpeg', [512, 1024], false])
   assert.ok(photo.top[0] > 200 && photo.top[2] < 50 && photo.low[2] > 200 && photo.low[0] < 50, 'the photo is not upright: ' + JSON.stringify(photo))
   delete shown.photo
   const no = 'The model gave no numbers that can be compared.', away = 'tv went away before it answered'
@@ -290,7 +291,9 @@ try {
     again: ['It did not work: could not read your account. Try again.', 'It did not work: odd. Try again.', 'It did not work. Try again.'],
     after: ['in a moment', 'in 1 second', 'in 20 seconds', 'after 23:10', 'after 1 February at 01:00'],
     others: ['You do not have enough credits for this. Your own devices answer for free.', 'The price has gone up. Ask again to see the new one.', 'This model costs more than the suggested price now, and this page pays no more than that.',
-      'All devices with this model are busy. Try again in 20 seconds.', 'No device takes your questions to this model now. Try again in 20 seconds.', "Somebody else's device is busy. Try again in a moment.", "Somebody else's device gave no answer. Try again."],
+      'All devices with this model are busy. Try again in 20 seconds.', 'No device takes your requests to this model now. Try again in 20 seconds.', "Somebody else's device is busy. Try again in a moment.", "Somebody else's device gave no answer. Try again."],
+    bills: ['It cost no credits.', 'It cost 3 credits.', 'The page Credits shows whether it cost something.', 'It cost no credits.', 'The first picture cost 2 credits, the second one nothing.', 'The first picture cost 2 credits, the second one nothing.',
+      'It cost 10 credits.', 'The first picture cost 2 credits. The page Credits shows whether the second one cost something too.', 'It cost 0.3 credits.'],
     limits: ['You are signed out', 'This page is out of date', shown.limits[2], 'Another request is still running', 'That was a lot in a short time', 'That is too much to send at once',
       'tv took too long, so there is no answer', 'tv took too long, so there is no answer', away, away, 'It did not work'] })
   assert.match(shown.limits[2], /^Your account has used up its limit$/)
@@ -389,58 +392,176 @@ try {
   assert.equal(await credits(), balance, 'the balance changed')
 
   console.log("a question to somebody else's device, for credits")
-  assert.equal(await form('chat').locator('[data-others]').count(), 0, 'the switch is there although nobody offers a chat')
+  const others = page.locator('#try-others input'), turn = (p = page) => p.click('#try-others label.switch')
+  await page.goto(hub + '/account/try')
+  assert.equal(await others.count(), 0, 'the switch is there although nobody offers a model')
+  assert.match(await page.locator('main').innerText(), /Other people's devices have no more models for you here now\./)
   const bob = await (await browser.newContext(phone)).newPage()
   await register(bob, 'bob')
-  device(await pair('laptop', bob), 'laptop', `talk:chat:${sha256(manifest).toString('hex')}`)
-  await until('the chat model can be shared', async () => { await bob.goto(hub + '/account/credits'); return await bob.locator('label.switch').count() === 1 })
-  await bob.click('label.switch')
-  await until('it is shared', async () => await bob.locator('[data-state]').textContent() === 'Shared now')
+  device(await pair('laptop', bob), 'laptop', `talk:chat:${sha256(manifest).toString('hex')},birds:image-classification,twins:image-embedding`)
+  await until('the models can be shared', async () => { await bob.goto(hub + '/account/credits'); return await bob.locator('label.switch').count() === 3 })
+  for (const i of [0, 1, 2]) {
+    await bob.locator('label.switch').nth(i).click()
+    await until('it is shared', async () => await bob.locator('[data-state]').nth(i).textContent() === 'Shared now')
+  }
   await ctx.setExtraHTTPHeaders({ 'X-Forwarded-For': '203.0.113.7' }) // people on the network of a device cannot use it for credits
-  const others = form('chat').locator('input[data-others]'), facts = form('chat').locator('ul[data-others]'), which = form('chat').locator('select')
+  const facts = page.locator('#try-others ul'), which = (kind) => form(kind).locator('select'), costs = (kind) => form(kind).locator('[data-costs]')
   await until('the page has the switch', async () => { await page.goto(hub + '/account/try'); return await others.count() === 1 })
   assert.equal(await facts.isVisible(), false)
-  assert.deepEqual(await which.locator('option').evaluateAll((os) => os.map((o) => [o.textContent, o.disabled])), [['tv: stub-llm', false], ["somebody else's device: talk", true]])
-  await form('chat').locator('label.switch').click()
+  assert.deepEqual(await which('chat').locator('option').evaluateAll((os) => os.map((o) => [o.textContent, o.disabled])), [['tv: stub-llm', false], ["somebody else's device: talk", true]])
+  await turn()
   assert.ok(await facts.isVisible())
+  assert.equal(await costs('chat').innerText(), 'Your own device answers. It costs 0 credits.')
   await form('chat').locator('textarea').fill('a word to a stranger')
   const before = bodies.length
   await send('chat')
   await says('chat', by('tv')) // the own device has this model: no price, no question
-  await which.selectOption('talk')
+  await which('chat').selectOption('talk')
+  assert.equal(await costs('chat').innerText(), 'A question costs 3 credits, a very long text more.')
   await form('chat').locator('textarea').focus()
   await page.keyboard.press('Tab')
   await page.keyboard.press('Enter')
-  await says('chat', /^Somebody else's device answers this message for 3 credits\. Nothing is sent yet\. /)
+  await says('chat', /^Somebody else's device answers this message for 3 credits\. Nothing is sent yet\. The owner of the device can read it\.\s+You have 20 credits\.\s/)
   await page.keyboard.press('Enter') // a second Enter buys nothing
   assert.equal(bodies.length, before + 1, 'something was sent before the person agreed')
   await answer('chat').getByRole('button', { name: 'Do not send it' }).click()
   await says('chat', /^Nothing was sent, and it cost no credits\.$/)
   await send('chat')
-  assert.equal(await answer('chat').locator('[data-yes]').innerText(), 'Send it for 3 credits')
-  await answer('chat').locator('[data-yes]').click()
-  assert.match(await says('chat', /Answered by somebody else's device in [\d.]+ seconds\. 3 credits\.$/), /a word to a stranger/)
+  const yes = (kind) => answer(kind).locator('[data-yes]')
+  await yes('chat').waitFor()
+  assert.equal(await yes('chat').innerText(), 'Send it for 3 credits')
+  await yes('chat').click()
+  const paid = (credits) => new RegExp(`Answered by somebody else's device in [\\d.]+ seconds\\. ${credits}\\.$`)
+  assert.match(await says('chat', paid('3 credits')), /a word to a stranger/)
   assert.equal(bodies.length, before + 2)
   assert.ok(!bodies.at(-1).includes('a word to a stranger'), 'the question left the page unsealed')
+
+  console.log("pictures to somebody else's device: the price of each size first, and both pictures at once")
+  const drawn = await page.evaluate(() => [8, 1024].map((side) => { // noise: the larger one stays above 64 KiB
+    const canvas = document.createElement('canvas'), draw = canvas.getContext('2d'), image = draw.createImageData(side, side)
+    canvas.width = canvas.height = side
+    for (let i = 0; i < image.data.length; i++) image.data[i] = i % 4 === 3 ? 255 : Math.random() * 256
+    draw.putImageData(image, 0, 0)
+    return canvas.toDataURL().split(',')[1]
+  }))
+  const [small, large] = drawn.map((b) => ({ ...picture, buffer: Buffer.from(b, 'base64') }))
+  const sends = async (kind, text, n) => { // the price shows and nothing is sent; then it costs just that
+    const sent = bodies.length
+    await send(kind)
+    await says(kind, text)
+    assert.equal(bodies.length, sent, 'a picture was sent before the person agreed')
+    await yes(kind).click()
+    await says(kind, paid(n))
+  }
+  await which('labels').selectOption('birds')
+  assert.equal(await costs('labels').innerText(), 'A small picture costs 1 credit, most photos 4.')
+  await choose('labels', small)
+  await send('labels')
+  await yes('labels').waitFor()
+  await turn() // off: an open price goes too
+  await says('labels', /^Nothing was sent, and it cost no credits\.$/)
+  assert.equal(await which('labels').inputValue(), 'stub-names', 'the switch is off, and the other device is still chosen')
+  assert.match(await answer('chat').innerText(), paid('3 credits'), 'an answer that was paid is gone')
+  await turn()
+  await which('labels').selectOption('birds')
+  await sends('labels', /^Somebody else's device looks at this picture for 1 credit\. Nothing is sent yet\. The owner of the device can see it\.\s+You have 17 credits\.\s/, '1 credit')
+  assert.ok(bodies.at(-1).length <= 65536)
+  await which('embedding').selectOption('twins')
+  await choose('embedding', small)
+  await choose('embedding', large, 1)
+  await sends('embedding', /^Somebody else's device looks at these two pictures for 10 credits\. Each picture counts: 2 credits for the first and 8 credits for the second\. Nothing is sent yet\. The owner of the device can see them\.\s+You have 16 credits\.\s/, '10 credits')
+  assert.ok(bodies.at(-2).length <= 65536 && bodies.at(-1).length > 65536 && bodies.at(-1).length <= 1 << 20, 'the sizes: ' + bodies.slice(-2).map((b) => b.length))
+
+  console.log('the second picture gets no answer: what was paid, and what not')
+  await choose('embedding', small, 1)
+  for (const [fail, text] of [[(r) => r.fulfill({ status: 503, json: { error: { code: 'unavailable', message: 'gone' } } }), /^Somebody else's device gave no answer\. Try again\. The first picture cost 2 credits, the second one nothing\.$/],
+    [(r) => r.abort(), /^There is no connection\. Check your internet, then try again\. The first picture cost 2 credits\. The page Credits shows whether the second one cost something too\.$/]]) {
+    let n = 0
+    await page.route('**/account/api/try/run?*', (r) => ++n === 2 ? fail(r) : r.continue())
+    await send('embedding')
+    await yes('embedding').click()
+    await says('embedding', text)
+    await until('the browser logs the failure', async () => broken.length === 1)
+    broken.pop()
+    await page.unroute('**/account/api/try/run?*')
+  }
+  const last = bodies.length
+  await send('embedding')
+  await says('embedding', /^This costs 4 credits, and you have 2 credits\. Nothing was sent\.$/)
+  await choose('embedding', large, 1)
+  await send('embedding')
+  await says('embedding', /^You do not have enough credits for this\. /)
+  await until('the browser logs the refusal', async () => broken.length === 1)
+  assert.match(broken.pop(), /status of 402/)
+  assert.equal(bodies.length, last, 'a picture was sent that the person cannot pay')
   assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('kinherd.device.'))), ['kinherd.device.alice.tv'], "a stranger's device is not one of the person's own")
-  await page.route('**/account/api/try/keys?*', async (r) => { // a device that has the id for another task comes first
+  assert.equal(await credits(), String(balance - 3 - 1 - 10 - 2 - 2), 'the balance is not what the page said')
+  await page.goto(hub + '/account/try')
+  assert.equal(await others.isChecked(), false, 'the switch is remembered')
+
+  console.log('switched off while the page looks for a device; another key under the same name for the second picture')
+  const sentBefore = bodies.length
+  await turn()
+  await which('chat').selectOption('talk')
+  await form('chat').locator('textarea').fill('a word')
+  await page.route('**/account/api/try/keys?*', async (r) => { await turn(); await r.fulfill({ headers: { 'x-credits-available': '9' }, response: await r.fetch() }) })
+  await page.evaluate(() => { const get = Response.prototype.json; Response.prototype.json = async function () { const x = await get.call(this); for (const k of x.keys ?? []) window.stranger = k; return x } })
+  await prices('t1b', { 'stub-embed': 1, talk: 1, birds: 1, twins: 2 })
+  await send('chat')
+  await says('chat', /^Nothing was sent, and it cost no credits\.$/)
+  await page.unroute('**/account/api/try/keys?*')
+  const stranger = await page.evaluate(() => { localStorage.removeItem('kinherd.device.alice.tv'); return window.stranger })
+  let asked = 0
+  await page.route('**/account/api/try/keys?*', async (r) => ++asked === 2 ? r.fulfill({ json: { keys: [{ ...stranger, node: 'alice.tv', price: { own: true } }] } }) : r.continue())
+  await choose('embedding', small)
+  await choose('embedding', small, 1)
+  await send('embedding')
+  await says('embedding', /^The key of tv is not the one this browser knows/)
+  assert.equal(bodies.length, sentBefore + 1, 'the second picture went to another key')
+  assert.equal(await page.evaluate(() => localStorage.getItem('kinherd.device.alice.tv')), known)
+  await page.unroute('**/account/api/try/keys?*')
+  await ctx.setExtraHTTPHeaders({})
+
+  console.log("somebody without a device: what to do, and somebody else's device")
+  const carol = await (await browser.newContext({ ...phone, extraHTTPHeaders: { 'X-Forwarded-For': '203.0.113.8' } })).newPage()
+  carol.on('pageerror', (e) => broken.push(String(e)))
+  await register(carol, 'carol')
+  await carol.goto(hub + '/account/try')
+  assert.match(await carol.locator('main').innerText(), /^Try it\s+Somebody else's device can look at a picture or answer a question for you, for credits: from 1 each time\. A device of your own does it for free\./)
+  const hers = (kind) => carol.locator('section', { has: carol.locator(`form[data-kind=${kind}]`) })
+  for (const kind of ['labels', 'embedding', 'chat']) {
+    assert.match(await hers(kind).locator('.where:visible').innerText(), /^None of your own devices can do this now\. Turn on Ask other people's devices too to use somebody else's\.$/)
+    assert.equal(await hers(kind).locator('select').isVisible(), false)
+    await hers(kind).locator('button[type=submit]').click()
+    await until('the button says why', async () => /^None of your own devices can do this now\. Turn on the switch at the top of this page /.test(await hers(kind).locator('.answer').innerText()))
+  }
+  await turn(carol)
+  for (const kind of ['labels', 'embedding', 'chat']) assert.equal(await hers(kind).locator('.answer').innerText(), '', 'the switch is on, and the form still asks for it')
+  await hers('labels').locator('label.pick:not(.camera) input').setInputFiles(large)
+  await hers('labels').locator('button[type=submit]').click()
+  await hers('labels').locator('[data-yes]').click()
+  await until('the answer', async () => paid('4 credits').test(await hers('labels').locator('.answer').innerText()))
+  assert.equal(await carol.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('kinherd.device.')).length), 0)
+
+  console.log('an answer that was paid and does not open')
+  await carol.route('**/account/api/try/keys?*', async (r) => { // a device that has the id for another task comes first
     const res = await r.fetch(), list = await res.json()
-    await r.fulfill({ response: res, json: { ...list, keys: [{ ...list.keys[0], node: 'pictures', task: 'image-embedding' }, ...list.keys] } })
+    await r.fulfill({ response: res, json: { ...list, keys: [{ ...list.keys[0], node: 'another', task: 'speech' }, ...list.keys] } })
   })
-  await page.route('**/account/api/try/run?*', async (r) => { // and the answer arrives damaged
+  await carol.route('**/account/api/try/run?*', async (r) => { // and the answer arrives damaged
     const res = await r.fetch(), answer = await res.json(), sealed = Buffer.from(answer.sealed ?? '', 'base64')
     sealed[sealed.length - 1] ^= 1
     await r.fulfill({ response: res, json: { ...answer, sealed: sealed.toString('base64') } })
   })
-  await send('chat')
-  await answer('chat').locator('[data-yes]').click()
-  await says('chat', /^The sealed answer does not open\. It cost 3 credits\.$/)
-  await page.unroute('**/account/api/try/keys?*')
-  await page.unroute('**/account/api/try/run?*')
-  await form('chat').locator('label.switch').click()
-  assert.equal(await which.inputValue(), 'stub-llm', 'the switch is off, and the other device is still chosen')
-  assert.equal(await credits(), String(balance - 6), 'the price was not taken once for each answer')
-  await ctx.setExtraHTTPHeaders({})
+  const fails = async (kind, text) => {
+    await hers(kind).locator('button[type=submit]').click()
+    await hers(kind).locator('[data-yes]').click()
+    await until('it says ' + text, async () => text.test(await hers(kind).locator('.answer').innerText()))
+  }
+  await hers('chat').locator('textarea').fill('a word')
+  await fails('chat', /^The sealed answer does not open\. It cost 1 credit\.$/)
+  await carol.goto(hub + '/account')
+  assert.equal(await carol.locator('[data-market] b').textContent(), '15')
 
   console.log('without a script: one sentence, and nothing to fill in')
   const plain = await (await browser.newContext({ ...phone, javaScriptEnabled: false })).newPage()
@@ -501,7 +622,7 @@ try {
   await stopAll.waitFor({ state: 'hidden' })
 
   console.log('the button stays as long as a paused offer stands')
-  await prices('t2', { 'stub-embed': 1, 'stub-names': 1, talk: 3 })
+  await prices('t2', { 'stub-embed': 1, 'stub-names': 1, talk: 3, birds: 1, twins: 2 })
   await page.click('label.switch')
   await stopAll.waitFor()
   await call('PUT', '/v1/listings', { node: 'alice.tv', model: 'stub-embed', enabled: false }, asAdmin)

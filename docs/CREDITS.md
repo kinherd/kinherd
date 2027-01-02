@@ -162,11 +162,12 @@ whatever its owner, the operator or a new table changes meanwhile. A lower price
 Clients that fetch the keys for each request, or again after a `job_key_unknown`, need to do nothing. Several answers
 within 15 minutes may name different prices to one key; the lowest of them counts.
 
-The hub remembers this in memory, per client key. Two cases are left where a program can pay more than the list it
-still holds says, both with **two programs that share one key**: one of them uses a list older than 15 minutes, or the
-hub was restarted (or had to forget, at 100,000 entries) and the other program has fetched the new price since. The key's
-limit, or the suggested price, holds in both. To rule them out, give each program its own key, or send the price you
-saw as `X-Max-Price` with the run.
+The hub remembers this in memory, per client key. Three cases are left where a program can pay more than the list it
+still holds says, all with **two programs that share one key**: one of them uses a list older than 15 minutes; the hub was
+restarted (or had to forget, at 100,000 entries) and the other program has fetched the new price since; or the operator
+gave your own device to another account, which sells it, and the other program has fetched its price since. The key's
+limit, or the suggested price, holds in all of them. To rule them out, give each program its own key, or send the price
+you saw as `X-Max-Price` with the run.
 
 ### Prices stored before
 
@@ -174,7 +175,8 @@ A hub without credits, one in the older mode, and a hub from before owners could
 that nobody was charged on a hub with a price table. They count as soon as this hub has credits:
 
 - A device that goes on the market without a new price follows the suggested one when its number is below the lowest
-  allowed price or has more than two digits that count. Any other number counts as its owner's price.
+  allowed price or has more than two digits that count. Any other number counts as its owner's price. A number sent back
+  as it was is not a new price: the app before 0.3.8 does that.
 - For a device that is on the market already every number counts, and the nearest allowed price applies.
 
 So before you update a hub with credits, or turn credits on, read `GET /v1/listings?owner=<id>` for each account and set

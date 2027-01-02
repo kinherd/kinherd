@@ -402,8 +402,8 @@ func (s *Server) applyListing(p *auth.Principal, in listingInput) (store.Listing
 			return bad(apierr.BadRequest, fmt.Sprintf("%s has no price in this hub's price table; it can only be shared for credits once it has one", in.Model))
 		}
 		// A price that stays as it is always passes: the bounds may have changed since, and its owner must still be able to
-		// switch the device off.
-		if in.Price == nil && !offered(was) && offered(cur) && s.leftover(t, cur) {
+		// switch the device off. A number that comes back as it was, as the app before 0.3.8 sends it, is no new price.
+		if (in.Price == nil || *in.Price == was.Price) && !offered(was) && offered(cur) && s.leftover(t, cur) {
 			cur.Price = 0
 		}
 		if p := cur.Price; p != was.Price && p != 0 && p != suggested {

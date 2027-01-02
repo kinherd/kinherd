@@ -94,7 +94,7 @@ type toldPrices struct {
 }
 
 // noteShownPrice remembers that the key was just told o's prices for model, or that o is free. An own device takes no place
-// in the memory: it is never for sale to its owner's keys.
+// in the memory: it is not for sale to its owner's keys.
 func (s *Server) noteShownPrice(key int64, model string, o offer, now time.Time) {
 	m := &s.mcache
 	m.mu.Lock()

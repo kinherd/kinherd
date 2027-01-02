@@ -312,6 +312,13 @@ func TestToldPriceOutlivesALowerSuggestion(t *testing.T) {
 	h.ask("12")
 	h.want("a list with a header", h.tell(h.app, "", "X-Max-Price", "50"), "12 48 100")
 	h.want("a run without it", h.pay(h.app, "S"), "402 max_price_exceeded")
+	h.forget() // the suggestion of then ends with its list, also when no other list came since
+	h.ask("10")
+	h.suggest("10")
+	h.want("a list under the old table", h.tell(h.app, ""), "10 40 100")
+	h.suggest("5")
+	h.later(15 * time.Minute)
+	h.want("15 minutes later, no other list", h.pay(h.app, "S"), "402 max_price_exceeded")
 	h.creditsOK()
 }
 
@@ -534,10 +541,11 @@ func TestPriceFromBeforeCredits(t *testing.T) {
 		{7_514, "0", "10 40 100"}, {100, "0", "10 40 100"}, {7_514_000, "0", "10 40 100"},
 		{10 * credits.Unit, "10", "10 40 100"}, {4_500_000, "4.5", "4.5 18 72"}, {credits.Unit, "1", "1 4 16"}, {120 * credits.Unit, "120", "100 100 100"},
 	} {
-		for _, share := range []string{`"visibility":"market"`, `"visibility":"market","enabled":true`} {
+		for _, share := range []string{`"visibility":"market"`, `"visibility":"market","enabled":true`,
+			`"visibility":"market","enabled":true,"price":` + c.stored.String()} { // the app before 0.3.8 sends back the number it showed
 			h.list(h.node, "stub-embed", c.stored, store.VisibilityPrivate)
-			for range 2 { // the second time it is shared already
-				if r := h.put(share); r.status != 200 || !strings.Contains(string(r.body), `"price":`+c.price+`,`) {
+			for _, body := range []string{share, strings.Split(share, `,"price"`)[0]} { // the second time it is shared already
+				if r := h.put(body); r.status != 200 || !strings.Contains(string(r.body), `"price":`+c.price+`,`) {
 					t.Errorf("%s: %d %s", c.stored, r.status, r.body)
 				}
 			}
@@ -545,12 +553,13 @@ func TestPriceFromBeforeCredits(t *testing.T) {
 			h.want(c.stored.String(), h.tell(h.app, ""), c.list)
 		}
 	}
-	// One that is on the market already, a paused one that goes on again, and one whose owner names the number.
-	h.list(h.node, "stub-embed", 7_514, store.VisibilityMarket)
-	for _, x := range [][2]string{{`"enabled":true`, "0.007514"}, {`"enabled":false`, "0.007514"}, {`"enabled":true,"price":0.007514`, "0.007514"},
-		{`"enabled":false`, "0.007514"}, {`"enabled":true`, "0"}} {
-		if r := h.put(x[0]); r.status != 200 || !strings.Contains(string(r.body), `"price":`+x[1]+`,`) {
-			t.Errorf("%s: %d %s", x[0], r.status, r.body)
+	// One that is on the market already, and a paused one that goes on again.
+	for _, on := range []string{`"enabled":true`, `"enabled":true,"price":0.007514`} {
+		h.list(h.node, "stub-embed", 7_514, store.VisibilityMarket)
+		for _, x := range [][2]string{{on, "0.007514"}, {`"enabled":false`, "0.007514"}, {on, "0"}} {
+			if r := h.put(x[0]); r.status != 200 || !strings.Contains(string(r.body), `"price":`+x[1]+`,`) {
+				t.Errorf("%s: %d %s", x[0], r.status, r.body)
+			}
 		}
 	}
 }

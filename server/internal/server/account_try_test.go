@@ -195,7 +195,7 @@ func TestTryOnlyOwnDevices(t *testing.T) {
 			t.Errorf("run %s: %d %v", tc.model, st, m)
 		}
 	}
-	if _, page := b.get("/account/try"); strings.Count(page, "rare") != 2 || !strings.Contains(page, ` disabled>somebody else's device: rare</option>`) || strings.Contains(page, "secret") || strings.Contains(page, "family") || strings.Contains(page, "bob") {
+	if _, page := b.get("/account/try"); strings.Count(page, "rare") != 2 || !strings.Contains(page, ` disabled>somebody else's device: rare</option>`) || strings.Contains(page, "secret") || !strings.Contains(page, ` disabled>somebody else's device: family</option>`) || strings.Contains(page, "bob") {
 		t.Errorf("the page names another account's device, or a model of it that the switch does not offer: %s", page)
 	}
 	if after := e.balance(owner); after != before {
@@ -478,7 +478,7 @@ func TestTryAsksOthersForAChat(t *testing.T) {
 	e.share("bob.pc", "talk")
 	_, page = b.get("/account/try")
 	lacks(t, "the page", text(page), "none of your own devices", "somebody else's device: talk", "Ask other people's devices too", "For credits, from 3. The owner of the device can read the question you send.",
-		"Somebody else's device can answer a question for you, for credits: from 3 each time.", "You see the price before anything is sent, and agree to it each time.", "has at most 400 tokens.", "You have no device yet")
+		"Somebody else's device can answer a question for you, for credits: from 3 each time.", "When it costs credits, you see the price before anything is sent, and agree to it each time.", "has at most 400 tokens.", "You have no device yet")
 	lacks(t, "the page", page, `data-others="A question costs 3 credits, a very long text more."`)
 	if strings.Contains(page, "bob") || strings.Contains(page, "see the picture") || strings.Contains(page, `data-kind="labels"`) {
 		t.Errorf("the page names a person, or pictures that nobody can look at: %s", page)
@@ -672,6 +672,52 @@ func TestTryAsksOthersForAPicture(t *testing.T) {
 		if have -= tc.price; e.balance(owner).String() != fmt.Sprint(have) {
 			t.Errorf("after %s: %s, want %v", tc.model, e.balance(owner), have)
 		}
+	}
+}
+
+// A device that a trusted group shares is free, also when it is on the market too, and comes before a cheaper one that is for sale.
+func TestTryIsFreeInAGroup(t *testing.T) {
+	e, b, owner, _ := tryEnv(t)
+	e.pushTable(`{"version":"t2","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"rare":10}}`)
+	_, bob := creditsUser(e, "bob")
+	_, carol := creditsUser(e, "carol")
+	rare := fakenode.Options{Models: []protocol.Model{{ID: "rare", Version: "1", Task: "image-embedding", Backend: "stub-cpu", State: "loaded"}}}
+	job, id := e.sealedNode(bob, "bob.tv", rare)
+	e.sealedNode(carol, "carol.tv", rare)
+	e.share("bob.tv", "rare")
+	e.list("carol.tv", "rare", 2*credits.Unit, store.VisibilityMarket)
+	g, err := e.st.CreateGroup(bob, "Family")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(e.st.InviteToGroup(bob, g.ID, "alice"), e.st.AnswerGroupInvite(owner, g.ID, true), e.st.ShareNode(bob, g.ID, id, []string{"*"})); err != nil {
+		t.Fatal(err)
+	}
+	_, page := b.get("/account/try")
+	lacks(t, "the page", page, `data-others="It is shared with you in a group. It costs 0 credits."`)
+	lacks(t, "the page", text(page), "You can also use somebody else's device.", "Ask other people's devices too Free when it is shared with you in a group. The owner of the device can see the picture you send.")
+	if strings.Contains(page, "For credits") || strings.Contains(page, "you see the price") || strings.Contains(page, "bob") {
+		t.Errorf("the page speaks of a price, or names a person: %s", page)
+	}
+	run := func() (int, map[string]any, []byte) {
+		return b.tryRunOn(b.csrf("/account/try"), "rare", "&others=1", "bob.tv", job, "image/jpeg", []byte("x"), "X-Max-Price", "0")
+	}
+	_, body := b.get("/account/api/try/keys?model=rare&others=1")
+	var list struct{ Keys []keyBundle }
+	if err := json.Unmarshal([]byte(body), &list); err != nil || len(list.Keys) != 2 || list.Keys[0].Node != "bob.tv" || list.Keys[0].Price["shared"] != true {
+		t.Fatalf("keys: %v %s", err, body)
+	}
+	if st, m, answer := run(); st != 200 || m["charged"] != 0.0 || !strings.Contains(string(answer), `"embedding"`) {
+		t.Errorf("run: %d %v %s", st, m, answer)
+	}
+	if err := e.st.UnshareNode(bob, g.ID, id); err != nil { // after the page looked for a device
+		t.Fatal(err)
+	}
+	if st, m, _ := run(); st == 200 {
+		t.Errorf("no longer shared, and nobody agreed to a price: %v", m)
+	}
+	if got := e.balance(owner).String(); got != "50" {
+		t.Errorf("balance: %s", got)
 	}
 }
 

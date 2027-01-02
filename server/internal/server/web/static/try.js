@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The page /account/try: one form for each kind of model. sealed.js seals each request to one of the person's devices, or to
-// somebody else's when the person switches that on and agrees to the price.
+// somebody else's when the person switches that on and agrees to the price, if it has one.
 import { choose, chooseOther, open, pin, seal, sealedSize, unbase64 } from "./sealed.js";
 
 // A phone writes about 6 tokens a second, and some proxies give up after 100 s: an answer of 500 tokens still arrives.
@@ -79,23 +79,23 @@ export const sizeOf = (bytes) => bytes <= 64 << 10 ? "S" : bytes <= 1 << 20 ? "M
 const TASKS = { labels: "image-classification", embedding: "image-embedding", chat: "chat" };
 
 // find looks for who can answer body: own are the entries of the person's devices. When there are none, and withOthers, device is
-// somebody else's, price what it costs, and have what the person can spend.
+// somebody else's, price what it costs (0 when a group shares it), and have what the person can spend.
 async function find(kind, model, type, body, withOthers) {
   const q = "model=" + encodeURIComponent(model) + (withOthers ? "&others=1" : ""), size = sealedSize(type, body);
-  const { keys, have } = await call(`keys?${q}&bytes=${size}`), own = keys.filter((k) => !k.price?.credits), request = { model, type, body, q };
+  const { keys, have } = await call(`keys?${q}&bytes=${size}`), own = keys.filter((k) => !k.price?.credits && !k.price?.shared), request = { model, type, body, q };
   if (!withOthers || own.length) return { ...request, own, device: await choose(own) };
   const device = await chooseOther(keys.filter((k) => k.task === TASKS[kind]));
-  return { ...request, device, price: device.prices[sizeOf(size)], have };
+  return { ...request, device, price: device.prices?.[sizeOf(size)] ?? 0, have };
 }
 
 // ask seals the body of a request to its device, called name, and returns the opened answer; charged(n) says what it cost.
 async function ask({ model, type, body, q, device, price }, name, charged) {
-  const request = await seal(device.key, device.node, model, type, body), priced = price !== undefined;
-  const sent = { method: "POST", headers: { "Content-Type": "application/aigw-sealed", "X-CSRF-Token": csrf, ...priced && { "X-Max-Price": price } }, body: request.envelope };
+  const request = await seal(device.key, device.node, model, type, body), theirs = price !== undefined;
+  const sent = { method: "POST", headers: { "Content-Type": "application/aigw-sealed", "X-CSRF-Token": csrf, ...theirs && { "X-Max-Price": price } }, body: request.envelope };
   const answer = await call("run?" + q, sent, name);
   charged(answer.charged ?? 0); // before it is opened: that can fail
   const opened = JSON.parse(new TextDecoder().decode((await open(request, unbase64(answer.sealed))).body));
-  if (!priced) {
+  if (!theirs) {
     pin(device.node, device.fingerprint); // it opened the request, so it holds the key
     showKey(document.getElementById("try-key"), name, device.fingerprint);
   }
@@ -290,9 +290,8 @@ async function submit(form) {
   const send = async (type, bodies, doing) => {
     const requests = [], answers = [];
     for (const body of bodies) requests.push(await find(form.dataset.kind, model, type, body, withOthers));
-    if (requests.some((r) => r.price !== undefined)) {
-      await agreed(form, out, requests);
-      paying = requests.length;
+    if (requests.some((r) => !r.own)) {
+      paying = await agreed(form, out, requests) ? requests.length : 0;
       out.replaceChildren(working);
       started = performance.now();
     }
@@ -335,12 +334,14 @@ export function bill(costs, requests, unsure) {
   return requests > 1 && !costs[1] ? `${first}, the second one nothing.` : `It cost ${inCredits(paid)}.`;
 }
 
-// agreed shows in out what the requests cost together and ends when the person sends them; it fails when they do not.
+// agreed shows in out what the requests cost together and ends when the person sends them; it fails when they do not. When they
+// are free it asks nothing and returns false.
 function agreed(form, out, requests) {
   const prices = requests.map((r) => r.price ?? 0), cost = sum(prices), { have } = requests.findLast((r) => r.price !== undefined);
   if (cost > have) throw new Error(`This costs ${inCredits(cost)}, and you have ${inCredits(have)}. Nothing was sent.`);
   const no = Object.assign(new Error("Nothing was sent, and it cost no credits."), { code: "not_sent" });
   if (!others.checked) throw no; // switched off while the page looked for a device
+  if (!cost) return false;
   out.replaceChildren(form.parentElement.querySelector("template").content.cloneNode(true));
   const fill = (where, text) => out.querySelectorAll(where).forEach((e, i) => { e.textContent = text(i); });
   fill("[data-cost]", () => inCredits(cost));
@@ -349,7 +350,7 @@ function agreed(form, out, requests) {
   out.firstElementChild.focus({ preventScroll: true }); // not a button: a second Enter must not buy
   out.scrollIntoView({ block: "nearest" });
   return new Promise((yes, refuse) => {
-    out.querySelector("[data-yes]").addEventListener("click", yes);
+    out.querySelector("[data-yes]").addEventListener("click", () => yes(true));
     out.querySelector("[data-no]").addEventListener("click", () => refuse(no));
   });
 }

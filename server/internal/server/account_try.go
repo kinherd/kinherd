@@ -3,7 +3,6 @@
 package server
 
 import (
-	"cmp"
 	"fmt"
 	"net/http"
 	"slices"
@@ -21,24 +20,26 @@ import (
 // The page /account/try: a signed-in person uses their own devices from the browser, which seals each request
 // (web/static/sealed.js, docs/E2E.md). No key goes to the browser: the two routes below answer what /v1/sealing/keys and
 // /v1/models/{id}/run answer to a key that may use its owner's devices only, so nothing here can spend credits. The person can
-// switch that on for the page: with others=1 the routes answer like to a key that may use other accounts' devices.
+// switch that on for the page: with others=1 the routes answer like to a key that may use other accounts' devices, both those on
+// the market and those that a trusted group shares, which are free.
 
-// asksOthers reports whether r, sent by p, asks for other people's devices too: only for credits, and for a model the page has
-// a form for.
+// asksOthers reports whether r, sent by p, asks for other people's devices too, which it may for a model the page has a form for.
 func (a *accounts) asksOthers(r *http.Request, p auth.Principal) bool {
 	q := r.URL.Query()
 	id := q.Get("model")
-	return q.Get("others") == "1" && slices.ContainsFunc(a.s.visibleOffers(otherDevices(&p), id, a.s.nodes.Candidates(id)), formForCredits)
+	return q.Get("others") == "1" && slices.ContainsFunc(a.s.visibleOffers(otherDevices(&p), id, a.s.nodes.Candidates(id)), formForOthers)
 }
 
-// formForCredits goes by what the device of o itself reports: another one may have a model of the same id for another task.
-func formForCredits(o offer) bool {
-	return o.tier == tierPriced && answerKind(o.modelInfo.Task) != kindOther
+// formForOthers reports whether o is somebody else's and has a form. It goes by what the device of o itself reports: another one
+// may have a model of the same id for another task.
+func formForOthers(o offer) bool {
+	return o.tier > tierOwn && answerKind(o.modelInfo.Task) != kindOther
 }
 
-// otherDevices makes p, which reaches its own devices, reach those on the market too, the cheapest first.
+// otherDevices makes p, which reaches its own devices, reach those that groups share with it and those on the market too, the
+// cheapest first.
 func otherDevices(p *auth.Principal) *auth.Principal {
-	p.Reach, p.Routing = store.ReachMarket, store.RoutingCheapest
+	p.Reach, p.Shared, p.Routing = store.ReachMarket, true, store.RoutingCheapest
 	return p
 }
 
@@ -127,10 +128,12 @@ type tryModel struct {
 
 const kindOther = "other"
 
-// otherModel is a model that other people's devices answer now and none of the person's own; Small and Medium are the credits
-// that the cheapest of them asks for a request of that size. The page makes no picture that is larger.
+// otherModel is a model that other people's devices answer now and none of the person's own. It is free when a trusted group
+// shares one of them; else Small and Medium are the credits that the cheapest asks for a request of that size. The page makes no
+// picture that is larger.
 type otherModel struct {
 	ID, Kind      string
+	Free          bool
 	Small, Medium credits.Micro
 }
 
@@ -161,7 +164,15 @@ func (a *accounts) tryPage(w http.ResponseWriter, r *http.Request, sess store.Ac
 	data := map[string]any{"Title": "Try it", "CSRF": sess.CSRF, "User": u, "Prefix": keyPrefix(u), "Models": models, "Quiet": quiet, "Market": a.s.creditsMode()}
 	if others := a.modelsOfOthers(r, u, models); others != nil {
 		data["Others"] = others
-		data["From"] = slices.MinFunc(others, func(x, y otherModel) int { return cmp.Compare(x.least(), y.least()) }).least()
+		var from credits.Micro
+		for _, m := range others {
+			if m.Free {
+				data["Free"] = true
+			} else if from == 0 || m.least() < from {
+				from = m.least()
+			}
+		}
+		data["From"] = from
 	}
 	a.render(w, r, "try", data, http.StatusOK)
 }
@@ -190,7 +201,7 @@ func (a *accounts) tryModels(r *http.Request, u store.User) (out []tryModel, old
 	return out, old
 }
 
-// modelsOfOthers are the models for the forms of the page that other people's devices answer for credits now and none of own can.
+// modelsOfOthers are the models for the forms of the page that other people's devices answer now and none of own can.
 func (a *accounts) modelsOfOthers(r *http.Request, u store.User, own []tryModel) (out []otherModel) {
 	ri := &reqInfo{ip: info(r).ip, principal: otherDevices(ownDevices(&auth.Principal{Kind: store.KindClient, Owner: u.Owner}))}
 	refuse := a.s.refuseSealedChat()
@@ -200,8 +211,8 @@ func (a *accounts) modelsOfOthers(r *http.Request, u store.User, own []tryModel)
 			continue
 		}
 		os := a.s.sealingOffers(ri, id)
-		if i := slices.IndexFunc(os, func(o offer) bool { return formForCredits(o) && a.s.takesSealed(o, refuse) }); i >= 0 {
-			out = append(out, otherModel{id, answerKind(os[i].modelInfo.Task), os[i].prices[credits.SizeS], os[i].prices[credits.SizeM]})
+		if i := slices.IndexFunc(os, func(o offer) bool { return formForOthers(o) && a.s.takesSealed(o, refuse) }); i >= 0 {
+			out = append(out, otherModel{id, answerKind(os[i].modelInfo.Task), os[i].shared, os[i].prices[credits.SizeS], os[i].prices[credits.SizeM]})
 		}
 	}
 	return out

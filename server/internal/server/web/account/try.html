@@ -16,7 +16,8 @@
 {{- else}}<p class="where"><strong>{{template "devices" $first}}</strong> answers, with the model <code>{{$first.ID}}</code>.</p>
     <input type="hidden" data-model value="{{$first.ID}}">{{end}}{{end}}
 {{define "costs"}}{{$dearer := ne .Small .Medium}}{{$small := .Small.String -}}
-{{if eq .Kind "chat"}}A question costs {{template "credits" $small}}{{if $dearer}}, a very long text more{{end}}.
+{{if .Free}}It is shared with you in a group. It costs 0 credits.
+{{- else if eq .Kind "chat"}}A question costs {{template "credits" $small}}{{if $dearer}}, a very long text more{{end}}.
 {{- else if eq .Kind "labels"}}{{if $dearer}}A small picture costs {{template "credits" $small}}, most photos {{.Medium}}{{else}}A picture costs {{template "credits" $small}}{{end}}.
 {{- else}}Each of the two pictures counts. {{if $dearer}}A small one costs {{template "credits" $small}}, most photos {{.Medium}}{{else}}One costs {{template "credits" $small}}{{end}}.{{end}}{{end}}
 {{define "credits"}}{{.}} credit{{if ne . "1"}}s{{end}}{{end}}
@@ -44,9 +45,9 @@
 {{$forms := or $labels $pictures $chat -}}
 <h1>Try it</h1>
 {{if and .Others (not $own) -}}
-<p class="lead">Somebody else's device can {{if $look}}look at a picture{{end}}{{if and $look $ask}} or {{end}}{{if $ask}}answer a question{{end}} for you, for credits: from {{.From}} each time. A device of your own does it for free.</p>
+<p class="lead">Somebody else's device can {{if $look}}look at a picture{{end}}{{if and $look $ask}} or {{end}}{{if $ask}}answer a question{{end}} for you{{if .From}}, for credits: from {{.From}} each time{{end}}. A device of your own{{if .Free}}, or one that is shared with you in a group,{{end}} does it for free.</p>
 {{- else -}}
-<p class="lead">Here your own phone, TV or computer looks at a picture or answers a question. It costs 0 credits.{{if .Others}} You can also use somebody else's device, for credits.{{end}}</p>
+<p class="lead">Here your own phone, TV or computer looks at a picture or answers a question. It costs 0 credits.{{if .Others}} You can also use somebody else's device{{if .From}}, for credits{{end}}.{{end}}</p>
 {{- end}}
 {{if $forms}}
 <noscript><p class="error">This page needs JavaScript, because your browser seals what you send.</p></noscript>
@@ -55,13 +56,13 @@
 <div class="try" data-prefix="{{.Prefix}}">
 {{if .Others}}
 <section class="card" id="try-others"><fieldset disabled>
-  <label class="switch"><span class="t">Ask other people's devices too</span><span class="h">For credits, from {{.From}}. The owner of the device can {{if $look}}see the picture{{end}}{{if and $look $ask}} or {{end}}{{if $ask}}read the question{{end}} you send.</span>
+  <label class="switch"><span class="t">Ask other people's devices too</span><span class="h">{{if .From}}For credits, from {{.From}}. {{end}}{{if .Free}}Free when it is shared with you in a group. {{end}}The owner of the device can {{if $look}}see the picture{{end}}{{if and $look $ask}} or {{end}}{{if $ask}}read the question{{end}} you send.</span>
     <input type="checkbox" role="switch" autocomplete="off"><span class="knob" aria-hidden="true"></span></label>
   <ul class="facts small" data-on hidden>
     <li>Your own device comes first when it has the model, and is free.</li>
-    <li>You see the price before anything is sent, and agree to it each time.</li>
+    {{if .From}}<li>When it costs credits, you see the price before anything is sent, and agree to it each time.</li>
     <li>Credits are taken only when an answer comes back.</li>
-    {{if $look}}<li>The place and the time that a photo holds stay in your browser.</li>
+    {{end}}{{if $look}}<li>The place and the time that a photo holds stay in your browser.</li>
     {{end}}<li>The <a href="/public/market">market page</a> shows all that is on offer.</li>
   </ul>
 </fieldset></section>

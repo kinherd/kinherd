@@ -274,9 +274,11 @@ without a key. No secret goes to the browser: `GET /account/api/try/keys?model=â
 like `/v1/sealing/keys` and `/v1/models/{id}/run` do for a key that may use its owner's devices only, so they cost no
 credits. In credits mode the page has one switch for other people's devices, for the models of its forms (`chat`,
 `image-classification`, `image-embedding`) that no own device can answer with now. It is off each time the page loads. It adds
-`others=1` to both requests: they then answer like to a key that may use other accounts' devices too, the cheapest first,
+`others=1` to both requests: they then answer like to a key that may use other accounts' devices too, those shared in a
+[trusted group](GROUPS.md) before those on the market, the cheapest first,
 and the first one names what the account can spend in `X-Credits-Available`. For a model of any other task `others=1`
-changes nothing. An own device still comes first and is free. Else the page shows the price for the size of this message or
+changes nothing. An own device still comes first and is free. A device shared in a group is free too, also when it is on the
+market: the page asks no question and sends `X-Max-Price: 0`. Else the page shows the price for the size of this message or
 picture, and sends it only after the person agreed, with that price as `X-Max-Price`. Two pictures to compare are two
 requests: the page asks once, with the sum, and sends neither when the credits do not cover both. It makes a picture at
 most 1024 pixels wide and high: a small one is then a request of size `S`, most photos are `M`

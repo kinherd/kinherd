@@ -9,6 +9,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - New page `/account/try`, "Try it" in the account menu: send a picture or a message to a model on your own devices from the browser, without a key and without credits.
 - Your own devices name a picture, compare two pictures or answer a question, for 0 credits.
 - A question gets a short, whole answer also from a model that can think first: the page switches that off, asks for plain text in at most 200 words and allows 500 tokens.
+- Bold text, headings, lists and code in an answer are shown as such, not with their Markdown signs. Nothing in an answer becomes a link or a picture.
 - Two pictures: the page gives the number and explains how to read it.
 - Models that give raw scores show the names in order, without wrong percentages.
 - The page shows which of your devices are connected but waiting, and why.

@@ -154,9 +154,59 @@ export function showLabels(out, labels) {
   }
 }
 
+// Models write Markdown also when they are asked not to. Its usual marks become elements and everything else stays text, so an
+// answer can bring no tag, link or picture onto the page. The bounds keep the search short in a long line without an end.
+const MARKS = /(``?)([^`](?:.{0,998}?[^`])?)\1|\*\*(\S(?:.{0,998}?\S)?)\*\*(?!\*)|\*([^\s*](?:[^*]{0,998}?[^\s*])?)\*/g;
+
+function addInline(parent, text) {
+  let at = 0;
+  for (const m of text.matchAll(MARKS)) {
+    const [all, , code, bold, italic] = m;
+    if (italic && /[\p{L}\p{N}]/u.test(text[m.index - 1])) continue; // 2*3*4
+    parent.append(text.slice(at, m.index));
+    if (code) add(parent, "code", code);
+    else addInline(add(parent, bold ? "strong" : "em"), bold ?? italic);
+    at = m.index + all.length;
+  }
+  parent.append(text.slice(at));
+}
+
+export function showText(out, text) {
+  let block; // what the next line may belong to: a paragraph (p), a list (ul, ol) or code (pre)
+  for (const line of text.split(/\r?\n/)) {
+    const kind = block?.localName, list = kind === "ul" || kind === "ol";
+    if (kind === "pre") {
+      if (/^\s*```\s*$/.test(line)) block = null;
+      else block.append(line + "\n");
+      continue;
+    }
+    const [, indent, mark, item] = line.match(/^(\s*)([-*+•]|\d{1,9}[.)])\s+(.*)/) ?? [], [, heading] = line.match(/^\s*#{1,6}\s+(.*)/) ?? [];
+    if (/^\s*```[^`]*$/.test(line)) block = add(out, "pre");
+    else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) block = null; // a line across the page
+    else if (heading) {
+      addInline(add(add(out, "p", "", "text"), "strong"), heading);
+      block = null;
+    } else if (mark) {
+      const tag = /\d/.test(mark) ? "ol" : "ul";
+      if (kind !== tag) block = add(out, tag, "", "text");
+      const li = add(block, "li", "", indent.length > 1 ? "deep" : "");
+      if (tag === "ol") li.value = parseInt(mark);
+      addInline(li, item);
+    } else if (!line.trim()) block = list ? block : null;
+    else if (list && /^\s/.test(line)) {
+      block.lastChild.append("\n");
+      addInline(block.lastChild, line.trim());
+    } else {
+      if (kind === "p") block.append("\n");
+      else block = add(out, "p", "", "text");
+      addInline(block, line);
+    }
+  }
+}
+
 export function showChat(out, { message, finish_reason: end }, tokens = MAX_TOKENS) { // the device may have a lower limit of its own
   const text = message.content?.trim();
-  if (text) add(out, "p", text, "text");
+  if (text) showText(out, text);
   if (end === "length") add(out, "p", text ? `The answer stops here because it reached ${tokens} tokens.` : `It used its ${tokens} tokens before it came to an answer. Some models think for long first, also when they are asked not to. Try another model.`, "muted small");
   else if (!text) add(out, "p", "The model gave no text.");
 }

@@ -256,6 +256,42 @@ try {
       'tv took too long, so there is no answer', 'tv took too long, so there is no answer', away, away, 'It did not work'] })
   assert.match(shown.limits[2], /^Your account has used up its limit$/)
 
+  console.log('an answer with Markdown is readable, and nothing in it becomes a tag, a link or a picture')
+  const marked = await page.evaluate(async () => {
+    const x = await import(document.querySelector('script[type=module]').src), card = document.querySelector('.answer'), results = {}
+    const show = (text) => { const out = document.createElement('div'); x.showText(out, text); return out }
+    const html = (text) => show(text).innerHTML.replace(/ class=""/g, '')
+    const shown = { marks: html('## The *sky*\nIt is **blue, `b*c*` too**, `a**b**`.\nReally.\n\n---\n* one\n\n* two\n  more\n    - deep\n3. three\n\n4) four\nEnd\n```js\na < b\n  **c**\n```\nafter'),
+      plain: html('2*3*4 and 2 * 3 * 4, snake_case, #1, 5.5, a - b, -3, x** y** z'), unclosed: html('**a `b *c\n```\nopen') }
+    const hostile = ['<img src=/x onerror="window.hit=1"><script>window.hit=1</'+'script><a href=/x>a</a>', '**<svg onload="window.hit=1">** `<b>` *<i>*', '# <iframe src="javascript:window.hit=1">', '- [a](javascript:window.hit=1) ![b](https://example.com/b.png)',
+      '<https://example.com> https://example.com', '```\n</pre><script>window.hit=1</'+'script>\n```', '999999999. <p>'].join('\n')
+    const out = show(hostile)
+    card.append(out)
+    await new Promise((r) => setTimeout(r, 100))
+    shown.tags = [...new Set([...out.querySelectorAll('*')].map((e) => e.localName))].sort().join()
+    shown.attributes = [...new Set([...out.querySelectorAll('*')].flatMap((e) => e.getAttributeNames()))].sort().join()
+    shown.kept = ['onerror="window.hit=1"', '</a>', '<svg onload', '<iframe', '![b](https://example.com/b.png)', '</pre>'].every((t) => out.textContent.includes(t))
+    shown.hit = Boolean(window.hit)
+    const long = ['w'.repeat(20000), '**' + 'b'.repeat(900) + '**', '`' + 'c'.repeat(900) + '`', '- ' + 'i'.repeat(900), '```', 'p'.repeat(900), '```'].join('\n')
+    out.replaceChildren()
+    x.showText(out, '- one\n  - deep')
+    const [one, deep] = [...out.querySelectorAll('li')].map((e) => e.getBoundingClientRect().left)
+    shown.indented = deep > one
+    out.replaceChildren()
+    x.showText(out, long)
+    shown.sideways = document.documentElement.scrollWidth - innerWidth
+    out.remove()
+    const started = performance.now()
+    for (const s of ['**a ', '*a ', '`a', '``', '`', '*', '# ', '- ', ' ', '**', '1. ']) show(s.repeat(100_000 / s.length))
+    shown.fast = performance.now() - started < 5000
+    return shown
+  })
+  assert.deepEqual(marked, {
+    marks: '<p class="text"><strong>The <em>sky</em></strong></p><p class="text">It is <strong>blue, <code>b*c*</code> too</strong>, <code>a**b**</code>.\nReally.</p>' +
+      '<ul class="text"><li>one</li><li>two\nmore</li><li class="deep">deep</li></ul><ol class="text"><li value="3">three</li><li value="4">four</li></ol><p class="text">End</p><pre>a &lt; b\n  **c**\n</pre><p class="text">after</p>',
+    plain: '<p class="text">2*3*4 and 2 * 3 * 4, snake_case, #1, 5.5, a - b, -3, x** y** z</p>', unclosed: '<p class="text">**a `b *c</p><pre>open\n</pre>',
+    tags: 'code,em,li,ol,p,pre,strong,ul', attributes: 'class,value', kept: true, hit: false, indented: true, sideways: 0, fast: true })
+
   console.log('a limit of the hub, and no device for the model any more')
   const refused = async (kind, status, text) => {
     await send(kind)

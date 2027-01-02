@@ -423,9 +423,23 @@ try {
   assert.equal(bodies.length, before + 2)
   assert.ok(!bodies.at(-1).includes('a word to a stranger'), 'the question left the page unsealed')
   assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('kinherd.device.'))), ['kinherd.device.alice.tv'], "a stranger's device is not one of the person's own")
+  await page.route('**/account/api/try/keys?*', async (r) => { // a device that has the id for another task comes first
+    const res = await r.fetch(), list = await res.json()
+    await r.fulfill({ response: res, json: { ...list, keys: [{ ...list.keys[0], node: 'pictures', task: 'image-embedding' }, ...list.keys] } })
+  })
+  await page.route('**/account/api/try/run?*', async (r) => { // and the answer arrives damaged
+    const res = await r.fetch(), answer = await res.json(), sealed = Buffer.from(answer.sealed ?? '', 'base64')
+    sealed[sealed.length - 1] ^= 1
+    await r.fulfill({ response: res, json: { ...answer, sealed: sealed.toString('base64') } })
+  })
+  await send('chat')
+  await answer('chat').locator('[data-yes]').click()
+  await says('chat', /^The sealed answer does not open\. It cost 3 credits\.$/)
+  await page.unroute('**/account/api/try/keys?*')
+  await page.unroute('**/account/api/try/run?*')
   await form('chat').locator('label.switch').click()
   assert.equal(await which.inputValue(), 'stub-llm', 'the switch is off, and the other device is still chosen')
-  assert.equal(await credits(), String(balance - 3), 'the price was not taken once')
+  assert.equal(await credits(), String(balance - 6), 'the price was not taken once for each answer')
   await ctx.setExtraHTTPHeaders({})
 
   console.log('without a script: one sentence, and nothing to fill in')

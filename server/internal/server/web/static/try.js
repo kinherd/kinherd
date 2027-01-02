@@ -22,7 +22,8 @@ function add(parent, tag, text = "", className = "") {
 
 // ---- what went wrong, in words ----
 
-const FREE = " It cost no credits.";
+const inCredits = (n) => `${n} credit${n === 1 ? "" : "s"}`;
+const withCost = (text, n) => `${text.replace(/[^.!?]$/, "$&.")} It cost ${n ? inCredits(n) : "no credits"}.`;
 const gone = ["model_not_found", "job_key_unknown", "unavailable", "peer_unavailable"];
 
 // after says when the hub takes requests again; seconds is its Retry-After.
@@ -69,31 +70,37 @@ async function call(path, init, device) {
   if (answer.sealed || res.ok && answer.keys) return answer;
   const { code, message } = answer.signin ? { code: "signed_out" } : answer.error ?? {};
   if (!device && code === "model_not_found") return { keys: [] }; // choose says it
-  throw new Error(explain({ status: res.status, code, message, wait: Number(res.headers.get("Retry-After")) }, device) + (code && device === OTHER ? FREE : ""));
+  const text = explain({ status: res.status, code, message, wait: Number(res.headers.get("Retry-After")) }, device);
+  throw new Error(code && device === OTHER ? withCost(text, 0) : text);
 }
 
 // sizeOf is the size that the price goes by (docs/CREDITS.md, "Size classes and prices").
 export const sizeOf = (bytes) => bytes <= 64 << 10 ? "S" : bytes <= 1 << 20 ? "M" : "L";
 
-// ask seals body to one of the person's devices and returns the opened answer; asked(name) says which one works on it. With
-// agree also to somebody else's device, when no own one can answer: agree(price) ends when the person wants to pay that.
-async function ask(model, type, body, asked, agree) {
+// ask seals body to one of the person's devices and returns the opened answer; asked(name) says which one works on it, and
+// paid(credits) what its answer cost. With agree also to somebody else's device, when no own one can answer: agree(price) ends
+// when the person wants to pay that.
+async function ask(model, type, body, asked, paid, agree) {
   const q = "model=" + encodeURIComponent(model) + (agree ? "&others=1" : ""), { keys } = await call("keys?" + q + "&bytes=" + sealedSize(type, body));
   const own = keys.filter((k) => !k.price?.credits), other = agree && !own.length;
-  const device = await (other ? chooseOther(keys) : choose(own));
+  const device = await (other ? chooseOther(keys.filter((k) => k.task === "chat")) : choose(own));
   const name = other ? OTHER : shortName(device.node), cost = other && device.prices[sizeOf(sealedSize(type, body))];
   if (other) await agree(cost);
   asked(name);
   const request = await seal(device.key, device.node, model, type, body);
   const sent = { method: "POST", headers: { "Content-Type": "application/aigw-sealed", "X-CSRF-Token": csrf, ...other && { "X-Max-Price": cost } }, body: request.envelope };
   const answer = await call("run?" + q, sent, name);
+  paid(answer.charged ?? 0); // before it is opened: that can fail
   const opened = JSON.parse(new TextDecoder().decode((await open(request, unbase64(answer.sealed))).body));
   if (!other) {
     pin(device.node, device.fingerprint); // it opened the request, so it holds the key
     showKey(document.getElementById("try-key"), name, device.fingerprint);
   }
-  if (opened.error) throw new Error(refusal(name, opened.error.message, opened.error.code) + (other && !answer.charged ? FREE : ""));
-  return { name, charged: answer.charged ?? 0, answer: opened };
+  if (opened.error) {
+    const text = refusal(name, opened.error.message, opened.error.code);
+    throw new Error(other && !answer.charged ? withCost(text, 0) : text);
+  }
+  return { name, answer: opened };
 }
 
 function showKey(box, name, print) {
@@ -289,9 +296,8 @@ async function submit(form) {
     started = performance.now();
   };
   const send = async (type, body, doing) => {
-    const r = await ask(model, type, body, (name) => { what.textContent = `${name} ${doing}`; }, form.querySelector("input[data-others]")?.checked && agree);
+    const r = await ask(model, type, body, (name) => { what.textContent = `${name} ${doing}`; }, (n) => { credits += n; }, form.querySelector("input[data-others]")?.checked && agree);
     devices.add(r.name === OTHER ? "somebody else's device" : r.name);
-    credits += r.charged;
     return r.answer;
   };
   fields.disabled = true; // the answer belongs to what the form held when it was sent
@@ -303,15 +309,13 @@ async function submit(form) {
   } catch (e) {
     out.replaceChildren();
     if (e.code === "device_changed") showChanged(out, form, e.device);
-    else add(out, "p", e.message, e.code === "not_sent" ? "muted" : "error");
+    else add(out, "p", credits ? withCost(e.message, credits) : e.message, e.code === "not_sent" ? "muted" : "error");
   }
   clearInterval(tick);
   fields.disabled = false;
   if (document.activeElement === document.body) form.querySelector("button[type=submit]").focus({ preventScroll: true }); // it had the focus
   out.scrollIntoView({ block: "nearest" });
 }
-
-const inCredits = (n) => `${n} credit${n === 1 ? "" : "s"}`;
 
 // agreed shows the price of a message in out and ends when the person sends it; it fails when they do not.
 function agreed(out, cost) {

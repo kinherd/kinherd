@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -24,20 +25,21 @@ import (
 // priceHub is a hub with credits: it runs a request on a device that costs something only after it told the price, and
 // charges what it told.
 type priceHub struct {
-	t       *testing.T
-	mu      sync.Mutex
-	devices []*device
-	price   map[string]string // by device: credits for a small request, "" for a device that costs nothing
-	told    map[string]string // what the last list said
-	lists   []string          // the query of each key list
-	runs    []string          // the device of each run that came in
-	charged map[string]int    // by device and price
-	spent   credits.Micro     // all of it together
-	before  func(run int)     // before run number run is looked at, the hub being locked
-	has     string            // what the account has, the answer of GET /v1/credits; "" = the hub has no such route, a code = its refusal
-	asked   int               // how often that was asked
-	gather  int               // so many runs must have come in before the first is looked at
-	came    chan bool         // closed then
+	t        *testing.T
+	mu       sync.Mutex
+	devices  []*device
+	price    map[string]string // by device: credits for a small request, "" for a device that costs nothing
+	told     map[string]string // what the last list said
+	lists    []string          // the query of each key list
+	runs     []string          // the device of each run that came in
+	charged  map[string]int    // by device and price
+	spent    credits.Micro     // all of it together
+	before   func(run int)     // before run number run is looked at, the hub being locked
+	has      string            // what the account has, the answer of GET /v1/credits; "" = the hub has no such route, a code = its refusal
+	asked    int               // how often that was asked
+	leaveOut bool              // lists leave out a device when what is left does not cover one request of the size asked for
+	gather   int               // so many runs must have come in before the first is looked at
+	came     chan bool         // closed then
 }
 
 func newPriceHub(t *testing.T, devices ...string) (*priceHub, *Client) {
@@ -71,14 +73,24 @@ func (h *priceHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		h.lists, h.told = append(h.lists, req.URL.RawQuery), map[string]string{}
-		keys := []map[string]any{}
+		keys, dear := []map[string]any{}, false
+		size, _ := strconv.Atoi(req.URL.Query().Get("bytes"))
+		has, err := credits.Parse(h.has)
 		for _, d := range h.devices {
+			if h.leaveOut && err == nil && h.costs(h.price[d.name], size) > max(has-h.spent, 0) {
+				dear = true
+				continue
+			}
 			p := map[string]any{"own": true}
 			if c := h.price[d.name]; c != "" {
 				p = map[string]any{"credits": map[string]json.Number{"S": json.Number(c), "M": "40", "L": "100"}}
 			}
 			h.told[d.name] = h.price[d.name]
 			keys = append(keys, map[string]any{"node": d.name, "jobKey": d.bundle, "price": p})
+		}
+		if dear && len(keys) == 0 {
+			plainly(402, "insufficient_credits")(w, nil)
+			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"keys": keys})
 		return
@@ -129,13 +141,18 @@ func (h *priceHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	h.charged[d.name+" "+h.told[d.name]]++
-	var price credits.Micro
-	if h.told[d.name] != "" {
-		price, _ = credits.Parse(map[credits.SizeClass]string{"S": h.told[d.name], "M": "40", "L": "100"}[credits.ClassOf(len(env))])
-	}
+	price := h.costs(h.told[d.name], len(env))
 	h.spent += price
 	out, _ := r.SealResponse("text/plain", append([]byte("did "), r.Body...))
 	_ = json.NewEncoder(w).Encode(map[string]any{"sealed": base64.StdEncoding.EncodeToString(out), "charged": price})
+}
+
+// costs is the price of a request of size bytes on a device that asks small for a small one.
+func (h *priceHub) costs(small string, size int) (price credits.Micro) {
+	if small != "" {
+		price, _ = credits.Parse(map[credits.SizeClass]string{"S": small, "M": "40", "L": "100"}[credits.ClassOf(size)])
+	}
+	return price
 }
 
 // together runs n inputs of one batch at the same time; each must get its own answer.
@@ -465,6 +482,51 @@ func TestBatchPriceComesWhileOthersEnd(t *testing.T) {
 	}
 }
 
+// A list that was fetched while the larger input was on its way is for the smaller ones only. When the larger one comes back
+// refused, it goes by a list of its own size.
+func TestBatchInputComesBackToAListForOthers(t *testing.T) {
+	h, c := newPriceHub(t, "b=5", "a=10")
+	both, onWay, refuse := h.devices, make(chan bool), make(chan bool)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" { // b costs more than this key pays for a medium one
+			h.mu.Lock()
+			if h.devices = both; r.URL.Query().Get("bytes") == "70000" {
+				h.devices = both[1:]
+			}
+			h.mu.Unlock()
+		} else if r.ContentLength > credits.SmallMax && onWay != nil {
+			_, _ = io.Copy(io.Discard, r.Body)
+			onWay <- true
+			<-refuse
+			onWay = nil
+			plainly(409, "job_key_unknown")(w, nil)
+			return
+		}
+		h.ServeHTTP(w, r)
+	}))
+	defer front.Close()
+	c.Hub = front.URL
+	b, err := c.Batch(t.Context(), "m", 200, 70_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(size int) {
+		if a, err := b.Run(t.Context(), "text/plain", make([]byte, size-RequestSize("text/plain", 0))); err != nil || a.Status != 200 {
+			t.Errorf("%d bytes: %+v %v", size, a, err)
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() { run(70_000) })
+	<-onWay
+	h.told = nil
+	run(200)
+	close(refuse)
+	wg.Wait()
+	if got := strings.Join(h.lists, " "); got != "model=m&bytes=70000 model=m&bytes=200 model=m&bytes=200 model=m&bytes=70000" || fmt.Sprint(h.runs) != "[a b a]" {
+		t.Errorf("lists %s, runs %v", got, h.runs)
+	}
+}
+
 // A new price that the batch could not hold against the balance, because the hub did not say the balance just then, is not
 // paid by the next input either: it looks first.
 func TestBatchLooksAgainAfterAFailedLook(t *testing.T) {
@@ -495,6 +557,7 @@ func TestBatchNeverOutrunsTheBalance(t *testing.T) {
 	for seed := range uint64(400) {
 		r := rand.New(rand.NewPCG(seed, 1))
 		h, c := newPriceHub(t, "a", "b", "c")
+		h.leaveOut = true
 		all := h.devices
 		shuffle := func() {
 			h.devices, h.told = nil, nil

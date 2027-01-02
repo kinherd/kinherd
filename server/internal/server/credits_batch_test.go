@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/fakenode"
+	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
 	"kinherd.dev/hub/server/sealing"
 )
@@ -122,5 +125,60 @@ func TestBatchGoesToADearerDeviceOnlyWhenItCanBePaid(t *testing.T) {
 			t.Errorf("%s: %s, want %s; %s left, want %d", tc.name, got, tc.answers, e.balance(dan), tc.left)
 		}
 		e.creditsOK()
+	}
+}
+
+// The hub forgets the prices it told when a batch has done its large input, or while that one is on its way and its price is
+// held: what is left costs exactly what the account still has, so the rest runs.
+func TestBatchAsksForWhatIsLeft(t *testing.T) {
+	for _, onItsWay := range []bool{false, true} {
+		for has, left := range map[string]credits.Micro{"35": 0, "39": 4} {
+			e, _ := marketCreditsEnv(t, nil)
+			e.pushTable(`{"version":"t2","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"welcomeGrant":20,"models":{"stub-embed":5}}`)
+			carol, dan := e.owner("carol"), e.owner("dan")
+			arrived, goOn := make(chan bool, 1), make(chan bool)
+			var runs atomic.Int32
+			e.sealedNode(carol, "carol.tv", fakenode.Options{Seen: func(protocol.Run) {
+				if runs.Add(1) == 1 {
+					arrived <- true
+					<-goOn
+				}
+			}})
+			e.share("carol.tv", "stub-embed")
+			e.grant(dan, has)
+			c := &sealing.Client{Hub: e.ts.URL, Key: e.ownerKey("dan-app", store.KindClient, dan), TrustOnFirstUse: true}
+			large, small := 100_000, 10
+			n := sealing.RequestSize("image/jpeg", small)
+			b, err := c.Batch(t.Context(), "stub-embed", sealing.RequestSize("image/jpeg", large), n, n, n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := func(size int) {
+				if a, err := b.Run(t.Context(), "image/jpeg", make([]byte, size)); err != nil || a.Status != 200 {
+					t.Errorf("%s credits, large one on its way %v, %d bytes: %+v %v", has, onItsWay, size, a, err)
+				}
+			}
+			var wg sync.WaitGroup
+			wg.Go(func() { run(large) })
+			<-arrived
+			if !onItsWay {
+				close(goOn)
+				wg.Wait()
+			}
+			e.srv.mcache.mu.Lock()
+			e.srv.mcache.shown = nil
+			e.srv.mcache.mu.Unlock()
+			for range 3 {
+				run(small)
+			}
+			if onItsWay {
+				close(goOn)
+			}
+			wg.Wait()
+			if got := e.balance(dan); got != left*credits.Unit {
+				t.Errorf("%s credits, large one on its way %v: %s left, want %d", has, onItsWay, got, left)
+			}
+			e.creditsOK()
+		}
 	}
 }

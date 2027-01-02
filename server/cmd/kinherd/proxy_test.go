@@ -23,12 +23,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/coder/websocket"
 
 	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/fakenode"
+	"kinherd.dev/hub/server/internal/jsonobj"
 	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/server"
 	"kinherd.dev/hub/server/internal/store"
@@ -273,7 +275,9 @@ func TestProxyServesAHostedHub(t *testing.T) {
 	}{
 		{"POST", "/responses", `{}`, 404, "/chat/completions"},
 		{"GET", "/chat/completions", ``, 405, "POST"},
-		{"POST", "/chat/completions", `[]`, 400, "JSON object"},
+		{"POST", "/chat/completions", `[]`, 400, `"body must be a JSON object: not a JSON object"`},
+		{"POST", "/chat/completions", `{"model":"llm"} x`, 400, `"body must be a JSON object: one JSON object only"`},
+		{"POST", "/embeddings", `{"model":"text"` + strings.Repeat(`,"a":1`, jsonobj.MaxFields) + `}`, 400, `"body must be a JSON object: at most 10000 fields"`},
 		{"POST", "/chat/completions", `{}`, 400, "model"},
 		{"POST", "/chat/completions", `{"model":"nope","messages":[]}`, 404, "model_not_found"},
 		{"POST", "/chat/completions", `{"model":"llm","messages":[]}`, 400, "messages"}, // the device's own words, sealed on the way
@@ -285,7 +289,7 @@ func TestProxyServesAHostedHub(t *testing.T) {
 		{"POST", "/embeddings", `{"model":"text","input":"x","dimensions":3}`, 400, "8-dimensional"},
 	} {
 		if res, body := ask(t, c.method, base+c.path, c.body); res.StatusCode != c.status || !strings.Contains(body, c.text) || !strings.Contains(body, `"type":"`) {
-			t.Errorf("%s %s %s: %d %s", c.method, c.path, c.body, res.StatusCode, body)
+			t.Errorf("%s %s %.100s: %d %s", c.method, c.path, c.body, res.StatusCode, body)
 		}
 	}
 
@@ -301,6 +305,17 @@ func TestProxyServesAHostedHub(t *testing.T) {
 	}
 	if s := out.String(); strings.Contains(s, key) || strings.Contains(s, "secret") || !strings.Contains(s, `pinned      "phone" `) {
 		t.Errorf("output: %s", s)
+	}
+}
+
+func TestProxyBodyThatDoesNotArrive(t *testing.T) {
+	p := &proxy{hosts: []string{"127.0.0.1:1"}}
+	req := httptest.NewRequest("POST", "http://127.0.0.1:1/openai/v1/chat/completions", iotest.ErrReader(io.ErrUnexpectedEOF))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	p.ServeHTTP(w, req)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), `"could not read the body"`) {
+		t.Errorf("%d %s", w.Code, w.Body)
 	}
 }
 

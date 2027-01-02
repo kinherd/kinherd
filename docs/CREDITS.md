@@ -469,7 +469,8 @@ hub leaves alone.
 `POST /v1/credits/stop`, and the button "Stop offering all my devices" on the account page, make every listing of the
 account private in one step: all devices, all models, the paused ones too. Strangers then get no new request to them. A
 request that runs ends as usual and is paid. Prices, the owner's own use and what is shared in a
-[group](GROUPS.md) stay as they are. The call needs a client key with scope `listings:write` (or the admin key with
+[group](GROUPS.md) stay as they are, and a paused model stays paused. The market page and the key list leave the offers out
+from then on. The call needs a client key with scope `listings:write` (or the admin key with
 `?owner=`) and answers `{"owner", "stopped": [listings]}`, the ones it changed. To offer a model again, turn its switch on.
 
 ## Ledger schema
@@ -552,8 +553,8 @@ and sharing it with the switch ends the pause.
 - `POST /account/credits/keys/{id}/reach` (`reach` = `market|own`): whether a key may use other accounts' devices. With
   `maxPrice` it sets the key's limit (empty: none of its own); `reach` may then be left out and stays as it is.
   `cheapest` = `1` takes the cheapest device first, and `0` ends that.
-- `POST /account/credits/stop`: see "Stop offering everything". The page then names what was switched off, or says that
-  nothing is offered.
+- `POST /account/credits/stop`: see "Stop offering everything". The page then names what was switched off, the
+  paused models too, or says that nothing is offered.
 - `POST /account/credits/report` (`entry`, `reason`): see "Reports".
 
 The account's activity shows them: "Changed the price of <device> <model>", "Changed what a key may spend", "Stopped

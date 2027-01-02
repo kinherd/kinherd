@@ -198,8 +198,10 @@ func TestAccountCreditsStopAll(t *testing.T) {
 				t.Error("a second time is in the list of activity")
 			}
 			e.share("bob.tv", "stub-embed")
-			if _, page := bob.get(res.Header.Get("Location")); strings.Contains(page, nothing) {
-				t.Error("the page says that nothing is offered, and something is")
+			for _, at := range []string{loc, res.Header.Get("Location")} {
+				if _, page := bob.get(at); strings.Contains(page, nothing) || strings.Contains(page, "Switched off:") {
+					t.Error("the page says that nothing is offered, and something is")
+				}
 			}
 			for range 120 {
 				bob.form("/account/credits/share", bob.csrf("/account/security"), url.Values{})
@@ -212,6 +214,69 @@ func TestAccountCreditsStopAll(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The button also ends the offers that nobody could use just then, and the page names them: of a device that rests, of one
+// that is away, of a paused model and of one that only its owner can use.
+func TestAccountCreditsStopWhatIsNotServed(t *testing.T) {
+	e, _, bob, _, seller, node := creditsPageEnv(t, false)
+	e.ownerKey("bob.old", store.KindNode, seller) // never connected
+	e.sealedNode(seller, "bob.pc", fakenode.Options{Models: []protocol.Model{fakenode.ChatModel("talk")}})
+	for _, l := range [][2]string{{"bob.tv", "stub-embed"}, {"bob.tv", "clip"}, {"bob.old", "stub-embed"}, {"bob.pc", "talk"}} {
+		e.share(l[0], l[1])
+	}
+	if r := e.do("PUT", "/v1/listings", adminKey, []byte(`{"node":"bob.tv","model":"clip","enabled":false}`)); r.status != 200 {
+		t.Fatalf("pause: %d %s", r.status, r.body)
+	}
+	now := time.Now()
+	for buyer := range int64(2) {
+		for range restDeviceRuns {
+			e.srv.mcache.rests.note(1000+buyer, node, sideDevice, now)
+		}
+	}
+	talk := shareBlock(keyIDOf(t, e, "bob.pc"), "talk")
+	const noEffect = "Sharing is switched on for it, but has no effect."
+	_, page := bob.get("/account/credits")
+	lacks(t, "the model for its owner, before", text(blockOf(t, page, talk)), onlyYou, noEffect)
+	lacks(t, "the device that rests, before", text(blockOf(t, page, shareBlock(node, "stub-embed"))), "Shared, not offered")
+	res, _ := bob.form("/account/credits/stop", bob.csrf("/account/credits"), url.Values{})
+	_, page = bob.get(res.Header.Get("Location"))
+	lacks(t, "the page", text(page), "Switched off: stub-embed on old, talk on pc, clip on tv (still paused), stub-embed on tv. Strangers can no longer start a request")
+	if got := text(blockOf(t, page, talk)); !strings.Contains(got, onlyYou) || strings.Contains(got, noEffect) {
+		t.Errorf("the model for its owner: %s", got)
+	}
+	lacks(t, "the paused model", text(blockOf(t, page, shareBlock(node, "clip"))), "Paused: nobody can use it now")
+	lacks(t, "the device that rests", text(blockOf(t, page, shareBlock(node, "stub-embed"))), "Private", "Others cannot use it for credits for another 10 minutes")
+	ls, err := e.st.ListingsForOwner(seller)
+	if err != nil || len(ls) != 4 {
+		t.Fatalf("%d listings, %v", len(ls), err)
+	}
+	for _, l := range ls {
+		if l.Visibility != store.VisibilityPrivate || l.Enabled != (l.Model != "clip") {
+			t.Errorf("afterwards: %+v", l)
+		}
+	}
+}
+
+// The market page and the key list have the offers until the button is used and not once more, and no browser keeps the page.
+func TestStoppedOffersLeaveTheMarketAtOnce(t *testing.T) {
+	e, _, bob, buyer, _, _ := creditsPageEnv(t, false)
+	key := e.ownerKey("alice.app", store.KindClient, buyer)
+	e.share("bob.tv", "clip")
+	check := func(want bool) {
+		t.Helper()
+		for _, path := range []string{"/public/market", "/public/v1/market"} {
+			if r := e.do("GET", path, "", nil); r.status != 200 || strings.Contains(string(r.body), "clip") != want || r.header.Get("Cache-Control") != "no-cache" {
+				t.Errorf("offered %v, %s: %d %q %s", want, path, r.status, r.header.Get("Cache-Control"), r.body)
+			}
+		}
+		if _, ks, r := e.sealingKeys(key, "clip"); (len(ks) == 1) != want {
+			t.Errorf("offered %v, the key list: %d %s", want, r.status, r.body)
+		}
+	}
+	check(true)
+	bob.form("/account/credits/stop", bob.csrf("/account/credits"), url.Values{})
+	check(false)
 }
 
 // Beside the switches stand three facts, each from the setting that decides it.

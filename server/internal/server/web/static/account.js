@@ -180,6 +180,7 @@
         showError(form.closest("section"), "");
         if (state) state.textContent = i.checked ? state.dataset.shared : "Private";
         form.closest("li")?.querySelector("[data-paused]")?.remove(); // what the switch saves ends a pause
+        if (i.checked) document.querySelector("[data-stopped]")?.remove(); // it says that nothing is offered
         const all = document.getElementById("stop-all");
         if (all) all.hidden = !document.querySelector("input[data-autosubmit]:checked");
         if (status) status.textContent = i.getAttribute("aria-label") + ": " + (i.checked ? "on" : "off");

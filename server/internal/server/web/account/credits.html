@@ -6,8 +6,8 @@
 {{if .Unavailable}}
 <section class="card"><p class="muted">Credits are not available right now. Try again in a little while.</p></section>
 {{else}}
-{{with .Stopped}}<p class="notice" role="status">Switched off: {{.}}. Strangers can no longer start a request on your devices. One that runs now still ends and is paid. You can use your devices as before, and your prices are kept.{{if $.Groups}} Devices you share in a group stay shared there.{{end}}</p>{{end}}
-{{if .NothingLeft}}<p class="notice" role="status">Nothing is offered to strangers now.{{if .Groups}} Devices you share in a group stay shared there.{{end}}</p>{{end}}
+{{with .Stopped}}<p class="notice" role="status" data-stopped>Switched off: {{.}}. Strangers can no longer start a request on your devices. One that runs now still ends and is paid. You can use your devices as before, and your prices are kept.{{if $.Groups}} Devices you share in a group stay shared there.{{end}}</p>{{end}}
+{{if .NothingLeft}}<p class="notice" role="status" data-stopped>Nothing is offered to strangers now.{{if .Groups}} Devices you share in a group stay shared there.{{end}}</p>{{end}}
 <p class="sr" role="status" aria-live="polite" id="share-status"></p>
 <section class="usage" aria-label="Balance">
   <div class="card">

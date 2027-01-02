@@ -288,7 +288,7 @@ func (s *Server) whyNotOffered(n nodes.Info, mo protocol.Model) string {
 	}
 	if now := time.Now(); n.KeyID != 0 {
 		if r := s.mcache.rests.of(0, n.KeyID, now); r.why != restNot {
-			return fmt.Sprintf("Not offered for credits for %s: this device did not answer requests of several accounts, or not in a readable way. It comes back by itself.", r.minutes(now))
+			return fmt.Sprintf("Others cannot use it for credits for another %s: this device did not answer requests of several accounts, or not in a readable way. This ends by itself.", r.minutes(now))
 		}
 	}
 	return ""

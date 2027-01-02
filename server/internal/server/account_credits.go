@@ -263,6 +263,9 @@ func (a *accounts) creditsPage(w http.ResponseWriter, r *http.Request, sess stor
 		return slices.ContainsFunc(d.Models, func(m creditModel) bool { return m.Shared })
 	})
 	data["Offering"] = offering
+	if offering { // again, since the button was used
+		delete(data, "Stopped")
+	}
 	data["NothingLeft"] = !offering && data["Stopped"] == "" // the button found nothing, for example when it was tapped twice
 	a.render(w, r, "credits", data, status)
 }
@@ -542,8 +545,12 @@ func (a *accounts) stoppedAt(u store.User, at string) (string, error) {
 	ls, err := a.s.st.ListingsForOwner(u.Owner)
 	var names []string
 	for _, l := range ls {
-		if l.Enabled && l.Visibility == store.VisibilityPrivate && strconv.FormatInt(l.UpdatedAt.UnixMilli(), 10) == at {
-			names = append(names, l.Model+" on "+shortName(u, l.Node))
+		if l.Visibility == store.VisibilityPrivate && strconv.FormatInt(l.UpdatedAt.UnixMilli(), 10) == at {
+			name := l.Model + " on " + shortName(u, l.Node)
+			if !l.Enabled {
+				name += " (still paused)"
+			}
+			names = append(names, name)
 		}
 	}
 	if n := len(names) - 10; n > 0 {

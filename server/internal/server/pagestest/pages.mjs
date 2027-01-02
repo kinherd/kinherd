@@ -400,6 +400,22 @@ try {
     assert.doesNotMatch(await block.innerText(), /Paused/)
   }
 
+  console.log('the button that stops all, and a switch used after it')
+  const stopAll = page.locator('#stop-all'), notice = page.locator('.notice')
+  await page.click('label.switch')
+  await stopAll.locator('summary').click()
+  await stopAll.locator('button').click()
+  await page.waitForURL('**/account/credits?stopped=*')
+  assert.match(await notice.innerText(), /^Switched off: stub-embed on tv\. Strangers can no longer start a request/)
+  assert.equal(await stopAll.isVisible(), false)
+  await page.click('label.switch')
+  await stopAll.waitFor()
+  assert.equal(await notice.count(), 0, 'the page says that nothing is offered, and something is')
+  await page.reload()
+  assert.equal(await notice.count(), 0, 'the same after a reload')
+  await page.click('label.switch')
+  await stopAll.waitFor({ state: 'hidden' })
+
   console.log('a switch used while signed out leads to sign-in')
   const cookies = await ctx.cookies()
   await ctx.clearCookies()

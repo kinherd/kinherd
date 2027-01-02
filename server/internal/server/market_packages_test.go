@@ -214,7 +214,7 @@ func TestOwnerReadsThatADeviceRests(t *testing.T) {
 		t.Errorf("one buyer: %q", got)
 	}
 	note(1002)
-	const why = "Not offered for credits for 10 minutes: this device did not answer requests of several accounts, or not in a readable way. It comes back by itself."
+	const why = "Others cannot use it for credits for another 10 minutes: this device did not answer requests of several accounts, or not in a readable way. This ends by itself."
 	if got := block(); !strings.Contains(got, "Shared, not offered") || !strings.Contains(got, why) {
 		t.Errorf("two buyers: %q", got)
 	}

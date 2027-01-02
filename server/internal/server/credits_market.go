@@ -93,6 +93,9 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 			continue
 		}
 		o.named = shares().Device(c.KeyID)
+		if !o.named && s.notOffered(c.Model, c.Device.OS) != "" { // access.go: not one of the hub's packages
+			continue
+		}
 		if !s.perBuyerOffer(&o, b, c) { // alias.go: market.requirePerBuyerKeys
 			continue
 		}

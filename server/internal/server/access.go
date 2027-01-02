@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"slices"
@@ -284,6 +285,30 @@ func (s *Server) shareable(mo protocol.Model) bool {
 	}
 	sum, task := s.storeManifest(mo.ID, mo.Version)
 	return sum != "" && task == protocol.TaskChat && subtle.ConstantTimeCompare([]byte(sum), []byte(mo.ManifestSHA256)) == 1
+}
+
+// notOffered is why mo, on a device with the operating system os, is not for sale to accounts that do not know the device,
+// in words for its owner; "" when it may be. The device must name the signed package it runs by the SHA-256 of its manifest,
+// and the package store must have the same one. A Linux or Mac node names it since version 0.3.2, so without a name its
+// model is a folder that nobody signed. An Android app that does not name it yet stays on offer until market.requirePackageDigest.
+// Like in shareable the digest is the node's claim.
+func (s *Server) notOffered(mo protocol.Model, os string) string {
+	computer := strings.HasPrefix(os, "Linux ") || strings.HasPrefix(os, "macOS")
+	switch {
+	case mo.Local, mo.ManifestSHA256 == "" && computer:
+		return "Not offered for credits: this model was not loaded from a signed package, or the node is older than version 0.3.2."
+	case mo.ManifestSHA256 == "" && (s.cfg.Market.RequirePackageDigest || mo.Task == protocol.TaskChat):
+		return "Not offered for credits: the app on this device does not say which signed package it runs."
+	case mo.ManifestSHA256 == "":
+		return ""
+	}
+	switch sum, _ := s.storeManifest(mo.ID, mo.Version); sum {
+	case mo.ManifestSHA256:
+		return ""
+	case "":
+		return fmt.Sprintf("Not offered for credits: this hub has no package of version %s of this model, so it cannot check what the device runs.", mo.Version)
+	}
+	return fmt.Sprintf("Not offered for credits: the package on this device is not the one that this hub has as version %s.", mo.Version)
 }
 
 // ownFirst keeps the order but moves devices shared through trusted groups after the buyer's own and listed ones,
@@ -666,7 +691,7 @@ func (s *Server) listingIndex() map[string]store.Listing {
 
 // nodeModelVisible reports whether p may see model id on a node of owner (any state: also offline or busy
 // nodes): the owner's own nodes unless the listing is paused, other owners' nodes only with an enabled market
-// listing.
+// listing of a model that is for sale to p.
 func (s *Server) nodeModelVisible(p *auth.Principal, node string, owner int64, mo protocol.Model, listings map[string]store.Listing) bool {
 	id := mo.ID
 	if p.Kind == auth.KindAdmin { // the operator sees every node (management view); routing is limited in offers()
@@ -676,5 +701,15 @@ func (s *Server) nodeModelVisible(p *auth.Principal, node string, owner int64, m
 	if owner == p.Owner {
 		return !listed || l.Owner != owner || l.Enabled // a paused listing hides it from its owner too
 	}
-	return s.crossOwner(p) && listed && l.Owner == owner && l.Enabled && l.Visibility == store.VisibilityMarket && s.shareable(mo)
+	if !s.crossOwner(p) || !listed || l.Owner != owner || !l.Enabled || l.Visibility != store.VisibilityMarket || !s.shareable(mo) {
+		return false
+	}
+	if !s.creditsMode() {
+		return true
+	}
+	if dev, ok := s.nodes.Device(node); ok && s.notOffered(mo, dev.OS) == "" {
+		return true
+	}
+	key, _, err := s.st.NodeKeyByName(node)
+	return err == nil && s.knowsDevice(p.Owner, key)
 }

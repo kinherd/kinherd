@@ -61,7 +61,7 @@ func (r *restRig) device(owner int64, name string, private bool, o fakenode.Opti
 	o.Seen = func(protocol.Run) { n.Add(1) }
 	job, id := r.sealedNode(owner, name, o)
 	r.jobs[name], r.hits[name] = job, n
-	if !private {
+	if !private { // its model is stub-embed
 		r.share(name, "stub-embed")
 	}
 	return id
@@ -385,6 +385,7 @@ func TestKnownDevicesNeverRest(t *testing.T) {
 type friends struct {
 	*restRig
 	alice, bob, group int64
+	browsers          map[string]*acctBrowser
 }
 
 func newFriends(t *testing.T, mut ...func(*config.Config)) *friends {
@@ -398,9 +399,10 @@ func newFriends(t *testing.T, mut ...func(*config.Config)) *friends {
 	})
 	installMarketLedger(e)
 	e.pushTable(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"welcomeGrant":20,"models":{"stub-embed":1}}`)
-	f := &friends{restRig: &restRig{env: e, keys: map[string]string{}, jobs: map[string]*ecdh.PrivateKey{}, hits: map[string]*atomic.Int64{}}}
+	f := &friends{restRig: &restRig{env: e, keys: map[string]string{}, jobs: map[string]*ecdh.PrivateKey{}, hits: map[string]*atomic.Int64{}}, browsers: map[string]*acctBrowser{}}
 	for _, h := range []string{"alice", "bob"} {
-		e.acctBrowser().register(newAuthenticator(), h, "")
+		f.browsers[h] = e.acctBrowser()
+		f.browsers[h].register(newAuthenticator(), h, "")
 	}
 	users, _ := e.st.Users()
 	for _, u := range users {

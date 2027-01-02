@@ -148,6 +148,9 @@ type Market struct {
 	// PerBuyerTimeoutMS is how long a buyer's first request to a device waits for its bundle (default 3000).
 	PerBuyerCache     int `yaml:"perBuyerCache"`
 	PerBuyerTimeoutMS int `yaml:"perBuyerTimeoutMs"`
+	// RequirePackageDigest: other accounts' devices are offered only when they say which signed package they run
+	// (docs/CREDITS.md, "Only our packages"). Off (the default): an Android app that does not say it is still offered.
+	RequirePackageDigest bool `yaml:"requirePackageDigest"`
 }
 
 // Alerts configures budget alert webhooks (docs/SERVER.md, "Budgets, teams and alerts").
@@ -852,6 +855,7 @@ func applyEnv(c *Config, env func(string) string) error {
 	boolean("AIGW_MARKET_REQUIRE_PER_BUYER_KEYS", &c.Market.RequirePerBuyerKeys)
 	num("AIGW_MARKET_PER_BUYER_CACHE", &c.Market.PerBuyerCache)
 	num("AIGW_MARKET_PER_BUYER_TIMEOUT_MS", &c.Market.PerBuyerTimeoutMS)
+	boolean("AIGW_MARKET_REQUIRE_PACKAGE_DIGEST", &c.Market.RequirePackageDigest)
 	return errors.Join(errs...)
 }
 

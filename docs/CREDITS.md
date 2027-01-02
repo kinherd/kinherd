@@ -47,6 +47,7 @@ Both modes share the wallet, the holds, the double-entry ledger and the fee (`in
 | `market.requirePerBuyerKeys` | `AIGW_MARKET_REQUIRE_PER_BUYER_KEYS` | off | with `market.perBuyerKeys`: offer other accounts only devices with per-buyer keys |
 | `market.perBuyerCache` | `AIGW_MARKET_PER_BUYER_CACHE` | 1024 | per-buyer bundles kept per node connection |
 | `market.perBuyerTimeoutMs` | `AIGW_MARKET_PER_BUYER_TIMEOUT_MS` | 3000 | how long a buyer's first request to a device waits for its per-buyer bundle |
+| `market.requirePackageDigest` | `AIGW_MARKET_REQUIRE_PACKAGE_DIGEST` | off | offer other accounts' devices only when they say which signed package they run ("Only the hub's packages") |
 
 Credits mode is `market.enabled` and `market.priceTable` together. In hosted mode (`hosted: true`) the market is
 allowed only in credits mode: startup refuses `market.enabled` without `market.priceTable`.
@@ -112,10 +113,10 @@ above, 12 for `clip-vit-b16` means 12, 48 and 100.
   table: suggested prices, not what one device asks. `GET /public/v1/market` has the lowest, middle and highest price
   owners ask now for a small request, per model and without names. Like "On offer now" on the account page it
   leaves out what no account outside the groups of a device's owner can get: a device that is frozen, rests for everybody
-  or has no sealing key, one whose owner may not earn that much today, a revoked model, a chat model that is not a signed package of this
-  hub or runs on a node that refuses sealed chats, every device while the hub's revocation list is out of date, and a
-  device that does not apply that list or lacks what `market.requireSealAlias` or `market.requirePerBuyerKeys` asks
-  for. `/public/market` shows the same as a page, for every size and next to the suggested prices, without the test
+  or has no sealing key, one whose owner may not earn that much today, a revoked model, a model that is not one of the
+  hub's packages ("Only the hub's packages"), a chat model on a node that refuses sealed chats, every device while the
+  hub's revocation list is out of date, and a device that does not apply that list or lacks what
+  `market.requireSealAlias` or `market.requirePerBuyerKeys` asks for. `/public/market` shows the same as a page, for every size and next to the suggested prices, without the test
   model `stub-embed`. Without credits mode it answers 404.
 
 The price is for one request, however long a chat answer gets: nodes report tokens and nothing signs them. A device
@@ -201,7 +202,8 @@ routing preference:
 2. devices shared with the buyer in a trusted group: free;
 3. other accounts' enabled market listings on this hub of a model with a table price, within the key's limit, whose
    node reports owner protections, is not frozen, has room under `market.nodeInFlight`, and whose owner may still earn
-   today, and which does not rest for this buyer ("When a device rests"): priced.
+   today, which runs one of the hub's packages ("Only the hub's packages"), and which does not rest for this buyer ("When a
+   device rests"): priced.
 
 Tiers 1 and 2 are never refused for credits. `GET /v1/sealing/keys` lists the job keys in that order, each with a
 `"price"`: `{"own": true}`, `{"shared": true}`, or `{"credits": {"S", "M", "L"}}`, what this device asks; priced
@@ -251,6 +253,33 @@ is not sealed. The answer keeps `"price"` (`credits`, `sizeClass`, and `priceVer
 - `market.nodeInFlight` counts other accounts' priced requests a node is serving; a node at the cap is left out of
   `GET /v1/sealing/keys`, and a request addressed to it answers `429 busy` with `Retry-After`.
 - A key of reach `own`, the admin key and operator keys never use tier 3.
+
+### Only the hub's packages
+
+A buyer cannot see what a stranger's device runs under the name of a model. So accounts that do not know a device buy a
+model on it only when the device names the signed package it loaded: the SHA-256 of its manifest, `manifestSha256` in the
+hello ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)). It must be the manifest of that id and version in the hub's package store.
+
+| The device says | Offered for credits |
+|---|---|
+| the digest of the hub's package | yes |
+| another digest | no |
+| a digest, and the hub has no package of this id and version | no |
+| no digest, on a Linux or Mac node | no: since version 0.3.2 these nodes name every signed package, so the model is a folder that nobody signed, or the node is older |
+| no digest, on any other device, such as the Android app 0.3.7 | yes for models other than chat; no when `market.requirePackageDigest` is on |
+| `local` (a file without a package) | no |
+
+- When the hub does not have the package, it has nothing to compare the digest with. Such a model is not offered: otherwise
+  any digest would do together with an invented version. The owner reads the reason. To offer the model again, upload the
+  package in this version.
+- The digest is what the device says, not a proof: a dishonest device can repeat one that it read in the store.
+- The owner's own keys and the members of a group keep every model. So does an account that knows the device from a group and
+  pays for another model on it. For them only the rules for chat models in [LLM.md](LLM.md) count.
+- The owner reads why a model is not offered on the page Credits, and a program in `notOffered` of `GET /v1/listings`, also
+  before the model is shared. While a device rests for everybody, the same place says so. `notOffered` is missing when
+  there is nothing to say.
+- When you turn `market.requirePackageDigest` on, every device with an app that does not name its package leaves the market.
+  `GET /v1/nodes` with the admin key shows the `version` of each device's app.
 
 ### When a device rests
 
@@ -461,7 +490,8 @@ Any client key of the owner (the admin key with `?owner=`). `403 market_disabled
 
 `/account/credits` (signed in, credits mode): available, pending (and when the next lot becomes available), held,
 today's earnings against the cap, the suggested prices, the history (`?before=` for older entries), spend and earnings
-per day for 30 days, and the account's devices × models with a switch to share each for credits.
+per day for 30 days, and the account's devices × models with a switch to share each for credits and, where it is so, the
+reason why the model is not offered to others.
 
 - `POST /account/credits/share` (`node`, `model`, `on` = `1|0`): turns the listing on the market on or off. With a field
   `price` instead of `on` it changes only the price of a small request; empty follows the suggested price.

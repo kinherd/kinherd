@@ -178,7 +178,7 @@
           throw new Error(why ? why.textContent : "");
         }
         showError(form.closest("section"), "");
-        if (state) state.textContent = i.checked ? (state.hasAttribute("data-not-serving") ? "Shared, not serving now" : "Shared now") : "Private";
+        if (state) state.textContent = i.checked ? state.dataset.shared : "Private";
         if (status) status.textContent = i.getAttribute("aria-label") + ": " + (i.checked ? "on" : "off");
       } catch (e) {
         i.checked = was;

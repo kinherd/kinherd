@@ -274,6 +274,24 @@ type listingRow struct {
 	Enabled    bool              `json:"enabled"`
 	Visibility string            `json:"visibility"`
 	Suggestion market.Suggestion `json:"suggestion"`
+	NotOffered string            `json:"notOffered,omitempty"` // why other accounts cannot buy it, listed or not
+}
+
+// whyNotOffered says to its owner why model mo of node n is not for sale to accounts that do not know the device: its package,
+// or that the device rests for everybody; "" when it is, and without credits.
+func (s *Server) whyNotOffered(n nodes.Info, mo protocol.Model) string {
+	if !s.creditsMode() {
+		return ""
+	}
+	if why := s.notOffered(mo, n.Device.OS); why != "" {
+		return why
+	}
+	if now := time.Now(); n.KeyID != 0 {
+		if r := s.mcache.rests.of(0, n.KeyID, now); r.why != restNot {
+			return fmt.Sprintf("Not offered for credits for %s: this device did not answer requests of several accounts, or not in a readable way. It comes back by itself.", r.minutes(now))
+		}
+	}
+	return ""
 }
 
 // suggestion prices model on a node from what the hub knows. In credits mode it is the table's price, and LatencySource
@@ -330,7 +348,7 @@ func (s *Server) listingRows(owner int64) ([]listingRow, error) {
 			seen[k] = true
 			row := listingRow{Node: n.Name, Model: m.ID, Version: m.Version, Online: n.Online, Class: s.classOf(m.ID, m.Backend, n.Device),
 				Listing: explicit[k], Enabled: true, Visibility: store.VisibilityPrivate,
-				Suggestion: s.suggestion(n.Name, m.ID, m.Backend, n.LatencyMS[m.ID], n.Device, mkt)}
+				Suggestion: s.suggestion(n.Name, m.ID, m.Backend, n.LatencyMS[m.ID], n.Device, mkt), NotOffered: s.whyNotOffered(n, m)}
 			rows = append(rows, row)
 		}
 	}

@@ -61,10 +61,11 @@ type creditPriceRow struct {
 }
 
 type creditModel struct {
-	ID, Model string // ID: of its block on the page
-	Shared    bool
-	Serving   bool // in the device's current report and the device serves now: others can use it
-	Priced    bool // the table has a price; the rest is empty without one
+	ID, Model  string // ID: of its block on the page
+	Shared     bool
+	Serving    bool   // in the device's current report and the device serves now: others can use it
+	NotOffered string // why others cannot use it although the device serves it, or ""
+	Priced     bool   // the table has a price; the rest is empty without one
 
 	Own, Suggested string      // the owner's price of a small request ("" when there is none), and the table's
 	Asks, Gets     creditSizes // what others pay, and what of it the owner gets
@@ -282,15 +283,20 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 		listings[l.Node+"\x00"+l.Model] = l
 	}
 	live := map[int64][]string{}
+	notOffered := map[string]string{} // by block
 	online := map[int64]bool{}
 	pausedWhy := map[int64]string{}
 	for _, n := range a.s.nodes.Snapshot() {
+		if !slices.ContainsFunc(ks, func(k store.Key) bool { return k.ID == n.KeyID }) {
+			continue
+		}
 		online[n.KeyID] = n.Online
 		if n.Online && n.Protections != nil && !n.Protections.Serving {
 			pausedWhy[n.KeyID] = firstNonEmpty(n.Protections.Reason, "paused by its owner protections")
 		}
 		for _, m := range n.Models {
 			live[n.KeyID] = append(live[n.KeyID], m.ID)
+			notOffered[shareBlock(n.KeyID, m.ID)] = a.s.whyNotOffered(n, m)
 		}
 	}
 	var devs []creditDevice
@@ -347,6 +353,7 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 			// shared or not, nobody can use it right now
 			l := listings[k.Name+"\x00"+id]
 			m := creditModel{ID: shareBlock(k.ID, id), Model: id, Shared: offered(l), Serving: d.Online && d.Paused == "" && reported[id]}
+			m.NotOffered = notOffered[m.ID]
 			if havePrices {
 				l.Model = id
 				if !m.Shared && a.s.leftover(table, l) { // what the switch will do

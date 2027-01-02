@@ -219,3 +219,12 @@ form.sharegroup label { margin-bottom: 0; }
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
 .button.disabled, .button[aria-disabled=true] { opacity: .6; cursor: default; }
+
+/* the overview's two ways */
+.ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: .75rem; margin-top: .75rem; }
+.way { min-width: 0; padding: .9rem; border: 1px solid var(--line); border-radius: 10px; background: var(--subtle); }
+.way h3 { margin: 0 0 .25rem; }
+.way p { margin: 0 0 .6rem; }
+.way p:last-child { margin-bottom: 0; }
+.way code { background: var(--card); display: inline-block; max-width: 100%; }
+.twoways pre { white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -1,7 +1,7 @@
 {{/* SPDX-License-Identifier: Apache-2.0 */ -}}
 {{define "content"}}
 <h1>Overview</h1>
-<p class="lead">{{if .User.DisplayName}}{{.User.DisplayName}}{{else}}{{.User.Handle}}{{end}}. Your devices run the models; your keys let apps and scripts use them.</p>
+<p class="lead">{{if .User.DisplayName}}{{.User.DisplayName}}{{else}}{{.User.Handle}}{{end}}. {{if .Own}}Use models on your own devices for free, or on other people's devices for credits.{{else}}Your devices run the models; your keys let apps and scripts use them.{{end}}</p>
 {{if .Invites}}<p class="card warnbox">You have {{.Invites}} group invitation{{if gt .Invites 1}}s{{end}} waiting. <a href="/account/groups">Open Groups</a> to join or decline.</p>{{end}}
 {{with .Secret}}
 <section class="card secret">
@@ -14,7 +14,7 @@
 </section>
 {{end}}
 {{with .Error}}<p class="error">{{.}}</p>{{end}}
-{{if .CreditsAvailable}}<p class="balance-line">Credits available: <b>{{.CreditsAvailable}}</b> <a href="/account/credits">Details</a></p>{{end}}
+{{if .Own}}{{template "ways" .}}{{else if .CreditsAvailable}}<p class="balance-line">Credits available: <b>{{.CreditsAvailable}}</b> <a href="/account/credits">Details</a></p>{{end}}
 
 <section class="usage" aria-label="Usage">
   <div class="card">
@@ -34,7 +34,7 @@
   </div>
 </section>
 
-{{if .Guide}}
+{{if and .Guide (not .Own)}}
 <section class="card" aria-labelledby="guide-h">
   <h2 id="guide-h">Get started</h2>
   <p class="muted">Three steps from nothing to a working request.</p>
@@ -55,9 +55,7 @@
       <span class="dot">{{if .StepRequest}}&#10003;{{else}}3{{end}}</span>
       <div class="body"><h3>Try a request</h3>
         {{if .StepRequest}}<p class="state">Done: your key has been used.</p>
-        {{else}}<p class="muted">Run this from a terminal, with your key in place of <code>YOUR_KEY</code>.</p>
-        <pre>{{.TryCurl}}</pre>
-        {{if .SealedOnly}}<p class="muted small">It lists the models your key may use. A request to a model is sealed end to end, so {{$.Brand}} cannot read it: send it with the <a href="https://github.com/kinherd/kinherd/tree/main/sdk/python#readme">Python client</a> (<code>kinherd.sealing</code>), or through <a href="https://github.com/kinherd/kinherd/blob/main/docs/PROXY.md"><code>kinherd proxy</code></a>.</p>{{end}}{{end}}</div>
+        {{else}}{{template "tryit" .}}{{end}}</div>
     </li>
   </ol>
 </section>
@@ -126,5 +124,39 @@
       <input type="checkbox" name="credits" value="1"><span class="knob" aria-hidden="true"></span></label>{{end}}
     <div class="actions"><button type="submit">Create key</button></div>
   </form>
+</section>
+{{end}}
+{{define "tryit"}}<p class="muted">Run this from a terminal, with your key in place of <code>YOUR_KEY</code>.</p>
+  <pre>{{.TryCurl}}</pre>
+  {{if .SealedOnly}}<p class="muted small">It lists the models your key may use. A request to a model is sealed end to end, so {{$.Brand}} cannot read it: send it with the <a href="https://github.com/kinherd/kinherd/tree/main/sdk/python#readme">Python client</a> (<code>kinherd.sealing</code>), or through <a href="https://github.com/kinherd/kinherd/blob/main/docs/PROXY.md"><code>kinherd proxy</code></a>.</p>{{end}}{{end}}
+{{define "names"}}{{range $i, $m := .Models}}{{if $i}}, {{end}}<code>{{$m}}</code>{{end}}{{if .More}} and {{.More}} more{{end}}{{end}}
+{{define "ways"}}
+<section class="card twoways" aria-labelledby="ways-h">
+  <h2 id="ways-h">{{if .Guide}}Get started{{else}}Two ways to use models{{end}}</h2>
+  <div class="ways">
+    <div class="way" data-own="{{.Own.State}}">
+      <h3>Use your own devices</h3>
+      <p class="muted">Free, no credits. Your requests run on the phones, TVs and computers you connect.</p>
+      {{if eq .Own.State "none"}}{{if .Guide}}<p>You have no device yet. <a href="/account/devices#get">Get the app or the node</a>, then pair the device with a code.</p>
+      <p><a class="button" href="/account/devices">Add a device</a></p>
+      {{else}}<p>You have no device yet. <a href="/account/devices">Add a device</a></p>{{end}}
+      {{else if eq .Own.State "offline"}}<p>None of your devices is connected now. A device connects by itself when it has internet and Kinherd runs on it.</p>
+      {{else if eq .Own.State "empty"}}<p>Connected, but no model is ready. On a computer, <a href="https://kinherd.dev/docs/getting-started/quickstart/#3-give-it-a-chat-model">add a chat model</a>. A phone or TV gets its models from recipes: see Recipes in its app.</p>
+      {{else if eq .Own.State "waiting"}}<p>Connected, but no model is served now{{with .Own.Why}}: {{.}}{{end}}.</p>
+      {{else}}<p>Ready now: {{template "names" .Own}}.</p>
+      {{if not .Keys}}<p>Your app needs a key to use them. <a href="#new-key">Create a key</a></p>{{end}}{{end}}
+    </div>
+    <div class="way" data-market="{{if .Market.Models}}open{{else}}empty{{end}}">
+      <h3>Use the market</h3>
+      <p class="muted">Other people's devices, for credits. The device that answers opens your request, so its owner could read it.</p>
+      <p>{{if .CreditsAvailable}}Credits available: <b>{{.CreditsAvailable}}</b>{{else}}Your credits could not be read just now.{{end}} <a href="/account/credits">Details</a></p>
+      <p>{{if .Market.Models}}On offer now: {{template "names" .Market}}. Credits for a small request: from {{.Market.From}}.{{else if .Market.Unread}}What is on offer could not be read just now.{{else}}Nobody else offers a model now.{{end}}</p>
+      <p>{{if .Market.Key}}You have a key that may use other accounts' devices.
+      {{- else if .Keys}}None of your keys may use other accounts' devices yet. <a href="/account/credits">Allow it for a key</a>
+      {{- else}}Your app needs a key with the switch <em>May use other accounts' devices</em> on. <a href="#new-key">Create a key</a>{{end}}</p>
+    </div>
+  </div>
+  {{if and .Guide .Keys (or .Market.Key (eq .Own.State "ready"))}}<h3>Try a request</h3>
+  {{template "tryit" .}}{{end}}
 </section>
 {{end}}

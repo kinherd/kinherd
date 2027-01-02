@@ -6,11 +6,13 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"kinherd.dev/hub/server/internal/auth"
 	"kinherd.dev/hub/server/internal/store"
 )
 
@@ -170,6 +172,7 @@ type acctNode struct {
 	Name, Link, AppVersion, Device string
 	Online                         bool
 	Models                         []string
+	Paused                         string // why it does not serve now, in its own words
 	LastSeen                       time.Time
 	Served, Failures               int64
 }
@@ -177,7 +180,7 @@ type acctNode struct {
 type acctKey struct {
 	ID                    int64
 	Name, Prefix, Scopes  string
-	Local, Shared         bool
+	Local, Shared, Market bool
 	CreatedAt             time.Time
 	LastUsedAt            *time.Time
 	Requests, Errors, Avg int64
@@ -198,11 +201,90 @@ func (a *accounts) homeWith(w http.ResponseWriter, r *http.Request, sess store.A
 			data["CreditsAvailable"] = sum.Available.String()
 		}
 	}
+	if a.s.cfg.Hosted && a.s.creditsMode() {
+		a.twoWays(data, u)
+	}
 	base := a.s.hubBase(r)
 	data["BaseURL"] = base
 	data["TryCurl"], data["SealedOnly"] = tryCurl(base, a.s.cfg.Hosted), a.s.cfg.Hosted
 	a.render(w, r, "home", data, status)
 	return true
+}
+
+// ownWay is where the account stands with its own devices.
+type ownWay struct {
+	State  string // none, offline, empty (no model), waiting (serves none of its models now) or ready
+	Why    string // waiting: the device's own words, "" when it gives none
+	Models []string
+	More   int // further models that are not named
+}
+
+// marketWay is what other accounts offer now and whether the account has a key for it.
+type marketWay struct {
+	Unread bool // the listings could not be read
+	Models []string
+	More   int
+	From   string // the lowest price of a small request
+	Key    bool
+}
+
+// twoWays adds what the overview of a hosted hub with credits says about its two uses, after overview. Its guide also ends
+// for somebody without a device, whose key was used and may use the market.
+func (a *accounts) twoWays(data map[string]any, u store.User) {
+	devices, keys := data["Nodes"].([]acctNode), data["Keys"].([]*acctKey)
+	own, market := ownWay{State: "none"}, marketWay{}
+	marketUsed := false
+	for _, k := range keys {
+		market.Key = market.Key || k.Market
+		marketUsed = marketUsed || k.Market && k.LastUsedAt != nil
+	}
+	data["Guide"] = !(len(devices) > 0 && data["StepRequest"].(bool)) && !marketUsed
+
+	p := &auth.Principal{Kind: store.KindClient, Owner: u.Owner, Reach: store.ReachOwn}
+	var ids []string
+	for _, e := range a.s.nodes.Catalog() {
+		for node := range a.s.visibleNodes(p, e.Model.ID, a.s.nodes.Candidates(e.Model.ID)) {
+			if a.s.nodes.JobKey(node) != nil { // a hosted hub passes on sealed requests only
+				ids = append(ids, e.Model.ID)
+				break
+			}
+		}
+	}
+	own.Models, own.More = firstFew(ids)
+	for _, d := range devices {
+		switch {
+		case d.Online && len(d.Models) > 0:
+			own.State, own.Why = "waiting", firstNonEmpty(own.Why, d.Paused)
+		case d.Online && own.State != "waiting":
+			own.State = "empty"
+		case own.State == "none":
+			own.State = "offline"
+		}
+	}
+	if len(ids) > 0 {
+		own.State = "ready"
+	}
+
+	ls, err := a.s.st.MarketListings()
+	market.Unread = err != nil
+	ls = a.s.forSale(slices.DeleteFunc(ls, func(l store.Listing) bool { return l.Owner == u.Owner }))
+	if len(ls) > 0 {
+		from := ls[0].Price
+		ids = nil
+		for _, l := range ls {
+			ids, from = append(ids, l.Model), min(from, l.Price)
+		}
+		slices.Sort(ids)
+		market.Models, market.More = firstFew(slices.Compact(ids))
+		market.From = from.String()
+	}
+	data["Own"], data["Market"] = own, market
+}
+
+// firstFew is the first three of ids and how many follow.
+func firstFew(ids []string) ([]string, int) {
+	n := min(len(ids), 3)
+	return ids[:n], len(ids) - n
 }
 
 // tryCurl is the first request of both checklists. Hosted mode refuses plaintext model calls (hosted.go), so there it
@@ -239,7 +321,7 @@ func (a *accounts) overview(data map[string]any, u store.User) error {
 			continue
 		}
 		ak := &acctKey{ID: k.ID, Name: shortName(u, k.Name), Prefix: k.Prefix, Scopes: strings.Join(k.Scopes, ", "),
-			Local: k.Local, Shared: k.Shared, CreatedAt: k.CreatedAt, LastUsedAt: k.LastUsedAt}
+			Local: k.Local, Shared: k.Shared, Market: k.Reach == store.ReachMarket, CreatedAt: k.CreatedAt, LastUsedAt: k.LastUsedAt}
 		clients = append(clients, ak)
 		byName[k.Name] = ak
 	}
@@ -269,6 +351,9 @@ func (a *accounts) overview(data map[string]any, u store.User) error {
 		}
 		for _, m := range n.Models {
 			an.Models = append(an.Models, m.ID)
+		}
+		if n.Protections != nil && !n.Protections.Serving {
+			an.Paused = n.Protections.Reason
 		}
 		nodes = append(nodes, an)
 	}

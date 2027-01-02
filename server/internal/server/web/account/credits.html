@@ -72,7 +72,7 @@
         </div>
       </div>{{end}}
     </li>{{end}}
-  </ul>{{else if and .Online (not .Wait)}}<p class="muted">No model is ready on this device.</p>{{else}}<p class="muted">This device has not reported any models yet.</p>{{end}}
+  </ul>{{else if .Online}}{{if not .Wait}}<p class="muted">No model is ready on this device.</p>{{end}}{{else}}<p class="muted">This device has not reported any models yet.</p>{{end}}
   {{end}}{{else}}<p class="muted">No devices yet. <a href="/account/devices">Add a device</a>.</p>{{end}}
 </section>
 

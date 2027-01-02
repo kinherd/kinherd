@@ -342,7 +342,7 @@ func (a *accounts) overview(data map[string]any, u store.User) error {
 		clients = append(clients, ak)
 		byName[k.Name] = ak
 	}
-	browser := &acctKey{} // the page "Try your devices" (account_try.go): no key, its requests count with those of the keys
+	browser := &acctKey{} // the page "Try it" (account_try.go): no key, its requests count with those of the keys
 	byName[store.BrowserKeyName(u.Handle)] = browser
 	var total, errs int64
 	for _, x := range usage {

@@ -146,7 +146,7 @@ try {
     'known, with a price': 'This device asks for credits, and this page spends none.', 'known, without a key': true, 'known by its key, new name': 'tv',
     'known name, another key': 'device_changed', 'known name, another key, wrong signature': wrong })
 
-  const credits = async () => { await page.goto(hub + '/account'); return page.locator('.balance-line b').textContent() }
+  const credits = async () => { await page.goto(hub + '/account'); return page.locator('[data-market] b').textContent() }
   const balance = await credits()
   await page.goto(hub + '/account/try')
   const form = (kind) => page.locator(`form[data-kind=${kind}]`), card = (kind) => page.locator('section', { has: form(kind) }), answer = (kind) => card(kind).locator('.answer')
@@ -350,6 +350,10 @@ try {
   await page.waitForURL('**/account/signin*')
   await page.click('[data-action=signin]')
   await page.waitForURL(hub + '/account')
+
+  console.log('the overview leads to the page to try the devices')
+  await page.click('[data-own=ready] a[href="/account/try"]')
+  await page.waitForURL('**/account/try')
 
   console.log('no page is wider than a phone')
   const wide = async (p, paths) => {

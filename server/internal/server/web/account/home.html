@@ -97,6 +97,7 @@
     </li>{{end}}
   </ul>
   {{else}}<p class="muted">No keys yet.</p>{{end}}
+  {{with .BrowserPage}}<p class="muted small">The page <a href="/account/try">Try it</a>, without a key: {{.Requests}} request{{if ne .Requests 1}}s{{end}} in 7 days{{if .Errors}} ({{.Errors}} failed){{end}}, {{.Avg}} ms avg</p>{{end}}
 </section>
 
 <section class="card" id="new-key">
@@ -144,6 +145,7 @@
       {{else if eq .Own.State "empty"}}<p>Connected, but no model is ready. On a computer, <a href="https://kinherd.dev/docs/getting-started/quickstart/#3-give-it-a-chat-model">add a chat model</a>. A phone or TV gets its models from recipes: see Recipes in its app.</p>
       {{else if eq .Own.State "waiting"}}<p>Connected, but no model is served now{{with .Own.Why}}: {{.}}{{end}}.</p>
       {{else}}<p>Ready now: {{template "names" .Own}}.</p>
+      <p><a href="/account/try">Try it</a> here in the browser. You need no key for that.</p>
       {{if not .Keys}}<p>Your app needs a key to use them. <a href="#new-key">Create a key</a></p>{{end}}{{end}}
       {{if .Own.Old}}<p>A computer of yours runs a version of the node that cannot answer chats here. Update the node on it.</p>{{end}}
     </div>
@@ -151,7 +153,7 @@
       <h3>Use the market</h3>
       <p class="muted">Other people's devices, for credits. The device that answers opens your request, so its owner could read it.</p>
       <p>{{if .CreditsAvailable}}Credits available: <b>{{.CreditsAvailable}}</b>{{else}}Your credits could not be read just now.{{end}} <a href="/account/credits">Details</a></p>
-      <p>{{if .Market.Models}}On offer now: {{template "names" .Market}}. Credits for a small request: from {{.Market.From}}.{{else if .Market.Unread}}What is on offer could not be read just now.{{else}}Nobody else offers a model now.{{end}}</p>
+      <p>{{if .Market.Models}}On offer now: {{template "names" .Market}}. Credits for a small request: from {{.Market.From}}. <a href="/public/market">All models and prices</a>{{else if .Market.Unread}}What is on offer could not be read just now.{{else}}Nobody else offers a model now.{{end}}</p>
       <p>{{if .Market.Key}}You have a key that may use other accounts' devices.
       {{- else if .Keys}}None of your keys may use other accounts' devices yet. <a href="/account/credits">Allow it for a key</a>
       {{- else}}Your app needs a key with the switch <em>May use other accounts' devices</em> on. <a href="#new-key">Create a key</a>{{end}}</p>

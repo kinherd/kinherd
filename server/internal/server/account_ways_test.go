@@ -175,7 +175,33 @@ func TestOverviewMarket(t *testing.T) {
 	p.want("ready", "open", []string{"On offer now: clip-l14-336 . Credits for a small request: from 10."}, nil)
 }
 
-// Somebody without a device is done when a key that may use the market was used, not when one was that reaches nothing.
+// links are the addresses that the overview links to outside the menu.
+func (p *waysPage) links(want map[string]bool) {
+	p.t.Helper()
+	_, body := p.b.get("/account")
+	_, main, _ := strings.Cut(body, "<main")
+	for href, has := range want {
+		if strings.Contains(main, `href="`+href+`"`) != has {
+			p.t.Errorf("a link to %s: %v, want %v", href, !has, has)
+		}
+	}
+}
+
+// Each way leads to its page: a device that is ready to the page to try it, an offer to the market page.
+func TestOverviewLinksToBothPages(t *testing.T) {
+	p := newWaysPage(t)
+	p.device(p.owner, "alice.tv", "on battery", "clip-l14-336")
+	p.links(map[string]bool{"/account/try": false, "/public/market": false})
+	p.device(p.owner, "alice.pc", "", "stub-embed")
+	p.want("ready", "empty", []string{"Ready now: stub-embed . Try it here in the browser. You need no key for that."}, nil)
+	p.links(map[string]bool{"/account/try": true, "/public/market": false})
+	_, bob := creditsUser(p.env, "bob")
+	p.device(bob, "bob.tv", "", "clip-l14-336")
+	p.share("bob.tv", "clip-l14-336")
+	p.want("ready", "open", []string{"from 10. All models and prices"}, nil)
+	p.links(map[string]bool{"/account/try": true, "/public/market": true})
+}
+
 // The guide of somebody without a device ends with the first request on the market, not with a list of models.
 func TestOverviewGuideEndsWithoutADevice(t *testing.T) {
 	p := newWaysPage(t)
@@ -223,7 +249,6 @@ func TestOverviewCreditsNotRead(t *testing.T) {
 	p.want("none", "empty", []string{"Your credits could not be read just now."}, []string{"Credits available"})
 }
 
-// Without credits, or on a hub of one's own, the overview is the three steps.
 func TestOverviewMarketNotRead(t *testing.T) {
 	p := newWaysPage(t)
 	if _, err := p.st.DB().Exec(`ALTER TABLE listings RENAME TO listings_away`); err != nil {
@@ -232,6 +257,7 @@ func TestOverviewMarketNotRead(t *testing.T) {
 	p.want("none", "empty", []string{"What is on offer could not be read just now."}, []string{"Nobody else offers"})
 }
 
+// Without credits, or on a hub of one's own, the overview is the three steps.
 func TestOverviewTwoWaysOnlyHostedWithCredits(t *testing.T) {
 	for name, mut := range map[string]func(*config.Config){
 		"credits off": func(c *config.Config) { c.Hosted = true },

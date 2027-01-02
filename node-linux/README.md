@@ -1,10 +1,11 @@
 # Node for Linux and macOS (`kinherd-node`)
 
 A model node for the Kinherd hub that runs on an ordinary computer: a laptop, a desktop, a Raspberry Pi, an x86 or arm64
-server, or a Mac. The releases and the installer are for Linux; on a Mac you build it from this directory
-([Build](#build)) and it serves chat models with llama.cpp ([docs/LLM.md](../docs/LLM.md)). It connects **outbound** to
-the hub over the WebSocket node protocol ([docs/NODE_PROTOCOL.md](../docs/NODE_PROTOCOL.md)), pairs with the device
-authorization flow ([docs/PAIRING.md](../docs/PAIRING.md)), installs signed model packages from matching recipes
+server, or a Mac, where it serves chat models with llama.cpp ([docs/LLM.md](../docs/LLM.md)). The installer is for Linux
+and the Mac. Releases up to 0.3.7 hold the node for Linux only, so on a Mac you build it from this directory
+([Build](#build)) until the next one. It connects **outbound** to the hub over the WebSocket node protocol
+([docs/NODE_PROTOCOL.md](../docs/NODE_PROTOCOL.md)), pairs with the device authorization flow
+([docs/PAIRING.md](../docs/PAIRING.md)), installs signed model packages from matching recipes
 ([docs/RECIPES.md](../docs/RECIPES.md), [docs/MODEL_PACKAGE.md](../docs/MODEL_PACKAGE.md)) and runs them with TensorFlow
 Lite (LiteRT) + XNNPACK on the CPU. It describes its hardware with a **device probe**
 ([docs/DEVICE_PROBE.md](../docs/DEVICE_PROBE.md)), which works on its own before pairing.
@@ -61,8 +62,8 @@ Needs Go ≥ 1.27 (as `server/`). Version string: `make VERSION=<version>`.
 
 ## Install
 
-**One command** (as your user, never root): downloads `kinherd-node` and a prebuilt TensorFlow Lite C library for this
-machine's architecture from the latest `node-v*` GitHub Release (or from your hub), checks the publisher's signature on the
+**One command** (as your user, never root): downloads `kinherd-node` and, on Linux, a prebuilt TensorFlow Lite C library for
+this machine's architecture from the latest `node-v*` GitHub Release (or from your hub), checks the publisher's signature on the
 release's `SHA256SUMS` and the files against it ([docs/UPDATES.md](../docs/UPDATES.md#signed-sha256sums)),
 installs them to `~/.local/bin` and `~/.local/lib/aigw-node/`, pairs, installs the service and prints the status:
 
@@ -85,11 +86,13 @@ to build the runtime as below. To install from files you downloaded first, use `
 `AIGW_RELEASE_URL=file://$PWD sh install.sh --version <tag>`.
 
 **From your hub** (no GitHub access needed): `curl -fsSL https://<hub>/install.sh | sh` installs the hub's latest
-release and pairs with that hub; the node then **updates itself** from the hub (signed manifest, trial run, rollback;
+release and pairs with that hub. On Linux the node then **updates itself** from the hub (signed manifest, trial run, rollback;
 `"autoUpdate": false` in `config.json` turns it off, `kinherd-node update [--check]` checks now, and from version 0.3.8
-`kinherd-node update --rollback` goes back to the version before). See [docs/UPDATES.md](../docs/UPDATES.md).
+`kinherd-node update --rollback` goes back to the version before). A Mac does not update itself: `kinherd-node status` says
+when a newer version is there and shows the line that installs it. See [docs/UPDATES.md](../docs/UPDATES.md).
 
-**Releases** come from `.github/workflows/node-release.yml` on a `node-v*` tag: `kinherd-node-linux-{amd64,arm64}`,
+**Releases** come from `.github/workflows/node-release.yml` on a `node-v*` tag:
+`kinherd-node-{linux,darwin}-{amd64,arm64}` (the Mac's, `darwin`, after 0.3.7),
 `libtensorflowlite_c-linux-{amd64,arm64}.so` (TFLite 2.18.0 C API with XNNPACK, built by
 [`release/build-tflite.sh`](release/build-tflite.sh) in `ubuntu:22.04`, arm64 cross-compiled, cached), the `kinherd`
 admin CLI, `install.sh`, `SHA256SUMS` and the update manifest `release.json`, which `tools/release-to-hub.sh` signs and
@@ -240,10 +243,11 @@ On macOS user input comes, from version 0.3.8, from the HID system's idle time (
 programs is not read, so of your own use only the keyboard, the mouse or the trackpad pauses the node. A Mac that only
 serves sets `"requireIdle": false`.
 
-When the node **pauses** it immediately sends a heartbeat with
-no models, so the hub stops routing to it (no reconnect, no failed requests), refuses any run that still arrives
-with 503 + `retryAfter`, and lets a running job finish (tens of milliseconds). It **resumes** only after a full
-quiet period. Recipe installs and the start-up benchmark also wait until the machine is idle.
+When the node **pauses** it immediately sends a heartbeat that says so, and the hub stops routing to it (no reconnect,
+no failed requests). The heartbeat still lists the models, for the pages of your account; only an older hub, which would
+route by the list, gets none. The node refuses any run that still arrives with 503 + `retryAfter`, and lets a running
+job finish (tens of milliseconds). It **resumes** only after a full quiet period. Recipe installs and the start-up
+benchmark also wait until the machine is idle.
 
 - **The CPU-busy check is part of `requireIdle`.** With `requireIdle: false` the node serves regardless of other
   processes' CPU load (only `requireAC` and `maxTempC` still pause it). To serve on an always-on box but still back

@@ -251,7 +251,7 @@ public final class ChatHost implements ChatModels {
                 a.put(new JSONObject().put("id", m.id).put("version", m.version).put("task", m.task.wire)
                         .put("backend", "loaded".equals(s.state) ? "llama.cpp-cpu" : JSONObject.NULL).put("state", s.state)
                         .put("name", m.name).put("memoryMB", m.memoryMB).put("input", m.inputSummary()).put("output", m.outputSummary())
-                        .put("contextSize", s.cfg.contextSize));
+                        .put("contextSize", s.cfg.contextSize).putOpt("manifestSha256", manifestSha256(m.id)));
             }
         } catch (JSONException e) { throw new IllegalStateException(e); }
         return a;

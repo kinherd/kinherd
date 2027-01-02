@@ -536,6 +536,7 @@ func TestTryGoesByTheDevicesOnOffer(t *testing.T) {
 		c.Accounts.Registration = store.RegistrationOpen
 		c.Market.Enabled, c.Market.PriceTable = true, true
 		c.Market.MinPrice, c.Market.MaxPrice = 1, 100
+		c.Timeouts.RequestSec, c.OpenAI.ChatTimeoutSec = 1, 30
 	})
 	installMarketLedger(e)
 	e.pushTable(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"talk":3}}`)
@@ -569,13 +570,17 @@ func TestTryGoesByTheDevicesOnOffer(t *testing.T) {
 		}
 	}
 	e.sealedNode(carol, "a.carol", fakenode.Options{Models: []protocol.Model{pictures}}) // the first by its name
-	e.sealedNode(bob, "bob.pc", fakenode.Options{Models: []protocol.Model{talk}})
+	job, _ := e.sealedNode(bob, "bob.pc", fakenode.Options{Models: []protocol.Model{talk}, Latency: 1500 * time.Millisecond})
 	check("nothing offered", false)
 	e.share("bob.pc", "talk")
 	if mo, _, _ := e.srv.nodes.Model("talk"); mo.Task == protocol.TaskChat {
 		t.Fatal("the other device does not come first")
 	}
 	check("a chat, and a device that is not offered", true, protocol.TaskChat)
+	// the chat has the time limit of chats, which its answer needs here
+	if st, m, answer := b.tryRunOn(b.csrf("/account/try"), "talk", "&others=1", "bob.pc", job, "application/json", []byte(`{"messages":[{"role":"user","content":"hello there"}]}`)); st != 200 || m["charged"] != 3.0 {
+		t.Errorf("run: %d %v %s", st, m, answer)
+	}
 	e.list("bob.pc", "talk", 0, store.VisibilityPrivate)
 	e.share("a.carol", "talk")
 	check("offered for another task only", false)

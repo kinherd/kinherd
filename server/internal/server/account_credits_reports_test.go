@@ -3,12 +3,16 @@
 package server
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"kinherd.dev/hub/server/internal/config"
 	"kinherd.dev/hub/server/internal/credits"
@@ -32,6 +36,44 @@ func creditsPageEnv(t *testing.T, groups bool) (e *env, alice, bob *acctBrowser,
 	return e, alice, bob, buyer, seller, node
 }
 
+// noLine is how the history names the uses without a line, on a hub without groups.
+const noLine = "Uses that cost nothing have no line here, for example on your own devices, or when a request was refused or got no answer."
+
+// A use in a group and a request that the device refused cost nothing: neither person has a line, and the page says why.
+func TestAccountCreditsUsesWithoutALine(t *testing.T) {
+	e, alice, bob, buyer, seller, _ := creditsPageEnv(t, true)
+	pc, node := e.sealedNode(seller, "bob.pc", fakenode.Options{})
+	g, err := e.st.CreateGroup(seller, "Family")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(e.st.InviteToGroup(seller, g.ID, "alice"), e.st.AnswerGroupInvite(buyer, g.ID, true), e.st.ShareNode(seller, g.ID, node, []string{"*"})); err != nil {
+		t.Fatal(err)
+	}
+	job, _ := e.sealedNode(seller, "bob.pi", fakenode.Options{Handle: func(*websocket.Conn, protocol.Run) (protocol.Result, bool) {
+		return protocol.Result{Status: 400, Body: json.RawMessage(`{"error":{"code":"sealed_invalid","message":"x"}}`)}, true
+	}})
+	e.share("bob.pi", "stub-embed")
+	_, key, err := e.st.CreateKey(e.cfg.KeyPepper, store.NewKey{Name: "alice-app", Kind: store.KindClient, Owner: buyer,
+		Scopes: []string{"*"}, Reach: store.ReachMarket, Shared: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, a := e.sealedRunTo(key, "stub-embed", "bob.pc", pc, 100); r.status != 200 || a["charged"] != 0.0 {
+		t.Fatalf("the run in the group: %d %s", r.status, r.body)
+	}
+	if r, _ := e.sealedRunTo(key, "stub-embed", "bob.pi", job, 100); r.status != 400 || errCode(t, r) != "sealed_invalid" {
+		t.Fatalf("the refused run: %d %s", r.status, r.body)
+	}
+	for who, b := range map[string]*acctBrowser{"alice": alice, "bob": bob} {
+		_, page := b.get("/account/credits")
+		if n := strings.Count(page, `<li id="use-`); n != 1 {
+			t.Errorf("%s: %d lines, want only the welcome grant", who, n)
+		}
+		lacks(t, who, page, "for example on your own devices, on devices shared in a group, or when a request was refused or got no answer.")
+	}
+}
+
 // Both people of a use find the report at their line of the history, with the reasons of their side.
 func TestAccountCreditsReport(t *testing.T) {
 	e, alice, bob, buyer, seller, node := creditsPageEnv(t, false)
@@ -41,7 +83,7 @@ func TestAccountCreditsReport(t *testing.T) {
 	}
 	const path = "/account/credits/report"
 	dora, _ := creditsUser(e, "dora")
-	if _, page := dora.get("/account/credits"); strings.Contains(page, "You can report it") || !strings.Contains(page, "requests that no device answered.") {
+	if _, page := dora.get("/account/credits"); strings.Contains(page, "You can report it") || !strings.Contains(page, noLine) {
 		t.Error("the history of somebody without a use")
 	}
 	for _, c := range []struct {
@@ -61,7 +103,7 @@ func TestAccountCreditsReport(t *testing.T) {
 				}
 			}
 		}
-		if !strings.Contains(page, "requests that no device answered.") {
+		if !strings.Contains(page, noLine) {
 			t.Errorf("%s: the history does not say which requests have no line", c.side)
 		}
 		if !strings.Contains(page, "You can report it for 90 days, and an operator looks at it. A report only informs: it gives no credits back, stops nobody, and the other person does not see it.") || strings.Contains(page, "You reported") {

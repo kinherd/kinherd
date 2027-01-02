@@ -132,7 +132,7 @@
 
 <section class="card" aria-labelledby="hist-h">
   <h2 id="hist-h">History</h2>
-  <p class="muted">Uses that cost nothing have no line here: those of your own devices, and requests that no device answered.</p>
+  <p class="muted">Uses that cost nothing have no line here, for example on your own devices{{if .Groups}}, on devices shared in a group{{end}}, or when a request was refused or got no answer.</p>
   {{if .Uses}}<p class="muted">Was something wrong with a use? You can report it for {{.ReportDays}} days, and an operator looks at it. A report only informs: it gives no credits back, stops nobody, and the other person does not see it.</p>{{end}}
   {{if .History}}<ul class="items history">{{range .History}}
     <li id="use-{{.ID}}">

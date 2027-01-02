@@ -117,7 +117,7 @@ public class PairingTest {
     @Test public void vaultAndPairedConfig() throws Exception {
         TokenVault v = new TokenVault.Memory();
         assertNull(v.get());
-        v.put(TOKEN);
+        v.put(TOKEN, null);
         assertEquals(TOKEN, v.get());
         String existing = "{\"name\":\"living-room-tv\",\"queueSize\":2,\"hub\":{\"url\":\"wss://old.example\",\"token\":\"" + "o".repeat(40) + "\",\"certSha256\":\"" + "a".repeat(64) + "\"}}";
         ConfigEdits.Edit e = ConfigEdits.paired(existing, "wss://hub.example.com/v1/nodes/connect", null, "home-hub",

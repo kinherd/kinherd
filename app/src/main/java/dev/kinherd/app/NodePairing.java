@@ -138,9 +138,7 @@ final class NodePairing {
         for (int i = 0; i < pt.accepted.length(); i++) trust.put(pt.accepted.get(i));
         final boolean[] autoOut = new boolean[1];
         final String linkCertF = linkCert, nodeToken = r.nodeToken, wsUrl = r.wsUrl, hubName = r.hubName;
-        CoreHolder.vault(app).put(r.nodeToken);
-        CoreHolder.vault(app).setPin(newPin);
-        ConfFile.edit(confFile(app), now -> { // the file as it is now: a Trust or recipe edit since the start is kept
+        save(CoreHolder.vault(app), confFile(app), now -> { // the file as it is now: a Trust or recipe edit since the start is kept
             JSONObject o;
             try { o = now.isEmpty() ? new JSONObject() : new JSONObject(now); } catch (Exception x) { o = new JSONObject(); }
             boolean configured = o.optJSONArray("trustedPublishers") != null && o.optJSONArray("trustedPublishers").length() > 0;
@@ -148,7 +146,7 @@ final class NodePairing {
             // never switched on by a (re-)pairing: the owner's earlier choice is kept, a first pairing starts off
             autoOut[0] = ConfigEdits.autoApplyAfterPairing(now, keysVerified, source == Source.FILE, p.autoApplyRecipes);
             return ConfigEdits.paired(now, wsUrl, linkCertF, hubName, trust, autoOut[0], nodeToken, Build.MODEL).text;
-        });
+        }, nodeToken, newPin);
         boolean auto = autoOut[0];
         GatewayPrefs.setEnabled(app, true);
         CoreHolder.reload(app); // swaps the core of the running service, or swaps a core held by same-device apps, or starts the service
@@ -183,6 +181,28 @@ final class NodePairing {
         throw new HubPin.RepointException("this device is paired with " + (hub == null ? "a hub" : hub) + " already"
                 + (pin != null ? "; reset the pairing first" : ", by the hub block in gateway.conf; reset the pairing first, which removes that block")
                 + " (Reset pairing in the app, or a pairing-reset file next to the new request and an app restart)");
+    }
+
+    /**
+     * Saves a new pairing: first the hub link in gateway.conf ({@code link}), then key and pin together. A device that
+     * stops in between has a hub block that no key belongs to, so it is not paired and can pair again. When the vault
+     * fails, the file is put back as it was.
+     */
+    static void save(TokenVault vault, File conf, ConfFile.Editor link, String token, String pin) throws Exception {
+        if (Thread.interrupted()) throw new InterruptedException("cancelled"); // the vault would lose a cancel on the screen
+        vault.clear(); // a key without a pin, left by an earlier version, must not go to the new link
+        String[] before = new String[1];
+        String linked = ConfFile.edit(conf, now -> { before[0] = now; return link.edit(now); });
+        try { vault.put(token, pin); }
+        catch (RuntimeException e) {
+            ConfFile.edit(conf, now -> {
+                if (!now.equals(linked)) return null; // edited since
+                if (!before[0].isEmpty()) return before[0];
+                Files.delete(conf.toPath());
+                return null;
+            });
+            throw e;
+        }
     }
 
     private static String join(JSONArray keys) {

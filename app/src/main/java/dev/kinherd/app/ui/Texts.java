@@ -178,6 +178,7 @@ public final class Texts {
             case DEVICE_LIMIT: return c.getString(R.string.pairing_problem_device_limit);
             case EXPIRED: return c.getString(R.string.pairing_problem_expired);
             case OTHER_HUB: return c.getString(R.string.pairing_problem_other_hub);
+            case HUB_ADDRESS: return c.getString(R.string.pairing_problem_hub_address);
             case INVALID_HUB: return c.getString(R.string.pairing_problem_invalid_hub);
             case EXAMPLE_HUB: return c.getString(R.string.pairing_problem_example_hub);
             case INVALID_CODE: return c.getString(R.string.pairing_problem_invalid_code);

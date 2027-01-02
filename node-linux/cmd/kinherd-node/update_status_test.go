@@ -4,14 +4,19 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"kinherd.dev/hub/node-linux/internal/config"
+	"kinherd.dev/hub/node-linux/internal/hub"
+	"kinherd.dev/hub/node-linux/internal/trust"
 	"kinherd.dev/hub/node-linux/internal/update"
 )
 
@@ -23,7 +28,10 @@ func TestUpdateStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	quietLog := slog.New(slog.DiscardHandler)
-	if up, why := newUpdater("darwin", p, config.Defaults(), creds, quietLog); up != nil || !strings.Contains(why, "no node for darwin") {
+	if up, why := newUpdater("freebsd", p, config.Defaults(), creds, quietLog); up != nil || !strings.Contains(why, "no node for freebsd") {
+		t.Errorf("freebsd: %v, %q", up, why)
+	}
+	if up, why := newUpdater("darwin", p, config.Defaults(), creds, quietLog); up == nil || up.Platform != "darwin-"+goruntime.GOARCH {
 		t.Errorf("darwin: %v, %q", up, why)
 	}
 	if _, why := newUpdater("linux", p, config.Defaults(), nil, quietLog); why != "not paired" {
@@ -31,10 +39,10 @@ func TestUpdateStatus(t *testing.T) {
 	}
 	show := func(off string) string {
 		var b bytes.Buffer
-		printUpdateStatus(&b, p, config.Defaults(), off)
+		printUpdateStatus(&b, "linux", p, config.Defaults(), creds, off)
 		return b.String()
 	}
-	if got := show("no node for darwin"); got != "Updates:  off: no node for darwin\n" {
+	if got := show("no node for freebsd"); got != "Updates:  off: no node for freebsd\n" {
 		t.Errorf("off: %q", got)
 	}
 	st := update.State{Bad: map[string]string{"0.3.1": "did not start", "0.3.2": "by hand"}, LastResult: "rolled back 0.3.2 to 0.3.0: by hand"}
@@ -43,6 +51,63 @@ func TestUpdateStatus(t *testing.T) {
 	}
 	if got := show(""); !strings.Contains(got, "not installed again: 0.3.1 (did not start)") || strings.Contains(got, "again: 0.3.2") {
 		t.Errorf("blocked:\n%s", got)
+	}
+}
+
+// A Mac does not update itself: status names the newer version and the line that installs it, and no version once it runs.
+func TestUpdateStatusMac(t *testing.T) {
+	p := pairedHome(t)
+	creds, err := config.LoadCredentials(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	show := func(st update.State) string {
+		if err := config.WriteJSON(filepath.Join(p.State, "update.json"), st); err != nil {
+			t.Fatal(err)
+		}
+		var b bytes.Buffer
+		printUpdateStatus(&b, "darwin", p, config.Defaults(), creds, "")
+		return b.String()
+	}
+	now := time.Now()
+	line := "curl -fsSL " + creds.Hub + "/install.sh | sh\n"
+	for _, x := range []struct {
+		name      string
+		st        update.State
+		want, not string
+	}{
+		{"never looked", update.State{}, "`kinherd-node update` looks", "curl"},
+		{"newer", update.State{LastCheck: now, Available: "9.9.9", LastResult: "update available: 9.9.9"}, "version 9.9.9 is there. A Mac does not update itself; this line installs it:\n          " + line, "automatic"},
+		{"newer, hub away since", update.State{LastCheck: now, Available: "9.9.9", LastResult: "check failed: x"}, line, "check failed"},
+		{"installed since", update.State{LastCheck: now, Available: Version, LastResult: "update available: " + Version}, "no newer version", "curl"},
+		{"hub away", update.State{LastCheck: now, LastResult: "check failed: x"}, "check failed: x", "no newer"},
+	} {
+		if got := show(x.st); !strings.Contains(got, x.want) || strings.Contains(got, x.not) {
+			t.Errorf("%s:\n%s", x.name, got)
+		}
+	}
+	var b bytes.Buffer
+	if printUpdateStatus(&b, "darwin", p, config.Defaults(), nil, ""); b.Len() != 0 {
+		t.Errorf("not paired: %q", b.String())
+	}
+}
+
+// The line comes from the hub's public address, or from its own network address with the certificate pinned.
+func TestInstallLine(t *testing.T) {
+	cert := strings.Repeat("ab", 32)
+	lan := "https://192.168.1.10:8443"
+	for want, x := range map[string]struct {
+		c       config.Credentials
+		channel string
+	}{
+		"curl -fsSL https://ai.example.org/install.sh | sh":                   {config.Credentials{Hub: "https://ai.example.org/"}, "stable"},
+		"curl -fsSL 'https://ai.example.org/install.sh?channel=beta' | sh":    {config.Credentials{Hub: "https://ai.example.org"}, "beta"},
+		"curl -fsSL https://hub.example.org/install.sh | sh":                  {config.Credentials{Hub: lan, Pin: hub.Pin{Pair: lan, Link: "https://hub.example.org"}}, "stable"}, // found on the LAN
+		"curl -fsSLk " + lan + "/install.sh | sh -s -- --cert-sha256 " + cert: {config.Credentials{Hub: lan, Pin: hub.Pin{Pair: lan, Link: lan, CertSHA256: cert}}, "stable"},
+	} {
+		if got := installLine(&x.c, x.channel); got != want {
+			t.Errorf("%s\nwant %s", got, want)
+		}
 	}
 }
 
@@ -62,7 +127,7 @@ func TestUpdateStatusInstalledAgain(t *testing.T) {
 	}
 	show := func() string {
 		var b bytes.Buffer
-		printUpdateStatus(&b, p, config.Defaults(), "")
+		printUpdateStatus(&b, "linux", p, config.Defaults(), nil, "")
 		return b.String()
 	}
 	older := *up
@@ -117,4 +182,20 @@ func TestUpdateRollback(t *testing.T) {
 			t.Errorf("says %q", b.String())
 		}
 	}
+}
+
+// A running Mac node looks for a newer version by itself, so that status can name it.
+func TestWatchReleases(t *testing.T) {
+	p := pairedHome(t)
+	up := &update.Updater{StateDir: p.State, Version: Version, Log: slog.New(slog.DiscardHandler), Keys: func() *trust.Keyring { return nil }}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { watchReleases(ctx, up, 0, time.Hour, up.Log); close(done) }()
+	for end := time.Now().Add(10 * time.Second); update.LoadState(p.State).LastCheck.IsZero(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("never looked")
+		}
+	}
+	stop()
+	<-done
 }

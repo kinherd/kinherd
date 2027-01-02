@@ -57,7 +57,7 @@ var Version = "0.1.0"
 const agentName = "aigw-node-linux"
 
 func usage() {
-	fmt.Fprintf(os.Stderr, `kinherd-node %s — Linux model node for Kinherd (aigw-node, the old name, still works)
+	fmt.Fprintf(os.Stderr, `kinherd-node %s — model node for Kinherd on Linux and macOS (aigw-node, the old name, still works)
 
 usage: kinherd-node <command> [flags]
 
@@ -74,7 +74,7 @@ Set up a node in three commands:  kinherd-node pair [HUB]  ·  kinherd-node inst
   reset            forget the pairing (token and hub pin) on this machine and remove its key on the hub; unpair does
                    the same
   update           install the hub's newer version now (--check: only look; --rollback: back to the version before;
-                   --unblock: allow versions again that failed here)
+                   --unblock: allow versions again that failed here); on a Mac it shows the line that installs it
   gates            run the six chat recipe gates against an OpenAI-compatible endpoint, print the proof record
   pin              show the chat models' pinned file digests (pin --reset [ID]: pin the files as they are now)
   verify-sums      check a release's SHA256SUMS.sig with this node's publisher keys (install.sh uses it)
@@ -425,14 +425,18 @@ func restartNote(st node.Status, does string) string {
 	return fmt.Sprintf("The running node (pid %d) finishes its jobs and %s. Jobs that still run after half a minute end when the hub removes the old key.", st.PID, does)
 }
 
-// pairAgain is the command that pairs anew with the hub of c: at the public address when the node found the hub on the
-// LAN and was sent there, and with the certificate pin when there is one.
-func pairAgain(c *config.Credentials) string {
-	url := c.Hub
+// hubAddress is where a person reaches the hub of c: the public address when the node found the hub on the LAN and was
+// sent there.
+func hubAddress(c *config.Credentials) string {
 	if c.Pin.Pair != c.Pin.Link {
-		url = c.Pin.Link
+		return c.Pin.Link
 	}
-	cmd := "kinherd-node pair " + url
+	return c.Hub
+}
+
+// pairAgain is the command that pairs anew with the hub of c, with the certificate pin when there is one.
+func pairAgain(c *config.Credentials) string {
+	cmd := "kinherd-node pair " + hubAddress(c)
 	if c.Pin.CertSHA256 != "" {
 		cmd += " --cert-sha256 " + c.Pin.CertSHA256
 	}
@@ -659,7 +663,10 @@ func cmdRun(args []string) error {
 	nodeCtx, stopNode := context.WithCancel(ctx)
 	defer stopNode()
 	readyc := make(chan readyUpdate, 1)
-	if up != nil {
+	every := time.Duration(s.UpdateCheckHours * float64(time.Hour))
+	if up != nil && !selfUpdates(goruntime.GOOS) {
+		go watchReleases(nodeCtx, up, time.Minute, every, log)
+	} else if up != nil {
 		go func() { // the installed version reached the hub: it stays
 			for nodeCtx.Err() == nil {
 				if n.Status().Link.State == hub.StateConnected {
@@ -680,7 +687,6 @@ func cmdRun(args []string) error {
 				}
 			}
 		}()
-		every := time.Duration(s.UpdateCheckHours * float64(time.Hour))
 		go up.Loop(nodeCtx, update.LoopOptions{First: time.Minute, Every: every, Jitter: 0, Auto: s.AutoUpdateOn(), Trigger: trig, Rand: randDur},
 			func(st *update.Staged) {
 				_, rterr := runtime.Info()
@@ -814,7 +820,7 @@ func cmdStatus(args []string) error {
 		if creds != nil {
 			_, off = newUpdater(goruntime.GOOS, p, set, creds, slog.New(slog.DiscardHandler))
 		}
-		printUpdateStatus(os.Stdout, p, set, off)
+		printUpdateStatus(os.Stdout, goruntime.GOOS, p, set, creds, off)
 		inForce := 0
 		if running {
 			inForce = st.Link.Limit

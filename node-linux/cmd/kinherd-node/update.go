@@ -29,12 +29,48 @@ import (
 	"kinherd.dev/hub/node-linux/internal/update"
 )
 
-// newUpdater is the node's updater on goos, or nil (with the reason) when this install cannot update itself.
+// selfUpdates reports whether the node puts a new version in place itself. A Mac only looks for one: install.sh, run again,
+// replaces it there.
+func selfUpdates(goos string) bool { return goos != "darwin" }
+
+// installLine is the line that installs the newest release of the node's hub: the one the hub shows for a new computer.
+func installLine(creds *config.Credentials, channel string) string {
+	script := strings.TrimRight(hubAddress(creds), "/") + "/install.sh"
+	if channel != "stable" {
+		script = "'" + script + "?channel=" + channel + "'"
+	}
+	if pin := creds.Pin.CertSHA256; pin != "" { // the hub's own certificate, which curl cannot check
+		return "curl -fsSLk " + script + " | sh -s -- --cert-sha256 " + pin
+	}
+	return "curl -fsSL " + script + " | sh"
+}
+
+// watchReleases looks for a newer version and notes it for `status` (on a Mac, which does not install it).
+func watchReleases(ctx context.Context, up *update.Updater, first, every time.Duration, log *slog.Logger) {
+	if every <= 0 {
+		every = 6 * time.Hour
+	}
+	for wait := first; ; wait = every + time.Duration(randDur(int64(every/10))) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		switch c, err := up.Check(ctx); {
+		case err == nil:
+			log.Info("a newer version is there; `kinherd-node status` shows the line that installs it", "version", c.Manifest.Version)
+		case !errors.Is(err, update.ErrUpToDate):
+			log.Warn("update check failed", "err", err)
+		}
+	}
+}
+
+// newUpdater is the node's updater on goos, or nil (with the reason) when there are no updates for this install.
 func newUpdater(goos string, p config.Paths, s config.Settings, creds *config.Credentials, log *slog.Logger) (*update.Updater, string) {
 	if creds == nil {
 		return nil, "not paired"
 	}
-	if goos != "linux" {
+	if goos != "linux" && goos != "darwin" {
 		return nil, "releases have no node for " + goos + ": build the new version from source"
 	}
 	own := *creds // the running node changes its copy
@@ -46,7 +82,7 @@ func newUpdater(goos string, p config.Paths, s config.Settings, creds *config.Cr
 	if err != nil {
 		return nil, "cannot find the running binary: " + err.Error()
 	}
-	if syscall.Access(filepath.Dir(exe), 2 /* W_OK */) != nil {
+	if selfUpdates(goos) && syscall.Access(filepath.Dir(exe), 2 /* W_OK */) != nil {
 		return nil, filepath.Dir(exe) + " is not writable by this user (installed by a package manager?): update it the way it was installed"
 	}
 	lib := ""
@@ -265,6 +301,10 @@ func cmdUpdate(args []string) error {
 	if c.Manifest.Notes != "" {
 		fmt.Printf("  %s\n", c.Manifest.Notes)
 	}
+	if !selfUpdates(goruntime.GOOS) {
+		fmt.Printf("A Mac does not update itself. This line installs it and keeps the pairing and the settings:\n  %s\n", installLine(creds, up.Channel))
+		return nil
+	}
 	if *check {
 		return nil
 	}
@@ -336,13 +376,19 @@ func runningNode(p config.Paths) (node.Status, bool) {
 	return st, st.PID != os.Getpid() && st.Link.State != hub.StateStopped && time.Since(st.UpdatedAt) < 30*time.Second && processAlive(st.PID)
 }
 
-// printUpdateStatus prints the update lines of `status`; off says why this install cannot update itself ("": it can).
-func printUpdateStatus(w io.Writer, p config.Paths, s config.Settings, off string) {
+// printUpdateStatus prints the update lines of `status`; off says why there are no updates for this install ("": there are).
+func printUpdateStatus(w io.Writer, goos string, p config.Paths, s config.Settings, creds *config.Credentials, off string) {
 	if off != "" {
 		fmt.Fprintf(w, "Updates:  off: %s\n", off)
 		return
 	}
 	st := update.LoadState(p.State)
+	if !selfUpdates(goos) {
+		if creds != nil {
+			printMacUpdates(w, st, installLine(creds, s.Channel()))
+		}
+		return
+	}
 	auto := "on"
 	if !s.AutoUpdateOn() {
 		auto = "off"
@@ -359,5 +405,19 @@ func printUpdateStatus(w io.Writer, p config.Paths, s config.Settings, off strin
 		if !strings.Contains(st.LastResult, v) {
 			fmt.Fprintf(w, "          not installed again: %s (%s); `kinherd-node update --unblock` allows it\n", v, st.Bad[v])
 		}
+	}
+}
+
+// printMacUpdates prints what a Mac knows about newer versions, and the line that installs one.
+func printMacUpdates(w io.Writer, st update.State, line string) {
+	switch {
+	case st.Available != "" && update.Compare(st.Available, Version) > 0:
+		fmt.Fprintf(w, "Updates:  version %s is there. A Mac does not update itself; this line installs it:\n          %s\n", st.Available, line)
+	case st.LastCheck.IsZero():
+		fmt.Fprintln(w, "Updates:  not looked yet; `kinherd-node update` looks for a newer version")
+	case strings.HasPrefix(st.LastResult, "check failed"):
+		fmt.Fprintf(w, "Updates:  %s (%s)\n", st.LastResult, st.LastCheck.Local().Format("2006-01-02 15:04"))
+	default:
+		fmt.Fprintf(w, "Updates:  no newer version, last check %s\n", st.LastCheck.Local().Format("2006-01-02 15:04"))
 	}
 }

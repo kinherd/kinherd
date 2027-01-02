@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# One-command installer for the Kinherd Linux node (kinherd-node), as your own user (never root):
+# One-command installer for the Kinherd node (kinherd-node) on Linux and macOS, as your own user (never root):
 #
 #   curl -fsSL https://<your hub>/install.sh | sh          (the hub serves this script, its release files and updates)
 #   curl -fsSLk https://<hub LAN address>:8443/install.sh | sh -s -- --cert-sha256 <LAN fingerprint>
@@ -11,12 +11,13 @@
 # (The install.sh of a GitHub release is listed in the release's signed SHA256SUMS. Piped to sh it runs unchecked; to
 # check it before you run it, see docs/UPDATES.md, "Checking install.sh before running it".)
 #
-# It detects the architecture (amd64, arm64) and the C library, downloads the kinherd-node binary and a prebuilt
-# TensorFlow Lite C library for it from the release, checks the publisher's signature on the release's SHA256SUMS
-# (SHA256SUMS.sig) and both files against it, installs them
+# It detects the system, the architecture (amd64, arm64) and on Linux the C library, downloads the kinherd-node binary
+# and on Linux a prebuilt TensorFlow Lite C library for it from the release, checks the publisher's signature on the
+# release's SHA256SUMS (SHA256SUMS.sig) and the files against it, installs them
 # under ~/.local (bin/kinherd-node, lib/aigw-node/libtensorflowlite_c.so), pairs the node with your hub, installs the
-# systemd user service and prints the node's status; `kinherd-node up` then adds chat models and waits until the node is
-# online (the three commands pair, install, up). See node-linux/README.md and docs/QUICKSTART.md.
+# service (systemd user unit, launchd agent on macOS) and prints the node's status; `kinherd-node up` then adds chat
+# models and waits until the node is online (the three commands pair, install, up). Run again, it replaces an older
+# version and keeps the pairing and the settings. See node-linux/README.md and docs/QUICKSTART.md.
 #
 # Options (each also as an environment variable; KINHERD_X wins over AIGW_X, both work):
 #   --hub URL            AIGW_HUB          the hub to pair with; without it the node looks for a hub on the local
@@ -79,7 +80,7 @@ usage: install.sh [options]        (curl -fsSL …/install.sh | sh -s -- [option
   --version TAG       release tag, e.g. node-v0.2.0 (default: latest)              env AIGW_VERSION
   --base-url URL      release files location (https://, http://, file://; with --version)  env AIGW_RELEASE_URL
   --no-pair           install only
-  --no-service        do not install the systemd user service
+  --no-service        do not install the service (systemd user unit, launchd agent)
   --uninstall         stop the node and remove everything it installed
 EOF
 }
@@ -144,22 +145,48 @@ verify() { # verify FILE NAME SUMS
 
 # ---- SHA256SUMS.sig (docs/UPDATES.md, "Signed SHA256SUMS"): Ed25519 by a trusted publisher key over
 #   "aigw-sha256sums-v1\nrelease <release>\n" + SHA256SUMS
-# Verifiers, in order: openssl 3 (checked first against an RFC 8032 test vector), else a kinherd-node installed
-# earlier (it was verified when it was installed). Never the binary being installed: its hash comes from the very
-# SHA256SUMS it would vouch for.
+# Verifiers, in order: openssl 3, the Security framework of macOS (each is first tried on an RFC 8032 test vector), a
+# kinherd-node installed earlier (it was verified when it was installed). Never the binary being installed: its hash
+# comes from the very SHA256SUMS it would vouch for.
 
 OPENSSL=${AIGW_OPENSSL:-openssl}
+OSASCRIPT=${AIGW_OSASCRIPT:-/usr/bin/osascript}
 SUMS_HEADER=aigw-sha256sums-v1
 
-openssl_ed25519() { # openssl_ed25519 WORKDIR: can openssl verify Ed25519 (and refuse a bad signature)?
+# check_NAME PUB SIG FILE WORKDIR: is SIG the Ed25519 signature of FILE by PUB (both base64)?
+check_openssl() {
   command -v "$OPENSSL" >/dev/null 2>&1 || return 1
+  printf '%s\n%s\n%s\n' '-----BEGIN PUBLIC KEY-----' "MCowBQYDK2VwAyEA$1" '-----END PUBLIC KEY-----' >"$4/key.pem"
+  printf '%s' "$2" | "$OPENSSL" base64 -d -A >"$4/sig.bin" 2>/dev/null || return 1
+  "$OPENSSL" pkeyutl -verify -pubin -inkey "$4/key.pem" -rawin -in "$3" -sigfile "$4/sig.bin" >/dev/null 2>&1
+}
+
+# A plain Mac has LibreSSL, which cannot do this. Apple's Security framework can from macOS 14 on, but the key type
+# ("105": kSecAttrKeyTypeEd25519) and the algorithm are not in Apple's public headers.
+# shellcheck disable=SC2016 # JavaScript: the $ are its own
+MACOS_ED25519='
+ObjC.import("Foundation"); ObjC.import("Security");
+function run([pub, sig, file]) {
+  const data = (s) => $.NSData.alloc.initWithBase64EncodedStringOptions(s, 0);
+  const key = $.SecKeyCreateWithData(data(pub), $({ type: "105", kcls: "0" }), null);
+  return $.SecKeyVerifySignature(key, $("algid:sign:EdDSA:message-Curve25519:SHA512"),
+    $.NSData.dataWithContentsOfFile(file), data(sig), null) ? "good" : "bad";
+}'
+check_macOS() {
+  [ "$("$OSASCRIPT" -l JavaScript -e "$MACOS_ED25519" "$1" "$2" "$3" 2>/dev/null </dev/null)" = good ]
+}
+
+ed25519_works() { # ed25519_works NAME WORKDIR: does check_NAME accept a good signature and refuse another message?
   # RFC 8032 section 7.1, test 2: message 0x72
-  printf '%s\n%s\n%s\n' '-----BEGIN PUBLIC KEY-----' 'MCowBQYDK2VwAyEAPUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=' '-----END PUBLIC KEY-----' >"$1/rfc8032.pem"
-  printf r >"$1/rfc8032.msg"
-  printf s >"$1/rfc8032.bad"
-  printf '%s' 'kqAJqfDUyrhyDoILX2QlQKKye1QWUD+Ps3YiI+vbadoIWsHkPhWZbkWPNhPQ8R2MOHsurrQwKu6wDSkWErsMAA==' | "$OPENSSL" base64 -d -A >"$1/rfc8032.sig" 2>/dev/null || return 1
-  "$OPENSSL" pkeyutl -verify -pubin -inkey "$1/rfc8032.pem" -rawin -in "$1/rfc8032.msg" -sigfile "$1/rfc8032.sig" >/dev/null 2>&1 || return 1
-  ! "$OPENSSL" pkeyutl -verify -pubin -inkey "$1/rfc8032.pem" -rawin -in "$1/rfc8032.bad" -sigfile "$1/rfc8032.sig" >/dev/null 2>&1
+  t_pub=PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=
+  t_sig=kqAJqfDUyrhyDoILX2QlQKKye1QWUD+Ps3YiI+vbadoIWsHkPhWZbkWPNhPQ8R2MOHsurrQwKu6wDSkWErsMAA==
+  printf r >"$2/rfc8032.msg"
+  printf s >"$2/rfc8032.bad"
+  "check_$1" $t_pub $t_sig "$2/rfc8032.msg" "$2" && ! "check_$1" $t_pub $t_sig "$2/rfc8032.bad" "$2"
+}
+
+unbase64() { # stdin to stdout
+  if command -v "$OPENSSL" >/dev/null 2>&1; then "$OPENSSL" base64 -d -A; else base64 -D; fi
 }
 
 is_hex16() { case $1 in *[!0-9a-f]*) return 1 ;; esac; [ ${#1} -eq 16 ]; }
@@ -172,7 +199,7 @@ sums_release() { # sums_release SIG: the release SHA256SUMS.sig names (checked f
   printf '%s' "$r"
 }
 
-verify_sums_openssl() { # verify_sums_openssl SUMS SIG RELEASE KEYS WORKDIR: prints the keyIds that signed
+signers() { # signers SUMS SIG RELEASE KEYS WORKDIR NAME: prints the keyIds that signed, checked with check_NAME
   { printf '%s\nrelease %s\n' "$SUMS_HEADER" "$3"; cat "$1"; } >"$5/sums.msg"
   sed -n '3,$p' "$2" >"$5/sums.sigs"
   good='' unknown=''
@@ -182,11 +209,9 @@ verify_sums_openssl() { # verify_sums_openssl SUMS SIG RELEASE KEYS WORKDIR: pri
     for k in $4; do [ "${k%%=*}" != "$kid" ] || pub=${k#*=}; done
     if [ -z "$pub" ]; then unknown="$unknown $kid"; continue; fi
     [ ${#pub} -eq 44 ] || die "publisher key $kid: not a base64 Ed25519 key"
-    got=$(printf '%s' "$pub" | "$OPENSSL" base64 -d -A | sha256_stdin | cut -c1-16)
+    got=$(printf '%s' "$pub" | unbase64 | sha256_stdin | cut -c1-16)
     [ "$got" = "$kid" ] || die "publisher key $kid: its keyId is $got (wrong key given for $kid)"
-    printf '%s\n%s\n%s\n' '-----BEGIN PUBLIC KEY-----' "MCowBQYDK2VwAyEA$pub" '-----END PUBLIC KEY-----' >"$5/$kid.pem"
-    printf '%s' "$sig" | "$OPENSSL" base64 -d -A >"$5/$kid.sig" 2>/dev/null || die "SHA256SUMS.sig: signature of $kid is not base64"
-    "$OPENSSL" pkeyutl -verify -pubin -inkey "$5/$kid.pem" -rawin -in "$5/sums.msg" -sigfile "$5/$kid.sig" >/dev/null 2>&1 ||
+    "check_$6" "$pub" "$sig" "$5/sums.msg" "$5" ||
       die "SHA256SUMS.sig: the signature by trusted key $kid does not verify (tampered release?); nothing was installed"
     good="$good $kid"
   done <"$5/sums.sigs"
@@ -271,16 +296,17 @@ no_downgrade() {
 verify_sums() {
   r=$(sums_release "$2") || exit 1
   [ -z "$3" ] || [ "$r" = "$3" ] || die "SHA256SUMS.sig is for release $r, not $3 (an old or other release's files?)"
-  if openssl_ed25519 "$5"; then
-    kids=$(verify_sums_openssl "$1" "$2" "$r" "$4" "$5") || exit 1
-    say "    SHA256SUMS: signed by $kids (release $r; checked with openssl)"
+  for c in openssl macOS; do
+    ed25519_works $c "$5" || continue
+    kids=$(signers "$1" "$2" "$r" "$4" "$5" $c) || exit 1
+    say "    SHA256SUMS: signed by $kids (release $r; checked with $c)"
     return 0
-  fi
+  done
   if [ -n "$6" ] && [ -x "$6" ] && "$6" verify-sums -h >/dev/null 2>&1; then
     args=
     for k in $4; do args="$args --pub $k"; done
     # shellcheck disable=SC2086 # keys are keyId=base64: no spaces or globs
-    # --own-keys=false: the same keys as the openssl path (the --publisher filter applies), not the node's paired keys
+    # --own-keys=false: the same keys as above (the --publisher filter applies), not the node's paired keys
     "$6" verify-sums --own-keys=false --release "$r" $args "$1" "$2" >/dev/null || die "SHA256SUMS.sig does not verify (checked with the installed $6); nothing was installed"
     say "    SHA256SUMS: signature ok (release $r; checked with the installed $6)"
     return 0
@@ -288,7 +314,17 @@ verify_sums() {
   return 2
 }
 
+detect_os() {
+  case $(uname -s) in
+    Linux) echo linux ;;
+    Darwin) echo darwin ;;
+    *) die "the node runs on Linux and macOS (this is $(uname -s))" ;;
+  esac
+}
+
 detect_arch() {
+  # under Rosetta a Mac with Apple silicon calls itself x86_64
+  if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then echo arm64; return; fi
   case $(uname -m) in
     x86_64 | amd64) echo amd64 ;;
     aarch64 | arm64) echo arm64 ;;
@@ -343,13 +379,19 @@ has_systemd_user() {
   command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1
 }
 
+service_kind() { # what starts the node at every login here; "" when there is nothing
+  if [ "$(uname -s)" = Darwin ]; then echo "launchd agent"
+  elif has_systemd_user; then echo "systemd user service"; fi
+}
+
 replaces() { # replaces OLD NEW: prints 1 when OLD exists and NEW differs from it, else 0
   if [ -f "$1" ] && [ "$(sha256_of "$1")" != "$(sha256_of "$2")" ]; then echo 1; else echo 0; fi
 }
 
 service_step() { # service_step BIN REPLACED: install (or refresh) the user service; restart it when REPLACED=1
-  if has_systemd_user; then
-    step "Installing the systemd user service"
+  kind=$(service_kind)
+  if [ -n "$kind" ]; then
+    step "Installing the $kind"
     if [ "$2" = 1 ]; then
       say "    new files installed: restarting the node so the new version runs"
       "$1" install-service --restart </dev/null
@@ -430,7 +472,7 @@ main() {
   case $base in "$hub"/* | "$hub") pin=$cert ;; esac
 
   [ "$(id -u)" != 0 ] || die "do not run this as root: the node runs as your own user and installs into ~/.local"
-  [ "$(uname -s)" = Linux ] || die "the node runs on Linux (this is $(uname -s))"
+  os=$(detect_os)
   [ -n "${HOME:-}" ] || die "HOME is not set"
   # fixed locations: the node looks for the runtime in ~/.local/lib/aigw-node, and `kinherd-node uninstall` removes
   # the binary only from ~/.local/bin
@@ -456,18 +498,25 @@ main() {
 
   arch=$(detect_arch)
   step "Checking this machine"
-  say "    $(detect_distro), linux/$arch"
-  glibc=$(glibc_version)
   runtime=1
-  if [ -z "$glibc" ]; then
-    say "    no glibc found (musl?): the node can probe and pair, but the inference runtime needs glibc 2.35 or newer"
-    runtime=0
-  elif ! version_ge "$glibc" 2.35; then
-    say "    glibc $glibc: the prebuilt inference runtime needs 2.35 or newer (Ubuntu 22.04, Debian 12, Raspberry Pi OS 12)"
-    say "    installing the node anyway; build the runtime yourself (node-linux/README.md, Install) to serve models"
-    runtime=0
+  if [ "$os" = darwin ]; then
+    macos=$(sw_vers -productVersion)
+    say "    macOS $macos, darwin/$arch"
+    version_ge "$macos" 13.0 || die "kinherd-node needs macOS 13 or newer"
+    runtime=0   # image models run on Linux only; chat models need llama-server
   else
-    say "    glibc $glibc"
+    say "    $(detect_distro), linux/$arch"
+    glibc=$(glibc_version)
+    if [ -z "$glibc" ]; then
+      say "    no glibc found (musl?): the node can probe and pair, but the inference runtime needs glibc 2.35 or newer"
+      runtime=0
+    elif ! version_ge "$glibc" 2.35; then
+      say "    glibc $glibc: the prebuilt inference runtime needs 2.35 or newer (Ubuntu 22.04, Debian 12, Raspberry Pi OS 12)"
+      say "    installing the node anyway; build the runtime yourself (node-linux/README.md, Install) to serve models"
+      runtime=0
+    else
+      say "    glibc $glibc"
+    fi
   fi
 
   # a release location given by hand (--base-url, AIGW_RELEASE_URL, file://) must say which release it is, so an
@@ -503,6 +552,7 @@ main() {
           say "    WARNING: cannot check SHA256SUMS.sig here (no openssl 3, no kinherd-node installed); --allow-unsigned: sha256 only"
           [ -z "$version" ] || no_downgrade "$version" "$installed" "$allow_downgrade"
         else
+          [ "$os" = linux ] || die "cannot check the release signature: that takes macOS 14 or newer, or OpenSSL 3 or newer (brew install openssl, then run this again). Nothing was installed."
           die "cannot check the release signature: this machine has no openssl that verifies Ed25519 (OpenSSL 3 or newer) and no kinherd-node installed yet.
     Install openssl (apt install openssl, dnf install openssl, apk add openssl) and run this again,
     or pass --allow-unsigned to rely on SHA256SUMS over this connection only (not recommended)."
@@ -517,9 +567,10 @@ main() {
     die "$base has no SHA256SUMS.sig: the release is not signed (published before signed SHA256SUMS, or not through tools/release-to-hub.sh).
     Pass --allow-unsigned to install it with sha256 checks only."
   fi
-  node_asset=kinherd-node-linux-$arch
+  node_asset=kinherd-node-$os-$arch
   # releases from before the rename name the binary aigw-node-linux-ARCH
   if ! awk -v n="$node_asset" '$2 == n || $2 == "*" n { f = 1 } END { exit !f }' "$tmp/SHA256SUMS"; then
+    [ "$os" = linux ] || die "this release has no node for a Mac ($node_asset is not in its SHA256SUMS); nothing was installed"
     node_asset=aigw-node-linux-$arch
   fi
   lib_asset=libtensorflowlite_c-linux-$arch.so
@@ -531,7 +582,8 @@ main() {
   fi
 
   step "Installing into $prefix"
-  mkdir -p "$bindir" "$libdir"
+  mkdir -p "$bindir"
+  [ $runtime = 0 ] || mkdir -p "$libdir"
   # an upgrade over a running node: the service has to be restarted to run the new files (install-service alone
   # restarts only when the unit file changed)
   replaced=$(replaces "$bin" "$tmp/$node_asset")
@@ -588,11 +640,17 @@ main() {
   step "Status"
   "$bin" status 2>/dev/null || say "    (no status yet: the node writes it once it runs)"
 
+  profile=.profile; [ "$os" = linux ] || profile=.zprofile
   case ":${PATH:-}:" in
     *":$bindir:"*) ;;
-    *) say ""; say "Note: $bindir is not on your PATH. Add it, e.g.: echo 'export PATH=\"$bindir:\$PATH\"' >> ~/.profile" ;;
+    *) say ""; say "Note: $bindir is not on your PATH. Add it, e.g.: echo 'export PATH=\"$bindir:\$PATH\"' >> ~/$profile" ;;
   esac
-  say ""; say "Updates come from the hub (kinherd-node update --check; \"autoUpdate\": false in config.json turns them off)."
+  say ""
+  if [ "$os" = linux ]; then
+    say "Updates come from the hub (kinherd-node update --check; \"autoUpdate\": false in config.json turns them off)."
+  else
+    say "A Mac does not update itself: $bin status says when there is a newer version and how to install it."
+  fi
   # the rest of the three-command setup (pair, install, up; node-linux/README.md)
   say ""
   if [ ! -f "$config_dir/credentials.json" ]; then
@@ -600,7 +658,7 @@ main() {
     say "    $bin pair [HUB]    approve the code it shows on the hub"
     say "    $bin install       the service (started now and at login)"
     say "    $bin up            chat models: finds llama-server and GGUF files, adds them, waits until the node is online"
-  elif [ $do_service = 1 ] && has_systemd_user; then
+  elif [ $do_service = 1 ] && [ -n "$(service_kind)" ]; then
     say "Next: $bin up   (finds llama-server and GGUF models, adds them as chat models, waits until the hub has the node online)"
   else
     say "Next: $bin up --no-service   (adds the chat models it finds; then start or restart: $bin run)"

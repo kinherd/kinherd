@@ -53,6 +53,9 @@ func (m *Manifest) maxModel() int64 {
 // ModelPath is the model file.
 func (p *Package) ModelPath() string { return filepath.Join(p.Dir, p.Manifest.File) }
 
+// LoraPath is a chat package's adapter file.
+func (p *Package) LoraPath() string { return filepath.Join(p.Dir, p.Manifest.LLM.Lora) }
+
 // Load checks the package in dir: manifest schema, id = directory name, the publisher signature (a package
 // signed by a trusted key must verify, one naming a key the node does not trust is refused; with requireSig
 // unsigned packages are refused too), the SHA-256 of the model and of a chat package's adapter (cached in .verified and

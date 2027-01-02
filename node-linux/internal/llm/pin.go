@@ -29,6 +29,10 @@ import (
 // last hashed (so a restart does not hash a large file again).
 const PinFileName = "llm-pins.json"
 
+// PackagePinFileName is the same for the chat packages, whose llama-server only is pinned on first use: a file of its
+// own, so that an entry of config.json with the same id keeps its pins.
+const PackagePinFileName = "llm-package-pins.json"
+
 // Hashes is a list of SHA-256 digests (64 lower-case hex digits). In JSON it is a string (one file) or a list
 // (the shards of a split GGUF, in order).
 type Hashes []string

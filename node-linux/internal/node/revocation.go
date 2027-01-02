@@ -239,6 +239,7 @@ func (n *Node) takeRevocations(raw json.RawMessage) {
 		return
 	}
 	if changed {
+		n.activate() // at once: enforcing waits for a recipe install that is running
 		n.enforceRevocations()
 	}
 }
@@ -355,9 +356,9 @@ func (n *Node) enforceRevocationsLocked() []pkg.Quarantined {
 	}
 	n.mu.Unlock()
 	n.dropRevokedRecipe(l, moved)
+	n.activate() // a revoked model's llama-server stops and gives its memory back
 	for _, c := range n.llms {
 		if l.PackageRevoked(c.ID, llmVersion(c.Version), "") {
-			c.SetActive(false) // llama-server stops and gives its memory back; SetDecision keeps it off
 			n.Log.Warn("chat model stopped: "+reason, "model", c.ID)
 		}
 	}

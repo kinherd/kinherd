@@ -1130,7 +1130,8 @@ are verified against the seed keys whatever this setting says.
 - The admin key works on every path; `admin.allowFrom` limits it (and operator keys) to the operator's networks, and
   [operator keys](#operator-keys) give a service only the admin requests it needs.
 - Bodies are limited (`maxBodyMB`, 64 KB for registrations, 8 KB for the waitlist) and sniffed. Data-URL images
-  are decoded and checked; remote URLs are never fetched (no SSRF).
+  are decoded and checked; remote URLs are never fetched (no SSRF). A chat completion request with more than 10,000
+  top-level fields is refused (400).
 - The audit log never contains keys or bodies: time, key name, owner, ip, method, path (no query), model, node,
   status, ms, bytes in/out, request id.
 - Events carry ids, counts and timestamps only (no content, IPs, e-mail, names or secrets). The events webhook is

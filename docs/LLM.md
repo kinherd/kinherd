@@ -530,8 +530,9 @@ entry in `config.json`.
 - **Same id.** A package wins over the entry in `config.json` with the same id.
 - **Memory.** Before each start the node compares `memoryMB` plus 256 MB with the memory that is free. The `memoryMB` of
   other chat models that run or start does not count as free. If it does not fit, the error names both numbers and the node
-  tries again after at most a minute. When two models start together and only one fits, either of them can be the one that
-  runs.
+  tries again after at most a minute. A model from `config.json` is not checked and goes first: a package's model that does
+  not fit beside it waits. An entry that is paused or whose last start failed does not count, so when it starts later, both
+  can run. When two packages start together and only one fits, either of them can be the one that runs.
 - **Requests of other owners.** One answer has at most 400 tokens, including what the model thinks before it answers. `n`,
   `logprobs` and `top_logprobs` are dropped and nothing is taken from the prompt cache. Such a request never waits: while
   the model is busy it gets 429. So you wait for at most one answer of another owner. Its prompt may fill `contextSize`, and

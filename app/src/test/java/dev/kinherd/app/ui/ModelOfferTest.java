@@ -10,8 +10,16 @@ import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
+import java.io.IOException;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
+
+import dev.kinherd.app.recipe.PackageFacts;
 
 /** Which question the home screen asks after a pairing. */
 public class ModelOfferTest {
@@ -117,13 +125,71 @@ public class ModelOfferTest {
         assertEquals("an earlier try failed", ModelOffer.Kind.READY, with(in -> in.recipes.get(0).outcome = "failed").kind);
     }
 
-    /** The hub is asked about the packages of exactly the recipe that is then shown. */
-    @Test public void theCandidateIsKnownBeforeItsSize() {
+    /** The hub: path → answer; no entry is a 404, "" a failure. */
+    private final Map<String, String> hub = new HashMap<>();
+    private final List<String> asked = new ArrayList<>();
+    private final Deque<Runnable> net = new ArrayDeque<>();
+    private final PackageFacts facts = new PackageFacts(net::add, () -> 0, path -> {
+        asked.add(path);
+        if ("".equals(hub.get(path))) throw new IOException("offline");
+        return hub.get(path);
+    });
+
+    private void onHub(String recipe, String task) {
+        hub.put("/v1/packages/" + recipe + "-model/1", "{\"package\":{\"task\":\"" + task + "\",\"size\":5}}");
+    }
+
+    /** What the TV build shows in the end: each look starts from recipes without facts, as the status source does. */
+    private ModelOffer settled(String... recipes) {
+        ModelOffer o = null;
+        for (int i = 0; i < 5; i++) {
+            GatewayInput in = fresh();
+            in.chatEngineAvailable = false;
+            for (String id : recipes) {
+                GatewayInput.RecipeIn r = recipe(id, null, 0);
+                r.packages.get(0).name = null;
+                in.recipes.add(r);
+            }
+            ModelOffer.ask(in, facts, "wss://h");
+            o = ModelOffer.of(in);
+            while (!net.isEmpty()) net.poll().run();
+        }
+        return o;
+    }
+
+    @Test public void asksOnlyAboutTheRecipeItOffers() {
+        onHub("clip", "image-embedding");
+        onHub("mnv3", "image-classification");
+        assertEquals("clip", settled("clip", "mnv3").recipeId);
+        assertEquals(List.of("/v1/packages/clip-model/1"), asked);
+    }
+
+    @Test public void goesOnToTheNextRecipeWhenTheFirstDoesNotFit() {
+        onHub("gemma", "chat");
+        onHub("speech", "speech");
+        onHub("mnv3", "image-classification");
+        ModelOffer o = settled("gemma", "speech", "gone", "mnv3");
+        assertEquals(ModelOffer.Kind.READY, o.kind);
+        assertEquals("mnv3", o.recipeId);
+        assertEquals("each asked once", 4, asked.size());
+    }
+
+    @Test public void saysSoWhenNoRecipeIsLeft() {
+        onHub("gemma", "chat");
+        assertEquals(ModelOffer.Kind.NONE_YET, settled("gemma", "gone").kind);
+    }
+
+    @Test public void waitsForAHubThatDoesNotAnswer() {
+        hub.put("/v1/packages/clip-model/1", "");
+        onHub("mnv3", "image-classification");
+        assertNull(settled("clip", "mnv3"));
+    }
+
+    @Test public void asksTheHubNothingWithoutAQuestion() {
         GatewayInput in = fresh(clip());
-        in.recipes.get(0).packages.get(0).task = null;
-        assertEquals("clip", ModelOffer.candidate(in).id);
         in.offerModel = false;
-        assertNull(ModelOffer.candidate(in));
+        ModelOffer.ask(in, facts, "wss://h");
+        assertTrue(net.isEmpty());
     }
 
     @Test public void theScreenHearsOfAChange() {

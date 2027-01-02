@@ -307,7 +307,7 @@
     <string name="offer_not_now">Not now</string>
     <string name="offer_started">Getting the model. Recipes shows how far it is.</string>
     <string name="offer_none_title">No model for this device yet</string>
-    <string name="offer_none_body">Your hub offers no model for this device yet. The pairing works, and as soon as your hub has one, it appears under Recipes.</string>
+    <string name="offer_none_body">Your hub has no model yet that this app can run on this device. The pairing works. Once your hub has one, you can get it under Recipes.</string>
     <string name="recipes_explainer">Tested settings from your hub that tune models for this exact device.</string>
     <string name="recipes_empty">No recipes for this device yet.</string>
     <string name="recipes_choose_chip">Choose</string>

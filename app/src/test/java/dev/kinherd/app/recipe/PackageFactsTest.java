@@ -4,6 +4,7 @@ package dev.kinherd.app.recipe;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 
 import org.junit.Test;
 
@@ -18,10 +19,12 @@ public class PackageFactsTest {
 
     long now = 1000;
     String answer = CLIP;
+    boolean onTheHub = true;
     final List<String> asked = new ArrayList<>();
     final Deque<Runnable> net = new ArrayDeque<>();
     final PackageFacts facts = new PackageFacts(net::add, () -> now, path -> {
         asked.add(path);
+        if (!onTheHub) return null;
         if (answer == null) throw new IOException("offline");
         return answer;
     });
@@ -59,6 +62,25 @@ public class PackageFactsTest {
         answerAll();
         assertEquals("CLIP", get().name);
         assertEquals(2, asked.size());
+    }
+
+    @Test public void aMissingPackageIsAnAnswerThatMayChange() {
+        onTheHub = false;
+        assertNull(get());
+        answerAll();
+        assertSame(PackageFacts.MISSING, get());
+        onTheHub = true;
+        answer = null;
+        now += PackageFacts.RETRY_MS;
+        get();
+        answerAll();
+        assertSame("a network failure takes nothing back", PackageFacts.MISSING, get());
+        answer = CLIP;
+        now += PackageFacts.RETRY_MS;
+        assertSame("until the new answer is there", PackageFacts.MISSING, get());
+        answerAll();
+        assertEquals("CLIP", get().name);
+        assertEquals(3, asked.size());
     }
 
     @Test public void anAnswerWithoutTaskOrSizeDoesNotCount() {

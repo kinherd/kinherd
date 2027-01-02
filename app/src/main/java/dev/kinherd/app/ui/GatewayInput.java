@@ -150,9 +150,11 @@ public final class GatewayInput {
     /** A model package of a recipe. */
     public static final class PackageIn {
         public String id, version;
-        /** From the hub, null until it was asked ({@link ModelOffer#candidate}) and has answered. */
+        /** From the hub, null until it was asked ({@link ModelOffer#ask}) and has answered. */
         public String name, task;
         public long bytes;
+        /** The hub has no such package. */
+        public boolean missing;
     }
 
     public static final class PeerIn {

@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import dev.kinherd.app.model.ModelManifest;
+import dev.kinherd.app.recipe.PackageFacts;
 
 /**
  * The question on the home screen after a pairing: does the owner want the model that the hub's recipe has for this
@@ -58,9 +59,27 @@ public final class ModelOffer {
         return null;
     }
 
+    /**
+     * Fills in what the hub says about the packages of the {@link #candidate}. When that shows that the recipe does not
+     * fit, the next one is the candidate and is asked about too, at once or with a later input.
+     */
+    public static void ask(GatewayInput in, PackageFacts facts, String hub) {
+        GatewayInput.RecipeIn asked = null, r = candidate(in);
+        while (r != null && r != asked) {
+            for (GatewayInput.PackageIn p : r.packages) {
+                PackageFacts.Fact f = facts.get(hub, p.id, p.version);
+                if (f == null) continue;
+                p.name = f.name; p.task = f.task; p.bytes = f.bytes;
+                p.missing = f == PackageFacts.MISSING;
+            }
+            asked = r;
+            r = candidate(in);
+        }
+    }
+
     private static boolean open(GatewayInput in) {
         if (!in.offerModel || in.autoApplyRecipes || !in.recipesListed || !GatewayPresenter.approved(in)) return false;
-        if (!in.models.isEmpty() || !in.chats.isEmpty()) return false;
+        if (hasModel(in)) return false;
         for (GatewayInput.RecipeIn r : in.recipes) {
             if (r.packages.isEmpty()) continue;
             UiState.RecipeChip c = GatewayPresenter.recipeChip(r);
@@ -69,10 +88,12 @@ public final class ModelOffer {
         return true;
     }
 
+    public static boolean hasModel(GatewayInput in) { return !in.models.isEmpty() || !in.chats.isEmpty(); }
+
     private static boolean fits(GatewayInput.RecipeIn r, GatewayInput in) {
         if (r.packages.isEmpty() || (r.flavor != null && !r.flavor.equals(in.device.flavor))) return false;
         if (GatewayPresenter.recipeChip(r) == UiState.RecipeChip.SKIPPED) return false;
-        for (GatewayInput.PackageIn p : r.packages) if (p.task != null && !runs(p.task, in.chatEngineAvailable)) return false;
+        for (GatewayInput.PackageIn p : r.packages) if (p.missing || (p.task != null && !runs(p.task, in.chatEngineAvailable))) return false;
         return true;
     }
 

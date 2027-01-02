@@ -203,20 +203,16 @@ final class GatewayStatusSource implements StatusSource {
         in.chatEndpoint = ch == null ? "off" : ch.endpointState() == dev.kinherd.app.chat.ChatModels.EndpointState.PORT_IN_USE ? "port_in_use" : "listening";
     }
 
-    /** What the model question needs besides the recipes: the hub is asked about the packages of that one recipe only. */
+    /** What the model question needs besides the recipes. */
     private void offer(String hub, GatewayInput in) {
         in.offerModel = GatewayPrefs.offerModel(app);
-        GatewayInput.RecipeIn r = ModelOffer.candidate(in);
-        if (r == null) return;
-        in.metered = AndroidRecipeEnv.metered(app);
-        for (GatewayInput.PackageIn p : r.packages) {
-            PackageFacts.Fact f = PACKAGES.get(hub, p.id, p.version);
-            if (f != null) { p.name = f.name; p.task = f.task; p.bytes = f.bytes; }
-        }
+        ModelOffer.ask(in, PACKAGES, hub);
+        if (ModelOffer.candidate(in) != null) in.metered = AndroidRecipeEnv.metered(app);
     }
 
     private static String hubGet(String path) throws Exception {
         HubHttp.Answer a = HubHttp.of(CoreHolder.current()).get(path);
+        if (a.code == 404) return null;
         if (a.code != 200) throw new java.io.IOException("hub answered HTTP " + a.code);
         return a.body;
     }

@@ -15,7 +15,7 @@ public final class Problems {
     public enum Link { NONE, NO_NETWORK, TOKEN_REJECTED, HUB_REFUSED, UNREACHABLE, TIMEOUT, TLS, REPLACED, PROTOCOL, OTHER }
 
     /** Pairing outcomes worth explaining. */
-    public enum Pairing { NONE, CODE_REJECTED, RATE_LIMITED, UNREACHABLE, DENIED, DEVICE_LIMIT, EXPIRED, OTHER_HUB, INVALID_HUB, EXAMPLE_HUB, INVALID_CODE, CANCELLED, DECLINED, OTHER }
+    public enum Pairing { NONE, CODE_REJECTED, RATE_LIMITED, UNREACHABLE, DENIED, DEVICE_LIMIT, EXPIRED, OTHER_HUB, HUB_ADDRESS, INVALID_HUB, EXAMPLE_HUB, INVALID_CODE, CANCELLED, DECLINED, OTHER }
 
     /** Why an action failed, never null: null means that it worked. */
     public static String reason(Exception e) { return e.getMessage() == null ? e.toString() : e.getMessage(); }
@@ -46,7 +46,8 @@ public final class Problems {
         if (s.contains("code is unknown") || s.contains("used or expired")) return Pairing.CODE_REJECTED;
         if (s.contains("expired")) return Pairing.EXPIRED;
         if (s.contains("too many attempts") || s.contains("http 429")) return Pairing.RATE_LIMITED;
-        if (s.contains("is paired with") || s.contains("pinned the hub") || s.contains("points the node at")) return Pairing.OTHER_HUB;
+        if (s.contains("is paired with") || s.contains("pinned the hub")) return Pairing.OTHER_HUB;
+        if (s.contains("points the node at")) return Pairing.HUB_ADDRESS;
         if (s.contains("cannot reach")) return Pairing.UNREACHABLE;
         if (s.contains("hub:") && s.contains("example address")) return Pairing.EXAMPLE_HUB;
         if (s.contains("hub:") && (s.contains("url") || s.contains("https") || s.contains("address"))) return Pairing.INVALID_HUB;

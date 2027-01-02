@@ -54,6 +54,9 @@ const (
 	// SourceBudgetAlert is a budget alert that fired (docs/SERVER.md, "Budgets, teams and alerts"): audited, not a
 	// request, so it never counts in usage or quotas.
 	SourceBudgetAlert = "budget-alert"
+	// sourceRefused is no request and gets no audit row: it takes the request a limit refused, which has its own entry,
+	// out of the day's quota (RecordRefused).
+	sourceRefused = "refused"
 )
 
 type writer struct {
@@ -87,6 +90,9 @@ var errNoWrite = errors.New("no write transaction")
 type flushReq chan struct{}
 
 func newWriter(db *sql.DB, jsonlPath string) (*writer, error) {
+	if err := addRefused(db); err != nil {
+		return nil, fmt.Errorf("usage_daily.refused: %w", err)
+	}
 	w := &writer{db: db, ch: make(chan any, 8192), done: make(chan struct{})}
 	if jsonlPath != "" {
 		f, err := os.OpenFile(jsonlPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
@@ -97,6 +103,24 @@ func newWriter(db *sql.DB, jsonlPath string) (*writer, error) {
 	}
 	go w.loop()
 	return w, nil
+}
+
+// addRefused adds usage_daily.refused: how many of requests a limit refused. It is not in addedColumns because
+// usageOwnerKey runs after that list and rebuilds the table of an old hub with the columns it knows. An older hub
+// ignores the column and counts refused requests again.
+func addRefused(db *sql.DB) error {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('usage_daily') WHERE name='refused'`).Scan(&n); err != nil || n > 0 {
+		return err
+	}
+	_, err := db.Exec(`ALTER TABLE usage_daily ADD COLUMN refused INTEGER NOT NULL DEFAULT 0`)
+	return err
+}
+
+// RecordRefused notes that a limit refused a request key made at t, so that RequestsOnDay and OwnerRequestsOnDay leave
+// it out. The request is recorded like every other (Record): the usage people see has it.
+func (s *Store) RecordRefused(key string, owner int64, t time.Time) {
+	s.Record(Entry{Time: t, Key: key, Owner: owner, Source: sourceRefused})
 }
 
 // Record queues an audit entry (and its usage aggregate). It never blocks: when the queue is full the entry is
@@ -174,7 +198,7 @@ func (w *writer) loop() {
 
 // take adds an entry to those waiting for the database, and to the JSONL file.
 func (w *writer) take(e Entry) {
-	if w.jsonl != nil {
+	if w.jsonl != nil && e.Source != sourceRefused {
 		b, _ := json.Marshal(e)
 		_, _ = w.jsonl.Write(append(b, '\n'))
 	}
@@ -261,7 +285,8 @@ func (w *writer) write(batch []Entry) error {
 		return fmt.Errorf("prepare: %w", err)
 	}
 	// Every relayed request, route call and reported direct use adds one to requests, which daily quotas count
-	// (so the count survives a restart); routes, tickets and direct split them for the usage page.
+	// (so the count survives a restart) without those a limit refused (refused); routes, tickets and direct split them
+	// for the usage page.
 	// owner_id is part of the conflict key: each owner's usage is its own row, and the owner always comes from
 	// the entry (the authenticated key), never from the key's name.
 	up, err := tx.Prepare(`INSERT INTO usage_daily(day,key_name,model,requests,errors,bytes_in,ms_total,tickets,routes,owner_id,bytes_out) VALUES(?,?,?,?,?,?,?,?,?,?,?)
@@ -282,6 +307,13 @@ func (w *writer) write(batch []Entry) error {
 	last := map[string]int64{}
 	for _, e := range batch {
 		owner := max(e.Owner, 0)
+		if e.Source == sourceRefused { // refused before its model was read: the same row as the request itself
+			if _, err := tx.Exec(`INSERT INTO usage_daily(day,key_name,model,requests,errors,bytes_in,ms_total,owner_id,refused) VALUES(?,?,'',0,0,0,0,?,1)
+				ON CONFLICT(day,key_name,model,owner_id) DO UPDATE SET refused=refused+1`, Day(e.Time), e.Key, owner); err != nil {
+				return fmt.Errorf("usage: %w", err)
+			}
+			continue
+		}
 		var ownerCol any
 		if owner > 0 {
 			ownerCol = owner
@@ -478,17 +510,17 @@ func (s *Store) OwnerUsageSince(day, until string, owner int64) ([]OwnerUsage, e
 	return out, rows.Err()
 }
 
-// RequestsOnDay is the number of requests a key made on a UTC day (for daily quotas).
+// RequestsOnDay is the number of requests a key made on a UTC day, for daily quotas: without those a limit refused.
 func (s *Store) RequestsOnDay(key, day string) (int64, error) {
 	var n sql.NullInt64
-	err := s.db.QueryRow(`SELECT SUM(requests) FROM usage_daily WHERE key_name=? AND day=?`, key, day).Scan(&n)
+	err := s.db.QueryRow(`SELECT SUM(MAX(requests-refused,0)) FROM usage_daily WHERE key_name=? AND day=?`, key, day).Scan(&n)
 	return n.Int64, err
 }
 
-// OwnerRequestsOnDay is the requests of all of owner's client keys (revoked ones included) on day.
+// OwnerRequestsOnDay is RequestsOnDay for all of owner's client keys together (revoked ones included).
 func (s *Store) OwnerRequestsOnDay(owner int64, day string) (int64, error) {
 	var n sql.NullInt64
-	err := s.db.QueryRow(`SELECT SUM(u.requests) FROM usage_daily u WHERE u.day=?1 AND u.owner_id=?2 AND u.key_name IN (SELECT name FROM keys WHERE owner_id=?2 AND kind='client')`, day, owner).Scan(&n)
+	err := s.db.QueryRow(`SELECT SUM(MAX(u.requests-u.refused,0)) FROM usage_daily u WHERE u.day=?1 AND u.owner_id=?2 AND u.key_name IN (SELECT name FROM keys WHERE owner_id=?2 AND kind='client')`, day, owner).Scan(&n)
 	return n.Int64, err
 }
 

@@ -136,7 +136,10 @@ Nothing, unless the hub uses [credits](CREDITS.md). There your own devices come 
   or more, give the key a limit: the proxy never goes above it, and sends no limit of its own. When every device is too
   dear, the answer is `max_price_exceeded` with the price.
 - Each input of an embeddings request is a request of its own: 64 inputs cost 64 times the price. A device that is too
-  dear for one of them gets none of them.
+  dear for one of them gets none of them. When your credits do not cover all inputs together on
+  any device it may use, the answer is `insufficient_credits` before the first one is sent. When the device changes in the
+  middle, the proxy looks again and stops if your credits do not cover the rest. What your other programs spend meanwhile
+  can still end the request in the middle.
 - A price that rises while a request of your app is on its way does not count for it, unless the hub restarts in between.
   When a device stops being free, the proxy goes on with the next device you have pinned, free ones first.
 - A pin comes before the price: of the devices you have pinned, the proxy takes the first one the hub names. That is the

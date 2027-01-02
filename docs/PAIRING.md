@@ -148,10 +148,14 @@ kinherd device add -adb 192.0.2.2:5555 -apk dist/app-{flavor}-release.apk   # or
    device used the code, so reject that node on *Nodes*. It never approves by node name.
 6. Waits for the node to come online.
 
+A device that already has a hub takes no new pairing, and the command waits in step 5 until its time is up. Reset the pairing
+on the device first ([Unpairing](#4-unpairing)).
+
 **How long the hub keeps codes.** 30 days after a pairing code or a device request has expired, used or not, the hub
 deletes its record (at the start and every 6 hours), and `GET /v1/admin/pairings/{id}` then answers 404. The newest code
 and the newest device request stay until there is a newer one, so that the number of a code is not given twice. The
-device, its key and its approval stay.
+device, its key and its approval stay. When an account is deleted, the device requests it approved are deleted at once; the
+hub keeps the newest number it gave, so the number of a device request is not given twice either.
 
 ## 2. Device authorization (no screen, no camera)
 
@@ -232,9 +236,13 @@ whether it is connected now (and from where), and **Approve** / **Reject**. Admi
   the node and pushes its recipes. No reconnect needed. An approval given while the node is just connecting counts too:
   its `welcome` then carries `"pending": false`.
 - **Reject** revokes the key: live sessions close with 4401 and the token never works again.
+- When the key is already revoked, for example because the device removed itself while the page was open, both answer 404:
+  nothing is pending.
 
 Only a revoked key is refused for good. When an account is disabled, its devices are disconnected at once, and they
-connect again by themselves after it is enabled.
+connect again by themselves after it is enabled. A device that wants to collect its key while the account is disabled gets
+none (403); after the account is enabled, a pairing code works again until it expires, and a device request has to be
+started again.
 
 Keys an admin creates by hand (*Keys*, `POST /v1/admin/keys`) are not pending: creating them is the decision.
 They have no approval record, and neither do node keys paired before node approval existed; both count as
@@ -252,6 +260,10 @@ exactly as *Remove* on the dashboard or on the account's Devices page does: its 
 the device no longer counts against the device limit. The answer is `200 {"ok":true,"name":"<node>"}`; a key can
 only remove itself (any other kind of key gets 403), and a key that is revoked, or whose account is disabled, gets 401.
 A node that cannot reach the hub resets locally anyway; the hub then keeps the old device until someone removes it.
+
+The app does not pair a device that has a hub already, not even with the same hub: it names the hub and asks for *Reset
+pairing* first, before it uses the code. A hub block with a node token written into `gateway.conf` by hand counts as a
+pairing too, and the refusal leaves it as it is.
 
 In the app, *Reset pairing* and a pairing-reset file forget the token and the hub's pin first, then ask the pinned hub to
 remove the old key: at the address of the hub link, then at the LAN addresses it last gave, up to 10 seconds each. When the

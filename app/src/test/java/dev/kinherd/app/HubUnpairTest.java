@@ -98,8 +98,7 @@ public class HubUnpairTest {
     @After public void tearDown() { hub.stop(); home.stop(); }
 
     void pair(String cert) {
-        vault.put(TOKEN);
-        vault.setPin(new HubPin(hub.origin(), hub.origin(), cert).toJson());
+        vault.put(TOKEN, new HubPin(hub.origin(), hub.origin(), cert).toJson());
     }
 
     /** Saves {@code home} as the LAN address of the hub at {@code of}. */
@@ -186,10 +185,10 @@ public class HubUnpairTest {
     }
 
     @Test public void aPairingThatCannotBeReadIsForgottenToo() {
-        vault.setPin("{not json");
+        vault.put(TOKEN, "{not json");
         answers(HubUnpair.Result.UNCONFIRMED, PATIENT);
         pair(hub.certSha256);
-        vault.put(null);
+        vault.put(null, vault.pin());
         answers(HubUnpair.Result.UNCONFIRMED, PATIENT);
         assertEquals(List.of(), hub.requests);
     }

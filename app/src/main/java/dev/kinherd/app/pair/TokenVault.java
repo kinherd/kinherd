@@ -11,12 +11,11 @@ public interface TokenVault {
     /** The stored token, or null. */
     String get();
 
-    void put(String token);
-
     /** The hub this node is paired with ({@link HubPin#toJson}), or null when not paired. */
     String pin();
 
-    void setPin(String pinJson);
+    /** Stores both in one step: after a stop or a failure there is neither or both. */
+    void put(String token, String pinJson);
 
     /** Forgets token and pin (local "Reset pairing"). */
     void clear();
@@ -25,9 +24,8 @@ public interface TokenVault {
     final class Memory implements TokenVault {
         private volatile String token, pin;
         @Override public String get() { return token; }
-        @Override public void put(String t) { token = t; }
         @Override public String pin() { return pin; }
-        @Override public void setPin(String p) { pin = p; }
+        @Override public void put(String t, String p) { token = t; pin = p; }
         @Override public void clear() { token = null; pin = null; }
     }
 }

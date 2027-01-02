@@ -14,9 +14,11 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"kinherd.dev/hub/server/internal/apierr"
@@ -392,7 +394,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 	}
 	o, err := jsonobj.Parse(body)
 	if err != nil {
-		apierr.WriteOpenAI(w, apierr.BadRequest, "body must be a JSON object")
+		apierr.WriteOpenAI(w, apierr.BadRequest, "body must be a JSON object: "+err.Error())
 		return
 	}
 	model := o.String("model")
@@ -419,13 +421,19 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 	var so struct {
 		IncludeUsage bool `json:"include_usage"`
 	}
+	o.Get("stream_options", &so)
 	if wantStream { // ask for the usage chunk, to count the tokens; it is dropped again unless the client asked too
-		o.Get("stream_options", &so)
 		o.Set("stream_options", map[string]bool{"include_usage": true})
 	}
 	out, _ := o.MarshalJSON()
 	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(prov.TimeoutSec)*time.Second)
 	defer cancel()
+	var sent atomic.Bool // the provider has the whole request
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(i httptrace.WroteRequestInfo) {
+		if i.Err == nil {
+			sent.Store(true)
+		}
+	}})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, prov.BaseURL+endpoint, bytes.NewReader(out))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", r.Header.Get("Accept"))
@@ -438,15 +446,14 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 	rc := http.NewResponseController(w)
 	until := time.Now().Add(time.Duration(prov.TimeoutSec+10) * time.Second)
 	_ = rc.SetWriteDeadline(until) // the listener's writeSec must not cut an answer the provider has time for
-	// What a stream counts against the token limits, once, also when it ends midway: the provider's last report (some send
-	// the total so far with every chunk), else the hub's estimate.
+	// What the request counts against the token limits, once, whether it is streamed or not, when the provider had the
+	// work, also when the caller left or the answer ends midway: the provider's last report (some send the total so far
+	// with every chunk of a stream), else the hub's estimate of the prompt and of the text that came.
 	var reported *protocol.Usage
-	var est *chatEstimate
-	if wantStream {
-		est = newChatEstimate(o, s.cfg.OpenAI.MinChatTokens)
-	}
+	var answer *jsonobj.Object // in one piece
+	estimate := sync.OnceValue(func() *chatEstimate { return s.providerEstimate(endpoint, o) })
 	counted := false
-	countStream := func() {
+	count := func() {
 		if counted {
 			return
 		}
@@ -454,14 +461,14 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 		if reported != nil {
 			s.countProviderUsage(p, prov, reported, false)
 		} else {
-			s.countProviderUsage(p, prov, est.usage(nil), true)
+			s.countProviderUsage(p, prov, estimate().usage(answer), true)
 		}
 	}
 	resp, err := s.upstream[prov.Name].Do(req)
 	if err != nil {
 		c := providerFault(r.Context(), ctx)
-		if wantStream && c != apierr.PeerUnavailable { // the provider had the request and may have begun
-			countStream()
+		if sent.Load() && c != apierr.PeerUnavailable { // the provider had the request and may have begun
+			count()
 		}
 		apierr.WriteOpenAI(w, c, "provider "+prov.Name+" unreachable")
 		return
@@ -481,12 +488,20 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 	if stream {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("X-Accel-Buffering", "no")
-		if est == nil { // a stream nobody asked for
-			est = newChatEstimate(o, s.cfg.OpenAI.MinChatTokens)
-		}
 	}
 	if !stream {
 		b, err := io.ReadAll(io.LimitReader(resp.Body, MaxProviderAnswer+1))
+		if resp.StatusCode == 200 { // also what did not come whole
+			var a struct {
+				Usage *providerUsage `json:"usage"`
+			}
+			if json.Unmarshal(b, &a) == nil && saysTokens(a.Usage.usage()) {
+				reported = a.Usage.usage()
+			} else {
+				answer, _ = jsonobj.Parse(b)
+			}
+			count()
+		}
 		if err != nil {
 			apierr.WriteOpenAI(w, providerFault(r.Context(), ctx), "provider "+prov.Name+" did not send its whole answer")
 			return
@@ -495,21 +510,13 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 			apierr.WriteOpenAI(w, apierr.PeerUnavailable, "provider "+prov.Name+" answer too large")
 			return
 		}
-		if resp.StatusCode == 200 {
-			var a struct {
-				Usage *providerUsage `json:"usage"`
-			}
-			if json.Unmarshal(b, &a) == nil {
-				s.countProviderUsage(p, prov, a.Usage.usage(), false)
-			}
-		}
 		w.Header().Set("Content-Length", fmt.Sprint(len(b)))
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(b)
 		return
 	}
 	if resp.StatusCode == 200 {
-		defer countStream()
+		defer count()
 	}
 	w.WriteHeader(resp.StatusCode)
 	br := bufio.NewReaderSize(resp.Body, 64<<10)
@@ -544,10 +551,10 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 			}
 			if keep {
 				if isData && reported == nil {
-					est.delivered(data)
+					estimate().delivered(data)
 				}
 				if done && resp.StatusCode == 200 { // before the client can send its next request
-					countStream()
+					count()
 				}
 				if x.write(line) != nil {
 					ri.failed = apierr.ClientClosed.Status
@@ -573,6 +580,20 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, p *auth.Principal
 		}
 		return
 	}
+}
+
+// providerEstimate estimates the tokens of a request to a provider for when it does not say: a chat as on a node, an
+// embeddings request by its text in the same way or, when it sends tokens, by their number.
+func (s *Server) providerEstimate(endpoint string, o *jsonobj.Object) *chatEstimate {
+	if endpoint != "/embeddings" {
+		return newChatEstimate(o, s.cfg.OpenAI.MinChatTokens)
+	}
+	input := o.Raw("input")
+	chars := messageChars(slices.Concat([]byte(`[{"content":`), input, []byte(`}]`))) - messageChars([]byte(`[{}]`))
+	if chars == 0 {
+		return &chatEstimate{prompt: int64(bytes.Count(input, []byte(","))) + 1}
+	}
+	return &chatEstimate{prompt: (chars + 3) / 4}
 }
 
 // providerFault is why a provider's answer is missing or cut: the caller left, the provider's timeoutSec (call) passed,

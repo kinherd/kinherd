@@ -105,7 +105,7 @@ func TestRateLimitAndQuota(t *testing.T) {
 }
 
 func TestChargeCapsAtRateAndQuota(t *testing.T) {
-	a := New(nil, "", "", 0)
+	_, a := setup(t)
 	now := time.Unix(1_800_000_000, 0)
 	a.SetClock(func() time.Time { return now })
 	p := &Principal{Name: "k", Kind: "client", RatePerMin: 3}

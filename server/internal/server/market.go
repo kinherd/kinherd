@@ -215,13 +215,15 @@ func (s *Server) settleRelay(ref string, served *offer, ok bool, d time.Duration
 	return h.Captured
 }
 
-// expireHolds refunds holds nobody settled (the unused rest of direct tickets at expiry + holdGraceSeconds,
-// crashed relay requests) at start and then periodically (every 30 s, or a quarter of the grace when shorter).
+// expireHolds refunds what is held for runs that ended with the last hub process, at start, and holds nobody settled (the
+// unused rest of direct tickets at expiry + holdGraceSeconds) at start and then periodically (every 30 s, or a quarter of
+// the grace when shorter).
 func (s *Server) expireHolds(ctx context.Context) {
 	every := min(30*time.Second, max(s.holdGrace()/4, time.Second))
 	t := time.NewTicker(every)
 	defer t.Stop()
-	for {
+	for lost := true; ; {
+		lost = lost && !s.releaseLostHolds()
 		s.sweepHolds(time.Now())
 		select {
 		case <-ctx.Done():
@@ -229,6 +231,19 @@ func (s *Server) expireHolds(ctx context.Context) {
 		case <-t.C:
 		}
 	}
+}
+
+// releaseLostHolds refunds the relayed runs from before this hub started; false when some may be left.
+func (s *Server) releaseLostHolds() bool {
+	n, err := s.st.ReleaseLostHolds(s.started)
+	if n > 0 {
+		slog.Info("credits of interrupted requests given back", "holds", n)
+		s.creditsNudge()
+	}
+	if err != nil {
+		slog.Error("giving back the credits of interrupted requests failed", "err", err)
+	}
+	return err == nil && n == 0
 }
 
 // sweepHolds refunds the holds expired at now, including direct holds older than a ticket's lifetime + the grace
@@ -370,15 +385,27 @@ func (s *Server) applyListing(p *auth.Principal, in listingInput) (store.Listing
 	default:
 		return bad(apierr.Forbidden, "only the admin, the node's own key or a client key of its owner with scope "+ScopeListingsWrite+" may change this listing")
 	}
-	cur := store.Listing{Owner: owner, Node: in.Node, Model: in.Model, Enabled: true, Visibility: store.VisibilityPrivate}
-	if ls, err := s.st.ListingsForOwner(owner); err == nil {
-		for _, l := range ls {
-			if l.Node == in.Node && l.Model == in.Model {
-				cur = l
-			}
-		}
+	t, _ := s.priceTable(time.Now()) // read before the transaction
+	l, err := s.st.ChangeListing(owner, in.Node, in.Model, func(l *store.Listing) error { return s.changeListing(t, in, l) })
+	var refused listingRefused
+	switch {
+	case errors.As(err, &refused):
+		return bad(apierr.BadRequest, err.Error())
+	case err != nil:
+		slog.Error("storing a listing failed", "node", in.Node, "model", in.Model, "err", err)
+		return bad(apierr.Unavailable, "could not store the listing; try again")
 	}
-	was := cur
+	return l, nil, ""
+}
+
+// listingRefused is why a listing may not be changed as asked.
+type listingRefused string
+
+func (e listingRefused) Error() string { return string(e) }
+
+// changeListing changes in cur what in names, and refuses what this hub does not allow.
+func (s *Server) changeListing(t credits.PriceTable, in listingInput, cur *store.Listing) error {
+	was := *cur
 	if in.Price != nil {
 		cur.Price = *in.Price
 	}
@@ -392,18 +419,17 @@ func (s *Server) applyListing(p *auth.Principal, in listingInput) (store.Listing
 		cur.Visibility = in.Visibility
 	}
 	if cur.Visibility != store.VisibilityPrivate && cur.Visibility != store.VisibilityMarket {
-		return bad(apierr.BadRequest, `visibility: "private" or "market"`)
+		return listingRefused(`visibility: "private" or "market"`)
 	}
 	if s.creditsMode() { // the price of a small request (docs/CREDITS.md, "Who sets the price"); 0: the table's
 		cur.PerSecond = 0
-		t, _ := s.priceTable(time.Now())
 		suggested, priced := t.Price(in.Model, credits.SizeS)
 		if cur.Visibility == store.VisibilityMarket && !priced {
-			return bad(apierr.BadRequest, fmt.Sprintf("%s has no price in this hub's price table; it can only be shared for credits once it has one", in.Model))
+			return listingRefused(fmt.Sprintf("%s has no price in this hub's price table; it can only be shared for credits once it has one", in.Model))
 		}
 		// A price that stays as it is always passes: the bounds may have changed since, and its owner must still be able to
 		// switch the device off. A number that comes back as it was, as the app before 0.3.8 sends it, is no new price.
-		if (in.Price == nil || *in.Price == was.Price) && !offered(was) && offered(cur) && s.leftover(t, cur) {
+		if (in.Price == nil || *in.Price == was.Price) && !offered(was) && offered(*cur) && s.leftover(t, *cur) {
 			cur.Price = 0
 		}
 		if p := cur.Price; p != was.Price && p != 0 && p != suggested {
@@ -415,30 +441,20 @@ func (s *Server) applyListing(p *auth.Principal, in listingInput) (store.Listing
 				if priced {
 					msg += fmt.Sprintf(" (suggested: %s)", suggested)
 				}
-				return bad(apierr.BadRequest, msg)
+				return listingRefused(msg)
 			}
 		}
-		cur.Owner = owner
-		l, err := s.st.UpsertListing(cur)
-		if err != nil {
-			return bad(apierr.BadRequest, err.Error())
-		}
-		return l, nil, ""
+		return nil
 	}
 	lo, hi := s.cfg.Market.Limits(in.Model)
 	minP, maxP := credits.FromFloat(lo), credits.FromFloat(hi)
 	if cur.Price > maxP || cur.PerSecond > maxP || cur.Price < 0 || cur.PerSecond < 0 {
-		return bad(apierr.BadRequest, fmt.Sprintf("price: at most %s credits per request (and per second) for %s", maxP, in.Model))
+		return listingRefused(fmt.Sprintf("price: at most %s credits per request (and per second) for %s", maxP, in.Model))
 	}
 	if cur.Visibility == store.VisibilityMarket && cur.Price < minP {
-		return bad(apierr.BadRequest, fmt.Sprintf("price: a market listing of %s costs at least %s credits per request", in.Model, minP))
+		return listingRefused(fmt.Sprintf("price: a market listing of %s costs at least %s credits per request", in.Model, minP))
 	}
-	cur.Owner = owner
-	l, err := s.st.UpsertListing(cur)
-	if err != nil {
-		return bad(apierr.BadRequest, err.Error())
-	}
-	return l, nil, ""
+	return nil
 }
 
 func daysParam(r *http.Request) (int, time.Time) {

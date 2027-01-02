@@ -20,6 +20,7 @@ import dev.kinherd.app.pair.PairingClient;
 import dev.kinherd.app.pair.PairingPayload;
 import dev.kinherd.app.pair.ProvisioningFiles;
 import dev.kinherd.app.pair.PublisherTrust;
+import dev.kinherd.app.pair.TokenVault;
 import dev.kinherd.app.ui.PairingProgress;
 
 import org.json.JSONArray;
@@ -46,7 +47,8 @@ import okhttp3.OkHttpClient;
  * Without a code the hub's device authorization flow is used (user code shown in the notification, the log,
  * logcat tag {@value #TAG} and {@code pairing-status.json}). Publisher keys the hub offers are trusted only when the
  * payload lists their keyId out of band; others wait for an on-screen fingerprint confirmation. Once paired the
- * node is pinned to that hub ({@link HubPin}) until reset locally. Blocking; call off the main thread.
+ * node is pinned to that hub ({@link HubPin}), and no source pairs it again, until reset locally. Blocking; call off
+ * the main thread.
  */
 final class NodePairing {
     static final String TAG = "aigw-pair";
@@ -104,16 +106,17 @@ final class NodePairing {
     static Outcome pair(Context ctx, PairingPayload p, Source source) throws Exception {
         Context app = ctx.getApplicationContext();
         if (!PairingProgress.current().inFlight()) PairingProgress.publish(PairingProgress.contacting(p.hub, p.deviceFlow()));
-        String oldPin = CoreHolder.vault(app).pin();
-        HubPin.checkRepoint(oldPin, p.hub, p.hubCertSha256); // refuses another hub, or a weaker / other certificate, while paired
-        String cert = HubPin.certFor(oldPin, p.hubCertSha256);
         String text = readConf(app);
+        JSONObject cur;
+        try { cur = text.isEmpty() ? new JSONObject() : new JSONObject(text); } catch (Exception e) { cur = new JSONObject(); }
+        checkUnpaired(CoreHolder.vault(app), cur); // first: what the checks below advise does not help a device that has a hub
+        String oldPin = CoreHolder.vault(app).pin();
+        HubPin.checkRepoint(oldPin, p.hub, p.hubCertSha256); // refuses while the stored pin cannot be read
+        String cert = HubPin.certFor(oldPin, p.hubCertSha256);
         try { ConfigEdits.checkPairable(text, Build.MODEL); } // before the code is spent and the token is saved
         catch (ConfigException e) {
             throw new ConfigException("gateway.conf is broken: " + e.getMessage() + ". Correct it, or reset the pairing to start with a new one");
         }
-        JSONObject cur;
-        try { cur = text.isEmpty() ? new JSONObject() : new JSONObject(text); } catch (Exception e) { cur = new JSONObject(); }
         String name = cur.optString("name", "").trim();
         if (name.isEmpty()) name = Build.MODEL;
         PairingClient.Result r;
@@ -135,9 +138,7 @@ final class NodePairing {
         for (int i = 0; i < pt.accepted.length(); i++) trust.put(pt.accepted.get(i));
         final boolean[] autoOut = new boolean[1];
         final String linkCertF = linkCert, nodeToken = r.nodeToken, wsUrl = r.wsUrl, hubName = r.hubName;
-        CoreHolder.vault(app).put(r.nodeToken);
-        CoreHolder.vault(app).setPin(newPin);
-        ConfFile.edit(confFile(app), now -> { // the file as it is now: a Trust or recipe edit since the start is kept
+        save(CoreHolder.vault(app), confFile(app), now -> { // the file as it is now: a Trust or recipe edit since the start is kept
             JSONObject o;
             try { o = now.isEmpty() ? new JSONObject() : new JSONObject(now); } catch (Exception x) { o = new JSONObject(); }
             boolean configured = o.optJSONArray("trustedPublishers") != null && o.optJSONArray("trustedPublishers").length() > 0;
@@ -145,7 +146,7 @@ final class NodePairing {
             // never switched on by a (re-)pairing: the owner's earlier choice is kept, a first pairing starts off
             autoOut[0] = ConfigEdits.autoApplyAfterPairing(now, keysVerified, source == Source.FILE, p.autoApplyRecipes);
             return ConfigEdits.paired(now, wsUrl, linkCertF, hubName, trust, autoOut[0], nodeToken, Build.MODEL).text;
-        });
+        }, nodeToken, newPin);
         boolean auto = autoOut[0];
         GatewayPrefs.setEnabled(app, true);
         CoreHolder.reload(app); // swaps the core of the running service, or swaps a core held by same-device apps, or starts the service
@@ -165,6 +166,43 @@ final class NodePairing {
         // offers wait for the person across restarts (a headless device has nobody to ask: nothing is kept)
         PublisherOffers.store(app).offered(HubPin.origin(p.hub), headless ? new JSONArray() : pt.unconfirmed, pt.accepted, System.currentTimeMillis());
         return new Outcome(m.toString(), headless || pt.unconfirmed.length() == 0 ? new JSONArray() : pt.unconfirmed);
+    }
+
+    /**
+     * Refuses while this device has a hub: a pairing, or a hub block in gateway.conf with a key written by hand, which
+     * the new pairing would replace. A block that no key belongs to is not in use; a pairing completes it.
+     * A pin that cannot be read names no hub: {@link HubPin#checkRepoint} refuses it in words of its own.
+     */
+    static void checkUnpaired(TokenVault vault, JSONObject conf) throws HubPin.RepointException {
+        HubPin pin = HubPin.fromJson(vault.pin());
+        JSONObject block = conf.optJSONObject("hub");
+        if (pin != null ? pin.unreadable : block == null || block.optString("token", "").isEmpty() && vault.get() == null) return;
+        String hub = pin != null ? pin.pairOrigin : HubPin.origin(block.optString("url", ""));
+        throw new HubPin.RepointException("this device is paired with " + (hub == null ? "a hub" : hub) + " already"
+                + (pin != null ? "; reset the pairing first" : ", by the hub block in gateway.conf; reset the pairing first, which removes that block")
+                + " (Reset pairing in the app, or a pairing-reset file next to the new request and an app restart)");
+    }
+
+    /**
+     * Saves a new pairing: first the hub link in gateway.conf ({@code link}), then key and pin together. A device that
+     * stops in between has a hub block that no key belongs to, so it is not paired and can pair again. When the vault
+     * fails, the file is put back as it was.
+     */
+    static void save(TokenVault vault, File conf, ConfFile.Editor link, String token, String pin) throws Exception {
+        if (Thread.interrupted()) throw new InterruptedException("cancelled"); // the vault would lose a cancel on the screen
+        vault.clear(); // a key without a pin, left by an earlier version, must not go to the new link
+        String[] before = new String[1];
+        String linked = ConfFile.edit(conf, now -> { before[0] = now; return link.edit(now); });
+        try { vault.put(token, pin); }
+        catch (RuntimeException e) {
+            ConfFile.edit(conf, now -> {
+                if (!now.equals(linked)) return null; // edited since
+                if (!before[0].isEmpty()) return before[0];
+                Files.delete(conf.toPath());
+                return null;
+            });
+            throw e;
+        }
     }
 
     private static String join(JSONArray keys) {

@@ -71,8 +71,9 @@ events:
 ```
 
 The admin key and the pepper come from `AIGW_ADMIN_KEY_FILE` and `AIGW_KEY_PEPPER_FILE`. Keep the pepper with your backups:
-without it no key on the hub works again. The settings have variables too (`x-settings` in the file), and a variable wins.
-Only the limits of new accounts, `accounts.defaults`, have none: they need the configuration file.
+without it no key on the hub works again, and a hub that has keys does not start. The settings have variables too
+(`x-settings` in the file), and a variable wins. Only the limits of new accounts, `accounts.defaults`, have none:
+they need the configuration file.
 
 ## Keys and scopes
 

@@ -114,6 +114,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.cfg.Hosted && (openai || messagesAPI) { // hosted.go: the hub would read and translate the payload
+		s.st.RecordRefused(p.Name, p.Owner, time.Now()) // Admit has not counted it
 		refuseUnsealed(w, fail, "the plaintext "+map[bool]string{true: "OpenAI", false: "Anthropic"}[openai]+"-compatible API is off")
 		return
 	}

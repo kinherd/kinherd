@@ -355,7 +355,9 @@ offered node is pinned, only pinned nodes are eligible and TOFU is not used at a
 a fresh, unpinned node by listing it first. From version 0.3.8 the Go client also goes on when a node refused before
 it ran anything: on 409 `job_key_unknown` it fetches the keys once more, and then, as on a plain 415 from a node that
 cannot open sealed chats, it takes the next trusted node. A node that the new list names with a price in credits is
-asked a second time first. The runs of a `Batch` share the list and what one of them learnt from a refusal. TOFU
+asked a second time first. The runs of a `Batch` share the list and what one of them learnt from a refusal;
+nodes on which the account's credits do not cover the whole batch are left out, which never leads from a pinned node to
+an unpinned one ([CREDITS.md](CREDITS.md)). TOFU
 applies only when no offered node is pinned, which is also its limit: **a caller that holds pins should keep TOFU
 off**, because a hub that hides every pinned node would otherwise push a TOFU caller to a key of the hub's choosing.
 

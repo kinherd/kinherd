@@ -150,11 +150,14 @@ func (s *Server) setAccountEnabled(ip string, uid int64, enabled bool) (store.Us
 	s.auth.Invalidate()
 	if !enabled { // its devices go offline now, not at the next revalidation
 		if keys, err := s.st.OwnerKeys(u.Owner, false); err == nil {
+			off := make([]int64, 0, len(keys))
 			for _, k := range keys {
+				off = append(off, k.ID)
 				if k.Kind == store.KindNode {
 					s.nodes.DisconnectKey(k.ID)
 				}
 			}
+			s.forgetShown(off...)
 		}
 	}
 	s.adminEvent(u.Owner, "account-"+verb, ip, strconv.Itoa(n)+" key(s)")
@@ -191,6 +194,7 @@ func (s *Server) deleteAccount(ip string, uid int64, confirm string) (store.User
 	for _, id := range revoked {
 		s.nodes.RevokeKey(id)
 	}
+	s.forgetShown(revoked...)
 	for _, k := range paired {
 		s.nodeEvent(EventNodeRemoved, k)
 	}

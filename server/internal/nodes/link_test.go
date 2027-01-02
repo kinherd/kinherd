@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -26,12 +27,22 @@ type slowNode struct {
 	ctx context.Context
 }
 
+// newSlowNode connects one. Both ends of its connection hold little, so the hub's write of a 1 MB run waits until the
+// node reads. A run that is larger than the usual buffers takes the race detector seconds to encode on a busy machine.
 func newSlowNode(t *testing.T, m *Manager) *slowNode {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	srv := hub(t, m)
-	c, _, err := websocket.Dial(ctx, "ws"+srv.URL[len("http"):], &websocket.DialOptions{HTTPHeader: map[string][]string{"Authorization": {"Bearer slow"}}})
+	tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err == nil {
+			err = c.(*net.TCPConn).SetReadBuffer(64 << 10)
+		}
+		return c, err
+	}}
+	c, _, err := websocket.Dial(ctx, "ws"+srv.URL[len("http"):], &websocket.DialOptions{HTTPClient: &http.Client{Transport: tr},
+		HTTPHeader: map[string][]string{"Authorization": {"Bearer slow"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,12 +104,16 @@ func TestCancelDuringWriteKeepsLink(t *testing.T) {
 	a := startRun(context.Background(), m, []byte("small"))
 	ra := n.run()
 	bctx, bcancel := context.WithCancel(context.Background())
-	b := startRun(bctx, m, make([]byte, 32<<20)) // the node does not read: the write blocks
-	time.Sleep(300 * time.Millisecond)
+	b := startRun(bctx, m, make([]byte, 1<<20))
+	_, rd, err := n.c.Reader(n.ctx) // the large frame has begun to arrive; until the node reads on, the write blocks
+	if err != nil {
+		t.Fatal(err)
+	}
 	bcancel()
 	time.Sleep(200 * time.Millisecond)
 	go func() {
 		n.answer(ra)
+		_, _ = io.Copy(io.Discard, rd)
 		for n.run().ID != "" {
 		}
 	}()
@@ -125,7 +140,7 @@ func TestCancelWhileWaitingToWriteKeepsLink(t *testing.T) {
 	for range rounds {
 		m := NewManager(Config{HubName: "hub", MaxInFlight: 2})
 		n := newSlowNode(t, m)
-		b := startRun(context.Background(), m, make([]byte, 12<<20))
+		b := startRun(context.Background(), m, make([]byte, 1<<20))
 		link := m.WSNodes()[0].t.(*wsSession)
 		waitFor(t, "the large write", func() bool { return len(link.wmu) == 1 })
 		sent := make(chan error, 1)
@@ -221,9 +236,11 @@ func TestPingDuringSlowWrite(t *testing.T) {
 	defer acancel()
 	startRun(actx, m, []byte("small"))
 	ra := n.run()
-	b := startRun(context.Background(), m, make([]byte, 16<<20))
-	link := m.WSNodes()[0].t.(*wsSession)
-	waitFor(t, "the large write", func() bool { return len(link.wmu) == 1 })
+	b := startRun(context.Background(), m, make([]byte, 3<<20))
+	_, rd, err := n.c.Reader(n.ctx) // the large frame has begun to arrive
+	if err != nil {
+		t.Fatal(err)
+	}
 	acancel()
 	pong := make(chan error, 1)
 	go func() {
@@ -231,11 +248,7 @@ func TestPingDuringSlowWrite(t *testing.T) {
 		defer cancel()
 		pong <- n.c.Ping(ctx)
 	}()
-	slow := time.Now().Add(7 * time.Second) // about 2 MB/s until then
-	_, rd, err := n.c.Reader(n.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	slow := time.Now().Add(7 * time.Second) // about 512 KB/s until then
 	var all []byte
 	buf := make([]byte, 256<<10)
 	for {
@@ -245,7 +258,7 @@ func TestPingDuringSlowWrite(t *testing.T) {
 			break
 		}
 		if time.Now().Before(slow) {
-			time.Sleep(time.Duration(k) * time.Second / (2 << 20))
+			time.Sleep(time.Duration(k) * time.Second / (512 << 10))
 		}
 	}
 	var r protocol.Run
@@ -277,7 +290,7 @@ func TestStateFrameArrivesOrLinkEnds(t *testing.T) {
 		m := NewManager(Config{HubName: "hub"})
 		m.writeStall = stall
 		n := newSlowNode(t, m)
-		b := startRun(context.Background(), m, make([]byte, 12<<20))
+		b := startRun(context.Background(), m, make([]byte, 1<<20))
 		link := m.WSNodes()[0].t.(*wsSession)
 		waitFor(t, "the large write", func() bool { return len(link.wmu) == 1 })
 		for _, id := range []string{"1", "2"} {

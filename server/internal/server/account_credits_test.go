@@ -59,7 +59,7 @@ func TestAccountCreditsPageShowsOnlyTheOwnersData(t *testing.T) {
 	}
 	for _, want := range []string{"<b>18.25</b>", "<b>0.85</b> credits", "<b>1</b> credits", "Welcome grant", "Earned", "on alice.tv", "Used a shared device",
 		"clip-l14-336, size M", "&#43;0.85", "-4", "&#43;20", "goodwill", "available 20", "own devices are always free", "2026-11-22",
-		"15% of each shared request is a fee. Nobody gets it",
+		"15% of each payment is a fee. Nobody gets it",
 		`aria-current="page">Credits`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)

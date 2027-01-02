@@ -54,6 +54,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - Beside the switches, the page says that people on the same network cannot use a device for credits, when earnings can be spent, and what is taken out of each payment.
 - A browser asks for the market page and `GET /public/v1/market` each time instead of keeping them for 5 minutes, so an offer that ended is gone at the next look.
 - Credits says in the history that a request without an answer cost nothing and has no line there, so there is nothing to report.
+- Credits has the earnings of today above those of the last 30 days, and explains the fee only once, beside the switches.
 - Operators get reports as the event `credits.reported` and at `GET /v1/admin/credits/reports`.
 
 **The overview of your account**

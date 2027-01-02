@@ -287,7 +287,7 @@ func TestStoppedOffersLeaveTheMarketAtOnce(t *testing.T) {
 
 // Beside the switches stand three facts, each from the setting that decides it.
 func TestAccountCreditsFacts(t *testing.T) {
-	for fee, want := range map[float64]string{15: "15% is taken out of each payment. Nobody gets it.", 0: "Nothing is taken out of a payment."} {
+	for fee, want := range map[float64]string{15: "15% of each payment is a fee. Nobody gets it: this hub only counts it, and neither an account nor the hub's operator can spend it.", 0: "Nothing is taken out of a payment."} {
 		e, _ := creditsUIEnv(t, func(c *config.Config) { c.Market.FeePercent = fee })
 		b, _ := creditsUser(e, "alice")
 		_, page := b.get("/account/credits")

@@ -18,18 +18,13 @@
   <div class="card">
     <div class="what">Pending</div>
     <div class="of"><b>{{.Pending}}</b> credits</div>
-    <div class="small muted">{{if .NextAt}}Next ones become available {{.NextAt}}.{{else}}{{.PendingWait}}{{end}}{{if .HasFrozen}} {{.Frozen}} are on hold for review.{{end}}</div>
+    <div class="small muted">{{if .NextAt}}Next ones become available {{.NextAt}}.{{else}}Earnings that you cannot spend yet.{{end}}{{if .HasFrozen}} {{.Frozen}} are on hold for review.{{end}}</div>
   </div>
   <div class="card">
     <div class="what">Held</div>
     <div class="of"><b>{{.Held}}</b> credits</div>
     <div class="small muted">Set aside for requests in progress.</div>
   </div>
-</section>
-
-<section class="card" aria-labelledby="earn-h">
-  <h2 id="earn-h">Today</h2>
-  <p>You earned <b>{{.EarnedToday}}</b> credits today{{if .HasCap}}, out of at most {{.EarnCap}} a day{{end}}. {{with .PairCap}}At most {{.}} of them can come from one account. {{end}}{{.FeePercent}}% of each shared request is a fee. Nobody gets it: this hub only counts it, and neither an account nor the hub's operator can spend it. What you see in your history is already after the fee.</p>
 </section>
 
 <section class="card" aria-labelledby="share-h">
@@ -39,7 +34,7 @@
   <ul class="facts">
     <li>People on the same network as your device cannot use it for credits.</li>
     <li>{{.PendingWait}}</li>
-    <li>{{if eq .FeePercent "0"}}Nothing is taken out of a payment.{{else}}{{.FeePercent}}% is taken out of each payment. Nobody gets it.{{end}}</li>
+    <li>{{if eq .FeePercent "0"}}Nothing is taken out of a payment.{{else}}{{.FeePercent}}% of each payment is a fee. Nobody gets it: this hub only counts it, and neither an account nor the hub's operator can spend it.{{end}}</li>
   </ul>
   <div id="stop-all"{{if not .Offering}} hidden{{end}}>
     {{template "confirm" (dict "Label" "Stop offering all my devices" "Action" "/account/credits/stop" "CSRF" $.CSRF "Ask" "Stop offering every model on every device to strangers?" "Yes" "Yes, stop all")}}
@@ -128,6 +123,7 @@
 
 <section class="card" aria-labelledby="days-h">
   <h2 id="days-h">Last 30 days</h2>
+  <p>You earned <b>{{.EarnedToday}}</b> credits today{{if .HasCap}}, out of at most {{.EarnCap}} a day{{end}}.{{with .PairCap}} At most {{.}} of them can come from one account.{{end}}{{if ne .FeePercent "0"}} Earnings here and in the history are after the fee.{{end}}</p>
   {{if .Days}}<div class="tablewrap"><table class="credits-table">
     <thead><tr><th>Day (UTC)</th><th class="num">Spent</th><th class="num">Earned</th></tr></thead>
     <tbody>{{range .Days}}<tr><td>{{.Day}}</td><td class="num">{{.Spent}}</td><td class="num">{{.Earned}}</td></tr>{{end}}</tbody>

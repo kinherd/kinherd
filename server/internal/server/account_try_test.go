@@ -518,12 +518,25 @@ func TestTryAsksOthersForAChat(t *testing.T) {
 	if got := e.balance(owner).String(); got != "47" {
 		t.Errorf("after one answer: %s", got)
 	}
+	c, carol := creditsUser(e, "carol")
+	e.sealedNode(carol, "carol.tv", fakenode.Options{})
+	_, page = c.get("/account/try")
+	lacks(t, "the page of somebody with a device for pictures", text(page), "The owner of the device can see the picture or read the question you send.", "The place and the time that a photo holds stay in your browser.")
+	priceInEachForm(t, page)
 	e.sealedNode(owner, "alice.pc", fakenode.Options{Models: []protocol.Model{talk}})
 	if st, ks := keys("talk", "&others=1"); st != 200 || ks[0].Node != "alice.pc" || ks[0].Price["own"] != true {
 		t.Errorf("an own device comes first: %d %+v", st, ks)
 	}
 	if _, page := b.get("/account/try"); strings.Contains(page, `role="switch"`) {
 		t.Error("an own device has the model, and the page offers other people's")
+	}
+}
+
+// priceInEachForm: the switch is for every form, so each can get a price, also one whose models the person's own devices have now.
+func priceInEachForm(t *testing.T, page string) {
+	t.Helper()
+	if forms, prices := strings.Count(page, "<form data-kind="), strings.Count(page, `aria-label="Price"`); forms < 2 || prices != forms {
+		t.Errorf("%d forms, %d of them can show a price: %s", forms, prices, page)
 	}
 }
 
@@ -549,13 +562,15 @@ func TestTryAsksOthersForAPicture(t *testing.T) {
 	cheap, _ := e.sealedNode(carol, "carol.tv", slow)
 	e.share("bob.tv", "rare")
 	_, page = b.get("/account/try")
-	lacks(t, "the page with a model that compares two pictures", text(page), "For credits, from 20. The owner")
+	lacks(t, "the page with a model that compares two pictures", text(page), "For credits, from 20. The owner of the device can see the picture or read the question you send.",
+		"An answer of somebody else's device has at most 400 tokens.")
+	priceInEachForm(t, page)
 	e.share("bob.tv", "names")
 	e.share("bob.tv", "odd")
 	e.list("carol.tv", "names", 2*credits.Unit, store.VisibilityMarket)
 
 	_, page = b.get("/account/try")
-	lacks(t, "the page", text(page), "It costs 0 credits. You can also use somebody else's device, for credits.", "For credits, from 2. The owner of the device can see the picture you send.",
+	lacks(t, "the page", text(page), "It costs 0 credits. You can also use somebody else's device, for credits.", "For credits, from 2. The owner of the device can see the picture or read the question you send.",
 		"phone: stub-embed somebody else's device: rare", "none of your own devices somebody else's device: names", "None of your own devices can do this now. Turn on Ask other people's devices too")
 	lacks(t, "the page", page, `data-others="A small picture costs 2 credits, most photos 8."`, `data-others="Each of the two pictures counts. A small one costs 10 credits, most photos 40."`)
 	if strings.Contains(page, "odd") || strings.Contains(page, "carol") {

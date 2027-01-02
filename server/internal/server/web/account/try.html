@@ -39,8 +39,10 @@
 {{define "content"}}
 {{$labels := false}}{{$pictures := false}}{{$chat := false}}{{$other := false -}}
 {{range .Models}}{{if eq .Kind "labels"}}{{$labels = true}}{{else if eq .Kind "embedding"}}{{$pictures = true}}{{else if eq .Kind "chat"}}{{$chat = true}}{{else}}{{$other = true}}{{end}}{{end -}}
-{{$own := or $labels $pictures $chat}}{{$look := false}}{{$ask := false -}}
-{{range .Others}}{{if eq .Kind "labels"}}{{$labels = true}}{{$look = true}}{{else if eq .Kind "embedding"}}{{$pictures = true}}{{$look = true}}{{else}}{{$chat = true}}{{$ask = true}}{{end}}{{end -}}
+{{$own := or $labels $pictures $chat -}}
+{{range .Others}}{{if eq .Kind "labels"}}{{$labels = true}}{{else if eq .Kind "embedding"}}{{$pictures = true}}{{else}}{{$chat = true}}{{end}}{{end -}}
+{{/* The switch is for every form: an own device may go away, and then somebody else's answers with the same model. */ -}}
+{{$look := and .Others (or $labels $pictures)}}{{$ask := and .Others $chat -}}
 {{$forms := or $labels $pictures $chat -}}
 <h1>Try it</h1>
 {{if and .Others (not $own) -}}

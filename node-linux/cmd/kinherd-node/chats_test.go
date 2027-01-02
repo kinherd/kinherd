@@ -72,29 +72,43 @@ func TestStatusOfChatPackages(t *testing.T) {
 	loaded := llm.Status{ID: "chat", State: llm.StateLoaded, Pins: pins}
 	gap, other := loaded, loaded
 	gap.OwnerOnly = "llama-server runs without a sandbox"
+	gap.Sandbox = &llm.SandboxStatus{Kind: llm.KindNone}
+	idle := llm.Status{ID: "chat", State: llm.StateUnloaded, OwnerOnly: "llama-server has not started yet"}
+	unchecked, gaps := idle, idle
+	unchecked.OwnerOnly, unchecked.Sandbox = "its sandbox was not checked yet", &llm.SandboxStatus{Kind: llm.KindBwrap, Socket: true}
+	gaps.OwnerOnly, gaps.Sandbox = "the check of its sandbox found gaps: x", &llm.SandboxStatus{Kind: llm.KindBwrap, Checked: true, Failed: []string{"x"}}
 	other.Pins = &llm.Pins{Model: []string{strings.Repeat("ab", 32)}}
 	for name, c := range map[string]struct {
 		st   node.Status
 		want string // "": no package
 	}{
-		"serves":          {node.Status{Policy: on, LLM: []llm.Status{loaded}}, signed + "yes\n"},
-		"no sandbox":      {node.Status{Policy: on, LLM: []llm.Status{gap}}, signed + "no, llama-server runs without a sandbox\n"},
-		"revocation list": {node.Status{Policy: on, LLM: []llm.Status{loaded}, Revocations: &node.RevStatus{OtherOwners: "refused", Reason: "no list yet"}}, signed + "no, no list yet\n"},
-		"paused":          {node.Status{Policy: off, LLM: []llm.Status{loaded}}, signed + "no, the node is paused: user active\n"},
-		"loads":           {node.Status{Policy: on, LLM: []llm.Status{{ID: "chat", State: llm.StateLoading}}}, signed + "no, it is not loaded yet\n"},
-		"no memory":       {node.Status{Policy: on, LLM: []llm.Status{{ID: "chat", State: llm.StateError, Error: "not enough memory", OwnerOnly: "not started"}}}, signed + "no, not enough memory\n"},
-		"no llama-server": {node.Status{Policy: on, Models: []node.ModelStatus{{ID: "chat", State: "unloaded", Error: "no llama-server"}}}, signed + "no, no llama-server\n"},
-		"not signed":      {node.Status{Policy: on, LLM: []llm.Status{{ID: "plain", OwnerOnly: "its package is not signed"}}}, "    package: plain v1.2, not signed\n    others may use it: no, its package is not signed\n"},
-		"config.json":     {node.Status{Policy: on, LLM: []llm.Status{{ID: "mine", State: llm.StateLoaded, Pins: pins}}}, ""},
-		"same id":         {node.Status{Policy: on, LLM: []llm.Status{other}}, ""},
-		"same id, url":    {node.Status{Policy: on, LLM: []llm.Status{{ID: "chat", State: llm.StateLoaded}}}, ""},
+		"serves":           {node.Status{Policy: on, LLM: []llm.Status{loaded}}, signed + "yes\n"},
+		"no sandbox":       {node.Status{Policy: on, LLM: []llm.Status{gap}}, signed + "no, llama-server runs without a sandbox\n"},
+		"revocation list":  {node.Status{Policy: on, LLM: []llm.Status{loaded}, Revocations: &node.RevStatus{OtherOwners: "refused", Reason: "no list yet"}}, signed + "no, no list yet\n"},
+		"paused":           {node.Status{Policy: off, LLM: []llm.Status{loaded}}, signed + "no, the node is paused: user active\n"},
+		"not started":      {node.Status{Policy: on, LLM: []llm.Status{idle}}, signed + "no, llama-server has not started yet\n"},
+		"paused at start":  {node.Status{Policy: off, LLM: []llm.Status{idle}}, signed + "no, the node is paused: user active\n"},
+		"paused, loading":  {node.Status{Policy: off, LLM: []llm.Status{unchecked}}, signed + "no, the node is paused: user active\n"},
+		"paused, sandbox":  {node.Status{Policy: off, LLM: []llm.Status{gap}}, signed + "no, llama-server runs without a sandbox\n"},
+		"paused, gaps":     {node.Status{Policy: off, LLM: []llm.Status{gaps}}, signed + "no, the check of its sandbox found gaps: x\n"},
+		"loads":            {node.Status{Policy: on, LLM: []llm.Status{{ID: "chat", State: llm.StateLoading}}}, signed + "no, it is not loaded yet\n"},
+		"no memory":        {node.Status{Policy: on, LLM: []llm.Status{{ID: "chat", State: llm.StateError, Error: "not enough memory", OwnerOnly: "not started"}}}, signed + "no, not enough memory\n"},
+		"no llama-server":  {node.Status{Policy: on, Models: []node.ModelStatus{{ID: "chat", State: "unloaded", Error: "no llama-server"}}}, signed + "no, no llama-server\n"},
+		"not signed":       {node.Status{Policy: on, LLM: []llm.Status{{ID: "plain", OwnerOnly: "its package is not signed"}}}, "    package: plain v1.2, not signed\n    others may use it: no, its package is not signed\n"},
+		"paused, unsigned": {node.Status{Policy: off, LLM: []llm.Status{{ID: "plain", OwnerOnly: "its package is not signed"}}}, "    package: plain v1.2, not signed\n    others may use it: no, its package is not signed\n"},
+		"hides an entry":   {node.Status{Policy: on, LLM: []llm.Status{loaded, idle}}, signed + "yes\n"},
+		"no llama-server, hides an entry": {node.Status{Policy: on, LLM: []llm.Status{{ID: "chat", State: llm.StateUnloaded}},
+			Models: []node.ModelStatus{{ID: "chat", State: "unloaded", Error: "no llama-server"}}}, signed + "no, no llama-server\n"},
+		"config.json":  {node.Status{Policy: on, LLM: []llm.Status{{ID: "mine", State: llm.StateLoaded, Pins: pins}}}, ""},
+		"same id":      {node.Status{Policy: on, LLM: []llm.Status{other}}, ""},
+		"same id, url": {node.Status{Policy: on, LLM: []llm.Status{{ID: "chat", State: llm.StateLoaded}}}, ""},
 	} {
 		c.st.PID, c.st.UpdatedAt = os.Getpid(), time.Now()
 		if err := config.WriteJSON(filepath.Join(p.State, "status.json"), c.st); err != nil {
 			t.Fatal(err)
 		}
 		out := status(t)
-		if !strings.Contains(out, c.want) || strings.Contains(out, "others may use it") != (c.want != "") || !strings.Contains(out, "Chat:     llama-server models") ||
+		if !strings.Contains(out, c.want) || strings.Count(out, "others may use it") != strings.Count(c.want, "others may use it") || !strings.Contains(out, "Chat:     llama-server models") ||
 			strings.Contains(out, "p50 0.0 ms") {
 			t.Errorf("%s:\n%s", name, out)
 		}

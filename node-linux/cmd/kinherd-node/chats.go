@@ -41,20 +41,23 @@ func printPackage(w io.Writer, q *pkg.Package, keys []trust.Key, m llm.Status, s
 		}
 	}
 	fmt.Fprintf(w, "    package: %s v%s, %s\n", q.Manifest.ID, q.Manifest.Version, signer)
-	if why := notForOthers(m, st); why != "" {
+	if why := notForOthers(q, m, st); why != "" {
 		fmt.Fprintf(w, "    others may use it: no, %s\n", why)
 	} else {
 		fmt.Fprintln(w, "    others may use it: yes")
 	}
 }
 
-// notForOthers is why the node refuses other owners' requests to a package's chat model m now, "" when it takes them: the
-// model's own verdict (llm.Status.OwnerOnly), the revocation list's and the policy's.
-func notForOthers(m llm.Status, st node.Status) string {
+// notForOthers is why the node refuses other owners' requests to the chat model m of package q now, "" when it takes them:
+// the model's own verdict (llm.Status.OwnerOnly), the revocation list's and the policy's. A pause comes before a verdict
+// that only waits for llama-server to start or for the check of its sandbox.
+func notForOthers(q *pkg.Package, m llm.Status, st node.Status) string {
+	sb := m.Sandbox
+	lasting := q.SignedBy == "" || sb != nil && (sb.Checked || sb.Kind == llm.KindNone)
 	switch r := st.Revocations; {
 	case m.Error != "":
 		return m.Error
-	case m.OwnerOnly != "":
+	case m.OwnerOnly != "" && (lasting || st.Policy.Serving):
 		return m.OwnerOnly
 	case r != nil && r.OtherOwners == "refused":
 		return r.Reason

@@ -30,6 +30,7 @@ import (
 	"regexp"
 	goruntime "runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -891,7 +892,7 @@ func cmdStatus(args []string) error {
 	}
 	fmt.Printf("Runtime:  %s\n", st.Runtime)
 	fmt.Printf("Models:   %d MB of the memory budget in use\n", st.MemoryMB)
-	chats := st.LLM
+	var chats []llm.Status // the packages' first, as in st.LLM
 	for _, m := range st.Models {
 		if c := (llm.Status{ID: m.ID, State: m.State, Error: m.Error}); m.Error != "" && chatPackage(p, keys, c) != nil { // without a llama-server
 			chats = append(chats, c)
@@ -909,10 +910,11 @@ func cmdStatus(args []string) error {
 	for _, l := range sandboxWarnings(st.LLM) { // never a silent fallback: on top, not under the model
 		fmt.Println(l)
 	}
+	chats = append(chats, st.LLM...)
 	if len(chats) > 0 {
 		fmt.Println("Chat:     llama-server models (docs/LLM.md)")
 	}
-	for _, m := range chats {
+	for i, m := range chats {
 		extra := ""
 		if m.PID > 0 {
 			extra = fmt.Sprintf(" pid %d %s", m.PID, m.URL)
@@ -935,8 +937,10 @@ func cmdStatus(args []string) error {
 			extra += " — " + m.Waiting
 		}
 		fmt.Printf("  %-28s %-8s %-16s%s\n", m.ID, m.State, m.Backend, extra)
-		if q := chatPackage(p, keys, m); q != nil {
-			printPackage(os.Stdout, q, keys, m, st)
+		if !slices.ContainsFunc(chats[:i], func(c llm.Status) bool { return c.ID == m.ID }) { // else config.json's, which the package hides
+			if q := chatPackage(p, keys, m); q != nil {
+				printPackage(os.Stdout, q, keys, m, st)
+			}
 		}
 		if l := launchLine(m); l != "" {
 			fmt.Printf("    launch: %s\n", l)

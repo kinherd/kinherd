@@ -286,7 +286,7 @@ func TestCreditsPageOfAChatModelForItsOwner(t *testing.T) {
 		return string(b)
 	}
 	h.list("alice.pc", "stub-embed", 0, store.VisibilityPrivate) // else the page keeps it listed, as an earlier share
-	h.share("alice.pc", "talk") // as the page did before
+	h.share("alice.pc", "talk")                                  // as the page did before
 	for _, frame := range []string{pcInUse, pcFree} {
 		h.says(talkOnly(frame))
 		p := section()

@@ -272,10 +272,15 @@ curl -H "Authorization: Bearer $ADMIN" -X DELETE $HUB/v1/admin/keys/3   # or POS
 without a key. No secret goes to the browser: `GET /account/api/try/keys?model=…` and `POST /account/api/try/run?model=…`
 (a sealed body, [E2E.md](E2E.md)) need the session, and the second one also the page's CSRF token and origin. They answer
 like `/v1/sealing/keys` and `/v1/models/{id}/run` do for a key that may use its owner's devices only, so they cost no
-credits. In credits mode the page has a switch for other people's devices, for chat models that no own device can answer
-with now. It adds `others=1` to both requests: they then answer like to a key that may use other accounts' devices too,
-the cheapest first. For a model of any other task `others=1` changes nothing. An own device still comes first and is free.
-Else the page shows the price of this message, and sends it only after the person agreed, with that price as `X-Max-Price`.
+credits. In credits mode the page has one switch for other people's devices, for the models of its forms (`chat`,
+`image-classification`, `image-embedding`) that no own device can answer with now. It is off each time the page loads. It adds
+`others=1` to both requests: they then answer like to a key that may use other accounts' devices too, the cheapest first,
+and the first one names what the account can spend in `X-Credits-Available`. For a model of any other task `others=1`
+changes nothing. An own device still comes first and is free. Else the page shows the price for the size of this message or
+picture, and sends it only after the person agreed, with that price as `X-Max-Price`. Two pictures to compare are two
+requests: the page asks once, with the sum, and sends neither when the credits do not cover both. It makes a picture at
+most 1024 pixels wide and high: a small one is then a request of size `S`, most photos are `M`
+([CREDITS.md](CREDITS.md#size-classes-and-prices)).
 Each of the two requests counts as one against the account's limits. Usage and audit show them under the name `<account>.browser page`.
 That row is not a key: nobody can sign in with it, it does not count towards `maxKeys`, and `GET /v1/admin/keys`
 shows it only with `?all=1`, as revoked. A question to a chat model carries the wish for plain text in at most 200 words,

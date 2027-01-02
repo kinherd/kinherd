@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"kinherd.dev/hub/server/internal/auth"
+	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
 )
 
@@ -172,7 +173,8 @@ type acctNode struct {
 	Name, Link, AppVersion, Device string
 	Online                         bool
 	Models                         []string
-	Paused                         string // why it does not serve now, in its own words
+	Paused                         bool   // its protections say it does not serve now
+	Why                            string // Paused: in its own words, may be ""
 	LastSeen                       time.Time
 	Served, Failures               int64
 }
@@ -213,8 +215,9 @@ func (a *accounts) homeWith(w http.ResponseWriter, r *http.Request, sess store.A
 
 // ownWay is where the account stands with its own devices.
 type ownWay struct {
-	State  string // none, offline, empty (no model), waiting (serves none of its models now) or ready
+	State  string // none, offline, empty (no model), waiting (paused, or none of its models can be used now) or ready
 	Why    string // waiting: the device's own words, "" when it gives none
+	Old    bool   // a node with a chat model is too old to answer sealed chats
 	Models []string
 	More   int // further models that are not named
 }
@@ -241,20 +244,30 @@ func (a *accounts) twoWays(data map[string]any, u store.User) {
 	data["Guide"] = !(len(devices) > 0 && data["StepRequest"].(bool)) && !marketUsed
 
 	p := &auth.Principal{Kind: store.KindClient, Owner: u.Owner, Reach: store.ReachOwn}
+	refuse := a.s.refuseSealedChat()
 	var ids []string
 	for _, e := range a.s.nodes.Catalog() {
-		for node := range a.s.visibleNodes(p, e.Model.ID, a.s.nodes.Candidates(e.Model.ID)) {
-			if a.s.nodes.JobKey(node) != nil { // a hosted hub passes on sealed requests only
-				ids = append(ids, e.Model.ID)
-				break
+		cands := a.s.nodes.Candidates(e.Model.ID)
+		visible, usable := a.s.visibleNodes(p, e.Model.ID, cands), false
+		for _, c := range cands {
+			if _, ok := visible[c.Name]; !ok {
+				continue
 			}
+			if c.Model.Task == protocol.TaskChat && refuse[c.Name] {
+				own.Old = true
+			} else if a.s.nodes.JobKey(c.Name) != nil { // a hosted hub passes on sealed requests only
+				usable = true
+			}
+		}
+		if usable {
+			ids = append(ids, e.Model.ID)
 		}
 	}
 	own.Models, own.More = firstFew(ids)
 	for _, d := range devices {
 		switch {
-		case d.Online && len(d.Models) > 0:
-			own.State, own.Why = "waiting", firstNonEmpty(own.Why, d.Paused)
+		case d.Online && (d.Paused || len(d.Models) > 0): // a paused device may list no model
+			own.State, own.Why = "waiting", firstNonEmpty(own.Why, d.Why)
 		case d.Online && own.State != "waiting":
 			own.State = "empty"
 		case own.State == "none":
@@ -353,7 +366,7 @@ func (a *accounts) overview(data map[string]any, u store.User) error {
 			an.Models = append(an.Models, m.ID)
 		}
 		if n.Protections != nil && !n.Protections.Serving {
-			an.Paused = n.Protections.Reason
+			an.Paused, an.Why = true, n.Protections.Reason
 		}
 		nodes = append(nodes, an)
 	}

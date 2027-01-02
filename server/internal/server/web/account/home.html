@@ -145,6 +145,7 @@
       {{else if eq .Own.State "waiting"}}<p>Connected, but no model is served now{{with .Own.Why}}: {{.}}{{end}}.</p>
       {{else}}<p>Ready now: {{template "names" .Own}}.</p>
       {{if not .Keys}}<p>Your app needs a key to use them. <a href="#new-key">Create a key</a></p>{{end}}{{end}}
+      {{if .Own.Old}}<p>A computer of yours runs a version of the node that cannot answer chats here. Update the node on it.</p>{{end}}
     </div>
     <div class="way" data-market="{{if .Market.Models}}open{{else}}empty{{end}}">
       <h3>Use the market</h3>

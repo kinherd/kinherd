@@ -130,6 +130,32 @@ func TestOverviewOwnDevices(t *testing.T) {
 	p.want("ready", "empty", []string{"Two ways to use models", "Ready now: a , b , c and 2 more."}, []string{"Get started", "Try a request"})
 }
 
+// Linux and Mac nodes, and some apps, list no model while they are paused.
+func TestOverviewPausedDeviceListsNoModel(t *testing.T) {
+	p := newWaysPage(t)
+	p.sealedNode(p.owner, "alice.quiet", fakenode.Options{Models: []protocol.Model{}, Protections: &protocol.Protections{}})
+	p.want("waiting", "empty", []string{"Connected, but no model is served now."}, []string{"no model is ready"})
+	p.device(p.owner, "alice.pc", "on battery")
+	p.want("waiting", "empty", []string{"Connected, but no model is served now: on battery."}, []string{"no model is ready"})
+}
+
+// A node that refuses sealed chats gets none from a hosted hub, so its chat model is not ready.
+func TestOverviewNodeTooOldForChats(t *testing.T) {
+	const update = "A computer of yours runs a version of the node that cannot answer chats here. Update the node on it."
+	p := newWaysPage(t)
+	chat := fakenode.Options{Device: protocol.Device{Manufacturer: "Example", Model: "PC", OS: "Linux 6"},
+		Models: []protocol.Model{{ID: "my-chat", Version: "1", Task: protocol.TaskChat, Backend: "llama-server", State: "loaded"}}}
+	p.sealedNode(p.owner, "alice.old", chat)
+	p.want("waiting", "empty", []string{"Connected, but no model is served now.", update}, []string{"Ready now", "my-chat"})
+
+	p.device(p.owner, "alice.tv", "", "clip-l14-336")
+	p.want("ready", "empty", []string{"Ready now: clip-l14-336 .", update}, []string{"my-chat"})
+
+	chat.Features = []string{featureSealedChat}
+	p.sealedNode(p.owner, "alice.new", chat)
+	p.want("ready", "empty", []string{"Ready now: clip-l14-336 , my-chat .", update}, nil)
+}
+
 func TestOverviewMarket(t *testing.T) {
 	p := newWaysPage(t)
 	_, bob := creditsUser(p.env, "bob")
@@ -179,6 +205,14 @@ func TestOverviewCreditsNotRead(t *testing.T) {
 }
 
 // Without credits, or on a hub of one's own, the overview is the three steps.
+func TestOverviewMarketNotRead(t *testing.T) {
+	p := newWaysPage(t)
+	if _, err := p.st.DB().Exec(`ALTER TABLE listings RENAME TO listings_away`); err != nil {
+		t.Fatal(err)
+	}
+	p.want("none", "empty", []string{"What is on offer could not be read just now."}, []string{"Nobody else offers"})
+}
+
 func TestOverviewTwoWaysOnlyHostedWithCredits(t *testing.T) {
 	for name, mut := range map[string]func(*config.Config){
 		"credits off": func(c *config.Config) { c.Hosted = true },

@@ -3,6 +3,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"sync"
@@ -103,5 +104,25 @@ func TestKeysRaceTheSwitchOff(t *testing.T) {
 	}
 	if on > 0 {
 		t.Errorf("%d keys of a disabled account were on", on)
+	}
+}
+
+// A key that is revoked has nothing pending: neither answer is accepted, and its record stays as it was.
+func TestDecideApprovalOfARevokedKey(t *testing.T) {
+	s := open(t)
+	for _, approve := range []bool{true, false} {
+		k, _, err := s.CreatePairedNodeKey("pep", PairedKey{Name: "tv", Status: ApprovalPending, Source: "code"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RevokeKey(k.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DecideApproval(k.ID, approve); !errors.Is(err, sql.ErrNoRows) {
+			t.Errorf("approve %v: %v, want nothing pending", approve, err)
+		}
+		if st, err := s.ApprovalStatus(k.ID); err != nil || st != ApprovalPending {
+			t.Errorf("approve %v: the record says %q, %v", approve, st, err)
+		}
 	}
 }

@@ -169,7 +169,7 @@ func (s *Store) ApprovalStatus(keyID int64) (string, error) {
 	return st, nil
 }
 
-// DecideApproval approves or rejects a pending key.
+// DecideApproval approves or rejects a pending key; one that is revoked has nothing pending any more (sql.ErrNoRows).
 func (s *Store) DecideApproval(keyID int64, approve bool) error {
 	st := ApprovalRejected
 	if approve {
@@ -181,7 +181,8 @@ func (s *Store) DecideApproval(keyID int64, approve bool) error {
 	}
 	defer tx.Rollback() //nolint:errcheck
 	now := time.Now()
-	res, err := tx.Exec(`UPDATE node_approvals SET status=?, decided_at=? WHERE key_id=? AND status='pending'`, st, now.UnixMilli(), keyID)
+	res, err := tx.Exec(`UPDATE node_approvals SET status=?, decided_at=? WHERE key_id=? AND status='pending'
+		AND key_id IN (SELECT id FROM keys WHERE revoked_at IS NULL)`, st, now.UnixMilli(), keyID)
 	if err != nil {
 		return err
 	}

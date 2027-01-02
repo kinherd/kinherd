@@ -233,6 +233,8 @@ whether it is connected now (and from where), and **Approve** / **Reject**. Admi
   its `welcome` then carries `"pending": false`.
 - **Reject** revokes the key: live sessions close with 4401 and the token never works again.
 
+- When the key is already revoked, for example because the device removed itself while the page was open, both answer 404:
+  nothing is pending.
 Only a revoked key is refused for good. When an account is disabled, its devices are disconnected at once, and they
 connect again by themselves after it is enabled. A device that wants to collect its key while the account is disabled gets
 none (403); after the account is enabled, a pairing code works again until it expires, and a device request has to be

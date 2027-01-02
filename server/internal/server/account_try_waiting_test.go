@@ -279,6 +279,38 @@ func TestPagesOfAWaitingComputer(t *testing.T) {
 	}
 }
 
+// A model that is paused in PUT /v1/listings says so on Credits, also without a suggested price.
+func TestCreditsPageOfAPausedModel(t *testing.T) {
+	h := newPCHub(t)
+	block := func() string {
+		t.Helper()
+		_, page := h.alice.get("/account/credits")
+		return text(blockOf(t, page, shareBlock(keyIDOf(t, h.env, "alice.pc"), "stub-embed")))
+	}
+	const paused = `Paused: nobody can use it now, not even you. "enabled": true in PUT /v1/listings brings it back.`
+	set := func(enabled string) {
+		t.Helper()
+		if r := h.do("PUT", "/v1/listings", adminKey, []byte(`{"node":"alice.pc","model":"stub-embed","enabled":`+enabled+`}`)); r.status != 200 {
+			t.Fatalf("enabled %s: %d %s", enabled, r.status, r.body)
+		}
+	}
+	set("false")
+	if got := block(); !strings.Contains(got, paused) || !strings.Contains(got, "Share Paused") {
+		t.Errorf("paused: %s", got)
+	}
+	h.pushTable(`{"version":"t2","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"rare":1}}`)
+	if got := block(); !strings.Contains(got, paused) || !strings.Contains(got, "No suggested price here yet") {
+		t.Errorf("paused, without a suggested price: %s", got)
+	}
+	if r := h.do("POST", "/v1/models/stub-embed/run", h.own, jpegBytes(t)); r.status != 404 {
+		t.Errorf("the owner's own request: %d %s", r.status, r.body)
+	}
+	set("true")
+	if got := block(); strings.Contains(got, "Paused") {
+		t.Errorf("resumed: %s", got)
+	}
+}
+
 // A computer whose only model is a chat model from a file: the Credits page promises nothing about others, offers no switch
 // and no price for it, and lets its owner take back a share from before.
 func TestCreditsPageOfAChatModelForItsOwner(t *testing.T) {
@@ -314,6 +346,9 @@ func TestCreditsPageOfAChatModelForItsOwner(t *testing.T) {
 			if !strings.Contains(p, want) {
 				t.Errorf("shared before, lacks %q: %s", want, p)
 			}
+		}
+		if strings.Contains(p, "Not offered") { // onlyYou says it
+			t.Errorf("the same twice: %s", p)
 		}
 		if strings.Contains(p, "Shared") || strings.Contains(p, `role="switch" aria-label="Share talk`) || strings.Contains(p, "Your price") {
 			t.Errorf("offers talk to others: %s", p)

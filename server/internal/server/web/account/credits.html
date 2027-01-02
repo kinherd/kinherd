@@ -41,6 +41,7 @@
   {{if .Models}}<ul class="items stack">{{range .Models}}{{$m := .}}
     <li id="{{.ID}}">
       <div class="name">{{.Model}}</div>
+      {{if .Paused}}<p class="muted small">Paused: nobody can use it now, not even you. <code>"enabled": true</code> in <code>PUT /v1/listings</code> brings it back.</p>{{end}}
       {{if .OwnerOnly}}<p class="muted small">{{$.OnlyYou}}</p>
       {{if .Shared}}<form method="post" action="/account/credits/share">
         <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="node" value="{{$dev.Full}}"><input type="hidden" name="model" value="{{.Model}}">
@@ -51,7 +52,7 @@
       <form method="post" action="/account/credits/share" class="shareform">
         <input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="node" value="{{$dev.Full}}"><input type="hidden" name="model" value="{{.Model}}">
         <input type="hidden" name="on" value="0">
-        <label class="switch"><span class="t" aria-hidden="true">Share</span>{{$on := "Shared now"}}{{if .NotOffered}}{{$on = "Shared, not offered"}}{{else if not .Serving}}{{$on = "Shared, not serving now"}}{{end}}<span class="h" aria-hidden="true" data-state data-shared="{{$on}}">{{if .Shared}}{{$on}}{{else}}Private{{end}}</span>
+        <label class="switch"><span class="t" aria-hidden="true">Share</span>{{$on := "Shared now"}}{{if .NotOffered}}{{$on = "Shared, not offered"}}{{else if not .Serving}}{{$on = "Shared, not serving now"}}{{end}}<span class="h" aria-hidden="true" data-state data-shared="{{$on}}">{{if .Shared}}{{$on}}{{else if .Paused}}Paused{{else}}Private{{end}}</span>
           <input type="checkbox" role="switch" aria-label="Share {{.Model}} on {{$dev.Name}}" name="on" value="1" {{if .Shared}}checked{{end}} data-autosubmit><span class="knob" aria-hidden="true"></span></label>
         <button type="submit" class="ghost js-hide">Save</button>
       </form>

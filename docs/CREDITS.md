@@ -501,7 +501,7 @@ today's earnings against the cap, the suggested prices, the history (`?before=` 
 per day for 30 days, and the account's devices × models with a switch to share each for credits and, where it is so, the
 reason why the model is not offered to others. A chat model that is not a signed package of this hub, such as every chat
 model of a Linux or Mac node, has no switch and no price: the page says that only its owner can use it. When it was shared
-before, a button switches that off.
+before, a button switches that off. A model that is paused ([SERVER.md](SERVER.md#pause-one-model-on-one-device)) says so.
 
 - `POST /account/credits/share` (`node`, `model`, `on` = `1|0`): turns the listing on the market on or off. With a field
   `price` instead of `on` it changes only the price of a small request; empty follows the suggested price.

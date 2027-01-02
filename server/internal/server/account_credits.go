@@ -66,6 +66,7 @@ type creditModel struct {
 	ID, Model  string // ID: of its block on the page
 	Shared     bool
 	Serving    bool   // in the device's current report and the device serves now: others can use it
+	Paused     bool   // in PUT /v1/listings: nobody gets it, not even the owner
 	OwnerOnly  bool   // others never get it, shared or not: see Server.ownerOnly
 	NotOffered string // why accounts that do not know the device cannot use it although it serves it; "" when OwnerOnly says it
 	Priced     bool   // the table has a price, and others can get the model; the rest is empty without one
@@ -87,9 +88,9 @@ type creditDevice struct {
 // CanDo is what the owner can do with the device's models for others now, "" when none of them can be offered.
 func (d creditDevice) CanDo() string {
 	switch {
-	case slices.ContainsFunc(d.Models, func(m creditModel) bool { return m.Priced && !m.Fixed }):
+	case slices.ContainsFunc(d.Models, func(m creditModel) bool { return m.Priced && m.NotOffered == "" && !m.Fixed }):
 		return "switch a model on for others and set its price"
-	case slices.ContainsFunc(d.Models, func(m creditModel) bool { return m.Priced }):
+	case slices.ContainsFunc(d.Models, func(m creditModel) bool { return m.Priced && m.NotOffered == "" }):
 		return "switch a model on for others"
 	}
 	return ""
@@ -365,7 +366,7 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 			l := listings[k.Name+"\x00"+id]
 			mo, reported := live[k.ID][id]
 			m := creditModel{ID: shareBlock(k.ID, id), Model: id, Shared: offered(l), Serving: d.Online && d.Wait == nil && reported,
-				OwnerOnly: reported && a.s.ownerOnly(mo)}
+				Paused: l.ID != 0 && !l.Enabled, OwnerOnly: reported && a.s.ownerOnly(mo)}
 			if !m.OwnerOnly {
 				m.NotOffered = notOffered[m.ID]
 			}

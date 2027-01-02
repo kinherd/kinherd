@@ -376,6 +376,13 @@ func TestAccountCreditsShowsNotServing(t *testing.T) {
 	if !strings.Contains(out, "Waiting until it is plugged in.</p>") || strings.Contains(out, "You can switch") {
 		t.Fatalf("paused device whose model has no price: %s", out)
 	}
+	for _, fixed := range []bool{false, true} {
+		out = render(creditDevice{Name: "pc", Full: "alice.pc", Online: true, Wait: waitingFor(&protocol.Protections{Reason: "on battery"}),
+			Models: []creditModel{{Model: "clip", Priced: true, Fixed: fixed, NotOffered: "Not offered for credits: because."}}})
+		if !strings.Contains(out, "Waiting until it is plugged in.</p>") || strings.Contains(out, "You can switch") || !strings.Contains(out, "Not offered for credits: because.") {
+			t.Fatalf("paused device whose model is not for others: %s", out)
+		}
+	}
 	out = render(creditDevice{Name: "pc", Full: "alice.pc", Online: true, Wait: waitingFor(&protocol.Protections{Reason: "on battery"})}) // an older node
 	if !strings.Contains(out, "Waiting until it is plugged in.</p>") || strings.Contains(out, "has not reported any models") || strings.Contains(out, "No model is ready") {
 		t.Fatalf("paused device that lists no model: %s", out)

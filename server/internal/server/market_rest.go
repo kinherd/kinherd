@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"net/http"
@@ -229,10 +230,10 @@ func (r rest) refusal(model string, now time.Time) *apierr.Failure {
 		Retry(int(math.Ceil(r.until.Sub(now).Seconds())))
 }
 
-// restRefusal answers a run on a device that rests: the keys name the others, and when there is none the answer says so.
-func (s *Server) restRefusal(b buyer, model, shown string, r rest, now time.Time) *apierr.Failure {
+// restRefusal answers a run on a device that rests: the keys name the others, and when they name none the answer says why.
+func (s *Server) restRefusal(ctx context.Context, b buyer, model, shown string, r rest, now time.Time) *apierr.Failure {
 	b.run = false
-	if _, f := s.offers(b, model, s.nodes.Candidates(model)); f != nil && f.Code == apierr.RateLimited {
+	if _, f := s.keyOffers(ctx, b, model, now); f != nil {
 		return f
 	}
 	return apierr.Fail(apierr.JobKeyUnknown, "node %s takes none of your requests for the next %s: %s. You were not charged, fetch GET /v1/sealing/keys?model=%s for other devices",

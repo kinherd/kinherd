@@ -22,6 +22,7 @@ import (
 
 	"kinherd.dev/hub/server/internal/apierr"
 	"kinherd.dev/hub/server/internal/config"
+	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/fakenode"
 	"kinherd.dev/hub/server/internal/jsonobj"
 	"kinherd.dev/hub/server/internal/protocol"
@@ -230,6 +231,98 @@ func TestBuyersRunsForNothing(t *testing.T) {
 			}
 			r.creditsOK()
 		})
+	}
+}
+
+// The device that rests leaves no other that the buyer can use: the key list and a run say why and when to come back, and
+// never send the buyer to a list without a device.
+func TestRestsWithNoOtherDeviceToUse(t *testing.T) {
+	const rests, busy, tooFew = "429 rate_limited: 5 of your requests reached the device and cost nothing", "429 busy", "402 insufficient_credits: costs 7 credits"
+	for name, c := range map[string]struct {
+		mut        func(*config.Config)
+		other      fakenode.Options
+		noKey      bool
+		carol, dan credits.Micro // what they ask from then on; 0: the suggested price, 1
+		limit      string
+		busy       bool
+		route      bool // it says the same; the others leave it a device to name
+		want       string
+	}{
+		"no job key": {noKey: true, want: rests},
+		"no job key for this buyer": {mut: func(c *config.Config) { c.Market.PerBuyerKeys, c.Market.PerBuyerTimeoutMS = true, 100 },
+			other: fakenode.Options{Features: []string{protocol.FeaturePerBuyerKeys, protocol.FeatureSealAlias}}, want: rests},
+		"above the limit":                          {dan: 7, limit: "3", route: true, want: rests},
+		"above the balance":                        {dan: 7, limit: "50", want: rests},
+		"above the balance, and so is the resting": {carol: 6, dan: 7, limit: "50", want: tooFew},
+		"only the resting, above the balance":      {noKey: true, carol: 6, limit: "50", want: rests},
+		"busy":                                     {mut: func(c *config.Config) { c.Market.NodeInFlight = 1 }, busy: true, want: busy},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRestRig(t, c.mut)
+			bob := r.owner("bob")
+			r.keys["bob"] = r.ownerKey("bob-app", store.KindClient, bob)
+			r.grant(bob, "5")
+			r.device(r.owner("carol"), "carol.tv", false, fakenode.Options{})
+			for range restBuyerRuns {
+				r.broken("bob", "carol.tv")
+			}
+			if c.noKey {
+				_, tok, err := r.st.CreateKey(r.cfg.KeyPepper, store.NewKey{Name: "dan.pc", Kind: store.KindNode, Owner: r.owner("dan")})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				t.Cleanup(cancel)
+				go func() {
+					_ = fakenode.Run(ctx, fakenode.Options{HubURL: r.ts.URL, Token: tok, Name: "dan.pc", Models: fakenode.DefaultModels()})
+				}()
+				eventually(t, "dan.pc is there", func() bool { return len(r.srv.nodes.Candidates("stub-embed")) == 2 })
+			} else {
+				r.device(r.owner("dan"), "dan.pc", true, c.other)
+			}
+			r.list("carol.tv", "stub-embed", c.carol*credits.Unit, store.VisibilityMarket)
+			r.list("dan.pc", "stub-embed", c.dan*credits.Unit, store.VisibilityMarket)
+			if c.busy {
+				r.srv.acquireInFlight("dan.pc")
+			}
+			var hdr []string
+			if c.limit != "" {
+				hdr = []string{"X-Max-Price", c.limit}
+			}
+			list := r.do("GET", "/v1/sealing/keys?model=stub-embed", r.keys["bob"], nil, hdr...)
+			run, _ := r.sealedRunOnly(r.keys["bob"], "stub-embed", "carol.tv", r.jobs["carol.tv"], 100, hdr...)
+			answers := map[string]resp{"the key list": list, "the run": run}
+			if c.route {
+				answers["the route"] = r.do("POST", "/v1/route", r.keys["bob"], []byte(`{"model":"stub-embed"}`), hdr...)
+			}
+			for what, a := range answers {
+				code, words, _ := strings.Cut(c.want, ": ")
+				if got := fmt.Sprintf("%d %s", a.status, errCode(t, a)); got != code || !strings.Contains(string(a.body), words) {
+					t.Errorf("%s: %d %s, want %s", what, a.status, a.body, c.want)
+				}
+				if wait := a.header.Get("Retry-After"); (wait != "") != (a.status == 429) || (wait == "1") != c.busy {
+					t.Errorf("%s: Retry-After %q", what, wait)
+				}
+			}
+			if n := r.hits["carol.tv"].Load(); n != restBuyerRuns {
+				t.Errorf("%d requests reached the device", n)
+			}
+		})
+	}
+}
+
+// A device that is only busy is not missing: the key list says so, as a run on it does.
+func TestKeyListOfABusyDevice(t *testing.T) {
+	r := newRestRig(t, func(c *config.Config) { c.Market.NodeInFlight = 1 }, "bob")
+	r.device(r.owner("carol"), "carol.tv", false, fakenode.Options{})
+	r.srv.acquireInFlight("carol.tv")
+	_, _, a := r.sealingKeys(r.keys["bob"], "stub-embed")
+	if a.status != 429 || errCode(t, a) != "busy" || a.header.Get("Retry-After") != "1" {
+		t.Errorf("busy: %d %q %s", a.status, a.header.Get("Retry-After"), a.body)
+	}
+	r.srv.releaseInFlight("carol.tv")
+	if got := r.listed("bob"); got != "carol.tv" {
+		t.Errorf("free again: %q", got)
 	}
 }
 

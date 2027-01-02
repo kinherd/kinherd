@@ -109,20 +109,16 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 		o.quote = o.prices[class]
 		tiers[tierPriced] = append(tiers[tierPriced], o)
 	}
-	var resting rest
-	if !b.run && !b.resting {
-		tiers[tierPriced], resting = s.mcache.rests.awake(b.p.Owner, tiers[tierPriced], now)
-	}
 	tiers[tierPriced] = s.mayEarn(b.p.Owner, tiers[tierPriced], now)
 	if len(tiers[tierOwn])+len(tiers[tierShared])+len(tiers[tierPriced]) == 0 {
-		if resting.why != restNot {
-			return nil, resting.refusal(id, now)
-		}
 		return nil, apierr.Fail(apierr.ModelNotFound, "%s", noModel(id))
 	}
 	if len(tiers[tierPriced]) > 0 && !b.run {
 		limit := b.limit(table, id, class)
-		keep := upTo(tiers[tierPriced], limit)
+		keep, resting := upTo(tiers[tierPriced], limit), rest{}
+		if !b.resting {
+			keep, resting = s.mcache.rests.awake(b.p.Owner, keep, now)
+		}
 		if len(keep) == 0 && len(tiers[tierOwn])+len(tiers[tierShared]) == 0 {
 			if resting.why != restNot {
 				return nil, resting.refusal(id, now)
@@ -313,7 +309,7 @@ func (s *Server) runPriced(ctx context.Context, ri *reqInfo, b buyer, id, ct str
 	defer s.releaseInFlight(o.node)
 	if now := time.Now(); !o.named { // behind the slot: a run that waited for one sees how the others ended
 		if r := s.mcache.rests.of(b.p.Owner, o.keyID, now); r.why != restNot {
-			return routed{}, s.restRefusal(b, id, shown, r, now)
+			return routed{}, s.restRefusal(ctx, b, id, shown, r, now)
 		}
 	}
 	// No key name on a credit hold (docs/CREDITS.md: the ledger never records key names); the earn policy checks
@@ -431,63 +427,89 @@ func (s *Server) realSameNetwork(clientIP, node string) bool {
 }
 
 // creditSealingKeys is GET /v1/sealing/keys in credits mode: the job keys in tier order, each with its "price"
-// ({"own": true}, {"shared": true} or {"credits": {"S", "M", "L"}}). Left out are priced devices that cost more than the
-// key pays or the available balance covers for the request's size class, devices at their in-flight cap, and devices this
-// key was told lately are free, and devices that rest for the buyer, with 429 when that leaves none. 402 max_price_exceeded or insufficient_credits says why, when the price or the balance
-// leaves nothing and no free device serves the model. What is listed is remembered (shown.go): a run of this key pays at
-// most that.
+// ({"own": true}, {"shared": true} or {"credits": {"S", "M", "L"}}). What is listed is remembered (shown.go): a run of this
+// key pays at most that.
 func (s *Server) creditSealingKeys(ctx context.Context, w http.ResponseWriter, ri *reqInfo, id string) {
-	b := s.buyerOf(ri)
-	os, f := s.offers(b, id, s.nodes.Candidates(id))
-	if f != nil && (f.Code == apierr.MaxPriceExceeded || f.Code == apierr.RateLimited) {
+	b, now := s.buyerOf(ri), time.Now()
+	os, f := s.keyOffers(ctx, b, id, now)
+	if f != nil {
 		fail(w, ri, f, apierr.Write)
 		return
 	}
-	var avail credits.Micro
-	for _, o := range os {
-		if o.tier == tierPriced {
-			bal, err := s.st.Balance(b.p.Owner)
-			if err != nil {
-				apierr.Write(w, apierr.Unavailable, "could not read the balance; try again")
-				return
-			}
-			avail = bal
-			break
-		}
-	}
 	keys := []map[string]any{}
-	free, pricedSeen := 0, false
-	var cheapestPrice credits.Micro
-	jks := s.offerJobKeys(ctx, os) // sealed.go: per-buyer bundles where they apply
-	now := time.Now()
-	for i, o := range os {
-		jk := jks[i]
-		if jk == nil || o.tier == tierPriced && s.toldFree(b.p.KeyID, id, o, now) {
-			continue
-		}
-		var price map[string]any
+	for _, o := range os {
+		price := map[string]any{"credits": o.prices}
 		switch o.tier {
 		case tierOwn:
-			price, free = map[string]any{"own": true}, free+1
+			price = map[string]any{"own": true}
 		case tierShared:
-			price, free = map[string]any{"shared": true}, free+1
-		default:
-			if !pricedSeen || o.quote < cheapestPrice {
-				cheapestPrice = o.quote
-			}
-			pricedSeen = true
-			if o.quote > avail || !s.inFlightRoom(o.node) {
-				continue
-			}
-			price = map[string]any{"credits": o.prices}
+			price = map[string]any{"shared": true}
 		}
-		s.noteShownPrice(b.p.KeyID, id, o, now)
-		fp := jk.Fingerprint()
-		keys = append(keys, map[string]any{"node": s.bindingName(o), "jobKey": jk, "fingerprint": fp, "short": sealing.Short(fp), "task": o.modelInfo.Task, "price": price}) // alias.go
-	}
-	if len(keys) == 0 && free == 0 && pricedSeen && cheapestPrice > avail {
-		apierr.Write(w, apierr.InsufficientCredits, insufficientMsg(id, cheapestPrice, b.class, avail))
-		return
+		s.noteShownPrice(b.p.KeyID, id, o.offer, now)
+		fp := o.jobKey.Fingerprint()
+		keys = append(keys, map[string]any{"node": s.bindingName(o.offer), "jobKey": o.jobKey, "fingerprint": fp, "short": sealing.Short(fp), "task": o.modelInfo.Task, "price": price}) // alias.go
 	}
 	writeJSON(w, 200, map[string]any{"model": id, "keys": keys})
+}
+
+type keyOffer struct {
+	offer
+	jobKey *sealing.JobKey
+}
+
+// keyOffers are the offers of model id that b can seal a request to now, in tier order. Left out are devices without a job
+// key for b, and of the priced ones those that cost more than the key pays or the available balance covers for the
+// request's size class, that are at their in-flight cap, that rest for b, or that this key was told lately are free. When
+// that leaves none, the failure says what b can do about it: wait, or pay more.
+func (s *Server) keyOffers(ctx context.Context, b buyer, id string, now time.Time) ([]keyOffer, *apierr.Failure) {
+	b.resting = true // told apart below, next to what else leaves a device out
+	os, f := s.offers(b, id, s.nodes.Candidates(id))
+	if f != nil && f.Code == apierr.MaxPriceExceeded {
+		return nil, f
+	}
+	var avail credits.Micro
+	if slices.ContainsFunc(os, func(o offer) bool { return o.tier == tierPriced }) {
+		bal, err := s.st.Balance(b.p.Owner)
+		if err != nil {
+			return nil, apierr.Fail(apierr.Unavailable, "could not read the balance; try again")
+		}
+		avail = bal
+	}
+	awake, resting := s.mcache.rests.awake(b.p.Owner, slices.Clone(os), now)
+	var out []keyOffer
+	var dear []offer
+	full := false
+	jks := s.offerJobKeys(ctx, awake) // sealed.go: per-buyer bundles where they apply
+	for i, o := range awake {
+		if jks[i] == nil || o.tier == tierPriced && s.toldFree(b.p.KeyID, id, o, now) {
+			continue
+		}
+		if o.tier == tierPriced {
+			if o.quote > avail {
+				dear = append(dear, o)
+				continue
+			}
+			if !s.inFlightRoom(o.node) {
+				full = true
+				continue
+			}
+		}
+		out = append(out, keyOffer{o, jks[i]})
+	}
+	if len(out) > 0 {
+		return out, nil
+	}
+	if full {
+		return nil, apierr.Fail(apierr.Busy, "every device that takes your requests for %s is serving as many requests of other accounts as it takes; try again", id).Retry(1)
+	}
+	if _, r := s.mcache.rests.awake(b.p.Owner, upTo(os, avail), now); r.why != restNot { // one that b can pay comes back
+		return nil, r.refusal(id, now)
+	}
+	if len(dear) > 0 {
+		return nil, apierr.Fail(apierr.InsufficientCredits, "%s", insufficientMsg(id, cheapest(dear), b.class, avail))
+	}
+	if resting.why != restNot {
+		return nil, resting.refusal(id, now)
+	}
+	return nil, nil
 }

@@ -251,7 +251,8 @@ is not sealed. The answer keeps `"price"` (`credits`, `sizeClass`, and `priceVer
   the account's other programs spend meanwhile can still end it in its middle. A key's or team's spend limit is not
   looked at before.
 - `market.nodeInFlight` counts other accounts' priced requests a node is serving; a node at the cap is left out of
-  `GET /v1/sealing/keys`, and a request addressed to it answers `429 busy` with `Retry-After`.
+  `GET /v1/sealing/keys`, and a request addressed to it answers `429 busy` with `Retry-After`. So does the key list, when
+  only such nodes are left.
 - A key of reach `own`, the admin key and operator keys never use tier 3.
 
 ### Only the hub's packages
@@ -312,8 +313,11 @@ What a program sees:
 
 - Other devices with the model still serve: `GET /v1/sealing/keys` leaves the resting one out, and a run on it is answered
   with `409 job_key_unknown`, so the program fetches the keys again and takes another device.
-- When no device is left, both answer `429 rate_limited` with the reason and `Retry-After`. The model stays in
-  `GET /v1/models`. `GET /public/v1/market` leaves out a device that rests for everybody.
+- When no other device is left, both answer `429 rate_limited` with the reason and `Retry-After`. A device without a job key
+  for this buyer, one that refuses sealed chats, and one that costs more than the key pays or the balance covers are not
+  left. When another device is only at `market.nodeInFlight`, the answer is `429 busy` with `Retry-After: 1`. When the
+  balance covers neither the resting device nor another one, it is `402 insufficient_credits`.
+- The model stays in `GET /v1/models`. `GET /public/v1/market` leaves out a device that rests for everybody.
 
 Limits of this:
 

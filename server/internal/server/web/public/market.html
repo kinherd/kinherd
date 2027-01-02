@@ -8,7 +8,7 @@
   <li>A credit counts use on this hub. It is never money: the hub does not sell credits and does not pay them out.</li>
   <li>The owner of a device sets its price. The hub only suggests one.</li>
   <li>Your own devices cost nothing.</li>
-  <li>You earn credits when others use a device you share.{{if .Welcome}} A new account starts with a balance of {{.Welcome}}.{{end}}</li>
+  <li>You earn credits when others use a device you share.{{with .FeePercent}} The hub keeps {{.}}% of each shared request.{{end}}{{if .Welcome}} A new account starts with a balance of {{.Welcome}}.{{end}}</li>
 </ul>
 <p><a href="#begin">How to begin</a></p>
 <section>
@@ -39,9 +39,9 @@
 <p>Open your <a href="{{.Account}}">account page</a>.{{if eq .Policy "open"}} You can create an account there.{{else if eq .Policy "invite"}} A new account needs an invite.{{else}} This hub takes no new accounts right now.{{end}}</p>
 <h3>Use somebody's device</h3>
 <p>Create a key. On the page Credits, allow that key to use other accounts' devices. It tries your own devices first. It pays at most the suggested price, unless you or your program allow more.</p>
-<p>Your request is sealed on your computer, so the hub cannot read it. The device that answers opens it, so its owner could. The <a href="https://github.com/kinherd/kinherd/tree/main/sdk/python#readme">Python client</a> and <a href="https://github.com/kinherd/kinherd/blob/main/docs/PROXY.md"><code>kinherd proxy</code></a> do the sealing.</p>
+<p>A device that costs credits takes only sealed requests. Send them with the <a href="https://github.com/kinherd/kinherd/tree/main/sdk/python#readme">Python client</a> (<code>kinherd.sealing</code>; its other calls do not seal), or through <a href="https://github.com/kinherd/kinherd/blob/main/docs/PROXY.md"><code>kinherd proxy</code></a>. Both seal on your computer, so the hub cannot read the request. The device that answers opens it, so its owner could.</p>
 <h3 id="offer">Offer your device</h3>
-<p>Connect the device to your account. On the page Credits, turn on Share for a model. You can set your own price there, or keep the suggested one.</p>
+<p>Connect the device to your account. On the page Credits, turn on Share for a model. You can set your own price there, unless this hub fixes it, or keep the suggested one.</p>
 {{else}}<p id="offer">This hub has no account pages. Ask the person who runs it for a key, to use a device or to offer yours.</p>{{end}}
 </section>
 <p class="muted small">JSON: <a href="/public/v1/market">/public/v1/market</a></p>

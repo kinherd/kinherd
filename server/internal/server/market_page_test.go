@@ -4,6 +4,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"strings"
@@ -95,6 +96,10 @@ func TestMarketPageShowsWhatIsOnOffer(t *testing.T) {
 	check("shared", "clip", "gone", "names", "texts")
 
 	page := string(e.do("GET", "/public/market", "", nil).body)
+	_, footer, _ := strings.Cut(page, "<footer>")
+	if got := text(footer); got != "No names of people or devices are shown here. The numbers can be 5 minutes old. A device that is on offer can still be busy, or have reached its limit for today." {
+		t.Errorf("footer: %s", got)
+	}
 	for _, s := range []string{"carol", "dan", testModel, "<script"} {
 		if strings.Contains(page, s) {
 			t.Errorf("the page has %q:\n%s", s, page)
@@ -130,7 +135,9 @@ func TestMarketPageEmpty(t *testing.T) {
 	page("no price list", "Nobody can offer a model yet: this hub has no suggested prices so far")
 	e.pushTable(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"welcomeGrant":20,"models":{"stub-embed":1}}`)
 	body := page("empty", first, "It is never money", "The owner of a device sets its price.", "Your own devices cost nothing.",
-		"A new account starts with a balance of 20.", "You can create an account there.", "turn on Share for a model")
+		"A new account starts with a balance of 20.", "You can create an account there.", "turn on Share for a model",
+		"You earn credits when others use a device you share. The hub keeps 15% of each shared request. A new account",
+		"A device that costs credits takes only sealed requests. Send them with the Python client ( kinherd.sealing ; its other calls do not seal), or through kinherd proxy .")
 	if !strings.Contains(body, `href="`+testOrigin+`/account"`) || !strings.Contains(body, `href="#offer"`) || !strings.Contains(body, `id="offer"`) {
 		t.Errorf("no way to begin: %s", body)
 	}
@@ -147,8 +154,39 @@ func TestMarketPageEmpty(t *testing.T) {
 		}
 		page(policy, want)
 	}
-	e, _ = marketCreditsEnv(t, func(c *config.Config) { c.Accounts.Enabled = false })
-	page("without accounts", first, "This hub has no account pages.")
+	e, _ = marketCreditsEnv(t, func(c *config.Config) { c.Accounts.Enabled, c.Market.FeePercent = false, 0 })
+	page("without accounts", first, "This hub has no account pages.", "You earn credits when others use a device you share. A new account")
+}
+
+// tablePrices is a price book that does not need the store.
+type tablePrices struct{ priceBook }
+
+func (tablePrices) CurrentPriceTable(time.Time) (store.PriceTableRow, bool, error) {
+	return store.PriceTableRow{Table: credits.PriceTable{Version: "t"}}, true, nil
+}
+
+// failingPrices is a price book that cannot be read.
+type failingPrices struct{ priceBook }
+
+func (failingPrices) CurrentPriceTable(time.Time) (store.PriceTableRow, bool, error) {
+	return store.PriceTableRow{}, false, errors.New("unreadable")
+}
+
+// When the prices or the listings cannot be read, the page does not say that the market is empty, and nobody keeps the answer.
+func TestMarketPageReadFails(t *testing.T) {
+	for what, fail := range map[string]func(*env){
+		"prices":   func(e *env) { e.srv.prices = failingPrices{e.st}; e.srv.invalidatePrices() },
+		"listings": func(e *env) { e.srv.prices = tablePrices{}; e.srv.invalidatePrices(); e.st.Close() },
+	} {
+		e, _ := marketCreditsEnv(t, nil)
+		if r := e.do("GET", "/public/market", "", nil); r.status != 200 {
+			t.Fatalf("%s, before: %d %s", what, r.status, r.body)
+		}
+		fail(e)
+		if r := e.do("GET", "/public/market", "", nil); r.status != 500 || r.header.Get("Cache-Control") != "" || string(r.body) != "market unavailable\n" {
+			t.Errorf("%s: %d %q %s", what, r.status, r.header.Get("Cache-Control"), r.body)
+		}
+	}
 }
 
 // Without credits there is no market page and no link to it; a site-only host has no link to a page it does not show.
@@ -205,6 +243,15 @@ func TestMarketPageServedAsRegistry(t *testing.T) {
 	if r := e.do("GET", "/public/market", "", nil); r.status != 429 {
 		t.Errorf("page over the limit: %d", r.status)
 	}
+}
+
+// A chat model is on the market only as a signed package, so the page gets one directly.
+func TestMarketPageChat(t *testing.T) {
+	table := credits.PriceTable{Multipliers: map[credits.SizeClass]int64{"S": 1, "M": 1, "L": 1}, Models: map[string]credits.Micro{"llm": credits.Unit}}
+	offers := publicOffers([]marketRow{{Model: "llm", Task: protocol.TaskChat, Listings: 1, MinPrice: credits.Unit}}, table)
+	w := httptest.NewRecorder()
+	renderPublic(w, httptest.NewRequest("GET", "/public/market", nil), "market", map[string]any{"Title": "t", "Offers": offers})
+	lacks(t, "chat", text(w.Body.String()), "llm Chat: you write, the model answers. 1 device offers it now.")
 }
 
 // What a device says about a model is text on the page. The hub takes no such id today, so the page gets it directly.

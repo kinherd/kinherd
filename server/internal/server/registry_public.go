@@ -333,14 +333,27 @@ func publicOffers(rows []marketRow, t credits.PriceTable) []publicOffer {
 	return out
 }
 
-// marketPage is the data of /public/market.
-func (s *Server) marketPage() map[string]any {
-	t, priced := s.priceTable(time.Now())
-	data := map[string]any{"Title": "What is on offer", "Offers": publicOffers(s.marketRows(), t), "Priced": priced, "Welcome": t.Welcome}
+// marketPage is the data of /public/market, or an error when the page would be empty only because a read failed.
+func (s *Server) marketPage() (map[string]any, error) {
+	now := time.Now()
+	t, priced := s.priceTable(now)
+	offers := publicOffers(s.marketRows(), t)
+	if len(offers) == 0 { // priceTable and marketRows do not report their errors
+		if _, _, err := s.prices.CurrentPriceTable(now); err != nil {
+			return nil, err
+		}
+		if _, err := s.st.MarketListings(); err != nil {
+			return nil, err
+		}
+	}
+	data := map[string]any{"Title": "What is on offer", "Offers": offers, "Priced": priced, "Welcome": t.Welcome}
+	if fee := s.feeBps(); fee > 0 {
+		data["FeePercent"] = strconv.FormatFloat(float64(fee)/100, 'f', -1, 64)
+	}
 	if s.acct.available() {
 		data["Account"], data["Policy"] = s.cfg.PublicBase+"/account", s.acct.policy()
 	}
-	return data
+	return data, nil
 }
 
 // publicRegistryHTML serves /public/registry* and /public/market: GET only, the registry rate limit, a strict CSP.
@@ -368,7 +381,12 @@ func (s *Server) publicRegistryHTML(w http.ResponseWriter, r *http.Request, path
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
-		renderPublic(w, r, "market", s.marketPage())
+		data, err := s.marketPage()
+		if err != nil {
+			http.Error(w, "market unavailable", http.StatusInternalServerError)
+			return
+		}
+		renderPublic(w, r, "market", data)
 		return
 	}
 	reg, err := s.publicRegistry()

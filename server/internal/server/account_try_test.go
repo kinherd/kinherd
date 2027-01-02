@@ -232,7 +232,32 @@ func TestTryLimits(t *testing.T) {
 	if st, m := run(); st != http.StatusTooManyRequests || errOf(m) != "quota_exceeded" {
 		t.Errorf("over the day's quota: %d %v", st, m)
 	}
-	set(func(n *store.Limits) { n.RatePerMin, n.DailyQuota = 0, 0 })
+	// one request of the account at a time: refused while another runs, and each one that ends gives its place back
+	set(func(n *store.Limits) { n.RatePerMin, n.DailyQuota, n.MaxInFlight = 0, 0, 1 })
+	id, err := e.st.BrowserKey(owner, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, d := e.srv.auth.Enter(e.srv.auth.PrincipalOf(id))
+	if d != nil {
+		t.Fatal(d)
+	}
+	if st, m := run(); st != http.StatusTooManyRequests && st != http.StatusServiceUnavailable || errOf(m) != "busy" {
+		t.Errorf("while another request runs: %d %v", st, m)
+	}
+	if res, body := b.get("/account/api/try/keys?model=stub-embed"); !strings.Contains(body, `"busy"`) {
+		t.Errorf("keys while another request runs: %d %s", res.StatusCode, body)
+	}
+	ended()
+	for range 2 {
+		if st, m := run(); st != 200 {
+			t.Errorf("after it ended: %d %v", st, m)
+		}
+		if res, body := b.get("/account/api/try/keys?model=stub-embed"); res.StatusCode != 200 {
+			t.Errorf("keys after it ended: %d %s", res.StatusCode, body)
+		}
+	}
+	set(func(n *store.Limits) { n.RatePerMin, n.DailyQuota, n.MaxInFlight = 0, 0, 0 })
 	big := bytes.Repeat([]byte("x"), e.cfg.MaxBodyMB<<20)
 	if st, m, _ := b.tryRun(csrf, "stub-embed", "alice.phone", job, "image/jpeg", big); st != http.StatusRequestEntityTooLarge || errOf(m) != "payload_too_large" {
 		t.Errorf("over the size limit: %d %v", st, m)
@@ -321,6 +346,8 @@ func TestTryPage(t *testing.T) {
 	for name, reason := range map[string]string{"tablet": "on battery", "pc": "user active", "box": "hot (80 °C)"} {
 		e.sealedNode(owner, "alice."+name, fakenode.Options{Protections: &protocol.Protections{Reason: reason}})
 	}
+	_, bob := creditsUser(e, "bob")
+	e.sealedNode(bob, "bob.cam", fakenode.Options{Protections: &protocol.Protections{Reason: "screen on"}})
 	e.sealedNode(owner, "alice.mac", fakenode.Options{Models: []protocol.Model{{ID: "names", Version: "1", Task: "image-classification", State: "loaded"},
 		{ID: "odd", Version: "1", Task: "speech", State: "loaded"}}})
 	_, page := b.get("/account/try")
@@ -336,6 +363,9 @@ func TestTryPage(t *testing.T) {
 		if !strings.Contains(page, want) {
 			t.Errorf("not on the page: %s", want)
 		}
+	}
+	if strings.Contains(page, "bob") || strings.Contains(page, "screen on") {
+		t.Error("the page names another account's waiting device")
 	}
 	if t.Failed() {
 		t.Log(page)

@@ -386,7 +386,8 @@ can start from those numbers, and the node's `benchmark` frames then replace the
    benchmarks `verify.benchmark.model`, and compares with `expect`. On Linux and on a Mac a chat model gives one short
    answer instead, and the notes have its speed in tokens per second; `expect` is not checked for it.
 4. It sends the usual `benchmark` frame and `{"type":"recipeStatus","recipe":"<id>","version":<n>,
-   "status":"applied|failed|skipped|revoked","notes":"…"}`.
+   "status":"applied|failed|skipped|revoked","notes":"…"}`. For a chat model the Linux and Mac node sends only the
+   `recipeStatus`; the speed is in its notes.
 5. From version 0.3.8 a node tries a recipe again by itself when a try failed for a reason that may pass. Before, the
    Android app waited for **Apply** or a new version, and the Linux and Mac node tried again each time the hub sent its
    recipes, whatever the reason was.
@@ -426,11 +427,16 @@ admin key of the hub, a model as one `.gguf` file, and a node from version 0.3.8
    ```sh
    kinherd keygen -out ~/.aigw -name publisher
    ```
-3. **Let the computer trust the key.** Pair it with the key id. On a computer that is paired already, add `--again`.
+3. **Let the computer trust the key.** Pair it with the key id, then start the node:
 
    ```sh
    kinherd-node pair <hub address> --publisher <key id>
+   kinherd-node install
    ```
+
+   On a computer that is paired already, add `--again` to `pair` and a `--publisher` for every key it should trust, also
+   for those it trusts now: packages of a key you leave out stop. The hub then lists the computer as a new node, and you
+   approve it again.
 4. **Make the package.** Put the model and a `manifest.json` into a folder, here `my-chat/`. `memoryMB` is what the model
    needs when it is loaded. All fields: [Chat packages](/docs/reference/model-package/#chat-packages).
 
@@ -475,7 +481,8 @@ admin key of the hub, a model as one `.gguf` file, and a node from version 0.3.8
 7. **Look at the computer.** It starts when it may serve: by default on mains power and after 10 minutes without use. It
    downloads the model, loads it and asks it for one short answer. `kinherd-node status` then says under *Recipe*
    `applied` with the speed, or `failed` with the reason and whether it tries again. Under *Chat* it names the package,
-   its version and who signed it, and says `others may use it: yes`, or `no` with the reason.
+   its version and who signed it, and says `others may use it: yes`, or `no` with the reason. After a new connection
+   the *Recipe* line has only the result and the time; the hub keeps the speed.
 8. **Offer it.** `yes` means that the computer takes requests of others. Who may send them is up to you: for family
    and friends share the computer in a [group](https://github.com/kinherd/kinherd/blob/main/docs/GROUPS.md). On a hub with credits open *Credits* while the model is loaded,
    switch the model on for others and set its price. The hub needs a suggested price for the model first

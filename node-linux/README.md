@@ -316,7 +316,7 @@ directory (containers, tests).
   version kept until the new one is in place, interrupted installs cleaned up at start), loads them with the
   recipe's tweaks, runs the verify benchmark (12 runs on a synthetic photo against `expect`; for a chat model one short
   answer and its tokens per second), then sends
-  `benchmark` and `recipeStatus` (`applied` / `failed` / `skipped`, and `revoked` when its key or the
+  `benchmark` (not for a chat model) and `recipeStatus` (`applied` / `failed` / `skipped`, and `revoked` when its key or the
   recipe itself is no longer trusted). An applied recipe version is not re-applied on
   reconnect; from version 0.3.8 its last `recipeStatus` is sent again then, in case the link was already dead when it
   ended. From version 0.3.8, when the hub was not reached, answered 5xx or does not have a package yet, the

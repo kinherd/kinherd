@@ -52,6 +52,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - Programs report a request with `POST /v1/credits/reports` or `kinherd.report()` in Python, with the key that made it.
 - Credits page: one button, "Stop offering all my devices", ends what strangers can use for credits on all your devices. A running request still ends and is paid, and your prices are kept. What you share in groups stays shared. Programs use `POST /v1/credits/stop`.
 - Beside the switches, the page says that people on the same network cannot use a device for credits, when earnings can be spent, and what is taken out of each payment.
+- A browser asks for the market page and `GET /public/v1/market` each time instead of keeping them for 5 minutes, so an offer that ended is gone at the next look.
 - Operators get reports as the event `credits.reported` and at `GET /v1/admin/credits/reports`.
 
 **The overview of your account**

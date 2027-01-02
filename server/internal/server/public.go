@@ -246,6 +246,7 @@ func (s *Server) public(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v = s.publicMarket()
+		w.Header().Set("Cache-Control", "no-cache") // as /public/market
 	case "/public/v1/registry/recipes":
 		v = s.publicRecipes()
 	case "/public/v1/registry/probes":

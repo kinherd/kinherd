@@ -230,14 +230,17 @@ func TestMarketPageOnlyWithCredits(t *testing.T) {
 	}
 }
 
-// The market page has the headers, the cache and the rate limit of the registry, and shares its limit.
+// The market page has the headers and the rate limit of the registry, and shares its limit. A browser asks for it each time.
 func TestMarketPageServedAsRegistry(t *testing.T) {
 	e, _ := marketCreditsEnv(t, func(c *config.Config) { c.Public.RegistryPerMinute = 6 })
 	reg, r := e.do("GET", "/public/registry", "", nil), e.do("GET", "/public/market", "", nil)
-	for _, h := range []string{"Content-Security-Policy", "Cache-Control", "Content-Type", "X-Content-Type-Options", "Referrer-Policy"} {
+	for _, h := range []string{"Content-Security-Policy", "Content-Type", "X-Content-Type-Options", "Referrer-Policy"} {
 		if v := r.header.Get(h); v == "" || v != reg.header.Get(h) {
 			t.Errorf("%s: %q, the registry has %q", h, v, reg.header.Get(h))
 		}
+	}
+	if c := r.header.Get("Cache-Control"); c != "no-cache" {
+		t.Errorf("Cache-Control: %q", c)
 	}
 	if nm := e.do("GET", "/public/market", "", nil, "If-None-Match", r.header.Get("ETag")); nm.status != 304 || len(nm.body) != 0 {
 		t.Errorf("If-None-Match: %d %s", nm.status, nm.body)

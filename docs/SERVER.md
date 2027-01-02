@@ -559,7 +559,7 @@ Two of the routes below do more than credits: `/v1/listings` also
 | * | `/v1/admin/owners[…]`, `/v1/admin/market`, `PATCH /v1/admin/keys/{id}` | admin | owners, top-ups (`POST /v1/admin/owners/{id}/grant`), keys for an owner, platform fee |
 | * | `/v1/admin/owners/{id}/teams[…]`, `…/budget`, `…/alerts`, `/v1/admin/keys/{id}/limits` | admin | teams, key limits, spend report, budget alerts ([Budgets, teams and alerts](#budgets-teams-and-alerts)) |
 | GET | `/v1/teams`, `/v1/budget` | client, admin (`?owner=`) | the owner's teams and spend per key/team in the current budget windows |
-| GET | `/public/v1/market` | none | models on the market with the prices owners ask and device classes (no names) |
+| GET | `/public/v1/market` | none | models on the market with the prices owners ask and device classes (no names); `Cache-Control: no-cache` and an `ETag` |
 | GET | `/public/market` | none | the same as a page for people (no JavaScript), with how to begin; 404 without credits mode; the rate limit of `/public/registry` |
 
 ### Accounts (operator API)

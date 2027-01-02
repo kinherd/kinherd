@@ -284,11 +284,14 @@ func (s *Server) publicRegistryJSON(w http.ResponseWriter, path string) (any, bo
 	return map[string]any{"devices": classes, "models": models, "cells": pubCells(reg.Cells), "minOwners": reg.K}, true
 }
 
-// writeCached sends b with the public caching headers: Cache-Control, a content ETag, 304 on If-None-Match.
+// writeCached sends b with the public caching headers: Cache-Control, unless the caller set its own, a content ETag, 304 on
+// If-None-Match.
 func writeCached(w http.ResponseWriter, r *http.Request, b []byte, contentType string) {
 	sum := sha256.Sum256(b)
 	etag := `"` + hex.EncodeToString(sum[:12]) + `"`
-	w.Header().Set("Cache-Control", "public, max-age=300")
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "public, max-age=300")
+	}
 	w.Header().Set("ETag", etag)
 	if inm := r.Header.Get("If-None-Match"); inm != "" && strings.Contains(inm, etag) {
 		w.WriteHeader(http.StatusNotModified)
@@ -389,6 +392,7 @@ func (s *Server) publicRegistryHTML(w http.ResponseWriter, r *http.Request, path
 			http.Error(w, "market unavailable", http.StatusInternalServerError)
 			return
 		}
+		h.Set("Cache-Control", "no-cache") // an offer that ended is gone at the next look
 		renderPublic(w, r, "market", data)
 		return
 	}

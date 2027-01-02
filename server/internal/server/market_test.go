@@ -542,8 +542,8 @@ func TestMarketListingsAPIAndDashboard(t *testing.T) {
 	if r := e.do("PUT", "/v1/listings", bobClient, []byte(`{"node":"bob-tv","model":"stub-embed","price":0.001,"visibility":"market"}`)); r.status != 403 {
 		t.Fatalf("plain client: %d %s", r.status, r.body)
 	}
-	if r := e.do("PUT", "/v1/listings", nk.Secret, []byte(`{"node":"tv","model":"stub-embed","price":0.001}`)); r.status != 403 {
-		t.Fatalf("other node: %d %s", r.status, r.body)
+	if r := e.do("PUT", "/v1/listings", nk.Secret, []byte(`{"node":"tv","model":"stub-embed","price":0.001}`)); r.status != 404 {
+		t.Fatalf("another owner's node: %d %s", r.status, r.body)
 	}
 	if r := e.do("PUT", "/v1/listings", nk.Secret, []byte(`{"node":"bob-tv","model":"stub-embed","price":0.6,"visibility":"market"}`)); r.status != 400 {
 		t.Fatalf("over model max: %d %s", r.status, r.body)

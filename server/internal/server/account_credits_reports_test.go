@@ -132,6 +132,24 @@ func TestAccountCreditsReport(t *testing.T) {
 			t.Errorf("%s: the list of activity does not have the report once", c.side)
 		}
 	}
+	for _, owner := range []int64{buyer, seller} { // the line outlives the report, so it does not say which use
+		evs, err := e.st.AccountEvents(owner, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, ev := range evs {
+			if ev.Event == "credits-reported" {
+				n++
+				if ev.Detail != "" {
+					t.Errorf("the activity names the use: %q", ev.Detail)
+				}
+			}
+		}
+		if n != 1 {
+			t.Errorf("%d reports in the activity, want 1", n)
+		}
+	}
 	if evs := e.creditEvents(credits.EventReported); len(evs) != 2 {
 		t.Errorf("%d events, want one for each report", len(evs))
 	}

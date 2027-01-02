@@ -63,8 +63,7 @@ func (s *Server) creditOffers(b buyer, id string, cands []nodes.Candidate) ([]of
 	shares := sync.OnceValue(func() store.Shares { return s.sharesWith(b.p.Owner) })
 	var tiers [4][]offer
 	for _, c := range cands {
-		o := offer{node: c.Name, seller: s.ownerOfKey(c.KeyID), keyID: c.KeyID, rank: c.Rank, modelInfo: c.Model, lan: c.LAN, sealAlias: c.SealAlias, sealedOthers: c.SealedOthers}
-		o.latency, _ = s.latencyOf(id, c.LatencyMS, c.Device)
+		o := s.offerOf(id, c)
 		if l := byNode[c.Name]; l != nil && l.Owner == o.seller { // a listing left over from a previous owner is void
 			o.listing = l
 		}
@@ -204,7 +203,8 @@ func creditPriceJSON(o offer, class credits.SizeClass, version string) map[strin
 	case o.own:
 		return map[string]any{"own": true, "credits": credits.Micro(0)}
 	}
-	m := map[string]any{"credits": o.quote, "listing": o.listingID()}
+	m := map[string]any{"credits": o.quote}
+	o.setListing(m) // market.go
 	if class != "" {
 		m["sizeClass"] = class
 	}

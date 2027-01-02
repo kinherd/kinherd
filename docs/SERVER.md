@@ -231,7 +231,8 @@ From then on nobody gets that model from that device, neither its owner nor the 
 direct ticket handed out before works for up to 90 seconds). When no other device has the model, `GET /v1/models`
 does not list it. `"enabled": true` brings it back. A pause survives restarts and works on every hub, with or without
 credits. The request needs the admin key, the device's own node key, or a client key of its owner with the scope
-`listings:write`. `GET /v1/listings` shows what is paused.
+`listings:write`. A device of another account is `404`, like one that does not exist. `GET /v1/listings` shows what is
+paused.
 
 ## Keys
 

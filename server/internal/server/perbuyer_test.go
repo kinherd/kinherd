@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"kinherd.dev/hub/server/internal/config"
+	"kinherd.dev/hub/server/internal/credits"
 	"kinherd.dev/hub/server/internal/fakenode"
 	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/internal/store"
@@ -453,5 +454,32 @@ func TestPerBuyerKeysFanOutOneDeadline(t *testing.T) {
 	// asking again would wait the full timeout; the race detector on a busy runner may add a few hundred ms
 	if d := time.Since(start); d > timeout*9/10 {
 		t.Fatalf("failed nodes asked again at once: %s", d)
+	}
+}
+
+// The number of a listing is the same for every buyer: the price of an answer has it only when the buyer knows the device
+// by the name that all buyers get.
+func TestPerBuyerKeysListingNumber(t *testing.T) {
+	for _, perBuyer := range []bool{true, false} {
+		for _, table := range []bool{true, false} { // with credits, and the market of listing prices
+			e, _ := marketCreditsEnv(t, func(c *config.Config) { c.Market.PerBuyerKeys = perBuyer })
+			e.srv.cfg.Market.PriceTable = table
+			alice, bob := e.owner("alice"), e.owner("bob")
+			e.sealedNode(alice, "alice.tv", fakenode.Options{Features: pbFeatures, PerBuyer: true})
+			e.list("alice.tv", "stub-embed", credits.Unit, store.VisibilityMarket)
+			e.grant(bob, "30")
+			key := e.ownerKey("bob-app", "client", bob)
+			ks, r := e.pbKeys(key, "stub-embed")
+			if len(ks) != 1 {
+				t.Fatalf("keys: %s", r.body)
+			}
+			run, _ := e.pbRun(key, "stub-embed", ks[0].Node, ks[0].JobKey, "X-Request-ID", "bob-1")
+			route, _ := e.route(key, `{"model":"stub-embed"}`)
+			for what, r := range map[string]resp{"run": run, "route": route} {
+				if r.status != 200 || !strings.Contains(string(r.body), `"price":{"credits":1`) || strings.Contains(string(r.body), `"listing"`) == perBuyer {
+					t.Errorf("per buyer %v, credits %v, %s: %d %s", perBuyer, table, what, r.status, r.body)
+				}
+			}
+		}
 	}
 }

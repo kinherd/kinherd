@@ -266,7 +266,8 @@ and every buyer gets the bundle and alias described above.
 - **Alias.** The buyer's alias for such a device is `dev-` and the first 80 bits (base32) of HMAC-SHA256(*hub
   secret*, `"kinherd-node-alias-v2"` ‖ 0x00 ‖ *node key id* ‖ 0x00 ‖ *node name* ‖ 0x00 ‖ *pseudonym*), used in
   every place listed under *Seller alias*: `/v1/sealing/keys`, `/v1/models`, `/v1/nodes`, `servedBy`, error
-  messages and `/v1/wallet` holds (a hold of a device that is not connected uses the per-buyer alias too).
+  messages and `/v1/wallet` holds (a hold of a device that is not connected uses the per-buyer alias too). The `price`
+  of an answer to such a buyer has no `listing`: that number is the same for every buyer.
 - **Unchanged:** the buyer's own devices and devices shared in a trusted group (real names, the node's own bundle),
   and nodes without the feature (the shared alias and their own bundle). `market.requirePerBuyerKeys`
   (`AIGW_MARKET_REQUIRE_PER_BUYER_KEYS`, needs `market.perBuyerKeys`) offers other accounts only devices with the

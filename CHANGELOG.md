@@ -30,6 +30,7 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - A chat model from the `config.json` of a computer has no switch and no price on Credits any more, because others never get it. The page says so: "Only you can use this model."
 - `PUT /v1/listings` refuses to put such a chat model on the market, with the same sentence. It took the request before, without effect.
 - A model that is on the market and no longer has a suggested price can be paused and resumed with `"enabled"` in `PUT /v1/listings`. The hub refused both.
+- `PUT /v1/listings` answers `404` for a device of another account, as for one that does not exist. It was `403`.
 - Credits says when a model is paused in `PUT /v1/listings`. It called such a model private, although nobody could use it. Sharing the model there ends the pause.
 - An older node that waits lists no models. Credits no longer says that it "has not reported any models yet", only what it waits for.
 - A connected device without a running model says "No model is ready on this device" on Credits, in the words of the other pages.

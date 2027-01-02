@@ -253,7 +253,8 @@ cannot be used to test guessed keys without the pepper.
 
 Secrets look like `sk-aigw-` + 43 base62 characters. The **admin key** (`AIGW_ADMIN_KEY`, ≥ 32 characters) is not
 stored. It is the only key for the dashboard and it opens all of `/v1/admin/*`, of which [operator keys](#operator-keys)
-can open parts; it has no rate limit.
+can open parts; it has no rate limit. Wrong keys are limited only on the dashboard's sign-in page, not on `/v1/admin`, so
+the admin key must be a random one of at least 32 characters (`openssl rand -hex 32`), never words.
 `admin.allowFrom` (`AIGW_ADMIN_ALLOW_FROM`, IPs or CIDRs) limits where the admin key and operator keys work: from any
 other client address (as worked out from `trustedProxies`) they are refused like a wrong key (401) and `/admin`
 answers 404. Set it to the networks the operator's tools use, so a leaked key does not work through the public front.

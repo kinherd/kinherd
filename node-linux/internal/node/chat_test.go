@@ -416,8 +416,14 @@ func TestChatMemoryBesideConfigEntry(t *testing.T) {
 	}
 	n := chatNode(t, append(entries, llm.Config{ID: "x", Model: model, Binary: testExe(t), Sandbox: "off", MemoryMB: 5000}),
 		map[string]map[string][]byte{"chat-a": chatPackage(t, "chat-a", "1.0", seedKey(200), map[string]any{"memoryMB": 5000})})
-	x := runEntry(t, n, len(entries))
 	a, _ := n.chat("chat-a")
+	serves(n, true) // the entry is on and has not begun to start
+	wait(t, "the package's start", func() bool { return a.Status().State != llm.StateUnloaded })
+	if st := a.Status(); st.State != llm.StateError || !strings.Contains(st.Error, "needs 5000 MB") {
+		t.Errorf("before the entry starts: %+v", st)
+	}
+	serves(n, false)
+	x := runEntry(t, n, len(entries))
 	settled := func(l *llm.Server) bool {
 		s := l.Status().State
 		return s == llm.StateLoaded || s == llm.StateError

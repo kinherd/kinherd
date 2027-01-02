@@ -18,8 +18,8 @@ var (
 )
 
 // checkNew reports what no node would accept in a manifest that Verify accepts (docs/MODEL_PACKAGE.md, "Fields"). It is
-// for uploads only: a package that is already stored stays valid. The keys inside "llm" are left to the app, which
-// adds some with its releases. testdata/protocol/manifests.json holds the verdicts of the hub and of the nodes.
+// for uploads only: a package that is already stored stays valid. The keys inside "llm" are left to the nodes, which
+// add some with their releases. testdata/protocol/manifests.json holds the verdicts of the hub and of the nodes.
 func checkNew(manifest []byte) error {
 	var keys map[string]json.RawMessage
 	var m struct {

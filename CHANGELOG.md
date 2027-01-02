@@ -72,7 +72,8 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 - The phone takes such a request only sealed, so the hub passes on the question and the answer without reading them. The phone stores and logs neither. Such a request comes from the sealing API or the proxy. One through the OpenAI or Anthropic API of the hub fails when the hub picks the phone.
 - An answer for somebody else has at most 400 tokens. Your own answers are as long as before.
 - Your own chat goes first: it waits for one answer for somebody else at most.
-- The card "Chat models" in the app says who can use each model: "Only you" without a signed package, else what you chose on the hub. If your hub does not have the package, the model is yours only; the card says so if the hub reports it.
+- The card "Chat models" in the app says who can use each model: "Only you" without a signed package, else what you chose on the hub. If your hub does not have the package, the model is yours only, and the card says so.
+- `GET /v1/listings` says with `ownerOnly` which chat models nobody but you can use.
 
 **kinherd-node on a Mac**
 
@@ -96,5 +97,5 @@ Changes on `main` that are not released yet. What has shipped is on https://kinh
 **The Linux and macOS node**
 
 - Where `install.sh`, `kinherd-node up`, `install` and `pair` tell you how to start the node yourself, they name `kinherd-node run --always`, as the quickstart does, and say that the node then also answers on battery and while the computer is in use.
-- A computer runs signed chat packages with the llama-server installed on it, and can share such a model for credits while llama-server runs in a sandbox. An answer for somebody else has at most 400 tokens. Switch the model on for others while it is loaded: while the computer waits, Credits says that only you can use it. A chat model from `config.json` stays yours only.
+- A computer runs signed chat packages with the llama-server installed on it, and can share such a model for credits while llama-server runs in a sandbox. An answer for somebody else has at most 400 tokens. You can switch it on for others also while the computer waits. A chat model from `config.json` stays yours only.
 - When a model server that you run yourself (`url`) is stopped while it answers, the request ends within about 30 seconds and says that the model is not available. It waited for the hub's limit of 5 minutes before.

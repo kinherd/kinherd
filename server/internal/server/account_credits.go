@@ -75,7 +75,8 @@ type creditModel struct {
 	Shared     bool
 	Serving    bool   // in the device's current report and the device serves now: others can use it
 	Paused     bool   // in PUT /v1/listings: nobody gets it, not even the owner
-	OwnerOnly  bool   // others never get it, shared or not: see Server.ownerOnly
+	OwnerOnly  bool   // others never get it, shared or not: see Server.onlyForOwner
+	Undecided  bool   // it is not loaded, so the device has not said yet whether others get it
 	NotOffered string // why accounts that do not know the device cannot use it although it serves it; "" when OwnerOnly says it
 	Priced     bool   // the table has a price, and others can get the model; the rest is empty without one
 
@@ -402,7 +403,7 @@ func (a *accounts) creditsDevices(u store.User, table credits.PriceTable, havePr
 			l := listings[k.Name+"\x00"+id]
 			mo, reported := live[k.ID][id]
 			m := creditModel{ID: shareBlock(k.ID, id), Model: id, Shared: offered(l), Serving: d.Online && d.Wait == nil && reported,
-				Paused: l.ID != 0 && !l.Enabled, OwnerOnly: reported && a.s.ownerOnly(mo)}
+				Paused: l.ID != 0 && !l.Enabled, OwnerOnly: reported && a.s.onlyForOwner(mo), Undecided: reported && a.s.undecided(mo)}
 			if !m.OwnerOnly {
 				m.NotOffered = notOffered[m.ID]
 			}
@@ -454,16 +455,16 @@ func (s *Server) showPrice(m *creditModel, t credits.PriceTable, l store.Listing
 	}
 }
 
-// onlyYou is what the owner reads about a model that others never get: see Server.ownerOnly.
+// onlyYou is what the owner reads about a model that others never get: see Server.onlyForOwner.
 const (
 	onlyYou    = "Only you can use this model. " + onlySigned
-	onlySigned = "Others get a chat model from your device only if it is a signed package of this hub."
+	onlySigned = "Others get a chat model from your device only if it is a signed package of this hub. On a computer, llama-server must also run in its sandbox."
 )
 
 // reportsOwnerOnly reports whether node reports model now and only its owner can use it.
 func (s *Server) reportsOwnerOnly(node, model string) bool {
 	return slices.ContainsFunc(s.nodes.Snapshot(), func(n nodes.Info) bool {
-		return n.Name == node && slices.ContainsFunc(n.Models, func(m protocol.Model) bool { return m.ID == model && s.ownerOnly(m) })
+		return n.Name == node && slices.ContainsFunc(n.Models, func(m protocol.Model) bool { return m.ID == model && s.onlyForOwner(m) })
 	})
 }
 

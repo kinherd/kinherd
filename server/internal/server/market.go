@@ -275,6 +275,7 @@ type listingRow struct {
 	Visibility string            `json:"visibility"`
 	Suggestion market.Suggestion `json:"suggestion"`
 	NotOffered string            `json:"notOffered,omitempty"` // why other accounts cannot buy it, listed or not
+	OwnerOnly  bool              `json:"ownerOnly,omitempty"`  // others never get it, in groups neither
 }
 
 // whyNotOffered says to its owner why model mo of node n is not for sale to accounts that do not know the device: its package,
@@ -283,7 +284,7 @@ func (s *Server) whyNotOffered(n nodes.Info, mo protocol.Model) string {
 	if !s.creditsMode() {
 		return ""
 	}
-	if why := s.notOffered(mo, n.Device.OS); why != "" {
+	if why := s.notOffered(mo, n.Device.OS); why != "" && !s.undecided(mo) {
 		return why
 	}
 	if now := time.Now(); n.KeyID != 0 {
@@ -348,7 +349,7 @@ func (s *Server) listingRows(owner int64) ([]listingRow, error) {
 			seen[k] = true
 			row := listingRow{Node: n.Name, Model: m.ID, Version: m.Version, Online: n.Online, Class: s.classOf(m.ID, m.Backend, n.Device),
 				Listing: explicit[k], Enabled: true, Visibility: store.VisibilityPrivate,
-				Suggestion: s.suggestion(n.Name, m.ID, m.Backend, n.LatencyMS[m.ID], n.Device, mkt), NotOffered: s.whyNotOffered(n, m)}
+				Suggestion: s.suggestion(n.Name, m.ID, m.Backend, n.LatencyMS[m.ID], n.Device, mkt), NotOffered: s.whyNotOffered(n, m), OwnerOnly: s.onlyForOwner(m)}
 			rows = append(rows, row)
 		}
 	}

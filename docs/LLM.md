@@ -600,7 +600,8 @@ entry in `config.json`.
   ([Sandbox](#sandbox)). When that changes, the next heartbeat says so. A model without it (a local GGUF
   file, an older node, another model under a package's name) stays with its owner. The digest is the node's
   claim that it runs the signed package, not an attestation: a dishonest node could repeat a digest from the
-  store.
+  store. Until the model is loaded the node has not said whether others get it. The page Credits then goes by the hub's
+  package of that id and version, and no job of another owner reaches the model.
 - **Guest policy.** Chat models follow the same owner protections as every model ([node-linux/README.md](../node-linux/README.md)):
   offered and served only while the node serves. While paused the node still reports the model, so that your account pages
   can list it, but the hub sends it no request: requests get 404 `model_not_found` unless another node has it. And `llama-server` is **stopped**, so its memory goes back to you (set

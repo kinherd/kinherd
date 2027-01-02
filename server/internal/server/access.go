@@ -292,6 +292,20 @@ func (s *Server) ownerOnly(mo protocol.Model) bool {
 	return sum == "" || task != protocol.TaskChat || subtle.ConstantTimeCompare([]byte(sum), []byte(mo.ManifestSHA256)) != 1
 }
 
+// undecided reports whether nobody can say yet who gets mo: a Linux or Mac node calls each chat model local until it is
+// loaded, and the package store has a chat package of that id and version. Jobs go to loaded models only, so this counts
+// for what the owner reads and may switch on, never for routing.
+func (s *Server) undecided(mo protocol.Model) bool {
+	if mo.Task != protocol.TaskChat || !mo.Local || mo.State == "loaded" {
+		return false
+	}
+	_, task := s.storeManifest(mo.ID, mo.Version)
+	return task == protocol.TaskChat
+}
+
+// onlyForOwner is ownerOnly in what the owner reads and may switch on: not before it is decided.
+func (s *Server) onlyForOwner(mo protocol.Model) bool { return s.ownerOnly(mo) && !s.undecided(mo) }
+
 // notOffered is why mo, on a device with the operating system os, is not for sale to accounts that do not know the device,
 // in words for its owner; "" when it may be. The device must name the signed package it runs by the SHA-256 of its manifest,
 // and the package store must have the same one. A Linux or Mac node names it since version 0.3.2, so without a name its

@@ -44,12 +44,13 @@ Authorization: Bearer <node token>
 ```
 
 - `models[]`: `id`, `version`, `task`, `backend` (null until the model has loaded), `state`
-  (`unloaded` | `loading` | `loaded` | `error`). Optional extras: `name`, `memoryMB`, `input`, `output`, `local` (`true`: served from a
-  local file that no signed package backs, such as a llama-server chat model), `manifestSha256` (the SHA-256 of
+  (`unloaded` | `loading` | `loaded` | `error`). Optional extras: `name`, `memoryMB`, `input`, `output`, `local` (`true`: for
+  the owner only now; a chat model from a local file that no signed package backs, and on a Linux or Mac node also one from a
+  signed package until it is loaded and while its llama-server may not serve others, [LLM.md](/docs/reference/chat-models/#sandbox)), `manifestSha256` (the SHA-256 of
   the signed `manifest.json` the model was loaded from; the hub offers a chat model to other owners only when it
   equals the manifest of that id and version in its package store; it is the node's claim, not an attestation,
-  [LLM.md](/docs/reference/chat-models/#3-what-the-node-does)). The Linux node and the Android app send it for every model
-  from a signed package. On a hub with credits, accounts that do not know the device get a model of any kind only
+  [LLM.md](/docs/reference/chat-models/#3-what-the-node-does)). The Linux and Mac node and the Android app send it for every
+  model from a signed package, except one that is `local` now. On a hub with credits, accounts that do not know the device get a model of any kind only
   when it equals that manifest; from an Android device a picture model without it stays on offer until the operator sets
   `market.requirePackageDigest` ([CREDITS.md](https://github.com/kinherd/kinherd/blob/main/docs/CREDITS.md#only-the-hubs-packages)). For everybody else a picture model is
   offered, priced and routed the same with it, without it, and when the hub does not have that package. An entry of a

@@ -100,9 +100,8 @@ above, 12 for `clip-vit-b16` means 12, 48 and 100.
   page. `0` follows the suggested price, also when the table changes later; a new listing starts there. An old one may not
   ("Prices stored before"). `pricePerSecond` is not used in this mode and stored as 0. A price can be set before the
   device is shared. A change touches only the fields it names, so of two at the same moment neither undoes the other.
-- **Sharing it:** `"visibility": "market"` in the same request, `"private"` takes it back. A chat model that the device
-  reports and that is not a signed package of this hub cannot be put on the market (`400 bad_request`): only its owner can
-  use it. One that was shared before can still be paused (`"enabled": false`), resumed (`"enabled": true`) and made private.
+- **Sharing it:** `"visibility": "market"` in the same request, `"private"` takes it back. A chat model that only
+  its owner can use ("Account page") cannot be put on the market (`400 bad_request`). One that was shared before can still be paused (`"enabled": false`), resumed (`"enabled": true`) and made private.
 - **Bounds:** a new price must be 0, exactly the suggested one, or between the model's lowest and highest price
   (`market.modelLimits`, else `market.minPrice` and `market.maxPrice`; never above the table's `maxPrice`) with at most
   two digits that count: 12, 4.5, 0.03 and 100 are fine, 7.31 is not, because an odd number would make a device easy to
@@ -272,7 +271,7 @@ hello ([NODE_PROTOCOL.md](NODE_PROTOCOL.md)). It must be the manifest of that id
 | a digest, and the hub has no package of this id and version | no |
 | no digest, on a Linux or Mac node | no: since version 0.3.2 these nodes name every signed package, so the model is a folder that nobody signed, or the node is older |
 | no digest, on any other device, such as the Android app 0.3.7 | yes for models other than chat; no when `market.requirePackageDigest` is on |
-| `local` (a file without a package) | no |
+| `local` (a file without a package, or a chat model that its computer does not serve to others now) | no |
 
 - When the hub does not have the package, it has nothing to compare the digest with. Such a model is not offered: otherwise
   any digest would do together with an invented version. The owner reads the reason. To offer the model again, upload the
@@ -546,8 +545,11 @@ Any client key of the owner (the admin key with `?owner=`). `403 market_disabled
 `/account/credits` (signed in, credits mode): available, pending (and when the next lot becomes available), held,
 today's earnings against the cap, the suggested prices, the history (`?before=` for older entries), spend and earnings
 per day for 30 days, and the account's devices × models with a switch to share each for credits and, where it is so, the
-reason why the model is not offered to others. A chat model that is not a signed package of this hub, such as every chat
-model of a Linux or Mac node, has no switch and no price: the page says that only its owner can use it. When it was shared
+reason why the model is not offered to others. A chat model that is not a signed package of this hub, such as one from
+the `config.json` of a Linux or Mac node, has no switch and no price: the page says that only its owner can use it, and
+`GET /v1/listings` says `"ownerOnly": true`. The same holds for a signed one while the computer's llama-server may not serve
+others ([LLM.md](LLM.md#sandbox)). A computer says so only when the model is loaded. Before that the switch is there when
+the hub's package store has a chat package of that id and version. When a model that only its owner can use was shared
 before, a button switches that off. A model that is paused ([SERVER.md](SERVER.md#pause-one-model-on-one-device)) says so,
 and sharing it with the switch ends the pause.
 

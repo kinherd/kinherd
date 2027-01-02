@@ -64,6 +64,7 @@
       </form>
       {{else}}<div class="meta"><span>No suggested price here yet, so it stays private.</span></div>{{end}}
       {{with .NotOffered}}<div class="meta"><span>{{.}}</span></div>{{end}}
+      {{if .Undecided}}<div class="meta"><span>It is not loaded now. Once it is, this page says whether others can get it.</span></div>{{end}}
       {{if .Priced}}{{$typed := and $.Typed (eq $.Typed.At .ID)}}<div class="priced">
         {{if .Fixed}}<p>The price is fixed on this hub.</p>
         {{else}}<form method="post" action="/account/credits/share">

@@ -83,8 +83,8 @@ type Model struct {
 	MemoryMB int             `json:"memoryMB,omitempty"`
 	Input    json.RawMessage `json:"input,omitempty"`
 	Output   json.RawMessage `json:"output,omitempty"`
-	// Local (optional) marks a model the node serves from a local file that no signed package backs, such as a
-	// llama-server chat model.
+	// Local (optional) marks a model that is for the node's owner only now: one from a local file that no signed package
+	// backs, or a package's chat model that is not loaded or whose llama-server may not serve others.
 	Local bool `json:"local,omitempty"`
 	// ManifestSHA256 (optional) is the SHA-256 of the signed manifest.json the node loaded the model from. A chat
 	// model is offered to other owners only when it equals the manifest of id@version in the hub's package store

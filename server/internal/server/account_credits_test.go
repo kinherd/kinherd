@@ -3,6 +3,8 @@
 package server
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -423,6 +425,67 @@ func TestAccountCreditsSwitchOfChatModels(t *testing.T) {
 	}
 	if n := strings.Count(page, "Only you can use this model."); n != 4 {
 		t.Errorf("%d models only for their owner, want 4", n)
+	}
+}
+
+// While a computer waits or its chat model loads, the node calls every chat model local. The page then goes by the hub's
+// package, so a signed one can be switched on, and by what the device says once the model is loaded.
+func TestChatModelThatIsNotLoaded(t *testing.T) {
+	priv, trust := publisher(t)
+	e, _ := creditsUIEnv(t, func(c *config.Config) {
+		trust(c)
+		c.Market.MinPrice, c.Market.MaxPrice = 1, 100
+	})
+	e.srv.setLedger(e.st)
+	e.pushTable(`{"version":"t1","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"signed":1,"mine":1,"bare":1}}`)
+	for _, id := range []string{"signed", "bare"} {
+		if r := e.do("POST", "/v1/admin/packages", adminKey, tarBytes(chatPkgFiles(t, priv, id, "1")), "Content-Type", "application/x-tar"); r.status != 201 {
+			t.Fatalf("upload: %d %s", r.status, r.body)
+		}
+	}
+	alice, owner := creditsUser(e, "alice")
+	model := func(id, state string) protocol.Model {
+		m := fakenode.ChatModel(id)
+		m.Local, m.State = true, state
+		return m
+	}
+	linux := protocol.Device{Manufacturer: "Example", Model: "PC", OS: "Linux 6.1 (Debian)", RAMMB: 8192, Accelerators: []string{"cpu"}}
+	_, tok, err := e.st.CreateKey(e.cfg.KeyPepper, store.NewKey{Name: "alice.pc", Kind: store.KindNode, Owner: owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.directNode("alice.pc", tok, fakenode.Options{Name: "alice.pc", Device: linux, Protections: &protocol.Protections{Reason: "on battery"},
+		Models: []protocol.Model{model("signed", "unloaded"), model("mine", "unloaded"), model("bare", "loaded")}})
+	const later = "It is not loaded now. Once it is, this page says whether others can get it."
+	_, page := alice.get("/account/credits")
+	for id, open := range map[string]bool{"signed": true, "mine": false, "bare": false} { // bare: loaded, but without its sandbox
+		got := blockOf(t, page, shareBlock(keyIDOf(t, e, "alice.pc"), id))
+		if strings.Contains(got, `role="switch"`) != open || strings.Contains(got, later) != open || strings.Contains(got, onlyYou) == open || strings.Contains(got, "Not offered for credits") {
+			t.Errorf("%s: %s", id, text(got))
+		}
+		r := e.do("PUT", "/v1/listings", adminKey, fmt.Appendf(nil, `{"node":"alice.pc","model":%q,"visibility":"market"}`, id))
+		if (r.status == 200) != open || !open && !strings.Contains(string(r.body), onlyYou) {
+			t.Errorf("switching %s on: %d %s", id, r.status, r.body)
+		}
+	}
+	var list struct {
+		Listings []struct {
+			Model, NotOffered string
+			OwnerOnly         bool
+		}
+	}
+	r := e.do("GET", fmt.Sprintf("/v1/listings?owner=%d", owner), adminKey, nil)
+	_ = json.Unmarshal(r.body, &list)
+	if len(list.Listings) != 3 {
+		t.Fatalf("listings: %s", r.body)
+	}
+	for _, l := range list.Listings {
+		if l.OwnerOnly != (l.Model != "signed") || (l.NotOffered != "") != l.OwnerOnly {
+			t.Errorf("listing %+v", l)
+		}
+	}
+	if e.srv.shareable(model("signed", "unloaded")) {
+		t.Error("a model that is not loaded takes other people's jobs")
 	}
 }
 

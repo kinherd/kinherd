@@ -220,7 +220,8 @@ reboot with the gateway enabled); `GatewayService` itself is not exported, so th
 **Hub pin.** Once paired the node refuses to be re-pointed — by a new QR code, intent, provisioning file or an
 edited `hub.url` / `hub.certSha256` in `gateway.conf` — until the pairing is reset on the device: **Reset pairing**
 in the app, or `adb shell touch /sdcard/Android/data/dev.kinherd.app/files/pairing-reset` and an app restart.
-Re-pairing with the *same* hub (a new token) is allowed. From version 0.3.8 a `gateway.conf` that no pairing can be
+Pairing again, also with the *same* hub, is refused until that reset; so is pairing over a hub block with a token written
+into `gateway.conf` by hand. From version 0.3.8 a `gateway.conf` that no pairing can be
 written into is refused before the code is spent; **Reset pairing** moves it to `gateway.conf.bad` and starts a new one,
 which still requires signatures unless the old file said `"requireSignature": false` or nothing about it.
 

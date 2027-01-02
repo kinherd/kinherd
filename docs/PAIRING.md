@@ -148,6 +148,9 @@ kinherd device add -adb 192.0.2.2:5555 -apk dist/app-{flavor}-release.apk   # or
    device used the code, so reject that node on *Nodes*. It never approves by node name.
 6. Waits for the node to come online.
 
+A device that already has a hub takes no new pairing, and the command waits in step 5 until its time is up. Reset the pairing
+on the device first ([Unpairing](#4-unpairing)).
+
 **How long the hub keeps codes.** 30 days after a pairing code or a device request has expired, used or not, the hub
 deletes its record (at the start and every 6 hours), and `GET /v1/admin/pairings/{id}` then answers 404. The newest code
 and the newest device request stay until there is a newer one, so that the number of a code is not given twice. The

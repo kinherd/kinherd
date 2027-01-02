@@ -597,6 +597,18 @@ func TestModelLeavesTheTable(t *testing.T) {
 	h.suggest("10")
 	h.want("back", h.tell(h.app, ""), "7 28 100")
 	h.want("run", h.pay(h.app, "S"), "7")
+
+	// A price from before credits goes when the device is switched on again, also while the table lacks the model.
+	h.list(h.node, "stub-embed", 7_514, store.VisibilityMarket)
+	h.put(`"enabled":false`)
+	h.pushTable(`{"version":"without2","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"big":10}}`)
+	if r := h.put(`"enabled":true`); r.status != 200 || !strings.Contains(string(r.body), `"price":0,`) {
+		t.Errorf("an old price, resumed without a table price: %d %s", r.status, r.body)
+	}
+	h.suggest("10")
+	h.forget()
+	h.want("old price, back", h.tell(h.app, ""), "10 40 100")
+	h.want("old price, run", h.pay(h.app, "S"), "10")
 }
 
 // An owner raises the price while 50 runs of one key are on their way, and another program of that key lists the new one:

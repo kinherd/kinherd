@@ -131,7 +131,7 @@ func sizesOf(p credits.Prices) creditSizes {
 }
 
 func (a *accounts) creditsPage(w http.ResponseWriter, r *http.Request, sess store.AccountSession, u store.User, extra map[string]any, status int) {
-	data := map[string]any{"Title": "Credits", "CSRF": sess.CSRF, "User": u, "OnlyYou": onlyYou}
+	data := map[string]any{"Title": "Credits", "CSRF": sess.CSRF, "User": u, "OnlyYou": onlyYou, "OnlySigned": onlySigned}
 	for k, v := range extra {
 		data[k] = v
 	}
@@ -419,7 +419,10 @@ func (s *Server) showPrice(m *creditModel, t credits.PriceTable, l store.Listing
 }
 
 // onlyYou is what the owner reads about a model that others never get: see Server.ownerOnly.
-const onlyYou = "Only you can use this model. Others get a chat model from your device only if it is a signed package of this hub."
+const (
+	onlyYou    = "Only you can use this model. " + onlySigned
+	onlySigned = "Others get a chat model from your device only if it is a signed package of this hub."
+)
 
 // reportsOwnerOnly reports whether node reports model now and only its owner can use it.
 func (s *Server) reportsOwnerOnly(node, model string) bool {

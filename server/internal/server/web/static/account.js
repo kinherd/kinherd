@@ -179,6 +179,7 @@
         }
         showError(form.closest("section"), "");
         if (state) state.textContent = i.checked ? state.dataset.shared : "Private";
+        form.closest("li")?.querySelector("[data-paused]")?.remove(); // what the switch saves ends a pause
         if (status) status.textContent = i.getAttribute("aria-label") + ": " + (i.checked ? "on" : "off");
       } catch (e) {
         i.checked = was;

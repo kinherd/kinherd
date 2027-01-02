@@ -388,6 +388,18 @@ try {
     assert.equal(await box.isChecked(), on, 'the switch after a reload')
   }
 
+  console.log('the switch ends a pause, and the page no longer speaks of one')
+  await call('PUT', '/v1/listings', { node: 'alice.tv', model: 'stub-embed', enabled: false }, asAdmin)
+  await page.reload()
+  const block = page.locator('li', { has: box })
+  assert.match(await block.innerText(), /^Paused: nobody can use it now[^]*^Paused$/m)
+  for (const state of ['Shared now', 'Private']) {
+    await page.click('label.switch')
+    await page.waitForFunction((want) => document.querySelector('[data-state]').textContent === want, state)
+    await until('the switch can be used again', () => box.isEnabled())
+    assert.doesNotMatch(await block.innerText(), /Paused/)
+  }
+
   console.log('a switch used while signed out leads to sign-in')
   const cookies = await ctx.cookies()
   await ctx.clearCookies()

@@ -27,6 +27,7 @@ import (
 
 	"kinherd.dev/hub/server/internal/apierr"
 	"kinherd.dev/hub/server/internal/jsonobj"
+	"kinherd.dev/hub/server/internal/protocol"
 	"kinherd.dev/hub/server/sealing"
 )
 
@@ -49,7 +50,8 @@ type proxy struct {
 	out    io.Writer
 
 	mu    sync.Mutex
-	shown map[string]bool // devices trusted on first use that were printed
+	shown map[string]bool   // devices trusted on first use that were printed
+	tasks map[string]string // the task of each model, as the hub said last
 }
 
 func proxyCmd(args []string, stdout, stderr io.Writer) error {
@@ -312,6 +314,47 @@ func (p *proxy) models() ([]proxyModel, error) {
 	return out.Models, err
 }
 
+// needTask refuses a model whose task is none of want, before anything is sent that could cost credits. The list of models
+// is fetched only when the last one does not say that the model fits: each request counts for the key's rate limit.
+func (p *proxy) needTask(model, use string, want ...string) error {
+	p.mu.Lock()
+	task := p.tasks[model]
+	p.mu.Unlock()
+	if slices.Contains(want, task) {
+		return nil
+	}
+	ms, err := p.models()
+	if err != nil {
+		return err
+	}
+	tasks := map[string]string{}
+	for _, m := range ms {
+		tasks[m.ID] = m.Task
+	}
+	p.mu.Lock()
+	p.tasks = tasks
+	p.mu.Unlock()
+	task, listed := tasks[model]
+	switch {
+	case slices.Contains(want, task):
+		return nil
+	case !listed:
+		return &proxyError{Code: apierr.ModelNotFound, message: fmt.Sprintf("nothing was sent: the hub names no model %q for your key now", model)}
+	case task == "":
+		task = "a task the hub does not name"
+	}
+	return &proxyError{Code: apierr.BadRequest, message: fmt.Sprintf("nothing was sent: model %s is for %s, and %s need a model for %s", model, task, use, strings.Join(want, " or "))}
+}
+
+// otherTask is the error for an answer that shows that the model does not do what the hub said. The hub is asked again
+// before the next request.
+func (p *proxy) otherTask(model, does string) error {
+	p.mu.Lock()
+	delete(p.tasks, model)
+	p.mu.Unlock()
+	return &proxyError{Code: apierr.BadRequest, message: fmt.Sprintf("model %s does not %s", model, does)}
+}
+
 func (p *proxy) listModels(_ context.Context, w http.ResponseWriter, _ *jsonobj.Object) error {
 	ms, err := p.models()
 	if err != nil {
@@ -341,6 +384,9 @@ func (p *proxy) chat(ctx context.Context, w http.ResponseWriter, o *jsonobj.Obje
 		o.Delete(k)
 	}
 	body, _ := o.MarshalJSON()
+	if err := p.needTask(model, "chats", protocol.TaskChat); err != nil {
+		return err
+	}
 	a, err := p.client.Run(ctx, model, "application/json", body)
 	if err != nil {
 		return err
@@ -351,7 +397,7 @@ func (p *proxy) chat(ctx context.Context, w http.ResponseWriter, o *jsonobj.Obje
 	}
 	var choices []json.RawMessage
 	if !c.Get("choices", &choices) || len(choices) == 0 {
-		return &proxyError{Code: apierr.BadRequest, message: fmt.Sprintf("model %s does not answer chats", model)}
+		return p.otherTask(model, "answer chats")
 	}
 	c.Delete("servedBy")
 	c.Set("model", model)
@@ -421,6 +467,9 @@ func (p *proxy) embeddings(ctx context.Context, w http.ResponseWriter, o *jsonob
 			return &proxyError{Code: apierr.BadRequest, message: fmt.Sprintf("input[%d]: %v", i, err)}
 		}
 		sizes[i] = sealing.RequestSize(types[i], len(bodies[i]))
+	}
+	if err := p.needTask(model, "embeddings", "text-embedding", "image-embedding"); err != nil {
+		return err
 	}
 	batch, err := p.client.Batch(ctx, model, sizes...)
 	if err != nil {
@@ -500,7 +549,7 @@ func (p *proxy) embed(ctx context.Context, batch *sealing.Batch, model, contentT
 			Input int64 `json:"input_tokens"`
 		}
 		if !c.Get("output", &v) || len(v.Embedding) == 0 {
-			return embedding{}, &proxyError{Code: apierr.BadRequest, message: fmt.Sprintf("model %s does not make embeddings", model)}
+			return embedding{}, p.otherTask(model, "make embeddings")
 		}
 		c.Get("usage", &u)
 		return embedding{v.Embedding, u.Input}, nil

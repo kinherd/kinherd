@@ -36,6 +36,7 @@ type creditHub struct {
 	table      int          // the version of the price table
 	lists      atomic.Int32 // key lists since the last reset
 	sent       atomic.Int32 // runs since then
+	models     atomic.Int32 // lists of models since then
 	at         int32        // before this run, when no other one is on its way,
 	then       func()       // this happens
 	idle       sync.RWMutex
@@ -66,7 +67,7 @@ func (h *creditHub) suggest(price int) {
 	h.t.Helper()
 	h.table++
 	req, _ := http.NewRequest("PUT", h.url+"/v1/admin/credits/prices", strings.NewReader(fmt.Sprintf(
-		`{"version":"%d","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"text":%d,"image":%[2]d}}`, h.table, price)))
+		`{"version":"%d","sizeMultipliers":{"S":1,"M":4,"L":16},"maxPrice":100,"models":{"text":%d,"image":%[2]d,"labels":%[2]d,"odd":%[2]d}}`, h.table, price)))
 	req.Header.Set("Authorization", "Bearer "+h.cfg.AdminKey)
 	if res, err := http.DefaultClient.Do(req); err != nil || res.StatusCode != 200 {
 		h.t.Fatalf("price table: %v %v", res, err)
@@ -77,6 +78,8 @@ func (h *creditHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/v1/sealing/keys":
 		h.lists.Add(1)
+	case r.URL.Path == "/v1/models":
+		h.models.Add(1)
 	case strings.HasSuffix(r.URL.Path, "/run"):
 		if h.sent.Add(1) == h.at {
 			h.idle.Lock()
@@ -99,7 +102,7 @@ func (h *creditHub) account(handle string) int64 {
 }
 
 // device connects a node of owner, on another network than the buyer's, and connects it again when the hub restarts.
-func (h *creditHub) device(owner int64, name string) (keyID int64, fingerprint string) {
+func (h *creditHub) device(owner int64, name string, more ...protocol.Model) (keyID int64, fingerprint string) {
 	h.t.Helper()
 	k, secret, err := h.st.CreateKey(h.pep, store.NewKey{Name: name, Kind: store.KindNode, Owner: owner})
 	if err != nil {
@@ -107,6 +110,7 @@ func (h *creditHub) device(owner int64, name string) (keyID int64, fingerprint s
 	}
 	o := fakenode.Options{HubURL: h.url, Token: secret, Features: []string{protocol.FeatureSealAlias}, Header: http.Header{"X-Forwarded-For": {"198.51.100.7"}},
 		Models: []protocol.Model{{ID: "text", Version: "1", Task: "text-embedding", State: "loaded"}, {ID: "image", Version: "1", Task: "image-embedding", State: "loaded"}}}
+	o.Models = append(o.Models, more...)
 	o.JobKey, _ = ecdh.X25519().GenerateKey(rand.Reader)
 	_, o.DeviceKey, _ = ed25519.GenerateKey(rand.Reader)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -132,9 +136,9 @@ func (h *creditHub) connected(name string) {
 }
 
 // ask puts a device of carol's on the market at price, 0 for the suggested one.
-func (h *creditHub) ask(name string, price int64) {
+func (h *creditHub) ask(name string, price int64, more ...string) {
 	h.t.Helper()
-	for _, m := range []string{"text", "image"} {
+	for _, m := range append([]string{"text", "image"}, more...) {
 		if _, err := h.st.UpsertListing(store.Listing{Owner: h.carol, Node: name, Model: m, Price: credits.Micro(price) * credits.Unit, Enabled: true, Visibility: store.VisibilityMarket}); err != nil {
 			h.t.Fatal(err)
 		}
@@ -186,6 +190,7 @@ func (h *creditHub) request(base, model string, inputs []string, at int32, then 
 	in, _ := json.Marshal(map[string]any{"model": model, "input": inputs})
 	h.lists.Store(0)
 	h.sent.Store(0)
+	h.models.Store(0)
 	h.at, h.then = at, then
 	res, body := ask(h.t, "POST", base+"/embeddings", string(in))
 	after, err := h.st.Balance(h.bob)
@@ -280,6 +285,40 @@ func TestProxyTooDear(t *testing.T) {
 	base, _ = startProxy(t, h.url, h.buyer("rich", 12), "-pin", "tv="+pin)
 	if status, body, paid := h.embed(base, 3, 0, nil); status != 200 || paid != 36*credits.Unit {
 		t.Errorf("limit 12: %d %s, paid %s", status, body, paid)
+	}
+}
+
+// A model of the wrong kind, or of none that the hub names, is refused before anything is sent, so it costs nothing.
+func TestProxyRefusesTheWrongKind(t *testing.T) {
+	h := newCreditHub(t)
+	_, pin := h.device(h.carol, "carol.tv", protocol.Model{ID: "labels", Version: "1", Task: "image-classification", State: "loaded"},
+		protocol.Model{ID: "odd", Version: "1", State: "loaded"})
+	h.ask("carol.tv", 10, "labels", "odd")
+	base, _ := startProxy(t, h.url, h.buyer("app", 20), "-pin", "tv="+pin)
+	picture := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("a picture"))
+	for _, c := range []struct {
+		model, text string
+		status      int
+	}{
+		{"labels", "model labels is for image-classification, and embeddings need a model for text-embedding or image-embedding", 400},
+		{"odd", "model odd is for a task the hub does not name", 400},
+		{"gone", `"code":"model_not_found"`, 404},
+	} {
+		if status, body, paid := h.request(base, c.model, []string{picture}, 0, nil); status != c.status || !strings.Contains(body, c.text) ||
+			!strings.Contains(body, "nothing was sent") || paid != 0 || h.sent.Load() != 0 || h.lists.Load() != 0 {
+			t.Errorf("%s: %d %s, paid %s, %d runs", c.model, status, body, paid, h.sent.Load())
+		}
+	}
+	for _, model := range []string{"labels", "odd", "text", "image"} {
+		if res, body := ask(t, "POST", base+"/chat/completions", `{"model":"`+model+`","messages":[]}`); res.StatusCode != 400 ||
+			!strings.Contains(body, "chats need a model for chat") || h.sent.Load() != 0 || h.lists.Load() != 0 {
+			t.Errorf("a chat with %s: %d %s, %d runs", model, res.StatusCode, body, h.sent.Load())
+		}
+	}
+	for range 2 { // the list of models above already says what it is for
+		if status, body, paid := h.request(base, "image", []string{picture}, 0, nil); status != 200 || paid != 10*credits.Unit || h.models.Load() != 0 {
+			t.Errorf("the right kind: %d %s, paid %s, %d lists of models", status, body, paid, h.models.Load())
+		}
 	}
 }
 

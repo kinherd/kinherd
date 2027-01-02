@@ -83,6 +83,13 @@ proxy runs.
 - `POST /openai/v1/embeddings`: text, and images as `data:image/…;base64,…`, up to 64 inputs. Each input is a request of
   its own for the hub's limits.
 
+Each model is for one task, and the list of models names it (`task`). Chats need a model for `chat`, embeddings one for
+`text-embedding` or `image-embedding`. The proxy asks the hub for the task before it sends the first request to a model, and
+refuses any other model with an error that names its task. It also refuses a model whose task the hub does not name. Nothing
+is sent then, so it costs no credits. Only a model that does something else than the hub says is found out by its answer:
+that request has run and may have cost credits. Image classifiers do not work through the proxy: call them with
+[the Python client](../sdk/python/README.md).
+
 What to know:
 
 - **No real streaming.** A sealed answer comes in one piece. With `stream: true` the proxy waits for the whole answer and

@@ -16,6 +16,8 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -403,7 +405,8 @@ func deviceWith(t *testing.T, job *ecdh.PrivateKey, run http.HandlerFunc) (url, 
 	k := sealing.SignEd25519(job.PublicKey(), dev, time.Now(), time.Now().Add(time.Hour))
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "GET" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{map[string]any{"node": "phone", "jobKey": k}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{map[string]any{"node": "phone", "jobKey": k}},
+				"models": []proxyModel{{"llm", "chat"}, {"text", "text-embedding"}}})
 			return
 		}
 		run(w, r)
@@ -464,6 +467,32 @@ func TestProxyUnreadableAnswer(t *testing.T) {
 		if res.StatusCode != 502 || !strings.Contains(body, "no readable answer") || res.Header.Get("X-Should-Retry") != "false" {
 			t.Errorf("%s: %d %s %v", answer, res.StatusCode, body, res.Header)
 		}
+	}
+}
+
+// A model that does something else than the hub said is found out once: then the hub is asked again.
+func TestProxyAsksForTheTaskAgain(t *testing.T) {
+	device, pin := sealedDevice(t, `{"output":{"labels":[]}}`)
+	to, _ := url.Parse(device)
+	pass := httputil.NewSingleHostReverseProxy(to)
+	task, runs := "chat", 0
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"models": []proxyModel{{"llm", task}}})
+			return
+		}
+		if r.Method == "POST" {
+			runs++
+		}
+		pass.ServeHTTP(w, r)
+	}))
+	defer hub.Close()
+	base, _ := startProxy(t, hub.URL, "k", "-pin", pin)
+	for i, want := range []string{"model llm does not answer chats", "nothing was sent: model llm is for image-classification"} {
+		if res, body := ask(t, "POST", base+"/chat/completions", hello+"}"); res.StatusCode != 400 || !strings.Contains(body, want) || runs != 1 {
+			t.Errorf("request %d: %d %s, %d runs", i, res.StatusCode, body, runs)
+		}
+		task = "image-classification"
 	}
 }
 

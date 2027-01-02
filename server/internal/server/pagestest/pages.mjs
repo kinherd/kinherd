@@ -570,7 +570,8 @@ try {
 
   console.log('a photo is made smaller when that costs less, and the page says so')
   const hersSent = []
-  carol.on('request', (r) => { if (r.url().includes('/account/api/try/run')) hersSent.push(r.postDataBuffer().length) })
+  let most
+  carol.on('request', (r) => { if (r.url().includes('/account/api/try/run')) { hersSent.push(r.postDataBuffer().length); most = r.headers()['x-max-price'] } })
   await hers('labels').locator('label.pick:not(.camera) input').setInputFiles(snapshot)
   await hers('labels').locator('button[type=submit]').click()
   await hers('labels').locator('[data-yes]').waitFor()
@@ -642,6 +643,7 @@ try {
   assert.ok(hersSent.at(-2) > 65536, 'a picture for a free device was made smaller')
   await hers('chat').locator('textarea').fill('a word')
   await free('chat')
+  assert.equal(most, '0', 'a device that is no longer free could take credits')
   await carol.route('**/account/api/try/keys?*', async (r) => { await turn(carol); await r.continue() })
   await hers('chat').locator('button[type=submit]').click()
   await until('it is not sent', async () => await hers('chat').locator('.answer').innerText() === 'Nothing was sent, and it cost no credits.')

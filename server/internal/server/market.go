@@ -394,7 +394,7 @@ func (s *Server) applyListing(p *auth.Principal, in listingInput) (store.Listing
 		return bad(apierr.BadRequest, "node and model are required")
 	}
 	owner, err := s.st.NodeOwner(in.Node)
-	if err != nil {
+	if err != nil || p.Kind != auth.KindAdmin && p.Owner != owner { // another account's device is not confirmed
 		return bad(apierr.NotFound, "no node named "+trunc(in.Node, 64))
 	}
 	switch {

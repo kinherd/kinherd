@@ -122,3 +122,30 @@ func TestListingOfAModelForItsOwner(t *testing.T) {
 		})
 	}
 }
+
+// A device of another account gets the answer of one that does not exist, whatever the key may change of its own.
+func TestListingOfAnotherAccount(t *testing.T) {
+	e, _ := marketCreditsEnv(t, nil)
+	bob, carol := e.owner("bob"), e.owner("carol")
+	e.ownerKey("carol.tv", store.KindNode, carol)
+	e.ownerKey("bob.pc", store.KindNode, bob)
+	put := func(key, node string) resp {
+		return e.do("PUT", "/v1/listings", key, []byte(`{"node":"`+node+`","model":"stub-embed","enabled":false}`))
+	}
+	plain, lister, device := e.ownerKey("bob-app", store.KindClient, bob), e.ownerKey("bob-lister", store.KindClient, bob, "*", ScopeListingsWrite), e.ownerKey("bob.tv", store.KindNode, bob)
+	for who, key := range map[string]string{"plain": plain, "lister": lister, "device": device} {
+		there, none := put(key, "carol.tv"), put(key, "carol.pc")
+		if there.status != 404 || none.status != 404 || strings.ReplaceAll(string(there.body), "carol.tv", "carol.pc") != string(none.body) {
+			t.Errorf("%s: %d %s, and for a device that does not exist %d %s", who, there.status, there.body, none.status, none.body)
+		}
+	}
+	for _, c := range []struct {
+		who, key, node string
+		status         int
+	}{{"plain", plain, "bob.pc", 403}, {"device", device, "bob.pc", 403}, {"lister", lister, "bob.pc", 200}, {"device", device, "bob.tv", 200},
+		{"admin", adminKey, "carol.tv", 200}, {"admin", adminKey, "carol.pc", 404}} {
+		if r := put(c.key, c.node); r.status != c.status {
+			t.Errorf("%s for %s: %d %s, want %d", c.who, c.node, r.status, r.body, c.status)
+		}
+	}
+}

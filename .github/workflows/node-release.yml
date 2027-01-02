@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "existing tag to (re)build, e.g. node-v0.2.0; the release is created as a draft"
+        description: "existing tag to (re)build, newer than node-v0.3.7 (older ones cannot build the node for the Mac); the release is created as a draft"
         required: true
 
 permissions:
